@@ -901,7 +901,7 @@ public:
     void setStartupRestorePending (bool pending) noexcept { startupRestorePending_ = pending; }
     bool isStartupRestorePending() const noexcept { return startupRestorePending_; }
 
-    // 仅重排底部工具栏与画布缓存/浮层，不执行模块越界夹紧。
+    // 仅重排底部工具栏与画布缓存/浮层，不执行模块越界夹紧，也不关闭已展开的调色工作台。
     //   供主题/皮肤切换、异步字体加载完成、语言切换、工具栏显隐/溢出开关等
     //   "画布尺寸未变、仅工具栏字宽或按钮集合变化"的路径调用。
     void relayoutToolbarOnly();
@@ -1343,7 +1343,8 @@ private:
 
     // 启动恢复保护标志（Standalone 窗口/全屏/chrome 几何完全就绪前跳过模块 clamp）
     bool             startupRestorePending_ = false;
-    // 工具栏局部重排计数（>0 期间 resized() 跳过模块 clamp，仅重排工具栏与浮层）
+    // 工具栏局部重排计数（>0 期间 resized() 仅重排工具栏与浮层，
+    //   跳过模块越界 clamp 与"窗口尺寸变化关闭调色工作台"逻辑）
     int              moduleClampSuppressDepth_ = 0;
 
     // FPS 限制按钮 + 实时 FPS 标签（右下角，Hide 按钮左侧）
@@ -1419,9 +1420,10 @@ private:
     juce::Rectangle<int> getGainPopupBounds() const;
 
 public:
-    // Hide 浮层态下 Editor 的 30Hz 悬停轮询需要知道"用户正按着 gain 滑块"，
-    //   否则可能在拖拽中途收起浮层 → 弹窗被隐藏 → 鼠标捕获残留 → 界面卡死。
+    // Hide 浮层态下 Editor 的 30Hz 悬停轮询需要知道"用户正按着 gain 滑块"或"调色工作台正展开"，
+    //   否则可能在拖拽中途或鼠标移入悬浮调色工作台时误收起浮层并关闭弹窗。
     bool isGainSliderDragging() const noexcept { return gainSliderDragging; }
+    bool isPalettePanelShowing() const noexcept;
 private:
 
     // ------------------------------------------------------------

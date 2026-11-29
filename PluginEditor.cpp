@@ -7519,7 +7519,8 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     //   否则收起浮层会在拖拽中途隐藏 gain 弹窗，导致界面失去鼠标响应。
     const bool busy = juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
                       || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0
-                      || (workspace != nullptr && workspace->isGainSliderDragging());
+                      || (workspace != nullptr && (workspace->isGainSliderDragging()
+                                                   || workspace->isPalettePanelShowing()));
     if (busy)
         return;
 

@@ -1452,6 +1452,11 @@ void ModuleWorkspace::ensurePalettePanel()
     };
 }
 
+bool ModuleWorkspace::isPalettePanelShowing() const noexcept
+{
+    return palettePanel != nullptr && palettePanel->isShowing();
+}
+
 void ModuleWorkspace::updatePalettePanelPlacement()
 {
     if (palettePanel == nullptr)
@@ -3391,11 +3396,12 @@ void ModuleWorkspace::raiseToolbarOverlay()
 
     for (auto* c : toolbarComps)
         c->toFront (false);
-    if (palettePanel != nullptr && palettePanel->isShowing())
-        palettePanel->toFront (false);
 
     if (toolbarOverflowExpanded)
         raiseToolbarOverflowPanel();
+
+    if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
+        palettePanel->toFront (false);
 }
 
 void ModuleWorkspace::paint(juce::Graphics& g)
@@ -3805,8 +3811,9 @@ ModulePanel* ModuleWorkspace::getModuleAtScreenPoint (juce::Point<int> screenPos
 
 void ModuleWorkspace::resized()
 {
-    // 窗口尺寸变化时关闭可能处于错误位置的调色面板
-    if (palettePanel != nullptr && palettePanel->isShowing())
+    // 窗口尺寸变化时关闭可能处于错误位置的调色面板；
+    //   仅重排工具栏（relayoutToolbarOnly，画布尺寸未变）时严禁关闭正在操作的调色工作台。
+    if (moduleClampSuppressDepth_ == 0 && palettePanel != nullptr && palettePanel->isShowing())
         palettePanel->dismiss();
 
     // ---- 按钮尺寸（随 UI 密度缩放，低分辨率下更紧凑）----
@@ -4448,6 +4455,10 @@ void ModuleWorkspace::resized()
 
     // v3.5：外部模块设置面板跟随新画布重定位并保持在最前
     ModulePanel::relayoutOpenControlDrawers();
+
+    // 工具栏局部重排期间若内嵌调色工作台仍展开，保持其位于模块与工具栏控件之上（不触碰独立悬浮窗）
+    if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
+        palettePanel->toFront (false);
 
     // 同步透明背景模式下工具栏与浮层底板的透明度
     runWorkspaceTransparentSync (this);

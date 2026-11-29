@@ -731,6 +731,11 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override
     {
+        // 桌面纹理下拉菜单（PopupMenu 独立顶层窗）展开期间，点击菜单项会落在面板矩形之外
+        //   （尤其悬浮态走 Desktop 全局监听），先放行由 ComboBox 完成选择/收起，不误关调色工作台。
+        if (owner_.patternCombo_.isPopupActive())
+            return;
+
         if (!owner_.getScreenBounds().contains(e.getScreenPosition()))
             owner_.dismiss();
     }
@@ -1664,6 +1669,7 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
         if (floating_)
             return;
 
+        const bool wasDismissAttached = dismissAttached_;
         detachDismissListener();
 
         const bool wasVisible = isVisible();
@@ -1693,6 +1699,17 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
         if (wasVisible)
             setVisible (true);
 
+        // 已展开状态下由内嵌切至悬浮（如展开 Advanced/My Themes 撑高面板）：重新挂上外部点击关闭监听
+        if (wasDismissAttached && visible_)
+        {
+            juce::Component::SafePointer<PalettePanel> safe (this);
+            juce::MessageManager::callAsync ([safe]()
+            {
+                if (safe != nullptr && safe->visible_)
+                    safe->attachDismissListener();
+            });
+        }
+
         return;
     }
 
@@ -1702,6 +1719,7 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
         return;
     }
 
+    const bool wasDismissAttached = dismissAttached_;
     detachDismissListener();
 
     const bool wasVisible = isVisible();
@@ -1727,6 +1745,17 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
     floatingParent_ = nullptr;
     floatingMainWindow_ = nullptr;
     floatingMainWindowBounds_ = {};
+
+    // 已展开状态下由悬浮回落至内嵌（如收起 Advanced/My Themes）：重新挂回主窗口外部点击关闭监听
+    if (wasDismissAttached && visible_)
+    {
+        juce::Component::SafePointer<PalettePanel> safe (this);
+        juce::MessageManager::callAsync ([safe]()
+        {
+            if (safe != nullptr && safe->visible_)
+                safe->attachDismissListener();
+        });
+    }
 }
 
 bool PalettePanel::keyPressed(const juce::KeyPress& key)
