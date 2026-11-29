@@ -245,11 +245,14 @@
 
 "Oscilloscope with three views:" = "三种视图的示波器："
 "- Waveform: classic time-domain trace (L / R / both)" = "- 波形：经典时域波形（左 / 右 / 双声道）"
+"- Waveform: pitch-synced or recent time-domain trace (L / R / both)" = "- 波形：音高同步或实时时域波形（左 / 右 / 双声道）"
 "- X-Y: left vs right plot (stereo shape)" = "- X-Y：左对右绘图（立体声形状）"
 "- Lissajous: mid / side figure" = "- 李萨如：中 / 侧图形"
+"Pitch mode locks onto the fundamental (Multi or Single cycle); Recent scrolls freely." = "音高模式会锁定基频相位（多周期 / 单周期）；实时模式自由滚动显示最新音频。"
 "X-Y and Liss auto-zoom to the signal peak; both can colour the dots by band." = "X-Y 与李萨如会按信号峰值自动缩放；两者都可按频段给点染色。"
 "Press and hold the picture to slow it down 50x, release to go live." = "按住画面可放慢 50 倍，松开回到实时。"
 "Display type and the scatter options sit behind the gear button." = "显示类型与散点相关选项在齿轮面板里。"
+"Display type, sync mode and scatter options sit behind the gear button." = "显示类型、同步模式与散点选项都在齿轮面板里。"
 
 "Real-time spectrum analyser (20 Hz - 20 kHz, log / mel / linear axis)." = "实时频谱分析仪（20 Hz - 20 kHz，对数 / 梅尔 / 线性轴）。"
 "- Hover the graph to read frequency, level and note name." = "- 悬停在图上读取频率、电平与音名。"
@@ -1425,9 +1428,17 @@
 "Show L/C/R, mono %, and frequency labels. Turn OFF for a larger borderless stereo map." = "显示 L/C/R、单声道百分比与频率刻度；关闭可获得更大的无边框声像图。"
 
 # 示波器（Oscilloscope）
+"Sync mode" = "同步模式"
+"Recent" = "实时"
+"Cycle" = "周期"
+"Multi" = "多周期"
+"Single" = "单周期"
+"Pitch: locks onto the fundamental pitch using autocorrelation so the waveform stands still. Recent: shows the latest audio scrolling freely." = "音高：通过自相关追踪基频并锁定波形相位，使波形稳定静止；实时：自由滚动显示最新音频。"
+"Multi: shows multiple cycles in the time window. Single: locks the view to a single waveform cycle for maximum clarity. Only available in Pitch mode." = "多周期：在时间窗口内显示多个波形周期；单周期：锁定显示单个完整波形周期，波形最清晰（仅音高模式可用）。"
 "Show the dotted background grid, centre crosshairs, and quarter dividers." = "显示背景点阵网格、中心十字准线与四等分刻度线。"
 "Time window" = "时间窗口"
 "Zooms the horizontal time span. Lower values magnify single waveform cycles." = "缩放横向时间跨度。数值越小，越能放大观察单个波形周期。"
+"Zooms the horizontal time span. Lower values magnify fewer waveform cycles." = "缩放横向时间跨度。数值越小，越能放大观察更少的波形周期。"
 "Boosts or attenuates waveform display height without changing audio." = "放大或缩小示波器波形纵向高度，不影响声音。"
 "Line thickness" = "线条粗细"
 "Stroke thickness of the oscilloscope trace." = "示波器波形曲线的描边粗细。"
@@ -1596,4 +1607,19 @@
 "Soft illuminated dial plate glow and subtle glass sheen on analog needle meters." = "为模拟指针表盘增添柔和的背光照明与细腻玻璃高光。"
 "How long peak-hold markers stay frozen before smoothly decaying." = "峰值保持标记在平滑回落前停留的时长。"
 "Displayed dBFS dynamic range from the left floor to the right ceiling of the meter scale." = "电平表从左侧底限到右侧上限显示的 dBFS 动态量程范围。"
+
+# ---- Standalone 系统托盘 ----
+"Show Y2Kmeter" = "显示 Y2Kmeter"
+"Hide to Tray" = "隐藏到托盘"
+"Hide to tray" = "隐藏到托盘"
+"Always on Top" = "窗口置顶"
+"Minimize to Tray" = "最小化时隐藏到托盘"
+"Close to Tray" = "关闭时最小化到托盘"
+"Quit Y2Kmeter" = "退出 Y2Kmeter"
+"Y2Kmeter minimized to tray" = "Y2Kmeter 已最小化到托盘"
+"Y2Kmeter is still running in the system tray. Click the tray icon to restore, or right-click for options." = "Y2Kmeter 仍在系统托盘中运行。点击托盘图标可恢复主窗口，右键打开菜单。"
+"Minimize to tray" = "最小化到托盘"
+"Hide the main window to the system tray (detached modules stay visible). Click the tray icon to restore." = "将主窗口隐藏到系统托盘（已脱离的浮动模块不受影响）。点击托盘图标即可恢复。"
+"Hide the main window to the system tray (detached modules stay visible). Right-click the tray icon to quit or change this setting." = "将主窗口隐藏到系统托盘（已脱离的浮动模块不受影响）。右键托盘图标可退出程序或更改此设置。"
+
 

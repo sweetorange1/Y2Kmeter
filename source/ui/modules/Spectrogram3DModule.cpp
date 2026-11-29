@@ -140,7 +140,6 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
     s.setProperty ("depthFade",   (double) depthFadePct, nullptr);
     s.setProperty ("heightScale", (double) heightScale, nullptr);
     s.setProperty ("showRidges",  showRidges, nullptr);
-    s.setProperty ("shaper",      shaperMode, nullptr);
     s.setProperty ("fftScale",    (int) fftScale, nullptr);
     s.setProperty ("freqRange",   freqRange, nullptr);
     s.setProperty ("showLabels",  showLabels, nullptr);
@@ -164,7 +163,6 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (state.hasProperty ("depthFade"))   depthFadePct  = juce::jlimit (0.0f, 100.0f, (float) (double) state.getProperty ("depthFade"));
     if (state.hasProperty ("heightScale")) heightScale   = juce::jlimit (0.3f, 2.0f, (float) (double) state.getProperty ("heightScale"));
     if (state.hasProperty ("showRidges"))  showRidges    = (bool) state.getProperty ("showRidges");
-    if (state.hasProperty ("shaper"))      shaperMode    = juce::jlimit (0, 2, (int) state.getProperty ("shaper"));
     if (state.hasProperty ("fftScale"))    fftScale      = y2k::fscale::fromIndex ((int) state.getProperty ("fftScale"));
     if (state.hasProperty ("freqRange"))   freqRange     = juce::jlimit (0, 3, (int) state.getProperty ("freqRange"));
     if (state.hasProperty ("showLabels"))  showLabels    = (bool) state.getProperty ("showLabels");
@@ -208,11 +206,6 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::toggle ("showRidges", "Ridge lines",
         "Draw crisp highlight outlines along the crest of each 3D slice. Turn OFF for a smooth shaded terrain.")
         .in ("3D View"));
-    out.push_back (ParamDef::choice ("shaper", "Sharpening",
-        { "Classic", "Sharp", "Sharper" },
-        "Classic: smooth raw FFT magnitude. Sharp: frequency reassignment blended with classic body for continuous note lines. "
-        "Sharper: pure frequency reassignment that collapses tones into razor-thin particle beams.")
-        .in ("3D View"));
     out.push_back (ParamDef::slider ("speed", "Speed", 10.0, 200.0, 1.0, " px/s",
         "How fast the landscape rolls back. Slower keeps a longer history.").in ("3D View"));
 
@@ -240,7 +233,6 @@ double Spectrogram3DModule::getParamValue (const juce::String& id) const
     if (id == "depthDir")    return (double) depthDir;
     if (id == "heightScale") return (double) heightScale;
     if (id == "showRidges")  return showRidges ? 1.0 : 0.0;
-    if (id == "shaper")      return (double) shaperMode;
     if (id == "speed")       return (double) pixelsPerSecond;
     if (id == "fftScale")    return (double) (int) fftScale;
     if (id == "freqRange")   return (double) freqRange;
@@ -258,7 +250,6 @@ void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
     else if (id == "depthDir")    { depthDir = juce::jlimit (0, 1, juce::roundToInt (v)); lastCanvasW = -1; }
     else if (id == "heightScale") { heightScale = juce::jlimit (0.3f, 2.0f, (float) v); lastCanvasW = -1; }
     else if (id == "showRidges")  { showRidges = (v >= 0.5); }
-    else if (id == "shaper")      { shaperMode = juce::jlimit (0, 2, juce::roundToInt (v)); }
     else if (id == "speed")       { pixelsPerSecond = juce::jlimit (10.0f, 200.0f, (float) v); return; }
     else if (id == "fftScale")    { fftScale = y2k::fscale::fromIndex (juce::roundToInt (v)); rebuildBinTiltGain(); }
     else if (id == "freqRange")   { freqRange = juce::jlimit (0, 3, juce::roundToInt (v)); rebuildBinTiltGain(); }
@@ -680,7 +671,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (nCols == 0)
         return;
 
-    // 按当前 freqRange / fftScale / shaper 获取线性幅度（仅在确需推列时执行）
+    // 按当前 freqRange / fftScale 获取经典平滑 FFT 线性幅度（仅在确需推列时执行）
     const double sr      = hub.getSampleRate();
     const double nyquist = (sr > 0.0) ? sr * 0.5 : 24000.0;
     if (std::abs (sr - tiltSampleRate_) > 1.0)
@@ -690,23 +681,7 @@ void Spectrogram3DModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     const float fMax = juce::jmin (activeMaxFreqHz(), (float) (nyquist * 0.95));
     if (fMax <= fMin) return;
 
-    if (shaperMode == 0)
-    {
-        hub.getSpectrumMagnitudesBlended (rowMagBuf, numBins, fMin, fMax, false, fftScale);
-    }
-    else if (shaperMode == 1)
-    {
-        hub.getSpectrumReassignedBlended (rowMagBuf, numBins, fMin, fMax, fftScale);
-        hub.getSpectrumMagnitudesBlended (classicMagBuf, numBins, fMin, fMax, false, fftScale);
-        constexpr float kClassicFloorScale = 0.35481339f; // -9 dB
-        for (int i = 0; i < numBins && i < rowMagBuf.size() && i < classicMagBuf.size(); ++i)
-            rowMagBuf.setUnchecked (i, juce::jmax (std::abs (rowMagBuf.getUnchecked (i)),
-                                                   std::abs (classicMagBuf.getUnchecked (i)) * kClassicFloorScale));
-    }
-    else
-    {
-        hub.getSpectrumReassignedBlended (rowMagBuf, numBins, fMin, fMax, fftScale);
-    }
+    hub.getSpectrumMagnitudesBlended (rowMagBuf, numBins, fMin, fMax, false, fftScale);
 
     // 连续 push nCols 帧（都是当前幅度快照）
     for (int k = 0; k < nCols; ++k)

@@ -722,6 +722,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/i18n/Localisation.h
   source/i18n/Localisation.cpp
   # v2.9.4：GL 直渲染统一框架（Spectrogram3D / Oscilloscope / OscilloscopeWave 基类）
+  source/ui/GlDirectRenderer.h
   source/ui/GlDirectModule.h
   source/ui/GlDirectModule.cpp
   # === Toybox 点击解压互动（v3.0.0）===
@@ -766,6 +767,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/HoldSlowMo.h
   source/analysis/BandSplit.h
   source/analysis/OscHistory.h
+  source/analysis/OscilloscopeSync.h
   source/ui/modules/SpectrumModule.h
   source/ui/modules/SpectrumModule.cpp
   source/ui/modules/PhaseModule.h
@@ -774,6 +776,8 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/DynamicsModule.cpp
   source/ui/modules/FineSplitModules.h
   source/ui/modules/FineSplitModules.cpp
+  source/ui/modules/VuBarRenderer.inl
+  source/ui/modules/VuNeedleRenderer.inl
   source/ui/modules/WaveformModule.h
   source/ui/modules/WaveformModule.cpp
   source/ui/modules/SpectrogramModule.h
@@ -815,6 +819,8 @@ source/ui/modules/OscilloscopeModule.cpp
   # === Standalone 自定义入口（仅 Standalone 构建时启用，内部已用宏保护）===
 
   source/standalone/Y2KStandaloneApp.cpp
+  source/standalone/Y2KTrayController.h
+  source/standalone/MacAppLifecycle.h
   source/standalone/WasapiLoopbackCapture.h
   source/standalone/WasapiLoopbackCapture.cpp
   # 定向程序音频采集（Application Audio Capture）的目标枚举：
@@ -855,6 +861,7 @@ if (APPLE)
   set(Y2KM_PLUGIN_SOURCES_APPLE
     source/standalone/MacDesktopAudioCapture.h
     source/standalone/MacDesktopAudioCapture.mm
+    source/standalone/MacAppLifecycle_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
     source/ui/modules/MilkdropModule_mac.h
@@ -1056,6 +1063,7 @@ foreach(_y2k_target IN ITEMS
     Y2Kmeter
     Y2Kmeter_SharedCode
     Y2Kmeter_VST3
+    Y2Kmeter_AU
     Y2Kmeter_Standalone
     Y2Kmeter_milkdrop
     Y2Kmeter_milkdrop_SharedCode
@@ -1218,25 +1226,13 @@ if (APPLE AND TARGET Y2Kmeter_Standalone)
   # 注入 ATS（App Transport Security）例外：允许 iisaacbeats.cn 的 HTTPS 连接
   # 即使在开发/非签名构建或 VPN SSL 中间人环境下也不被 NSURLSession 拦截。
   # 仅针对该单个域名放行，不影响其他 HTTPS 连接。
+  # 注意：VERBATIM 会将 2>/dev/null || true 转义成字面参数，必须经由 /bin/sh -c 执行，
+  # 并将 Info.plist 路径作为 $1 传入，兼容含空格/中文的构建路径且保证增量构建幂等。
+  set(_y2km_ats_script
+    "PLIST=\"$1\"; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn dict' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSExceptionAllowsInsecureHTTPLoads bool true' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSIncludesSubdomains bool true' \"$PLIST\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSTemporaryExceptionAllowsInsecureHTTPLoads bool true' \"$PLIST\" 2>/dev/null || true")
   add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity dict" 
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity:NSExceptionDomains dict"
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn dict"
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSExceptionAllowsInsecureHTTPLoads bool true"
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSIncludesSubdomains bool true"
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
-    COMMAND /usr/libexec/PlistBuddy
-      -c "Add :NSAppTransportSecurity:NSExceptionDomains:iisaacbeats.cn:NSTemporaryExceptionAllowsInsecureHTTPLoads bool true"
-      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist" 2>/dev/null || true
+    COMMAND /bin/sh -c "${_y2km_ats_script}" _
+      "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist"
     COMMENT "Y2Kmeter[Standalone]: inject ATS exception for iisaacbeats.cn"
     VERBATIM
   )

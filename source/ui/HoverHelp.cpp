@@ -71,12 +71,13 @@ namespace y2k::help
             case ModuleType::oscilloscope:
                 return make (name,
                     "Oscilloscope with three views:\n"
-                    "- Waveform: classic time-domain trace (L / R / both)\n"
+                    "- Waveform: pitch-synced or recent time-domain trace (L / R / both)\n"
                     "- X-Y: left vs right plot (stereo shape)\n"
                     "- Lissajous: mid / side figure\n"
+                    "Pitch mode locks onto the fundamental (Multi or Single cycle); Recent scrolls freely.\n"
                     "X-Y and Liss auto-zoom to the signal peak; both can colour the dots by band.\n"
                     "Press and hold the picture to slow it down 50x, release to go live.\n"
-                    "Display type and the scatter options sit behind the gear button.");
+                    "Display type, sync mode and scatter options sit behind the gear button.");
 
             case ModuleType::spectrum:
                 return make (name,

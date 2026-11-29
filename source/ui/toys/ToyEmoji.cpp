@@ -496,8 +496,15 @@ class EmojiAtlas::PrebakeWorker final : public juce::Thread
 {
 public:
     explicit PrebakeWorker (EmojiAtlas& owner)
-        : juce::Thread ("Y2K EmojiAtlas Prebake"), owner_ (owner)
-    {}
+        : juce::Thread ("Y2K EmojiAtlas Prebake")
+       #if JUCE_WINDOWS
+        , owner_ (owner)
+       #endif
+    {
+       #if ! JUCE_WINDOWS
+        juce::ignoreUnused (owner);
+       #endif
+    }
 
     void run() override
     {
@@ -592,7 +599,9 @@ public:
     }
 
 private:
+   #if JUCE_WINDOWS
     EmojiAtlas& owner_;
+   #endif
 };
 
 juce::String emojiUtf8 (EmojiId id)
@@ -897,7 +906,7 @@ void EmojiAtlas::bakeBaseSlot (EmojiId id, Size size, WinEmojiRenderer* winRende
     juce::Image white = renderGlyph (juce::Colours::white);
 
 #if JUCE_MAC
-    ok = imageHasContent (white, 0.12f);
+    ok = imageHasContent (white, 0.025f);
 #else
     juce::Image black = renderGlyph (juce::Colours::black);
     ok = probe (white, black, 0.12f);

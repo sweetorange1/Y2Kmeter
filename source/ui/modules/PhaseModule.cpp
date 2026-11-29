@@ -4,6 +4,7 @@
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/FramePacing.h"
+#include <cstring>
 
 namespace
 {

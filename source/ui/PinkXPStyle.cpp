@@ -58,6 +58,10 @@ namespace PinkXP
     static juce::Typeface::Ptr gSymbolTypeface;
     static juce::String        gSymbolTypefaceId;
 
+    // 便签专用系统 CJK 字体缓存（macOS 显式绑定 Hiragino Sans GB 避开 PingFang SC；
+    //   在 releaseTypefaceCache 中与其它 Typeface 一同释放，避免静态析构崩溃）
+    static juce::Typeface::Ptr gNoteTypeface;
+
     // loadActiveTypeface 缓存：fontId → Typeface（同一字体只解析一次；
     //   中文像素字体 12 MB，重复 createSystemTypefaceFor 代价很高）
     static std::vector<std::pair<juce::String, juce::Typeface::Ptr>> gTypefaceCache;
@@ -289,6 +293,7 @@ namespace PinkXP
         gTypefaceCache.clear();
         gSymbolTypeface = nullptr;
         gSymbolTypefaceId.clear();
+        gNoteTypeface = nullptr;
         gLoadedFontId.clear();
     }
 
@@ -596,6 +601,25 @@ namespace PinkXP
                 f = f.withHeight (gMinFontHeight);
             return f;
         });
+    }
+
+    juce::Font getNoteFont (float height)
+    {
+       #if JUCE_MAC
+        // macOS：显式绑定 Hiragino Sans GB Typeface 并附带非 PingFang 回退族，
+        // 既避免 PinkXPLookAndFeel::getTypefaceForFont() 强制替回仅含拉丁字形的像素字，
+        // 也规避 JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白（0 像素）的回归。
+        if (gNoteTypeface == nullptr)
+            gNoteTypeface = juce::Typeface::createSystemTypefaceFor (
+                juce::Font (juce::FontOptions ("Hiragino Sans GB", height, juce::Font::plain)));
+
+        if (gNoteTypeface != nullptr)
+            return juce::Font (juce::FontOptions (gNoteTypeface)
+                                   .withFallbacks (uiFallbackFamilies())
+                                   .withHeight (height));
+       #endif
+        return juce::Font (juce::FontOptions (height)
+                               .withFallbacks (uiFallbackFamilies()));
     }
 
     // ==========================================================

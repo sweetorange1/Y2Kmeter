@@ -202,6 +202,27 @@ public:
     std::function<void(juce::File src)>  onLoadSettingsRequested;
 
     // ======================================================
+    // Standalone 系统托盘钩子与主窗口挂起接口（仅 Standalone 订阅；VST3/AU 保持为空）
+    //   · onMinimizeRequested      : 开启「最小化时隐藏到托盘」后点击标题栏 [-] 隐藏主窗口到托盘
+    //   · onCloseRequested         : 点击标题栏 [×] / 隐藏态悬浮 [×] 时走 Close-to-Tray 或真实退出
+    //   · isMinimizeToTrayEnabled  : 查询当前 ui.minimizeToTray 状态（默认 false；驱动行为与悬停提示）
+    //   · isCloseToTrayEnabled     : 查询当前 ui.closeToTray 状态（默认 true；驱动悬停提示）
+    //   · onFloatingWindowsChanged : 脱离态浮窗数量变化（弹出/停靠/关闭）时通知 Standalone，
+    //                                供「主窗在托盘中且最后一个浮窗关闭」时立即转入全待机（停音频+泵）
+    //   · setMainWindowTrayState   : 同步主窗口托盘挂起状态（绝不隐藏/移动/断开任何 floatingWindows_）
+    // ======================================================
+    std::function<void()>    onMinimizeRequested;
+    std::function<void()>    onCloseRequested;
+    std::function<bool()>    isMinimizeToTrayEnabled;
+    std::function<bool()>    isCloseToTrayEnabled;
+    std::function<void(int)> onFloatingWindowsChanged;
+
+    bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
+    int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
+    bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
+    void setMainWindowTrayState (bool hiddenInTray, bool fullStandby);
+
+    // ======================================================
     // 持久化辅助接口（Standalone App 在 save/restore 时使用）
     //   · chrome（顶部标题栏 + 底部 Toolbar）可见性
     //   · alwaysOnTop（抬头右侧"固定"按钮的当前状态）
@@ -223,6 +244,15 @@ public:
     //   分支，因此 preFullScreenBounds 记录的是"刚恢复出来的普通窗口"尺寸，
     //   退出全屏 / 退出程序时落盘严格幂等。
     void restorePseudoFullScreen();
+
+    // Standalone 启动几何恢复保护窗口：
+    //   · beginStartupWindowRestore：在 restoreMainWindowBounds / addToDesktop /
+    //     callAsync(restorePseudoFullScreen + setChromeVisible) 之前调用，暂停
+    //     workspace 的模块越界夹紧，防止窗口到达全屏尺寸前把模块永久挤进左上角；
+    //   · endStartupWindowRestore：最终窗口/全屏/chrome 几何就绪后解除保护并跑一次
+    //     最终 resized()（Windows stick 会话恢复中会延后到 restoreSavedStickSession 收尾）。
+    void beginStartupWindowRestore() noexcept;
+    void endStartupWindowRestore();
 
     // 当窗口被程序性设置成超过编辑器 constrainer 上限的尺寸（如启动时恢复历史
     //   bounds、双击伪全屏）时，把 constrainer 的 max 放宽到能容纳 w×h（min 不变）。
@@ -566,8 +596,18 @@ private:
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，供 paint 判断隐藏按钮）
     bool stickActive = false;
 
+    // Standalone 系统托盘挂起状态（仅针对主窗口，绝不影响 floatingWindows_）：
+    //   · mainWindowHiddenInTray_ : 主窗口当前隐藏在托盘中
+    //   · trayFullStandbyActive_  : 无任何脱离态浮窗时同步暂停音频分析/帧泵/主定时器（0% CPU/GPU）
+    //   · preTrayMilkdropPresetIndex_ : 进托盘前记录嵌入态 Milkdrop 预设索引，防止 GL 卸载后丢失
+    bool mainWindowHiddenInTray_     = false;
+    bool trayFullStandbyActive_      = false;
+    int  preTrayMilkdropPresetIndex_ = -1;
+    void notifyFloatingWindowsChanged();
+
 #if JUCE_WINDOWS
     // ---- stick 模式状态（Windows 专属）----
+    bool                 stickSuspendedForTray_ = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
     bool                 stickBottomAligned  = false;  // false=T(顶), true=B(底)
     juce::ValueTree      stickBackupLayout;            // 进入 stick 前的模块布局备份
     juce::Rectangle<int> stickBackupWindowBounds;       // 进入 stick 前的窗口 bounds 备份
@@ -854,7 +894,7 @@ private:
         void requestGlFrame();
         void setExternalFramePacing (bool shouldPace);
         void flushPacedRepaint();
-        void syncBackdropTransparency();
+        void syncBackdropTransparency (bool syncGl = true);
         void setOpenGlEnabledForBackdrop (bool enabled);
         void beginCloakUntilFirstGlFrame();
         void cancelCloakReveal (bool uncloakNow = true);
@@ -945,6 +985,9 @@ private:
         std::unique_ptr<GlDirectRenderer> glDirectRenderer_;
         bool                              glEnabledForModule_    = false;
         bool                              transparentDwmApplied_ = false;
+       #if ! JUCE_WINDOWS
+        bool                              syncingBackdropPeer_   = false;
+       #endif
         std::atomic<bool>                 glClosing_ { false };
         std::atomic<bool>                 glPreserveActiveOnClose_ { false };
         std::atomic<bool>                 firstGlFrameRendered_ { false };
@@ -1165,6 +1208,17 @@ private:
     // 布局预设切换等改变主窗口尺寸的撤回事务：一并捕获与还原窗口几何/全屏/约束
     juce::ValueTree captureHostWindowState();
     void            restoreHostWindowState (const juce::ValueTree& state);
+    void            applyRestoredHostWindowGeometry (const juce::ValueTree& state);
+   #if JUCE_MAC
+    uint64_t        hostWindowRestoreGen_ = 0;
+    bool            macFsRestoreHoldActive_ = false;
+    static void     continueRestoreHostWindowStateAfterFullScreen (
+                        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> self,
+                        juce::ValueTree state,
+                        bool wantFs,
+                        uint64_t gen,
+                        int triesLeft);
+   #endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Y2KmeterAudioProcessorEditor)
 };

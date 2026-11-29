@@ -95,6 +95,9 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
     bool                  observersRegistered = false;
 
     static constexpr double kNoDataTimeoutSec = 5.0;   // 无任何 buffer 超时阈值
+    // 采样队列识别键（dispatch_queue_set_specific）：stopCapture() 同步排空采样队列前
+    // 先检查是否已运行在该队列上，杜绝同队列 dispatch_sync 自死锁。
+    static inline char kSampleQueueKey = 0;
 
     Impl()
     {
@@ -1458,6 +1461,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
         Y2KSCStreamAudioOutput* newOutput = [Y2KSCStreamAudioOutput new];
         newOutput.impl = this;
         dispatch_queue_t newQueue = dispatch_queue_create ("cn.iisaacbeats.y2kmeter.desktopaudio", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific (newQueue, &kSampleQueueKey, this, nullptr);
 
         // SCStream 已 copy/retain filter 与 config，这里释放构建期引用
         [filter release];
@@ -1759,17 +1763,26 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
 
         [s release];
 
-        // 清空残留采样数据：派发到采样队列，与采样回调的 push 串行执行，
-        // 消除「采样队列 push / 生命周期队列 clear」的跨队列数据竞争。
-        // 队列引用已随 block 转移，此处的 dispatch_release 不会让队列在
-        // block 执行前销毁（GCD 会持有到 block 结束）。
+        // 同步排空采样队列并清空残留采样数据：
+        //   · 此时 stopCaptureWithCompletionHandler 已返回且 o.impl 已置空，不再有新回调入队；
+        //   · dispatch_sync 屏障保证所有已在途的 handleAudioSampleBuffer / owner->onAudio 调用
+        //     在 stop() 返回前彻底结束，消除调用方随后清空/改写 onAudio 的并发数据竞争；
+        //   · 若当前意外已位于该采样队列本身，直接就地清理避免同串行队列 dispatch_sync 自死锁。
         if (q != nullptr)
         {
-            const std::shared_ptr<Impl> self = shared_from_this();
-            dispatch_async (q, [self] {
-                self->pendingDispatchL.clear();
-                self->pendingDispatchR.clear();
-            });
+            if (dispatch_get_specific (&kSampleQueueKey) == this)
+            {
+                pendingDispatchL.clear();
+                pendingDispatchR.clear();
+            }
+            else
+            {
+                Impl* selfPtr = this;
+                dispatch_sync (q, ^{
+                    selfPtr->pendingDispatchL.clear();
+                    selfPtr->pendingDispatchR.clear();
+                });
+            }
             dispatch_release (q);
         }
     }

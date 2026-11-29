@@ -1,12 +1,14 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <memory>
 #include <vector>
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/HoldSlowMo.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/OscHistory.h"
+#include "source/analysis/OscilloscopeSync.h"
 #include "source/analysis/BandSplit.h"
 
 // ==========================================================
@@ -44,10 +46,18 @@ public:
     // Phase F：Hub 分发器回调
     void onFrame (const AnalyserHub::FrameSnapshot& frame) override;
 
-    enum class DisplayMode { waveform, xy, lissajous };
+    enum class DisplayMode  { waveform, xy, lissajous };
+    enum class WaveSyncMode { pitch = 0, recent = 1 };
+    enum class PitchCycle   { multi = 0, single = 1 };
 
     void setDisplayMode(DisplayMode m);
     DisplayMode getDisplayMode() const noexcept { return displayMode; }
+
+    void setWaveSyncMode (WaveSyncMode m);
+    WaveSyncMode getWaveSyncMode() const noexcept { return waveSyncMode; }
+
+    void setPitchCycle (PitchCycle c);
+    PitchCycle getPitchCycle() const noexcept { return pitchCycle; }
 
     // 按住慢放：按住画布（非标题栏 / 抽屉）左键开始，松手回到实时
     void mouseDown (const juce::MouseEvent& e) override;
@@ -89,10 +99,10 @@ private:
     void drawBackground(juce::Graphics& g, juce::Rectangle<int> canvas) const;
     void drawWaveform  (juce::Graphics& g, juce::Rectangle<int> canvas);
     void drawXY        (juce::Graphics& g, juce::Rectangle<int> canvas, bool rotate45);
-    juce::Path buildWaveformPath(const juce::Array<float>& samples,
-                                 juce::Rectangle<int> inner,
-                                 float yCenter,
-                                 float halfHeight) const;
+
+    void refreshWaveformTrace();
+    int  getMultiWindowSamples() const noexcept;
+    juce::String getWaveModeTag() const;
 
     void collectXYPoints (juce::Rectangle<int> canvas, bool rotate45, std::vector<XYPoint>& out) const;
     WaveColours waveColours() const;
@@ -118,8 +128,10 @@ private:
     // ---- 成员 ----
     AnalyserHub& hub;
 
-    // 参数（构造默认 = 旧 Oscilloscope 外观）
-    DisplayMode displayMode = DisplayMode::waveform;
+    // 参数（构造默认：Waveform + Pitch 音高同步 + Multi 多周期）
+    DisplayMode  displayMode  = DisplayMode::waveform;
+    WaveSyncMode waveSyncMode = WaveSyncMode::pitch;
+    PitchCycle   pitchCycle   = PitchCycle::multi;
     int   waveChannel = 2;        // 0 L / 1 R / 2 双
     bool  bandColour  = false;    // X-Y / Lissajous 频段染色
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz（MiniMeters 默认）
@@ -128,19 +140,32 @@ private:
     bool  showRings   = true;     // X-Y / Lissajous 标尺环
     float dotSize     = 2.0f;     // 散点边长（px，1–6）
     float fadeSpeed   = 1.0f;     // 残影消失速度倍率（1.0 = 经典拖尾）
-    float timeScale   = 1.0f;     // 时域窗口缩放（0.25..1.0，越小越放大单周期）
+    float timeScale   = 0.50f;    // 时域窗口缩放（0.10..1.0；0.50 = 1024 样本 ≈ 21 ms @ 48 kHz）
     float waveGainDb  = 0.0f;     // 波形纵向增益（-12..+18 dB）
     float lineWidth   = 1.4f;     // 波形主线宽（1.0..4.0 px）
     bool  fillWave    = false;    // 波形到零线的半透明填充
     bool  showGrid    = true;     // 背景点阵 / 十字轴 / 分区虚线
     float scatterGainDb = 0.0f;   // X-Y / 李萨如关闭自动缩放时的手动增益（-12..+18 dB）
 
-    // 快照（UI 线程独占使用）：实时窗口，或慢放时从历史读出的窗口
+    // 快照（UI 线程独占使用）：实时窗口，或慢放时从历史读出的窗口（供 X-Y / 李萨如与 Toybox）
     juce::Array<float> snapshotL;
     juce::Array<float> snapshotR;
-    // snapshotL[0] 的绝对样本索引：抽点渲染按它对齐相位，慢放时画面不会在
-    //   几种抽点形状之间来回闪（见 buildGlSnapshot 的 pushWave）
     juce::int64 snapshotBaseIndex = 0;
+
+    // 连续音高同步引擎 + 波形绘制缓冲（UI 线程独占使用）
+    y2k::osc::OscilloscopeSync liveSync;
+    std::uint64_t lastIngestedOscTotal = 0;
+    bool          hasIngestedOsc       = false;
+
+    std::unique_ptr<y2k::osc::OscilloscopeSync> holdSync;
+    std::uint64_t holdSyncCursor = 0;
+    double        holdEndExact   = 0.0;
+
+    std::vector<float> waveTraceL;
+    std::vector<float> waveTraceR;
+    y2k::osc::OscilloscopeSync::TraceResult waveTraceInfo {};
+    juce::uint64 waveTraceGen          = 0;
+    juce::uint64 lastDrawnWaveTraceGen = 0;
 
     // 三频段分离结果（与 snapshot 同长；仅 xyBandActive 时有效）
     y2k::bands::BandSplitter splitter;

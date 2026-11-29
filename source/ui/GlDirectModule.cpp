@@ -926,29 +926,70 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
             float nextStartOx = endOx;
             float nextStartOy = endOy;
             float nextNx = prevNx, nextNy = prevNy;
+            bool  emitRoundCap = false;
+            float capA0 = 0.0f, capDAng = 0.0f;
 
             if (i2 < count)
             {
                 nextNx = -(p2.y - p1.y) / nextLen;
                 nextNy =  (p2.x - p1.x) / nextLen;
-                const float mx = prevNx + nextNx;
-                const float my = prevNy + nextNy;
-                const float mlen = std::sqrt (mx * mx + my * my);
-                if (mlen > 1.0e-4f)
+                const float segDot = prevNx * nextNx + prevNy * nextNy;
+
+                if (segDot >= 0.70f)
                 {
-                    const float ux = mx / mlen;
-                    const float uy = my / mlen;
-                    const float dot = ux * prevNx + uy * prevNy;
-                    const float miterScale = halfW / juce::jmax (0.45f, dot);
-                    endOx = ux * miterScale;
-                    endOy = uy * miterScale;
-                    nextStartOx = endOx;
-                    nextStartOy = endOy;
+                    // 缓弯（<45°）：安全限幅斜接（<= 1.08 * halfW），无接缝、无尖刺
+                    const float mx = prevNx + nextNx;
+                    const float my = prevNy + nextNy;
+                    const float mlen = std::sqrt (mx * mx + my * my);
+                    if (mlen > 1.0e-4f)
+                    {
+                        const float ux = mx / mlen;
+                        const float uy = my / mlen;
+                        const float dot = ux * prevNx + uy * prevNy;
+                        const float miterScale = halfW / juce::jmax (0.90f, dot);
+                        endOx = ux * miterScale;
+                        endOy = uy * miterScale;
+                        nextStartOx = endOx;
+                        nextStartOy = endOy;
+                    }
+                    else
+                    {
+                        nextStartOx = nextNx * halfW;
+                        nextStartOy = nextNy * halfW;
+                    }
                 }
                 else
                 {
+                    // 急弯 / 锐峰（>=45°）：绝不做斜接拉伸（旧 miterScale 会把急弯尖峰捏扁成 0px 并拉出 2.22x 飞刺），
+                    // 改用恒定法向宽度的平切端面 + 外侧圆角弧帽，保持所有角度等宽稳定。
+                    endOx       = prevNx * halfW;
+                    endOy       = prevNy * halfW;
                     nextStartOx = nextNx * halfW;
                     nextStartOy = nextNy * halfW;
+
+                    const float t0x =  prevNy, t0y = -prevNx;
+                    const float t1x =  nextNy, t1y = -nextNx;
+                    const float tCross = t0x * t1y - t0y * t1x;
+                    if (std::abs (tCross) > 1.0e-5f)
+                    {
+                        constexpr float kPi    = juce::MathConstants<float>::pi;
+                        constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+                        const float sign = (tCross > 0.0f) ? -1.0f : 1.0f;
+                        capA0 = std::atan2 (sign * prevNy, sign * prevNx);
+                        const float capA1 = std::atan2 (sign * nextNy, sign * nextNx);
+                        capDAng = capA1 - capA0;
+                        if (tCross > 0.0f)
+                        {
+                            if (capDAng < 0.0f) capDAng += kTwoPi;
+                            capDAng = juce::jlimit (0.0f, kPi, capDAng);
+                        }
+                        else
+                        {
+                            if (capDAng > 0.0f) capDAng -= kTwoPi;
+                            capDAng = juce::jlimit (-kPi, 0.0f, capDAng);
+                        }
+                        emitRoundCap = (std::abs (capDAng) > 0.05f);
+                    }
                 }
             }
 
@@ -962,6 +1003,25 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
                 x1a, y1a, rr, gg, bb, aa,  x1b, y1b, rr, gg, bb, aa,  x0b, y0b, rr, gg, bb, aa,
             };
             v.insert (v.end(), quad, quad + 36);
+
+            if (emitRoundCap)
+            {
+                const int steps = (std::abs (capDAng) > 1.55f) ? 3 : 2;
+                float c0 = std::cos (capA0), s0 = std::sin (capA0);
+                for (int s = 1; s <= steps; ++s)
+                {
+                    const float ang = capA0 + capDAng * ((float) s / (float) steps);
+                    const float c1  = std::cos (ang), s1 = std::sin (ang);
+                    const float tri[18] = {
+                        p1.x, p1.y, rr, gg, bb, aa,
+                        p1.x + c0 * halfW, p1.y + s0 * halfW, rr, gg, bb, aa,
+                        p1.x + c1 * halfW, p1.y + s1 * halfW, rr, gg, bb, aa,
+                    };
+                    v.insert (v.end(), tri, tri + 18);
+                    c0 = c1;
+                    s0 = s1;
+                }
+            }
 
             if (i2 >= count)
                 break;

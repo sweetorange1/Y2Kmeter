@@ -2902,8 +2902,8 @@ public:
 
     void themeChanged() override
     {
-        // 便签可能含中文等字符：用系统字体，而不是只有拉丁字形的像素字体
-        styleEditor (editor, juce::Font (juce::FontOptions (fontSize)));
+        // 便签可能含中文等字符：使用显式非 PingFang CJK 回退字体（规避 macOS 空白字形回归）
+        styleEditor (editor, PinkXP::getNoteFont (fontSize));
         editor.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         editor.setTextToShowWhenEmpty (y2k::tr ("Type a note..."), inkOnContent().withAlpha (0.35f));
         resized();

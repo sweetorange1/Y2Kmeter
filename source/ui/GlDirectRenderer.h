@@ -815,6 +815,30 @@ public:
                 const GLint texFilter = snap->texLinear ? GL_LINEAR : GL_NEAREST;
                 const GLint wrapT     = snap->texWrapRepeatT ? GL_REPEAT : GL_CLAMP_TO_EDGE;
 
+                struct ScopedUnpackReset
+                {
+                    GLint prevAlign  = 4;
+                   #if ! JUCE_OPENGL_ES
+                    GLint prevRowLen = 0;
+                   #endif
+                    ScopedUnpackReset() noexcept
+                    {
+                        glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevAlign);
+                        glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+                       #if ! JUCE_OPENGL_ES
+                        glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevRowLen);
+                        glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
+                       #endif
+                    }
+                    ~ScopedUnpackReset() noexcept
+                    {
+                        glPixelStorei (GL_UNPACK_ALIGNMENT, prevAlign);
+                       #if ! JUCE_OPENGL_ES
+                        glPixelStorei (GL_UNPACK_ROW_LENGTH, prevRowLen);
+                       #endif
+                    }
+                };
+
                 if (needFullUpload && ! snap->texPixels.empty() && snap->texPixels.size() >= requiredPixels)
                 {
                     const bool hadTex = (gpu.glTex != 0);
@@ -823,6 +847,8 @@ public:
                     if (gpu.glTex != 0)
                     {
                         Y2K_DIAG_PHASE ("gl:TexImage2D (module texture upload)");
+                        const ScopedUnpackReset unpackGuard;
+                        juce::ignoreUnused (unpackGuard);
                         glBindTexture (GL_TEXTURE_2D, gpu.glTex);
                         if (hadTex && gpu.glTexW == snap->texW && gpu.glTexH == snap->texH)
                         {
@@ -850,6 +876,8 @@ public:
                          && gpu.glTex != 0 && gpu.glTexW == snap->texW && gpu.glTexH == snap->texH)
                 {
                     Y2K_DIAG_PHASE ("gl:TexSubImage2D (module incremental patch)");
+                    const ScopedUnpackReset unpackGuard;
+                    juce::ignoreUnused (unpackGuard);
                     glBindTexture (GL_TEXTURE_2D, gpu.glTex);
                     for (const auto& patch : snap->texRowPatches)
                     {

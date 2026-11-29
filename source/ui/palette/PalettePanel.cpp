@@ -5,6 +5,7 @@
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/i18n/Localisation.h"
+#include <cstdio>
 
 namespace
 {

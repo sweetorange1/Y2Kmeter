@@ -1371,8 +1371,7 @@ namespace VuNeedleDetail
 // ============================================================================
 void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
 {
-    auto inner = dialArea.reduced (6);
-    if (inner.getWidth() < 36 || inner.getHeight() < 28)
+    if (dialArea.getWidth() < 36 || dialArea.getHeight() < 28)
         return;
 
     const bool darkCanvas = VuNeedleDetail::isDarkCanvas();
@@ -1381,8 +1380,8 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
     dialGeom.angleStart = aStart;
     dialGeom.angleEnd   = aEnd;
 
-    // Studio Dial: ALWAYS one unified dial (coaxial dual needles in Stereo L/R, single needle + badge in L/R).
-    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 22.0f : 4.0f;
+    // Studio Dial: ALWAYS one unified edge-to-edge dial filling the entire module display area.
+    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 24.0f : 10.0f;
     const float minDb  = minDisplayDb();
     const float maxDb  = maxDisplayDb();
     const float aWarn  = needleAngleFor (warnDbfs);
@@ -1391,18 +1390,19 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
     std::vector<VuScaleTick> ticks;
     getScaleTicks (ticks);
 
-    auto drawOneStudioFace = [&] (juce::Rectangle<float> pane,
+    auto drawOneStudioFace = [&] (juce::Rectangle<int> faceI,
                                   float liveDb,
                                   const char* channelTag,
                                   juce::Point<float>& outPivot,
                                   float& outR,
                                   float& outNeedleLen) -> bool
     {
-        const float topPad = 5.0f;
-        const float sidePad = 6.0f;
+        const auto pane = faceI.toFloat();
+        const float topPad = 10.0f;
+        const float sidePad = 10.0f;
         const float availW = pane.getWidth() - sidePad * 2.0f;
         const float availH = pane.getHeight() - topPad - readoutReserve;
-        const float R = juce::jmin (availW * 0.5f - 3.0f, availH - 5.0f);
+        const float R = juce::jmin (availW * 0.5f - 2.0f, availH - 4.0f);
         if (R < 18.0f)
             return false;
 
@@ -1421,20 +1421,16 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
 
         if (VuNeedleDetail::isPixelHardware())
         {
-            // ---- Pixel XP Studio Face: Win95 recessed bay + stepped Bayer backlight + clean anti-aliased dial arcs ----
+            // ---- Pixel XP Studio Face: Full-display Win95 sunken dial + stepped Bayer backlight ----
             const int icx = juce::roundToInt (cx);
             const int icy = juce::roundToInt (cy);
             const int iR  = juce::roundToInt (R);
-            const int pad = 4;
-            const int lip = juce::jlimit (3, 5, juce::roundToInt (R * 0.05f));
-            const juce::Rectangle<int> plateRect (icx - iR - pad, icy - iR - pad,
-                                                  (iR + pad) * 2, iR + pad + lip);
             const juce::Colour plateBg = darkCanvas
-                                             ? PinkXP::content.darker (0.28f)
+                                             ? PinkXP::content.darker (0.24f)
                                              : PinkXP::content.interpolatedWith (PinkXP::pink50, 0.25f);
-            PinkXP::drawSunken (g, plateRect, plateBg);
+            PinkXP::drawSunken (g, faceI, plateBg);
 
-            const auto innerWell = plateRect.reduced (2);
+            const auto innerWell = faceI.reduced (2);
             const float fcx = (float) icx;
             const float fcy = (float) icy;
             const float railW    = juce::jlimit (2.0f, 3.4f, R * 0.031f);
@@ -1450,7 +1446,8 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
 
                 if (liveDb >= warnDbfs && aEnd > aWarn + 0.02f)
                 {
-                    // Clean overload highlight strictly behind the red danger arc (zero top bezel bleed)
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.reduceClipRegion (innerWell);
                     auto redArc = VuNeedleDetail::makeArcPath (fcx, fcy, rRail, aWarn, aEnd);
                     g.setColour (alertC.withAlpha (darkCanvas ? 0.26f : 0.18f));
                     g.strokePath (redArc, juce::PathStrokeType (railW + 5.5f, juce::PathStrokeType::curved,
@@ -1460,10 +1457,12 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
 
             const juce::Colour inkCol = PinkXP::readableInkOn (plateBg);
 
-            // Clean anti-aliased outer hairline rail
+            // Clean anti-aliased outer hairline rail + subtle baseline beneath pivot
             g.setColour (inkCol.withAlpha (darkCanvas ? 0.30f : 0.34f));
             g.strokePath (VuNeedleDetail::makeArcPath (fcx, fcy, (float) iR, aStart, aEnd),
                           juce::PathStrokeType (0.9f));
+            g.setColour (inkCol.withAlpha (darkCanvas ? 0.18f : 0.22f));
+            g.drawLine (fcx - (float) iR, fcy + 1.0f, fcx + (float) iR, fcy + 1.0f, 1.0f);
 
             // Smooth graduated primary color rail up to warnDbfs
             const float safeEnd = juce::jmin (aEnd, aWarn);
@@ -1558,7 +1557,7 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
             return true;
         }
 
-        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Recessed dial plate ----
+        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Full-display unified dial plate ----
         const bool isChrome = VuNeedleDetail::isBrushedMetal();
         const bool isGlass  = VuNeedleDetail::isGlassDome();
         const bool isNeon   = VuNeedleDetail::isNeonRings();
@@ -1574,22 +1573,17 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
         plate.closeSubPath();
 
         juce::Colour inkCol = PinkXP::ink;
-        const int icx  = juce::roundToInt (cx);
-        const int icy  = juce::roundToInt (cy);
-        const int iR   = juce::roundToInt (plateR);
-        const int iLip = juce::jmax (3, juce::roundToInt (lipDrop) + 1);
-        const juce::Rectangle<int> bayRect (icx - iR - 2, icy - iR - 2,
-                                            (iR + 2) * 2, iR + 2 + iLip);
 
         if (isChrome)
         {
-            // CNC milled rectangular brushed-metal instrument bay + engraved inner semicircle rim
+            // Full-display CNC milled brushed-metal dial face + engraved inner semicircle rim
             const juce::Colour bayBg = darkCanvas
                                            ? PinkXP::content.interpolatedWith (juce::Colour (0xff1c202a), 0.45f)
                                            : PinkXP::content.interpolatedWith (juce::Colour (0xffe8edf4), 0.40f);
-            VuNeedleDetail::drawMachinedPlateBezel (g, bayRect, bayBg, darkCanvas);
+            VuNeedleDetail::drawMachinedPlateBezel (g, faceI, bayBg, darkCanvas);
+            inkCol = PinkXP::readableInkOn (bayBg);
 
-            const auto bayIn = bayRect.reduced (2);
+            const auto bayIn = faceI.reduced (2);
             if (backlight_ && ! bayIn.isEmpty())
             {
                 juce::Graphics::ScopedSaveState ss (g);
@@ -1600,7 +1594,7 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
                 juce::ColourGradient lampGrad (lampTint.withAlpha (darkCanvas ? 0.22f : 0.14f),
                                                cx, cy - R * 0.12f,
                                                lampTint.withAlpha (0.0f),
-                                               cx, cy - plateR * 1.08f, true);
+                                               cx, cy - plateR * 1.15f, true);
                 g.setGradientFill (lampGrad);
                 g.fillRect (bayIn);
 
@@ -1616,26 +1610,23 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
                 }
             }
 
-            // Crisp machined semicircular chrome bezel engraving inside bay
-            g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.22f)
-                                    : PinkXP::shdw.withAlpha (0.48f));
+            g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.20f)
+                                    : PinkXP::shdw.withAlpha (0.42f));
             g.strokePath (plate, juce::PathStrokeType (1.0f));
         }
         else if (isGlass)
         {
-            // Frosted Glass: rounded 6px acrylic instrument bay + convex glass dome reflection across upper ~38%
+            // Full-display Frosted Glass dial + convex glass dome reflection across upper ~38%
             const juce::Colour glassBg = darkCanvas
                                              ? PinkXP::content.interpolatedWith (juce::Colour (0xff1a2234), 0.48f)
                                              : PinkXP::content.interpolatedWith (juce::Colours::white, 0.38f);
-            PinkXP::Craft::drawPanelWell (g, bayRect, glassBg, PinkXP::WellKind::card);
+            PinkXP::Craft::drawPanelWell (g, faceI, glassBg, PinkXP::WellKind::canvas);
             inkCol = PinkXP::readableInkOn (glassBg);
 
-            const auto bayF = bayRect.toFloat().reduced (1.5f);
-            juce::Path glassClip;
-            glassClip.addRoundedRectangle (bayF, 5.0f);
+            const auto bayF = pane.reduced (1.5f);
             {
                 juce::Graphics::ScopedSaveState ss (g);
-                g.reduceClipRegion (glassClip);
+                g.reduceClipRegion (bayF.toNearestInt());
 
                 if (backlight_)
                 {
@@ -1643,7 +1634,7 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
                     juce::ColourGradient lampGrad (lampTint.withAlpha (darkCanvas ? 0.22f : 0.15f),
                                                    cx, cy - R * 0.12f,
                                                    lampTint.withAlpha (0.0f),
-                                                   cx, cy - plateR * 1.06f, true);
+                                                   cx, cy - plateR * 1.15f, true);
                     g.setGradientFill (lampGrad);
                     g.fillRect (bayF);
                 }
@@ -1651,26 +1642,25 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
                 VuNeedleDetail::drawGlassDomeReflection (g, bayF, darkCanvas);
             }
 
-            // Delicate semicircular inner crystal rim
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.62f));
+            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.58f));
             g.strokePath (plate, juce::PathStrokeType (1.0f));
         }
         else if (isNeon)
         {
-            // Neon Cyber: theme-respecting HUD bay framed by double-pass glowing neon tube bezel
+            // Full-display Neon Cyber dial framed by double-pass glowing neon tube bezel
             const juce::Colour neonBg = VuNeedleDetail::neonSurfaceBg (darkCanvas);
-            VuNeedleDetail::drawNeonDoubleBezel (g, bayRect.toFloat(), PinkXP::sel, neonBg);
+            VuNeedleDetail::drawNeonDoubleBezel (g, pane, PinkXP::sel, neonBg);
             inkCol = PinkXP::readableInkOn (neonBg);
 
             if (backlight_)
             {
                 juce::Graphics::ScopedSaveState ss (g);
-                g.reduceClipRegion (bayRect.reduced (2));
+                g.reduceClipRegion (faceI.reduced (2));
                 const juce::Colour aura = PinkXP::sel;
                 juce::ColourGradient gAura (aura.withAlpha (darkCanvas ? 0.20f : 0.13f), cx, cy,
-                                            aura.withAlpha (0.0f),  cx, cy - plateR * 1.05f, true);
+                                            aura.withAlpha (0.0f),  cx, cy - plateR * 1.15f, true);
                 g.setGradientFill (gAura);
-                g.fillRect (bayRect.reduced (2));
+                g.fillRect (faceI.reduced (2));
             }
 
             g.setColour (PinkXP::sel.withAlpha (darkCanvas ? 0.34f : 0.42f));
@@ -1678,12 +1668,12 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
         }
         else if (isCrt)
         {
-            // CRT Terminal: 0px square Tektronix oscilloscope bay + subtle crosshair reticle
+            // Full-display CRT Terminal Tektronix oscilloscope face + subtle crosshair reticle
             const juce::Colour tubeBg = darkCanvas ? PinkXP::content.darker (0.28f)
                                                    : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
             const juce::Colour phosC  = darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.20f)
                                                    : PinkXP::sel.darker (0.22f);
-            VuNeedleDetail::drawCrtTektronixBezel (g, bayRect, phosC, tubeBg, true);
+            VuNeedleDetail::drawCrtTektronixBezel (g, faceI, phosC, tubeBg, true);
             inkCol = PinkXP::readableInkOn (tubeBg);
 
             g.setColour (phosC.withAlpha (0.36f));
@@ -1692,57 +1682,62 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
         else
         {
             const juce::Colour centerCol = darkCanvas
-                                               ? PinkXP::content.interpolatedWith (juce::Colour (0xff262832), 0.35f)
+                                               ? PinkXP::content.interpolatedWith (juce::Colour (0xff262832), 0.38f)
                                                : PinkXP::content.brighter (0.14f);
             const juce::Colour edgeCol   = darkCanvas
                                                ? PinkXP::content.darker (0.42f)
                                                : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.24f);
-            juce::ColourGradient plateGrad (centerCol, cx, cy - R * 0.15f,
-                                            edgeCol,   cx, cy - plateR, true);
-            g.setGradientFill (plateGrad);
-            g.fillPath (plate);
+            PinkXP::Craft::drawPanelWell (g, faceI, edgeCol, PinkXP::WellKind::canvas);
+            inkCol = PinkXP::readableInkOn (centerCol);
 
-            // ---- Backlight radial lamp glow + upper glass crescent ----
-            if (backlight_)
+            const auto innerFace = faceI.reduced (1);
+            if (! innerFace.isEmpty())
             {
                 juce::Graphics::ScopedSaveState ss (g);
-                g.reduceClipRegion (plate);
+                g.reduceClipRegion (innerFace);
 
-                const juce::Colour lampTint = vuPaletteColour (0.70f, -6.0f, darkCanvas)
-                                                  .interpolatedWith (juce::Colour (0xffffebd0), darkCanvas ? 0.26f : 0.38f);
-                juce::ColourGradient lampGrad (lampTint.withAlpha (darkCanvas ? 0.24f : 0.17f),
-                                               cx, cy - R * 0.10f,
-                                               lampTint.withAlpha (0.0f),
-                                               cx, cy - plateR * 1.06f, true);
-                lampGrad.addColour (0.55, lampTint.withAlpha (darkCanvas ? 0.10f : 0.07f));
-                g.setGradientFill (lampGrad);
-                g.fillPath (plate);
+                const float outerRad = std::hypot (pane.getWidth() * 0.55f, pane.getHeight() * 0.72f);
+                juce::ColourGradient plateGrad (centerCol, cx, cy - R * 0.15f,
+                                                edgeCol,   cx, cy - outerRad, true);
+                g.setGradientFill (plateGrad);
+                g.fillRect (innerFace);
 
-                // Live overload warm blush when clipping
-                if (liveDb >= warnDbfs && aEnd > aWarn + 0.02f)
+                // ---- Backlight radial lamp glow + upper glass crescent ----
+                if (backlight_)
                 {
-                    const auto redCentre = VuNeedleDetail::arcPoint (pivot, R * 0.72f, 0.5f * (aWarn + aEnd));
-                    juce::ColourGradient redGlow (alertC.withAlpha (darkCanvas ? 0.24f : 0.16f),
-                                                  redCentre.x, redCentre.y,
-                                                  alertC.withAlpha (0.0f),
-                                                  redCentre.x + R * 0.48f, redCentre.y, true);
-                    g.setGradientFill (redGlow);
-                    g.fillPath (plate);
+                    const juce::Colour lampTint = vuPaletteColour (0.70f, -6.0f, darkCanvas)
+                                                      .interpolatedWith (juce::Colour (0xffffebd0), darkCanvas ? 0.26f : 0.38f);
+                    juce::ColourGradient lampGrad (lampTint.withAlpha (darkCanvas ? 0.24f : 0.17f),
+                                                   cx, cy - R * 0.10f,
+                                                   lampTint.withAlpha (0.0f),
+                                                   cx, cy - outerRad * 1.05f, true);
+                    lampGrad.addColour (0.55, lampTint.withAlpha (darkCanvas ? 0.10f : 0.07f));
+                    g.setGradientFill (lampGrad);
+                    g.fillRect (innerFace);
+
+                    if (liveDb >= warnDbfs && aEnd > aWarn + 0.02f)
+                    {
+                        const auto redCentre = VuNeedleDetail::arcPoint (pivot, R * 0.72f, 0.5f * (aWarn + aEnd));
+                        juce::ColourGradient redGlow (alertC.withAlpha (darkCanvas ? 0.24f : 0.16f),
+                                                      redCentre.x, redCentre.y,
+                                                      alertC.withAlpha (0.0f),
+                                                      redCentre.x + R * 0.52f, redCentre.y, true);
+                        g.setGradientFill (redGlow);
+                        g.fillRect (innerFace);
+                    }
+
+                    const float rGlare = plateR * 0.91f;
+                    auto glareArc = VuNeedleDetail::makeArcPath (cx, cy, rGlare, -1.28f, -0.14f);
+                    g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.09f : 0.34f));
+                    g.strokePath (glareArc, juce::PathStrokeType (juce::jlimit (1.6f, 3.2f, R * 0.032f),
+                                                                  juce::PathStrokeType::curved,
+                                                                  juce::PathStrokeType::rounded));
                 }
 
-                // Subtle curved glass highlight crescent along top-left arc
-                const float rGlare = plateR * 0.91f;
-                auto glareArc = VuNeedleDetail::makeArcPath (cx, cy, rGlare, -1.28f, -0.14f);
-                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.09f : 0.34f));
-                g.strokePath (glareArc, juce::PathStrokeType (juce::jlimit (1.6f, 3.2f, R * 0.032f),
-                                                              juce::PathStrokeType::curved,
-                                                              juce::PathStrokeType::rounded));
+                g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.14f)
+                                        : PinkXP::ink.withAlpha (0.22f));
+                g.strokePath (plate, juce::PathStrokeType (1.1f));
             }
-
-            // Subtle inner recessed rim border on the plate
-            g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.14f)
-                                    : PinkXP::ink.withAlpha (0.24f));
-            g.strokePath (plate, juce::PathStrokeType (1.25f));
         }
 
         // ---- Double-rail arc scale ----
@@ -1866,7 +1861,7 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
         juce::Point<float> piv;
         float R = 0.0f, nLen = 0.0f;
         const float liveDb = activeSingleDbfs();
-        if (drawOneStudioFace (inner.toFloat(), liveDb, activeChannelTag(), piv, R, nLen))
+        if (drawOneStudioFace (dialArea, liveDb, activeChannelTag(), piv, R, nLen))
         {
             dialGeom.valid     = true;
             dialGeom.dualSide  = false;
@@ -1884,8 +1879,7 @@ void VuMeterModule::drawNeedleStudioDial (juce::Graphics& g, juce::Rectangle<int
 // ============================================================================
 void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
 {
-    auto inner = dialArea.reduced (6);
-    if (inner.getWidth() < 44 || inner.getHeight() < 34)
+    if (dialArea.getWidth() < 44 || dialArea.getHeight() < 34)
         return;
 
     const bool darkCanvas = VuNeedleDetail::isDarkCanvas();
@@ -1893,7 +1887,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
     dialGeom.angleStart = -halfA;
     dialGeom.angleEnd   = +halfA;
 
-    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 18.0f : 4.0f;
+    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 22.0f : 8.0f;
     const float minDb  = minDisplayDb();
     const float maxDb  = maxDisplayDb();
     const float aWarn  = needleAngleFor (warnDbfs);
@@ -1902,7 +1896,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
     std::vector<VuScaleTick> ticks;
     getScaleTicks (ticks);
 
-    auto drawOneVintageFace = [&] (juce::Rectangle<float> pane,
+    auto drawOneVintageFace = [&] (juce::Rectangle<int> faceI,
                                    float liveDb,
                                    const char* channelTag,
                                    juce::Point<float>& outPivot,
@@ -1910,15 +1904,16 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
                                    float& outNeedleLen,
                                    float& outCapR) -> bool
     {
-        const float availW = pane.getWidth() - 10.0f;
-        const float availH = pane.getHeight() - readoutReserve - 6.0f;
+        const auto pane = faceI.toFloat();
+        const float availW = pane.getWidth() - 16.0f;
+        const float availH = pane.getHeight() - readoutReserve - 10.0f;
         if (availW < 36.0f || availH < 28.0f)
             return false;
 
         // Solve fan radius from width (pie wings at +/- (halfA + pad)) and height
         const float maxWingSin = std::sin (halfA + 0.19f); // ~0.847
-        const float R = 0.93f * juce::jmin ((availW * 0.5f - 8.0f) / maxWingSin,
-                                             availH - 11.0f);
+        const float R = 0.94f * juce::jmin ((availW * 0.5f - 6.0f) / maxWingSin,
+                                             availH - 10.0f);
         if (R < 26.0f)
             return false;
 
@@ -1928,7 +1923,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
         const float pad      = juce::jlimit (0.12f, 0.21f, 14.0f / R);
 
         const float cx = pane.getCentreX();
-        const float cy = pane.getY() + 3.0f + (availH - Rw) * 0.5f + Rw;
+        const float cy = pane.getY() + 6.0f + (availH - Rw) * 0.5f + Rw;
         const juce::Point<float> pivot { cx, cy };
 
         const float fontPx   = juce::jlimit (7.2f, 9.2f, R * 0.095f);
@@ -1948,21 +1943,11 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
 
         if (VuNeedleDetail::isPixelHardware())
         {
-            // ---- Pixel XP Vintage Fan Window: Win95 sunken rectangular bezel + Bayer LCD well + clean anti-aliased fan arcs ----
+            // ---- Pixel XP Vintage Fan Window: Full-display Win95 sunken LCD well + Bayer backlight ----
             const int icx = juce::roundToInt (cx);
             const int icy = juce::roundToInt (cy);
             const float fcx = (float) icx;
             const float fcy = (float) icy;
-
-            const int halfWinW = juce::jmin (juce::roundToInt (pane.getWidth() * 0.5f) - 2,
-                                             juce::roundToInt (Rw * std::sin (halfA + pad)) + 4);
-            const int winTop   = juce::jmax (juce::roundToInt (pane.getY()) + 1,
-                                             icy - juce::roundToInt (Rw) - 2);
-            const int winBot   = juce::jmin (juce::roundToInt (pane.getBottom() - readoutReserve) + 1,
-                                             icy + 2);
-            const juce::Rectangle<int> winRect (icx - halfWinW, winTop,
-                                                juce::jmax (12, halfWinW * 2),
-                                                juce::jmax (12, winBot - winTop));
 
             const bool warmTint = (colorMap_ == ColorMap::warmVu);
             const juce::Colour lcdBg = darkCanvas
@@ -1970,9 +1955,9 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
                                                        : PinkXP::content.interpolatedWith (juce::Colour (0xff24282e), 0.38f))
                                            : (warmTint ? juce::Colour (0xfff6ebd0)
                                                        : PinkXP::content.interpolatedWith (juce::Colour (0xfff9f5e4), 0.42f));
-            PinkXP::drawSunken (g, winRect, lcdBg);
+            PinkXP::drawSunken (g, faceI, lcdBg);
 
-            const auto winInner = winRect.reduced (2);
+            const auto winInner = faceI.reduced (2);
             if (! winInner.isEmpty())
             {
                 juce::Graphics::ScopedSaveState ss (g);
@@ -2144,7 +2129,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
             return true;
         }
 
-        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Framed pie-window bezel ----
+        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Full-display unified faceplate + fan aperture ----
         const bool isChrome = VuNeedleDetail::isBrushedMetal();
         const bool isGlass  = VuNeedleDetail::isGlassDome();
         const bool isNeon   = VuNeedleDetail::isNeonRings();
@@ -2156,33 +2141,59 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
         win.addPieSegment (cx - Rw, cy - Rw, Rw * 2.0f, Rw * 2.0f,
                            -halfA - pad, +halfA + pad, innerRatio);
 
-        const int halfWinW = juce::jmin (juce::roundToInt (pane.getWidth() * 0.5f) - 2,
-                                         juce::roundToInt (Rw * std::sin (halfA + pad)) + 5);
-        const int winTop   = juce::jmax (juce::roundToInt (pane.getY()) + 1,
-                                         juce::roundToInt (cy - Rw) - 3);
-        const int winBot   = juce::jmin (juce::roundToInt (pane.getBottom() - readoutReserve) + 1,
-                                         juce::roundToInt (cy) + 2);
-        const juce::Rectangle<int> frameRect (juce::roundToInt (cx) - halfWinW, winTop,
-                                              juce::jmax (16, halfWinW * 2),
-                                              juce::jmax (16, winBot - winTop));
+        // Dial face background plate colors (also used for unified full-display backdrop on Modern/Fluent)
+        juce::Colour inkCol = PinkXP::ink;
+        const bool warmTint = (colorMap_ == ColorMap::warmVu);
+        juce::Colour faceHi, faceLo;
+        if (isNeon)
+        {
+            faceHi = darkCanvas
+                         ? juce::Colour (0xff101424).interpolatedWith (PinkXP::sel, backlight_ ? 0.14f : 0.05f)
+                         : PinkXP::content.interpolatedWith (PinkXP::sel, backlight_ ? 0.08f : 0.03f);
+            faceLo = darkCanvas
+                         ? juce::Colour (0xff070910)
+                         : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.22f);
+            inkCol = PinkXP::readableInkOn (faceHi);
+        }
+        else if (isCrt)
+        {
+            faceHi = darkCanvas ? PinkXP::content.darker (0.24f)
+                                : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
+            faceLo = darkCanvas ? PinkXP::content.darker (0.38f)
+                                : PinkXP::content.interpolatedWith (PinkXP::sel, 0.10f);
+            inkCol = PinkXP::readableInkOn (faceHi);
+        }
+        else
+        {
+            faceHi = darkCanvas
+                         ? (warmTint ? juce::Colour (0xff2b2115)
+                                     : PinkXP::content.interpolatedWith (juce::Colour (0xff252730), 0.35f))
+                         : (warmTint ? juce::Colour (0xfffaf0d4)
+                                     : PinkXP::content.interpolatedWith (juce::Colour (0xfffffaf0), 0.35f));
+            faceLo = darkCanvas
+                         ? PinkXP::content.darker (0.45f)
+                         : (warmTint ? juce::Colour (0xffe5d3ab)
+                                     : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.20f));
+            inkCol = PinkXP::readableInkOn (faceHi);
+        }
 
         if (isChrome)
         {
             const juce::Colour metalBg = darkCanvas
                                              ? PinkXP::face.interpolatedWith (juce::Colour (0xff1d2028), 0.55f)
                                              : PinkXP::face.interpolatedWith (juce::Colour (0xffdce2ec), 0.35f);
-            VuNeedleDetail::drawMachinedPlateBezel (g, frameRect, metalBg, darkCanvas);
+            VuNeedleDetail::drawMachinedPlateBezel (g, faceI, metalBg, darkCanvas);
         }
         else if (isGlass)
         {
             const juce::Colour glassFrame = darkCanvas
-                                                ? PinkXP::face.interpolatedWith (juce::Colour (0xff1a2234), 0.50f)
-                                                : PinkXP::face.interpolatedWith (juce::Colours::white, 0.42f);
-            PinkXP::Craft::drawPanelWell (g, frameRect, glassFrame, PinkXP::WellKind::card);
+                                                ? PinkXP::content.interpolatedWith (juce::Colour (0xff1a2234), 0.50f)
+                                                : PinkXP::content.interpolatedWith (juce::Colours::white, 0.42f);
+            PinkXP::Craft::drawPanelWell (g, faceI, glassFrame, PinkXP::WellKind::canvas);
         }
         else if (isNeon)
         {
-            VuNeedleDetail::drawNeonDoubleBezel (g, frameRect.toFloat(), PinkXP::sel, VuNeedleDetail::neonSurfaceBg (darkCanvas));
+            VuNeedleDetail::drawNeonDoubleBezel (g, pane, PinkXP::sel, VuNeedleDetail::neonSurfaceBg (darkCanvas));
         }
         else if (isCrt)
         {
@@ -2190,51 +2201,31 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
                                                    : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
             const juce::Colour phosC  = darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.20f)
                                                    : PinkXP::sel.darker (0.22f);
-            VuNeedleDetail::drawCrtTektronixBezel (g, frameRect, phosC, tubeBg, true);
+            VuNeedleDetail::drawCrtTektronixBezel (g, faceI, phosC, tubeBg, true);
+        }
+        else
+        {
+            PinkXP::Craft::drawPanelWell (g, faceI, faceLo, PinkXP::WellKind::canvas);
+            const auto innerFace = faceI.reduced (1);
+            if (! innerFace.isEmpty())
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (innerFace);
+                const float outerRad = std::hypot (pane.getWidth() * 0.55f, pane.getHeight() * 0.72f);
+                juce::ColourGradient bgGrad (faceHi.interpolatedWith (faceLo, 0.40f), cx, cy - R * 0.35f,
+                                             faceLo, cx, cy - outerRad, true);
+                g.setGradientFill (bgGrad);
+                g.fillRect (innerFace);
+            }
         }
 
-        // Outer recessed bezel border halo
-        g.setColour (faceDark ? juce::Colours::black.withAlpha (0.55f)
-                              : PinkXP::ink.withAlpha (0.18f));
-        g.strokePath (win, juce::PathStrokeType (3.2f, juce::PathStrokeType::mitered,
+        // Outer recessed bezel border halo + illuminated fan aperture
+        g.setColour (faceDark ? juce::Colours::black.withAlpha (0.50f)
+                              : PinkXP::ink.withAlpha (0.16f));
+        g.strokePath (win, juce::PathStrokeType (2.8f, juce::PathStrokeType::mitered,
                                                  juce::PathStrokeType::butt));
 
-        // Dial face background plate (subtle warm vintage tint on warmVu; smoked dark in Neon; phosphor tube in CRT)
-        juce::Colour inkCol = PinkXP::ink;
         {
-            const bool warmTint = (colorMap_ == ColorMap::warmVu);
-            juce::Colour faceHi, faceLo;
-            if (isNeon)
-            {
-                faceHi = darkCanvas
-                             ? juce::Colour (0xff101424).interpolatedWith (PinkXP::sel, backlight_ ? 0.14f : 0.05f)
-                             : PinkXP::content.interpolatedWith (PinkXP::sel, backlight_ ? 0.08f : 0.03f);
-                faceLo = darkCanvas
-                             ? juce::Colour (0xff070910)
-                             : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.22f);
-                inkCol = PinkXP::readableInkOn (faceHi);
-            }
-            else if (isCrt)
-            {
-                faceHi = darkCanvas ? PinkXP::content.darker (0.24f)
-                                    : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
-                faceLo = darkCanvas ? PinkXP::content.darker (0.38f)
-                                    : PinkXP::content.interpolatedWith (PinkXP::sel, 0.10f);
-                inkCol = PinkXP::readableInkOn (faceHi);
-            }
-            else
-            {
-                faceHi = darkCanvas
-                             ? (warmTint ? juce::Colour (0xff2b2115)
-                                         : PinkXP::content.interpolatedWith (juce::Colour (0xff252730), 0.35f))
-                             : (warmTint ? juce::Colour (0xfffaf0d4)
-                                         : PinkXP::content.interpolatedWith (juce::Colour (0xfffffaf0), 0.35f));
-                faceLo = darkCanvas
-                             ? PinkXP::content.darker (0.45f)
-                             : (warmTint ? juce::Colour (0xffe5d3ab)
-                                         : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.20f));
-                inkCol = PinkXP::readableInkOn (faceHi);
-            }
             juce::ColourGradient faceGrad (faceHi, cx, cy - R * 0.35f,
                                            faceLo, cx, cy - Rw, true);
             g.setGradientFill (faceGrad);
@@ -2478,7 +2469,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
         juce::Point<float> piv;
         float R = 0.0f, nLen = 0.0f, capR = 0.0f;
         const float liveDb = activeSingleDbfs();
-        if (drawOneVintageFace (inner.toFloat(), liveDb, activeChannelTag(), piv, R, nLen, capR))
+        if (drawOneVintageFace (dialArea, liveDb, activeChannelTag(), piv, R, nLen, capR))
         {
             dialGeom.valid     = true;
             dialGeom.dualSide  = false;
@@ -2496,8 +2487,7 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
 // ============================================================================
 void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
 {
-    auto inner = dialArea.reduced (5);
-    if (inner.getWidth() < 40 || inner.getHeight() < 34)
+    if (dialArea.getWidth() < 40 || dialArea.getHeight() < 34)
         return;
 
     const bool darkCanvas = VuNeedleDetail::isDarkCanvas();
@@ -2506,7 +2496,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
     dialGeom.angleStart = aStart;
     dialGeom.angleEnd   = aEnd;
 
-    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 18.0f : 4.0f;
+    const float readoutReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 21.0f : 8.0f;
     const float minDb  = minDisplayDb();
     const float maxDb  = maxDisplayDb();
     const float aWarn  = needleAngleFor (warnDbfs);
@@ -2515,7 +2505,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
     std::vector<VuScaleTick> ticks;
     getScaleTicks (ticks);
 
-    auto drawOneDualArcFace = [&] (juce::Rectangle<float> pane,
+    auto drawOneDualArcFace = [&] (juce::Rectangle<int> faceI,
                                    float primaryDb,
                                    float secondaryDb,
                                    bool coaxialStereo,
@@ -2526,16 +2516,17 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
                                    float& outR,
                                    float& outNeedleLen) -> bool
     {
-        const float availW = pane.getWidth() - 8.0f;
-        const float availH = pane.getHeight() - readoutReserve - 6.0f;
+        const auto pane = faceI.toFloat();
+        const float availW = pane.getWidth() - 16.0f;
+        const float availH = pane.getHeight() - readoutReserve - 10.0f;
         // Flat-bottomed circular pod spans 1.0*R above pivot and 0.62*R below pivot -> height = 1.62*R
-        const float R = juce::jmin (availW * 0.5f - 4.0f, (availH - 4.0f) / 1.62f);
+        const float R = juce::jmin (availW * 0.5f - 2.0f, (availH - 2.0f) / 1.62f);
         if (R < 20.0f)
             return false;
 
         const float cx = pane.getCentreX();
         const float podH = R * 1.62f;
-        const float cy = pane.getY() + 3.0f + (availH - podH) * 0.5f + R;
+        const float cy = pane.getY() + 6.0f + (availH - podH) * 0.5f + R;
         const juce::Point<float> pivot { cx, cy };
 
         const float arcW = juce::jlimit (4.0f, 8.2f, R * 0.105f);
@@ -2544,32 +2535,24 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
 
         if (VuNeedleDetail::isPixelHardware())
         {
-            // ---- Pixel XP Dual Arc: Win95 sunken gauge pod + crisp smooth segmented LED ring blocks! ----
+            // ---- Pixel XP Dual Arc: Full-display Win95 sunken dial + crisp segmented LED ring blocks ----
             const int icx = juce::roundToInt (cx);
             const int icy = juce::roundToInt (cy);
             const int iR  = juce::roundToInt (R);
             const float fcx = (float) icx;
             const float fcy = (float) icy;
 
-            const int podHalfW = juce::jmin (juce::roundToInt (pane.getWidth() * 0.5f) - 2, iR + 4);
-            const int podTop   = juce::jmax (juce::roundToInt (pane.getY()) + 1, icy - iR - 4);
-            const int podBot   = juce::jmin (juce::roundToInt (pane.getBottom() - readoutReserve) + 1,
-                                             icy + juce::roundToInt (R * 0.62f) + 3);
-            const juce::Rectangle<int> podRect (icx - podHalfW, podTop,
-                                                juce::jmax (16, podHalfW * 2),
-                                                juce::jmax (16, podBot - podTop));
-
             const juce::Colour wellBg = darkCanvas
-                                            ? PinkXP::content.darker (0.38f)
+                                            ? PinkXP::content.darker (0.34f)
                                             : PinkXP::content.interpolatedWith (PinkXP::pink100, 0.18f);
             const juce::Colour inkCol    = PinkXP::readableInkOn (wellBg);
             const juce::Colour hotNumCol = darkCanvas ? alertC : alertC.darker (0.20f);
 
             if (! chromaKey)
             {
-                PinkXP::drawSunken (g, podRect, wellBg);
+                PinkXP::drawSunken (g, faceI, wellBg);
 
-                const auto podInner = podRect.reduced (2);
+                const auto podInner = faceI.reduced (2);
                 if (backlight_ && ! podInner.isEmpty())
                 {
                     const juce::Colour auraCol = vuPaletteColour (0.62f, -8.0f, darkCanvas);
@@ -2810,175 +2793,170 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
             return true;
         }
 
-        // ---- Smooth, Chrome, Glass, Neon & CRT skins (& ChromaKey live trail only) ----
+        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Full-display unified dial face ----
         const bool  isChrome = VuNeedleDetail::isBrushedMetal();
         const bool  isGlass  = VuNeedleDetail::isGlassDome();
         const bool  isNeon   = VuNeedleDetail::isNeonRings();
         const bool  isCrt    = VuNeedleDetail::isCrtVector();
         const bool  faceDark = darkCanvas;
-        const float bezelR   = R + (isChrome ? 4.2f : (isGlass ? 3.8f : 3.0f));
-        const float chordA   = 2.26f; // ~129.5 deg -> sleek flat-bottomed hi-fi pod
+        const float chordA   = 2.26f; // ~129.5 deg -> sleek flat-bottomed hi-fi gauge rim
 
         juce::Colour inkCol = PinkXP::ink;
 
         if (! chromaKey)
         {
-            juce::Path pod;
-            pod.addCentredArc (cx, cy, bezelR, bezelR, 0.0f, -chordA, +chordA, true);
-            pod.closeSubPath();
+            juce::Path gaugeRim;
+            gaugeRim.addCentredArc (cx, cy, R + 1.2f, R + 1.2f, 0.0f, -chordA, +chordA, true);
+            gaugeRim.closeSubPath();
 
             if (isCrt)
             {
-                // 0px square Tektronix vector gauge frame + subtle crosshair reticle
-                const int podHalfW = juce::jmin (juce::roundToInt (pane.getWidth() * 0.5f) - 2, juce::roundToInt (R) + 4);
-                const int podTop   = juce::jmax (juce::roundToInt (pane.getY()) + 1, juce::roundToInt (cy - R) - 4);
-                const int podBot   = juce::jmin (juce::roundToInt (pane.getBottom() - readoutReserve) + 1,
-                                                 juce::roundToInt (cy + R * 0.62f) + 3);
-                const juce::Rectangle<int> podRect (juce::roundToInt (cx) - podHalfW, podTop,
-                                                    juce::jmax (16, podHalfW * 2),
-                                                    juce::jmax (16, podBot - podTop));
+                // Full-display 0px Tektronix vector scope face + crosshair reticle
                 const juce::Colour tubeBg = darkCanvas ? PinkXP::content.darker (0.28f)
                                                        : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
                 const juce::Colour phosC  = darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.20f)
                                                        : PinkXP::sel.darker (0.22f);
-                VuNeedleDetail::drawCrtTektronixBezel (g, podRect, phosC, tubeBg, true);
+                VuNeedleDetail::drawCrtTektronixBezel (g, faceI, phosC, tubeBg, true);
                 inkCol = PinkXP::readableInkOn (tubeBg);
 
                 g.setColour (phosC.withAlpha (0.55f));
-                g.strokePath (VuNeedleDetail::makeArcPath (cx, cy, R + 0.5f, -chordA, +chordA),
+                g.strokePath (VuNeedleDetail::makeArcPath (cx, cy, R + 0.8f, -chordA, +chordA),
                               juce::PathStrokeType (1.0f));
             }
-            else
+            else if (isNeon)
             {
-                if (isChrome)
-                {
-                    // CNC brushed circular aluminum instrument pod bezel
-                    const juce::Colour bHi  = darkCanvas ? juce::Colour (0xff9aa4b4) : juce::Colour (0xffffffff);
-                    const juce::Colour bMid = darkCanvas ? juce::Colour (0xff4a505e) : juce::Colour (0xffc0c8d6);
-                    const juce::Colour bLo  = darkCanvas ? juce::Colour (0xff161820) : juce::Colour (0xff5c6472);
-                    juce::ColourGradient bezelGrad (bHi, cx - bezelR * 0.45f, cy - bezelR,
-                                                    bLo, cx + bezelR * 0.45f, cy + bezelR * 0.65f, false);
-                    bezelGrad.addColour (0.44, bMid.interpolatedWith (juce::Colours::white, 0.18f));
-                    bezelGrad.addColour (0.52, bMid.darker (0.12f));
-                    g.setGradientFill (bezelGrad);
-                    g.fillPath (pod);
+                // Full-display Neon Cyber HUD dial + glowing circular gauge ring
+                const juce::Colour neonBg = VuNeedleDetail::neonSurfaceBg (darkCanvas);
+                VuNeedleDetail::drawNeonDoubleBezel (g, pane, PinkXP::sel, neonBg);
+                inkCol = PinkXP::readableInkOn (neonBg);
 
-                    g.setColour (PinkXP::dark.withAlpha (darkCanvas ? 0.85f : 0.65f));
-                    g.strokePath (pod, juce::PathStrokeType (1.1f));
-                    g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.46f : 0.78f));
-                    g.strokePath (VuNeedleDetail::makeArcPath (cx, cy, bezelR - 0.8f, -2.05f, -0.25f),
-                                  juce::PathStrokeType (1.2f));
-                }
-                else if (isGlass)
-                {
-                    // Frosted crystal circular acrylic bezel ring
-                    const juce::Colour bHi = darkCanvas ? juce::Colour (0xff6e7c96).withAlpha (0.85f)
-                                                        : juce::Colours::white.withAlpha (0.94f);
-                    const juce::Colour bLo = darkCanvas ? juce::Colour (0xff161c2c).withAlpha (0.92f)
-                                                        : PinkXP::pink200.interpolatedWith (juce::Colour (0xff9ab0ca), 0.45f);
-                    juce::ColourGradient bezelGrad (bHi, cx, cy - bezelR,
-                                                    bLo, cx, cy + bezelR * 0.64f, false);
-                    g.setGradientFill (bezelGrad);
-                    g.fillPath (pod);
-                    g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.48f : 0.86f));
-                    g.strokePath (pod, juce::PathStrokeType (1.1f));
-                }
-                else if (isNeon)
-                {
-                    // Synthwave turbine pod with double-pass glowing neon rim (respects dark & light themes!)
-                    g.setColour (VuNeedleDetail::neonSurfaceBg (darkCanvas));
-                    g.fillPath (pod);
-                    if (! VuNeedleDetail::isGreenScreen())
-                    {
-                        g.setColour (PinkXP::sel.withAlpha (darkCanvas ? 0.34f : 0.28f));
-                        g.strokePath (pod, juce::PathStrokeType (3.6f));
-                    }
-                    g.setColour (darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.36f)
-                                            : PinkXP::sel.darker (0.10f));
-                    g.strokePath (pod, juce::PathStrokeType (1.25f));
-                }
-                else
-                {
-                    const juce::Colour bezelHi = darkCanvas ? juce::Colour (0xff484c5a)
-                                                            : PinkXP::hl.interpolatedWith (juce::Colour (0xffd8dce6), 0.55f);
-                    const juce::Colour bezelLo = darkCanvas ? juce::Colour (0xff12141a)
-                                                            : PinkXP::shdw.interpolatedWith (juce::Colour (0xff8a8e9c), 0.55f);
-                    juce::ColourGradient bezelGrad (bezelHi, cx, cy - bezelR,
-                                                    bezelLo, cx, cy + bezelR * 0.64f, false);
-                    g.setGradientFill (bezelGrad);
-                    g.fillPath (pod);
-                }
-
-                // Recessed inner gauge well
-                juce::Path well;
-                well.addCentredArc (cx, cy, R + 0.5f, R + 0.5f, 0.0f, -chordA, +chordA, true);
-                well.closeSubPath();
-
-                {
-                    const juce::Colour wellCtr = (isNeon && darkCanvas)
-                                                     ? juce::Colour (0xff0e1222)
-                                                     : (darkCanvas
-                                                            ? PinkXP::content.interpolatedWith (juce::Colour (0xff1b1f2a), 0.45f)
-                                                            : PinkXP::content.brighter (0.12f));
-                    const juce::Colour wellRim = (isNeon && darkCanvas)
-                                                     ? juce::Colour (0xff05060c)
-                                                     : (darkCanvas
-                                                            ? juce::Colour (0xff07080c)
-                                                            : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.25f));
-                    juce::ColourGradient wellGrad (wellCtr, cx, cy,
-                                                   wellRim, cx, cy - R, true);
-                    g.setGradientFill (wellGrad);
-                    g.fillPath (well);
-                    inkCol = PinkXP::readableInkOn (wellCtr);
-                }
-
-                if (isChrome)
-                {
-                    juce::Graphics::ScopedSaveState ss (g);
-                    g.reduceClipRegion (well);
-                    VuNeedleDetail::drawBrushedSheenOverlay (g, well.getBounds(), darkCanvas);
-                    g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.55f : 0.22f));
-                    g.strokePath (well, juce::PathStrokeType (3.0f), juce::AffineTransform::translation (0.0f, 1.3f));
-                }
-                else if (isGlass)
-                {
-                    juce::Graphics::ScopedSaveState ss (g);
-                    g.reduceClipRegion (well);
-                    VuNeedleDetail::drawGlassDomeReflection (g, well.getBounds(), darkCanvas);
-                }
-
-                // ---- Radial backlight aura + curved glass sheen ----
                 if (backlight_)
                 {
                     juce::Graphics::ScopedSaveState ss (g);
-                    g.reduceClipRegion (well);
-
+                    g.reduceClipRegion (faceI.reduced (2));
                     const juce::Colour auraCol = vuPaletteColour (0.62f, -8.0f, faceDark);
-                    juce::ColourGradient auraGrad (auraCol.withAlpha (faceDark ? (isNeon ? 0.28f : 0.22f) : 0.14f),
+                    const float outerRad = std::hypot (pane.getWidth() * 0.55f, pane.getHeight() * 0.65f);
+                    juce::ColourGradient auraGrad (auraCol.withAlpha (faceDark ? 0.24f : 0.13f),
                                                    cx, cy,
                                                    auraCol.withAlpha (0.0f),
-                                                   cx, cy - R * 0.98f, true);
-                    auraGrad.addColour (0.50, auraCol.withAlpha (faceDark ? 0.10f : 0.05f));
+                                                   cx, cy - outerRad, true);
                     g.setGradientFill (auraGrad);
-                    g.fillPath (well);
-
-                    // Sleek curved top glass specular sheen
-                    auto sheen = VuNeedleDetail::makeArcPath (cx, cy, R * 0.94f, -1.55f, 0.55f);
-                    g.setColour (juce::Colours::white.withAlpha (faceDark ? 0.08f : 0.30f));
-                    g.strokePath (sheen, juce::PathStrokeType (juce::jlimit (1.4f, 2.8f, R * 0.028f),
-                                                               juce::PathStrokeType::curved,
-                                                               juce::PathStrokeType::rounded));
+                    g.fillRect (faceI.reduced (2));
                 }
 
-                // Crisp bezel inner outline
-                g.setColour (isNeon
-                                 ? PinkXP::sel.withAlpha (0.45f)
-                                 : (isGlass
-                                        ? juce::Colours::white.withAlpha (darkCanvas ? 0.36f : 0.78f)
-                                        : (isChrome
-                                               ? (darkCanvas ? juce::Colours::white.withAlpha (0.30f) : PinkXP::dark.withAlpha (0.48f))
-                                               : (darkCanvas ? juce::Colours::white.withAlpha (0.16f) : PinkXP::ink.withAlpha (0.28f)))));
-                g.strokePath (well, juce::PathStrokeType (1.0f));
+                if (! VuNeedleDetail::isGreenScreen())
+                {
+                    g.setColour (PinkXP::sel.withAlpha (darkCanvas ? 0.28f : 0.22f));
+                    g.strokePath (gaugeRim, juce::PathStrokeType (3.2f));
+                }
+                g.setColour (darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.32f).withAlpha (0.85f)
+                                        : PinkXP::sel.darker (0.10f).withAlpha (0.80f));
+                g.strokePath (gaugeRim, juce::PathStrokeType (1.15f));
+            }
+            else if (isChrome)
+            {
+                // Full-display CNC brushed aluminum dial face + circular machined bezel engraving
+                const juce::Colour bayBg = darkCanvas
+                                               ? PinkXP::content.interpolatedWith (juce::Colour (0xff1b1f2a), 0.45f)
+                                               : PinkXP::content.interpolatedWith (juce::Colour (0xffe8edf4), 0.40f);
+                VuNeedleDetail::drawMachinedPlateBezel (g, faceI, bayBg, darkCanvas);
+                inkCol = PinkXP::readableInkOn (bayBg);
+
+                const auto in = faceI.reduced (2);
+                if (backlight_ && ! in.isEmpty())
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.reduceClipRegion (in);
+                    const juce::Colour auraCol = vuPaletteColour (0.62f, -8.0f, faceDark);
+                    juce::ColourGradient auraGrad (auraCol.withAlpha (faceDark ? 0.20f : 0.13f),
+                                                   cx, cy,
+                                                   auraCol.withAlpha (0.0f),
+                                                   cx, cy - R * 1.25f, true);
+                    g.setGradientFill (auraGrad);
+                    g.fillRect (in);
+                }
+
+                g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.30f) : PinkXP::dark.withAlpha (0.48f));
+                g.strokePath (gaugeRim, juce::PathStrokeType (1.1f));
+                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.40f : 0.72f));
+                g.strokePath (VuNeedleDetail::makeArcPath (cx, cy, R + 0.6f, -2.05f, -0.25f),
+                              juce::PathStrokeType (1.1f));
+            }
+            else if (isGlass)
+            {
+                // Full-display Frosted Glass dial + convex glass dome reflection
+                const juce::Colour glassBg = darkCanvas
+                                                 ? PinkXP::content.interpolatedWith (juce::Colour (0xff1a2234), 0.48f)
+                                                 : PinkXP::content.interpolatedWith (juce::Colours::white, 0.38f);
+                PinkXP::Craft::drawPanelWell (g, faceI, glassBg, PinkXP::WellKind::canvas);
+                inkCol = PinkXP::readableInkOn (glassBg);
+
+                const auto bayF = pane.reduced (1.5f);
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.reduceClipRegion (bayF.toNearestInt());
+                    if (backlight_)
+                    {
+                        const juce::Colour auraCol = vuPaletteColour (0.62f, -8.0f, faceDark);
+                        juce::ColourGradient auraGrad (auraCol.withAlpha (faceDark ? 0.22f : 0.14f),
+                                                       cx, cy,
+                                                       auraCol.withAlpha (0.0f),
+                                                       cx, cy - R * 1.25f, true);
+                        g.setGradientFill (auraGrad);
+                        g.fillRect (bayF);
+                    }
+                    VuNeedleDetail::drawGlassDomeReflection (g, bayF, darkCanvas);
+                }
+
+                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.36f : 0.78f));
+                g.strokePath (gaugeRim, juce::PathStrokeType (1.05f));
+            }
+            else
+            {
+                // Modern / Fluent: unified edge-to-edge radial gauge face filling the entire display area
+                const juce::Colour wellCtr = darkCanvas
+                                                 ? PinkXP::content.interpolatedWith (juce::Colour (0xff1b1f2a), 0.45f)
+                                                 : PinkXP::content.brighter (0.12f);
+                const juce::Colour wellRim = darkCanvas
+                                                 ? juce::Colour (0xff07080c)
+                                                 : PinkXP::content.interpolatedWith (PinkXP::pink200, 0.25f);
+                PinkXP::Craft::drawPanelWell (g, faceI, wellRim, PinkXP::WellKind::canvas);
+                inkCol = PinkXP::readableInkOn (wellCtr);
+
+                const auto innerFace = faceI.reduced (1);
+                if (! innerFace.isEmpty())
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.reduceClipRegion (innerFace);
+
+                    const float outerRad = std::hypot (pane.getWidth() * 0.55f, pane.getHeight() * 0.65f);
+                    juce::ColourGradient wellGrad (wellCtr, cx, cy,
+                                                   wellRim, cx, cy - outerRad, true);
+                    g.setGradientFill (wellGrad);
+                    g.fillRect (innerFace);
+
+                    if (backlight_)
+                    {
+                        const juce::Colour auraCol = vuPaletteColour (0.62f, -8.0f, faceDark);
+                        juce::ColourGradient auraGrad (auraCol.withAlpha (faceDark ? 0.22f : 0.14f),
+                                                       cx, cy,
+                                                       auraCol.withAlpha (0.0f),
+                                                       cx, cy - outerRad, true);
+                        auraGrad.addColour (0.50, auraCol.withAlpha (faceDark ? 0.10f : 0.05f));
+                        g.setGradientFill (auraGrad);
+                        g.fillRect (innerFace);
+
+                        auto sheen = VuNeedleDetail::makeArcPath (cx, cy, R * 0.94f, -1.55f, 0.55f);
+                        g.setColour (juce::Colours::white.withAlpha (faceDark ? 0.08f : 0.30f));
+                        g.strokePath (sheen, juce::PathStrokeType (juce::jlimit (1.4f, 2.8f, R * 0.028f),
+                                                                   juce::PathStrokeType::curved,
+                                                                   juce::PathStrokeType::rounded));
+                    }
+
+                    g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.16f)
+                                            : PinkXP::ink.withAlpha (0.26f));
+                    g.strokePath (gaugeRim, juce::PathStrokeType (1.0f));
+                }
             }
         }
 
@@ -3243,7 +3221,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
         const float pkP    = coaxial ? peakHoldL  : activeSinglePeakDbfs();
         const float pkS    = coaxial ? peakHoldR  : pkP;
 
-        if (drawOneDualArcFace (inner.toFloat(), primDb, secDb, coaxial, pkP, pkS, activeChannelTag(), piv, R, nLen))
+        if (drawOneDualArcFace (dialArea, primDb, secDb, coaxial, pkP, pkS, activeChannelTag(), piv, R, nLen))
         {
             dialGeom.valid     = true;
             dialGeom.dualSide  = false;
@@ -3269,22 +3247,6 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
     dialGeom.angleStart = -halfA;
     dialGeom.angleEnd   = +halfA;
 
-    // Reserve minimal clean upper faceplate space when Signal LED is enabled so
-    // the top-right LED sits neatly on the brushed rack housing above the glass window.
-    const auto ledRect = ledBounds (dialArea);
-    const float topReserve = showLed
-                                 ? juce::jmax (10.0f, (float) (ledRect.getBottom() - dialArea.getY()) + 3.0f)
-                                 : 6.0f;
-    const float botReserve = (showReadout_ && dialArea.getHeight() >= 76) ? 19.0f : 6.0f;
-    const float sidePad    = 6.0f;
-
-    const juce::Rectangle<float> housingArea ((float) dialArea.getX() + sidePad,
-                                              (float) dialArea.getY() + topReserve,
-                                              (float) dialArea.getWidth() - sidePad * 2.0f,
-                                              (float) dialArea.getHeight() - topReserve - botReserve);
-    if (housingArea.getWidth() < 36.0f || housingArea.getHeight() < 26.0f)
-        return;
-
     const float minDb = minDisplayDb();
     const float maxDb = maxDisplayDb();
     const float aWarn = needleAngleFor (warnDbfs);
@@ -3293,7 +3255,7 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
     std::vector<VuScaleTick> ticks;
     getScaleTicks (ticks);
 
-    auto drawOneRetroWarmFace = [&] (juce::Rectangle<float> bezelRect,
+    auto drawOneRetroWarmFace = [&] (juce::Rectangle<int> faceI,
                                      float liveDb,
                                      const char* channelTag,
                                      juce::Point<float>& outPivot,
@@ -3301,25 +3263,32 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
                                      float& outNeedleLen,
                                      float& outCapR) -> bool
     {
-        if (bezelRect.getWidth() < 36.0f || bezelRect.getHeight() < 26.0f)
+        if (faceI.getWidth() < 36 || faceI.getHeight() < 26)
             return false;
 
-        const float bezelW = juce::jlimit (3.5f, 5.5f, juce::jmin (bezelRect.getWidth(), bezelRect.getHeight()) * 0.055f);
-        const juce::Rectangle<float> winRect = bezelRect.reduced (bezelW);
+        // Entire middle display area IS the backlit glass VU face (minimal 2px recessed border only).
+        const juce::Rectangle<int>   winI    = faceI.reduced (2);
+        const juce::Rectangle<float> winRect = winI.toFloat();
         if (winRect.getWidth() < 26.0f || winRect.getHeight() < 20.0f)
             return false;
 
-        // Compute internal arc geometry cleanly inside winRect
+        const bool  hasReadout = (showReadout_ && dialArea.getHeight() >= 76);
+        const float botReserve = hasReadout ? 20.0f : 2.0f;
+        const float availH     = winRect.getHeight() - botReserve;
+        if (availH < 18.0f)
+            return false;
+
+        // Compute internal arc geometry cleanly inside the full backlit window
         const float sinH      = std::sin (halfA); // 0.7956
-        const float marginX   = juce::jlimit (7.0f, 18.0f, winRect.getWidth() * 0.085f);
-        const float marginTop = juce::jlimit (7.0f, 16.0f, winRect.getHeight() * 0.14f);
+        const float marginX   = juce::jlimit (10.0f, 20.0f, winRect.getWidth() * 0.085f);
+        const float marginTop = juce::jlimit (10.0f, 18.0f, availH * 0.14f);
         const float R         = juce::jmin ((winRect.getWidth() * 0.5f - marginX) / sinH,
-                                            winRect.getHeight() - marginTop - 3.5f);
+                                            availH - marginTop - 2.0f);
         if (R < 20.0f)
             return false;
 
         const float cx   = winRect.getCentreX();
-        const float cy   = winRect.getBottom() - 1.5f;
+        const float cy   = winRect.getBottom() - botReserve;
         const float capR = juce::jlimit (6.0f, 14.0f, R * 0.135f);
         const juce::Point<float> pivot { cx, cy };
 
@@ -3342,37 +3311,12 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
 
         if (VuNeedleDetail::isPixelHardware())
         {
-            // ---- Pixel XP Retro Warm: Iconic 1999 Winamp / rack-mount hardware VU ----
-            // Beveled dark pixel faceplate + 4 corner 3x3 pixel slotted screw heads +
-            // recessed flat warm-amber LCD well with 2px scanlines & 2x2 Bayer top tungsten lamp dither!
-            const auto bezelI = bezelRect.toNearestInt();
-            const int  bezelPx = juce::jlimit (4, 6, juce::roundToInt (bezelW));
-            const juce::Colour plateFill = face.bezelTop.interpolatedWith (face.bezelBot, 0.45f);
-            const bool darkBezel = plateFill.getPerceivedBrightness() < 0.48f;
-
-            PinkXP::drawRaised (g, bezelI, plateFill);
-            g.setColour (PinkXP::dark);
-            g.drawRect (bezelI, 1);
-
-            // 4 corner 3x3 pixel slotted screw heads
-            if (bezelI.getWidth() >= 48 && bezelI.getHeight() >= 34)
-            {
-                const int scOff = juce::jmax (3, bezelPx / 2 + 1);
-                VuNeedleDetail::drawPixelScrew (g, bezelI.getX() + scOff,     bezelI.getY() + scOff,     darkBezel);
-                VuNeedleDetail::drawPixelScrew (g, bezelI.getRight() - scOff - 1, bezelI.getY() + scOff,     darkBezel);
-                VuNeedleDetail::drawPixelScrew (g, bezelI.getX() + scOff,     bezelI.getBottom() - scOff - 1, darkBezel);
-                VuNeedleDetail::drawPixelScrew (g, bezelI.getRight() - scOff - 1, bezelI.getBottom() - scOff - 1, darkBezel);
-            }
-
-            const auto winI = bezelI.reduced (bezelPx);
-            if (winI.getWidth() < 20 || winI.getHeight() < 16)
-                return false;
-
-            PinkXP::drawSunken (g, winI, face.faceCenter);
-            const auto winInner = winI.reduced (2);
+            // ---- Pixel XP Retro Warm: Full-display Win95 sunken warm-amber LCD well ----
+            PinkXP::drawSunken (g, faceI, face.faceCenter);
+            const auto winInner = winI;
 
             const int icx = juce::roundToInt (cx);
-            const int icy = winInner.getBottom();
+            const int icy = juce::roundToInt (cy);
             const float fcx = (float) icx;
             const float fcy = (float) icy;
 
@@ -3513,98 +3457,35 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
             return true;
         }
 
-        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Recessed metal/crystal/neon/scope bezel frame ----
-        const bool  isChrome    = VuNeedleDetail::isBrushedMetal();
-        const bool  isGlass     = VuNeedleDetail::isGlassDome();
-        const bool  isNeon      = VuNeedleDetail::isNeonRings();
-        const bool  isCrt       = VuNeedleDetail::isCrtVector();
-        const float outerCorner = (isChrome || isCrt) ? 0.0f : (isNeon ? 2.0f : (isGlass ? 6.0f : 5.0f));
-        const float winCorner   = (isChrome || isCrt) ? 0.0f : (isNeon ? 1.5f : (isGlass ? 4.0f : 3.0f));
+        // ---- Smooth, Chrome, Glass, Neon & CRT skins: Full-display edge-to-edge backlit VU glass ----
+        const bool isChrome = VuNeedleDetail::isBrushedMetal();
+        const bool isGlass  = VuNeedleDetail::isGlassDome();
+        const bool isNeon   = VuNeedleDetail::isNeonRings();
+        const bool isCrt    = VuNeedleDetail::isCrtVector();
 
         if (isChrome)
         {
-            // Anodized brushed-steel CNC rectilinear rack faceplate (0px sharp machined edge)
-            const auto bezelI = bezelRect.toNearestInt();
-            const juce::Colour bTop = face.bezelTop.interpolatedWith (juce::Colours::white, darkCanvas ? 0.18f : 0.26f);
-            const juce::Colour bMid = face.bezelTop.interpolatedWith (face.bezelBot, 0.48f);
-            const juce::Colour bBot = face.bezelBot.darker (0.12f);
-            juce::ColourGradient bezelGrad (bTop, (float) bezelI.getX(), (float) bezelI.getY(),
-                                            bBot, (float) bezelI.getX(), (float) bezelI.getBottom(), false);
-            bezelGrad.addColour (0.45, bMid.interpolatedWith (juce::Colours::white, 0.14f));
-            bezelGrad.addColour (0.53, bMid.darker (0.10f));
-            g.setGradientFill (bezelGrad);
-            g.fillRect (bezelI);
-
-            VuNeedleDetail::drawBrushedSheenOverlay (g, bezelI.toFloat(), bMid.getPerceivedBrightness() < 0.45f);
-
-            // 1px dark outer cut + 1px bright top/left chrome specular bevel + bottom/right shadow
-            g.setColour (PinkXP::dark);
-            g.drawRect (bezelI, 1);
-            const auto inB = bezelI.reduced (1);
-            if (! inB.isEmpty())
-            {
-                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.34f : 0.72f));
-                g.fillRect (inB.getX(), inB.getY(), inB.getWidth(), 1);
-                g.fillRect (inB.getX(), inB.getY(), 1, inB.getHeight());
-                g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.52f : 0.32f));
-                g.fillRect (inB.getX(), inB.getBottom() - 1, inB.getWidth(), 1);
-                g.fillRect (inB.getRight() - 1, inB.getY(), 1, inB.getHeight());
-            }
-        }
-        else if (isGlass)
-        {
-            // Frosted Glass: rounded 6px glossy crystal bezel frame with top specular dome rim
-            const juce::Colour gTop = face.bezelTop.interpolatedWith (juce::Colours::white, darkCanvas ? 0.22f : 0.52f);
-            const juce::Colour gBot = face.bezelBot.interpolatedWith (PinkXP::sel, 0.08f);
-            juce::ColourGradient bezelGrad (gTop, bezelRect.getX(), bezelRect.getY(),
-                                            gBot, bezelRect.getX(), bezelRect.getBottom(), false);
-            g.setGradientFill (bezelGrad);
-            g.fillRoundedRectangle (bezelRect, outerCorner);
-
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.44f : 0.86f));
-            g.drawRoundedRectangle (bezelRect.reduced (0.6f), outerCorner, 1.15f);
-            g.setColour (PinkXP::dark.withAlpha (darkCanvas ? 0.50f : 0.28f));
-            g.drawRoundedRectangle (bezelRect, outerCorner, 1.0f);
+            VuNeedleDetail::drawMachinedPlateBezel (g, faceI, face.faceEdge, darkCanvas);
         }
         else if (isNeon)
         {
-            // Neon Cyber: cyber rack unit with glowing double-pass bezel & corner L-brackets (respects dark & light themes!)
-            const juce::Colour bzBg = darkCanvas ? juce::Colour (0xff0a0c16)
-                                                 : face.bezelTop.interpolatedWith (face.bezelBot, 0.45f);
-            VuNeedleDetail::drawNeonDoubleBezel (g, bezelRect, PinkXP::sel, bzBg);
+            VuNeedleDetail::drawNeonDoubleBezel (g, faceI.toFloat(), PinkXP::sel, face.faceEdge);
         }
         else if (isCrt)
         {
-            // CRT Terminal: 0px square Tektronix rack scope bezel
             const juce::Colour phosC = darkCanvas ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.20f)
                                                   : PinkXP::sel.darker (0.22f);
-            const juce::Colour bezelBg = darkCanvas ? juce::Colour (0xff0b1210) : PinkXP::face.darker (0.08f);
-            VuNeedleDetail::drawCrtTektronixBezel (g, bezelRect.toNearestInt(), phosC, bezelBg, false);
+            VuNeedleDetail::drawCrtTektronixBezel (g, faceI, phosC, face.faceEdge, false);
         }
         else
         {
-            juce::ColourGradient bezelGrad (face.bezelTop, bezelRect.getX(), bezelRect.getY(),
-                                            face.bezelBot, bezelRect.getX(), bezelRect.getBottom(), false);
-            g.setGradientFill (bezelGrad);
-            g.fillRoundedRectangle (bezelRect, outerCorner);
-
-            // Subtle outer chamfer bevel highlight (top/left) & deep outer shadow border
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.14f : 0.42f));
-            g.drawRoundedRectangle (bezelRect.reduced (0.5f), outerCorner, 1.0f);
-            g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.65f : 0.35f));
-            g.drawRoundedRectangle (bezelRect, outerCorner, 1.1f);
+            PinkXP::Craft::drawPanelWell (g, faceI, face.faceEdge, PinkXP::WellKind::canvas);
         }
 
-        juce::Path winClip;
-        if (winCorner > 0.5f)
-            winClip.addRoundedRectangle (winRect, winCorner);
-        else
-            winClip.addRectangle (winRect);
-
-        // ---- Illuminated warm backlit glass window ----
+        // ---- Illuminated warm backlit glass window filling winRect (faceI.reduced(2)) ----
         {
             juce::Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (winClip);
+            g.reduceClipRegion (winI);
 
             // Base warm radial parchment/amber/McIntosh-blue dial card gradient
             juce::ColourGradient cardGrad (face.faceCenter, cx, winRect.getY() + winRect.getHeight() * 0.38f,
@@ -3612,7 +3493,9 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
             g.setGradientFill (cardGrad);
             g.fillRect (winRect);
 
-            if (isGlass)
+            if (isChrome)
+                VuNeedleDetail::drawBrushedSheenOverlay (g, winRect, face.faceIsDark);
+            else if (isGlass)
                 VuNeedleDetail::drawGlassDomeReflection (g, winRect, face.faceIsDark);
             else if (isCrt)
             {
@@ -3620,8 +3503,8 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
                 const int wCx = juce::roundToInt (winRect.getCentreX());
                 const int wCy = juce::roundToInt (winRect.getCentreY());
                 g.setColour (retC);
-                g.fillRect (juce::roundToInt (winRect.getX()), wCy, juce::roundToInt (winRect.getWidth()), 1);
-                g.fillRect (wCx, juce::roundToInt (winRect.getY()), 1, juce::roundToInt (winRect.getHeight()));
+                g.fillRect (winI.getX(), wCy, winI.getWidth(), 1);
+                g.fillRect (wCx, winI.getY(), 1, winI.getHeight());
             }
 
             if (backlight_)
@@ -3805,67 +3688,24 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
 
             if (isChrome)
             {
-                g.setColour (juce::Colours::black.withAlpha (0.72f));
-                g.drawRect (winRect.toNearestInt(), 1);
+                g.setColour (juce::Colours::black.withAlpha (0.68f));
+                g.drawRect (winI, 1);
             }
             else if (isNeon)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.72f));
-                g.drawRoundedRectangle (winRect, winCorner, 1.2f);
+                g.setColour (PinkXP::sel.withAlpha (0.68f));
+                g.drawRect (winI, 1);
             }
             else if (isCrt)
             {
-                g.setColour (face.scaleInk.withAlpha (0.58f));
-                g.drawRect (winRect.toNearestInt(), 1);
+                g.setColour (face.scaleInk.withAlpha (0.55f));
+                g.drawRect (winI, 1);
             }
             else
             {
-                g.setColour (juce::Colours::black.withAlpha (face.faceIsDark ? 0.55f : 0.30f));
-                g.drawRoundedRectangle (winRect, winCorner, 1.4f);
+                g.setColour (juce::Colours::black.withAlpha (face.faceIsDark ? 0.45f : 0.24f));
+                g.drawRect (winI, 1);
             }
-        }
-
-        if (isChrome)
-        {
-            // Crisp recessed inner chrome bevel lip around glass aperture (outside winClip!)
-            const auto lip = winRect.toNearestInt().expanded (1);
-            g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.68f : 0.44f));
-            g.fillRect (lip.getX(), lip.getY(), lip.getWidth(), 1);
-            g.fillRect (lip.getX(), lip.getY(), 1, lip.getHeight());
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.38f : 0.76f));
-            g.fillRect (lip.getX(), lip.getBottom() - 1, lip.getWidth(), 1);
-            g.fillRect (lip.getRight() - 1, lip.getY(), 1, lip.getHeight());
-        }
-
-        if (isChrome && bezelRect.getWidth() >= 64.0f && bezelRect.getHeight() >= 44.0f)
-        {
-            // 4 CNC recessed slotted corner bolts on anodized brushed-steel rack faceplate
-            const float boltR  = juce::jlimit (1.7f, 2.7f, bezelW * 0.42f);
-            const float pinOff = juce::jmax (boltR + 1.5f, bezelW * 0.55f);
-            const bool  darkBz = face.bezelTop.interpolatedWith (face.bezelBot, 0.5f).getPerceivedBrightness() < 0.45f;
-            const juce::Point<float> corners[4] = {
-                { bezelRect.getX() + pinOff,     bezelRect.getY() + pinOff },
-                { bezelRect.getRight() - pinOff, bezelRect.getY() + pinOff },
-                { bezelRect.getX() + pinOff,     bezelRect.getBottom() - pinOff },
-                { bezelRect.getRight() - pinOff, bezelRect.getBottom() - pinOff }
-            };
-            for (const auto& cp : corners)
-                VuNeedleDetail::drawCncBolt (g, cp.x, cp.y, boltR, darkBz);
-        }
-        else if (! isChrome && bezelRect.getWidth() >= 150.0f && bezelRect.getHeight() >= 86.0f)
-        {
-            // Subtle metallic corner bezel pin dimples on larger hardware frames
-            const float pinOff = bezelW * 0.50f;
-            const float pr     = 1.15f;
-            const juce::Point<float> corners[4] = {
-                { bezelRect.getX() + pinOff,     bezelRect.getY() + pinOff },
-                { bezelRect.getRight() - pinOff, bezelRect.getY() + pinOff },
-                { bezelRect.getX() + pinOff,     bezelRect.getBottom() - pinOff },
-                { bezelRect.getRight() - pinOff, bezelRect.getBottom() - pinOff }
-            };
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.20f : 0.45f));
-            for (const auto& cp : corners)
-                g.fillEllipse (cp.x - pr, cp.y - pr, pr * 2.0f, pr * 2.0f);
         }
 
         outPivot     = pivot;
@@ -3879,7 +3719,7 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
         juce::Point<float> piv;
         float R = 0.0f, nLen = 0.0f, capR = 0.0f;
         const float liveDb = activeSingleDbfs();
-        if (drawOneRetroWarmFace (housingArea, liveDb, activeChannelTag(), piv, R, nLen, capR))
+        if (drawOneRetroWarmFace (dialArea, liveDb, activeChannelTag(), piv, R, nLen, capR))
         {
             dialGeom.valid     = true;
             dialGeom.dualSide  = false;
@@ -4189,20 +4029,19 @@ void VuMeterModule::drawNeedleOverlay (juce::Graphics& g, juce::Rectangle<int> d
                            needleAngleFor (displayedL), colL,
                            baseTh * 1.00f, needleShape_, 1.0f);
 
-        // Clean color-coded "L / R" legend pill tucked cleanly at top-left (away from top-right Signal LED)
+        // Clean color-coded "L / R" legend pill tucked cleanly at top-left (symmetric with top-right Signal LED)
         if (! chromaKey && dialArea.getWidth() >= 96 && dialArea.getHeight() >= 60)
         {
-            const bool insideRetroGlass = isRetroWarm && ! showLed;
             const bool isGlassLeg = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
             const bool isNeonLeg  = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
             const bool isCrtLeg   = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-            const float lx = (float) dialArea.getX() + (insideRetroGlass ? 13.0f : 8.0f);
-            const float ly = (float) dialArea.getY() + (insideRetroGlass ? 11.0f : (isRetroWarm ? 4.0f : 6.0f));
+            const float lx = (float) dialArea.getX() + 7.0f;
+            const float ly = (float) dialArea.getY() + 6.0f;
             const float pillW = (isNeonLeg || isCrtLeg) ? 50.0f : 46.0f;
             const float pillH = 14.0f;
             const juce::Rectangle<float> legBox (lx, ly, pillW, pillH);
 
-            const bool legDark = insideRetroGlass ? faceIsDark : darkCanvas;
+            const bool legDark = darkCanvas;
             const juce::Colour legBg = (isNeonLeg && legDark)
                                            ? juce::Colour (0xff0a0d16).withAlpha (0.94f)
                                            : (legDark

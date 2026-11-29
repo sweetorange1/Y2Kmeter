@@ -892,6 +892,21 @@ public:
     bool isChromeTransitionActive() const noexcept { return chromeTransitionActive; }
 
     // ======================================================
+    // 启动期窗口/全屏恢复保护（防止过渡小画布把大屏/全屏模块永久夹进左上角）
+    //   · Standalone 启动在 Editor 构造（默认 960×640）→ restoreMainWindowBounds →
+    //     addToDesktop → callAsync(restorePseudoFullScreen + setChromeVisible) 期间，
+    //     画布尚未到达最终尺寸；期间置 true 跳过 resized() 的模块越界夹紧与最大化重算。
+    //   · 恢复完成后置 false 并触发一次最终 resized()。
+    // ======================================================
+    void setStartupRestorePending (bool pending) noexcept { startupRestorePending_ = pending; }
+    bool isStartupRestorePending() const noexcept { return startupRestorePending_; }
+
+    // 仅重排底部工具栏与画布缓存/浮层，不执行模块越界夹紧。
+    //   供主题/皮肤切换、异步字体加载完成、语言切换、工具栏显隐/溢出开关等
+    //   "画布尺寸未变、仅工具栏字宽或按钮集合变化"的路径调用。
+    void relayoutToolbarOnly();
+
+    // ======================================================
     // 音频信号来源下拉框（底部工具栏中部，主题栏与 Hide 之间）
     // ======================================================
     struct AudioSourceItem
@@ -1318,14 +1333,6 @@ private:
     std::unique_ptr<ToolbarOverflowBackdrop> toolbarOverflowBackdrop;
 
     void paintToolbarBackground (juce::Graphics& g, juce::Rectangle<int> tb);
-    void layoutOptionalToolbarControls (juce::Rectangle<int>& tb,
-                                       int btnW,
-                                       int btnH,
-                                       bool writeDividers,
-                                       bool showLayout,
-                                       bool showSaveLoad,
-                                       bool showStick,
-                                       bool hideExcluded);
     void setToolbarOverflowExpanded (bool expanded);
     void raiseToolbarOverflowPanel();
 
@@ -1333,6 +1340,11 @@ private:
     //   · true 期间，resized() 末尾的"模块越界 clamp"会被跳过，
     //     避免 Show 过程中 canvas 暂时比窗口实际尺寸小导致模块被永久夹小。
     bool             chromeTransitionActive = false;
+
+    // 启动恢复保护标志（Standalone 窗口/全屏/chrome 几何完全就绪前跳过模块 clamp）
+    bool             startupRestorePending_ = false;
+    // 工具栏局部重排计数（>0 期间 resized() 跳过模块 clamp，仅重排工具栏与浮层）
+    int              moduleClampSuppressDepth_ = 0;
 
     // FPS 限制按钮 + 实时 FPS 标签（右下角，Hide 按钮左侧）
     //   · 按钮文案循环："30FPS" → "60FPS" → "120FPS" → "no limit"（中文：不限制）
@@ -1473,13 +1485,10 @@ private:
     bool        canvasBgCacheDirty   = true;
     int         canvasBgCacheKey     = -1;   // themeId*100 + (custom 时的明暗)，见 rebuildCanvasBgCacheIfNeeded
 
-    // 布局预设下拉（位于 Grid 按钮左侧，中间用一条竖直分割线和 Grid 分开）
+    // 布局预设下拉（位于语言切换按钮左侧，与吸附 / 载入 / 保存同属一个布局控制区）
     //   · 样式：与 audioSourceBox 一致 —— PinkXP LookAndFeel 下的 ComboBox
     //   · 选中后通过 onLayoutPresetChanged 通知 Editor 执行布局变更
     juce::ComboBox   layoutPresetBox;
-    // Grid 与 layoutPresetBox 之间的竖直分割线 x 坐标（-1 = chrome 隐藏态未布局）
-    int              toolbarDividerXLayout = -1;
-    int              overflowDividerXLayout = -1;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };
@@ -1549,23 +1558,9 @@ public:
 
 private:
 
-    // Toolbar 中"FPS 区 | Source 区 | Hide 区"之间的两条竖线分隔符 X 坐标
-    //   · resized() 里根据控件实际位置写入；paint() 读取后绘制
-    //   · 值为 -1 表示未初始化 / 不绘制（如 chrome 隐藏时）
-    int toolbarDividerX0 = -1;   // grid 与 fft 之间
-    int toolbarDividerXFft = -1; // fft 与 fps 之间（反馈 #7）
-    int toolbarDividerX1 = -1; // fps 与 lang 之间
-    int toolbarDividerXLang = -1; // lang 与 source 之间
-    int toolbarDividerX2 = -1; // source 与 hide 之间
-    int toolbarDividerXStick = -1; // stick 与 load 之间
-    int toolbarDividerX3 = -1; // gain 与 hide 之间
-    int overflowDividerX0 = -1;
-    int overflowDividerXFft = -1;
-    int overflowDividerX1 = -1;
-    int overflowDividerXLang = -1;
-    int overflowDividerX2 = -1;
-    int overflowDividerXStick = -1;
-    int overflowDividerX3 = -1;
+    // Toolbar 各控制区之间的竖线分隔符 X 坐标列表（由 resized() 统一写入，paint 时统一绘制）
+    std::vector<int> toolbarDividerXs;
+    std::vector<int> overflowDividerXs;
 
     ModuleFactory factory;
     // 添加模块菜单里按本表顺序列出；**不在本表里的类型 = 产品里不可添加**。

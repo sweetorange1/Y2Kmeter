@@ -23,8 +23,10 @@
 
 #include "projectM-4/projectM.h"
 
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -554,6 +556,19 @@ namespace
         juce::Component& view;
     };
 
+    static juce::File GetMilkdropAppDataRootForModule()
+    {
+      auto base = juce::File::getSpecialLocation(
+          juce::File::userApplicationDataDirectory);
+     #if JUCE_MAC
+      // JUCE 的 userApplicationDataDirectory 在 macOS 上返回 ~/Library，
+      // 需与 ThemeLibrary / UiPrefs / Localisation / ModuleWorkspace 保持一致，
+      // 显式拼入 "Application Support"。
+      base = base.getChildFile("Application Support");
+     #endif
+      return base.getChildFile("Y2Kmeter");
+    }
+
     static juce::File FindMilkdropAssetsDirForModule(const juce::String& subdir)
     {
       // 判断路径 A 是否是"有效"的资源目录：
@@ -573,9 +588,7 @@ namespace
       //    Windows: %APPDATA%\Y2Kmeter\）—— 最高优先级，允许用户自行替换预设。
       //    仅当目录"有效"（含 .milk / 子文件）时才使用；空目录会继续 fallback，
       //    避免旧版本残留空目录屏蔽 bundle 内合法资源。
-      juce::File appDataDir = juce::File::getSpecialLocation(
-          juce::File::userApplicationDataDirectory)
-          .getChildFile("Y2Kmeter")
+      juce::File appDataDir = GetMilkdropAppDataRootForModule()
           .getChildFile(subdir);
       if (isValidAssetsDir(appDataDir))
         return appDataDir;
@@ -683,6 +696,17 @@ namespace
           }
         }
       }
+      // 3b) 历史版本兼容兜底：旧版 macOS 因 userApplicationDataDirectory 返回 ~/Library，
+      //     预设可能已被 seed 在 ~/Library/Y2Kmeter/<subdir>。若新路径与 bundle 均未命中
+      //     （例如 VST3/AU 在 Standalone 重新 seed 之前启动），回退到旧路径避免丢失预设。
+      {
+        auto legacyDir = juce::File::getSpecialLocation(
+            juce::File::userApplicationDataDirectory)
+            .getChildFile("Y2Kmeter")
+            .getChildFile(subdir);
+        if (isValidAssetsDir(legacyDir))
+          return legacyDir;
+      }
      #endif
 
       // 4) 开发期兜底：从可执行文件目录向上逐级查找 assets/<subdir>
@@ -704,9 +728,51 @@ namespace
     // 与内置 milkdrop_presets 同级。GLView 浮动态 / macOS 本地渲染路径使用。
     static juce::File FindMilkdropLikeDirForModule()
     {
-      return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-          .getChildFile("Y2Kmeter")
+      const auto newDir = GetMilkdropAppDataRootForModule()
           .getChildFile("milkdrop_presets_like");
+     #if JUCE_MAC
+      // 历史版本兼容（一次性迁移）：旧版 macOS 因 userApplicationDataDirectory 返回 ~/Library，
+      // 用户的收藏预设可能存在 ~/Library/Y2Kmeter/milkdrop_presets_like。
+      // 仅首次调用时无损复制 .milk 到 Application Support 新路径，避免在 paint() 中重复扫盘。
+      static std::once_flag sLikeMigrationOnce;
+      static bool sUseLegacyLikeFallback = false;
+      std::call_once(sLikeMigrationOnce, [&newDir]() {
+        const auto legacyDir = juce::File::getSpecialLocation(
+            juce::File::userApplicationDataDirectory)
+            .getChildFile("Y2Kmeter")
+            .getChildFile("milkdrop_presets_like");
+        if (!legacyDir.isDirectory() || legacyDir == newDir)
+          return;
+        if (newDir.isDirectory()
+            && newDir.findChildFiles(juce::File::findFiles, false, "*.milk").size() > 0)
+          return;
+        const auto legacyFiles = legacyDir.findChildFiles(
+            juce::File::findFiles, false, "*.milk");
+        if (legacyFiles.isEmpty())
+          return;
+        if (!newDir.exists() && !newDir.createDirectory().wasOk())
+        {
+          sUseLegacyLikeFallback = true;
+          return;
+        }
+        bool anyCopied = false;
+        for (const auto& f : legacyFiles)
+        {
+          auto dst = newDir.getChildFile(f.getFileName());
+          if (dst.existsAsFile() || f.copyFileTo(dst))
+            anyCopied = true;
+        }
+        if (!anyCopied)
+          sUseLegacyLikeFallback = true;
+      });
+      if (sUseLegacyLikeFallback)
+      {
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Y2Kmeter")
+            .getChildFile("milkdrop_presets_like");
+      }
+     #endif
+      return newDir;
     }
 }
 
@@ -797,7 +863,7 @@ bool MilkdropTintPass::init()
             "uniform float uTweakFoldY;\n"
             "void main() {\n"
             "  vec2 uv = vUV;\n"
-            "  // tweak：后处理 uv 几何畸变（连续强度，0 = 中性，实时生效，不修改预设）。\n"
+            "  // tweak: post-process UV geometric distortion (0 = neutral, real-time, non-destructive).\n"
             "  {\n"
             "    vec2 c = vec2(0.5, 0.5);\n"
             "    vec2 p = uv - c;\n"
@@ -817,7 +883,7 @@ bool MilkdropTintPass::init()
             "      float a = atan(w.y, w.x) + uTweakWarp * r * 12.0;\n"
             "      uv = vec2(cos(a), sin(a)) * r + c;\n"
             "    }\n"
-            "    // 万花镜整数对称控制器：kaleido（角度）+ fold_x/fold_y（笛卡尔网格）。\n"
+            "    // Kaleidoscope integer symmetry controls: kaleido (angular) + fold_x/fold_y (Cartesian grid).\n"
             "    if (uTweakKaleido >= 1.0) {\n"
             "      float segs = floor(uTweakKaleido + 0.5);\n"
             "      vec2 kp = uv - 0.5;\n"
@@ -836,7 +902,7 @@ bool MilkdropTintPass::init()
             "      uv.y = abs(fract(uv.y * n) * 2.0 - 1.0);\n"
             "    }\n"
             "  }\n"
-            "  // efftop：采样前 uv 重映射（split → zoom → multi → kaleidoscope → swirl → pinch → pixelate → 第三批）。\n"
+            "  // efftop: pre-sample UV remap (split -> zoom -> multi -> kaleidoscope -> swirl -> pinch -> pixelate -> batch 3).\n"
             "  if (uSplit > 0.5) uv = vec2(abs(uv.x - 0.5), uv.y);\n"
             "  if (uZoom > 0.5) uv = 0.25 + 0.5 * uv;\n"
             "  if (uMulti > 0.5) uv = 1.0 - abs(fract((uv - 0.5) * 0.75) * 2.0 - 1.0);\n"
@@ -860,7 +926,7 @@ bool MilkdropTintPass::init()
             "    uv = p * (0.3 + 0.7 * r) / max(r, 0.0001) + 0.5;\n"
             "  }\n"
             "  if (uPixelate > 0.5) uv = floor(uv * 24.0) / 24.0 + vec2(1.0 / 48.0);\n"
-            "  // 第三批 efftop：隧道/涟漪/融化/鱼眼/噪波/镜像/破碎/螺旋/扭转。\n"
+            "  // Batch 3 efftop: tunnel/ripple/melt/fisheye/noiseWarp/mirrorMaze/fragment/spiral/twist.\n"
             "  if (uTunnel > 0.5) {\n"
             "    vec2 p = uv - 0.5;\n"
             "    float r = length(p);\n"
@@ -905,28 +971,28 @@ bool MilkdropTintPass::init()
             "    uv = vec2(p.x * co - p.y * s, p.x * s + p.y * co) + 0.5;\n"
             "  }\n"
             "  vec4 c = texture(uTex, uv);\n"
-            "  // 加性偏移：uTint=(1,1,1) 为中性点，调高让整体（含黑色）偏向该色。\n"
+            "  // Additive tint offset: uTint=(1,1,1) is neutral; raising shifts the whole frame including blacks.\n"
             "  c.rgb += (uTint - vec3(1.0));\n"
             "  c.rgb = max(c.rgb, vec3(0.0));\n"
-            "  // bright：纯线性增益（对齐 MilkDrop3 的 ret *= brightness）。\n"
+            "  // bright: pure linear gain (matches MilkDrop3 ret *= brightness).\n"
             "  c.rgb *= uBrightness;\n"
-            "  // shadows：上下翻转 + 灰度 + pow + 加性叠加（对齐 MilkDrop3 shadow 注入效果）。\n"
-            "  // 注意：是 += 加法而非乘法，画面不变暗，只叠加黑白镜像纹理。\n"
+            "  // shadows: vertical flip + luma + pow + additive overlay (matches MilkDrop3 shadow injection).\n"
+            "  // Note: uses additive (+=) rather than multiply so frame stays bright with mirrored monochrome overlay.\n"
             "  if (uShadows > 0.5) {\n"
             "    float gray = texture(uTex, vec2(vUV.x, 1.0 - vUV.y)).g;\n"
             "    float shadow = pow(gray, 2.0);\n"
             "    c.rgb += shadow * uShadowsStrength;\n"
             "  }\n"
-            "  // invert：反相 / 负片（ret = 1 - ret）。\n"
+            "  // invert: negative (ret = 1 - ret).\n"
             "  if (uInvert > 0.5) c.rgb = vec3(1.0) - c.rgb;\n"
-            "  // solarize：曝光反转（ret = ret*(1-ret)*4）。\n"
+            "  // solarize: tone inversion (ret = ret*(1-ret)*4).\n"
             "  if (uSolarize > 0.5) c.rgb = c.rgb * (vec3(1.0) - c.rgb) * 4.0;\n"
-            "  // rainbow：程序化彩虹染色（原版依赖噪声纹理，此处降级为水平彩虹渐变）。\n"
+            "  // rainbow: procedural horizontal rainbow gradient tint.\n"
             "  if (uRainbow > 0.5) {\n"
             "    vec3 rainbow = 0.5 + 0.5 * cos(6.28318 * (vUV.x + vec3(0.0, 0.3333, 0.6667)));\n"
             "    c.rgb = mix(c.rgb, rainbow, 0.6);\n"
             "  }\n"
-            "  // blow：加性模糊叠加（近似 MilkDrop3 的 ret += GetBlur1(uv)）。\n"
+            "  // blow: additive blur overlay (approximates MilkDrop3 ret += GetBlur1(uv)).\n"
             "  if (uBlow > 0.5) {\n"
             "    vec3 blur = texture(uTex, vUV).rgb;\n"
             "    blur += texture(uTex, vUV + vec2(0.02, 0.0)).rgb;\n"
@@ -936,21 +1002,21 @@ bool MilkdropTintPass::init()
             "    blur /= 5.0;\n"
             "    c.rgb += blur * 0.4;\n"
             "  }\n"
-            "  // burn：灼烧混合（color burn 近似）。\n"
+            "  // burn: color burn approximation.\n"
             "  if (uBurn > 0.5) {\n"
             "    vec3 d = texture(uTex, vUV).rgb;\n"
             "    vec3 burned = vec3(1.0) - (vec3(1.0) - c.rgb) / max(d + 0.001, vec3(0.001));\n"
             "    c.rgb = mix(c.rgb, burned, 0.7);\n"
             "  }\n"
-            "  // glitch：故障色差，RGB 通道沿 x 微偏移重新采样。\n"
+            "  // glitch: chromatic aberration via horizontal RGB channel offsets.\n"
             "  if (uGlitch > 0.5) {\n"
             "    vec2 off = vec2(0.015, 0.0);\n"
             "    c.r = texture(uTex, vUV + off).r;\n"
             "    c.b = texture(uTex, vUV - off).b;\n"
             "  }\n"
-            "  // posterize：色调分离，ret 量化成 8 级。\n"
+            "  // posterize: quantize RGB into 8 levels.\n"
             "  if (uPosterize > 0.5) c.rgb = floor(c.rgb * 8.0) / 8.0;\n"
-            "  // sepia：复古棕褐颜色矩阵。\n"
+            "  // sepia: vintage brown color matrix.\n"
             "  if (uSepia > 0.5) {\n"
             "    vec3 s;\n"
             "    s.r = dot(c.rgb, vec3(0.393, 0.769, 0.189));\n"
@@ -958,12 +1024,12 @@ bool MilkdropTintPass::init()
             "    s.b = dot(c.rgb, vec3(0.272, 0.534, 0.131));\n"
             "    c.rgb = mix(c.rgb, s, 0.85);\n"
             "  }\n"
-            "  // grayscale：灰度化（亮度加权）。\n"
+            "  // grayscale: luma-weighted desaturation.\n"
             "  if (uGrayscale > 0.5) {\n"
             "    float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
             "    c.rgb = vec3(l);\n"
             "  }\n"
-            "  // edge：邻域差分边缘检测（亮线 / 浮雕感）。\n"
+            "  // edge: neighborhood difference edge detection.\n"
             "  if (uEdge > 0.5) {\n"
             "    float o = 0.005;\n"
             "    float tl = dot(texture(uTex, vUV + vec2(-o, -o)).rgb, vec3(0.333));\n"
@@ -975,7 +1041,7 @@ bool MilkdropTintPass::init()
             "    float e = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);\n"
             "    c.rgb = mix(c.rgb, vec3(1.0 - e), 0.8);\n"
             "  }\n"
-            "  // vignette：强暗角 + 桶形畸变扭曲。\n"
+            "  // vignette: strong radial darkening with barrel warp.\n"
             "  if (uVignette > 0.5) {\n"
             "    vec2 vp = vUV - 0.5;\n"
             "    float vr2 = dot(vp, vp);\n"
@@ -986,7 +1052,7 @@ bool MilkdropTintPass::init()
             "    float vig = smoothstep(0.2, 0.72, vd);\n"
             "    c.rgb *= 1.0 - vig * vig * 0.95;\n"
             "  }\n"
-            "  // 第三批 effbottom：色彩爆炸/霓虹/热成像/酸性/VHS/CRT/双色调/泛光/二值化/棱镜。\n"
+            "  // Batch 3 effbottom: colorShift/neon/thermal/acid/vhs/crt/duotone/bloom/binary/prismatic.\n"
             "  if (uColorShift > 0.5) {\n"
             "    vec3 shifted;\n"
             "    shifted.r = texture(uTex, vUV + vec2(0.03, 0.0)).r;\n"
@@ -1123,7 +1189,7 @@ bool MilkdropTintPass::init()
             "uniform float uTweakFoldY;\n"
             "void main() {\n"
             "  vec2 uv = vUV;\n"
-            "  // tweak：后处理 uv 几何畸变（连续强度，0 = 中性，实时生效，不修改预设）。\n"
+            "  // tweak: post-process UV geometric distortion (0 = neutral, real-time, non-destructive).\n"
             "  {\n"
             "    vec2 c = vec2(0.5, 0.5);\n"
             "    vec2 p = uv - c;\n"
@@ -1143,7 +1209,7 @@ bool MilkdropTintPass::init()
             "      float a = atan(w.y, w.x) + uTweakWarp * r * 12.0;\n"
             "      uv = vec2(cos(a), sin(a)) * r + c;\n"
             "    }\n"
-            "    // 万花镜整数对称控制器：kaleido（角度）+ fold_x/fold_y（笛卡尔网格）。\n"
+            "    // Kaleidoscope integer symmetry controls: kaleido (angular) + fold_x/fold_y (Cartesian grid).\n"
             "    if (uTweakKaleido >= 1.0) {\n"
             "      float segs = floor(uTweakKaleido + 0.5);\n"
             "      vec2 kp = uv - 0.5;\n"
@@ -1162,7 +1228,7 @@ bool MilkdropTintPass::init()
             "      uv.y = abs(fract(uv.y * n) * 2.0 - 1.0);\n"
             "    }\n"
             "  }\n"
-            "  // efftop：采样前 uv 重映射（split → zoom → multi → kaleidoscope → swirl → pinch → pixelate → 第三批）。\n"
+            "  // efftop: pre-sample UV remap (split -> zoom -> multi -> kaleidoscope -> swirl -> pinch -> pixelate -> batch 3).\n"
             "  if (uSplit > 0.5) uv = vec2(abs(uv.x - 0.5), uv.y);\n"
             "  if (uZoom > 0.5) uv = 0.25 + 0.5 * uv;\n"
             "  if (uMulti > 0.5) uv = 1.0 - abs(fract((uv - 0.5) * 0.75) * 2.0 - 1.0);\n"
@@ -1186,7 +1252,7 @@ bool MilkdropTintPass::init()
             "    uv = p * (0.3 + 0.7 * r) / max(r, 0.0001) + 0.5;\n"
             "  }\n"
             "  if (uPixelate > 0.5) uv = floor(uv * 24.0) / 24.0 + vec2(1.0 / 48.0);\n"
-            "  // 第三批 efftop：隧道/涟漪/融化/鱼眼/噪波/镜像/破碎/螺旋/扭转。\n"
+            "  // Batch 3 efftop: tunnel/ripple/melt/fisheye/noiseWarp/mirrorMaze/fragment/spiral/twist.\n"
             "  if (uTunnel > 0.5) {\n"
             "    vec2 p = uv - 0.5;\n"
             "    float r = length(p);\n"
@@ -1231,28 +1297,28 @@ bool MilkdropTintPass::init()
             "    uv = vec2(p.x * co - p.y * s, p.x * s + p.y * co) + 0.5;\n"
             "  }\n"
             "  vec4 c = texture2D(uTex, uv);\n"
-            "  // 加性偏移：uTint=(1,1,1) 为中性点，调高让整体（含黑色）偏向该色。\n"
+            "  // Additive tint offset: uTint=(1,1,1) is neutral; raising shifts the whole frame including blacks.\n"
             "  c.rgb += (uTint - vec3(1.0));\n"
             "  c.rgb = max(c.rgb, vec3(0.0));\n"
-            "  // bright：纯线性增益（对齐 MilkDrop3 的 ret *= brightness）。\n"
+            "  // bright: pure linear gain (matches MilkDrop3 ret *= brightness).\n"
             "  c.rgb *= uBrightness;\n"
-            "  // shadows：上下翻转 + 灰度 + pow + 加性叠加（对齐 MilkDrop3 shadow 注入效果）。\n"
-            "  // 注意：是 += 加法而非乘法，画面不变暗，只叠加黑白镜像纹理。\n"
+            "  // shadows: vertical flip + luma + pow + additive overlay (matches MilkDrop3 shadow injection).\n"
+            "  // Note: uses additive (+=) rather than multiply so frame stays bright with mirrored monochrome overlay.\n"
             "  if (uShadows > 0.5) {\n"
             "    float gray = texture2D(uTex, vec2(vUV.x, 1.0 - vUV.y)).g;\n"
             "    float shadow = pow(gray, 2.0);\n"
             "    c.rgb += shadow * uShadowsStrength;\n"
             "  }\n"
-            "  // invert：反相 / 负片（ret = 1 - ret）。\n"
+            "  // invert: negative (ret = 1 - ret).\n"
             "  if (uInvert > 0.5) c.rgb = vec3(1.0) - c.rgb;\n"
-            "  // solarize：曝光反转（ret = ret*(1-ret)*4）。\n"
+            "  // solarize: tone inversion (ret = ret*(1-ret)*4).\n"
             "  if (uSolarize > 0.5) c.rgb = c.rgb * (vec3(1.0) - c.rgb) * 4.0;\n"
-            "  // rainbow：程序化彩虹染色（原版依赖噪声纹理，此处降级为水平彩虹渐变）。\n"
+            "  // rainbow: procedural horizontal rainbow gradient tint.\n"
             "  if (uRainbow > 0.5) {\n"
             "    vec3 rainbow = 0.5 + 0.5 * cos(6.28318 * (vUV.x + vec3(0.0, 0.3333, 0.6667)));\n"
             "    c.rgb = mix(c.rgb, rainbow, 0.6);\n"
             "  }\n"
-            "  // blow：加性模糊叠加（近似 MilkDrop3 的 ret += GetBlur1(uv)）。\n"
+            "  // blow: additive blur overlay (approximates MilkDrop3 ret += GetBlur1(uv)).\n"
             "  if (uBlow > 0.5) {\n"
             "    vec3 blur = texture2D(uTex, vUV).rgb;\n"
             "    blur += texture2D(uTex, vUV + vec2(0.02, 0.0)).rgb;\n"
@@ -1262,21 +1328,21 @@ bool MilkdropTintPass::init()
             "    blur /= 5.0;\n"
             "    c.rgb += blur * 0.4;\n"
             "  }\n"
-            "  // burn：灼烧混合（color burn 近似）。\n"
+            "  // burn: color burn approximation.\n"
             "  if (uBurn > 0.5) {\n"
             "    vec3 d = texture2D(uTex, vUV).rgb;\n"
             "    vec3 burned = vec3(1.0) - (vec3(1.0) - c.rgb) / max(d + 0.001, vec3(0.001));\n"
             "    c.rgb = mix(c.rgb, burned, 0.7);\n"
             "  }\n"
-            "  // glitch：故障色差，RGB 通道沿 x 微偏移重新采样。\n"
+            "  // glitch: chromatic aberration via horizontal RGB channel offsets.\n"
             "  if (uGlitch > 0.5) {\n"
             "    vec2 off = vec2(0.015, 0.0);\n"
             "    c.r = texture2D(uTex, vUV + off).r;\n"
             "    c.b = texture2D(uTex, vUV - off).b;\n"
             "  }\n"
-            "  // posterize：色调分离，ret 量化成 8 级。\n"
+            "  // posterize: quantize RGB into 8 levels.\n"
             "  if (uPosterize > 0.5) c.rgb = floor(c.rgb * 8.0) / 8.0;\n"
-            "  // sepia：复古棕褐颜色矩阵。\n"
+            "  // sepia: vintage brown color matrix.\n"
             "  if (uSepia > 0.5) {\n"
             "    vec3 s;\n"
             "    s.r = dot(c.rgb, vec3(0.393, 0.769, 0.189));\n"
@@ -1284,12 +1350,12 @@ bool MilkdropTintPass::init()
             "    s.b = dot(c.rgb, vec3(0.272, 0.534, 0.131));\n"
             "    c.rgb = mix(c.rgb, s, 0.85);\n"
             "  }\n"
-            "  // grayscale：灰度化（亮度加权）。\n"
+            "  // grayscale: luma-weighted desaturation.\n"
             "  if (uGrayscale > 0.5) {\n"
             "    float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
             "    c.rgb = vec3(l);\n"
             "  }\n"
-            "  // edge：邻域差分边缘检测（亮线 / 浮雕感）。\n"
+            "  // edge: neighborhood difference edge detection.\n"
             "  if (uEdge > 0.5) {\n"
             "    float o = 0.005;\n"
             "    float tl = dot(texture2D(uTex, vUV + vec2(-o, -o)).rgb, vec3(0.333));\n"
@@ -1301,7 +1367,7 @@ bool MilkdropTintPass::init()
             "    float e = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);\n"
             "    c.rgb = mix(c.rgb, vec3(1.0 - e), 0.8);\n"
             "  }\n"
-            "  // vignette：强暗角 + 桶形畸变扭曲。\n"
+            "  // vignette: strong radial darkening with barrel warp.\n"
             "  if (uVignette > 0.5) {\n"
             "    vec2 vp = vUV - 0.5;\n"
             "    float vr2 = dot(vp, vp);\n"
@@ -1312,7 +1378,7 @@ bool MilkdropTintPass::init()
             "    float vig = smoothstep(0.2, 0.72, vd);\n"
             "    c.rgb *= 1.0 - vig * vig * 0.95;\n"
             "  }\n"
-            "  // 第三批 effbottom：色彩爆炸/霓虹/热成像/酸性/VHS/CRT/双色调/泛光/二值化/棱镜。\n"
+            "  // Batch 3 effbottom: colorShift/neon/thermal/acid/vhs/crt/duotone/bloom/binary/prismatic.\n"
             "  if (uColorShift > 0.5) {\n"
             "    vec3 shifted;\n"
             "    shifted.r = texture2D(uTex, vUV + vec2(0.03, 0.0)).r;\n"
@@ -1427,8 +1493,18 @@ bool MilkdropTintPass::init()
     }
 
     if (!program_->addVertexShader (vs)
-        || !program_->addFragmentShader (fs)
-        || !program_->link())
+        || !program_->addFragmentShader (fs))
+    {
+        lastError_ = program_->getLastError();
+        program_.reset();
+        return false;
+    }
+
+    // 显式绑定 aPos 到属性槽 0（GLSL 150/120 无 layout(location=0)，
+    // 防止 macOS/不同驱动为 aPos 分配非 0 槽位导致下方 glVertexAttribPointer(0, ...) 静默黑屏）。
+    juce::gl::glBindAttribLocation (program_->getProgramID(), 0, "aPos");
+
+    if (!program_->link())
     {
         lastError_ = program_->getLastError();
         program_.reset();
@@ -2182,7 +2258,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
                          ? juce::String("Milkdrop initializing...")
                          : y2k::trf ("Milkdrop error: {0}", y2k::tr (glView->GetError()));
           g.setColour(juce::Colours::grey);
-          g.setFont(juce::Font(12.0f));
+          g.setFont(PinkXP::getFont(12.0f));
           g.drawText(y2k::tr (msg), content, juce::Justification::centred, false);
         }
       }
@@ -2193,7 +2269,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     if (! transparentHidden)
     {
       g.setColour(juce::Colours::grey);
-      g.setFont(juce::Font(12.0f));
+      g.setFont(PinkXP::getFont(12.0f));
       g.drawText(y2k::tr ("Milkdrop initializing..."), content, juce::Justification::centred, false);
     }
   }
@@ -2678,34 +2754,54 @@ void MilkdropModule::GLView::openGLContextClosing() {
 void MilkdropModule::GLView::CaptureLastFrame() {
   // 此函数必须在 GL 线程（openGLContextClosing 回调中）调用，
   // 此时 GL context 仍然有效，可以安全地读取 framebuffer。
-  const int w = getWidth();
-  const int h = getHeight();
+  // 必须乘以 getRenderingScale() 获取物理像素尺寸，避免 macOS Retina 2x 只截到左下 1/4。
+  const double dpi_scale = open_gl_context_.getRenderingScale();
+  const int w = juce::roundToInt(static_cast<double>(getWidth()) * dpi_scale);
+  const int h = juce::roundToInt(static_cast<double>(getHeight()) * dpi_scale);
   if (w <= 0 || h <= 0)
     return;
 
+  // 确保从默认 framebuffer 读取，并保存/归零 pack 状态，防止 projectM 留下的
+  // 非默认 GL_PACK_ALIGNMENT / GL_PACK_ROW_LENGTH 导致 glReadPixels 行步长错位或越界。
+  juce::gl::glBindFramebuffer(juce::gl::GL_FRAMEBUFFER, 0);
+  GLint prev_pack_alignment = 4;
+  GLint prev_pack_row_length = 0;
+  juce::gl::glGetIntegerv(juce::gl::GL_PACK_ALIGNMENT, &prev_pack_alignment);
+  juce::gl::glGetIntegerv(juce::gl::GL_PACK_ROW_LENGTH, &prev_pack_row_length);
+  juce::gl::glPixelStorei(juce::gl::GL_PACK_ALIGNMENT, 1);
+  juce::gl::glPixelStorei(juce::gl::GL_PACK_ROW_LENGTH, 0);
+
   // 用 glReadPixels 从默认 framebuffer 读取当前帧（RGBA，从左下角开始）
-  std::vector<juce::uint8> pixels(static_cast<size_t>(w * h * 4));
+  std::vector<juce::uint8> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
   juce::gl::glReadPixels(0, 0, w, h,
                          juce::gl::GL_RGBA,
                          juce::gl::GL_UNSIGNED_BYTE,
                          pixels.data());
 
-  // OpenGL 坐标系 Y 轴朝上，JUCE Image Y 轴朝下，需要垂直翻转
-  juce::Image img(juce::Image::ARGB, w, h, false);
-  juce::Image::BitmapData bmp(img, juce::Image::BitmapData::writeOnly);
-  for (int row = 0; row < h; ++row)
+  juce::gl::glPixelStorei(juce::gl::GL_PACK_ALIGNMENT, prev_pack_alignment);
+  juce::gl::glPixelStorei(juce::gl::GL_PACK_ROW_LENGTH, prev_pack_row_length);
+
+  // OpenGL 坐标系 Y 轴朝上，JUCE Image Y 轴朝下，需要垂直翻转。
+  // 显式使用 SoftwareImageType，避免在 GL 线程构造 CoreGraphics 位图上下文。
+  juce::Image img(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
   {
-    const juce::uint8* src = pixels.data() + static_cast<size_t>((h - 1 - row) * w * 4);
-    juce::uint8* dst = bmp.getLinePointer(row);
-    for (int col = 0; col < w; ++col)
+    juce::Image::BitmapData bmp(img, juce::Image::BitmapData::writeOnly);
+    for (int row = 0; row < h; ++row)
     {
-      // OpenGL: RGBA → JUCE ARGB（内存布局 B G R A on little-endian）
-      dst[0] = src[2]; // B
-      dst[1] = src[1]; // G
-      dst[2] = src[0]; // R
-      dst[3] = src[3]; // A
-      src += 4;
-      dst += 4;
+      const juce::uint8* src = pixels.data()
+          + static_cast<size_t>(h - 1 - row) * static_cast<size_t>(w) * 4u;
+      juce::uint8* dst = bmp.getLinePointer(row);
+      for (int col = 0; col < w; ++col)
+      {
+        // OpenGL: RGBA → JUCE ARGB（内存布局 B G R A on little-endian；
+        // Alpha 强制置 255，满足 JUCE 预乘 ARGB 不变量并避免透明黑块）
+        dst[0] = src[2]; // B
+        dst[1] = src[1]; // G
+        dst[2] = src[0]; // R
+        dst[3] = 255;    // A (opaque)
+        src += 4;
+        dst += 4;
+      }
     }
   }
 
@@ -3005,12 +3101,21 @@ void MilkdropModule::GLView::renderOpenGL() {
       juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
     }
 
-    // projectM 渲染完成后的 GL error 检查（定位 scale_fbo_ 是否成功接收画面）
+    // projectM 渲染完成后的 GL error 检查并清空错误队列（避免残留错误污染后续 tint_pass_->apply() 判定）
     {
-      const GLenum pm_err = juce::gl::glGetError();
-      if (pm_err != juce::gl::GL_NO_ERROR && logFrame)
-        Y2K_LOG("[MilkdropGLView] projectM GL error=0x"
-            + juce::String::toHexString(static_cast<int>(pm_err)));
+      bool loggedErr = false;
+      for (int i = 0; i < 64; ++i)
+      {
+        const GLenum pm_err = juce::gl::glGetError();
+        if (pm_err == juce::gl::GL_NO_ERROR)
+          break;
+        if (!loggedErr && logFrame)
+        {
+          Y2K_LOG("[MilkdropGLView] projectM GL error=0x"
+              + juce::String::toHexString(static_cast<int>(pm_err)));
+          loggedErr = true;
+        }
+      }
     }
 
     if (tint_active) {

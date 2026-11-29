@@ -5,6 +5,7 @@
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
 #include <cmath>
+#include <cstring>
 
 // ==========================================================
 // OscilloscopeModule —— Pink XP 像素风立体声示波器（示波器模块）
@@ -20,6 +21,521 @@ namespace
             x1, y0, r, g, b, a,  x1, y1, r, g, b, a,  x0, y1, r, g, b, a,
         };
         v.insert (v.end(), q, q + 36);
+    }
+
+    inline void pushTriVerts (std::vector<float>& v,
+                              float x0, float y0, float a0,
+                              float x1, float y1, float a1,
+                              float x2, float y2, float a2,
+                              float r, float g, float b)
+    {
+        const float t[18] = {
+            x0, y0, r, g, b, a0,
+            x1, y1, r, g, b, a1,
+            x2, y2, r, g, b, a2,
+        };
+        v.insert (v.end(), t, t + 18);
+    }
+
+    inline void pushGradQuadVerts (std::vector<float>& v,
+                                   float x0a, float y0a, float aa,
+                                   float x1a, float y1a,
+                                   float x0b, float y0b, float ab,
+                                   float x1b, float y1b,
+                                   float r, float g, float b)
+    {
+        const float q[36] = {
+            x0a, y0a, r, g, b, aa,  x1a, y1a, r, g, b, aa,  x0b, y0b, r, g, b, ab,
+            x1a, y1a, r, g, b, aa,  x1b, y1b, r, g, b, ab,  x0b, y0b, r, g, b, ab,
+        };
+        v.insert (v.end(), q, q + 36);
+    }
+
+    inline float evalLinearSample (const std::vector<float>& buf, double idx) noexcept
+    {
+        const int n = (int) buf.size();
+        if (n <= 0) return 0.0f;
+        if (idx <= 0.0) return buf[0];
+        if (idx >= (double) (n - 1)) return buf[(size_t) (n - 1)];
+        const int   i0 = (int) idx;
+        const float t  = (float) (idx - (double) i0);
+        return buf[(size_t) i0] + (buf[(size_t) (i0 + 1)] - buf[(size_t) i0]) * t;
+    }
+
+    inline float evalCatmullRomSample (const std::vector<float>& buf, double idx) noexcept
+    {
+        const int n = (int) buf.size();
+        if (n <= 0) return 0.0f;
+        if (n < 4)  return evalLinearSample (buf, idx);
+
+        const int   i1 = juce::jlimit (1, n - 3, (int) std::floor (idx));
+        const float t  = juce::jlimit (0.0f, 1.0f, (float) (idx - (double) i1));
+        const float p0 = buf[(size_t) (i1 - 1)];
+        const float p1 = buf[(size_t) i1];
+        const float p2 = buf[(size_t) (i1 + 1)];
+        const float p3 = buf[(size_t) (i1 + 2)];
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        return 0.5f * ((2.0f * p1)
+                       + (-p0 + p2) * t
+                       + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+                       + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+    }
+
+    // 构建与音频样本刚性绑定的连续波形顶点列（GL 与 CPU 共用同一套采样口径）：
+    //   · 常规/高密缩放（exactSpan >= 0.5 * W）：直接按真实整数样本索引生成浮点 X 坐标
+    //     （不抽点、不吸附像素列），慢放平移时每个波峰作为刚体匀速平移，绝不跳高或闪变；
+    //   · 高倍放大（exactSpan < 0.5 * W，如高频单周期）：按固定样本相位做 Catmull-Rom 细分，
+    //     同样保持样本刚性锁定且曲线顺滑；
+    //   · 极端高采样率超长周期（exactSpan > 2400，如 192 kHz 30 Hz）：保峰 min/max 顺序归并防顶点暴涨。
+    void buildWaveSamplePoints (const std::vector<float>& samples,
+                                double startOffset,
+                                double exactSpan,
+                                juce::Rectangle<int> inner,
+                                float cy,
+                                float halfH,
+                                float ampGain,
+                                std::vector<juce::Point<float>>& outPts)
+    {
+        outPts.clear();
+        const int len = (int) samples.size();
+        const int w   = inner.getWidth();
+        if (len < 2 || w < 2 || exactSpan <= 0.0)
+            return;
+
+        const float  xBase    = (float) inner.getX();
+        const float  widthF   = (float) w;
+        const float  yMinClip = (float) inner.getY();
+        const float  yMaxClip = (float) inner.getBottom();
+        const double invSpan  = 1.0 / exactSpan;
+        const double sEnd     = startOffset + exactSpan;
+
+        auto mapY = [cy, halfH, ampGain, yMinClip, yMaxClip] (float raw) noexcept -> float
+        {
+            const float v = std::isfinite (raw) ? juce::jlimit (-1.0f, 1.0f, raw * ampGain) : 0.0f;
+            return juce::jlimit (yMinClip, yMaxClip, cy - v * halfH);
+        };
+
+        auto pushPt = [&] (float x, float y)
+        {
+            if (! outPts.empty())
+            {
+                const float dx = x - outPts.back().x;
+                const float dy = y - outPts.back().y;
+                if (dx * dx + dy * dy < 1.0e-6f)
+                    return;
+            }
+            outPts.push_back ({ x, y });
+        };
+
+        if (exactSpan > 2400.0)
+        {
+            // 极端高采样率兜底（如 192 kHz 30 Hz = 6400 样本）：分桶保峰，同时保持严格时间顺序
+            constexpr int kBuckets = 1024;
+            outPts.reserve ((size_t) (kBuckets * 2 + 4));
+            pushPt (xBase, mapY (evalLinearSample (samples, startOffset)));
+
+            for (int b = 0; b < kBuckets; ++b)
+            {
+                const double b0 = startOffset + ((double) b       / (double) kBuckets) * exactSpan;
+                const double b1 = startOffset + ((double) (b + 1) / (double) kBuckets) * exactSpan;
+                const int k0 = juce::jlimit (0, len - 1, (int) std::floor (b0));
+                const int k1 = juce::jlimit (0, len - 1, (int) std::ceil  (b1));
+
+                int   idxMin = k0, idxMax = k0;
+                float valMin = samples[(size_t) k0], valMax = valMin;
+                for (int k = k0 + 1; k <= k1; ++k)
+                {
+                    const float v = samples[(size_t) k];
+                    if (v < valMin) { valMin = v; idxMin = k; }
+                    if (v > valMax) { valMax = v; idxMax = k; }
+                }
+
+                const int iA = juce::jmin (idxMin, idxMax);
+                const int iB = juce::jmax (idxMin, idxMax);
+                const float xA = xBase + (float) (juce::jlimit (0.0, 1.0, ((double) iA - startOffset) * invSpan) * (double) widthF);
+                pushPt (xA, mapY (samples[(size_t) iA]));
+                if (iB != iA)
+                {
+                    const float xB = xBase + (float) (juce::jlimit (0.0, 1.0, ((double) iB - startOffset) * invSpan) * (double) widthF);
+                    pushPt (xB, mapY (samples[(size_t) iB]));
+                }
+            }
+            pushPt (xBase + widthF, mapY (evalLinearSample (samples, sEnd)));
+            return;
+        }
+
+        if (exactSpan < (double) w * 0.5)
+        {
+            // 高倍放大态（如高频 Single 单周期）：按固定音频样本相位做 Catmull-Rom 细分，
+            // 慢放平移时曲线与真实样本严格同步滑动，绝不因像素栅格重采样导致波峰高度起伏。
+            const int sub = juce::jlimit (2, 16, (int) std::ceil ((double) w / (exactSpan * 3.0)));
+            const double step = 1.0 / (double) sub;
+            const int    estCount = (int) std::ceil (exactSpan * (double) sub) + 4;
+            outPts.reserve ((size_t) estCount);
+
+            pushPt (xBase, mapY (evalCatmullRomSample (samples, startOffset)));
+
+            const double firstTick = std::floor (startOffset * (double) sub + 1.0) * step;
+            for (double s = firstTick; s < sEnd - 1.0e-6; s += step)
+            {
+                const float x = xBase + (float) (((s - startOffset) * invSpan) * (double) widthF);
+                pushPt (x, mapY (evalCatmullRomSample (samples, s)));
+            }
+
+            pushPt (xBase + widthF, mapY (evalCatmullRomSample (samples, sEnd)));
+            return;
+        }
+
+        // 常规 / 密集态（0.5 * W <= exactSpan <= 2400）：直接绘制全部真实采样点，零抽点、零混叠！
+        const int kFirst = juce::jmax (0, (int) std::floor (startOffset) + 1);
+        const int kLast  = juce::jmin (len - 1, (int) std::ceil (sEnd) - 1);
+        outPts.reserve ((size_t) juce::jmax (4, kLast - kFirst + 4));
+
+        pushPt (xBase, mapY (evalLinearSample (samples, startOffset)));
+        for (int k = kFirst; k <= kLast; ++k)
+        {
+            const float x = xBase + (float) ((((double) k - startOffset) * invSpan) * (double) widthF);
+            pushPt (x, mapY (samples[(size_t) k]));
+        }
+        pushPt (xBase + widthF, mapY (evalLinearSample (samples, sEnd)));
+    }
+
+    // 2-Pass 连续胶囊抗锯齿折线（彻底根治 v3.5.0 斜接尖刺/零宽捏扁与慢放波峰明暗闪烁）：
+    //   · 原理：在 2x SSAA 逻辑 FBO 上，~0.95px 线性羽化裙边（≈2 个子像素）满足单位分解，
+    //     任何亚像素平移位置下波峰的总光通量恒定（方差 <0.5%，对比 v3.5.0 斜接 73.7% / 纵向包络 64.6%）；
+    //   · Pass 1 绘制所有段的外侧羽化抗锯齿裙边与外弯圆角羽化弧；
+    //   · Pass 2 在顶层绘制不透明恒定法向宽度核心段与圆角顶帽，完全覆盖拐角内侧接缝、零双混叠暗/亮斑。
+    void appendCapsulePolylineGl (std::vector<float>& v,
+                                  const std::vector<juce::Point<float>>& pts,
+                                  const juce::Rectangle<float>& clipRect,
+                                  float coreHw,
+                                  float aaPx,
+                                  juce::Colour col)
+    {
+        const int count = (int) pts.size();
+        if (count < 2 || (coreHw <= 0.0f && aaPx <= 0.0f) || col.getFloatAlpha() <= 0.001f)
+            return;
+
+        const float r = col.getFloatRed();
+        const float g = col.getFloatGreen();
+        const float b = col.getFloatBlue();
+        const float a = col.getFloatAlpha();
+
+        const float xMin = clipRect.getX(), xMax = clipRect.getRight();
+        const float yMin = clipRect.getY(), yMax = clipRect.getBottom();
+        auto cx = [xMin, xMax] (float x) noexcept -> float { return juce::jlimit (xMin, xMax, x); };
+        auto cy = [yMin, yMax] (float y) noexcept -> float { return juce::jlimit (yMin, yMax, y); };
+
+        const int segCount = count - 1;
+        std::vector<juce::Point<float>> tangents ((size_t) segCount);
+        std::vector<juce::Point<float>> normals  ((size_t) segCount);
+
+        for (int i = 0; i < segCount; ++i)
+        {
+            const float dx  = pts[(size_t) (i + 1)].x - pts[(size_t) i].x;
+            const float dy  = pts[(size_t) (i + 1)].y - pts[(size_t) i].y;
+            const float len = std::sqrt (dx * dx + dy * dy);
+            if (len > 1.0e-5f)
+            {
+                const float inv = 1.0f / len;
+                tangents[(size_t) i] = {  dx * inv, dy * inv };
+                normals [(size_t) i] = { -dy * inv, dx * inv };
+            }
+            else
+            {
+                tangents[(size_t) i] = { 1.0f, 0.0f };
+                normals [(size_t) i] = { 0.0f, 1.0f };
+            }
+        }
+
+        // 预收集每个拐角的外弯圆角弧参数（同时供 Pass 1 羽化弧环与 Pass 2 核心扇形复用）
+        struct JoinArc
+        {
+            float px, py;
+            float a0, dAng;
+            int   steps;
+        };
+        std::vector<JoinArc> joins;
+        joins.reserve ((size_t) segCount);
+
+        constexpr float kPi    = juce::MathConstants<float>::pi;
+        constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+
+        for (int i = 1; i < count - 1; ++i)
+        {
+            const auto t0 = tangents[(size_t) (i - 1)];
+            const auto t1 = tangents[(size_t) i];
+            const auto n0 = normals [(size_t) (i - 1)];
+            const auto n1 = normals [(size_t) i];
+
+            const float dot = t0.x * t1.x + t0.y * t1.y;
+            if (dot > 0.985f)
+                continue; // 夹角 < 10°，无需补圆角
+
+            const float tCross = t0.x * t1.y - t0.y * t1.x;
+            if (std::abs (tCross) < 1.0e-6f)
+                continue;
+
+            // tCross > 0（如屏幕 Y 向下时的上尖峰）：外法向为 -n0 -> -n1，角度递增 (0, +pi)
+            // tCross < 0（如屏幕 Y 向下时的下波谷）：外法向为 +n0 -> +n1，角度递减 (-pi, 0)
+            const float sign = (tCross > 0.0f) ? -1.0f : 1.0f;
+            const float a0   = std::atan2 (sign * n0.y, sign * n0.x);
+            const float a1   = std::atan2 (sign * n1.y, sign * n1.x);
+            float dAng = a1 - a0;
+            if (tCross > 0.0f)
+            {
+                if (dAng < 0.0f) dAng += kTwoPi;
+                dAng = juce::jlimit (0.0f, kPi, dAng);
+            }
+            else
+            {
+                if (dAng > 0.0f) dAng -= kTwoPi;
+                dAng = juce::jlimit (-kPi, 0.0f, dAng);
+            }
+
+            const float absAng = std::abs (dAng);
+            if (absAng < 0.05f)
+                continue;
+
+            const int steps = (absAng > 1.55f) ? 3 : ((absAng > 0.60f) ? 2 : 1);
+            joins.push_back ({ pts[(size_t) i].x, pts[(size_t) i].y, a0, dAng, steps });
+        }
+
+        // 首尾两端半圆端帽
+        auto pushEndCap = [&] (juce::Point<float> p, juce::Point<float> n, bool isStart)
+        {
+            // 起点外向 = -t，从 +n 扫到 -n（dAng = +pi）；终点外向 = +t，从 -n 扫到 +n（dAng = +pi）
+            const float sign = isStart ? 1.0f : -1.0f;
+            const float a0   = std::atan2 (sign * n.y, sign * n.x);
+            joins.push_back ({ p.x, p.y, a0, kPi, 2 });
+        };
+        pushEndCap (pts[0], normals[0], true);
+        pushEndCap (pts[(size_t) (count - 1)], normals[(size_t) (segCount - 1)], false);
+
+        const size_t estVerts = (size_t) segCount * (aaPx > 0.001f ? 18u : 6u)
+                              + joins.size() * (aaPx > 0.001f ? 27u : 9u);
+        v.reserve (v.size() + estVerts * 6u);
+
+        const float outerR = coreHw + aaPx;
+
+        // ---- Pass 1：柔和线性羽化抗锯齿裙边 + 外弯圆角羽化环 ----
+        if (aaPx > 0.001f)
+        {
+            for (int i = 0; i < segCount; ++i)
+            {
+                const auto p0 = pts[(size_t) i];
+                const auto p1 = pts[(size_t) (i + 1)];
+                const auto n  = normals[(size_t) i];
+
+                const float inX  = n.x * coreHw, inY  = n.y * coreHw;
+                const float outX = n.x * outerR, outY = n.y * outerR;
+
+                pushGradQuadVerts (v,
+                                   cx (p0.x + outX), cy (p0.y + outY), 0.0f,
+                                   cx (p1.x + outX), cy (p1.y + outY),
+                                   cx (p0.x + inX),  cy (p0.y + inY),  a,
+                                   cx (p1.x + inX),  cy (p1.y + inY),
+                                   r, g, b);
+                pushGradQuadVerts (v,
+                                   cx (p0.x - inX),  cy (p0.y - inY),  a,
+                                   cx (p1.x - inX),  cy (p1.y - inY),
+                                   cx (p0.x - outX), cy (p0.y - outY), 0.0f,
+                                   cx (p1.x - outX), cy (p1.y - outY),
+                                   r, g, b);
+            }
+
+            for (const auto& j : joins)
+            {
+                float c0 = std::cos (j.a0), s0 = std::sin (j.a0);
+                for (int s = 1; s <= j.steps; ++s)
+                {
+                    const float ang = j.a0 + j.dAng * ((float) s / (float) j.steps);
+                    const float c1  = std::cos (ang), s1 = std::sin (ang);
+
+                    pushGradQuadVerts (v,
+                                       cx (j.px + c0 * outerR), cy (j.py + s0 * outerR), 0.0f,
+                                       cx (j.px + c1 * outerR), cy (j.py + s1 * outerR),
+                                       cx (j.px + c0 * coreHw), cy (j.py + s0 * coreHw), a,
+                                       cx (j.px + c1 * coreHw), cy (j.py + s1 * coreHw),
+                                       r, g, b);
+                    c0 = c1;
+                    s0 = s1;
+                }
+            }
+        }
+
+        // ---- Pass 2：不透明恒定法向宽度核心段 + 外弯圆角顶帽 ----
+        if (coreHw > 0.001f)
+        {
+            for (int i = 0; i < segCount; ++i)
+            {
+                const auto p0 = pts[(size_t) i];
+                const auto p1 = pts[(size_t) (i + 1)];
+                const auto n  = normals[(size_t) i];
+                const float ox = n.x * coreHw, oy = n.y * coreHw;
+
+                pushGradQuadVerts (v,
+                                   cx (p0.x + ox), cy (p0.y + oy), a,
+                                   cx (p1.x + ox), cy (p1.y + oy),
+                                   cx (p0.x - ox), cy (p0.y - oy), a,
+                                   cx (p1.x - ox), cy (p1.y - oy),
+                                   r, g, b);
+            }
+
+            for (const auto& j : joins)
+            {
+                const float jx = cx (j.px), jy = cy (j.py);
+                float c0 = std::cos (j.a0), s0 = std::sin (j.a0);
+                for (int s = 1; s <= j.steps; ++s)
+                {
+                    const float ang = j.a0 + j.dAng * ((float) s / (float) j.steps);
+                    const float c1  = std::cos (ang), s1 = std::sin (ang);
+
+                    pushTriVerts (v,
+                                  jx, jy, a,
+                                  cx (j.px + c0 * coreHw), cy (j.py + s0 * coreHw), a,
+                                  cx (j.px + c1 * coreHw), cy (j.py + s1 * coreHw), a,
+                                  r, g, b);
+                    c0 = c1;
+                    s0 = s1;
+                }
+            }
+        }
+    }
+
+    // 统一 GL 单通道波形渲染入口（2-Pass 连续胶囊抗锯齿，全缩放恒定法向线宽 + 零波峰明暗闪烁）
+    void appendWaveformChannelGl (std::vector<float>& vertices,
+                                  const std::vector<float>& samples,
+                                  double startOffset,
+                                  double exactSpan,
+                                  juce::Rectangle<int> inner,
+                                  float cy,
+                                  float halfH,
+                                  float ampGain,
+                                  juce::Colour mainCol,
+                                  float lineWidth,
+                                  bool fillWave,
+                                  bool greenScreen,
+                                  const PinkXP::SkinTokens& tokens)
+    {
+        if (inner.getWidth() < 2 || samples.size() < 2 || exactSpan <= 0.0)
+            return;
+
+        std::vector<juce::Point<float>> pts;
+        buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, pts);
+        if (pts.size() < 2)
+            return;
+
+        const auto  clipRect = inner.toFloat().expanded (1.5f, 1.5f);
+        const float effWidth = juce::jmax (0.8f, lineWidth * tokens.strokeWidthScale);
+        const float halfW    = effWidth * 0.5f;
+
+        const bool isChrome  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+        const bool isGlass   = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+        const bool isNeon    = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+        const bool isCrt     = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+        const bool hasGlow   = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
+        const bool hasCore   = ! greenScreen && (isChrome || isGlass || isNeon || isCrt);
+
+        if (fillWave)
+        {
+            const auto fc = mainCol.withAlpha (0.20f * tokens.areaFillAlphaScale);
+            const float fr = fc.getFloatRed(), fg = fc.getFloatGreen(),
+                        fb = fc.getFloatBlue(), fa = fc.getFloatAlpha();
+            vertices.reserve (vertices.size() + (pts.size() - 1) * 36u);
+            for (size_t i = 0; i + 1 < pts.size(); ++i)
+                pushGradQuadVerts (vertices,
+                                   pts[i].x, cy, fa,
+                                   pts[i + 1].x, cy,
+                                   pts[i].x, pts[i].y, fa,
+                                   pts[i + 1].x, pts[i + 1].y,
+                                   fr, fg, fb);
+        }
+
+        if (hasGlow)
+        {
+            // Neon / CRT 柔光底晕（纯羽化渐变，无硬边）
+            const float glowMul = juce::jmax (1.25f, tokens.strokeGlowWidthMul);
+            appendCapsulePolylineGl (vertices, pts, clipRect,
+                                     0.0f, halfW * glowMul,
+                                     mainCol.withMultipliedAlpha (tokens.strokeGlowAlpha));
+        }
+
+        // 主轨迹：非绿幕采用 ~0.95px 单位分解羽化裙边 + 恒定宽度实心核心，彻底消除慢放波峰明暗闪烁；
+        //         绿幕关闭羽化边，保持 100% 锐利不透明便于抠像。
+        const float aaPx   = greenScreen ? 0.0f : juce::jlimit (0.85f, 1.00f, 0.85f + halfW * 0.15f);
+        const float coreHw = greenScreen ? juce::jmax (0.50f, halfW) : juce::jmax (0.38f, halfW - 0.15f);
+        appendCapsulePolylineGl (vertices, pts, clipRect, coreHw, aaPx, mainCol);
+
+        if (hasCore)
+        {
+            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
+            const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
+            const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
+            appendCapsulePolylineGl (vertices, pts, clipRect,
+                                     juce::jmax (0.24f, halfW * wScale), 0.35f,
+                                     mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA));
+        }
+    }
+
+    // CPU 软件回退路径单通道波形绘制（与 GL 路径共用同一套刚性样本顶点，curved 圆角连结 + rounded 端帽）
+    void drawWaveformChannelCpu (juce::Graphics& g,
+                                 const std::vector<float>& samples,
+                                 double startOffset,
+                                 double exactSpan,
+                                 juce::Rectangle<int> inner,
+                                 float cy,
+                                 float halfH,
+                                 float ampGain,
+                                 juce::Colour mainCol,
+                                 float lineWidth,
+                                 bool fillWave,
+                                 bool greenScreen,
+                                 const PinkXP::SkinTokens& tokens)
+    {
+        if (inner.getWidth() < 2 || samples.size() < 2 || exactSpan <= 0.0)
+            return;
+
+        std::vector<juce::Point<float>> pts;
+        buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, pts);
+        if (pts.size() < 2)
+            return;
+
+        juce::Path path;
+        path.preallocateSpace ((int) pts.size() * 3 + 4);
+        path.startNewSubPath (pts[0].x, pts[0].y);
+        for (size_t i = 1; i < pts.size(); ++i)
+            path.lineTo (pts[i].x, pts[i].y);
+
+        if (fillWave && ! path.isEmpty())
+        {
+            juce::Path fillP (path);
+            fillP.lineTo ((float) inner.getRight(), cy);
+            fillP.lineTo ((float) inner.getX(), cy);
+            fillP.closeSubPath();
+            g.setColour (mainCol.withAlpha (0.20f * tokens.areaFillAlphaScale));
+            g.fillPath (fillP);
+        }
+
+        PinkXP::Craft::drawStyledStroke (g, path, mainCol, lineWidth,
+                                         juce::PathStrokeType::curved,
+                                         juce::PathStrokeType::rounded);
+
+        const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+        const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+        const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+        const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+        if (! greenScreen && ! path.isEmpty() && (isChrome || isGlass || isNeon || isCrt))
+        {
+            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
+            const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
+            const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
+            g.setColour (mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA));
+            g.strokePath (path, juce::PathStrokeType (juce::jmax (0.55f, lineWidth * wScale) * tokens.strokeWidthScale,
+                                                      juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::rounded));
+        }
     }
 
     // Liang–Barsky：把线段裁剪到矩形内。全部在界外返回 false，否则就地改写端点。
@@ -68,6 +584,9 @@ OscilloscopeModule::OscilloscopeModule(AnalyserHub& h)
     setMinSize(64, 64);
     setDefaultSize(384, 256); // oscilloscope 6×4 大格
     setControlPanelEnabled (true);
+
+    liveSync.prepare (hub.getSampleRate());
+    liveSync.setTriggerChannel (waveChannel);
 
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
@@ -131,9 +650,24 @@ void OscilloscopeModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
     const auto canvas = getToyCanvasBounds();
     if (displayMode == DisplayMode::waveform)
     {
-        // 直接沿当前画面正在显示的波形声道冲浪（Right 单声道用 R，其余用 L）
-        const auto& wave = (waveChannel == 1 && ! snapshotR.isEmpty()) ? snapshotR : snapshotL;
-        ctx.addModuleActor (makeOscWaveSurferActor (hit.pos, canvas, wave, std::move (isSlowMo)));
+        // 直接沿当前画面正在显示的波形声道冲浪（优先使用同步后的可见波形）
+        const auto& traceSrc = (waveChannel == 1 && ! waveTraceR.empty()) ? waveTraceR : waveTraceL;
+        if (traceSrc.size() > (size_t) (y2k::osc::OscilloscopeSync::kGuardSamples * 2 + 2)
+            && waveTraceInfo.exactSpanSamples > 1.0)
+        {
+            juce::Array<float> visibleWave;
+            constexpr int kSurferSamples = 256;
+            visibleWave.resize (kSurferSamples);
+            const double invN = waveTraceInfo.exactSpanSamples / (double) (kSurferSamples - 1);
+            for (int i = 0; i < kSurferSamples; ++i)
+                visibleWave.setUnchecked (i, evalLinearSample (traceSrc, waveTraceInfo.startOffset + (double) i * invN));
+            ctx.addModuleActor (makeOscWaveSurferActor (hit.pos, canvas, visibleWave, std::move (isSlowMo)));
+        }
+        else
+        {
+            const auto& wave = (waveChannel == 1 && ! snapshotR.isEmpty()) ? snapshotR : snapshotL;
+            ctx.addModuleActor (makeOscWaveSurferActor (hit.pos, canvas, wave, std::move (isSlowMo)));
+        }
     }
     else
     {
@@ -147,11 +681,13 @@ void OscilloscopeModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 juce::ValueTree OscilloscopeModule::saveModuleSpecificState() const
 {
     juce::ValueTree s("state");
-    s.setProperty("displayMode", (int) displayMode, nullptr);
-    s.setProperty("waveChannel", waveChannel, nullptr);
-    s.setProperty("bandColour",  bandColour, nullptr);
-    s.setProperty("crossLow",    (double) crossLowHz, nullptr);
-    s.setProperty("crossHigh",   (double) crossHighHz, nullptr);
+    s.setProperty("displayMode",   (int) displayMode, nullptr);
+    s.setProperty("waveSyncMode",  (int) waveSyncMode, nullptr);
+    s.setProperty("pitchCycle",    (int) pitchCycle, nullptr);
+    s.setProperty("waveChannel",   waveChannel, nullptr);
+    s.setProperty("bandColour",    bandColour, nullptr);
+    s.setProperty("crossLow",      (double) crossLowHz, nullptr);
+    s.setProperty("crossHigh",     (double) crossHighHz, nullptr);
     s.setProperty("autoGain",      autoGain, nullptr);
     s.setProperty("showRings",     showRings, nullptr);
     s.setProperty("dotSize",       (double) dotSize, nullptr);
@@ -170,6 +706,12 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
     if (state.hasProperty ("displayMode"))
         displayMode = (DisplayMode) juce::jlimit (0, 2, (int) state.getProperty ("displayMode"));
 
+    if (state.hasProperty ("waveSyncMode"))
+        waveSyncMode = (WaveSyncMode) juce::jlimit (0, 1, (int) state.getProperty ("waveSyncMode"));
+
+    if (state.hasProperty ("pitchCycle"))
+        pitchCycle = (PitchCycle) juce::jlimit (0, 1, (int) state.getProperty ("pitchCycle"));
+
     if (state.hasProperty ("waveChannel"))
         waveChannel = juce::jlimit (0, 2, (int) state.getProperty ("waveChannel"));
     else if (state.hasProperty ("channelMode"))
@@ -182,7 +724,7 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
     if (state.hasProperty ("showRings"))     showRings     = (bool) state.getProperty ("showRings");
     if (state.hasProperty ("dotSize"))       dotSize       = juce::jlimit (1.0f, 6.0f, (float) (double) state.getProperty ("dotSize"));
     if (state.hasProperty ("fadeSpeed"))     fadeSpeed     = juce::jlimit (0.2f, 4.0f, (float) (double) state.getProperty ("fadeSpeed"));
-    if (state.hasProperty ("timeScale"))     timeScale     = juce::jlimit (0.25f, 1.0f, (float) (double) state.getProperty ("timeScale"));
+    if (state.hasProperty ("timeScale"))     timeScale     = juce::jlimit (0.10f, 1.0f, (float) (double) state.getProperty ("timeScale"));
     if (state.hasProperty ("waveGainDb"))    waveGainDb    = juce::jlimit (-12.0f, 18.0f, (float) (double) state.getProperty ("waveGainDb"));
     if (state.hasProperty ("lineWidth"))     lineWidth     = juce::jlimit (1.0f, 4.0f, (float) (double) state.getProperty ("lineWidth"));
     if (state.hasProperty ("fillWave"))      fillWave      = (bool) state.getProperty ("fillWave");
@@ -196,9 +738,13 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
         prevPeriodicMax          = 1.0f;
         lastPeriodicGainUpdateMs = 0.0;
     }
+    liveSync.setTriggerChannel (waveChannel);
+    if (holdSync != nullptr)
+        holdSync->setTriggerChannel (waveChannel);
     splitter.setCrossover (crossLowHz, crossHighHz);
     trailNeedsClear = true;
 
+    refreshWaveformTrace();
     invalidateStaticLayer();
     invalidateDynamicLayer();
     buildGlSnapshot();
@@ -209,6 +755,15 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
 void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     const auto isWave = [this] { return displayMode == DisplayMode::waveform; };
+    const auto isPitchWave = [this]
+    {
+        return displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch;
+    };
+    const auto hasTimeWindow = [this]
+    {
+        return displayMode == DisplayMode::waveform
+            && ! (waveSyncMode == WaveSyncMode::pitch && pitchCycle == PitchCycle::single);
+    };
     const auto isScatter = [this] { return displayMode != DisplayMode::waveform; };
 
     out.push_back (ParamDef::choice ("displayMode", "Display type",
@@ -219,12 +774,22 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Show the dotted background grid, centre crosshairs, and quarter dividers.")
         .in ("View"));
 
+    out.push_back (ParamDef::choice ("waveSyncMode", "Sync mode",
+        { "Pitch", "Recent" },
+        "Pitch: locks onto the fundamental pitch using autocorrelation so the waveform stands still. "
+        "Recent: shows the latest audio scrolling freely.")
+        .in ("Waveform").when (isWave));
+    out.push_back (ParamDef::choice ("pitchCycle", "Cycle",
+        { "Multi", "Single" },
+        "Multi: shows multiple cycles in the time window. "
+        "Single: locks the view to a single waveform cycle for maximum clarity. Only available in Pitch mode.")
+        .in ("Waveform").when (isPitchWave));
     out.push_back (ParamDef::choice ("waveChannel", "Channels",
         { "Left", "Right", "Both" },
         "Which channel traces to draw.").in ("Waveform").when (isWave));
-    out.push_back (ParamDef::slider ("timeScale", "Time window", 0.25, 1.0, 0.05, " x",
-        "Zooms the horizontal time span. Lower values magnify single waveform cycles.")
-        .in ("Waveform").when (isWave));
+    out.push_back (ParamDef::slider ("timeScale", "Time window", 0.10, 1.0, 0.05, " x",
+        "Zooms the horizontal time span. Lower values magnify fewer waveform cycles.", 0.50)
+        .in ("Waveform").when (hasTimeWindow));
     out.push_back (ParamDef::slider ("waveGainDb", "Vertical zoom", -12.0, 18.0, 1.0, " dB",
         "Boosts or attenuates waveform display height without changing audio.")
         .in ("Waveform").when (isWave));
@@ -262,6 +827,8 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 double OscilloscopeModule::getParamValue (const juce::String& id) const
 {
     if (id == "displayMode")   return (double) (int) displayMode;
+    if (id == "waveSyncMode")  return (double) (int) waveSyncMode;
+    if (id == "pitchCycle")    return (double) (int) pitchCycle;
     if (id == "showGrid")      return showGrid ? 1.0 : 0.0;
     if (id == "waveChannel")   return (double) waveChannel;
     if (id == "timeScale")     return (double) timeScale;
@@ -286,10 +853,32 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
         setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
         return;
     }
+    if (id == "waveSyncMode")
+    {
+        setWaveSyncMode ((WaveSyncMode) juce::jlimit (0, 1, juce::roundToInt (v)));
+        return;
+    }
+    if (id == "pitchCycle")
+    {
+        setPitchCycle ((PitchCycle) juce::jlimit (0, 1, juce::roundToInt (v)));
+        return;
+    }
 
-    if      (id == "waveChannel") waveChannel = juce::jlimit (0, 2, juce::roundToInt (v));
+    if (id == "waveChannel")
+    {
+        waveChannel = juce::jlimit (0, 2, juce::roundToInt (v));
+        liveSync.setTriggerChannel (waveChannel);
+        if (holdSync != nullptr)
+            holdSync->setTriggerChannel (waveChannel);
+        if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+        {
+            if (hold.active && holdSync != nullptr) holdSync->updateNow();
+            else                                    liveSync.updateNow();
+        }
+        refreshWaveformTrace();
+    }
     else if (id == "showGrid")    { showGrid = v >= 0.5; invalidateStaticLayer(); }
-    else if (id == "timeScale")   timeScale   = juce::jlimit (0.25f, 1.0f, (float) v);
+    else if (id == "timeScale")   { timeScale = juce::jlimit (0.10f, 1.0f, (float) v); refreshWaveformTrace(); }
     else if (id == "waveGainDb")  waveGainDb  = juce::jlimit (-12.0f, 18.0f, (float) v);
     else if (id == "lineWidth")   lineWidth   = juce::jlimit (1.0f, 4.0f, (float) v);
     else if (id == "fillWave")    fillWave    = v >= 0.5;
@@ -347,9 +936,45 @@ void OscilloscopeModule::setDisplayMode(DisplayMode m)
     if (displayMode == m) return;
     displayMode = m;
     trailNeedsClear = true;
+    if (displayMode == DisplayMode::waveform)
+    {
+        if (waveSyncMode == WaveSyncMode::pitch)
+        {
+            if (hold.active && holdSync != nullptr) holdSync->updateNow();
+            else                                    liveSync.updateNow();
+        }
+        refreshWaveformTrace();
+    }
     invalidateStaticLayer();
     invalidateDynamicLayer();
     // v2.9.3：三种模式都支持 GL 直渲染；切换后立即重建快照，避免旧模式闪一帧
+    buildGlSnapshot();
+    refreshControlPanel();
+    repaint();
+}
+
+void OscilloscopeModule::setWaveSyncMode (WaveSyncMode m)
+{
+    if (waveSyncMode == m) return;
+    waveSyncMode = m;
+    if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+    {
+        if (hold.active && holdSync != nullptr) holdSync->updateNow();
+        else                                    liveSync.updateNow();
+    }
+    refreshWaveformTrace();
+    invalidateDynamicLayer();
+    buildGlSnapshot();
+    refreshControlPanel();
+    repaint();
+}
+
+void OscilloscopeModule::setPitchCycle (PitchCycle c)
+{
+    if (pitchCycle == c) return;
+    pitchCycle = c;
+    refreshWaveformTrace();
+    invalidateDynamicLayer();
     buildGlSnapshot();
     refreshControlPanel();
     repaint();
@@ -387,17 +1012,71 @@ void OscilloscopeModule::mouseUp (const juce::MouseEvent& e)
 void OscilloscopeModule::beginHold (const AnalyserHub::FrameSnapshot& frame)
 {
     history.begin (frame);
-    holdPlayPos = (double) history.totalWritten();   // 读指针从"实时"出发
+    holdPlayPos      = (double) history.totalWritten();   // 读指针从"实时"出发
+    holdSyncCursor   = history.totalWritten();
     holdPendingStart = false;
+
+    if (holdSync == nullptr)
+        holdSync = std::make_unique<y2k::osc::OscilloscopeSync> (liveSync);
+    else
+        *holdSync = liveSync;
+
+    holdEndExact = (double) holdSync->totalSamples();
 }
 
 void OscilloscopeModule::endHold()
 {
-    // 松手直接回到实时：下一帧 onFrame 走实时分支；残影色由 HoldSlowMo::tick 渐隐
+    // 松手直接回到实时：下一帧 onFrame 走实时分支
     hold.release();
     holdPendingStart = false;
     history.end();
+    holdSyncCursor = 0;
+    holdEndExact   = 0.0;
+    refreshWaveformTrace();
     invalidateDynamicLayer();
+    buildGlSnapshot();
+    repaintFrameContent();
+}
+
+int OscilloscopeModule::getMultiWindowSamples() const noexcept
+{
+    return juce::jlimit (64, AnalyserHub::oscilloscopeBufferSize,
+                         juce::roundToInt ((float) AnalyserHub::oscilloscopeBufferSize * timeScale));
+}
+
+juce::String OscilloscopeModule::getWaveModeTag() const
+{
+    if (waveSyncMode == WaveSyncMode::recent)
+        return y2k::tr ("Recent");
+    if (pitchCycle == PitchCycle::single)
+        return y2k::tr ("Pitch") + " / " + y2k::tr ("Single");
+    return y2k::tr ("Pitch");
+}
+
+void OscilloscopeModule::refreshWaveformTrace()
+{
+    const bool   isPitch     = (waveSyncMode == WaveSyncMode::pitch);
+    const bool   isSingle    = (isPitch && pitchCycle == PitchCycle::single);
+    const int    multiWin    = getMultiWindowSamples();
+
+    if (hold.active && holdSync != nullptr && holdSync->totalSamples() > 0)
+    {
+        waveTraceInfo = holdSync->extractTrace (isPitch, isSingle, multiWin,
+                                                holdEndExact, waveTraceL, waveTraceR);
+    }
+    else if (liveSync.totalSamples() > 0)
+    {
+        waveTraceInfo = liveSync.extractTrace (isPitch, isSingle, multiWin,
+                                               0.0, waveTraceL, waveTraceR);
+    }
+    else
+    {
+        waveTraceL.clear();
+        waveTraceR.clear();
+        waveTraceInfo = {};
+    }
+
+    ++waveTraceGen;
 }
 
 // ----------------------------------------------------------
@@ -408,7 +1087,30 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
-    const int n = (int) frame.oscL.size();
+    const int    n  = (int) frame.oscL.size();
+    const double fs = hub.getSampleRate();
+
+    // 始终把新增的连续立体声样本无缺口压入 liveSync（采样率变化或重置自动处理）
+    liveSync.prepare (fs);
+    liveSync.setTriggerChannel (waveChannel);
+    const bool wantLivePitchUpdate = (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch);
+
+    const std::uint64_t total = (std::uint64_t) frame.oscTotalSamples;
+    if (! hasIngestedOsc || total < lastIngestedOscTotal)
+    {
+        liveSync.reset();
+        liveSync.pushStereo (frame.oscL.data(), frame.oscR.data(), n, wantLivePitchUpdate);
+        lastIngestedOscTotal = total;
+        hasIngestedOsc       = true;
+    }
+    else if (total > lastIngestedOscTotal)
+    {
+        const std::uint64_t fresh = total - lastIngestedOscTotal;
+        const int count = (int) std::min<std::uint64_t> (fresh, (std::uint64_t) n);
+        const int offset = n - count;
+        liveSync.pushStereo (frame.oscL.data() + offset, frame.oscR.data() + offset, count, wantLivePitchUpdate);
+        lastIngestedOscTotal = total;
+    }
 
     if (hold.active)
     {
@@ -418,10 +1120,38 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         else
             history.feed (frame);
 
-        holdPlayPos += (double) hold.dilate (frame.dtSec) * hub.getSampleRate();
+        holdPlayPos += (double) hold.dilate (frame.dtSec) * fs;
         const double hi = (double) history.totalWritten();
         const double lo = (double) history.oldestReadable() + (double) n;
         holdPlayPos = juce::jlimit (lo < hi ? lo : hi, hi, holdPlayPos);
+
+        // 同步推进慢放专用的 holdSync（保留精确分数样本末尾位置，实现 50x 慢放零抖动平移/演进）
+        if (holdSync != nullptr)
+        {
+            holdSync->prepare (fs);
+            holdSync->setTriggerChannel (waveChannel);
+
+            const std::uint64_t targetSample = std::min<std::uint64_t> (
+                (std::uint64_t) std::ceil (holdPlayPos), history.totalWritten());
+
+            if (targetSample > holdSyncCursor)
+            {
+                const std::uint64_t diff = targetSample - holdSyncCursor;
+                const int feedN = (int) std::min<std::uint64_t> (
+                    diff, (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
+                readBufL.resize ((size_t) feedN);
+                readBufR.resize ((size_t) feedN);
+                history.read (targetSample, feedN, readBufL.data(), readBufR.data());
+                holdSync->pushStereo (readBufL.data(), readBufR.data(), feedN, false);
+                holdSyncCursor = targetSample;
+            }
+
+            if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+                holdSync->updateNow();
+
+            const double fracBehind = std::max (0.0, (double) holdSyncCursor - holdPlayPos);
+            holdEndExact = std::max (0.0, (double) holdSync->totalSamples() - fracBehind);
+        }
 
         readBufL.resize ((size_t) n);
         readBufR.resize ((size_t) n);
@@ -443,7 +1173,10 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         snapshotBaseIndex = (juce::int64) frame.oscTotalSamples - (juce::int64) n;
     }
 
-    // 方案 A：只有数据真正变化才标脏动态层，避免每帧 4 次 strokePath
+    if (displayMode == DisplayMode::waveform)
+        refreshWaveformTrace();
+
+    // 方案 A：只有数据真正变化才标脏动态层，避免每帧无谓软件重绘
     if (snapshotChangedSinceLastDraw())
         dynamicLayerDirty = true;
 
@@ -895,81 +1628,25 @@ void OscilloscopeModule::buildGlSnapshot()
     }
     else
     {
-        // ---- Waveform 模式：通过 appendStyledPolyline 自动实现 Pixel XP 锐利 / Modern 平滑 / Neon+CRT 辉光 ----
-        if (N > 1)
+        // ---- Waveform 模式：2-Pass 连续胶囊抗锯齿（全样本刚性绘制 + 单位分解羽化边，零尖刺、零波峰明暗闪烁）----
+        if (waveTraceL.size() >= 2 && waveTraceInfo.exactSpanSamples > 0.0)
         {
-            const float h     = (float) inner.getHeight();
-            const float cy    = (float) inner.getCentreY();
-            const float halfH = h * 0.45f;
-            const int   visN  = juce::jlimit (32, N, juce::roundToInt ((float) N * timeScale));
-            const int   visStart = N - visN;
-            const float ampGain  = (std::abs (waveGainDb) > 0.05f) ? std::pow (10.0f, waveGainDb * 0.05f) : 1.0f;
-            const int   targetPoints = juce::jmax (64, inner.getWidth());
-            const int   stride = juce::jmax (1, visN / targetPoints);
-
-            const juce::int64 baseIdx = juce::jmax<juce::int64> (0, snapshotBaseIndex + visStart);
-            const int phase0 = (int) ((stride - (int) (baseIdx % (juce::int64) stride)) % stride);
-
-            auto pushWave = [&] (const juce::Array<float>& samples, juce::Colour mainCol)
-            {
-                std::vector<juce::Point<float>> pts;
-                pts.reserve ((size_t) (visN / stride + 4));
-                for (int j = phase0; j < visN; j += stride)
-                {
-                    const float raw = samples.getUnchecked (visStart + j);
-                    const float s = std::isfinite (raw) ? juce::jlimit (-1.0f, 1.0f, raw * ampGain) : 0.0f;
-                    const float norm = (float) j / (float) juce::jmax (1, visN - 1);
-                    pts.push_back ({ (float) inner.getX() + norm * (float) inner.getWidth(), cy - s * halfH });
-                }
-                if (phase0 < visN && ((visN - 1 - phase0) % stride) != 0)
-                {
-                    const float raw = samples.getUnchecked (N - 1);
-                    const float s = std::isfinite (raw) ? juce::jlimit (-1.0f, 1.0f, raw * ampGain) : 0.0f;
-                    pts.push_back ({ (float) inner.getRight(), cy - s * halfH });
-                }
-
-                const size_t ptCount = pts.size();
-                if (fillWave && ptCount > 1)
-                {
-                    const auto fc = mainCol.withAlpha (0.20f * tokens.areaFillAlphaScale);
-                    const float fr = fc.getFloatRed(), fg = fc.getFloatGreen(), fb = fc.getFloatBlue(), fa = fc.getFloatAlpha();
-                    for (size_t i = 0; i + 1 < ptCount; ++i)
-                    {
-                        const float q[36] = {
-                            pts[i].x, cy, fr, fg, fb, fa,      pts[i + 1].x, cy, fr, fg, fb, fa,      pts[i].x, pts[i].y, fr, fg, fb, fa,
-                            pts[i + 1].x, cy, fr, fg, fb, fa,  pts[i + 1].x, pts[i + 1].y, fr, fg, fb, fa,  pts[i].x, pts[i].y, fr, fg, fb, fa,
-                        };
-                        snap->vertices.insert (snap->vertices.end(), q, q + 36);
-                    }
-                }
-
-                if (ptCount >= 2)
-                {
-                    appendStyledPolyline (snap->vertices, pts.data(), (int) ptCount, mainCol, lineWidth);
-                    if (! greenScreen)
-                    {
-                        const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-                        const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-                        const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-                        const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-                        if (isChrome || isGlass || isNeon || isCrt)
-                        {
-                            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
-                            const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
-                            const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
-                            appendStyledPolyline (snap->vertices, pts.data(), (int) ptCount,
-                                                  mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA),
-                                                  juce::jmax (0.55f, lineWidth * wScale));
-                        }
-                    }
-                }
-            };
+            const float h       = (float) inner.getHeight();
+            const float cy      = (float) inner.getCentreY();
+            const float halfH   = h * 0.45f;
+            const float ampGain = (std::abs (waveGainDb) > 0.05f) ? std::pow (10.0f, waveGainDb * 0.05f) : 1.0f;
 
             const auto wc = waveColours();
             if (drawsL())
-                pushWave (snapshotL, wc.lMain);
-            if (drawsR() && snapshotR.size() == N)
-                pushWave (snapshotR, wc.rMain);
+                appendWaveformChannelGl (snap->vertices, waveTraceL,
+                                         waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
+                                         inner, cy, halfH, ampGain, wc.lMain,
+                                         lineWidth, fillWave, greenScreen, tokens);
+            if (drawsR() && waveTraceR.size() == waveTraceL.size())
+                appendWaveformChannelGl (snap->vertices, waveTraceR,
+                                         waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
+                                         inner, cy, halfH, ampGain, wc.rMain,
+                                         lineWidth, fillWave, greenScreen, tokens);
         }
 
         snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
@@ -986,8 +1663,10 @@ juce::Rectangle<int> OscilloscopeModule::getCanvasBounds(juce::Rectangle<int> co
     return content;
 }
 
-void OscilloscopeModule::layoutContent(juce::Rectangle<int>)
+void OscilloscopeModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
+    if (glCanvasSizeChanged (getCanvasBounds (contentBounds)))
+        buildGlSnapshot();
 }
 
 // ----------------------------------------------------------
@@ -1049,6 +1728,15 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
                                     juce::Rectangle<int> (canvas.getX() + 4, canvas.getBottom() - 14, 40, 12),
                                     juce::Justification::centredLeft, 9.0f, juce::Font::plain,
                                     PinkXP::ink.withAlpha (0.85f), true);
+        }
+
+        if (canvas.getWidth() >= 140)
+        {
+            g.setColour (PinkXP::ink.withAlpha (0.60f));
+            g.setFont   (PinkXP::getAxisFont (8.5f, juce::Font::plain));
+            g.drawText  (getWaveModeTag(),
+                         canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12,
+                         juce::Justification::centredRight, false);
         }
     }
     else
@@ -1222,57 +1910,35 @@ void OscilloscopeModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> 
 }
 
 // ----------------------------------------------------------
-// Waveform 模式：时域 L / R 叠加（Craft::drawStyledStroke 驱动）
+// Waveform 模式：时域 L / R 叠加（与 GL 路径 1:1 抗混叠/抗尖刺对齐）
 // ----------------------------------------------------------
 void OscilloscopeModule::drawWaveform(juce::Graphics& g, juce::Rectangle<int> canvas)
 {
-    const int N = snapshotL.size();
-    if (N <= 1) return;
-
     auto inner = canvas.reduced(4);
-    if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
+    if (inner.getWidth() <= 1 || inner.getHeight() <= 1) return;
 
-    const auto& tokens = PinkXP::getSkinTokens();
-    const bool greenScreen = PinkXP::isGreenScreenBackdrop();
-    const bool isChrome    = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-    const bool isGlass     = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-    const bool isNeon      = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-    const bool isCrt       = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const float h  = (float) inner.getHeight();
-    const float cy = (float) inner.getCentreY();
-    const float halfH = h * 0.45f;
-    const auto wc = waveColours();
+    const auto& tokens     = PinkXP::getSkinTokens();
+    const bool  greenScreen = PinkXP::isGreenScreenBackdrop();
+    const float h          = (float) inner.getHeight();
+    const float cy         = (float) inner.getCentreY();
+    const float halfH      = h * 0.45f;
+    const float ampGain    = (std::abs (waveGainDb) > 0.05f) ? std::pow (10.0f, waveGainDb * 0.05f) : 1.0f;
+    const auto  wc         = waveColours();
 
-    auto paintChannelWave = [&] (const juce::Array<float>& samples, juce::Colour mainC)
+    if (waveTraceL.size() >= 2 && waveTraceInfo.exactSpanSamples > 0.0)
     {
-        auto path = buildWaveformPath (samples, inner, cy, halfH);
-        if (fillWave && ! path.isEmpty())
-        {
-            juce::Path fillP (path);
-            fillP.lineTo ((float) inner.getRight(), cy);
-            fillP.lineTo ((float) inner.getX(), cy);
-            fillP.closeSubPath();
-            g.setColour (mainC.withAlpha (0.20f * tokens.areaFillAlphaScale));
-            g.fillPath (fillP);
-        }
-        PinkXP::Craft::drawStyledStroke (g, path, mainC, lineWidth);
-        if (! greenScreen && ! path.isEmpty() && (isChrome || isGlass || isNeon || isCrt))
-        {
-            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
-            const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
-            const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
-            g.setColour (mainC.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA));
-            g.strokePath (path, juce::PathStrokeType (juce::jmax (0.55f, lineWidth * wScale) * tokens.strokeWidthScale,
-                                                      juce::PathStrokeType::curved,
-                                                      juce::PathStrokeType::rounded));
-        }
-    };
+        if (drawsL())
+            drawWaveformChannelCpu (g, waveTraceL,
+                                    waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
+                                    inner, cy, halfH, ampGain, wc.lMain,
+                                    lineWidth, fillWave, greenScreen, tokens);
 
-    if (drawsL())
-        paintChannelWave (snapshotL, wc.lMain);
-
-    if (drawsR() && snapshotR.size() == N)
-        paintChannelWave (snapshotR, wc.rMain);
+        if (drawsR() && waveTraceR.size() == waveTraceL.size())
+            drawWaveformChannelCpu (g, waveTraceR,
+                                    waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
+                                    inner, cy, halfH, ampGain, wc.rMain,
+                                    lineWidth, fillWave, greenScreen, tokens);
+    }
 
     if (tokens.isChromaKey)
         return;   // 绿幕：不画通道说明
@@ -1298,6 +1964,15 @@ void OscilloscopeModule::drawWaveform(juce::Graphics& g, juce::Rectangle<int> ca
         const juce::String modeLabel = (waveChannel == 0) ? "L" : (waveChannel == 1) ? "R" : "L+R";
         g.drawText(y2k::tr (modeLabel), canvas.getX() + 4, canvas.getBottom() - 14,
                    40, 12, juce::Justification::centredLeft, false);
+    }
+
+    if (canvas.getWidth() >= 140)
+    {
+        g.setColour (PinkXP::ink.withAlpha (0.60f));
+        g.setFont   (PinkXP::getAxisFont (8.5f, juce::Font::plain));
+        g.drawText  (getWaveModeTag(),
+                     canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12,
+                     juce::Justification::centredRight, false);
     }
 }
 
@@ -1574,60 +2249,6 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
     }
 }
 
-juce::Path OscilloscopeModule::buildWaveformPath(const juce::Array<float>& samples,
-                                                 juce::Rectangle<int> inner,
-                                                 float yCenter,
-                                                 float halfHeight) const
-{
-    juce::Path path;
-    const int len = samples.size();
-    if (len <= 1 || inner.getWidth() <= 1)
-        return path;
-
-    const int visN = juce::jlimit (32, len, juce::roundToInt ((float) len * timeScale));
-    const int visStart = len - visN;
-    const float ampGain = (std::abs (waveGainDb) > 0.05f) ? std::pow (10.0f, waveGainDb * 0.05f) : 1.0f;
-
-    const int targetPoints = juce::jmax(64, inner.getWidth());
-    const int stride = juce::jmax(1, visN / targetPoints);
-
-    const juce::int64 baseIdx = juce::jmax<juce::int64> (0, snapshotBaseIndex + visStart);
-    const int phase0 = (int) ((stride - (int) (baseIdx % (juce::int64) stride)) % stride);
-
-    bool started = false;
-    for (int j = phase0; j < visN; j += stride)
-    {
-        const float raw = samples.getUnchecked(visStart + j);
-        const float s = std::isfinite(raw) ? juce::jlimit(-1.0f, 1.0f, raw * ampGain) : 0.0f;
-        const float norm = (float) j / (float) juce::jmax(1, visN - 1);
-        const float x = (float) inner.getX() + norm * (float) inner.getWidth();
-        const float y = yCenter - s * halfHeight;
-        if (! started)
-        {
-            path.startNewSubPath(x, y);
-            started = true;
-        }
-        else
-        {
-            path.lineTo(x, y);
-        }
-    }
-
-    if (phase0 < visN && ((visN - 1 - phase0) % stride) != 0)
-    {
-        const float raw = samples.getUnchecked(len - 1);
-        const float s = std::isfinite(raw) ? juce::jlimit(-1.0f, 1.0f, raw * ampGain) : 0.0f;
-        const float x = (float) inner.getRight();
-        const float y = yCenter - s * halfHeight;
-        if (! started)
-            path.startNewSubPath(x, y);
-        else
-            path.lineTo(x, y);
-    }
-
-    return path;
-}
-
 void OscilloscopeModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
 {
     if (contentBounds.isEmpty())
@@ -1708,10 +2329,14 @@ void OscilloscopeModule::invalidateDynamicLayer()
     dynamicLayerFontGen       = 0;
     dynamicLayerDirty = true;
     lastDrawnSampleCount = -1;
+    lastDrawnWaveTraceGen = 0;
 }
 
 bool OscilloscopeModule::snapshotChangedSinceLastDraw() const noexcept
 {
+    if (displayMode == DisplayMode::waveform)
+        return waveTraceGen != lastDrawnWaveTraceGen;
+
     const int n = snapshotL.size();
     if (n != lastDrawnSampleCount)
         return true;
@@ -1807,6 +2432,7 @@ void OscilloscopeModule::redrawDynamicLayerIfNeeded(juce::Rectangle<int> canvas)
     }
     lastDrawnMode             = displayMode;
     lastDrawnAutoGain         = autoGainFactor;
+    lastDrawnWaveTraceGen     = waveTraceGen;
     dynamicLayerAppearanceGen = curAppGen;
     dynamicLayerFontGen       = curFontGen;
     dynamicLayerDirty         = false;

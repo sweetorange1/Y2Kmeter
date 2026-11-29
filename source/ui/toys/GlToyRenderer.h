@@ -144,6 +144,7 @@ namespace y2ktoy
             // Save ALL GL state we mutate (restored via RAII guard on return)
             struct GlStateGuard
             {
+                GLint prevDrawFbo = 0, prevReadFbo = 0;
                 GLint prevProg = 0, prevVao = 0, prevVbo = 0;
                 GLint prevActiveTex = GL_TEXTURE0, prevTex2D = 0;
                 GLint prevBlendSrcRgb = GL_ONE, prevBlendDstRgb = GL_ZERO;
@@ -152,10 +153,13 @@ namespace y2ktoy
                 GLint prevUnpackAlign = 4, prevUnpackRowLen = 0;
                 GLboolean prevBlend = GL_FALSE, prevScissor = GL_FALSE;
                 GLboolean prevDepth = GL_FALSE, prevCull = GL_FALSE;
+                GLboolean prevSrgb = GL_FALSE;
                 GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 
                 GlStateGuard() noexcept
                 {
+                    glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+                    glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
                     glGetIntegerv (GL_CURRENT_PROGRAM, &prevProg);
                     glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &prevVao);
                     glGetIntegerv (GL_ARRAY_BUFFER_BINDING, &prevVbo);
@@ -169,18 +173,21 @@ namespace y2ktoy
                     glGetIntegerv (GL_BLEND_EQUATION_RGB, &prevBlendEqRgb);
                     glGetIntegerv (GL_BLEND_EQUATION_ALPHA, &prevBlendEqA);
                     glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
-                   #ifdef GL_UNPACK_ROW_LENGTH
+                   #if ! JUCE_OPENGL_ES
                     glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevUnpackRowLen);
                    #endif
                     prevBlend   = glIsEnabled (GL_BLEND);
                     prevScissor = glIsEnabled (GL_SCISSOR_TEST);
                     prevDepth   = glIsEnabled (GL_DEPTH_TEST);
                     prevCull    = glIsEnabled (GL_CULL_FACE);
+                    prevSrgb    = glIsEnabled (GL_FRAMEBUFFER_SRGB);
                     glGetBooleanv (GL_COLOR_WRITEMASK, prevColorMask);
                 }
 
                 ~GlStateGuard() noexcept
                 {
+                    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, (GLuint) prevDrawFbo);
+                    glBindFramebuffer (GL_READ_FRAMEBUFFER, (GLuint) prevReadFbo);
                     glActiveTexture (GL_TEXTURE0);
                     glBindTexture (GL_TEXTURE_2D, (GLuint) prevTex2D);
                     glActiveTexture ((GLenum) prevActiveTex);
@@ -189,13 +196,14 @@ namespace y2ktoy
                     glBindBuffer (GL_ARRAY_BUFFER, (GLuint) prevVbo);
                     glUseProgram ((GLuint) prevProg);
                     glPixelStorei (GL_UNPACK_ALIGNMENT, prevUnpackAlign);
-                   #ifdef GL_UNPACK_ROW_LENGTH
+                   #if ! JUCE_OPENGL_ES
                     glPixelStorei (GL_UNPACK_ROW_LENGTH, prevUnpackRowLen);
                    #endif
-                    if (prevBlend)   glEnable (GL_BLEND);        else glDisable (GL_BLEND);
-                    if (prevScissor) glEnable (GL_SCISSOR_TEST); else glDisable (GL_SCISSOR_TEST);
-                    if (prevDepth)   glEnable (GL_DEPTH_TEST);   else glDisable (GL_DEPTH_TEST);
-                    if (prevCull)    glEnable (GL_CULL_FACE);    else glDisable (GL_CULL_FACE);
+                    if (prevBlend)   glEnable (GL_BLEND);            else glDisable (GL_BLEND);
+                    if (prevScissor) glEnable (GL_SCISSOR_TEST);     else glDisable (GL_SCISSOR_TEST);
+                    if (prevDepth)   glEnable (GL_DEPTH_TEST);       else glDisable (GL_DEPTH_TEST);
+                    if (prevCull)    glEnable (GL_CULL_FACE);        else glDisable (GL_CULL_FACE);
+                    if (prevSrgb)    glEnable (GL_FRAMEBUFFER_SRGB); else glDisable (GL_FRAMEBUFFER_SRGB);
                     glBlendFuncSeparate ((GLenum) prevBlendSrcRgb, (GLenum) prevBlendDstRgb,
                                          (GLenum) prevBlendSrcA,   (GLenum) prevBlendDstA);
                     glBlendEquationSeparate ((GLenum) prevBlendEqRgb, (GLenum) prevBlendEqA);
@@ -217,6 +225,8 @@ namespace y2ktoy
             }
 
             // 3) Configure state & premultiplied Porter-Duff Source-Over blending
+            glBindFramebuffer (GL_FRAMEBUFFER, 0);
+            glDisable (GL_FRAMEBUFFER_SRGB);
             glDisable (GL_SCISSOR_TEST);
             glDisable (GL_DEPTH_TEST);
             glDisable (GL_CULL_FACE);
@@ -343,7 +353,7 @@ namespace y2ktoy
             glActiveTexture (GL_TEXTURE0);
             glGetIntegerv (GL_TEXTURE_BINDING_2D, &prevTex);
             glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
-           #ifdef GL_UNPACK_ROW_LENGTH
+           #if ! JUCE_OPENGL_ES
             glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevUnpackRowLen);
            #endif
 
@@ -383,7 +393,7 @@ namespace y2ktoy
             std::vector<uint8_t> zeros ((size_t) EmojiAtlasLayout::kAtlasWidth
                                         * (size_t) EmojiAtlasLayout::kAtlasHeight * 4u, 0u);
             glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-           #ifdef GL_UNPACK_ROW_LENGTH
+           #if ! JUCE_OPENGL_ES
             glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
            #endif
             glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8,
@@ -391,7 +401,7 @@ namespace y2ktoy
                           0, GL_RGBA, GL_UNSIGNED_BYTE, zeros.data());
 
             glPixelStorei (GL_UNPACK_ALIGNMENT, prevUnpackAlign);
-           #ifdef GL_UNPACK_ROW_LENGTH
+           #if ! JUCE_OPENGL_ES
             glPixelStorei (GL_UNPACK_ROW_LENGTH, prevUnpackRowLen);
            #endif
             glBindVertexArray ((GLuint) prevVao);
@@ -425,7 +435,7 @@ namespace y2ktoy
             glActiveTexture (GL_TEXTURE0);
             glBindTexture (GL_TEXTURE_2D, atlasTex_);
             glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
-           #ifdef GL_UNPACK_ROW_LENGTH
+           #if ! JUCE_OPENGL_ES
             glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
            #endif
 

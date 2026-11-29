@@ -1,0 +1,517 @@
+// ==========================================================
+// Y2KTrayController.h
+//   Standalone 专属系统托盘控制器（头文件实现，不污染 VST3/AU）。
+//
+//   职责：
+//     1) 封装 juce::SystemTrayIconComponent，提供跨平台（Win/macOS/Linux）
+//        常驻托盘图标（Windows 优先从 EXE 资源 ID 1 加载多分辨率 icon.ico
+//        精确匹配系统托盘 DPI 尺寸，失败回退 BinaryData::logo_png 渐进缩图；
+//        macOS 同步提供 2x Retina 菜单栏单色模板图标）。
+//     2) 左键单击 / 双击：切换主窗口「隐藏到托盘 / 从托盘恢复」
+//        （对 Windows 双击触发的 LBUTTONDOWN→LBUTTONDBLCLK 做了防抖，
+//        避免双击时「刚恢复立刻又藏回去」）。
+//     3) 右键菜单：使用 PinkXPLookAndFeel 风格 + y2k::tr 实时多语言翻译：
+//          · Show Y2Kmeter / Hide to Tray（与当前主窗口状态同步）
+//          · Always on Top（勾选态与主窗口置顶状态同步）
+//          · ───
+//          · Minimize to Tray（勾选态，持久化为 ui.minimizeToTray，默认 false）
+//          · Close to Tray（勾选态，持久化为 ui.closeToTray，默认 true）
+//          · ───
+//          · Quit Y2Kmeter（绕过 Close to Tray 执行真实退出）
+//     4) 首次隐藏到托盘的一次性系统气泡提示（showInfoBubble）。
+//
+//   注意：
+//     · 必须在 Y2KStandaloneApp::shutdown() 最先销毁本对象（早于 mainWindow /
+//       pluginHolder），确保进程退出后系统托盘零残留幽灵图标。
+//     · 整个托盘管线仅针对主窗口，绝不干预任何脱离态浮动模块（floatingWindows_）。
+// ==========================================================
+
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_gui_extra/juce_gui_extra.h>
+
+#include "BinaryData.h"
+#include "MacAppLifecycle.h"
+#include "../ui/PinkXPStyle.h"
+#include "../i18n/Localisation.h"
+
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
+namespace y2k
+{
+
+class Y2KTrayController final : public juce::SystemTrayIconComponent
+{
+public:
+    struct Callbacks
+    {
+        std::function<bool()> isMainWindowHidden;
+        std::function<bool()> isAlwaysOnTop;
+        std::function<bool()> isMinimizeToTrayEnabled;
+        std::function<bool()> isCloseToTrayEnabled;
+
+        std::function<void()> onToggleVisibility;
+        std::function<void()> onBringToFront;
+        std::function<void()> onToggleAlwaysOnTop;
+        std::function<void()> onToggleMinimizeToTray;
+        std::function<void()> onToggleCloseToTray;
+        std::function<void()> onQuitRequested;
+    };
+
+    explicit Y2KTrayController (Callbacks callbacks)
+        : callbacks_ (std::move (callbacks))
+    {
+       #if JUCE_WINDOWS
+        // 与主窗口一致，避免托盘隐藏消息窗口意外触碰 Direct2D 工厂
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+
+       #if JUCE_MAC
+        // macOS SystemTrayIconComponent::setIconImage 忽略首参（仅用模板图标），
+        // 跳过 3000×3000 logo_png 解码与多级缩图以消除无谓启动开销。
+        const juce::Image colourIcon;
+       #else
+        const auto colourIcon   = buildColourTrayIcon();
+       #endif
+        const auto templateIcon = buildMacTemplateTrayIcon();
+
+        setIconImage (colourIcon, templateIcon);
+        // setIconTooltip 必须在 setIconImage 创建原生 pimpl 之后调用
+        setIconTooltip ("Y2Kmeter");
+       #if JUCE_MAC
+        // JUCE 8.0.12 在 macOS 上将 setIconTooltip() 留空，补设原生 NSStatusBarButton tooltip
+        y2k::maclifecycle::setStatusItemTooltip (getNativeHandle(), "Y2Kmeter");
+       #endif
+    }
+
+    ~Y2KTrayController() override
+    {
+        if (menuOpen_)
+        {
+            menuOpen_ = false;
+            juce::PopupMenu::dismissAllActiveMenus();
+        }
+        setLookAndFeel (nullptr);
+    }
+
+    // 首次隐藏到托盘时展示一次性气泡提示（由调用方持久化 ui.trayHintShown）
+    void showFirstHideHint()
+    {
+        showInfoBubble (
+            y2k::tr ("Y2Kmeter minimized to tray"),
+            y2k::tr ("Y2Kmeter is still running in the system tray. Click the tray icon to restore, or right-click for options."));
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            showContextMenu();
+            return;
+        }
+
+        if (e.mods.isLeftButtonDown())
+        {
+            const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+            const bool hiddenBefore  = callbacks_.isMainWindowHidden ? callbacks_.isMainWindowHidden() : false;
+            lastLeftClickMs_         = nowMs;
+            lastLeftActionWasShow_   = hiddenBefore;
+
+            if (callbacks_.onToggleVisibility)
+                callbacks_.onToggleVisibility();
+        }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+            return;
+
+        // Windows 双击托盘图标会先发 WM_LBUTTONDOWN（已在 mouseDown 切换过一次），
+        // 紧接着再发 WM_LBUTTONDBLCLK。短时间内收到双击时绝不能把刚恢复的窗口又藏回去，
+        // 仅确保恢复的窗口保持置前；若是独立的双击消息（间隔 >= 600ms），正常切换。
+        const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+        const bool withinDblClickWindow = (lastLeftClickMs_ != 0)
+                                          && ((nowMs - lastLeftClickMs_) < 600u);
+        if (withinDblClickWindow)
+        {
+            if (lastLeftActionWasShow_ && callbacks_.onBringToFront)
+                callbacks_.onBringToFront();
+            return;
+        }
+
+        const bool hiddenBefore = callbacks_.isMainWindowHidden ? callbacks_.isMainWindowHidden() : false;
+        lastLeftClickMs_        = nowMs;
+        lastLeftActionWasShow_  = hiddenBefore;
+
+        if (callbacks_.onToggleVisibility)
+            callbacks_.onToggleVisibility();
+    }
+
+private:
+    enum MenuItemId
+    {
+        kMenuToggleVisibility = 1,
+        kMenuAlwaysOnTop      = 2,
+        kMenuMinimizeToTray   = 3,
+        kMenuCloseToTray      = 4,
+        kMenuQuit             = 5
+    };
+
+    void showContextMenu()
+    {
+        const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
+        const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
+        const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
+        const bool closeToTray    = callbacks_.isCloseToTrayEnabled    ? callbacks_.isCloseToTrayEnabled()    : true;
+
+        const juce::String toggleLabel         = y2k::tr (isHidden ? "Show Y2Kmeter" : "Hide to Tray");
+        const juce::String alwaysOnTopLabel    = y2k::tr ("Always on Top");
+        const juce::String minimizeToTrayLabel = y2k::tr ("Minimize to Tray");
+        const juce::String closeToTrayLabel    = y2k::tr ("Close to Tray");
+        const juce::String quitLabel           = y2k::tr ("Quit Y2Kmeter");
+
+        juce::PopupMenu menu;
+        juce::Component::SafePointer<Y2KTrayController> safeThis (this);
+
+       #if JUCE_MAC
+        // macOS 使用原生菜单栏下拉（NSMenu）：必须通过 PopupMenu::Item::setAction 绑定回调
+        {
+            juce::PopupMenu::Item item (toggleLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleVisibility)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
+        {
+            juce::PopupMenu::Item item (alwaysOnTopLabel);
+            item.setTicked (alwaysOnTop);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
+        menu.addSeparator();
+        {
+            juce::PopupMenu::Item item (minimizeToTrayLabel);
+            item.setTicked (minimizeToTray);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleMinimizeToTray)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
+        {
+            juce::PopupMenu::Item item (closeToTrayLabel);
+            item.setTicked (closeToTray);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleCloseToTray)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
+        menu.addSeparator();
+        {
+            juce::PopupMenu::Item item (quitLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                {
+                    if (auto fn = self->callbacks_.onQuitRequested)
+                        juce::MessageManager::callAsync (std::move (fn));
+                }
+            });
+            menu.addItem (std::move (item));
+        }
+
+        showDropdownMenu (menu);
+       #else
+        // Windows / Linux：使用 PinkXPLookAndFeel 主题化弹出菜单。
+        // 关键：不设置 withTargetComponent —— 这样 PinkXPLookAndFeel::getParentComponentForMenuOptions
+        // 收到 nullptr 后返回 nullptr，菜单始终作为独立顶层窗口在鼠标处弹出，
+        // 即使主窗口处于隐藏态或伪全屏态也不会被主窗口吞掉。
+        menu.setLookAndFeel (&getPinkXPLookAndFeel());
+        menu.addItem (kMenuToggleVisibility, toggleLabel);
+        menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
+        menu.addSeparator();
+        menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
+        menu.addItem (kMenuCloseToTray,      closeToTrayLabel,    true, closeToTray);
+        menu.addSeparator();
+        menu.addItem (kMenuQuit,             quitLabel);
+
+        const auto mousePos = juce::Desktop::getInstance()
+                                  .getMainMouseSource()
+                                  .getScreenPosition()
+                                  .roundToInt();
+
+        auto options = juce::PopupMenu::Options()
+                           .withTargetScreenArea ({ mousePos.x, mousePos.y, 1, 1 })
+                           .withStandardItemHeight (juce::jmax (22, PinkXP::ui (24)));
+
+        menuOpen_ = true;
+        menu.showMenuAsync (options, [safeThis] (int result)
+        {
+            auto* self = safeThis.getComponent();
+            if (self == nullptr)
+                return;
+
+            self->menuOpen_ = false;
+
+            switch (result)
+            {
+                case kMenuToggleVisibility:
+                    if (auto fn = self->callbacks_.onToggleVisibility)
+                        fn();
+                    break;
+
+                case kMenuAlwaysOnTop:
+                    if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
+                        fn();
+                    break;
+
+                case kMenuMinimizeToTray:
+                    if (auto fn = self->callbacks_.onToggleMinimizeToTray)
+                        fn();
+                    break;
+
+                case kMenuCloseToTray:
+                    if (auto fn = self->callbacks_.onToggleCloseToTray)
+                        fn();
+                    break;
+
+                case kMenuQuit:
+                    // 异步投递退出：让 PopupMenu 模态状态先彻底退栈，避免
+                    // cancelAllModalComponents() 触发 100ms 重试，并杜绝回调内销毁 this 的 UAF。
+                    if (auto fn = self->callbacks_.onQuitRequested)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                default:
+                    break;
+            }
+        });
+       #endif
+    }
+
+   #if ! JUCE_MAC
+    // ------------------------------------------------------
+    // 渐进高质量下采样：把 3000×3000 的 logo_png 逐级减半到目标尺寸，
+    // 避免单步大幅缩图带来的锯齿与发糊。
+    // ------------------------------------------------------
+    static juce::Image downscaleProgressively (juce::Image src, int targetSize)
+    {
+        if (! src.isValid() || targetSize <= 0)
+            return {};
+
+        juce::Image cur = std::move (src);
+        while (cur.getWidth() > targetSize * 2 || cur.getHeight() > targetSize * 2)
+        {
+            const int nextW = juce::jmax (targetSize, cur.getWidth()  / 2);
+            const int nextH = juce::jmax (targetSize, cur.getHeight() / 2);
+            cur = cur.rescaled (nextW, nextH, juce::Graphics::highResamplingQuality);
+        }
+
+        if (cur.getWidth() != targetSize || cur.getHeight() != targetSize)
+            cur = cur.rescaled (targetSize, targetSize, juce::Graphics::highResamplingQuality);
+
+        return cur;
+    }
+
+   #if JUCE_WINDOWS
+    // ------------------------------------------------------
+    // Windows HiDPI 托盘图标：直接从 EXE 内嵌的 icon.ico（资源 ID 1，
+    // 含 16/24/32/48/64/128/256 多分辨率 32bpp 帧）按系统托盘精确像素
+    // 尺寸提取，零 3000×3000 PNG 解码耗时，边缘与任务栏图标逐像素一致。
+    // ------------------------------------------------------
+    static juce::Image loadCrispWindowsExeIcon (int targetW, int targetH)
+    {
+        auto* hIcon = static_cast<HICON> (LoadImageW (
+            GetModuleHandleW (nullptr),
+            MAKEINTRESOURCEW (1),
+            IMAGE_ICON,
+            targetW,
+            targetH,
+            LR_DEFAULTCOLOR));
+
+        if (hIcon == nullptr)
+            return {};
+
+        ICONINFO ii {};
+        if (GetIconInfo (hIcon, &ii) == FALSE)
+        {
+            DestroyIcon (hIcon);
+            return {};
+        }
+
+        juce::Image result;
+        if (ii.hbmColor != nullptr)
+        {
+            BITMAP bm {};
+            if (GetObjectW (ii.hbmColor, sizeof (bm), &bm) != 0
+                && bm.bmWidth > 0 && bm.bmHeight > 0)
+            {
+                const int w = bm.bmWidth;
+                const int h = bm.bmHeight;
+
+                BITMAPINFO bmi {};
+                bmi.bmiHeader.biSize        = sizeof (BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth       = w;
+                bmi.bmiHeader.biHeight      = -h; // top-down
+                bmi.bmiHeader.biPlanes      = 1;
+                bmi.bmiHeader.biBitCount    = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+
+                std::vector<uint8_t> pixels ((size_t) w * (size_t) h * 4u, 0u);
+                if (HDC hdc = GetDC (nullptr))
+                {
+                    const int scanlines = GetDIBits (hdc, ii.hbmColor, 0, (UINT) h,
+                                                     pixels.data(), &bmi, DIB_RGB_COLORS);
+                    ReleaseDC (nullptr, hdc);
+
+                    if (scanlines > 0)
+                    {
+                        bool anyAlpha = false;
+                        for (size_t i = 3; i < pixels.size(); i += 4)
+                        {
+                            if (pixels[i] != 0)
+                            {
+                                anyAlpha = true;
+                                break;
+                            }
+                        }
+
+                        if (anyAlpha)
+                        {
+                            result = juce::Image (juce::Image::ARGB, w, h, true);
+                            juce::Image::BitmapData bd (result, juce::Image::BitmapData::writeOnly);
+                            for (int y = 0; y < h; ++y)
+                            {
+                                const uint8_t* row = pixels.data() + (size_t) y * (size_t) w * 4u;
+                                for (int x = 0; x < w; ++x)
+                                {
+                                    const uint8_t b = row[(size_t) x * 4u + 0u];
+                                    const uint8_t g = row[(size_t) x * 4u + 1u];
+                                    const uint8_t r = row[(size_t) x * 4u + 2u];
+                                    const uint8_t a = row[(size_t) x * 4u + 3u];
+                                    bd.setPixelColour (x, y, juce::Colour::fromRGBA (r, g, b, a));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ii.hbmColor != nullptr) DeleteObject (ii.hbmColor);
+        if (ii.hbmMask  != nullptr) DeleteObject (ii.hbmMask);
+        DestroyIcon (hIcon);
+
+        if (result.isValid() && (result.getWidth() != targetW || result.getHeight() != targetH))
+            result = result.rescaled (targetW, targetH, juce::Graphics::highResamplingQuality);
+
+        return result;
+    }
+
+    static int queryWindowsTrayIconPx()
+    {
+        int iconPx = GetSystemMetrics (SM_CXSMICON);
+
+        using FnGetSystemMetricsForDpi = int (WINAPI*) (int, UINT);
+        if (HMODULE user32 = GetModuleHandleW (L"user32.dll"))
+        {
+            if (auto fn = reinterpret_cast<FnGetSystemMetricsForDpi> (
+                    GetProcAddress (user32, "GetSystemMetricsForDpi")))
+            {
+                double scale = 1.0;
+                if (const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                    if (primary->scale > 0.1)
+                        scale = primary->scale;
+
+                const UINT dpi = (UINT) juce::jlimit (96, 480, juce::roundToInt (scale * 96.0));
+                const int dpiPx = fn (SM_CXSMICON, dpi);
+                if (dpiPx > 0)
+                    iconPx = dpiPx;
+            }
+        }
+
+        return juce::jlimit (16, 128, iconPx > 0 ? iconPx : 32);
+    }
+   #endif
+
+    static juce::Image buildColourTrayIcon()
+    {
+       #if JUCE_WINDOWS
+        const int targetPx = queryWindowsTrayIconPx();
+        if (auto exeIcon = loadCrispWindowsExeIcon (targetPx, targetPx); exeIcon.isValid())
+            return exeIcon;
+       #else
+        const int targetPx = 32;
+       #endif
+
+        // 回退路径（Linux / 无图标资源的测试可执行文件）：从内置 logo_png 渐进缩图
+        auto decoded = juce::ImageFileFormat::loadFrom (BinaryData::logo_png, BinaryData::logo_pngSize);
+        if (decoded.isValid())
+            return downscaleProgressively (std::move (decoded), targetPx);
+
+        // 极端兜底：矢量绘制粉色小仪表图标，保证托盘图标永不为空
+        juce::Image fallback (juce::Image::ARGB, targetPx, targetPx, true);
+        juce::Graphics g (fallback);
+        const float s = (float) targetPx;
+        g.setColour (PinkXP::pink500);
+        g.fillRoundedRectangle (1.0f, 1.0f, s - 2.0f, s - 2.0f, s * 0.18f);
+        g.setColour (juce::Colours::white);
+        g.fillRect (s * 0.20f, s * 0.45f, s * 0.16f, s * 0.35f);
+        g.fillRect (s * 0.42f, s * 0.22f, s * 0.16f, s * 0.58f);
+        g.fillRect (s * 0.64f, s * 0.34f, s * 0.16f, s * 0.46f);
+        return fallback;
+    }
+   #endif // ! JUCE_MAC
+
+    // macOS 菜单栏单色模板图标（40×40 = 20pt @2x Retina，透明底 + 纯黑轮廓，
+    // 由系统按浅色/深色菜单栏自动着色；避免实心方块图标在模板模式下变成整块纯黑）。
+    static juce::Image buildMacTemplateTrayIcon()
+    {
+        constexpr int kSize = 40;
+        juce::Image img (juce::Image::ARGB, kSize, kSize, true);
+        juce::Graphics g (img);
+        g.setColour (juce::Colours::black);
+
+        // 外框圆角矩形（2px 描边）+ 3 根经典电平柱
+        g.drawRoundedRectangle (3.0f, 3.0f, (float) kSize - 6.0f, (float) kSize - 6.0f, 6.0f, 3.0f);
+        g.fillRoundedRectangle ( 9.0f, 19.0f, 5.0f, 13.0f, 1.5f);
+        g.fillRoundedRectangle (17.5f, 10.0f, 5.0f, 22.0f, 1.5f);
+        g.fillRoundedRectangle (26.0f, 15.0f, 5.0f, 17.0f, 1.5f);
+        return img;
+    }
+
+    Callbacks    callbacks_;
+    bool         menuOpen_              = false;
+    juce::uint32 lastLeftClickMs_       = 0;
+    bool         lastLeftActionWasShow_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KTrayController)
+};
+
+} // namespace y2k

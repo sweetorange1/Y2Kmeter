@@ -129,11 +129,9 @@ private:
     // ---- 控制面板参数（v3.1 / v3.5 扩展）----
     //   colourMode : 0 Theme / 1 Heat / 2 Grey / 3 Ice / 4 Magma / 5 Inferno / 6 Plasma / 7 Viridis
     //   depthDir   : 0 Back-right / 1 Back-left
-    //   shaper     : 0 Classic / 1 Sharp / 2 Sharper
     //   freqRange  : 0 Full (20-20k) / 1 Music (30-12k) / 2 Vocal (80-8k) / 3 Bass (20-1k)
     int  colourMode   = 0;
     int  depthDir     = 0;
-    int  shaperMode   = 0;
     int  freqRange    = 0;
     y2k::fscale::Scale fftScale = y2k::fscale::Scale::log;
     float floorDb     = -90.0f;
@@ -150,7 +148,6 @@ private:
     void  rebuildBinTiltGain();
     std::vector<float> binTiltGain_;
     double tiltSampleRate_ = 0.0;
-    juce::Array<float> classicMagBuf;
     static constexpr int sliderPanelW = 0;   // v3.1：右侧控制条取消，画布 = 整个内容区
 
     int themeSubToken = -1;

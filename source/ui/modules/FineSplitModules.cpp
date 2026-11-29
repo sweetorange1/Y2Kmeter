@@ -641,7 +641,7 @@ juce::Rectangle<float> VuMeterModule::linearBody (juce::Rectangle<int> dialArea)
 // ==========================================================
 bool VuMeterModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
-    const auto area = getContentBounds().reduced (6);
+    const auto area = isLinearStyle() ? getContentBounds().reduced (6) : getContentBounds();
     if (! area.contains (panelPos))
         return false;
 
@@ -931,8 +931,9 @@ void VuMeterModule::drawLed (juce::Graphics& g, juce::Rectangle<int> ledArea) co
 // ==========================================================
 void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content)
 {
-    const auto& tokens   = PinkXP::getSkinTokens();
+    const auto& tokens    = PinkXP::getSkinTokens();
     const bool  chromaKey = tokens.isChromaKey;
+    const bool  linear    = isLinearStyle();
 
     if (chromaKey)
     {
@@ -945,57 +946,62 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
         // needles, Dual Arc trails, lit LED/bar segments, peak markers & dB readouts float
         // cleanly over pure alpha = 0.
     }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+    else if (linear)
     {
-        juce::ColourGradient plateGrad (PinkXP::face.interpolatedWith (juce::Colours::white, 0.10f),
-                                        0.0f, (float) content.getY(),
-                                        PinkXP::face.darker (0.06f),
-                                        0.0f, (float) content.getBottom(), false);
-        plateGrad.addColour (0.45, PinkXP::face);
-        g.setGradientFill (plateGrad);
-        g.fillRect (content);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-    {
-        const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        juce::ColourGradient glassGrad (PinkXP::face.interpolatedWith (juce::Colours::white, darkFace ? 0.10f : 0.28f),
-                                        0.0f, (float) content.getY(),
-                                        PinkXP::face.interpolatedWith (juce::Colours::black, darkFace ? 0.08f : 0.03f),
-                                        0.0f, (float) content.getBottom(), false);
-        g.setGradientFill (glassGrad);
-        g.fillRect (content);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-    {
-        const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        g.setColour (darkFace ? PinkXP::face.darker (0.28f)
-                              : PinkXP::face);
-        g.fillRect (content);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-    {
-        const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        g.setColour (darkFace ? PinkXP::face.darker (0.18f) : PinkXP::face.darker (0.06f));
-        g.fillRect (content);
-    }
-    else
-    {
-        g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                         ? PinkXP::btnFace
-                         : PinkXP::face);
-        g.fillRect (content);
+        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+        {
+            juce::ColourGradient plateGrad (PinkXP::face.interpolatedWith (juce::Colours::white, 0.10f),
+                                            0.0f, (float) content.getY(),
+                                            PinkXP::face.darker (0.06f),
+                                            0.0f, (float) content.getBottom(), false);
+            plateGrad.addColour (0.45, PinkXP::face);
+            g.setGradientFill (plateGrad);
+            g.fillRect (content);
+        }
+        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        {
+            const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
+            juce::ColourGradient glassGrad (PinkXP::face.interpolatedWith (juce::Colours::white, darkFace ? 0.10f : 0.28f),
+                                            0.0f, (float) content.getY(),
+                                            PinkXP::face.interpolatedWith (juce::Colours::black, darkFace ? 0.08f : 0.03f),
+                                            0.0f, (float) content.getBottom(), false);
+            g.setGradientFill (glassGrad);
+            g.fillRect (content);
+        }
+        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
+        {
+            const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
+            g.setColour (darkFace ? PinkXP::face.darker (0.28f)
+                                  : PinkXP::face);
+            g.fillRect (content);
+        }
+        else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+        {
+            const bool darkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
+            g.setColour (darkFace ? PinkXP::face.darker (0.18f) : PinkXP::face.darker (0.06f));
+            g.fillRect (content);
+        }
+        else
+        {
+            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
+                             ? PinkXP::btnFace
+                             : PinkXP::face);
+            g.fillRect (content);
+        }
     }
 
-    auto area = content.reduced (6);
+    // 指针模式：整个模块中间显示区（content）直接作为一整个完整表盘，不再套一层外填充边框；
+    // 横向条形模式保持原有 6px 面板内边距。
+    auto area = linear ? content.reduced (6) : content;
     if (area.getWidth() < 40 || area.getHeight() < 40) return;
 
-    if (! chromaKey)
+    if (! chromaKey && linear)
         PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::canvas);
 
     auto dialArea = area;
     dialGeom = DialGeom{};
 
-    if (! isLinearStyle())
+    if (! linear)
     {
         switch (needleDialStyle_)
         {

@@ -137,12 +137,14 @@ static juce::File locateProjectMDylib()
         candidates.add (frameworks.getChildFile ("libprojectM-4.dylib").getFullPathName());
     }
 
-    // 2) 从当前可执行文件向上找 bundle 根，再进 Contents/Frameworks/
+    // 2) 从当前可执行文件向上找 Contents/，再进 Frameworks/
     {
         auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-        // 可执行文件在 Contents/MacOS/，向上两级到 bundle 根
-        auto bundleRoot = exeFile.getParentDirectory().getParentDirectory();
-        candidates.add (bundleRoot.getChildFile ("Contents/Frameworks/libprojectM-4.dylib").getFullPathName());
+        // 可执行文件位于 <bundle>/Contents/MacOS/<bin>：
+        //   getParentDirectory() -> Contents/MacOS/
+        //   getParentDirectory() -> Contents/
+        auto contentsDir = exeFile.getParentDirectory().getParentDirectory();
+        candidates.add (contentsDir.getChildFile ("Frameworks/libprojectM-4.dylib").getFullPathName());
     }
 
     // 3) 与可执行文件同目录（开发期 IDE 直接运行）

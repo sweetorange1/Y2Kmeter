@@ -822,7 +822,14 @@ void ModulePanel::layoutControlDrawer()
     if (hasRealPeer && ! ownerScreen.isEmpty())
     {
         if (auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (ownerScreen.getCentre()))
-            screenWorkArea = disp->userArea.reduced (6);
+        {
+            const auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
+            const bool isNativeFs = (rw != nullptr && rw->isFullScreen());
+            const auto baseArea = isNativeFs
+                                      ? disp->safeAreaInsets.subtractedFrom (disp->totalArea)
+                                      : disp->userArea;
+            screenWorkArea = baseArea.reduced (6);
+        }
     }
 
     const int minW  = controlDrawer_->getMinimumOuterWidth();
@@ -1549,7 +1556,7 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
                          + "%";
 
     // 系统默认字体，10pt，bold（覆盖 LookAndFeel 的粉色 XP 字体）
-    g.setFont (juce::Font (10.0f, juce::Font::bold));
+    g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
 
     // 先画一层 65% 黑色阴影（文字下方 1px），保证在亮红不够醒目的背景上也能读
     g.setColour (juce::Colours::black.withAlpha (0.65f));

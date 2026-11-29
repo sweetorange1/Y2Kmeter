@@ -73,6 +73,13 @@
 #include "WasapiLoopbackCapture.h"
 // 定向程序采集的目标枚举（Source 下拉里的程序列表；非 Windows 为空实现）
 #include "AppAudioTargets.h"
+// Standalone 专属系统托盘控制器（头文件实现，不污染 VST3/AU）
+#include "Y2KTrayController.h"
+// macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
+#include "MacAppLifecycle.h"
+
+#include <atomic>
+#include <memory>
 
 #if JUCE_WINDOWS
  #include <dwmapi.h>
@@ -485,9 +492,19 @@ public:
         setDropShadowEnabled (false);
     }
 
+    // 关闭请求钩子：由 Y2KStandaloneApp 挂载以支持「关闭时最小化到托盘（ui.closeToTray）」；
+    // 未挂载时直接走 JUCEApplicationBase::systemRequestedQuit()。
+    std::function<void()> onCloseButtonPressed;
+
     // 用户点击系统任务栏"关闭"/ Alt+F4 / Editor 上的关闭按钮最终都会走这里
     void closeButtonPressed() override
     {
+        if (onCloseButtonPressed)
+        {
+            onCloseButtonPressed();
+            return;
+        }
+
         if (auto* app = juce::JUCEApplicationBase::getInstance())
             app->systemRequestedQuit();
     }
@@ -530,8 +547,45 @@ public:
 
     const juce::String getApplicationName()    override { return juce::CharPointer_UTF8 (JucePlugin_Name); }
     const juce::String getApplicationVersion() override { return JucePlugin_VersionString; }
-    bool moreThanOneInstanceAllowed()          override { return true; }
-    void anotherInstanceStarted (const juce::String&) override {}
+
+    bool moreThanOneInstanceAllowed() override
+    {
+        // 导入预设触发的「自重启」会带 --y2k-restart-wait 启动新实例并立刻退出旧实例：
+        // 在 JUCE 抢占单实例锁之前短暂等待旧实例完成 shutdown() 释放锁，避免新实例误判退出。
+        if (getCommandLineParameterArray().contains ("--y2k-restart-wait"))
+        {
+            juce::InterProcessLock probeLock ("juceAppLock_" + getApplicationName());
+            for (int attempt = 0; attempt < 100; ++attempt) // 最多等待 5 秒
+            {
+                if (probeLock.enter (0))
+                {
+                    probeLock.exit();
+                    break;
+                }
+                juce::Thread::sleep (50);
+            }
+        }
+        return false;
+    }
+
+    void anotherInstanceStarted (const juce::String&) override
+    {
+        if (shuttingDown_ || bootAborted || mainWindow == nullptr)
+            return;
+
+        if (hiddenInTray_)
+        {
+            restoreMainWindowFromTray();
+            return;
+        }
+
+        if (mainWindow->isMinimised())
+            mainWindow->setMinimised (false);
+        mainWindow->setVisible (true);
+        if (cachedEditor != nullptr)
+            cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+        bringMainWindowToForeground();
+    }
 
     // --------------------------------------------------
     // 启动
@@ -802,6 +856,11 @@ public:
                 if (auto* y2kEditor = dynamic_cast<Y2KmeterAudioProcessorEditor*> (editor))
                 {
                     cachedEditor = y2kEditor;
+                    // 启动几何恢复保护：在 restoreMainWindowBounds / addToDesktop /
+                    //   callAsync(restorePseudoFullScreen + setChromeVisible) 全部落地之前，
+                    //   禁止 workspace 把大屏/全屏布局按过渡小画布（如 preFullScreenBounds
+                    //   或默认 960×640）夹紧到左上角。
+                    cachedEditor->beginStartupWindowRestore();
                     populateAudioSources (*y2kEditor);
 
                     y2kEditor->onAudioSourceChanged = [this](const juce::String& sourceId,
@@ -830,6 +889,36 @@ public:
                     {
                         handleImportSettings (src);
                     };
+
+                    // 系统托盘钩子（仅 Standalone 挂载；VST3/AU 保持为空）
+                    y2kEditor->onMinimizeRequested = [this]()
+                    {
+                        hideMainWindowToTray();
+                    };
+                    y2kEditor->onCloseRequested = [this]()
+                    {
+                        handleWindowCloseRequested();
+                    };
+                    y2kEditor->isMinimizeToTrayEnabled = [this]()
+                    {
+                        return minimizeToTray_;
+                    };
+                    y2kEditor->isCloseToTrayEnabled = [this]()
+                    {
+                        return closeToTray_;
+                    };
+                    y2kEditor->onFloatingWindowsChanged = [this](int count)
+                    {
+                        handleFloatingWindowsChanged (count);
+                    };
+                    mainWindow->onCloseButtonPressed = [this]()
+                    {
+                        handleWindowCloseRequested();
+                    };
+
+                    minimizeToTray_ = getUserSettings().getBoolValue ("ui.minimizeToTray", false);
+                    closeToTray_    = getUserSettings().getBoolValue ("ui.closeToTray",    true);
+                    trayHintShown_  = getUserSettings().getBoolValue ("ui.trayHintShown",  false);
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
                     //   热插拔等）→ 自动刷新下拉框内容与选中项
@@ -961,7 +1050,54 @@ public:
             applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
        #endif
         mainWindow->setVisible(true);
+        initialised_ = true;
         Y2K_DIAGC ("BOOT", "mainWindow visible (首帧 GL 渲染即将开始)");
+
+        // 6.2) Standalone 常驻系统托盘图标（窗口与 Editor 初始化完毕后创建，bootAborted 已提前返回）
+        if (! bootAborted)
+        {
+           #if JUCE_MAC
+            // macOS：注册空 MenuBarModel，确保 JUCE 初始化 JuceMainMenuHandler::instance
+            // 且 currentModel != nullptr，使菜单栏图标右键 showDropdownMenu() 与回调生效
+            // （getMenuBarNames() 为空，保持原生 Apple 应用菜单，不新增多余顶部菜单）。
+            macMenuBarModel_ = std::make_unique<EmptyMacMenuBarModel>();
+            juce::MenuBarModel::setMacMainMenu (macMenuBarModel_.get());
+
+            // macOS：拦截 Dock 图标 / Spotlight / Finder 点击事件（applicationShouldHandleReopen），
+            // 确保主窗口藏入菜单栏托盘后点击 Dock 图标可立即恢复并置前。
+            {
+                auto alive = aliveFlag_;
+                y2k::maclifecycle::installDockReopenHandler ([this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire)
+                        || shuttingDown_ || bootAborted || mainWindow == nullptr)
+                        return;
+                    restoreMainWindowFromTray();
+                });
+            }
+           #endif
+
+            Y2KTrayController::Callbacks trayCb;
+            // 若主窗口最小化到了任务栏，托盘菜单同样展示 "Show Y2Kmeter"，单击直接还原置前
+            trayCb.isMainWindowHidden      = [this]()
+            {
+                bool hidden = hiddenInTray_;
+               #if JUCE_MAC
+                hidden = hidden || pendingHideAfterFullScreenExit_;
+               #endif
+                return hidden || (mainWindow != nullptr && mainWindow->isMinimised());
+            };
+            trayCb.isAlwaysOnTop           = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
+            trayCb.isMinimizeToTrayEnabled = [this]() { return minimizeToTray_; };
+            trayCb.isCloseToTrayEnabled    = [this]() { return closeToTray_; };
+            trayCb.onToggleVisibility      = [this]() { toggleMainWindowTrayVisibility(); };
+            trayCb.onBringToFront          = [this]() { bringMainWindowToForeground(); };
+            trayCb.onToggleAlwaysOnTop     = [this]() { toggleAlwaysOnTopFromTray(); };
+            trayCb.onToggleMinimizeToTray  = [this]() { toggleMinimizeToTrayPreference(); };
+            trayCb.onToggleCloseToTray     = [this]() { toggleCloseToTrayPreference(); };
+            trayCb.onQuitRequested         = [this]() { requestRealQuit(); };
+            trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
+        }
 
         // 运行时监听背景模式切换（Normal/GreenScreen <-> Transparent）：
         //   · Windows：瞬时切换 DwmEnableBlurBehindWindow，无需重建 peer / 摘挂 OpenGLContext；
@@ -975,10 +1111,12 @@ public:
            #if JUCE_WINDOWS
             syncBackdropWindowMode();
            #else
-            juce::MessageManager::callAsync ([this]()
+            auto alive = aliveFlag_;
+            juce::MessageManager::callAsync ([this, alive]()
             {
-                if (! shuttingDown_)
-                    syncBackdropWindowMode();
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                syncBackdropWindowMode();
             });
            #endif
         });
@@ -990,8 +1128,12 @@ public:
 
         if (cachedEditor != nullptr)
         {
-            juce::MessageManager::callAsync([this]() {
-                if (cachedEditor == nullptr) return;
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEditor (cachedEditor);
+            auto alive = aliveFlag_;
+            juce::MessageManager::callAsync([this, alive, safeEditor]() {
+                if (! alive->load (std::memory_order_acquire)
+                    || shuttingDown_ || safeEditor == nullptr || cachedEditor == nullptr)
+                    return;
 
                 // ★ v2.9.9 补充：先恢复伪全屏，再恢复 chrome 可见性。
                 //   顺序不能反：setChromeVisible(false) 会按 Hide 路径把窗口
@@ -1000,29 +1142,51 @@ public:
                 //   chrome 高度（窗口越开越矮）。先全屏时 canResizeWindow 为
                 //   false，Hide 不会动几何，与运行时"全屏下点 Hide"完全一致。
                 const auto& s = getUserSettings();
-                if (s.getBoolValue ("window.fullscreen", false))
-                    cachedEditor->restorePseudoFullScreen();
+                if (! hiddenInTray_)
+                {
+                    if (s.getBoolValue ("window.fullscreen", false))
+                        cachedEditor->restorePseudoFullScreen();
 
-                const bool savedChrome = s.getBoolValue("ui.chromeVisible", true);
-                cachedEditor->setChromeVisible(savedChrome);
+                    const bool savedChrome = s.getBoolValue("ui.chromeVisible", true);
+                    cachedEditor->setChromeVisible(savedChrome);
+                }
 
                #if JUCE_MAC
                 // macOS 原生全屏恢复：必须在窗口上屏（peer 就绪）之后执行；
-                //   再延后约 350ms，让首帧 GL / 布局恢复先完成，避免切换
-                //   Space 与初始化争抢造成黑屏或布局错位。
-                //   与 Windows 的 window.fullscreen（伪全屏）分开保存：
-                //   这里对应 setFullScreen 的系统原生全屏。
-                if (s.getBoolValue ("window.nativeFullScreen", false))
+                //   延后 350ms 等待首帧 GL / 布局恢复完成后发起 setFullScreen(true)，
+                //   并轮询等待系统 Spaces 全屏动画真正进入 isFullScreen()==true（最长 2.5s 兜底）
+                //   后再解除启动几何保护，避免过渡小尺寸把模块夹紧。
+                if (! hiddenInTray_ && ! pendingHideAfterFullScreenExit_
+                    && s.getBoolValue ("window.nativeFullScreen", false))
                 {
                     juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
-                    juce::Timer::callAfterDelay (350, [safeWindow]() mutable
+                    juce::Timer::callAfterDelay (350, [this, alive, safeWindow, safeEditor]()
                     {
-                        if (safeWindow != nullptr && ! safeWindow->isFullScreen())
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                            return;
+
+                        if (hiddenInTray_ || pendingHideAfterFullScreenExit_ || safeWindow == nullptr)
+                        {
+                            if (safeEditor != nullptr)
+                                safeEditor->endStartupWindowRestore();
+                            return;
+                        }
+
+                        if (! safeWindow->isFullScreen())
                             safeWindow->setFullScreen (true);
+
+                        pollForNativeFullScreenState (true, 2500, nullptr, [safeEditor]()
+                        {
+                            if (safeEditor != nullptr)
+                                safeEditor->endStartupWindowRestore();
+                        });
                     });
+                    return;
                 }
                #endif
 
+                // 窗口 / 伪全屏 / chrome 几何已全部到达最终态：解除启动恢复保护并跑一次最终 resized()。
+                cachedEditor->endStartupWindowRestore();
             });
         }
 
@@ -1032,7 +1196,11 @@ public:
         {
             y2k::network::TelemetryClient::GetInstance().LoadFromRegistry();
 
-            juce::Timer::callAfterDelay(3000, [this]() {
+            auto alive = aliveFlag_;
+            juce::Timer::callAfterDelay(3000, [this, alive]() {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+
                 auto& settings = getUserSettings();
                 const bool isPlugin = false;
 
@@ -1055,7 +1223,9 @@ public:
                     juce::String(JucePlugin_VersionString),
                     platform,
                     &settings,
-                    [&settings](const y2k::network::UpdateInfo& info) {
+                    [alive, &settings](const y2k::network::UpdateInfo& info) {
+                        if (! alive->load (std::memory_order_acquire))
+                            return;
                         Y2K_LOG("[UpdateCheck] callback: has_update=" + juce::String(info.has_update ? "1" : "0")
                             + " latest=" + info.latest_version);
                         if (info.has_update) {
@@ -1074,6 +1244,36 @@ public:
     void shutdown() override
     {
         shuttingDown_ = true;
+        if (aliveFlag_ != nullptr)
+            aliveFlag_->store (false, std::memory_order_release);
+
+       #if JUCE_MAC
+        if (trayHideFsCancel_ != nullptr)
+        {
+            trayHideFsCancel_->store (true, std::memory_order_release);
+            trayHideFsCancel_.reset();
+        }
+        if (backdropFsCancel_ != nullptr)
+        {
+            backdropFsCancel_->store (true, std::memory_order_release);
+            backdropFsCancel_.reset();
+        }
+        pendingHideAfterFullScreenExit_ = false;
+        y2k::maclifecycle::uninstallDockReopenHandler();
+       #endif
+
+        // 最先销毁托盘图标（早于 mainWindow / pluginHolder / macMenuBarModel_），确保退出后托盘零幽灵残留
+        trayController_.reset();
+
+       #if JUCE_MAC
+        if (macMenuBarModel_ != nullptr)
+        {
+            if (juce::MenuBarModel::getMacMainMenu() == macMenuBarModel_.get())
+                juce::MenuBarModel::setMacMainMenu (nullptr);
+            macMenuBarModel_.reset();
+        }
+       #endif
+
         if (backdropThemeSubToken_ >= 0)
         {
             PinkXP::unsubscribeThemeChanged (backdropThemeSubToken_);
@@ -1083,8 +1283,22 @@ public:
         // -3) 停掉心跳（Steam 回调在 SteamAPI_Shutdown 之后再泵会崩）
         stopTimer();
 
+        // 若是「单实例拦截直接退出的第二实例」（initialise() 从未执行），绝不能碰 settings /
+        //   cachedEditor / Steam / diag —— 直接安全返回，避免清空用户存档或空指针解引用。
+        if (! initialised_)
+        {
+            alreadyPersisted = true;
+            if (bootAborted)
+            {
+                y2k::steam::shutdown();
+                Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::shutdown (bootAborted)");
+                y2k::diag::shutdown();
+            }
+            return;
+        }
+
         // -2) 先把所有可持久化的 UI/音频状态写入 settings
-        //     persistAllSettings 带幂等守卫：若 systemRequestedQuit 已经跑过一次，
+        //     persistAllSettings 带幂等守卫：若 requestRealQuit 已经跑过一次，
         //     这里就是 no-op；否则（例如直接 quit 路径）兜底保存一次。
         //     绝对不能在这里只 sanitize 不 save —— 否则会把上一次写好的 filterState
         //     擦掉却没人补写，导致下次启动恢复到默认布局。
@@ -1151,38 +1365,7 @@ public:
 
     void systemRequestedQuit() override
     {
-        // 用户点 × 时的体验优化：立刻让窗口"消失"，后台异步做清理
-        //   关闭真实卡顿来自 pluginHolder 析构里的 closeAudioDevice()（WASAPI 50~200ms），
-        //   以及可能的 Loopback 线程 join。把这些耗时放到 shutdown() 里慢慢做，
-        //   但在 user 点击的这一刻先把窗口 hide，让感官上 0 延迟。
-
-        // 1) 一次性把所有持久化项写入 settings（带幂等守卫）——
-        //    顺序：sanitize 清 → 窗口 bounds → UI/音频 → plugin state → 立刻刷盘。
-        //    必须在 setVisible(false) 之前，否则某些 Win 版本上 hide 后
-        //    getBounds 会变成 minimized 的值。
-        persistAllSettings();
-
-        // 3) 立刻把窗口隐藏 / 移出 alwaysOnTop，让用户感觉关闭是瞬时的
-        if (mainWindow != nullptr)
-        {
-            // 取消置顶（如果开了固定按钮），避免隐藏时被 z-order 问题卡住
-            mainWindow->setAlwaysOnTop (false);
-            mainWindow->setVisible (false);
-        }
-
-        // 4) 走标准退出流程（有模态窗口先关模态，100ms 后重试一次）
-        if (juce::ModalComponentManager::getInstance()->cancelAllModalComponents())
-        {
-            juce::Timer::callAfterDelay (100, []()
-            {
-                if (auto app = juce::JUCEApplicationBase::getInstance())
-                    app->systemRequestedQuit();
-            });
-        }
-        else
-        {
-            quit();
-        }
+        requestRealQuit();
     }
 
 private:
@@ -1444,7 +1627,8 @@ private:
         //     导致"全屏中直接退出"后重启永远回到小窗口（用户看到的正是
         //     布局按全屏铺好后下边被裁掉一截）。启动时由 initialise() 在
         //     窗口上屏后按该值重新进入原生全屏。
-        const bool wasNativeFullScreen = mainWindow->isFullScreen();
+        const bool wasNativeFullScreen = mainWindow->isFullScreen()
+            || ((hiddenInTray_ || pendingHideAfterFullScreenExit_) && wasNativeFullScreenBeforeTray_);
         getUserSettings().setValue ("window.nativeFullScreen", wasNativeFullScreen ? 1 : 0);
 
         // ★ bug3 修复：全屏中退出时，模块布局是按"整屏 canvas"存的，几何也必须存
@@ -1455,7 +1639,9 @@ private:
         //   注意：全屏态不做下面的 hide 反算（全屏下 setAutoHideMode 不收缩窗口）。
         if (wasNativeFullScreen)
         {
-            const auto b = mainWindow->getBounds();
+            const auto b = (mainWindow->isFullScreen() && mainWindow->isVisible())
+                               ? mainWindow->getBounds()
+                               : (preTrayBoundsValid_ ? preTrayMainWindowBounds_ : mainWindow->getBounds());
             if (b.getWidth() >= 64 && b.getHeight() >= 32)
             {
                 auto& s = getUserSettings();
@@ -1474,11 +1660,22 @@ private:
        #endif
 
         // 若窗口已经被 hide（shutdown 阶段的二次调用），跳过 —— 真正的 save
-        //   已经在 systemRequestedQuit() 里做过了。注意：window.* 现在不再被
-        //   sanitizeLegacySettings 删除，跳过写入 = 保留上一次的合法几何。
-        if (! mainWindow->isVisible()) return;
-
-        auto b = mainWindow->getBounds();
+        //   已经在 requestRealQuit() 里做过了。注意：若是从托盘直接点"Quit Y2Kmeter"
+        //   退出（hiddenInTray_ == true），改用进托盘前快照的有效 bounds，保证窗口位置、
+        //   伪全屏（preFullScreenBounds + window.fullscreen）与 Hide-Chrome 状态完整落盘。
+        juce::Rectangle<int> b;
+        if (mainWindow->isVisible())
+        {
+            b = mainWindow->getBounds();
+        }
+        else if (hiddenInTray_ && preTrayBoundsValid_)
+        {
+            b = preTrayMainWindowBounds_;
+        }
+        else
+        {
+            return;
+        }
 
         // 兜底有效性检查：极小 / 负数尺寸（存档损坏或平台异常）不写入，
         //   避免把一份坏几何覆盖到原本正确的存档上。
@@ -1592,6 +1789,9 @@ private:
             "settings.schemaVersion",
             "ui.chromeVisible",
             "ui.alwaysOnTop",
+            "ui.minimizeToTray",
+            "ui.closeToTray",
+            "ui.trayHintShown",
             "ui.fpsLimit",
             "ui.fftSize",
             "ui.toyLevel",
@@ -1786,9 +1986,22 @@ private:
         //    不让关闭路径把当前内存运行时状态（尤其是 filterState 布局 XML）
         //    再写回去覆盖刚导入的文件。
         alreadyPersisted = true;
+        shuttingDown_    = true;
+        if (aliveFlag_ != nullptr)
+            aliveFlag_->store (false, std::memory_order_release);
+       #if JUCE_MAC
+        y2k::maclifecycle::uninstallDockReopenHandler();
+       #endif
+        trayController_.reset();
+        if (mainWindow != nullptr)
+        {
+            mainWindow->setAlwaysOnTop (false);
+            mainWindow->setVisible (false);
+        }
 
         // 4) 启动一个新的自己（独立进程），然后 quit 当前进程 ——
         //    新进程在 initialise() 里走完整的 settings 恢复路径。
+        //    附带 --y2k-restart-wait 让新实例在单实例锁判定前等待旧实例完成退出释放锁。
         //
         //    【macOS 特别注意】
         //    currentExecutableFile 在 macOS 下指向 app bundle 内部的
@@ -1797,7 +2010,7 @@ private:
         //    会因目标是"裸 Mach-O、不是已注册 bundle"而 fallback 到 Terminal.app 里
         //    跑命令行，界面上会突然弹出一个 Terminal 窗口。
         //    正确做法是把路径上翻两层到 .app bundle 本体，再交给
-        //    NSWorkspace 启动（命令行等价物：open -n /path/to/Y2Kmeter.app）。
+        //    NSWorkspace 启动（命令行等价物：open -n /path/to/Y2Kmeter.app --args --y2k-restart-wait）。
         const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
 
        #if JUCE_MAC
@@ -1820,6 +2033,8 @@ private:
             args.add ("/usr/bin/open");
             args.add ("-n");
             args.add (appBundle.getFullPathName());
+            args.add ("--args");
+            args.add ("--y2k-restart-wait");
             juce::ChildProcess proc;
             if (! proc.start (args))
                 DBG ("handleImportSettings: /usr/bin/open failed; restart manually");
@@ -1830,7 +2045,7 @@ private:
         }
        #else
         if (exe.existsAsFile())
-            juce::Process::openDocument (exe.getFullPathName(), {});
+            juce::Process::openDocument (exe.getFullPathName(), "--y2k-restart-wait");
         else
             DBG ("handleImportSettings: cannot locate current executable; restart manually");
        #endif
@@ -1849,6 +2064,11 @@ private:
             // 保存"固定置顶"按钮当前状态，下次启动按此恢复（默认 true）
             s.setValue ("ui.alwaysOnTop",    cachedEditor->isAlwaysOnTopActive());
         }
+
+        // 系统托盘偏好：最小化/关闭行为与首次托盘气泡提示标记
+        s.setValue ("ui.minimizeToTray", minimizeToTray_);
+        s.setValue ("ui.closeToTray",    closeToTray_);
+        s.setValue ("ui.trayHintShown",  trayHintShown_);
 
         // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序 的判定
         s.setValue ("audio.sourceId", getCurrentSourceId());
@@ -1897,17 +2117,20 @@ private:
         // 我的主题库（调色板重构 R18：ui.themeLibrary）
         PinkXP::ThemeLibrary::instance().persistToSettings(&getUserSettings());
 
-        // 保存 FPS 限制档位（30/60/120/0=无上限）
-        s.setValue ("ui.fpsLimit", (int) cachedEditor->GetUserRequestedFpsLimit());
+        if (cachedEditor != nullptr)
+        {
+            // 保存 FPS 限制档位（30/60/120/0=无上限）
+            s.setValue ("ui.fpsLimit", (int) cachedEditor->GetUserRequestedFpsLimit());
 
-        // 保存 FFT size 档位（1024/2048/4096/8192/16384，反馈 #7）
-        s.setValue ("ui.fftSize", (int) cachedEditor->GetUserRequestedFftSize());
+            // 保存 FFT size 档位（1024/2048/4096/8192/16384，反馈 #7）
+            s.setValue ("ui.fftSize", (int) cachedEditor->GetUserRequestedFftSize());
 
-        // 记录最后一次 Toybox 档位（1/2/3；仅用于诊断，启动时不再恢复）
-        s.setValue ("ui.toyLevel", (int) cachedEditor->getToyLevel());
+            // 记录最后一次 Toybox 档位（1/2/3；仅用于诊断，启动时不再恢复）
+            s.setValue ("ui.toyLevel", (int) cachedEditor->getToyLevel());
 
-        // 保存当前 Milkdrop 预设索引（-1 表示尚未加载）
-        s.setValue ("milkdrop.currentPreset", cachedEditor->GetMilkdropCurrentPresetIndex());
+            // 保存当前 Milkdrop 预设索引（-1 表示尚未加载）
+            s.setValue ("milkdrop.currentPreset", cachedEditor->GetMilkdropCurrentPresetIndex());
+        }
     }
 
     // ----------------------------------------------------
@@ -2024,6 +2247,9 @@ private:
     // 回环采集器当前的定向目标 exe（空 = 整机输出 / 没在回环）。只在消息线程调用。
     juce::String currentAppExe() const
     {
+        if (audioSuspendedForTray_)
+            return audioSuspendedLoopbackExe_;
+
         return (loopback != nullptr && loopbackActive.load (std::memory_order_acquire))
                    ? loopback->getTargetProcess()
                    : juce::String();
@@ -2060,6 +2286,10 @@ private:
     // 拼装"当前正在使用的音频源"的 sourceId（三种语义化值之一）
     juce::String getCurrentSourceId() const
     {
+        // 托盘待机暂停采集期间保持原音频源记忆，避免从托盘直接退出时把 audio.sourceId 误写为 input:default
+        if (audioSuspendedForTray_ && audioSuspendedSourceId_.isNotEmpty())
+            return audioSuspendedSourceId_;
+
         // loopbackActive = Windows WASAPI loopback 或 macOS ScreenCaptureKit 采集进行中
         // virtualLoopbackInputActive = Linux 等平台通过虚拟回环输入设备实现 Output
         // 其中 virtualLoopbackInputActive 默认恒为 false，Windows 路径行为与原版一致。
@@ -2087,6 +2317,11 @@ private:
     void handleAudioSourceChanged (const juce::String& sourceId, bool isLoopback)
     {
         DBG (juce::String ("[Y2K] Audio source changed -> ") + sourceId);
+
+        audioSuspendedForTray_       = false;
+        audioSuspendedWasLoopback_   = false;
+        audioSuspendedSourceId_.clear();
+        audioSuspendedLoopbackExe_.clear();
 
 #if Y2K_ENABLE_PERF_COUNTERS
         y2k::perf::PerformanceCounterSystem::instance().recordEvent(
@@ -2560,7 +2795,9 @@ private:
         // 采集线程已停止 → 此时恢复 holder callback 是安全的：
         //   即便随后 pluginHolder 马上开始接受 audio callback 并调 pushStereo，
         //   loopback 侧已经没有线程在动 AnalyserHub 了，不会并发。
-        attachHolderCallback();
+        //   退出阶段（shuttingDown_）无需白白重开物理设备（随后立刻要销毁 pluginHolder）。
+        if (! shuttingDown_)
+            attachHolderCallback();
     }
 
     // ======================================================
@@ -2693,6 +2930,14 @@ private:
         if (macDesktopCapture == nullptr)
             macDesktopCapture = std::make_unique<MacDesktopAudioCapture>();
 
+        // 已经在采集：严禁在采样队列运行期间改写 onAudio（std::function 非线程安全）
+        if (macDesktopCapture->isRunning())
+        {
+            loopbackActive.store (true, std::memory_order_release);
+            virtualLoopbackInputActive.store (false, std::memory_order_release);
+            return true;
+        }
+
         auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get());
         if (y2kProc == nullptr) return false;
 
@@ -2764,12 +3009,14 @@ private:
     {
         if (macDesktopCapture != nullptr)
         {
-            macDesktopCapture->onAudio = {};
+            // 必须先 stop()（同步排空 sampleHandlerQueue）再清空 onAudio，杜绝并发数据竞争
             macDesktopCapture->stop();
+            macDesktopCapture->onAudio = {};
         }
         loopbackActive.store (false, std::memory_order_release);
         loopbackLastSampleRate.store (0.0, std::memory_order_release);
-        attachHolderCallback();
+        if (! shuttingDown_)
+            attachHolderCallback();
     }
    #else
     // Windows / Linux：macOS 桌面采集不可用，提供空实现以便调用处无需到处加 #if
@@ -2789,9 +3036,562 @@ private:
     // 自动刷新下拉框
     void changeListenerCallback (juce::ChangeBroadcaster* src) override
     {
+        if (audioSuspendedForTray_ || shuttingDown_) return;
         if (pluginHolder == nullptr || cachedEditor == nullptr) return;
         if (src != &pluginHolder->deviceManager) return;
         syncDropdownToCurrentDevice (*cachedEditor);
+    }
+
+    // ----------------------------------------------------
+    // 系统托盘控制、主窗口隐藏/恢复、智能音频待机与单实例置前
+    //   ★ 严格隔离原则：整个托盘管线只作用于 mainWindow（主窗口），
+    //     绝不隐藏、移动、禁用、断开 GL 或改变任何脱离态浮动窗口（floatingWindows_）。
+    //   ★ 音频待机策略：
+    //       · 无脱离态浮窗 && 未处于手动录音中 → 暂停 WASAPI/SCK/AudioDeviceManager 采集 +
+    //         暂停 AnalyserHub 帧泵与 Editor 定时器（接近 0% CPU / 0% GPU）；
+    //       · 存在脱离态浮窗 → 保持音频采集与 AnalyserHub 帧泵全速运行，确保浮窗实时活跃；
+    //       · 主窗口已在托盘中时，若用户关闭最后一个脱离态浮窗 → handleFloatingWindowsChanged(0)
+    //         立即切入全待机暂停音频采集与帧泵。
+    // ----------------------------------------------------
+    bool isAudioRecorderTaking() const noexcept
+    {
+        if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
+            return false;
+        if (auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
+            return y2kProc->getAnalyserHub().getRecorder().isTaking();
+        return false;
+    }
+
+    void bringMainWindowToForeground()
+    {
+        if (mainWindow == nullptr)
+            return;
+
+       #if JUCE_WINDOWS
+        if (auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+        {
+            if (IsIconic (hwnd))
+                ShowWindow (hwnd, SW_RESTORE);
+            else
+                ShowWindow (hwnd, SW_SHOW);
+
+            const HWND  fg        = GetForegroundWindow();
+            const DWORD fgThread  = (fg != nullptr) ? GetWindowThreadProcessId (fg, nullptr) : 0;
+            const DWORD curThread = GetCurrentThreadId();
+            const bool  attached  = (fgThread != 0 && fgThread != curThread)
+                                    && (AttachThreadInput (fgThread, curThread, TRUE) != FALSE);
+
+            BringWindowToTop (hwnd);
+            SetForegroundWindow (hwnd);
+            SetActiveWindow (hwnd);
+
+            if (attached)
+                AttachThreadInput (fgThread, curThread, FALSE);
+        }
+       #elif JUCE_MAC
+        juce::Process::makeForegroundProcess();
+       #endif
+
+        mainWindow->toFront (true);
+    }
+
+    void suspendAudioCaptureForTray()
+    {
+        if (audioSuspendedForTray_ || pluginHolder == nullptr)
+            return;
+
+        // 必须在停止采集前记录真实 sourceId 与定向程序 exe，确保从托盘直接 Quit 时持久化原音频源
+        audioSuspendedSourceId_     = getCurrentSourceId();
+        audioSuspendedWasLoopback_  = loopbackActive.load (std::memory_order_acquire)
+                                      || virtualLoopbackInputActive.load (std::memory_order_acquire);
+        audioSuspendedLoopbackExe_  = currentAppExe();
+        audioSuspendedForTray_      = true;
+
+        if (auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
+            y2kProc->setAnalysisActive (false);
+
+        // Windows WASAPI Loopback：停止采集线程，保持 AudioDeviceManager 关闭（绝不调 attachHolderCallback）
+        if (loopback != nullptr && loopback->isRunning())
+        {
+            Y2K_DIAGC ("AUDIO", "tray standby: stopping WASAPI loopback");
+            loopback->stop();
+        }
+        y2k::diag::setChannelActive (y2k::diag::Channel::Audio, false);
+        loopbackActive.store (false, std::memory_order_release);
+        loopbackLastSampleRate.store (0.0, std::memory_order_release);
+
+       #if JUCE_MAC
+        if (macDesktopCapture != nullptr && macDesktopCapture->isRunning())
+        {
+            // 必须先 stop()（同步排空 sampleHandlerQueue）再清空 onAudio，杜绝并发数据竞争
+            macDesktopCapture->stop();
+            macDesktopCapture->onAudio = {};
+        }
+       #endif
+
+        // 硬件输入 / 非 Windows 虚拟回环：关闭 AudioDeviceManager 物理设备以停止音频回调线程
+        detachHolderCallback();
+    }
+
+    void resumeAudioCaptureFromTray()
+    {
+        if (! audioSuspendedForTray_)
+            return;
+
+        const juce::String srcId       = audioSuspendedSourceId_;
+        const bool         wasLoopback = audioSuspendedWasLoopback_;
+        const juce::String appExe      = audioSuspendedLoopbackExe_;
+
+        audioSuspendedForTray_     = false;
+        audioSuspendedWasLoopback_ = false;
+        audioSuspendedSourceId_.clear();
+        audioSuspendedLoopbackExe_.clear();
+
+        if (pluginHolder == nullptr)
+            return;
+
+        if (auto* y2kProc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
+            y2kProc->setAnalysisActive (true);
+
+       #if JUCE_WINDOWS
+        if (wasLoopback)
+        {
+            if (! startLoopbackCapture (appExe))
+            {
+                // 若原定向程序或设备在托盘待机期间已失效，依次回退整机回环 → 默认输入，不弹阻塞窗
+                if (appExe.isEmpty() || ! startLoopbackCapture ({}))
+                {
+                    attachHolderCallback();
+                    enableDefaultInput();
+                }
+                if (cachedEditor != nullptr)
+                    syncDropdownToCurrentDevice (*cachedEditor);
+            }
+            return;
+        }
+       #elif JUCE_MAC
+        if (wasLoopback)
+        {
+            if (! startMacDesktopAudioCapture())
+            {
+                attachHolderCallback();
+                enableDefaultInput();
+                if (cachedEditor != nullptr)
+                    syncDropdownToCurrentDevice (*cachedEditor);
+            }
+            return;
+        }
+       #endif
+
+        juce::ignoreUnused (srcId, appExe);
+        attachHolderCallback();
+        pluginHolder->shouldMuteInput.setValue (false);
+        pluginHolder->muteInput.store (false);
+    }
+
+   #if JUCE_MAC
+    // macOS 原生全屏动画轮询器：每 50ms 检查 mainWindow->isFullScreen() 是否达到目标态，
+    // 到达或超时（默认 2.5s）后执行 onDone；通过 aliveFlag_ 与 cancelToken 杜绝 UAF 与取消竞态。
+    void pollForNativeFullScreenState (bool wantFullScreen,
+                                       int timeoutMs,
+                                       std::shared_ptr<std::atomic<bool>> cancelToken,
+                                       std::function<void()> onDone)
+    {
+        if (shuttingDown_ || mainWindow == nullptr)
+            return;
+
+        if (mainWindow->isFullScreen() == wantFullScreen)
+        {
+            if (onDone)
+                onDone();
+            return;
+        }
+
+        struct PollCtx : std::enable_shared_from_this<PollCtx>
+        {
+            Y2KStandaloneApp*                  app = nullptr;
+            std::shared_ptr<std::atomic<bool>> alive;
+            std::shared_ptr<std::atomic<bool>> cancel;
+            bool                               wantFs = false;
+            double                             deadlineMs = 0.0;
+            std::function<void()>              done;
+
+            void step()
+            {
+                if (alive == nullptr || ! alive->load (std::memory_order_acquire))
+                    return;
+                if (cancel != nullptr && cancel->load (std::memory_order_acquire))
+                    return;
+                if (app == nullptr || app->shuttingDown_ || app->mainWindow == nullptr)
+                    return;
+
+                const bool reached  = (app->mainWindow->isFullScreen() == wantFs);
+                const bool timedOut = (juce::Time::getMillisecondCounterHiRes() >= deadlineMs);
+                if (reached || timedOut)
+                {
+                    if (auto fn = std::move (done))
+                        fn();
+                    return;
+                }
+
+                auto self = shared_from_this();
+                juce::Timer::callAfterDelay (50, [self]() { self->step(); });
+            }
+        };
+
+        auto ctx = std::make_shared<PollCtx>();
+        ctx->app        = this;
+        ctx->alive      = aliveFlag_;
+        ctx->cancel     = std::move (cancelToken);
+        ctx->wantFs     = wantFullScreen;
+        ctx->deadlineMs = juce::Time::getMillisecondCounterHiRes() + (double) timeoutMs;
+        ctx->done       = std::move (onDone);
+
+        juce::Timer::callAfterDelay (50, [ctx]() { ctx->step(); });
+    }
+   #endif
+
+    void hideMainWindowToTray()
+    {
+        if (shuttingDown_ || hiddenInTray_ || mainWindow == nullptr || cachedEditor == nullptr)
+            return;
+
+       #if JUCE_MAC
+        if (pendingHideAfterFullScreenExit_)
+            return;
+
+        const bool wasExitingForBackdrop = (backdropFsCancel_ != nullptr);
+        if (wasExitingForBackdrop)
+        {
+            backdropFsCancel_->store (true, std::memory_order_release);
+            backdropFsCancel_.reset();
+        }
+
+        // macOS 原生全屏：直接 [window orderOut:nil] 会在 Mission Control 遗留黑屏空 Space，
+        // 必须先退出原生全屏并等待动画完成，再隐藏主窗口；同时记录标志以便恢复时重进全屏，
+        // 以及在托盘内直接 Quit 时保留 window.nativeFullScreen=1。
+        if (mainWindow->isFullScreen())
+        {
+            const auto fsBounds = mainWindow->getBounds();
+            if (fsBounds.getWidth() >= 64 && fsBounds.getHeight() >= 32)
+            {
+                preTrayMainWindowBounds_ = fsBounds;
+                preTrayBoundsValid_      = true;
+            }
+
+            wasNativeFullScreenBeforeTray_  = true;
+            pendingHideAfterFullScreenExit_ = true;
+
+            if (trayHideFsCancel_ != nullptr)
+                trayHideFsCancel_->store (true, std::memory_order_release);
+            auto cancel = std::make_shared<std::atomic<bool>> (false);
+            trayHideFsCancel_ = cancel;
+
+            mainWindow->setFullScreen (false);
+            pollForNativeFullScreenState (false, 2500, cancel, [this]()
+            {
+                pendingHideAfterFullScreenExit_ = false;
+                trayHideFsCancel_.reset();
+                finishHideMainWindowToTray();
+            });
+            return;
+        }
+        wasNativeFullScreenBeforeTray_ = wasExitingForBackdrop;
+       #endif
+
+        finishHideMainWindowToTray();
+    }
+
+    void finishHideMainWindowToTray()
+    {
+        if (shuttingDown_ || hiddenInTray_ || mainWindow == nullptr || cachedEditor == nullptr)
+            return;
+
+        // 隐藏前快照有效几何（含常规窗口 / Hide-Chrome / 伪全屏），确保在托盘中直接 Quit 时
+        // saveMainWindowBounds() 落盘正确坐标与 window.fullscreen，绝不写入隐藏态脏数据。
+        if (! preTrayBoundsValid_)
+        {
+            const auto curBounds = mainWindow->getBounds();
+            if (curBounds.getWidth() >= 64 && curBounds.getHeight() >= 32)
+            {
+                preTrayMainWindowBounds_ = curBounds;
+                preTrayBoundsValid_      = true;
+            }
+        }
+
+        const bool hasFloating    = cachedEditor->hasFloatingWindows();
+        const bool recorderTaking = isAudioRecorderTaking();
+        const bool fullStandby    = ! hasFloating;
+
+        hiddenInTray_ = true;
+
+        // 1) 挂起主窗口侧状态（释放 Stick AppBar、停 chrome 轮询；无浮窗时停帧泵，有浮窗时切内部泵保活）
+        cachedEditor->setMainWindowTrayState (true, fullStandby);
+
+        // 2) 智能音频待机：仅在没有任何脱离浮窗且未处于手动录音时暂停音频采集线程/设备
+        if (fullStandby && ! recorderTaking)
+            suspendAudioCaptureForTray();
+
+        // 3) 仅隐藏主窗口（JUCE 自动卸载 Editor::openGLContext 归零主窗口 GPU；
+        //    所有 floatingWindows_ 均为独立无主顶层 HWND，完全不受影响）
+        mainWindow->setVisible (false);
+
+        // 4) 首次隐藏到托盘：展示一次性系统气泡提示并立即持久化 ui.trayHintShown
+        if (! trayHintShown_)
+        {
+            trayHintShown_ = true;
+            auto& s = getUserSettings();
+            s.setValue ("ui.trayHintShown", true);
+            s.saveIfNeeded();
+
+            if (trayController_ != nullptr)
+                trayController_->showFirstHideHint();
+        }
+    }
+
+    void restoreMainWindowFromTray()
+    {
+        if (shuttingDown_ || mainWindow == nullptr)
+            return;
+
+       #if JUCE_MAC
+        // 若正在等待退出原生全屏以隐藏到托盘，用户中途点击恢复则立即取消隐藏并重进全屏
+        if (pendingHideAfterFullScreenExit_)
+        {
+            pendingHideAfterFullScreenExit_ = false;
+            if (trayHideFsCancel_ != nullptr)
+            {
+                trayHideFsCancel_->store (true, std::memory_order_release);
+                trayHideFsCancel_.reset();
+            }
+            const bool reenterFs = wasNativeFullScreenBeforeTray_;
+            wasNativeFullScreenBeforeTray_ = false;
+            preTrayBoundsValid_ = false;
+
+            if (mainWindow->isMinimised())
+                mainWindow->setMinimised (false);
+            mainWindow->setVisible (true);
+            if (cachedEditor != nullptr)
+                cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+            bringMainWindowToForeground();
+            if (reenterFs && ! mainWindow->isFullScreen())
+                mainWindow->setFullScreen (true);
+            return;
+        }
+       #endif
+
+        if (! hiddenInTray_)
+        {
+            if (mainWindow->isMinimised())
+                mainWindow->setMinimised (false);
+            mainWindow->setVisible (true);
+            if (cachedEditor != nullptr)
+                cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+            bringMainWindowToForeground();
+            return;
+        }
+
+        hiddenInTray_ = false;
+
+        // 1) 先恢复音频采集（若曾因无浮窗待机暂停）
+        resumeAudioCaptureFromTray();
+
+        // 2) 显示主窗口（JUCE 自动重建 Editor::openGLContext；Windows 下严禁 WS_EX_LAYERED）
+       #if JUCE_WINDOWS
+        if (! mainWindow->isOpaque())
+            mainWindow->setOpaque (true);
+       #endif
+        mainWindow->setVisible (true);
+        if (mainWindow->isMinimised())
+            mainWindow->setMinimised (false);
+
+        // 3) Windows 透明模式（backdrop=2）：显式重推 DwmEnableBlurBehindWindow + 无边框属性，
+        //    确保从隐藏态恢复后透明合成零黑屏；其他平台/背景变更走 syncBackdropWindowMode()。
+        //    ★ 关键：使用 setColour(backgroundColourId, ...) 而非 setBackgroundColour(transparentBlack)，
+        //      后者会内部调用 setOpaque(false) 导致 Windows 销毁重建 HWND（并丢失 Software Renderer）。
+       #if JUCE_WINDOWS
+        if (PinkXP::isTransparentBackdrop())
+        {
+            mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
+                                   juce::Colours::transparentBlack);
+            applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
+            lastAppliedTransparentBackdrop_ = true;
+        }
+        else if (lastAppliedTransparentBackdrop_)
+        {
+            syncBackdropWindowMode();
+        }
+       #else
+        if (PinkXP::isTransparentBackdrop() != lastAppliedTransparentBackdrop_)
+            syncBackdropWindowMode();
+       #endif
+
+        // 4) 恢复 Editor 定时器、FrameDispatcher、Stick AppBar、嵌入态 GL 快照与 Milkdrop 预设
+        if (cachedEditor != nullptr)
+        {
+            cachedEditor->setMainWindowTrayState (false, false);
+            // 重推 Always-on-Top（内部 false→true 绕开 JUCE 早退）
+            cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+        }
+
+        // 5) 置前并获取前台焦点
+        bringMainWindowToForeground();
+
+       #if JUCE_MAC
+        // 若进入托盘前处于 macOS 原生全屏，在窗口恢复上屏后的下一帧重新进入原生全屏
+        if (wasNativeFullScreenBeforeTray_)
+        {
+            wasNativeFullScreenBeforeTray_ = false;
+            auto alive = aliveFlag_;
+            juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
+            juce::MessageManager::callAsync ([this, alive, safeWindow]()
+            {
+                if (! alive->load (std::memory_order_acquire)
+                    || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
+                    return;
+                if (safeWindow != nullptr && ! safeWindow->isFullScreen())
+                    safeWindow->setFullScreen (true);
+            });
+        }
+       #endif
+
+        preTrayBoundsValid_ = false;
+    }
+
+    void toggleMainWindowTrayVisibility()
+    {
+        if (shuttingDown_)
+            return;
+
+        // 若主窗口隐藏在托盘中，或当前最小化到了任务栏，点击托盘图标一律还原并置前，
+        // 避免把已最小化到任务栏的窗口再次隐藏掉。
+        bool shouldRestore = hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised());
+       #if JUCE_MAC
+        shouldRestore = shouldRestore || pendingHideAfterFullScreenExit_;
+       #endif
+        if (shouldRestore)
+            restoreMainWindowFromTray();
+        else
+            hideMainWindowToTray();
+    }
+
+    void toggleAlwaysOnTopFromTray()
+    {
+        if (shuttingDown_ || cachedEditor == nullptr)
+            return;
+
+        cachedEditor->setAlwaysOnTopActive (! cachedEditor->isAlwaysOnTopActive());
+    }
+
+    void toggleMinimizeToTrayPreference()
+    {
+        if (shuttingDown_)
+            return;
+
+        minimizeToTray_ = ! minimizeToTray_;
+        auto& s = getUserSettings();
+        s.setValue ("ui.minimizeToTray", minimizeToTray_);
+        s.saveIfNeeded();
+    }
+
+    void toggleCloseToTrayPreference()
+    {
+        if (shuttingDown_)
+            return;
+
+        closeToTray_ = ! closeToTray_;
+        auto& s = getUserSettings();
+        s.setValue ("ui.closeToTray", closeToTray_);
+        s.saveIfNeeded();
+    }
+
+    void handleWindowCloseRequested()
+    {
+        if (shuttingDown_)
+            return;
+
+        if (closeToTray_)
+        {
+            hideMainWindowToTray();
+            return;
+        }
+
+        requestRealQuit();
+    }
+
+    void handleFloatingWindowsChanged (int floatingCount)
+    {
+        if (shuttingDown_ || ! hiddenInTray_ || cachedEditor == nullptr)
+            return;
+
+        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗 → 立刻切入全待机（0% CPU / 0% GPU）
+        if (floatingCount <= 0)
+        {
+            cachedEditor->setMainWindowTrayState (true, true);
+            if (! isAudioRecorderTaking())
+                suspendAudioCaptureForTray();
+        }
+        else if (audioSuspendedForTray_)
+        {
+            // 防御性兜底：若隐藏态下新增了浮窗，立即恢复采集与帧泵
+            resumeAudioCaptureFromTray();
+            cachedEditor->setMainWindowTrayState (true, false);
+        }
+    }
+
+    void requestRealQuit()
+    {
+        if (bootAborted)
+        {
+            quit();
+            return;
+        }
+
+        // 用户点 × 或托盘 "Quit Y2Kmeter" 时的体验优化：立刻持久化、销毁托盘图标并隐藏主窗，
+        // 把 WASAPI closeAudioDevice() / 线程 join 等耗时留给 shutdown() 后台完成。
+        //
+        // 1) 一次性把所有持久化项写入 settings（带幂等守卫）——
+        //    必须在 setVisible(false) 之前；若主窗已在托盘隐藏态，saveMainWindowBounds()
+        //    会自动使用 preTrayMainWindowBounds_，保证坐标/全屏/Hide-Chrome 绝不丢失。
+        persistAllSettings();
+
+       #if JUCE_MAC
+        if (trayHideFsCancel_ != nullptr)
+        {
+            trayHideFsCancel_->store (true, std::memory_order_release);
+            trayHideFsCancel_.reset();
+        }
+        if (backdropFsCancel_ != nullptr)
+        {
+            backdropFsCancel_->store (true, std::memory_order_release);
+            backdropFsCancel_.reset();
+        }
+        pendingHideAfterFullScreenExit_ = false;
+       #endif
+
+        // 2) 立刻销毁托盘图标，避免慢速清理期间出现托盘幽灵图标
+        trayController_.reset();
+
+        // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
+        if (mainWindow != nullptr)
+        {
+            mainWindow->setAlwaysOnTop (false);
+            mainWindow->setVisible (false);
+        }
+
+        // 4) 走标准退出流程（有模态窗口先关模态，100ms 后重试一次）
+        if (juce::ModalComponentManager::getInstance()->cancelAllModalComponents())
+        {
+            juce::Timer::callAfterDelay (100, []()
+            {
+                if (auto* app = juce::JUCEApplicationBase::getInstance())
+                    app->systemRequestedQuit();
+            });
+        }
+        else
+        {
+            quit();
+        }
     }
 
     // ----------------------------------------------------
@@ -2820,10 +3620,13 @@ private:
         ReentrancyGuard guard { syncingBackdropPeer_ };
         juce::ignoreUnused (guard);
 
-        // 先设背景色再拉回 setOpaque(true)，防止 ResizableWindow::setBackgroundColour 把窗口改成 WS_EX_LAYERED
-        mainWindow->setBackgroundColour (wantTransparent ? juce::Colours::transparentBlack
-                                                         : juce::Colours::black);
-        mainWindow->setOpaque (true);
+        // 直接写 backgroundColourId 而不调用 setBackgroundColour()，避免内部 setOpaque(false)
+        // 触发 Win32 HWND 销毁重建（同时保留启动时设置的 Software Renderer 与原生 HWND）。
+        mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
+                               wantTransparent ? juce::Colours::transparentBlack
+                                               : juce::Colours::black);
+        if (! mainWindow->isOpaque())
+            mainWindow->setOpaque (true);
         applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), wantTransparent);
 
         lastAppliedTransparentBackdrop_ = wantTransparent;
@@ -2837,6 +3640,42 @@ private:
 
         if (wantTransparent == lastAppliedTransparentBackdrop_ && peerIsSemi == wantTransparent)
             return;
+
+       #if JUCE_MAC
+        // macOS 原生全屏期间严禁对处于 NSWindowStyleMaskFullScreen 的 NSWindow 调用 removeFromDesktop()，
+        // 否则会残留黑屏空 Space。先退出原生全屏并轮询完成后再重建 peer，随后重进原生全屏。
+        if (peerIsSemi != wantTransparent && mainWindow->isFullScreen())
+        {
+            if (backdropFsCancel_ != nullptr)
+                backdropFsCancel_->store (true, std::memory_order_release);
+            auto cancel = std::make_shared<std::atomic<bool>> (false);
+            backdropFsCancel_ = cancel;
+
+            mainWindow->setFullScreen (false);
+            auto alive = aliveFlag_;
+            juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
+            pollForNativeFullScreenState (false, 2500, cancel, [this, alive, safeWindow]()
+            {
+                backdropFsCancel_.reset();
+                if (! alive->load (std::memory_order_acquire)
+                    || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
+                    return;
+                if (safeWindow == nullptr || safeWindow->isFullScreen())
+                    return; // 超时仍处于全屏时不强拆 NSWindow，避免孤立 Space
+
+                syncBackdropWindowMode();
+                juce::MessageManager::callAsync ([this, alive, safeWindow]()
+                {
+                    if (! alive->load (std::memory_order_acquire)
+                        || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
+                        return;
+                    if (safeWindow != nullptr && ! safeWindow->isFullScreen())
+                        safeWindow->setFullScreen (true);
+                });
+            });
+            return;
+        }
+       #endif
 
         struct ReentrancyGuard
         {
@@ -2878,6 +3717,8 @@ private:
         {
             mainWindow->setOpaque (true);
             mainWindow->setBackgroundColour (juce::Colours::black);
+            if (cachedEditor != nullptr)
+                cachedEditor->setOpaque (true);
 
             if (peerIsSemi)
             {
@@ -2980,6 +3821,46 @@ private:
     bool                                            lastAppliedTransparentBackdrop_ = false;
     bool                                            syncingBackdropPeer_ = false;
     bool                                            shuttingDown_ = false;
+
+    // 单实例初始化完成标志：被单实例检查拦截退出的第二实例从未跑过 initialise()，
+    // shutdown() 据此跳过 persistAllSettings()，防止清空存档或访问空指针。
+    bool                                            initialised_ = false;
+
+    // 系统托盘状态与智能音频待机缓存（默认：[-] 最小化到任务栏，[×] 最小化到托盘）
+    bool                                            hiddenInTray_   = false;
+    bool                                            minimizeToTray_ = false;
+    bool                                            closeToTray_    = true;
+    bool                                            trayHintShown_  = false;
+    bool                                            preTrayBoundsValid_ = false;
+    juce::Rectangle<int>                            preTrayMainWindowBounds_;
+
+    bool                                            audioSuspendedForTray_     = false;
+    bool                                            audioSuspendedWasLoopback_ = false;
+    juce::String                                    audioSuspendedSourceId_;
+    juce::String                                    audioSuspendedLoopbackExe_;
+
+    // 生命周期守卫：供异步 callAsync / Timer 回调安全判定 Y2KStandaloneApp 是否仍存活
+    std::shared_ptr<std::atomic<bool>>              aliveFlag_ = std::make_shared<std::atomic<bool>> (true);
+
+   #if JUCE_MAC
+    // macOS 空菜单栏模型：确保 JuceMainMenuHandler::instance 与 currentModel 非空，
+    // 让菜单栏图标右键 showDropdownMenu() 正常工作且保持默认 Apple 应用菜单。
+    struct EmptyMacMenuBarModel final : public juce::MenuBarModel
+    {
+        juce::StringArray getMenuBarNames() override { return {}; }
+        juce::PopupMenu   getMenuForIndex (int, const juce::String&) override { return {}; }
+        void              menuItemSelected (int, int) override {}
+    };
+    std::unique_ptr<EmptyMacMenuBarModel>           macMenuBarModel_;
+
+    bool                                            wasNativeFullScreenBeforeTray_  = false;
+    bool                                            pendingHideAfterFullScreenExit_ = false;
+    std::shared_ptr<std::atomic<bool>>              trayHideFsCancel_;
+    std::shared_ptr<std::atomic<bool>>              backdropFsCancel_;
+   #endif
+
+    // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
+    std::unique_ptr<Y2KTrayController>              trayController_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KStandaloneApp)
 };

@@ -197,6 +197,10 @@ namespace PinkXP
     // 坐标轴刻度专用字体：不做放大，保持原始 height
     juce::Font getAxisFont(float height, int styleFlags = juce::Font::plain);
 
+    // 便签等自由文本输入专用字体：显式挂接非 PingFang 的 CJK 回退族
+    //   （规避 macOS JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白的回归）
+    juce::Font getNoteFont(float height);
+
     // ==========================================================
     // 文本光学排版（跨字体统一）—— 所有"控件内单行文字 / 图标字符"都走这里
     //

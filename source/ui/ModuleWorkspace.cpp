@@ -570,6 +570,7 @@ ModuleWorkspace::ModuleWorkspace()
     // 由 Standalone App 在启动时通过 setAudioSourceItems() 替换为真实设备列表）
     audioSourceLabel.setText ("Source", juce::dontSendNotification);
     audioSourceLabel.setJustificationType (juce::Justification::centredRight);
+    audioSourceLabel.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     audioSourceLabel.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
     audioSourceLabel.setColour (juce::Label::textColourId, PinkXP::ink);
     addAndMakeVisible (audioSourceLabel);
@@ -695,9 +696,10 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible (fftSizeBtn);
 
-    // FFT Size 前缀标签（按钮左侧，样式与 fpsLabel 一致）
+    // FFT Size 前缀标签（按钮左侧，右对齐紧贴切换按钮）
     fftSizeLabel.setText ("FFT Size:", juce::dontSendNotification);
-    fftSizeLabel.setJustificationType (juce::Justification::centredLeft);
+    fftSizeLabel.setJustificationType (juce::Justification::centredRight);
+    fftSizeLabel.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     fftSizeLabel.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
     fftSizeLabel.setColour (juce::Label::textColourId, PinkXP::ink);
     fftSizeLabel.setTooltip (fftSizeBtn.getTooltip());
@@ -810,6 +812,7 @@ ModuleWorkspace::ModuleWorkspace()
         "Frames actually drawn per second. If it stays well below the cap, try a lower "
         "cap, a smaller window or fewer heavy modules (3D / Milkdrop)."));
     fpsLabel.setJustificationType (juce::Justification::centredLeft);
+    fpsLabel.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
     fpsLabel.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
     fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
     addAndMakeVisible (fpsLabel);
@@ -1098,8 +1101,14 @@ ModuleWorkspace::ModuleWorkspace()
         // hover 预览快照使用旧主题配色渲染，主题变更后必须清空重建
         hoverPreviewCache.clear();
 
-        // 背景模式 / 视觉风格切换时同步画布缓存与透明工具栏显隐状态
+        // 背景模式 / 视觉风格切换时同步画布缓存、工具栏自适应字宽与透明显隐状态
+        //   ★ 仅重排工具栏（relayoutToolbarOnly），绝不执行模块越界夹紧：
+        //     PluginEditor 构造末尾在 restoreMainWindowBounds() 之前会调用 applyTheme()，
+        //     此时 workspace 仍处于默认 960×640，若走完整 resized() 会把大屏/全屏布局的
+        //     所有模块永久夹进左上角 960×578 区域。
         canvasBgCacheDirty = true;
+        if (getWidth() > 0 && getHeight() > 0 && isToolbarShown())
+            relayoutToolbarOnly();
         runWorkspaceTransparentSync (this);
         repaint();
         if (auto* parent = getParentComponent())
@@ -1281,7 +1290,7 @@ juce::Rectangle<int> ModuleWorkspace::getGainPopupBounds() const
 
     auto popup = gainSlider.getBounds().expanded (8, 6);
     popup = popup.withRight (popup.getRight() + valueGap + valueW);
-    popup = popup.withHeight (30).withY (gainBtn.getY() - 34);
+    popup = popup.withHeight (30).withY (juce::jmax (4, gainBtn.getY() - 34));
     return popup;
 }
 
@@ -3246,14 +3255,8 @@ void ModuleWorkspace::paintToolbarBackground (juce::Graphics& g, juce::Rectangle
     // Toolbar 内的小竖线分隔符（随 SkinTokens 切换质感：Pixel XP 经典 2px 蚀刻，Modern 1px 细线等）
     const int y1 = tb.getY()      + 6;
     const int y2 = tb.getBottom() - 6;
-    drawSkinToolbarDivider (g, toolbarDividerX0,      y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerXFft,    y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerX1,      y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerXLang,   y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerX2,      y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerX3,      y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerXLayout, y1, y2);
-    drawSkinToolbarDivider (g, toolbarDividerXStick,  y1, y2);
+    for (int x : toolbarDividerXs)
+        drawSkinToolbarDivider (g, x, y1, y2);
 }
 
 void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
@@ -3277,124 +3280,8 @@ void ModuleWorkspace::ToolbarOverflowBackdrop::paint (juce::Graphics& g)
 
     const int y1 = tb.getY()      + 6;
     const int y2 = tb.getBottom() - 6;
-    drawSkinToolbarDivider (g, owner.overflowDividerX0,      y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerXFft,    y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerX1,      y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerXLang,   y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerX2,      y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerX3,      y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerXLayout, y1, y2);
-    drawSkinToolbarDivider (g, owner.overflowDividerXStick,  y1, y2);
-}
-
-void ModuleWorkspace::layoutOptionalToolbarControls (juce::Rectangle<int>& tb,
-                                                    int btnW,
-                                                    int btnH,
-                                                    bool writeDividers,
-                                                    bool showLayout,
-                                                    bool showSaveLoad,
-                                                    bool showStick,
-                                                    bool hideExcluded)
-{
-    const bool layoutVisible   = layoutPresetUiVisible && showLayout;
-    const bool saveLoadVisible = saveLoadUiVisible && showSaveLoad;
-
-    if (layoutVisible || saveLoadVisible)
-    {
-        tb.removeFromRight (4);
-        const auto div = tb.removeFromRight (1).getX();
-        tb.removeFromRight (4);
-        toolbarDividerXLayout = writeDividers ? div : -1;
-    }
-    else
-    {
-        toolbarDividerXLayout = -1;
-    }
-
-    if (layoutVisible)
-    {
-        const int layoutBoxW = PinkXP::ui (stickActive ? 200 : 150);
-        auto layoutArea = tb.removeFromRight (layoutBoxW);
-        layoutPresetBox.setBounds (layoutArea.withSizeKeepingCentre (layoutBoxW, btnH));
-        layoutPresetBox.setVisible (true);
-    }
-    else
-    {
-        if (hideExcluded)
-            layoutPresetBox.setVisible (false);
-    }
-
-    if (saveLoadVisible)
-    {
-        tb.removeFromRight (4);
-        auto saveArea = tb.removeFromRight (btnW);
-        savePresetBtn.setBounds (saveArea.withSizeKeepingCentre (btnW, btnH));
-        savePresetBtn.setVisible (true);
-
-        tb.removeFromRight (4);
-        auto loadArea = tb.removeFromRight (btnW);
-        loadPresetBtn.setBounds (loadArea.withSizeKeepingCentre (btnW, btnH));
-        loadPresetBtn.setVisible (true);
-
-        tb.removeFromRight (6);
-    }
-    else
-    {
-        if (hideExcluded)
-        {
-            savePresetBtn.setVisible (false);
-            loadPresetBtn.setVisible (false);
-        }
-        if (layoutVisible)
-            tb.removeFromRight (6);
-    }
-
-#if JUCE_WINDOWS
-    if (! stickUiVisible || ! showStick)
-    {
-        if (hideExcluded)
-        {
-            stickBtn.setVisible       (false);
-            stickExitBtn.setVisible   (false);
-            stickToggleBtn.setVisible (false);
-        }
-        toolbarDividerXStick = -1;
-    }
-    else if (stickActive)
-    {
-        tb.removeFromRight (4);
-        const auto div = tb.removeFromRight (1).getX();
-        tb.removeFromRight (4);
-        toolbarDividerXStick = writeDividers ? div : -1;
-
-        auto toggleArea = tb.removeFromRight (btnW);
-        stickToggleBtn.setBounds (toggleArea.withSizeKeepingCentre (btnW, btnH));
-        stickToggleBtn.setVisible (true);
-
-        tb.removeFromRight (4);
-        auto exitArea = tb.removeFromRight (btnW);
-        stickExitBtn.setBounds (exitArea.withSizeKeepingCentre (btnW, btnH));
-        stickExitBtn.setVisible (true);
-
-        stickBtn.setVisible (false);
-    }
-    else
-    {
-        tb.removeFromRight (4);
-        const auto div = tb.removeFromRight (1).getX();
-        tb.removeFromRight (4);
-        toolbarDividerXStick = writeDividers ? div : -1;
-
-        auto stickArea = tb.removeFromRight (btnW);
-        stickBtn.setBounds (stickArea.withSizeKeepingCentre (btnW, btnH));
-        stickBtn.setVisible (true);
-
-        stickExitBtn.setVisible   (false);
-        stickToggleBtn.setVisible (false);
-    }
-#else
-    toolbarDividerXStick = -1;
-#endif
+    for (int x : owner.overflowDividerXs)
+        drawSkinToolbarDivider (g, x, y1, y2);
 }
 
 void ModuleWorkspace::setToolbarOverflowExpanded (bool expanded)
@@ -3413,7 +3300,7 @@ void ModuleWorkspace::setToolbarOverflowExpanded (bool expanded)
             palettePanel->dismiss();
     }
 
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -3466,8 +3353,8 @@ void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
             palettePanel->dismiss();
     }
 
-    // canvas 不受影响（只看 chromeVisible），因此 resized() 不会移动/夹紧任何模块
-    resized();
+    // canvas 不受影响（只看 chromeVisible），仅重排工具栏，绝不移动/夹紧任何模块
+    relayoutToolbarOnly();
     repaint (getToolbarArea());
 }
 
@@ -3926,24 +3813,61 @@ void ModuleWorkspace::resized()
     const int btnW = PinkXP::ui(52);
     const int btnH = PinkXP::ui(22);
 
+    toolbarDividerXs.clear();
+    overflowDividerXs.clear();
+
     if (isToolbarShown())
     {
-        // 底部工具栏：从右到左依次放 hideBtn、音频源下拉 (+Label)、FPS 控件，余下给 themeBar
-        auto tb = getToolbarArea().reduced(4, 4);
+        // 底部工具栏从左到右逻辑分区（优先级从低到高，窄窗从左向右依次收进 More）：
+        //   [ThemeBar] | [FFT 大小] | [增益] | [FPS] | [网格] | [吸附 载入 保存 布局预设] | [语言] | [音源] | [隐藏]
+        auto tb = getToolbarArea().reduced (6, 4);
 
-        // 1) 最右侧：Hide 按钮
-        auto btnArea = tb.removeFromRight(btnW + 4);
-        hideBtn.setBounds(btnArea.withSizeKeepingCentre(btnW, btnH));
+        const int gap     = PinkXP::ui (4);  // 同组控件间距
+        const int lblGap  = PinkXP::ui (3);  // 标签与紧邻控件间距
+        const int divPad  = PinkXP::ui (5);  // 分隔线两侧对称留白
+        const int divSlot = 2;               // 2px 槽位，保证像素/金属/玻璃/霓虹双线分隔符居中对称
+        const int divW    = divPad * 2 + divSlot;
+
+        auto measureLabelW = [&] (const juce::String& rawText, int minW, int extraPad = 6) -> int
+        {
+            const juce::String shown = y2k::tr (rawText);
+            const auto font = PinkXP::fitFontToHeight (PinkXP::getFont (11.0f, juce::Font::bold),
+                                                       (float) btnH + 1.0f);
+            const auto rebased = PinkXP::SymbolGlyphs::rebase (font, shown);
+            const float w = PinkXP::SymbolGlyphs::getTextWidth (shown, rebased);
+            return juce::jmax (minW, (int) std::ceil (w) + extraPad);
+        };
+
+        // 1) 最右侧常驻：Hide / Show 按钮
+        auto hideArea = tb.removeFromRight (btnW);
+        hideBtn.setBounds (hideArea.withSizeKeepingCentre (btnW, btnH));
         hideBtn.setVisible (true);
 
-        // gain 组改为动态放置：避免在被折叠时仍预留空位。
-
-        // 动态溢出：随着窗口变窄，按优先级把更多控制项收纳到 More 面板。
+        // 2) 各区精确动态测量宽度（随语言与当前皮肤字体自动收紧，消除冗余空隙）
         const int sourceBoxW   = PinkXP::ui (180);
-        const int sourceLabelW = PinkXP::ui (52);
-        const int fpsLabelW    = PinkXP::ui (64);
-        // FPS 按钮要放得下最宽的一档文案（"120FPS" / "no limit"，随界面语言变化），
-        //   否则无上限档的文字会被挤压或需要缩字号。
+        const int sourceLabelW = measureLabelW (audioSourceLabel.getText(), PinkXP::ui (24), 5);
+
+        const juce::String fftShownText = y2k::tr (fftSizeLabel.getText());
+        const bool fftEndsWideColon     = fftShownText.endsWithChar ((juce::juce_wchar) 0xff1a);
+        // 中文全角冒号 "：" 字形右侧自带约半个字宽空白，收紧右侧留白让中英文视觉间距一致
+        const int fftLabelW    = measureLabelW (fftSizeLabel.getText(), PinkXP::ui (36),
+                                                fftEndsWideColon ? 4 : 5);
+        const int fftLblGap    = fftEndsWideColon ? 0 : lblGap;
+        const int fftBtnW      = [&]
+        {
+            const juce::String sample = "16384";
+            const float w = PinkXP::SymbolGlyphs::getTextWidth (
+                sample, PinkXP::SymbolGlyphs::buttonFont (sample, 12.0f, juce::Font::bold));
+            return juce::jmax (btnW, (int) std::ceil (w) + PinkXP::ui (12));
+        }();
+
+        const int fpsLabelW    = [&]
+        {
+            int w = PinkXP::ui (44);
+            for (const char* s : { "120.0 fps", "240.0 fps", "-- fps" })
+                w = juce::jmax (w, measureLabelW (s, PinkXP::ui (44), 5));
+            return w;
+        }();
         const int fpsBtnW      = [&]
         {
             float textW = 0.0f;
@@ -3953,305 +3877,352 @@ void ModuleWorkspace::resized()
                 textW = juce::jmax (textW, PinkXP::SymbolGlyphs::getTextWidth (
                     shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold)));
             }
-            return juce::jmax (btnW + PinkXP::ui (12),
-                               (int) std::ceil (textW) + PinkXP::ui (8));
+            return juce::jmax (btnW + PinkXP::ui (10),
+                               (int) std::ceil (textW) + PinkXP::ui (10));
         }();
-        const int fftBtnW      = PinkXP::ui (60);
-        const int fftLabelW    = PinkXP::ui (86);
-        const int langBtnW     = PinkXP::ui (52);   // 放得下"中文"两个全角字
+
+        const int langBtnW     = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
+        const int layoutBoxW   = PinkXP::ui (stickActive ? 200 : 150);
         const int overflowBtnW = btnW + PinkXP::ui (12);
         const int minThemeW    = PinkXP::ui (220);
 
-        auto probeOpt = tb;
-        const int beforeProbeW = probeOpt.getWidth();
-        {
-            const bool oldCollapsed = toolbarOverflowCollapsed;
-            toolbarOverflowCollapsed = false;
-            layoutOptionalToolbarControls (probeOpt, btnW, btnH, false,
-                                          true, true, true, true);
-            toolbarOverflowCollapsed = oldCollapsed;
-        }
-        const int optionalNeedW = beforeProbeW - probeOpt.getWidth();
-        juce::ignoreUnused (optionalNeedW);
+       #if JUCE_WINDOWS
+        const bool stickAvail = stickUiVisible;
+       #else
+        const bool stickAvail = false;
+       #endif
 
-        bool showGain = true;
-        bool showSource = audioSourceUiVisible;
-        bool showFps = true;
-        bool showLang = true;
-        bool showFft = true;
-        bool showGrid = true;
-        bool showLayout = layoutPresetUiVisible;
-        bool showSaveLoad = saveLoadUiVisible;
-        bool showStick = stickUiVisible;
-
-        auto sectionNeedLayoutSave = [&]()
-        {
-            const bool l = showLayout && layoutPresetUiVisible;
-            const bool s = showSaveLoad && saveLoadUiVisible;
-            if (! l && ! s) return 0;
-            const int layoutBoxW = PinkXP::ui (stickActive ? 200 : 150);
-            int w = 9 + (l ? layoutBoxW : 0);
-            if (s)
-                w += 4 + btnW + 4 + btnW + 6;
-            else if (l)
-                w += 6;
-            return w;
-        };
-
-        auto sectionNeedStick = [&]()
-        {
-            if (! (showStick && stickUiVisible)) return 0;
-           #if JUCE_WINDOWS
-            return 9 + (stickActive ? (btnW + 4 + btnW) : btnW);
-           #else
-            return 0;
-           #endif
-        };
-
-        auto currentVisibleNeed = [&]()
+        // 统一布局控制区（[吸附] [载入] [保存] [预设 v]）的内部宽度（区内部不加竖线分隔）
+        auto layoutZoneWidth = [&] (bool uLayout, bool uSaveLoad, bool uStick) -> int
         {
             int w = 0;
-            if (showGain)   w += btnW + 13;
-            if (showSource) w += sourceBoxW + sourceLabelW + 9;
-            if (showFps)    w += fpsLabelW + fpsBtnW + 13;
-            if (showLang)   w += langBtnW + 13;
-            if (showFft)    w += fftBtnW + fftLabelW + 13;
-            if (showGrid)   w += btnW + 13;
-            w += sectionNeedLayoutSave();
-            w += sectionNeedStick();
+            int parts = 0;
+            if (uLayout && layoutPresetUiVisible)
+            {
+                w += layoutBoxW;
+                ++parts;
+            }
+            if (uSaveLoad && saveLoadUiVisible)
+            {
+                if (parts > 0) w += gap;
+                w += btnW + gap + btnW;
+                ++parts;
+            }
+            if (uStick && stickAvail)
+            {
+                if (parts > 0) w += gap;
+                w += stickActive ? (btnW + gap + btnW) : btnW;
+                ++parts;
+            }
             return w;
         };
+
+        auto measureSectionsWidth = [&] (bool sSource, bool sLang,
+                                         bool sLayout, bool sSaveLoad, bool sStick,
+                                         bool sGrid, bool sFps, bool sGain, bool sFft,
+                                         bool hasRightNeighbour, bool includeLeftBoundaryDiv) -> int
+        {
+            int total = 0;
+            bool hasPrevOnRight = hasRightNeighbour;
+            auto addSec = [&] (int secW)
+            {
+                if (secW <= 0) return;
+                if (hasPrevOnRight) total += divW;
+                total += secW;
+                hasPrevOnRight = true;
+            };
+
+            if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
+            if (sLang)                           addSec (langBtnW);
+            addSec (layoutZoneWidth (sLayout, sSaveLoad, sStick));
+            if (sGrid)                           addSec (btnW);
+            if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
+            if (sGain)                           addSec (btnW);
+            if (sFft)                            addSec (fftLabelW + fftLblGap + fftBtnW);
+
+            if (includeLeftBoundaryDiv && hasPrevOnRight)
+                total += divW;
+            return total;
+        };
+
+        bool showFft      = true;
+        bool showGain     = true;
+        bool showFps      = true;
+        bool showGrid     = true;
+        bool showStick    = stickAvail;
+        bool showSaveLoad = saveLoadUiVisible;
+        bool showLayout   = layoutPresetUiVisible;
+        bool showLang     = true;
+        bool showSource   = audioSourceUiVisible;
 
         auto hasHiddenAny = [&]()
         {
-            return (stickUiVisible && !showStick)
-                || (saveLoadUiVisible && !showSaveLoad)
-                || (layoutPresetUiVisible && !showLayout)
-                || (audioSourceUiVisible && !showSource)
-                || !showGrid || !showFft || !showFps || !showLang || !showGain;
+            return ! showFft || ! showGain || ! showFps || ! showGrid
+                || (stickAvail && ! showStick)
+                || (saveLoadUiVisible && ! showSaveLoad)
+                || (layoutPresetUiVisible && ! showLayout)
+                || ! showLang
+                || (audioSourceUiVisible && ! showSource);
         };
 
         auto fitsNow = [&]()
         {
-            const int moreNeed = hasHiddenAny() ? (overflowBtnW + 4) : 0;
-            return tb.getWidth() >= (minThemeW + moreNeed + currentVisibleNeed());
+            const bool collapsed = hasHiddenAny();
+            const int sectionsW  = measureSectionsWidth (showSource, showLang,
+                                                         showLayout, showSaveLoad, showStick,
+                                                         showGrid, showFps, showGain, showFft,
+                                                         true /*hideBtn on right*/,
+                                                         ! collapsed /*leading divider if no More*/);
+            const int moreW = collapsed ? (divW + overflowBtnW + divW) : 0;
+            return tb.getWidth() >= (minThemeW + sectionsW + moreW);
         };
 
-        // 先回收 Stick，避免只挤掉一个按钮就出现 More。
-        if (! fitsNow() && showStick)
-            showStick = false;
+        // 严格按从左到右顺序依次折叠（FFT 大小与增益优先级最低、最先收进 More）
+        if (! fitsNow() && showFft)      showFft      = false;
+        if (! fitsNow() && showGain)     showGain     = false;
+        if (! fitsNow() && showFps)      showFps      = false;
+        if (! fitsNow() && showGrid)     showGrid     = false;
+        if (! fitsNow() && showStick)    showStick    = false;
         if (! fitsNow() && showSaveLoad) showSaveLoad = false;
-        if (! fitsNow() && showLayout)   showLayout = false;
-        if (! fitsNow() && showGrid)     showGrid = false;
-        if (! fitsNow() && showFft)      showFft = false;
-        if (! fitsNow() && showFps)      showFps = false;
-        if (! fitsNow() && showLang)     showLang = false;
-        if (! fitsNow() && showSource)   showSource = false;
-        if (! fitsNow() && showGain)     showGain = false;
+        if (! fitsNow() && showLayout)   showLayout   = false;
+        if (! fitsNow() && showLang)     showLang     = false;
+        if (! fitsNow() && showSource)   showSource   = false;
 
-        const bool hideGain   = ! showGain;
-        const bool hideSource = audioSourceUiVisible && ! showSource;
-        const bool hideFps    = ! showFps;
-        const bool hideLang   = ! showLang;
-        const bool hideFft    = ! showFft;
-        const bool hideGrid   = ! showGrid;
-        const bool hideLayout = layoutPresetUiVisible && ! showLayout;
-        const bool hideSave   = saveLoadUiVisible && ! showSaveLoad;
-        const bool hideStick  = stickUiVisible && ! showStick;
-        const bool hideOptAny = hideLayout || hideSave || hideStick;
-
-        const int layoutBoxW = PinkXP::ui (stickActive ? 200 : 150);
-        int hiddenLayoutSaveNeed = 0;
-        if (hideLayout || hideSave)
-        {
-            const bool l = hideLayout && layoutPresetUiVisible;
-            const bool s = hideSave   && saveLoadUiVisible;
-            if (l || s)
-            {
-                hiddenLayoutSaveNeed = 9 + (l ? layoutBoxW : 0);
-                if (s)
-                    hiddenLayoutSaveNeed += 4 + btnW + 4 + btnW + 6;
-                else if (l)
-                    hiddenLayoutSaveNeed += 6;
-            }
-        }
-
-        int hiddenStickNeed = 0;
-       #if JUCE_WINDOWS
-        if (hideStick && stickUiVisible)
-            hiddenStickNeed = 9 + (stickActive ? (btnW + 4 + btnW) : btnW);
-       #endif
-
-        const int hiddenNeed = (hideGain ? (btnW + 13) : 0)
-                             + (hideSource ? (sourceBoxW + sourceLabelW + 9) : 0)
-                             + (hideFps ? (fpsLabelW + fpsBtnW + 13) : 0)
-                             + (hideLang ? (langBtnW + 13) : 0)
-                             + (hideFft ? (fftBtnW + fftLabelW + 13) : 0)
-                             + (hideGrid ? (btnW + 13) : 0)
-                             + hiddenLayoutSaveNeed
-                             + hiddenStickNeed;
+        const bool hideFft      = ! showFft;
+        const bool hideGain     = ! showGain;
+        const bool hideFps      = ! showFps;
+        const bool hideGrid     = ! showGrid;
+        const bool hideStick    = stickAvail && ! showStick;
+        const bool hideSaveLoad = saveLoadUiVisible && ! showSaveLoad;
+        const bool hideLayout   = layoutPresetUiVisible && ! showLayout;
+        const bool hideLang     = ! showLang;
+        const bool hideSource   = audioSourceUiVisible && ! showSource;
 
         toolbarOverflowCollapsed = hasHiddenAny();
         if (! toolbarOverflowCollapsed)
             toolbarOverflowExpanded = false;
 
-        auto placeGain = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
+        auto pushDivider = [&] (juce::Rectangle<int>& area, std::vector<int>& divs)
         {
-            if (show)
-            {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerX3 = writeDivider ? div : -1;
-                auto gainBtnArea = area.removeFromRight (btnW + 4);
-                gainBtn.setBounds (gainBtnArea.withSizeKeepingCentre (btnW, btnH));
-                gainBtn.setVisible (true);
-            }
-            else
-            {
-                gainBtn.setVisible (false);
-                toolbarDividerX3 = -1;
-                setGainPopupVisible (false);
-            }
+            area.removeFromRight (divPad);
+            const int x = area.removeFromRight (divSlot).getX();
+            area.removeFromRight (divPad);
+            divs.push_back (x);
         };
 
-        auto placeSource = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
+        auto placeControlSections = [&] (juce::Rectangle<int>& area,
+                                         std::vector<int>& divs,
+                                         bool hasRightNeighbour,
+                                         bool sSource, bool sLang,
+                                         bool sLayout, bool sSaveLoad, bool sStick,
+                                         bool sGrid, bool sFps, bool sGain, bool sFft,
+                                         bool hideExcluded)
         {
-            if (! audioSourceUiVisible)
+            bool hasPrevOnRight = hasRightNeighbour;
+            auto beginSection = [&]()
             {
-                audioSourceLabel.setVisible (false);
-                audioSourceBox.setVisible (false);
-                toolbarDividerX2 = -1;
-                return;
-            }
+                if (hasPrevOnRight)
+                    pushDivider (area, divs);
+                hasPrevOnRight = true;
+            };
 
-            if (show)
+            // ---- 1. 音源区（最高优先级，紧邻隐藏按钮左侧）----
+            if (audioSourceUiVisible && sSource)
             {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerX2 = writeDivider ? div : -1;
-
-                auto sourceArea = area.removeFromRight (sourceBoxW);
-                audioSourceBox.setBounds (sourceArea.withSizeKeepingCentre (sourceBoxW, btnH));
-                auto labelArea = area.removeFromRight (sourceLabelW);
-                audioSourceLabel.setBounds (labelArea.withSizeKeepingCentre (sourceLabelW, btnH));
-                audioSourceLabel.setVisible (true);
+                beginSection();
+                auto boxArea = area.removeFromRight (sourceBoxW);
+                audioSourceBox.setBounds (boxArea.withSizeKeepingCentre (sourceBoxW, btnH));
+                area.removeFromRight (lblGap);
+                auto lblArea = area.removeFromRight (sourceLabelW);
+                audioSourceLabel.setBounds (lblArea.withSizeKeepingCentre (sourceLabelW, btnH));
                 audioSourceBox.setVisible (true);
+                audioSourceLabel.setVisible (true);
             }
-            else
+            else if (hideExcluded)
             {
-                audioSourceLabel.setVisible (false);
                 audioSourceBox.setVisible (false);
-                toolbarDividerX2 = -1;
+                audioSourceLabel.setVisible (false);
             }
-        };
 
-        auto placeFps = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
-        {
-            if (show)
+            // ---- 2. 语言切换按钮 ----
+            if (sLang)
             {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerX1 = writeDivider ? div : -1;
-
-                auto fpsLblArea = area.removeFromRight (fpsLabelW);
-                fpsLabel.setBounds (fpsLblArea.withSizeKeepingCentre (fpsLabelW, btnH));
-                auto fpsBtnArea = area.removeFromRight (fpsBtnW + 4);
-                fpsBtn.setBounds (fpsBtnArea.withSizeKeepingCentre (fpsBtnW, btnH));
-                fpsBtn.setVisible   (true);
-                fpsLabel.setVisible (true);
-            }
-            else
-            {
-                fpsBtn.setVisible   (false);
-                fpsLabel.setVisible (false);
-                toolbarDividerX1 = -1;
-            }
-        };
-
-        auto placeFft = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
-        {
-            if (show)
-            {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerXFft = writeDivider ? div : -1;
-
-                auto fftBtnArea = area.removeFromRight (fftBtnW + 4);
-                fftSizeBtn.setBounds (fftBtnArea.withSizeKeepingCentre (fftBtnW, btnH));
-                auto fftLblArea = area.removeFromRight (fftLabelW);
-                fftSizeLabel.setBounds (fftLblArea.withSizeKeepingCentre (fftLabelW, btnH));
-                fftSizeBtn.setVisible   (true);
-                fftSizeLabel.setVisible (true);
-            }
-            else
-            {
-                fftSizeBtn.setVisible   (false);
-                fftSizeLabel.setVisible (false);
-                toolbarDividerXFft = -1;
-            }
-        };
-
-        auto placeGrid = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
-        {
-            if (show)
-            {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerX0 = writeDivider ? div : -1;
-
-                auto gridBtnArea = area.removeFromRight (btnW + 4);
-                gridBtn.setBounds (gridBtnArea.withSizeKeepingCentre (btnW, btnH));
-                gridBtn.setVisible (true);
-            }
-            else
-            {
-                gridBtn.setVisible (false);
-                toolbarDividerX0 = -1;
-            }
-        };
-
-        // 语言按钮：位于 FPS 区右侧（FPS 区自带的分割线 X1 在其左边），
-        //   自身右侧再写一条分割线与 Source 区隔开。
-        auto placeLang = [&] (juce::Rectangle<int>& area, bool show, bool writeDivider)
-        {
-            if (show)
-            {
-                area.removeFromRight (4);
-                const auto div = area.removeFromRight (1).getX();
-                area.removeFromRight (4);
-                toolbarDividerXLang = writeDivider ? div : -1;
-
-                auto langArea = area.removeFromRight (langBtnW + 4);
+                beginSection();
+                auto langArea = area.removeFromRight (langBtnW);
                 langBtn.setBounds (langArea.withSizeKeepingCentre (langBtnW, btnH));
                 langBtn.setVisible (true);
             }
-            else
+            else if (hideExcluded)
             {
                 langBtn.setVisible (false);
-                toolbarDividerXLang = -1;
+            }
+
+            // ---- 3. 统一布局控制区（[吸附] [载入] [保存] [布局预设 v]，位于语言左侧，区内部无竖线）----
+            const bool doLayout   = layoutPresetUiVisible && sLayout;
+            const bool doSaveLoad = saveLoadUiVisible && sSaveLoad;
+            const bool doStick    = stickAvail && sStick;
+
+            if (doLayout || doSaveLoad || doStick)
+            {
+                beginSection();
+                bool placedInZone = false;
+
+                if (doLayout)
+                {
+                    auto layoutArea = area.removeFromRight (layoutBoxW);
+                    layoutPresetBox.setBounds (layoutArea.withSizeKeepingCentre (layoutBoxW, btnH));
+                    layoutPresetBox.setVisible (true);
+                    placedInZone = true;
+                }
+                else if (hideExcluded)
+                {
+                    layoutPresetBox.setVisible (false);
+                }
+
+                if (doSaveLoad)
+                {
+                    if (placedInZone) area.removeFromRight (gap);
+                    auto saveArea = area.removeFromRight (btnW);
+                    savePresetBtn.setBounds (saveArea.withSizeKeepingCentre (btnW, btnH));
+                    savePresetBtn.setVisible (true);
+
+                    area.removeFromRight (gap);
+                    auto loadArea = area.removeFromRight (btnW);
+                    loadPresetBtn.setBounds (loadArea.withSizeKeepingCentre (btnW, btnH));
+                    loadPresetBtn.setVisible (true);
+                    placedInZone = true;
+                }
+                else if (hideExcluded)
+                {
+                    savePresetBtn.setVisible (false);
+                    loadPresetBtn.setVisible (false);
+                }
+
+               #if JUCE_WINDOWS
+                if (doStick)
+                {
+                    if (placedInZone) area.removeFromRight (gap);
+                    if (stickActive)
+                    {
+                        auto toggleArea = area.removeFromRight (btnW);
+                        stickToggleBtn.setBounds (toggleArea.withSizeKeepingCentre (btnW, btnH));
+                        stickToggleBtn.setVisible (true);
+
+                        area.removeFromRight (gap);
+                        auto exitArea = area.removeFromRight (btnW);
+                        stickExitBtn.setBounds (exitArea.withSizeKeepingCentre (btnW, btnH));
+                        stickExitBtn.setVisible (true);
+
+                        stickBtn.setVisible (false);
+                    }
+                    else
+                    {
+                        auto stickArea = area.removeFromRight (btnW);
+                        stickBtn.setBounds (stickArea.withSizeKeepingCentre (btnW, btnH));
+                        stickBtn.setVisible (true);
+
+                        stickExitBtn.setVisible (false);
+                        stickToggleBtn.setVisible (false);
+                    }
+                    placedInZone = true;
+                }
+                else if (hideExcluded)
+                {
+                    stickBtn.setVisible (false);
+                    stickExitBtn.setVisible (false);
+                    stickToggleBtn.setVisible (false);
+                }
+               #endif
+            }
+            else if (hideExcluded)
+            {
+                layoutPresetBox.setVisible (false);
+                savePresetBtn.setVisible (false);
+                loadPresetBtn.setVisible (false);
+               #if JUCE_WINDOWS
+                stickBtn.setVisible (false);
+                stickExitBtn.setVisible (false);
+                stickToggleBtn.setVisible (false);
+               #endif
+            }
+
+            // ---- 4. 网格按钮 ----
+            if (sGrid)
+            {
+                beginSection();
+                auto gridArea = area.removeFromRight (btnW);
+                gridBtn.setBounds (gridArea.withSizeKeepingCentre (btnW, btnH));
+                gridBtn.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                gridBtn.setVisible (false);
+            }
+
+            // ---- 5. FPS 限制按钮 + 实时帧率 ----
+            if (sFps)
+            {
+                beginSection();
+                auto fpsLblArea = area.removeFromRight (fpsLabelW);
+                fpsLabel.setBounds (fpsLblArea.withSizeKeepingCentre (fpsLabelW, btnH));
+                area.removeFromRight (gap);
+                auto fpsBtnArea = area.removeFromRight (fpsBtnW);
+                fpsBtn.setBounds (fpsBtnArea.withSizeKeepingCentre (fpsBtnW, btnH));
+                fpsBtn.setVisible (true);
+                fpsLabel.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                fpsBtn.setVisible (false);
+                fpsLabel.setVisible (false);
+            }
+
+            // ---- 6. 增益按钮（低优先级，靠左）----
+            if (sGain)
+            {
+                beginSection();
+                auto gainArea = area.removeFromRight (btnW);
+                gainBtn.setBounds (gainArea.withSizeKeepingCentre (btnW, btnH));
+                gainBtn.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                gainBtn.setVisible (false);
+                setGainPopupVisible (false);
+            }
+
+            // ---- 7. FFT 大小（最低优先级，最左）----
+            if (sFft)
+            {
+                beginSection();
+                auto fftBtnArea = area.removeFromRight (fftBtnW);
+                fftSizeBtn.setBounds (fftBtnArea.withSizeKeepingCentre (fftBtnW, btnH));
+                if (fftLblGap > 0)
+                    area.removeFromRight (fftLblGap);
+                auto fftLblArea = area.removeFromRight (fftLabelW);
+                fftSizeLabel.setBounds (fftLblArea.withSizeKeepingCentre (fftLabelW, btnH));
+                fftSizeBtn.setVisible (true);
+                fftSizeLabel.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                fftSizeBtn.setVisible (false);
+                fftSizeLabel.setVisible (false);
             }
         };
 
-        placeGain   (tb, showGain,   true);
-        placeSource (tb, showSource, true);
-        placeLang   (tb, showLang,   true);
-        placeFps    (tb, showFps,    true);
-        placeFft    (tb, showFft,    true);
-        placeGrid   (tb, showGrid,   true);
+        // 3) 放置主工具栏右侧可见控制区
+        placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
+                              showSource, showLang,
+                              showLayout, showSaveLoad, showStick,
+                              showGrid, showFps, showGain, showFft,
+                              true /*hideExcluded*/);
 
+        // 4) 溢出开关（More / Less）与二级控制浮层
         if (toolbarOverflowCollapsed)
         {
-            // 可选区中仍可见的部分继续放在主工具栏。
-            layoutOptionalToolbarControls (tb, btnW, btnH, true,
-                                          showLayout, showSaveLoad, showStick, true);
-
-            // More 放在按钮区最左侧：在所有主栏按钮都排完后再放。
-            auto overflowArea = tb.removeFromRight (overflowBtnW + 4);
+            pushDivider (tb, toolbarDividerXs);
+            auto overflowArea = tb.removeFromRight (overflowBtnW);
             toolbarOverflowBtn.setBounds (overflowArea.withSizeKeepingCentre (overflowBtnW, btnH));
             toolbarOverflowBtn.setButtonText (toolbarOverflowExpanded ? "Less" : "More");
             toolbarOverflowBtn.setTooltip (toolbarOverflowExpanded
@@ -4261,30 +4232,9 @@ void ModuleWorkspace::resized()
 
             if (! toolbarOverflowExpanded)
             {
-                // 收起态：隐藏所有在 More 面板内的控件。
-                if (hideOptAny)
-                {
-                    if (hideLayout) layoutPresetBox.setVisible (false);
-                    if (hideSave)
-                    {
-                        savePresetBtn.setVisible (false);
-                        loadPresetBtn.setVisible (false);
-                    }
-                    if (hideStick)
-                    {
-                        stickBtn.setVisible       (false);
-                        stickExitBtn.setVisible   (false);
-                        stickToggleBtn.setVisible (false);
-                    }
-                    toolbarDividerXLayout = -1;
-                    toolbarDividerXStick  = -1;
-                }
-
                 if (toolbarOverflowBackdrop != nullptr)
                     toolbarOverflowBackdrop->setVisible (false);
                 toolbarOverflowPanelBounds = {};
-                overflowDividerX0 = overflowDividerXFft = overflowDividerX1 = overflowDividerXLang = overflowDividerX2 = -1;
-                overflowDividerX3 = overflowDividerXLayout = overflowDividerXStick = -1;
             }
             else
             {
@@ -4294,58 +4244,28 @@ void ModuleWorkspace::resized()
                     addChildComponent (*toolbarOverflowBackdrop);
                 }
 
-                const auto bar = getToolbarArea();
-                const int panelNeed = hiddenNeed + PinkXP::ui (24);
-                const int panelWCap = juce::jmax (PinkXP::ui (180), bar.getWidth() - 8);
-                const int panelW = juce::jmin (panelWCap, juce::jmax (PinkXP::ui (180), panelNeed));
-                // Keep overflow panel compact; one-row controls need only a small vertical padding.
-                const int panelH = PinkXP::ui (toolbarHeight) + 2;
-                const int panelX = bar.getRight() - 4 - panelW;
-                const int panelY = juce::jmax (0, bar.getY() - panelH - 4);
+                const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
+                                                             hideLayout, hideSaveLoad, hideStick,
+                                                             hideGrid, hideFps, hideGain, hideFft,
+                                                             false /*no right neighbour*/,
+                                                             false /*no left boundary div*/);
+                const auto bar       = getToolbarArea();
+                const int panelNeed  = hiddenNeed + PinkXP::ui (16);
+                const int panelWCap  = juce::jmax (PinkXP::ui (140), bar.getWidth() - 8);
+                const int panelW     = juce::jmin (panelWCap, juce::jmax (PinkXP::ui (120), panelNeed));
+                const int panelH     = PinkXP::ui (toolbarHeight) + 2;
+                const int panelX     = bar.getRight() - 4 - panelW;
+                const int panelY     = juce::jmax (0, bar.getY() - panelH - 4);
                 toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
                 toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
                 toolbarOverflowBackdrop->setVisible (true);
 
-                auto panelTb = toolbarOverflowPanelBounds.reduced (4, 4);
-                if (hideGain)   placeGain   (panelTb, true, false);
-                if (hideSource) placeSource (panelTb, true, false);
-                if (hideLang)   placeLang   (panelTb, true, false);
-                if (hideFps)    placeFps    (panelTb, true, false);
-                if (hideFft)    placeFft    (panelTb, true, false);
-                if (hideGrid)   placeGrid   (panelTb, true, false);
-
-                if (hideOptAny)
-                {
-                    // More 面板分割线单独计算，不污染主工具栏坐标。
-                    const int savedX0 = toolbarDividerX0;
-                    const int savedXFft = toolbarDividerXFft;
-                    const int savedX1 = toolbarDividerX1;
-                    const int savedX2 = toolbarDividerX2;
-                    const int savedX3 = toolbarDividerX3;
-                    const int savedXLayout = toolbarDividerXLayout;
-                    const int savedXStick = toolbarDividerXStick;
-
-                    layoutOptionalToolbarControls (panelTb, btnW, btnH, true,
-                                                  hideLayout, hideSave, hideStick, false);
-
-                    overflowDividerXLayout = toolbarDividerXLayout;
-                    overflowDividerXStick  = toolbarDividerXStick;
-                    overflowDividerX0 = overflowDividerXFft = overflowDividerX1 = overflowDividerXLang = overflowDividerX2 = -1;
-                    overflowDividerX3 = -1;
-
-                    toolbarDividerX0 = savedX0;
-                    toolbarDividerXFft = savedXFft;
-                    toolbarDividerX1 = savedX1;
-                    toolbarDividerX2 = savedX2;
-                    toolbarDividerX3 = savedX3;
-                    toolbarDividerXLayout = savedXLayout;
-                    toolbarDividerXStick = savedXStick;
-                }
-                else
-                {
-                    overflowDividerX0 = overflowDividerXFft = overflowDividerX1 = overflowDividerXLang = overflowDividerX2 = -1;
-                    overflowDividerX3 = overflowDividerXLayout = overflowDividerXStick = -1;
-                }
+                auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
+                placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
+                                      hideSource, hideLang,
+                                      hideLayout, hideSaveLoad, hideStick,
+                                      hideGrid, hideFps, hideGain, hideFft,
+                                      false /*do not hide main-bar controls*/);
             }
         }
         else
@@ -4354,23 +4274,21 @@ void ModuleWorkspace::resized()
             if (toolbarOverflowBackdrop != nullptr)
                 toolbarOverflowBackdrop->setVisible (false);
             toolbarOverflowPanelBounds = {};
-            overflowDividerX0 = overflowDividerXFft = overflowDividerX1 = overflowDividerXLang = overflowDividerX2 = -1;
-            overflowDividerX3 = overflowDividerXLayout = overflowDividerXStick = -1;
-
-            layoutOptionalToolbarControls (tb, btnW, btnH, true,
-                                          showLayout, showSaveLoad, showStick, true);
         }
+
+        // 右侧控制块与左侧主题栏之间的分隔竖线（防止主题名文字与 FFT 大小标签粘连）
+        pushDivider (tb, toolbarDividerXs);
 
         // gain 弹出控制条的位置依赖 gainBtn 最终 bounds，必须放在动态布局之后。
         if (gainBtn.isVisible())
         {
-            const int gainPopupW = PinkXP::ui(380);
+            const int gainPopupW = PinkXP::ui (380);
             const auto toolbar = getToolbarArea();
             const int popupX = juce::jlimit (toolbar.getX() + 8,
                                              toolbar.getRight() - gainPopupW - 8,
-                                             gainBtn.getRight() - gainPopupW);
+                                             gainBtn.getBounds().getCentreX() - gainPopupW / 2);
 
-            auto popup = gainBtn.getBounds().withY (gainBtn.getY() - 34).withHeight (30);
+            auto popup = gainBtn.getBounds().withY (juce::jmax (4, gainBtn.getY() - 34)).withHeight (30);
             popup = popup.withWidth (gainPopupW).withX (popupX);
             auto sliderArea = popup.reduced (8, 6).withTrimmedRight (58);
 
@@ -4396,30 +4314,27 @@ void ModuleWorkspace::resized()
             setGainPopupVisible (false);
         }
 
-        // 7) 剩余区域：主题栏
-        themeBar.setBounds(tb);
-        themeBar.setVisible(true);
+        // 5) 剩余区域：主题栏
+        themeBar.setBounds (tb);
+        themeBar.setVisible (true);
     }
     else
     {
         // 隐藏态（Hide 且浮层未显示 / 极简模式）：整条工具栏全部收起。
         //   v2.8.2：不再在右下角悬浮 Show 按钮 —— 鼠标移入窗口即浮现完整工具栏，
         //   Show 按钮就在浮层工具栏里，行为与常驻态完全一致。
-        themeBar.setVisible(false);
+        themeBar.setVisible (false);
         audioSourceLabel.setVisible (false);
         audioSourceBox.setVisible (false);
         fpsBtn.setVisible   (false);
         fpsLabel.setVisible (false);
         langBtn.setVisible  (false);
-        toolbarDividerXLang = -1;
         toolbarOverflowBtn.setVisible (false);
         toolbarOverflowCollapsed = false;
         toolbarOverflowExpanded  = false;
         if (toolbarOverflowBackdrop != nullptr)
             toolbarOverflowBackdrop->setVisible (false);
         toolbarOverflowPanelBounds = {};
-        overflowDividerX0 = overflowDividerXFft = overflowDividerX1 = overflowDividerXLang = overflowDividerX2 = -1;
-        overflowDividerX3 = overflowDividerXLayout = overflowDividerXStick = -1;
         gainBtn.setVisible  (false);
         setGainPopupVisible (false);
         gridBtn.setVisible  (false);
@@ -4432,13 +4347,6 @@ void ModuleWorkspace::resized()
         hideBtn.setVisible         (false);
         fftSizeBtn.setVisible      (false);
         fftSizeLabel.setVisible    (false);
-        toolbarDividerX0 = -1;
-        toolbarDividerXFft = -1;
-        toolbarDividerX1 = -1;
-        toolbarDividerX2 = -1;
-        toolbarDividerX3 = -1;
-        toolbarDividerXLayout = -1;
-        toolbarDividerXStick = -1;
     }
 
     // Hide 浮层背景板：与工具栏同位置，位于模块之上
@@ -4482,7 +4390,8 @@ void ModuleWorkspace::resized()
             if (m->getBounds() != canvas)
                 m->setBounds(canvas);
     }
-    else if (! chromeTransitionActive && ! isLayoutLocked())
+    else if (! chromeTransitionActive && ! isLayoutLocked()
+             && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_)
     {
         bool anyClamped = false;
         for (auto* m : modules)
@@ -4533,13 +4442,22 @@ void ModuleWorkspace::resized()
     canvasBgCacheDirty = true;
 
     // v3.0.1：最大化中的模块跟随新的 canvas（窗口/预设尺寸变化后仍铺满）
-    reapplyMaximizeIfNeeded();
+    //   启动恢复窗口期画布尚未到达最终尺寸，延后到 endStartupWindowRestore() 统一贴合。
+    if (! startupRestorePending_)
+        reapplyMaximizeIfNeeded();
 
     // v3.5：外部模块设置面板跟随新画布重定位并保持在最前
     ModulePanel::relayoutOpenControlDrawers();
 
     // 同步透明背景模式下工具栏与浮层底板的透明度
     runWorkspaceTransparentSync (this);
+}
+
+void ModuleWorkspace::relayoutToolbarOnly()
+{
+    const juce::ScopedValueSetter<int> guard (moduleClampSuppressDepth_,
+                                              moduleClampSuppressDepth_ + 1);
+    resized();
 }
 void ModuleWorkspace::setChromeVisible(bool shouldBeVisible)
 {
@@ -4724,12 +4642,10 @@ void ModuleWorkspace::setAudioSourceUiVisible (bool shouldBeVisible)
     {
         audioSourceBox.setVisible (false);
         audioSourceLabel.setVisible (false);
-        // 让分隔线 #2 自动不画（drawDivider 会在 x<0 时跳过）
-        toolbarDividerX2 = -1;
     }
 
-    // 触发 toolbar 重新分配剩余空间（剩下的给 themeBar）
-    resized();
+    // 触发 toolbar 重新分配剩余空间（剩下的给 themeBar）；仅重排工具栏不夹紧模块
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4744,12 +4660,9 @@ void ModuleWorkspace::setLayoutPresetUiVisible (bool shouldBeVisible)
         // 注意：Save/Load 按钮的显隐由独立开关 saveLoadUiVisible 决定，
         //       这里不再一起强制隐藏 —— VST3 插件模式下允许"隐藏下拉但保留 Save/Load"。
         // 若 saveLoadUiVisible 也是 false，resized() 分支会负责真正隐藏两按钮。
-        // 让分隔线 Layout 自动不画（drawDivider 会在 x<0 时跳过）
-        if (! saveLoadUiVisible)
-            toolbarDividerXLayout = -1;
     }
 
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4775,7 +4688,7 @@ void ModuleWorkspace::setStickActive (bool active, bool bottomAligned)
     // stick 态的预设下拉只保留"当前这一侧"的横向条；退出后恢复完整列表
     rebuildLayoutPresetItems();
 
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4850,7 +4763,7 @@ void ModuleWorkspace::setStickUiVisible (bool shouldBeVisible)
         stickToggleBtn.setVisible (false);
     }
 
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4863,12 +4776,9 @@ void ModuleWorkspace::setSaveLoadUiVisible (bool shouldBeVisible)
     {
         savePresetBtn.setVisible (false);
         loadPresetBtn.setVisible (false);
-        // 若布局预设下拉也是隐藏态，此时分隔线也不需要
-        if (! layoutPresetUiVisible)
-            toolbarDividerXLayout = -1;
     }
 
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4899,7 +4809,7 @@ void ModuleWorkspace::setFpsLimit (int hz)
 void ModuleWorkspace::refreshLanguageUi()
 {
     langBtn.setButtonText (y2k::i18n::getCurrentLanguage().buttonLabel);
-    resized();
+    relayoutToolbarOnly();
     repaint();
 }
 
@@ -4931,7 +4841,9 @@ void ModuleWorkspace::showLanguageChooser()
     }
 
     juce::Component::SafePointer<ModuleWorkspace> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&langBtn),
+    auto options = PinkXP::withFullScreenMenuArea (
+        juce::PopupMenu::Options().withTargetComponent (&langBtn), langBtn);
+    m.showMenuAsync (options,
                      [safe] (int result)
                      {
                          if (safe == nullptr || result <= 0)
