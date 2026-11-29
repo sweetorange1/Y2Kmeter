@@ -31,7 +31,7 @@
 | **动态范围** | Peak / RMS / Crest / Short-DR / Integrated-DR + 峰值因数历史曲线 |
 | **频谱分析** | 20Hz~20kHz（Log / Mel / Linear），双路 FFT（2048 + 8192），能量幕 / 填充 / 轮廓 / 柱状多样式与峰值保持 |
 | **频谱瀑布图 / 3D 语谱图** | 2D 四向滚动像素瀑布图（Classic / Sharp / Sharper 重分配）与 3D 立体山峰曲面语谱图 |
-| **示波器 / 波形历史** | Waveform / X-Y / Lissajous（三频段点云染色 + 自动/手动缩放 + 按住慢放）与滚动瀑布波形（音高/响度/齿音着色、双声道、对称切换） |
+| **示波器 / 波形历史** | Waveform（音高同步多周期/单周期 & 实时滚动）/ X-Y / Lissajous（三频段点云染色 + 自动/手动缩放 + 按住慢放）与滚动瀑布波形（音高/响度/齿音着色、双声道、对称切换） |
 | **VU 表** | 指针式（4 款复古/演播室表盘，支持单表同轴双针）与横向条形（5 款样式）双家族，含 Mono / Stereo / L / R 四声道模式 |
 | **立体声场 / 立体声频段图** | 半圆雷达声像指示（三路独立残影）与逐频段 L/R 声像分布 / 单声道相位抵消检测 |
 | **实时节拍与调性** | 后台线程实时估算 BPM、大小调与关系调（Standard / Camelot 记号） |
@@ -47,7 +47,7 @@
 - **6 套全模块耦合视觉皮肤**：像素复古（Pixel Retro）、千禧金属（Millennium Chrome）、现代简约（Modern Studio）、玻璃（Frosted Glass）、霓虹赛博（Neon Cyber）、CRT 终端（CRT Terminal），配合 12 套预设配色与 OKLCH 调色工作室（Palette Studio）。
 - **正交背景模式（SKIN 二级菜单）**：正常（Normal）/ 绿幕抠像（Green Screen）/ 真透明（Transparent，Windows 采用 DWM 硬件透明合成），切入绿幕或透明时自动继承当前皮肤的全部仪表质感。
 - **场景化布局预设**：涵盖「日常与桌面」「混音与音频分析」「视觉与直播」「全屏指挥台」共 14 套预设 + 4 套 Stick 驻留吸附条；任意模块均可脱离为独立浮动窗口，并与主工作区共享统一 OpenGL 渲染与外观。
-- **Standalone 音频源**：支持麦克风输入、整机系统输出回环（Windows WASAPI Loopback / macOS ScreenCaptureKit），以及 **Windows 10 2004+ 定向程序音频采集**（仅采集指定应用及其子进程声音）。
+- **Standalone 音频源与系统托盘**：支持麦克风输入、整机系统输出回环（Windows WASAPI Loopback / macOS ScreenCaptureKit），以及 **Windows 10 2004+ 定向程序音频采集**（仅采集指定应用及其子进程声音）；原生支持系统托盘常驻与单实例唤醒（关闭默认最小化到托盘，已脱离的浮动模块不受影响，无浮窗时智能待机暂停音频采集）。
 
 ---
 

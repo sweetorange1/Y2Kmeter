@@ -111,6 +111,14 @@
 > · **启动顺滑度优化（不触碰音频启动）**：`EmojiAtlas` 迁移至低优先级后台 `PrebakeWorker` + 3 套按字号复用的 Win32 D2D/WIC COM 靶（291 字形烘焙 `1250ms → 402ms` 且 UI 线程 `0ms` 阻塞）；MilkDrop 9,921 预设改后台异步扫描 + `<0.5ms` 单步首帧 + `MilkdropPresetIndex.h` 索引对账 + 无嵌入模块时按需懒初始化 `projectM` + 嵌入态跳过无效 30Hz `repaint()`；全量离屏位图与静态 `1280px` 预缩 `sCachedLogo` 统一 `SoftwareImageType`；`ModuleWorkspace` 懒建 `PalettePanel` + `BitmapData` 画布点阵绘制；`VirtuPetModule::ScopedDeferInitialRoleLoad` 消除存档恢复双次 PNG 解码；`SystemMonitorModule` 首帧采样直接 snap；`TelemetryClient` 后台化 `SystemStats` 采集与 `PluginProcessor` Standalone `t=5s` 重复遥测去重。
 > · **单元测试与离线压测**：新增 `tests/perf_pacing_test.cpp`（`VBlankPacer` / `MilkdropPresetIndex` / `DegradationController`）与 `tests/toybox_bench.cpp`（RTX 4K GPU 批渲染 / D2D 复用对比 / 布局 XML 合并基准），CTest 扩至 5 套全绿。
 
+> **v3.5.0 收尾体验与跨平台专项补充**（不升版本号；细节见 [docs/analysis-modules.md](docs/analysis-modules.md) §7.16、[docs/window-layout.md](docs/window-layout.md) §6 / §6.3、[docs/ui-features.md](docs/ui-features.md) §4、[docs/rendering-gl.md](docs/rendering-gl.md) §1.2.1 / §3）：
+> · **示波器波形重构与慢放抗闪**：新增 `source/analysis/OscilloscopeSync.h`（256 样本步进加权 4096 点 FFT 自相关 + McLeod NSDF `[fs/2000, fs/30]` + 亚样本正向过零锁定 + 最多 4 周期自适应折叠），默认模式改为 **Waveform + Pitch（音高）+ Multi（多周期）**，并支持 **Single（单周期）** 与 **Recent（实时）**；以真连续 X 采样点 + 2-pass 胶囊 AA（`appendCapsulePolylineGl`）及 `GlDirectModuleBase::appendStyledPolyline` 急弯圆帽根治慢放锐峰明暗闪烁。
+> · **VU 指针全幅表盘 & 3D 语谱图精简**：4 款指针式 VU 表盘（Studio / Vintage / Dual arc / Retro warm）改为 100% 撑满 `getContentBounds()`（零外侧留白沟槽）；3D 语谱图移除 `shaper` 参数，统一 Classic 模式（旧存档 `shaper` 键静默忽略）。
+> · **底部控制栏优先级重排**：右侧按优先级 L→R 重排为 `[FFT 大小] | [增益] | [FPS] | [网格] | [吸附 载入 保存 布局预设] | [语言] | [音源] | [隐藏]`，窄窗优先将 `FFT 大小`/`增益` 收进 `More`，`吸附` 并入语言左侧统一布局区，动态紧凑测宽 + 对称 `5|2|5` 分隔符；启动异步字形加载完毕自动跑 `relayoutToolbarOnly()`。
+> · **Windows 全屏退出/重启防模块挤压**：新增 `ModuleWorkspace::relayoutToolbarOnly()` 与 `Editor::beginStartupWindowRestore()` / `endStartupWindowRestore()`（`startupRestorePending_`），全屏预设与手动全屏重启时完整保留模块几何，不再被提前夹进左上角。
+> · **Standalone 系统托盘与单实例唤醒**：新增 `source/standalone/Y2KTrayController.h`（Win HiDPI `icon.ico` / macOS 菜单栏模板图标），默认 `ui.minimizeToTray=false`、`ui.closeToTray=true`、`ui.trayHintShown` 一次性气泡提示；**脱离态浮动模块（`floatingWindows_`）严格隔离于托盘管线之外**，0 浮窗时智能待机停采；单实例 `anotherInstanceStarted()` 唤醒 + `--y2k-restart-wait` 自重启放行；Stick AppBar 暂挂重贴边与真透明/全屏/托盘退出 bounds 保护。
+> · **macOS v3.5.0 全面适配**：新增 `source/standalone/MacAppLifecycle.h/.mm`（Dock 重开唤醒 `applicationShouldHandleReopen:` 与原生 `NSStatusBarButton` tooltip）+ `setMacMainMenu` 空菜单；`MacDesktopAudioCapture` `stop()`-先于-`onAudio={}` + `dispatch_sync` 排空队列；`nativeFullScreen` 异步轮询覆盖启动/Undo/Hide/Backdrop；浮窗防递归透明 peer 重建 & VST3/AU 透明 GL 保留；Milkdrop 纯 ASCII GLSL 1.50、`~/Library/Application Support/Y2Kmeter/milkdrop_presets[_like]` 统一路径及旧路径无损迁移、Retina 2× 截帧、`aPos` 绑定与 `glGetError` 清排；`NoteTool` 改用 `PinkXP::getNoteFont`（`Hiragino Sans GB` CJK 回退）；`GlDirectRenderer` / `GlToyRenderer` unpack/FBO/sRGB 守卫；`CMakeLists.txt` 纳入 `Y2Kmeter_AU` LTO/PGO 与 ATS `PlistBuddy` `/bin/sh -c` 封装。
+
 > **v3.4.2 本轮变更**（调色工作室 × 视觉风格；细节见 §4.6）：
 > · **官方预设下只改桌面纹理 / 标题图标不再跳色**：旧逻辑任何改动都会走 `applyThemeFromSpec`（双色反推 + OKLCH 生成器 + 护栏）→ 整套手工配色被近似色替换。现在预设起步时面板处于"只改装饰"模式，纹理 / 图标经 `PinkXP::applyPresetDecor` 写成**预设装饰覆盖**（`PresetDecor`，只换 `desktopPattern` / `titleIconText`，配色原样）；一旦改了色相 / 明暗 / 滑条 / 和谐 / 角色 / 随机 / 粘贴等配色参数才转为生成器主题。对比 / 还原会连同打开时的装饰覆盖一起恢复。持久化：Standalone `ui.presetPattern` / `ui.presetIcon`、插件态 `presetPattern` / `presetIcon`（-1 / 缺键 = 预设原样）。
 > · **桌面纹理在所有风格下生效**（绿幕除外）：`drawDesktop` 把纹理抽成 `drawDesktopPatternLayer`，各风格先画自己的底色 / 氛围，再按风格质感叠加用户选择的纹理（千禧金属 = 蚀刻、现代 / Fluent = 低对比压纹、玻璃 = 光团下的透出纹理、霓虹 = 地平线以上的灯管色图案（替代旧固定星点）、CRT = 扫描线下的磷光余辉）。像素复古与旧版逐像素一致；`kDesktopPatternVersion` 升到 4。
@@ -172,6 +180,7 @@
 
 - 音频源选择：麦克风 / 桌面系统音频采集（macOS 走 ScreenCaptureKit、Windows 走 WASAPI Loopback）/ **定向程序音频采集**（仅 Windows 10 2004+：Source 下拉的 "App Audio Capture" 子菜单里列出此刻正在出声的程序，其余程序收在末尾的 "All Apps" 二级子菜单，选中后只采该程序连同其子进程的声音，同 OBS 的 Application Audio Capture；详见 §5.2.1）
 - 无边框窗口 + 自定义标题栏（关闭 / 置顶 / 最小化 / 布局锁定 / 双击标题栏全屏）
+- **系统托盘常驻与单实例唤醒**（`Y2KTrayController.h` + macOS `MacAppLifecycle`）：默认关闭最小化到托盘（`ui.closeToTray=true`）、最小化走任务栏/Dock（`ui.minimizeToTray=false`），托盘右键菜单可随时切换；脱离态浮动模块完全独立于托盘管线，无浮窗时智能待机停采；二次启动或点击 macOS Dock 自动唤醒主窗口（导入存档自重启走 `--y2k-restart-wait`）
 - 模块脱离 / 停靠（浮动窗口）、预设导出 / 导入（Save / Load）
 - 版本更新检查、可选的匿名环境统计（安装时授权，默认关闭）、新手引导（右键添加 VirtuPet → 播放音频孵化）
 
@@ -340,6 +349,7 @@
 | [FreqScale.h](/I:/Y2KMeter/source/analysis/FreqScale.h) | **v3.1** `y2k::fscale`：log / mel / linear 频率轴正反映射（"FFT scale"），Hub 取样与 UI 坐标共用，纯 C++ |
 | [BandSplit.h](/I:/Y2KMeter/source/analysis/BandSplit.h) | **v3.1** `y2k::bands::BandSplitter`：LR4 三频段分离（默认 200 / 2000 Hz，可调）→ 三路独立 L/R 信号；显示层每路一层纯色点云（低红 / 中蓝紫 / 高青，同 MiniMeters Stereometer），仅开启染色时计算，纯 C++ |
 | [OscHistory.h](/I:/Y2KMeter/source/analysis/OscHistory.h) | **v3.1** 示波器样本长环形历史（2^18），按住慢放用，仅按住期间分配 / 录制 |
+| [OscilloscopeSync.h](/I:/Y2KMeter/source/analysis/OscilloscopeSync.h) | **v3.5.0 补充** 示波器连续音高同步引擎（纯头文件、UI 线程零锁运行）：256 样本步进加权 4096 点 FFT 自相关 + McLeod NSDF `[fs/2000, fs/30]` + 亚样本正向过零锁定 + 最多 4 周期自适应折叠 |
 | [SibilanceDetector.h/.cpp](/I:/Y2KMeter/source/analysis/SibilanceDetector.h) | 齿音检测（5–12 kHz 带通 + 包络 + 迟滞门限）；v3.1 起阈值可设（`setThresholdDb`，默认 -35 dB），供波形历史使用 |
 
 ### 3.3 `source/ui`（UI 框架）
@@ -368,14 +378,14 @@
 | 文件 | 模块 | 数据源 |
 | --- | --- | --- |
 | [LoudnessModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/LoudnessModule.h) | `LoudnessModule`（**v3.1 合并**原 实时 LUFS / 真峰值 / 响度主表：项目开关 M / S / I / TP / RMS + 样式「灯条 / 数字读数」） | `Loudness` |
-| [OscilloscopeModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/OscilloscopeModule.h) | `OscilloscopeModule`（**v3.1 合并**原 OscilloscopeWave：显示类型 波形 / X-Y / 李萨如，波形可选 L / R / 双声道（配色跟随主题）；X-Y / 李萨如可开**频段染色**；Freeze 按钮取消，改**按住画布慢放 50 倍**；v1.8.4 起 XY/Lissajous 峰值驱动自动缩放 + 同心标尺环） | `Oscilloscope` |
+| [OscilloscopeModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/OscilloscopeModule.h) | `OscilloscopeModule`（**v3.5.0 补充**：默认 **Waveform + Pitch 音高同步 + Multi 多周期**，支持 **Single 单周期** 与 **Recent 实时**，由 `OscilloscopeSync.h` 驱动 + 真连续 X 2-pass 胶囊 AA 根治慢放锐峰明暗闪烁；亦含 X-Y / 李萨如 + 三频段点云染色 + 自动缩放标尺环 + 按住慢放 50 倍） | `Oscilloscope` |
 | [SpectrumModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/SpectrumModule.h) | `SpectrumModule`（频谱 + peak hold；**v3.1** 顶部四按钮（Peak / Sharp / 曲线 / 通道）搬进控制面板，另加 **FFT scale**（log / mel / linear）与 **Slope**（0–12 dB/oct，默认 4.5，0 = 关闭）；按住画布 = 慢放，悬停读数按追加音名） | `Spectrum` |
 | [PhaseModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/PhaseModule.h) | `PhaseModule`（Goniometer + Correlation Dial + Width/Balance Bar；**v3.1 合并**原相位相关 / 相位平衡：四个项目可独立开关，相位图 / 条形各有样式；按启用项动态订阅 Phase / Oscilloscope） | `Phase` + `Oscilloscope` |
 | [DynamicsModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/DynamicsModule.h) | `DynamicsModule`（Peak/RMS 柱 + DR short / integrated + Crest 值 + Crest 历史；**v3.1 合并**原 DynamicsMeters / DR / Crest：六个项目可独立开关，读数样式，历史跨度 1–35 s 可调且持久化） | `Dynamics` |
 | [WaveformModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/WaveformModule.h) | `WaveformModule`（滚动瀑布波形；**v3.5** 重写为 O(新增列) 列主序预乘环形纹理 + 增量 `TexRowPatch` 上传，消除大窗/脱离卡死与 1×1 白点边缘；音高着色提亮至 `chartRamp[0.42..1.0]` + 亮度下限；用 `Symmetric` 对称开关取代原 `Outline`；支持 Pitch/Loudness/Sibilance、双声道分轨、齿音阈值、按住冻结） | `Oscilloscope` |
 | [SpectrogramModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/SpectrogramModule.h) | `SpectrogramModule`（像素方格频谱瀑布图，双路 FFT 合成；控制面板支持滚动方向 上/下/左/右、shaper、速度、颜色、FFT scale；按住画布完全冻结，悬停读数追加音名） | `Spectrum` |
-| [Spectrogram3DModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/Spectrogram3DModule.h) | `Spectrogram3DModule`（3D 频谱山峰曲面图，已接入 `GlDirectModuleBase` + 纯 `SoftwareImageType` CPU 回退；v3.5 修复山脊轮廓线开关实效、移除像素风格白色虚线、修复脱离↔回停偶发闪退） | `Spectrum` |
-| [FineSplitModules.h/.cpp](/I:/Y2KMeter/source/ui/modules/FineSplitModules.h) + [VuNeedleRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuNeedleRenderer.inl) + [VuBarRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuBarRenderer.inl) | `VuMeterModule`（**v3.5 双家族重构**：指针式 4 样式 Studio / Vintage / Dual arc / Retro warm + 条形 5 样式 Studio bar / LED blocks / LED ladder / Mirrored / Minimal；支持 Mono / Stereo L/R（指针式为单表同轴双针）/ Left / Right 四声道模式、5 套配色与背光）。**v3.1：原 `LufsRealtime` / `TruePeak` / `PhaseCorrelation` / `PhaseBalance` / `DynamicsMeters` / `DynamicsDr` / `DynamicsCrest` 已并入 Loudness / Phase / Dynamics 模块，仅保留枚举作为旧存档别名** | 视模块而定 |
+| [Spectrogram3DModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/Spectrogram3DModule.h) | `Spectrogram3DModule`（3D 频谱山峰曲面图，已接入 `GlDirectModuleBase` + 纯 `SoftwareImageType` CPU 回退；v3.5 修复山脊轮廓线开关实效、移除像素风格白色虚线与 `shaper` 参数（统一 Classic，旧存档忽略 `shaper`）、修复脱离↔回停偶发闪退） | `Spectrum` |
+| [FineSplitModules.h/.cpp](/I:/Y2KMeter/source/ui/modules/FineSplitModules.h) + [VuNeedleRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuNeedleRenderer.inl) + [VuBarRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuBarRenderer.inl) | `VuMeterModule`（**v3.5 双家族重构**：指针式 4 样式 Studio / Vintage / Dual arc / Retro warm（已全幅撑满 `getContentBounds()` 零外侧留白）+ 条形 5 样式 Studio bar / LED blocks / LED ladder / Mirrored / Minimal；支持 Mono / Stereo L/R（指针式为单表同轴双针）/ Left / Right 四声道模式、5 套配色与背光）。**v3.1：原 `LufsRealtime` / `TruePeak` / `PhaseCorrelation` / `PhaseBalance` / `DynamicsMeters` / `DynamicsDr` / `DynamicsCrest` 已并入 Loudness / Phase / Dynamics 模块，仅保留枚举作为旧存档别名** | 视模块而定 |
 | [StereoFieldModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/StereoFieldModule.h) | `StereoFieldModule`（v2.7.0 新增：半圆雷达声像指示，`peak=max(|L|,|R|)` 驱动径向距离、`balance=(|R|-|L|)/(|L|+|R|)` 驱动方向；自动缩放 + 渐隐残影 + 频段染色三路独立 FBO 残影；v3.5 接入全皮肤工艺与 DWM 真透明修复） | `Oscilloscope` |
 | [StereoMapModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/StereoMapModule.h) | `StereoMapModule`（**v3.5 已正式入组预设**：`PAN` 按频率对比 L/R 频谱、纵轴声像偏向 ±1（上 L 下 R）；`MONO` 显示切单声道保留量，**上下倒置**（顶 = 100% 干净、底 = 50% 满幅抵消）；支持 FFT scale、Curve/Fill/Columns、峰值保持、按住慢放与悬停音名读数；GL 直渲染 + CPU 回退双路径） | `Spectrum`（L/R 分路 + mid 单声道路） |
 | [TempoKeyModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/TempoKeyModule.h) | `TempoKeyModule`（**v2.9.9 补充**：BPM 大字 + 调性大字 + 关系调副行 + 置信度条；START/STOP/RESET（未启动时 RESET 会自动 START，连续 3 s 无信号自动 reset）；点击 BPM 列弹 `x2 / /2` 气泡、点击 KEY 列弹 7 个音名气泡（复用 Toybox readout bubble）；字号按实测字宽收缩，窄尺寸不裁字） | `MusicAnalysis` |
@@ -391,10 +401,12 @@
 ### 3.5 `source/standalone`（Standalone App）
 | 文件 | 作用 |
 | --- | --- |
-| [Y2KStandaloneApp.cpp](/I:/Y2KMeter/source/standalone/Y2KStandaloneApp.cpp) | 自实现 `juce::JUCEApplication` + `Y2KMainWindow`（DocumentWindow）替换 JUCE 内建的 `StandaloneFilterApp`；启动 → 加载 settings → 创建 Processor+Editor → 绑定 Loopback 音源 → 恢复主题/FPS/位置/尺寸/固定态 |
+| [Y2KStandaloneApp.cpp](/I:/Y2KMeter/source/standalone/Y2KStandaloneApp.cpp) | 自实现 `juce::JUCEApplication` + `Y2KMainWindow`（DocumentWindow）替换 JUCE 内建的 `StandaloneFilterApp`；单实例唤醒（`--y2k-restart-wait` 自重启放行）+ 系统托盘状态机与智能待机 + 启动窗口恢复保护 + 绑定 Loopback 音源 |
+| [Y2KTrayController.h](/I:/Y2KMeter/source/standalone/Y2KTrayController.h) | **v3.5.0 补充** Standalone 专属系统托盘控制器（头文件实现，零污染 VST3/AU）：Win HiDPI `icon.ico` / macOS 菜单栏模板图标、600ms 双击防抖、右键菜单（Show/Hide、Always on Top、Minimize/Close to Tray、Quit）与首次隐藏气泡提示 |
+| [MacAppLifecycle.h](/I:/Y2KMeter/source/standalone/MacAppLifecycle.h) + [MacAppLifecycle_mac.mm](/I:/Y2KMeter/source/standalone/MacAppLifecycle_mac.mm) | **v3.5.0 补充** macOS Standalone 专属 AppKit 生命周期辅助（非 macOS 为空实现，不引入 `JuceHeader.h`）：动态挂接 `applicationShouldHandleReopen:hasVisibleWindows:` 支持点击 Dock/Spotlight 唤醒托盘主窗，以及补设原生 `NSStatusBarButton` tooltip |
 | [WasapiLoopbackCapture.h/.cpp](/I:/Y2KMeter/source/standalone/WasapiLoopbackCapture.h) | Windows：裸 WASAPI 回环采集器，输出统一立体声 float32。两种目标共用一条采集循环：① 整机输出（默认）= 默认播放端点 + `AUDCLNT_STREAMFLAGS_LOOPBACK`；② 定向程序（`setTargetProcess("chrome.exe")`）= 进程级回环（`ActivateAudioInterfaceAsync` + `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`），目标没在运行时进入"等待"并持续输出静音，启动后自动接上 |
 | [AppAudioTargets.h/.cpp](/I:/Y2KMeter/source/standalone/AppAudioTargets.h) | Windows：定向程序采集的目标枚举 / 解析（`y2k::appaudio`）。`listCapturableApps()` 返回全量列表（音频会话 + 可见顶层窗口），每项带 `isActive`（有 Active 状态的音频会话 = 此刻正在出声），按 exe 去重、解析到同名进程树根、显示名取版本资源 FileDescription；`resolveTargetProcessId()` 把 exe 名解析成当前该采的 PID。非 Windows 为空实现 |
-| [MacDesktopAudioCapture.h/.mm](/I:/Y2KMeter/source/standalone/MacDesktopAudioCapture.h) | macOS：`ScreenCaptureKit` 获取桌面音频（Objective-C++） |
+| [MacDesktopAudioCapture.h/.mm](/I:/Y2KMeter/source/standalone/MacDesktopAudioCapture.h) | macOS：`ScreenCaptureKit` 获取桌面音频（Objective-C++）；`stop()` 通过 `dispatch_sync`（带 `dispatch_queue_set_specific` 防自死锁）同步排空采样队列后再清理，杜绝与主线程重置 `onAudio` 竞争 |
 | [AudioDumpRecorder.h/.cpp](/I:/Y2KMeter/source/standalone/AudioDumpRecorder.h) | **仅 macOS**，通过环境变量 `Y2KM_AUDIO_DUMP` 系列开启，把音频原样落盘做调试 |
 
 ### 3.6 `source/perf`
@@ -451,7 +463,7 @@
 
 ### 4.4 `ModuleWorkspace`（[ModuleWorkspace.h](/I:/Y2KMeter/source/ui/ModuleWorkspace.h)）
 - **模块工厂**：`setModuleFactory(f)`，Editor 侧会按 `ModuleType` 构造具体 `ModulePanel` 派生类（见 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 的 `createModule`）。
-- **底部 Toolbar 组件**（自左至右）：`ThemeSwatchBar` → 布局预设下拉 + Save/Load → Grid → FPS → GAIN → Source → Hide。
+- **底部 Toolbar 组件**（自左至右，v3.5.0 补充优先级排布）：`ThemeSwatchBar` → 右侧 `[FFT 大小] | [增益] | [FPS] | [网格] | [吸附 载入 保存 布局预设] | [语言] | [音源] | [隐藏]`（窄窗下 `FFT 大小` 与 `增益` 优先折叠进 `More` 溢出栏，`吸附` 已并入语言左侧的统一布局区，区块间以 `toolbarDividerXs` / `overflowDividerXs` 绘对称 `5|2|5` 竖线分隔符；非几何类工具栏刷新统一走 `relayoutToolbarOnly()` 避免误夹紧模块）。
 - **布局预设** `LayoutPreset`（v3.5.0 场景化重构，全部采用存活模块、零重叠）：
   - **日常与桌面**：`defaultGrid=1`（默认双行工作区）、`horizontalFull=2` / `horizontalBottom=3`（顶/底部 250px 任务条）、`compactMiniBar=4`（960×248 精简浮动条）、`desktopCompanion=5`（系统监控 + 时钟 + 便签 + 频谱/VU/波形 + MilkDrop）。
   - **混音与音频分析**：`mixingConsole=6`（双行均衡监听）、`masteringBroadcast=7`（母带与广播响度合规）、`vocalPodcast=8`（齿音波形 + 录音机 + 响度 + 复古 VU + 调性 + 秒表）、`djBeatLive=9`（BPM/调性 + 双声道波形 + 双针 VU + 频谱 + 雷达 + 3D 语谱）。
@@ -518,22 +530,26 @@ flowchart LR
 ```
 main
  → START_JUCE_APPLICATION(Y2KStandaloneApp)
+ → 单实例检查：moreThanOneInstanceAllowed()=false（导入重启附带 --y2k-restart-wait 放行）；
+    二次启动走 anotherInstanceStarted() 唤醒托盘/后台主窗
  → Y2KStandaloneApp::initialise:
-     1. 加载 PropertiesFile / .settings
+     1. 加载 PropertiesFile / .settings（含 ui.minimizeToTray / ui.closeToTray / ui.trayHintShown）
      2. 创建 Y2KmeterAudioProcessor
      3. new Y2KMainWindow（DocumentWindow，addToDesktop=false, 底色=纯黑）
-     4. Editor = processor.createEditor()（GL 上下文已全平台移除）
-     5. setContentNonOwned(editor)
-     6. 从 settings 恢复：主题、FPS、窗口位置/尺寸、alwaysOnTop
+     4. Editor = processor.createEditor()（挂载 Editor OpenGLContext）
+     5. setContentNonOwned(editor) + editor->beginStartupWindowRestore()（暂挂模块越界夹紧）
+     6. 从 settings 恢复：主题、FPS、窗口位置/尺寸、alwaysOnTop；初始化 Y2KTrayController
+        （macOS 同步 setMacMainMenu 空菜单 + installDockReopenHandler Dock 唤醒钩子）
      7. addToDesktop() + setVisible(true)（同步执行，黑色底色与暗黑主题无缝衔接，无闪屏）
-     8. callAsync 恢复 chromeVisible（依赖 editor.isShowing()==true）
+     8. callAsync 恢复全屏 / chromeVisible / stick 会话，完成后调 editor->endStartupWindowRestore()
      9. 启动 WasapiLoopbackCapture（Win）/ MacDesktopAudioCapture（macOS）
     10. onAudio callback → hub.pushStereo + processor.registerLoopbackRenderTime
  → shutdown:
-     1. 停 loopback（thread join）
-     2. deleteEditorImmediately
-     3. delete processor
-     4. 保存 settings
+     1. 卸载 Dock 钩子 & 最先销毁 Y2KTrayController（防托盘幽灵图标）
+     2. 先 stop() 采集器（Win thread join / macOS dispatch_sync 排空队列），再清空 onAudio
+     3. deleteEditorImmediately
+     4. delete processor
+     5. 保存 settings（托盘直接 Quit 时保留隐藏前有效 bounds）
 ```
 
 ### 5.2.1 Standalone 音频源（Source 下拉）
@@ -639,11 +655,13 @@ main
   - Standalone Loopback 用裸 WASAPI + `AUDCLNT_STREAMFLAGS_LOOPBACK`；定向程序采集用进程级回环（Windows 10 2004 / build 19041 起，旧系统下拉里不出现程序列表）。
   - 链接 `ole32 / uuid / avrt / mmdevapi / version`（后两者：`ActivateAudioInterfaceAsync`、读 exe 版本资源做显示名）。
 - **macOS**：
-  - 启用 Objective-C++（`enable_language(OBJCXX)`），仅编译 `.mm` 文件时用。
-  - 桌面音频走 `ScreenCaptureKit`（macOS 13+）；链接 `ScreenCaptureKit / AVFoundation / CoreMedia / Foundation`。
+  - 启用 Objective-C++（`enable_language(OBJCXX)`），编译 `.mm` 文件（`MacDesktopAudioCapture.mm`、`MacAppLifecycle_mac.mm`、`ScreenColourSampler_mac.mm` 等）。
+  - 桌面音频走 `ScreenCaptureKit`（macOS 13+）；链接 `ScreenCaptureKit / AVFoundation / CoreMedia / Foundation`；停机先 `stop()`（`dispatch_sync` 排空采样队列）再清空 `onAudio`。
+  - Standalone 生命周期：`setMacMainMenu` 置空菜单 + `MacAppLifecycle_mac.mm` 挂接 `applicationShouldHandleReopen:hasVisibleWindows:` 支持点击 Dock 唤醒托盘主窗，并为菜单栏 `NSStatusBarButton` 补设原生 tooltip。
+  - 持久化资源路径：`~/Library/Application Support/Y2Kmeter/`（显式拼入 `Application Support`，对历史 `~/Library/Y2Kmeter/milkdrop_presets[_like]` 保留兜底读取与一次性无损迁移收藏库）；`NoteTool` 便签走 `PinkXP::getNoteFont()`（`Hiragino Sans GB` 非 PingFang CJK 回退）。
   - macOS 图标流水线：`assets/icon.ico` → sips 解码 PNG → `scripts/macos_iconize.m` 渲染圆角 squircle → iconutil 打包 `Icon.icns`。
   - VirtuPet 精灵图运行期从 bundle `Contents/Resources/assets/VirtuPet/` 读取（构建时 `POST_BUILD` 由 CMake 复制到 `.vst3` 与 `.app`）。
-  - 额外构建 AU 插件；`AudioDumpRecorder` 通过环境变量 `Y2KM_AUDIO_DUMP*` 开启调试转储。
+  - 额外构建 AU 插件（`Y2Kmeter_AU` 已纳入 LTO/PGO，ATS `PlistBuddy` 注入走 `/bin/sh -c`）；`AudioDumpRecorder` 通过环境变量 `Y2KM_AUDIO_DUMP*` 开启调试转储。
 
 ### 6.5 GPU / OpenGL
 
@@ -766,7 +784,10 @@ main
 | 改频率轴刻度 | `source/analysis/FreqScale.h`（唯一事实来源）；Hub 取样函数 `scale` 参数 + UI 坐标换算要同步 |
 | 加一个主题 | `PinkXPStyle.h` `ThemeId` 加枚举；`PinkXPStyle.cpp` `getAllThemes()` 追加 `Theme` 结构；`ThemeSwatchBar` 会自动展现（宽度不足时按 `visiblePresetCount/visibleUserCount` 自动少显示几个色票，**不要**改成横向滚动挤掉 SKIN 按钮） |
 | 底部主题栏（`ThemeSwatchBar`）加控件 | 宽度优先级是 SKIN > "+" > "我的主题" > 预设色票，右侧还有 `kBarRightPad` 内边距。新控件必须并入 `reservedTailWidth()` 一起算，否则窄窗口下会被右侧控制区挡住（v3.4.3 bug1） |
-| 调整全屏磁贴预设（14/15/16） | `PluginEditor.cpp` 的 `kFull*Tiles` 表（参考画布 2560×1328，自动归一化到实际 canvas）+ `applyFullScreenTilePreset()`（mac 会 `setFullScreen(true)` 并锁死 resizeLimits）。**切到非全屏预设时必须先退出原生全屏**（`applyLayoutPreset` 已处理，见 bug4），任何新的"改窗口尺寸"入口都要先放开 resizeLimits |
+| 调整全屏磁贴预设（13/14） | `PluginEditor.cpp` 的 `kFull*Tiles` 表（参考画布 2560×1328，自动归一化到实际 canvas）+ `applyFullScreenTilePreset()`（mac 会 `setFullScreen(true)` 并锁死 resizeLimits）。**切到非全屏预设时必须先退出原生全屏**（`applyLayoutPreset` 已处理，见 bug4），任何新的"改窗口尺寸"入口都要先放开 resizeLimits；启动恢复全程由 `beginStartupWindowRestore()`/`endStartupWindowRestore()` 保护 |
+| 改底部右侧控制栏布局/折叠优先级 | `ModuleWorkspace.cpp` `resized()` 与 `relayoutToolbarOnly()`（优先级 L→R：`FFT | 增益 | FPS | 网格 | 吸附/载入/保存/布局预设 | 语言 | 音源 | 隐藏`，`toolbarDividerXs`/`overflowDividerXs` 对称 `5|2|5` 分隔符）；非几何刷新必须走 `relayoutToolbarOnly()` |
+| 调示波器波形音高同步 / 抗闪折线 | 同步引擎 `source/analysis/OscilloscopeSync.h`（256 步进 4096 FFT + McLeod NSDF + 过零锁定 + 4 周期折叠）；绘制 `OscilloscopeModule.cpp`（`buildWaveSamplePoints` + `appendCapsulePolylineGl`）与 `GlDirectModule.cpp`（`appendStyledPolyline` 急弯圆帽） |
+| 改 Standalone 系统托盘 / 单实例唤醒 | `source/standalone/Y2KTrayController.h` + `Y2KStandaloneApp.cpp`（`ui.minimizeToTray`/`ui.closeToTray`/`ui.trayHintShown`、脱离浮窗隔离、0 浮窗待机、`--y2k-restart-wait`）+ macOS `MacAppLifecycle.h/.mm` |
 | 加一种视觉风格（Skin） | `PinkXPStyle.h` `SkinId` 末尾追加；`getAllSkins()` / `skinFromInt()` 追加；在 §4.6 列出的分派点（含 GL `appendSunkenFrame`）各补一个分支；`skinFontSpec` 补字体；显示名进 `i18n/zh-CN.lang`；SKIN 菜单自动列出 |
 | 让模块支持绿幕 | 覆写 `getChromaKeyCanvas()` 返回数据画布；画布背景（CPU `drawBackground` + GL `appendSunkenFrame` 已自动）画纯绿，网格 / 刻度 / 图例在 `PinkXP::isChromaKeySkin()` 下跳过；静态层缓存键并入风格 |
 | 换字体 | `CMakeLists.txt` 的 `Y2KM_FONT_EN_SRC` / `Y2KM_SKIN_FONT_FILES`；`PinkXP::skinFontSpec` / `chooseActiveFont` |
@@ -800,13 +821,13 @@ Y2Kmeter/
 ├── third_party/                   ─ vendored JUCE 8.0.12 + juce_patches/（本地补丁 0001~0010）
 └── source/
     ├── Y2KLogging.h               ─ 编译期日志开关宏 Y2K_LOG（§1.4）
-    ├── analysis/                  ─ AnalyserHub + 6 路分析器 + music/（BPM / 调性）
+    ├── analysis/                  ─ AnalyserHub + 6 路分析器 + OscilloscopeSync + music/（BPM / 调性）
     ├── system/                    ─ v3.3 电脑状态采样（SystemStats：只读 OS 公开计数器，不含驱动）
     ├── ui/                        ─ ModuleWorkspace / ModulePanel / PinkXPStyle / UiFrameClock / HoverHelp / UiPrefs
     │   ├── modules/               ─ 各分析模块 UI（含 Milkdrop / VirtuPet / TempoKey / Recorder / StereoField / StereoMap）
     │   ├── palette/               ─ 调色板重构（OkLch / ThemeSpec / PaletteGenerator / ThemeLibrary / PalettePanel）
     │   └── toys/                  ─ Toybox 玩具盒互动系统
-    ├── standalone/                ─ Y2KStandaloneApp + WASAPI Loopback（Win）/ ScreenCaptureKit（mac）音频读取
+    ├── standalone/                ─ Y2KStandaloneApp + Y2KTrayController + MacAppLifecycle + WASAPI / ScreenCaptureKit 音频读取
     ├── i18n/                      ─ 国际化运行时（Localisation / tr / trf）
     ├── diag/                      ─ 运行时诊断日志 Y2KDiagLog（§1.5）
     ├── network/                   ─ 更新检查 / 环境统计

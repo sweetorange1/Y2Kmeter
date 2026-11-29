@@ -121,13 +121,13 @@ v3.1 把各模块零散暴露的按钮 / 滑条统一收进「控制面板」，
 | 模块 | 参数 |
 | --- | --- |
 | 响度 `loudness` | `style`（灯条 / 数字读数）、`itemM` `itemS` `itemI` `itemTp` `itemRms`、`targetLufs`（Off / -23 EBU / -16 Apple / -14 Stream / -9 Club / -6 Loud 目标参考线）、`floorDb`（-72 / -60 / -48 / -36 dB）、`peakHold`、`peakHoldSec`（0.5–5.0 s） |
-| VU `vuMeter` | **v3.5.0 双家族架构**（`VuNeedleRenderer.inl` + `VuBarRenderer.inl`）：`meterType`（Needle / Bar）、`needleDialStyle`（Studio / Vintage / Dual arc / Retro warm）、`barDialStyle`（Studio bar / LED blocks / LED ladder / Mirrored / Minimal）、`colorMap`（Theme / Studio / Warm VU / MiniMeter / Ice）、`needleShape`（Thin / Tapered / Glow）、`barDensity`（Chunky / Medium / Fine）、`barFinish`（Smooth / Notched / Glow）、`channels`（Mono (L+R) / Stereo L/R（指针式为单表同轴双针） / Left (L) / Right (R)）、`showLed`、`showReadout`、`peakHold`、`backlight`、`ballistics`（Slow / Classic / Fast / Snappy）、`rmsWindowMs`（10–40 ms）、`peakHoldSec`（0.5–4.0 s）、`trimDb`（-12…+12 dB）、`scaleRange`（-24..+3 / -36..+3 / -48..+3 / -60..0 dB）、`warnDb`（-6 / -3 / -1 / 0 dB） |
-| 示波器 `oscilloscope` | `displayMode`（波形 / X-Y / 李萨如）、`showGrid`、`waveChannel`（L / R / 双）、`timeScale`（0.25–1.0×）、`waveGainDb`（-12…+18 dB）、`lineWidth`（1–4 px）、`fillWave`、`bandColour`（三路点云染色，仅 X-Y / 李萨如）、`crossLow` `crossHigh`（默认 200 / 2000 Hz）、`dotSize`（1–6 px，默认 2）、`fadeSpeed`（0.2–4×，默认 1）、`autoGain`（关闭时重置 `periodicMaxAccum`/`prevPeriodicMax`/`lastPeriodicGainUpdateMs`）、`scatterGainDb`（-12…+18 dB，关闭自动缩放时生效）、`showRings` |
+| VU `vuMeter` | **v3.5.0 双家族架构**（`VuNeedleRenderer.inl` + `VuBarRenderer.inl`）：`meterType`（Needle / Bar）、`needleDialStyle`（Studio / Vintage / Dual arc / Retro warm；4 款指针表盘已全幅撑满 `getContentBounds()` 零外侧留白）、`barDialStyle`（Studio bar / LED blocks / LED ladder / Mirrored / Minimal）、`colorMap`（Theme / Studio / Warm VU / MiniMeter / Ice）、`needleShape`（Thin / Tapered / Glow）、`barDensity`（Chunky / Medium / Fine）、`barFinish`（Smooth / Notched / Glow）、`channels`（Mono (L+R) / Stereo L/R（指针式为单表同轴双针） / Left (L) / Right (R)）、`showLed`、`showReadout`、`peakHold`、`backlight`、`ballistics`（Slow / Classic / Fast / Snappy）、`rmsWindowMs`（10–40 ms）、`peakHoldSec`（0.5–4.0 s）、`trimDb`（-12…+12 dB）、`scaleRange`（-24..+3 / -36..+3 / -48..+3 / -60..0 dB）、`warnDb`（-6 / -3 / -1 / 0 dB） |
+| 示波器 `oscilloscope` | `displayMode`（默认波形 / X-Y / 李萨如）、`showGrid`、`waveSyncMode`（**v3.5.0 补充**：默认 `Pitch` 音高 / `Recent` 实时，仅 Waveform）、`pitchCycle`（默认 `Multi` 多周期 / `Single` 单周期，仅 Waveform + Pitch）、`waveChannel`（L / R / 双）、`timeScale`（`0.10–1.0×`，默认 `0.50`，`Pitch + Single` 下隐藏）、`waveGainDb`（-12…+18 dB）、`lineWidth`（1–4 px）、`fillWave`、`bandColour`（三路点云染色，仅 X-Y / 李萨如）、`crossLow` `crossHigh`（默认 200 / 2000 Hz）、`dotSize`（1–6 px，默认 2）、`fadeSpeed`（0.2–4×，默认 1）、`autoGain`（关闭时重置 `periodicMaxAccum`/`prevPeriodicMax`/`lastPeriodicGainUpdateMs`）、`scatterGainDb`（-12…+18 dB，关闭自动缩放时生效）、`showRings` |
 | 频谱 `spectrum` | `fillStyle`（7 样式：含 Energy Curtain 能量幕 / Fill / Outline / Columns / Mirrored / Glow 等，v3.5.0 消除能量幕逐列渐变风暴）、`colorMap`（7 配色方案）、`energyContrast`、`barBands`、`curve`（Smooth / Semi / Raw）、`channel`（Mid / Mid+Side / L+R）、`sharp`、`release`（0.2–3.0×）、`peakHold`、`peakFall`（2–24 dB/s）、`floorDb`（-100…-40 dB）、`ceilDb`（-24…+6 dB）、`slope`（0–12 dB/oct，默认 4.5）、`fftScale`、`freqRange`（Full / Music / Vocal / Bass）、`showGrid`、`showLabels` |
 | 相位 `phase` | `itemGonio` `itemCorr` `itemWidth` `itemBal`、`gonioStyle`（点阵 / 轨迹）、`gonioGain`（0.5–3.0×）、`gonioSize`（1–4 px）、`showGrid`、`barStyle`（像素格 / 实心）、`smoothing`（0.2–3.0×） |
 | 动态 `dynamics` | `itemPeak` `itemRms` `itemDrShort` `itemDrInt` `itemCrest` `itemHist`、`barFloorDb`（-72 / -60 / -48 / -36 dB）、`peakHold`、`style`（大数字 / 进度条+数字）、`histSpan`（1–35 s）、`histStyle`（Filled / Curve）、`histMaxDb`（15–40 dB） |
 | 语谱图 `spectrogram` | `colour`（Theme / Heat / Grey / Ice / Magma / Inferno / Plasma / Viridis）、`floorDb`（-110…-30 dB，默认 -84）、`ceilDb`（-36…0 dB，默认 -8）、`gamma`（0.40…2.50，默认 1.15）、`slope`（0…9 dB/oct，默认 3.0）、`shaper`（Classic / Sharp 频率重分配+经典底衬 / Sharper 纯频率重分配粒子束）、`timeSmooth`（0…80%，默认 15%）、`smooth`（GL_LINEAR 平滑，默认开）、`pixelSize`（1–4 px）、`fftScale`、`freqRange`（Full / Music / Vocal / Bass）、`showGrid`、`showLabels`、`direction`（左 / 右 / 上 / 下）、`speed`（5–120 px/s） |
-| 语谱图 3D `spectrogram3d` | `colourMode`（Theme / Heat / Grey / Ice / Magma / Inferno / Plasma / Viridis）、`floorDb`（-110…-40 dB）、`ceilDb`（-30…0 dB）、`slope`（0…9 dB/oct）、`depthFade`（0…100%）、`depthDir`（右后方 / 左后方）、`heightScale`（0.3–2.0×）、`showRidges`（v3.5.0 修复山脊轮廓线清晰度并移除像素风格白色虚线）、`shaper`（Classic / Sharp / Sharper）、`speed`、`fftScale`、`freqRange`、`showLabels` |
+| 语谱图 3D `spectrogram3d` | `colourMode`（Theme / Heat / Grey / Ice / Magma / Inferno / Plasma / Viridis）、`floorDb`（-110…-40 dB）、`ceilDb`（-30…0 dB）、`slope`（0…9 dB/oct）、`depthFade`（0…100%）、`depthDir`（右后方 / 左后方）、`heightScale`（0.3–2.0×）、`showRidges`（v3.5.0 修复山脊轮廓线清晰度并移除像素风格白色虚线）、`speed`、`fftScale`、`freqRange`、`showLabels`（**v3.5.0 补充**：已移除 `shaper` 参数，统一 Classic 模式，旧存档 `shaper` 键静默忽略） |
 | 波形历史 `waveform` | `colorSource`（Pitch（v3.5.0 提亮至 `chartRamp[0.42..1.0]` + 亮度下限）/ Loudness / Sibilance）、`sibThreshold`（-60…-10 dB，默认 -35）、`showRms`（内层 RMS 核心带）、`symmetric`（**v3.5.0 新增**对称显示开关，取代原 `style` 中的 Outline；兼容旧存档 `style` 键）、`gainDb`（-12…+18 dB）、`floorDb`（-90…-30 dB）、`dual`（上 L / 下 R 双声道）、`direction`（左 / 右）、`speed`、`showGuides`；v3.5.0 底层改 O(新增列) 列主序预乘环形纹理增量 `TexRowPatch` 上传并消除 1×1 白点边缘 |
 | 立体声场 `stereoField` | `dotShape`（Square / Glow）、`dotSize`（1–6 px，默认 2）、`fadeSpeed`（0.2–4×，默认 1）、`autoGain`（自动缩放，默认开）、`manualGainDb`（-12…+18 dB，关闭自动缩放时生效）、`bandColour`（三路独立轨迹）、`crossLow` `crossHigh`（默认 200 / 2000 Hz）、`showRings`、`showLabels` |
 | 立体声频段图 `stereoMap` | `mode`（Pan / Mono check）、`style`（Curve / Fill / Columns）、`smoothing`（0.2–3.0×）、`peakHold`（峰值包络）、`cancelScale`（20–100%）、`fftScale`、`freqRange`、`showGrid`、`showLabels` |
@@ -150,7 +150,7 @@ v3.1 把各模块零散暴露的按钮 / 滑条统一收进「控制面板」，
 - **语谱图同样是「完全冻结」**：按住画布左键时 `onFrame` 只对齐 `lastFrameMs`（避免松手后 dt 攒成一大坨、一次补好几列），不采样、不推进新列；按下瞬间把 `columnAccumulator` 清零，画面当场停住。松手从当前时刻继续滚动，冻结期间的频谱不补播。
 - `source/analysis/OscHistory.h`：示波器样本的长环形历史，容量 2^18（48 kHz ≈ 5.5 s，96 kHz ≈ 2.7 s）。用 `oscTotalSamples` 做差在 UI 线程接续新增样本；**只在按住期间分配并录制**，不按住零成本。慢放读指针只落后实时，超容量时被夹回最老可读位置。
 - **波形历史是「完全冻结」而不是慢放**：按住期间 `onFrame` 只同步实时游标（`lastOscTotal`）、不消费任何样本；按下瞬间还会清空待写列与半列累加，保证画面当场停住。松手后从最新位置继续滚动，冻结期间的样本直接跳过（不补播）。因此波形历史不再使用 `OscHistory`（长历史只服务示波器）。
-- **示波器抽点必须按绝对样本索引对齐**（`snapshotBaseIndex`）：波形折线是「每 stride 个样本取 1 点」画的（stride ≈ 窗口样本数 / 画布宽度，2048 px 窗口下约 5）。慢放时窗口每帧只前进十几个样本，若按「窗口第 0 个样本」开始抽点，抽到的样本每帧换一批，同一波形被抽成两三种不同形状 —— 现场表现为「大量毛刺 + 两个状态来回闪」。把抽点集合锁到样本流上（`(base + i) % stride == 0`）后只剩平移，形状不再跳。X-Y / 李萨如走全点散点，不受影响。
+- **示波器慢放与波形同步（v3.5.0 补充已取代旧步进抽点）**：示波器波形现已由 `OscilloscopeSync` 连续音高同步引擎 + 真连续 X 采样点（`buildWaveSamplePoints`）+ 2-pass 胶囊抗锯齿（`appendCapsulePolylineGl`）渲染，彻底根除了旧步进抽点与斜接捏扁导致的慢放锐峰明暗闪烁（详见 §7.16）。X-Y / 李萨如走全点散点，同样按历史缓冲 50 倍慢放。
 - **悬停读数里的音名**：所有频谱类模块（`Spectrum` / `Spectrogram` / `Spectrogram3D` / `StereoMap`）悬停时即直接在读数末尾追加鼠标所在频率坐标对应的音名（`PinkXP::noteNameForHz`，十二平均律 A4 = 440 Hz），无需再按住鼠标；波形历史（`Waveform`）的 PITCH 模式因纵轴是电平而非频率，仍只在冻结时显示该列对应音名。按住拖动时十字线与读数仍由 `mouseDrag` 持续跟随。
 - 老存档里的 `frozen=1` 丢弃，加载后为未冻结（新设计没有锁存式冻结）。
 
@@ -246,6 +246,16 @@ GL 直渲染模块的顶点是**模块本地坐标**，渲染器只设 `glViewpo
   - 频谱（`SpectrumModule.cpp` 顶层匿名 namespace）：`axisLabelGap / dbLabelColumnW / hzLabelRowH` 是画布边距与标签绘制的**唯一事实来源**。左侧 dB 列与底部 Hz 行同一口径（文字厚度 + 2px 间隙）：底部 16，左侧 20 —— 最宽刻度 `-80` 在 9px 轴字体下实测 ≈15px（Silkscreen 14.9 / ChillBitmap 14.6）。`getCanvasBounds()` 与 `drawAxisLabels()` 必须同时引用它；旧版 `withTrimmedLeft(32)` + `canvas.getX() - 32 + (28 - w)` 是同一数值手工抄了三遍，改边距漏改一处就会错位。
   - 相位（`PhaseModule.cpp` 顶层匿名 namespace）：`barLabelW(44) / barLabelGap(4) / barLeftInset` —— WIDTH / BAL 标签在条形左侧的整块空白列内**水平居中**，列宽按最宽标签实测 ≈36px + 两侧各 6px 取；GL overlay、GL 快照、CPU 回退绘制、静态层四条路径共用 `barLeftInset`（旧版 4 处 `labelW = 56` + 2 处 `withTrimmedLeft(60)` 各自抄一份）。
 
+### 7.16 示波器音高同步与慢放抗闪折线（v3.5.0 补充）
+
+- **同步引擎 `source/analysis/OscilloscopeSync.h`（纯头文件，全 UI 线程零锁运行）**：
+  - 示波器默认形态升级为 **Waveform + `Pitch`（音高）+ `Multi`（多周期）**，另支持 **`Single`（单周期）** 与 **`Recent`（实时自由滚动）**。
+  - 连续立体声环形缓冲（16384 样本）每 **256 样本**触发一次 `syncUpdate()`：2048 样本线性零填充至 4096 点 FFT（>64 kHz 自动 2×/4× 抽取分析，全采样率覆盖 `[fs/2000, fs/30]` = 30 Hz–2 kHz），施加 4 阶低通频域加权后经单次复合 IFFT 同时产出零相位滤波参考波形与线性自相关；
+  - 用 **McLeod NSDF** 无偏归一化自相关 + 抛物线亚样本峰插值 + 抗八度跳变滞回锁定周期 `T`，再以亚样本正向过零锁定相位（Multi 锁中点、Single 锁完整 1.0 周期）并按 clarity/周期稳定性自适应折叠最多 4 个周期（静音/鼓点瞬态自动回落 `foldMix = 0` 零拖影，L/R 反相时自动切高能侧作共享触发源）。
+- **根治慢放锐峰明暗闪烁**：
+  - 旧版斜接折线（`appendStyledPolyline`）在急弯/锐峰处会产生斜接捏扁与 2.22× 飞刺，慢放时相邻帧尖峰角度微变即表现为锯齿明暗闪烁。
+  - 现由 `buildWaveSamplePoints` 输出**真连续 X 坐标采样点**，GL 主线走 2-pass Partition-of-Unity 胶囊抗锯齿（`appendCapsulePolylineGl`）；同时修复公共 `GlDirectModuleBase::appendStyledPolyline`（`segDot < 0.70` 即 ≥45° 急弯改恒定法向宽度的平切端面 + 外侧圆角弧帽），造福所有 GL 折线模块。
+
 ## 8. 电脑状态 / 小工具模块（v3.3）
 
 两个模块都**不订阅 `AnalyserHub`**，对音频线程零影响；都只走 CPU 绘制（没有 GL 直渲染路径）。
@@ -265,4 +275,4 @@ GL 直渲染模块的顶点是**模块本地坐标**，渲染器只设 `glViewpo
 - 存档：`<state tool="N"><tools><calculator …/><notes text="…"/>…</tools></state>`；切换工具前先 `captureCurrentToolState()`，所以每个工具的内容互不覆盖。秒表 / 倒计时存**绝对时间戳**，重启后按真实时间继续（倒计时在关闭期间到点：直接显示到点，不补播提示音）。
 - 工具视图以 z 序 0 加入（`addAndMakeVisible(*view, 0)`），保证控制面板抽屉始终在工具之上。模块标记 `toy.optOut`，按钮 / 输入框不触发 Toybox。
 - 取色器：Windows 按住吸管拖到屏幕任意处松手（GDI `BitBlt` 读光标周围 11×11 像素实时放大）；macOS 用 `NSColorSampler`（无需屏幕录制授权，`ScreenColourSampler_mac.mm`，**不 include JuceHeader**）。`EDIT` 打开 `ColourSelector` 弹出框微调。
-- 便签用系统字体（像素字体没有中文字形）；输入停顿 0.7 s 才通知存档（工作区本身另有 16 ms 防抖）。
+- 便签使用 `PinkXP::getNoteFont(fontSize)`（显式挂接 `Hiragino Sans GB` 等非 PingFang CJK 回退族，规避 macOS JUCE 8 + CoreText 下 `PingFang SC` 中文渲染空白回归）；输入停顿 0.7 s 才通知存档（工作区本身另有 16 ms 防抖）。

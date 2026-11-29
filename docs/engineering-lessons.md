@@ -10,7 +10,7 @@
 ## 2. 资源与初始化
 
 - **资源"存在 ≠ 有效"**：判空要基于内容有效性（子文件数、扩展名匹配），不是目录存在性。旧版本残留空目录会屏蔽新内置资源（升级软件后 `%APPDATA%\Y2Kmeter\` 残留空目录同样翻车）。
-- **共享大资源 seed 一次到 AppData**：三端（Standalone/VST3/AU）读共享 AppData；只装插件不装主程序时资源不会自动 seed（需文档/installer 提示）。
+- **共享大资源 seed 一次到 AppData**：三端（Standalone/VST3/AU）读共享 AppData；只装插件不装主程序时资源不会自动 seed（需文档/installer 提示）。**macOS 路径陷阱**：JUCE `userApplicationDataDirectory` 在 macOS 返回 `~/Library` 而非 `~/Library/Application Support`，必须显式拼入 `Application Support/Y2Kmeter`（与 `ThemeLibrary`/`UiPrefs`/`MilkdropModule` 对齐），对历史 `~/Library/Y2Kmeter/` 保留兜底读取或一次性无损迁移。
 - **磁盘 IO / 扫盘与启动关键路径解耦**：无 GL 依赖的 9,000+ 文件遍历既不能塞进 `newOpenGLContextCreated`（阻塞首帧 GL），也不宜同步阻塞主线程构造 —— 应拆为**后台线程异步扫描 + `<0.5ms` 单步首帧快速路径 + 纯 C++ 索引对账**（见 `MilkdropPresetIndex.h` 与 `rendering-gl.md` §3）；`SystemMonitorModule` 首帧采样应直接 snap `shown = target`，消除启动瞬间的 15 帧 20Hz 缓动重绘爆发。
 - **Win32 COM 后台工作线程退出铁律（`EmojiAtlas::PrebakeWorker`）**：工作线程以 `CoInitializeEx(nullptr, COINIT_MULTITHREADED)` 初始化，仅在返回 `S_OK` / `S_FALSE` 时标记需反初始化（`RPC_E_CHANGED_MODE` 绝不调 `CoUninitialize`）；**所有 `ComPtr`（D2D/DWrite/WIC 工厂、RenderTarget、Brush、Bitmap）必须在 `CoUninitialize()` 之前显式 `.Reset()` 释放**；且**严禁在消息线程（UI 线程）上调用 `CoUninitialize()`**。
 - **遥测采集与工作线程收尾（`TelemetryClient` / `PluginProcessor`）**：`SendStartupPing` 在 UI 线程仅拍轻量快照（`clientId` / `hostName` / 显示器分辨率），所有 `SystemStats` OS/CPU/RAM/locale/timezone 查询与 `JSON::toString` + HTTP POST 全部下沉至常驻 `workerThread_`；析构停线程前**必须持 `queueMutex_` 置 `stopWorker_ = true`** 再 `notify_all()`，杜绝条件变量 lost-wakeup 退出死锁；`PluginProcessor` 里的 `t=5s` 遥测定时器必须以 `wrapperType != wrapperType_Standalone` 守卫，避免 Standalone 与 `Y2KStandaloneApp` 重复触发。
@@ -30,6 +30,10 @@
 - **跨 GL 上下文模块与离屏位图一律 `SoftwareImageType`（v3.5.0）**：模块脱离/停靠会在 Editor 与 `FloatingModuleWindow` 两个独立 `OpenGLContext` 间迁移，`OpenGLImageType` 持有裸 `OpenGLContext*`，跨上下文析构或读写必炸；同时 Windows 省略图像类型可能隐式拉起 Direct2D/COM。所有离屏缓存与静态图片（含 `sCachedLogo`、`desktopCacheImage`、`getSharedDesktopTexture` 及各模块静态层）一律显式传 `juce::SoftwareImageType{}`。
 - **跨线程管理可重启 `std::thread` 必须配专属生命周期锁**：`start*Async` / `stop*` 若在解锁 `join()` 后再重新加锁赋值，并发调用会向仍 `joinable()` 的 `std::thread` 做 move-assign 触发无条件 `std::terminate()`。做法：用一把 **worker 线程自身永不获取**的 `*_lifecycle_mutex_` 串行化全部启/停/同步重扫，持锁 `join()`（绝无死锁），并在同一锁内校验原子 `shutdown` 标志再建线程（见 `PluginEditor.cpp` `milkdrop_scan_lifecycle_mutex_`）。
 - **高频交互零同步 XML 序列化（`LayoutChangeCoalescer`）**：`mouseDown` / 置顶 / 连续点击路径禁止同步触发全工作区布局 XML 序列化；统一由 `LayoutChangeCoalescer` 合并延迟（200ms 节流，退出/宿主持久化前 `flushPendingLayoutChange()` 立即落盘），实测 25 模块点击延迟从 `5.26ms` 降至 `0.00ms`。
+- **非几何工具栏刷新与启动恢复严禁提前夹紧模块（v3.5.0 补充）**：字体异步加载、语言切换、音源列表更新等非几何刷新必须走 `ModuleWorkspace::relayoutToolbarOnly()` 而非整窗 `resized()`；Standalone 启动恢复窗口/全屏/chrome 期间必须用 `beginStartupWindowRestore()` / `endStartupWindowRestore()`（`startupRestorePending_`）保护窗口，防止半成品尺寸把全屏布局永久挤压到左上角。
+- **macOS 采集器停机同步排空原则（`MacDesktopAudioCapture`）**：切换音源或停机时必须先 `stop()` 再清空 `onAudio = {}`，且 `stopCapture()` 内须经 `dispatch_sync`（配合 `dispatch_queue_set_specific` 检测防同队列自死锁）同步排空采样串行队列，杜绝已在途采样回调与清空 `onAudio` 产生并发 UAF。
+- **macOS `NSApplicationDelegate` 动态追加方法须重设 delegate**：AppKit 在 `[NSApp setDelegate:]` 时缓存响应的 selector 位图，`class_addMethod` 追加 `applicationShouldHandleReopen:hasVisibleWindows:` 后必须执行 `[NSApp setDelegate:nil]; [NSApp setDelegate:delegate];` 刷新缓存（见 `MacAppLifecycle_mac.mm`）。
+- **系统托盘双击防抖与销毁顺序（`Y2KTrayController`）**：Windows 双击托盘图标会先发 `WM_LBUTTONDOWN` 再发 `WM_LBUTTONDBLCLK`，需 600ms 防抖防止刚唤醒又被藏回；托盘控制器必须在 `Y2KStandaloneApp::shutdown()` 中**最先销毁**，杜绝退出后托盘残留幽灵图标；脱离态浮动模块（`floatingWindows_`）严格隔离于托盘管线之外。
 - **不要给非平凡 UI 状态切换函数标注 `noexcept`**：`ModulePanel::setFloating` / `GlDirectModuleBase::setFloating` 等方法涉及组件状态/回调/资源切换，标记 `noexcept` 会让任何异常瞬间升级为 `std::terminate() → abort()`（无法被诊断层捕获）。
 - **节流必须带"最后一帧补齐"**：只按时间窗口丢弃重绘，拖拽停下的瞬间会丢掉最后一次事件，UI 定格在上一帧位置（悬停十字线尤其明显）。做法是累积区域 + 一次 `juce::Timer::callAfterDelay` 补发（见 `ModulePanel::repaintHover`）。
 - **头文件合并避免 MSVC include-guard 串扰**：多类合并到同一头（`AnalyserHub.h`、`ModuleWorkspace.h`），不要拆散（详见 PROJECT_OVERVIEW.md §6.1）。
@@ -48,3 +52,4 @@
 - **JUCE 的 `getBounds()` 是"行框"不是"墨迹"**：`GlyphArrangement::getBoundingBox()` / `PositionedGlyph::getBounds()` 返回 `advance 宽 × (ascent + descent)`。用它做垂直居中等于按行框居中 —— `_` 永远贴底、`*` 永远顶天。要真实墨迹必须 `PositionedGlyph::createPath(path)` 后取 `path.getBounds()`。
 - **像素级手调偏移只在"单一字体"前提下成立**：`translate(0, -1)` 这类补偿是按某一套字体调的，换字体/换皮肤就变成新的偏差。跨字体统一走实测字形带（`PinkXP::FontOptics`，见 rendering-gl.md §5）。
 - **"默认皮肤零回归"的做法**：把基准字体（Silkscreen）的现行视觉位置当成 0 点，其它字体向它对齐，而不是给所有字体（含默认）重新定一套绝对值。
+- **内联 GLSL 着色器保持纯 ASCII**：macOS Apple OpenGL 驱动遇 UTF-8 非 ASCII 注释可导致编译失败，所有内联 shader 源码与注释一律用纯 ASCII 编写。

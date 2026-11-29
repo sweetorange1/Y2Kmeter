@@ -19,10 +19,10 @@
 |---|---|---|
 | 插件入口 | `PluginProcessor.*` | 音频回调、参数、状态持久化 |
 | UI 壳 | `PluginEditor.*` | 标题栏、窗口交互、GL 合成、工作区承载 |
-| 分析层 | `source/analysis/**` | `AnalyserHub`（6 路分析、引用计数、帧分发）；FFT / RMS / LUFS / 调性 / 录音等 |
-| UI 框架 | `source/ui/**` | `ModuleWorkspace`（容器 + 布局持久化）、`ModulePanel`（外壳 + 外部弹出参数抽屉 + 悬停帮助）、`GlDirectModuleBase` / `GlDirectRenderer`（嵌入+浮动统一 GL 管线）、`PinkXPStyle` / `SkinCraft`（配色主题 / 6 套耦合皮肤 / 正交背景模式 / LookAndFeel） |
+| 分析层 | `source/analysis/**` | `AnalyserHub`（6 路分析、引用计数、帧分发）；FFT / RMS / LUFS / 调性 / 录音 / 示波器音高同步 (`OscilloscopeSync`) 等 |
+| UI 框架 | `source/ui/**` | `ModuleWorkspace`（容器 + 优先级工具栏 + 布局持久化）、`ModulePanel`（外壳 + 3 级外部弹出参数抽屉 + 悬停帮助）、`GlDirectModuleBase` / `GlDirectRenderer`（嵌入+浮动统一 GL 管线）、`PinkXPStyle` / `SkinCraft`（配色主题 / 6 套耦合皮肤 / 正交背景模式 / LookAndFeel） |
 | 模块层 | `source/ui/modules/**` | 各分析模块的绘制与交互（含 VU 指针/条形双渲染器 `.inl`） |
-| Standalone | `source/standalone/**` | Loopback 与定向程序采集（`AppAudioTargets`）、平台差异、独立窗口 |
+| Standalone | `source/standalone/**` | Loopback 与定向程序采集（`AppAudioTargets`）、系统托盘（`Y2KTrayController`）、macOS 生命周期（`MacAppLifecycle`）、平台差异、独立窗口 |
 
 ## 3. 重要架构事实
 
@@ -45,23 +45,23 @@
 
 两份实现必须视觉一致。改颜色、边距、刻度都要**两边都改**。
 
-### 3.4 参数面板（v3.1+）
+### 3.4 参数面板（v3.1+ / v3.5 外部弹出）
 
-- 标题栏齿轮 → `ModuleControlDrawer`（覆盖式抽屉，高度上限 = 内容区 80%，内部 `Viewport` 滚动）。
+- 标题栏齿轮 → `ModuleControlDrawer`（3 级智能外部弹出面板：工作区侧边空位 → 独立临时桌面窗口 → 兜底模块内卡片，内部 `Viewport` 滚动；macOS 原生全屏按 `safeAreaInsets` 计算工作区）。
 - 参数声明：`buildParamDefs(std::vector<ParamDef>&)`；读：`getParamValue`；写：`setParamValue`。
 - `ParamDef.id` = 存档键；`slider` 第 8 参是 **skewMid**，不是默认值。
 - 抽屉"点外部自动收起"由 `ModulePanel::closeOpenControlDrawers` + 顶层 `MouseListener` 实现，同时只允许开一个。
 - 详见 [analysis-modules.md §7.1](../../analysis-modules.md)。
 
-### 3.5 按住交互（v3.1+）
+### 3.5 按住交互与示波器音高同步（v3.1+ / v3.5.0 补充）
 
-`source/ui/HoldSlowMo.h`：示波器 = 慢放 50×（只拖慢回落沿），波形历史 / 语谱图 = 完全冻结；松手回实时。悬停读数在按住期间靠 `mouseDrag` 跟随。
+`source/ui/HoldSlowMo.h`：示波器 = 慢放 50×（配合 `OscilloscopeSync.h` 默认 Pitch 多周期/单周期同步 + 真连续 X 2-pass 胶囊 AA 消除锐峰闪烁），波形历史 / 语谱图 = 完全冻结；松手回实时。悬停读数在按住期间靠 `mouseDrag` 跟随。
 
 ### 3.6 GL 与顶层窗口
 
 - `PluginEditor` 的 `juce::OpenGLContext` 有生命周期约束：构造后挂载、析构前分离；Windows 下主 Editor 走补丁 0010 外部帧合并 + `VBlankPacer` 与 `renderOpenGLPostComponentBuffer()`（`GlToyRenderer` 批绘 ToyBox），浮窗经子级 `GlHostComponent` + `DWMWA_CLOAK` + 独立 `RenderThread` 隔离 VSync 并消除首帧闪屏。
-- Standalone 与插件态的标题栏 / 全屏 / 拖拽行为不同，不能混为一谈。
-- GL 直渲染**没有 scissor**：画布外几何会画到邻居模块，必须自己裁（analysis-modules §7.14）；所有离屏 CPU 位图缓存一律显式使用 `SoftwareImageType`。
+- Standalone 与插件态的标题栏 / 全屏 / 拖拽 / 系统托盘行为不同，不能混为一谈；Standalone 系统托盘（`Y2KTrayController.h`）仅控制主窗口，绝不干预脱离态浮动模块（`floatingWindows_`），0 浮窗时自动进入待机停采。
+- GL 直渲染**没有 scissor**：画布外几何会画到邻居模块，必须自己裁（analysis-modules §7.14）；所有离屏 CPU 位图缓存一律显式使用 `SoftwareImageType`；纹理上传走 `ScopedUnpackReset`，`GlToyRenderer` 守卫 FBO/sRGB 状态，内联 GLSL 源码与注释一律纯 ASCII。
 
 ## 4. 常见维护点
 
@@ -71,9 +71,9 @@
 
 ### 4.2 布局与持久化
 
-- `ModuleWorkspace` 负责布局、主题、FPS 等状态；写回有 debounce / flush。
+- `ModuleWorkspace` 负责布局、主题、FPS 等状态；写回有 debounce / flush（200ms 合并）。
 - 抽屉展开状态**不进存档**（加载后一律收起）。
-- 布局锁定 / 隐藏 chrome / 窗口边界恢复相关改动，注意构造期与 `visibilityChanged` 的时序。
+- 布局锁定 / 隐藏 chrome / 窗口边界恢复相关改动，注意构造期与 `visibilityChanged` 的时序；非几何工具栏刷新走 `relayoutToolbarOnly()`，Standalone 启动几何恢复期间用 `beginStartupWindowRestore()` / `endStartupWindowRestore()` 防止全屏模块被提前夹紧。
 
 ### 4.3 资源与打包
 

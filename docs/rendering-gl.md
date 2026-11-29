@@ -16,6 +16,12 @@
 
 - `BackdropMode::transparent` 与 `SkinId` 完全正交，继承当前皮肤的全部仪表工艺，仅将背景替换成透明。
 - **Windows 禁止走 `WS_EX_LAYERED` 软件合成**：全屏多模块下 `UpdateLayeredWindow` 会把帧率打到 ~10fps 并导致立体声场 FBO 卡死。v3.5.0 改用 **DWM 硬件透明**：`DwmEnableBlurBehindWindow`（1×1 不可见 HRGN 触发每像素 Alpha 合成）+ vendored JUCE 补丁 **0009**（`juce_OpenGL_windows.h` 启用 `PFD_SUPPORT_COMPOSITION` 与带 Alpha 位像素格式优选）+ GL 渲染入口清 FBO 0 `glClearColor(0, 0, 0, 0)`（仅透明模式清底，非透明模式仍严禁 clear FBO 0）。主窗口与浮动窗口走同一套逻辑。
+- **macOS 真透明与浮窗 peer 同步（v3.5.0 补充）**：VST3 / AU 插件态切换真透明时保留 GL 上下文（不误卸载）；macOS 浮动窗口切换透明背景时在 `syncBackdropTransparency` 中以防递归标志 `syncingBackdropPeer_` 安全重建透明 `ComponentPeer`。
+
+### 1.2.1 GL 折线抗锯齿与渲染状态守卫（v3.5.0 补充）
+
+- **急弯折线圆角弧帽 & 胶囊 AA**：`GlDirectModuleBase::appendStyledPolyline` 对急弯/锐峰（`segDot < 0.70`，≥45°）放弃斜接拉伸（旧 `miterScale` 会把锐峰捏扁成 0px 并拉出 2.22× 飞刺），改用恒定法向宽度平切端面 + 外侧圆角弧帽；示波器波形主线进一步采用真连续 X 采样点（`buildWaveSamplePoints`）+ 2-pass Partition-of-Unity 胶囊抗锯齿（`appendCapsulePolylineGl`），消除慢放锐峰明暗闪烁。
+- **跨驱动 GL 状态守卫（macOS Core Profile 关键）**：`GlDirectRenderer` 在 `glTexImage2D` / 增量 `glTexSubImage2D` 上传前经 `ScopedUnpackReset` 保存并复位 `GL_UNPACK_ALIGNMENT` / `GL_UNPACK_ROW_LENGTH`（非 GLES）；`GlToyRenderer` 的 `GlStateGuard` 同步保存/恢复 `GL_DRAW_FRAMEBUFFER_BINDING` / `GL_READ_FRAMEBUFFER_BINDING` 与 `GL_FRAMEBUFFER_SRGB`，绝不假定外部渲染结束时 FBO 0 或 unpack 参数处于默认值。
 
 ### 1.3 Windows 60Hz 帧节奏与多窗口渲染线程隔离（Patch 0010 + `VBlankPacer`）
 
@@ -73,11 +79,16 @@
   - 存在嵌入态 Milkdrop 时，通过 `startMilkdropPresetScanAsync()` 在后台线程用 `RangedDirectoryIterator` 扫盘排序；若 GL 首帧先于扫描完成，用 `findFastInitialMilkdropPresetPath()` 在 `<0.5ms` 内单步加载首个/目标预设出首帧，扫描就绪后由 `source/ui/MilkdropPresetIndex.h`（纯 C++17 `reconcileLoadedPresetIndex`）在锁外无损对账真实索引并消费在途 `jump/delta/random`（启动保存索引仅作无用户交互时的兜底，绝不吞掉用户在扫描窗口内的手动点击）。
   - 扫描线程启停与 `ToggleLibrary`/`Rescan` 同步重扫统一串行在 `milkdrop_scan_lifecycle_mutex_` 下（worker 线程绝不获取该锁，保证持锁 `join()` 无死锁，彻底消除跨线程对 `joinable std::thread` 并发赋值触发 `std::terminate()`），析构由原子 `editorBeingDestructed` + `milkdrop_scan_shutdown_` 双重封门并在 `openGLContext.detach()` 前后安全回收。
 - **嵌入态跳过无效 30Hz 组件标脏**：Windows 嵌入态（`!isFloating && !attached`）动画帧由 `onFrame() → RequestGlFrame()` 驱动，`GLView::timerCallback()` 仅在首次就绪、聚焦态 / 透明显隐 / 收藏库态 / `lastSwitchMs` / `1.2s` 切换提示条或聚焦时预设索引与总数变化时才调用 `owner_.repaint()`；展开的 5 个子面板（Auto / Color / Effects / Wave / Tweak）的悬停高亮改由 `mouseMove` / `mouseExit` 按需触发 `repaint()`，空闲时零额外组件重绘。
+- **macOS 专项兼容（v3.5.0 补充）**：
+  - **GLSL 1.50 着色器源码（含注释）必须纯 ASCII**：Apple OpenGL 驱动遇 UTF-8 非 ASCII 注释字符会拒绝编译；`MilkdropTintPass` 等内联 shader 一律使用纯 ASCII 注释，且显式绑定 `aPos` 顶点属性并在关键绘制节点清排 `glGetError()`。
+  - **路径统一为 `~/Library/Application Support/Y2Kmeter/`**：JUCE `userApplicationDataDirectory` 在 macOS 返回 `~/Library`，须显式拼 `Application Support`（与 `ThemeLibrary` / `UiPrefs` 对齐）；对旧版 `~/Library/Y2Kmeter/milkdrop_presets[_like]` 保留只读兜底与一次性无损迁移收藏库（`std::call_once`）。`ProjectMApi` 定位 dylib 从 `Contents/MacOS/<bin>` 向上两级到 `Contents/` 再进 `Frameworks/libprojectM-4.dylib`。
+  - **Retina 2× `CaptureLastFrame()`**：截帧回读须按 `glGetIntegerv(GL_VIEWPORT)` 物理像素尺寸进行，避免 2× 屏只截到左下四分之一。
 - Milkdrop 静音 PCM 用静态只读数组（免每帧 16KB 堆分配清零）。
 
 ## 4. 着色器文本
 
 - JUCE `translate*ShaderToV3` 只做"文本追加 + 关键字替换"，**不替换已有的 `#version`**；喂已带 `#version` 的源会双 `#version`。要复用翻译，先剥掉源里的版本行。
+- 内联 GLSL 源码（含注释）保持**纯 ASCII**，避免 macOS Apple OpenGL 驱动解析 UTF-8 注释失败。
 - GL 后处理/着色器类资源初始化失败**必须留日志**（否则功能整体消失而 UI 无提示，bug 潜伏整版本）。
 
 ## 5. 文本绘制
@@ -90,6 +101,7 @@
 - **图标字符走 `SymbolGlyphs::drawIconGlyph`**：按字形**轮廓墨迹**居中。注意 `GlyphArrangement::getBoundingBox` / `PositionedGlyph::getBounds` 返回的是**行框**（advance × ascent+descent），拿它做"居中"等于没居中（`_` 依旧贴底、`*` 依旧顶天）；真实墨迹必须 `PositionedGlyph::createPath(path)` 后取 `path.getBounds()`。
 - 徽标 / 标题这类"整张位图"摆放：对齐的是位图里的**文字排版框**（`StaticText::boxTop / boxHeight`），不是整张位图 —— 位图底部多留 1px，居中整图会让文字永远高 1px。
 - **自适应字号（按可用宽度逐轮缩字号）必须缓存结果**（`SystemMonitorModule` 的 `fitFont`）：每次绘制 5 轮 `GlyphArrangement::getStringWidth`，在低频组件上会被连带重绘放大到每帧数十次。同理，分段描边能合并成一条 Path 就合并（同色同 alpha 的段互不重叠时结果完全一致）。
+- **自由文本输入（便签等）走 `PinkXP::getNoteFont(height)`**（v3.5.0 补充）：显式挂接 `Hiragino Sans GB` 等非 PingFang CJK 回退族，规避 macOS JUCE 8 + CoreText 下 `PingFang SC` 中文渲染空白回归。
 
 ## 6. Milkdrop 效果系统（v2.6.x 起，详见 PROJECT_OVERVIEW.md §3.4）
 

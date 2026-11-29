@@ -55,7 +55,10 @@
 
 - 恢复紧凑预设（如 `horizontal bar`）前先 `prepareConstrainerForWindowRestore(w,h)` 放宽 constrainer min/max —— 否则默认 `minH=420` 会在 `setBounds` 阶段把低高度存档夹大。
 - 改版本号后增量构建不重写 `*_resources.rc`（见 build-toolchain.md）。
-- **macOS 原生全屏的几何存档（v3.4.3 bug3）**：布局坐标是按退出时的 canvas 存的，几何必须存同一尺寸 —— `saveMainWindowBounds()` 在全屏态直接把当前（全屏）矩形写进 `window.*`（旧实现跳过写入、保留上一次的小窗口尺寸 → 重启后模块全挤在上方）。同时 `restoreMainWindowBounds()` 在 `window.nativeFullScreen=1` 时**跳过**旧几何恢复（本次启动会进全屏，小窗口只会闪一下）。
+- **Windows 全屏退出/重启防模块挤压（v3.5.0 补充）**：
+  - `ModuleWorkspace::relayoutToolbarOnly()`：仅改变工具栏内容（异步字形加载、语言切换、音源列表刷新）时只重排底部控制栏，跳过模块越界夹紧；
+  - `Editor::beginStartupWindowRestore()` / `endStartupWindowRestore()`（对应 `ModuleWorkspace::startupRestorePending_`）：Standalone 启动从恢复窗口 bounds、挂载桌面到 `callAsync` 恢复伪全屏/原生全屏与 `chromeVisible`（及 Windows stick 会话恢复）全程暂停模块越界夹紧，待最终几何就绪后再解除保护并执行一次最终 `resized()`，根治全屏预设（`Full: Deep Analysis` / `Full: All-in-One`）与手动全屏重启后模块被夹进左上角的问题。
+- **macOS 原生全屏的几何存档与异步同步（v3.4.3 bug3 / v3.5.0 补充）**：布局坐标是按退出时的 canvas 存的，几何必须存同一尺寸 —— `saveMainWindowBounds()` 在全屏态直接把当前（全屏）矩形写进 `window.*`（旧实现跳过写入、保留上一次的小窗口尺寸 → 重启后模块全挤在上方）。同时 `restoreMainWindowBounds()` 在 `window.nativeFullScreen=1` 时**跳过**旧几何恢复（本次启动会进全屏，小窗口只会闪一下）。v3.5.0 进一步将启动恢复、Undo/Redo 撤回窗口几何（`continueRestoreHostWindowStateAfterFullScreen` + `hostWindowRestoreGen_`）、Hide 与 Backdrop 切换全部接入 `nativeFullScreen` 异步轮询，等待系统退出/进入全屏动画稳定后再落地目标尺寸；原生全屏下 `ModulePanel::layoutControlDrawer()` 改用 `disp->safeAreaInsets.subtractedFrom(disp->totalArea)` 替代 `userArea` 计算外部抽屉工作区。
 
 ## 6.1 布局预设与全屏状态（v3.4.3 bug4 / v3.5.0 场景化重构）
 
@@ -72,8 +75,18 @@
 
 ## 6.2 浮动模块窗口的脱离 / 停靠 / 关闭时序（v3.5.0）
 
-- 浮动窗口（`FloatingModuleWindow`）现在运行独立 `OpenGLContext` + `GlDirectRenderer`（详见 `rendering-gl.md` §1）。
+- 浮动窗口（`FloatingModuleWindow`）现在运行独立 `OpenGLContext` + `GlDirectRenderer`（详见 `rendering-gl.md` §1）；macOS 下切换背景透明模式走防递归标记 `syncingBackdropPeer_` + 透明 peer 重建（`syncBackdropTransparency`）。
 - 点击浮动窗口标题栏的「停靠（Pop-out）」或「关闭（×）」按钮时，**不得在 `WM_LBUTTONUP` / `mouseUp` 栈帧内同步销毁窗口或原位覆写 `panel->onPopOutClicked`**：必须先把回调按值拷贝到局部栈变量，再经 `MessageManager::callAsync` + `SafePointer` 统一路由到 `dockFloatingModule()` / `closeFloatingModule()`，停靠前必须 `clearContentComponent()` 解除归属，且支持双击幂等去重。
+
+## 6.3 Standalone 系统托盘与单实例唤醒（v3.5.0 补充）
+
+- **Standalone 专属实现**（`source/standalone/Y2KTrayController.h` + macOS `MacAppLifecycle.h/.mm`，零污染 VST3/AU）：
+  - **托盘图标**：Windows 通过 `GetSystemMetricsForDpi(SM_CXSMICON)` 直接从 EXE 资源 ID 1 提取精确 HiDPI 分辨率的 `icon.ico`（失败回退 `logo_png` 渐进缩图）；macOS 提供 40×40（`20pt @2x`）菜单栏单色模板图标并经 `y2k::maclifecycle::setStatusItemTooltip()` 补齐原生 `NSStatusBarButton` tooltip（JUCE 8.0.12 macOS 留空）。
+  - **配置键与默认值**：`ui.minimizeToTray = false`（`[-]` 默认最小化到任务栏/Dock）、`ui.closeToTray = true`（`[×]` 默认隐藏主窗口到托盘）、`ui.trayHintShown = false`（首次藏入托盘弹一次性 `showInfoBubble` 气泡提示）。
+  - **交互与菜单**：左键单击切换主窗口隐藏/显示（对 Windows `LBUTTONDOWN → LBUTTONDBLCLK` 做 600ms 防抖防止刚唤醒又藏回）；右键菜单包含 `Show Y2Kmeter / Hide to Tray`、`Always on Top`、`Minimize to Tray`、`Close to Tray`、`Quit Y2Kmeter`（真退出绕过 `closeToTray`）。
+- **脱离态浮动模块严格独立**：`floatingWindows_` 绝不进入托盘管线 —— 主窗口隐藏到托盘时，所有已脱离浮窗保持正常可见与渲染；仅当 **0 个浮窗存活**（且非录音中）时进入全待机（`setMainWindowTrayState(true, true)`，暂停音频采集、主帧泵与 GL 消耗）；若藏入托盘期间最后一个浮窗被关闭，经 `onFloatingWindowsChanged` 回调自动转入全待机。
+- **单实例与自重启**：`moreThanOneInstanceAllowed()` 默认返回 `false`，二次启动经 `anotherInstanceStarted()` 唤醒托盘/后台主窗口；导入存档触发自重启时附带 `--y2k-restart-wait` 放行新实例等待旧实例退出释放锁。macOS 启动时设置空 `MenuBarModel`（`setMacMainMenu`）并经 `MacAppLifecycle_mac.mm` 在 `[NSApp delegate]` 上动态挂接 `applicationShouldHandleReopen:hasVisibleWindows:`，确保点击 Dock / Spotlight / Finder 可唤醒藏入托盘的主窗。
+- **边界联动**：Stick 驻留态进托盘时临时释放 AppBar 桌面占位（`stickSuspendedForTray_`），恢复时自动重贴边；真透明与全屏态往返托盘保持原貌；托盘内直接 `Quit` 正确保留隐藏前有效窗口 bounds；`Y2KTrayController` 必须在 `Y2KStandaloneApp::shutdown()` 中**最先销毁**，杜绝进程退出后系统托盘幽灵图标。
 
 ## 7. 相关引用
 

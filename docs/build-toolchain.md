@@ -66,3 +66,9 @@
 - Release 用 `/MT`（静态 CRT，免装 VC redist）；Debug 用 `/MDd`（`MultiThreadedDebugDLL`）。
 - 改 `CMAKE_MSVC_RUNTIME_LIBRARY` 必须删整个 build 目录再 configure（`.rsp` 里已固化 flag）。
 - `juceaide` 的 `MSVC_RUNTIME_LIBRARY` 被 JUCE 硬编码为 target 属性，优先级高于全局，需在 `FetchContent_MakeAvailable(juce)` 之后用 `set_target_properties(juceaide ...)` 覆盖。
+
+## 8. macOS 构建与打包注意点（v3.5.0 补充）
+
+- **AU 目标对齐优化**：`Y2Kmeter_AU` 已纳入统一 LTO/PGO 目标循环（与 `Y2Kmeter_VST3` / `Y2Kmeter_Standalone` 保持一致）。
+- **`POST_BUILD` 注入 ATS 须经 `/bin/sh -c`**：`add_custom_command(... VERBATIM)` 会把 `2>/dev/null || true` 转义为字面参数导致 `PlistBuddy` 失败。需将脚本交给 `/bin/sh -c`，并把 `$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Info.plist` 作为 `$1` 传入，以兼容含空格/中文构建路径并确保增量构建幂等。
+- **Objective-C++ 独立编译单元**：macOS 目标额外编译 `source/standalone/MacAppLifecycle_mac.mm`（挂接 Dock 重开唤醒与原生菜单栏 tooltip，不引入 `JuceHeader.h` 以规避 Carbon `Point`/`Component` 命名冲突，同时兼容 MRC/ARC）。
