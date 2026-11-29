@@ -15,7 +15,8 @@
 //          · Always on Top（勾选态与主窗口置顶状态同步）
 //          · ───
 //          · Minimize to Tray（勾选态，持久化为 ui.minimizeToTray，默认 false）
-//          · Close to Tray（勾选态，持久化为 ui.closeToTray，默认 true）
+//          · Close to Tray（勾选态，Windows 持久化为 ui.closeToTray 默认 true；
+//                           macOS 持久化为 ui.macCloseToTray 默认 false）
 //          · ───
 //          · Quit Y2Kmeter（绕过 Close to Tray 执行真实退出）
 //     4) 首次隐藏到托盘的一次性系统气泡提示（showInfoBubble）。

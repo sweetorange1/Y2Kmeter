@@ -8,6 +8,10 @@
 //     2) setStatusItemTooltip:
 //        直接给 JUCE SystemTrayIconComponent 底层 NSStatusItem 的 button 设置原生 tooltip
 //        （JUCE 8.0.12 在 macOS 上将 SystemTrayIconComponent::setIconTooltip 留空）。
+//     3) installFullScreenTransitionTracker / isWindowInFullScreenTransition:
+//        跟踪 NSWindow 原生全屏进入/退出动画。AppKit 在动画一开始就切换
+//        NSWindowStyleMaskFullScreen 位，仅凭 isFullScreen() 判断会在动画进行中
+//        误判「已退出全屏」；此时 orderOut / miniaturize 会被 AppKit 静默忽略。
 // ==========================================================
 
 #pragma once
@@ -21,10 +25,14 @@ namespace y2k::maclifecycle
 void installDockReopenHandler (std::function<void()> onReopen);
 void uninstallDockReopenHandler();
 void setStatusItemTooltip (void* statusItemHandle, const char* utf8Tooltip);
+void installFullScreenTransitionTracker();
+bool isWindowInFullScreenTransition (void* nativeViewHandle);
 #else
 inline void installDockReopenHandler (std::function<void()>) {}
 inline void uninstallDockReopenHandler() {}
 inline void setStatusItemTooltip (void*, const char*) {}
+inline void installFullScreenTransitionTracker() {}
+inline bool isWindowInFullScreenTransition (void*) { return false; }
 #endif
 
 } // namespace y2k::maclifecycle

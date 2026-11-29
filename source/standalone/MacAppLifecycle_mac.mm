@@ -13,6 +13,7 @@
 
 #include <cstdio>
 #include <mutex>
+#include <unordered_map>
 
 namespace y2k::maclifecycle
 {
@@ -22,6 +23,46 @@ namespace
     std::function<void()> gReopenCallback;
     IMP                   gOriginalReopenImp = nullptr;
     bool                  gHookInstalled     = false;
+
+    // 原生全屏过渡跟踪（仅主线程访问：NSWindow 全屏通知均在主线程投递）
+    //   key = NSWindow*，value = 过渡开始时间（CFAbsoluteTime）。
+    //   AppKit 没有「进入/退出失败」通知，超过 kFsTransitionMaxSec 视为过渡已结束，防止状态永久卡住。
+    constexpr double                            kFsTransitionMaxSec = 3.0;
+    std::unordered_map<const void*, double>     gFsTransitions;
+    bool                                        gFsTrackerInstalled = false;
+    NSMutableArray*                             gFsObserverTokens   = nil;
+
+    const void* windowKey (NSWindow* window)
+    {
+       #if __has_feature(objc_arc)
+        return (__bridge const void*) window;
+       #else
+        return static_cast<const void*> (window);
+       #endif
+    }
+
+    void addFsObserver (NSNotificationName name, bool transitionStarts)
+    {
+        id token = [[NSNotificationCenter defaultCenter]
+                        addObserverForName: name
+                                    object: nil
+                                     queue: nil
+                                usingBlock: ^(NSNotification* note)
+                                {
+                                    id obj = [note object];
+                                    if (! [obj isKindOfClass: [NSWindow class]])
+                                        return;
+
+                                    const void* key = windowKey ((NSWindow*) obj);
+                                    if (transitionStarts)
+                                        gFsTransitions[key] = CFAbsoluteTimeGetCurrent();
+                                    else
+                                        gFsTransitions.erase (key);
+                                }];
+
+        if (token != nil)
+            [gFsObserverTokens addObject: token];
+    }
 
     BOOL y2kApplicationShouldHandleReopen (id self,
                                            SEL _cmd,
@@ -146,6 +187,56 @@ void setStatusItemTooltip (void* statusItemHandle, const char* utf8Tooltip)
                             ? [NSString stringWithUTF8String: utf8Tooltip]
                             : nil;
         [button setToolTip: tip];
+    }
+}
+
+void installFullScreenTransitionTracker()
+{
+    if (gFsTrackerInstalled)
+        return;
+
+    @autoreleasepool
+    {
+        gFsObserverTokens = [[NSMutableArray alloc] init];
+
+        addFsObserver (NSWindowWillEnterFullScreenNotification, true);
+        addFsObserver (NSWindowWillExitFullScreenNotification,  true);
+        addFsObserver (NSWindowDidEnterFullScreenNotification,  false);
+        addFsObserver (NSWindowDidExitFullScreenNotification,   false);
+        addFsObserver (NSWindowWillCloseNotification,           false);
+
+        gFsTrackerInstalled = true;
+    }
+}
+
+bool isWindowInFullScreenTransition (void* nativeViewHandle)
+{
+    if (nativeViewHandle == nullptr || gFsTransitions.empty())
+        return false;
+
+    @autoreleasepool
+    {
+       #if __has_feature(objc_arc)
+        NSView* view = (__bridge NSView*) nativeViewHandle;
+       #else
+        NSView* view = static_cast<NSView*> (nativeViewHandle);
+       #endif
+
+        NSWindow* window = [view window];
+        if (window == nil)
+            return false;
+
+        const auto it = gFsTransitions.find (windowKey (window));
+        if (it == gFsTransitions.end())
+            return false;
+
+        if (CFAbsoluteTimeGetCurrent() - it->second > kFsTransitionMaxSec)
+        {
+            gFsTransitions.erase (it);
+            return false;
+        }
+
+        return true;
     }
 }
 

@@ -496,6 +496,16 @@ public:
     // 未挂载时直接走 JUCEApplicationBase::systemRequestedQuit()。
     std::function<void()> onCloseButtonPressed;
 
+    // 最小化状态变化钩子（macOS：从原生全屏最小化后，还原时重新进入原生全屏）
+    std::function<void (bool isNowMinimised)> onMinimisationChanged;
+
+    void minimisationStateChanged (bool isNowMinimised) override
+    {
+        juce::DocumentWindow::minimisationStateChanged (isNowMinimised);
+        if (onMinimisationChanged)
+            onMinimisationChanged (isNowMinimised);
+    }
+
     // 用户点击系统任务栏"关闭"/ Alt+F4 / Editor 上的关闭按钮最终都会走这里
     void closeButtonPressed() override
     {
@@ -915,9 +925,19 @@ public:
                     {
                         handleWindowCloseRequested();
                     };
+                   #if JUCE_MAC
+                    y2kEditor->onMinimiseToDockRequested = [this]()
+                    {
+                        minimiseMainWindowToDock();
+                    };
+                    mainWindow->onMinimisationChanged = [this] (bool isNowMinimised)
+                    {
+                        handleMainWindowMinimisationChanged (isNowMinimised);
+                    };
+                   #endif
 
                     minimizeToTray_ = getUserSettings().getBoolValue ("ui.minimizeToTray", false);
-                    closeToTray_    = getUserSettings().getBoolValue ("ui.closeToTray",    true);
+                    closeToTray_    = getUserSettings().getBoolValue (kCloseToTrayKey,     kCloseToTrayDefault);
                     trayHintShown_  = getUserSettings().getBoolValue ("ui.trayHintShown",  false);
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
@@ -1066,6 +1086,9 @@ public:
             // macOS：拦截 Dock 图标 / Spotlight / Finder 点击事件（applicationShouldHandleReopen），
             // 确保主窗口藏入菜单栏托盘后点击 Dock 图标可立即恢复并置前。
             {
+                // 跟踪原生全屏进入/退出动画：退出动画期间 orderOut / miniaturize 会被 AppKit 忽略
+                y2k::maclifecycle::installFullScreenTransitionTracker();
+
                 auto alive = aliveFlag_;
                 y2k::maclifecycle::installDockReopenHandler ([this, alive]()
                 {
@@ -1258,6 +1281,7 @@ public:
             backdropFsCancel_->store (true, std::memory_order_release);
             backdropFsCancel_.reset();
         }
+        cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
         y2k::maclifecycle::uninstallDockReopenHandler();
        #endif
@@ -1627,8 +1651,10 @@ private:
         //     导致"全屏中直接退出"后重启永远回到小窗口（用户看到的正是
         //     布局按全屏铺好后下边被裁掉一截）。启动时由 initialise() 在
         //     窗口上屏后按该值重新进入原生全屏。
+        const bool minimisedFromNativeFs = wasNativeFullScreenBeforeMinimise_ && ! hiddenInTray_;
         const bool wasNativeFullScreen = mainWindow->isFullScreen()
-            || ((hiddenInTray_ || pendingHideAfterFullScreenExit_) && wasNativeFullScreenBeforeTray_);
+            || ((hiddenInTray_ || pendingHideAfterFullScreenExit_) && wasNativeFullScreenBeforeTray_)
+            || minimisedFromNativeFs;
         getUserSettings().setValue ("window.nativeFullScreen", wasNativeFullScreen ? 1 : 0);
 
         // ★ bug3 修复：全屏中退出时，模块布局是按"整屏 canvas"存的，几何也必须存
@@ -1641,7 +1667,9 @@ private:
         {
             const auto b = (mainWindow->isFullScreen() && mainWindow->isVisible())
                                ? mainWindow->getBounds()
-                               : (preTrayBoundsValid_ ? preTrayMainWindowBounds_ : mainWindow->getBounds());
+                               : (minimisedFromNativeFs && preMinimiseFsBoundsValid_)
+                                     ? preMinimiseFsBounds_
+                                     : (preTrayBoundsValid_ ? preTrayMainWindowBounds_ : mainWindow->getBounds());
             if (b.getWidth() >= 64 && b.getHeight() >= 32)
             {
                 auto& s = getUserSettings();
@@ -1776,6 +1804,12 @@ private:
         //   不影响「长跑选手 / 深潜」仍在使用的 runtimeSeconds / presetCount）。
         s.removeValue ("steam.topmostSeconds");
 
+       #if JUCE_MAC
+        // macOS 的 Close-to-Tray 改用独立键 ui.macCloseToTray（默认 false，× 即退出）；
+        //   清掉旧版写入的 ui.closeToTray（其默认 true 会让 × 只把窗口藏进菜单栏）。
+        s.removeValue ("ui.closeToTray");
+       #endif
+
         // ---- 2) 清除本版本管理的 key —— 随后会由保存函数写入最新值 ----
         //   ★ v2.9.9 补充：window.* / window.fullscreen 已从本名单移出。
         //     原因：本函数先删、saveMainWindowBounds 后写，而后者在
@@ -1790,7 +1824,7 @@ private:
             "ui.chromeVisible",
             "ui.alwaysOnTop",
             "ui.minimizeToTray",
-            "ui.closeToTray",
+            kCloseToTrayKey,
             "ui.trayHintShown",
             "ui.fpsLimit",
             "ui.fftSize",
@@ -2067,7 +2101,7 @@ private:
 
         // 系统托盘偏好：最小化/关闭行为与首次托盘气泡提示标记
         s.setValue ("ui.minimizeToTray", minimizeToTray_);
-        s.setValue ("ui.closeToTray",    closeToTray_);
+        s.setValue (kCloseToTrayKey,     closeToTray_);
         s.setValue ("ui.trayHintShown",  trayHintShown_);
 
         // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序 的判定
@@ -3197,10 +3231,72 @@ private:
                                        std::shared_ptr<std::atomic<bool>> cancelToken,
                                        std::function<void()> onDone)
     {
+        pollMainWindowUntil ([this, wantFullScreen]() { return isMainWindowFullScreenSettled (wantFullScreen); },
+                             timeoutMs, std::move (cancelToken), std::move (onDone));
+    }
+
+    // 主窗口是否处于原生全屏进入/退出动画中（AppKit 在动画开始时即切换 styleMask，
+    // 仅靠 isFullScreen() 会在动画中途误判到达目标态）
+    bool isMainWindowInFullScreenTransition() const
+    {
+        return mainWindow != nullptr
+            && y2k::maclifecycle::isWindowInFullScreenTransition (mainWindow->getWindowHandle());
+    }
+
+    bool isMainWindowFullScreenSettled (bool wantFullScreen) const
+    {
+        return mainWindow != nullptr
+            && mainWindow->isFullScreen() == wantFullScreen
+            && ! isMainWindowInFullScreenTransition();
+    }
+
+    // 退出原生全屏并等待 windowDidExitFullScreen 之后再执行 onDone。
+    //   动画期间调用 orderOut（setVisible(false)）/ miniaturize 会被 AppKit 静默忽略，
+    //   表现为「窗口缩回小窗但未隐藏、Editor 已进入托盘待机导致画面卡死」。
+    //   若请求时恰逢另一段全屏动画（AppKit 会忽略 toggle），先等其结束再补发一次退出。
+    void exitNativeFullScreenThen (std::shared_ptr<std::atomic<bool>> cancel,
+                                   std::function<void()> onDone,
+                                   int retriesLeft = 1)
+    {
         if (shuttingDown_ || mainWindow == nullptr)
             return;
 
-        if (mainWindow->isFullScreen() == wantFullScreen)
+        auto alive = aliveFlag_;
+
+        if (isMainWindowInFullScreenTransition())
+        {
+            pollMainWindowUntil ([this]() { return ! isMainWindowInFullScreenTransition(); },
+                                 3500, cancel,
+                                 [this, alive, cancel, onDone = std::move (onDone), retriesLeft]() mutable
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_ || mainWindow == nullptr)
+                    return;
+                if (mainWindow->isFullScreen() && retriesLeft > 0)
+                {
+                    exitNativeFullScreenThen (cancel, std::move (onDone), retriesLeft - 1);
+                    return;
+                }
+                if (onDone)
+                    onDone();
+            });
+            return;
+        }
+
+        if (mainWindow->isFullScreen())
+            mainWindow->setFullScreen (false);
+
+        pollForNativeFullScreenState (false, 2500, std::move (cancel), std::move (onDone));
+    }
+
+    void pollMainWindowUntil (std::function<bool()> condition,
+                              int timeoutMs,
+                              std::shared_ptr<std::atomic<bool>> cancelToken,
+                              std::function<void()> onDone)
+    {
+        if (shuttingDown_ || mainWindow == nullptr)
+            return;
+
+        if (condition())
         {
             if (onDone)
                 onDone();
@@ -3212,7 +3308,7 @@ private:
             Y2KStandaloneApp*                  app = nullptr;
             std::shared_ptr<std::atomic<bool>> alive;
             std::shared_ptr<std::atomic<bool>> cancel;
-            bool                               wantFs = false;
+            std::function<bool()>              cond;
             double                             deadlineMs = 0.0;
             std::function<void()>              done;
 
@@ -3225,7 +3321,7 @@ private:
                 if (app == nullptr || app->shuttingDown_ || app->mainWindow == nullptr)
                     return;
 
-                const bool reached  = (app->mainWindow->isFullScreen() == wantFs);
+                const bool reached  = cond();
                 const bool timedOut = (juce::Time::getMillisecondCounterHiRes() >= deadlineMs);
                 if (reached || timedOut)
                 {
@@ -3243,11 +3339,81 @@ private:
         ctx->app        = this;
         ctx->alive      = aliveFlag_;
         ctx->cancel     = std::move (cancelToken);
-        ctx->wantFs     = wantFullScreen;
+        ctx->cond       = std::move (condition);
         ctx->deadlineMs = juce::Time::getMillisecondCounterHiRes() + (double) timeoutMs;
         ctx->done       = std::move (onDone);
 
         juce::Timer::callAfterDelay (50, [ctx]() { ctx->step(); });
+    }
+
+    // 标题栏 [-]（未启用 Minimize to Tray）：AppKit 在原生全屏中会忽略 miniaturize:，
+    // 因此先退出全屏、等动画结束再最小化到 Dock，并记录标记以便还原时重新进入原生全屏。
+    void minimiseMainWindowToDock()
+    {
+        if (shuttingDown_ || mainWindow == nullptr)
+            return;
+        if (hiddenInTray_ || pendingHideAfterFullScreenExit_ || minimiseFsCancel_ != nullptr)
+            return;
+
+        const bool inTransition = isMainWindowInFullScreenTransition();
+        if (! mainWindow->isFullScreen() && ! inTransition)
+        {
+            mainWindow->setMinimised (true);
+            return;
+        }
+
+        if (mainWindow->isFullScreen() && ! inTransition)
+        {
+            const auto fsBounds = mainWindow->getBounds();
+            if (fsBounds.getWidth() >= 64 && fsBounds.getHeight() >= 32)
+            {
+                preMinimiseFsBounds_      = fsBounds;
+                preMinimiseFsBoundsValid_ = true;
+            }
+        }
+        wasNativeFullScreenBeforeMinimise_ = mainWindow->isFullScreen();
+
+        auto cancel = std::make_shared<std::atomic<bool>> (false);
+        minimiseFsCancel_ = cancel;
+
+        exitNativeFullScreenThen (cancel, [this]()
+        {
+            minimiseFsCancel_.reset();
+            if (shuttingDown_ || mainWindow == nullptr || hiddenInTray_)
+                return;
+            mainWindow->setMinimised (true);
+        });
+    }
+
+    void cancelPendingMinimiseFromFullScreen()
+    {
+        if (minimiseFsCancel_ != nullptr)
+        {
+            minimiseFsCancel_->store (true, std::memory_order_release);
+            minimiseFsCancel_.reset();
+        }
+    }
+
+    void handleMainWindowMinimisationChanged (bool isNowMinimised)
+    {
+        if (isNowMinimised || shuttingDown_ || ! wasNativeFullScreenBeforeMinimise_)
+            return;
+
+        wasNativeFullScreenBeforeMinimise_ = false;
+        preMinimiseFsBoundsValid_          = false;
+
+        // 等 deminiaturize 动画收尾后再重进原生全屏（动画中 toggleFullScreen 会被忽略）
+        auto alive = aliveFlag_;
+        juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
+        juce::Timer::callAfterDelay (150, [this, alive, safeWindow]()
+        {
+            if (! alive->load (std::memory_order_acquire) || shuttingDown_ || hiddenInTray_
+                || pendingHideAfterFullScreenExit_ || safeWindow == nullptr)
+                return;
+            if (safeWindow->isMinimised() || safeWindow->isFullScreen() || isMainWindowInFullScreenTransition())
+                return;
+            safeWindow->setFullScreen (true);
+        });
     }
    #endif
 
@@ -3267,19 +3433,35 @@ private:
             backdropFsCancel_.reset();
         }
 
-        // macOS 原生全屏：直接 [window orderOut:nil] 会在 Mission Control 遗留黑屏空 Space，
-        // 必须先退出原生全屏并等待动画完成，再隐藏主窗口；同时记录标志以便恢复时重进全屏，
-        // 以及在托盘内直接 Quit 时保留 window.nativeFullScreen=1。
-        if (mainWindow->isFullScreen())
+        // 若正处于「全屏 → 最小化」流程中，改为藏入托盘，并继承"还原时重进全屏"的标记与几何
+        const bool wasMinimisingFromFs = wasNativeFullScreenBeforeMinimise_;
+        cancelPendingMinimiseFromFullScreen();
+        if (wasMinimisingFromFs && preMinimiseFsBoundsValid_)
         {
-            const auto fsBounds = mainWindow->getBounds();
-            if (fsBounds.getWidth() >= 64 && fsBounds.getHeight() >= 32)
+            preTrayMainWindowBounds_ = preMinimiseFsBounds_;
+            preTrayBoundsValid_      = true;
+        }
+        wasNativeFullScreenBeforeMinimise_ = false;
+        preMinimiseFsBoundsValid_          = false;
+
+        // macOS 原生全屏：直接 [window orderOut:nil] 会在 Mission Control 遗留黑屏空 Space，
+        // 且全屏动画期间 orderOut 会被 AppKit 忽略（窗口缩回小窗但不隐藏、画面卡死）；
+        // 必须先退出原生全屏并等待 windowDidExitFullScreen，再隐藏主窗口；同时记录标志
+        // 以便恢复时重进全屏，以及在托盘内直接 Quit 时保留 window.nativeFullScreen=1。
+        const bool inTransition = isMainWindowInFullScreenTransition();
+        if (mainWindow->isFullScreen() || inTransition)
+        {
+            if (mainWindow->isFullScreen() && ! inTransition)
             {
-                preTrayMainWindowBounds_ = fsBounds;
-                preTrayBoundsValid_      = true;
+                const auto fsBounds = mainWindow->getBounds();
+                if (fsBounds.getWidth() >= 64 && fsBounds.getHeight() >= 32)
+                {
+                    preTrayMainWindowBounds_ = fsBounds;
+                    preTrayBoundsValid_      = true;
+                }
             }
 
-            wasNativeFullScreenBeforeTray_  = true;
+            wasNativeFullScreenBeforeTray_  = mainWindow->isFullScreen() || wasExitingForBackdrop || wasMinimisingFromFs;
             pendingHideAfterFullScreenExit_ = true;
 
             if (trayHideFsCancel_ != nullptr)
@@ -3287,8 +3469,7 @@ private:
             auto cancel = std::make_shared<std::atomic<bool>> (false);
             trayHideFsCancel_ = cancel;
 
-            mainWindow->setFullScreen (false);
-            pollForNativeFullScreenState (false, 2500, cancel, [this]()
+            exitNativeFullScreenThen (cancel, [this]()
             {
                 pendingHideAfterFullScreenExit_ = false;
                 trayHideFsCancel_.reset();
@@ -3296,7 +3477,7 @@ private:
             });
             return;
         }
-        wasNativeFullScreenBeforeTray_ = wasExitingForBackdrop;
+        wasNativeFullScreenBeforeTray_ = wasExitingForBackdrop || wasMinimisingFromFs;
        #endif
 
         finishHideMainWindowToTray();
@@ -3374,8 +3555,20 @@ private:
             if (cachedEditor != nullptr)
                 cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
             bringMainWindowToForeground();
-            if (reenterFs && ! mainWindow->isFullScreen())
-                mainWindow->setFullScreen (true);
+            if (reenterFs)
+            {
+                // 退出动画可能仍在进行（toggleFullScreen 会被忽略）：等动画结束后再重进全屏
+                auto alive = aliveFlag_;
+                pollMainWindowUntil ([this]() { return ! isMainWindowInFullScreenTransition(); },
+                                     3500, nullptr, [this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_ || mainWindow == nullptr
+                        || hiddenInTray_ || pendingHideAfterFullScreenExit_)
+                        return;
+                    if (! mainWindow->isFullScreen())
+                        mainWindow->setFullScreen (true);
+                });
+            }
             return;
         }
        #endif
@@ -3501,7 +3694,7 @@ private:
 
         closeToTray_ = ! closeToTray_;
         auto& s = getUserSettings();
-        s.setValue ("ui.closeToTray", closeToTray_);
+        s.setValue (kCloseToTrayKey, closeToTray_);
         s.saveIfNeeded();
     }
 
@@ -3566,6 +3759,7 @@ private:
             backdropFsCancel_->store (true, std::memory_order_release);
             backdropFsCancel_.reset();
         }
+        cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
        #endif
 
@@ -3826,10 +4020,20 @@ private:
     // shutdown() 据此跳过 persistAllSettings()，防止清空存档或访问空指针。
     bool                                            initialised_ = false;
 
-    // 系统托盘状态与智能音频待机缓存（默认：[-] 最小化到任务栏，[×] 最小化到托盘）
+    // 系统托盘状态与智能音频待机缓存
+    //   · Windows：[-] 最小化到任务栏，[×] 默认最小化到托盘（ui.closeToTray，默认 true）
+    //   · macOS  ：[-] 最小化到 Dock，  [×] 默认直接退出（ui.macCloseToTray，默认 false），
+    //              遵循 macOS 单窗口应用习惯；用户可在菜单栏图标菜单中改为 Close to Tray。
+   #if JUCE_MAC
+    static constexpr const char*                    kCloseToTrayKey     = "ui.macCloseToTray";
+    static constexpr bool                           kCloseToTrayDefault = false;
+   #else
+    static constexpr const char*                    kCloseToTrayKey     = "ui.closeToTray";
+    static constexpr bool                           kCloseToTrayDefault = true;
+   #endif
     bool                                            hiddenInTray_   = false;
     bool                                            minimizeToTray_ = false;
-    bool                                            closeToTray_    = true;
+    bool                                            closeToTray_    = kCloseToTrayDefault;
     bool                                            trayHintShown_  = false;
     bool                                            preTrayBoundsValid_ = false;
     juce::Rectangle<int>                            preTrayMainWindowBounds_;
@@ -3857,6 +4061,12 @@ private:
     bool                                            pendingHideAfterFullScreenExit_ = false;
     std::shared_ptr<std::atomic<bool>>              trayHideFsCancel_;
     std::shared_ptr<std::atomic<bool>>              backdropFsCancel_;
+
+    // 原生全屏下点 [-]：先退出全屏再 miniaturize；从 Dock 还原时重新进入原生全屏
+    bool                                            wasNativeFullScreenBeforeMinimise_ = false;
+    bool                                            preMinimiseFsBoundsValid_          = false;
+    juce::Rectangle<int>                            preMinimiseFsBounds_;
+    std::shared_ptr<std::atomic<bool>>              minimiseFsCancel_;
    #endif
 
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
