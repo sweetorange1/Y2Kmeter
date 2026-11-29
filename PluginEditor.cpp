@@ -6311,6 +6311,12 @@ void Y2KmeterAudioProcessorEditor::handleMinimiseClicked()
         return;
     }
 
+    if (onMinimiseToDockRequested)
+    {
+        onMinimiseToDockRequested();
+        return;
+    }
+
     if (auto* top = getTopLevelComponent())
     {
         if (auto* peer = top->getPeer())

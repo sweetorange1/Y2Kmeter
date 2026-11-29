@@ -206,7 +206,9 @@ public:
     //   · onMinimizeRequested      : 开启「最小化时隐藏到托盘」后点击标题栏 [-] 隐藏主窗口到托盘
     //   · onCloseRequested         : 点击标题栏 [×] / 隐藏态悬浮 [×] 时走 Close-to-Tray 或真实退出
     //   · isMinimizeToTrayEnabled  : 查询当前 ui.minimizeToTray 状态（默认 false；驱动行为与悬停提示）
-    //   · isCloseToTrayEnabled     : 查询当前 ui.closeToTray 状态（默认 true；驱动悬停提示）
+    //   · isCloseToTrayEnabled     : 查询当前 Close-to-Tray 状态（Windows 默认 true / macOS 默认 false；驱动悬停提示）
+    //   · onMinimiseToDockRequested: 未启用「最小化到托盘」时的标准最小化（macOS 订阅：原生全屏下
+    //                                须先退出全屏再 miniaturize，否则 AppKit 静默忽略）；为空时直接 peer->setMinimised
     //   · onFloatingWindowsChanged : 脱离态浮窗数量变化（弹出/停靠/关闭）时通知 Standalone，
     //                                供「主窗在托盘中且最后一个浮窗关闭」时立即转入全待机（停音频+泵）
     //   · setMainWindowTrayState   : 同步主窗口托盘挂起状态（绝不隐藏/移动/断开任何 floatingWindows_）
@@ -215,6 +217,7 @@ public:
     std::function<void()>    onCloseRequested;
     std::function<bool()>    isMinimizeToTrayEnabled;
     std::function<bool()>    isCloseToTrayEnabled;
+    std::function<void()>    onMinimiseToDockRequested;
     std::function<void(int)> onFloatingWindowsChanged;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
