@@ -38,6 +38,8 @@
 #include "source/ui/GlDirectRenderer.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/toys/GlToyRenderer.h"
+#include "source/ui/GlOpacityPass.h"
+#include "source/ui/WindowClickThrough.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
@@ -967,6 +969,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
 
     // 悬停提示：挂到 glHost_ 内，与模块共享浮窗 OpenGL 合成层，不会被子 GL HWND 遮挡
     tooltip_ = std::make_unique<Y2KTooltipWindow> (&glHost_);
+    glOpacityPass_ = std::make_unique<y2k::ui::GlOpacityPass>();
 }
 
 Y2KmeterAudioProcessorEditor::FloatingModuleWindow::~FloatingModuleWindow()
@@ -1197,8 +1200,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
     }
 }
 
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGLPostComponentBuffer()
+{
+    if (PinkXP::isTransparentBackdrop() && glOpacityPass_ != nullptr)
+        glOpacityPass_->apply (glContext_, PinkXP::getTransparentOpacity());
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 {
+    if (glOpacityPass_ != nullptr)
+        glOpacityPass_->release();
     if (glDirectRenderer_ != nullptr)
         glDirectRenderer_->releaseAll();
 
@@ -1215,15 +1226,30 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparency (bool syncGl)
 {
-    const bool wantTransparent = PinkXP::isTransparentBackdrop();
+    const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+    const bool allowClickThrough = (editor_ == nullptr || ! editor_->isPluginHost);
+    const bool wantClickThrough = allowClickThrough && PinkXP::isClickThroughBackdrop();
    #if JUCE_WINDOWS
     juce::ignoreUnused (syncGl);
-    setBackgroundColour (wantTransparent ? juce::Colours::transparentBlack : PinkXP::face);
-    setOpaque (true); // 严禁触发 WS_EX_LAYERED；由 DWM 硬件 Alpha 合成 OpenGL FBO 0
+    // 直接写 backgroundColourId 而不调用 setBackgroundColour(transparentBlack)，
+    // 防止 JUCE 内部 setOpaque(false) 触发 HWND 销毁重建与慢速 UpdateLayeredWindow。
+    setColour (juce::ResizableWindow::backgroundColourId,
+               wantTransparent ? juce::Colours::transparentBlack : PinkXP::face);
+    if (! isOpaque())
+        setOpaque (true);
     if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
     {
-        y2kApplyWindowsDwmTransparency (hwnd, wantTransparent);
-        transparentDwmApplied_ = wantTransparent;
+        if (wantClickThrough != clickThroughApplied_)
+        {
+            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
+            clickThroughApplied_   = wantClickThrough;
+            transparentDwmApplied_ = wantTransparent;
+        }
+        else if (wantTransparent != transparentDwmApplied_)
+        {
+            y2kApplyWindowsDwmTransparency (hwnd, wantTransparent);
+            transparentDwmApplied_ = wantTransparent;
+        }
     }
    #else
     if (syncingBackdropPeer_)
@@ -1287,6 +1313,29 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         if (syncGl && glEnabledForModule_ && ! glContext_.isAttached())
             attachGlContextIfEligible();
     }
+
+    if (auto* handle = getWindowHandle())
+    {
+        y2k::winutil::applyNativeClickThrough (handle, wantClickThrough, wantTransparent);
+        y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
+        clickThroughApplied_ = wantClickThrough;
+    }
+   #endif
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncTransparentOpacity()
+{
+    const bool wantTransparent = PinkXP::isTransparentBackdrop();
+   #if JUCE_MAC
+    if (auto* handle = getWindowHandle())
+        y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
+   #else
+    if (! wantTransparent)
+        return;
+    if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
+        glContext_.triggerRepaint();
+    if (auto* milk = dynamic_cast<MilkdropModule*> (&module_))
+        milk->repaint();
    #endif
 }
 
@@ -1509,6 +1558,22 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::closeButtonPressed()
 
 bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::keyPressed(
     const juce::KeyPress& key) {
+  // Standalone 聚焦快捷切换：Ctrl+P 在「透明穿底模式 <-> 非绿幕模式」之间往返切换
+  if (editor_ != nullptr && ! editor_->isPluginHost)
+  {
+      const auto mods = key.getModifiers();
+      const int  code = key.getKeyCode();
+      if (mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isShiftDown()
+          && (code == 'P' || code == 'p'))
+      {
+          if (editor_->onCtrlPShortcutPressed)
+          {
+              editor_->onCtrlPShortcutPressed();
+              return true;
+          }
+      }
+  }
+
   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 撤回与重做：转发给主工作区（TextEditor 聚焦时自动让行）
   if (editor_ != nullptr && editor_->getWorkspace() != nullptr
       && editor_->getWorkspace()->handleUndoRedoKeyPress (key))
@@ -1959,8 +2024,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.0 debug"
-                                                                               : "v3.5.0"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.2 debug"
+                                                                               : "v3.5.2"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -2007,7 +2072,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.0";
+        const juce::String versionBase = "v3.5.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -3360,6 +3425,21 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
            #endif
         }
         syncEditorChromeAlpha();
+        if (PinkXP::isClickThroughBackdrop())
+        {
+            if (workspace != nullptr)
+                workspace->dismissTransientOverlays();
+            if (tooltipWindow != nullptr)
+                tooltipWindow->hideTip();
+            chromeRevealPoller.stopTimer();
+            if (chromeRevealed)
+                setChromeRevealed (false);
+        }
+        else if (autoHideMode && ! mainWindowHiddenInTray_ && ! chromeRevealPoller.isTimerRunning())
+        {
+            chromeRevealPoller.callback = [this] { updateChromeReveal(); };
+            chromeRevealPoller.startTimerHz (30);
+        }
         invalidateDesktopCache();
         repaint();
 
@@ -3382,6 +3462,28 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                         self->applyLanguageChange();
             });
         }
+    });
+
+    // 透明 / 透明穿底模式整体透明度实时同步（轻量路径：不失效任何静态位图缓存，120 FPS 丝滑拖动）
+    opacitySubToken = PinkXP::subscribeTransparentOpacityChanged ([safe = juce::Component::SafePointer<juce::Component> (this)] (float)
+    {
+        auto* self = dynamic_cast<Y2KmeterAudioProcessorEditor*> (safe.getComponent());
+        if (self == nullptr || self->editorBeingDestructed)
+            return;
+        if (PinkXP::isTransparentBackdrop())
+        {
+            // 拖动透明度滑条时直接立即触发 GL 出帧，保证即便静音/低帧率也能零延迟跟手预览
+            if (self->openGLContext.isAttached() && ! self->mainWindowHiddenInTray_)
+                self->openGLContext.triggerRepaint();
+           #if ! JUCE_WINDOWS
+            if (auto* top = self->getTopLevelComponent())
+                if (auto* handle = top->getWindowHandle())
+                    y2k::winutil::applyNativeWindowOpacity (handle, true, PinkXP::getTransparentOpacity());
+           #endif
+        }
+        for (auto& wnd : self->floatingWindows_)
+            if (wnd != nullptr)
+                wnd->syncTransparentOpacity();
     });
 
     // 应用默认主题（会把全局配色重写一次，确保状态一致）
@@ -3433,6 +3535,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     Y2K_LOG ("[boot] ToyDirector create begin");
     toyDirector = std::make_unique<ToyDirector> (*this, *workspace, processor.getAnalyserHub());
     glToyRenderer_ = std::make_unique<y2ktoy::GlToyRenderer>();
+    glOpacityPass_ = std::make_unique<y2k::ui::GlOpacityPass>();
     Y2K_LOG ("[boot] ToyDirector created");
 
     // Toybox 档位改为「连续互动自动升级」：启动时恒为 Chill，
@@ -3901,6 +4004,12 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     {
         PinkXP::unsubscribeChromaRevealChanged (chromaRevealSubToken);
         chromaRevealSubToken = 0;
+    }
+
+    if (opacitySubToken != 0)
+    {
+        PinkXP::unsubscribeTransparentOpacityChanged (opacitySubToken);
+        opacitySubToken = 0;
     }
 
     if (themeSubToken != 0)
@@ -5329,7 +5438,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.0";
+        const juce::String versionBase = "v3.5.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -5586,6 +5695,20 @@ bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
 {
     if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr)
         return false;
+    if (! editor_.isPluginHost)
+    {
+        const auto mods = key.getModifiers();
+        const int  code = key.getKeyCode();
+        if (mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isShiftDown()
+            && (code == 'P' || code == 'p'))
+        {
+            if (editor_.onCtrlPShortcutPressed)
+            {
+                editor_.onCtrlPShortcutPressed();
+                return true;
+            }
+        }
+    }
     if (editor_.workspace != nullptr && editor_.workspace->handleUndoRedoKeyPress (key))
         return true;
     return false;
@@ -7498,8 +7621,10 @@ void Y2KmeterAudioProcessorEditor::setChromeRevealed (bool shouldReveal)
 
 void Y2KmeterAudioProcessorEditor::updateChromeReveal()
 {
-    if (! autoHideMode)
+    if (! autoHideMode || PinkXP::isClickThroughBackdrop())
     {
+        if (chromeRevealed)
+            setChromeRevealed (false);
         chromeRevealPoller.stopTimer();
         return;
     }
@@ -8212,6 +8337,22 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 }
 
 bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
+  // Standalone 聚焦快捷切换：Ctrl+P 在「透明穿底模式 <-> 非绿幕模式」之间往返切换
+  if (! isPluginHost)
+  {
+      const auto mods = key.getModifiers();
+      const int  code = key.getKeyCode();
+      if (mods.isCtrlDown() && ! mods.isAltDown() && ! mods.isShiftDown()
+          && (code == 'P' || code == 'p'))
+      {
+          if (onCtrlPShortcutPressed)
+          {
+              onCtrlPShortcutPressed();
+              return true;
+          }
+      }
+  }
+
   // ---- 全局撤回 / 重做：Ctrl(⌘)+Z / Ctrl(⌘)+Shift+Z / Ctrl+Y ----
   if (workspace != nullptr && workspace->handleUndoRedoKeyPress (key))
     return true;
@@ -10483,14 +10624,15 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPreLock()
 // ================================================================
 void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
 {
-  if (toyDirector == nullptr || glToyRenderer_ == nullptr)
-    return;
+  if (toyDirector != nullptr && glToyRenderer_ != nullptr
+      && toyDirector->isGlToyActive() && toyDirector->hasActiveGlToyFrame())
+  {
+    if (! glToyRenderer_->render (*toyDirector, openGLContext))
+      toyDirector->setGlToyHostActive (false);
+  }
 
-  if (! toyDirector->isGlToyActive() || ! toyDirector->hasActiveGlToyFrame())
-    return;
-
-  if (! glToyRenderer_->render (*toyDirector, openGLContext))
-    toyDirector->setGlToyHostActive (false);
+  if (PinkXP::isTransparentBackdrop() && glOpacityPass_ != nullptr)
+    glOpacityPass_->apply (openGLContext, PinkXP::getTransparentOpacity());
 }
 
 void Y2KmeterAudioProcessorEditor::renderOpenGL() {
@@ -11021,6 +11163,8 @@ void Y2KmeterAudioProcessorEditor::openGLContextClosing() {
 
   if (glToyRenderer_ != nullptr)
     glToyRenderer_->releaseResources();
+  if (glOpacityPass_ != nullptr)
+    glOpacityPass_->release();
 
   if (toyDirector != nullptr)
     toyDirector->setGlToyHostActive (false);

@@ -9,6 +9,7 @@
 #if defined (__APPLE__)
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <objc/runtime.h>
 
 #include <cstdio>
@@ -31,6 +32,71 @@ namespace
     std::unordered_map<const void*, double>     gFsTransitions;
     bool                                        gFsTrackerInstalled = false;
     NSMutableArray*                             gFsObserverTokens   = nil;
+
+    // 免辅助功能授权的系统级全局热键（Carbon RegisterEventHotKey: Ctrl+P）
+    std::mutex            gHotKeyMutex;
+    std::function<void()> gHotKeyCallback;
+    EventHandlerRef       gHotKeyHandlerRef = nullptr;
+    EventHotKeyRef        gHotKeyRef        = nullptr;
+
+    OSStatus y2kCarbonHotKeyHandler (EventHandlerCallRef, EventRef event, void*)
+    {
+        EventHotKeyID hkId {};
+        if (GetEventParameter (event, kEventParamDirectObject, typeEventHotKeyID,
+                               nullptr, sizeof (hkId), nullptr, &hkId) != noErr)
+            return eventNotHandledErr;
+
+        if (hkId.signature != 'Y2KM' || hkId.id != 1)
+            return eventNotHandledErr;
+
+        std::function<void()> cb;
+        {
+            std::lock_guard<std::mutex> lock (gHotKeyMutex);
+            cb = gHotKeyCallback;
+        }
+        if (cb)
+        {
+            dispatch_async (dispatch_get_main_queue(), ^
+            {
+                cb();
+            });
+        }
+        return noErr;
+    }
+
+    NSWindow* resolveNSWindow (void* nativeViewHandle)
+    {
+        if (nativeViewHandle == nullptr)
+            return nil;
+       #if __has_feature(objc_arc)
+        id obj = (__bridge id) nativeViewHandle;
+       #else
+        id obj = static_cast<id> (nativeViewHandle);
+       #endif
+        if ([obj isKindOfClass: [NSWindow class]])
+            return (NSWindow*) obj;
+        if ([obj isKindOfClass: [NSView class]])
+            return [(NSView*) obj window];
+        return nil;
+    }
+
+    void applyIgnoresMouseRecursive (NSWindow* window, BOOL ignore)
+    {
+        if (window == nil)
+            return;
+        [window setIgnoresMouseEvents: ignore];
+        for (NSWindow* child in [window childWindows])
+            applyIgnoresMouseRecursive (child, ignore);
+    }
+
+    void applyOpacityRecursive (NSWindow* window, CGFloat alpha)
+    {
+        if (window == nil)
+            return;
+        [window setAlphaValue: alpha];
+        for (NSWindow* child in [window childWindows])
+            applyOpacityRecursive (child, alpha);
+    }
 
     const void* windowKey (NSWindow* window)
     {
@@ -238,6 +304,82 @@ bool isWindowInFullScreenTransition (void* nativeViewHandle)
 
         return true;
     }
+}
+
+void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore)
+{
+    @autoreleasepool
+    {
+        if (NSWindow* window = resolveNSWindow (nativeViewHandle))
+            applyIgnoresMouseRecursive (window, ignore ? YES : NO);
+    }
+}
+
+void setWindowOpacity (void* nativeViewHandle, float opacity)
+{
+    @autoreleasepool
+    {
+        if (NSWindow* window = resolveNSWindow (nativeViewHandle))
+        {
+            const CGFloat clamped = (opacity < 0.15f) ? 0.15 : ((opacity > 1.0f) ? 1.0 : (CGFloat) opacity);
+            applyOpacityRecursive (window, clamped);
+        }
+    }
+}
+
+bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered)
+{
+    unregisterGlobalClickThroughHotkey();
+
+    {
+        std::lock_guard<std::mutex> lock (gHotKeyMutex);
+        gHotKeyCallback = std::move (onTriggered);
+    }
+
+    EventTypeSpec spec {};
+    spec.eventClass = kEventClassKeyboard;
+    spec.eventKind  = kEventHotKeyPressed;
+
+    if (InstallApplicationEventHandler (&y2kCarbonHotKeyHandler, 1, &spec, nullptr, &gHotKeyHandlerRef) != noErr)
+    {
+        gHotKeyHandlerRef = nullptr;
+        return false;
+    }
+
+    EventHotKeyID hkId {};
+    hkId.signature = 'Y2KM';
+    hkId.id        = 1;
+
+    // Ctrl+P（macOS 上不与 Cmd+P 打印冲突，且免辅助功能权限）
+    if (RegisterEventHotKey ((UInt32) kVK_ANSI_P, (UInt32) controlKey, hkId,
+                             GetApplicationEventTarget(), 0, &gHotKeyRef) != noErr)
+    {
+        gHotKeyRef = nullptr;
+        if (gHotKeyHandlerRef != nullptr)
+        {
+            RemoveEventHandler (gHotKeyHandlerRef);
+            gHotKeyHandlerRef = nullptr;
+        }
+        return false;
+    }
+
+    return true;
+}
+
+void unregisterGlobalClickThroughHotkey()
+{
+    if (gHotKeyRef != nullptr)
+    {
+        UnregisterEventHotKey (gHotKeyRef);
+        gHotKeyRef = nullptr;
+    }
+    if (gHotKeyHandlerRef != nullptr)
+    {
+        RemoveEventHandler (gHotKeyHandlerRef);
+        gHotKeyHandlerRef = nullptr;
+    }
+    std::lock_guard<std::mutex> lock (gHotKeyMutex);
+    gHotKeyCallback = {};
 }
 
 } // namespace y2k::maclifecycle

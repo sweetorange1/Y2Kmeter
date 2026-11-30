@@ -27,12 +27,20 @@ void uninstallDockReopenHandler();
 void setStatusItemTooltip (void* statusItemHandle, const char* utf8Tooltip);
 void installFullScreenTransitionTracker();
 bool isWindowInFullScreenTransition (void* nativeViewHandle);
+void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore);
+void setWindowOpacity (void* nativeViewHandle, float opacity);
+bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered);
+void unregisterGlobalClickThroughHotkey();
 #else
 inline void installDockReopenHandler (std::function<void()>) {}
 inline void uninstallDockReopenHandler() {}
 inline void setStatusItemTooltip (void*, const char*) {}
 inline void installFullScreenTransitionTracker() {}
 inline bool isWindowInFullScreenTransition (void*) { return false; }
+inline void setWindowIgnoresMouseEvents (void*, bool) {}
+inline void setWindowOpacity (void*, float) {}
+inline bool registerGlobalClickThroughHotkey (std::function<void()>) { return false; }
+inline void unregisterGlobalClickThroughHotkey() {}
 #endif
 
 } // namespace y2k::maclifecycle

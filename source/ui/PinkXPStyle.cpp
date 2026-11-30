@@ -41,8 +41,9 @@ namespace PinkXP
     static juce::Typeface::Ptr gTypeface;
 
     // 当前视觉风格与背景模式（字体选择依赖 gCurrentSkin，与 gBackdropMode 100% 正交）
-    static SkinId       gCurrentSkin  = SkinId::pinkXP;
-    static BackdropMode gBackdropMode = BackdropMode::normal;
+    static SkinId             gCurrentSkin        = SkinId::pinkXP;
+    static BackdropMode       gBackdropMode       = BackdropMode::normal;
+    static std::atomic<float> gTransparentOpacity { 1.0f };
 
     // 外观代次（主题 / 皮肤 / 配色任一变化 +1）：整组件位图缓存据此整体失效。
     static std::atomic<juce::uint32> gAppearanceGeneration { 1 };
@@ -1971,7 +1972,7 @@ namespace PinkXP
     }
 
     // ==========================================================
-    // 背景模式（Normal / GreenScreen / Transparent）与悬停显露
+    // 背景模式（Normal / GreenScreen / Transparent / TransparentClickThrough）与悬停显露
     // ==========================================================
     BackdropMode getBackdropMode() noexcept { return gBackdropMode; }
 
@@ -1979,11 +1980,17 @@ namespace PinkXP
     {
         switch (raw)
         {
-            case (int) BackdropMode::greenScreen: return BackdropMode::greenScreen;
-            case (int) BackdropMode::transparent: return BackdropMode::transparent;
+            case (int) BackdropMode::greenScreen:             return BackdropMode::greenScreen;
+            case (int) BackdropMode::transparent:             return BackdropMode::transparent;
+            case (int) BackdropMode::transparentClickThrough: return BackdropMode::transparentClickThrough;
             case (int) BackdropMode::normal:
-            default:                              return BackdropMode::normal;
+            default:                                          return BackdropMode::normal;
         }
+    }
+
+    BackdropMode backdropModeForPersistence (BackdropMode mode) noexcept
+    {
+        return (mode == BackdropMode::transparentClickThrough) ? BackdropMode::transparent : mode;
     }
 
     void applyBackdropMode (BackdropMode mode)
@@ -1992,7 +1999,7 @@ namespace PinkXP
             return;
         gBackdropMode = mode;
 
-        if (mode == BackdropMode::normal)
+        if (mode == BackdropMode::normal || mode == BackdropMode::transparentClickThrough)
             releaseChromaHoverTracker();
 
         invalidateDesktopTextureCache();
@@ -2004,9 +2011,70 @@ namespace PinkXP
         return raw == (int) SkinId::greenScreen;
     }
 
-    bool isChromaKeySkin() noexcept       { return gBackdropMode != BackdropMode::normal; }
-    bool isGreenScreenBackdrop() noexcept { return gBackdropMode == BackdropMode::greenScreen; }
-    bool isTransparentBackdrop() noexcept { return gBackdropMode == BackdropMode::transparent; }
+    bool isChromaKeySkin() noexcept        { return gBackdropMode != BackdropMode::normal; }
+    bool isGreenScreenBackdrop() noexcept  { return gBackdropMode == BackdropMode::greenScreen; }
+    bool isTransparentBackdrop() noexcept
+    {
+        return gBackdropMode == BackdropMode::transparent
+            || gBackdropMode == BackdropMode::transparentClickThrough;
+    }
+    bool isClickThroughBackdrop() noexcept { return gBackdropMode == BackdropMode::transparentClickThrough; }
+
+    namespace
+    {
+        struct OpacitySub
+        {
+            int                        token = 0;
+            TransparentOpacityCallback cb;
+        };
+
+        std::vector<OpacitySub>& opacitySubs()
+        {
+            static std::vector<OpacitySub> subs;
+            return subs;
+        }
+
+        int gNextOpacitySubToken = 1;
+    }
+
+    float getTransparentOpacity() noexcept
+    {
+        return gTransparentOpacity.load (std::memory_order_relaxed);
+    }
+
+    void setTransparentOpacity (float opacity)
+    {
+        const float clamped = juce::jlimit (kMinTransparentOpacity, 1.0f, opacity);
+        const float prev    = gTransparentOpacity.load (std::memory_order_relaxed);
+        if (std::abs (clamped - prev) < 1.0e-4f)
+            return;
+
+        gTransparentOpacity.store (clamped, std::memory_order_relaxed);
+
+        const auto snapshot = opacitySubs();
+        for (const auto& s : snapshot)
+            if (s.cb)
+                s.cb (clamped);
+    }
+
+    int subscribeTransparentOpacityChanged (TransparentOpacityCallback cb)
+    {
+        if (! cb)
+            return 0;
+        const int token = gNextOpacitySubToken++;
+        opacitySubs().push_back ({ token, std::move (cb) });
+        return token;
+    }
+
+    void unsubscribeTransparentOpacityChanged (int token)
+    {
+        if (token <= 0)
+            return;
+        auto& subs = opacitySubs();
+        subs.erase (std::remove_if (subs.begin(), subs.end(),
+                                    [token] (const OpacitySub& s) { return s.token == token; }),
+                    subs.end());
+    }
 
     juce::Colour chromaKeyBackdropColour() noexcept
     {
@@ -2023,8 +2091,8 @@ namespace PinkXP
         constexpr float kGate = 0.06f;
         constexpr float kRamp = 0.14f;
 
-        // 透明覆层模式：静音像素真正透明（alpha=0），过渡段平滑拉升 alpha，绝无绿边
-        if (gBackdropMode == BackdropMode::transparent)
+        // 透明覆层 / 透明穿底模式：静音像素真正透明（alpha=0），过渡段平滑拉升 alpha，绝无绿边
+        if (isTransparentBackdrop())
         {
             if (t <= kGate)         return c.withAlpha (0.0f);
             if (t >= kGate + kRamp) return c;
@@ -2247,6 +2315,10 @@ namespace PinkXP
     {
         if (! isChromaKeySkin())
             return true;
+
+        // 透明穿底模式下永不悬停显露外壳/标题栏/工具栏，同时避免重启 20Hz 轮询定时器
+        if (isClickThroughBackdrop())
+            return false;
 
         if (gChromaTracker == nullptr && juce::MessageManager::getInstanceWithoutCreating() != nullptr)
             gChromaTracker = std::make_unique<ChromaHoverTracker>();

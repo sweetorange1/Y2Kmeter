@@ -307,6 +307,10 @@ juce::String Y2KTooltipWindow::getTipFor (juce::Component& c)
     if (! y2k::help::isEnabled())
         return {};
 
+    // 透明穿底模式下不弹任何悬停提示，避免遮挡下方程序操作
+    if (PinkXP::isClickThroughBackdrop())
+        return {};
+
     // 拖拽 / 按下期间不出提示（与 JUCE 默认行为一致）
     if (juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown())
         return {};

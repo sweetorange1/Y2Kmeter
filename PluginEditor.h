@@ -18,7 +18,8 @@ class MilkdropTintPass;  // 整体染色后处理着色器，完整定义在 Mil
 class GlDirectRenderer;  // 跨宿主共享 GL 直渲染管线，完整定义在 source/ui/GlDirectRenderer.h
 class ToyDirector;       // Toybox 点击互动主管（完整定义在 source/ui/toys/ToyKit.h）
 class Y2KTooltipWindow;  // 悬停提示窗口（完整定义在 source/ui/HoverHelp.h）
-namespace y2ktoy { class GlToyRenderer; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
+namespace y2ktoy { class GlToyRenderer; }
+namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -219,6 +220,7 @@ public:
     std::function<bool()>    isCloseToTrayEnabled;
     std::function<void()>    onMinimiseToDockRequested;
     std::function<void(int)> onFloatingWindowsChanged;
+    std::function<void()>    onCtrlPShortcutPressed;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
@@ -573,6 +575,8 @@ private:
     int themeSubToken = 0;
     // 抠像 / 透明模式悬停显露变更订阅 token（同步顶部 chrome 浮层显隐）
     int chromaRevealSubToken = 0;
+    // 透明模式 / 透明穿底模式整体透明度变更订阅 token（轻量仅刷帧，不失效位图缓存）
+    int opacitySubToken = 0;
     void syncEditorChromeAlpha();
 
     // 界面语言切换（y2k::i18n）：换字体 → 广播主题刷新（各模块失效文字缓存）
@@ -836,6 +840,8 @@ private:
     // Direct OpenGL 批渲染 ToyBox（声明在 openGLContext 之前：反向析构时先 detach GL
     //   并执行 openGLContextClosing() → glToyRenderer_->releaseResources()，再销毁本对象）
     std::unique_ptr<y2ktoy::GlToyRenderer> glToyRenderer_;
+    // 透明 / 透明穿底模式整帧透明度 GPU 后处理（同样须早于 openGLContext 声明）
+    std::unique_ptr<y2k::ui::GlOpacityPass> glOpacityPass_;
 
     //   · 本成员**必须**在类的末尾（所有子组件之后）声明，保证析构时最先执行
     //     （反向声明顺序），而我们在 ~Editor 起始处已显式 detach 一次兜底。
@@ -889,6 +895,7 @@ private:
         // OpenGLRenderer（独立浮窗 GPU 合成 + GlDirectRenderer 直绘）
         void newOpenGLContextCreated() override;
         void renderOpenGL() override;
+        void renderOpenGLPostComponentBuffer() override;
         void openGLContextClosing() override;
 
         // 浮窗 GL 生命周期与背景模式同步
@@ -898,6 +905,7 @@ private:
         void setExternalFramePacing (bool shouldPace);
         void flushPacedRepaint();
         void syncBackdropTransparency (bool syncGl = true);
+        void syncTransparentOpacity();
         void setOpenGlEnabledForBackdrop (bool enabled);
         void beginCloakUntilFirstGlFrame();
         void cancelCloakReveal (bool uncloakNow = true);
@@ -985,9 +993,11 @@ private:
         int                  cloakTimerTicks_ = 0;
 
         // 浮窗专属 GL 直渲染管线与 OpenGLContext（glContext_ 声明在末尾以保证反向析构优先销毁）
-        std::unique_ptr<GlDirectRenderer> glDirectRenderer_;
+        std::unique_ptr<GlDirectRenderer>       glDirectRenderer_;
+        std::unique_ptr<y2k::ui::GlOpacityPass> glOpacityPass_;
         bool                              glEnabledForModule_    = false;
         bool                              transparentDwmApplied_ = false;
+        bool                              clickThroughApplied_   = false;
        #if ! JUCE_WINDOWS
         bool                              syncingBackdropPeer_   = false;
        #endif

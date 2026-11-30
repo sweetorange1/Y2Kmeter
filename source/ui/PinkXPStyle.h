@@ -729,30 +729,46 @@ namespace PinkXP
 
     // ======================================================
     // 背景模式（BackdropMode）—— 与 6 套视觉风格及所有配色主题 100% 正交
-    //   · normal      : 非绿幕模式（正常不透明桌面与外壳）
-    //   · greenScreen : 绿幕模式（#00FF00 纯绿抠像，完整继承当前视觉风格的仪表工艺与字体）
-    //   · transparent : 透明模式（真透明覆层 + 点击穿透，完整继承当前视觉风格的仪表工艺与字体）
-    //   悬停显露：进程内单个 20Hz 定时器轮询鼠标所在区域（透明模式下自动使用纯 JUCE 几何
-    //   绕过 Win32 WS_EX_LAYERED alpha==0 点击穿透），变化时重绘新旧区域并通知订阅者。
+    //   · normal                  : 非绿幕模式（正常不透明桌面与外壳）
+    //   · greenScreen             : 绿幕模式（#00FF00 纯绿抠像，完整继承当前视觉风格的仪表工艺与字体）
+    //   · transparent             : 透明模式（真透明覆层 + 悬停显露交互，完整继承当前视觉风格）
+    //   · transparentClickThrough : 透明穿底模式（与透明模式视觉一致，但 OS 级鼠标点击穿透、不显露外壳，
+    //                               仅 Standalone 生效；重启自动降级回 transparent）
+    //   悬停显露：进程内单个 20Hz 定时器轮询鼠标所在区域（transparentClickThrough 下停表且恒不显露），
+    //   变化时重绘新旧区域并通知订阅者。
     // ======================================================
     enum class BackdropMode
     {
-        normal      = 0,
-        greenScreen = 1,
-        transparent = 2
+        normal                  = 0,
+        greenScreen             = 1,
+        transparent             = 2,
+        transparentClickThrough = 3
     };
 
     BackdropMode getBackdropMode() noexcept;
     BackdropMode backdropModeFromInt (int raw) noexcept;
+    // 持久化 / 重启加载安全降级：transparentClickThrough 不落盘、重启自动回落到普通 transparent
+    BackdropMode backdropModeForPersistence (BackdropMode mode) noexcept;
     void         applyBackdropMode (BackdropMode mode);
 
     // 兼容旧存档：判断旧 skinId 整数是否为遗留绿幕值 (7)
     bool         isLegacyGreenScreenSkinInt (int raw) noexcept;
 
-    // 当前是否处于抠像 / 透明背景模式（greenScreen 与 transparent 均返回 true）
+    // 当前是否处于抠像 / 透明背景模式（greenScreen、transparent 与 transparentClickThrough 均返回 true）
     bool         isChromaKeySkin() noexcept;
     bool         isGreenScreenBackdrop() noexcept;
+    // 当前是否处于透明背景渲染管线（transparent 与 transparentClickThrough 均返回 true）
     bool         isTransparentBackdrop() noexcept;
+    // 当前是否处于透明穿底模式（仅 transparentClickThrough 返回 true）
+    bool         isClickThroughBackdrop() noexcept;
+
+    // 透明模式 / 透明穿底模式的整体透明度（0.15 ~ 1.0，线程安全原子读取，GL 线程零锁访问）
+    constexpr float kMinTransparentOpacity = 0.15f;
+    float getTransparentOpacity() noexcept;
+    void  setTransparentOpacity (float opacity);
+    using TransparentOpacityCallback = std::function<void(float opacity)>;
+    int   subscribeTransparentOpacityChanged (TransparentOpacityCallback cb);
+    void  unsubscribeTransparentOpacityChanged (int token);
     // 背景清屏色：greenScreen -> 0xFF00FF00，transparent -> 0x00000000（normal 回退纯绿）
     juce::Colour chromaKeyBackdropColour() noexcept;
     juce::Colour chromaKeyGreen() noexcept;                    // 恒返回 0xFF00FF00

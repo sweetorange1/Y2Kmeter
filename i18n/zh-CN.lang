@@ -167,7 +167,7 @@
 "Colours still follow the current theme." = "颜色仍跟随当前主题。"
 "Each style also brings its own font." = "每种风格还会换上与之相配的字体。"
 "Green Screen: everything except the meter data turns pure green for keying." = "绿幕：除仪表数据外全部变成纯绿，方便录屏后抠像。"
-"Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style." = "背景模式：在非绿幕、绿幕（抠像）与透明模式之间切换，同时保留当前视觉风格。"
+"Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style." = "背景模式：在非绿幕、绿幕（抠像）、透明与透明穿底模式之间切换，同时保留当前视觉风格。"
 "Pixel XP" = "像素复古"
 "Millennium Chrome" = "千禧金属"
 "Modern Minimal" = "现代简约"
@@ -178,6 +178,8 @@
 "Normal (Opaque)" = "非绿幕模式"
 "Green Screen" = "绿幕模式"
 "Transparent Overlay" = "透明模式"
+"Transparent Click-Through" = "透明穿底模式"
+"Opacity" = "透明度"
 
 # 拼豆图片拖放
 "Drag an image here to pixelate it" = "把图片拖到这里即可像素化"
@@ -1621,5 +1623,13 @@
 "Minimize to tray" = "最小化到托盘"
 "Hide the main window to the system tray (detached modules stay visible). Click the tray icon to restore." = "将主窗口隐藏到系统托盘（已脱离的浮动模块不受影响）。点击托盘图标即可恢复。"
 "Hide the main window to the system tray (detached modules stay visible). Right-click the tray icon to quit or change this setting." = "将主窗口隐藏到系统托盘（已脱离的浮动模块不受影响）。右键托盘图标可退出程序或更改此设置。"
+"Exit Click-Through (Ctrl+P)" = "退出透明穿底 (Ctrl+P)"
+"Y2Kmeter (Click-Through - Ctrl+P to exit)" = "Y2Kmeter（透明穿底中 - 按 Ctrl+P 退出）"
+"Click-Through Mode is active. Mouse clicks now pass straight through Y2Kmeter to windows underneath." = "已开启透明穿底模式，鼠标点击与滚轮操作将直接穿透到下方程序。"
+"How to switch back:" = "切换回去的方法："
+"1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back." = "1. 按 Ctrl+P 切回非绿幕模式，再次按 Ctrl+P 可快速切回透明穿底。"
+"2. Right-click the system tray icon -> Backdrop Mode." = "2. 右键点击系统托盘图标 → 背景模式。"
+"Don't show again" = "不再提示"
+"Got it" = "知道了"
 
 

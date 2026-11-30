@@ -12,6 +12,7 @@
 #include "source/ui/modules/MilkdropVisualState.h"
 #include "source/ui/modules/MilkdropEffect.h"
 #include "source/ui/modules/MilkdropWaveState.h"
+#include "source/ui/GlOpacityPass.h"
 
 class Y2KmeterAudioProcessorEditor;  // 前向声明，用于 Milkdrop 脱离后仍能桥接项目M状态
 
@@ -298,6 +299,7 @@ private:
         // OpenGLRenderer：仅浮动态 attach 后会被调用
         void newOpenGLContextCreated() override;
         void renderOpenGL() override;
+        void renderOpenGLPostComponentBuffer() override;
         void openGLContextClosing() override;
 
         // 鼠标事件转发给 owner
@@ -395,6 +397,8 @@ private:
         // 整体染色后处理着色器（浮动态 / macOS 本地 GL 上下文渲染路径使用）。
         // 在 newOpenGLContextCreated 创建并初始化，openGLContextClosing 释放。
         std::unique_ptr<MilkdropTintPass> tint_pass_;
+        // 透明 / 透明穿底模式整帧透明度缩放（紧贴 SwapBuffers 之前）
+        y2k::ui::GlOpacityPass            opacity_pass_;
 
         /// 确保离屏 FBO 尺寸与 render_w×render_h 匹配，必要时重建。
         /// 必须在 GL 线程调用。

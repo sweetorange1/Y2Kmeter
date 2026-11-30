@@ -1,6 +1,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/modules/VirtuPetModule.h"
@@ -1455,6 +1456,19 @@ void ModuleWorkspace::ensurePalettePanel()
 bool ModuleWorkspace::isPalettePanelShowing() const noexcept
 {
     return palettePanel != nullptr && palettePanel->isShowing();
+}
+
+void ModuleWorkspace::dismissTransientOverlays()
+{
+    if (palettePanel != nullptr)
+    {
+        if (palettePanel->isFloating())
+            palettePanel->setFloating (false, nullptr);
+        palettePanel->setVisible (false);
+    }
+    setToolbarOverflowExpanded (false);
+    setGainPopupVisible (false);
+    ModulePanel::closeOpenControlDrawers (nullptr, {});
 }
 
 void ModuleWorkspace::updatePalettePanelPlacement()
@@ -6446,9 +6460,15 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         m.addSeparator();
 
         juce::PopupMenu sub;
-        sub.addItem (100, y2k::tr ("Normal (Opaque)"),     true, currentBackdrop == PinkXP::BackdropMode::normal);
-        sub.addItem (101, y2k::tr ("Green Screen"),        true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
-        sub.addItem (102, y2k::tr ("Transparent Overlay"), true, currentBackdrop == PinkXP::BackdropMode::transparent);
+        const bool standaloneApp = juce::JUCEApplicationBase::isStandaloneApp();
+        sub.addItem (100, y2k::tr ("Normal (Opaque)"),           true, currentBackdrop == PinkXP::BackdropMode::normal);
+        sub.addItem (101, y2k::tr ("Green Screen"),              true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
+        sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
+        if (standaloneApp)
+            sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
+                         currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+        sub.addSeparator();
+        y2k::ui::addBackdropOpacitySliderItem (sub, 199);
         m.addSubMenu (y2k::tr ("Backdrop Mode"), sub, true,
                       std::unique_ptr<juce::Drawable>(),
                       currentBackdrop != PinkXP::BackdropMode::normal);
@@ -6469,10 +6489,11 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                          {
                              if (result <= 0)
                                  return;
-                             if (result >= 100 && result <= 102)
+                             if (result >= 100 && result <= 103)
                              {
                                  const auto mode = (result == 101) ? PinkXP::BackdropMode::greenScreen
                                                  : (result == 102) ? PinkXP::BackdropMode::transparent
+                                                 : (result == 103) ? PinkXP::BackdropMode::transparentClickThrough
                                                                    : PinkXP::BackdropMode::normal;
                                  PinkXP::applyBackdropMode (mode);
                              }

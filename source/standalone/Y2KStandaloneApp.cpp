@@ -75,6 +75,10 @@
 #include "AppAudioTargets.h"
 // Standalone 专属系统托盘控制器（头文件实现，不污染 VST3/AU）
 #include "Y2KTrayController.h"
+// 透明穿底模式独立提示对话框与全局 Ctrl+P 快捷键
+#include "ClickThroughNoticeDialog.h"
+#include "GlobalClickThroughHotkey.h"
+#include "../ui/WindowClickThrough.h"
 // macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
 #include "MacAppLifecycle.h"
 
@@ -490,6 +494,7 @@ public:
         setTitleBarHeight (0);
         setResizable (true, false);
         setDropShadowEnabled (false);
+        setWantsKeyboardFocus (true);
     }
 
     // 关闭请求钩子：由 Y2KStandaloneApp 挂载以支持「关闭时最小化到托盘（ui.closeToTray）」；
@@ -807,9 +812,14 @@ public:
                 else
                 {
                     PinkXP::applySkin (PinkXP::skinFromInt (rawSkin));
-                    PinkXP::applyBackdropMode (PinkXP::backdropModeFromInt (
-                        s.getIntValue ("ui.backdropMode", (int) PinkXP::BackdropMode::normal)));
+                    // 重启不记录透明穿底模式：若存档中残留 transparentClickThrough，自动降级为普通透明模式
+                    PinkXP::applyBackdropMode (PinkXP::backdropModeForPersistence (
+                        PinkXP::backdropModeFromInt (
+                            s.getIntValue ("ui.backdropMode", (int) PinkXP::BackdropMode::normal))));
                 }
+                const double savedOpacity = s.getDoubleValue ("ui.transparentOpacity", 1.0);
+                PinkXP::setTransparentOpacity ((float) savedOpacity);
+                clickThroughDialogMuted_ = s.getBoolValue ("ui.clickThroughHintMuted", false);
             }
             Y2K_LOG ("[boot] 1.15 theme restore done");
         }
@@ -920,6 +930,10 @@ public:
                     y2kEditor->onFloatingWindowsChanged = [this](int count)
                     {
                         handleFloatingWindowsChanged (count);
+                    };
+                    y2kEditor->onCtrlPShortcutPressed = [this]()
+                    {
+                        handleCtrlPToggleClickThrough (false);
                     };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
@@ -1068,6 +1082,10 @@ public:
                 bootPeer->setCurrentRenderingEngine (0); // 0 = Software Renderer（规避 AMD D2D 死锁）
         if (PinkXP::isTransparentBackdrop())
             applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
+       #elif JUCE_MAC
+        if (PinkXP::isTransparentBackdrop())
+            y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
+                                                    true, PinkXP::getTransparentOpacity());
        #endif
         mainWindow->setVisible(true);
         initialised_ = true;
@@ -1113,24 +1131,31 @@ public:
             trayCb.isAlwaysOnTop           = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
             trayCb.isMinimizeToTrayEnabled = [this]() { return minimizeToTray_; };
             trayCb.isCloseToTrayEnabled    = [this]() { return closeToTray_; };
+            trayCb.getBackdropMode         = []()     { return PinkXP::getBackdropMode(); };
             trayCb.onToggleVisibility      = [this]() { toggleMainWindowTrayVisibility(); };
             trayCb.onBringToFront          = [this]() { bringMainWindowToForeground(); };
             trayCb.onToggleAlwaysOnTop     = [this]() { toggleAlwaysOnTopFromTray(); };
+            trayCb.onSelectBackdropMode    = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
             trayCb.onToggleMinimizeToTray  = [this]() { toggleMinimizeToTrayPreference(); };
             trayCb.onToggleCloseToTray     = [this]() { toggleCloseToTrayPreference(); };
             trayCb.onQuitRequested         = [this]() { requestRealQuit(); };
             trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
         }
 
-        // 运行时监听背景模式切换（Normal/GreenScreen <-> Transparent）：
-        //   · Windows：瞬时切换 DwmEnableBlurBehindWindow，无需重建 peer / 摘挂 OpenGLContext；
-        //   · macOS  ：异步切换 non-opaque peer 与 OpenGLContext。
+        // 运行时监听背景模式切换（Normal / GreenScreen / Transparent / TransparentClickThrough）：
+        //   · Windows：瞬时切换 DwmEnableBlurBehindWindow 与 WS_EX_LAYERED|WS_EX_TRANSPARENT，无需重建 peer / GL；
+        //   · macOS  ：透明↔透明穿底直接翻转 ignoresMouseEvents（零重建），不透明↔透明异步切 peer；
+        //   · 进入透明穿底时自动置顶、注册全局 Ctrl+P、更新托盘提示并弹出独立说明对话框。
         backdropThemeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
         {
             if (shuttingDown_ || mainWindow == nullptr)
                 return;
-            if (PinkXP::isTransparentBackdrop() == lastAppliedTransparentBackdrop_)
+            if (PinkXP::isTransparentBackdrop() == lastAppliedTransparentBackdrop_
+                && PinkXP::isClickThroughBackdrop() == lastAppliedClickThrough_)
                 return;
+
+            handleClickThroughLifecycleTransition();
+
            #if JUCE_WINDOWS
             syncBackdropWindowMode();
            #else
@@ -1286,7 +1311,9 @@ public:
         y2k::maclifecycle::uninstallDockReopenHandler();
        #endif
 
-        // 最先销毁托盘图标（早于 mainWindow / pluginHolder / macMenuBarModel_），确保退出后托盘零幽灵残留
+        // 最先注销全局热键、关闭穿底提示窗、销毁托盘图标，确保退出零残留
+        clickThroughHotkey_.unregisterHotkey();
+        clickThroughDialog_.reset();
         trayController_.reset();
 
        #if JUCE_MAC
@@ -1832,6 +1859,8 @@ private:
             "ui.themeId",
             "ui.skinId",
             "ui.backdropMode",
+            "ui.transparentOpacity",
+            "ui.clickThroughHintMuted",
             "audio.sourceId",
             "milkdrop.currentPreset",
             "filterState",     // 插件状态（模块/布局 XML）— 保证用当前值重写
@@ -2095,14 +2124,18 @@ private:
         if (cachedEditor != nullptr)
         {
             s.setValue ("ui.chromeVisible",  cachedEditor->isChromeVisible());
-            // 保存"固定置顶"按钮当前状态，下次启动按此恢复（默认 true）
-            s.setValue ("ui.alwaysOnTop",    cachedEditor->isAlwaysOnTopActive());
+            // 保存"固定置顶"状态：若当前是因透明穿底自动临时置顶，还原写入进入穿底前的用户偏好
+            const bool persistOnTop = autoPinnedForClickThrough_
+                                          ? alwaysOnTopBeforeClickThrough_
+                                          : cachedEditor->isAlwaysOnTopActive();
+            s.setValue ("ui.alwaysOnTop",    persistOnTop);
         }
 
-        // 系统托盘偏好：最小化/关闭行为与首次托盘气泡提示标记
-        s.setValue ("ui.minimizeToTray", minimizeToTray_);
-        s.setValue (kCloseToTrayKey,     closeToTray_);
-        s.setValue ("ui.trayHintShown",  trayHintShown_);
+        // 系统托盘偏好：最小化/关闭行为、首次托盘气泡提示与穿底对话框静音标记
+        s.setValue ("ui.minimizeToTray",       minimizeToTray_);
+        s.setValue (kCloseToTrayKey,           closeToTray_);
+        s.setValue ("ui.trayHintShown",        trayHintShown_);
+        s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
 
         // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序 的判定
         s.setValue ("audio.sourceId", getCurrentSourceId());
@@ -2121,9 +2154,11 @@ private:
         //   initialise() 里的 1.15) 分支读取并 applyTheme 恢复。
         //   · 主题在运行时被 ThemeSwatchBar::mouseDown → PinkXP::applyTheme 修改；
         //     这里只是在退出前快照一次 gCurrentThemeId。
-        s.setValue ("ui.themeId",      (int) PinkXP::getCurrentThemeId());
-        s.setValue ("ui.skinId",       (int) PinkXP::getCurrentSkin());
-        s.setValue ("ui.backdropMode", (int) PinkXP::getBackdropMode());
+        s.setValue ("ui.themeId",            (int) PinkXP::getCurrentThemeId());
+        s.setValue ("ui.skinId",             (int) PinkXP::getCurrentSkin());
+        // 重启不记录透明穿底模式：若当前为 transparentClickThrough，持久化时自动降级为普通透明模式
+        s.setValue ("ui.backdropMode",       (int) PinkXP::backdropModeForPersistence (PinkXP::getBackdropMode()));
+        s.setValue ("ui.transparentOpacity", (double) PinkXP::getTransparentOpacity());
 
         // 官方预设的装饰覆盖（调色工作室在预设下改的桌面纹理 / 标题图标）
         {
@@ -3598,25 +3633,43 @@ private:
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
 
-        // 3) Windows 透明模式（backdrop=2）：显式重推 DwmEnableBlurBehindWindow + 无边框属性，
-        //    确保从隐藏态恢复后透明合成零黑屏；其他平台/背景变更走 syncBackdropWindowMode()。
+        // 3) Windows 透明/透明穿底模式：显式重推 DwmEnableBlurBehindWindow + 穿底扩展样式，
+        //    确保从隐藏态恢复后透明合成与点击穿透均完整生效；其他平台/背景变更走 syncBackdropWindowMode()。
         //    ★ 关键：使用 setColour(backgroundColourId, ...) 而非 setBackgroundColour(transparentBlack)，
         //      后者会内部调用 setOpaque(false) 导致 Windows 销毁重建 HWND（并丢失 Software Renderer）。
        #if JUCE_WINDOWS
         if (PinkXP::isTransparentBackdrop())
         {
+            const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
             mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
                                    juce::Colours::transparentBlack);
-            applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
+            auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+            if (wantClickThrough)
+                y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
+            else if (lastAppliedClickThrough_)
+                y2k::winutil::applyWindowsClickThrough (hwnd, false, true);
+            else
+                applyWindowsDwmTransparency (hwnd, true);
             lastAppliedTransparentBackdrop_ = true;
+            lastAppliedClickThrough_        = wantClickThrough;
         }
-        else if (lastAppliedTransparentBackdrop_)
+        else if (lastAppliedTransparentBackdrop_ || lastAppliedClickThrough_)
         {
             syncBackdropWindowMode();
         }
        #else
-        if (PinkXP::isTransparentBackdrop() != lastAppliedTransparentBackdrop_)
+        if (PinkXP::isTransparentBackdrop() != lastAppliedTransparentBackdrop_
+            || PinkXP::isClickThroughBackdrop() != lastAppliedClickThrough_)
+        {
             syncBackdropWindowMode();
+        }
+        else if (PinkXP::isTransparentBackdrop())
+        {
+            y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(),
+                                                   PinkXP::isClickThroughBackdrop(), true);
+            y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
+                                                    true, PinkXP::getTransparentOpacity());
+        }
        #endif
 
         // 4) 恢复 Editor 定时器、FrameDispatcher、Stick AppBar、嵌入态 GL 快照与 Milkdrop 预设
@@ -3673,7 +3726,168 @@ private:
         if (shuttingDown_ || cachedEditor == nullptr)
             return;
 
+        // 用户在穿底态下手动切换了置顶开关：尊重手动选择，退出穿底时不再覆盖回旧态
+        autoPinnedForClickThrough_ = false;
         cachedEditor->setAlwaysOnTopActive (! cachedEditor->isAlwaysOnTopActive());
+    }
+
+    void selectBackdropModeFromTray (PinkXP::BackdropMode mode)
+    {
+        if (shuttingDown_)
+            return;
+
+        // 若主窗口正藏在托盘或最小化，用户从托盘切换透明/透明穿底时自动恢复显示以便立即看到效果
+        if (mode != PinkXP::BackdropMode::normal
+            && (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised())))
+        {
+            restoreMainWindowFromTray();
+        }
+
+        PinkXP::applyBackdropMode (mode);
+    }
+
+    void handleCtrlPToggleClickThrough (bool fromGlobalHotkey)
+    {
+        if (shuttingDown_)
+            return;
+
+        const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+        if (lastCtrlPToggleMs_ != 0 && (nowMs - lastCtrlPToggleMs_) < 120u)
+            return;
+        lastCtrlPToggleMs_ = nowMs;
+
+        if (PinkXP::isClickThroughBackdrop())
+        {
+            // Ctrl+P 降级切回非绿幕模式，并主动置前获焦，确保再次按 Ctrl+P 可立刻切回透明穿底
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            auto alive = aliveFlag_;
+            juce::MessageManager::callAsync ([this, alive]()
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_ || hiddenInTray_)
+                    return;
+                bringMainWindowToForeground();
+                if (mainWindow != nullptr)
+                    mainWindow->grabKeyboardFocus();
+            });
+            return;
+        }
+
+        juce::ignoreUnused (fromGlobalHotkey);
+        // 再次按 Ctrl+P 快速切回透明穿底（本会话已展示过提示弹窗则静默免打扰）
+        if (clickThroughDialogShownThisSession_)
+            suppressNextClickThroughDialog_ = true;
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparentClickThrough);
+    }
+
+    void handleClickThroughLifecycleTransition()
+    {
+        const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
+        if (wantClickThrough == clickThroughLifecycleActive_)
+            return;
+
+        clickThroughLifecycleActive_ = wantClickThrough;
+
+        if (trayController_ != nullptr)
+            trayController_->updateClickThroughTooltip (wantClickThrough);
+
+        if (wantClickThrough)
+        {
+            const bool suppressDialog = suppressNextClickThroughDialog_;
+            suppressNextClickThroughDialog_ = false;
+
+            // 1) 进入透明穿底模式自动开启窗口置顶（防止点击下方程序后立刻被盖住）
+            if (cachedEditor != nullptr)
+            {
+                alwaysOnTopBeforeClickThrough_ = cachedEditor->isAlwaysOnTopActive();
+                if (! alwaysOnTopBeforeClickThrough_)
+                {
+                    autoPinnedForClickThrough_ = true;
+                    cachedEditor->setAlwaysOnTopActive (true);
+                }
+                else
+                {
+                    autoPinnedForClickThrough_ = false;
+                }
+            }
+
+            // 2) 仅在穿底激活期间注册系统级全局 Ctrl+P，按下后立刻降级切回非绿幕模式
+            auto alive = aliveFlag_;
+            clickThroughHotkey_.registerHotkey ([this, alive]()
+            {
+                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                    return;
+                if (PinkXP::isClickThroughBackdrop())
+                    handleCtrlPToggleClickThrough (true);
+            });
+
+            // 3) 异步弹出独立不穿透提示对话框，告知用户按 Ctrl+P 或右键系统托盘图标可切回
+            if (! clickThroughDialogMuted_ && ! suppressDialog)
+            {
+                clickThroughDialogShownThisSession_ = true;
+                juce::MessageManager::callAsync ([this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire)
+                        || shuttingDown_
+                        || ! PinkXP::isClickThroughBackdrop())
+                        return;
+                    showClickThroughNoticeDialog();
+                });
+            }
+        }
+        else
+        {
+            suppressNextClickThroughDialog_ = false;
+
+            // 退出透明穿底：释放全局 Ctrl+P、关闭提示窗、按需还原进入前的置顶态
+            clickThroughHotkey_.unregisterHotkey();
+            clickThroughDialog_.reset();
+
+            if (autoPinnedForClickThrough_)
+            {
+                autoPinnedForClickThrough_ = false;
+                if (cachedEditor != nullptr)
+                    cachedEditor->setAlwaysOnTopActive (alwaysOnTopBeforeClickThrough_);
+            }
+        }
+    }
+
+    void showClickThroughNoticeDialog()
+    {
+        if (clickThroughDialog_ != nullptr)
+        {
+            clickThroughDialog_->toFront (true);
+            return;
+        }
+
+        const auto anchor = (mainWindow != nullptr) ? mainWindow->getScreenBounds() : juce::Rectangle<int>();
+        auto alive = aliveFlag_;
+        clickThroughDialog_ = std::make_unique<ClickThroughNoticeDialog> (
+            anchor,
+            [this, alive] (bool dontShowAgain)
+            {
+                if (! alive->load (std::memory_order_acquire))
+                    return;
+
+                if (dontShowAgain)
+                {
+                    clickThroughDialogMuted_ = true;
+                    auto& s = getUserSettings();
+                    s.setValue ("ui.clickThroughHintMuted", true);
+                    s.saveIfNeeded();
+                }
+
+                // 异步销毁，避免在按钮 onClick / keyPressed 栈内自毁 DialogWindow
+                juce::MessageManager::callAsync ([this, alive]()
+                {
+                    if (alive->load (std::memory_order_acquire))
+                        clickThroughDialog_.reset();
+                });
+            },
+            [this, alive]()
+            {
+                if (alive->load (std::memory_order_acquire))
+                    handleCtrlPToggleClickThrough (false);
+            });
     }
 
     void toggleMinimizeToTrayPreference()
@@ -3763,7 +3977,9 @@ private:
         pendingHideAfterFullScreenExit_ = false;
        #endif
 
-        // 2) 立刻销毁托盘图标，避免慢速清理期间出现托盘幽灵图标
+        // 2) 立刻注销全局热键、关闭穿底提示窗并销毁托盘图标，避免慢速清理期间出现幽灵残留
+        clickThroughHotkey_.unregisterHotkey();
+        clickThroughDialog_.reset();
         trayController_.reset();
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
@@ -3799,10 +4015,12 @@ private:
         if (shuttingDown_ || syncingBackdropPeer_ || mainWindow == nullptr || ! mainWindow->isShowing())
             return;
 
-        const bool wantTransparent = PinkXP::isTransparentBackdrop();
+        const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+        const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
 
        #if JUCE_WINDOWS
-        if (wantTransparent == lastAppliedTransparentBackdrop_)
+        if (wantTransparent == lastAppliedTransparentBackdrop_
+            && wantClickThrough == lastAppliedClickThrough_)
             return;
 
         struct ReentrancyGuard
@@ -3821,19 +4039,39 @@ private:
                                                : juce::Colours::black);
         if (! mainWindow->isOpaque())
             mainWindow->setOpaque (true);
-        applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), wantTransparent);
+
+        auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+        if (wantClickThrough != lastAppliedClickThrough_)
+            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
+        else
+            applyWindowsDwmTransparency (hwnd, wantTransparent);
 
         lastAppliedTransparentBackdrop_ = wantTransparent;
+        lastAppliedClickThrough_        = wantClickThrough;
         mainWindow->repaint();
         if (cachedEditor != nullptr)
+        {
             cachedEditor->repaint();
+            cachedEditor->RequestGlFrame();
+        }
        #else
         auto* curPeer = mainWindow->getPeer();
         const bool peerIsSemi = (curPeer != nullptr)
                              && ((curPeer->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
 
+        // 仅在透明 <-> 透明穿底之间切换时无需销毁重建 NSWindow，直接瞬时翻转 ignoresMouseEvents
         if (wantTransparent == lastAppliedTransparentBackdrop_ && peerIsSemi == wantTransparent)
+        {
+            if (wantClickThrough != lastAppliedClickThrough_)
+            {
+                y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(),
+                                                       wantClickThrough, wantTransparent);
+                y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
+                                                        wantTransparent, PinkXP::getTransparentOpacity());
+                lastAppliedClickThrough_ = wantClickThrough;
+            }
             return;
+        }
 
        #if JUCE_MAC
         // macOS 原生全屏期间严禁对处于 NSWindowStyleMaskFullScreen 的 NSWindow 调用 removeFromDesktop()，
@@ -3930,7 +4168,13 @@ private:
                 cachedEditor->setOpenGlEnabledForBackdrop (true);
         }
 
+        y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(),
+                                               wantClickThrough, wantTransparent);
+        y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
+                                                wantTransparent, PinkXP::getTransparentOpacity());
+
         lastAppliedTransparentBackdrop_ = wantTransparent;
+        lastAppliedClickThrough_        = wantClickThrough;
         mainWindow->repaint();
         if (cachedEditor != nullptr)
             cachedEditor->repaint();
@@ -4010,11 +4254,21 @@ private:
     //   此时窗口 / Editor / processor 都没建起来，shutdown() 不能再做状态快照。
     bool                                            bootAborted = false;
 
-    // 背景模式运行时透明 peer 同步状态
+    // 背景模式运行时透明 / 透明穿底 peer 同步状态
     int                                             backdropThemeSubToken_ = -1;
     bool                                            lastAppliedTransparentBackdrop_ = false;
+    bool                                            lastAppliedClickThrough_        = false;
+    bool                                            clickThroughLifecycleActive_    = false;
+    bool                                            autoPinnedForClickThrough_          = false;
+    bool                                            alwaysOnTopBeforeClickThrough_      = true;
+    bool                                            clickThroughDialogMuted_            = false;
+    bool                                            clickThroughDialogShownThisSession_ = false;
+    bool                                            suppressNextClickThroughDialog_     = false;
+    juce::uint32                                    lastCtrlPToggleMs_                  = 0;
     bool                                            syncingBackdropPeer_ = false;
     bool                                            shuttingDown_ = false;
+    GlobalClickThroughHotkey                        clickThroughHotkey_;
+    std::unique_ptr<ClickThroughNoticeDialog>       clickThroughDialog_;
 
     // 单实例初始化完成标志：被单实例检查拦截退出的第二实例从未跑过 initialise()，
     // shutdown() 据此跳过 persistAllSettings()，防止清空存档或访问空指针。

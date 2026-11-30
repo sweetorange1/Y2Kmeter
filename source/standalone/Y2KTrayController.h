@@ -35,8 +35,10 @@
 #include "BinaryData.h"
 #include "MacAppLifecycle.h"
 #include "../ui/PinkXPStyle.h"
+#include "../ui/BackdropMenuWidgets.h"
 #include "../i18n/Localisation.h"
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -56,17 +58,20 @@ class Y2KTrayController final : public juce::SystemTrayIconComponent
 public:
     struct Callbacks
     {
-        std::function<bool()> isMainWindowHidden;
-        std::function<bool()> isAlwaysOnTop;
-        std::function<bool()> isMinimizeToTrayEnabled;
-        std::function<bool()> isCloseToTrayEnabled;
+        std::function<bool()>                   isMainWindowHidden;
+        std::function<bool()>                   isAlwaysOnTop;
+        std::function<bool()>                   isMinimizeToTrayEnabled;
+        std::function<bool()>                   isCloseToTrayEnabled;
+        std::function<PinkXP::BackdropMode()>   getBackdropMode;
 
-        std::function<void()> onToggleVisibility;
-        std::function<void()> onBringToFront;
-        std::function<void()> onToggleAlwaysOnTop;
-        std::function<void()> onToggleMinimizeToTray;
-        std::function<void()> onToggleCloseToTray;
-        std::function<void()> onQuitRequested;
+        std::function<void()>                     onToggleVisibility;
+        std::function<void()>                     onBringToFront;
+        std::function<void()>                     onToggleAlwaysOnTop;
+        std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
+        std::function<void(float)>                onOpacityChanged;
+        std::function<void()>                     onToggleMinimizeToTray;
+        std::function<void()>                     onToggleCloseToTray;
+        std::function<void()>                     onQuitRequested;
     };
 
     explicit Y2KTrayController (Callbacks callbacks)
@@ -113,6 +118,18 @@ public:
         showInfoBubble (
             y2k::tr ("Y2Kmeter minimized to tray"),
             y2k::tr ("Y2Kmeter is still running in the system tray. Click the tray icon to restore, or right-click for options."));
+    }
+
+    // 根据是否处于透明穿底模式动态更新托盘图标悬停提示
+    void updateClickThroughTooltip (bool clickThroughActive)
+    {
+        const juce::String tip = clickThroughActive
+                                     ? y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)")
+                                     : juce::String ("Y2Kmeter");
+        setIconTooltip (tip);
+       #if JUCE_MAC
+        y2k::maclifecycle::setStatusItemTooltip (getNativeHandle(), tip.toRawUTF8());
+       #endif
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -164,11 +181,17 @@ public:
 private:
     enum MenuItemId
     {
-        kMenuToggleVisibility = 1,
-        kMenuAlwaysOnTop      = 2,
-        kMenuMinimizeToTray   = 3,
-        kMenuCloseToTray      = 4,
-        kMenuQuit             = 5
+        kMenuToggleVisibility        = 1,
+        kMenuAlwaysOnTop             = 2,
+        kMenuMinimizeToTray          = 3,
+        kMenuCloseToTray             = 4,
+        kMenuQuit                    = 5,
+        kMenuExitClickThrough        = 6,
+        kMenuBackdropNormal          = 100,
+        kMenuBackdropGreenScreen     = 101,
+        kMenuBackdropTransparent     = 102,
+        kMenuBackdropClickThrough    = 103,
+        kMenuBackdropOpacitySlider   = 199
     };
 
     void showContextMenu()
@@ -177,18 +200,38 @@ private:
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
         const bool closeToTray    = callbacks_.isCloseToTrayEnabled    ? callbacks_.isCloseToTrayEnabled()    : true;
+        const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
+        const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
 
-        const juce::String toggleLabel         = y2k::tr (isHidden ? "Show Y2Kmeter" : "Hide to Tray");
-        const juce::String alwaysOnTopLabel    = y2k::tr ("Always on Top");
-        const juce::String minimizeToTrayLabel = y2k::tr ("Minimize to Tray");
-        const juce::String closeToTrayLabel    = y2k::tr ("Close to Tray");
-        const juce::String quitLabel           = y2k::tr ("Quit Y2Kmeter");
+        const juce::String exitClickThroughLabel = y2k::tr ("Exit Click-Through (Ctrl+P)");
+        const juce::String toggleLabel           = y2k::tr (isHidden ? "Show Y2Kmeter" : "Hide to Tray");
+        const juce::String alwaysOnTopLabel      = y2k::tr ("Always on Top");
+        const juce::String backdropMenuLabel     = y2k::tr ("Backdrop Mode");
+        const juce::String backdropNormalLabel   = y2k::tr ("Normal (Opaque)");
+        const juce::String backdropGreenLabel    = y2k::tr ("Green Screen");
+        const juce::String backdropTransLabel    = y2k::tr ("Transparent Overlay");
+        const juce::String backdropPassLabel     = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
+        const juce::String minimizeToTrayLabel   = y2k::tr ("Minimize to Tray");
+        const juce::String closeToTrayLabel      = y2k::tr ("Close to Tray");
+        const juce::String quitLabel             = y2k::tr ("Quit Y2Kmeter");
 
         juce::PopupMenu menu;
         juce::Component::SafePointer<Y2KTrayController> safeThis (this);
 
        #if JUCE_MAC
         // macOS 使用原生菜单栏下拉（NSMenu）：必须通过 PopupMenu::Item::setAction 绑定回调
+        if (inClickThrough)
+        {
+            juce::PopupMenu::Item item (exitClickThroughLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::normal);
+            });
+            menu.addItem (std::move (item));
+            menu.addSeparator();
+        }
         {
             juce::PopupMenu::Item item (toggleLabel);
             item.setAction ([safeThis]()
@@ -209,6 +252,58 @@ private:
                         fn();
             });
             menu.addItem (std::move (item));
+        }
+        menu.addSeparator();
+        {
+            juce::PopupMenu backdropSub;
+            auto addModeItem = [&] (const juce::String& label, PinkXP::BackdropMode mode)
+            {
+                juce::PopupMenu::Item item (label);
+                item.setTicked (curBackdrop == mode);
+                item.setAction ([safeThis, mode]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectBackdropMode)
+                            fn (mode);
+                });
+                backdropSub.addItem (std::move (item));
+            };
+            addModeItem (backdropNormalLabel, PinkXP::BackdropMode::normal);
+            addModeItem (backdropGreenLabel,  PinkXP::BackdropMode::greenScreen);
+            addModeItem (backdropTransLabel,  PinkXP::BackdropMode::transparent);
+            addModeItem (backdropPassLabel,   PinkXP::BackdropMode::transparentClickThrough);
+
+            backdropSub.addSeparator();
+            // macOS 原生 NSMenu 不支持 PopupMenu::CustomComponent 滑条，提供精细透明度预设档位
+            juce::PopupMenu opacitySub;
+            static constexpr int kOpacityPresets[] = { 100, 85, 70, 55, 40, 25, 15 };
+            const int curPct = (int) std::lround (PinkXP::getTransparentOpacity() * 100.0f);
+            int nearestPreset = 100;
+            int bestDiff = 999;
+            for (int p : kOpacityPresets)
+            {
+                const int d = std::abs (curPct - p);
+                if (d < bestDiff) { bestDiff = d; nearestPreset = p; }
+            }
+            for (int pct : kOpacityPresets)
+            {
+                juce::PopupMenu::Item item (juce::String (pct) + "%");
+                item.setTicked (pct == nearestPreset);
+                item.setAction ([safeThis, pct]()
+                {
+                    const float v = (float) pct * 0.01f;
+                    PinkXP::setTransparentOpacity (v);
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onOpacityChanged)
+                            fn (v);
+                });
+                opacitySub.addItem (std::move (item));
+            }
+            backdropSub.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
+
+            menu.addSubMenu (backdropMenuLabel, backdropSub, true,
+                             std::unique_ptr<juce::Drawable>(),
+                             curBackdrop != PinkXP::BackdropMode::normal);
         }
         menu.addSeparator();
         {
@@ -252,10 +347,35 @@ private:
         // Windows / Linux：使用 PinkXPLookAndFeel 主题化弹出菜单。
         // 关键：不设置 withTargetComponent —— 这样 PinkXPLookAndFeel::getParentComponentForMenuOptions
         // 收到 nullptr 后返回 nullptr，菜单始终作为独立顶层窗口在鼠标处弹出，
-        // 即使主窗口处于隐藏态或伪全屏态也不会被主窗口吞掉。
+        // 即使主窗口处于隐藏态、透明穿底态或伪全屏态也不会被主窗口吞掉。
         menu.setLookAndFeel (&getPinkXPLookAndFeel());
+        if (inClickThrough)
+        {
+            menu.addItem (kMenuExitClickThrough, exitClickThroughLabel);
+            menu.addSeparator();
+        }
         menu.addItem (kMenuToggleVisibility, toggleLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
+        menu.addSeparator();
+        {
+            juce::PopupMenu backdropSub;
+            backdropSub.setLookAndFeel (&getPinkXPLookAndFeel());
+            backdropSub.addItem (kMenuBackdropNormal,       backdropNormalLabel, true, curBackdrop == PinkXP::BackdropMode::normal);
+            backdropSub.addItem (kMenuBackdropGreenScreen,  backdropGreenLabel,  true, curBackdrop == PinkXP::BackdropMode::greenScreen);
+            backdropSub.addItem (kMenuBackdropTransparent,  backdropTransLabel,  true, curBackdrop == PinkXP::BackdropMode::transparent);
+            backdropSub.addItem (kMenuBackdropClickThrough, backdropPassLabel,   true, curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+            backdropSub.addSeparator();
+            y2k::ui::addBackdropOpacitySliderItem (backdropSub, kMenuBackdropOpacitySlider,
+                                                   [safeThis] (float v)
+                                                   {
+                                                       if (auto* self = safeThis.getComponent())
+                                                           if (auto fn = self->callbacks_.onOpacityChanged)
+                                                               fn (v);
+                                                   });
+            menu.addSubMenu (backdropMenuLabel, backdropSub, true,
+                             std::unique_ptr<juce::Drawable>(),
+                             curBackdrop != PinkXP::BackdropMode::normal);
+        }
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
         menu.addItem (kMenuCloseToTray,      closeToTrayLabel,    true, closeToTray);
@@ -282,6 +402,11 @@ private:
 
             switch (result)
             {
+                case kMenuExitClickThrough:
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::normal);
+                    break;
+
                 case kMenuToggleVisibility:
                     if (auto fn = self->callbacks_.onToggleVisibility)
                         fn();
@@ -290,6 +415,26 @@ private:
                 case kMenuAlwaysOnTop:
                     if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
                         fn();
+                    break;
+
+                case kMenuBackdropNormal:
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::normal);
+                    break;
+
+                case kMenuBackdropGreenScreen:
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::greenScreen);
+                    break;
+
+                case kMenuBackdropTransparent:
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::transparent);
+                    break;
+
+                case kMenuBackdropClickThrough:
+                    if (auto fn = self->callbacks_.onSelectBackdropMode)
+                        fn (PinkXP::BackdropMode::transparentClickThrough);
                     break;
 
                 case kMenuMinimizeToTray:

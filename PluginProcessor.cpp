@@ -703,9 +703,10 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     // 调色板重构（R19）：主题状态随宿主工程保存。
     //   Standalone 的主题由 Y2KStandaloneApp 的 ui.* 键独立管理，这里同样写出，
     //   但读取端会跳过 Standalone（见 setStateInformation），避免两套互相覆盖。
-    root.setProperty ("themeId",      (int) PinkXP::getCurrentThemeId(),   nullptr);
-    root.setProperty ("skinId",       (int) PinkXP::getCurrentSkin(),      nullptr);
-    root.setProperty ("backdropMode", (int) PinkXP::getBackdropMode(),     nullptr);
+    root.setProperty ("themeId",            (int) PinkXP::getCurrentThemeId(), nullptr);
+    root.setProperty ("skinId",             (int) PinkXP::getCurrentSkin(),    nullptr);
+    root.setProperty ("backdropMode",       (int) PinkXP::backdropModeForPersistence (PinkXP::getBackdropMode()), nullptr);
+    root.setProperty ("transparentOpacity", (double) PinkXP::getTransparentOpacity(), nullptr);
     root.setProperty ("themeName",    PinkXP::getCustomThemeName(),        nullptr);
     root.setProperty ("themeSpec",
                       juce::String(PinkXP::getCurrentThemeSpec().shareCode()), nullptr);
@@ -833,7 +834,10 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
             if (hasSkin)
                 PinkXP::applySkin (PinkXP::skinFromInt ((int) root.getProperty ("skinId", 0)));
             if (hasBackdrop)
-                PinkXP::applyBackdropMode (PinkXP::backdropModeFromInt ((int) root.getProperty ("backdropMode", 0)));
+                PinkXP::applyBackdropMode (PinkXP::backdropModeForPersistence (
+                    PinkXP::backdropModeFromInt ((int) root.getProperty ("backdropMode", 0))));
+            if (root.hasProperty ("transparentOpacity"))
+                PinkXP::setTransparentOpacity ((float) (double) root.getProperty ("transparentOpacity", 1.0));
         }
     }
 

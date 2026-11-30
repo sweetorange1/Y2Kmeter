@@ -2735,6 +2735,7 @@ void MilkdropModule::GLView::openGLContextClosing() {
   // 供 detach/attach 重建期间 paintContent 显示，消除切换模式时的黑屏闪烁。
   CaptureLastFrame();
   // 释放整体染色后处理着色器（必须在 GL 上下文关闭前，此时 GL context 仍有效）
+  opacity_pass_.release();
   if (tint_pass_ != nullptr)
   {
     tint_pass_->shutdown();
@@ -3177,6 +3178,11 @@ void MilkdropModule::GLView::renderOpenGL() {
     Y2K_DIAG_PHASE ("gl:MilkdropGLView openglRenderFrame (1:1)");
     api.openglRenderFrame (local_pm_handle_);
   }
+}
+
+void MilkdropModule::GLView::renderOpenGLPostComponentBuffer() {
+  if (PinkXP::isTransparentBackdrop())
+    opacity_pass_.apply (open_gl_context_, PinkXP::getTransparentOpacity());
 }
 
 void MilkdropModule::GLView::PushPcm(const float* interleaved_lr,

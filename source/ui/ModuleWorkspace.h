@@ -1424,6 +1424,8 @@ public:
     //   否则可能在拖拽中途或鼠标移入悬浮调色工作台时误收起浮层并关闭弹窗。
     bool isGainSliderDragging() const noexcept { return gainSliderDragging; }
     bool isPalettePanelShowing() const noexcept;
+    // 切入透明穿底模式时收起全部残留浮层（调色工作室 / More 溢出条 / Gain 弹窗 / 模块设置抽屉）
+    void dismissTransientOverlays();
 private:
 
     // ------------------------------------------------------------
