@@ -834,7 +834,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                            float confidence,
                            bool valid,
                            bool stale,
-                           bool provisional)
+                           bool provisional,
+                           juce::Colour barAccent)
     {
         if (col.getWidth() <= 12 || col.getHeight() <= 18)
             return;
@@ -917,7 +918,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
             auto pctArea = confArea.removeFromRight (juce::jmin (34, confArea.getWidth() / 2));
             auto bar = confArea.reduced (0, juce::jmax (1, confArea.getHeight() / 4));
 
-            drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : PinkXP::pink500);
+            drawTempoProgressBar (g, bar, confidence, provisional ? PinkXP::warn : barAccent);
 
             g.setFont (PinkXP::getAxisFont (clampFont ((float) confPx * 0.72f, 6.0f, 8.5f),
                                             juce::Font::bold));
@@ -937,7 +938,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     latest.bpmConfidence,
                     latest.bpmValid,
                     bpmStale,
-                    bpmProv);
+                    bpmProv,
+                    PinkXP::pink500);
 
     // ---- KEY 列 ----
     if (showKey)
@@ -979,7 +981,8 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     latest.keyConfidence,
                     latest.keyValid,
                     keyStale,
-                    keyProv);
+                    keyProv,
+                    PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink500, 2.3f));
     }
 
     // ---- 状态行 ----

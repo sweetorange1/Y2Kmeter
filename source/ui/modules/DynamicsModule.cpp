@@ -620,7 +620,8 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
         const int   peakY = inner.getBottom() - (int) std::round(peakNorm * inner.getHeight());
         if (peakY >= inner.getY() && peakY <= inner.getBottom())
         {
-            const auto peakCol = dbToColour(bar.peakHold).brighter(0.2f);
+            const auto monoPeak = dbToColour(bar.peakHold).brighter(0.2f);
+            const auto peakCol  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPeak, 2.3f);
             const juce::Rectangle<int> peakRect (inner.getX(), peakY - 1, inner.getWidth(), 2);
             if (tokens.peakCapGlow && ! PinkXP::isGreenScreenBackdrop())
             {
@@ -946,6 +947,9 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area)
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (plot);
 
+        const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
+        const auto crestStrokeCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink600, 2.7f);
+
         if (histStyle == 0)
         {
             juce::Path fill = path;
@@ -957,7 +961,9 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area)
                 && (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
                     || isGlass || isChrome || isNeon || isCrt))
             {
-                const auto topCol = isNeon ? PinkXP::sel : (isCrt ? PinkXP::pink500 : PinkXP::pink400);
+                const auto topCol = hasSec ? crestStrokeCol
+                                           : (isNeon ? PinkXP::sel : (isCrt ? PinkXP::pink500 : PinkXP::pink400));
+                const auto midCol = hasSec ? crestStrokeCol : PinkXP::pink300;
                 const float topA  = isNeon   ? 0.34f
                                   : isGlass  ? 0.32f
                                   : isChrome ? 0.32f
@@ -965,26 +971,26 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area)
                                              : 0.28f;
                 juce::ColourGradient grad (topCol.withAlpha (topA * tokens.areaFillAlphaScale),
                                            0.0f, (float) plot.getY(),
-                                           PinkXP::pink300.withAlpha (0.02f * tokens.areaFillAlphaScale),
+                                           midCol.withAlpha (0.02f * tokens.areaFillAlphaScale),
                                            0.0f, (float) plot.getBottom(), false);
                 if (isChrome || isGlass)
-                    grad.addColour (0.45, PinkXP::pink300.withAlpha (0.15f * tokens.areaFillAlphaScale));
+                    grad.addColour (0.45, midCol.withAlpha (0.15f * tokens.areaFillAlphaScale));
                 else if (isNeon)
-                    grad.addColour (0.45, PinkXP::pink400.withAlpha (0.12f * tokens.areaFillAlphaScale));
+                    grad.addColour (0.45, (hasSec ? crestStrokeCol : PinkXP::pink400).withAlpha (0.12f * tokens.areaFillAlphaScale));
                 g.setGradientFill (grad);
             }
             else
             {
-                g.setColour(PinkXP::pink300.withAlpha(0.28f * tokens.areaFillAlphaScale));
+                g.setColour((hasSec ? crestStrokeCol : PinkXP::pink300).withAlpha(0.26f * tokens.areaFillAlphaScale));
             }
             g.fillPath(fill);
         }
 
-        PinkXP::Craft::drawStyledStroke (g, path, PinkXP::pink600, (isChrome || isGlass) ? 1.6f : 1.5f);
+        PinkXP::Craft::drawStyledStroke (g, path, crestStrokeCol, (isChrome || isGlass) ? 1.6f : 1.5f);
         if (isChrome || (isGlass && ! PinkXP::isGreenScreenBackdrop()))
         {
-            const auto glintCol = PinkXP::pink600.interpolatedWith (juce::Colours::white, isGlass ? 0.68f : 0.62f)
-                                                 .withAlpha (PinkXP::isGreenScreenBackdrop() ? 0.60f : (isGlass ? 0.42f : 0.44f));
+            const auto glintCol = crestStrokeCol.interpolatedWith (juce::Colours::white, isGlass ? 0.68f : 0.62f)
+                                                .withAlpha (PinkXP::isGreenScreenBackdrop() ? 0.60f : (isGlass ? 0.42f : 0.44f));
             g.setColour (glintCol);
             g.strokePath (path, juce::PathStrokeType (0.85f,
                                                       juce::PathStrokeType::curved,

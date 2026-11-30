@@ -5582,10 +5582,10 @@ namespace
 
 namespace
 {
-    // 我的主题色票颜色：与 PaletteGenerator / HueRing 共用单一真源 computeAccentRgb
-    juce::Colour quickAccentForSpec(const y2kpal::ThemeSpec& s)
+    // 我的主题色票颜色：与官方预设共用单一真源 computeSwatchRgb（优先显式 Meter Base 仪表主色，否则强调色）
+    juce::Colour quickSwatchForSpec(const y2kpal::ThemeSpec& s)
     {
-        const auto c = y2kpal::computeAccentRgb(s);
+        const auto c = y2kpal::computeSwatchRgb(s);
         return juce::Colour(c.r, c.g, c.b);
     }
 }
@@ -6004,7 +6004,7 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         }
     }
 
-    // ---- 色票绘制公共逻辑（完全遵循 SkinTokens，Pixel XP 原汁原味 MS-Paint 调色板）----
+    // ---- 色票绘制公共逻辑（完全遵循 SkinTokens，统一纯单色核心色块）----
     auto drawSwatch = [&](juce::Rectangle<int> r, juce::Colour fillColour,
                           bool isCurrent, bool isHover, bool withCornerMark)
     {
@@ -6238,7 +6238,7 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         }
     };
 
-    // ---- 预设色票（12 个）----
+    // ---- 预设色票（12 个：统一纯单色核心色块，th.swatch = 仪表主色锚点）----
     const auto& themes = PinkXP::getAllThemes();
     for (int i = 0, n = juce::jmin (visiblePresetCount(), (int) themes.size()); i < n; ++i)
     {
@@ -6280,13 +6280,13 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         }
     }
 
-    // ---- 我的主题（R1/R11：与预设同款色票 + 角标区分）----
+    // ---- 我的主题（R1/R11：与预设同款纯单色核心色票 + 角标区分，零漂移）----
     const auto& lib = PinkXP::ThemeLibrary::instance();
     const bool customActive = PinkXP::isCustomThemeActive();
     for (int i = 0, n = juce::jmin (visibleUserCount(), lib.size()); i < n; ++i)
     {
         drawSwatch (getUserSwatchBounds (i),
-                    quickAccentForSpec (lib.themes()[(size_t) i].spec),
+                    quickSwatchForSpec (lib.themes()[(size_t) i].spec),
                     customActive && PinkXP::getCustomThemeName() == lib.themes()[(size_t) i].name,
                     hoverHit_.kind == 3 && hoverHit_.index == i,
                     true);

@@ -1,6 +1,7 @@
 #include "source/ui/modules/StereoMapModule.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -50,12 +51,33 @@ namespace
         const bool darkCanvas = PinkXP::content.getPerceivedBrightness() < 0.5f;
 
         SideRamp r;
-        r.lo  = PinkXP::interpolateOkLab (anchor, PinkXP::content, 0.60f);
+        r.lo  = PinkXP::interpolateOkLab (anchor, PinkXP::content, 0.58f);
         r.mid = anchor;
-        r.hi  = PinkXP::interpolateOkLab (anchor,
-                                          darkCanvas ? PinkXP::hl : PinkXP::ink,
-                                          0.45f);
+        // 浅底严禁混入对立色相的 PinkXP::ink（如樱花粉混深抹茶墨字会发褐脏），改沿同色相提纯加深
+        r.hi  = darkCanvas
+                    ? PinkXP::interpolateOkLab (anchor, PinkXP::hl, 0.42f)
+                    : anchor.withMultipliedBrightness (0.84f).withMultipliedSaturation (1.12f);
         return r;
+    }
+
+    // L 侧锚点：当 sel 与 accent2 同色（如抹茶苏打/星光双撞色预设均把抬头和 accent2 设为同撞色）时，
+    // L 侧锚定仪表主色 chartRamp[4]，确保 L(主色) vs R(accent2) 清晰双色分离且零灰泥。
+    juce::Colour leftSideAnchor() noexcept
+    {
+        if (PinkXP::Craft::hasDistinctAccent2())
+        {
+            float dh = std::abs (PinkXP::sel.getHue() - PinkXP::accent2.getHue());
+            if (dh > 0.5f) dh = 1.0f - dh;
+            if (dh < 0.08f)
+                return PinkXP::chartRamp[4];
+        }
+        return PinkXP::sel;
+    }
+
+    juce::Colour rightSideAnchor() noexcept
+    {
+        const bool darkCanvas = PinkXP::content.getPerceivedBrightness() < 0.5f;
+        return PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.2f);
     }
 
     // value 0..1 → 该侧色阶上的颜色
@@ -67,8 +89,8 @@ namespace
         return PinkXP::interpolateOkLab (r.mid, r.hi, (v - 0.5f) * 2.0f);
     }
 
-    // pan: +1 = 全左（accent），-1 = 全右（accent2）；value: 0..1 能量。
-    //   中间区域两侧颜色按 OKLab 混合，声像越偏越接近该侧的本色。
+    // pan: +1 = 全左（主色），-1 = 全右（accent2）；value: 0..1 能量。
+    //   使用 OKLCH 极坐标 interpolateVivid 绕过灰心，避免居中声像（pan≈0）变成灰泥团。
     juce::Colour stereoMapColour (const SideRamp& leftRamp, const SideRamp& rightRamp,
                                   float pan, float value)
     {
@@ -76,7 +98,7 @@ namespace
         const juce::Colour colR = sampleRamp (rightRamp, value);
         const float w = juce::jlimit (0.0f, 1.0f,
                                       0.5f + juce::jlimit (-1.0f, 1.0f, pan) * 1.4f);
-        return PinkXP::interpolateOkLab (colR, colL, w);
+        return PinkXP::Craft::interpolateVivid (colR, colL, w);
     }
 
     // ==========================================================
@@ -631,8 +653,8 @@ void StereoMapModule::buildGlSnapshot()
         {
             if (mode == Mode::pan)
             {
-                const SideRamp edgeL = makeSideRamp (PinkXP::sel);
-                const SideRamp edgeR = makeSideRamp (PinkXP::accent2);
+                const SideRamp edgeL = makeSideRamp (leftSideAnchor());
+                const SideRamp edgeR = makeSideRamp (rightSideAnchor());
 
                 appendGridLine (snap->vertices, x0, yTop, x1, yTop, true, sampleRamp (edgeL, 0.62f));
                 appendGridLine (snap->vertices, x0, yMid, x1, yMid, true, PinkXP::ink);
@@ -680,8 +702,8 @@ void StereoMapModule::buildGlSnapshot()
                 const float cy = (float) plot.getCentreY();
                 const float halfH = (float) juce::jmax (1, plot.getHeight() / 2);
 
-                const SideRamp leftRamp  = makeSideRamp (PinkXP::sel);
-                const SideRamp rightRamp = makeSideRamp (PinkXP::accent2);
+                const SideRamp leftRamp  = makeSideRamp (leftSideAnchor());
+                const SideRamp rightRamp = makeSideRamp (rightSideAnchor());
 
                 if (visualStyle == VisualStyle::bars)
                 {
@@ -944,9 +966,9 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
         if (mode == Mode::pan)
         {
             const juce::Colour labelL = PinkXP::Craft::readableAccentOn (
-                sampleRamp (makeSideRamp (PinkXP::sel), 0.72f), PinkXP::content, 3.8f);
+                sampleRamp (makeSideRamp (leftSideAnchor()), 0.72f), PinkXP::content, 3.8f);
             const juce::Colour labelR = PinkXP::Craft::readableAccentOn (
-                sampleRamp (makeSideRamp (PinkXP::accent2), 0.72f), PinkXP::content, 3.8f);
+                sampleRamp (makeSideRamp (rightSideAnchor()), 0.72f), PinkXP::content, 3.8f);
 
             g.setFont (PinkXP::getAxisFont (10.0f, juce::Font::bold));
             g.setColour (labelL.withAlpha (0.88f));
@@ -1215,8 +1237,8 @@ void StereoMapModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> ca
 
     if (mode == Mode::pan)
     {
-        const SideRamp edgeL = makeSideRamp (PinkXP::sel);
-        const SideRamp edgeR = makeSideRamp (PinkXP::accent2);
+        const SideRamp edgeL = makeSideRamp (leftSideAnchor());
+        const SideRamp edgeR = makeSideRamp (rightSideAnchor());
 
         PinkXP::Craft::drawGridLine (g, x0, yTop, x1, yTop, true, sampleRamp (edgeL, 0.62f));
         PinkXP::Craft::drawGridLine (g, x0, yBot, x1, yBot, true, sampleRamp (edgeR, 0.62f));
@@ -1381,8 +1403,8 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
     const float cy = (float) plot.getCentreY();
     const float halfH = (float) juce::jmax (1, plot.getHeight() / 2);
 
-    const SideRamp leftRamp  = makeSideRamp (PinkXP::sel);
-    const SideRamp rightRamp = makeSideRamp (PinkXP::accent2);
+    const SideRamp leftRamp  = makeSideRamp (leftSideAnchor());
+    const SideRamp rightRamp = makeSideRamp (rightSideAnchor());
 
     if (visualStyle == VisualStyle::bars)
     {

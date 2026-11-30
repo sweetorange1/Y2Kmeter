@@ -7,13 +7,13 @@
 //
 //   三层结构的"用户意图层"：
 //     色相 / 明暗 / 氛围(Vibe) / 荧光度(Neon) / 背景染色 / 和谐方式 / 随机锁定
-//     + 7 个语义角色的手动覆盖（自动/手动开关）
+//     + 8 个原子语义角色的手动覆盖（自动/手动开关，零隐藏魔法颜色！）
 //     + 桌面纹理 / 纹理染色(PatternTint) / 标题图标
 //
 //   可序列化为：
-//     · 二进制 blob（toBinary / fromBinary，v3 = 30 字节定长；兼容旧 28 字节）
-//     · 分享码（shareCode / fromShareCode：`Y2KT3-` + Base64url，46 字符 ≤ 80；
-//       完整向下兼容 `Y2KT1-` 与 `Y2KT2-` 旧存档分享码）
+//     · 二进制 blob（toBinary / fromBinary，v4 = 33 字节定长；兼容旧 30B v3 / 28B v1-v2）
+//     · 分享码（shareCode / fromShareCode：`Y2KT4-` + Base64url，50 字符 ≤ 80；
+//       完整向下兼容 `Y2KT1-` / `Y2KT2-` / `Y2KT3-` 旧存档分享码）
 // ==========================================================
 #pragma once
 
@@ -73,17 +73,18 @@ namespace y2kpal
     // 标题图标数量（前 8 个 0..7 顺序冻结兼容旧存档，8..11 补全全部内置预设图标）
     constexpr int kTitleIconCount = 12;
 
-    // 语义角色（7 个可直接编辑的角色）
+    // 语义角色（8 个原子可编辑角色：覆盖软件 100% 核心可见颜色，0..6 顺序严格冻结兼容旧存档）
     enum class Role : uint8_t
     {
-        Accent     = 0,   // 主强调色 → sel / swatch / chartRamp 锚点
-        Accent2    = 1,   // 次强调色 → 撞色点缀 / 纹理撞色
+        Accent     = 0,   // 主强调色 → 抬头 sel
+        Accent2    = 1,   // 次强调色 → 撞色点缀 / 峰值 / 纹理撞色
         Background = 2,   // 桌面背景 → desktop
         Surface    = 3,   // 模块画布 → content
         Control    = 4,   // 控件与面板面 → btnFace / face / hl / shdw / dark
         Text       = 5,   // 正文文字 → ink
         OnAccent   = 6,   // 强调色上的文字 → selInk
-        COUNT      = 7
+        Chart      = 7,   // 仪表主色（Meter Base）→ chartRamp / pink50..700 / 色票核心锚点
+        COUNT      = 8
     };
 
     constexpr int kRoleCount = (int) Role::COUNT;
@@ -119,14 +120,14 @@ namespace y2kpal
         // 量化到分享码无损网格（与 toBinary/fromBinary 往返逐位一致）
         ThemeSpec quantized() const;
 
-        // 规范化等价比较（用于 ThemeLibrary 合并去重，跨 Y2KT1/Y2KT2/Y2KT3 准确识别同一配色）
+        // 规范化等价比较（用于 ThemeLibrary 合并去重，跨 Y2KT1/Y2KT2/Y2KT3/Y2KT4 准确识别同一配色）
         bool canonicalEquals(const ThemeSpec& other) const;
 
-        // ---- 二进制序列化（v3 = 30 字节定长；fromBinary 兼容旧 28 字节）----
+        // ---- 二进制序列化（v4 = 33 字节定长；fromBinary 兼容旧 30B v3 / 28B v1-v2）----
         std::string toBinary() const;
         static bool fromBinary(const std::string& bin, ThemeSpec& out);
 
-        // ---- 分享码：`Y2KT3-` + Base64url（向下兼容 Y2KT1- / Y2KT2-）----
+        // ---- 分享码：`Y2KT4-` + Base64url（向下兼容 Y2KT1- / Y2KT2- / Y2KT3-）----
         std::string shareCode() const;
         static bool fromShareCode(const std::string& code, ThemeSpec& out);
     };

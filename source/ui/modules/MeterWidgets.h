@@ -22,10 +22,33 @@ namespace y2k::meter
         return juce::jlimit (0.0f, 1.0f, juce::jmap (db, minDb, maxDb, 0.0f, 1.0f));
     }
 
+    // 顶段高电平高亮色：
+    //   · 单色预设返回 PinkXP::sel（零污染）；
+    //   · 若 PinkXP::sel 本身已是异色撞色（如 Starlight / Cyber Lilac / Matcha Soda 方案 1），保留 PinkXP::sel；
+    //   · 若 PinkXP::sel 与主柱同色系但主题配有异色 accent2（如 Tangerine Pop / Aqua Pearl / 手调 Harmony），
+    //     顶段自然切用 secondaryAccentOn 点亮双色尖端。
+    inline juce::Colour topZoneAccentColour() noexcept
+    {
+        if (! PinkXP::Craft::hasDistinctAccent2())
+            return PinkXP::sel;
+
+        float dh = std::abs (PinkXP::sel.getHue() - PinkXP::pink500.getHue());
+        if (dh > 0.5f)
+            dh = 1.0f - dh;
+
+        const bool selAlreadyContrasting = (PinkXP::sel.getSaturation() >= 0.14f
+                                            && PinkXP::pink500.getSaturation() >= 0.10f
+                                            && dh >= 0.08f);
+        if (selAlreadyContrasting)
+            return PinkXP::sel;
+
+        return PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+    }
+
     // dBFS / dBTP 分区色：> -3 警示，> -9 临界，其余安全
     inline juce::Colour dbColour (float db)
     {
-        if (db > -3.0f) return PinkXP::sel;
+        if (db > -3.0f) return topZoneAccentColour();
         if (db > -9.0f) return PinkXP::pink500;
         return PinkXP::pink200;
     }
@@ -33,7 +56,7 @@ namespace y2k::meter
     // LUFS 分区色：> -9 过响，> -14 适中，其余正常
     inline juce::Colour lufsColour (float lufs)
     {
-        if (lufs > -9.0f)  return PinkXP::sel;
+        if (lufs > -9.0f)  return topZoneAccentColour();
         if (lufs > -14.0f) return PinkXP::pink500;
         return PinkXP::pink200;
     }
@@ -58,6 +81,7 @@ namespace y2k::meter
         const int litCells   = juce::jlimit (0, totalCells,
                                              (int) std::round (tNorm * (float) totalCells));
 
+        const auto hiAccent = topZoneAccentColour();
         for (int i = 0; i < totalCells; ++i)
         {
             const int x = inner.getX() + i * step;
@@ -65,7 +89,7 @@ namespace y2k::meter
             juce::Colour base;
             if (t < 0.7f)       base = PinkXP::pink300.interpolatedWith (PinkXP::pink600, t / 0.7f);
             else if (t < 0.9f)  base = PinkXP::pink500;
-            else                base = PinkXP::sel;
+            else                base = hiAccent;
 
             const bool lit = (i < litCells);
             const float pulse = (lit && i == litCells - 1)

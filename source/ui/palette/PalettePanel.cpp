@@ -240,13 +240,32 @@ void MiniPreviewCard::paint(juce::Graphics& g)
     g.drawText(y2k::tr("MODULE 01"), bar, juce::Justification::centred, false);
 
     auto body = in.reduced(4, 2);
+    const juce::Colour colAcc  = L(gen_->accent, PinkXP::sel);
+    const juce::Colour colAcc2 = L(gen_->accent2, PinkXP::accent2);
 
-    // 按钮 + 推子
-    auto btn = body.removeFromTop(14).removeFromLeft(34);
-    PinkXP::drawRaised(g, btn, L(gen_->btnFace, PinkXP::btnFace));
-    g.setColour(L(gen_->ink, PinkXP::ink));
-    g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
-    g.drawText(y2k::tr("OK"), btn, juce::Justification::centred, false);
+    // 按钮 + A2 次强调色标（切换 Harmony 或改 Role::Accent2 时 0ms 所见即所得）
+    {
+        auto topRow = body.removeFromTop(14);
+        auto btn = topRow.removeFromLeft(34);
+        PinkXP::drawRaised(g, btn, L(gen_->btnFace, PinkXP::btnFace));
+        g.setColour(L(gen_->ink, PinkXP::ink));
+        g.setFont(PinkXP::getFont(8.0f, juce::Font::bold));
+        g.drawText(y2k::tr("OK"), btn, juce::Justification::centred, false);
+
+        // 右侧双色徽章：A1 (accent) + A2 (accent2) 并排色块，直观对照和谐撞色
+        auto chipArea = topRow.removeFromRight(36).reduced(0, 1);
+        const auto a1Chip = chipArea.removeFromLeft(16);
+        chipArea.removeFromLeft(2);
+        const auto a2Chip = chipArea;
+        g.setColour(colAcc);
+        g.fillRect(a1Chip);
+        g.setColour(L(gen_->shdw, PinkXP::shdw));
+        g.drawRect(a1Chip, 1);
+        g.setColour(colAcc2);
+        g.fillRect(a2Chip);
+        g.setColour(L(gen_->shdw, PinkXP::shdw));
+        g.drawRect(a2Chip, 1);
+    }
 
     auto fader = body.removeFromTop(14);
     g.setColour(L(gen_->face, PinkXP::face));
@@ -254,23 +273,34 @@ void MiniPreviewCard::paint(juce::Graphics& g)
     g.setColour(L(gen_->shdw, PinkXP::shdw));
     g.fillRect(fader.getX(), fader.getBottom() - 1, fader.getWidth(), 1);
     const int trackW = fader.getWidth() * 2 / 3;
-    g.setColour(L(gen_->accent, PinkXP::sel));
-    g.fillRect(fader.getX() + (fader.getWidth() - trackW) / 2, fader.getY() + 1, trackW, 3);
+    const int trackX = fader.getX() + (fader.getWidth() - trackW) / 2;
+    g.setColour(colAcc);
+    g.fillRect(trackX, fader.getY() + 2, trackW, 3);
+    // 推子右侧 accent2 峰值指示段 + 浮标
+    g.setColour(colAcc2);
+    g.fillRect(trackX + trackW - 14, fader.getY() + 2, 14, 3);
+    g.fillRect(trackX + trackW + 3, fader.getY() + 1, 3, 5);
 
-    body.removeFromTop(6);
+    body.removeFromTop(5);
 
-    // 频谱渐变（chartRamp 8 段竖条）
-    auto ramp = body.removeFromTop(20);
+    // 频谱渐变（chartRamp 8 段竖条 + 顶部 accent2 峰值保持帽与参考线，还原真实仪表双色层次）
+    auto ramp = body.removeFromTop(24);
     const int n = 8;
     const int w = ramp.getWidth() / n;
     for (int i = 0; i < n; ++i)
     {
-        const int h = ramp.getHeight() * (i + 2) / (n + 2);
+        const int h = (ramp.getHeight() - 4) * (i + 2) / (n + 2);
+        const int bx = ramp.getX() + i * w;
+        const int by = ramp.getBottom() - h;
         g.setColour(live ? juce::Colour(gen_->chartRamp[i].r,
                                         gen_->chartRamp[i].g,
                                         gen_->chartRamp[i].b)
                          : PinkXP::chartRamp[i]);
-        g.fillRect(ramp.getX() + i * w, ramp.getBottom() - h, w - 1, h);
+        g.fillRect(bx, by, w - 1, h);
+
+        // 每柱上方 2px accent2 浮空峰值帽（Mono 时同色自然高光，非 Mono 时鲜明双色撞色）
+        g.setColour(colAcc2);
+        g.fillRect(bx, juce::jmax(ramp.getY(), by - 3), w - 1, 2);
     }
 
     // 文字行（"Aa 123 · Y2K" 含 · 装饰符号：SymbolGlyphs 按 run 选字体）
@@ -530,7 +560,7 @@ void RoleRow::paint(juce::Graphics& g)
 void RoleRow::resized()
 {
     auto a = getLocalBounds().reduced(4, 3);
-    nameLabel_.setBounds(a.removeFromLeft(86));
+    nameLabel_.setBounds(a.removeFromLeft(94));
     swatchBtn_.setBounds(a.removeFromLeft(26).reduced(1));
     a.removeFromLeft(6);
     // 输入框取满行内高度（20px）：原来再 reduced(0,2) 只剩 16px，
@@ -547,6 +577,8 @@ void RoleRow::refresh(const y2kpal::ThemeSpec& spec, const y2kpal::GeneratedThem
     updating_ = true;
 
     nameLabel_.setText(y2kpal::roleName((y2kpal::Role) role_), juce::dontSendNotification);
+    if ((y2kpal::Role) role_ == y2kpal::Role::Chart)
+        nameLabel_.setTooltip(y2k::tr("Main meter / spectrum / waveform colour (Auto follows Accent)"));
 
     const auto& ov = spec.overrides[(size_t) role_];
     y2kpal::Rgb8 shown = ov.set ? ov.rgb
@@ -560,6 +592,7 @@ void RoleRow::refresh(const y2kpal::ThemeSpec& spec, const y2kpal::GeneratedThem
             case y2kpal::Role::Control:    return gen.btnFace;
             case y2kpal::Role::Text:       return gen.ink;
             case y2kpal::Role::OnAccent:   return gen.selInk;
+            case y2kpal::Role::Chart:      return gen.chartAnchor;
             default:                       return gen.accent;
         }
     }();
@@ -755,22 +788,19 @@ PalettePanel::PalettePanel()
 
     // ---- 色相环 ----
     hueRing_ = std::make_unique<HueRing>();
-    // 色相环拖动：自动解除 Accent/OnAccent/Accent2 手动覆盖（确保从 Starlight / Cyber Lilac /
-    //   Win XP Luna 或旧版自定义存档进入时，拖动色环立刻改变主窗与所有模块抬头颜色），
-    //   并以 ~30Hz 节流实时同步到工作区，松手立即刷新最终帧。
-    hueRing_->onHueDragStart = [this] { hueDragging_ = true; };
+    // 色相环拖动：执行等角全局色相旋转 ΔH（所有已锁定彩色角色与主色相一起旋转，
+    //   100% 保留双色/三色撞色夹角且绝不把预设拍成单色）；以 ~30Hz 节流实时联动工作区，松手提交终帧。
+    hueRing_->onHueDragStart = [this]
+    {
+        hueDragging_   = true;
+        hueAnchorSpec_ = spec_;
+    };
     hueRing_->onHueChanged = [this](float h)
     {
-        spec_.hue = h;
-        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
-        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
-        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
-        // 若当前在纯灰阶主题（如 Void Grey / Paper Grey）下主动转动色环，自动唤醒彩度避免“转色环没反应”
-        if (spec_.vibe < 0.15f)
-        {
-            spec_.vibe = 1.0f;
+        spec_ = y2kpal::rotateSpecHue(hueDragging_ ? hueAnchorSpec_ : spec_, h);
+        // 若当前在纯灰阶主题（如 Void Grey / Paper Grey）下主动转动色环，同步滑条唤醒后的彩度
+        if (std::fabs(spec_.vibe - (float) vibeSlider_.getValue()) > 1e-3f)
             vibeSlider_.setValue(spec_.vibe, juce::dontSendNotification);
-        }
         if (hueDragging_)
         {
             liveApplyPending_ = true;
@@ -778,6 +808,7 @@ PalettePanel::PalettePanel()
         }
         else
         {
+            toneAnchorSpec_ = spec_;
             specChanged();
         }
     };
@@ -785,6 +816,7 @@ PalettePanel::PalettePanel()
     {
         hueDragging_      = false;
         liveApplyPending_ = false;
+        toneAnchorSpec_   = spec_;
         specChanged();
     };
     addAndMakeVisible(*hueRing_);
@@ -798,18 +830,13 @@ PalettePanel::PalettePanel()
         b->setRadioGroupId(101);
         addAndMakeVisible(*b);
     }
-    // 切明暗时清除"与明暗强绑定的角色"的手动锁定：Background/Surface/
-    //   Control/Text 由明暗配方决定，若保持锁定则桌面底色/模块画布不会
-    //   随 mode 变化（用户看到的"底色卡死"）。Accent/Accent2/OnAccent
-    //   是用户主动挑的颜色，保留其锁定。
+    // 切明暗时清除结构明暗锁（Background/Surface/Control/Text/OnAccent），
+    // 并保留显式撞色角色（Accent/Accent2/Chart）各自色相按目标明暗重映射合理 (L, C)
     auto applyModeChange = [this](y2kpal::Brightness b)
     {
-        spec_.brightness = b;
-        for (int role : { (int) y2kpal::Role::Background,
-                          (int) y2kpal::Role::Surface,
-                          (int) y2kpal::Role::Control,
-                          (int) y2kpal::Role::Text })
-            spec_.overrides[(size_t) role].set = false;
+        spec_           = y2kpal::switchSpecBrightness(spec_, b);
+        hueAnchorSpec_  = spec_;
+        toneAnchorSpec_ = spec_;
         specChanged();
     };
     modeDarkBtn_.onClick  = [this, applyModeChange] { if (modeDarkBtn_.getToggleState())  applyModeChange (y2kpal::Brightness::Dark);  };
@@ -831,7 +858,8 @@ PalettePanel::PalettePanel()
     patternTintLabel_.setText("Tone", juce::dontSendNotification);
     iconLabel_.setText("Icon", juce::dontSendNotification);
 
-    // 滑条拖动：拖动中 ~30Hz 实时刷新工作区，松手立即刷新最终帧；并自动解除冲突角色锁避免拖了无反应。
+    // 滑条拖动：绝不解除显式覆盖锁，统一走保色相重映射 applyToneSlidersToSpec，
+    // 让双色/多色主题在保持各自色相的前提下丝滑跟随 Vibe/Neon/Tint 变化。
     auto commitOrQueueSlider = [this]
     {
         if (sliderDragging_)
@@ -844,20 +872,21 @@ PalettePanel::PalettePanel()
             specChanged();
         }
     };
+    auto applyToneSliders = [this, commitOrQueueSlider]
+    {
+        spec_ = y2kpal::applyToneSlidersToSpec(toneAnchorSpec_,
+                                               (float) vibeSlider_.getValue(),
+                                               (float) neonSlider_.getValue(),
+                                               (float) tintSlider_.getValue());
+        commitOrQueueSlider();
+    };
 
     vibeSlider_.setRange(0.0, 2.0, 0.0);
     vibeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     vibeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     vibeSlider_.setTooltip("Chroma & saturation (0 = pure greyscale, 2 = maximum vividness)");
     vibeSlider_.onDragStart = [this] { sliderDragging_ = true; };
-    vibeSlider_.onValueChange = [this, commitOrQueueSlider]
-    {
-        spec_.vibe = (float) vibeSlider_.getValue();
-        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
-        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
-        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
-        commitOrQueueSlider();
-    };
+    vibeSlider_.onValueChange = applyToneSliders;
     vibeSlider_.onDragEnd = [this]
     {
         sliderDragging_   = false;
@@ -871,14 +900,7 @@ PalettePanel::PalettePanel()
     neonSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     neonSlider_.setTooltip("Fluorescence / Neon punch: pushes colours toward sRGB gamut peak & deepens dark void");
     neonSlider_.onDragStart = [this] { sliderDragging_ = true; };
-    neonSlider_.onValueChange = [this, commitOrQueueSlider]
-    {
-        spec_.neon = (float) neonSlider_.getValue();
-        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
-        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
-        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
-        commitOrQueueSlider();
-    };
+    neonSlider_.onValueChange = applyToneSliders;
     neonSlider_.onDragEnd = [this]
     {
         sliderDragging_   = false;
@@ -892,12 +914,7 @@ PalettePanel::PalettePanel()
     tintSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     tintSlider_.setTooltip("Background hue tint (0 = neutral black/white, 2 = full colour tint)");
     tintSlider_.onDragStart = [this] { sliderDragging_ = true; };
-    tintSlider_.onValueChange = [this, commitOrQueueSlider]
-    {
-        spec_.bgTint = (float) tintSlider_.getValue();
-        spec_.overrides[(size_t) y2kpal::Role::Background].set = false;
-        commitOrQueueSlider();
-    };
+    tintSlider_.onValueChange = applyToneSliders;
     tintSlider_.onDragEnd = [this]
     {
         sliderDragging_   = false;
@@ -917,8 +934,10 @@ PalettePanel::PalettePanel()
         {
             if (harmonyBtns_[i].getToggleState())
             {
-                spec_.harmony = (y2kpal::Harmony) i;
-                spec_.overrides[(size_t) y2kpal::Role::Accent2].set = false;
+                spec_ = y2kpal::applyHarmonyToSpec(spec_, (y2kpal::Harmony) i);
+                hueRing_->setHue(spec_.hue);
+                hueAnchorSpec_  = spec_;
+                toneAnchorSpec_ = spec_;
                 specChanged();
             }
         };
@@ -930,7 +949,9 @@ PalettePanel::PalettePanel()
         patternCombo_.addItem(kPatternNames[i], i + 1);
     patternCombo_.onChange = [this]
     {
-        spec_.pattern = (y2kpal::Pattern) (patternCombo_.getSelectedId() - 1);
+        spec_.pattern           = (y2kpal::Pattern) (patternCombo_.getSelectedId() - 1);
+        hueAnchorSpec_.pattern  = spec_.pattern;
+        toneAnchorSpec_.pattern = spec_.pattern;
         specChanged();
     };
     addAndMakeVisible(patternCombo_);
@@ -943,6 +964,8 @@ PalettePanel::PalettePanel()
     {
         spec_.patternTint = (y2kpal::PatternTint) juce::jlimit(0, y2kpal::kPatternTintCount - 1,
                                                                patternTintCombo_.getSelectedId() - 1);
+        hueAnchorSpec_.patternTint  = spec_.patternTint;
+        toneAnchorSpec_.patternTint = spec_.patternTint;
         specChanged();
     };
     addAndMakeVisible(patternTintCombo_);
@@ -957,7 +980,9 @@ PalettePanel::PalettePanel()
         {
             if (iconBtns_[i].getToggleState())
             {
-                spec_.titleIcon = (uint8_t) i;
+                spec_.titleIcon           = (uint8_t) i;
+                hueAnchorSpec_.titleIcon  = spec_.titleIcon;
+                toneAnchorSpec_.titleIcon = spec_.titleIcon;
                 specChanged();
             }
         };
@@ -1023,12 +1048,16 @@ PalettePanel::PalettePanel()
             {
                 spec_.overrides[(size_t) role].set = true;
                 spec_.overrides[(size_t) role].rgb = c;
+                hueAnchorSpec_  = spec_;
+                toneAnchorSpec_ = spec_;
                 regenerateAndRefresh();
                 applyCurrentSpec();
             },
             [this](int role)
             {
                 spec_.overrides[(size_t) role].set = false;
+                hueAnchorSpec_  = spec_;
+                toneAnchorSpec_ = spec_;
                 regenerateAndRefresh();
                 applyCurrentSpec();
                 // 若取色器正开着该角色：同步到回归后的自动色，避免停留在旧色
@@ -1072,11 +1101,15 @@ PalettePanel::PalettePanel()
             return;
         spec_.overrides[(size_t) pickingRole_].set = true;
         spec_.overrides[(size_t) pickingRole_].rgb = { c.getRed(), c.getGreen(), c.getBlue() };
+        hueAnchorSpec_  = spec_;
+        toneAnchorSpec_ = spec_;
         regenerateAndRefresh();
         roleRows_[(size_t) pickingRole_]->refresh(spec_, lastGen_);
     };
     svPicker_.onDragEnd = [this](juce::Colour)
     {
+        hueAnchorSpec_  = spec_;
+        toneAnchorSpec_ = spec_;
         applyCurrentSpec();
     };
     svPicker_.onAccepted = [this](juce::Colour c)
@@ -1085,6 +1118,8 @@ PalettePanel::PalettePanel()
         {
             spec_.overrides[(size_t) pickingRole_].set = true;
             spec_.overrides[(size_t) pickingRole_].rgb = { c.getRed(), c.getGreen(), c.getBlue() };
+            hueAnchorSpec_  = spec_;
+            toneAnchorSpec_ = spec_;
             regenerateAndRefresh();
             applyCurrentSpec();
         }
@@ -1469,6 +1504,7 @@ y2kpal::Rgb8 PalettePanel::roleColourFor(int role) const
         case y2kpal::Role::Control:    return lastGen_.btnFace;
         case y2kpal::Role::Text:       return lastGen_.ink;
         case y2kpal::Role::OnAccent:   return lastGen_.selInk;
+        case y2kpal::Role::Chart:      return lastGen_.chartAnchor;
         default:                       return lastGen_.accent;
     }
 }
@@ -1495,7 +1531,9 @@ void PalettePanel::saveCurrentAsUserTheme()
     if (lib.saveTheme(name, savedSpec))
     {
         // 应用为命名主题（SSOT 量化保存，逐像素零漂移）。
-        spec_ = savedSpec;
+        spec_           = savedSpec;
+        hueAnchorSpec_  = savedSpec;
+        toneAnchorSpec_ = savedSpec;
         PinkXP::applyUserTheme(savedSpec, name);
         myThemesList_.refreshLayout();
         myThemesList_.repaint();
@@ -1875,7 +1913,9 @@ void PalettePanel::detachDismissListener()
 // ==================================================
 void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
 {
-    spec_ = s;
+    spec_           = s;
+    hueAnchorSpec_  = s;
+    toneAnchorSpec_ = s;
 
     hueRing_->setHue(s.hue);
     hueRing_->setContext(s.vibe, s.neon, (int) s.brightness);
@@ -1902,7 +1942,7 @@ void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
 void PalettePanel::updatePanelHeight()
 {
     int h = 306;                                    // 标题栏 + 主体区(238) + 按钮行
-    if (advancedOpen_) h += 216;
+    if (advancedOpen_) h += 238;                    // 8 个语义角色行（含仪表主色）
     if (myThemesOpen_) h += 148;
     h += 6;
 
@@ -2077,15 +2117,26 @@ void PalettePanel::resized()
         myThemesToggle_.setBounds(x, btnRow.getY() + 3, 90, 24);
     }
 
-    // ---- 高级区（P3，折叠）----
+    // ---- 高级区（P3，折叠：8 个原子语义角色，前 3 行突出展示 Accent / Accent 2 / Meter Base）----
     if (advancedOpen_)
     {
-        auto adv = area.removeFromTop(216);
-        for (int i = 0; i < y2kpal::kRoleCount; ++i)
+        static constexpr int kDisplayOrder[y2kpal::kRoleCount] = {
+            (int) y2kpal::Role::Accent,
+            (int) y2kpal::Role::Accent2,
+            (int) y2kpal::Role::Chart,
+            (int) y2kpal::Role::Background,
+            (int) y2kpal::Role::Surface,
+            (int) y2kpal::Role::Control,
+            (int) y2kpal::Role::Text,
+            (int) y2kpal::Role::OnAccent
+        };
+        auto adv = area.removeFromTop(238);
+        for (int row = 0; row < y2kpal::kRoleCount; ++row)
         {
-            roleRows_[(size_t) i]->setVisible(true);
-            roleRows_[(size_t) i]->setBounds(adv.getX() + 6, adv.getY() + 20 + i * 27,
-                                              adv.getWidth() - 12, 26);
+            const int roleIdx = kDisplayOrder[row];
+            roleRows_[(size_t) roleIdx]->setVisible(true);
+            roleRows_[(size_t) roleIdx]->setBounds(adv.getX() + 6, adv.getY() + 12 + row * 27,
+                                                   adv.getWidth() - 12, 26);
         }
     }
     else

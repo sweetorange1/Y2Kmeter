@@ -395,9 +395,10 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
     {
         const float tgtNorm = valueToNorm (tgt);
         const int tgtY = offsetY + juce::roundToInt ((1.0f - tgtNorm) * (float) totalH);
-        const bool darkWell = PinkXP::content.getPerceivedBrightness() < 0.48f;
-        const auto tgtCol   = darkWell ? PinkXP::sel
-                                       : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+        const bool darkWell   = PinkXP::content.getPerceivedBrightness() < 0.48f;
+        const auto monoTgtCol = darkWell ? PinkXP::sel
+                                         : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+        const auto tgtCol     = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoTgtCol, 2.7f);
         if ((tokens.frameStyle == PinkXP::FrameStyle::neonTube
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor) && ! PinkXP::isGreenScreenBackdrop())
         {
@@ -430,8 +431,9 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
     if (showPeakHold && peakRow > 0 && peakRow <= numRows)
     {
         const int peakY = offsetY + (numRows - peakRow) * step;
-        const auto peakCol = (isLUFS ? lufsToColour(bar.peakValue)
-                                     : dbToColour (bar.peakValue)).brighter(0.2f);
+        const auto monoPeak = (isLUFS ? lufsToColour(bar.peakValue)
+                                      : dbToColour (bar.peakValue)).brighter(0.2f);
+        const auto peakCol  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPeak, 2.3f);
         const juce::Rectangle<int> peakRect (offsetX - 1, peakY, colW + 2, 2);
         if (tokens.peakCapGlow && ! PinkXP::isGreenScreenBackdrop())
         {

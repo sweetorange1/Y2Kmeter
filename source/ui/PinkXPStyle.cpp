@@ -4053,7 +4053,7 @@ namespace PinkXP
         t.desktop2       = toColour(gen.desktop2);
         t.content        = toColour(gen.content);
         t.btnFace        = toColour(gen.btnFace);
-        t.swatch         = toColour(gen.accent);
+        t.swatch         = toColour(gen.chartAnchor);
         t.desktopPattern = patternFromSpec(spec.pattern);
         t.titleIconText  = kTitleIconCandidates[iconIdx];
         t.accent2        = toColour(gen.accent2);

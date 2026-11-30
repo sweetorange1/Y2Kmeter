@@ -61,7 +61,7 @@ static bool themesByteEqual(const GeneratedTheme& a, const GeneratedTheme& b)
         && a.ink == b.ink && a.sel == b.sel && a.selInk == b.selInk
         && a.desktop == b.desktop && a.desktop2 == b.desktop2
         && a.content == b.content && a.btnFace == b.btnFace
-        && a.accent == b.accent && a.accent2 == b.accent2
+        && a.accent == b.accent && a.accent2 == b.accent2 && a.chartAnchor == b.chartAnchor
         && a.danger == b.danger && a.warn == b.warn && a.ok == b.ok;
 }
 
@@ -182,9 +182,9 @@ static void testBuiltinPresetsZeroDrift()
         // 1) 直接生成
         const GeneratedTheme gen1 = generate(p.spec);
 
-        // 2) 经过 Y2KT3 分享码往返（模拟 SAVE → 磁盘/分享码 → 重新加载 → 点击「我的配色」）
+        // 2) 经过 Y2KT4 分享码往返（模拟 SAVE → 磁盘/分享码 → 重新加载 → 点击「我的配色」）
         const std::string code = p.spec.shareCode();
-        CHECK(code.rfind("Y2KT3-", 0) == 0, "builtin shareCode must be Y2KT3-");
+        CHECK(code.rfind("Y2KT4-", 0) == 0, "builtin shareCode must be Y2KT4-");
         CHECK(code.size() <= 80, "builtin shareCode length <= 80");
 
         ThemeSpec back;
@@ -193,6 +193,8 @@ static void testBuiltinPresetsZeroDrift()
 
         const GeneratedTheme gen2 = generate(back);
         CHECK(themesByteEqual(gen1, gen2), "ZERO-DRIFT: preset vs saved My Palette byte-exact match");
+        CHECK(computeSwatchRgb(p.spec) == gen1.chartAnchor, "swatch anchor equals chartAnchor");
+        CHECK(computeSwatchRgb(back) == gen1.chartAnchor, "ZERO-DRIFT: saved swatch matches builtin swatch");
 
         // 3) 全部对比度与护栏（全部 12 套内置预设须 0 护栏告警）
         checkGuardrails(gen1, p.spec);
@@ -200,25 +202,106 @@ static void testBuiltinPresetsZeroDrift()
         CHECK(wcagContrast(gen1.selInk, gen1.sel) >= 4.5f, "builtin selInk vs sel >= 4.5");
         CHECK(wcagContrast(gen1.ink, gen1.face) >= 4.5f, "builtin ink vs face >= 4.5");
 
-        // 4) 专项验收断言
-        if (p.themeId == 1 || p.themeId == 2) // Starlight / Cyber Lilac
+        // Light 彩色预设 chartRamp 净度红线：全程 L >= 0.48（绝不掉入炭黑/脏褐泥巴区）
+        if (p.spec.brightness == Brightness::Light && p.spec.vibe >= 0.5f)
         {
-            CHECK(rgbToOkLch(gen1.face).L >= 0.85f, "Starlight/CyberLilac face must be light");
-            CHECK(rgbToOkLch(gen1.content).L >= 0.94f, "Starlight/CyberLilac content must be light");
-            CHECK(rgbToOkLch(gen1.desktop).L <= 0.30f, "Starlight/CyberLilac desktop stays dark starry/cyber");
+            for (int r = 0; r < 8; ++r)
+                CHECK(rgbToOkLch(gen1.chartRamp[(size_t) r]).L >= 0.48f,
+                      "Light chromatic chartRamp must stay clean & bright (L >= 0.48, no dark mud)");
         }
-        if (p.themeId == 0 || p.themeId == 3 || p.themeId == 4 || p.themeId == 5) // 4 套柔美浅色粉彩预设
+
+        // 4) 专项验收断言
+        if (p.themeId == 1 || p.themeId == 2 || p.themeId == 3) // Starlight / Cyber Lilac / Tangerine Pop（柔酷通透 Dark 双/三色）
+        {
+            CHECK(p.spec.brightness == Brightness::Dark, "Starlight/CyberLilac/TangerinePop must be Dark mode");
+            CHECK(p.spec.neon >= 0.24f && p.spec.neon <= 0.42f, "New dark dual-tone preset neon must stay refined (0.24..0.42)");
+            CHECK(rgbToOkLch(gen1.desktop).L <= 0.25f, "Dark dual-tone desktop must be deep dark");
+            CHECK(rgbToOkLch(gen1.content).L <= 0.24f, "Dark dual-tone content must be deep dark");
+            CHECK(rgbToOkLch(gen1.face).L <= 0.32f, "Dark dual-tone face must be deep dark");
+            CHECK(wcagContrast(gen1.ink, gen1.content) >= 10.0f && wcagContrast(gen1.ink, gen1.face) >= 10.0f,
+                  "Dark dual-tone ink contrast >= 10:1 on content and face");
+            CHECK(wcagContrast(gen1.selInk, gen1.sel) >= 8.0f, "Dark dual-tone title bar contrast >= 8.0:1");
+            if (p.themeId == 1 || p.themeId == 2)
+            {
+                CHECK(p.spec.overrides[(size_t) Role::Chart].set, "Starlight/CyberLilac must explicitly declare Role::Chart");
+                CHECK(p.spec.overrides[(size_t) Role::Background].set, "Starlight/CyberLilac must explicitly declare midnight/cyber Background");
+            }
+            if (p.themeId == 1) // Starlight：星空蓝仪表 × 奶油金抬头/次强调
+            {
+                const OkLch chO = rgbToOkLch(gen1.chartAnchor);
+                const OkLch acO = rgbToOkLch(gen1.sel);
+                CHECK(chO.H >= 235.0f && chO.H <= 275.0f && chO.C >= 0.12f, "Starlight Meter Base must be starry blue");
+                CHECK(acO.H >= 80.0f && acO.H <= 108.0f && acO.L >= 0.84f, "Starlight Accent must be creamy starlight gold");
+                CHECK(gen1.desktop2 == gen1.accent2, "Starlight PixelStars must glow in starlight gold");
+            }
+            if (p.themeId == 2) // Cyber Lilac：丁香紫仪表 × 赛博粉紫抬头 × 薄荷青次强调
+            {
+                const OkLch chO = rgbToOkLch(gen1.chartAnchor);
+                const OkLch acO = rgbToOkLch(gen1.sel);
+                const OkLch a2O = rgbToOkLch(gen1.accent2);
+                CHECK(chO.H >= 272.0f && chO.H <= 305.0f && chO.C >= 0.12f, "Cyber Lilac Meter Base must be cyber lilac");
+                CHECK(acO.H >= 318.0f && acO.H <= 352.0f && acO.C >= 0.12f, "Cyber Lilac Accent must be cyber pink-purple");
+                CHECK(a2O.H >= 155.0f && a2O.H <= 192.0f && a2O.C >= 0.10f, "Cyber Lilac Accent2 must be cyber mint cyan");
+            }
+            if (p.themeId == 3) // Tangerine Pop：蜜桃气泡橘主色 × 冰苏打蓝次强调 + 深暖炭黑底
+            {
+                const OkLch acO = rgbToOkLch(gen1.sel);
+                const OkLch a2O = rgbToOkLch(gen1.accent2);
+                CHECK(acO.H >= 40.0f && acO.H <= 64.0f && acO.C >= 0.12f, "Tangerine Pop sel must be peach tangerine");
+                CHECK(a2O.H >= 215.0f && a2O.H <= 255.0f && a2O.C >= 0.10f, "Tangerine Pop Accent2 must be ice soda blue");
+                CHECK(gen1.chartAnchor == gen1.sel, "Tangerine Pop Meter Base follows tangerine Accent");
+            }
+        }
+        if (p.themeId == 0 || p.themeId == 4) // 柔美单核浅色粉彩预设（Bubblegum / Aqua Pearl）
         {
             const OkLch selO = rgbToOkLch(gen1.sel);
             CHECK(!p.spec.overrides[(size_t) Role::Accent].set, "Soft pastel preset must drive sel purely via params");
+            CHECK(!p.spec.overrides[(size_t) Role::Chart].set, "Soft pastel preset Chart stays Auto (follows Accent)");
             CHECK(p.spec.neon <= 0.10f, "Soft pastel preset must not be over-fluorescent");
             CHECK(selO.L >= 0.74f && selO.L <= 0.86f, "Soft pastel preset sel lightness must stay gentle pastel");
             CHECK(wcagContrast(gen1.selInk, gen1.sel) >= 8.0f, "Soft pastel preset title contrast >= 8.0:1");
+        }
+        if (p.themeId == 5) // Matcha Soda：经典嫩抹茶绿主体（显式 Role::Chart）× 柔樱花桃粉抬头/次强调
+        {
+            const OkLch selO   = rgbToOkLch(gen1.sel);
+            const OkLch a2O    = rgbToOkLch(gen1.accent2);
+            const OkLch chartO = rgbToOkLch(gen1.chartAnchor);
+            const OkLch bodyO  = rgbToOkLch(gen1.pink[5]);
+            float dH = std::fabs(wrapHue(selO.H - bodyO.H));
+            if (dH > 180.0f) dH = 360.0f - dH;
+            CHECK(p.spec.neon <= 0.10f, "Matcha Soda must stay soft non-neon");
+            CHECK(p.spec.overrides[(size_t) Role::Chart].set, "Matcha Soda must explicitly expose green in Role::Chart (Advanced menu)");
+            CHECK(chartO.H >= 115.0f && chartO.H <= 155.0f && chartO.C >= 0.12f, "Matcha Soda Meter Base must be tender matcha green");
+            CHECK(bodyO.H >= 115.0f && bodyO.H <= 155.0f, "Matcha Soda main body must be tender matcha green");
+            CHECK(selO.L >= 0.74f && selO.L <= 0.85f && dH >= 120.0f, "Matcha Soda sel must be soft contrasting sakura pink");
+            CHECK(gen1.accent2 == gen1.sel && a2O.C >= 0.10f, "Matcha Soda accent2 must align with sakura pink");
+            CHECK(wcagContrast(gen1.selInk, gen1.sel) >= 9.0f, "Matcha Soda title contrast >= 9.0:1");
         }
         if (p.themeId == 8 || p.themeId == 12) // Crimson Noir / Black Pink 柔酷深色（非强荧光、无 Accent 覆盖）
         {
             CHECK(!p.spec.overrides[(size_t) Role::Accent].set, "Dark velvet preset must drive sel purely via params");
             CHECK(p.spec.neon <= 0.35f, "Crimson Noir / Black Pink must stay refined velvet (not neon glare)");
+        }
+        // 单色预设零污染校验 vs 双色预设 accent2 色相分离校验（对齐 SkinCraft::hasDistinctAccent2 29° 阈值）
+        {
+            const OkLch bodyO = rgbToOkLch(gen1.pink[5]);
+            const OkLch a2O   = rgbToOkLch(gen1.accent2);
+            float dH = std::fabs(wrapHue(a2O.H - bodyO.H));
+            if (dH > 180.0f) dH = 360.0f - dH;
+
+            const bool isDualPreset = (p.themeId == 1 || p.themeId == 2 || p.themeId == 3
+                                       || p.themeId == 4 || p.themeId == 5);
+            if (isDualPreset)
+            {
+                CHECK(a2O.C >= 0.06f && dH >= 29.0f, "Dual-tone preset must expose distinct accent2 vs pink500");
+            }
+            else
+            {
+                CHECK(p.spec.harmony == Harmony::Mono && !p.spec.overrides[(size_t) Role::Accent2].set,
+                      "Monochrome preset must stay Harmony::Mono without Accent2 override");
+                if (bodyO.C >= 0.03f && a2O.C >= 0.03f)
+                    CHECK(dH < 20.0f, "Monochrome preset accent2 must stay in same hue family (zero pollution)");
+            }
         }
         if (p.themeId == 6) // Jungle 荧光标杆
         {
@@ -268,29 +351,33 @@ static void testShareCodeV3AndBitWidths()
         spec.lockNeon    = true;
         spec.overrides[(size_t) Role::Accent] = { true, { 0x12, 0x34, 0x56 } };
         spec.overrides[(size_t) Role::Text]   = { true, { 0xab, 0xcd, 0xef } };
+        spec.overrides[(size_t) Role::Chart]  = { true, { 0x78, 0xcc, 0x54 } };
 
         const std::string code = spec.shareCode();
-        CHECK(code.rfind("Y2KT3-", 0) == 0, "v3 share code prefix");
-        CHECK(code.size() <= 80, "v3 share code length <= 80");
+        CHECK(code.rfind("Y2KT4-", 0) == 0, "v4 share code prefix");
+        CHECK(code.size() <= 80, "v4 share code length <= 80");
 
         ThemeSpec back;
-        CHECK(ThemeSpec::fromShareCode(code, back), "v3 share code decode");
-        CHECK(std::fabs(back.hue - spec.hue) < 0.06f, "v3 hue precision 0.1 deg");
-        CHECK(back.brightness == spec.brightness, "v3 brightness");
-        CHECK(std::fabs(back.vibe - spec.vibe) < 0.002f, "v3 vibe precision");
-        CHECK(std::fabs(back.bgTint - spec.bgTint) < 0.002f, "v3 bgTint precision");
-        CHECK(std::fabs(back.neon - spec.neon) < 0.001f, "v3 neon precision");
-        CHECK(back.harmony == spec.harmony, "v3 harmony");
-        CHECK(back.pattern == Pattern::PixelFlower, "v3 pattern PixelFlower(9) preserved");
-        CHECK(back.patternTint == PatternTint::Accent2, "v3 patternTint Accent2(3) preserved");
-        CHECK(back.titleIcon == 11, "v3 titleIcon 11 preserved");
-        CHECK(back.lockHue && back.lockVibe && back.lockNeon, "v3 locks preserved");
+        CHECK(ThemeSpec::fromShareCode(code, back), "v4 share code decode");
+        CHECK(std::fabs(back.hue - spec.hue) < 0.06f, "v4 hue precision 0.1 deg");
+        CHECK(back.brightness == spec.brightness, "v4 brightness");
+        CHECK(std::fabs(back.vibe - spec.vibe) < 0.002f, "v4 vibe precision");
+        CHECK(std::fabs(back.bgTint - spec.bgTint) < 0.002f, "v4 bgTint precision");
+        CHECK(std::fabs(back.neon - spec.neon) < 0.001f, "v4 neon precision");
+        CHECK(back.harmony == spec.harmony, "v4 harmony");
+        CHECK(back.pattern == Pattern::PixelFlower, "v4 pattern PixelFlower(9) preserved");
+        CHECK(back.patternTint == PatternTint::Accent2, "v4 patternTint Accent2(3) preserved");
+        CHECK(back.titleIcon == 11, "v4 titleIcon 11 preserved");
+        CHECK(back.lockHue && back.lockVibe && back.lockNeon, "v4 locks preserved");
         CHECK(back.overrides[(size_t) Role::Accent].set
               && back.overrides[(size_t) Role::Accent].rgb == spec.overrides[(size_t) Role::Accent].rgb,
-              "v3 accent override");
+              "v4 accent override");
         CHECK(back.overrides[(size_t) Role::Text].rgb == spec.overrides[(size_t) Role::Text].rgb,
-              "v3 text override");
-        CHECK(spec.canonicalEquals(back), "v3 canonicalEquals");
+              "v4 text override");
+        CHECK(back.overrides[(size_t) Role::Chart].set
+              && back.overrides[(size_t) Role::Chart].rgb == (Rgb8{ 0x78, 0xcc, 0x54 }),
+              "v4 Role::Chart (8th role) round-trip preserved");
+        CHECK(spec.canonicalEquals(back), "v4 canonicalEquals");
     }
 
     // 2b. 遍历全部 10 种 Pattern / 12 种 TitleIcon / 4 种 PatternTint
@@ -391,10 +478,28 @@ static void testLegacyShareCodesCompat()
     CHECK(s2.titleIcon == 7, "Y2KT2 icon 7");
     CHECK(std::fabs(s2.vibe - (204.0f / 255.0f * 2.0f)) < 0.01f, "Y2KT2 vibe scale 2.0");
 
-    // 跨版本规范化去重：s2 重编码为 Y2KT3 后与 s2 canonicalEquals == true
+    // 跨版本规范化去重：s2 重编码为 Y2KT4 后与 s2 canonicalEquals == true
     ThemeSpec s2Upgraded;
-    CHECK(ThemeSpec::fromShareCode(s2.shareCode(), s2Upgraded), "Y2KT2 -> Y2KT3 re-encode");
+    CHECK(ThemeSpec::fromShareCode(s2.shareCode(), s2Upgraded), "Y2KT2 -> Y2KT4 re-encode");
     CHECK(s2.canonicalEquals(s2Upgraded), "cross-version canonicalEquals prevents duplicate merge");
+
+    // Y2KT3 黄金向量向下兼容解码 + 旧式异色 Accent 自动迁移显式 Role::Chart 验证
+    //   （真实旧版 Matcha Soda v3 码：hue=134°, Light, Accent=#ff94bc, Accent2=#ff94bc）
+    ThemeSpec s3;
+    CHECK(ThemeSpec::fromShareCode("Y2KT3-PJVqAeKcCID_lLz_KXkBAAAAAAAAAAAAAAAAAAAA", s3),
+          "Y2KT3 legacy golden decode");
+    CHECK(s3.brightness == Brightness::Light && s3.titleIcon == 11, "Y2KT3 fields preserved");
+    CHECK(s3.overrides[(size_t) Role::Accent].set
+          && s3.overrides[(size_t) Role::Accent].rgb == (Rgb8{ 0xff, 0x94, 0xbc }),
+          "Y2KT3 accent preserved");
+    CHECK(s3.overrides[(size_t) Role::Chart].set, "Y2KT3 contrasting accent auto-migrates explicit Role::Chart");
+    {
+        const OkLch migratedChart = rgbToOkLch(s3.overrides[(size_t) Role::Chart].rgb);
+        CHECK(migratedChart.H >= 115.0f && migratedChart.H <= 155.0f && migratedChart.C >= 0.08f,
+              "Y2KT3 migrated Role::Chart retains original green meter hue");
+        const GeneratedTheme g3 = generate(s3);
+        checkGuardrails(g3, s3);
+    }
 }
 
 // ---- 4. 高荧光色域尖点可达性测试（9 大色相在 neon=1.0, vibe=2.0 下达尖点 ≥ 93%）----
@@ -486,33 +591,162 @@ static void testManualOverrides()
     }
 }
 
-// ---- 5d. 全 12 套预设色环 +120° 转动验证（抬头 sel 绝不锁死！）----
+// ---- 5d. 调色工作室交互哲学大考（等角旋转 / 保色相滑条重映射 / 明暗迁移 / 和谐重算）----
+static float hueDiffDeg(float a, float b)
+{
+    float d = std::fabs(wrapHue(a - b));
+    return (d > 180.0f) ? (360.0f - d) : d;
+}
+
 static void testHueRingSpinChangesTitleAccent()
 {
-    std::printf("-- HueRing +120 deg Spin Verification (All 12 Builtin Presets) --\n");
+    std::printf("-- HueRing Equiangular Spin & Slider Tone Remap Verification --\n");
+
+    // 5d-1. 全 12 套预设等角旋转 +120°：抬头 sel 绝不锁死，双色覆盖绝不重置为 Auto
     for (const auto& p : getBuiltinPresetSpecs())
     {
         gCtxH = p.themeId; gCtxM = (int) p.spec.brightness; gCtxV = -1; gCtxN = -1;
         const GeneratedTheme before = generate(p.spec);
 
-        // 模拟 PalettePanel::HueRing::onHueChanged 行为：转动色环 +120°，自动解除 Accent/OnAccent/Accent2 锁，
-        // 若为纯灰阶主题则自动唤醒 vibe=1.0
-        ThemeSpec spun = p.spec;
-        spun.hue = wrapHue(spun.hue + 120.0f);
-        spun.overrides[(size_t) Role::Accent].set   = false;
-        spun.overrides[(size_t) Role::OnAccent].set = false;
-        spun.overrides[(size_t) Role::Accent2].set  = false;
-        if (spun.vibe < 0.15f)
-            spun.vibe = 1.0f;
-
+        const ThemeSpec spun  = rotateSpecHue(p.spec, wrapHue(p.spec.hue + 120.0f));
         const GeneratedTheme after = generate(spun);
         checkGuardrails(after, spun);
 
         const float dE = okLabDistance(before.sel, after.sel);
         CHECK(after.sel != before.sel, "HueRing +120 deg must change title bar sel");
         CHECK(dE >= 0.14f, "HueRing +120 deg must produce clear perceptual shift on title bar sel");
+        CHECK(spun.overrides[(size_t) Role::Accent].set == p.spec.overrides[(size_t) Role::Accent].set,
+              "HueRing spin must preserve Accent lock state (never reset to Auto)");
+        CHECK(spun.overrides[(size_t) Role::Chart].set == p.spec.overrides[(size_t) Role::Chart].set,
+              "HueRing spin must preserve Chart lock state (never reset to Auto)");
         std::printf("  [%2d] %-14s before=%s -> +120deg=%s (dE=%.3f)\n",
                     p.themeId, p.displayName, hex(before.sel).c_str(), hex(after.sel).c_str(), dE);
+    }
+
+    // 5d-2. 专项回归：Starlight & Matcha Soda 拖动 Vibe / Neon 滑条保色相不解锁、不塌缩成单色
+    for (int tid : { 1, 2, 5 })
+    {
+        const auto* def = findBuiltinPresetSpec(tid);
+        CHECK(def != nullptr, "preset found for tone remap test");
+        if (def == nullptr) continue;
+
+        const ThemeSpec& base = def->spec;
+        const GeneratedTheme g0 = generate(base);
+        const OkLch acc0   = rgbToOkLch(g0.sel);
+        const OkLch chart0 = rgbToOkLch(g0.chartAnchor);
+        const float pairDh0 = hueDiffDeg(acc0.H, chart0.H);
+        CHECK(pairDh0 >= 30.0f, "dual/tri-tone preset starts with distinct Accent vs Chart hue");
+
+        // 拉高荧光 Neon -> 1.0 & Vibe -> 1.95
+        const ThemeSpec hiNeon = applyToneSlidersToSpec(base, 1.95f, 1.00f, base.bgTint);
+        const GeneratedTheme gHi = generate(hiNeon);
+        checkGuardrails(gHi, hiNeon);
+        CHECK(hiNeon.overrides[(size_t) Role::Accent].set, "Neon drag must keep Accent override locked");
+        CHECK(hiNeon.overrides[(size_t) Role::Chart].set, "Neon drag must keep Chart override locked");
+        {
+            const OkLch acc1   = rgbToOkLch(gHi.sel);
+            const OkLch chart1 = rgbToOkLch(gHi.chartAnchor);
+            CHECK(hueDiffDeg(acc1.H, acc0.H) <= 6.0f, "Neon drag keeps Accent original hue");
+            CHECK(hueDiffDeg(chart1.H, chart0.H) <= 6.0f, "Neon drag keeps Chart original hue");
+            CHECK(std::fabs(hueDiffDeg(acc1.H, chart1.H) - pairDh0) <= 6.0f,
+                  "Neon drag preserves dual-tone Accent/Chart hue angle (never collapses)");
+            CHECK(okLabDistance(g0.sel, gHi.sel) >= 0.04f || okLabDistance(g0.chartAnchor, gHi.chartAnchor) >= 0.04f,
+                  "Neon drag produces clear perceptual change");
+        }
+
+        // 拉低氛围 Vibe -> 0.45
+        const ThemeSpec loVibe = applyToneSlidersToSpec(base, 0.45f, base.neon, base.bgTint);
+        const GeneratedTheme gLo = generate(loVibe);
+        checkGuardrails(gLo, loVibe);
+        CHECK(loVibe.overrides[(size_t) Role::Accent].set, "Vibe drag must keep Accent override locked");
+        CHECK(loVibe.overrides[(size_t) Role::Chart].set, "Vibe drag must keep Chart override locked");
+        {
+            const OkLch acc2   = rgbToOkLch(gLo.sel);
+            const OkLch chart2 = rgbToOkLch(gLo.chartAnchor);
+            CHECK(hueDiffDeg(acc2.H, acc0.H) <= 6.0f, "Vibe drag keeps Accent original hue");
+            CHECK(hueDiffDeg(chart2.H, chart0.H) <= 6.0f, "Vibe drag keeps Chart original hue");
+            CHECK(std::fabs(hueDiffDeg(acc2.H, chart2.H) - pairDh0) <= 6.0f,
+                  "Vibe drag preserves dual-tone Accent/Chart hue angle");
+            CHECK(acc2.C < acc0.C - 0.02f && chart2.C < chart0.C - 0.02f,
+                  "Lowering Vibe clearly reduces chroma on both Accent and Chart");
+        }
+
+        // 拉回原点（经锚点无损零漂移）
+        const ThemeSpec back = applyToneSlidersToSpec(base, base.vibe, base.neon, base.bgTint);
+        CHECK(themesByteEqual(g0, generate(back)), "Tone slider return-to-origin is byte-exact zero drift");
+
+        // 5d-3. 专项回归：旋转色环 +90° 后 Accent 与 Chart 同步旋转 ~+90° 且撞色夹角不变
+        const ThemeSpec rot90 = rotateSpecHue(base, wrapHue(base.hue + 90.0f));
+        const GeneratedTheme gRot = generate(rot90);
+        checkGuardrails(gRot, rot90);
+        CHECK(rot90.overrides[(size_t) Role::Accent].set && rot90.overrides[(size_t) Role::Chart].set,
+              "HueRing +90 deg keeps Accent & Chart locked");
+        {
+            const OkLch accR   = rgbToOkLch(gRot.sel);
+            const OkLch chartR = rgbToOkLch(gRot.chartAnchor);
+            CHECK(hueDiffDeg(accR.H, wrapHue(acc0.H + 90.0f)) <= 6.0f, "HueRing +90 deg rotates Accent by +90 deg");
+            CHECK(hueDiffDeg(chartR.H, wrapHue(chart0.H + 90.0f)) <= 6.0f, "HueRing +90 deg rotates Chart by +90 deg");
+            CHECK(std::fabs(hueDiffDeg(accR.H, chartR.H) - pairDh0) <= 6.0f,
+                  "HueRing +90 deg preserves exact dual-tone angle");
+        }
+    }
+
+    // 5d-4. 切换 Dark ↔ Light：结构明暗锁清除 + 撞色角色保色相迁移
+    {
+        const auto* star = findBuiltinPresetSpec(1);
+        const auto* matcha = findBuiltinPresetSpec(5);
+        CHECK(star != nullptr && matcha != nullptr, "Starlight and Matcha exist");
+        if (star && matcha)
+        {
+            const ThemeSpec starLight = switchSpecBrightness(star->spec, Brightness::Light);
+            const GeneratedTheme gSL = generate(starLight);
+            checkGuardrails(gSL, starLight);
+            CHECK(!starLight.overrides[(size_t) Role::Background].set, "Dark->Light clears Background lock");
+            CHECK(starLight.overrides[(size_t) Role::Accent].set && starLight.overrides[(size_t) Role::Chart].set,
+                  "Dark->Light keeps Accent & Chart locked");
+            CHECK(rgbToOkLch(gSL.content).L >= 0.94f, "Starlight->Light produces clean light canvas");
+            CHECK(hueDiffDeg(rgbToOkLch(gSL.sel).H, rgbToOkLch(gSL.chartAnchor).H) >= 130.0f,
+                  "Starlight->Light preserves blue x gold contrast");
+
+            const ThemeSpec matchaDark = switchSpecBrightness(matcha->spec, Brightness::Dark);
+            const GeneratedTheme gMD = generate(matchaDark);
+            checkGuardrails(gMD, matchaDark);
+            CHECK(matchaDark.overrides[(size_t) Role::Accent].set && matchaDark.overrides[(size_t) Role::Chart].set,
+                  "Light->Dark keeps Matcha green x pink locked");
+            CHECK(rgbToOkLch(gMD.content).L <= 0.24f, "Matcha->Dark produces deep dark canvas");
+            CHECK(hueDiffDeg(rgbToOkLch(gMD.sel).H, rgbToOkLch(gMD.chartAnchor).H) >= 120.0f,
+                  "Matcha->Dark preserves green x pink contrast");
+
+            // Harmony::Mono 一键从双色回归纯单色
+            const ThemeSpec starMono = applyHarmonyToSpec(star->spec, Harmony::Mono);
+            CHECK(!starMono.overrides[(size_t) Role::Accent].set
+                  && !starMono.overrides[(size_t) Role::Accent2].set
+                  && !starMono.overrides[(size_t) Role::Chart].set,
+                  "Clicking Mono clears Accent/Accent2/Chart separation");
+            const GeneratedTheme gSM = generate(starMono);
+            checkGuardrails(gSM, starMono);
+            CHECK(gSM.chartAnchor == gSM.sel, "Mono collapse unifies Meter Base and Accent");
+        }
+    }
+
+    // Harmony M/A/C/S/T accent2 分离验证：Mono 严格同色相，其余 4 种和谐显式拉开色相差
+    {
+        const Harmony hs[5] = { Harmony::Mono, Harmony::Analogous, Harmony::Complementary, Harmony::Split, Harmony::Triad };
+        const float minDh[5] = { 0.0f, 22.0f, 150.0f, 125.0f, 95.0f };
+        for (int i = 0; i < 5; ++i)
+        {
+            ThemeSpec s;
+            s.hue = 134.0f; s.brightness = Brightness::Light; s.vibe = 1.25f; s.bgTint = 0.55f; s.neon = 0.0f;
+            s.harmony = hs[i];
+            const GeneratedTheme t = generate(s);
+            const OkLch a1 = rgbToOkLch(t.sel);
+            const OkLch a2 = rgbToOkLch(t.accent2);
+            const float dH = hueDiffDeg(a2.H, a1.H);
+            if (hs[i] == Harmony::Mono)
+                CHECK(dH < 3.0f, "Harmony::Mono accent2 must stay locked to primary hue");
+            else
+                CHECK(dH >= minDh[i] && a2.C >= 0.06f, "Non-Mono harmony must produce distinct chromatic accent2");
+        }
     }
 }
 
@@ -621,10 +855,13 @@ static void writeGoldenSnapshot()
                     hex(t.hl).c_str(), hex(t.face).c_str(), hex(t.shdw).c_str(),
                     hex(t.dark).c_str(), hex(t.ink).c_str(), hex(t.sel).c_str(),
                     hex(t.selInk).c_str());
-        std::printf("     desktop %s desktop2 %s content %s btnFace %s | a2 %s\n",
+        std::printf("     desktop %s desktop2 %s content %s btnFace %s | a2 %s swatch %s\n",
                     hex(t.desktop).c_str(), hex(t.desktop2).c_str(),
                     hex(t.content).c_str(), hex(t.btnFace).c_str(),
-                    hex(t.accent2).c_str());
+                    hex(t.accent2).c_str(), hex(t.chartAnchor).c_str());
+        std::printf("     chart:   ");
+        for (int i = 0; i < 8; ++i) std::printf(" %s", hex(t.chartRamp[(size_t) i]).c_str());
+        std::printf("\n");
     }
 }
 

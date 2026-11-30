@@ -117,7 +117,11 @@ namespace y2kpal
         //     | 8 vibe | 8 tint | 7 x (1 set + 24 rgb) | 5 保留
         //     （v1: vibe/tint ∈ [0,1]；v2: vibe/tint ∈ [0,2]）
         //
-        //   v3（30 字节定长 = 240 bits，Y2KT3-）：
+        //   v3（30 字节定长 = 240 bits，Y2KT3-，历史兼容）：
+        //     63-bit 头 | 7 x (1 set + 24 rgb) = 175 bits | 2 保留位
+        //     （解码时若存在旧式“Accent 覆盖色相偏离 hue > 35°”，自动迁移显式 Role::Chart 保持老存档观感！）
+        //
+        //   v4（33 字节定长 = 264 bits，Y2KT4-）：
         //     12 hue (0..3599, 0.1° 精确)
         //     | 2 brightness (0..2)
         //     | 3 harmony (0..4)
@@ -128,12 +132,68 @@ namespace y2kpal
         //     | 10 vibe (0..1000 = vibe*500，0.002 精确)
         //     | 10 bgTint (0..1000 = bgTint*500，0.002 精确)
         //     | 10 neon (0..1000 = neon*1000，0.001 精确)
-        //     | 7 x (1 set + 24 rgb) = 175 bits
-        //     | 2 保留位
-        //     总计 238 + 2 = 240 bits = 30 bytes → Base64url 40 字符，含前缀 46 字符。
+        //     | 8 x (1 set + 24 rgb) = 200 bits（完整涵盖 8 角色，含 Role::Chart 仪表主色）
+        //     | 1 保留位
+        //     总计 63 + 200 + 1 = 264 bits = 33 bytes → Base64url 44 字符，含前缀 50 字符。
         // ============================================================
         constexpr size_t kBinarySizeV2 = 28;
         constexpr size_t kBinarySizeV3 = 30;
+        constexpr size_t kBinarySizeV4 = 33;
+        constexpr int    kLegacyRoleCount = 7;
+
+        // 仅用于旧版 Y2KT3- 解码迁移：当旧版存在异色 Accent 覆盖（|ΔH(accent, hue)| > 35°）时，
+        // 显式还原原本隐藏锚定在 spec.hue 上的仪表主色，写入 Role::Chart 保持老存盘观感不变。
+        Rgb8 migrateLegacyChartAnchor(float hue, Brightness b, float vibe, float neon) noexcept
+        {
+            hue  = wrapHue(hue);
+            vibe = clamp02(vibe);
+            neon = clamp01(neon);
+            const float colorGate = clamp01(vibe / 0.15f);
+            const float neonEff   = neon * colorGate;
+            const GamutCusp cusp  = findGamutCusp(hue);
+
+            float targetL = 0.65f;
+            if (b == Brightness::Dark)
+            {
+                const float velvetL = std::max(0.60f, std::min(0.72f, cusp.L + 0.025f));
+                targetL = lerpFloat(lerpFloat(0.46f, velvetL, clamp01(vibe * 1.1f)), cusp.L, neonEff * 0.96f);
+            }
+            else if (b == Brightness::Light)
+            {
+                const float pL = std::max(0.68f, std::min(0.76f, lerpFloat(0.68f, 0.76f, clamp01((cusp.L - 0.58f) / 0.34f))));
+                targetL = lerpFloat(lerpFloat(0.50f, pL, clamp01(vibe / 0.80f)),
+                                    std::max(0.52f, std::min(0.80f, cusp.L)), neonEff);
+            }
+            const float maxC    = maxChromaAt(targetL, hue);
+            const float baseC   = std::min(0.14f * vibe, maxC * 0.92f);
+            const float targetC = lerpFloat(baseC, maxC * 0.98f, neonEff) * colorGate;
+            return okLchToRgb8(gamutClamp({ targetL, targetC, hue }));
+        }
+
+        void readV3Header(BitReader& r, ThemeSpec& out)
+        {
+            const uint32_t hue10 = std::min<uint32_t>(r.get(12), 3599u);
+            out.hue         = (float) hue10 * 0.1f;
+            out.brightness  = (Brightness)  std::min<uint32_t>(r.get(2), 2u);
+            out.harmony     = (Harmony)     std::min<uint32_t>(r.get(3), 4u);
+            out.pattern     = (Pattern)     std::min<uint32_t>(r.get(4), (uint32_t) (kPatternCount - 1));
+            out.titleIcon   = (uint8_t)     std::min<uint32_t>(r.get(4), (uint32_t) (kTitleIconCount - 1));
+            out.patternTint = (PatternTint) std::min<uint32_t>(r.get(2), (uint32_t) (kPatternTintCount - 1));
+
+            out.lockHue        = r.get(1) != 0;
+            out.lockBrightness = r.get(1) != 0;
+            out.lockVibe       = r.get(1) != 0;
+            out.lockHarmony    = r.get(1) != 0;
+            out.lockBgTint     = r.get(1) != 0;
+            out.lockNeon       = r.get(1) != 0;
+
+            const uint32_t vibeQ = std::min<uint32_t>(r.get(10), 1000u);
+            const uint32_t tintQ = std::min<uint32_t>(r.get(10), 1000u);
+            const uint32_t neonQ = std::min<uint32_t>(r.get(10), 1000u);
+            out.vibe   = (float) vibeQ * 0.002f;
+            out.bgTint = (float) tintQ * 0.002f;
+            out.neon   = (float) neonQ * 0.001f;
+        }
 
         bool fromBinaryV2Impl(const std::string& bin, ThemeSpec& out, float vibeScale)
         {
@@ -160,20 +220,20 @@ namespace y2kpal
             const float rawVibe = (float) r.get(8) / 255.0f * vibeScale;
             const float rawTint = (float) r.get(8) / 255.0f * vibeScale;
 
-            // 旧格式 vibe=0 曾映射为最低彩度 0.06（v2 公式 0.06+0.11*v），
-            // 为保证老存档视觉平稳过渡，保留数值区间 [0,2] 并设 neon=0、patternTint=Subtle。
             out.vibe        = clamp02(rawVibe);
             out.bgTint      = clamp02(rawTint);
             out.neon        = 0.0f;
             out.patternTint = PatternTint::Subtle;
 
-            for (auto& ov : out.overrides)
+            for (int i = 0; i < kLegacyRoleCount; ++i)
             {
+                auto& ov = out.overrides[(size_t) i];
                 ov.set   = r.get(1) != 0;
                 ov.rgb.r = (uint8_t) r.get(8);
                 ov.rgb.g = (uint8_t) r.get(8);
                 ov.rgb.b = (uint8_t) r.get(8);
             }
+            out.overrides[(size_t) Role::Chart] = {};
             return true;
         }
 
@@ -184,28 +244,43 @@ namespace y2kpal
 
             BitReader r(bin);
             out = ThemeSpec{};
+            readV3Header(r, out);
 
-            const uint32_t hue10 = std::min<uint32_t>(r.get(12), 3599u);
-            out.hue         = (float) hue10 * 0.1f;
-            out.brightness  = (Brightness)  std::min<uint32_t>(r.get(2), 2u);
-            out.harmony     = (Harmony)     std::min<uint32_t>(r.get(3), 4u);
-            out.pattern     = (Pattern)     std::min<uint32_t>(r.get(4), (uint32_t) (kPatternCount - 1));
-            out.titleIcon   = (uint8_t)     std::min<uint32_t>(r.get(4), (uint32_t) (kTitleIconCount - 1));
-            out.patternTint = (PatternTint) std::min<uint32_t>(r.get(2), (uint32_t) (kPatternTintCount - 1));
+            for (int i = 0; i < kLegacyRoleCount; ++i)
+            {
+                auto& ov = out.overrides[(size_t) i];
+                ov.set   = r.get(1) != 0;
+                ov.rgb.r = (uint8_t) r.get(8);
+                ov.rgb.g = (uint8_t) r.get(8);
+                ov.rgb.b = (uint8_t) r.get(8);
+            }
+            out.overrides[(size_t) Role::Chart] = {};
 
-            out.lockHue        = r.get(1) != 0;
-            out.lockBrightness = r.get(1) != 0;
-            out.lockVibe       = r.get(1) != 0;
-            out.lockHarmony    = r.get(1) != 0;
-            out.lockBgTint     = r.get(1) != 0;
-            out.lockNeon       = r.get(1) != 0;
+            // 兼容旧版 Y2KT3- 中依赖“异色 Accent 覆盖 + 隐式 hue 锚定图表”的双色存档（如旧存盘的星光/赛博丁香/抹茶苏打）
+            if (out.overrides[(size_t) Role::Accent].set && out.vibe > 0.15f)
+            {
+                const OkLch accO = rgbToOkLch(out.overrides[(size_t) Role::Accent].rgb);
+                float dH = wrapHue(accO.H - out.hue);
+                if (dH > 180.0f) dH -= 360.0f;
+                if (std::fabs(dH) > 35.0f)
+                {
+                    out.overrides[(size_t) Role::Chart] = {
+                        true,
+                        migrateLegacyChartAnchor(out.hue, out.brightness, out.vibe, out.neon)
+                    };
+                }
+            }
+            return true;
+        }
 
-            const uint32_t vibeQ = std::min<uint32_t>(r.get(10), 1000u);
-            const uint32_t tintQ = std::min<uint32_t>(r.get(10), 1000u);
-            const uint32_t neonQ = std::min<uint32_t>(r.get(10), 1000u);
-            out.vibe   = (float) vibeQ * 0.002f;
-            out.bgTint = (float) tintQ * 0.002f;
-            out.neon   = (float) neonQ * 0.001f;
+        bool fromBinaryV4Impl(const std::string& bin, ThemeSpec& out)
+        {
+            if (bin.size() < kBinarySizeV4)
+                return false;
+
+            BitReader r(bin);
+            out = ThemeSpec{};
+            readV3Header(r, out);
 
             for (auto& ov : out.overrides)
             {
@@ -221,7 +296,7 @@ namespace y2kpal
     ThemeSpec ThemeSpec::quantized() const
     {
         ThemeSpec out;
-        if (!fromBinaryV3Impl(toBinary(), out))
+        if (!fromBinaryV4Impl(toBinary(), out))
             return *this;
         return out;
     }
@@ -254,7 +329,7 @@ namespace y2kpal
 
     std::string ThemeSpec::toBinary() const
     {
-        BitWriter w(kBinarySizeV3);
+        BitWriter w(kBinarySizeV4);
 
         const uint32_t hue10 = ((uint32_t) std::lroundf(wrapHue(hue) * 10.0f)) % 3600u;
         const uint32_t pat   = std::min<uint32_t>((uint32_t) pattern, (uint32_t) (kPatternCount - 1));
@@ -294,6 +369,8 @@ namespace y2kpal
 
     bool ThemeSpec::fromBinary(const std::string& bin, ThemeSpec& out)
     {
+        if (bin.size() >= kBinarySizeV4)
+            return fromBinaryV4Impl(bin, out);
         if (bin.size() >= kBinarySizeV3)
             return fromBinaryV3Impl(bin, out);
         if (bin.size() >= kBinarySizeV2)
@@ -303,25 +380,30 @@ namespace y2kpal
 
     std::string ThemeSpec::shareCode() const
     {
-        return "Y2KT3-" + base64Encode(toBinary());
+        return "Y2KT4-" + base64Encode(toBinary());
     }
 
     bool ThemeSpec::fromShareCode(const std::string& code, ThemeSpec& out)
     {
         // 前缀版本：
-        //   Y2KT3（v3：30 字节，含 neon / patternTint / 4-bit pattern & icon）
+        //   Y2KT4（v4：33 字节，8 角色含 Role::Chart 仪表主色）
+        //   Y2KT3（v3：30 字节，7 角色 + neon/patternTint/4-bit pattern & icon）
         //   Y2KT2（v2：28 字节，vibe/tint ∈ [0,2]）
         //   Y2KT1（v1：28 字节，vibe/tint ∈ [0,1]）
-        //   无前缀裸 base64：按解码字节长度自动识别 v3(30B) / v2(28B)
+        //   无前缀裸 base64：按解码字节长度自动识别 v4(33B) / v3(30B) / v2(28B)
         std::string body = code;
-        // 清理首尾空白
         while (!body.empty() && (body.front() == ' ' || body.front() == '\t' || body.front() == '\r' || body.front() == '\n'))
             body.erase(body.begin());
         while (!body.empty() && (body.back() == ' ' || body.back() == '\t' || body.back() == '\r' || body.back() == '\n'))
             body.pop_back();
 
         int version = 0; // 0 = auto
-        if (body.rfind("Y2KT3-", 0) == 0 || body.rfind("Y2KT3:", 0) == 0)
+        if (body.rfind("Y2KT4-", 0) == 0 || body.rfind("Y2KT4:", 0) == 0)
+        {
+            body = body.substr(6);
+            version = 4;
+        }
+        else if (body.rfind("Y2KT3-", 0) == 0 || body.rfind("Y2KT3:", 0) == 0)
         {
             body = body.substr(6);
             version = 3;
@@ -341,6 +423,8 @@ namespace y2kpal
         if (!base64Decode(body, bin))
             return false;
 
+        if (version == 4)
+            return fromBinaryV4Impl(bin, out);
         if (version == 3)
             return fromBinaryV3Impl(bin, out);
         if (version == 2)
@@ -362,6 +446,7 @@ namespace y2kpal
             case Role::Control:    return "Control";
             case Role::Text:       return "Text";
             case Role::OnAccent:   return "On Accent";
+            case Role::Chart:      return "Meter Base";
             default:               return "?";
         }
     }

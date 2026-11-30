@@ -142,7 +142,7 @@ namespace PinkXP
     juce::String ThemeLibrary::toXmlString() const
     {
         juce::XmlElement root("Y2KT");
-        root.setAttribute("libVer", 3);
+        root.setAttribute("libVer", 4);
 
         for (const auto& t : themes_)
         {

@@ -596,28 +596,39 @@ juce::Colour Spectrogram3DModule::themeValueToColour (float t) noexcept
 {
     t = juce::jlimit (0.0f, 1.0f, t);
 
-    struct Stop { float t; juce::Colour c; };
-    const Stop stops[] = {
-        { 0.00f, PinkXP::pink700 },
-        { 0.30f, PinkXP::pink500 },
-        { 0.60f, PinkXP::pink300 },
-        { 0.85f, PinkXP::pink50  },
-        { 1.00f, PinkXP::sel     },
-    };
-    constexpr int N = (int) (sizeof (stops) / sizeof (stops[0]));
+    const bool lightCanvas = (PinkXP::content.getPerceivedBrightness() > 0.50f);
+    const bool hasSec      = PinkXP::Craft::hasDistinctAccent2();
 
-    juce::Colour c = stops[N - 1].c;
-    for (int i = 0; i < N - 1; ++i)
+    if (lightCanvas)
     {
-        if (t <= stops[i + 1].t)
-        {
-            const float span = juce::jmax (1.0e-6f, stops[i + 1].t - stops[i].t);
-            const float u    = juce::jlimit (0.0f, 1.0f, (t - stops[i].t) / span);
-            c = stops[i].c.interpolatedWith (stops[i + 1].c, u);
-            break;
-        }
+        const auto c0 = PinkXP::chartRamp[1];
+        const auto c1 = PinkXP::chartRamp[3];
+        const auto c2 = PinkXP::chartRamp[5];
+        const auto secPeak = hasSec
+                                 ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.2f)
+                                 : PinkXP::chartRamp[7];
+        if (t <= 0.35f)
+            return PinkXP::interpolateOkLab (c0, c1, t / 0.35f);
+        if (t <= 0.68f)
+            return PinkXP::interpolateOkLab (c1, c2, (t - 0.35f) / 0.33f);
+        const float u = (t - 0.68f) / 0.32f;
+        return hasSec ? PinkXP::Craft::interpolateVivid (c2, secPeak, u)
+                      : PinkXP::interpolateOkLab (c2, secPeak, u);
     }
-    return c;
+
+    const auto secPeak = hasSec
+                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f)
+                             : PinkXP::sel;
+
+    if (t <= 0.30f)
+        return PinkXP::pink700.interpolatedWith (PinkXP::pink500, t / 0.30f);
+    if (t <= 0.60f)
+        return PinkXP::pink500.interpolatedWith (PinkXP::pink300, (t - 0.30f) / 0.30f);
+    if (hasSec)
+        return PinkXP::Craft::interpolateVivid (PinkXP::pink300, secPeak, (t - 0.60f) / 0.40f);
+    if (t <= 0.85f)
+        return PinkXP::pink300.interpolatedWith (PinkXP::pink50, (t - 0.60f) / 0.25f);
+    return PinkXP::pink50.interpolatedWith (secPeak, (t - 0.85f) / 0.15f);
 }
 
 // ----------------------------------------------------------

@@ -121,6 +121,8 @@ private:
     bool drawsL() const noexcept { return waveChannel == 0 || waveChannel == 2; }
     bool drawsR() const noexcept { return waveChannel == 1 || waveChannel == 2; }
     bool xyBandActive() const noexcept { return bandColour && displayMode != DisplayMode::waveform; }
+    bool xyGradientActive() const noexcept { return gradientColour && ! bandColour && displayMode != DisplayMode::waveform; }
+    void refreshBandSplit();
 
     void rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds);
     void drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> contentBounds) const;
@@ -145,7 +147,8 @@ private:
     WaveSyncMode waveSyncMode = WaveSyncMode::pitch;
     PitchCycle   pitchCycle   = PitchCycle::multi;
     int   waveChannel = 2;        // 0 L / 1 R / 2 双
-    bool  bandColour  = false;    // X-Y / Lissajous 频段染色
+    bool  gradientColour = true;  // X-Y / Lissajous 径向渐变（中心主色 → 外圈强调色 2，与 bandColour 互斥，默认开启）
+    bool  bandColour  = false;    // X-Y / Lissajous 频段染色（与 gradientColour 互斥）
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz（MiniMeters 默认）
     float crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;   // 2 kHz
     bool  autoGain    = true;     // X-Y / Lissajous 自动缩放

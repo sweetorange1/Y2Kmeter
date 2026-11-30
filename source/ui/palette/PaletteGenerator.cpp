@@ -181,6 +181,242 @@ namespace y2kpal
         return computeAccentRgbForParams(spec.hue, spec.brightness, spec.vibe, spec.neon);
     }
 
+    Rgb8 computeSwatchRgb(const ThemeSpec& spec) noexcept
+    {
+        if (spec.overrides[(size_t) Role::Chart].set)
+            return spec.overrides[(size_t) Role::Chart].rgb;
+        return computeAccentRgb(spec);
+    }
+
+    // ==================================================
+    // 调色工作室交互变换原语（保色相重映射 / 等角色相旋转 / 明暗迁移 / 和谐重算）
+    // ==================================================
+    ThemeSpec applyToneSlidersToSpec(const ThemeSpec& baseSpec,
+                                     float newVibe, float newNeon, float newBgTint) noexcept
+    {
+        ThemeSpec out = baseSpec;
+        out.vibe   = clamp02(newVibe);
+        out.neon   = clamp01(newNeon);
+        out.bgTint = clamp02(newBgTint);
+
+        const bool vibeChanged = std::fabs(out.vibe   - baseSpec.vibe)   > 1e-4f;
+        const bool neonChanged = std::fabs(out.neon   - baseSpec.neon)   > 1e-4f;
+        const bool tintChanged = std::fabs(out.bgTint - baseSpec.bgTint) > 1e-4f;
+        if (!vibeChanged && !neonChanged && !tintChanged)
+            return baseSpec;
+
+        // 1. 彩色强调/仪表角色（Accent / Accent2 / Chart）：绝不解锁，保色相平滑重映射 (L, C)
+        if (vibeChanged || neonChanged)
+        {
+            auto remapAccentRole = [&](const Rgb8& baseRgb) -> Rgb8
+            {
+                const OkLch baseO = rgbToOkLch(baseRgb);
+                if (baseO.C < 0.015f)
+                    return baseRgb; // 纯无彩度手动灰黑白覆盖保持稳定
+
+                const OkLch refBase   = computeAccentOkLch(baseO.H, baseSpec.brightness, baseSpec.vibe, baseSpec.neon);
+                const OkLch refTarget = computeAccentOkLch(baseO.H, out.brightness,      out.vibe,      out.neon);
+
+                // 保持起点连续性（零跳变），同时在 vibe→0 归灰与 neon→1 触达色域尖点两极平滑收敛至引擎公式
+                const float dL     = baseO.L - refBase.L;
+                const float cRatio = (refBase.C > 0.02f) ? clampRange(baseO.C / refBase.C, 0.45f, 1.65f) : 1.0f;
+                const float wVibe  = (baseSpec.vibe < 0.15f)
+                                       ? 0.0f
+                                       : clamp01(out.vibe / std::max(0.05f, std::min(0.35f, baseSpec.vibe)));
+                const float wNeon  = (out.neon > baseSpec.neon)
+                                       ? clamp01((1.0f - out.neon) / std::max(0.05f, 1.0f - baseSpec.neon))
+                                       : 1.0f;
+                const float w = wVibe * wNeon;
+
+                const float targetL = clampRange(refTarget.L + dL * w, 0.12f, 0.96f);
+                const float maxC    = maxChromaAt(targetL, baseO.H);
+                const float targetC = std::min(maxC * 0.995f, refTarget.C * lerpFloat(1.0f, cRatio, w));
+                return okLchToRgb8(gamutClamp({ targetL, targetC, baseO.H }));
+            };
+
+            const Rgb8 oldAccentRgb = out.overrides[(size_t) Role::Accent].rgb;
+            for (Role r : { Role::Accent, Role::Accent2, Role::Chart })
+            {
+                auto& ov = out.overrides[(size_t) r];
+                if (ov.set)
+                    ov.rgb = remapAccentRole(ov.rgb);
+            }
+            // 若显式 Accent 发生明度/彩度变化，解除旧 OnAccent 锁确保文字对比度永不翻车
+            if (out.overrides[(size_t) Role::Accent].set
+                && out.overrides[(size_t) Role::Accent].rgb != oldAccentRgb)
+            {
+                out.overrides[(size_t) Role::OnAccent].set = false;
+            }
+        }
+
+        // 2. 显式背景覆盖（Background）：同样保色相、随 neon/bgTint/vibe 平滑调节深浅与染色
+        if (out.overrides[(size_t) Role::Background].set)
+        {
+            const OkLch bgO = rgbToOkLch(baseSpec.overrides[(size_t) Role::Background].rgb);
+            const bool  bgIsDark      = (bgO.L < 0.45f);
+            const float baseGate      = clamp01(baseSpec.vibe / 0.15f);
+            const float targetGate    = clamp01(out.vibe / 0.15f);
+            const float baseNeonEff   = baseSpec.neon * baseGate;
+            const float targetNeonEff = out.neon * targetGate;
+            const float baseCap       = backgroundChromaCap(baseSpec.brightness, baseNeonEff);
+            const float targetCap     = backgroundChromaCap(out.brightness, targetNeonEff);
+            const float baseTNorm     = clamp01(baseSpec.bgTint * 0.5f);
+            const float targetTNorm   = clamp01(out.bgTint * 0.5f);
+
+            const float baseRefL   = bgIsDark ? lerpFloat(0.155f, 0.105f, baseNeonEff)
+                                              : lerpFloat(0.950f, 0.895f, baseTNorm);
+            const float targetRefL = bgIsDark ? lerpFloat(0.155f, 0.105f, targetNeonEff)
+                                              : lerpFloat(0.950f, 0.895f, targetTNorm);
+            const float newL = clampRange(bgO.L + (targetRefL - baseRefL),
+                                          bgIsDark ? 0.05f : 0.72f,
+                                          bgIsDark ? 0.34f : 0.98f);
+
+            const float bgH = (bgO.C >= 0.012f) ? bgO.H : wrapHue(out.hue);
+            float newC = bgO.C;
+            if (bgO.C >= 0.012f)
+            {
+                if (!tintChanged && !vibeChanged)
+                {
+                    newC = clampRange(bgO.C * (targetCap / std::max(0.01f, baseCap)), 0.0f, targetCap);
+                }
+                else
+                {
+                    const float baseFactor   = std::max(0.08f, baseTNorm * std::max(0.15f, baseGate));
+                    const float targetFactor = targetTNorm * targetGate;
+                    const float cAtFull      = std::min(bgO.C / baseFactor, std::max(bgO.C, targetCap));
+                    newC = clampRange(cAtFull * targetFactor, 0.0f, std::max(bgO.C, targetCap));
+                }
+            }
+            else if (tintChanged && out.bgTint > baseSpec.bgTint + 1e-3f && targetGate > 0.01f)
+            {
+                newC = targetCap * 0.90f * targetTNorm * targetGate;
+            }
+
+            out.overrides[(size_t) Role::Background].rgb = okLchToRgb8(gamutClamp({ newL, newC, bgH }));
+        }
+
+        return out;
+    }
+
+    ThemeSpec rotateSpecHue(const ThemeSpec& baseSpec, float newHue) noexcept
+    {
+        ThemeSpec out = baseSpec;
+        const float targetHue = wrapHue(newHue);
+        float deltaH = wrapHue(targetHue - baseSpec.hue);
+        if (deltaH > 180.0f)
+            deltaH -= 360.0f;
+
+        out.hue = targetHue;
+
+        // 纯灰阶预设（Void Grey / Paper Grey）主动转色环时自动唤醒彩度
+        if (out.vibe < 0.15f)
+            out.vibe = 1.0f;
+
+        if (std::fabs(deltaH) < 1e-4f)
+            return out;
+
+        // 等角全局色相旋转：同步旋转所有已锁定彩色角色（保原始双色/三色撞色夹角，绝不拍扁成单色）
+        auto rotateAccent = [&](const Rgb8& rgb) -> Rgb8
+        {
+            const OkLch o = rgbToOkLch(rgb);
+            if (o.C < 0.015f)
+                return rgb;
+
+            const float     newH    = wrapHue(o.H + deltaH);
+            const GamutCusp oldCusp = findGamutCusp(o.H);
+            const GamutCusp newCusp = findGamutCusp(newH);
+            const float     oldMaxC = std::max(0.02f, maxChromaAt(o.L, o.H));
+            const float     relC    = clamp01(o.C / oldMaxC);
+
+            const float minL    = (out.brightness == Brightness::Light) ? 0.50f : 0.48f;
+            const float maxL    = (out.brightness == Brightness::Light) ? 0.90f : 0.93f;
+            const float newL    = clampRange(o.L + 0.50f * (newCusp.L - oldCusp.L), minL, maxL);
+            const float newMaxC = maxChromaAt(newL, newH);
+            const float newC    = std::min(newMaxC * 0.99f, lerpFloat(o.C, newMaxC * relC, 0.65f));
+            return okLchToRgb8(gamutClamp({ newL, newC, newH }));
+        };
+
+        for (Role r : { Role::Accent, Role::Accent2, Role::Chart })
+        {
+            auto& ov = out.overrides[(size_t) r];
+            if (ov.set)
+                ov.rgb = rotateAccent(ov.rgb);
+        }
+
+        if (out.overrides[(size_t) Role::Background].set)
+        {
+            const OkLch bgO = rgbToOkLch(out.overrides[(size_t) Role::Background].rgb);
+            if (bgO.C >= 0.015f)
+            {
+                const float newH = wrapHue(bgO.H + deltaH);
+                out.overrides[(size_t) Role::Background].rgb = okLchToRgb8(gamutClamp({ bgO.L, bgO.C, newH }));
+            }
+        }
+
+        // 色相旋转后自动解除旧 OnAccent 锁，由生成器自动挑选高对比深墨/近白
+        out.overrides[(size_t) Role::OnAccent].set = false;
+        return out;
+    }
+
+    ThemeSpec switchSpecBrightness(const ThemeSpec& baseSpec, Brightness targetBrightness) noexcept
+    {
+        ThemeSpec out = baseSpec;
+        out.brightness = targetBrightness;
+
+        // 清除与明暗极性强绑定的结构锁，避免切换明暗时背景/画布/文字卡死
+        for (Role r : { Role::Background, Role::Surface, Role::Control, Role::Text, Role::OnAccent })
+            out.overrides[(size_t) r].set = false;
+
+        // 保留显式撞色角色（Accent / Accent2 / Chart）各自原有色相，按目标明暗重映射合理 (L, C)
+        if (targetBrightness != baseSpec.brightness)
+        {
+            for (Role r : { Role::Accent, Role::Accent2, Role::Chart })
+            {
+                auto& ov = out.overrides[(size_t) r];
+                if (!ov.set)
+                    continue;
+                const OkLch o = rgbToOkLch(ov.rgb);
+                if (o.C < 0.015f)
+                    continue;
+                const OkLch mapped = computeAccentOkLch(o.H, targetBrightness, out.vibe, out.neon);
+                ov.rgb = okLchToRgb8(gamutClamp(mapped));
+            }
+        }
+
+        return out;
+    }
+
+    ThemeSpec applyHarmonyToSpec(const ThemeSpec& baseSpec, Harmony targetHarmony) noexcept
+    {
+        ThemeSpec out = baseSpec;
+        out.harmony = targetHarmony;
+
+        // 点 Harmony 按钮显式按新和谐角衍生 Accent2
+        out.overrides[(size_t) Role::Accent2].set = false;
+
+        // 点 Mono（单色）：同步清除 Accent / Chart 分离，提供从双色一键回归纯单色的明确入口
+        if (targetHarmony == Harmony::Mono)
+        {
+            if (out.overrides[(size_t) Role::Chart].set)
+            {
+                const OkLch co = rgbToOkLch(out.overrides[(size_t) Role::Chart].rgb);
+                if (co.C >= 0.015f)
+                    out.hue = co.H;
+            }
+            else if (out.overrides[(size_t) Role::Accent].set)
+            {
+                const OkLch ao = rgbToOkLch(out.overrides[(size_t) Role::Accent].rgb);
+                if (ao.C >= 0.015f)
+                    out.hue = ao.H;
+            }
+            out.overrides[(size_t) Role::Accent].set   = false;
+            out.overrides[(size_t) Role::Chart].set    = false;
+            out.overrides[(size_t) Role::OnAccent].set = false;
+        }
+
+        return out;
+    }
+
     GeneratedTheme generate(const ThemeSpec& spec)
     {
         const float hue  = wrapHue(spec.hue);
@@ -233,12 +469,15 @@ namespace y2kpal
             accentO  = computeAccentOkLch(hue, Brightness::Light, vibe, neon);
 
             const GamutCusp a2Cusp = findGamutCusp(a2H);
-            const float a2PastelL = clampRange(lerpFloat(0.74f, 0.82f, clamp01((a2Cusp.L - 0.58f) / 0.34f)),
-                                               0.74f, 0.82f);
-            const float a2L    = lerpFloat(a2PastelL, clampRange(a2Cusp.L, 0.52f, 0.82f), neonEff * 0.85f);
-            const float a2MaxC = maxChromaAt(a2L, a2H);
-            const float a2C    = lerpFloat(std::min(accentO.C * 0.92f, a2MaxC * 0.88f),
-                                           a2MaxC * 0.96f, neonEff) * colorGate;
+            const float a2PastelL  = clampRange(lerpFloat(0.760f, 0.835f, clamp01((a2Cusp.L - 0.58f) / 0.34f)),
+                                                0.760f, 0.835f);
+            const float a2L        = lerpFloat(a2PastelL, clampRange(a2Cusp.L, 0.52f, 0.82f), neonEff * 0.85f);
+            const float a2MaxC     = maxChromaAt(a2L, a2H);
+            const float accMaxC    = std::max(0.03f, maxChromaAt(accentO.L, accentO.H));
+            const float accRelC    = clamp01(accentO.C / accMaxC);
+            // 按比例映射到 a2MaxC（柔和幂次抬升）：防止水蓝/冷青等低尖点主色派生出过灰的粉色 accent2
+            const float a2PastelC  = a2MaxC * clamp01(std::pow(accRelC, 0.55f) * 0.86f);
+            const float a2C        = lerpFloat(a2PastelC, a2MaxC * 0.96f, neonEff) * colorGate;
             accent2O = { a2L, a2C, a2H };
             textO    = { 0.20f, lerpFloat(0.015f, 0.055f, vNorm) * colorGate, hue };
         }
@@ -520,59 +759,56 @@ namespace y2kpal
         }
 
         // ==================================================
-        // 3. Chart Ramp & pink50..700：8 阶（对齐渲染端契约）
-        //    · Dark（含 AutoMid）：严格升序（暗底 pink50 → 高亮荧光读数 pink700）
-        //    · Light：严格降序（极浅交互底 pink50/100/200 → 高对比深读数 pink600/700 ≥ 4.5）
-        //    · 色相锚点策略：
-        //        - Accent 未覆盖，或手动覆盖与 spec.hue 接近（≤35°）：锚定 accentO（改强调色全图联动）；
-        //        - 手动覆盖为异色撞色（>35°，如 Starlight 蓝基调 + 黄标题、Cyber Lilac 紫基调 + 粉标题）：
-        //          锚定 spec.hue 保持主波形纯净，而 sel/标题/高电平峰值承载撞色！
+        // 3. Chart Ramp & pink50..700：8 阶（显式 8 角色零隐藏魔法 + Light 高净度去灰泥）
+        //    · 色相锚点完全由显式角色 Role::Chart（仪表主色）决定：
+        //        - 未手动覆盖（Auto）：直接跟随 Accent（抬头与仪表统一联动）；
+        //        - 手动覆盖（如 Matcha Soda 绿、Starlight 蓝、Cyber Lilac 紫，或用户在高级菜单自选）：
+        //          直接以 Role::Chart 为锚点生成整套仪表色阶与核心色票，所见即所调！
+        //    · Dark（含 AutoMid）：严格升序（暗底 → 高亮读数），chartRamp == pink；
+        //    · Light：
+        //        - chartRamp[0..7] 专攻仪表图形高净度：L=0.935→0.512，全程清透鲜明、绝不落入暗灰/泥褐区；
+        //        - pink[0..7] 兼顾 UI 交互底（pink50..200）与高对比清晰读数（pink600/700 WCAG ≥ 4.5 且高彩不发灰）。
         // ==================================================
         {
-            float accentHueDiff = wrapHue(accentO.H - hue);
-            if (accentHueDiff > 180.0f) accentHueDiff -= 360.0f;
-            const bool contrastingManualAccent = out.overridden[(size_t) Role::Accent]
-                                              && std::fabs(accentHueDiff) > 35.0f;
+            const bool manualChart  = out.overridden[(size_t) Role::Chart];
+            const OkLch chartAnchorO = manualChart
+                                         ? rgbToOkLch(spec.overrides[(size_t) Role::Chart].rgb)
+                                         : accentO;
+            out.chartAnchor = manualChart ? spec.overrides[(size_t) Role::Chart].rgb : accentRgb;
 
-            const float rampH0 = contrastingManualAccent ? hue : accentO.H;
-            const float rampRefC = contrastingManualAccent
-                                     ? computeAccentOkLch(hue, spec.brightness, vibe, neon).C
-                                     : accentO.C;
+            const float rampH0   = chartAnchorO.H;
+            const float rampRefC = chartAnchorO.C;
+            const float refL     = chartAnchorO.L;
 
-            // 控制色相漂移范围：防止互补/分裂互补(150°~180°)在频谱中间经过泥巴绿
+            // 显式指定 Role::Chart 时严格忠实用户/预设选定的仪表主色相（不乱飘移）；
+            // 自动跟随 Accent 时仅在邻近和谐内做克制顺滑微漂移，绝不横穿互补灰心。
             float rawDH = wrapHue(accent2O.H - rampH0);
             if (rawDH > 180.0f) rawDH -= 360.0f;
 
             float rampDH = 0.0f;
-            if (spec.harmony == Harmony::Mono && !out.overridden[(size_t) Role::Accent2])
+            if (manualChart || (spec.harmony == Harmony::Mono && !out.overridden[(size_t) Role::Accent2]))
                 rampDH = 0.0f;
             else if (std::fabs(rawDH) <= 45.0f)
                 rampDH = rawDH;
             else
             {
-                // 宽跨度撞色和谐：主色阶保真于主色相，仅做克制微漂移
-                //   · 橙色系(30°~60°) 微向朱红(-)转避开暗土棕
-                //   · 抹茶/翠绿系(128°~155°) 仅做极轻微偏移，保持纯正清新绿不滑向蓝绿
                 float sign = (rawDH >= 0.0f ? 1.0f : -1.0f);
-                float amp  = 12.0f;
+                float amp  = 10.0f;
                 if (rampH0 >= 30.0f && rampH0 <= 60.0f)
                     sign = -1.0f;
                 else if (rampH0 >= 128.0f && rampH0 <= 155.0f)
                 {
                     sign = (rampH0 > 140.0f) ? -1.0f : 1.0f;
-                    amp  = 5.0f;
+                    amp  = 4.0f;
                 }
                 rampDH = sign * amp * (1.0f - 0.50f * neonEff);
             }
 
             const bool rampHasColor = (rampRefC > 0.008f);
-            const float refL        = contrastingManualAccent
-                                        ? computeAccentOkLch(hue, spec.brightness, vibe, neon).L
-                                        : accentO.L;
             const float refMaxC     = std::max(0.03f, maxChromaAt(refL, rampH0));
             const float accentRelC  = clamp01(rampRefC / refMaxC);
-            // 温和幂次抬升：避免水蓝/抹茶等高彩尖点色相在柔粉彩 vibe 下色阶发灰发脏，同时保持零彩度灰阶归零
-            const float cScale      = rampHasColor ? lerpFloat(0.20f, 1.0f, std::pow(accentRelC, 0.55f)) : 0.0f;
+            // 清透纯度曲线：避免水蓝/抹茶等柔粉彩主色在中深阶掉彩发灰，同时保持灰阶 100% 零彩度
+            const float cScale      = rampHasColor ? lerpFloat(0.24f, 1.0f, std::pow(accentRelC, 0.35f)) : 0.0f;
 
             if (!light) // Dark & AutoMid：暗 → 亮（升序）
             {
@@ -585,7 +821,7 @@ namespace y2kpal
                 {
                     const float t  = (float) i / 7.0f;
                     const float L  = lerpFloat(kLStd[i], kLNeon[i], neonEff);
-                    const float bb = (spec.harmony != Harmony::Mono || out.overridden[(size_t) Role::Accent2])
+                    const float bb = (!manualChart && (spec.harmony != Harmony::Mono || out.overridden[(size_t) Role::Accent2]))
                                        ? (10.0f * (1.0f - neonEff) * (t - 0.5f))
                                        : 0.0f;
                     const float h    = wrapHue(rampH0 + rampDH * t + bb);
@@ -596,15 +832,19 @@ namespace y2kpal
                     out.pink[(size_t) i]      = out.chartRamp[(size_t) i];
                 }
             }
-            else // Light：浅 → 深（降序：pink50/100/200 清甜粉彩交互底，pink600/700 清晰深读数 ≥ 4.5）
+            else // Light：高净度清透色阶（chartRamp 专攻仪表图形零暗泥，pink 兼顾 UI 与读数 WCAG ≥ 4.5）
             {
-                static constexpr float kLStd[8]  = { 0.962f, 0.912f, 0.854f, 0.776f, 0.684f, 0.584f, 0.480f, 0.360f };
-                static constexpr float kLNeon[8] = { 0.960f, 0.906f, 0.840f, 0.768f, 0.692f, 0.610f, 0.505f, 0.380f };
-                static constexpr float kCStd[8]  = { 0.46f,  0.66f,  0.84f,  0.84f,  0.82f,  0.82f,  0.78f,  0.70f  };
-                static constexpr float kCNeon[8] = { 0.48f,  0.68f,  0.92f,  0.97f,  0.995f, 0.995f, 0.96f,  0.86f  };
+                static constexpr float kChartLStd[8]  = { 0.935f, 0.880f, 0.822f, 0.762f, 0.700f, 0.638f, 0.576f, 0.512f };
+                static constexpr float kChartLNeon[8] = { 0.930f, 0.872f, 0.812f, 0.752f, 0.692f, 0.632f, 0.572f, 0.512f };
+                static constexpr float kChartCStd[8]  = { 0.58f,  0.74f,  0.86f,  0.88f,  0.88f,  0.88f,  0.88f,  0.86f  };
+                static constexpr float kChartCNeon[8] = { 0.68f,  0.84f,  0.95f,  0.98f,  0.995f, 0.995f, 0.98f,  0.94f  };
 
-                // 暖橘色系抗土棕色相曲线：浅端微向阳光杏橘(+18°)、深端滑向清透珊瑚朱红(-24°)，
-                // 无论柔粉彩还是高荧光模式都彻底根除暗土棕
+                static constexpr float kPinkLStd[8]   = { 0.960f, 0.910f, 0.852f, 0.778f, 0.696f, 0.612f, 0.500f, 0.405f };
+                static constexpr float kPinkLNeon[8]  = { 0.958f, 0.905f, 0.842f, 0.770f, 0.696f, 0.616f, 0.508f, 0.415f };
+                static constexpr float kPinkCStd[8]   = { 0.54f,  0.72f,  0.86f,  0.88f,  0.88f,  0.88f,  0.88f,  0.86f  };
+                static constexpr float kPinkCNeon[8]  = { 0.60f,  0.78f,  0.95f,  0.98f,  0.995f, 0.995f, 0.98f,  0.94f  };
+
+                // 暖橘色系抗土棕色相曲线：浅端微向阳光柑橘(+14°)、深端滑向清透珊瑚橘红(-18°)，彻底告别泥巴褐
                 float distOrange = wrapHue(rampH0 - 56.0f);
                 if (distOrange > 180.0f) distOrange = 360.0f - distOrange;
                 const float orangeW = clamp01(1.0f - distOrange / 26.0f);
@@ -612,17 +852,21 @@ namespace y2kpal
                 for (int i = 0; i < 8; ++i)
                 {
                     const float t  = (float) i / 7.0f;
-                    const float L  = lerpFloat(kLStd[i], kLNeon[i], neonEff);
-                    const float bb = (spec.harmony != Harmony::Mono || out.overridden[(size_t) Role::Accent2])
-                                       ? (8.0f * (1.0f - neonEff) * (0.5f - t))
+                    const float bb = (!manualChart && (spec.harmony != Harmony::Mono || out.overridden[(size_t) Role::Accent2]))
+                                       ? (6.0f * (1.0f - neonEff) * (0.5f - t))
                                        : 0.0f;
-                    const float orangeShift = orangeW * lerpFloat(18.0f, -24.0f, t) * (0.65f + 0.35f * neonEff);
-                    const float h    = wrapHue(rampH0 + rampDH * t + bb + orangeShift);
-                    const float maxC = maxChromaAt(L, h);
-                    const float cRat = lerpFloat(kCStd[i], kCNeon[i], neonEff) * cScale;
+                    const float orangeShift = orangeW * lerpFloat(14.0f, -18.0f, t);
+                    const float h           = wrapHue(rampH0 + rampDH * t + bb + orangeShift);
 
-                    out.chartRamp[(size_t) i] = okLchToRgb8(gamutClamp({ L, maxC * cRat, h }));
-                    out.pink[(size_t) i]      = out.chartRamp[(size_t) i];
+                    const float Lc    = lerpFloat(kChartLStd[i], kChartLNeon[i], neonEff);
+                    const float maxCc = maxChromaAt(Lc, h);
+                    const float cRatC = lerpFloat(kChartCStd[i], kChartCNeon[i], neonEff) * cScale;
+                    out.chartRamp[(size_t) i] = okLchToRgb8(gamutClamp({ Lc, maxCc * cRatC, h }));
+
+                    const float Lp    = lerpFloat(kPinkLStd[i], kPinkLNeon[i], neonEff);
+                    const float maxCp = maxChromaAt(Lp, h);
+                    const float cRatP = lerpFloat(kPinkCStd[i], kPinkCNeon[i], neonEff) * cScale;
+                    out.pink[(size_t) i]      = okLchToRgb8(gamutClamp({ Lp, maxCp * cRatP, h }));
                 }
             }
 
@@ -765,53 +1009,61 @@ namespace y2kpal
                 v.push_back({ 0, "Bubblegum", "Sweet / Girly / Y2K Pink", s.quantized() });
             }
 
-            // 1: Starlight（星光 — 午夜星空深蓝底 + 温柔奶油星光黄标题/黄星 + 星空蓝紫波形 + 清透浅月光蓝画布/face）
+            // 1: Starlight（星光 · Dark — 深邃午夜星海蓝底 + 亮星光金像素星点 + 奶油星光金抬头/次强调 + 清透星空宝石蓝仪表）
             {
-                ThemeSpec s = makePresetSpec(262.0f, Brightness::Light,
-                                             1.25f, 1.00f, 0.20f,
+                ThemeSpec s = makePresetSpec(258.0f, Brightness::Dark,
+                                             1.48f, 1.80f, 0.32f,
                                              Harmony::Complementary, Pattern::PixelStars,
-                                             PatternTint::Neon, 1); // ★
-                s.overrides[(size_t) Role::Accent]     = { true, { 0xF6, 0xDC, 0x64 } }; // 温柔奶油星光黄
-                s.overrides[(size_t) Role::Background] = { true, { 0x12, 0x18, 0x3C } }; // 午夜星空深蓝桌面
+                                             PatternTint::Accent2, 1); // ★
+                s.overrides[(size_t) Role::Accent]     = { true, { 0xF6, 0xDF, 0x6E } }; // 温柔明亮奶油星光金黄
+                s.overrides[(size_t) Role::Accent2]    = { true, { 0xF6, 0xDF, 0x6E } }; // 蓝金撞色次强调 + 像素星点
+                s.overrides[(size_t) Role::Chart]      = { true, { 0x62, 0xA4, 0xFF } }; // 清透发亮星空宝石蓝仪表主色
+                s.overrides[(size_t) Role::Background] = { true, { 0x0B, 0x13, 0x30 } }; // 极深邃午夜星海蓝桌面
                 v.push_back({ 1, "Starlight", "Midnight / Wish / Stars", s.quantized() });
             }
 
-            // 2: Cyber Lilac（赛博丁香 — 深赛博紫桌面 + 柔和薄荷青网格 + 甜酷赛博浅粉紫标题 + 清透浅丁香画布/face）
+            // 2: Cyber Lilac（赛博丁香 · Dark — 深邃赛博暗紫底 + 薄荷青扫描网格 + 柔酷赛博粉紫抬头 + 清透梦幻丁香紫仪表）
             {
-                ThemeSpec s = makePresetSpec(296.0f, Brightness::Light,
-                                             1.35f, 1.00f, 0.22f,
+                ThemeSpec s = makePresetSpec(290.0f, Brightness::Dark,
+                                             1.48f, 1.85f, 0.34f,
                                              Harmony::Split, Pattern::ScanGrid,
                                              PatternTint::Accent2, 5); // ⌁
-                s.overrides[(size_t) Role::Accent]     = { true, { 0xF5, 0x7E, 0xD2 } }; // 柔和甜酷赛博浅粉紫
-                s.overrides[(size_t) Role::Accent2]    = { true, { 0x76, 0xEC, 0xCF } }; // 柔和薄荷青扫描网格
-                s.overrides[(size_t) Role::Background] = { true, { 0x1E, 0x14, 0x4A } }; // 深赛博紫桌面
+                s.overrides[(size_t) Role::Accent]     = { true, { 0xF2, 0x82, 0xD4 } }; // 柔酷甜美赛博粉紫抬头
+                s.overrides[(size_t) Role::Accent2]    = { true, { 0x6E, 0xF0, 0xD2 } }; // 清透赛博薄荷青扫描网格/次强调
+                s.overrides[(size_t) Role::Chart]      = { true, { 0xA4, 0x8C, 0xFF } }; // 清透梦幻赛博丁香紫仪表主色
+                s.overrides[(size_t) Role::Background] = { true, { 0x13, 0x0C, 0x29 } }; // 深邃赛博暗紫桌面
                 v.push_back({ 2, "Cyber Lilac", "Cyber / e-Pet / DVD menu", s.quantized() });
             }
 
-            // 3: Tangerine Pop（橘子汽水 — 柔美蜜桃橘汽水/奶油甜橙 + 深可可墨字 10.5:1 + 清透去土棕杏橘色阶，零荧光）
+            // 3: Tangerine Pop（橘子汽水 · Dark — 深邃暖炭黑底 + 蜜桃气泡橘主色/仪表 + 清澈冰苏打蓝次强调，夜光汽水电影感）
             {
-                ThemeSpec s = makePresetSpec(56.0f, Brightness::Light,
-                                             1.25f, 0.45f, 0.00f,
+                ThemeSpec s = makePresetSpec(52.0f, Brightness::Dark,
+                                             1.48f, 0.32f, 0.32f,
                                              Harmony::Complementary, Pattern::BigDots,
                                              PatternTint::Tinted, 3); // ●
+                s.overrides[(size_t) Role::Accent]  = { true, { 0xFF, 0x9C, 0x58 } }; // 清甜鲜亮蜜桃气泡橘（Chart 自动跟随）
+                s.overrides[(size_t) Role::Accent2] = { true, { 0x68, 0xCE, 0xFF } }; // 清澈冰苏打蓝撞色
                 v.push_back({ 3, "Tangerine Pop", "Peach Citrus / Cream Soda / Y2K", s.quantized() });
             }
 
-            // 4: Aqua Pearl（珍珠水蓝 — 温柔珍珠海盐水蓝/冰水蓝 + 深海靛墨字 12:1 + 清透珠光水白画布，零荧光、不发灰）
+            // 4: Aqua Pearl（珍珠水蓝 — 温柔海盐珍珠水蓝 + 珠光樱粉 accent2 + 深海靛墨字 12:1 + 清透水白画布）
             {
-                ThemeSpec s = makePresetSpec(216.0f, Brightness::Light,
+                ThemeSpec s = makePresetSpec(212.0f, Brightness::Light,
                                              0.82f, 0.55f, 0.00f,
                                              Harmony::Split, Pattern::Bubbles,
                                              PatternTint::Tinted, 8); // ◎
                 v.push_back({ 4, "Aqua Pearl", "Sea Salt Pearl / Soft Aqua / Y2K", s.quantized() });
             }
 
-            // 5: Matcha Soda（抹茶苏打 — 日式清抹茶/嫩薄荷汽水绿 + 深抹茶墨字 12.7:1 + 奶白薄荷画布 + ✿ 像素小花，零荧光）
+            // 5: Matcha Soda（抹茶苏打 — 经典嫩抹茶绿主体(显式 Role::Chart=#78CC54) × 柔樱花桃粉抬头/次强调(#FF94BC) + 深莓墨字 9.9:1 + ✿）
             {
                 ThemeSpec s = makePresetSpec(134.0f, Brightness::Light,
                                              1.25f, 0.55f, 0.00f,
                                              Harmony::Complementary, Pattern::DiagStripes,
-                                             PatternTint::Tinted, 11); // ✿
+                                             PatternTint::Subtle, 11); // ✿
+                s.overrides[(size_t) Role::Accent]  = { true, { 0xFF, 0x94, 0xBC } }; // 柔樱花桃粉抬头/高电平
+                s.overrides[(size_t) Role::Accent2] = { true, { 0xFF, 0x94, 0xBC } }; // 同款樱花桃粉次强调（绿粉全屏撞色）
+                s.overrides[(size_t) Role::Chart]   = { true, { 0x78, 0xCC, 0x54 } }; // 显式嫩抹茶绿仪表主色（高级菜单一目了然）
                 v.push_back({ 5, "Matcha Soda", "Soft Matcha / Mint Fizz / K-Y2K", s.quantized() });
             }
 
@@ -824,11 +1076,11 @@ namespace y2kpal
                 v.push_back({ 6, "Jungle", "Neon / Rainforest / Fluorescent", s.quantized() });
             }
 
-            // 7: Win XP Luna（经典怀旧蓝白：保留 Luna 经典蓝底白字高对比风格）
+            // 7: Win XP Luna（经典怀旧蓝白：保留 Luna 经典纯蓝底白字高对比风格，Mono 零杂色污染）
             {
                 ThemeSpec s = makePresetSpec(252.0f, Brightness::Light,
                                              1.35f, 1.00f, 0.10f,
-                                             Harmony::Analogous, Pattern::BigDots,
+                                             Harmony::Mono, Pattern::BigDots,
                                              PatternTint::Subtle, 9); // ■
                 s.overrides[(size_t) Role::Accent]     = { true, { 0x1E, 0x74, 0xC6 } }; // 经典 Luna 蓝白字标题
                 s.overrides[(size_t) Role::Background] = { true, { 0x3A, 0x64, 0x9C } }; // 经典 Bliss 蓝桌面

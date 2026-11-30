@@ -142,7 +142,8 @@ private:
     int   dotShape   = 0;        // 0 Square（像素方块）/ 1 Glow（核心+柔光晕）
     bool  showRings  = true;     // 同心能量环与 45° 参考线
     bool  showLabels = true;     // L/C/R 与能量环 dB 文字标签
-    bool  bandColour = false;    // 频段染色：低 / 中 / 高 = 红 / 蓝紫 / 青（各一层轨迹）
+    bool  gradientColour = true; // 径向渐变（中心主强调色 → 外圈强调色 2，与 bandColour 互斥，默认开启）
+    bool  bandColour = false;    // 频段染色：低 / 中 / 高 = 红 / 蓝紫 / 青（各一层轨迹，与 gradientColour 互斥）
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz
     float crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;   // 2 kHz
 
@@ -150,6 +151,7 @@ private:
     //   layer = 写进哪一层残影（三频段染色时 0/1/2 对应低/中/高）
     struct Pt { float x, y; juce::Colour col; int layer = 0; };
     void collectPoints (const juce::Rectangle<int>& plot, std::vector<Pt>& out) const;
+    void refreshBandSplit();
 
     y2k::bands::BandSplitter splitter;
     std::vector<float> lowL, lowR, midL, midR, highL, highR;

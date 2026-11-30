@@ -263,7 +263,7 @@ private:
     juce::TextButton randomBtn_, compareBtn_, revertBtn_, saveBtn_;
     MiniPreviewCard previewCard_;
     juce::TextButton advancedToggle_, myThemesToggle_;
-    std::unique_ptr<RoleRow> roleRows_[7];
+    std::unique_ptr<RoleRow> roleRows_[y2kpal::kRoleCount];
     SvHuePicker svPicker_;
     MyThemesList myThemesList_;
     std::unique_ptr<juce::Viewport> myThemesViewport_;
@@ -283,6 +283,8 @@ private:
 
     // ---- 状态 ----
     y2kpal::ThemeSpec spec_;
+    y2kpal::ThemeSpec hueAnchorSpec_;   // 色环拖动起点快照（消除连续帧 RGB8 量化漂移）
+    y2kpal::ThemeSpec toneAnchorSpec_;  // Vibe/Neon/Tint 滑条锚点（支持经 Vibe=0 归灰再拉回无损复原原色相）
     y2kpal::GeneratedTheme lastGen_;
     Snapshot snapshot_;
     bool visible_ = false;

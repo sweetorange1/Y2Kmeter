@@ -801,61 +801,81 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
 // 颜色映射
 // ----------------------------------------------------------
 
-// 音高染色：音乐音域（C1..C7）映射到主题 chartRamp 的高可读鲜亮段，
-//   避免暗色主题低端 chartRamp[0..2]（近黑）或浅色主题低端（近白）在真实低频/中频乐段显得暗淡发透。
+// 音高染色：音乐音域（C1..C7）映射到主题 chartRamp 的高净度鲜亮段：
+//   · 浅色画布走清透鲜亮段 chartRamp[1..5]，禁止压暗至 0.66 变泥褐，低置信度鼓点亦保持高净度不发灰；
+//   · 双色和谐主题高音区经由 OKLCH 极坐标 interpolateVivid 绕过灰心过渡至 secondaryAccentOn。
 juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidence, float level01) const
 {
     const float t = juce::jlimit (0.0f, 1.0f,
                                   (noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
     const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
 
-    // 跳过最贴近画布底色的低阶 chartRamp[0..2]，从高可见度中亮段展开音高色域
-    const float rampT = 0.42f + 0.58f * t;
+    // 浅底避开近白底与最暗端，取清透鲜亮中段；暗底避开近黑低阶，取高可见亮段
+    const float rampT = darkCanvas ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
     juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
 
-    // 若主题配有区分度明显的 accent2，在中高音区引入温和的和谐色相过渡，音高层次更立体
-    if (! PinkXP::accent2.isTransparent())
+    // 双色和谐主题：中低音保持纯净主色，中高音沿 OKLCH 保彩度极坐标平滑过渡至 accent2，严禁直穿灰心
+    if (PinkXP::Craft::hasDistinctAccent2() && t > 0.50f)
     {
-        const float accentMix = 0.35f * juce::jlimit (0.0f, 1.0f, (t - 0.15f) / 0.85f);
-        rampCol = PinkXP::interpolateOkLab (rampCol, PinkXP::accent2, accentMix);
+        const auto  secCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.1f);
+        const float u      = juce::jlimit (0.0f, 1.0f, (t - 0.50f) / 0.50f);
+        const float sm     = u * u * (3.0f - 2.0f * u);
+        rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
     }
 
-    // 置信度低（鼓点 / 噪声）：落向同可见度的中性主色，不发灰变暗
-    const juce::Colour neutral = PinkXP::sampleChartRamp (0.62f).withMultipliedSaturation (0.58f);
+    // 置信度低（鼓点 / 噪声）：落向高净度纯净主色，杜绝去饱和发灰
+    const juce::Colour neutral = PinkXP::sampleChartRamp (darkCanvas ? 0.58f : 0.42f);
     const float w = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
-    juce::Colour c = PinkXP::interpolateOkLab (neutral, rampCol, 0.40f + 0.60f * w);
+    juce::Colour c = PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
 
-    // 电平微调 + 相对画布底色的清晰亮度保底（暗底不发黑、浅底不发白发透）
+    // 电平微调 + 明度护栏（暗底保亮不发黑；浅底保留柔美清透高净度，绝不强行压暗成泥巴色）
     const float level = juce::jlimit (0.0f, 1.0f, level01);
-    c = c.withMultipliedBrightness (0.92f + 0.14f * level);
     if (darkCanvas)
     {
+        c = c.withMultipliedBrightness (0.92f + 0.14f * level);
         const float minBr = 0.62f + 0.12f * level;
         if (c.getBrightness() < minBr)
             c = c.withBrightness (minBr);
     }
     else
     {
-        const float maxBr = 0.72f - 0.06f * level;
-        if (c.getBrightness() > maxBr)
-            c = c.withBrightness (maxBr);
+        c = c.withMultipliedBrightness (0.96f + 0.06f * level);
+        if (c.getBrightness() > 0.94f)
+            c = c.withBrightness (0.94f);
     }
     return c;
 }
 
-// 响度染色：dBFS → 主题 chartRamp（0.9 以上向 sel 过渡，接近 clip 更醒目）
+// 响度染色：dBFS → 高净度主题 chartRamp（浅底全程清透无暗泥；高电平尖峰绕过灰心过渡至撞色高光）
 juce::Colour WaveformModule::mapLoudnessToColour (float db) const
 {
     const float t = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
     const float s = std::pow (t, 0.75f);
+    const bool  darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
 
-    if (s >= 0.9f)
+    if (! darkCanvas)
     {
-        const float u = (s - 0.9f) / 0.1f;
-        return PinkXP::interpolateOkLab (PinkXP::chartRamp[7], PinkXP::sel, u);
+        if (s >= 0.84f)
+        {
+            const float u   = juce::jlimit (0.0f, 1.0f, (s - 0.84f) / 0.16f);
+            const float sm  = u * u * (3.0f - 2.0f * u);
+            const auto  hiMain  = PinkXP::sampleChartRamp (0.76f);
+            const auto  peakTip = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+            return PinkXP::Craft::interpolateVivid (hiMain, peakTip, sm);
+        }
+
+        // 浅底映射在 chartRamp[1..5.5] 清透鲜明区间，避开过暗墨褐端
+        return PinkXP::sampleChartRamp (0.14f + 0.62f * (s / 0.84f));
     }
 
-    return PinkXP::sampleChartRamp (s / 0.9f);
+    if (s >= 0.88f)
+    {
+        const float u = (s - 0.88f) / 0.12f;
+        const auto peakTip = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
+        return PinkXP::Craft::interpolateVivid (PinkXP::chartRamp[7], peakTip, u);
+    }
+
+    return PinkXP::sampleChartRamp (s / 0.88f);
 }
 
 // 齿音模式：没有齿音的列压成"低存在感灰"，有齿音的列用红色（强度 → 亮度 / 不透明度）
@@ -976,8 +996,25 @@ bool WaveformModule::resolveColumn (int xi, int w, int innerY, int innerH, int c
         const int ryBot = juce::jlimit (innerY, innerY + innerH, cy + (int) std::round (rc * halfH));
         out.yRmsMin   = ryTop;
         out.hRmsLine  = juce::jmax (1, ryBot - ryTop);
-        out.rmsColour = style.colour.interpolatedWith (PinkXP::hl, 0.48f)
-                                    .withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.95f));
+        const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+        if (colorSource != ColorSource::sibilance && PinkXP::Craft::hasDistinctAccent2())
+        {
+            // 双色模式严禁与外层主色直线混成灰褐泥巴：直接用纯净清透的 secondaryAccentOn 独立叠画；
+            // 若外层已处高音/峰值同色段，则温和提亮/透白以保留清晰的 Peak-RMS 分层边界。
+            auto rmsSec = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::hl, darkCanvas ? 2.8f : 2.1f);
+            float dh = std::abs (style.colour.getHue() - rmsSec.getHue());
+            if (dh > 0.5f) dh = 1.0f - dh;
+            if (dh < 0.12f && style.colour.getSaturation() >= 0.14f)
+                rmsSec = darkCanvas ? PinkXP::Craft::adaptiveNeonCore (rmsSec, 0.34f)
+                                    : rmsSec.interpolatedWith (PinkXP::content, 0.36f);
+            out.rmsColour = rmsSec.withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.96f));
+        }
+        else
+        {
+            const auto monoInner = darkCanvas ? style.colour.interpolatedWith (PinkXP::hl, 0.45f)
+                                              : style.colour.interpolatedWith (PinkXP::content, 0.36f);
+            out.rmsColour = monoInner.withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.95f));
+        }
     }
     else
     {

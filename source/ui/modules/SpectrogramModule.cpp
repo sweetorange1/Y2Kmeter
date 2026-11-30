@@ -675,21 +675,50 @@ juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
         }
 
         // 统一 Theme 多段主题色阶（内置预设与自定义主题共用同一公式，保证保存零漂移）：
-        //   区分深底/浅底做 5 段感知平滑色阶，既有层次又有峰值高光。
+        //   · 浅底低中能量走清透高彩 chartRamp[2..4]，双色主题高能脊经 OKLCH 极坐标 interpolateVivid
+        //     绕过灰心平稳亮出纯净 secondaryAccentOn（严禁与暗墨色 ink 混出泥褐）；
+        //   · 单色预设严格保持纯同色阶，零串色。
         const bool lightBase = spectrogramBaseColour_.getPerceivedBrightness() > 0.55f;
+        const bool hasSec    = PinkXP::Craft::hasDistinctAccent2();
         if (lightBase)
         {
+            const auto c0 = spectrogramBaseColour_;
+            const auto c1 = PinkXP::interpolateOkLab (c0, PinkXP::chartRamp[2], 0.72f);
+            const auto c2 = PinkXP::chartRamp[4];
+            if (hasSec)
+            {
+                const auto secMid  = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::pink700, 2.2f);
+                const auto secPeak = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::pink700, 2.7f);
+                if (t <= 0.28f)
+                    return PinkXP::interpolateOkLab (c0, c1, t / 0.28f);
+                if (t <= 0.54f)
+                    return PinkXP::interpolateOkLab (c1, c2, (t - 0.28f) / 0.26f);
+                if (t <= 0.84f)
+                    return PinkXP::Craft::interpolateVivid (c2, secMid, (t - 0.54f) / 0.30f);
+                return PinkXP::interpolateOkLab (secMid, secPeak, (t - 0.84f) / 0.16f);
+            }
             const juce::Colour stops[5] = {
-                spectrogramBaseColour_,
-                PinkXP::interpolateOkLab (spectrogramBaseColour_, PinkXP::pink300, 0.65f),
-                spectrogramAccentColour_,
-                PinkXP::interpolateOkLab (spectrogramAccentColour_, PinkXP::pink700, 0.55f),
-                PinkXP::interpolateOkLab (PinkXP::pink700, PinkXP::ink, 0.45f)
+                c0, c1, c2, PinkXP::chartRamp[6], PinkXP::chartRamp[7]
             };
             return sampleColourStops (stops, 5, t);
         }
         else
         {
+            if (hasSec)
+            {
+                const auto c0 = spectrogramBaseColour_;
+                const auto c1 = PinkXP::interpolateOkLab (c0, spectrogramAccentColour_, 0.44f);
+                const auto c2 = spectrogramAccentColour_;
+                const auto secRidge = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::accent2, 2.8f);
+                const auto c4 = PinkXP::interpolateOkLab (secRidge, PinkXP::hl, 0.35f);
+                if (t <= 0.25f)
+                    return PinkXP::interpolateOkLab (c0, c1, t / 0.25f);
+                if (t <= 0.50f)
+                    return PinkXP::interpolateOkLab (c1, c2, (t - 0.25f) / 0.25f);
+                if (t <= 0.80f)
+                    return PinkXP::Craft::interpolateVivid (c2, secRidge, (t - 0.50f) / 0.30f);
+                return PinkXP::interpolateOkLab (secRidge, c4, (t - 0.80f) / 0.20f);
+            }
             const juce::Colour stops[5] = {
                 spectrogramBaseColour_,
                 PinkXP::interpolateOkLab (spectrogramBaseColour_, spectrogramAccentColour_, 0.42f),

@@ -3036,6 +3036,232 @@ namespace PinkXP
             return best.withAlpha (origA);
         }
 
+        bool hasDistinctAccent2() noexcept
+        {
+            if (accent2.isTransparent())
+                return false;
+
+            const float a2Sat = accent2.getSaturation();
+            if (a2Sat < 0.14f)
+                return false;
+
+            // 灰阶主图谱 + 手动彩度次强调色（如虚空灰配荧光次色）视为显著撞色
+            const float mainSat = pink500.getSaturation();
+            if (mainSat < 0.10f)
+                return a2Sat >= 0.25f;
+
+            float dh = std::abs (accent2.getHue() - pink500.getHue());
+            if (dh > 0.5f)
+                dh = 1.0f - dh;
+
+            return dh >= 0.08f; // ≈ 28.8°，覆盖 Analogous/Split/Triadic/Complementary，严格排除 Mono
+        }
+
+        juce::Colour secondaryAccentOn (juce::Colour surface,
+                                        juce::Colour monoFallback,
+                                        float minContrast) noexcept
+        {
+            if (! hasDistinctAccent2())
+                return monoFallback;
+
+            const float origA = accent2.getFloatAlpha();
+            const auto  fg    = accent2.withAlpha (1.0f);
+            const auto  bg    = surface.withAlpha (1.0f);
+            if (wcagRatio (fg, bg) >= minContrast)
+                return accent2;
+
+            const bool darkBg = relLuminance (bg) < 0.18f;
+            if (! darkBg)
+            {
+                // 浅底保彩度明度收敛：优先幂次提纯明度压深，保留柔樱花粉/冰蓝/奶油金清透感，
+                // 杜绝混黑发灰发土；图形/波形/填充位（minContrast < 3.3）封顶压暗步幅 m<=0.68，
+                // 避免星光奶油黄被强拉成暗橄榄褐。小字文本位（>=3.3）保留足额 WCAG 回退。
+                auto evalVibrant = [&] (float m) noexcept -> juce::Colour
+                {
+                    const float p = 1.0f + 1.65f * m;
+                    const float s = 1.0f - 0.18f * m;
+                    const float r = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatRed(),   p) * s);
+                    const float g = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatGreen(), p) * s);
+                    const float b = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatBlue(),  p) * s);
+                    return juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
+                };
+
+                const bool  isGraphicSlot = (minContrast < 3.3f);
+                const float maxM          = isGraphicSlot ? 0.68f : 1.0f;
+
+                if (wcagRatio (evalVibrant (maxM), bg) >= minContrast)
+                {
+                    float lo = 0.0f;
+                    float hi = maxM;
+                    juce::Colour best = evalVibrant (maxM);
+                    for (int iter = 0; iter < 10; ++iter)
+                    {
+                        const float mid  = 0.5f * (lo + hi);
+                        const auto  cand = evalVibrant (mid);
+                        if (wcagRatio (cand, bg) >= minContrast)
+                        {
+                            best = cand;
+                            hi   = mid;
+                        }
+                        else
+                        {
+                            lo = mid;
+                        }
+                    }
+                    return best.withAlpha (origA);
+                }
+
+                // 图形位在高亮色相（如星光奶油黄/赛博薄荷青）下停在清透鲜亮上限，不压成脏泥褐
+                if (isGraphicSlot)
+                    return evalVibrant (maxM).withAlpha (origA);
+            }
+
+            return readableAccentOn (accent2, surface, minContrast);
+        }
+
+        juce::Colour interpolateVivid (juce::Colour a, juce::Colour b, float t) noexcept
+        {
+            t = juce::jlimit (0.0f, 1.0f, t);
+            if (t <= 0.0f) return a;
+            if (t >= 1.0f) return b;
+
+            auto toOkLab = [] (juce::Colour c, float& outL, float& outA, float& outB) noexcept
+            {
+                const float rl = srgbChanToLin (c.getFloatRed());
+                const float gl = srgbChanToLin (c.getFloatGreen());
+                const float bl = srgbChanToLin (c.getFloatBlue());
+
+                const float l = 0.4122214708f * rl + 0.5363325363f * gl + 0.0514459929f * bl;
+                const float m = 0.2119034982f * rl + 0.6806995451f * gl + 0.1073969566f * bl;
+                const float s = 0.0883024619f * rl + 0.2817188376f * gl + 0.6299787005f * bl;
+
+                const float l_ = std::cbrt (l);
+                const float m_ = std::cbrt (m);
+                const float s_ = std::cbrt (s);
+
+                outL = 0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_;
+                outA = 1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_;
+                outB = 0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_;
+            };
+
+            auto linToSrgb = [] (float c) noexcept -> float
+            {
+                c = juce::jlimit (0.0f, 1.0f, c);
+                return (c <= 0.0031308f) ? (12.92f * c)
+                                         : (1.055f * std::pow (c, 1.0f / 2.4f) - 0.055f);
+            };
+
+            float L1, a1, b1, L2, a2, b2;
+            toOkLab (a, L1, a1, b1);
+            toOkLab (b, L2, a2, b2);
+
+            const float C1 = std::hypot (a1, b1);
+            const float C2 = std::hypot (a2, b2);
+
+            // 任一端点近灰阶（如画布底色/纸张灰/虚空灰）→ 走标准 OKLab，避免无意义色相抖动
+            if (C1 < 0.025f || C2 < 0.025f)
+                return interpolateOkLab (a, b, t);
+
+            const float H1 = std::atan2 (b1, a1);
+            const float H2 = std::atan2 (b2, a2);
+            constexpr float kPi = juce::MathConstants<float>::pi;
+            float dH = H2 - H1;
+            if (dH >  kPi) dH -= 2.0f * kPi;
+            if (dH < -kPi) dH += 2.0f * kPi;
+
+            // 大跨度双色对（|ΔH| > 120°，如抹茶绿×粉、星光蓝×金、橘×冰蓝）：
+            //   严禁沿色环外圈绕出第三异色（橙/绿/紫），也严禁直线穿越 (a=0,b=0) 变泥灰！
+            //   改走「纯双色清透亮桥」：t<0.5 严守色相 a、t>=0.5 严守色相 b，经紧凑 S-pow
+            //   珠光高光平滑衔接，双色饱满利落、零灰泥、零第三杂色。
+            constexpr float kWideHueRad = kPi * (120.0f / 180.0f);
+            if (std::abs (dH) > kWideHueRad)
+            {
+                const bool darkCanvas = (content.getPerceivedBrightness() < 0.50f);
+                const auto bridge = darkCanvas
+                                        ? hl.interpolatedWith (juce::Colours::white, 0.25f)
+                                        : content.interpolatedWith (juce::Colours::white, 0.35f);
+                const float maxMix = darkCanvas ? 0.68f : 0.82f;
+                const float alpha  = a.getFloatAlpha() + (b.getFloatAlpha() - a.getFloatAlpha()) * t;
+
+                if (t < 0.5f)
+                {
+                    const float p = t * 2.0f;
+                    const float w = std::pow (p, 2.35f) * maxMix;
+                    return a.withAlpha (1.0f).interpolatedWith (bridge, w)
+                            .withAlpha (juce::jlimit (0.0f, 1.0f, alpha));
+                }
+                else
+                {
+                    const float p = (1.0f - t) * 2.0f;
+                    const float w = std::pow (p, 2.35f) * maxMix;
+                    return b.withAlpha (1.0f).interpolatedWith (bridge, w)
+                            .withAlpha (juce::jlimit (0.0f, 1.0f, alpha));
+                }
+            }
+
+            const float L  = L1 + (L2 - L1) * t;
+            const float C  = C1 + (C2 - C1) * t;
+            const float H  = H1 + dH * t;
+            const float ca = C * std::cos (H);
+            const float cb = C * std::sin (H);
+
+            const float l_ = L + 0.3963377774f * ca + 0.2158037573f * cb;
+            const float m_ = L - 0.1055613458f * ca - 0.0638541728f * cb;
+            const float s_ = L - 0.0894841775f * ca - 1.2914855480f * cb;
+
+            const float l = l_ * l_ * l_;
+            const float m = m_ * m_ * m_;
+            const float s = s_ * s_ * s_;
+
+            const float rl = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
+            const float gl = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
+            const float bl = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
+
+            const float alpha = a.getFloatAlpha() + (b.getFloatAlpha() - a.getFloatAlpha()) * t;
+            return juce::Colour::fromFloatRGBA (linToSrgb (rl), linToSrgb (gl), linToSrgb (bl),
+                                                juce::jlimit (0.0f, 1.0f, alpha));
+        }
+
+        juce::Colour scatterSolidColour (float alpha) noexcept
+        {
+            const bool darkCanvas = (content.getPerceivedBrightness() < 0.50f);
+            const auto base       = darkCanvas ? pink500 : chartRamp[4];
+            return base.withAlpha (juce::jlimit (0.0f, 1.0f, alpha));
+        }
+
+        void buildRadialScatterLut (std::array<juce::Colour, kRadialScatterLutSize>& outLut,
+                                    float alpha) noexcept
+        {
+            const float a         = juce::jlimit (0.0f, 1.0f, alpha);
+            const bool darkCanvas = (content.getPerceivedBrightness() < 0.50f);
+            const bool dualAccent = hasDistinctAccent2();
+
+            juce::Colour centerCol;
+            juce::Colour outerCol;
+            if (dualAccent)
+            {
+                centerCol = scatterSolidColour (a);
+                outerCol  = secondaryAccentOn (content, centerCol, darkCanvas ? 2.8f : 2.1f).withAlpha (a);
+            }
+            else
+            {
+                // 单色 / 灰阶预设：同色相内核→外环形成星云层次感，严守零串色底线
+                centerCol = (darkCanvas ? chartRamp[4] : chartRamp[3]).withAlpha (a);
+                outerCol  = (darkCanvas ? adaptiveNeonCore (chartRamp[6], 0.20f) : chartRamp[6]).withAlpha (a);
+            }
+
+            constexpr int last = kRadialScatterLutSize - 1;
+            for (int k = 0; k < kRadialScatterLutSize; ++k)
+            {
+                const float rawR = (float) k / (float) last;
+                // 内圈 r<=0.10 锚定 100% 纯净中心主色，r>=0.90（自动缩放峰值落点）抵达完整外圈强调色 2
+                const float t = juce::jlimit (0.0f, 1.0f, (rawR - 0.10f) / 0.80f);
+                outLut[(size_t) k] = dualAccent
+                                         ? interpolateVivid (centerCol, outerCol, t)
+                                         : interpolateOkLab (centerCol, outerCol, t);
+            }
+        }
+
         juce::Colour panelSurfaceColour() noexcept
         {
             const auto& t = getSkinTokens();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
 #include "source/ui/PinkXPStyle.h"
 
 // ==========================================================
@@ -367,5 +368,45 @@ namespace PinkXP
         juce::Colour readableAccentOn (juce::Colour accent,
                                        juce::Colour surface,
                                        float minContrast = 4.5f) noexcept;
+
+        // 判定当前主题的次强调色 PinkXP::accent2 是否与主波形色阶（PinkXP::pink500）存在显著双色分离：
+        //   · 单色预设（Harmony::Mono：Bubblegum / Jungle / Black Pink / Crimson Noir）及零彩度灰阶
+        //     （Void Grey / Paper Grey）严格返回 false，确保 100% 零串色污染；
+        //   · 异色和谐（A/C/S/T）或手动覆盖 Role::Accent2 返回 true。
+        bool hasDistinctAccent2() noexcept;
+
+        // 返回适配承载面 surface 的高可读次强调色（双色撞色统一原语）：
+        //   · 若 hasDistinctAccent2() == false，原样返回 monoFallback（单色预设零行为变化）；
+        //   · 若 surface 为浅色奶白底且 accent2 为柔粉彩，优先使用保彩度明度收敛曲线
+        //     （避免线性混黑发灰/发土棕），既清透柔和又清晰可辨；深色底走 readableAccentOn。
+        juce::Colour secondaryAccentOn (juce::Colour surface,
+                                        juce::Colour monoFallback,
+                                        float minContrast = 2.6f) noexcept;
+
+        // 双色高净度插值：
+        //   · 夹角 |ΔH| <= 120°（近邻/三分色如赛博丁香）：走 OKLCH 极坐标短弧保彩度插值；
+        //   · 夹角 |ΔH| >  120°（互补/大跨度双色如抹茶绿×粉、星光蓝×金、橘×冰蓝）：严禁绕色环引入
+        //     第三异色（橙/绿/紫），改经清透珠光亮桥接（t<0.5 保色相 a、t>=0.5 保色相 b），
+        //     既杜绝直穿灰心发脏，又严格守住纯正双色观感；任一端点近灰（C < 0.025）时退回 OKLab。
+        juce::Colour interpolateVivid (juce::Colour a, juce::Colour b, float t) noexcept;
+
+        // 散点图（立体声场 / 示波器 X-Y & 李萨如 / 相位图）统一纯强调色（未开启渐变或频段染色时全点同色）
+        juce::Colour scatterSolidColour (float alpha = 1.0f) noexcept;
+
+        // 散点图径向渐变 33 档查表（索引 0 = 中心主强调色 → 索引 32 = 外圈强调色 2）：
+        //   · 双色和谐主题（hasDistinctAccent2() == true）：中心纯净主强调色 → interpolateVivid → 外圈 secondaryAccentOn；
+        //   · 单色 / 灰阶预设：同色相内核至外环渐变，严守零串色底线。
+        static constexpr int kRadialScatterLutSize = 33;
+        void buildRadialScatterLut (std::array<juce::Colour, kRadialScatterLutSize>& outLut,
+                                    float alpha = 1.0f) noexcept;
+
+        inline juce::Colour sampleRadialScatterLut (const std::array<juce::Colour, kRadialScatterLutSize>& lut,
+                                                    float normalizedRadius) noexcept
+        {
+            const float r = juce::jlimit (0.0f, 1.0f, normalizedRadius);
+            const int idx = juce::jlimit (0, kRadialScatterLutSize - 1,
+                                          juce::roundToInt (r * (float) (kRadialScatterLutSize - 1)));
+            return lut[(size_t) idx];
+        }
     }
 }
