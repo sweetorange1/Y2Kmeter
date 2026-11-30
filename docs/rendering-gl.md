@@ -41,9 +41,12 @@
 
 ### 1.1 组件层性能规则（v3.4.3）
 
-- **组件层每次 repaint 都会让脏区内所有组件按 z 序重画**（不是只画发起者）。一个"内容很少变"的组件只要压在每帧刷新的模块上，就会每帧整块重画。低频组件（电脑状态、计算器、悬停提示……）用 `y2k::ui::setGlSafeImageCache()`（实现见 `ModulePanel.cpp`）挂整组件位图缓存：只有自己失效的区域才重画进缓存，被连带重绘时只贴一张图。
-  - 缓存固定用软件 Image、只在 GL 合成目标启用（判据 `getPreferredImageTypeForTemporaryImages()` 是否为 `OpenGLImageType`，**不要**用 `getCurrentContext() != nullptr`，见 §2.1）；浮动态窗口照原路径画。
-  - 不要给每帧自绘的组件挂（等于多画一次 + 每帧上传纹理）。
+- **组件层每次 repaint 都会让脏区内所有组件按 z 序重画**（不是只画发起者）。一个"内容很少变"的组件只要压在每帧刷新的模块上，就会每帧整块重画。低频中小组件（小工具、录制、节拍调性、悬停提示、抽屉等）用 `y2k::ui::setGlSafeImageCache()`（实现见 `ModulePanel.cpp`，透明模式同样保持启用并挂 `subscribeChromaRevealChanged`）挂整组件位图缓存：
+  - 缓存固定用软件 `SoftwareImageType`、严格按**精确 `imageBounds`** 分配（**严禁**用 `getClippedImage()` 生成临时 `SubsectionPixelData`，否则 `CachedImageList` 指针查表 100% 击穿、每帧触发全图 CPU Y-flip + `glTexImage2D`）；物理像素超过 **`200 万`**（如全屏 4K `32MB`）时自动旁路释放并直绘 GPU FBO，防止单卡标脏引爆整张 32MB 重传。浮动态 `FloatingModuleWindow` GL 纹理缓存已提至 `32M` 像素。
+  - 凡高画幅/自管理多层缓存模块（如 `SystemMonitorModule`）不套外层整组件缓存，改为**严格 1Hz 数据对齐（无中间缓动）+ 互不相交单卡 `repaint(r)` + GPU 常驻分层缓存**（`staticBackdropImage_` `Image::RGB` + 单卡 `ringCache_` + `historyCache_` + 紧致 `infoBarTextCache_`）。
+  - 顶层非不透明装饰层（如 `PerlerImageLayer` 拼豆模式）严禁每帧无缓存构造 `juce::Path`，须经 `source/ui/PerlerBeadRaster.h`（4×4 超采样 SDF 空心豆）预烘焙物理分辨率 `SoftwareImageType` 缓存 + `lowResamplingQuality` 1:1 裁剪贴图。
+  - `SkinCraft.cpp` 已内置集中式 `SoftwareImageType` LRU 缓存覆盖 `drawCanvasFinishOverlay()`（Glass 顶 40% 光泽条、Neon 4 边细条、CRT `<400B` 物理周期 `setTiledImageFill` 扫描线 + 暗角，GPU 仅 2 quad）与 `drawMeterCell()`，并接入 `PinkXP::colourToOkLabCached` / `linearToSrgb8Fast` + 32 槽 WCAG/OKLCH 缓存；`ModulePanel::paint()` 对不透明内容模块跳过 `contentBounds` 内的 `drawRaised` 过绘；`PhaseModule` 接入 `requestGlFrameOnly()`（16Hz 变化才刷文字层）；`GlOpacityPass::apply()` 零 `glGet*` 驱动回读；`DynamicsModule` / `LoudnessModule` / `VuMeterModule` 均走物理像素 `Image::RGB` 静态层 + 本地动态文字缓存。
+  - 不要给每帧自绘的组件挂 `setGlSafeImageCache`（等于多画一次 + 每帧上传纹理）。
 - **"画一次复用"的缓存必须并入 `PinkXP::getAppearanceGeneration()`**（主题 / 皮肤 / 自定义配色变化 +1）。否则只有被 repaint 波及的区域会更新：典型症状是"模块内容在动、抬头颜色停在上一个主题"，切主题后必须删掉重加模块才恢复（v3.4.3 踩过）。`setGlSafeImageCache` 已内置该判断。
 - **渐变填充不便宜**：JUCE 的 GL 渲染器每次换填充都会丢掉缓存的"渐变颜色表纹理"。本仓库补丁 0007 按颜色停靠点复用、并把纹理挂在 `OpenGLContext` 关联对象上跨帧保留 —— 新皮肤大量使用渐变时这是关键项。
 - **`g.drawRect(r, 1)` 在 GL 下走 EdgeTable + 多矩形裁剪求交**（比 4 次 `fillRect` 贵一个数量级）。每帧重绘的 chrome 边框用 4 次 `fillRect`（见 `PinkXP::chromeFrame`）。
