@@ -38,12 +38,7 @@ DynamicsModule::DynamicsModule(AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
-        for (int i = 0; i < 3; ++i)
-        {
-            drValueCache_[i] = {};
-            drValueText_[i].clear();
-            drValueTime_[i] = 0.0;
-        }
+        invalidateStaticLayer();
         repaint();
     });
 }
@@ -118,6 +113,7 @@ void DynamicsModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("histMaxDb"))
         histMaxDb = juce::jlimit (15.0f, 40.0f, (float) (double) state.getProperty ("histMaxDb"));
 
+    invalidateStaticLayer();
     layoutContent (getContentBounds());
     refreshControlPanel();
     repaint();
@@ -201,6 +197,7 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     {
         static constexpr float kFloors[4] = { -72.0f, -60.0f, -48.0f, -36.0f };
         barFloorDb = kFloors[juce::jlimit (0, 3, juce::roundToInt (v))];
+        invalidateStaticLayer();
         repaint();
         return;
     }
@@ -213,6 +210,7 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     else if (id == "style")
     {
         readoutStyle = juce::roundToInt (v) == 1 ? ReadoutStyle::barReadout : ReadoutStyle::bigDigits;
+        invalidateStaticLayer();
         repaint();
         return;
     }
@@ -231,6 +229,7 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     else if (id == "histMaxDb")
     {
         histMaxDb = juce::jlimit (15.0f, 40.0f, (float) v);
+        invalidateStaticLayer();
         repaint();
         return;
     }
@@ -247,6 +246,7 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
         crestHistTotal = 0;
     }
     items = it;
+    invalidateStaticLayer();
     layoutContent (getContentBounds());
     repaint();
 }
@@ -483,16 +483,308 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 }
 
 // ----------------------------------------------------------
+// 静态底图层缓存（面板底色 + 柱凹槽/暗格/标签 + DR 卡片底/分割线/标题/单位 + Crest 底/标题/网格）
+// ----------------------------------------------------------
+int DynamicsModule::itemsBitmask() const noexcept
+{
+    return (items.peak    ? (1 << 0) : 0)
+         | (items.rms     ? (1 << 1) : 0)
+         | (items.drShort ? (1 << 2) : 0)
+         | (items.drInteg ? (1 << 3) : 0)
+         | (items.crest   ? (1 << 4) : 0)
+         | (items.hist    ? (1 << 5) : 0);
+}
+
+void DynamicsModule::invalidateStaticLayer() noexcept
+{
+    staticLayer_              = {};
+    staticLayerBounds_        = {};
+    staticLayerScale_         = 0.0f;
+    staticLayerAppearanceGen_ = 0;
+    staticLayerFontGen_       = 0;
+    staticLayerItemsMask_     = -1;
+    staticLayerStyle_         = -1;
+    staticLayerFloorDb_       = 0.0f;
+    staticLayerHistMaxDb_     = 0.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        drValueCache_[i] = {};
+        drValueText_[i].clear();
+        drValueTime_[i]   = 0.0;
+        drValueScale_[i]  = 0.0f;
+        drValueColour_[i] = {};
+    }
+}
+
+void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, float scale)
+{
+    if (content.isEmpty() || PinkXP::isChromaKeySkin())
+    {
+        staticLayer_ = {};
+        return;
+    }
+
+    const auto appGen    = PinkXP::getAppearanceGeneration();
+    const auto fontGen   = PinkXP::getFontGeneration();
+    const int  mask      = itemsBitmask();
+    const int  styleInt  = (int) readoutStyle;
+
+    if (staticLayer_.isValid()
+        && staticLayerBounds_        == content
+        && std::abs (staticLayerScale_ - scale) < 1.0e-3f
+        && staticLayerAppearanceGen_ == appGen
+        && staticLayerFontGen_       == fontGen
+        && staticLayerItemsMask_     == mask
+        && staticLayerStyle_         == styleInt
+        && staticLayerFloorDb_       == barFloorDb
+        && staticLayerHistMaxDb_     == histMaxDb)
+    {
+        return;
+    }
+
+    const int pw = juce::jmax (1, (int) std::ceil ((float) content.getWidth()  * scale));
+    const int ph = juce::jmax (1, (int) std::ceil ((float) content.getHeight() * scale));
+    const auto fmt = PinkXP::isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB;
+    juce::Image img (fmt, pw, ph, fmt == juce::Image::ARGB, juce::SoftwareImageType());
+
+    {
+        juce::Graphics sg (img);
+        if (fmt == juce::Image::RGB)
+            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+        sg.addTransform (juce::AffineTransform::translation ((float) -content.getX(),
+                                                             (float) -content.getY())
+                             .scaled (scale));
+
+        PinkXP::Craft::fillPanelSurface (sg, content);
+
+        const auto& tokens = PinkXP::getSkinTokens();
+
+        // 1) 柱组静态部分：凹槽 + 暗格 + 底部标签
+        if (! areaMeters.isEmpty())
+        {
+            const MeterBar* bars[4];
+            int barCount = 0;
+            if (items.peak) { bars[barCount++] = &bPeakL; bars[barCount++] = &bPeakR; }
+            if (items.rms)  { bars[barCount++] = &bRmsL;  bars[barCount++] = &bRmsR;  }
+
+            if (barCount > 0)
+            {
+                const int gap    = 4;
+                const int labelH = 14;
+                auto barRow      = areaMeters.withTrimmedBottom (labelH);
+                const int barW   = juce::jmax (8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
+                const auto labelInk = PinkXP::readableInkOn (PinkXP::Craft::panelSurfaceColour());
+
+                for (int i = 0; i < barCount; ++i)
+                {
+                    const juce::Rectangle<int> r (barRow.getX() + i * (barW + gap),
+                                                  barRow.getY(), barW, barRow.getHeight());
+                    PinkXP::Craft::drawPanelWell (sg, r, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
+                    auto inner = r.reduced (3);
+                    if (inner.getWidth() > 0 && inner.getHeight() > 0)
+                    {
+                        const int cellH   = 4;
+                        const int cellGap = (tokens.defaultCellGapPx > 1 && inner.getHeight() >= 64) ? tokens.defaultCellGapPx : 1;
+                        const int step    = cellH + cellGap;
+                        const int rows    = juce::jmax (1, (inner.getHeight() + cellGap) / step);
+                        for (int row = 0; row < rows; ++row)
+                        {
+                            const float rowNorm = (float) row / (float) juce::jmax (1, rows - 1);
+                            const float rowDb   = juce::jmap (rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
+                            const int   y       = inner.getY() + row * step;
+                            PinkXP::Craft::drawMeterCell (sg, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
+                                                          dbToColour (rowDb), false);
+                        }
+                    }
+
+                    sg.setColour (labelInk);
+                    sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
+                    PinkXP::drawCachedText (sg, bars[i]->label,
+                                            juce::Rectangle<int> (r.getX(), areaMeters.getBottom() - labelH, r.getWidth(), labelH),
+                                            juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
+                }
+            }
+        }
+
+        // 2) DR 大数字样式静态部分：卡片外壳 + 分割线 + 标题 + 单位
+        if (readoutStyle == ReadoutStyle::bigDigits && ! areaDr.isEmpty() && items.drCount() > 0)
+        {
+            PinkXP::Craft::drawReadoutCard (sg, areaDr, PinkXP::content);
+            auto inner = areaDr.reduced (8);
+            if (inner.getWidth() > 0 && inner.getHeight() > 0)
+            {
+                const int rowH = inner.getHeight() / items.drCount();
+                const auto cardInk = PinkXP::readableInkOn (PinkXP::content);
+
+                const bool modernDividers = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                             || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+                const bool chromeDividers = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+                const bool neonDividers   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                const bool crtDividers    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+                const bool isDarkCard     = PinkXP::content.getPerceivedBrightness() < 0.45f;
+
+                static const char* titles[numDrRows] = { "DR SHORT", "DR INTEG", "CREST" };
+                int slot = 0;
+                for (int r = 0; r < numDrRows; ++r)
+                {
+                    if (! drRowEnabled (r))
+                        continue;
+
+                    if (slot > 0)
+                    {
+                        if (chromeDividers)
+                        {
+                            const int divY = inner.getY() + slot * rowH - 2;
+                            sg.setColour (PinkXP::dark.withAlpha (isDarkCard ? 0.52f : 0.30f));
+                            sg.fillRect (inner.getX(), divY, inner.getWidth(), 1);
+                            sg.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
+                                                    .withAlpha (isDarkCard ? 0.22f : 0.62f));
+                            sg.fillRect (inner.getX(), divY + 1, inner.getWidth(), 1);
+                        }
+                        else if (neonDividers)
+                        {
+                            const int divY = inner.getY() + slot * rowH - 1;
+                            sg.setColour (PinkXP::sel.withAlpha (0.18f));
+                            sg.fillRect (inner.getX(), divY - 1, inner.getWidth(), 3);
+                            sg.setColour (PinkXP::sel.withAlpha (0.58f));
+                            sg.fillRect (inner.getX(), divY, inner.getWidth(), 1);
+                        }
+                        else if (crtDividers)
+                        {
+                            const int divY = inner.getY() + slot * rowH - 1;
+                            sg.setColour (PinkXP::sel.withAlpha (0.44f));
+                            sg.fillRect (inner.getX(), divY, inner.getWidth(), 1);
+                            sg.fillRect (inner.getCentreX(), divY - 1, 1, 3);
+                        }
+                        else if (modernDividers)
+                        {
+                            const float divY = (float) (inner.getY() + slot * rowH) - 1.0f;
+                            PinkXP::Craft::drawGridLine (sg, (float) inner.getX(), divY,
+                                                         (float) inner.getRight(), divY,
+                                                         false, PinkXP::ink);
+                        }
+                    }
+
+                    juce::Rectangle<int> row (inner.getX(), inner.getY() + slot * rowH,
+                                              inner.getWidth(), rowH);
+                    const int titleH = juce::jlimit (8, 12, row.getHeight() / 4);
+                    sg.setColour (cardInk.withAlpha (0.85f));
+                    sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
+                    sg.drawFittedText (y2k::tr (titles[r]), row.removeFromTop (titleH),
+                                       juce::Justification::topLeft, 1, 0.8f);
+
+                    const int unitH = (row.getHeight() >= 26) ? juce::jlimit (8, 12, row.getHeight() / 4) : 0;
+                    if (unitH > 0)
+                    {
+                        auto unitRect = row.removeFromBottom (unitH);
+                        sg.setColour (cardInk.withAlpha (0.75f));
+                        sg.setFont (PinkXP::getAxisFont (9.0f, juce::Font::plain));
+                        sg.drawText (y2k::tr ("dB"), unitRect, juce::Justification::topLeft, false);
+                    }
+                    ++slot;
+                }
+            }
+        }
+
+        // 3) Crest 历史静态部分：凹槽 + 标题 + 水平网格线 + Chrome/CRT 边缘刻齿
+        if (! areaCrest.isEmpty() && items.hist)
+        {
+            const auto wellKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                   || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                      ? PinkXP::WellKind::card
+                                      : PinkXP::WellKind::canvas;
+            PinkXP::Craft::drawPanelWell (sg, areaCrest, PinkXP::content, wellKind);
+            auto inner = areaCrest.reduced (6, 5);
+            if (inner.getWidth() > 4 && inner.getHeight() > 4)
+            {
+                const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
+                sg.setColour (PinkXP::ink.withAlpha (titleAlpha));
+                sg.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
+                PinkXP::drawCachedText (sg, "CREST HISTORY", inner.withHeight (12), juce::Justification::topLeft,
+                                        9.0f, juce::Font::bold, PinkXP::ink.withAlpha (titleAlpha));
+
+                auto plot = inner.withTrimmedTop (14);
+                if (! plot.isEmpty())
+                {
+                    const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+                    const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                    const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+                    const int  maxTick  = (int) std::round (histMaxDb);
+                    for (int db = 0; db <= maxTick; db += 10)
+                    {
+                        const float t     = 1.0f - (float) db / histMaxDb;
+                        const float y     = (float) plot.getY() + std::round (t * (float) plot.getHeight());
+                        const bool  major = (db == 0 || db == 20 || db == 40);
+                        PinkXP::Craft::drawGridLine (sg, (float) plot.getX(), y, (float) plot.getRight(), y,
+                                                     major, (isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500);
+                        if ((isChrome || isCrt) && major)
+                        {
+                            sg.setColour (isCrt ? PinkXP::sel.withAlpha (0.65f) : PinkXP::ink.withAlpha (0.45f));
+                            sg.fillRect (plot.getX(), (int) y, 3, 1);
+                            if (isCrt)
+                                sg.fillRect (plot.getRight() - 3, (int) y, 3, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    staticLayer_              = std::move (img);
+    staticLayerBounds_        = content;
+    staticLayerScale_         = scale;
+    staticLayerAppearanceGen_ = appGen;
+    staticLayerFontGen_       = fontGen;
+    staticLayerItemsMask_     = mask;
+    staticLayerStyle_         = styleInt;
+    staticLayerFloorDb_       = barFloorDb;
+    staticLayerHistMaxDb_     = histMaxDb;
+}
+
+// ----------------------------------------------------------
 // paintContent
 // ----------------------------------------------------------
 void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> content)
 {
-    PinkXP::Craft::fillPanelSurface (g, content);
+    const bool chromaKey = PinkXP::isChromaKeySkin();
+    bool hasStatic = false;
+    if (! chromaKey)
+    {
+        const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+        const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
+        rebuildStaticLayerIfNeeded (content, scale);
+        if (staticLayer_.isValid())
+        {
+            hasStatic = true;
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            if (std::abs (scale - 1.0f) < 1.0e-3f)
+            {
+                g.drawImageAt (staticLayer_, content.getX(), content.getY(), false);
+            }
+            else
+            {
+                const float sx = std::round ((float) content.getX() * scale) / scale;
+                const float sy = std::round ((float) content.getY() * scale) / scale;
+                g.drawImageTransformed (staticLayer_,
+                                        juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                                        false);
+            }
+        }
+        else
+        {
+            PinkXP::Craft::fillPanelSurface (g, content);
+        }
+    }
+    else
+    {
+        PinkXP::Craft::fillPanelSurface (g, content);
+    }
 
-    drawMeterGroup(g, areaMeters);
+    drawMeterGroup(g, areaMeters, hasStatic);
     if (readoutStyle == ReadoutStyle::barReadout) drawDrReadouts (g, areaDr);
-    else                                          drawDrBigDigits (g, areaDr);
-    drawCrestBand (g, areaCrest);
+    else                                          drawDrBigDigits (g, areaDr, hasStatic);
+    drawCrestBand (g, areaCrest, hasStatic);
 
     // 鼠标悬停标尺（Crest 历史带）
     if (hoverActive)
@@ -553,7 +845,7 @@ void DynamicsModule::drawHoverRuler(juce::Graphics& g)
 // ----------------------------------------------------------
 // 柱组（按启用项取 PK L/R、RMS L/R）
 // ----------------------------------------------------------
-void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area) const
+void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer) const
 {
     if (area.isEmpty()) return;
 
@@ -576,20 +868,24 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     {
         juce::Rectangle<int> r(barRow.getX() + i * (barW + gap),
                                barRow.getY(), barW, barRow.getHeight());
-        drawSingleBar(g, r, *bars[i]);
+        drawSingleBar(g, r, *bars[i], hasStaticLayer);
 
-        g.setColour(labelInk);
-        g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-        PinkXP::drawCachedText(g, bars[i]->label,
-                               juce::Rectangle<int>(r.getX(), area.getBottom() - labelH, r.getWidth(), labelH),
-                               juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
+        if (! hasStaticLayer)
+        {
+            g.setColour(labelInk);
+            g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
+            PinkXP::drawCachedText(g, bars[i]->label,
+                                   juce::Rectangle<int>(r.getX(), area.getBottom() - labelH, r.getWidth(), labelH),
+                                   juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
+        }
     }
 }
 
-void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, const MeterBar& bar) const
+void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, const MeterBar& bar, bool hasStaticLayer) const
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
+    if (! hasStaticLayer)
+        PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
     auto inner = r.reduced(3);
     if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
 
@@ -601,16 +897,30 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
     const float norm = dbToNorm(bar.smoothed);
     const int litRows = (int) std::round(norm * rows);
 
-    for (int row = 0; row < rows; ++row)
+    if (hasStaticLayer || tokens.isChromaKey)
     {
-        // row=0 在屏幕顶部（高电平区）→ 0 dB → 红色；row=rows-1 → barFloorDb → 绿色
-        const float rowNorm = (float) row / (float) juce::jmax(1, rows - 1);
-        const float rowDb   = juce::jmap(rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
-        const bool  lit     = (rows - 1 - row) < litRows;
-
-        const int y = inner.getY() + row * step;
-        const auto base = dbToColour(rowDb);
-        PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH), base, lit);
+        // 静态层已绘制暗格，绿幕/透明跳过暗格 → 仅绘制点亮格，零双画
+        const int firstLitRow = juce::jmax (0, rows - litRows);
+        for (int row = firstLitRow; row < rows; ++row)
+        {
+            const float rowNorm = (float) row / (float) juce::jmax(1, rows - 1);
+            const float rowDb   = juce::jmap(rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
+            const int y = inner.getY() + row * step;
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
+                                          dbToColour (rowDb), true);
+        }
+    }
+    else
+    {
+        for (int row = 0; row < rows; ++row)
+        {
+            const float rowNorm = (float) row / (float) juce::jmax(1, rows - 1);
+            const float rowDb   = juce::jmap(rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
+            const bool  lit     = (rows - 1 - row) < litRows;
+            const int y = inner.getY() + row * step;
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
+                                          dbToColour (rowDb), lit);
+        }
     }
 
     // 峰值保持线
@@ -663,11 +973,12 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
 // ----------------------------------------------------------
 // DR 面板·大数字样式（旧 Dynamics）：启用行等分高度
 // ----------------------------------------------------------
-void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area) const
+void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer) const
 {
     if (area.isEmpty() || items.drCount() == 0) return;
 
-    PinkXP::Craft::drawReadoutCard (g, area, PinkXP::content);
+    if (! hasStaticLayer)
+        PinkXP::Craft::drawReadoutCard (g, area, PinkXP::content);
 
     auto inner = area.reduced(8);
     if (inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
@@ -676,6 +987,8 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
 
     const auto cardInk  = PinkXP::readableInkOn (PinkXP::content);
     const auto valueCol = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+    const float curScale = juce::jlimit (0.5f, 4.0f,
+        std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
 
     auto drawRow = [&](int slot, int rowIdx, const juce::String& title, float value,
                        const juce::String& unit, float big)
@@ -683,12 +996,16 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
         juce::Rectangle<int> row(inner.getX(), inner.getY() + slot * rowH,
                                  inner.getWidth(), rowH);
 
-        // ① 标题：窄面板下按行宽压缩，避免被右侧区段盖掉
+        // ① 标题：窄面板下按行宽压缩（静态层已绘制时直接跳过，仅切掉顶部高度保持排版一致）
         const int titleH = juce::jlimit(8, 12, row.getHeight() / 4);
-        g.setColour(cardInk.withAlpha(0.85f));
-        g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
-        g.drawFittedText(y2k::tr (title), row.removeFromTop(titleH),
-                         juce::Justification::topLeft, 1, 0.8f);
+        auto titleRect = row.removeFromTop(titleH);
+        if (! hasStaticLayer)
+        {
+            g.setColour(cardInk.withAlpha(0.85f));
+            g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
+            g.drawFittedText(y2k::tr (title), titleRect,
+                             juce::Justification::topLeft, 1, 0.8f);
+        }
 
         // ② 单位 "dB" 在数值下方；面板被拖得很矮时不再单独留单位行
         const int unitH = (row.getHeight() >= 26) ? juce::jlimit(8, 12, row.getHeight() / 4) : 0;
@@ -716,15 +1033,19 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
 
         const juce::String cacheKey = numText + "|" + juce::String(px, 1);
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        if (cacheKey != drValueText_[rowIdx]
-            || nowMs - drValueTime_[rowIdx] >= 100.0
-            || ! drValueCache_[rowIdx].isValid())
+        const bool mustRebuild = ! drValueCache_[rowIdx].isValid()
+                              || std::abs (drValueScale_[rowIdx] - curScale) > 1.0e-3f
+                              || drValueColour_[rowIdx] != valueCol;
+        const bool throttledChange = (cacheKey != drValueText_[rowIdx])
+                                  && (nowMs - drValueTime_[rowIdx] >= 100.0);
+        if (mustRebuild || throttledChange)
         {
-            drValueText_[rowIdx] = cacheKey;
-            drValueTime_[rowIdx] = nowMs;
-            drValueCache_[rowIdx] = PinkXP::cachedStaticText (
-                g, numText, px, juce::Font::bold, valueCol,
-                juce::Colours::transparentBlack, true);
+            drValueText_[rowIdx]   = cacheKey;
+            drValueTime_[rowIdx]   = nowMs;
+            drValueScale_[rowIdx]  = curScale;
+            drValueColour_[rowIdx] = valueCol;
+            drValueCache_[rowIdx]  = y2k::meter::rasterizeLocalText (
+                g, numText, px, juce::Font::bold, valueCol, true, true);
         }
 
         {
@@ -746,8 +1067,8 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             }
         }
 
-        // ④ 单位（位图缓存，紧贴数值下方，左对齐）
-        if (unitRect.isEmpty())
+        // ④ 单位（静态层已绘制时跳过）
+        if (hasStaticLayer || unitRect.isEmpty())
             return;
 
         const auto unitImg = PinkXP::cachedStaticText (
@@ -780,7 +1101,7 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
     {
         if (! drRowEnabled (r))
             continue;
-        if (slot > 0)
+        if (! hasStaticLayer && slot > 0)
         {
             if (chromeDividers)
             {
@@ -851,20 +1172,28 @@ void DynamicsModule::drawDrReadouts(juce::Graphics& g, juce::Rectangle<int> area
 // ----------------------------------------------------------
 // Crest 历史带：取最近 span 秒，过密时按像素列取最大值
 // ----------------------------------------------------------
-void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area) const
+void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer) const
 {
     if (area.isEmpty() || ! items.hist) return;
 
     const auto& tokens = PinkXP::getSkinTokens();
-    const auto wellKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                           || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                              ? PinkXP::WellKind::card
-                              : PinkXP::WellKind::canvas;
-    PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, wellKind);
+    const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+    const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+    const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+    const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+
+    if (! hasStaticLayer)
+    {
+        const auto wellKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                               || isGlass)
+                                  ? PinkXP::WellKind::card
+                                  : PinkXP::WellKind::canvas;
+        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, wellKind);
+    }
     auto inner = area.reduced(6, 5);
     if (inner.getWidth() <= 4 || inner.getHeight() <= 4) return;
 
-    if (! tokens.isChromaKey)
+    if (! hasStaticLayer && ! tokens.isChromaKey)
     {
         const float titleAlpha = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.72f : 0.90f;
         g.setColour(PinkXP::ink.withAlpha(titleAlpha));
@@ -876,25 +1205,24 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area)
     auto plot = inner.withTrimmedTop(14);
     if (plot.isEmpty()) return;
 
-    // 刻度线：每 10 dB 一条直到 histMaxDb（Pixel XP 像素点阵 / Modern 细线 / Chrome 刻蚀细线 / Neon 虚线 / CRT 准星 / 绿幕跳过）
-    const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-    const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-    const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-    const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const int maxTick = (int) std::round(histMaxDb);
-    for (int db = 0; db <= maxTick; db += 10)
+    if (! hasStaticLayer)
     {
-        const float t = 1.0f - (float) db / histMaxDb;
-        const float y = (float) plot.getY() + std::round(t * (float) plot.getHeight());
-        const bool major = (db == 0 || db == 20 || db == 40);
-        PinkXP::Craft::drawGridLine (g, (float) plot.getX(), y, (float) plot.getRight(), y,
-                                     major, (isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500);
-        if ((isChrome || isCrt) && major && ! tokens.isChromaKey)
+        // 刻度线：每 10 dB 一条直到 histMaxDb（静态层已烘焙时跳过）
+        const int maxTick = (int) std::round(histMaxDb);
+        for (int db = 0; db <= maxTick; db += 10)
         {
-            g.setColour (isCrt ? PinkXP::sel.withAlpha (0.65f) : PinkXP::ink.withAlpha (0.45f));
-            g.fillRect (plot.getX(), (int) y, 3, 1);
-            if (isCrt)
-                g.fillRect (plot.getRight() - 3, (int) y, 3, 1);
+            const float t = 1.0f - (float) db / histMaxDb;
+            const float y = (float) plot.getY() + std::round(t * (float) plot.getHeight());
+            const bool major = (db == 0 || db == 20 || db == 40);
+            PinkXP::Craft::drawGridLine (g, (float) plot.getX(), y, (float) plot.getRight(), y,
+                                         major, (isNeon || isCrt) ? PinkXP::sel : PinkXP::pink500);
+            if ((isChrome || isCrt) && major && ! tokens.isChromaKey)
+            {
+                g.setColour (isCrt ? PinkXP::sel.withAlpha (0.65f) : PinkXP::ink.withAlpha (0.45f));
+                g.fillRect (plot.getX(), (int) y, 3, 1);
+                if (isCrt)
+                    g.fillRect (plot.getRight() - 3, (int) y, 3, 1);
+            }
         }
     }
 

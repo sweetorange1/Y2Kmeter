@@ -80,25 +80,107 @@ namespace
         return PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.2f);
     }
 
-    // value 0..1 → 该侧色阶上的颜色
+    // value 0..1 → 该侧色阶上的颜色（按三端色缓存 65 档 1D LUT，覆盖 Mono 抵消模式零 OKLab 查表）
     juce::Colour sampleRamp (const SideRamp& r, float value)
     {
+        constexpr int kSteps = 65;
+        struct RampLutSlot
+        {
+            juce::uint32 loArgb  = 0;
+            juce::uint32 midArgb = 0;
+            juce::uint32 hiArgb  = 0;
+            bool         valid   = false;
+            juce::Colour table[kSteps];
+        };
+        thread_local RampLutSlot cache[4];
+
+        const auto loK  = r.lo.getARGB();
+        const auto midK = r.mid.getARGB();
+        const auto hiK  = r.hi.getARGB();
+        const unsigned idxSlot = ((loK ^ (midK * 2654435761u) ^ (hiK * 2246822519u)) >> 30) & 3u;
+        auto& slot = cache[idxSlot];
+        if (! slot.valid || slot.loArgb != loK || slot.midArgb != midK || slot.hiArgb != hiK)
+        {
+            slot.loArgb  = loK;
+            slot.midArgb = midK;
+            slot.hiArgb  = hiK;
+            slot.valid   = true;
+            for (int i = 0; i < kSteps; ++i)
+            {
+                const float u = (float) i / (float) (kSteps - 1);
+                slot.table[i] = (u <= 0.5f)
+                                    ? PinkXP::interpolateOkLab (r.lo,  r.mid, u * 2.0f)
+                                    : PinkXP::interpolateOkLab (r.mid, r.hi,  (u - 0.5f) * 2.0f);
+            }
+        }
+
         const float v = juce::jlimit (0.0f, 1.0f, value);
-        if (v <= 0.5f)
-            return PinkXP::interpolateOkLab (r.lo, r.mid, v * 2.0f);
-        return PinkXP::interpolateOkLab (r.mid, r.hi, (v - 0.5f) * 2.0f);
+        const int   k = juce::jlimit (0, kSteps - 1,
+                                      juce::roundToInt (v * (float) (kSteps - 1)));
+        return slot.table[k];
     }
 
     // pan: +1 = 全左（主色），-1 = 全右（accent2）；value: 0..1 能量。
     //   使用 OKLCH 极坐标 interpolateVivid 绕过灰心，避免居中声像（pan≈0）变成灰泥团。
+    //   按 (appearanceGen, leftMid, rightMid, content) 预烘焙 33×17 二维 LUT，
+    //   每帧数百频段纯数组查表（0 次 pow/cbrt/atan2/cos/sin）。
+    struct StereoMapPanLut
+    {
+        static constexpr int kWSteps   = 33;
+        static constexpr int kValSteps = 17;
+
+        juce::uint32 gen        = 0;
+        juce::uint32 leftArgb   = 0;
+        juce::uint32 rightArgb  = 0;
+        juce::uint32 contentArgb = 0;
+        juce::Colour table[kWSteps][kValSteps];
+
+        void ensureBuilt (const SideRamp& leftRamp, const SideRamp& rightRamp)
+        {
+            const auto gNow = PinkXP::getAppearanceGeneration();
+            const auto lKey = leftRamp.mid.getARGB();
+            const auto rKey = rightRamp.mid.getARGB();
+            const auto cKey = PinkXP::content.getARGB();
+            if (gen == gNow && gen != 0 && leftArgb == lKey && rightArgb == rKey && contentArgb == cKey)
+                return;
+
+            gen         = gNow;
+            leftArgb    = lKey;
+            rightArgb   = rKey;
+            contentArgb = cKey;
+
+            juce::Colour colL[kValSteps];
+            juce::Colour colR[kValSteps];
+            for (int iv = 0; iv < kValSteps; ++iv)
+            {
+                const float v = (float) iv / (float) (kValSteps - 1);
+                colL[iv] = sampleRamp (leftRamp,  v);
+                colR[iv] = sampleRamp (rightRamp, v);
+            }
+
+            for (int iw = 0; iw < kWSteps; ++iw)
+            {
+                const float w = (float) iw / (float) (kWSteps - 1);
+                for (int iv = 0; iv < kValSteps; ++iv)
+                    table[iw][iv] = PinkXP::Craft::interpolateVivid (colR[iv], colL[iv], w);
+            }
+        }
+    };
+
     juce::Colour stereoMapColour (const SideRamp& leftRamp, const SideRamp& rightRamp,
                                   float pan, float value)
     {
-        const juce::Colour colL = sampleRamp (leftRamp,  value);
-        const juce::Colour colR = sampleRamp (rightRamp, value);
+        thread_local StereoMapPanLut lut;
+        lut.ensureBuilt (leftRamp, rightRamp);
+
+        const float v = juce::jlimit (0.0f, 1.0f, value);
         const float w = juce::jlimit (0.0f, 1.0f,
                                       0.5f + juce::jlimit (-1.0f, 1.0f, pan) * 1.4f);
-        return PinkXP::Craft::interpolateVivid (colR, colL, w);
+        const int iw = juce::jlimit (0, StereoMapPanLut::kWSteps - 1,
+                                     juce::roundToInt (w * (float) (StereoMapPanLut::kWSteps - 1)));
+        const int iv = juce::jlimit (0, StereoMapPanLut::kValSteps - 1,
+                                     juce::roundToInt (v * (float) (StereoMapPanLut::kValSteps - 1)));
+        return lut.table[iw][iv];
     }
 
     // ==========================================================

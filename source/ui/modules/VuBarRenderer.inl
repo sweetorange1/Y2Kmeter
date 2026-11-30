@@ -988,7 +988,9 @@ namespace vuBarDetail
                                bool darkCanvas,
                                const juce::String& formattedMono,
                                const juce::String& formattedL,
-                               const juce::String& formattedR)
+                               const juce::String& formattedR,
+                               bool drawCaption = true,
+                               bool drawReadoutPill = true)
     {
         const auto& tokens    = PinkXP::getSkinTokens();
         const bool  chromaKey = tokens.isChromaKey;
@@ -1015,134 +1017,157 @@ namespace vuBarDetail
             const bool tight = availW < 155.0f;
             const float fontH = isCrt ? (tight ? 7.6f : 8.2f) : (tight ? 8.2f : 9.0f);
             const auto headerFont = PinkXP::getAxisFont (fontH, juce::Font::bold);
-            g.setFont (headerFont);
 
-            const auto bgCol = (isNeon && darkCanvas) ? juce::Colour (0xff0a0d16).withAlpha (0.94f) : pillBackground (darkCanvas);
-            const auto readInk = chromaKey ? PinkXP::ink : PinkXP::readableInkOn (bgCol);
-            const auto subtleBorder = isNeon
-                                          ? PinkXP::sel.withAlpha (0.82f)
-                                          : (isCrt
-                                                 ? PinkXP::sel.withAlpha (0.78f)
-                                                 : ((tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
-                                                        ? PinkXP::skinHairlineOn (bgCol, darkCanvas ? 0.22f : 0.24f)
-                                                        : PinkXP::ink.withAlpha (darkCanvas ? 0.24f : 0.28f)));
-
-            if (stereo)
+            if (! drawReadoutPill)
             {
-                const auto sL = numericReadoutOnly (formattedL);
-                const auto sR = numericReadoutOnly (formattedR);
-                const float slotW = tight ? 44.0f : 52.0f;
-                const float gapW = 5.0f;
-                const float padX = 5.0f;
-                const float pillW = juce::jmin (availW, padX * 2.0f + slotW * 2.0f + gapW);
-                const float pillX = rightEdge - pillW;
-                const juce::Rectangle<float> pillRect (pillX, pillY, pillW, pillH);
-
-                const bool anyAlert = (dbL >= warnDb || dbR >= warnDb);
-                if (! chromaKey)
+                // 静态底图层仅预留右侧读数胶囊宽度，避免左侧 "VU dBFS" 标题与动态读数重叠
+                if (stereo)
                 {
-                    const auto bCol = anyAlert ? alertCol.withAlpha (0.78f) : subtleBorder;
-                    if (crispBox)
-                    {
-                        const auto pillI = pillRect.toNearestInt();
-                        PinkXP::Craft::drawBadgePill (g, pillI, bgCol, bCol);
-                        if (isBrushedMetal() && pillI.getWidth() >= 6 && pillI.getHeight() >= 6)
-                        {
-                            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.58f));
-                            g.fillRect (pillI.getX() + 1, pillI.getY() + 1, pillI.getWidth() - 2, 1);
-                        }
-                    }
-                    else
-                    {
-                        g.setColour (bgCol);
-                        g.fillRoundedRectangle (pillRect, 3.5f);
-                        g.setColour (bCol);
-                        g.drawRoundedRectangle (pillRect.reduced (0.5f), 3.5f, 1.0f);
-                    }
+                    const float slotW = tight ? 44.0f : 52.0f;
+                    const float pillW = juce::jmin (availW, 5.0f * 2.0f + slotW * 2.0f + 5.0f);
+                    captionMaxRight   = (rightEdge - pillW) - 6.0f;
                 }
-
-                const float halfW = (pillW - padX * 2.0f - gapW) * 0.5f;
-                auto drawSlot = [&] (const char* ch, const juce::String& val, float dbVal, float sx)
+                else
                 {
-                    const bool hot = dbVal >= warnDb;
-                    const bool act = isSignalActive (dbVal, minDb);
-                    const auto tagCol = hot ? alertCol : readInk.withAlpha (0.60f);
-                    const auto valCol = hot ? alertCol
-                                      : (act ? readInk : readInk.withAlpha (0.50f));
-                    g.setColour (tagCol);
-                    g.drawText (ch, juce::Rectangle<float> (sx, pillY, 9.0f, pillH),
-                                juce::Justification::centredLeft, false);
-                    g.setColour (valCol);
-                    g.drawText (val, juce::Rectangle<float> (sx + 9.0f, pillY,
-                                                             juce::jmax (12.0f, halfW - 9.0f), pillH),
-                                juce::Justification::centredRight, false);
-                };
-
-                drawSlot ("L", sL, dbL, pillX + padX);
-
-                // Subtle center divider inside stereo pill
-                if (! chromaKey)
-                {
-                    const float divX = pillX + padX + halfW + gapW * 0.5f;
-                    g.setColour (readInk.withAlpha (0.24f));
-                    if (crispBox)
-                        g.fillRect (juce::roundToInt (divX), juce::roundToInt (pillY) + 3, 1, juce::jmax (2, juce::roundToInt (pillH) - 6));
-                    else
-                        g.fillRect (juce::Rectangle<float> (divX - 0.5f, pillY + 3.0f, 1.0f, pillH - 6.0f));
+                    const juce::String prefix = (singleTag != nullptr) ? (juce::String (singleTag) + " ") : juce::String{};
+                    const juce::String sample = tight ? (prefix + "-14.0") : (prefix + "-14.0 dB");
+                    const float prefW = juce::jmax (tight ? 44.0f : 62.0f,
+                                                    std::ceil (PinkXP::SymbolGlyphs::getTextWidth (sample, headerFont)) + 12.0f);
+                    const float pillW = juce::jmin (availW, prefW);
+                    captionMaxRight   = (rightEdge - pillW) - 6.0f;
                 }
-
-                drawSlot ("R", sR, dbR, pillX + padX + halfW + gapW);
-
-                captionMaxRight = pillX - 6.0f;
             }
             else
             {
-                const auto num = numericReadoutOnly (formattedMono);
-                const juce::String prefix = (singleTag != nullptr) ? (juce::String (singleTag) + " ") : juce::String{};
-                const juce::String label = tight ? (prefix + num) : (prefix + num + " dB");
-                const float prefW = juce::jmax (tight ? 44.0f : 62.0f,
-                                                std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, headerFont)) + 12.0f);
-                const float pillW = juce::jmin (availW, prefW);
-                const float pillX = rightEdge - pillW;
-                const juce::Rectangle<float> pillRect (pillX, pillY, pillW, pillH);
+                g.setFont (headerFont);
 
-                const bool hot = monoDb >= warnDb;
-                const bool act = isSignalActive (monoDb, minDb);
+                const auto bgCol = (isNeon && darkCanvas) ? juce::Colour (0xff0a0d16).withAlpha (0.94f) : pillBackground (darkCanvas);
+                const auto readInk = chromaKey ? PinkXP::ink : PinkXP::readableInkOn (bgCol);
+                const auto subtleBorder = isNeon
+                                              ? PinkXP::sel.withAlpha (0.82f)
+                                              : (isCrt
+                                                     ? PinkXP::sel.withAlpha (0.78f)
+                                                     : ((tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
+                                                            ? PinkXP::skinHairlineOn (bgCol, darkCanvas ? 0.22f : 0.24f)
+                                                            : PinkXP::ink.withAlpha (darkCanvas ? 0.24f : 0.28f)));
 
-                if (! chromaKey)
+                if (stereo)
                 {
-                    const auto bCol = hot ? alertCol.withAlpha (0.80f) : subtleBorder;
-                    if (crispBox)
+                    const auto sL = numericReadoutOnly (formattedL);
+                    const auto sR = numericReadoutOnly (formattedR);
+                    const float slotW = tight ? 44.0f : 52.0f;
+                    const float gapW = 5.0f;
+                    const float padX = 5.0f;
+                    const float pillW = juce::jmin (availW, padX * 2.0f + slotW * 2.0f + gapW);
+                    const float pillX = rightEdge - pillW;
+                    const juce::Rectangle<float> pillRect (pillX, pillY, pillW, pillH);
+
+                    const bool anyAlert = (dbL >= warnDb || dbR >= warnDb);
+                    if (! chromaKey)
                     {
-                        const auto pillI = pillRect.toNearestInt();
-                        PinkXP::Craft::drawBadgePill (g, pillI, bgCol, bCol);
-                        if (isBrushedMetal() && pillI.getWidth() >= 6 && pillI.getHeight() >= 6)
+                        const auto bCol = anyAlert ? alertCol.withAlpha (0.78f) : subtleBorder;
+                        if (crispBox)
                         {
-                            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.58f));
-                            g.fillRect (pillI.getX() + 1, pillI.getY() + 1, pillI.getWidth() - 2, 1);
+                            const auto pillI = pillRect.toNearestInt();
+                            PinkXP::Craft::drawBadgePill (g, pillI, bgCol, bCol);
+                            if (isBrushedMetal() && pillI.getWidth() >= 6 && pillI.getHeight() >= 6)
+                            {
+                                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.58f));
+                                g.fillRect (pillI.getX() + 1, pillI.getY() + 1, pillI.getWidth() - 2, 1);
+                            }
+                        }
+                        else
+                        {
+                            g.setColour (bgCol);
+                            g.fillRoundedRectangle (pillRect, 3.5f);
+                            g.setColour (bCol);
+                            g.drawRoundedRectangle (pillRect.reduced (0.5f), 3.5f, 1.0f);
                         }
                     }
-                    else
+
+                    const float halfW = (pillW - padX * 2.0f - gapW) * 0.5f;
+                    auto drawSlot = [&] (const char* ch, const juce::String& val, float dbVal, float sx)
                     {
-                        g.setColour (bgCol);
-                        g.fillRoundedRectangle (pillRect, 3.5f);
-                        g.setColour (bCol);
-                        g.drawRoundedRectangle (pillRect.reduced (0.5f), 3.5f, 1.0f);
+                        const bool hot = dbVal >= warnDb;
+                        const bool act = isSignalActive (dbVal, minDb);
+                        const auto tagCol = hot ? alertCol : readInk.withAlpha (0.60f);
+                        const auto valCol = hot ? alertCol
+                                          : (act ? readInk : readInk.withAlpha (0.50f));
+                        g.setColour (tagCol);
+                        g.drawText (ch, juce::Rectangle<float> (sx, pillY, 9.0f, pillH),
+                                    juce::Justification::centredLeft, false);
+                        g.setColour (valCol);
+                        g.drawText (val, juce::Rectangle<float> (sx + 9.0f, pillY,
+                                                                 juce::jmax (12.0f, halfW - 9.0f), pillH),
+                                    juce::Justification::centredRight, false);
+                    };
+
+                    drawSlot ("L", sL, dbL, pillX + padX);
+
+                    // Subtle center divider inside stereo pill
+                    if (! chromaKey)
+                    {
+                        const float divX = pillX + padX + halfW + gapW * 0.5f;
+                        g.setColour (readInk.withAlpha (0.24f));
+                        if (crispBox)
+                            g.fillRect (juce::roundToInt (divX), juce::roundToInt (pillY) + 3, 1, juce::jmax (2, juce::roundToInt (pillH) - 6));
+                        else
+                            g.fillRect (juce::Rectangle<float> (divX - 0.5f, pillY + 3.0f, 1.0f, pillH - 6.0f));
                     }
+
+                    drawSlot ("R", sR, dbR, pillX + padX + halfW + gapW);
+
+                    captionMaxRight = pillX - 6.0f;
                 }
+                else
+                {
+                    const auto num = numericReadoutOnly (formattedMono);
+                    const juce::String prefix = (singleTag != nullptr) ? (juce::String (singleTag) + " ") : juce::String{};
+                    const juce::String label = tight ? (prefix + num) : (prefix + num + " dB");
+                    const float prefW = juce::jmax (tight ? 44.0f : 62.0f,
+                                                    std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, headerFont)) + 12.0f);
+                    const float pillW = juce::jmin (availW, prefW);
+                    const float pillX = rightEdge - pillW;
+                    const juce::Rectangle<float> pillRect (pillX, pillY, pillW, pillH);
 
-                g.setColour (hot ? alertCol
-                           : (act ? readInk : readInk.withAlpha (0.50f)));
-                g.drawText (label, pillRect.reduced (4.0f, 0.0f),
-                            juce::Justification::centred, false);
+                    const bool hot = monoDb >= warnDb;
+                    const bool act = isSignalActive (monoDb, minDb);
 
-                captionMaxRight = pillX - 6.0f;
+                    if (! chromaKey)
+                    {
+                        const auto bCol = hot ? alertCol.withAlpha (0.80f) : subtleBorder;
+                        if (crispBox)
+                        {
+                            const auto pillI = pillRect.toNearestInt();
+                            PinkXP::Craft::drawBadgePill (g, pillI, bgCol, bCol);
+                            if (isBrushedMetal() && pillI.getWidth() >= 6 && pillI.getHeight() >= 6)
+                            {
+                                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.22f : 0.58f));
+                                g.fillRect (pillI.getX() + 1, pillI.getY() + 1, pillI.getWidth() - 2, 1);
+                            }
+                        }
+                        else
+                        {
+                            g.setColour (bgCol);
+                            g.fillRoundedRectangle (pillRect, 3.5f);
+                            g.setColour (bCol);
+                            g.drawRoundedRectangle (pillRect.reduced (0.5f), 3.5f, 1.0f);
+                        }
+                    }
+
+                    g.setColour (hot ? alertCol
+                               : (act ? readInk : readInk.withAlpha (0.50f)));
+                    g.drawText (label, pillRect.reduced (4.0f, 0.0f),
+                                juce::Justification::centred, false);
+
+                    captionMaxRight = pillX - 6.0f;
+                }
             }
         }
 
         // Left header caption (skipped on ChromaKey; only drawn if ample clearance from readout pill & LED)
         const float capW = captionMaxRight - leftEdge;
-        if (! chromaKey && capW >= 28.0f)
+        if (drawCaption && ! chromaKey && capW >= 28.0f)
         {
             juce::String capText;
             if (singleTag != nullptr)
@@ -1167,12 +1192,14 @@ namespace vuBarDetail
 //    Respects barFinish_ (smooth / notched / glow), colorMap_, showReadout_,
 //    and strictly obeys peakHold.
 // ============================================================================
-void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)
         return;
 
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
     const bool darkCanvas  = vuBarDetail::isDarkCanvas();
     const bool stereo      = isStereoMode();
     const char* singleTag  = activeChannelTag();
@@ -1188,7 +1215,8 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
                                 minDb, warnDbfs, alertCol, darkCanvas,
                                 formatDbReadout (singleDb),
                                 formatDbReadout (displayedL),
-                                formatDbReadout (displayedR));
+                                formatDbReadout (displayedR),
+                                drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
     const float padR = 6.0f;
@@ -1199,7 +1227,8 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
         return;
 
     std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+        getScaleTicks (ticks);
 
     auto paletteAt = [this] (float t, float db, bool dark) noexcept
     {
@@ -1210,14 +1239,14 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
         return linearXFor (db);
     };
 
-    const float warnX    = linearXFor (warnDbfs);
-    const float H        = body.getHeight();
-    const bool  isPixel  = vuBarDetail::isPixelHardware();
+    const float warnX     = linearXFor (warnDbfs);
+    const float H         = body.getHeight();
+    const bool  isPixel   = vuBarDetail::isPixelHardware();
     const bool  chromaKey = vuBarDetail::isChromaKey();
 
     auto drawWarnRule = [&] (float y0, float y1)
     {
-        if (chromaKey)
+        if (! drawDynamic || chromaKey)
             return;
         if (isPixel)
         {
@@ -1234,56 +1263,63 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
     auto renderTrack = [&] (juce::Rectangle<float> trackRect, float levelDb,
                             float peakDb, float maxHaloPx)
     {
-        vuBarDetail::drawRecessedTrough (g, trackRect, 2.5f, darkCanvas);
+        if (drawStatic)
+            vuBarDetail::drawRecessedTrough (g, trackRect, 2.5f, darkCanvas);
         const auto inner = trackRect.reduced (isPixel ? 2.0f : 1.5f);
         if (inner.getWidth() < 4.0f || inner.getHeight() < 2.0f)
             return;
 
-        vuBarDetail::drawReferenceZoneTint (g, inner, dialGeom.leftX, dialGeom.rightX,
-                                            minDb, maxDb, cautDb, warnDbfs, warnX,
-                                            darkCanvas, paletteAt);
-
-        // Subtle vertical reference hairlines at major dB ticks inside trough
-        if (! chromaKey)
+        if (drawStatic)
         {
-            if (isPixel)
+            vuBarDetail::drawReferenceZoneTint (g, inner, dialGeom.leftX, dialGeom.rightX,
+                                                minDb, maxDb, cautDb, warnDbfs, warnX,
+                                                darkCanvas, paletteAt);
+
+            // Subtle vertical reference hairlines at major dB ticks inside trough
+            if (! chromaKey)
             {
-                for (const auto& t : ticks)
+                if (isPixel)
                 {
-                    if (! t.major) continue;
-                    const float tx = linearXFor (t.db);
-                    if (tx > inner.getX() + 2.0f && tx < inner.getRight() - 2.0f)
-                        PinkXP::Craft::drawGridLine (g, tx, inner.getY(), tx, inner.getBottom() - 1.0f,
-                                                     false, PinkXP::ink.withAlpha (0.85f));
+                    for (const auto& t : ticks)
+                    {
+                        if (! t.major) continue;
+                        const float tx = linearXFor (t.db);
+                        if (tx > inner.getX() + 2.0f && tx < inner.getRight() - 2.0f)
+                            PinkXP::Craft::drawGridLine (g, tx, inner.getY(), tx, inner.getBottom() - 1.0f,
+                                                         false, PinkXP::ink.withAlpha (0.85f));
+                    }
                 }
-            }
-            else
-            {
-                g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.09f : 0.11f));
-                for (const auto& t : ticks)
+                else
                 {
-                    if (! t.major) continue;
-                    const float tx = linearXFor (t.db);
-                    if (tx > inner.getX() + 2.0f && tx < inner.getRight() - 2.0f)
-                        g.fillRect (juce::Rectangle<float> (tx - 0.5f, inner.getY(), 1.0f, inner.getHeight()));
+                    g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.09f : 0.11f));
+                    for (const auto& t : ticks)
+                    {
+                        if (! t.major) continue;
+                        const float tx = linearXFor (t.db);
+                        if (tx > inner.getX() + 2.0f && tx < inner.getRight() - 2.0f)
+                            g.fillRect (juce::Rectangle<float> (tx - 0.5f, inner.getY(), 1.0f, inner.getHeight()));
+                    }
                 }
             }
         }
 
-        // Live horizontal fill respecting barFinish_
-        vuBarDetail::drawStyledBarFill (g, inner, dialGeom.leftX, dialGeom.rightX,
-                                        levelDb, minDb, maxDb, cautDb, warnDbfs,
-                                        barFinish_, darkCanvas, false, maxHaloPx,
-                                        paletteAt, xForDb);
-
-        // Peak-hold marker ONLY when peakHold == true and peak > minDisplayDb()
-        if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+        if (drawDynamic)
         {
-            const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
-            const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-            vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
-                                          dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                          darkCanvas, paletteAt, useSecPk);
+            // Live horizontal fill respecting barFinish_
+            vuBarDetail::drawStyledBarFill (g, inner, dialGeom.leftX, dialGeom.rightX,
+                                            levelDb, minDb, maxDb, cautDb, warnDbfs,
+                                            barFinish_, darkCanvas, false, maxHaloPx,
+                                            paletteAt, xForDb);
+
+            // Peak-hold marker ONLY when peakHold == true and peak > minDisplayDb()
+            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+            {
+                const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
+                const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
+                                              dialTFor (peakDb), peakDb, warnDbfs, alertCol,
+                                              darkCanvas, paletteAt, useSecPk);
+            }
         }
     };
 
@@ -1313,24 +1349,28 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
             renderTrack (rectL, displayedL, peakHoldL, 3.5f);
             renderTrack (rectR, displayedR, peakHoldR, 3.5f);
 
-            // Shared central dB ruler with symmetrical ticks pointing to L & R tracks
-            vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
-                                         body.getX(), body.getRight(),
-                                         labelY, labelY + labelH,
-                                         labelY, labelH,
-                                         vuBarDetail::TickDirection::both,
-                                         tickLen, tickLen * 0.55f,
-                                         true, 4.0f, false,
-                                         minDb, maxDb, warnDbfs, alertCol, xForDb);
+            if (drawStatic)
+            {
+                vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
+                                             body.getX(), body.getRight(),
+                                             labelY, labelY + labelH,
+                                             labelY, labelH,
+                                             vuBarDetail::TickDirection::both,
+                                             tickLen, tickLen * 0.55f,
+                                             true, 4.0f, false,
+                                             minDb, maxDb, warnDbfs, alertCol, xForDb);
+            }
 
-            vuBarDetail::drawChannelTag (g, "L", body.getX(), rectL.getCentreY(),
-                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-            vuBarDetail::drawChannelTag (g, "R", body.getX(), rectR.getCentreY(),
-                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+            if (drawDynamic)
+            {
+                vuBarDetail::drawChannelTag (g, "L", body.getX(), rectL.getCentreY(),
+                                             vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                             vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+                vuBarDetail::drawChannelTag (g, "R", body.getX(), rectR.getCentreY(),
+                                             vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                             vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+            }
 
-            // Crisp warnDbfs threshold hairline spanning both tracks
             drawWarnRule (rectL.getY() - 2.0f, rectR.getBottom() + 2.0f);
 
             topY = rectL.getY();
@@ -1350,14 +1390,17 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
             renderTrack (rectL, displayedL, peakHoldL, 2.0f);
             renderTrack (rectR, displayedR, peakHoldR, 2.0f);
 
-            vuBarDetail::drawChannelTag (g, "L", body.getX(), rectL.getCentreY(),
-                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-            vuBarDetail::drawChannelTag (g, "R", body.getX(), rectR.getCentreY(),
-                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+            if (drawDynamic)
+            {
+                vuBarDetail::drawChannelTag (g, "L", body.getX(), rectL.getCentreY(),
+                                             vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                             vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+                vuBarDetail::drawChannelTag (g, "R", body.getX(), rectR.getCentreY(),
+                                             vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                             vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+            }
 
-            if (bottomRuler)
+            if (drawStatic && bottomRuler)
             {
                 vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
                                              body.getX(), body.getRight(),
@@ -1386,14 +1429,14 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
         const juce::Rectangle<float> trackRect (dialGeom.leftX, startY, scaleW, trackH);
         renderTrack (trackRect, singleDb, singlePk, 4.0f);
 
-        if (singleTag != nullptr)
+        if (drawDynamic && singleTag != nullptr)
         {
             vuBarDetail::drawChannelTag (g, singleTag, body.getX(), trackRect.getCentreY(),
                                          vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
                                          vuBarDetail::isSignalActive (singleDb, minDb), darkCanvas);
         }
 
-        if (withRuler)
+        if (drawStatic && withRuler)
         {
             vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
                                          body.getX(), body.getRight(),
@@ -1405,7 +1448,6 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
                                          minDb, maxDb, warnDbfs, alertCol, xForDb);
         }
 
-        // Crisp vertical warnDbfs threshold hairline
         drawWarnRule (trackRect.getY() - 2.0f,
                       trackRect.getBottom() + (withRuler ? (tickLen + 1.5f) : 2.0f));
 
@@ -1428,27 +1470,30 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
 //    Unlit cells render as recessed dimmed sockets; lit cells glow vividly
 //    with inner acrylic highlight; peak-hold brick drawn ONLY when peakHold==true.
 // ============================================================================
-void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 16.0f)
         return;
 
-    const bool darkCanvas = vuBarDetail::isDarkCanvas();
-    const bool stereo     = isStereoMode();
-    const char* singleTag = activeChannelTag();
-    const float minDb     = minDisplayDb();
-    const float maxDb     = maxDisplayDb();
-    const float singleDb  = activeSingleDbfs();
-    const float singlePk  = activeSinglePeakDbfs();
-    const auto  alertCol  = vuAlertColour();
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
+    const bool darkCanvas  = vuBarDetail::isDarkCanvas();
+    const bool stereo      = isStereoMode();
+    const char* singleTag  = activeChannelTag();
+    const float minDb      = minDisplayDb();
+    const float maxDb      = maxDisplayDb();
+    const float singleDb   = activeSingleDbfs();
+    const float singlePk   = activeSinglePeakDbfs();
+    const auto  alertCol   = vuAlertColour();
 
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
                                 formatDbReadout (singleDb),
                                 formatDbReadout (displayedL),
-                                formatDbReadout (displayedR));
+                                formatDbReadout (displayedR),
+                                drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
     const float padR = 6.0f;
@@ -1477,7 +1522,8 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
     const float cellRad   = (cellW >= 4.5f) ? 1.8f : (cellW >= 2.8f ? 1.0f : 0.0f);
 
     std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+        getScaleTicks (ticks);
 
     const bool isPixel        = vuBarDetail::isPixelHardware();
     const bool isBrushedMetal = vuBarDetail::isBrushedMetal();
@@ -1494,20 +1540,24 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 
     auto drawLedRow = [&] (juce::Rectangle<float> bayRect, float levelDb, float peakDb)
     {
-        // Recessed hardware LED array socket bay
-        vuBarDetail::drawRecessedTrough (g, bayRect, 2.5f, darkCanvas);
+        if (drawStatic)
+            vuBarDetail::drawRecessedTrough (g, bayRect, 2.5f, darkCanvas);
         const float cellTop = bayRect.getY() + (isPixel ? 3.0f : 2.5f);
         const float cellH   = juce::jmax (3.0f, bayRect.getHeight() - (isPixel ? 6.0f : 5.0f));
 
-        const int topLit = vuBarDetail::isSignalActive (levelDb, minDb)
+        const int topLit = (drawDynamic && vuBarDetail::isSignalActive (levelDb, minDb))
                          ? juce::jlimit (0, nCells - 1,
                                          (int) std::floor (dialTFor (levelDb) * (float) nCells - 1.0e-4f))
                          : -1;
 
-        const int peakCell = vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb)
+        const int peakCell = (drawDynamic && vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
                            ? juce::jlimit (0, nCells - 1,
                                            (int) std::floor (dialTFor (peakDb) * (float) nCells - 1.0e-4f))
                            : -1;
+
+        if (! drawStatic && topLit < 0 && peakCell < 0)
+            return;
+        const int loopEnd = drawStatic ? nCells : (juce::jmax (topLit, peakCell) + 1);
 
         const juce::Colour socketBase = darkCanvas
                                       ? juce::Colour (0xff0a0b10)
@@ -1515,12 +1565,11 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 
         if (isPixel)
         {
-            // Iconic Winamp / Win95 crisp rectangular pixel LED bricks (0px radius, 1px hard dark gap)
             const int iyTop = juce::roundToInt (cellTop);
             const int ih    = juce::jmax (3, juce::roundToInt (cellH));
             const int gapPx = (pitch >= 2.5f) ? 1 : 0;
 
-            for (int i = 0; i < nCells; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float t   = ((float) i + 0.5f) / (float) nCells;
                 const float db  = minDb + t * (maxDb - minDb);
@@ -1555,9 +1604,8 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                                             : pkBase.darker (0.42f));
                     g.drawRect (crI, 1);
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
-                    // Dark flat unlit pixel LED socket
                     g.setColour (socketBase.interpolatedWith (col, isRed ? 0.16f : 0.09f));
                     g.fillRect (crI);
                 }
@@ -1567,8 +1615,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 
         if (isBrushedMetal)
         {
-            // Millennium Chrome: CNC precision 0px beveled jewel-metallic LED cells (Craft::drawMeterCell metallicBevel)
-            for (int i = 0; i < nCells; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float t   = ((float) i + 0.5f) / (float) nCells;
                 const float db  = minDb + t * (maxDb - minDb);
@@ -1612,9 +1659,8 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                                             : PinkXP::dark.withAlpha (0.68f));
                     g.drawRect (cr, 1.0f);
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
-                    // Recessed dark milled LED socket with faint etched chrome bottom reflection
                     g.setColour (socketBase.interpolatedWith (col, isRed ? 0.16f : 0.09f));
                     g.fillRect (cr);
                     if (cellW >= 2.2f)
@@ -1631,12 +1677,11 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 
         if (isGlass || isNeon || isCrt)
         {
-            // Frosted Glass (glossyCapsule), Neon Cyber (neonLit), CRT Terminal (phosphorBar) via Craft::drawMeterCell
             const bool cellDark = darkCanvas;
             const juce::Colour sockCol = (isNeon && darkCanvas) ? juce::Colour (0xff0c0f18) : socketBase;
             const float sockRad = isGlass ? juce::jmin (3.0f, juce::jmin (cellW, cellH) * 0.45f) : 0.0f;
 
-            for (int i = 0; i < nCells; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float t   = ((float) i + 0.5f) / (float) nCells;
                 const float db  = minDb + t * (maxDb - minDb);
@@ -1677,7 +1722,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                     if (sockRad > 0.5f) g.drawRoundedRectangle (cr.reduced (0.35f), sockRad, 1.0f);
                     else                g.drawRect (cr, 1.0f);
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
                     g.setColour (sockCol.interpolatedWith (col, isRed ? 0.16f : 0.10f));
                     if (sockRad > 0.5f) g.fillRoundedRectangle (cr, sockRad);
@@ -1696,7 +1741,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
             return;
         }
 
-        for (int i = 0; i < nCells; ++i)
+        for (int i = 0; i < loopEnd; ++i)
         {
             const float t   = ((float) i + 0.5f) / (float) nCells;
             const float db  = minDb + t * (maxDb - minDb);
@@ -1710,7 +1755,6 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 
             if (isLit)
             {
-                // Soft chromatic glow behind lit LED on dark canvas (skipped ONLY on greenScreen)
                 if (darkCanvas && ! greenScreen)
                 {
                     g.setColour (col.withAlpha (0.22f));
@@ -1727,7 +1771,6 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                 else
                     g.fillRect (cr);
 
-                // Inner acrylic glass specular highlight on upper third
                 if (cellH >= 5.0f)
                 {
                     const float hiH = juce::jmax (1.2f, cellH * 0.30f);
@@ -1737,14 +1780,12 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                                                         juce::jmax (0.8f, cr.getWidth() - inset * 2.0f), hiH));
                 }
 
-                // Subtle bottom bevel shade
                 if (cellH >= 6.0f)
                 {
                     g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.24f : 0.14f));
                     g.fillRect (juce::Rectangle<float> (cr.getX(), cr.getBottom() - 1.0f, cr.getWidth(), 1.0f));
                 }
 
-                // Highlight rim if peak-hold rests on the leading lit brick
                 if (isPeak)
                 {
                     g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.72f)
@@ -1757,7 +1798,6 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
             }
             else if (isPeak)
             {
-                // Floating glowing peak-hold LED brick (ONLY when peakHold == true!)
                 const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
                                         ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
                                         : col;
@@ -1783,9 +1823,8 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                 else
                     g.drawRect (cr, 1.0f);
             }
-            else if (! chromaKey)
+            else if (drawStatic && ! chromaKey)
             {
-                // Unlit recessed dimmed socket
                 const float tintAmt = isRed ? (darkCanvas ? 0.16f : 0.15f)
                                             : (darkCanvas ? 0.11f : 0.11f);
                 g.setColour (socketBase.interpolatedWith (col, tintAmt));
@@ -1823,12 +1862,15 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
         drawLedRow (bayL, displayedL, peakHoldL);
         drawLedRow (bayR, displayedR, peakHoldR);
 
-        vuBarDetail::drawChannelTag (g, "L", body.getX(), bayL.getCentreY(),
-                                     vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-        vuBarDetail::drawChannelTag (g, "R", body.getX(), bayR.getCentreY(),
-                                     vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        if (drawDynamic)
+        {
+            vuBarDetail::drawChannelTag (g, "L", body.getX(), bayL.getCentreY(),
+                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+            vuBarDetail::drawChannelTag (g, "R", body.getX(), bayR.getCentreY(),
+                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        }
 
         topY = bayL.getY();
         botY = bayR.getBottom();
@@ -1846,7 +1888,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
         const juce::Rectangle<float> bay (dialGeom.leftX - 2.5f, startY, scaleW + 5.0f, rowH);
         drawLedRow (bay, singleDb, singlePk);
 
-        if (singleTag != nullptr)
+        if (drawDynamic && singleTag != nullptr)
         {
             vuBarDetail::drawChannelTag (g, singleTag, body.getX(), bay.getCentreY(),
                                          vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
@@ -1861,7 +1903,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
     }
 
     // Subtle warnDbfs vertical reference tick across bay edge
-    if (! chromaKey)
+    if (drawDynamic && ! chromaKey)
     {
         const float warnX = linearXFor (warnDbfs);
         if (isPixel)
@@ -1877,7 +1919,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
         }
     }
 
-    if (withRuler)
+    if (drawStatic && withRuler)
     {
         auto xForDb = [this] (float db) noexcept { return linearXFor (db); };
         vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
@@ -1906,27 +1948,30 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
 //    Step count controlled by barDensity_ (chunky ~22, medium ~36, fine ~54).
 //    Peak-hold column highlight drawn ONLY when peakHold == true.
 // ============================================================================
-void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 18.0f)
         return;
 
-    const bool darkCanvas = vuBarDetail::isDarkCanvas();
-    const bool stereo     = isStereoMode();
-    const char* singleTag = activeChannelTag();
-    const float minDb     = minDisplayDb();
-    const float maxDb     = maxDisplayDb();
-    const float singleDb  = activeSingleDbfs();
-    const float singlePk  = activeSinglePeakDbfs();
-    const auto  alertCol  = vuAlertColour();
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
+    const bool darkCanvas  = vuBarDetail::isDarkCanvas();
+    const bool stereo      = isStereoMode();
+    const char* singleTag  = activeChannelTag();
+    const float minDb      = minDisplayDb();
+    const float maxDb      = maxDisplayDb();
+    const float singleDb   = activeSingleDbfs();
+    const float singlePk   = activeSinglePeakDbfs();
+    const auto  alertCol   = vuAlertColour();
 
     vuBarDetail::drawBarHeader (g, dialArea, ledBounds (dialArea), showLed, showReadout_,
                                 stereo, singleTag, singleDb, displayedL, displayedR,
                                 minDb, warnDbfs, alertCol, darkCanvas,
                                 formatDbReadout (singleDb),
                                 formatDbReadout (displayedL),
-                                formatDbReadout (displayedR));
+                                formatDbReadout (displayedR),
+                                drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
     const float padR = 6.0f;
@@ -1964,7 +2009,8 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
         return;
 
     std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+        getScaleTicks (ticks);
 
     const bool isPixel        = vuBarDetail::isPixelHardware();
     const bool isBrushedMetal = vuBarDetail::isBrushedMetal();
@@ -1975,7 +2021,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
     const bool greenScreen    = vuBarDetail::isGreenScreen();
 
     // Subtle warnDbfs vertical marker behind the ladder columns
-    if (! chromaKey)
+    if (drawStatic && ! chromaKey)
     {
         const float warnX = linearXFor (warnDbfs);
         if (isPixel)
@@ -1998,26 +2044,29 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
             return;
         const float hMin = juce::jmax (3.0f, hMax * 0.28f);
 
-        const int topLit = vuBarDetail::isSignalActive (levelDb, minDb)
+        const int topLit = (drawDynamic && vuBarDetail::isSignalActive (levelDb, minDb))
                          ? juce::jlimit (0, nCols - 1,
                                          (int) std::floor (dialTFor (levelDb) * (float) nCols - 1.0e-4f))
                          : -1;
 
-        const int peakCol = vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb)
+        const int peakCol = (drawDynamic && vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
                           ? juce::jlimit (0, nCols - 1,
                                           (int) std::floor (dialTFor (peakDb) * (float) nCols - 1.0e-4f))
                           : -1;
+
+        if (! drawStatic && topLit < 0 && peakCol < 0)
+            return;
+        const int loopEnd = drawStatic ? nCols : (juce::jmax (topLit, peakCol) + 1);
 
         const juce::Colour dimBg = vuBarDetail::troughBackground (darkCanvas);
 
         if (isPixel)
         {
-            // Crisp 8-bit ascending pixel staircase bricks (0px radius, integer height steps, hard 1px gaps)
             const int iRowTop = juce::roundToInt (rowTop);
             const int iRowBot = juce::roundToInt (rowBot);
             const int gapPx   = (pitch >= 2.5f) ? 1 : 0;
 
-            for (int i = 0; i < nCols; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float frac = (nCols > 1) ? ((float) i / (float) (nCols - 1)) : 1.0f;
                 const float t    = ((float) i + 0.5f) / (float) nCols;
@@ -2038,7 +2087,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 if (isLit)
                 {
                     PinkXP::Craft::drawMeterCell (g, rI, col, true, (i == topLit) ? 0.85f : 0.0f);
-                    // Crisp 1px bright crown step edge
                     const int capY = hang ? (rI.getBottom() - 1) : rI.getY();
                     g.setColour (col.interpolatedWith (juce::Colours::white, (i == topLit) ? 0.60f : 0.36f));
                     g.fillRect (rI.getX(), capY, rI.getWidth(), 1);
@@ -2054,7 +2102,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                     g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.88f) : pkBase.darker (0.35f));
                     g.fillRect (rI.getX(), capY, rI.getWidth(), juce::jmin (2, rI.getHeight()));
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
                     g.setColour (dimBg.interpolatedWith (col, isRed ? 0.15f : 0.08f));
                     g.fillRect (rI);
@@ -2070,8 +2118,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
 
         if (isBrushedMetal)
         {
-            // Millennium Chrome: CNC beveled ascending metallic wedge columns (0px precision steps)
-            for (int i = 0; i < nCols; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float frac = (nCols > 1) ? ((float) i / (float) (nCols - 1)) : 1.0f;
                 const float t    = ((float) i + 0.5f) / (float) nCols;
@@ -2090,7 +2137,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 {
                     const bool leading = (i == topLit);
                     PinkXP::Craft::drawMeterCell (g, r, col, true, leading ? 0.85f : 0.0f);
-                    // Crisp bright metallic crown bevel edge
                     const float capH = juce::jmin (2.0f, h * 0.25f);
                     const float capY = hang ? (r.getBottom() - capH) : r.getY();
                     g.setColour (col.interpolatedWith (juce::Colours::white, leading ? 0.66f : 0.44f));
@@ -2113,7 +2159,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                     g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.88f) : PinkXP::dark.withAlpha (0.72f));
                     g.fillRect (juce::Rectangle<float> (r.getX(), capY, r.getWidth(), capH));
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
                     g.setColour (dimBg.interpolatedWith (col, isRed ? 0.15f : 0.08f));
                     g.fillRect (r);
@@ -2129,12 +2175,11 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
 
         if (isGlass || isNeon || isCrt)
         {
-            // Frosted Glass (glossyCapsule), Neon Cyber (neonLit), CRT Terminal (phosphorBar) ascending ladder columns
             const bool cellDark = darkCanvas;
             const juce::Colour sockBg = (isNeon && darkCanvas) ? juce::Colour (0xff0c0f18) : dimBg;
             const float cRad = isGlass ? juce::jmin (2.6f, colW * 0.45f) : 0.0f;
 
-            for (int i = 0; i < nCols; ++i)
+            for (int i = 0; i < loopEnd; ++i)
             {
                 const float frac = (nCols > 1) ? ((float) i / (float) (nCols - 1)) : 1.0f;
                 const float t    = ((float) i + 0.5f) / (float) nCols;
@@ -2176,7 +2221,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                     g.setColour (cellDark ? juce::Colours::white.withAlpha (0.88f) : pkBase.darker (0.32f));
                     g.fillRect (juce::Rectangle<float> (r.getX(), capY, r.getWidth(), capH));
                 }
-                else if (! chromaKey)
+                else if (drawStatic && ! chromaKey)
                 {
                     g.setColour (sockBg.interpolatedWith (col, isRed ? 0.15f : 0.09f));
                     if (cRad > 0.5f) g.fillRoundedRectangle (r, cRad);
@@ -2195,7 +2240,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
             return;
         }
 
-        for (int i = 0; i < nCols; ++i)
+        for (int i = 0; i < loopEnd; ++i)
         {
             const float frac = (nCols > 1) ? ((float) i / (float) (nCols - 1)) : 1.0f;
             const float t    = ((float) i + 0.5f) / (float) nCols;
@@ -2212,7 +2257,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
 
             if (isLit)
             {
-                // Soft top/crown bloom on dark canvas (skipped ONLY on greenScreen)
                 if (darkCanvas && ! greenScreen)
                 {
                     const float glowY = hang ? (r.getBottom() - 3.5f) : (r.getY() - 2.0f);
@@ -2221,7 +2265,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                                                                     r.getWidth() + 1.6f, 5.5f), 2.0f);
                 }
 
-                // Vertical depth gradient: vivid luminous crown tapering to deeper base
                 const auto crownCol = (i == topLit)
                                     ? col.interpolatedWith (juce::Colours::white, darkCanvas ? 0.26f : 0.16f)
                                     : col;
@@ -2234,7 +2277,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 else
                     g.fillRect (r);
 
-                // Crisp bright crown tip cap
                 const float capH = juce::jmin (2.0f, h * 0.25f);
                 const float capY = hang ? (r.getBottom() - capH) : r.getY();
                 g.setColour (col.interpolatedWith (juce::Colours::white,
@@ -2243,7 +2285,6 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
             }
             else if (isPeak)
             {
-                // Floating glowing peak-hold column (ONLY when peakHold == true!)
                 const auto pkBaseCol = (! isRed && colorMap_ == ColorMap::theme)
                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
                                            : col;
@@ -2265,16 +2306,14 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 else
                     g.fillRect (r);
 
-                // Crisp bright crown cap on floating peak column
                 const float capH = juce::jmin (2.5f, h * 0.28f);
                 const float capY = hang ? (r.getBottom() - capH) : r.getY();
                 g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.85f)
                                         : pkBaseCol.darker (0.28f));
                 g.fillRect (juce::Rectangle<float> (r.getX(), capY, r.getWidth(), capH));
             }
-            else if (! chromaKey)
+            else if (drawStatic && ! chromaKey)
             {
-                // Subtle dimmed architectural unlit ladder column
                 g.setColour (dimBg.interpolatedWith (col, isRed ? 0.14f : 0.09f));
                 if (colRad > 0.5f)
                     g.fillRoundedRectangle (r, colRad);
@@ -2302,8 +2341,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
         drawLadderRow (colTop, midY - halfGap, displayedL, peakHoldL, false);
         drawLadderRow (midY + halfGap, colBot, displayedR, peakHoldR, true);
 
-        // Crisp central horizon baseline shared by mirrored L (up) & R (down) ladders
-        if (! chromaKey)
+        if (drawStatic && ! chromaKey)
         {
             g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.42f : 0.48f));
             if (isPixel)
@@ -2313,14 +2351,17 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 g.fillRect (juce::Rectangle<float> (dialGeom.leftX, midY - 0.5f, scaleW, 1.0f));
         }
 
-        const float halfH = juce::jmax (4.0f, (midY - halfGap) - colTop);
-        const float tagOffset = juce::jlimit (4.5f, 9.0f, halfH * 0.52f);
-        vuBarDetail::drawChannelTag (g, "L", body.getX(), midY - tagOffset,
-                                     vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-        vuBarDetail::drawChannelTag (g, "R", body.getX(), midY + tagOffset,
-                                     vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        if (drawDynamic)
+        {
+            const float halfH = juce::jmax (4.0f, (midY - halfGap) - colTop);
+            const float tagOffset = juce::jlimit (4.5f, 9.0f, halfH * 0.52f);
+            vuBarDetail::drawChannelTag (g, "L", body.getX(), midY - tagOffset,
+                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+            vuBarDetail::drawChannelTag (g, "R", body.getX(), midY + tagOffset,
+                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        }
 
         dialGeom.ladderRows = 2;
         dialGeom.rowTop[0]  = colTop;          dialGeom.rowBot[0] = midY - halfGap; dialGeom.rowHang[0] = false;
@@ -2330,15 +2371,14 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
     {
         drawLadderRow (colTop, colBot, singleDb, singlePk, false);
 
-        if (singleTag != nullptr)
+        if (drawDynamic && singleTag != nullptr)
         {
             vuBarDetail::drawChannelTag (g, singleTag, body.getX(), (colTop + colBot) * 0.5f,
                                          vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
                                          vuBarDetail::isSignalActive (singleDb, minDb), darkCanvas);
         }
 
-        // Crisp subtle ground baseline under Mono rising ladder
-        if (! chromaKey)
+        if (drawStatic && ! chromaKey)
         {
             g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.28f : 0.34f));
             if (isPixel)
@@ -2352,7 +2392,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
         dialGeom.rowTop[0]  = colTop;          dialGeom.rowBot[0] = colBot;         dialGeom.rowHang[0] = false;
     }
 
-    if (withRuler)
+    if (drawStatic && withRuler)
     {
         auto xForDb = [this] (float db) noexcept { return linearXFor (db); };
         vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
@@ -2381,12 +2421,14 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
 //    Respects barFinish_ (smooth / notched / glow), colorMap_, showReadout_,
 //    and strictly obeys peakHold.
 // ============================================================================
-void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 22.0f)
         return;
 
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
     const bool darkCanvas  = vuBarDetail::isDarkCanvas();
     const bool stereo      = isStereoMode();
     const char* singleTag  = activeChannelTag();
@@ -2402,7 +2444,8 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
                                 minDb, warnDbfs, alertCol, darkCanvas,
                                 formatDbReadout (singleDb),
                                 formatDbReadout (displayedL),
-                                formatDbReadout (displayedR));
+                                formatDbReadout (displayedR),
+                                drawStatic, drawDynamic);
 
     const float padL = (stereo || singleTag != nullptr) ? 16.0f : 6.0f;
     const float padR = 6.0f;
@@ -2428,7 +2471,8 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
     const float loBot    = loTop + barH;
 
     std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+        getScaleTicks (ticks);
 
     auto paletteAt = [this] (float t, float db, bool dark) noexcept
     {
@@ -2447,28 +2491,34 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
     auto renderMirrorBar = [&] (juce::Rectangle<float> barRect, float levelDb,
                                 float peakDb, bool isLower)
     {
-        vuBarDetail::drawRecessedTrough (g, barRect, 2.0f, darkCanvas);
+        if (drawStatic)
+            vuBarDetail::drawRecessedTrough (g, barRect, 2.0f, darkCanvas);
         const auto inner = barRect.reduced (isPixel ? 2.0f : 1.5f);
         if (inner.getWidth() < 4.0f || inner.getHeight() < 2.0f)
             return;
 
-        vuBarDetail::drawReferenceZoneTint (g, inner, dialGeom.leftX, dialGeom.rightX,
-                                            minDb, maxDb, cautDb, warnDbfs, warnX,
-                                            darkCanvas, paletteAt);
-
-        vuBarDetail::drawStyledBarFill (g, inner, dialGeom.leftX, dialGeom.rightX,
-                                        levelDb, minDb, maxDb, cautDb, warnDbfs,
-                                        barFinish_, darkCanvas, isLower, 3.0f,
-                                        paletteAt, xForDb);
-
-        // Peak-hold marker ONLY when peakHold == true and peak > minDisplayDb()
-        if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+        if (drawStatic)
         {
-            const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
-            const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-            vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
-                                          dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                          darkCanvas, paletteAt, useSecPk);
+            vuBarDetail::drawReferenceZoneTint (g, inner, dialGeom.leftX, dialGeom.rightX,
+                                                minDb, maxDb, cautDb, warnDbfs, warnX,
+                                                darkCanvas, paletteAt);
+        }
+
+        if (drawDynamic)
+        {
+            vuBarDetail::drawStyledBarFill (g, inner, dialGeom.leftX, dialGeom.rightX,
+                                            levelDb, minDb, maxDb, cautDb, warnDbfs,
+                                            barFinish_, darkCanvas, isLower, 3.0f,
+                                            paletteAt, xForDb);
+
+            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+            {
+                const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
+                const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
+                                              dialTFor (peakDb), peakDb, warnDbfs, alertCol,
+                                              darkCanvas, paletteAt, useSecPk);
+            }
         }
     };
 
@@ -2484,75 +2534,80 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
     renderMirrorBar (lowerRect, loLevel, loPeak, true);
 
     // Central dB spine guide rails + symmetrical up/down ticks + anti-collision labels
-    if (! chromaKey)
+    if (drawStatic)
     {
-        g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.30f : 0.36f));
-        if (isPixel)
+        if (! chromaKey)
         {
-            g.fillRect (juce::roundToInt (dialGeom.leftX), juce::roundToInt (spineTop),
-                        juce::roundToInt (scaleW), 1);
-            g.fillRect (juce::roundToInt (dialGeom.leftX), juce::roundToInt (spineBot),
-                        juce::roundToInt (scaleW), 1);
+            g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.30f : 0.36f));
+            if (isPixel)
+            {
+                g.fillRect (juce::roundToInt (dialGeom.leftX), juce::roundToInt (spineTop),
+                            juce::roundToInt (scaleW), 1);
+                g.fillRect (juce::roundToInt (dialGeom.leftX), juce::roundToInt (spineBot),
+                            juce::roundToInt (scaleW), 1);
+            }
+            else if (isBrushedMetal)
+            {
+                const int sx = juce::roundToInt (dialGeom.leftX);
+                const int sw = juce::roundToInt (scaleW);
+                const int yA = juce::roundToInt (spineTop);
+                const int yB = juce::roundToInt (spineBot);
+                g.setColour (PinkXP::dark.withAlpha (darkCanvas ? 0.65f : 0.45f));
+                g.fillRect (sx, yA, sw, 1);
+                g.fillRect (sx, yB, sw, 1);
+                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.18f : 0.58f));
+                g.fillRect (sx, yA + 1, sw, 1);
+                g.fillRect (sx, yB + 1, sw, 1);
+            }
+            else
+            {
+                g.fillRect (juce::Rectangle<float> (dialGeom.leftX, spineTop - 0.5f, scaleW, 1.0f));
+                g.fillRect (juce::Rectangle<float> (dialGeom.leftX, spineBot - 0.5f, scaleW, 1.0f));
+            }
         }
-        else if (isBrushedMetal)
-        {
-            // Laser-etched CNC metallic spine grooves (1px dark cut + 1px bright specular lip)
-            const int sx = juce::roundToInt (dialGeom.leftX);
-            const int sw = juce::roundToInt (scaleW);
-            const int yA = juce::roundToInt (spineTop);
-            const int yB = juce::roundToInt (spineBot);
-            g.setColour (PinkXP::dark.withAlpha (darkCanvas ? 0.65f : 0.45f));
-            g.fillRect (sx, yA, sw, 1);
-            g.fillRect (sx, yB, sw, 1);
-            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.18f : 0.58f));
-            g.fillRect (sx, yA + 1, sw, 1);
-            g.fillRect (sx, yB + 1, sw, 1);
-        }
-        else
-        {
-            g.fillRect (juce::Rectangle<float> (dialGeom.leftX, spineTop - 0.5f, scaleW, 1.0f));
-            g.fillRect (juce::Rectangle<float> (dialGeom.leftX, spineBot - 0.5f, scaleW, 1.0f));
-        }
+
+        vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
+                                     body.getX(), body.getRight(),
+                                     spineTop - 0.5f, spineBot + 0.5f,
+                                     spineTop, spineH,
+                                     vuBarDetail::TickDirection::both,
+                                     tickH, tickH * 0.52f,
+                                     withLabels, 4.0f, false,
+                                     minDb, maxDb, warnDbfs, alertCol, xForDb);
     }
 
-    vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
-                                 body.getX(), body.getRight(),
-                                 spineTop - 0.5f, spineBot + 0.5f,
-                                 spineTop, spineH,
-                                 vuBarDetail::TickDirection::both,
-                                 tickH, tickH * 0.52f,
-                                 withLabels, 4.0f, false,
-                                 minDb, maxDb, warnDbfs, alertCol, xForDb);
-
-    if (stereo)
+    if (drawDynamic)
     {
-        vuBarDetail::drawChannelTag (g, "L", body.getX(), upperRect.getCentreY(),
-                                     vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-        vuBarDetail::drawChannelTag (g, "R", body.getX(), lowerRect.getCentreY(),
-                                     vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
-    }
-    else if (singleTag != nullptr)
-    {
-        vuBarDetail::drawChannelTag (g, singleTag, body.getX(), (spineTop + spineBot) * 0.5f,
-                                     vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
-                                     vuBarDetail::isSignalActive (singleDb, minDb), darkCanvas);
-    }
-
-    // Crisp vertical warnDbfs accent line uniting upper bar, spine, and lower bar
-    if (! chromaKey)
-    {
-        if (isPixel)
+        if (stereo)
         {
-            g.setColour (alertCol.withAlpha (0.80f));
-            g.fillRect (juce::roundToInt (warnX), juce::roundToInt (upTop - 2.0f),
-                        1, juce::jmax (1, juce::roundToInt ((loBot + 2.0f) - (upTop - 2.0f))));
+            vuBarDetail::drawChannelTag (g, "L", body.getX(), upperRect.getCentreY(),
+                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+            vuBarDetail::drawChannelTag (g, "R", body.getX(), lowerRect.getCentreY(),
+                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
         }
-        else
+        else if (singleTag != nullptr)
         {
-            g.setColour (alertCol.withAlpha (0.70f));
-            g.drawLine (warnX, upTop - 2.0f, warnX, loBot + 2.0f, 1.2f);
+            vuBarDetail::drawChannelTag (g, singleTag, body.getX(), (spineTop + spineBot) * 0.5f,
+                                         vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
+                                         vuBarDetail::isSignalActive (singleDb, minDb), darkCanvas);
+        }
+
+        // Crisp vertical warnDbfs accent line uniting upper bar, spine, and lower bar
+        if (! chromaKey)
+        {
+            if (isPixel)
+            {
+                g.setColour (alertCol.withAlpha (0.80f));
+                g.fillRect (juce::roundToInt (warnX), juce::roundToInt (upTop - 2.0f),
+                            1, juce::jmax (1, juce::roundToInt ((loBot + 2.0f) - (upTop - 2.0f))));
+            }
+            else
+            {
+                g.setColour (alertCol.withAlpha (0.70f));
+                g.drawLine (warnX, upTop - 2.0f, warnX, loBot + 2.0f, 1.2f);
+            }
         }
     }
 
@@ -2575,21 +2630,23 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
 //            bars over two slim L/R precision ribbons.
 //    Peak-hold tick marker drawn on ribbon(s) ONLY when peakHold == true.
 // ============================================================================
-void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     const auto body = linearBody (dialArea);
     if (body.getWidth() < 52.0f || body.getHeight() < 22.0f)
         return;
 
-    const bool darkCanvas = vuBarDetail::isDarkCanvas();
-    const bool stereo     = isStereoMode();
-    const char* singleTag = activeChannelTag();
-    const float minDb     = minDisplayDb();
-    const float maxDb     = maxDisplayDb();
-    const float cautDb    = cautionDbfs();
-    const float singleDb  = activeSingleDbfs();
-    const float singlePk  = activeSinglePeakDbfs();
-    const auto  alertCol  = vuAlertColour();
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
+    const bool darkCanvas  = vuBarDetail::isDarkCanvas();
+    const bool stereo      = isStereoMode();
+    const char* singleTag  = activeChannelTag();
+    const float minDb      = minDisplayDb();
+    const float maxDb      = maxDisplayDb();
+    const float cautDb     = cautionDbfs();
+    const float singleDb   = activeSingleDbfs();
+    const float singlePk   = activeSinglePeakDbfs();
+    const auto  alertCol   = vuAlertColour();
 
     const bool isPixel        = vuBarDetail::isPixelHardware();
     const bool isBrushedMetal = vuBarDetail::isBrushedMetal();
@@ -2600,7 +2657,7 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
     const bool greenScreen    = vuBarDetail::isGreenScreen();
 
     // Subtle top-left "VU" / "VU L" / "VU R" marking aligned with LED row (never overlapping LED; skipped on ChromaKey)
-    if (! chromaKey)
+    if (drawStatic && ! chromaKey)
     {
         const auto led = ledBounds (dialArea);
         const float leftX = (float) dialArea.getX() + 8.0f;
@@ -2653,15 +2710,15 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 const juce::Colour lcdBg = darkCanvas
                                                ? PinkXP::content.darker (0.34f)
                                                : PinkXP::content.interpolatedWith (PinkXP::pink100, 0.24f);
-                PinkXP::drawSunken (g, cardI, lcdBg);
                 lcdInk = PinkXP::readableInkOn (lcdBg);
-
-                // Subtle 2px horizontal LCD scanlines inside sunken readout card
                 const auto lcdIn = cardI.reduced (2);
-                g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.14f : 0.045f));
-                for (int sy = lcdIn.getY() + 1; sy < lcdIn.getBottom(); sy += 2)
-                    g.fillRect (lcdIn.getX(), sy, lcdIn.getWidth(), 1);
-
+                if (drawStatic)
+                {
+                    PinkXP::drawSunken (g, cardI, lcdBg);
+                    g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.14f : 0.045f));
+                    for (int sy = lcdIn.getY() + 1; sy < lcdIn.getBottom(); sy += 2)
+                        g.fillRect (lcdIn.getX(), sy, lcdIn.getWidth(), 1);
+                }
                 innerRead = lcdIn.toFloat();
             }
         }
@@ -2673,19 +2730,20 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 const juce::Colour plateBg = darkCanvas
                                                  ? PinkXP::content.interpolatedWith (juce::Colour (0xff1a1e28), 0.45f)
                                                  : PinkXP::content.interpolatedWith (juce::Colour (0xffe6ecf4), 0.38f);
-                PinkXP::Craft::drawReadoutCard (g, cardI, plateBg);
                 lcdInk = PinkXP::readableInkOn (plateBg);
-
-                // Subtle horizontal brushed sheen across aluminum digital faceplate
                 const auto plateIn = cardI.reduced (2);
-                if (! plateIn.isEmpty())
+                if (drawStatic)
                 {
-                    juce::ColourGradient sheen (juce::Colours::white.withAlpha (darkCanvas ? 0.06f : 0.22f),
-                                                (float) plateIn.getX(), (float) plateIn.getY(),
-                                                juce::Colours::transparentWhite,
-                                                (float) plateIn.getRight(), (float) plateIn.getBottom(), false);
-                    g.setGradientFill (sheen);
-                    g.fillRect (plateIn);
+                    PinkXP::Craft::drawReadoutCard (g, cardI, plateBg);
+                    if (! plateIn.isEmpty())
+                    {
+                        juce::ColourGradient sheen (juce::Colours::white.withAlpha (darkCanvas ? 0.06f : 0.22f),
+                                                    (float) plateIn.getX(), (float) plateIn.getY(),
+                                                    juce::Colours::transparentWhite,
+                                                    (float) plateIn.getRight(), (float) plateIn.getBottom(), false);
+                        g.setGradientFill (sheen);
+                        g.fillRect (plateIn);
+                    }
                 }
                 innerRead = plateIn.toFloat();
             }
@@ -2698,8 +2756,9 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 const juce::Colour glassBg = darkCanvas
                                                  ? PinkXP::content.interpolatedWith (juce::Colour (0xff1a2234), 0.45f)
                                                  : PinkXP::content.interpolatedWith (juce::Colours::white, 0.42f);
-                PinkXP::Craft::drawReadoutCard (g, cardI, glassBg);
                 lcdInk = PinkXP::readableInkOn (glassBg);
+                if (drawStatic)
+                    PinkXP::Craft::drawReadoutCard (g, cardI, glassBg);
                 innerRead = cardI.reduced (3, 2).toFloat();
             }
         }
@@ -2711,8 +2770,9 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 const juce::Colour hudBg = darkCanvas
                                                ? juce::Colour (0xff0a0d16)
                                                : PinkXP::content.interpolatedWith (PinkXP::pink100, 0.16f);
-                PinkXP::Craft::drawReadoutCard (g, cardI, hudBg);
                 lcdInk = PinkXP::readableInkOn (hudBg);
+                if (drawStatic)
+                    PinkXP::Craft::drawReadoutCard (g, cardI, hudBg);
                 innerRead = cardI.reduced (3, 2).toFloat();
             }
         }
@@ -2723,13 +2783,15 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
             {
                 const juce::Colour scopeBg = darkCanvas ? PinkXP::content.darker (0.28f)
                                                         : PinkXP::content.interpolatedWith (PinkXP::sel, 0.05f);
-                PinkXP::Craft::drawReadoutCard (g, cardI, scopeBg);
                 lcdInk = PinkXP::readableInkOn (scopeBg);
-
                 const auto scIn = cardI.reduced (2);
-                g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.14f : 0.045f));
-                for (int sy = scIn.getY() + 1; sy < scIn.getBottom(); sy += 2)
-                    g.fillRect (scIn.getX(), sy, scIn.getWidth(), 1);
+                if (drawStatic)
+                {
+                    PinkXP::Craft::drawReadoutCard (g, cardI, scopeBg);
+                    g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.14f : 0.045f));
+                    for (int sy = scIn.getY() + 1; sy < scIn.getBottom(); sy += 2)
+                        g.fillRect (scIn.getX(), sy, scIn.getWidth(), 1);
+                }
                 innerRead = scIn.toFloat();
             }
         }
@@ -2745,10 +2807,9 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
             const float fh   = juce::jlimit (10.0f, isCrt ? 28.0f : 34.0f,
                                              juce::jmin (numArea.getHeight() * maxHScale,
                                                          juce::jmax (16.0f, colW - 14.0f) / 4.2f));
-            g.setFont (PinkXP::getAxisFont (fh, juce::Font::bold));
 
             // Center vertical separator between L and R readouts (skipped on ChromaKey)
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 g.setColour (lcdInk.withAlpha (darkCanvas ? 0.20f : 0.22f));
                 if (isPixel)
@@ -2761,81 +2822,84 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                                                         1.0f, juce::jmax (6.0f, innerRead.getHeight() - 6.0f)));
             }
 
-            for (int c = 0; c < 2; ++c)
+            if (drawDynamic)
             {
-                const float dbVal = (c == 0) ? displayedL : displayedR;
-                const bool active = vuBarDetail::isSignalActive (dbVal, minDb);
-                const bool hot    = dbVal >= warnDbfs;
-                const auto chCol  = hot ? alertCol
-                                        : vuPaletteColour (dialTFor (dbVal), dbVal, darkCanvas);
-                const float cx    = innerRead.getX() + colW * (float) c;
-                const juce::Rectangle<float> cell (cx + 4.0f, numArea.getY(),
-                                                   juce::jmax (12.0f, colW - 8.0f), numArea.getHeight());
+                g.setFont (PinkXP::getAxisFont (fh, juce::Font::bold));
 
-                // Vertical color accent bar alongside each channel's readout (sharp 0px block in Pixel XP!)
-                const float barH = juce::jlimit (8.0f, numArea.getHeight() * 0.72f, fh * 0.85f);
-                const juce::Rectangle<float> accentBar (cell.getX(),
-                                                        cell.getCentreY() - barH * 0.5f,
-                                                        3.0f, barH);
-                if (active || ! chromaKey)
+                for (int c = 0; c < 2; ++c)
                 {
-                    if (isPixel)
+                    const float dbVal = (c == 0) ? displayedL : displayedR;
+                    const bool active = vuBarDetail::isSignalActive (dbVal, minDb);
+                    const bool hot    = dbVal >= warnDbfs;
+                    const auto chCol  = hot ? alertCol
+                                            : vuPaletteColour (dialTFor (dbVal), dbVal, darkCanvas);
+                    const float cx    = innerRead.getX() + colW * (float) c;
+                    const juce::Rectangle<float> cell (cx + 4.0f, numArea.getY(),
+                                                       juce::jmax (12.0f, colW - 8.0f), numArea.getHeight());
+
+                    const float barH = juce::jlimit (8.0f, numArea.getHeight() * 0.72f, fh * 0.85f);
+                    const juce::Rectangle<float> accentBar (cell.getX(),
+                                                            cell.getCentreY() - barH * 0.5f,
+                                                            3.0f, barH);
+                    if (active || ! chromaKey)
                     {
-                        g.setColour (active ? chCol : lcdInk.withAlpha (0.20f));
-                        g.fillRect (accentBar.toNearestInt());
-                    }
-                    else if (isBrushedMetal || isGlass || isNeon || isCrt)
-                    {
-                        if (active)
-                            PinkXP::Craft::drawMeterCell (g, accentBar, chCol, true, 0.0f);
+                        if (isPixel)
+                        {
+                            g.setColour (active ? chCol : lcdInk.withAlpha (0.20f));
+                            g.fillRect (accentBar.toNearestInt());
+                        }
+                        else if (isBrushedMetal || isGlass || isNeon || isCrt)
+                        {
+                            if (active)
+                                PinkXP::Craft::drawMeterCell (g, accentBar, chCol, true, 0.0f);
+                            else
+                            {
+                                g.setColour (lcdInk.withAlpha (0.18f));
+                                if (isGlass) g.fillRoundedRectangle (accentBar, 1.5f);
+                                else         g.fillRect (accentBar.toNearestInt());
+                            }
+                        }
                         else
                         {
-                            g.setColour (lcdInk.withAlpha (0.18f));
-                            if (isGlass) g.fillRoundedRectangle (accentBar, 1.5f);
-                            else         g.fillRect (accentBar.toNearestInt());
+                            g.setColour (active ? chCol : lcdInk.withAlpha (0.20f));
+                            g.fillRoundedRectangle (accentBar, 1.5f);
                         }
                     }
-                    else
+
+                    const auto valStr = vuBarDetail::numericReadoutOnly (formatDbReadout (dbVal));
+                    const auto txtRect = cell.withTrimmedLeft (5.0f);
+
+                    if (darkCanvas && active && ! chromaKey)
                     {
-                        g.setColour (active ? chCol : lcdInk.withAlpha (0.20f));
-                        g.fillRoundedRectangle (accentBar, 1.5f);
+                        if (isPixel)
+                        {
+                            g.setColour (juce::Colours::black.withAlpha (0.45f));
+                            g.drawText (valStr, txtRect.translated (1.0f, 1.0f), juce::Justification::centred, false);
+                        }
+                        else
+                        {
+                            g.setColour (chCol.withAlpha (hot ? 0.22f : 0.12f));
+                            g.drawText (valStr, txtRect.translated (0.0f, 1.0f), juce::Justification::centred, false);
+                        }
                     }
-                }
 
-                const auto valStr = vuBarDetail::numericReadoutOnly (formatDbReadout (dbVal));
-                const auto txtRect = cell.withTrimmedLeft (5.0f);
+                    g.setColour (hot ? alertCol : (active ? lcdInk : lcdInk.withAlpha (0.45f)));
+                    g.drawText (valStr, txtRect, juce::Justification::centred, false);
 
-                if (darkCanvas && active && ! chromaKey)
-                {
-                    if (isPixel)
+                    if (withCaption && ! chromaKey)
                     {
-                        // Crisp 1px hard pixel drop shadow on dark LCD
-                        g.setColour (juce::Colours::black.withAlpha (0.45f));
-                        g.drawText (valStr, txtRect.translated (1.0f, 1.0f), juce::Justification::centred, false);
+                        const char* cap = (c == 0) ? "L dBFS" : "R dBFS";
+                        PinkXP::drawCachedText (g, cap,
+                                                juce::Rectangle<float> (cx + 4.0f, numArea.getBottom(),
+                                                                        colW - 8.0f, capH),
+                                                juce::Justification::centred, 8.0f, juce::Font::bold,
+                                                hot ? alertCol.withAlpha (0.88f) : lcdInk.withAlpha (darkCanvas ? 0.62f : 0.76f),
+                                                true);
                     }
-                    else
-                    {
-                        g.setColour (chCol.withAlpha (hot ? 0.22f : 0.12f));
-                        g.drawText (valStr, txtRect.translated (0.0f, 1.0f), juce::Justification::centred, false);
-                    }
-                }
-
-                g.setColour (hot ? alertCol : (active ? lcdInk : lcdInk.withAlpha (0.45f)));
-                g.drawText (valStr, txtRect, juce::Justification::centred, false);
-
-                if (withCaption && ! chromaKey)
-                {
-                    const char* cap = (c == 0) ? "L dBFS" : "R dBFS";
-                    PinkXP::drawCachedText (g, cap,
-                                            juce::Rectangle<float> (cx + 4.0f, numArea.getBottom(),
-                                                                    colW - 8.0f, capH),
-                                            juce::Justification::centred, 8.0f, juce::Font::bold,
-                                            hot ? alertCol.withAlpha (0.88f) : lcdInk.withAlpha (darkCanvas ? 0.62f : 0.76f),
-                                            true);
                 }
             }
         }
-        else
+        else if (drawDynamic)
         {
             const bool active = vuBarDetail::isSignalActive (singleDb, minDb);
             const bool hot    = singleDb >= warnDbfs;
@@ -2901,7 +2965,7 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
             const int  iw    = juce::jmax (4, slotI.getWidth());
             const int  ih    = juce::jmax (3, slotI.getHeight());
 
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 const auto bg = vuBarDetail::troughBackground (darkCanvas);
                 g.setColour (bg);
@@ -2910,88 +2974,90 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 g.drawRect (ix0 - 1, iy0 - 1, iw + 2, ih + 2, 1);
             }
 
-            // Slim segmented pixel bar strip (3px bricks + 1px hard dark gaps)
-            const bool active = vuBarDetail::isSignalActive (levelDb, minDb);
+            const bool active = drawDynamic && vuBarDetail::isSignalActive (levelDb, minDb);
             const int  litX   = active ? juce::jlimit (ix0, ix0 + iw, juce::roundToInt (linearXFor (levelDb))) : ix0;
-            const int  stepPx = 4; // 3px pixel cell + 1px gap
+            const int  stepPx = 4;
             const int  cellW  = 3;
             const float spanDb = juce::jmax (1.0e-4f, maxDb - minDb);
 
-            for (int sx = ix0; sx < ix0 + iw; sx += stepPx)
+            if (drawStatic || active)
             {
-                const int sw = juce::jmin (cellW, ix0 + iw - sx);
-                if (sw <= 0)
-                    continue;
-                const float t   = juce::jlimit (0.0f, 1.0f, ((float) sx + (float) sw * 0.5f - dialGeom.leftX) / scaleW);
-                const float db  = minDb + t * spanDb;
-                const auto  col = vuPaletteColour (t, db, darkCanvas);
-                const bool  lit = active && (sx < litX);
-
-                if (lit)
+                const int endX = drawStatic ? (ix0 + iw) : litX;
+                for (int sx = ix0; sx < endX; sx += stepPx)
                 {
-                    g.setColour (col);
-                    g.fillRect (sx, iy0, sw, ih);
-                    if (ih >= 4)
+                    const int sw = juce::jmin (cellW, ix0 + iw - sx);
+                    if (sw <= 0)
+                        continue;
+                    const float t   = juce::jlimit (0.0f, 1.0f, ((float) sx + (float) sw * 0.5f - dialGeom.leftX) / scaleW);
+                    const float db  = minDb + t * spanDb;
+                    const auto  col = vuPaletteColour (t, db, darkCanvas);
+                    const bool  lit = active && (sx < litX);
+
+                    if (lit)
                     {
-                        g.setColour (juce::Colours::white.withAlpha (0.30f));
-                        g.fillRect (sx, iy0, sw, 1);
+                        g.setColour (col);
+                        g.fillRect (sx, iy0, sw, ih);
+                        if (ih >= 4)
+                        {
+                            g.setColour (juce::Colours::white.withAlpha (0.30f));
+                            g.fillRect (sx, iy0, sw, 1);
+                        }
+                    }
+                    else if (drawStatic && ! chromaKey)
+                    {
+                        const bool isRed = db >= warnDbfs;
+                        g.setColour (col.withAlpha (isRed ? 0.22f : 0.11f));
+                        g.fillRect (sx, iy0, sw, ih);
                     }
                 }
-                else if (! chromaKey)
+            }
+
+            if (drawDynamic)
+            {
+                if (active)
                 {
-                    const bool isRed = db >= warnDbfs;
-                    g.setColour (col.withAlpha (isRed ? 0.22f : 0.11f));
-                    g.fillRect (sx, iy0, sw, ih);
+                    const int cy = iy0 + ih / 2;
+                    const auto tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, darkCanvas);
+                    const auto curCol = darkCanvas ? tipCol.interpolatedWith (juce::Colours::white, 0.55f) : tipCol;
+                    g.setColour (PinkXP::dark);
+                    g.fillRect (litX - 2, cy - 2, 5, 5);
+                    g.setColour (curCol);
+                    g.fillRect (litX - 1, cy - 1, 3, 3);
                 }
-            }
 
-            // Sharp 3x3 square pixel cursor right at live level edge (ZERO ellipse!)
-            if (active)
-            {
-                const int cy = iy0 + ih / 2;
-                const auto tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, darkCanvas);
-                const auto curCol = darkCanvas ? tipCol.interpolatedWith (juce::Colours::white, 0.55f) : tipCol;
-                g.setColour (PinkXP::dark);
-                g.fillRect (litX - 2, cy - 2, 5, 5);
-                g.setColour (curCol);
-                g.fillRect (litX - 1, cy - 1, 3, 3);
-            }
+                if (! chromaKey)
+                {
+                    g.setColour (alertCol.withAlpha (0.85f));
+                    g.fillRect (juce::roundToInt (warnX), iy0 - 2, 1, ih + 4);
+                }
 
-            // Crisp 1px warnDbfs notch tick across strip
-            if (! chromaKey)
-            {
-                g.setColour (alertCol.withAlpha (0.85f));
-                g.fillRect (juce::roundToInt (warnX), iy0 - 2, 1, ih + 4);
-            }
-
-            // Hard 2px pixel peak-hold tick (STRICTLY gated by peakHold)
-            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
-            {
-                const int  ipx    = juce::jlimit (ix0 + 1, ix0 + iw - 1, juce::roundToInt (linearXFor (peakDb)));
-                const bool pkAlert = peakDb >= warnDbfs;
-                const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
-                const auto pkCol   = pkAlert
-                                         ? alertCol
-                                         : (colorMap_ == ColorMap::theme
-                                                ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                                : pkFallback);
-                g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.45f)
-                                        : pkCol.darker (0.18f));
-                g.fillRect (ipx - 1, iy0 - 2, 2, ih + 4);
+                if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+                {
+                    const int  ipx    = juce::jlimit (ix0 + 1, ix0 + iw - 1, juce::roundToInt (linearXFor (peakDb)));
+                    const bool pkAlert = peakDb >= warnDbfs;
+                    const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
+                    const auto pkCol   = pkAlert
+                                             ? alertCol
+                                             : (colorMap_ == ColorMap::theme
+                                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
+                                                    : pkFallback);
+                    g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.45f)
+                                            : pkCol.darker (0.18f));
+                    g.fillRect (ipx - 1, iy0 - 2, 2, ih + 4);
+                }
             }
             return;
         }
 
         if (isBrushedMetal)
         {
-            // Millennium Chrome: milled 0px metallic ribbon channel + CNC rectangular chamfered fader slider bead
             const auto slotI = slot.toNearestInt();
             const int  ix0   = slotI.getX();
             const int  iy0   = slotI.getY();
             const int  iw    = juce::jmax (4, slotI.getWidth());
             const int  ih    = juce::jmax (3, slotI.getHeight());
 
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 PinkXP::Craft::drawPanelWell (g, slotI.expanded (1), vuBarDetail::troughBackground (darkCanvas),
                                               PinkXP::WellKind::trough);
@@ -3003,84 +3069,83 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 }
             }
 
-            if (vuBarDetail::isSignalActive (levelDb, minDb))
+            if (drawDynamic)
             {
-                const float xLit = juce::jlimit ((float) ix0, (float) (ix0 + iw), linearXFor (levelDb));
-                const float litW = xLit - (float) ix0;
-                const auto  tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, darkCanvas);
-
-                if (litW > 0.5f)
+                if (vuBarDetail::isSignalActive (levelDb, minDb))
                 {
-                    auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
-                                                                  minDb, maxDb, cautDb, warnDbfs,
-                                                                  darkCanvas, 1.0f, paletteAt);
-                    g.setGradientFill (grad);
-                    g.fillRect (juce::Rectangle<float> ((float) ix0, (float) iy0, litW, (float) ih));
-                    // Crisp 1px top chrome specular crease + bottom metallic bevel
-                    g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.45f : 0.52f));
-                    g.fillRect (juce::Rectangle<float> ((float) ix0, (float) iy0, litW, 1.0f));
-                    if (ih >= 4)
+                    const float xLit = juce::jlimit ((float) ix0, (float) (ix0 + iw), linearXFor (levelDb));
+                    const float litW = xLit - (float) ix0;
+                    const auto  tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, darkCanvas);
+
+                    if (litW > 0.5f)
                     {
-                        g.setColour (juce::Colours::black.withAlpha (0.28f));
-                        g.fillRect (juce::Rectangle<float> ((float) ix0, (float) (iy0 + ih - 1), litW, 1.0f));
+                        auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
+                                                                      minDb, maxDb, cautDb, warnDbfs,
+                                                                      darkCanvas, 1.0f, paletteAt);
+                        g.setGradientFill (grad);
+                        g.fillRect (juce::Rectangle<float> ((float) ix0, (float) iy0, litW, (float) ih));
+                        g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.45f : 0.52f));
+                        g.fillRect (juce::Rectangle<float> ((float) ix0, (float) iy0, litW, 1.0f));
+                        if (ih >= 4)
+                        {
+                            g.setColour (juce::Colours::black.withAlpha (0.28f));
+                            g.fillRect (juce::Rectangle<float> ((float) ix0, (float) (iy0 + ih - 1), litW, 1.0f));
+                        }
                     }
+
+                    const int capW = 6;
+                    const int capH = ih + 4;
+                    const juce::Rectangle<int> capR (juce::roundToInt (xLit) - capW / 2,
+                                                     iy0 - 2, capW, capH);
+                    juce::ColourGradient capGrad (juce::Colour (0xfff4f7fc), (float) capR.getX(), (float) capR.getY(),
+                                                  juce::Colour (0xff565e6c), (float) capR.getX(), (float) capR.getBottom(), false);
+                    capGrad.addColour (0.48, juce::Colour (0xffaeb6c4));
+                    g.setGradientFill (capGrad);
+                    g.fillRect (capR);
+                    g.setColour (PinkXP::dark);
+                    g.drawRect (capR, 1);
+                    g.setColour (tipCol.interpolatedWith (juce::Colours::white, darkCanvas ? 0.35f : 0.12f));
+                    g.fillRect (capR.getCentreX() - 1, capR.getY() + 1, 2, juce::jmax (1, capR.getHeight() - 2));
                 }
 
-                // CNC machined rectangular chamfered metallic slider cap at live edge
-                const int capW = 6;
-                const int capH = ih + 4;
-                const juce::Rectangle<int> capR (juce::roundToInt (xLit) - capW / 2,
-                                                 iy0 - 2, capW, capH);
-                juce::ColourGradient capGrad (juce::Colour (0xfff4f7fc), (float) capR.getX(), (float) capR.getY(),
-                                              juce::Colour (0xff565e6c), (float) capR.getX(), (float) capR.getBottom(), false);
-                capGrad.addColour (0.48, juce::Colour (0xffaeb6c4));
-                g.setGradientFill (capGrad);
-                g.fillRect (capR);
-                g.setColour (PinkXP::dark);
-                g.drawRect (capR, 1);
-                // Vivid center jewel indicator stripe inside CNC slider cap
-                g.setColour (tipCol.interpolatedWith (juce::Colours::white, darkCanvas ? 0.35f : 0.12f));
-                g.fillRect (capR.getCentreX() - 1, capR.getY() + 1, 2, juce::jmax (1, capR.getHeight() - 2));
-            }
-
-            if (! chromaKey)
-            {
-                g.setColour (alertCol.withAlpha (0.78f));
-                g.fillRect (juce::roundToInt (warnX), iy0 - 2, 1, ih + 4);
-            }
-
-            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
-            {
-                const int  ipx     = juce::jlimit (ix0 + 1, ix0 + iw - 1, juce::roundToInt (linearXFor (peakDb)));
-                const bool pkAlert = peakDb >= warnDbfs;
-                const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
-                const auto pkCol   = pkAlert
-                                         ? alertCol
-                                         : (colorMap_ == ColorMap::theme
-                                                ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                                : pkFallback);
-                if (! greenScreen)
+                if (! chromaKey)
                 {
-                    g.setColour (pkCol.withAlpha (darkCanvas ? 0.34f : 0.22f));
-                    g.fillRect (ipx - 2, iy0 - 3, 4, ih + 6);
+                    g.setColour (alertCol.withAlpha (0.78f));
+                    g.fillRect (juce::roundToInt (warnX), iy0 - 2, 1, ih + 4);
                 }
-                g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.48f)
-                                        : pkCol.darker (0.16f));
-                g.fillRect (ipx - 1, iy0 - 2, 2, ih + 4);
-                g.setColour (juce::Colours::white.withAlpha (0.72f));
-                g.fillRect (ipx - 1, iy0 - 2, 1, ih + 4);
+
+                if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+                {
+                    const int  ipx     = juce::jlimit (ix0 + 1, ix0 + iw - 1, juce::roundToInt (linearXFor (peakDb)));
+                    const bool pkAlert = peakDb >= warnDbfs;
+                    const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
+                    const auto pkCol   = pkAlert
+                                             ? alertCol
+                                             : (colorMap_ == ColorMap::theme
+                                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
+                                                    : pkFallback);
+                    if (! greenScreen)
+                    {
+                        g.setColour (pkCol.withAlpha (darkCanvas ? 0.34f : 0.22f));
+                        g.fillRect (ipx - 2, iy0 - 3, 4, ih + 6);
+                    }
+                    g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.48f)
+                                            : pkCol.darker (0.16f));
+                    g.fillRect (ipx - 1, iy0 - 2, 2, ih + 4);
+                    g.setColour (juce::Colours::white.withAlpha (0.72f));
+                    g.fillRect (ipx - 1, iy0 - 2, 1, ih + 4);
+                }
             }
             return;
         }
 
         if (isGlass || isNeon || isCrt)
         {
-            // Frosted Glass (crystal orb cursor), Neon Cyber (blazing diamond laser cursor), CRT Terminal (scope cursor bar)
             const bool ribDark = darkCanvas;
             const auto slotI   = slot.toNearestInt();
             const float gRad   = isGlass ? juce::jmin (4.5f, height * 0.5f) : 0.0f;
 
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 if (isGlass)
                 {
@@ -3102,123 +3167,121 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 }
             }
 
-            if (vuBarDetail::isSignalActive (levelDb, minDb))
+            if (drawDynamic)
             {
-                const float xLit = juce::jlimit (slot.getX(), slot.getRight(), linearXFor (levelDb));
-                const float litW = xLit - slot.getX();
-                const auto  tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, ribDark);
-
-                if (litW > 0.5f)
+                if (vuBarDetail::isSignalActive (levelDb, minDb))
                 {
-                    if ((isNeon || isCrt) && ! greenScreen)
+                    const float xLit = juce::jlimit (slot.getX(), slot.getRight(), linearXFor (levelDb));
+                    const float litW = xLit - slot.getX();
+                    const auto  tipCol = vuPaletteColour (dialTFor (levelDb), levelDb, ribDark);
+
+                    if (litW > 0.5f)
                     {
-                        g.setColour (tipCol.withAlpha (isNeon ? 0.30f : 0.22f));
-                        g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() - 1.5f, litW, height + 3.0f));
+                        if ((isNeon || isCrt) && ! greenScreen)
+                        {
+                            g.setColour (tipCol.withAlpha (isNeon ? 0.30f : 0.22f));
+                            g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() - 1.5f, litW, height + 3.0f));
+                        }
+
+                        auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
+                                                                      minDb, maxDb, cautDb, warnDbfs,
+                                                                      ribDark, 1.0f, paletteAt);
+                        g.setGradientFill (grad);
+                        if (isGlass)
+                            g.fillRoundedRectangle (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height), gRad);
+                        else
+                            g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height));
+
+                        if (isGlass)
+                        {
+                            g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.45f : 0.65f));
+                            g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() + 0.4f, litW, juce::jmax (1.0f, height * 0.40f)));
+                        }
+                        else if (isNeon)
+                        {
+                            const float ch = juce::jmax (1.2f, height * 0.38f);
+                            g.setColour (juce::Colours::white.withAlpha (0.64f));
+                            g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getCentreY() - ch * 0.5f, litW, ch));
+                        }
                     }
 
-                    auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
-                                                                  minDb, maxDb, cautDb, warnDbfs,
-                                                                  ribDark, 1.0f, paletteAt);
-                    g.setGradientFill (grad);
-                    if (isGlass)
-                        g.fillRoundedRectangle (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height), gRad);
-                    else
-                        g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height));
-
+                    const float cy = slot.getCentreY();
                     if (isGlass)
                     {
-                        g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.45f : 0.65f));
-                        g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() + 0.4f, litW, juce::jmax (1.0f, height * 0.40f)));
+                        const float orbR = juce::jmax (3.0f, height * 0.66f);
+                        if (! greenScreen)
+                        {
+                            g.setColour (tipCol.withAlpha (darkCanvas ? 0.36f : 0.24f));
+                            g.fillEllipse (xLit - orbR * 1.45f, cy - orbR * 1.45f, orbR * 2.9f, orbR * 2.9f);
+                        }
+                        juce::ColourGradient orbG (juce::Colours::white.withAlpha (0.94f),
+                                                   xLit - orbR * 0.4f, cy - orbR * 0.45f,
+                                                   tipCol.darker (0.18f),
+                                                   xLit + orbR * 0.6f, cy + orbR * 0.65f, true);
+                        orbG.addColour (0.50, tipCol.interpolatedWith (juce::Colours::white, 0.25f));
+                        g.setGradientFill (orbG);
+                        g.fillEllipse (xLit - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
+                        g.setColour (juce::Colours::white.withAlpha (0.85f));
+                        g.drawEllipse (xLit - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f, 0.85f);
                     }
                     else if (isNeon)
                     {
-                        const float ch = juce::jmax (1.2f, height * 0.38f);
-                        g.setColour (juce::Colours::white.withAlpha (0.64f));
-                        g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getCentreY() - ch * 0.5f, litW, ch));
+                        const float dr = juce::jmax (3.2f, height * 0.72f);
+                        juce::Path dia;
+                        dia.startNewSubPath (xLit,      cy - dr);
+                        dia.lineTo          (xLit + dr, cy);
+                        dia.lineTo          (xLit,      cy + dr);
+                        dia.lineTo          (xLit - dr, cy);
+                        dia.closeSubPath();
+                        if (! greenScreen)
+                        {
+                            g.setColour (tipCol.withAlpha (0.42f));
+                            g.strokePath (dia, juce::PathStrokeType (3.0f));
+                        }
+                        g.setColour (tipCol.interpolatedWith (juce::Colours::white, 0.58f));
+                        g.fillPath (dia);
+                    }
+                    else
+                    {
+                        const int ix = juce::roundToInt (xLit);
+                        const int iy = slotI.getY() - 3;
+                        const int ch = slotI.getHeight() + 6;
+                        if (! greenScreen)
+                        {
+                            g.setColour (tipCol.withAlpha (0.34f));
+                            g.fillRect (ix - 2, iy, 5, ch);
+                        }
+                        g.setColour (tipCol.interpolatedWith (juce::Colours::white, 0.50f));
+                        g.fillRect (ix - 1, iy, 3, ch);
                     }
                 }
 
-                const float cy = slot.getCentreY();
-                if (isGlass)
+                if (! chromaKey)
                 {
-                    // Glossy crystal orb cursor
-                    const float orbR = juce::jmax (3.0f, height * 0.66f);
-                    if (! greenScreen)
-                    {
-                        g.setColour (tipCol.withAlpha (darkCanvas ? 0.36f : 0.24f));
-                        g.fillEllipse (xLit - orbR * 1.45f, cy - orbR * 1.45f, orbR * 2.9f, orbR * 2.9f);
-                    }
-                    juce::ColourGradient orbG (juce::Colours::white.withAlpha (0.94f),
-                                               xLit - orbR * 0.4f, cy - orbR * 0.45f,
-                                               tipCol.darker (0.18f),
-                                               xLit + orbR * 0.6f, cy + orbR * 0.65f, true);
-                    orbG.addColour (0.50, tipCol.interpolatedWith (juce::Colours::white, 0.25f));
-                    g.setGradientFill (orbG);
-                    g.fillEllipse (xLit - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f);
-                    g.setColour (juce::Colours::white.withAlpha (0.85f));
-                    g.drawEllipse (xLit - orbR, cy - orbR, orbR * 2.0f, orbR * 2.0f, 0.85f);
+                    g.setColour (alertCol.withAlpha (0.76f));
+                    g.drawLine (warnX, yTop - 1.5f, warnX, yTop + height + 1.5f, 1.1f);
                 }
-                else if (isNeon)
-                {
-                    // Glowing 45-deg neon diamond laser cursor
-                    const float dr = juce::jmax (3.2f, height * 0.72f);
-                    juce::Path dia;
-                    dia.startNewSubPath (xLit,      cy - dr);
-                    dia.lineTo          (xLit + dr, cy);
-                    dia.lineTo          (xLit,      cy + dr);
-                    dia.lineTo          (xLit - dr, cy);
-                    dia.closeSubPath();
-                    if (! greenScreen)
-                    {
-                        g.setColour (tipCol.withAlpha (0.42f));
-                        g.strokePath (dia, juce::PathStrokeType (3.0f));
-                    }
-                    g.setColour (tipCol.interpolatedWith (juce::Colours::white, 0.58f));
-                    g.fillPath (dia);
-                }
-                else
-                {
-                    // Crisp vertical CRT phosphor scope cursor bar
-                    const int ix = juce::roundToInt (xLit);
-                    const int iy = slotI.getY() - 3;
-                    const int ch = slotI.getHeight() + 6;
-                    if (! greenScreen)
-                    {
-                        g.setColour (tipCol.withAlpha (0.34f));
-                        g.fillRect (ix - 2, iy, 5, ch);
-                    }
-                    g.setColour (tipCol.interpolatedWith (juce::Colours::white, 0.50f));
-                    g.fillRect (ix - 1, iy, 3, ch);
-                }
-            }
 
-            if (! chromaKey)
-            {
-                g.setColour (alertCol.withAlpha (0.76f));
-                g.drawLine (warnX, yTop - 1.5f, warnX, yTop + height + 1.5f, 1.1f);
-            }
-
-            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
-            {
-                const float px = juce::jlimit (slot.getX() + 1.0f, slot.getRight() - 1.0f, linearXFor (peakDb));
-                const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-                vuBarDetail::drawPeakHoldCap (g, px, yTop - 2.5f, yTop + height + 2.5f,
-                                              dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                              ribDark, paletteAt, useSecPk);
+                if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
+                {
+                    const float px = juce::jlimit (slot.getX() + 1.0f, slot.getRight() - 1.0f, linearXFor (peakDb));
+                    const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                    vuBarDetail::drawPeakHoldCap (g, px, yTop - 2.5f, yTop + height + 2.5f,
+                                                  dialTFor (peakDb), peakDb, warnDbfs, alertCol,
+                                                  ribDark, paletteAt, useSecPk);
+                }
             }
             return;
         }
 
         // Smooth skins (& ChromaKey live ribbon only)
-        if (! chromaKey)
+        if (drawStatic && ! chromaKey)
         {
-            // Sleek recessed slot background + subtle contour
             g.setColour (vuBarDetail::troughBackground (darkCanvas));
             g.fillRoundedRectangle (slot, rad);
             g.setColour (PinkXP::ink.withAlpha (darkCanvas ? 0.22f : 0.24f));
             g.drawRoundedRectangle (slot.reduced (0.35f), rad, 0.8f);
 
-            // Subtle red-zone hint inside slot past warnDbfs
             if (warnX < slot.getRight() - 1.0f)
             {
                 const float rx = juce::jmax (slot.getX(), warnX);
@@ -3229,79 +3292,77 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
             }
         }
 
-        // Live horizontal gradient ribbon fill + crisp glowing cursor dot
-        if (vuBarDetail::isSignalActive (levelDb, minDb))
+        if (drawDynamic)
         {
-            const float xLit = juce::jlimit (slot.getX(), slot.getRight(), linearXFor (levelDb));
-            const float litW = xLit - slot.getX();
-            const float tLit = dialTFor (levelDb);
-            const auto  tipCol = vuPaletteColour (tLit, levelDb, darkCanvas);
-
-            if (litW > 0.5f)
+            if (vuBarDetail::isSignalActive (levelDb, minDb))
             {
-                juce::Graphics::ScopedSaveState ss (g);
-                juce::Path clipSlot;
-                clipSlot.addRoundedRectangle (slot.reduced (0.5f), juce::jmax (0.5f, rad - 0.5f));
-                g.reduceClipRegion (clipSlot);
+                const float xLit = juce::jlimit (slot.getX(), slot.getRight(), linearXFor (levelDb));
+                const float litW = xLit - slot.getX();
+                const float tLit = dialTFor (levelDb);
+                const auto  tipCol = vuPaletteColour (tLit, levelDb, darkCanvas);
 
-                auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
-                                                              minDb, maxDb, cautDb, warnDbfs,
-                                                              darkCanvas, 1.0f, paletteAt);
-                g.setGradientFill (grad);
-                g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height));
+                if (litW > 0.5f)
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    juce::Path clipSlot;
+                    clipSlot.addRoundedRectangle (slot.reduced (0.5f), juce::jmax (0.5f, rad - 0.5f));
+                    g.reduceClipRegion (clipSlot);
 
-                // Top specular micro-sheen
-                g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.26f : 0.30f));
-                g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() + 0.5f, litW, 1.0f));
+                    auto grad = vuBarDetail::makePaletteGradient (dialGeom.leftX, dialGeom.rightX,
+                                                                  minDb, maxDb, cautDb, warnDbfs,
+                                                                  darkCanvas, 1.0f, paletteAt);
+                    g.setGradientFill (grad);
+                    g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY(), litW, height));
+
+                    g.setColour (juce::Colours::white.withAlpha (darkCanvas ? 0.26f : 0.30f));
+                    g.fillRect (juce::Rectangle<float> (slot.getX(), slot.getY() + 0.5f, litW, 1.0f));
+                }
+
+                const float cy    = slot.getCentreY();
+                const float haloR = height * 0.92f;
+                const float coreR = height * 0.50f;
+                if (! greenScreen)
+                {
+                    g.setColour (tipCol.withAlpha (darkCanvas ? 0.38f : 0.26f));
+                    g.fillEllipse (xLit - haloR, cy - haloR, haloR * 2.0f, haloR * 2.0f);
+                }
+                g.setColour (darkCanvas ? tipCol.interpolatedWith (juce::Colours::white, 0.52f)
+                                        : tipCol);
+                g.fillEllipse (xLit - coreR, cy - coreR, coreR * 2.0f, coreR * 2.0f);
+                g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.85f)
+                                        : PinkXP::ink.withAlpha (0.55f));
+                g.drawEllipse (xLit - coreR, cy - coreR, coreR * 2.0f, coreR * 2.0f, 0.75f);
             }
 
-            // Crisp glowing cursor dot at live level edge
-            const float cy   = slot.getCentreY();
-            const float haloR = height * 0.92f;
-            const float coreR = height * 0.50f;
-            if (! greenScreen)
+            if (! chromaKey)
             {
-                g.setColour (tipCol.withAlpha (darkCanvas ? 0.38f : 0.26f));
-                g.fillEllipse (xLit - haloR, cy - haloR, haloR * 2.0f, haloR * 2.0f);
+                g.setColour (alertCol.withAlpha (0.70f));
+                g.drawLine (warnX, yTop - 1.5f, warnX, yTop + height + 1.5f, 1.1f);
             }
-            g.setColour (darkCanvas ? tipCol.interpolatedWith (juce::Colours::white, 0.52f)
-                                    : tipCol);
-            g.fillEllipse (xLit - coreR, cy - coreR, coreR * 2.0f, coreR * 2.0f);
-            g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.85f)
-                                    : PinkXP::ink.withAlpha (0.55f));
-            g.drawEllipse (xLit - coreR, cy - coreR, coreR * 2.0f, coreR * 2.0f, 0.75f);
-        }
 
-        // Subtle warnDbfs notch tick across the ribbon
-        if (! chromaKey)
-        {
-            g.setColour (alertCol.withAlpha (0.70f));
-            g.drawLine (warnX, yTop - 1.5f, warnX, yTop + height + 1.5f, 1.1f);
-        }
-
-        // Peak-hold tick marker ONLY when peakHold == true and peak > minDisplayDb()
-        if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
-        {
-            const float px = juce::jlimit (slot.getX() + 1.0f, slot.getRight() - 1.0f, linearXFor (peakDb));
-            const float pt = dialTFor (peakDb);
-            const bool  pkAlert = peakDb >= warnDbfs;
-            const auto  pkFallback = vuPaletteColour (pt, peakDb, darkCanvas);
-            const auto  pkCol   = pkAlert
-                                      ? alertCol
-                                      : (colorMap_ == ColorMap::theme
-                                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                             : pkFallback);
-            const float tickTop = yTop - 2.5f;
-            const float tickBot = yTop + height + 2.5f;
-
-            if (! greenScreen)
+            if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
             {
-                g.setColour (pkCol.withAlpha (darkCanvas ? 0.36f : 0.24f));
-                g.fillRoundedRectangle (juce::Rectangle<float> (px - 2.2f, tickTop, 4.4f, tickBot - tickTop), 1.5f);
+                const float px = juce::jlimit (slot.getX() + 1.0f, slot.getRight() - 1.0f, linearXFor (peakDb));
+                const float pt = dialTFor (peakDb);
+                const bool  pkAlert = peakDb >= warnDbfs;
+                const auto  pkFallback = vuPaletteColour (pt, peakDb, darkCanvas);
+                const auto  pkCol   = pkAlert
+                                          ? alertCol
+                                          : (colorMap_ == ColorMap::theme
+                                                 ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
+                                                 : pkFallback);
+                const float tickTop = yTop - 2.5f;
+                const float tickBot = yTop + height + 2.5f;
+
+                if (! greenScreen)
+                {
+                    g.setColour (pkCol.withAlpha (darkCanvas ? 0.36f : 0.24f));
+                    g.fillRoundedRectangle (juce::Rectangle<float> (px - 2.2f, tickTop, 4.4f, tickBot - tickTop), 1.5f);
+                }
+                g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.45f)
+                                        : pkCol.darker (0.15f));
+                g.fillRect (juce::Rectangle<float> (px - 1.0f, tickTop, 2.0f, tickBot - tickTop));
             }
-            g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.45f)
-                                    : pkCol.darker (0.15f));
-            g.fillRect (juce::Rectangle<float> (px - 1.0f, tickTop, 2.0f, tickBot - tickTop));
         }
     };
 
@@ -3312,18 +3373,21 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
         drawRibbon (yL, ribbonH, displayedL, peakHoldL);
         drawRibbon (yR, ribbonH, displayedR, peakHoldR);
 
-        vuBarDetail::drawChannelTag (g, "L", body.getX(), yL + ribbonH * 0.5f,
-                                     vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
-        vuBarDetail::drawChannelTag (g, "R", body.getX(), yR + ribbonH * 0.5f,
-                                     vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
-                                     vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        if (drawDynamic)
+        {
+            vuBarDetail::drawChannelTag (g, "L", body.getX(), yL + ribbonH * 0.5f,
+                                         vuPaletteColour (dialTFor (displayedL), displayedL, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedL, minDb), darkCanvas);
+            vuBarDetail::drawChannelTag (g, "R", body.getX(), yR + ribbonH * 0.5f,
+                                         vuPaletteColour (dialTFor (displayedR), displayedR, darkCanvas),
+                                         vuBarDetail::isSignalActive (displayedR, minDb), darkCanvas);
+        }
     }
     else
     {
         drawRibbon (ribbonTopY, ribbonH, singleDb, singlePk);
 
-        if (singleTag != nullptr)
+        if (drawDynamic && singleTag != nullptr)
         {
             vuBarDetail::drawChannelTag (g, singleTag, body.getX(), ribbonTopY + ribbonH * 0.5f,
                                          vuPaletteColour (dialTFor (singleDb), singleDb, darkCanvas),
@@ -3332,17 +3396,20 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
     }
 
     // 3) Sparse Clean dB Ticks & Labels Below Ribbon(s)
-    std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+    {
+        std::vector<VuScaleTick> ticks;
+        getScaleTicks (ticks);
 
-    vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
-                                 body.getX(), body.getRight(),
-                                 ribbonBotY + 2.0f, ribbonBotY + 2.0f,
-                                 ribbonBotY + 2.0f + tickLen + 1.0f, 10.5f,
-                                 vuBarDetail::TickDirection::down,
-                                 tickLen, tickLen * 0.55f,
-                                 withLabels, 10.0f, true,
-                                 minDb, maxDb, warnDbfs, alertCol, xForDb);
+        vuBarDetail::drawScaleRuler (g, ticks, dialGeom.leftX, dialGeom.rightX,
+                                     body.getX(), body.getRight(),
+                                     ribbonBotY + 2.0f, ribbonBotY + 2.0f,
+                                     ribbonBotY + 2.0f + tickLen + 1.0f, 10.5f,
+                                     vuBarDetail::TickDirection::down,
+                                     tickLen, tickLen * 0.55f,
+                                     withLabels, 10.0f, true,
+                                     minDb, maxDb, warnDbfs, alertCol, xForDb);
+    }
 
     dialGeom.trackTop    = body.getY();
     dialGeom.trackBottom = ribbonBotY;

@@ -860,6 +860,40 @@ void StereoFieldModule::buildGlSnapshot()
             }
             snap->vertices.reserve (snap->vertices.size() + pts.size() * vertsPerDot * 6u);
 
+            // 按 appearanceGen 缓存散点 adaptiveNeonCore（0.48f / 0.58f），避免点云逐点执行 sqrt + 混色。
+            struct SfPinLutCache
+            {
+                struct Slot { juce::uint32 rgb = 0xffffffffu; juce::Colour c48; juce::Colour c58; };
+                juce::uint32 gen = 0;
+                Slot slots[64];
+
+                void ensureGen() noexcept
+                {
+                    const auto gNow = PinkXP::getAppearanceGeneration();
+                    if (gen != gNow)
+                    {
+                        gen = gNow;
+                        for (auto& s : slots) s.rgb = 0xffffffffu;
+                    }
+                }
+
+                juce::Colour get (juce::Colour base, bool mix58) noexcept
+                {
+                    const juce::uint32 rgb = base.getARGB() & 0x00ffffffu;
+                    auto& s = slots[((rgb * 2654435761u) >> 26) & 63u];
+                    if (s.rgb != rgb)
+                    {
+                        s.rgb = rgb;
+                        const auto opaque = juce::Colour (0xff000000u | rgb);
+                        s.c48 = PinkXP::Craft::adaptiveNeonCore (opaque, 0.48f);
+                        s.c58 = PinkXP::Craft::adaptiveNeonCore (opaque, 0.58f);
+                    }
+                    return mix58 ? s.c58 : s.c48;
+                }
+            };
+            thread_local SfPinLutCache pinCache;
+            pinCache.ensureGen();
+
             // 每个残影层一个段：低 / 中 / 高各自累积，颜色不互相污染
             for (int layer = 0; layer < layerCount; ++layer)
             {
@@ -887,7 +921,7 @@ void StereoFieldModule::buildGlSnapshot()
                             const float cw = juce::jmax (1.0f, snapSize * 0.5f);
                             appendQuad (snap->vertices,
                                         { qx + snapSize * 0.25f, qy + snapSize * 0.25f, cw, cw },
-                                        PinkXP::Craft::adaptiveNeonCore (coreCol, 0.48f)
+                                        pinCache.get (coreCol, false)
                                                .withAlpha (coreCol.getFloatAlpha() * 0.60f));
                         }
                     }
@@ -909,11 +943,11 @@ void StereoFieldModule::buildGlSnapshot()
                         if (chromePin || (skinGlass && dotSize >= 1.5f))
                             appendDisc (snap->vertices, p.x - pinOff, p.y - pinOff, pinR,
                                         (skinGlass ? juce::Colours::white
-                                                   : PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f))
+                                                   : pinCache.get (coreCol, true))
                                             .withAlpha (coreCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)), 6);
                         else if (skinNeon && dotSize >= 2.0f)
                             appendDisc (snap->vertices, p.x, p.y, pinR,
-                                        PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f)
+                                        pinCache.get (coreCol, true)
                                                .withAlpha (coreCol.getFloatAlpha() * 0.78f), 6);
                     }
                 }

@@ -7,6 +7,35 @@
 #include "source/ui/FramePacing.h"
 #include <array>
 #include <cstring>
+#include <limits>
+#include <unordered_map>
+
+namespace
+{
+    struct PhaseOverlayReadoutState
+    {
+        int          corrCentis    = std::numeric_limits<int>::min();
+        bool         corrNeg       = false;
+        int          widthPct      = std::numeric_limits<int>::min();
+        int          balPct        = std::numeric_limits<int>::min();
+        juce::uint32 lastRepaintMs = 0;
+        juce::uint32 lastAppGen    = 0;
+        bool         valid         = false;
+    };
+
+    std::unordered_map<const PhaseModule*, PhaseOverlayReadoutState>& phaseOverlayStates()
+    {
+        static std::unordered_map<const PhaseModule*, PhaseOverlayReadoutState> states;
+        return states;
+    }
+
+    void invalidatePhaseOverlayState (const PhaseModule* mod) noexcept
+    {
+        auto& map = phaseOverlayStates();
+        if (auto it = map.find (mod); it != map.end())
+            it->second.valid = false;
+    }
+}
 
 namespace
 {
@@ -128,6 +157,7 @@ PhaseModule::PhaseModule(AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
+        invalidatePhaseOverlayState (this);
         invalidateStaticLayer();
         buildGlSnapshot();   // GL 快照含底色/几何颜色，主题切换必须重建
         repaint();
@@ -136,6 +166,8 @@ PhaseModule::PhaseModule(AnalyserHub& h)
 
 PhaseModule::~PhaseModule()
 {
+    phaseOverlayStates().erase (this);
+
     if (themeSubToken >= 0)
     {
         PinkXP::unsubscribeThemeChanged(themeSubToken);
@@ -527,10 +559,42 @@ void PhaseModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         smoothedBalance = smooth(smoothedBalance, snap.balance);
     }
 
-    // v2.9：去掉 16ms×DPI 硬编码节流（会把本模块锁在 ≤60fps），每个分发帧重绘
-    // v2.9.4：同步生成 GL 直渲染快照
+    // v2.9.4：同步生成 GL 直渲染快照（几何保持满帧 60Hz GL 直绘）
+    // v3.5.3：仅当 paintGlOverlay() 实际显示的数值读数（CORR/WIDTH/BAL）变化且满足 ≤16Hz 节流，
+    //   或非 GL 接管态时才触发软件组件重绘，消除每帧 60Hz CachedImage 整块重绘与拼豆层联动卡顿。
     buildGlSnapshot();
-    repaintFrameContent();
+
+    auto& st = phaseOverlayStates()[this];
+    const auto appGen = PinkXP::getAppearanceGeneration();
+    const auto nowMs  = juce::Time::getMillisecondCounter();
+
+    const int  corrCentis = juce::roundToInt (juce::jlimit (-1.0f, 1.0f, smoothedCorr) * 100.0f);
+    const bool corrNeg    = (smoothedCorr < 0.0f);
+    const int  widthPct   = juce::roundToInt (juce::jlimit (0.0f, 1.0f, smoothedWidth) * 100.0f);
+    const float clampedBal = juce::jlimit (-1.0f, 1.0f, smoothedBalance);
+    const int  balPct     = (std::abs (clampedBal) < 0.02f) ? 0 : juce::roundToInt (clampedBal * 100.0f);
+
+    const bool valuesChanged = (items.corr  && (corrCentis != st.corrCentis || corrNeg != st.corrNeg))
+                            || (items.width && (widthPct   != st.widthPct))
+                            || (items.bal   && (balPct     != st.balPct));
+
+    // 首帧或外观变更立即刷新；数值跳动限制在 ~16Hz（60ms），与 Loudness 读数节奏一致且人眼无感
+    const bool overlayDirty = (! st.valid || st.lastAppGen != appGen)
+                           || (valuesChanged && (nowMs - st.lastRepaintMs) >= 60u);
+
+    if (overlayDirty)
+    {
+        st.corrCentis    = corrCentis;
+        st.corrNeg       = corrNeg;
+        st.widthPct      = widthPct;
+        st.balPct        = balPct;
+        st.lastRepaintMs = nowMs;
+        st.lastAppGen    = appGen;
+        st.valid         = true;
+    }
+
+    if (overlayDirty || ! requestGlFrameOnly())
+        repaintFrameContent();
 }
 
 
@@ -611,7 +675,10 @@ void PhaseModule::layoutContent(juce::Rectangle<int> content)
 
     // v2.9.5：尺寸守卫（防 layoutContent 每帧触发导致的交互卡顿）
     if (glCanvasSizeChanged (getGlCanvasBounds (content)))
+    {
+        invalidatePhaseOverlayState (this);
         buildGlSnapshot();
+    }
 }
 
 // ----------------------------------------------------------

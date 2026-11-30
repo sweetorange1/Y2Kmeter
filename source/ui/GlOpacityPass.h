@@ -40,58 +40,9 @@ namespace y2k::ui
             if (! ensureInitialised (ctx))
                 return;
 
-            struct GlStateGuard
-            {
-                GLint prevDrawFbo = 0;
-                GLint prevVao = 0, prevVbo = 0, prevProg = 0;
-                GLint prevBlendSrcRgb = GL_ONE, prevBlendDstRgb = GL_ZERO;
-                GLint prevBlendSrcA   = GL_ONE, prevBlendDstA   = GL_ZERO;
-                GLint prevBlendEqRgb  = GL_FUNC_ADD, prevBlendEqA = GL_FUNC_ADD;
-                GLfloat prevBlendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-                GLboolean prevBlend = GL_FALSE, prevScissor = GL_FALSE;
-                GLboolean prevDepth = GL_FALSE, prevCull = GL_FALSE, prevSrgb = GL_FALSE;
-                GLboolean prevColorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
-
-                GlStateGuard() noexcept
-                {
-                    glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
-                    glGetIntegerv (GL_VERTEX_ARRAY_BINDING,     &prevVao);
-                    glGetIntegerv (GL_ARRAY_BUFFER_BINDING,     &prevVbo);
-                    glGetIntegerv (GL_CURRENT_PROGRAM,          &prevProg);
-                    glGetIntegerv (GL_BLEND_SRC_RGB,            &prevBlendSrcRgb);
-                    glGetIntegerv (GL_BLEND_DST_RGB,            &prevBlendDstRgb);
-                    glGetIntegerv (GL_BLEND_SRC_ALPHA,          &prevBlendSrcA);
-                    glGetIntegerv (GL_BLEND_DST_ALPHA,          &prevBlendDstA);
-                    glGetIntegerv (GL_BLEND_EQUATION_RGB,       &prevBlendEqRgb);
-                    glGetIntegerv (GL_BLEND_EQUATION_ALPHA,     &prevBlendEqA);
-                    glGetFloatv   (GL_BLEND_COLOR,              prevBlendColor);
-                    prevBlend   = glIsEnabled (GL_BLEND);
-                    prevScissor = glIsEnabled (GL_SCISSOR_TEST);
-                    prevDepth   = glIsEnabled (GL_DEPTH_TEST);
-                    prevCull    = glIsEnabled (GL_CULL_FACE);
-                    prevSrgb    = glIsEnabled (GL_FRAMEBUFFER_SRGB);
-                    glGetBooleanv (GL_COLOR_WRITEMASK, prevColorMask);
-                }
-
-                ~GlStateGuard() noexcept
-                {
-                    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, (GLuint) prevDrawFbo);
-                    glBindVertexArray ((GLuint) prevVao);
-                    glBindBuffer (GL_ARRAY_BUFFER, (GLuint) prevVbo);
-                    glUseProgram ((GLuint) prevProg);
-                    if (prevBlend)   glEnable (GL_BLEND);            else glDisable (GL_BLEND);
-                    if (prevScissor) glEnable (GL_SCISSOR_TEST);     else glDisable (GL_SCISSOR_TEST);
-                    if (prevDepth)   glEnable (GL_DEPTH_TEST);       else glDisable (GL_DEPTH_TEST);
-                    if (prevCull)    glEnable (GL_CULL_FACE);        else glDisable (GL_CULL_FACE);
-                    if (prevSrgb)    glEnable (GL_FRAMEBUFFER_SRGB); else glDisable (GL_FRAMEBUFFER_SRGB);
-                    glBlendColor (prevBlendColor[0], prevBlendColor[1], prevBlendColor[2], prevBlendColor[3]);
-                    glBlendFuncSeparate ((GLenum) prevBlendSrcRgb, (GLenum) prevBlendDstRgb,
-                                         (GLenum) prevBlendSrcA,   (GLenum) prevBlendDstA);
-                    glBlendEquationSeparate ((GLenum) prevBlendEqRgb, (GLenum) prevBlendEqA);
-                    glColorMask (prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
-                }
-            } guard;
-
+            // 运行于 renderOpenGLPostComponentBuffer() 末尾（紧贴 SwapBuffers 之前）：
+            // 避免每帧执行 17 次同步 glGet*/glIsEnabled 驱动状态回读；
+            // 直接设置所需混合管线状态，绘制完单三角形后复位为干净默认态。
             glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
             glDisable (GL_SCISSOR_TEST);
             glDisable (GL_DEPTH_TEST);
@@ -108,6 +59,13 @@ namespace y2k::ui
             glUseProgram (shader_->getProgramID());
             glBindVertexArray (vao_);
             glDrawArrays (GL_TRIANGLES, 0, 3);
+
+            glBindVertexArray (0);
+            glUseProgram (0);
+            glBlendColor (0.0f, 0.0f, 0.0f, 0.0f);
+            glBlendFuncSeparate (GL_ONE, GL_ONE_MINUS_SRC_ALPHA,
+                                 GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glDisable (GL_BLEND);
         }
 
         // 在 openGLContextClosing() 中调用，释放全部 GL 对象

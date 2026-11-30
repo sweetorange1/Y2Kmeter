@@ -814,24 +814,20 @@ public:
 
                 struct ScopedUnpackReset
                 {
-                    GLint prevAlign  = 4;
-                   #if ! JUCE_OPENGL_ES
-                    GLint prevRowLen = 0;
-                   #endif
+                    // 避免每次纹理上传执行同步 glGetIntegerv 驱动回读；
+                    // 直接设为并恢复 OpenGL 标准默认值（align=4, rowLen=0）。
                     ScopedUnpackReset() noexcept
                     {
-                        glGetIntegerv (GL_UNPACK_ALIGNMENT, &prevAlign);
                         glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
                        #if ! JUCE_OPENGL_ES
-                        glGetIntegerv (GL_UNPACK_ROW_LENGTH, &prevRowLen);
                         glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
                        #endif
                     }
                     ~ScopedUnpackReset() noexcept
                     {
-                        glPixelStorei (GL_UNPACK_ALIGNMENT, prevAlign);
+                        glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
                        #if ! JUCE_OPENGL_ES
-                        glPixelStorei (GL_UNPACK_ROW_LENGTH, prevRowLen);
+                        glPixelStorei (GL_UNPACK_ROW_LENGTH, 0);
                        #endif
                     }
                 };

@@ -801,36 +801,120 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
 // 颜色映射
 // ----------------------------------------------------------
 
+namespace
+{
+    // 按 appearanceGeneration 缓存 Waveform 音高/响度色表，避免逐列调用 OKLCH/WCAG 超越函数。
+    struct WaveformColorLuts
+    {
+        static constexpr int kPitchSteps = 33;
+        static constexpr int kConfSteps  = 9;
+        static constexpr int kLoudSteps  = 129;
+
+        juce::uint32 gen        = 0;
+        bool         darkCanvas = true;
+        juce::Colour pitchLut[kPitchSteps][kConfSteps];
+        juce::Colour loudLut[kLoudSteps];
+
+        void ensureBuilt() noexcept
+        {
+            const auto curGen = PinkXP::getAppearanceGeneration();
+            if (gen == curGen && gen != 0)
+                return;
+
+            gen        = curGen;
+            darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+
+            const bool dualAccent = PinkXP::Craft::hasDistinctAccent2();
+            const auto secCol     = dualAccent
+                                        ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.1f)
+                                        : PinkXP::accent2;
+            const auto neutral    = PinkXP::sampleChartRamp (darkCanvas ? 0.58f : 0.42f);
+
+            for (int it = 0; it < kPitchSteps; ++it)
+            {
+                const float t     = (float) it / (float) (kPitchSteps - 1);
+                const float rampT = darkCanvas ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
+                juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
+
+                if (dualAccent && t > 0.50f)
+                {
+                    const float u  = juce::jlimit (0.0f, 1.0f, (t - 0.50f) / 0.50f);
+                    const float sm = u * u * (3.0f - 2.0f * u);
+                    rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
+                }
+
+                for (int iw = 0; iw < kConfSteps; ++iw)
+                {
+                    const float w = (float) iw / (float) (kConfSteps - 1);
+                    pitchLut[it][iw] = PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
+                }
+            }
+
+            const auto hiMain       = PinkXP::sampleChartRamp (0.76f);
+            const auto peakTipLight = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+            const auto peakTipDark  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
+
+            for (int i = 0; i < kLoudSteps; ++i)
+            {
+                const float t = (float) i / (float) (kLoudSteps - 1);
+                const float s = std::pow (t, 0.75f);
+
+                if (! darkCanvas)
+                {
+                    if (s >= 0.84f)
+                    {
+                        const float u  = juce::jlimit (0.0f, 1.0f, (s - 0.84f) / 0.16f);
+                        const float sm = u * u * (3.0f - 2.0f * u);
+                        loudLut[i] = PinkXP::Craft::interpolateVivid (hiMain, peakTipLight, sm);
+                    }
+                    else
+                    {
+                        loudLut[i] = PinkXP::sampleChartRamp (0.14f + 0.62f * (s / 0.84f));
+                    }
+                }
+                else
+                {
+                    if (s >= 0.88f)
+                    {
+                        const float u = juce::jlimit (0.0f, 1.0f, (s - 0.88f) / 0.12f);
+                        loudLut[i] = PinkXP::Craft::interpolateVivid (PinkXP::chartRamp[7], peakTipDark, u);
+                    }
+                    else
+                    {
+                        loudLut[i] = PinkXP::sampleChartRamp (s / 0.88f);
+                    }
+                }
+            }
+        }
+    };
+
+    WaveformColorLuts& waveformColorLuts() noexcept
+    {
+        thread_local WaveformColorLuts luts;
+        luts.ensureBuilt();
+        return luts;
+    }
+}
+
 // 音高染色：音乐音域（C1..C7）映射到主题 chartRamp 的高净度鲜亮段：
 //   · 浅色画布走清透鲜亮段 chartRamp[1..5]，禁止压暗至 0.66 变泥褐，低置信度鼓点亦保持高净度不发灰；
 //   · 双色和谐主题高音区经由 OKLCH 极坐标 interpolateVivid 绕过灰心过渡至 secondaryAccentOn。
 juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidence, float level01) const
 {
-    const float t = juce::jlimit (0.0f, 1.0f,
-                                  (noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
-    const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+    const auto& luts = waveformColorLuts();
+    const float t    = juce::jlimit (0.0f, 1.0f,
+                                     (noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
+    const float w    = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
+    const int   it   = juce::jlimit (0, WaveformColorLuts::kPitchSteps - 1,
+                                     juce::roundToInt (t * (float) (WaveformColorLuts::kPitchSteps - 1)));
+    const int   iw   = juce::jlimit (0, WaveformColorLuts::kConfSteps - 1,
+                                     juce::roundToInt (w * (float) (WaveformColorLuts::kConfSteps - 1)));
 
-    // 浅底避开近白底与最暗端，取清透鲜亮中段；暗底避开近黑低阶，取高可见亮段
-    const float rampT = darkCanvas ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
-    juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
-
-    // 双色和谐主题：中低音保持纯净主色，中高音沿 OKLCH 保彩度极坐标平滑过渡至 accent2，严禁直穿灰心
-    if (PinkXP::Craft::hasDistinctAccent2() && t > 0.50f)
-    {
-        const auto  secCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.1f);
-        const float u      = juce::jlimit (0.0f, 1.0f, (t - 0.50f) / 0.50f);
-        const float sm     = u * u * (3.0f - 2.0f * u);
-        rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
-    }
-
-    // 置信度低（鼓点 / 噪声）：落向高净度纯净主色，杜绝去饱和发灰
-    const juce::Colour neutral = PinkXP::sampleChartRamp (darkCanvas ? 0.58f : 0.42f);
-    const float w = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
-    juce::Colour c = PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
+    juce::Colour c = luts.pitchLut[it][iw];
 
     // 电平微调 + 明度护栏（暗底保亮不发黑；浅底保留柔美清透高净度，绝不强行压暗成泥巴色）
     const float level = juce::jlimit (0.0f, 1.0f, level01);
-    if (darkCanvas)
+    if (luts.darkCanvas)
     {
         c = c.withMultipliedBrightness (0.92f + 0.14f * level);
         const float minBr = 0.62f + 0.12f * level;
@@ -849,33 +933,11 @@ juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidenc
 // 响度染色：dBFS → 高净度主题 chartRamp（浅底全程清透无暗泥；高电平尖峰绕过灰心过渡至撞色高光）
 juce::Colour WaveformModule::mapLoudnessToColour (float db) const
 {
-    const float t = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
-    const float s = std::pow (t, 0.75f);
-    const bool  darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
-
-    if (! darkCanvas)
-    {
-        if (s >= 0.84f)
-        {
-            const float u   = juce::jlimit (0.0f, 1.0f, (s - 0.84f) / 0.16f);
-            const float sm  = u * u * (3.0f - 2.0f * u);
-            const auto  hiMain  = PinkXP::sampleChartRamp (0.76f);
-            const auto  peakTip = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
-            return PinkXP::Craft::interpolateVivid (hiMain, peakTip, sm);
-        }
-
-        // 浅底映射在 chartRamp[1..5.5] 清透鲜明区间，避开过暗墨褐端
-        return PinkXP::sampleChartRamp (0.14f + 0.62f * (s / 0.84f));
-    }
-
-    if (s >= 0.88f)
-    {
-        const float u = (s - 0.88f) / 0.12f;
-        const auto peakTip = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
-        return PinkXP::Craft::interpolateVivid (PinkXP::chartRamp[7], peakTip, u);
-    }
-
-    return PinkXP::sampleChartRamp (s / 0.88f);
+    const auto& luts = waveformColorLuts();
+    const float t    = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
+    const int   idx  = juce::jlimit (0, WaveformColorLuts::kLoudSteps - 1,
+                                     juce::roundToInt (t * (float) (WaveformColorLuts::kLoudSteps - 1)));
+    return luts.loudLut[idx];
 }
 
 // 齿音模式：没有齿音的列压成"低存在感灰"，有齿音的列用红色（强度 → 亮度 / 不透明度）

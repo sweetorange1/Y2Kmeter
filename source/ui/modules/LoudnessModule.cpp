@@ -715,8 +715,9 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 // ==========================================================
 void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    // 内容区底色：绿幕纯绿 / 透明模式跳过不透明填充（保持 alpha=0）/ 正常模式按统一浅/深自适应风格填充
-    PinkXP::Craft::fillPanelSurface (g, contentBounds);
+    // 正常模式下的灯条样式已把 panel surface 烘焙进 staticLayer，避免重复刷一次全区渐变。
+    if (style != Style::ledBars || PinkXP::isChromaKeySkin())
+        PinkXP::Craft::fillPanelSurface (g, contentBounds);
 
     if (style == Style::ledBars) paintLedBars (g, contentBounds);
     else                         paintReadouts (g, contentBounds);
@@ -759,10 +760,15 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
 {
     // 绿幕：静态层（凹槽 + 暗格 + 刻度）整层不画
     const bool chromaKey = PinkXP::isChromaKeySkin();
+    const float curScale = juce::jlimit (0.5f, 4.0f,
+        std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
     if (! chromaKey)
     {
-        rebuildStaticLayerIfNeeded(contentBounds);
-        drawStaticLayer(g, contentBounds);
+        rebuildStaticLayerIfNeeded(contentBounds, curScale);
+        if (staticLayer.isValid())
+            drawStaticLayer(g, contentBounds, curScale);
+        else
+            PinkXP::Craft::fillPanelSurface (g, contentBounds);
     }
 
     for (size_t i = 0; i < slots.size() && i < barAreas.size(); ++i)
@@ -803,17 +809,22 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
         else
             readout = juce::String(juce::jlimit(-60.0f, 60.0f, val), 1);
 
-        // 读数位图缓存：值变化且距上次 ≥ 100ms 才重光栅化（10Hz 刷新）
+        // 读数位图缓存：值变化且距上次 ≥ 100ms 才重光栅化（10Hz 上限，稳态 0 重绘；本地位图不污染全局缓存）
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
         const juce::Colour rc = readoutCol;
-        if (readout != readoutCacheText_[idx]
-            || nowMs - readoutCacheTimeMs_[idx] >= 100.0
-            || ! readoutCache_[idx].isValid())
+        const bool mustRebuild = ! readoutCache_[idx].isValid()
+                              || std::abs (readoutCacheScale_[idx] - curScale) > 1.0e-3f
+                              || readoutCacheColour_[idx] != rc;
+        const bool throttledChange = (readout != readoutCacheText_[idx])
+                                  && (nowMs - readoutCacheTimeMs_[idx] >= 100.0);
+        if (mustRebuild || throttledChange)
         {
             readoutCacheText_[idx]   = readout;
             readoutCacheTimeMs_[idx] = nowMs;
-            readoutCache_[idx] = PinkXP::cachedStaticText (
-                g, readout, 9.0f, juce::Font::plain, rc);
+            readoutCacheScale_[idx]  = curScale;
+            readoutCacheColour_[idx] = rc;
+            readoutCache_[idx] = y2k::meter::rasterizeLocalText (
+                g, readout, 9.0f, juce::Font::plain, rc, false, true);
         }
 
         if (readoutCache_[idx].isValid())
@@ -882,12 +893,13 @@ int LoudnessModule::firstVisibleRowForValue(float value, int numRows) const noex
     return juce::jmax(0, numRows - tailRows);
 }
 
-void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
+void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds, float scale)
 {
-    if (contentBounds.isEmpty())
+    if (contentBounds.isEmpty() || PinkXP::isChromaKeySkin())
     {
         staticLayer = juce::Image();
         staticLayerContentBounds = {};
+        staticLayerScale         = 0.0f;
         staticLayerAppearanceGen = 0;
         staticLayerFontGen       = 0;
         return;
@@ -896,26 +908,32 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
     const auto appGen  = PinkXP::getAppearanceGeneration();
     const auto fontGen = PinkXP::getFontGeneration();
 
+    const int pw = juce::jmax (1, (int) std::ceil ((float) contentBounds.getWidth()  * scale));
+    const int ph = juce::jmax (1, (int) std::ceil ((float) contentBounds.getHeight() * scale));
+
     if (staticLayer.isValid()
         && staticLayerContentBounds == contentBounds
+        && std::abs (staticLayerScale - scale) < 1.0e-3f
         && staticLayerBarCount == (int) slots.size()
         && staticLayerAppearanceGen == appGen
         && staticLayerFontGen == fontGen
-        && staticLayer.getWidth() == contentBounds.getWidth()
-        && staticLayer.getHeight() == contentBounds.getHeight())
+        && staticLayerFloorDb == floorDb
+        && staticLayerTargetPreset == targetPreset
+        && staticLayer.getWidth() == pw
+        && staticLayer.getHeight() == ph)
     {
         return;
     }
 
-    staticLayer = juce::Image(juce::Image::ARGB,
-                              contentBounds.getWidth(),
-                              contentBounds.getHeight(),
-                              true,
-                              juce::SoftwareImageType());
+    const auto fmt = PinkXP::isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB;
+    staticLayer = juce::Image(fmt, pw, ph, fmt == juce::Image::ARGB, juce::SoftwareImageType());
     staticLayerContentBounds = contentBounds;
+    staticLayerScale         = scale;
     staticLayerBarCount      = (int) slots.size();
     staticLayerAppearanceGen = appGen;
     staticLayerFontGen       = fontGen;
+    staticLayerFloorDb       = floorDb;
+    staticLayerTargetPreset  = targetPreset;
 
     if (PinkXP::isTransparentBackdrop())
     {
@@ -924,38 +942,59 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
     }
 
     juce::Graphics sg(staticLayer);
-    PinkXP::Craft::fillPanelSurface (sg, staticLayer.getBounds());
+    if (fmt == juce::Image::RGB)
+        sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+    sg.addTransform (juce::AffineTransform::scale (scale));
+
+    const juce::Rectangle<int> localBounds (0, 0, contentBounds.getWidth(), contentBounds.getHeight());
+    PinkXP::Craft::fillPanelSurface (sg, localBounds);
 
     std::vector<juce::Rectangle<int>> bars;
-    juce::Rectangle<int> scale;
-    computeBarGeometry (juce::Rectangle<int>(0, 0, contentBounds.getWidth(), contentBounds.getHeight()),
-                        bars, scale);
+    juce::Rectangle<int> scaleArea;
+    computeBarGeometry (localBounds, bars, scaleArea);
 
     for (size_t i = 0; i < bars.size() && i < slots.size(); ++i)
         drawMeterBarStaticLayer(sg, bars[i], slots[i].isLufs);
 
-    drawScale(sg, scale);
+    drawScale(sg, scaleArea);
 }
 
-void LoudnessModule::drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> contentBounds) const
+void LoudnessModule::drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> contentBounds, float scale) const
 {
     if (! staticLayer.isValid() || contentBounds.isEmpty())
         return;
 
-    g.drawImageAt(staticLayer, contentBounds.getX(), contentBounds.getY());
+    juce::Graphics::ScopedSaveState ss (g);
+    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+    if (std::abs (scale - 1.0f) < 1.0e-3f)
+    {
+        g.drawImageAt(staticLayer, contentBounds.getX(), contentBounds.getY(), false);
+        return;
+    }
+
+    const float sx = std::round ((float) contentBounds.getX() * scale) / scale;
+    const float sy = std::round ((float) contentBounds.getY() * scale) / scale;
+    g.drawImageTransformed (staticLayer,
+                            juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                            false);
 }
 
 void LoudnessModule::invalidateStaticLayer()
 {
     staticLayer = juce::Image();
     staticLayerContentBounds = {};
-    staticLayerBarCount = -1;
+    staticLayerScale         = 0.0f;
+    staticLayerBarCount      = -1;
     staticLayerAppearanceGen = 0;
     staticLayerFontGen       = 0;
+    staticLayerFloorDb       = 0.0f;
+    staticLayerTargetPreset  = -1;
     for (int i = 0; i < 7; ++i)
     {
         readoutCache_[i] = {};
         readoutCacheText_[i].clear();
         readoutCacheTimeMs_[i] = 0.0;
+        readoutCacheScale_[i]  = 0.0f;
+        readoutCacheColour_[i] = {};
     }
 }

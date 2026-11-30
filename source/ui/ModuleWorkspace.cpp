@@ -1,5 +1,6 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ModuleZOrder.h"
+#include "source/ui/PerlerBeadRaster.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/SkinCraft.h"
@@ -2961,6 +2962,8 @@ void ModuleWorkspace::mouseDown(const juce::MouseEvent& e)
             if (getPerlerBeadsCheckboxBounds (fb).contains (e.getPosition()))
             {
                 fimg->perlerBeadsMode = ! fimg->perlerBeadsMode;
+                if (! fimg->perlerBeadsMode)
+                    fimg->invalidateBeadsCache();
                 auto dirty = fb;
                 dirty = dirty.getUnion (getPerlerBeadsCheckboxBounds (fb).expanded (2));
                 repaint (dirty);
@@ -3567,9 +3570,17 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         if (fimg != nullptr)
         {
             const auto fb = fimg->getBounds();
+            const auto clip = g.getClipBounds();
+            auto decoBounds = getDecoratedBounds (fb);
+            if (resizingPerlerIdx == focusedPerlerIdx && ! resizePreviewRect.isEmpty())
+                decoBounds = decoBounds.getUnion (resizePreviewRect.expanded (4, 18));
+
+            if (clip.intersects (decoBounds))
+            {
             const float dashes[] = { 4.0f, 3.0f };
 
-            // 选中框：黑实线 + 白虚线叠加（任意背景上都可见）
+            // 选中框：黑实线 + 白虚线叠加（仅当脏区触及边框 2px 环带时绘制，避免模块内部刷新触发虚线描边）
+            if (clip.intersects (fb.expanded (2)) && ! fb.reduced (2).contains (clip))
             {
                 juce::Path frame;
                 frame.addRectangle (fb.toFloat());
@@ -3584,6 +3595,8 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
             // 8 个手柄：白底黑框小方块
             auto drawHandle = [&] (const juce::Rectangle<int>& r)
             {
+                if (! clip.intersects (r))
+                    return;
                 g.setColour (juce::Colours::white);
                 g.fillRect (r);
                 g.setColour (juce::Colours::black);
@@ -3597,23 +3610,26 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
             // 右上角 × 删除按钮（Pink XP 凸起风格）
             {
                 const auto xr = getDeleteBtnRect (fb);
-                if (deleteBtnPressed)
-                    PinkXP::drawPressed (g, xr, PinkXP::pink100);
-                else
-                    PinkXP::drawRaised (g, xr, deleteBtnHovered ? PinkXP::pink200 : PinkXP::btnFace);
+                if (clip.intersects (xr))
+                {
+                    if (deleteBtnPressed)
+                        PinkXP::drawPressed (g, xr, PinkXP::pink100);
+                    else
+                        PinkXP::drawRaised (g, xr, deleteBtnHovered ? PinkXP::pink200 : PinkXP::btnFace);
 
-                g.setColour (PinkXP::ink);
-                g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
-                auto xrText = xr;
-                xrText.translate (-1, -1);
-                if (deleteBtnPressed) xrText.translate (1, 1);
-                g.drawText (y2k::tr ("x"), xrText, juce::Justification::centred, false);
+                    g.setColour (PinkXP::ink);
+                    g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
+                    auto xrText = xr;
+                    xrText.translate (-1, -1);
+                    if (deleteBtnPressed) xrText.translate (1, 1);
+                    g.drawText (y2k::tr ("x"), xrText, juce::Justification::centred, false);
+                }
             }
 
             // 左侧 cellSize 滑块
             {
                 const auto slider = getCellSizeSliderBounds (fb);
-                if (! slider.isEmpty())
+                if (! slider.isEmpty() && clip.intersects (slider.expanded (42, 10)))
                 {
                     PinkXP::drawSunken (g, slider, PinkXP::content);
 
@@ -3642,7 +3658,7 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
             //   · 数字标签在拇指右侧（0~100%）
             {
                 const auto slider = getOpacitySliderBounds (fb);
-                if (! slider.isEmpty())
+                if (! slider.isEmpty() && clip.intersects (slider.expanded (42, 10)))
                 {
                     PinkXP::drawSunken (g, slider, PinkXP::content);
 
@@ -3666,39 +3682,43 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
 
             // 图片下方的 "PerlerBeads" 复选框（凹陷方框 + 勾号 + 右侧文字）
             {
-                const auto boxRect = getPerlerBeadsCheckboxBoxRect (fb);
-                const auto rowRect = getPerlerBeadsCheckboxBounds   (fb);
-
-                PinkXP::drawSunken (g, boxRect, juce::Colours::white);
-
-                if (fimg->perlerBeadsMode)
+                const auto rowRect = getPerlerBeadsCheckboxBounds (fb);
+                if (clip.intersects (rowRect.expanded (2)))
                 {
-                    juce::Path tick;
-                    const float bx = (float) boxRect.getX();
-                    const float by = (float) boxRect.getY();
-                    const float bw = (float) boxRect.getWidth();
-                    const float bh = (float) boxRect.getHeight();
-                    tick.startNewSubPath (bx + bw * 0.20f, by + bh * 0.55f);
-                    tick.lineTo          (bx + bw * 0.45f, by + bh * 0.78f);
-                    tick.lineTo          (bx + bw * 0.82f, by + bh * 0.25f);
-                    g.setColour (PinkXP::pink500);
-                    g.strokePath (tick, juce::PathStrokeType (2.0f,
-                                                              juce::PathStrokeType::curved,
-                                                              juce::PathStrokeType::rounded));
-                }
+                    const auto boxRect = getPerlerBeadsCheckboxBoxRect (fb);
 
-                g.setColour (PinkXP::ink);
-                g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
-                const int textX = boxRect.getRight() + 4;
-                const int textW = rowRect.getRight() - textX;
-                g.drawText (y2k::tr ("PerlerBeads"),
-                            textX, rowRect.getY(),
-                            juce::jmax (0, textW), rowRect.getHeight(),
-                            juce::Justification::centredLeft, false);
+                    PinkXP::drawSunken (g, boxRect, juce::Colours::white);
+
+                    if (fimg->perlerBeadsMode)
+                    {
+                        juce::Path tick;
+                        const float bx = (float) boxRect.getX();
+                        const float by = (float) boxRect.getY();
+                        const float bw = (float) boxRect.getWidth();
+                        const float bh = (float) boxRect.getHeight();
+                        tick.startNewSubPath (bx + bw * 0.20f, by + bh * 0.55f);
+                        tick.lineTo          (bx + bw * 0.45f, by + bh * 0.78f);
+                        tick.lineTo          (bx + bw * 0.82f, by + bh * 0.25f);
+                        g.setColour (PinkXP::pink500);
+                        g.strokePath (tick, juce::PathStrokeType (2.0f,
+                                                                  juce::PathStrokeType::curved,
+                                                                  juce::PathStrokeType::rounded));
+                    }
+
+                    g.setColour (PinkXP::ink);
+                    g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
+                    const int textX = boxRect.getRight() + 4;
+                    const int textW = rowRect.getRight() - textX;
+                    g.drawText (y2k::tr ("PerlerBeads"),
+                                textX, rowRect.getY(),
+                                juce::jmax (0, textW), rowRect.getHeight(),
+                                juce::Justification::centredLeft, false);
+                }
             }
 
             // 缩放拖动中的预览框（粉色虚线 + 尺寸提示）
-            if (resizingPerlerIdx == focusedPerlerIdx && ! resizePreviewRect.isEmpty())
+            if (resizingPerlerIdx == focusedPerlerIdx && ! resizePreviewRect.isEmpty()
+                && clip.intersects (resizePreviewRect.expanded (4, 18)))
             {
                 juce::Path prev;
                 prev.addRectangle (resizePreviewRect.toFloat());
@@ -3716,6 +3736,7 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
                             resizePreviewRect.getBottom() + 2,
                             200, 14,
                             juce::Justification::topLeft, false);
+            }
             }
         }
     }
@@ -6709,16 +6730,13 @@ juce::Image ModuleWorkspace::buildPerlerImage (const juce::Image& source,
     const double stepX = (double) srcW / (double) cellsW;
     const double stepY = (double) srcH / (double) cellsH;
 
-    // 目标图初始化：必须清成"透明"而非默认的不透明黑——完全透明的格子
-    //   不绘制（见下方 count<=0 continue），若底是黑色，浅色主题下这些
-    //   "未亮起的格子"会显示成黑色小方块，非常突兀。透明后透出画布底色。
-    juce::Image outImage (juce::Image::ARGB, cellsW * cellSize, cellsH * cellSize, false);
-    outImage.clear (outImage.getBounds(), juce::Colours::transparentBlack);
+    // 目标图初始化：必须清成"透明"（clearImage=true）且固定用 SoftwareImageType，
+    //   避免 Windows Direct2D/WIC 离屏回读开销，并用 BitmapData 直接写入像素块。
+    juce::Image outImage (juce::Image::ARGB, cellsW * cellSize, cellsH * cellSize,
+                          true, juce::SoftwareImageType());
 
-    juce::Image::BitmapData srcBits (source,  juce::Image::BitmapData::readOnly);
-
-    // Bug2：Graphics 的创建较重，放在循环外（原本在内层每个 cell 都 new，会拖慢大量格子场景）
-    juce::Graphics g (outImage);
+    juce::Image::BitmapData srcBits (source,   juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData dstBits (outImage, juce::Image::BitmapData::writeOnly);
 
     for (int cy = 0; cy < cellsH; ++cy)
     {
@@ -6750,13 +6768,20 @@ juce::Image ModuleWorkspace::buildPerlerImage (const juce::Image& source,
 
             if (count <= 0) continue; // 完全透明格：不绘制
 
-            juce::Colour avg ((juce::uint8) (sumR / (juce::uint64) count),
-                              (juce::uint8) (sumG / (juce::uint64) count),
-                              (juce::uint8) (sumB / (juce::uint64) count));
+            const auto packed = y2k::perler::packPremulARGB (
+                (std::uint8_t) (sumR / (juce::uint64) count),
+                (std::uint8_t) (sumG / (juce::uint64) count),
+                (std::uint8_t) (sumB / (juce::uint64) count),
+                255u);
 
-            // 直接使用原图该格的平均色（不再量化到给定调色板）
-            g.setColour (avg);
-            g.fillRect (cx * cellSize, cy * cellSize, cellSize, cellSize);
+            const int dstX0 = cx * cellSize;
+            const int dstY0 = cy * cellSize;
+            for (int dy = 0; dy < cellSize; ++dy)
+            {
+                auto* row = reinterpret_cast<std::uint32_t*> (dstBits.getLinePointer (dstY0 + dy)) + dstX0;
+                for (int dx = 0; dx < cellSize; ++dx)
+                    row[dx] = packed;
+            }
         }
     }
 
@@ -6833,34 +6858,30 @@ bool ModuleWorkspace::addPerlerImageFromFile (const juce::File& file,
         cellsH = fixedCellsH;
     }
     else
-
     {
-        pixel = buildPerlerImage (src, cellSize, maxCellsOnLongSide, cellsW, cellsH);
-
-        // 功能1：新拖入的图片默认大小也吸附到 8px 网格（仅当未用 fixedCells 指定时）
-        //   · 把屏幕像素宽高 snap 到 gridSize 的整数倍，反推新 cellsN
-        //   · 若 snap 后值与原值不同，重新 buildPerlerImageFixed 一次得到最终贴画
-        if (! pixel.isNull())
+        // 先算格子数并吸附到 8px 网格，再一次性 buildPerlerImageFixed，消除旧版双重降采样构建
+        const int longCells = juce::jmax (1, juce::jmin (maxCellsOnLongSide, juce::jmax (1, srcLong / cellSize)));
+        int rawCellsW = 1, rawCellsH = 1;
+        if (srcW >= srcH)
         {
-            auto snapCells = [cellSize] (int cells)
-            {
-                const int rawPx     = juce::jmax (cellSize, cells * cellSize);
-                const int snappedPx = juce::jmax (gridSize, ((rawPx + gridSize / 2) / gridSize) * gridSize);
-                return juce::jmax (1, (int) std::round ((double) snappedPx / (double) cellSize));
-            };
-            const int snappedW = snapCells (cellsW);
-            const int snappedH = snapCells (cellsH);
-            if (snappedW != cellsW || snappedH != cellsH)
-            {
-                auto snappedPixel = buildPerlerImageFixed (src, cellSize, snappedW, snappedH);
-                if (! snappedPixel.isNull())
-                {
-                    pixel  = snappedPixel;
-                    cellsW = snappedW;
-                    cellsH = snappedH;
-                }
-            }
+            rawCellsW = longCells;
+            rawCellsH = juce::jmax (1, (int) std::round ((double) longCells * srcH / juce::jmax (1, srcW)));
         }
+        else
+        {
+            rawCellsH = longCells;
+            rawCellsW = juce::jmax (1, (int) std::round ((double) longCells * srcW / juce::jmax (1, srcH)));
+        }
+
+        auto snapCells = [cellSize] (int cells)
+        {
+            const int rawPx     = juce::jmax (cellSize, cells * cellSize);
+            const int snappedPx = juce::jmax (gridSize, ((rawPx + gridSize / 2) / gridSize) * gridSize);
+            return juce::jmax (1, (int) std::round ((double) snappedPx / (double) cellSize));
+        };
+        cellsW = snapCells (rawCellsW);
+        cellsH = snapCells (rawCellsH);
+        pixel  = buildPerlerImageFixed (src, cellSize, cellsW, cellsH);
     }
     if (pixel.isNull()) return false;
 
@@ -7744,54 +7765,76 @@ void ModuleWorkspace::drawPerlerImageAsBeads (juce::Graphics& g, const PerlerIma
 {
     if (img.pixelImage.isNull()) return;
 
+    const float alpha = juce::jlimit (0.0f, 1.0f, opacity);
+    if (alpha <= 0.0f) return;
+
     const int cs = juce::jmax (1, img.cellSize);
     const int cw = juce::jmax (0, img.cellsW);
     const int ch = juce::jmax (0, img.cellsH);
+    if (cw <= 0 || ch <= 0) return;
+
     const int x0 = img.topLeft.x;
     const int y0 = img.topLeft.y;
 
-    // opacity 夹紧到 [0,1]，用于乘进每个 bead 的颜色 alpha
-    const float alpha = juce::jlimit (0.0f, 1.0f, opacity);
+    const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+    const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
 
-    // 在“只读”上下文中读取像素颜色
-    const juce::Image::BitmapData pixels (img.pixelImage, juce::Image::BitmapData::readOnly);
+    const bool cacheHit = img.beadsCacheImage.isValid()
+                       && img.beadsCacheCellsW   == cw
+                       && img.beadsCacheCellsH   == ch
+                       && img.beadsCacheCellSize == cs
+                       && std::abs (img.beadsCacheScale - scale) < 1.0e-3f;
 
-    const float outerR = (float) cs * 0.5f;
-    // "珠子"内径比例；但当 cellSize 很小时保证至少 1px 以产生可见镂空
-    float innerR = (float) cs * 0.20f;
-    if (cs <= 2) innerR = 0.0f;                    // 太小直接画实心点
-    else         innerR = juce::jmax (innerR, 1.0f);
-
-    for (int cy = 0; cy < ch; ++cy)
+    if (! cacheHit)
     {
-        for (int cx = 0; cx < cw; ++cx)
+        const int physW = juce::jmax (1, (int) std::ceil ((float) (cw * cs) * scale));
+        const int physH = juce::jmax (1, (int) std::ceil ((float) (ch * cs) * scale));
+
+        // 从 pixelImage 提取每格中心像素（未预乘 ARGB）
+        std::vector<std::uint32_t> cellColours ((size_t) cw * (size_t) ch, 0u);
         {
-            // 取 cell 中心像素颜色
-            const int sx = juce::jlimit (0, pixels.width  - 1, cx * cs + cs / 2);
-            const int sy = juce::jlimit (0, pixels.height - 1, cy * cs + cs / 2);
-            const auto col = pixels.getPixelColour (sx, sy);
-            if (col.getAlpha() == 0) continue;    // 保留透明
-
-            const float fcx = (float) (x0 + cx * cs) + (float) cs * 0.5f;
-            const float fcy = (float) (y0 + cy * cs) + (float) cs * 0.5f;
-
-            // 把全局 opacity 乘进颜色 alpha：
-            //   不能用 g.setOpacity，因为 setColour 会完整覆盖它的效果。
-            g.setColour (alpha < 1.0f ? col.withMultipliedAlpha (alpha) : col);
-
-            if (innerR <= 0.0f)
+            const juce::Image::BitmapData pixels (img.pixelImage, juce::Image::BitmapData::readOnly);
+            for (int cy = 0; cy < ch; ++cy)
             {
-                g.fillEllipse (fcx - outerR, fcy - outerR, outerR * 2.0f, outerR * 2.0f);
-            }
-            else
-            {
-                juce::Path ring;
-                ring.addEllipse (fcx - outerR, fcy - outerR, outerR * 2.0f, outerR * 2.0f);
-                ring.addEllipse (fcx - innerR, fcy - innerR, innerR * 2.0f, innerR * 2.0f);
-                ring.setUsingNonZeroWinding (false);
-                g.fillPath (ring);
+                const int sy = juce::jlimit (0, pixels.height - 1, cy * cs + cs / 2);
+                auto* dstRow = cellColours.data() + (size_t) cy * (size_t) cw;
+                for (int cx = 0; cx < cw; ++cx)
+                {
+                    const int sx = juce::jlimit (0, pixels.width - 1, cx * cs + cs / 2);
+                    const auto col = pixels.getPixelColour (sx, sy);
+                    dstRow[cx] = (std::uint32_t) col.getARGB();
+                }
             }
         }
+
+        juce::Image cacheImg (juce::Image::ARGB, physW, physH, false, juce::SoftwareImageType());
+        {
+            juce::Image::BitmapData dstBits (cacheImg, juce::Image::BitmapData::writeOnly);
+            y2k::perler::rasterizeBeadGrid (cellColours.data(), cw, ch, cs, scale,
+                                            dstBits.data, physW, physH, dstBits.lineStride, true);
+        }
+
+        img.beadsCacheImage    = std::move (cacheImg);
+        img.beadsCacheCellsW   = cw;
+        img.beadsCacheCellsH   = ch;
+        img.beadsCacheCellSize = cs;
+        img.beadsCacheScale    = scale;
+    }
+
+    juce::Graphics::ScopedSaveState ss (g);
+    g.setOpacity (alpha);
+    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+    if (std::abs (scale - 1.0f) < 1.0e-3f)
+    {
+        g.drawImageAt (img.beadsCacheImage, x0, y0, false);
+    }
+    else
+    {
+        const float sx = std::round ((float) x0 * scale) / scale;
+        const float sy = std::round ((float) y0 * scale) / scale;
+        g.drawImageTransformed (img.beadsCacheImage,
+                                juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                                false);
     }
 }
 
@@ -7825,14 +7868,11 @@ juce::Image ModuleWorkspace::buildPerlerImageFixed (const juce::Image& source,
     const double stepX = (double) srcW / (double) targetCellsW;
     const double stepY = (double) srcH / (double) targetCellsH;
 
-    // 与 buildPerlerImage 一致：透明底而非不透明黑，避免"未亮格子"显示成黑方块
-    juce::Image outImage (juce::Image::ARGB, targetCellsW * cellSize, targetCellsH * cellSize, false);
-    outImage.clear (outImage.getBounds(), juce::Colours::transparentBlack);
-    juce::Image::BitmapData srcBits (source, juce::Image::BitmapData::readOnly);
-
-    // Bug2：Graphics 的创建/析构较重，原实现在内层循环每个格都 new，
-    //   当格数大时（例如 400×400）会卡死 0.5~2s 且业务线程卷旋。此处只创建一次。
-    juce::Graphics g (outImage);
+    // 与 buildPerlerImage 一致：透明底且固定用 SoftwareImageType，直接写 BitmapData 像素块
+    juce::Image outImage (juce::Image::ARGB, targetCellsW * cellSize, targetCellsH * cellSize,
+                          true, juce::SoftwareImageType());
+    juce::Image::BitmapData srcBits (source,   juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData dstBits (outImage, juce::Image::BitmapData::writeOnly);
 
     for (int cy = 0; cy < targetCellsH; ++cy)
     {
@@ -7863,13 +7903,20 @@ juce::Image ModuleWorkspace::buildPerlerImageFixed (const juce::Image& source,
 
             if (count <= 0) continue;
 
-            const juce::Colour avg ((juce::uint8) (sumR / (juce::uint64) count),
-                                    (juce::uint8) (sumG / (juce::uint64) count),
-                                    (juce::uint8) (sumB / (juce::uint64) count));
+            const auto packed = y2k::perler::packPremulARGB (
+                (std::uint8_t) (sumR / (juce::uint64) count),
+                (std::uint8_t) (sumG / (juce::uint64) count),
+                (std::uint8_t) (sumB / (juce::uint64) count),
+                255u);
 
-            // 直接使用原图该格的平均色（不再量化到给定调色板）
-            g.setColour (avg);
-            g.fillRect (cx * cellSize, cy * cellSize, cellSize, cellSize);
+            const int dstX0 = cx * cellSize;
+            const int dstY0 = cy * cellSize;
+            for (int dy = 0; dy < cellSize; ++dy)
+            {
+                auto* row = reinterpret_cast<std::uint32_t*> (dstBits.getLinePointer (dstY0 + dy)) + dstX0;
+                for (int dx = 0; dx < cellSize; ++dx)
+                    row[dx] = packed;
+            }
         }
     }
     return outImage;
@@ -7911,6 +7958,7 @@ void ModuleWorkspace::rebuildPerlerImage (int idx, int newCellsW, int newCellsH)
     img->pixelImage = newPixel;
     img->cellsW     = newCellsW;
     img->cellsH     = newCellsH;
+    img->invalidateBeadsCache();
 
     // 不越出 canvas（缩放后可能溢出右/下边缘）
     const auto canvas = getCanvasArea();
@@ -7983,6 +8031,7 @@ void ModuleWorkspace::rebuildPerlerImageCellSize (int idx, int newCellSize)
     img->pixelImage = newPixel;
     img->cellsW     = newCellsW;
     img->cellsH     = newCellsH;
+    img->invalidateBeadsCache();
     img->cellSize   = newCellSize;
 
     int nx = oldCenter.x - newPixel.getWidth()  / 2;

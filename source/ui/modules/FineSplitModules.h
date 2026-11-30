@@ -160,15 +160,22 @@ private:
     const char* activeChannelTag() const noexcept;
     void  getScaleTicks   (std::vector<VuScaleTick>& out) const;
     juce::Colour vuPaletteColour (float t01, float dbVal, bool darkCanvas) const noexcept;
+    juce::Colour vuPaletteColourUncached (float t01, float dbVal, bool darkCanvas) const noexcept;
+    void         ensurePaletteLut() const noexcept;
     juce::Colour vuAlertColour() const noexcept;
     juce::String formatDbReadout (float db) const;
     juce::Rectangle<float> linearBody (juce::Rectangle<int> dialArea) const;
     juce::Rectangle<int>   ledBounds  (juce::Rectangle<int> area) const;
 
+    enum class RenderPass { full = 0, staticOnly = 1, dynamicOnly = 2 };
+
+    void invalidateCaches() noexcept;
+    void rebuildStaticDialIfNeeded (juce::Rectangle<int> content, juce::Rectangle<int> area, float scale);
+
     // ---- 指针式渲染器（实现于 VuNeedleRenderer.inl）----
     void drawNeedleStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
     void drawNeedleVintageDial   (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
-    void drawNeedleDualArcDial   (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
+    void drawNeedleDualArcDial   (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
     void drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
     void drawNeedlePointer       (juce::Graphics& g, juce::Point<float> pivot, float length, float tailLen,
                                   float angleRad, juce::Colour colour, float thickness,
@@ -176,11 +183,11 @@ private:
     void drawNeedleOverlay       (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
 
     // ---- 横向条形渲染器（实现于 VuBarRenderer.inl）----
-    void drawBarStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
-    void drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
-    void drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
-    void drawBarMirrorDial    (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
-    void drawBarMinimalDial   (juce::Graphics& g, juce::Rectangle<int> dialArea) const;
+    void drawBarStudioDial    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
+    void drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
+    void drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
+    void drawBarMirrorDial    (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
+    void drawBarMinimalDial   (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass = RenderPass::full) const;
 
     // ---- LED 信号灯 & 横向 Toybox ----
     void drawLed       (juce::Graphics& g, juce::Rectangle<int> ledArea) const;
@@ -198,6 +205,40 @@ private:
     double lastTickMs    = 0.0;
     double lastOnFrameMs = 0.0;
     float  pulsePhase    = 0.0f;
+    bool   settledSilent_ = false;
+
+    // ---- 静态表盘底图缓存（SoftwareImageType @ 物理像素，30Hz 零重绘表盘底/径向灯/刻线/文字）----
+    juce::Image          staticDialPlate_;
+    DialGeom             staticDialGeom_;
+    juce::Rectangle<int> staticDialContent_;
+    float                staticDialScale_         = 0.0f;
+    juce::uint32         staticDialAppearanceGen_ = 0;
+    juce::uint32         staticDialFontGen_       = 0;
+    int                  staticDialMeterType_     = -1;
+    int                  staticDialNeedleStyle_   = -1;
+    int                  staticDialBarStyle_      = -1;
+    int                  staticDialColorMap_      = -1;
+    int                  staticDialBarDensity_    = -1;
+    int                  staticDialBarFinish_     = -1;
+    int                  staticDialScaleRange_    = -1;
+    float                staticDialWarnDbfs_      = 0.0f;
+    bool                 staticDialBacklight_     = false;
+    int                  staticDialChannelMode_   = -1;
+    bool                 staticDialShowLed_       = false;
+    bool                 staticDialShowReadout_   = false;
+
+    // ---- 65 项安全区 + 17 项过载区色谱 LUT（消除逐段/逐帧 OKLab 计算）----
+    static constexpr int kPaletteLutSize = 65;
+    static constexpr int kOverLutSize    = 17;
+    mutable bool         paletteLutValid_  = false;
+    mutable juce::uint32 paletteLutAppGen_ = 0;
+    mutable int          paletteLutMap_    = -1;
+    mutable int          paletteLutRange_  = -1;
+    mutable float        paletteLutWarnDb_ = 0.0f;
+    mutable std::array<juce::Colour, kPaletteLutSize> paletteSafeDark_  {};
+    mutable std::array<juce::Colour, kPaletteLutSize> paletteSafeLight_ {};
+    mutable std::array<juce::Colour, kOverLutSize>    paletteOverDark_  {};
+    mutable std::array<juce::Colour, kOverLutSize>    paletteOverLight_ {};
 
     void advanceBallistics (float dtMs);
 

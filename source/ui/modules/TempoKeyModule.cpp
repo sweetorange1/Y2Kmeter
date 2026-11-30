@@ -218,12 +218,13 @@ TempoKeyModule::TempoKeyModule (AnalyserHub& h)
     latest = hub.getMusicAnalysisResult();
     refreshButtons();
     syncChildChromeVisibility();
-    y2k::ui::setGlSafeImageCache (*this, ! PinkXP::isTransparentBackdrop());
+    y2k::ui::setGlSafeImageCache (*this, true);
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
         syncChildChromeVisibility();
-        y2k::ui::setGlSafeImageCache (*this, ! PinkXP::isTransparentBackdrop());
+        if (auto* cache = getCachedComponentImage())
+            cache->invalidateAll();
         repaint();
     });
 
@@ -232,7 +233,12 @@ TempoKeyModule::TempoKeyModule (AnalyserHub& h)
         if (prev == this || next == this || next == nullptr)
         {
             syncChildChromeVisibility();
+            if (auto* cache = getCachedComponentImage())
+                cache->invalidateAll();
             repaint();
+            if (! isOpaque())
+                if (auto* parent = getParentComponent())
+                    parent->repaint (getBoundsInParent());
         }
     });
 }

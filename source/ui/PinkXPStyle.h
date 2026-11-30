@@ -65,6 +65,9 @@ namespace PinkXP
     //   interpolateOkLab(a, b, t)：任意两色在 OKLab 空间插值。
     //   预设主题的 base→accent 渐变（Spectrogram）沿用此函数，保持数据驱动。
     juce::Colour interpolateOkLab (juce::Colour a, juce::Colour b, float t);
+    //   共享高速 sRGB ↔ OKLab 原语（供 PinkXP::interpolateOkLab 与 SkinCraft::interpolateVivid 复用）
+    void         colourToOkLabCached (juce::Colour c, float& outL, float& outA, float& outB) noexcept;
+    juce::uint8  linearToSrgb8Fast   (float linear) noexcept;
 
     // ---- 绘制工具 ----
     void drawRaised   (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = face);

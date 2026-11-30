@@ -117,8 +117,8 @@ private:
     void drawMeterBarStaticLayer(juce::Graphics& g, juce::Rectangle<int> barArea, bool isLUFS) const;
     int firstVisibleRowForValue(float value, int numRows) const noexcept;
 
-    void rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds);
-    void drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> contentBounds) const;
+    void rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds, float scale);
+    void drawStaticLayer(juce::Graphics& g, juce::Rectangle<int> contentBounds, float scale) const;
     void invalidateStaticLayer();
 
     float valueToNorm(float val) const noexcept;
@@ -149,10 +149,12 @@ private:
     float tpHoldSec = 0.0f;
     float pulsePhase = 0.0f;
 
-    // 灯条读数位图缓存（v2.9.6 性能：100ms 节流刷新）
+    // 灯条读数位图缓存（v2.9.6 性能：100ms 节流刷新；本地 SoftwareImageType 不污染全局 staticTextCache）
     mutable PinkXP::StaticText readoutCache_[7];
     mutable juce::String readoutCacheText_[7];
     mutable double       readoutCacheTimeMs_[7] = {};
+    mutable float        readoutCacheScale_[7]  = {};
+    mutable juce::Colour readoutCacheColour_[7];
 
     // 布局缓存（layoutContent 计算，paintContent 使用）
     std::vector<juce::Rectangle<int>> barAreas;
@@ -161,9 +163,12 @@ private:
 
     juce::Image staticLayer;
     juce::Rectangle<int> staticLayerContentBounds;
+    float staticLayerScale = 0.0f;
     int staticLayerBarCount = -1;
     juce::uint32 staticLayerAppearanceGen = 0;
     juce::uint32 staticLayerFontGen       = 0;
+    float staticLayerFloorDb              = 0.0f;
+    int   staticLayerTargetPreset         = -1;
     int themeSubToken = -1;
 
     static constexpr int cellSize  = 6;

@@ -2485,12 +2485,14 @@ void VuMeterModule::drawNeedleVintageDial (juce::Graphics& g, juce::Rectangle<in
 // ============================================================================
 // 3. Dual Arc Dial (+/-120 deg Modern Y2K / Hi-Fi 240 deg Illuminated Gauge)
 // ============================================================================
-void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<int> dialArea) const
+void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<int> dialArea, RenderPass pass) const
 {
     if (dialArea.getWidth() < 40 || dialArea.getHeight() < 34)
         return;
 
-    const bool darkCanvas = VuNeedleDetail::isDarkCanvas();
+    const bool drawStatic  = (pass != RenderPass::dynamicOnly);
+    const bool drawDynamic = (pass != RenderPass::staticOnly);
+    const bool darkCanvas  = VuNeedleDetail::isDarkCanvas();
     constexpr float aStart = -2.0943951f; // -120 deg
     constexpr float aEnd   = +2.0943951f; // +120 deg
     dialGeom.angleStart = aStart;
@@ -2503,7 +2505,8 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
     const auto  alertC = vuAlertColour();
 
     std::vector<VuScaleTick> ticks;
-    getScaleTicks (ticks);
+    if (drawStatic)
+        getScaleTicks (ticks);
 
     auto drawOneDualArcFace = [&] (juce::Rectangle<int> faceI,
                                    float primaryDb,
@@ -2548,7 +2551,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
             const juce::Colour inkCol    = PinkXP::readableInkOn (wellBg);
             const juce::Colour hotNumCol = darkCanvas ? alertC : alertC.darker (0.20f);
 
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 PinkXP::drawSunken (g, faceI, wellBg);
 
@@ -2586,7 +2589,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
             auto drawSegmentedLedRing = [&] (float rTrack, float wTrack, float dbVal, bool altHue)
             {
                 const float liveAng = needleAngleFor (dbVal);
-                const bool  hasLive = std::isfinite (dbVal) && dbVal > minDb + 0.05f;
+                const bool  hasLive = drawDynamic && std::isfinite (dbVal) && dbVal > minDb + 0.05f;
                 const juce::Colour unlitSocket = darkCanvas ? juce::Colour (0xff14161e)
                                                             : wellBg.darker (0.14f);
 
@@ -2601,7 +2604,11 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
                     }
                 }
 
-                for (int i = 0; i < numSegs; ++i)
+                if (! drawStatic && topLitIdx < 0)
+                    return;
+
+                const int loopEnd = drawStatic ? numSegs : (topLitIdx + 1);
+                for (int i = 0; i < loopEnd; ++i)
                 {
                     const float sa = aStart + (float) i * segPitch + gapAng * 0.5f;
                     const float sb = aStart + (float) (i + 1) * segPitch - gapAng * 0.5f;
@@ -2629,7 +2636,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
                         g.strokePath (segPath, juce::PathStrokeType (wTrack, juce::PathStrokeType::curved,
                                                                      juce::PathStrokeType::butt));
                     }
-                    else if (! chromaKey)
+                    else if (drawStatic && ! chromaKey)
                     {
                         const auto dimCol = isRed
                                                 ? unlitSocket.interpolatedWith (alertC, darkCanvas ? 0.26f : 0.24f)
@@ -2654,27 +2661,30 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
                 drawSegmentedLedRing (rArc, segW, primaryDb, false);
 
                 // Clean anti-aliased inner companion ring
-                if (! chromaKey)
+                if (drawStatic && ! chromaKey)
                 {
                     g.setColour (inkCol.withAlpha (darkCanvas ? 0.18f : 0.20f));
                     g.strokePath (VuNeedleDetail::makeArcPath (fcx, fcy, rInnerCompanion, aStart, aEnd),
                                   juce::PathStrokeType (1.15f));
                 }
-                const float liveAng = needleAngleFor (primaryDb);
-                if (liveAng > aStart + 0.008f)
+                if (drawDynamic)
                 {
-                    VuNeedleDetail::strokeGraduatedArc (
-                        g, fcx, fcy, rInnerCompanion, aStart, aEnd, aStart, liveAng, 1.4f, 32,
-                        [&] (float t)
-                        {
-                            const float db = juce::jmap (t, minDb, maxDb);
-                            return vuPaletteColour (t, db, darkCanvas).withAlpha (VuNeedleDetail::isGreenScreen() ? 1.0f : 0.88f);
-                        });
+                    const float liveAng = needleAngleFor (primaryDb);
+                    if (liveAng > aStart + 0.008f)
+                    {
+                        VuNeedleDetail::strokeGraduatedArc (
+                            g, fcx, fcy, rInnerCompanion, aStart, aEnd, aStart, liveAng, 1.4f, 32,
+                            [&] (float t)
+                            {
+                                const float db = juce::jmap (t, minDb, maxDb);
+                                return vuPaletteColour (t, db, darkCanvas).withAlpha (VuNeedleDetail::isGreenScreen() ? 1.0f : 0.88f);
+                            });
+                    }
                 }
             }
 
             // Crisp peak-hold notch strictly gated by peakHold!
-            if (peakHold)
+            if (drawDynamic && peakHold)
             {
                 auto drawPeakNotchClean = [&] (float pkDb, float rPos, float halfW, bool altHue)
                 {
@@ -2711,7 +2721,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
                 }
             }
 
-            if (chromaKey)
+            if (chromaKey || ! drawStatic)
             {
                 outPivot     = { fcx, fcy };
                 outR         = (float) iR;
@@ -2803,7 +2813,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
 
         juce::Colour inkCol = PinkXP::ink;
 
-        if (! chromaKey)
+        if (drawStatic && ! chromaKey)
         {
             juce::Path gaugeRim;
             gaugeRim.addCentredArc (cx, cy, R + 1.2f, R + 1.2f, 0.0f, -chordA, +chordA, true);
@@ -2962,7 +2972,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
 
         // ---- Track groove + LIVE illuminated Dual-Arc active trail ----
 
-        if (! chromaKey)
+        if (drawStatic && ! chromaKey)
         {
             // Unlit background channel groove
             g.setColour (faceDark ? juce::Colours::white.withAlpha (0.09f)
@@ -2982,6 +2992,8 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
         // Active glowing trail(s)
         auto drawGlowingTrail = [&] (float rTrack, float wTrack, float dbVal, bool altHue)
         {
+            if (! drawDynamic)
+                return;
             const float liveAng = needleAngleFor (dbVal);
             if (liveAng <= aStart + 0.006f)
                 return;
@@ -3047,27 +3059,30 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
             // Signature Dual-Arc look: main glowing outer arc + delicate synchronized inner companion arc
             drawGlowingTrail (rArc, arcW, primaryDb, false);
 
-            if (! chromaKey)
+            if (drawStatic && ! chromaKey)
             {
                 g.setColour (inkCol.withAlpha (faceDark ? 0.14f : 0.12f));
                 g.strokePath (VuNeedleDetail::makeArcPath (cx, cy, rInnerCompanion, aStart, aEnd),
                               juce::PathStrokeType (1.2f));
             }
-            const float liveAng = needleAngleFor (primaryDb);
-            if (liveAng > aStart + 0.006f)
+            if (drawDynamic)
             {
-                VuNeedleDetail::strokeGraduatedArc (
-                    g, cx, cy, rInnerCompanion, aStart, aEnd, aStart, liveAng, 1.5f, 36,
-                    [&] (float t)
-                    {
-                        const float db = juce::jmap (t, minDb, maxDb);
-                        return vuPaletteColour (t, db, faceDark).withAlpha (VuNeedleDetail::isGreenScreen() ? 1.0f : 0.85f);
-                    });
+                const float liveAng = needleAngleFor (primaryDb);
+                if (liveAng > aStart + 0.006f)
+                {
+                    VuNeedleDetail::strokeGraduatedArc (
+                        g, cx, cy, rInnerCompanion, aStart, aEnd, aStart, liveAng, 1.5f, 36,
+                        [&] (float t)
+                        {
+                            const float db = juce::jmap (t, minDb, maxDb);
+                            return vuPaletteColour (t, db, faceDark).withAlpha (VuNeedleDetail::isGreenScreen() ? 1.0f : 0.85f);
+                        });
+                }
             }
         }
 
         // Subtle dark segment micro-notches across the arc track for hi-fi precision feel
-        if (! chromaKey)
+        if (drawDynamic && ! chromaKey)
         {
             const int notches = 24;
             const juce::Colour cutCol = faceDark ? juce::Colour (0x6606070a)
@@ -3083,7 +3098,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
         }
 
         // ---- Peak-hold glowing tick notch on outer ring (ONLY when peakHold is ON!) ----
-        if (peakHold)
+        if (drawDynamic && peakHold)
         {
             auto drawPeakNotch = [&] (float pkDb, float rPos, float notchHalfW, bool altHue)
             {
@@ -3127,7 +3142,7 @@ void VuMeterModule::drawNeedleDualArcDial (juce::Graphics& g, juce::Rectangle<in
             }
         }
 
-        if (chromaKey)
+        if (chromaKey || ! drawStatic)
         {
             outPivot     = pivot;
             outR         = R;

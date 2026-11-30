@@ -1273,7 +1273,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::newOpenGLContextCreated()
 {
-    glContext_.setImageCacheSize (16 * 1024 * 1024);
+    glContext_.setImageCacheSize (32 * 1024 * 1024);
     if (glDirectRenderer_ == nullptr)
         glDirectRenderer_ = std::make_unique<GlDirectRenderer>();
     glDirectRenderer_->ensureInitialised (glContext_);
@@ -10966,7 +10966,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
           || milkdrop_shared_frame_.isNull());
       if (frameNeedsResize)
       {
-        milkdrop_shared_frame_ = juce::Image(juce::Image::ARGB, capture_w, capture_h, true);
+        milkdrop_shared_frame_ = juce::Image(juce::Image::ARGB, capture_w, capture_h, true, juce::SoftwareImageType());
         milkdrop_capture_buf_size_ = 0;  // 强制重新分配
       }
 

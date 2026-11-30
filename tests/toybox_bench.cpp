@@ -65,6 +65,30 @@ namespace
 #define GL_TIME_ELAPSED                 0x88BF
 #define GL_QUERY_RESULT                 0x8866
 #endif
+#ifndef GL_STATIC_DRAW
+#define GL_STATIC_DRAW                  0x88E4
+#define GL_DYNAMIC_DRAW                 0x88E8
+#endif
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER             0x8CA8
+#define GL_DRAW_FRAMEBUFFER             0x8CA9
+#define GL_DRAW_FRAMEBUFFER_BINDING     0x8CA6
+#define GL_VERTEX_ARRAY_BINDING         0x85B5
+#define GL_ARRAY_BUFFER_BINDING         0x8894
+#define GL_CURRENT_PROGRAM              0x8B8D
+#define GL_BLEND_SRC_RGB                0x80C9
+#define GL_BLEND_DST_RGB                0x80C8
+#define GL_BLEND_SRC_ALPHA              0x80CB
+#define GL_BLEND_DST_ALPHA              0x80CA
+#define GL_BLEND_EQUATION_RGB           0x8009
+#define GL_BLEND_EQUATION_ALPHA         0x883D
+#define GL_BLEND_COLOR                  0x8005
+#define GL_FRAMEBUFFER_SRGB             0x8DB9
+#define GL_CONSTANT_ALPHA               0x8003
+#endif
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH            0x0CF2
+#endif
 
 typedef ptrdiff_t GLsizeiptr;
 typedef ptrdiff_t GLintptr;
@@ -97,15 +121,19 @@ using PFN_glGetUniformLocation    = GLint (APIENTRY*)(GLuint, const GLchar*);
 using PFN_glEnableVertexAttribArr = void (APIENTRY*)(GLuint);
 using PFN_glVertexAttribPointer   = void (APIENTRY*)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
 using PFN_glUniform1i             = void (APIENTRY*)(GLint, GLint);
+using PFN_glUniform1f             = void (APIENTRY*)(GLint, GLfloat);
 using PFN_glUniform2f             = void (APIENTRY*)(GLint, GLfloat, GLfloat);
+using PFN_glUniform4f             = void (APIENTRY*)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
 using PFN_glUniform4fv            = void (APIENTRY*)(GLint, GLsizei, const GLfloat*);
 using PFN_glActiveTexture         = void (APIENTRY*)(GLenum);
 using PFN_glBlendFuncSeparate     = void (APIENTRY*)(GLenum, GLenum, GLenum, GLenum);
 using PFN_glBlendEquationSeparate = void (APIENTRY*)(GLenum, GLenum);
+using PFN_glBlendColor            = void (APIENTRY*)(GLfloat, GLfloat, GLfloat, GLfloat);
 using PFN_glGenFramebuffers       = void (APIENTRY*)(GLsizei, GLuint*);
 using PFN_glBindFramebuffer       = void (APIENTRY*)(GLenum, GLuint);
 using PFN_glFramebufferTexture2D  = void (APIENTRY*)(GLenum, GLenum, GLenum, GLuint, GLint);
 using PFN_glCheckFramebufferStat  = GLenum (APIENTRY*)(GLenum);
+using PFN_glBlitFramebuffer       = void (APIENTRY*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
 using PFN_glDeleteFramebuffers    = void (APIENTRY*)(GLsizei, const GLuint*);
 using PFN_glGenQueries            = void (APIENTRY*)(GLsizei, GLuint*);
 using PFN_glDeleteQueries         = void (APIENTRY*)(GLsizei, const GLuint*);
@@ -142,15 +170,19 @@ struct GlFuncs
     PFN_glEnableVertexAttribArr glEnableVertexAttribArray = nullptr;
     PFN_glVertexAttribPointer   glVertexAttribPointer = nullptr;
     PFN_glUniform1i             glUniform1i = nullptr;
+    PFN_glUniform1f             glUniform1f = nullptr;
     PFN_glUniform2f             glUniform2f = nullptr;
+    PFN_glUniform4f             glUniform4f = nullptr;
     PFN_glUniform4fv            glUniform4fv = nullptr;
     PFN_glActiveTexture         glActiveTexture = nullptr;
     PFN_glBlendFuncSeparate     glBlendFuncSeparate = nullptr;
     PFN_glBlendEquationSeparate glBlendEquationSeparate = nullptr;
+    PFN_glBlendColor            glBlendColor = nullptr;
     PFN_glGenFramebuffers       glGenFramebuffers = nullptr;
     PFN_glBindFramebuffer       glBindFramebuffer = nullptr;
     PFN_glFramebufferTexture2D  glFramebufferTexture2D = nullptr;
     PFN_glCheckFramebufferStat  glCheckFramebufferStatus = nullptr;
+    PFN_glBlitFramebuffer       glBlitFramebuffer = nullptr;
     PFN_glDeleteFramebuffers    glDeleteFramebuffers = nullptr;
     PFN_glGenQueries            glGenQueries = nullptr;
     PFN_glDeleteQueries         glDeleteQueries = nullptr;
@@ -195,15 +227,19 @@ struct GlFuncs
         ok &= load (glEnableVertexAttribArray, "glEnableVertexAttribArray");
         ok &= load (glVertexAttribPointer, "glVertexAttribPointer");
         ok &= load (glUniform1i, "glUniform1i");
+        ok &= load (glUniform1f, "glUniform1f");
         ok &= load (glUniform2f, "glUniform2f");
+        ok &= load (glUniform4f, "glUniform4f");
         ok &= load (glUniform4fv, "glUniform4fv");
         ok &= load (glActiveTexture, "glActiveTexture");
         ok &= load (glBlendFuncSeparate, "glBlendFuncSeparate");
         ok &= load (glBlendEquationSeparate, "glBlendEquationSeparate");
+        ok &= load (glBlendColor, "glBlendColor");
         ok &= load (glGenFramebuffers, "glGenFramebuffers");
         ok &= load (glBindFramebuffer, "glBindFramebuffer");
         ok &= load (glFramebufferTexture2D, "glFramebufferTexture2D");
         ok &= load (glCheckFramebufferStatus, "glCheckFramebufferStatus");
+        ok &= load (glBlitFramebuffer, "glBlitFramebuffer");
         ok &= load (glDeleteFramebuffers, "glDeleteFramebuffers");
         ok &= load (glGenQueries, "glGenQueries");
         ok &= load (glDeleteQueries, "glDeleteQueries");
@@ -1116,6 +1152,536 @@ void runNeonCyberOscilloscopeBench (LARGE_INTEGER freq)
                  sns.mean, sns.p95, sns.mean > 0.0 ? sls.mean / sns.mean : 0.0, syncNew[0].isPitchLocked() ? 1 : 0);
 }
 
+// Benchmark 6: All 6 Skins x {Normal, Transparent opacity=0.65} RTX 5060 GPU Render Pipeline
+// Mirrors GlDirectRenderer.h (2D shader + texShader + skinFxShader_ + 2x SSAA blit/quad)
+// + GlOpacityPass.h (Legacy 17x glGet* vs New minimal state restore) on the exact 9-GL-module layout.
+bool runAllSkinsGpuAndOpacityPassBench (const GlFuncs& gl,
+                                        GLuint mainFbo,
+                                        GLuint timerQuery,
+                                        int physW,
+                                        int physH,
+                                        int logW,
+                                        int logH,
+                                        LARGE_INTEGER freq)
+{
+    std::printf ("\n=== 6. RTX 5060 GPU All-6-Skins x {Normal, Transparent op=0.65} (9 GL Modules @ %dx%d) ===\n",
+                 physW, physH);
+
+    auto compileAndLink = [&] (const char* vsSrc, const char* fsSrc, const char* tag) -> GLuint
+    {
+        auto compileOne = [&] (GLenum type, const char* src) -> GLuint
+        {
+            GLuint sh = gl.glCreateShader (type);
+            gl.glShaderSource (sh, 1, &src, nullptr);
+            gl.glCompileShader (sh);
+            GLint ok = 0;
+            gl.glGetShaderiv (sh, GL_COMPILE_STATUS, &ok);
+            if (! ok)
+            {
+                char log[1024] {};
+                gl.glGetShaderInfoLog (sh, sizeof (log), nullptr, log);
+                std::printf ("FAIL [%s]: shader compile error: %s\n", tag, log);
+                gl.glDeleteShader (sh);
+                return 0;
+            }
+            return sh;
+        };
+        GLuint vs = compileOne (GL_VERTEX_SHADER, vsSrc);
+        GLuint fs = compileOne (GL_FRAGMENT_SHADER, fsSrc);
+        if (! vs || ! fs) return 0;
+        GLuint p = gl.glCreateProgram();
+        gl.glAttachShader (p, vs);
+        gl.glAttachShader (p, fs);
+        gl.glLinkProgram (p);
+        gl.glDeleteShader (vs);
+        gl.glDeleteShader (fs);
+        GLint ok = 0;
+        gl.glGetProgramiv (p, GL_LINK_STATUS, &ok);
+        if (! ok)
+        {
+            char log[1024] {};
+            gl.glGetProgramInfoLog (p, sizeof (log), nullptr, log);
+            std::printf ("FAIL [%s]: link error: %s\n", tag, log);
+            gl.glDeleteProgram (p);
+            return 0;
+        }
+        return p;
+    };
+
+    // Exact production GlDirectRenderer.h shaders
+    constexpr const char* kDirectVs =
+        "#version 120\n"
+        "attribute vec2 position;\n"
+        "attribute vec4 colour;\n"
+        "uniform vec4 transform;\n"
+        "uniform vec4 ndcScale;\n"
+        "uniform float snapMode;\n"
+        "varying vec4 vColour;\n"
+        "void main() {\n"
+        "  vec2 px = position * transform.xy + transform.zw;\n"
+        "  if (snapMode > 0.5) px = floor(px) + vec2(0.5);\n"
+        "  gl_Position = vec4(px * ndcScale.xy + ndcScale.zw, 0.0, 1.0);\n"
+        "  vColour = colour;\n"
+        "}\n";
+    constexpr const char* kDirectFs =
+        "#version 120\n"
+        "varying vec4 vColour;\n"
+        "void main() { gl_FragColor = vColour; }\n";
+
+    constexpr const char* kTexVs =
+        "#version 120\n"
+        "attribute vec2 position;\n"
+        "attribute vec2 texCoord;\n"
+        "uniform vec4 transform;\n"
+        "uniform vec4 ndcScale;\n"
+        "varying vec2 vUv;\n"
+        "void main() {\n"
+        "  vec2 px = position * transform.xy + transform.zw;\n"
+        "  gl_Position = vec4(px * ndcScale.xy + ndcScale.zw, 0.0, 1.0);\n"
+        "  vUv = texCoord;\n"
+        "}\n";
+    constexpr const char* kTexFs =
+        "#version 120\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D tex;\n"
+        "void main() { gl_FragColor = texture2D(tex, vUv); }\n";
+
+    constexpr const char* kFxFs =
+        "#version 120\n"
+        "varying vec2 vUv;\n"
+        "uniform vec4 fxParams;\n"
+        "uniform vec4 fxTint;\n"
+        "uniform vec2 fxRectSize;\n"
+        "void main() {\n"
+        "  vec3 rgb = vec3(0.0);\n"
+        "  float alpha = 0.0;\n"
+        "  if (fxParams.x > 0.001 || fxParams.y > 0.001) {\n"
+        "    float pitch = max(2.0, fxTint.a);\n"
+        "    float row = floor(vUv.y * fxRectSize.y);\n"
+        "    float scan = (mod(row, pitch) >= 1.0) ? fxParams.x : 0.0;\n"
+        "    vec2 d = (vUv - vec2(0.5)) * 2.0;\n"
+        "    float vig = clamp((dot(d, d) - 0.50) * 0.72, 0.0, 1.0) * fxParams.y;\n"
+        "    alpha = clamp(scan + vig, 0.0, 0.38);\n"
+        "  }\n"
+        "  if (fxParams.z > 0.001) {\n"
+        "    float band = clamp(1.0 - vUv.y / 0.40, 0.0, 1.0);\n"
+        "    float dx = (vUv.x - 0.5) * 2.0;\n"
+        "    float xCurve = 1.0 - 0.18 * dx * dx;\n"
+        "    float dome = band * band * xCurve * fxParams.z;\n"
+        "    float topEdge = (vUv.y * fxRectSize.y < 1.25) ? (fxParams.z * 0.90) : 0.0;\n"
+        "    float sheenA = clamp(dome + topEdge, 0.0, 0.30);\n"
+        "    rgb = mix(rgb, vec3(1.0), sheenA / max(alpha + sheenA, 0.0001));\n"
+        "    alpha = clamp(alpha + sheenA * (1.0 - alpha), 0.0, 0.45);\n"
+        "  }\n"
+        "  if (fxParams.w > 0.001) {\n"
+        "    vec2 px = vUv * fxRectSize;\n"
+        "    float edgeDist = min(min(px.x, fxRectSize.x - px.x), min(px.y, fxRectSize.y - px.y));\n"
+        "    float rim = exp(-max(edgeDist, 0.0) * 0.48) * fxParams.w;\n"
+        "    float rimA = clamp(rim, 0.0, 0.28);\n"
+        "    rgb = mix(rgb, fxTint.rgb, rimA / max(alpha + rimA, 0.0001));\n"
+        "    alpha = clamp(alpha + rimA * (1.0 - alpha), 0.0, 0.45);\n"
+        "  }\n"
+        "  if (alpha <= 0.001) discard;\n"
+        "  gl_FragColor = vec4(rgb, alpha);\n"
+        "}\n";
+
+    constexpr const char* kOpVs =
+        "#version 120\n"
+        "attribute vec2 aPos;\n"
+        "void main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    constexpr const char* kOpFs =
+        "#version 120\n"
+        "void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0); }\n";
+
+    GLuint directProg = compileAndLink (kDirectVs, kDirectFs, "GlDirect");
+    GLuint texProg    = compileAndLink (kTexVs,    kTexFs,    "GlDirectTex");
+    GLuint fxProg     = compileAndLink (kTexVs,    kFxFs,     "GlSkinFx");
+    GLuint opProg     = compileAndLink (kOpVs,     kOpFs,     "GlOpacityPass");
+    if (! directProg || ! texProg || ! fxProg || ! opProg)
+        return false;
+
+    const GLint dPos = gl.glGetAttribLocation (directProg, "position");
+    const GLint dCol = gl.glGetAttribLocation (directProg, "colour");
+    const GLint dXfm = gl.glGetUniformLocation (directProg, "transform");
+    const GLint dNdc = gl.glGetUniformLocation (directProg, "ndcScale");
+    const GLint dSnp = gl.glGetUniformLocation (directProg, "snapMode");
+
+    const GLint tPos = gl.glGetAttribLocation (texProg, "position");
+    const GLint tUv  = gl.glGetAttribLocation (texProg, "texCoord");
+    const GLint tXfm = gl.glGetUniformLocation (texProg, "transform");
+    const GLint tNdc = gl.glGetUniformLocation (texProg, "ndcScale");
+    const GLint tTex = gl.glGetUniformLocation (texProg, "tex");
+
+    const GLint fPos = gl.glGetAttribLocation (fxProg, "position");
+    const GLint fUv  = gl.glGetAttribLocation (fxProg, "texCoord");
+    const GLint fXfm = gl.glGetUniformLocation (fxProg, "transform");
+    const GLint fNdc = gl.glGetUniformLocation (fxProg, "ndcScale");
+    const GLint fPar = gl.glGetUniformLocation (fxProg, "fxParams");
+    const GLint fTnt = gl.glGetUniformLocation (fxProg, "fxTint");
+    const GLint fSz  = gl.glGetUniformLocation (fxProg, "fxRectSize");
+
+    const GLint oPos = gl.glGetAttribLocation (opProg, "aPos");
+
+    // Exact 9 GL-direct module logical rects from user's Y2Kmeter.settings layout
+    struct GlModSpec
+    {
+        const char* name;
+        int x, y, w, h;
+        int baseVerts;      // typical vertex count on pinkXP/modern
+        bool usesSsaa;      // 2x SSAA logical FBO (oscilloscope/phase/stereo_field)
+        bool hasGlowMul;    // strokeGlowPass multiplies vertices on neon/crt
+    };
+    const GlModSpec mods[9] = {
+        { "spectrum",      0,    320, 1072, 288,  14000, false, true  },
+        { "waveform",      1072, 320, 768,  288,  18000, false, true  },
+        { "osc_wave",      1840, 320, 720,  288,  32000, true,  true  },
+        { "osc_xy",        1840, 608, 432,  344,  28000, true,  true  },
+        { "phase",         1384, 608, 456,  344,  24000, true,  true  },
+        { "spectrogram3d", 720,  608, 664,  344,  48000, false, false },
+        { "spectrogram",   0,    608, 720,  344,    600, false, false },
+        { "stereo_map",    616,  952, 664,  376,  12000, false, true  },
+        { "stereo_field",  0,    952, 616,  376,  28000, true,  true  },
+    };
+
+    struct SkinGpuCfg
+    {
+        const char* name;
+        float glowVertMul;
+        float scanAlpha, vigAlpha, sheenAlpha, rimAlpha;
+        bool pixelSnapped;
+    };
+    const SkinGpuCfg skins[6] = {
+        { "0:Pixel XP",          1.00f, 0.000f, 0.00f, 0.00f, 0.00f, true  },
+        { "1:Millennium Chrome", 1.15f, 0.000f, 0.00f, 0.00f, 0.00f, false },
+        { "2:Modern Minimal",    1.05f, 0.000f, 0.00f, 0.00f, 0.00f, false },
+        { "3:Frosted Glass",     1.20f, 0.000f, 0.00f, 0.12f, 0.00f, false },
+        { "4:Neon Cyber",        2.40f, 0.000f, 0.00f, 0.00f, 0.14f, false },
+        { "5:CRT Terminal",      2.00f, 0.085f, 0.24f, 0.00f, 0.00f, true  },
+    };
+
+    // Create 1 reusable 2x SSAA FBO (max SSAA module: 720x376 -> 1440x752) + VAO/VBOs
+    GLuint vao = 0, vbo = 0, quadVbo = 0, opVao = 0, opVbo = 0, ssaaFbo = 0, ssaaTex = 0;
+    gl.glGenVertexArrays (1, &vao);
+    gl.glGenBuffers (1, &vbo);
+    gl.glGenBuffers (1, &quadVbo);
+    gl.glGenVertexArrays (1, &opVao);
+    gl.glGenBuffers (1, &opVbo);
+    {
+        static constexpr float kTri[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+        gl.glBindVertexArray (opVao);
+        gl.glBindBuffer (GL_ARRAY_BUFFER, opVbo);
+        gl.glBufferData (GL_ARRAY_BUFFER, sizeof (kTri), kTri, GL_STATIC_DRAW);
+        gl.glEnableVertexAttribArray ((GLuint) oPos);
+        gl.glVertexAttribPointer ((GLuint) oPos, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
+        gl.glBindVertexArray (0);
+    }
+
+    constexpr int kSsaaMaxW = 1440, kSsaaMaxH = 752;
+    glGenTextures (1, &ssaaTex);
+    glBindTexture (GL_TEXTURE_2D, ssaaTex);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, kSsaaMaxW, kSsaaMaxH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    gl.glGenFramebuffers (1, &ssaaFbo);
+    gl.glBindFramebuffer (GL_FRAMEBUFFER, ssaaFbo);
+    gl.glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ssaaTex, 0);
+    if (gl.glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        std::printf ("FAIL: SSAA FBO incomplete\n");
+        return false;
+    }
+
+    // Pre-generate deterministic vertex buffer (max ~100k verts x 6 floats = 2.4MB)
+    std::vector<float> geomBuf (100000u * 6u);
+    for (size_t i = 0; i < 100000u; ++i)
+    {
+        const float fx = (float) (i % 700);
+        const float fy = 40.0f + (float) ((i * 7u) % 240);
+        geomBuf[i * 6 + 0] = fx;
+        geomBuf[i * 6 + 1] = fy;
+        geomBuf[i * 6 + 2] = 0.95f;
+        geomBuf[i * 6 + 3] = 0.25f;
+        geomBuf[i * 6 + 4] = 0.72f;
+        geomBuf[i * 6 + 5] = 0.75f;
+    }
+
+    const float dpiScale = (float) physW / (float) logW;
+    GLsizeiptr vboCap = 0;
+
+    std::printf ("  %-21s %-12s | %8s %8s | %8s %8s | %8s | %s\n",
+                 "Skin", "Backdrop", "CPU mean", "CPU p95", "GPU mean", "GPU p95", "VBO MB/f", "FxPass");
+
+    for (const auto& sk : skins)
+    {
+        for (int bMode = 0; bMode < 2; ++bMode)
+        {
+            const bool isTransp = (bMode == 1);
+            const bool hasFx = (! isTransp) && (sk.scanAlpha > 0.0f || sk.vigAlpha > 0.0f || sk.sheenAlpha > 0.0f || sk.rimAlpha > 0.0f);
+
+            std::vector<double> cpuMs, gpuMs;
+            cpuMs.reserve (120);
+            gpuMs.reserve (120);
+            size_t frameBytes = 0;
+
+            for (int f = 0; f < 140; ++f)
+            {
+                LARGE_INTEGER t0, t1;
+                QueryPerformanceCounter (&t0);
+                gl.glBeginQuery (GL_TIME_ELAPSED, timerQuery);
+
+                gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                glViewport (0, 0, physW, physH);
+                glClearColor (0.0f, 0.0f, 0.0f, isTransp ? 0.0f : 1.0f);
+                glClear (GL_COLOR_BUFFER_BIT);
+                glEnable (GL_BLEND);
+                gl.glBlendEquationSeparate (GL_FUNC_ADD, GL_FUNC_ADD);
+                gl.glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+                size_t bytesThisFrame = 0;
+                for (int m = 0; m < 9; ++m)
+                {
+                    const auto& md = mods[m];
+                    const int verts = ((int) ((float) md.baseVerts * (md.hasGlowMul ? sk.glowVertMul : 1.0f)) / 3) * 3;
+                    const GLsizeiptr vBytes = (GLsizeiptr) verts * 24;
+                    bytesThisFrame += (size_t) vBytes;
+
+                    gl.glBindVertexArray (vao);
+                    gl.glBindBuffer (GL_ARRAY_BUFFER, vbo);
+                    if (vBytes > vboCap) vboCap = vBytes;
+                    gl.glBufferData (GL_ARRAY_BUFFER, vboCap, nullptr, GL_STREAM_DRAW);
+                    gl.glBufferSubData (GL_ARRAY_BUFFER, 0, vBytes, geomBuf.data());
+                    gl.glEnableVertexAttribArray ((GLuint) dPos);
+                    gl.glVertexAttribPointer ((GLuint) dPos, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+                    gl.glEnableVertexAttribArray ((GLuint) dCol);
+                    gl.glVertexAttribPointer ((GLuint) dCol, 4, GL_FLOAT, GL_FALSE, 24, (const void*) 8);
+
+                    gl.glUseProgram (directProg);
+                    if (md.usesSsaa)
+                    {
+                        const int fw = md.w * 2, fh = md.h * 2;
+                        gl.glBindFramebuffer (GL_FRAMEBUFFER, ssaaFbo);
+                        glViewport (0, 0, fw, fh);
+                        if (isTransp) { glClearColor (0, 0, 0, 0); glClear (GL_COLOR_BUFFER_BIT); }
+                        gl.glUniform4f (dNdc, 2.0f / (float) fw, 2.0f / (float) fh, -1.0f, -1.0f);
+                        gl.glUniform4f (dXfm, 2.0f, -2.0f, 0.0f, (float) fh);
+                        gl.glUniform1f (dSnp, 0.0f);
+                        glDrawArrays (GL_TRIANGLES, 0, verts);
+
+                        if (isTransp)
+                        {
+                            gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                            glViewport (0, 0, physW, physH);
+                            gl.glActiveTexture (GL_TEXTURE0);
+                            glBindTexture (GL_TEXTURE_2D, ssaaTex);
+                            gl.glUseProgram (texProg);
+                            gl.glUniform1i (tTex, 0);
+                            gl.glUniform4f (tNdc, 2.0f / (float) physW, 2.0f / (float) physH, -1.0f, -1.0f);
+                            gl.glUniform4f (tXfm, dpiScale, -dpiScale, (float) md.x * dpiScale, (float) physH - (float) md.y * dpiScale);
+                            const float uMax = (float) fw / (float) kSsaaMaxW;
+                            const float vMax = (float) fh / (float) kSsaaMaxH;
+                            const float q[24] = {
+                                0, 0, 0, vMax,  (float) md.w, 0, uMax, vMax,  0, (float) md.h, 0, 0,
+                                (float) md.w, 0, uMax, vMax,  (float) md.w, (float) md.h, uMax, 0,  0, (float) md.h, 0, 0
+                            };
+                            gl.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
+                            gl.glBufferData (GL_ARRAY_BUFFER, sizeof (q), q, GL_DYNAMIC_DRAW);
+                            gl.glEnableVertexAttribArray ((GLuint) tPos);
+                            gl.glVertexAttribPointer ((GLuint) tPos, 2, GL_FLOAT, GL_FALSE, 16, nullptr);
+                            gl.glEnableVertexAttribArray ((GLuint) tUv);
+                            gl.glVertexAttribPointer ((GLuint) tUv, 2, GL_FLOAT, GL_FALSE, 16, (const void*) 8);
+                            gl.glBlendFuncSeparate (GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                            glDrawArrays (GL_TRIANGLES, 0, 6);
+                            gl.glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                        }
+                        else
+                        {
+                            gl.glBindFramebuffer (GL_READ_FRAMEBUFFER, ssaaFbo);
+                            gl.glBindFramebuffer (GL_DRAW_FRAMEBUFFER, mainFbo);
+                            const int dx0 = (int) ((float) md.x * dpiScale);
+                            const int dy1 = physH - (int) ((float) md.y * dpiScale);
+                            const int dx1 = (int) ((float) (md.x + md.w) * dpiScale);
+                            const int dy0 = physH - (int) ((float) (md.y + md.h) * dpiScale);
+                            gl.glBlitFramebuffer (0, 0, fw, fh, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                            gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                        }
+                    }
+                    else
+                    {
+                        gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                        glViewport (0, 0, physW, physH);
+                        gl.glUniform4f (dNdc, 2.0f / (float) physW, 2.0f / (float) physH, -1.0f, -1.0f);
+                        gl.glUniform4f (dXfm, dpiScale, -dpiScale, (float) md.x * dpiScale, (float) physH - (float) md.y * dpiScale);
+                        gl.glUniform1f (dSnp, sk.pixelSnapped ? 1.0f : 0.0f);
+                        glDrawArrays (GL_TRIANGLES, 0, verts);
+                    }
+
+                    if (hasFx)
+                    {
+                        gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                        glViewport (0, 0, physW, physH);
+                        gl.glUseProgram (fxProg);
+                        gl.glUniform4f (fNdc, 2.0f / (float) physW, 2.0f / (float) physH, -1.0f, -1.0f);
+                        gl.glUniform4f (fXfm, dpiScale, -dpiScale, (float) md.x * dpiScale, (float) physH - (float) md.y * dpiScale);
+                        gl.glUniform4f (fPar, sk.scanAlpha, sk.vigAlpha, sk.sheenAlpha, sk.rimAlpha);
+                        gl.glUniform4f (fTnt, 0.96f, 0.27f, 0.62f, 2.0f);
+                        gl.glUniform2f (fSz, (float) md.w, (float) md.h);
+                        const float q[24] = {
+                            0, 0, 0, 0,  (float) md.w, 0, 1, 0,  0, (float) md.h, 0, 1,
+                            (float) md.w, 0, 1, 0,  (float) md.w, (float) md.h, 1, 1,  0, (float) md.h, 0, 1
+                        };
+                        gl.glBindBuffer (GL_ARRAY_BUFFER, quadVbo);
+                        gl.glBufferData (GL_ARRAY_BUFFER, sizeof (q), q, GL_DYNAMIC_DRAW);
+                        gl.glEnableVertexAttribArray ((GLuint) fPos);
+                        gl.glVertexAttribPointer ((GLuint) fPos, 2, GL_FLOAT, GL_FALSE, 16, nullptr);
+                        gl.glEnableVertexAttribArray ((GLuint) fUv);
+                        gl.glVertexAttribPointer ((GLuint) fUv, 2, GL_FLOAT, GL_FALSE, 16, (const void*) 8);
+                        glDrawArrays (GL_TRIANGLES, 0, 6);
+                    }
+                }
+
+                if (isTransp)
+                {
+                    gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+                    gl.glBlendColor (0.0f, 0.0f, 0.0f, 0.65f);
+                    gl.glBlendFuncSeparate (GL_ZERO, GL_CONSTANT_ALPHA, GL_ZERO, GL_CONSTANT_ALPHA);
+                    gl.glUseProgram (opProg);
+                    gl.glBindVertexArray (opVao);
+                    glDrawArrays (GL_TRIANGLES, 0, 3);
+                    gl.glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                }
+
+                gl.glEndQuery (GL_TIME_ELAPSED);
+                QueryPerformanceCounter (&t1);
+                GLuint64 gpuNs = 0;
+                gl.glGetQueryObjectui64v (timerQuery, GL_QUERY_RESULT, &gpuNs);
+
+                if (f >= 20)
+                {
+                    cpuMs.push_back (qpcMs (t0, t1, freq));
+                    gpuMs.push_back ((double) gpuNs * 1e-6);
+                }
+                frameBytes = bytesThisFrame;
+            }
+
+            const auto cs = summarize (cpuMs);
+            const auto gs = summarize (gpuMs);
+            std::printf ("  %-21s %-12s | %6.3fms %6.3fms | %6.3fms %6.3fms | %6.2fMB | %s\n",
+                         sk.name, isTransp ? "Transp(0.65)" : "Normal",
+                         cs.mean, cs.p95, gs.mean, gs.p95,
+                         (double) frameBytes / (1024.0 * 1024.0),
+                         hasFx ? "9xSkinFx" : (isTransp ? "OpacityPass" : "None"));
+        }
+    }
+
+    // 6B: Direct A/B benchmark of GlOpacityPass state guard (Legacy 17x glGet* vs New zero-glGet*)
+    //     + GL_UNPACK_ALIGNMENT/ROW_LENGTH query overhead
+    std::vector<double> legOpMs, newOpMs;
+    legOpMs.reserve (300); newOpMs.reserve (300);
+    gl.glBindFramebuffer (GL_FRAMEBUFFER, mainFbo);
+    glViewport (0, 0, physW, physH);
+    for (int f = 0; f < 350; ++f)
+    {
+        LARGE_INTEGER a0, a1, a2;
+        QueryPerformanceCounter (&a0);
+        // Legacy: 17 synchronous glGet*/glIsEnabled + draw + restore (x2 for Editor + floating window)
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            GLint pFbo=0, pVao=0, pVbo=0, pPrg=0, pSR=0, pDR=0, pSA=0, pDA=0, pER=0, pEA=0;
+            GLfloat pBC[4] {}; GLboolean pCM[4] {};
+            glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &pFbo);
+            glGetIntegerv (GL_VERTEX_ARRAY_BINDING, &pVao);
+            glGetIntegerv (GL_ARRAY_BUFFER_BINDING, &pVbo);
+            glGetIntegerv (GL_CURRENT_PROGRAM, &pPrg);
+            glGetIntegerv (GL_BLEND_SRC_RGB, &pSR);
+            glGetIntegerv (GL_BLEND_DST_RGB, &pDR);
+            glGetIntegerv (GL_BLEND_SRC_ALPHA, &pSA);
+            glGetIntegerv (GL_BLEND_DST_ALPHA, &pDA);
+            glGetIntegerv (GL_BLEND_EQUATION_RGB, &pER);
+            glGetIntegerv (GL_BLEND_EQUATION_ALPHA, &pEA);
+            glGetFloatv   (GL_BLEND_COLOR, pBC);
+            const GLboolean pB = glIsEnabled (GL_BLEND);
+            const GLboolean pS = glIsEnabled (GL_SCISSOR_TEST);
+            const GLboolean pD = glIsEnabled (GL_DEPTH_TEST);
+            const GLboolean pC = glIsEnabled (GL_CULL_FACE);
+            const GLboolean pG = glIsEnabled (GL_FRAMEBUFFER_SRGB);
+            glGetBooleanv (GL_COLOR_WRITEMASK, pCM);
+
+            glEnable (GL_BLEND);
+            gl.glBlendEquationSeparate (GL_FUNC_ADD, GL_FUNC_ADD);
+            gl.glBlendColor (0, 0, 0, 0.65f);
+            gl.glBlendFuncSeparate (GL_ZERO, GL_CONSTANT_ALPHA, GL_ZERO, GL_CONSTANT_ALPHA);
+            gl.glUseProgram (opProg);
+            gl.glBindVertexArray (opVao);
+            glDrawArrays (GL_TRIANGLES, 0, 3);
+
+            gl.glBindFramebuffer (GL_DRAW_FRAMEBUFFER, (GLuint) pFbo);
+            gl.glBindVertexArray ((GLuint) pVao);
+            gl.glBindBuffer (GL_ARRAY_BUFFER, (GLuint) pVbo);
+            gl.glUseProgram ((GLuint) pPrg);
+            if (pB) glEnable (GL_BLEND); else glDisable (GL_BLEND);
+            if (pS) glEnable (GL_SCISSOR_TEST); else glDisable (GL_SCISSOR_TEST);
+            if (pD) glEnable (GL_DEPTH_TEST); else glDisable (GL_DEPTH_TEST);
+            if (pC) glEnable (GL_CULL_FACE); else glDisable (GL_CULL_FACE);
+            if (pG) glEnable (GL_FRAMEBUFFER_SRGB); else glDisable (GL_FRAMEBUFFER_SRGB);
+            gl.glBlendColor (pBC[0], pBC[1], pBC[2], pBC[3]);
+            gl.glBlendFuncSeparate ((GLenum) pSR, (GLenum) pDR, (GLenum) pSA, (GLenum) pDA);
+            gl.glBlendEquationSeparate ((GLenum) pER, (GLenum) pEA);
+            glColorMask (pCM[0], pCM[1], pCM[2], pCM[3]);
+        }
+        QueryPerformanceCounter (&a1);
+        // New: zero glGet* readbacks, clean minimal state set + restore
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            glDisable (GL_SCISSOR_TEST);
+            glDisable (GL_DEPTH_TEST);
+            glDisable (GL_CULL_FACE);
+            glDisable (GL_FRAMEBUFFER_SRGB);
+            glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glEnable (GL_BLEND);
+            gl.glBlendEquationSeparate (GL_FUNC_ADD, GL_FUNC_ADD);
+            gl.glBlendColor (0, 0, 0, 0.65f);
+            gl.glBlendFuncSeparate (GL_ZERO, GL_CONSTANT_ALPHA, GL_ZERO, GL_CONSTANT_ALPHA);
+            gl.glUseProgram (opProg);
+            gl.glBindVertexArray (opVao);
+            glDrawArrays (GL_TRIANGLES, 0, 3);
+            gl.glBindVertexArray (0);
+            gl.glUseProgram (0);
+            gl.glBlendColor (0, 0, 0, 0);
+            gl.glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        QueryPerformanceCounter (&a2);
+        if (f >= 50)
+        {
+            legOpMs.push_back (qpcMs (a0, a1, freq));
+            newOpMs.push_back (qpcMs (a1, a2, freq));
+        }
+    }
+    const auto lo = summarize (legOpMs);
+    const auto no = summarize (newOpMs);
+    std::printf ("  [GlOpacityPass 2x/frame State Guard A/B (CPU submit)]\n");
+    std::printf ("    Legacy (17x glGet*/glIsEnabled) : mean=%.4fms p95=%.4fms\n", lo.mean, lo.p95);
+    std::printf ("    New    (0 glGet* minimal)       : mean=%.4fms p95=%.4fms (%.2fx faster)\n",
+                 no.mean, no.p95, no.mean > 0.0 ? lo.mean / no.mean : 0.0);
+
+    const GLenum err = glGetError();
+    std::printf ("  All-6-Skins GPU GL Error Check    : 0x%X (%s)\n", (unsigned) err, err == GL_NO_ERROR ? "OK" : "ERROR");
+
+    gl.glDeleteFramebuffers (1, &ssaaFbo);
+    glDeleteTextures (1, &ssaaTex);
+    gl.glDeleteBuffers (1, &vbo);
+    gl.glDeleteBuffers (1, &quadVbo);
+    gl.glDeleteBuffers (1, &opVbo);
+    gl.glDeleteVertexArrays (1, &vao);
+    gl.glDeleteVertexArrays (1, &opVao);
+    gl.glDeleteProgram (directProg);
+    gl.glDeleteProgram (texProg);
+    gl.glDeleteProgram (fxProg);
+    gl.glDeleteProgram (opProg);
+    return err == GL_NO_ERROR;
+}
+
 } // namespace
 
 int main()
@@ -1425,6 +1991,8 @@ int main()
     const GLenum endErr = glGetError();
     std::printf ("GL Error Check: 0x%X (%s)\n", (unsigned) endErr, endErr == GL_NO_ERROR ? "OK" : "ERROR");
 
+    const bool gpuAllSkinsOk = runAllSkinsGpuAndOpacityPassBench (gl, fbo, timerQuery, kPhysW, kPhysH, kLogW, kLogH, freq);
+
     gl.glDeleteQueries (1, &timerQuery);
     gl.glDeleteBuffers (1, &vbo);
     gl.glDeleteBuffers (1, &ebo);
@@ -1443,7 +2011,7 @@ int main()
     runWin32D2DEmojiPrebakeBench (freq);
     runNeonCyberOscilloscopeBench (freq);
 
-    if (endErr != GL_NO_ERROR)
+    if (endErr != GL_NO_ERROR || ! gpuAllSkinsOk)
         return 1;
     std::printf ("\nBENCH_OK\n");
     return 0;

@@ -21,6 +21,7 @@
 #include "source/ui/VBlankPacer.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/MilkdropPresetIndex.h"
+#include "source/ui/PerlerBeadRaster.h"
 #include "source/ui/modules/OscilloscopeGeom.h"
 #include "source/analysis/OscilloscopeSync.h"
 #include "source/ui/toys/ToyGlTypes.h"
@@ -827,6 +828,200 @@ void testOscilloscopeSync()
     testPitch (440.0, 0.8, 2048, 6, "40ms lag burst (2048/call) 440Hz lossless + pitch lock");
 }
 
+// ----------------------------------------------------------
+// 8. PerlerBeadRaster tests (hollow ring SDF, premul BGRA, fractional DPI)
+// ----------------------------------------------------------
+void testPerlerBeadRaster()
+{
+    std::printf ("[PerlerBeadRaster: SDF hollow ring, premul BGRA, fractional DPI]\n");
+    using namespace y2k::perler;
+
+    // 1) Radii formulas match drawPerlerImageAsBeads exactly
+    {
+        const auto r2 = computeBeadRadii (2, 1.0f);
+        checkNear (r2.outerR, 1.0, 1e-5, "cs=2 solid outerR=1.0");
+        checkNear (r2.innerR, 0.0, 1e-5, "cs=2 solid innerR=0.0");
+
+        const auto r4 = computeBeadRadii (4, 1.5f);
+        checkNear (r4.outerR, 3.0, 1e-5, "cs=4 @ 1.5x outerR=3.0");
+        checkNear (r4.innerR, 1.5, 1e-5, "cs=4 @ 1.5x innerR=1.5 (min 1px logical)");
+
+        const auto r12 = computeBeadRadii (12, 2.0f);
+        checkNear (r12.outerR, 12.0, 1e-5, "cs=12 @ 2.0x outerR=12.0");
+        checkNear (r12.innerR,  4.8, 1e-5, "cs=12 @ 2.0x innerR=4.8 (20%)");
+
+        const auto rBad = computeBeadRadii (6, -2.0f);
+        checkNear (rBad.outerR, 3.0, 1e-5, "invalid scale falls back to 1.0x");
+    }
+
+    // 2) Hollow center == 0, ring body == 255, outer corners == 0 across scales
+    for (float sc : { 1.0f, 1.25f, 1.5f, 2.0f })
+    {
+        for (int cs : { 4, 8, 12 })
+        {
+            const BeadMask m = buildCenteredBeadMask (cs, sc);
+            CHECK (m.width > 0 && m.height == m.width, "bead mask square and non-empty");
+            const float cx = (float) cs * sc * 0.5f;
+            const auto radii = computeBeadRadii (cs, sc);
+
+            // Outer corners: strictly 0 when inscribed-circle corner clearance >= 0.875px (outerR >= 3.0),
+            // and light AA (<64) for tiny 4px/5px cells where the circle legitimately touches (0.875,0.875).
+            if (radii.outerR >= 3.0f)
+            {
+                CHECK (m.at (0, 0) == 0u, "top-left corner alpha == 0");
+                CHECK (m.at (m.width - 1, 0) == 0u, "top-right corner alpha == 0");
+                CHECK (m.at (0, m.height - 1) == 0u, "bottom-left corner alpha == 0");
+                CHECK (m.at (m.width - 1, m.height - 1) == 0u, "bottom-right corner alpha == 0");
+            }
+            else
+            {
+                // For 4px/5px cells, inscribed circle occupies 78.5% of box -> corner pixels have <= 6/16 (96) coverage
+                CHECK (m.at (0, 0) < 128u && m.at (m.width - 1, m.height - 1) < 128u,
+                       "tiny-cell corner alpha stays partial AA (<128)");
+            }
+
+            // Hollow center pixel alpha == 0 whenever innerR >= 1.35 phys px (all 4x4 subpixels strictly inside hole)
+            if (radii.innerR >= 1.35f)
+            {
+                const int ic = (int) std::floor (cx);
+                CHECK (m.at (ic, ic) == 0u, "hollow center pixel alpha == 0");
+            }
+
+            // Ring body midpoint strictly opaque (alpha == 255) when ring thickness >= 1.8 phys px
+            if ((radii.outerR - radii.innerR) >= 1.8f)
+            {
+                const float rMid = 0.5f * (radii.innerR + radii.outerR);
+                const int rx = (int) std::floor (cx + rMid);
+                const int ry = (int) std::floor (cx);
+                CHECK (m.at (rx, ry) == 255u, "ring body midpoint alpha == 255");
+            }
+            else
+            {
+                // Even for small cs=4@1.0x, ring body must have strong coverage
+                uint8_t maxA = 0u;
+                for (uint8_t a : m.alpha) maxA = std::max (maxA, a);
+                CHECK (maxA >= 192u, "small bead ring still strongly visible");
+            }
+        }
+    }
+
+    // 3) Little-endian BGRA channel layout matching JUCE SoftwareImageType PixelARGB + premul invariant
+    {
+        const std::uint32_t px = packPremulARGB (0xE0u, 0x80u, 0x40u, 0x80u);
+        const auto* bytes = reinterpret_cast<const std::uint8_t*> (&px);
+        // Little-endian x86_64: byte[0]=B, byte[1]=G, byte[2]=R, byte[3]=A
+        const std::uint32_t expA = 0x80u;
+        const std::uint32_t expR = (0xE0u * expA + 127u) / 255u;
+        const std::uint32_t expG = (0x80u * expA + 127u) / 255u;
+        const std::uint32_t expB = (0x40u * expA + 127u) / 255u;
+        CHECK (bytes[0] == expB && bytes[1] == expG && bytes[2] == expR && bytes[3] == expA,
+               "packPremulARGB little-endian memory order matches JUCE PixelARGB (B,G,R,A)");
+        CHECK (packPremulARGB (255u, 255u, 255u, 0u) == 0u, "alpha==0 packs to zero");
+
+        // Premul invariant r,g,b <= a across sweep + blendPremulOver
+        bool premulOk = true;
+        for (int a = 0; a <= 255; a += 17)
+        {
+            for (int c = 0; c <= 255; c += 51)
+            {
+                const std::uint32_t p = packPremulARGB ((uint8_t) c, (uint8_t) (255 - c), (uint8_t) ((c * 3) & 255), (uint8_t) a);
+                const std::uint32_t pa = (p >> 24) & 0xffu;
+                const std::uint32_t pr = (p >> 16) & 0xffu;
+                const std::uint32_t pg = (p >>  8) & 0xffu;
+                const std::uint32_t pb =  p        & 0xffu;
+                if (pr > pa || pg > pa || pb > pa) premulOk = false;
+
+                const std::uint32_t q = packPremulARGB (240u, 60u, 180u, (uint8_t) (255 - a));
+                const std::uint32_t bl = blendPremulOver (q, p);
+                const std::uint32_t ba = (bl >> 24) & 0xffu;
+                if (((bl >> 16) & 0xffu) > ba || ((bl >> 8) & 0xffu) > ba || (bl & 0xffu) > ba)
+                    premulOk = false;
+            }
+        }
+        CHECK (premulOk, "packPremulARGB & blendPremulOver preserve r,g,b <= a invariant");
+    }
+
+    // 4) Full grid rasterization (integer fast path + fractional 4x4 phase path) & partial-rect parity
+    struct GridCase { int cs; float sc; const char* tag; };
+    const GridCase cases[] = {
+        { 4, 1.0f,  "cs=4 @ 1.0x (int fast path)" },
+        { 4, 1.25f, "cs=4 @ 1.25x (int fast path)" },
+        { 4, 1.5f,  "cs=4 @ 1.5x (int fast path)" },
+        { 4, 2.0f,  "cs=4 @ 2.0x (int fast path)" },
+        { 5, 1.5f,  "cs=5 @ 1.5x (fractional 4x4 phase path)" },
+        { 7, 1.25f, "cs=7 @ 1.25x (fractional 4x4 phase path)" },
+    };
+    for (const auto& gc : cases)
+    {
+        constexpr int kCW = 12, kCH = 10;
+        std::vector<std::uint32_t> cells ((size_t) kCW * (size_t) kCH, 0u);
+        for (int cy = 0; cy < kCH; ++cy)
+            for (int cx = 0; cx < kCW; ++cx)
+                cells[(size_t) cy * kCW + cx] = ((cx == 0 && cy == 0) ? 0x00000000u : 0xFFEC4D85u);
+
+        const int physW = std::max (1, (int) std::ceil ((float) (kCW * gc.cs) * gc.sc));
+        const int physH = std::max (1, (int) std::ceil ((float) (kCH * gc.cs) * gc.sc));
+        const int stride = physW * 4 + 16; // test non-tight row stride padding!
+        std::vector<std::uint8_t> buf ((size_t) physH * (size_t) stride, 0xAAu);
+
+        rasterizeBeadGrid (cells.data(), kCW, kCH, gc.cs, gc.sc, buf.data(), physW, physH, stride, true);
+
+        bool allPremul = true;
+        int nonZeroPixels = 0;
+        for (int y = 0; y < physH; ++y)
+        {
+            const auto* row = reinterpret_cast<const std::uint32_t*> (buf.data() + (size_t) y * (size_t) stride);
+            for (int x = 0; x < physW; ++x)
+            {
+                const std::uint32_t p = row[x];
+                const std::uint32_t a = (p >> 24) & 0xffu;
+                const std::uint32_t r = (p >> 16) & 0xffu;
+                const std::uint32_t g = (p >>  8) & 0xffu;
+                const std::uint32_t b =  p        & 0xffu;
+                if (r > a || g > a || b > a) allPremul = false;
+                if (a > 0u) ++nonZeroPixels;
+            }
+        }
+        CHECK (allPremul, gc.tag);
+        CHECK (nonZeroPixels > 0, gc.tag);
+
+        // Transparent cell (0,0) center must remain alpha==0
+        const int c0x = (int) std::floor ((float) gc.cs * gc.sc * 0.5f);
+        const auto* row0 = reinterpret_cast<const std::uint32_t*> (buf.data() + (size_t) c0x * (size_t) stride);
+        CHECK (((row0[c0x] >> 24) & 0xffu) == 0u, "transparent cell (0,0) remains empty");
+
+        // Opaque cell (5,5) center hollow check when innerR >= 1.35 phys px
+        const auto radii = computeBeadRadii (gc.cs, gc.sc);
+        if (radii.innerR >= 1.35f)
+        {
+            const int hx = (int) std::floor ((5.5f * (float) gc.cs) * gc.sc);
+            const int hy = (int) std::floor ((5.5f * (float) gc.cs) * gc.sc);
+            const auto* hrow = reinterpret_cast<const std::uint32_t*> (buf.data() + (size_t) hy * (size_t) stride);
+            CHECK (((hrow[hx] >> 24) & 0xffu) == 0u, "rasterized opaque cell (5,5) center is hollow");
+        }
+
+        // Partial dirty-rect copy parity: extracting a sub-rect yields byte-identical pixels to full image
+        const int rx = physW / 4, ry = physH / 4, rw = physW / 2, rh = physH / 2;
+        std::vector<std::uint32_t> subA ((size_t) rw * (size_t) rh);
+        for (int y = 0; y < rh; ++y)
+        {
+            const auto* src = reinterpret_cast<const std::uint32_t*> (buf.data() + (size_t) (ry + y) * (size_t) stride) + rx;
+            std::memcpy (subA.data() + (size_t) y * (size_t) rw, src, (size_t) rw * 4u);
+        }
+        // Re-rasterize with clearFirst=false into a fresh zeroed buffer -> deterministic byte-exact match
+        std::vector<std::uint8_t> buf2 ((size_t) physH * (size_t) stride, 0u);
+        rasterizeBeadGrid (cells.data(), kCW, kCH, gc.cs, gc.sc, buf2.data(), physW, physH, stride, false);
+        bool subMatch = true;
+        for (int y = 0; y < rh; ++y)
+        {
+            const auto* src = reinterpret_cast<const std::uint32_t*> (buf2.data() + (size_t) (ry + y) * (size_t) stride) + rx;
+            if (std::memcmp (subA.data() + (size_t) y * (size_t) rw, src, (size_t) rw * 4u) != 0)
+                subMatch = false;
+        }
+        CHECK (subMatch, "deterministic partial-rect pixel equivalence");
+    }
+}
+
 } // namespace
 
 int main()
@@ -840,6 +1035,7 @@ int main()
     testMilkdropPresetIndex();
     testOscilloscopeGeom();
     testOscilloscopeSync();
+    testPerlerBeadRaster();
 
     if (gFailures == 0)
     {

@@ -59,6 +59,8 @@ VuMeterModule::VuMeterModule (AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]
     {
+        invalidateCaches();
+        settledSilent_ = false;
         repaint();
     });
 }
@@ -236,12 +238,32 @@ void VuMeterModule::advanceBallistics (float dt)
         ledLevelDb += aLed * (ledSrcDb - ledLevelDb);
     }
 
-    // 脉动相位（~0.9 秒一圈）
-    constexpr float omegaRadPerMs = juce::MathConstants<float>::twoPi / 900.0f;
-    pulsePhase += omegaRadPerMs * dt;
-    if (pulsePhase > juce::MathConstants<float>::twoPi)
-        pulsePhase -= juce::MathConstants<float>::twoPi;
+    // 脉动相位仅在信号灯开启且亮起时推进，静音期不触发无谓重绘
+    const bool  ledActive = (ledLevelDb > ledSignalDbfs);
+    if (showLed && ledActive)
+    {
+        constexpr float omegaRadPerMs = juce::MathConstants<float>::twoPi / 900.0f;
+        pulsePhase += omegaRadPerMs * dt;
+        if (pulsePhase > juce::MathConstants<float>::twoPi)
+            pulsePhase -= juce::MathConstants<float>::twoPi;
+    }
 
+    // 静音完全回落门控：指针、峰值保持与信号灯全部落回底噪以下后，仅画最后一次归底静帧，随后零重绘
+    const float floorDb       = minDisplayDb() - 0.5f;
+    const bool  needlesSilent = (displayedL <= floorDb && displayedR <= floorDb
+                                 && targetL <= floorDb && targetR <= floorDb);
+    const bool  peaksSilent   = ! peakHold
+                             || (peakHoldL <= floorDb && peakHoldR <= floorDb && peakHoldMono <= floorDb);
+    if (needlesSilent && peaksSilent && ! (showLed && ledActive))
+    {
+        if (settledSilent_)
+            return;
+        settledSilent_ = true;
+        repaintFrameContent();
+        return;
+    }
+
+    settledSilent_ = false;
     repaintFrameContent();
 }
 
@@ -457,7 +479,90 @@ juce::Colour VuMeterModule::vuAlertColour() const noexcept
     }
 }
 
+void VuMeterModule::invalidateCaches() noexcept
+{
+    staticDialPlate_         = {};
+    staticDialContent_       = {};
+    staticDialScale_         = 0.0f;
+    staticDialAppearanceGen_ = 0;
+    staticDialFontGen_       = 0;
+    paletteLutValid_         = false;
+}
+
+void VuMeterModule::ensurePaletteLut() const noexcept
+{
+    const auto appGen   = PinkXP::getAppearanceGeneration();
+    const int  mapInt   = (int) colorMap_;
+    const int  rangeInt = (int) scaleRange_;
+
+    if (paletteLutValid_
+        && paletteLutAppGen_ == appGen
+        && paletteLutMap_    == mapInt
+        && paletteLutRange_  == rangeInt
+        && paletteLutWarnDb_ == warnDbfs)
+    {
+        return;
+    }
+
+    const float minDb = minDisplayDb();
+    const float maxDb = maxDisplayDb();
+    const float span  = juce::jmax (1.0e-4f, maxDb - minDb);
+    const float safeMaxDb = warnDbfs - 1.0e-3f;
+
+    for (int i = 0; i < kPaletteLutSize; ++i)
+    {
+        const float t  = (float) i / (float) (kPaletteLutSize - 1);
+        const float db = juce::jmin (safeMaxDb, minDb + t * span);
+        paletteSafeDark_ [(size_t) i] = vuPaletteColourUncached (t, db, true);
+        paletteSafeLight_[(size_t) i] = vuPaletteColourUncached (t, db, false);
+    }
+
+    const float overSpan = juce::jmax (0.05f, maxDb - warnDbfs);
+    for (int i = 0; i < kOverLutSize; ++i)
+    {
+        const float ot = (float) i / (float) (kOverLutSize - 1);
+        const float db = warnDbfs + ot * overSpan;
+        const float t  = juce::jlimit (0.0f, 1.0f, (db - minDb) / span);
+        paletteOverDark_ [(size_t) i] = vuPaletteColourUncached (t, db, true);
+        paletteOverLight_[(size_t) i] = vuPaletteColourUncached (t, db, false);
+    }
+
+    paletteLutAppGen_ = appGen;
+    paletteLutMap_    = mapInt;
+    paletteLutRange_  = rangeInt;
+    paletteLutWarnDb_ = warnDbfs;
+    paletteLutValid_  = true;
+}
+
 juce::Colour VuMeterModule::vuPaletteColour (float t01, float dbVal, bool darkCanvas) const noexcept
+{
+    const float t     = juce::jlimit (0.0f, 1.0f, t01);
+    const float minDb = minDisplayDb();
+    const float maxDb = maxDisplayDb();
+    const float span  = juce::jmax (1.0e-4f, maxDb - minDb);
+
+    // 偏离量程直线的特例静态调用（如 (0.62, -8.0) 光晕色）直接求值，保持 100% 精确
+    if (std::abs (dbVal - (minDb + t * span)) > 0.15f)
+        return vuPaletteColourUncached (t01, dbVal, darkCanvas);
+
+    ensurePaletteLut();
+
+    if (dbVal >= warnDbfs)
+    {
+        const float overT = (maxDb > warnDbfs + 0.05f)
+                                ? juce::jlimit (0.0f, 1.0f, (dbVal - warnDbfs) / (maxDb - warnDbfs))
+                                : 0.0f;
+        const int idx = juce::jlimit (0, kOverLutSize - 1,
+                                      (int) std::lround (overT * (float) (kOverLutSize - 1)));
+        return darkCanvas ? paletteOverDark_[(size_t) idx] : paletteOverLight_[(size_t) idx];
+    }
+
+    const int idx = juce::jlimit (0, kPaletteLutSize - 1,
+                                  (int) std::lround (t * (float) (kPaletteLutSize - 1)));
+    return darkCanvas ? paletteSafeDark_[(size_t) idx] : paletteSafeLight_[(size_t) idx];
+}
+
+juce::Colour VuMeterModule::vuPaletteColourUncached (float t01, float dbVal, bool darkCanvas) const noexcept
 {
     const float t      = juce::jlimit (0.0f, 1.0f, t01);
     const float maxDb  = maxDisplayDb();
@@ -926,14 +1031,206 @@ void VuMeterModule::drawLed (juce::Graphics& g, juce::Rectangle<int> ledArea) co
     PinkXP::Craft::drawStatusLed (g, square, coreCol, hasSignal, allowGlow);
 }
 
+void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
+                                               juce::Rectangle<int> area,
+                                               float scale)
+{
+    if (content.isEmpty() || area.getWidth() < 40 || area.getHeight() < 40 || PinkXP::isChromaKeySkin())
+    {
+        staticDialPlate_ = {};
+        return;
+    }
+
+    const auto appGen        = PinkXP::getAppearanceGeneration();
+    const auto fontGen       = PinkXP::getFontGeneration();
+    const int  meterTypeInt  = (int) meterType_;
+    const int  needleInt     = (int) needleDialStyle_;
+    const int  barInt        = (int) barDialStyle_;
+    const int  mapInt        = (int) colorMap_;
+    const int  densityInt    = (int) barDensity_;
+    const int  finishInt     = (int) barFinish_;
+    const int  rangeInt      = (int) scaleRange_;
+    const int  channelInt    = (int) channelMode_;
+
+    if (staticDialPlate_.isValid()
+        && staticDialContent_       == content
+        && std::abs (staticDialScale_ - scale) < 1.0e-3f
+        && staticDialAppearanceGen_ == appGen
+        && staticDialFontGen_       == fontGen
+        && staticDialMeterType_     == meterTypeInt
+        && staticDialNeedleStyle_   == needleInt
+        && staticDialBarStyle_      == barInt
+        && staticDialColorMap_      == mapInt
+        && staticDialBarDensity_    == densityInt
+        && staticDialBarFinish_     == finishInt
+        && staticDialScaleRange_    == rangeInt
+        && staticDialWarnDbfs_      == warnDbfs
+        && staticDialBacklight_     == backlight_
+        && staticDialChannelMode_   == channelInt
+        && staticDialShowLed_       == showLed
+        && staticDialShowReadout_   == showReadout_)
+    {
+        return;
+    }
+
+    const int pw = juce::jmax (1, (int) std::ceil ((float) content.getWidth()  * scale));
+    const int ph = juce::jmax (1, (int) std::ceil ((float) content.getHeight() * scale));
+    const auto fmt = PinkXP::isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB;
+    juce::Image img (fmt, pw, ph, fmt == juce::Image::ARGB, juce::SoftwareImageType());
+
+    const bool linear = isLinearStyle();
+    dialGeom = DialGeom{};
+
+    {
+        juce::Graphics sg (img);
+        if (fmt == juce::Image::RGB)
+            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+        sg.addTransform (juce::AffineTransform::translation ((float) -content.getX(),
+                                                             (float) -content.getY())
+                             .scaled (scale));
+
+        PinkXP::Craft::fillPanelSurface (sg, content);
+
+        if (linear)
+        {
+            PinkXP::Craft::drawPanelWell (sg, area, PinkXP::content, PinkXP::WellKind::canvas);
+            switch (barDialStyle_)
+            {
+                case BarDialStyle::ledBlocks: drawBarLedBlocksDial (sg, area, RenderPass::staticOnly); break;
+                case BarDialStyle::ledLadder: drawBarLedLadderDial (sg, area, RenderPass::staticOnly); break;
+                case BarDialStyle::mirrored:  drawBarMirrorDial    (sg, area, RenderPass::staticOnly); break;
+                case BarDialStyle::minimal:   drawBarMinimalDial   (sg, area, RenderPass::staticOnly); break;
+                case BarDialStyle::studioBar:
+                default:                      drawBarStudioDial    (sg, area, RenderPass::staticOnly); break;
+            }
+        }
+        else
+        {
+            switch (needleDialStyle_)
+            {
+                case NeedleDialStyle::vintage:
+                    dialGeom.angleStart = -fanHalfAngle;
+                    dialGeom.angleEnd   = +fanHalfAngle;
+                    drawNeedleVintageDial (sg, area);
+                    break;
+                case NeedleDialStyle::dualArc:
+                    dialGeom.angleStart = -2.0943951f;
+                    dialGeom.angleEnd   = +2.0943951f;
+                    drawNeedleDualArcDial (sg, area, RenderPass::staticOnly);
+                    break;
+                case NeedleDialStyle::retroWarm:
+                    dialGeom.angleStart = -0.92f;
+                    dialGeom.angleEnd   = +0.92f;
+                    drawNeedleRetroWarmDial (sg, area);
+                    break;
+                case NeedleDialStyle::studio:
+                default:
+                    dialGeom.angleStart = -juce::MathConstants<float>::halfPi;
+                    dialGeom.angleEnd   = +juce::MathConstants<float>::halfPi;
+                    drawNeedleStudioDial (sg, area);
+                    break;
+            }
+        }
+    }
+
+    staticDialPlate_         = std::move (img);
+    staticDialGeom_          = dialGeom;
+    staticDialContent_       = content;
+    staticDialScale_         = scale;
+    staticDialAppearanceGen_ = appGen;
+    staticDialFontGen_       = fontGen;
+    staticDialMeterType_     = meterTypeInt;
+    staticDialNeedleStyle_   = needleInt;
+    staticDialBarStyle_      = barInt;
+    staticDialColorMap_      = mapInt;
+    staticDialBarDensity_    = densityInt;
+    staticDialBarFinish_     = finishInt;
+    staticDialScaleRange_    = rangeInt;
+    staticDialWarnDbfs_      = warnDbfs;
+    staticDialBacklight_     = backlight_;
+    staticDialChannelMode_   = channelInt;
+    staticDialShowLed_       = showLed;
+    staticDialShowReadout_   = showReadout_;
+}
+
 // ==========================================================
-// 主绘制入口：外框 + 凹陷底板 + 分派至指针/条形渲染器 + 信号灯
+// 主绘制入口：外框 + 凹陷底板 + 静态表盘缓存贴图 + 动态指针/条形 + 信号灯
 // ==========================================================
 void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content)
 {
     const auto& tokens    = PinkXP::getSkinTokens();
     const bool  chromaKey = tokens.isChromaKey;
     const bool  linear    = isLinearStyle();
+
+    auto area = linear ? content.reduced (6) : content;
+    if (area.getWidth() < 40 || area.getHeight() < 40)
+    {
+        if (chromaKey && PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (content);
+        }
+        else if (! chromaKey)
+        {
+            PinkXP::Craft::fillPanelSurface (g, content);
+        }
+        return;
+    }
+
+    auto dialArea = area;
+
+    if (! chromaKey)
+    {
+        const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+        const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
+        rebuildStaticDialIfNeeded (content, dialArea, scale);
+
+        if (staticDialPlate_.isValid())
+        {
+            dialGeom = staticDialGeom_;
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                if (std::abs (scale - 1.0f) < 1.0e-3f)
+                {
+                    g.drawImageAt (staticDialPlate_, content.getX(), content.getY(), false);
+                }
+                else
+                {
+                    const float sx = std::round ((float) content.getX() * scale) / scale;
+                    const float sy = std::round ((float) content.getY() * scale) / scale;
+                    g.drawImageTransformed (staticDialPlate_,
+                                            juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                                            false);
+                }
+            }
+
+            if (! linear)
+            {
+                if (needleDialStyle_ == NeedleDialStyle::dualArc)
+                    drawNeedleDualArcDial (g, dialArea, RenderPass::dynamicOnly);
+                drawNeedleOverlay (g, dialArea);
+            }
+            else
+            {
+                switch (barDialStyle_)
+                {
+                    case BarDialStyle::ledBlocks: drawBarLedBlocksDial (g, dialArea, RenderPass::dynamicOnly); break;
+                    case BarDialStyle::ledLadder: drawBarLedLadderDial (g, dialArea, RenderPass::dynamicOnly); break;
+                    case BarDialStyle::mirrored:  drawBarMirrorDial    (g, dialArea, RenderPass::dynamicOnly); break;
+                    case BarDialStyle::minimal:   drawBarMinimalDial   (g, dialArea, RenderPass::dynamicOnly); break;
+                    case BarDialStyle::studioBar:
+                    default:                      drawBarStudioDial    (g, dialArea, RenderPass::dynamicOnly); break;
+                }
+            }
+
+            if (showLed)
+                drawLed (g, ledBounds (area));
+
+            PinkXP::Craft::drawCanvasFinishOverlay (g, area);
+            return;
+        }
+    }
 
     if (chromaKey)
     {
@@ -942,24 +1239,14 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             g.setColour (PinkXP::chromaKeyGreen());
             g.fillRect (content);
         }
-        // Transparent Overlay (PinkXP::isTransparentBackdrop()): skip opaque fill so live
-        // needles, Dual Arc trails, lit LED/bar segments, peak markers & dB readouts float
-        // cleanly over pure alpha = 0.
     }
-    else if (linear)
+    else
     {
         PinkXP::Craft::fillPanelSurface (g, content);
+        if (linear)
+            PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
-    // 指针模式：整个模块中间显示区（content）直接作为一整个完整表盘，不再套一层外填充边框；
-    // 横向条形模式保持原有 6px 面板内边距。
-    auto area = linear ? content.reduced (6) : content;
-    if (area.getWidth() < 40 || area.getHeight() < 40) return;
-
-    if (! chromaKey && linear)
-        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::canvas);
-
-    auto dialArea = area;
     dialGeom = DialGeom{};
 
     if (! linear)
@@ -969,29 +1256,24 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             case NeedleDialStyle::vintage:
                 dialGeom.angleStart = -fanHalfAngle;
                 dialGeom.angleEnd   = +fanHalfAngle;
+                drawNeedleVintageDial (g, dialArea);
                 break;
             case NeedleDialStyle::dualArc:
                 dialGeom.angleStart = -2.0943951f;
                 dialGeom.angleEnd   = +2.0943951f;
+                drawNeedleDualArcDial (g, dialArea, RenderPass::full);
                 break;
             case NeedleDialStyle::retroWarm:
                 dialGeom.angleStart = -0.92f;
                 dialGeom.angleEnd   = +0.92f;
+                drawNeedleRetroWarmDial (g, dialArea);
                 break;
             case NeedleDialStyle::studio:
             default:
                 dialGeom.angleStart = -juce::MathConstants<float>::halfPi;
                 dialGeom.angleEnd   = +juce::MathConstants<float>::halfPi;
+                drawNeedleStudioDial (g, dialArea);
                 break;
-        }
-
-        switch (needleDialStyle_)
-        {
-            case NeedleDialStyle::vintage:   drawNeedleVintageDial   (g, dialArea); break;
-            case NeedleDialStyle::dualArc:   drawNeedleDualArcDial   (g, dialArea); break;
-            case NeedleDialStyle::retroWarm: drawNeedleRetroWarmDial (g, dialArea); break;
-            case NeedleDialStyle::studio:
-            default:                         drawNeedleStudioDial    (g, dialArea); break;
         }
 
         drawNeedleOverlay (g, dialArea);
@@ -1000,12 +1282,12 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     {
         switch (barDialStyle_)
         {
-            case BarDialStyle::ledBlocks: drawBarLedBlocksDial (g, dialArea); break;
-            case BarDialStyle::ledLadder: drawBarLedLadderDial (g, dialArea); break;
-            case BarDialStyle::mirrored:  drawBarMirrorDial    (g, dialArea); break;
-            case BarDialStyle::minimal:   drawBarMinimalDial   (g, dialArea); break;
+            case BarDialStyle::ledBlocks: drawBarLedBlocksDial (g, dialArea, RenderPass::full); break;
+            case BarDialStyle::ledLadder: drawBarLedLadderDial (g, dialArea, RenderPass::full); break;
+            case BarDialStyle::mirrored:  drawBarMirrorDial    (g, dialArea, RenderPass::full); break;
+            case BarDialStyle::minimal:   drawBarMinimalDial   (g, dialArea, RenderPass::full); break;
             case BarDialStyle::studioBar:
-            default:                      drawBarStudioDial    (g, dialArea); break;
+            default:                      drawBarStudioDial    (g, dialArea, RenderPass::full); break;
         }
     }
 
@@ -1124,6 +1406,8 @@ void VuMeterModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("warnDb"))
         warnDbfs = juce::jlimit (-6.0f, 0.0f, (float) (double) state.getProperty ("warnDb"));
 
+    invalidateCaches();
+    settledSilent_ = false;
     refreshControlPanel();
     repaint();
 }
@@ -1294,6 +1578,8 @@ void VuMeterModule::setParamValue (const juce::String& id, double v)
     else
         return;
 
+    invalidateCaches();
+    settledSilent_ = false;
     repaint();
 }
 

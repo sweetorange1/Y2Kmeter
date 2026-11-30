@@ -105,11 +105,15 @@ private:
         bool any() const noexcept { return peak || rms || drShort || drInteg || crest || hist; }
     };
 
-    void drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area) const;
-    void drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area) const;
+    void drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
+    void drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
     void drawDrReadouts (juce::Graphics& g, juce::Rectangle<int> area) const;
-    void drawCrestBand (juce::Graphics& g, juce::Rectangle<int> area) const;
-    void drawSingleBar (juce::Graphics& g, juce::Rectangle<int> area, const MeterBar& bar) const;
+    void drawCrestBand (juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
+    void drawSingleBar (juce::Graphics& g, juce::Rectangle<int> area, const MeterBar& bar, bool hasStaticLayer = false) const;
+
+    void rebuildStaticLayerIfNeeded (juce::Rectangle<int> contentBounds, float scale);
+    void invalidateStaticLayer() noexcept;
+    int  itemsBitmask() const noexcept;
 
     bool drRowEnabled (int row) const noexcept;
     float drRowValue (int row) const noexcept;
@@ -145,10 +149,23 @@ private:
     float prevDr[numDrRows] = { 0.0f, 0.0f, 0.0f };
     float pulsePhase = 0.0f;
 
-    // DR 面板读数位图缓存（v2.9.6 性能：100ms 节流刷新，见 drawDrBigDigits）
+    // DR 面板读数位图缓存（100ms 节流刷新；本地 SoftwareImageType 不污染全局 staticTextCache）
     mutable PinkXP::StaticText drValueCache_[3];
     mutable juce::String drValueText_[3];
-    mutable double       drValueTime_[3] = { 0.0, 0.0, 0.0 };
+    mutable double       drValueTime_[3]   = { 0.0, 0.0, 0.0 };
+    mutable float        drValueScale_[3]  = { 0.0f, 0.0f, 0.0f };
+    mutable juce::Colour drValueColour_[3];
+
+    // 静态底图层缓存（面板底色 + 4 柱凹槽与暗格 + 柱标签 + DR 卡片外壳/分割线/标题/单位 + Crest 凹槽/标题/网格）
+    juce::Image          staticLayer_;
+    juce::Rectangle<int> staticLayerBounds_;
+    float                staticLayerScale_         = 0.0f;
+    juce::uint32         staticLayerAppearanceGen_ = 0;
+    juce::uint32         staticLayerFontGen_       = 0;
+    int                  staticLayerItemsMask_     = -1;
+    int                  staticLayerStyle_         = -1;
+    float                staticLayerFloorDb_       = 0.0f;
+    float                staticLayerHistMaxDb_     = 0.0f;
 
     // Crest 历史：120 点/秒 × 35 s（旧 Dynamics 的 120 格同为 120 点/秒）
     static constexpr int   kHistRate   = 120;

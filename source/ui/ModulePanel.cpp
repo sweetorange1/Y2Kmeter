@@ -61,16 +61,37 @@ namespace
             if (imageBounds.isEmpty())
                 return;
 
-            // 外观代次（主题 / 皮肤 / 配色）变化 → 整张缓存作废：
-            //   缓存只按"自己失效的区域"重画，主题变化时只有被 repaint 波及的区域会更新，
-            //   典型症状是模块抬头停在旧主题色（内容区因为逐帧刷新反而是新的）。
-            const auto appearance = PinkXP::getAppearanceGeneration();
-            if (appearance != cachedAppearance)
+            // 超过 200 万物理像素（如被拉大到接近/全屏 4K 的模块）时自动旁路整组件软件位图缓存并释放旧图：
+            //   JUCE OpenGLTexture::loadImage 不支持局部 glTexSubImage2D，哪怕只脏一个小区域也会触发
+            //   8~32 MB 整图 malloc + CPU Y-flip + glTexImage2D；直接绘制到 OpenGLContext 自带 GPU FBO
+            //   （按脏区裁剪 + 模块自有静态层常驻显存）可彻底消除大面积上传卡顿。
+            constexpr juce::int64 kMaxCachedPhysPixels = 2000000;
+            if ((juce::int64) imageBounds.getWidth() * (juce::int64) imageBounds.getHeight() > kMaxCachedPhysPixels)
             {
-                cachedAppearance = appearance;
+                if (! image.isNull())
+                    image = {};
+                validArea.clear();
+                owner.paintEntireComponent (g, false);
+                return;
+            }
+
+            // 外观代次（主题 / 皮肤 / 配色）或透明/悬停显露态变化 → 整张缓存作废：
+            //   缓存只按"自己失效的区域"重画，主题或悬停显露变化时必须清空 validArea，
+            //   避免透明模式下模块标题/底衬停在旧显露态。
+            const auto appearance = PinkXP::getAppearanceGeneration();
+            const bool opaqueNow  = owner.isOpaque();
+            const bool chromaNow  = PinkXP::isChromaRevealed (owner);
+            if (appearance != cachedAppearance || opaqueNow != cachedOpaque || chromaNow != cachedChromaRevealed)
+            {
+                cachedAppearance     = appearance;
+                cachedOpaque         = opaqueNow;
+                cachedChromaRevealed = chromaNow;
                 validArea.clear();
             }
 
+            // 严格按精确 imageBounds 分配整张位图（禁用临时 getClippedImage / SubsectionPixelData）：
+            //   JUCE OpenGL CachedImageList 严格按 ImagePixelData* 指针地址缓存 GL 纹理，
+            //   保持固定 pixelData 指针可确保未脏帧 100% 命中显存纹理（0 malloc / 0 Y-flip / 0 上传）。
             if (image.isNull() || image.getBounds() != imageBounds || cachedScale != scale)
             {
                 // 恒用清空的 ARGB：小数缩放下右 / 下边不足 1px 的余量保持透明，
@@ -91,7 +112,7 @@ namespace
                 for (auto& r : validArea)
                     lg.excludeClipRectangle (r);
 
-                if (! owner.isOpaque())
+                if (! opaqueNow)
                 {
                     lg.setFill (juce::Colours::transparentBlack);
                     lg.fillRect (compBounds, true);
@@ -117,6 +138,8 @@ namespace
         juce::RectangleList<int> validArea;
         float cachedScale = 0.0f;
         juce::uint32 cachedAppearance = 0;
+        bool cachedOpaque = true;
+        bool cachedChromaRevealed = true;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlSafeComponentImageCache)
     };
@@ -1317,7 +1340,31 @@ void ModulePanel::paint(juce::Graphics& g)
         }
         else
         {
-            PinkXP::drawRaised(g, bounds, getShellFillColour());
+            // 非抠像/透明模式下，以下 4 个纯 CPU 模块的 paintContent() 会用不透明底板/静态层
+            // 100% 覆写整个 contentBounds；跳过/挖除 contentBounds 可避免 Chrome/Modern/Glass
+            // 整面积渐变重绘（如 2000×1000 SystemMonitor 省 11~22ms/帧），像素输出 100% 一致。
+            const auto contentBounds = getContentBounds();
+            const bool opaqueContentCovers = ! PinkXP::isChromaKeySkin()
+                && ! contentBounds.isEmpty()
+                && (moduleType == ModuleType::systemMonitor
+                    || moduleType == ModuleType::loudness
+                    || moduleType == ModuleType::dynamics
+                    || (moduleType == ModuleType::vuMeter
+                        && contentBounds.getWidth() >= 52 && contentBounds.getHeight() >= 52));
+
+            if (opaqueContentCovers)
+            {
+                if (! contentBounds.contains (g.getClipBounds()))
+                {
+                    juce::Graphics::ScopedSaveState ss (g);
+                    g.excludeClipRegion (contentBounds);
+                    PinkXP::drawRaised (g, bounds, getShellFillColour());
+                }
+            }
+            else
+            {
+                PinkXP::drawRaised (g, bounds, getShellFillColour());
+            }
         }
 
         // 2~3.5：标题栏 / 分割线 / 关闭 & 弹出按钮 —— 均位于 tb（含下沿 1px 分割线）内。

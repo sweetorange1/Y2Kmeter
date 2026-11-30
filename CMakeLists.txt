@@ -709,6 +709,7 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleControlDrawer.cpp
   source/ui/ModuleWorkspace.h
   source/ui/ModuleWorkspace.cpp
+  source/ui/PerlerBeadRaster.h
   source/ui/ModuleZOrder.h
   source/ui/VBlankPacer.h
   source/ui/MilkdropPresetIndex.h
@@ -1653,5 +1654,23 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_toybox_bench PRIVATE opengl32 gdi32 user32 dwrite d2d1 windowscodecs ole32)
   if (MSVC)
     target_compile_options(Y2Kmeter_toybox_bench PRIVATE /utf-8)
+  endif()
+
+  # 全皮肤 × 全主题 × 全背景模式 + 拼豆 + 大尺寸电脑状态模块无头性能基准（链接 Y2Kmeter 真实 UI 代码）
+  add_executable(Y2Kmeter_perf_audit_bench tests/perf_audit_bench.cpp)
+  target_compile_features(Y2Kmeter_perf_audit_bench PRIVATE cxx_std_17)
+  target_include_directories(Y2Kmeter_perf_audit_bench PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${Y2KM_PROJECTM_INCLUDE}"
+    $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+  )
+  target_compile_definitions(Y2Kmeter_perf_audit_bench PRIVATE ${Y2KM_COMMON_COMPILE_DEFS})
+  target_link_libraries(Y2Kmeter_perf_audit_bench PRIVATE
+    Y2Kmeter
+    ${Y2KM_COMMON_LINK_LIBS}
+    ole32 uuid avrt mmdevapi version pdh dxgi wbemuuid oleaut32
+  )
+  if (MSVC)
+    target_compile_options(Y2Kmeter_perf_audit_bench PRIVATE /utf-8)
   endif()
 endif()

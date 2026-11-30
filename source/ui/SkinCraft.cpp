@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 
 // ==========================================================
 // SkinCraft.cpp —— 视觉风格令牌表 + CPU 工艺原语实现
@@ -1431,6 +1434,389 @@ namespace PinkXP
             }
         }
 
+        namespace
+        {
+            void drawMeterCellUncached (juce::Graphics& g,
+                                        juce::Rectangle<float> r,
+                                        juce::Colour col,
+                                        bool lit,
+                                        float pulse)
+            {
+                const auto& t = getSkinTokens();
+                juce::Graphics::ScopedSaveState savedState (g);
+
+                const float p = juce::jlimit (0.0f, 1.0f, pulse);
+                const juce::Colour litCol = (p > 0.001f) ? col.brighter (0.18f * p) : col;
+
+                switch (t.cellFinish)
+                {
+                    case CellFinish::flatPixel:
+                    {
+                        const auto ri = r.toNearestInt();
+                        if (ri.isEmpty())
+                            return;
+                        if (! lit)
+                        {
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            g.fillRect (ri);
+                            return;
+                        }
+                        g.setColour (litCol);
+                        g.fillRect (ri);
+                        // 1px 左上硬件像素高光（经典 1998-2002 LED 颗粒感）
+                        if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
+                        {
+                            g.setColour (juce::Colours::white.withAlpha (t.cellHighlightAlpha * litCol.getFloatAlpha()));
+                            g.fillRect (ri.getX(), ri.getY(), ri.getWidth(), 1);
+                            g.fillRect (ri.getX(), ri.getY() + 1, 1, juce::jmax (1, ri.getHeight() - 2));
+                        }
+                        if (ri.getWidth() >= 4 && ri.getHeight() >= 5)
+                        {
+                            g.setColour (juce::Colours::black.withAlpha (0.18f * litCol.getFloatAlpha()));
+                            g.fillRect (ri.getX(), ri.getBottom() - 1, ri.getWidth(), 1);
+                        }
+                        return;
+                    }
+
+                    case CellFinish::metallicBevel:
+                    {
+                        const bool isDark = content.getPerceivedBrightness() < 0.45f;
+                        if (! lit)
+                        {
+                            // 暗凹金属灯座 + 1px 蚀刻底边（绿幕/透明由入口跳过）
+                            g.setColour (isDark ? juce::Colours::black.withAlpha (0.28f)
+                                                : col.withMultipliedAlpha (t.unlitCellAlpha * 0.85f));
+                            g.fillRect (r);
+                            if (isDark)
+                            {
+                                g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                                g.fillRect (r);
+                            }
+                            if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
+                            {
+                                g.setColour (isDark ? juce::Colours::white.withAlpha (0.12f)
+                                                    : dark.withAlpha (0.20f));
+                                g.fillRect (r.getX(), r.getBottom() - 1.0f, r.getWidth(), 1.0f);
+                            }
+                            return;
+                        }
+
+                        // 3-Stop 宝石/金属折光 LED：顶高光折痕 → 饱满核心 → 底部微暗倒角
+                        const bool horizontal = (r.getWidth() >= r.getHeight());
+                        juce::ColourGradient grad = horizontal
+                            ? juce::ColourGradient (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
+                                                    r.getX(), r.getY(),
+                                                    litCol.darker (0.24f),
+                                                    r.getX(), r.getBottom(), false)
+                            : juce::ColourGradient (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
+                                                    r.getX(), r.getY(),
+                                                    litCol.darker (0.24f),
+                                                    r.getRight(), r.getY(), false);
+                        grad.addColour (0.38, litCol);
+                        g.setGradientFill (grad);
+                        g.fillRect (r);
+
+                        // 1px 锐利顶高光折线
+                        if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
+                        {
+                            g.setColour (juce::Colours::white.withAlpha (0.40f * litCol.getFloatAlpha()));
+                            if (horizontal)
+                                g.fillRect (r.getX() + 0.5f, r.getY() + 0.5f, juce::jmax (1.0f, r.getWidth() - 1.0f), 1.0f);
+                            else
+                                g.fillRect (r.getX() + 0.5f, r.getY() + 0.5f, 1.0f, juce::jmax (1.0f, r.getHeight() - 1.0f));
+                        }
+                        // 0.5px 精密外切边
+                        if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
+                        {
+                            g.setColour (dark.withAlpha (0.38f));
+                            g.drawRect (r, 0.75f);
+                        }
+                        return;
+                    }
+
+                    case CellFinish::cleanRounded:
+                    {
+                        const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.44f);
+                        if (! lit)
+                        {
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            if (rad > 0.4f) g.fillRoundedRectangle (r, rad);
+                            else            g.fillRect (r);
+                            // 浅色画布上为未点亮圆角格补一条极克制 0.10f 轮廓线，增强可读性
+                            if (! t.isChromaKey && content.getPerceivedBrightness() >= 0.55f
+                                && r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
+                            {
+                                g.setColour (skinHairlineOn (content, 0.10f));
+                                if (rad > 0.4f)
+                                    g.drawRoundedRectangle (r.reduced (0.5f), juce::jmax (0.5f, rad - 0.25f), 0.85f);
+                                else
+                                    g.drawRect (r, 1.0f);
+                            }
+                            return;
+                        }
+                        if (! isGreenScreenBackdrop() && r.getHeight() >= 4.0f && r.getWidth() >= 4.0f)
+                        {
+                            juce::ColourGradient grad (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
+                                                       r.getX(), r.getY(),
+                                                       litCol,
+                                                       r.getX(), r.getBottom(), false);
+                            g.setGradientFill (grad);
+                        }
+                        else
+                        {
+                            g.setColour (litCol);
+                        }
+                        if (rad > 0.4f) g.fillRoundedRectangle (r, rad);
+                        else            g.fillRect (r);
+                        return;
+                    }
+
+                    case CellFinish::glossyCapsule:
+                    {
+                        const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.5f);
+                        const bool isDark = content.getPerceivedBrightness() < 0.45f;
+                        if (! lit)
+                        {
+                            // 磨砂玻璃未点亮灯槽（绿幕/透明由入口跳过）
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            if (rad > 0.5f) g.fillRoundedRectangle (r, rad);
+                            else            g.fillRect (r);
+                            if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
+                            {
+                                auto frost = r.withHeight (r.getHeight() * 0.42f).reduced (0.5f, 0.25f);
+                                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.06f : 0.14f));
+                                if (rad > 0.5f) g.fillRoundedRectangle (frost, juce::jmax (0.5f, rad * 0.7f));
+                                else            g.fillRect (frost);
+                                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.10f : 0.20f));
+                                if (rad > 0.5f) g.drawRoundedRectangle (r.reduced (0.4f), rad, 0.75f);
+                                else            g.drawRect (r, 0.75f);
+                            }
+                            return;
+                        }
+
+                        const float fa = litCol.getFloatAlpha();
+                        if (! isGreenScreenBackdrop() && p > 0.12f)
+                        {
+                            g.setColour (litCol.withMultipliedAlpha (0.20f * p));
+                            if (rad > 0.5f) g.fillRoundedRectangle (r.expanded (0.75f), rad + 0.5f);
+                            else            g.fillRect (r.expanded (0.75f));
+                        }
+
+                        // 3-Stop 晶莹胶囊：顶透光 → 饱满主体 → 底部内折射回光
+                        juce::ColourGradient bodyGrad (litCol.interpolatedWith (juce::Colours::white, 0.20f).withAlpha (fa),
+                                                       r.getX(), r.getY(),
+                                                       litCol.interpolatedWith (juce::Colours::white, 0.24f).withAlpha (fa),
+                                                       r.getX(), r.getBottom(), false);
+                        bodyGrad.addColour (0.52, litCol);
+                        g.setGradientFill (bodyGrad);
+                        if (rad > 0.5f) g.fillRoundedRectangle (r, rad);
+                        else            g.fillRect (r);
+
+                        // 顶部 44% 水晶穹顶高光弧
+                        if (r.getHeight() >= 3.2f)
+                        {
+                            auto sheen = r.withHeight (r.getHeight() * 0.44f).reduced (0.5f, 0.2f);
+                            juce::ColourGradient dome (juce::Colours::white.withAlpha (t.cellHighlightAlpha * fa),
+                                                       sheen.getX(), sheen.getY(),
+                                                       juce::Colours::white.withAlpha (0.04f * fa),
+                                                       sheen.getX(), sheen.getBottom(), false);
+                            g.setGradientFill (dome);
+                            if (rad > 0.5f) g.fillRoundedRectangle (sheen, juce::jmax (0.5f, rad * 0.72f));
+                            else            g.fillRect (sheen);
+                        }
+                        return;
+                    }
+
+                    case CellFinish::neonLit:
+                    {
+                        const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.42f);
+                        if (! lit)
+                        {
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
+                            else             g.fillRect (r);
+                            if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
+                            {
+                                g.setColour (col.withMultipliedAlpha (0.22f));
+                                if (rad > 0.35f) g.drawRoundedRectangle (r.reduced (0.4f), rad, 0.75f);
+                                else             g.drawRect (r, 0.75f);
+                            }
+                            return;
+                        }
+                        // 外辉光（仅在纯绿幕下跳过避免绿边；Normal 与 Transparent 均保留真实辉光）
+                        if (! isGreenScreenBackdrop())
+                        {
+                            g.setColour (litCol.withMultipliedAlpha (0.24f + 0.10f * p));
+                            if (rad > 0.35f) g.fillRoundedRectangle (r.expanded (1.0f), rad + 0.75f);
+                            else             g.fillRect (r.expanded (1.0f));
+                        }
+                        g.setColour (litCol);
+                        if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
+                        else             g.fillRect (r);
+                        // 炽热白芯灯丝（沿长轴居中贯穿）
+                        if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
+                        {
+                            const bool horizontal = (r.getWidth() >= r.getHeight());
+                            juce::Rectangle<float> core;
+                            if (horizontal)
+                                core = r.reduced (juce::jmin (1.5f, r.getWidth() * 0.14f), r.getHeight() * 0.28f);
+                            else
+                                core = r.reduced (r.getWidth() * 0.28f, juce::jmin (1.5f, r.getHeight() * 0.14f));
+                            // 炽热白芯灯丝（沿长轴居中贯穿；高荧光色自适应收敛混白比防洗白）
+                            g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
+                            if (rad > 0.35f) g.fillRoundedRectangle (core, juce::jmax (0.5f, rad * 0.5f));
+                            else             g.fillRect (core);
+                        }
+                        return;
+                    }
+
+                    case CellFinish::phosphorBar:
+                    {
+                        const auto ri = r.toNearestInt();
+                        if (ri.isEmpty())
+                            return;
+                        if (! lit)
+                        {
+                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
+                            g.fillRect (ri);
+                            return;
+                        }
+                        if (! isGreenScreenBackdrop())
+                        {
+                            g.setColour (litCol.withMultipliedAlpha (0.20f));
+                            g.fillRect (ri.expanded (1));
+                        }
+                        g.setColour (litCol);
+                        g.fillRect (ri);
+                        // 中心微弱磷光高亮细芯（高荧光色自适应收敛混白比防洗白）
+                        if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
+                        {
+                            g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
+                            if (ri.getWidth() >= ri.getHeight())
+                                g.fillRect (ri.getX() + 1, ri.getCentreY(), juce::jmax (1, ri.getWidth() - 2), 1);
+                            else
+                                g.fillRect (ri.getCentreX(), ri.getY() + 1, 1, juce::jmax (1, ri.getHeight() - 2));
+                        }
+                        if (ri.getHeight() >= 5)
+                        {
+                            g.setColour (juce::Colours::black.withAlpha (0.10f));
+                            for (int py = ri.getY() + 1; py < ri.getBottom(); py += 2)
+                                g.fillRect (ri.getX(), py, ri.getWidth(), 1);
+                        }
+                        return;
+                    }
+                }
+            }
+
+            struct MeterCellCacheKey
+            {
+                uint32_t gen        = 0;
+                uint32_t argb       = 0;
+                uint32_t darkArgb   = 0;
+                uint16_t scaleMilli = 1000;
+                uint16_t wQ         = 0;
+                uint16_t hQ         = 0;
+                uint8_t  flags      = 0;   // bits 0..3: cellFinish, 4: lit, 5: darkContent, 6: greenScreen, 7: chromaKey
+                uint8_t  pulseBkt   = 0;
+
+                bool operator== (const MeterCellCacheKey& o) const noexcept
+                {
+                    return gen == o.gen && argb == o.argb && darkArgb == o.darkArgb
+                        && scaleMilli == o.scaleMilli && wQ == o.wQ && hQ == o.hQ
+                        && flags == o.flags && pulseBkt == o.pulseBkt;
+                }
+            };
+
+            struct MeterCellSpriteEntry
+            {
+                MeterCellCacheKey key;
+                juce::Image       image;
+                size_t            bytes = 0;
+                uint64_t          stamp = 0;
+            };
+
+            struct MeterCellSpriteCache
+            {
+                static constexpr size_t kMaxEntries = 256;
+                static constexpr size_t kMaxBytes   = 8u * 1024u * 1024u;
+
+                juce::SpinLock                     lock;
+                uint32_t                           cachedGen  = 0;
+                size_t                             totalBytes = 0;
+                uint64_t                           clock      = 0;
+                std::vector<MeterCellSpriteEntry>  entries;
+
+                juce::Image getOrCreate (const MeterCellCacheKey& key,
+                                         float scale,
+                                         float lw,
+                                         float lh,
+                                         int pad,
+                                         juce::Colour col,
+                                         bool lit,
+                                         float pulse)
+                {
+                    {
+                        const juce::SpinLock::ScopedLockType sl (lock);
+                        if (cachedGen != key.gen)
+                        {
+                            entries.clear();
+                            totalBytes = 0;
+                            cachedGen  = key.gen;
+                        }
+                        for (auto& e : entries)
+                        {
+                            if (e.key == key)
+                            {
+                                e.stamp = ++clock;
+                                return e.image;
+                            }
+                        }
+                    }
+
+                    const int physW = juce::jmax (1, (int) std::ceil ((lw + (float) (2 * pad)) * scale));
+                    const int physH = juce::jmax (1, (int) std::ceil ((lh + (float) (2 * pad)) * scale));
+                    const size_t entryBytes = (size_t) physW * (size_t) physH * 4u;
+                    if (entryBytes > kMaxBytes / 2u)
+                        return {};
+
+                    juce::Image img (juce::Image::ARGB, physW, physH, true, juce::SoftwareImageType());
+                    {
+                        juce::Graphics imG (img);
+                        if (scale != 1.0f)
+                            imG.addTransform (juce::AffineTransform::scale (scale));
+                        drawMeterCellUncached (imG, { (float) pad, (float) pad, lw, lh }, col, lit, pulse);
+                    }
+
+                    const juce::SpinLock::ScopedLockType sl (lock);
+                    if (cachedGen != key.gen)
+                    {
+                        entries.clear();
+                        totalBytes = 0;
+                        cachedGen  = key.gen;
+                    }
+                    while (! entries.empty() && (entries.size() >= kMaxEntries || totalBytes + entryBytes > kMaxBytes))
+                    {
+                        size_t oldest = 0;
+                        for (size_t i = 1; i < entries.size(); ++i)
+                            if (entries[i].stamp < entries[oldest].stamp)
+                                oldest = i;
+                        totalBytes -= entries[oldest].bytes;
+                        entries[oldest] = std::move (entries.back());
+                        entries.pop_back();
+                    }
+                    entries.push_back ({ key, img, entryBytes, ++clock });
+                    totalBytes += entryBytes;
+                    return img;
+                }
+            };
+
+            MeterCellSpriteCache& meterCellSpriteCache()
+            {
+                static MeterCellSpriteCache cache;
+                return cache;
+            }
+        }
+
         void drawMeterCell (juce::Graphics& g,
                             juce::Rectangle<float> r,
                             juce::Colour col,
@@ -1444,269 +1830,71 @@ namespace PinkXP
             if (! lit && t.isChromaKey)
                 return;
 
-            juce::Graphics::ScopedSaveState savedState (g);
+            if (! g.getClipBounds().toFloat().expanded (2.0f).intersects (r))
+                return;
+
+            // flatPixel / 极简未点亮或极矮 phosphorBar 本身只有 1~3 次整数 fillRect，直画比贴图更快
+            const bool worthCaching =
+                (t.cellFinish == CellFinish::metallicBevel)
+                || (t.cellFinish == CellFinish::cleanRounded)
+                || (t.cellFinish == CellFinish::glossyCapsule)
+                || (t.cellFinish == CellFinish::neonLit)
+                || (t.cellFinish == CellFinish::phosphorBar && lit && r.getHeight() >= 5.0f);
+
+            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+            if (! worthCaching || ! (scale > 0.0f) || scale > 4.0f
+                || r.getWidth() > 256.0f || r.getHeight() > 256.0f)
+            {
+                drawMeterCellUncached (g, r, col, lit, pulse);
+                return;
+            }
 
             const float p = juce::jlimit (0.0f, 1.0f, pulse);
-            const juce::Colour litCol = (p > 0.001f) ? col.brighter (0.18f * p) : col;
+            const uint8_t pulseBkt = lit ? (uint8_t) juce::jlimit (0, 16, juce::roundToInt (p * 16.0f)) : 0u;
+            const bool isDarkContent = content.getPerceivedBrightness() < 0.45f;
+            const bool isLightOutline = (! lit && t.cellFinish == CellFinish::cleanRounded
+                                         && ! t.isChromaKey && content.getPerceivedBrightness() >= 0.55f);
+            const bool isGreen = isGreenScreenBackdrop();
 
-            switch (t.cellFinish)
+            MeterCellCacheKey key;
+            key.gen        = getAppearanceGeneration();
+            key.argb       = col.getARGB();
+            key.darkArgb   = (t.cellFinish == CellFinish::metallicBevel || isLightOutline)
+                                 ? (isLightOutline ? skinHairlineOn (content, 0.10f).getARGB() : dark.getARGB())
+                                 : 0u;
+            key.scaleMilli = (uint16_t) juce::jlimit (100, 4000, juce::roundToInt (scale * 1000.0f));
+            key.wQ         = (uint16_t) juce::jlimit (1, 65535, juce::roundToInt (r.getWidth()  * 4.0f));
+            key.hQ         = (uint16_t) juce::jlimit (1, 65535, juce::roundToInt (r.getHeight() * 4.0f));
+            key.flags      = (uint8_t) (((uint8_t) t.cellFinish & 0x0fu)
+                                        | (lit ? 0x10u : 0u)
+                                        | ((isDarkContent || isLightOutline) ? 0x20u : 0u)
+                                        | (isGreen ? 0x40u : 0u)
+                                        | (t.isChromaKey ? 0x80u : 0u));
+            key.pulseBkt   = pulseBkt;
+
+            const int pad = (lit && ! isGreen
+                             && (t.cellFinish == CellFinish::neonLit
+                                 || t.cellFinish == CellFinish::phosphorBar
+                                 || (t.cellFinish == CellFinish::glossyCapsule && pulseBkt >= 2u)))
+                                ? 2 : 1;
+            const float lw = (float) key.wQ * 0.25f;
+            const float lh = (float) key.hQ * 0.25f;
+
+            const juce::Image sprite = meterCellSpriteCache().getOrCreate (
+                key, scale, lw, lh, pad, col, lit, (float) pulseBkt / 16.0f);
+            if (sprite.isNull())
             {
-                case CellFinish::flatPixel:
-                {
-                    const auto ri = r.toNearestInt();
-                    if (ri.isEmpty())
-                        return;
-                    if (! lit)
-                    {
-                        g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                        g.fillRect (ri);
-                        return;
-                    }
-                    g.setColour (litCol);
-                    g.fillRect (ri);
-                    // 1px 左上硬件像素高光（经典 1998-2002 LED 颗粒感）
-                    if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
-                    {
-                        g.setColour (juce::Colours::white.withAlpha (t.cellHighlightAlpha * litCol.getFloatAlpha()));
-                        g.fillRect (ri.getX(), ri.getY(), ri.getWidth(), 1);
-                        g.fillRect (ri.getX(), ri.getY() + 1, 1, juce::jmax (1, ri.getHeight() - 2));
-                    }
-                    if (ri.getWidth() >= 4 && ri.getHeight() >= 5)
-                    {
-                        g.setColour (juce::Colours::black.withAlpha (0.18f * litCol.getFloatAlpha()));
-                        g.fillRect (ri.getX(), ri.getBottom() - 1, ri.getWidth(), 1);
-                    }
-                    return;
-                }
-
-                case CellFinish::metallicBevel:
-                {
-                    const bool isDark = content.getPerceivedBrightness() < 0.45f;
-                    if (! lit)
-                    {
-                        // 暗凹金属灯座 + 1px 蚀刻底边（绿幕/透明由入口跳过）
-                        g.setColour (isDark ? juce::Colours::black.withAlpha (0.28f)
-                                            : col.withMultipliedAlpha (t.unlitCellAlpha * 0.85f));
-                        g.fillRect (r);
-                        if (isDark)
-                        {
-                            g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                            g.fillRect (r);
-                        }
-                        if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
-                        {
-                            g.setColour (isDark ? juce::Colours::white.withAlpha (0.12f)
-                                                : dark.withAlpha (0.20f));
-                            g.fillRect (r.getX(), r.getBottom() - 1.0f, r.getWidth(), 1.0f);
-                        }
-                        return;
-                    }
-
-                    // 3-Stop 宝石/金属折光 LED：顶高光折痕 → 饱满核心 → 底部微暗倒角
-                    const bool horizontal = (r.getWidth() >= r.getHeight());
-                    juce::ColourGradient grad = horizontal
-                        ? juce::ColourGradient (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
-                                                r.getX(), r.getY(),
-                                                litCol.darker (0.24f),
-                                                r.getX(), r.getBottom(), false)
-                        : juce::ColourGradient (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
-                                                r.getX(), r.getY(),
-                                                litCol.darker (0.24f),
-                                                r.getRight(), r.getY(), false);
-                    grad.addColour (0.38, litCol);
-                    g.setGradientFill (grad);
-                    g.fillRect (r);
-
-                    // 1px 锐利顶高光折线
-                    if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
-                    {
-                        g.setColour (juce::Colours::white.withAlpha (0.40f * litCol.getFloatAlpha()));
-                        if (horizontal)
-                            g.fillRect (r.getX() + 0.5f, r.getY() + 0.5f, juce::jmax (1.0f, r.getWidth() - 1.0f), 1.0f);
-                        else
-                            g.fillRect (r.getX() + 0.5f, r.getY() + 0.5f, 1.0f, juce::jmax (1.0f, r.getHeight() - 1.0f));
-                    }
-                    // 0.5px 精密外切边
-                    if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
-                    {
-                        g.setColour (dark.withAlpha (0.38f));
-                        g.drawRect (r, 0.75f);
-                    }
-                    return;
-                }
-
-                case CellFinish::cleanRounded:
-                {
-                    const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.44f);
-                    if (! lit)
-                    {
-                        g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                        if (rad > 0.4f) g.fillRoundedRectangle (r, rad);
-                        else            g.fillRect (r);
-                        // 浅色画布上为未点亮圆角格补一条极克制 0.10f 轮廓线，增强可读性
-                        if (! t.isChromaKey && content.getPerceivedBrightness() >= 0.55f
-                            && r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
-                        {
-                            g.setColour (skinHairlineOn (content, 0.10f));
-                            if (rad > 0.4f)
-                                g.drawRoundedRectangle (r.reduced (0.5f), juce::jmax (0.5f, rad - 0.25f), 0.85f);
-                            else
-                                g.drawRect (r, 1.0f);
-                        }
-                        return;
-                    }
-                    if (! isGreenScreenBackdrop() && r.getHeight() >= 4.0f && r.getWidth() >= 4.0f)
-                    {
-                        juce::ColourGradient grad (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha),
-                                                   r.getX(), r.getY(),
-                                                   litCol,
-                                                   r.getX(), r.getBottom(), false);
-                        g.setGradientFill (grad);
-                    }
-                    else
-                    {
-                        g.setColour (litCol);
-                    }
-                    if (rad > 0.4f) g.fillRoundedRectangle (r, rad);
-                    else            g.fillRect (r);
-                    return;
-                }
-
-                case CellFinish::glossyCapsule:
-                {
-                    const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.5f);
-                    const bool isDark = content.getPerceivedBrightness() < 0.45f;
-                    if (! lit)
-                    {
-                        // 磨砂玻璃未点亮灯槽（绿幕/透明由入口跳过）
-                        g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                        if (rad > 0.5f) g.fillRoundedRectangle (r, rad);
-                        else            g.fillRect (r);
-                        if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
-                        {
-                            auto frost = r.withHeight (r.getHeight() * 0.42f).reduced (0.5f, 0.25f);
-                            g.setColour (juce::Colours::white.withAlpha (isDark ? 0.06f : 0.14f));
-                            if (rad > 0.5f) g.fillRoundedRectangle (frost, juce::jmax (0.5f, rad * 0.7f));
-                            else            g.fillRect (frost);
-                            g.setColour (juce::Colours::white.withAlpha (isDark ? 0.10f : 0.20f));
-                            if (rad > 0.5f) g.drawRoundedRectangle (r.reduced (0.4f), rad, 0.75f);
-                            else            g.drawRect (r, 0.75f);
-                        }
-                        return;
-                    }
-
-                    const float fa = litCol.getFloatAlpha();
-                    if (! isGreenScreenBackdrop() && p > 0.12f)
-                    {
-                        g.setColour (litCol.withMultipliedAlpha (0.20f * p));
-                        if (rad > 0.5f) g.fillRoundedRectangle (r.expanded (0.75f), rad + 0.5f);
-                        else            g.fillRect (r.expanded (0.75f));
-                    }
-
-                    // 3-Stop 晶莹胶囊：顶透光 → 饱满主体 → 底部内折射回光
-                    juce::ColourGradient bodyGrad (litCol.interpolatedWith (juce::Colours::white, 0.20f).withAlpha (fa),
-                                                   r.getX(), r.getY(),
-                                                   litCol.interpolatedWith (juce::Colours::white, 0.24f).withAlpha (fa),
-                                                   r.getX(), r.getBottom(), false);
-                    bodyGrad.addColour (0.52, litCol);
-                    g.setGradientFill (bodyGrad);
-                    if (rad > 0.5f) g.fillRoundedRectangle (r, rad);
-                    else            g.fillRect (r);
-
-                    // 顶部 44% 水晶穹顶高光弧
-                    if (r.getHeight() >= 3.2f)
-                    {
-                        auto sheen = r.withHeight (r.getHeight() * 0.44f).reduced (0.5f, 0.2f);
-                        juce::ColourGradient dome (juce::Colours::white.withAlpha (t.cellHighlightAlpha * fa),
-                                                   sheen.getX(), sheen.getY(),
-                                                   juce::Colours::white.withAlpha (0.04f * fa),
-                                                   sheen.getX(), sheen.getBottom(), false);
-                        g.setGradientFill (dome);
-                        if (rad > 0.5f) g.fillRoundedRectangle (sheen, juce::jmax (0.5f, rad * 0.72f));
-                        else            g.fillRect (sheen);
-                    }
-                    return;
-                }
-
-                case CellFinish::neonLit:
-                {
-                    const float rad = juce::jmin (t.barCellRadius, juce::jmin (r.getWidth(), r.getHeight()) * 0.42f);
-                    if (! lit)
-                    {
-                        g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                        if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
-                        else             g.fillRect (r);
-                        if (r.getWidth() >= 4.0f && r.getHeight() >= 4.0f)
-                        {
-                            g.setColour (col.withMultipliedAlpha (0.22f));
-                            if (rad > 0.35f) g.drawRoundedRectangle (r.reduced (0.4f), rad, 0.75f);
-                            else             g.drawRect (r, 0.75f);
-                        }
-                        return;
-                    }
-                    // 外辉光（仅在纯绿幕下跳过避免绿边；Normal 与 Transparent 均保留真实辉光）
-                    if (! isGreenScreenBackdrop())
-                    {
-                        g.setColour (litCol.withMultipliedAlpha (0.24f + 0.10f * p));
-                        if (rad > 0.35f) g.fillRoundedRectangle (r.expanded (1.0f), rad + 0.75f);
-                        else             g.fillRect (r.expanded (1.0f));
-                    }
-                    g.setColour (litCol);
-                    if (rad > 0.35f) g.fillRoundedRectangle (r, rad);
-                    else             g.fillRect (r);
-                    // 炽热白芯灯丝（沿长轴居中贯穿）
-                    if (r.getWidth() >= 3.0f && r.getHeight() >= 3.0f)
-                    {
-                        const bool horizontal = (r.getWidth() >= r.getHeight());
-                        juce::Rectangle<float> core;
-                        if (horizontal)
-                            core = r.reduced (juce::jmin (1.5f, r.getWidth() * 0.14f), r.getHeight() * 0.28f);
-                        else
-                            core = r.reduced (r.getWidth() * 0.28f, juce::jmin (1.5f, r.getHeight() * 0.14f));
-                        // 炽热白芯灯丝（沿长轴居中贯穿；高荧光色自适应收敛混白比防洗白）
-                        g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
-                        if (rad > 0.35f) g.fillRoundedRectangle (core, juce::jmax (0.5f, rad * 0.5f));
-                        else             g.fillRect (core);
-                    }
-                    return;
-                }
-
-                case CellFinish::phosphorBar:
-                {
-                    const auto ri = r.toNearestInt();
-                    if (ri.isEmpty())
-                        return;
-                    if (! lit)
-                    {
-                        g.setColour (col.withMultipliedAlpha (t.unlitCellAlpha));
-                        g.fillRect (ri);
-                        return;
-                    }
-                    if (! isGreenScreenBackdrop())
-                    {
-                        g.setColour (litCol.withMultipliedAlpha (0.20f));
-                        g.fillRect (ri.expanded (1));
-                    }
-                    g.setColour (litCol);
-                    g.fillRect (ri);
-                    // 中心微弱磷光高亮细芯（高荧光色自适应收敛混白比防洗白）
-                    if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
-                    {
-                        g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
-                        if (ri.getWidth() >= ri.getHeight())
-                            g.fillRect (ri.getX() + 1, ri.getCentreY(), juce::jmax (1, ri.getWidth() - 2), 1);
-                        else
-                            g.fillRect (ri.getCentreX(), ri.getY() + 1, 1, juce::jmax (1, ri.getHeight() - 2));
-                    }
-                    if (ri.getHeight() >= 5)
-                    {
-                        g.setColour (juce::Colours::black.withAlpha (0.10f));
-                        for (int py = ri.getY() + 1; py < ri.getBottom(); py += 2)
-                            g.fillRect (ri.getX(), py, ri.getWidth(), 1);
-                    }
-                    return;
-                }
+                drawMeterCellUncached (g, r, col, lit, pulse);
+                return;
             }
+
+            juce::Graphics::ScopedSaveState savedState (g);
+            g.setOpacity (1.0f);
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            g.drawImageTransformed (sprite,
+                                    juce::AffineTransform::scale (1.0f / scale)
+                                        .translated (r.getX() - (float) pad, r.getY() - (float) pad),
+                                    false);
         }
 
         void drawContinuousBar (juce::Graphics& g,
@@ -2879,6 +3067,346 @@ namespace PinkXP
             }
         }
 
+        namespace
+        {
+            void drawCanvasFinishOverlayUncached (juce::Graphics& g, juce::Rectangle<int> r)
+            {
+                const auto& t = getSkinTokens();
+                juce::Graphics::ScopedSaveState savedState (g);
+
+                // 1. Glass：顶部 40% 玻璃镜面穹顶反光带 + 1px 细腻顶冰光沿（绝不冲淡暗色图谱）
+                if (t.surfaceSheenAlpha > 0.0f)
+                {
+                    const auto rf = r.toFloat();
+                    const float sheenH = juce::jmax (4.0f, rf.getHeight() * 0.40f);
+                    juce::ColourGradient sheen (juce::Colours::white.withAlpha (t.surfaceSheenAlpha),
+                                                0.0f, rf.getY(),
+                                                juce::Colours::white.withAlpha (0.0f),
+                                                0.0f, rf.getY() + sheenH, false);
+                    sheen.addColour (0.45, juce::Colours::white.withAlpha (t.surfaceSheenAlpha * 0.35f));
+                    g.setGradientFill (sheen);
+                    g.fillRect (rf.getX(), rf.getY(), rf.getWidth(), sheenH);
+
+                    g.setColour (juce::Colours::white.withAlpha (juce::jmin (0.22f, t.surfaceSheenAlpha * 1.6f)));
+                    g.fillRect (r.getX(), r.getY(), r.getWidth(), 1);
+                }
+
+                // 2. Neon：克制的四周内沿霓虹灯管微光边（中心图谱保持 100% 清澈）
+                if (t.frameStyle == FrameStyle::neonTube)
+                {
+                    const auto rf  = r.toFloat();
+                    const float rim = juce::jmin (7.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.10f);
+                    const float a0  = 0.28f * t.glowIntensity;  // ~0.18f
+                    const auto botCol = interpolateOkLab (sel, accent2, 0.35f);
+
+                    juce::ColourGradient topG (sel.withAlpha (a0), 0.0f, rf.getY(),
+                                               sel.withAlpha (0.0f), 0.0f, rf.getY() + rim, false);
+                    g.setGradientFill (topG);
+                    g.fillRect (rf.getX(), rf.getY(), rf.getWidth(), rim);
+
+                    juce::ColourGradient botG (botCol.withAlpha (a0 * 0.90f), 0.0f, rf.getBottom(),
+                                               botCol.withAlpha (0.0f), 0.0f, rf.getBottom() - rim, false);
+                    g.setGradientFill (botG);
+                    g.fillRect (rf.getX(), rf.getBottom() - rim, rf.getWidth(), rim);
+
+                    juce::ColourGradient leftG (sel.withAlpha (a0 * 0.55f), rf.getX(), 0.0f,
+                                                sel.withAlpha (0.0f), rf.getX() + rim, 0.0f, false);
+                    g.setGradientFill (leftG);
+                    g.fillRect (rf.getX(), rf.getY(), rim, rf.getHeight());
+
+                    juce::ColourGradient rightG (botCol.withAlpha (a0 * 0.55f), rf.getRight(), 0.0f,
+                                                 botCol.withAlpha (0.0f), rf.getRight() - rim, 0.0f, false);
+                    g.setGradientFill (rightG);
+                    g.fillRect (rf.getRight() - rim, rf.getY(), rim, rf.getHeight());
+                }
+
+                // 3. CRT：2px 扫描线 + 柔和径向暗角
+                if (t.scanlineAlpha > 0.0f && t.scanlinePitch > 0)
+                {
+                    g.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
+                    for (int y = r.getY() + 1; y < r.getBottom(); y += t.scanlinePitch)
+                        g.fillRect (r.getX(), y, r.getWidth(), 1);
+                }
+
+                if (t.vignetteAlpha > 0.0f)
+                {
+                    const auto rf = r.toFloat();
+                    const float rad = juce::jmax (rf.getWidth(), rf.getHeight()) * 0.72f;
+                    juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), rf.getCentreX(), rf.getCentreY(),
+                                              juce::Colours::black.withAlpha (t.vignetteAlpha),
+                                              rf.getCentreX() + rad, rf.getCentreY(), true);
+                    vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
+                    g.setGradientFill (vig);
+                    g.fillRect (r);
+                }
+            }
+
+            struct CanvasFinishCacheKey
+            {
+                uint32_t gen         = 0;
+                uint32_t selArgb     = 0;
+                uint32_t accent2Argb = 0;
+                uint16_t width       = 0;
+                uint16_t height      = 0;
+                uint16_t scaleMilli  = 1000;
+                uint8_t  skinId      = 0;
+                uint8_t  frameStyle  = 0;
+
+                bool operator== (const CanvasFinishCacheKey& o) const noexcept
+                {
+                    return gen == o.gen && selArgb == o.selArgb && accent2Argb == o.accent2Argb
+                        && width == o.width && height == o.height && scaleMilli == o.scaleMilli
+                        && skinId == o.skinId && frameStyle == o.frameStyle;
+                }
+            };
+
+            struct CanvasFinishCacheEntry
+            {
+                enum class Mode : uint8_t { full1x, topStrip1x, neon4Strips1x, crtHalfVig };
+
+                CanvasFinishCacheKey key;
+                Mode                 mode = Mode::full1x;
+                juce::Image          img[4];       // full1x/topStrip1x 用 img[0]；crtHalfVig 用 img[0]=暗角+img[1]=扫描线平铺片；neon4Strips1x 用 top/bot/left/right
+                int                  rimLogical    = 0;
+                float                renderScale   = 1.0f;
+                float                scanTileScale = 1.0f;
+                size_t               bytes = 0;
+                uint64_t             stamp = 0;
+            };
+
+            struct CanvasFinishOverlayCache
+            {
+                static constexpr size_t kMaxEntries = 24;
+                static constexpr size_t kMaxBytes   = 24u * 1024u * 1024u;
+
+                juce::SpinLock                      lock;
+                uint32_t                            cachedGen  = 0;
+                size_t                              totalBytes = 0;
+                uint64_t                            clock      = 0;
+                std::vector<CanvasFinishCacheEntry> entries;
+
+                CanvasFinishCacheEntry getOrCreate (const CanvasFinishCacheKey& key,
+                                                    int w, int h, float scale)
+                {
+                    {
+                        const juce::SpinLock::ScopedLockType sl (lock);
+                        if (cachedGen != key.gen)
+                        {
+                            entries.clear();
+                            totalBytes = 0;
+                            cachedGen  = key.gen;
+                        }
+                        for (auto& e : entries)
+                        {
+                            if (e.key == key)
+                            {
+                                e.stamp = ++clock;
+                                return e;
+                            }
+                        }
+                    }
+
+                    const auto& t = getSkinTokens();
+                    CanvasFinishCacheEntry out;
+                    out.key         = key;
+                    out.renderScale = scale;
+
+                    const int physW = juce::jmax (1, (int) std::ceil ((float) w * scale - 0.001f));
+                    const int physH = juce::jmax (1, (int) std::ceil ((float) h * scale - 0.001f));
+                    const uint64_t fullBytes = (uint64_t) physW * (uint64_t) physH * 4ull;
+
+                    if (t.frameStyle == FrameStyle::frostedGlass && t.surfaceSheenAlpha > 0.0f
+                        && t.scanlineAlpha <= 0.0f && t.vignetteAlpha <= 0.0f)
+                    {
+                        // Glass 仅顶部 40% 有反光带，底部 60% 全透明 → 仅缓存顶部 40%，省 60% 内存与像素带宽
+                        const int sheenLogH  = juce::jmin (h, juce::jmax (5, (int) std::ceil ((float) h * 0.40f) + 1));
+                        const int sheenPhysH = juce::jmax (1, (int) std::ceil ((float) sheenLogH * scale - 0.001f));
+                        const uint64_t bytes = (uint64_t) physW * (uint64_t) sheenPhysH * 4ull;
+                        if (bytes > kMaxBytes)
+                            return {};
+
+                        out.mode  = CanvasFinishCacheEntry::Mode::topStrip1x;
+                        out.bytes = (size_t) bytes;
+                        out.img[0] = juce::Image (juce::Image::ARGB, physW, sheenPhysH, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[0]);
+                            if (scale != 1.0f)
+                                imG.addTransform (juce::AffineTransform::scale (scale));
+                            drawCanvasFinishOverlayUncached (imG, { 0, 0, w, h });
+                        }
+                    }
+                    else if (t.frameStyle == FrameStyle::neonTube
+                             && t.scanlineAlpha <= 0.0f && t.vignetteAlpha <= 0.0f && t.surfaceSheenAlpha <= 0.0f
+                             && fullBytes > 2ull * 1024ull * 1024ull)
+                    {
+                        // 大尺寸 Neon 画布（如拉大全屏 SystemMonitor）：仅缓存 4 条 ≤7px 逻辑宽边带，
+                        // 中间 95%+ 全透明区域零存储、零贴图，顺序 top→bot→left→right 与原实现 100% 像素一致！
+                        const float rimF = juce::jmin (7.0f, juce::jmin ((float) w, (float) h) * 0.10f);
+                        const int rimLog = juce::jmax (1, (int) std::ceil (rimF));
+                        const int rimPhys = juce::jmax (1, (int) std::ceil ((float) rimLog * scale - 0.001f));
+                        const uint64_t bytes = 2ull * (uint64_t) physW * (uint64_t) rimPhys * 4ull
+                                             + 2ull * (uint64_t) rimPhys * (uint64_t) physH * 4ull;
+                        if (bytes > kMaxBytes)
+                            return {};
+
+                        const float a0  = 0.28f * t.glowIntensity;
+                        const auto botCol = interpolateOkLab (sel, accent2, 0.35f);
+
+                        out.mode       = CanvasFinishCacheEntry::Mode::neon4Strips1x;
+                        out.rimLogical = rimLog;
+                        out.bytes      = (size_t) bytes;
+
+                        out.img[0] = juce::Image (juce::Image::ARGB, physW, rimPhys, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[0]);
+                            if (scale != 1.0f) imG.addTransform (juce::AffineTransform::scale (scale));
+                            juce::ColourGradient topG (sel.withAlpha (a0), 0.0f, 0.0f,
+                                                       sel.withAlpha (0.0f), 0.0f, rimF, false);
+                            imG.setGradientFill (topG);
+                            imG.fillRect (0.0f, 0.0f, (float) w, rimF);
+                        }
+
+                        out.img[1] = juce::Image (juce::Image::ARGB, physW, rimPhys, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[1]);
+                            if (scale != 1.0f) imG.addTransform (juce::AffineTransform::scale (scale));
+                            const float yBot = (float) rimLog;
+                            juce::ColourGradient botG (botCol.withAlpha (a0 * 0.90f), 0.0f, yBot,
+                                                       botCol.withAlpha (0.0f), 0.0f, yBot - rimF, false);
+                            imG.setGradientFill (botG);
+                            imG.fillRect (0.0f, yBot - rimF, (float) w, rimF);
+                        }
+
+                        out.img[2] = juce::Image (juce::Image::ARGB, rimPhys, physH, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[2]);
+                            if (scale != 1.0f) imG.addTransform (juce::AffineTransform::scale (scale));
+                            juce::ColourGradient leftG (sel.withAlpha (a0 * 0.55f), 0.0f, 0.0f,
+                                                        sel.withAlpha (0.0f), rimF, 0.0f, false);
+                            imG.setGradientFill (leftG);
+                            imG.fillRect (0.0f, 0.0f, rimF, (float) h);
+                        }
+
+                        out.img[3] = juce::Image (juce::Image::ARGB, rimPhys, physH, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[3]);
+                            if (scale != 1.0f) imG.addTransform (juce::AffineTransform::scale (scale));
+                            const float xRight = (float) rimLog;
+                            juce::ColourGradient rightG (botCol.withAlpha (a0 * 0.55f), xRight, 0.0f,
+                                                         botCol.withAlpha (0.0f), xRight - rimF, 0.0f, false);
+                            imG.setGradientFill (rightG);
+                            imG.fillRect (xRight - rimF, 0.0f, rimF, (float) h);
+                        }
+                    }
+                    else if (fullBytes <= 20ull * 1024ull * 1024ull)
+                    {
+                        // 标准及全屏大尺寸（覆盖全部常规模块及 2000×1000@1.5× CRT = 17.2MB）：1:1 物理像素整幅缓存，单次纯平移贴图
+                        out.mode  = CanvasFinishCacheEntry::Mode::full1x;
+                        out.bytes = (size_t) fullBytes;
+                        out.img[0] = juce::Image (juce::Image::ARGB, physW, physH, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[0]);
+                            if (scale != 1.0f)
+                                imG.addTransform (juce::AffineTransform::scale (scale));
+                            drawCanvasFinishOverlayUncached (imG, { 0, 0, w, h });
+                        }
+                    }
+                    else if (t.vignetteAlpha > 0.0f)
+                    {
+                        // 超大画布（如 2560×1392@1.5× 全屏 CRT = 31MB 超出 20MB 单图阈值）：
+                        // · 平滑径向暗角按 0.5× 尺度缓存（4K 下仅 ~7.8MB，常驻显存单 quad 贴图）；
+                        // · 扫描线烘焙为极小物理周期平铺片（8×periodPhys，<400 字节），绘制时按 r.getTopLeft()
+                        //   锚点走 tiledImage 单次 GPU quad 填充，任意局部分区重绘相位 100% 对齐无接缝。
+                        const float vigScale = scale * 0.5f;
+                        const int vw = juce::jmax (1, (int) std::ceil ((float) w * vigScale));
+                        const int vh = juce::jmax (1, (int) std::ceil ((float) h * vigScale));
+                        uint64_t bytes = (uint64_t) vw * (uint64_t) vh * 4ull;
+                        if (bytes > kMaxBytes)
+                            return {};
+
+                        out.mode        = CanvasFinishCacheEntry::Mode::crtHalfVig;
+                        out.renderScale = vigScale;
+                        out.img[0]      = juce::Image (juce::Image::ARGB, vw, vh, true, juce::SoftwareImageType());
+                        {
+                            juce::Graphics imG (out.img[0]);
+                            imG.addTransform (juce::AffineTransform::scale (vigScale));
+                            const float wf = (float) w, hf = (float) h;
+                            const float rad = juce::jmax (wf, hf) * 0.72f;
+                            juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), wf * 0.5f, hf * 0.5f,
+                                                      juce::Colours::black.withAlpha (t.vignetteAlpha),
+                                                      wf * 0.5f + rad, hf * 0.5f, true);
+                            vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
+                            imG.setGradientFill (vig);
+                            imG.fillRect (0, 0, w, h);
+                        }
+
+                        if (t.scanlineAlpha > 0.0f && t.scanlinePitch > 0)
+                        {
+                            // 选最小周期倍数 m ∈ {1, 2, 4, 8} 使 m * pitch * scale 为精确整数物理像素
+                            // （1.0x/1.5x/2.0x/2.5x/3.0x 均命中 m=1；1.25x/1.75x 命中 m=4），彻底消除拼缝。
+                            int mult = 8;
+                            for (const int cand : { 1, 2, 4, 8 })
+                            {
+                                const float pPhys = (float) (cand * t.scanlinePitch) * scale;
+                                if (std::abs (pPhys - std::round (pPhys)) < 0.01f)
+                                {
+                                    mult = cand;
+                                    break;
+                                }
+                            }
+                            const int tileLogH  = juce::jmax (1, mult * t.scanlinePitch);
+                            const int tilePhysH = juce::jmax (1, juce::roundToInt ((float) tileLogH * scale));
+                            constexpr int kTilePhysW = 8;
+                            out.scanTileScale = (float) tilePhysH / (float) tileLogH;
+                            out.img[1] = juce::Image (juce::Image::ARGB, kTilePhysW, tilePhysH, true, juce::SoftwareImageType());
+                            {
+                                juce::Graphics imG (out.img[1]);
+                                imG.addTransform (juce::AffineTransform::scale (out.scanTileScale));
+                                imG.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
+                                for (int y = 1; y < tileLogH; y += t.scanlinePitch)
+                                    imG.fillRect (0.0f, (float) y, (float) kTilePhysW / out.scanTileScale + 1.0f, 1.0f);
+                            }
+                            bytes += (uint64_t) kTilePhysW * (uint64_t) tilePhysH * 4ull;
+                        }
+
+                        out.bytes = (size_t) bytes;
+                    }
+                    else
+                    {
+                        return {};
+                    }
+
+                    const juce::SpinLock::ScopedLockType sl (lock);
+                    if (cachedGen != key.gen)
+                    {
+                        entries.clear();
+                        totalBytes = 0;
+                        cachedGen  = key.gen;
+                    }
+                    while (! entries.empty() && (entries.size() >= kMaxEntries || totalBytes + out.bytes > kMaxBytes))
+                    {
+                        size_t oldest = 0;
+                        for (size_t i = 1; i < entries.size(); ++i)
+                            if (entries[i].stamp < entries[oldest].stamp)
+                                oldest = i;
+                        totalBytes -= entries[oldest].bytes;
+                        entries[oldest] = std::move (entries.back());
+                        entries.pop_back();
+                    }
+                    out.stamp = ++clock;
+                    totalBytes += out.bytes;
+                    entries.push_back (out);
+                    return out;
+                }
+            };
+
+            CanvasFinishOverlayCache& canvasFinishCache()
+            {
+                static CanvasFinishOverlayCache cache;
+                return cache;
+            }
+        }
+
         void drawCanvasFinishOverlay (juce::Graphics& g, juce::Rectangle<int> r)
         {
             if (r.getWidth() < 4 || r.getHeight() < 4)
@@ -2888,72 +3416,98 @@ namespace PinkXP
             if (! t.hasCanvasFx())
                 return;
 
+            const auto clip = g.getClipBounds().getIntersection (r);
+            if (clip.isEmpty())
+                return;
+
+            const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+            if (! (scale > 0.0f) || scale > 4.0f || r.getWidth() > 16384 || r.getHeight() > 16384)
+            {
+                drawCanvasFinishOverlayUncached (g, r);
+                return;
+            }
+
+            CanvasFinishCacheKey key;
+            key.gen         = getAppearanceGeneration();
+            key.selArgb     = (t.frameStyle == FrameStyle::neonTube) ? sel.getARGB() : 0u;
+            key.accent2Argb = (t.frameStyle == FrameStyle::neonTube) ? accent2.getARGB() : 0u;
+            key.width       = (uint16_t) r.getWidth();
+            key.height      = (uint16_t) r.getHeight();
+            key.scaleMilli  = (uint16_t) juce::jlimit (100, 4000, juce::roundToInt (scale * 1000.0f));
+            key.skinId      = (uint8_t) getCurrentSkin();
+            key.frameStyle  = (uint8_t) t.frameStyle;
+
+            const auto entry = canvasFinishCache().getOrCreate (key, r.getWidth(), r.getHeight(), scale);
+            if (entry.img[0].isNull())
+            {
+                drawCanvasFinishOverlayUncached (g, r);
+                return;
+            }
+
             juce::Graphics::ScopedSaveState savedState (g);
+            g.reduceClipRegion (r);
+            g.setOpacity (1.0f);
 
-            // 1. Glass：顶部 40% 玻璃镜面穹顶反光带 + 1px 细腻顶冰光沿（绝不冲淡暗色图谱）
-            if (t.surfaceSheenAlpha > 0.0f)
+            const float invScale = 1.0f / scale;
+            const float rx = (float) r.getX();
+            const float ry = (float) r.getY();
+
+            switch (entry.mode)
             {
-                const auto rf = r.toFloat();
-                const float sheenH = juce::jmax (4.0f, rf.getHeight() * 0.40f);
-                juce::ColourGradient sheen (juce::Colours::white.withAlpha (t.surfaceSheenAlpha),
-                                            0.0f, rf.getY(),
-                                            juce::Colours::white.withAlpha (0.0f),
-                                            0.0f, rf.getY() + sheenH, false);
-                sheen.addColour (0.45, juce::Colours::white.withAlpha (t.surfaceSheenAlpha * 0.35f));
-                g.setGradientFill (sheen);
-                g.fillRect (rf.getX(), rf.getY(), rf.getWidth(), sheenH);
+                case CanvasFinishCacheEntry::Mode::full1x:
+                case CanvasFinishCacheEntry::Mode::topStrip1x:
+                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                    g.drawImageTransformed (entry.img[0],
+                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                            false);
+                    break;
 
-                g.setColour (juce::Colours::white.withAlpha (juce::jmin (0.22f, t.surfaceSheenAlpha * 1.6f)));
-                g.fillRect (r.getX(), r.getY(), r.getWidth(), 1);
-            }
+                case CanvasFinishCacheEntry::Mode::neon4Strips1x:
+                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                    g.drawImageTransformed (entry.img[0],
+                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                            false);
+                    g.drawImageTransformed (entry.img[1],
+                                            juce::AffineTransform::scale (invScale).translated (rx, (float) (r.getBottom() - entry.rimLogical)),
+                                            false);
+                    g.drawImageTransformed (entry.img[2],
+                                            juce::AffineTransform::scale (invScale).translated (rx, ry),
+                                            false);
+                    g.drawImageTransformed (entry.img[3],
+                                            juce::AffineTransform::scale (invScale).translated ((float) (r.getRight() - entry.rimLogical), ry),
+                                            false);
+                    break;
 
-            // 2. Neon：克制的四周内沿霓虹灯管微光边（中心图谱保持 100% 清澈）
-            if (t.frameStyle == FrameStyle::neonTube)
-            {
-                const auto rf  = r.toFloat();
-                const float rim = juce::jmin (7.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.10f);
-                const float a0  = 0.28f * t.glowIntensity;  // ~0.18f
-                const auto botCol = interpolateOkLab (sel, accent2, 0.35f);
-
-                juce::ColourGradient topG (sel.withAlpha (a0), 0.0f, rf.getY(),
-                                           sel.withAlpha (0.0f), 0.0f, rf.getY() + rim, false);
-                g.setGradientFill (topG);
-                g.fillRect (rf.getX(), rf.getY(), rf.getWidth(), rim);
-
-                juce::ColourGradient botG (botCol.withAlpha (a0 * 0.90f), 0.0f, rf.getBottom(),
-                                           botCol.withAlpha (0.0f), 0.0f, rf.getBottom() - rim, false);
-                g.setGradientFill (botG);
-                g.fillRect (rf.getX(), rf.getBottom() - rim, rf.getWidth(), rim);
-
-                juce::ColourGradient leftG (sel.withAlpha (a0 * 0.55f), rf.getX(), 0.0f,
-                                            sel.withAlpha (0.0f), rf.getX() + rim, 0.0f, false);
-                g.setGradientFill (leftG);
-                g.fillRect (rf.getX(), rf.getY(), rim, rf.getHeight());
-
-                juce::ColourGradient rightG (botCol.withAlpha (a0 * 0.55f), rf.getRight(), 0.0f,
-                                             botCol.withAlpha (0.0f), rf.getRight() - rim, 0.0f, false);
-                g.setGradientFill (rightG);
-                g.fillRect (rf.getRight() - rim, rf.getY(), rim, rf.getHeight());
-            }
-
-            // 3. CRT：2px 扫描线 + 柔和径向暗角
-            if (t.scanlineAlpha > 0.0f && t.scanlinePitch > 0)
-            {
-                g.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
-                for (int y = r.getY() + 1; y < r.getBottom(); y += t.scanlinePitch)
-                    g.fillRect (r.getX(), y, r.getWidth(), 1);
-            }
-
-            if (t.vignetteAlpha > 0.0f)
-            {
-                const auto rf = r.toFloat();
-                const float rad = juce::jmax (rf.getWidth(), rf.getHeight()) * 0.72f;
-                juce::ColourGradient vig (juce::Colours::black.withAlpha (0.0f), rf.getCentreX(), rf.getCentreY(),
-                                          juce::Colours::black.withAlpha (t.vignetteAlpha),
-                                          rf.getCentreX() + rad, rf.getCentreY(), true);
-                vig.addColour (0.58, juce::Colours::black.withAlpha (0.0f));
-                g.setGradientFill (vig);
-                g.fillRect (r);
+                case CanvasFinishCacheEntry::Mode::crtHalfVig:
+                {
+                    if (entry.img[1].isValid())
+                    {
+                        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                        g.setFillType (juce::FillType (entry.img[1],
+                                                       juce::AffineTransform::scale (1.0f / entry.scanTileScale)
+                                                           .translated (rx, ry)));
+                        g.setOpacity (1.0f);
+                        g.fillRect (clip);
+                    }
+                    else if (t.scanlineAlpha > 0.0f && t.scanlinePitch > 0)
+                    {
+                        g.setColour (juce::Colours::black.withAlpha (t.scanlineAlpha));
+                        int y = r.getY() + 1;
+                        if (y < clip.getY())
+                        {
+                            const int steps = (clip.getY() - y + t.scanlinePitch - 1) / t.scanlinePitch;
+                            y += steps * t.scanlinePitch;
+                        }
+                        for (; y < clip.getBottom(); y += t.scanlinePitch)
+                            g.fillRect (clip.getX(), y, clip.getWidth(), 1);
+                    }
+                    g.setOpacity (1.0f);
+                    g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                    g.drawImageTransformed (entry.img[0],
+                                            juce::AffineTransform::scale (1.0f / entry.renderScale).translated (rx, ry),
+                                            false);
+                    break;
+                }
             }
         }
 
@@ -2968,11 +3522,28 @@ namespace PinkXP
                                        : std::pow ((c + 0.055f) / 1.055f, 2.4f);
             }
 
+            // 8-bit sRGB → linear 查表（256 项，与 srgbChanToLin(u8/255.f) 逐值等价，零 pow）
+            inline const float* srgb8ToLinTable() noexcept
+            {
+                struct Table
+                {
+                    float lut[256];
+                    Table() noexcept
+                    {
+                        for (int i = 0; i < 256; ++i)
+                            lut[i] = srgbChanToLin ((float) i / 255.0f);
+                    }
+                };
+                static const Table t;
+                return t.lut;
+            }
+
             inline float relLuminance (juce::Colour c) noexcept
             {
-                return 0.2126f * srgbChanToLin (c.getFloatRed())
-                     + 0.7152f * srgbChanToLin (c.getFloatGreen())
-                     + 0.0722f * srgbChanToLin (c.getFloatBlue());
+                const float* lut = srgb8ToLinTable();
+                return 0.2126f * lut[c.getRed()]
+                     + 0.7152f * lut[c.getGreen()]
+                     + 0.0722f * lut[c.getBlue()];
             }
 
             inline float wcagRatio (juce::Colour a, juce::Colour b) noexcept
@@ -2982,6 +3553,13 @@ namespace PinkXP
                 const float hi = juce::jmax (la, lb);
                 const float lo = juce::jmin (la, lb);
                 return (hi + 0.05f) / (lo + 0.05f);
+            }
+
+            inline uint32_t floatBits (float v) noexcept
+            {
+                uint32_t bits = 0;
+                std::memcpy (&bits, &v, sizeof (bits));
+                return bits;
             }
         }
 
@@ -3000,61 +3578,119 @@ namespace PinkXP
                                        juce::Colour surface,
                                        float minContrast) noexcept
         {
-            const float origA = accent.getFloatAlpha();
-            const auto  fg    = accent.withAlpha (1.0f);
-            const auto  bg    = surface.withAlpha (1.0f);
-            if (wcagRatio (fg, bg) >= minContrast)
-                return accent;
-
-            const bool darkBg = relLuminance (bg) < 0.18f;
-            const auto target = readableInkOn (bg).withAlpha (1.0f);
-            if (wcagRatio (target, bg) < minContrast)
-                return (darkBg ? juce::Colours::white : juce::Colours::black).withAlpha (origA);
-
-            // 优先沿同色相调明度保留色相饱和感；若不足则退回 readableInkOn(bg)
-            const auto shadeTarget = darkBg ? fg.interpolatedWith (juce::Colours::white, 0.85f)
-                                            : fg.interpolatedWith (juce::Colours::black, 0.85f);
-            const auto blendTarget = (wcagRatio (shadeTarget, bg) >= minContrast) ? shadeTarget : target;
-
-            float lo = 0.0f;
-            float hi = 1.0f;
-            juce::Colour best = blendTarget;
-            for (int iter = 0; iter < 8; ++iter)
+            struct Slot
             {
-                const float mid = 0.5f * (lo + hi);
-                const auto cand = fg.interpolatedWith (blendTarget, mid);
-                if (wcagRatio (cand, bg) >= minContrast)
+                uint32_t gen          = 0;
+                uint32_t fgRgb        = 0xffffffffu;
+                uint32_t bgRgb        = 0xffffffffu;
+                uint32_t contrastBits = 0;
+                uint32_t inkHlHash    = 0;
+                juce::Colour resultRgb;
+            };
+            thread_local Slot cache[32];
+
+            const uint32_t gen          = getAppearanceGeneration();
+            const uint32_t fgRgb        = accent.getARGB()  & 0x00ffffffu;
+            const uint32_t bgRgb        = surface.getARGB() & 0x00ffffffu;
+            const uint32_t contrastBits = floatBits (minContrast);
+            const uint32_t inkHlHash    = ink.getARGB() ^ (hl.getARGB() * 2654435761u);
+
+            const uint32_t h = ((fgRgb * 2654435761u) ^ (bgRgb * 2246822519u) ^ contrastBits);
+            auto& slot = cache[(h >> 27) & 31u];
+            if (slot.gen == gen && slot.fgRgb == fgRgb && slot.bgRgb == bgRgb
+                && slot.contrastBits == contrastBits && slot.inkHlHash == inkHlHash)
+            {
+                return slot.resultRgb.withAlpha (accent.getAlpha());
+            }
+
+            const auto fg = juce::Colour (0xff000000u | fgRgb);
+            const auto bg = juce::Colour (0xff000000u | bgRgb);
+            juce::Colour outRgb = fg;
+
+            if (wcagRatio (fg, bg) < minContrast)
+            {
+                const bool darkBg = relLuminance (bg) < 0.18f;
+                const auto target = readableInkOn (bg).withAlpha (1.0f);
+                if (wcagRatio (target, bg) < minContrast)
                 {
-                    best = cand;
-                    hi = mid;
+                    outRgb = darkBg ? juce::Colours::white : juce::Colours::black;
                 }
                 else
                 {
-                    lo = mid;
+                    // 优先沿同色相调明度保留色相饱和感；若不足则退回 readableInkOn(bg)
+                    const auto shadeTarget = darkBg ? fg.interpolatedWith (juce::Colours::white, 0.85f)
+                                                    : fg.interpolatedWith (juce::Colours::black, 0.85f);
+                    const auto blendTarget = (wcagRatio (shadeTarget, bg) >= minContrast) ? shadeTarget : target;
+
+                    float lo = 0.0f;
+                    float hi = 1.0f;
+                    juce::Colour best = blendTarget;
+                    for (int iter = 0; iter < 8; ++iter)
+                    {
+                        const float mid = 0.5f * (lo + hi);
+                        const auto cand = fg.interpolatedWith (blendTarget, mid);
+                        if (wcagRatio (cand, bg) >= minContrast)
+                        {
+                            best = cand;
+                            hi = mid;
+                        }
+                        else
+                        {
+                            lo = mid;
+                        }
+                    }
+                    outRgb = best;
                 }
             }
-            return best.withAlpha (origA);
+
+            slot.gen          = gen;
+            slot.fgRgb        = fgRgb;
+            slot.bgRgb        = bgRgb;
+            slot.contrastBits = contrastBits;
+            slot.inkHlHash    = inkHlHash;
+            slot.resultRgb    = outRgb;
+            return outRgb.withAlpha (accent.getAlpha());
         }
 
         bool hasDistinctAccent2() noexcept
         {
-            if (accent2.isTransparent())
-                return false;
+            thread_local uint32_t cachedA2   = 0xffffffffu;
+            thread_local uint32_t cachedP500 = 0xffffffffu;
+            thread_local bool     cachedVal  = false;
+            thread_local bool     valid      = false;
 
-            const float a2Sat = accent2.getSaturation();
-            if (a2Sat < 0.14f)
-                return false;
+            const uint32_t a2Key   = accent2.getARGB();
+            const uint32_t p500Key = pink500.getARGB();
+            if (valid && cachedA2 == a2Key && cachedP500 == p500Key)
+                return cachedVal;
 
-            // 灰阶主图谱 + 手动彩度次强调色（如虚空灰配荧光次色）视为显著撞色
-            const float mainSat = pink500.getSaturation();
-            if (mainSat < 0.10f)
-                return a2Sat >= 0.25f;
+            bool res = false;
+            if (! accent2.isTransparent())
+            {
+                const float a2Sat = accent2.getSaturation();
+                if (a2Sat >= 0.14f)
+                {
+                    // 灰阶主图谱 + 手动彩度次强调色（如虚空灰配荧光次色）视为显著撞色
+                    const float mainSat = pink500.getSaturation();
+                    if (mainSat < 0.10f)
+                    {
+                        res = (a2Sat >= 0.25f);
+                    }
+                    else
+                    {
+                        float dh = std::abs (accent2.getHue() - pink500.getHue());
+                        if (dh > 0.5f)
+                            dh = 1.0f - dh;
+                        res = (dh >= 0.08f); // ≈ 28.8°，覆盖 Analogous/Split/Triadic/Complementary，严格排除 Mono
+                    }
+                }
+            }
 
-            float dh = std::abs (accent2.getHue() - pink500.getHue());
-            if (dh > 0.5f)
-                dh = 1.0f - dh;
-
-            return dh >= 0.08f; // ≈ 28.8°，覆盖 Analogous/Split/Triadic/Complementary，严格排除 Mono
+            cachedA2   = a2Key;
+            cachedP500 = p500Key;
+            cachedVal  = res;
+            valid      = true;
+            return res;
         }
 
         juce::Colour secondaryAccentOn (juce::Colour surface,
@@ -3064,59 +3700,99 @@ namespace PinkXP
             if (! hasDistinctAccent2())
                 return monoFallback;
 
-            const float origA = accent2.getFloatAlpha();
-            const auto  fg    = accent2.withAlpha (1.0f);
-            const auto  bg    = surface.withAlpha (1.0f);
-            if (wcagRatio (fg, bg) >= minContrast)
-                return accent2;
-
-            const bool darkBg = relLuminance (bg) < 0.18f;
-            if (! darkBg)
+            struct Slot
             {
-                // 浅底保彩度明度收敛：优先幂次提纯明度压深，保留柔樱花粉/冰蓝/奶油金清透感，
-                // 杜绝混黑发灰发土；图形/波形/填充位（minContrast < 3.3）封顶压暗步幅 m<=0.68，
-                // 避免星光奶油黄被强拉成暗橄榄褐。小字文本位（>=3.3）保留足额 WCAG 回退。
-                auto evalVibrant = [&] (float m) noexcept -> juce::Colour
-                {
-                    const float p = 1.0f + 1.65f * m;
-                    const float s = 1.0f - 0.18f * m;
-                    const float r = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatRed(),   p) * s);
-                    const float g = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatGreen(), p) * s);
-                    const float b = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatBlue(),  p) * s);
-                    return juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
-                };
+                uint32_t gen          = 0;
+                uint32_t a2Argb       = 0xffffffffu;
+                uint32_t bgRgb        = 0xffffffffu;
+                uint32_t contrastBits = 0;
+                uint32_t inkHlHash    = 0;
+                juce::Colour result;
+            };
+            thread_local Slot cache[32];
 
-                const bool  isGraphicSlot = (minContrast < 3.3f);
-                const float maxM          = isGraphicSlot ? 0.68f : 1.0f;
+            const uint32_t gen          = getAppearanceGeneration();
+            const uint32_t a2Argb       = accent2.getARGB();
+            const uint32_t bgRgb        = surface.getARGB() & 0x00ffffffu;
+            const uint32_t contrastBits = floatBits (minContrast);
+            const uint32_t inkHlHash    = ink.getARGB() ^ (hl.getARGB() * 2654435761u);
 
-                if (wcagRatio (evalVibrant (maxM), bg) >= minContrast)
-                {
-                    float lo = 0.0f;
-                    float hi = maxM;
-                    juce::Colour best = evalVibrant (maxM);
-                    for (int iter = 0; iter < 10; ++iter)
-                    {
-                        const float mid  = 0.5f * (lo + hi);
-                        const auto  cand = evalVibrant (mid);
-                        if (wcagRatio (cand, bg) >= minContrast)
-                        {
-                            best = cand;
-                            hi   = mid;
-                        }
-                        else
-                        {
-                            lo = mid;
-                        }
-                    }
-                    return best.withAlpha (origA);
-                }
-
-                // 图形位在高亮色相（如星光奶油黄/赛博薄荷青）下停在清透鲜亮上限，不压成脏泥褐
-                if (isGraphicSlot)
-                    return evalVibrant (maxM).withAlpha (origA);
+            const uint32_t h = ((a2Argb * 2654435761u) ^ (bgRgb * 2246822519u) ^ contrastBits);
+            auto& slot = cache[(h >> 27) & 31u];
+            if (slot.gen == gen && slot.a2Argb == a2Argb && slot.bgRgb == bgRgb
+                && slot.contrastBits == contrastBits && slot.inkHlHash == inkHlHash)
+            {
+                return slot.result;
             }
 
-            return readableAccentOn (accent2, surface, minContrast);
+            const float origA = accent2.getFloatAlpha();
+            const auto  fg    = accent2.withAlpha (1.0f);
+            const auto  bg    = juce::Colour (0xff000000u | bgRgb);
+            juce::Colour out  = accent2;
+
+            if (wcagRatio (fg, bg) < minContrast)
+            {
+                const bool darkBg = relLuminance (bg) < 0.18f;
+                bool resolved = false;
+                if (! darkBg)
+                {
+                    // 浅底保彩度明度收敛：优先幂次提纯明度压深，保留柔樱花粉/冰蓝/奶油金清透感，
+                    // 杜绝混黑发灰发土；图形/波形/填充位（minContrast < 3.3）封顶压暗步幅 m<=0.68，
+                    // 避免星光奶油黄被强拉成暗橄榄褐。小字文本位（>=3.3）保留足额 WCAG 回退。
+                    auto evalVibrant = [&] (float m) noexcept -> juce::Colour
+                    {
+                        const float p = 1.0f + 1.65f * m;
+                        const float s = 1.0f - 0.18f * m;
+                        const float r = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatRed(),   p) * s);
+                        const float g = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatGreen(), p) * s);
+                        const float b = juce::jlimit (0.0f, 1.0f, std::pow (fg.getFloatBlue(),  p) * s);
+                        return juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
+                    };
+
+                    const bool  isGraphicSlot = (minContrast < 3.3f);
+                    const float maxM          = isGraphicSlot ? 0.68f : 1.0f;
+
+                    if (wcagRatio (evalVibrant (maxM), bg) >= minContrast)
+                    {
+                        float lo = 0.0f;
+                        float hi = maxM;
+                        juce::Colour best = evalVibrant (maxM);
+                        for (int iter = 0; iter < 10; ++iter)
+                        {
+                            const float mid  = 0.5f * (lo + hi);
+                            const auto  cand = evalVibrant (mid);
+                            if (wcagRatio (cand, bg) >= minContrast)
+                            {
+                                best = cand;
+                                hi   = mid;
+                            }
+                            else
+                            {
+                                lo = mid;
+                            }
+                        }
+                        out      = best.withAlpha (origA);
+                        resolved = true;
+                    }
+                    else if (isGraphicSlot)
+                    {
+                        // 图形位在高亮色相（如星光奶油黄/赛博薄荷青）下停在清透鲜亮上限，不压成脏泥褐
+                        out      = evalVibrant (maxM).withAlpha (origA);
+                        resolved = true;
+                    }
+                }
+
+                if (! resolved)
+                    out = readableAccentOn (accent2, surface, minContrast);
+            }
+
+            slot.gen          = gen;
+            slot.a2Argb       = a2Argb;
+            slot.bgRgb        = bgRgb;
+            slot.contrastBits = contrastBits;
+            slot.inkHlHash    = inkHlHash;
+            slot.result       = out;
+            return out;
         }
 
         juce::Colour interpolateVivid (juce::Colour a, juce::Colour b, float t) noexcept
@@ -3125,42 +3801,20 @@ namespace PinkXP
             if (t <= 0.0f) return a;
             if (t >= 1.0f) return b;
 
-            auto toOkLab = [] (juce::Colour c, float& outL, float& outA, float& outB) noexcept
-            {
-                const float rl = srgbChanToLin (c.getFloatRed());
-                const float gl = srgbChanToLin (c.getFloatGreen());
-                const float bl = srgbChanToLin (c.getFloatBlue());
-
-                const float l = 0.4122214708f * rl + 0.5363325363f * gl + 0.0514459929f * bl;
-                const float m = 0.2119034982f * rl + 0.6806995451f * gl + 0.1073969566f * bl;
-                const float s = 0.0883024619f * rl + 0.2817188376f * gl + 0.6299787005f * bl;
-
-                const float l_ = std::cbrt (l);
-                const float m_ = std::cbrt (m);
-                const float s_ = std::cbrt (s);
-
-                outL = 0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_;
-                outA = 1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_;
-                outB = 0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_;
-            };
-
-            auto linToSrgb = [] (float c) noexcept -> float
-            {
-                c = juce::jlimit (0.0f, 1.0f, c);
-                return (c <= 0.0031308f) ? (12.92f * c)
-                                         : (1.055f * std::pow (c, 1.0f / 2.4f) - 0.055f);
-            };
-
+            // 复用 PinkXP 线程本地 64 槽 OKLab 缓存 + 255 阈值查表编码，消除每调用 18 次 pow/cbrt
             float L1, a1, b1, L2, a2, b2;
-            toOkLab (a, L1, a1, b1);
-            toOkLab (b, L2, a2, b2);
+            colourToOkLabCached (a, L1, a1, b1);
+            colourToOkLabCached (b, L2, a2, b2);
 
-            const float C1 = std::hypot (a1, b1);
-            const float C2 = std::hypot (a2, b2);
+            const float C1 = std::sqrt (a1 * a1 + b1 * b1);
+            const float C2 = std::sqrt (a2 * a2 + b2 * b2);
 
             // 任一端点近灰阶（如画布底色/纸张灰/虚空灰）→ 走标准 OKLab，避免无意义色相抖动
             if (C1 < 0.025f || C2 < 0.025f)
-                return interpolateOkLab (a, b, t);
+            {
+                const float alpha = a.getFloatAlpha() + (b.getFloatAlpha() - a.getFloatAlpha()) * t;
+                return interpolateOkLab (a, b, t).withAlpha (juce::jlimit (0.0f, 1.0f, alpha));
+            }
 
             const float H1 = std::atan2 (b1, a1);
             const float H2 = std::atan2 (b2, a2);
@@ -3218,8 +3872,10 @@ namespace PinkXP
             const float bl = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
 
             const float alpha = a.getFloatAlpha() + (b.getFloatAlpha() - a.getFloatAlpha()) * t;
-            return juce::Colour::fromFloatRGBA (linToSrgb (rl), linToSrgb (gl), linToSrgb (bl),
-                                                juce::jlimit (0.0f, 1.0f, alpha));
+            return juce::Colour (linearToSrgb8Fast (rl),
+                                 linearToSrgb8Fast (gl),
+                                 linearToSrgb8Fast (bl))
+                       .withAlpha (juce::jlimit (0.0f, 1.0f, alpha));
         }
 
         juce::Colour scatterSolidColour (float alpha) noexcept
@@ -3232,7 +3888,33 @@ namespace PinkXP
         void buildRadialScatterLut (std::array<juce::Colour, kRadialScatterLutSize>& outLut,
                                     float alpha) noexcept
         {
-            const float a         = juce::jlimit (0.0f, 1.0f, alpha);
+            struct RadialLutSlot
+            {
+                uint32_t gen        = 0;
+                uint32_t paletteKey = 0;
+                uint8_t  alphaByte  = 255;
+                bool     valid      = false;
+                std::array<juce::Colour, kRadialScatterLutSize> lut;
+            };
+            thread_local RadialLutSlot cache[8];
+
+            const float a = juce::jlimit (0.0f, 1.0f, alpha);
+            const uint8_t alphaByte = (uint8_t) juce::jlimit (0, 255, juce::roundToInt (a * 255.0f));
+            const uint32_t gen = getAppearanceGeneration();
+            const uint32_t paletteKey = content.getARGB()
+                                      ^ (pink500.getARGB() * 2654435761u)
+                                      ^ (accent2.getARGB() * 2246822519u)
+                                      ^ (chartRamp[3].getARGB() * 3266489917u)
+                                      ^ (chartRamp[4].getARGB() * 668265263u)
+                                      ^ (chartRamp[6].getARGB() * 374761393u);
+
+            auto& slot = cache[(alphaByte * 37u + gen) & 7u];
+            if (slot.valid && slot.gen == gen && slot.alphaByte == alphaByte && slot.paletteKey == paletteKey)
+            {
+                outLut = slot.lut;
+                return;
+            }
+
             const bool darkCanvas = (content.getPerceivedBrightness() < 0.50f);
             const bool dualAccent = hasDistinctAccent2();
 
@@ -3260,6 +3942,12 @@ namespace PinkXP
                                          ? interpolateVivid (centerCol, outerCol, t)
                                          : interpolateOkLab (centerCol, outerCol, t);
             }
+
+            slot.gen        = gen;
+            slot.paletteKey = paletteKey;
+            slot.alphaByte  = alphaByte;
+            slot.lut        = outLut;
+            slot.valid      = true;
         }
 
         juce::Colour panelSurfaceColour() noexcept

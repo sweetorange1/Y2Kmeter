@@ -29,6 +29,8 @@ UtilityModule::UtilityModule()
         syncBackdropMode();
         if (view != nullptr)
             view->themeChanged();
+        if (auto* cache = getCachedComponentImage())
+            cache->invalidateAll();
         repaint();
     });
 
@@ -37,13 +39,19 @@ UtilityModule::UtilityModule()
         if (prev == this || next == this || next == nullptr)
         {
             syncBackdropMode();
+            if (auto* cache = getCachedComponentImage())
+                cache->invalidateAll();
             repaint();
+            if (! isOpaque())
+                if (auto* parent = getParentComponent())
+                    parent->repaint (getBoundsInParent());
         }
     });
 
     setTool (ToolKind::calculator, true);
 
-    // 低频交互模块：正常/绿幕挂位图缓存；透明模式下自动关闭缓存并设为非不透明
+    // 低频交互模块：所有背景模式（含透明模式）统一启用软件位图缓存，
+    //   透明模式下结合 setOpaque(false) + chromaReveal 失效保持零残影与低开销。
     syncBackdropMode();
 }
 
@@ -67,13 +75,15 @@ void UtilityModule::syncBackdropMode()
 {
     const bool transparent = PinkXP::isTransparentBackdrop();
     setOpaque (! transparent);
-    y2k::ui::setGlSafeImageCache (*this, ! transparent);
+    y2k::ui::setGlSafeImageCache (*this, true);
 
     if (view != nullptr)
     {
         const bool hideInteractive = transparent && ! PinkXP::isChromaRevealed (*this);
         view->setBackdropChromeHidden (hideInteractive);
     }
+    if (auto* cache = getCachedComponentImage())
+        cache->invalidateAll();
 }
 
 void UtilityModule::updateTitle()

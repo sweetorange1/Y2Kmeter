@@ -65,10 +65,20 @@ namespace
         return h;
     }
 
-    // 自适应字号结果缓存（性能）：每段文字原来每次绘制都要按字号逐次塑形测宽
-    //   （最多 5 轮）。标签 / 单位等文本与布局尺寸都很少变化，按
-    //   （文本, 区域, 字号上下限, 样式, UI 密度, 字体代次）缓存字号。仅消息线程 /
-    //   持消息锁的 GL 线程调用，天然串行。
+    // 将数字字符归一化为 '8'，防止实时跳动数值（如 42% / 79% / Uptime）冲垮 fitFont 缓存
+    juce::String makeWidthStableKey (const juce::String& text)
+    {
+        juce::String out;
+        out.preallocateBytes ((size_t) text.getNumBytesAsUTF8() + 4);
+        for (auto ptr = text.getCharPointer(); ! ptr.isEmpty(); ++ptr)
+        {
+            const auto ch = *ptr;
+            out += (ch >= '0' && ch <= '9') ? juce::juce_wchar ('8') : ch;
+        }
+        return out;
+    }
+
+    // 自适应字号结果缓存（性能）：按数字归一化模板键缓存字号，避免每帧塑形与缓存抖动。
     juce::Font fitFont (const juce::String& text, float maxW, float maxH, float minH, int flags)
     {
         static std::unordered_map<juce::String, float> cache;
@@ -81,14 +91,15 @@ namespace
             cacheGeneration = gen;
         }
 
+        const auto stableText = makeWidthStableKey (text);
         juce::String key;
-        key.preallocateBytes ((size_t) text.getNumBytesAsUTF8() + 48);
-        key << text << '\x1f' << maxW << '\x1f' << maxH << '\x1f' << minH << '\x1f' << flags
-            << '\x1f' << PinkXP::uiScale();
+        key.preallocateBytes ((size_t) stableText.getNumBytesAsUTF8() + 48);
+        key << stableText << '\x1f' << juce::roundToInt (maxW) << '\x1f' << juce::roundToInt (maxH * 2.0f)
+            << '\x1f' << juce::roundToInt (minH * 2.0f) << '\x1f' << flags << '\x1f' << PinkXP::uiScale();
 
         auto it = cache.find (key);
         if (it == cache.end())
-            it = cache.emplace (std::move (key), fitHeightUncached (text, maxW, maxH, minH, flags)).first;
+            it = cache.emplace (std::move (key), fitHeightUncached (stableText, maxW, maxH, minH, flags)).first;
 
         return PinkXP::getAxisFont (it->second, flags);
     }
@@ -104,128 +115,119 @@ namespace
         g.drawText (text, r, j, true);
     }
 
-    // 分段环形表：270° 弧，从左下（-135°）顺时针到右下（+135°）
-    //   全风格统一平滑抗锯齿圆弧（Pixel XP 保持 0px Win95 卡片、方头段帽与像素字，不强行锯齿化圆环；
-    //   Chrome 铣削金属槽+高光棱 / Glass 通透晶莹槽+球面反光 / Neon 双层发光霓虹 / CRT Tektronix 磷光矢量环）
-    void drawSegmentRing (juce::Graphics& g, juce::Point<float> c, float radius, float thickness,
-                          float frac, juce::Colour colour, int segments)
+    float quantiseDeviceScale (juce::Graphics& g) noexcept
     {
-        const auto& tokens      = PinkXP::getSkinTokens();
-        const float start       = -juce::MathConstants<float>::pi * 0.75f;
-        const float sweep       =  juce::MathConstants<float>::pi * 1.5f;
-        const float seg         = sweep / (float) segments;
-        const bool  isChrome    = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
-        const bool  isGlass     = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
-        const bool  isNeon      = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
-        const bool  isCrt       = (tokens.dialFinish == PinkXP::DialFinish::crtVector);
-        const bool  greenScreen = PinkXP::isGreenScreenBackdrop();
-        const bool  isDark      = PinkXP::content.getPerceivedBrightness() < 0.45f;
-        const bool  roundedCap  = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlass);
-        const float gap         = roundedCap ? juce::jmin (seg * 0.34f, 0.085f)
-                                             : juce::jmin (seg * 0.28f, 0.06f);
-        const float filled      = juce::jlimit (0.0f, 1.0f, frac) * (float) segments;
+        const float raw = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+        return juce::jlimit (0.5f, 4.0f, std::round (raw * 100.0f) * 0.01f);
+    }
 
-        const auto capStyle = roundedCap ? juce::PathStrokeType::rounded
-                                         : juce::PathStrokeType::butt;
+    void blitScaledImage (juce::Graphics& g, const juce::Image& img,
+                          int x, int y, float scale)
+    {
+        if (! img.isValid())
+            return;
+        juce::Graphics::ScopedSaveState ss (g);
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        if (std::abs (scale - 1.0f) < 1.0e-3f)
+        {
+            g.drawImageAt (img, x, y, false);
+            return;
+        }
+        const float sx = std::round ((float) x * scale) / scale;
+        const float sy = std::round ((float) y * scale) / scale;
+        g.drawImageTransformed (img,
+                                juce::AffineTransform::scale (1.0f / scale).translated (sx, sy),
+                                false);
+    }
+
+    // 分段环形表静态底槽层（凹槽 / 金属切边 / CRT 校准刻度 / 未亮轨道弧）
+    void drawSegmentRingStatic (juce::Graphics& g, juce::Point<float> c, float radius,
+                                float thickness, int segments)
+    {
+        const auto& tokens = PinkXP::getSkinTokens();
+        if (tokens.isChromaKey)
+            return;
+
+        const float start      = -juce::MathConstants<float>::pi * 0.75f;
+        const float sweep      =  juce::MathConstants<float>::pi * 1.5f;
+        const float seg        = sweep / (float) segments;
+        const bool  isChrome   = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
+        const bool  isGlass    = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
+        const bool  isNeon     = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
+        const bool  isCrt      = (tokens.dialFinish == PinkXP::DialFinish::crtVector);
+        const bool  isDark     = PinkXP::content.getPerceivedBrightness() < 0.45f;
+        const bool  roundedCap = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlass);
+        const float gap        = roundedCap ? juce::jmin (seg * 0.34f, 0.085f)
+                                            : juce::jmin (seg * 0.28f, 0.06f);
+        const auto  capStyle   = roundedCap ? juce::PathStrokeType::rounded
+                                            : juce::PathStrokeType::butt;
         const juce::PathStrokeType stroke (thickness, juce::PathStrokeType::mitered, capStyle);
 
-        juce::Path track, lit, partial, litSpec, partialSpec;
-        const bool  needSpec = (isChrome || isGlass);
-        const float specR    = radius + thickness * (isGlass ? 0.22f : 0.16f);
-        float partialCover = 0.0f;
-
+        juce::Path track;
         for (int i = 0; i < segments; ++i)
         {
             const float a0 = start + seg * (float) i + gap * 0.5f;
             const float a1 = a0 + seg - gap;
-
-            if (! tokens.isChromaKey)
-                track.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
-
-            const float cover = juce::jlimit (0.0f, 1.0f, filled - (float) i);
-
-            if (frac >= 0.0f && cover > 0.0f)
-            {
-                if (cover >= 1.0f)
-                {
-                    lit.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
-                    if (needSpec)
-                        litSpec.addCentredArc (c.x, c.y, specR, specR, 0.0f, a0, a1, true);
-                }
-                else
-                {
-                    partial.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
-                    if (needSpec)
-                        partialSpec.addCentredArc (c.x, c.y, specR, specR, 0.0f, a0, a1, true);
-                    partialCover = cover;
-                }
-            }
+            track.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
         }
 
-        if (! tokens.isChromaKey)
+        if (isChrome)
         {
-            if (isChrome)
-            {
-                // CNC 铣削 270° 环形凹槽：连续暗槽 + 外缘暗切边 + 内缘金属反光沿
-                juce::Path groove, outerRim, innerRim;
-                groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
-                outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.55f, radius + thickness * 0.5f + 0.55f,
-                                        0.0f, start, start + sweep, true);
-                innerRim.addCentredArc (c.x, c.y, juce::jmax (1.0f, radius - thickness * 0.5f - 0.55f),
-                                        juce::jmax (1.0f, radius - thickness * 0.5f - 0.55f),
-                                        0.0f, start, start + sweep, true);
+            juce::Path groove, outerRim, innerRim;
+            groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
+            outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.55f, radius + thickness * 0.5f + 0.55f,
+                                    0.0f, start, start + sweep, true);
+            innerRim.addCentredArc (c.x, c.y, juce::jmax (1.0f, radius - thickness * 0.5f - 0.55f),
+                                    juce::jmax (1.0f, radius - thickness * 0.5f - 0.55f),
+                                    0.0f, start, start + sweep, true);
 
-                g.setColour (PinkXP::dark.withAlpha (isDark ? 0.32f : 0.13f));
-                g.strokePath (groove, juce::PathStrokeType (thickness + 0.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
-                g.setColour (PinkXP::dark.withAlpha (isDark ? 0.52f : 0.34f));
-                g.strokePath (outerRim, juce::PathStrokeType (1.0f));
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
-                                       .withAlpha (isDark ? 0.28f : 0.65f));
-                g.strokePath (innerRim, juce::PathStrokeType (0.9f));
-            }
-            else if (isGlass)
-            {
-                // 毛玻璃通透环形滑槽 + 外沿微弱玻璃折光丝
-                juce::Path groove, outerRim;
-                groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
-                outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.7f, radius + thickness * 0.5f + 0.7f,
-                                        0.0f, start, start + sweep, true);
-                g.setColour (isDark ? juce::Colours::white.withAlpha (0.09f)
-                                    : juce::Colours::black.withAlpha (0.075f));
-                g.strokePath (groove, juce::PathStrokeType (thickness + 1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.setColour (juce::Colours::white.withAlpha (isDark ? 0.18f : 0.56f));
-                g.strokePath (outerRim, juce::PathStrokeType (0.85f));
-            }
-            else if (isNeon)
-            {
-                // 霓虹暗色烟熏槽 + 外沿微发光标线
-                juce::Path groove, outerRim;
-                groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
-                outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.7f, radius + thickness * 0.5f + 0.7f,
-                                        0.0f, start, start + sweep, true);
-                g.setColour (juce::Colours::black.withAlpha (0.38f));
-                g.strokePath (groove, juce::PathStrokeType (thickness + 1.2f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
-                g.setColour (PinkXP::sel.withAlpha (0.26f));
-                g.strokePath (outerRim, juce::PathStrokeType (0.85f));
-            }
-            else if (isCrt)
-            {
-                // Tektronix 磷光矢量刻度弧 + 0/25/50/75/100% 径向校准刻度齿
-                juce::Path refArc;
-                refArc.addCentredArc (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
-                g.setColour (PinkXP::sel.withAlpha (0.32f));
-                g.strokePath (refArc, juce::PathStrokeType (0.85f));
+            g.setColour (PinkXP::dark.withAlpha (isDark ? 0.32f : 0.13f));
+            g.strokePath (groove, juce::PathStrokeType (thickness + 0.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+            g.setColour (PinkXP::dark.withAlpha (isDark ? 0.52f : 0.34f));
+            g.strokePath (outerRim, juce::PathStrokeType (1.0f));
+            g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
+                                   .withAlpha (isDark ? 0.28f : 0.65f));
+            g.strokePath (innerRim, juce::PathStrokeType (0.9f));
+        }
+        else if (isGlass)
+        {
+            juce::Path groove, outerRim;
+            groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
+            outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.7f, radius + thickness * 0.5f + 0.7f,
+                                    0.0f, start, start + sweep, true);
+            g.setColour (isDark ? juce::Colours::white.withAlpha (0.09f)
+                                : juce::Colours::black.withAlpha (0.075f));
+            g.strokePath (groove, juce::PathStrokeType (thickness + 1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (juce::Colours::white.withAlpha (isDark ? 0.18f : 0.56f));
+            g.strokePath (outerRim, juce::PathStrokeType (0.85f));
+        }
+        else if (isNeon)
+        {
+            juce::Path groove, outerRim;
+            groove.addCentredArc   (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
+            outerRim.addCentredArc (c.x, c.y, radius + thickness * 0.5f + 0.7f, radius + thickness * 0.5f + 0.7f,
+                                    0.0f, start, start + sweep, true);
+            g.setColour (juce::Colours::black.withAlpha (0.38f));
+            g.strokePath (groove, juce::PathStrokeType (thickness + 1.2f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+            g.setColour (PinkXP::sel.withAlpha (0.26f));
+            g.strokePath (outerRim, juce::PathStrokeType (0.85f));
+        }
+        else if (isCrt)
+        {
+            juce::Path refArc;
+            refArc.addCentredArc (c.x, c.y, radius, radius, 0.0f, start, start + sweep, true);
+            g.setColour (PinkXP::sel.withAlpha (0.32f));
+            g.strokePath (refArc, juce::PathStrokeType (0.85f));
 
-                const float tickR0 = radius + thickness * 0.5f + 0.5f;
-                const float tickR1 = tickR0 + juce::jlimit (2.0f, 3.8f, radius * 0.11f);
-                g.setColour (PinkXP::sel.withAlpha (0.58f));
-                for (int k = 0; k <= 4; ++k)
-                {
-                    const float a = start + sweep * (float) k * 0.25f;
-                    const float sx = std::sin (a), cyCos = std::cos (a);
-                    g.drawLine (c.x + sx * tickR0, c.y - cyCos * tickR0,
-                                c.x + sx * tickR1, c.y - cyCos * tickR1, 0.9f);
-                }
+            const float tickR0 = radius + thickness * 0.5f + 0.5f;
+            const float tickR1 = tickR0 + juce::jlimit (2.0f, 3.8f, radius * 0.11f);
+            g.setColour (PinkXP::sel.withAlpha (0.58f));
+            for (int k = 0; k <= 4; ++k)
+            {
+                const float a = start + sweep * (float) k * 0.25f;
+                const float sx = std::sin (a), cyCos = std::cos (a);
+                g.drawLine (c.x + sx * tickR0, c.y - cyCos * tickR0,
+                            c.x + sx * tickR1, c.y - cyCos * tickR1, 0.9f);
             }
         }
 
@@ -235,9 +237,67 @@ namespace
                                    : isGlass                                                ? (isDark ? 0.14f : 0.11f)
                                    : (isNeon || isCrt)                                      ? 0.15f
                                    : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio) ? 0.11f
-                                                                                             : 0.10f;
+                                                                                              : 0.10f;
             g.setColour ((isNeon || isCrt) ? PinkXP::sel.withAlpha (trackAlpha) : PinkXP::ink.withAlpha (trackAlpha));
             g.strokePath (track, stroke);
+        }
+    }
+
+    // 分段环形表动态弧层（skipStaticTrack=true 时跳过已烘焙底槽/未亮轨，仅绘点亮弧）
+    void drawSegmentRing (juce::Graphics& g, juce::Point<float> c, float radius, float thickness,
+                          float frac, juce::Colour colour, int segments, bool skipStaticTrack = false)
+    {
+        if (! skipStaticTrack)
+            drawSegmentRingStatic (g, c, radius, thickness, segments);
+
+        if (frac < 0.0f)
+            return;
+
+        const auto& tokens      = PinkXP::getSkinTokens();
+        const float start       = -juce::MathConstants<float>::pi * 0.75f;
+        const float sweep       =  juce::MathConstants<float>::pi * 1.5f;
+        const float seg         = sweep / (float) segments;
+        const bool  isChrome    = (tokens.dialFinish == PinkXP::DialFinish::brushedMetal);
+        const bool  isGlass     = (tokens.dialFinish == PinkXP::DialFinish::glassDome);
+        const bool  isNeon      = (tokens.dialFinish == PinkXP::DialFinish::neonRings);
+        const bool  isCrt       = (tokens.dialFinish == PinkXP::DialFinish::crtVector);
+        const bool  greenScreen = PinkXP::isGreenScreenBackdrop();
+        const bool  roundedCap  = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlass);
+        const float gap         = roundedCap ? juce::jmin (seg * 0.34f, 0.085f)
+                                             : juce::jmin (seg * 0.28f, 0.06f);
+        const float filled      = juce::jlimit (0.0f, 1.0f, frac) * (float) segments;
+
+        const auto capStyle = roundedCap ? juce::PathStrokeType::rounded
+                                         : juce::PathStrokeType::butt;
+        const juce::PathStrokeType stroke (thickness, juce::PathStrokeType::mitered, capStyle);
+
+        juce::Path lit, partial, litSpec, partialSpec;
+        const bool  needSpec = (isChrome || isGlass);
+        const float specR    = radius + thickness * (isGlass ? 0.22f : 0.16f);
+        float partialCover = 0.0f;
+
+        for (int i = 0; i < segments; ++i)
+        {
+            const float cover = juce::jlimit (0.0f, 1.0f, filled - (float) i);
+            if (cover <= 0.0f)
+                break;
+
+            const float a0 = start + seg * (float) i + gap * 0.5f;
+            const float a1 = a0 + seg - gap;
+
+            if (cover >= 1.0f)
+            {
+                lit.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
+                if (needSpec)
+                    litSpec.addCentredArc (c.x, c.y, specR, specR, 0.0f, a0, a1, true);
+            }
+            else
+            {
+                partial.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
+                if (needSpec)
+                    partialSpec.addCentredArc (c.x, c.y, specR, specR, 0.0f, a0, a1, true);
+                partialCover = cover;
+            }
         }
 
         if (! lit.isEmpty())
@@ -323,12 +383,20 @@ namespace
         }
     }
 
-    // LED 分段横条：colourAt(pos) 给出每一格的颜色（pos = 该格在条上的位置 0..1）
-    template <typename ColourFn>
-    void drawSegmentBar (juce::Graphics& g, juce::Rectangle<int> r, float frac, ColourFn colourAt)
+    struct SegmentBarLayout
     {
+        juce::Rectangle<int> inner;
+        int  blockW    = 4;
+        int  gap       = 1;
+        int  count     = 0;
+        bool hasTrough = false;
+    };
+
+    SegmentBarLayout computeSegmentBarLayout (juce::Rectangle<int> r)
+    {
+        SegmentBarLayout out;
         if (r.getWidth() < 4 || r.getHeight() < 2)
-            return;
+            return out;
 
         const auto& tokens = PinkXP::getSkinTokens();
         if ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
@@ -337,35 +405,81 @@ namespace
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
             && ! tokens.isChromaKey && r.getHeight() >= 7 && r.getWidth() >= 10)
         {
-            PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
+            out.hasTrough = true;
             r = r.reduced (2);
             if (r.getWidth() < 4 || r.getHeight() < 2)
-                return;
+                return out;
         }
 
-        const int blockW   = juce::jlimit (3, 6, r.getHeight() / 2 + 1);
-        const int gap      = (r.getWidth() >= 48) ? juce::jlimit (1, 2, tokens.defaultCellGapPx) : 1;
-        const int n        = juce::jmax (1, (r.getWidth() + gap) / (blockW + gap));
-        const float filled = juce::jlimit (0.0f, 1.0f, frac) * (float) n;
+        const int gap = (r.getWidth() >= 48) ? juce::jlimit (1, 2, tokens.defaultCellGapPx) : 1;
+        int blockW    = juce::jlimit (3, 6, r.getHeight() / 2 + 1);
+        constexpr int kMaxSegments = 64;
+        if ((r.getWidth() + gap) / (blockW + gap) > kMaxSegments)
+            blockW = juce::jmax (blockW, (r.getWidth() + gap) / kMaxSegments - gap);
 
-        int x = r.getX();
-        for (int i = 0; i < n; ++i)
+        out.inner  = r;
+        out.blockW = blockW;
+        out.gap    = gap;
+        out.count  = juce::jmax (1, (r.getWidth() + gap) / (blockW + gap));
+        return out;
+    }
+
+    void drawSegmentBarStatic (juce::Graphics& g, juce::Rectangle<int> r)
+    {
+        const auto lay = computeSegmentBarLayout (r);
+        if (lay.count <= 0)
+            return;
+
+        if (lay.hasTrough)
+            PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
+
+        int x = lay.inner.getX();
+        for (int i = 0; i < lay.count; ++i)
         {
-            const juce::Rectangle<int> b (x, r.getY(), blockW, r.getHeight());
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (x, lay.inner.getY(), lay.blockW, lay.inner.getHeight()),
+                                          PinkXP::ink.withAlpha (0.65f), false);
+            x += lay.blockW + lay.gap;
+        }
+    }
+
+    // LED 分段横条：colourAt(pos) 给出每一格的颜色（pos = 该格在条上的位置 0..1）
+    template <typename ColourFn>
+    void drawSegmentBar (juce::Graphics& g, juce::Rectangle<int> r, float frac, ColourFn colourAt,
+                         bool skipStaticBase = false)
+    {
+        const auto lay = computeSegmentBarLayout (r);
+        if (lay.count <= 0)
+            return;
+
+        if (! skipStaticBase && lay.hasTrough)
+            PinkXP::Craft::drawPanelWell (g, r, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
+
+        const float filled    = juce::jlimit (0.0f, 1.0f, frac) * (float) lay.count;
+        const bool  skipUnlit = skipStaticBase || PinkXP::isChromaKeySkin();
+
+        int x = lay.inner.getX();
+        for (int i = 0; i < lay.count; ++i)
+        {
             const float cover = juce::jlimit (0.0f, 1.0f, filled - (float) i);
             const bool  lit   = (frac >= 0.0f && cover > 0.0f);
 
             if (lit)
             {
-                const auto c = colourAt (((float) i + 0.5f) / (float) n).withMultipliedAlpha (0.35f + 0.65f * cover);
+                const juce::Rectangle<int> b (x, lay.inner.getY(), lay.blockW, lay.inner.getHeight());
+                const auto c = colourAt (((float) i + 0.5f) / (float) lay.count).withMultipliedAlpha (0.35f + 0.65f * cover);
                 PinkXP::Craft::drawMeterCell (g, b, c, true);
+            }
+            else if (! skipUnlit)
+            {
+                const juce::Rectangle<int> b (x, lay.inner.getY(), lay.blockW, lay.inner.getHeight());
+                PinkXP::Craft::drawMeterCell (g, b, PinkXP::ink.withAlpha (0.65f), false);
             }
             else
             {
-                PinkXP::Craft::drawMeterCell (g, b, PinkXP::ink.withAlpha (0.65f), false);
+                break;
             }
 
-            x += blockW + gap;
+            x += lay.blockW + lay.gap;
         }
     }
 
@@ -393,12 +507,13 @@ SystemMonitorModule::SystemMonitorModule()
         targetFrac[(size_t) i] = -1.0f;
     }
 
-    // 20 Hz：检查新样本 + 数值缓动；订阅本身等到真正显示在屏幕上才发生
-    //   （添加菜单的悬停预览会临时构造本模块，不应因此启动采集线程）
-    startTimerHz (20);
+    // 5 Hz 轻量轮询采样序号（仅 1 次原子读，serial 未变直接 0 开销返回；
+    //   硬件实际默认 1 Hz 更新，消除无意义的中间缓动重绘帧）。
+    //   订阅本身等到真正显示在屏幕上才发生（添加菜单的悬停预览会临时构造本模块，不应启动采集线程）
+    startTimerHz (5);
 
-    // 最高 20Hz 自绘：常被摆在每帧刷新的模块上方，挂位图缓存避免被"陪着"
-    //   每帧整块重画；透明模式下自动关闭不透明位图缓存，使环形表/曲线直接浮于 alpha=0。
+    // 禁用整组件 GlSafeComponentImageCache：本模块已有 GPU 常驻分层缓存，
+    //   直接走 OpenGLContext::CachedImage FBO 脏区合成，杜绝 4K 全屏下 32MB 整图上传。
     syncBackdropMode();
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
@@ -441,7 +556,54 @@ void SystemMonitorModule::syncBackdropMode()
 {
     const bool transparent = PinkXP::isTransparentBackdrop();
     setOpaque (! transparent);
-    y2k::ui::setGlSafeImageCache (*this, ! transparent);
+    y2k::ui::setGlSafeImageCache (*this, false);
+    invalidateCaches();
+}
+
+void SystemMonitorModule::invalidateCaches() noexcept
+{
+    staticBackdropImage_         = {};
+    staticBackdropBounds_        = {};
+    staticBackdropScale_         = 0.0f;
+    staticBackdropAppearanceGen_ = 0;
+    staticBackdropFontGen_       = 0;
+    staticBackdropStyle_         = -1;
+    for (auto& r : ringCache_)      r.reset();
+    for (auto& h : historyCache_)   h.reset();
+    coreStripCache_.reset();
+    for (auto& t : valueTextCache_) t.reset();
+    for (auto& t : subTextCache_)   t.reset();
+    infoBarTextCache_.reset();
+    compactLayoutCache_.valid = false;
+    hasPaintedDirtyBaseline_  = false;
+    cardTileRect_.fill ({});
+    cardRingRect_.fill ({});
+    cardHistoryRect_.fill ({});
+    cardHistoryCoresOnly_.fill (false);
+    lastCoreRowRect_ = {};
+    lastInfoBarRect_ = {};
+    lastInfoBarText_.clear();
+    lastCoreHash_ = 0;
+    for (auto& s : lastItemVisual_)
+        s = ItemVisualState{};
+}
+
+juce::uint32 SystemMonitorModule::enabledBitmask() const noexcept
+{
+    juce::uint32 mask = 0;
+    for (int i = 0; i < numItems; ++i)
+        if (itemShown ((Item) i))
+            mask |= (1u << (unsigned) i);
+    return mask;
+}
+
+juce::uint32 SystemMonitorModule::subBitmask (const std::vector<View>& views) const noexcept
+{
+    juce::uint32 mask = 0;
+    for (const auto& v : views)
+        if (v.sub.isNotEmpty())
+            mask |= (1u << (unsigned) v.item);
+    return mask;
 }
 
 void SystemMonitorModule::updateSubscription()
@@ -478,81 +640,240 @@ int SystemMonitorModule::historySamples() const
     return juce::jlimit (2, y2k::sys::kHistoryLen, (int) std::lround (historySec / interval));
 }
 
+juce::String SystemMonitorModule::buildInfoBarText() const
+{
+    juce::StringArray parts;
+
+    const auto cpu = shortHardwareName (snap.cpuName);
+    const auto gpu = shortHardwareName (snap.gpuName);
+
+    if (cpu.isNotEmpty()) parts.add (cpu);
+    if (gpu.isNotEmpty()) parts.add (gpu);
+    if (Snapshot::isValid (snap.uptimeSec))
+        parts.add (y2k::trf ("Uptime {0}", y2k::sys::formatUptime (snap.uptimeSec)));
+
+    if (parts.isEmpty())
+        parts.add (y2k::tr ("Collecting system info..."));
+
+    return parts.joinIntoString ("  |  ");
+}
+
+juce::uint64 SystemMonitorModule::computeCoreLoadHash() const noexcept
+{
+    const int n = juce::jlimit (0, y2k::sys::kMaxCores, snap.numCores);
+    juce::uint64 h = 14695981039346656037ull;
+    auto mix = [&] (juce::uint64 v) noexcept
+    {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix ((juce::uint64) n);
+    mix ((juce::uint64) (colourByLoad ? 1u : 0u));
+    for (int i = 0; i < n; ++i)
+    {
+        const float f = juce::jlimit (0.0f, 1.0f, snap.coreLoad[(size_t) i] / 100.0f);
+        mix ((juce::uint64) juce::roundToInt (f * 200.0f));
+    }
+    return h;
+}
+
 // ----------------------------------------------------------
-// 定时器：取新样本 + 缓动
+// 定时器：严格按硬件采样 serial 同步（1Hz，无中间缓动帧 + 独立分卡局部脏区重绘）
 // ----------------------------------------------------------
 void SystemMonitorModule::timerCallback()
 {
     updateSubscription();
 
-    bool dirty = false;
-    bool firstSampleArrived = false;
+    if (! subscribed)
+        return;
 
-    if (subscribed)
+    const auto serial = sampler->getSerial();
+    if (serial == lastSerial)
+        return;
+
+    const bool firstSampleArrived = (lastSerial == 0);
+    lastSerial = serial;
+    snap = sampler->getLatest();
+
+    // 网络曲线量程：最近历史峰值 × 1.15，上涨立即跟随、回落缓慢
+    if (enabled[itemNet])
     {
-        const auto serial = sampler->getSerial();
+        const int n = historySamples();
+        sampler->copyHistory (Metric::netDown, histA, n);
+        sampler->copyHistory (Metric::netUp,   histB, n);
 
-        if (serial != lastSerial)
-        {
-            firstSampleArrived = (lastSerial == 0);
-            lastSerial = serial;
-            snap = sampler->getLatest();
-            dirty = true;
+        float peak = 0.0f;
+        for (float v : histA) if (std::isfinite (v)) peak = juce::jmax (peak, v);
+        for (float v : histB) if (std::isfinite (v)) peak = juce::jmax (peak, v);
 
-            // 网络曲线量程：最近历史峰值 × 1.15，上涨立即跟随、回落缓慢
-            if (enabled[itemNet])
-            {
-                const int n = historySamples();
-                sampler->copyHistory (Metric::netDown, histA, n);
-                sampler->copyHistory (Metric::netUp,   histB, n);
-
-                float peak = 0.0f;
-                for (float v : histA) if (std::isfinite (v)) peak = juce::jmax (peak, v);
-                for (float v : histB) if (std::isfinite (v)) peak = juce::jmax (peak, v);
-
-                const float target = juce::jmax (64.0f * 1024.0f, peak * 1.15f);
-                netScale = target > netScale ? target : netScale + (target - netScale) * 0.15f;
-            }
-
-            for (const auto& v : buildViews())
-                targetFrac[(size_t) v.item] = v.frac;
-        }
+        const float target = juce::jmax (64.0f * 1024.0f, peak * 1.15f);
+        netScale = target > netScale ? target : netScale + (target - netScale) * 0.15f;
     }
 
+    const auto views = buildViews();
     for (int i = 0; i < numItems; ++i)
     {
-        const float target = targetFrac[(size_t) i];
-        float& shown = shownFrac[(size_t) i];
+        targetFrac[(size_t) i] = -1.0f;
+        shownFrac[(size_t) i]  = 0.0f;
+    }
+    for (const auto& v : views)
+    {
+        targetFrac[(size_t) v.item] = v.frac;
+        shownFrac[(size_t) v.item]  = (v.frac >= 0.0f) ? v.frac : 0.0f;
+    }
 
-        if (target < 0.0f)
-        {
-            if (shown != 0.0f) { shown = 0.0f; dirty = true; }
-            continue;
-        }
+    const auto newInfoText = (infoBar && style != Style::compact) ? buildInfoBarText() : juce::String();
+    const auto newCoreHash = (perCore && snap.numCores > 0) ? computeCoreLoadHash() : (juce::uint64) 0;
 
-        // 启动首帧有效样本直接到位，避免 W1 期间连续 15 次 20Hz 全模块弧环重绘风暴
-        if (firstSampleArrived)
-        {
-            shown = target;
-            dirty = true;
-            continue;
-        }
+    std::array<ItemVisualState, numItems> nextVisual {};
+    for (const auto& v : views)
+    {
+        auto& st = nextVisual[(size_t) v.item];
+        st.available = v.available;
+        st.quantFrac = (v.available && v.frac >= 0.0f)
+                           ? juce::roundToInt (juce::jlimit (0.0f, 1.0f, v.frac) * 512.0f)
+                           : -1;
+        st.value     = v.value;
+        st.sub       = v.sub;
+        st.colour    = v.colour;
+    }
 
-        const float diff = target - shown;
-        if (std::abs (diff) > 0.0015f)
+    if (! isVisuallyActiveInWorkspace())
+    {
+        lastItemVisual_          = std::move (nextVisual);
+        lastInfoBarText_         = newInfoText;
+        lastCoreHash_            = newCoreHash;
+        hasPaintedDirtyBaseline_ = false;
+        return;
+    }
+
+    const auto contentClip = getContentBounds();
+    const auto enMask      = enabledBitmask();
+    const auto sMask       = subBitmask (views);
+    const bool hasCoresNow = (snap.numCores > 0);
+    const bool hasBatNow   = (snap.serial > 0 && snap.hasBattery);
+
+    const bool canPartialRepaint = ! firstSampleArrived
+                                && hasPaintedDirtyBaseline_
+                                && ! hitTiles.empty()
+                                && lastPaintedBounds_      == contentClip
+                                && lastPaintedStyle_       == style
+                                && lastPaintedEnabledMask_ == enMask
+                                && lastPaintedSubMask_     == sMask
+                                && lastPaintedHasCores_    == hasCoresNow
+                                && lastPaintedHasBattery_  == hasBatNow
+                                && lastPaintedInfoBar_     == infoBar
+                                && lastPaintedPerCore_     == perCore;
+
+    if (! canPartialRepaint)
+    {
+        lastItemVisual_          = std::move (nextVisual);
+        lastInfoBarText_         = newInfoText;
+        lastCoreHash_            = newCoreHash;
+        hasPaintedDirtyBaseline_ = false;
+        repaintFrameContent();
+        return;
+    }
+
+    // Compact 样式若某项字符宽度模板变化（如 9% → 10%），行排布可能平移 → 走整区重绘
+    if (style == Style::compact)
+    {
+        bool widthShifted = false;
+        for (const auto& v : views)
         {
-            shown += diff * 0.35f;
-            dirty = true;
+            const auto& prev = lastItemVisual_[(size_t) v.item];
+            if (makeWidthStableKey (v.value) != makeWidthStableKey (prev.value))
+            {
+                widthShifted = true;
+                break;
+            }
         }
-        else if (diff != 0.0f)
+        if (widthShifted)
         {
-            shown = target;
-            dirty = true;
+            lastItemVisual_          = std::move (nextVisual);
+            lastInfoBarText_         = newInfoText;
+            lastCoreHash_            = newCoreHash;
+            hasPaintedDirtyBaseline_ = false;
+            repaintFrameContent();
+            return;
         }
     }
 
-    if (dirty && isVisuallyActiveInWorkspace())
-        repaintFrameContent();
+    // 独立逐区 repaint(r)：不合并大包围盒，让 OpenGLContext::CachedImage 保持分散小脏矩形
+    auto enqueueRepaint = [&] (juce::Rectangle<int> r)
+    {
+        r = r.getIntersection (contentClip);
+        if (! r.isEmpty())
+            repaint (r);
+    };
+
+    if (infoBar && style != Style::compact && ! lastInfoBarRect_.isEmpty() && newInfoText != lastInfoBarText_)
+        enqueueRepaint (lastInfoBarRect_.expanded (1));
+
+    const int cardPad = (PinkXP::getSkinTokens().dialFinish == PinkXP::DialFinish::neonRings) ? 4 : 1;
+
+    for (const auto& v : views)
+    {
+        const size_t idx = (size_t) v.item;
+        const auto& prev = lastItemVisual_[idx];
+        const auto& next = nextVisual[idx];
+
+        const bool primaryChanged = (prev.available != next.available)
+                                 || (prev.quantFrac != next.quantFrac)
+                                 || (prev.value     != next.value)
+                                 || (prev.sub       != next.sub)
+                                 || (prev.colour    != next.colour);
+
+        if (style == Style::cards)
+        {
+            if (primaryChanged)
+            {
+                auto dirty = cardTileRect_[idx];
+                if (! cardRingRect_[idx].isEmpty())
+                    dirty = dirty.isEmpty() ? cardRingRect_[idx] : dirty.getUnion (cardRingRect_[idx]);
+                if (! dirty.isEmpty())
+                    enqueueRepaint (dirty.expanded (cardPad));
+            }
+            else if (! cardHistoryRect_[idx].isEmpty())
+            {
+                // 环与数值未变：仅局部刷新底部 ≤22px 迷你历史条或每核条
+                if (cardHistoryCoresOnly_[idx])
+                {
+                    if (newCoreHash != lastCoreHash_)
+                        enqueueRepaint (cardHistoryRect_[idx].expanded (1));
+                }
+                else if (v.available || (v.item == itemCpu && perCore && hasCoresNow && newCoreHash != lastCoreHash_))
+                {
+                    enqueueRepaint (cardHistoryRect_[idx].expanded (1));
+                }
+            }
+        }
+        else if (style == Style::bars)
+        {
+            if (primaryChanged && ! cardTileRect_[idx].isEmpty())
+                enqueueRepaint (cardTileRect_[idx].expanded (1));
+
+            if (v.item == itemCpu && perCore && hasCoresNow
+                && ! lastCoreRowRect_.isEmpty() && newCoreHash != lastCoreHash_)
+            {
+                enqueueRepaint (lastCoreRowRect_.expanded (1));
+            }
+        }
+        else if (style == Style::graphs)
+        {
+            if ((v.available || primaryChanged) && ! cardTileRect_[idx].isEmpty())
+                enqueueRepaint (cardTileRect_[idx].expanded (1));
+        }
+        else // Style::compact
+        {
+            if (primaryChanged && ! cardTileRect_[idx].isEmpty())
+                enqueueRepaint (cardTileRect_[idx].expanded (1));
+        }
+    }
+
+    lastItemVisual_  = std::move (nextVisual);
+    lastInfoBarText_ = newInfoText;
+    lastCoreHash_    = newCoreHash;
 }
 
 // ----------------------------------------------------------
@@ -840,73 +1161,590 @@ std::vector<juce::Rectangle<int>> SystemMonitorModule::gridTiles (juce::Rectangl
 }
 
 // ----------------------------------------------------------
+// Layer C：本地文本位图缓存（SoftwareImageType，紧凑实测宽度，1Hz 变化才重光栅化）
+// ----------------------------------------------------------
+void SystemMonitorModule::drawCachedFittedText (juce::Graphics& g, CachedTextBox& slot,
+                                                const juce::String& text, juce::Rectangle<int> r,
+                                                juce::Justification j, float maxH, float minH, int flags,
+                                                juce::Colour colour, const juce::String& widthTemplate)
+{
+    if (r.isEmpty() || text.isEmpty())
+        return;
+
+    const float scale   = quantiseDeviceScale (g);
+    const auto  fontGen = PinkXP::getFontGeneration();
+    const int   justBits = j.getFlags();
+    const juce::Rectangle<int> sizeKey (0, 0, r.getWidth(), r.getHeight());
+
+    const bool hit = slot.image.isValid()
+                  && slot.logicalW > 0
+                  && slot.text     == text
+                  && slot.sizeKey  == sizeKey
+                  && std::abs (slot.scale - scale) < 1.0e-3f
+                  && std::abs (slot.maxH  - maxH)  < 0.15f
+                  && std::abs (slot.minH  - minH)  < 0.15f
+                  && slot.flags    == flags
+                  && slot.justBits == justBits
+                  && slot.colour   == colour
+                  && slot.fontGen  == fontGen;
+
+    if (! hit)
+    {
+        const auto& measureStr = widthTemplate.isNotEmpty() ? widthTemplate : text;
+        const auto  font       = PinkXP::fitFontToHeight (
+            fitFont (measureStr, (float) r.getWidth() - 2.0f, maxH, minH, flags),
+            (float) juce::jmax (1, r.getHeight()));
+
+        // 按文本实测宽度裁剪缓存宽度（<= r.getWidth()），避免全屏 4K infoBar（~3800px）触发 >2048 退化
+        const float textW  = juce::GlyphArrangement::getStringWidth (font, text);
+        const int   tightW = juce::jlimit (1, r.getWidth(), (int) std::ceil (textW) + 6);
+        const int   pw     = juce::jmax (1, (int) std::ceil ((float) tightW        * scale));
+        const int   ph     = juce::jmax (1, (int) std::ceil ((float) r.getHeight() * scale));
+
+        if (pw > 2048 || ph > 512)
+        {
+            g.setColour (colour);
+            g.setFont (font);
+            g.drawText (text, r, j, true);
+            return;
+        }
+
+        juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+        {
+            juce::Graphics tg (img);
+            if (scale != 1.0f)
+                tg.addTransform (juce::AffineTransform::scale (scale));
+            tg.setColour (colour);
+            tg.setFont (font);
+            tg.drawText (text, 0, 0, tightW, r.getHeight(), j, true);
+        }
+        slot.image    = std::move (img);
+        slot.text     = text;
+        slot.sizeKey  = sizeKey;
+        slot.logicalW = tightW;
+        slot.scale    = scale;
+        slot.maxH     = maxH;
+        slot.minH     = minH;
+        slot.flags    = flags;
+        slot.justBits = justBits;
+        slot.colour   = colour;
+        slot.fontGen  = fontGen;
+    }
+
+    int drawX = r.getX();
+    if (j.testFlags (juce::Justification::right))
+        drawX = r.getRight() - slot.logicalW;
+    else if (j.testFlags (juce::Justification::horizontallyCentred))
+        drawX = r.getX() + (r.getWidth() - slot.logicalW) / 2;
+
+    blitScaledImage (g, slot.image, drawX, r.getY(), scale);
+}
+
+// ----------------------------------------------------------
+// Layer B：每卡动态分段环形表位图缓存（SoftwareImageType，GPU 常驻，零 60Hz strokePath 网格化）
+// ----------------------------------------------------------
+void SystemMonitorModule::drawCachedRing (juce::Graphics& g, CachedRingImg& slot,
+                                          juce::Point<float> c, float radius, float thickness,
+                                          float frac, bool available, juce::Colour colour,
+                                          int segments, bool skipStaticTrack)
+{
+    const int quantFrac = (available && frac >= 0.0f)
+                              ? juce::roundToInt (juce::jlimit (0.0f, 1.0f, frac) * 512.0f)
+                              : -1;
+
+    // 已烘焙静态底槽且当前无点亮弧段 → 零绘制、不占贴图
+    if (skipStaticTrack && quantFrac <= 0)
+    {
+        if (slot.image.isValid())
+            slot.reset();
+        return;
+    }
+
+    const float ext  = radius + thickness + 2.0f; // 完整覆盖 Neon thickness*2.0 外辉光 + 2px AA 余量
+    const int   boxX = (int) std::floor (c.x - ext);
+    const int   boxY = (int) std::floor (c.y - ext);
+    const int   boxW = juce::jmax (1, (int) std::ceil (c.x + ext) - boxX);
+    const int   boxH = juce::jmax (1, (int) std::ceil (c.y + ext) - boxY);
+
+    const float scale  = quantiseDeviceScale (g);
+    const int   pw     = juce::jmax (1, (int) std::ceil ((float) boxW * scale));
+    const int   ph     = juce::jmax (1, (int) std::ceil ((float) boxH * scale));
+    if (pw > 2560 || ph > 2560)
+    {
+        drawSegmentRing (g, c, radius, thickness, available ? frac : -1.0f, colour, segments, skipStaticTrack);
+        return;
+    }
+
+    const float localCx = c.x - (float) boxX;
+    const float localCy = c.y - (float) boxY;
+    const auto  appGen  = PinkXP::getAppearanceGeneration();
+
+    const bool hit = slot.image.isValid()
+                  && slot.boxW            == boxW
+                  && slot.boxH            == boxH
+                  && std::abs (slot.localCx   - localCx)   < 0.05f
+                  && std::abs (slot.localCy   - localCy)   < 0.05f
+                  && std::abs (slot.radius    - radius)    < 0.05f
+                  && std::abs (slot.thickness - thickness) < 0.05f
+                  && std::abs (slot.scale     - scale)     < 1.0e-3f
+                  && slot.appearanceGen   == appGen
+                  && slot.segments        == segments
+                  && slot.quantFrac       == quantFrac
+                  && slot.colour          == colour
+                  && slot.available       == available
+                  && slot.skipStaticTrack == skipStaticTrack;
+
+    if (! hit)
+    {
+        juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+        {
+            juce::Graphics rg (img);
+            if (scale != 1.0f)
+                rg.addTransform (juce::AffineTransform::scale (scale));
+            drawSegmentRing (rg, { localCx, localCy }, radius, thickness,
+                             available ? frac : -1.0f, colour, segments, skipStaticTrack);
+        }
+        slot.image           = std::move (img);
+        slot.boxW            = boxW;
+        slot.boxH            = boxH;
+        slot.localCx         = localCx;
+        slot.localCy         = localCy;
+        slot.radius          = radius;
+        slot.thickness       = thickness;
+        slot.scale           = scale;
+        slot.appearanceGen   = appGen;
+        slot.segments        = segments;
+        slot.quantFrac       = quantFrac;
+        slot.colour          = colour;
+        slot.available       = available;
+        slot.skipStaticTrack = skipStaticTrack;
+    }
+
+    blitScaledImage (g, slot.image, boxX, boxY, scale);
+}
+
+// ----------------------------------------------------------
+// Layer A：整块静态底图层（面板底 + 外框 + 信息条分割线 + 卡片外壳/标题/分割线/未亮轨道/玻璃穹顶）
+// ----------------------------------------------------------
+void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> contentBounds, float scale,
+                                                         const std::vector<View>& views)
+{
+    if (contentBounds.isEmpty() || PinkXP::isChromaKeySkin())
+    {
+        staticBackdropImage_ = {};
+        return;
+    }
+
+    const auto appGen      = PinkXP::getAppearanceGeneration();
+    const auto fontGen     = PinkXP::getFontGeneration();
+    const auto enMask      = enabledBitmask();
+    const auto sMask       = subBitmask (views);
+    const int  styleInt    = (int) style;
+    const bool hasCoresNow = (snap.numCores > 0);
+    const bool hasBatNow   = (snap.serial > 0 && snap.hasBattery);
+
+    if (staticBackdropImage_.isValid()
+        && staticBackdropBounds_        == contentBounds
+        && std::abs (staticBackdropScale_ - scale) < 1.0e-3f
+        && staticBackdropAppearanceGen_ == appGen
+        && staticBackdropFontGen_       == fontGen
+        && staticBackdropStyle_         == styleInt
+        && staticBackdropEnabledMask_   == enMask
+        && staticBackdropSubMask_       == sMask
+        && staticBackdropInfoBar_       == infoBar
+        && staticBackdropPerCore_       == perCore
+        && staticBackdropHasCores_      == hasCoresNow
+        && staticBackdropHasBattery_    == hasBatNow)
+    {
+        return;
+    }
+
+    const int pw = juce::jmax (1, (int) std::ceil ((float) contentBounds.getWidth()  * scale));
+    const int ph = juce::jmax (1, (int) std::ceil ((float) contentBounds.getHeight() * scale));
+    const auto fmt = PinkXP::isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB;
+    juce::Image img (fmt, pw, ph, fmt == juce::Image::ARGB, juce::SoftwareImageType());
+
+    {
+        juce::Graphics sg (img);
+        if (fmt == juce::Image::RGB)
+            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+        sg.addTransform (juce::AffineTransform::translation ((float) -contentBounds.getX(),
+                                                             (float) -contentBounds.getY())
+                             .scaled (scale));
+
+        const auto& tokens = PinkXP::getSkinTokens();
+        PinkXP::Craft::fillPanelSurface (sg, contentBounds);
+
+        auto area = contentBounds.reduced (4);
+        if (area.getWidth() >= 24 && area.getHeight() >= 16)
+        {
+            const auto outerKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                    || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                       ? PinkXP::WellKind::card
+                                       : PinkXP::WellKind::canvas;
+            PinkXP::Craft::drawPanelWell (sg, area, PinkXP::content, outerKind);
+            area = area.reduced (4);
+
+            if (infoBar && style != Style::compact && area.getHeight() >= 96)
+            {
+                const int barH = juce::jlimit (10, 14, area.getHeight() / 14);
+                const auto infoArea = area.removeFromTop (barH);
+                area.removeFromTop (3);
+
+                // 信息条底部分割线（静态）
+                if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                {
+                    const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
+                    const int y = infoArea.getBottom() + 1;
+                    sg.setColour (PinkXP::dark.withAlpha (isDark ? 0.52f : 0.30f));
+                    sg.fillRect (infoArea.getX(), y, infoArea.getWidth(), 1);
+                    sg.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
+                                            .withAlpha (isDark ? 0.22f : 0.62f));
+                    sg.fillRect (infoArea.getX(), y + 1, infoArea.getWidth(), 1);
+                }
+                else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                {
+                    const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
+                    const int y = infoArea.getBottom() + 1;
+                    sg.setColour (isDark ? juce::Colours::white.withAlpha (0.16f)
+                                         : juce::Colours::black.withAlpha (0.11f));
+                    sg.fillRect (infoArea.getX(), y, infoArea.getWidth(), 1);
+                }
+                else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
+                {
+                    const int y = infoArea.getBottom() + 1;
+                    sg.setColour (PinkXP::sel.withAlpha (0.18f));
+                    sg.fillRect (infoArea.getX(), y - 1, infoArea.getWidth(), 3);
+                    sg.setColour (PinkXP::sel.withAlpha (0.58f));
+                    sg.fillRect (infoArea.getX(), y, infoArea.getWidth(), 1);
+                }
+                else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                {
+                    const int y = infoArea.getBottom() + 1;
+                    sg.setColour (PinkXP::sel.withAlpha (0.46f));
+                    sg.fillRect (infoArea.getX(), y, infoArea.getWidth(), 1);
+                }
+                else
+                {
+                    PinkXP::Craft::drawGridLine (sg, (float) infoArea.getX(), (float) (infoArea.getBottom() + 1),
+                                                 (float) infoArea.getRight(), (float) (infoArea.getBottom() + 1),
+                                                 false, PinkXP::ink);
+                }
+            }
+
+            if (! views.empty())
+            {
+                const bool isChromeTile  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+                const bool isGlassTile   = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+                const bool isNeonTile    = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                const bool isCrtTile     = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+                const bool isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
+                const auto panelSurf     = PinkXP::Craft::panelSurfaceColour();
+
+                if (style == Style::cards)
+                {
+                    const auto tiles = gridTiles (area, (int) views.size(), 4);
+                    const auto cardFill = isChromeTile
+                                              ? PinkXP::content.interpolatedWith (panelSurf, 0.42f)
+                                          : isNeonTile
+                                              ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                               : PinkXP::content.interpolatedWith (panelSurf, 0.25f))
+                                          : isCrtTile
+                                              ? PinkXP::content
+                                          : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
+                                              ? PinkXP::content.interpolatedWith (panelSurf, 0.36f)
+                                              : PinkXP::content.interpolatedWith (panelSurf, 0.25f);
+                    const auto cardInk = PinkXP::readableInkOn (cardFill);
+
+                    for (size_t i = 0; i < tiles.size() && i < views.size(); ++i)
+                    {
+                        const auto& v    = views[i];
+                        const auto  tile = tiles[i];
+                        PinkXP::Craft::drawPanelWell (sg, tile, cardFill, PinkXP::WellKind::card);
+
+                        auto inner = tile.reduced (5, 4);
+                        if (inner.getWidth() < 16 || inner.getHeight() < 16)
+                            continue;
+
+                        const int labelH = juce::jlimit (8, 13, inner.getHeight() / 6);
+                        auto labelRow = inner.removeFromTop (labelH);
+                        sg.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
+                        drawFitted (sg, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
+                                    (float) labelH, 6.0f, juce::Font::bold);
+
+                        if (inner.getHeight() >= 54)
+                        {
+                            const int ruleY = labelRow.getBottom();
+                            if (isChromeTile)
+                            {
+                                const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
+                                sg.setColour (PinkXP::dark.withAlpha (isDark ? 0.42f : 0.24f));
+                                sg.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                                sg.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
+                                                        .withAlpha (isDark ? 0.18f : 0.52f));
+                                sg.fillRect (inner.getX(), ruleY + 1, inner.getWidth(), 1);
+                            }
+                            else if (isNeonTile)
+                            {
+                                sg.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.48f));
+                                sg.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                            }
+                            else if (isCrtTile)
+                            {
+                                sg.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.40f));
+                                sg.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                            }
+                        }
+                        inner.removeFromTop (2);
+
+                        const bool wide = inner.getWidth() > (int) ((float) inner.getHeight() * 1.7f);
+                        juce::Rectangle<int> ringArea;
+                        if (wide)
+                        {
+                            ringArea = inner.removeFromLeft (inner.getHeight());
+                        }
+                        else
+                        {
+                            if (inner.getHeight() >= 100)
+                                inner.removeFromBottom (juce::jlimit (12, 22, inner.getHeight() / 6));
+                            const int subH = (v.sub.isNotEmpty() && inner.getHeight() >= 46)
+                                                 ? juce::jlimit (8, 11, inner.getHeight() / 7)
+                                                 : 0;
+                            inner.removeFromBottom (subH);
+                            ringArea = inner;
+                        }
+
+                        const float d = (float) juce::jmin (ringArea.getWidth(), ringArea.getHeight());
+                        if (d >= 14.0f)
+                        {
+                            const auto  c         = ringArea.toFloat().getCentre().translated (0.0f, d * 0.04f);
+                            const float thickness = juce::jmax (2.5f, d * 0.10f);
+                            const float radius    = d * 0.5f - thickness * 0.5f - 1.0f;
+                            const int   segments  = d >= 70.0f ? 28 : (d >= 40.0f ? 20 : 14);
+
+                            drawSegmentRingStatic (sg, c, radius, thickness, segments);
+
+                            const float inner2 = radius - thickness * 0.5f;
+                            if (d >= 34.0f && inner2 > 6.0f)
+                            {
+                                if (isChromeTile && d >= 38.0f)
+                                {
+                                    const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
+                                    const float rInner = inner2 - 1.5f;
+                                    sg.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.50f)
+                                                            .withAlpha (isDark ? 0.16f : 0.42f));
+                                    sg.drawEllipse (c.x - rInner, c.y - rInner, rInner * 2.0f, rInner * 2.0f, 0.75f);
+                                }
+                                else if (isGlassTile)
+                                {
+                                    const float rDome = inner2 - 1.0f;
+                                    const juce::Rectangle<float> domeCirc (c.x - rDome, c.y - rDome, rDome * 2.0f, rDome * 2.0f);
+                                    juce::Graphics::ScopedSaveState ss (sg);
+                                    juce::Path clip;
+                                    clip.addEllipse (domeCirc);
+                                    sg.reduceClipRegion (clip);
+                                    juce::ColourGradient dome (juce::Colours::white.withAlpha (isDarkContent ? 0.12f : 0.24f),
+                                                               c.x, domeCirc.getY(),
+                                                               juce::Colours::white.withAlpha (0.0f),
+                                                               c.x, c.y + rDome * 0.10f, false);
+                                    sg.setGradientFill (dome);
+                                    sg.fillRect (domeCirc.withHeight (rDome * 1.1f));
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (style == Style::bars)
+                {
+                    const bool cores = perCore && hasCoresNow
+                                    && std::any_of (views.begin(), views.end(), [] (const View& v) { return v.item == itemCpu; });
+                    const int rows   = (int) views.size() + (cores ? 1 : 0);
+                    const int gap    = 3;
+                    const int rowH   = juce::jlimit (11, 34, (area.getHeight() - gap * (rows - 1)) / juce::jmax (1, rows));
+                    const int labelW = juce::jlimit (30, 84, area.getWidth() / 5);
+                    const int valueW = juce::jlimit (36, 96, area.getWidth() / 5);
+                    const auto barInk = PinkXP::readableInkOn (PinkXP::content);
+
+                    auto cur = area;
+                    for (const auto& v : views)
+                    {
+                        if (cur.getHeight() < rowH)
+                            break;
+                        auto row = cur.removeFromTop (rowH);
+                        cur.removeFromTop (gap);
+
+                        sg.setColour (barInk.withAlpha (0.72f));
+                        drawFitted (sg, y2k::tr (v.label), row.removeFromLeft (labelW), juce::Justification::centredLeft,
+                                    juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
+                        row.removeFromRight (valueW + 6);
+
+                        const bool withSub = v.sub.isNotEmpty() && rowH >= 24;
+                        auto barArea = row;
+                        if (withSub)
+                        {
+                            barArea.removeFromBottom (juce::jlimit (8, 11, rowH / 3));
+                            barArea.removeFromBottom (1);
+                        }
+                        const int barH = juce::jlimit (4, 14, (int) ((float) barArea.getHeight() * 0.6f));
+                        auto bar = barArea.withSizeKeepingCentre (barArea.getWidth(), barH);
+                        drawSegmentBarStatic (sg, bar);
+
+                        if (v.item == itemCpu && cores && cur.getHeight() >= 10)
+                        {
+                            const int h = juce::jlimit (10, 40, (int) ((float) rowH * 1.2f));
+                            cur.removeFromTop (juce::jmin (h, cur.getHeight()));
+                            cur.removeFromTop (gap);
+                        }
+                    }
+                }
+                else if (style == Style::graphs)
+                {
+                    const auto tiles = gridTiles (area, (int) views.size(), 4);
+                    const auto cardFill = isChromeTile
+                                              ? PinkXP::content.interpolatedWith (panelSurf, 0.40f)
+                                          : isNeonTile
+                                              ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                               : PinkXP::content.interpolatedWith (panelSurf, 0.22f))
+                                          : isCrtTile
+                                              ? PinkXP::content
+                                          : (tokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
+                                              ? PinkXP::content.interpolatedWith (panelSurf, 0.30f)
+                                              : PinkXP::content.interpolatedWith (panelSurf, 0.16f);
+                    const auto cardInk = PinkXP::readableInkOn (cardFill);
+
+                    for (size_t i = 0; i < tiles.size() && i < views.size(); ++i)
+                    {
+                        const auto& v    = views[i];
+                        const auto  tile = tiles[i];
+                        PinkXP::Craft::drawPanelWell (sg, tile, cardFill, PinkXP::WellKind::card);
+
+                        auto inner = tile.reduced (4, 3);
+                        if (inner.getHeight() < 14)
+                            continue;
+                        const int headH = juce::jlimit (8, 14, inner.getHeight() / 5);
+                        auto head = inner.removeFromTop (headH);
+                        const int valueW = juce::jmax (head.getWidth() / 2, 24);
+                        head.removeFromRight (valueW);
+
+                        sg.setColour (cardInk.withAlpha (0.68f));
+                        drawFitted (sg, y2k::tr (v.label), head, juce::Justification::centredLeft,
+                                    (float) headH, 6.0f, juce::Font::bold);
+                    }
+                }
+            }
+        }
+    }
+
+    staticBackdropImage_         = std::move (img);
+    staticBackdropBounds_        = contentBounds;
+    staticBackdropScale_         = scale;
+    staticBackdropAppearanceGen_ = appGen;
+    staticBackdropFontGen_       = fontGen;
+    staticBackdropStyle_         = styleInt;
+    staticBackdropEnabledMask_   = enMask;
+    staticBackdropSubMask_       = sMask;
+    staticBackdropInfoBar_       = infoBar;
+    staticBackdropPerCore_       = perCore;
+    staticBackdropHasCores_      = hasCoresNow;
+    staticBackdropHasBattery_    = hasBatNow;
+}
+
+// ----------------------------------------------------------
 // 绘制
 // ----------------------------------------------------------
 void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
-    PinkXP::Craft::fillPanelSurface (g, contentBounds);
+    const auto& tokens    = PinkXP::getSkinTokens();
+    const bool  chromaKey = tokens.isChromaKey;
+    const auto  views     = buildViews();
+    const float scale     = quantiseDeviceScale (g);
+
+    bool hasStatic = false;
+    if (! chromaKey)
+    {
+        rebuildStaticBackdropIfNeeded (contentBounds, scale, views);
+        if (staticBackdropImage_.isValid())
+        {
+            hasStatic = true;
+            blitScaledImage (g, staticBackdropImage_, contentBounds.getX(), contentBounds.getY(), scale);
+        }
+    }
+
+    if (! hasStatic)
+        PinkXP::Craft::fillPanelSurface (g, contentBounds);
 
     auto area = contentBounds.reduced (4);
     if (area.getWidth() < 24 || area.getHeight() < 16)
         return;
 
-    const auto outerKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                            || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                               ? PinkXP::WellKind::card
-                               : PinkXP::WellKind::canvas;
-    PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, outerKind);
+    if (! hasStatic)
+    {
+        const auto outerKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                   ? PinkXP::WellKind::card
+                                   : PinkXP::WellKind::canvas;
+        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, outerKind);
+    }
     const auto canvasInner = area.reduced (2);
     area = area.reduced (4);
 
     hitTiles.clear();
+    cardTileRect_.fill ({});
+    cardRingRect_.fill ({});
+    cardHistoryRect_.fill ({});
+    cardHistoryCoresOnly_.fill (false);
+    lastCoreRowRect_ = {};
+    lastInfoBarRect_ = {};
 
     if (infoBar && style != Style::compact && area.getHeight() >= 96)
     {
         const int barH = juce::jlimit (10, 14, area.getHeight() / 14);
-        paintInfoBar (g, area.removeFromTop (barH));
+        lastInfoBarRect_ = area.removeFromTop (barH);
+        if (g.getClipBounds().intersects (lastInfoBarRect_.expanded (2)))
+            paintInfoBar (g, lastInfoBarRect_, hasStatic);
         area.removeFromTop (3);
     }
 
-    const auto views = buildViews();
     if (views.empty())
     {
         g.setColour (PinkXP::readableInkOn (PinkXP::content).withAlpha (0.50f));
         drawFitted (g, y2k::tr ("Nothing selected - open the gear menu"), area,
                     juce::Justification::centred, 11.0f, 7.0f, juce::Font::plain);
         PinkXP::Craft::drawCanvasFinishOverlay (g, canvasInner);
+        hasPaintedDirtyBaseline_ = false;
         return;
     }
 
     switch (style)
     {
-        case Style::cards:   paintCards   (g, area, views); break;
-        case Style::bars:    paintBars    (g, area, views); break;
-        case Style::graphs:  paintGraphs  (g, area, views); break;
-        case Style::compact: paintCompact (g, area, views); break;
+        case Style::cards:   paintCards   (g, area, views, hasStatic); break;
+        case Style::bars:    paintBars    (g, area, views, hasStatic); break;
+        case Style::graphs:  paintGraphs  (g, area, views, hasStatic); break;
+        case Style::compact: paintCompact (g, area, views);            break;
     }
 
     PinkXP::Craft::drawCanvasFinishOverlay (g, canvasInner);
+
+    lastPaintedBounds_       = contentBounds;
+    lastPaintedStyle_        = style;
+    lastPaintedEnabledMask_  = enabledBitmask();
+    lastPaintedSubMask_      = subBitmask (views);
+    lastPaintedHasCores_     = (snap.numCores > 0);
+    lastPaintedHasBattery_   = (snap.serial > 0 && snap.hasBattery);
+    lastPaintedInfoBar_      = infoBar;
+    lastPaintedPerCore_      = perCore;
+    hasPaintedDirtyBaseline_ = true;
 }
 
-void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> area)
+void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticBackdrop)
 {
-    juce::StringArray parts;
+    const auto col = PinkXP::readableInkOn (PinkXP::content).withAlpha (0.58f);
+    drawCachedFittedText (g, infoBarTextCache_, buildInfoBarText(), area,
+                          juce::Justification::centredLeft,
+                          (float) area.getHeight() - 1.0f, 6.5f, juce::Font::plain, col);
 
-    const auto cpu = shortHardwareName (snap.cpuName);
-    const auto gpu = shortHardwareName (snap.gpuName);
-
-    if (cpu.isNotEmpty()) parts.add (cpu);
-    if (gpu.isNotEmpty()) parts.add (gpu);
-    if (Snapshot::isValid (snap.uptimeSec))
-        parts.add (y2k::trf ("Uptime {0}", y2k::sys::formatUptime (snap.uptimeSec)));
-
-    if (parts.isEmpty())
-        parts.add (y2k::tr ("Collecting system info..."));
-
-    g.setColour (PinkXP::readableInkOn (PinkXP::content).withAlpha (0.58f));
-    drawFitted (g, parts.joinIntoString ("  |  "), area, juce::Justification::centredLeft,
-                (float) area.getHeight() - 1.0f, 6.5f, juce::Font::plain);
+    if (hasStaticBackdrop)
+        return;
 
     const auto& infoTokens = PinkXP::getSkinTokens();
     if (! infoTokens.isChromaKey && infoTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
@@ -958,38 +1796,73 @@ void SystemMonitorModule::paintCoreStrip (juce::Graphics& g, juce::Rectangle<int
     if (n <= 0 || area.getWidth() < n || area.getHeight() < 4)
         return;
 
-    const auto& tokens = PinkXP::getSkinTokens();
-    if ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
-         || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-         || tokens.frameStyle == PinkXP::FrameStyle::neonTube
-         || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        && ! tokens.isChromaKey && area.getHeight() >= 10 && area.getWidth() >= 16)
+    const float scale = quantiseDeviceScale (g);
+    const auto  appGen = PinkXP::getAppearanceGeneration();
+    const juce::Rectangle<int> sizeKey (0, 0, area.getWidth(), area.getHeight());
+
+    const bool hit = coreStripCache_.image.isValid()
+                  && coreStripCache_.sizeKey       == sizeKey
+                  && std::abs (coreStripCache_.scale - scale) < 1.0e-3f
+                  && coreStripCache_.serial        == snap.serial
+                  && coreStripCache_.appearanceGen == appGen
+                  && coreStripCache_.colour        == colour
+                  && coreStripCache_.colourByLoad  == colourByLoad;
+
+    if (! hit)
     {
-        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
-        area = area.reduced (2);
-        if (area.getWidth() < n || area.getHeight() < 2)
-            return;
-    }
-
-    const int gap = (area.getWidth() >= n * 4) ? 1 : 0;
-    const float w = ((float) area.getWidth() - (float) (gap * (n - 1))) / (float) n;
-
-    for (int i = 0; i < n; ++i)
-    {
-        const float x = (float) area.getX() + (float) i * (w + (float) gap);
-        const juce::Rectangle<float> col (x, (float) area.getY(), juce::jmax (1.0f, w), (float) area.getHeight());
-
-        PinkXP::Craft::drawMeterCell (g, col, PinkXP::ink.withAlpha (0.55f), false);
-
-        const float f = juce::jlimit (0.0f, 1.0f, snap.coreLoad[(size_t) i] / 100.0f);
-        if (f > 0.0f)
+        const int pw = juce::jmax (1, (int) std::ceil ((float) area.getWidth()  * scale));
+        const int ph = juce::jmax (1, (int) std::ceil ((float) area.getHeight() * scale));
+        juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
         {
-            const float lvl = colourByLoad ? f : 0.0f;
-            const auto c = lvl >= 0.85f ? PinkXP::danger : lvl >= 0.60f ? PinkXP::warn : colour;
-            const auto litCol = col.withTop (col.getBottom() - juce::jmax (1.0f, col.getHeight() * f));
-            PinkXP::Craft::drawMeterCell (g, litCol, c.withAlpha (0.90f), true);
+            juce::Graphics cg (img);
+            if (scale != 1.0f)
+                cg.addTransform (juce::AffineTransform::scale (scale));
+
+            juce::Rectangle<int> localArea (0, 0, area.getWidth(), area.getHeight());
+            const auto& tokens = PinkXP::getSkinTokens();
+            if ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+                 || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
+                 || tokens.frameStyle == PinkXP::FrameStyle::neonTube
+                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                && ! tokens.isChromaKey && localArea.getHeight() >= 10 && localArea.getWidth() >= 16)
+            {
+                PinkXP::Craft::drawPanelWell (cg, localArea, PinkXP::content.darker (0.06f), PinkXP::WellKind::trough);
+                localArea = localArea.reduced (2);
+            }
+
+            if (localArea.getWidth() >= n && localArea.getHeight() >= 2)
+            {
+                const int gap = (localArea.getWidth() >= n * 4) ? 1 : 0;
+                const float w = ((float) localArea.getWidth() - (float) (gap * (n - 1))) / (float) n;
+
+                for (int i = 0; i < n; ++i)
+                {
+                    const float x = (float) localArea.getX() + (float) i * (w + (float) gap);
+                    const juce::Rectangle<float> col (x, (float) localArea.getY(), juce::jmax (1.0f, w), (float) localArea.getHeight());
+
+                    PinkXP::Craft::drawMeterCell (cg, col, PinkXP::ink.withAlpha (0.55f), false);
+
+                    const float f = juce::jlimit (0.0f, 1.0f, snap.coreLoad[(size_t) i] / 100.0f);
+                    if (f > 0.0f)
+                    {
+                        const float lvl = colourByLoad ? f : 0.0f;
+                        const auto c = lvl >= 0.85f ? PinkXP::danger : lvl >= 0.60f ? PinkXP::warn : colour;
+                        const auto litCol = col.withTop (col.getBottom() - juce::jmax (1.0f, col.getHeight() * f));
+                        PinkXP::Craft::drawMeterCell (cg, litCol, c.withAlpha (0.90f), true);
+                    }
+                }
+            }
         }
+        coreStripCache_.image         = std::move (img);
+        coreStripCache_.sizeKey       = sizeKey;
+        coreStripCache_.scale         = scale;
+        coreStripCache_.serial        = snap.serial;
+        coreStripCache_.appearanceGen = appGen;
+        coreStripCache_.colour        = colour;
+        coreStripCache_.colourByLoad  = colourByLoad;
     }
+
+    blitScaledImage (g, coreStripCache_.image, area.getX(), area.getY(), scale);
 }
 
 void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> area, const View& v, bool withGrid)
@@ -997,176 +1870,220 @@ void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> 
     if (area.getWidth() < 8 || area.getHeight() < 6)
         return;
 
-    const auto& tokens   = PinkXP::getSkinTokens();
-    const bool  isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-    const bool  isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-    const bool  isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-    const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+    const float scale  = quantiseDeviceScale (g);
+    const auto  appGen = PinkXP::getAppearanceGeneration();
+    const juce::Rectangle<int> sizeKey (0, 0, area.getWidth(), area.getHeight());
+    auto& slot = historyCache_[(size_t) v.item];
 
-    if ((isChrome || isGlass || isNeon || isCrt)
-        && ! tokens.isChromaKey && area.getWidth() >= 18 && area.getHeight() >= 12)
+    const bool hit = slot.image.isValid()
+                  && slot.sizeKey       == sizeKey
+                  && std::abs (slot.scale - scale) < 1.0e-3f
+                  && slot.serial        == snap.serial
+                  && slot.appearanceGen == appGen
+                  && slot.historySec    == historySec
+                  && slot.colour        == v.colour
+                  && slot.withGrid      == withGrid
+                  && slot.dualSeries    == v.dualSeries
+                  && (! v.dualSeries || std::abs (slot.netScale - netScale) < 1.0f);
+
+    if (! hit)
     {
-        const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
-        const auto bayFill = isNeon   ? PinkXP::content.interpolatedWith (juce::Colours::black, isDark ? 0.22f : 0.10f)
-                           : isChrome ? PinkXP::content.darker (isDark ? 0.12f : 0.05f)
-                                      : PinkXP::content.darker (isDark ? 0.08f : 0.03f);
-        PinkXP::Craft::drawPanelWell (g, area, bayFill, PinkXP::WellKind::trough);
-        area = area.reduced (2);
-        if (area.getWidth() < 6 || area.getHeight() < 4)
-            return;
+        const int pw = juce::jmax (1, (int) std::ceil ((float) area.getWidth()  * scale));
+        const int ph = juce::jmax (1, (int) std::ceil ((float) area.getHeight() * scale));
+        juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+        {
+            juce::Graphics hg (img);
+            if (scale != 1.0f)
+                hg.addTransform (juce::AffineTransform::scale (scale));
+
+            juce::Rectangle<int> localArea (0, 0, area.getWidth(), area.getHeight());
+            const auto& tokens   = PinkXP::getSkinTokens();
+            const bool  isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+            const bool  isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+            const bool  isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+            const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+
+            if ((isChrome || isGlass || isNeon || isCrt)
+                && ! tokens.isChromaKey && localArea.getWidth() >= 18 && localArea.getHeight() >= 12)
+            {
+                const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
+                const auto bayFill = isNeon   ? PinkXP::content.interpolatedWith (juce::Colours::black, isDark ? 0.22f : 0.10f)
+                                   : isChrome ? PinkXP::content.darker (isDark ? 0.12f : 0.05f)
+                                              : PinkXP::content.darker (isDark ? 0.08f : 0.03f);
+                PinkXP::Craft::drawPanelWell (hg, localArea, bayFill, PinkXP::WellKind::trough);
+                localArea = localArea.reduced (2);
+            }
+
+            if (localArea.getWidth() >= 6 && localArea.getHeight() >= 4)
+            {
+                const auto r = localArea.toFloat();
+
+                if (withGrid)
+                {
+                    const auto gridCol = (isNeon || isCrt) ? PinkXP::sel : PinkXP::ink;
+                    for (int k = 1; k < 4; ++k)
+                    {
+                        const float gy = r.getY() + r.getHeight() * (float) k / 4.0f;
+                        PinkXP::Craft::drawGridLine (hg, r.getX(), gy, r.getRight(), gy, (k == 2), gridCol);
+                    }
+                }
+
+                const int n = historySamples();
+                const float lo = historyLo (v), hi = historyHi (v);
+
+                auto drawSeries = [&] (Metric m, std::vector<float>& buf, juce::Colour colour, bool fill, float thickness)
+                {
+                    sampler->copyHistory (m, buf, n);
+                    if (buf.size() < 2)
+                        return;
+
+                    const float step = r.getWidth() / (float) juce::jmax (1, n - 1);
+                    const float x0   = r.getRight() - step * (float) (buf.size() - 1);
+
+                    auto yOf = [&] (float val)
+                    {
+                        const float t = juce::jlimit (0.0f, 1.0f, (val - lo) / juce::jmax (1.0e-6f, hi - lo));
+                        return r.getBottom() - t * (r.getHeight() - 1.0f);
+                    };
+
+                    juce::Path line, area2;
+                    bool open = false;
+                    float segStartX = 0.0f, lastX = 0.0f;
+
+                    auto closeFill = [&]
+                    {
+                        if (! open || ! fill) return;
+                        area2.lineTo (lastX, r.getBottom());
+                        area2.lineTo (segStartX, r.getBottom());
+                        area2.closeSubPath();
+                    };
+
+                    for (size_t i = 0; i < buf.size(); ++i)
+                    {
+                        const float x = juce::jmax (r.getX(), x0 + step * (float) i);
+                        const float val = buf[i];
+
+                        if (! std::isfinite (val))
+                        {
+                            closeFill();
+                            open = false;
+                            continue;
+                        }
+
+                        const float y = yOf (val);
+
+                        if (! open)
+                        {
+                            line.startNewSubPath (x, y);
+                            if (fill) { area2.startNewSubPath (x, r.getBottom()); area2.lineTo (x, y); }
+                            segStartX = x;
+                            open = true;
+                        }
+                        else
+                        {
+                            line.lineTo (x, y);
+                            if (fill) area2.lineTo (x, y);
+                        }
+                        lastX = x;
+                    }
+                    closeFill();
+
+                    if (fill)
+                    {
+                        if (! PinkXP::isGreenScreenBackdrop()
+                            && (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                || isGlass || isChrome || isNeon || isCrt))
+                        {
+                            const float topA = isNeon   ? 0.30f
+                                             : isGlass  ? 0.28f
+                                             : isChrome ? 0.28f
+                                             : isCrt    ? 0.22f
+                                                        : 0.24f;
+                            juce::ColourGradient grad (colour.withMultipliedAlpha (topA * tokens.areaFillAlphaScale),
+                                                       0.0f, r.getY(),
+                                                       colour.withMultipliedAlpha (0.02f * tokens.areaFillAlphaScale),
+                                                       0.0f, r.getBottom(), false);
+                            if (isChrome || isGlass)
+                                grad.addColour (0.48, colour.withMultipliedAlpha (0.14f * tokens.areaFillAlphaScale));
+                            else if (isNeon)
+                                grad.addColour (0.45, colour.withMultipliedAlpha (0.10f * tokens.areaFillAlphaScale));
+                            hg.setGradientFill (grad);
+                        }
+                        else
+                        {
+                            hg.setColour (colour.withMultipliedAlpha (0.18f * tokens.areaFillAlphaScale));
+                        }
+                        hg.fillPath (area2);
+                    }
+
+                    PinkXP::Craft::drawStyledStroke (hg, line, colour, thickness);
+                    if (isChrome || (isGlass && ! PinkXP::isGreenScreenBackdrop()))
+                    {
+                        juce::Graphics::ScopedSaveState ss (hg);
+                        hg.reduceClipRegion (localArea);
+                        hg.setColour (colour.interpolatedWith (juce::Colours::white, isGlass ? 0.65f : 0.56f)
+                                            .withMultipliedAlpha (PinkXP::isGreenScreenBackdrop() ? 0.55f : 0.42f));
+                        hg.strokePath (line, juce::PathStrokeType (0.75f,
+                                                                   juce::PathStrokeType::curved,
+                                                                   juce::PathStrokeType::rounded),
+                                       juce::AffineTransform::translation (0.0f, -0.65f));
+                    }
+                };
+
+                drawSeries (v.metric, histA, v.colour, true, 1.5f);
+
+                if (v.dualSeries)
+                    drawSeries (Metric::netUp, histB, PinkXP::accent2.withAlpha (0.9f), false, 1.2f);
+            }
+        }
+
+        slot.image         = std::move (img);
+        slot.sizeKey       = sizeKey;
+        slot.scale         = scale;
+        slot.serial        = snap.serial;
+        slot.appearanceGen = appGen;
+        slot.historySec    = historySec;
+        slot.netScale      = netScale;
+        slot.colour        = v.colour;
+        slot.withGrid      = withGrid;
+        slot.dualSeries    = v.dualSeries;
     }
 
-    const auto r = area.toFloat();
-
-    if (withGrid)
-    {
-        const auto gridCol = (isNeon || isCrt) ? PinkXP::sel : PinkXP::ink;
-        for (int k = 1; k < 4; ++k)
-        {
-            const float gy = r.getY() + r.getHeight() * (float) k / 4.0f;
-            PinkXP::Craft::drawGridLine (g, r.getX(), gy, r.getRight(), gy, (k == 2), gridCol);
-        }
-    }
-
-    const int n = historySamples();
-    const float lo = historyLo (v), hi = historyHi (v);
-
-    auto drawSeries = [&] (Metric m, std::vector<float>& buf, juce::Colour colour, bool fill, float thickness)
-    {
-        sampler->copyHistory (m, buf, n);
-        if (buf.size() < 2)
-            return;
-
-        const float step = r.getWidth() / (float) juce::jmax (1, n - 1);
-        const float x0   = r.getRight() - step * (float) (buf.size() - 1);
-
-        auto yOf = [&] (float val)
-        {
-            const float t = juce::jlimit (0.0f, 1.0f, (val - lo) / juce::jmax (1.0e-6f, hi - lo));
-            return r.getBottom() - t * (r.getHeight() - 1.0f);
-        };
-
-        // 全风格统一平滑抗锯齿历史曲线（Pixel XP 保持 0px Win95 卡片与像素网格，不强行锯齿化曲线）
-        juce::Path line, area2;
-        bool open = false;
-        float segStartX = 0.0f, lastX = 0.0f;
-
-        auto closeFill = [&]
-        {
-            if (! open || ! fill) return;
-            area2.lineTo (lastX, r.getBottom());
-            area2.lineTo (segStartX, r.getBottom());
-            area2.closeSubPath();
-        };
-
-        for (size_t i = 0; i < buf.size(); ++i)
-        {
-            const float x = juce::jmax (r.getX(), x0 + step * (float) i);
-            const float val = buf[i];
-
-            if (! std::isfinite (val))
-            {
-                closeFill();
-                open = false;
-                continue;
-            }
-
-            const float y = yOf (val);
-
-            if (! open)
-            {
-                line.startNewSubPath (x, y);
-                if (fill) { area2.startNewSubPath (x, r.getBottom()); area2.lineTo (x, y); }
-                segStartX = x;
-                open = true;
-            }
-            else
-            {
-                line.lineTo (x, y);
-                if (fill) area2.lineTo (x, y);
-            }
-            lastX = x;
-        }
-        closeFill();
-
-        if (fill)
-        {
-            if (! PinkXP::isGreenScreenBackdrop()
-                && (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                    || isGlass || isChrome || isNeon || isCrt))
-            {
-                const float topA = isNeon   ? 0.30f
-                                 : isGlass  ? 0.28f
-                                 : isChrome ? 0.28f
-                                 : isCrt    ? 0.22f
-                                            : 0.24f;
-                juce::ColourGradient grad (colour.withMultipliedAlpha (topA * tokens.areaFillAlphaScale),
-                                           0.0f, r.getY(),
-                                           colour.withMultipliedAlpha (0.02f * tokens.areaFillAlphaScale),
-                                           0.0f, r.getBottom(), false);
-                if (isChrome || isGlass)
-                    grad.addColour (0.48, colour.withMultipliedAlpha (0.14f * tokens.areaFillAlphaScale));
-                else if (isNeon)
-                    grad.addColour (0.45, colour.withMultipliedAlpha (0.10f * tokens.areaFillAlphaScale));
-                g.setGradientFill (grad);
-            }
-            else
-            {
-                g.setColour (colour.withMultipliedAlpha (0.18f * tokens.areaFillAlphaScale));
-            }
-            g.fillPath (area2);
-        }
-
-        PinkXP::Craft::drawStyledStroke (g, line, colour, thickness);
-        if (isChrome || (isGlass && ! PinkXP::isGreenScreenBackdrop()))
-        {
-            juce::Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (area);
-            g.setColour (colour.interpolatedWith (juce::Colours::white, isGlass ? 0.65f : 0.56f)
-                               .withMultipliedAlpha (PinkXP::isGreenScreenBackdrop() ? 0.55f : 0.42f));
-            g.strokePath (line, juce::PathStrokeType (0.75f,
-                                                      juce::PathStrokeType::curved,
-                                                      juce::PathStrokeType::rounded),
-                          juce::AffineTransform::translation (0.0f, -0.65f));
-        }
-    };
-
-    drawSeries (v.metric, histA, v.colour, true, 1.5f);
-
-    if (v.dualSeries)
-        drawSeries (Metric::netUp, histB, PinkXP::accent2.withAlpha (0.9f), false, 1.2f);
+    blitScaledImage (g, slot.image, area.getX(), area.getY(), scale);
 }
 
 // ---------------- Cards ----------------
-void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> area, const std::vector<View>& views)
+void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> area,
+                                      const std::vector<View>& views, bool hasStaticBackdrop)
 {
     const auto tiles = gridTiles (area, (int) views.size(), 4);
+    const auto clip  = g.getClipBounds();
+
+    const auto& tileTokens    = PinkXP::getSkinTokens();
+    const bool  isChromeTile  = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+    const bool  isGlassTile   = (tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+    const bool  isNeonTile    = (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube);
+    const bool  isCrtTile     = (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+    const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
+    const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
+    const auto  cardFill      = isChromeTile
+                                    ? PinkXP::content.interpolatedWith (panelSurf, 0.42f)
+                                : isNeonTile
+                                    ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                     : PinkXP::content.interpolatedWith (panelSurf, 0.25f))
+                                : isCrtTile
+                                    ? PinkXP::content
+                                : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
+                                    ? PinkXP::content.interpolatedWith (panelSurf, 0.36f)
+                                    : PinkXP::content.interpolatedWith (panelSurf, 0.25f);
+    const auto cardInk = PinkXP::readableInkOn (cardFill);
 
     for (size_t i = 0; i < tiles.size() && i < views.size(); ++i)
     {
-        const auto& v = views[i];
-        const auto tile = tiles[i];
+        const auto& v    = views[i];
+        const auto  tile = tiles[i];
         hitTiles.emplace_back (v.item, tile);
-
-        const auto& tileTokens   = PinkXP::getSkinTokens();
-        const bool  isChromeTile = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-        const bool  isGlassTile  = (tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-        const bool  isNeonTile   = (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube);
-        const bool  isCrtTile    = (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
-        const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
-        const auto  cardFill      = isChromeTile
-                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.42f)
-                                    : isNeonTile
-                                        ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
-                                                         : PinkXP::content.interpolatedWith (panelSurf, 0.25f))
-                                    : isCrtTile
-                                        ? PinkXP::content
-                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
-                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.36f)
-                                        : PinkXP::content.interpolatedWith (panelSurf, 0.25f);
-        const auto  cardInk       = PinkXP::readableInkOn (cardFill);
-        PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
+        cardTileRect_[(size_t) v.item] = tile;
 
         auto inner = tile.reduced (5, 4);
         if (inner.getWidth() < 16 || inner.getHeight() < 16)
@@ -1174,83 +2091,141 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
 
         const int labelH = juce::jlimit (8, 13, inner.getHeight() / 6);
         auto labelRow = inner.removeFromTop (labelH);
-        g.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
-        drawFitted (g, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
-                    (float) labelH, 6.0f, juce::Font::bold);
-        if (! tileTokens.isChromaKey && inner.getHeight() >= 54)
-        {
-            const int ruleY = labelRow.getBottom();
-            if (isChromeTile)
-            {
-                const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
-                g.setColour (PinkXP::dark.withAlpha (isDark ? 0.42f : 0.24f));
-                g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
-                                       .withAlpha (isDark ? 0.18f : 0.52f));
-                g.fillRect (inner.getX(), ruleY + 1, inner.getWidth(), 1);
-            }
-            else if (isNeonTile)
-            {
-                g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.48f));
-                g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
-            }
-            else if (isCrtTile)
-            {
-                g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.40f));
-                g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
-            }
-        }
-        inner.removeFromTop (2);
+        auto body = inner;
+        body.removeFromTop (2);
 
-        const bool wide = inner.getWidth() > (int) ((float) inner.getHeight() * 1.7f);
+        const bool wide      = body.getWidth() > (int) ((float) body.getHeight() * 1.7f);
         const bool showCores = v.item == itemCpu && perCore && snap.numCores > 0;
 
-        juce::Rectangle<int> ringArea, side;
-
+        juce::Rectangle<int> ringArea, side, bottom, subRow;
         if (wide)
         {
-            ringArea = inner.removeFromLeft (inner.getHeight());
-            inner.removeFromLeft (6);
-            side = inner;
+            ringArea = body.removeFromLeft (body.getHeight());
+            body.removeFromLeft (6);
+            side = body;
+            // 宽卡片右侧的曲线/每核区域（用于 1Hz 局部脏区映射）
+            if (side.getWidth() > 20)
+            {
+                auto histSide = side;
+                const int subH = v.sub.isNotEmpty() ? juce::jlimit (8, 12, histSide.getHeight() / 4) : 0;
+                if (subH > 0)
+                {
+                    histSide.removeFromTop (subH);
+                    histSide.removeFromTop (3);
+                }
+                if (! histSide.isEmpty())
+                {
+                    cardHistoryRect_[(size_t) v.item]      = histSide;
+                    cardHistoryCoresOnly_[(size_t) v.item] = (showCores && histSide.getHeight() < 24);
+                }
+            }
         }
         else
         {
-            juce::Rectangle<int> bottom;
-            if (inner.getHeight() >= 100)
-                bottom = inner.removeFromBottom (juce::jlimit (12, 22, inner.getHeight() / 6));
+            if (body.getHeight() >= 100)
+                bottom = body.removeFromBottom (juce::jlimit (12, 22, body.getHeight() / 6));
 
-            const int subH = (v.sub.isNotEmpty() && inner.getHeight() >= 46) ? juce::jlimit (8, 11, inner.getHeight() / 7) : 0;
-            auto subRow = inner.removeFromBottom (subH);
-            ringArea = inner;
+            const int subH = (v.sub.isNotEmpty() && body.getHeight() >= 46) ? juce::jlimit (8, 11, body.getHeight() / 7) : 0;
+            subRow   = body.removeFromBottom (subH);
+            ringArea = body;
 
-            if (! subRow.isEmpty())
+            if (! bottom.isEmpty())
             {
-                g.setColour (cardInk.withAlpha (0.55f));
-                drawFitted (g, v.sub, subRow, juce::Justification::centred, (float) subH, 6.0f, juce::Font::plain);
+                cardHistoryRect_[(size_t) v.item]      = bottom.withTrimmedTop (2);
+                cardHistoryCoresOnly_[(size_t) v.item] = showCores;
+            }
+        }
+
+        const float d = (float) juce::jmin (ringArea.getWidth(), ringArea.getHeight());
+        juce::Point<float> c {};
+        float thickness = 0.0f, radius = 0.0f;
+        int   segments  = 14;
+        juce::Rectangle<int> ringBox;
+        if (d >= 14.0f)
+        {
+            c         = ringArea.toFloat().getCentre().translated (0.0f, d * 0.04f);
+            thickness = juce::jmax (2.5f, d * 0.10f);
+            radius    = d * 0.5f - thickness * 0.5f - 1.0f;
+            segments  = d >= 70.0f ? 28 : (d >= 40.0f ? 20 : 14);
+            const float ext = radius + thickness + 2.0f;
+            const int   bx  = (int) std::floor (c.x - ext);
+            const int   by  = (int) std::floor (c.y - ext);
+            ringBox = juce::Rectangle<int> (bx, by,
+                                            juce::jmax (1, (int) std::ceil (c.x + ext) - bx),
+                                            juce::jmax (1, (int) std::ceil (c.y + ext) - by));
+            cardRingRect_[(size_t) v.item] = ringBox;
+        }
+
+        const auto cardBounds = ringBox.isEmpty() ? tile : tile.getUnion (ringBox);
+        if (! clip.intersects (cardBounds.expanded (1)))
+            continue;
+
+        if (! hasStaticBackdrop)
+            PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
+
+        if (! hasStaticBackdrop && clip.intersects (labelRow.expanded (2)))
+        {
+            g.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
+            drawFitted (g, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
+                        (float) labelH, 6.0f, juce::Font::bold);
+            if (! tileTokens.isChromaKey && inner.getHeight() >= 54)
+            {
+                const int ruleY = labelRow.getBottom();
+                if (isChromeTile)
+                {
+                    const bool isDark = cardFill.getPerceivedBrightness() < 0.45f;
+                    g.setColour (PinkXP::dark.withAlpha (isDark ? 0.42f : 0.24f));
+                    g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                    g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f)
+                                           .withAlpha (isDark ? 0.18f : 0.52f));
+                    g.fillRect (inner.getX(), ruleY + 1, inner.getWidth(), 1);
+                }
+                else if (isNeonTile)
+                {
+                    g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.48f));
+                    g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                }
+                else if (isCrtTile)
+                {
+                    g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.40f));
+                    g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
+                }
+            }
+        }
+
+        if (! wide)
+        {
+            if (! subRow.isEmpty() && clip.intersects (subRow.expanded (1)))
+            {
+                drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, subRow,
+                                      juce::Justification::centred, (float) subRow.getHeight(), 6.0f, juce::Font::plain,
+                                      cardInk.withAlpha (0.55f));
             }
 
             if (! bottom.isEmpty())
             {
                 bottom.removeFromTop (2);
-                if (showCores) paintCoreStrip (g, bottom, v.colour);
-                else           paintHistory (g, bottom, v, false);
+                if (clip.intersects (bottom.expanded (1)))
+                {
+                    if (showCores) paintCoreStrip (g, bottom, v.colour);
+                    else           paintHistory (g, bottom, v, false);
+                }
             }
         }
 
         // ---- 环形表 + 中心读数 ----
-        const float d = (float) juce::jmin (ringArea.getWidth(), ringArea.getHeight());
         if (d >= 14.0f)
         {
-            const auto c = ringArea.toFloat().getCentre().translated (0.0f, d * 0.04f);
-            const float thickness = juce::jmax (2.5f, d * 0.10f);
-            const float radius = d * 0.5f - thickness * 0.5f - 1.0f;
-            const int segments = d >= 70.0f ? 28 : (d >= 40.0f ? 20 : 14);
-
-            drawSegmentRing (g, c, radius, thickness, v.available ? shownFrac[(size_t) v.item] : -1.0f,
-                             v.colour, segments);
+            if (clip.intersects (ringBox.expanded (1)))
+            {
+                drawCachedRing (g, ringCache_[(size_t) v.item], c, radius, thickness,
+                                v.available ? shownFrac[(size_t) v.item] : -1.0f,
+                                v.available, v.colour, segments, hasStaticBackdrop);
+            }
 
             const float inner2 = radius - thickness * 0.5f;
-            if (! tileTokens.isChromaKey && d >= 34.0f && inner2 > 6.0f)
+            if (! hasStaticBackdrop && ! tileTokens.isChromaKey && d >= 34.0f && inner2 > 6.0f
+                && clip.intersects (ringBox.expanded (1)))
             {
                 if (isChromeTile && d >= 38.0f)
                 {
@@ -1262,13 +2237,12 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
                 }
                 else if (isGlassTile && ! PinkXP::isGreenScreenBackdrop())
                 {
-                    // 环形表盘内柔美穹顶玻璃反光
                     const float rDome = inner2 - 1.0f;
                     const juce::Rectangle<float> domeCirc (c.x - rDome, c.y - rDome, rDome * 2.0f, rDome * 2.0f);
                     juce::Graphics::ScopedSaveState ss (g);
-                    juce::Path clip;
-                    clip.addEllipse (domeCirc);
-                    g.reduceClipRegion (clip);
+                    juce::Path clipEllipse;
+                    clipEllipse.addEllipse (domeCirc);
+                    g.reduceClipRegion (clipEllipse);
                     juce::ColourGradient dome (juce::Colours::white.withAlpha (isDarkContent ? 0.12f : 0.24f),
                                                c.x, domeCirc.getY(),
                                                juce::Colours::white.withAlpha (0.0f),
@@ -1280,20 +2254,27 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             const juce::Rectangle<int> valueRect ((int) (c.x - inner2 * 0.82f), (int) (c.y - inner2 * 0.42f),
                                                   (int) (inner2 * 1.64f), (int) (inner2 * 0.84f));
 
-            g.setColour (v.available ? cardInk : cardInk.withAlpha (0.38f));
-            drawFitted (g, v.value, valueRect, juce::Justification::centred,
-                        inner2 * 0.62f, 6.0f, juce::Font::bold);
+            if (clip.intersects (valueRect.expanded (1)))
+            {
+                drawCachedFittedText (g, valueTextCache_[(size_t) v.item], v.value, valueRect,
+                                      juce::Justification::centred, inner2 * 0.62f, 6.0f, juce::Font::bold,
+                                      v.available ? cardInk : cardInk.withAlpha (0.38f));
+            }
         }
 
         // ---- 宽卡片右侧：副读数 + 曲线 / 每核 ----
-        if (wide && side.getWidth() > 20)
+        if (wide && side.getWidth() > 20 && clip.intersects (side.expanded (1)))
         {
             const int subH = v.sub.isNotEmpty() ? juce::jlimit (8, 12, side.getHeight() / 4) : 0;
             if (subH > 0)
             {
-                g.setColour (cardInk.withAlpha (0.58f));
-                drawFitted (g, v.sub, side.removeFromTop (subH), juce::Justification::centredLeft,
-                            (float) subH, 6.0f, juce::Font::plain);
+                auto sideSub = side.removeFromTop (subH);
+                if (clip.intersects (sideSub.expanded (1)))
+                {
+                    drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, sideSub,
+                                          juce::Justification::centredLeft, (float) subH, 6.0f, juce::Font::plain,
+                                          cardInk.withAlpha (0.58f));
+                }
                 side.removeFromTop (3);
             }
 
@@ -1301,21 +2282,25 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             {
                 auto cores = side.removeFromBottom (side.getHeight() * 2 / 5);
                 side.removeFromBottom (3);
-                paintCoreStrip (g, cores, v.colour);
+                if (clip.intersects (cores.expanded (1)))
+                    paintCoreStrip (g, cores, v.colour);
             }
             else if (showCores)
             {
-                paintCoreStrip (g, side, v.colour);
+                if (clip.intersects (side.expanded (1)))
+                    paintCoreStrip (g, side, v.colour);
                 continue;
             }
 
-            paintHistory (g, side, v, false);
+            if (clip.intersects (side.expanded (1)))
+                paintHistory (g, side, v, false);
         }
     }
 }
 
 // ---------------- Bars ----------------
-void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> area, const std::vector<View>& views)
+void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> area,
+                                     const std::vector<View>& views, bool hasStaticBackdrop)
 {
     const bool cores = perCore && snap.numCores > 0
                     && std::any_of (views.begin(), views.end(), [] (const View& v) { return v.item == itemCpu; });
@@ -1326,6 +2311,7 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
 
     const int labelW = juce::jlimit (30, 84, area.getWidth() / 5);
     const int valueW = juce::jlimit (36, 96, area.getWidth() / 5);
+    const auto clip  = g.getClipBounds();
 
     const auto barInk = PinkXP::readableInkOn (PinkXP::content);
     for (const auto& v : views)
@@ -1336,92 +2322,114 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
         auto row = area.removeFromTop (rowH);
         area.removeFromTop (gap);
         hitTiles.emplace_back (v.item, row);
+        cardTileRect_[(size_t) v.item] = row;
 
-        g.setColour (barInk.withAlpha (0.72f));
-        drawFitted (g, y2k::tr (v.label), row.removeFromLeft (labelW), juce::Justification::centredLeft,
-                    juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
-
-        g.setColour (v.available ? barInk : barInk.withAlpha (0.38f));
-        drawFitted (g, v.value, row.removeFromRight (valueW), juce::Justification::centredRight,
-                    juce::jmin (14.0f, (float) rowH * 0.8f), 6.0f, juce::Font::bold);
-        row.removeFromRight (6);
-
-        const bool withSub = v.sub.isNotEmpty() && rowH >= 24;
-        auto barArea = row;
-        juce::Rectangle<int> subArea;
-
-        if (withSub)
-        {
-            subArea = barArea.removeFromBottom (juce::jlimit (8, 11, rowH / 3));
-            barArea.removeFromBottom (1);
-        }
-
-        const int barH = juce::jlimit (4, 14, (int) ((float) barArea.getHeight() * 0.6f));
-        auto bar = barArea.withSizeKeepingCentre (barArea.getWidth(), barH);
-
-        const bool loadLike = v.item != itemNet && v.item != itemBattery
-                           && v.item != itemCpuTemp && v.item != itemGpuTemp;
-
-        drawSegmentBar (g, bar, v.available ? shownFrac[(size_t) v.item] : -1.0f,
-                        [&] (float pos)
-                        {
-                            if (! colourByLoad || ! loadLike) return v.colour;
-                            return pos >= 0.85f ? PinkXP::danger : pos >= 0.60f ? PinkXP::warn : PinkXP::pink500;
-                        });
-
-        if (! v.available)
-        {
-            g.setColour (barInk.withAlpha (0.42f));
-            drawFitted (g, y2k::tr ("not available"), bar, juce::Justification::centred,
-                        (float) barH, 6.0f, juce::Font::plain);
-        }
-
-        if (withSub)
-        {
-            g.setColour (barInk.withAlpha (0.54f));
-            drawFitted (g, v.sub, subArea, juce::Justification::centredLeft,
-                        (float) subArea.getHeight(), 6.0f, juce::Font::plain);
-        }
-
+        juce::Rectangle<int> coreRow;
         if (v.item == itemCpu && cores && area.getHeight() >= 10)
         {
             const int h = juce::jlimit (10, 40, (int) ((float) rowH * 1.2f));
-            auto coreRow = area.removeFromTop (juce::jmin (h, area.getHeight()));
+            coreRow = area.removeFromTop (juce::jmin (h, area.getHeight()));
             area.removeFromTop (gap);
             coreRow.removeFromLeft (labelW);
             coreRow.removeFromRight (valueW + 6);
-            paintCoreStrip (g, coreRow, v.colour);
+            lastCoreRowRect_ = coreRow;
         }
+
+        if (clip.intersects (row))
+        {
+            auto labelRect = row.removeFromLeft (labelW);
+            if (! hasStaticBackdrop)
+            {
+                g.setColour (barInk.withAlpha (0.72f));
+                drawFitted (g, y2k::tr (v.label), labelRect, juce::Justification::centredLeft,
+                            juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
+            }
+
+            drawCachedFittedText (g, valueTextCache_[(size_t) v.item], v.value, row.removeFromRight (valueW),
+                                  juce::Justification::centredRight,
+                                  juce::jmin (14.0f, (float) rowH * 0.8f), 6.0f, juce::Font::bold,
+                                  v.available ? barInk : barInk.withAlpha (0.38f));
+            row.removeFromRight (6);
+
+            const bool withSub = v.sub.isNotEmpty() && rowH >= 24;
+            auto barArea = row;
+            juce::Rectangle<int> subArea;
+
+            if (withSub)
+            {
+                subArea = barArea.removeFromBottom (juce::jlimit (8, 11, rowH / 3));
+                barArea.removeFromBottom (1);
+            }
+
+            const int barH = juce::jlimit (4, 14, (int) ((float) barArea.getHeight() * 0.6f));
+            auto bar = barArea.withSizeKeepingCentre (barArea.getWidth(), barH);
+
+            const bool loadLike = v.item != itemNet && v.item != itemBattery
+                               && v.item != itemCpuTemp && v.item != itemGpuTemp;
+
+            drawSegmentBar (g, bar, v.available ? shownFrac[(size_t) v.item] : -1.0f,
+                            [&] (float pos)
+                            {
+                                if (! colourByLoad || ! loadLike) return v.colour;
+                                return pos >= 0.85f ? PinkXP::danger : pos >= 0.60f ? PinkXP::warn : PinkXP::pink500;
+                            },
+                            hasStaticBackdrop);
+
+            if (! v.available)
+            {
+                g.setColour (barInk.withAlpha (0.42f));
+                drawFitted (g, y2k::tr ("not available"), bar, juce::Justification::centred,
+                            (float) barH, 6.0f, juce::Font::plain);
+            }
+
+            if (withSub)
+            {
+                drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, subArea,
+                                      juce::Justification::centredLeft, (float) subArea.getHeight(), 6.0f,
+                                      juce::Font::plain, barInk.withAlpha (0.54f));
+            }
+        }
+
+        if (! coreRow.isEmpty() && clip.intersects (coreRow))
+            paintCoreStrip (g, coreRow, v.colour);
     }
 }
 
 // ---------------- Graphs ----------------
-void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> area, const std::vector<View>& views)
+void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> area,
+                                       const std::vector<View>& views, bool hasStaticBackdrop)
 {
     const auto tiles = gridTiles (area, (int) views.size(), 4);
+    const auto clip  = g.getClipBounds();
+
+    const auto& tileTokens    = PinkXP::getSkinTokens();
+    const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
+    const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
+    const auto  cardFill      = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                                    ? PinkXP::content.interpolatedWith (panelSurf, 0.40f)
+                                : (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube)
+                                    ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                     : PinkXP::content.interpolatedWith (panelSurf, 0.22f))
+                                : (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                                    ? PinkXP::content
+                                : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                   || tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                    ? PinkXP::content.interpolatedWith (panelSurf, 0.30f)
+                                    : PinkXP::content.interpolatedWith (panelSurf, 0.16f);
+    const auto cardInk = PinkXP::readableInkOn (cardFill);
 
     for (size_t i = 0; i < tiles.size() && i < views.size(); ++i)
     {
-        const auto& v = views[i];
-        const auto tile = tiles[i];
+        const auto& v    = views[i];
+        const auto  tile = tiles[i];
         hitTiles.emplace_back (v.item, tile);
+        cardTileRect_[(size_t) v.item] = tile;
 
-        const auto& tileTokens    = PinkXP::getSkinTokens();
-        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
-        const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
-        const auto  cardFill      = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.40f)
-                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                        ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
-                                                         : PinkXP::content.interpolatedWith (panelSurf, 0.22f))
-                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-                                        ? PinkXP::content
-                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                       || tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.30f)
-                                        : PinkXP::content.interpolatedWith (panelSurf, 0.16f);
-        const auto  cardInk       = PinkXP::readableInkOn (cardFill);
-        PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
+        if (! clip.intersects (tile))
+            continue;
+
+        if (! hasStaticBackdrop)
+            PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
 
         auto inner = tile.reduced (4, 3);
         if (inner.getHeight() < 14)
@@ -1432,13 +2440,16 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
         inner.removeFromTop (2);
 
         const int valueW = juce::jmax (head.getWidth() / 2, 24);
-        g.setColour (v.available ? cardInk : cardInk.withAlpha (0.38f));
-        drawFitted (g, v.value, head.removeFromRight (valueW), juce::Justification::centredRight,
-                    (float) headH, 6.0f, juce::Font::bold);
+        drawCachedFittedText (g, valueTextCache_[(size_t) v.item], v.value, head.removeFromRight (valueW),
+                              juce::Justification::centredRight, (float) headH, 6.0f, juce::Font::bold,
+                              v.available ? cardInk : cardInk.withAlpha (0.38f));
 
-        g.setColour (cardInk.withAlpha (0.68f));
-        drawFitted (g, y2k::tr (v.label), head, juce::Justification::centredLeft,
-                    (float) headH, 6.0f, juce::Font::bold);
+        if (! hasStaticBackdrop)
+        {
+            g.setColour (cardInk.withAlpha (0.68f));
+            drawFitted (g, y2k::tr (v.label), head, juce::Justification::centredLeft,
+                        (float) headH, 6.0f, juce::Font::bold);
+        }
 
         paintHistory (g, inner, v, true);
 
@@ -1446,8 +2457,9 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
         {
             const int subH = juce::jlimit (7, 10, inner.getHeight() / 6);
             auto subArea = inner.removeFromBottom (subH + 2).reduced (2, 1);
-            g.setColour (cardInk.withAlpha (0.54f));
-            drawFitted (g, v.sub, subArea, juce::Justification::centredLeft, (float) subH, 6.0f, juce::Font::plain);
+            drawCachedFittedText (g, subTextCache_[(size_t) v.item], v.sub, subArea,
+                                  juce::Justification::centredLeft, (float) subH, 6.0f, juce::Font::plain,
+                                  cardInk.withAlpha (0.54f));
         }
     }
 }
@@ -1455,118 +2467,158 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
 // ---------------- Compact ----------------
 void SystemMonitorModule::paintCompact (juce::Graphics& g, juce::Rectangle<int> area, const std::vector<View>& views)
 {
-    struct Token { const View* v; juce::String label; int w; };
-
     const int gapX = 10, gapY = 4, barH = 2;
+    const auto fontGen = PinkXP::getFontGeneration();
+    const auto enMask  = enabledBitmask();
 
-    // 从大到小试字号，直到所有读数能排进区域
-    float fh = juce::jlimit (8.0f, 18.0f, (float) area.getHeight() * 0.5f);
-    std::vector<Token> tokens;
-    std::vector<int> lineOf;
-    int lines = 1;
-
-    for (int attempt = 0; attempt < 12; ++attempt)
+    juce::String widthSig;
+    widthSig.preallocateBytes (views.size() * 12);
+    for (const auto& v : views)
     {
-        const auto fLabel = PinkXP::getAxisFont (fh * 0.8f, juce::Font::plain);
-        const auto fValue = PinkXP::getAxisFont (fh, juce::Font::bold);
-
-        tokens.clear();
-        lineOf.clear();
-        lines = 1;
-        int x = 0;
-
-        for (const auto& v : views)
-        {
-            const auto label = y2k::tr (v.label);
-            const int w = (int) std::ceil (juce::GlyphArrangement::getStringWidth (fLabel, label + " ")
-                                         + juce::GlyphArrangement::getStringWidth (fValue, v.value));
-            if (x > 0 && x + w > area.getWidth())
-            {
-                ++lines;
-                x = 0;
-            }
-            tokens.push_back ({ &v, label, w });
-            lineOf.push_back (lines - 1);
-            x += w + gapX;
-        }
-
-        const int needH = lines * ((int) fh + barH + 2) + (lines - 1) * gapY;
-        if (needH <= area.getHeight() || fh <= 7.0f)
-            break;
-
-        fh = juce::jmax (7.0f, fh * 0.88f);
+        widthSig << makeWidthStableKey (v.value) << '\x1f';
     }
 
+    auto& cl = compactLayoutCache_;
+    const bool layoutHit = cl.valid
+                        && cl.areaW          == area.getWidth()
+                        && cl.areaH          == area.getHeight()
+                        && cl.widthSignature == widthSig
+                        && cl.fontGen        == fontGen
+                        && cl.enabledMask    == enMask
+                        && cl.widths.size()  == views.size();
+
+    if (! layoutHit)
+    {
+        float fh = juce::jlimit (8.0f, 18.0f, (float) area.getHeight() * 0.5f);
+        cl.widths.clear();
+        cl.labelWidths.clear();
+        cl.lineOf.clear();
+        cl.labels.clear();
+        int lines = 1;
+
+        for (int attempt = 0; attempt < 12; ++attempt)
+        {
+            const auto fLabel = PinkXP::getAxisFont (fh * 0.8f, juce::Font::plain);
+            const auto fValue = PinkXP::getAxisFont (fh, juce::Font::bold);
+
+            cl.widths.clear();
+            cl.labelWidths.clear();
+            cl.lineOf.clear();
+            cl.labels.clear();
+            lines = 1;
+            int x = 0;
+
+            for (const auto& v : views)
+            {
+                const auto label = y2k::tr (v.label);
+                const int lw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (fLabel, label + " "));
+                const int vw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (fValue, makeWidthStableKey (v.value)));
+                const int w  = lw + vw;
+                if (x > 0 && x + w > area.getWidth())
+                {
+                    ++lines;
+                    x = 0;
+                }
+                cl.labels.push_back (label);
+                cl.labelWidths.push_back (lw);
+                cl.widths.push_back (w);
+                cl.lineOf.push_back (lines - 1);
+                x += w + gapX;
+            }
+
+            const int needH = lines * ((int) fh + barH + 2) + (lines - 1) * gapY;
+            if (needH <= area.getHeight() || fh <= 7.0f)
+                break;
+
+            fh = juce::jmax (7.0f, fh * 0.88f);
+        }
+
+        cl.fh             = fh;
+        cl.lines          = lines;
+        cl.areaW          = area.getWidth();
+        cl.areaH          = area.getHeight();
+        cl.widthSignature = widthSig;
+        cl.fontGen        = fontGen;
+        cl.enabledMask    = enMask;
+        cl.valid          = true;
+    }
+
+    const float fh = cl.fh;
+    const int lines = cl.lines;
     const auto fLabel = PinkXP::fitFontToHeight (PinkXP::getAxisFont (fh * 0.8f, juce::Font::plain), fh);
     const auto fValue = PinkXP::fitFontToHeight (PinkXP::getAxisFont (fh, juce::Font::bold), fh);
     const int lineH = (int) fh + barH + 2;
     const int totalH = lines * lineH + (lines - 1) * gapY;
     int y = area.getY() + juce::jmax (0, (area.getHeight() - totalH) / 2);
 
+    const auto compactInk   = PinkXP::readableInkOn (PinkXP::content);
+    const bool isDarkCanvas = PinkXP::content.getPerceivedBrightness() < 0.48f;
+    const auto& barTokens   = PinkXP::getSkinTokens();
+    const auto clip         = g.getClipBounds();
+
     for (int ln = 0; ln < lines; ++ln)
     {
         int x = area.getX();
 
-        for (size_t i = 0; i < tokens.size(); ++i)
+        for (size_t i = 0; i < views.size(); ++i)
         {
-            if (lineOf[i] != ln)
+            if (cl.lineOf[i] != ln)
                 continue;
 
-            const auto& t = tokens[i];
-            const auto& v = *t.v;
-            const juce::Rectangle<int> cell (x, y, juce::jmin (t.w, area.getRight() - x), lineH);
+            const auto& v  = views[i];
+            const int   tw = cl.widths[i];
+            const int   lw = cl.labelWidths[i];
+            const juce::Rectangle<int> cell (x, y, juce::jmin (tw, area.getRight() - x), lineH);
             hitTiles.emplace_back (v.item, cell);
+            cardTileRect_[(size_t) v.item] = cell;
 
-            const int lw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (fLabel, t.label + " "));
-
-            const auto compactInk = PinkXP::readableInkOn (PinkXP::content);
-            const bool isDarkCanvas = PinkXP::content.getPerceivedBrightness() < 0.48f;
-
-            g.setFont (fLabel);
-            g.setColour (compactInk.withAlpha (0.58f));
-            g.drawText (t.label, cell.withWidth (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
-
-            g.setFont (fValue);
-            g.setColour (v.available ? compactInk : compactInk.withAlpha (0.38f));
-            g.drawText (v.value, cell.withTrimmedLeft (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
-
-            const auto bar = juce::Rectangle<int> (cell.getX(), cell.getY() + (int) fh + 1, cell.getWidth(), barH);
-            const auto& barTokens = PinkXP::getSkinTokens();
-            if (! barTokens.isChromaKey)
+            if (clip.intersects (cell))
             {
-                if (barTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                g.setFont (fLabel);
+                g.setColour (compactInk.withAlpha (0.58f));
+                g.drawText (cl.labels[i], cell.withWidth (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
+
+                g.setFont (fValue);
+                g.setColour (v.available ? compactInk : compactInk.withAlpha (0.38f));
+                g.drawText (v.value, cell.withTrimmedLeft (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
+
+                const auto bar = juce::Rectangle<int> (cell.getX(), cell.getY() + (int) fh + 1, cell.getWidth(), barH);
+                if (! barTokens.isChromaKey)
                 {
-                    g.setColour (PinkXP::dark.withAlpha (isDarkCanvas ? 0.46f : 0.22f));
-                    g.fillRect (bar);
+                    if (barTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                    {
+                        g.setColour (PinkXP::dark.withAlpha (isDarkCanvas ? 0.46f : 0.22f));
+                        g.fillRect (bar);
+                    }
+                    else if (barTokens.frameStyle == PinkXP::FrameStyle::neonTube)
+                    {
+                        g.setColour (isDarkCanvas ? juce::Colours::black.withAlpha (0.40f)
+                                                  : compactInk.withAlpha (0.14f));
+                        g.fillRect (bar);
+                    }
+                    else if (barTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                    {
+                        g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 2.5f).withAlpha (0.22f));
+                        g.fillRect (bar);
+                    }
+                    else
+                    {
+                        g.setColour (compactInk.withAlpha (0.12f));
+                        const float rad = juce::jmin (barTokens.barCellRadius, (float) barH * 0.45f);
+                        if (rad > 0.5f) g.fillRoundedRectangle (bar.toFloat(), rad);
+                        else            g.fillRect (bar);
+                    }
                 }
-                else if (barTokens.frameStyle == PinkXP::FrameStyle::neonTube)
+                if (v.available)
                 {
-                    g.setColour (isDarkCanvas ? juce::Colours::black.withAlpha (0.40f)
-                                              : compactInk.withAlpha (0.14f));
-                    g.fillRect (bar);
-                }
-                else if (barTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-                {
-                    g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 2.5f).withAlpha (0.22f));
-                    g.fillRect (bar);
-                }
-                else
-                {
-                    g.setColour (compactInk.withAlpha (0.12f));
-                    const float rad = juce::jmin (barTokens.barCellRadius, (float) barH * 0.45f);
-                    if (rad > 0.5f) g.fillRoundedRectangle (bar.toFloat(), rad);
-                    else            g.fillRect (bar);
+                    const float fillW = (float) bar.getWidth() * juce::jlimit (0.0f, 1.0f, shownFrac[(size_t) v.item]);
+                    PinkXP::Craft::drawContinuousBar (g, bar.toFloat(),
+                                                      bar.toFloat().withWidth (fillW),
+                                                      v.colour, false, false);
                 }
             }
-            if (v.available)
-            {
-                const float fillW = (float) bar.getWidth() * juce::jlimit (0.0f, 1.0f, shownFrac[(size_t) v.item]);
-                PinkXP::Craft::drawContinuousBar (g, bar.toFloat(),
-                                                  bar.toFloat().withWidth (fillW),
-                                                  v.colour, false, false);
-            }
 
-            x += t.w + gapX;
+            x += tw + gapX;
         }
 
         y += lineH + gapY;
@@ -1714,7 +2766,11 @@ void SystemMonitorModule::setParamValue (const juce::String& id, double v)
 
             enabled[(size_t) i] = on;
             for (const auto& view : buildViews())
+            {
                 targetFrac[(size_t) view.item] = view.frac;
+                shownFrac[(size_t) view.item]  = (view.frac >= 0.0f) ? view.frac : 0.0f;
+            }
+            invalidateCaches();
             repaint();
             return;
         }
@@ -1734,6 +2790,7 @@ void SystemMonitorModule::setParamValue (const juce::String& id, double v)
     else if (id == "histSpan")     historySec = juce::jlimit (15.0, 600.0, v);
     else return;
 
+    invalidateCaches();
     repaint();
 }
 
@@ -1776,6 +2833,13 @@ void SystemMonitorModule::restoreModuleSpecificState (const juce::ValueTree& sta
     if (subscribed)
         sampler->subscribe (this, intervalSec);
 
+    for (const auto& view : buildViews())
+    {
+        targetFrac[(size_t) view.item] = view.frac;
+        shownFrac[(size_t) view.item]  = (view.frac >= 0.0f) ? view.frac : 0.0f;
+    }
+
+    invalidateCaches();
     refreshControlPanel();
     repaint();
 }

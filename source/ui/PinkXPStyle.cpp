@@ -4498,6 +4498,19 @@ namespace PinkXP
         }
     }
 
+    void colourToOkLabCached (juce::Colour c, float& outL, float& outA, float& outB) noexcept
+    {
+        const auto lab = okLabOfCached (c);
+        outL = lab.L;
+        outA = lab.a;
+        outB = lab.b;
+    }
+
+    juce::uint8 linearToSrgb8Fast (float linear) noexcept
+    {
+        return encodeLinearToSrgb8 (linear);
+    }
+
     juce::Colour interpolateOkLab(juce::Colour a, juce::Colour b, float t)
     {
         t = juce::jlimit(0.0f, 1.0f, t);

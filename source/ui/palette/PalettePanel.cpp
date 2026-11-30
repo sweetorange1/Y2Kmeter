@@ -804,7 +804,6 @@ PalettePanel::PalettePanel()
         if (hueDragging_)
         {
             liveApplyPending_ = true;
-            regenerateAndRefresh();
         }
         else
         {
@@ -858,17 +857,20 @@ PalettePanel::PalettePanel()
     patternTintLabel_.setText("Tone", juce::dontSendNotification);
     iconLabel_.setText("Icon", juce::dontSendNotification);
 
-    // 滑条拖动：绝不解除显式覆盖锁，统一走保色相重映射 applyToneSlidersToSpec，
-    // 让双色/多色主题在保持各自色相的前提下丝滑跟随 Vibe/Neon/Tint 变化。
+    // 滑条拖动 / 连续滚轮：绝不解除显式覆盖锁，统一走保色相重映射 applyToneSlidersToSpec，
+    // 让双色/多色主题在保持各自色相的前提下丝滑跟随 Vibe/Neon/Tint 变化；
+    // 连续变更统一合流至 ≤30Hz 定时器提交，避免每次 mouseDrag / wheel 触发整窗桌面重烘焙。
     auto commitOrQueueSlider = [this]
     {
-        if (sliderDragging_)
+        const uint32 nowMs = juce::Time::getMillisecondCounter();
+        if (sliderDragging_ || (nowMs - lastLiveApplyMs_) < 33u)
         {
             liveApplyPending_ = true;
-            regenerateAndRefresh();
         }
         else
         {
+            liveApplyPending_ = false;
+            lastLiveApplyMs_  = nowMs;
             specChanged();
         }
     };
@@ -1293,15 +1295,19 @@ void PalettePanel::timerCallback()
         }
     }
 
-    // 拖动色环/滑条期间以 ~30Hz 节流实时把当前 spec 提交到工作区，
-    // 让主窗与所有模块抬头随色环旋转丝滑联动，同时避免 120Hz 拖动每帧重烘焙纹理。
+    // 拖动色环/滑条期间以 ≤30Hz（33ms）节流实时把当前 spec 提交到工作区，
+    // 让主窗与所有模块抬头随色环旋转丝滑联动，同时避免高频拖动每帧重烘焙整窗桌面纹理。
+    // 注：applySpecImmediately() 触发的 themeSubToken_ 已刷新行配色与下拉框，无需再重复生成。
     const uint32 nowMs = juce::Time::getMillisecondCounter();
     if (liveApplyPending_ && !compareHeld_ && (nowMs - lastLiveApplyMs_) >= 33u)
     {
         liveApplyPending_ = false;
         lastLiveApplyMs_  = nowMs;
+        lastGen_ = y2kpal::generate(spec_);
         applySpecImmediately();
-        regenerateAndRefresh();
+        previewCard_.repaint();
+        hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
+        hueRing_->repaint();
     }
 
     if (toastLabel_.isVisible() && nowMs > toastUntil_)
@@ -1313,12 +1319,8 @@ void PalettePanel::applyCurrentSpec()      { applySpecImmediately(); }
 void PalettePanel::applySpecImmediately()
 {
     if (compareHeld_) return;
+    lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
     PinkXP::applyThemeFromSpec(spec_, "Custom");
-
-    // ComboBox 内嵌 Label 不自动跟随 LnF —— 单独刷新面板内的下拉框，
-    //   避免全局 sendLookAndFeelChange 递归整棵组件树（拖动卡顿源）。
-    patternCombo_.lookAndFeelChanged();
-    patternTintCombo_.lookAndFeelChanged();
 }
 
 void PalettePanel::specChanged()

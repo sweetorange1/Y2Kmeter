@@ -27,22 +27,93 @@ namespace y2k::meter
     //   · 若 PinkXP::sel 本身已是异色撞色（如 Starlight / Cyber Lilac / Matcha Soda 方案 1），保留 PinkXP::sel；
     //   · 若 PinkXP::sel 与主柱同色系但主题配有异色 accent2（如 Tangerine Pop / Aqua Pearl / 手调 Harmony），
     //     顶段自然切用 secondaryAccentOn 点亮双色尖端。
+    //   · 按 PinkXP::getAppearanceGeneration() 缓存结果，避免每根柱/每格重复触发 WCAG 对比度搜索。
     inline juce::Colour topZoneAccentColour() noexcept
     {
+        static bool         valid     = false;
+        static juce::uint32 cachedGen = 0;
+        static juce::Colour cachedCol;
+
+        const auto gen = PinkXP::getAppearanceGeneration();
+        if (valid && gen == cachedGen)
+            return cachedCol;
+
+        juce::Colour result;
         if (! PinkXP::Craft::hasDistinctAccent2())
-            return PinkXP::sel;
+        {
+            result = PinkXP::sel;
+        }
+        else
+        {
+            float dh = std::abs (PinkXP::sel.getHue() - PinkXP::pink500.getHue());
+            if (dh > 0.5f)
+                dh = 1.0f - dh;
 
-        float dh = std::abs (PinkXP::sel.getHue() - PinkXP::pink500.getHue());
-        if (dh > 0.5f)
-            dh = 1.0f - dh;
+            const bool selAlreadyContrasting = (PinkXP::sel.getSaturation() >= 0.14f
+                                                && PinkXP::pink500.getSaturation() >= 0.10f
+                                                && dh >= 0.08f);
+            result = selAlreadyContrasting
+                         ? PinkXP::sel
+                         : PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+        }
 
-        const bool selAlreadyContrasting = (PinkXP::sel.getSaturation() >= 0.14f
-                                            && PinkXP::pink500.getSaturation() >= 0.10f
-                                            && dh >= 0.08f);
-        if (selAlreadyContrasting)
-            return PinkXP::sel;
+        cachedCol = result;
+        cachedGen = gen;
+        valid     = true;
+        return result;
+    }
 
-        return PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+    // 模块私有的动态文本光栅化器（SoftwareImageType，按物理像素缩放 1:1 烘焙）：
+    //   · 输出标准 PinkXP::StaticText，支持 100%/125%/150%/200% DPI 清晰 blit；
+    //   · 绝不写入全局 PinkXP::staticTextCache()，彻底消除高频变化 dB 数值冲垮全局 1024 缓存的问题。
+    inline PinkXP::StaticText rasterizeLocalText (juce::Graphics& g,
+                                                  const juce::String& rawText,
+                                                  float fontHeight,
+                                                  int styleFlags,
+                                                  juce::Colour colour,
+                                                  bool axisFont = false,
+                                                  bool translate = true)
+    {
+        const juce::String shown = translate ? y2k::tr (rawText) : rawText;
+        if (shown.isEmpty())
+            return {};
+
+        const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
+        const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
+        const juce::Font font = axisFont ? PinkXP::getAxisFont (fontHeight, styleFlags)
+                                         : PinkXP::getFont (fontHeight, styleFlags);
+
+        const float textW = juce::GlyphArrangement::getStringWidth (font, shown);
+        if ((int) std::ceil (textW) <= 0 || (int) std::ceil (font.getHeight()) <= 0)
+            return {};
+
+        const int w  = (int) std::ceil (textW) + 4;
+        const int h  = (int) std::ceil (font.getHeight()) + 3;
+        const int pw = juce::jmax (1, (int) std::ceil ((float) w * scale));
+        const int ph = juce::jmax (1, (int) std::ceil ((float) h * scale));
+
+        juce::Image img (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g2 (img);
+            if (scale != 1.0f)
+                g2.addTransform (juce::AffineTransform::scale (scale));
+            g2.setFont (font);
+            g2.setColour (colour);
+            g2.drawText (shown, 0, 0, w - 2, h - 2, juce::Justification::centredLeft, false);
+        }
+
+        PinkXP::StaticText t;
+        t.image      = std::move (img);
+        t.scale      = scale;
+        t.width      = w;
+        t.height     = h;
+        t.textWidth  = textW;
+        t.boxTop     = 0.0f;
+        t.boxHeight  = (float) (h - 2);
+        t.lineHeight = font.getHeight();
+        t.textTop    = ((float) (h - 2) - t.lineHeight) * 0.5f;
+        t.originX    = 0.0f;
+        return t;
     }
 
     // dBFS / dBTP 分区色：> -3 警示，> -9 临界，其余安全

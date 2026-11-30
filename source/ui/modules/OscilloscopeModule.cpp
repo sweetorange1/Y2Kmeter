@@ -1736,6 +1736,41 @@ void OscilloscopeModule::buildGlSnapshot()
                 }
                 snap->vertices.reserve (snap->vertices.size() + pts.size() * vertsPerDot * 6u);
 
+                // 按 appearanceGen 缓存 33 档径向渐变 + 常用散点色的 adaptiveNeonCore（0.48f / 0.58f），
+                // 避免 2048 点云循环每帧逐点执行 sqrt + 浮点混色。
+                struct OscPinLutCache
+                {
+                    struct Slot { juce::uint32 rgb = 0xffffffffu; juce::Colour c48; juce::Colour c58; };
+                    juce::uint32 gen = 0;
+                    Slot slots[64];
+
+                    void ensureGen() noexcept
+                    {
+                        const auto gNow = PinkXP::getAppearanceGeneration();
+                        if (gen != gNow)
+                        {
+                            gen = gNow;
+                            for (auto& s : slots) s.rgb = 0xffffffffu;
+                        }
+                    }
+
+                    juce::Colour get (juce::Colour base, bool mix58) noexcept
+                    {
+                        const juce::uint32 rgb = base.getARGB() & 0x00ffffffu;
+                        auto& s = slots[((rgb * 2654435761u) >> 26) & 63u];
+                        if (s.rgb != rgb)
+                        {
+                            s.rgb = rgb;
+                            const auto opaque = juce::Colour (0xff000000u | rgb);
+                            s.c48 = PinkXP::Craft::adaptiveNeonCore (opaque, 0.48f);
+                            s.c58 = PinkXP::Craft::adaptiveNeonCore (opaque, 0.58f);
+                        }
+                        return mix58 ? s.c58 : s.c48;
+                    }
+                };
+                thread_local OscPinLutCache pinCache;
+                pinCache.ensureGen();
+
                 for (int layer = 0; layer < layerCount; ++layer)
                 {
                     const int startIdx = (int) snap->vertices.size() / 6;
@@ -1759,7 +1794,7 @@ void OscilloscopeModule::buildGlSnapshot()
                                 const float cy0 = qy + snapSize * 0.25f;
                                 const float cw  = juce::jmax (1.0f, snapSize * 0.5f);
                                 pushQuadVerts (snap->vertices, cx0, cy0, cx0 + cw, cy0 + cw,
-                                               PinkXP::Craft::adaptiveNeonCore (p.col, 0.48f).withAlpha (pa * 0.60f));
+                                               pinCache.get (p.col, false).withAlpha (pa * 0.60f));
                             }
                         }
                         else
@@ -1777,7 +1812,7 @@ void OscilloscopeModule::buildGlSnapshot()
                             if (chromePin || (glassDot && dotSize >= 1.5f))
                             {
                                 const auto pinCol = (glassDot ? juce::Colours::white
-                                                              : PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f))
+                                                              : pinCache.get (p.col, true))
                                                         .withAlpha (pa * (glassDot ? 0.62f : 0.82f));
                                 const float px = p.x - pinOff, py = p.y - pinOff;
                                 if (quadPin)
@@ -1787,7 +1822,7 @@ void OscilloscopeModule::buildGlSnapshot()
                             }
                             else if (neonHalo && dotSize >= 2.0f)
                             {
-                                const auto pinCol = PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f).withAlpha (pa * 0.78f);
+                                const auto pinCol = pinCache.get (p.col, true).withAlpha (pa * 0.78f);
                                 if (quadPin)
                                     pushQuadVerts (snap->vertices, p.x - pinR, p.y - pinR, p.x + pinR, p.y + pinR, pinCol);
                                 else

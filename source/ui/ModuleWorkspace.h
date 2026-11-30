@@ -1770,7 +1770,23 @@ private:
         //   · 序列化到 XML（属性名 perlerOpacity）；兼容旧档默认回退 1.0
         float          opacity = 1.0f;
 
+        // 圆环模式离屏预烘焙缓存（SoftwareImageType，按物理像素缩放 1:1 烘焙）：
+        //   避免每帧重建 cellsW × cellsH 个 juce::Path 导致主线程假死；
+        //   pixelImage/cellSize/尺寸变化或关闭圆环模式时失效并释放。
+        mutable juce::Image beadsCacheImage;
+        mutable int         beadsCacheCellsW   = 0;
+        mutable int         beadsCacheCellsH   = 0;
+        mutable int         beadsCacheCellSize = 0;
+        mutable float       beadsCacheScale    = 0.0f;
 
+        void invalidateBeadsCache() const noexcept
+        {
+            beadsCacheImage    = {};
+            beadsCacheCellsW   = 0;
+            beadsCacheCellsH   = 0;
+            beadsCacheCellSize = 0;
+            beadsCacheScale    = 0.0f;
+        }
 
         juce::Rectangle<int> getBounds() const noexcept
         {
