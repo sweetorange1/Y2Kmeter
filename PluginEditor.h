@@ -218,6 +218,7 @@ public:
     std::function<void()>    onCloseRequested;
     std::function<bool()>    isMinimizeToTrayEnabled;
     std::function<bool()>    isCloseToTrayEnabled;
+    std::function<bool()>    isClosePromptEnabled;
     std::function<void()>    onMinimiseToDockRequested;
     std::function<void(int)> onFloatingWindowsChanged;
     std::function<void()>    onCtrlPShortcutPressed;

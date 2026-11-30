@@ -144,6 +144,10 @@
 "Full Screen" = "全屏指挥台"
 "Full: Deep Analysis" = "全屏：频谱与声场精析"
 "Full: All-in-One" = "全屏：全模块工作台"
+"Full: Center Stage" = "全屏：中央舞台全模块"
+"Full: Studio Master Wall" = "全屏：母带全景监听墙"
+"Full: Cyber Cockpit" = "全屏：赛博驾驶舱全模块"
+"Full: Producer Desk Wall" = "全屏：制作人桌面全能墙"
 "Bar: Classic" = "条：经典监听"
 "Bar: Mixing" = "条：混音分析"
 "Bar: Visuals" = "条：视觉律动"
@@ -1648,7 +1652,22 @@
 "How to switch back:" = "切换回去的方法："
 "1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back." = "1. 按 Ctrl+P 切回非绿幕模式，再次按 Ctrl+P 可快速切回透明穿底。"
 "2. Right-click the system tray icon -> Backdrop Mode." = "2. 右键点击系统托盘图标 → 背景模式。"
+"Note: Even if muted, this reminder reappears after 7 days without opening Y2Kmeter." = "提示：即使勾选了“不再提示”，若超过 7 天未打开软件，下次使用仍会再次提醒。"
 "Don't show again" = "不再提示"
 "Got it" = "知道了"
+
+# ---- Standalone 关闭确认弹窗与托盘关闭行为 ----
+"Close Y2Kmeter" = "关闭 Y2Kmeter"
+"Close Button" = "关闭按钮行为"
+"Ask Every Time" = "每次关闭时询问"
+"Hide to System Tray" = "收起到系统托盘"
+"Quit Completely" = "彻底关闭软件"
+"Remember my choice (don't ask again)" = "记住我的选择（不再提醒）"
+"By default, closing the window minimizes Y2Kmeter to the system tray." = "默认情况下，点击关闭按钮会将 Y2Kmeter 收起到系统托盘。"
+"Choose what to do:" = "请选择关闭方式："
+"1. Hide to System Tray (Default): hides the main window to the tray. Click the tray icon to restore." = "1. 收起到系统托盘（默认）：主窗口隐藏至托盘后台，左键点击托盘图标即可恢复。"
+"2. Quit Completely: saves all settings and exits Y2Kmeter." = "2. 彻底关闭软件：保存当前全部设置并完全退出 Y2Kmeter。"
+"You can change this anytime from the system tray right-click menu." = "之后随时可在系统托盘右键菜单的“关闭按钮行为”中更改此设置。"
+"Close the main window: choose whether to minimize to the system tray (default) or quit Y2Kmeter completely." = "关闭主窗口：可选择收起到系统托盘（默认）或彻底关闭软件。"
 
 

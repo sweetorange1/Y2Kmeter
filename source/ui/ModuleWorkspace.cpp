@@ -4753,8 +4753,12 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Full Screen");
-    layoutPresetBox.addItem ("Full: Deep Analysis",   (int) LayoutPreset::fullDeepAnalysis);
-    layoutPresetBox.addItem ("Full: All-in-One",      (int) LayoutPreset::fullAllInOne);
+    layoutPresetBox.addItem ("Full: Deep Analysis",      (int) LayoutPreset::fullDeepAnalysis);
+    layoutPresetBox.addItem ("Full: All-in-One",         (int) LayoutPreset::fullAllInOne);
+    layoutPresetBox.addItem ("Full: Center Stage",       (int) LayoutPreset::fullCenterStage);
+    layoutPresetBox.addItem ("Full: Studio Master Wall", (int) LayoutPreset::fullStudioMasterWall);
+    layoutPresetBox.addItem ("Full: Cyber Cockpit",      (int) LayoutPreset::fullCyberCockpit);
+    layoutPresetBox.addItem ("Full: Producer Desk Wall", (int) LayoutPreset::fullProducerDeskWall);
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
 }

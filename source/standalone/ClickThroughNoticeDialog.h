@@ -24,7 +24,8 @@ namespace y2k
     public:
         ClickThroughNoticeDialog (juce::Rectangle<int> anchorScreenBounds,
                                   std::function<void (bool dontShowAgain)> onDismiss,
-                                  std::function<void()> onCtrlP = {})
+                                  std::function<void()> onCtrlP = {},
+                                  bool initialDontShowAgain = false)
             : juce::DocumentWindow (y2k::tr ("Transparent Click-Through"),
                                     PinkXP::face,
                                     0,
@@ -39,7 +40,7 @@ namespace y2k
             setOpaque (true);
             setAlwaysOnTop (true);
 
-            content_ = new Content (*this);
+            content_ = new Content (*this, initialDontShowAgain);
             setContentOwned (content_, true);
 
             const auto size = content_->computeRequiredSize();
@@ -107,7 +108,7 @@ namespace y2k
         class Content final : public juce::Component
         {
         public:
-            explicit Content (ClickThroughNoticeDialog& owner)
+            Content (ClickThroughNoticeDialog& owner, bool initialDontShowAgain)
                 : owner_ (owner)
             {
                 setOpaque (true);
@@ -116,6 +117,7 @@ namespace y2k
 
                 dontShowBtn_.setButtonText (y2k::tr ("Don't show again"));
                 dontShowBtn_.setClickingTogglesState (true);
+                dontShowBtn_.setToggleState (initialDontShowAgain, juce::dontSendNotification);
                 dontShowBtn_.setColour (juce::ToggleButton::textColourId, PinkXP::ink);
                 dontShowBtn_.setColour (juce::ToggleButton::tickColourId, PinkXP::sel);
                 dontShowBtn_.setColour (juce::ToggleButton::tickDisabledColourId, PinkXP::pink300);
@@ -263,9 +265,11 @@ namespace y2k
                 const auto headStr = y2k::tr ("How to switch back:");
                 const auto tip1Str = y2k::tr ("1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.");
                 const auto tip2Str = y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode.");
+                const auto noteStr = y2k::tr ("Note: Even if muted, this reminder reappears after 7 days without opening Y2Kmeter.");
 
                 const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
                 const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, 9.0f, juce::Font::bold);
+                const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
 
                 juce::AttributedString as;
                 as.setLineSpacing ((float) PinkXP::ui (3));
@@ -280,7 +284,8 @@ namespace y2k
                 appendLine (leadStr + "\n\n", bodyFont, PinkXP::ink);
                 appendLine (headStr + "\n",   boldFont, PinkXP::sel);
                 appendLine (tip1Str + "\n",   bodyFont, PinkXP::ink);
-                appendLine (tip2Str,          bodyFont, PinkXP::ink);
+                appendLine (tip2Str + "\n\n", bodyFont, PinkXP::ink);
+                appendLine (noteStr,          noteFont, PinkXP::ink.withAlpha (0.80f));
 
                 juce::TextLayout tl;
                 tl.createLayout (as, (float) juce::jmax (100, maxWidth));

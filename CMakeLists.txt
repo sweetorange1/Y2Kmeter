@@ -822,6 +822,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/standalone/Y2KStandaloneApp.cpp
   source/standalone/Y2KTrayController.h
   source/standalone/ClickThroughNoticeDialog.h
+  source/standalone/CloseActionDialog.h
   source/standalone/GlobalClickThroughHotkey.h
   source/standalone/MacAppLifecycle.h
   source/ui/GlOpacityPass.h

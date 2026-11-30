@@ -56,12 +56,19 @@ namespace y2k
 class Y2KTrayController final : public juce::SystemTrayIconComponent
 {
 public:
+    enum class CloseButtonAction
+    {
+        ask = 0,
+        minimizeToTray = 1,
+        quit = 2
+    };
+
     struct Callbacks
     {
         std::function<bool()>                   isMainWindowHidden;
         std::function<bool()>                   isAlwaysOnTop;
         std::function<bool()>                   isMinimizeToTrayEnabled;
-        std::function<bool()>                   isCloseToTrayEnabled;
+        std::function<CloseButtonAction()>      getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>   getBackdropMode;
 
         std::function<void()>                     onToggleVisibility;
@@ -70,7 +77,7 @@ public:
         std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
         std::function<void(float)>                onOpacityChanged;
         std::function<void()>                     onToggleMinimizeToTray;
-        std::function<void()>                     onToggleCloseToTray;
+        std::function<void(CloseButtonAction)>    onSelectCloseButtonAction;
         std::function<void()>                     onQuitRequested;
     };
 
@@ -184,14 +191,16 @@ private:
         kMenuToggleVisibility        = 1,
         kMenuAlwaysOnTop             = 2,
         kMenuMinimizeToTray          = 3,
-        kMenuCloseToTray             = 4,
         kMenuQuit                    = 5,
         kMenuExitClickThrough        = 6,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
         kMenuBackdropClickThrough    = 103,
-        kMenuBackdropOpacitySlider   = 199
+        kMenuBackdropOpacitySlider   = 199,
+        kMenuCloseActionAsk          = 200,
+        kMenuCloseActionTray         = 201,
+        kMenuCloseActionQuit         = 202
     };
 
     void showContextMenu()
@@ -199,7 +208,7 @@ private:
         const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
-        const bool closeToTray    = callbacks_.isCloseToTrayEnabled    ? callbacks_.isCloseToTrayEnabled()    : true;
+        const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
 
@@ -212,7 +221,10 @@ private:
         const juce::String backdropTransLabel    = y2k::tr ("Transparent Overlay");
         const juce::String backdropPassLabel     = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
         const juce::String minimizeToTrayLabel   = y2k::tr ("Minimize to Tray");
-        const juce::String closeToTrayLabel      = y2k::tr ("Close to Tray");
+        const juce::String closeButtonMenuLabel  = y2k::tr ("Close Button");
+        const juce::String closeAskLabel         = y2k::tr ("Ask Every Time");
+        const juce::String closeTrayLabel        = y2k::tr ("Hide to System Tray");
+        const juce::String closeQuitLabel        = y2k::tr ("Quit Completely");
         const juce::String quitLabel             = y2k::tr ("Quit Y2Kmeter");
 
         juce::PopupMenu menu;
@@ -318,15 +330,23 @@ private:
             menu.addItem (std::move (item));
         }
         {
-            juce::PopupMenu::Item item (closeToTrayLabel);
-            item.setTicked (closeToTray);
-            item.setAction ([safeThis]()
+            juce::PopupMenu closeSub;
+            auto addCloseActionItem = [&] (const juce::String& label, CloseButtonAction act)
             {
-                if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onToggleCloseToTray)
-                        fn();
-            });
-            menu.addItem (std::move (item));
+                juce::PopupMenu::Item item (label);
+                item.setTicked (closeAction == act);
+                item.setAction ([safeThis, act]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectCloseButtonAction)
+                            fn (act);
+                });
+                closeSub.addItem (std::move (item));
+            };
+            addCloseActionItem (closeAskLabel,  CloseButtonAction::ask);
+            addCloseActionItem (closeTrayLabel, CloseButtonAction::minimizeToTray);
+            addCloseActionItem (closeQuitLabel, CloseButtonAction::quit);
+            menu.addSubMenu (closeButtonMenuLabel, closeSub);
         }
         menu.addSeparator();
         {
@@ -378,7 +398,14 @@ private:
         }
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
-        menu.addItem (kMenuCloseToTray,      closeToTrayLabel,    true, closeToTray);
+        {
+            juce::PopupMenu closeSub;
+            closeSub.setLookAndFeel (&getPinkXPLookAndFeel());
+            closeSub.addItem (kMenuCloseActionAsk,  closeAskLabel,  true, closeAction == CloseButtonAction::ask);
+            closeSub.addItem (kMenuCloseActionTray, closeTrayLabel, true, closeAction == CloseButtonAction::minimizeToTray);
+            closeSub.addItem (kMenuCloseActionQuit, closeQuitLabel, true, closeAction == CloseButtonAction::quit);
+            menu.addSubMenu (closeButtonMenuLabel, closeSub);
+        }
         menu.addSeparator();
         menu.addItem (kMenuQuit,             quitLabel);
 
@@ -442,9 +469,19 @@ private:
                         fn();
                     break;
 
-                case kMenuCloseToTray:
-                    if (auto fn = self->callbacks_.onToggleCloseToTray)
-                        fn();
+                case kMenuCloseActionAsk:
+                    if (auto fn = self->callbacks_.onSelectCloseButtonAction)
+                        fn (CloseButtonAction::ask);
+                    break;
+
+                case kMenuCloseActionTray:
+                    if (auto fn = self->callbacks_.onSelectCloseButtonAction)
+                        fn (CloseButtonAction::minimizeToTray);
+                    break;
+
+                case kMenuCloseActionQuit:
+                    if (auto fn = self->callbacks_.onSelectCloseButtonAction)
+                        fn (CloseButtonAction::quit);
                     break;
 
                 case kMenuQuit:

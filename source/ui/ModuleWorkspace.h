@@ -1040,13 +1040,19 @@ public:
         onlyMilkdrop       = 12, // 沉浸 MilkDrop（全屏单模块最大化 MilkDrop）
 
         // ---- 全屏指挥台 ----
-        fullDeepAnalysis   = 13, // 全屏：频谱与声场精析（10 模块工程级声学分析墙）
-        fullAllInOne       = 14, // 全屏：全模块工作台（17 块无缝密排覆盖全部 16 类功能模块）
+        fullDeepAnalysis     = 13, // 全屏：频谱与声场精析（12 模块工程级声学分析墙）
+        fullAllInOne         = 14, // 全屏：全模块工作台（17 块无缝密排覆盖全部 16 类功能模块）
 
         // ---- stick 驻留态专用条状变体（15~17，与 Classic 共同构成 4 套吸附条）----
-        stickBarMixing     = 15, // 条：混音分析（语谱 + 响度 + VU + 相位 + 频谱 + 声像 + 波形）
-        stickBarVisuals    = 16, // 条：视觉律动（语谱 + VU + 宽幅 MilkDrop + 频谱 + 调性 + 波形）
-        stickBarDesk       = 17  // 条：桌面伴侣（系统监控 + 时钟 + VU + 频谱 + 调性 + 波形）
+        stickBarMixing       = 15, // 条：混音分析（语谱 + 响度 + VU + 相位 + 频谱 + 声像 + 波形）
+        stickBarVisuals      = 16, // 条：视觉律动（语谱 + VU + 宽幅 MilkDrop + 频谱 + 调性 + 波形）
+        stickBarDesk         = 17, // 条：桌面伴侣（系统监控 + 时钟 + VU + 频谱 + 调性 + 波形）
+
+        // ---- 更多全屏多模块指挥台（18~21，覆盖全部/几乎全部功能模块的不同排布架构）----
+        fullCenterStage      = 18, // 全屏：中央舞台全模块（16 块：居中 MilkDrop + 频谱主塔，左右计量/声场翼）
+        fullStudioMasterWall = 19, // 全屏：母带全景监听墙（17 块：全工程分析与双声像/双示波无干扰专业墙）
+        fullCyberCockpit     = 20, // 全屏：赛博驾驶舱全模块（17 块：左半大视觉瀑布墙 + 右半四行遥测驾驶舱）
+        fullProducerDeskWall = 21  // 全屏：制作人桌面全能墙（18 块：顶部大横幅 + 中部视觉舞台 + 底部工具录音坞）
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
 

@@ -649,7 +649,29 @@ struct PresetTile
     const char* p1 = nullptr; double v1 = 0.0;
     const char* p2 = nullptr; double v2 = 0.0;
     const char* p3 = nullptr; double v3 = 0.0;
+    const char* p4 = nullptr; double v4 = 0.0;
+    const char* p5 = nullptr; double v5 = 0.0;
 };
+
+void applyPresetTileParams (ModulePanel& panel, const PresetTile& t)
+{
+    bool touched = false;
+    auto apply = [&] (const char* k, double v)
+    {
+        if (k != nullptr)
+        {
+            panel.setParamValue (k, v);
+            touched = true;
+        }
+    };
+    apply (t.p1, t.v1);
+    apply (t.p2, t.v2);
+    apply (t.p3, t.v3);
+    apply (t.p4, t.v4);
+    apply (t.p5, t.v5);
+    if (touched)
+        panel.refreshControlPanel();
+}
 
 struct PresetLayoutSpec
 {
@@ -668,7 +690,7 @@ static const PresetTile kPresetDefaultWorkspace[] =
     { ModuleType::loudness,     0.00f, 0.52f, 0.25f, 1.00f },
     { ModuleType::stereoField,  0.25f, 0.52f, 0.48f, 1.00f },
     { ModuleType::oscilloscope, 0.48f, 0.52f, 0.73f, 1.00f, "displayMode", 0.0 },
-    { ModuleType::spectrogram,  0.73f, 0.52f, 1.00f, 1.00f, "displayMode", 1.0 }
+    { ModuleType::spectrogram,  0.73f, 0.52f, 1.00f, 1.00f, "shaper", 1.0 }
 };
 
 // 2) Compact Mini Bar（960×248）：精简悬浮条，不占满屏宽
@@ -696,7 +718,7 @@ static const PresetTile kPresetDesktopCompanion[] =
 static const PresetTile kPresetMixingConsole[] =
 {
     { ModuleType::spectrum,    0.00f, 0.00f, 0.44f, 0.52f },
-    { ModuleType::spectrogram, 0.44f, 0.00f, 0.74f, 0.52f, "displayMode", 1.0 },
+    { ModuleType::spectrogram, 0.44f, 0.00f, 0.74f, 0.52f, "shaper", 1.0 },
     { ModuleType::waveform,    0.74f, 0.00f, 1.00f, 0.52f },
     { ModuleType::loudness,    0.00f, 0.52f, 0.21f, 1.00f },
     { ModuleType::vuMeter,     0.21f, 0.52f, 0.40f, 1.00f, "channels", 1.0 },
@@ -772,7 +794,7 @@ static const PresetTile kPresetFullDeepAnalysis[] =
 {
     // 左侧 64%：频谱 + 2D/3D 语谱 + 声像/单声道兼容双视图
     { ModuleType::spectrum,      0.00f, 0.00f, 0.64f, 0.34f },
-    { ModuleType::spectrogram,   0.00f, 0.34f, 0.36f, 0.68f, "displayMode", 1.0 },
+    { ModuleType::spectrogram,   0.00f, 0.34f, 0.36f, 0.68f, "shaper", 1.0 },
     { ModuleType::spectrogram3d, 0.36f, 0.34f, 0.64f, 0.68f },
     { ModuleType::stereoMap,     0.00f, 0.68f, 0.32f, 1.00f, "mode", 0.0 },
     { ModuleType::stereoMap,     0.32f, 0.68f, 0.64f, 1.00f, "mode", 1.0 },
@@ -786,30 +808,146 @@ static const PresetTile kPresetFullDeepAnalysis[] =
     { ModuleType::tempoKey,      0.82f, 0.78f, 1.00f, 1.00f }
 };
 
-// 12) Full: All-in-One（全屏）：无缝密排覆盖全部 16 类功能模块（零退役、零重叠、1080p+ 友好）
+// 12) Full: All-in-One（全屏）：1:1 复刻「全模块工作台」17 块布局与全部模块显示设置（覆盖全部 16 类功能模块）
+//     参考画布 2560×1328（精确归一化边界，在 2560×1328 逐像素还原，其余分辨率自动 8px 网格无缝密排）
 static const PresetTile kPresetFullAllInOne[] =
 {
-    // 第 1 行：电脑状态 + 响度 + VU + 动态 + 调性 + 录音机
-    { ModuleType::systemMonitor, 0.00f, 0.00f, 0.22f, 0.24f },
-    { ModuleType::loudness,      0.22f, 0.00f, 0.39f, 0.24f },
-    { ModuleType::vuMeter,       0.39f, 0.00f, 0.54f, 0.24f, "channels", 1.0 },
-    { ModuleType::dynamics,      0.54f, 0.00f, 0.72f, 0.24f },
-    { ModuleType::tempoKey,      0.72f, 0.00f, 0.87f, 0.24f },
-    { ModuleType::recorder,      0.87f, 0.00f, 1.00f, 0.24f },
-    // 第 2 行：宽频谱 + 波形历史 + 时钟 + 便签
-    { ModuleType::spectrum,      0.00f, 0.24f, 0.42f, 0.50f },
-    { ModuleType::waveform,      0.42f, 0.24f, 0.72f, 0.50f },
-    { ModuleType::utility,       0.72f, 0.24f, 0.86f, 0.50f, "tool", 5.0 },
-    { ModuleType::utility,       0.86f, 0.24f, 1.00f, 0.50f, "tool", 6.0 },
-    // 第 3 行：2D 语谱 + 3D 语谱 + 相位 + 李萨如示波
-    { ModuleType::spectrogram,   0.00f, 0.50f, 0.28f, 0.76f, "displayMode", 1.0 },
-    { ModuleType::spectrogram3d, 0.28f, 0.50f, 0.54f, 0.76f },
-    { ModuleType::phase,         0.54f, 0.50f, 0.74f, 0.76f },
-    { ModuleType::oscilloscope,  0.74f, 0.50f, 1.00f, 0.76f, "displayMode", 2.0 },
-    // 第 4 行：声场雷达 + 频段声像 + 宽幅 MilkDrop
-    { ModuleType::stereoField,   0.00f, 0.76f, 0.24f, 1.00f },
-    { ModuleType::stereoMap,     0.24f, 0.76f, 0.50f, 1.00f, "mode", 0.0 },
-    { ModuleType::milkdrop,      0.50f, 0.76f, 1.00f, 1.00f }
+    // 第 1 行（y: 0..320）：电脑状态 + 双弧立体声 VU + 响度 + 动态 + 调性 + 模拟指针时钟
+    { ModuleType::systemMonitor,    0.0f / 2560.0f,    0.0f / 1328.0f,  560.0f / 2560.0f,  320.0f / 1328.0f },
+    { ModuleType::vuMeter,        560.0f / 2560.0f,    0.0f / 1328.0f,  944.0f / 2560.0f,  320.0f / 1328.0f,
+      "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0, "needleShape", 1.0, "scaleRange", 1.0 },
+    { ModuleType::loudness,       944.0f / 2560.0f,    0.0f / 1328.0f, 1384.0f / 2560.0f,  320.0f / 1328.0f,
+      "style", 0.0, "itemTp", 0.0 },
+    { ModuleType::dynamics,      1384.0f / 2560.0f,    0.0f / 1328.0f, 1840.0f / 2560.0f,  320.0f / 1328.0f },
+    { ModuleType::tempoKey,      1840.0f / 2560.0f,    0.0f / 1328.0f, 2224.0f / 2560.0f,  320.0f / 1328.0f },
+    { ModuleType::utility,       2224.0f / 2560.0f,    0.0f / 1328.0f, 2560.0f / 2560.0f,  320.0f / 1328.0f,
+      "tool", 5.0, "clkStyle", 1.0, "clk24h", 1.0, "clkSeconds", 1.0, "clkDate", 1.0 },
+    // 第 2 行（y: 320..608）：对称镜像中侧频谱 + 响度着色波形历史 + 双声道示波器波形
+    { ModuleType::spectrum,         0.0f / 2560.0f,  320.0f / 1328.0f, 1072.0f / 2560.0f,  608.0f / 1328.0f,
+      "fillStyle", 6.0, "channel", 1.0, "curve", 1.0, "peakHold", 0.0 },
+    { ModuleType::waveform,      1072.0f / 2560.0f,  320.0f / 1328.0f, 1840.0f / 2560.0f,  608.0f / 1328.0f,
+      "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::oscilloscope,  1840.0f / 2560.0f,  320.0f / 1328.0f, 2560.0f / 2560.0f,  608.0f / 1328.0f,
+      "displayMode", 0.0, "waveSyncMode", 0.0, "waveChannel", 2.0 },
+    // 第 3 行（y: 608..952）：更锐 2D 语谱 + 3D 语谱 + 分频染色相位 + 径向渐变李萨如 + 录音机
+    { ModuleType::spectrogram,      0.0f / 2560.0f,  608.0f / 1328.0f,  720.0f / 2560.0f,  952.0f / 1328.0f,
+      "shaper", 2.0 },
+    { ModuleType::spectrogram3d,  720.0f / 2560.0f,  608.0f / 1328.0f, 1384.0f / 2560.0f,  952.0f / 1328.0f },
+    { ModuleType::phase,         1384.0f / 2560.0f,  608.0f / 1328.0f, 1840.0f / 2560.0f,  952.0f / 1328.0f,
+      "bandColour", 1.0 },
+    { ModuleType::oscilloscope,  1840.0f / 2560.0f,  608.0f / 1328.0f, 2272.0f / 2560.0f,  952.0f / 1328.0f,
+      "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::recorder,      2272.0f / 2560.0f,  608.0f / 1328.0f, 2560.0f / 2560.0f,  952.0f / 1328.0f },
+    // 第 4 行（y: 952..1328）：分频染色立体声场 + 频段声像 + 宽幅 MilkDrop
+    { ModuleType::stereoField,      0.0f / 2560.0f,  952.0f / 1328.0f,  616.0f / 2560.0f, 1328.0f / 1328.0f,
+      "bandColour", 1.0 },
+    { ModuleType::stereoMap,      616.0f / 2560.0f,  952.0f / 1328.0f, 1280.0f / 2560.0f, 1328.0f / 1328.0f,
+      "mode", 0.0 },
+    { ModuleType::milkdrop,      1280.0f / 2560.0f,  952.0f / 1328.0f, 2560.0f / 2560.0f, 1328.0f / 1328.0f }
+};
+
+// 13) Full: Center Stage（全屏）：中央舞台三栏对称全模块（16 块覆盖全部 16 类功能模块）
+//     居中超大 MilkDrop + 能量幕频谱 + 波形/示波；左翼硬件/响度/动态/2D+3D 语谱；右翼双弧 VU/时钟/调性/录音/声场
+static const PresetTile kPresetFullCenterStage[] =
+{
+    // 左翼（0.00..0.26）
+    { ModuleType::systemMonitor, 0.00f, 0.00f, 0.26f, 0.24f, "style", 0.0 },
+    { ModuleType::loudness,      0.00f, 0.24f, 0.13f, 0.48f, "style", 0.0 },
+    { ModuleType::dynamics,      0.13f, 0.24f, 0.26f, 0.48f },
+    { ModuleType::spectrogram,   0.00f, 0.48f, 0.26f, 0.74f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d, 0.00f, 0.74f, 0.26f, 1.00f },
+    // 中央主塔（0.26..0.74）
+    { ModuleType::milkdrop,      0.26f, 0.00f, 0.74f, 0.48f },
+    { ModuleType::spectrum,      0.26f, 0.48f, 0.74f, 0.74f, "fillStyle", 4.0, "channel", 1.0 },
+    { ModuleType::waveform,      0.26f, 0.74f, 0.55f, 1.00f, "colorSource", 1.0, "dual", 1.0 },
+    { ModuleType::oscilloscope,  0.55f, 0.74f, 0.74f, 1.00f, "displayMode", 0.0, "waveChannel", 2.0 },
+    // 右翼（0.74..1.00）
+    { ModuleType::vuMeter,       0.74f, 0.00f, 0.87f, 0.24f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::utility,       0.87f, 0.00f, 1.00f, 0.24f, "tool", 5.0, "clkStyle", 1.0 },
+    { ModuleType::tempoKey,      0.74f, 0.24f, 0.88f, 0.48f, "keyNotation", 2.0 },
+    { ModuleType::recorder,      0.88f, 0.24f, 1.00f, 0.48f },
+    { ModuleType::phase,         0.74f, 0.48f, 0.87f, 0.74f, "bandColour", 1.0 },
+    { ModuleType::stereoField,   0.87f, 0.48f, 1.00f, 0.74f, "gradientColour", 1.0, "dotShape", 1.0 },
+    { ModuleType::stereoMap,     0.74f, 0.74f, 1.00f, 1.00f, "mode", 0.0, "style", 1.0 }
+};
+
+// 14) Full: Studio Master Wall（全屏）：母带全景监听墙（17 块覆盖全部 15 类分析与工具模块，双声像 + 双示波）
+static const PresetTile kPresetFullStudioMasterWall[] =
+{
+    // 第 1 行：条形 VU + 大字响度(-14) + 条形动态 + 调性 + 条形电脑状态 + 音频换算
+    { ModuleType::vuMeter,       0.00f, 0.00f, 0.20f, 0.24f, "meterType", 1.0, "barDialStyle", 0.0, "channels", 1.0 },
+    { ModuleType::loudness,      0.20f, 0.00f, 0.38f, 0.24f, "style", 1.0, "targetLufs", 3.0 },
+    { ModuleType::dynamics,      0.38f, 0.00f, 0.56f, 0.24f, "style", 1.0 },
+    { ModuleType::tempoKey,      0.56f, 0.00f, 0.71f, 0.24f },
+    { ModuleType::systemMonitor, 0.71f, 0.00f, 0.88f, 0.24f, "style", 1.0 },
+    { ModuleType::utility,       0.88f, 0.00f, 1.00f, 0.24f, "tool", 4.0 },
+    // 第 2 行：宽幅中侧峰值频谱 + 双声道 RMS 波形 + 录音机
+    { ModuleType::spectrum,      0.00f, 0.24f, 0.54f, 0.54f, "fillStyle", 0.0, "channel", 1.0, "peakHold", 1.0, "curve", 1.0 },
+    { ModuleType::waveform,      0.54f, 0.24f, 0.86f, 0.54f, "dual", 1.0, "colorSource", 0.0, "showRms", 1.0 },
+    { ModuleType::recorder,      0.86f, 0.24f, 1.00f, 0.54f },
+    // 第 3 行：更锐 Magma 2D 语谱 + 3D 语谱 + 填充波形示波 + 分频 X-Y 示波
+    { ModuleType::spectrogram,   0.00f, 0.54f, 0.34f, 0.78f, "shaper", 2.0, "colour", 4.0 },
+    { ModuleType::spectrogram3d, 0.34f, 0.54f, 0.64f, 0.78f },
+    { ModuleType::oscilloscope,  0.64f, 0.54f, 0.84f, 0.78f, "displayMode", 0.0, "waveChannel", 2.0, "fillWave", 1.0 },
+    { ModuleType::oscilloscope,  0.84f, 0.54f, 1.00f, 0.78f, "displayMode", 1.0, "bandColour", 1.0 },
+    // 第 4 行：分频相位 + 分频声场雷达 + 声像分布 + 单声道兼容检查
+    { ModuleType::phase,         0.00f, 0.78f, 0.22f, 1.00f, "bandColour", 1.0 },
+    { ModuleType::stereoField,   0.22f, 0.78f, 0.44f, 1.00f, "bandColour", 1.0 },
+    { ModuleType::stereoMap,     0.44f, 0.78f, 0.72f, 1.00f, "mode", 0.0, "style", 1.0, "peakHold", 1.0 },
+    { ModuleType::stereoMap,     0.72f, 0.78f, 1.00f, 1.00f, "mode", 1.0, "style", 1.0, "peakHold", 1.0 }
+};
+
+// 15) Full: Cyber Cockpit（全屏）：赛博驾驶舱全模块（17 块覆盖全部 16 类功能模块）
+//     左半视觉瀑布墙（大 MilkDrop + LED 砖柱频谱 + 对称波形 + 向上 2D 语谱 + 3D 语谱）；右半四行遥测驾驶舱
+static const PresetTile kPresetFullCyberCockpit[] =
+{
+    // 左半视觉瀑布墙（0.00..0.56）
+    { ModuleType::milkdrop,      0.00f, 0.00f, 0.56f, 0.44f },
+    { ModuleType::spectrum,      0.00f, 0.44f, 0.34f, 0.72f, "fillStyle", 5.0, "barBands", 1.0, "peakHold", 1.0 },
+    { ModuleType::waveform,      0.34f, 0.44f, 0.56f, 0.72f, "symmetric", 1.0, "colorSource", 1.0 },
+    { ModuleType::spectrogram,   0.00f, 0.72f, 0.28f, 1.00f, "shaper", 2.0, "direction", 2.0 },
+    { ModuleType::spectrogram3d, 0.28f, 0.72f, 0.56f, 1.00f, "heightScale", 1.2 },
+    // 右半四行遥测驾驶舱（0.56..1.00）
+    { ModuleType::systemMonitor, 0.56f, 0.00f, 0.78f, 0.24f, "style", 0.0 },
+    { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.24f, "meterType", 1.0, "barDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::loudness,      0.56f, 0.24f, 0.70f, 0.48f, "style", 0.0 },
+    { ModuleType::dynamics,      0.70f, 0.24f, 0.85f, 0.48f },
+    { ModuleType::tempoKey,      0.85f, 0.24f, 1.00f, 0.48f, "keyNotation", 2.0 },
+    { ModuleType::oscilloscope,  0.56f, 0.48f, 0.71f, 0.74f, "displayMode", 0.0, "waveSyncMode", 0.0, "pitchCycle", 1.0, "lineWidth", 2.0 },
+    { ModuleType::oscilloscope,  0.71f, 0.48f, 0.86f, 0.74f, "displayMode", 2.0, "gradientColour", 1.0 },
+    { ModuleType::recorder,      0.86f, 0.48f, 1.00f, 0.74f },
+    { ModuleType::phase,         0.56f, 0.74f, 0.67f, 1.00f, "gradientColour", 1.0 },
+    { ModuleType::stereoField,   0.67f, 0.74f, 0.78f, 1.00f, "gradientColour", 1.0, "dotShape", 1.0 },
+    { ModuleType::stereoMap,     0.78f, 0.74f, 0.90f, 1.00f, "mode", 0.0, "style", 2.0 },
+    { ModuleType::utility,       0.90f, 0.74f, 1.00f, 1.00f, "tool", 5.0, "clkStyle", 0.0 }
+};
+
+// 16) Full: Producer Desk Wall（全屏）：制作人桌面全能墙（18 块覆盖全部 16 类功能模块 + 时钟/便签双工具）
+//     顶部宽频谱+双声道波形+复古 VU；中部 2D/3D 语谱+MilkDrop+曲线硬件监控；下两行全套声场/双示波/录音/时钟/便签
+static const PresetTile kPresetFullProducerDeskWall[] =
+{
+    // 第 1 行（0.00..0.26）：辉光左右频谱 + 双声道 RMS 波形 + 复古立体声 VU
+    { ModuleType::spectrum,      0.00f, 0.00f, 0.44f, 0.26f, "fillStyle", 3.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::waveform,      0.44f, 0.00f, 0.78f, 0.26f, "colorSource", 0.0, "dual", 1.0, "showRms", 1.0 },
+    { ModuleType::vuMeter,       0.78f, 0.00f, 1.00f, 0.26f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
+    // 第 2 行（0.26..0.56）：2D/3D 语谱 + MilkDrop 舞台 + 历史曲线电脑状态
+    { ModuleType::spectrogram,   0.00f, 0.26f, 0.24f, 0.56f, "shaper", 2.0 },
+    { ModuleType::spectrogram3d, 0.24f, 0.26f, 0.46f, 0.56f },
+    { ModuleType::milkdrop,      0.46f, 0.26f, 0.80f, 0.56f },
+    { ModuleType::systemMonitor, 0.80f, 0.26f, 1.00f, 0.56f, "style", 2.0 },
+    // 第 3 行（0.56..0.78）：响度 + 动态 + 相位 + 立体声场 + 频段声像 + 李萨如示波
+    { ModuleType::loudness,      0.00f, 0.56f, 0.15f, 0.78f, "style", 0.0 },
+    { ModuleType::dynamics,      0.15f, 0.56f, 0.31f, 0.78f },
+    { ModuleType::phase,         0.31f, 0.56f, 0.47f, 0.78f, "bandColour", 1.0 },
+    { ModuleType::stereoField,   0.47f, 0.56f, 0.62f, 0.78f, "bandColour", 1.0 },
+    { ModuleType::stereoMap,     0.62f, 0.56f, 0.80f, 0.78f, "mode", 0.0, "style", 0.0 },
+    { ModuleType::oscilloscope,  0.80f, 0.56f, 1.00f, 0.78f, "displayMode", 2.0, "gradientColour", 1.0 },
+    // 第 4 行（0.78..1.00）：波形示波 + BPM/调性 + 录音机 + 数字时钟 + 便签
+    { ModuleType::oscilloscope,  0.00f, 0.78f, 0.24f, 1.00f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::tempoKey,      0.24f, 0.78f, 0.42f, 1.00f, "keyNotation", 2.0 },
+    { ModuleType::recorder,      0.42f, 0.78f, 0.56f, 1.00f },
+    { ModuleType::utility,       0.56f, 0.78f, 0.76f, 1.00f, "tool", 5.0, "clkStyle", 0.0 },
+    { ModuleType::utility,       0.76f, 0.78f, 1.00f, 1.00f, "tool", 6.0 }
 };
 
 // 横向任务条 / Stick 吸附条（4 套，全部基于现行存活模块）
@@ -826,7 +964,7 @@ static const PresetTile kStripClassic[] =
 
 static const PresetTile kStripMixing[] =
 {
-    { ModuleType::spectrogram, 0.00f, 0.00f, 0.14f, 1.00f, "displayMode", 1.0 },
+    { ModuleType::spectrogram, 0.00f, 0.00f, 0.14f, 1.00f, "shaper", 1.0 },
     { ModuleType::loudness,    0.14f, 0.00f, 0.24f, 1.00f },
     { ModuleType::vuMeter,     0.24f, 0.00f, 0.36f, 1.00f, "channels", 1.0 },
     { ModuleType::phase,       0.36f, 0.00f, 0.48f, 1.00f },
@@ -837,7 +975,7 @@ static const PresetTile kStripMixing[] =
 
 static const PresetTile kStripVisuals[] =
 {
-    { ModuleType::spectrogram, 0.00f, 0.00f, 0.13f, 1.00f, "displayMode", 1.0 },
+    { ModuleType::spectrogram, 0.00f, 0.00f, 0.13f, 1.00f, "shaper", 1.0 },
     { ModuleType::vuMeter,     0.13f, 0.00f, 0.24f, 1.00f, "channels", 1.0 },
     { ModuleType::milkdrop,    0.24f, 0.00f, 0.54f, 1.00f },
     { ModuleType::spectrum,    0.54f, 0.00f, 0.72f, 1.00f },
@@ -860,7 +998,11 @@ bool isFullScreenTilePreset (int presetId)
     return presetId == (int) ModuleWorkspace::LayoutPreset::musicVisualizerMv
         || presetId == (int) ModuleWorkspace::LayoutPreset::onlyMilkdrop
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullDeepAnalysis
-        || presetId == (int) ModuleWorkspace::LayoutPreset::fullAllInOne;
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullAllInOne
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullCenterStage
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullStudioMasterWall
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullCyberCockpit
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullProducerDeskWall;
 }
 
 PresetLayoutSpec resolvePresetSpec (int presetId)
@@ -892,6 +1034,14 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetFullDeepAnalysis, (int) std::size (kPresetFullDeepAnalysis), 0, 0 };
         case LP::fullAllInOne:
             return { kPresetFullAllInOne, (int) std::size (kPresetFullAllInOne), 0, 0 };
+        case LP::fullCenterStage:
+            return { kPresetFullCenterStage, (int) std::size (kPresetFullCenterStage), 0, 0 };
+        case LP::fullStudioMasterWall:
+            return { kPresetFullStudioMasterWall, (int) std::size (kPresetFullStudioMasterWall), 0, 0 };
+        case LP::fullCyberCockpit:
+            return { kPresetFullCyberCockpit, (int) std::size (kPresetFullCyberCockpit), 0, 0 };
+        case LP::fullProducerDeskWall:
+            return { kPresetFullProducerDeskWall, (int) std::size (kPresetFullProducerDeskWall), 0, 0 };
         case LP::stickBarMixing:
             return { kStripMixing, (int) std::size (kStripMixing), 0, 250 };
         case LP::stickBarVisuals:
@@ -4398,11 +4548,7 @@ void Y2KmeterAudioProcessorEditor::seedDefaultModules()
         auto panel = createModule (t.type);
         if (panel == nullptr) continue;
 
-        if (t.p1 != nullptr) panel->setParamValue (t.p1, t.v1);
-        if (t.p2 != nullptr) panel->setParamValue (t.p2, t.v2);
-        if (t.p3 != nullptr) panel->setParamValue (t.p3, t.v3);
-        if (t.p1 != nullptr || t.p2 != nullptr || t.p3 != nullptr)
-            panel->refreshControlPanel();
+        applyPresetTileParams (*panel, t);
 
         const int x0 = mapX (t.x0);
         const int y0 = mapY (t.y0);
@@ -4526,11 +4672,7 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
             auto panel = createModule (t.type);
             if (panel == nullptr) continue;
 
-            if (t.p1 != nullptr) panel->setParamValue (t.p1, t.v1);
-            if (t.p2 != nullptr) panel->setParamValue (t.p2, t.v2);
-            if (t.p3 != nullptr) panel->setParamValue (t.p3, t.v3);
-            if (t.p1 != nullptr || t.p2 != nullptr || t.p3 != nullptr)
-                panel->refreshControlPanel();
+            applyPresetTileParams (*panel, t);
 
             const int x0 = mapX (t.x0);
             const int y0 = mapY (t.y0);
@@ -4813,11 +4955,7 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
         auto panel = createModule (t.type);
         if (panel == nullptr) continue;
 
-        if (t.p1 != nullptr) panel->setParamValue (t.p1, t.v1);
-        if (t.p2 != nullptr) panel->setParamValue (t.p2, t.v2);
-        if (t.p3 != nullptr) panel->setParamValue (t.p3, t.v3);
-        if (t.p1 != nullptr || t.p2 != nullptr || t.p3 != nullptr)
-            panel->refreshControlPanel();
+        applyPresetTileParams (*panel, t);
 
         const int x0 = mapX (t.x0);
         const int y0 = mapY (t.y0);
@@ -7813,6 +7951,10 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
 
     if (closeButtonHovered)
     {
+        if (isClosePromptEnabled && isClosePromptEnabled())
+            return make ("Close",
+                         "Close the main window: choose whether to minimize to the system tray (default) "
+                         "or quit Y2Kmeter completely.");
         if (isCloseToTrayEnabled && isCloseToTrayEnabled())
             return make ("Hide to tray",
                          "Hide the main window to the system tray (detached modules stay visible). "

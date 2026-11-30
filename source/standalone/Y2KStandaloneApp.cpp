@@ -75,8 +75,9 @@
 #include "AppAudioTargets.h"
 // Standalone 专属系统托盘控制器（头文件实现，不污染 VST3/AU）
 #include "Y2KTrayController.h"
-// 透明穿底模式独立提示对话框与全局 Ctrl+P 快捷键
+// 透明穿底模式独立提示对话框、关闭确认对话框与全局 Ctrl+P 快捷键
 #include "ClickThroughNoticeDialog.h"
+#include "CloseActionDialog.h"
 #include "GlobalClickThroughHotkey.h"
 #include "../ui/WindowClickThrough.h"
 // macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
@@ -820,6 +821,23 @@ public:
                 const double savedOpacity = s.getDoubleValue ("ui.transparentOpacity", 1.0);
                 PinkXP::setTransparentOpacity ((float) savedOpacity);
                 clickThroughDialogMuted_ = s.getBoolValue ("ui.clickThroughHintMuted", false);
+                clickThroughHintDue_     = s.getBoolValue ("ui.clickThroughHintDue", false);
+
+                // 7 天未打开软件检测：即使之前勾选了「不再提示」，超过 7 天未启动时下次进入透明穿底仍会再次提醒
+                const juce::int64 nowMs = juce::Time::currentTimeMillis();
+                const juce::int64 prevActiveMs = s.getValue ("ui.lastActiveTimestampMs", {}).getLargeIntValue();
+                if (prevActiveMs > 0 && nowMs > prevActiveMs
+                    && (nowMs - prevActiveMs) >= kClickThroughReappearAfterMs)
+                {
+                    if (clickThroughDialogMuted_)
+                    {
+                        clickThroughHintDue_ = true;
+                        s.setValue ("ui.clickThroughHintDue", true);
+                    }
+                }
+                lastActiveTimestampMs_ = nowMs;
+                s.setValue ("ui.lastActiveTimestampMs", juce::String (lastActiveTimestampMs_));
+                s.saveIfNeeded();
             }
             Y2K_LOG ("[boot] 1.15 theme restore done");
         }
@@ -927,6 +945,10 @@ public:
                     {
                         return closeToTray_;
                     };
+                    y2kEditor->isClosePromptEnabled = [this]()
+                    {
+                        return ! closePromptMuted_;
+                    };
                     y2kEditor->onFloatingWindowsChanged = [this](int count)
                     {
                         handleFloatingWindowsChanged (count);
@@ -950,9 +972,10 @@ public:
                     };
                    #endif
 
-                    minimizeToTray_ = getUserSettings().getBoolValue ("ui.minimizeToTray", false);
-                    closeToTray_    = getUserSettings().getBoolValue (kCloseToTrayKey,     kCloseToTrayDefault);
-                    trayHintShown_  = getUserSettings().getBoolValue ("ui.trayHintShown",  false);
+                    minimizeToTray_   = getUserSettings().getBoolValue ("ui.minimizeToTray",   false);
+                    closeToTray_      = getUserSettings().getBoolValue (kCloseToTrayKey,       kCloseToTrayDefault);
+                    closePromptMuted_ = getUserSettings().getBoolValue ("ui.closePromptMuted", false);
+                    trayHintShown_    = getUserSettings().getBoolValue ("ui.trayHintShown",    false);
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
                     //   热插拔等）→ 自动刷新下拉框内容与选中项
@@ -1130,14 +1153,23 @@ public:
             };
             trayCb.isAlwaysOnTop           = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
             trayCb.isMinimizeToTrayEnabled = [this]() { return minimizeToTray_; };
-            trayCb.isCloseToTrayEnabled    = [this]() { return closeToTray_; };
+            trayCb.getCloseButtonAction    = [this]()
+            {
+                if (! closePromptMuted_)
+                    return Y2KTrayController::CloseButtonAction::ask;
+                return closeToTray_ ? Y2KTrayController::CloseButtonAction::minimizeToTray
+                                    : Y2KTrayController::CloseButtonAction::quit;
+            };
             trayCb.getBackdropMode         = []()     { return PinkXP::getBackdropMode(); };
             trayCb.onToggleVisibility      = [this]() { toggleMainWindowTrayVisibility(); };
             trayCb.onBringToFront          = [this]() { bringMainWindowToForeground(); };
             trayCb.onToggleAlwaysOnTop     = [this]() { toggleAlwaysOnTopFromTray(); };
             trayCb.onSelectBackdropMode    = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
             trayCb.onToggleMinimizeToTray  = [this]() { toggleMinimizeToTrayPreference(); };
-            trayCb.onToggleCloseToTray     = [this]() { toggleCloseToTrayPreference(); };
+            trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
+            {
+                setCloseButtonActionPreference (action);
+            };
             trayCb.onQuitRequested         = [this]() { requestRealQuit(); };
             trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
         }
@@ -1311,9 +1343,10 @@ public:
         y2k::maclifecycle::uninstallDockReopenHandler();
        #endif
 
-        // 最先注销全局热键、关闭穿底提示窗、销毁托盘图标，确保退出零残留
+        // 最先注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，确保退出零残留
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
+        closeActionDialog_.reset();
         trayController_.reset();
 
        #if JUCE_MAC
@@ -1852,6 +1885,7 @@ private:
             "ui.alwaysOnTop",
             "ui.minimizeToTray",
             kCloseToTrayKey,
+            "ui.closePromptMuted",
             "ui.trayHintShown",
             "ui.fpsLimit",
             "ui.fftSize",
@@ -1861,6 +1895,8 @@ private:
             "ui.backdropMode",
             "ui.transparentOpacity",
             "ui.clickThroughHintMuted",
+            "ui.clickThroughHintDue",
+            "ui.lastActiveTimestampMs",
             "audio.sourceId",
             "milkdrop.currentPreset",
             "filterState",     // 插件状态（模块/布局 XML）— 保证用当前值重写
@@ -2057,6 +2093,8 @@ private:
        #if JUCE_MAC
         y2k::maclifecycle::uninstallDockReopenHandler();
        #endif
+        clickThroughDialog_.reset();
+        closeActionDialog_.reset();
         trayController_.reset();
         if (mainWindow != nullptr)
         {
@@ -2133,11 +2171,15 @@ private:
             s.setValue ("ui.alwaysOnTop",    persistOnTop);
         }
 
-        // 系统托盘偏好：最小化/关闭行为、首次托盘气泡提示与穿底对话框静音标记
-        s.setValue ("ui.minimizeToTray",       minimizeToTray_);
-        s.setValue (kCloseToTrayKey,           closeToTray_);
-        s.setValue ("ui.trayHintShown",        trayHintShown_);
+        // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
+        s.setValue ("ui.minimizeToTray",        minimizeToTray_);
+        s.setValue (kCloseToTrayKey,            closeToTray_);
+        s.setValue ("ui.closePromptMuted",      closePromptMuted_);
+        s.setValue ("ui.trayHintShown",         trayHintShown_);
         s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
+        s.setValue ("ui.clickThroughHintDue",   clickThroughHintDue_);
+        lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
+        s.setValue ("ui.lastActiveTimestampMs", juce::String (lastActiveTimestampMs_));
 
         // getCurrentSourceId 已经封装了 loopback vs mic vs 定向程序 的判定
         s.setValue ("audio.sourceId", getCurrentSourceId());
@@ -3459,6 +3501,14 @@ private:
         if (shuttingDown_ || hiddenInTray_ || mainWindow == nullptr || cachedEditor == nullptr)
             return;
 
+        closeActionDialog_.reset();
+        {
+            lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
+            auto& s = getUserSettings();
+            s.setValue ("ui.lastActiveTimestampMs", juce::String (lastActiveTimestampMs_));
+            s.saveIfNeeded();
+        }
+
        #if JUCE_MAC
         if (pendingHideAfterFullScreenExit_)
             return;
@@ -3622,6 +3672,24 @@ private:
         }
 
         hiddenInTray_ = false;
+
+        // 长期收起在托盘后重新唤醒：若间隔已满 7 天，同样重置穿底提示待展示标记
+        {
+            const juce::int64 nowMs = juce::Time::currentTimeMillis();
+            auto& s = getUserSettings();
+            if (lastActiveTimestampMs_ > 0 && nowMs > lastActiveTimestampMs_
+                && (nowMs - lastActiveTimestampMs_) >= kClickThroughReappearAfterMs)
+            {
+                if (clickThroughDialogMuted_)
+                {
+                    clickThroughHintDue_ = true;
+                    s.setValue ("ui.clickThroughHintDue", true);
+                }
+            }
+            lastActiveTimestampMs_ = nowMs;
+            s.setValue ("ui.lastActiveTimestampMs", juce::String (lastActiveTimestampMs_));
+            s.saveIfNeeded();
+        }
 
         // 1) 先恢复音频采集（若曾因无浮窗待机暂停）
         resumeAudioCaptureFromTray();
@@ -3823,9 +3891,17 @@ private:
             });
 
             // 3) 异步弹出独立不穿透提示对话框，告知用户按 Ctrl+P 或右键系统托盘图标可切回
-            if (! clickThroughDialogMuted_ && ! suppressDialog)
+            //    若超过 7 天未打开软件（clickThroughHintDue_），即使之前勾选了「不再提示」也会再次弹出。
+            if ((! clickThroughDialogMuted_ || clickThroughHintDue_) && ! suppressDialog)
             {
                 clickThroughDialogShownThisSession_ = true;
+                if (clickThroughHintDue_)
+                {
+                    clickThroughHintDue_ = false;
+                    auto& s = getUserSettings();
+                    s.setValue ("ui.clickThroughHintDue", false);
+                    s.saveIfNeeded();
+                }
                 juce::MessageManager::callAsync ([this, alive]()
                 {
                     if (! alive->load (std::memory_order_acquire)
@@ -3870,11 +3946,13 @@ private:
                 if (! alive->load (std::memory_order_acquire))
                     return;
 
-                if (dontShowAgain)
+                if (dontShowAgain != clickThroughDialogMuted_ || clickThroughHintDue_)
                 {
-                    clickThroughDialogMuted_ = true;
+                    clickThroughDialogMuted_ = dontShowAgain;
+                    clickThroughHintDue_     = false;
                     auto& s = getUserSettings();
-                    s.setValue ("ui.clickThroughHintMuted", true);
+                    s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
+                    s.setValue ("ui.clickThroughHintDue",   false);
                     s.saveIfNeeded();
                 }
 
@@ -3889,7 +3967,8 @@ private:
             {
                 if (alive->load (std::memory_order_acquire))
                     handleCtrlPToggleClickThrough (false);
-            });
+            },
+            clickThroughDialogMuted_);
     }
 
     void toggleMinimizeToTrayPreference()
@@ -3903,14 +3982,31 @@ private:
         s.saveIfNeeded();
     }
 
-    void toggleCloseToTrayPreference()
+    void setCloseButtonActionPreference (Y2KTrayController::CloseButtonAction action)
     {
         if (shuttingDown_)
             return;
 
-        closeToTray_ = ! closeToTray_;
+        switch (action)
+        {
+            case Y2KTrayController::CloseButtonAction::ask:
+                closePromptMuted_ = false;
+                break;
+
+            case Y2KTrayController::CloseButtonAction::minimizeToTray:
+                closePromptMuted_ = true;
+                closeToTray_      = true;
+                break;
+
+            case Y2KTrayController::CloseButtonAction::quit:
+                closePromptMuted_ = true;
+                closeToTray_      = false;
+                break;
+        }
+
         auto& s = getUserSettings();
-        s.setValue (kCloseToTrayKey, closeToTray_);
+        s.setValue ("ui.closePromptMuted", closePromptMuted_);
+        s.setValue (kCloseToTrayKey,       closeToTray_);
         s.saveIfNeeded();
     }
 
@@ -3919,6 +4015,12 @@ private:
         if (shuttingDown_)
             return;
 
+        if (! closePromptMuted_)
+        {
+            showCloseActionDialog();
+            return;
+        }
+
         if (closeToTray_)
         {
             hideMainWindowToTray();
@@ -3926,6 +4028,53 @@ private:
         }
 
         requestRealQuit();
+    }
+
+    void showCloseActionDialog()
+    {
+        if (closeActionDialog_ != nullptr)
+        {
+            closeActionDialog_->toFront (true);
+            return;
+        }
+
+        const auto anchor = (mainWindow != nullptr) ? mainWindow->getScreenBounds() : juce::Rectangle<int>();
+        auto alive = aliveFlag_;
+        closeActionDialog_ = std::make_unique<CloseActionDialog> (
+            anchor,
+            [this, alive] (CloseActionDialog::Choice choice, bool rememberChoice)
+            {
+                if (! alive->load (std::memory_order_acquire))
+                    return;
+
+                // 异步销毁弹窗再执行后续动作，避免在按钮 onClick / keyPressed 栈内自毁 DialogWindow
+                juce::MessageManager::callAsync ([this, alive, choice, rememberChoice]()
+                {
+                    if (! alive->load (std::memory_order_acquire))
+                        return;
+
+                    closeActionDialog_.reset();
+
+                    if (shuttingDown_ || choice == CloseActionDialog::Choice::cancel)
+                        return;
+
+                    const bool hideToTray = (choice == CloseActionDialog::Choice::minimizeToTray);
+                    if (rememberChoice)
+                    {
+                        closeToTray_      = hideToTray;
+                        closePromptMuted_ = true;
+                        auto& s = getUserSettings();
+                        s.setValue (kCloseToTrayKey,       closeToTray_);
+                        s.setValue ("ui.closePromptMuted", true);
+                        s.saveIfNeeded();
+                    }
+
+                    if (hideToTray)
+                        hideMainWindowToTray();
+                    else
+                        requestRealQuit();
+                });
+            });
     }
 
     void handleFloatingWindowsChanged (int floatingCount)
@@ -3979,9 +4128,10 @@ private:
         pendingHideAfterFullScreenExit_ = false;
        #endif
 
-        // 2) 立刻注销全局热键、关闭穿底提示窗并销毁托盘图标，避免慢速清理期间出现幽灵残留
+        // 2) 立刻注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，避免慢速清理期间出现幽灵残留
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
+        closeActionDialog_.reset();
         trayController_.reset();
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
@@ -4263,14 +4413,18 @@ private:
     bool                                            clickThroughLifecycleActive_    = false;
     bool                                            autoPinnedForClickThrough_          = false;
     bool                                            alwaysOnTopBeforeClickThrough_      = true;
+    static constexpr juce::int64                    kClickThroughReappearAfterMs        = 7LL * 24LL * 60LL * 60LL * 1000LL;
     bool                                            clickThroughDialogMuted_            = false;
+    bool                                            clickThroughHintDue_                = false;
     bool                                            clickThroughDialogShownThisSession_ = false;
     bool                                            suppressNextClickThroughDialog_     = false;
+    juce::int64                                     lastActiveTimestampMs_              = 0;
     juce::uint32                                    lastCtrlPToggleMs_                  = 0;
     bool                                            syncingBackdropPeer_ = false;
     bool                                            shuttingDown_ = false;
     GlobalClickThroughHotkey                        clickThroughHotkey_;
     std::unique_ptr<ClickThroughNoticeDialog>       clickThroughDialog_;
+    std::unique_ptr<CloseActionDialog>              closeActionDialog_;
 
     // 单实例初始化完成标志：被单实例检查拦截退出的第二实例从未跑过 initialise()，
     // shutdown() 据此跳过 persistAllSettings()，防止清空存档或访问空指针。
@@ -4287,10 +4441,11 @@ private:
     static constexpr const char*                    kCloseToTrayKey     = "ui.closeToTray";
     static constexpr bool                           kCloseToTrayDefault = true;
    #endif
-    bool                                            hiddenInTray_   = false;
-    bool                                            minimizeToTray_ = false;
-    bool                                            closeToTray_    = kCloseToTrayDefault;
-    bool                                            trayHintShown_  = false;
+    bool                                            hiddenInTray_     = false;
+    bool                                            minimizeToTray_   = false;
+    bool                                            closeToTray_      = kCloseToTrayDefault;
+    bool                                            closePromptMuted_ = false;
+    bool                                            trayHintShown_    = false;
     bool                                            preTrayBoundsValid_ = false;
     juce::Rectangle<int>                            preTrayMainWindowBounds_;
 
