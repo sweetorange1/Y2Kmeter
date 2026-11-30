@@ -429,9 +429,19 @@ log "Step 5/7 Build component packages"
 mkdir -p "${SCRIPTS_DIR}/standalone"
 cat > "${SCRIPTS_DIR}/standalone/preinstall" <<'EOF'
 #!/bin/sh
-# 安装前关闭正在运行的旧版本，避免旧文件被占用（对应 Windows 侧的 CloseApplications=force）
-/usr/bin/osascript -e 'tell application "Y2Kmeter" to quit' >/dev/null 2>&1 || true
-/usr/bin/pkill -x "Y2Kmeter" >/dev/null 2>&1 || true
+# 安装前关闭正在运行的旧版本，避免旧文件被占用（先优雅退出再 SIGTERM，超时 SIGKILL 兜底）
+if /usr/bin/pgrep -x "Y2Kmeter" >/dev/null 2>&1; then
+  /usr/bin/osascript -e 'tell application "Y2Kmeter" to quit' >/dev/null 2>&1 || true
+  /usr/bin/pkill -x "Y2Kmeter" >/dev/null 2>&1 || true
+  for _i in 1 2 3 4 5 6 7 8 9 10; do
+    /usr/bin/pgrep -x "Y2Kmeter" >/dev/null 2>&1 || break
+    /bin/sleep 0.3
+  done
+  if /usr/bin/pgrep -x "Y2Kmeter" >/dev/null 2>&1; then
+    /usr/bin/pkill -9 -x "Y2Kmeter" >/dev/null 2>&1 || true
+    /bin/sleep 0.4
+  fi
+fi
 
 # 向下兼容：清理旧版 DMG「拖拽安装」可能残留在用户目录里的插件。
 #   旧版 README 引导用户把插件拖到 /Library/Audio/Plug-Ins/，权限不足时可改放

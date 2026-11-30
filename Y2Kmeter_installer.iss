@@ -287,6 +287,88 @@ begin
 end;
 
 // ============================================================
+// 安装 / 卸载前进程保护：自动检测并关闭正在运行的 Standalone 主程序（Y2Kmeter.exe）
+//   · 背景：Y2Kmeter 支持「收起到系统托盘」与「关闭确认弹窗」，Inno Setup 内置的
+//     CloseApplications=force（Restart Manager 发 WM_CLOSE）会被拦截而无法退出，
+//     进而导致覆盖 Y2Kmeter.exe / projectM-4.dll / glew32.dll 时触发文件占用报错。
+//   · 方案：使用 System32 绝对路径下的 tasklist.exe + find.exe（防 Git Bash 的 find 劫持）
+//     精确检测镜像名 Y2Kmeter.exe，存在时用 taskkill /F /T /IM 强制结束进程树，
+//     轮询确认进程完全退出后再额外等待 400ms 让内核释放 DLL 映射句柄。
+// ============================================================
+function IsStandaloneRunning: Boolean;
+var
+  CmdArgs, SysDir: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  SysDir := ExpandConstant('{sys}');
+  CmdArgs := '/C ""' + SysDir + '\tasklist.exe" /FI "IMAGENAME eq {#MyAppExeName}" /NH 2>nul | "'
+             + SysDir + '\find.exe" /I "{#MyAppExeName}" >nul"';
+  if Exec(ExpandConstant('{cmd}'), CmdArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+end;
+
+function CloseRunningStandalone(const StageLabel: String): Boolean;
+var
+  TaskKillExe, KillArgs: String;
+  ResultCode, Attempt: Integer;
+begin
+  if not IsStandaloneRunning then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  Log('Detected running {#MyAppExeName} before ' + StageLabel + '; closing automatically...');
+  TaskKillExe := ExpandConstant('{sys}\taskkill.exe');
+  KillArgs    := '/F /T /IM "{#MyAppExeName}"';
+
+  for Attempt := 0 to 19 do
+  begin
+    if (Attempt mod 4) = 0 then
+    begin
+      if FileExists(TaskKillExe) then
+        Exec(TaskKillExe, KillArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+      else
+        Exec(ExpandConstant('{cmd}'), '/C taskkill ' + KillArgs + ' >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Log('taskkill attempt #' + IntToStr(Attempt div 4 + 1) + ' exit code=' + IntToStr(ResultCode));
+    end;
+
+    Sleep(250);
+    if not IsStandaloneRunning then
+    begin
+      // 给 Windows 内核与安全软件留出短暂缓冲，确保 EXE / DLL 文件句柄完全释放
+      Sleep(400);
+      Log('{#MyAppExeName} closed cleanly before ' + StageLabel + '.');
+      Result := True;
+      Exit;
+    end;
+  end;
+
+  Log('ERROR: {#MyAppExeName} is still running after 5s timeout (' + StageLabel + ').');
+  Result := False;
+end;
+
+// 在 Inno Setup 执行 CloseApplications 检查与文件删除/覆盖之前先行关闭正在运行的 Y2Kmeter.exe
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not CloseRunningStandalone('install') then
+  begin
+    Result :=
+      '{#MyAppName} ({#MyAppExeName}) is currently running and could not be closed automatically.' + #13#10#13#10 +
+      'Please quit {#MyAppName} manually (right-click the system tray icon -> Quit {#MyAppName}) and try again.';
+  end;
+end;
+
+// 卸载前同样自动关闭运行中的 Y2Kmeter.exe，防止卸载报文件占用错误
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CloseRunningStandalone('uninstall');
+end;
+
+// ============================================================
 // 通用辅助：解压 ZIP 到目标目录
 //   · 优先使用 Windows 10 内置的 tar.exe（原生 C 工具，极快，自 build 17063 起所有 Win10+ 自带）
 //   · tar.exe 不可用时回退到 PowerShell Expand-Archive
@@ -369,7 +451,12 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ZipPath, DestPath: String;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
+  begin
+    // 二次兜底：防止用户在准备页到安装页之间重新启动了 Y2Kmeter.exe
+    CloseRunningStandalone('file copy');
+  end
+  else if CurStep = ssPostInstall then
   begin
     // ---------- 遥测授权：默认开启（已移除安装时的授权页面）----------
     RegWriteDWordValue(
@@ -393,7 +480,7 @@ begin
     ExtractZip(ZipPath, DestPath);
 
     // ---------- Standalone 专属资源 ----------
-    if IsComponentSelected('standalone') then
+    if WizardIsComponentSelected('standalone') then
     begin
       // VirtuPet 动画资源
       ZipPath  := ExpandConstant('{app}') + '\assets\virtupet_assets.zip';
