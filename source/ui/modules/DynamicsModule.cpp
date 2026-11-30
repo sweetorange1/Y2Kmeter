@@ -487,52 +487,7 @@ void DynamicsModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 // ----------------------------------------------------------
 void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> content)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isGreenScreenBackdrop())
-    {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (content);
-    }
-    else if (! PinkXP::isTransparentBackdrop())
-    {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) content.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) content.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (content);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) content.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) content.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (content);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                     ? (isDark ? 0.16f : 0.07f)
-                                     : (isDark ? 0.10f : 0.03f);
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-            g.fillRect (content);
-        }
-        else
-        {
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-            g.fillRect (content);
-        }
-    }
+    PinkXP::Craft::fillPanelSurface (g, content);
 
     drawMeterGroup(g, areaMeters);
     if (readoutStyle == ReadoutStyle::barReadout) drawDrReadouts (g, areaDr);
@@ -614,17 +569,20 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     auto barRow = area.withTrimmedBottom(labelH);
     const int barW = juce::jmax(8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
 
+    const auto labelInk = PinkXP::isChromaKeySkin()
+                              ? PinkXP::ink
+                              : PinkXP::readableInkOn (PinkXP::Craft::panelSurfaceColour());
     for (int i = 0; i < barCount; ++i)
     {
         juce::Rectangle<int> r(barRow.getX() + i * (barW + gap),
                                barRow.getY(), barW, barRow.getHeight());
         drawSingleBar(g, r, *bars[i]);
 
-        g.setColour(PinkXP::ink);
+        g.setColour(labelInk);
         g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
         PinkXP::drawCachedText(g, bars[i]->label,
                                juce::Rectangle<int>(r.getX(), area.getBottom() - labelH, r.getWidth(), labelH),
-                               juce::Justification::centred, 9.0f, juce::Font::bold, PinkXP::ink);
+                               juce::Justification::centred, 9.0f, juce::Font::bold, labelInk);
     }
 }
 
@@ -681,7 +639,7 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
                 }
                 else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
                 {
-                    g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.58f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.52f));
                     g.fillRect (peakRect.getX() + 1, peakRect.getY(), juce::jmax (1, peakRect.getWidth() - 2), 1);
                 }
             }
@@ -691,7 +649,7 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
                 if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                     || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
                 {
-                    g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.55f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.48f));
                     g.fillRect (peakRect.getX(), peakRect.getY(), peakRect.getWidth(), 1);
                 }
             }
@@ -715,6 +673,9 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
 
     const int rowH = inner.getHeight() / items.drCount();
 
+    const auto cardInk  = PinkXP::readableInkOn (PinkXP::content);
+    const auto valueCol = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+
     auto drawRow = [&](int slot, int rowIdx, const juce::String& title, float value,
                        const juce::String& unit, float big)
     {
@@ -723,7 +684,7 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
 
         // ① 标题：窄面板下按行宽压缩，避免被右侧区段盖掉
         const int titleH = juce::jlimit(8, 12, row.getHeight() / 4);
-        g.setColour(PinkXP::ink.withAlpha(0.85f));
+        g.setColour(cardInk.withAlpha(0.85f));
         g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
         g.drawFittedText(y2k::tr (title), row.removeFromTop(titleH),
                          juce::Justification::topLeft, 1, 0.8f);
@@ -761,7 +722,7 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             drValueText_[rowIdx] = cacheKey;
             drValueTime_[rowIdx] = nowMs;
             drValueCache_[rowIdx] = PinkXP::cachedStaticText (
-                g, numText, px, juce::Font::bold, PinkXP::pink600,
+                g, numText, px, juce::Font::bold, valueCol,
                 juce::Colours::transparentBlack, true);
         }
 
@@ -778,7 +739,7 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             }
             else
             {
-                g.setColour(PinkXP::pink600);
+                g.setColour(valueCol);
                 g.setFont(PinkXP::getAxisFont(px, juce::Font::bold));
                 g.drawText(y2k::tr (numText), row, juce::Justification::centredLeft, false);
             }
@@ -789,13 +750,13 @@ void DynamicsModule::drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> are
             return;
 
         const auto unitImg = PinkXP::cachedStaticText (
-            g, unit, 9.0f, juce::Font::plain, PinkXP::ink.withAlpha(0.75f),
+            g, unit, 9.0f, juce::Font::plain, cardInk.withAlpha(0.75f),
             juce::Colours::transparentBlack, true);
         if (unitImg.isValid())
             unitImg.drawAt (g, (float) unitRect.getX(), (float) unitRect.getY());
         else
         {
-            g.setColour(PinkXP::ink.withAlpha(0.75f));
+            g.setColour(cardInk.withAlpha(0.75f));
             g.setFont(PinkXP::getAxisFont(9.0f, juce::Font::plain));
             g.drawText(y2k::tr (unit), unitRect, juce::Justification::topLeft, false);
         }

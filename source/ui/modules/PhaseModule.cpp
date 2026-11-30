@@ -59,9 +59,7 @@ namespace
         const auto& tokens = PinkXP::getSkinTokens();
         if (tokens.isChromaKey)
             return PinkXP::chromaKeyBackdropColour();
-        return (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-                   ? PinkXP::btnFace
-                   : PinkXP::face;
+        return PinkXP::Craft::panelSurfaceColour();
     }
 
     // GL 侧渐细指针（现代 / 金属 / 玻璃 / 霓虹 / 像素表盘共用平滑反走样指针）
@@ -832,7 +830,7 @@ void PhaseModule::buildGlSnapshot()
                     const float glowHalf = lineHalf * juce::jmax (1.25f, tokens.strokeGlowWidthMul);
                     const bool glassSoft = isGlass && ! greenScreen;
                     const bool coreSheen = (isChrome || isNeon || isCrt) && ! greenScreen;
-                    const auto sheenCol  = dotC.interpolatedWith (juce::Colours::white, isNeon ? 0.62f : 0.48f);
+                    const auto sheenCol  = PinkXP::Craft::adaptiveNeonCore (dotC, isNeon ? 0.52f : 0.44f);
                     const float sheenMul = isNeon ? 0.72f : (isCrt ? 0.62f : 0.52f);
 
                     for (int i = 0; i < N; i += stride)
@@ -875,7 +873,7 @@ void PhaseModule::buildGlSnapshot()
                     const bool chromePin = isChrome && ! greenScreen && gonioSize >= 2.0f;
                     const float snapSize = juce::jmax (1.0f, std::round (gonioSize));
                     const int discSegs   = (gonioSize >= 2.5f) ? 8 : 6;
-                    const auto pinCol    = dotC.interpolatedWith (juce::Colours::white, 0.70f);
+                    const auto pinCol    = PinkXP::Craft::adaptiveNeonCore (dotC, 0.58f);
                     const float pinR     = juce::jmax (0.42f, hs * 0.42f);
                     const float pinOff   = hs * 0.18f;
 
@@ -1249,7 +1247,7 @@ void PhaseModule::buildGlSnapshot()
                 else if ((isNeon || isCrt) && ! greenScreen)
                 {
                     appendLineSegment (snap->vertices, cx, cy, tip.x, tip.y, 0.40f,
-                                       needleCol.interpolatedWith (juce::Colours::white, isNeon ? 0.72f : 0.52f));
+                                       PinkXP::Craft::adaptiveNeonCore (needleCol, isNeon ? 0.60f : 0.46f));
                 }
 
                 if (isChrome)
@@ -1281,22 +1279,22 @@ void PhaseModule::buildGlSnapshot()
                 }
                 else if (isNeon)
                 {
-                    // Neon Cyber：发光霓虹环轴心（外晕 + 深烟底 + 亮霓虹环 + 炽白中心点）
+                    // Neon Cyber：发光霓虹环轴心（外晕 + 深烟底 + 亮霓虹环 + 自适应中心点）
                     if (! greenScreen)
                         appendDisc (snap->vertices, cx, cy, 5.4f, PinkXP::sel.withAlpha (0.26f), 20);
                     appendDisc (snap->vertices, cx, cy, 4.0f, PinkXP::dark, 20);
-                    appendDisc (snap->vertices, cx, cy, 3.2f, PinkXP::sel.interpolatedWith (juce::Colours::white, 0.25f), 18);
+                    appendDisc (snap->vertices, cx, cy, 3.2f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.25f), 18);
                     appendDisc (snap->vertices, cx, cy, 2.0f, PinkXP::dark, 16);
-                    appendDisc (snap->vertices, cx, cy, 0.95f, PinkXP::sel.interpolatedWith (juce::Colours::white, 0.68f), 10);
+                    appendDisc (snap->vertices, cx, cy, 0.95f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.55f), 10);
                 }
                 else if (isCrt)
                 {
                     // CRT Terminal：极简空心磷光矢量环轴心
                     if (! greenScreen)
                         appendDisc (snap->vertices, cx, cy, 4.6f, PinkXP::sel.withAlpha (0.20f), 20);
-                    appendDisc (snap->vertices, cx, cy, 3.5f, PinkXP::sel.interpolatedWith (juce::Colours::white, 0.22f), 18);
+                    appendDisc (snap->vertices, cx, cy, 3.5f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.22f), 18);
                     appendDisc (snap->vertices, cx, cy, 2.2f, chromaKey ? PinkXP::dark : PinkXP::content, 16);
-                    appendDisc (snap->vertices, cx, cy, 0.70f, PinkXP::sel.interpolatedWith (juce::Colours::white, 0.50f), 10);
+                    appendDisc (snap->vertices, cx, cy, 0.70f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.45f), 10);
                 }
                 else
                 {
@@ -1457,7 +1455,7 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
         const float glowW     = lw * juce::jmax(1.25f, tokens.strokeGlowWidthMul);
         const bool glassSoft  = isGlass && ! greenScreen;
         const bool coreSheen  = (isChrome || isNeon || isCrt) && ! greenScreen;
-        const auto sheenCol   = PinkXP::pink500.interpolatedWith(juce::Colours::white, isNeon ? 0.62f : 0.48f);
+        const auto sheenCol   = PinkXP::Craft::adaptiveNeonCore (PinkXP::pink500, isNeon ? 0.52f : 0.44f);
         const float sheenMul  = isNeon ? 0.72f : (isCrt ? 0.62f : 0.52f);
 
         for (int i = 0; i < N; i += stride)
@@ -1505,7 +1503,7 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
     const bool glassDot  = isGlass && ! greenScreen;
     const bool chromePin = isChrome && ! greenScreen && gonioSize >= 2.0f;
     const float snapSize = juce::jmax(1.0f, std::round(gonioSize));
-    const auto pinCol    = PinkXP::pink500.interpolatedWith(juce::Colours::white, 0.70f);
+    const auto pinCol    = PinkXP::Craft::adaptiveNeonCore (PinkXP::pink500, 0.58f);
     const float pinR     = juce::jmax(0.42f, hs * 0.42f);
     const float pinOff   = hs * 0.18f;
 
@@ -1659,7 +1657,7 @@ void PhaseModule::drawCorrDial(juce::Graphics& g, juce::Rectangle<int> area) con
     }
     else if ((isNeon || isCrt) && ! greenScreen)
     {
-        g.setColour(needleCol.interpolatedWith(juce::Colours::white, isNeon ? 0.72f : 0.52f));
+        g.setColour(PinkXP::Craft::adaptiveNeonCore (needleCol, isNeon ? 0.60f : 0.46f));
         g.drawLine(cx, cy, tip.x, tip.y, 0.8f);
     }
 
@@ -1698,11 +1696,11 @@ void PhaseModule::drawCorrDial(juce::Graphics& g, juce::Rectangle<int> area) con
         }
         g.setColour(PinkXP::dark);
         g.fillEllipse(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
-        g.setColour(PinkXP::sel.interpolatedWith(juce::Colours::white, 0.25f));
+        g.setColour(PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.25f));
         g.fillEllipse(cx - 3.2f, cy - 3.2f, 6.4f, 6.4f);
         g.setColour(PinkXP::dark);
         g.fillEllipse(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f);
-        g.setColour(PinkXP::sel.interpolatedWith(juce::Colours::white, 0.68f));
+        g.setColour(PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.55f));
         g.fillEllipse(cx - 0.95f, cy - 0.95f, 1.9f, 1.9f);
     }
     else if (isCrt)
@@ -1712,11 +1710,11 @@ void PhaseModule::drawCorrDial(juce::Graphics& g, juce::Rectangle<int> area) con
             g.setColour(PinkXP::sel.withAlpha(0.20f));
             g.fillEllipse(cx - 4.6f, cy - 4.6f, 9.2f, 9.2f);
         }
-        g.setColour(PinkXP::sel.interpolatedWith(juce::Colours::white, 0.22f));
+        g.setColour(PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.22f));
         g.fillEllipse(cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
         g.setColour(chromaKey ? PinkXP::dark : PinkXP::content);
         g.fillEllipse(cx - 2.2f, cy - 2.2f, 4.4f, 4.4f);
-        g.setColour(PinkXP::sel.interpolatedWith(juce::Colours::white, 0.50f));
+        g.setColour(PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.45f));
         g.fillEllipse(cx - 0.70f, cy - 0.70f, 1.4f, 1.4f);
     }
     else

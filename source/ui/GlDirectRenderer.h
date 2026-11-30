@@ -11,6 +11,7 @@
 #include "source/diag/Y2KDiagLog.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinCraft.h"
 #include "source/Y2KLogging.h"
 
 // ================================================================
@@ -361,7 +362,9 @@ public:
             const int gw = juce::jmax (1, (int) std::ceil ((double) br.x * dpiScale) - gx);
             const int gh = juce::jmax (1, (int) std::ceil ((double) (hostLogicalH - tl.y) * dpiScale) - gy);
 
-            const auto c = PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face;
+            const auto c = PinkXP::isGreenScreenBackdrop()
+                               ? PinkXP::chromaKeyGreen()
+                               : PinkXP::Craft::panelSurfaceColour();
             glEnable (GL_SCISSOR_TEST);
             glScissor (gx, gy, gw, gh);
             glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);

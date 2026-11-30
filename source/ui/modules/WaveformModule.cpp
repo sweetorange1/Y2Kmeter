@@ -1111,38 +1111,10 @@ void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> 
 
     if (isModern || isChrome || isGlass || isNeon || isCrt)
     {
-        const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
-        juce::Colour chipFill;
-        juce::Colour chipBorder;
-        if (isChrome)
-        {
-            chipFill   = (darkCanvas ? PinkXP::face.interpolatedWith (PinkXP::content, 0.30f)
-                                     : PinkXP::face.interpolatedWith (PinkXP::hl, 0.25f)).withAlpha (0.90f);
-            chipBorder = darkCanvas ? PinkXP::hl.withAlpha (0.34f) : PinkXP::dark.withAlpha (0.44f);
-        }
-        else if (isGlass)
-        {
-            chipFill   = (darkCanvas ? PinkXP::content.interpolatedWith (juce::Colours::white, 0.14f)
-                                     : PinkXP::content.interpolatedWith (PinkXP::face, 0.45f)).withAlpha (0.76f);
-            chipBorder = darkCanvas ? juce::Colours::white.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.24f);
-        }
-        else if (isNeon)
-        {
-            chipFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.52f).withAlpha (0.90f);
-            chipBorder = PinkXP::sel.withAlpha (0.84f);
-        }
-        else if (isCrt)
-        {
-            chipFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.44f).withAlpha (0.92f);
-            chipBorder = PinkXP::sel.withAlpha (0.86f);
-        }
-        else
-        {
-            chipFill   = PinkXP::content.interpolatedWith (PinkXP::face, 0.35f).withAlpha (0.78f);
-            chipBorder = PinkXP::skinHairlineOn (PinkXP::content, 0.20f);
-        }
-        const juce::Colour textCol = PinkXP::readableInkOn (chipFill.withAlpha (1.0f))
-                                         .withAlpha ((isNeon || isCrt) ? 0.95f : (isChrome ? 0.92f : 0.88f));
+        const auto badge = PinkXP::Craft::axisBadgeColours (PinkXP::content);
+        const juce::Colour chipFill   = badge.fill;
+        const juce::Colour chipBorder = badge.border;
+        const juce::Colour textCol    = badge.text;
 
         const int hintW = juce::jlimit (44, juce::jmax (44, canvas.getWidth() - 10),
                                         (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hint, axisFont)) + ((isCrt || isNeon) ? 12 : 10));
@@ -1193,15 +1165,12 @@ void WaveformModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> can
 
 void WaveformModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
     const bool chromaHidden = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
     if (! (chromaHidden && PinkXP::isTransparentBackdrop()))
     {
         g.setColour (chromaHidden
                          ? PinkXP::chromaKeyGreen()
-                         : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                ? PinkXP::btnFace
-                                : PinkXP::face));
+                         : PinkXP::Craft::panelSurfaceColour());
         g.fillRect (contentBounds);
     }
 

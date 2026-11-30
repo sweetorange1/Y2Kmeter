@@ -395,19 +395,22 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
     {
         const float tgtNorm = valueToNorm (tgt);
         const int tgtY = offsetY + juce::roundToInt ((1.0f - tgtNorm) * (float) totalH);
+        const bool darkWell = PinkXP::content.getPerceivedBrightness() < 0.48f;
+        const auto tgtCol   = darkWell ? PinkXP::sel
+                                       : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
         if ((tokens.frameStyle == PinkXP::FrameStyle::neonTube
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor) && ! PinkXP::isGreenScreenBackdrop())
         {
-            g.setColour (PinkXP::sel.withAlpha (0.28f));
+            g.setColour (tgtCol.withAlpha (0.28f));
             g.fillRect (offsetX - 2, tgtY - 2, colW + 4, 4);
         }
-        g.setColour (PinkXP::sel.withAlpha (0.90f));
+        g.setColour (tgtCol.withAlpha (0.90f));
         if (! tokens.hardPixelSteps && tokens.barCellRadius > 0.5f)
         {
             g.fillRoundedRectangle ((float) (offsetX - 2), (float) tgtY - 0.75f, (float) (colW + 4), 1.5f, 0.75f);
             if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
             {
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f));
+                g.setColour (darkWell ? PinkXP::Craft::adaptiveNeonCore (tgtCol, 0.48f) : tgtCol);
                 g.fillRect (offsetX - 1, tgtY, colW + 2, 1);
             }
         }
@@ -417,7 +420,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
             {
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f));
+                g.setColour (darkWell ? PinkXP::Craft::adaptiveNeonCore (tgtCol, 0.48f) : tgtCol);
                 g.fillRect (offsetX - 2, tgtY - 1, colW + 4, 1);
             }
         }
@@ -447,7 +450,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             }
             else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
             {
-                g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.58f));
+                g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.52f));
                 g.fillRect (peakRect.getX() + 1, peakRect.getY(), juce::jmax (1, peakRect.getWidth() - 2), 1);
             }
         }
@@ -457,7 +460,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
             if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
             {
-                g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.55f));
+                g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.48f));
                 g.fillRect (peakRect.getX(), peakRect.getY(), peakRect.getWidth(), 1);
             }
         }
@@ -471,8 +474,15 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     if (PinkXP::isChromaKeySkin() || scaleArea.getWidth() < 8 || scaleArea.getHeight() < 12)
         return;
 
+    const auto scaleBg     = PinkXP::Craft::panelSurfaceColour();
+    const bool isDarkFace  = scaleBg.getPerceivedBrightness() < 0.48f;
+    const auto scaleInk    = PinkXP::readableInkOn (scaleBg);
+    const auto scaleAccent = isDarkFace ? PinkXP::sel
+                                        : PinkXP::Craft::readableAccentOn (PinkXP::sel, scaleBg, 3.0f);
+    const auto pixelTick   = PinkXP::Craft::readableAccentOn (PinkXP::pink600, scaleBg, 3.5f);
+
     g.setFont(PinkXP::getAxisFont(9.0f));
-    g.setColour(PinkXP::ink.withAlpha(0.75f));
+    g.setColour(scaleInk.withAlpha(0.75f));
 
     // 与 LED 柱体内部（barArea.reduced(3)）对齐，使 0 dB 与底部 floorDb 精准贴齐灯带上下缘
     const auto aligned = (scaleArea.getHeight() >= 16) ? scaleArea.reduced (0, 3) : scaleArea;
@@ -488,8 +498,7 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     const bool  chromeScale = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
     const bool  neonScale   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool  crtScale    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool  isDarkFace  = PinkXP::face.getPerceivedBrightness() < 0.45f;
-    const float labelAlpha  = modernScale ? 0.68f : (chromeScale ? 0.82f : ((neonScale || crtScale) ? 0.86f : 0.80f));
+    const float labelAlpha  = modernScale ? 0.72f : (chromeScale ? 0.85f : ((neonScale || crtScale) ? 0.88f : 0.84f));
 
     if (chromeScale)
     {
@@ -503,7 +512,7 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     else if (neonScale || crtScale)
     {
         // 霓虹 / Tektronix CRT 垂直标尺轨
-        g.setColour (PinkXP::sel.withAlpha (crtScale ? 0.48f : 0.36f));
+        g.setColour (scaleAccent.withAlpha (crtScale ? 0.55f : 0.44f));
         g.fillRect (scaleArea.getX(), aligned.getY(), 1, aligned.getHeight());
     }
 
@@ -519,13 +528,13 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
 
         if (modernScale)
         {
-            g.setColour (PinkXP::ink.withAlpha (major ? 0.36f : 0.20f));
+            g.setColour (scaleInk.withAlpha (major ? 0.40f : 0.22f));
             g.fillRect (scaleArea.getX(), tickY, major ? 4 : 3, 1);
         }
         else if (chromeScale)
         {
             const int tickW = major ? 5 : 3;
-            g.setColour (PinkXP::ink.withAlpha (major ? 0.68f : 0.38f));
+            g.setColour (scaleInk.withAlpha (major ? 0.68f : 0.38f));
             g.fillRect (scaleArea.getX(), tickY, tickW, 1);
             if (tickY + 1 < scaleArea.getBottom())
             {
@@ -538,11 +547,11 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         else if (neonScale || crtScale)
         {
             const int tickW = major ? 5 : 3;
-            g.setColour (PinkXP::sel.withAlpha (major ? 0.85f : 0.45f));
+            g.setColour (scaleAccent.withAlpha (major ? 0.88f : 0.48f));
             g.fillRect (scaleArea.getX(), tickY, tickW, 1);
             if (neonScale && major)
             {
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.85f));
+                g.setColour ((isDarkFace ? PinkXP::Craft::adaptiveNeonCore (scaleAccent, 0.48f) : scaleAccent).withAlpha (0.88f));
                 g.fillRect (scaleArea.getX(), tickY, 2, 1);
             }
         }
@@ -550,19 +559,19 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         {
             PinkXP::Craft::drawGridLine (g, (float) scaleArea.getX(), (float) tickY,
                                          (float) (scaleArea.getX() + 4), (float) tickY,
-                                         major, PinkXP::pink600);
-            g.setColour (PinkXP::pink600.withAlpha (major ? 0.65f : 0.40f));
+                                         major, pixelTick);
+            g.setColour (pixelTick.withAlpha (major ? 0.68f : 0.42f));
             g.fillRect (scaleArea.getX(), tickY, 2, 1);
         }
 
-        g.setColour(PinkXP::ink.withAlpha(labelAlpha));
+        g.setColour(scaleInk.withAlpha(labelAlpha));
         const int labelY = juce::jlimit (minLabelY, maxLabelY, tickY - 5);
         juce::String label = (db == 0) ? "0" : juce::String(db);
         PinkXP::drawCachedText(g, label,
                                juce::Rectangle<int>(scaleArea.getX() + 5, labelY,
                                                     scaleArea.getWidth() - 5, 10),
                                juce::Justification::centredLeft, 9.0f, juce::Font::plain,
-                               PinkXP::ink.withAlpha(labelAlpha), true);
+                               scaleInk.withAlpha(labelAlpha), true);
     }
 
     const float tgt = targetLufsDb();
@@ -572,11 +581,11 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         const float y    = juce::jlimit ((float) scaleArea.getY() + 1.0f,
                                          (float) juce::jmax (scaleArea.getY() + 1, scaleArea.getBottom() - 1),
                                          bottom - norm * height);
-        g.setColour (PinkXP::sel);
+        g.setColour (scaleAccent);
         g.fillRect ((float) scaleArea.getX(), y - 1.0f, 5.0f, 2.0f);
         if (chromeScale || neonScale || crtScale)
         {
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f));
+            g.setColour (isDarkFace ? PinkXP::Craft::adaptiveNeonCore (scaleAccent, 0.48f) : scaleAccent);
             g.fillRect ((float) scaleArea.getX(), y - 1.0f, 5.0f, 1.0f);
         }
     }
@@ -704,53 +713,8 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 // ==========================================================
 void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    // 内容区底色：绿幕纯绿 / 透明模式跳过不透明填充（保持 alpha=0）/ 正常模式按风格填充
-    const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isGreenScreenBackdrop())
-    {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (contentBounds);
-    }
-    else if (! PinkXP::isTransparentBackdrop())
-    {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                     ? (isDark ? 0.16f : 0.07f)
-                                     : (isDark ? 0.10f : 0.03f);
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-            g.fillRect (contentBounds);
-        }
-        else
-        {
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-            g.fillRect (contentBounds);
-        }
-    }
+    // 内容区底色：绿幕纯绿 / 透明模式跳过不透明填充（保持 alpha=0）/ 正常模式按统一浅/深自适应风格填充
+    PinkXP::Craft::fillPanelSurface (g, contentBounds);
 
     if (style == Style::ledBars) paintLedBars (g, contentBounds);
     else                         paintReadouts (g, contentBounds);
@@ -776,11 +740,12 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
         {
             const float tgtNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (tgt, floorDb, 0.0f, 0.0f, 1.0f));
             const int x = rr.second.getX() + 6 + juce::roundToInt (tgtNorm * (float) juce::jmax (1, rr.second.getWidth() - 12));
-            g.setColour (PinkXP::sel);
+            const auto tgtCol = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+            g.setColour (tgtCol);
             g.fillRect (x - 1, rr.second.getBottom() - 12, 2, 9);
             if (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::machinedChrome)
             {
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f));
+                g.setColour (PinkXP::Craft::adaptiveNeonCore (tgtCol, 0.48f));
                 g.fillRect (x - 1, rr.second.getBottom() - 12, 1, 9);
             }
         }
@@ -806,6 +771,10 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
 
     // 底部标签 + 数字读数（与 computeBarGeometry 共用同一份布局区）
     const int bottom = barLayoutArea(contentBounds).getBottom();
+    const auto panelBg    = PinkXP::Craft::panelSurfaceColour();
+    const auto barInk     = chromaKey ? PinkXP::ink : PinkXP::readableInkOn (panelBg);
+    const auto readoutCol = chromaKey ? PinkXP::pink600
+                                      : PinkXP::Craft::readableAccentOn (PinkXP::pink600, panelBg, 4.5f);
 
     for (int idx = 0; idx < (int) slots.size() && idx < (int) barAreas.size(); ++idx)
     {
@@ -815,11 +784,11 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
         const int labelY = bottom - labelH - readoutH;
 
         // 标签：直接居中绘制（只有几个单字符，逐帧开销可忽略）
-        g.setColour(PinkXP::ink);
+        g.setColour(barInk);
         g.setFont(PinkXP::getAxisFont(11.0f, juce::Font::bold));
         PinkXP::drawCachedText(g, bar.label, juce::Rectangle<int>(x, labelY, barW, labelH),
                                juce::Justification::centred, 11.0f, juce::Font::bold,
-                               PinkXP::ink, true);
+                               barInk, true);
 
         // 数字读数（防御：NaN / Inf / 过小 → -144；其余做 clamp）
         const float raw = bar.smoothed;
@@ -833,10 +802,8 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
             readout = juce::String(juce::jlimit(-60.0f, 60.0f, val), 1);
 
         // 读数位图缓存：值变化且距上次 ≥ 100ms 才重光栅化（10Hz 刷新）
-        //   颜色不用电平分区色（pink200 这类中间调在深色主题下对比太弱），
-        //   统一用"数字读数"样式里大数字的颜色 pink600 —— 深色主题下它就是浅色端。
         const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        const juce::Colour rc = PinkXP::pink600;
+        const juce::Colour rc = readoutCol;
         if (readout != readoutCacheText_[idx]
             || nowMs - readoutCacheTimeMs_[idx] >= 100.0
             || ! readoutCache_[idx].isValid())
@@ -955,51 +922,7 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
     }
 
     juce::Graphics sg(staticLayer);
-    const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isGreenScreenBackdrop())
-    {
-        sg.setColour (PinkXP::chromaKeyGreen());
-        sg.fillRect (staticLayer.getBounds());
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-    {
-        const auto b = staticLayer.getBounds();
-        const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                   0.0f, (float) b.getY(),
-                                   PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                   0.0f, (float) b.getBottom(), false);
-        grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-        grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-        sg.setGradientFill (grad);
-        sg.fillRect (b);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-    {
-        const auto b = staticLayer.getBounds();
-        const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                   0.0f, (float) b.getY(),
-                                   PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                   0.0f, (float) b.getBottom(), false);
-        sg.setGradientFill (grad);
-        sg.fillRect (b);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-             || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-    {
-        const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                 ? (isDark ? 0.16f : 0.07f)
-                                 : (isDark ? 0.10f : 0.03f);
-        sg.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-        sg.fillRect (staticLayer.getBounds());
-    }
-    else
-    {
-        sg.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-        sg.fillRect (staticLayer.getBounds());
-    }
+    PinkXP::Craft::fillPanelSurface (sg, staticLayer.getBounds());
 
     std::vector<juce::Rectangle<int>> bars;
     juce::Rectangle<int> scale;

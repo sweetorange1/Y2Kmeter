@@ -745,7 +745,7 @@ void StereoMapModule::buildGlSnapshot()
                         appendLineSegment (snap->vertices, xA, yA, xB, yB, strokeHalf, segCol.withAlpha (a));
                         if (coreSheen)
                             appendLineSegment (snap->vertices, xA, yA, xB, yB, sheenHalf,
-                                               segCol.interpolatedWith (juce::Colours::white, sheenWhMix).withAlpha (a * sheenAlpha));
+                                               PinkXP::Craft::adaptiveNeonCore (segCol, sheenWhMix).withAlpha (a * sheenAlpha));
 
                         if (visualStyle == VisualStyle::curve && (i % 3) == 0)
                         {
@@ -767,7 +767,7 @@ void StereoMapModule::buildGlSnapshot()
                                 appendQuad (snap->vertices, { nx, ny, 3.0f, 3.0f }, nodeCol);
                                 if (crtGlowNode)
                                     appendQuad (snap->vertices, { nx + 1.0f, ny + 1.0f, 1.0f, 1.0f },
-                                                nodeCol.interpolatedWith (juce::Colours::white, 0.58f));
+                                                PinkXP::Craft::adaptiveNeonCore (nodeCol, 0.50f));
                             }
                             else if (isChrome)
                             {
@@ -793,7 +793,7 @@ void StereoMapModule::buildGlSnapshot()
                             }
                             else if (isNeon)
                             {
-                                // Neon Cyber：发光霓虹空心环节点 + 炽白中心点
+                                // Neon Cyber：发光霓虹空心环节点 + 自适应亮芯中心点
                                 const float na = nodeCol.getFloatAlpha();
                                 if (neonGlowNode)
                                     appendDisc (snap->vertices, xA, yA, 2.95f,
@@ -802,7 +802,7 @@ void StereoMapModule::buildGlSnapshot()
                                 if (! greenScreen)
                                     appendDisc (snap->vertices, xA, yA, 0.98f, PinkXP::dark.withAlpha (na * 0.90f), 8);
                                 appendDisc (snap->vertices, xA, yA, 0.52f,
-                                            nodeCol.interpolatedWith (juce::Colours::white, 0.72f), 8);
+                                            PinkXP::Craft::adaptiveNeonCore (nodeCol, 0.58f), 8);
                             }
                             else
                             {
@@ -900,7 +900,7 @@ void StereoMapModule::buildGlSnapshot()
                                            col.withAlpha (lineA));
                         if (coreSheen)
                             appendLineSegment (snap->vertices, xA, yA, xB, yB, sheenHalf,
-                                               col.interpolatedWith (juce::Colours::white, sheenWhMix).withAlpha (lineA * sheenAlpha));
+                                               PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (lineA * sheenAlpha));
                     }
                 }
 
@@ -940,17 +940,20 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
     // 绿幕：隐藏所有静态坐标轴/频率标签（悬停标尺仍保留）
     if (! PinkXP::isChromaKeySkin() && showLabels)
     {
+        const auto axisInk = PinkXP::readableInkOn (PinkXP::content);
         if (mode == Mode::pan)
         {
-            const juce::Colour labelL = sampleRamp (makeSideRamp (PinkXP::sel),     0.72f);
-            const juce::Colour labelR = sampleRamp (makeSideRamp (PinkXP::accent2), 0.72f);
+            const juce::Colour labelL = PinkXP::Craft::readableAccentOn (
+                sampleRamp (makeSideRamp (PinkXP::sel), 0.72f), PinkXP::content, 3.8f);
+            const juce::Colour labelR = PinkXP::Craft::readableAccentOn (
+                sampleRamp (makeSideRamp (PinkXP::accent2), 0.72f), PinkXP::content, 3.8f);
 
             g.setFont (PinkXP::getAxisFont (10.0f, juce::Font::bold));
-            g.setColour (labelL.withAlpha (0.85f));
+            g.setColour (labelL.withAlpha (0.88f));
             g.drawText (y2k::tr ("L"), plot.getX() - 18, plot.getY() - 2, 14, 12, juce::Justification::centredRight, false);
-            g.setColour (PinkXP::ink.withAlpha (0.72f));
+            g.setColour (axisInk.withAlpha (0.74f));
             g.drawText (y2k::tr ("C"), plot.getX() - 18, plot.getCentreY() - 6, 14, 12, juce::Justification::centredRight, false);
-            g.setColour (labelR.withAlpha (0.85f));
+            g.setColour (labelR.withAlpha (0.88f));
             g.drawText (y2k::tr ("R"), plot.getX() - 18, plot.getBottom() - 10, 14, 12, juce::Justification::centredRight, false);
         }
         else
@@ -961,18 +964,18 @@ void StereoMapModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> ca
 
             g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::plain));
 
-            g.setColour (sampleRamp (sev, 0.10f).withAlpha (0.80f));
+            g.setColour (PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.10f), PinkXP::content, 3.8f).withAlpha (0.85f));
             g.drawText (y2k::tr ("100%"), plot.getX() - 25, plot.getY() - 5, 24, 11,
                         juce::Justification::centredRight, false);
-            g.setColour (PinkXP::ink.withAlpha (0.62f));
+            g.setColour (axisInk.withAlpha (0.66f));
             g.drawText (juce::String (midPct) + "%", plot.getX() - 25, plot.getCentreY() - 5, 24, 11,
                         juce::Justification::centredRight, false);
-            g.setColour (sampleRamp (sev, 0.90f).withAlpha (0.85f));
+            g.setColour (PinkXP::Craft::readableAccentOn (sampleRamp (sev, 0.90f), PinkXP::content, 3.8f).withAlpha (0.88f));
             g.drawText (juce::String (botPct) + "%", plot.getX() - 25, plot.getBottom() - 6, 24, 11,
                         juce::Justification::centredRight, false);
         }
 
-        g.setColour (PinkXP::ink.withAlpha (0.58f));
+        g.setColour (axisInk.withAlpha (0.64f));
         g.setFont (PinkXP::getAxisFont (9.0f, juce::Font::plain));
         std::vector<float> gridLines, gridLabels;
         gridFreqs (gridLines, gridLabels);
@@ -1350,7 +1353,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
                 g.drawLine (xA, yA, xB, yB, lineW);
                 if (coreSheen)
                 {
-                    g.setColour (col.interpolatedWith (juce::Colours::white, sheenWhMix).withAlpha (lineA * sheenAlpha));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (lineA * sheenAlpha));
                     g.drawLine (xA, yA, xB, yB, sheenW);
                 }
             }
@@ -1448,7 +1451,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
             g.drawLine (xA, yA, xB, yB, lineW);
             if (coreSheen)
             {
-                g.setColour (col.interpolatedWith (juce::Colours::white, sheenWhMix).withAlpha (a * sheenAlpha));
+                g.setColour (PinkXP::Craft::adaptiveNeonCore (col, sheenWhMix).withAlpha (a * sheenAlpha));
                 g.drawLine (xA, yA, xB, yB, sheenW);
             }
         }
@@ -1483,7 +1486,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
                     g.fillRect (nx, ny, 3.0f, 3.0f);
                     if (crtGlowNode)
                     {
-                        g.setColour (nodeCol.interpolatedWith (juce::Colours::white, 0.58f));
+                        g.setColour (PinkXP::Craft::adaptiveNeonCore (nodeCol, 0.50f));
                         g.fillRect (nx + 1.0f, ny + 1.0f, 1.0f, 1.0f);
                     }
                 }
@@ -1529,7 +1532,7 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
                         g.setColour (PinkXP::dark.withAlpha (na * 0.90f));
                         g.fillEllipse (x - 0.98f, y - 0.98f, 1.96f, 1.96f);
                     }
-                    g.setColour (nodeCol.interpolatedWith (juce::Colours::white, 0.72f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (nodeCol, 0.58f));
                     g.fillEllipse (x - 0.52f, y - 0.52f, 1.04f, 1.04f);
                 }
                 else
@@ -1557,7 +1560,6 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
 
 void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
     const auto canvas = canvasFromContent (contentBounds);
 
     if (PinkXP::isTransparentBackdrop())
@@ -1566,9 +1568,7 @@ void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int
         {
             juce::Graphics::ScopedSaveState ss (g);
             g.excludeClipRegion (canvas);
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                             ? PinkXP::btnFace
-                             : PinkXP::face);
+            g.setColour (PinkXP::Craft::panelSurfaceColour());
             g.fillRect (contentBounds);
         }
     }
@@ -1576,9 +1576,7 @@ void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int
     {
         const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
                                           ? PinkXP::chromaKeyGreen()
-                                          : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                 ? PinkXP::btnFace
-                                                 : PinkXP::face);
+                                          : PinkXP::Craft::panelSurfaceColour();
         g.setColour (backdrop);
         g.fillRect (contentBounds);
     }

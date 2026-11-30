@@ -7,6 +7,7 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/perf/FramePerfLog.h"
+#include "source/ui/palette/PaletteGenerator.h"
 #include "source/ui/palette/PalettePanel.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/Y2KLogging.h"
@@ -3121,17 +3122,9 @@ void ModuleWorkspace::rebuildCanvasBgCacheIfNeeded()
     if (w <= 0 || h <= 0)
         return;
 
-    // 缓存 key：themeId*100 + 明暗。custom 主题的 ThemeId 恒为 11，
-    //   但 Dark/Light/AutoMid 的画布底色（content）差异巨大 —— 只按
-    //   themeId 判定会导致"明暗切换后画布背景还是旧色"（用户可见的
-    //   "蒙版"）。把 custom 的明暗并入 key 即可在明暗切换时强制重建；
-    //   色相/氛围拖动（content 仅微染色）不触发重建，保持 P7 缓存收益。
-    int themeKey = static_cast<int>(PinkXP::getCurrentThemeId()) * 100;
-    if (PinkXP::isCustomThemeActive())
-        themeKey += static_cast<int>(PinkXP::getCurrentThemeSpec().brightness);
-    // 视觉风格与背景模式改变画布背景 → 一并并入 key
-    themeKey += static_cast<int>(PinkXP::getCurrentSkin()) * 10000;
-    themeKey += static_cast<int>(PinkXP::getBackdropMode()) * 100000;
+    // 缓存 key 直接绑定外观代次（主题 / 皮肤 / 背景模式 / 自定义参数任一变化即 +1），
+    //   避免自定义主题调节 bgTint / neon / Surface 覆盖时画布背景残留旧缓存。
+    const int themeKey = static_cast<int> (PinkXP::getAppearanceGeneration());
 
     if (! canvasBgCacheDirty
         && canvasBgCache.isValid()
@@ -5589,18 +5582,10 @@ namespace
 
 namespace
 {
-    // 我的主题色票颜色：由 ThemeSpec 快速推导 accent 色（轻量，paint 帧可承受）
+    // 我的主题色票颜色：与 PaletteGenerator / HueRing 共用单一真源 computeAccentRgb
     juce::Colour quickAccentForSpec(const y2kpal::ThemeSpec& s)
     {
-        if (s.overrides[(int) y2kpal::Role::Accent].set)
-        {
-            const auto& c = s.overrides[(int) y2kpal::Role::Accent].rgb;
-            return juce::Colour(c.r, c.g, c.b);
-        }
-        const float L = (s.brightness == y2kpal::Brightness::Light) ? 0.575f
-                      : (s.brightness == y2kpal::Brightness::AutoMid) ? 0.72f : 0.74f;
-        const float C = 0.08f + 0.18f * s.vibe;
-        const auto c = y2kpal::okLchToRgb8(y2kpal::gamutClamp({ L, C, s.hue }));
+        const auto c = y2kpal::computeAccentRgb(s);
         return juce::Colour(c.r, c.g, c.b);
     }
 }
@@ -5827,10 +5812,9 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
         const auto prev = getPreviewBounds();
         if (prev.getX() < getWidth() && prev.getRight() > 0)
         {
-            const auto& th      = PinkXP::getCurrentTheme();
-            const bool isCustom = PinkXP::isCustomThemeActive();
-            const auto colA     = isCustom ? PinkXP::getCustomPrimary()   : th.swatch;
-            const auto colB     = isCustom ? PinkXP::getCustomSecondary() : th.hl;
+            const auto& th  = PinkXP::getCurrentTheme();
+            const auto colA = th.swatch;
+            const auto colB = th.hl;
 
             if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {

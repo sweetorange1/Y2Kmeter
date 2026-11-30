@@ -149,21 +149,30 @@ namespace y2k::meter
                 }
                 else if (isNeon)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.18f));
+                    const auto ruleCol = isDark ? PinkXP::sel
+                                                : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 2.8f);
+                    g.setColour (ruleCol.withAlpha (0.18f));
                     g.fillRect (inner.getX(), ruleY - 1, inner.getWidth(), 3);
-                    g.setColour (PinkXP::sel.withAlpha (0.58f));
+                    g.setColour (ruleCol.withAlpha (0.58f));
                     g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
                 }
                 else if (isCrt)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.42f));
+                    const auto ruleCol = isDark ? PinkXP::sel
+                                                : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 2.8f);
+                    g.setColour (ruleCol.withAlpha (0.42f));
                     g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
                 }
             }
         }
 
-        g.setColour (PinkXP::pink600.interpolatedWith (juce::Colour (0xffffffff),
-                                                       juce::jlimit (0.0f, 1.0f, flash) * 0.65f));
+        const bool isDarkCard  = PinkXP::content.getPerceivedBrightness() < 0.48f;
+        const auto baseNumCol  = PinkXP::Craft::readableAccentOn (PinkXP::pink600, PinkXP::content, 4.5f);
+        const auto flashTarget = isDarkCard
+                                     ? juce::Colour (0xffffffff)
+                                     : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 4.5f);
+        g.setColour (baseNumCol.interpolatedWith (flashTarget,
+                                                  juce::jlimit (0.0f, 1.0f, flash) * (isDarkCard ? 0.60f : 0.45f)));
         g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (20.0f, juce::Font::bold),
                                             (float) juce::jmax (10, inner.getHeight())));
         const juce::String numStr = (v <= -60.0f) ? juce::String ("-144") : juce::String (v, 1);
@@ -233,7 +242,7 @@ namespace y2k::meter
                 }
                 else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
                 {
-                    g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.58f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.55f));
                     g.fillRect (peakRect.getX() + 1, peakRect.getY(), juce::jmax (1, peakRect.getWidth() - 2), 1);
                 }
             }
@@ -243,7 +252,7 @@ namespace y2k::meter
                 if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
                     || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
                 {
-                    g.setColour (peakCol.interpolatedWith (juce::Colours::white, 0.55f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (peakCol, 0.50f));
                     g.fillRect (peakRect.getX(), peakRect.getY(), peakRect.getWidth(), 1);
                 }
             }

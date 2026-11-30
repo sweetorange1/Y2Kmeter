@@ -330,5 +330,42 @@ namespace PinkXP
         //   · Neon：微弱强调色内沿辉光
         //   · Pixel XP / Chrome / Modern / Green Screen：严格 no-op
         void drawCanvasFinishOverlay (juce::Graphics& g, juce::Rectangle<int> r);
+
+        // ---- 跨模块统一语义配色原语（浅色 / 高荧光自适应，消除各模块拷贝分叉）----
+
+        // 坐标轴刻度标签 / 悬浮徽章统一配色三元组
+        struct AxisBadgeStyle
+        {
+            juce::Colour fill;
+            juce::Colour border;
+            juce::Colour text;
+        };
+
+        // 统一面板内容底色 / GL 领口底色（与视觉风格及主题明暗极性严格对齐）：
+        //   · Pixel XP：PinkXP::btnFace；
+        //   · 其余风格：取与 PinkXP::content 同极性的 PinkXP::face（若手动覆盖导致极性分裂则自动回退）；
+        //   · Neon / CRT 仅在暗色主题下轻压暗，浅色主题绝不向纯黑压出灰黑底框。
+        juce::Colour panelSurfaceColour() noexcept;
+
+        // 按当前视觉风格填充模块内容底板（Chrome 拉丝渐变 / Glass 柔光渐变 / 其余取 panelSurfaceColour()）。
+        //   透明背景模式自动跳过；绿幕模式填 chromaKeyGreen。
+        void fillPanelSurface (juce::Graphics& g, juce::Rectangle<int> bounds);
+
+        // 依据实际承载面 canvasBg 的明暗与当前 SkinTokens 统一派生刻度/轴标/悬浮徽章配色：
+        //   · 浅色画布（含 Neon / CRT 全部 6 种皮肤）：绝不向纯黑压暗 44%~52%，
+        //     改为浅色微调底 + 高对比边框 + readableInkOn；
+        //   · 深色画布：深邃通透暗底 + 清晰边框 + readableInkOn。
+        AxisBadgeStyle axisBadgeColours (juce::Colour canvasBg, float alphaScale = 1.0f) noexcept;
+
+        // 自适应霓虹 / 荧光亮芯：中亮度主色按 maxWhiteMix 向白提亮营造灯丝感；
+        //   高明度荧光色（如 Jungle #39FF14 / #FEFC00 / #00FFFF）自动收敛混白比，避免洗白。
+        juce::Colour adaptiveNeonCore (juce::Colour base, float maxWhiteMix = 0.45f) noexcept;
+
+        // 确保强调色 / 读数色（如 PinkXP::sel / PinkXP::pink600）在指定底色 surface 上
+        //   满足最低 WCAG 对比度（默认 4.5:1；刻度线/边框可传 3.0:1）；
+        //   已达标原样返回，不足时沿同色相/可读墨色方向平滑收敛。
+        juce::Colour readableAccentOn (juce::Colour accent,
+                                       juce::Colour surface,
+                                       float minContrast = 4.5f) noexcept;
     }
 }

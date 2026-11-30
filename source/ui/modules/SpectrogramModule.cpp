@@ -567,17 +567,11 @@ void SpectrogramModule::ensureGrid (int canvasW, int canvasH)
 // ----------------------------------------------------------
 void SpectrogramModule::refreshSpectrogramColours()
 {
-    if (PinkXP::isCustomThemeActive())
-    {
-        spectrogramBaseColour_   = PinkXP::getCustomSecondary();
-        spectrogramAccentColour_ = PinkXP::getCustomPrimary();
-    }
-    else
-    {
-        const auto& theme = PinkXP::getCurrentTheme();
-        spectrogramBaseColour_   = theme.content;
-        spectrogramAccentColour_ = theme.swatch;
-    }
+    // 单一真相来源（SSOT）：内置预设与自定义主题统一取 PinkXP::getCurrentTheme()，
+    //   避免自定义主题走 getCustomSecondary()(=desktop) 导致浅画布预设保存后反黑漂移。
+    const auto& theme = PinkXP::getCurrentTheme();
+    spectrogramBaseColour_   = theme.content;
+    spectrogramAccentColour_ = theme.swatch;
 }
 
 bool SpectrogramModule::syncAppearanceIfChanged()
@@ -680,24 +674,8 @@ juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
                 break;
         }
 
-        // 增强版 Theme 多段主题色阶：
-        //   · 自定义主题：content → chartRamp 全色谱 → 极高能量轻度提亮至 hl
-        //   · 预设主题：区分深底/浅底做 5 段感知平滑色阶，既有层次又有峰值高光
-        if (PinkXP::isCustomThemeActive())
-        {
-            constexpr float kBlendIn  = 0.12f;
-            constexpr float kBloomOut = 0.90f;
-            if (t < kBlendIn)
-                return PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[0], t / kBlendIn);
-            if (t <= kBloomOut)
-                return PinkXP::sampleChartRamp ((t - kBlendIn) / (kBloomOut - kBlendIn));
-            const auto peakTarget = (PinkXP::content.getPerceivedBrightness() > 0.55f)
-                                        ? PinkXP::ink
-                                        : PinkXP::hl;
-            return PinkXP::interpolateOkLab (PinkXP::sampleChartRamp (1.0f), peakTarget,
-                                             (t - kBloomOut) / (1.0f - kBloomOut) * 0.65f);
-        }
-
+        // 统一 Theme 多段主题色阶（内置预设与自定义主题共用同一公式，保证保存零漂移）：
+        //   区分深底/浅底做 5 段感知平滑色阶，既有层次又有峰值高光。
         const bool lightBase = spectrogramBaseColour_.getPerceivedBrightness() > 0.55f;
         if (lightBase)
         {
@@ -933,15 +911,12 @@ void SpectrogramModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
 
 void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
     const bool chromaHidden = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
     if (! (chromaHidden && PinkXP::isTransparentBackdrop()))
     {
         g.setColour (chromaHidden
                          ? PinkXP::chromaKeyGreen()
-                         : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                ? PinkXP::btnFace
-                                : PinkXP::face));
+                         : PinkXP::Craft::panelSurfaceColour());
         g.fillRect (contentBounds);
     }
 
@@ -1499,10 +1474,15 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
     const bool  isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool  isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool  isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+    const juce::Colour effCanvasBg = (colourScheme == ColourScheme::Theme)
+                                         ? spectrogramBaseColour_
+                                         : juce::Colour (0xff0c0a14);
     const juce::Colour gridBaseCol = isNeon
-        ? PinkXP::sel.interpolatedWith (darkBg ? juce::Colours::white : PinkXP::ink, 0.30f).withAlpha (0.78f)
+        ? (darkBg ? PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.30f)
+                  : PinkXP::Craft::readableAccentOn (PinkXP::sel, effCanvasBg, 3.0f)).withAlpha (0.78f)
         : isCrt
-            ? PinkXP::sel.interpolatedWith (darkBg ? juce::Colours::white : PinkXP::ink, 0.25f).withAlpha (0.76f)
+            ? (darkBg ? PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.25f)
+                      : PinkXP::Craft::readableAccentOn (PinkXP::sel, effCanvasBg, 3.0f)).withAlpha (0.76f)
             : darkBg
                 ? (isChrome ? PinkXP::hl.interpolatedWith (juce::Colours::white, 0.55f).withAlpha (0.62f)
                    : isGlass ? juce::Colours::white.withAlpha (0.48f)
@@ -1511,54 +1491,10 @@ void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> 
                    : isGlass ? PinkXP::ink.withAlpha (0.48f)
                              : PinkXP::ink.withAlpha (isModern ? 0.55f : 0.65f));
 
-    juce::Colour badgeFill;
-    juce::Colour badgeBorder;
-    if (isNeon)
-    {
-        badgeFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.52f).withAlpha (0.90f);
-        badgeBorder = PinkXP::sel.withAlpha (0.86f);
-    }
-    else if (isCrt)
-    {
-        badgeFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.45f).withAlpha (0.92f);
-        badgeBorder = PinkXP::sel.withAlpha (0.86f);
-    }
-    else if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-    {
-        badgeFill   = darkBg ? juce::Colour (0xd80c0a14) : PinkXP::btnFace.withAlpha (0.92f);
-        badgeBorder = darkBg ? PinkXP::pink300.withAlpha (0.78f) : PinkXP::dark.withAlpha (0.85f);
-    }
-    else if (isChrome)
-    {
-        badgeFill   = darkBg
-                          ? PinkXP::face.interpolatedWith (juce::Colour (0xff1a1d24), 0.52f).withAlpha (0.90f)
-                          : PinkXP::face.interpolatedWith (PinkXP::hl, 0.28f).withAlpha (0.92f);
-        badgeBorder = darkBg
-                          ? PinkXP::hl.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.36f)
-                          : PinkXP::dark.withAlpha (0.48f);
-    }
-    else if (isGlass)
-    {
-        badgeFill   = darkBg
-                          ? juce::Colour (0xb2161c28)
-                          : PinkXP::face.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.82f);
-        badgeBorder = darkBg
-                          ? juce::Colours::white.withAlpha (0.30f)
-                          : PinkXP::dark.withAlpha (0.24f);
-    }
-    else if (isModern)
-    {
-        badgeFill   = darkBg ? juce::Colour (0xb8101218)
-                             : PinkXP::content.interpolatedWith (PinkXP::face, 0.48f).withAlpha (0.88f);
-        badgeBorder = darkBg ? juce::Colours::white.withAlpha (0.16f)
-                             : PinkXP::skinHairlineOn (PinkXP::face, 0.22f);
-    }
-    else
-    {
-        badgeFill   = darkBg ? juce::Colour (0xc8101018) : PinkXP::face.withAlpha (0.86f);
-        badgeBorder = darkBg ? juce::Colours::white.withAlpha (0.24f) : PinkXP::dark.withAlpha (0.30f);
-    }
-    const juce::Colour badgeText = PinkXP::readableInkOn (badgeFill.withAlpha (1.0f));
+    const auto badge = PinkXP::Craft::axisBadgeColours (effCanvasBg);
+    const juce::Colour badgeFill   = badge.fill;
+    const juce::Colour badgeBorder = badge.border;
+    const juce::Colour badgeText   = badge.text;
     const float labelPt = isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
     g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));

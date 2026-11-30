@@ -845,51 +845,7 @@ std::vector<juce::Rectangle<int>> SystemMonitorModule::gridTiles (juce::Rectangl
 void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isGreenScreenBackdrop())
-    {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (contentBounds);
-    }
-    else if (! PinkXP::isTransparentBackdrop())
-    {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                     ? (isDark ? 0.16f : 0.07f)
-                                     : (isDark ? 0.10f : 0.03f);
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-            g.fillRect (contentBounds);
-        }
-        else
-        {
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-            g.fillRect (contentBounds);
-        }
-    }
+    PinkXP::Craft::fillPanelSurface (g, contentBounds);
 
     auto area = contentBounds.reduced (4);
     if (area.getWidth() < 24 || area.getHeight() < 16)
@@ -915,7 +871,7 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
     const auto views = buildViews();
     if (views.empty())
     {
-        g.setColour (PinkXP::ink.withAlpha (0.45f));
+        g.setColour (PinkXP::readableInkOn (PinkXP::content).withAlpha (0.50f));
         drawFitted (g, y2k::tr ("Nothing selected - open the gear menu"), area,
                     juce::Justification::centred, 11.0f, 7.0f, juce::Font::plain);
         PinkXP::Craft::drawCanvasFinishOverlay (g, canvasInner);
@@ -948,7 +904,7 @@ void SystemMonitorModule::paintInfoBar (juce::Graphics& g, juce::Rectangle<int> 
     if (parts.isEmpty())
         parts.add (y2k::tr ("Collecting system info..."));
 
-    g.setColour (PinkXP::ink.withAlpha (0.55f));
+    g.setColour (PinkXP::readableInkOn (PinkXP::content).withAlpha (0.58f));
     drawFitted (g, parts.joinIntoString ("  |  "), area, juce::Justification::centredLeft,
                 (float) area.getHeight() - 1.0f, 6.5f, juce::Font::plain);
 
@@ -1197,16 +1153,19 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
         const bool  isGlassTile  = (tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
         const bool  isNeonTile   = (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube);
         const bool  isCrtTile    = (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.45f;
-        const auto cardFill = isChromeTile
-                                  ? PinkXP::content.interpolatedWith (PinkXP::face, 0.42f)
-                              : isNeonTile
-                                  ? PinkXP::content.interpolatedWith (juce::Colours::black, isDarkContent ? 0.16f : 0.06f)
-                              : isCrtTile
-                                  ? PinkXP::content
-                              : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
-                                  ? PinkXP::content.interpolatedWith (PinkXP::face, 0.36f)
-                                  : PinkXP::content.interpolatedWith (PinkXP::btnFace, 0.25f);
+        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
+        const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
+        const auto  cardFill      = isChromeTile
+                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.42f)
+                                    : isNeonTile
+                                        ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                         : PinkXP::content.interpolatedWith (panelSurf, 0.25f))
+                                    : isCrtTile
+                                        ? PinkXP::content
+                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio || isGlassTile)
+                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.36f)
+                                        : PinkXP::content.interpolatedWith (panelSurf, 0.25f);
+        const auto  cardInk       = PinkXP::readableInkOn (cardFill);
         PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
 
         auto inner = tile.reduced (5, 4);
@@ -1215,7 +1174,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
 
         const int labelH = juce::jlimit (8, 13, inner.getHeight() / 6);
         auto labelRow = inner.removeFromTop (labelH);
-        g.setColour (PinkXP::ink.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.78f : 0.65f));
+        g.setColour (cardInk.withAlpha ((isChromeTile || isNeonTile || isCrtTile) ? 0.80f : 0.68f));
         drawFitted (g, y2k::tr (v.label), labelRow, juce::Justification::centredLeft,
                     (float) labelH, 6.0f, juce::Font::bold);
         if (! tileTokens.isChromaKey && inner.getHeight() >= 54)
@@ -1232,12 +1191,12 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             }
             else if (isNeonTile)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.45f));
+                g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.48f));
                 g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
             }
             else if (isCrtTile)
             {
-                g.setColour (PinkXP::sel.withAlpha (0.36f));
+                g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, cardFill, 2.5f).withAlpha (0.40f));
                 g.fillRect (inner.getX(), ruleY, inner.getWidth(), 1);
             }
         }
@@ -1266,7 +1225,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
 
             if (! subRow.isEmpty())
             {
-                g.setColour (PinkXP::ink.withAlpha (0.5f));
+                g.setColour (cardInk.withAlpha (0.55f));
                 drawFitted (g, v.sub, subRow, juce::Justification::centred, (float) subH, 6.0f, juce::Font::plain);
             }
 
@@ -1321,7 +1280,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             const juce::Rectangle<int> valueRect ((int) (c.x - inner2 * 0.82f), (int) (c.y - inner2 * 0.42f),
                                                   (int) (inner2 * 1.64f), (int) (inner2 * 0.84f));
 
-            g.setColour (v.available ? PinkXP::ink : PinkXP::ink.withAlpha (0.35f));
+            g.setColour (v.available ? cardInk : cardInk.withAlpha (0.38f));
             drawFitted (g, v.value, valueRect, juce::Justification::centred,
                         inner2 * 0.62f, 6.0f, juce::Font::bold);
         }
@@ -1332,7 +1291,7 @@ void SystemMonitorModule::paintCards (juce::Graphics& g, juce::Rectangle<int> ar
             const int subH = v.sub.isNotEmpty() ? juce::jlimit (8, 12, side.getHeight() / 4) : 0;
             if (subH > 0)
             {
-                g.setColour (PinkXP::ink.withAlpha (0.55f));
+                g.setColour (cardInk.withAlpha (0.58f));
                 drawFitted (g, v.sub, side.removeFromTop (subH), juce::Justification::centredLeft,
                             (float) subH, 6.0f, juce::Font::plain);
                 side.removeFromTop (3);
@@ -1368,6 +1327,7 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
     const int labelW = juce::jlimit (30, 84, area.getWidth() / 5);
     const int valueW = juce::jlimit (36, 96, area.getWidth() / 5);
 
+    const auto barInk = PinkXP::readableInkOn (PinkXP::content);
     for (const auto& v : views)
     {
         if (area.getHeight() < rowH)
@@ -1377,11 +1337,11 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
         area.removeFromTop (gap);
         hitTiles.emplace_back (v.item, row);
 
-        g.setColour (PinkXP::ink.withAlpha (0.7f));
+        g.setColour (barInk.withAlpha (0.72f));
         drawFitted (g, y2k::tr (v.label), row.removeFromLeft (labelW), juce::Justification::centredLeft,
                     juce::jmin (12.0f, (float) rowH * 0.7f), 6.0f, juce::Font::bold);
 
-        g.setColour (v.available ? PinkXP::ink : PinkXP::ink.withAlpha (0.35f));
+        g.setColour (v.available ? barInk : barInk.withAlpha (0.38f));
         drawFitted (g, v.value, row.removeFromRight (valueW), juce::Justification::centredRight,
                     juce::jmin (14.0f, (float) rowH * 0.8f), 6.0f, juce::Font::bold);
         row.removeFromRight (6);
@@ -1411,14 +1371,14 @@ void SystemMonitorModule::paintBars (juce::Graphics& g, juce::Rectangle<int> are
 
         if (! v.available)
         {
-            g.setColour (PinkXP::ink.withAlpha (0.4f));
+            g.setColour (barInk.withAlpha (0.42f));
             drawFitted (g, y2k::tr ("not available"), bar, juce::Justification::centred,
                         (float) barH, 6.0f, juce::Font::plain);
         }
 
         if (withSub)
         {
-            g.setColour (PinkXP::ink.withAlpha (0.5f));
+            g.setColour (barInk.withAlpha (0.54f));
             drawFitted (g, v.sub, subArea, juce::Justification::centredLeft,
                         (float) subArea.getHeight(), 6.0f, juce::Font::plain);
         }
@@ -1446,18 +1406,21 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
         const auto tile = tiles[i];
         hitTiles.emplace_back (v.item, tile);
 
-        const auto& tileTokens = PinkXP::getSkinTokens();
-        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.45f;
-        const auto cardFill = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-                                  ? PinkXP::content.interpolatedWith (PinkXP::face, 0.40f)
-                              : (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                  ? PinkXP::content.interpolatedWith (juce::Colours::black, isDarkContent ? 0.16f : 0.06f)
-                              : (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-                                  ? PinkXP::content
-                              : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                 || tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                                  ? PinkXP::content.interpolatedWith (PinkXP::face, 0.30f)
-                                  : PinkXP::content.interpolatedWith (PinkXP::btnFace, 0.16f);
+        const auto& tileTokens    = PinkXP::getSkinTokens();
+        const bool  isDarkContent = PinkXP::content.getPerceivedBrightness() < 0.48f;
+        const auto  panelSurf     = PinkXP::Craft::panelSurfaceColour();
+        const auto  cardFill      = (tileTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.40f)
+                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::neonTube)
+                                        ? (isDarkContent ? PinkXP::content.interpolatedWith (juce::Colours::black, 0.14f)
+                                                         : PinkXP::content.interpolatedWith (panelSurf, 0.22f))
+                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                                        ? PinkXP::content
+                                    : (tileTokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                                       || tileTokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                        ? PinkXP::content.interpolatedWith (panelSurf, 0.30f)
+                                        : PinkXP::content.interpolatedWith (panelSurf, 0.16f);
+        const auto  cardInk       = PinkXP::readableInkOn (cardFill);
         PinkXP::Craft::drawPanelWell (g, tile, cardFill, PinkXP::WellKind::card);
 
         auto inner = tile.reduced (4, 3);
@@ -1469,11 +1432,11 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
         inner.removeFromTop (2);
 
         const int valueW = juce::jmax (head.getWidth() / 2, 24);
-        g.setColour (v.available ? PinkXP::ink : PinkXP::ink.withAlpha (0.35f));
+        g.setColour (v.available ? cardInk : cardInk.withAlpha (0.38f));
         drawFitted (g, v.value, head.removeFromRight (valueW), juce::Justification::centredRight,
                     (float) headH, 6.0f, juce::Font::bold);
 
-        g.setColour (PinkXP::ink.withAlpha (0.65f));
+        g.setColour (cardInk.withAlpha (0.68f));
         drawFitted (g, y2k::tr (v.label), head, juce::Justification::centredLeft,
                     (float) headH, 6.0f, juce::Font::bold);
 
@@ -1483,7 +1446,7 @@ void SystemMonitorModule::paintGraphs (juce::Graphics& g, juce::Rectangle<int> a
         {
             const int subH = juce::jlimit (7, 10, inner.getHeight() / 6);
             auto subArea = inner.removeFromBottom (subH + 2).reduced (2, 1);
-            g.setColour (PinkXP::ink.withAlpha (0.5f));
+            g.setColour (cardInk.withAlpha (0.54f));
             drawFitted (g, v.sub, subArea, juce::Justification::centredLeft, (float) subH, 6.0f, juce::Font::plain);
         }
     }
@@ -1556,12 +1519,15 @@ void SystemMonitorModule::paintCompact (juce::Graphics& g, juce::Rectangle<int> 
 
             const int lw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (fLabel, t.label + " "));
 
+            const auto compactInk = PinkXP::readableInkOn (PinkXP::content);
+            const bool isDarkCanvas = PinkXP::content.getPerceivedBrightness() < 0.48f;
+
             g.setFont (fLabel);
-            g.setColour (PinkXP::ink.withAlpha (0.55f));
+            g.setColour (compactInk.withAlpha (0.58f));
             g.drawText (t.label, cell.withWidth (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
 
             g.setFont (fValue);
-            g.setColour (v.available ? PinkXP::ink : PinkXP::ink.withAlpha (0.35f));
+            g.setColour (v.available ? compactInk : compactInk.withAlpha (0.38f));
             g.drawText (v.value, cell.withTrimmedLeft (lw).withHeight ((int) fh), juce::Justification::centredLeft, false);
 
             const auto bar = juce::Rectangle<int> (cell.getX(), cell.getY() + (int) fh + 1, cell.getWidth(), barH);
@@ -1570,23 +1536,23 @@ void SystemMonitorModule::paintCompact (juce::Graphics& g, juce::Rectangle<int> 
             {
                 if (barTokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
                 {
-                    const bool isDark = PinkXP::content.getPerceivedBrightness() < 0.45f;
-                    g.setColour (PinkXP::dark.withAlpha (isDark ? 0.46f : 0.22f));
+                    g.setColour (PinkXP::dark.withAlpha (isDarkCanvas ? 0.46f : 0.22f));
                     g.fillRect (bar);
                 }
                 else if (barTokens.frameStyle == PinkXP::FrameStyle::neonTube)
                 {
-                    g.setColour (juce::Colours::black.withAlpha (0.40f));
+                    g.setColour (isDarkCanvas ? juce::Colours::black.withAlpha (0.40f)
+                                              : compactInk.withAlpha (0.14f));
                     g.fillRect (bar);
                 }
                 else if (barTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.20f));
+                    g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 2.5f).withAlpha (0.22f));
                     g.fillRect (bar);
                 }
                 else
                 {
-                    g.setColour (PinkXP::ink.withAlpha (0.10f));
+                    g.setColour (compactInk.withAlpha (0.12f));
                     const float rad = juce::jmin (barTokens.barCellRadius, (float) barH * 0.45f);
                     if (rad > 0.5f) g.fillRoundedRectangle (bar.toFloat(), rad);
                     else            g.fillRect (bar);

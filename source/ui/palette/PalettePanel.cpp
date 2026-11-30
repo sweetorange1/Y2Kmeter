@@ -39,21 +39,25 @@ namespace
         return PinkXP::getFont(10.0f, juce::Font::bold);
     }
 
-    // 标题图标候选（UTF-8 转义字节 + fromUTF8，与 PinkXPStyle 主题图标同路径；
-    //   直接字面量在本项目的像素字体渲染链下会乱码）
-    const char* kTitleIcons[] = {
-        "\xe2\x99\xa1",   // ♡
-        "\xe2\x98\x85",   // ★
-        "\xe2\x97\x86",   // ◆
-        "\xe2\x97\x8f",   // ●
-        "\xe2\x9c\xa6",   // ✦
-        "\xe2\x8c\x81",   // ⌁
-        "\xe2\x99\xa5",   // ♥
-        "\xe2\x96\xb2"    // ▲
+    // 标题图标候选（12 个，与 PinkXPStyle::kTitleIconCandidates 严格同序；UTF-8 转义字节）
+    const char* kTitleIcons[y2kpal::kTitleIconCount] = {
+        "\xe2\x99\xa1",   // 0: ♡
+        "\xe2\x98\x85",   // 1: ★
+        "\xe2\x97\x86",   // 2: ◆
+        "\xe2\x97\x8f",   // 3: ●
+        "\xe2\x9c\xa6",   // 4: ✦
+        "\xe2\x8c\x81",   // 5: ⌁
+        "\xe2\x99\xa5",   // 6: ♥
+        "\xe2\x96\xb2",   // 7: ▲
+        "\xe2\x97\x8e",   // 8: ◎
+        "\xe2\x96\xa0",   // 9: ■
+        "\xe2\x97\x8b",   // 10: ○
+        "\xe2\x9c\xbf"    // 11: ✿
     };
     const char* kPatternNames[] = { "Checker", "Pixel Stars", "Scan Grid", "Big Dots",
                                     "Bubbles", "Diag Stripes", "Hearts",
                                     "Zigzag", "Cross Hatch", "Flower Dots" };
+    const char* kPatternTintNames[y2kpal::kPatternTintCount] = { "Subtle", "Tinted", "Neon", "Dual" };
     const char* kHarmonySymbols[] = { "M", "A", "C", "S", "T" };
     const char* kHarmonyNames[]  = { "Mono", "Analogous", "Complementary", "Split", "Triad" };
 
@@ -82,18 +86,16 @@ void HueRing::rebuildRing(int w, int h, float scale)
     const float rOuter = (float) juce::jmin(pw, ph) * 0.5f - 4.0f * scale;
     const float rInner = rOuter - 14.0f * scale;
 
-    // 环颜色 = 该色相在当前明暗/vibe 下的 accent（与 PaletteGenerator 一致，所见即所得）
-    const float accentL = (brightness_ == 1) ? 0.575f : (brightness_ == 2 ? 0.72f : 0.74f);
-    const float accentC = 0.06f + 0.11f * vibe_;
+    // 环颜色 = 该色相在当前明暗/vibe/neon 下的强调色（单一真源 computeAccentRgbForParams，所见即所得）
+    const auto bMode = static_cast<y2kpal::Brightness>(brightness_);
 
-    // 环颜色只取决于角度（色相），预计算 720 阶查表，避免逐像素 OKLCH 转换
-    constexpr int kTable = 720;
+    // 环颜色只取决于角度（色相），预计算 360 阶查表，避免逐像素 OKLCH/cusp 计算
+    constexpr int kTable = 360;
     std::array<y2kpal::Rgb8, kTable> tab;
     for (int i = 0; i < kTable; ++i)
     {
         const float hueDeg = 360.0f * (float) i / (float) kTable;
-        tab[(size_t) i] = y2kpal::okLchToRgb8(
-            y2kpal::gamutClamp({ accentL, accentC, hueDeg }));
+        tab[(size_t) i] = y2kpal::computeAccentRgbForParams(hueDeg, bMode, vibe_, neon_);
     }
 
     constexpr float kPi = 3.14159265358979323846f;
@@ -162,13 +164,12 @@ void HueRing::paint(juce::Graphics& g)
     g.drawEllipse(cx - rOuter, cy - rOuter, rOuter * 2, rOuter * 2, 1.0f);
     g.drawEllipse(cx - rInner, cy - rInner, rInner * 2, rInner * 2, 1.0f);
 
-    const float accentL = (brightness_ == 1) ? 0.575f : (brightness_ == 2 ? 0.72f : 0.74f);
-    const float accentC = 0.06f + 0.11f * vibe_;
-    const y2kpal::Rgb8 accentNow = y2kpal::okLchToRgb8(
-        y2kpal::gamutClamp({ accentL, accentC, hue_ }));
-    g.setColour(juce::Colour(accentNow.r, accentNow.g, accentNow.b));
+    const y2kpal::Rgb8 accentNow = y2kpal::computeAccentRgbForParams(
+        hue_, static_cast<y2kpal::Brightness>(brightness_), vibe_, neon_);
+    const juce::Colour centerCol(accentNow.r, accentNow.g, accentNow.b);
+    g.setColour(centerCol);
     g.fillEllipse((float) cx - 10.0f, (float) cy - 10.0f, 20.0f, 20.0f);
-    g.setColour(PinkXP::ink);
+    g.setColour(PinkXP::readableInkOn(centerCol));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
     g.drawText(y2k::tr (juce::String((int) std::lroundf(hue_))), cx - 12, cy - 8, 24, 16,
                juce::Justification::centred, false);
@@ -731,9 +732,8 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override
     {
-        // 桌面纹理下拉菜单（PopupMenu 独立顶层窗）展开期间，点击菜单项会落在面板矩形之外
-        //   （尤其悬浮态走 Desktop 全局监听），先放行由 ComboBox 完成选择/收起，不误关调色工作台。
-        if (owner_.patternCombo_.isPopupActive())
+        // 桌面纹理 / 纹理配色下拉菜单展开期间，点击菜单项会落在面板矩形之外，先放行不误关调色工作台
+        if (owner_.patternCombo_.isPopupActive() || owner_.patternTintCombo_.isPopupActive())
             return;
 
         if (!owner_.getScreenBounds().contains(e.getScreenPosition()))
@@ -755,20 +755,37 @@ PalettePanel::PalettePanel()
 
     // ---- 色相环 ----
     hueRing_ = std::make_unique<HueRing>();
-    // 色相环拖动：拖动中只更新面板内预览（色环/预览卡/角色行），
-    //   松手才把主题提交给工作区——避免拖动期间每帧重烘焙桌面纹理。
+    // 色相环拖动：自动解除 Accent/OnAccent/Accent2 手动覆盖（确保从 Starlight / Cyber Lilac /
+    //   Win XP Luna 或旧版自定义存档进入时，拖动色环立刻改变主窗与所有模块抬头颜色），
+    //   并以 ~30Hz 节流实时同步到工作区，松手立即刷新最终帧。
     hueRing_->onHueDragStart = [this] { hueDragging_ = true; };
     hueRing_->onHueChanged = [this](float h)
     {
         spec_.hue = h;
-        regenerateAndRefresh();
-        if (!hueDragging_)
-            applyCurrentSpec();
+        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
+        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
+        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
+        // 若当前在纯灰阶主题（如 Void Grey / Paper Grey）下主动转动色环，自动唤醒彩度避免“转色环没反应”
+        if (spec_.vibe < 0.15f)
+        {
+            spec_.vibe = 1.0f;
+            vibeSlider_.setValue(spec_.vibe, juce::dontSendNotification);
+        }
+        if (hueDragging_)
+        {
+            liveApplyPending_ = true;
+            regenerateAndRefresh();
+        }
+        else
+        {
+            specChanged();
+        }
     };
     hueRing_->onHueDragEnd = [this]
     {
-        hueDragging_ = false;
-        applyCurrentSpec();
+        hueDragging_      = false;
+        liveApplyPending_ = false;
+        specChanged();
     };
     addAndMakeVisible(*hueRing_);
 
@@ -798,10 +815,12 @@ PalettePanel::PalettePanel()
     modeDarkBtn_.onClick  = [this, applyModeChange] { if (modeDarkBtn_.getToggleState())  applyModeChange (y2kpal::Brightness::Dark);  };
     modeLightBtn_.onClick = [this, applyModeChange] { if (modeLightBtn_.getToggleState()) applyModeChange (y2kpal::Brightness::Light); };
 
-    // ---- 氛围 / 背景染色滑条（R5）----
+    // ---- 氛围 / 荧光度 / 背景染色滑条 ----
     vibeLabel_.setText("Vibe", juce::dontSendNotification);
+    neonLabel_.setText("Neon", juce::dontSendNotification);
     tintLabel_.setText("Tint", juce::dontSendNotification);
-    for (auto* l : { &vibeLabel_, &tintLabel_, &modeLabel_, &harmonyLabel_, &patternLabel_, &iconLabel_ })
+    for (auto* l : { &vibeLabel_, &neonLabel_, &tintLabel_, &modeLabel_, &harmonyLabel_,
+                     &patternLabel_, &patternTintLabel_, &iconLabel_ })
     {
         l->setFont(PinkXP::getFont(10.0f, juce::Font::bold));
         addAndMakeVisible(*l);
@@ -809,46 +828,85 @@ PalettePanel::PalettePanel()
     modeLabel_.setText("Mode", juce::dontSendNotification);
     harmonyLabel_.setText("Harmony", juce::dontSendNotification);
     patternLabel_.setText("Desktop", juce::dontSendNotification);
+    patternTintLabel_.setText("Tone", juce::dontSendNotification);
     iconLabel_.setText("Icon", juce::dontSendNotification);
 
-    // 滑条拖动：与色相环一致——拖动中只刷新面板内预览，松手提交。
-    auto commitIfNotDragging = [this] { if (!sliderDragging_) applyCurrentSpec(); };
+    // 滑条拖动：拖动中 ~30Hz 实时刷新工作区，松手立即刷新最终帧；并自动解除冲突角色锁避免拖了无反应。
+    auto commitOrQueueSlider = [this]
+    {
+        if (sliderDragging_)
+        {
+            liveApplyPending_ = true;
+            regenerateAndRefresh();
+        }
+        else
+        {
+            specChanged();
+        }
+    };
 
     vibeSlider_.setRange(0.0, 2.0, 0.0);
     vibeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     vibeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    vibeSlider_.setTooltip("Chroma & saturation (0 = pure greyscale, 2 = maximum vividness)");
     vibeSlider_.onDragStart = [this] { sliderDragging_ = true; };
-    vibeSlider_.onValueChange = [this, commitIfNotDragging]
+    vibeSlider_.onValueChange = [this, commitOrQueueSlider]
     {
         spec_.vibe = (float) vibeSlider_.getValue();
-        regenerateAndRefresh();
-        commitIfNotDragging();
+        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
+        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
+        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
+        commitOrQueueSlider();
     };
     vibeSlider_.onDragEnd = [this]
     {
-        sliderDragging_ = false;
-        applyCurrentSpec();
+        sliderDragging_   = false;
+        liveApplyPending_ = false;
+        specChanged();
     };
     addAndMakeVisible(vibeSlider_);
+
+    neonSlider_.setRange(0.0, 1.0, 0.0);
+    neonSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+    neonSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    neonSlider_.setTooltip("Fluorescence / Neon punch: pushes colours toward sRGB gamut peak & deepens dark void");
+    neonSlider_.onDragStart = [this] { sliderDragging_ = true; };
+    neonSlider_.onValueChange = [this, commitOrQueueSlider]
+    {
+        spec_.neon = (float) neonSlider_.getValue();
+        spec_.overrides[(size_t) y2kpal::Role::Accent].set   = false;
+        spec_.overrides[(size_t) y2kpal::Role::OnAccent].set = false;
+        spec_.overrides[(size_t) y2kpal::Role::Accent2].set  = false;
+        commitOrQueueSlider();
+    };
+    neonSlider_.onDragEnd = [this]
+    {
+        sliderDragging_   = false;
+        liveApplyPending_ = false;
+        specChanged();
+    };
+    addAndMakeVisible(neonSlider_);
 
     tintSlider_.setRange(0.0, 2.0, 0.0);
     tintSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     tintSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    tintSlider_.setTooltip("Background hue tint (0 = neutral black/white, 2 = full colour tint)");
     tintSlider_.onDragStart = [this] { sliderDragging_ = true; };
-    tintSlider_.onValueChange = [this, commitIfNotDragging]
+    tintSlider_.onValueChange = [this, commitOrQueueSlider]
     {
         spec_.bgTint = (float) tintSlider_.getValue();
-        regenerateAndRefresh();
-        commitIfNotDragging();
+        spec_.overrides[(size_t) y2kpal::Role::Background].set = false;
+        commitOrQueueSlider();
     };
     tintSlider_.onDragEnd = [this]
     {
-        sliderDragging_ = false;
-        applyCurrentSpec();
+        sliderDragging_   = false;
+        liveApplyPending_ = false;
+        specChanged();
     };
     addAndMakeVisible(tintSlider_);
 
-    // ---- 和谐方式（R5，默认显示，用户决策）----
+    // ---- 和谐方式 ----
     for (int i = 0; i < 5; ++i)
     {
         harmonyBtns_[i].setButtonText(kHarmonySymbols[i]);
@@ -860,24 +918,37 @@ PalettePanel::PalettePanel()
             if (harmonyBtns_[i].getToggleState())
             {
                 spec_.harmony = (y2kpal::Harmony) i;
+                spec_.overrides[(size_t) y2kpal::Role::Accent2].set = false;
                 specChanged();
             }
         };
         addAndMakeVisible(harmonyBtns_[i]);
     }
 
-    // ---- 桌面纹理（R14）----
+    // ---- 桌面纹理 ----
     for (int i = 0; i < (int) (sizeof(kPatternNames) / sizeof(kPatternNames[0])); ++i)
         patternCombo_.addItem(kPatternNames[i], i + 1);
     patternCombo_.onChange = [this]
     {
         spec_.pattern = (y2kpal::Pattern) (patternCombo_.getSelectedId() - 1);
-        decorChanged();
+        specChanged();
     };
     addAndMakeVisible(patternCombo_);
 
-    // ---- 标题图标（R14：8 个候选）----
-    for (int i = 0; i < 8; ++i)
+    // ---- 纹理染色模式（Subtle / Tinted / Neon / Contrast）----
+    for (int i = 0; i < y2kpal::kPatternTintCount; ++i)
+        patternTintCombo_.addItem(kPatternTintNames[i], i + 1);
+    patternTintCombo_.setTooltip("Desktop pattern colour style: Subtle / Tinted / Neon glow / Contrast Accent 2");
+    patternTintCombo_.onChange = [this]
+    {
+        spec_.patternTint = (y2kpal::PatternTint) juce::jlimit(0, y2kpal::kPatternTintCount - 1,
+                                                               patternTintCombo_.getSelectedId() - 1);
+        specChanged();
+    };
+    addAndMakeVisible(patternTintCombo_);
+
+    // ---- 标题图标（12 个候选，覆盖全部官方预设图标）----
+    for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
     {
         iconBtns_[i].setButtonText(juce::String::fromUTF8(kTitleIcons[i]));
         iconBtns_[i].setClickingTogglesState(true);
@@ -887,8 +958,7 @@ PalettePanel::PalettePanel()
             if (iconBtns_[i].getToggleState())
             {
                 spec_.titleIcon = (uint8_t) i;
-                presetDecorIcon_ = i;
-                decorChanged();
+                specChanged();
             }
         };
         addAndMakeVisible(iconBtns_[i]);
@@ -1050,10 +1120,14 @@ PalettePanel::PalettePanel()
     {
         auto& lib = PinkXP::ThemeLibrary::instance();
         if (i < 0 || i >= lib.size()) return;
-        spec_ = lib.themes()[(size_t) i].spec;
+        const auto item = lib.themes()[(size_t) i];
+        spec_ = item.spec;
         loadSpecIntoUi(spec_);
+        // 先切换全局 PinkXP 配色再刷新徽章与提示字颜色，避免浅→深切换时取到旧浅底色
+        PinkXP::applyUserTheme(spec_, item.name);
+        patternCombo_.lookAndFeelChanged();
+        patternTintCombo_.lookAndFeelChanged();
         regenerateAndRefresh();
-        applyCurrentSpec();
     };
     myThemesList_.onRename = [this](int i)
     {
@@ -1144,6 +1218,9 @@ PalettePanel::PalettePanel()
     themeSubToken_ = PinkXP::subscribeThemeChanged([this]
     {
         refreshRoleRows();
+        refreshBadge();
+        patternCombo_.lookAndFeelChanged();
+        patternTintCombo_.lookAndFeelChanged();
         repaint();
     });
 
@@ -1151,7 +1228,7 @@ PalettePanel::PalettePanel()
     startTimerHz(60);
 
     // 所有成员创建完成后统一设置初始尺寸（触发首次 resized 布局）
-    setSize(660, 300);
+    setSize(660, 312);
 }
 
 PalettePanel::~PalettePanel()
@@ -1181,10 +1258,18 @@ void PalettePanel::timerCallback()
         }
     }
 
-    // 仅处理 toast 超时。主题应用已改为同步（生成器重算 <1ms，AC9），
-    //   旧 16ms Timer 节流链路存在断链风险（specDirty_ 置位后未消费）。
-    if (toastLabel_.isVisible()
-        && juce::Time::getMillisecondCounter() > toastUntil_)
+    // 拖动色环/滑条期间以 ~30Hz 节流实时把当前 spec 提交到工作区，
+    // 让主窗与所有模块抬头随色环旋转丝滑联动，同时避免 120Hz 拖动每帧重烘焙纹理。
+    const uint32 nowMs = juce::Time::getMillisecondCounter();
+    if (liveApplyPending_ && !compareHeld_ && (nowMs - lastLiveApplyMs_) >= 33u)
+    {
+        liveApplyPending_ = false;
+        lastLiveApplyMs_  = nowMs;
+        applySpecImmediately();
+        regenerateAndRefresh();
+    }
+
+    if (toastLabel_.isVisible() && nowMs > toastUntil_)
         toastLabel_.setVisible(false);
 }
 
@@ -1192,51 +1277,18 @@ void PalettePanel::applyCurrentSpec()      { applySpecImmediately(); }
 
 void PalettePanel::applySpecImmediately()
 {
-    // 任何走生成器的提交都意味着配色参数已改：退出"预设只改装饰"模式
-    presetDecorMode_ = false;
     if (compareHeld_) return;
     PinkXP::applyThemeFromSpec(spec_, "Custom");
 
     // ComboBox 内嵌 Label 不自动跟随 LnF —— 单独刷新面板内的下拉框，
     //   避免全局 sendLookAndFeelChange 递归整棵组件树（拖动卡顿源）。
     patternCombo_.lookAndFeelChanged();
-}
-
-void PalettePanel::decorChanged()
-{
-    // 官方预设 + 尚未改配色：只换纹理 / 图标，不重新生成配色（修复预设下跳色）
-    if (presetDecorMode_)
-    {
-        presetDecorDirty_ = true;
-        applyPresetDecorNow();
-        return;
-    }
-    specChanged();
-}
-
-void PalettePanel::applyPresetDecorNow()
-{
-    if (compareHeld_) return;
-    PinkXP::applyPresetDecor(spec_.pattern, presetDecorIcon_);
-    patternCombo_.lookAndFeelChanged();
-}
-
-void PalettePanel::syncIconButtonsForPreset()
-{
-    if (! presetDecorMode_ || presetDecorIcon_ >= 0)
-        return;
-    // 预设自带图标不在 8 个候选里（如 ◎ / ■ / ○）：不选中任何按钮，避免误导
-    if (PinkXP::titleIconIndexOf(PinkXP::getCurrentTheme().titleIconText) < 0)
-        for (auto& b : iconBtns_)
-            b.setToggleState(false, juce::dontSendNotification);
+    patternTintCombo_.lookAndFeelChanged();
 }
 
 void PalettePanel::specChanged()
 {
     // 顺序：先把 spec 写进 PinkXP 全局色，再重新生成 + 刷新行。
-    //   旧顺序（先 regenerateAndRefresh 再 applyCurrentSpec）会让 RoleRow 在
-    //   refresh 时读到上一套主题的 content/shdw/sel，导致输入框配色永远慢一拍
-    //   —— 这正是"切 Dark/Light 颜色不跟"的根因。
     applyCurrentSpec();
     regenerateAndRefresh();
 }
@@ -1247,7 +1299,7 @@ void PalettePanel::regenerateAndRefresh()
     refreshRoleRows();
     refreshBadge();
     previewCard_.repaint();
-    hueRing_->setContext(spec_.vibe, (int) spec_.brightness);
+    hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
     hueRing_->repaint();
 }
 
@@ -1257,11 +1309,9 @@ void PalettePanel::refreshRoleRows()
         if (roleRows_[(size_t) i] != nullptr)
             roleRows_[(size_t) i]->refresh(spec_, lastGen_);
 
-    // 命名输入栏同一条规则：底色跟随 Surface，文字按主题明暗黑/白
+    // 命名输入栏同一条规则：底色跟随 Surface，文字按实际画布明暗取高对比色
     {
-        const juce::Colour fg = (spec_.brightness == y2kpal::Brightness::Dark)
-                                  ? juce::Colours::white
-                                  : juce::Colours::black;
+        const juce::Colour fg = PinkXP::readableInkOn(PinkXP::content);
 
         nameEditor_.setColour(juce::TextEditor::backgroundColourId, PinkXP::content);
         nameEditor_.setColour(juce::TextEditor::textColourId, fg);
@@ -1278,12 +1328,19 @@ void PalettePanel::refreshRoleRows()
 void PalettePanel::refreshBadge()
 {
     const bool clean = lastGen_.notes.empty();
+    const bool darkBg = PinkXP::content.getPerceivedBrightness() < 0.48f;
     // ✓ / ⚠ 用转义字节 + fromUTF8（项目已验证的像素字体渲染路径）
     badgeLabel_.setText(juce::String::fromUTF8(clean ? "\xE2\x9C\x93 QUALITY"
                                                      : "\xE2\x9A\xA0 AUTO-FIXED"),
                         juce::dontSendNotification);
-    badgeLabel_.setColour(juce::Label::textColourId, clean ? juce::Colour(0xff2e7d32)
-                                                          : juce::Colour(0xffb26a00));
+    badgeLabel_.setColour(juce::Label::textColourId,
+                          clean ? (darkBg ? juce::Colour(0xff4ee46a) : juce::Colour(0xff2e7d32))
+                                : (darkBg ? juce::Colour(0xffffb74d) : juce::Colour(0xffb26a00)));
+    noteLabel_.setColour(juce::Label::textColourId, PinkXP::readableInkOn(PinkXP::content));
+    myThemesHint_.setColour(juce::Label::textColourId, PinkXP::readableInkOn(PinkXP::content));
+    toastLabel_.setColour(juce::Label::textColourId, PinkXP::readableInkOn(PinkXP::btnFace));
+    toastLabel_.setColour(juce::Label::backgroundColourId, PinkXP::btnFace);
+    toastLabel_.setColour(juce::Label::outlineColourId, PinkXP::shdw);
 
     juce::String tip = clean ? juce::String("All contrast guardrails pass (WCAG >= 4.5:1)")
                              : juce::String("Some values were auto-adjusted:");
@@ -1300,7 +1357,7 @@ void PalettePanel::refreshBadge()
 }
 
 // ==================================================
-// 随机（R4 表 / A7 精选库；用户决策：允许改变明暗）
+// 随机（新版高荧光 / 亚文化精选库）
 // ==================================================
 void PalettePanel::randomize()
 {
@@ -1310,11 +1367,17 @@ void PalettePanel::randomize()
     if (!spec_.lockHue)        spec_.hue = r.hue;
     if (!spec_.lockBrightness) spec_.brightness = r.brightness;
     if (!spec_.lockVibe)       spec_.vibe = r.vibe;
+    if (!spec_.lockBgTint)     spec_.bgTint = r.bgTint;
+    if (!spec_.lockNeon)       spec_.neon = r.neon;
     if (!spec_.lockHarmony)    spec_.harmony = r.harmony;
+    spec_.patternTint = r.patternTint;
+
+    // 清除旧手动覆盖，确保从带覆盖的预设（如 Starlight / Cyber Lilac）点随机能完整生效
+    for (auto& ov : spec_.overrides)
+        ov.set = false;
 
     loadSpecIntoUi(spec_);
-    regenerateAndRefresh();
-    applyCurrentSpec();
+    specChanged();
 }
 
 // ==================================================
@@ -1343,13 +1406,6 @@ void PalettePanel::exitCompare()
 {
     if (!compareHeld_) return;
     compareHeld_ = false;
-    if (presetDecorMode_)
-    {
-        // 预设只改装饰：未改过时 enterCompare 恢复的就是当前状态，无需再提交
-        if (presetDecorDirty_)
-            applyPresetDecorNow();
-        return;
-    }
     applySpecImmediately();
 }
 
@@ -1374,15 +1430,8 @@ void PalettePanel::revertToSnapshot()
     else
         restoreSnapshotPreset();
 
-    // 还原到预设起点 = 重新进入"预设只改装饰"模式
-    presetDecorMode_  = ! snapshot_.wasCustom;
-    presetDecorDirty_ = false;
-    presetDecorIcon_  = (snapshot_.decorActive && snapshot_.decorThemeId == snapshot_.themeId)
-                            ? snapshot_.decorIcon : -1;
-
     spec_ = snapshot_.spec;
     loadSpecIntoUi(spec_);
-    syncIconButtonsForPreset();
     regenerateAndRefresh();
 }
 
@@ -1441,14 +1490,13 @@ void PalettePanel::saveCurrentAsUserTheme()
 {
     auto& lib = PinkXP::ThemeLibrary::instance();
     const juce::String name = nextAutoThemeName();
+    const y2kpal::ThemeSpec savedSpec = spec_.quantized();
 
-    if (lib.saveTheme(name, spec_))
+    if (lib.saveTheme(name, savedSpec))
     {
-        // 应用为命名主题。颜色存档已独立：ThemeLibrary 内部会立即把主题库
-        //   写进用户级文件（Y2Kmeter.themeLibrary.xml），不再依赖
-        //   Standalone 退出时的 persistToSettings / 宿主工程状态。
-        PinkXP::applyUserTheme(spec_, name);
-        presetDecorMode_ = false;   // 已转为命名的生成器主题
+        // 应用为命名主题（SSOT 量化保存，逐像素零漂移）。
+        spec_ = savedSpec;
+        PinkXP::applyUserTheme(savedSpec, name);
         myThemesList_.refreshLayout();
         myThemesList_.repaint();
         showToast(y2k::trf("Saved: {0}", name));
@@ -1521,11 +1569,13 @@ void PalettePanel::pasteShareCode()
         return;
     }
 
-    // 应用为当前预览（要放弃可 Revert）
+    // 应用为当前预览（要放弃可 Revert；先提交全局色再刷徽章/提示字）
     spec_ = spec;
     loadSpecIntoUi(spec_);
+    PinkXP::applyUserTheme(spec_, name);
+    patternCombo_.lookAndFeelChanged();
+    patternTintCombo_.lookAndFeelChanged();
     regenerateAndRefresh();
-    applyCurrentSpec();
     myThemesList_.refreshLayout();
     myThemesList_.repaint();
 }
@@ -1587,8 +1637,8 @@ void PalettePanel::importFromFile()
 
         safe->spec_ = spec;
         safe->loadSpecIntoUi(spec);
-        safe->regenerateAndRefresh();
         safe->applyCurrentSpec();
+        safe->regenerateAndRefresh();
     });
 }
 
@@ -1609,21 +1659,17 @@ void PalettePanel::show()
         snapshot_.decorIcon    = decor.titleIconIndex;
     }
 
-    // 编辑起点 = 当前主题的 spec
+    // 编辑起点 = 当前主题的真实 ThemeSpec（SSOT 零反推、零漂移）
     spec_ = PinkXP::getCurrentThemeSpec();
 
-    // 官方预设起步：先进入"只改装饰"模式（改纹理 / 图标不重算配色）
-    presetDecorMode_  = ! snapshot_.wasCustom;
-    presetDecorDirty_ = false;
-    presetDecorIcon_  = (snapshot_.decorActive && snapshot_.decorThemeId == snapshot_.themeId)
-                            ? snapshot_.decorIcon : -1;
-
-    pickingRole_ = -1;
-    compareHeld_ = false;
+    pickingRole_      = -1;
+    compareHeld_      = false;
+    hueDragging_      = false;
+    sliderDragging_   = false;
+    liveApplyPending_ = false;
     svPicker_.setVisible(false);
 
     loadSpecIntoUi(spec_);
-    syncIconButtonsForPreset();
     regenerateAndRefresh();
     updatePanelHeight();
 
@@ -1644,7 +1690,14 @@ void PalettePanel::show()
 void PalettePanel::dismiss()
 {
     // R3：关闭面板默认保留当前效果（spec 已实时应用），仅标记为未命名
-    visible_ = false;
+    if (liveApplyPending_)
+    {
+        liveApplyPending_ = false;
+        applySpecImmediately();
+    }
+    hueDragging_    = false;
+    sliderDragging_ = false;
+    visible_        = false;
     detachDismissListener();
 
     // 悬浮态关闭：先销毁独立桌面窗口并归位到原父组件，再隐藏
@@ -1825,20 +1878,22 @@ void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
     spec_ = s;
 
     hueRing_->setHue(s.hue);
-    hueRing_->setContext(s.vibe, (int) s.brightness);
+    hueRing_->setContext(s.vibe, s.neon, (int) s.brightness);
 
     modeDarkBtn_.setToggleState(s.brightness == y2kpal::Brightness::Dark, juce::dontSendNotification);
     modeLightBtn_.setToggleState(s.brightness == y2kpal::Brightness::Light, juce::dontSendNotification);
 
     vibeSlider_.setValue(s.vibe, juce::dontSendNotification);
+    neonSlider_.setValue(s.neon, juce::dontSendNotification);
     tintSlider_.setValue(s.bgTint, juce::dontSendNotification);
 
     for (int i = 0; i < 5; ++i)
         harmonyBtns_[i].setToggleState(s.harmony == (y2kpal::Harmony) i, juce::dontSendNotification);
 
     patternCombo_.setSelectedId((int) s.pattern + 1, juce::dontSendNotification);
+    patternTintCombo_.setSelectedId((int) s.patternTint + 1, juce::dontSendNotification);
 
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
         iconBtns_[i].setToggleState(s.titleIcon == (uint8_t) i, juce::dontSendNotification);
 
     refreshRoleRows();
@@ -1846,7 +1901,7 @@ void PalettePanel::loadSpecIntoUi(const y2kpal::ThemeSpec& s)
 
 void PalettePanel::updatePanelHeight()
 {
-    int h = 282;                                    // 标题栏 + 主体区 + 按钮行
+    int h = 306;                                    // 标题栏 + 主体区(238) + 按钮行
     if (advancedOpen_) h += 216;
     if (myThemesOpen_) h += 148;
     h += 6;
@@ -1957,46 +2012,52 @@ void PalettePanel::resized()
     area.removeFromTop(PinkXP::ui(22));
 
     // ---- 主体区 ----
-    auto main = area.removeFromTop(214);
+    auto main = area.removeFromTop(238);
     {
         // 左列
-        auto left = main.removeFromLeft(198);
-        modeLabel_.setBounds(left.getX() + 12, left.getY() + 2, 60, 16);
-        modeDarkBtn_.setBounds(left.getX() + 12, left.getY() + 20, 56, 20);
-        modeLightBtn_.setBounds(left.getX() + 76, left.getY() + 20, 56, 20);
+        auto left = main.removeFromLeft(194);
+        modeLabel_.setBounds(left.getX() + 12, left.getY() + 4, 60, 16);
+        modeDarkBtn_.setBounds(left.getX() + 12, left.getY() + 22, 60, 20);
+        modeLightBtn_.setBounds(left.getX() + 78, left.getY() + 22, 60, 20);
 
-        hueRing_->setBounds(left.getX() + 20, left.getY() + 46, 150, 150);
+        hueRing_->setBounds(left.getX() + 18, left.getY() + 52, 158, 158);
     }
 
     // 中列
-    auto mid = main.removeFromLeft(202);
+    auto mid = main.removeFromLeft(228);
     {
-        vibeLabel_.setBounds(mid.getX() + 2, mid.getY() + 14, 52, 16);
-        vibeSlider_.setBounds(mid.getX() + 56, mid.getY() + 12, 140, 20);
+        vibeLabel_.setBounds(mid.getX() + 2, mid.getY() + 8, 52, 16);
+        vibeSlider_.setBounds(mid.getX() + 56, mid.getY() + 6, 162, 20);
 
-        tintLabel_.setBounds(mid.getX() + 2, mid.getY() + 42, 52, 16);
-        tintSlider_.setBounds(mid.getX() + 56, mid.getY() + 40, 140, 20);
+        neonLabel_.setBounds(mid.getX() + 2, mid.getY() + 34, 52, 16);
+        neonSlider_.setBounds(mid.getX() + 56, mid.getY() + 32, 162, 20);
 
-        harmonyLabel_.setBounds(mid.getX() + 2, mid.getY() + 70, 62, 16);
+        tintLabel_.setBounds(mid.getX() + 2, mid.getY() + 60, 52, 16);
+        tintSlider_.setBounds(mid.getX() + 56, mid.getY() + 58, 162, 20);
+
+        harmonyLabel_.setBounds(mid.getX() + 2, mid.getY() + 86, 66, 16);
         for (int i = 0; i < 5; ++i)
-            harmonyBtns_[i].setBounds(mid.getX() + 2 + i * 32, mid.getY() + 88, 28, 20);
+            harmonyBtns_[i].setBounds(mid.getX() + 2 + i * 34, mid.getY() + 104, 30, 20);
 
-        patternLabel_.setBounds(mid.getX() + 2, mid.getY() + 118, 62, 16);
-        patternCombo_.setBounds(mid.getX() + 2, mid.getY() + 136, 150, 20);
+        patternLabel_.setBounds(mid.getX() + 2, mid.getY() + 132, 54, 16);
+        patternCombo_.setBounds(mid.getX() + 58, mid.getY() + 130, 160, 20);
 
-        iconLabel_.setBounds(mid.getX() + 2, mid.getY() + 164, 40, 16);
-        for (int i = 0; i < 4; ++i)
-            iconBtns_[i].setBounds(mid.getX() + 44 + i * 22, mid.getY() + 162, 20, 20);
-        for (int i = 0; i < 4; ++i)
-            iconBtns_[4 + i].setBounds(mid.getX() + 44 + i * 22, mid.getY() + 184, 20, 20);
+        patternTintLabel_.setBounds(mid.getX() + 2, mid.getY() + 158, 54, 16);
+        patternTintCombo_.setBounds(mid.getX() + 58, mid.getY() + 156, 160, 20);
+
+        iconLabel_.setBounds(mid.getX() + 2, mid.getY() + 188, 40, 16);
+        for (int i = 0; i < 6; ++i)
+            iconBtns_[i].setBounds(mid.getX() + 44 + i * 26, mid.getY() + 186, 24, 20);
+        for (int i = 0; i < 6; ++i)
+            iconBtns_[6 + i].setBounds(mid.getX() + 44 + i * 26, mid.getY() + 210, 24, 20);
     }
 
     // 右列：预览卡 + 徽章
     auto right = main;
     {
-        previewCard_.setBounds(right.getX() + 6, right.getY() + 6, right.getWidth() - 20, 148);
-        badgeLabel_.setBounds(right.getX() + 6, right.getY() + 160, right.getWidth() - 20, 18);
-        noteLabel_.setBounds(right.getX() + 6, right.getY() + 180, right.getWidth() - 20, 16);
+        previewCard_.setBounds(right.getX() + 8, right.getY() + 6, right.getWidth() - 18, 168);
+        badgeLabel_.setBounds(right.getX() + 8, right.getY() + 180, right.getWidth() - 18, 18);
+        noteLabel_.setBounds(right.getX() + 8, right.getY() + 202, right.getWidth() - 18, 28);
     }
 
     // ---- 按钮行 ----

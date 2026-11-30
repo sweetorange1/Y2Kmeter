@@ -465,23 +465,21 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
     }
     else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
     {
-        // Neon Cyber：暗主题发光霓虹抬头 / 浅主题高对比可读墨色
-        headerInk = isDark ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.42f)
+        // Neon Cyber：暗主题发光霓虹抬头（高荧光防洗白 + WCAG 4.5 对比兜底）/ 浅主题高对比可读墨色
+        headerInk = isDark ? PinkXP::Craft::readableAccentOn (PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.36f),
+                                                              PinkXP::face, 4.5f)
                            : PinkXP::readableInkOn (PinkXP::face);
     }
     else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
     {
-        // CRT Terminal：暗主题纯净荧光抬头 / 浅主题高对比可读墨色
-        headerInk = isDark ? PinkXP::sel : PinkXP::readableInkOn (PinkXP::face);
+        // CRT Terminal：暗主题纯净荧光抬头（WCAG 4.5 对比兜底）/ 浅主题高对比可读墨色
+        headerInk = isDark ? PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f)
+                           : PinkXP::readableInkOn (PinkXP::face);
     }
     else
     {
-        headerInk = isDark ? PinkXP::pink300 : PinkXP::pink600.withAlpha (0.94f);
-        if (headerInk.getPerceivedBrightness() - PinkXP::face.getPerceivedBrightness() < 0.12f
-            && PinkXP::face.getPerceivedBrightness() - headerInk.getPerceivedBrightness() < 0.12f)
-        {
-            headerInk = PinkXP::readableInkOn (PinkXP::face);
-        }
+        headerInk = PinkXP::Craft::readableAccentOn (isDark ? PinkXP::pink300 : PinkXP::pink600.withAlpha (0.94f),
+                                                     PinkXP::face, 4.5f);
     }
 
     // 1. 非标签模式下的分组抬头（带主题强调竖条 + 风格化延伸细线）
@@ -515,12 +513,14 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
         }
         else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
         {
-            // 激光灯管竖条（外柔光 + 白芯灯丝）
-            g.setColour (PinkXP::sel.withAlpha (0.28f));
+            // 激光灯管竖条（外柔光 + 自适应亮芯灯丝）
+            const auto barCol = isDark ? PinkXP::sel
+                                       : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 3.0f);
+            g.setColour (barCol.withAlpha (0.28f));
             g.fillRect (h.rect.getX() - 1, barY - 1, barW + 2, barH + 2);
-            g.setColour (PinkXP::sel);
+            g.setColour (barCol);
             g.fillRect (h.rect.getX(), barY, barW, barH);
-            g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f));
+            g.setColour (isDark ? PinkXP::Craft::adaptiveNeonCore (barCol, 0.42f) : barCol);
             g.fillRect (h.rect.getX() + 1, barY + 1, 1, juce::jmax (2, barH - 2));
         }
         else
@@ -572,22 +572,30 @@ void ModuleControlDrawer::Inner::paint (juce::Graphics& g)
                     break;
 
                 case PinkXP::FrameStyle::neonTube:
+                {
                     // 激光双通道分隔线（亮激光芯 + 柔光底晕 + 起始端微光点）
-                    g.setColour (PinkXP::sel.withAlpha (0.65f));
+                    const auto lineCol = isDark ? PinkXP::sel
+                                                : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 2.8f);
+                    g.setColour (lineCol.withAlpha (0.65f));
                     g.fillRect (ruleX, ruleY, ruleW, 1);
-                    g.setColour (PinkXP::sel.withAlpha (0.20f));
+                    g.setColour (lineCol.withAlpha (0.20f));
                     g.fillRect (ruleX, ruleY + 1, ruleW, 1);
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f).withAlpha (0.88f));
+                    g.setColour ((isDark ? PinkXP::Craft::adaptiveNeonCore (lineCol, 0.42f) : lineCol).withAlpha (0.88f));
                     g.fillRect (ruleX, ruleY, juce::jmin (4, ruleW), 1);
                     break;
+                }
 
                 case PinkXP::FrameStyle::crtPhosphor:
+                {
                     // 1px 锐利荧光终端分隔线 + 末端竖标
-                    g.setColour (PinkXP::sel.withAlpha (0.62f));
+                    const auto lineCol = isDark ? PinkXP::sel
+                                                : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 3.0f);
+                    g.setColour (lineCol.withAlpha (0.62f));
                     g.fillRect (ruleX, ruleY, ruleW, 1);
                     if (ruleW >= 4)
                         g.fillRect (ruleX + ruleW - 1, ruleY - 1, 1, 3);
                     break;
+                }
 
                 case PinkXP::FrameStyle::modernStudio:
                 default:

@@ -1574,7 +1574,7 @@ void SpectrumModule::ensureEnergyLut() const
                     { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
                     { 0.56f, PinkXP::chartRamp[5] },
                     { 0.82f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.55f) },
-                    { 1.00f, PinkXP::interpolateOkLab (PinkXP::sel, PinkXP::hl, 0.68f) },
+                    { 1.00f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.30f) },
                 };
                 return sampleWeightedStops (stops, 5, t);
             }
@@ -1600,8 +1600,10 @@ juce::Colour SpectrumModule::energyContourColour (bool darkCanvas) const noexcep
     if (colorMap == ColorMap::theme)
     {
         return darkCanvas
-                   ? PinkXP::interpolateOkLab (PinkXP::chartRamp[6], juce::Colours::white, 0.58f)
-                   : PinkXP::interpolateOkLab (PinkXP::chartRamp[7], PinkXP::ink, 0.35f);
+                   ? PinkXP::Craft::adaptiveNeonCore (PinkXP::chartRamp[6], 0.46f)
+                   : PinkXP::Craft::readableAccentOn (
+                         PinkXP::interpolateOkLab (PinkXP::chartRamp[7], PinkXP::ink, 0.35f),
+                         PinkXP::content, 3.2f);
     }
 
     switch (colorMap)
@@ -2651,15 +2653,12 @@ void SpectrumModule::renderStaticLayer (juce::Rectangle<int> contentBounds, floa
                                                         (float) -contentBounds.getY())
                         .scaled (physicalScale));
 
-    const auto& tokens = PinkXP::getSkinTokens();
     const bool chromaHidden = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
     if (! (chromaHidden && PinkXP::isTransparentBackdrop()))
     {
         const juce::Colour collarCol = chromaHidden
                                            ? PinkXP::chromaKeyGreen()
-                                           : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                  ? PinkXP::btnFace
-                                                  : PinkXP::face);
+                                           : PinkXP::Craft::panelSurfaceColour();
         g.setColour (collarCol);
         g.fillRect (contentBounds);
     }
@@ -3445,40 +3444,13 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
     const bool  isNeon        = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool  isCrt         = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
     const bool  useAxisPlates = isModern || isChrome || isGlass || isNeon || isCrt;
-    const juce::Colour collarCol = (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
-                                       ? PinkXP::btnFace
-                                       : PinkXP::face;
-    const bool darkCollar = (collarCol.getPerceivedBrightness() < 0.50f);
-    juce::Colour chipFill;
-    juce::Colour chipBorder;
-    if (isChrome)
-    {
-        chipFill   = collarCol.interpolatedWith (PinkXP::hl, darkCollar ? 0.14f : 0.26f).withAlpha (0.94f);
-        chipBorder = darkCollar ? PinkXP::hl.withAlpha (0.34f) : PinkXP::dark.withAlpha (0.46f);
-    }
-    else if (isGlass)
-    {
-        chipFill   = collarCol.interpolatedWith (darkCollar ? juce::Colours::white : PinkXP::content,
-                                                 darkCollar ? 0.14f : 0.45f).withAlpha (0.76f);
-        chipBorder = darkCollar ? juce::Colours::white.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.24f);
-    }
-    else if (isNeon)
-    {
-        chipFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.50f).withAlpha (0.90f);
-        chipBorder = PinkXP::sel.withAlpha (0.84f);
-    }
-    else if (isCrt)
-    {
-        chipFill   = PinkXP::content.interpolatedWith (juce::Colours::black, 0.44f).withAlpha (0.92f);
-        chipBorder = PinkXP::sel.withAlpha (0.86f);
-    }
-    else
-    {
-        chipFill   = collarCol.interpolatedWith (PinkXP::content, 0.50f).withAlpha (0.76f);
-        chipBorder = PinkXP::skinHairlineOn (collarCol, 0.16f);
-    }
-    const juce::Colour labelColour = PinkXP::readableInkOn (useAxisPlates ? chipFill.withAlpha (1.0f) : collarCol)
-                                         .withAlpha ((isNeon || isCrt) ? 0.95f : (isChrome ? 0.92f : (useAxisPlates ? 0.89f : 0.85f)));
+    const juce::Colour collarCol = PinkXP::Craft::panelSurfaceColour();
+    const auto badge = PinkXP::Craft::axisBadgeColours (collarCol);
+    const juce::Colour chipFill    = badge.fill;
+    const juce::Colour chipBorder  = badge.border;
+    const juce::Colour labelColour = useAxisPlates
+                                         ? badge.text
+                                         : PinkXP::readableInkOn (collarCol).withAlpha (0.85f);
     const float axisPt = isNeon ? 7.5f : (isCrt ? 8.5f : 9.0f);
 
     // 左侧 dB 标签（右对齐，步进与网格一致；非 Pixel XP 风格用风格化微铭牌托底并防重叠/防裁切）

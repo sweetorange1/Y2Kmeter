@@ -562,10 +562,14 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
 
         case PinkXP::FrameStyle::neonTube:
         {
-            // Neon Cyber（双层霓虹灯管边框 + 4px 赛博角标，深/浅主题均锐利通透）：
-            //   外沿色晕 + 1px 炙热白芯霓虹管 + 内侧微光溢出 + 四角 4px L 型霓虹刻度
-            const auto  hotCore   = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.42f);
-            const auto  outerAura = fill.interpolatedWith (PinkXP::sel, 0.34f);
+            // Neon Cyber（双层霓虹灯管边框 + 4px 赛博角标，深/浅主题与高荧光均锐利通透）：
+            //   外沿色晕 + 1px 霓虹灯管 + 内侧微光溢出 + 四角 4px L 型霓虹刻度
+            const bool  darkFill  = (fill.getPerceivedBrightness() < 0.48f);
+            const auto  neonEdge  = darkFill ? PinkXP::sel
+                                             : PinkXP::Craft::readableAccentOn (PinkXP::sel, fill, 2.8f);
+            const auto  hotCore   = darkFill ? PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.42f)
+                                             : neonEdge;
+            const auto  outerAura = fill.interpolatedWith (neonEdge, 0.34f);
             const auto  tubeCore  = fill.interpolatedWith (hotCore, juce::jlimit (0.58f, 0.88f, tokens.borderStrength * 0.88f));
 
             appendQuad (v, cr, fill);
@@ -575,7 +579,7 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
             if (tokens.glowIntensity > 0.0f && cr.getWidth() > 6.0f && cr.getHeight() > 6.0f)
             {
                 const float spillAmt = juce::jlimit (0.10f, 0.24f, tokens.glowIntensity * 0.22f);
-                appendBorder1px (cr, fill.interpolatedWith (PinkXP::sel, spillAmt), 2.0f);
+                appendBorder1px (cr, fill.interpolatedWith (neonEdge, spillAmt), 2.0f);
             }
             if (cr.getWidth() >= 14.0f && cr.getHeight() >= 14.0f)
             {
@@ -683,10 +687,11 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
             appendQuad (v, { cr.getRight() - 2.0f, cr.getY(), 2.0f, cr.getHeight() }, PinkXP::hl);
             if (cr.getWidth() > 4.0f && cr.getHeight() > 4.0f)
             {
+                const auto innerHi = (fill.getPerceivedBrightness() < 0.48f) ? PinkXP::hl : juce::Colours::white;
                 appendQuad (v, { cr.getX() + 2.0f, cr.getY() + 2.0f, cr.getWidth() - 4.0f, 1.0f }, PinkXP::shdw);
                 appendQuad (v, { cr.getX() + 2.0f, cr.getY() + 2.0f, 1.0f, cr.getHeight() - 4.0f }, PinkXP::shdw);
-                appendQuad (v, { cr.getX() + 2.0f, cr.getBottom() - 3.0f, cr.getWidth() - 4.0f, 1.0f }, juce::Colours::white);
-                appendQuad (v, { cr.getRight() - 3.0f, cr.getY() + 2.0f, 1.0f, cr.getHeight() - 4.0f }, juce::Colours::white);
+                appendQuad (v, { cr.getX() + 2.0f, cr.getBottom() - 3.0f, cr.getWidth() - 4.0f, 1.0f }, innerHi);
+                appendQuad (v, { cr.getRight() - 3.0f, cr.getY() + 2.0f, 1.0f, cr.getHeight() - 4.0f }, innerHi);
             }
             return;
         }
@@ -963,8 +968,8 @@ void GlDirectModuleBase::appendStyledBarCell (std::vector<float>& v,
             appendRoundedQuad (v, rect, base, rad, 3);
             if (rect.getWidth() >= 3.0f && rect.getHeight() >= 3.0f)
             {
-                const auto hot = base.interpolatedWith (juce::Colours::white,
-                                                        juce::jlimit (0.35f, 0.72f, tokens.cellHighlightAlpha * 0.85f + p * 0.22f));
+                const auto hot = PinkXP::Craft::adaptiveNeonCore (
+                    base, juce::jlimit (0.35f, 0.65f, tokens.cellHighlightAlpha * 0.85f + p * 0.22f));
                 if (rect.getWidth() >= rect.getHeight())
                 {
                     const float insX = juce::jmin (1.5f, rect.getWidth() * 0.18f);
@@ -994,8 +999,8 @@ void GlDirectModuleBase::appendStyledBarCell (std::vector<float>& v,
             appendQuad (v, rect, base);
             if (rect.getWidth() >= 3.0f && rect.getHeight() >= 3.0f)
             {
-                const auto core = base.interpolatedWith (juce::Colours::white,
-                                                         juce::jlimit (0.24f, 0.56f, tokens.cellHighlightAlpha + p * 0.16f));
+                const auto core = PinkXP::Craft::adaptiveNeonCore (
+                    base, juce::jlimit (0.24f, 0.50f, tokens.cellHighlightAlpha + p * 0.16f));
                 if (rect.getWidth() >= rect.getHeight())
                     appendQuad (v, { rect.getX(), rect.getCentreY() - 0.5f, rect.getWidth(), 1.0f }, core);
                 else
@@ -1399,12 +1404,9 @@ void GlDirectModuleBase::paintContent (juce::Graphics& g, juce::Rectangle<int> c
         const bool unrevealed = ! PinkXP::isChromaRevealed (*this);
         if (! (PinkXP::isTransparentBackdrop() && unrevealed))
         {
-            const auto& tokens = PinkXP::getSkinTokens();
             const juce::Colour collarCol = (PinkXP::isGreenScreenBackdrop() && unrevealed)
                                                ? PinkXP::chromaKeyGreen()
-                                               : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                      ? PinkXP::btnFace
-                                                      : PinkXP::face);
+                                               : PinkXP::Craft::panelSurfaceColour();
             g.setColour (collarCol);
             juce::Graphics::ScopedSaveState ss (g);
             g.excludeClipRegion (canvas);

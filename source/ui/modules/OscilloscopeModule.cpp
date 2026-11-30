@@ -251,10 +251,10 @@ namespace
         const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
         if (! greenScreen && ! path.isEmpty() && (isChrome || isGlass || isNeon || isCrt))
         {
-            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
+            const float whMix  = isNeon ? 0.56f : (isGlass ? 0.45f : 0.48f);
             const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
             const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
-            g.setColour (mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA));
+            g.setColour (PinkXP::Craft::adaptiveNeonCore (mainCol, whMix).withAlpha (coreA));
             g.strokePath (path, juce::PathStrokeType (juce::jmax (0.55f, lineWidth * wScale) * tokens.strokeWidthScale,
                                                       juce::PathStrokeType::curved,
                                                       juce::PathStrokeType::rounded));
@@ -1382,11 +1382,11 @@ void OscilloscopeModule::appendWaveformChannelGl (std::vector<float>& vertices,
     // ---- Pass C：霓虹 / CRT / 玻璃 / 金属中心高光灯丝（1-Pass 实心细带 + 扇帽，落于不透明主带与 2x SSAA 内）----
     if (hasCore)
     {
-        const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
+        const float whMix  = isNeon ? 0.56f : (isGlass ? 0.45f : 0.48f);
         const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
         const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
         const float coreR  = juce::jmax (0.24f, halfW * wScale) + 0.14f;
-        const auto  cc     = mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA);
+        const auto  cc     = PinkXP::Craft::adaptiveNeonCore (mainCol, whMix).withAlpha (coreA);
         const float cr = cc.getFloatRed(), cg = cc.getFloatGreen(),
                     cb = cc.getFloatBlue(), ca = cc.getFloatAlpha();
 
@@ -1698,7 +1698,7 @@ void OscilloscopeModule::buildGlSnapshot()
                                 const float cy0 = qy + snapSize * 0.25f;
                                 const float cw  = juce::jmax (1.0f, snapSize * 0.5f);
                                 pushQuadVerts (snap->vertices, cx0, cy0, cx0 + cw, cy0 + cw,
-                                               p.col.interpolatedWith (juce::Colours::white, 0.52f).withAlpha (pa * 0.60f));
+                                               PinkXP::Craft::adaptiveNeonCore (p.col, 0.48f).withAlpha (pa * 0.60f));
                             }
                         }
                         else
@@ -1716,7 +1716,7 @@ void OscilloscopeModule::buildGlSnapshot()
                             if (chromePin || (glassDot && dotSize >= 1.5f))
                             {
                                 const auto pinCol = (glassDot ? juce::Colours::white
-                                                              : p.col.interpolatedWith (juce::Colours::white, 0.72f))
+                                                              : PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f))
                                                         .withAlpha (pa * (glassDot ? 0.62f : 0.82f));
                                 const float px = p.x - pinOff, py = p.y - pinOff;
                                 if (quadPin)
@@ -1726,7 +1726,7 @@ void OscilloscopeModule::buildGlSnapshot()
                             }
                             else if (neonHalo && dotSize >= 2.0f)
                             {
-                                const auto pinCol = p.col.interpolatedWith (juce::Colours::white, 0.72f).withAlpha (pa * 0.78f);
+                                const auto pinCol = PinkXP::Craft::adaptiveNeonCore (p.col, 0.58f).withAlpha (pa * 0.78f);
                                 if (quadPin)
                                     pushQuadVerts (snap->vertices, p.x - pinR, p.y - pinR, p.x + pinR, p.y + pinR, pinCol);
                                 else
@@ -1891,7 +1891,6 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
 
 void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
     auto canvas = getCanvasBounds(contentBounds);
 
     if (PinkXP::isTransparentBackdrop())
@@ -1902,9 +1901,7 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
     {
         const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
                                           ? PinkXP::chromaKeyGreen()
-                                          : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                 ? PinkXP::btnFace
-                                                 : PinkXP::face);
+                                          : PinkXP::Craft::panelSurfaceColour();
         g.setColour(backdrop);
         g.fillRect(contentBounds);
 
@@ -2256,7 +2253,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
                 }
                 if (! cores.isEmpty())
                 {
-                    g.setColour (baseCol.interpolatedWith (juce::Colours::white, 0.52f).withAlpha (dotAlpha * 0.60f));
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (baseCol, 0.48f).withAlpha (dotAlpha * 0.60f));
                     g.fillRectList (cores);
                 }
             }
@@ -2312,7 +2309,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
         if (chromePin || (glassDot && ds >= 1.5f))
         {
             g.setColour ((glassDot ? juce::Colours::white
-                                   : baseCol.interpolatedWith (juce::Colours::white, 0.72f))
+                                   : PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f))
                              .withAlpha (dotAlpha * (glassDot ? 0.62f : 0.82f)));
             for (const auto& p : points)
             {
@@ -2322,7 +2319,7 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
         }
         else if (neonHalo && ds >= 2.0f)
         {
-            g.setColour (baseCol.interpolatedWith (juce::Colours::white, 0.72f).withAlpha (dotAlpha * 0.78f));
+            g.setColour (PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f).withAlpha (dotAlpha * 0.78f));
             for (const auto& p : points)
             {
                 if (filterLayer >= 0 && p.layer != filterLayer) continue;
@@ -2398,15 +2395,12 @@ void OscilloscopeModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> content
     staticLayerAppearanceGen = curAppGen;
     staticLayerFontGen       = curFontGen;
 
-    const auto& tokens = PinkXP::getSkinTokens();
     juce::Graphics sg(staticLayer);
     if (! PinkXP::isTransparentBackdrop())
     {
         const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
                                           ? PinkXP::chromaKeyGreen()
-                                          : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                 ? PinkXP::btnFace
-                                                 : PinkXP::face);
+                                          : PinkXP::Craft::panelSurfaceColour();
         sg.setColour(backdrop);
         sg.fillRect(staticLayer.getBounds());
     }

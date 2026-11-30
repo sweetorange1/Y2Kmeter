@@ -71,10 +71,11 @@ namespace PinkXP
         // 用户显式保存：先确保磁盘上的库已读入，避免覆盖掉已有主题。
         ensureLoadedFromLibraryFile();
 
+        const y2kpal::ThemeSpec qSpec = spec.quantized();
         const int existing = indexOfName(name.trim());
         if (existing >= 0)
         {
-            themes_[(size_t) existing].spec = spec;
+            themes_[(size_t) existing].spec = qSpec;
             persistAfterChange();
             return true;
         }
@@ -82,7 +83,7 @@ namespace PinkXP
         if ((int) themes_.size() >= kMaxUserThemes)
             return false;   // 满员：面板提示用户先删除
 
-        themes_.push_back({ name.trim(), spec });
+        themes_.push_back({ name.trim(), qSpec });
         persistAfterChange();
 
         // 成就：#6 调色师（保存主题成功）/ #7 主题收藏家（总数 ≥5）。
@@ -141,7 +142,7 @@ namespace PinkXP
     juce::String ThemeLibrary::toXmlString() const
     {
         juce::XmlElement root("Y2KT");
-        root.setAttribute("libVer", 2);
+        root.setAttribute("libVer", 3);
 
         for (const auto& t : themes_)
         {
@@ -170,6 +171,7 @@ namespace PinkXP
             const juce::String code = e->getStringAttribute("spec");
             if (!y2kpal::ThemeSpec::fromShareCode(code.toStdString(), spec))
                 continue;
+            spec = spec.quantized();
 
             juce::String name = e->getStringAttribute("name").trim();
             if (name.isEmpty())
@@ -178,8 +180,9 @@ namespace PinkXP
             const int existing = indexOfName(name);
             if (existing >= 0)
             {
-                // 同名同色 → 同一条，跳过；同名不同色 → 两边都保留（改名后追加）
-                if (themes_[(size_t) existing].spec.shareCode() == spec.shareCode())
+                // 跨版本规范化去重（canonicalEquals）：老存档 Y2KT1/Y2KT2 与新库 Y2KT3
+                // 若语义等价则视为同一条直接跳过，避免升级合并时生成 "Name (2)" 重复条目
+                if (themes_[(size_t) existing].spec.canonicalEquals(spec))
                     continue;
 
                 name = makeUniqueName(name);

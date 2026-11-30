@@ -43,11 +43,12 @@ public:
 
     void setHue(float h)               { hue_ = y2kpal::wrapHue(h); repaint(); }
     float getHue() const noexcept      { return hue_; }
-    void setContext(float vibe, int brightness) noexcept
+    void setContext(float vibe, float neon, int brightness) noexcept
     {
-        if (vibe != vibe_ || brightness != brightness_)
-            ringDirty_ = true;   // 环颜色只随 vibe/明暗变化，标脏待重建
+        if (vibe != vibe_ || neon != neon_ || brightness != brightness_)
+            ringDirty_ = true;   // 环颜色只随 vibe/neon/明暗变化，标脏待重建
         vibe_ = vibe;
+        neon_ = neon;
         brightness_ = brightness;
         repaint();
     }
@@ -59,6 +60,7 @@ public:
 private:
     float hue_ = 330.0f;
     float vibe_ = 1.0f;
+    float neon_ = 0.0f;
     int   brightness_ = 0;
     bool  dragging_ = false;
 
@@ -253,11 +255,11 @@ private:
     // ---- 控件 ----
     std::unique_ptr<HueRing> hueRing_;
     juce::TextButton modeDarkBtn_, modeLightBtn_;
-    juce::Slider vibeSlider_, tintSlider_;
-    juce::Label vibeLabel_, tintLabel_, modeLabel_, harmonyLabel_, patternLabel_, iconLabel_, noteLabel_, badgeLabel_;
+    juce::Slider vibeSlider_, neonSlider_, tintSlider_;
+    juce::Label vibeLabel_, neonLabel_, tintLabel_, modeLabel_, harmonyLabel_, patternLabel_, patternTintLabel_, iconLabel_, noteLabel_, badgeLabel_;
     juce::TextButton harmonyBtns_[5];
-    juce::ComboBox patternCombo_;
-    juce::TextButton iconBtns_[8];
+    juce::ComboBox patternCombo_, patternTintCombo_;
+    juce::TextButton iconBtns_[y2kpal::kTitleIconCount];
     juce::TextButton randomBtn_, compareBtn_, revertBtn_, saveBtn_;
     MiniPreviewCard previewCard_;
     juce::TextButton advancedToggle_, myThemesToggle_;
@@ -289,20 +291,12 @@ private:
     bool myThemesOpen_ = false;
     int  pickingRole_ = -1;
 
-    // 拖动状态：色环/滑条拖动期间只刷新面板内预览（不提交全局主题，
-    //   避免每帧触发桌面纹理重烘焙 + 全模块重绘的卡顿），松手统一提交。
-    bool hueDragging_    = false;
-    bool sliderDragging_ = false;
+    // 拖动状态：色环/滑条拖动期间以 ~30Hz 节流实时提交到工作区（抬头/画布实时联动），松手立即刷新最终帧。
+    bool   hueDragging_      = false;
+    bool   sliderDragging_   = false;
+    bool   liveApplyPending_ = false;
+    uint32 lastLiveApplyMs_  = 0;
 
-    // 官方预设下只改桌面纹理 / 标题图标：不经 OKLCH 生成器（保留预设手工配色，
-    //   否则会被"双色反推 + 护栏"的近似色整套替换 → 跳色）。
-    //   一旦改了任何配色参数（色相 / 明暗 / 滑条 / 和谐 / 角色 / 随机 / 粘贴…）即退出该模式。
-    bool presetDecorMode_  = false;   // 编辑起点是官方预设，且尚未改过配色参数
-    bool presetDecorDirty_ = false;   // 预设模式下已改过装饰
-    int  presetDecorIcon_  = -1;      // 预设模式下用户挑的图标（-1 = 沿用预设自带）
-    void decorChanged();              // 纹理 / 图标变化统一入口
-    void applyPresetDecorNow();
-    void syncIconButtonsForPreset();  // 预设图标不在候选里时取消全部图标按钮的选中态
     void restoreSnapshotPreset();     // 对比 / 还原：恢复打开时的预设 + 其装饰覆盖
 
     // 标题栏 × 按钮 hover/pressed 状态（自绘，复刻 ModulePanel 样式）

@@ -45,6 +45,7 @@ namespace y2kpal
     // ---- 基本工具 ----
     inline float clamp01(float x) noexcept { return std::max(0.0f, std::min(1.0f, x)); }
     inline float clamp02(float x) noexcept { return std::max(0.0f, std::min(2.0f, x)); }
+    inline float lerpFloat(float a, float b, float t) noexcept { return a + (b - a) * t; }
 
     inline float wrapHue(float h) noexcept
     {
@@ -161,10 +162,85 @@ namespace y2kpal
                c.b >= -eps && c.b <= 1.0f + eps;
     }
 
+    // ---- 给定 (L, H) 下 sRGB 色域的最大合法彩度 ----
+    inline float maxChromaAt(float L, float H) noexcept
+    {
+        if (L <= 0.001f || L >= 0.999f)
+            return 0.0f;
+
+        float lo = 0.0f, hi = 0.40f;
+        for (int i = 0; i < 24; ++i)
+        {
+            const float mid = 0.5f * (lo + hi);
+            if (isInGamut({ L, mid, H }))
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    // ---- 给定色相 H 在 sRGB 色域中的最高彩度尖点（Cusp）----
+    //   荧光色（如 #39FF14 / #FEFC00 / #09FFFF / #FD04FF）均位于各色相色域尖点附近。
+    struct GamutCusp
+    {
+        float L = 0.5f;
+        float C = 0.0f;
+    };
+
+    inline GamutCusp findGamutCusp(float H) noexcept
+    {
+        H = wrapHue(H);
+        float bestL = 0.5f;
+        float bestC = 0.0f;
+
+        // 1) 粗采样找单峰近似位置（L ∈ [0.16, 0.98]，步长 0.02）
+        for (int i = 8; i <= 49; ++i)
+        {
+            const float L = (float) i * 0.02f;
+            const float C = maxChromaAt(L, H);
+            if (C > bestC)
+            {
+                bestC = C;
+                bestL = L;
+            }
+        }
+
+        // 2) 黄金分割精修（ΔL < 0.0001）
+        float a = std::max(0.05f, bestL - 0.025f);
+        float b = std::min(0.985f, bestL + 0.025f);
+        constexpr float kPhi = 0.61803398875f;
+        float x1 = b - kPhi * (b - a);
+        float x2 = a + kPhi * (b - a);
+        float f1 = maxChromaAt(x1, H);
+        float f2 = maxChromaAt(x2, H);
+
+        for (int i = 0; i < 14; ++i)
+        {
+            if (f1 < f2)
+            {
+                a = x1; x1 = x2; f1 = f2;
+                x2 = a + kPhi * (b - a);
+                f2 = maxChromaAt(x2, H);
+            }
+            else
+            {
+                b = x2; x2 = x1; f2 = f1;
+                x1 = b - kPhi * (b - a);
+                f1 = maxChromaAt(x1, H);
+            }
+        }
+
+        const float cuspL = 0.5f * (a + b);
+        return { cuspL, maxChromaAt(cuspL, H) };
+    }
+
     // ---- 色域裁剪（A2）：保 L、H，从 C 向下二分找最大合法 C ----
     //   返回被裁剪后的 OkLch（若原本就在色域内则原样返回）。
     inline OkLch gamutClamp(const OkLch& o) noexcept
     {
+        if (o.C <= 0.0f)
+            return { o.L, 0.0f, o.H };
         if (isInGamut(o))
             return o;
 
@@ -209,9 +285,20 @@ namespace y2kpal
         return (hi + 0.05f) / (lo + 0.05f);
     }
 
-    // OKLab 明度差（护栏 Q3 用）
+    // OKLab 明度差（护栏 Q3/Q5 用）
     inline float okLchDeltaL(const Rgb8& a, const Rgb8& b) noexcept
     {
         return std::fabs(rgbToOkLch(a).L - rgbToOkLch(b).L);
+    }
+
+    // OKLab 欧氏感知色差 ΔE_OK = sqrt(ΔL² + Δa² + Δb²)（无彩度灰阶时退化为 |ΔL|）
+    inline float okLabDistance(const Rgb8& a, const Rgb8& b) noexcept
+    {
+        const OkLab la = linearToOkLab(rgbToLinear(fromRgb8(a)));
+        const OkLab lb = linearToOkLab(rgbToLinear(fromRgb8(b)));
+        const float dL = la.L - lb.L;
+        const float da = la.a - lb.a;
+        const float db = la.b - lb.b;
+        return std::sqrt(dL * dL + da * da + db * db);
     }
 }

@@ -404,7 +404,7 @@ namespace PinkXP
 
         inline juce::Colour neonTubeCore (bool hot) noexcept
         {
-            return sel.interpolatedWith (juce::Colours::white, hot ? 0.55f : 0.30f);
+            return Craft::adaptiveNeonCore (sel, hot ? 0.52f : 0.28f);
         }
 
         inline bool allowSmallRounding (juce::Rectangle<int> r) noexcept
@@ -820,11 +820,12 @@ namespace PinkXP
                 else       g.fillRect (r);
             }
 
-            // 双通道霓虹灯管边框：外圈柔光晕（sel / accent2）+ 内圈 1px 炽热白芯灯管
+            // 双通道霓虹灯管边框：外圈柔光晕（sel / accent2）+ 内圈 1px 炽热灯管（浅底自适应防隐身）
+            const auto neonAccent = isDark ? sel : Craft::readableAccentOn (sel, ref0, 2.8f);
             if (sunkenLook)
             {
                 const auto outerCol = dark.withAlpha (isDark ? 0.90f : 0.78f);
-                const auto innerCol = sel.withAlpha (0.55f);
+                const auto innerCol = neonAccent.withAlpha (isDark ? 0.55f : 0.72f);
                 if (round)
                 {
                     g.setColour (outerCol);
@@ -844,9 +845,11 @@ namespace PinkXP
             }
             else
             {
-                const auto auraBase = hot ? sel : sel.interpolatedWith (accent2, 0.25f);
+                const auto auraBase = hot ? neonAccent : neonAccent.interpolatedWith (accent2, 0.25f);
                 const auto auraCol  = auraBase.withAlpha (hot ? 0.58f : (hoverLook ? 0.48f : 0.34f));
-                const auto coreCol  = neonTubeCore (hot || hoverLook).withAlpha (hot ? 0.98f : (hoverLook ? 0.92f : 0.78f));
+                const auto coreBase = isDark ? neonTubeCore (hot || hoverLook)
+                                             : Craft::readableAccentOn (sel, ref0, 3.0f);
+                const auto coreCol  = coreBase.withAlpha (hot ? 0.98f : (hoverLook ? 0.92f : 0.78f));
                 if (round)
                 {
                     g.setColour (auraCol);
@@ -890,27 +893,28 @@ namespace PinkXP
                 g.fillRect (r);
             }
 
-            // 0px 锐利磷光单色机箱外框 + 内凹/激活磷光细线
-            fillRectFrame1Px (g, r, sunkenLook ? sel.withAlpha (0.62f)
-                                               : sel.withAlpha (hot || hoverLook ? 1.0f : 0.85f));
+            // 0px 锐利磷光单色机箱外框 + 内凹/激活磷光细线（浅底自适应确保边框清晰可见）
+            const auto crtEdge = isDark ? sel : Craft::readableAccentOn (sel, ref0, 3.0f);
+            fillRectFrame1Px (g, r, sunkenLook ? crtEdge.withAlpha (0.62f)
+                                               : crtEdge.withAlpha (hot || hoverLook ? 1.0f : 0.85f));
             if (r.getWidth() >= 4 && r.getHeight() >= 4)
             {
                 if (hot)
                 {
-                    fillRectFrame1Px (g, r.reduced (1), sel.withAlpha (0.76f));
+                    fillRectFrame1Px (g, r.reduced (1), crtEdge.withAlpha (0.76f));
                     if (r.getWidth() >= 10 && r.getHeight() >= 10)
                     {
-                        g.setColour (sel.interpolatedWith (juce::Colours::white, 0.25f));
+                        g.setColour (isDark ? Craft::adaptiveNeonCore (sel, 0.25f) : crtEdge);
                         g.fillRect (r.getX() + 2, r.getBottom() - 3, r.getWidth() - 4, 1);
                     }
                 }
                 else if (sunkenLook)
                 {
-                    fillRectFrame1Px (g, r.reduced (1), sel.withAlpha (0.18f));
+                    fillRectFrame1Px (g, r.reduced (1), crtEdge.withAlpha (0.18f));
                 }
                 else
                 {
-                    fillRectFrame1Px (g, r.reduced (1), sel.withAlpha (hoverLook ? 0.42f : 0.20f));
+                    fillRectFrame1Px (g, r.reduced (1), crtEdge.withAlpha (hoverLook ? 0.42f : 0.20f));
                 }
             }
         }
@@ -1062,7 +1066,11 @@ namespace PinkXP
                                                       juce::jmin ((float) r.getWidth(), (float) r.getHeight()) * 0.25f);
                         drawNeonSurface (g, r, fill, rad, false, false, false);
                         if (r.getWidth() >= 14 && r.getHeight() >= 14)
-                            drawPixelCorners (g, r, accent2.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.85f), 4, 1);
+                        {
+                            const auto cornerCol = isDark ? adaptiveNeonCore (accent2, 0.35f)
+                                                          : readableAccentOn (accent2, fill, 2.8f);
+                            drawPixelCorners (g, r, cornerCol.withAlpha (0.85f), 4, 1);
+                        }
                         return;
                     }
 
@@ -1070,7 +1078,10 @@ namespace PinkXP
                     {
                         drawCrtSurface (g, r, fill, false, false, false);
                         if (r.getWidth() >= 10 && r.getHeight() >= 10)
-                            drawPixelCorners (g, r, sel.withAlpha (0.90f), 4, 1);
+                        {
+                            const auto cornerCol = isDark ? sel : readableAccentOn (sel, fill, 3.0f);
+                            drawPixelCorners (g, r, cornerCol.withAlpha (0.90f), 4, 1);
+                        }
                         return;
                     }
 
@@ -1652,7 +1663,8 @@ namespace PinkXP
                             core = r.reduced (juce::jmin (1.5f, r.getWidth() * 0.14f), r.getHeight() * 0.28f);
                         else
                             core = r.reduced (r.getWidth() * 0.28f, juce::jmin (1.5f, r.getHeight() * 0.14f));
-                        g.setColour (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha));
+                        // 炽热白芯灯丝（沿长轴居中贯穿；高荧光色自适应收敛混白比防洗白）
+                        g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
                         if (rad > 0.35f) g.fillRoundedRectangle (core, juce::jmax (0.5f, rad * 0.5f));
                         else             g.fillRect (core);
                     }
@@ -1677,10 +1689,10 @@ namespace PinkXP
                     }
                     g.setColour (litCol);
                     g.fillRect (ri);
-                    // 中心微弱磷光高亮细芯
+                    // 中心微弱磷光高亮细芯（高荧光色自适应收敛混白比防洗白）
                     if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
                     {
-                        g.setColour (litCol.interpolatedWith (juce::Colours::white, t.cellHighlightAlpha));
+                        g.setColour (adaptiveNeonCore (litCol, t.cellHighlightAlpha));
                         if (ri.getWidth() >= ri.getHeight())
                             g.fillRect (ri.getX() + 1, ri.getCentreY(), juce::jmax (1, ri.getWidth() - 2), 1);
                         else
@@ -1818,7 +1830,7 @@ namespace PinkXP
                     g.setColour (col);
                     if (rad > 0.35f) g.fillRoundedRectangle (clamped, rad);
                     else             g.fillRect (clamped);
-                    g.setColour (col.interpolatedWith (juce::Colours::white, 0.56f));
+                    g.setColour (adaptiveNeonCore (col, 0.50f));
                     if (vertical)
                         g.fillRect (clamped.getCentreX() - 0.6f, clamped.getY(), 1.2f, clamped.getHeight());
                     else
@@ -1839,7 +1851,7 @@ namespace PinkXP
                     g.fillRect (ri);
                     if (ri.getWidth() >= 3 && ri.getHeight() >= 3)
                     {
-                        g.setColour (col.interpolatedWith (juce::Colours::white, 0.32f));
+                        g.setColour (adaptiveNeonCore (col, 0.30f));
                         if (vertical) g.fillRect (ri.getCentreX(), ri.getY(), 1, ri.getHeight());
                         else          g.fillRect (ri.getX(), ri.getCentreY(), ri.getWidth(), 1);
                     }
@@ -1954,26 +1966,34 @@ namespace PinkXP
                 {
                     const auto rf     = r.toFloat();
                     const float rad   = juce::jmin (t.badgeRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.35f);
-                    const bool isDark = fill.getPerceivedBrightness() < 0.45f;
-                    const auto edge   = hasBorder ? borderCol : sel;
-                    g.setColour (fill.interpolatedWith (juce::Colours::black, isDark ? 0.24f : 0.08f)
-                                     .withAlpha (fill.getFloatAlpha()));
+                    const bool isDark = fill.getPerceivedBrightness() < 0.48f;
+                    const auto edge   = hasBorder ? borderCol
+                                                  : (isDark ? sel : readableAccentOn (sel, fill, 3.0f));
+                    const auto body   = isDark
+                                            ? fill.interpolatedWith (juce::Colours::black, 0.20f).withAlpha (fill.getFloatAlpha())
+                                            : fill;
+                    g.setColour (body);
                     g.fillRoundedRectangle (rf, rad);
-                    g.setColour (edge.withAlpha (0.34f));
+                    g.setColour (edge.withAlpha (isDark ? 0.34f : 0.28f));
                     g.drawRoundedRectangle (rf.reduced (0.4f), rad, 1.3f);
-                    g.setColour (edge.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.90f));
+                    const auto innerEdge = isDark ? adaptiveNeonCore (edge, 0.35f)
+                                                  : readableAccentOn (edge, body, 2.8f);
+                    g.setColour (innerEdge.withAlpha (0.90f));
                     g.drawRoundedRectangle (rf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 0.85f);
                     return;
                 }
 
                 case FrameStyle::crtPhosphor:
                 {
-                    const auto edge = hasBorder ? borderCol : sel.withAlpha (0.80f);
+                    const bool isDark = fill.getPerceivedBrightness() < 0.48f;
+                    const auto edge   = hasBorder ? borderCol
+                                                  : (isDark ? sel.withAlpha (0.80f)
+                                                            : readableAccentOn (sel, fill, 3.0f).withAlpha (0.86f));
                     g.setColour (fill);
                     g.fillRect (r);
                     fillRectFrame1Px (g, r, edge);
                     if (r.getWidth() >= 12 && r.getHeight() >= 10)
-                        drawPixelCorners (g, r, edge.interpolatedWith (juce::Colours::white, 0.25f), 3, 1);
+                        drawPixelCorners (g, r, isDark ? adaptiveNeonCore (edge, 0.25f) : edge, 3, 1);
                     return;
                 }
 
@@ -2477,7 +2497,7 @@ namespace PinkXP
             if ((t.frameStyle == FrameStyle::neonTube || t.frameStyle == FrameStyle::crtPhosphor) && scaledW >= 1.8f)
             {
                 const float mix = (t.frameStyle == FrameStyle::neonTube) ? 0.45f : 0.30f;
-                g.setColour (col.interpolatedWith (juce::Colours::white, mix).withMultipliedAlpha (0.72f));
+                g.setColour (adaptiveNeonCore (col, mix).withMultipliedAlpha (0.72f));
                 g.strokePath (path, juce::PathStrokeType (juce::jmax (0.75f, scaledW * 0.38f), joint, cap));
             }
         }
@@ -2935,6 +2955,264 @@ namespace PinkXP
                 g.setGradientFill (vig);
                 g.fillRect (r);
             }
+        }
+
+        // ----------------------------------------------------------
+        // 跨模块统一语义配色原语实现
+        // ----------------------------------------------------------
+        namespace
+        {
+            inline float srgbChanToLin (float c) noexcept
+            {
+                return (c <= 0.04045f) ? (c / 12.92f)
+                                       : std::pow ((c + 0.055f) / 1.055f, 2.4f);
+            }
+
+            inline float relLuminance (juce::Colour c) noexcept
+            {
+                return 0.2126f * srgbChanToLin (c.getFloatRed())
+                     + 0.7152f * srgbChanToLin (c.getFloatGreen())
+                     + 0.0722f * srgbChanToLin (c.getFloatBlue());
+            }
+
+            inline float wcagRatio (juce::Colour a, juce::Colour b) noexcept
+            {
+                const float la = relLuminance (a);
+                const float lb = relLuminance (b);
+                const float hi = juce::jmax (la, lb);
+                const float lo = juce::jmin (la, lb);
+                return (hi + 0.05f) / (lo + 0.05f);
+            }
+        }
+
+        juce::Colour adaptiveNeonCore (juce::Colour base, float maxWhiteMix) noexcept
+        {
+            const float luma = base.getPerceivedBrightness();
+            const float t    = juce::jlimit (0.0f, 1.0f, (luma - 0.52f) / 0.30f);
+            float mix        = maxWhiteMix * (1.0f - 0.68f * t);
+            if (luma > 0.72f)
+                mix = juce::jmin (mix, 0.26f);
+            return base.interpolatedWith (juce::Colours::white, juce::jlimit (0.0f, 0.75f, mix))
+                       .withAlpha (base.getFloatAlpha());
+        }
+
+        juce::Colour readableAccentOn (juce::Colour accent,
+                                       juce::Colour surface,
+                                       float minContrast) noexcept
+        {
+            const float origA = accent.getFloatAlpha();
+            const auto  fg    = accent.withAlpha (1.0f);
+            const auto  bg    = surface.withAlpha (1.0f);
+            if (wcagRatio (fg, bg) >= minContrast)
+                return accent;
+
+            const bool darkBg = relLuminance (bg) < 0.18f;
+            const auto target = readableInkOn (bg).withAlpha (1.0f);
+            if (wcagRatio (target, bg) < minContrast)
+                return (darkBg ? juce::Colours::white : juce::Colours::black).withAlpha (origA);
+
+            // 优先沿同色相调明度保留色相饱和感；若不足则退回 readableInkOn(bg)
+            const auto shadeTarget = darkBg ? fg.interpolatedWith (juce::Colours::white, 0.85f)
+                                            : fg.interpolatedWith (juce::Colours::black, 0.85f);
+            const auto blendTarget = (wcagRatio (shadeTarget, bg) >= minContrast) ? shadeTarget : target;
+
+            float lo = 0.0f;
+            float hi = 1.0f;
+            juce::Colour best = blendTarget;
+            for (int iter = 0; iter < 8; ++iter)
+            {
+                const float mid = 0.5f * (lo + hi);
+                const auto cand = fg.interpolatedWith (blendTarget, mid);
+                if (wcagRatio (cand, bg) >= minContrast)
+                {
+                    best = cand;
+                    hi = mid;
+                }
+                else
+                {
+                    lo = mid;
+                }
+            }
+            return best.withAlpha (origA);
+        }
+
+        juce::Colour panelSurfaceColour() noexcept
+        {
+            const auto& t = getSkinTokens();
+            if (t.frameStyle == FrameStyle::pixelBevel)
+                return btnFace;
+
+            // 保持面板底色与画布 content 同明暗极性：防手动覆盖或遗留预设造成浅画布配黑框
+            const bool darkContent = content.getPerceivedBrightness() < 0.48f;
+            juce::Colour base = face;
+            if ((base.getPerceivedBrightness() < 0.48f) != darkContent)
+            {
+                if ((btnFace.getPerceivedBrightness() < 0.48f) == darkContent)
+                    base = btnFace;
+                else
+                    base = darkContent ? content.interpolatedWith (juce::Colours::white, 0.06f)
+                                       : content.interpolatedWith (juce::Colours::black, 0.05f);
+            }
+
+            if (t.frameStyle == FrameStyle::neonTube)
+                return darkContent ? base.interpolatedWith (juce::Colours::black, 0.14f) : base;
+
+            if (t.frameStyle == FrameStyle::crtPhosphor)
+                return darkContent ? base.interpolatedWith (juce::Colours::black, 0.09f) : base;
+
+            return base;
+        }
+
+        void fillPanelSurface (juce::Graphics& g, juce::Rectangle<int> bounds)
+        {
+            if (bounds.isEmpty() || isTransparentBackdrop())
+                return;
+
+            if (isGreenScreenBackdrop())
+            {
+                g.setColour (chromaKeyGreen());
+                g.fillRect (bounds);
+                return;
+            }
+
+            const auto& t    = getSkinTokens();
+            const auto  surf = panelSurfaceColour();
+            const bool  isDark = surf.getPerceivedBrightness() < 0.48f;
+
+            if (t.frameStyle == FrameStyle::machinedChrome)
+            {
+                juce::ColourGradient grad (surf.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
+                                           0.0f, (float) bounds.getY(),
+                                           surf.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
+                                           0.0f, (float) bounds.getBottom(), false);
+                grad.addColour (0.38, surf.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
+                grad.addColour (0.52, surf.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
+                g.setGradientFill (grad);
+                g.fillRect (bounds);
+                return;
+            }
+
+            if (t.frameStyle == FrameStyle::frostedGlass)
+            {
+                juce::ColourGradient grad (surf.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
+                                           0.0f, (float) bounds.getY(),
+                                           surf.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
+                                           0.0f, (float) bounds.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRect (bounds);
+                return;
+            }
+
+            g.setColour (surf);
+            g.fillRect (bounds);
+        }
+
+        AxisBadgeStyle axisBadgeColours (juce::Colour canvasBg, float alphaScale) noexcept
+        {
+            const auto& t        = getSkinTokens();
+            const auto  bgOpaque = canvasBg.withAlpha (1.0f);
+            const bool  darkBg   = (bgOpaque.getPerceivedBrightness() < 0.48f);
+            const float aScale   = juce::jlimit (0.1f, 1.0f, alphaScale);
+
+            const auto surf          = panelSurfaceColour();
+            const bool surfMatchesBg = ((surf.getPerceivedBrightness() < 0.48f) == darkBg);
+            const auto peerSurf      = surfMatchesBg
+                                           ? surf
+                                           : (darkBg ? bgOpaque.interpolatedWith (juce::Colours::white, 0.08f)
+                                                     : bgOpaque.interpolatedWith (juce::Colours::black, 0.05f));
+
+            juce::Colour fill;
+            juce::Colour border;
+            float textAlpha = 0.90f;
+
+            switch (t.frameStyle)
+            {
+                case FrameStyle::machinedChrome:
+                    if (darkBg)
+                    {
+                        fill   = peerSurf.interpolatedWith (bgOpaque, 0.38f).withAlpha (0.92f * aScale);
+                        border = hl.interpolatedWith (juce::Colours::white, 0.30f).withAlpha (0.38f);
+                    }
+                    else
+                    {
+                        fill   = bgOpaque.interpolatedWith (peerSurf, 0.48f)
+                                         .interpolatedWith (hl, 0.14f)
+                                         .withAlpha (0.94f * aScale);
+                        border = dark.withAlpha (0.44f);
+                    }
+                    textAlpha = 0.92f;
+                    break;
+
+                case FrameStyle::frostedGlass:
+                    if (darkBg)
+                    {
+                        fill   = bgOpaque.interpolatedWith (juce::Colours::white, 0.12f).withAlpha (0.80f * aScale);
+                        border = juce::Colours::white.withAlpha (0.28f);
+                    }
+                    else
+                    {
+                        fill   = bgOpaque.interpolatedWith (juce::Colours::white, 0.38f).withAlpha (0.86f * aScale);
+                        border = dark.withAlpha (0.24f);
+                    }
+                    textAlpha = 0.90f;
+                    break;
+
+                case FrameStyle::neonTube:
+                    if (darkBg)
+                    {
+                        fill   = bgOpaque.interpolatedWith (juce::Colours::black, 0.34f).withAlpha (0.92f * aScale);
+                        border = readableAccentOn (sel, bgOpaque, 3.0f).withAlpha (0.86f);
+                    }
+                    else
+                    {
+                        // 浅色画布绝不向纯黑压暗：柔和浅底 + 高对比 1px 霓虹边
+                        fill   = bgOpaque.interpolatedWith (ink, 0.045f).withAlpha (0.92f * aScale);
+                        border = readableAccentOn (sel, fill, 3.0f).withAlpha (0.88f);
+                    }
+                    textAlpha = 0.95f;
+                    break;
+
+                case FrameStyle::crtPhosphor:
+                    if (darkBg)
+                    {
+                        fill   = bgOpaque.interpolatedWith (juce::Colours::black, 0.30f).withAlpha (0.92f * aScale);
+                        border = readableAccentOn (sel, bgOpaque, 3.0f).withAlpha (0.88f);
+                    }
+                    else
+                    {
+                        // 浅色画布 CRT 终端铭牌：清透浅底 + 高对比 1px 硬边框
+                        fill   = bgOpaque.interpolatedWith (ink, 0.055f).withAlpha (0.94f * aScale);
+                        border = readableAccentOn (sel, fill, 3.2f).withAlpha (0.88f);
+                    }
+                    textAlpha = 0.95f;
+                    break;
+
+                case FrameStyle::pixelBevel:
+                    if (darkBg)
+                    {
+                        fill   = bgOpaque.interpolatedWith (juce::Colours::black, 0.25f).withAlpha (0.90f * aScale);
+                        border = shdw.interpolatedWith (hl, 0.35f).withAlpha (0.72f);
+                    }
+                    else
+                    {
+                        fill   = peerSurf.interpolatedWith (bgOpaque, 0.35f).withAlpha (0.94f * aScale);
+                        border = dark.withAlpha (0.68f);
+                    }
+                    textAlpha = 0.92f;
+                    break;
+
+                case FrameStyle::modernStudio:
+                case FrameStyle::chromaNone:
+                default:
+                    fill      = bgOpaque.interpolatedWith (peerSurf, 0.42f).withAlpha ((darkBg ? 0.86f : 0.88f) * aScale);
+                    border    = skinHairlineOn (bgOpaque, darkBg ? 0.22f : 0.20f);
+                    textAlpha = 0.90f;
+                    break;
+            }
+
+            const auto effBg = bgOpaque.interpolatedWith (fill.withAlpha (1.0f), fill.getFloatAlpha());
+            const auto text  = readableInkOn (effBg).withAlpha (textAlpha);
+            return { fill, border, text };
         }
     }
 }

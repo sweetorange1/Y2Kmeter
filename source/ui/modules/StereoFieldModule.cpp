@@ -448,7 +448,6 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
 
 void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    const auto& tokens = PinkXP::getSkinTokens();
     auto canvas = contentBounds.reduced (2);
 
     if (PinkXP::isTransparentBackdrop())
@@ -457,9 +456,7 @@ void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
         {
             juce::Graphics::ScopedSaveState ss (g);
             g.excludeClipRegion (canvas);
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                             ? PinkXP::btnFace
-                             : PinkXP::face);
+            g.setColour (PinkXP::Craft::panelSurfaceColour());
             g.fillRect (contentBounds);
         }
     }
@@ -467,9 +464,7 @@ void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
     {
         const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
                                           ? PinkXP::chromaKeyGreen()
-                                          : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
-                                                 ? PinkXP::btnFace
-                                                 : PinkXP::face);
+                                          : PinkXP::Craft::panelSurfaceColour();
         g.setColour (backdrop);
         g.fillRect (contentBounds);
     }
@@ -837,7 +832,7 @@ void StereoFieldModule::buildGlSnapshot()
                             const float cw = juce::jmax (1.0f, snapSize * 0.5f);
                             appendQuad (snap->vertices,
                                         { qx + snapSize * 0.25f, qy + snapSize * 0.25f, cw, cw },
-                                        coreCol.interpolatedWith (juce::Colours::white, 0.52f)
+                                        PinkXP::Craft::adaptiveNeonCore (coreCol, 0.48f)
                                                .withAlpha (coreCol.getFloatAlpha() * 0.60f));
                         }
                     }
@@ -859,11 +854,11 @@ void StereoFieldModule::buildGlSnapshot()
                         if (chromePin || (skinGlass && dotSize >= 1.5f))
                             appendDisc (snap->vertices, p.x - pinOff, p.y - pinOff, pinR,
                                         (skinGlass ? juce::Colours::white
-                                                   : coreCol.interpolatedWith (juce::Colours::white, 0.72f))
+                                                   : PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f))
                                             .withAlpha (coreCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)), 6);
                         else if (skinNeon && dotSize >= 2.0f)
                             appendDisc (snap->vertices, p.x, p.y, pinR,
-                                        coreCol.interpolatedWith (juce::Colours::white, 0.72f)
+                                        PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f)
                                                .withAlpha (coreCol.getFloatAlpha() * 0.78f), 6);
                     }
                 }
@@ -1303,7 +1298,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                     tg.fillRect (qx, qy, snapSize, snapSize);
                     if (skinCrt && snapSize >= 2.0f)
                     {
-                        tg.setColour (coreCol.interpolatedWith (juce::Colours::white, 0.52f)
+                        tg.setColour (PinkXP::Craft::adaptiveNeonCore (coreCol, 0.48f)
                                              .withAlpha (coreCol.getFloatAlpha() * 0.60f));
                         tg.fillRect (qx + snapSize * 0.25f, qy + snapSize * 0.25f, cw, cw);
                     }
@@ -1337,7 +1332,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                     for (const auto& p : pts)
                         cores.addWithoutMerging ({ std::floor (p.x - hs) + snapSize * 0.25f,
                                                    std::floor (p.y - hs) + snapSize * 0.25f, cw, cw });
-                    tg.setColour (baseCol.interpolatedWith (juce::Colours::white, 0.52f)
+                    tg.setColour (PinkXP::Craft::adaptiveNeonCore (baseCol, 0.48f)
                                          .withAlpha (baseCol.getFloatAlpha() * 0.60f));
                     tg.fillRectList (cores);
                 }
@@ -1371,13 +1366,13 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
                 if (chromePin || (skinGlass && ds >= 1.5f))
                 {
                     tg.setColour ((skinGlass ? juce::Colours::white
-                                             : coreCol.interpolatedWith (juce::Colours::white, 0.72f))
+                                             : PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f))
                                       .withAlpha (coreCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)));
                     tg.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
                 else if (skinNeon && ds >= 2.0f)
                 {
-                    tg.setColour (coreCol.interpolatedWith (juce::Colours::white, 0.72f)
+                    tg.setColour (PinkXP::Craft::adaptiveNeonCore (coreCol, 0.58f)
                                          .withAlpha (coreCol.getFloatAlpha() * 0.78f));
                     tg.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);
                 }
@@ -1416,14 +1411,14 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
             if (chromePin || (skinGlass && ds >= 1.5f))
             {
                 tg.setColour ((skinGlass ? juce::Colours::white
-                                         : baseCol.interpolatedWith (juce::Colours::white, 0.72f))
+                                         : PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f))
                                   .withAlpha (baseCol.getFloatAlpha() * (skinGlass ? 0.62f : 0.85f)));
                 for (const auto& p : pts)
                     tg.fillEllipse (p.x - pinOff - pinR, p.y - pinOff - pinR, pinR * 2.0f, pinR * 2.0f);
             }
             else if (skinNeon && ds >= 2.0f)
             {
-                tg.setColour (baseCol.interpolatedWith (juce::Colours::white, 0.72f)
+                tg.setColour (PinkXP::Craft::adaptiveNeonCore (baseCol, 0.58f)
                                      .withAlpha (baseCol.getFloatAlpha() * 0.78f));
                 for (const auto& p : pts)
                     tg.fillEllipse (p.x - pinR, p.y - pinR, pinR * 2.0f, pinR * 2.0f);

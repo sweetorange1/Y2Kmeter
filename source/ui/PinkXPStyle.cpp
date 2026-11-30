@@ -1805,10 +1805,10 @@ namespace PinkXP
         by = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - boxH), by);
 
         const juce::Rectangle<int> box (bx, by, textW, boxH);
-        const juce::Colour boxFill = (tokens.frameStyle == FrameStyle::neonTube
-                                      || tokens.frameStyle == FrameStyle::crtPhosphor)
-                                       ? content.interpolatedWith (juce::Colours::black, 0.25f).withAlpha (0.94f)
-                                       : ink.withAlpha (0.90f);
+        const bool darkCanvas = content.getPerceivedBrightness() < 0.48f;
+        const juce::Colour boxFill = darkCanvas
+            ? content.interpolatedWith (juce::Colours::black, 0.22f).withAlpha (0.94f)
+            : content.interpolatedWith (ink, 0.06f).withAlpha (0.95f);
         const juce::Colour textCol = readableInkOn (boxFill);
 
         switch (tokens.frameStyle)
@@ -1816,7 +1816,7 @@ namespace PinkXP
             case FrameStyle::pixelBevel:
                 g.setColour (boxFill);
                 g.fillRect (box);
-                g.setColour (hl.withAlpha (0.85f));
+                g.setColour (darkCanvas ? hl.withAlpha (0.85f) : dark.withAlpha (0.78f));
                 g.drawRect (box, 1);
                 break;
 
@@ -1854,7 +1854,7 @@ namespace PinkXP
                                          juce::Colours::white.withAlpha (0.03f), 0.0f, dome.getBottom(), false);
                 g.setGradientFill (dg);
                 g.fillRoundedRectangle (dome, juce::jmax (1.0f, rad - 1.0f));
-                g.setColour (juce::Colours::white.withAlpha (0.48f));
+                g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.48f) : dark.withAlpha (0.36f));
                 g.drawRoundedRectangle (bf.reduced (0.5f), rad, 1.0f);
                 break;
             }
@@ -1863,26 +1863,30 @@ namespace PinkXP
             {
                 const auto bf = box.toFloat();
                 const float rad = 2.0f;
+                const auto rimCol = (!darkCanvas && sel.getPerceivedBrightness() > 0.72f) ? shdw : sel;
                 g.setColour (boxFill);
                 g.fillRoundedRectangle (bf, rad);
-                g.setColour (sel.withAlpha (0.42f));
+                g.setColour (rimCol.withAlpha (0.42f));
                 g.drawRoundedRectangle (bf.expanded (0.5f), rad + 0.5f, 1.4f);
-                g.setColour (sel.interpolatedWith (juce::Colours::white, 0.40f));
+                g.setColour (darkCanvas ? rimCol.interpolatedWith (juce::Colours::white, 0.22f) : rimCol);
                 g.drawRoundedRectangle (bf.reduced (0.5f), rad, 1.0f);
-                drawPixelCorners (g, box, accent2.interpolatedWith (juce::Colours::white, 0.35f).withAlpha (0.85f), 3, 1);
+                drawPixelCorners (g, box, darkCanvas ? accent2.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (0.85f) : rimCol, 3, 1);
                 break;
             }
 
             case FrameStyle::crtPhosphor:
+            {
+                const auto rimCol = (!darkCanvas && sel.getPerceivedBrightness() > 0.72f) ? shdw : sel;
                 g.setColour (boxFill);
                 g.fillRect (box);
-                g.setColour (juce::Colours::black.withAlpha (0.08f));
+                g.setColour (juce::Colours::black.withAlpha (darkCanvas ? 0.08f : 0.04f));
                 for (int sy = box.getY() + 1; sy < box.getBottom(); sy += 2)
                     g.fillRect (box.getX(), sy, box.getWidth(), 1);
-                g.setColour (sel);
+                g.setColour (rimCol);
                 g.drawRect (box, 1);
-                drawPixelCorners (g, box, sel.interpolatedWith (juce::Colours::white, 0.30f), 3, 1);
+                drawPixelCorners (g, box, darkCanvas ? rimCol.interpolatedWith (juce::Colours::white, 0.20f) : rimCol, 3, 1);
                 break;
+            }
 
             case FrameStyle::modernStudio:
             case FrameStyle::chromaNone:
@@ -2665,7 +2669,12 @@ namespace PinkXP
 
         juce::Colour neonCore (bool hot) noexcept
         {
-            return sel.interpolatedWith (juce::Colours::white, hot ? 0.55f : 0.30f);
+            // 高明度荧光色（如 Jungle #35FD08 / 荧光黄 / 电光青）自适应收敛混白比，
+            // 避免把高饱和电光灯管洗白成苍白线
+            const float bright = sel.getPerceivedBrightness();
+            const float mix = (bright > 0.72f) ? (hot ? 0.22f : 0.12f)
+                                               : (hot ? 0.45f : 0.24f);
+            return sel.interpolatedWith (juce::Colours::white, mix);
         }
 
         void neonFill (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill, bool pressedLook)
@@ -2851,8 +2860,8 @@ namespace PinkXP
         g.fillRect(r.getX(), r.getBottom() - 2, r.getWidth(), 2);
         g.fillRect(r.getRight() - 2, r.getY(), 2, r.getHeight());
 
-        // 内层 1px 高光/阴影
-        g.setColour(juce::Colour(0xfffff4f9));
+        // 内层 1px 高光/阴影（随主题 hl 派生，避免暗色/荧光主题出现突兀粉白线）
+        g.setColour(hl.interpolatedWith(face, 0.28f));
         g.fillRect(r.getX() + 2, r.getY() + 2, r.getWidth() - 4, 1);
         g.fillRect(r.getX() + 2, r.getY() + 2, 1, r.getHeight() - 4);
         g.setColour(shdw);
@@ -2944,7 +2953,7 @@ namespace PinkXP
         g.setColour(shdw);
         g.fillRect(r.getX() + 2, r.getY() + 2, r.getWidth() - 4, 1);
         g.fillRect(r.getX() + 2, r.getY() + 2, 1, r.getHeight() - 4);
-        g.setColour(juce::Colours::white);
+        g.setColour(hl);
         g.fillRect(r.getX() + 2, r.getBottom() - 3, r.getWidth() - 4, 1);
         g.fillRect(r.getRight() - 3, r.getY() + 2, 1, r.getHeight() - 4);
     }
@@ -3990,299 +3999,89 @@ namespace PinkXP
     }
 
     // ======================================================
-    // 主题系统实现
+    // 主题系统实现（Single Source of Truth：全部由 y2kpal::ThemeSpec → generate() 构建）
     // ======================================================
+    DesktopPattern patternFromSpec(y2kpal::Pattern p);
+
+    // 标题图标候选（12 个；0..7 顺序冻结兼容旧存档，8..11 补全全部官方预设图标；UTF-8 转义字节）
+    static const char* const kTitleIconCandidates[y2kpal::kTitleIconCount] = {
+        "\xe2\x99\xa1",   // 0: ♡
+        "\xe2\x98\x85",   // 1: ★
+        "\xe2\x97\x86",   // 2: ◆
+        "\xe2\x97\x8f",   // 3: ●
+        "\xe2\x9c\xa6",   // 4: ✦
+        "\xe2\x8c\x81",   // 5: ⌁
+        "\xe2\x99\xa5",   // 6: ♥
+        "\xe2\x96\xb2",   // 7: ▲
+        "\xe2\x97\x8e",   // 8: ◎
+        "\xe2\x96\xa0",   // 9: ■
+        "\xe2\x97\x8b",   // 10: ○
+        "\xe2\x9c\xbf"    // 11: ✿
+    };
+
+    static Theme buildThemeFromSpec(const y2kpal::ThemeSpec& spec,
+                                    ThemeId id,
+                                    const juce::String& displayName,
+                                    const juce::String& keywordHint)
+    {
+        const y2kpal::GeneratedTheme gen = y2kpal::generate(spec);
+        const auto toColour = [](y2kpal::Rgb8 c) { return juce::Colour(c.r, c.g, c.b); };
+
+        const int iconIdx = (spec.titleIcon < (uint8_t) y2kpal::kTitleIconCount)
+                              ? (int) spec.titleIcon : 0;
+
+        Theme t;
+        t.id             = id;
+        t.displayName    = displayName;
+        t.keywordHint    = keywordHint;
+        t.pink50         = toColour(gen.pink[0]);
+        t.pink100        = toColour(gen.pink[1]);
+        t.pink200        = toColour(gen.pink[2]);
+        t.pink300        = toColour(gen.pink[3]);
+        t.pink400        = toColour(gen.pink[4]);
+        t.pink500        = toColour(gen.pink[5]);
+        t.pink600        = toColour(gen.pink[6]);
+        t.pink700        = toColour(gen.pink[7]);
+        t.hl             = toColour(gen.hl);
+        t.face           = toColour(gen.face);
+        t.shdw           = toColour(gen.shdw);
+        t.dark           = toColour(gen.dark);
+        t.ink            = toColour(gen.ink);
+        t.sel            = toColour(gen.sel);
+        t.selInk         = toColour(gen.selInk);
+        t.desktop        = toColour(gen.desktop);
+        t.desktop2       = toColour(gen.desktop2);
+        t.content        = toColour(gen.content);
+        t.btnFace        = toColour(gen.btnFace);
+        t.swatch         = toColour(gen.accent);
+        t.desktopPattern = patternFromSpec(spec.pattern);
+        t.titleIconText  = kTitleIconCandidates[iconIdx];
+        t.accent2        = toColour(gen.accent2);
+        t.danger         = toColour(gen.danger);
+        t.warn           = toColour(gen.warn);
+        t.ok             = toColour(gen.ok);
+        for (int i = 0; i < 8; ++i)
+            t.chartRamp[(size_t) i] = toColour(gen.chartRamp[(size_t) i]);
+        return t;
+    }
+
     static const std::vector<Theme>& buildThemes()
     {
-        static const std::vector<Theme> themes = {
-            // ---- 🌸 Bubblegum（糖果粉，当前默认主题）----
+        static const std::vector<Theme> themes = []()
+        {
+            const auto& specs = y2kpal::getBuiltinPresetSpecs();
+            std::vector<Theme> list;
+            list.reserve(specs.size());
+            for (const auto& def : specs)
             {
-                ThemeId::bubblegum,
-                "Bubblegum",
-                "Sweet / Girly / Painter",
-                juce::Colour(0xfffff3f9), juce::Colour(0xffffe6f1),
-                juce::Colour(0xffffd1e6), juce::Colour(0xffffb8d8),
-                juce::Colour(0xffff9cc9), juce::Colour(0xffff7bb3),
-                juce::Colour(0xffe65e96), juce::Colour(0xffbf3f72),
-                juce::Colour(0xffffffff), juce::Colour(0xffffe6f1),
-                juce::Colour(0xffe65e96), juce::Colour(0xff5a1a35),
-                juce::Colour(0xff3a0f24), juce::Colour(0xffff7bb3),
-                juce::Colour(0xffffffff),
-                juce::Colour(0xffd977ac), juce::Colour(0xffbf5a91),
-                juce::Colour(0xfffffbfe),   // content (更亮粉白)
-                juce::Colour(0xffffe6f1),   // btnFace (更浅奶粉)
-                juce::Colour(0xffff7bb3),
-                DesktopPattern::checker,
-                "♡"
-            },
-            // ---- 🌌 Starlight（星空深蓝 + 黄小星）----
-            {
-                ThemeId::starlight,
-                "Starlight",
-                "Midnight / Wish / Stars",
-                juce::Colour(0xffe7ecff), juce::Colour(0xffc8d2ff),
-                juce::Colour(0xff9fb0f5), juce::Colour(0xff7083e0),
-                juce::Colour(0xff4658b5), juce::Colour(0xfff8d74a), // 霓虹黄作为"强调"
-                juce::Colour(0xff1c2450), juce::Colour(0xff10163a),
-                juce::Colour(0xffffffff), juce::Colour(0xff2a3465),
-                juce::Colour(0xff10163a), juce::Colour(0xff060824),
-                juce::Colour(0xff10163a), juce::Colour(0xfff8d74a),
-                juce::Colour(0xff10163a),
-                juce::Colour(0xff10163a), juce::Colour(0xfff8d74a),
-                juce::Colour(0xffe7ecff),   // content (淡蓝白)
-                juce::Colour(0xffc8d2ff),   // btnFace (淡蓝白，深主题下按钮面)
-                juce::Colour(0xff3f51b5),
-                DesktopPattern::pixelStars,
-                "★"
-            },
-            // ---- 🪩 Cyber Lilac（赛博紫 + 青）----
-            {
-                ThemeId::cyberLilac,
-                "Cyber Lilac",
-                "Cyber / e-Pet / DVD menu",
-                juce::Colour(0xfff1e7ff), juce::Colour(0xffd8c2ff),
-                juce::Colour(0xffb89aff), juce::Colour(0xff9870ff),
-                juce::Colour(0xff8151ff), juce::Colour(0xffff45c6), // 霓虹粉
-                juce::Colour(0xff5432b5), juce::Colour(0xff2e1873),
-                juce::Colour(0xffffffff), juce::Colour(0xff2a1e5a),
-                juce::Colour(0xff6a3cdb), juce::Colour(0xff1a0f44),
-                juce::Colour(0xff2e1873), juce::Colour(0xffff45c6),
-                juce::Colour(0xff1a0f44),   // selInk (\u6df1\u7d2b\uff1a\u7edf\u4e00\u6df1\u8272\u6587\u5b57\u903b\u8f91)
-                juce::Colour(0xff1a0f44), juce::Colour(0xff6affd5), // \u8584\u8377\u9752\u7f51\u683c
-                juce::Colour(0xfff1e7ff),   // content (淡紫白)
-                juce::Colour(0xffd8c2ff),   // btnFace (淡紫白，深主题下按钮面)
-                juce::Colour(0xff8151ff),
-                DesktopPattern::scanGrid,
-                "⌁"
-            },
-            // ---- 🍊 Tangerine Pop（橘色波普 + 奶油）----
-            {
-                ThemeId::tangerinePop,
-                "Tangerine Pop",
-                "2003 MSN / retro iPod",
-                juce::Colour(0xfffff6e8), juce::Colour(0xffffe4bc),
-                juce::Colour(0xffffc48a), juce::Colour(0xffffa85d),
-                juce::Colour(0xffff8b33), juce::Colour(0xffff6a1f),
-                juce::Colour(0xffc04e15), juce::Colour(0xff7a2f08),
-                juce::Colour(0xffffffff), juce::Colour(0xfffff2d6),
-                juce::Colour(0xffc04e15), juce::Colour(0xff4a1b05),
-                juce::Colour(0xff2b1003), juce::Colour(0xffff6a1f),
-                juce::Colour(0xffffffff),
-                juce::Colour(0xffffb558), juce::Colour(0xfffff2d6),
-                juce::Colour(0xfffff6e8),   // content (奶油白)
-                juce::Colour(0xffffe4bc),   // btnFace (浅奶油按钮面)
-                juce::Colour(0xffff6a1f),
-                DesktopPattern::bigDots,
-                "●"
-            },
-            // ---- 🪞 Aqua Pearl（水蓝珠光）----
-            {
-                ThemeId::aquaPearl,
-                "Aqua Pearl",
-                "Ocean / early Mac / water fae",
-                juce::Colour(0xffe9f6ff), juce::Colour(0xffcae8ff),
-                juce::Colour(0xff9cd1f8), juce::Colour(0xff6fb6ea),
-                juce::Colour(0xff4a98d0), juce::Colour(0xff2a7aa8),
-                juce::Colour(0xff1b5480), juce::Colour(0xff0d3050),
-                juce::Colour(0xffffffff), juce::Colour(0xffd7eeff),
-                juce::Colour(0xff1b5480), juce::Colour(0xff0a2742),
-                juce::Colour(0xff061a2e), juce::Colour(0xff2a7aa8),
-                juce::Colour(0xffffffff),
-                juce::Colour(0xff4a98d0), juce::Colour(0xffc0d8ea), // 珍珠白
-                juce::Colour(0xffe9f6ff),   // content (水白)
-                juce::Colour(0xffcae8ff),   // btnFace (浅水蓝按钮面)
-                juce::Colour(0xff6fb6ea),
-                DesktopPattern::bubbles,
-                "◎"
-            },
-            // ---- 🫧 Matcha Soda（苏打绿 + 粉）----
-            {
-                ThemeId::matchaSoda,
-                "Matcha Soda",
-                "Fresh / K-Y2K / stickers",
-                juce::Colour(0xfff0fbe6), juce::Colour(0xffd5f1b8),
-                juce::Colour(0xffb4e38a), juce::Colour(0xff8fd45c),
-                juce::Colour(0xff69bf36), juce::Colour(0xffff8fb5), // 桃粉强调
-                juce::Colour(0xff3c8f2c), juce::Colour(0xff245a1a),
-                juce::Colour(0xffffffff), juce::Colour(0xffe6f7d4),
-                juce::Colour(0xff3c8f2c), juce::Colour(0xff123e0a),
-                juce::Colour(0xff0a2405), juce::Colour(0xffff8fb5),
-                juce::Colour(0xffffffff),
-                juce::Colour(0xff8fd45c), juce::Colour(0xfffff6e8), // 米白斜条
-                juce::Colour(0xfff0fbe6),   // content (嫩绿白)
-                juce::Colour(0xffd5f1b8),   // btnFace (浅嫩绿按钮面)
-                juce::Colour(0xff8fd45c),
-                DesktopPattern::diagStripes,
-                "\\"
-            },
-            // ---- 🌿 Jungle（荧光绿丛林）----
-            //   · 荧光霓虹绿：暗黑丛林底 + 高饱和亮绿阶 → 经典荧光绿 #39FF14
-            //   · 桌面 pixelStars 模拟暗夜雨林中的萤火虫/孢子光点
-            //   · btnFace 暗绿底 + 亮绿 ink，确保深色主题下按钮文字清晰可读
-            {
-                ThemeId::jungle,
-                "Jungle",
-                "Neon / Rainforest / Fluorescent",
-                juce::Colour(0xff081002), juce::Colour(0xff102006), // pink50/100 近黑→深暗绿
-                juce::Colour(0xff1d3810), juce::Colour(0xff2a5218), // pink200/300 暗绿→暗翠绿
-                juce::Colour(0xff39ff14), juce::Colour(0xff60ff40), // pink400/500 ★荧光绿→亮柠绿
-                juce::Colour(0xff80ff6a), juce::Colour(0xffa0ff90), // pink600/700 亮霓虹→浅霓虹
-                juce::Colour(0xff204a0e),                           // hl（暗绿高光）
-                juce::Colour(0xff0a1a04),                           // face（深暗绿按钮面）
-                juce::Colour(0xff040c01),                           // shdw
-                juce::Colour(0xff010301),                           // dark（几乎纯黑）
-                juce::Colour(0xffc0ffa0),                           // ink（亮浅绿文字，暗底高对比）
-                juce::Colour(0xff39ff14),                           // sel（荧光绿标题栏）
-                juce::Colour(0xff050d02),                           // selInk（暗绿字 on 荧光绿标题）
-                juce::Colour(0xff040901),                           // desktop（暗黑丛林底）
-                juce::Colour(0xff39ff14),                           // desktop2（荧光绿纹理点，萤火虫感）
-                juce::Colour(0xff060e02),                           // content（暗黑绿画布）
-                juce::Colour(0xff122808),                           // btnFace（暗绿按钮底，与亮 ink 对比强）
-                juce::Colour(0xff39ff14),                           // swatch（荧光绿色票）
-                DesktopPattern::pixelStars,
-                "\xe2\x9c\xa6" // ✦（荧光星芒）
-            },
-            // ---- 🪟 Windows XP Luna（经典 Bliss 蓝天绿草）----
-            //   pink50..pink700 在此主题下被"重新解读"为一组 Luna 蓝色阶
-            //   （从极浅 sky → 经典 Luna 深蓝），所有使用 pink* 色的 UI
-            //   控件（频谱、Meter、曲线等）自动获得 Luna 蓝配色。
-            //   桌面纹理用 bigDots 模拟 XP 经典 Bliss 天空蓝的波点。
-            {
-                ThemeId::winXP,
-                "Win XP Luna",
-                "Bliss / taskbar / Clearlooks",
-                juce::Colour(0xffeaf4ff), juce::Colour(0xffcfe4ff), // pink50/100 淡天蓝
-                juce::Colour(0xffa8cdf0), juce::Colour(0xff7db4e3),
-                juce::Colour(0xff4a8ed4), juce::Colour(0xff2d6fcd), // pink400/500 Luna 蓝
-                juce::Colour(0xff17549c), juce::Colour(0xff0d3b7a),
-                juce::Colour(0xffffffff),                           // hl
-                juce::Colour(0xffe6effa),                           // face (XP 任务栏浅蓝灰)
-                juce::Colour(0xff486fad),                           // shdw
-                juce::Colour(0xff0a2a5e),                           // dark
-                juce::Colour(0xff0a1e3a),                           // ink
-                juce::Colour(0xff0a66b0),                           // sel (XP 标题栏深 Luna 蓝)
-                juce::Colour(0xffffffff),                           // selInk
-                juce::Colour(0xff3a649c),                           // desktop (天空蓝)
-                juce::Colour(0xff6e97c8),                           // desktop2 (淡天空蓝)
-                juce::Colour(0xfff7fbff),                           // content (near-white 画布)
-                juce::Colour(0xffe6effa),                           // btnFace (XP 按钮灰蓝)
-                juce::Colour(0xff2d6fcd),                           // swatch (色票 Luna 蓝)
-                DesktopPattern::bigDots,
-                "\xe2\x96\xa0" // ■（实心方块作为"开始按钮"风图标）
-            },
-            // ---- 🩸 Crimson Noir（红黑暗夜）----
-            //   · pink50..pink700 重新解读为"带淡红调的亮灰阶"（暗→亮），
-            //     让仪表图线条（oscilloscope/spectrum 等常用 pink300/400/500）
-            //     在黑底上清晰可见；红色气质改由 sel/desktop 承担
-            //   · desktopPattern 选 diagStripes：黑底斜纹，经典暗夜感
-            {
-                ThemeId::crimsonNoir,
-                "Crimson Noir",
-                "Gothic / Vampire / Late-night mix",
-                juce::Colour(0xff3a2a2a), juce::Colour(0xff5a4040), // pink50/100  深灰带红
-                juce::Colour(0xff7f6060), juce::Colour(0xffa68888), // pink200/300 中灰带红
-                juce::Colour(0xffc9b2b2), juce::Colour(0xffe4d4d4), // pink400/500 亮灰（仪表主线）
-                juce::Colour(0xfff2e8e8), juce::Colour(0xfffaf5f5), // pink600/700 近白
-                juce::Colour(0xff6d2b2b),                           // hl（高光：暗红）
-                juce::Colour(0xff2a0f0f),                           // face（按钮面：近黑深红）
-                juce::Colour(0xff1a0606),                           // shdw
-                juce::Colour(0xff000000),                           // dark（最外层：黑）
-                juce::Colour(0xfff7dada),                           // ink（浅血红文字，在暗底上可读）
-                juce::Colour(0xff8a1a1a),                           // sel（标题栏深血红）
-                juce::Colour(0xfffff0f0),                           // selInk
-                juce::Colour(0xff0a0303),                           // desktop（近纯黑）
-                juce::Colour(0xff2a0808),                           // desktop2（暗红纹理）
-                juce::Colour(0xff120505),                           // content（画布：深黑红）
-                juce::Colour(0xff2a0f0f),                           // btnFace（按钮底）
-                juce::Colour(0xff8a1a1a),                           // swatch（色票：血红）
-                DesktopPattern::diagStripes,
-                "\xe2\x97\x86" // ◆（深色菱形）
-            },
-            // ---- ⬛ Void Grey（纯黑灰）----
-            //   · OLED 友好的极简暗色：纯黑背景 + 中性灰阶 + 微弱白色点缀
-            //   · 适合长时间监听 / 深夜工作；不带任何强调色
-            //   · pink 色阶按"暗→亮"排列，仪表图线用 pink300/400/500 在黑底上如同白线
-            {
-                ThemeId::voidGrey,
-                "Void Grey",
-                "Pure dark / OLED / minimal",
-                juce::Colour(0xff2a2a2a), juce::Colour(0xff4a4a4a), // pink50/100  深灰
-                juce::Colour(0xff707070), juce::Colour(0xff9a9a9a), // pink200/300 中灰→中亮灰
-                juce::Colour(0xffc2c2c2), juce::Colour(0xffe0e0e0), // pink400/500 亮灰（仪表主线）
-                juce::Colour(0xfff0f0f0), juce::Colour(0xfffafafa), // pink600/700 近白
-                juce::Colour(0xff505050),                           // hl
-                juce::Colour(0xff2a2a2a),                           // face
-                juce::Colour(0xff1a1a1a),                           // shdw
-                juce::Colour(0xff000000),                           // dark（纯黑）
-                juce::Colour(0xffe6e6e6),                           // ink（浅灰文字）
-                juce::Colour(0xff3d3d3d),                           // sel（标题栏中灰）
-                juce::Colour(0xffffffff),                           // selInk
-                juce::Colour(0xff000000),                           // desktop（纯黑桌面）
-                juce::Colour(0xff1a1a1a),                           // desktop2
-                juce::Colour(0xff181818),                           // content（画布：接近纯黑）
-                juce::Colour(0xff2a2a2a),                           // btnFace
-                juce::Colour(0xff5a5a5a),                           // swatch（色票：中灰）
-                DesktopPattern::scanGrid,
-                "\xe2\x97\x8f" // ●（黑色实心圆）
-            },
-            // ---- ⬜ Paper Grey（纯白灰）----
-            //   · 纸面极简：纯白背景 + 浅灰阶 + 深灰文字
-            //   · 亮色模式、打印机友好、清晰易读
-            {
-                ThemeId::paperGrey,
-                "Paper Grey",
-                "Pure light / paper / minimal",
-                juce::Colour(0xfffafafa), juce::Colour(0xfff0f0f0), // pink50/100 近白
-                juce::Colour(0xffe0e0e0), juce::Colour(0xffc8c8c8),
-                juce::Colour(0xffa8a8a8), juce::Colour(0xff7d7d7d), // pink400/500 中灰
-                juce::Colour(0xff5a5a5a), juce::Colour(0xff333333),
-                juce::Colour(0xffffffff),                           // hl
-                juce::Colour(0xffeeeeee),                           // face（浅灰按钮面）
-                juce::Colour(0xffbdbdbd),                           // shdw
-                juce::Colour(0xff6a6a6a),                           // dark
-                juce::Colour(0xff1a1a1a),                           // ink（深灰文字）
-                juce::Colour(0xff7d7d7d),                           // sel（中灰标题栏）
-                juce::Colour(0xffffffff),                           // selInk
-                juce::Colour(0xffe8e8e8),                           // desktop（浅灰桌面）
-                juce::Colour(0xfff5f5f5),                           // desktop2
-                juce::Colour(0xffffffff),                           // content（画布：纯白）
-                juce::Colour(0xffeeeeee),                           // btnFace
-                juce::Colour(0xff7d7d7d),                           // swatch（色票：中灰）
-                DesktopPattern::checker,
-                "\xe2\x97\x8b" // ○（空心圆）
-            },
-            // ---- 🖤💗 Black Pink（黑粉 Y2K）----
-            //   · K-pop / 千禧年复古：纯黑主基调 + 亮粉强调色
-            //   · desktop/content/face 全部使用暗黑色系，pink50→300 为暗粉→中粉过渡，
-            //     pink400→700 为鲜艳粉→浅粉，供图表线条逐级高亮。
-            //   · sel（标题栏）用签名亮粉 #ec4d85，搭配白色标题文字，黑底高对比。
-            //   · ink 用浅粉白 #ffe6f0，在深色画布上清晰可读且保持粉色气质。
-            //   · btnFace 用暗灰 #1e1e1e，保证按钮/控件在黑底上可见但不刺眼。
-            //   · desktopPattern 用 checker 经典棋盘格，保持千禧年 XP 感。
-            {
-                ThemeId::blackPink,
-                "Black Pink",
-                "K-pop / Y2K / Dark + Neon pink",
-                juce::Colour(0xff220a14), juce::Colour(0xff3a1428), // pink50/100  近黑深粉（提亮）
-                juce::Colour(0xff5a203a), juce::Colour(0xff8a3058), // pink200/300 暗粉→玫瑰粉（提亮）
-                juce::Colour(0xfff0508a), juce::Colour(0xffff78aa), // pink400/500 亮粉（Y2K 签名色，更亮）
-                juce::Colour(0xffff96c0), juce::Colour(0xffffbddd), // pink600/700 浅粉→极浅粉（提亮）
-                juce::Colour(0xff2e2e2e),                           // hl（暗灰高光，克制）
-                juce::Colour(0xff1a1a1a),                           // face（深黑灰按钮面）
-                juce::Colour(0xff0a0a0a),                           // shdw（近黑阴影）
-                juce::Colour(0xff000000),                           // dark（纯黑边框）
-                juce::Colour(0xffffe6f0),                           // ink（浅粉白文字，暗底高对比）
-                juce::Colour(0xfff0508a),                           // sel（标题栏：亮粉，与 pink400 同步提亮）
-                juce::Colour(0xff050d02),                           // selInk（深色文字 on 亮粉标题栏，复刻 Jungle 黑字风格）
-                juce::Colour(0xff0e0e0e),                           // desktop（暗黑底，较之前调亮以显示纹理）
-                juce::Colour(0xff4d1b2f),                           // desktop2（更深的爱心颜色，与底色形成微弱反差）
-                juce::Colour(0xff121212),                           // content（深灰黑画布）
-                juce::Colour(0xff1e1e1e),                           // btnFace（暗灰按钮面）
-                juce::Colour(0xffec4d85),                           // swatch（色票：亮粉）
-                DesktopPattern::hearts,
-                "\xe2\x99\xa5" // ♥（黑桃心，千禧年符号）
-            },
-        };
+                list.push_back(buildThemeFromSpec(
+                    def.spec,
+                    static_cast<ThemeId>(def.themeId),
+                    juce::String::fromUTF8(def.displayName),
+                    juce::String::fromUTF8(def.keywordHint)));
+            }
+            return list;
+        }();
         return themes;
     }
 
@@ -4302,28 +4101,14 @@ namespace PinkXP
     // 自定义主题状态
     static juce::Colour gCustomPrimary { 0xffec4d85 };     // 默认粉色
     static juce::Colour gCustomSecondary { 0xffffffff };    // 默认白色
-    // 调色板重构：生成器主题的原始 ThemeSpec + 动态显示名
+    // 生成器主题的原始 ThemeSpec + 动态显示名
     static y2kpal::ThemeSpec gCustomSpec;
     static juce::String gCustomThemeName;
     static Theme gCustomTheme;                              // 运行时动态构建的完整Theme
 
-    // 标题图标候选（与调色工作室 kTitleIcons 同序；UTF-8 转义字节，避免字面量编码问题）
-    static const char* const kTitleIconCandidates[8] = {
-        "\xe2\x99\xa1",   // ♡
-        "\xe2\x98\x85",   // ★
-        "\xe2\x97\x86",   // ◆
-        "\xe2\x97\x8f",   // ●
-        "\xe2\x9c\xa6",   // ✦
-        "\xe2\x8c\x81",   // ⌁
-        "\xe2\x99\xa5",   // ♥
-        "\xe2\x96\xb2"    // ▲
-    };
-
-    // 官方预设的装饰覆盖（桌面纹理 / 标题图标）+ 叠加覆盖后的预设副本
+    // 官方预设的装饰覆盖（兼容旧存档 ui.presetPattern/Icon）+ 叠加覆盖后的预设副本
     static PresetDecor gPresetDecor;
     static Theme       gDecoratedPreset;
-
-    DesktopPattern patternFromSpec(y2kpal::Pattern p);
 
     static const Theme& findPresetTheme(ThemeId id)
     {
@@ -4343,7 +4128,7 @@ namespace PinkXP
         }
         gDecoratedPreset = findPresetTheme(gPresetDecor.id);
         gDecoratedPreset.desktopPattern = patternFromSpec(gPresetDecor.pattern);
-        if (gPresetDecor.titleIconIndex >= 0 && gPresetDecor.titleIconIndex < 8)
+        if (gPresetDecor.titleIconIndex >= 0 && gPresetDecor.titleIconIndex < y2kpal::kTitleIconCount)
             gDecoratedPreset.titleIconText = kTitleIconCandidates[gPresetDecor.titleIconIndex];
     }
 
@@ -4530,67 +4315,22 @@ namespace PinkXP
     }
 
     // ==================================================
-    // 调色板重构（S2）：ThemeSpec → PaletteGenerator → Theme
+    // Single Source of Truth：ThemeSpec → PaletteGenerator → Theme
     // ==================================================
     void applyThemeFromSpec(const y2kpal::ThemeSpec& spec, const juce::String& displayName)
     {
-        gCustomSpec = spec;
+        gCustomSpec = spec.quantized();
         gCustomThemeName = displayName.isNotEmpty() ? displayName : juce::String("Custom");
         gPresetDecor.active = false;   // 离开预设：预设装饰覆盖随之失效
 
-        const y2kpal::GeneratedTheme gen = y2kpal::generate(spec);
+        gCustomTheme = buildThemeFromSpec(gCustomSpec, ThemeId::custom,
+                                          gCustomThemeName, "Custom palette");
 
-        // 诊断日志（RelWithDebInfo）：桌面底色不随明暗切换的问题定位。
-        //   bg/surface/control 的角色锁定会让 desktop/content/btnFace 槽位
-        //   恒等于锁定色 —— mode 切换自然"看起来无效"。
-        Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) spec.brightness)
-                 + " hue=" + juce::String (spec.hue, 1)
-                 + " vibe=" + juce::String (spec.vibe, 2)
-                 + " bgLock=" + (spec.overrides[(int) y2kpal::Role::Background].set ? "YES" : "no")
-                 + " sfLock=" + (spec.overrides[(int) y2kpal::Role::Surface].set ? "YES" : "no")
-                 + " ctlLock=" + (spec.overrides[(int) y2kpal::Role::Control].set ? "YES" : "no")
-                 + " desktop=" + [&gen]() {
-                       auto byte = [](uint8_t v) {
-                           const juce::String s = juce::String::toHexString ((int) v);
-                           return (s.length() < 2 ? "0" : "") + s;
-                       };
-                       return "#" + byte (gen.desktop.r) + byte (gen.desktop.g)
-                            + byte (gen.desktop.b);
-                   }());
-        const auto toColour = [](y2kpal::Rgb8 c)
-        {
-            return juce::Colour(c.r, c.g, c.b);
-        };
-
-        // 标题图标候选（R14：5-8 个，与预设图标风格一致）
-        const char* icon = kTitleIconCandidates[spec.titleIcon % 8];
-
-        // 逐字段赋值（MSVC 对含 std::array 成员的嵌套聚合初始化较挑剔）
-        Theme t;
-        t.id          = ThemeId::custom;
-        t.displayName = gCustomThemeName;
-        t.keywordHint = "Custom palette";
-        t.pink50 = toColour(gen.pink[0]); t.pink100 = toColour(gen.pink[1]);
-        t.pink200 = toColour(gen.pink[2]); t.pink300 = toColour(gen.pink[3]);
-        t.pink400 = toColour(gen.pink[4]); t.pink500 = toColour(gen.pink[5]);
-        t.pink600 = toColour(gen.pink[6]); t.pink700 = toColour(gen.pink[7]);
-        t.hl = toColour(gen.hl);        t.face = toColour(gen.face);
-        t.shdw = toColour(gen.shdw);    t.dark = toColour(gen.dark);
-        t.ink = toColour(gen.ink);      t.sel = toColour(gen.sel);
-        t.selInk = toColour(gen.selInk);
-        t.desktop = toColour(gen.desktop); t.desktop2 = toColour(gen.desktop2);
-        t.content = toColour(gen.content); t.btnFace = toColour(gen.btnFace);
-        t.swatch = toColour(gen.accent);
-        t.desktopPattern = patternFromSpec(spec.pattern);
-        t.titleIconText = icon;
-        t.accent2 = toColour(gen.accent2);
-        t.danger = toColour(gen.danger);
-        t.warn   = toColour(gen.warn);
-        t.ok     = toColour(gen.ok);
-        for (int i = 0; i < 8; ++i)
-            t.chartRamp[(size_t) i] = toColour(gen.chartRamp[(size_t) i]);
-
-        gCustomTheme = t;
+        Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) gCustomSpec.brightness)
+                 + " hue=" + juce::String (gCustomSpec.hue, 1)
+                 + " vibe=" + juce::String (gCustomSpec.vibe, 2)
+                 + " neon=" + juce::String (gCustomSpec.neon, 2)
+                 + " desktop=" + gCustomTheme.desktop.toDisplayString (false));
 
         // 预览方块/色票条使用的双色快照
         gCustomPrimary   = gCustomTheme.sel;
@@ -4605,23 +4345,17 @@ namespace PinkXP
         if (gCurrentThemeId == ThemeId::custom)
             return gCustomSpec;
 
-        // 预设主题：从 Accent(swatch)/Background(desktop) 反推意图参数
-        //   （R10"基于预设新建"入口）。清除 fit 产生的覆盖锁定，
-        //   保证色相环/氛围滑条等意图控件立即可用。
-        const Theme& t = getCurrentTheme();
-        y2kpal::ThemeSpec spec;
-        y2kpal::fitSpecFromThemeColors(
-            { t.swatch.getRed(),   t.swatch.getGreen(),   t.swatch.getBlue()   },
-            { t.desktop.getRed(),  t.desktop.getGreen(),  t.desktop.getBlue()  },
-            spec);
-        for (auto& ov : spec.overrides)
-            ov.set = false;
-        spec.pattern = patternFromSpecInv(t.desktopPattern);
-        // 图标同样从当前（含装饰覆盖的）预设带出；不在候选里的预设图标回退第 0 个
-        spec.titleIcon = (uint8_t) juce::jmax(0, titleIconIndexOf(t.titleIconText));
-        // 氛围/染色从中间值起步（fit 反推会把它们算到接近 0，用户期望默认居中）
-        spec.vibe   = 1.0f;
-        spec.bgTint = 1.0f;
+        // SSOT：直接返回内置预设的真实 ThemeSpec（零反推、零截断、零漂移）
+        const auto* def = y2kpal::findBuiltinPresetSpec((int) gCurrentThemeId);
+        y2kpal::ThemeSpec spec = (def != nullptr) ? def->spec
+                                                  : y2kpal::getBuiltinPresetSpecs().front().spec;
+
+        if (gPresetDecor.active && gPresetDecor.id == gCurrentThemeId)
+        {
+            spec.pattern = gPresetDecor.pattern;
+            if (gPresetDecor.titleIconIndex >= 0 && gPresetDecor.titleIconIndex < y2kpal::kTitleIconCount)
+                spec.titleIcon = (uint8_t) gPresetDecor.titleIconIndex;
+        }
         return spec;
     }
 
@@ -4629,7 +4363,7 @@ namespace PinkXP
     {
         if (iconText == nullptr)
             return -1;
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < y2kpal::kTitleIconCount; ++i)
             if (std::strcmp(iconText, kTitleIconCandidates[i]) == 0)
                 return i;
         return -1;
@@ -4643,19 +4377,18 @@ namespace PinkXP
     void setPresetDecor(const PresetDecor& decor)
     {
         gPresetDecor = decor;
-        if (gPresetDecor.titleIconIndex < -1 || gPresetDecor.titleIconIndex > 7)
+        if (gPresetDecor.titleIconIndex < -1 || gPresetDecor.titleIconIndex >= y2kpal::kTitleIconCount)
             gPresetDecor.titleIconIndex = -1;
         rebuildDecoratedPreset();
     }
 
     void applyPresetDecor(y2kpal::Pattern pattern, int titleIconIndex)
     {
-        if (titleIconIndex < -1 || titleIconIndex > 7)
+        if (titleIconIndex < -1 || titleIconIndex >= y2kpal::kTitleIconCount)
             titleIconIndex = -1;
 
         if (gCurrentThemeId == ThemeId::custom)
         {
-            // 生成器主题：同一份 spec 只换装饰，生成结果的配色完全一致
             y2kpal::ThemeSpec spec = gCustomSpec;
             spec.pattern = pattern;
             if (titleIconIndex >= 0)
@@ -4664,7 +4397,6 @@ namespace PinkXP
             return;
         }
 
-        // 预设：沿用已有覆盖里的图标选择（只改纹理时不丢掉之前挑的图标）
         int icon = titleIconIndex;
         if (icon < 0 && gPresetDecor.active && gPresetDecor.id == gCurrentThemeId)
             icon = gPresetDecor.titleIconIndex;
@@ -4800,7 +4532,7 @@ namespace
         lf.setColour (juce::Slider::trackColourId,             PinkXP::sel);
         lf.setColour (juce::Slider::thumbColourId,             PinkXP::btnFace);
         lf.setColour (juce::Slider::textBoxTextColourId,       PinkXP::ink);
-        lf.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::white);
+        lf.setColour (juce::Slider::textBoxBackgroundColourId, PinkXP::content);
         lf.setColour (juce::Slider::textBoxOutlineColourId,    juce::Colours::transparentBlack);
 
         lf.setColour (juce::Label::textColourId,               PinkXP::ink);

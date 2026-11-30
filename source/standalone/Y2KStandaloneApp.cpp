@@ -1870,6 +1870,8 @@ private:
             "ui.customSecondary",
             "ui.customSpec",
             "ui.customThemeName",
+            "ui.presetPattern",
+            "ui.presetIcon",
             "ui.themeLibrary"
         };
         for (auto* k : managedKeys)
