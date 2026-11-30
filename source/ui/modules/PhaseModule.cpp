@@ -693,6 +693,43 @@ void PhaseModule::buildGlSnapshot()
     snap->fxRect          = content;
     snap->snapToPixels    = false;
 
+    // 预估本帧顶点容量并一次性 reserve，消除 Neon Cyber（3× appendDisc/点）下每帧 10+ 次扩容拷贝
+    {
+        size_t estFloats = 16384u;
+        if (! areaGonio.isEmpty())
+        {
+            const auto inner = areaGonio.reduced (6);
+            const int N = juce::jmin (oscL.size(), oscR.size());
+            if (inner.getWidth() > 4 && inner.getHeight() > 4 && N > 1)
+            {
+                const int targetPoints = juce::jmax (96, inner.getWidth() * 2);
+                const int stride = juce::jmax (1, N / targetPoints);
+                const size_t numPts = (size_t) ((N + stride - 1) / stride);
+                const bool isNeon  = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+                const bool isGlass = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+                const bool isCrt   = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+                size_t floatsPerPt = 36u;
+                if (gonioStyle == GonioStyle::trace)
+                {
+                    floatsPerPt = (tokens.strokeGlowPass || isGlass) ? 108u : 72u;
+                }
+                else if (tokens.pixelSnapped)
+                {
+                    floatsPerPt = isCrt ? 108u : 36u;
+                }
+                else
+                {
+                    const size_t discFloats = (gonioSize >= 2.5f) ? 144u : ((gonioSize >= 1.5f) ? 108u : 36u);
+                    const size_t haloFloats = (isNeon || isGlass) ? 144u : 0u;
+                    const size_t pinFloats  = (gonioSize >= 2.0f) ? 108u : 0u;
+                    floatsPerPt = discFloats + haloFloats + pinFloats;
+                }
+                estFloats += numPts * floatsPerPt;
+            }
+        }
+        snap->vertices.reserve (estFloats);
+    }
+
     // 主题底色铺底：透明模式跳过以保持纯 alpha=0；绿幕铺纯绿 #00FF00；正常模式铺主题底色
     if (! transparent)
         appendQuad (snap->vertices, content.toFloat(), phaseBackdropColour());

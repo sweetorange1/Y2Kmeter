@@ -26,6 +26,8 @@
 
 #include "source/ui/toys/ToyGlTypes.h"
 #include "source/ui/toys/ToyPhysics.h"
+#include "source/ui/modules/OscilloscopeGeom.h"
+#include "source/analysis/OscilloscopeSync.h"
 
 #include <algorithm>
 #include <cmath>
@@ -689,6 +691,431 @@ void runWin32D2DEmojiPrebakeBench (LARGE_INTEGER freq)
         CoUninitialize();
 }
 
+// Benchmark 5: Neon Cyber 4-Oscilloscope Workload (Legacy c1b43263 vs 2026-11-30 Fix) + OscilloscopeSync 40ms Burst
+void runNeonCyberOscilloscopeBench (LARGE_INTEGER freq)
+{
+    std::printf ("\n=== 5. Neon Cyber 4-Oscilloscope Workload (3 Wave [2048+1024+1024 stereo] + 1 Lissajous [2048 dots]) ===\n");
+
+    using y2k::osc::Point2f;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+
+    auto pushV6 = [] (std::vector<float>& v, float x, float y, float r, float g, float b, float a)
+    {
+        v.push_back (x); v.push_back (y); v.push_back (r); v.push_back (g); v.push_back (b); v.push_back (a);
+    };
+    auto writeV6 = [] (float*& d, float x, float y, float r, float g, float b, float a) noexcept
+    {
+        *d++ = x; *d++ = y; *d++ = r; *d++ = g; *d++ = b; *d++ = a;
+    };
+
+    // Legacy c1b43263 capsule builder (per-pass vector allocs + atan2/cos/sin joins + 2-pass feathered core + degenerate glow)
+    auto legacyCapsulePass = [&] (std::vector<float>& v, const std::vector<Point2f>& pts, float coreHw, float featherW)
+    {
+        const size_t n = pts.size();
+        if (n < 2) return;
+        const size_t segs = n - 1;
+        std::vector<Point2f> tangents (segs), normals (segs);
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const float dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y;
+            const float len = std::sqrt (dx * dx + dy * dy);
+            const float inv = (len > 1e-5f) ? (1.0f / len) : 0.0f;
+            tangents[i] = { dx * inv, dy * inv };
+            normals[i]  = { -dy * inv, dx * inv };
+        }
+        struct Join { float px, py, a0, dA; int steps; };
+        std::vector<Join> joins;
+        joins.reserve (segs);
+        for (size_t i = 1; i < segs; ++i)
+        {
+            const float dot = tangents[i - 1].x * tangents[i].x + tangents[i - 1].y * tangents[i].y;
+            if (dot > 0.985f) continue;
+            const float cross = tangents[i - 1].x * tangents[i].y - tangents[i - 1].y * tangents[i].x;
+            const float sgn = (cross >= 0.0f) ? -1.0f : 1.0f;
+            const float a0 = std::atan2 (sgn * normals[i - 1].y, sgn * normals[i - 1].x);
+            const float a1 = std::atan2 (sgn * normals[i].y, sgn * normals[i].x);
+            float dA = a1 - a0;
+            while (dA >  3.14159265f) dA -= kTwoPi;
+            while (dA < -3.14159265f) dA += kTwoPi;
+            const int steps = std::max (1, std::min (6, (int) std::ceil (std::abs (dA) / 0.45f)));
+            joins.push_back ({ pts[i].x, pts[i].y, a0, dA, steps });
+        }
+        const float outerHw = coreHw + featherW;
+        // Pass 1: Feather skirts + feather join arcs (degenerate quad when coreHw == 0)
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const auto& p0 = pts[i]; const auto& p1 = pts[i + 1]; const auto& nm = normals[i];
+            for (float side : { -1.0f, 1.0f })
+            {
+                const float ix = nm.x * coreHw * side, iy = nm.y * coreHw * side;
+                const float ox = nm.x * outerHw * side, oy = nm.y * outerHw * side;
+                pushV6 (v, p0.x + ix, p0.y + iy, 1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, p1.x + ix, p1.y + iy, 1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, p0.x + ox, p0.y + oy, 1, 0.2f, 0.8f, 0.0f);
+                pushV6 (v, p1.x + ix, p1.y + iy, 1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, p1.x + ox, p1.y + oy, 1, 0.2f, 0.8f, 0.0f);
+                pushV6 (v, p0.x + ox, p0.y + oy, 1, 0.2f, 0.8f, 0.0f);
+            }
+        }
+        for (const auto& j : joins)
+        {
+            for (int k = 0; k < j.steps; ++k)
+            {
+                const float ang0 = j.a0 + j.dA * ((float) k / (float) j.steps);
+                const float ang1 = j.a0 + j.dA * ((float) (k + 1) / (float) j.steps);
+                const float c0 = std::cos (ang0), s0 = std::sin (ang0);
+                const float c1 = std::cos (ang1), s1 = std::sin (ang1);
+                pushV6 (v, j.px + c0 * coreHw,  j.py + s0 * coreHw,  1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, j.px + c1 * coreHw,  j.py + s1 * coreHw,  1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, j.px + c0 * outerHw, j.py + s0 * outerHw, 1, 0.2f, 0.8f, 0.0f);
+                pushV6 (v, j.px + c1 * coreHw,  j.py + s1 * coreHw,  1, 0.2f, 0.8f, 0.8f);
+                pushV6 (v, j.px + c1 * outerHw, j.py + s1 * outerHw, 1, 0.2f, 0.8f, 0.0f);
+                pushV6 (v, j.px + c0 * outerHw, j.py + s0 * outerHw, 1, 0.2f, 0.8f, 0.0f);
+            }
+        }
+        // Pass 2: Core ribbon + core join fan (when coreHw > 0)
+        if (coreHw > 0.0f)
+        {
+            for (size_t i = 0; i < segs; ++i)
+            {
+                const auto& p0 = pts[i]; const auto& p1 = pts[i + 1]; const auto& nm = normals[i];
+                const float ox = nm.x * coreHw, oy = nm.y * coreHw;
+                pushV6 (v, p0.x + ox, p0.y + oy, 1, 0.2f, 0.8f, 0.9f);
+                pushV6 (v, p1.x + ox, p1.y + oy, 1, 0.2f, 0.8f, 0.9f);
+                pushV6 (v, p0.x - ox, p0.y - oy, 1, 0.2f, 0.8f, 0.9f);
+                pushV6 (v, p1.x + ox, p1.y + oy, 1, 0.2f, 0.8f, 0.9f);
+                pushV6 (v, p1.x - ox, p1.y - oy, 1, 0.2f, 0.8f, 0.9f);
+                pushV6 (v, p0.x - ox, p0.y - oy, 1, 0.2f, 0.8f, 0.9f);
+            }
+            for (const auto& j : joins)
+            {
+                for (int k = 0; k < j.steps; ++k)
+                {
+                    const float ang0 = j.a0 + j.dA * ((float) k / (float) j.steps);
+                    const float ang1 = j.a0 + j.dA * ((float) (k + 1) / (float) j.steps);
+                    pushV6 (v, j.px, j.py, 1, 0.2f, 0.8f, 0.9f);
+                    pushV6 (v, j.px + std::cos (ang0) * coreHw, j.py + std::sin (ang0) * coreHw, 1, 0.2f, 0.8f, 0.9f);
+                    pushV6 (v, j.px + std::cos (ang1) * coreHw, j.py + std::sin (ang1) * coreHw, 1, 0.2f, 0.8f, 0.9f);
+                }
+            }
+        }
+    };
+
+    // Legacy trig appendDisc (4 trig calls/tri)
+    auto legacyDisc = [&] (std::vector<float>& v, float cx, float cy, float r, int segs)
+    {
+        for (int s = 0; s < segs; ++s)
+        {
+            const float a0 = kTwoPi * (float) s / (float) segs;
+            const float a1 = kTwoPi * (float) (s + 1) / (float) segs;
+            pushV6 (v, cx, cy, 1, 0.2f, 0.8f, 0.8f);
+            pushV6 (v, cx + r * std::cos (a0), cy + r * std::sin (a0), 1, 0.2f, 0.8f, 0.8f);
+            pushV6 (v, cx + r * std::cos (a1), cy + r * std::sin (a1), 1, 0.2f, 0.8f, 0.8f);
+        }
+    };
+
+    // New LUT disc (static 6 & 8 segment tables, 0 trig calls)
+    static float lut6C[7], lut6S[7], lut8C[9], lut8S[9];
+    for (int i = 0; i <= 6; ++i) { lut6C[i] = std::cos (kTwoPi * i / 6.0f); lut6S[i] = std::sin (kTwoPi * i / 6.0f); }
+    for (int i = 0; i <= 8; ++i) { lut8C[i] = std::cos (kTwoPi * i / 8.0f); lut8S[i] = std::sin (kTwoPi * i / 8.0f); }
+    auto lutDisc = [&] (float*& d, float cx, float cy, float r, const float* cs, const float* sn, int segs) noexcept
+    {
+        for (int s = 0; s < segs; ++s)
+        {
+            writeV6 (d, cx, cy, 1, 0.2f, 0.8f, 0.8f);
+            writeV6 (d, cx + r * cs[s],     cy + r * sn[s],     1, 0.2f, 0.8f, 0.8f);
+            writeV6 (d, cx + r * cs[s + 1], cy + r * sn[s + 1], 1, 0.2f, 0.8f, 0.8f);
+        }
+    };
+
+    // Reusable scratch for new OscilloscopeModule waveform builder
+    struct WaveJoinArc { float px, py; Point2f dirs[5]; int dirCount; };
+    std::vector<Point2f> simpPts, tangents, normals;
+    std::vector<WaveJoinArc> joins;
+
+    auto newNeonWaveChannel = [&] (std::vector<float>& v, const std::vector<Point2f>& rawPts)
+    {
+        y2k::osc::simplifyWavePointsPreservingPeaks (rawPts, simpPts, 0.12f);
+        const size_t n = simpPts.size();
+        if (n < 2) return;
+        const size_t segs = n - 1;
+        tangents.resize (segs);
+        normals.resize (segs);
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const float dx = simpPts[i + 1].x - simpPts[i].x, dy = simpPts[i + 1].y - simpPts[i].y;
+            const Point2f t = y2k::osc::safeNormalize2f ({ dx, dy }, { 1.0f, 0.0f });
+            tangents[i] = t;
+            normals[i]  = { -t.y, t.x };
+        }
+        joins.clear();
+        joins.reserve (segs);
+        size_t totalMainJoinSteps = 0, totalCoarseJoinSteps = 0;
+        for (size_t i = 1; i < segs; ++i)
+        {
+            const float dot = tangents[i - 1].x * tangents[i].x + tangents[i - 1].y * tangents[i].y;
+            if (dot > 0.985f) continue;
+            const float cross = tangents[i - 1].x * tangents[i].y - tangents[i - 1].y * tangents[i].x;
+            const float sgn = (cross >= 0.0f) ? -1.0f : 1.0f;
+            const Point2f u0 { sgn * normals[i - 1].x, sgn * normals[i - 1].y };
+            const Point2f u1 { sgn * normals[i].x,     sgn * normals[i].y };
+            const int steps = y2k::osc::chooseArcSteps (dot, 4);
+            WaveJoinArc j {};
+            j.px = simpPts[i].x; j.py = simpPts[i].y;
+            j.dirCount = y2k::osc::buildBisectedArcNormals (u0, u1, tangents[i - 1], steps, j.dirs);
+            joins.push_back (j);
+            totalMainJoinSteps   += (size_t) (j.dirCount - 1);
+            totalCoarseJoinSteps += (size_t) ((j.dirCount == 5) ? 2 : (j.dirCount - 1));
+        }
+
+        // Exact upfront vertex count (Glow: 12*segs + 3*coarse; Main: 18*segs + 9*main; Core: 6*segs + 3*coarse)
+        const size_t addVerts = segs * (12u + 18u + 6u) + totalCoarseJoinSteps * (3u + 3u) + totalMainJoinSteps * 9u;
+        const size_t oldSize = v.size();
+        v.resize (oldSize + addVerts * 6u);
+        float* dst = v.data() + oldSize;
+
+        // 1) Glow pass (coreHw = 0, single non-degenerate tri per coarse join)
+        constexpr float glowHw = 2.6f;
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const auto& p0 = simpPts[i]; const auto& p1 = simpPts[i + 1]; const auto& nm = normals[i];
+            const float ox = nm.x * glowHw, oy = nm.y * glowHw;
+            for (float s : { -1.0f, 1.0f })
+            {
+                writeV6 (dst, p0.x, p0.y, 1, 0.2f, 0.8f, 0.3f); writeV6 (dst, p1.x, p1.y, 1, 0.2f, 0.8f, 0.3f);
+                writeV6 (dst, p0.x + ox * s, p0.y + oy * s, 1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, p1.x, p1.y, 1, 0.2f, 0.8f, 0.3f);
+                writeV6 (dst, p1.x + ox * s, p1.y + oy * s, 1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, p0.x + ox * s, p0.y + oy * s, 1, 0.2f, 0.8f, 0.0f);
+            }
+        }
+        for (const auto& j : joins)
+        {
+            const int st = (j.dirCount == 5) ? 2 : 1;
+            for (int k = 0; k + st < j.dirCount; k += st)
+            {
+                writeV6 (dst, j.px, j.py, 1, 0.2f, 0.8f, 0.3f);
+                writeV6 (dst, j.px + j.dirs[k].x * glowHw,      j.py + j.dirs[k].y * glowHw,      1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, j.px + j.dirs[k + st].x * glowHw, j.py + j.dirs[k + st].y * glowHw, 1, 0.2f, 0.8f, 0.0f);
+            }
+        }
+        // 2) Main pass (preserved 2-pass feathered anti-flicker capsule)
+        constexpr float mainCore = 0.7f, mainOut = 1.25f;
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const auto& p0 = simpPts[i]; const auto& p1 = simpPts[i + 1]; const auto& nm = normals[i];
+            for (float s : { -1.0f, 1.0f })
+            {
+                const float ix = nm.x * mainCore * s, iy = nm.y * mainCore * s;
+                const float ox = nm.x * mainOut  * s, oy = nm.y * mainOut  * s;
+                writeV6 (dst, p0.x + ix, p0.y + iy, 1, 0.2f, 0.8f, 1.0f); writeV6 (dst, p1.x + ix, p1.y + iy, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, p0.x + ox, p0.y + oy, 1, 0.2f, 0.8f, 0.0f); writeV6 (dst, p1.x + ix, p1.y + iy, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, p1.x + ox, p1.y + oy, 1, 0.2f, 0.8f, 0.0f); writeV6 (dst, p0.x + ox, p0.y + oy, 1, 0.2f, 0.8f, 0.0f);
+            }
+            const float cx = nm.x * mainCore, cy = nm.y * mainCore;
+            writeV6 (dst, p0.x + cx, p0.y + cy, 1, 0.2f, 0.8f, 1.0f); writeV6 (dst, p1.x + cx, p1.y + cy, 1, 0.2f, 0.8f, 1.0f);
+            writeV6 (dst, p0.x - cx, p0.y - cy, 1, 0.2f, 0.8f, 1.0f); writeV6 (dst, p1.x + cx, p1.y + cy, 1, 0.2f, 0.8f, 1.0f);
+            writeV6 (dst, p1.x - cx, p1.y - cy, 1, 0.2f, 0.8f, 1.0f); writeV6 (dst, p0.x - cx, p0.y - cy, 1, 0.2f, 0.8f, 1.0f);
+        }
+        for (const auto& j : joins)
+        {
+            for (int k = 0; k + 1 < j.dirCount; ++k)
+            {
+                const auto d0 = j.dirs[k], d1 = j.dirs[k + 1];
+                writeV6 (dst, j.px + d0.x * mainCore, j.py + d0.y * mainCore, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, j.px + d1.x * mainCore, j.py + d1.y * mainCore, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, j.px + d0.x * mainOut,  j.py + d0.y * mainOut,  1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, j.px + d1.x * mainCore, j.py + d1.y * mainCore, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, j.px + d1.x * mainOut,  j.py + d1.y * mainOut,  1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, j.px + d0.x * mainOut,  j.py + d0.y * mainOut,  1, 0.2f, 0.8f, 0.0f);
+                writeV6 (dst, j.px, j.py, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, j.px + d0.x * mainCore, j.py + d0.y * mainCore, 1, 0.2f, 0.8f, 1.0f);
+                writeV6 (dst, j.px + d1.x * mainCore, j.py + d1.y * mainCore, 1, 0.2f, 0.8f, 1.0f);
+            }
+        }
+        // 3) Lean Core filament (1-pass solid ribbon + coarse join fan)
+        constexpr float coreR = 0.40f;
+        for (size_t i = 0; i < segs; ++i)
+        {
+            const auto& p0 = simpPts[i]; const auto& p1 = simpPts[i + 1]; const auto& nm = normals[i];
+            const float ox = nm.x * coreR, oy = nm.y * coreR;
+            writeV6 (dst, p0.x + ox, p0.y + oy, 1, 1, 1, 0.82f); writeV6 (dst, p1.x + ox, p1.y + oy, 1, 1, 1, 0.82f);
+            writeV6 (dst, p0.x - ox, p0.y - oy, 1, 1, 1, 0.82f); writeV6 (dst, p1.x + ox, p1.y + oy, 1, 1, 1, 0.82f);
+            writeV6 (dst, p1.x - ox, p1.y - oy, 1, 1, 1, 0.82f); writeV6 (dst, p0.x - ox, p0.y - oy, 1, 1, 1, 0.82f);
+        }
+        for (const auto& j : joins)
+        {
+            const int st = (j.dirCount == 5) ? 2 : 1;
+            for (int k = 0; k + st < j.dirCount; k += st)
+            {
+                writeV6 (dst, j.px, j.py, 1, 1, 1, 0.82f);
+                writeV6 (dst, j.px + j.dirs[k].x * coreR,      j.py + j.dirs[k].y * coreR,      1, 1, 1, 0.82f);
+                writeV6 (dst, j.px + j.dirs[k + st].x * coreR, j.py + j.dirs[k + st].y * coreR, 1, 1, 1, 0.82f);
+            }
+        }
+    };
+
+    auto makeScopePoints = [&] (int count, float width, bool whiteNoise, uint32_t seed) -> std::vector<Point2f>
+    {
+        std::vector<Point2f> pts ((size_t) count);
+        uint32_t rng = seed;
+        for (int i = 0; i < count; ++i)
+        {
+            const float t = (float) i / (float) (count - 1);
+            float y;
+            if (whiteNoise)
+            {
+                rng = rng * 1664525u + 1013904223u;
+                y = ((float) (rng >> 8) / 16777215.0f) * 2.0f - 1.0f;
+            }
+            else
+            {
+                // Musical harmonic waveform (bass fundamental + 2nd/3rd/5th overtones + slight transient)
+                y = 0.55f * std::sin (kTwoPi * 3.0f * t)
+                  + 0.25f * std::sin (kTwoPi * 6.0f * t + 0.7f)
+                  + 0.14f * std::sin (kTwoPi * 15.0f * t + 1.3f)
+                  + 0.06f * std::sin (kTwoPi * 33.0f * t);
+            }
+            pts[(size_t) i] = { t * width, 172.0f - 120.0f * y };
+        }
+        return pts;
+    };
+
+    // 2048 Lissajous scatter dots
+    std::vector<Point2f> scatterPts (2048);
+    for (int i = 0; i < 2048; ++i)
+        scatterPts[(size_t) i] = { 332.0f + 130.0f * std::sin (kTwoPi * i / 211.0f),
+                                   172.0f + 130.0f * std::cos (kTwoPi * i / 137.0f) };
+
+    for (bool isNoise : { false, true })
+    {
+        const auto w0L = makeScopePoints (2048, 504.0f, isNoise, 0x1111u);
+        const auto w0R = makeScopePoints (2048, 504.0f, isNoise, 0x2222u);
+        const auto w1L = makeScopePoints (1024, 328.0f, isNoise, 0x3333u);
+        const auto w1R = makeScopePoints (1024, 328.0f, isNoise, 0x4444u);
+        const auto w2L = makeScopePoints (1024, 328.0f, isNoise, 0x5555u);
+        const auto w2R = makeScopePoints (1024, 328.0f, isNoise, 0x6666u);
+        const std::vector<Point2f>* waves[6] = { &w0L, &w0R, &w1L, &w1R, &w2L, &w2R };
+
+        constexpr int kFrames = 25;
+        std::vector<double> legTimes, newTimes;
+        size_t legVerts = 0, newVerts = 0;
+
+        for (int f = 0; f < kFrames; ++f)
+        {
+            // Legacy frame
+            LARGE_INTEGER t0, t1, t2;
+            QueryPerformanceCounter (&t0);
+            size_t frameLegVerts = 0;
+            for (int ch = 0; ch < 6; ch += 2)
+            {
+                std::vector<float> snap;
+                snap.reserve (128u * 1024u); // Legacy under-reserve (triggers reallocs!)
+                for (int c = 0; c < 2; ++c)
+                {
+                    legacyCapsulePass (snap, *waves[ch + c], 0.0f,  2.6f);  // Glow
+                    legacyCapsulePass (snap, *waves[ch + c], 0.7f,  0.55f); // Main
+                    legacyCapsulePass (snap, *waves[ch + c], 0.25f, 0.55f); // Core
+                }
+                frameLegVerts += snap.size() / 6u;
+            }
+            {
+                std::vector<float> sc;
+                sc.reserve (65536u); // Legacy under-reserve
+                for (const auto& p : scatterPts)
+                {
+                    legacyDisc (sc, p.x, p.y, 3.05f, 8); // neonHalo
+                    legacyDisc (sc, p.x, p.y, 1.00f, 8); // main
+                    legacyDisc (sc, p.x, p.y, 0.42f, 6); // pin
+                }
+                frameLegVerts += sc.size() / 6u;
+            }
+            QueryPerformanceCounter (&t1);
+
+            // New frame
+            size_t frameNewVerts = 0;
+            for (int ch = 0; ch < 6; ch += 2)
+            {
+                std::vector<float> snap;
+                snap.reserve (waves[ch]->size() * 240u);
+                newNeonWaveChannel (snap, *waves[ch]);
+                newNeonWaveChannel (snap, *waves[ch + 1]);
+                frameNewVerts += snap.size() / 6u;
+            }
+            {
+                std::vector<float> sc;
+                sc.resize (scatterPts.size() * 48u * 6u); // 6-gon(18) + 8-gon(24) + quadPin(6) = 48 verts/dot
+                float* d = sc.data();
+                for (const auto& p : scatterPts)
+                {
+                    lutDisc (d, p.x, p.y, 3.05f, lut6C, lut6S, 6);
+                    lutDisc (d, p.x, p.y, 1.00f, lut8C, lut8S, 8);
+                    constexpr float pr = 0.42f;
+                    writeV6 (d, p.x - pr, p.y - pr, 1, 1, 1, 0.78f); writeV6 (d, p.x + pr, p.y - pr, 1, 1, 1, 0.78f);
+                    writeV6 (d, p.x - pr, p.y + pr, 1, 1, 1, 0.78f); writeV6 (d, p.x + pr, p.y - pr, 1, 1, 1, 0.78f);
+                    writeV6 (d, p.x + pr, p.y + pr, 1, 1, 1, 0.78f); writeV6 (d, p.x - pr, p.y + pr, 1, 1, 1, 0.78f);
+                }
+                frameNewVerts += sc.size() / 6u;
+            }
+            QueryPerformanceCounter (&t2);
+
+            if (f >= 5)
+            {
+                legTimes.push_back (qpcMs (t0, t1, freq));
+                newTimes.push_back (qpcMs (t1, t2, freq));
+            }
+            legVerts = frameLegVerts;
+            newVerts = frameNewVerts;
+        }
+        const auto ls = summarize (legTimes);
+        const auto ns = summarize (newTimes);
+        const double legMb = (double) legVerts * 24.0 / (1024.0 * 1024.0);
+        const double newMb = (double) newVerts * 24.0 / (1024.0 * 1024.0);
+        std::printf ("  [%s]\n", isNoise ? "Worst-Case White Noise" : "Musical Harmonic Wave");
+        std::printf ("    Legacy (c1b43263) : CPU=%6.2fms (p95 %6.2fms) | %7zu verts/f (%5.2f MB/f)\n",
+                     ls.mean, ls.p95, legVerts, legMb);
+        std::printf ("    New (2026-11-30)  : CPU=%6.2fms (p95 %6.2fms) | %7zu verts/f (%5.2f MB/f) -> %.1fx faster, %.1fx less VBO BW\n",
+                     ns.mean, ns.p95, newVerts, newMb,
+                     ns.mean > 0.0 ? ls.mean / ns.mean : 0.0,
+                     newMb > 0.0 ? legMb / newMb : 0.0);
+    }
+
+    // OscilloscopeSync 40ms lag catch-up burst (2048 samples x 3 scopes)
+    std::vector<float> burstL (2048), burstR (2048);
+    for (int i = 0; i < 2048; ++i)
+        burstL[(size_t) i] = burstR[(size_t) i] = 0.8f * std::sin (kTwoPi * 220.0f * (float) i / 48000.0f);
+
+    std::vector<y2k::osc::OscilloscopeSync> syncLegacy (3), syncNew (3);
+    for (int s = 0; s < 3; ++s) { syncLegacy[(size_t) s].prepare (48000.0); syncNew[(size_t) s].prepare (48000.0); }
+
+    std::vector<double> syncLegTimes, syncNewTimes;
+    for (int iter = 0; iter < 30; ++iter)
+    {
+        LARGE_INTEGER s0, s1, s2;
+        QueryPerformanceCounter (&s0);
+        // Legacy uncapped: 8 consecutive 256-sample hops per scope (24 FFT syncUpdates total)
+        for (int s = 0; s < 3; ++s)
+            for (int h = 0; h < 8; ++h)
+                syncLegacy[s].pushStereo (burstL.data() + h * 256, burstR.data() + h * 256, 256, true);
+        QueryPerformanceCounter (&s1);
+        // New capped: 1 single 2048-sample pushStereo per scope (<=2 FFT syncUpdates/scope = 6 total)
+        for (int s = 0; s < 3; ++s)
+            syncNew[s].pushStereo (burstL.data(), burstR.data(), 2048, true);
+        QueryPerformanceCounter (&s2);
+        if (iter >= 5)
+        {
+            syncLegTimes.push_back (qpcMs (s0, s1, freq));
+            syncNewTimes.push_back (qpcMs (s1, s2, freq));
+        }
+    }
+    const auto sls = summarize (syncLegTimes);
+    const auto sns = summarize (syncNewTimes);
+    std::printf ("  [OscilloscopeSync 40ms Lag Burst: 2048 samples x 3 scopes]\n");
+    std::printf ("    Legacy uncapped (8 hops/scope = 24 FFTs) : %.3f ms (p95 %.3f ms)\n", sls.mean, sls.p95);
+    std::printf ("    New capped      (<=2 hops/scope = 6 FFTs): %.3f ms (p95 %.3f ms) -> %.2fx faster (pitchLocked=%d)\n",
+                 sns.mean, sns.p95, sns.mean > 0.0 ? sls.mean / sns.mean : 0.0, syncNew[0].isPitchLocked() ? 1 : 0);
+}
+
 } // namespace
 
 int main()
@@ -1014,6 +1441,7 @@ int main()
     runCpuPhysicsAndPackBench (freq);
     runLayoutCoalesceBench (freq);
     runWin32D2DEmojiPrebakeBench (freq);
+    runNeonCyberOscilloscopeBench (freq);
 
     if (endErr != GL_NO_ERROR)
         return 1;

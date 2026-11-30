@@ -1,6 +1,7 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/diag/Y2KDiagLog.h"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -340,24 +341,135 @@ void GlDirectModuleBase::appendLineSegment (std::vector<float>& v,
     v.insert (v.end(), quad, quad + 36);
 }
 
+namespace
+{
+    inline void writeVertex6 (float*& out, float x, float y,
+                              float r, float g, float b, float a) noexcept
+    {
+        out[0] = x; out[1] = y;
+        out[2] = r; out[3] = g; out[4] = b; out[5] = a;
+        out += 6;
+    }
+
+    template <int N>
+    struct UnitCircleLut
+    {
+        std::array<float, N + 1> cosVals;
+        std::array<float, N + 1> sinVals;
+
+        UnitCircleLut() noexcept
+        {
+            for (int i = 0; i < N; ++i)
+            {
+                const double ang = juce::MathConstants<double>::twoPi * (double) i / (double) N;
+                cosVals[(size_t) i] = (float) std::cos (ang);
+                sinVals[(size_t) i] = (float) std::sin (ang);
+            }
+            cosVals[(size_t) N] = 1.0f;
+            sinVals[(size_t) N] = 0.0f;
+        }
+    };
+
+    struct TrigLutSpan
+    {
+        const float* cosVals = nullptr;
+        const float* sinVals = nullptr;
+    };
+
+    inline TrigLutSpan lookupUnitCircleLut (int segments) noexcept
+    {
+        switch (segments)
+        {
+            case 6:  { static const UnitCircleLut<6>  lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 8:  { static const UnitCircleLut<8>  lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 10: { static const UnitCircleLut<10> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 12: { static const UnitCircleLut<12> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 16: { static const UnitCircleLut<16> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 18: { static const UnitCircleLut<18> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 20: { static const UnitCircleLut<20> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 24: { static const UnitCircleLut<24> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            default: return {};
+        }
+    }
+
+    template <int N>
+    struct QuarterCircleLut
+    {
+        std::array<float, N + 1> cosVals;
+        std::array<float, N + 1> sinVals;
+
+        QuarterCircleLut() noexcept
+        {
+            cosVals[0] = 1.0f;
+            sinVals[0] = 0.0f;
+            for (int i = 1; i < N; ++i)
+            {
+                const double ang = juce::MathConstants<double>::halfPi * (double) i / (double) N;
+                cosVals[(size_t) i] = (float) std::cos (ang);
+                sinVals[(size_t) i] = (float) std::sin (ang);
+            }
+            cosVals[(size_t) N] = 0.0f;
+            sinVals[(size_t) N] = 1.0f;
+        }
+    };
+
+    inline TrigLutSpan lookupQuarterCircleLut (int segs) noexcept
+    {
+        switch (segs)
+        {
+            case 2: { static const QuarterCircleLut<2> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 3: { static const QuarterCircleLut<3> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 4: { static const QuarterCircleLut<4> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 5: { static const QuarterCircleLut<5> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 6: { static const QuarterCircleLut<6> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 7: { static const QuarterCircleLut<7> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            case 8: { static const QuarterCircleLut<8> lut; return { lut.cosVals.data(), lut.sinVals.data() }; }
+            default: return {};
+        }
+    }
+}
+
 void GlDirectModuleBase::appendDisc (std::vector<float>& v,
                                      float cx, float cy, float radius,
                                      juce::Colour c, int segments)
 {
+    if (segments < 3 || radius <= 0.0f)
+        return;
+
     const float r  = c.getFloatRed(), g = c.getFloatGreen(),
                 b  = c.getFloatBlue(), a = c.getFloatAlpha();
+
+    const size_t base = v.size();
+    v.resize (base + (size_t) segments * 18u);
+    float* out = v.data() + base;
+
+    const auto lut = lookupUnitCircleLut (segments);
+    if (lut.cosVals != nullptr)
+    {
+        for (int s = 0; s < segments; ++s)
+        {
+            writeVertex6 (out, cx, cy, r, g, b, a);
+            writeVertex6 (out, cx + radius * lut.cosVals[s],     cy + radius * lut.sinVals[s],     r, g, b, a);
+            writeVertex6 (out, cx + radius * lut.cosVals[s + 1], cy + radius * lut.sinVals[s + 1], r, g, b, a);
+        }
+        return;
+    }
+
+    // 非常规段数：单次三角函数 + 单位复数旋转递推，避免每顶点 2 次 cos/sin
+    const float step = juce::MathConstants<float>::twoPi / (float) segments;
+    const float dc = std::cos (step);
+    const float ds = std::sin (step);
+    float c0 = 1.0f, s0 = 0.0f;
     for (int s = 0; s < segments; ++s)
     {
-        const float a0 = juce::MathConstants<float>::twoPi * (float) s       / (float) segments;
-        const float a1 = juce::MathConstants<float>::twoPi * (float) (s + 1) / (float) segments;
-        const float x1 = cx + radius * std::cos (a0), y1 = cy + radius * std::sin (a0);
-        const float x2 = cx + radius * std::cos (a1), y2 = cy + radius * std::sin (a1);
-        const float q[18] = {
-            cx, cy, r, g, b, a,
-            x1, y1, r, g, b, a,
-            x2, y2, r, g, b, a,
-        };
-        v.insert (v.end(), q, q + 18);
+        const bool last = (s + 1 == segments);
+        const float c1 = last ? 1.0f : (c0 * dc - s0 * ds);
+        const float s1 = last ? 0.0f : (s0 * dc + c0 * ds);
+        writeVertex6 (out, cx, cy, r, g, b, a);
+        writeVertex6 (out, cx + radius * c0, cy + radius * s0, r, g, b, a);
+        writeVertex6 (out, cx + radius * c1, cy + radius * s1, r, g, b, a);
+        c0 = c1;
+        s0 = s1;
     }
 }
 
@@ -612,36 +724,67 @@ void GlDirectModuleBase::appendRoundedQuad (std::vector<float>& v,
     const float x1 = rect.getRight(), y1 = rect.getBottom();
     const float cx = (x0 + x1) * 0.5f;
     const float cy = (y0 + y1) * 0.5f;
-    const float halfPi = juce::MathConstants<float>::halfPi;
 
-    const float cornerCx[4] = { x1 - r, x1 - r, x0 + r, x0 + r };
-    const float cornerCy[4] = { y0 + r, y1 - r, y1 - r, y0 + r };
-    const float startAng[4] = { -halfPi, 0.0f, halfPi, juce::MathConstants<float>::pi };
+    float qCosBuf[17];
+    float qSinBuf[17];
+    const float* qCos = nullptr;
+    const float* qSin = nullptr;
 
-    int idx = 0;
-    for (int corner = 0; corner < 4; ++corner)
+    const auto qLut = lookupQuarterCircleLut (segs);
+    if (qLut.cosVals != nullptr)
     {
-        for (int s = 0; s <= segs; ++s)
+        qCos = qLut.cosVals;
+        qSin = qLut.sinVals;
+    }
+    else
+    {
+        const float step = juce::MathConstants<float>::halfPi / (float) segs;
+        const float dc = std::cos (step);
+        const float ds = std::sin (step);
+        float c0 = 1.0f, s0 = 0.0f;
+        qCosBuf[0] = 1.0f;
+        qSinBuf[0] = 0.0f;
+        for (int s = 1; s < segs; ++s)
         {
-            const float ang = startAng[corner] + halfPi * ((float) s / (float) segs);
-            ringX[idx] = cornerCx[corner] + r * std::cos (ang);
-            ringY[idx] = cornerCy[corner] + r * std::sin (ang);
-            ++idx;
+            const float c1 = c0 * dc - s0 * ds;
+            const float s1 = s0 * dc + c0 * ds;
+            qCosBuf[s] = c1;
+            qSinBuf[s] = s1;
+            c0 = c1;
+            s0 = s1;
         }
+        qCosBuf[segs] = 0.0f;
+        qSinBuf[segs] = 1.0f;
+        qCos = qCosBuf;
+        qSin = qSinBuf;
+    }
+
+    const float c0x = x1 - r, c0y = y0 + r; // 右上 [-pi/2 .. 0]
+    const float c1x = x1 - r, c1y = y1 - r; // 右下 [0 .. pi/2]
+    const float c2x = x0 + r, c2y = y1 - r; // 左下 [pi/2 .. pi]
+    const float c3x = x0 + r, c3y = y0 + r; // 左上 [pi .. 3pi/2]
+    const int stride = segs + 1;
+    for (int s = 0; s <= segs; ++s)
+    {
+        const float rc = r * qCos[s];
+        const float rs = r * qSin[s];
+        ringX[s]              = c0x + rs; ringY[s]              = c0y - rc;
+        ringX[stride + s]     = c1x + rc; ringY[stride + s]     = c1y + rs;
+        ringX[2 * stride + s] = c2x - rs; ringY[2 * stride + s] = c2y + rc;
+        ringX[3 * stride + s] = c3x - rc; ringY[3 * stride + s] = c3y - rs;
     }
 
     const float rr = col.getFloatRed(), gg = col.getFloatGreen(),
                 bb = col.getFloatBlue(), aa = col.getFloatAlpha();
-    v.reserve (v.size() + (size_t) ringCount * 18);
+    const size_t base = v.size();
+    v.resize (base + (size_t) ringCount * 18u);
+    float* out = v.data() + base;
     for (int i = 0; i < ringCount; ++i)
     {
-        const int next = (i + 1) % ringCount;
-        const float tri[18] = {
-            cx, cy, rr, gg, bb, aa,
-            ringX[i], ringY[i], rr, gg, bb, aa,
-            ringX[next], ringY[next], rr, gg, bb, aa,
-        };
-        v.insert (v.end(), tri, tri + 18);
+        const int next = (i + 1 < ringCount) ? (i + 1) : 0;
+        writeVertex6 (out, cx, cy, rr, gg, bb, aa);
+        writeVertex6 (out, ringX[i], ringY[i], rr, gg, bb, aa);
+        writeVertex6 (out, ringX[next], ringY[next], rr, gg, bb, aa);
     }
 }
 
@@ -874,6 +1017,10 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
 
     const auto& tokens = PinkXP::getSkinTokens();
     const float effWidth = juce::jmax (0.5f, width * tokens.strokeWidthScale);
+    const bool hasGlow = tokens.strokeGlowPass && ! PinkXP::isGreenScreenBackdrop() && tokens.strokeGlowAlpha > 0.0f;
+    const bool hasCore = tokens.strokeGlowPass && effWidth >= 1.4f;
+    const size_t totalPasses = 1u + (hasGlow ? 1u : 0u) + (hasCore ? 1u : 0u);
+    v.reserve (v.size() + totalPasses * (size_t) (count - 1) * 54u);
 
     auto emitRibbon = [&] (float halfW, juce::Colour c)
     {
@@ -899,7 +1046,6 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
 
         const float rr = c.getFloatRed(), gg = c.getFloatGreen(),
                     bb = c.getFloatBlue(), aa = c.getFloatAlpha();
-        v.reserve (v.size() + (size_t) (count - 1) * 36);
 
         float prevNx = -(p1.y - p0.y) / segLen;
         float prevNy =  (p1.x - p0.x) / segLen;
@@ -926,8 +1072,9 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
             float nextStartOx = endOx;
             float nextStartOy = endOy;
             float nextNx = prevNx, nextNy = prevNy;
-            bool  emitRoundCap = false;
-            float capA0 = 0.0f, capDAng = 0.0f;
+            int   capSteps = 0;
+            float capDirX[5];
+            float capDirY[5];
 
             if (i2 < count)
             {
@@ -960,8 +1107,8 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
                 }
                 else
                 {
-                    // 急弯 / 锐峰（>=45°）：绝不做斜接拉伸（旧 miterScale 会把急弯尖峰捏扁成 0px 并拉出 2.22x 飞刺），
-                    // 改用恒定法向宽度的平切端面 + 外侧圆角弧帽，保持所有角度等宽稳定。
+                    // 急弯 / 锐峰（>=45°）：恒定法向宽度的平切端面 + 零三角函数单位法向二分外侧圆角弧帽，
+                    //   保持所有角度等宽稳定，零 atan2/cos/sin 开销。
                     endOx       = prevNx * halfW;
                     endOy       = prevNy * halfW;
                     nextStartOx = nextNx * halfW;
@@ -972,23 +1119,58 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
                     const float tCross = t0x * t1y - t0y * t1x;
                     if (std::abs (tCross) > 1.0e-5f)
                     {
-                        constexpr float kPi    = juce::MathConstants<float>::pi;
-                        constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
                         const float sign = (tCross > 0.0f) ? -1.0f : 1.0f;
-                        capA0 = std::atan2 (sign * prevNy, sign * prevNx);
-                        const float capA1 = std::atan2 (sign * nextNy, sign * nextNx);
-                        capDAng = capA1 - capA0;
-                        if (tCross > 0.0f)
+                        const float u0x  = sign * prevNx, u0y = sign * prevNy;
+                        const float u1x  = sign * nextNx, u1y = sign * nextNy;
+
+                        float mx = u0x + u1x;
+                        float my = u0y + u1y;
+                        const float mLenSq = mx * mx + my * my;
+                        if (mLenSq > 1.0e-8f)
                         {
-                            if (capDAng < 0.0f) capDAng += kTwoPi;
-                            capDAng = juce::jlimit (0.0f, kPi, capDAng);
+                            const float inv = 1.0f / std::sqrt (mLenSq);
+                            mx *= inv;
+                            my *= inv;
                         }
                         else
                         {
-                            if (capDAng > 0.0f) capDAng -= kTwoPi;
-                            capDAng = juce::jlimit (-kPi, 0.0f, capDAng);
+                            // 极端近 180° 折返：外侧半圆顶点严格沿前段单位切向 t0
+                            mx = t0x;
+                            my = t0y;
                         }
-                        emitRoundCap = (std::abs (capDAng) > 0.05f);
+
+                        capDirX[0] = u0x; capDirY[0] = u0y;
+                        if (segDot < 0.02f)
+                        {
+                            auto bisectUnit = [] (float ax, float ay, float bx, float by,
+                                                  float& ox, float& oy) noexcept
+                            {
+                                const float sx = ax + bx, sy = ay + by;
+                                const float lsq = sx * sx + sy * sy;
+                                if (lsq > 1.0e-10f)
+                                {
+                                    const float inv = 1.0f / std::sqrt (lsq);
+                                    ox = sx * inv;
+                                    oy = sy * inv;
+                                }
+                                else
+                                {
+                                    ox = ax;
+                                    oy = ay;
+                                }
+                            };
+                            bisectUnit (u0x, u0y, mx, my, capDirX[1], capDirY[1]);
+                            capDirX[2] = mx;  capDirY[2] = my;
+                            bisectUnit (mx, my, u1x, u1y, capDirX[3], capDirY[3]);
+                            capDirX[4] = u1x; capDirY[4] = u1y;
+                            capSteps = 4;
+                        }
+                        else
+                        {
+                            capDirX[1] = mx;  capDirY[1] = my;
+                            capDirX[2] = u1x; capDirY[2] = u1y;
+                            capSteps = 2;
+                        }
                     }
                 }
             }
@@ -998,29 +1180,22 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
             const float x1a = p1.x + endOx,   y1a = p1.y + endOy;
             const float x1b = p1.x - endOx,   y1b = p1.y - endOy;
 
-            const float quad[36] = {
-                x0a, y0a, rr, gg, bb, aa,  x1a, y1a, rr, gg, bb, aa,  x0b, y0b, rr, gg, bb, aa,
-                x1a, y1a, rr, gg, bb, aa,  x1b, y1b, rr, gg, bb, aa,  x0b, y0b, rr, gg, bb, aa,
-            };
-            v.insert (v.end(), quad, quad + 36);
+            const size_t base = v.size();
+            v.resize (base + 36u + (size_t) capSteps * 18u);
+            float* out = v.data() + base;
 
-            if (emitRoundCap)
+            writeVertex6 (out, x0a, y0a, rr, gg, bb, aa);
+            writeVertex6 (out, x1a, y1a, rr, gg, bb, aa);
+            writeVertex6 (out, x0b, y0b, rr, gg, bb, aa);
+            writeVertex6 (out, x1a, y1a, rr, gg, bb, aa);
+            writeVertex6 (out, x1b, y1b, rr, gg, bb, aa);
+            writeVertex6 (out, x0b, y0b, rr, gg, bb, aa);
+
+            for (int s = 0; s < capSteps; ++s)
             {
-                const int steps = (std::abs (capDAng) > 1.55f) ? 3 : 2;
-                float c0 = std::cos (capA0), s0 = std::sin (capA0);
-                for (int s = 1; s <= steps; ++s)
-                {
-                    const float ang = capA0 + capDAng * ((float) s / (float) steps);
-                    const float c1  = std::cos (ang), s1 = std::sin (ang);
-                    const float tri[18] = {
-                        p1.x, p1.y, rr, gg, bb, aa,
-                        p1.x + c0 * halfW, p1.y + s0 * halfW, rr, gg, bb, aa,
-                        p1.x + c1 * halfW, p1.y + s1 * halfW, rr, gg, bb, aa,
-                    };
-                    v.insert (v.end(), tri, tri + 18);
-                    c0 = c1;
-                    s0 = s1;
-                }
+                writeVertex6 (out, p1.x, p1.y, rr, gg, bb, aa);
+                writeVertex6 (out, p1.x + capDirX[s]     * halfW, p1.y + capDirY[s]     * halfW, rr, gg, bb, aa);
+                writeVertex6 (out, p1.x + capDirX[s + 1] * halfW, p1.y + capDirY[s + 1] * halfW, rr, gg, bb, aa);
             }
 
             if (i2 >= count)
@@ -1036,7 +1211,7 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
         }
     };
 
-    if (tokens.strokeGlowPass && ! PinkXP::isGreenScreenBackdrop() && tokens.strokeGlowAlpha > 0.0f)
+    if (hasGlow)
     {
         const float glowMul = juce::jmax (1.25f, tokens.strokeGlowWidthMul);
         emitRibbon (effWidth * 0.5f * glowMul, col.withMultipliedAlpha (tokens.strokeGlowAlpha));
@@ -1045,7 +1220,7 @@ void GlDirectModuleBase::appendStyledPolyline (std::vector<float>& v,
     emitRibbon (effWidth * 0.5f, col);
 
     // Neon / CRT 电子束核心微亮灯丝：保持柔滑曲线无锯齿，仅在主线够宽时叠加克制的中心高光
-    if (tokens.strokeGlowPass && effWidth >= 1.4f)
+    if (hasCore)
         emitRibbon (effWidth * 0.22f, col.interpolatedWith (juce::Colours::white, 0.28f).withMultipliedAlpha (0.42f));
 }
 

@@ -312,9 +312,11 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     // 自动缩放：累积本帧峰值，每 1 s 结算一次增益（与 XY / Lissajous 同策略）
+    const float prevAutoGain = autoGainFactor;
     if (autoGain)
         updateAutoGain (snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
                         juce::jmin (snapshotL.size(), snapshotR.size()));
+    const bool overlayDirty = hoverActive || (std::abs (autoGainFactor - prevAutoGain) > 1.0e-4f);
 
     // v2.9.5：GPU trail 累积 —— 衰减在 GPU 每帧执行（decay 按累计 dt 换算，
     //   残影时长与帧率无关）；点云每帧画进 trail FBO（GPU 光栅化，不再需要
@@ -331,8 +333,9 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
     buildGlSnapshot();
 
-    // v2.9：去掉 15ms×DPI 硬编码节流，每个分发帧重绘
-    repaintFrameContent();
+    // GL 已接管且无悬停标尺 / 自动缩放标签变化时，直接唤醒宿主 GL 线程出帧（免 60Hz 软件 CachedImage 重绘）
+    if (overlayDirty || ! requestGlFrameOnly())
+        repaintFrameContent();
 }
 
 // ----------------------------------------------------------
@@ -601,6 +604,7 @@ void StereoFieldModule::buildGlSnapshot()
 
     constexpr float kPi = juce::MathConstants<float>::pi;
     auto plot = canvas.reduced (6);
+    snap->vertices.reserve (chromaKey ? 64u : 8192u);
 
     // ---- 背景段（segments[0]）：凹槽 + 平滑反走样雷达几何（绿幕只铺纯绿；透明模式 0 顶点保持 alpha=0）----
     //   注意：透明模式静音时即使本段 count==0 也保留空段占位，确保 snap->segments 非空，
@@ -787,6 +791,24 @@ void StereoFieldModule::buildGlSnapshot()
             const int discSegs = (dotSize >= 3.5f) ? 10 : 8;
             const float pinR   = juce::jmax (0.42f, hs * 0.42f);
             const float pinOff = hs * 0.18f;
+
+            // 一次性预分配点云顶点容量，消除 Neon/Glass 多层 appendDisc 逐点扩容重拷贝
+            size_t vertsPerDot = 0;
+            if (pixelDots)
+            {
+                vertsPerDot = 6u
+                            + ((skinCrt || userGlow) ? 6u : 0u)
+                            + ((skinCrt && snapSize >= 2.0f) ? 6u : 0u);
+            }
+            else
+            {
+                if (((userGlow || skinNeon) && ! greenScreen) || skinGlass)
+                    vertsPerDot += 8u * 3u;
+                vertsPerDot += (dotSize >= 1.5f) ? (size_t) discSegs * 3u : 6u;
+                if (chromePin || (skinGlass && dotSize >= 1.5f) || (skinNeon && dotSize >= 2.0f))
+                    vertsPerDot += 6u * 3u;
+            }
+            snap->vertices.reserve (snap->vertices.size() + pts.size() * vertsPerDot * 6u);
 
             // 每个残影层一个段：低 / 中 / 高各自累积，颜色不互相污染
             for (int layer = 0; layer < layerCount; ++layer)

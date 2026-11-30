@@ -21,6 +21,8 @@
 #include "source/ui/VBlankPacer.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/MilkdropPresetIndex.h"
+#include "source/ui/modules/OscilloscopeGeom.h"
+#include "source/analysis/OscilloscopeSync.h"
 #include "source/ui/toys/ToyGlTypes.h"
 
 #include <cmath>
@@ -537,6 +539,294 @@ void testMilkdropPresetIndex()
     }
 }
 
+// ----------------------------------------------------------
+// 6. OscilloscopeGeom peak-preserving simplifier & zero-trig arc bisection
+// ----------------------------------------------------------
+void testOscilloscopeGeom()
+{
+    std::printf ("[OscilloscopeGeom: simplifyWavePointsPreservingPeaks + buildBisectedArcNormals]\n");
+    using namespace y2k::osc;
+
+    auto verifyWaveSimplification = [&] (const char* label,
+                                         const std::vector<Point2f>& in,
+                                         float epsPx,
+                                         bool checkCompression)
+    {
+        std::vector<Point2f> out;
+        simplifyWavePointsPreservingPeaks (in, out, epsPx);
+        CHECK (out.size() >= 2 && out.size() <= in.size(), label);
+        CHECK (out.front().x == in.front().x && out.front().y == in.front().y, "preserves exact start point");
+        CHECK (out.back().x  == in.back().x  && out.back().y  == in.back().y,  "preserves exact end point");
+
+        // Verify monotonic X, finite values, <= epsPx vertical error everywhere, and 0.00px on all significant extrema
+        float maxErr = 0.0f;
+        bool  allPeaksExact = true;
+        bool  allFinite = true;
+        size_t seg = 0;
+        for (size_t i = 0; i < in.size(); ++i)
+        {
+            const Point2f p = in[i];
+            while (seg + 1 < out.size() - 1 && out[seg + 1].x < p.x)
+                ++seg;
+            const Point2f a = out[seg];
+            const Point2f b = out[seg + 1];
+            if (! std::isfinite (a.x) || ! std::isfinite (a.y) || ! std::isfinite (b.x) || ! std::isfinite (b.y))
+                allFinite = false;
+            const float dx = b.x - a.x;
+            const float t  = (dx > 1.0e-7f) ? std::max (0.0f, std::min (1.0f, (p.x - a.x) / dx)) : 0.0f;
+            const float yInterp = a.y + (b.y - a.y) * t;
+            const float err = std::abs (p.y - yInterp);
+            if (err > maxErr) maxErr = err;
+
+            if (i > 0 && i + 1 < in.size())
+            {
+                const float dyP = p.y - in[i - 1].y;
+                const float dyN = in[i + 1].y - p.y;
+                const bool isPeak   = (dyP > 0.0f && dyN < 0.0f) || (dyP < 0.0f && dyN > 0.0f);
+                const bool isCorner = ((dyP == 0.0f) != (dyN == 0.0f));
+                const bool signif   = (std::abs (dyP) > 0.02f || std::abs (dyN) > 0.02f);
+                if ((isPeak || isCorner) && signif)
+                {
+                    const bool exactMatch = (std::abs (a.x - p.x) < 1e-6f && a.y == p.y)
+                                         || (std::abs (b.x - p.x) < 1e-6f && b.y == p.y);
+                    if (! exactMatch)
+                        allPeaksExact = false;
+                }
+            }
+        }
+        CHECK (allFinite, "all simplified vertices finite");
+        CHECK (allPeaksExact, "0.00px error on every significant peak, trough, and plateau corner");
+        CHECK (maxErr <= epsPx + 1.0e-3f, "max vertical error <= epsPx across all input samples");
+        if (checkCompression)
+            CHECK (out.size() < in.size() / 3, "collapses redundant sub-pixel monotonic/flat points >= 3x");
+    };
+
+    // Edge cases: N = 0, 1, 2
+    {
+        std::vector<Point2f> out;
+        simplifyWavePointsPreservingPeaks ({}, out, 0.12f);
+        CHECK (out.empty(), "N=0 returns empty");
+        simplifyWavePointsPreservingPeaks ({ { 1.0f, 2.0f } }, out, 0.12f);
+        CHECK (out.size() == 1 && out[0].x == 1.0f && out[0].y == 2.0f, "N=1 preserved");
+        simplifyWavePointsPreservingPeaks ({ { 1.0f, 2.0f }, { 5.0f, 9.0f } }, out, 0.12f);
+        CHECK (out.size() == 2 && out[1].y == 9.0f, "N=2 preserved");
+    }
+
+    // Flat silence (N=2048 -> collapses to 2 endpoints!)
+    {
+        std::vector<Point2f> flat (2048);
+        for (size_t i = 0; i < flat.size(); ++i)
+            flat[i] = { (float) i * (504.0f / 2047.0f), 172.0f };
+        std::vector<Point2f> out;
+        simplifyWavePointsPreservingPeaks (flat, out, 0.12f);
+        CHECK (out.size() == 2 && out[0].y == 172.0f && out[1].y == 172.0f, "flat silence collapses 2048 -> 2 pts");
+    }
+
+    // Pure sine (4 cycles across 504px, N=2048)
+    {
+        std::vector<Point2f> sine (2048);
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        for (size_t i = 0; i < sine.size(); ++i)
+            sine[i] = { (float) i * (504.0f / 2047.0f), 172.0f - 120.0f * std::sin (kTwoPi * 4.0f * (float) i / 2047.0f) };
+        verifyWaveSimplification ("pure sine N=2048", sine, 0.12f, true);
+    }
+
+    // High-freq sawtooth + clipped plateau square wave (N=2048)
+    {
+        std::vector<Point2f> clipped (2048);
+        for (size_t i = 0; i < clipped.size(); ++i)
+        {
+            const float ph = std::fmod ((float) i / 128.0f, 1.0f);
+            float v = (ph < 0.5f) ? (ph * 4.0f - 1.0f) : (3.0f - ph * 4.0f);
+            v = std::max (-0.65f, std::min (0.65f, v * 1.4f)); // hard-clipped plateau
+            clipped[i] = { (float) i * (504.0f / 2047.0f), 172.0f - 110.0f * v };
+        }
+        verifyWaveSimplification ("clipped saw/plateau N=2048", clipped, 0.12f, true);
+    }
+
+    // Deterministic white noise (N=2048)
+    {
+        std::vector<Point2f> noise (2048);
+        uint32_t rng = 0x12345678u;
+        for (size_t i = 0; i < noise.size(); ++i)
+        {
+            rng = rng * 1664525u + 1013904223u;
+            const float v = ((float) (rng >> 8) / 16777215.0f) * 2.0f - 1.0f;
+            noise[i] = { (float) i * (504.0f / 2047.0f), 172.0f - 120.0f * v };
+        }
+        verifyWaveSimplification ("white noise N=2048", noise, 0.12f, false);
+    }
+
+    // Regression tests: (a) 200 phase-swept smooth 80px sines (0 missed peaks),
+    // (b) sub-0.01px flat dither collapses cleanly, (c) same-X vertical jump, (d) NaN/Inf filtering
+    {
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        bool allPhasePeaksExact = true;
+        std::vector<Point2f> wave (2048), simp;
+        for (int ph = 0; ph < 200 && allPhasePeaksExact; ++ph)
+        {
+            const float phase = kTwoPi * (float) ph / 200.0f;
+            for (size_t i = 0; i < wave.size(); ++i)
+                wave[i] = { (float) i * (504.0f / 2047.0f), 172.0f - 80.0f * std::sin (kTwoPi * 3.0f * (float) i / 2047.0f + phase) };
+            simplifyWavePointsPreservingPeaks (wave, simp, 0.12f);
+            size_t seg = 0;
+            for (size_t i = 1; i + 1 < wave.size(); ++i)
+            {
+                const float dyP = wave[i].y - wave[i - 1].y;
+                const float dyN = wave[i + 1].y - wave[i].y;
+                if ((dyP > 0.0f && dyN < 0.0f) || (dyP < 0.0f && dyN > 0.0f))
+                {
+                    while (seg + 1 < simp.size() - 1 && simp[seg + 1].x < wave[i].x) ++seg;
+                    const bool hit = (std::abs (simp[seg].x - wave[i].x) < 1e-6f && simp[seg].y == wave[i].y)
+                                  || (std::abs (simp[seg + 1].x - wave[i].x) < 1e-6f && simp[seg + 1].y == wave[i].y);
+                    if (! hit) { allPhasePeaksExact = false; break; }
+                }
+            }
+        }
+        CHECK (allPhasePeaksExact, "0 missed smooth sine peaks across 200 phase offsets (0.00px peak fidelity)");
+
+        // Sub-0.01px flat dither (N=2048) collapses to 2 endpoints
+        for (size_t i = 0; i < wave.size(); ++i)
+            wave[i] = { (float) i * (504.0f / 2047.0f), 172.0f + ((i & 1u) ? 0.002f : -0.002f) };
+        simplifyWavePointsPreservingPeaks (wave, simp, 0.12f);
+        CHECK (simp.size() == 2, "+/-0.002px flat dither collapses 2048 -> 2 pts");
+
+        // Same-X vertical jump after slope-wedge break
+        const std::vector<Point2f> vJump = { { 0.0f, 0.0f }, { 1.0f, 10.0f }, { 1.0f, 50.0f }, { 2.0f, 100.0f }, { 3.0f, 0.0f } };
+        simplifyWavePointsPreservingPeaks (vJump, simp, 0.12f);
+        bool keptJump = false;
+        for (const auto& pt : simp)
+            if (pt.x == 1.0f && pt.y == 50.0f) keptJump = true;
+        CHECK (keptJump, "same-X vertical jump (1,50) preserved after slope-wedge break");
+
+        // NaN / Inf filtering produces strictly finite output
+        const float qNan = std::numeric_limits<float>::quiet_NaN();
+        const float pInf = std::numeric_limits<float>::infinity();
+        const std::vector<Point2f> dirty = { { qNan, 0.0f }, { 0.0f, 10.0f }, { 5.0f, qNan }, { 10.0f, 40.0f }, { 15.0f, pInf }, { 20.0f, 10.0f }, { 25.0f, qNan } };
+        simplifyWavePointsPreservingPeaks (dirty, simp, 0.12f);
+        bool cleanFinite = (simp.size() >= 2);
+        for (const auto& pt : simp)
+            if (! std::isfinite (pt.x) || ! std::isfinite (pt.y)) cleanFinite = false;
+        CHECK (cleanFinite, "NaN/Inf endpoints and interior samples safely filtered out");
+    }
+
+    // buildBisectedArcNormals: 30 deg, 90 deg, 150 deg, 179.9 deg (both left & right bends)
+    {
+        constexpr double kPi = 3.14159265358979323846;
+        const double anglesDeg[] = { 30.0, 90.0, 150.0, 179.9 };
+        bool allUnit = true;
+        bool allOuterMonotonic = true;
+        for (double deg : anglesDeg)
+        {
+            for (int side : { -1, 1 }) // +1 = bend up/CCW (cross>0), -1 = bend down/CW (cross<0)
+            {
+                const double rad = deg * (kPi / 180.0);
+                // Incoming tangent t0 = (1, 0), outgoing tangent t1 rotated by side * rad
+                const Point2f t0 { 1.0f, 0.0f };
+                const Point2f t1 { (float) std::cos (side * rad), (float) std::sin (side * rad) };
+                // Outer normals point opposite the interior of the bend:
+                //   For CCW turn (side=+1), interior is +Y, outer normal is -Y -> (t.y, -t.x)
+                //   For CW  turn (side=-1), interior is -Y, outer normal is +Y -> (-t.y, t.x)
+                const float sgn = (float) side;
+                const Point2f u0 {  sgn * t0.y, -sgn * t0.x };
+                const Point2f u1 {  sgn * t1.y, -sgn * t1.x };
+                const float tDot = t0.x * t1.x + t0.y * t1.y;
+                const int steps = chooseArcSteps (tDot, 4);
+                Point2f dirs[5] {};
+                const int count = buildBisectedArcNormals (u0, u1, t0, steps, dirs);
+                if (count != steps + 1)
+                    allOuterMonotonic = false;
+
+                for (int k = 0; k < count; ++k)
+                {
+                    if (! std::isfinite (dirs[k].x) || ! std::isfinite (dirs[k].y))
+                        allUnit = false;
+                    const float len = std::sqrt (dirs[k].x * dirs[k].x + dirs[k].y * dirs[k].y);
+                    if (std::abs (len - 1.0f) > 1.0e-5f)
+                        allUnit = false;
+                }
+                // Consecutive cross products must progress monotonically in turn direction `side`
+                for (int k = 0; k + 1 < count; ++k)
+                {
+                    const float cr = dirs[k].x * dirs[k + 1].y - dirs[k].y * dirs[k + 1].x;
+                    if (cr * sgn <= 0.0f)
+                        allOuterMonotonic = false;
+                }
+                // Midpoint must point along outer apex (+X = t0 direction, dot(mid, t0) > 0)
+                if (count >= 3)
+                {
+                    const Point2f mid = dirs[count / 2];
+                    if (mid.x * t0.x + mid.y * t0.y <= 0.0f)
+                        allOuterMonotonic = false;
+                }
+            }
+        }
+        CHECK (allUnit, "buildBisectedArcNormals produces exact unit-length finite normals across 30..179.9 deg");
+        CHECK (allOuterMonotonic, "buildBisectedArcNormals sweeps monotonically on OUTER side of bend (incl. 179.9 deg hairpin)");
+    }
+}
+
+// ----------------------------------------------------------
+// 7. OscilloscopeSync pitch lock & 40ms lag catch-up tests
+// ----------------------------------------------------------
+void testOscilloscopeSync()
+{
+    std::printf ("[OscilloscopeSync: steady pitch lock + 40ms catch-up cap]\n");
+    using namespace y2k::osc;
+
+    constexpr double kSr = 48000.0;
+    constexpr double kTwoPi = 6.28318530717958647692;
+
+    auto testPitch = [&] (double freqHz, double amp, int chunkSize, int totalChunks, const char* label)
+    {
+        OscilloscopeSync sync;
+        sync.prepare (kSr);
+        std::vector<float> bufL ((size_t) chunkSize), bufR ((size_t) chunkSize);
+        std::uint64_t idx = 0;
+        for (int c = 0; c < totalChunks; ++c)
+        {
+            for (int i = 0; i < chunkSize; ++i)
+            {
+                const float v = (float) (amp * std::sin (kTwoPi * freqHz * (double) idx / kSr));
+                bufL[(size_t) i] = v;
+                bufR[(size_t) i] = v;
+                ++idx;
+            }
+            sync.pushStereo (bufL.data(), bufR.data(), chunkSize, true);
+        }
+
+        const double expectedT = kSr / freqHz;
+        CHECK (sync.totalSamples() == idx, "OscilloscopeSync lossless totalSamples count");
+        CHECK (sync.isPitchLocked(), label);
+        CHECK (sync.getClarity() > 0.85f, "OscilloscopeSync clarity > 0.85 on clean sine");
+        checkNear ((double) sync.getPeriodSamples(), expectedT, 0.75, label);
+
+        // Verify sample ring holds exact most recent samples losslessly
+        const float lastWant = (float) (amp * std::sin (kTwoPi * freqHz * (double) (idx - 1) / kSr));
+        std::vector<float> outL, outR;
+        const auto tr = sync.extractTrace (true, false, 2048, (double) idx, outL, outR);
+        CHECK (tr.pitchLocked && outL.size() >= 2048 && outR.size() >= 2048, "extractTrace returns locked full buffer");
+        bool allFin = true;
+        for (float v : outL) if (! std::isfinite (v)) { allFin = false; break; }
+        CHECK (allFin, "extractTrace samples all finite");
+        // Check last sample written is preserved (compare against Recent extract ending at idx)
+        std::vector<float> recL, recR;
+        const auto recTr = sync.extractTrace (false, false, 64, (double) idx, recL, recR);
+        const size_t endIdx = (size_t) std::llround (recTr.startOffset + recTr.exactSpanSamples);
+        if (endIdx < recL.size())
+            checkNear (recL[endIdx], lastWant, 1.0e-4, "lossless latest sample in ring after burst");
+    };
+
+    // Steady-state 220Hz & 440Hz @ 48kHz (800-sample ~60fps chunks)
+    testPitch (220.0, 0.8, 800, 12, "steady 220Hz pitch lock (T=218.18)");
+    testPitch (440.0, 0.8, 800, 12, "steady 440Hz pitch lock (T=109.09)");
+    // Low-level -40dB sine (validates maxMagSq threshold equivalence)
+    testPitch (440.0, 0.01, 800, 12, "low-level -40dB 440Hz pitch lock");
+    // Simulated 40ms lag spikes (2048 samples per pushStereo = 8 hops due, capped <= 2 syncUpdate/call!)
+    testPitch (220.0, 0.8, 2048, 6, "40ms lag burst (2048/call) 220Hz lossless + pitch lock");
+    testPitch (440.0, 0.8, 2048, 6, "40ms lag burst (2048/call) 440Hz lossless + pitch lock");
+}
+
 } // namespace
 
 int main()
@@ -548,6 +838,8 @@ int main()
     testAtlasPackingAndQuads();
     testModuleZOrderGuard();
     testMilkdropPresetIndex();
+    testOscilloscopeGeom();
+    testOscilloscopeSync();
 
     if (gFailures == 0)
     {

@@ -133,11 +133,16 @@ public:
         }
     }
 
-    // 连续压入 count 个立体声样本（每 256 个样本自动执行一次 syncUpdate）
+    // 连续压入 count 个立体声样本（每 256 个样本自动执行一次 syncUpdate；
+    //   单次调用最多执行 2 次 syncUpdate，兼顾 pendingPeriodHits >= 2 确认语义并阻断卡顿追帧雪崩）
     void pushStereo (const float* left, const float* right, int count, bool runSyncUpdates = true)
     {
         if (left == nullptr || right == nullptr || count <= 0)
             return;
+
+        const int totalHopsDue = runSyncUpdates ? ((hopCounter + count) / kSyncInterval) : 0;
+        const int firstRunHop  = (totalHopsDue > 2) ? (totalHopsDue - 2) : 0;
+        int hopIdx = 0;
 
         for (int i = 0; i < count; ++i)
         {
@@ -156,7 +161,9 @@ public:
                 if (hopCounter >= kSyncInterval)
                 {
                     hopCounter = 0;
-                    syncUpdate();
+                    if (hopIdx >= firstRunHop)
+                        syncUpdate();
+                    ++hopIdx;
                 }
             }
         }
@@ -513,7 +520,8 @@ private:
         //    注意：bin 0 保留在 Xf[0] 中（避免 1.5 周期超低频波形因截断均值非零而被抬偏过零点），
         //    但自相关功率谱 P[0] 仍置 0，彻底隔离任何残余直流偏置。
         fftIm[0] = 0.0f;
-        float maxMag = std::abs (fftRe[0]) * 0.25f;
+        const float dcRef = std::abs (fftRe[0]) * 0.25f;
+        float maxMagSq = dcRef * dcRef;
 
         for (int k = 1; k < kHalfBins; ++k)
         {
@@ -528,15 +536,17 @@ private:
             fftRe[(size_t) mk] =  rPos;
             fftIm[(size_t) mk] = -iPos;
 
-            const float mag = std::sqrt (rPos * rPos + iPos * iPos);
-            if (mag > maxMag) maxMag = mag;
+            const float magSq = rPos * rPos + iPos * iPos;
+            if (magSq > maxMagSq) maxMagSq = magSq;
         }
         {
             const float wNyq = freqWeight[(size_t) kHalfBins];
             fftRe[(size_t) kHalfBins] *= wNyq;
             fftIm[(size_t) kHalfBins]  = 0.0f;
-            maxMag = std::max (maxMag, std::abs (fftRe[(size_t) kHalfBins]));
+            const float nyqSq = fftRe[(size_t) kHalfBins] * fftRe[(size_t) kHalfBins];
+            if (nyqSq > maxMagSq) maxMagSq = nyqSq;
         }
+        const float maxMag = std::sqrt (maxMagSq);
 
         if (maxMag < 1.0e-9f)
         {

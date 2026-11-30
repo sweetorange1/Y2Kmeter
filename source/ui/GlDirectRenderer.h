@@ -555,9 +555,7 @@ public:
 
             setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
-                glBufferData (GL_ARRAY_BUFFER,
-                              (GLsizeiptr) (snap->vertices.size() * sizeof (float)),
-                              snap->vertices.data(), GL_DYNAMIC_DRAW);
+                uploadModuleVbo (gpu, snap->vertices);
             for (const auto& seg : snap->segments)
                 if (seg.count > 0)
                     glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
@@ -681,9 +679,7 @@ public:
 
             setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
-                glBufferData (GL_ARRAY_BUFFER,
-                              (GLsizeiptr) (snap->vertices.size() * sizeof (float)),
-                              snap->vertices.data(), GL_DYNAMIC_DRAW);
+                uploadModuleVbo (gpu, snap->vertices);
 
             const bool forceClearTrail = mod.glForceTrailClear.exchange (false, std::memory_order_acq_rel);
             for (int li = 0; li < layerCount; ++li)
@@ -797,9 +793,7 @@ public:
 
             setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
-                glBufferData (GL_ARRAY_BUFFER,
-                              (GLsizeiptr) (snap->vertices.size() * sizeof (float)),
-                              snap->vertices.data(), GL_DYNAMIC_DRAW);
+                uploadModuleVbo (gpu, snap->vertices);
             for (const auto& seg : snap->segments)
                 if (seg.count > 0)
                     glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
@@ -1030,6 +1024,8 @@ private:
     struct ModuleGpuState
     {
         unsigned     glVbo = 0;
+        size_t       glVboCapBytes = 0;
+        int          glVboLowUsageFrames = 0;
         unsigned     glFbo = 0, glFboTex = 0;
         int          glFboW = 0, glFboH = 0;
         unsigned     glTex = 0;
@@ -1041,10 +1037,56 @@ private:
         juce::uint64 lastUploadedVersion = 0;
     };
 
+    // GL 线程（须已绑定 gpu.glVbo 到 GL_ARRAY_BUFFER）：
+    //   按 4KB 桶粒度复用 VBO 容量并走 GL_STREAM_DRAW orphaning + glBufferSubData，
+    //   避免驱动管线同步等待与每帧变长分配导致的内存桶抖动；超 256KB 且持续 120 帧
+    //   使用率低于 25% 时自动回缩释放显存。
+    static void uploadModuleVbo (ModuleGpuState& gpu, const std::vector<float>& vertices)
+    {
+        using namespace juce::gl;
+        if (vertices.empty())
+            return;
+
+        const size_t bytes = vertices.size() * sizeof (float);
+        static constexpr size_t kMinVboBytes    = 4096u;
+        static constexpr size_t kShrinkMinBytes = 256u * 1024u;
+        static constexpr int    kShrinkDelay    = 120;
+
+        auto roundUp4k = [] (size_t sz) noexcept -> size_t
+        {
+            if (sz < kMinVboBytes)
+                sz = kMinVboBytes;
+            return (sz + 4095u) & ~size_t (4095u);
+        };
+
+        if (bytes > gpu.glVboCapBytes)
+        {
+            gpu.glVboCapBytes = roundUp4k (bytes + (bytes >> 2));
+            gpu.glVboLowUsageFrames = 0;
+        }
+        else if (gpu.glVboCapBytes > kShrinkMinBytes && bytes < (gpu.glVboCapBytes >> 2))
+        {
+            if (++gpu.glVboLowUsageFrames >= kShrinkDelay)
+            {
+                gpu.glVboCapBytes = roundUp4k (bytes + (bytes >> 1));
+                gpu.glVboLowUsageFrames = 0;
+            }
+        }
+        else
+        {
+            gpu.glVboLowUsageFrames = 0;
+        }
+
+        glBufferData (GL_ARRAY_BUFFER, (GLsizeiptr) gpu.glVboCapBytes, nullptr, GL_STREAM_DRAW);
+        glBufferSubData (GL_ARRAY_BUFFER, 0, (GLsizeiptr) bytes, vertices.data());
+    }
+
     void deleteModuleGpuState (ModuleGpuState& st)
     {
         using namespace juce::gl;
         if (st.glVbo != 0) { glDeleteBuffers (1, &st.glVbo); st.glVbo = 0; }
+        st.glVboCapBytes = 0;
+        st.glVboLowUsageFrames = 0;
         if (st.glFbo != 0)
         {
             glDeleteFramebuffers (1, &st.glFbo);

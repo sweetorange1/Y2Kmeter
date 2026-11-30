@@ -10,6 +10,7 @@
 #include "source/analysis/OscHistory.h"
 #include "source/analysis/OscilloscopeSync.h"
 #include "source/analysis/BandSplit.h"
+#include "source/ui/modules/OscilloscopeGeom.h"
 
 // ==========================================================
 // OscilloscopeModule —— Pink XP 像素风立体声示波器（v3.1：示波器模块）
@@ -105,6 +106,17 @@ private:
     juce::String getWaveModeTag() const;
 
     void collectXYPoints (juce::Rectangle<int> canvas, bool rotate45, std::vector<XYPoint>& out) const;
+    void appendWaveformChannelGl (std::vector<float>& vertices,
+                                  const std::vector<float>& samples,
+                                  double startOffset,
+                                  double exactSpan,
+                                  juce::Rectangle<int> inner,
+                                  float cy,
+                                  float halfH,
+                                  float ampGain,
+                                  juce::Colour mainCol,
+                                  bool greenScreen,
+                                  const PinkXP::SkinTokens& tokens);
     WaveColours waveColours() const;
     bool drawsL() const noexcept { return waveChannel == 0 || waveChannel == 2; }
     bool drawsR() const noexcept { return waveChannel == 1 || waveChannel == 2; }
@@ -201,6 +213,20 @@ private:
     int   lastDrawnSampleCount = -1;
     float lastDrawnFingerprint[6] { 0, 0, 0, 0, 0, 0 };
     DisplayMode lastDrawnMode = DisplayMode::waveform;
+
+    // 可复用几何工作区（每帧零堆分配、单通道预计算一次供 Glow / Main / Core 共享）
+    struct WaveJoinArc
+    {
+        float px = 0.0f, py = 0.0f;
+        y2k::osc::Point2f dirs[5];   // 零三角函数二分单位法向（2 / 3 / 5 点）
+        int dirCount = 0;
+    };
+    std::vector<y2k::osc::Point2f> waveRawPtsScratch_;
+    std::vector<y2k::osc::Point2f> wavePtsScratch_;
+    std::vector<y2k::osc::Point2f> waveTangentsScratch_;
+    std::vector<y2k::osc::Point2f> waveNormalsScratch_;
+    std::vector<WaveJoinArc>       waveJoinsScratch_;
+    std::vector<XYPoint>           xyPtsScratch_;
 
     // XY / Lissajous 自动缩放（v1.8.5）
     float autoGainFactor              = 1.0f;    // 当前增益系数 [0.1, 10]

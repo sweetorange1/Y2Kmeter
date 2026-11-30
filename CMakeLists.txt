@@ -768,6 +768,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/analysis/BandSplit.h
   source/analysis/OscHistory.h
   source/analysis/OscilloscopeSync.h
+  source/ui/modules/OscilloscopeGeom.h
   source/ui/modules/SpectrumModule.h
   source/ui/modules/SpectrumModule.cpp
   source/ui/modules/PhaseModule.h

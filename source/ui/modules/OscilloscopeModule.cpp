@@ -23,32 +23,32 @@ namespace
         v.insert (v.end(), q, q + 36);
     }
 
-    inline void pushTriVerts (std::vector<float>& v,
-                              float x0, float y0, float a0,
-                              float x1, float y1, float a1,
-                              float x2, float y2, float a2,
-                              float r, float g, float b)
+    inline float* writeTriVerts (float* dst,
+                                 float x0, float y0, float a0,
+                                 float x1, float y1, float a1,
+                                 float x2, float y2, float a2,
+                                 float r, float g, float b) noexcept
     {
-        const float t[18] = {
-            x0, y0, r, g, b, a0,
-            x1, y1, r, g, b, a1,
-            x2, y2, r, g, b, a2,
-        };
-        v.insert (v.end(), t, t + 18);
+        dst[0]  = x0; dst[1]  = y0; dst[2]  = r; dst[3]  = g; dst[4]  = b; dst[5]  = a0;
+        dst[6]  = x1; dst[7]  = y1; dst[8]  = r; dst[9]  = g; dst[10] = b; dst[11] = a1;
+        dst[12] = x2; dst[13] = y2; dst[14] = r; dst[15] = g; dst[16] = b; dst[17] = a2;
+        return dst + 18;
     }
 
-    inline void pushGradQuadVerts (std::vector<float>& v,
-                                   float x0a, float y0a, float aa,
-                                   float x1a, float y1a,
-                                   float x0b, float y0b, float ab,
-                                   float x1b, float y1b,
-                                   float r, float g, float b)
+    inline float* writeGradQuadVerts (float* dst,
+                                      float x0a, float y0a, float aa,
+                                      float x1a, float y1a,
+                                      float x0b, float y0b, float ab,
+                                      float x1b, float y1b,
+                                      float r, float g, float b) noexcept
     {
-        const float q[36] = {
-            x0a, y0a, r, g, b, aa,  x1a, y1a, r, g, b, aa,  x0b, y0b, r, g, b, ab,
-            x1a, y1a, r, g, b, aa,  x1b, y1b, r, g, b, ab,  x0b, y0b, r, g, b, ab,
-        };
-        v.insert (v.end(), q, q + 36);
+        dst[0]  = x0a; dst[1]  = y0a; dst[2]  = r; dst[3]  = g; dst[4]  = b; dst[5]  = aa;
+        dst[6]  = x1a; dst[7]  = y1a; dst[8]  = r; dst[9]  = g; dst[10] = b; dst[11] = aa;
+        dst[12] = x0b; dst[13] = y0b; dst[14] = r; dst[15] = g; dst[16] = b; dst[17] = ab;
+        dst[18] = x1a; dst[19] = y1a; dst[20] = r; dst[21] = g; dst[22] = b; dst[23] = aa;
+        dst[24] = x1b; dst[25] = y1b; dst[26] = r; dst[27] = g; dst[28] = b; dst[29] = ab;
+        dst[30] = x0b; dst[31] = y0b; dst[32] = r; dst[33] = g; dst[34] = b; dst[35] = ab;
+        return dst + 36;
     }
 
     inline float evalLinearSample (const std::vector<float>& buf, double idx) noexcept
@@ -95,7 +95,7 @@ namespace
                                 float cy,
                                 float halfH,
                                 float ampGain,
-                                std::vector<juce::Point<float>>& outPts)
+                                std::vector<y2k::osc::Point2f>& outPts)
     {
         outPts.clear();
         const int len = (int) samples.size();
@@ -201,285 +201,7 @@ namespace
         pushPt (xBase + widthF, mapY (evalLinearSample (samples, sEnd)));
     }
 
-    // 2-Pass 连续胶囊抗锯齿折线（彻底根治 v3.5.0 斜接尖刺/零宽捏扁与慢放波峰明暗闪烁）：
-    //   · 原理：在 2x SSAA 逻辑 FBO 上，~0.95px 线性羽化裙边（≈2 个子像素）满足单位分解，
-    //     任何亚像素平移位置下波峰的总光通量恒定（方差 <0.5%，对比 v3.5.0 斜接 73.7% / 纵向包络 64.6%）；
-    //   · Pass 1 绘制所有段的外侧羽化抗锯齿裙边与外弯圆角羽化弧；
-    //   · Pass 2 在顶层绘制不透明恒定法向宽度核心段与圆角顶帽，完全覆盖拐角内侧接缝、零双混叠暗/亮斑。
-    void appendCapsulePolylineGl (std::vector<float>& v,
-                                  const std::vector<juce::Point<float>>& pts,
-                                  const juce::Rectangle<float>& clipRect,
-                                  float coreHw,
-                                  float aaPx,
-                                  juce::Colour col)
-    {
-        const int count = (int) pts.size();
-        if (count < 2 || (coreHw <= 0.0f && aaPx <= 0.0f) || col.getFloatAlpha() <= 0.001f)
-            return;
-
-        const float r = col.getFloatRed();
-        const float g = col.getFloatGreen();
-        const float b = col.getFloatBlue();
-        const float a = col.getFloatAlpha();
-
-        const float xMin = clipRect.getX(), xMax = clipRect.getRight();
-        const float yMin = clipRect.getY(), yMax = clipRect.getBottom();
-        auto cx = [xMin, xMax] (float x) noexcept -> float { return juce::jlimit (xMin, xMax, x); };
-        auto cy = [yMin, yMax] (float y) noexcept -> float { return juce::jlimit (yMin, yMax, y); };
-
-        const int segCount = count - 1;
-        std::vector<juce::Point<float>> tangents ((size_t) segCount);
-        std::vector<juce::Point<float>> normals  ((size_t) segCount);
-
-        for (int i = 0; i < segCount; ++i)
-        {
-            const float dx  = pts[(size_t) (i + 1)].x - pts[(size_t) i].x;
-            const float dy  = pts[(size_t) (i + 1)].y - pts[(size_t) i].y;
-            const float len = std::sqrt (dx * dx + dy * dy);
-            if (len > 1.0e-5f)
-            {
-                const float inv = 1.0f / len;
-                tangents[(size_t) i] = {  dx * inv, dy * inv };
-                normals [(size_t) i] = { -dy * inv, dx * inv };
-            }
-            else
-            {
-                tangents[(size_t) i] = { 1.0f, 0.0f };
-                normals [(size_t) i] = { 0.0f, 1.0f };
-            }
-        }
-
-        // 预收集每个拐角的外弯圆角弧参数（同时供 Pass 1 羽化弧环与 Pass 2 核心扇形复用）
-        struct JoinArc
-        {
-            float px, py;
-            float a0, dAng;
-            int   steps;
-        };
-        std::vector<JoinArc> joins;
-        joins.reserve ((size_t) segCount);
-
-        constexpr float kPi    = juce::MathConstants<float>::pi;
-        constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
-
-        for (int i = 1; i < count - 1; ++i)
-        {
-            const auto t0 = tangents[(size_t) (i - 1)];
-            const auto t1 = tangents[(size_t) i];
-            const auto n0 = normals [(size_t) (i - 1)];
-            const auto n1 = normals [(size_t) i];
-
-            const float dot = t0.x * t1.x + t0.y * t1.y;
-            if (dot > 0.985f)
-                continue; // 夹角 < 10°，无需补圆角
-
-            const float tCross = t0.x * t1.y - t0.y * t1.x;
-            if (std::abs (tCross) < 1.0e-6f)
-                continue;
-
-            // tCross > 0（如屏幕 Y 向下时的上尖峰）：外法向为 -n0 -> -n1，角度递增 (0, +pi)
-            // tCross < 0（如屏幕 Y 向下时的下波谷）：外法向为 +n0 -> +n1，角度递减 (-pi, 0)
-            const float sign = (tCross > 0.0f) ? -1.0f : 1.0f;
-            const float a0   = std::atan2 (sign * n0.y, sign * n0.x);
-            const float a1   = std::atan2 (sign * n1.y, sign * n1.x);
-            float dAng = a1 - a0;
-            if (tCross > 0.0f)
-            {
-                if (dAng < 0.0f) dAng += kTwoPi;
-                dAng = juce::jlimit (0.0f, kPi, dAng);
-            }
-            else
-            {
-                if (dAng > 0.0f) dAng -= kTwoPi;
-                dAng = juce::jlimit (-kPi, 0.0f, dAng);
-            }
-
-            const float absAng = std::abs (dAng);
-            if (absAng < 0.05f)
-                continue;
-
-            const int steps = (absAng > 1.55f) ? 3 : ((absAng > 0.60f) ? 2 : 1);
-            joins.push_back ({ pts[(size_t) i].x, pts[(size_t) i].y, a0, dAng, steps });
-        }
-
-        // 首尾两端半圆端帽
-        auto pushEndCap = [&] (juce::Point<float> p, juce::Point<float> n, bool isStart)
-        {
-            // 起点外向 = -t，从 +n 扫到 -n（dAng = +pi）；终点外向 = +t，从 -n 扫到 +n（dAng = +pi）
-            const float sign = isStart ? 1.0f : -1.0f;
-            const float a0   = std::atan2 (sign * n.y, sign * n.x);
-            joins.push_back ({ p.x, p.y, a0, kPi, 2 });
-        };
-        pushEndCap (pts[0], normals[0], true);
-        pushEndCap (pts[(size_t) (count - 1)], normals[(size_t) (segCount - 1)], false);
-
-        const size_t estVerts = (size_t) segCount * (aaPx > 0.001f ? 18u : 6u)
-                              + joins.size() * (aaPx > 0.001f ? 27u : 9u);
-        v.reserve (v.size() + estVerts * 6u);
-
-        const float outerR = coreHw + aaPx;
-
-        // ---- Pass 1：柔和线性羽化抗锯齿裙边 + 外弯圆角羽化环 ----
-        if (aaPx > 0.001f)
-        {
-            for (int i = 0; i < segCount; ++i)
-            {
-                const auto p0 = pts[(size_t) i];
-                const auto p1 = pts[(size_t) (i + 1)];
-                const auto n  = normals[(size_t) i];
-
-                const float inX  = n.x * coreHw, inY  = n.y * coreHw;
-                const float outX = n.x * outerR, outY = n.y * outerR;
-
-                pushGradQuadVerts (v,
-                                   cx (p0.x + outX), cy (p0.y + outY), 0.0f,
-                                   cx (p1.x + outX), cy (p1.y + outY),
-                                   cx (p0.x + inX),  cy (p0.y + inY),  a,
-                                   cx (p1.x + inX),  cy (p1.y + inY),
-                                   r, g, b);
-                pushGradQuadVerts (v,
-                                   cx (p0.x - inX),  cy (p0.y - inY),  a,
-                                   cx (p1.x - inX),  cy (p1.y - inY),
-                                   cx (p0.x - outX), cy (p0.y - outY), 0.0f,
-                                   cx (p1.x - outX), cy (p1.y - outY),
-                                   r, g, b);
-            }
-
-            for (const auto& j : joins)
-            {
-                float c0 = std::cos (j.a0), s0 = std::sin (j.a0);
-                for (int s = 1; s <= j.steps; ++s)
-                {
-                    const float ang = j.a0 + j.dAng * ((float) s / (float) j.steps);
-                    const float c1  = std::cos (ang), s1 = std::sin (ang);
-
-                    pushGradQuadVerts (v,
-                                       cx (j.px + c0 * outerR), cy (j.py + s0 * outerR), 0.0f,
-                                       cx (j.px + c1 * outerR), cy (j.py + s1 * outerR),
-                                       cx (j.px + c0 * coreHw), cy (j.py + s0 * coreHw), a,
-                                       cx (j.px + c1 * coreHw), cy (j.py + s1 * coreHw),
-                                       r, g, b);
-                    c0 = c1;
-                    s0 = s1;
-                }
-            }
-        }
-
-        // ---- Pass 2：不透明恒定法向宽度核心段 + 外弯圆角顶帽 ----
-        if (coreHw > 0.001f)
-        {
-            for (int i = 0; i < segCount; ++i)
-            {
-                const auto p0 = pts[(size_t) i];
-                const auto p1 = pts[(size_t) (i + 1)];
-                const auto n  = normals[(size_t) i];
-                const float ox = n.x * coreHw, oy = n.y * coreHw;
-
-                pushGradQuadVerts (v,
-                                   cx (p0.x + ox), cy (p0.y + oy), a,
-                                   cx (p1.x + ox), cy (p1.y + oy),
-                                   cx (p0.x - ox), cy (p0.y - oy), a,
-                                   cx (p1.x - ox), cy (p1.y - oy),
-                                   r, g, b);
-            }
-
-            for (const auto& j : joins)
-            {
-                const float jx = cx (j.px), jy = cy (j.py);
-                float c0 = std::cos (j.a0), s0 = std::sin (j.a0);
-                for (int s = 1; s <= j.steps; ++s)
-                {
-                    const float ang = j.a0 + j.dAng * ((float) s / (float) j.steps);
-                    const float c1  = std::cos (ang), s1 = std::sin (ang);
-
-                    pushTriVerts (v,
-                                  jx, jy, a,
-                                  cx (j.px + c0 * coreHw), cy (j.py + s0 * coreHw), a,
-                                  cx (j.px + c1 * coreHw), cy (j.py + s1 * coreHw), a,
-                                  r, g, b);
-                    c0 = c1;
-                    s0 = s1;
-                }
-            }
-        }
-    }
-
-    // 统一 GL 单通道波形渲染入口（2-Pass 连续胶囊抗锯齿，全缩放恒定法向线宽 + 零波峰明暗闪烁）
-    void appendWaveformChannelGl (std::vector<float>& vertices,
-                                  const std::vector<float>& samples,
-                                  double startOffset,
-                                  double exactSpan,
-                                  juce::Rectangle<int> inner,
-                                  float cy,
-                                  float halfH,
-                                  float ampGain,
-                                  juce::Colour mainCol,
-                                  float lineWidth,
-                                  bool fillWave,
-                                  bool greenScreen,
-                                  const PinkXP::SkinTokens& tokens)
-    {
-        if (inner.getWidth() < 2 || samples.size() < 2 || exactSpan <= 0.0)
-            return;
-
-        std::vector<juce::Point<float>> pts;
-        buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, pts);
-        if (pts.size() < 2)
-            return;
-
-        const auto  clipRect = inner.toFloat().expanded (1.5f, 1.5f);
-        const float effWidth = juce::jmax (0.8f, lineWidth * tokens.strokeWidthScale);
-        const float halfW    = effWidth * 0.5f;
-
-        const bool isChrome  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-        const bool isGlass   = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-        const bool isNeon    = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-        const bool isCrt     = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const bool hasGlow   = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
-        const bool hasCore   = ! greenScreen && (isChrome || isGlass || isNeon || isCrt);
-
-        if (fillWave)
-        {
-            const auto fc = mainCol.withAlpha (0.20f * tokens.areaFillAlphaScale);
-            const float fr = fc.getFloatRed(), fg = fc.getFloatGreen(),
-                        fb = fc.getFloatBlue(), fa = fc.getFloatAlpha();
-            vertices.reserve (vertices.size() + (pts.size() - 1) * 36u);
-            for (size_t i = 0; i + 1 < pts.size(); ++i)
-                pushGradQuadVerts (vertices,
-                                   pts[i].x, cy, fa,
-                                   pts[i + 1].x, cy,
-                                   pts[i].x, pts[i].y, fa,
-                                   pts[i + 1].x, pts[i + 1].y,
-                                   fr, fg, fb);
-        }
-
-        if (hasGlow)
-        {
-            // Neon / CRT 柔光底晕（纯羽化渐变，无硬边）
-            const float glowMul = juce::jmax (1.25f, tokens.strokeGlowWidthMul);
-            appendCapsulePolylineGl (vertices, pts, clipRect,
-                                     0.0f, halfW * glowMul,
-                                     mainCol.withMultipliedAlpha (tokens.strokeGlowAlpha));
-        }
-
-        // 主轨迹：非绿幕采用 ~0.95px 单位分解羽化裙边 + 恒定宽度实心核心，彻底消除慢放波峰明暗闪烁；
-        //         绿幕关闭羽化边，保持 100% 锐利不透明便于抠像。
-        const float aaPx   = greenScreen ? 0.0f : juce::jlimit (0.85f, 1.00f, 0.85f + halfW * 0.15f);
-        const float coreHw = greenScreen ? juce::jmax (0.50f, halfW) : juce::jmax (0.38f, halfW - 0.15f);
-        appendCapsulePolylineGl (vertices, pts, clipRect, coreHw, aaPx, mainCol);
-
-        if (hasCore)
-        {
-            const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
-            const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
-            const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
-            appendCapsulePolylineGl (vertices, pts, clipRect,
-                                     juce::jmax (0.24f, halfW * wScale), 0.35f,
-                                     mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA));
-        }
-    }
-
-    // CPU 软件回退路径单通道波形绘制（与 GL 路径共用同一套刚性样本顶点，curved 圆角连结 + rounded 端帽）
+    // CPU 软件回退路径单通道波形绘制（与 GL 路径共用同一套刚性样本顶点 + 保峰抽稀，curved 圆角连结 + rounded 端帽）
     void drawWaveformChannelCpu (juce::Graphics& g,
                                  const std::vector<float>& samples,
                                  double startOffset,
@@ -497,8 +219,9 @@ namespace
         if (inner.getWidth() < 2 || samples.size() < 2 || exactSpan <= 0.0)
             return;
 
-        std::vector<juce::Point<float>> pts;
-        buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, pts);
+        std::vector<y2k::osc::Point2f> rawPts, pts;
+        buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, rawPts);
+        y2k::osc::simplifyWavePointsPreservingPeaks (rawPts, pts, 0.12f);
         if (pts.size() < 2)
             return;
 
@@ -997,7 +720,8 @@ void OscilloscopeModule::mouseDown (const juce::MouseEvent& e)
         holdPendingStart = true;   // 下一帧到达时用当前帧窗口作为历史起点
         invalidateDynamicLayer();
         buildGlSnapshot();
-        repaintFrameContent();
+        if (! requestGlFrameOnly())
+            repaintFrameContent();
     }
 }
 
@@ -1035,7 +759,8 @@ void OscilloscopeModule::endHold()
     refreshWaveformTrace();
     invalidateDynamicLayer();
     buildGlSnapshot();
-    repaintFrameContent();
+    if (! requestGlFrameOnly())
+        repaintFrameContent();
 }
 
 int OscilloscopeModule::getMultiWindowSamples() const noexcept
@@ -1181,6 +906,7 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         dynamicLayerDirty = true;
 
     const bool scatter = (displayMode == DisplayMode::xy || displayMode == DisplayMode::lissajous);
+    bool overlayDirty = false;
 
     // v1.8.5 XY/Lissajous 自动缩放：峰值驱动（避免 RMS 过度补偿）
     //   · 每帧取样本最大欧氏距离 sqrt(L²+R²)，累积到 periodicMaxAccum
@@ -1217,6 +943,7 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                 {
                     autoGainFactor = targetGain;
                     dynamicLayerDirty = true;
+                    overlayDirty = true;
                 }
             }
 
@@ -1250,10 +977,13 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (scatter)
         trailDtAccumSec = juce::jmin (0.5f, trailDtAccumSec + frame.dtSec);
 
-    // v2.9：去掉 15ms×DPI 硬编码节流（高 DPI 下会锁到 ≤33fps），每个分发帧重绘
     // v2.9.3：同步生成 GL 直渲染快照（waveform / XY / Lissajous 三种模式）
     buildGlSnapshot();
-    repaintFrameContent();
+
+    // GL 已接管且覆层文字（自动缩放倍率/环标签）未变化时，仅唤醒宿主 GL 线程出帧，
+    //   避免 4~6 路示波器每帧触发 60Hz JUCE 软件 CachedImage 重绘与纹理上传。
+    if (overlayDirty || ! requestGlFrameOnly())
+        repaintFrameContent();
 }
 
 // ----------------------------------------------------------
@@ -1346,6 +1076,356 @@ void OscilloscopeModule::collectXYPoints (juce::Rectangle<int> canvas, bool rota
 }
 
 // ----------------------------------------------------------
+// appendWaveformChannelGl —— 零三角函数 / 单预计算 / 共享工作区波形 GL 构建
+//   · 严格保留 v3.5.0 2-Pass 胶囊抗锯齿主轨迹（慢放波峰总光通量方差 <0.5%）；
+//   · 单通道只算一次 tangents / normals / 二分圆弧法向，供 Glow / Main / Core 共享；
+//   · Glow 拐角发单非退化三角（较旧退化 quad 减半）、Core 走精简 1-Pass 亮芯带，
+//     并按精确总浮点数一次性扩容线性直写，彻底消除 Neon Cyber / CRT 3× 顶点与三角函数风暴。
+// ----------------------------------------------------------
+void OscilloscopeModule::appendWaveformChannelGl (std::vector<float>& vertices,
+                                                  const std::vector<float>& samples,
+                                                  double startOffset,
+                                                  double exactSpan,
+                                                  juce::Rectangle<int> inner,
+                                                  float cy,
+                                                  float halfH,
+                                                  float ampGain,
+                                                  juce::Colour mainCol,
+                                                  bool greenScreen,
+                                                  const PinkXP::SkinTokens& tokens)
+{
+    if (inner.getWidth() < 2 || samples.size() < 2 || exactSpan <= 0.0 || mainCol.getFloatAlpha() <= 0.001f)
+        return;
+
+    buildWaveSamplePoints (samples, startOffset, exactSpan, inner, cy, halfH, ampGain, waveRawPtsScratch_);
+    y2k::osc::simplifyWavePointsPreservingPeaks (waveRawPtsScratch_, wavePtsScratch_, 0.12f);
+
+    const auto& pts = wavePtsScratch_;
+    const int count = (int) pts.size();
+    if (count < 2)
+        return;
+
+    const auto  clipRect = inner.toFloat().expanded (1.5f, 1.5f);
+    const float xMin = clipRect.getX(), xMax = clipRect.getRight();
+    const float yMin = clipRect.getY(), yMax = clipRect.getBottom();
+    auto cx = [xMin, xMax] (float x) noexcept -> float { return juce::jlimit (xMin, xMax, x); };
+    auto cyClamp = [yMin, yMax] (float y) noexcept -> float { return juce::jlimit (yMin, yMax, y); };
+
+    const float effWidth = juce::jmax (0.8f, lineWidth * tokens.strokeWidthScale);
+    const float halfW    = effWidth * 0.5f;
+
+    const bool isChrome  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
+    const bool isGlass   = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
+    const bool isNeon    = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+    const bool isCrt     = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+    const bool hasGlow   = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
+    const bool hasCore   = ! greenScreen && (isChrome || isGlass || isNeon || isCrt);
+
+    const float aaPx   = greenScreen ? 0.0f : juce::jlimit (0.85f, 1.00f, 0.85f + halfW * 0.15f);
+    const float coreHw = greenScreen ? juce::jmax (0.50f, halfW) : juce::jmax (0.38f, halfW - 0.15f);
+    const float outerR = coreHw + aaPx;
+
+    // 1) 单次预计算 tangents / normals / 二分圆弧法向（复用成员变量缓冲，零堆分配、零 trig）
+    const int segCount = count - 1;
+    waveTangentsScratch_.resize ((size_t) segCount);
+    waveNormalsScratch_.resize ((size_t) segCount);
+    for (int i = 0; i < segCount; ++i)
+    {
+        const float dx  = pts[(size_t) (i + 1)].x - pts[(size_t) i].x;
+        const float dy  = pts[(size_t) (i + 1)].y - pts[(size_t) i].y;
+        const float len = std::sqrt (dx * dx + dy * dy);
+        if (len > 1.0e-5f)
+        {
+            const float inv = 1.0f / len;
+            waveTangentsScratch_[(size_t) i] = {  dx * inv, dy * inv };
+            waveNormalsScratch_ [(size_t) i] = { -dy * inv, dx * inv };
+        }
+        else
+        {
+            waveTangentsScratch_[(size_t) i] = { 1.0f, 0.0f };
+            waveNormalsScratch_ [(size_t) i] = { 0.0f, 1.0f };
+        }
+    }
+
+    waveJoinsScratch_.clear();
+    if (waveJoinsScratch_.capacity() < (size_t) segCount + 2u)
+        waveJoinsScratch_.reserve ((size_t) segCount + 2u);
+
+    size_t totalArcSteps  = 0;
+    size_t coarseArcSteps = 0;
+
+    for (int i = 1; i < count - 1; ++i)
+    {
+        const auto t0 = waveTangentsScratch_[(size_t) (i - 1)];
+        const auto t1 = waveTangentsScratch_[(size_t) i];
+        const auto n0 = waveNormalsScratch_ [(size_t) (i - 1)];
+        const auto n1 = waveNormalsScratch_ [(size_t) i];
+
+        const float dot = t0.x * t1.x + t0.y * t1.y;
+        if (dot > 0.985f)
+            continue; // 夹角 < 10°，无需补圆角
+
+        const float tCross = t0.x * t1.y - t0.y * t1.x;
+        if (std::abs (tCross) < 1.0e-6f)
+            continue;
+
+        const float sign = (tCross > 0.0f) ? -1.0f : 1.0f;
+        const y2k::osc::Point2f u0 { sign * n0.x, sign * n0.y };
+        const y2k::osc::Point2f u1 { sign * n1.x, sign * n1.y };
+        const int steps = y2k::osc::chooseArcSteps (dot, 4);
+
+        WaveJoinArc arc;
+        arc.px = pts[(size_t) i].x;
+        arc.py = pts[(size_t) i].y;
+        arc.dirCount = y2k::osc::buildBisectedArcNormals (u0, u1, t0, steps, arc.dirs);
+        waveJoinsScratch_.push_back (arc);
+
+        totalArcSteps  += (size_t) (arc.dirCount - 1);
+        coarseArcSteps += (size_t) ((arc.dirCount == 5) ? 2 : (arc.dirCount - 1));
+    }
+
+    // 首尾两端半圆端帽（零 trig：起点 +n0 -> -t0 -> -n0，终点 -nEnd -> +tEnd -> +nEnd）
+    {
+        WaveJoinArc startCap;
+        startCap.px = pts[0].x;
+        startCap.py = pts[0].y;
+        const auto n0 = waveNormalsScratch_[0];
+        const auto t0 = waveTangentsScratch_[0];
+        startCap.dirs[0] = {  n0.x,  n0.y };
+        startCap.dirs[1] = { -t0.x, -t0.y };
+        startCap.dirs[2] = { -n0.x, -n0.y };
+        startCap.dirCount = 3;
+        waveJoinsScratch_.push_back (startCap);
+
+        WaveJoinArc endCap;
+        endCap.px = pts[(size_t) (count - 1)].x;
+        endCap.py = pts[(size_t) (count - 1)].y;
+        const auto nE = waveNormalsScratch_[(size_t) (segCount - 1)];
+        const auto tE = waveTangentsScratch_[(size_t) (segCount - 1)];
+        endCap.dirs[0] = { -nE.x, -nE.y };
+        endCap.dirs[1] = {  tE.x,  tE.y };
+        endCap.dirs[2] = {  nE.x,  nE.y };
+        endCap.dirCount = 3;
+        waveJoinsScratch_.push_back (endCap);
+
+        totalArcSteps  += 4u;
+        coarseArcSteps += 4u;
+    }
+
+    // 2) 精确计算总浮点数并一次性扩容（零中间 realloc / memcpy）
+    const size_t segSz = (size_t) segCount;
+    size_t exactFloats = 0;
+    if (fillWave)
+        exactFloats += segSz * 36u;
+    if (hasGlow)
+        exactFloats += segSz * 72u + coarseArcSteps * 18u;
+    if (aaPx > 0.001f)
+        exactFloats += segSz * 72u + totalArcSteps * 36u;
+    if (coreHw > 0.001f)
+        exactFloats += segSz * 36u + totalArcSteps * 18u;
+    if (hasCore)
+        exactFloats += segSz * 36u + coarseArcSteps * 18u;
+
+    const size_t oldSize = vertices.size();
+    if (&samples == &waveTraceL && drawsR() && waveTraceR.size() == waveTraceL.size()
+        && vertices.capacity() < oldSize + exactFloats * 2u)
+    {
+        vertices.reserve (oldSize + exactFloats * 2u);
+    }
+    vertices.resize (oldSize + exactFloats);
+    float* dst = vertices.data() + oldSize;
+
+    // ---- Optional Fill ----
+    if (fillWave)
+    {
+        const auto fc = mainCol.withAlpha (0.20f * tokens.areaFillAlphaScale);
+        const float fr = fc.getFloatRed(), fg = fc.getFloatGreen(),
+                    fb = fc.getFloatBlue(), fa = fc.getFloatAlpha();
+        for (int i = 0; i < segCount; ++i)
+        {
+            dst = writeGradQuadVerts (dst,
+                                      pts[(size_t) i].x, cy, fa,
+                                      pts[(size_t) (i + 1)].x, cy,
+                                      pts[(size_t) i].x, pts[(size_t) i].y, fa,
+                                      pts[(size_t) (i + 1)].x, pts[(size_t) (i + 1)].y,
+                                      fr, fg, fb);
+        }
+    }
+
+    // ---- Pass A：Neon / CRT 柔光底晕（零退化三角、steps <= 2、纯羽化无硬边）----
+    if (hasGlow)
+    {
+        const float glowR = halfW * juce::jmax (1.25f, tokens.strokeGlowWidthMul);
+        const auto  gc    = mainCol.withMultipliedAlpha (tokens.strokeGlowAlpha);
+        const float gr = gc.getFloatRed(), gg = gc.getFloatGreen(),
+                    gb = gc.getFloatBlue(), ga = gc.getFloatAlpha();
+
+        for (int i = 0; i < segCount; ++i)
+        {
+            const auto p0 = pts[(size_t) i];
+            const auto p1 = pts[(size_t) (i + 1)];
+            const auto n  = waveNormalsScratch_[(size_t) i];
+            const float ox = n.x * glowR, oy = n.y * glowR;
+
+            const float p0x = cx (p0.x), p0y = cyClamp (p0.y);
+            const float p1x = cx (p1.x), p1y = cyClamp (p1.y);
+            dst = writeGradQuadVerts (dst,
+                                      cx (p0.x + ox), cyClamp (p0.y + oy), 0.0f,
+                                      cx (p1.x + ox), cyClamp (p1.y + oy),
+                                      p0x, p0y, ga,
+                                      p1x, p1y,
+                                      gr, gg, gb);
+            dst = writeGradQuadVerts (dst,
+                                      p0x, p0y, ga,
+                                      p1x, p1y,
+                                      cx (p0.x - ox), cyClamp (p0.y - oy), 0.0f,
+                                      cx (p1.x - ox), cyClamp (p1.y - oy),
+                                      gr, gg, gb);
+        }
+
+        for (const auto& j : waveJoinsScratch_)
+        {
+            const float jx = cx (j.px), jy = cyClamp (j.py);
+            const int stride = (j.dirCount == 5) ? 2 : 1;
+            for (int k = 0; k + stride < j.dirCount; k += stride)
+            {
+                const auto d0 = j.dirs[k];
+                const auto d1 = j.dirs[k + stride];
+                dst = writeTriVerts (dst,
+                                     jx, jy, ga,
+                                     cx (j.px + d0.x * glowR), cyClamp (j.py + d0.y * glowR), 0.0f,
+                                     cx (j.px + d1.x * glowR), cyClamp (j.py + d1.y * glowR), 0.0f,
+                                     gr, gg, gb);
+            }
+        }
+    }
+
+    // ---- Pass B：主轨迹（完整保留 2-Pass 胶囊抗锯齿与 <0.5% 慢放光通量恒定）----
+    {
+        const float mr = mainCol.getFloatRed(), mg = mainCol.getFloatGreen(),
+                    mb = mainCol.getFloatBlue(), ma = mainCol.getFloatAlpha();
+
+        if (aaPx > 0.001f)
+        {
+            for (int i = 0; i < segCount; ++i)
+            {
+                const auto p0 = pts[(size_t) i];
+                const auto p1 = pts[(size_t) (i + 1)];
+                const auto n  = waveNormalsScratch_[(size_t) i];
+                const float inX  = n.x * coreHw, inY  = n.y * coreHw;
+                const float outX = n.x * outerR, outY = n.y * outerR;
+
+                dst = writeGradQuadVerts (dst,
+                                          cx (p0.x + outX), cyClamp (p0.y + outY), 0.0f,
+                                          cx (p1.x + outX), cyClamp (p1.y + outY),
+                                          cx (p0.x + inX),  cyClamp (p0.y + inY),  ma,
+                                          cx (p1.x + inX),  cyClamp (p1.y + inY),
+                                          mr, mg, mb);
+                dst = writeGradQuadVerts (dst,
+                                          cx (p0.x - inX),  cyClamp (p0.y - inY),  ma,
+                                          cx (p1.x - inX),  cyClamp (p1.y - inY),
+                                          cx (p0.x - outX), cyClamp (p0.y - outY), 0.0f,
+                                          cx (p1.x - outX), cyClamp (p1.y - outY),
+                                          mr, mg, mb);
+            }
+
+            for (const auto& j : waveJoinsScratch_)
+            {
+                for (int k = 0; k + 1 < j.dirCount; ++k)
+                {
+                    const auto d0 = j.dirs[k];
+                    const auto d1 = j.dirs[k + 1];
+                    dst = writeGradQuadVerts (dst,
+                                              cx (j.px + d0.x * outerR), cyClamp (j.py + d0.y * outerR), 0.0f,
+                                              cx (j.px + d1.x * outerR), cyClamp (j.py + d1.y * outerR),
+                                              cx (j.px + d0.x * coreHw), cyClamp (j.py + d0.y * coreHw), ma,
+                                              cx (j.px + d1.x * coreHw), cyClamp (j.py + d1.y * coreHw),
+                                              mr, mg, mb);
+                }
+            }
+        }
+
+        if (coreHw > 0.001f)
+        {
+            for (int i = 0; i < segCount; ++i)
+            {
+                const auto p0 = pts[(size_t) i];
+                const auto p1 = pts[(size_t) (i + 1)];
+                const auto n  = waveNormalsScratch_[(size_t) i];
+                const float ox = n.x * coreHw, oy = n.y * coreHw;
+
+                dst = writeGradQuadVerts (dst,
+                                          cx (p0.x + ox), cyClamp (p0.y + oy), ma,
+                                          cx (p1.x + ox), cyClamp (p1.y + oy),
+                                          cx (p0.x - ox), cyClamp (p0.y - oy), ma,
+                                          cx (p1.x - ox), cyClamp (p1.y - oy),
+                                          mr, mg, mb);
+            }
+
+            for (const auto& j : waveJoinsScratch_)
+            {
+                const float jx = cx (j.px), jy = cyClamp (j.py);
+                for (int k = 0; k + 1 < j.dirCount; ++k)
+                {
+                    const auto d0 = j.dirs[k];
+                    const auto d1 = j.dirs[k + 1];
+                    dst = writeTriVerts (dst,
+                                         jx, jy, ma,
+                                         cx (j.px + d0.x * coreHw), cyClamp (j.py + d0.y * coreHw), ma,
+                                         cx (j.px + d1.x * coreHw), cyClamp (j.py + d1.y * coreHw), ma,
+                                         mr, mg, mb);
+                }
+            }
+        }
+    }
+
+    // ---- Pass C：霓虹 / CRT / 玻璃 / 金属中心高光灯丝（1-Pass 实心细带 + 扇帽，落于不透明主带与 2x SSAA 内）----
+    if (hasCore)
+    {
+        const float whMix  = isNeon ? 0.64f : (isGlass ? 0.45f : 0.52f);
+        const float coreA  = isNeon ? 0.82f : (isCrt ? 0.74f : (isGlass ? 0.46f : 0.62f));
+        const float wScale = isNeon ? 0.34f : (isGlass ? 0.40f : 0.36f);
+        const float coreR  = juce::jmax (0.24f, halfW * wScale) + 0.14f;
+        const auto  cc     = mainCol.interpolatedWith (juce::Colours::white, whMix).withAlpha (coreA);
+        const float cr = cc.getFloatRed(), cg = cc.getFloatGreen(),
+                    cb = cc.getFloatBlue(), ca = cc.getFloatAlpha();
+
+        for (int i = 0; i < segCount; ++i)
+        {
+            const auto p0 = pts[(size_t) i];
+            const auto p1 = pts[(size_t) (i + 1)];
+            const auto n  = waveNormalsScratch_[(size_t) i];
+            const float ox = n.x * coreR, oy = n.y * coreR;
+
+            dst = writeGradQuadVerts (dst,
+                                      cx (p0.x + ox), cyClamp (p0.y + oy), ca,
+                                      cx (p1.x + ox), cyClamp (p1.y + oy),
+                                      cx (p0.x - ox), cyClamp (p0.y - oy), ca,
+                                      cx (p1.x - ox), cyClamp (p1.y - oy),
+                                      cr, cg, cb);
+        }
+
+        for (const auto& j : waveJoinsScratch_)
+        {
+            const float jx = cx (j.px), jy = cyClamp (j.py);
+            const int stride = (j.dirCount == 5) ? 2 : 1;
+            for (int k = 0; k + stride < j.dirCount; k += stride)
+            {
+                const auto d0 = j.dirs[k];
+                const auto d1 = j.dirs[k + stride];
+                dst = writeTriVerts (dst,
+                                     jx, jy, ca,
+                                     cx (j.px + d0.x * coreR), cyClamp (j.py + d0.y * coreR), ca,
+                                     cx (j.px + d1.x * coreR), cyClamp (j.py + d1.y * coreR), ca,
+                                     cr, cg, cb);
+            }
+        }
+    }
+
+    jassert (dst == vertices.data() + vertices.size());
+}
+
+// ----------------------------------------------------------
 // buildGlSnapshot —— GL 直渲染快照（v2.9.3，覆盖三种显示模式；
 //   v2.9.4 迁移到统一框架，单段 GL_TRIANGLES 顶点流）
 // ----------------------------------------------------------
@@ -1396,8 +1476,14 @@ void OscilloscopeModule::buildGlSnapshot()
         snap->logicalH        = canvas.getHeight();
     }
 
-    const int maxPts = juce::jmax (64, inner.getWidth());
-    snap->vertices.reserve ((size_t) (1500 * 6 * 6 + (size_t) 4 * maxPts * 6 * 6));
+    // 仅按背景网格需求预留；波形/散点通道会在进入前精确 reserve，彻底消除多次扩容重拷贝
+    size_t bgReserveFloats = 4096u;
+    if (! chromaKey && showGrid && tokens.gridStyle == PinkXP::GridStyle::dottedPixel)
+    {
+        const size_t dotCount = (size_t) ((inner.getWidth() / 8 + 1) * (inner.getHeight() / 8 + 1));
+        bgReserveFloats += dotCount * 36u;
+    }
+    snap->vertices.reserve (bgReserveFloats);
 
     // ---- 背景：凹槽底（SkinCraft 令牌驱动）+ 风格化网格（绿幕：只铺纯绿）----
     appendWellFrame (snap->vertices, canvas, PinkXP::content);
@@ -1555,8 +1641,8 @@ void OscilloscopeModule::buildGlSnapshot()
         // 点云：点大小可调；三频段染色时按 layer=0..2 独立分段，各写独立 FBO
         if (N > 1)
         {
-            std::vector<XYPoint> pts;
-            collectXYPoints (canvas, rotate45, pts);
+            collectXYPoints (canvas, rotate45, xyPtsScratch_);
+            const auto& pts = xyPtsScratch_;
             if (! pts.empty())
             {
                 const float hs       = juce::jmax (0.5f, dotSize * 0.5f);
@@ -1569,6 +1655,25 @@ void OscilloscopeModule::buildGlSnapshot()
                 const int discSegs   = (dotSize >= 3.5f) ? 10 : 8;
                 const float pinR     = juce::jmax (0.42f, hs * 0.42f);
                 const float pinOff   = hs * 0.18f;
+                const bool quadPin   = (pinR <= 0.65f);
+
+                // 精确预分配点云顶点容量，杜绝循环内扩容重拷贝
+                size_t vertsPerDot = 0;
+                if (pixelDots)
+                {
+                    vertsPerDot = 6u
+                                + (crtHalo ? 6u : 0u)
+                                + ((crtHalo && snapSize >= 2.0f) ? 6u : 0u);
+                }
+                else
+                {
+                    if (neonHalo)      vertsPerDot += 6u * 3u;
+                    else if (glassDot) vertsPerDot += 8u * 3u;
+                    vertsPerDot += (dotSize >= 2.0f) ? (size_t) discSegs * 3u : 6u;
+                    if (chromePin || (glassDot && dotSize >= 1.5f) || (neonHalo && dotSize >= 2.0f))
+                        vertsPerDot += quadPin ? 6u : (6u * 3u);
+                }
+                snap->vertices.reserve (snap->vertices.size() + pts.size() * vertsPerDot * 6u);
 
                 for (int layer = 0; layer < layerCount; ++layer)
                 {
@@ -1600,7 +1705,7 @@ void OscilloscopeModule::buildGlSnapshot()
                         {
                             if (neonHalo)
                                 appendDisc (snap->vertices, p.x, p.y, hs * 2.15f + 0.9f,
-                                            p.col.withAlpha (pa * 0.26f * tokens.glowIntensity), 8);
+                                            p.col.withAlpha (pa * 0.26f * tokens.glowIntensity), 6);
                             else if (glassDot)
                                 appendDisc (snap->vertices, p.x, p.y, hs * 1.45f + 0.4f,
                                             p.col.withAlpha (pa * 0.16f), 8);
@@ -1609,13 +1714,24 @@ void OscilloscopeModule::buildGlSnapshot()
                             else
                                 pushQuadVerts (snap->vertices, p.x - hs, p.y - hs, p.x + hs, p.y + hs, p.col.withAlpha (pa));
                             if (chromePin || (glassDot && dotSize >= 1.5f))
-                                appendDisc (snap->vertices, p.x - pinOff, p.y - pinOff, pinR,
-                                            (glassDot ? juce::Colours::white
-                                                      : p.col.interpolatedWith (juce::Colours::white, 0.72f))
-                                                .withAlpha (pa * (glassDot ? 0.62f : 0.82f)), 6);
+                            {
+                                const auto pinCol = (glassDot ? juce::Colours::white
+                                                              : p.col.interpolatedWith (juce::Colours::white, 0.72f))
+                                                        .withAlpha (pa * (glassDot ? 0.62f : 0.82f));
+                                const float px = p.x - pinOff, py = p.y - pinOff;
+                                if (quadPin)
+                                    pushQuadVerts (snap->vertices, px - pinR, py - pinR, px + pinR, py + pinR, pinCol);
+                                else
+                                    appendDisc (snap->vertices, px, py, pinR, pinCol, 6);
+                            }
                             else if (neonHalo && dotSize >= 2.0f)
-                                appendDisc (snap->vertices, p.x, p.y, pinR,
-                                            p.col.interpolatedWith (juce::Colours::white, 0.72f).withAlpha (pa * 0.78f), 6);
+                            {
+                                const auto pinCol = p.col.interpolatedWith (juce::Colours::white, 0.72f).withAlpha (pa * 0.78f);
+                                if (quadPin)
+                                    pushQuadVerts (snap->vertices, p.x - pinR, p.y - pinR, p.x + pinR, p.y + pinR, pinCol);
+                                else
+                                    appendDisc (snap->vertices, p.x, p.y, pinR, pinCol, 6);
+                            }
                         }
                     }
 
@@ -1628,7 +1744,7 @@ void OscilloscopeModule::buildGlSnapshot()
     }
     else
     {
-        // ---- Waveform 模式：2-Pass 连续胶囊抗锯齿（全样本刚性绘制 + 单位分解羽化边，零尖刺、零波峰明暗闪烁）----
+        // ---- Waveform 模式：2-Pass 连续胶囊抗锯齿（保峰抽稀 + 零三角函数二分圆弧 + 共享工作区）----
         if (waveTraceL.size() >= 2 && waveTraceInfo.exactSpanSamples > 0.0)
         {
             const float h       = (float) inner.getHeight();
@@ -1641,12 +1757,12 @@ void OscilloscopeModule::buildGlSnapshot()
                 appendWaveformChannelGl (snap->vertices, waveTraceL,
                                          waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
                                          inner, cy, halfH, ampGain, wc.lMain,
-                                         lineWidth, fillWave, greenScreen, tokens);
+                                         greenScreen, tokens);
             if (drawsR() && waveTraceR.size() == waveTraceL.size())
                 appendWaveformChannelGl (snap->vertices, waveTraceR,
                                          waveTraceInfo.startOffset, waveTraceInfo.exactSpanSamples,
                                          inner, cy, halfH, ampGain, wc.rMain,
-                                         lineWidth, fillWave, greenScreen, tokens);
+                                         greenScreen, tokens);
         }
 
         snap->segments.push_back ({ 0, (int) (snap->vertices.size() / 6), Primitive::Triangles });
@@ -1732,11 +1848,10 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
 
         if (canvas.getWidth() >= 140)
         {
-            g.setColour (PinkXP::ink.withAlpha (0.60f));
-            g.setFont   (PinkXP::getAxisFont (8.5f, juce::Font::plain));
-            g.drawText  (getWaveModeTag(),
-                         canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12,
-                         juce::Justification::centredRight, false);
+            PinkXP::drawCachedText (g, getWaveModeTag(),
+                                    juce::Rectangle<int> (canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12),
+                                    juce::Justification::centredRight, 8.5f, juce::Font::plain,
+                                    PinkXP::ink.withAlpha (0.60f), true);
         }
     }
     else
