@@ -18,9 +18,13 @@
 - **Windows 禁止走 `WS_EX_LAYERED` 软件合成**：全屏多模块下 `UpdateLayeredWindow` 会把帧率打到 ~10fps 并导致立体声场 FBO 卡死。v3.5.0 改用 **DWM 硬件透明**：`DwmEnableBlurBehindWindow`（1×1 不可见 HRGN 触发每像素 Alpha 合成）+ vendored JUCE 补丁 **0009**（`juce_OpenGL_windows.h` 启用 `PFD_SUPPORT_COMPOSITION` 与带 Alpha 位像素格式优选）+ GL 渲染入口清 FBO 0 `glClearColor(0, 0, 0, 0)`（仅透明模式清底，非透明模式仍严禁 clear FBO 0）。主窗口与浮动窗口走同一套逻辑。
 - **macOS 真透明与浮窗 peer 同步（v3.5.0 补充）**：VST3 / AU 插件态切换真透明时保留 GL 上下文（不误卸载）；macOS 浮动窗口切换透明背景时在 `syncBackdropTransparency` 中以防递归标志 `syncingBackdropPeer_` 安全重建透明 `ComponentPeer`。
 
-### 1.2.1 GL 折线抗锯齿与渲染状态守卫（v3.5.0 补充）
+### 1.2.1 GL 折线抗锯齿、零三角图元与 VBO 复用（v3.5.0 补充）
 
-- **急弯折线圆角弧帽 & 胶囊 AA**：`GlDirectModuleBase::appendStyledPolyline` 对急弯/锐峰（`segDot < 0.70`，≥45°）放弃斜接拉伸（旧 `miterScale` 会把锐峰捏扁成 0px 并拉出 2.22× 飞刺），改用恒定法向宽度平切端面 + 外侧圆角弧帽；示波器波形主线进一步采用真连续 X 采样点（`buildWaveSamplePoints`）+ 2-pass Partition-of-Unity 胶囊抗锯齿（`appendCapsulePolylineGl`），消除慢放锐峰明暗闪烁。
+- **急弯折线圆角弧帽 & 示波器零三角几何（`OscilloscopeGeom.h`）**：
+  - `GlDirectModuleBase::appendStyledPolyline` 对急弯/锐峰（`segDot < 0.70`，≥45°）放弃斜接拉伸（旧 `miterScale` 会把锐峰捏扁成 0px 并拉出 2.22× 飞刺），改用恒定法向宽度平切端面 + **零三角单位法向二分**外侧圆角弧帽（含近 180° 折返切向 `t0` 兜底与多 pass 预 `reserve`）；`appendDisc`（6..24 静态单位圆 LUT + 旋转递推）与 `appendRoundedQuad`（2..8 静态四分之一圆 LUT + 旋转递推）同样实现零 `cos`/`sin` 逐点写入。
+  - 示波器波形主线采用真连续 X 采样点 + `source/ui/modules/OscilloscopeGeom.h`（纯 C++17）：先经**保峰亚像素抽稀** `simplifyWavePointsPreservingPeaks`（`eps=0.12px`，所有局部极值/削波拐点 `0.00px` 误差，单调平坦段压缩 3×–10×），再每通道**单次预计算**切/法向与零三角二分弧（`buildBisectedArcNormals`），跨 Glow（非退化单三角弧）/ Main（完整保留 2-pass Partition-of-Unity 胶囊抗锯齿）/ Core（1-pass 轻量化高亮芯）三 pass 共享复用成员 scratch 缓冲；散点/李萨如配合 `neonHalo` 6 边形与亚像素中心点 quad + 预 `reserve`（`PhaseModule` / `StereoFieldModule` 同步预 `reserve`），彻底根治霓虹赛博/CRT 下多示波器掉帧。
+- **VBO 4KB 桶容量复用（`GlDirectRenderer.h`）**：全部 3 条模块顶点上传路径统一经 `uploadModuleVbo()` 按 4KB 对齐桶（1.25× 增长余量、超 256KB 且连续 120 帧使用率 <25% 时回缩）走 `glBufferData(cap, nullptr, GL_STREAM_DRAW)` orphaning + `glBufferSubData(0, bytes, data)`，消除管线同步停顿与变长分配驱动桶抖动。
+- **按需组件标脏（`requestGlFrameOnly()`）**：`OscilloscopeModule::onFrame()` 与 `StereoFieldModule::onFrame()` 改用 `overlayDirty || !requestGlFrameOnly()`（仅在 `autoGainFactor` / `hoverActive` 等动态 overlay 变更时触发 `repaintFrameContent()`，`getWaveModeTag()` 走 `PinkXP::drawCachedText`），免除 60Hz 无效软件 `CachedImage` 重绘与纹理上传。
 - **跨驱动 GL 状态守卫（macOS Core Profile 关键）**：`GlDirectRenderer` 在 `glTexImage2D` / 增量 `glTexSubImage2D` 上传前经 `ScopedUnpackReset` 保存并复位 `GL_UNPACK_ALIGNMENT` / `GL_UNPACK_ROW_LENGTH`（非 GLES）；`GlToyRenderer` 的 `GlStateGuard` 同步保存/恢复 `GL_DRAW_FRAMEBUFFER_BINDING` / `GL_READ_FRAMEBUFFER_BINDING` 与 `GL_FRAMEBUFFER_SRGB`，绝不假定外部渲染结束时 FBO 0 或 unpack 参数处于默认值。
 
 ### 1.3 Windows 60Hz 帧节奏与多窗口渲染线程隔离（Patch 0010 + `VBlankPacer`）
