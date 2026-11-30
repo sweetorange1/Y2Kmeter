@@ -1992,11 +1992,6 @@ namespace PinkXP
         }
     }
 
-    BackdropMode backdropModeForPersistence (BackdropMode mode) noexcept
-    {
-        return (mode == BackdropMode::transparentClickThrough) ? BackdropMode::transparent : mode;
-    }
-
     void applyBackdropMode (BackdropMode mode)
     {
         if (mode == gBackdropMode)

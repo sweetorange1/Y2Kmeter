@@ -804,20 +804,11 @@ public:
             {
                 auto& s = getUserSettings();
                 const int  rawSkin     = s.getIntValue ("ui.skinId", (int) PinkXP::SkinId::pinkXP);
-                const bool hasBackdrop = s.containsKey ("ui.backdropMode");
-                if (! hasBackdrop && PinkXP::isLegacyGreenScreenSkinInt (rawSkin))
-                {
-                    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-                    PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
-                }
-                else
-                {
-                    PinkXP::applySkin (PinkXP::skinFromInt (rawSkin));
-                    // 重启不记录透明穿底模式：若存档中残留 transparentClickThrough，自动降级为普通透明模式
-                    PinkXP::applyBackdropMode (PinkXP::backdropModeForPersistence (
-                        PinkXP::backdropModeFromInt (
-                            s.getIntValue ("ui.backdropMode", (int) PinkXP::BackdropMode::normal))));
-                }
+                PinkXP::applySkin (PinkXP::isLegacyGreenScreenSkinInt (rawSkin) ? PinkXP::SkinId::pinkXP
+                                                                                 : PinkXP::skinFromInt (rawSkin));
+                // 背景模式不落盘：每次启动一律回到基础默认模式（非绿幕 Normal），
+                //   旧存档残留的 ui.backdropMode 直接忽略，并在下次 persistAllSettings() 时被清除。
+                PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
                 const double savedOpacity = s.getDoubleValue ("ui.transparentOpacity", 1.0);
                 PinkXP::setTransparentOpacity ((float) savedOpacity);
                 clickThroughDialogMuted_ = s.getBoolValue ("ui.clickThroughHintMuted", false);
@@ -962,6 +953,11 @@ public:
                         handleWindowCloseRequested();
                     };
                    #if JUCE_MAC
+                    y2kEditor->onWindowGeometryChangeRequested = [this]()
+                    {
+                        pseudoFsForBackdrop_ = false;
+                        cancelBackdropFullScreenTransition();
+                    };
                     y2kEditor->onMinimiseToDockRequested = [this]()
                     {
                         minimiseMainWindowToDock();
@@ -975,6 +971,11 @@ public:
                     minimizeToTray_   = getUserSettings().getBoolValue ("ui.minimizeToTray",   false);
                     closeToTray_      = getUserSettings().getBoolValue (kCloseToTrayKey,       kCloseToTrayDefault);
                     closePromptMuted_ = getUserSettings().getBoolValue ("ui.closePromptMuted", false);
+                   #if JUCE_MAC
+                    // macOS：右上角 [×] 只有「关闭」一个功能，不弹收起到托盘提示、不藏入菜单栏
+                    closeToTray_      = false;
+                    closePromptMuted_ = true;
+                   #endif
                     trayHintShown_    = getUserSettings().getBoolValue ("ui.trayHintShown",    false);
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
@@ -1237,7 +1238,8 @@ public:
                 //   并轮询等待系统 Spaces 全屏动画真正进入 isFullScreen()==true（最长 2.5s 兜底）
                 //   后再解除启动几何保护，避免过渡小尺寸把模块夹紧。
                 if (! hiddenInTray_ && ! pendingHideAfterFullScreenExit_
-                    && s.getBoolValue ("window.nativeFullScreen", false))
+                    && (s.getBoolValue ("window.nativeFullScreen", false)
+                        || s.getBoolValue ("window.fullscreen", false)))
                 {
                     juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
                     juce::Timer::callAfterDelay (350, [this, alive, safeWindow, safeEditor]()
@@ -1333,11 +1335,7 @@ public:
             trayHideFsCancel_->store (true, std::memory_order_release);
             trayHideFsCancel_.reset();
         }
-        if (backdropFsCancel_ != nullptr)
-        {
-            backdropFsCancel_->store (true, std::memory_order_release);
-            backdropFsCancel_.reset();
-        }
+        cancelBackdropFullScreenTransition();
         cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
         y2k::maclifecycle::uninstallDockReopenHandler();
@@ -1471,6 +1469,9 @@ private:
     void timerCallback() override
     {
         y2k::steam::tick();
+       #if JUCE_MAC
+        guardTransparentBackdropAgainstNativeFullScreen();
+       #endif
     }
 
     // ----------------------------------------------------
@@ -1712,9 +1713,14 @@ private:
         //     布局按全屏铺好后下边被裁掉一截）。启动时由 initialise() 在
         //     窗口上屏后按该值重新进入原生全屏。
         const bool minimisedFromNativeFs = wasNativeFullScreenBeforeMinimise_ && ! hiddenInTray_;
+        const bool backdropPseudoFs = cachedEditor != nullptr && cachedEditor->isPseudoFullScreen();
+        const bool backdropTransitionFs = backdropLayoutHold_ && backdropRestoreFullScreen_
+                                          && ! backdropFullScreenBounds_.isEmpty();
         const bool wasNativeFullScreen = mainWindow->isFullScreen()
             || ((hiddenInTray_ || pendingHideAfterFullScreenExit_) && wasNativeFullScreenBeforeTray_)
-            || minimisedFromNativeFs;
+            || minimisedFromNativeFs
+            || backdropPseudoFs
+            || backdropTransitionFs;
         getUserSettings().setValue ("window.nativeFullScreen", wasNativeFullScreen ? 1 : 0);
 
         // ★ bug3 修复：全屏中退出时，模块布局是按"整屏 canvas"存的，几何也必须存
@@ -1725,11 +1731,12 @@ private:
         //   注意：全屏态不做下面的 hide 反算（全屏下 setAutoHideMode 不收缩窗口）。
         if (wasNativeFullScreen)
         {
-            const auto b = (mainWindow->isFullScreen() && mainWindow->isVisible())
-                               ? mainWindow->getBounds()
-                               : (minimisedFromNativeFs && preMinimiseFsBoundsValid_)
-                                     ? preMinimiseFsBounds_
-                                     : (preTrayBoundsValid_ ? preTrayMainWindowBounds_ : mainWindow->getBounds());
+            const auto b = backdropTransitionFs ? backdropFullScreenBounds_
+                               : ((mainWindow->isFullScreen() || backdropPseudoFs) && mainWindow->isVisible())
+                                     ? mainWindow->getBounds()
+                                     : (minimisedFromNativeFs && preMinimiseFsBoundsValid_)
+                                           ? preMinimiseFsBounds_
+                                           : (preTrayBoundsValid_ ? preTrayMainWindowBounds_ : mainWindow->getBounds());
             if (b.getWidth() >= 64 && b.getHeight() >= 32)
             {
                 auto& s = getUserSettings();
@@ -2200,8 +2207,7 @@ private:
         //     这里只是在退出前快照一次 gCurrentThemeId。
         s.setValue ("ui.themeId",            (int) PinkXP::getCurrentThemeId());
         s.setValue ("ui.skinId",             (int) PinkXP::getCurrentSkin());
-        // 重启不记录透明穿底模式：若当前为 transparentClickThrough，持久化时自动降级为普通透明模式
-        s.setValue ("ui.backdropMode",       (int) PinkXP::backdropModeForPersistence (PinkXP::getBackdropMode()));
+        // 背景模式不落盘（ui.backdropMode 已在 managedKeys 中清除），重启一律回到基础默认模式
         s.setValue ("ui.transparentOpacity", (double) PinkXP::getTransparentOpacity());
 
         // 官方预设的装饰覆盖（调色工作室在预设下改的桌面纹理 / 标题图标）
@@ -3434,6 +3440,7 @@ private:
         if (hiddenInTray_ || pendingHideAfterFullScreenExit_ || minimiseFsCancel_ != nullptr)
             return;
 
+        cancelBackdropFullScreenTransition (true);
         const bool inTransition = isMainWindowInFullScreenTransition();
         if (! mainWindow->isFullScreen() && ! inTransition)
         {
@@ -3491,8 +3498,113 @@ private:
                 return;
             if (safeWindow->isMinimised() || safeWindow->isFullScreen() || isMainWindowInFullScreenTransition())
                 return;
-            safeWindow->setFullScreen (true);
+            enterMainWindowFullScreenBackdropSafe();
         });
+    }
+
+    // 进入主窗口「全屏」的统一入口（透明 / 透明穿底保护）：
+    //   macOS 原生全屏是独立 Space，背后没有任何其他程序可透出，透明背景下会显示为纯黑。
+    //   因此透明背景下改用伪全屏（铺满当前显示器 userArea，让开菜单栏与 Dock），
+    //   并记录 pseudoFsForBackdrop_，离开透明背景时自动还原为原生全屏；其余情况走原生全屏。
+    void enterMainWindowFullScreenBackdropSafe()
+    {
+        if (shuttingDown_ || mainWindow == nullptr)
+            return;
+
+        if (PinkXP::isTransparentBackdrop())
+        {
+            if (cachedEditor != nullptr && ! mainWindow->isFullScreen() && ! cachedEditor->isPseudoFullScreen())
+            {
+                cachedEditor->setPseudoFullScreenDirect (true);
+                pseudoFsForBackdrop_ = cachedEditor->isPseudoFullScreen();
+            }
+            return;
+        }
+
+        if (! mainWindow->isFullScreen())
+            mainWindow->setFullScreen (true);
+    }
+
+    void cancelBackdropFullScreenTransition (bool preserveFullScreen = false)
+    {
+        if (backdropFsCancel_ != nullptr)
+        {
+            backdropFsCancel_->store (true, std::memory_order_release);
+            backdropFsCancel_.reset();
+        }
+        if (backdropLayoutHold_)
+            backdropRestoreFullScreen_ = preserveFullScreen;
+    }
+
+    void transitionMainWindowFullScreenForBackdrop (bool exitNative)
+    {
+        if (backdropFsCancel_ != nullptr || cachedEditor == nullptr)
+            return;
+
+        auto cancel = std::make_shared<std::atomic<bool>> (false);
+        backdropFsCancel_ = cancel;
+        backdropFullScreenBounds_ = mainWindow->getBounds();
+        backdropLayoutHold_ = true;
+        backdropRestoreFullScreen_ = true;
+        cachedEditor->setBackdropWindowTransitionPending (true);
+        auto alive = aliveFlag_;
+        auto complete = [this, alive, cancel]()
+        {
+            if (! alive->load (std::memory_order_acquire) || cancel->load (std::memory_order_acquire))
+                return;
+            if (shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_
+                || ! isMainWindowFullScreenSettled (false) || mainWindow->isMinimised())
+            {
+                cancelBackdropFullScreenTransition();
+                return;
+            }
+
+            syncBackdropWindowMode (true);
+            enterMainWindowFullScreenBackdropSafe();
+            const bool wantNative = ! PinkXP::isTransparentBackdrop();
+            pollForNativeFullScreenState (wantNative, 3500, cancel, [this, alive, cancel]()
+            {
+                if (! alive->load (std::memory_order_acquire) || cancel->load (std::memory_order_acquire))
+                    return;
+                cancelBackdropFullScreenTransition();
+                syncBackdropWindowMode();
+            });
+        };
+
+        if (exitNative)
+            exitNativeFullScreenThen (cancel, std::move (complete));
+        else
+        {
+            cachedEditor->setPseudoFullScreenDirect (false);
+            juce::MessageManager::callAsync (std::move (complete));
+        }
+    }
+
+    void guardTransparentBackdropAgainstNativeFullScreen()
+    {
+        if (shuttingDown_ || bootAborted || mainWindow == nullptr || cachedEditor == nullptr)
+            return;
+        if (hiddenInTray_ || pendingHideAfterFullScreenExit_ || syncingBackdropPeer_ || mainWindow->isMinimised())
+            return;
+        if (backdropFsCancel_ != nullptr || trayHideFsCancel_ != nullptr || minimiseFsCancel_ != nullptr)
+            return;
+
+        if (backdropLayoutHold_ && ! isMainWindowInFullScreenTransition())
+        {
+            if (backdropRestoreFullScreen_)
+                enterMainWindowFullScreenBackdropSafe();
+            if (isMainWindowInFullScreenTransition())
+                return;
+            backdropLayoutHold_ = false;
+            backdropRestoreFullScreen_ = false;
+            backdropFullScreenBounds_ = {};
+            cachedEditor->setBackdropWindowTransitionPending (false);
+        }
+
+        syncBackdropWindowMode();
+        if (PinkXP::isTransparentBackdrop() && lastAppliedTransparentBackdrop_
+            && mainWindow->isFullScreen() && ! isMainWindowInFullScreenTransition())
+            transitionMainWindowFullScreenForBackdrop (true);
     }
    #endif
 
@@ -3514,11 +3626,7 @@ private:
             return;
 
         const bool wasExitingForBackdrop = (backdropFsCancel_ != nullptr);
-        if (wasExitingForBackdrop)
-        {
-            backdropFsCancel_->store (true, std::memory_order_release);
-            backdropFsCancel_.reset();
-        }
+        cancelBackdropFullScreenTransition (true);
 
         // 若正处于「全屏 → 最小化」流程中，改为藏入托盘，并继承"还原时重进全屏"的标记与几何
         const bool wasMinimisingFromFs = wasNativeFullScreenBeforeMinimise_;
@@ -3653,7 +3761,7 @@ private:
                         || hiddenInTray_ || pendingHideAfterFullScreenExit_)
                         return;
                     if (! mainWindow->isFullScreen())
-                        mainWindow->setFullScreen (true);
+                        enterMainWindowFullScreenBackdropSafe();
                 });
             }
             return;
@@ -3766,7 +3874,7 @@ private:
                     || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
                     return;
                 if (safeWindow != nullptr && ! safeWindow->isFullScreen())
-                    safeWindow->setFullScreen (true);
+                    enterMainWindowFullScreenBackdropSafe();
             });
         }
        #endif
@@ -3987,6 +4095,10 @@ private:
         if (shuttingDown_)
             return;
 
+       #if JUCE_MAC
+        // macOS：[×] 固定为直接关闭，不提供关闭行为偏好
+        juce::ignoreUnused (action);
+       #else
         switch (action)
         {
             case Y2KTrayController::CloseButtonAction::ask:
@@ -4008,6 +4120,7 @@ private:
         s.setValue ("ui.closePromptMuted", closePromptMuted_);
         s.setValue (kCloseToTrayKey,       closeToTray_);
         s.saveIfNeeded();
+       #endif
     }
 
     void handleWindowCloseRequested()
@@ -4015,6 +4128,8 @@ private:
         if (shuttingDown_)
             return;
 
+       #if ! JUCE_MAC
+        // macOS：[×] 仅执行关闭（退出），不弹 CloseActionDialog、不收起到菜单栏
         if (! closePromptMuted_)
         {
             showCloseActionDialog();
@@ -4026,6 +4141,7 @@ private:
             hideMainWindowToTray();
             return;
         }
+       #endif
 
         requestRealQuit();
     }
@@ -4119,11 +4235,7 @@ private:
             trayHideFsCancel_->store (true, std::memory_order_release);
             trayHideFsCancel_.reset();
         }
-        if (backdropFsCancel_ != nullptr)
-        {
-            backdropFsCancel_->store (true, std::memory_order_release);
-            backdropFsCancel_.reset();
-        }
+        cancelBackdropFullScreenTransition();
         cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
        #endif
@@ -4162,10 +4274,16 @@ private:
     //     DwmEnableBlurBehindWindow(topHwnd) 瞬时开关 DWM 硬件 Alpha 合成（<1ms、全帧 60-120 FPS）；
     //   · macOS  ：通过 NSWindow non-opaque + transparentBlack 配合 CoreAnimation 硬件透明。
     // ----------------------------------------------------
-    void syncBackdropWindowMode()
+    void syncBackdropWindowMode (bool duringFullScreenTransition = false)
     {
         if (shuttingDown_ || syncingBackdropPeer_ || mainWindow == nullptr || ! mainWindow->isShowing())
             return;
+       #if JUCE_MAC
+        if (backdropFsCancel_ != nullptr && ! duringFullScreenTransition)
+            return;
+       #else
+        juce::ignoreUnused (duringFullScreenTransition);
+       #endif
 
         const bool wantTransparent  = PinkXP::isTransparentBackdrop();
         const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
@@ -4227,36 +4345,14 @@ private:
 
        #if JUCE_MAC
         // macOS 原生全屏期间严禁对处于 NSWindowStyleMaskFullScreen 的 NSWindow 调用 removeFromDesktop()，
-        // 否则会残留黑屏空 Space。先退出原生全屏并轮询完成后再重建 peer，随后重进原生全屏。
-        if (peerIsSemi != wantTransparent && mainWindow->isFullScreen())
+        // 否则会残留黑屏空 Space。先退出原生全屏并等待动画结束后再重建 peer。
+        //   透明 / 透明穿底保护：原生全屏是独立 Space，背后没有其他程序可透出（显示为纯黑），
+        //   因此进入透明背景时不再重进原生全屏，而是临时切换为伪全屏（让开菜单栏与 Dock）；
+        //   离开透明背景后由下方逻辑自动还原原生全屏。
+        if (peerIsSemi != wantTransparent
+            && (mainWindow->isFullScreen() || isMainWindowInFullScreenTransition()))
         {
-            if (backdropFsCancel_ != nullptr)
-                backdropFsCancel_->store (true, std::memory_order_release);
-            auto cancel = std::make_shared<std::atomic<bool>> (false);
-            backdropFsCancel_ = cancel;
-
-            mainWindow->setFullScreen (false);
-            auto alive = aliveFlag_;
-            juce::Component::SafePointer<juce::ResizableWindow> safeWindow (mainWindow.get());
-            pollForNativeFullScreenState (false, 2500, cancel, [this, alive, safeWindow]()
-            {
-                backdropFsCancel_.reset();
-                if (! alive->load (std::memory_order_acquire)
-                    || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
-                    return;
-                if (safeWindow == nullptr || safeWindow->isFullScreen())
-                    return; // 超时仍处于全屏时不强拆 NSWindow，避免孤立 Space
-
-                syncBackdropWindowMode();
-                juce::MessageManager::callAsync ([this, alive, safeWindow]()
-                {
-                    if (! alive->load (std::memory_order_acquire)
-                        || shuttingDown_ || hiddenInTray_ || pendingHideAfterFullScreenExit_)
-                        return;
-                    if (safeWindow != nullptr && ! safeWindow->isFullScreen())
-                        safeWindow->setFullScreen (true);
-                });
-            });
+            transitionMainWindowFullScreenForBackdrop (true);
             return;
         }
        #endif
@@ -4330,6 +4426,16 @@ private:
         mainWindow->repaint();
         if (cachedEditor != nullptr)
             cachedEditor->repaint();
+
+       #if JUCE_MAC
+        // 离开透明背景：若当前伪全屏是透明保护临时替换原生全屏得来的，退出伪全屏并还原原生全屏
+        if (! wantTransparent && pseudoFsForBackdrop_ && backdropFsCancel_ == nullptr)
+        {
+            pseudoFsForBackdrop_ = false;
+            if (cachedEditor != nullptr && cachedEditor->isPseudoFullScreen() && ! mainWindow->isFullScreen())
+                transitionMainWindowFullScreenForBackdrop (false);
+        }
+       #endif
        #endif
     }
 
@@ -4472,6 +4578,11 @@ private:
     bool                                            pendingHideAfterFullScreenExit_ = false;
     std::shared_ptr<std::atomic<bool>>              trayHideFsCancel_;
     std::shared_ptr<std::atomic<bool>>              backdropFsCancel_;
+    // 透明 / 透明穿底保护：原生全屏已被临时替换为伪全屏（离开透明背景时还原原生全屏）
+    bool                                            pseudoFsForBackdrop_ = false;
+    bool                                            backdropLayoutHold_ = false;
+    bool                                            backdropRestoreFullScreen_ = false;
+    juce::Rectangle<int>                            backdropFullScreenBounds_;
 
     // 原生全屏下点 [-]：先退出全屏再 miniaturize；从 Dock 还原时重新进入原生全屏
     bool                                            wasNativeFullScreenBeforeMinimise_ = false;

@@ -41,7 +41,7 @@
 ## 1. 项目概述
 
 ### 1.1 项目定位
-- **产品名**：`Y2Kmeter` （版本：`3.5.2`）
+- **产品名**：`Y2Kmeter` （版本：`3.5.3`）
 - **产品形态**：一款 **音频分析仪/音频计量插件**（纯分析，不产生音频输出的插件模式），带有强烈的 **Y2K / Windows 95-98-XP 像素复古粉色（Pink XP）** 视觉主题。
 - **产品分类**：`VST3_CATEGORIES = "Analyzer" "Fx"`（DAW 分类中会被识别为分析仪）。
 - **发行形态**（在 [CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 中通过 `juce_add_plugin` 定义）：
@@ -505,7 +505,7 @@
 - **UI 密度缩放（v2.7.5 新增）**：`uiScale() / ui(px) / setUiScale() / uiScaleForDisplay(userArea)` —— 按屏幕逻辑分辨率自动分级（0.75~1.0），统一缩放标题栏 / 工具栏 / 模块 chrome 尺寸与正文字号，解决低分辨率屏幕上"非仪表部分过大、仪表区被压缩"的问题；支持多屏跨屏自动校准。
 - **悬停标尺公共辅助（v2.7.0 新增）**：`formatFreqHz(hz)` 格式化频率读数（`<1kHz → "xxx Hz"`，`≥1kHz → "x.x kHz"`）；`noteNameForHz(hz)` 频率 → 音名（十二平均律 A4 = 440 Hz，如 `"A4"`，越界返回空串）；`drawHoverRuler(g, canvas, pos, readout)` 在仪表区绘制十字线 + 鼠标右上方读数框（自动越界回退），供频谱类/时序类模块复用。
 - **默认主题（v2.7.0 变更）**：全局默认主题由 `winXP` 改为 `blackPink`（首次无存档启动时的缺省配色）。
-- **视觉风格（Skin）与正交背景模式（BackdropMode，v3.5.0 重构）**：`SkinId`（`pinkXP=0 / chrome=1 / modern=2 / glass=3 / neon=4 / crt=5`；历史值 `fluent=6` 兼容映射至 `modern`，`greenScreen=7` 兼容迁移至 `BackdropMode::greenScreen`，按整数持久化且**只追加不重排**）+ `BackdropMode`（`normal=0 / greenScreen=1 / transparent=2`）。`SkinCraft.h/.cpp` 提供纯数据 `SkinTokens` 令牌表与 `Craft::*` 工艺原语，将 6 套风格深度耦合到外壳及全部 16 类模块的 CPU / GL 双路径（外框总厚仍保持 2px 直角）。`applySkin` / `applyBackdropMode` 会失效桌面纹理、递增 `getAppearanceGeneration()` 并走 `notifyThemeSubscribers()`。持久化：Standalone `ui.skinId` / `ui.backdropMode`、插件态 `skinId` / `backdropMode`（缺键不覆盖）。
+- **视觉风格（Skin）与正交背景模式（BackdropMode，v3.5.0 重构）**：`SkinId`（`pinkXP=0 / chrome=1 / modern=2 / glass=3 / neon=4 / crt=5`；历史值 `fluent=6` 兼容映射至 `modern`，`greenScreen=7` 兼容迁移至 `BackdropMode::greenScreen`，按整数持久化且**只追加不重排**）+ `BackdropMode`（`normal=0 / greenScreen=1 / transparent=2`）。`SkinCraft.h/.cpp` 提供纯数据 `SkinTokens` 令牌表与 `Craft::*` 工艺原语，将 6 套风格深度耦合到外壳及全部 16 类模块的 CPU / GL 双路径（外框总厚仍保持 2px 直角）。`applySkin` / `applyBackdropMode` 会失效桌面纹理、递增 `getAppearanceGeneration()` 并走 `notifyThemeSubscribers()`。持久化：Standalone `ui.skinId`、插件态 `skinId`（缺键不覆盖）；背景模式**不落盘**，每次启动一律回到 `normal`（旧存档残留的 `ui.backdropMode` / `backdropMode` 读取时忽略，Standalone 下次保存时清除；旧 `skinId=7` 仅迁移为 `pinkXP` 皮肤）。
 
 ---
 
@@ -765,7 +765,7 @@ main
 | `Y2K_PGO_MODE` | OFF | 可切 GENERATE / USE 做 PGO |
 
 ### 6.8 版本号 / Bundle ID 一致性
-- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.2`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处），以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
+- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.3`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处），以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
 - `BUNDLE_ID = cn.iisaacbeats.Y2Kmeter` **不要改**，改了会导致所有用户 DAW 里的插件实例丢失识别。
 
 ### 6.9 VirtuPet 资源约定

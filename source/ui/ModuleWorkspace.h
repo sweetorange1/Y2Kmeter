@@ -900,6 +900,7 @@ public:
     // ======================================================
     void setStartupRestorePending (bool pending) noexcept { startupRestorePending_ = pending; }
     bool isStartupRestorePending() const noexcept { return startupRestorePending_; }
+    void setBackdropWindowTransitionPending (bool pending) noexcept { backdropWindowTransitionPending_ = pending; }
 
     // 仅重排底部工具栏与画布缓存/浮层，不执行模块越界夹紧，也不关闭已展开的调色工作台。
     //   供主题/皮肤切换、异步字体加载完成、语言切换、工具栏显隐/溢出开关等
@@ -1349,6 +1350,7 @@ private:
 
     // 启动恢复保护标志（Standalone 窗口/全屏/chrome 几何完全就绪前跳过模块 clamp）
     bool             startupRestorePending_ = false;
+    bool             backdropWindowTransitionPending_ = false;
     // 工具栏局部重排计数（>0 期间 resized() 仅重排工具栏与浮层，
     //   跳过模块越界 clamp 与"窗口尺寸变化关闭调色工作台"逻辑）
     int              moduleClampSuppressDepth_ = 0;

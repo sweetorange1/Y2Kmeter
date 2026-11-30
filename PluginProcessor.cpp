@@ -705,7 +705,6 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     //   但读取端会跳过 Standalone（见 setStateInformation），避免两套互相覆盖。
     root.setProperty ("themeId",            (int) PinkXP::getCurrentThemeId(), nullptr);
     root.setProperty ("skinId",             (int) PinkXP::getCurrentSkin(),    nullptr);
-    root.setProperty ("backdropMode",       (int) PinkXP::backdropModeForPersistence (PinkXP::getBackdropMode()), nullptr);
     root.setProperty ("transparentOpacity", (double) PinkXP::getTransparentOpacity(), nullptr);
     root.setProperty ("themeName",    PinkXP::getCustomThemeName(),        nullptr);
     root.setProperty ("themeSpec",
@@ -820,25 +819,17 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
             PinkXP::applyTheme(target);
         }
 
-        // 视觉风格 + 背景模式：缺键不覆盖（兼容旧工程 skinId=7 遗留绿幕值）
-        const bool hasSkin     = root.hasProperty ("skinId");
-        const bool hasBackdrop = root.hasProperty ("backdropMode");
-        if (! hasBackdrop && hasSkin
-            && PinkXP::isLegacyGreenScreenSkinInt ((int) root.getProperty ("skinId", 0)))
+        // 视觉风格：缺键不覆盖（旧工程 skinId=7 遗留绿幕值回落为 PinkXP 皮肤）。
+        //   背景模式不落盘也不恢复：始终保持基础默认模式（非绿幕 Normal），旧工程残留的 backdropMode 键直接忽略。
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        if (root.hasProperty ("skinId"))
         {
-            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-            PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+            const int rawSkin = (int) root.getProperty ("skinId", 0);
+            PinkXP::applySkin (PinkXP::isLegacyGreenScreenSkinInt (rawSkin) ? PinkXP::SkinId::pinkXP
+                                                                             : PinkXP::skinFromInt (rawSkin));
         }
-        else
-        {
-            if (hasSkin)
-                PinkXP::applySkin (PinkXP::skinFromInt ((int) root.getProperty ("skinId", 0)));
-            if (hasBackdrop)
-                PinkXP::applyBackdropMode (PinkXP::backdropModeForPersistence (
-                    PinkXP::backdropModeFromInt ((int) root.getProperty ("backdropMode", 0))));
-            if (root.hasProperty ("transparentOpacity"))
-                PinkXP::setTransparentOpacity ((float) (double) root.getProperty ("transparentOpacity", 1.0));
-        }
+        if (root.hasProperty ("transparentOpacity"))
+            PinkXP::setTransparentOpacity ((float) (double) root.getProperty ("transparentOpacity", 1.0));
     }
 
     // Milkdrop 整体染色 + 效果（旧存档缺失时保持默认值）

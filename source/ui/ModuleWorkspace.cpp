@@ -4426,7 +4426,7 @@ void ModuleWorkspace::resized()
                 m->setBounds(canvas);
     }
     else if (! chromeTransitionActive && ! isLayoutLocked()
-             && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_)
+             && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_ && ! backdropWindowTransitionPending_)
     {
         bool anyClamped = false;
         for (auto* m : modules)
@@ -4478,7 +4478,7 @@ void ModuleWorkspace::resized()
 
     // v3.0.1：最大化中的模块跟随新的 canvas（窗口/预设尺寸变化后仍铺满）
     //   启动恢复窗口期画布尚未到达最终尺寸，延后到 endStartupWindowRestore() 统一贴合。
-    if (! startupRestorePending_)
+    if (! startupRestorePending_ && ! backdropWindowTransitionPending_)
         reapplyMaximizeIfNeeded();
 
     // v3.5：外部模块设置面板跟随新画布重定位并保持在最前

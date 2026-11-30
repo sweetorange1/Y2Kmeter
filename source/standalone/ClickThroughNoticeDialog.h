@@ -263,13 +263,16 @@ namespace y2k
             {
                 const auto leadStr = y2k::tr ("Click-Through Mode is active. Mouse clicks now pass straight through Y2Kmeter to windows underneath.");
                 const auto headStr = y2k::tr ("How to switch back:");
+               #if JUCE_MAC
+                // macOS 不向用户暴露系统托盘切回途径，仅保留 Ctrl+P 一条方法
+                const auto tip1Str = y2k::tr ("Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.");
+               #else
                 const auto tip1Str = y2k::tr ("1. Press Ctrl+P to switch to Normal (Opaque); press Ctrl+P again to switch back.");
                 const auto tip2Str = y2k::tr ("2. Right-click the system tray icon -> Backdrop Mode.");
-                const auto noteStr = y2k::tr ("Note: Even if muted, this reminder reappears after 7 days without opening Y2Kmeter.");
+               #endif
 
                 const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
                 const auto boldFont = PinkXP::SymbolGlyphs::getFont (headStr, 9.0f, juce::Font::bold);
-                const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
 
                 juce::AttributedString as;
                 as.setLineSpacing ((float) PinkXP::ui (3));
@@ -283,9 +286,12 @@ namespace y2k
 
                 appendLine (leadStr + "\n\n", bodyFont, PinkXP::ink);
                 appendLine (headStr + "\n",   boldFont, PinkXP::sel);
+               #if JUCE_MAC
+                appendLine (tip1Str,          bodyFont, PinkXP::ink);
+               #else
                 appendLine (tip1Str + "\n",   bodyFont, PinkXP::ink);
-                appendLine (tip2Str + "\n\n", bodyFont, PinkXP::ink);
-                appendLine (noteStr,          noteFont, PinkXP::ink.withAlpha (0.80f));
+                appendLine (tip2Str,          bodyFont, PinkXP::ink);
+               #endif
 
                 juce::TextLayout tl;
                 tl.createLayout (as, (float) juce::jmax (100, maxWidth));

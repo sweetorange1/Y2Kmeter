@@ -251,6 +251,14 @@ public:
     //   退出全屏 / 退出程序时落盘严格幂等。
     void restorePseudoFullScreen();
 
+    // 直接进入 / 退出伪全屏几何（铺满当前显示器 userArea），绕过 macOS 的原生全屏路由。
+    //   macOS 透明 / 透明穿底背景保护使用：原生全屏 Space 背后无其他程序可透出（纯黑），
+    //   Standalone 在进入透明背景时把原生全屏临时替换为伪全屏（让开菜单栏与 Dock）。
+    //   插件宿主模式或顶层窗口仍处于原生全屏时为 no-op。
+    void setPseudoFullScreenDirect (bool shouldBePseudoFullScreen);
+    void setBackdropWindowTransitionPending (bool pending);
+    std::function<void()> onWindowGeometryChangeRequested;
+
     // Standalone 启动几何恢复保护窗口：
     //   · beginStartupWindowRestore：在 restoreMainWindowBounds / addToDesktop /
     //     callAsync(restorePseudoFullScreen + setChromeVisible) 之前调用，暂停
@@ -464,6 +472,8 @@ private:
     //   · 与 layoutLocked 兼容：进入伪全屏前若已锁定，则临时放开 resize limits；
     //     退出后重新 apply。
     void toggleFakeFullScreen();
+    // 伪全屏几何本体（进入：铺满 userArea 并放宽 limits；退出：还原 bounds 与 limits）
+    void togglePseudoFullScreenGeometry();
 
     // 将 layoutLocked 同步到 workspace / 顶层窗口的 setResizable / Processor 持久化。
     //   · shouldRepaintButton 为 true 时刷新 lock 按钮局部（仅在用户交互时需要）；
@@ -917,7 +927,7 @@ private:
         // v3.0.1：抬头双击 → 伪全屏 / 恢复
         //   Windows：铺满当前显示器 userArea（已扣任务栏，不覆盖任务栏）；
         //   macOS：走原生 setFullScreen（独立 Space，覆盖菜单栏/Dock）。
-        void togglePseudoFullScreen();
+        void togglePseudoFullScreen (bool fromBackdrop = false);
         bool isPseudoFullScreen() const noexcept { return pseudoFullScreen_; }
 
         // 浮动窗口的缩放限制 = 模块自身的最小尺寸（与嵌入态完全一致）。
@@ -977,6 +987,16 @@ private:
         // v3.0.1：伪全屏状态（双击抬头切换）
         bool                 pseudoFullScreen_ = false;
         juce::Rectangle<int> preFullScreenBounds_;
+
+        // macOS 透明 / 透明穿底保护：原生全屏被临时替换为伪全屏（离开透明后还原原生全屏）
+        bool                 pseudoFsForBackdrop_   = false;
+        // macOS：正在等待退出原生全屏以完成背景模式 peer 重建（期间跳过重复同步）
+        bool                 backdropFsExitPending_ = false;
+       #if JUCE_MAC
+        bool                 backdropFullScreenWanted_ = false;
+        uint64_t             backdropFullScreenGeneration_ = 0;
+        void continueBackdropSyncAfterFullScreenExit (bool syncGl, int triesLeft);
+       #endif
 
         // 子级 GL 宿主容器（先于 tooltip_ 与 glContext_ 声明，保证反向析构时最后销毁）
         GlHostComponent      glHost_ { *this };

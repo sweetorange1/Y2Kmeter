@@ -329,25 +329,8 @@ private:
             });
             menu.addItem (std::move (item));
         }
-        {
-            juce::PopupMenu closeSub;
-            auto addCloseActionItem = [&] (const juce::String& label, CloseButtonAction act)
-            {
-                juce::PopupMenu::Item item (label);
-                item.setTicked (closeAction == act);
-                item.setAction ([safeThis, act]()
-                {
-                    if (auto* self = safeThis.getComponent())
-                        if (auto fn = self->callbacks_.onSelectCloseButtonAction)
-                            fn (act);
-                });
-                closeSub.addItem (std::move (item));
-            };
-            addCloseActionItem (closeAskLabel,  CloseButtonAction::ask);
-            addCloseActionItem (closeTrayLabel, CloseButtonAction::minimizeToTray);
-            addCloseActionItem (closeQuitLabel, CloseButtonAction::quit);
-            menu.addSubMenu (closeButtonMenuLabel, closeSub);
-        }
+        // macOS：[×] 固定为直接关闭，不提供「Close Button」行为子菜单
+        juce::ignoreUnused (closeAction, closeButtonMenuLabel, closeAskLabel, closeTrayLabel, closeQuitLabel);
         menu.addSeparator();
         {
             juce::PopupMenu::Item item (quitLabel);

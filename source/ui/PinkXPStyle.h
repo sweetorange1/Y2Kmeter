@@ -747,8 +747,6 @@ namespace PinkXP
 
     BackdropMode getBackdropMode() noexcept;
     BackdropMode backdropModeFromInt (int raw) noexcept;
-    // 持久化 / 重启加载安全降级：transparentClickThrough 不落盘、重启自动回落到普通 transparent
-    BackdropMode backdropModeForPersistence (BackdropMode mode) noexcept;
     void         applyBackdropMode (BackdropMode mode);
 
     // 兼容旧存档：判断旧 skinId 整数是否为遗留绿幕值 (7)

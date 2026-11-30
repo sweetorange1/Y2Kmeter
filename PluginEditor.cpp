@@ -1402,8 +1402,31 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         }
     }
    #else
-    if (syncingBackdropPeer_)
+    if (syncingBackdropPeer_ || backdropFsExitPending_)
         return;
+
+   #if JUCE_MAC
+    // 透明 / 透明穿底保护：原生全屏 Space 内严禁 removeFromDesktop()（会残留黑屏空 Space），
+    //   且原生全屏背后无其他程序可透出（纯黑）。需要切换 peer 透明度时先退出原生全屏，
+    //   退出动画结束后再重建 peer：进入透明 → 临时改用伪全屏（让开菜单栏与 Dock）；
+    //   退出透明 → 还原原生全屏。
+    {
+        auto* p = getPeer();
+        const bool semi = (p != nullptr)
+                       && ((p->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
+        y2k::maclifecycle::installFullScreenTransitionTracker();
+        if (p != nullptr && (semi != wantTransparent || wantTransparent)
+            && (isFullScreen() || y2k::maclifecycle::isWindowInFullScreenTransition (getWindowHandle())))
+        {
+            backdropFsExitPending_ = true;
+            backdropFullScreenWanted_ = true;
+            if (isFullScreen())
+                setFullScreen (false);
+            continueBackdropSyncAfterFullScreenExit (syncGl, 60);
+            return;
+        }
+    }
+   #endif
 
     struct ReentrancyGuard
     {
@@ -1470,8 +1493,79 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
         clickThroughApplied_ = wantClickThrough;
     }
+
+   #if JUCE_MAC
+    // 离开透明背景：若当前伪全屏是由透明保护临时替换原生全屏得来的，退出伪全屏并还原原生全屏
+    if (! wantTransparent && pseudoFsForBackdrop_)
+    {
+        pseudoFsForBackdrop_ = false;
+        if (pseudoFullScreen_ && ! isFullScreen())
+        {
+            togglePseudoFullScreen (true);
+            const auto generation = ++backdropFullScreenGeneration_;
+            juce::Component::SafePointer<FloatingModuleWindow> self (this);
+            juce::Timer::callAfterDelay (50, [self, generation]()
+            {
+                if (auto* w = self.getComponent())
+                    if (w->backdropFullScreenGeneration_ == generation && ! PinkXP::isTransparentBackdrop()
+                        && ! w->isFullScreen() && ! w->pseudoFullScreen_ && ! w->isMinimised()
+                        && ! y2k::maclifecycle::isWindowInFullScreenTransition (w->getWindowHandle()))
+                        w->setFullScreen (true);
+            });
+        }
+    }
+   #endif
    #endif
 }
+
+#if JUCE_MAC
+// 等待浮窗退出 macOS 原生全屏（异步 Space 动画）后继续背景模式同步：
+//   triesLeft × 50ms ≈ 最长 3s；超时仍处于全屏时不强拆 NSWindow，避免孤立黑屏 Space。
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::continueBackdropSyncAfterFullScreenExit (bool syncGl,
+                                                                                                 int triesLeft)
+{
+    juce::Component::SafePointer<FloatingModuleWindow> self (this);
+    juce::Timer::callAfterDelay (50, [self, syncGl, triesLeft]()
+    {
+        auto* w = self.getComponent();
+        if (w == nullptr)
+            return;
+
+        const bool inTransition = y2k::maclifecycle::isWindowInFullScreenTransition (w->getWindowHandle());
+        const bool stillFs      = w->isFullScreen() || inTransition;
+        if (stillFs && triesLeft > 0)
+        {
+            // 请求时恰逢「进入全屏」动画（AppKit 会忽略 toggle）：动画结束后每 500ms 补发一次退出
+            if (! inTransition && w->isFullScreen() && (triesLeft % 10) == 0)
+                w->setFullScreen (false);
+            w->continueBackdropSyncAfterFullScreenExit (syncGl, triesLeft - 1);
+            return;
+        }
+
+        w->backdropFsExitPending_ = false;
+        if (stillFs)
+            return;
+
+        const bool nowTransparent = PinkXP::isTransparentBackdrop();
+        w->syncBackdropTransparency (syncGl);
+        if (! w->backdropFullScreenWanted_ || w->isMinimised())
+            return;
+
+        if (nowTransparent)
+        {
+            if (! w->pseudoFullScreen_)
+            {
+                w->togglePseudoFullScreen (true);
+                w->pseudoFsForBackdrop_ = w->pseudoFullScreen_;
+            }
+        }
+        else if (! w->pseudoFullScreen_)
+        {
+            w->setFullScreen (true);
+        }
+    });
+}
+#endif
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncTransparentOpacity()
 {
@@ -1803,11 +1897,26 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::applyModuleResizeLimits
 //   · 全屏期间不把窗口几何回写 workspace（见 handleAsyncUpdate），
 //     否则停靠回工作区时会变成一整屏大小。
 // ----------------------------------------------------------
-void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen()
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen (bool fromBackdrop)
 {
    #if JUCE_MAC
-    setFullScreen (! isFullScreen());
-    return;
+    if (! fromBackdrop)
+    {
+        ++backdropFullScreenGeneration_;
+        pseudoFsForBackdrop_ = false;
+        backdropFullScreenWanted_ = false;
+        if (backdropFsExitPending_)
+            return;
+    }
+    // 透明 / 透明穿底保护：原生全屏 Space 背后无其他程序可透出（纯黑），
+    //   透明背景下改走伪全屏（userArea，让开菜单栏与 Dock）；已在伪全屏时同样走伪全屏分支退出。
+    if (isFullScreen() || (! pseudoFullScreen_ && ! PinkXP::isTransparentBackdrop()))
+    {
+        setFullScreen (! isFullScreen());
+        return;
+    }
+   #else
+    juce::ignoreUnused (fromBackdrop);
    #endif
 
     if (! pseudoFullScreen_)
@@ -1835,7 +1944,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen(
     }
     else
     {
-        pseudoFullScreen_ = false;
+        pseudoFullScreen_    = false;
+        pseudoFsForBackdrop_ = false;
         setBounds (preFullScreenBounds_);
     }
 
@@ -2174,8 +2284,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.2 debug"
-                                                                               : "v3.5.2"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.3 debug"
+                                                                               : "v3.5.3"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -2222,7 +2332,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.2";
+        const juce::String versionBase = "v3.5.3";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -4570,6 +4680,10 @@ void Y2KmeterAudioProcessorEditor::seedDefaultModules()
 void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 {
     if (workspace == nullptr) return;
+   #if JUCE_MAC
+    if (onWindowGeometryChangeRequested)
+        onWindowGeometryChangeRequested();
+   #endif
 
     // ★ v2.9.9 补充：伪全屏中切布局预设 → 先退出全屏。
     //   否则下面预设会改写顶层窗口几何，但 pseudoFullScreen / preFullScreenBounds
@@ -4889,7 +5003,10 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
                              .getDisplays()
                              .getDisplayForPoint (top->getScreenBounds().getCentre());
    #if JUCE_MAC
-    const auto realArea = (display != nullptr) ? display->totalArea
+    // 透明 / 透明穿底保护：原生全屏 Space 背后无其他程序可透出（纯黑），
+    //   透明背景下改为铺满 userArea（让开菜单栏与 Dock），且不进入原生全屏。
+    const bool macBackdropSafe = PinkXP::isTransparentBackdrop();
+    const auto realArea = (display != nullptr) ? (macBackdropSafe ? display->userArea : display->totalArea)
                                                : juce::Rectangle<int> (1280, 720);
    #else
     const auto realArea = (display != nullptr) ? display->userArea
@@ -4970,7 +5087,7 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
     }
 
    #if JUCE_MAC
-    if (juce::JUCEApplicationBase::isStandaloneApp())
+    if (juce::JUCEApplicationBase::isStandaloneApp() && ! macBackdropSafe)
         if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
             rw->setFullScreen (true);
    #endif
@@ -5576,7 +5693,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.2";
+        const juce::String versionBase = "v3.5.3";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -5960,6 +6077,10 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
 {
     if (! state.hasType ("HostWindowState"))
         return;
+   #if JUCE_MAC
+    if (onWindowGeometryChangeRequested)
+        onWindowGeometryChangeRequested();
+   #endif
 
     auto* top = getTopLevelComponent();
     auto* rw  = (top != nullptr && top != this)
@@ -6014,7 +6135,9 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
     const uint64_t gen = ++hostWindowRestoreGen_;
     if (rw != nullptr && state.hasProperty ("macFullScreen"))
     {
-        const bool wantFs = (bool) state.getProperty ("macFullScreen", false);
+        // 透明 / 透明穿底保护：透明背景下不恢复原生全屏（独立 Space 背后纯黑）
+        const bool wantFs = (bool) state.getProperty ("macFullScreen", false)
+                         && ! PinkXP::isTransparentBackdrop();
         if (rw->isFullScreen() != wantFs)
         {
             // macOS 原生全屏切换（Space 动画）是异步的：先冻结 workspace 的越界夹紧，
@@ -8595,12 +8718,48 @@ void Y2KmeterAudioProcessorEditor::toggleFakeFullScreen()
     if (rw == nullptr) return;
 
 #if JUCE_MAC
-    // macOS 单独适配：恢复原生全屏（NSWindow toggleFullScreen → 进入独立 Space，
+    if (onWindowGeometryChangeRequested)
+        onWindowGeometryChangeRequested();
+    // macOS 单独适配：默认走原生全屏（NSWindow toggleFullScreen → 进入独立 Space，
     // 覆盖菜单栏与 Dock），避免 v2.5.8 的伪最大化（setBounds 到 userArea）在
     // macOS 上留下系统菜单栏/Dock 空间。Windows 端仍走下方伪最大化路径。
-    rw->setFullScreen (! rw->isFullScreen());
-    return;
+    //   透明 / 透明穿底保护：原生全屏 Space 背后没有任何其他程序可透出（显示为纯黑），
+    //   因此透明背景下进入全屏改走伪全屏（铺满 userArea，让开菜单栏与 Dock）；
+    //   已处于伪全屏时同样走伪全屏分支退出。
+    if (rw->isFullScreen() || (! pseudoFullScreen && ! PinkXP::isTransparentBackdrop()))
+    {
+        rw->setFullScreen (! rw->isFullScreen());
+        return;
+    }
 #endif
+
+    togglePseudoFullScreenGeometry();
+}
+
+void Y2KmeterAudioProcessorEditor::setPseudoFullScreenDirect (bool shouldBePseudoFullScreen)
+{
+    if (isPluginHost) return;
+    if (shouldBePseudoFullScreen == pseudoFullScreen) return;
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr || top == this) return;
+
+   #if JUCE_MAC
+    if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
+        if (rw->isFullScreen())
+            return; // 原生全屏中不叠加伪全屏几何
+   #endif
+
+    togglePseudoFullScreenGeometry();
+}
+
+void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
+{
+    auto* top = getTopLevelComponent();
+    if (top == nullptr || top == this) return;
+
+    auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
+    if (rw == nullptr) return;
 
     if (! pseudoFullScreen)
     {
@@ -8765,6 +8924,14 @@ void Y2KmeterAudioProcessorEditor::restorePseudoFullScreen()
    #else
     toggleFakeFullScreen();
    #endif
+}
+
+void Y2KmeterAudioProcessorEditor::setBackdropWindowTransitionPending (bool pending)
+{
+    if (workspace == nullptr) return;
+    workspace->setBackdropWindowTransitionPending (pending);
+    if (! pending && ! workspace->isStartupRestorePending())
+        workspace->resized();
 }
 
 void Y2KmeterAudioProcessorEditor::beginStartupWindowRestore() noexcept
