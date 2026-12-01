@@ -84,6 +84,7 @@ juce::String moduleTypeNameById(int id)
         case 23: return "recorder";
         case 24: return "systemMonitor";
         case 25: return "utility";
+        case 26: return "wovenScope";
         default: return juce::String("unknown(") + juce::String(id) + ")";
     }
 }

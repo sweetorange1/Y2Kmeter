@@ -323,6 +323,7 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::recorder:          return "recorder";
         case ModuleType::systemMonitor:     return "system_monitor";
         case ModuleType::utility:           return "utility";
+        case ModuleType::wovenScope:        return "woven_scope";
     }
 
     return "unknown";
@@ -361,6 +362,7 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "recorder",          ModuleType::recorder },
         { "system_monitor",    ModuleType::systemMonitor },
         { "utility",           ModuleType::utility },
+        { "woven_scope",       ModuleType::wovenScope },
     };
     for (auto& p : kv)
         if (s == p.k)
