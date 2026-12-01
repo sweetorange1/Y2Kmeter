@@ -41,7 +41,7 @@
 ## 1. 项目概述
 
 ### 1.1 项目定位
-- **产品名**：`Y2Kmeter` （版本：`3.5.3`）
+- **产品名**：`Y2Kmeter` （版本：`3.5.4`）
 - **产品形态**：一款 **音频分析仪/音频计量插件**（纯分析，不产生音频输出的插件模式），带有强烈的 **Y2K / Windows 95-98-XP 像素复古粉色（Pink XP）** 视觉主题。
 - **产品分类**：`VST3_CATEGORIES = "Analyzer" "Fx"`（DAW 分类中会被识别为分析仪）。
 - **发行形态**（在 [CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 中通过 `juce_add_plugin` 定义）：
@@ -390,6 +390,7 @@
 | [PhaseModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/PhaseModule.h) | `PhaseModule`（Goniometer + Correlation Dial + Width/Balance Bar；**v3.1 合并**原相位相关 / 相位平衡：四个项目可独立开关，相位图 / 条形各有样式；按启用项动态订阅 Phase / Oscilloscope） | `Phase` + `Oscilloscope` |
 | [DynamicsModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/DynamicsModule.h) | `DynamicsModule`（Peak/RMS 柱 + DR short / integrated + Crest 值 + Crest 历史；**v3.1 合并**原 DynamicsMeters / DR / Crest：六个项目可独立开关，读数样式，历史跨度 1–35 s 可调且持久化） | `Dynamics` |
 | [WaveformModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/WaveformModule.h) | `WaveformModule`（滚动瀑布波形；**v3.5** 重写为 O(新增列) 列主序预乘环形纹理 + 增量 `TexRowPatch` 上传，消除大窗/脱离卡死与 1×1 白点边缘；音高着色提亮至 `chartRamp[0.42..1.0]` + 亮度下限；用 `Symmetric` 对称开关取代原 `Outline`；支持 Pitch/Loudness/Sibilance、双声道分轨、齿音阈值、按住冻结） | `Oscilloscope` |
+| [WovenScopeModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/WovenScopeModule.h) | `WovenScopeModule`（**v3.5.4 社区 PR #10 新增**：一体式滚动波形历史 + 可叠加多股编织示波器；支持 3 槽叠织 Trail/Band/Cycle/Stereo、对称螺旋反转、Crisp/Smooth/Loom Head 中缝过渡与画布直接拖动比例、Theme/OLED/Pitch 配色；Bars 绝对列号刚体分组 + Solid 无缝连续包络带 + `renderToLogical` 逻辑域抗闪渲染，默认关闭自动增益） | `Oscilloscope`（Pitch 模式按需订阅 `Spectrum`） |
 | [SpectrogramModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/SpectrogramModule.h) | `SpectrogramModule`（像素方格频谱瀑布图，双路 FFT 合成；控制面板支持滚动方向 上/下/左/右、shaper、速度、颜色、FFT scale；按住画布完全冻结，悬停读数追加音名） | `Spectrum` |
 | [Spectrogram3DModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/Spectrogram3DModule.h) | `Spectrogram3DModule`（3D 频谱山峰曲面图，已接入 `GlDirectModuleBase` + 纯 `SoftwareImageType` CPU 回退；v3.5 修复山脊轮廓线开关实效、移除像素风格白色虚线与 `shaper` 参数（统一 Classic，旧存档忽略 `shaper`）、修复脱离↔回停偶发闪退） | `Spectrum` |
 | [FineSplitModules.h/.cpp](/I:/Y2KMeter/source/ui/modules/FineSplitModules.h) + [VuNeedleRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuNeedleRenderer.inl) + [VuBarRenderer.inl](/I:/Y2KMeter/source/ui/modules/VuBarRenderer.inl) | `VuMeterModule`（**v3.5 双家族重构**：指针式 4 样式 Studio / Vintage / Dual arc / Retro warm（已全幅撑满 `getContentBounds()` 零外侧留白）+ 条形 5 样式 Studio bar / LED blocks / LED ladder / Mirrored / Minimal；支持 Mono / Stereo L/R（指针式为单表同轴双针）/ Left / Right 四声道模式、5 套配色与背光）。**v3.1：原 `LufsRealtime` / `TruePeak` / `PhaseCorrelation` / `PhaseBalance` / `DynamicsMeters` / `DynamicsDr` / `DynamicsCrest` 已并入 Loudness / Phase / Dynamics 模块，仅保留枚举作为旧存档别名** | 视模块而定 |
@@ -765,7 +766,7 @@ main
 | `Y2K_PGO_MODE` | OFF | 可切 GENERATE / USE 做 PGO |
 
 ### 6.8 版本号 / Bundle ID 一致性
-- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.3`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处），以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
+- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.4`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处），以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
 - `BUNDLE_ID = cn.iisaacbeats.Y2Kmeter` **不要改**，改了会导致所有用户 DAW 里的插件实例丢失识别。
 
 ### 6.9 VirtuPet 资源约定

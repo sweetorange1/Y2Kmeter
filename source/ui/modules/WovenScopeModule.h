@@ -17,14 +17,17 @@
 // WovenScopeModule -- Integrated Woven Oscilloscope + Waveform History
 //
 //   Left/Right unified canvas:
-//     - History side: sample-accurate scrolling peak/RMS bars or solid envelope
+//     - History side: flicker-free integer-pixel aligned scrolling waveform
+//                     (Bars: absolute column-group rigid lock;
+//                      Solid: continuous seamless envelope strip + edge glow)
 //     - Scope side  : up to 3 stackable weave layers (Trail / Band / Cycle / Stereo)
 //                     supporting heterogeneous (1+2+3) and homogeneous (1+1+1) layering
 //                     with automatic slot role stagger and 1/sqrt(N) energy normalization
 //     - Seam zone   : Crisp / Smooth / LoomHead transitions + direct mouse drag split
-//     - Colours     : Theme (follows PinkXP skin) / OLED High-Contrast (+ dark halo) / Pitch
-//     - Render IR   : shared geometry drives both GL direct rendering and CPU fallback
-//                     (ensuring parity on macOS transparent backdrop & hover previews)
+//     - Colours     : Theme (follows PinkXP skin) / OLED High-Contrast (auto dark halo
+//                     on transparent backdrop) / Pitch
+//     - Render IR   : shared geometry drives both logical-FBO GL direct rendering and
+//                     CPU fallback (ensuring parity on macOS transparent & hover preview)
 // ==========================================================
 
 class WovenScopeModule : public GlDirectModuleBase,
@@ -76,6 +79,13 @@ public:
         solid = 1
     };
 
+    enum class HistoryShape
+    {
+        symmetric    = 0,
+        symmetricRms = 1,
+        rawWave      = 2
+    };
+
     enum class SeamStyle
     {
         crisp    = 0,
@@ -88,13 +98,15 @@ public:
         LayerMode mode    = LayerMode::off;
         float     scale   = 1.0f;  // Time window / cadence multiplier (0.40..2.20)
         float     opacity = 1.0f;  // Layer weight (0.10..1.00)
-        bool      invertY = false; // Mirror vertically across horizontal zero line
+        bool      invertY = false; // Legacy per-layer mirror override
     };
 
     static constexpr int   kNumLayers              = 3;
     static constexpr int   kRawRingSize            = 16384; // ~341 ms @ 48 kHz
     static constexpr int   kRawRingMask            = kRawRingSize - 1;
-    static constexpr int   kHistoryCapacity        = 2048;
+    static constexpr int   kHistoryCapacity        = 4096;  // Covers ultrawide / 4K layouts
+    static constexpr int   kPendingColCap          = 256;
+    static constexpr int   kBarPitchPx             = 3;
     static constexpr int   kPitchTrailCapacity     = 12;
     static constexpr float kMinPixelsPerSecond     = 20.0f;
     static constexpr float kMaxPixelsPerSecond     = 600.0f;
@@ -123,15 +135,16 @@ public:
     void   setParamValue  (const juce::String& id, double v) override;
 
     // Setters
-    void applyStylePreset (StylePreset preset, bool notify = true);
-    void setColorMode     (ColorMode m);
-    void setOledTint      (OledTint t);
-    void setDarkHalo      (bool b);
-    void setLayerMode     (int idx, LayerMode m);
-    void setLayerScale    (int idx, float s);
-    void setLayerOpacity  (int idx, float o);
-    void setLayerInvert   (int idx, bool inv);
-    void setSyncMode      (SyncMode m);
+    void applyStylePreset  (StylePreset preset, bool notify = true);
+    void setColorMode      (ColorMode m);
+    void setOledTint       (OledTint t);
+    void setDarkHalo       (bool b);
+    void setLayerMode      (int idx, LayerMode m);
+    void setLayerScale     (int idx, float s);
+    void setLayerOpacity   (int idx, float o);
+    void setLayerInvert    (int idx, bool inv);
+    void setWeaveSymmetry  (bool b);
+    void setSyncMode       (SyncMode m);
     void setStrandCount    (int count);
     void setSmoothness     (float s);
     void setLineWidth      (float w);
@@ -139,6 +152,7 @@ public:
     void setScopeTimeMs    (float ms);
     void setGlowIntensity  (float g);
     void setHistoryStyle   (HistoryStyle s);
+    void setHistoryShape   (HistoryShape s);
     void setPixelsPerSec   (float pxPerSec);
     void setSymmetric      (bool b);
     void setShowRms        (bool b);
@@ -149,10 +163,10 @@ public:
     void setSeamWidth      (float px);
     void setLoomNeedleWidth(float px);
     void setSeamGlow       (bool b);
-    void setEdgeFade      (bool b);
-    void setShowGrid      (bool b);
-    void setAutoGain      (bool b);
-    void setGainDb        (float db);
+    void setEdgeFade       (bool b);
+    void setShowGrid       (bool b);
+    void setAutoGain       (bool b);
+    void setGainDb         (float db);
 
 protected:
     void layoutContent (juce::Rectangle<int> contentBounds) override;
@@ -209,6 +223,20 @@ private:
         bool         hasRms = false;
     };
 
+    struct SolidColIR
+    {
+        float        x = 0.0f;
+        float        topY = 0.0f;
+        float        botY = 0.0f;
+        float        rmsTopY = 0.0f;
+        float        rmsBotY = 0.0f;
+        juce::Colour colour;
+        juce::Colour coreColour;
+        float        alpha = 0.0f;
+        bool         hasRms = false;
+        bool         active = false;
+    };
+
     struct StrandPointIR
     {
         float x = 0.0f;
@@ -236,54 +264,75 @@ private:
         float        coreHalfW = 0.0f;
         juce::Colour glowColour;
         juce::Colour coreColour;
-        bool         showGlow  = false;
+        bool         showGlow   = false;
         bool         showNeedle = false;
+    };
+
+    struct FrameColourCache
+    {
+        bool         darkBg = true;
+        juce::Colour oledBase;
+        juce::Colour themeBase;
+        juce::Colour layerThemeCols[kNumLayers];
     };
 
     struct WovenRenderIR
     {
-        LayoutGeom                geom;
-        std::vector<HistoryBarIR> bars;
-        std::vector<StrandIR>     strands;
-        int                       activeStrands = 0;
-        SeamBeamIR                seam;
-        float                     baselineAlpha = 0.0f;
-        juce::Colour              baselineColour;
-        juce::Colour              bgColour;
-        float                     effectiveGlow = 0.0f;
-        bool                      useOledBg     = false;
-        bool                      transparentBg = false;
-        bool                      greenScreenBg = false;
-        bool                      showDarkHalo  = false;
+        LayoutGeom                 geom;
+        std::vector<HistoryBarIR>  bars;
+        std::vector<SolidColIR>    solidCols; // Ordered strictly left-to-right for continuous strip rendering
+        std::vector<StrandIR>      strands;
+        int                        activeStrands = 0;
+        SeamBeamIR                 seam;
+        float                      baselineAlpha = 0.0f;
+        juce::Colour               baselineColour;
+        juce::Colour               bgColour;
+        float                      effectiveGlow = 0.0f;
+        bool                       useOledBg     = false;
+        bool                       transparentBg = false;
+        bool                       greenScreenBg = false;
+        bool                       showDarkHalo  = false;
     };
 
     juce::Rectangle<int> getCanvasBounds (juce::Rectangle<int> content) const;
     LayoutGeom           computeLayout   (juce::Rectangle<int> canvas) const;
     bool                 isOverSeam      (juce::Point<int> pos) const;
+    bool                 anyBandLayerActive() const noexcept;
+    bool                 anyStrandCountLayerActive() const noexcept;
 
     void updateSpectrumRetention();
+    void ensureBandRingBuffers();
     void updateSamplesPerColumn();
     void resetAccumulator();
+    void clearPendingColumns();
+    void queueHistoryColumn (const HistoryColumn& col);
+    int  drainPendingColumns (int maxColumns);
+    int  columnBudgetForDt (float dtSec) const;
     void pushHistorySample (float l, float r);
-    void flushHistoryColumn();
 
     float computeEffectiveGain() const noexcept;
     static float softShape (float v) noexcept;
-    juce::Colour resolvePrimaryColour (float pitchNote, float pitchConf) const;
-    juce::Colour resolveStrandColour  (int layerIdx, int subRole, float pitchNote, float pitchConf) const;
+    void updateFrameColourCache (FrameColourCache& cache) const;
+    juce::Colour resolvePrimaryColour (const FrameColourCache& cache, float pitchNote, float pitchConf) const;
+    juce::Colour resolveStrandColour  (const FrameColourCache& cache, int layerIdx, int subRole,
+                                       float pitchNote, float pitchConf) const;
     juce::Colour resolveOledBaseColour() const noexcept;
 
+    void extractRingSegment (const std::vector<float>& ring, double startAbs, double spanSamples,
+                             int outCount, std::vector<float>& outBuf) const;
     void extractScopeSegment (double startAbs, double spanSamples,
                               int outCount, int channelMode,
                               std::vector<float>& outBuf) const;
     void applySmoothing (std::vector<float>& samples, float amount) const;
-    void buildLayerStrands (int layerIdx, const LayoutGeom& geom,
+    void buildLayerStrands (int layerIdx, const LayoutGeom& geom, const FrameColourCache& colCache,
                             float effectiveGain, float energyScale,
                             float effGlow, WovenRenderIR& ir);
     void rebuildRenderIR (juce::Rectangle<int> canvas);
 
     void emitStrandGl (std::vector<float>& verts, const StrandIR& strand,
                        bool glowPass, bool haloPass, const juce::Rectangle<float>& clipRect) const;
+    void emitSolidHistoryGl (std::vector<float>& verts, const juce::Rectangle<float>& clipRect,
+                             float effGlow) const;
     void appendClampedQuad (std::vector<float>& verts,
                             float x0, float y0, float x1, float y1,
                             juce::Colour c, const juce::Rectangle<float>& clipRect) const;
@@ -306,6 +355,7 @@ private:
         { LayerMode::trail, 1.35f, 0.72f, false }, // Layer 2: secondary soft-staggered trail (default 1+1)
         { LayerMode::off,   0.70f, 0.68f, false }  // Layer 3: optional third layer
     }};
+    bool         weaveSymmetry   = false; // Mirror alternate layer vertically for helix braiding
 
     SyncMode     syncMode        = SyncMode::flow;
     int          strandCount     = 4;       // 2..6
@@ -313,7 +363,7 @@ private:
     float        lineWidth       = 1.8f;    // 1.0..4.0 px
     float        scopeHeight     = 1.0f;    // 0.25..1.50 x vertical height relative to history
     float        scopeTimeMs     = 20.0f;   // 6.0..60.0 ms base horizontal time span
-    float        glowIntensity   = 0.55f;   // 0..1
+    float        glowIntensity   = 0.55f;   // 0..1 (also drives seam glow)
 
     HistoryStyle historyStyle    = HistoryStyle::bars;
     float        pixelsPerSecond = kDefaultPixelsPerSecond;
@@ -323,14 +373,14 @@ private:
 
     SeamStyle    seamStyle       = SeamStyle::smooth;
     float        splitRatio      = 0.50f;   // 0.20..0.80
-    bool         mirror          = false;   // false: Left History / Right Scope
+    bool         mirror          = false;   // false: History Left / Scope Right
     float        seamWidth       = 36.0f;   // 12..72 px (Smooth mode)
     float        loomNeedleWidth = 1.7f;    // 0.5..8.0 px (Loom Head mode)
     bool         seamGlow        = true;
     bool         edgeFade        = true;
     bool         showGrid        = false;
 
-    bool         autoGain        = true;
+    bool         autoGain        = false;   // Default OFF: keeps historical peaks rigid & accurate
     float        gainDb          = 0.0f;
 
     bool         applyingPreset_ = false;
@@ -343,15 +393,30 @@ private:
     std::uint64_t lastOscTotal     = 0;
     bool          oscTotalValid    = false;
 
-    std::vector<HistoryColumn> historyCols;
-    int           historyWriteIdx  = 0;
-    int           historyValidCols = 0;
-    float         samplesPerColumn       = 400.0f;
-    float         samplesUntilNextColumn = 400.0f;
-    float         accMin   =  1.0f;
-    float         accMax   = -1.0f;
-    float         accSumSq =  0.0f;
-    int           accCount =  0;
+    // Continuous streaming 3-band ring buffers (lazily allocated only when a Band layer is active)
+    std::vector<float> bandLowRing_;
+    std::vector<float> bandMidRing_;
+    std::vector<float> bandHighRing_;
+    std::uint64_t      bandWriteTotal_ = 0;
+
+    // Sanitized per-frame scratch buffers for liveSync / bandSplitter
+    std::vector<float> sanitizedL_;
+    std::vector<float> sanitizedR_;
+
+    // History columns ring buffer + burst-smoothing pending queue
+    std::vector<HistoryColumn>               historyCols;
+    int                                      historyWriteIdx  = 0;
+    int                                      historyValidCols = 0;
+    std::uint64_t                            totalHistoryCols_ = 0;
+    std::array<HistoryColumn, kPendingColCap> pendingCols_;
+    int                                      pendingHead_     = 0;
+    int                                      pendingCount_    = 0;
+    float                                    samplesPerColumn       = 400.0f;
+    float                                    samplesUntilNextColumn = 400.0f;
+    float                                    accMin   =  1.0f;
+    float                                    accMax   = -1.0f;
+    float                                    accSumSq =  0.0f;
+    int                                      accCount =  0;
 
     float         currentPitchNote = 60.0f;
     float         currentPitchConf = 0.0f;
@@ -366,7 +431,6 @@ private:
     y2k::osc::OscilloscopeSync liveSync;
     y2k::bands::BandSplitter   bandSplitter;
     double                     splitterSampleRate = 0.0;
-    std::vector<float>         bandInL, bandInR;
     std::vector<float>         bandLowL, bandLowR, bandMidL, bandMidR, bandHighL, bandHighR;
 
     // Pitch-mode trail history
