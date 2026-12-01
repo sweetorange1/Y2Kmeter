@@ -658,6 +658,8 @@ private:
     juce::Rectangle<int> preFullScreenBounds;
     juce::Rectangle<int> preFullScreenRectPx;   // Windows：进入前的物理矩形（退出时优先用它还原）
     juce::Rectangle<int> pseudoFullScreenRectPx; // Windows：本次伪全屏提交的物理矩形（拓扑变化时用来判断是否需要重新贴合）
+    juce::Rectangle<int> pseudoFullScreenWorkPx; // Windows：计算 pseudoFullScreenRectPx 时对应的原始 rcWork（避免稳态轮询重复查任务栏）
+    int                  pseudoFullScreenEdgeCheckTicks = 0;
     int                  preFullScreenMinW = 0, preFullScreenMinH = 0;
     int                  preFullScreenMaxW = 0, preFullScreenMaxH = 0;
     bool                 preFullScreenLimitsValid = false;
@@ -929,6 +931,9 @@ private:
         //   macOS：走原生 setFullScreen（独立 Space，覆盖菜单栏/Dock）。
         void togglePseudoFullScreen (bool fromBackdrop = false);
         bool isPseudoFullScreen() const noexcept { return pseudoFullScreen_; }
+       #if JUCE_WINDOWS
+        void ensureWindowOnScreenWin();
+       #endif
 
         // 浮动窗口的缩放限制 = 模块自身的最小尺寸（与嵌入态完全一致）。
         //   之前浮动窗口直接用 JUCE 默认 constrainer（最小 0），用户可以把它拖得比
@@ -987,6 +992,12 @@ private:
         // v3.0.1：伪全屏状态（双击抬头切换）
         bool                 pseudoFullScreen_ = false;
         juce::Rectangle<int> preFullScreenBounds_;
+       #if JUCE_WINDOWS
+        juce::Rectangle<int> preFullScreenRectPx_;
+        juce::Rectangle<int> pseudoFullScreenRectPx_;
+        juce::Rectangle<int> pseudoFullScreenWorkPx_;
+        int                  pseudoFullScreenEdgeCheckTicks_ = 0;
+       #endif
 
         // macOS 透明 / 透明穿底保护：原生全屏被临时替换为伪全屏（离开透明后还原原生全屏）
         bool                 pseudoFsForBackdrop_   = false;

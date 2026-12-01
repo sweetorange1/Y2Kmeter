@@ -244,7 +244,7 @@ namespace y2k::help
                 return make (name,
                     "Integrated scrolling waveform history + multi-strand woven oscilloscope.\n"
                     "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%).\n"
-                    "Hold the canvas to freeze; stack up to 3 weave layers, switch Crisp / Smooth / Loom Head seams, or toggle Theme / OLED high-contrast behind the gear button.");
+                    "Hold the canvas to freeze; pick a style preset, switch studio colour maps (Theme / MiniMeter / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button.");
 
             default:
                 break;

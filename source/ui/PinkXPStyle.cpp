@@ -7,6 +7,7 @@
 #include "source/ui/palette/PaletteGenerator.h"
 #include "source/Y2KLogging.h"
 #include "source/diag/Y2KDiagLog.h"
+#include "source/ui/WindowsFullScreenGuard.h"
 
 // 全屏菜单宿主判定需要识别"哪一层是 OpenGL 渲染表面宿主"
 //   （Editor 在构造末尾 openGLContext.attachTo(*this)）。
@@ -373,11 +374,14 @@ namespace PinkXP
         if (top == nullptr || top == host)
             return nullptr;
 
-        // 关键闸门：只有当主窗口铺满【整块显示器】时才启用。
-        //   · 任务栏可见时窗口 = userArea，比 totalArea 少一条 → 条件不成立，
-        //     菜单照旧走独立顶层窗口（可自由伸出窗口外），行为零变化；
-        //   · 任务栏隐藏后 userArea == totalArea，伪全屏窗口正好铺满整屏 →
-        //     这正是 Windows 把主窗口当全屏窗口、独立弹窗被压住的前提。
+        // 关键闸门：只有当主窗口在物理像素上真正铺满【整块显示器】（触发 Windows FSO/真全屏）时才启用。
+        //   · 正常假全屏（任务栏可见时的 userArea，或隐藏任务栏时让出 1 物理像素的假全屏）不会触发
+        //     Windows 真全屏，菜单走独立顶层窗口（透明模式下保持 100% 不透明且可伸出窗口外）；
+        //   · 用 Win32 物理 GetWindowRect vs rcMonitor 判定，避免 150%/200% DPI 逻辑取整把 1px 护栏抹平。
+        if (auto* topPeer = top->getPeer())
+            if (auto* hwnd = reinterpret_cast<HWND> (topPeer->getNativeHandle()))
+                return y2k::winfs::isWin32HwndCoveringMonitorPx (hwnd) ? host : nullptr;
+
         const auto windowBounds = top->getScreenBounds();
         if (windowBounds.isEmpty())
             return nullptr;

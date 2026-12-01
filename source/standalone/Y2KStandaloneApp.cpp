@@ -80,6 +80,7 @@
 #include "CloseActionDialog.h"
 #include "GlobalClickThroughHotkey.h"
 #include "../ui/WindowClickThrough.h"
+#include "../ui/WindowsFullScreenGuard.h"
 // macOS Standalone AppKit 生命周期辅助（Dock 重开唤醒主窗 + 原生菜单栏 tooltip；非 macOS 为空实现）
 #include "MacAppLifecycle.h"
 
@@ -1104,6 +1105,8 @@ public:
         if (auto* bootPeer = mainWindow->getPeer())
             if (bootPeer->getAvailableRenderingEngines().size() > 1)
                 bootPeer->setCurrentRenderingEngine (0); // 0 = Software Renderer（规避 AMD D2D 死锁）
+        if (juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
+            y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (reinterpret_cast<HWND> (mainWindow->getWindowHandle()));
         if (PinkXP::isTransparentBackdrop())
             applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
        #elif JUCE_MAC
@@ -3822,6 +3825,8 @@ private:
             mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
                                    juce::Colours::transparentBlack);
             auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+            if (juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
+                y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
             if (wantClickThrough)
                 y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
             else if (lastAppliedClickThrough_)
@@ -4311,6 +4316,8 @@ private:
             mainWindow->setOpaque (true);
 
         auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+        if (wantTransparent && juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
+            y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
         if (wantClickThrough != lastAppliedClickThrough_)
             y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
         else

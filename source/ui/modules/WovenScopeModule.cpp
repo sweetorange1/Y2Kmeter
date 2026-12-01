@@ -1,4 +1,5 @@
 #include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/SkinCraft.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,74 +24,33 @@ namespace
         return std::isfinite (v) ? v : 0.0f;
     }
 
-    // 12-semitone chroma colour (compatible with both light and dark themes)
-    juce::Colour pitchNoteToColour (float noteNumber, float confidence,
-                                    juce::Colour fallback, bool darkBg)
+    struct WeightedColourStop
     {
-        const float conf = clamp01 (confidence);
-        if (conf < 0.12f)
-            return fallback;
+        float        pos;
+        juce::Colour colour;
+    };
 
-        float pc = std::fmod (noteNumber, 12.0f);
-        if (pc < 0.0f)
-            pc += 12.0f;
-        const float hue = pc / 12.0f;
-        const float sat = darkBg ? 0.78f : 0.72f;
-        const float val = darkBg ? 0.96f : 0.80f;
-        const auto  chromaCol = juce::Colour::fromHSV (hue, sat, val, 1.0f);
-        const float mix = smoothstep (0.12f, 0.55f, conf);
-        return fallback.interpolatedWith (chromaCol, mix);
-    }
-
-    // Liang-Barsky segment clipping to rectangle (strict GL clipping, no glScissor in GlDirectRenderer)
-    bool clipSegmentToRect (float& x0, float& y0, float& x1, float& y1,
-                            float& a0, float& a1,
-                            const juce::Rectangle<float>& r) noexcept
+    inline juce::Colour sampleWeightedStops (const WeightedColourStop* stops,
+                                             int count,
+                                             float t,
+                                             bool vividHueArc = false) noexcept
     {
-        const float dx = x1 - x0;
-        const float dy = y1 - y0;
-        float t0 = 0.0f;
-        float t1 = 1.0f;
-
-        auto clipEdge = [&] (float p, float q) noexcept -> bool
+        if (count <= 0)
+            return juce::Colours::white;
+        if (t <= stops[0].pos)
+            return stops[0].colour;
+        for (int i = 0; i < count - 1; ++i)
         {
-            if (std::abs (p) < 1.0e-8f)
-                return q >= 0.0f;
-            const float ratio = q / p;
-            if (p < 0.0f)
+            if (t <= stops[i + 1].pos)
             {
-                if (ratio > t1) return false;
-                if (ratio > t0) t0 = ratio;
+                const float span = stops[i + 1].pos - stops[i].pos;
+                const float frac = (span > 1.0e-5f) ? clamp01 ((t - stops[i].pos) / span) : 0.0f;
+                return vividHueArc
+                           ? PinkXP::Craft::interpolateVivid (stops[i].colour, stops[i + 1].colour, frac)
+                           : PinkXP::interpolateOkLab (stops[i].colour, stops[i + 1].colour, frac);
             }
-            else
-            {
-                if (ratio < t0) return false;
-                if (ratio < t1) t1 = ratio;
-            }
-            return true;
-        };
-
-        if (! clipEdge (-dx, x0 - r.getX()))      return false;
-        if (! clipEdge ( dx, r.getRight() - x0))  return false;
-        if (! clipEdge (-dy, y0 - r.getY()))      return false;
-        if (! clipEdge ( dy, r.getBottom() - y0)) return false;
-
-        // Compute both clipped endpoints from original values so dual-end clipping stays exact
-        const float origX0 = x0, origY0 = y0, origA0 = a0;
-        const float origA1 = a1;
-        if (t1 < 1.0f)
-        {
-            x1 = origX0 + dx * t1;
-            y1 = origY0 + dy * t1;
-            a1 = origA0 + (origA1 - origA0) * t1;
         }
-        if (t0 > 0.0f)
-        {
-            x0 = origX0 + dx * t0;
-            y0 = origY0 + dy * t0;
-            a0 = origA0 + (origA1 - origA0) * t0;
-        }
-        return true;
+        return stops[count - 1].colour;
     }
 
     inline void pushVert (std::vector<float>& v, float x, float y,
@@ -118,12 +78,33 @@ namespace
         pushVert (v, x0, y0Bot, r0, g0, b0, a0Bot);
     }
 
-    // Slot role stagger multipliers so homogeneous 1+1+1 stacking creates rich interwoven layers
-    constexpr float kSlotTimeMult[WovenScopeModule::kNumLayers]   = { 1.00f, 1.42f, 0.66f };
-    constexpr float kSlotWidthMult[WovenScopeModule::kNumLayers]  = { 1.00f, 1.24f, 0.74f };
-    constexpr float kSlotSmoothBias[WovenScopeModule::kNumLayers] = { 0.00f, 0.22f, -0.16f };
-    constexpr float kSlotStrideMult[WovenScopeModule::kNumLayers] = { 1.00f, 1.37f, 0.73f };
-    constexpr float kSlotPhaseShift[WovenScopeModule::kNumLayers] = { 0.00f, 0.31f, 0.67f };
+    // 4-corner full RGBA quad: (x0,y0Top)=TL, (x1,y1Top)=TR, (x0,y0Bot)=BL, (x1,y1Bot)=BR
+    inline void pushGradQuad4 (std::vector<float>& v,
+                               float x0, float y0Top, float y0Bot,
+                               float x1, float y1Top, float y1Bot,
+                               juce::Colour c0Top, juce::Colour c0Bot,
+                               juce::Colour c1Top, juce::Colour c1Bot)
+    {
+        const float q[36] = {
+            x0, y0Top, c0Top.getFloatRed(), c0Top.getFloatGreen(), c0Top.getFloatBlue(), c0Top.getFloatAlpha(),
+            x1, y1Top, c1Top.getFloatRed(), c1Top.getFloatGreen(), c1Top.getFloatBlue(), c1Top.getFloatAlpha(),
+            x0, y0Bot, c0Bot.getFloatRed(), c0Bot.getFloatGreen(), c0Bot.getFloatBlue(), c0Bot.getFloatAlpha(),
+            x1, y1Top, c1Top.getFloatRed(), c1Top.getFloatGreen(), c1Top.getFloatBlue(), c1Top.getFloatAlpha(),
+            x1, y1Bot, c1Bot.getFloatRed(), c1Bot.getFloatGreen(), c1Bot.getFloatBlue(), c1Bot.getFloatAlpha(),
+            x0, y0Bot, c0Bot.getFloatRed(), c0Bot.getFloatGreen(), c0Bot.getFloatBlue(), c0Bot.getFloatAlpha(),
+        };
+        v.insert (v.end(), q, q + 36);
+    }
+
+    // Slot role stagger multipliers tuned for cohesive braided silk rather than loose drift
+    constexpr float kSlotTimeMult[WovenScopeModule::kNumLayers]   = { 1.00f, 1.26f, 0.72f };
+    constexpr float kSlotWidthMult[WovenScopeModule::kNumLayers]  = { 1.00f, 1.10f, 0.80f };
+    constexpr float kSlotSmoothBias[WovenScopeModule::kNumLayers] = { 0.00f, 0.16f, -0.12f };
+    constexpr float kSlotStrideMult[WovenScopeModule::kNumLayers] = { 1.00f, 1.28f, 0.76f };
+    constexpr float kSlotPhaseShift[WovenScopeModule::kNumLayers] = { 0.00f, 0.28f, 0.62f };
+
+    constexpr float kPitchLowNote  = 24.0f; // C1
+    constexpr float kPitchHighNote = 96.0f; // C7
 }
 
 // ==========================================================
@@ -156,8 +137,12 @@ WovenScopeModule::WovenScopeModule (AnalyserHub& h)
     resetAccumulator();
     clearPendingColumns();
 
+    // Start in the flagship Silk Ribbon preset (Theme-synced, silky envelope + braided ribbons)
+    applyStylePreset (StylePreset::silkRibbon, false);
+
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        lutValid_ = false;
         markVisualDirtyAndRequestFrame();
     });
 }
@@ -199,7 +184,7 @@ bool WovenScopeModule::anyStrandCountLayerActive() const noexcept
 
 void WovenScopeModule::updateSpectrumRetention()
 {
-    const bool want = (colorMode == ColorMode::pitch);
+    const bool want = (colorMap == ColorMap::pitch);
     if (want == spectrumRetained)
         return;
 
@@ -271,8 +256,7 @@ juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
 {
     juce::ValueTree s ("WovenScopeState");
     s.setProperty ("stylePreset",     (int) stylePreset,   nullptr);
-    s.setProperty ("colorMode",       (int) colorMode,     nullptr);
-    s.setProperty ("oledTint",        (int) oledTint,      nullptr);
+    s.setProperty ("colorMap",        (int) colorMap,      nullptr);
     s.setProperty ("darkHalo",        darkHalo,            nullptr);
 
     for (int i = 0; i < kNumLayers; ++i)
@@ -317,10 +301,32 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
     applyingPreset_ = true;
 
-    if (state.hasProperty ("colorMode"))
-        setColorMode ((ColorMode) juce::jlimit (0, 2, (int) state.getProperty ("colorMode")));
-    if (state.hasProperty ("oledTint"))
-        setOledTint ((OledTint) juce::jlimit (0, 4, (int) state.getProperty ("oledTint")));
+    const bool hasModernColorMap = state.hasProperty ("colorMap");
+    if (hasModernColorMap)
+    {
+        setColorMap ((ColorMap) juce::jlimit (0, kNumColorMaps - 1, (int) state.getProperty ("colorMap")));
+    }
+    else if (state.hasProperty ("colorMode"))
+    {
+        // Backward-compatible migration from legacy ColorMode (0=theme, 1=oled, 2=pitch) + OledTint
+        const int legacyMode = (int) state.getProperty ("colorMode");
+        if (legacyMode == 1)
+        {
+            const int legacyTint = state.hasProperty ("oledTint") ? (int) state.getProperty ("oledTint") : 0;
+            if (legacyTint == 4)      setColorMap (ColorMap::ice);
+            else if (legacyTint == 2) setColorMap (ColorMap::inferno);
+            else                      setColorMap (ColorMap::mono);
+        }
+        else if (legacyMode == 2)
+        {
+            setColorMap (ColorMap::pitch);
+        }
+        else
+        {
+            setColorMap (ColorMap::theme);
+        }
+    }
+
     if (state.hasProperty ("darkHalo"))
         setDarkHalo ((bool) state.getProperty ("darkHalo"));
 
@@ -397,9 +403,24 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
         setGainDb ((float) (double) state.getProperty ("gainDb"));
 
     if (state.hasProperty ("stylePreset"))
-        stylePreset = (StylePreset) juce::jlimit (0, 3, (int) state.getProperty ("stylePreset"));
+    {
+        const int rawPreset = (int) state.getProperty ("stylePreset");
+        if (hasModernColorMap)
+        {
+            stylePreset = (StylePreset) juce::jlimit (0, kNumStylePresets - 1, rawPreset);
+        }
+        else
+        {
+            // Legacy preset mapping: preserve user's restored parameters cleanly
+            if      (rawPreset == 1) stylePreset = StylePreset::silkRibbon;
+            else if (rawPreset == 2) stylePreset = StylePreset::studioOled;
+            else                     stylePreset = StylePreset::custom;
+        }
+    }
 
+    updateSpectrumRetention();
     ensureBandRingBuffers();
+    lutValid_ = false;
     applyingPreset_ = false;
     refreshControlPanel();
     markVisualDirtyAndRequestFrame();
@@ -409,19 +430,14 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     // ---- 1. Style (Appearance) ----
     out.push_back (ParamDef::choice ("stylePreset", "Style preset",
-        { "Custom", "Theme Ribbon", "OLED Loom", "Triple Weave" },
-        "Quick visual starting points. Tweaking any control below switches back to Custom.")
+        { "Custom", "Silk Ribbon", "Cyber Loom", "DNA Helix", "Studio OLED", "Thermal Braid" },
+        "Curated visual presets (includes recommended colour map). Changing Colour map or any control below keeps your geometry and switches preset to Custom.")
         .in ("Style"));
 
-    out.push_back (ParamDef::choice ("colorMode", "Colour mode",
-        { "Theme", "OLED High-Contrast", "Pitch" },
-        "Theme follows the active Y2Kmeter skin. OLED uses high-contrast monochrome lighting (with automatic dark halo on transparent backdrop). Pitch maps musical note chroma.")
+    out.push_back (ParamDef::choice ("colorMap", "Color map",
+        { "Theme", "MiniMeter", "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Pitch" },
+        "Studio colour maps aligned with Spectrum & Spectrogram. Theme and Pitch follow the active Y2Kmeter skin; studio maps use a deep dark canvas (unless Transparent or Green Screen backdrop is active).")
         .in ("Style"));
-
-    out.push_back (ParamDef::choice ("oledTint", "OLED phosphor",
-        { "Pure White", "Warm White", "Amber", "Phosphor Green", "Ice Cyan" },
-        "High-contrast monochrome tint used in OLED mode.")
-        .in ("Style").when ([this] { return colorMode == ColorMode::oled; }));
 
     out.push_back (ParamDef::slider ("glowIntensity", "Glow", 0.0, 1.0, 0.05, "",
         "Unified luminous bloom for waveform history, woven strands and seam glow. Set to 0 to disable all glow.")
@@ -479,7 +495,7 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     // ---- 3. History & Gain ----
     out.push_back (ParamDef::choice ("historyStyle", "History style",
         { "Bars", "Solid" },
-        "Bars: high-contrast hardware OLED vertical bars. Solid: continuous seamless filled waveform envelope.")
+        "Bars: high-contrast hardware vertical columns with energy gradient. Solid: continuous seamless gradient envelope with luminous peak contour.")
         .in ("History & Gain"));
 
     out.push_back (ParamDef::choice ("historyShape", "Envelope mode",
@@ -503,7 +519,7 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     // ---- 4. Layout & Seam ----
     out.push_back (ParamDef::choice ("seamStyle", "Seam transition",
         { "Crisp", "Smooth", "Loom Head" },
-        "Crisp: sharp hardware junction. Smooth: cross-dissolve morph zone. Loom Head: luminous breathing scan needle at the seam.")
+        "Crisp: sharp hardware junction. Smooth: cross-dissolve morph zone. Loom Head: tapered luminous scan needle at the seam.")
         .in ("Seam & Layout"));
 
     out.push_back (ParamDef::slider ("seamWidth", "Seam blend width", 12.0, 72.0, 2.0, " px",
@@ -531,8 +547,7 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 double WovenScopeModule::getParamValue (const juce::String& id) const
 {
     if (id == "stylePreset")   return (double) (int) stylePreset;
-    if (id == "colorMode")     return (double) (int) colorMode;
-    if (id == "oledTint")      return (double) (int) oledTint;
+    if (id == "colorMap")      return (double) (int) colorMap;
     if (id == "darkHalo")      return darkHalo ? 1.0 : 0.0;
     if (id == "glowIntensity") return (double) glowIntensity;
 
@@ -583,12 +598,11 @@ void WovenScopeModule::setParamValue (const juce::String& id, double v)
 {
     if (id == "stylePreset")
     {
-        applyStylePreset ((StylePreset) juce::jlimit (0, 3, juce::roundToInt (v)), true);
+        applyStylePreset ((StylePreset) juce::jlimit (0, kNumStylePresets - 1, juce::roundToInt (v)), true);
         return;
     }
 
-    if      (id == "colorMode")       setColorMode ((ColorMode) juce::jlimit (0, 2, juce::roundToInt (v)));
-    else if (id == "oledTint")        setOledTint ((OledTint) juce::jlimit (0, 4, juce::roundToInt (v)));
+    if      (id == "colorMap")        setColorMap ((ColorMap) juce::jlimit (0, kNumColorMaps - 1, juce::roundToInt (v)));
     else if (id == "darkHalo")        setDarkHalo (v >= 0.5);
     else if (id == "glowIntensity")   setGlowIntensity ((float) v);
     else if (id == "weaveSymmetry")   setWeaveSymmetry (v >= 0.5);
@@ -636,78 +650,135 @@ void WovenScopeModule::applyStylePreset (StylePreset preset, bool notify)
 
     applyingPreset_ = true;
 
-    if (preset == StylePreset::themeRibbon)
+    if (preset == StylePreset::silkRibbon)
     {
-        colorMode       = ColorMode::theme;
+        // Default flagship: Theme-synced silky envelope + luminous ridge + braided twin silk trails
+        colorMap        = ColorMap::theme;
+        darkHalo        = true;
         historyStyle    = HistoryStyle::solid;
         symmetric       = true;
         showRms         = true;
         seamStyle       = SeamStyle::smooth;
-        seamWidth       = 42.0f;
+        seamWidth       = 40.0f;
+        loomNeedleWidth = 2.0f;
+        seamGlow        = true;
+        edgeFade        = true;
+        syncMode        = SyncMode::flow;
+        strandCount     = 3;
+        smoothness      = 0.62f;
+        lineWidth       = 1.8f;
+        scopeHeight     = 1.00f;
+        scopeTimeMs     = 20.0f;
+        glowIntensity   = 0.56f;
+        weaveSymmetry   = false;
+        layers[0]       = { LayerMode::trail, 1.00f, 1.00f, false };
+        layers[1]       = { LayerMode::trail, 1.28f, 0.58f, false };
+        layers[2]       = { LayerMode::off,   0.72f, 0.60f, false };
+    }
+    else if (preset == StylePreset::cyberLoom)
+    {
+        // Flagship MiniMeter neon bar spectrum + 3-band laser loom needle
+        colorMap        = ColorMap::miniMeter;
+        darkHalo        = true;
+        historyStyle    = HistoryStyle::bars;
+        symmetric       = true;
+        showRms         = false;
+        seamStyle       = SeamStyle::loomHead;
+        seamWidth       = 34.0f;
+        loomNeedleWidth = 2.2f;
+        seamGlow        = true;
+        edgeFade        = true;
+        syncMode        = SyncMode::flow;
+        strandCount     = 3;
+        smoothness      = 0.44f;
+        lineWidth       = 1.85f;
+        scopeHeight     = 1.05f;
+        scopeTimeMs     = 18.0f;
+        glowIntensity   = 0.72f;
+        weaveSymmetry   = false;
+        layers[0]       = { LayerMode::band,  1.00f, 1.00f, false };
+        layers[1]       = { LayerMode::trail, 1.18f, 0.48f, false };
+        layers[2]       = { LayerMode::off,   0.75f, 0.60f, false };
+    }
+    else if (preset == StylePreset::dnaHelix)
+    {
+        // Plasma symmetric dual-pole L/R stereo helix + luminous solid envelope
+        colorMap        = ColorMap::plasma;
+        darkHalo        = true;
+        historyStyle    = HistoryStyle::solid;
+        symmetric       = true;
+        showRms         = true;
+        seamStyle       = SeamStyle::smooth;
+        seamWidth       = 36.0f;
+        loomNeedleWidth = 2.0f;
         seamGlow        = true;
         edgeFade        = true;
         syncMode        = SyncMode::flow;
         strandCount     = 4;
-        smoothness      = 0.58f;
-        lineWidth       = 1.8f;
-        scopeHeight     = 0.90f;
-        scopeTimeMs     = 20.0f;
-        loomNeedleWidth = 1.7f;
-        glowIntensity   = 0.50f;
-        weaveSymmetry   = false;
-        layers[0]       = { LayerMode::trail, 1.00f, 1.00f, false };
-        layers[1]       = { LayerMode::trail, 1.40f, 0.68f, false };
-        layers[2]       = { LayerMode::off,   0.70f, 0.60f, false };
+        smoothness      = 0.56f;
+        lineWidth       = 2.0f;
+        scopeHeight     = 1.02f;
+        scopeTimeMs     = 22.0f;
+        glowIntensity   = 0.66f;
+        weaveSymmetry   = true;
+        layers[0]       = { LayerMode::stereo, 1.00f, 1.00f, false };
+        layers[1]       = { LayerMode::off,    1.25f, 0.60f, false };
+        layers[2]       = { LayerMode::off,    0.75f, 0.60f, false };
     }
-    else if (preset == StylePreset::oledLoom)
+    else if (preset == StylePreset::studioOled)
     {
-        colorMode       = ColorMode::oled;
-        oledTint        = OledTint::pureWhite;
+        // Ultra-crisp monochrome studio OLED bars + pitch-locked standing-wave cycle weave
+        colorMap        = ColorMap::mono;
         darkHalo        = true;
         historyStyle    = HistoryStyle::bars;
         symmetric       = true;
         showRms         = false;
         seamStyle       = SeamStyle::crisp;
+        seamWidth       = 32.0f;
+        loomNeedleWidth = 1.6f;
         seamGlow        = true;
         edgeFade        = true;
-        syncMode        = SyncMode::flow;
-        strandCount     = 4;
-        smoothness      = 0.52f;
-        lineWidth       = 1.9f;
-        scopeHeight     = 0.68f;
-        scopeTimeMs     = 22.0f;
-        loomNeedleWidth = 1.7f;
-        glowIntensity   = 0.72f;
-        weaveSymmetry   = false;
-        layers[0]       = { LayerMode::trail, 1.00f, 1.00f, false };
-        layers[1]       = { LayerMode::trail, 1.38f, 0.74f, false };
-        layers[2]       = { LayerMode::off,   0.68f, 0.65f, false };
-    }
-    else if (preset == StylePreset::tripleWeave)
-    {
-        colorMode       = ColorMode::theme;
-        historyStyle    = HistoryStyle::bars;
-        symmetric       = true;
-        showRms         = true;
-        seamStyle       = SeamStyle::loomHead;
-        seamGlow        = true;
-        edgeFade        = true;
-        syncMode        = SyncMode::flow;
+        syncMode        = SyncMode::pitch;
         strandCount     = 4;
         smoothness      = 0.45f;
-        lineWidth       = 1.7f;
-        scopeHeight     = 0.95f;
-        scopeTimeMs     = 20.0f;
-        loomNeedleWidth = 2.0f;
-        glowIntensity   = 0.62f;
+        lineWidth       = 1.75f;
+        scopeHeight     = 0.90f;
+        scopeTimeMs     = 24.0f;
+        glowIntensity   = 0.54f;
         weaveSymmetry   = false;
-        layers[0]       = { LayerMode::trail,  1.00f, 1.00f, false };
-        layers[1]       = { LayerMode::band,   1.15f, 0.85f, false };
-        layers[2]       = { LayerMode::stereo, 0.85f, 0.78f, false };
+        layers[0]       = { LayerMode::cycle, 1.00f, 1.00f, false };
+        layers[1]       = { LayerMode::off,   1.30f, 0.60f, false };
+        layers[2]       = { LayerMode::off,   0.72f, 0.60f, false };
+    }
+    else if (preset == StylePreset::thermalBraid)
+    {
+        // Inferno molten solid energy curtain + fiery 3-band + ghost laser needle
+        colorMap        = ColorMap::inferno;
+        darkHalo        = true;
+        historyStyle    = HistoryStyle::solid;
+        symmetric       = true;
+        showRms         = false;
+        seamStyle       = SeamStyle::loomHead;
+        seamWidth       = 34.0f;
+        loomNeedleWidth = 2.4f;
+        seamGlow        = true;
+        edgeFade        = true;
+        syncMode        = SyncMode::flow;
+        strandCount     = 2;
+        smoothness      = 0.50f;
+        lineWidth       = 1.95f;
+        scopeHeight     = 1.05f;
+        scopeTimeMs     = 20.0f;
+        glowIntensity   = 0.76f;
+        weaveSymmetry   = false;
+        layers[0]       = { LayerMode::band,  1.00f, 1.00f, false };
+        layers[1]       = { LayerMode::trail, 1.32f, 0.50f, false };
+        layers[2]       = { LayerMode::off,   0.70f, 0.55f, false };
     }
 
     updateSpectrumRetention();
     ensureBandRingBuffers();
+    lutValid_ = false;
     applyingPreset_ = false;
     markVisualDirtyAndRequestFrame();
     if (notify)
@@ -718,20 +789,13 @@ void WovenScopeModule::applyStylePreset (StylePreset preset, bool notify)
 // Individual Parameter Setters
 // ==========================================================
 
-void WovenScopeModule::setColorMode (ColorMode m)
+void WovenScopeModule::setColorMap (ColorMap m)
 {
-    if (colorMode == m) return;
-    colorMode = m;
+    if (colorMap == m) return;
+    colorMap = m;
+    lutValid_ = false;
     if (! applyingPreset_) stylePreset = StylePreset::custom;
     updateSpectrumRetention();
-    markVisualDirtyAndRequestFrame();
-}
-
-void WovenScopeModule::setOledTint (OledTint t)
-{
-    if (oledTint == t) return;
-    oledTint = t;
-    if (! applyingPreset_) stylePreset = StylePreset::custom;
     markVisualDirtyAndRequestFrame();
 }
 
@@ -1286,6 +1350,11 @@ void WovenScopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (! isShowing() || ! isVisuallyActiveInWorkspace())
         return;
+    processFrameSnapshot (frame);
+}
+
+void WovenScopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame)
+{
     if (! frame.has (AnalyserHub::Kind::Oscilloscope))
         return;
 
@@ -1333,7 +1402,6 @@ void WovenScopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     int fresh = 0;
     if (! oscTotalValid || total < lastOscTotal)
     {
-        // First frame or audio reset: align cursor cleanly without injecting a sudden startup burst
         lastOscTotal  = total;
         oscTotalValid = true;
         fresh = 0;
@@ -1464,7 +1532,7 @@ void WovenScopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 }
 
 // ==========================================================
-// Colour & Shaping Helpers
+// Studio Colormap LUTs & Colour Resolution
 // ==========================================================
 
 float WovenScopeModule::computeEffectiveGain() const noexcept
@@ -1486,71 +1554,520 @@ float WovenScopeModule::softShape (float v) noexcept
     return std::tanh (v * kDrive) * kInvNorm;
 }
 
-juce::Colour WovenScopeModule::resolveOledBaseColour() const noexcept
+std::uint64_t WovenScopeModule::computeThemeColourKey() const noexcept
 {
-    switch (oledTint)
+    auto mix = [] (std::uint64_t h, std::uint64_t v) noexcept -> std::uint64_t
     {
-        case OledTint::pureWhite:     return juce::Colour (0xfff7faff);
-        case OledTint::warmWhite:     return juce::Colour (0xfffff3e0);
-        case OledTint::amber:         return juce::Colour (0xffffb840);
-        case OledTint::phosphorGreen: return juce::Colour (0xff52ff92);
-        case OledTint::iceCyan:       return juce::Colour (0xff64eeff);
-        default:                      return juce::Colour (0xfff7faff);
+        h ^= v;
+        h *= 1099511628211ull;
+        return h;
+    };
+    std::uint64_t h = 14695981039346656037ull;
+    h = mix (h, (std::uint64_t) PinkXP::getAppearanceGeneration());
+    h = mix (h, (std::uint64_t) PinkXP::content.getARGB());
+    h = mix (h, (std::uint64_t) PinkXP::sel.getARGB());
+    h = mix (h, (std::uint64_t) PinkXP::accent2.getARGB());
+    h = mix (h, (std::uint64_t) PinkXP::chartRamp[3].getARGB());
+    h = mix (h, (std::uint64_t) PinkXP::chartRamp[6].getARGB());
+    return h;
+}
+
+juce::Colour WovenScopeModule::resolveStudioBgColour() const noexcept
+{
+    switch (colorMap)
+    {
+        case ColorMap::miniMeter: return juce::Colour (0xff070410);
+        case ColorMap::magma:     return juce::Colour (0xff06050c);
+        case ColorMap::inferno:   return juce::Colour (0xff06040b);
+        case ColorMap::plasma:    return juce::Colour (0xff080614);
+        case ColorMap::ice:       return juce::Colour (0xff040914);
+        case ColorMap::viridis:   return juce::Colour (0xff060b12);
+        case ColorMap::mono:      return juce::Colour (0xff08090c);
+        case ColorMap::theme:
+        case ColorMap::pitch:
+        default:                  return PinkXP::content;
     }
+}
+
+juce::Colour WovenScopeModule::resolveContourColour (bool darkCanvas) const noexcept
+{
+    switch (colorMap)
+    {
+        case ColorMap::miniMeter: return juce::Colour (0xffd2e0fc); // MiniMeter signature cool ice-white peak contour
+        case ColorMap::magma:     return juce::Colour (0xfffef2cf);
+        case ColorMap::inferno:   return juce::Colour (0xfffff5cf);
+        case ColorMap::plasma:    return juce::Colour (0xfff5f8ca);
+        case ColorMap::ice:       return juce::Colour (0xffe8faff);
+        case ColorMap::viridis:   return juce::Colour (0xfff4ffca);
+        case ColorMap::mono:      return juce::Colour (0xffffffff);
+        case ColorMap::theme:
+        case ColorMap::pitch:
+        default:
+            return darkCanvas
+                       ? PinkXP::Craft::adaptiveNeonCore (PinkXP::chartRamp[6], 0.48f)
+                       : PinkXP::Craft::readableAccentOn (PinkXP::chartRamp[5], PinkXP::content, 3.0f);
+    }
+}
+
+void WovenScopeModule::ensurePaletteLuts() const
+{
+    const auto themeKey = computeThemeColourKey();
+    const bool themeDependent = (colorMap == ColorMap::theme || colorMap == ColorMap::pitch);
+    if (lutValid_
+        && lutColorMap_ == colorMap
+        && (! themeDependent || lutThemeKey_ == themeKey))
+        return;
+
+    const bool lightThemeCanvas = (PinkXP::content.getPerceivedBrightness() > 0.55f);
+
+    auto evalPalette = [&] (float t) -> juce::Colour
+    {
+        t = clamp01 (t);
+        switch (colorMap)
+        {
+            case ColorMap::miniMeter:
+            {
+                const WeightedColourStop stops[7] = {
+                    { 0.00f, juce::Colour (0xff070112) },
+                    { 0.20f, juce::Colour (0xff200338) },
+                    { 0.42f, juce::Colour (0xff5f0375) },
+                    { 0.62f, juce::Colour (0xffba008d) },
+                    { 0.78f, juce::Colour (0xffff0096) },
+                    { 0.92f, juce::Colour (0xffff42bc) },
+                    { 1.00f, juce::Colour (0xffffaae6) },
+                };
+                return sampleWeightedStops (stops, 7, t);
+            }
+            case ColorMap::magma:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff05040d) },
+                    { 0.26f, juce::Colour (0xff3b0f70) },
+                    { 0.54f, juce::Colour (0xffb63679) },
+                    { 0.80f, juce::Colour (0xfffb8861) },
+                    { 1.00f, juce::Colour (0xfffcfdbf) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::inferno:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff04030c) },
+                    { 0.26f, juce::Colour (0xff420a68) },
+                    { 0.54f, juce::Colour (0xffbc3754) },
+                    { 0.80f, juce::Colour (0xfff98e09) },
+                    { 1.00f, juce::Colour (0xfffcffa4) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::plasma:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff0d0887) },
+                    { 0.26f, juce::Colour (0xff6a00a8) },
+                    { 0.54f, juce::Colour (0xffcb4679) },
+                    { 0.80f, juce::Colour (0xfff89540) },
+                    { 1.00f, juce::Colour (0xfff0f921) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::ice:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff030816) },
+                    { 0.26f, juce::Colour (0xff0d2f6b) },
+                    { 0.54f, juce::Colour (0xff1888c8) },
+                    { 0.80f, juce::Colour (0xff6be2f8) },
+                    { 1.00f, juce::Colour (0xfff2fcff) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::viridis:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff0b0d1f) },
+                    { 0.26f, juce::Colour (0xff3b528b) },
+                    { 0.54f, juce::Colour (0xff21918c) },
+                    { 0.80f, juce::Colour (0xff5ec962) },
+                    { 1.00f, juce::Colour (0xfffde725) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::mono:
+            {
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, juce::Colour (0xff171c26) },
+                    { 0.26f, juce::Colour (0xff526078) },
+                    { 0.54f, juce::Colour (0xffa8b8d0) },
+                    { 0.80f, juce::Colour (0xffe4eefc) },
+                    { 1.00f, juce::Colour (0xffffffff) },
+                };
+                return sampleWeightedStops (stops, 5, t);
+            }
+            case ColorMap::theme:
+            case ColorMap::pitch:
+            default:
+            {
+                const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
+                if (lightThemeCanvas)
+                {
+                    const auto topPeak = hasSec
+                                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.2f)
+                                             : PinkXP::chartRamp[6];
+                    const WeightedColourStop stops[5] = {
+                        { 0.00f, PinkXP::content.interpolatedWith (PinkXP::chartRamp[1], 0.52f) },
+                        { 0.28f, PinkXP::chartRamp[2] },
+                        { 0.56f, PinkXP::chartRamp[3] },
+                        { 0.80f, PinkXP::chartRamp[5] },
+                        { 1.00f, topPeak },
+                    };
+                    return sampleWeightedStops (stops, 5, t, hasSec);
+                }
+                if (hasSec)
+                {
+                    const auto darkTopBase = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
+                    const WeightedColourStop stops[5] = {
+                        { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
+                        { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
+                        { 0.56f, PinkXP::chartRamp[5] },
+                        { 0.80f, PinkXP::chartRamp[6] },
+                        { 1.00f, PinkXP::Craft::adaptiveNeonCore (darkTopBase, 0.28f) },
+                    };
+                    return sampleWeightedStops (stops, 5, t, true);
+                }
+                const WeightedColourStop stops[5] = {
+                    { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
+                    { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
+                    { 0.56f, PinkXP::chartRamp[5] },
+                    { 0.82f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.55f) },
+                    { 1.00f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.30f) },
+                };
+                return sampleWeightedStops (stops, 5, t, false);
+            }
+        }
+    };
+
+    for (int i = 0; i < kPaletteLutSize; ++i)
+        paletteLut_[(size_t) i] = evalPalette ((float) i / (float) (kPaletteLutSize - 1));
+
+    // OKLCH theme-harmonious pitch LUT (exact same C1..C7 philosophy as WaveformModule)
+    if (colorMap == ColorMap::pitch)
+    {
+        pitchLutDark_ = ! lightThemeCanvas;
+        const bool dualAccent = PinkXP::Craft::hasDistinctAccent2();
+        const auto secCol     = dualAccent
+                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2,
+                                                                        pitchLutDark_ ? 2.8f : 2.1f)
+                                    : PinkXP::accent2;
+        const auto neutral    = PinkXP::sampleChartRamp (pitchLutDark_ ? 0.58f : 0.42f);
+
+        for (int it = 0; it < kPitchLutSteps; ++it)
+        {
+            const float t     = (float) it / (float) (kPitchLutSteps - 1);
+            const float rampT = pitchLutDark_ ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
+            juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
+
+            if (dualAccent && t > 0.50f)
+            {
+                const float u  = clamp01 ((t - 0.50f) / 0.50f);
+                const float sm = u * u * (3.0f - 2.0f * u);
+                rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
+            }
+
+            for (int iw = 0; iw < kPitchConfSteps; ++iw)
+            {
+                const float w = (float) iw / (float) (kPitchConfSteps - 1);
+                pitchLut_[(size_t) it][(size_t) iw] =
+                    PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
+            }
+        }
+    }
+
+    lutColorMap_ = colorMap;
+    lutThemeKey_ = themeKey;
+    lutValid_    = true;
+}
+
+juce::Colour WovenScopeModule::samplePalette (float t) const noexcept
+{
+    const int idx = juce::jlimit (0, kPaletteLutSize - 1,
+                                  juce::roundToInt (clamp01 (t) * (float) (kPaletteLutSize - 1)));
+    return paletteLut_[(size_t) idx];
+}
+
+juce::Colour WovenScopeModule::samplePitchPalette (float noteNumber, float confidence, float energy01) const noexcept
+{
+    const float t = clamp01 ((noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
+    const float w = clamp01 ((confidence - 0.05f) / 0.40f);
+    const int it  = juce::jlimit (0, kPitchLutSteps - 1,
+                                  juce::roundToInt (t * (float) (kPitchLutSteps - 1)));
+    const int iw  = juce::jlimit (0, kPitchConfSteps - 1,
+                                  juce::roundToInt (w * (float) (kPitchConfSteps - 1)));
+    juce::Colour c = pitchLut_[(size_t) it][(size_t) iw];
+
+    const float e = clamp01 (energy01);
+    if (pitchLutDark_)
+    {
+        c = c.withMultipliedBrightness (0.90f + 0.16f * e);
+        const float minBr = 0.58f + 0.14f * e;
+        if (c.getBrightness() < minBr)
+            c = c.withBrightness (minBr);
+        if (e > 0.72f)
+            c = c.interpolatedWith (PinkXP::Craft::adaptiveNeonCore (c, 0.36f), (e - 0.72f) / 0.28f);
+    }
+    else
+    {
+        // Keep light-theme pitch colours crisp and jewel-toned without muddying
+        c = PinkXP::Craft::readableAccentOn (c, PinkXP::content, 2.0f + 0.8f * e);
+    }
+    return c.withAlpha (1.0f);
 }
 
 void WovenScopeModule::updateFrameColourCache (FrameColourCache& cache) const
 {
-    cache.darkBg    = PinkXP::content.getPerceivedBrightness() < 0.45f;
-    cache.oledBase  = resolveOledBaseColour();
-    cache.themeBase = cache.darkBg ? PinkXP::pink400.interpolatedWith (PinkXP::pink500, 0.45f)
-                                   : PinkXP::pink500;
+    ensurePaletteLuts();
 
-    static constexpr float kRampT[kNumLayers] = { 0.42f, 0.72f, 0.18f };
-    for (int i = 0; i < kNumLayers; ++i)
+    cache.studioDark = usesStudioDarkCanvas();
+    cache.darkCanvas = cache.studioDark || (PinkXP::content.getPerceivedBrightness() <= 0.55f);
+    cache.dualAccent = PinkXP::Craft::hasDistinctAccent2();
+    cache.contourCol = resolveContourColour (cache.darkCanvas);
+
+    if (cache.studioDark)
     {
-        juce::Colour c = PinkXP::sampleChartRamp (kRampT[i]);
-        if (c.getAlpha() < 10)
-            c = (i == 0) ? PinkXP::pink500 : (i == 1 ? PinkXP::pink400 : PinkXP::pink600);
-        cache.layerThemeCols[i] = c.withAlpha (1.0f);
+        cache.baseAccentCol = samplePalette (0.76f);
+        cache.secondaryCol  = samplePalette (0.96f);
+        cache.gridMajorCol  = samplePalette (0.64f);
+        cache.gridMinorCol  = samplePalette (0.44f);
+    }
+    else
+    {
+        cache.baseAccentCol = samplePalette (cache.darkCanvas ? 0.74f : 0.68f);
+        cache.secondaryCol  = cache.dualAccent
+                                  ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2,
+                                                                      cache.darkCanvas ? 2.8f : 2.2f)
+                                  : samplePalette (0.92f);
+        cache.gridMajorCol  = PinkXP::pink400;
+        cache.gridMinorCol  = PinkXP::pink300;
     }
 }
 
-juce::Colour WovenScopeModule::resolvePrimaryColour (const FrameColourCache& cache,
-                                                     float pitchNote, float pitchConf) const
+void WovenScopeModule::resolveHistoryColours (const FrameColourCache& cache, float energy01,
+                                              float pitchNote, float pitchConf,
+                                              juce::Colour& outBase, juce::Colour& outPeak,
+                                              juce::Colour& outContour, juce::Colour& outCore) const
 {
-    if (colorMode == ColorMode::oled)
-        return cache.oledBase;
+    const float e = clamp01 (energy01);
+    const float shapedE = std::pow (e, 0.68f);
 
-    if (colorMode == ColorMode::pitch)
-        return pitchNoteToColour (pitchNote, pitchConf, cache.themeBase, cache.darkBg);
+    if (colorMap == ColorMap::pitch)
+    {
+        const auto midCol = samplePitchPalette (pitchNote, pitchConf, e * 0.6f);
+        outPeak = samplePitchPalette (pitchNote, pitchConf, e);
+        if (cache.darkCanvas)
+        {
+            outBase    = midCol.interpolatedWith (PinkXP::content, 0.42f).withAlpha (1.0f);
+            outContour = PinkXP::Craft::adaptiveNeonCore (outPeak, 0.46f);
+            outCore    = PinkXP::Craft::adaptiveNeonCore (outPeak, 0.34f);
+        }
+        else
+        {
+            outBase    = midCol.interpolatedWith (PinkXP::content, 0.46f).withAlpha (1.0f);
+            outContour = PinkXP::Craft::readableAccentOn (outPeak, PinkXP::content, 3.3f);
+            outCore    = outPeak.interpolatedWith (cache.contourCol, 0.35f);
+        }
+        return;
+    }
 
-    return cache.themeBase;
+    if (cache.darkCanvas)
+    {
+        const float tBase = 0.24f + 0.16f * shapedE;
+        const float tPeak = 0.50f + 0.50f * shapedE;
+        outBase    = samplePalette (tBase);
+        outPeak    = samplePalette (tPeak);
+        outContour = outPeak.interpolatedWith (cache.contourCol, 0.54f + 0.36f * shapedE);
+        outCore    = samplePalette (clamp01 (tPeak + 0.16f)).interpolatedWith (cache.contourCol, 0.35f);
+    }
+    else
+    {
+        // Light Theme canvas: clean airy pastel near zero-line -> vivid jewel saturation at peaks
+        const float tBase = 0.14f + 0.14f * shapedE;
+        const float tPeak = 0.60f + 0.38f * shapedE;
+        outBase    = samplePalette (tBase);
+        outPeak    = samplePalette (tPeak);
+        outContour = PinkXP::Craft::readableAccentOn (outPeak, PinkXP::content, 3.2f + 0.8f * shapedE);
+        outCore    = outPeak.interpolatedWith (cache.contourCol, 0.32f);
+    }
 }
 
-juce::Colour WovenScopeModule::resolveStrandColour (const FrameColourCache& cache,
-                                                    int layerIdx, int subRole,
-                                                    float pitchNote, float pitchConf) const
+WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveTrailStrandPalette (
+    const FrameColourCache& cache, int layerIdx, float ageNorm, bool isLead,
+    float pitchNote, float pitchConf) const
 {
-    if (colorMode == ColorMode::oled)
+    StrandPaletteSpec spec;
+    const float age = clamp01 (ageNorm);
+
+    if (colorMap == ColorMap::pitch)
     {
-        if (subRole == 1) return cache.oledBase.interpolatedWith (juce::Colours::white, 0.25f);
-        if (subRole == 2) return cache.oledBase.withMultipliedBrightness (0.86f);
-        return cache.oledBase;
+        const float noteShift = (layerIdx == 1) ? 7.0f : (layerIdx == 2 ? -5.0f : 0.0f);
+        const auto pLow  = samplePitchPalette (pitchNote + noteShift, pitchConf, 0.25f * (1.0f - age));
+        const auto pHigh = samplePitchPalette (pitchNote + noteShift, pitchConf, 0.65f + 0.35f * (1.0f - age));
+        spec.lowCol  = pLow;
+        spec.highCol = pHigh;
+        spec.glowCol = pHigh;
+        spec.coreCol = cache.darkCanvas
+                           ? PinkXP::Craft::adaptiveNeonCore (pHigh, 0.52f)
+                           : PinkXP::Craft::readableAccentOn (pHigh, PinkXP::content, 3.4f);
+        spec.coreAlpha = isLead ? (layerIdx == 0 ? 0.78f : 0.42f) : (0.18f * (1.0f - age));
+        return spec;
     }
 
-    if (colorMode == ColorMode::pitch)
+    // Layer offset gives twin Trail layers subtle chromatic braiding depth
+    const float layerBias = (layerIdx == 1) ? -0.10f : (layerIdx == 2 ? 0.08f : 0.0f);
+    const float tLow  = clamp01 ((cache.darkCanvas ? 0.56f : 0.46f) - 0.28f * age + layerBias);
+    const float tHigh = clamp01 ((cache.darkCanvas ? 0.96f : 0.92f) - 0.30f * age + layerBias * 0.5f);
+
+    spec.lowCol  = samplePalette (tLow);
+    spec.highCol = samplePalette (tHigh);
+
+    // On dual-accent Theme, give layer 2 a harmonious secondary accent weave shimmer
+    if (colorMap == ColorMap::theme && cache.dualAccent && layerIdx == 1)
     {
-        const auto base = resolvePrimaryColour (cache, pitchNote, pitchConf);
-        if (layerIdx == 1) return base.withRotatedHue (0.04f);
-        if (layerIdx == 2) return base.withRotatedHue (-0.05f);
-        return base;
+        spec.lowCol  = PinkXP::Craft::interpolateVivid (spec.lowCol,  cache.secondaryCol, 0.48f);
+        spec.highCol = PinkXP::Craft::interpolateVivid (spec.highCol, cache.secondaryCol, 0.72f);
     }
 
-    juce::Colour c = cache.layerThemeCols[juce::jlimit (0, kNumLayers - 1, layerIdx)];
-    if (subRole == 1)      c = c.interpolatedWith (PinkXP::pink300, 0.35f);
-    else if (subRole == 2) c = c.interpolatedWith (PinkXP::pink600, 0.30f);
-    return c.withAlpha (1.0f);
+    spec.glowCol = spec.highCol;
+    if (cache.darkCanvas)
+    {
+        spec.coreCol = isLead
+                           ? spec.highCol.interpolatedWith (cache.contourCol, 0.68f)
+                           : PinkXP::Craft::adaptiveNeonCore (spec.highCol, 0.42f);
+        spec.coreAlpha = isLead ? (layerIdx == 0 ? 0.84f : 0.44f) : (0.20f * (1.0f - age));
+    }
+    else
+    {
+        // Light theme: crisp saturated jewel core filament rather than white-on-white
+        spec.coreCol   = PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.2f);
+        spec.coreAlpha = isLead ? (layerIdx == 0 ? 0.58f : 0.30f) : 0.0f;
+    }
+    return spec;
+}
+
+WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveBandStrandPalette (
+    const FrameColourCache& cache, int bandIdx, float pitchNote, float pitchConf) const
+{
+    StrandPaletteSpec spec;
+    // bandIdx: 0 = Low (Bass foundation), 1 = Mid (Hero body), 2 = High (Air filament)
+    if (colorMap == ColorMap::pitch)
+    {
+        const float shift = (bandIdx == 0) ? -12.0f : (bandIdx == 2 ? 12.0f : 0.0f);
+        spec.lowCol    = samplePitchPalette (pitchNote + shift, pitchConf, bandIdx == 0 ? 0.20f : 0.45f);
+        spec.highCol   = samplePitchPalette (pitchNote + shift, pitchConf, bandIdx == 2 ? 1.00f : 0.75f);
+        spec.glowCol   = spec.highCol;
+        spec.coreCol   = cache.darkCanvas
+                             ? PinkXP::Craft::adaptiveNeonCore (spec.highCol, 0.54f)
+                             : PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.4f);
+        spec.coreAlpha = (bandIdx == 2) ? 0.82f : (bandIdx == 1 ? 0.54f : 0.22f);
+        return spec;
+    }
+
+    if (bandIdx == 0)
+    {
+        // Low / Bass: rich deep lower-mid anchor
+        spec.lowCol    = samplePalette (cache.darkCanvas ? 0.30f : 0.34f);
+        spec.highCol   = samplePalette (cache.darkCanvas ? 0.58f : 0.62f);
+        spec.glowCol   = spec.highCol;
+        spec.coreCol   = cache.darkCanvas
+                             ? PinkXP::Craft::adaptiveNeonCore (spec.highCol, 0.30f)
+                             : PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 2.8f);
+        spec.coreAlpha = cache.darkCanvas ? 0.26f : 0.20f;
+    }
+    else if (bandIdx == 1)
+    {
+        // Mid: vibrant primary heart of the palette
+        spec.lowCol    = samplePalette (cache.darkCanvas ? 0.56f : 0.52f);
+        spec.highCol   = samplePalette (cache.darkCanvas ? 0.84f : 0.82f);
+        spec.glowCol   = spec.highCol;
+        spec.coreCol   = cache.darkCanvas
+                             ? spec.highCol.interpolatedWith (cache.contourCol, 0.45f)
+                             : PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.2f);
+        spec.coreAlpha = cache.darkCanvas ? 0.62f : 0.44f;
+    }
+    else
+    {
+        // High: shimmering luminous peak / secondary filament
+        spec.lowCol    = samplePalette (cache.darkCanvas ? 0.78f : 0.74f);
+        spec.highCol   = (colorMap == ColorMap::theme && cache.dualAccent)
+                             ? cache.secondaryCol
+                             : samplePalette (1.00f);
+        spec.glowCol   = spec.highCol;
+        spec.coreCol   = cache.darkCanvas
+                             ? cache.contourCol
+                             : PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.4f);
+        spec.coreAlpha = cache.darkCanvas ? 0.88f : 0.60f;
+    }
+    return spec;
+}
+
+WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveStereoStrandPalette (
+    const FrameColourCache& cache, bool isRight, bool isEcho,
+    float pitchNote, float pitchConf) const
+{
+    StrandPaletteSpec spec;
+    if (colorMap == ColorMap::pitch)
+    {
+        const float shift = isRight ? 9.0f : -6.0f;
+        spec.lowCol    = samplePitchPalette (pitchNote + shift, pitchConf, isEcho ? 0.22f : 0.42f);
+        spec.highCol   = samplePitchPalette (pitchNote + shift, pitchConf, isEcho ? 0.62f : 0.96f);
+        spec.glowCol   = spec.highCol;
+        spec.coreCol   = cache.darkCanvas
+                             ? PinkXP::Craft::adaptiveNeonCore (spec.highCol, 0.50f)
+                             : PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.3f);
+        spec.coreAlpha = isEcho ? 0.0f : (cache.darkCanvas ? 0.74f : 0.48f);
+        return spec;
+    }
+
+    if (colorMap == ColorMap::theme && cache.dualAccent)
+    {
+        // Dual-accent Theme: Left = primary jewel pole, Right = secondary accent pole
+        if (! isRight)
+        {
+            spec.lowCol  = samplePalette (cache.darkCanvas ? 0.42f : 0.36f);
+            spec.highCol = samplePalette (cache.darkCanvas ? 0.76f : 0.72f);
+        }
+        else
+        {
+            spec.lowCol  = PinkXP::Craft::interpolateVivid (samplePalette (0.58f), cache.secondaryCol, 0.58f);
+            spec.highCol = cache.darkCanvas
+                               ? PinkXP::Craft::adaptiveNeonCore (cache.secondaryCol, 0.26f)
+                               : cache.secondaryCol;
+        }
+    }
+    else if (! isRight)
+    {
+        // Pole A (Left): cooler/deeper vibrant band
+        spec.lowCol  = samplePalette (cache.darkCanvas ? 0.34f : 0.36f);
+        spec.highCol = samplePalette (cache.darkCanvas ? 0.70f : 0.70f);
+    }
+    else
+    {
+        // Pole B (Right): warmer/brighter peak band
+        spec.lowCol  = samplePalette (cache.darkCanvas ? 0.66f : 0.64f);
+        spec.highCol = samplePalette (cache.darkCanvas ? 0.98f : 0.96f);
+    }
+
+    spec.glowCol = spec.highCol;
+    if (cache.darkCanvas)
+    {
+        spec.coreCol   = isRight ? cache.contourCol : spec.highCol.interpolatedWith (cache.contourCol, 0.52f);
+        spec.coreAlpha = isEcho ? 0.0f : (isRight ? 0.80f : 0.64f);
+    }
+    else
+    {
+        spec.coreCol   = PinkXP::Craft::readableAccentOn (spec.highCol, PinkXP::content, 3.2f);
+        spec.coreAlpha = isEcho ? 0.0f : 0.48f;
+    }
+    return spec;
 }
 
 // ==========================================================
@@ -1689,7 +2206,7 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
     const bool invertWholeLayer = slot.invertY || (weaveSymmetry && activeLayerCount >= 2 && (layerIdx == 1));
     const bool invertAltStrands = weaveSymmetry && activeLayerCount == 1;
 
-    const int sampleCount = juce::jlimit (64, 240, (int) std::round (drawW * 0.65f));
+    const int sampleCount = juce::jlimit (64, 240, (int) std::round (drawW * 0.70f));
     const float effScale  = slot.scale * kSlotTimeMult[layerIdx];
     const float effSmooth = clamp01 (smoothness + kSlotSmoothBias[layerIdx]);
     const float effWidth  = juce::jmax (0.9f, lineWidth * kSlotWidthMult[layerIdx]);
@@ -1699,7 +2216,8 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
     int emittedInLayer = 0;
 
     auto emitWaveAsStrand = [&] (const std::vector<float>& wave,
-                                 juce::Colour col, float widthMul, float alphaMul,
+                                 const StrandPaletteSpec& pal,
+                                 float widthMul, float alphaMul,
                                  float verticalPinchBias)
     {
         if (wave.size() < 2)
@@ -1712,16 +2230,19 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             ir.strands.emplace_back();
         auto& st = ir.strands[(size_t) ir.activeStrands++];
         st.pts.resize (wave.size());
-        st.colour     = col;
-        st.glowColour = col;
+        st.lowColour  = pal.lowCol;
+        st.highColour = pal.highCol;
+        st.glowColour = pal.glowCol;
+        st.coreColour = pal.coreCol;
+        st.coreAlpha  = pal.coreAlpha;
         st.width      = juce::jmax (0.85f, effWidth * widthMul);
-        st.glowWidth  = st.width * (2.2f + 2.6f * effGlow);
+        st.glowWidth  = st.width * (2.4f + 3.0f * effGlow);
         st.alpha      = clamp01 (layerAlpha * alphaMul);
-        st.darkHalo   = (colorMode == ColorMode::oled && darkHalo && ir.transparentBg);
+        st.darkHalo   = ir.showDarkHalo;
 
         const int n = (int) wave.size();
         const float invN = 1.0f / (float) (n - 1);
-        const float outerFadeSpan = juce::jmin (drawW * 0.18f, 34.0f);
+        const float outerFadeSpan = juce::jmin (drawW * 0.18f, 36.0f);
         const float ySign = flipY ? -1.0f : 1.0f;
 
         for (int i = 0; i < n; ++i)
@@ -1751,26 +2272,28 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             }
 
             const float shaped = softShape (wave[(size_t) i] * ySign * effectiveGain) * pinch;
+            const float energy = clamp01 (std::pow (std::abs (shaped), 0.72f));
             const float y = juce::jlimit (geom.inner.getY() + 1.0f,
                                           geom.inner.getBottom() - 1.0f,
                                           geom.midY - shaped * (geom.halfH * heightMult));
-            st.pts[(size_t) i] = { x, y, a };
+            st.pts[(size_t) i] = { x, y, a, energy };
         }
     };
 
-    // ---- Mode 1: Trail (multi-frame braided strands) ----
+    // ---- Mode 1: Trail (cohesive braided multi-frame ribbons) ----
     if (slot.mode == LayerMode::trail)
     {
         const int count = juce::jlimit (2, 6, strandCount);
         const bool usePitchTrail = (syncMode == SyncMode::pitch && pitchTrailCount > 0);
-        const double strideSamples = std::max (140.0,
-                                               (double) baseSpan * (0.28 + 0.08 * (double) kSlotStrideMult[layerIdx]));
+        const double strideSamples = std::max (110.0,
+                                               (double) baseSpan * (0.21 + 0.06 * (double) kSlotStrideMult[layerIdx]));
 
         for (int sIdx = count - 1; sIdx >= 0; --sIdx)
         {
             const float ageNorm = (count > 1) ? ((float) sIdx / (float) (count - 1)) : 0.0f;
-            const float strandAlpha = 1.0f - 0.62f * std::pow (ageNorm, 0.85f);
-            const float widthMul    = 1.0f - 0.24f * ageNorm;
+            const bool  isLead  = (sIdx == 0);
+            const float strandAlpha = isLead ? 1.0f : (0.70f - 0.44f * std::pow (ageNorm, 0.85f));
+            const float widthMul    = isLead ? 1.06f : (0.94f - 0.24f * ageNorm);
 
             if (usePitchTrail)
             {
@@ -1782,7 +2305,7 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
 
                 scratchWave.resize ((size_t) sampleCount);
                 const float srcLen = (float) (pf.mono.size() - 1);
-                const float phaseOff = kSlotPhaseShift[layerIdx] * 0.08f * (float) sIdx;
+                const float phaseOff = kSlotPhaseShift[layerIdx] * 0.07f * (float) sIdx;
                 for (int i = 0; i < sampleCount; ++i)
                 {
                     float u = (float) i / (float) (sampleCount - 1);
@@ -1796,16 +2319,17 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             }
             else
             {
-                const double extraShift = (double) kSlotPhaseShift[layerIdx] * strideSamples * 0.65;
+                const double extraShift = (double) kSlotPhaseShift[layerIdx] * strideSamples * 0.55;
                 const double endPos   = (double) (rawWriteTotal - 1) - (double) sIdx * strideSamples - extraShift;
                 const double startPos = endPos - (double) baseSpan;
-                const int ch = (sIdx == 0) ? 2 : ((sIdx % 2 == 1) ? 0 : 1);
+                const int ch = isLead ? 2 : ((sIdx % 2 == 1) ? 0 : 1);
                 extractScopeSegment (startPos, (double) baseSpan, sampleCount, ch, scratchWave);
             }
 
-            applySmoothing (scratchWave, effSmooth + 0.08f * ageNorm);
-            const auto col = resolveStrandColour (colCache, layerIdx, sIdx == 0 ? 1 : 0, currentPitchNote, currentPitchConf);
-            emitWaveAsStrand (scratchWave, col, widthMul, strandAlpha, 0.25f * ageNorm);
+            applySmoothing (scratchWave, effSmooth + 0.10f * ageNorm);
+            const auto pal = resolveTrailStrandPalette (colCache, layerIdx, ageNorm, isLead,
+                                                        currentPitchNote, currentPitchConf);
+            emitWaveAsStrand (scratchWave, pal, widthMul, strandAlpha, 0.24f * ageNorm);
         }
         return;
     }
@@ -1817,29 +2341,28 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
         if (bandWriteTotal_ < 32)
             return;
 
-        const double extraShift = (double) kSlotPhaseShift[layerIdx] * (double) baseSpan * 0.18;
+        const double extraShift = (double) kSlotPhaseShift[layerIdx] * (double) baseSpan * 0.14;
         const double endPos     = (double) (bandWriteTotal_ - 1) - extraShift;
         const double startPos   = endPos - (double) baseSpan;
 
         auto emitBand = [&] (const std::vector<float>& ring, float bandGain, float extraSmooth,
-                             int subRole, float widthMul, float alphaMul, float pinch)
+                             int bandIdx, float widthMul, float alphaMul, float pinch)
         {
             extractRingSegment (ring, startPos, (double) baseSpan, sampleCount, scratchWave);
             for (float& v : scratchWave)
                 v *= bandGain;
             applySmoothing (scratchWave, clamp01 (effSmooth + extraSmooth));
-            emitWaveAsStrand (scratchWave,
-                              resolveStrandColour (colCache, layerIdx, subRole, currentPitchNote, currentPitchConf),
-                              widthMul, alphaMul, pinch);
+            const auto pal = resolveBandStrandPalette (colCache, bandIdx, currentPitchNote, currentPitchConf);
+            emitWaveAsStrand (scratchWave, pal, widthMul, alphaMul, pinch);
         };
 
-        emitBand (bandLowRing_,  1.15f,  0.25f, 2, 1.35f, 0.78f, 0.15f);
-        emitBand (bandMidRing_,  1.25f,  0.05f, 0, 1.00f, 0.95f, 0.10f);
-        emitBand (bandHighRing_, 1.65f, -0.15f, 1, 0.72f, 0.85f, 0.05f);
+        emitBand (bandLowRing_,  1.18f,  0.24f, 0, 1.36f, 0.80f, 0.15f);
+        emitBand (bandMidRing_,  1.26f,  0.04f, 1, 1.02f, 0.96f, 0.10f);
+        emitBand (bandHighRing_, 1.68f, -0.14f, 2, 0.74f, 0.90f, 0.05f);
         return;
     }
 
-    // ---- Mode 3: Cycle (pitch-period braided slices) ----
+    // ---- Mode 3: Cycle (pitch-period standing-wave braided slices) ----
     if (slot.mode == LayerMode::cycle)
     {
         const int count = juce::jlimit (2, 6, strandCount);
@@ -1852,17 +2375,22 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
         for (int cIdx = count - 1; cIdx >= 0; --cIdx)
         {
             const float ageNorm = (count > 1) ? ((float) cIdx / (float) (count - 1)) : 0.0f;
+            const bool  isLead  = (cIdx == 0);
             const double endPos   = (double) (rawWriteTotal - 1) - (double) cIdx * (double) period;
             const double startPos = endPos - windowSpan;
             extractScopeSegment (startPos, windowSpan, sampleCount, 2, scratchWave);
-            applySmoothing (scratchWave, effSmooth);
-            const auto col = resolveStrandColour (colCache, layerIdx, cIdx == 0 ? 1 : 0, currentPitchNote, currentPitchConf);
-            emitWaveAsStrand (scratchWave, col, 1.0f - 0.20f * ageNorm, 1.0f - 0.55f * ageNorm, 0.18f * ageNorm);
+            applySmoothing (scratchWave, effSmooth + 0.06f * ageNorm);
+            const auto pal = resolveTrailStrandPalette (colCache, layerIdx, ageNorm, isLead,
+                                                        currentPitchNote, currentPitchConf);
+            emitWaveAsStrand (scratchWave, pal,
+                              isLead ? 1.04f : (0.92f - 0.22f * ageNorm),
+                              isLead ? 1.00f : (0.68f - 0.38f * ageNorm),
+                              0.16f * ageNorm);
         }
         return;
     }
 
-    // ---- Mode 4: Stereo (L & R interwoven dual braid) ----
+    // ---- Mode 4: Stereo (L & R dual-pole interwoven helix) ----
     if (slot.mode == LayerMode::stereo)
     {
         const double endPos   = (double) (rawWriteTotal - 1);
@@ -1870,23 +2398,31 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
 
         if (strandCount >= 4)
         {
-            const double echoShift = (double) baseSpan * 0.22;
+            const double echoShift = (double) baseSpan * 0.20;
             extractScopeSegment (startPos - echoShift, (double) baseSpan, sampleCount, 0, scratchWave);
-            applySmoothing (scratchWave, clamp01 (effSmooth + 0.18f));
-            emitWaveAsStrand (scratchWave, resolveStrandColour (colCache, layerIdx, 2, currentPitchNote, currentPitchConf), 0.85f, 0.42f, 0.22f);
+            applySmoothing (scratchWave, clamp01 (effSmooth + 0.20f));
+            emitWaveAsStrand (scratchWave,
+                              resolveStereoStrandPalette (colCache, false, true, currentPitchNote, currentPitchConf),
+                              0.86f, 0.36f, 0.22f);
 
             extractScopeSegment (startPos - echoShift, (double) baseSpan, sampleCount, 1, scratchWave);
-            applySmoothing (scratchWave, clamp01 (effSmooth + 0.18f));
-            emitWaveAsStrand (scratchWave, resolveStrandColour (colCache, layerIdx, 1, currentPitchNote, currentPitchConf), 0.85f, 0.42f, 0.22f);
+            applySmoothing (scratchWave, clamp01 (effSmooth + 0.20f));
+            emitWaveAsStrand (scratchWave,
+                              resolveStereoStrandPalette (colCache, true, true, currentPitchNote, currentPitchConf),
+                              0.86f, 0.36f, 0.22f);
         }
 
         extractScopeSegment (startPos, (double) baseSpan, sampleCount, 0, scratchWave);
         applySmoothing (scratchWave, effSmooth);
-        emitWaveAsStrand (scratchWave, resolveStrandColour (colCache, layerIdx, 0, currentPitchNote, currentPitchConf), 1.02f, 0.94f, 0.08f);
+        emitWaveAsStrand (scratchWave,
+                          resolveStereoStrandPalette (colCache, false, false, currentPitchNote, currentPitchConf),
+                          1.04f, 0.96f, 0.08f);
 
         extractScopeSegment (startPos, (double) baseSpan, sampleCount, 1, scratchWave);
         applySmoothing (scratchWave, effSmooth);
-        emitWaveAsStrand (scratchWave, resolveStrandColour (colCache, layerIdx, 1, currentPitchNote, currentPitchConf), 0.94f, 0.88f, 0.08f);
+        emitWaveAsStrand (scratchWave,
+                          resolveStereoStrandPalette (colCache, true, false, currentPitchNote, currentPitchConf),
+                          0.98f, 0.94f, 0.08f);
     }
 }
 
@@ -1904,27 +2440,34 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
     updateFrameColourCache (colCache);
 
     const auto& geom = renderIR_.geom;
-    renderIR_.transparentBg = PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (*this);
-    renderIR_.greenScreenBg = PinkXP::isGreenScreenBackdrop() && ! PinkXP::isChromaRevealed (*this);
-    renderIR_.useOledBg     = (colorMode == ColorMode::oled) && ! renderIR_.transparentBg && ! renderIR_.greenScreenBg;
-    renderIR_.bgColour      = renderIR_.useOledBg ? juce::Colour (0xff08090c) : PinkXP::content;
-    renderIR_.showDarkHalo  = (colorMode == ColorMode::oled && darkHalo && renderIR_.transparentBg);
+    renderIR_.transparentBg   = PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (*this);
+    renderIR_.greenScreenBg   = PinkXP::isGreenScreenBackdrop() && ! PinkXP::isChromaRevealed (*this);
+    renderIR_.useDarkCanvas   = colCache.studioDark && ! renderIR_.transparentBg && ! renderIR_.greenScreenBg;
+    renderIR_.bgColour        = renderIR_.useDarkCanvas ? resolveStudioBgColour() : PinkXP::content;
+    renderIR_.showDarkHalo    = (colorMap == ColorMap::mono && darkHalo && renderIR_.transparentBg);
     // SkinCraft iron rule #3: suppress translucent glow in Green Screen mode to avoid green fringing
-    renderIR_.effectiveGlow = renderIR_.greenScreenBg ? 0.0f : glowIntensity;
+    renderIR_.effectiveGlow   = renderIR_.greenScreenBg ? 0.0f : glowIntensity;
+    renderIR_.gridMajorColour = colCache.gridMajorCol;
+    renderIR_.gridMinorColour = colCache.gridMinorCol;
+    renderIR_.hintColour      = (renderIR_.useDarkCanvas || colCache.darkCanvas)
+                                    ? colCache.contourCol
+                                    : PinkXP::ink;
 
     const float effectiveGain = computeEffectiveGain();
     const float floorLin      = juce::Decibels::decibelsToGain (floorDb);
     const float alphaDbDiv    = juce::jmin (24.0f, juce::jmax (12.0f, -floorDb - 10.0f));
 
     // Silence baseline alpha (hidden on green screen; fades gently in transparent backdrop after 1.5s silence)
-    float baseAlpha = renderIR_.greenScreenBg ? 0.0f : 0.28f;
+    float baseAlpha = renderIR_.greenScreenBg ? 0.0f : 0.24f;
     if (renderIR_.transparentBg && silenceTimerSec > 1.5f)
     {
         const float fadeT = smoothstep (1.5f, 3.0f, silenceTimerSec);
-        baseAlpha = 0.28f * (1.0f - fadeT) + 0.06f * fadeT;
+        baseAlpha = 0.24f * (1.0f - fadeT) + 0.05f * fadeT;
     }
     renderIR_.baselineAlpha  = baseAlpha;
-    renderIR_.baselineColour = resolvePrimaryColour (colCache, currentPitchNote, currentPitchConf);
+    renderIR_.baselineColour = colCache.studioDark
+                                   ? samplePalette (0.48f)
+                                   : colCache.baseAccentCol;
 
     // ---- 1. Build History Side (Flicker-Free Integer-Aligned Bars or Seamless Continuous Solid) ----
     const float seamHistExtend = (seamStyle == SeamStyle::smooth) ? (geom.seamHalfW * 0.42f) : 0.0f;
@@ -2027,11 +2570,11 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                         if (alpha > 0.01f)
                         {
                             float topNorm = 0.0f, botNorm = 0.0f;
+                            const float shapedPeak = clamp01 (softShape (aggPeak * effectiveGain));
                             if (symmetric)
                             {
-                                const float h = softShape (aggPeak * effectiveGain);
-                                topNorm = h;
-                                botNorm = -h;
+                                topNorm = shapedPeak;
+                                botNorm = -shapedPeak;
                             }
                             else
                             {
@@ -2048,20 +2591,22 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                                 botY = cY + 0.75f;
                             }
 
-                            const auto col = resolvePrimaryColour (colCache, aggNote, aggConf);
-                            const auto coreCol = (colorMode == ColorMode::oled)
-                                                     ? juce::Colours::white
-                                                     : col.interpolatedWith (juce::Colours::white, 0.42f);
+                            juce::Colour baseCol, peakCol, tipCol, coreCol;
+                            resolveHistoryColours (colCache, shapedPeak, aggNote, aggConf,
+                                                   baseCol, peakCol, tipCol, coreCol);
 
                             HistoryBarIR bar;
                             bar.x          = juce::jmax (histStart, xPos);
                             bar.w          = juce::jmin (histEnd, xPos + barW) - bar.x;
                             bar.topY       = topY;
                             bar.botY       = botY;
-                            bar.colour     = col;
+                            bar.baseColour = baseCol;
+                            bar.peakColour = peakCol;
+                            bar.tipColour  = tipCol;
                             bar.coreColour = coreCol;
-                            bar.glowColour = col;
+                            bar.glowColour = peakCol;
                             bar.alpha      = alpha;
+                            bar.energy     = shapedPeak;
 
                             if (showRms && aggRms > floorLin * 0.5f)
                             {
@@ -2083,10 +2628,9 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
         }
         else
         {
-            // Solid continuous seamless envelope strip:
+            // Solid continuous seamless envelope strip with vertical energy gradient + luminous ridge contour:
             //   - Strict integer logical X (1 column = 1 logical px, zero sub-pixel drift)
             //   - Gentle peak-preserving [0.20, 0.60, 0.20] horizontal anti-aliasing kernel
-            //   - Connected zero-overlap polygon strip + continuous outline feather glow
             const int maxCols = juce::jmin (historyValidCols, (int) std::ceil (histSpan) + 2);
             renderIR_.solidCols.reserve ((size_t) juce::jmax (0, maxCols));
 
@@ -2108,16 +2652,17 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                 const float smRms  = 0.20f * cPrev.rms     + 0.60f * cCur.rms     + 0.20f * cNext.rms;
 
                 const float clampedX = juce::jlimit (histStart, histEnd, x);
+                const float shapedPeak = clamp01 (softShape (smPeak * effectiveGain));
+
                 SolidColIR sc;
                 sc.x       = clampedX;
                 sc.topY    = geom.midY;
                 sc.botY    = geom.midY;
                 sc.rmsTopY = geom.midY;
                 sc.rmsBotY = geom.midY;
-                sc.colour  = resolvePrimaryColour (colCache, cCur.pitchNote, cCur.pitchConf);
-                sc.coreColour = (colorMode == ColorMode::oled)
-                                    ? juce::Colours::white
-                                    : sc.colour.interpolatedWith (juce::Colours::white, 0.42f);
+                sc.energy  = shapedPeak;
+                resolveHistoryColours (colCache, shapedPeak, cCur.pitchNote, cCur.pitchConf,
+                                       sc.baseColour, sc.peakColour, sc.contourColour, sc.coreColour);
 
                 if (smPeak >= floorLin)
                 {
@@ -2130,9 +2675,8 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
                         float topNorm = 0.0f, botNorm = 0.0f;
                         if (symmetric)
                         {
-                            const float h = softShape (smPeak * effectiveGain);
-                            topNorm = h;
-                            botNorm = -h;
+                            topNorm = shapedPeak;
+                            botNorm = -shapedPeak;
                         }
                         else
                         {
@@ -2181,32 +2725,50 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
 
     if (activeLayerCount > 0)
     {
-        const float energyScale = 1.0f / std::sqrt ((float) activeLayerCount);
+        // Keep foreground hero vibrant while gently moderating multi-layer sum
+        const float energyScale = (activeLayerCount == 1) ? 1.00f
+                                : (activeLayerCount == 2 ? 0.92f : 0.82f);
         const int drawOrder[kNumLayers] = { 1, 2, 0 };
         for (int k = 0; k < kNumLayers; ++k)
             buildLayerStrands (drawOrder[k], geom, colCache, effectiveGain, energyScale,
                                renderIR_.effectiveGlow, renderIR_);
     }
 
-    // ---- 3. Build Seam Glow / Loom Head ----
-    const float seamEnvH = juce::jmax (geom.halfH * 0.14f,
-                                       softShape (instantEnv * effectiveGain) * geom.halfH * 1.06f);
-    const auto seamCol   = resolvePrimaryColour (colCache, currentPitchNote, currentPitchConf);
+    // ---- 3. Build Spindle-Tapered Feathered Seam Beam / Loom Head ----
     const float energyNorm = clamp01 (softShape (instantEnv * effectiveGain));
+    const float seamEnvH   = juce::jmax (geom.halfH * (seamStyle == SeamStyle::loomHead ? 0.66f : 0.28f),
+                                         energyNorm * geom.halfH * 1.12f);
 
-    renderIR_.seam.x         = geom.splitX;
-    renderIR_.seam.topY      = juce::jlimit (geom.inner.getY() + 1.0f, geom.midY, geom.midY - seamEnvH);
-    renderIR_.seam.botY      = juce::jlimit (geom.midY, geom.inner.getBottom() - 1.0f, geom.midY + seamEnvH);
-    renderIR_.seam.showGlow  = seamGlow && (renderIR_.effectiveGlow > 0.02f) && ! renderIR_.greenScreenBg
-                               && (energyNorm > 0.02f || seamStyle == SeamStyle::loomHead);
+    juce::Colour seamBase, seamPeak, seamContour, seamCore;
+    resolveHistoryColours (colCache, juce::jmax (0.55f, energyNorm), currentPitchNote, currentPitchConf,
+                           seamBase, seamPeak, seamContour, seamCore);
+
+    renderIR_.seam.x          = geom.splitX;
+    renderIR_.seam.midY       = geom.midY;
+    renderIR_.seam.topY       = juce::jlimit (geom.inner.getY() + 1.0f, geom.midY, geom.midY - seamEnvH);
+    renderIR_.seam.botY       = juce::jlimit (geom.midY, geom.inner.getBottom() - 1.0f, geom.midY + seamEnvH);
+    renderIR_.seam.energy     = energyNorm;
+    renderIR_.seam.showGlow   = seamGlow && (renderIR_.effectiveGlow > 0.02f) && ! renderIR_.greenScreenBg
+                                && (energyNorm > 0.02f || seamStyle == SeamStyle::loomHead);
     renderIR_.seam.showNeedle = (seamStyle == SeamStyle::loomHead);
-    renderIR_.seam.glowHalfW = (seamStyle == SeamStyle::loomHead)
-                                   ? juce::jmax (7.0f, loomNeedleWidth * 3.0f + 5.0f)
-                                   : 7.0f;
-    renderIR_.seam.coreHalfW = loomNeedleWidth * 0.5f;
-    renderIR_.seam.glowColour = seamCol.withAlpha (clamp01 ((0.12f + 0.24f * energyNorm) * (0.4f + 0.6f * renderIR_.effectiveGlow)));
-    renderIR_.seam.coreColour = seamCol.interpolatedWith (juce::Colours::white, 0.55f)
-                                       .withAlpha (clamp01 (0.35f + 0.62f * energyNorm));
+    renderIR_.seam.glowHalfW  = (seamStyle == SeamStyle::loomHead)
+                                    ? juce::jmax (11.0f, loomNeedleWidth * 3.8f + 7.5f)
+                                    : 9.0f;
+    renderIR_.seam.coreHalfW  = loomNeedleWidth * 0.5f;
+
+    const float darkGlowMul   = colCache.darkCanvas ? 1.0f : 0.65f;
+    renderIR_.seam.glowColour = seamPeak.withAlpha (clamp01 (((seamStyle == SeamStyle::loomHead ? 0.24f : 0.14f)
+                                                              + 0.36f * energyNorm)
+                                                             * (0.40f + 0.60f * renderIR_.effectiveGlow)
+                                                             * darkGlowMul));
+    renderIR_.seam.coreColour = (colCache.darkCanvas
+                                     ? seamPeak.interpolatedWith (colCache.contourCol, 0.80f)
+                                     : seamContour)
+                                    .withAlpha (clamp01 (0.72f + 0.28f * energyNorm));
+    renderIR_.seam.glintColour = (colCache.darkCanvas ? colCache.contourCol : seamContour)
+                                     .withAlpha (clamp01 ((0.45f + 0.50f * energyNorm)
+                                                          * (0.40f + 0.60f * renderIR_.effectiveGlow)
+                                                          * darkGlowMul));
 
     irDirty_ = false;
 }
@@ -2239,12 +2801,13 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
 
     const float clipTop = clipRect.getY();
     const float clipBot = clipRect.getBottom();
+    const float midY    = renderIR_.geom.midY;
     auto clampY = [clipTop, clipBot] (float y) noexcept
     {
         return juce::jlimit (clipTop, clipBot, y);
     };
 
-    // Pass 1: Continuous Dark Halo (OLED + transparent backdrop)
+    // Pass 1: Continuous Dark Halo (Mono + transparent backdrop)
     if (renderIR_.showDarkHalo)
     {
         constexpr float haloPad = 2.6f;
@@ -2265,11 +2828,11 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
         }
     }
 
-    // Pass 2: Continuous Outline Feather Glow (zero horizontal quad overlap -> zero shimmer!)
+    // Pass 2: Continuous Outline Feather Glow (zero horizontal quad overlap -> zero shimmer)
     if (effGlow > 0.02f)
     {
-        const float padY  = 3.0f + 5.5f * effGlow;
-        const float glowA = 0.38f * effGlow;
+        const float padY  = 3.0f + 5.8f * effGlow;
+        const float glowA = 0.36f * effGlow;
         for (int i = 0; i < n - 1; ++i)
         {
             const auto& p = cols[(size_t) i];
@@ -2277,10 +2840,10 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
             if ((! p.active && ! q.active) || q.x <= p.x)
                 continue;
 
-            const float pr = p.colour.getFloatRed(), pg = p.colour.getFloatGreen(), pb = p.colour.getFloatBlue();
-            const float qr = q.colour.getFloatRed(), qg = q.colour.getFloatGreen(), qb = q.colour.getFloatBlue();
-            const float ga0 = glowA * p.alpha;
-            const float ga1 = glowA * q.alpha;
+            const float pr = p.peakColour.getFloatRed(), pg = p.peakColour.getFloatGreen(), pb = p.peakColour.getFloatBlue();
+            const float qr = q.peakColour.getFloatRed(), qg = q.peakColour.getFloatGreen(), qb = q.peakColour.getFloatBlue();
+            const float ga0 = glowA * p.alpha * (0.60f + 0.40f * p.energy);
+            const float ga1 = glowA * q.alpha * (0.60f + 0.40f * q.energy);
 
             pushVGradQuad (verts, p.x, clampY (p.topY - padY), p.topY,
                                   q.x, clampY (q.topY - padY), q.topY,
@@ -2293,7 +2856,7 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
         }
     }
 
-    // Pass 3: Seamless Continuous Main Body + 0.75px Anti-Aliased Envelope Edge Skirts
+    // Pass 3: Seamless Vertical Energy-Gradient Body + 0.75px Anti-Aliased Skirts
     constexpr float aaSkirt = 0.75f;
     for (int i = 0; i < n - 1; ++i)
     {
@@ -2302,28 +2865,34 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
         if ((! p.active && ! q.active) || q.x <= p.x)
             continue;
 
-        const float pr = p.colour.getFloatRed(), pg = p.colour.getFloatGreen(), pb = p.colour.getFloatBlue();
-        const float qr = q.colour.getFloatRed(), qg = q.colour.getFloatGreen(), qb = q.colour.getFloatBlue();
+        const float pMid = juce::jlimit (p.topY, p.botY, midY);
+        const float qMid = juce::jlimit (q.topY, q.botY, midY);
 
-        pushVGradQuad (verts, p.x, p.topY, p.botY, q.x, q.topY, q.botY,
-                       pr, pg, pb, p.alpha, p.alpha,
-                       qr, qg, qb, q.alpha, q.alpha);
+        const auto pPeakC = p.peakColour.withAlpha (p.alpha);
+        const auto qPeakC = q.peakColour.withAlpha (q.alpha);
+        const auto pBaseC = p.baseColour.withAlpha (p.alpha * 0.90f);
+        const auto qBaseC = q.baseColour.withAlpha (q.alpha * 0.90f);
 
-        // Top & bottom subtle AA skirts keep diagonal peak silhouettes silky at any zoom level
+        if ((pMid - p.topY) > 0.05f || (qMid - q.topY) > 0.05f)
+            pushGradQuad4 (verts, p.x, p.topY, pMid, q.x, q.topY, qMid, pPeakC, pBaseC, qPeakC, qBaseC);
+
+        if ((p.botY - pMid) > 0.05f || (q.botY - qMid) > 0.05f)
+            pushGradQuad4 (verts, p.x, pMid, p.botY, q.x, qMid, q.botY, pBaseC, pPeakC, qBaseC, qPeakC);
+
         if (! renderIR_.greenScreenBg)
         {
-            pushVGradQuad (verts, p.x, clampY (p.topY - aaSkirt), p.topY,
+            const auto pPeak0 = p.peakColour.withAlpha (0.0f);
+            const auto qPeak0 = q.peakColour.withAlpha (0.0f);
+            pushGradQuad4 (verts, p.x, clampY (p.topY - aaSkirt), p.topY,
                                   q.x, clampY (q.topY - aaSkirt), q.topY,
-                                  pr, pg, pb, 0.0f, p.alpha,
-                                  qr, qg, qb, 0.0f, q.alpha);
-            pushVGradQuad (verts, p.x, p.botY, clampY (p.botY + aaSkirt),
+                                  pPeak0, pPeakC, qPeak0, qPeakC);
+            pushGradQuad4 (verts, p.x, p.botY, clampY (p.botY + aaSkirt),
                                   q.x, q.botY, clampY (q.botY + aaSkirt),
-                                  pr, pg, pb, p.alpha, 0.0f,
-                                  qr, qg, qb, q.alpha, 0.0f);
+                                  pPeakC, pPeak0, qPeakC, qPeak0);
         }
     }
 
-    // Pass 4: Seamless Continuous RMS Inner Core
+    // Pass 4: Seamless Vertically-Feathered RMS Plasma Inner Core (zero hard cutout stripe)
     if (showRms)
     {
         for (int i = 0; i < n - 1; ++i)
@@ -2333,113 +2902,403 @@ void WovenScopeModule::emitSolidHistoryGl (std::vector<float>& verts,
             if ((! p.hasRms && ! q.hasRms) || q.x <= p.x)
                 continue;
 
-            const float pa = p.hasRms ? clamp01 (p.alpha * 0.92f) : 0.0f;
-            const float qa = q.hasRms ? clamp01 (q.alpha * 0.92f) : 0.0f;
-            pushVGradQuad (verts, p.x, p.rmsTopY, p.rmsBotY, q.x, q.rmsTopY, q.rmsBotY,
-                           p.coreColour.getFloatRed(), p.coreColour.getFloatGreen(), p.coreColour.getFloatBlue(), pa, pa,
-                           q.coreColour.getFloatRed(), q.coreColour.getFloatGreen(), q.coreColour.getFloatBlue(), qa, qa);
+            const float pa = p.hasRms ? clamp01 (p.alpha * 0.42f) : 0.0f;
+            const float qa = q.hasRms ? clamp01 (q.alpha * 0.42f) : 0.0f;
+            const float pMid = juce::jlimit (p.rmsTopY, p.rmsBotY, midY);
+            const float qMid = juce::jlimit (q.rmsTopY, q.rmsBotY, midY);
+
+            const auto pCenter = p.coreColour.withAlpha (pa);
+            const auto qCenter = q.coreColour.withAlpha (qa);
+            const auto pEdge   = p.coreColour.withAlpha (0.0f);
+            const auto qEdge   = q.coreColour.withAlpha (0.0f);
+
+            if ((pMid - p.rmsTopY) > 0.05f || (qMid - q.rmsTopY) > 0.05f)
+                pushGradQuad4 (verts, p.x, p.rmsTopY, pMid, q.x, q.rmsTopY, qMid, pEdge, pCenter, qEdge, qCenter);
+            if ((p.rmsBotY - pMid) > 0.05f || (q.rmsBotY - qMid) > 0.05f)
+                pushGradQuad4 (verts, p.x, pMid, p.rmsBotY, q.x, qMid, q.rmsBotY, pCenter, pEdge, qCenter, qEdge);
         }
+    }
+
+    // Pass 5: Crisp Luminous Envelope Ridge Contour along top & bottom silhouettes
+    //   Uses continuous averaged vertical projection of constant stroke thickness (zero overlap / zero shimmer).
+    {
+        auto emitRidge = [&] (bool isTop)
+        {
+            auto getY = [isTop] (const SolidColIR& c) noexcept { return isTop ? c.topY : c.botY; };
+            const float baseHalf = 0.62f;
+
+            for (int i = 0; i < n - 1; ++i)
+            {
+                const auto& p = cols[(size_t) i];
+                const auto& q = cols[(size_t) (i + 1)];
+                if ((! p.active && ! q.active) || q.x <= p.x)
+                    continue;
+
+                const float pa = p.active ? clamp01 (p.alpha * (0.44f + 0.54f * p.energy)) : 0.0f;
+                const float qa = q.active ? clamp01 (q.alpha * (0.44f + 0.54f * q.energy)) : 0.0f;
+                if (pa <= 0.01f && qa <= 0.01f)
+                    continue;
+
+                auto halfAt = [&] (int idx) noexcept -> float
+                {
+                    float sum = 0.0f;
+                    int cnt = 0;
+                    if (idx > 0 && cols[(size_t) idx].x > cols[(size_t) (idx - 1)].x)
+                    {
+                        const float dx = cols[(size_t) idx].x - cols[(size_t) (idx - 1)].x;
+                        const float dy = getY (cols[(size_t) idx]) - getY (cols[(size_t) (idx - 1)]);
+                        sum += baseHalf * juce::jmin (2.1f, std::hypot (dx, dy) / juce::jmax (dx, 0.25f));
+                        ++cnt;
+                    }
+                    if (idx + 1 < n && cols[(size_t) (idx + 1)].x > cols[(size_t) idx].x)
+                    {
+                        const float dx = cols[(size_t) (idx + 1)].x - cols[(size_t) idx].x;
+                        const float dy = getY (cols[(size_t) (idx + 1)]) - getY (cols[(size_t) idx]);
+                        sum += baseHalf * juce::jmin (2.1f, std::hypot (dx, dy) / juce::jmax (dx, 0.25f));
+                        ++cnt;
+                    }
+                    return cnt > 0 ? (sum / (float) cnt) : baseHalf;
+                };
+
+                const float py = getY (p);
+                const float qy = getY (q);
+                const float ph = halfAt (i);
+                const float qh = halfAt (i + 1);
+
+                const auto pc = p.contourColour.withAlpha (pa);
+                const auto qc = q.contourColour.withAlpha (qa);
+                pushGradQuad4 (verts, p.x, clampY (py - ph), clampY (py + ph),
+                                      q.x, clampY (qy - qh), clampY (qy + qh),
+                                      pc, pc, qc, qc);
+            }
+        };
+
+        emitRidge (true);
+        emitRidge (false);
     }
 }
 
 void WovenScopeModule::emitStrandGl (std::vector<float>& verts, const StrandIR& strand,
-                                     bool glowPass, bool haloPass,
-                                     const juce::Rectangle<float>& clipRect) const
+                                     StrandPass pass, const juce::Rectangle<float>& clipRect) const
 {
     const int n = (int) strand.pts.size();
     if (n < 2)
         return;
 
-    juce::Colour col;
-    float halfW = 1.0f;
-    if (haloPass)
+    float baseAlpha = 0.0f;
+    float halfW     = 1.0f;
+    float feather   = 0.75f;
+
+    if (pass == StrandPass::halo)
     {
-        col   = juce::Colours::black.withAlpha (0.38f * strand.alpha);
-        halfW = (strand.width + 4.4f) * 0.5f;
+        baseAlpha = 0.38f * strand.alpha;
+        halfW     = (strand.width + 4.4f) * 0.5f;
+        feather   = juce::jmax (1.2f, halfW * 0.62f);
     }
-    else if (glowPass)
+    else if (pass == StrandPass::glow)
     {
-        col   = strand.glowColour.withAlpha (clamp01 (0.17f * renderIR_.effectiveGlow * strand.alpha));
-        halfW = strand.glowWidth * 0.5f;
+        baseAlpha = clamp01 (0.20f * renderIR_.effectiveGlow * strand.alpha);
+        halfW     = strand.glowWidth * 0.5f;
+        feather   = juce::jmax (1.4f, halfW * 0.70f);
     }
-    else
+    else if (pass == StrandPass::core)
     {
-        col   = strand.colour.withAlpha (strand.alpha);
-        halfW = strand.width * 0.5f;
+        if (strand.coreAlpha <= 0.01f)
+            return;
+        baseAlpha = clamp01 (strand.alpha * strand.coreAlpha);
+        halfW     = juce::jmax (0.42f, strand.width * 0.30f);
+        feather   = renderIR_.greenScreenBg ? 0.25f : 0.50f;
+    }
+    else // StrandPass::body
+    {
+        baseAlpha = strand.alpha;
+        halfW     = strand.width * 0.5f;
+        feather   = renderIR_.greenScreenBg ? 0.30f : 0.72f;
     }
 
-    const float cr = col.getFloatRed();
-    const float cg = col.getFloatGreen();
-    const float cb = col.getFloatBlue();
-    const float ca = col.getFloatAlpha();
-    if (ca <= 0.004f)
+    if (baseAlpha <= 0.004f)
         return;
 
-    const float feather = (glowPass || haloPass) ? juce::jmax (1.2f, halfW * 0.65f) : 0.75f;
-    const float coreHW  = juce::jmax (0.25f, halfW - (glowPass || haloPass ? feather * 0.35f : 0.25f));
+    const bool softPass = (pass == StrandPass::glow || pass == StrandPass::halo);
+    const float coreHW  = juce::jmax (0.22f, halfW - (softPass ? feather * 0.35f : 0.22f));
     const float outerHW = coreHW + feather;
+
+    // Precompute continuous clamped miter normals at every vertex -> zero inner-bend alpha knots, zero outer gaps!
+    miterX_.resize ((size_t) n);
+    miterY_.resize ((size_t) n);
+
+    for (int i = 0; i < n; ++i)
+    {
+        bool  hasPrev = false, hasNext = false;
+        float pnx = 0.0f, pny = 1.0f;
+        float nnx = 0.0f, nny = 1.0f;
+
+        if (i > 0)
+        {
+            const float dx = strand.pts[(size_t) i].x - strand.pts[(size_t) (i - 1)].x;
+            const float dy = strand.pts[(size_t) i].y - strand.pts[(size_t) (i - 1)].y;
+            const float l2 = dx * dx + dy * dy;
+            if (l2 > 1.0e-7f)
+            {
+                const float inv = 1.0f / std::sqrt (l2);
+                pnx = -dy * inv;
+                pny =  dx * inv;
+                hasPrev = true;
+            }
+        }
+        if (i + 1 < n)
+        {
+            const float dx = strand.pts[(size_t) (i + 1)].x - strand.pts[(size_t) i].x;
+            const float dy = strand.pts[(size_t) (i + 1)].y - strand.pts[(size_t) i].y;
+            const float l2 = dx * dx + dy * dy;
+            if (l2 > 1.0e-7f)
+            {
+                const float inv = 1.0f / std::sqrt (l2);
+                nnx = -dy * inv;
+                nny =  dx * inv;
+                hasNext = true;
+            }
+        }
+
+        if (hasPrev && hasNext)
+        {
+            const float bx = pnx + nnx;
+            const float by = pny + nny;
+            const float bl = std::hypot (bx, by);
+            if (bl > 1.0e-4f)
+            {
+                const float ux = bx / bl;
+                const float uy = by / bl;
+                const float dot = ux * nnx + uy * nny;
+                const float miter = 1.0f / juce::jmax (dot, 0.48f); // Clamp miter <= ~2.08x on sharp peaks
+                miterX_[(size_t) i] = ux * miter;
+                miterY_[(size_t) i] = uy * miter;
+            }
+            else
+            {
+                miterX_[(size_t) i] = nnx;
+                miterY_[(size_t) i] = nny;
+            }
+        }
+        else if (hasNext)
+        {
+            miterX_[(size_t) i] = nnx;
+            miterY_[(size_t) i] = nny;
+        }
+        else if (hasPrev)
+        {
+            miterX_[(size_t) i] = pnx;
+            miterY_[(size_t) i] = pny;
+        }
+        else
+        {
+            miterX_[(size_t) i] = 0.0f;
+            miterY_[(size_t) i] = 1.0f;
+        }
+    }
+
+    auto vertexColour = [&] (const StrandPointIR& pt) noexcept -> juce::Colour
+    {
+        if (pass == StrandPass::halo)
+            return juce::Colours::black.withAlpha (clamp01 (pt.a * baseAlpha));
+
+        if (pass == StrandPass::glow)
+        {
+            const auto c = strand.glowColour.interpolatedWith (strand.highColour, 0.35f * pt.energy);
+            return c.withAlpha (clamp01 (pt.a * baseAlpha * (0.72f + 0.36f * pt.energy)));
+        }
+
+        if (pass == StrandPass::core)
+        {
+            return strand.coreColour.withAlpha (clamp01 (pt.a * baseAlpha * (0.44f + 0.56f * pt.energy)));
+        }
+
+        // Body pass: dynamic per-vertex amplitude color shift along the colormap
+        const auto c = strand.lowColour.interpolatedWith (strand.highColour, pt.energy);
+        return c.withAlpha (clamp01 (pt.a * baseAlpha));
+    };
+
+    const float clipL = clipRect.getX();
+    const float clipR = clipRect.getRight();
+    const float clipT = clipRect.getY();
+    const float clipB = clipRect.getBottom();
+    auto clampPt = [clipL, clipR, clipT, clipB] (float& px, float& py) noexcept
+    {
+        px = juce::jlimit (clipL, clipR, px);
+        py = juce::jlimit (clipT, clipB, py);
+    };
 
     for (int i = 0; i < n - 1; ++i)
     {
-        float x0 = strand.pts[(size_t) i].x;
-        float y0 = strand.pts[(size_t) i].y;
-        float a0 = strand.pts[(size_t) i].a * ca;
-        float x1 = strand.pts[(size_t) (i + 1)].x;
-        float y1 = strand.pts[(size_t) (i + 1)].y;
-        float a1 = strand.pts[(size_t) (i + 1)].a * ca;
+        const auto& p0 = strand.pts[(size_t) i];
+        const auto& p1 = strand.pts[(size_t) (i + 1)];
 
+        const auto c0 = vertexColour (p0);
+        const auto c1 = vertexColour (p1);
+        const float a0 = c0.getFloatAlpha();
+        const float a1 = c1.getFloatAlpha();
         if (a0 <= 0.003f && a1 <= 0.003f)
             continue;
-        if (! clipSegmentToRect (x0, y0, x1, y1, a0, a1, clipRect))
+
+        // Trivial clip rejection
+        if ((p0.x < clipL - outerHW && p1.x < clipL - outerHW)
+            || (p0.x > clipR + outerHW && p1.x > clipR + outerHW)
+            || (p0.y < clipT - outerHW && p1.y < clipT - outerHW)
+            || (p0.y > clipB + outerHW && p1.y > clipB + outerHW))
             continue;
 
-        const float dx = x1 - x0;
-        const float dy = y1 - y0;
-        const float lenSq = dx * dx + dy * dy;
-        if (lenSq < 1.0e-6f)
-            continue;
-        const float invLen = 1.0f / std::sqrt (lenSq);
-        const float nx = -dy * invLen;
-        const float ny =  dx * invLen;
+        const float m0x = miterX_[(size_t) i],       m0y = miterY_[(size_t) i];
+        const float m1x = miterX_[(size_t) (i + 1)], m1y = miterY_[(size_t) (i + 1)];
 
-        auto clampPt = [&] (float& px, float& py) noexcept
+        float t0x = p0.x + m0x * coreHW, t0y = p0.y + m0y * coreHW;
+        float b0x = p0.x - m0x * coreHW, b0y = p0.y - m0y * coreHW;
+        float t1x = p1.x + m1x * coreHW, t1y = p1.y + m1y * coreHW;
+        float b1x = p1.x - m1x * coreHW, b1y = p1.y - m1y * coreHW;
+        clampPt (t0x, t0y); clampPt (b0x, b0y); clampPt (t1x, t1y); clampPt (b1x, b1y);
+
+        const float r0 = c0.getFloatRed(), g0 = c0.getFloatGreen(), bl0 = c0.getFloatBlue();
+        const float r1 = c1.getFloatRed(), g1 = c1.getFloatGreen(), bl1 = c1.getFloatBlue();
+
+        // Continuous ribbon body strip
+        pushVert (verts, t0x, t0y, r0, g0, bl0, a0);
+        pushVert (verts, b0x, b0y, r0, g0, bl0, a0);
+        pushVert (verts, t1x, t1y, r1, g1, bl1, a1);
+        pushVert (verts, t1x, t1y, r1, g1, bl1, a1);
+        pushVert (verts, b0x, b0y, r0, g0, bl0, a0);
+        pushVert (verts, b1x, b1y, r1, g1, bl1, a1);
+
+        // Upper & lower smooth AA feather skirts
+        float ot0x = p0.x + m0x * outerHW, ot0y = p0.y + m0y * outerHW;
+        float ot1x = p1.x + m1x * outerHW, ot1y = p1.y + m1y * outerHW;
+        clampPt (ot0x, ot0y); clampPt (ot1x, ot1y);
+        pushVert (verts, ot0x, ot0y, r0, g0, bl0, 0.0f);
+        pushVert (verts, t0x,  t0y,  r0, g0, bl0, a0);
+        pushVert (verts, ot1x, ot1y, r1, g1, bl1, 0.0f);
+        pushVert (verts, ot1x, ot1y, r1, g1, bl1, 0.0f);
+        pushVert (verts, t0x,  t0y,  r0, g0, bl0, a0);
+        pushVert (verts, t1x,  t1y,  r1, g1, bl1, a1);
+
+        float ob0x = p0.x - m0x * outerHW, ob0y = p0.y - m0y * outerHW;
+        float ob1x = p1.x - m1x * outerHW, ob1y = p1.y - m1y * outerHW;
+        clampPt (ob0x, ob0y); clampPt (ob1x, ob1y);
+        pushVert (verts, b0x,  b0y,  r0, g0, bl0, a0);
+        pushVert (verts, ob0x, ob0y, r0, g0, bl0, 0.0f);
+        pushVert (verts, b1x,  b1y,  r1, g1, bl1, a1);
+        pushVert (verts, b1x,  b1y,  r1, g1, bl1, a1);
+        pushVert (verts, ob0x, ob0y, r0, g0, bl0, 0.0f);
+        pushVert (verts, ob1x, ob1y, r1, g1, bl1, 0.0f);
+    }
+}
+
+void WovenScopeModule::emitSeamGl (std::vector<float>& verts, const SeamBeamIR& sm,
+                                   const juce::Rectangle<float>& clipRect, bool needlePass) const
+{
+    if (! needlePass && ! sm.showGlow)
+        return;
+    if (needlePass && ! sm.showNeedle)
+        return;
+
+    const float topY = juce::jlimit (clipRect.getY(), clipRect.getBottom(), sm.topY);
+    const float botY = juce::jlimit (clipRect.getY(), clipRect.getBottom(), sm.botY);
+    if (botY - topY < 2.0f)
+        return;
+
+    const float midY = juce::jlimit (topY, botY, sm.midY);
+    const float yKnots[5] = {
+        topY,
+        topY + (midY - topY) * 0.48f,
+        midY,
+        midY + (botY - midY) * 0.52f,
+        botY
+    };
+
+    auto emitFeatheredSpindle = [&] (const float* xKnots, const float* xProfile, int xCount,
+                                     const float* yProfile, juce::Colour baseCol)
+    {
+        const float peakA = baseCol.getFloatAlpha();
+        if (peakA <= 0.003f)
+            return;
+
+        for (int r = 0; r < 4; ++r)
         {
-            px = juce::jlimit (clipRect.getX(), clipRect.getRight(), px);
-            py = juce::jlimit (clipRect.getY(), clipRect.getBottom(), py);
+            const float y0 = yKnots[r];
+            const float y1 = yKnots[r + 1];
+            if (y1 <= y0 + 0.01f)
+                continue;
+            const float ya0 = yProfile[r];
+            const float ya1 = yProfile[r + 1];
+
+            for (int c = 0; c < xCount - 1; ++c)
+            {
+                const float rx0 = xKnots[c];
+                const float rx1 = xKnots[c + 1];
+                const float cx0 = juce::jmax (clipRect.getX(), rx0);
+                const float cx1 = juce::jmin (clipRect.getRight(), rx1);
+                if (cx1 <= cx0 + 0.01f || rx1 <= rx0 + 1.0e-5f)
+                    continue;
+
+                const float t0 = (cx0 - rx0) / (rx1 - rx0);
+                const float t1 = (cx1 - rx0) / (rx1 - rx0);
+                const float xa0 = xProfile[c] + (xProfile[c + 1] - xProfile[c]) * t0;
+                const float xa1 = xProfile[c] + (xProfile[c + 1] - xProfile[c]) * t1;
+
+                pushGradQuad4 (verts, cx0, y0, y1, cx1, y0, y1,
+                               baseCol.withAlpha (peakA * xa0 * ya0),
+                               baseCol.withAlpha (peakA * xa0 * ya1),
+                               baseCol.withAlpha (peakA * xa1 * ya0),
+                               baseCol.withAlpha (peakA * xa1 * ya1));
+            }
+        }
+    };
+
+    // Pass A (behind main strands): wide horizontally-feathered & vertically-tapered optical glow veil
+    if (! needlePass)
+    {
+        const float gx[5] = {
+            sm.x - sm.glowHalfW,
+            sm.x - sm.glowHalfW * 0.30f,
+            sm.x,
+            sm.x + sm.glowHalfW * 0.30f,
+            sm.x + sm.glowHalfW
         };
+        constexpr float hx[5] = { 0.0f, 0.46f, 1.0f, 0.46f, 0.0f };
+        constexpr float vy[5] = { 0.0f, 0.80f, 1.0f, 0.80f, 0.0f };
+        emitFeatheredSpindle (gx, hx, 5, vy, sm.glowColour);
+        return;
+    }
 
-        float p0x = x0 + nx * coreHW, p0y = y0 + ny * coreHW;
-        float p1x = x0 - nx * coreHW, p1y = y0 - ny * coreHW;
-        float p2x = x1 + nx * coreHW, p2y = y1 + ny * coreHW;
-        float p3x = x1 - nx * coreHW, p3y = y1 - ny * coreHW;
-        clampPt (p0x, p0y); clampPt (p1x, p1y); clampPt (p2x, p2y); clampPt (p3x, p3y);
+    // Pass B (above strands at exact weave junction): crisp spindle-tapered Loom Head laser needle + focal glint
+    const float innerHW = juce::jmax (0.45f, sm.coreHalfW);
+    const float outerHW = innerHW + (renderIR_.greenScreenBg ? 0.25f : 0.95f);
+    const float nx[4] = {
+        sm.x - outerHW,
+        sm.x - innerHW,
+        sm.x + innerHW,
+        sm.x + outerHW
+    };
+    constexpr float hCore[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+    constexpr float vCore[5] = { 0.0f, 0.86f, 1.0f, 0.86f, 0.0f };
+    emitFeatheredSpindle (nx, hCore, 4, vCore, sm.coreColour);
 
-        pushVert (verts, p0x, p0y, cr, cg, cb, a0);
-        pushVert (verts, p1x, p1y, cr, cg, cb, a0);
-        pushVert (verts, p2x, p2y, cr, cg, cb, a1);
-        pushVert (verts, p2x, p2y, cr, cg, cb, a1);
-        pushVert (verts, p1x, p1y, cr, cg, cb, a0);
-        pushVert (verts, p3x, p3y, cr, cg, cb, a1);
-
-        float o0x = x0 + nx * outerHW, o0y = y0 + ny * outerHW;
-        float o2x = x1 + nx * outerHW, o2y = y1 + ny * outerHW;
-        clampPt (o0x, o0y); clampPt (o2x, o2y);
-        pushVert (verts, o0x, o0y, cr, cg, cb, 0.0f);
-        pushVert (verts, p0x, p0y, cr, cg, cb, a0);
-        pushVert (verts, o2x, o2y, cr, cg, cb, 0.0f);
-        pushVert (verts, o2x, o2y, cr, cg, cb, 0.0f);
-        pushVert (verts, p0x, p0y, cr, cg, cb, a0);
-        pushVert (verts, p2x, p2y, cr, cg, cb, a1);
-
-        float o1x = x0 - nx * outerHW, o1y = y0 - ny * outerHW;
-        float o3x = x1 - nx * outerHW, o3y = y1 - ny * outerHW;
-        clampPt (o1x, o1y); clampPt (o3x, o3y);
-        pushVert (verts, p1x, p1y, cr, cg, cb, a0);
-        pushVert (verts, o1x, o1y, cr, cg, cb, 0.0f);
-        pushVert (verts, p3x, p3y, cr, cg, cb, a1);
-        pushVert (verts, p3x, p3y, cr, cg, cb, a1);
-        pushVert (verts, o1x, o1y, cr, cg, cb, 0.0f);
-        pushVert (verts, o3x, o3y, cr, cg, cb, 0.0f);
+    if (! renderIR_.greenScreenBg && sm.glintColour.getFloatAlpha() > 0.01f)
+    {
+        const float glintW = innerHW + 4.0f + 4.0f * sm.energy;
+        const float glintH = juce::jmin ((botY - topY) * 0.38f, 7.0f + 9.0f * sm.energy);
+        const float gtY = juce::jmax (clipRect.getY(), midY - glintH);
+        const float gbY = juce::jmin (clipRect.getBottom(), midY + glintH);
+        const float glX = juce::jmax (clipRect.getX(), sm.x - glintW);
+        const float grX = juce::jmin (clipRect.getRight(), sm.x + glintW);
+        const float cx  = juce::jlimit (glX, grX, sm.x);
+        const auto  gc0 = sm.glintColour.withAlpha (0.0f);
+        const auto  gc1 = sm.glintColour;
+        if (cx > glX && midY > gtY)
+            pushGradQuad4 (verts, glX, gtY, midY, cx, gtY, midY, gc0, gc0, gc0, gc1);
+        if (grX > cx && midY > gtY)
+            pushGradQuad4 (verts, cx, gtY, midY, grX, gtY, midY, gc0, gc1, gc0, gc0);
+        if (cx > glX && gbY > midY)
+            pushGradQuad4 (verts, glX, midY, gbY, cx, midY, gbY, gc0, gc0, gc1, gc0);
+        if (grX > cx && gbY > midY)
+            pushGradQuad4 (verts, cx, midY, gbY, grX, midY, gbY, gc1, gc0, gc0, gc0);
     }
 }
 
@@ -2471,19 +3330,19 @@ void WovenScopeModule::buildGlSnapshot()
         return;
     }
 
-    const auto& geom  = renderIR_.geom;
-    const auto& clip  = geom.inner;
+    const auto& geom    = renderIR_.geom;
+    const auto& clip    = geom.inner;
     const float effGlow = renderIR_.effectiveGlow;
     auto& verts = snap->vertices;
 
-    // Accurate reservation avoids repeated reallocations and excessive RAM spikes
-    const size_t strandPasses = 1u + (effGlow > 0.02f ? 1u : 0u) + (renderIR_.showDarkHalo ? 1u : 0u);
+    // Generous pre-reservation avoids reallocations per frame
+    const size_t strandPasses = 2u + (effGlow > 0.02f ? 1u : 0u) + (renderIR_.showDarkHalo ? 1u : 0u);
     size_t strandSegsTotal = 0;
     for (int si = 0; si < renderIR_.activeStrands; ++si)
         if (renderIR_.strands[(size_t) si].pts.size() > 1)
             strandSegsTotal += renderIR_.strands[(size_t) si].pts.size() - 1;
-    const size_t histReserve = renderIR_.bars.size() * 144u + renderIR_.solidCols.size() * 216u;
-    verts.reserve (histReserve + strandSegsTotal * 108u * strandPasses + 1024u);
+    const size_t histReserve = renderIR_.bars.size() * 324u + renderIR_.solidCols.size() * 432u;
+    verts.reserve (histReserve + strandSegsTotal * 108u * strandPasses + 2048u);
 
     // 1. Background well (FBO is only auto-cleared in transparent mode, so always fill opaque/green modes)
     if (renderIR_.greenScreenBg)
@@ -2498,12 +3357,12 @@ void WovenScopeModule::buildGlSnapshot()
             appendWellFrame (verts, canvas, renderIR_.bgColour);
     }
 
-    // 2. Optional reference grid (pass opaque/full-strength colours: appendGridLine applies SkinTokens grid alpha)
+    // 2. Optional reference grid (studio colormaps get cohesive palette-tinted grid)
     if (showGrid && ! renderIR_.greenScreenBg)
     {
         const auto& tokens = PinkXP::getSkinTokens();
         if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
-            && ! renderIR_.useOledBg && ! renderIR_.transparentBg)
+            && ! renderIR_.useDarkCanvas && ! renderIR_.transparentBg)
         {
             const auto dot = PinkXP::pink200.withAlpha (0.35f);
             constexpr int dotStep = 8;
@@ -2513,12 +3372,8 @@ void WovenScopeModule::buildGlSnapshot()
                     appendClampedQuad (verts, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot, clip);
         }
 
-        const auto majorCol = renderIR_.useOledBg
-                                  ? resolveOledBaseColour().withAlpha (0.95f)
-                                  : PinkXP::pink400;
-        const auto minorCol = renderIR_.useOledBg
-                                  ? resolveOledBaseColour().withAlpha (0.75f)
-                                  : PinkXP::pink300;
+        const auto majorCol = renderIR_.gridMajorColour;
+        const auto minorCol = renderIR_.gridMinorColour;
 
         appendGridLine (verts, clip.getX(), geom.midY, clip.getRight(), geom.midY, true, majorCol);
         appendGridLine (verts, clip.getX(), geom.midY - geom.halfH * 0.5f,
@@ -2544,7 +3399,7 @@ void WovenScopeModule::buildGlSnapshot()
                            renderIR_.baselineColour.withAlpha (renderIR_.baselineAlpha * 0.45f), clip);
     }
 
-    // 3. History rendering (Solid uses continuous strip; Bars uses rigid integer-aligned quads)
+    // 3. History rendering (Solid uses continuous vertical-gradient strip + ridge; Bars uses rigid integer-aligned gradient columns)
     if (! renderIR_.solidCols.empty())
     {
         emitSolidHistoryGl (verts, clip, effGlow);
@@ -2561,7 +3416,7 @@ void WovenScopeModule::buildGlSnapshot()
         if (effGlow > 0.02f)
         {
             // Keep horizontal glow pad modest so neighbouring bars do not cross-stack and flicker
-            const float barGlowPadX = 0.75f + 0.75f * effGlow;
+            const float barGlowPadX = 0.65f + 0.65f * effGlow;
             const float barGlowPadY = 2.0f + 3.5f * effGlow;
             const float barGlowA    = 0.20f * effGlow;
             for (const auto& b : renderIR_.bars)
@@ -2573,7 +3428,7 @@ void WovenScopeModule::buildGlSnapshot()
                 const float gr = b.glowColour.getFloatRed();
                 const float gg = b.glowColour.getFloatGreen();
                 const float gb = b.glowColour.getFloatBlue();
-                const float ga = barGlowA * b.alpha;
+                const float ga = barGlowA * b.alpha * (0.65f + 0.35f * b.energy);
                 const float ty = juce::jmax (clip.getY(), b.topY - barGlowPadY);
                 const float by = juce::jmin (clip.getBottom(), b.botY + barGlowPadY);
                 pushVGradQuad (verts, gx0, ty, b.topY, gx1, ty, b.topY, gr, gg, gb, 0.0f, ga, gr, gg, gb, 0.0f, ga);
@@ -2582,54 +3437,90 @@ void WovenScopeModule::buildGlSnapshot()
             }
         }
 
+        const float midY = geom.midY;
         for (const auto& b : renderIR_.bars)
         {
-            appendClampedQuad (verts, b.x, b.topY, b.x + b.w, b.botY, b.colour.withAlpha (b.alpha), clip);
+            const float lx = juce::jmax (clip.getX(), b.x);
+            const float rx = juce::jmin (clip.getRight(), b.x + b.w);
+            const float ty = juce::jmax (clip.getY(), b.topY);
+            const float by = juce::jmin (clip.getBottom(), b.botY);
+            if (rx <= lx || by <= ty)
+                continue;
+
+            const auto peakC = b.peakColour.withAlpha (b.alpha);
+            const auto baseC = b.baseColour.withAlpha (b.alpha * 0.92f);
+
+            if (ty < midY - 0.5f && by > midY + 0.5f)
+            {
+                pushGradQuad4 (verts, lx, ty, midY, rx, ty, midY, peakC, baseC, peakC, baseC);
+                pushGradQuad4 (verts, lx, midY, by, rx, midY, by, baseC, peakC, baseC, peakC);
+            }
+            else if (std::abs (ty - midY) >= std::abs (by - midY))
+            {
+                pushGradQuad4 (verts, lx, ty, by, rx, ty, by, peakC, baseC, peakC, baseC);
+            }
+            else
+            {
+                pushGradQuad4 (verts, lx, ty, by, rx, ty, by, baseC, peakC, baseC, peakC);
+            }
+
+            // Crisp luminous peak tip cap on energetic columns
+            if (b.energy > 0.16f && (by - ty) >= 5.0f)
+            {
+                const float capA = clamp01 (b.alpha * smoothstep (0.16f, 0.72f, b.energy) * 0.78f);
+                const float capH = 1.6f;
+                const auto capHi = b.tipColour.withAlpha (capA);
+                const auto capLo = b.tipColour.withAlpha (capA * 0.25f);
+                if (ty < midY - 2.0f)
+                {
+                    const float cBot = juce::jmin (midY, ty + capH);
+                    pushGradQuad4 (verts, lx, ty, cBot, rx, ty, cBot, capHi, capLo, capHi, capLo);
+                }
+                if (by > midY + 2.0f)
+                {
+                    const float cTop = juce::jmax (midY, by - capH);
+                    pushGradQuad4 (verts, lx, cTop, by, rx, cTop, by, capLo, capHi, capLo, capHi);
+                }
+            }
+
             if (b.hasRms)
-                appendClampedQuad (verts, b.x, b.rmsTopY, b.x + b.w, b.rmsBotY,
-                                   b.coreColour.withAlpha (clamp01 (b.alpha * 0.92f)), clip);
+                appendClampedQuad (verts, lx, b.rmsTopY, rx, b.rmsBotY,
+                                   b.coreColour.withAlpha (clamp01 (b.alpha * 0.65f)), clip);
         }
     }
 
-    // 4. Woven strands dark halo & glow passes
+    // 4. Woven strands dark halo & bloom glow passes
     if (renderIR_.showDarkHalo)
     {
         for (int si = 0; si < renderIR_.activeStrands; ++si)
-            emitStrandGl (verts, renderIR_.strands[(size_t) si], false, true, clip);
+            emitStrandGl (verts, renderIR_.strands[(size_t) si], StrandPass::halo, clip);
     }
 
     if (effGlow > 0.02f)
     {
         for (int si = 0; si < renderIR_.activeStrands; ++si)
-            emitStrandGl (verts, renderIR_.strands[(size_t) si], true, false, clip);
+            emitStrandGl (verts, renderIR_.strands[(size_t) si], StrandPass::glow, clip);
     }
 
-    // 5. Seam Glow & Loom Head beam
-    if (renderIR_.seam.showGlow)
-    {
-        const auto& sm = renderIR_.seam;
-        appendClampedQuad (verts, sm.x - sm.glowHalfW, sm.topY, sm.x + sm.glowHalfW, sm.botY,
-                           sm.glowColour, clip);
-        appendClampedQuad (verts, sm.x - sm.glowHalfW * 0.4f, sm.topY, sm.x + sm.glowHalfW * 0.4f, sm.botY,
-                           sm.glowColour.withMultipliedAlpha (1.25f), clip);
-    }
-    if (renderIR_.seam.showNeedle)
-    {
-        const auto& sm = renderIR_.seam;
-        appendClampedQuad (verts, sm.x - sm.coreHalfW, sm.topY, sm.x + sm.coreHalfW, sm.botY,
-                           sm.coreColour, clip);
-    }
+    // 5. Spindle-tapered feathered Seam Glow (behind main strands)
+    emitSeamGl (verts, renderIR_.seam, clip, false);
 
-    // 6. Woven strands (main crisp pass, back-to-front)
+    // 6. Woven strands: main per-vertex energy ribbon + crisp optical core filament (back-to-front)
     for (int si = 0; si < renderIR_.activeStrands; ++si)
-        emitStrandGl (verts, renderIR_.strands[(size_t) si], false, false, clip);
+    {
+        const auto& st = renderIR_.strands[(size_t) si];
+        emitStrandGl (verts, st, StrandPass::body, clip);
+        if (st.coreAlpha > 0.01f)
+            emitStrandGl (verts, st, StrandPass::core, clip);
+    }
+
+    // 7. Crisp Loom Head laser shuttle needle + focal glint (above weave junction)
+    emitSeamGl (verts, renderIR_.seam, clip, true);
 
     // Subtle drag feedback indicator when hovering/dragging the seam
     if (hoveringSeam || draggingSeam)
     {
-        const auto hintCol = renderIR_.useOledBg
-                                 ? juce::Colours::white.withAlpha (draggingSeam ? 0.72f : 0.42f)
-                                 : PinkXP::ink.withAlpha (draggingSeam ? 0.65f : 0.35f);
+        const auto hintCol = renderIR_.hintColour.withAlpha (draggingSeam ? 0.72f : 0.42f);
         appendClampedQuad (verts, geom.splitX - 0.75f, clip.getY() + 2.0f,
                            geom.splitX + 0.75f, clip.getBottom() - 2.0f, hintCol, clip);
     }
@@ -2681,17 +3572,17 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     juce::Graphics::ScopedSaveState clipGuard (g);
     g.reduceClipRegion (clip.toNearestInt());
 
-    // Reference grid (matches GL path using SkinTokens grid alpha)
+    // Reference grid (matches GL path using SkinTokens grid alpha + palette tint)
     if (showGrid && ! greenScreen)
     {
         const auto& tokens = PinkXP::getSkinTokens();
         const float majA = juce::jmax (0.24f, tokens.gridMajorAlpha);
         const float minA = juce::jmax (0.15f, tokens.gridMinorAlpha);
-        const auto majorCol = (renderIR_.useOledBg ? resolveOledBaseColour() : PinkXP::pink400).withAlpha (majA);
-        const auto minorCol = (renderIR_.useOledBg ? resolveOledBaseColour() : PinkXP::pink300).withAlpha (minA);
+        const auto majorCol = renderIR_.gridMajorColour.withAlpha (majA);
+        const auto minorCol = renderIR_.gridMinorColour.withAlpha (minA);
 
         if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
-            && ! renderIR_.useOledBg && ! transparent)
+            && ! renderIR_.useDarkCanvas && ! transparent)
         {
             g.setColour (PinkXP::pink200.withAlpha (0.35f));
             constexpr int dotStep = 8;
@@ -2727,38 +3618,53 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         g.fillRect (clip.getX(), geom.midY - 0.5f, clip.getWidth(), 1.0f);
     }
 
-    auto drawStrandCpu = [&] (const StrandIR& st, bool glowPass, bool haloPass)
+    auto drawStrandCpu = [&] (const StrandIR& st, StrandPass pass)
     {
         const int n = (int) st.pts.size();
         if (n < 2)
             return;
 
-        juce::Colour baseCol;
-        float strokeW = st.width;
-        if (haloPass)
+        float baseAlpha = 0.0f;
+        float strokeW   = st.width;
+        if (pass == StrandPass::halo)
         {
-            baseCol = juce::Colours::black.withAlpha (0.36f * st.alpha);
-            strokeW = st.width + 4.2f;
+            baseAlpha = 0.36f * st.alpha;
+            strokeW   = st.width + 4.2f;
         }
-        else if (glowPass)
+        else if (pass == StrandPass::glow)
         {
-            baseCol = st.glowColour.withAlpha (clamp01 (0.18f * renderIR_.effectiveGlow * st.alpha));
-            strokeW = st.glowWidth;
+            baseAlpha = clamp01 (0.18f * renderIR_.effectiveGlow * st.alpha);
+            strokeW   = st.glowWidth;
+        }
+        else if (pass == StrandPass::core)
+        {
+            if (st.coreAlpha <= 0.01f)
+                return;
+            baseAlpha = clamp01 (st.alpha * st.coreAlpha);
+            strokeW   = juce::jmax (0.85f, st.width * 0.42f);
         }
         else
         {
-            baseCol = st.colour.withAlpha (st.alpha);
-            strokeW = st.width;
+            baseAlpha = st.alpha;
+            strokeW   = st.width;
         }
 
-        if (baseCol.getFloatAlpha() <= 0.004f)
+        if (baseAlpha <= 0.004f)
             return;
 
-        constexpr int kChunk = 8;
+        constexpr int kChunk = 6;
         for (int i = 0; i < n - 1; i += kChunk)
         {
             const int end = juce::jmin (n - 1, i + kChunk);
-            const float avgA = 0.5f * (st.pts[(size_t) i].a + st.pts[(size_t) end].a);
+            float avgA = 0.0f, avgE = 0.0f;
+            const int cnt = end - i + 1;
+            for (int k = i; k <= end; ++k)
+            {
+                avgA += st.pts[(size_t) k].a;
+                avgE += st.pts[(size_t) k].energy;
+            }
+            avgA /= (float) cnt;
+            avgE /= (float) cnt;
             if (avgA <= 0.005f)
                 continue;
 
@@ -2767,7 +3673,19 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
             for (int k = i + 1; k <= end; ++k)
                 path.lineTo (st.pts[(size_t) k].x, st.pts[(size_t) k].y);
 
-            g.setColour (baseCol.withMultipliedAlpha (avgA));
+            juce::Colour col;
+            if (pass == StrandPass::halo)
+                col = juce::Colours::black.withAlpha (clamp01 (baseAlpha * avgA));
+            else if (pass == StrandPass::glow)
+                col = st.glowColour.interpolatedWith (st.highColour, 0.35f * avgE)
+                                   .withAlpha (clamp01 (baseAlpha * avgA * (0.72f + 0.36f * avgE)));
+            else if (pass == StrandPass::core)
+                col = st.coreColour.withAlpha (clamp01 (baseAlpha * avgA * (0.44f + 0.56f * avgE)));
+            else
+                col = st.lowColour.interpolatedWith (st.highColour, avgE)
+                                  .withAlpha (clamp01 (baseAlpha * avgA));
+
+            g.setColour (col);
             g.strokePath (path, juce::PathStrokeType (strokeW,
                                                       juce::PathStrokeType::curved,
                                                       juce::PathStrokeType::rounded));
@@ -2776,22 +3694,29 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
 
     const float effGlow = renderIR_.effectiveGlow;
 
-    // History rendering (CPU mirrors GL seamless solid strip & rigid bars)
+    // History rendering (CPU mirrors GL vertical-gradient Solid + ridge contour & gradient Bars)
     if (! renderIR_.solidCols.empty())
     {
         const auto& cols = renderIR_.solidCols;
         const int n = (int) cols.size();
-        constexpr int kChunk = 12;
+        constexpr int kChunk = 3; // Fine slices eliminate vertical colour banding on steep drum transients
 
         auto drawSolidChunk = [&] (int i0, int i1, float expandY, juce::Colour colOverride,
-                                   bool useOverride, float alphaMul, bool rmsOnly)
+                                   bool useOverride, float alphaMul, bool rmsOnly, bool useVGrad)
         {
             juce::Path p;
+            float minY = geom.midY, maxY = geom.midY;
             p.startNewSubPath (cols[(size_t) i0].x,
                                (rmsOnly ? cols[(size_t) i0].rmsTopY : cols[(size_t) i0].topY) - expandY);
-            for (int k = i0 + 1; k <= i1; ++k)
-                p.lineTo (cols[(size_t) k].x,
-                          (rmsOnly ? cols[(size_t) k].rmsTopY : cols[(size_t) k].topY) - expandY);
+            for (int k = i0; k <= i1; ++k)
+            {
+                const float ty = (rmsOnly ? cols[(size_t) k].rmsTopY : cols[(size_t) k].topY) - expandY;
+                const float by = (rmsOnly ? cols[(size_t) k].rmsBotY : cols[(size_t) k].botY) + expandY;
+                if (k > i0)
+                    p.lineTo (cols[(size_t) k].x, ty);
+                if (ty < minY) minY = ty;
+                if (by > maxY) maxY = by;
+            }
             for (int k = i1; k >= i0; --k)
                 p.lineTo (cols[(size_t) k].x,
                           (rmsOnly ? cols[(size_t) k].rmsBotY : cols[(size_t) k].botY) + expandY);
@@ -2811,9 +3736,31 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
             const float avgA = (cntA > 0 ? (sumA / (float) cntA) : 0.0f) * alphaMul;
             if (avgA <= 0.005f)
                 return;
-            const auto base = useOverride ? colOverride
-                                          : (rmsOnly ? cols[(size_t) mid].coreColour : cols[(size_t) mid].colour);
-            g.setColour (base.withAlpha (clamp01 (avgA)));
+
+            if (rmsOnly && (maxY - minY) > 2.0f)
+            {
+                const auto& mc = cols[(size_t) mid];
+                const float midFrac = clamp01 ((geom.midY - minY) / (maxY - minY));
+                juce::ColourGradient grad (mc.coreColour.withAlpha (0.0f), 0.0f, minY,
+                                           mc.coreColour.withAlpha (0.0f), 0.0f, maxY, false);
+                grad.addColour (midFrac, mc.coreColour.withAlpha (clamp01 (avgA)));
+                g.setGradientFill (grad);
+            }
+            else if (useVGrad && (maxY - minY) > 2.0f)
+            {
+                const auto& mc = cols[(size_t) mid];
+                const float midFrac = clamp01 ((geom.midY - minY) / (maxY - minY));
+                juce::ColourGradient grad (mc.peakColour.withAlpha (clamp01 (avgA)), 0.0f, minY,
+                                           mc.peakColour.withAlpha (clamp01 (avgA)), 0.0f, maxY, false);
+                grad.addColour (midFrac, mc.baseColour.withAlpha (clamp01 (avgA * 0.90f)));
+                g.setGradientFill (grad);
+            }
+            else
+            {
+                const auto base = useOverride ? colOverride
+                                              : (rmsOnly ? cols[(size_t) mid].coreColour : cols[(size_t) mid].peakColour);
+                g.setColour (base.withAlpha (clamp01 (avgA)));
+            }
             g.fillPath (p);
         };
 
@@ -2831,12 +3778,32 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
                 continue;
 
             if (renderIR_.showDarkHalo)
-                drawSolidChunk (i, end, 2.4f, juce::Colours::black, true, 0.34f, false);
+                drawSolidChunk (i, end, 2.4f, juce::Colours::black, true, 0.34f, false, false);
             if (effGlow > 0.02f)
-                drawSolidChunk (i, end, 2.5f + 4.0f * effGlow, {}, false, 0.22f * effGlow, false);
-            drawSolidChunk (i, end, 0.0f, {}, false, 1.0f, false);
+                drawSolidChunk (i, end, 2.5f + 4.2f * effGlow, {}, false, 0.22f * effGlow, false, false);
+            drawSolidChunk (i, end, 0.0f, {}, false, 1.0f, false, true);
             if (showRms && anyRms)
-                drawSolidChunk (i, end, 0.0f, {}, false, 0.92f, true);
+                drawSolidChunk (i, end, 0.0f, {}, false, 0.42f, true, false);
+
+            // Crisp luminous ridge contour along top & bottom envelope
+            const int mid = (i + end) / 2;
+            const auto& mc = cols[(size_t) mid];
+            const float ridgeA = clamp01 (mc.alpha * (0.44f + 0.54f * mc.energy));
+            if (ridgeA > 0.01f)
+            {
+                juce::Path topRidge, botRidge;
+                topRidge.startNewSubPath (cols[(size_t) i].x, cols[(size_t) i].topY);
+                botRidge.startNewSubPath (cols[(size_t) i].x, cols[(size_t) i].botY);
+                for (int k = i + 1; k <= end; ++k)
+                {
+                    topRidge.lineTo (cols[(size_t) k].x, cols[(size_t) k].topY);
+                    botRidge.lineTo (cols[(size_t) k].x, cols[(size_t) k].botY);
+                }
+                g.setColour (mc.contourColour.withAlpha (ridgeA));
+                const juce::PathStrokeType stroke (1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+                g.strokePath (topRidge, stroke);
+                g.strokePath (botRidge, stroke);
+            }
         }
     }
     else if (! renderIR_.bars.empty())
@@ -2851,22 +3818,45 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
         }
         if (effGlow > 0.02f)
         {
-            const float padX = 0.75f + 0.75f * effGlow;
+            const float padX = 0.65f + 0.65f * effGlow;
             const float padY = 2.0f + 3.5f * effGlow;
             const float ga   = 0.16f * effGlow;
             for (const auto& b : renderIR_.bars)
             {
-                g.setColour (b.glowColour.withAlpha (ga * b.alpha));
+                g.setColour (b.glowColour.withAlpha (ga * b.alpha * (0.65f + 0.35f * b.energy)));
                 g.fillRect (b.x - padX, b.topY - padY, b.w + padX * 2.0f, (b.botY - b.topY) + padY * 2.0f);
             }
         }
         for (const auto& b : renderIR_.bars)
         {
-            g.setColour (b.colour.withAlpha (b.alpha));
-            g.fillRect (b.x, b.topY, b.w, b.botY - b.topY);
+            const float h = b.botY - b.topY;
+            if (h > 2.5f && b.topY < geom.midY && b.botY > geom.midY)
+            {
+                const float midFrac = clamp01 ((geom.midY - b.topY) / h);
+                juce::ColourGradient grad (b.peakColour.withAlpha (b.alpha), b.x, b.topY,
+                                           b.peakColour.withAlpha (b.alpha), b.x, b.botY, false);
+                grad.addColour (midFrac, b.baseColour.withAlpha (b.alpha * 0.92f));
+                g.setGradientFill (grad);
+            }
+            else
+            {
+                g.setColour (b.peakColour.withAlpha (b.alpha));
+            }
+            g.fillRect (b.x, b.topY, b.w, h);
+
+            if (b.energy > 0.16f && h >= 5.0f)
+            {
+                const float capA = clamp01 (b.alpha * smoothstep (0.16f, 0.72f, b.energy) * 0.72f);
+                g.setColour (b.tipColour.withAlpha (capA));
+                if (b.topY < geom.midY - 2.0f)
+                    g.fillRect (b.x, b.topY, b.w, 1.5f);
+                if (b.botY > geom.midY + 2.0f)
+                    g.fillRect (b.x, b.botY - 1.5f, b.w, 1.5f);
+            }
+
             if (b.hasRms)
             {
-                g.setColour (b.coreColour.withAlpha (clamp01 (b.alpha * 0.92f)));
+                g.setColour (b.coreColour.withAlpha (clamp01 (b.alpha * 0.65f)));
                 g.fillRect (b.x, b.rmsTopY, b.w, b.rmsBotY - b.rmsTopY);
             }
         }
@@ -2876,42 +3866,75 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     if (renderIR_.showDarkHalo)
     {
         for (int si = 0; si < renderIR_.activeStrands; ++si)
-            drawStrandCpu (renderIR_.strands[(size_t) si], false, true);
+            drawStrandCpu (renderIR_.strands[(size_t) si], StrandPass::halo);
     }
 
     if (effGlow > 0.02f)
     {
         for (int si = 0; si < renderIR_.activeStrands; ++si)
-            drawStrandCpu (renderIR_.strands[(size_t) si], true, false);
+            drawStrandCpu (renderIR_.strands[(size_t) si], StrandPass::glow);
     }
 
-    // Seam glow & Loom Head
+    // Spindle-tapered feathered Seam glow (behind main strands)
     if (renderIR_.seam.showGlow)
     {
         const auto& sm = renderIR_.seam;
-        g.setColour (sm.glowColour);
-        g.fillRect (sm.x - sm.glowHalfW, sm.topY, sm.glowHalfW * 2.0f, sm.botY - sm.topY);
-        g.setColour (sm.glowColour.withMultipliedAlpha (1.25f));
-        g.fillRect (sm.x - sm.glowHalfW * 0.4f, sm.topY, sm.glowHalfW * 0.8f, sm.botY - sm.topY);
+        const float span = sm.botY - sm.topY;
+        if (span >= 2.0f)
+        {
+            const float peakA = sm.glowColour.getFloatAlpha();
+            constexpr int kBands = 6;
+            for (int bi = 0; bi < kBands; ++bi)
+            {
+                const float u0 = (float) bi / (float) kBands;
+                const float u1 = (float) (bi + 1) / (float) kBands;
+                const float uc = 0.5f * (u0 + u1);
+                const float taper = std::sin (uc * juce::MathConstants<float>::pi);
+                const float by0 = sm.topY + u0 * span;
+                const float by1 = sm.topY + u1 * span;
+                const auto  c0  = sm.glowColour.withAlpha (0.0f);
+                const auto  cMid = sm.glowColour.withAlpha (peakA * taper);
+                juce::ColourGradient hg (c0, sm.x - sm.glowHalfW, by0,
+                                         c0, sm.x + sm.glowHalfW, by0, false);
+                hg.addColour (0.35, sm.glowColour.withAlpha (peakA * taper * 0.46f));
+                hg.addColour (0.50, cMid);
+                hg.addColour (0.65, sm.glowColour.withAlpha (peakA * taper * 0.46f));
+                g.setGradientFill (hg);
+                g.fillRect (sm.x - sm.glowHalfW, by0, sm.glowHalfW * 2.0f, (by1 - by0) + 0.5f);
+            }
+        }
     }
+
+    // Main woven strands + crisp optical core filament
+    for (int si = 0; si < renderIR_.activeStrands; ++si)
+    {
+        const auto& st = renderIR_.strands[(size_t) si];
+        drawStrandCpu (st, StrandPass::body);
+        if (st.coreAlpha > 0.01f)
+            drawStrandCpu (st, StrandPass::core);
+    }
+
+    // Crisp tapered Loom Head needle (above weave junction)
     if (renderIR_.seam.showNeedle)
     {
         const auto& sm = renderIR_.seam;
-        g.setColour (sm.coreColour);
-        g.fillRect (sm.x - sm.coreHalfW, sm.topY, sm.coreHalfW * 2.0f, sm.botY - sm.topY);
+        const float span = sm.botY - sm.topY;
+        if (span >= 2.0f)
+        {
+            juce::ColourGradient vg (sm.coreColour.withAlpha (0.0f), sm.x, sm.topY,
+                                     sm.coreColour.withAlpha (0.0f), sm.x, sm.botY, false);
+            vg.addColour (0.24, sm.coreColour.withMultipliedAlpha (0.86f));
+            vg.addColour (0.50, sm.coreColour);
+            vg.addColour (0.76, sm.coreColour.withMultipliedAlpha (0.86f));
+            g.setGradientFill (vg);
+            g.fillRect (sm.x - sm.coreHalfW, sm.topY, sm.coreHalfW * 2.0f, span);
+        }
     }
-
-    // Main woven strands
-    for (int si = 0; si < renderIR_.activeStrands; ++si)
-        drawStrandCpu (renderIR_.strands[(size_t) si], false, false);
 
     // Seam drag feedback line
     if (hoveringSeam || draggingSeam)
     {
-        const auto hintCol = renderIR_.useOledBg
-                                 ? juce::Colours::white.withAlpha (draggingSeam ? 0.72f : 0.42f)
-                                 : PinkXP::ink.withAlpha (draggingSeam ? 0.65f : 0.35f);
-        g.setColour (hintCol);
+        g.setColour (renderIR_.hintColour.withAlpha (draggingSeam ? 0.72f : 0.42f));
         g.fillRect (geom.splitX - 0.75f, clip.getY() + 2.0f, 1.5f, clip.getHeight() - 4.0f);
     }
 }

@@ -1179,6 +1179,8 @@ public:
     // ==================================================================
     juce::Rectangle<int> getCanvasArea()  const;
     juce::Rectangle<int> getToolbarArea() const;
+    // 判定 workspace 局部坐标点是否落在底部工具栏或其附属展开浮层（More 溢出条 / Gain 滑条 / 内嵌调色面板）内
+    bool isPointInToolbarOverlay (juce::Point<int> wsLocal) const noexcept;
 
     // ======================================================
     // Toybox（v3.0.0）画布 / 工具栏接入

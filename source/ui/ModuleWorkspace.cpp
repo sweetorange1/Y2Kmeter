@@ -1431,6 +1431,27 @@ juce::Rectangle<int> ModuleWorkspace::getToolbarArea() const
     return r.removeFromBottom(PinkXP::ui(toolbarHeight));
 }
 
+bool ModuleWorkspace::isPointInToolbarOverlay (juce::Point<int> wsLocal) const noexcept
+{
+    const auto tb = getToolbarArea();
+    if (! tb.isEmpty() && tb.contains (wsLocal))
+        return true;
+
+    if (toolbarOverflowExpanded && ! toolbarOverflowPanelBounds.isEmpty()
+        && toolbarOverflowPanelBounds.contains (wsLocal))
+        return true;
+
+    if (gainPopupVisible && gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible()
+        && gainPopupBackdrop->getBounds().contains (wsLocal))
+        return true;
+
+    if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating()
+        && palettePanel->getBounds().contains (wsLocal))
+        return true;
+
+    return false;
+}
+
 // ----------------------------------------------------------
 // 调色面板定位（调色板重构 · 小窗口适配）
 //

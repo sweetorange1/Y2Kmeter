@@ -831,6 +831,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/GlOpacityPass.h
   source/ui/BackdropMenuWidgets.h
   source/ui/WindowClickThrough.h
+  source/ui/WindowsFullScreenGuard.h
   source/standalone/WasapiLoopbackCapture.h
   source/standalone/WasapiLoopbackCapture.cpp
   # 定向程序音频采集（Application Audio Capture）的目标枚举：
@@ -1643,6 +1644,19 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_perf_pacing_test COMMAND Y2Kmeter_perf_pacing_test)
 
+# ==========================================================
+# Windows 伪全屏防 FSO 护栏 & 满屏 Hide 浮现状态机单测（纯 C++17，不链接 JUCE）
+# ==========================================================
+add_executable(Y2Kmeter_win_fullscreen_guard_test
+  tests/win_fullscreen_guard_test.cpp
+)
+target_compile_features(Y2Kmeter_win_fullscreen_guard_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_win_fullscreen_guard_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+  target_compile_options(Y2Kmeter_win_fullscreen_guard_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_win_fullscreen_guard_test COMMAND Y2Kmeter_win_fullscreen_guard_test)
+
 add_executable(Y2Kmeter_background_state_test tests/background_state_test.cpp)
 target_compile_features(Y2Kmeter_background_state_test PRIVATE cxx_std_17)
 target_include_directories(Y2Kmeter_background_state_test PRIVATE
@@ -1654,6 +1668,18 @@ if (MSVC)
   target_compile_options(Y2Kmeter_background_state_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_background_state_test COMMAND Y2Kmeter_background_state_test)
+
+add_executable(Y2Kmeter_woven_scope_test tests/woven_scope_test.cpp)
+target_compile_features(Y2Kmeter_woven_scope_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_woven_scope_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_woven_scope_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_woven_scope_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_woven_scope_test COMMAND Y2Kmeter_woven_scope_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

@@ -41,6 +41,7 @@
 #include "source/ui/toys/GlToyRenderer.h"
 #include "source/ui/GlOpacityPass.h"
 #include "source/ui/WindowClickThrough.h"
+#include "source/ui/WindowsFullScreenGuard.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
@@ -377,6 +378,53 @@ namespace {
             return false;
 
         return y2kFillMonitorPx (MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST), out);
+    }
+
+    inline y2k::winfs::RectPx y2kToWinFsRect (juce::Rectangle<int> r) noexcept
+    {
+        return { r.getX(), r.getY(), r.getWidth(), r.getHeight() };
+    }
+
+    inline juce::Rectangle<int> y2kFromWinFsRect (y2k::winfs::RectPx r) noexcept
+    {
+        return { r.x, r.y, r.w, r.h };
+    }
+
+    // 计算 Windows 伪全屏的安全物理目标矩形（始终保持假全屏 / DWM 合成态）：
+    //   · 任务栏常显时 mon.work < mon.total → 零 IPC，直接返回 mon.work；
+    //   · 自动隐藏任务栏或无任务栏副屏导致 mon.work 覆盖 mon.total 时，沿隐藏任务栏所在边
+    //     （默认底边）让出 1 物理像素，在所有背景模式下彻底规避 FSO / Direct Flip 黑屏与弹窗被压。
+    juce::Rectangle<int> y2kComputeSafePseudoFullScreenRectPx (const Y2KMonitorPx& mon) noexcept
+    {
+        const auto work  = y2kToWinFsRect (mon.work);
+        const auto total = y2kToWinFsRect (mon.total);
+        if (work.isEmpty())
+            return {};
+        if (! y2k::winfs::rectCoversMonitor (work, total))
+            return mon.work;
+
+        const auto edge = y2k::winfs::detectAutoHideTaskbarEdgePx (total);
+        return y2kFromWinFsRect (y2k::winfs::computeSafePseudoFullScreenRect (work, total, edge));
+    }
+
+    juce::Rectangle<int> y2kAvoidTrueFullScreenRectPx (juce::Rectangle<int> rectPx,
+                                                       const Y2KMonitorPx& mon) noexcept
+    {
+        const auto rect  = y2kToWinFsRect (rectPx);
+        const auto total = y2kToWinFsRect (mon.total);
+        if (! y2k::winfs::rectCoversMonitor (rect, total))
+            return rectPx;
+
+        const auto edge = y2k::winfs::detectAutoHideTaskbarEdgePx (total);
+        return y2kFromWinFsRect (y2k::winfs::avoidTrueFullScreenRect (rect, total, edge));
+    }
+
+    void y2kReapplyDwmTransparencyIfActive (juce::Component* window) noexcept
+    {
+        if (! PinkXP::isTransparentBackdrop())
+            return;
+        if (const HWND hwnd = y2kGetWindowHwnd (window))
+            y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
     }
 
     // 调试用屏幕尺寸模拟（Y2KM_SIMULATE_SCREEN）开着时，跳过所有物理像素定位，
@@ -1390,6 +1438,12 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         setOpaque (true);
     if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
     {
+        if (wantTransparent && ! y2kScreenSimulationActive())
+        {
+            if (y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd) && pseudoFullScreen_)
+                pseudoFullScreenRectPx_ = y2kGetWindowRectPx (this);
+        }
+
         if (wantClickThrough != clickThroughApplied_)
         {
             y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
@@ -1917,7 +1971,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         return;
     }
    #else
-    juce::ignoreUnused (fromBackdrop);
+    // L 锁定：禁止浮窗进入伪全屏，但允许从伪全屏退出还原（与主窗口一致）
+    if (floatingLockLimitsValid_ && ! pseudoFullScreen_ && ! fromBackdrop)
+        return;
    #endif
 
     if (! pseudoFullScreen_)
@@ -1925,12 +1981,18 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         preFullScreenBounds_ = getBounds();
 
        #if JUCE_WINDOWS
+        preFullScreenRectPx_ = y2kGetWindowRectPx (this);
         Y2KMonitorPx monPx;
         if (! y2kScreenSimulationActive()
              && y2kGetMonitorPxForWindow (this, monPx)
              && ! monPx.work.isEmpty())
         {
-            y2kMoveWindowToRectPx (this, monPx.work);
+            const auto targetRect = y2kComputeSafePseudoFullScreenRectPx (monPx);
+            y2kMoveWindowToRectPx (this, targetRect);
+            y2kReapplyDwmTransparencyIfActive (this);
+            pseudoFullScreenRectPx_ = targetRect;
+            pseudoFullScreenWorkPx_ = monPx.work;
+            pseudoFullScreenEdgeCheckTicks_ = 0;
             pseudoFullScreen_ = true;
             triggerAsyncUpdate();
             return;
@@ -1939,19 +2001,126 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
 
         if (auto* display = juce::Desktop::getInstance().getDisplays()
                                 .getDisplayForPoint (getScreenBounds().getCentre()))
-            setBounds (display->userArea);
+        {
+            auto target = display->userArea;
+           #if JUCE_WINDOWS
+            if (! y2kScreenSimulationActive() && target.contains (display->totalArea) && target.getHeight() > 2)
+                target = target.withTrimmedBottom (1);
+           #endif
+            setBounds (target);
+        }
 
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (this);
+       #endif
         pseudoFullScreen_ = true;
     }
     else
     {
+        const bool wasLocked = floatingLockLimitsValid_;
+        if (wasLocked)
+            applyModuleResizeLimits();
+
         pseudoFullScreen_    = false;
         pseudoFsForBackdrop_ = false;
-        setBounds (preFullScreenBounds_);
+       #if JUCE_WINDOWS
+        pseudoFullScreenRectPx_ = {};
+        pseudoFullScreenWorkPx_ = {};
+        pseudoFullScreenEdgeCheckTicks_ = 0;
+        if (! y2kScreenSimulationActive()
+            && ! preFullScreenRectPx_.isEmpty()
+            && y2kIsRectOnAnyMonitorPx (preFullScreenRectPx_))
+        {
+            auto restorePx = preFullScreenRectPx_;
+            Y2KMonitorPx monPx;
+            if (y2kGetMonitorPxForPoint (restorePx.getCentre(), monPx))
+                restorePx = y2kAvoidTrueFullScreenRectPx (restorePx, monPx);
+            y2kMoveWindowToRectPx (this, restorePx);
+            preFullScreenRectPx_ = {};
+        }
+        else
+       #endif
+        {
+            setBounds (preFullScreenBounds_);
+        }
+
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (this);
+       #endif
+
+        if (wasLocked)
+            setLayoutLocked (true);
     }
 
     triggerAsyncUpdate();
 }
+
+#if JUCE_WINDOWS
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::ensureWindowOnScreenWin()
+{
+    if (! isShowing() || isMinimised() || y2kScreenSimulationActive())
+        return;
+
+    // 防御：系统快捷键或外部发 SC_MAXIMIZE 让浮窗进入 SW_SHOWMAXIMIZED 真全屏时，
+    // 立刻拉回安全的假全屏（避免 FSO 黑屏与遮挡任务栏）。
+    if (isFullScreen())
+    {
+        setFullScreen (false);
+        if (! pseudoFullScreen_)
+            togglePseudoFullScreen (true);
+        return;
+    }
+
+    const auto winPx = y2kGetWindowRectPx (this);
+    if (winPx.isEmpty())
+        return;
+
+    Y2KMonitorPx mon;
+    if (! y2kGetMonitorPxForWindow (this, mon) || mon.work.isEmpty())
+        return;
+
+    if (pseudoFullScreen_ && ! pseudoFullScreenRectPx_.isEmpty())
+    {
+        const bool coversNow = y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx),
+                                                              y2kToWinFsRect (mon.total));
+        const bool workChanged = (mon.work != pseudoFullScreenWorkPx_);
+        const bool edgeRecheck = y2k::winfs::rectCoversMonitor (y2kToWinFsRect (mon.work),
+                                                                y2kToWinFsRect (mon.total))
+                                 && (++pseudoFullScreenEdgeCheckTicks_ >= 10);
+
+        if (coversNow || workChanged || edgeRecheck)
+        {
+            pseudoFullScreenEdgeCheckTicks_ = 0;
+            const auto desiredRect = y2kComputeSafePseudoFullScreenRectPx (mon);
+            pseudoFullScreenWorkPx_ = mon.work;
+            if (! desiredRect.isEmpty() && (desiredRect != pseudoFullScreenRectPx_ || coversNow))
+            {
+                pseudoFullScreenRectPx_ = desiredRect;
+                y2kMoveWindowToRectPx (this, desiredRect);
+                y2kReapplyDwmTransparencyIfActive (this);
+            }
+        }
+        return;
+    }
+
+    // 非伪全屏态兜底：若用户手动把浮窗拖满整块屏（且已松手），让出 1 物理像素退出 FSO。
+    if (! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
+        && y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total)))
+    {
+        const auto safeRect = y2kAvoidTrueFullScreenRectPx (winPx, mon);
+        if (safeRect != winPx && ! safeRect.isEmpty())
+        {
+            const bool wasLocked = floatingLockLimitsValid_;
+            if (wasLocked)
+                applyModuleResizeLimits();
+            y2kMoveWindowToRectPx (this, safeRect);
+            y2kReapplyDwmTransparencyIfActive (this);
+            if (wasLocked)
+                setLayoutLocked (true);
+        }
+    }
+}
+#endif
 
 void Y2KmeterAudioProcessorEditor::toggleFloatingModuleFullScreen (ModulePanel& panel)
 {
@@ -3623,32 +3792,16 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (! PinkXP::isTransparentBackdrop())
             return true;
 
-        // 1) 顶部标题栏（Hide 态下取顶部 18px 热区）
-        const int topBandH = chromeDim ? PinkXP::ui (18)
-                                       : (getTitleBarBounds().getBottom() + 1);
+        // 1) 顶部标题栏（Hide 未浮现时取顶部 18px 轻量热区；常驻或 Hide 已浮现时覆盖完整标题栏）
+        const int topBandH = (chromeDim && ! chromeRevealed)
+                                 ? PinkXP::ui (18)
+                                 : (getTitleBarBounds().getBottom() + 1);
         if (p.y >= 0 && p.y < topBandH)
             return true;
 
-        // 2) 底部工具栏 + 展开中的非模块工作区浮层（More 溢出条 / Gain 滑条 / 内嵌调色工作室）
-        if (workspace != nullptr)
-        {
-            const auto wsLocal = p - workspace->getPosition();
-            const auto tb = workspace->getToolbarArea();
-            if (! tb.isEmpty() && tb.contains (wsLocal))
-                return true;
-
-            for (int i = workspace->getNumChildComponents(); --i >= 0;)
-            {
-                auto* ch = workspace->getChildComponent (i);
-                if (ch == nullptr || ! ch->isVisible())
-                    continue;
-                if (dynamic_cast<ModulePanel*> (ch) != nullptr)
-                    continue;
-                if (ch->getBounds().contains (wsLocal)
-                    && (ch->getWidth() < workspace->getWidth() || ch->getHeight() < workspace->getHeight()))
-                    return true;
-            }
-        }
+        // 2) 底部工具栏 + 展开中的附属工具栏浮层（More 溢出条 / Gain 滑条 / 内嵌调色工作室）
+        if (workspace != nullptr && workspace->isPointInToolbarOverlay (p - workspace->getPosition()))
+            return true;
 
         return false;
     });
@@ -5001,6 +5154,8 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
                              && ! y2kScreenSimulationActive()
                              && y2kGetMonitorPxForWindow (top, monPx)
                              && ! monPx.work.isEmpty();
+    const auto safeWorkPx = usePxTarget ? y2kComputeSafePseudoFullScreenRectPx (monPx)
+                                        : juce::Rectangle<int>{};
    #endif
 
     const auto display = juce::Desktop::getInstance()
@@ -5013,13 +5168,18 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
     const auto realArea = (display != nullptr) ? (macBackdropSafe ? display->userArea : display->totalArea)
                                                : juce::Rectangle<int> (1280, 720);
    #else
-    const auto realArea = (display != nullptr) ? display->userArea
-                                               : juce::Rectangle<int> (1280, 720);
+    auto realArea = (display != nullptr) ? display->userArea
+                                         : juce::Rectangle<int> (1280, 720);
+   #if JUCE_WINDOWS
+    if (! usePxTarget && ! y2kScreenSimulationActive() && display != nullptr
+        && realArea.contains (display->totalArea) && realArea.getHeight() > 2)
+        realArea = realArea.withTrimmedBottom (1);
+   #endif
    #endif
     const auto area = resolveDisplayArea (realArea);
    #if JUCE_WINDOWS
-    const int screenW = usePxTarget ? y2kPxToLogical (monPx.work.getWidth(),  monPx.scale)  : area.getWidth();
-    const int screenH = usePxTarget ? y2kPxToLogical (monPx.work.getHeight(), monPx.scale) : area.getHeight();
+    const int screenW = usePxTarget ? y2kPxToLogical (safeWorkPx.getWidth(),  monPx.scale) : area.getWidth();
+    const int screenH = usePxTarget ? y2kPxToLogical (safeWorkPx.getHeight(), monPx.scale) : area.getHeight();
    #else
     const int screenW = area.getWidth();
     const int screenH = area.getHeight();
@@ -5035,11 +5195,14 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
     else
     {
        #if JUCE_WINDOWS
-        if (usePxTarget)
-            y2kMoveWindowToRectPx (top, monPx.work);
+        if (usePxTarget && ! safeWorkPx.isEmpty())
+            y2kMoveWindowToRectPx (top, safeWorkPx);
         else
        #endif
         top->setBounds (area.getX(), area.getY(), screenW, screenH);
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (top);
+       #endif
     }
 
     if (auto* cbc = getConstrainer())
@@ -6127,6 +6290,8 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
                                    (int) state.getProperty ("pseudoFsPxY", 0),
                                    (int) state.getProperty ("pseudoFsPxW", 0),
                                    (int) state.getProperty ("pseudoFsPxH", 0) };
+        pseudoFullScreenWorkPx = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
        #endif
     }
     else
@@ -6134,6 +6299,8 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
         preFullScreenBounds = {};
         preFullScreenRectPx = {};
         pseudoFullScreenRectPx = {};
+        pseudoFullScreenWorkPx = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
         preFullScreenLimitsValid = false;
         preFullScreenEditorLimitsValid = false;
     }
@@ -6233,21 +6400,32 @@ void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::
             bool appliedPx = false;
             if (! y2kScreenSimulationActive() && state.hasProperty ("winPxW") && state.hasProperty ("winPxH"))
             {
-                const juce::Rectangle<int> pxRect {
+                juce::Rectangle<int> pxRect {
                     (int) state.getProperty ("winPxX", 0),
                     (int) state.getProperty ("winPxY", 0),
                     (int) state.getProperty ("winPxW", 0),
                     (int) state.getProperty ("winPxH", 0)
                 };
                 if (pxRect.getWidth() > 0 && pxRect.getHeight() > 0 && y2kIsRectOnAnyMonitorPx (pxRect))
+                {
+                    Y2KMonitorPx mon;
+                    if (y2kGetMonitorPxForPoint (pxRect.getCentre(), mon))
+                        pxRect = y2kAvoidTrueFullScreenRectPx (pxRect, mon);
                     appliedPx = y2kMoveWindowToRectPx (top, pxRect);
+                    if (appliedPx && pseudoFullScreen)
+                        pseudoFullScreenRectPx = pxRect;
+                }
             }
             if (! appliedPx)
             {
                 top->setBounds (winRect);
                 if (getWidth() != targetEdW || getHeight() != targetEdH)
                     setSize (targetEdW, targetEdH);
+                if (! y2kScreenSimulationActive())
+                    if (const HWND hwnd = y2kGetWindowHwnd (top))
+                        y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
             }
+            y2kReapplyDwmTransparencyIfActive (top);
            #else
             top->setBounds (winRect);
             if (getWidth() != targetEdW || getHeight() != targetEdH)
@@ -6496,7 +6674,7 @@ void Y2KmeterAudioProcessorEditor::moved()
 void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
 {
    #if JUCE_WINDOWS
-    if (isPluginHost || stickActive || ! isShowing())
+    if (isPluginHost || stickActive || ! isShowing() || y2kScreenSimulationActive())
         return;
 
     auto* top = getTopLevelComponent();
@@ -6504,9 +6682,20 @@ void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
         return;
 
     // 最小化时 GetWindowRect 返回 -32000 之类的哨兵值，绝不能在此时搬窗口
-    if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
-        if (rw->isMinimised())
-            return;
+    auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
+    if (rw != nullptr && rw->isMinimised())
+        return;
+
+    // 0) 防御系统外部触发 SW_SHOWMAXIMIZED（如 Win+Up / 任务管理器最大化）：
+    //    无边框窗口进入系统原生最大化会覆盖整屏触发真全屏 FSO（透明黑屏、遮挡任务栏），
+    //    立刻转为安全的假全屏。
+    if (rw != nullptr && rw->isFullScreen())
+    {
+        rw->setFullScreen (false);
+        if (! pseudoFullScreen)
+            togglePseudoFullScreenGeometry();
+        return;
+    }
 
     const auto winPx = y2kGetWindowRectPx (top);
     if (winPx.isEmpty())
@@ -6523,22 +6712,67 @@ void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
         if (! y2kGetMonitorPxForPoint (probe, targetMon) || targetMon.work.isEmpty())
             return;
 
-        y2kMoveWindowToRectPx (top, { targetMon.work.getX(), targetMon.work.getY(),
-                                      juce::jmin (winPx.getWidth(),  targetMon.work.getWidth()),
-                                      juce::jmin (winPx.getHeight(), targetMon.work.getHeight()) });
+        const auto safeWork = y2kComputeSafePseudoFullScreenRectPx (targetMon);
+        const auto targetRect = y2kAvoidTrueFullScreenRectPx (
+            { safeWork.getX(), safeWork.getY(),
+              juce::jmin (winPx.getWidth(),  safeWork.getWidth()),
+              juce::jmin (winPx.getHeight(), safeWork.getHeight()) },
+            targetMon);
+        y2kMoveWindowToRectPx (top, targetRect);
+        y2kReapplyDwmTransparencyIfActive (top);
         return;
     }
 
-    // 2) 伪全屏：只在"目标屏工作区与自己提交的矩形不一致"时重新贴合，
-    //    避免与 WM_DPICHANGED 或用户手动调整互相拉扯。
+    Y2KMonitorPx mon;
+    if (! y2kGetMonitorPxForWindow (top, mon) || mon.work.isEmpty())
+        return;
+
+    // 2) 伪全屏：与"安全伪全屏目标矩形"（隐藏任务栏 / 无任务栏副屏时已扣 1 物理像素）比对，
+    //    绝不用原始 mon.work 覆盖，否则会把 1px 防 FSO 护栏重新拉成真全屏导致透明变黑。
     if (pseudoFullScreen && ! pseudoFullScreenRectPx.isEmpty())
     {
-        Y2KMonitorPx mon;
-        if (y2kGetMonitorPxForWindow (top, mon) && ! mon.work.isEmpty()
-            && mon.work != pseudoFullScreenRectPx)
+        const bool coversNow = y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx),
+                                                              y2kToWinFsRect (mon.total));
+        const bool workChanged = (mon.work != pseudoFullScreenWorkPx);
+        const bool edgeRecheck = y2k::winfs::rectCoversMonitor (y2kToWinFsRect (mon.work),
+                                                                y2kToWinFsRect (mon.total))
+                                 && (++pseudoFullScreenEdgeCheckTicks >= 10);
+
+        if (coversNow || workChanged || edgeRecheck)
         {
-            pseudoFullScreenRectPx = mon.work;
-            y2kMoveWindowToRectPx (top, mon.work);
+            pseudoFullScreenEdgeCheckTicks = 0;
+            const auto desiredRect = y2kComputeSafePseudoFullScreenRectPx (mon);
+            pseudoFullScreenWorkPx = mon.work;
+            if (! desiredRect.isEmpty() && (desiredRect != pseudoFullScreenRectPx || coversNow))
+            {
+                pseudoFullScreenRectPx = desiredRect;
+                y2kMoveWindowToRectPx (top, desiredRect);
+                y2kReapplyDwmTransparencyIfActive (top);
+            }
+        }
+        return;
+    }
+
+    // 3) 非伪全屏态安全网（全屏磁贴预设期间切隐藏任务栏 / 手动把窗口拖满整屏 / 历史存档）：
+    //    仅在未按住鼠标拖拽时，将覆盖整块物理屏幕的无边框窗口收缩 1 物理像素退出 FSO。
+    if (! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
+        && y2k::winfs::rectCoversMonitor (y2kToWinFsRect (winPx), y2kToWinFsRect (mon.total)))
+    {
+        const auto safeRect = y2kAvoidTrueFullScreenRectPx (winPx, mon);
+        if (safeRect != winPx && ! safeRect.isEmpty())
+        {
+            if (auto* ec = getConstrainer())
+            {
+                const int safeLogW = juce::jmax (1, y2kPxToLogical (safeRect.getWidth(),  mon.scale));
+                const int safeLogH = juce::jmax (1, y2kPxToLogical (safeRect.getHeight(), mon.scale));
+                if (ec->getMinimumWidth() > safeLogW || ec->getMinimumHeight() > safeLogH)
+                    setResizeLimits (juce::jmin (ec->getMinimumWidth(),  safeLogW),
+                                     juce::jmin (ec->getMinimumHeight(), safeLogH),
+                                     juce::jmax (ec->getMaximumWidth(),  safeLogW),
+                                     juce::jmax (ec->getMaximumHeight(), safeLogH));
+            }
+            y2kMoveWindowToRectPx (top, safeRect);
+            y2kReapplyDwmTransparencyIfActive (top);
         }
     }
    #endif
@@ -7901,15 +8135,79 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     if (top == nullptr)
         return;
 
-    const auto area  = top->getScreenBounds();
-    const auto mouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
-    const bool inside = top->isShowing() && area.contains (mouse);
     const auto now = juce::Time::getMillisecondCounter();
+    const bool showing = top->isShowing();
 
-    if (inside)
-        revealLastInsideMs = now;
-    else
-        revealArmed = true;
+    bool inside = false;
+    bool edgeBandMode = false;
+    juce::Point<int> edLocal { -1, -1 };
+
+   #if JUCE_WINDOWS
+    bool resolvedWinPx = false;
+    if (! y2kScreenSimulationActive())
+    {
+        const auto winPx = y2kGetWindowRectPx (top);
+        juce::Point<int> cursorPx;
+        Y2KMonitorPx mon;
+        if (! winPx.isEmpty()
+            && y2kGetCursorPosPx (cursorPx)
+            && y2kGetMonitorPxForWindow (top, mon)
+            && ! mon.total.isEmpty())
+        {
+            inside = showing && winPx.contains (cursorPx);
+            edgeBandMode = y2k::winfs::isWindowFillingMonitor (y2kToWinFsRect (winPx),
+                                                               y2kToWinFsRect (mon.total));
+            if (inside)
+            {
+                const double scale = (mon.scale > 0.1) ? mon.scale : 1.0;
+                const int lx = juce::jlimit (0, juce::jmax (0, getWidth()  - 1),
+                                             y2kPxToLogical (cursorPx.x - winPx.getX(), scale));
+                const int ly = juce::jlimit (0, juce::jmax (0, getHeight() - 1),
+                                             y2kPxToLogical (cursorPx.y - winPx.getY(), scale));
+                edLocal = { lx, ly };
+            }
+            resolvedWinPx = true;
+        }
+    }
+
+    if (! resolvedWinPx)
+   #endif
+    {
+        const auto area  = top->getScreenBounds();
+        const auto mouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        inside = showing && area.contains (mouse);
+        if (inside)
+            edLocal = getLocalPoint (nullptr, mouse);
+
+        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top); rw != nullptr && rw->isFullScreen())
+        {
+            edgeBandMode = true;
+        }
+        else if (! area.isEmpty())
+        {
+            if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (area.getCentre()))
+            {
+                const y2k::winfs::RectPx winR { area.getX(), area.getY(), area.getWidth(), area.getHeight() };
+                const y2k::winfs::RectPx monR { disp->totalArea.getX(), disp->totalArea.getY(),
+                                                disp->totalArea.getWidth(), disp->totalArea.getHeight() };
+                edgeBandMode = y2k::winfs::isWindowFillingMonitor (winR, monR);
+            }
+        }
+    }
+
+    bool inChromeEdgeZone = false;
+    if (edgeBandMode && inside)
+    {
+        // 铺满整屏（隐藏任务栏伪全屏 / 无任务栏副屏 / macOS 原生全屏）下的热区：
+        //   · 顶部标题栏带；
+        //   · 底部工具栏带（以及浮现期间已打开的 More / Gain / 内嵌调色面板）。
+        const int topBandH = getTitleBarBounds().getBottom() + 1;
+        if (edLocal.y >= 0 && edLocal.y < topBandH)
+            inChromeEdgeZone = true;
+        else if (workspace != nullptr
+                 && workspace->isPointInToolbarOverlay (edLocal - workspace->getPosition()))
+            inChromeEdgeZone = true;
+    }
 
     // 正在交互（按住鼠标拖拽 / 下拉菜单、对话框打开 / 正在拖 gain 滑块）时维持当前状态，
     //   避免拖窗口或选菜单项的过程中浮层突然消失。
@@ -7920,13 +8218,26 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
                       || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0
                       || (workspace != nullptr && (workspace->isGainSliderDragging()
                                                    || workspace->isPalettePanelShowing()));
-    if (busy)
-        return;
 
-    if (inside && revealArmed)
-        setChromeRevealed (true);
-    else if (! inside && chromeRevealed && now - revealLastInsideMs > 250)
-        setChromeRevealed (false);   // 250ms 宽限：鼠标擦过窗口边缘不闪烁
+    y2k::winfs::HideRevealState curState;
+    curState.revealed     = chromeRevealed;
+    curState.armed        = revealArmed;
+    curState.lastActiveMs = revealLastInsideMs;
+
+    y2k::winfs::HideRevealInput input;
+    input.edgeBandMode     = edgeBandMode;
+    input.insideWindow     = inside;
+    input.inChromeEdgeZone = inChromeEdgeZone;
+    input.busy             = busy;
+    input.nowMs            = now;
+    input.hideGraceMs      = 250;
+
+    const auto nextState = y2k::winfs::stepHideChromeReveal (curState, input);
+    revealArmed        = nextState.armed;
+    revealLastInsideMs = nextState.lastActiveMs;
+
+    if (nextState.revealed != chromeRevealed)
+        setChromeRevealed (nextState.revealed);
 }
 void Y2KmeterAudioProcessorEditor::RestoreFpsLimit (int hz)
 {
@@ -8812,19 +9123,21 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
         // Windows：全程物理像素（MonitorFromWindow + rcWork + MoveWindow）。
         //   不能用 setBounds(userArea)：混合 DPI 桌面上 JUCE 的
         //   逻辑→物理 换算会用错显示器原点，窗口会"大小对了但位置窜到另一块屏"。
+        //   同时在所有背景模式下统一走 y2kComputeSafePseudoFullScreenRectPx：
+        //   自动隐藏任务栏或无任务栏副屏导致 rcWork == rcMonitor 时，沿隐藏任务栏边让出
+        //   1 物理像素，始终维持"假全屏"（DWM 合成态），彻底避免误触真全屏（FSO 导致透明/
+        //   透明穿底黑屏、压制自动隐藏任务栏弹出、压住独立弹窗 Z 序）。
         if (! y2kScreenSimulationActive())
         {
             Y2KMonitorPx mon;
             if (y2kGetMonitorPxForWindow (top, mon) && ! mon.work.isEmpty())
             {
-                auto targetRect = mon.work;
-                // Windows 11 + NVIDIA 驱动：自动隐藏任务栏导致 rcWork == rcMonitor 时，
-                //   与物理屏严格等大的无边框窗口会被 FSO 接管而关闭 DWM 透明合成变黑，
-                //   透明模式下底边让出 1 物理像素即可彻底规避。
-                if (PinkXP::isTransparentBackdrop() && targetRect == mon.total && targetRect.getHeight() > 2)
-                    targetRect = targetRect.withTrimmedBottom (1);
+                const auto targetRect = y2kComputeSafePseudoFullScreenRectPx (mon);
                 y2kMoveWindowToRectPx (top, targetRect);
+                y2kReapplyDwmTransparencyIfActive (top);
                 pseudoFullScreenRectPx = targetRect;
+                pseudoFullScreenWorkPx = mon.work;
+                pseudoFullScreenEdgeCheckTicks = 0;
                 pseudoFullScreen = true;
                 return;
             }
@@ -8841,8 +9154,17 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
         else
             target = top->getScreenBounds(); // 兜底，理论上到不了
 
+       #if JUCE_WINDOWS
+        if (! y2kScreenSimulationActive() && disp != nullptr
+            && target.contains (disp->totalArea) && target.getHeight() > 2)
+            target = target.withTrimmedBottom (1);
+       #endif
+
         // 4) 应用
         top->setBounds (target);
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (top);
+       #endif
 
         pseudoFullScreen = true;
     }
@@ -8854,18 +9176,31 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
 
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx = {};
+        pseudoFullScreenWorkPx = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
         // 只恢复到"仍存在的显示器上"的原位置：全屏期间拔掉的那块屏不能再作为落点
         //   （否则窗口会跑到不存在的区域，虽然 ensureWindowOnScreen 会兜底，
         //     但那一帧是可见的跳动）。
         if (! preFullScreenRectPx.isEmpty() && y2kIsRectOnAnyMonitorPx (preFullScreenRectPx))
         {
-            y2kMoveWindowToRectPx (top, preFullScreenRectPx);
+            auto restorePx = preFullScreenRectPx;
+            if (! y2kScreenSimulationActive())
+            {
+                Y2KMonitorPx mon;
+                if (y2kGetMonitorPxForPoint (restorePx.getCentre(), mon))
+                    restorePx = y2kAvoidTrueFullScreenRectPx (restorePx, mon);
+            }
+            y2kMoveWindowToRectPx (top, restorePx);
             preFullScreenRectPx = {};
         }
         else
        #endif
         if (! preFullScreenBounds.isEmpty())
             top->setBounds (preFullScreenBounds);
+
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (top);
+       #endif
 
         pseudoFullScreen = false;
 
@@ -9219,9 +9554,14 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
     if (stickActive && ! stickSuspendedForTray_ && ! mainWindowHiddenInTray_)
         updateStickDockGeometry();
 
-    // 显示器拓扑兜底：窗口跑出所有显示器 / 伪全屏目标工作区变了（拔投影仪等）。
+    // 显示器拓扑兜底：窗口跑出所有显示器 / 伪全屏目标工作区变了（拔投影仪、切任务栏自动隐藏等）。
     if (! mainWindowHiddenInTray_)
         ensureWindowOnScreen();
+
+    // 独立浮窗同样做伪全屏同步与防真全屏 FSO 兜底（主窗收起在托盘期间浮窗仍独立运行）。
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr)
+            wnd->ensureWindowOnScreenWin();
 #endif
 
     // 10Hz 拉取宿主自动化参数 → 应用到 Milkdrop 渲染（仅插件宿主形态）。

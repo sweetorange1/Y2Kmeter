@@ -18,14 +18,15 @@
 //
 //   Left/Right unified canvas:
 //     - History side: flicker-free integer-pixel aligned scrolling waveform
-//                     (Bars: absolute column-group rigid lock;
-//                      Solid: continuous seamless envelope strip + edge glow)
+//                     (Bars: absolute column-group rigid lock + vertical energy gradient + tip cap;
+//                      Solid: continuous seamless vertical-gradient envelope + luminous ridge contour)
 //     - Scope side  : up to 3 stackable weave layers (Trail / Band / Cycle / Stereo)
-//                     supporting heterogeneous (1+2+3) and homogeneous (1+1+1) layering
-//                     with automatic slot role stagger and 1/sqrt(N) energy normalization
-//     - Seam zone   : Crisp / Smooth / LoomHead transitions + direct mouse drag split
-//     - Colours     : Theme (follows PinkXP skin) / OLED High-Contrast (auto dark halo
-//                     on transparent backdrop) / Pitch
+//                     rendered as continuous mitered smooth ribbons with per-vertex
+//                     amplitude energy coloring & luminous optical core filaments
+//     - Seam zone   : Crisp / Smooth / LoomHead (spindle-tapered feathered scan beam)
+//                     + direct mouse drag split
+//     - Color maps  : Aligned with Spectrum / Spectrogram / Waveform studio palettes
+//                     (Theme, MiniMeter, Magma, Inferno, Plasma, Ice, Viridis, Mono, Pitch)
 //     - Render IR   : shared geometry drives both logical-FBO GL direct rendering and
 //                     CPU fallback (ensuring parity on macOS transparent & hover preview)
 // ==========================================================
@@ -36,26 +37,25 @@ class WovenScopeModule : public GlDirectModuleBase,
 public:
     enum class StylePreset
     {
-        custom      = 0,
-        themeRibbon = 1,
-        oledLoom    = 2,
-        tripleWeave = 3
+        custom       = 0,
+        silkRibbon   = 1,
+        cyberLoom    = 2,
+        dnaHelix     = 3,
+        studioOled   = 4,
+        thermalBraid = 5
     };
 
-    enum class ColorMode
+    enum class ColorMap
     {
-        theme = 0,
-        oled  = 1,
-        pitch = 2
-    };
-
-    enum class OledTint
-    {
-        pureWhite     = 0,
-        warmWhite     = 1,
-        amber         = 2,
-        phosphorGreen = 3,
-        iceCyan       = 4
+        theme     = 0,
+        miniMeter = 1,
+        magma     = 2,
+        inferno   = 3,
+        plasma    = 4,
+        ice       = 5,
+        viridis   = 6,
+        mono      = 7,
+        pitch     = 8
     };
 
     enum class LayerMode
@@ -102,6 +102,11 @@ public:
     };
 
     static constexpr int   kNumLayers              = 3;
+    static constexpr int   kNumStylePresets        = 6; // custom + 5 curated presets
+    static constexpr int   kNumColorMaps           = 9;
+    static constexpr int   kPaletteLutSize         = 256;
+    static constexpr int   kPitchLutSteps          = 64;
+    static constexpr int   kPitchConfSteps         = 16;
     static constexpr int   kRawRingSize            = 16384; // ~341 ms @ 48 kHz
     static constexpr int   kRawRingMask            = kRawRingSize - 1;
     static constexpr int   kHistoryCapacity        = 4096;  // Covers ultrawide / 4K layouts
@@ -134,10 +139,25 @@ public:
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
 
+    // Lightweight state accessors
+    StylePreset    getStylePreset()  const noexcept { return stylePreset; }
+    ColorMap       getColorMap()     const noexcept { return colorMap; }
+    HistoryStyle   getHistoryStyle() const noexcept { return historyStyle; }
+    SeamStyle      getSeamStyle()    const noexcept { return seamStyle; }
+    SyncMode       getSyncMode()     const noexcept { return syncMode; }
+    bool           getWeaveSymmetry()const noexcept { return weaveSymmetry; }
+    WeaveLayerSlot getLayerSlot (int idx) const noexcept
+    {
+        return (idx >= 0 && idx < kNumLayers) ? layers[(size_t) idx] : WeaveLayerSlot {};
+    }
+    bool usesStudioDarkCanvas() const noexcept
+    {
+        return colorMap != ColorMap::theme && colorMap != ColorMap::pitch;
+    }
+
     // Setters
     void applyStylePreset  (StylePreset preset, bool notify = true);
-    void setColorMode      (ColorMode m);
-    void setOledTint       (OledTint t);
+    void setColorMap       (ColorMap m);
     void setDarkHalo       (bool b);
     void setLayerMode      (int idx, LayerMode m);
     void setLayerScale     (int idx, float s);
@@ -169,6 +189,7 @@ public:
     void setGainDb         (float db);
 
 protected:
+    void processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame);
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     void buildGlSnapshot() override;
     juce::Rectangle<int> getGlCanvasBounds (juce::Rectangle<int> contentBounds) override;
@@ -216,10 +237,13 @@ private:
         float        botY = 0.0f;
         float        rmsTopY = 0.0f;
         float        rmsBotY = 0.0f;
-        juce::Colour colour;
+        juce::Colour baseColour;
+        juce::Colour peakColour;
+        juce::Colour tipColour;
         juce::Colour coreColour;
         juce::Colour glowColour;
         float        alpha = 1.0f;
+        float        energy = 0.0f;
         bool         hasRms = false;
     };
 
@@ -230,9 +254,12 @@ private:
         float        botY = 0.0f;
         float        rmsTopY = 0.0f;
         float        rmsBotY = 0.0f;
-        juce::Colour colour;
+        juce::Colour baseColour;
+        juce::Colour peakColour;
+        juce::Colour contourColour;
         juce::Colour coreColour;
         float        alpha = 0.0f;
+        float        energy = 0.0f;
         bool         hasRms = false;
         bool         active = false;
     };
@@ -241,39 +268,59 @@ private:
     {
         float x = 0.0f;
         float y = 0.0f;
-        float a = 1.0f; // per-vertex alpha multiplier (edge fade + seam morph)
+        float a = 1.0f;      // per-vertex alpha multiplier (edge fade + seam morph)
+        float energy = 0.0f; // normalized instantaneous wave deflection (0..1)
     };
 
     struct StrandIR
     {
         std::vector<StrandPointIR> pts;
-        juce::Colour               colour;
+        juce::Colour               lowColour;
+        juce::Colour               highColour;
         juce::Colour               glowColour;
+        juce::Colour               coreColour;
         float                      width     = 1.6f;
         float                      glowWidth = 4.0f;
         float                      alpha     = 1.0f;
+        float                      coreAlpha = 0.0f;
         bool                       darkHalo  = false;
     };
 
     struct SeamBeamIR
     {
         float        x         = 0.0f;
+        float        midY      = 0.0f;
         float        topY      = 0.0f;
         float        botY      = 0.0f;
         float        glowHalfW = 0.0f;
         float        coreHalfW = 0.0f;
+        float        energy    = 0.0f;
         juce::Colour glowColour;
         juce::Colour coreColour;
+        juce::Colour glintColour;
         bool         showGlow   = false;
         bool         showNeedle = false;
     };
 
     struct FrameColourCache
     {
-        bool         darkBg = true;
-        juce::Colour oledBase;
-        juce::Colour themeBase;
-        juce::Colour layerThemeCols[kNumLayers];
+        bool         darkCanvas = true;
+        bool         studioDark = false;
+        bool         dualAccent = false;
+        juce::Colour contourCol;
+        juce::Colour gridMajorCol;
+        juce::Colour gridMinorCol;
+        juce::Colour baseAccentCol;
+        juce::Colour secondaryCol;
+    };
+
+    struct StrandPaletteSpec
+    {
+        juce::Colour lowCol;
+        juce::Colour highCol;
+        juce::Colour glowCol;
+        juce::Colour coreCol;
+        float        coreAlpha = 0.0f;
     };
 
     struct WovenRenderIR
@@ -286,9 +333,12 @@ private:
         SeamBeamIR                 seam;
         float                      baselineAlpha = 0.0f;
         juce::Colour               baselineColour;
+        juce::Colour               gridMajorColour;
+        juce::Colour               gridMinorColour;
+        juce::Colour               hintColour;
         juce::Colour               bgColour;
         float                      effectiveGlow = 0.0f;
-        bool                       useOledBg     = false;
+        bool                       useDarkCanvas = false;
         bool                       transparentBg = false;
         bool                       greenScreenBg = false;
         bool                       showDarkHalo  = false;
@@ -312,11 +362,26 @@ private:
 
     float computeEffectiveGain() const noexcept;
     static float softShape (float v) noexcept;
-    void updateFrameColourCache (FrameColourCache& cache) const;
-    juce::Colour resolvePrimaryColour (const FrameColourCache& cache, float pitchNote, float pitchConf) const;
-    juce::Colour resolveStrandColour  (const FrameColourCache& cache, int layerIdx, int subRole,
-                                       float pitchNote, float pitchConf) const;
-    juce::Colour resolveOledBaseColour() const noexcept;
+
+    // Palette & colour resolution (aligned with Spectrum / Spectrogram / Waveform)
+    std::uint64_t computeThemeColourKey() const noexcept;
+    void          ensurePaletteLuts() const;
+    juce::Colour  samplePalette (float t) const noexcept;
+    juce::Colour  samplePitchPalette (float noteNumber, float confidence, float energy01) const noexcept;
+    juce::Colour  resolveStudioBgColour() const noexcept;
+    juce::Colour  resolveContourColour (bool darkCanvas) const noexcept;
+    void          updateFrameColourCache (FrameColourCache& cache) const;
+    void          resolveHistoryColours (const FrameColourCache& cache, float energy01,
+                                         float pitchNote, float pitchConf,
+                                         juce::Colour& outBase, juce::Colour& outPeak,
+                                         juce::Colour& outContour, juce::Colour& outCore) const;
+    StrandPaletteSpec resolveTrailStrandPalette (const FrameColourCache& cache, int layerIdx,
+                                                 float ageNorm, bool isLead,
+                                                 float pitchNote, float pitchConf) const;
+    StrandPaletteSpec resolveBandStrandPalette  (const FrameColourCache& cache, int bandIdx,
+                                                 float pitchNote, float pitchConf) const;
+    StrandPaletteSpec resolveStereoStrandPalette(const FrameColourCache& cache, bool isRight,
+                                                 bool isEcho, float pitchNote, float pitchConf) const;
 
     void extractRingSegment (const std::vector<float>& ring, double startAbs, double spanSamples,
                              int outCount, std::vector<float>& outBuf) const;
@@ -329,10 +394,13 @@ private:
                             float effGlow, WovenRenderIR& ir);
     void rebuildRenderIR (juce::Rectangle<int> canvas);
 
+    enum class StrandPass { halo, glow, body, core };
     void emitStrandGl (std::vector<float>& verts, const StrandIR& strand,
-                       bool glowPass, bool haloPass, const juce::Rectangle<float>& clipRect) const;
+                       StrandPass pass, const juce::Rectangle<float>& clipRect) const;
     void emitSolidHistoryGl (std::vector<float>& verts, const juce::Rectangle<float>& clipRect,
                              float effGlow) const;
+    void emitSeamGl (std::vector<float>& verts, const SeamBeamIR& sm,
+                     const juce::Rectangle<float>& clipRect, bool needlePass) const;
     void appendClampedQuad (std::vector<float>& verts,
                             float x0, float y0, float x1, float y1,
                             juce::Colour c, const juce::Rectangle<float>& clipRect) const;
@@ -345,37 +413,36 @@ private:
     int           themeSubToken    = -1;
 
     // ---- Style parameters (serialized) ----
-    StylePreset  stylePreset     = StylePreset::custom;
-    ColorMode    colorMode       = ColorMode::theme;
-    OledTint     oledTint        = OledTint::pureWhite;
+    StylePreset  stylePreset     = StylePreset::silkRibbon;
+    ColorMap     colorMap        = ColorMap::theme;
     bool         darkHalo        = true;
 
     std::array<WeaveLayerSlot, kNumLayers> layers {{
-        { LayerMode::trail, 1.00f, 1.00f, false }, // Layer 1: primary trail weave
-        { LayerMode::trail, 1.35f, 0.72f, false }, // Layer 2: secondary soft-staggered trail (default 1+1)
-        { LayerMode::off,   0.70f, 0.68f, false }  // Layer 3: optional third layer
+        { LayerMode::trail, 1.00f, 1.00f, false },
+        { LayerMode::trail, 1.28f, 0.58f, false },
+        { LayerMode::off,   0.72f, 0.60f, false }
     }};
-    bool         weaveSymmetry   = false; // Mirror alternate layer vertically for helix braiding
+    bool         weaveSymmetry   = false; // Mirror alternate layer/strands vertically for helix braiding
 
     SyncMode     syncMode        = SyncMode::flow;
-    int          strandCount     = 4;       // 2..6
-    float        smoothness      = 0.48f;   // 0..1
+    int          strandCount     = 3;       // 2..6
+    float        smoothness      = 0.62f;   // 0..1
     float        lineWidth       = 1.8f;    // 1.0..4.0 px
-    float        scopeHeight     = 1.0f;    // 0.25..1.50 x vertical height relative to history
+    float        scopeHeight     = 0.92f;   // 0.25..1.50 x vertical height relative to history
     float        scopeTimeMs     = 20.0f;   // 6.0..60.0 ms base horizontal time span
-    float        glowIntensity   = 0.55f;   // 0..1 (also drives seam glow)
+    float        glowIntensity   = 0.56f;   // 0..1 (also drives seam glow)
 
-    HistoryStyle historyStyle    = HistoryStyle::bars;
+    HistoryStyle historyStyle    = HistoryStyle::solid;
     float        pixelsPerSecond = kDefaultPixelsPerSecond;
     bool         symmetric       = true;
-    bool         showRms         = false;
+    bool         showRms         = true;
     float        floorDb         = -72.0f;
 
     SeamStyle    seamStyle       = SeamStyle::smooth;
     float        splitRatio      = 0.50f;   // 0.20..0.80
     bool         mirror          = false;   // false: History Left / Scope Right
-    float        seamWidth       = 36.0f;   // 12..72 px (Smooth mode)
-    float        loomNeedleWidth = 1.7f;    // 0.5..8.0 px (Loom Head mode)
+    float        seamWidth       = 40.0f;   // 12..72 px (Smooth mode)
+    float        loomNeedleWidth = 2.0f;    // 0.5..8.0 px (Loom Head mode)
     bool         seamGlow        = true;
     bool         edgeFade        = true;
     bool         showGrid        = false;
@@ -384,6 +451,14 @@ private:
     float        gainDb          = 0.0f;
 
     bool         applyingPreset_ = false;
+
+    // ---- Precomputed Palette LUTs (rebuilt lazily on theme/colormap change) ----
+    mutable std::array<juce::Colour, kPaletteLutSize> paletteLut_ {};
+    mutable std::array<std::array<juce::Colour, kPitchConfSteps>, kPitchLutSteps> pitchLut_ {};
+    mutable ColorMap      lutColorMap_  = ColorMap::theme;
+    mutable std::uint64_t lutThemeKey_  = 0;
+    mutable bool          lutValid_     = false;
+    mutable bool          pitchLutDark_ = true;
 
     // ---- Signal state (UI thread only) ----
     // Use std::vector for 100KB+ ring buffers per docs/build-toolchain.md (section 6)
@@ -440,6 +515,8 @@ private:
     std::vector<float> syncBufL, syncBufR;
     std::vector<float> scratchWave;
     mutable std::vector<float> scratchSmoothTmp;
+    mutable std::vector<float> miterX_;
+    mutable std::vector<float> miterY_;
 
     // ---- Interaction ----
     HoldSlowMo hold;
