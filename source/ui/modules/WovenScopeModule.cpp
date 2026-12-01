@@ -182,46 +182,46 @@ void WovenScopeModule::updateSpectrumRetention()
 
 juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
 {
-    juce::ValueTree s ("WovenScopeState");
-    s.setProperty ("stylePreset",     (int) stylePreset,   nullptr);
-    s.setProperty ("colorMode",       (int) colorMode,     nullptr);
-    s.setProperty ("oledTint",        (int) oledTint,      nullptr);
-    s.setProperty ("darkHalo",        darkHalo,            nullptr);
+    juce::ValueTree s ("state");
+    s.setProperty ("stylePreset",     (int) stylePreset,       nullptr);
+    s.setProperty ("colorMode",       (int) colorMode,         nullptr);
+    s.setProperty ("oledTint",        (int) oledTint,          nullptr);
+    s.setProperty ("darkHalo",        darkHalo,                nullptr);
 
     for (int i = 0; i < kNumLayers; ++i)
     {
         const juce::String p = "layer" + juce::String (i + 1);
-        s.setProperty (p + "Mode",    (int) layers[(size_t) i].mode,    nullptr);
-        s.setProperty (p + "Scale",   layers[(size_t) i].scale,         nullptr);
-        s.setProperty (p + "Opacity", layers[(size_t) i].opacity,       nullptr);
-        s.setProperty (p + "Invert",  layers[(size_t) i].invertY,       nullptr);
+        s.setProperty (p + "Mode",    (int) layers[(size_t) i].mode,      nullptr);
+        s.setProperty (p + "Scale",   (double) layers[(size_t) i].scale,  nullptr);
+        s.setProperty (p + "Opacity", (double) layers[(size_t) i].opacity,nullptr);
+        s.setProperty (p + "Invert",  layers[(size_t) i].invertY,         nullptr);
     }
 
-    s.setProperty ("syncMode",        (int) syncMode,      nullptr);
-    s.setProperty ("strandCount",     strandCount,         nullptr);
-    s.setProperty ("smoothness",      smoothness,          nullptr);
-    s.setProperty ("lineWidth",       lineWidth,           nullptr);
-    s.setProperty ("scopeHeight",     scopeHeight,         nullptr);
-    s.setProperty ("scopeTimeMs",     scopeTimeMs,         nullptr);
-    s.setProperty ("glowIntensity",   glowIntensity,       nullptr);
+    s.setProperty ("syncMode",        (int) syncMode,          nullptr);
+    s.setProperty ("strandCount",     strandCount,             nullptr);
+    s.setProperty ("smoothness",      (double) smoothness,     nullptr);
+    s.setProperty ("lineWidth",       (double) lineWidth,      nullptr);
+    s.setProperty ("scopeHeight",     (double) scopeHeight,    nullptr);
+    s.setProperty ("scopeTimeMs",     (double) scopeTimeMs,    nullptr);
+    s.setProperty ("glowIntensity",   (double) glowIntensity,  nullptr);
 
-    s.setProperty ("historyStyle",    (int) historyStyle,  nullptr);
-    s.setProperty ("pixelsPerSecond", pixelsPerSecond,     nullptr);
-    s.setProperty ("symmetric",       symmetric,           nullptr);
-    s.setProperty ("showRms",         showRms,             nullptr);
-    s.setProperty ("floorDb",         floorDb,             nullptr);
+    s.setProperty ("historyStyle",    (int) historyStyle,      nullptr);
+    s.setProperty ("pixelsPerSecond", (double) pixelsPerSecond,nullptr);
+    s.setProperty ("symmetric",       symmetric,               nullptr);
+    s.setProperty ("showRms",         showRms,                 nullptr);
+    s.setProperty ("floorDb",         (double) floorDb,        nullptr);
 
-    s.setProperty ("seamStyle",       (int) seamStyle,     nullptr);
-    s.setProperty ("splitRatio",      splitRatio,          nullptr);
-    s.setProperty ("mirror",          mirror,              nullptr);
-    s.setProperty ("seamWidth",       seamWidth,           nullptr);
-    s.setProperty ("loomNeedleWidth", loomNeedleWidth,     nullptr);
-    s.setProperty ("seamGlow",        seamGlow,            nullptr);
-    s.setProperty ("edgeFade",        edgeFade,            nullptr);
-    s.setProperty ("showGrid",        showGrid,            nullptr);
+    s.setProperty ("seamStyle",       (int) seamStyle,         nullptr);
+    s.setProperty ("splitRatio",      (double) splitRatio,     nullptr);
+    s.setProperty ("mirror",          mirror,                  nullptr);
+    s.setProperty ("seamWidth",       (double) seamWidth,      nullptr);
+    s.setProperty ("loomNeedleWidth", (double) loomNeedleWidth,nullptr);
+    s.setProperty ("seamGlow",        seamGlow,                nullptr);
+    s.setProperty ("edgeFade",        edgeFade,                nullptr);
+    s.setProperty ("showGrid",        showGrid,                nullptr);
 
-    s.setProperty ("autoGain",        autoGain,            nullptr);
-    s.setProperty ("gainDb",          gainDb,              nullptr);
+    s.setProperty ("autoGain",        autoGain,                nullptr);
+    s.setProperty ("gainDb",          (double) gainDb,         nullptr);
     return s;
 }
 
@@ -992,6 +992,8 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
 
     if (isOverSeam (pos))
     {
+        if (onWillChangeParamByUser)
+            onWillChangeParamByUser (*this);
         draggingSeam = true;
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
         return;
@@ -1050,6 +1052,8 @@ void WovenScopeModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (isOverSeam (e.getPosition()))
     {
+        if (onWillChangeParamByUser)
+            onWillChangeParamByUser (*this);
         setSplitRatio (0.50f);
         refreshControlPanel();
         if (onParamChangedByUser)
