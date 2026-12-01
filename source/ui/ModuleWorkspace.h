@@ -72,7 +72,10 @@ enum class ModuleType
     systemMonitor,
 
     // v3.3：小工具（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
-    utility
+    utility,
+
+    // 编织示波器（一体式滚动波形历史 + 可叠加多股编织示波器）
+    wovenScope
 };
 
 juce::String getModuleDisplayName(ModuleType t);

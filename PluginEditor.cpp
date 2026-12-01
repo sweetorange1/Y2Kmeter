@@ -20,6 +20,7 @@
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/WaveformModule.h"
+#include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/StereoFieldModule.h"
@@ -3049,6 +3050,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // 持续滚动瀑布波形（复用 Oscilloscope 原始样本，后端零新增计算）
         ModuleType::waveform,
 
+        // 编织示波器（滚动波形历史 + 可叠加多股编织示波器一体模块）
+        ModuleType::wovenScope,
+
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
 
@@ -5306,6 +5310,9 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
 
         case ModuleType::waveform:
             return wireGlRequester (std::make_unique<WaveformModule>(processor.getAnalyserHub()));
+
+        case ModuleType::wovenScope:
+            return wireGlRequester (std::make_unique<WovenScopeModule>(processor.getAnalyserHub()));
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());

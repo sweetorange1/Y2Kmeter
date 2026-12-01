@@ -377,6 +377,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::recorder:          return "Recorder";
         case ModuleType::systemMonitor:     return "System Monitor";
         case ModuleType::utility:           return "Tools";
+        case ModuleType::wovenScope:        return "Woven Scope";
 
         default:                            return "Module";
 

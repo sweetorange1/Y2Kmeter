@@ -240,6 +240,12 @@ namespace y2k::help
                     "audio calculator (tempo / note / gain / samples), clock or notes.\n"
                     "Each tool keeps its contents when you switch away and back.");
 
+            case ModuleType::wovenScope:
+                return make (name,
+                    "Integrated scrolling waveform history + multi-strand woven oscilloscope.\n"
+                    "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%).\n"
+                    "Hold the canvas to freeze; stack up to 3 weave layers, switch Crisp / Smooth / Loom Head seams, or toggle Theme / OLED high-contrast behind the gear button.");
+
             default:
                 break;
         }

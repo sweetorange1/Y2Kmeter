@@ -782,6 +782,8 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/VuNeedleRenderer.inl
   source/ui/modules/WaveformModule.h
   source/ui/modules/WaveformModule.cpp
+  source/ui/modules/WovenScopeModule.h
+  source/ui/modules/WovenScopeModule.cpp
   source/ui/modules/SpectrogramModule.h
   source/ui/modules/SpectrogramModule.cpp
   source/ui/modules/Spectrogram3DModule.h

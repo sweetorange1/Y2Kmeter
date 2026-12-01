@@ -1,0 +1,390 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "source/analysis/AnalyserHub.h"
+#include "source/analysis/BandSplit.h"
+#include "source/analysis/OscilloscopeSync.h"
+#include "source/ui/GlDirectModule.h"
+#include "source/ui/HoldSlowMo.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/modules/OscilloscopeGeom.h"
+
+// ==========================================================
+// WovenScopeModule -- Integrated Woven Oscilloscope + Waveform History
+//
+//   Left/Right unified canvas:
+//     - History side: sample-accurate scrolling peak/RMS bars or solid envelope
+//     - Scope side  : up to 3 stackable weave layers (Trail / Band / Cycle / Stereo)
+//                     supporting heterogeneous (1+2+3) and homogeneous (1+1+1) layering
+//                     with automatic slot role stagger and 1/sqrt(N) energy normalization
+//     - Seam zone   : Crisp / Smooth / LoomHead transitions + direct mouse drag split
+//     - Colours     : Theme (follows PinkXP skin) / OLED High-Contrast (+ dark halo) / Pitch
+//     - Render IR   : shared geometry drives both GL direct rendering and CPU fallback
+//                     (ensuring parity on macOS transparent backdrop & hover previews)
+// ==========================================================
+
+class WovenScopeModule : public GlDirectModuleBase,
+                         public AnalyserHub::FrameListener
+{
+public:
+    enum class StylePreset
+    {
+        custom      = 0,
+        themeRibbon = 1,
+        oledLoom    = 2,
+        tripleWeave = 3
+    };
+
+    enum class ColorMode
+    {
+        theme = 0,
+        oled  = 1,
+        pitch = 2
+    };
+
+    enum class OledTint
+    {
+        pureWhite     = 0,
+        warmWhite     = 1,
+        amber         = 2,
+        phosphorGreen = 3,
+        iceCyan       = 4
+    };
+
+    enum class LayerMode
+    {
+        off    = 0,
+        trail  = 1,
+        band   = 2,
+        cycle  = 3,
+        stereo = 4
+    };
+
+    enum class SyncMode
+    {
+        flow  = 0,
+        pitch = 1
+    };
+
+    enum class HistoryStyle
+    {
+        bars  = 0,
+        solid = 1
+    };
+
+    enum class SeamStyle
+    {
+        crisp    = 0,
+        smooth   = 1,
+        loomHead = 2
+    };
+
+    struct WeaveLayerSlot
+    {
+        LayerMode mode    = LayerMode::off;
+        float     scale   = 1.0f;  // Time window / cadence multiplier (0.40..2.20)
+        float     opacity = 1.0f;  // Layer weight (0.10..1.00)
+        bool      invertY = false; // Mirror vertically across horizontal zero line
+    };
+
+    static constexpr int   kNumLayers              = 3;
+    static constexpr int   kRawRingSize            = 16384; // ~341 ms @ 48 kHz
+    static constexpr int   kRawRingMask            = kRawRingSize - 1;
+    static constexpr int   kHistoryCapacity        = 2048;
+    static constexpr int   kPitchTrailCapacity     = 12;
+    static constexpr float kMinPixelsPerSecond     = 20.0f;
+    static constexpr float kMaxPixelsPerSecond     = 600.0f;
+    static constexpr float kDefaultPixelsPerSecond = 120.0f;
+
+    explicit WovenScopeModule (AnalyserHub& hub);
+    ~WovenScopeModule() override;
+
+    // AnalyserHub frame callback (UI thread)
+    void onFrame (const AnalyserHub::FrameSnapshot& frame) override;
+
+    // Mouse interaction: drag seam to adjust Split Ratio, double-click seam to reset 50%,
+    // press-and-hold elsewhere on canvas to freeze synchronously (HoldSlowMo).
+    void mouseMove        (const juce::MouseEvent& e) override;
+    void mouseExit        (const juce::MouseEvent& e) override;
+    void mouseDown        (const juce::MouseEvent& e) override;
+    void mouseDrag        (const juce::MouseEvent& e) override;
+    void mouseUp          (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+
+    // Persistence & control drawer
+    juce::ValueTree saveModuleSpecificState() const override;
+    void restoreModuleSpecificState (const juce::ValueTree& state) override;
+    void   buildParamDefs (std::vector<ParamDef>& out) const override;
+    double getParamValue  (const juce::String& id) const override;
+    void   setParamValue  (const juce::String& id, double v) override;
+
+    // Setters
+    void applyStylePreset (StylePreset preset, bool notify = true);
+    void setColorMode     (ColorMode m);
+    void setOledTint      (OledTint t);
+    void setDarkHalo      (bool b);
+    void setLayerMode     (int idx, LayerMode m);
+    void setLayerScale    (int idx, float s);
+    void setLayerOpacity  (int idx, float o);
+    void setLayerInvert   (int idx, bool inv);
+    void setSyncMode      (SyncMode m);
+    void setStrandCount    (int count);
+    void setSmoothness     (float s);
+    void setLineWidth      (float w);
+    void setScopeHeight    (float h);
+    void setScopeTimeMs    (float ms);
+    void setGlowIntensity  (float g);
+    void setHistoryStyle   (HistoryStyle s);
+    void setPixelsPerSec   (float pxPerSec);
+    void setSymmetric      (bool b);
+    void setShowRms        (bool b);
+    void setFloorDb        (float db);
+    void setSeamStyle      (SeamStyle s);
+    void setSplitRatio     (float r);
+    void setMirror         (bool b);
+    void setSeamWidth      (float px);
+    void setLoomNeedleWidth(float px);
+    void setSeamGlow       (bool b);
+    void setEdgeFade      (bool b);
+    void setShowGrid      (bool b);
+    void setAutoGain      (bool b);
+    void setGainDb        (float db);
+
+protected:
+    void layoutContent (juce::Rectangle<int> contentBounds) override;
+    void buildGlSnapshot() override;
+    juce::Rectangle<int> getGlCanvasBounds (juce::Rectangle<int> contentBounds) override;
+    void paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas) override;
+    void paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
+    juce::Rectangle<int> getChromaKeyCanvas() override { return getCanvasBounds (getContentBounds()); }
+
+private:
+    struct HistoryColumn
+    {
+        float minVal    = 0.0f;
+        float maxVal    = 0.0f;
+        float rms       = 0.0f;
+        float peakAbs   = 0.0f;
+        float pitchNote = 60.0f;
+        float pitchConf = 0.0f;
+    };
+
+    struct PitchTrailFrame
+    {
+        std::vector<float> mono;
+        std::vector<float> left;
+        std::vector<float> right;
+        double             spanSamples = 0.0;
+    };
+
+    struct LayoutGeom
+    {
+        juce::Rectangle<int>   canvas;
+        juce::Rectangle<float> inner;
+        juce::Rectangle<float> historyRect;
+        juce::Rectangle<float> scopeRect;
+        float                  splitX      = 0.0f;
+        float                  midY        = 0.0f;
+        float                  halfH       = 1.0f;
+        float                  seamHalfW   = 0.0f;
+        bool                   valid       = false;
+    };
+
+    struct HistoryBarIR
+    {
+        float        x = 0.0f;
+        float        w = 1.0f;
+        float        topY = 0.0f;
+        float        botY = 0.0f;
+        float        rmsTopY = 0.0f;
+        float        rmsBotY = 0.0f;
+        juce::Colour colour;
+        juce::Colour coreColour;
+        juce::Colour glowColour;
+        float        alpha = 1.0f;
+        bool         hasRms = false;
+    };
+
+    struct StrandPointIR
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+        float a = 1.0f; // per-vertex alpha multiplier (edge fade + seam morph)
+    };
+
+    struct StrandIR
+    {
+        std::vector<StrandPointIR> pts;
+        juce::Colour               colour;
+        juce::Colour               glowColour;
+        float                      width     = 1.6f;
+        float                      glowWidth = 4.0f;
+        float                      alpha     = 1.0f;
+        bool                       darkHalo  = false;
+    };
+
+    struct SeamBeamIR
+    {
+        float        x         = 0.0f;
+        float        topY      = 0.0f;
+        float        botY      = 0.0f;
+        float        glowHalfW = 0.0f;
+        float        coreHalfW = 0.0f;
+        juce::Colour glowColour;
+        juce::Colour coreColour;
+        bool         showGlow  = false;
+        bool         showNeedle = false;
+    };
+
+    struct WovenRenderIR
+    {
+        LayoutGeom                geom;
+        std::vector<HistoryBarIR> bars;
+        std::vector<StrandIR>     strands;
+        int                       activeStrands = 0;
+        SeamBeamIR                seam;
+        float                     baselineAlpha = 0.0f;
+        juce::Colour              baselineColour;
+        juce::Colour              bgColour;
+        float                     effectiveGlow = 0.0f;
+        bool                      useOledBg     = false;
+        bool                      transparentBg = false;
+        bool                      greenScreenBg = false;
+        bool                      showDarkHalo  = false;
+    };
+
+    juce::Rectangle<int> getCanvasBounds (juce::Rectangle<int> content) const;
+    LayoutGeom           computeLayout   (juce::Rectangle<int> canvas) const;
+    bool                 isOverSeam      (juce::Point<int> pos) const;
+
+    void updateSpectrumRetention();
+    void updateSamplesPerColumn();
+    void resetAccumulator();
+    void pushHistorySample (float l, float r);
+    void flushHistoryColumn();
+
+    float computeEffectiveGain() const noexcept;
+    static float softShape (float v) noexcept;
+    juce::Colour resolvePrimaryColour (float pitchNote, float pitchConf) const;
+    juce::Colour resolveStrandColour  (int layerIdx, int subRole, float pitchNote, float pitchConf) const;
+    juce::Colour resolveOledBaseColour() const noexcept;
+
+    void extractScopeSegment (double startAbs, double spanSamples,
+                              int outCount, int channelMode,
+                              std::vector<float>& outBuf) const;
+    void applySmoothing (std::vector<float>& samples, float amount) const;
+    void buildLayerStrands (int layerIdx, const LayoutGeom& geom,
+                            float effectiveGain, float energyScale,
+                            float effGlow, WovenRenderIR& ir);
+    void rebuildRenderIR (juce::Rectangle<int> canvas);
+
+    void emitStrandGl (std::vector<float>& verts, const StrandIR& strand,
+                       bool glowPass, bool haloPass, const juce::Rectangle<float>& clipRect) const;
+    void appendClampedQuad (std::vector<float>& verts,
+                            float x0, float y0, float x1, float y1,
+                            juce::Colour c, const juce::Rectangle<float>& clipRect) const;
+    void markVisualDirtyAndRequestFrame();
+
+    // ---- Hub & timing ----
+    AnalyserHub&  hub;
+    double        cachedSampleRate = 48000.0;
+    bool          spectrumRetained = false;
+    int           themeSubToken    = -1;
+
+    // ---- Style parameters (serialized) ----
+    StylePreset  stylePreset     = StylePreset::custom;
+    ColorMode    colorMode       = ColorMode::theme;
+    OledTint     oledTint        = OledTint::pureWhite;
+    bool         darkHalo        = true;
+
+    std::array<WeaveLayerSlot, kNumLayers> layers {{
+        { LayerMode::trail, 1.00f, 1.00f, false }, // Layer 1: primary trail weave
+        { LayerMode::trail, 1.35f, 0.72f, false }, // Layer 2: secondary soft-staggered trail (default 1+1)
+        { LayerMode::off,   0.70f, 0.68f, false }  // Layer 3: optional third layer
+    }};
+
+    SyncMode     syncMode        = SyncMode::flow;
+    int          strandCount     = 4;       // 2..6
+    float        smoothness      = 0.48f;   // 0..1
+    float        lineWidth       = 1.8f;    // 1.0..4.0 px
+    float        scopeHeight     = 1.0f;    // 0.25..1.50 x vertical height relative to history
+    float        scopeTimeMs     = 20.0f;   // 6.0..60.0 ms base horizontal time span
+    float        glowIntensity   = 0.55f;   // 0..1
+
+    HistoryStyle historyStyle    = HistoryStyle::bars;
+    float        pixelsPerSecond = kDefaultPixelsPerSecond;
+    bool         symmetric       = true;
+    bool         showRms         = false;
+    float        floorDb         = -72.0f;
+
+    SeamStyle    seamStyle       = SeamStyle::smooth;
+    float        splitRatio      = 0.50f;   // 0.20..0.80
+    bool         mirror          = false;   // false: Left History / Right Scope
+    float        seamWidth       = 36.0f;   // 12..72 px (Smooth mode)
+    float        loomNeedleWidth = 1.7f;    // 0.5..8.0 px (Loom Head mode)
+    bool         seamGlow        = true;
+    bool         edgeFade        = true;
+    bool         showGrid        = false;
+
+    bool         autoGain        = true;
+    float        gainDb          = 0.0f;
+
+    bool         applyingPreset_ = false;
+
+    // ---- Signal state (UI thread only) ----
+    // Use std::vector for 100KB+ ring buffers per docs/build-toolchain.md (section 6)
+    std::vector<float> rawRingL;
+    std::vector<float> rawRingR;
+    std::uint64_t rawWriteTotal    = 0;
+    std::uint64_t lastOscTotal     = 0;
+    bool          oscTotalValid    = false;
+
+    std::vector<HistoryColumn> historyCols;
+    int           historyWriteIdx  = 0;
+    int           historyValidCols = 0;
+    float         samplesPerColumn       = 400.0f;
+    float         samplesUntilNextColumn = 400.0f;
+    float         accMin   =  1.0f;
+    float         accMax   = -1.0f;
+    float         accSumSq =  0.0f;
+    int           accCount =  0;
+
+    float         currentPitchNote = 60.0f;
+    float         currentPitchConf = 0.0f;
+
+    // Auto gain + silence tracking + instantaneous seam envelope
+    float         autoGainEnv      = 0.22f;
+    float         instantEnv       = 0.0f;
+    float         silenceTimerSec  = 0.0f;
+    double        lastFrameTimeMs  = 0.0;
+
+    // Reusable analysis helpers
+    y2k::osc::OscilloscopeSync liveSync;
+    y2k::bands::BandSplitter   bandSplitter;
+    double                     splitterSampleRate = 0.0;
+    std::vector<float>         bandInL, bandInR;
+    std::vector<float>         bandLowL, bandLowR, bandMidL, bandMidR, bandHighL, bandHighR;
+
+    // Pitch-mode trail history
+    std::array<PitchTrailFrame, kPitchTrailCapacity> pitchTrailRing;
+    int pitchTrailWriteIdx = 0;
+    int pitchTrailCount    = 0;
+    std::vector<float> syncBufL, syncBufR;
+    std::vector<float> scratchWave;
+    mutable std::vector<float> scratchSmoothTmp;
+
+    // ---- Interaction ----
+    HoldSlowMo hold;
+    bool       draggingSeam = false;
+    bool       hoveringSeam = false;
+
+    // ---- Shared Render IR ----
+    WovenRenderIR renderIR_;
+    bool          irDirty_ = true;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WovenScopeModule)
+};
