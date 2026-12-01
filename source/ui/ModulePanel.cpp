@@ -378,6 +378,11 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::systemMonitor:     return "System Monitor";
         case ModuleType::utility:           return "Tools";
         case ModuleType::wovenScope:        return "Woven Scope";
+        case ModuleType::harmonicRoll:      return "Harmonic Roll";
+        case ModuleType::polarRadar:        return "Polar Radar";
+        case ModuleType::retroDeck:         return "Retro Deck";
+        case ModuleType::beatMatrix:        return "Beat Matrix";
+        case ModuleType::glyphMatrix:       return "Glyph Matrix";
 
         default:                            return "Module";
 

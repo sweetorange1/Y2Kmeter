@@ -21,6 +21,11 @@
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/modules/HarmonicRollModule.h"
+#include "source/ui/modules/PolarRadarModule.h"
+#include "source/ui/modules/RetroDeckModule.h"
+#include "source/ui/modules/BeatMatrixModule.h"
+#include "source/ui/modules/GlyphMatrixModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/StereoFieldModule.h"
@@ -820,6 +825,16 @@ static const PresetTile kPresetStreamOverlay[] =
     { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
 };
 
+// Experimental Module Lab: 5 new candidate modules side-by-side (1440x820)
+static const PresetTile kPresetLabShowcase[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.46f, 0.52f },
+    { ModuleType::polarRadar,   0.46f, 0.00f, 0.74f, 0.52f },
+    { ModuleType::beatMatrix,   0.74f, 0.00f, 1.00f, 0.52f },
+    { ModuleType::retroDeck,    0.00f, 0.52f, 0.46f, 1.00f },
+    { ModuleType::glyphMatrix,  0.46f, 0.52f, 1.00f, 1.00f }
+};
+
 // 9) Music Visualizer (MV)（全屏）：顶部 6 模块视觉监测条 + 下方超大 MilkDrop 舞台
 static const PresetTile kPresetMusicVisualizerMv[] =
 {
@@ -1091,6 +1106,8 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetFullCyberCockpit, (int) std::size (kPresetFullCyberCockpit), 0, 0 };
         case LP::fullProducerDeskWall:
             return { kPresetFullProducerDeskWall, (int) std::size (kPresetFullProducerDeskWall), 0, 0 };
+        case LP::labShowcase:
+            return { kPresetLabShowcase, (int) std::size (kPresetLabShowcase), 1440, 820 };
         case LP::stickBarMixing:
             return { kStripMixing, (int) std::size (kStripMixing), 0, 250 };
         case LP::stickBarVisuals:
@@ -3221,6 +3238,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         // 编织示波器（滚动波形历史 + 可叠加多股编织示波器一体模块）
         ModuleType::wovenScope,
+
+        // Experimental Module Lab candidates
+        ModuleType::harmonicRoll,
+        ModuleType::polarRadar,
+        ModuleType::retroDeck,
+        ModuleType::beatMatrix,
+        ModuleType::glyphMatrix,
 
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
@@ -5476,6 +5500,21 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
 
         case ModuleType::wovenScope:
             return wireGlRequester (std::make_unique<WovenScopeModule>(processor.getAnalyserHub()));
+
+        case ModuleType::harmonicRoll:
+            return wireGlRequester (std::make_unique<HarmonicRollModule>(processor.getAnalyserHub()));
+
+        case ModuleType::polarRadar:
+            return wireGlRequester (std::make_unique<PolarRadarModule>(processor.getAnalyserHub()));
+
+        case ModuleType::retroDeck:
+            return wireGlRequester (std::make_unique<RetroDeckModule>(processor.getAnalyserHub()));
+
+        case ModuleType::beatMatrix:
+            return wireGlRequester (std::make_unique<BeatMatrixModule>(processor.getAnalyserHub()));
+
+        case ModuleType::glyphMatrix:
+            return wireGlRequester (std::make_unique<GlyphMatrixModule>(processor.getAnalyserHub()));
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());

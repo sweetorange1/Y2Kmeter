@@ -85,6 +85,11 @@ juce::String moduleTypeNameById(int id)
         case 24: return "systemMonitor";
         case 25: return "utility";
         case 26: return "wovenScope";
+        case 27: return "harmonicRoll";
+        case 28: return "polarRadar";
+        case 29: return "retroDeck";
+        case 30: return "beatMatrix";
+        case 31: return "glyphMatrix";
         default: return juce::String("unknown(") + juce::String(id) + ")";
     }
 }

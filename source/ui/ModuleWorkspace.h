@@ -75,7 +75,14 @@ enum class ModuleType
     utility,
 
     // 编织示波器（一体式滚动波形历史 + 可叠加多股编织示波器）
-    wovenScope
+    wovenScope,
+
+    // Experimental Module Lab candidates (v3.5.x branch exp/new-modules-lab)
+    harmonicRoll,   // 27: Musical pitch piano roll / Circle of Fifths chroma wheel / tuner
+    polarRadar,     // 28: 360-deg orbital spectrum / sonar / 3D wireframe core / polar wave
+    retroDeck,      // 29: Interactive Y2K cassette / CD-MiniDisc / vinyl deck
+    beatMatrix,     // 30: 16-step groove ring / 4x4 MPC drum pads / 4-lane transient roll
+    glyphMatrix     // 31: Flip-dot board / cyber glyph rain / Bayer 4x4 glitch / Braille scope
 };
 
 juce::String getModuleDisplayName(ModuleType t);
@@ -1056,7 +1063,10 @@ public:
         fullCenterStage      = 18, // 全屏：中央舞台全模块（16 块：居中 MilkDrop + 频谱主塔，左右计量/声场翼）
         fullStudioMasterWall = 19, // 全屏：母带全景监听墙（17 块：全工程分析与双声像/双示波无干扰专业墙）
         fullCyberCockpit     = 20, // 全屏：赛博驾驶舱全模块（17 块：左半大视觉瀑布墙 + 右半四行遥测驾驶舱）
-        fullProducerDeskWall = 21  // 全屏：制作人桌面全能墙（18 块：顶部大横幅 + 中部视觉舞台 + 底部工具录音坞）
+        fullProducerDeskWall = 21, // 全屏：制作人桌面全能墙（18 块：顶部大横幅 + 中部视觉舞台 + 底部工具录音坞）
+
+        // Experimental Module Lab showcase preset (5 new candidate modules side-by-side)
+        labShowcase          = 22
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
 

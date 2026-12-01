@@ -784,6 +784,17 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/WaveformModule.cpp
   source/ui/modules/WovenScopeModule.h
   source/ui/modules/WovenScopeModule.cpp
+  source/ui/modules/LabRenderUtils.h
+  source/ui/modules/HarmonicRollModule.h
+  source/ui/modules/HarmonicRollModule.cpp
+  source/ui/modules/PolarRadarModule.h
+  source/ui/modules/PolarRadarModule.cpp
+  source/ui/modules/RetroDeckModule.h
+  source/ui/modules/RetroDeckModule.cpp
+  source/ui/modules/BeatMatrixModule.h
+  source/ui/modules/BeatMatrixModule.cpp
+  source/ui/modules/GlyphMatrixModule.h
+  source/ui/modules/GlyphMatrixModule.cpp
   source/ui/modules/SpectrogramModule.h
   source/ui/modules/SpectrogramModule.cpp
   source/ui/modules/Spectrogram3DModule.h

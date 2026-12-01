@@ -246,6 +246,35 @@ namespace y2k::help
                     "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%).\n"
                     "Hold the canvas to freeze; pick a style preset, switch studio colour maps (Theme / MiniMeter / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button.");
 
+            case ModuleType::harmonicRoll:
+                return make (name,
+                    "Musical pitch, harmony and chromatic tuning visualizer.\n"
+                    "Switch between Piano Roll (scrolling keyboard notes + chord readout), Chroma Wheel (Circle-of-Fifths constellation), and sub-cent Tuner behind the gear button.\n"
+                    "Hover the piano roll for exact note and Hz; hold the canvas to freeze.");
+
+            case ModuleType::polarRadar:
+                return make (name,
+                    "360-degree polar audio visualizer and 3D/4D wireframe artifact.\n"
+                    "Switch between Orbital Ring, Sonic Sonar, Wireframe 3D (Icosahedron / 4D Hypercube / Torus / Octa-Core), and Polar Wave behind the gear button.\n"
+                    "In Wireframe 3D mode, drag on the canvas to spin the object with inertia.");
+
+            case ModuleType::retroDeck:
+                return make (name,
+                    "Interactive Y2K physical media deck responding to live audio.\n"
+                    "Switch between translucent Cassette, spinning CD/MiniDisc, and Vinyl turntable behind the gear button.\n"
+                    "Grab and drag the reels, disc or platter to scratch with spring inertia.");
+
+            case ModuleType::beatMatrix:
+                return make (name,
+                    "Real-time 4-band percussive onset and groove visualizer (KICK / SNARE / CLAP / HAT).\n"
+                    "Switch between 16-step Groove Ring, 4x4 MPC Pads (click pads for ripples), and 4-lane Drum Roll behind the gear button.");
+
+            case ModuleType::glyphMatrix:
+                return make (name,
+                    "Electromechanical and subculture pixel-matrix audio visualizer.\n"
+                    "Switch between Flip-Dot board, Cyber Rain, Bayer 4x4 Glitch (with VHS kick tears), and Braille Scope behind the gear button.\n"
+                    "Click or drag on the canvas to send ripples across the matrix.");
+
             default:
                 break;
         }
