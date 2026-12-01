@@ -132,20 +132,23 @@ public:
     void setLayerOpacity  (int idx, float o);
     void setLayerInvert   (int idx, bool inv);
     void setSyncMode      (SyncMode m);
-    void setStrandCount   (int count);
-    void setSmoothness    (float s);
-    void setLineWidth     (float w);
-    void setGlowIntensity (float g);
-    void setHistoryStyle  (HistoryStyle s);
-    void setPixelsPerSec  (float pxPerSec);
-    void setSymmetric     (bool b);
-    void setShowRms       (bool b);
-    void setFloorDb       (float db);
-    void setSeamStyle     (SeamStyle s);
-    void setSplitRatio    (float r);
-    void setMirror        (bool b);
-    void setSeamWidth     (float px);
-    void setSeamGlow      (bool b);
+    void setStrandCount    (int count);
+    void setSmoothness     (float s);
+    void setLineWidth      (float w);
+    void setScopeHeight    (float h);
+    void setScopeTimeMs    (float ms);
+    void setGlowIntensity  (float g);
+    void setHistoryStyle   (HistoryStyle s);
+    void setPixelsPerSec   (float pxPerSec);
+    void setSymmetric      (bool b);
+    void setShowRms        (bool b);
+    void setFloorDb        (float db);
+    void setSeamStyle      (SeamStyle s);
+    void setSplitRatio     (float r);
+    void setMirror         (bool b);
+    void setSeamWidth      (float px);
+    void setLoomNeedleWidth(float px);
+    void setSeamGlow       (bool b);
     void setEdgeFade      (bool b);
     void setShowGrid      (bool b);
     void setAutoGain      (bool b);
@@ -308,6 +311,8 @@ private:
     int          strandCount     = 4;       // 2..6
     float        smoothness      = 0.48f;   // 0..1
     float        lineWidth       = 1.8f;    // 1.0..4.0 px
+    float        scopeHeight     = 1.0f;    // 0.25..1.50 x vertical height relative to history
+    float        scopeTimeMs     = 20.0f;   // 6.0..60.0 ms base horizontal time span
     float        glowIntensity   = 0.55f;   // 0..1
 
     HistoryStyle historyStyle    = HistoryStyle::bars;
@@ -320,6 +325,7 @@ private:
     float        splitRatio      = 0.50f;   // 0.20..0.80
     bool         mirror          = false;   // false: Left History / Right Scope
     float        seamWidth       = 36.0f;   // 12..72 px (Smooth mode)
+    float        loomNeedleWidth = 1.7f;    // 0.5..8.0 px (Loom Head mode)
     bool         seamGlow        = true;
     bool         edgeFade        = true;
     bool         showGrid        = false;

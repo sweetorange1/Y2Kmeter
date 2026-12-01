@@ -1752,3 +1752,8 @@
 "Integrated scrolling waveform history + multi-strand woven oscilloscope." = "一体式滚动波形历史 + 多股编织示波器。"
 "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%)." = "可在画布中缝处直接左右拖动调整比例（双击复位 50%）。"
 "Hold the canvas to freeze; stack up to 3 weave layers, switch Crisp / Smooth / Loom Head seams, or toggle Theme / OLED high-contrast behind the gear button." = "按住画布可同步冻结；点右上角齿轮可叠加最多 3 层编织模式、切换三种中缝过渡或切换主题 / OLED 高对比风格。"
+"Scope height" = "示波器高度"
+"Needle width" = "织针宽度"
+"Independent vertical height scale of the woven oscilloscope relative to the waveform history." = "编织示波器相对于左侧波形历史的独立纵向高度比例。"
+"Horizontal time span of the woven oscilloscope. Shorter values stretch larger waves; longer values show denser ripples." = "编织示波器的横向时间跨度：越小波浪越宽大，越大波纹越细密。"
+"Horizontal thickness of the glowing Loom Head needle at the seam." = "织针高亮模式下中缝发光织针的横向宽度。"

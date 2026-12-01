@@ -201,6 +201,8 @@ juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
     s.setProperty ("strandCount",     strandCount,         nullptr);
     s.setProperty ("smoothness",      smoothness,          nullptr);
     s.setProperty ("lineWidth",       lineWidth,           nullptr);
+    s.setProperty ("scopeHeight",     scopeHeight,         nullptr);
+    s.setProperty ("scopeTimeMs",     scopeTimeMs,         nullptr);
     s.setProperty ("glowIntensity",   glowIntensity,       nullptr);
 
     s.setProperty ("historyStyle",    (int) historyStyle,  nullptr);
@@ -213,6 +215,7 @@ juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
     s.setProperty ("splitRatio",      splitRatio,          nullptr);
     s.setProperty ("mirror",          mirror,              nullptr);
     s.setProperty ("seamWidth",       seamWidth,           nullptr);
+    s.setProperty ("loomNeedleWidth", loomNeedleWidth,     nullptr);
     s.setProperty ("seamGlow",        seamGlow,            nullptr);
     s.setProperty ("edgeFade",        edgeFade,            nullptr);
     s.setProperty ("showGrid",        showGrid,            nullptr);
@@ -254,6 +257,10 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
         setSmoothness ((float) (double) state.getProperty ("smoothness"));
     if (state.hasProperty ("lineWidth"))
         setLineWidth ((float) (double) state.getProperty ("lineWidth"));
+    if (state.hasProperty ("scopeHeight"))
+        setScopeHeight ((float) (double) state.getProperty ("scopeHeight"));
+    if (state.hasProperty ("scopeTimeMs"))
+        setScopeTimeMs ((float) (double) state.getProperty ("scopeTimeMs"));
     if (state.hasProperty ("glowIntensity"))
         setGlowIntensity ((float) (double) state.getProperty ("glowIntensity"));
 
@@ -278,6 +285,8 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
         setMirror ((bool) state.getProperty ("mirror"));
     if (state.hasProperty ("seamWidth"))
         setSeamWidth ((float) (double) state.getProperty ("seamWidth"));
+    if (state.hasProperty ("loomNeedleWidth"))
+        setLoomNeedleWidth ((float) (double) state.getProperty ("loomNeedleWidth"));
     if (state.hasProperty ("seamGlow"))
         setSeamGlow ((bool) state.getProperty ("seamGlow"));
     if (state.hasProperty ("edgeFade"))
@@ -366,6 +375,14 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Base stroke width of the woven oscilloscope strands.")
         .in ("Weave"));
 
+    out.push_back (ParamDef::slider ("scopeHeight", "Scope height", 0.25, 1.50, 0.05, " x",
+        "Independent vertical height scale of the woven oscilloscope relative to the waveform history.", 1.0)
+        .in ("Weave"));
+
+    out.push_back (ParamDef::slider ("scopeTimeMs", "Time window", 6.0, 60.0, 1.0, " ms",
+        "Horizontal time span of the woven oscilloscope. Shorter values stretch larger waves; longer values show denser ripples.", 20.0)
+        .in ("Weave"));
+
     // ---- Seam & Layout ----
     out.push_back (ParamDef::choice ("seamStyle", "Seam transition",
         { "Crisp", "Smooth", "Loom Head" },
@@ -379,6 +396,10 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::slider ("seamWidth", "Seam blend width", 12.0, 72.0, 2.0, " px",
         "Width of the smooth cross-dissolve transition zone around the seam.")
         .in ("Seam & Layout").when ([this] { return seamStyle == SeamStyle::smooth; }));
+
+    out.push_back (ParamDef::slider ("loomNeedleWidth", "Needle width", 0.5, 8.0, 0.5, " px",
+        "Horizontal thickness of the glowing Loom Head needle at the seam.")
+        .in ("Seam & Layout").when ([this] { return seamStyle == SeamStyle::loomHead; }));
 
     out.push_back (ParamDef::toggle ("seamGlow", "Seam glow",
         "Add a subtle luminous bond where the woven strands meet the waveform history.")
@@ -445,14 +466,17 @@ double WovenScopeModule::getParamValue (const juce::String& id) const
         if (id == p + "Invert")  return layers[(size_t) i].invertY ? 1.0 : 0.0;
     }
 
-    if (id == "syncMode")     return (double) (int) syncMode;
-    if (id == "strandCount")  return (double) strandCount;
-    if (id == "smoothness")   return (double) smoothness;
-    if (id == "lineWidth")    return (double) lineWidth;
+    if (id == "syncMode")        return (double) (int) syncMode;
+    if (id == "strandCount")     return (double) strandCount;
+    if (id == "smoothness")      return (double) smoothness;
+    if (id == "lineWidth")       return (double) lineWidth;
+    if (id == "scopeHeight")     return (double) scopeHeight;
+    if (id == "scopeTimeMs")     return (double) scopeTimeMs;
 
-    if (id == "seamStyle")    return (double) (int) seamStyle;
-    if (id == "splitRatio")   return (double) splitRatio;
-    if (id == "seamWidth")    return (double) seamWidth;
+    if (id == "seamStyle")       return (double) (int) seamStyle;
+    if (id == "splitRatio")      return (double) splitRatio;
+    if (id == "seamWidth")       return (double) seamWidth;
+    if (id == "loomNeedleWidth") return (double) loomNeedleWidth;
     if (id == "seamGlow")     return seamGlow ? 1.0 : 0.0;
     if (id == "mirror")       return mirror ? 1.0 : 0.0;
     if (id == "edgeFade")     return edgeFade ? 1.0 : 0.0;
@@ -483,10 +507,13 @@ void WovenScopeModule::setParamValue (const juce::String& id, double v)
     else if (id == "syncMode")      setSyncMode ((SyncMode) juce::jlimit (0, 1, juce::roundToInt (v)));
     else if (id == "strandCount")   setStrandCount (juce::roundToInt (v));
     else if (id == "smoothness")    setSmoothness ((float) v);
-    else if (id == "lineWidth")     setLineWidth ((float) v);
-    else if (id == "seamStyle")     setSeamStyle ((SeamStyle) juce::jlimit (0, 2, juce::roundToInt (v)));
-    else if (id == "splitRatio")    setSplitRatio ((float) v);
-    else if (id == "seamWidth")     setSeamWidth ((float) v);
+    else if (id == "lineWidth")       setLineWidth ((float) v);
+    else if (id == "scopeHeight")     setScopeHeight ((float) v);
+    else if (id == "scopeTimeMs")     setScopeTimeMs ((float) v);
+    else if (id == "seamStyle")       setSeamStyle ((SeamStyle) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "splitRatio")      setSplitRatio ((float) v);
+    else if (id == "seamWidth")       setSeamWidth ((float) v);
+    else if (id == "loomNeedleWidth") setLoomNeedleWidth ((float) v);
     else if (id == "seamGlow")      setSeamGlow (v >= 0.5);
     else if (id == "mirror")        setMirror (v >= 0.5);
     else if (id == "edgeFade")      setEdgeFade (v >= 0.5);
@@ -530,50 +557,59 @@ void WovenScopeModule::applyStylePreset (StylePreset preset, bool notify)
         seamGlow      = true;
         edgeFade      = true;
         syncMode      = SyncMode::flow;
-        strandCount   = 4;
-        smoothness    = 0.58f;
-        lineWidth     = 1.8f;
-        glowIntensity = 0.50f;
-        autoGain      = true;
+        strandCount     = 4;
+        smoothness      = 0.58f;
+        lineWidth       = 1.8f;
+        scopeHeight     = 0.90f;
+        scopeTimeMs     = 20.0f;
+        loomNeedleWidth = 1.7f;
+        glowIntensity   = 0.50f;
+        autoGain        = true;
         layers[0]     = { LayerMode::trail, 1.00f, 1.00f, false };
         layers[1]     = { LayerMode::trail, 1.40f, 0.68f, false };
         layers[2]     = { LayerMode::off,   0.70f, 0.60f, false };
     }
     else if (preset == StylePreset::oledLoom)
     {
-        colorMode     = ColorMode::oled;
-        oledTint      = OledTint::pureWhite;
-        darkHalo      = true;
-        historyStyle  = HistoryStyle::bars;
-        symmetric     = true;
-        showRms       = false;
-        seamStyle     = SeamStyle::crisp;
-        seamGlow      = true;
-        edgeFade      = true;
-        syncMode      = SyncMode::flow;
-        strandCount   = 4;
-        smoothness    = 0.52f;
-        lineWidth     = 1.9f;
-        glowIntensity = 0.72f;
-        autoGain      = true;
+        colorMode       = ColorMode::oled;
+        oledTint        = OledTint::pureWhite;
+        darkHalo        = true;
+        historyStyle    = HistoryStyle::bars;
+        symmetric       = true;
+        showRms         = false;
+        seamStyle       = SeamStyle::crisp;
+        seamGlow        = true;
+        edgeFade        = true;
+        syncMode        = SyncMode::flow;
+        strandCount     = 4;
+        smoothness      = 0.52f;
+        lineWidth       = 1.9f;
+        scopeHeight     = 0.68f;
+        scopeTimeMs     = 22.0f;
+        loomNeedleWidth = 1.7f;
+        glowIntensity   = 0.72f;
+        autoGain        = true;
         layers[0]     = { LayerMode::trail, 1.00f, 1.00f, false };
         layers[1]     = { LayerMode::trail, 1.38f, 0.74f, false };
         layers[2]     = { LayerMode::off,   0.68f, 0.65f, false };
     }
     else if (preset == StylePreset::tripleWeave)
     {
-        colorMode     = ColorMode::theme;
-        historyStyle  = HistoryStyle::bars;
-        symmetric     = true;
-        showRms       = true;
-        seamStyle     = SeamStyle::loomHead;
-        seamGlow      = true;
-        edgeFade      = true;
-        syncMode      = SyncMode::flow;
-        strandCount   = 4;
-        smoothness    = 0.45f;
-        lineWidth     = 1.7f;
-        glowIntensity = 0.62f;
+        colorMode       = ColorMode::theme;
+        historyStyle    = HistoryStyle::bars;
+        symmetric       = true;
+        showRms         = true;
+        seamStyle       = SeamStyle::loomHead;
+        seamGlow        = true;
+        edgeFade        = true;
+        syncMode        = SyncMode::flow;
+        strandCount     = 4;
+        smoothness      = 0.45f;
+        lineWidth       = 1.7f;
+        scopeHeight     = 0.95f;
+        scopeTimeMs     = 20.0f;
+        loomNeedleWidth = 2.0f;
+        glowIntensity   = 0.62f;
         autoGain      = true;
         layers[0]     = { LayerMode::trail,  1.00f, 1.00f, false };
         layers[1]     = { LayerMode::band,   1.15f, 0.85f, false };
@@ -689,6 +725,24 @@ void WovenScopeModule::setLineWidth (float w)
     markVisualDirtyAndRequestFrame();
 }
 
+void WovenScopeModule::setScopeHeight (float h)
+{
+    const float c = juce::jlimit (0.25f, 1.50f, h);
+    if (std::abs (scopeHeight - c) < 1.0e-4f) return;
+    scopeHeight = c;
+    if (! applyingPreset_) stylePreset = StylePreset::custom;
+    markVisualDirtyAndRequestFrame();
+}
+
+void WovenScopeModule::setScopeTimeMs (float ms)
+{
+    const float c = juce::jlimit (6.0f, 60.0f, ms);
+    if (std::abs (scopeTimeMs - c) < 1.0e-3f) return;
+    scopeTimeMs = c;
+    if (! applyingPreset_) stylePreset = StylePreset::custom;
+    markVisualDirtyAndRequestFrame();
+}
+
 void WovenScopeModule::setGlowIntensity (float g)
 {
     const float c = juce::jlimit (0.0f, 1.0f, g);
@@ -770,6 +824,15 @@ void WovenScopeModule::setSeamWidth (float px)
     const float c = juce::jlimit (12.0f, 72.0f, px);
     if (std::abs (seamWidth - c) < 1.0e-3f) return;
     seamWidth = c;
+    if (! applyingPreset_) stylePreset = StylePreset::custom;
+    markVisualDirtyAndRequestFrame();
+}
+
+void WovenScopeModule::setLoomNeedleWidth (float px)
+{
+    const float c = juce::jlimit (0.5f, 8.0f, px);
+    if (std::abs (loomNeedleWidth - c) < 1.0e-3f) return;
+    loomNeedleWidth = c;
     if (! applyingPreset_) stylePreset = StylePreset::custom;
     markVisualDirtyAndRequestFrame();
 }
@@ -1173,7 +1236,8 @@ void WovenScopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
                         || layers[2].mode == LayerMode::trail);
     if (syncMode == SyncMode::pitch && anyTrail && liveSync.totalSamples() >= 128)
     {
-        const int baseWin = juce::jlimit (256, 2048, (int) std::round (cachedSampleRate * 0.022));
+        const int baseWin = juce::jlimit (192, 4096,
+                                          (int) std::round (cachedSampleRate * (double) (scopeTimeMs * 0.001f)));
         const auto tr = liveSync.extractTrace (true, false, baseWin, 0.0, syncBufL, syncBufR);
         auto& slot = pitchTrailRing[(size_t) pitchTrailWriteIdx];
         const int guard = y2k::osc::OscilloscopeSync::kGuardSamples;
@@ -1379,8 +1443,8 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
     const float effScale  = slot.scale * kSlotTimeMult[layerIdx];
     const float effSmooth = clamp01 (smoothness + kSlotSmoothBias[layerIdx]);
     const float effWidth  = juce::jmax (0.9f, lineWidth * kSlotWidthMult[layerIdx]);
-    const float baseSpan  = juce::jlimit (160.0f, 3600.0f,
-                                          (float) (cachedSampleRate * 0.020) * effScale);
+    const float baseSpan  = juce::jlimit (64.0f, 6000.0f,
+                                          (float) (cachedSampleRate * (double) (scopeTimeMs * 0.001f)) * effScale);
     const float layerAlpha = slot.opacity * energyScale;
 
     auto emitWaveAsStrand = [&] (const std::vector<float>& wave,
@@ -1413,6 +1477,7 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             // Compute per-vertex alpha for Smooth seam morph + outer edge fade
             float a = 1.0f;
             float pinch = 1.0f;
+            float heightMult = scopeHeight;
 
             if (seamStyle == SeamStyle::smooth && geom.seamHalfW > 1.0f)
             {
@@ -1422,6 +1487,8 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
                 const float s = smoothstep (0.0f, juce::jmax (2.0f, blendSpan), distFromSeam);
                 a *= s;
                 pinch = 1.0f - (1.0f - s) * verticalPinchBias;
+                // Smoothly morph vertical scale from history height (1.0) at seam to scopeHeight
+                heightMult = 1.0f + (scopeHeight - 1.0f) * s;
             }
 
             if (edgeFade && outerFadeSpan > 2.0f)
@@ -1434,7 +1501,7 @@ void WovenScopeModule::buildLayerStrands (int layerIdx, const LayoutGeom& geom,
             const float shaped = softShape (wave[(size_t) i] * ySign * effectiveGain) * pinch;
             const float y = juce::jlimit (geom.inner.getY() + 1.0f,
                                           geom.inner.getBottom() - 1.0f,
-                                          geom.midY - shaped * geom.halfH);
+                                          geom.midY - shaped * (geom.halfH * heightMult));
             st.pts[(size_t) i] = { x, y, a };
         }
     };
@@ -1817,8 +1884,10 @@ void WovenScopeModule::rebuildRenderIR (juce::Rectangle<int> canvas)
     renderIR_.seam.showGlow  = seamGlow && ! renderIR_.greenScreenBg
                                && (energyNorm > 0.02f || seamStyle == SeamStyle::loomHead);
     renderIR_.seam.showNeedle = (seamStyle == SeamStyle::loomHead);
-    renderIR_.seam.glowHalfW = (seamStyle == SeamStyle::loomHead) ? 11.0f : 7.0f;
-    renderIR_.seam.coreHalfW = 0.85f;
+    renderIR_.seam.glowHalfW = (seamStyle == SeamStyle::loomHead)
+                                   ? juce::jmax (7.0f, loomNeedleWidth * 3.0f + 5.0f)
+                                   : 7.0f;
+    renderIR_.seam.coreHalfW = loomNeedleWidth * 0.5f;
     renderIR_.seam.glowColour = seamCol.withAlpha (clamp01 ((0.12f + 0.24f * energyNorm) * (0.4f + 0.6f * renderIR_.effectiveGlow)));
     renderIR_.seam.coreColour = seamCol.interpolatedWith (juce::Colours::white, 0.55f)
                                        .withAlpha (clamp01 (0.35f + 0.62f * energyNorm));
@@ -1975,17 +2044,45 @@ void WovenScopeModule::buildGlSnapshot()
     if (! renderIR_.transparentBg && ! renderIR_.greenScreenBg)
         appendWellFrame (verts, canvas, renderIR_.bgColour);
 
-    // 2. Optional reference grid
+    // 2. Optional reference grid (pass opaque/full-strength colours: appendGridLine applies SkinTokens grid alpha)
     if (showGrid && ! renderIR_.greenScreenBg)
     {
-        const auto gridCol = renderIR_.useOledBg
-                                 ? juce::Colour (0xffffffff).withAlpha (0.14f)
-                                 : PinkXP::ink.withAlpha (0.14f);
-        appendGridLine (verts, clip.getX(), geom.midY, clip.getRight(), geom.midY, true, gridCol);
+        const auto& tokens = PinkXP::getSkinTokens();
+        if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
+            && ! renderIR_.useOledBg && ! renderIR_.transparentBg)
+        {
+            const auto dot = PinkXP::pink200.withAlpha (0.35f);
+            constexpr int dotStep = 8;
+            for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
+                for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                     x < (int) clip.getRight(); x += dotStep)
+                    appendClampedQuad (verts, (float) x, (float) y, (float) x + 1.0f, (float) y + 1.0f, dot, clip);
+        }
+
+        const auto majorCol = renderIR_.useOledBg
+                                  ? resolveOledBaseColour().withAlpha (0.95f)
+                                  : PinkXP::pink400;
+        const auto minorCol = renderIR_.useOledBg
+                                  ? resolveOledBaseColour().withAlpha (0.75f)
+                                  : PinkXP::pink300;
+
+        // Horizontal: zero line (major) + +/-50% & +/-100% amplitude guides (minor)
+        appendGridLine (verts, clip.getX(), geom.midY, clip.getRight(), geom.midY, true, majorCol);
         appendGridLine (verts, clip.getX(), geom.midY - geom.halfH * 0.5f,
-                        clip.getRight(), geom.midY - geom.halfH * 0.5f, false, gridCol);
+                        clip.getRight(), geom.midY - geom.halfH * 0.5f, false, minorCol);
         appendGridLine (verts, clip.getX(), geom.midY + geom.halfH * 0.5f,
-                        clip.getRight(), geom.midY + geom.halfH * 0.5f, false, gridCol);
+                        clip.getRight(), geom.midY + geom.halfH * 0.5f, false, minorCol);
+        appendGridLine (verts, clip.getX(), geom.midY - geom.halfH,
+                        clip.getRight(), geom.midY - geom.halfH, false, minorCol);
+        appendGridLine (verts, clip.getX(), geom.midY + geom.halfH,
+                        clip.getRight(), geom.midY + geom.halfH, false, minorCol);
+
+        // Vertical: seam axis (major) + history/scope half-dividers (minor)
+        appendGridLine (verts, geom.splitX, clip.getY(), geom.splitX, clip.getBottom(), true, majorCol);
+        appendGridLine (verts, geom.historyRect.getCentreX(), clip.getY(),
+                        geom.historyRect.getCentreX(), clip.getBottom(), false, minorCol);
+        appendGridLine (verts, geom.scopeRect.getCentreX(), clip.getY(),
+                        geom.scopeRect.getCentreX(), clip.getBottom(), false, minorCol);
     }
 
     // Subtle centre baseline across scope side (keeps empty/silent visual grounded)
@@ -2109,17 +2206,45 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     juce::Graphics::ScopedSaveState clipGuard (g);
     g.reduceClipRegion (clip.toNearestInt());
 
-    // Reference grid
+    // Reference grid (matches GL path using SkinTokens grid alpha)
     if (showGrid && ! greenScreen)
     {
-        const auto gridCol = renderIR_.useOledBg
-                                 ? juce::Colour (0xffffffff).withAlpha (0.14f)
-                                 : PinkXP::ink.withAlpha (0.14f);
-        g.setColour (gridCol);
+        const auto& tokens = PinkXP::getSkinTokens();
+        const float majA = juce::jmax (0.24f, tokens.gridMajorAlpha);
+        const float minA = juce::jmax (0.15f, tokens.gridMinorAlpha);
+        const auto majorCol = (renderIR_.useOledBg ? resolveOledBaseColour() : PinkXP::pink400).withAlpha (majA);
+        const auto minorCol = (renderIR_.useOledBg ? resolveOledBaseColour() : PinkXP::pink300).withAlpha (minA);
+
+        if (tokens.gridStyle == PinkXP::GridStyle::dottedPixel
+            && ! renderIR_.useOledBg && ! transparent)
+        {
+            g.setColour (PinkXP::pink200.withAlpha (0.35f));
+            constexpr int dotStep = 8;
+            for (int y = (int) clip.getY(); y < (int) clip.getBottom(); y += dotStep)
+                for (int x = (int) clip.getX() + ((y / dotStep) % 2) * (dotStep / 2);
+                     x < (int) clip.getRight(); x += dotStep)
+                    g.fillRect (x, y, 1, 1);
+        }
+
+        const float dashLens[2] = { 3.0f, 3.0f };
+        auto drawDashed = [&] (float x0, float y0, float x1, float y1)
+        {
+            g.drawDashedLine (juce::Line<float> (x0, y0, x1, y1), dashLens, 2, 1.0f);
+        };
+
+        // Major axes (centre zero line + seam vertical)
+        g.setColour (majorCol);
         g.drawHorizontalLine (juce::roundToInt (geom.midY), clip.getX(), clip.getRight());
-        g.setColour (gridCol.withMultipliedAlpha (0.6f));
-        g.drawHorizontalLine (juce::roundToInt (geom.midY - geom.halfH * 0.5f), clip.getX(), clip.getRight());
-        g.drawHorizontalLine (juce::roundToInt (geom.midY + geom.halfH * 0.5f), clip.getX(), clip.getRight());
+        g.drawVerticalLine (juce::roundToInt (geom.splitX), clip.getY(), clip.getBottom());
+
+        // Minor dividers (+/-50%, +/-100%, history/scope midpoints)
+        g.setColour (minorCol);
+        drawDashed (clip.getX(), geom.midY - geom.halfH * 0.5f, clip.getRight(), geom.midY - geom.halfH * 0.5f);
+        drawDashed (clip.getX(), geom.midY + geom.halfH * 0.5f, clip.getRight(), geom.midY + geom.halfH * 0.5f);
+        drawDashed (clip.getX(), geom.midY - geom.halfH,        clip.getRight(), geom.midY - geom.halfH);
+        drawDashed (clip.getX(), geom.midY + geom.halfH,        clip.getRight(), geom.midY + geom.halfH);
+        drawDashed (geom.historyRect.getCentreX(), clip.getY(), geom.historyRect.getCentreX(), clip.getBottom());
+        drawDashed (geom.scopeRect.getCentreX(),   clip.getY(), geom.scopeRect.getCentreX(),   clip.getBottom());
     }
 
     // Subtle baseline
