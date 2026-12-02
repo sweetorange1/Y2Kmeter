@@ -822,7 +822,7 @@ static const PresetTile kPresetStreamOverlay[] =
     { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
 };
 
-// Experimental Module Lab: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
+// Polar Stage & Transcriber: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
 static const PresetTile kPresetLabShowcase[] =
 {
     { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.50f, 0.52f },
@@ -3236,7 +3236,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // 编织示波器（滚动波形历史 + 可叠加多股编织示波器一体模块）
         ModuleType::wovenScope,
 
-        // Experimental Module Lab candidates
+        // Transcriber (real-time harmonic pitch / chord / tuner) & Polar Radar (8-mode polar visualizer)
         ModuleType::harmonicRoll,
         ModuleType::visualStage,
 

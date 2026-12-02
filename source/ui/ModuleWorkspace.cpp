@@ -4800,9 +4800,10 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Visuals & Streaming");
-    layoutPresetBox.addItem ("Stream / OBS Overlay",  (int) LayoutPreset::streamOverlay);
-    layoutPresetBox.addItem ("Music Visualizer (MV)", (int) LayoutPreset::musicVisualizerMv);
-    layoutPresetBox.addItem ("Pure MilkDrop",         (int) LayoutPreset::onlyMilkdrop);
+    layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
+    layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
+    layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
+    layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Full Screen");
@@ -4812,10 +4813,6 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
     layoutPresetBox.addItem ("Full: Studio Master Wall", (int) LayoutPreset::fullStudioMasterWall);
     layoutPresetBox.addItem ("Full: Cyber Cockpit",      (int) LayoutPreset::fullCyberCockpit);
     layoutPresetBox.addItem ("Full: Producer Desk Wall", (int) LayoutPreset::fullProducerDeskWall);
-
-    layoutPresetBox.addSeparator();
-    layoutPresetBox.addSectionHeading ("Module Lab");
-    layoutPresetBox.addItem ("Lab: Transcriber + Polar Radar", (int) LayoutPreset::labShowcase);
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
 }
