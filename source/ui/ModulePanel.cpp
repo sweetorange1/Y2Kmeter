@@ -379,7 +379,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::utility:           return "Tools";
         case ModuleType::wovenScope:        return "Woven Scope";
         case ModuleType::harmonicRoll:      return "Transcriber";
-        case ModuleType::visualStage:       return "Visual Stage";
+        case ModuleType::visualStage:       return "Polar Radar";
 
         default:                            return "Module";
 

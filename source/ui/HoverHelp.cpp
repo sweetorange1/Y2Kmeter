@@ -254,9 +254,9 @@ namespace y2k::help
 
             case ModuleType::visualStage:
                 return make (name,
-                    "All-in-one interactive audio-reactive visual playground (spawns with a random curated display mode).\n"
-                    "Switch scenes & sub-modes in the Scene tab and tweak reactivity & HUD in the Tuning tab: Polar Radar, Retro Deck, Beat Matrix, and Glyph Matrix.\n"
-                    "Interactive: drag to orbit 3D wireframes or scratch media decks, click MPC pads, or ripple the glyph matrix.");
+                    "8-mode polar audio visualizer with orthogonal Skin & Theme craft (spawns with a random curated mode).\n"
+                    "Modes: Orbital Ring, Sonic Sonar, Wireframe 3D/4D, Polar Wave, Lissajous Rose, Vortex Tunnel, Gravity Nebula, and Prism Kaleido.\n"
+                    "Switch Skins (Pixel XP / Chrome / Modern / Glass / Neon / CRT) and Themes to transform geometry, lighting, and bezel motifs. Interactive: drag 3D wireframes or rose curves, or hold to attract gravity particles.");
 
             default:
                 break;

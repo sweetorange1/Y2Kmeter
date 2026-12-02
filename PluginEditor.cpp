@@ -822,14 +822,14 @@ static const PresetTile kPresetStreamOverlay[] =
     { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
 };
 
-// Experimental Module Lab: Transcriber + 4 deterministic Visual Stage scenes side-by-side (1440x820)
+// Experimental Module Lab: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
 static const PresetTile kPresetLabShowcase[] =
 {
     { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.50f, 0.52f },
-    { ModuleType::visualStage,  0.50f, 0.00f, 0.76f, 0.52f, "scene", 0.0, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 1.0 },
-    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.52f, "scene", 2.0, "beat_style", 0.0, "beat_color", 0.0 },
-    { ModuleType::visualStage,  0.00f, 0.52f, 0.46f, 1.00f, "scene", 1.0, "deck_carrier", 0.0, "deck_color", 1.0 },
-    { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "scene", 3.0, "glyph_mode", 0.0, "glyph_source", 0.0, "glyph_color", 2.0 }
+    { ModuleType::visualStage,  0.50f, 0.00f, 0.76f, 0.52f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.52f, "polar_mode", 5.0, "polar_folds",  1.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.00f, 0.52f, 0.46f, 1.00f, "polar_mode", 6.0, "polar_bars",   2.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "polar_mode", 7.0, "polar_folds",  1.0, "polar_color", 0.0 }
 };
 
 // 9) Music Visualizer (MV)（全屏）：顶部 6 模块视觉监测条 + 下方超大 MilkDrop 舞台
