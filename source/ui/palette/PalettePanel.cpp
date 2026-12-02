@@ -78,18 +78,9 @@ void HueRing::rebuildRing(int w, int h, float scale)
     const int pw = juce::jmax(2, (int) std::lroundf((float) w * scale));
     const int ph = juce::jmax(2, (int) std::lroundf((float) h * scale));
 
-    ringImage_ = juce::Image(juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
-    juce::Image::BitmapData bd(ringImage_, juce::Image::BitmapData::writeOnly);
-
-    const float cx = (float) pw * 0.5f;
-    const float cy = (float) ph * 0.5f;
-    const float rOuter = (float) juce::jmin(pw, ph) * 0.5f - 4.0f * scale;
-    const float rInner = rOuter - 14.0f * scale;
-
     // 环颜色 = 该色相在当前明暗/vibe/neon 下的强调色（单一真源 computeAccentRgbForParams，所见即所得）
     const auto bMode = static_cast<y2kpal::Brightness>(brightness_);
 
-    // 环颜色只取决于角度（色相），预计算 360 阶查表，避免逐像素 OKLCH/cusp 计算
     constexpr int kTable = 360;
     std::array<y2kpal::Rgb8, kTable> tab;
     for (int i = 0; i < kTable; ++i)
@@ -98,39 +89,56 @@ void HueRing::rebuildRing(int w, int h, float scale)
         tab[(size_t) i] = y2kpal::computeAccentRgbForParams(hueDeg, bMode, vibe_, neon_);
     }
 
-    constexpr float kPi = 3.14159265358979323846f;
-
-    for (int y = 0; y < ph; ++y)
+    // 仅在物理像素尺寸变化时重建图像与几何掩码（消除每次滑条拖动重复 100k 次 sqrt + atan2）
+    if (! ringImage_.isValid() || ringImage_.getWidth() != pw || ringImage_.getHeight() != ph
+        || maskW_ != pw || maskH_ != ph)
     {
-        auto* row = reinterpret_cast<juce::PixelARGB*> (bd.getLinePointer(y));
-        for (int x = 0; x < pw; ++x)
+        ringImage_ = juce::Image(juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType());
+        maskW_ = pw;
+        maskH_ = ph;
+        ringMask_.clear();
+
+        const float cx = (float) pw * 0.5f;
+        const float cy = (float) ph * 0.5f;
+        const float rOuter = (float) juce::jmin(pw, ph) * 0.5f - 4.0f * scale;
+        const float rInner = rOuter - 14.0f * scale;
+        constexpr float kPi = 3.14159265358979323846f;
+
+        ringMask_.reserve((size_t) (pw * ph / 3));
+        for (int y = 0; y < ph; ++y)
         {
-            const float dx = (float) x + 0.5f - cx;
-            const float dy = (float) y + 0.5f - cy;
-            const float r = std::sqrt(dx * dx + dy * dy);
-
-            // 边界 1px 线性羽化（AA）：逐像素填充没有 Graphics 的抗锯齿，
-            //   这里对环的内外边缘做覆盖率过渡，避免出现阶梯锯齿。
-            float cov = 1.0f;
-            cov = juce::jmin(cov, r - (rInner - 0.5f));
-            cov = juce::jmin(cov, (rOuter + 0.5f) - r);
-            cov = y2kpal::clamp01(cov);
-
-            if (cov <= 0.0f)
+            for (int x = 0; x < pw; ++x)
             {
-                row[x] = juce::PixelARGB((juce::uint8) 0, 0, 0, 0);
-                continue;
-            }
+                const float dx = (float) x + 0.5f - cx;
+                const float dy = (float) y + 0.5f - cy;
+                const float r = std::sqrt(dx * dx + dy * dy);
 
-            // 0° 在顶部（12 点）、顺时针——与 mouseDown 的 atan2(dx, -dy) 对齐
-            float ang = std::atan2(dx, -dy) * (180.0f / kPi);
-            if (ang < 0.0f) ang += 360.0f;
-            const int idx = (int) (ang * ((float) kTable / 360.0f)) % kTable;
-            const y2kpal::Rgb8& c = tab[(size_t) idx];
-            const juce::uint8 a = (juce::uint8) juce::jlimit(0, 255,
-                (int) std::lroundf(cov * 255.0f));
-            row[x] = juce::PixelARGB(a, c.r, c.g, c.b);
+                // 边界 1px 线性羽化（AA）
+                float cov = 1.0f;
+                cov = juce::jmin(cov, r - (rInner - 0.5f));
+                cov = juce::jmin(cov, (rOuter + 0.5f) - r);
+                cov = y2kpal::clamp01(cov);
+                if (cov <= 0.0f)
+                    continue;
+
+                // 0° 在顶部（12 点）、顺时针——与 mouseDown 的 atan2(dx, -dy) 对齐
+                float ang = std::atan2(dx, -dy) * (180.0f / kPi);
+                if (ang < 0.0f) ang += 360.0f;
+                const int idx = (int) (ang * ((float) kTable / 360.0f)) % kTable;
+                const juce::uint8 a = (juce::uint8) juce::jlimit(0, 255,
+                    (int) std::lroundf(cov * 255.0f));
+                ringMask_.push_back({ (uint16_t) x, (uint16_t) y, (uint16_t) idx, a });
+            }
         }
+    }
+
+    // 原地回填环像素（BitmapData writeOnly 自动触发 sendDataChangeMessage() 同步刷新 GL 纹理）
+    juce::Image::BitmapData bd(ringImage_, juce::Image::BitmapData::writeOnly);
+    for (const auto& px : ringMask_)
+    {
+        const y2kpal::Rgb8& c = tab[(size_t) px.hueIdx];
+        auto* row = reinterpret_cast<juce::PixelARGB*> (bd.getLinePointer((int) px.y));
+        row[px.x] = juce::PixelARGB(px.alpha, c.r, c.g, c.b);
     }
 }
 
@@ -396,7 +404,7 @@ void SvHuePicker::resized() { repaint(); }
 
 void SvHuePicker::updateFromMouse(juce::Point<int> p)
 {
-    if (svRect_.contains(p))
+    if (dragZone_ == DragZone::sv)
     {
         sat_ = (float) (p.x - svRect_.getX()) / (float) juce::jmax(1, svRect_.getWidth());
         val_ = 1.0f - (float) (p.y - svRect_.getY()) / (float) juce::jmax(1, svRect_.getHeight());
@@ -404,15 +412,11 @@ void SvHuePicker::updateFromMouse(juce::Point<int> p)
         val_ = y2kpal::clamp01(val_);
         commitColour();
     }
-    else if (hueRect_.contains(p))
+    else if (dragZone_ == DragZone::hue)
     {
         hue_ = (float) (p.x - hueRect_.getX()) / (float) juce::jmax(1, hueRect_.getWidth());
         hue_ = y2kpal::clamp01(hue_);
         commitColour();
-    }
-    else if (okRect_.contains(p))
-    {
-        if (onAccepted) onAccepted(current_);
     }
 }
 
@@ -426,12 +430,38 @@ void SvHuePicker::commitColour()
 
 void SvHuePicker::mouseDown(const juce::MouseEvent& e)
 {
-    dragging_ = true;
-    updateFromMouse(e.getPosition());
+    const auto p = e.getPosition();
+    if (svRect_.contains(p))
+    {
+        dragZone_ = DragZone::sv;
+        dragging_ = true;
+        if (onDragStart) onDragStart();
+        updateFromMouse(p);
+    }
+    else if (hueRect_.contains(p))
+    {
+        dragZone_ = DragZone::hue;
+        dragging_ = true;
+        if (onDragStart) onDragStart();
+        updateFromMouse(p);
+    }
+    else if (okRect_.contains(p))
+    {
+        dragZone_ = DragZone::none;
+        dragging_ = false;
+        if (onAccepted) onAccepted(current_);
+    }
+    else
+    {
+        dragZone_ = DragZone::none;
+        dragging_ = false;
+    }
 }
 
 void SvHuePicker::mouseDrag(const juce::MouseEvent& e)
 {
+    if (! dragging_ || dragZone_ == DragZone::none)
+        return;
     updateFromMouse(e.getPosition());
 }
 
@@ -440,6 +470,7 @@ void SvHuePicker::mouseUp(const juce::MouseEvent&)
     if (!dragging_)
         return;
     dragging_ = false;
+    dragZone_ = DragZone::none;
     if (onDragEnd) onDragEnd(current_);
 }
 
@@ -514,6 +545,21 @@ void RoleRow::setup(int role,
 
 void RoleRow::applyRowColours(bool darkMode)
 {
+    const juce::uint32 contentArgb = PinkXP::content.getARGB();
+    const juce::uint32 faceArgb    = PinkXP::face.getARGB();
+    const juce::uint32 shdwArgb    = PinkXP::shdw.getARGB();
+    const juce::uint32 selArgb     = PinkXP::sel.getARGB();
+    const bool fgChanged = (! coloursApplied_ || darkMode != lastDarkMode_);
+
+    if (! fgChanged
+        && contentArgb == lastContentArgb_
+        && faceArgb    == lastFaceArgb_
+        && shdwArgb    == lastShdwArgb_
+        && selArgb     == lastSelArgb_)
+    {
+        return;
+    }
+
     // 文字色只跟主题明暗走：Light → 纯黑，Dark → 纯白。
     //   不按底色算亮度（content 由生成器推导，refresh/applyTheme 时序一错就反），
     //   也不用主题 ink（用户可能把 Surface 调得和 ink 很接近 → 撞色）。
@@ -527,17 +573,21 @@ void RoleRow::applyRowColours(bool darkMode)
     hexEditor_.setColour(juce::TextEditor::highlightColourId, PinkXP::sel);
     hexEditor_.setColour(juce::TextEditor::highlightedTextColourId, fg);
 
-    // 关键：TextEditor 的文本颜色是**逐字符存在 TextStorage 里**的，
-    //   setColour(textColourId) 只影响"之后新增"的文本（JUCE 头文件明确写了
-    //   这一点）。不改写文本时（例如 On Accent 的 000000 在明暗两套主题下值
-    //   不变）存量字符会一直保留上一次的颜色 —— 就是"最后一行还是白字"的
-    //   直接原因。applyColourToAllText() 才是改存量文本颜色的正确接口。
-    hexEditor_.applyColourToAllText(fg, true);
+    // 仅在明暗极性变化或首次初始化时重刷存量文本颜色（TextStorage 逐字符重排开销较大）。
+    if (fgChanged)
+        hexEditor_.applyColourToAllText(fg, true);
 
     // 行底色是 face（不是 content）：face 与 ink 撞色的主题（Starlight / Cyber Lilac）
     //   下名字会看不见，这里与气泡共用同一套可读性兜底。
     //   hex 输入框仍按明暗走黑/白（它的底色是 content）。
     nameLabel_.setColour(juce::Label::textColourId, PinkXP::readableInkOn(PinkXP::face));
+
+    coloursApplied_  = true;
+    lastDarkMode_    = darkMode;
+    lastContentArgb_ = contentArgb;
+    lastFaceArgb_    = faceArgb;
+    lastShdwArgb_    = shdwArgb;
+    lastSelArgb_     = selArgb;
 }
 
 void RoleRow::paint(juce::Graphics& g)
@@ -599,23 +649,25 @@ void RoleRow::refresh(const y2kpal::ThemeSpec& spec, const y2kpal::GeneratedThem
 
     swatchBtn_.setColour(juce::TextButton::buttonColourId, toJuce(shown));
 
+    // 先同步输入框配色再写文本，确保新写入的字符直接继承最新 fg（无需重复全量刷色）
+    applyRowColours(spec.brightness == y2kpal::Brightness::Dark);
+
     // 只在内容不同时才改写文本：refresh 会被主题回调反复触发，
     //   无条件 setText 会覆盖用户正在输入的十六进制值。
     const juce::String hexText = rgb8ToHex(shown);
-    if (! hexEditor_.getText().equalsIgnoreCase(hexText))
+    const bool textChanged = ! hexEditor_.getText().equalsIgnoreCase(hexText);
+    if (textChanged)
         hexEditor_.setText(hexText, juce::dontSendNotification);
 
-    // 无论是否改写了文本，都把现有文本按项目字体重新排版一次：
-    //   TextEditor 会为每段文本保存 font + glyph 索引，只调用 setFont() 不会
-    //   重排存量文本；字体与存量 glyph 索引不一致时字形就会错乱（数字变空白、
-    //   字母变怪字符）。applyFontToAllText() 强制重排，这也是项目字体在此
-    //   唯一需要额外照顾的地方（Label 走 drawText 不经过 TextStorage）。
-    hexEditor_.applyFontToAllText(hexFieldFont(), true);
+    // 仅在文本变化或字体代次变化时按项目字体重排 TextStorage，避免拖动时每帧无谓重塑形。
+    const juce::uint32 curFontGen = PinkXP::getFontGeneration();
+    if (textChanged || lastAppliedFontGen_ != curFontGen)
+    {
+        hexEditor_.applyFontToAllText(hexFieldFont(), true);
+        lastAppliedFontGen_ = curFontGen;
+    }
 
     autoToggle_.setToggleState(!ov.set, juce::dontSendNotification);
-
-    // 输入框配色：唯一的刷新点（构造 + 每次 refresh），不在 paint 里做
-    applyRowColours(spec.brightness == y2kpal::Brightness::Dark);
 
     lastShown_    = shown;
     displayColour_ = shown;
@@ -635,7 +687,15 @@ MyThemesList::MyThemesList()
 
 void MyThemesList::refreshLayout()
 {
-    const int rows = PinkXP::ThemeLibrary::instance().size();
+    const auto& lib = PinkXP::ThemeLibrary::instance();
+    const int rows = lib.size();
+    rowSwatchCache_.clear();
+    rowSwatchCache_.reserve((size_t) rows);
+    for (int i = 0; i < rows; ++i)
+    {
+        const y2kpal::GeneratedTheme gen = y2kpal::generate(lib.themes()[(size_t) i].spec);
+        rowSwatchCache_.push_back({ gen.accent, gen.desktop });
+    }
     setSize(juce::jmax(getWidth(), 100), juce::jmax(1, rows) * rowHeight);
     repaint();
 }
@@ -670,18 +730,29 @@ void MyThemesList::paint(juce::Graphics& g)
         g.fillRect(r);
 
         const auto& t = lib.themes()[(size_t) i];
-        const y2kpal::GeneratedTheme gen = y2kpal::generate(t.spec);
+        y2kpal::Rgb8 swAccent, swDesktop;
+        if (i < (int) rowSwatchCache_.size())
+        {
+            swAccent  = rowSwatchCache_[(size_t) i].accent;
+            swDesktop = rowSwatchCache_[(size_t) i].desktop;
+        }
+        else
+        {
+            const y2kpal::GeneratedTheme gen = y2kpal::generate(t.spec);
+            swAccent  = gen.accent;
+            swDesktop = gen.desktop;
+        }
 
         // 色票（对角双色：accent + desktop）
         auto sw = r.removeFromLeft(18).reduced(2, 2);
-        g.setColour(toJuce(gen.accent));
+        g.setColour(toJuce(swAccent));
         g.fillRect(sw);
         juce::Path tri;
         tri.startNewSubPath((float) sw.getX(), (float) sw.getY());
         tri.lineTo((float) sw.getRight(), (float) sw.getY());
         tri.lineTo((float) sw.getX(), (float) sw.getBottom());
         tri.closeSubPath();
-        g.setColour(toJuce(gen.desktop));
+        g.setColour(toJuce(swDesktop));
         g.fillPath(tri);
         g.setColour(PinkXP::dark);
         g.drawRect(sw, 1);
@@ -782,6 +853,9 @@ PalettePanel::PalettePanel()
 {
     // 注意：不在此处 setSize —— resized() 会访问下方创建的控件，
     //   尺寸设置在构造末尾（所有成员创建完成后）统一进行。
+    // 面板自身 paint() 用 drawRaised + inner 填满整个矩形，始终标为不透明，
+    // 消除内嵌态每次重绘连带重画背后桌面 / 工作区 / 被遮挡模块的过绘开销。
+    setOpaque(true);
     setVisible(false);
     setWantsKeyboardFocus(true);
     setInterceptsMouseClicks(true, true);
@@ -789,11 +863,12 @@ PalettePanel::PalettePanel()
     // ---- 色相环 ----
     hueRing_ = std::make_unique<HueRing>();
     // 色相环拖动：执行等角全局色相旋转 ΔH（所有已锁定彩色角色与主色相一起旋转，
-    //   100% 保留双色/三色撞色夹角且绝不把预设拍成单色）；以 ~30Hz 节流实时联动工作区，松手提交终帧。
+    //   100% 保留双色/三色撞色夹角且绝不把预设拍成单色）；首帧 0ms 响应 + ~60Hz 轻量实时预览，松手提交终帧。
     hueRing_->onHueDragStart = [this]
     {
         hueDragging_   = true;
         hueAnchorSpec_ = spec_;
+        beginLiveDrag();
     };
     hueRing_->onHueChanged = [this](float h)
     {
@@ -803,7 +878,7 @@ PalettePanel::PalettePanel()
             vibeSlider_.setValue(spec_.vibe, juce::dontSendNotification);
         if (hueDragging_)
         {
-            liveApplyPending_ = true;
+            scheduleLiveApply();
         }
         else
         {
@@ -813,10 +888,8 @@ PalettePanel::PalettePanel()
     };
     hueRing_->onHueDragEnd = [this]
     {
-        hueDragging_      = false;
-        liveApplyPending_ = false;
-        toneAnchorSpec_   = spec_;
-        specChanged();
+        toneAnchorSpec_ = spec_;
+        endLiveDrag(true);
     };
     addAndMakeVisible(*hueRing_);
 
@@ -859,11 +932,16 @@ PalettePanel::PalettePanel()
 
     // 滑条拖动 / 连续滚轮：绝不解除显式覆盖锁，统一走保色相重映射 applyToneSlidersToSpec，
     // 让双色/多色主题在保持各自色相的前提下丝滑跟随 Vibe/Neon/Tint 变化；
-    // 连续变更统一合流至 ≤30Hz 定时器提交，避免每次 mouseDrag / wheel 触发整窗桌面重烘焙。
+    // 拖动走首帧 0ms + ~60Hz 轻量实时预览，松手提交终帧；滚轮高频变更合流提交。
     auto commitOrQueueSlider = [this]
     {
+        if (sliderDragging_)
+        {
+            scheduleLiveApply();
+            return;
+        }
         const uint32 nowMs = juce::Time::getMillisecondCounter();
-        if (sliderDragging_ || (nowMs - lastLiveApplyMs_) < 33u)
+        if ((nowMs - lastLiveApplyMs_) < kLiveApplyIntervalMs)
         {
             liveApplyPending_ = true;
         }
@@ -887,42 +965,27 @@ PalettePanel::PalettePanel()
     vibeSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     vibeSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     vibeSlider_.setTooltip("Chroma & saturation (0 = pure greyscale, 2 = maximum vividness)");
-    vibeSlider_.onDragStart = [this] { sliderDragging_ = true; };
+    vibeSlider_.onDragStart = [this] { sliderDragging_ = true; beginLiveDrag(); };
     vibeSlider_.onValueChange = applyToneSliders;
-    vibeSlider_.onDragEnd = [this]
-    {
-        sliderDragging_   = false;
-        liveApplyPending_ = false;
-        specChanged();
-    };
+    vibeSlider_.onDragEnd = [this] { endLiveDrag(true); };
     addAndMakeVisible(vibeSlider_);
 
     neonSlider_.setRange(0.0, 1.0, 0.0);
     neonSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     neonSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     neonSlider_.setTooltip("Fluorescence / Neon punch: pushes colours toward sRGB gamut peak & deepens dark void");
-    neonSlider_.onDragStart = [this] { sliderDragging_ = true; };
+    neonSlider_.onDragStart = [this] { sliderDragging_ = true; beginLiveDrag(); };
     neonSlider_.onValueChange = applyToneSliders;
-    neonSlider_.onDragEnd = [this]
-    {
-        sliderDragging_   = false;
-        liveApplyPending_ = false;
-        specChanged();
-    };
+    neonSlider_.onDragEnd = [this] { endLiveDrag(true); };
     addAndMakeVisible(neonSlider_);
 
     tintSlider_.setRange(0.0, 2.0, 0.0);
     tintSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
     tintSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     tintSlider_.setTooltip("Background hue tint (0 = neutral black/white, 2 = full colour tint)");
-    tintSlider_.onDragStart = [this] { sliderDragging_ = true; };
+    tintSlider_.onDragStart = [this] { sliderDragging_ = true; beginLiveDrag(); };
     tintSlider_.onValueChange = applyToneSliders;
-    tintSlider_.onDragEnd = [this]
-    {
-        sliderDragging_   = false;
-        liveApplyPending_ = false;
-        specChanged();
-    };
+    tintSlider_.onDragEnd = [this] { endLiveDrag(true); };
     addAndMakeVisible(tintSlider_);
 
     // ---- 和谐方式 ----
@@ -1032,6 +1095,9 @@ PalettePanel::PalettePanel()
         advancedOpen_ = !advancedOpen_;
         advancedToggle_.setButtonText(juce::String::fromUTF8(
             advancedOpen_ ? "Advanced \xE2\x96\xBE" : "Advanced \xE2\x96\xB8"));
+        // 展开 Advanced 时补刷折叠期间跳过的语义角色行
+        if (advancedOpen_ && roleRowsDirty_)
+            refreshRoleRows();
         // 折叠 Advanced 时若取色器还开着，一并收起（避免浮在折叠区上方）
         if (!advancedOpen_ && pickingRole_ >= 0)
         {
@@ -1052,16 +1118,14 @@ PalettePanel::PalettePanel()
                 spec_.overrides[(size_t) role].rgb = c;
                 hueAnchorSpec_  = spec_;
                 toneAnchorSpec_ = spec_;
-                regenerateAndRefresh();
-                applyCurrentSpec();
+                specChanged();
             },
             [this](int role)
             {
                 spec_.overrides[(size_t) role].set = false;
                 hueAnchorSpec_  = spec_;
                 toneAnchorSpec_ = spec_;
-                regenerateAndRefresh();
-                applyCurrentSpec();
+                specChanged();
                 // 若取色器正开着该角色：同步到回归后的自动色，避免停留在旧色
                 if (pickingRole_ == role)
                     svPicker_.setCurrentColour(toJuce(roleColourFor(role)));
@@ -1095,8 +1159,12 @@ PalettePanel::PalettePanel()
     }
 
     // ---- 轻量取色器（R9）----
-    //   拖动中：只刷新面板内预览（角色行/预览卡实时），不提交全局主题；
-    //   松手：一次性提交（与色环/滑条一致，避免拖动期间每帧桌面重烘焙卡顿）。
+    //   点击与拖动全程走首帧 0ms + ~60Hz 轻量实时预览（与色环/滑条统一），
+    //   主界面实时跟随取色变化，松手时退出预览并提交终帧高精度缓存。
+    svPicker_.onDragStart = [this]
+    {
+        beginLiveDrag();
+    };
     svPicker_.onColourChanged = [this](juce::Colour c)
     {
         if (pickingRole_ < 0 || pickingRole_ >= y2kpal::kRoleCount)
@@ -1105,14 +1173,13 @@ PalettePanel::PalettePanel()
         spec_.overrides[(size_t) pickingRole_].rgb = { c.getRed(), c.getGreen(), c.getBlue() };
         hueAnchorSpec_  = spec_;
         toneAnchorSpec_ = spec_;
-        regenerateAndRefresh();
-        roleRows_[(size_t) pickingRole_]->refresh(spec_, lastGen_);
+        scheduleLiveApply();
     };
     svPicker_.onDragEnd = [this](juce::Colour)
     {
         hueAnchorSpec_  = spec_;
         toneAnchorSpec_ = spec_;
-        applyCurrentSpec();
+        endLiveDrag(true);
     };
     svPicker_.onAccepted = [this](juce::Colour c)
     {
@@ -1122,8 +1189,10 @@ PalettePanel::PalettePanel()
             spec_.overrides[(size_t) pickingRole_].rgb = { c.getRed(), c.getGreen(), c.getBlue() };
             hueAnchorSpec_  = spec_;
             toneAnchorSpec_ = spec_;
-            regenerateAndRefresh();
-            applyCurrentSpec();
+            if (liveDragActive_)
+                endLiveDrag(true);
+            else
+                specChanged();
         }
         pickingRole_ = -1;
         resized();
@@ -1251,9 +1320,11 @@ PalettePanel::PalettePanel()
     });
 
     // ---- 外部主题变更订阅（主题库套用 / 还原 / 对比等不经过本面板的路径）----
-    //   只在全局色写完之后刷一次行配色；不做任何 paint 期写入。
+    //   仅在面板可见且非本面板自触发刷新时执行，避免面板隐藏或拖动提交时双倍刷新。
     themeSubToken_ = PinkXP::subscribeThemeChanged([this]
     {
+        if (! visible_ || suppressThemeSubRefresh_)
+            return;
         refreshRoleRows();
         refreshBadge();
         patternCombo_.lookAndFeelChanged();
@@ -1261,8 +1332,7 @@ PalettePanel::PalettePanel()
         repaint();
     });
 
-    // ---- 16ms 节流（S6）----
-    startTimerHz(60);
+    // 定时器按需启停：show() 启动 startTimer(16)，dismiss() 停止，面板关闭期间零后台轮询。
 
     // 所有成员创建完成后统一设置初始尺寸（触发首次 resized 布局）
     setSize(660, 312);
@@ -1270,6 +1340,13 @@ PalettePanel::PalettePanel()
 
 PalettePanel::~PalettePanel()
 {
+    stopTimer();
+    if (liveDragActive_)
+    {
+        liveDragActive_ = false;
+        PinkXP::setThemeLivePreviewActive(false);
+    }
+
     detachDismissListener();
 
     if (themeSubToken_ >= 0)
@@ -1279,8 +1356,70 @@ PalettePanel::~PalettePanel()
 }
 
 // ==================================================
-// 实时预览（S6：16ms 节流）
+// 实时预览（首帧 0ms 响应 + 16ms/60Hz 轻量合流）
 // ==================================================
+void PalettePanel::beginLiveDrag()
+{
+    liveDragActive_ = true;
+    PinkXP::setThemeLivePreviewActive(true);
+}
+
+void PalettePanel::scheduleLiveApply()
+{
+    if (compareHeld_)
+        return;
+
+    const uint32 nowMs = juce::Time::getMillisecondCounter();
+    if ((nowMs - lastLiveApplyMs_) >= kLiveApplyIntervalMs)
+        flushLiveApply();
+    else
+        liveApplyPending_ = true;
+}
+
+void PalettePanel::flushLiveApply()
+{
+    if (compareHeld_)
+        return;
+
+    liveApplyPending_ = false;
+    lastLiveApplyMs_  = juce::Time::getMillisecondCounter();
+
+    {
+        const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+        PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
+    }
+
+    if (advancedOpen_)
+        refreshRoleRows();
+    else
+        roleRowsDirty_ = true;
+    if (namePromptVisible_)
+        syncNameEditorColours();
+
+    refreshBadge();
+    patternCombo_.lookAndFeelChanged();
+    patternTintCombo_.lookAndFeelChanged();
+    previewCard_.repaint();
+    hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
+    hueRing_->repaint();
+    repaint();
+}
+
+void PalettePanel::endLiveDrag(bool commitFinal)
+{
+    const bool wasActive = liveDragActive_;
+    liveDragActive_   = false;
+    hueDragging_      = false;
+    sliderDragging_   = false;
+    liveApplyPending_ = false;
+
+    if (wasActive)
+        PinkXP::setThemeLivePreviewActive(false);
+
+    if (commitFinal && ! compareHeld_)
+        specChanged();
+}
+
 void PalettePanel::timerCallback()
 {
     // 悬浮态跟随主窗口：主窗口一旦移动/缩放，独立窗口会与软件脱节，
@@ -1295,19 +1434,18 @@ void PalettePanel::timerCallback()
         }
     }
 
-    // 拖动色环/滑条期间以 ≤30Hz（33ms）节流实时把当前 spec 提交到工作区，
-    // 让主窗与所有模块抬头随色环旋转丝滑联动，同时避免高频拖动每帧重烘焙整窗桌面纹理。
-    // 注：applySpecImmediately() 触发的 themeSubToken_ 已刷新行配色与下拉框，无需再重复生成。
+    // 拖动色环 / 滑条 / 高级取色器期间以 ~60Hz（15ms 阈值配 16ms Timer，零跳拍）
+    // 实时合流提交至工作区，既保证主界面跟手实时变化，又避免 1000Hz 鼠标事件打爆 UI 线程。
     const uint32 nowMs = juce::Time::getMillisecondCounter();
-    if (liveApplyPending_ && !compareHeld_ && (nowMs - lastLiveApplyMs_) >= 33u)
+    if (liveApplyPending_ && !compareHeld_ && (nowMs - lastLiveApplyMs_) >= kLiveApplyIntervalMs)
     {
-        liveApplyPending_ = false;
-        lastLiveApplyMs_  = nowMs;
-        lastGen_ = y2kpal::generate(spec_);
-        applySpecImmediately();
-        previewCard_.repaint();
-        hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
-        hueRing_->repaint();
+        if (liveDragActive_)
+            flushLiveApply();
+        else
+        {
+            liveApplyPending_ = false;
+            specChanged();
+        }
     }
 
     if (toastLabel_.isVisible() && nowMs > toastUntil_)
@@ -1320,14 +1458,35 @@ void PalettePanel::applySpecImmediately()
 {
     if (compareHeld_) return;
     lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
-    PinkXP::applyThemeFromSpec(spec_, "Custom");
+    PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
 }
 
 void PalettePanel::specChanged()
 {
-    // 顺序：先把 spec 写进 PinkXP 全局色，再重新生成 + 刷新行。
-    applyCurrentSpec();
-    regenerateAndRefresh();
+    if (compareHeld_)
+        return;
+
+    // 单次 generate + 单次提交 + 单次面板 UI 刷新（消除旧路径双重 generate 与双重 refreshRoleRows）
+    lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
+    {
+        const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+        PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
+    }
+
+    if (advancedOpen_)
+        refreshRoleRows();
+    else
+        roleRowsDirty_ = true;
+    if (namePromptVisible_)
+        syncNameEditorColours();
+
+    refreshBadge();
+    patternCombo_.lookAndFeelChanged();
+    patternTintCombo_.lookAndFeelChanged();
+    previewCard_.repaint();
+    hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
+    hueRing_->repaint();
+    repaint();
 }
 
 void PalettePanel::regenerateAndRefresh()
@@ -1340,26 +1499,38 @@ void PalettePanel::regenerateAndRefresh()
     hueRing_->repaint();
 }
 
+void PalettePanel::syncNameEditorColours()
+{
+    const juce::Colour fg = PinkXP::readableInkOn(PinkXP::content);
+
+    nameEditor_.setColour(juce::TextEditor::backgroundColourId, PinkXP::content);
+    nameEditor_.setColour(juce::TextEditor::textColourId, fg);
+    nameEditor_.setColour(juce::CaretComponent::caretColourId, fg);
+    nameEditor_.setColour(juce::TextEditor::outlineColourId, PinkXP::shdw);
+    nameEditor_.setColour(juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+
+    // 同 hex 输入框：颜色/字体是逐字符存的，必须显式刷到存量文本
+    nameEditor_.applyColourToAllText(fg, true);
+    nameEditor_.applyFontToAllText(hexFieldFont(), true);
+}
+
 void PalettePanel::refreshRoleRows()
 {
-    for (int i = 0; i < y2kpal::kRoleCount; ++i)
-        if (roleRows_[(size_t) i] != nullptr)
-            roleRows_[(size_t) i]->refresh(spec_, lastGen_);
-
-    // 命名输入栏同一条规则：底色跟随 Surface，文字按实际画布明暗取高对比色
+    // 高级区折叠时跳过 8 个不可见 RoleRow 的 TextEditor 刷新，展开时补刷一次
+    if (advancedOpen_)
     {
-        const juce::Colour fg = PinkXP::readableInkOn(PinkXP::content);
-
-        nameEditor_.setColour(juce::TextEditor::backgroundColourId, PinkXP::content);
-        nameEditor_.setColour(juce::TextEditor::textColourId, fg);
-        nameEditor_.setColour(juce::CaretComponent::caretColourId, fg);
-        nameEditor_.setColour(juce::TextEditor::outlineColourId, PinkXP::shdw);
-        nameEditor_.setColour(juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
-
-        // 同 hex 输入框：颜色/字体是逐字符存的，必须显式刷到存量文本
-        nameEditor_.applyColourToAllText(fg, true);
-        nameEditor_.applyFontToAllText(hexFieldFont(), true);
+        for (int i = 0; i < y2kpal::kRoleCount; ++i)
+            if (roleRows_[(size_t) i] != nullptr)
+                roleRows_[(size_t) i]->refresh(spec_, lastGen_);
+        roleRowsDirty_ = false;
     }
+    else
+    {
+        roleRowsDirty_ = true;
+    }
+
+    if (namePromptVisible_)
+        syncNameEditorColours();
 }
 
 void PalettePanel::refreshBadge()
@@ -1554,6 +1725,7 @@ void PalettePanel::promptForName(const juce::String& initial,
     namePromptOnOk_ = std::move(onOk);
     nameEditor_.setText(initial);
     namePromptVisible_ = true;
+    syncNameEditorColours();
     nameEditor_.setVisible(true);
     nameOkBtn_.setVisible(true);
     nameCancelBtn_.setVisible(true);
@@ -1706,7 +1878,9 @@ void PalettePanel::show()
     compareHeld_      = false;
     hueDragging_      = false;
     sliderDragging_   = false;
+    liveDragActive_   = false;
     liveApplyPending_ = false;
+    roleRowsDirty_    = true;
     svPicker_.setVisible(false);
 
     loadSpecIntoUi(spec_);
@@ -1717,6 +1891,7 @@ void PalettePanel::show()
     setVisible(true);
     toFront(false);
     grabKeyboardFocus();
+    startTimer(16);
 
     // 延迟挂载外部关闭监听（与旧 CustomThemePicker 同样的防误触处理）
     juce::Component::SafePointer<PalettePanel> safe(this);
@@ -1729,11 +1904,16 @@ void PalettePanel::show()
 
 void PalettePanel::dismiss()
 {
-    // R3：关闭面板默认保留当前效果（spec 已实时应用），仅标记为未命名
-    if (liveApplyPending_)
+    // R3：关闭面板默认保留当前效果（spec 已实时应用），退出拖动预览并提交终帧高精度缓存
+    stopTimer();
+    if (liveDragActive_)
+    {
+        endLiveDrag(true);
+    }
+    else if (liveApplyPending_)
     {
         liveApplyPending_ = false;
-        applySpecImmediately();
+        specChanged();
     }
     hueDragging_    = false;
     sliderDragging_ = false;
@@ -1820,7 +2000,7 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
     floating_ = false;
     removeFromDesktop();
     setAlwaysOnTop (false);
-    setOpaque (false);
+    setOpaque (true);
 
     if (floatingLookAndFeelPinned_)
     {

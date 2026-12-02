@@ -49,6 +49,9 @@ namespace PinkXP
     // 外观代次（主题 / 皮肤 / 配色任一变化 +1）：整组件位图缓存据此整体失效。
     static std::atomic<juce::uint32> gAppearanceGeneration { 1 };
 
+    // 调色工作室实时拖动预览态（见头文件 setThemeLivePreviewActive 说明）
+    static std::atomic<bool> gThemeLivePreviewActive { false };
+
     // 当前语言字号换算（initCustomTypeface 时从 y2k::i18n 读取）
     static float gFontScale     = 1.0f;
     static float gMinFontHeight = 0.0f;
@@ -1517,6 +1520,11 @@ namespace PinkXP
         const auto it = cache.find (key);
         if (it != cache.end())
             return it->second;
+
+        // 实时拖动调色预览期：未命中时直接返回空，让调用方走 GPU 直接字形绘制，
+        // 避免高频临时颜色每帧分配软件位图 + 上传纹理并冲爆 1024 槽位触发整表 clear()。
+        if (isThemeLivePreviewActive())
+            return {};
 
         // 基准字体（不含"整串换符号字体"）：混排文本由 drawText 按 run 绘制，
         //   符号片段自动换英文 UI 字体，CJK 仍用当前语言字体。
@@ -3306,6 +3314,93 @@ namespace PinkXP
         overlayPattern (texBase, texHiBase);
     }
 
+    void drawDesktopLivePreview (juce::Graphics& g, juce::Rectangle<int> r)
+    {
+        if (r.isEmpty() || isTransparentBackdrop())
+            return;
+
+        if (isGreenScreenBackdrop())
+        {
+            g.setColour (chromaKeyGreen());
+            g.fillRect (r);
+            return;
+        }
+
+        const auto rf = r.toFloat();
+        switch (gCurrentSkin)
+        {
+            case SkinId::glass:
+            {
+                juce::ColourGradient grad (desktop.interpolatedWith (sel, 0.28f), rf.getX(), rf.getY(),
+                                           desktop.interpolatedWith (accent2, 0.30f).interpolatedWith (juce::Colours::black, 0.10f),
+                                           rf.getRight(), rf.getBottom(), false);
+                grad.addColour (0.5, desktop);
+                g.setGradientFill (grad);
+                g.fillRect (r);
+                return;
+            }
+
+            case SkinId::neon:
+            {
+                const auto black = juce::Colours::black;
+                const float horizon = rf.getY() + rf.getHeight() * 0.62f;
+                juce::ColourGradient sky (desktop.interpolatedWith (black, 0.86f), 0.0f, rf.getY(),
+                                          desktop.interpolatedWith (black, 0.62f).interpolatedWith (sel, 0.18f),
+                                          0.0f, horizon, false);
+                g.setGradientFill (sky);
+                g.fillRect (rf.withBottom (horizon));
+                juce::ColourGradient ground (desktop.interpolatedWith (black, 0.80f).interpolatedWith (accent2, 0.10f),
+                                             0.0f, horizon,
+                                             desktop.interpolatedWith (black, 0.92f), 0.0f, rf.getBottom(), false);
+                g.setGradientFill (ground);
+                g.fillRect (rf.withTop (horizon));
+                g.setColour (neonCore (true));
+                g.fillRect (rf.getX(), horizon, rf.getWidth(), 1.0f);
+                return;
+            }
+
+            case SkinId::crt:
+            {
+                g.setColour (desktop.interpolatedWith (juce::Colours::black, 0.78f));
+                g.fillRect (r);
+                return;
+            }
+
+            case SkinId::chrome:
+            {
+                juce::ColourGradient grad (desktop.interpolatedWith (juce::Colours::white, 0.10f),
+                                           0.0f, rf.getY(),
+                                           desktop.interpolatedWith (juce::Colours::black, 0.14f),
+                                           0.0f, rf.getBottom(), false);
+                grad.addColour (0.30, desktop.interpolatedWith (juce::Colours::white, 0.20f));
+                grad.addColour (0.55, desktop);
+                g.setGradientFill (grad);
+                g.fillRect (r);
+                return;
+            }
+
+            case SkinId::modern:
+            case SkinId::fluent:
+            {
+                juce::ColourGradient grad (desktop.interpolatedWith (sel, 0.07f).interpolatedWith (juce::Colours::white, 0.04f),
+                                           rf.getX(), rf.getY(),
+                                           desktop.interpolatedWith (juce::Colours::black, 0.05f),
+                                           rf.getRight(), rf.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRect (r);
+                return;
+            }
+
+            case SkinId::pinkXP:
+            default:
+            {
+                g.setColour (desktop);
+                g.fillRect (r);
+                return;
+            }
+        }
+    }
+
     static void drawDesktopPatternLayer(juce::Graphics& g, juce::Rectangle<int> r,
                                         DesktopPattern pattern,
                                         juce::Colour tex, juce::Colour texHi)
@@ -4018,12 +4113,12 @@ namespace PinkXP
         "\xe2\x9c\xbf"    // 11: ✿
     };
 
-    static Theme buildThemeFromSpec(const y2kpal::ThemeSpec& spec,
-                                    ThemeId id,
-                                    const juce::String& displayName,
-                                    const juce::String& keywordHint)
+    static Theme buildThemeFromGenerated(const y2kpal::ThemeSpec& spec,
+                                         const y2kpal::GeneratedTheme& gen,
+                                         ThemeId id,
+                                         const juce::String& displayName,
+                                         const juce::String& keywordHint)
     {
-        const y2kpal::GeneratedTheme gen = y2kpal::generate(spec);
         const auto toColour = [](y2kpal::Rgb8 c) { return juce::Colour(c.r, c.g, c.b); };
 
         const int iconIdx = (spec.titleIcon < (uint8_t) y2kpal::kTitleIconCount)
@@ -4062,6 +4157,14 @@ namespace PinkXP
         for (int i = 0; i < 8; ++i)
             t.chartRamp[(size_t) i] = toColour(gen.chartRamp[(size_t) i]);
         return t;
+    }
+
+    static Theme buildThemeFromSpec(const y2kpal::ThemeSpec& spec,
+                                    ThemeId id,
+                                    const juce::String& displayName,
+                                    const juce::String& keywordHint)
+    {
+        return buildThemeFromGenerated(spec, y2kpal::generate(spec), id, displayName, keywordHint);
     }
 
     static const std::vector<Theme>& buildThemes()
@@ -4190,7 +4293,9 @@ namespace PinkXP
 
         // P6: 主题切换时让"跨实例共享桌面纹理"全部失效，下一帧各 Editor
         //     paint 会拿到 key=(newThemeId,size) 的全新共享 Image。
-        invalidateDesktopTextureCache();
+        //     实时拖动预览期跳过反复清空，松手退出预览时统一失效重烘焙。
+        if (! isThemeLivePreviewActive())
+            invalidateDesktopTextureCache();
 
         notifyThemeSubscribers();
     }
@@ -4313,17 +4418,34 @@ namespace PinkXP
         applyThemeFromSpec(spec, "Custom (migrated)");
     }
 
+    void setThemeLivePreviewActive (bool active) noexcept
+    {
+        const bool prev = gThemeLivePreviewActive.exchange (active, std::memory_order_acq_rel);
+        if (prev && ! active)
+            invalidateDesktopTextureCache();
+    }
+
+    bool isThemeLivePreviewActive() noexcept
+    {
+        return gThemeLivePreviewActive.load (std::memory_order_acquire);
+    }
+
     // ==================================================
     // Single Source of Truth：ThemeSpec → PaletteGenerator → Theme
     // ==================================================
-    void applyThemeFromSpec(const y2kpal::ThemeSpec& spec, const juce::String& displayName)
+    void applyThemeFromSpec(const y2kpal::ThemeSpec& spec, const juce::String& displayName,
+                            y2kpal::GeneratedTheme* outGen)
     {
         gCustomSpec = spec.quantized();
         gCustomThemeName = displayName.isNotEmpty() ? displayName : juce::String("Custom");
         gPresetDecor.active = false;   // 离开预设：预设装饰覆盖随之失效
 
-        gCustomTheme = buildThemeFromSpec(gCustomSpec, ThemeId::custom,
-                                          gCustomThemeName, "Custom palette");
+        const y2kpal::GeneratedTheme gen = y2kpal::generate(gCustomSpec);
+        if (outGen != nullptr)
+            *outGen = gen;
+
+        gCustomTheme = buildThemeFromGenerated(gCustomSpec, gen, ThemeId::custom,
+                                               gCustomThemeName, "Custom palette");
 
         Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) gCustomSpec.brightness)
                  + " hue=" + juce::String (gCustomSpec.hue, 1)

@@ -4,6 +4,8 @@
 #include <JuceHeader.h>
 #include "source/ui/palette/ThemeSpec.h"
 
+namespace y2kpal { struct GeneratedTheme; }
+
 // ==========================================================
 // Pink XP · 像素复古风（Win95/98 + 粉色主题）
 //   1. PinkXP 命名空间：配色常量 + 像素凸起/凹陷/桌面底纹绘制工具
@@ -79,6 +81,8 @@ namespace PinkXP
     void drawPressed  (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill = face);
     void drawHardShadow(juce::Graphics& g, juce::Rectangle<int> r, int offset = 4);
     void drawDesktop  (juce::Graphics& g, juce::Rectangle<int> r);
+    // 调色工作室拖动实时预览期间使用的轻量 GPU 桌面绘制（跳过高耗 CPU 纹理软烘焙与大图重传）
+    void drawDesktopLivePreview (juce::Graphics& g, juce::Rectangle<int> r);
 
     // ==========================================================
     // 桌面纹理共享缓存（P6 · 跨实例 weak-ref cache）
@@ -639,8 +643,17 @@ namespace PinkXP
     // ==================================================
 
     // 由 ThemeSpec 生成并应用完整主题（实时预览/自定义主题共用）
+    //   outGen 非空时回传本次生成的 GeneratedTheme，避免调用方重复调用 y2kpal::generate()。
     void applyThemeFromSpec(const y2kpal::ThemeSpec& spec,
-                            const juce::String& displayName);
+                            const juce::String& displayName,
+                            y2kpal::GeneratedTheme* outGen = nullptr);
+
+    // 调色工作室交互拖动期间的轻量实时预览状态：
+    //   true  → 桌面/工作区走 GPU 直绘预览、静态文本未命中时直接 GPU 字形绘制（不冲爆缓存）、
+    //           ToyBox Emoji 图集延后失效，实现 60Hz+ 流畅零掉帧拖动；
+    //   false → 恢复完整高精度离线纹理缓存与全量重建（松手终帧提交时执行一次）。
+    void setThemeLivePreviewActive (bool active) noexcept;
+    bool isThemeLivePreviewActive() noexcept;
 
     // 当前主题对应的 ThemeSpec（SSOT 唯一事实源）：
     //   · 若当前为生成器主题（custom），返回其原始 spec；

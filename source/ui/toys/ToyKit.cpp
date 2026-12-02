@@ -718,7 +718,9 @@ ToyDirector::ToyDirector (juce::Component& editorComponent,
     // 主题切换：清空图集主题版本（duotone/描边），由预烘焙 Timer 重新生成（E.3.2）
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
-        if (atlas)
+        // 调色工作室拖动预览期暂不反复清空 Emoji 主题图集（避免高频清表 + 唤醒后台烘焙线程争锁），
+        // 松手终帧提交时（isThemeLivePreviewActive == false）统一刷新一次。
+        if (atlas && ! PinkXP::isThemeLivePreviewActive())
             atlas->invalidateThemed();
     });
     // 3 s 无互动降级检查走消息线程 Timer（与鼠标事件同线程，无需加锁）。

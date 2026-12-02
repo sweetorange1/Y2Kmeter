@@ -144,6 +144,8 @@ private:
     Hit hoverHit_;
     int  scrollX_ = 0;
     int  libToken_ = 0;
+    std::vector<juce::Colour> userSwatchCache_;
+    void rebuildUserSwatchCache();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ThemeSwatchBar)
 };
@@ -1493,6 +1495,9 @@ private:
     //   （暗色主题下 ink 是浅色，必须在主题切换后刷新缓存过的 Label colour，
     //    否则 fpsLabel 一直显示构造时的深色文字，在黑底上看不清。）
     int themeSubToken = -1;
+    int          lastThemeLayoutSkin_     = -1;
+    int          lastThemeLayoutBackdrop_ = -1;
+    juce::uint32 lastThemeLayoutFontGen_  = 0;
 
     // Grid 显示切换按钮（toolbar 中，位于 FPS 按钮左侧 / themeBar 右侧）
     //   · 点击切换 gridOverlayVisible；paint() 会据此在 canvas 上绘制 8px 网格线

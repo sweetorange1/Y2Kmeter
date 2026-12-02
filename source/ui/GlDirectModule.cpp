@@ -280,6 +280,11 @@ void GlDirectModuleBase::publishGlSnapshot (std::shared_ptr<VertexStream> snap)
 
     const juce::SpinLock::ScopedLockType sl (glSnapshotLock);
     glSnapshot = std::move (snap);
+
+    // 同步记录已消费的外观/字体代次：派生类在 themeSubToken 中已同步调用 buildGlSnapshot() 时，
+    // 下一拍基类 glRefreshAsync_ → syncGlAppearanceIfStale() 将直接命中早退，消除双倍快照重建与双倍 repaint。
+    lastGlAppearanceGen_ = PinkXP::getAppearanceGeneration();
+    lastGlFontGen_       = PinkXP::getFontGeneration();
 }
 
 std::shared_ptr<GlDirectModuleBase::VertexStream> GlDirectModuleBase::getGlSnapshot() const

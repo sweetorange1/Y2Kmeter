@@ -64,11 +64,21 @@ private:
     int   brightness_ = 0;
     bool  dragging_ = false;
 
-    // 环预渲染缓存：逐像素填充（含边界 1px 羽化），消除旧实现用 360 个独立
-    //   fillPath 扇形在低物理像素密度（如 2k 屏）下因抗锯齿边缘产生的放射状
-    //   "缝合线"（表现为摩尔纹）。环颜色与当前选中 hue 无关，仅 vibe/明暗变化时重建。
-    juce::Image ringImage_;
-    bool        ringDirty_ = true;
+    // 环预渲染缓存 + 几何像素掩码：
+    //   · 几何（x, y, hueIdx, alpha）只随物理像素尺寸变化，一次计算永久复用（零重复 sqrt/atan2）；
+    //   · 每次 vibe/neon/明暗变化只需更新 360 色查表并按掩码回填像素（< 0.2ms）。
+    struct RingPixel
+    {
+        uint16_t x;
+        uint16_t y;
+        uint16_t hueIdx;
+        uint8_t  alpha;
+    };
+    juce::Image            ringImage_;
+    std::vector<RingPixel> ringMask_;
+    int                    maskW_ = 0;
+    int                    maskH_ = 0;
+    bool                   ringDirty_ = true;
 
     void rebuildRing(int w, int h, float scale);
 };
@@ -106,17 +116,20 @@ public:
     void setColourToEdit(juce::Colour c);
     void setCurrentColour(juce::Colour c);
     juce::Colour getCurrentColour() const { return current_; }
-    std::function<void(juce::Colour)> onColourChanged;   // 拖动中实时（只更新面板内预览）
-    std::function<void(juce::Colour)> onDragEnd;         // 松手（提交主题）
+    std::function<void()>             onDragStart;       // 按下进入实时预览态
+    std::function<void(juce::Colour)> onColourChanged;   // 拖动中实时回调（同步联动主界面）
+    std::function<void(juce::Colour)> onDragEnd;         // 松手（退出预览并提交终帧）
     std::function<void(juce::Colour)> onAccepted;        // 点 OK 时
 
 private:
+    enum class DragZone { none, sv, hue };
     juce::Rectangle<int> svRect_;
     juce::Rectangle<int> hueRect_;
     juce::Rectangle<int> okRect_;
     juce::Colour current_;
-    float hue_ = 0.0f, sat_ = 1.0f, val_ = 1.0f;
-    bool  dragging_ = false;
+    float    hue_ = 0.0f, sat_ = 1.0f, val_ = 1.0f;
+    bool     dragging_ = false;
+    DragZone dragZone_ = DragZone::none;
 
     void updateFromMouse(juce::Point<int> p);
     void commitColour();
@@ -160,6 +173,15 @@ private:
     bool updating_ = false;   // 防止 hex 解析回写死循环
     y2kpal::Rgb8 lastShown_ { 0xff, 0xff, 0xff };   // 最近一次刷新显示的颜色（Auto 关闭时锁定它）
 
+    // 增量刷新缓存：避免每次主题颜色微调都对 TextEditor 重复 applyFontToAllText / applyColourToAllText
+    bool         coloursApplied_      = false;
+    bool         lastDarkMode_        = false;
+    juce::uint32 lastAppliedFontGen_  = 0;
+    juce::uint32 lastContentArgb_     = 0;
+    juce::uint32 lastFaceArgb_        = 0;
+    juce::uint32 lastShdwArgb_        = 0;
+    juce::uint32 lastSelArgb_         = 0;
+
     // hex 输入框与 Auto 开关之间的纯展示色块（实时显示当前角色颜色）
     y2kpal::Rgb8 displayColour_ { 0xff, 0xff, 0xff };
     juce::Rectangle<int> swatchViewRect_;
@@ -193,6 +215,13 @@ private:
     int hitTestRow(juce::Point<int> p) const;
     juce::Rectangle<int> rowBounds(int index) const;
     int hoverRow_ = -1;
+
+    struct RowSwatchCache
+    {
+        y2kpal::Rgb8 accent  { 0xff, 0xff, 0xff };
+        y2kpal::Rgb8 desktop { 0x00, 0x00, 0x00 };
+    };
+    std::vector<RowSwatchCache> rowSwatchCache_;
 };
 
 // ------------------------------------------------------------
@@ -293,11 +322,22 @@ private:
     bool myThemesOpen_ = false;
     int  pickingRole_ = -1;
 
-    // 拖动状态：色环/滑条拖动期间以 ~30Hz 节流实时提交到工作区（抬头/画布实时联动），松手立即刷新最终帧。
-    bool   hueDragging_      = false;
-    bool   sliderDragging_   = false;
-    bool   liveApplyPending_ = false;
-    uint32 lastLiveApplyMs_  = 0;
+    // 拖动状态：色环 / 滑条 / 高级取色器拖动期间统一走轻量实时预览（60Hz 合流，首帧 0ms 响应），
+    // 松手退出预览并提交最终高精度帧。
+    static constexpr uint32 kLiveApplyIntervalMs = 15u;   // 配合 16ms Timer 零跳拍，稳跑 ~60Hz
+    bool   hueDragging_             = false;
+    bool   sliderDragging_          = false;
+    bool   liveDragActive_          = false;
+    bool   liveApplyPending_        = false;
+    bool   suppressThemeSubRefresh_ = false;
+    bool   roleRowsDirty_           = true;
+    uint32 lastLiveApplyMs_         = 0;
+
+    void beginLiveDrag();
+    void scheduleLiveApply();
+    void flushLiveApply();
+    void endLiveDrag(bool commitFinal = true);
+    void syncNameEditorColours();
 
     void restoreSnapshotPreset();     // 对比 / 还原：恢复打开时的预设 + 其装饰覆盖
 

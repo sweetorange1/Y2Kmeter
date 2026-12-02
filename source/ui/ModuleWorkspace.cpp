@@ -1093,8 +1093,14 @@ ModuleWorkspace::ModuleWorkspace()
         });
     }
 
+    lastThemeLayoutSkin_     = (int) PinkXP::getCurrentSkin();
+    lastThemeLayoutBackdrop_ = (int) PinkXP::getBackdropMode();
+    lastThemeLayoutFontGen_  = PinkXP::getFontGeneration();
+
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        const bool livePreview = PinkXP::isThemeLivePreviewActive();
+
         fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
         fpsLabel.repaint();
 
@@ -1113,17 +1119,29 @@ ModuleWorkspace::ModuleWorkspace()
         layoutPresetBox.repaint();
 
         // hover 预览快照使用旧主题配色渲染，主题变更后必须清空重建
-        hoverPreviewCache.clear();
+        // （实时拖动预览期跳过重复清空，松手终帧提交时统一清空）
+        if (! livePreview)
+            hoverPreviewCache.clear();
 
-        // 背景模式 / 视觉风格切换时同步画布缓存、工具栏自适应字宽与透明显隐状态
-        //   ★ 仅重排工具栏（relayoutToolbarOnly），绝不执行模块越界夹紧：
-        //     PluginEditor 构造末尾在 restoreMainWindowBounds() 之前会调用 applyTheme()，
-        //     此时 workspace 仍处于默认 960×640，若走完整 resized() 会把大屏/全屏布局的
-        //     所有模块永久夹进左上角 960×578 区域。
+        // 背景模式 / 视觉风格 / 字体切换时才需要重排工具栏与同步透明态；
+        // 纯颜色调整不会改变字体与控件宽度，跳过 relayoutToolbarOnly() 避免每次主题变动
+        // 都重跑整个 resized() 与 ~10 次 GlyphArrangement 文本宽度测量。
         canvasBgCacheDirty = true;
-        if (getWidth() > 0 && getHeight() > 0 && isToolbarShown())
+        const int          curSkin     = (int) PinkXP::getCurrentSkin();
+        const int          curBackdrop = (int) PinkXP::getBackdropMode();
+        const juce::uint32 curFontGen  = PinkXP::getFontGeneration();
+        const bool layoutNeedsRefresh = (curSkin != lastThemeLayoutSkin_)
+                                     || (curBackdrop != lastThemeLayoutBackdrop_)
+                                     || (curFontGen != lastThemeLayoutFontGen_);
+        const bool backdropChanged    = (curBackdrop != lastThemeLayoutBackdrop_);
+        lastThemeLayoutSkin_     = curSkin;
+        lastThemeLayoutBackdrop_ = curBackdrop;
+        lastThemeLayoutFontGen_  = curFontGen;
+
+        if (layoutNeedsRefresh && getWidth() > 0 && getHeight() > 0 && isToolbarShown())
             relayoutToolbarOnly();
-        runWorkspaceTransparentSync (this);
+        if (backdropChanged)
+            runWorkspaceTransparentSync (this);
         repaint();
         if (auto* parent = getParentComponent())
             parent->repaint (getBoundsInParent());
@@ -3459,18 +3477,50 @@ void ModuleWorkspace::paint(juce::Graphics& g)
 
         // P7 · 画布背景（drawSunken + 网格点阵 + Grid 叠加线）使用离屏 Image 缓存。
         //   透明模式下未开启 Grid 时整块跳过，保持工作区空白处纯 alpha=0。
+        //   调色工作室实时拖动预览期：跳过 2560×1440 ARGB 大图软分配与显存上传，
+        //   直接用 GPU 绘制画布底框与 Grid，松手终帧提交时恢复离线缓存（含点阵）。
         if (! transparent || gridOverlayVisible)
         {
+            auto canvasOuter = minimalMode_ ? getLocalBounds()
+                                            : getLocalBounds().withTrimmedBottom(PinkXP::ui(toolbarHeight));
+            if (PinkXP::isThemeLivePreviewActive())
             {
-                Y2K_PERF_FRAME_SCOPE ("ws-rebuild-check");
-                rebuildCanvasBgCacheIfNeeded();
+                if (PinkXP::isGreenScreenBackdrop())
+                {
+                    g.setColour (PinkXP::chromaKeyGreen());
+                    g.fillRect (canvasOuter);
+                }
+                else if (! transparent)
+                {
+                    PinkXP::drawSunken (g, canvasOuter, PinkXP::content.withAlpha (0.70f));
+                }
+                if (gridOverlayVisible)
+                {
+                    const auto canvas = getCanvasArea();
+                    const int major = gridSize * 8;
+                    g.setColour (PinkXP::pink300.withAlpha (0.22f));
+                    for (int x = canvas.getX(); x <= canvas.getRight(); x += gridSize)
+                        g.fillRect (x, canvas.getY(), 1, canvas.getHeight());
+                    for (int y = canvas.getY(); y <= canvas.getBottom(); y += gridSize)
+                        g.fillRect (canvas.getX(), y, canvas.getWidth(), 1);
+                    g.setColour (PinkXP::pink500.withAlpha (0.30f));
+                    for (int x = canvas.getX(); x <= canvas.getRight(); x += major)
+                        g.fillRect (x, canvas.getY(), 1, canvas.getHeight());
+                    for (int y = canvas.getY(); y <= canvas.getBottom(); y += major)
+                        g.fillRect (canvas.getX(), y, canvas.getWidth(), 1);
+                }
             }
-            if (canvasBgCache.isValid())
+            else
             {
-                Y2K_PERF_FRAME_SCOPE ("ws-bg-blit");
-                auto canvasOuter = minimalMode_ ? getLocalBounds()
-                                        : getLocalBounds().withTrimmedBottom(PinkXP::ui(toolbarHeight));
-                g.drawImageAt (canvasBgCache, canvasOuter.getX(), canvasOuter.getY());
+                {
+                    Y2K_PERF_FRAME_SCOPE ("ws-rebuild-check");
+                    rebuildCanvasBgCacheIfNeeded();
+                }
+                if (canvasBgCache.isValid())
+                {
+                    Y2K_PERF_FRAME_SCOPE ("ws-bg-blit");
+                    g.drawImageAt (canvasBgCache, canvasOuter.getX(), canvasOuter.getY());
+                }
             }
         }
 
@@ -5652,13 +5702,24 @@ ThemeSwatchBar::ThemeSwatchBar()
 {
     setInterceptsMouseClicks(true, false);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    rebuildUserSwatchCache();
 
-    // 我的主题库变化（增删改）时刷新色票
+    // 我的主题库变化（增删改）时刷新色票缓存
     libToken_ = PinkXP::ThemeLibrary::instance().subscribe([this]
     {
+        rebuildUserSwatchCache();
         updateScrollLimits();
         repaint();
     });
+}
+
+void ThemeSwatchBar::rebuildUserSwatchCache()
+{
+    const auto& lib = PinkXP::ThemeLibrary::instance();
+    userSwatchCache_.clear();
+    userSwatchCache_.reserve ((size_t) lib.size());
+    for (int i = 0; i < lib.size(); ++i)
+        userSwatchCache_.push_back (quickSwatchForSpec (lib.themes()[(size_t) i].spec));
 }
 
 ThemeSwatchBar::~ThemeSwatchBar()
@@ -6340,11 +6401,13 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
 
     // ---- 我的主题（R1/R11：与预设同款纯单色核心色票 + 角标区分，零漂移）----
     const auto& lib = PinkXP::ThemeLibrary::instance();
+    if ((int) userSwatchCache_.size() != lib.size())
+        rebuildUserSwatchCache();
     const bool customActive = PinkXP::isCustomThemeActive();
     for (int i = 0, n = juce::jmin (visibleUserCount(), lib.size()); i < n; ++i)
     {
         drawSwatch (getUserSwatchBounds (i),
-                    quickSwatchForSpec (lib.themes()[(size_t) i].spec),
+                    userSwatchCache_[(size_t) i],
                     customActive && PinkXP::getCustomThemeName() == lib.themes()[(size_t) i].name,
                     hoverHit_.kind == 3 && hoverHit_.index == i,
                     true);
