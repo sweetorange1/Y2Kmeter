@@ -112,11 +112,30 @@ public:
     // ---- Phase E —— UI 布局持久化（Processor 作为唯一 state owner）----
     // 由 Editor 在 workspace->onLayoutChanged 里写回；Editor 启动时读取并装载。
     //
-    // v2.8.5：布局按"窗口形态"分三槽保存 —— 非 stick / stick 顶(T) / stick 底(B)。
-    //   · 三种形态各自保存互不覆盖：用户在 T/B 之间来回切换不会丢掉任何一侧
+    // v2.8.5 / v3.5.6：布局按"窗口形态"分五槽保存 —— 非 stick / stick 顶(T) / 底(B) / 左(L) / 右(R)。
+    //   · 五种形态各自保存互不覆盖：用户在 T/B/L/R 之间来回切换不会丢掉任何一侧
     //     调好的布局；stick 期间改动也会落盘（重启后仍在）。
     //   · 旧存档只有 <PBEQ_Layout>（= 非 stick 槽），读取时自动视为 normal。
-    enum class LayoutSlot { normal = 0, stickTop = 1, stickBottom = 2 };
+    enum class StickEdge : int { top = 0, bottom = 1, left = 2, right = 3 };
+
+    static constexpr bool isVerticalStickEdge (StickEdge e) noexcept
+    {
+        return e == StickEdge::left || e == StickEdge::right;
+    }
+
+    enum class LayoutSlot { normal = 0, stickTop = 1, stickBottom = 2, stickLeft = 3, stickRight = 4 };
+
+    static constexpr LayoutSlot layoutSlotForStickEdge (StickEdge e) noexcept
+    {
+        switch (e)
+        {
+            case StickEdge::bottom: return LayoutSlot::stickBottom;
+            case StickEdge::left:   return LayoutSlot::stickLeft;
+            case StickEdge::right:  return LayoutSlot::stickRight;
+            case StickEdge::top:
+            default:                return LayoutSlot::stickTop;
+        }
+    }
 
     juce::String getSavedLayoutXml() const;                     // = normal 槽（兼容旧调用）
     void         setSavedLayoutXml (const juce::String& xml);   // = normal 槽
@@ -124,7 +143,7 @@ public:
     void         setSavedLayoutXml (LayoutSlot slot, const juce::String& xml);
 
     // 脱离态模块独立存档（v2.8.5）：
-    //   · 与 normal / stickT / stickB 三个布局槽完全解耦，槽切换不会改动它；
+    //   · 与 normal / stickT / stickB / stickL / stickR 布局槽完全解耦，槽切换不会改动它；
     //   · 记录 moduleId、类型、dock 回位 bounds、浮动窗口屏幕坐标、模块业务状态；
     //   · 删除 / 停靠浮动模块后由下一次 persist 覆盖写回。
     juce::String getSavedFloatingModulesXml() const { return savedFloatingModulesXml; }
@@ -132,27 +151,39 @@ public:
 
     // ---- stick 会话持久化（Windows 专属语义；其它平台仅原样保存字段）----
     //   active : 上次退出时是否处于 AppBar 驻留态 → 重启后自动恢复
-    //   bottom : 驻留边（false = 顶 T，true = 底 B）
-    bool isSavedStickActive() const noexcept { return savedStickActive; }
-    bool isSavedStickBottom() const noexcept { return savedStickBottom; }
-    void setSavedStickSession (bool active, bool bottom) noexcept
+    //   edge   : 驻留边（top / bottom / left / right）
+    bool      isSavedStickActive() const noexcept { return savedStickActive; }
+    StickEdge getSavedStickEdge()  const noexcept { return savedStickEdge; }
+    bool      isSavedStickBottom() const noexcept { return savedStickEdge == StickEdge::bottom; }
+    void      setSavedStickSession (bool active, StickEdge edge) noexcept
     {
         savedStickActive = active;
-        savedStickBottom = bottom;
+        savedStickEdge   = edge;
     }
 
-    // stick 驻留条的逻辑高度（Editor 高度），按 T/B 分别记录。
-    //   · 顶/底两侧的条高互不影响：在 T 侧拉高后切到 B，B 仍是它自己上次的高度。
-    int  getSavedStickEditorHeight (bool bottom) const noexcept
+    // stick 驻留条的逻辑厚度（T/B 为 Editor 高度，L/R 为 Editor 宽度），四边各自独立记录。
+    int getSavedStickThickness (StickEdge edge) const noexcept
     {
-        return bottom ? savedStickEditorHeightBottom : savedStickEditorHeightTop;
+        switch (edge)
+        {
+            case StickEdge::bottom: return savedStickEditorHeightBottom;
+            case StickEdge::left:   return savedStickEditorWidthLeft;
+            case StickEdge::right:  return savedStickEditorWidthRight;
+            case StickEdge::top:
+            default:                return savedStickEditorHeightTop;
+        }
     }
-    void setSavedStickEditorHeight (bool bottom, int h) noexcept
+    void setSavedStickThickness (StickEdge edge, int v) noexcept
     {
-        if (bottom)
-            savedStickEditorHeightBottom = juce::jmax (0, h);
-        else
-            savedStickEditorHeightTop    = juce::jmax (0, h);
+        const int clamped = juce::jmax (0, v);
+        switch (edge)
+        {
+            case StickEdge::bottom: savedStickEditorHeightBottom = clamped; break;
+            case StickEdge::left:   savedStickEditorWidthLeft    = clamped; break;
+            case StickEdge::right:  savedStickEditorWidthRight   = clamped; break;
+            case StickEdge::top:
+            default:                savedStickEditorHeightTop    = clamped; break;
+        }
     }
 
     // 进入 stick 前的"非 stick"窗口 bounds（退出 stick / 重启后再退出时还原）
@@ -166,6 +197,20 @@ public:
         savedStickRestoreY = r.getY();
         savedStickRestoreW = r.getWidth();
         savedStickRestoreH = r.getHeight();
+    }
+    bool getSavedStickRestoreFullScreen() const noexcept { return savedStickRestoreFullScreen; }
+    void setSavedStickRestoreFullScreen (bool fs) noexcept { savedStickRestoreFullScreen = fs; }
+    juce::Rectangle<int> getSavedStickRestorePreFsBounds() const noexcept
+    {
+        return { savedStickRestorePreFsX, savedStickRestorePreFsY,
+                 savedStickRestorePreFsW, savedStickRestorePreFsH };
+    }
+    void setSavedStickRestorePreFsBounds (juce::Rectangle<int> r) noexcept
+    {
+        savedStickRestorePreFsX = r.getX();
+        savedStickRestorePreFsY = r.getY();
+        savedStickRestorePreFsW = r.getWidth();
+        savedStickRestorePreFsH = r.getHeight();
     }
 
     // ---- 布局锁定态持久化（v1.8.3 新增）----
@@ -275,21 +320,30 @@ private:
     //   · savedLayoutXml            = 非 stick 槽（旧存档里的 <PBEQ_Layout>）
     //   · savedLayoutXmlStickTop    = stick 顶(T) 槽
     //   · savedLayoutXmlStickBottom = stick 底(B) 槽
+    //   · savedLayoutXmlStickLeft   = stick 左(L) 槽
+    //   · savedLayoutXmlStickRight  = stick 右(R) 槽
     juce::String savedLayoutXml;
     juce::String savedLayoutXmlStickTop;
     juce::String savedLayoutXmlStickBottom;
+    juce::String savedLayoutXmlStickLeft;
+    juce::String savedLayoutXmlStickRight;
 
     // 脱离态模块独立存档（根节点 PBEQ_FloatingModules；不隶属于任何布局槽）
     juce::String savedFloatingModulesXml;
 
-    // stick 会话状态（v2.8.5）：重启后据此自动恢复驻留态与方向
-    bool savedStickActive = false;
-    bool savedStickBottom = false;
-    // 驻留条逻辑高度（按侧独立；0 = 未保存，用默认布局高度）
+    // stick 会话状态（v2.8.5 / v3.5.6）：重启后据此自动恢复驻留态与四边方向
+    bool      savedStickActive = false;
+    StickEdge savedStickEdge   = StickEdge::top;
+    // 驻留条逻辑厚度（T/B 为高度，L/R 为宽度；四边独立；0 = 未保存，用默认值）
     int  savedStickEditorHeightTop    = 0;
     int  savedStickEditorHeightBottom = 0;
+    int  savedStickEditorWidthLeft    = 0;
+    int  savedStickEditorWidthRight   = 0;
     int  savedStickRestoreX = 0, savedStickRestoreY = 0,
          savedStickRestoreW = 0, savedStickRestoreH = 0;
+    bool savedStickRestoreFullScreen = false;
+    int  savedStickRestorePreFsX = 0, savedStickRestorePreFsY = 0,
+         savedStickRestorePreFsW = 0, savedStickRestorePreFsH = 0;
 
     // 布局锁定态（v1.8.3）：true = 窗口/模块/贴画 均不可拖动/缩放。
     //   · Editor 里的锁定按钮切换时写到这里；

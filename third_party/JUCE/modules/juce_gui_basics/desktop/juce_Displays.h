@@ -200,6 +200,12 @@ public:
     */
     const Display* getDisplayForPoint (Point<int> point, bool isPhysical = false) const noexcept;
 
+    /** Y2K patch: returns the Display containing a Component using its native window
+        monitor on Windows (immune to mixed-DPI logical coordinate overlaps), falling
+        back to getDisplayForRect() on other platforms or when no peer exists.
+    */
+    const Display* getDisplayForComponent (const Component* comp) const noexcept;
+
     /** Returns the Display object representing the display acting as the user's main screen, or nullptr
         if there are no connected displays.
     */

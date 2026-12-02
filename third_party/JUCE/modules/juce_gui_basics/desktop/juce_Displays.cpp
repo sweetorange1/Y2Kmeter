@@ -97,6 +97,19 @@ const Displays::Display* Displays::getDisplayForPoint (Point<int> point, bool is
     return foundDisplay;
 }
 
+#if ! JUCE_WINDOWS
+const Displays::Display* Displays::getDisplayForComponent (const Component* comp) const noexcept
+{
+    if (comp == nullptr)
+        return nullptr;
+
+    if (auto* top = comp->getTopLevelComponent())
+        return getDisplayForRect (top->getScreenBounds());
+
+    return getDisplayForRect (comp->getScreenBounds());
+}
+#endif
+
 Rectangle<int> Displays::physicalToLogical (Rectangle<int> rect, const Display* useScaleFactorOfDisplay) const noexcept
 {
     return physicalToLogical (rect.toFloat(), useScaleFactorOfDisplay).toNearestInt();

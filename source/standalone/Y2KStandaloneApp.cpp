@@ -1795,8 +1795,10 @@ private:
             }
         }
 
-        // 反算为 show 态等效尺寸：仅当当前处于 hide 态（Editor 的 chromeVisible=false）
-        if (! leavingFromPseudoFullScreen && cachedEditor != nullptr && ! cachedEditor->isChromeVisible())
+        // 反算为 show 态等效尺寸：仅当当前处于 hide 态（Editor 的 chromeVisible=false），
+        //   且非伪全屏、非竖向侧栏吸附（L/R 吸附态下 Hide 不收缩窗口高度）。
+        if (! leavingFromPseudoFullScreen && cachedEditor != nullptr
+            && ! cachedEditor->isChromeVisible() && ! cachedEditor->isVerticalStickActive())
         {
             // 必须与 Editor::getChromeHeightPx() 一致（titleBarHeight 26 + toolbar 36）
             const int kChromeShrink = PinkXP::ui(26) /*titleBarHeight*/ + PinkXP::ui(36) /*toolbarHeight*/; // 随 UI 密度缩放

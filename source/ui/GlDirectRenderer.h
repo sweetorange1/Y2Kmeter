@@ -270,6 +270,7 @@ public:
 
         if (isReady())
         {
+            glDisable (GL_SCISSOR_TEST);
             glBindVertexArray (0);
             glBindBuffer (GL_ARRAY_BUFFER, 0);
             glUseProgram (0);
@@ -289,11 +290,27 @@ public:
                        int hostLogicalH,
                        int hostPhysH,
                        int vw,
-                       int vh)
+                       int vh,
+                       juce::Rectangle<int> hostClipPx = {})
     {
         using namespace juce::gl;
         if (! isReady())
             return;
+
+        const bool hasHostClip = ! hostClipPx.isEmpty();
+        auto applyHostScissor = [&] ()
+        {
+            if (hasHostClip)
+            {
+                glEnable (GL_SCISSOR_TEST);
+                glScissor (hostClipPx.getX(), hostClipPx.getY(),
+                           hostClipPx.getWidth(), hostClipPx.getHeight());
+            }
+            else
+            {
+                glDisable (GL_SCISSOR_TEST);
+            }
+        };
 
         const bool dOn = y2k::diag::isEnabled();
         const double dStart = dOn ? juce::Time::getMillisecondCounterHiRes() : 0.0;
@@ -362,14 +379,22 @@ public:
             const int gw = juce::jmax (1, (int) std::ceil ((double) br.x * dpiScale) - gx);
             const int gh = juce::jmax (1, (int) std::ceil ((double) (hostLogicalH - tl.y) * dpiScale) - gy);
 
-            const auto c = PinkXP::isGreenScreenBackdrop()
-                               ? PinkXP::chromaKeyGreen()
-                               : PinkXP::Craft::panelSurfaceColour();
-            glEnable (GL_SCISSOR_TEST);
-            glScissor (gx, gy, gw, gh);
-            glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
-            glClear (GL_COLOR_BUFFER_BIT);
-            glDisable (GL_SCISSOR_TEST);
+            juce::Rectangle<int> clearRect (gx, gy, gw, gh);
+            if (hasHostClip)
+                clearRect = clearRect.getIntersection (hostClipPx);
+
+            if (! clearRect.isEmpty())
+            {
+                const auto c = PinkXP::isGreenScreenBackdrop()
+                                   ? PinkXP::chromaKeyGreen()
+                                   : PinkXP::Craft::panelSurfaceColour();
+                glEnable (GL_SCISSOR_TEST);
+                glScissor (clearRect.getX(), clearRect.getY(),
+                           clearRect.getWidth(), clearRect.getHeight());
+                glClearColor (c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue(), 1.0f);
+                glClear (GL_COLOR_BUFFER_BIT);
+                glDisable (GL_SCISSOR_TEST);
+            }
         }
         diagCheckGl ("state-reset");
 
@@ -542,6 +567,7 @@ public:
             }
 
             Y2K_DIAG_PHASE ("gl:draw module (logical FBO)");
+            glDisable (GL_SCISSOR_TEST);
             glBindFramebuffer (GL_FRAMEBUFFER, gpu.glFbo);
             glViewport (0, 0, fboW, fboH);
             if (isTransparentBackdrop)
@@ -572,6 +598,7 @@ public:
             {
                 glBindFramebuffer (GL_FRAMEBUFFER, 0);
                 glViewport (0, 0, vw, vh);
+                applyHostScissor();
                 glActiveTexture (GL_TEXTURE0);
                 glBindTexture (GL_TEXTURE_2D, gpu.glFboTex);
                 glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) fboFilter);
@@ -579,6 +606,7 @@ public:
                 glEnable (GL_BLEND);
                 glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 drawTexQuad (gpu.glFboTex, snap->canvasLocal, 0.0f, 1.0f);
+                glDisable (GL_SCISSOR_TEST);
                 glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 shader_->use();
             }
@@ -597,12 +625,14 @@ public:
                     glBindFramebuffer (GL_READ_FRAMEBUFFER, gpu.glFbo);
                     glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
                     glViewport (0, 0, vw, vh);
+                    applyHostScissor();
                     glBlitFramebuffer (0, 0, fboW, fboH,
                                        (int) (cPos.x * dpiScale),
                                        (int) (hostPhysH - cBR.y * dpiScale),
                                        (int) (cBR.x * dpiScale),
                                        (int) (hostPhysH - cPos.y * dpiScale),
                                        GL_COLOR_BUFFER_BIT, fboFilter);
+                    glDisable (GL_SCISSOR_TEST);
                     glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
 
                     if (probeNow)
@@ -622,12 +652,14 @@ public:
                 {
                     glBindFramebuffer (GL_FRAMEBUFFER, 0);
                     glViewport (0, 0, vw, vh);
+                    applyHostScissor();
                     glActiveTexture (GL_TEXTURE0);
                     glBindTexture (GL_TEXTURE_2D, gpu.glFboTex);
                     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint) fboFilter);
                     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) fboFilter);
                     glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                     drawTexQuad (gpu.glFboTex, snap->canvasLocal, 0.0f, 1.0f);
+                    glDisable (GL_SCISSOR_TEST);
                     glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                     shader_->use();
                 }
@@ -685,6 +717,7 @@ public:
                 uploadModuleVbo (gpu, snap->vertices);
 
             const bool forceClearTrail = mod.glForceTrailClear.exchange (false, std::memory_order_acq_rel);
+            glDisable (GL_SCISSOR_TEST);
             for (int li = 0; li < layerCount; ++li)
             {
                 glBindFramebuffer (GL_FRAMEBUFFER, gpu.glTrailFbo[li]);
@@ -754,6 +787,7 @@ public:
 
             glBindFramebuffer (GL_FRAMEBUFFER, 0);
             glViewport (0, 0, vw, vh);
+            applyHostScissor();
             {
                 const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int>());
                 ndcUniform_->set (2.0f / (float) vw, 2.0f / (float) vh, -1.0f, -1.0f);
@@ -780,6 +814,7 @@ public:
                 glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint) fboFilter);
                 drawTexQuad (gpu.glTrailTex[li], snap->texTargetRect, 0.0f, 1.0f);
             }
+            glDisable (GL_SCISSOR_TEST);
             glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             diagCheckGl ("trail-compose");
         }
@@ -787,6 +822,7 @@ public:
         {
             const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int>());
             Y2K_DIAG_PHASE ("gl:draw module (direct)");
+            applyHostScissor();
             shader_->use();
             ndcUniform_->set (2.0f / (float) vw, 2.0f / (float) vh, -1.0f, -1.0f);
             transformUniform_->set (dpiScale, -dpiScale,
@@ -901,6 +937,7 @@ public:
                     shader_->use();
                 }
             }
+            glDisable (GL_SCISSOR_TEST);
             diagCheckGl ("direct-draw");
         }
 
@@ -912,7 +949,9 @@ public:
                                     : (! snap->canvasLocal.isEmpty() ? snap->canvasLocal : snap->texTargetRect);
             if (fxRect.getWidth() > 2 && fxRect.getHeight() > 2)
             {
+                applyHostScissor();
                 drawSkinFxQuad (fxRect);
+                glDisable (GL_SCISSOR_TEST);
                 shader_->use();
                 glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 diagCheckGl ("skin-fx");

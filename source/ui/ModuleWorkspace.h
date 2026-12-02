@@ -846,6 +846,7 @@ public:
     // 隐藏/显示"白色底框 + 底部控制区"（右下角 Hide 按钮驱动，也可外部调用）
     void setChromeVisible(bool shouldBeVisible);
     bool isChromeVisible() const noexcept { return chromeVisible; }
+    bool isToolbarShown()  const noexcept { return ! minimalMode_ && (chromeVisible || toolbarOverlayRevealed); }
 
     // 极简模式（milkdrop-only 插件变体）：隐藏底部 toolbar、canvas 满铺。
     // 不触发 onChromeVisibleChanged（避免 auto-hide 状态机副作用）。
@@ -964,11 +965,10 @@ public:
     void setLayoutPresetUiVisible (bool shouldBeVisible);
 
     // stick 模式状态（Windows 专属）：切换底部 toolbar 的 stick 按钮组显示。
-    //   · 未激活：显示 "STICK" 按钮；激活：显示 "X"（退出）+ "T/B"（顶/底切换）。
-    //   · bottomAligned：当前驻留边（false=顶 T / true=底 B）——决定预设下拉里
-    //     只显示哪一项横向条。
-    //   · 由 Editor 在 enter / exit / T↔B 切换 / 启动恢复里调用。
-    void setStickActive (bool active, bool bottomAligned = false);
+    //   · 未激活：显示 "STICK" 按钮；激活：显示 "X"（退出）+ 当前边按钮（点击选 顶/底/左/右）。
+    //   · edge：当前驻留边（0=顶 T / 1=底 B / 2=左 L / 3=右 R）——决定预设下拉显示横条还是竖条。
+    //   · 由 Editor 在 enter / exit / 切边 / 启动恢复里调用。
+    void setStickActive (bool active, int edge = 0);
 
     // stick 按钮组是否出现在工具栏（默认 true）。
     //   · 插件宿主模式（VST3 / AU）必须设为 false：stick 依赖 SHAppBarMessage 把
@@ -1064,15 +1064,32 @@ public:
         fullCyberCockpit     = 20, // 全屏：赛博驾驶舱全模块（17 块：左半大视觉瀑布墙 + 右半四行遥测驾驶舱）
         fullProducerDeskWall = 21, // 全屏：制作人桌面全能墙（18 块：顶部大横幅 + 中部视觉舞台 + 底部工具录音坞）
 
-        // Experimental Module Lab showcase preset (5 new candidate modules side-by-side)
-        labShowcase          = 22
+        // Experimental Module Lab showcase preset (Polar Stage & Transcriber)
+        labShowcase          = 22,
+
+        // ---- 竖向侧栏 / 左・右 Stick 吸附专用预设 + 新增横向吸附预设 ----
+        verticalLeft         = 23, // 左侧任务栏（360px × 屏幕高，贴左）
+        verticalRight        = 24, // 右侧任务栏（360px × 屏幕高，贴右）
+        stickBarTranscriber  = 25, // 横条：扒谱调音（扒谱 + 极光雷达 + 频谱 + 调性 + VU）
+        stickBarPolar        = 26, // 横条：极光雷达（双极光雷达 + 频谱 + 扒谱 + 编织示波 + VU）
+        stickSideTranscriber = 27, // 侧栏：扒谱调音（竖排扒谱 + 极光雷达 + 频谱 + VU）
+        stickSidePolar       = 28, // 侧栏：极光雷达（双极光雷达 + 频谱 + 编织示波 + VU）
+        stickSideMixing      = 29, // 侧栏：混音分析（频谱 + 响度 + 动态 + 相位 + 声像 + VU）
+        stickSideDesk        = 30, // 侧栏：桌面伴侣（电脑状态 + 时钟 + 极光雷达 + 频谱 + 便签）
+
+        // ---- 新增常规 & 全屏多模块场景（融入扒谱 / 极光雷达 / 编织示波器）----
+        transcriberStudio    = 31, // 扒谱编曲工作室（1440×800：大扒谱 + 调性 + 录音 + 频谱 + 编织示波 + VU）
+        beatPitchLab         = 32, // 律动扒谱实验室（1400×780：扒谱 + 极光雷达 + 频谱 + 调性 + VU）
+        streamPolarPitch     = 33, // 直播：极光与扒谱（1280×300：极光雷达 + 扒谱 + 频谱 + VU，适配绿幕/透明）
+        polarRadarStage      = 34, // 极光雷达沉浸舞台（全屏：中央大极光 + 四侧雷达 + 底部扒谱仪表条）
+        fullTranscriberPolar = 35  // 全屏：扒谱极光全能墙（大扒谱 + 双极光雷达 + 编织示波 + 完整分析 + MilkDrop）
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
 
     // stick 驻留态：把"当前条状预设"的名字回写到下拉 placeholder。
     //   · 只在 stick 态生效（非驻留态下拉本来就显示完整预设列表）；
     //   · Editor 在 applyLayoutPreset 成功后调用，用户下次打开下拉就能看到
-    //     现在用的是 BAR: CLASSIC / SPECTROGRAM / MILKDROP / SPEC + MILK 中的哪一个。
+    //     当前选用的横条 / 侧栏预设名称。
     void setStickPresetLabel (const juce::String& label);
 
     // ======================================================
@@ -1088,10 +1105,10 @@ public:
     std::function<void(juce::File)> onSavePresetRequested;
     std::function<void(juce::File)> onLoadPresetRequested;
 
-    // stick 模式回调（Windows 专属）：STICK 按钮进入 / X 退出 / T-B 顶底切换
-    std::function<void()> onStickClicked;
-    std::function<void()> onStickExitClicked;
-    std::function<void()> onStickToggleClicked;
+    // stick 模式回调（Windows 专属）：STICK 按钮进入 / X 退出 / 4 边菜单选择（0=顶 1=底 2=左 3=右）
+    std::function<void()>    onStickClicked;
+    std::function<void()>    onStickExitClicked;
+    std::function<void(int)> onStickEdgeSelected;
 
     // 模块添加回调：每当 addModule() 成功添加一个模块时触发
     //   · 参数为已添加模块的引用（面板已挂载、已 makeVisible）
@@ -1332,10 +1349,9 @@ private:
     bool             toolbarOverflowExpanded  = false;
     juce::Rectangle<int> overlayPassThroughRect;
     juce::Rectangle<int> toolbarOverflowPanelBounds;
-    bool isToolbarShown() const noexcept { return ! minimalMode_ && (chromeVisible || toolbarOverlayRevealed); }
 
-    // 浮层工具栏的背景板：绘制凸起面板 + 分隔线，并吞掉落在工具栏条带上的鼠标事件，
-    //   防止点穿到下方模块。只在 Hide 浮层显示时可见。
+    // 底部工具栏的背景板：绘制凸起面板 + 分隔线，并吞掉落在工具栏条带上的鼠标事件，
+    //   防止点穿到下方模块。正常态与 Hide 浮层态只要工具栏可见即处于模块之上。
     struct ToolbarOverlayBackdrop : public juce::Component
     {
         explicit ToolbarOverlayBackdrop (ModuleWorkspace& o) : owner (o) { setInterceptsMouseClicks (true, false); }
@@ -1543,10 +1559,10 @@ private:
     //   · X：退出 stick；T/B：顶/底切换（激活时显示，STICK 隐藏）
     juce::TextButton stickBtn;
     juce::TextButton stickExitBtn;
-    juce::TextButton stickToggleBtn;
-    bool             stickActive        = false;
-    bool             stickBottomAligned = false;  // true = 底(B) / false = 顶(T)
-    bool             stickUiVisible     = true;   // false = 插件宿主模式，整组不显示也不占位
+    juce::ComboBox   stickToggleBtn;
+    bool             stickActive    = false;
+    int              stickEdge      = 0;      // 0=顶(T), 1=底(B), 2=左(L), 3=右(R)
+    bool             stickUiVisible = true;   // false = 插件宿主模式，整组不显示也不占位
 
     // 添加模块菜单（双击 / 右键空白区）hover 预览状态
     //   · 当用户在 PopupMenu 里悬停在某一模块名上时，在 canvas 的 hoverPreviewPos

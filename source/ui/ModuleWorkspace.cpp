@@ -973,13 +973,13 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible (loadPresetBtn);
 
 #if JUCE_WINDOWS
-    // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留）
+    // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）
     //   · STICK：进入 stick（未激活时显示）
-    //   · X：退出 stick；T/B：顶/底切换（激活时显示，STICK 隐藏）
+    //   · X：退出 stick；Top/Bot/Left/Right：当前边指示按钮，点击弹出四边选择菜单
     stickBtn.setButtonText ("Stick");
     stickBtn.setTooltip (y2k::help::make ("Stick",
-        "Dock Y2Kmeter as a bar on the top screen edge, like a second taskbar: other windows "
-        "make room for it. Stick mode keeps its own layout."));
+        "Dock Y2Kmeter as a bar on the top, bottom, left or right screen edge like a second taskbar: "
+        "other windows make room for it. Each edge keeps its own layout."));
     stickBtn.onClick = [this]()
     {
         if (onStickClicked) onStickClicked();
@@ -995,16 +995,39 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addChildComponent (stickExitBtn);
 
-    stickToggleBtn.setButtonText ("T/B");
-    stickToggleBtn.setTooltip (y2k::help::make ("Top / Bottom",
-        "Move the docked bar between the top and the bottom screen edge. "
-        "Each edge remembers its own layout."));
-    stickToggleBtn.onClick = [this]()
+    stickToggleBtn.setTooltip (y2k::help::make ("Dock edge",
+        "Choose which screen edge to dock to (Top, Bottom, Left, or Right). "
+        "Each edge remembers its own layout and size."));
+    stickToggleBtn.setLookAndFeel (&getPinkXPLookAndFeel());
+    stickToggleBtn.addItem ("Dock T", 1);
+    stickToggleBtn.addItem ("Dock B", 2);
+    stickToggleBtn.addItem ("Dock L", 3);
+    stickToggleBtn.addItem ("Dock R", 4);
+    stickToggleBtn.setSelectedId (1, juce::dontSendNotification);
+    stickToggleBtn.onChange = [this]()
     {
-        if (onStickToggleClicked) onStickToggleClicked();
+        const int id = stickToggleBtn.getSelectedId();
+        if (id < 1 || id > 4)
+            return;
+        const int nextEdge = id - 1;
+        if (nextEdge == stickEdge)
+            return;
+        juce::Component::SafePointer<ModuleWorkspace> safe (this);
+        juce::MessageManager::callAsync ([safe, nextEdge]()
+        {
+            if (safe == nullptr)
+                return;
+            if (safe->onStickEdgeSelected)
+                safe->onStickEdgeSelected (nextEdge);
+        });
     };
     addChildComponent (stickToggleBtn);
 #endif
+
+    // 底部工具栏独立背景板子组件：始终位于所有模块与贴画之上、所有工具栏控件之下，
+    // 防止用户向上拖窄窗口下边缘或点击模块时，任何模块画面或鼠标事件盖住底部控制栏。
+    toolbarBackdrop = std::make_unique<ToolbarOverlayBackdrop> (*this);
+    addChildComponent (*toolbarBackdrop);
 
     // 订阅主题变更：切换主题后 PinkXP::ink 已改变，但 Label 的 textColour
     //   是缓存值（JUCE Label 用存储的 Colour 绘制），必须显式刷新，否则
@@ -1114,9 +1137,13 @@ ModuleWorkspace::ModuleWorkspace()
         audioSourceBox.sendLookAndFeelChange();
         audioSourceBox.repaint();
 
-        // layoutPresetBox 同理刷新
+        // layoutPresetBox 与 stickToggleBtn 同理刷新
         layoutPresetBox.sendLookAndFeelChange();
         layoutPresetBox.repaint();
+       #if JUCE_WINDOWS
+        stickToggleBtn.sendLookAndFeelChange();
+        stickToggleBtn.repaint();
+       #endif
 
         // hover 预览快照使用旧主题配色渲染，主题变更后必须清空重建
         // （实时拖动预览期跳过重复清空，松手终帧提交时统一清空）
@@ -1142,6 +1169,10 @@ ModuleWorkspace::ModuleWorkspace()
             relayoutToolbarOnly();
         if (backdropChanged)
             runWorkspaceTransparentSync (this);
+        if (toolbarBackdrop != nullptr && toolbarBackdrop->isVisible())
+            toolbarBackdrop->repaint();
+        if (toolbarOverflowBackdrop != nullptr && toolbarOverflowBackdrop->isVisible())
+            toolbarOverflowBackdrop->repaint();
         repaint();
         if (auto* parent = getParentComponent())
             parent->repaint (getBoundsInParent());
@@ -1193,8 +1224,9 @@ ModuleWorkspace::~ModuleWorkspace()
     // 能消除 JUCE 在 assertAllComponentsMustReleaseLF 的兼容性隐患。
     audioSourceBox.setLookAndFeel (nullptr);
 
-    // layoutPresetBox 同 audioSourceBox 一样挂了 PinkXP LookAndFeel 单例，这里显式解绑
+    // layoutPresetBox / stickToggleBtn 同 audioSourceBox 一样挂了 PinkXP LookAndFeel 单例，这里显式解绑
     layoutPresetBox.setLookAndFeel (nullptr);
+    stickToggleBtn.setLookAndFeel (nullptr);
 
     // fpsBtn / fftSizeBtn 绑定的是本对象持有的 fpsMiniLnf（unique_ptr）。
     // 必须先解绑，再让 unique_ptr 自行析构，否则 Button 在析构时会访问已销毁的 LnF。
@@ -2113,13 +2145,10 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         //   嵌入态现在由 Editor GL 按组件树 z 序合成（FBO blit），与 Windows
         //   一致；保留强制置顶反而会把 Milkdrop 反复冒回顶层、覆盖其他模块。
 
-        // 工具栏始终在模块之上：模块 mouseDown 会 toFront(true) 把自己冒到最顶。
-        //   · 常驻态：canvas 不含工具栏条带，只需保证 hideBtn 在上；
-        //   · Hide 浮层显示中：整条浮层工具栏重新提到最顶。
-        if (toolbarOverlayRevealed)
+        // 工具栏始终在所有模块之上（正常态与 Hide 浮层态一致）：
+        // 模块 mouseDown 会 toFront(true) 把自己冒到最顶，这里统一重新置顶整条底部控制栏。
+        if (isToolbarShown())
             raiseToolbarOverlay();
-        else
-            hideBtn.toFront (false);
     };
 
 }
@@ -2146,10 +2175,14 @@ void ModuleWorkspace::raisePerlerLayersAboveModules()
         if (layer != nullptr && layer->isVisible())
             layer->toFront (false);
 
-    // VirtuPet 仍然最顶（宠物压在贴纸之上）
+    // VirtuPet 仍然在常规模块与贴画之上
     for (auto* m : modules)
         if (m != nullptr && m->getModuleType() == ModuleType::virtuPet)
             m->toFront (false);
+
+    // 底部工具栏层永远在所有模块、贴画与 VirtuPet 之上（拖小窗口下边缘时绝不被盖住）
+    if (isToolbarShown())
+        raiseToolbarOverlay();
 }
 
 void ModuleWorkspace::clearOtherFocusVisuals (const ModulePanel& except)
@@ -2204,6 +2237,23 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == toolbarBackdrop.get()
                  || child == toolbarOverflowBackdrop.get()
                  || child == gainPopupBackdrop.get()
+                 || child == &themeBar
+                 || child == &audioSourceLabel
+                 || child == &audioSourceBox
+                 || child == &fpsLabel
+                 || child == &fpsBtn
+                 || child == &langBtn
+                 || child == &fftSizeLabel
+                 || child == &fftSizeBtn
+                 || child == &gridBtn
+                 || child == &layoutPresetBox
+                 || child == &savePresetBtn
+                 || child == &loadPresetBtn
+                 || child == &stickBtn
+                 || child == &stickExitBtn
+                 || child == &stickToggleBtn
+                 || child == &toolbarOverflowBtn
+                 || child == &gainBtn
                  || child == &gainSlider
                  || child == &hideBtn
                  || dynamic_cast<const VirtuPetConfirmOverlay*> (child) != nullptr)
@@ -3329,6 +3379,20 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
     if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner))
         return;
 
+    if (PinkXP::isGreenScreenBackdrop() && ! PinkXP::isChromaRevealed (owner))
+    {
+        g.setColour (PinkXP::chromaKeyGreen());
+        g.fillRect (getLocalBounds());
+        return;
+    }
+
+    // 非透明模式下先铺实底（Modern / Frosted Glass 圆角工具栏四角处避免透出下层越界模块边角）
+    if (! PinkXP::isTransparentBackdrop())
+    {
+        g.setColour (PinkXP::face);
+        g.fillRect (getLocalBounds());
+    }
+
     // backdrop 与 workspace 坐标原点不同：分隔线 x 是 workspace 坐标，平移到本地
     g.addTransform (juce::AffineTransform::translation ((float) -getX(), (float) -getY()));
     owner.paintToolbarBackground (g, getBounds());
@@ -3425,34 +3489,56 @@ void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
 
 void ModuleWorkspace::raiseToolbarOverlay()
 {
-    if (! toolbarOverlayRevealed || toolbarBackdrop == nullptr)
+    if (! isToolbarShown() || toolbarBackdrop == nullptr)
         return;
 
-    // 已经在最顶层（最后一个子组件是工具栏控件）就不重复排序，避免无谓重绘
+    // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
         &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox, &savePresetBtn, &loadPresetBtn,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
-        &toolbarOverflowBtn, &gainBtn, &hideBtn, &gainSlider
+        &toolbarOverflowBtn, &gainBtn, &hideBtn
     };
 
-    const int n = getNumChildComponents();
-    if (n > 0 && getChildComponent (n - 1) == toolbarComps[juce::numElementsInArray (toolbarComps) - 1])
+    const bool hasPopupOrOverlay = toolbarOverflowExpanded
+        || (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
+        || (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating());
+
+    if (! hasPopupOrOverlay)
     {
-        // 末位已是工具栏控件：再确认没有模块插在 backdrop 之后
+        // 快速路径：确认 backdrop 高于全部模块与贴画，且全部工具栏控件均高于 backdrop 时零重排返回
         const int backdropIdx = getIndexOfChildComponent (toolbarBackdrop.get());
-        bool moduleAbove = false;
-        for (int i = backdropIdx + 1; i < n && ! moduleAbove; ++i)
-            moduleAbove = dynamic_cast<ModulePanel*> (getChildComponent (i)) != nullptr;
-        if (! moduleAbove)
-            return;
+        if (backdropIdx >= 0)
+        {
+            const int n = getNumChildComponents();
+            bool ordered = true;
+            for (int i = backdropIdx + 1; i < n; ++i)
+            {
+                auto* ch = getChildComponent (i);
+                if (dynamic_cast<ModulePanel*> (ch) != nullptr
+                    || perlerLayers.contains (ch))
+                {
+                    ordered = false;
+                    break;
+                }
+            }
+            if (ordered)
+            {
+                for (auto* c : toolbarComps)
+                {
+                    if (c->isVisible() && getIndexOfChildComponent (c) < backdropIdx)
+                    {
+                        ordered = false;
+                        break;
+                    }
+                }
+            }
+            if (ordered)
+                return;
+        }
     }
 
     toolbarBackdrop->toFront (false);
-
-    // gain 弹窗底板必须在 slider 之下、但在工具栏之上
-    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
-        gainPopupBackdrop->toFront (false);
 
     for (auto* c : toolbarComps)
         c->toFront (false);
@@ -3460,8 +3546,20 @@ void ModuleWorkspace::raiseToolbarOverlay()
     if (toolbarOverflowExpanded)
         raiseToolbarOverflowPanel();
 
+    // gain 弹窗底板与滑块位于主工具栏及 More 面板之上
+    if (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
+        gainPopupBackdrop->toFront (false);
+    if (gainSlider.isVisible())
+        gainSlider.toFront (false);
+
     if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
         palettePanel->toFront (false);
+
+    // 模态确认浮层始终维持在最顶层
+    for (int i = 0; i < getNumChildComponents(); ++i)
+        if (auto* confirm = dynamic_cast<VirtuPetConfirmOverlay*> (getChildComponent (i)))
+            if (confirm->isVisible())
+                confirm->toFront (false);
 }
 
 void ModuleWorkspace::paint(juce::Graphics& g)
@@ -3524,8 +3622,10 @@ void ModuleWorkspace::paint(juce::Graphics& g)
             }
         }
 
-        // 底部工具栏：凸起面板（透明模式未悬停时跳过，保持 alpha=0；悬停时按当前 SkinId 完整显露）
-        if (! transparent || PinkXP::isChromaRevealed (*this))
+        // 底部工具栏：正常态与 Hide 浮层态均由顶层子组件 toolbarBackdrop 绘制在所有模块之上，
+        // 仅在 toolbarBackdrop 不可见的兜底场景下由 workspace 自身绘制，避免重复光栅化。
+        if ((toolbarBackdrop == nullptr || ! toolbarBackdrop->isVisible())
+            && (! transparent || PinkXP::isChromaRevealed (*this)))
         {
             Y2K_PERF_FRAME_SCOPE ("ws-toolbar");
             paintToolbarBackground (g, getToolbarArea());
@@ -3956,8 +4056,13 @@ void ModuleWorkspace::resized()
         };
 
         // 1) 最右侧常驻：Hide / Show 按钮
-        auto hideArea = tb.removeFromRight (btnW);
-        hideBtn.setBounds (hideArea.withSizeKeepingCentre (btnW, btnH));
+        const bool verticalStick = stickActive && (stickEdge == 2 || stickEdge == 3);
+        const int hideBtnW     = verticalStick ? PinkXP::ui (42) : btnW;
+        const int stickExitW   = verticalStick ? PinkXP::ui (24) : btnW;
+        const int stickToggleW = verticalStick ? PinkXP::ui (62) : PinkXP::ui (72);
+
+        auto hideArea = tb.removeFromRight (hideBtnW);
+        hideBtn.setBounds (hideArea.withSizeKeepingCentre (hideBtnW, btnH));
         hideBtn.setVisible (true);
 
         // 2) 各区精确动态测量宽度（随语言与当前皮肤字体自动收紧，消除冗余空隙）
@@ -3999,9 +4104,9 @@ void ModuleWorkspace::resized()
         }();
 
         const int langBtnW     = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
-        const int layoutBoxW   = PinkXP::ui (stickActive ? 200 : 150);
-        const int overflowBtnW = btnW + PinkXP::ui (12);
-        const int minThemeW    = PinkXP::ui (220);
+        const int layoutBoxW   = PinkXP::ui (verticalStick ? 92 : (stickActive ? 200 : 150));
+        const int overflowBtnW = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
+        const int minThemeW    = PinkXP::ui (verticalStick ? 28 : 220);
 
        #if JUCE_WINDOWS
         const bool stickAvail = stickUiVisible;
@@ -4028,7 +4133,7 @@ void ModuleWorkspace::resized()
             if (uStick && stickAvail)
             {
                 if (parts > 0) w += gap;
-                w += stickActive ? (btnW + gap + btnW) : btnW;
+                w += stickActive ? (stickToggleW + gap + stickExitW) : btnW;
                 ++parts;
             }
             return w;
@@ -4094,16 +4199,34 @@ void ModuleWorkspace::resized()
             return tb.getWidth() >= (minThemeW + sectionsW + moreW);
         };
 
-        // 严格按从左到右顺序依次折叠（FFT 大小与增益优先级最低、最先收进 More）
-        if (! fitsNow() && showFft)      showFft      = false;
-        if (! fitsNow() && showGain)     showGain     = false;
-        if (! fitsNow() && showFps)      showFps      = false;
-        if (! fitsNow() && showGrid)     showGrid     = false;
-        if (! fitsNow() && showStick)    showStick    = false;
-        if (! fitsNow() && showSaveLoad) showSaveLoad = false;
-        if (! fitsNow() && showLayout)   showLayout   = false;
-        if (! fitsNow() && showLang)     showLang     = false;
-        if (! fitsNow() && showSource)   showSource   = false;
+        // 窄窗口折叠优先级：
+        //   · 常规模式：严格按从左到右依次折叠（FFT / Gain 最低优先，最先收进 More）；
+        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 预设下拉」保在主工具栏，
+        //     避免窄侧栏里连退出/切边都要翻 More。
+        if (stickActive)
+        {
+            if (! fitsNow() && showFft)      showFft      = false;
+            if (! fitsNow() && showGain)     showGain     = false;
+            if (! fitsNow() && showFps)      showFps      = false;
+            if (! fitsNow() && showGrid)     showGrid     = false;
+            if (! fitsNow() && showSource)   showSource   = false;
+            if (! fitsNow() && showLang)     showLang     = false;
+            if (! fitsNow() && showSaveLoad) showSaveLoad = false;
+            if (! fitsNow() && showLayout)   showLayout   = false;
+            if (! fitsNow() && showStick)    showStick    = false;
+        }
+        else
+        {
+            if (! fitsNow() && showFft)      showFft      = false;
+            if (! fitsNow() && showGain)     showGain     = false;
+            if (! fitsNow() && showFps)      showFps      = false;
+            if (! fitsNow() && showGrid)     showGrid     = false;
+            if (! fitsNow() && showStick)    showStick    = false;
+            if (! fitsNow() && showSaveLoad) showSaveLoad = false;
+            if (! fitsNow() && showLayout)   showLayout   = false;
+            if (! fitsNow() && showLang)     showLang     = false;
+            if (! fitsNow() && showSource)   showSource   = false;
+        }
 
         const bool hideFft      = ! showFft;
         const bool hideGain     = ! showGain;
@@ -4221,13 +4344,13 @@ void ModuleWorkspace::resized()
                     if (placedInZone) area.removeFromRight (gap);
                     if (stickActive)
                     {
-                        auto toggleArea = area.removeFromRight (btnW);
-                        stickToggleBtn.setBounds (toggleArea.withSizeKeepingCentre (btnW, btnH));
+                        auto toggleArea = area.removeFromRight (stickToggleW);
+                        stickToggleBtn.setBounds (toggleArea.withSizeKeepingCentre (stickToggleW, btnH));
                         stickToggleBtn.setVisible (true);
 
                         area.removeFromRight (gap);
-                        auto exitArea = area.removeFromRight (btnW);
-                        stickExitBtn.setBounds (exitArea.withSizeKeepingCentre (btnW, btnH));
+                        auto exitArea = area.removeFromRight (stickExitW);
+                        stickExitBtn.setBounds (exitArea.withSizeKeepingCentre (stickExitW, btnH));
                         stickExitBtn.setVisible (true);
 
                         stickBtn.setVisible (false);
@@ -4369,20 +4492,92 @@ void ModuleWorkspace::resized()
                 const auto bar       = getToolbarArea();
                 const int panelNeed  = hiddenNeed + PinkXP::ui (16);
                 const int panelWCap  = juce::jmax (PinkXP::ui (140), bar.getWidth() - 8);
-                const int panelW     = juce::jmin (panelWCap, juce::jmax (PinkXP::ui (120), panelNeed));
-                const int panelH     = PinkXP::ui (toolbarHeight) + 2;
-                const int panelX     = bar.getRight() - 4 - panelW;
-                const int panelY     = juce::jmax (0, bar.getY() - panelH - 4);
-                toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
-                toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
-                toolbarOverflowBackdrop->setVisible (true);
+                const int rowH       = PinkXP::ui (toolbarHeight);
 
-                auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
-                placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
-                                      hideSource, hideLang,
-                                      hideLayout, hideSaveLoad, hideStick,
-                                      hideGrid, hideFps, hideGain, hideFft,
-                                      false /*do not hide main-bar controls*/);
+                if (panelNeed <= panelWCap)
+                {
+                    const int panelW = juce::jmax (PinkXP::ui (120), panelNeed);
+                    const int panelH = rowH + 2;
+                    const int panelX = bar.getRight() - 4 - panelW;
+                    const int panelY = juce::jmax (0, bar.getY() - panelH - 4);
+                    toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
+                    toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
+                    toolbarOverflowBackdrop->setVisible (true);
+
+                    auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
+                    placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
+                                          hideSource, hideLang,
+                                          hideLayout, hideSaveLoad, hideStick,
+                                          hideGrid, hideFps, hideGain, hideFft,
+                                          false /*do not hide main-bar controls*/);
+                }
+                else
+                {
+                    // Narrow sidebar wrap: pack hidden sections into stacked rows so nothing clips off-screen
+                    struct OverflowRow
+                    {
+                        bool src = false, lang = false, layout = false, saveLoad = false, stick = false;
+                        bool grid = false, fps = false, gain = false, fft = false;
+                        bool any() const noexcept
+                        {
+                            return src || lang || layout || saveLoad || stick || grid || fps || gain || fft;
+                        }
+                    };
+                    const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
+                    std::vector<OverflowRow> rows;
+                    rows.emplace_back();
+
+                    auto tryAddToRow = [&] (bool flag, auto setter)
+                    {
+                        if (! flag) return;
+                        OverflowRow cand = rows.back();
+                        setter (cand, true);
+                        const int w = measureSectionsWidth (cand.src, cand.lang,
+                                                            cand.layout, cand.saveLoad, cand.stick,
+                                                            cand.grid, cand.fps, cand.gain, cand.fft,
+                                                            false, false);
+                        if (rows.back().any() && w > innerCap)
+                        {
+                            rows.emplace_back();
+                            setter (rows.back(), true);
+                        }
+                        else
+                        {
+                            rows.back() = cand;
+                        }
+                    };
+
+                    tryAddToRow (hideSource,   [] (OverflowRow& r, bool v) { r.src      = v; });
+                    tryAddToRow (hideLang,     [] (OverflowRow& r, bool v) { r.lang     = v; });
+                    tryAddToRow (hideLayout,   [] (OverflowRow& r, bool v) { r.layout   = v; });
+                    tryAddToRow (hideSaveLoad, [] (OverflowRow& r, bool v) { r.saveLoad = v; });
+                    tryAddToRow (hideStick,    [] (OverflowRow& r, bool v) { r.stick    = v; });
+                    tryAddToRow (hideGrid,     [] (OverflowRow& r, bool v) { r.grid     = v; });
+                    tryAddToRow (hideFps,      [] (OverflowRow& r, bool v) { r.fps      = v; });
+                    tryAddToRow (hideGain,     [] (OverflowRow& r, bool v) { r.gain     = v; });
+                    tryAddToRow (hideFft,      [] (OverflowRow& r, bool v) { r.fft      = v; });
+
+                    const int numRows = juce::jmax (1, (int) rows.size());
+                    const int panelW  = panelWCap;
+                    const int panelH  = numRows * rowH + 6;
+                    const int panelX  = bar.getRight() - 4 - panelW;
+                    const int panelY  = juce::jmax (0, bar.getY() - panelH - 4);
+                    toolbarOverflowPanelBounds = { panelX, panelY, panelW, panelH };
+                    toolbarOverflowBackdrop->setBounds (toolbarOverflowPanelBounds);
+                    toolbarOverflowBackdrop->setVisible (true);
+
+                    std::vector<int> dummyDivs;
+                    for (int ri = 0; ri < numRows; ++ri)
+                    {
+                        const auto& r = rows[(size_t) ri];
+                        auto rowRect = juce::Rectangle<int> (panelX + 6, panelY + 3 + ri * rowH,
+                                                             panelW - 12, rowH).reduced (0, 2);
+                        placeControlSections (rowRect, dummyDivs, false,
+                                              r.src, r.lang, r.layout, r.saveLoad, r.stick,
+                                              r.grid, r.fps, r.gain, r.fft,
+                                              false);
+                    }
+                }
             }
         }
         else
@@ -4466,10 +4661,10 @@ void ModuleWorkspace::resized()
         fftSizeLabel.setVisible    (false);
     }
 
-    // Hide 浮层背景板：与工具栏同位置，位于模块之上
+    // 底部工具栏背景板：正常态与 Hide 浮层态只要工具栏可见就显示在模块之上
     if (toolbarBackdrop != nullptr)
     {
-        const bool showBackdrop = toolbarOverlayRevealed && isToolbarShown();
+        const bool showBackdrop = isToolbarShown();
         toolbarBackdrop->setBounds (getToolbarArea());
         toolbarBackdrop->setVisible (showBackdrop);
         if (showBackdrop)
@@ -4549,11 +4744,9 @@ void ModuleWorkspace::resized()
     //   随窗口尺寸抖动频繁触发的钩子，它不应该永久改写用户数据——就算图片
     //   暂时完全不可见，用户把窗口放大就能重新看到。
 
-    // 工具栏控件始终在模块之上（常驻态只需 hideBtn；Hide 浮层态整条工具栏）
-    if (toolbarOverlayRevealed)
+    // 底部工具栏背景板与全部控件始终保持在所有模块与贴画之上
+    if (isToolbarShown())
         raiseToolbarOverlay();
-    else
-        hideBtn.toFront(false);
 
     // P7：窗口尺寸变化 → 画布背景缓存下次 paint 时重建
     canvasBgCacheDirty = true;
@@ -4787,26 +4980,28 @@ void ModuleWorkspace::setLayoutPresetUiVisible (bool shouldBeVisible)
     repaint();
 }
 
-void ModuleWorkspace::setStickActive (bool active, bool bottomAligned)
+void ModuleWorkspace::setStickActive (bool active, int edge)
 {
-    // 方向变化也要刷新（T ↔ B 切换时 active 仍为 true，不能提前 return）
-    const bool bottomChanged = active && (stickBottomAligned != bottomAligned);
+    const int clampedEdge = active ? juce::jlimit (0, 3, edge) : 0;
+    const bool edgeChanged = active && (stickEdge != clampedEdge);
 
-    if (stickActive == active && ! bottomChanged) return;
+    if (stickActive == active && ! edgeChanged) return;
 
-    stickActive        = active;
-    stickBottomAligned = active && bottomAligned;
+    stickActive = active;
+    stickEdge   = clampedEdge;
 
-    // 同步给 LookAndFeel：驻留态的 ComboBox 下拉要把锚点挪到条带与工作区的
-    //   交界线（AppBar 已把条带从 userArea 里挖掉，默认锚点会被 clamp 到别处）。
-    PinkXP::setStickDockState (stickActive, stickBottomAligned);
+    // 同步给 LookAndFeel：驻留态的 ComboBox / PopupMenu 放宽允许区域到整块显示器
+    PinkXP::setStickDockState (stickActive, stickEdge == 1);
 
-    // 未激活显示 STICK，激活显示 X + T/B（STICK 隐藏）
+    if (active)
+        stickToggleBtn.setSelectedId (stickEdge + 1, juce::dontSendNotification);
+
+    // 未激活显示 STICK，激活显示 X + 当前边选择按钮（STICK 隐藏）
     stickBtn.setVisible       (stickUiVisible && ! active);
     stickExitBtn.setVisible   (stickUiVisible && active);
     stickToggleBtn.setVisible (stickUiVisible && active);
 
-    // stick 态的预设下拉只保留"当前这一侧"的横向条；退出后恢复完整列表
+    // stick 态的预设下拉按当前方向切换为横向条或竖向侧栏预设；退出后恢复完整列表
     rebuildLayoutPresetItems();
 
     relayoutToolbarOnly();
@@ -4817,17 +5012,33 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 {
     layoutPresetBox.clear (juce::dontSendNotification);
 
-    // 驻留态（Windows AppBar）：窗口固定为「屏幕宽 × 条高」，只提供 4 套基于现行模块的条状预设
+    // 驻留态（Windows AppBar）：按水平边（顶/底）或垂直边（左/右）分别提供专属条状预设
     if (stickActive)
     {
-        const int classicId = stickBottomAligned ? (int) LayoutPreset::horizontalBottom
-                                                 : (int) LayoutPreset::horizontalFull;
-
         layoutPresetBox.setTextWhenNothingSelected (stickPresetLabel);
-        layoutPresetBox.addItem ("Bar: Classic",        classicId);
-        layoutPresetBox.addItem ("Bar: Mixing",         (int) LayoutPreset::stickBarMixing);
-        layoutPresetBox.addItem ("Bar: Visuals",        (int) LayoutPreset::stickBarVisuals);
-        layoutPresetBox.addItem ("Bar: Desk Companion", (int) LayoutPreset::stickBarDesk);
+
+        if (stickEdge == 2 || stickEdge == 3)
+        {
+            const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
+                                                   : (int) LayoutPreset::verticalLeft;
+            layoutPresetBox.addItem ("Side: Classic",        classicId);
+            layoutPresetBox.addItem ("Side: Transcriber",    (int) LayoutPreset::stickSideTranscriber);
+            layoutPresetBox.addItem ("Side: Polar Stage",    (int) LayoutPreset::stickSidePolar);
+            layoutPresetBox.addItem ("Side: Mixing",         (int) LayoutPreset::stickSideMixing);
+            layoutPresetBox.addItem ("Side: Desk Companion", (int) LayoutPreset::stickSideDesk);
+        }
+        else
+        {
+            const int classicId = (stickEdge == 1) ? (int) LayoutPreset::horizontalBottom
+                                                   : (int) LayoutPreset::horizontalFull;
+            layoutPresetBox.addItem ("Bar: Classic",        classicId);
+            layoutPresetBox.addItem ("Bar: Transcriber",    (int) LayoutPreset::stickBarTranscriber);
+            layoutPresetBox.addItem ("Bar: Polar Stage",    (int) LayoutPreset::stickBarPolar);
+            layoutPresetBox.addItem ("Bar: Mixing",         (int) LayoutPreset::stickBarMixing);
+            layoutPresetBox.addItem ("Bar: Visuals",        (int) LayoutPreset::stickBarVisuals);
+            layoutPresetBox.addItem ("Bar: Desk Companion", (int) LayoutPreset::stickBarDesk);
+        }
+
         layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
         return;
     }
@@ -4840,6 +5051,8 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
     layoutPresetBox.addItem ("Desktop Companion",     (int) LayoutPreset::desktopCompanion);
     layoutPresetBox.addItem ("Top Dock Bar",          (int) LayoutPreset::horizontalFull);
     layoutPresetBox.addItem ("Bottom Dock Bar",       (int) LayoutPreset::horizontalBottom);
+    layoutPresetBox.addItem ("Left Dock Sidebar",     (int) LayoutPreset::verticalLeft);
+    layoutPresetBox.addItem ("Right Dock Sidebar",    (int) LayoutPreset::verticalRight);
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Mixing & Audio Analysis");
@@ -4847,22 +5060,27 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
     layoutPresetBox.addItem ("Mastering & Broadcast", (int) LayoutPreset::masteringBroadcast);
     layoutPresetBox.addItem ("Vocal & Podcast",       (int) LayoutPreset::vocalPodcast);
     layoutPresetBox.addItem ("DJ & Beat Analysis",    (int) LayoutPreset::djBeatLive);
+    layoutPresetBox.addItem ("Transcriber Studio",    (int) LayoutPreset::transcriberStudio);
+    layoutPresetBox.addItem ("Beat & Pitch Lab",      (int) LayoutPreset::beatPitchLab);
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Visuals & Streaming");
     layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
+    layoutPresetBox.addItem ("Stream: Polar & Pitch",     (int) LayoutPreset::streamPolarPitch);
     layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
     layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
+    layoutPresetBox.addItem ("Polar Radar Stage",         (int) LayoutPreset::polarRadarStage);
     layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Full Screen");
-    layoutPresetBox.addItem ("Full: Deep Analysis",      (int) LayoutPreset::fullDeepAnalysis);
-    layoutPresetBox.addItem ("Full: All-in-One",         (int) LayoutPreset::fullAllInOne);
-    layoutPresetBox.addItem ("Full: Center Stage",       (int) LayoutPreset::fullCenterStage);
-    layoutPresetBox.addItem ("Full: Studio Master Wall", (int) LayoutPreset::fullStudioMasterWall);
-    layoutPresetBox.addItem ("Full: Cyber Cockpit",      (int) LayoutPreset::fullCyberCockpit);
-    layoutPresetBox.addItem ("Full: Producer Desk Wall", (int) LayoutPreset::fullProducerDeskWall);
+    layoutPresetBox.addItem ("Full: Deep Analysis",       (int) LayoutPreset::fullDeepAnalysis);
+    layoutPresetBox.addItem ("Full: All-in-One",          (int) LayoutPreset::fullAllInOne);
+    layoutPresetBox.addItem ("Full: Transcriber & Polar", (int) LayoutPreset::fullTranscriberPolar);
+    layoutPresetBox.addItem ("Full: Center Stage",        (int) LayoutPreset::fullCenterStage);
+    layoutPresetBox.addItem ("Full: Studio Master Wall",  (int) LayoutPreset::fullStudioMasterWall);
+    layoutPresetBox.addItem ("Full: Cyber Cockpit",       (int) LayoutPreset::fullCyberCockpit);
+    layoutPresetBox.addItem ("Full: Producer Desk Wall",  (int) LayoutPreset::fullProducerDeskWall);
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
 }
@@ -8608,10 +8826,8 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
     }
 
     raisePerlerLayersAboveModules();
-    if (toolbarOverlayRevealed)
+    if (isToolbarShown())
         raiseToolbarOverlay();
-    else
-        hideBtn.toFront (false);
 
     ModulePanel::relayoutOpenControlDrawers();
     undoBaselineTree_ = saveLayoutTree();

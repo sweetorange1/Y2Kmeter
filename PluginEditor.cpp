@@ -97,10 +97,21 @@ namespace {
         return { (int) r.left, (int) r.top, (int) (r.right - r.left), (int) (r.bottom - r.top) };
     }
 
-    // 窗口当前物理高度（px），失败返回 0。
+    // 窗口当前物理宽度 / 高度 / 按边取厚度（px），失败返回 0。
+    int y2kGetWindowWidthPx (juce::Component* window) noexcept
+    {
+        return y2kGetWindowRectPx (window).getWidth();
+    }
+
     int y2kGetWindowHeightPx (juce::Component* window) noexcept
     {
         return y2kGetWindowRectPx (window).getHeight();
+    }
+
+    int y2kGetWindowThicknessPx (juce::Component* window, Y2KmeterAudioProcessor::StickEdge edge) noexcept
+    {
+        const auto r = y2kGetWindowRectPx (window);
+        return Y2KmeterAudioProcessor::isVerticalStickEdge (edge) ? r.getWidth() : r.getHeight();
     }
 
     // 把窗口搬到物理矩形（px）。
@@ -109,6 +120,11 @@ namespace {
         const HWND hwnd = y2kGetWindowHwnd (window);
         if (hwnd == nullptr || r.isEmpty())
             return false;
+
+        // 若窗口曾被 Windows Aero Snap / Win+Up 等切为原生 SW_SHOWMAXIMIZED，
+        // 先还原普通态，防止 MoveWindow 被最大化状态忽略或残留 WS_MAXIMIZE。
+        if (IsZoomed (hwnd))
+            ShowWindow (hwnd, SW_RESTORE);
 
         return MoveWindow (hwnd, r.getX(), r.getY(), r.getWidth(), r.getHeight(), TRUE) != FALSE;
     }
@@ -209,28 +225,27 @@ namespace {
         return found != FALSE;
     }
 
-    // 把窗口注册成 AppBar 并驻留到工作区顶/底边。
-    // 关键点：占位矩形必须由「显示器工作区 + 窗口高度」显式构造，不能用窗口当前位置
-    // 直接丢给 ABM_QUERYPOS —— QUERYPOS 只做贴边/避让修正，不会把矩形搬到该边：
-    //   窗口若位于 y=250、高 254，SETPOS 会把 [0..504] 整段算成占位，
-    //   于是屏幕顶部空出一条 ≈ 2 倍窗口高的区域。
+    // 把窗口注册成 AppBar 并驻留到工作区 顶 / 底 / 左 / 右 任意一边。
+    // 关键点：占位矩形必须由「显示器工作区 + 窗口厚度」显式构造，不能用窗口当前位置
+    // 直接丢给 ABM_QUERYPOS —— QUERYPOS 只做贴边/避让修正，不会把矩形搬到该边。
     // outDockedRectPx 非空时写回最终提交的物理矩形（供 timer 做几何自检）。
-    bool y2kAppBarDock (juce::Component* window, bool bottom,
+    bool y2kAppBarDock (juce::Component* window, Y2KmeterAudioProcessor::StickEdge edge,
                         juce::Rectangle<int>* outDockedRectPx = nullptr) noexcept
     {
         const HWND hwnd = y2kGetWindowHwnd (window);
         if (hwnd == nullptr) return false;
 
         // 1) 先撤销旧注册：让工作区立刻恢复成"不含本窗口"的完整区域，
-        //    这样重新 dock（顶/底切换、高度变化）不会把上一次的占位累加进来。
+        //    这样重新 dock（四边切换、厚度变化）不会把上一次的占位累加进来。
         APPBARDATA abd = {};
         abd.cbSize = sizeof (abd);
         abd.hWnd   = hwnd;
         SHAppBarMessage (ABM_REMOVE, &abd);
 
-        // 2) 占位厚度 = 窗口当前物理高度（stick 模式只锁宽度，高度随窗口走）
-        const auto winRect = y2kGetWindowRectPx (window);
-        const int thickness = winRect.getHeight();
+        // 2) 占位厚度 = 窗口当前物理厚度（T/B 取高，L/R 取宽）
+        const bool vertical = Y2KmeterAudioProcessor::isVerticalStickEdge (edge);
+        const auto winRect  = y2kGetWindowRectPx (window);
+        int thickness = vertical ? winRect.getWidth() : winRect.getHeight();
         if (thickness <= 0)
             return false;
 
@@ -238,38 +253,78 @@ namespace {
         if (! y2kGetWindowWorkArea (hwnd, work))
             return false;
 
+        const int workW = (int) (work.right  - work.left);
+        const int workH = (int) (work.bottom - work.top);
+        if (workW <= 0 || workH <= 0)
+            return false;
+
+        // 防止极端情况把整块屏幕工作区吃满
+        const int maxThickness = vertical ? juce::jmax (200, workW * 2 / 3)
+                                          : juce::jmax (120, workH * 2 / 3);
+        thickness = juce::jlimit (vertical ? 160 : 80, maxThickness, thickness);
+
         if (SHAppBarMessage (ABM_NEW, &abd) == FALSE)
             return false;   // 注册失败（如 hwnd 无效），放弃
 
-        // 3) 由工作区边 + 厚度构造目标矩形（宽 = 工作区宽，避开任务栏/其他 AppBar）
-        abd.uEdge    = bottom ? ABE_BOTTOM : ABE_TOP;
-        abd.rc.left  = work.left;
-        abd.rc.right = work.right;
-
-        if (bottom)
+        // 3) 由工作区边 + 厚度构造目标矩形（避开任务栏/其他 AppBar）
+        switch (edge)
         {
-            abd.rc.bottom = work.bottom;
-            abd.rc.top    = abd.rc.bottom - thickness;
-        }
-        else
-        {
-            abd.rc.top    = work.top;
-            abd.rc.bottom = abd.rc.top + thickness;
+            case Y2KmeterAudioProcessor::StickEdge::bottom:
+                abd.uEdge     = ABE_BOTTOM;
+                abd.rc.left   = work.left;
+                abd.rc.right  = work.right;
+                abd.rc.bottom = work.bottom;
+                abd.rc.top    = abd.rc.bottom - thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::left:
+                abd.uEdge     = ABE_LEFT;
+                abd.rc.top    = work.top;
+                abd.rc.bottom = work.bottom;
+                abd.rc.left   = work.left;
+                abd.rc.right  = abd.rc.left + thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::right:
+                abd.uEdge     = ABE_RIGHT;
+                abd.rc.top    = work.top;
+                abd.rc.bottom = work.bottom;
+                abd.rc.right  = work.right;
+                abd.rc.left   = abd.rc.right - thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::top:
+            default:
+                abd.uEdge     = ABE_TOP;
+                abd.rc.left   = work.left;
+                abd.rc.right  = work.right;
+                abd.rc.top    = work.top;
+                abd.rc.bottom = abd.rc.top + thickness;
+                break;
         }
 
         // 4) 让系统做避让修正（任务栏自动隐藏、同边已有其他 AppBar 等）
         SHAppBarMessage (ABM_QUERYPOS, &abd);
 
         // 5) ★ 按目标边重新写一次厚度：QUERYPOS 只保证贴边，不保证尺寸
-        if (bottom)
-            abd.rc.top = abd.rc.bottom - thickness;
-        else
-            abd.rc.bottom = abd.rc.top + thickness;
+        switch (edge)
+        {
+            case Y2KmeterAudioProcessor::StickEdge::bottom:
+                abd.rc.top = abd.rc.bottom - thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::left:
+                abd.rc.right = abd.rc.left + thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::right:
+                abd.rc.left = abd.rc.right - thickness;
+                break;
+            case Y2KmeterAudioProcessor::StickEdge::top:
+            default:
+                abd.rc.bottom = abd.rc.top + thickness;
+                break;
+        }
 
         // 6) 提交：系统据此缩小工作区（其他窗口让开这条边）
         SHAppBarMessage (ABM_SETPOS, &abd);
 
-        // 7) 把窗口搬到最终矩形（宽度铺满工作区，高度 = 厚度）
+        // 7) 把窗口搬到最终矩形
         const juce::Rectangle<int> docked { (int) abd.rc.left, (int) abd.rc.top,
                                             (int) (abd.rc.right - abd.rc.left),
                                             (int) (abd.rc.bottom - abd.rc.top) };
@@ -665,25 +720,51 @@ juce::Rectangle<int> resolveDisplayArea (const juce::Rectangle<int>& realArea)
 }
 
 // ----------------------------------------------------------
-// 是否为"横向条"预设（顶部/底部任务条 + 3 套 stick 变体）
-//   · 共用同一套流程：窗口切成「屏幕宽 × 条高（250）」→ 贴顶/贴底 → 8px 网格对齐平铺。
+// 是否为"横向条"预设（顶部/底部任务条 + 5 套 stick 横条变体）
 // ----------------------------------------------------------
 bool isHorizontalStripPreset (int presetId)
 {
     return presetId == (int) ModuleWorkspace::LayoutPreset::horizontalFull
         || presetId == (int) ModuleWorkspace::LayoutPreset::horizontalBottom
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickBarTranscriber
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickBarPolar
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickBarMixing
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickBarVisuals
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickBarDesk;
 }
 
-// 条状预设在 stick 下拉 placeholder 里显示的名字（与 ModuleWorkspace 条目文案一致）
+// ----------------------------------------------------------
+// 是否为"竖向侧栏"预设（左侧/右侧任务栏 + 4 套 stick 侧栏变体）
+// ----------------------------------------------------------
+bool isVerticalStripPreset (int presetId)
+{
+    return presetId == (int) ModuleWorkspace::LayoutPreset::verticalLeft
+        || presetId == (int) ModuleWorkspace::LayoutPreset::verticalRight
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideTranscriber
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickSidePolar
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideMixing
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideDesk;
+}
+
+// 条状/侧栏预设在 stick 下拉 placeholder 里显示的名字（与 ModuleWorkspace 条目文案一致）
 juce::String stripPresetLabel (int presetId)
 {
-    if (presetId == (int) ModuleWorkspace::LayoutPreset::stickBarMixing)  return "Bar: Mixing";
-    if (presetId == (int) ModuleWorkspace::LayoutPreset::stickBarVisuals) return "Bar: Visuals";
-    if (presetId == (int) ModuleWorkspace::LayoutPreset::stickBarDesk)    return "Bar: Desk Companion";
-    return "Bar: Classic";
+    using LP = ModuleWorkspace::LayoutPreset;
+    switch ((LP) presetId)
+    {
+        case LP::stickBarTranscriber:  return "Bar: Transcriber";
+        case LP::stickBarPolar:        return "Bar: Polar Stage";
+        case LP::stickBarMixing:       return "Bar: Mixing";
+        case LP::stickBarVisuals:      return "Bar: Visuals";
+        case LP::stickBarDesk:         return "Bar: Desk Companion";
+        case LP::verticalLeft:
+        case LP::verticalRight:        return "Side: Classic";
+        case LP::stickSideTranscriber: return "Side: Transcriber";
+        case LP::stickSidePolar:       return "Side: Polar Stage";
+        case LP::stickSideMixing:      return "Side: Mixing";
+        case LP::stickSideDesk:        return "Side: Desk Companion";
+        default:                       return "Bar: Classic";
+    }
 }
 
 // ----------------------------------------------------------
@@ -1054,12 +1135,146 @@ static const PresetTile kStripDeskCompanion[] =
     { ModuleType::waveform,      0.81f, 0.00f, 1.00f, 1.00f }
 };
 
+static const PresetTile kStripTranscriber[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.38f, 1.00f },
+    { ModuleType::visualStage,  0.38f, 0.00f, 0.52f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,     0.52f, 0.00f, 0.72f, 1.00f },
+    { ModuleType::tempoKey,     0.72f, 0.00f, 0.84f, 1.00f },
+    { ModuleType::vuMeter,      0.84f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+static const PresetTile kStripPolar[] =
+{
+    { ModuleType::visualStage,  0.00f, 0.00f, 0.15f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.15f, 0.00f, 0.30f, 1.00f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::spectrum,     0.30f, 0.00f, 0.54f, 1.00f },
+    { ModuleType::harmonicRoll, 0.54f, 0.00f, 0.76f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::wovenScope,   0.76f, 0.00f, 0.90f, 1.00f },
+    { ModuleType::vuMeter,      0.90f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+// 竖向侧栏 / 左・右 Stick 吸附专用预设（5 套，面向 360px × 屏幕高竖排比例）
+static const PresetTile kSideClassic[] =
+{
+    { ModuleType::vuMeter,     0.00f, 0.00f, 1.00f, 0.16f, "channels", 1.0 },
+    { ModuleType::spectrum,    0.00f, 0.16f, 1.00f, 0.36f },
+    { ModuleType::loudness,    0.00f, 0.36f, 1.00f, 0.52f, "style", 1.0 },
+    { ModuleType::stereoField, 0.00f, 0.52f, 1.00f, 0.70f },
+    { ModuleType::waveform,    0.00f, 0.70f, 1.00f, 0.86f },
+    { ModuleType::tempoKey,    0.00f, 0.86f, 1.00f, 1.00f }
+};
+
+static const PresetTile kSideTranscriber[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 1.00f, 0.44f },
+    { ModuleType::visualStage,  0.00f, 0.44f, 1.00f, 0.68f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,     0.00f, 0.68f, 1.00f, 0.84f },
+    { ModuleType::vuMeter,      0.00f, 0.84f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+static const PresetTile kSidePolar[] =
+{
+    { ModuleType::visualStage, 0.00f, 0.00f, 1.00f, 0.30f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage, 0.00f, 0.30f, 1.00f, 0.58f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::spectrum,    0.00f, 0.58f, 1.00f, 0.76f },
+    { ModuleType::wovenScope,  0.00f, 0.76f, 1.00f, 0.90f },
+    { ModuleType::vuMeter,     0.00f, 0.90f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+static const PresetTile kSideMixing[] =
+{
+    { ModuleType::spectrum,  0.00f, 0.00f, 1.00f, 0.20f },
+    { ModuleType::loudness,  0.00f, 0.20f, 1.00f, 0.36f },
+    { ModuleType::dynamics,  0.00f, 0.36f, 1.00f, 0.52f },
+    { ModuleType::phase,     0.00f, 0.52f, 1.00f, 0.68f },
+    { ModuleType::stereoMap, 0.00f, 0.68f, 1.00f, 0.84f, "mode", 0.0 },
+    { ModuleType::vuMeter,   0.00f, 0.84f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+static const PresetTile kSideDeskCompanion[] =
+{
+    { ModuleType::systemMonitor, 0.00f, 0.00f, 1.00f, 0.28f },
+    { ModuleType::utility,       0.00f, 0.28f, 1.00f, 0.44f, "tool", 5.0 },
+    { ModuleType::visualStage,   0.00f, 0.44f, 1.00f, 0.66f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,      0.00f, 0.66f, 1.00f, 0.82f },
+    { ModuleType::utility,       0.00f, 0.82f, 1.00f, 1.00f, "tool", 6.0 }
+};
+
+// 17) Transcriber Studio（1440×800）：扒谱编曲工作室
+static const PresetTile kPresetTranscriberStudio[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.66f, 0.60f },
+    { ModuleType::tempoKey,     0.66f, 0.00f, 1.00f, 0.30f },
+    { ModuleType::recorder,     0.66f, 0.30f, 1.00f, 0.60f },
+    { ModuleType::spectrum,     0.00f, 0.60f, 0.40f, 1.00f },
+    { ModuleType::wovenScope,   0.40f, 0.60f, 0.72f, 1.00f },
+    { ModuleType::vuMeter,      0.72f, 0.60f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+// 18) Beat & Pitch Lab（1400×780）：扒谱 + 极光雷达律动实验室
+static const PresetTile kPresetBeatPitchLab[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.56f, 0.58f },
+    { ModuleType::visualStage,  0.56f, 0.00f, 1.00f, 0.58f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::spectrum,     0.00f, 0.58f, 0.56f, 1.00f, "fillStyle", 4.0 },
+    { ModuleType::tempoKey,     0.56f, 0.58f, 0.78f, 1.00f },
+    { ModuleType::vuMeter,      0.78f, 0.58f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+// 19) Stream: Polar & Pitch（1280×300）：直播挂件条（极光雷达 + 扒谱 + 频谱 + VU）
+static const PresetTile kPresetStreamPolarPitch[] =
+{
+    { ModuleType::visualStage,  0.00f, 0.00f, 0.22f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::harmonicRoll, 0.22f, 0.00f, 0.62f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::spectrum,     0.62f, 0.00f, 0.84f, 1.00f },
+    { ModuleType::vuMeter,      0.84f, 0.00f, 1.00f, 1.00f, "channels", 1.0 }
+};
+
+// 20) Polar Radar Stage（全屏）：极光雷达沉浸舞台（中央主舞台 + 四侧分模式雷达 + 底部扒谱仪表条）
+static const PresetTile kPresetPolarRadarStage[] =
+{
+    { ModuleType::visualStage,  0.00f, 0.00f, 0.24f, 0.36f, "polar_mode", 1.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.00f, 0.36f, 0.24f, 0.72f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.24f, 0.00f, 0.76f, 0.72f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.36f, "polar_mode", 5.0, "polar_folds", 1.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.76f, 0.36f, 1.00f, 0.72f, "polar_mode", 6.0, "polar_bars",  2.0, "polar_color", 1.0 },
+    { ModuleType::vuMeter,      0.00f, 0.72f, 0.16f, 1.00f, "channels", 1.0 },
+    { ModuleType::spectrum,     0.16f, 0.72f, 0.44f, 1.00f },
+    { ModuleType::harmonicRoll, 0.44f, 0.72f, 0.78f, 1.00f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
+    { ModuleType::waveform,     0.78f, 0.72f, 1.00f, 1.00f }
+};
+
+// 21) Full: Transcriber & Polar（全屏）：扒谱 + 双极光雷达 + 编织示波 + 全套分析 + MilkDrop
+static const PresetTile kPresetFullTranscriberPolar[] =
+{
+    // 第 1 行（0.00..0.44）：大扒谱 + 极光环 + 3D 线框 + 调性
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.46f, 0.44f },
+    { ModuleType::visualStage,  0.46f, 0.00f, 0.68f, 0.44f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.68f, 0.00f, 0.86f, 0.44f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::tempoKey,     0.86f, 0.00f, 1.00f, 0.44f },
+    // 第 2 行（0.44..0.74）：宽频谱 + 编织示波器 + 2D 语谱 + 录音机
+    { ModuleType::spectrum,     0.00f, 0.44f, 0.36f, 0.74f, "fillStyle", 3.0, "peakHold", 1.0 },
+    { ModuleType::wovenScope,   0.36f, 0.44f, 0.66f, 0.74f },
+    { ModuleType::spectrogram,  0.66f, 0.44f, 0.85f, 0.74f, "shaper", 2.0 },
+    { ModuleType::recorder,     0.85f, 0.44f, 1.00f, 0.74f },
+    // 第 3 行（0.74..1.00）：VU + 响度 + 动态 + 相位 + 立体声场 + MilkDrop
+    { ModuleType::vuMeter,      0.00f, 0.74f, 0.16f, 1.00f, "channels", 1.0 },
+    { ModuleType::loudness,     0.16f, 0.74f, 0.30f, 1.00f },
+    { ModuleType::dynamics,     0.30f, 0.74f, 0.44f, 1.00f },
+    { ModuleType::phase,        0.44f, 0.74f, 0.58f, 1.00f, "bandColour", 1.0 },
+    { ModuleType::stereoField,  0.58f, 0.74f, 0.72f, 1.00f, "bandColour", 1.0 },
+    { ModuleType::milkdrop,     0.72f, 0.74f, 1.00f, 1.00f }
+};
+
 bool isFullScreenTilePreset (int presetId)
 {
     return presetId == (int) ModuleWorkspace::LayoutPreset::musicVisualizerMv
         || presetId == (int) ModuleWorkspace::LayoutPreset::onlyMilkdrop
+        || presetId == (int) ModuleWorkspace::LayoutPreset::polarRadarStage
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullDeepAnalysis
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullAllInOne
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullTranscriberPolar
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullCenterStage
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullStudioMasterWall
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullCyberCockpit
@@ -1085,16 +1300,26 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetVocalPodcast, (int) std::size (kPresetVocalPodcast), 1280, 680 };
         case LP::djBeatLive:
             return { kPresetDjBeatLive, (int) std::size (kPresetDjBeatLive), 1280, 720 };
+        case LP::transcriberStudio:
+            return { kPresetTranscriberStudio, (int) std::size (kPresetTranscriberStudio), 1440, 800 };
+        case LP::beatPitchLab:
+            return { kPresetBeatPitchLab, (int) std::size (kPresetBeatPitchLab), 1400, 780 };
         case LP::streamOverlay:
             return { kPresetStreamOverlay, (int) std::size (kPresetStreamOverlay), 1200, 280 };
+        case LP::streamPolarPitch:
+            return { kPresetStreamPolarPitch, (int) std::size (kPresetStreamPolarPitch), 1280, 300 };
         case LP::musicVisualizerMv:
             return { kPresetMusicVisualizerMv, (int) std::size (kPresetMusicVisualizerMv), 0, 0 };
+        case LP::polarRadarStage:
+            return { kPresetPolarRadarStage, (int) std::size (kPresetPolarRadarStage), 0, 0 };
         case LP::onlyMilkdrop:
             return { kPresetOnlyMilkdrop, (int) std::size (kPresetOnlyMilkdrop), 0, 0 };
         case LP::fullDeepAnalysis:
             return { kPresetFullDeepAnalysis, (int) std::size (kPresetFullDeepAnalysis), 0, 0 };
         case LP::fullAllInOne:
             return { kPresetFullAllInOne, (int) std::size (kPresetFullAllInOne), 0, 0 };
+        case LP::fullTranscriberPolar:
+            return { kPresetFullTranscriberPolar, (int) std::size (kPresetFullTranscriberPolar), 0, 0 };
         case LP::fullCenterStage:
             return { kPresetFullCenterStage, (int) std::size (kPresetFullCenterStage), 0, 0 };
         case LP::fullStudioMasterWall:
@@ -1105,12 +1330,27 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetFullProducerDeskWall, (int) std::size (kPresetFullProducerDeskWall), 0, 0 };
         case LP::labShowcase:
             return { kPresetLabShowcase, (int) std::size (kPresetLabShowcase), 1440, 820 };
+        case LP::stickBarTranscriber:
+            return { kStripTranscriber, (int) std::size (kStripTranscriber), 0, 250 };
+        case LP::stickBarPolar:
+            return { kStripPolar, (int) std::size (kStripPolar), 0, 250 };
         case LP::stickBarMixing:
             return { kStripMixing, (int) std::size (kStripMixing), 0, 250 };
         case LP::stickBarVisuals:
             return { kStripVisuals, (int) std::size (kStripVisuals), 0, 250 };
         case LP::stickBarDesk:
             return { kStripDeskCompanion, (int) std::size (kStripDeskCompanion), 0, 250 };
+        case LP::verticalLeft:
+        case LP::verticalRight:
+            return { kSideClassic, (int) std::size (kSideClassic), 360, 0 };
+        case LP::stickSideTranscriber:
+            return { kSideTranscriber, (int) std::size (kSideTranscriber), 360, 0 };
+        case LP::stickSidePolar:
+            return { kSidePolar, (int) std::size (kSidePolar), 360, 0 };
+        case LP::stickSideMixing:
+            return { kSideMixing, (int) std::size (kSideMixing), 360, 0 };
+        case LP::stickSideDesk:
+            return { kSideDeskCompanion, (int) std::size (kSideDeskCompanion), 360, 0 };
         case LP::horizontalFull:
         case LP::horizontalBottom:
         default:
@@ -2468,8 +2708,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.5 debug"
-                                                                               : "v3.5.5"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.6 debug"
+                                                                               : "v3.5.6"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -2516,7 +2756,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.5";
+        const juce::String versionBase = "v3.5.6";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -3185,11 +3425,12 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     initLookAndFeel();
 
 #if JUCE_WINDOWS
-    // v2.8.5：读取上次退出时的 stick 会话（仅 Standalone）。
+    // v2.8.5 / v3.5.6：读取上次退出时的 stick 会话（仅 Standalone，支持四边）。
     //   此处只记录标志；真正 AppBar 驻留要等窗口上屏有 HWND 之后
     //   （timerCallback → restoreSavedStickSession）。
     pendingStickRestore = ! isPluginHost && processor.isSavedStickActive();
-    pendingStickBottom  = pendingStickRestore && processor.isSavedStickBottom();
+    pendingStickEdge    = pendingStickRestore ? processor.getSavedStickEdge()
+                                              : Y2KmeterAudioProcessor::StickEdge::top;
 #endif
 
     // 0.5) 低分辨率适配：先按主显示器预估 UI 密度缩放（Windows 用 totalArea /
@@ -3280,30 +3521,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
     addAndMakeVisible(*workspace);
 
-    // 2) 先给编辑器设尺寸 —— 触发 resized() 让 workspace 拿到实际 bounds
-    //    这样后续 addModuleByType 走 findNextSlot 时 canvas 不再是 0x0
-    //
-    //   尺寸上限分模式：
-    //     · Standalone：1600×1100 —— 默认预设下的合理上限；切换到"横向铺满"
-    //       类预设时 applyLayoutPreset 会临时把上限抬到屏幕宽度，预设回 1 时
-    //       会再夹回 1600×1100，避免用户手动拖得过大错位。
-    //     · VST3 / AU 插件宿主：8192×8192 —— 远大于常规显示器分辨率。插件模式
-    //       下布局预设下拉被隐藏（不会再有地方动态抬高上限），如果仍用 1600×1100
-    //       会被 JUCE 的 ComponentBoundsConstrainer 死死夹住；用户在 DAW 里
-    //       拉宽窗口到 1600 就拉不动了。给一个足够大的上限让宿主自由 resize。
-    //
-    //   尺寸下限同样分模式：
-    //     · Standalone：640×420 —— 保证伪标题栏 + 底部 toolbar + 至少一行模块
-    //       能完整显示，避免用户误缩到按钮挤压错位。
-    //     · VST3 / AU 插件宿主：320×240 —— 插件模式下不画伪标题栏（chrome 由宿主
-    //       提供），底部 toolbar 里大量 UI 也被隐藏（Source 下拉、布局预设下拉等），
-    //       实际需要的最小可用宽度远小于 Standalone；若仍沿用 640×420，用户在 DAW
-    //       里就会"缩到一半缩不动了"。给到 320×240 让宿主充分自由。
-    setResizable(true, true);
-    if (isPluginHost)
-        setResizeLimits(50, 50, 8192, 8192);
-    else
-        setResizeLimits(640, 420, 1600, 1100);
+    // 2) 统一窗口缩放约束（单一事实源 syncWindowResizeLimits）：
+    //    · 插件模式：50×50 .. 8192×8192；
+    //    · Standalone：Show 240×120 / Hide 240×64 .. 32768×32768（仅 Stick 态锁固定轴）。
+    setResizable (true, true);
+    syncWindowResizeLimits();
 
     // ------------------------------------------------------------------
     // v1.8.3：从 Processor state 恢复"布局锁定态"。
@@ -3717,10 +3939,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
 
 #if JUCE_WINDOWS
-    // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / T-B 顶底切换
-    workspace->onStickClicked       = [this]() { enterStickMode(); };
-    workspace->onStickExitClicked   = [this]() { exitStickMode(); };
-    workspace->onStickToggleClicked = [this]() { toggleStickTopBottom(); };
+    // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / 四边菜单选择
+    workspace->onStickClicked      = [this]() { enterStickMode(); };
+    workspace->onStickExitClicked  = [this]() { exitStickMode(); };
+    workspace->onStickEdgeSelected = [this](int edge)
+    {
+        setStickEdge (static_cast<Y2KmeterAudioProcessor::StickEdge> (juce::jlimit (0, 3, edge)));
+    };
 #endif
 
     // 4.1) chrome 可见性变化（Hide/Show 按钮 / 启动恢复）→ 进入/退出 Hide 模式
@@ -4555,8 +4780,7 @@ void Y2KmeterAudioProcessorEditor::loadInitialModules()
     if (pendingStickRestore)
     {
         savedXml = processor.getSavedLayoutXml (
-            pendingStickBottom ? Y2KmeterAudioProcessor::LayoutSlot::stickBottom
-                               : Y2KmeterAudioProcessor::LayoutSlot::stickTop);
+            Y2KmeterAudioProcessor::layoutSlotForStickEdge (pendingStickEdge));
 
         if (savedXml.isEmpty())
         {
@@ -4564,7 +4788,7 @@ void Y2KmeterAudioProcessorEditor::loadInitialModules()
             //   否则布局槽映射会把普通布局写进 stick 槽，还会 dock 一个不匹配
             //   的条状窗口。
             pendingStickRestore = false;
-            processor.setSavedStickSession (false, pendingStickBottom);
+            processor.setSavedStickSession (false, pendingStickEdge);
             savedXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         }
     }
@@ -4872,21 +5096,20 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         onWindowGeometryChangeRequested();
    #endif
 
-    // ★ v2.9.9 补充：伪全屏中切布局预设 → 先退出全屏。
-    //   否则下面预设会改写顶层窗口几何，但 pseudoFullScreen / preFullScreenBounds
-    //   仍是旧值，带来三个可见问题：
-    //     1) 退出程序时 saveMainWindowBounds 落盘的是"上次进全屏前"的尺寸，
-    //        用户最后看到的窗口几何被丢弃（重开尺寸不对）；
-    //     2) Hide 按钮在 pseudoFullScreen 下不收缩窗口（canResizeWindow=false），
-    //        表现为"点了 Hide 没反应"；
-    //     3) 双击抬头会跳回很早以前的 pre 尺寸。
-    //   与 enterStickMode 的处理保持一致（那里也是先退全屏再备份几何）。
+    // ★ v2.9.9 / v3.5.6：伪全屏中切布局预设 → 直接清空伪全屏态标记，避免多余闪跳。
     if (pseudoFullScreen)
-        toggleFakeFullScreen();
+    {
+        pseudoFullScreen               = false;
+       #if JUCE_WINDOWS
+        pseudoFullScreenRectPx         = {};
+        pseudoFullScreenWorkPx         = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
+       #endif
+        preFullScreenBounds            = {};
+        preFullScreenRectPx            = {};
+    }
 
     // bug4：macOS 原生全屏 → 切到"非全屏磁贴预设"时必须先退出全屏。
-    //   否则全屏磁贴预设锁死的 resizeLimits（min=max=整屏尺寸）会把后面
-    //   setSize(960×640) / 横条高度全部夹回去，窗口保持全屏、只有模块被换掉。
     //   退出动画是异步的：轮询到真正离开全屏后再重新进入本函数。
    #if JUCE_MAC
     if (! isFullScreenTilePreset (presetId)
@@ -4906,23 +5129,9 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     }
    #endif
 
-    // 切换预设前统一放开尺寸限制：全屏磁贴预设会把 Editor / 顶层窗口的 limits
-    //   锁死到整屏尺寸，不解开会把非全屏预设的 setSize 夹回去（bug4 的另一半）。
-    //   各预设分支随后会按自己的目标尺寸重新设置 limits。
-    {
-        if (auto* ec = getConstrainer())
-            setResizeLimits (juce::jmax (1, ec->getMinimumWidth()),
-                             juce::jmax (1, ec->getMinimumHeight()),
-                             juce::jmax (ec->getMaximumWidth(),  8000),
-                             juce::jmax (ec->getMaximumHeight(), 8000));
-
-        if (auto* top = getTopLevelComponent())
-            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
-                if (auto* wc = rw->getConstrainer())
-                    rw->setResizeLimits (juce::jmax (1, wc->getMinimumWidth()),
-                                         juce::jmax (1, wc->getMinimumHeight()),
-                                         32768, 32768);
-    }
+    // 切换预设前临时放开双层 constrainer，保证窗口可自由缩放到任意目标尺寸；
+    // 预设落地末尾统一由 syncWindowResizeLimits() 回写单一事实源约束。
+    relaxWindowResizeLimits();
 
     // 保存所有 VirtuPet 模块的状态（切换预设时保留，不被清除）
     struct VirtuPetState { juce::String roleName; float hunger; float health; };
@@ -4994,7 +5203,11 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         bool bottomAligned = (presetId == (int) ModuleWorkspace::LayoutPreset::horizontalBottom);
        #if JUCE_WINDOWS
         if (stickActive)
-            bottomAligned = stickBottomAligned;
+            bottomAligned = (stickEdge == Y2KmeterAudioProcessor::StickEdge::bottom);
+        else
+            processor.setSavedStickSession (false, bottomAligned
+                ? Y2KmeterAudioProcessor::StickEdge::bottom
+                : Y2KmeterAudioProcessor::StickEdge::top);
        #endif
 
         auto* top = getTopLevelComponent();
@@ -5023,14 +5236,6 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         constexpr int kHorizontalStripHeight = 250;
         int targetH = kHorizontalStripHeight;
 
-        if (auto* cbc0 = getConstrainer())
-        {
-            setResizeLimits (juce::jmin (cbc0->getMinimumWidth(),  screenW),
-                             juce::jmin (cbc0->getMinimumHeight(), kHorizontalStripHeight),
-                             juce::jmax (cbc0->getMaximumWidth(),  screenW),
-                             juce::jmax (cbc0->getMaximumHeight(), 1200));
-        }
-
         if (top == this)
         {
             setSize (screenW, targetH);
@@ -5057,14 +5262,6 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
                                                  ((desiredCanvasRaw + kGridForH / 2) / kGridForH) * kGridForH);
         targetH = desiredCanvasH + overheadH;
 
-        if (auto* cbc = getConstrainer())
-        {
-            setResizeLimits (juce::jmin (cbc->getMinimumWidth(),  screenW),
-                             juce::jmin (cbc->getMinimumHeight(), targetH),
-                             juce::jmax (cbc->getMaximumWidth(),  screenW),
-                             juce::jmax (cbc->getMaximumHeight(), targetH));
-        }
-
         if (top == this)
         {
             setSize (screenW, targetH);
@@ -5085,6 +5282,103 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
                 const int targetY = bottomAligned ? (userArea.getBottom() - targetH)
                                                   :  userArea.getY();
                 top->setBounds (userArea.getX(), targetY, screenW, targetH);
+            }
+        }
+
+        const auto spec = resolvePresetSpec (presetId);
+        placeNormalizedTiles (workspace->getCanvasArea(), spec.tiles, spec.count);
+
+        if (stickActive)
+            workspace->setStickPresetLabel (stripPresetLabel (presetId));
+    }
+    else if (isVerticalStripPreset (presetId))
+    {
+        // 竖向侧栏 / 左・右 Stick 吸附侧栏预设：目标宽 360px × 铺满屏幕工作区高度
+        bool rightAligned = (presetId == (int) ModuleWorkspace::LayoutPreset::verticalRight);
+       #if JUCE_WINDOWS
+        if (stickActive)
+            rightAligned = (stickEdge == Y2KmeterAudioProcessor::StickEdge::right);
+        else
+            processor.setSavedStickSession (false, rightAligned
+                ? Y2KmeterAudioProcessor::StickEdge::right
+                : Y2KmeterAudioProcessor::StickEdge::left);
+       #endif
+
+        auto* top = getTopLevelComponent();
+        if (top == nullptr) top = this;
+
+       #if JUCE_WINDOWS
+        Y2KMonitorPx monPx;
+        const bool usePxTarget = (top != this)
+                                 && ! y2kScreenSimulationActive()
+                                 && y2kGetMonitorPxForWindow (top, monPx)
+                                 && ! monPx.work.isEmpty();
+       #endif
+
+        const auto display = juce::Desktop::getInstance()
+                                 .getDisplays()
+                                 .getDisplayForPoint (top->getScreenBounds().getCentre());
+        const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
+                                                                       : juce::Rectangle<int> (1280, 720));
+       #if JUCE_WINDOWS
+        const int screenH = usePxTarget ? y2kPxToLogical (monPx.work.getHeight(), monPx.scale)
+                                        : userArea.getHeight();
+       #else
+        const int screenH = userArea.getHeight();
+       #endif
+
+        constexpr int kVerticalStripWidth = 360;
+        int targetW = kVerticalStripWidth;
+
+        if (top == this)
+        {
+            setSize (targetW, screenH);
+        }
+        else
+        {
+           #if JUCE_WINDOWS
+            if (usePxTarget)
+            {
+                const int wPx = y2kLogicalToPx (targetW, monPx.scale);
+                const int xPx = rightAligned ? (monPx.work.getRight() - wPx) : monPx.work.getX();
+                y2kMoveWindowToRectPx (top, { xPx, monPx.work.getY(), wPx, monPx.work.getHeight() });
+            }
+            else
+           #endif
+            {
+                const int targetX = rightAligned ? (userArea.getRight() - targetW) : userArea.getX();
+                top->setBounds (targetX, userArea.getY(), targetW, screenH);
+            }
+        }
+
+        const int probeContainerW = (top == this) ? getWidth() : top->getWidth();
+        const int probeCanvasW    = workspace->getCanvasArea().getWidth();
+        const int overheadW       = probeContainerW - probeCanvasW;
+
+        constexpr int kGridForW = 8;
+        const int desiredCanvasRaw = kVerticalStripWidth - overheadW;
+        const int desiredCanvasW   = juce::jmax (kGridForW,
+                                                 ((desiredCanvasRaw + kGridForW / 2) / kGridForW) * kGridForW);
+        targetW = desiredCanvasW + overheadW;
+
+        if (top == this)
+        {
+            setSize (targetW, screenH);
+        }
+        else
+        {
+           #if JUCE_WINDOWS
+            if (usePxTarget)
+            {
+                const int wPx = y2kLogicalToPx (targetW, monPx.scale);
+                const int xPx = rightAligned ? (monPx.work.getRight() - wPx) : monPx.work.getX();
+                y2kMoveWindowToRectPx (top, { xPx, monPx.work.getY(), wPx, monPx.work.getHeight() });
+            }
+            else
+           #endif
+            {
+                const int targetX = rightAligned ? (userArea.getRight() - targetW) : userArea.getX();
+                top->setBounds (targetX, userArea.getY(), targetW, screenH);
             }
         }
 
@@ -5132,11 +5426,14 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     persistCurrentLayoutToProcessor();
 
 #if JUCE_WINDOWS
-    // stick 态重置布局后：条高/窗口位置可能被预设流程调整过，立即把 AppBar
-    //   占位与窗口重新对齐，避免工作区出现空档。
+    // stick 态重置布局后：条高/侧栏宽或窗口位置可能被预设流程调整过，立即把 AppBar
+    //   占位与窗口重新对齐；随后由 syncWindowResizeLimits() 统一收口尺寸约束。
     if (stickActive)
         redockStickAfterGeometryChange();
 #endif
+
+    // 统一收口窗口尺寸约束（Stick 态自动锁定固定轴；其余全部预设共享统一底限与上限）
+    syncWindowResizeLimits();
 
     // ------------------------------------------------------------------
     // 修复：切换预设（特别是预设 2）后顶层窗口的 alwaysOnTop 会"显示按下但
@@ -5215,10 +5512,7 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
     const int screenH = area.getHeight();
    #endif
 
-    if (auto* cbc0 = getConstrainer())
-        setResizeLimits (640, 420,
-                         juce::jmax (cbc0->getMaximumWidth(),  screenW),
-                         juce::jmax (cbc0->getMaximumHeight(), screenH));
+    relaxWindowResizeLimits();
 
     if (top == this)
         setSize (screenW, screenH);
@@ -5235,12 +5529,9 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
        #endif
     }
 
-    if (auto* cbc = getConstrainer())
-    {
-        const int lockW = (top == this) ? screenW : juce::jmax (640, getWidth());
-        const int lockH = (top == this) ? screenH : juce::jmax (420, getHeight());
-        setResizeLimits (lockW, lockH, lockW, lockH);
-    }
+    // v3.5.6：全屏磁贴预设仅负责把窗口铺满显示器工作区，不再暗中锁死边框 resizeLimits；
+    // 统一沿用普通态可自由拖拽的底限/上限（需要锁定时由用户显式点击标题栏 L 按钮）。
+    syncWindowResizeLimits();
 
     const auto canvas = workspace->getCanvasArea();
     constexpr int kGrid = 8;
@@ -5323,33 +5614,68 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resizeToTargetCanvas (int tar
     auto* top = getTopLevelComponent();
     if (top == nullptr) top = this;
 
+   #if JUCE_WINDOWS
+    Y2KMonitorPx monPx;
+    const bool usePxTarget = (top != this)
+                             && ! y2kScreenSimulationActive()
+                             && y2kGetMonitorPxForWindow (top, monPx)
+                             && ! monPx.work.isEmpty();
+   #endif
+
     const auto display = juce::Desktop::getInstance()
                              .getDisplays()
                              .getDisplayForPoint (top->getScreenBounds().getCentre());
     const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
                                                                    : juce::Rectangle<int> (1280, 720));
 
+   #if JUCE_WINDOWS
+    const int workW = usePxTarget ? y2kPxToLogical (monPx.work.getWidth(),  monPx.scale)
+                                  : userArea.getWidth();
+    const int workH = usePxTarget ? y2kPxToLogical (monPx.work.getHeight(), monPx.scale)
+                                  : userArea.getHeight();
+   #else
+    const int workW = userArea.getWidth();
+    const int workH = userArea.getHeight();
+   #endif
+
     // 目标尺寸不超过屏幕可用区，并居中放置
-    const int w = juce::jmin (targetW, userArea.getWidth());
-    const int h = juce::jmin (targetH, userArea.getHeight());
-    const int targetX = userArea.getX() + (userArea.getWidth()  - w) / 2;
-    const int targetY = userArea.getY() + (userArea.getHeight() - h) / 2;
+    const int w = juce::jmax (240, juce::jmin (targetW, workW));
+    const int h = juce::jmax (120, juce::jmin (targetH, workH));
 
-    // 放开 resizeLimits，确保试探 setBounds 不会被 constrainer 夹回
-    if (auto* cbc0 = getConstrainer())
+    auto moveTopToCentered = [&] (int winW, int winH)
     {
-        setResizeLimits (juce::jmin (cbc0->getMinimumWidth(),  w),
-                         juce::jmin (cbc0->getMinimumHeight(), h),
-                         juce::jmax (cbc0->getMaximumWidth(),  w),
-                         juce::jmax (cbc0->getMaximumHeight(), h));
-    }
+        if (top == this)
+        {
+            setSize (winW, winH);
+            return;
+        }
+       #if JUCE_WINDOWS
+        if (usePxTarget)
+        {
+            const int wPx = juce::jmin (monPx.work.getWidth(),  juce::jmax (1, y2kLogicalToPx (winW, monPx.scale)));
+            const int hPx = juce::jmin (monPx.work.getHeight(), juce::jmax (1, y2kLogicalToPx (winH, monPx.scale)));
+            const int xPx = monPx.work.getX() + (monPx.work.getWidth()  - wPx) / 2;
+            const int yPx = monPx.work.getY() + (monPx.work.getHeight() - hPx) / 2;
+            if (y2kMoveWindowToRectPx (top, { xPx, yPx, wPx, hPx }))
+            {
+                y2kReapplyDwmTransparencyIfActive (top);
+                return;
+            }
+        }
+       #endif
+        const int targetX = userArea.getX() + (userArea.getWidth()  - winW) / 2;
+        const int targetY = userArea.getY() + (userArea.getHeight() - winH) / 2;
+        top->setBounds (targetX, targetY, winW, winH);
+       #if JUCE_WINDOWS
+        y2kReapplyDwmTransparencyIfActive (top);
+       #endif
+    };
 
-    // 第 1 步：试探布局（standalone 对顶层窗口 setBounds，含 4px 边框；
-    //          插件模式无法搬动顶层窗口，直接 setSize）
-    if (top == this)
-        setSize (w, h);
-    else
-        top->setBounds (targetX, targetY, w, h);
+    // 第 0 步：先临时放宽 Editor 与顶层 ResizableWindow 的尺寸限制，避免试探/缩窗被夹住
+    relaxWindowResizeLimits();
+
+    // 第 1 步：试探布局（standalone 居中调整顶层窗口；插件模式直接 setSize）
+    moveTopToCentered (w, h);
 
     // 第 2 步：反推"顶层窗口高度里不属于 canvas 的部分"
     const int probeContainerH = (top == this) ? getHeight() : top->getHeight();
@@ -5360,22 +5686,13 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resizeToTargetCanvas (int tar
     constexpr int kGrid = 8;
     const int desiredCanvasH = juce::jmax (kGrid,
                                            ((h - overheadH + kGrid / 2) / kGrid) * kGrid);
-    const int alignedH = desiredCanvasH + overheadH;
+    const int alignedH = juce::jmin (workH, desiredCanvasH + overheadH);
 
-    // 第 4 步：锁定 resizeLimits 到最终尺寸
-    if (auto* cbc = getConstrainer())
-    {
-        setResizeLimits (juce::jmin (cbc->getMinimumWidth(),  w),
-                         juce::jmin (cbc->getMinimumHeight(), alignedH),
-                         juce::jmax (cbc->getMaximumWidth(),  w),
-                         juce::jmax (cbc->getMaximumHeight(), alignedH));
-    }
+    // 第 4 步：在宽松约束下应用最终窗口尺寸
+    moveTopToCentered (w, alignedH);
 
-    // 第 5 步：应用最终尺寸
-    if (top == this)
-        setSize (w, alignedH);
-    else
-        top->setBounds (targetX, targetY, w, alignedH);
+    // 第 5 步：回写统一窗口尺寸约束（所有预设共享一致底限与上限）
+    syncWindowResizeLimits();
 
     return workspace->getCanvasArea();
 }
@@ -5910,7 +6227,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.5";
+        const juce::String versionBase = "v3.5.6";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -6219,16 +6536,6 @@ juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState()
         s.setProperty ("preFsPxY", preFullScreenRectPx.getY(), nullptr);
         s.setProperty ("preFsPxW", preFullScreenRectPx.getWidth(), nullptr);
         s.setProperty ("preFsPxH", preFullScreenRectPx.getHeight(), nullptr);
-        s.setProperty ("preFsLimitsValid", preFullScreenLimitsValid, nullptr);
-        s.setProperty ("preFsMinW", preFullScreenMinW, nullptr);
-        s.setProperty ("preFsMinH", preFullScreenMinH, nullptr);
-        s.setProperty ("preFsMaxW", preFullScreenMaxW, nullptr);
-        s.setProperty ("preFsMaxH", preFullScreenMaxH, nullptr);
-        s.setProperty ("preFsEdLimitsValid", preFullScreenEditorLimitsValid, nullptr);
-        s.setProperty ("preFsEdMinW", preFullScreenEditorMinW, nullptr);
-        s.setProperty ("preFsEdMinH", preFullScreenEditorMinH, nullptr);
-        s.setProperty ("preFsEdMaxW", preFullScreenEditorMaxW, nullptr);
-        s.setProperty ("preFsEdMaxH", preFullScreenEditorMaxH, nullptr);
        #if JUCE_WINDOWS
         if (! pseudoFullScreenRectPx.isEmpty())
         {
@@ -6303,12 +6610,8 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
     auto* rw  = (top != nullptr && top != this)
                     ? dynamic_cast<juce::ResizableWindow*> (top) : nullptr;
 
-    // 1) 先临时放宽 Editor 与顶层窗口的尺寸限制（例如从锁死全屏的磁贴预设撤回回普通窗口时，
-    //    若不先解开 constrainer，setBounds / setSize 会被夹回全屏尺寸）。
-    if (getConstrainer() != nullptr)
-        setResizeLimits (1, 1, 32768, 32768);
-    if (rw != nullptr && rw->getConstrainer() != nullptr)
-        rw->setResizeLimits (1, 1, 32768, 32768);
+    // 1) 先临时放宽 Editor 与顶层窗口的尺寸限制
+    relaxWindowResizeLimits();
 
     // 2) 还原伪全屏与 macOS 原生全屏状态
     pseudoFullScreen = (bool) state.getProperty ("pseudoFullScreen", false);
@@ -6322,16 +6625,6 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
                                 (int) state.getProperty ("preFsPxY", 0),
                                 (int) state.getProperty ("preFsPxW", 0),
                                 (int) state.getProperty ("preFsPxH", 0) };
-        preFullScreenLimitsValid       = (bool) state.getProperty ("preFsLimitsValid", false);
-        preFullScreenMinW              = (int) state.getProperty ("preFsMinW", 640);
-        preFullScreenMinH              = (int) state.getProperty ("preFsMinH", 420);
-        preFullScreenMaxW              = (int) state.getProperty ("preFsMaxW", 1600);
-        preFullScreenMaxH              = (int) state.getProperty ("preFsMaxH", 1100);
-        preFullScreenEditorLimitsValid = (bool) state.getProperty ("preFsEdLimitsValid", false);
-        preFullScreenEditorMinW        = (int) state.getProperty ("preFsEdMinW", 640);
-        preFullScreenEditorMinH        = (int) state.getProperty ("preFsEdMinH", 420);
-        preFullScreenEditorMaxW        = (int) state.getProperty ("preFsEdMaxW", 1600);
-        preFullScreenEditorMaxH        = (int) state.getProperty ("preFsEdMaxH", 1100);
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx = { (int) state.getProperty ("pseudoFsPxX", 0),
                                    (int) state.getProperty ("pseudoFsPxY", 0),
@@ -6348,8 +6641,6 @@ void Y2KmeterAudioProcessorEditor::restoreHostWindowState (const juce::ValueTree
         pseudoFullScreenRectPx = {};
         pseudoFullScreenWorkPx = {};
         pseudoFullScreenEdgeCheckTicks = 0;
-        preFullScreenLimitsValid = false;
-        preFullScreenEditorLimitsValid = false;
     }
 
    #if JUCE_MAC
@@ -6485,23 +6776,8 @@ void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::
         }
     }
 
-    // 4) 恢复保存的 constrainer 尺寸约束（确保不会把刚刚恢复好的当前尺寸夹掉）
-    if (state.hasProperty ("eMinW") && state.hasProperty ("eMaxW"))
-    {
-        const int minW = juce::jmin (getWidth(),  juce::jmax (1, (int) state.getProperty ("eMinW", 640)));
-        const int minH = juce::jmin (getHeight(), juce::jmax (1, (int) state.getProperty ("eMinH", 420)));
-        const int maxW = juce::jmax (getWidth(),  juce::jmax (minW, (int) state.getProperty ("eMaxW", 1600)));
-        const int maxH = juce::jmax (getHeight(), juce::jmax (minH, (int) state.getProperty ("eMaxH", 1100)));
-        setResizeLimits (minW, minH, maxW, maxH);
-    }
-    if (rw != nullptr && state.hasProperty ("wMinW") && state.hasProperty ("wMaxW"))
-    {
-        const int minW = juce::jmin (rw->getWidth(),  juce::jmax (1, (int) state.getProperty ("wMinW", 640)));
-        const int minH = juce::jmin (rw->getHeight(), juce::jmax (1, (int) state.getProperty ("wMinH", 420)));
-        const int maxW = juce::jmax (rw->getWidth(),  juce::jmax (minW, (int) state.getProperty ("wMaxW", 32768)));
-        const int maxH = juce::jmax (rw->getHeight(), juce::jmax (minH, (int) state.getProperty ("wMaxH", 32768)));
-        rw->setResizeLimits (minW, minH, maxW, maxH);
-    }
+    // 4) 统一回写当前模式对应的窗口尺寸约束（绝不再恢复旧快照里漂移的 min/max）
+    syncWindowResizeLimits();
 
     // 5) 立即同步布局 workspace canvas，确保随后的 restoreSnapshotInPlace 拿到准确画布尺寸
    #if JUCE_MAC
@@ -6551,6 +6827,7 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
             if (top != this)
             {
                 setAlwaysOnTopActive (alwaysOnTopActive);
+                syncWindowResizeLimits();
             }
         }
     }
@@ -6808,16 +7085,6 @@ void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
         const auto safeRect = y2kAvoidTrueFullScreenRectPx (winPx, mon);
         if (safeRect != winPx && ! safeRect.isEmpty())
         {
-            if (auto* ec = getConstrainer())
-            {
-                const int safeLogW = juce::jmax (1, y2kPxToLogical (safeRect.getWidth(),  mon.scale));
-                const int safeLogH = juce::jmax (1, y2kPxToLogical (safeRect.getHeight(), mon.scale));
-                if (ec->getMinimumWidth() > safeLogW || ec->getMinimumHeight() > safeLogH)
-                    setResizeLimits (juce::jmin (ec->getMinimumWidth(),  safeLogW),
-                                     juce::jmin (ec->getMinimumHeight(), safeLogH),
-                                     juce::jmax (ec->getMaximumWidth(),  safeLogW),
-                                     juce::jmax (ec->getMaximumHeight(), safeLogH));
-            }
             y2kMoveWindowToRectPx (top, safeRect);
             y2kReapplyDwmTransparencyIfActive (top);
         }
@@ -7197,22 +7464,25 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
 //   stick 模式下窗口形状完全不同（屏幕宽 × 条高），模块布局与常驻态不兼容，
 //   因此按"当前形态"分槽保存：
 //       0 = 非 stick（常驻窗口）
+//       0 = 非 stick
 //       1 = stick 顶(T)
 //       2 = stick 底(B)
-//   保存时只写当前槽：切 T/B 只换槽，另一侧调好的布局不会被覆盖。
+//       3 = stick 左(L)
+//       4 = stick 右(R)
+//   保存时只写当前槽：切边只换槽，其他三侧调好的布局不会被覆盖。
 // ==========================================================
 int Y2KmeterAudioProcessorEditor::activeLayoutSlot() const noexcept
 {
 #if JUCE_WINDOWS
     if (stickActive)
-        return stickBottomAligned ? 2 : 1;
+        return (int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge);
 
     // 启动恢复窗口期：loadInitialModules 已按 stick 槽装载布局，但 AppBar 驻留
     //   要等窗口上屏（timerCallback → restoreSavedStickSession）。这段时间里
     //   任何 onLayoutChanged / persist 仍必须写 stick 槽 —— 否则会把条状布局
     //   覆盖进非 stick 槽，导致「退出 stick 后无法还原原布局」。
     if (pendingStickRestore)
-        return pendingStickBottom ? 2 : 1;
+        return (int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (pendingStickEdge);
 #endif
     return 0;
 }
@@ -7237,39 +7507,33 @@ void Y2KmeterAudioProcessorEditor::persistCurrentLayoutToProcessor()
         static_cast<Y2KmeterAudioProcessor::LayoutSlot> (activeLayoutSlot()),
         workspace->saveLayoutAsXml());
 
-    // 2) 脱离态模块独立存档：与布局槽解耦，切换 stick / T-B 不会改动它。
+    // 2) 脱离态模块独立存档：与布局槽解耦，切换 stick / 四边不会改动它。
     processor.setSavedFloatingModulesXml (workspace->saveFloatingModulesAsXml());
 
 #if JUCE_WINDOWS
-    // stick 驻留条高度随布局一起存档（按当前侧）：退出 stick / 重启后按该侧高度恢复。
-    //   仅当窗口确实完成过驻留（stickDockedHeightPx>0）时才记录：启动恢复期间
-    //   窗口还处在普通/条状过渡尺寸，此时记录会覆盖存档里的真实条高。
-    if (stickActive && stickDockedHeightPx > 0)
-        processor.setSavedStickEditorHeight (stickBottomAligned, stickEditorHeightForSave());
+    // stick 驻留厚度随布局一起存档（四边独立）：退出 stick / 重启后按该边厚度恢复。
+    if (stickActive && stickDockedThicknessPx > 0)
+        processor.setSavedStickThickness (stickEdge, stickEditorThicknessForSave());
 #endif
 }
 
 void Y2KmeterAudioProcessorEditor::syncStickSessionFlagToProcessor()
 {
 #if JUCE_WINDOWS
-    processor.setSavedStickSession (stickActive, stickBottomAligned);
+    processor.setSavedStickSession (stickActive, stickEdge);
 #else
-    processor.setSavedStickSession (false, false);
+    processor.setSavedStickSession (false, Y2KmeterAudioProcessor::StickEdge::top);
 #endif
 }
 
 #if JUCE_WINDOWS
 // ==========================================================
-// stick 模式（Windows 专属：AppBar 硬 stick 驻留）
-//   进入：备份当前布局 + 窗口 bounds → 切换 Horizontal Bar(T) → AppBar 驻留
+// stick 模式（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）
+//   进入：备份当前布局 + 窗口 bounds → 切到上次驻留边 → AppBar 驻留
 //         （缩小工作区，其他窗口被挤走）→ 隐藏最小化/置顶按钮
 //   退出：取消 AppBar → 恢复备份布局 + 窗口 bounds → 恢复按钮
-//   T/B：顶端（horizontalFull）/ 底端（horizontalBottom）切换
+//   切边：通过四边菜单在 顶(T) / 底(B) / 左(L) / 右(R) 之间任意切换
 // ==========================================================
-// stick 期间把顶层窗口 constrainer 的"最小可见量"清零。
-//   ResizableWindow 默认 setMinimumOnscreenAmounts(0x10000, 16, 24, 16)：顶边必须完整落在
-//   显示器 userArea 内。stick 后 userArea 已被自己的占位压缩，JUCE 在 WM_WINDOWPOSCHANGING /
-//   setBoundsConstrained 里会把窗口推到 y=占位厚度（= 旧版"向下闪一下"的根因）。
 void Y2KmeterAudioProcessorEditor::setStickOnscreenRelaxed (bool relaxed)
 {
     auto* rw = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent());
@@ -7298,11 +7562,14 @@ void Y2KmeterAudioProcessorEditor::setStickOnscreenRelaxed (bool relaxed)
     }
 }
 
-int Y2KmeterAudioProcessorEditor::stickEditorHeightForSave() const noexcept
+int Y2KmeterAudioProcessorEditor::stickEditorThicknessForSave() const noexcept
 {
+    if (Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge))
+        return juce::jmax (1, getWidth());
+
     int h = getHeight();
 
-    // hide 态下 chrome 收起，Editor 高度比 show 态少 62px（titleBar+toolbar）；
+    // hide 态下 chrome 收起，水平条 Editor 高度比 show 态少 62px（titleBar+toolbar）；
     //   存档统一按 show 态等效高度，恢复时（先展开再设高度）才不会逐次缩水。
     if (workspace != nullptr && ! workspace->isChromeVisible())
         h += getChromeHeightPx();
@@ -7310,19 +7577,26 @@ int Y2KmeterAudioProcessorEditor::stickEditorHeightForSave() const noexcept
     return juce::jmax (1, h);
 }
 
-void Y2KmeterAudioProcessorEditor::applyStickBarGeometry (bool bottom, int targetEditorHeight)
+void Y2KmeterAudioProcessorEditor::applyStickBarGeometry (Y2KmeterAudioProcessor::StickEdge edge, int targetThickness)
 {
+    using SE = Y2KmeterAudioProcessor::StickEdge;
+    const bool vertical = Y2KmeterAudioProcessor::isVerticalStickEdge (edge);
+
     auto* top = getTopLevelComponent();
     if (top == nullptr) top = this;
 
-    // Standalone 下顶层窗口比 Editor 多出上下边框（各 4px）；按"当前窗口 - 当前
-    //   Editor"实测差值补偿，避免直接用 Editor 高度设窗口导致每次恢复缩水 8px。
-    int frameH = 0;
+    // Standalone 下顶层窗口比 Editor 多出边框厚度；按"当前窗口 - 当前 Editor"实测差值补偿。
+    int frameW = 0, frameH = 0;
     if (top != this)
+    {
+        frameW = juce::jmax (0, top->getWidth()  - getWidth());
         frameH = juce::jmax (0, top->getHeight() - getHeight());
+    }
+
+    relaxWindowResizeLimits();
 
    #if JUCE_WINDOWS
-    // Windows：条宽 / 条位一律按物理工作区算（AppBar 占位本来就是物理 px），
+    // Windows：条尺寸/位置一律按物理工作区算（AppBar 占位本来就是物理 px），
     //   避免混合 DPI 下逻辑 userArea 原点错位把条摆到另一块屏上。
     if (top != this && ! y2kScreenSimulationActive())
     {
@@ -7330,22 +7604,27 @@ void Y2KmeterAudioProcessorEditor::applyStickBarGeometry (bool bottom, int targe
         if (y2kGetMonitorPxForWindow (top, monPx) && ! monPx.work.isEmpty())
         {
             const double s = monPx.scale;
-            const int wPx  = monPx.work.getWidth();
-            const int wLog = y2kPxToLogical (wPx, s);
+            const int workWLog = y2kPxToLogical (monPx.work.getWidth(),  s);
 
-            const int windowHLogical = juce::jmax (120, targetEditorHeight + frameH);
-            const int hPx            = y2kLogicalToPx (windowHLogical, s);
-
-            if (auto* cbc = getConstrainer())
+            if (vertical)
             {
-                setResizeLimits (juce::jmin (cbc->getMinimumWidth(),  wLog), 120,
-                                 juce::jmax (cbc->getMaximumWidth(),  wLog),
-                                 juce::jmax (cbc->getMaximumHeight(), windowHLogical));
-            }
+                const int windowWLogical = juce::jlimit (kStandaloneMinW, juce::jmax (360, workWLog * 2 / 3),
+                                                         targetThickness + frameW);
+                const int wPx = y2kLogicalToPx (windowWLogical, s);
 
-            const int yPx = bottom ? (monPx.work.getBottom() - hPx) : monPx.work.getY();
-            y2kMoveWindowToRectPx (top, { monPx.work.getX(), yPx, wPx, hPx });
-            return;
+                const int xPx = (edge == SE::right) ? (monPx.work.getRight() - wPx) : monPx.work.getX();
+                y2kMoveWindowToRectPx (top, { xPx, monPx.work.getY(), wPx, monPx.work.getHeight() });
+                return;
+            }
+            else
+            {
+                const int windowHLogical = juce::jmax (kStandaloneMinH, targetThickness + frameH);
+                const int hPx            = y2kLogicalToPx (windowHLogical, s);
+
+                const int yPx = (edge == SE::bottom) ? (monPx.work.getBottom() - hPx) : monPx.work.getY();
+                y2kMoveWindowToRectPx (top, { monPx.work.getX(), yPx, monPx.work.getWidth(), hPx });
+                return;
+            }
         }
     }
    #endif
@@ -7353,24 +7632,83 @@ void Y2KmeterAudioProcessorEditor::applyStickBarGeometry (bool bottom, int targe
     const auto display = juce::Desktop::getInstance().getDisplays()
                              .getDisplayForPoint (top->getScreenBounds().getCentre());
     const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
-                                                                  : juce::Rectangle<int> (1280, 720));
+                                                                   : juce::Rectangle<int> (1280, 720));
 
-    const int w       = userArea.getWidth();
-    const int windowH = juce::jmax (120, targetEditorHeight + frameH);
-    const int y       = bottom ? (userArea.getBottom() - windowH) : userArea.getY();
-
-    // 先放宽 resizeLimits：水平条宽度 = 屏幕宽，高度可能小于默认下限（420）
-    if (auto* cbc = getConstrainer())
+    if (vertical)
     {
-        setResizeLimits (juce::jmin (cbc->getMinimumWidth(), w), 120,
-                         juce::jmax (cbc->getMaximumWidth(), w),
-                         juce::jmax (cbc->getMaximumHeight(), windowH));
+        const int h       = userArea.getHeight();
+        const int windowW = juce::jlimit (kStandaloneMinW, juce::jmax (360, userArea.getWidth() * 2 / 3),
+                                          targetThickness + frameW);
+        const int x       = (edge == SE::right) ? (userArea.getRight() - windowW) : userArea.getX();
+        if (top == this)
+            setSize (juce::jmax (kStandaloneMinW, targetThickness), h);
+        else
+            top->setBounds (x, userArea.getY(), windowW, h);
     }
-
-    if (top == this)
-        setSize (w, juce::jmax (120, targetEditorHeight));
     else
-        top->setBounds (userArea.getX(), y, w, windowH);
+    {
+        const int w       = userArea.getWidth();
+        const int windowH = juce::jmax (kStandaloneMinH, targetThickness + frameH);
+        const int y       = (edge == SE::bottom) ? (userArea.getBottom() - windowH) : userArea.getY();
+        if (top == this)
+            setSize (w, juce::jmax (kStandaloneMinH, targetThickness));
+        else
+            top->setBounds (userArea.getX(), y, w, windowH);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::applyStickResizeLocks()
+{
+    if (! stickActive)
+        return;
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr) top = this;
+    auto* rw  = (top != this) ? dynamic_cast<juce::ResizableWindow*> (top) : nullptr;
+
+    const bool vertical     = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
+    const bool chromeHidden = chromeDim || (workspace != nullptr && ! workspace->isChromeVisible());
+    const int  stickMinH    = chromeHidden ? kStandaloneMinHHide : kStandaloneMinH;
+
+    const int edW    = juce::jmax (1, getWidth());
+    const int edH    = juce::jmax (1, getHeight());
+    const int topW   = (rw != nullptr) ? juce::jmax (1, rw->getWidth())  : edW;
+    const int topH   = (rw != nullptr) ? juce::jmax (1, rw->getHeight()) : edH;
+    const int frameW = (rw != nullptr) ? juce::jmax (0, topW - edW) : 0;
+    const int frameH = (rw != nullptr) ? juce::jmax (0, topH - edH) : 0;
+
+    if (vertical)
+    {
+        // 左/右吸附：锁死高度到工作区高，宽度允许用户自由拖拽（240px .. 屏幕工作区宽 65%）
+        int maxTopW = juce::jmax (topW, 960);
+        if (! y2kScreenSimulationActive())
+        {
+            Y2KMonitorPx monPx;
+            if (y2kGetMonitorPxForWindow (top, monPx) && ! monPx.work.isEmpty())
+                maxTopW = juce::jmax (topW, y2kPxToLogical (monPx.work.getWidth(), monPx.scale) * 65 / 100);
+        }
+        const int minEdW = juce::jmin (kStandaloneMinW, edW);
+        const int maxEdW = juce::jmax (edW, maxTopW - frameW);
+        setResizeLimits (minEdW, edH, maxEdW, edH);
+        if (rw != nullptr)
+            rw->setResizeLimits (juce::jmin (minEdW + frameW, topW), topH, maxTopW, topH);
+    }
+    else
+    {
+        // 顶/底吸附：锁死宽度到工作区宽，高度允许用户自由拖拽（Show 120px / Hide 64px .. 屏幕工作区高 65%）
+        int maxTopH = juce::jmax (topH, 900);
+        if (! y2kScreenSimulationActive())
+        {
+            Y2KMonitorPx monPx;
+            if (y2kGetMonitorPxForWindow (top, monPx) && ! monPx.work.isEmpty())
+                maxTopH = juce::jmax (topH, y2kPxToLogical (monPx.work.getHeight(), monPx.scale) * 65 / 100);
+        }
+        const int minEdH = juce::jmin (stickMinH, edH);
+        const int maxEdH = juce::jmax (edH, maxTopH - frameH);
+        setResizeLimits (edW, minEdH, edW, maxEdH);
+        if (rw != nullptr)
+            rw->setResizeLimits (topW, juce::jmin (minEdH + frameH, topH), topW, maxTopH);
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::redockStickAfterGeometryChange()
@@ -7378,11 +7716,11 @@ void Y2KmeterAudioProcessorEditor::redockStickAfterGeometryChange()
     if (! stickActive) return;
 
     auto* top = getTopLevelComponent();
-    if (y2kAppBarDock (top, stickBottomAligned, &stickDockRectPx))
+    if (y2kAppBarDock (top, stickEdge, &stickDockRectPx))
     {
-        stickDockedHeightPx  = y2kGetWindowHeightPx (top);
-        stickPendingHeightPx = stickDockedHeightPx;
-        stickStableTicks     = 0;
+        stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
+        stickPendingThicknessPx = stickDockedThicknessPx;
+        stickStableTicks        = 0;
     }
 }
 
@@ -7390,15 +7728,9 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
 {
     if (stickActive || workspace == nullptr) return;
 
-    // 伪全屏中进入 stick：先退出伪全屏，还原成普通窗口再备份。
-    //   否则备份的窗口 bounds 是"全屏矩形"，退出 stick 后会得到一个铺满整块屏、
-    //   却不处于全屏态的窗口（VJ 现场切条状模式后经常遇到）。
-    if (pseudoFullScreen)
-        toggleFakeFullScreen();
-
-    // Hide 态下进入：先展开 → 进入 stick → 再收起。
-    //   保证备份的窗口 bounds / resizeLimits 都是 Show 态的值，Hide 的 limits 快照
-    //   始终嵌套在 stick 之内，退出时不会互相污染。
+    // Hide 态下进入：先在当前几何（含伪全屏）下展开 chrome → 进入 stick → 再收起。
+    //   注意：必须在展开并完成普通/全屏态备份之后再清除 pseudoFullScreen，
+    //   绝不能先退出全屏导致窗口瞬间缩回小窗、把所有全屏模块永久夹小后再写进 0 槽！
     if (! workspace->isChromeVisible())
     {
         workspace->setChromeVisible (true);
@@ -7406,10 +7738,9 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
         if (stickActive)
         {
             workspace->setChromeVisible (false);
-            revealArmed = true;   // 用户正在浮层上操作：保持浮现
-
-            // 收起后条高变化：立刻按新高度重新提交占位
-            redockStickAfterGeometryChange();
+            revealArmed = true;
+            if (! isVerticalStickActive())
+                redockStickAfterGeometryChange();
         }
         return;
     }
@@ -7417,75 +7748,98 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
     auto* top = getTopLevelComponent();
     setStickOnscreenRelaxed (true);
 
-    // 1) 备份非 stick 布局（写 0 槽）+ 窗口 bounds + resizeLimits
-    //    先把浮动窗口的最新屏幕位置/业务状态同步进 workspace，备份才是最新态。
+    // 1) 在改变任何窗口几何 / 伪全屏标志之前，先完整备份非 stick 布局（写 0 槽）
+    //    + 完整窗口几何/伪全屏/尺寸约束快照 + 跨重启还原信息
     syncFloatingWindowStatesToWorkspace();
     persistCurrentLayoutToProcessor();                 // stickActive 仍 false → 0 槽
-    stickBackupLayout = workspace->saveLayoutTree();   // 内存兜底（0 槽读取失败时用）
+    stickBackupLayout          = workspace->saveLayoutTree();
+    stickBackupHostWindowState = captureHostWindowState();
+    stickBackupWasFullScreen   = pseudoFullScreen;
     if (top != nullptr)
         stickBackupWindowBounds = top->getScreenBounds();
     processor.setSavedStickRestoreBounds (stickBackupWindowBounds);
-    if (auto* cbc = getConstrainer())
+    processor.setSavedStickRestoreFullScreen (pseudoFullScreen);
+    processor.setSavedStickRestorePreFsBounds (pseudoFullScreen ? preFullScreenBounds
+                                                                : juce::Rectangle<int>{});
+
+    // 1.5) 清除运行期伪全屏标志（所有伪全屏现场已完整保存在 stickBackupHostWindowState）：
+    //      直接清空标志而不跳回 preFullScreenBounds，既避免闪跳，也杜绝旧模块在过渡期被缩窗夹坏。
+    if (pseudoFullScreen)
     {
-        stickSavedMinW = cbc->getMinimumWidth();
-        stickSavedMinH = cbc->getMinimumHeight();
-        stickSavedMaxW = cbc->getMaximumWidth();
-        stickSavedMaxH = cbc->getMaximumHeight();
+        pseudoFullScreen               = false;
+        pseudoFullScreenRectPx         = {};
+        pseudoFullScreenWorkPx         = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
+        preFullScreenBounds            = {};
+        preFullScreenRectPx            = {};
     }
 
-    // 1.5) 浮动模块保持原样（不 dock 回来）：
-    //      stick 只是临时条状布局，用户脱离出去的模块应当继续以浮动窗口存在。
-    //      applyLayoutPreset 会在重建前后快照/写回脱离态记录，因此它们不会
-    //      被 clearAllModules 从布局树里抹掉；退出 stick 时再按备份布局恢复。
+    // 2) 标记激活（沿用上次驻留边）+ 持久化会话
+    using SE = Y2KmeterAudioProcessor::StickEdge;
+    stickActive = true;
+    stickEdge   = processor.getSavedStickEdge();
+    processor.setSavedStickSession (true, stickEdge);
 
-    // 2) 标记激活（沿用上次驻留的那一侧）+ 持久化会话，供下次启动自动恢复
-    stickActive        = true;
-    stickBottomAligned = processor.isSavedStickBottom();
-    processor.setSavedStickSession (true, stickBottomAligned);
+    const bool vertical = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
+    const int defaultThickness = vertical ? 360 : 250;
+    const int savedT = processor.getSavedStickThickness (stickEdge);
 
-    // 3) 先把窗口切成条（高度优先用该侧上次调好的值），再装载布局：
-    //    槽内模块坐标按"条状 canvas"记录，先切窗口可避免加载后被 resized() 夹紧。
-    const int savedH = processor.getSavedStickEditorHeight (stickBottomAligned);
-    if (savedH > 0)
-        applyStickBarGeometry (stickBottomAligned, savedH);
+    // 切换几何到 stick 条期间暂停模块越界 clamp，避免仍停留在 workspace 的原普通/全屏模块
+    // 在加载 stick 槽前被临时夹挤并触发多余的布局/撤回刷新。
+    const bool prevRestorePending = workspace->isStartupRestorePending();
+    if (savedT > 0)
+    {
+        if (! prevRestorePending)
+            workspace->setStartupRestorePending (true);
+        applyStickBarGeometry (stickEdge, savedT);
+        if (! prevRestorePending)
+            workspace->setStartupRestorePending (false);
+    }
 
-    // 恢复该侧存档布局；首次进入才用默认横向条
-    //   （applyLayoutPreset 末尾会把默认布局写入当前活动槽 = 对应 T/B 槽）。
-    const int enterSlot = stickBottomAligned ? 2 : 1;
+    const int enterSlot = (int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge);
 
     if (! loadSavedStickSlotLayout (enterSlot))
     {
-        applyLayoutPreset ((int) (stickBottomAligned
-            ? ModuleWorkspace::LayoutPreset::horizontalBottom
-            : ModuleWorkspace::LayoutPreset::horizontalFull));
+        ModuleWorkspace::LayoutPreset defPreset = ModuleWorkspace::LayoutPreset::horizontalFull;
+        switch (stickEdge)
+        {
+            case SE::bottom: defPreset = ModuleWorkspace::LayoutPreset::horizontalBottom; break;
+            case SE::left:   defPreset = ModuleWorkspace::LayoutPreset::verticalLeft;     break;
+            case SE::right:  defPreset = ModuleWorkspace::LayoutPreset::verticalRight;    break;
+            case SE::top:
+            default:         defPreset = ModuleWorkspace::LayoutPreset::horizontalFull;   break;
+        }
+        applyLayoutPreset ((int) defPreset);
     }
-    else if (savedH <= 0)
+    else if (savedT <= 0)
     {
-        // 有布局但没记高度（旧数据）：按默认水平条高度 250 切成条
-        applyStickBarGeometry (stickBottomAligned, 250);
+        applyStickBarGeometry (stickEdge, defaultThickness);
     }
 
-    // 3.5) AppBar 驻留（缩小工作区，其他窗口让开这条边）。
-    //      先 dock 再锁宽度：dock 会按「工作区宽 × 窗口高」把窗口搬到贴边矩形，
-    //      用搬完后的实际宽度做宽度锁定才准确。
-    if (! y2kAppBarDock (getTopLevelComponent(), stickBottomAligned, &stickDockRectPx))
+    // 3.5) AppBar 驻留
+    if (! y2kAppBarDock (getTopLevelComponent(), stickEdge, &stickDockRectPx))
     {
-        // 注册失败（极端环境）——回退到普通窗口，不进入驻留态，
-        // 避免工具栏显示 stick 按钮"按下了"但实际没有占位。
         const auto floatingStatesForRollback = workspace->getFloatingModuleStatesRaw();
         stickActive = false;
-        processor.setSavedStickSession (false, stickBottomAligned);
-        setStickOnscreenRelaxed (false);
+        processor.setSavedStickSession (false, stickEdge);
 
-        if (auto* cbc = getConstrainer())
-            setResizeLimits (stickSavedMinW, stickSavedMinH, stickSavedMaxW, stickSavedMaxH);
+        const bool prevPending = workspace->isStartupRestorePending();
+        if (! prevPending)
+            workspace->setStartupRestorePending (true);
 
-        // 先还原窗口尺寸，再装载布局（避免模块坐标被条状 canvas 夹紧）
-        if (auto* t = getTopLevelComponent())
-            if (! stickBackupWindowBounds.isEmpty())
-                t->setBounds (stickBackupWindowBounds);
+        if (stickBackupHostWindowState.isValid())
+        {
+            restoreHostWindowState (stickBackupHostWindowState);
+        }
+        else
+        {
+            relaxWindowResizeLimits();
+            if (auto* t = getTopLevelComponent())
+                if (! stickBackupWindowBounds.isEmpty())
+                    t->setBounds (stickBackupWindowBounds);
+            syncWindowResizeLimits();
+        }
 
-        // 回到非 stick 布局（0 槽优先，内存备份兜底）
         bool layoutRestored = false;
         const auto normalXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         if (normalXml.isNotEmpty())
@@ -7493,31 +7847,35 @@ void Y2KmeterAudioProcessorEditor::enterStickMode()
         if (! layoutRestored && stickBackupLayout.isValid())
             workspace->loadLayoutFromTree (stickBackupLayout);
 
-        // 回退后 stickActive 已为 false，浮动状态需要手动写回
+        if (! prevPending)
+            workspace->setStartupRestorePending (false);
+        workspace->resized();
+
         workspace->restoreFloatingModuleStates (floatingStatesForRollback);
 
         processor.setSavedStickRestoreBounds ({});
+        processor.setSavedStickRestoreFullScreen (false);
+        processor.setSavedStickRestorePreFsBounds ({});
+        stickBackupHostWindowState = {};
+        stickBackupWasFullScreen   = false;
+        setStickOnscreenRelaxed (false);
         repaint();
         return;
     }
 
-    stickDockedHeightPx  = y2kGetWindowHeightPx (getTopLevelComponent());
-    stickPendingHeightPx = stickDockedHeightPx;
-    stickStableTicks     = 0;
+    stickDockedThicknessPx  = y2kGetWindowThicknessPx (getTopLevelComponent(), stickEdge);
+    stickPendingThicknessPx = stickDockedThicknessPx;
+    stickStableTicks        = 0;
 
-    // 3.6) 锁宽度：stick 模式只允许调高度，宽度锁死到当前（屏幕工作区）宽。
-    if (auto* cbc = getConstrainer())
-    {
-        const int w = (top != nullptr) ? top->getWidth() : cbc->getMaximumWidth();
-        setResizeLimits (w, cbc->getMinimumHeight(), w, cbc->getMaximumHeight());
-    }
+    // 3.6) 锁定固定轴（T/B 锁宽放高，L/R 锁高放宽）
+    applyStickResizeLocks();
 
-    // 记录驻留条高度（按当前侧持久化）
-    processor.setSavedStickEditorHeight (stickBottomAligned, stickEditorHeightForSave());
+    processor.setSavedStickThickness (stickEdge, stickEditorThicknessForSave());
 
-    // 4) 更新 UI（隐藏最小化/置顶按钮；toolbar 切换到 X + T/B）
+    // 4) 更新 UI（隐藏最小化/置顶按钮；toolbar 切换到 X + 边选择按钮）
     repaint();
-    workspace->setStickActive (true, stickBottomAligned);
+    workspace->setStickActive (true, (int) stickEdge);
+    workspace->setStickPresetLabel (vertical ? "Side: Classic" : "Bar: Classic");
     workspace->resetUndoHistory();
 }
 
@@ -7535,38 +7893,66 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
         return;
     }
 
-    // 1) 先把当前 stick 槽布局存盘（用户可能在驻留态里调过模块）
+    // 1) 先把当前 stick 槽布局与厚度存盘
     if (workspace != nullptr)
     {
         syncFloatingWindowStatesToWorkspace();
-        persistCurrentLayoutToProcessor();   // stickActive 仍 true → 当前 T/B 槽
+        persistCurrentLayoutToProcessor();
     }
 
     // 2) 取消 AppBar（恢复工作区）
     y2kAppBarUndock (getTopLevelComponent());
 
     stickActive = false;
-    stickSuspendedForTray_ = false;
-    stickDockedHeightPx  = 0;
-    stickPendingHeightPx = 0;
-    stickStableTicks     = 0;
-    stickDockRectPx      = {};
+    stickSuspendedForTray_  = false;
+    stickDockedThicknessPx  = 0;
+    stickPendingThicknessPx = 0;
+    stickStableTicks        = 0;
+    stickDockRectPx         = {};
 
-    // 3) 恢复 resizeLimits（解除宽度锁定）
-    setResizeLimits (stickSavedMinW, stickSavedMinH, stickSavedMaxW, stickSavedMaxH);
+    // 3) 过渡保护：先还原完整窗口几何 / 伪全屏态 / 物理像素位置，再加载 0 槽布局。
+    //    期间禁止 resized() 夹紧模块，确保原全屏/大窗布局 1:1 完美复原、绝不被临时小窗挤压。
+    const bool prevPending = (workspace != nullptr) && workspace->isStartupRestorePending();
+    if (workspace != nullptr && ! prevPending)
+        workspace->setStartupRestorePending (true);
 
-    // 4) 先恢复窗口 bounds：优先存档（进入 stick 前的值，跨重启可用），
-    //    内存备份兜底。必须在装载布局之前 —— 模块坐标按 normal 画布记录，
-    //    窗口还是条状时装载会被 resized() 当成越界而夹紧。
-    auto restoreBounds = processor.getSavedStickRestoreBounds();
-    if (restoreBounds.isEmpty())
-        restoreBounds = stickBackupWindowBounds;
+    auto* top = getTopLevelComponent();
 
-    if (! restoreBounds.isEmpty())
-        if (auto* top = getTopLevelComponent())
-            top->setBounds (restoreBounds);
+    if (stickBackupHostWindowState.isValid())
+    {
+        // 会话内退出：直接复用进入 stick 前捕获的完整 HostWindowState
+        // （含 pseudoFullScreen / preFullScreenBounds / 物理像素矩形）。
+        restoreHostWindowState (stickBackupHostWindowState);
+    }
+    else
+    {
+        // 跨重启退出（由 restoreSavedStickSession 进入，内存无 HostWindowState 快照）：
+        // 先彻底放宽 Editor + 顶层窗口限制，防止移动/放大窗口被旧 stick 锁夹回。
+        relaxWindowResizeLimits();
 
-    // 5) 恢复非 stick 布局：优先存档 0 槽（跨重启有效），内存备份兜底
+        const bool restoreFullScreen = stickBackupWasFullScreen
+                                    || processor.getSavedStickRestoreFullScreen();
+        if (restoreFullScreen && top != nullptr && top != this)
+        {
+            const auto preFs = processor.getSavedStickRestorePreFsBounds();
+            if (! preFs.isEmpty())
+                top->setBounds (preFs);
+            togglePseudoFullScreenGeometry();
+        }
+        else
+        {
+            auto restoreBounds = processor.getSavedStickRestoreBounds();
+            if (restoreBounds.isEmpty())
+                restoreBounds = stickBackupWindowBounds;
+
+            if (! restoreBounds.isEmpty() && top != nullptr)
+                top->setBounds (restoreBounds);
+
+            syncWindowResizeLimits();
+        }
+    }
+
+    // 4) 窗口几何与全屏状态已完全就位 → 再恢复非 stick 布局（0 槽优先，内存备份兜底）
     bool layoutRestored = false;
     if (workspace != nullptr)
     {
@@ -7576,24 +7962,28 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
 
         if (! layoutRestored && stickBackupLayout.isValid())
             workspace->loadLayoutFromTree (stickBackupLayout);
+
+        if (! prevPending)
+            workspace->setStartupRestorePending (false);
+        workspace->resized();
     }
 
-    // 6) 清除 stick 会话存档（方向保留：下次进入仍从上次那一侧开始）
-    processor.setSavedStickSession (false, stickBottomAligned);
+    // 5) 清除 stick 会话存档（方向保留：下次进入仍从上次那一侧开始）
+    processor.setSavedStickSession (false, stickEdge);
     processor.setSavedStickRestoreBounds ({});
+    processor.setSavedStickRestoreFullScreen (false);
+    processor.setSavedStickRestorePreFsBounds ({});
 
-    // 7) 布局里 floating=true 的模块恢复成浮动窗口。
-    //      stick 期间一直悬浮的模块（同 moduleId）会被跳过，不会重复创建。
+    // 6) 恢复浮动窗口
     restoreFloatingWindowsFromWorkspace();
 
-    stickBackupLayout       = juce::ValueTree();
-    stickBackupWindowBounds = {};
+    stickBackupLayout          = juce::ValueTree();
+    stickBackupHostWindowState = {};
+    stickBackupWindowBounds    = {};
+    stickBackupWasFullScreen   = false;
 
-    // 窗口已搬回原位后再恢复"最小可见量"（此时 JUCE 缓存的 userArea 可能仍是
-    //   被占位压缩过的旧值，过早恢复会把刚还原的窗口夹下去）
     setStickOnscreenRelaxed (false);
 
-    // 3) 更新 UI
     repaint();
     if (workspace != nullptr)
     {
@@ -7602,78 +7992,84 @@ void Y2KmeterAudioProcessorEditor::exitStickMode()
     }
 }
 
-void Y2KmeterAudioProcessorEditor::toggleStickTopBottom()
+void Y2KmeterAudioProcessorEditor::setStickEdge (Y2KmeterAudioProcessor::StickEdge newEdge)
 {
-    if (! stickActive) return;
+    if (! stickActive || newEdge == stickEdge) return;
 
-    // Hide 态下切边：先展开（预设按 Show 态计算条高）→ 切边 → 再收起
+    // Hide 态下切边：先展开 → 切边 → 再收起
     if (workspace != nullptr && ! workspace->isChromeVisible())
     {
         workspace->setChromeVisible (true);
-        toggleStickTopBottom();
+        setStickEdge (newEdge);
         workspace->setChromeVisible (false);
         revealArmed = true;
-
-        // 收起后条高变化：立刻按新高度重新提交占位
-        redockStickAfterGeometryChange();
+        if (! isVerticalStickActive())
+            redockStickAfterGeometryChange();
         return;
     }
 
-    // 先撤销上一次驻留：让工作区恢复，避免 applyLayoutPreset 基于"被自己压小"
-    // 的 userArea 计算贴顶/贴底位置（否则窗口会落在 y=250 这类偏移位置，
-    // 再 dock 时系统把 [屏幕顶..窗口底] 整段算成占位 → 顶部空出 2 倍高度）。
+    using SE = Y2KmeterAudioProcessor::StickEdge;
+    const bool oldVertical = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
+    const bool newVertical = Y2KmeterAudioProcessor::isVerticalStickEdge (newEdge);
+
+    // 先撤销旧边 AppBar 占位，避免新边计算工作区时把旧边占位算进去
     y2kAppBarUndock (getTopLevelComponent());
 
-    // 1) 保存当前这一侧的布局到它自己的槽（此时 stickActive 仍指向旧侧）
+    // 1) 保存当前边的布局与厚度到旧槽（此时 stickEdge 仍是旧边）
     if (workspace != nullptr)
     {
         syncFloatingWindowStatesToWorkspace();
         persistCurrentLayoutToProcessor();
     }
 
-    // 2) 切到另一侧：该侧有存档就直接装载（不重建模块），首次进入才用默认横条
-    stickBottomAligned = ! stickBottomAligned;
-    processor.setSavedStickSession (true, stickBottomAligned);
+    // 2) 切换到目标边
+    const int oldThickness = stickEditorThicknessForSave();
+    stickEdge = newEdge;
+    processor.setSavedStickSession (true, stickEdge);
 
-    const int targetSlot = stickBottomAligned ? 2 : 1;
+    const int targetSlot = (int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge);
+    const int savedT     = processor.getSavedStickThickness (stickEdge);
+    const int fallbackT  = (oldVertical == newVertical && oldThickness > 0)
+                               ? oldThickness
+                               : (newVertical ? 360 : 250);
+    const int targetT    = savedT > 0 ? savedT : fallbackT;
 
-    // 先把窗口切成另一侧的条（用该侧自己上次调好的高度；首次切过去则沿用
-    //   当前高度），再装载该侧布局，避免模块坐标在旧侧 canvas 上被夹紧。
-    const int targetH = processor.getSavedStickEditorHeight (stickBottomAligned);
-    applyStickBarGeometry (stickBottomAligned,
-                           targetH > 0 ? targetH : stickEditorHeightForSave());
+    // 先切换窗口几何到新边，再装载该边布局
+    applyStickBarGeometry (stickEdge, targetT);
 
     if (! loadSavedStickSlotLayout (targetSlot))
     {
-        // 该侧首次进入：用默认横向条（内部会重设窗口几何）
-        applyLayoutPreset ((int) (stickBottomAligned
-            ? ModuleWorkspace::LayoutPreset::horizontalBottom
-            : ModuleWorkspace::LayoutPreset::horizontalFull));
+        ModuleWorkspace::LayoutPreset defPreset = ModuleWorkspace::LayoutPreset::horizontalFull;
+        switch (stickEdge)
+        {
+            case SE::bottom: defPreset = ModuleWorkspace::LayoutPreset::horizontalBottom; break;
+            case SE::left:   defPreset = ModuleWorkspace::LayoutPreset::verticalLeft;     break;
+            case SE::right:  defPreset = ModuleWorkspace::LayoutPreset::verticalRight;    break;
+            case SE::top:
+            default:         defPreset = ModuleWorkspace::LayoutPreset::horizontalFull;   break;
+        }
+        applyLayoutPreset ((int) defPreset);
     }
 
-    if (y2kAppBarDock (getTopLevelComponent(), stickBottomAligned, &stickDockRectPx))
+    if (y2kAppBarDock (getTopLevelComponent(), stickEdge, &stickDockRectPx))
     {
-        stickDockedHeightPx  = y2kGetWindowHeightPx (getTopLevelComponent());
-        stickPendingHeightPx = stickDockedHeightPx;
-        stickStableTicks     = 0;
+        stickDockedThicknessPx  = y2kGetWindowThicknessPx (getTopLevelComponent(), stickEdge);
+        stickPendingThicknessPx = stickDockedThicknessPx;
+        stickStableTicks        = 0;
     }
 
-    // 3) 锁定宽度（applyStickBarGeometry 放宽了 limits；预设路径由预设自行处理）
-    if (auto* cbc = getConstrainer())
-    {
-        const int w = (getTopLevelComponent() != nullptr) ? getTopLevelComponent()->getWidth()
-                                                         : cbc->getMaximumWidth();
-        setResizeLimits (w, cbc->getMinimumHeight(), w, cbc->getMaximumHeight());
-    }
+    // 3) 锁定新方向的固定轴
+    applyStickResizeLocks();
 
-    // 预设下拉切到新一侧的形态指示（HORIZONTAL BAR(T) / (B)）
+    // 4) 刷新工具栏边选择按钮与该方向对应的预设列表
     if (workspace != nullptr)
     {
-        workspace->setStickActive (true, stickBottomAligned);
+        workspace->setStickActive (true, (int) stickEdge);
+        workspace->setStickPresetLabel (newVertical ? "Side: Classic" : "Bar: Classic");
         workspace->resetUndoHistory();
     }
 
-    processor.setSavedStickEditorHeight (stickBottomAligned, stickEditorHeightForSave());
+    processor.setSavedStickThickness (stickEdge, stickEditorThicknessForSave());
 }
 
 bool Y2KmeterAudioProcessorEditor::loadSavedStickSlotLayout (int slot)
@@ -7686,20 +8082,14 @@ bool Y2KmeterAudioProcessorEditor::loadSavedStickSlotLayout (int slot)
     if (xml.isEmpty()) return false;
     if (! workspace->loadLayoutFromXml (xml)) return false;
 
-    // 槽里不会有 floating 节点（存档时已排除），这里只需把当前仍存活的
-    //   浮动窗口重新登记进 workspace，保证它们不被后续保存"遗忘"。
     restoreFloatingWindowsFromWorkspace();
     return true;
 }
 
 void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
 {
-    const bool restoreBottom = pendingStickBottom;
+    const auto restoreEdge = pendingStickEdge;
 
-    // pendingStickRestore 要等整个恢复流程结束才清除：
-    //   restoreSavedStickSession 期间 persistCurrentLayoutToProcessor 依靠它跳过
-    //   写盘，避免把"窗口尺寸尚未正确"时的过渡态布局固化到某个槽。
-    //   同时在此处收尾解除 workspace 的 startupRestorePending 保护。
     struct PendingReset
     {
         bool& flag;
@@ -7717,56 +8107,43 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
     auto* top = getTopLevelComponent();
     if (top == nullptr || getPeer() == nullptr) return;
 
-    // 0) 先切到"逻辑 stick 态"：从这一刻起布局槽映射指向 stick 槽。
-    //    否则下面 setChromeVisible / 装载布局触发的 onLayoutChanged 会把条状
-    //    布局写进非 stick 槽（历史 bug：退出 stick 后原布局丢失）。
-    stickActive        = true;
-    stickBottomAligned = restoreBottom;
+    // 0) 先切到逻辑 stick 态，确保布局槽映射指向目标边
+    stickActive = true;
+    stickEdge   = restoreEdge;
+    const bool vertical = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
 
-    // 1) 先展开 chrome：存档高度是 show 态等效高度，条几何按 show 态铺
+    // 1) 先展开 chrome（水平条的存档高度是 show 态等效高度）
     const bool wasHidden = ! workspace->isChromeVisible();
     if (wasHidden)
         workspace->setChromeVisible (true);
 
-    // 2) 备份进入 stick 前的窗口 bounds / resizeLimits（退出时还原）
-    stickBackupWindowBounds = processor.getSavedStickRestoreBounds();
+    // 2) 备份退出 stick 后的还原 bounds / 全屏标记
+    stickBackupWindowBounds    = processor.getSavedStickRestoreBounds();
+    stickBackupWasFullScreen   = processor.getSavedStickRestoreFullScreen();
+    stickBackupHostWindowState = {};
     if (stickBackupWindowBounds.isEmpty())
         stickBackupWindowBounds = top->getScreenBounds();
 
-    // 退出 stick 时要恢复的是"普通窗口可调整范围"，而不是构造时的默认 limits：
-    //   启动恢复路径里这里拿到的还是 Editor 默认 limits（例如 max 1600×1100），
-    //   若用户的普通窗口比它大，退出时 setBounds 会被夹回，造成"还原后窗口变小"。
-    if (auto* cbc = getConstrainer())
-    {
-        stickSavedMinW = cbc->getMinimumWidth();
-        stickSavedMinH = cbc->getMinimumHeight();
-        stickSavedMaxW = juce::jmax (cbc->getMaximumWidth(),  stickBackupWindowBounds.getWidth());
-        stickSavedMaxH = juce::jmax (cbc->getMaximumHeight(), stickBackupWindowBounds.getHeight());
-    }
-
-    // 3) 按存档方向/高度铺条（stickActive / 方向已在步骤 0 设置）
+    // 3) 按存档边/厚度铺条
     setStickOnscreenRelaxed (true);
 
-    const int savedH = processor.getSavedStickEditorHeight (stickBottomAligned);
-    applyStickBarGeometry (stickBottomAligned, savedH > 0 ? savedH : 250);
+    const int savedT = processor.getSavedStickThickness (stickEdge);
+    applyStickBarGeometry (stickEdge, savedT > 0 ? savedT : (vertical ? 360 : 250));
 
-    // 3.5) 启动阶段窗口经历了 normal → 条状 →（可能的）hide 过渡，resized() 的
-    //      clamp 可能把模块高度缩到过渡期的 canvas 尺寸；此时窗口几何已最终就位，
-    //      重载一次存档布局，保证与用户上次调好的逐像素一致。
-    loadSavedStickSlotLayout (stickBottomAligned ? 2 : 1);
+    // 3.5) 窗口几何就位后重载该边布局，保证与上次退出逐像素一致
+    loadSavedStickSlotLayout ((int) Y2KmeterAudioProcessor::layoutSlotForStickEdge (stickEdge));
 
     // 4) AppBar 驻留
-    if (! y2kAppBarDock (top, stickBottomAligned, &stickDockRectPx))
+    if (! y2kAppBarDock (top, stickEdge, &stickDockRectPx))
     {
-        // 注册失败：回退到普通窗口 + 非 stick 布局（保持状态机与存档一致）
         stickActive = false;
         setStickOnscreenRelaxed (false);
-        setResizeLimits (stickSavedMinW, stickSavedMinH, stickSavedMaxW, stickSavedMaxH);
-        processor.setSavedStickSession (false, stickBottomAligned);
+        relaxWindowResizeLimits();
+        processor.setSavedStickSession (false, stickEdge);
 
-        // 先还原窗口尺寸，再装载布局（避免模块坐标被条状 canvas 夹紧）
         if (! stickBackupWindowBounds.isEmpty())
             top->setBounds (stickBackupWindowBounds);
+        syncWindowResizeLimits();
 
         const auto normalXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
         if (normalXml.isNotEmpty())
@@ -7781,29 +8158,25 @@ void Y2KmeterAudioProcessorEditor::restoreSavedStickSession()
         return;
     }
 
-    stickDockedHeightPx  = y2kGetWindowHeightPx (top);
-    stickPendingHeightPx = stickDockedHeightPx;
-    stickStableTicks     = 0;
+    stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
+    stickPendingThicknessPx = stickDockedThicknessPx;
+    stickStableTicks        = 0;
 
-    // 5) 锁宽度（与 enterStickMode 一致：只允许调高度）
-    if (auto* cbc = getConstrainer())
-    {
-        const int w = top->getWidth();
-        setResizeLimits (w, cbc->getMinimumHeight(), w, cbc->getMaximumHeight());
-    }
+    // 5) 锁定固定轴
+    applyStickResizeLocks();
 
-    // 6) UI 切到 X + T/B
+    // 6) 更新 UI
     repaint();
-    workspace->setStickActive (true, stickBottomAligned);
+    workspace->setStickActive (true, (int) stickEdge);
+    workspace->setStickPresetLabel (vertical ? "Side: Classic" : "Bar: Classic");
 
-    // 7) 存档是 hide 态：最后再收起（与运行时进入 stick 的顺序一致）
+    // 7) 存档是 hide 态：最后再收起
     if (wasHidden)
     {
         workspace->setChromeVisible (false);
         revealArmed = true;
-
-        // 收起后窗口变矮：立刻按新高度重新提交占位，避免工作区残留空档
-        redockStickAfterGeometryChange();
+        if (! vertical)
+            redockStickAfterGeometryChange();
     }
 }
 
@@ -7814,18 +8187,20 @@ void Y2KmeterAudioProcessorEditor::updateStickDockGeometry()
 
     auto* top = getTopLevelComponent();
     const auto winRect = y2kGetWindowRectPx (top);
-    const int h = winRect.getHeight();
-    if (h <= 0)
+    const int t = Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge)
+                      ? winRect.getWidth()
+                      : winRect.getHeight();
+    if (t <= 0)
         return;
 
-    // 1) 高度变化（用户拖拽调高/调低）：等稳定 2 个 tick（10Hz → ~200ms）后重新 SETPOS，
-    //    让系统工作区占位跟着窗口高度走。
-    if (h != stickDockedHeightPx)
+    // 1) 厚度变化（T/B 拖拽调高/调低，或 L/R 拖拽调宽/调窄）：
+    //    等稳定 2 个 tick（10Hz → ~200ms）后重新 SETPOS，让系统工作区占位跟着走。
+    if (t != stickDockedThicknessPx)
     {
-        if (h != stickPendingHeightPx)
+        if (t != stickPendingThicknessPx)
         {
-            stickPendingHeightPx = h;
-            stickStableTicks     = 0;
+            stickPendingThicknessPx = t;
+            stickStableTicks        = 0;
             return;
         }
 
@@ -7834,21 +8209,20 @@ void Y2KmeterAudioProcessorEditor::updateStickDockGeometry()
 
         stickStableTicks = 0;
 
-        if (y2kAppBarDock (top, stickBottomAligned, &stickDockRectPx))
+        if (y2kAppBarDock (top, stickEdge, &stickDockRectPx))
         {
-            stickDockedHeightPx  = y2kGetWindowHeightPx (top);
-            stickPendingHeightPx = stickDockedHeightPx;
+            stickDockedThicknessPx  = y2kGetWindowThicknessPx (top, stickEdge);
+            stickPendingThicknessPx = stickDockedThicknessPx;
+            processor.setSavedStickThickness (stickEdge, stickEditorThicknessForSave());
         }
 
         return;
     }
 
-    stickPendingHeightPx = h;
-    stickStableTicks     = 0;
+    stickPendingThicknessPx = t;
+    stickStableTicks        = 0;
 
-    // 2) 高度没变但窗口被挪走了（JUCE 的 constrainer 在窗口尺寸变化后会用
-    //    display->userArea 重新夹一次顶层窗口位置，把窗口推到工作区顶边 = 占位厚度）：
-    //    直接搬回上次提交的驻留矩形，保证窗口与占位始终重合。
+    // 2) 厚度没变但窗口被挪走了：搬回上次提交的驻留矩形，保证窗口与占位始终重合。
     if (! stickDockRectPx.isEmpty() && winRect != stickDockRectPx)
         y2kMoveWindowToRectPx (top, stickDockRectPx);
 }
@@ -7985,17 +8359,10 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
                                  && juce::JUCEApplicationBase::isStandaloneApp()
                                  && top != nullptr && top != this
                                  && isShowing()
-                                 && ! pseudoFullScreen;
+                                 && ! pseudoFullScreen
+                                 && ! isVerticalStickActive();
 
     const int chromeH = getChromeHeightPx();
-
-    auto restoreEditorLimits = [this]
-    {
-        if (! hideLimitsSaved)
-            return;
-        hideLimitsSaved = false;
-        setResizeLimits (hideSavedMinW, hideSavedMinH, hideSavedMaxW, hideSavedMaxH);
-    };
 
     if (canResizeWindow)
     {
@@ -8004,7 +8371,7 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
         bool anchorBottom = false;
        #if JUCE_WINDOWS
         if (stickActive)
-            anchorBottom = stickBottomAligned;
+            anchorBottom = (stickEdge == Y2KmeterAudioProcessor::StickEdge::bottom);
         else
        #endif
         {
@@ -8073,33 +8440,10 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
             top->setBounds (logicalRect);
         };
 
-        if (shouldHide)
-        {
-            // 只放宽 Editor 最小高度（宽度/最大值保持，stick 的宽度锁也因此保留），
-            //   否则用户在 Hide 下拖缩放手柄时会被旧的 minH 一把拉回。
-            if (! hideLimitsSaved)
-            {
-                if (auto* c = getConstrainer())
-                {
-                    hideSavedMinW = c->getMinimumWidth();
-                    hideSavedMinH = c->getMinimumHeight();
-                    hideSavedMaxW = c->getMaximumWidth();
-                    hideSavedMaxH = c->getMaximumHeight();
-                    hideLimitsSaved = true;
-                    setResizeLimits (hideSavedMinW, juce::jmax (1, hideSavedMinH - chromeH),
-                                     hideSavedMaxW, hideSavedMaxH);
-                }
-            }
-
-            chromeDim = true;
-            applyWindowRect (nb);
-        }
-        else
-        {
-            chromeDim = false;
-            applyWindowRect (nb);
-            restoreEditorLimits();
-        }
+        chromeDim = shouldHide;
+        relaxWindowResizeLimits();
+        applyWindowRect (nb);
+        syncWindowResizeLimits();
 
        #if JUCE_WINDOWS
         if (stickActive)
@@ -8109,8 +8453,7 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
     else
     {
         chromeDim = shouldHide;
-        if (! shouldHide)
-            restoreEditorLimits();
+        syncWindowResizeLimits();
     }
 
     if (chromeHiddenOverlay != nullptr)
@@ -8477,7 +8820,7 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
         return make ("Title bar",
                      stickActive
                          ? juce::String ("Stick mode: the bar is docked to the screen edge. "
-                                         "Use X / T/B in the toolbar to leave or flip it.")
+                                         "Use X and the edge button in the toolbar to leave or switch edges.")
                          : juce::String ("Drag to move the window. Double-click to fill the screen, "
                                          "double-click again to restore."));
 
@@ -9135,45 +9478,11 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
         preFullScreenRectPx = y2kGetWindowRectPx (top);
        #endif
 
-        // 2) 保存并放宽 constrainer 的 resize limits（避免被夹回）
-        if (auto* cbc = rw->getConstrainer())
-        {
-            preFullScreenMinW = cbc->getMinimumWidth();
-            preFullScreenMinH = cbc->getMinimumHeight();
-            preFullScreenMaxW = cbc->getMaximumWidth();
-            preFullScreenMaxH = cbc->getMaximumHeight();
-            preFullScreenLimitsValid = true;
-        }
-        // 临时把 limits 放到 1..very-large，保证 setBounds 到 userArea 能生效。
-        // 用 1（而不是 0）避免命中 ComponentBoundsConstrainer 内部
-        // jassert(minW>0 && minH>0)。
-        rw->setResizeLimits (1, 1, 32768, 32768);
-
-        // 2.5) 同步放宽编辑器自身 constrainer（关键修复）：AudioProcessorEditor 在
-        //   构造期设过 setResizeLimits(640,420,1600,1100)，伪全屏窗口宽度常 >1600。
-        //   若只放宽顶层窗口 constrainer、漏掉编辑器自己的，后续任何编辑器级
-        //   setResizeLimits（如 Hide/Show 切 chrome）都会经 setBoundsConstrained 把
-        //   编辑器夹回 1600 宽，再经 ResizableWindow 的 resizeToFitContent 反噬把
-        //   窗口一并压小。这里保存编辑器 limits 并一并放宽，退出时还原。
-        if (auto* ec = getConstrainer())
-        {
-            preFullScreenEditorMinW = ec->getMinimumWidth();
-            preFullScreenEditorMinH = ec->getMinimumHeight();
-            preFullScreenEditorMaxW = ec->getMaximumWidth();
-            preFullScreenEditorMaxH = ec->getMaximumHeight();
-            preFullScreenEditorLimitsValid = true;
-            setResizeLimits (1, 1, 32768, 32768);
-        }
+        // 2) 临时放宽双层 constrainer，保证 MoveWindow / setBounds 到 userArea 畅通无阻
+        relaxWindowResizeLimits();
 
         // 3) 计算目标 bounds：当前显示器的 userArea（已扣除任务栏）
        #if JUCE_WINDOWS
-        // Windows：全程物理像素（MonitorFromWindow + rcWork + MoveWindow）。
-        //   不能用 setBounds(userArea)：混合 DPI 桌面上 JUCE 的
-        //   逻辑→物理 换算会用错显示器原点，窗口会"大小对了但位置窜到另一块屏"。
-        //   同时在所有背景模式下统一走 y2kComputeSafePseudoFullScreenRectPx：
-        //   自动隐藏任务栏或无任务栏副屏导致 rcWork == rcMonitor 时，沿隐藏任务栏边让出
-        //   1 物理像素，始终维持"假全屏"（DWM 合成态），彻底避免误触真全屏（FSO 导致透明/
-        //   透明穿底黑屏、压制自动隐藏任务栏弹出、压住独立弹窗 Z 序）。
         if (! y2kScreenSimulationActive())
         {
             Y2KMonitorPx mon;
@@ -9186,6 +9495,7 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
                 pseudoFullScreenWorkPx = mon.work;
                 pseudoFullScreenEdgeCheckTicks = 0;
                 pseudoFullScreen = true;
+                syncWindowResizeLimits();
                 return;
             }
         }
@@ -9214,20 +9524,17 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
        #endif
 
         pseudoFullScreen = true;
+        syncWindowResizeLimits();
     }
     else
     {
-        // -------- 退出伪全屏，恢复原 bounds 与 limits --------
-        // 1) 先把 limits 放宽，防止 setBounds 被夹住
-        rw->setResizeLimits (1, 1, 32768, 32768);
+        // -------- 退出伪全屏，恢复原 bounds 与统一 limits --------
+        relaxWindowResizeLimits();
 
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx = {};
         pseudoFullScreenWorkPx = {};
         pseudoFullScreenEdgeCheckTicks = 0;
-        // 只恢复到"仍存在的显示器上"的原位置：全屏期间拔掉的那块屏不能再作为落点
-        //   （否则窗口会跑到不存在的区域，虽然 ensureWindowOnScreen 会兜底，
-        //     但那一帧是可见的跳动）。
         if (! preFullScreenRectPx.isEmpty() && y2kIsRectOnAnyMonitorPx (preFullScreenRectPx))
         {
             auto restorePx = preFullScreenRectPx;
@@ -9250,29 +9557,7 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
        #endif
 
         pseudoFullScreen = false;
-
-        // 2) 还原进入前的 resize limits（v2.8.2：L 不再改写 limits，无需特殊处理）
-        if (preFullScreenLimitsValid)
-        {
-            const int minW = juce::jmax (1, preFullScreenMinW);
-            const int minH = juce::jmax (1, preFullScreenMinH);
-            const int maxW = juce::jmax (minW, preFullScreenMaxW);
-            const int maxH = juce::jmax (minH, preFullScreenMaxH);
-            rw->setResizeLimits (minW, minH, maxW, maxH);
-        }
-
-        preFullScreenLimitsValid = false;
-
-        // 2.5) 还原编辑器自身 constrainer（与进入分支的放宽对应）
-        if (preFullScreenEditorLimitsValid)
-        {
-            const int eminW = juce::jmax (1, preFullScreenEditorMinW);
-            const int eminH = juce::jmax (1, preFullScreenEditorMinH);
-            const int emaxW = juce::jmax (eminW, preFullScreenEditorMaxW);
-            const int emaxH = juce::jmax (eminH, preFullScreenEditorMaxH);
-            setResizeLimits (eminW, eminH, emaxW, emaxH);
-            preFullScreenEditorLimitsValid = false;
-        }
+        syncWindowResizeLimits();
     }
 }
 
@@ -9380,48 +9665,72 @@ void Y2KmeterAudioProcessorEditor::setChromeVisible (bool shouldBeVisible)
         workspace->setChromeVisible (shouldBeVisible);
 }
 
-void Y2KmeterAudioProcessorEditor::relaxConstrainerForWindowSize (int w, int h)
+void Y2KmeterAudioProcessorEditor::relaxWindowResizeLimits()
 {
     if (isPluginHost)
-        return;  // 插件宿主 constrainer 已是 8192，无需处理
-
-    auto* c = getConstrainer();
-    if (c == nullptr)
+    {
+        setResizeLimits (kPluginMinW, kPluginMinH, kPluginMaxW, kPluginMaxH);
         return;
+    }
 
-    const int minW  = c->getMinimumWidth();
-    const int minH  = c->getMinimumHeight();
-    const int needW = juce::jmax (w, minW);
-    const int needH = juce::jmax (h, minH);
-
-    if (c->getMaximumWidth() >= needW && c->getMaximumHeight() >= needH)
-        return;  // 已能容纳，无需放宽
-
-    // 只放宽 max（min 保持不变），使 constrainer 能容纳当前窗口尺寸，
-    // 避免后续 setResizeLimits 夹回导致窗口缩水。
-    setResizeLimits (minW, minH,
-                     juce::jmax (c->getMaximumWidth(),  needW),
-                     juce::jmax (c->getMaximumHeight(), needH));
+    setResizeLimits (1, 1, kStandaloneMaxDim, kStandaloneMaxDim);
+    if (auto* top = getTopLevelComponent())
+        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
+            rw->setResizeLimits (1, 1, kStandaloneMaxDim, kStandaloneMaxDim);
 }
 
-void Y2KmeterAudioProcessorEditor::prepareConstrainerForWindowRestore (int w, int h)
+void Y2KmeterAudioProcessorEditor::syncWindowResizeLimits()
 {
     if (isPluginHost)
+    {
+        setResizeLimits (kPluginMinW, kPluginMinH, kPluginMaxW, kPluginMaxH);
         return;
+    }
 
-    auto* c = getConstrainer();
-    if (c == nullptr)
+   #if JUCE_WINDOWS
+    if (stickActive)
+    {
+        applyStickResizeLocks();
         return;
+    }
+   #endif
 
-    const int wantW = juce::jmax (1, w);
-    const int wantH = juce::jmax (1, h);
+    const bool chromeHidden = chromeDim || (workspace != nullptr && ! workspace->isChromeVisible());
+    const int  baseMinW     = kStandaloneMinW;
+    const int  baseMinH     = chromeHidden ? kStandaloneMinHHide : kStandaloneMinH;
 
-    const int minW = juce::jmin (c->getMinimumWidth(),  wantW);
-    const int minH = juce::jmin (c->getMinimumHeight(), wantH);
-    const int maxW = juce::jmax (c->getMaximumWidth(),  wantW);
-    const int maxH = juce::jmax (c->getMaximumHeight(), wantH);
+    // 保护：仅当当前窗口已有有效尺寸且小于常规底限时才向下兼容，避免把用户现有小窗强行撑大
+    const int curEdW = getWidth();
+    const int curEdH = getHeight();
+    const int edMinW = (curEdW >= 64) ? juce::jmin (baseMinW, curEdW) : baseMinW;
+    const int edMinH = (curEdH >= 32) ? juce::jmin (baseMinH, curEdH) : baseMinH;
 
-    setResizeLimits (minW, minH, maxW, maxH);
+    setResizeLimits (edMinW, edMinH, kStandaloneMaxDim, kStandaloneMaxDim);
+
+    if (auto* top = getTopLevelComponent())
+    {
+        if (top != this)
+        {
+            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
+            {
+                const int frameW = (curEdW > 0) ? juce::jmax (0, rw->getWidth()  - curEdW) : 0;
+                const int frameH = (curEdH > 0) ? juce::jmax (0, rw->getHeight() - curEdH) : 0;
+                const int rwMinW = (rw->getWidth()  >= 64) ? juce::jmin (edMinW + frameW, rw->getWidth())  : (edMinW + frameW);
+                const int rwMinH = (rw->getHeight() >= 32) ? juce::jmin (edMinH + frameH, rw->getHeight()) : (edMinH + frameH);
+                rw->setResizeLimits (rwMinW, rwMinH, kStandaloneMaxDim, kStandaloneMaxDim);
+            }
+        }
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::relaxConstrainerForWindowSize (int, int)
+{
+    syncWindowResizeLimits();
+}
+
+void Y2KmeterAudioProcessorEditor::prepareConstrainerForWindowRestore (int, int)
+{
+    relaxWindowResizeLimits();
 }
 
 // ==========================================================
@@ -11696,6 +12005,27 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
 
   const auto frameGuard = glDirectRenderer_->beginFrame (vw, vh);
 
+  // 底部工具栏防遮挡 GL 裁剪区（物理 px，左下原点）：
+  //   当底部工具栏可见（正常常驻态，或 Hide 悬停浮层且非隐身透明态）时，
+  //   把所有 Milkdrop / GlDirectModuleBase 的 FBO 0 输出严格裁剪在工具栏顶边之上，
+  //   确保用户向上拖窄窗口下边缘时，即便在毛玻璃/真透明背景下也绝无 GPU 像素渗入底栏。
+  bool clipToCanvas = false;
+  juce::Rectangle<int> canvasClipPx;
+  if (workspace != nullptr && workspace->isToolbarShown()
+      && (workspace->isChromeVisible() || ! isTransparentBackdrop || PinkXP::isChromaRevealed (*workspace)))
+  {
+    const auto tbInWorkspace = workspace->getToolbarArea();
+    if (! tbInWorkspace.isEmpty())
+    {
+      clipToCanvas = true;
+      const auto tbTopInEditor = getLocalPoint (workspace.get(), tbInWorkspace.getTopLeft());
+      const int toolbarTopGlY = juce::jlimit (0, vh,
+          (int) std::ceil ((double) (editorLogicalH - tbTopInEditor.y) * dpiScale));
+      if (vh > toolbarTopGlY)
+        canvasClipPx = { 0, toolbarTopGlY, vw, vh - toolbarTopGlY };
+    }
+  }
+
   // 统一 z 序遍历：组件树先序（兄弟按索引序）即 z 从低到高，
   //   重叠区域后画的覆盖先画的 —— 聚焦（toFront）模块自然在上层。
   //   Milkdrop（FBO 渲染 + blit）与 GlDirectModuleBase（共享 GlDirectRenderer）在此同权参与。
@@ -11714,7 +12044,7 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
       {
         if (! milkOk && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
           milkdrop_has_module_in_editor_.store (true, std::memory_order_release);
-        if (milkOk && milk->isVisible() && milk->isShowing())
+        if (milkOk && milk->isVisible() && milk->isShowing() && (! clipToCanvas || ! canvasClipPx.isEmpty()))
         {
           auto cl = milk->GetContentLocalBounds();
           auto tl = getLocalPoint (milk, cl.getPosition());
@@ -11738,20 +12068,35 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
             Y2K_DIAG_PHASE ("gl:BlitFramebuffer (milkdrop -> screen)");
             glBindFramebuffer (GL_READ_FRAMEBUFFER, milkdropBlitSourceFbo);
             glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+            if (clipToCanvas)
+            {
+              glEnable (GL_SCISSOR_TEST);
+              glScissor (canvasClipPx.getX(), canvasClipPx.getY(),
+                         canvasClipPx.getWidth(), canvasClipPx.getHeight());
+            }
             glBlitFramebuffer (0, 0, sw, sh,
                                gx, gy, gx + gw, gy + gh,
                                GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            if (clipToCanvas)
+              glDisable (GL_SCISSOR_TEST);
             if (isTransparentBackdrop)
             {
-              glBindFramebuffer (GL_FRAMEBUFFER, 0);
-              glViewport (0, 0, vw, vh);
-              glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-              glEnable (GL_SCISSOR_TEST);
-              glScissor (gx, gy, gw, gh);
-              glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
-              glClear (GL_COLOR_BUFFER_BIT);
-              glDisable (GL_SCISSOR_TEST);
-              glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+              juce::Rectangle<int> alphaRect (gx, gy, gw, gh);
+              if (clipToCanvas)
+                alphaRect = alphaRect.getIntersection (canvasClipPx);
+              if (! alphaRect.isEmpty())
+              {
+                glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                glViewport (0, 0, vw, vh);
+                glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+                glEnable (GL_SCISSOR_TEST);
+                glScissor (alphaRect.getX(), alphaRect.getY(),
+                           alphaRect.getWidth(), alphaRect.getHeight());
+                glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+                glClear (GL_COLOR_BUFFER_BIT);
+                glDisable (GL_SCISSOR_TEST);
+                glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+              }
             }
 
             if (Y2K_DIAG_ENABLED())
@@ -11794,8 +12139,9 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
       else if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (child))
       {
         liveGlKeys.push_back (gmod->glResourceKey);
-        if (s3dOk && gmod->isVisible() && gmod->isShowing())
-          glDirectRenderer_->renderModule (*this, *gmod, dpiScale, editorLogicalH, editorPhysH, vw, vh);
+        if (s3dOk && gmod->isVisible() && gmod->isShowing() && (! clipToCanvas || ! canvasClipPx.isEmpty()))
+          glDirectRenderer_->renderModule (*this, *gmod, dpiScale, editorLogicalH, editorPhysH, vw, vh,
+                                           clipToCanvas ? canvasClipPx : juce::Rectangle<int>{});
         else
           gmod->diagSetVisible (false);
       }

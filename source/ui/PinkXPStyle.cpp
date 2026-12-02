@@ -6252,8 +6252,10 @@ juce::PopupMenu::Options PinkXP::withFullScreenMenuArea (juce::PopupMenu::Option
    #endif
 
     const auto anchorScreen = anchor.getScreenBounds();
-    const auto display = juce::Desktop::getInstance().getDisplays()
-                             .getDisplayForPoint (anchorScreen.getCentre());
+    const auto& allDisplays = juce::Desktop::getInstance().getDisplays();
+    const auto* display = allDisplays.getDisplayForComponent (&anchor);
+    if (display == nullptr)
+        display = allDisplays.getDisplayForPoint (anchorScreen.getCentre());
     if (display == nullptr)
         return options;
 

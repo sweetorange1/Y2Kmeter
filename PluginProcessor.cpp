@@ -658,6 +658,8 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     appendLayoutSlot ("PBEQ_Layout",            savedLayoutXml);
     appendLayoutSlot ("PBEQ_LayoutStickTop",    savedLayoutXmlStickTop);
     appendLayoutSlot ("PBEQ_LayoutStickBottom", savedLayoutXmlStickBottom);
+    appendLayoutSlot ("PBEQ_LayoutStickLeft",   savedLayoutXmlStickLeft);
+    appendLayoutSlot ("PBEQ_LayoutStickRight",  savedLayoutXmlStickRight);
 
     // 脱离态模块独立存档（不隶属于任何布局槽）。
     //   saveFloatingModulesAsXml() 始终返回合法的 <PBEQ_FloatingModules> 根节点
@@ -667,22 +669,28 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 
     // stick 会话
     //   · active     只在驻留态写入（决定重启是否自动驻留）
-    //   · 方向 / 条高 无论当前是否驻留都写入 —— 用户调好的条高、上次驻留边
-    //     必须跨启动保留，否则「进 stick 调高 → 退出 stick → 关软件 → 重启」
-    //     会退回默认 250。
+    //   · 方向 / 厚度 无论当前是否驻留都写入 —— 用户调好的条高/侧栏宽、上次驻留边
+    //     必须跨启动保留，否则「进 stick 调尺寸 → 退出 stick → 关软件 → 重启」会退回默认。
     //   · restoreBounds 只在驻留态写入（= 进入 stick 前的普通窗口位置）
     if (savedStickActive)
         root.setProperty ("stickActive", true, nullptr);
 
-    if (savedStickBottom)
+    root.setProperty ("stickEdge", (int) savedStickEdge, nullptr);
+    if (savedStickEdge == StickEdge::bottom)
         root.setProperty ("stickBottom", true, nullptr);
 
-    // 条高按侧独立保存（T/B 各一份，互不影响）
+    // 厚度按四边独立保存（T/B 高度，L/R 宽度，互不影响）
     if (savedStickEditorHeightTop > 0)
         root.setProperty ("stickEditorHTop", savedStickEditorHeightTop, nullptr);
 
     if (savedStickEditorHeightBottom > 0)
         root.setProperty ("stickEditorHBottom", savedStickEditorHeightBottom, nullptr);
+
+    if (savedStickEditorWidthLeft > 0)
+        root.setProperty ("stickEditorWLeft", savedStickEditorWidthLeft, nullptr);
+
+    if (savedStickEditorWidthRight > 0)
+        root.setProperty ("stickEditorWRight", savedStickEditorWidthRight, nullptr);
 
     if (savedStickActive)
     {
@@ -693,6 +701,16 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
             root.setProperty ("stickRestoreY", rb.getY(),      nullptr);
             root.setProperty ("stickRestoreW", rb.getWidth(),  nullptr);
             root.setProperty ("stickRestoreH", rb.getHeight(), nullptr);
+        }
+        if (savedStickRestoreFullScreen)
+            root.setProperty ("stickRestoreFullScreen", true, nullptr);
+        const auto pfb = getSavedStickRestorePreFsBounds();
+        if (! pfb.isEmpty())
+        {
+            root.setProperty ("stickRestorePreFsX", pfb.getX(),      nullptr);
+            root.setProperty ("stickRestorePreFsY", pfb.getY(),      nullptr);
+            root.setProperty ("stickRestorePreFsW", pfb.getWidth(),  nullptr);
+            root.setProperty ("stickRestorePreFsH", pfb.getHeight(), nullptr);
         }
     }
 
@@ -991,13 +1009,17 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
 
     const bool hasAnyLayoutSlot = root.getChildWithName ("PBEQ_Layout").isValid()
                                || root.getChildWithName ("PBEQ_LayoutStickTop").isValid()
-                               || root.getChildWithName ("PBEQ_LayoutStickBottom").isValid();
+                               || root.getChildWithName ("PBEQ_LayoutStickBottom").isValid()
+                               || root.getChildWithName ("PBEQ_LayoutStickLeft").isValid()
+                               || root.getChildWithName ("PBEQ_LayoutStickRight").isValid();
 
     if (hasAnyLayoutSlot)
     {
         savedLayoutXml            = readLayoutSlot ("PBEQ_Layout");
         savedLayoutXmlStickTop    = readLayoutSlot ("PBEQ_LayoutStickTop");
         savedLayoutXmlStickBottom = readLayoutSlot ("PBEQ_LayoutStickBottom");
+        savedLayoutXmlStickLeft   = readLayoutSlot ("PBEQ_LayoutStickLeft");
+        savedLayoutXmlStickRight  = readLayoutSlot ("PBEQ_LayoutStickRight");
     }
 
     // 脱离态模块独立存档。
@@ -1036,14 +1058,27 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
     if (root.hasProperty ("stickActive"))
         savedStickActive = (bool) root.getProperty ("stickActive", false);
 
-    if (root.hasProperty ("stickBottom"))
-        savedStickBottom = (bool) root.getProperty ("stickBottom", false);
+    if (root.hasProperty ("stickEdge"))
+    {
+        const int raw = juce::jlimit (0, 3, (int) root.getProperty ("stickEdge", 0));
+        savedStickEdge = static_cast<StickEdge> (raw);
+    }
+    else if (root.hasProperty ("stickBottom"))
+    {
+        savedStickEdge = (bool) root.getProperty ("stickBottom", false) ? StickEdge::bottom : StickEdge::top;
+    }
 
     if (root.hasProperty ("stickEditorHTop"))
         savedStickEditorHeightTop = juce::jmax (0, (int) root.getProperty ("stickEditorHTop", 0));
 
     if (root.hasProperty ("stickEditorHBottom"))
         savedStickEditorHeightBottom = juce::jmax (0, (int) root.getProperty ("stickEditorHBottom", 0));
+
+    if (root.hasProperty ("stickEditorWLeft"))
+        savedStickEditorWidthLeft = juce::jmax (0, (int) root.getProperty ("stickEditorWLeft", 0));
+
+    if (root.hasProperty ("stickEditorWRight"))
+        savedStickEditorWidthRight = juce::jmax (0, (int) root.getProperty ("stickEditorWRight", 0));
 
     // 兼容早期存档：单值 stickEditorH → T/B 两侧共用
     if (root.hasProperty ("stickEditorH"))
@@ -1066,6 +1101,19 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
             (int) root.getProperty ("stickRestoreH", 0)
         });
     }
+
+    if (root.hasProperty ("stickRestoreFullScreen"))
+        savedStickRestoreFullScreen = (bool) root.getProperty ("stickRestoreFullScreen", false);
+
+    if (root.hasProperty ("stickRestorePreFsW") && root.hasProperty ("stickRestorePreFsH"))
+    {
+        setSavedStickRestorePreFsBounds ({
+            (int) root.getProperty ("stickRestorePreFsX", 0),
+            (int) root.getProperty ("stickRestorePreFsY", 0),
+            (int) root.getProperty ("stickRestorePreFsW", 0),
+            (int) root.getProperty ("stickRestorePreFsH", 0)
+        });
+    }
 }
 
 // ---- Phase E —— UI 布局字符串桥接 ----
@@ -1085,6 +1133,8 @@ juce::String Y2KmeterAudioProcessor::getSavedLayoutXml (LayoutSlot slot) const
     {
         case LayoutSlot::stickTop:    return savedLayoutXmlStickTop;
         case LayoutSlot::stickBottom: return savedLayoutXmlStickBottom;
+        case LayoutSlot::stickLeft:   return savedLayoutXmlStickLeft;
+        case LayoutSlot::stickRight:  return savedLayoutXmlStickRight;
         case LayoutSlot::normal:
         default:                      return savedLayoutXml;
     }
@@ -1096,6 +1146,8 @@ void Y2KmeterAudioProcessor::setSavedLayoutXml (LayoutSlot slot, const juce::Str
     {
         case LayoutSlot::stickTop:    savedLayoutXmlStickTop    = xml; break;
         case LayoutSlot::stickBottom: savedLayoutXmlStickBottom = xml; break;
+        case LayoutSlot::stickLeft:   savedLayoutXmlStickLeft   = xml; break;
+        case LayoutSlot::stickRight:  savedLayoutXmlStickRight  = xml; break;
         case LayoutSlot::normal:
         default:                      savedLayoutXml            = xml; break;
     }

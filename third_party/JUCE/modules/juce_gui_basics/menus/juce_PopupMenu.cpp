@@ -387,6 +387,16 @@ struct MenuWindow final : public Component
             addToDesktop (ComponentPeer::windowIsTemporary
                           | ComponentPeer::windowIgnoresKeyPresses
                           | lf.getMenuWindowFlags());
+
+            // Y2K patch：按宿主控件/父菜单的真实物理显示器锁定独立弹窗的坐标归属，
+            // 避免混合 DPI 多屏下逻辑坐标重叠导致菜单弹出位置或 parentArea 跳到错误屏。
+            const Component* anchorComp = (parent != nullptr) ? static_cast<const Component*> (parent)
+                                                              : options.getTargetComponent();
+            if (const auto* anchorDisp = Desktop::getInstance().getDisplays().getDisplayForComponent (anchorComp))
+            {
+                getProperties().set ("y2kAnchorMonitorPhysX", anchorDisp->topLeftPhysical.x);
+                getProperties().set ("y2kAnchorMonitorPhysY", anchorDisp->topLeftPhysical.y);
+            }
         }
 
         // Using a global mouse listener means that we get notifications about all mouse events.
@@ -855,7 +865,24 @@ struct MenuWindow final : public Component
         if (relativeTo != nullptr)
             targetPoint = relativeTo->localPointToGlobal (targetPoint);
 
-        auto* display = Desktop::getInstance().getDisplays().getDisplayForPoint (targetPoint * scaleFactor);
+        auto* display = [&]() -> const Displays::Display*
+        {
+            const auto& allDisplays = Desktop::getInstance().getDisplays();
+            if (getProperties().contains ("y2kAnchorMonitorPhysX")
+                && getProperties().contains ("y2kAnchorMonitorPhysY"))
+            {
+                const Point<int> anchorPhys ((int) getProperties()["y2kAnchorMonitorPhysX"],
+                                             (int) getProperties()["y2kAnchorMonitorPhysY"]);
+                for (const auto& d : allDisplays.displays)
+                    if (d.topLeftPhysical == anchorPhys)
+                        return &d;
+            }
+            const Component* anchorComp = (parent != nullptr) ? static_cast<const Component*> (parent)
+                                                              : options.getTargetComponent();
+            if (const auto* compDisp = allDisplays.getDisplayForComponent (anchorComp))
+                return compDisp;
+            return allDisplays.getDisplayForPoint (targetPoint * scaleFactor);
+        }();
         auto parentArea = display->userArea.getIntersection (display->safeAreaInsets.subtractedFrom (display->totalArea));
 
         // App-supplied override: allows menus to extend over desktop space that the

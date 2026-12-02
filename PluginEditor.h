@@ -237,6 +237,14 @@ public:
     void setChromeVisible (bool shouldBeVisible);
     bool hasAutoHideAnchorBottom() const noexcept { return hideAnchorKnown; }
     bool isAutoHideAnchorBottom() const noexcept { return hideAnchorBottom; }
+    bool isVerticalStickActive() const noexcept
+    {
+       #if JUCE_WINDOWS
+        return stickActive && Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge);
+       #else
+        return false;
+       #endif
+    }
 
     // 伪全屏（双击抬头 / 全屏预设）状态与"进入前"的窗口 bounds。
     //   退出时若正处于伪全屏，App 侧应当落盘进入全屏前的 bounds，
@@ -345,8 +353,8 @@ private:
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，paint 无需 #if 即可判断）
     bool isStickActive() const noexcept { return stickActive; }
 
-    // ---- 布局三槽（v2.8.5）----
-    // 当前活动槽：0 = 非 stick / 1 = stick 顶(T) / 2 = stick 底(B)。
+    // ---- 布局五槽（v2.8.5 / v3.5.6）----
+    // 当前活动槽：0 = 非 stick / 1 = stick 顶(T) / 2 = stick 底(B) / 3 = stick 左(L) / 4 = stick 右(R)。
     //   所有"保存当前布局"的调用都必须走 persistCurrentLayoutToProcessor()，
     //   否则 stick 期间的改动会写进非 stick 槽，把用户常驻布局污染掉。
     int  activeLayoutSlot() const noexcept;
@@ -358,37 +366,35 @@ private:
     void syncStickSessionFlagToProcessor();
 
 #if JUCE_WINDOWS
-    // ---- stick 模式（Windows 专属：AppBar 硬 stick 驻留）----
-    //   进入：备份当前布局 + 窗口 bounds → 切换 Horizontal Bar(T) → AppBar 驻留
+    // ---- stick 模式（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）----
+    //   进入：备份当前布局 + 窗口 bounds → 切到上次驻留边 → AppBar 驻留
     //         （SHAppBarMessage 缩小屏幕工作区，其他窗口被挤走）→ 隐藏最小化/置顶按钮
     //   退出：取消 AppBar → 恢复备份布局 + 窗口 bounds → 恢复按钮
-    //   T/B：在顶端（horizontalFull）/ 底端（horizontalBottom）之间切换
-    //   三槽：非 stick / stick 顶 / stick 底 各自独立保存，互不覆盖。
+    //   切边：通过四边菜单在 顶 / 底 / 左 / 右 之间切换，四槽各自独立保存布局与厚度。
     void enterStickMode();
     void exitStickMode();
-    void toggleStickTopBottom();
+    void setStickEdge (Y2KmeterAudioProcessor::StickEdge newEdge);
 
     // 启动时恢复上次的 stick 会话（窗口上屏后由 timerCallback 调用一次）。
     //   · 存档里有 stickActive=true 时，loadInitialModules 已先装载对应 stick 槽；
-    //     这里补做窗口高度 + AppBar 驻留 + 按钮组切换。
+    //     这里补做窗口几何 + AppBar 驻留 + 按钮组切换。
     void restoreSavedStickSession();
-    // 从存档加载指定 stick 槽（1=顶 / 2=底）；槽为空或解析失败返回 false。
+    // 从存档加载指定 stick 槽（1=顶 / 2=底 / 3=左 / 4=右）；槽为空或解析失败返回 false。
     bool loadSavedStickSlotLayout (int slot);
 
-    // 不重建模块布局，只把窗口搬到"屏幕宽 × 指定 Editor 高"并贴顶/贴底。
-    //   用于恢复存档槽（用户上次调好的条高）与启动恢复会话。
-    void applyStickBarGeometry (bool bottom, int targetEditorHeight);
+    // 不重建模块布局，只把窗口搬到指定边的条状几何（T/B=屏宽×高，L/R=宽×屏高）。
+    void applyStickBarGeometry (Y2KmeterAudioProcessor::StickEdge edge, int targetThickness);
+    // 按当前驻留边锁定固定轴（T/B 锁宽放高，L/R 锁高放宽）。
+    void applyStickResizeLocks();
 
-    // 存档用的 stick 高度：hide 态时折算回 show 态等效高度（与 chrome 展开一致）
-    int  stickEditorHeightForSave() const noexcept;
+    // 存档用的 stick 厚度（T/B 为 show 态等效高度；L/R 为当前宽度）。
+    int  stickEditorThicknessForSave() const noexcept;
 
     bool pendingStickRestore = false;   // 启动待恢复 stick 会话
-    bool pendingStickBottom  = false;   // 待恢复方向（false=T / true=B）
+    Y2KmeterAudioProcessor::StickEdge pendingStickEdge = Y2KmeterAudioProcessor::StickEdge::top;
 
-    // 驻留期间窗口高度被改变（用户拖拽底边）后，延时重新 SETPOS，
-    // 让系统工作区占位与窗口实际高度保持一致；否则会出现空档/压住其他窗口。
-    //   · 只比较物理高度，10Hz 调用开销可忽略；
-    //   · 需等高度稳定 ~200ms 再重排，避免拖拽过程中频繁 SETPOS。
+    // 驻留期间窗口厚度被改变（T/B 拖高度 / L/R 拖宽度）后，延时重新 SETPOS，
+    // 让系统工作区占位与窗口实际厚度保持一致；否则会出现空档/压住其他窗口。
     void updateStickDockGeometry();
 #endif
 
@@ -624,17 +630,17 @@ private:
     void notifyFloatingWindowsChanged();
 
 #if JUCE_WINDOWS
-    // ---- stick 模式状态（Windows 专属）----
-    bool                 stickSuspendedForTray_ = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
-    bool                 stickBottomAligned  = false;  // false=T(顶), true=B(底)
+    // ---- stick 模式状态（Windows 专属，支持顶/底/左/右四边）----
+    bool                              stickSuspendedForTray_ = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
+    Y2KmeterAudioProcessor::StickEdge stickEdge = Y2KmeterAudioProcessor::StickEdge::top;
     juce::ValueTree      stickBackupLayout;            // 进入 stick 前的模块布局备份
-    juce::Rectangle<int> stickBackupWindowBounds;       // 进入 stick 前的窗口 bounds 备份
-    // 进入 stick 前 constrainer 的 resizeLimits（退出时恢复宽度锁定）
-    int stickSavedMinW = 0, stickSavedMinH = 0, stickSavedMaxW = 0, stickSavedMaxH = 0;
-    // 驻留态窗口的物理高度（px）：当前已提交给 AppBar 的厚度 / 正在等待稳定的新高度
-    int stickDockedHeightPx  = 0;
-    int stickPendingHeightPx = 0;
-    int stickStableTicks     = 0;
+    juce::ValueTree      stickBackupHostWindowState;   // 进入 stick 前完整窗口几何/伪全屏快照
+    juce::Rectangle<int> stickBackupWindowBounds;      // 进入 stick 前的窗口 bounds 备份
+    bool                 stickBackupWasFullScreen = false; // 跨重启退出 stick 时的全屏还原标记
+    // 驻留态窗口的物理厚度（px）：T/B 为高度，L/R 为宽度
+    int stickDockedThicknessPx  = 0;
+    int stickPendingThicknessPx = 0;
+    int stickStableTicks        = 0;
     // AppBar 最终提交的物理矩形（px）；窗口若被 JUCE/系统挪走，timer 会据此搬回去
     juce::Rectangle<int> stickDockRectPx;
     // stick 期间把顶层 constrainer 的"最小可见量"清零：否则任何 setBoundsConstrained /
@@ -652,25 +658,12 @@ private:
     // 伪全屏状态（v2.5.8）
     //   · pseudoFullScreen: 当前是否处于"伪最大化"（用户 double-click 标题栏触发）
     //   · preFullScreenBounds: 进入前顶层窗口 bounds，用于退出时还原
-    //   · preFullScreenLockMin/Max*: 进入前 constrainer 的 resize limits，用于退出时还原
-    //     （与 layoutLocked 的 savedLock*字段独立，避免互相污染）
     bool                 pseudoFullScreen = false;
     juce::Rectangle<int> preFullScreenBounds;
     juce::Rectangle<int> preFullScreenRectPx;   // Windows：进入前的物理矩形（退出时优先用它还原）
     juce::Rectangle<int> pseudoFullScreenRectPx; // Windows：本次伪全屏提交的物理矩形（拓扑变化时用来判断是否需要重新贴合）
     juce::Rectangle<int> pseudoFullScreenWorkPx; // Windows：计算 pseudoFullScreenRectPx 时对应的原始 rcWork（避免稳态轮询重复查任务栏）
     int                  pseudoFullScreenEdgeCheckTicks = 0;
-    int                  preFullScreenMinW = 0, preFullScreenMinH = 0;
-    int                  preFullScreenMaxW = 0, preFullScreenMaxH = 0;
-    bool                 preFullScreenLimitsValid = false;
-
-    // 编辑器自身 constrainer 的进入前备份（v2.8.x 修复）：伪全屏若只放宽顶层窗口
-    //   constrainer、漏掉编辑器自己的 1600×1100，则后续任何编辑器级 setResizeLimits
-    //   都会把编辑器夹回 1600 宽，再经 ResizableWindow 的 resizeToFitContent 反噬
-    //   把窗口一并压小。进入伪全屏时同步放宽编辑器 constrainer，退出时还原。
-    int  preFullScreenEditorMinW = 0, preFullScreenEditorMinH = 0;
-    int  preFullScreenEditorMaxW = 0, preFullScreenEditorMaxH = 0;
-    bool preFullScreenEditorLimitsValid = false;
 
     // Windows 下强制关闭 Direct2D 渲染器的一次性 flag。
     //   背景：JUCE 8 默认在 Windows 上启用 Direct2D。VST3 DLL 被宿主
@@ -716,9 +709,25 @@ private:
     bool hideAnchorKnown = false;      // 上次进入 Hide 时的锚点方向已记录
     bool hideAnchorBottom = false;     // false=顶边锚定, true=底边锚定
 
-    // Hide 期间放宽 Editor 的最小高度（否则窗口收缩 chrome 高度后会被 limits 拉回）
-    bool hideLimitsSaved = false;
-    int  hideSavedMinW = 0, hideSavedMinH = 0, hideSavedMaxW = 0, hideSavedMaxH = 0;
+    // =====================================================================
+    // 统一窗口尺寸约束单一事实源（v3.5.6）：
+    //   · VST3 / AU 插件模式：恒定 50×50 .. 8192×8192
+    //   · Standalone Stick 吸附模式：T/B 锁宽放高（Show 120 / Hide 64 .. 65%屏高），
+    //     L/R 锁高放宽（240 .. 65%屏宽）
+    //   · Standalone 其余全部模式（所有预设 / 全屏磁贴预设 / 普通窗）：
+    //     统一为 Show 240×120 / Hide 240×64 .. 32768×32768，彻底消除不同预设下最小/最大尺寸漂移
+    // =====================================================================
+    static constexpr int kPluginMinW         = 50;
+    static constexpr int kPluginMinH         = 50;
+    static constexpr int kPluginMaxW         = 8192;
+    static constexpr int kPluginMaxH         = 8192;
+    static constexpr int kStandaloneMinW     = 240;
+    static constexpr int kStandaloneMinH     = 120;
+    static constexpr int kStandaloneMinHHide = 64;
+    static constexpr int kStandaloneMaxDim   = 32768;
+
+    void relaxWindowResizeLimits();
+    void syncWindowResizeLimits();
 
     // Hide 悬停检测：仅在 Hide 期间以 30Hz 轮询鼠标位置（无需任何 MouseListener）
     struct LambdaTimer : public juce::Timer

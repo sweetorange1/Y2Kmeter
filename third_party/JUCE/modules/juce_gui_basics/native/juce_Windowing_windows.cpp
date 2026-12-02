@@ -1582,6 +1582,20 @@ public:
             if (inDpiChange)
                 return convertLogicalScreenRectangleToPhysical (bounds, hwnd);
 
+            // Y2K patch（混合 DPI 逻辑坐标重叠防护）：
+            //   若组件（如 PopupMenu::MenuWindow）显式记录了宿主所在的真实物理显示器原点，
+            //   直接按该物理 Display 换算位置与尺寸，彻底避免逻辑重叠区导致
+            //   logicalToPhysical(bounds.getTopLeft()) 命中错误屏把弹窗甩偏。
+            if (component.getProperties().contains ("y2kAnchorMonitorPhysX")
+                && component.getProperties().contains ("y2kAnchorMonitorPhysY"))
+            {
+                const Point<int> anchorPhys ((int) component.getProperties()["y2kAnchorMonitorPhysX"],
+                                             (int) component.getProperties()["y2kAnchorMonitorPhysY"]);
+                for (const auto& d : Desktop::getInstance().getDisplays().displays)
+                    if (d.topLeftPhysical == anchorPhys)
+                        return Desktop::getInstance().getDisplays().logicalToPhysical (bounds, &d);
+            }
+
             return convertLogicalScreenRectangleToPhysical (bounds, hwnd)
                     .withPosition (Desktop::getInstance().getDisplays().logicalToPhysical (bounds.getTopLeft()));
         }());
@@ -5946,13 +5960,25 @@ static const Displays::Display* getCurrentDisplayFromScaleFactor (HWND hwnd)
         if (candidateDisplays.size() == 1)
             return candidateDisplays[0];
 
-        // Y2K patch：多块同缩放的屏之间改用【物理矩形交集】判定。
+        // Y2K patch：多块同缩放的屏之间优先用 Win32 MonitorFromWindow 物理原点精准匹配
+        //   （兼容 0×0 刚创建窗口与跨屏窗口），再用【物理矩形交集】兜底。
         //   原实现用 d->totalArea（逻辑）与 getTopLevelComponent()->getBounds()（逻辑）
         //   求交集，而这两者都来自同一张可能已被 updateToLogical() 算偏的逻辑表：
         //   混合 DPI 桌面上（尤其上下排布 / 多块屏共用同一缩放时）会选中错误的屏，
         //   于是后续 逻辑→物理 换算整体用错原点，表现为"窗口跳到另一块屏"。
-        //   物理矩形与 Displays::getDisplayForRect (..., isPhysical=true) 同构，
-        //   与逻辑表的原点是否算错无关。
+        if (auto mon = MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST))
+        {
+            MONITORINFO mi = {};
+            mi.cbSize = sizeof (mi);
+            if (GetMonitorInfo (mon, &mi) != FALSE)
+            {
+                const Point<int> monTopLeft ((int) mi.rcMonitor.left, (int) mi.rcMonitor.top);
+                for (auto* d : candidateDisplays)
+                    if (d->topLeftPhysical == monTopLeft)
+                        return d;
+            }
+        }
+
         const auto physicalBounds = D2DUtilities::toRectangle (getWindowScreenRect (hwnd));
 
         const Displays::Display* retVal = nullptr;
@@ -5978,6 +6004,38 @@ static const Displays::Display* getCurrentDisplayFromScaleFactor (HWND hwnd)
     }
 
     return Desktop::getInstance().getDisplays().getPrimaryDisplay();
+}
+
+const Displays::Display* Displays::getDisplayForComponent (const Component* comp) const noexcept
+{
+    if (comp == nullptr)
+        return nullptr;
+
+    if (auto* top = comp->getTopLevelComponent())
+    {
+        if (auto* peer = top->getPeer())
+        {
+            if (auto hwnd = reinterpret_cast<HWND> (peer->getNativeHandle()))
+            {
+                if (auto mon = MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST))
+                {
+                    MONITORINFO mi = {};
+                    mi.cbSize = sizeof (mi);
+                    if (GetMonitorInfo (mon, &mi) != FALSE)
+                    {
+                        const Point<int> topLeftPx ((int) mi.rcMonitor.left, (int) mi.rcMonitor.top);
+                        for (auto& d : displays)
+                            if (d.topLeftPhysical == topLeftPx)
+                                return &d;
+                    }
+                }
+            }
+        }
+
+        return getDisplayForRect (top->getScreenBounds());
+    }
+
+    return getDisplayForRect (comp->getScreenBounds());
 }
 
 //==============================================================================

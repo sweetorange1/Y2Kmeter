@@ -116,7 +116,7 @@ private:
 
     // Analysis & Style parameters
     OctaveRange octaveRange    = OctaveRange::full;
-    ColorMode   colorMode      = ColorMode::pitch;
+    ColorMode   colorMode      = ColorMode::theme;
     float       scrollSpeed    = 65.0f;  // px/sec
     float       sensitivity    = 1.0f;   // 0.4..2.4
     bool        polyphonic     = true;   // true = polyphonic chords, false = strict mono / 808
