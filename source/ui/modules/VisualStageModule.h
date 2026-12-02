@@ -60,6 +60,7 @@ protected:
 private:
     juce::Rectangle<int> canvasBounds() const;
     juce::Rectangle<int> canvasFromContent (juce::Rectangle<int> content) const;
+    void applyRandomCuratedPreset();
     void syncSubscriptions();
 
     void populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const;

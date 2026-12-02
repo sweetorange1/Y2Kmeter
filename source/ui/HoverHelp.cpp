@@ -248,14 +248,14 @@ namespace y2k::help
 
             case ModuleType::harmonicRoll:
                 return make (name,
-                    "Harmonic pitch, chord and sub-cent chromatic tuning visualizer.\n"
+                    "Real-time pitch transcription, chord readout and sub-cent chromatic tuner.\n"
                     "Uses 16384-pt harmonic matching, overtone cancellation and YIN sub-bass lock (works cleanly on piano, 808 bass and polyphonic chords).\n"
-                    "Switch Piano Roll / Chroma Wheel / Tuner or Mono-808 vs Polyphonic mode behind the gear button; hold canvas to freeze.");
+                    "Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default); hold canvas to freeze.");
 
             case ModuleType::visualStage:
                 return make (name,
-                    "All-in-one interactive audio-reactive visual playground.\n"
-                    "Switch between 4 visual scenes behind the gear button: Polar Radar (360-deg rings / sonar / 3D-4D wireframe), Retro Deck (Cassette / CD / Vinyl), Beat Matrix (Groove Ring / MPC Pads / Drum Roll), and Glyph Matrix (Flip-Dot / Cyber Rain / Bayer Glitch / Braille).\n"
+                    "All-in-one interactive audio-reactive visual playground (spawns with a random curated display mode).\n"
+                    "Switch scenes & sub-modes in the Scene tab and tweak reactivity & HUD in the Tuning tab: Polar Radar, Retro Deck, Beat Matrix, and Glyph Matrix.\n"
                     "Interactive: drag to orbit 3D wireframes or scratch media decks, click MPC pads, or ripple the glyph matrix.");
 
             default:

@@ -10,30 +10,21 @@
 #include "source/ui/HoldSlowMo.h"
 
 // ==========================================================
-// HarmonicRollModule -- Musical Pitch, Harmony & Tuning Visualizer
+// HarmonicRollModule ("Transcriber")
 //
 // Powered by y2k::harmonic::HarmonicPitchEngine (16384-pt Blackman-Harris FFT
 // + YIN CMNDF sub-bass lock + Klapuri iterative polyphonic harmonic subtraction).
 // Independent of toolbar FFT Size -- consumes continuous PCM from AnalyserHub::Oscilloscope.
 //
-// Three selectable views behind the gear drawer:
-//   1. Piano Roll   : Pixel-crisp vertical keyboard (A0..C7) + scrolling note
-//                     ribbons + live note/chord HUD + hover Hz ruler + hold freeze
-//   2. Chroma Wheel : 12-spoke Circle-of-Fifths mandala with harmonic constellation
-//                     polygon (single-note beacon vs multi-note chord geometry)
-//   3. Tuner        : Sub-cent chromatic strobe/LED bar (-50c..+50c) + pitch trace
+// Three independently toggleable sub-views (all 3 ON by default, same UX as PhaseModule):
+//   - Piano Roll   (itemRoll)  : Vertical keyboard (A0..C7) + scrolling note ribbons + chord badge
+//   - Chroma Wheel (itemWheel) : 12-spoke Circle-of-Fifths mandala + chord constellation
+//   - Tuner        (itemTuner) : Sub-cent chromatic LED strobe bar (-50c..+50c) + pitch trace
 // ==========================================================
 class HarmonicRollModule : public GlDirectModuleBase,
                            public AnalyserHub::FrameListener
 {
 public:
-    enum class ViewMode
-    {
-        pianoRoll   = 0,
-        chromaWheel = 1,
-        tuner       = 2
-    };
-
     enum class OctaveRange
     {
         full  = 0, // A0..C7 (76 semitones)
@@ -82,14 +73,28 @@ protected:
     juce::Rectangle<int> getChromaKeyCanvas() override { return canvasBounds(); }
 
 private:
+    struct PaneRects
+    {
+        juce::Rectangle<int> roll;
+        juce::Rectangle<int> wheel;
+        juce::Rectangle<int> tuner;
+        juce::Rectangle<int> divPrimary;   // Optional 1px divider between primary split
+        juce::Rectangle<int> divSecondary; // Optional 1px divider between secondary split
+    };
+
     juce::Rectangle<int> canvasBounds() const;
     juce::Rectangle<int> canvasFromContent (juce::Rectangle<int> content) const;
+    PaneRects computePaneRects (juce::Rectangle<int> canvas) const noexcept;
     void getVisibleMidiBounds (int& loMidi, int& hiMidi) const noexcept;
     void updateAnalysis (const AnalyserHub::FrameSnapshot& frame);
     void populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const;
-    void buildPianoRollVerts   (std::vector<float>& v, juce::Rectangle<int> canvas) const;
-    void buildChromaWheelVerts (std::vector<float>& v, juce::Rectangle<int> canvas) const;
-    void buildTunerVerts       (std::vector<float>& v, juce::Rectangle<int> canvas) const;
+    void buildPianoRollVerts   (std::vector<float>& v, juce::Rectangle<int> pane) const;
+    void buildChromaWheelVerts (std::vector<float>& v, juce::Rectangle<int> pane) const;
+    void buildTunerVerts       (std::vector<float>& v, juce::Rectangle<int> pane) const;
+
+    void paintRollOverlay  (juce::Graphics& g, juce::Rectangle<int> pane) const;
+    void paintWheelOverlay (juce::Graphics& g, juce::Rectangle<int> pane) const;
+    void paintTunerOverlay (juce::Graphics& g, juce::Rectangle<int> pane) const;
 
     juce::Colour noteColour (int midi, float energy01) const noexcept;
     static juce::String midiToName (int midi);
@@ -104,8 +109,12 @@ private:
     bool         hasOscCursor       = false;
     float        analysisTimerSec   = 0.0f;
 
-    // Parameters
-    ViewMode    viewMode       = ViewMode::pianoRoll;
+    // Sub-module visibility toggles (all 3 ON by default, matching PhaseModule pattern)
+    bool showRoll  = true;
+    bool showWheel = true;
+    bool showTuner = true;
+
+    // Analysis & Style parameters
     OctaveRange octaveRange    = OctaveRange::full;
     ColorMode   colorMode      = ColorMode::pitch;
     float       scrollSpeed    = 65.0f;  // px/sec

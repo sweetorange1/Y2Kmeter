@@ -4815,7 +4815,7 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Module Lab");
-    layoutPresetBox.addItem ("Lab: Harmonic + Visual Stage", (int) LayoutPreset::labShowcase);
+    layoutPresetBox.addItem ("Lab: Transcriber + Visual Stage", (int) LayoutPreset::labShowcase);
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
 }

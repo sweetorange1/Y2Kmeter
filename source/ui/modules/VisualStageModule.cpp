@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 namespace
 {
@@ -109,10 +110,114 @@ VisualStageModule::VisualStageModule (AnalyserHub& h)
     setControlPanelEnabled (true);
 
     polar.sonarGrid.assign ((size_t) (PolarState::kSonarSlots * PolarState::kSonarRings), 0.0f);
+    applyRandomCuratedPreset();
 
     hub.retain (AnalyserHub::Kind::Spectrum);
     syncSubscriptions();
     hub.addFrameListener (this);
+}
+
+void VisualStageModule::applyRandomCuratedPreset()
+{
+    // 16 curated flagship combinations spanning all 4 scenes & 14 sub-modes.
+    // Drawn from a thread-safe shuffle bag so consecutive "+ Visual Stage"
+    // spawns feel fresh, sensible, and never repeat back-to-back.
+    struct CuratedPreset
+    {
+        Scene scene;
+        int   subMode;
+        int   variant;   // polar: mirrorMode/wireShape, deck: spinMode, beat: beatClock, glyph: source
+        int   colorMode;
+        int   extra;     // polar Orbital barCountIdx (otherwise 0)
+    };
+
+    static constexpr CuratedPreset kCurated[] = {
+        // Polar Radar (6)
+        { Scene::polarRadar,  0, 0, 1, 2 }, // Orbital Ring: Mirrored, 64 bars, Dual Accent
+        { Scene::polarRadar,  0, 2, 3, 1 }, // Orbital Ring: Stereo L|R, 48 bars, Ice
+        { Scene::polarRadar,  1, 0, 4, 2 }, // Sonic Sonar: Phosphor
+        { Scene::polarRadar,  2, 0, 1, 2 }, // Wireframe 3D: Icosahedron, Dual Accent
+        { Scene::polarRadar,  2, 1, 3, 2 }, // Wireframe 3D: 4D Hypercube, Ice
+        { Scene::polarRadar,  3, 0, 2, 2 }, // Polar Wave: Heat
+        // Retro Deck (3)
+        { Scene::retroDeck,   0, 0, 1, 0 }, // Cassette: Classic Hardware, Audio Reactive
+        { Scene::retroDeck,   1, 0, 0, 0 }, // CD / MiniDisc: Theme, Audio Reactive
+        { Scene::retroDeck,   2, 0, 2, 0 }, // Vinyl: Cyber Neon, Audio Reactive
+        // Beat Matrix (3)
+        { Scene::beatMatrix,  0, 0, 0, 0 }, // Groove Ring: Auto BPM, 4-Band Split
+        { Scene::beatMatrix,  1, 0, 0, 0 }, // MPC Pads: 4-Band Split
+        { Scene::beatMatrix,  2, 0, 2, 0 }, // Drum Roll: Auto BPM, Cyber Dual
+        // Glyph Matrix (4)
+        { Scene::glyphMatrix, 0, 0, 2, 0 }, // Flip-Dot: Spectrum, Flip-Dot Gold
+        { Scene::glyphMatrix, 1, 0, 3, 0 }, // Cyber Rain: Phosphor Green
+        { Scene::glyphMatrix, 2, 1, 4, 0 }, // Bayer Glitch: Radial Ripple, Amber CRT
+        { Scene::glyphMatrix, 3, 2, 0, 0 }  // Braille Scope: Waveform, Theme
+    };
+
+    constexpr int kCount = (int) std::size (kCurated);
+
+    int pick = 0;
+    {
+        static std::mutex bagMutex;
+        static std::vector<int> bag;
+        static int lastPicked = -1;
+
+        std::lock_guard<std::mutex> lock (bagMutex);
+        if (bag.empty())
+        {
+            bag.resize ((size_t) kCount);
+            for (int i = 0; i < kCount; ++i)
+                bag[(size_t) i] = i;
+
+            auto& rng = juce::Random::getSystemRandom();
+            for (int i = kCount - 1; i > 0; --i)
+                std::swap (bag[(size_t) i], bag[(size_t) rng.nextInt (i + 1)]);
+
+            // Avoid repeating the previous bag's tail immediately
+            if (kCount > 1 && bag.back() == lastPicked)
+                std::swap (bag.back(), bag.front());
+        }
+        pick = bag.back();
+        bag.pop_back();
+        lastPicked = pick;
+    }
+
+    const auto& p = kCurated[juce::jlimit (0, kCount - 1, pick)];
+    scene = p.scene;
+    switch (scene)
+    {
+        case Scene::polarRadar:
+            polar.mode      = p.subMode;
+            polar.colorMode = p.colorMode;
+            if (p.subMode == 0)
+            {
+                polar.mirrorMode  = p.variant;
+                polar.barCountIdx = p.extra;
+            }
+            else if (p.subMode == 2)
+            {
+                polar.wireShape = p.variant;
+            }
+            break;
+
+        case Scene::retroDeck:
+            deck.carrier   = p.subMode;
+            deck.spinMode  = p.variant;
+            deck.colorMode = p.colorMode;
+            break;
+
+        case Scene::beatMatrix:
+            beat.style     = p.subMode;
+            beat.beatClock = p.variant;
+            beat.colorMode = p.colorMode;
+            break;
+
+        case Scene::glyphMatrix:
+            glyph.mode      = p.subMode;
+            glyph.source    = p.variant;
+            glyph.colorMode = p.colorMode;
+            break;
+    }
 }
 
 VisualStageModule::~VisualStageModule()
@@ -321,8 +426,8 @@ void VisualStageModule::updatePolar (const AnalyserHub::FrameSnapshot& frame)
         polar.bassPulse = 1.0f;
         polar.shockwaves[(size_t) polar.nextShockwave] = { 0.02f, 0.92f };
         polar.nextShockwave = (polar.nextShockwave + 1) % PolarState::kMaxShockwaves;
-        if (polar.glitchKick && bassDelta > 0.16f)
-            polar.glitchTimer = 0.13f;
+        if (polar.glitchKick && bassDelta > 0.12f)
+            polar.glitchTimer = 0.14f;
     }
     polar.bassPulse  *= std::exp (-dt * 8.5f);
     polar.glitchTimer = juce::jmax (0.0f, polar.glitchTimer - dt);
@@ -732,6 +837,15 @@ void VisualStageModule::buildPolarVerts (std::vector<float>& v, juce::Rectangle<
         const float coreR = baseR * (0.34f + polar.bassEnergy * 0.36f + polar.bassPulse * 0.14f);
         y2k::lab::appendClippedDisc (v, cx, cy, coreR, polar.sampleColor (0.15f, 0.28f + polar.bassEnergy * 0.35f), clip, 32);
         y2k::lab::appendClippedCircleOutline (v, cx, cy, coreR, 1.8f, polar.sampleColor (0.85f, 0.90f), clip, 36);
+        if (polar.glitchKick && polar.glitchTimer > 0.0f)
+        {
+            const float gs = (polar.glitchTimer / 0.14f) * 6.5f * std::sin (polar.phaseAngle * 23.0f);
+            if (std::abs (gs) > 0.6f)
+            {
+                y2k::lab::appendClippedCircleOutline (v, cx + gs, cy, baseR, 1.4f, y2k::lab::primaryAccent().withAlpha (0.50f), clip, 48);
+                y2k::lab::appendClippedCircleOutline (v, cx - gs, cy, baseR, 1.4f, y2k::lab::secondaryAccent().withAlpha (0.50f), clip, 48);
+            }
+        }
 
         const float wArc = juce::jlimit (0.08f, 1.0f, polar.stereoWidth) * y2k::lab::kPi * 0.85f;
         y2k::lab::appendClippedRingArc (v, cx, cy, baseR * 0.78f, baseR * 0.86f,
@@ -817,6 +931,17 @@ void VisualStageModule::buildPolarVerts (std::vector<float>& v, juce::Rectangle<
                                             1, c.withMultipliedAlpha (0.4f), c, clip);
         }
         const auto needleCol = PinkXP::Craft::adaptiveNeonCore (polar.sampleColor (0.95f, 1.0f), 0.55f);
+        if (polar.glitchKick && polar.glitchTimer > 0.0f)
+        {
+            const float gAmt = polar.glitchTimer / 0.14f;
+            const float gs = gAmt * 0.085f * std::sin (polar.phaseAngle * 23.0f);
+            y2k::lab::appendClippedLine (v, cx, cy, cx + std::cos (sweepA + gs) * maxR, cy + std::sin (sweepA + gs) * maxR,
+                                         1.2f, y2k::lab::primaryAccent().withAlpha (0.55f * gAmt), clip);
+            y2k::lab::appendClippedLine (v, cx, cy, cx + std::cos (sweepA - gs) * maxR, cy + std::sin (sweepA - gs) * maxR,
+                                         1.2f, y2k::lab::secondaryAccent().withAlpha (0.55f * gAmt), clip);
+            y2k::lab::appendClippedCircleOutline (v, cx, cy, maxR * (0.25f + (1.0f - gAmt) * 0.72f), 1.4f,
+                                                  needleCol.withAlpha (0.50f * gAmt), clip, 48);
+        }
         y2k::lab::appendSkinLine (v, cx, cy, cx + std::cos (sweepA) * maxR, cy + std::sin (sweepA) * maxR, 1.6f, needleCol, clip, true);
         y2k::lab::appendClippedDisc (v, cx, cy, 4.0f + polar.bassPulse * 2.5f, needleCol, clip, 14);
     }
@@ -939,7 +1064,7 @@ void VisualStageModule::buildPolarVerts (std::vector<float>& v, juce::Rectangle<
                                             y2k::lab::makeColorVert (proj[(size_t) f[2]].x, proj[(size_t) f[2]].y, fc), clip);
             }
         }
-        const float gs = (polar.glitchKick && polar.glitchTimer > 0.0f) ? (polar.glitchTimer / 0.13f) * 8.0f * std::sin (polar.phaseAngle * 23.0f) : 0.0f;
+        const float gs = (polar.glitchKick && polar.glitchTimer > 0.0f) ? (polar.glitchTimer / 0.14f) * 8.0f * std::sin (polar.phaseAngle * 23.0f) : 0.0f;
         if (std::abs (gs) > 0.8f)
         {
             const auto gA = y2k::lab::primaryAccent().withAlpha (0.45f), gB = y2k::lab::secondaryAccent().withAlpha (0.45f);
@@ -992,6 +1117,21 @@ void VisualStageModule::buildPolarVerts (std::vector<float>& v, juce::Rectangle<
                                         y2k::lab::makeColorVert (ptsR[(size_t) i].x, ptsR[(size_t) i].y, cR), clip);
             y2k::lab::appendSkinLine (v, ptsR[(size_t) i].x, ptsR[(size_t) i].y, ptsR[(size_t) j].x, ptsR[(size_t) j].y, 1.0f, polar.sampleColor (0.25f + 0.5f * u, 0.72f), clip, false);
             y2k::lab::appendSkinLine (v, ptsL[(size_t) i].x, ptsL[(size_t) i].y, ptsL[(size_t) j].x, ptsL[(size_t) j].y, 1.55f, PinkXP::Craft::adaptiveNeonCore (polar.sampleColor (u, 0.96f), 0.35f), clip, true);
+        }
+        if (polar.glitchKick && polar.glitchTimer > 0.0f)
+        {
+            const float gs = (polar.glitchTimer / 0.14f) * 6.5f * std::sin (polar.phaseAngle * 23.0f);
+            if (std::abs (gs) > 0.6f)
+            {
+                const auto gA = y2k::lab::primaryAccent().withAlpha (0.45f);
+                const auto gB = y2k::lab::secondaryAccent().withAlpha (0.45f);
+                for (int i = 0; i < 128; i += 2)
+                {
+                    const int j = (i + 2) % 128;
+                    y2k::lab::appendClippedLine (v, ptsL[(size_t) i].x + gs, ptsL[(size_t) i].y, ptsL[(size_t) j].x + gs, ptsL[(size_t) j].y, 0.9f, gA, clip);
+                    y2k::lab::appendClippedLine (v, ptsL[(size_t) i].x - gs, ptsL[(size_t) i].y, ptsL[(size_t) j].x - gs, ptsL[(size_t) j].y, 0.9f, gB, clip);
+                }
+            }
         }
         y2k::lab::appendClippedDisc (v, cx, cy, maxR * (0.10f + polar.bassEnergy * 0.14f), polar.sampleColor (0.85f, 0.78f), clip, 24);
     }
@@ -1281,6 +1421,11 @@ void VisualStageModule::buildBeatVerts (std::vector<float>& v, juce::Rectangle<i
                 y2k::lab::appendClippedBorder (v, padR, lit > 0.25f ? 2.2f : 1.5f, rimCol, clip);
             }
         }
+        if (beat.showFlash && beat.bandFlash[0] > 0.05f)
+        {
+            const auto kc = beat.bandColour (0, beat.bandFlash[0] * 0.65f);
+            y2k::lab::appendClippedBorder (v, clip.reduced (2.0f), 2.0f + beat.bandFlash[0] * 1.5f, kc, clip);
+        }
     }
     else // Drum Roll
     {
@@ -1295,13 +1440,14 @@ void VisualStageModule::buildBeatVerts (std::vector<float>& v, juce::Rectangle<i
             const float y0 = clip.getY() + pad + (float) visRow * (laneH + laneGap);
             const auto laneR = juce::Rectangle<float> (plotX, y0, plotW, laneH);
             const auto baseCol = beat.bandColour (b, 1.0f);
+            const float flashAmt = beat.showFlash ? beat.bandFlash[(size_t) b] : 0.0f;
             if (! chromaKey)
             {
-                y2k::lab::appendClippedQuad (v, laneR, clip, baseCol.withAlpha (dark ? 0.07f : 0.05f));
-                y2k::lab::appendClippedBorder (v, laneR, 1.0f, baseCol.withAlpha (0.28f), clip);
+                y2k::lab::appendClippedQuad (v, laneR, clip, baseCol.withAlpha ((dark ? 0.07f : 0.05f) + flashAmt * 0.14f));
+                y2k::lab::appendClippedBorder (v, laneR, 1.0f + flashAmt * 0.9f, baseCol.withAlpha (0.28f + flashAmt * 0.60f), clip);
             }
             if (beat.showLabels)
-                y2k::lab::appendClippedQuad (v, { clip.getX() + pad, y0 + 2.f, 5.f, laneH - 4.f }, clip, baseCol.withAlpha (0.22f + 0.78f * beat.bandFlash[(size_t) b]));
+                y2k::lab::appendClippedQuad (v, { clip.getX() + pad, y0 + 2.f, 5.f, laneH - 4.f }, clip, baseCol.withAlpha (0.22f + 0.78f * flashAmt));
             for (int i = 0; i < BeatState::kRollHistory; ++i)
             {
                 const int rIdx = (beat.rollWrite + i) % BeatState::kRollHistory;
@@ -1340,9 +1486,16 @@ void VisualStageModule::buildGlyphVerts (std::vector<float>& v, juce::Rectangle<
         {
             const float cy = clip.getY() + pad + ((float) r + 0.5f) * ch;
             const float vn = 1.0f - ((float) r + 0.5f) / (float) glyph.gridRows;
+            float rowShift = 0.0f;
+            if (glyph.glitchBurst > 0.14f)
+            {
+                const uint32_t rh = fastHash ((uint32_t) r ^ (glyph.frameHash & 0xFFu));
+                if ((rh % 6u) == 0u)
+                    rowShift = (((rh & 8u) != 0u) ? 1.f : -1.f) * glyph.glitchBurst * cw * 1.15f;
+            }
             for (int c = 0; c < glyph.gridCols; ++c)
             {
-                const float cx = clip.getX() + pad + ((float) c + 0.5f) * cw;
+                const float cx = clip.getX() + pad + ((float) c + 0.5f) * cw + rowShift;
                 const float st = glyph.flipState[(size_t) (r * glyph.gridCols + c)];
                 if (! chromaKey && glyph.showGrid)
                     y2k::lab::appendClippedQuad (v, { cx - dotR, cy - dotR, dotR * 2.f, dotR * 2.f }, clip, slotCol);
@@ -1470,13 +1623,20 @@ void VisualStageModule::buildGlyphVerts (std::vector<float>& v, juce::Rectangle<
                 else if (glyph.source == 2) { lit = (std::abs (vn - wY) <= 0.045f + glyph.bassEnergy * 0.03f); colT = 0.5f + std::abs (vn - 0.5f); }
                 else { const float p = glyph.evaluatePattern01 (un, vn); lit = (p >= 0.36f); colT = p; }
                 const float y = clip.getY() + pad + (float) (sr / 4) * ch + (float) (sr % 4) * subH + (subH - dotH) * 0.5f;
+                float gx = 0.0f;
+                if (glyph.glitchBurst > 0.14f)
+                {
+                    const uint32_t rh = fastHash ((uint32_t) (sr / 4) ^ (glyph.frameHash & 0xFFu));
+                    if ((rh % 6u) == 0u)
+                        gx = (((rh & 8u) != 0u) ? 1.f : -1.f) * glyph.glitchBurst * cw * 0.9f;
+                }
                 if (! lit)
                 {
                     if (! chromaKey && glyph.showGrid && (sr % 2 == 0))
                         y2k::lab::appendClippedQuad (v, { x, y, dotW, dotH }, clip, unlit);
                     continue;
                 }
-                y2k::lab::appendClippedQuad (v, { x, y, dotW, dotH }, clip, glyph.sampleColor (colT, 0.96f));
+                y2k::lab::appendClippedQuad (v, { x + gx, y, dotW, dotH }, clip, glyph.sampleColor (colT, 0.96f));
             }
         }
     }
@@ -1733,6 +1893,14 @@ void VisualStageModule::mouseUp (const juce::MouseEvent& e)
 // ==========================================================
 void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
+    auto isPolar = [this] { return scene == Scene::polarRadar; };
+    auto isDeck  = [this] { return scene == Scene::retroDeck; };
+    auto isBeat  = [this] { return scene == Scene::beatMatrix; };
+    auto isGlyph = [this] { return scene == Scene::glyphMatrix; };
+
+    // =========================================================================
+    // Tab 1: Scene  (3..5 rows in every sub-mode; never collapses or jumps)
+    // =========================================================================
     out.push_back (ParamDef::choice ("scene", "Visual scene",
                                      { "Polar Radar", "Retro Deck", "Beat Matrix", "Glyph Matrix" },
                                      y2k::help::make ("Visual scene",
@@ -1743,110 +1911,117 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                                                       "Glyph Matrix: flip-dot board, cyber rain, Bayer glitch, Braille."))
                        .in ("Scene"));
 
-    // ---- Polar Radar params ----
-    auto isPolar = [this] { return scene == Scene::polarRadar; };
+    // Polar Radar -> Scene
     out.push_back (ParamDef::choice ("polar_mode", "Visual mode",
                                      { "Orbital Ring", "Sonic Sonar", "Wireframe 3D", "Polar Wave" },
                                      y2k::help::make ("Visual mode", "Switch polar geometry mode."))
-                       .in ("Polar Radar").when (isPolar));
+                       .in ("Scene").when (isPolar));
     out.push_back (ParamDef::choice ("polar_wireShape", "3D geometry",
                                      { "Icosahedron", "4D Hypercube", "Cyber Torus", "Octa-Core" },
                                      y2k::help::make ("3D geometry", "Select the 3D/4D wireframe polyhedron."))
-                       .in ("Polar Radar").when ([this] { return scene == Scene::polarRadar && polar.mode == 2; }));
+                       .in ("Scene").when ([this] { return scene == Scene::polarRadar && polar.mode == 2; }));
     out.push_back (ParamDef::choice ("polar_mirror", "Symmetry",
                                      { "Mirrored", "Full 360", "Stereo L|R" },
                                      y2k::help::make ("Symmetry", "How spectrum bars wrap around the ring."))
-                       .in ("Polar Radar").when ([this] { return scene == Scene::polarRadar && polar.mode == 0; }));
+                       .in ("Scene").when ([this] { return scene == Scene::polarRadar && polar.mode == 0; }));
     out.push_back (ParamDef::choice ("polar_bars", "Resolution", { "32", "48", "64", "96" },
                                      y2k::help::make ("Resolution", "Number of frequency spokes."))
-                       .in ("Polar Radar").when ([this] { return scene == Scene::polarRadar && polar.mode == 0; }));
+                       .in ("Scene").when ([this] { return scene == Scene::polarRadar && polar.mode == 0; }));
     out.push_back (ParamDef::choice ("polar_color", "Colour mode", { "Theme", "Dual Accent", "Heat", "Ice", "Phosphor" },
                                      y2k::help::make ("Colour mode", "Color palette for rings, radar, and wireframe."))
-                       .in ("Polar Radar").when (isPolar));
-    out.push_back (ParamDef::slider ("polar_speed", "Motion speed", 0.0, 2.0, 0.05, "x",
-                                     y2k::help::make ("Motion speed", "Controls orbit spin, sonar RPM, and 3D rotation speed."))
-                       .in ("Polar Radar").when (isPolar));
-    out.push_back (ParamDef::slider ("polar_react", "Reactivity", 0.4, 2.4, 0.05, "x",
-                                     y2k::help::make ("Reactivity", "Audio responsiveness and amplitude gain."))
-                       .in ("Polar Radar").when (isPolar));
-    out.push_back (ParamDef::toggle ("polar_glitch", "Glitch kick",
-                                     y2k::help::make ("Glitch kick", "Adds chromatic split impulse on heavy bass transients."))
-                       .in ("Polar Radar").when ([this] { return scene == Scene::polarRadar && polar.mode == 2; }));
-    out.push_back (ParamDef::toggle ("polar_reticle", "Polar reticle",
-                                     y2k::help::make ("Polar reticle", "Shows radar rings, ticks, and mode HUD tag."))
-                       .in ("Polar Radar").when (isPolar));
+                       .in ("Scene").when (isPolar));
 
-    // ---- Retro Deck params ----
-    auto isDeck = [this] { return scene == Scene::retroDeck; };
+    // Retro Deck -> Scene
     out.push_back (ParamDef::choice ("deck_carrier", "Media carrier", { "Cassette", "CD / MiniDisc", "Vinyl" },
                                      y2k::help::make ("Media carrier", "Choose Cassette, CD/MiniDisc, or Vinyl. Drag to scratch!"))
-                       .in ("Retro Deck").when (isDeck));
+                       .in ("Scene").when (isDeck));
     out.push_back (ParamDef::choice ("deck_spin", "Spin behaviour", { "Audio Reactive", "Constant", "BPM Synced" },
                                      y2k::help::make ("Spin behaviour", "Audio Reactive coasts on silence; BPM Synced follows tempo."))
-                       .in ("Retro Deck").when (isDeck));
+                       .in ("Scene").when (isDeck));
     out.push_back (ParamDef::choice ("deck_color", "Deck finish", { "Theme", "Classic Hardware", "Cyber Neon" },
                                      y2k::help::make ("Deck finish", "Match Y2K theme, classic hardware, or cyber finish."))
-                       .in ("Retro Deck").when (isDeck));
-    out.push_back (ParamDef::slider ("deck_bass", "Bass punch", 0.0, 1.0, 0.05, "",
-                                     y2k::help::make ("Bass punch", "Physical kick wobble and spindle torque impulse."))
-                       .in ("Retro Deck").when (isDeck));
-    out.push_back (ParamDef::toggle ("deck_wave", "Tape waveform",
-                                     y2k::help::make ("Tape waveform", "Vibrates the magnetic tape ribbon inside the head bay."))
-                       .in ("Retro Deck").when ([this] { return scene == Scene::retroDeck && deck.carrier == 0; }));
-    out.push_back (ParamDef::toggle ("deck_counter", "Tape counter",
-                                     y2k::help::make ("Tape counter", "Displays the 4-digit mechanical transport counter."))
-                       .in ("Retro Deck").when (isDeck));
-    out.push_back (ParamDef::toggle ("deck_label", "Deck label",
-                                     y2k::help::make ("Deck label", "Displays retro hardware format badge."))
-                       .in ("Retro Deck").when (isDeck));
+                       .in ("Scene").when (isDeck));
 
-    // ---- Beat Matrix params ----
-    auto isBeat = [this] { return scene == Scene::beatMatrix; };
+    // Beat Matrix -> Scene
     out.push_back (ParamDef::choice ("beat_style", "Visual style", { "Groove Ring", "MPC Pads", "Drum Roll" },
                                      y2k::help::make ("Visual style", "16-step groove mandala, 4x4 MPC pads, or 4-lane seismograph."))
-                       .in ("Beat Matrix").when (isBeat));
+                       .in ("Scene").when (isBeat));
+    out.push_back (ParamDef::choice ("beat_clock", "Beat clock", { "Auto BPM", "Fixed 120", "2-Bar Slow" },
+                                     y2k::help::make ("Beat clock", "Controls how Groove Ring and Drum Roll lock to detected BPM."))
+                       .in ("Scene").when ([this] { return scene == Scene::beatMatrix && beat.style != 1; }));
     out.push_back (ParamDef::choice ("beat_color", "Colour mode", { "4-Band Split", "Theme", "Cyber Dual" },
                                      y2k::help::make ("Colour mode", "Distinct color per drum band, theme ramp, or cyber dual."))
-                       .in ("Beat Matrix").when (isBeat));
-    out.push_back (ParamDef::choice ("beat_clock", "Beat clock", { "Auto BPM", "Fixed 120", "2-Bar Slow" },
-                                     y2k::help::make ("Beat clock", "Controls how the Groove Ring locks to detected BPM."))
-                       .in ("Beat Matrix").when ([this] { return scene == Scene::beatMatrix && beat.style != 1; }));
-    out.push_back (ParamDef::slider ("beat_sens", "Transient sens", 0.4, 2.4, 0.05, "x",
-                                     y2k::help::make ("Transient sens", "Adjusts percussive onset detection sensitivity."))
-                       .in ("Beat Matrix").when (isBeat));
-    out.push_back (ParamDef::slider ("beat_decay", "Decay speed", 0.4, 2.4, 0.05, "x",
-                                     y2k::help::make ("Decay speed", "Controls how fast hit glows and ring patterns fade."))
-                       .in ("Beat Matrix").when (isBeat));
-    out.push_back (ParamDef::toggle ("beat_labels", "Band labels",
-                                     y2k::help::make ("Band labels", "Shows KICK / SNARE / CLAP / HAT tags and BPM counter."))
-                       .in ("Beat Matrix").when (isBeat));
-    out.push_back (ParamDef::toggle ("beat_flash", "Kick pulse",
-                                     y2k::help::make ("Kick pulse", "Pulses the center hub ring on every detected kick."))
-                       .in ("Beat Matrix").when ([this] { return scene == Scene::beatMatrix && beat.style == 0; }));
+                       .in ("Scene").when (isBeat));
 
-    // ---- Glyph Matrix params ----
-    auto isGlyph = [this] { return scene == Scene::glyphMatrix; };
+    // Glyph Matrix -> Scene
     out.push_back (ParamDef::choice ("glyph_mode", "Display mode", { "Flip-Dot", "Cyber Rain", "Bayer Glitch", "Braille Scope" },
                                      y2k::help::make ("Display mode", "Electromechanical flip-dots, cyber rain, Bayer glitch, or Braille."))
-                       .in ("Glyph Matrix").when (isGlyph));
+                       .in ("Scene").when (isGlyph));
     out.push_back (ParamDef::choice ("glyph_source", "Signal pattern", { "Spectrum", "Radial Ripple", "Waveform", "Interference" },
                                      y2k::help::make ("Signal pattern", "Audio pattern driving the matrix."))
-                       .in ("Glyph Matrix").when ([this] { return scene == Scene::glyphMatrix && glyph.mode != 1; }));
+                       .in ("Scene").when ([this] { return scene == Scene::glyphMatrix && glyph.mode != 1; }));
     out.push_back (ParamDef::choice ("glyph_color", "Colour mode", { "Theme", "Dual Accent", "Flip-Dot Gold", "Phosphor Green", "Amber CRT", "GameBoy DMG" },
                                      y2k::help::make ("Colour mode", "Theme sync or retro hardware display palettes."))
-                       .in ("Glyph Matrix").when (isGlyph));
+                       .in ("Scene").when (isGlyph));
+
+    // =========================================================================
+    // Tab 2: Tuning (3..4 rows in every sub-mode; total rows always 7..9 > 6)
+    // =========================================================================
+    // Polar Radar -> Tuning
+    out.push_back (ParamDef::slider ("polar_speed", "Motion speed", 0.0, 2.0, 0.05, "x",
+                                     y2k::help::make ("Motion speed", "Controls orbit spin, sonar RPM, and 3D rotation speed."))
+                       .in ("Tuning").when (isPolar));
+    out.push_back (ParamDef::slider ("polar_react", "Reactivity", 0.4, 2.4, 0.05, "x",
+                                     y2k::help::make ("Reactivity", "Audio responsiveness and amplitude gain."))
+                       .in ("Tuning").when (isPolar));
+    out.push_back (ParamDef::toggle ("polar_glitch", "Glitch kick",
+                                     y2k::help::make ("Glitch kick", "Adds chromatic split impulse on heavy bass transients."))
+                       .in ("Tuning").when (isPolar));
+    out.push_back (ParamDef::toggle ("polar_reticle", "Polar reticle",
+                                     y2k::help::make ("Polar reticle", "Shows radar rings, ticks, and mode HUD tag."))
+                       .in ("Tuning").when (isPolar));
+
+    // Retro Deck -> Tuning
+    out.push_back (ParamDef::slider ("deck_bass", "Bass punch", 0.0, 1.0, 0.05, "",
+                                     y2k::help::make ("Bass punch", "Physical kick wobble and spindle torque impulse."))
+                       .in ("Tuning").when (isDeck));
+    out.push_back (ParamDef::toggle ("deck_wave", "Tape waveform",
+                                     y2k::help::make ("Tape waveform", "Vibrates the magnetic tape ribbon inside the head bay."))
+                       .in ("Tuning").when ([this] { return scene == Scene::retroDeck && deck.carrier == 0; }));
+    out.push_back (ParamDef::toggle ("deck_counter", "Tape counter",
+                                     y2k::help::make ("Tape counter", "Displays the 4-digit mechanical transport counter."))
+                       .in ("Tuning").when (isDeck));
+    out.push_back (ParamDef::toggle ("deck_label", "Deck label",
+                                     y2k::help::make ("Deck label", "Displays retro hardware format badge."))
+                       .in ("Tuning").when (isDeck));
+
+    // Beat Matrix -> Tuning
+    out.push_back (ParamDef::slider ("beat_sens", "Transient sens", 0.4, 2.4, 0.05, "x",
+                                     y2k::help::make ("Transient sens", "Adjusts percussive onset detection sensitivity."))
+                       .in ("Tuning").when (isBeat));
+    out.push_back (ParamDef::slider ("beat_decay", "Decay speed", 0.4, 2.4, 0.05, "x",
+                                     y2k::help::make ("Decay speed", "Controls how fast hit glows and ring patterns fade."))
+                       .in ("Tuning").when (isBeat));
+    out.push_back (ParamDef::toggle ("beat_flash", "Kick pulse",
+                                     y2k::help::make ("Kick pulse", "Pulses the hub ring, pad bank frame, or lane highlight on drum transients."))
+                       .in ("Tuning").when (isBeat));
+    out.push_back (ParamDef::toggle ("beat_labels", "Band labels",
+                                     y2k::help::make ("Band labels", "Shows KICK / SNARE / CLAP / HAT tags and BPM counter."))
+                       .in ("Tuning").when (isBeat));
+
+    // Glyph Matrix -> Tuning
     out.push_back (ParamDef::slider ("glyph_cell", "Cell size", 7.0, 20.0, 1.0, " px",
                                      y2k::help::make ("Cell size", "Controls dot/glyph pitch density."))
-                       .in ("Glyph Matrix").when (isGlyph));
-    out.push_back (ParamDef::slider ("glyph_glitch", "Glitch intensity", 0.0, 1.0, 0.05, "",
-                                     y2k::help::make ("Glitch intensity", "VHS sync-tear triggered on bass transients."))
-                       .in ("Glyph Matrix").when ([this] { return scene == Scene::glyphMatrix && (glyph.mode == 1 || glyph.mode == 2); }));
+                       .in ("Tuning").when (isGlyph));
     out.push_back (ParamDef::slider ("glyph_speed", "Animation speed", 0.3, 2.4, 0.05, "x",
                                      y2k::help::make ("Animation speed", "Controls flip speed, rain drop rate, and wave motion."))
-                       .in ("Glyph Matrix").when (isGlyph));
+                       .in ("Tuning").when (isGlyph));
+    out.push_back (ParamDef::slider ("glyph_glitch", "Glitch intensity", 0.0, 1.0, 0.05, "",
+                                     y2k::help::make ("Glitch intensity", "VHS sync-tear and row jitter triggered on bass transients."))
+                       .in ("Tuning").when (isGlyph));
     out.push_back (ParamDef::toggle ("glyph_grid", "Matrix grid",
                                      y2k::help::make ("Matrix grid", "Shows recessed dot slots, unlit dots, and mode badge."))
-                       .in ("Glyph Matrix").when (isGlyph));
+                       .in ("Tuning").when (isGlyph));
 }
 
 double VisualStageModule::getParamValue (const juce::String& id) const
