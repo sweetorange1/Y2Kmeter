@@ -309,16 +309,20 @@ void runUnitTests()
     check (foundColorMap, "colorMap param present");
     check (! foundOldOledTint, "legacy oledTint/colorMode params removed from drawer");
 
-    // 6. Save/restore roundtrip
+    // 6. Save/restore roundtrip (including framework "state" tag required by ModuleWorkspace)
     mod.applyStylePreset (WovenScopeModule::StylePreset::cyberLoom, false);
     mod.setColorMap (WovenScopeModule::ColorMap::viridis);
+    mod.setSplitRatio (0.63f);
     const auto saved = mod.saveModuleSpecificState();
+    check (saved.hasType ("state"), "saveModuleSpecificState() must use framework 'state' ValueTree tag");
+    check (saved.getProperty ("splitRatio").isDouble(), "float state properties should serialize as double");
     TestWovenScope restored (hub);
     restored.restoreModuleSpecificState (saved);
     check (restored.getColorMap() == WovenScopeModule::ColorMap::viridis, "roundtrip preserves ColorMap::viridis");
     check (restored.getStylePreset() == WovenScopeModule::StylePreset::custom, "roundtrip preserves Custom preset");
     check (restored.getSeamStyle() == WovenScopeModule::SeamStyle::loomHead, "roundtrip preserves Loom Head");
     check (restored.getLayerSlot (0).mode == WovenScopeModule::LayerMode::band, "roundtrip preserves Band layer");
+    check (std::abs (restored.getParamValue ("splitRatio") - 0.63) < 0.001, "roundtrip preserves splitRatio");
 
     // 7. Legacy state migration (old colorMode + oledTint + stylePreset)
     {
