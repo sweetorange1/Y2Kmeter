@@ -77,12 +77,9 @@ enum class ModuleType
     // 编织示波器（一体式滚动波形历史 + 可叠加多股编织示波器）
     wovenScope,
 
-    // Experimental Module Lab candidates (v3.5.x branch exp/new-modules-lab)
+    // Experimental Module Lab candidates (branch exp/new-modules-lab)
     harmonicRoll,   // 27: Musical pitch piano roll / Circle of Fifths chroma wheel / tuner
-    polarRadar,     // 28: 360-deg orbital spectrum / sonar / 3D wireframe core / polar wave
-    retroDeck,      // 29: Interactive Y2K cassette / CD-MiniDisc / vinyl deck
-    beatMatrix,     // 30: 16-step groove ring / 4x4 MPC drum pads / 4-lane transient roll
-    glyphMatrix     // 31: Flip-dot board / cyber glyph rain / Bayer 4x4 glitch / Braille scope
+    visualStage     // 28: Unified multi-scene visual playground (Polar / Deck / Beat / Glyph)
 };
 
 juce::String getModuleDisplayName(ModuleType t);

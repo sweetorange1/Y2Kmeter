@@ -325,10 +325,7 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::utility:           return "utility";
         case ModuleType::wovenScope:        return "woven_scope";
         case ModuleType::harmonicRoll:      return "harmonic_roll";
-        case ModuleType::polarRadar:        return "polar_radar";
-        case ModuleType::retroDeck:         return "retro_deck";
-        case ModuleType::beatMatrix:        return "beat_matrix";
-        case ModuleType::glyphMatrix:       return "glyph_matrix";
+        case ModuleType::visualStage:       return "visual_stage";
     }
 
     return "unknown";
@@ -369,10 +366,12 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "utility",           ModuleType::utility },
         { "woven_scope",       ModuleType::wovenScope },
         { "harmonic_roll",     ModuleType::harmonicRoll },
-        { "polar_radar",       ModuleType::polarRadar },
-        { "retro_deck",        ModuleType::retroDeck },
-        { "beat_matrix",       ModuleType::beatMatrix },
-        { "glyph_matrix",      ModuleType::glyphMatrix },
+        { "visual_stage",      ModuleType::visualStage },
+        // Seamless alias for earlier lab saves
+        { "polar_radar",       ModuleType::visualStage },
+        { "retro_deck",        ModuleType::visualStage },
+        { "beat_matrix",       ModuleType::visualStage },
+        { "glyph_matrix",      ModuleType::visualStage },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -4816,7 +4815,7 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Module Lab");
-    layoutPresetBox.addItem ("Lab: 5 New Modules",       (int) LayoutPreset::labShowcase);
+    layoutPresetBox.addItem ("Lab: Harmonic + Visual Stage", (int) LayoutPreset::labShowcase);
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
 }

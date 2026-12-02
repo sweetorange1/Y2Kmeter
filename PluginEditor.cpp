@@ -22,10 +22,7 @@
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/modules/HarmonicRollModule.h"
-#include "source/ui/modules/PolarRadarModule.h"
-#include "source/ui/modules/RetroDeckModule.h"
-#include "source/ui/modules/BeatMatrixModule.h"
-#include "source/ui/modules/GlyphMatrixModule.h"
+#include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/StereoFieldModule.h"
@@ -825,14 +822,14 @@ static const PresetTile kPresetStreamOverlay[] =
     { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
 };
 
-// Experimental Module Lab: 5 new candidate modules side-by-side (1440x820)
+// Experimental Module Lab: Harmonic Roll + 4 Visual Stage scenes side-by-side (1440x820)
 static const PresetTile kPresetLabShowcase[] =
 {
-    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.46f, 0.52f },
-    { ModuleType::polarRadar,   0.46f, 0.00f, 0.74f, 0.52f },
-    { ModuleType::beatMatrix,   0.74f, 0.00f, 1.00f, 0.52f },
-    { ModuleType::retroDeck,    0.00f, 0.52f, 0.46f, 1.00f },
-    { ModuleType::glyphMatrix,  0.46f, 0.52f, 1.00f, 1.00f }
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.50f, 0.52f },
+    { ModuleType::visualStage,  0.50f, 0.00f, 0.76f, 0.52f, "scene", 0.0 },
+    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.52f, "scene", 2.0 },
+    { ModuleType::visualStage,  0.00f, 0.52f, 0.46f, 1.00f, "scene", 1.0 },
+    { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "scene", 3.0 }
 };
 
 // 9) Music Visualizer (MV)（全屏）：顶部 6 模块视觉监测条 + 下方超大 MilkDrop 舞台
@@ -3241,10 +3238,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         // Experimental Module Lab candidates
         ModuleType::harmonicRoll,
-        ModuleType::polarRadar,
-        ModuleType::retroDeck,
-        ModuleType::beatMatrix,
-        ModuleType::glyphMatrix,
+        ModuleType::visualStage,
 
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
@@ -5504,17 +5498,8 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
         case ModuleType::harmonicRoll:
             return wireGlRequester (std::make_unique<HarmonicRollModule>(processor.getAnalyserHub()));
 
-        case ModuleType::polarRadar:
-            return wireGlRequester (std::make_unique<PolarRadarModule>(processor.getAnalyserHub()));
-
-        case ModuleType::retroDeck:
-            return wireGlRequester (std::make_unique<RetroDeckModule>(processor.getAnalyserHub()));
-
-        case ModuleType::beatMatrix:
-            return wireGlRequester (std::make_unique<BeatMatrixModule>(processor.getAnalyserHub()));
-
-        case ModuleType::glyphMatrix:
-            return wireGlRequester (std::make_unique<GlyphMatrixModule>(processor.getAnalyserHub()));
+        case ModuleType::visualStage:
+            return wireGlRequester (std::make_unique<VisualStageModule>(processor.getAnalyserHub()));
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());
