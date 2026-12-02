@@ -3156,6 +3156,905 @@ namespace
         }
     };
 
+    // ------------------------------------------------------
+    // 19) Polar Radar（VisualStageModule）：8 模式自适应极坐标荧光矢量物理玩法
+    //   0=OrbitalRing / 3=PolarWave : 轨道共振双珠 + 极坐标弧涟漪 + 象限火花
+    //   1=SonicSonar                : 声呐定位锁定框 + 三重回波环 + 回心测距脉冲
+    //   2=Wireframe3D               : 双倾斜 3D 透视引力卫星环 + 交点火花
+    //   4=LissajousRose             : 按当前花瓣数(3/5/7)沿玫瑰曲线对向绽放的双光丝
+    //   5=VortexTunnel              : 按当前边数(6/8/12)内外跃迁多边形框 + 放射星速流线
+    //   6=GravityNebula             : 坍缩-超新星冲击环 + 10 颗绕心引力偏转流星
+    //   7=PrismKaleido              : 按当前折数(6/8/12)全对称镜像晶面闪耀 + 对称折射光珠
+    // ------------------------------------------------------
+    struct PolarRadarToyActor : public ToyActor
+    {
+        static constexpr int kTrailLen   = 20;
+        static constexpr int kMaxSparks  = 18;
+        static constexpr int kMaxComets  = 10;
+        static constexpr int kCometTrail = 6;
+        static constexpr int kMaxStreaks = 8;
+        static constexpr int kKaleidoHist = 10;
+
+        struct OrbitBead
+        {
+            float angle      = 0.0f;
+            float omega      = 0.0f;
+            float baseR      = 40.0f;
+            float phase      = 0.0f;
+            float inc        = 0.0f;
+            float yaw        = 0.0f;
+            float prevZ      = 0.0f;
+            float sparkCd    = 0.0f;
+            bool  useAccent2 = false;
+            std::array<juce::Point<float>, kTrailLen> trail {};
+            std::array<float, kTrailLen> trailDepth {};
+            int   trailCount = 0;
+        };
+
+        struct Comet
+        {
+            float x = 0.0f, y = 0.0f;
+            float vx = 0.0f, vy = 0.0f;
+            float life = 0.0f, maxLife = 1.0f;
+            bool  useAccent2 = false;
+            std::array<juce::Point<float>, kCometTrail> trail {};
+            int   trailCount = 0;
+        };
+
+        struct WarpStreak
+        {
+            float ang = 0.0f;
+            float r   = 10.0f;
+            float vr  = 120.0f;
+            float len = 14.0f;
+            float life = 0.0f, maxLife = 0.9f;
+            bool  useAccent2 = false;
+        };
+
+        juce::Rectangle<int>   canvas;
+        juce::Rectangle<float> inner;
+        juce::Point<float>     origin;
+        float                  cx = 0.0f, cy = 0.0f, maxR = 40.0f;
+        float                  clickR = 20.0f, clickAng = 0.0f;
+        int                    mode = 0;
+        int                    symmetry = 6;
+
+        std::function<bool()>  isDragging;
+        float                  slowFade = 1.0f;
+        float                  precess  = 0.0f;
+
+        // Orbital / PolarWave / Wireframe3D / LissajousRose
+        std::array<OrbitBead, 2> beads {};
+        // SonicSonar
+        bool                   sonarHubBurstDone = false;
+        // VortexTunnel
+        std::array<WarpStreak, kMaxStreaks> streaks {};
+        // GravityNebula
+        std::array<Comet, kMaxComets> comets {};
+        // PrismKaleido canonical history (r, deltaAngle)
+        std::array<float, kKaleidoHist> kaleidoR {};
+        std::array<float, kKaleidoHist> kaleidoDelta {};
+        int                    kaleidoHistCount = 0;
+        bool                   kaleidoGlintDone = false;
+        // Shared micro-sparks
+        std::array<MicroSpark, kMaxSparks> sparks {};
+        int                    sparkCount = 0;
+
+        PolarRadarToyActor (juce::Point<float> clickPos,
+                            juce::Rectangle<int> canvasBounds,
+                            int visualMode,
+                            int symmetryCount,
+                            std::function<bool()> dragQuery)
+            : canvas (canvasBounds),
+              inner (canvasBounds.reduced (3).toFloat()),
+              mode (juce::jlimit (0, 7, visualMode)),
+              isDragging (std::move (dragQuery))
+        {
+            if (inner.getWidth() < 12.0f || inner.getHeight() < 12.0f)
+            {
+                alive = false;
+                return;
+            }
+
+            cx   = canvas.toFloat().getCentreX();
+            cy   = canvas.toFloat().getCentreY();
+            maxR = juce::jmax (24.0f, juce::jmin ((float) canvas.getWidth(), (float) canvas.getHeight()) * 0.45f);
+
+            origin.x = clampFinite (clickPos.x, inner.getX() + 2.0f, inner.getRight() - 2.0f, cx);
+            origin.y = clampFinite (clickPos.y, inner.getY() + 2.0f, inner.getBottom() - 2.0f, cy);
+
+            auto& rng = juce::Random::getSystemRandom();
+            const float dx = origin.x - cx;
+            const float dy = origin.y - cy;
+            const float dist = std::hypot (dx, dy);
+            clickR   = juce::jlimit (maxR * 0.14f, maxR * 0.94f, dist);
+            clickAng = (dist > 2.0f) ? std::atan2 (dy, dx) : (rng.nextFloat() * kTwoPi);
+
+            if (mode == 4)
+                symmetry = juce::jlimit (3, 7, symmetryCount > 0 ? symmetryCount : 5);
+            else if (mode == 5 || mode == 7)
+                symmetry = juce::jlimit (6, 12, symmetryCount >= 6 ? symmetryCount : 8);
+            else
+                symmetry = 6;
+
+            switch (mode)
+            {
+                case 0: // Orbital Ring
+                case 3: // Polar Wave
+                {
+                    ttl = 1.85f;
+                    const float baseOmega = 3.5f + rng.nextFloat() * 1.1f;
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        auto& b = beads[(size_t) i];
+                        b.angle      = clickAng;
+                        b.omega      = (i == 0 ? 1.0f : -1.0f) * baseOmega * (i == 0 ? 1.0f : 0.92f);
+                        b.baseR      = clickR;
+                        b.phase      = (float) i * kPi;
+                        b.useAccent2 = (i == 1);
+                        b.trail.fill (origin);
+                        b.trailDepth.fill (1.0f);
+                        b.trailCount = 1;
+                    }
+                    break;
+                }
+                case 1: // Sonic Sonar
+                {
+                    ttl = 1.75f;
+                    break;
+                }
+                case 2: // Wireframe 3D/4D
+                {
+                    ttl = 2.00f;
+                    const float orbR = juce::jlimit (maxR * 0.34f, maxR * 0.90f, clickR);
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        auto& b = beads[(size_t) i];
+                        b.angle      = (i == 0) ? 0.0f : kPi * 0.35f;
+                        b.omega      = (i == 0 ? 1.0f : -0.88f) * (4.1f + rng.nextFloat() * 0.9f);
+                        b.baseR      = orbR * (i == 0 ? 1.0f : 0.78f);
+                        b.inc        = (i == 0) ? 0.62f : -0.74f;
+                        b.yaw        = clickAng + (float) i * 1.10f;
+                        b.prevZ      = 0.0f;
+                        b.useAccent2 = (i == 1);
+                        const auto p0 = projectGyroPoint (b, 0.0f, b.prevZ);
+                        b.trail.fill (p0);
+                        b.trailDepth.fill (0.5f);
+                        b.trailCount = 1;
+                    }
+                    break;
+                }
+                case 4: // Lissajous Rose
+                {
+                    ttl = 1.95f;
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        auto& b = beads[(size_t) i];
+                        b.angle      = clickAng;
+                        b.omega      = (i == 0 ? 1.0f : -1.0f) * (2.85f + rng.nextFloat() * 0.55f);
+                        b.baseR      = clickR;
+                        b.useAccent2 = (i == 1);
+                        b.trail.fill (origin);
+                        b.trailDepth.fill (1.0f);
+                        b.trailCount = 1;
+                    }
+                    break;
+                }
+                case 5: // Vortex Tunnel
+                {
+                    ttl = 1.65f;
+                    for (int i = 0; i < kMaxStreaks; ++i)
+                    {
+                        auto& st = streaks[(size_t) i];
+                        const float spread = (i < 3) ? ((float) (i - 1) * 0.24f + (rng.nextFloat() - 0.5f) * 0.12f)
+                                                     : ((float) i * (kTwoPi / (float) kMaxStreaks) + (rng.nextFloat() - 0.5f) * 0.22f);
+                        st.ang        = clickAng + spread;
+                        st.r          = maxR * (0.10f + rng.nextFloat() * 0.16f);
+                        st.vr         = maxR * (1.05f + rng.nextFloat() * 0.78f);
+                        st.len        = maxR * (0.20f + rng.nextFloat() * 0.14f);
+                        st.life       = 0.0f;
+                        st.maxLife    = 0.68f + rng.nextFloat() * 0.55f;
+                        st.useAccent2 = (i & 1) != 0;
+                    }
+                    break;
+                }
+                case 6: // Gravity Nebula
+                {
+                    ttl = 1.90f;
+                    for (int i = 0; i < kMaxComets; ++i)
+                    {
+                        auto& c = comets[(size_t) i];
+                        c.x = origin.x;
+                        c.y = origin.y;
+                        const float a = (float) i * (kTwoPi / (float) kMaxComets) + (rng.nextFloat() - 0.5f) * 0.35f;
+                        const float spd = 55.0f + rng.nextFloat() * 95.0f;
+                        // Mix starburst ejection + slight tangential swirl around nebula core
+                        const float tx = (dist > 2.0f) ? (-dy / dist) : 0.0f;
+                        const float ty = (dist > 2.0f) ? ( dx / dist) : 0.0f;
+                        c.vx = std::cos (a) * spd + tx * 42.0f;
+                        c.vy = std::sin (a) * spd + ty * 42.0f;
+                        c.life = 0.0f;
+                        c.maxLife = 0.95f + rng.nextFloat() * 0.75f;
+                        c.useAccent2 = (i & 1) != 0;
+                        c.trail.fill (origin);
+                        c.trailCount = 1;
+                    }
+                    break;
+                }
+                case 7: // Prism Kaleido
+                default:
+                {
+                    ttl = 1.75f;
+                    kaleidoR[0] = clickR;
+                    kaleidoDelta[0] = 0.0f;
+                    kaleidoHistCount = 1;
+                    break;
+                }
+            }
+        }
+
+        juce::Point<float> projectGyroPoint (const OrbitBead& b, float prec, float& outZNorm) const noexcept
+        {
+            const float lx = b.baseR * std::cos (b.angle);
+            const float ly = b.baseR * std::sin (b.angle) * std::cos (b.inc);
+            const float lz = b.baseR * std::sin (b.angle) * std::sin (b.inc);
+            const float yaw = b.yaw + prec;
+            const float cyw = std::cos (yaw), syw = std::sin (yaw);
+            const float wx = lx * cyw - ly * syw;
+            const float wy = lx * syw + ly * cyw;
+            const float zNorm = (maxR > 1.0f) ? juce::jlimit (-1.0f, 1.0f, lz / maxR) : 0.0f;
+            outZNorm = zNorm;
+            const float persp = 3.6f / juce::jmax (1.8f, 3.6f - zNorm * 0.95f);
+            return { cx + wx * persp, cy + wy * persp };
+        }
+
+        void spawnSparks (float x, float y, int count, float minSpd, float maxSpd, bool flipAccent = false)
+        {
+            auto& rng = juce::Random::getSystemRandom();
+            for (int k = 0; k < count && sparkCount < kMaxSparks; ++k)
+            {
+                auto& sp = sparks[(size_t) sparkCount++];
+                sp.x = x;
+                sp.y = y;
+                const float ang = rng.nextFloat() * kTwoPi;
+                const float spd = minSpd + rng.nextFloat() * (maxSpd - minSpd);
+                sp.vx = std::cos (ang) * spd;
+                sp.vy = std::sin (ang) * spd;
+                sp.life = 0.0f;
+                sp.maxLife = 0.24f + rng.nextFloat() * 0.22f;
+                sp.useAccent2 = flipAccent ? ((k & 1) == 0) : ((k & 1) != 0);
+            }
+        }
+
+        void step (float dt, ToyDirector& dir) override
+        {
+            const bool holding = (isDragging != nullptr) && isDragging();
+            const float targetFade = holding ? 0.24f : 1.0f;
+            slowFade += (targetFade - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
+
+            const float effDt = dt * (holding ? 0.16f : 1.0f);
+            age += effDt;
+
+            const float energy = juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
+            const float energyBoost = 1.0f + 0.35f * energy;
+
+            switch (mode)
+            {
+                case 0: // Orbital Ring
+                case 3: // Polar Wave
+                {
+                    for (auto& b : beads)
+                    {
+                        const int prevQ = (int) std::floor (b.angle / (kPi * 0.5f));
+                        b.angle += b.omega * energyBoost * effDt;
+                        const int curQ  = (int) std::floor (b.angle / (kPi * 0.5f));
+
+                        float r = b.baseR + std::sin (age * 6.5f + b.phase) * 4.5f;
+                        if (mode == 3)
+                            r = b.baseR + std::sin ((b.angle - clickAng) * 4.0f + age * 7.5f) * juce::jmin (11.0f, maxR * 0.12f);
+                        r = juce::jlimit (maxR * 0.14f, maxR * 0.95f, r);
+
+                        const juce::Point<float> pt { cx + std::cos (b.angle) * r, cy + std::sin (b.angle) * r };
+                        for (int i = kTrailLen - 1; i > 0; --i)
+                            b.trail[(size_t) i] = b.trail[(size_t) i - 1];
+                        b.trail[0] = pt;
+                        b.trailCount = juce::jmin (kTrailLen, b.trailCount + 1);
+
+                        if (curQ != prevQ && age < ttl - 0.35f)
+                            spawnSparks (pt.x, pt.y, 2, 28.0f, 68.0f, b.useAccent2);
+                    }
+                    break;
+                }
+                case 1: // Sonic Sonar
+                {
+                    if (! sonarHubBurstDone && age >= 0.36f)
+                    {
+                        sonarHubBurstDone = true;
+                        spawnSparks (cx, cy, 6, 40.0f, 88.0f);
+                    }
+                    break;
+                }
+                case 2: // Wireframe 3D/4D
+                {
+                    precess += 0.85f * energyBoost * effDt;
+                    for (auto& b : beads)
+                    {
+                        b.angle += b.omega * energyBoost * effDt;
+                        float zNorm = 0.0f;
+                        const auto pt = projectGyroPoint (b, precess, zNorm);
+                        const bool crossedNode = ((b.prevZ <= 0.0f && zNorm > 0.0f) || (b.prevZ >= 0.0f && zNorm < 0.0f));
+                        b.prevZ = zNorm;
+
+                        for (int i = kTrailLen - 1; i > 0; --i)
+                        {
+                            b.trail[(size_t) i]      = b.trail[(size_t) i - 1];
+                            b.trailDepth[(size_t) i] = b.trailDepth[(size_t) i - 1];
+                        }
+                        b.trail[0]      = pt;
+                        b.trailDepth[0] = juce::jlimit (0.0f, 1.0f, (zNorm + 1.0f) * 0.5f);
+                        b.trailCount    = juce::jmin (kTrailLen, b.trailCount + 1);
+
+                        if (crossedNode && age > 0.08f && age < ttl - 0.35f)
+                            spawnSparks (pt.x, pt.y, 2, 26.0f, 60.0f, b.useAccent2);
+                    }
+                    break;
+                }
+                case 4: // Lissajous Rose
+                {
+                    const float roseRAtStart = maxR * 0.84f;
+                    const float startBlend   = (clickR - roseRAtStart) * std::exp (-age * 9.0f);
+                    for (auto& b : beads)
+                    {
+                        b.angle += b.omega * energyBoost * effDt;
+                        b.sparkCd = juce::jmax (0.0f, b.sparkCd - effDt);
+                        const float cosK = std::cos ((float) symmetry * (b.angle - clickAng));
+                        const float r = juce::jlimit (maxR * 0.10f, maxR * 0.94f,
+                                                      maxR * (0.48f + 0.36f * cosK) + startBlend);
+                        const juce::Point<float> pt { cx + std::cos (b.angle) * r, cy + std::sin (b.angle) * r };
+
+                        for (int i = kTrailLen - 1; i > 0; --i)
+                            b.trail[(size_t) i] = b.trail[(size_t) i - 1];
+                        b.trail[0] = pt;
+                        b.trailCount = juce::jmin (kTrailLen, b.trailCount + 1);
+
+                        if (cosK > 0.94f && b.sparkCd <= 0.0f && age > 0.10f && age < ttl - 0.35f)
+                        {
+                            b.sparkCd = 0.26f;
+                            spawnSparks (pt.x, pt.y, 2, 25.0f, 58.0f, b.useAccent2);
+                        }
+                    }
+                    break;
+                }
+                case 5: // Vortex Tunnel
+                {
+                    for (auto& st : streaks)
+                    {
+                        if (st.life >= st.maxLife) continue;
+                        st.life += effDt;
+                        st.vr *= (1.0f + 1.85f * effDt);
+                        st.r  += st.vr * energyBoost * effDt;
+                    }
+                    break;
+                }
+                case 6: // Gravity Nebula
+                {
+                    for (auto& c : comets)
+                    {
+                        if (c.life >= c.maxLife) continue;
+                        c.life += effDt;
+                        const float gx = cx - c.x;
+                        const float gy = cy - c.y;
+                        const float gd = std::hypot (gx, gy) + 18.0f;
+                        const float pull = 240.0f + energy * 120.0f;
+                        c.vx += (gx / gd) * pull * effDt;
+                        c.vy += (gy / gd) * pull * effDt;
+                        const float damp = std::exp (-0.85f * effDt);
+                        c.vx *= damp;
+                        c.vy *= damp;
+                        c.x  += c.vx * effDt;
+                        c.y  += c.vy * effDt;
+
+                        if (c.x < inner.getX() + 2.0f)      { c.x = inner.getX() + 2.0f;      c.vx = std::abs (c.vx) * 0.72f; }
+                        else if (c.x > inner.getRight() - 2.0f) { c.x = inner.getRight() - 2.0f; c.vx = -std::abs (c.vx) * 0.72f; }
+                        if (c.y < inner.getY() + 2.0f)      { c.y = inner.getY() + 2.0f;      c.vy = std::abs (c.vy) * 0.72f; }
+                        else if (c.y > inner.getBottom() - 2.0f) { c.y = inner.getBottom() - 2.0f; c.vy = -std::abs (c.vy) * 0.72f; }
+
+                        for (int i = kCometTrail - 1; i > 0; --i)
+                            c.trail[(size_t) i] = c.trail[(size_t) i - 1];
+                        c.trail[0] = { c.x, c.y };
+                        c.trailCount = juce::jmin (kCometTrail, c.trailCount + 1);
+                    }
+                    break;
+                }
+                case 7: // Prism Kaleido
+                default:
+                {
+                    const float halfSector = (kTwoPi / (float) symmetry) * 0.50f;
+                    const float t = juce::jlimit (0.0f, 1.0f, age / 1.45f);
+                    // Sweep symmetrically to neighboring fold midpoint, then gently rebound inward
+                    const float sweep = (t < 0.55f)
+                                            ? (1.0f - (1.0f - t / 0.55f) * (1.0f - t / 0.55f))
+                                            : (1.0f - 0.35f * ((t - 0.55f) / 0.45f));
+                    const float curDelta = sweep * halfSector;
+                    const float curR     = juce::jlimit (maxR * 0.14f, maxR * 0.94f,
+                                                         clickR + std::sin (t * kPi) * juce::jmin (16.0f, maxR * 0.16f));
+
+                    for (int i = kKaleidoHist - 1; i > 0; --i)
+                    {
+                        kaleidoR[(size_t) i]     = kaleidoR[(size_t) i - 1];
+                        kaleidoDelta[(size_t) i] = kaleidoDelta[(size_t) i - 1];
+                    }
+                    kaleidoR[0]     = curR;
+                    kaleidoDelta[0] = curDelta;
+                    kaleidoHistCount = juce::jmin (kKaleidoHist, kaleidoHistCount + 1);
+
+                    if (! kaleidoGlintDone && t >= 0.55f)
+                        kaleidoGlintDone = true;
+                    break;
+                }
+            }
+
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                sp.life += effDt;
+                sp.x += sp.vx * effDt;
+                sp.y += sp.vy * effDt;
+                sp.vx *= std::exp (-2.6f * effDt);
+                sp.vy *= std::exp (-2.6f * effDt);
+            }
+
+            if (age >= ttl)
+                alive = false;
+        }
+
+        static bool isDarkBg() noexcept
+        {
+            return PinkXP::content.getPerceivedBrightness() < 0.5f;
+        }
+
+        static juce::Colour coreFilamentCol (juce::Colour base) noexcept
+        {
+            return isDarkBg() ? base.interpolatedWith (juce::Colours::white, 0.80f)
+                              : base.darker (0.50f);
+        }
+
+        static void drawStarBead (juce::Graphics& g, float x, float y, juce::Colour auraCol,
+                                  float alpha, float haloR = 5.0f, float coreR = 2.0f)
+        {
+            if (alpha <= 0.01f)
+                return;
+            const auto core = coreFilamentCol (auraCol);
+            g.setColour (auraCol.withAlpha ((isDarkBg() ? 0.46f : 0.34f) * alpha));
+            g.fillEllipse (x - haloR, y - haloR, haloR * 2.0f, haloR * 2.0f);
+            const float arm = haloR * 1.18f;
+            g.setColour (core.withAlpha (0.86f * alpha));
+            g.drawLine (x - arm, y, x + arm, y, 1.0f);
+            g.drawLine (x, y - arm, x, y + arm, 1.0f);
+            g.setColour (core.withAlpha (0.98f * alpha));
+            g.fillEllipse (x - coreR, y - coreR, coreR * 2.0f, coreR * 2.0f);
+        }
+
+        static void drawDualTrailSeg (juce::Graphics& g, juce::Point<float> p0, juce::Point<float> p1,
+                                      juce::Colour col, float frac, float alpha, float thicknessScale = 1.0f)
+        {
+            const float aOuter = 0.86f * frac * frac * alpha;
+            if (aOuter <= 0.01f) return;
+            g.setColour (col.withAlpha (aOuter));
+            g.drawLine (p0.x, p0.y, p1.x, p1.y, (0.90f + 1.85f * frac) * thicknessScale);
+            if (frac > 0.35f)
+            {
+                const float fCore = (frac - 0.35f) / 0.65f;
+                g.setColour (coreFilamentCol (col).withAlpha (0.82f * fCore * fCore * alpha));
+                g.drawLine (p0.x, p0.y, p1.x, p1.y, (0.55f + 0.65f * fCore) * thicknessScale);
+            }
+        }
+
+        void drawPolarArcPolyline (juce::Graphics& g, float r, float a0, float a1,
+                                   juce::Colour col, float stroke) const
+        {
+            constexpr int kSegs = 16;
+            juce::Path p;
+            for (int s = 0; s <= kSegs; ++s)
+            {
+                const float a = a0 + (a1 - a0) * ((float) s / (float) kSegs);
+                const float x = cx + std::cos (a) * r;
+                const float y = cy + std::sin (a) * r;
+                if (s == 0) p.startNewSubPath (x, y);
+                else        p.lineTo (x, y);
+            }
+            g.setColour (col);
+            g.strokePath (p, juce::PathStrokeType (stroke));
+        }
+
+        void paint (juce::Graphics& g, ToyDirector&) override
+        {
+            const float endFade = 1.0f - juce::jlimit (0.0f, 1.0f, (age - (ttl - 0.38f)) / 0.38f);
+            const float masterA = endFade * slowFade;
+            if (masterA <= 0.01f)
+                return;
+
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (canvas);
+
+            switch (mode)
+            {
+                case 0: // Orbital Ring
+                case 3: // Polar Wave
+                {
+                    if (age < 0.42f)
+                    {
+                        const float t = age / 0.42f;
+                        const float a = (1.0f - t) * masterA;
+                        const float span = 0.16f + t * 0.96f;
+                        drawPolarArcPolyline (g, clickR + t * 16.0f, clickAng - span, clickAng + span,
+                                              PinkXP::sel.withAlpha (0.82f * a), 1.8f);
+                        drawPolarArcPolyline (g, clickR + t * 16.0f, clickAng - span * 0.85f, clickAng + span * 0.85f,
+                                              coreFilamentCol (PinkXP::sel).withAlpha (0.72f * a), 0.9f);
+                        drawPolarArcPolyline (g, juce::jmax (maxR * 0.12f, clickR - t * 11.0f),
+                                              clickAng - span * 0.72f, clickAng + span * 0.72f,
+                                              PinkXP::accent2.withAlpha (0.68f * a), 1.3f);
+                        drawPulseRing (g, origin.x, origin.y, 3.0f + t * 20.0f, coreFilamentCol (PinkXP::sel), 0.75f * a, 1.15f);
+                    }
+                    if (age < 0.30f)
+                    {
+                        const float a = (1.0f - age / 0.30f) * masterA;
+                        const float r0 = maxR * 0.12f;
+                        g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (0.72f * a));
+                        g.drawLine (cx + std::cos (clickAng) * r0, cy + std::sin (clickAng) * r0,
+                                    origin.x, origin.y, 1.15f);
+                    }
+                    for (const auto& b : beads)
+                    {
+                        const juce::Colour col = b.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                        for (int i = 1; i < b.trailCount; ++i)
+                        {
+                            const float frac = 1.0f - (float) i / (float) kTrailLen;
+                            drawDualTrailSeg (g, b.trail[(size_t) (i - 1)], b.trail[(size_t) i], col, frac, masterA);
+                        }
+                        drawStarBead (g, b.trail[0].x, b.trail[0].y, col, masterA, 5.2f, 2.1f);
+                    }
+                    break;
+                }
+                case 1: // Sonic Sonar
+                {
+                    // 1) Target lock corner brackets snapping inward
+                    const float snapT = juce::jlimit (0.0f, 1.0f, age / 0.22f);
+                    const float ease  = 1.0f - (1.0f - snapT) * (1.0f - snapT);
+                    const float half  = 16.0f - ease * 6.5f;
+                    const float arm   = 5.0f;
+                    const float lockA = (0.82f + 0.16f * std::sin (age * 16.0f)) * masterA;
+                    g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (lockA));
+                    // TL / TR / BL / BR corner brackets
+                    g.drawLine (origin.x - half, origin.y - half, origin.x - half + arm, origin.y - half, 1.4f);
+                    g.drawLine (origin.x - half, origin.y - half, origin.x - half, origin.y - half + arm, 1.4f);
+                    g.drawLine (origin.x + half, origin.y - half, origin.x + half - arm, origin.y - half, 1.4f);
+                    g.drawLine (origin.x + half, origin.y - half, origin.x + half, origin.y - half + arm, 1.4f);
+                    g.drawLine (origin.x - half, origin.y + half, origin.x - half + arm, origin.y + half, 1.4f);
+                    g.drawLine (origin.x - half, origin.y + half, origin.x - half, origin.y + half - arm, 1.4f);
+                    g.drawLine (origin.x + half, origin.y + half, origin.x + half - arm, origin.y + half, 1.4f);
+                    g.drawLine (origin.x + half, origin.y + half, origin.x + half, origin.y + half - arm, 1.4f);
+                    drawStarBead (g, origin.x, origin.y, PinkXP::accent2, 0.90f * masterA, 3.8f, 1.5f);
+
+                    // 2) 3 staggered concentric sonar echo rings
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const float t = (age - (float) k * 0.14f) / 0.78f;
+                        if (t <= 0.0f || t >= 1.0f) continue;
+                        const float r = 3.0f + (1.0f - (1.0f - t) * (1.0f - t)) * 32.0f;
+                        const auto col = (k & 1) ? PinkXP::accent2 : PinkXP::sel;
+                        drawPulseRing (g, origin.x, origin.y, r, col, (1.0f - t) * 0.80f * masterA, 1.35f);
+                    }
+
+                    // 3) Rangefinder return pulse zipping back to center hub
+                    if (age < 0.72f)
+                    {
+                        const float rayA = (1.0f - age / 0.72f) * 0.45f * masterA;
+                        g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (rayA));
+                        g.drawLine (origin.x, origin.y, cx, cy, 0.95f);
+                    }
+                    if (age < 0.36f)
+                    {
+                        const float f = age / 0.36f;
+                        const float px = origin.x + (cx - origin.x) * f;
+                        const float py = origin.y + (cy - origin.y) * f;
+                        drawStarBead (g, px, py, PinkXP::accent2, masterA, 4.4f, 1.8f);
+                    }
+                    else if (age < 0.96f)
+                    {
+                        const float ht = (age - 0.36f) / 0.60f;
+                        const float hr = 4.0f + ht * 26.0f;
+                        drawPulseRing (g, cx, cy, hr, coreFilamentCol (PinkXP::accent2), (1.0f - ht) * 0.82f * masterA, 1.4f);
+                    }
+                    break;
+                }
+                case 2: // Wireframe 3D/4D
+                {
+                    if (age < 0.36f)
+                    {
+                        const float t = age / 0.36f;
+                        drawPulseRing (g, origin.x, origin.y, 3.0f + t * 20.0f, coreFilamentCol (PinkXP::sel), (1.0f - t) * 0.74f * masterA, 1.25f);
+                    }
+                    for (const auto& b : beads)
+                    {
+                        const juce::Colour col = b.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                        for (int i = 1; i < b.trailCount; ++i)
+                        {
+                            const float frac  = 1.0f - (float) i / (float) kTrailLen;
+                            const float depth = 0.38f + 0.62f * b.trailDepth[(size_t) i];
+                            drawDualTrailSeg (g, b.trail[(size_t) (i - 1)], b.trail[(size_t) i],
+                                              col, frac, depth * masterA, 0.65f + 0.45f * depth);
+                        }
+                        const float hd = 0.48f + 0.52f * b.trailDepth[0];
+                        drawStarBead (g, b.trail[0].x, b.trail[0].y, col, hd * masterA, 3.6f + 2.0f * hd, 1.4f + 0.8f * hd);
+                    }
+                    break;
+                }
+                case 4: // Lissajous Rose
+                {
+                    if (age < 0.38f)
+                    {
+                        const float t = age / 0.38f;
+                        drawPulseRing (g, origin.x, origin.y, 3.0f + t * 22.0f, coreFilamentCol (PinkXP::sel), (1.0f - t) * 0.78f * masterA, 1.3f);
+                        drawPulseRing (g, origin.x, origin.y, 2.0f + t * 12.0f, PinkXP::accent2, (1.0f - t) * 0.65f * masterA, 1.1f);
+                    }
+                    for (const auto& b : beads)
+                    {
+                        const juce::Colour col = b.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                        for (int i = 1; i < b.trailCount; ++i)
+                        {
+                            const float frac = 1.0f - (float) i / (float) kTrailLen;
+                            drawDualTrailSeg (g, b.trail[(size_t) (i - 1)], b.trail[(size_t) i], col, frac, masterA);
+                        }
+                        drawStarBead (g, b.trail[0].x, b.trail[0].y, col, masterA, 5.2f, 2.1f);
+                    }
+                    break;
+                }
+                case 5: // Vortex Tunnel
+                {
+                    auto drawPolyFrame = [&] (float r, float twist, juce::Colour col, float alpha, float stroke)
+                    {
+                        if (r < 2.0f || alpha <= 0.01f) return;
+                        juce::Path poly;
+                        for (int s = 0; s < symmetry; ++s)
+                        {
+                            const float a = twist + (float) s * (kTwoPi / (float) symmetry);
+                            const float x = cx + std::cos (a) * r;
+                            const float y = cy + std::sin (a) * r;
+                            if (s == 0) poly.startNewSubPath (x, y);
+                            else        poly.lineTo (x, y);
+                        }
+                        poly.closeSubPath();
+                        g.setColour (col.withAlpha (alpha));
+                        g.strokePath (poly, juce::PathStrokeType (stroke));
+                        g.setColour (coreFilamentCol (col).withAlpha (0.82f * alpha));
+                        g.strokePath (poly, juce::PathStrokeType (stroke * 0.48f));
+                    };
+
+                    if (age < 0.88f)
+                    {
+                        const float t = age / 0.88f;
+                        const float rOut = clickR + (maxR * 0.98f - clickR) * (t * t);
+                        drawPolyFrame (rOut, clickAng + t * 0.95f, PinkXP::sel, (1.0f - t) * 0.88f * masterA, 1.9f);
+                    }
+                    if (age < 0.72f)
+                    {
+                        const float t = age / 0.72f;
+                        const float rIn = clickR * (1.0f - t * 0.90f);
+                        drawPolyFrame (rIn, clickAng - t * 1.25f, PinkXP::accent2, (1.0f - t) * 0.76f * masterA, 1.45f);
+                    }
+                    for (const auto& st : streaks)
+                    {
+                        if (st.life >= st.maxLife) continue;
+                        const float f = 1.0f - st.life / st.maxLife;
+                        const float r0 = juce::jmax (2.0f, st.r - st.len);
+                        const float r1 = st.r;
+                        const float x0 = cx + std::cos (st.ang) * r0, y0 = cy + std::sin (st.ang) * r0;
+                        const float x1 = cx + std::cos (st.ang) * r1, y1 = cy + std::sin (st.ang) * r1;
+                        const auto col = st.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                        g.setColour (col.withAlpha (0.86f * f * masterA));
+                        g.drawLine (x0, y0, x1, y1, 1.8f);
+                        g.setColour (coreFilamentCol (col).withAlpha (0.82f * f * masterA));
+                        g.drawLine (x0 + (x1 - x0) * 0.35f, y0 + (y1 - y0) * 0.35f, x1, y1, 0.95f);
+                        drawStarBead (g, x1, y1, col, f * masterA, 3.8f, 1.5f);
+                    }
+                    break;
+                }
+                case 6: // Gravity Nebula
+                {
+                    // Implosion-to-nova shock ring
+                    if (age < 0.18f)
+                    {
+                        const float t = age / 0.18f;
+                        const float r = 18.0f * (1.0f - t) + 3.0f;
+                        drawPulseRing (g, origin.x, origin.y, r, coreFilamentCol (PinkXP::accent2), (0.45f + 0.50f * t) * masterA, 1.4f);
+                    }
+                    else if (age < 0.72f)
+                    {
+                        const float t = (age - 0.18f) / 0.54f;
+                        const float ease = 1.0f - (1.0f - t) * (1.0f - t);
+                        drawPulseRing (g, origin.x, origin.y, 3.0f + ease * 36.0f, PinkXP::sel, (1.0f - t) * 0.80f * masterA, 1.5f);
+                        drawPulseRing (g, origin.x, origin.y, 3.0f + ease * 36.0f, coreFilamentCol (PinkXP::sel), (1.0f - t) * 0.65f * masterA, 0.8f);
+                    }
+                    for (const auto& c : comets)
+                    {
+                        if (c.life >= c.maxLife) continue;
+                        const float cf = (1.0f - c.life / c.maxLife) * masterA;
+                        const auto col = c.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                        for (int i = 1; i < c.trailCount; ++i)
+                        {
+                            const float frac = 1.0f - (float) i / (float) kCometTrail;
+                            drawDualTrailSeg (g, c.trail[(size_t) (i - 1)], c.trail[(size_t) i], col, frac, cf, 0.78f);
+                        }
+                        drawStarBead (g, c.x, c.y, col, cf, 3.8f, 1.5f);
+                    }
+                    break;
+                }
+                case 7: // Prism Kaleido
+                default:
+                {
+                    const float sector = kTwoPi / (float) symmetry;
+                    // 1) N-fold mirrored diamond crystal facet burst (0..0.78s)
+                    if (age < 0.78f)
+                    {
+                        const float t = age / 0.78f;
+                        const float ease = 1.0f - (1.0f - t) * (1.0f - t);
+                        const float fa = (1.0f - t) * masterA;
+                        const float rIn  = juce::jmax (maxR * 0.10f, clickR - 10.0f - ease * 8.0f);
+                        const float rTip = juce::jmin (maxR * 0.96f, clickR + 10.0f + ease * 24.0f);
+                        const float rMid = 0.5f * (rIn + rTip);
+                        const float hw   = sector * (0.21f - 0.06f * t);
+
+                        for (int f = 0; f < symmetry; ++f)
+                        {
+                            const float aC = clickAng + (float) f * sector;
+                            const auto col = (f & 1) ? PinkXP::accent2 : PinkXP::sel;
+                            juce::Path diamond;
+                            diamond.startNewSubPath (cx + std::cos (aC) * rIn,  cy + std::sin (aC) * rIn);
+                            diamond.lineTo          (cx + std::cos (aC - hw) * rMid, cy + std::sin (aC - hw) * rMid);
+                            diamond.lineTo          (cx + std::cos (aC) * rTip, cy + std::sin (aC) * rTip);
+                            diamond.lineTo          (cx + std::cos (aC + hw) * rMid, cy + std::sin (aC + hw) * rMid);
+                            diamond.closeSubPath();
+                            g.setColour (col.withAlpha (0.85f * fa));
+                            g.strokePath (diamond, juce::PathStrokeType (1.8f));
+                            g.setColour (coreFilamentCol (col).withAlpha (0.84f * fa));
+                            g.strokePath (diamond, juce::PathStrokeType (0.85f));
+                            drawStarBead (g, cx + std::cos (aC) * rTip, cy + std::sin (aC) * rTip, col, 0.92f * fa, 4.0f, 1.6f);
+                        }
+                    }
+
+                    // 2) Paired mirrored refraction beads sweeping symmetrically across all N folds
+                    for (int f = 0; f < symmetry; ++f)
+                    {
+                        const float aBase = clickAng + (float) f * sector;
+                        for (int sgn = -1; sgn <= 1; sgn += 2)
+                        {
+                            const auto col = (((f & 1) != 0) ^ (sgn > 0)) ? PinkXP::accent2 : PinkXP::sel;
+                            for (int i = 1; i < kaleidoHistCount; ++i)
+                            {
+                                const float frac = 1.0f - (float) i / (float) kKaleidoHist;
+                                const float a0 = aBase + (float) sgn * kaleidoDelta[(size_t) (i - 1)];
+                                const float a1 = aBase + (float) sgn * kaleidoDelta[(size_t) i];
+                                const float r0 = kaleidoR[(size_t) (i - 1)];
+                                const float r1 = kaleidoR[(size_t) i];
+                                drawDualTrailSeg (g, { cx + std::cos (a0) * r0, cy + std::sin (a0) * r0 },
+                                                  { cx + std::cos (a1) * r1, cy + std::sin (a1) * r1 },
+                                                  col, frac, masterA, 0.85f);
+                            }
+                            const float ah = aBase + (float) sgn * kaleidoDelta[0];
+                            const float rh = kaleidoR[0];
+                            drawStarBead (g, cx + std::cos (ah) * rh, cy + std::sin (ah) * rh, col, 0.95f * masterA, 4.2f, 1.7f);
+                        }
+
+                        // Midpoint interference glint when adjacent fold beads meet
+                        if (age > 0.70f && age < 1.18f)
+                        {
+                            const float gt = (age - 0.70f) / 0.48f;
+                            const float ga = std::sin (gt * kPi) * masterA;
+                            const float aMid = aBase + sector * 0.50f;
+                            const float gx = cx + std::cos (aMid) * kaleidoR[0];
+                            const float gy = cy + std::sin (aMid) * kaleidoR[0];
+                            g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (0.92f * ga));
+                            g.drawLine (gx - 4.5f, gy, gx + 4.5f, gy, 1.15f);
+                            g.drawLine (gx, gy - 4.5f, gx, gy + 4.5f, 1.15f);
+                        }
+                    }
+                    break;
+                }
+            }
+
+            // Shared 2px phosphor micro-sparks (with bright core contrast)
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                const auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                const float f = 1.0f - sp.life / sp.maxLife;
+                const juce::Colour sc = sp.useAccent2 ? PinkXP::accent2 : PinkXP::sel;
+                g.setColour (sc.withAlpha (0.90f * f * masterA));
+                g.fillRect (sp.x - 1.2f, sp.y - 1.2f, 2.4f, 2.4f);
+                if (f > 0.4f)
+                {
+                    g.setColour (coreFilamentCol (sc).withAlpha (0.85f * f * masterA));
+                    g.fillRect (sp.x - 0.6f, sp.y - 0.6f, 1.2f, 1.2f);
+                }
+            }
+        }
+
+        juce::Rectangle<float> getBounds() const override
+        {
+            BoundsAccum b;
+            switch (mode)
+            {
+                case 0:
+                case 2:
+                case 3:
+                case 4:
+                {
+                    if (age < 0.42f)
+                    {
+                        b.includePoint (origin.x, origin.y, 26.0f);
+                        if (mode == 0 || mode == 3)
+                        {
+                            b.includePoint (cx, cy, 4.0f);
+                            const float rExp = clickR + (age / 0.40f) * 16.0f;
+                            b.includePoint (cx - rExp, cy - rExp, 3.0f);
+                            b.includePoint (cx + rExp, cy + rExp, 3.0f);
+                        }
+                    }
+                    for (const auto& bd : beads)
+                        for (int i = 0; i < bd.trailCount; ++i)
+                            b.includePoint (bd.trail[(size_t) i].x, bd.trail[(size_t) i].y, 5.0f);
+                    break;
+                }
+                case 1:
+                {
+                    b.includePoint (origin.x, origin.y, 35.0f);
+                    b.includePoint (cx, cy, 30.0f);
+                    break;
+                }
+                case 5:
+                {
+                    const float rSpan = maxR * 0.99f;
+                    b.includePoint (cx - rSpan, cy - rSpan, 4.0f);
+                    b.includePoint (cx + rSpan, cy + rSpan, 4.0f);
+                    for (const auto& st : streaks)
+                    {
+                        if (st.life >= st.maxLife) continue;
+                        const float r0 = juce::jmax (2.0f, st.r - st.len);
+                        b.includePoint (cx + std::cos (st.ang) * r0, cy + std::sin (st.ang) * r0, 4.0f);
+                        b.includePoint (cx + std::cos (st.ang) * st.r, cy + std::sin (st.ang) * st.r, 4.0f);
+                    }
+                    break;
+                }
+                case 6:
+                {
+                    if (age < 0.72f)
+                        b.includePoint (origin.x, origin.y, 40.0f);
+                    for (const auto& c : comets)
+                    {
+                        if (c.life >= c.maxLife) continue;
+                        for (int i = 0; i < c.trailCount; ++i)
+                            b.includePoint (c.trail[(size_t) i].x, c.trail[(size_t) i].y, 4.0f);
+                    }
+                    break;
+                }
+                case 7:
+                default:
+                {
+                    const float rMax = juce::jmin (maxR, clickR + 36.0f);
+                    b.includePoint (cx - rMax, cy - rMax, 5.0f);
+                    b.includePoint (cx + rMax, cy + rMax, 5.0f);
+                    break;
+                }
+            }
+            for (int i = 0; i < sparkCount; ++i)
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                    b.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 2.5f);
+            return b.finish (canvas, 8.0f);
+        }
+    };
+
     // ---- 读数气泡（保留供 TempoKey 实用倍速/音阶读数使用）----
     struct ReadoutBubbleActor : public ToyActor
     {
@@ -3376,6 +4275,15 @@ std::unique_ptr<ToyActor> makeMirrorRippleActor (float x, float spineY, float to
 std::unique_ptr<ToyActor> makeDiscoLedActor (juce::Rectangle<float> led)
 {
     return std::make_unique<DiscoLedActor> (led);
+}
+
+std::unique_ptr<ToyActor> makePolarRadarToyActor (juce::Point<float> clickPos,
+                                                  juce::Rectangle<int> canvas,
+                                                  int mode,
+                                                  int symmetryCount,
+                                                  std::function<bool()> isDragging)
+{
+    return std::make_unique<PolarRadarToyActor> (clickPos, canvas, mode, symmetryCount, std::move (isDragging));
 }
 
 std::unique_ptr<ToyActor> makeReadoutBubble (juce::Point<float> at, const juce::String& text,

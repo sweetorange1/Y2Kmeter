@@ -54,6 +54,9 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
 
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
+
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState (const juce::ValueTree& state) override;
 
@@ -112,7 +115,7 @@ private:
 
     struct RoseTrail
     {
-        float phase  = 0.0f;
+        double phase = 0.0;
         float morph  = 0.0f;
         float gain   = 0.0f;
         float alpha  = 0.0f;
@@ -123,6 +126,7 @@ private:
     juce::Rectangle<int> canvasFromContent (juce::Rectangle<int> content) const;
     void applyRandomCuratedPreset();
     void initSimulationBuffers();
+    void resetTunnelRings (int activeRings);
 
     juce::Colour sampleColor (float t, float alpha = 1.0f) const noexcept;
     void populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const;
@@ -167,16 +171,18 @@ private:
 
     float bassEnergy  = 0.0f, midEnergy = 0.0f, highEnergy = 0.0f;
     float prevBass    = 0.0f, bassPulse = 0.0f, stereoWidth = 0.35f, correlation = 0.5f;
-    float glitchTimer = 0.0f, phaseAngle = 0.0f, simTime = 0.0f;
+    float glitchTimer = 0.0f;
+    double phaseAngle = 0.0, simTime = 0.0;
 
     // 3D/4D orbit & interactive drag state
-    float rotX = 0.45f, rotY = 0.30f, rotZ = 0.0f, rotW = 0.0f;
+    double rotX = 0.45, rotY = 0.30, rotZ = 0.0, rotW = 0.0;
     float velX = 0.0f,  velY = 0.0f;
     float roseWarpX = 0.0f, roseWarpY = 0.0f;
     bool  draggingInteractive = false;
     juce::Point<int> lastDragPos;
     juce::Point<float> attractorNorm { 0.5f, 0.5f };
     float attractorStrength = 0.0f;
+    double lastToyPokeTime_ = -1.0;
 
     // Sonar persistence grid
     std::vector<float> sonarGrid;
@@ -189,6 +195,7 @@ private:
 
     // Vortex Tunnel rings
     std::array<TunnelRing, kTunnelRings> tunnelRings {};
+    int   lastTunnelActiveRings = 0;
     float tunnelSpawnAccum = 0.0f;
 
     // Gravity Nebula particles

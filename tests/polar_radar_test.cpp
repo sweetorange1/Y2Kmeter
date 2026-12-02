@@ -3,6 +3,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/palette/ThemeLibrary.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -312,6 +313,220 @@ void runUnitTests()
         }
     }
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    // 4. Phase-wrap continuity test across phaseAngle = 2*pi and 4*pi (ALL 8 modes on Neon skin + Bezel Motifs)
+    //    With rotationSpeed = 2.0 and quiet/steady audio, phaseAngle advances ~0.04117 rad/frame,
+    //    crossing 2*pi around frame 152 and 4*pi around frame 305.
+    //    Before the fix, Polar Wave / Lissajous Rose / Prism Kaleido / Vortex Tunnel / Neon bezel
+    //    all spiked 5x..30x in single-frame visual diff at the 2*pi wrap.
+    {
+        auto fastRaster1x = [] (const GlDirectModuleBase::VertexStream& vs) -> std::vector<float>
+        {
+            const int w = juce::jmax (1, vs.canvasLocal.getWidth());
+            const int h = juce::jmax (1, vs.canvasLocal.getHeight());
+            std::vector<float> buf ((size_t) (w * h * 3), 0.0f);
+            const float ox = (float) vs.canvasLocal.getX();
+            const float oy = (float) vs.canvasLocal.getY();
+            auto edgeFn = [] (float ax, float ay, float bx, float by, float px, float py) noexcept
+            {
+                return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+            };
+            const auto& v = vs.vertices;
+            for (size_t i = 0; i + 17 < v.size(); i += 18)
+            {
+                const float x0 = v[i + 0] - ox, y0 = v[i + 1] - oy;
+                const float r0 = v[i + 2], g0 = v[i + 3], b0 = v[i + 4], a0 = v[i + 5];
+                const float x1 = v[i + 6] - ox, y1 = v[i + 7] - oy;
+                const float r1 = v[i + 8], g1 = v[i + 9], b1 = v[i + 10], a1 = v[i + 11];
+                const float x2 = v[i + 12] - ox, y2 = v[i + 13] - oy;
+                const float r2 = v[i + 14], g2 = v[i + 15], b2 = v[i + 16], a2 = v[i + 17];
+                const float area = edgeFn (x0, y0, x1, y1, x2, y2);
+                if (std::abs (area) < 1.0e-5f) continue;
+                const float invArea = 1.0f / area;
+                const int minPx = juce::jlimit (0, w - 1, (int) std::floor (std::min ({ x0, x1, x2 })));
+                const int maxPx = juce::jlimit (0, w - 1, (int) std::ceil  (std::max ({ x0, x1, x2 })));
+                const int minPy = juce::jlimit (0, h - 1, (int) std::floor (std::min ({ y0, y1, y2 })));
+                const int maxPy = juce::jlimit (0, h - 1, (int) std::ceil  (std::max ({ y0, y1, y2 })));
+                for (int py = minPy; py <= maxPy; ++py)
+                {
+                    const float fy = (float) py + 0.5f;
+                    for (int px = minPx; px <= maxPx; ++px)
+                    {
+                        const float fx = (float) px + 0.5f;
+                        const float w0 = edgeFn (x1, y1, x2, y2, fx, fy) * invArea;
+                        const float w1 = edgeFn (x2, y2, x0, y0, fx, fy) * invArea;
+                        const float w2 = 1.0f - w0 - w1;
+                        if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) continue;
+                        const float sa = juce::jlimit (0.0f, 1.0f, w0 * a0 + w1 * a1 + w2 * a2);
+                        const float invA = 1.0f - sa;
+                        float* dst = &buf[(size_t) ((py * w + px) * 3)];
+                        dst[0] = (w0 * r0 + w1 * r1 + w2 * r2) * sa + dst[0] * invA;
+                        dst[1] = (w0 * g0 + w1 * g1 + w2 * g2) * sa + dst[1] * invA;
+                        dst[2] = (w0 * b0 + w1 * b1 + w2 * b2) * sa + dst[2] * invA;
+                    }
+                }
+            }
+            return buf;
+        };
+
+        auto frameDiff = [] (const std::vector<float>& a, const std::vector<float>& b) -> double
+        {
+            if (a.size() != b.size() || a.empty()) return 1.0e9;
+            double sum = 0.0;
+            for (size_t i = 0; i < a.size(); ++i)
+                sum += std::abs ((double) a[i] - (double) b[i]);
+            return sum / (double) a.size();
+        };
+
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        AnalyserHub steadyHub;
+        steadyHub.prepare (48000.0, 800);
+
+        for (int m = 0; m < 8; ++m)
+        {
+            TestPolarRadar contMod (steadyHub);
+            contMod.setBounds (0, 0, 148, 128);
+            contMod.setParamValue ("polar_mode", (double) m);
+            contMod.setParamValue ("polar_speed", 2.0);
+            contMod.setParamValue ("polar_glitch", 0.0);
+            contMod.setParamValue ("polar_reticle", 1.0);
+            contMod.setParamValue ("polar_bars", 1.0);
+            contMod.setParamValue ("polar_folds", 1.0);
+
+            AnalyserHub::FrameSnapshot snap;
+            snap.activeMask = (1u << (int) AnalyserHub::Kind::Spectrum)
+                            | (1u << (int) AnalyserHub::Kind::Oscilloscope)
+                            | (1u << (int) AnalyserHub::Kind::Phase);
+            snap.dtSec = 1.0f / 60.0f;
+            snap.phase.width = 0.55f;
+            snap.phase.correlation = 0.70f;
+            // Deterministic constant waveform so Polar Wave & Rose have strong visible shape
+            for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+            {
+                const float ang = (float) i * 0.055f;
+                snap.oscL[(size_t) i] = 0.55f * std::sin (ang) + 0.25f * std::sin (ang * 3.0f);
+                snap.oscR[(size_t) i] = 0.55f * std::cos (ang) + 0.22f * std::sin (ang * 2.0f);
+            }
+
+            std::vector<double> diffs;
+            std::vector<float> prevBuf;
+            for (int f = 0; f < 330; ++f)
+            {
+                snap.tickCount = (juce::uint64) (f + 1);
+                snap.timeSec = (double) (f + 1) / 60.0;
+                contMod.feedFrame (snap);
+
+                // Sample dense window around 2*pi (~frame 152) and 4*pi (~frame 305)
+                const bool inWin1 = (f >= 138 && f <= 168);
+                const bool inWin2 = (f >= 292 && f <= 322);
+                if (inWin1 || inWin2)
+                {
+                    contMod.forceBuildGlSnapshot();
+                    const auto vs = contMod.getGlSnapshot();
+                    check (vs != nullptr, "continuity vertex stream valid");
+                    if (vs != nullptr)
+                    {
+                        auto curBuf = fastRaster1x (*vs);
+                        if (! prevBuf.empty() && f != 292)
+                            diffs.push_back (frameDiff (prevBuf, curBuf));
+                        prevBuf = std::move (curBuf);
+                    }
+                }
+                else
+                {
+                    prevBuf.clear();
+                }
+            }
+
+            check (! diffs.empty(), "continuity diff samples collected");
+            if (! diffs.empty())
+            {
+                auto sorted = diffs;
+                std::sort (sorted.begin(), sorted.end());
+                const double med = sorted[sorted.size() / 2];
+                const double mx  = sorted.back();
+                const double threshold = juce::jmax (0.006, med * 2.6 + 0.0025);
+                if (mx > threshold)
+                {
+                    std::printf ("Continuity spike mode=%d med=%.6f max=%.6f thr=%.6f\n",
+                                 m, med, mx, threshold);
+                }
+                check (mx <= threshold, "no phase-wrap visual teleport across 2pi/4pi");
+            }
+        }
+    }
+
+    // 5. Verify 8-mode Polar Radar Toybox hit-test, actor creation, rendering, cap & expiry
+    {
+        juce::Component dummyEditor;
+        ModuleWorkspace workspace;
+        ToyDirector dir (dummyEditor, workspace, hub);
+
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+
+        for (int m = 0; m < 8; ++m)
+        {
+            TestPolarRadar toyMod (hub);
+            toyMod.setBounds (0, 0, 320, 260);
+            toyMod.setParamValue ("polar_mode", (double) m);
+            toyMod.setParamValue ("polar_folds", 1.0);
+            feedMusicalAudio (hub, toyMod, 12);
+
+            const auto content = toyMod.getContentBounds();
+            const auto inside  = content.getCentre() + juce::Point<int> (36, -24);
+            const auto outside = juce::Point<int> (2, 2);
+
+            ToyHit hit;
+            check (! toyMod.toyHitTest (outside, hit), "toyHitTest rejects outside canvas");
+            check (toyMod.toyHitTest (inside, hit), "toyHitTest accepts inside canvas");
+            check (hit.kind == 1 + m, "toyHitTest kind matches active visual mode");
+
+            toyMod.toyState = std::make_unique<ModuleToyState> (toyMod, dir);
+            ToyContext ctx;
+            ctx.director = &dir;
+            ctx.panel    = &toyMod;
+            ctx.state    = toyMod.toyState.get();
+            ctx.hit      = hit;
+
+            toyMod.toyPoke (hit, ctx);
+            check (toyMod.toyState->actors.size() == 1, "toyPoke spawns PolarRadarToyActor");
+
+            // Step 15 frames and render into an image to ensure non-empty vector FX & valid bounds
+            juce::Image toyImg (juce::Image::ARGB, 320, 260, true, juce::SoftwareImageType());
+            bool boundsOk = true;
+            for (int f = 0; f < 15; ++f)
+            {
+                toyMod.toyState->step (1.0f / 60.0f);
+                for (const auto& a : toyMod.toyState->actors)
+                {
+                    const auto b = a->getBounds();
+                    if (! std::isfinite (b.getX()) || ! std::isfinite (b.getY())
+                        || ! std::isfinite (b.getWidth()) || ! std::isfinite (b.getHeight()))
+                        boundsOk = false;
+                }
+            }
+            check (boundsOk, "Toybox actor bounds strictly finite");
+            {
+                juce::Graphics tg (toyImg);
+                toyMod.toyState->paint (tg);
+            }
+            int nonZeroPx = 0;
+            for (int y = 0; y < toyImg.getHeight(); ++y)
+                for (int x = 0; x < toyImg.getWidth(); ++x)
+                    if (toyImg.getPixelAt (x, y).getAlpha() > 12)
+                        ++nonZeroPx;
+            check (nonZeroPx > 25, "Toybox actor paints visible fluorescent vector graphics");
+
+            // Step past ttl to verify clean self-expiry (zero leaked actors)
+            for (int f = 0; f < 150; ++f)
+                toyMod.toyState->step (1.0f / 60.0f);
+            check (toyMod.toyState->actors.empty(), "Toybox actor expires cleanly after ttl");
+        }
+    }
 }
 
 void render8x6Matrix (const juce::File& outFile, PinkXP::ThemeId themeId, const char* headerTitle)
@@ -450,6 +665,82 @@ void renderThemeShowcase (const juce::File& outFile)
     }
     savePng (sheet, outFile);
 }
+
+void renderToyboxShowcase (const juce::File& outFile)
+{
+    static constexpr const char* kModeNames[8] = {
+        "0:Orbital Ring + Toy", "1:Sonic Sonar + Toy", "2:Wireframe 3D + Toy", "3:Polar Wave + Toy",
+        "4:Lissajous Rose + Toy", "5:Vortex Tunnel + Toy", "6:Gravity Nebula + Toy", "7:Prism Kaleido + Toy"
+    };
+
+    constexpr int cellW = 280, cellH = 220, pad = 10, lblH = 22;
+    const int sheetW = pad + 4 * (cellW + pad);
+    const int sheetH = pad + 2 * (cellH + lblH + pad);
+    juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType());
+    juce::Graphics sg (sheet);
+    sg.fillAll (juce::Colour (0xFF14151Au));
+
+    AnalyserHub hub;
+    hub.prepare (48000.0, 800);
+    juce::Component dummyEditor;
+    ModuleWorkspace workspace;
+    ToyDirector dir (dummyEditor, workspace, hub);
+
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applySkin (PinkXP::SkinId::neon);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    for (int m = 0; m < 8; ++m)
+    {
+        const int col = m % 4, row = m / 4;
+        const int x = pad + col * (cellW + pad);
+        const int y = pad + row * (cellH + lblH + pad);
+
+        TestPolarRadar mod (hub);
+        mod.setBounds (0, 0, cellW + 8, cellH + 28);
+        mod.setParamValue ("polar_mode", (double) m);
+        mod.setParamValue ("polar_color", 0.0);
+        mod.setParamValue ("polar_reticle", 1.0);
+        mod.setParamValue ("polar_bars", 2.0);
+        mod.setParamValue ("polar_folds", 1.0);
+        feedMusicalAudio (hub, mod, 55);
+
+        const auto canvas = mod.getContentBounds().reduced (4);
+        const auto clickPos = canvas.getCentre() + juce::Point<int> (48, -28);
+        ToyHit hit;
+        mod.toyHitTest (clickPos, hit);
+        mod.toyState = std::make_unique<ModuleToyState> (mod, dir);
+        ToyContext ctx;
+        ctx.director = &dir;
+        ctx.panel    = &mod;
+        ctx.state    = mod.toyState.get();
+        ctx.hit      = hit;
+        mod.toyPoke (hit, ctx);
+        for (int f = 0; f < 16; ++f)
+            mod.toyState->step (1.0f / 60.0f);
+
+        mod.forceBuildGlSnapshot();
+
+        sg.setColour (juce::Colour (0xFFF2F4FAu));
+        sg.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        sg.drawText (kModeNames[m], x, y, cellW, lblH, juce::Justification::centredLeft);
+
+        if (auto vs = mod.getGlSnapshot())
+        {
+            auto glImg = rasterizeGlStream (*vs);
+            {
+                juce::Graphics og (glImg);
+                PinkXP::Craft::drawCanvasFinishOverlay (og, glImg.getBounds());
+                mod.renderOverlay (og, glImg.getBounds());
+                og.addTransform (juce::AffineTransform::translation ((float) -vs->canvasLocal.getX(),
+                                                                     (float) -vs->canvasLocal.getY()));
+                mod.toyState->paint (og);
+            }
+            sg.drawImage (glImg, x, y + lblH, cellW, cellH, 0, 0, glImg.getWidth(), glImg.getHeight());
+        }
+    }
+    savePng (sheet, outFile);
+}
 }
 
 int main (int argc, char** argv)
@@ -464,6 +755,7 @@ int main (int argc, char** argv)
         render8x6Matrix (dir.getChildFile ("polar_8x6_dark.png"),  PinkXP::ThemeId::blackPink, "Polar Radar: 8 Modes x 6 Skins (Dark Theme: BlackPink)");
         render8x6Matrix (dir.getChildFile ("polar_8x6_light.png"), PinkXP::ThemeId::bubblegum, "Polar Radar: 8 Modes x 6 Skins (Light Theme: Bubblegum)");
         renderThemeShowcase (dir.getChildFile ("polar_themes.png"));
+        renderToyboxShowcase (dir.getChildFile ("polar_toybox.png"));
         return 0;
     }
 

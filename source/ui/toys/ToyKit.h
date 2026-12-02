@@ -321,6 +321,17 @@ std::unique_ptr<ToyActor> makeMirrorRippleActor (float x, float spineY, float to
 // VU 削波灯：霓虹光晕脉冲环
 std::unique_ptr<ToyActor> makeDiscoLedActor (juce::Rectangle<float> ledArea);
 
+// Polar Radar（极坐标声环）：8 模式自适应极坐标荧光矢量物理玩法
+//   mode: 0=OrbitalRing, 1=SonicSonar, 2=Wireframe3D, 3=PolarWave,
+//         4=LissajousRose, 5=VortexTunnel, 6=GravityNebula, 7=PrismKaleido
+//   symmetryCount: Rose 花瓣数(3/5/7) / Tunnel 边数(6/8/12) / Kaleido 折数(6/8/12)
+//   isDragging: 用户在 3D/玫瑰/星云拖拽交互期间自动柔淡慢速退让，松手恢复。
+std::unique_ptr<ToyActor> makePolarRadarToyActor (juce::Point<float> clickPos,
+                                                  juce::Rectangle<int> canvas,
+                                                  int mode,
+                                                  int symmetryCount,
+                                                  std::function<bool()> isDragging = {});
+
 // ==========================================================
 // EmojiAtlas —— 系统 emoji 字体烘焙成软件图集（§5 / E.3.2）
 //   预烘焙在消息线程分帧完成；paint 只读，未就绪返回空图。

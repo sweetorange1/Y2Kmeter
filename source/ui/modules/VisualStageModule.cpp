@@ -4,6 +4,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,20 @@ namespace
     constexpr int kRosePetalChoices[3]  = { 3, 5, 7 };
     constexpr int kTunnelSideChoices[3] = { 6, 8, 12 };
     constexpr int kKaleidoFoldChoices[3]= { 6, 8, 12 };
+
+    inline int tunnelActiveRingsFor (int barCountIdx) noexcept
+    {
+        return juce::jlimit (7, 14, 7 + juce::jlimit (0, 3, barCountIdx) * 2);
+    }
+
+    // Wrap (phase * mult) to (-2pi, 2pi) AFTER applying mult in double precision.
+    // Prevents discontinuous jumps whenever a monotonic phase crosses 2pi while
+    // preserving full float precision for sin/cos over multi-day runtimes.
+    inline float wrappedPhase (double phase, double mult) noexcept
+    {
+        constexpr double kTwoPiD = juce::MathConstants<double>::twoPi;
+        return (float) std::fmod (phase * mult, kTwoPiD);
+    }
 
     struct Vec3 { float x, y, z; };
     struct Vec4 { float x, y, z, w; };
@@ -358,6 +373,7 @@ VisualStageModule::VisualStageModule (AnalyserHub& h)
 
     initSimulationBuffers();
     applyRandomCuratedPreset();
+    resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
 
     hub.retain (AnalyserHub::Kind::Spectrum);
     hub.retain (AnalyserHub::Kind::Oscilloscope);
@@ -373,18 +389,26 @@ VisualStageModule::~VisualStageModule()
     hub.release (AnalyserHub::Kind::Spectrum);
 }
 
+void VisualStageModule::resetTunnelRings (int activeRings)
+{
+    const int count = juce::jlimit (1, kTunnelRings, activeRings);
+    const float baseTwist = wrappedPhase (phaseAngle, 0.65);
+    for (int i = 0; i < kTunnelRings; ++i)
+    {
+        auto& ring = tunnelRings[(size_t) i];
+        ring.z     = (i < count) ? ((float) (i + 1) / (float) count) : 1.0f;
+        ring.twist = baseTwist + (float) i * 0.14f;
+        ring.kick  = 0.0f;
+        ring.bins.fill (0.0f);
+    }
+    lastTunnelActiveRings = count;
+}
+
 void VisualStageModule::initSimulationBuffers()
 {
     sonarGrid.assign ((size_t) (kSonarSlots * kSonarRings), 0.0f);
 
-    for (int i = 0; i < kTunnelRings; ++i)
-    {
-        auto& ring = tunnelRings[(size_t) i];
-        ring.z     = (float) (i + 1) / (float) kTunnelRings;
-        ring.twist = (float) i * 0.14f;
-        ring.kick  = 0.0f;
-        ring.bins.fill (0.0f);
-    }
+    resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
 
     for (int i = 0; i < kMaxParticles; ++i)
     {
@@ -569,7 +593,7 @@ void VisualStageModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame)
 {
     const float dt = frame.dtSec;
-    simTime += dt;
+    simTime += (double) dt;
 
     const int nBars = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
     hub.getSpectrumMagnitudesBlendedLR (specL, specR, nBars, 28.0f, 18000.0f, false, y2k::fscale::Scale::log);
@@ -642,16 +666,17 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
     }
 
     const float speedMul = 0.30f + rotationSpeed * 1.75f;
-    phaseAngle = std::fmod (phaseAngle + dt * speedMul * (0.65f + bassEnergy * 0.85f), y2k::lab::kTwoPi);
+    const double speedMulD = 0.30 + (double) rotationSpeed * 1.75;
+    phaseAngle += (double) dt * speedMulD * (0.65 + (double) bassEnergy * 0.85);
 
     if (! draggingInteractive)
     {
         velX *= std::exp (-dt * 3.5f);
         velY *= std::exp (-dt * 3.5f);
-        rotX += dt * (0.28f * speedMul + velX);
-        rotY += dt * (0.48f * speedMul * (1.0f + bassPulse * 1.4f) + velY);
-        rotZ += dt * (0.14f * speedMul);
-        rotW += dt * (0.36f * speedMul * (0.5f + stereoWidth * 1.4f));
+        rotX += (double) dt * (0.28 * speedMulD + (double) velX);
+        rotY += (double) dt * (0.48 * speedMulD * (1.0 + (double) bassPulse * 1.4) + (double) velY);
+        rotZ += (double) dt * (0.14 * speedMulD);
+        rotW += (double) dt * (0.36 * speedMulD * (0.5 + (double) stereoWidth * 1.4));
         roseWarpX *= std::exp (-dt * 1.8f);
         roseWarpY *= std::exp (-dt * 1.8f);
         attractorStrength *= std::exp (-dt * 3.2f);
@@ -705,15 +730,22 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
     }
     else if (mode == (int) Mode::vortexTunnel)
     {
+        const int activeRings = tunnelActiveRingsFor (barCountIdx);
+        if (lastTunnelActiveRings != activeRings)
+            resetTunnelRings (activeRings);
+
         const float flySpeed = dt * (0.24f + rotationSpeed * 0.48f + bassEnergy * 0.34f + bassPulse * 0.18f);
-        for (auto& ring : tunnelRings)
+        for (int i = 0; i < activeRings; ++i)
         {
+            auto& ring = tunnelRings[(size_t) i];
             ring.z -= flySpeed;
             ring.twist += dt * (0.18f * speedMul * (0.6f + stereoWidth));
-            if (ring.z <= 0.03f)
+            if (ring.z <= 0.0f)
             {
                 ring.z += 1.0f;
-                ring.twist = phaseAngle * 0.65f;
+                if (ring.z <= 0.0f)
+                    ring.z = 1.0f;
+                ring.twist = wrappedPhase (phaseAngle, 0.65);
                 ring.kick  = kickTriggered ? 1.0f : bassPulse;
                 for (int b = 0; b < kTunnelBins; ++b)
                 {
@@ -833,9 +865,9 @@ void VisualStageModule::drawThemeBezelMotifs (std::vector<float>& v,
     const float haloEnergy = juce::jlimit (0.0f, 1.0f, highEnergy * 0.7f + midEnergy * 0.4f + bassPulse * 0.5f);
     for (int i = 0; i < 8; ++i)
     {
-        const float dir = (i % 2 == 0) ? 0.30f : -0.22f;
-        const float a = (float) i * (y2k::lab::kTwoPi / 8.0f) + phaseAngle * dir;
-        const float twinkle = 0.5f + 0.5f * std::sin (simTime * (2.2f + (float) (i % 3) * 0.9f) + (float) i * 1.7f);
+        const double dir = (i % 2 == 0) ? 0.30 : -0.22;
+        const float a = (float) i * (y2k::lab::kTwoPi / 8.0f) + wrappedPhase (phaseAngle, dir);
+        const float twinkle = 0.5f + 0.5f * std::sin (wrappedPhase (simTime, 2.2 + (double) (i % 3) * 0.9) + (float) i * 1.7f);
         const float rOff = radius * (0.91f + 0.09f * twinkle + bassPulse * 0.04f);
         const float s = baseSz * (0.52f + 0.48f * twinkle * (0.5f + haloEnergy * 0.7f));
         const float ma = (0.14f + 0.46f * twinkle * (0.35f + haloEnergy * 0.85f)) * col.getFloatAlpha();
@@ -945,9 +977,10 @@ void VisualStageModule::drawSkinReticle (std::vector<float>& v,
         {
             const int segs = 12;
             const float step = y2k::lab::kTwoPi / (float) segs;
+            const float neonSpin = wrappedPhase (phaseAngle, 0.35);
             for (int i = 0; i < segs; ++i)
             {
-                const float a0 = phaseAngle * 0.35f + (float) i * step + 0.06f;
+                const float a0 = neonSpin + (float) i * step + 0.06f;
                 const float a1 = a0 + step * 0.58f;
                 const auto arcCol = (i % 2 == 0) ? accentA : accentB;
                 y2k::lab::appendClippedRingArc (v, cx, cy, maxR * 0.95f, maxR * 0.99f, a0, a1, 3,
@@ -1111,7 +1144,7 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
 
     if (glitchKick && glitchTimer > 0.0f)
     {
-        const float gs = (glitchTimer / 0.15f) * 6.0f * std::sin (phaseAngle * 23.0f);
+        const float gs = (glitchTimer / 0.15f) * 6.0f * std::sin (wrappedPhase (phaseAngle, 23.0));
         if (std::abs (gs) > 0.6f)
         {
             y2k::lab::appendClippedCircleOutline (v, cx + gs, cy, baseR, 1.3f, y2k::lab::primaryAccent().withAlpha (0.48f), clip, 48);
@@ -1155,7 +1188,7 @@ void VisualStageModule::buildOrbitalRingVerts (std::vector<float>& v, juce::Rect
                                : (0.45f * (1.0f - (float) idx / (float) juce::jmax (1, nBars - 1)));
         }
 
-        const float a = -y2k::lab::kPi * 0.5f + ((float) s + 0.5f) * slotStep + (mirrorMode == 1 ? phaseAngle : 0.0f);
+        const float a = -y2k::lab::kPi * 0.5f + ((float) s + 0.5f) * slotStep + (mirrorMode == 1 ? wrappedPhase (phaseAngle, 1.0) : 0.0f);
         const auto cIn  = sampleColor (colorU, 0.58f + 0.42f * val);
         const auto cOut = dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (colorU, 0.96f), 0.35f * val)
                                : sampleColor (colorU, 0.96f);
@@ -1313,7 +1346,7 @@ void VisualStageModule::buildSonicSonarVerts (std::vector<float>& v, juce::Recta
     if (glitchKick && glitchTimer > 0.0f)
     {
         const float gAmt = glitchTimer / 0.15f;
-        const float gs = gAmt * 0.09f * std::sin (phaseAngle * 23.0f);
+        const float gs = gAmt * 0.09f * std::sin (wrappedPhase (phaseAngle, 23.0));
         y2k::lab::appendClippedLine (v, cx, cy, cx + std::cos (sweepA + gs) * maxR, cy + std::sin (sweepA + gs) * maxR,
                                      1.2f, y2k::lab::primaryAccent().withAlpha (0.55f * gAmt), clip);
         y2k::lab::appendClippedLine (v, cx, cy, cx + std::cos (sweepA - gs) * maxR, cy + std::sin (sweepA - gs) * maxR,
@@ -1379,8 +1412,10 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     }
     else if (wireShape == 1) // 4D Hypercube (Tesseract)
     {
-        const float cw = std::cos (rotW), sw = std::sin (rotW);
-        const float cw2 = std::cos (rotW * 0.63f), sw2 = std::sin (rotW * 0.63f);
+        const float rw1 = wrappedPhase (rotW, 1.0);
+        const float rw2 = wrappedPhase (rotW, 0.63);
+        const float cw = std::cos (rw1), sw = std::sin (rw1);
+        const float cw2 = std::cos (rw2), sw2 = std::sin (rw2);
         for (int i = 0; i < 16; ++i)
         {
             Vec4 p { (i & 1) ? 1.f : -1.f, (i & 2) ? 1.f : -1.f, (i & 4) ? 1.f : -1.f, (i & 8) ? 1.f : -1.f };
@@ -1419,7 +1454,7 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     {
         const Vec3 baseOct[6] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
         for (int i = 0; i < 6; ++i) { const float s = 0.90f + bandAt (i * 8) * 0.30f; verts3.push_back ({ baseOct[i].x * s, baseOct[i].y * s, baseOct[i].z * s }); }
-        for (int i = 0; i < 6; ++i) { const auto in = rotate3D (baseOct[i], -rotX * 2.f, -rotY * 2.f, rotZ * 1.5f); const float s = 0.45f + highEnergy * 0.24f; verts3.push_back ({ in.x * s, in.y * s, in.z * s }); }
+        for (int i = 0; i < 6; ++i) { const auto in = rotate3D (baseOct[i], wrappedPhase (rotX, -2.0), wrappedPhase (rotY, -2.0), wrappedPhase (rotZ, 1.5)); const float s = 0.45f + highEnergy * 0.24f; verts3.push_back ({ in.x * s, in.y * s, in.z * s }); }
         static constexpr int kOE[12][2] = { {0,2},{0,3},{0,4},{0,5},{1,2},{1,3},{1,4},{1,5},{2,4},{4,3},{3,5},{5,2} };
         for (const auto& e : kOE) { edges.push_back ({ e[0], e[1] }); edges.push_back ({ e[0] + 6, e[1] + 6 }); }
         static constexpr int kOF[8][3] = { {0,2,4},{0,4,3},{0,3,5},{0,5,2},{1,4,2},{1,3,4},{1,5,3},{1,2,5} };
@@ -1429,9 +1464,12 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     struct ProjV { float x, y, z, d01; Vec3 rot; };
     std::vector<ProjV> proj;
     proj.reserve (verts3.size());
+    const float rxF = wrappedPhase (rotX, 1.0);
+    const float ryF = wrappedPhase (rotY, 1.0);
+    const float rzF = wrappedPhase (rotZ, 1.0);
     for (const auto& p : verts3)
     {
-        const auto r = rotate3D (p, rotX, rotY, rotZ);
+        const auto r = rotate3D (p, rxF, ryF, rzF);
         const float persp = 3.8f / juce::jmax (1.4f, 3.8f - r.z);
         proj.push_back ({ cx + r.x * scale * persp, cy + r.y * scale * persp, r.z,
                           juce::jlimit (0.0f, 1.0f, (r.z + 1.3f) / 2.6f), r });
@@ -1488,7 +1526,7 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
         }
     }
 
-    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 6.5f * std::sin (phaseAngle * 23.0f) : 0.0f;
+    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 6.5f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;
     if (std::abs (gs) > 0.8f)
     {
         const auto gA = y2k::lab::primaryAccent().withAlpha (0.45f), gB = y2k::lab::secondaryAccent().withAlpha (0.45f);
@@ -1532,11 +1570,12 @@ void VisualStageModule::buildPolarWaveVerts (std::vector<float>& v, juce::Rectan
                          : kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
     std::array<juce::Point<float>, 96> ptsL {}, ptsR {}, ptsHalo {};
 
+    const float waveSpin = wrappedPhase (phaseAngle, 0.5);
     for (int i = 0; i < segN; ++i)
     {
         const float t = (float) i / (float) segN;
         const int wi  = juce::jlimit (0, 127, (int) (t * 127.0f));
-        const float a = -y2k::lab::kPi * 0.5f + t * y2k::lab::kTwoPi + phaseAngle * 0.5f;
+        const float a = -y2k::lab::kPi * 0.5f + t * y2k::lab::kTwoPi + waveSpin;
         const float seam = std::sin (t * y2k::lab::kPi);
         float sL = waveSamples[(size_t) wi];
         float sR = waveSamplesR[(size_t) wi];
@@ -1587,7 +1626,7 @@ void VisualStageModule::buildPolarWaveVerts (std::vector<float>& v, juce::Rectan
 
     if (glitchKick && glitchTimer > 0.0f)
     {
-        const float gs = (glitchTimer / 0.15f) * 6.0f * std::sin (phaseAngle * 23.0f);
+        const float gs = (glitchTimer / 0.15f) * 6.0f * std::sin (wrappedPhase (phaseAngle, 23.0));
         if (std::abs (gs) > 0.6f)
         {
             const auto gA = y2k::lab::primaryAccent().withAlpha (0.48f);
@@ -1618,19 +1657,19 @@ void VisualStageModule::buildLissajousRoseVerts (std::vector<float>& v, juce::Re
 
     drawSkinReticle (v, cx, cy, maxR, maxR * 0.42f, clip);
 
-    auto evalRose = [&] (float t, float ph, float morph, float gain,
+    auto evalRose = [&] (float t, double ph, float morph, float gain,
                          float radiusScale, float petalMul,
                          const std::array<float, kRosePts>* wPtr) noexcept -> juce::Point<float>
     {
         const float theta = t * y2k::lab::kTwoPi;
         const float wVal  = (wPtr != nullptr) ? (*wPtr)[(size_t) juce::jlimit (0, kRosePts - 1, (int) (t * (float) (kRosePts - 1)))] : 0.0f;
         const float kEff  = kPetals * petalMul;
-        const float baseA = 0.48f + 0.10f * std::sin (ph * 0.5f + roseWarpY);
-        const float petal = std::cos (kEff * theta + ph) * (0.30f + gain * 0.16f);
-        const float harm2 = std::sin ((kEff * 2.0f - 1.0f) * theta - ph * 1.3f) * (0.06f + morph * 0.10f);
+        const float baseA = 0.48f + 0.10f * std::sin (wrappedPhase (ph, 0.5) + roseWarpY);
+        const float petal = std::cos (kEff * theta + wrappedPhase (ph, 1.0)) * (0.30f + gain * 0.16f);
+        const float harm2 = std::sin ((kEff * 2.0f - 1.0f) * theta - wrappedPhase (ph, 1.3)) * (0.06f + morph * 0.10f);
         const float r     = juce::jlimit (maxR * 0.06f, maxR * 0.94f,
                                           maxR * radiusScale * (baseA + petal + harm2) + wVal * maxR * 0.12f * radiusScale);
-        const float rotA  = theta + ph * 0.30f;
+        const float rotA  = theta + wrappedPhase (ph, 0.30);
         return { cx + std::cos (rotA) * r, cy + std::sin (rotA) * r };
     };
 
@@ -1668,7 +1707,7 @@ void VisualStageModule::buildLissajousRoseVerts (std::vector<float>& v, juce::Re
         const float u = (float) i / (float) kRosePts;
         outerPts[(size_t) i] = evalRose (u, phaseAngle, liveMorph, liveGain, 1.00f, 1.0f, &liveW);
         // Counter-rotating interlocking inner harmonic rose (spirograph resonance!)
-        innerPts[(size_t) i] = evalRose (u, -phaseAngle * 1.25f + y2k::lab::kPi / juce::jmax (1.0f, kPetals),
+        innerPts[(size_t) i] = evalRose (u, -phaseAngle * 1.25 + (double) (y2k::lab::kPi / juce::jmax (1.0f, kPetals)),
                                          liveMorph * 0.7f, liveGain * 0.85f, 0.62f, 1.0f, nullptr);
     }
 
@@ -1687,7 +1726,7 @@ void VisualStageModule::buildLissajousRoseVerts (std::vector<float>& v, juce::Re
         }
     }
 
-    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (phaseAngle * 23.0f) : 0.0f;
+    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;
     const int step = (skin == CraftSkin::pixelXP) ? 2 : 1;
 
     // Inner counter-rotating harmonic rose + delicate radial web connectors
@@ -1738,7 +1777,7 @@ void VisualStageModule::buildVortexTunnelVerts (std::vector<float>& v, juce::Rec
     const bool chromaKey = PinkXP::isChromaKeySkin();
     const bool dark = y2k::lab::isDarkCanvas();
     const int sides = kTunnelSideChoices[juce::jlimit (0, 2, foldsIdx)];
-    const int activeRings = juce::jlimit (7, 14, 7 + barCountIdx * 2);
+    const int activeRings = tunnelActiveRingsFor (barCountIdx);
 
     drawSkinReticle (v, cx, cy, maxR, 0.0f, clip);
 
@@ -1749,23 +1788,28 @@ void VisualStageModule::buildVortexTunnelVerts (std::vector<float>& v, juce::Rec
         return tunnelRings[(size_t) a].z > tunnelRings[(size_t) b].z;
     });
 
-    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 6.0f * std::sin (phaseAngle * 23.0f) : 0.0f;
+    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 6.0f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;
+    const float swayPhaseX = wrappedPhase (phaseAngle, 0.7);
+    const float swayPhaseY = wrappedPhase (phaseAngle, 0.5);
 
     std::array<juce::Point<float>, 12> prevRingPts {};
     bool hasPrevRing = false;
 
     for (int oi = 0; oi < activeRings; ++oi)
     {
-        const auto& ring = tunnelRings[(size_t) order[(size_t) oi]];
-        const float z = juce::jlimit (0.05f, 1.0f, ring.z);
+        const int ringSlot = order[(size_t) oi];
+        const auto& ring = tunnelRings[(size_t) ringSlot];
+        const float z = juce::jlimit (0.0f, 1.0f, ring.z);
         const float depth = 1.0f - z; // 0 = far vanishing point, 1 = close rim
         // True exponential perspective curve keeps rings breathing cleanly & never clipping edges!
         const float perspR = maxR * (0.06f + std::pow (depth, 2.05f) * 0.78f);
-        const float edgeFade = (depth > 0.86f) ? juce::jlimit (0.0f, 1.0f, (1.0f - depth) / 0.14f) : 1.0f;
-        const float alpha  = juce::jlimit (0.06f, 0.96f, (0.16f + depth * 0.84f) * edgeFade);
+        const float farFade  = juce::jlimit (0.0f, 1.0f, depth / 0.12f);
+        const float nearFade = (depth > 0.86f) ? juce::jlimit (0.0f, 1.0f, (1.0f - depth) / 0.14f) : 1.0f;
+        const float edgeFade = farFade * nearFade;
+        const float alpha  = juce::jlimit (0.02f, 0.96f, (0.16f + depth * 0.84f) * edgeFade);
 
-        const float swayX = std::sin (phaseAngle * 0.7f + z * 3.0f) * maxR * 0.06f * z * (0.4f + stereoWidth);
-        const float swayY = std::cos (phaseAngle * 0.5f + z * 2.6f) * maxR * 0.05f * z;
+        const float swayX = std::sin (swayPhaseX + z * 3.0f) * maxR * 0.06f * z * (0.4f + stereoWidth);
+        const float swayY = std::cos (swayPhaseY + z * 2.6f) * maxR * 0.05f * z;
         const float rcx = cx + swayX;
         const float rcy = cy + swayY;
 
@@ -1781,12 +1825,15 @@ void VisualStageModule::buildVortexTunnelVerts (std::vector<float>& v, juce::Rec
 
         const auto ringCol = sampleColor (juce::jlimit (0.0f, 1.0f, depth * 0.85f + ring.kick * 0.25f), alpha);
 
-        if (hasPrevRing && (oi % 2 == 1 || skin == CraftSkin::neon || skin == CraftSkin::chrome))
+        if (hasPrevRing)
         {
-            const auto railCol = sampleColor (depth * 0.7f, alpha * (skin == CraftSkin::glass ? 0.22f : 0.32f));
+            const bool emphasized = ((ringSlot & 1) == 1 || skin == CraftSkin::neon || skin == CraftSkin::chrome);
+            const float railAlphaMul = emphasized ? (skin == CraftSkin::glass ? 0.22f : 0.34f)
+                                                  : (skin == CraftSkin::glass ? 0.12f : 0.16f);
+            const auto railCol = sampleColor (depth * 0.7f, alpha * railAlphaMul);
             for (int s = 0; s < sides; ++s)
             {
-                if (skin == CraftSkin::glass && (s % 2 == 0))
+                if (skin == CraftSkin::glass && (s % 2 == 0) && emphasized)
                 {
                     const int ns = (s + 1) % sides;
                     const auto paneCol = sampleColor ((float) s / (float) sides, alpha * 0.11f);
@@ -1892,7 +1939,7 @@ void VisualStageModule::buildGravityNebulaVerts (std::vector<float>& v, juce::Re
         }
     }
 
-    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (phaseAngle * 23.0f) : 0.0f;
+    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;
     for (int i = 0; i < activeN; ++i)
     {
         const auto& p = particles[(size_t) i];
@@ -1940,7 +1987,7 @@ void VisualStageModule::buildPrismKaleidoVerts (std::vector<float>& v, juce::Rec
 
     drawSkinReticle (v, cx, cy, maxR, maxR * 0.28f, clip);
 
-    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (phaseAngle * 23.0f) : 0.0f;
+    const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 5.5f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;
 
     for (int t = 0; t < tiers; ++t)
     {
@@ -1952,7 +1999,7 @@ void VisualStageModule::buildPrismKaleidoVerts (std::vector<float>& v, juce::Rec
         const float rTip   = juce::jmin (maxR * 0.95f, rInner + maxR * (0.10f + e * 0.25f + (t == 0 ? bassPulse * 0.07f : 0.0f)));
         const float rMid   = 0.5f * (rInner + rTip);
         const float halfW  = sector * (0.24f + 0.20f * e);
-        const float spin   = phaseAngle * ((t % 2 == 0) ? 0.55f : -0.45f) + (float) t * 0.22f;
+        const float spin   = wrappedPhase (phaseAngle, (t % 2 == 0) ? 0.55 : -0.45) + (float) t * 0.22f;
 
         const auto baseCol = sampleColor (tn, 0.38f + 0.58f * e);
         const auto tipCol  = dark ? PinkXP::Craft::adaptiveNeonCore (sampleColor (juce::jlimit (0.0f, 1.0f, tn + 0.18f), 0.96f), 0.35f * e)
@@ -2163,8 +2210,8 @@ void VisualStageModule::mouseDrag (const juce::MouseEvent& e)
     {
         const auto d = e.getPosition() - lastDragPos;
         lastDragPos = e.getPosition();
-        rotY += (float) d.x * 0.015f;
-        rotX += (float) d.y * 0.015f;
+        rotY += (double) d.x * 0.015;
+        rotX += (double) d.y * 0.015;
         velY  = juce::jlimit (-6.0f, 6.0f, (float) d.x * 0.14f);
         velX  = juce::jlimit (-6.0f, 6.0f, (float) d.y * 0.14f);
         return;
@@ -2194,6 +2241,136 @@ void VisualStageModule::mouseUp (const juce::MouseEvent& e)
 {
     draggingInteractive = false;
     ModulePanel::mouseUp (e);
+}
+
+// ==========================================================
+// Toybox（v3.5）：8 模式自适应极坐标荧光矢量物理互动
+//   · 完全取代通用默认 emoji 兜底，零遮挡块、跟随当前主题双强调色；
+//   · 3D 线框 / 莉萨如玫瑰 / 引力星云在按住拖拽交互期间自动柔淡降速退让；
+//   · 轻触瞬间对星环/声呐/隧道/星云注入轻度物理响应，点击与画面真正联动。
+// ==========================================================
+bool VisualStageModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    const auto canvas = canvasBounds();
+    if (! canvas.contains (panelPos))
+        return false;
+
+    out.kind = 1 + juce::jlimit (0, 7, mode);
+    out.rect = canvas.toFloat();
+    out.pos  = panelPos.toFloat();
+    return true;
+}
+
+void VisualStageModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto canvas = canvasBounds();
+    if (canvas.getWidth() < 12 || canvas.getHeight() < 12)
+        return;
+
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    if (lastToyPokeTime_ >= 0.0 && (now - lastToyPokeTime_) < 0.11)
+        return;
+    lastToyPokeTime_ = now;
+
+    int symmetryCount = 0;
+    const int fIdx = juce::jlimit (0, 2, foldsIdx);
+    if (mode == (int) Mode::lissajousRose)     symmetryCount = kRosePetalChoices[fIdx];
+    else if (mode == (int) Mode::vortexTunnel) symmetryCount = kTunnelSideChoices[fIdx];
+    else if (mode == (int) Mode::prismKaleido) symmetryCount = kKaleidoFoldChoices[fIdx];
+
+    juce::Component::SafePointer<VisualStageModule> safe (this);
+    auto isDragging = [safe]() -> bool
+    {
+        return safe != nullptr && safe->draggingInteractive;
+    };
+
+    ctx.addModuleActorCapped (
+        makePolarRadarToyActor (hit.pos, canvas, mode, symmetryCount, std::move (isDragging)), 6);
+
+    // Subtle real-time visual feedback coupled to the active visualizer
+    const auto clip = canvas.toFloat();
+    const float cx = clip.getCentreX();
+    const float cy = clip.getCentreY();
+    const float maxR = juce::jmax (24.0f, juce::jmin (clip.getWidth(), clip.getHeight()) * 0.45f);
+    const float dx = hit.pos.x - cx;
+    const float dy = hit.pos.y - cy;
+    const float clickR = std::hypot (dx, dy);
+    bool touchedVisual = false;
+
+    if (mode == (int) Mode::orbitalRing)
+    {
+        const float baseR = maxR * 0.40f;
+        const float rNorm = juce::jlimit (0.02f, 0.85f, (clickR - baseR) / juce::jmax (1.0f, maxR - baseR));
+        shockwaves[(size_t) nextShockwave] = { rNorm, 0.68f };
+        nextShockwave = (nextShockwave + 1) % kMaxShockwaves;
+        touchedVisual = true;
+    }
+    else if (mode == (int) Mode::sonicSonar && ! sonarGrid.empty())
+    {
+        const float innerR = maxR * 0.12f;
+        const float rNorm = juce::jlimit (0.0f, 0.999f, (clickR - innerR) / juce::jmax (1.0f, maxR - innerR));
+        const int rIdx = juce::jlimit (0, kSonarRings - 1, (int) (rNorm * (float) kSonarRings));
+        float ang = std::atan2 (dy, dx) + y2k::lab::kPi * 0.5f;
+        while (ang < 0.0f) ang += y2k::lab::kTwoPi;
+        while (ang >= y2k::lab::kTwoPi) ang -= y2k::lab::kTwoPi;
+        const int slot = juce::jlimit (0, kSonarSlots - 1, (int) ((ang / y2k::lab::kTwoPi) * (float) kSonarSlots));
+        auto boostCell = [this] (int s, int r, float v)
+        {
+            const int ws = ((s % kSonarSlots) + kSonarSlots) % kSonarSlots;
+            const int wr = juce::jlimit (0, kSonarRings - 1, r);
+            float& cell = sonarGrid[(size_t) (ws * kSonarRings + wr)];
+            cell = juce::jmax (cell, v);
+        };
+        boostCell (slot, rIdx, 0.95f);
+        boostCell (slot - 1, rIdx, 0.62f);
+        boostCell (slot + 1, rIdx, 0.62f);
+        if (rIdx > 0)               boostCell (slot, rIdx - 1, 0.50f);
+        if (rIdx + 1 < kSonarRings) boostCell (slot, rIdx + 1, 0.50f);
+        touchedVisual = true;
+    }
+    else if (mode == (int) Mode::vortexTunnel)
+    {
+        const int activeRings = tunnelActiveRingsFor (barCountIdx);
+        int bestIdx = 0;
+        float bestDiff = 1.0e9f;
+        for (int i = 0; i < activeRings; ++i)
+        {
+            const float depth = 1.0f - juce::jlimit (0.0f, 1.0f, tunnelRings[(size_t) i].z);
+            const float perspR = maxR * (0.06f + std::pow (depth, 2.05f) * 0.78f);
+            const float diff = std::abs (perspR - clickR);
+            if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+        }
+        tunnelRings[(size_t) bestIdx].kick = juce::jmin (1.0f, tunnelRings[(size_t) bestIdx].kick + 0.60f);
+        touchedVisual = true;
+    }
+    else if (mode == (int) Mode::gravityNebula)
+    {
+        const int nBars   = kPolarBarChoices[juce::jlimit (0, 3, barCountIdx)];
+        const int activeN = juce::jlimit (36, kMaxParticles, nBars);
+        const float splashR = maxR * 0.42f;
+        for (int i = 0; i < activeN; ++i)
+        {
+            auto& p = particles[(size_t) i];
+            const float px = cx + std::cos (p.angle) * p.radius01 * maxR;
+            const float py = cy + std::sin (p.angle) * p.radius01 * maxR;
+            const float d  = std::hypot (px - hit.pos.x, py - hit.pos.y);
+            if (d < splashR)
+            {
+                const float falloff = 1.0f - d / splashR;
+                p.radialVel += (0.28f + 0.52f * falloff);
+                p.energy = juce::jmin (1.0f, p.energy + 0.35f * falloff);
+            }
+        }
+        touchedVisual = true;
+    }
+
+    if (touchedVisual)
+    {
+        if (wantsGlSnapshot())
+            buildGlSnapshot();
+        if (! requestGlFrameOnly())
+            repaintFrameContent();
+    }
 }
 
 // ==========================================================
@@ -2279,7 +2456,11 @@ void VisualStageModule::setParamValue (const juce::String& id, double v)
     else if (id == "polar_wireShape") wireShape     = juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "polar_mirror")    mirrorMode    = juce::jlimit (0, 2, juce::roundToInt (v));
     else if (id == "polar_folds")     foldsIdx      = juce::jlimit (0, 2, juce::roundToInt (v));
-    else if (id == "polar_bars")      barCountIdx   = juce::jlimit (0, 3, juce::roundToInt (v));
+    else if (id == "polar_bars")
+    {
+        barCountIdx = juce::jlimit (0, 3, juce::roundToInt (v));
+        resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
+    }
     else if (id == "polar_color")     colorMode     = juce::jlimit (0, 4, juce::roundToInt (v));
     else if (id == "polar_speed")     rotationSpeed = (float) juce::jlimit (0.0, 2.0, v);
     else if (id == "polar_react")     reactivity    = (float) juce::jlimit (0.4, 2.4, v);
@@ -2325,6 +2506,7 @@ void VisualStageModule::restoreModuleSpecificState (const juce::ValueTree& st)
     if (st.hasProperty ("polar_glitch"))    glitchKick    = (bool) st.getProperty ("polar_glitch");
     if (st.hasProperty ("polar_reticle"))   showReticle   = (bool) st.getProperty ("polar_reticle");
 
+    resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
     refreshControlPanel();
     if (wantsGlSnapshot())
         buildGlSnapshot();
