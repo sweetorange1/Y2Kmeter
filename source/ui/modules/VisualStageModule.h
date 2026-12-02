@@ -62,6 +62,7 @@ public:
     void   setParamValue  (const juce::String& id, double v) override;
 
 protected:
+    void processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame);
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     void buildGlSnapshot() override;
     juce::Rectangle<int> getGlCanvasBounds (juce::Rectangle<int> contentBounds) override;

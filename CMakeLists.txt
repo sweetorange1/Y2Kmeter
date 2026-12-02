@@ -1699,6 +1699,18 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_woven_scope_test COMMAND Y2Kmeter_woven_scope_test)
 
+add_executable(Y2Kmeter_polar_radar_test tests/polar_radar_test.cpp)
+target_compile_features(Y2Kmeter_polar_radar_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_polar_radar_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_polar_radar_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_polar_radar_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_polar_radar_test COMMAND Y2Kmeter_polar_radar_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================
