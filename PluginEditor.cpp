@@ -21,6 +21,8 @@
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/WaveformModule.h"
 #include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/modules/HarmonicRollModule.h"
+#include "source/ui/modules/VisualStageModule.h"
 #include "source/ui/modules/SpectrogramModule.h"
 #include "source/ui/modules/Spectrogram3DModule.h"
 #include "source/ui/modules/StereoFieldModule.h"
@@ -820,6 +822,16 @@ static const PresetTile kPresetStreamOverlay[] =
     { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
 };
 
+// Polar Stage & Transcriber: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
+static const PresetTile kPresetLabShowcase[] =
+{
+    { ModuleType::harmonicRoll, 0.00f, 0.00f, 0.50f, 0.52f },
+    { ModuleType::visualStage,  0.50f, 0.00f, 0.76f, 0.52f, "polar_mode", 0.0, "polar_mirror", 0.0, "polar_color", 0.0 },
+    { ModuleType::visualStage,  0.76f, 0.00f, 1.00f, 0.52f, "polar_mode", 5.0, "polar_folds",  1.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.00f, 0.52f, 0.46f, 1.00f, "polar_mode", 6.0, "polar_bars",   2.0, "polar_color", 1.0 },
+    { ModuleType::visualStage,  0.46f, 0.52f, 1.00f, 1.00f, "polar_mode", 7.0, "polar_folds",  1.0, "polar_color", 0.0 }
+};
+
 // 9) Music Visualizer (MV)（全屏）：顶部 6 模块视觉监测条 + 下方超大 MilkDrop 舞台
 static const PresetTile kPresetMusicVisualizerMv[] =
 {
@@ -1091,6 +1103,8 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kPresetFullCyberCockpit, (int) std::size (kPresetFullCyberCockpit), 0, 0 };
         case LP::fullProducerDeskWall:
             return { kPresetFullProducerDeskWall, (int) std::size (kPresetFullProducerDeskWall), 0, 0 };
+        case LP::labShowcase:
+            return { kPresetLabShowcase, (int) std::size (kPresetLabShowcase), 1440, 820 };
         case LP::stickBarMixing:
             return { kStripMixing, (int) std::size (kStripMixing), 0, 250 };
         case LP::stickBarVisuals:
@@ -3221,6 +3235,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         // 编织示波器（滚动波形历史 + 可叠加多股编织示波器一体模块）
         ModuleType::wovenScope,
+
+        // Transcriber (real-time harmonic pitch / chord / tuner) & Polar Radar (8-mode polar visualizer)
+        ModuleType::harmonicRoll,
+        ModuleType::visualStage,
 
         // 实时频谱瀑布图（复用 Spectrum 路的 FFT 幅度，后端零新增计算）
         ModuleType::spectrogram,
@@ -5476,6 +5494,12 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
 
         case ModuleType::wovenScope:
             return wireGlRequester (std::make_unique<WovenScopeModule>(processor.getAnalyserHub()));
+
+        case ModuleType::harmonicRoll:
+            return wireGlRequester (std::make_unique<HarmonicRollModule>(processor.getAnalyserHub()));
+
+        case ModuleType::visualStage:
+            return wireGlRequester (std::make_unique<VisualStageModule>(processor.getAnalyserHub()));
 
         case ModuleType::vuMeter:
             return std::make_unique<VuMeterModule>(processor.getAnalyserHub());

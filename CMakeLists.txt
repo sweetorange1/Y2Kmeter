@@ -784,6 +784,12 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/WaveformModule.cpp
   source/ui/modules/WovenScopeModule.h
   source/ui/modules/WovenScopeModule.cpp
+  source/analysis/HarmonicPitchEngine.h
+  source/ui/modules/LabRenderUtils.h
+  source/ui/modules/HarmonicRollModule.h
+  source/ui/modules/HarmonicRollModule.cpp
+  source/ui/modules/VisualStageModule.h
+  source/ui/modules/VisualStageModule.cpp
   source/ui/modules/SpectrogramModule.h
   source/ui/modules/SpectrogramModule.cpp
   source/ui/modules/Spectrogram3DModule.h
@@ -1619,6 +1625,18 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_music_test COMMAND Y2Kmeter_music_test)
 
+# HarmonicPitchEngine DSP unit test (verifies real piano.wav / 808.wav + polyphonic chords)
+add_executable(Y2Kmeter_harmonic_pitch_test
+  tests/harmonic_pitch_test.cpp
+  source/analysis/music/RealFft.cpp
+)
+target_compile_features(Y2Kmeter_harmonic_pitch_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_harmonic_pitch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+  target_compile_options(Y2Kmeter_harmonic_pitch_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_harmonic_pitch_test COMMAND Y2Kmeter_harmonic_pitch_test)
+
 # ==========================================================
 # 参数系统纯算法测试（v3.1）：频率刻度映射（log / mel / linear）+ 三频段分离
 #   不依赖 JUCE / 音频设备。
@@ -1680,6 +1698,18 @@ if (MSVC)
   target_compile_options(Y2Kmeter_woven_scope_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_woven_scope_test COMMAND Y2Kmeter_woven_scope_test)
+
+add_executable(Y2Kmeter_polar_radar_test tests/polar_radar_test.cpp)
+target_compile_features(Y2Kmeter_polar_radar_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_polar_radar_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_polar_radar_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_polar_radar_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_polar_radar_test COMMAND Y2Kmeter_polar_radar_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

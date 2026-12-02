@@ -246,6 +246,18 @@ namespace y2k::help
                     "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%).\n"
                     "Hold the canvas to freeze; pick a style preset, switch studio colour maps (Theme / MiniMeter / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button.");
 
+            case ModuleType::harmonicRoll:
+                return make (name,
+                    "Real-time pitch transcription, chord readout and sub-cent chromatic tuner.\n"
+                    "Uses 16384-pt harmonic matching, overtone cancellation and YIN sub-bass lock (works cleanly on piano, 808 bass and polyphonic chords).\n"
+                    "Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default); hold canvas to freeze.");
+
+            case ModuleType::visualStage:
+                return make (name,
+                    "8-mode polar audio visualizer with orthogonal Skin & Theme craft (spawns with a random curated mode).\n"
+                    "Modes: Orbital Ring, Sonic Sonar, Wireframe 3D/4D, Polar Wave, Lissajous Rose, Vortex Tunnel, Gravity Nebula, and Prism Kaleido.\n"
+                    "Switch Skins (Pixel XP / Chrome / Modern / Glass / Neon / CRT) and Themes to transform geometry, lighting, and bezel motifs. Interactive: drag 3D wireframes or rose curves, or hold to attract gravity particles.");
+
             default:
                 break;
         }

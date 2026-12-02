@@ -324,6 +324,8 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::systemMonitor:     return "system_monitor";
         case ModuleType::utility:           return "utility";
         case ModuleType::wovenScope:        return "woven_scope";
+        case ModuleType::harmonicRoll:      return "harmonic_roll";
+        case ModuleType::visualStage:       return "visual_stage";
     }
 
     return "unknown";
@@ -363,6 +365,13 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "system_monitor",    ModuleType::systemMonitor },
         { "utility",           ModuleType::utility },
         { "woven_scope",       ModuleType::wovenScope },
+        { "harmonic_roll",     ModuleType::harmonicRoll },
+        { "visual_stage",      ModuleType::visualStage },
+        // Seamless alias for earlier lab saves
+        { "polar_radar",       ModuleType::visualStage },
+        { "retro_deck",        ModuleType::visualStage },
+        { "beat_matrix",       ModuleType::visualStage },
+        { "glyph_matrix",      ModuleType::visualStage },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -4791,9 +4800,10 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Visuals & Streaming");
-    layoutPresetBox.addItem ("Stream / OBS Overlay",  (int) LayoutPreset::streamOverlay);
-    layoutPresetBox.addItem ("Music Visualizer (MV)", (int) LayoutPreset::musicVisualizerMv);
-    layoutPresetBox.addItem ("Pure MilkDrop",         (int) LayoutPreset::onlyMilkdrop);
+    layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
+    layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
+    layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
+    layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
 
     layoutPresetBox.addSeparator();
     layoutPresetBox.addSectionHeading ("Full Screen");
