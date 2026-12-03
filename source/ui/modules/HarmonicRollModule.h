@@ -35,11 +35,19 @@ public:
 
     enum class ColorMode
     {
-        pitch = 0, // 12-tone chromatic color wheel
-        theme = 1, // Current Y2KMeter theme ramp
-        dual  = 2, // Dual-accent vivid contrast
-        heat  = 3  // Magma studio heat
+        pitch     = 0, // 12-tone chromatic color wheel
+        theme     = 1, // Current Y2KMeter theme ramp
+        dual      = 2, // Dual-accent vivid contrast
+        heat      = 3, // Unified thermal ramp
+        miniMeter = 4, // MiniMeter indigo-magenta neon
+        magma     = 5, // Perceptual Magma
+        inferno   = 6, // Perceptual Inferno
+        plasma    = 7, // Perceptual Plasma
+        ice       = 8, // Arctic Ice cyan
+        viridis   = 9, // Perceptual Viridis
+        mono      = 10 // Studio OLED monochrome
     };
+    static constexpr int kNumColorModes = 11;
 
     static constexpr int kMinMidi      = y2k::harmonic::kMinMidi;
     static constexpr int kNumSemitones = y2k::harmonic::kNumNotes;

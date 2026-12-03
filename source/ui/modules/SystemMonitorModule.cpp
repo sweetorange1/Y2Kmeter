@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -2033,7 +2034,9 @@ void SystemMonitorModule::paintHistory (juce::Graphics& g, juce::Rectangle<int> 
                 drawSeries (v.metric, histA, v.colour, true, 1.5f);
 
                 if (v.dualSeries)
-                    drawSeries (Metric::netUp, histB, PinkXP::accent2.withAlpha (0.9f), false, 1.2f);
+                    drawSeries (Metric::netUp, histB,
+                                y2k::palette::meterSecondaryOn (PinkXP::content, true, PinkXP::pink500, 2.5f).withAlpha (0.9f),
+                                false, 1.2f);
             }
         }
 

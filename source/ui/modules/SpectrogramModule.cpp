@@ -2,6 +2,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
@@ -15,12 +16,39 @@
 
 namespace
 {
-    inline juce::Colour sampleColourStops (const juce::Colour* stops, int count, float t) noexcept
+    inline y2k::palette::PaletteId toPaletteId (SpectrogramModule::ColourScheme s) noexcept
     {
-        t = juce::jlimit (0.0f, 1.0f, t);
-        const float pos = t * (float) (count - 1);
-        const int   i   = juce::jlimit (0, count - 2, (int) pos);
-        return PinkXP::interpolateOkLab (stops[i], stops[i + 1], pos - (float) i);
+        switch (s)
+        {
+            case SpectrogramModule::ColourScheme::DualAccent: return y2k::palette::PaletteId::dualAccent;
+            case SpectrogramModule::ColourScheme::MiniMeter:  return y2k::palette::PaletteId::miniMeter;
+            case SpectrogramModule::ColourScheme::Heat:       return y2k::palette::PaletteId::heat;
+            case SpectrogramModule::ColourScheme::Magma:      return y2k::palette::PaletteId::magma;
+            case SpectrogramModule::ColourScheme::Inferno:    return y2k::palette::PaletteId::inferno;
+            case SpectrogramModule::ColourScheme::Plasma:     return y2k::palette::PaletteId::plasma;
+            case SpectrogramModule::ColourScheme::Ice:        return y2k::palette::PaletteId::ice;
+            case SpectrogramModule::ColourScheme::Viridis:    return y2k::palette::PaletteId::viridis;
+            case SpectrogramModule::ColourScheme::Grey:       return y2k::palette::PaletteId::mono;
+            case SpectrogramModule::ColourScheme::Theme:
+            default:                                          return y2k::palette::PaletteId::theme;
+        }
+    }
+
+    inline SpectrogramModule::ColourScheme fromPaletteId (y2k::palette::PaletteId p) noexcept
+    {
+        switch (p)
+        {
+            case y2k::palette::PaletteId::dualAccent: return SpectrogramModule::ColourScheme::DualAccent;
+            case y2k::palette::PaletteId::miniMeter:  return SpectrogramModule::ColourScheme::MiniMeter;
+            case y2k::palette::PaletteId::heat:       return SpectrogramModule::ColourScheme::Heat;
+            case y2k::palette::PaletteId::magma:      return SpectrogramModule::ColourScheme::Magma;
+            case y2k::palette::PaletteId::inferno:    return SpectrogramModule::ColourScheme::Inferno;
+            case y2k::palette::PaletteId::plasma:     return SpectrogramModule::ColourScheme::Plasma;
+            case y2k::palette::PaletteId::ice:        return SpectrogramModule::ColourScheme::Ice;
+            case y2k::palette::PaletteId::viridis:    return SpectrogramModule::ColourScheme::Viridis;
+            case y2k::palette::PaletteId::mono:       return SpectrogramModule::ColourScheme::Grey;
+            default:                                  return SpectrogramModule::ColourScheme::Theme;
+        }
     }
 }
 
@@ -112,6 +140,7 @@ juce::ValueTree SpectrogramModule::saveModuleSpecificState() const
     s.setProperty ("speed",       (double) pixelsPerSecond, nullptr);
     s.setProperty ("direction",   (int) direction, nullptr);
     s.setProperty ("colour",      (int) colourScheme, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", toPaletteId (colourScheme));
     s.setProperty ("fftScale",    (int) fftScale, nullptr);
     s.setProperty ("floorDb",     (double) floorDb, nullptr);
     s.setProperty ("ceilDb",      (double) ceilDb, nullptr);
@@ -151,10 +180,18 @@ void SpectrogramModule::restoreModuleSpecificState (const juce::ValueTree& state
         const auto d = (Direction) juce::jlimit (0, 3, (int) state.getProperty ("direction"));
         if (direction != d) { direction = d; gridInvalid = true; }
     }
-    if (state.hasProperty ("colour"))
     {
-        const auto c = (ColourScheme) juce::jlimit (0, 7, (int) state.getProperty ("colour"));
-        if (colourScheme != c) { colourScheme = c; paletteDirty = true; gradingChanged = true; }
+        y2k::palette::PaletteId pid = y2k::palette::PaletteId::theme;
+        if (y2k::palette::loadPaletteId (state, "paletteId", pid))
+        {
+            const auto c = fromPaletteId (pid);
+            if (colourScheme != c) { colourScheme = c; paletteDirty = true; gradingChanged = true; }
+        }
+        else if (state.hasProperty ("colour"))
+        {
+            const auto c = (ColourScheme) juce::jlimit (0, 9, (int) state.getProperty ("colour"));
+            if (colourScheme != c) { colourScheme = c; paletteDirty = true; gradingChanged = true; }
+        }
     }
     if (state.hasProperty ("fftScale"))
     {
@@ -241,9 +278,9 @@ void SpectrogramModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     // ---- 色彩与动态范围 ----
     out.push_back (ParamDef::choice ("colour", "Colours",
-        { "Theme", "Heat", "Grey", "Ice", "Magma", "Inferno", "Plasma", "Viridis" },
-        "Theme adapts to the current skin with multi-stop glow. Magma, Inferno, Plasma and Viridis "
-        "are perceptually uniform studio colormaps. Heat, Grey and Ice are classic ramps.")
+        y2k::palette::standardVizLabels(),
+        "Theme adapts to the current skin; Dual Accent clashes Primary & Accent 2. "
+        "MiniMeter, Heat, Magma, Inferno, Plasma, Ice, Viridis and Mono are unified studio colormaps.")
         .in ("Colour"));
     out.push_back (ParamDef::slider ("floorDb", "Floor", -110.0, -30.0, 2.0, " dB",
         "Noise floor cutoff. Raise it to keep quiet background clean and dark; lower it to reveal faint reverb tails.")
@@ -308,7 +345,8 @@ double SpectrogramModule::getParamValue (const juce::String& id) const
     if (id == "direction")  return (double) (int) direction;
     if (id == "speed")      return (double) pixelsPerSecond;
     if (id == "shaper")     return (double) (int) displayMode;
-    if (id == "colour")     return (double) (int) colourScheme;
+    if (id == "colour")     return (double) y2k::palette::indexInRoster (
+        y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, toPaletteId (colourScheme), 0);
     if (id == "fftScale")   return (double) (int) fftScale;
     if (id == "floorDb")    return (double) floorDb;
     if (id == "ceilDb")     return (double) ceilDb;
@@ -328,7 +366,8 @@ void SpectrogramModule::setParamValue (const juce::String& id, double v)
     if      (id == "direction")  setDirection ((Direction) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "speed")      setScrollSpeed ((float) v);
     else if (id == "shaper")     setDisplayMode ((DisplayMode) juce::jlimit (0, 2, juce::roundToInt (v)));
-    else if (id == "colour")     setColourScheme ((ColourScheme) juce::jlimit (0, 7, juce::roundToInt (v)));
+    else if (id == "colour")     setColourScheme (fromPaletteId (y2k::palette::paletteAtRoster (
+        y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, juce::roundToInt (v))));
     else if (id == "fftScale")   setFftScale (y2k::fscale::fromIndex (juce::roundToInt (v)));
     else if (id == "floorDb")    setFloorDb ((float) v);
     else if (id == "ceilDb")     setCeilDb ((float) v);
@@ -593,7 +632,7 @@ bool SpectrogramModule::syncAppearanceIfChanged()
 
 bool SpectrogramModule::isDarkPalette() const noexcept
 {
-    if (colourScheme != ColourScheme::Theme)
+    if (colourScheme != ColourScheme::Theme && colourScheme != ColourScheme::DualAccent)
         return true;
     return spectrogramBaseColour_.getPerceivedBrightness() <= 0.55f;
 }
@@ -601,135 +640,9 @@ bool SpectrogramModule::isDarkPalette() const noexcept
 juce::Colour SpectrogramModule::intensityToColour (float t) const noexcept
 {
     t = juce::jlimit (0.0f, 1.0f, t);
-
-    const auto base = [&]() noexcept -> juce::Colour
-    {
-        switch (colourScheme)
-        {
-            case ColourScheme::Heat:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff070308), juce::Colour (0xff5c0a24),
-                    juce::Colour (0xffd4261c), juce::Colour (0xfff9a825),
-                    juce::Colour (0xfffffde7)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Grey:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff060608), juce::Colour (0xff34363c),
-                    juce::Colour (0xff7a7e88), juce::Colour (0xffc4c8d0),
-                    juce::Colour (0xffffffff)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Ice:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff030816), juce::Colour (0xff0d2f6b),
-                    juce::Colour (0xff1888c8), juce::Colour (0xff6be2f8),
-                    juce::Colour (0xfff2fcff)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Magma:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff05040d), juce::Colour (0xff3b0f70),
-                    juce::Colour (0xffb63679), juce::Colour (0xfffb8861),
-                    juce::Colour (0xfffcfdbf)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Inferno:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff04030c), juce::Colour (0xff420a68),
-                    juce::Colour (0xffbc3754), juce::Colour (0xfff98e09),
-                    juce::Colour (0xfffcffa4)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Plasma:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff0d0887), juce::Colour (0xff6a00a8),
-                    juce::Colour (0xffcb4679), juce::Colour (0xfff89540),
-                    juce::Colour (0xfff0f921)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Viridis:
-            {
-                const juce::Colour stops[5] = {
-                    juce::Colour (0xff0b0d1f), juce::Colour (0xff3b528b),
-                    juce::Colour (0xff21918c), juce::Colour (0xff5ec962),
-                    juce::Colour (0xfffde725)
-                };
-                return sampleColourStops (stops, 5, t);
-            }
-            case ColourScheme::Theme:
-            default:
-                break;
-        }
-
-        // 统一 Theme 多段主题色阶（内置预设与自定义主题共用同一公式，保证保存零漂移）：
-        //   · 浅底低中能量走清透高彩 chartRamp[2..4]，双色主题高能脊经 OKLCH 极坐标 interpolateVivid
-        //     绕过灰心平稳亮出纯净 secondaryAccentOn（严禁与暗墨色 ink 混出泥褐）；
-        //   · 单色预设严格保持纯同色阶，零串色。
-        const bool lightBase = spectrogramBaseColour_.getPerceivedBrightness() > 0.55f;
-        const bool hasSec    = PinkXP::Craft::hasDistinctAccent2();
-        if (lightBase)
-        {
-            const auto c0 = spectrogramBaseColour_;
-            const auto c1 = PinkXP::interpolateOkLab (c0, PinkXP::chartRamp[2], 0.72f);
-            const auto c2 = PinkXP::chartRamp[4];
-            if (hasSec)
-            {
-                const auto secMid  = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::pink700, 2.2f);
-                const auto secPeak = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::pink700, 2.7f);
-                if (t <= 0.28f)
-                    return PinkXP::interpolateOkLab (c0, c1, t / 0.28f);
-                if (t <= 0.54f)
-                    return PinkXP::interpolateOkLab (c1, c2, (t - 0.28f) / 0.26f);
-                if (t <= 0.84f)
-                    return PinkXP::Craft::interpolateVivid (c2, secMid, (t - 0.54f) / 0.30f);
-                return PinkXP::interpolateOkLab (secMid, secPeak, (t - 0.84f) / 0.16f);
-            }
-            const juce::Colour stops[5] = {
-                c0, c1, c2, PinkXP::chartRamp[6], PinkXP::chartRamp[7]
-            };
-            return sampleColourStops (stops, 5, t);
-        }
-        else
-        {
-            if (hasSec)
-            {
-                const auto c0 = spectrogramBaseColour_;
-                const auto c1 = PinkXP::interpolateOkLab (c0, spectrogramAccentColour_, 0.44f);
-                const auto c2 = spectrogramAccentColour_;
-                const auto secRidge = PinkXP::Craft::secondaryAccentOn (c0, PinkXP::accent2, 2.8f);
-                const auto c4 = PinkXP::interpolateOkLab (secRidge, PinkXP::hl, 0.35f);
-                if (t <= 0.25f)
-                    return PinkXP::interpolateOkLab (c0, c1, t / 0.25f);
-                if (t <= 0.50f)
-                    return PinkXP::interpolateOkLab (c1, c2, (t - 0.25f) / 0.25f);
-                if (t <= 0.80f)
-                    return PinkXP::Craft::interpolateVivid (c2, secRidge, (t - 0.50f) / 0.30f);
-                return PinkXP::interpolateOkLab (secRidge, c4, (t - 0.80f) / 0.20f);
-            }
-            const juce::Colour stops[5] = {
-                spectrogramBaseColour_,
-                PinkXP::interpolateOkLab (spectrogramBaseColour_, spectrogramAccentColour_, 0.42f),
-                spectrogramAccentColour_,
-                PinkXP::interpolateOkLab (spectrogramAccentColour_, PinkXP::accent2, 0.55f),
-                PinkXP::interpolateOkLab (PinkXP::accent2, PinkXP::hl, 0.72f)
-            };
-            return sampleColourStops (stops, 5, t);
-        }
-    }();
-
+    const bool lightBase = (colourScheme == ColourScheme::Theme || colourScheme == ColourScheme::DualAccent)
+                         && (spectrogramBaseColour_.getPerceivedBrightness() > 0.55f);
+    const auto base = y2k::palette::samplePalette (toPaletteId (colourScheme), t, lightBase);
     return PinkXP::isChromaKeySkin() ? PinkXP::chromaKeyFade (base, t) : base;
 }
 

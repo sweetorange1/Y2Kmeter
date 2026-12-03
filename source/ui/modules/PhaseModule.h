@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 #include "source/ui/GlDirectModule.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/BandSplit.h"
 
@@ -81,8 +82,13 @@ private:
     Areas computeAreas (juce::Rectangle<int> content) const;
 
     void updateSubscriptions();
-    bool gonioBandActive() const noexcept { return items.gonio && gonioStyle == GonioStyle::dots && bandColour; }
-    bool gonioGradientActive() const noexcept { return items.gonio && gonioStyle == GonioStyle::dots && gradientColour && ! bandColour; }
+    bool gonioBandActive() const noexcept { return items.gonio && bandColour; }
+    bool gonioGradientActive() const noexcept
+    {
+        return items.gonio
+            && ! bandColour
+            && (scatterColor != y2k::palette::PaletteId::theme || PinkXP::Craft::hasDistinctAccent2());
+    }
     void refreshBandSplit();
 
     // 绘制
@@ -105,8 +111,11 @@ private:
     float gonioSize       = 2.0f;   // Goniometer 点大小 / 线宽（1.0..4.0 px）
     float smoothingScale  = 1.0f;   // 相关度 / 宽度 / 平衡响应速度（0.2..3.0x）
     bool  showGonioGrid   = true;   // Goniometer 菱形边框、十字线与 M/S/L/R 标签
-    bool  gradientColour  = true;   // Goniometer 散点径向渐变（中心主色 → 外圈强调色 2，与 bandColour 互斥，默认开启）
-    bool  bandColour      = false;  // Goniometer 散点三频段染色（与 gradientColour 互斥）
+    y2k::palette::PaletteId scatterColor = y2k::palette::PaletteId::dualAccent; // Goniometer 径向着色方案（Dots 与 Trace 双模式均生效）
+    bool         bandColour    = false;                           // Goniometer 独立三频分色开关
+    juce::uint32 bandLowRgb24  = y2k::bands::kDefaultLowRgb24;    // 低频段颜色
+    juce::uint32 bandMidRgb24  = y2k::bands::kDefaultMidRgb24;    // 中频段颜色
+    juce::uint32 bandHighRgb24 = y2k::bands::kDefaultHighRgb24;   // 高频段颜色
     float crossLowHz      = y2k::bands::BandSplitter::kDefaultLowCross;
     float crossHighHz     = y2k::bands::BandSplitter::kDefaultHighCross;
     bool oscRetained = false, phaseRetained = false;

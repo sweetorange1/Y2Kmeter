@@ -48,7 +48,8 @@ namespace PinkXP
     inline juce::Colour btnFace  { 0xffffd6e7 };
 
     // ---- 调色板重构扩展槽位（S3：向后兼容，原 19 槽位语义不变）----
-    inline juce::Colour accent2 { 0xffec4d85 };    // 次强调色（和谐方式派生）
+    inline juce::Colour accent2     { 0xffec4d85 }; // 次强调色（和谐方式派生）
+    inline juce::Colour chartAnchor { 0xffec4d85 }; // 仪表主色锚点（Role::Chart；Starlight 蓝 / Matcha 绿 / Cyber Lilac 紫）
     inline juce::Colour chartRamp[8] {             // 图表渐变 8 阶（OKLab 均匀）
         juce::Colour(0xffffe9f2), juce::Colour(0xffffd6e7),
         juce::Colour(0xffffb6d1), juce::Colour(0xffff8fb5),

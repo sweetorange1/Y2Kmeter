@@ -4,6 +4,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 
 #include <array>
@@ -2424,7 +2425,7 @@ private:
 
                 if (rad >= 20.0f)
                 {
-                    g.setColour (PinkXP::accent2.withAlpha (0.48f));
+                    g.setColour (y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::sel, 2.5f).withAlpha (0.48f));
                     g.drawEllipse (dialRect.reduced (4.0f), 0.85f);
                 }
             }

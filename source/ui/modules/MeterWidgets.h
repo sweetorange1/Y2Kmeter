@@ -5,6 +5,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 
 // ==========================================================
 // MeterWidgets —— 响度 / 动态模块共享的像素风绘制件（header-only）
@@ -116,25 +117,24 @@ namespace y2k::meter
         return t;
     }
 
-    // dBFS / dBTP 分区色：> -3 警示，> -9 临界，其余安全
-    inline juce::Colour dbColour (float db)
+    // dBFS / dBTP 分区色（支持 Theme / Dual Accent / Studio）
+    inline juce::Colour dbColour (float db,
+                                  y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme)
     {
-        if (db > -3.0f) return topZoneAccentColour();
-        if (db > -9.0f) return PinkXP::pink500;
-        return PinkXP::pink200;
+        return y2k::palette::levelMeterZoneColour (colorMode, db, false);
     }
 
-    // LUFS 分区色：> -9 过响，> -14 适中，其余正常
-    inline juce::Colour lufsColour (float lufs)
+    // LUFS 分区色（支持 Theme / Dual Accent / Studio）
+    inline juce::Colour lufsColour (float lufs,
+                                    y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme)
     {
-        if (lufs > -9.0f)  return topZoneAccentColour();
-        if (lufs > -14.0f) return PinkXP::pink500;
-        return PinkXP::pink200;
+        return y2k::palette::levelMeterZoneColour (colorMode, lufs, true);
     }
 
     // 横向像素进度条：skin 凹槽 + 分段 LED 格 + 末格心跳高光
     inline void drawReadoutBar (juce::Graphics& g, juce::Rectangle<int> bar, float tNorm,
-                                float pulsePhase = 0.0f)
+                                float pulsePhase = 0.0f,
+                                y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme)
     {
         if (bar.getWidth() <= 4 || bar.getHeight() <= 3) return;
         tNorm = juce::jlimit (0.0f, 1.0f, tNorm);
@@ -152,15 +152,37 @@ namespace y2k::meter
         const int litCells   = juce::jlimit (0, totalCells,
                                              (int) std::round (tNorm * (float) totalCells));
 
-        const auto hiAccent = topZoneAccentColour();
+        const bool darkSurface = y2k::palette::isDarkSurface (PinkXP::content);
+        const auto hiAccent    = topZoneAccentColour();
+        const auto dualPri     = (colorMode == y2k::palette::PaletteId::dualAccent)
+                                     ? y2k::palette::meterPrimaryOn (PinkXP::content, darkSurface ? 2.6f : 2.3f)
+                                     : PinkXP::pink500;
+        const auto dualSec     = (colorMode == y2k::palette::PaletteId::dualAccent)
+                                     ? y2k::palette::synthDualSecondaryOn (PinkXP::content, darkSurface ? 2.8f : 2.4f)
+                                     : hiAccent;
         for (int i = 0; i < totalCells; ++i)
         {
             const int x = inner.getX() + i * step;
             const float t = (float) i / (float) juce::jmax (1, totalCells - 1);
             juce::Colour base;
-            if (t < 0.7f)       base = PinkXP::pink300.interpolatedWith (PinkXP::pink600, t / 0.7f);
-            else if (t < 0.9f)  base = PinkXP::pink500;
-            else                base = hiAccent;
+            if (colorMode == y2k::palette::PaletteId::studio)
+            {
+                if (t < 0.7f)      base = darkSurface ? juce::Colour (0xff2bd46c) : juce::Colour (0xff1a964a);
+                else if (t < 0.9f) base = darkSurface ? juce::Colour (0xfff2b824) : juce::Colour (0xffc98208);
+                else               base = darkSurface ? juce::Colour (0xffff4252) : juce::Colour (0xffd62638);
+            }
+            else if (colorMode == y2k::palette::PaletteId::dualAccent)
+            {
+                if (t < 0.55f)     base = PinkXP::pink300.interpolatedWith (dualPri, t / 0.55f);
+                else if (t < 0.88f) base = PinkXP::Craft::interpolateVivid (dualPri, dualSec, (t - 0.55f) / 0.33f);
+                else               base = dualSec;
+            }
+            else
+            {
+                if (t < 0.7f)       base = PinkXP::pink300.interpolatedWith (PinkXP::pink600, t / 0.7f);
+                else if (t < 0.9f)  base = PinkXP::pink500;
+                else                base = hiAccent;
+            }
 
             const bool lit = (i < litCells);
             const float pulse = (lit && i == litCells - 1)
@@ -176,7 +198,8 @@ namespace y2k::meter
     //   tNorm < 0 表示不画条；flash ∈ [0,1] 数值刚变化时的闪白；pulsePhase 心跳相位
     inline void drawReadout (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& label,
                              float v, const juce::String& unit, float tNorm,
-                             float flash = 0.0f, float pulsePhase = 0.0f)
+                             float flash = 0.0f, float pulsePhase = 0.0f,
+                             y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme)
     {
         // 绿幕：底板 / 呼吸灯不画；标签 + 数字 + 单位 + 点亮的电平格作为"数值读数"保留
         const auto& tokens   = PinkXP::getSkinTokens();
@@ -279,7 +302,7 @@ namespace y2k::meter
                                 10.0f, juce::Font::plain, PinkXP::ink.withAlpha (unitAlpha));
 
         if (! barArea.isEmpty())
-            drawReadoutBar (g, barArea, tNorm, pulsePhase);
+            drawReadoutBar (g, barArea, tNorm, pulsePhase, colorMode);
 
         PinkXP::Craft::drawCanvasFinishOverlay (g, r.reduced (1));
     }
@@ -287,7 +310,8 @@ namespace y2k::meter
     // 4px 格 + 1px 间隙的纵向像素柱（原 DynamicsModule::drawSingleBar / DynamicsMeters 的同一份实现）
     //   norm ∈ [0,1] 点亮高度；peakNorm ≤ 0 不画保持线
     inline void drawSegmentBar (juce::Graphics& g, juce::Rectangle<int> area,
-                                float norm, float peakNorm, float peakDb, int cell = 4, int gap = 1)
+                                float norm, float peakNorm, float peakDb, int cell = 4, int gap = 1,
+                                y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme)
     {
         const auto& tokens = PinkXP::getSkinTokens();
         PinkXP::Craft::drawPanelWell (g, area, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
@@ -311,14 +335,15 @@ namespace y2k::meter
             const int y = offsetY + row * step;
             const bool lit = (numRows - 1 - row) < litRows;
             const float rowNorm = 1.0f - (float) row / (float) juce::jmax (1, numRows - 1);
-            const auto base = dbColour (juce::jmap (rowNorm, -60.0f, 0.0f));
+            const auto base = dbColour (juce::jmap (rowNorm, -60.0f, 0.0f), colorMode);
             PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cell), base, lit);
         }
 
         const int peakRow = (int) std::round (peakNorm * (float) numRows);
         if (peakRow > 0 && peakRow <= numRows)
         {
-            const auto peakCol = dbColour (peakDb).brighter (0.2f);
+            const auto monoPeak = dbColour (peakDb, colorMode).brighter (0.2f);
+            const auto peakCol  = y2k::palette::levelMeterAccentCap (colorMode, monoPeak);
             const juce::Rectangle<int> peakRect (offsetX - 1, offsetY + (numRows - peakRow) * step, colW + 2, 2);
             if (tokens.peakCapGlow && ! PinkXP::isGreenScreenBackdrop())
             {

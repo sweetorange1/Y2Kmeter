@@ -127,7 +127,7 @@ private:
     float  columnAccumulator = 0.0f;
 
     // ---- 控制面板参数（v3.1 / v3.5 扩展）----
-    //   colourMode : 0 Theme / 1 Heat / 2 Grey / 3 Ice / 4 Magma / 5 Inferno / 6 Plasma / 7 Viridis
+    //   colourMode : 0 Theme / 1 Heat / 2 Grey(Mono) / 3 Ice / 4 Magma / 5 Inferno / 6 Plasma / 7 Viridis / 8 DualAccent / 9 MiniMeter
     //   depthDir   : 0 Back-right / 1 Back-left
     //   freqRange  : 0 Full (20-20k) / 1 Music (30-12k) / 2 Vocal (80-8k) / 3 Bass (20-1k)
     int  colourMode   = 0;
@@ -142,7 +142,7 @@ private:
     bool  showRidges    = true;
     bool  showLabels    = true;
 
-    bool useThemeColours() const noexcept { return colourMode == 0; }
+    bool useThemeColours() const noexcept { return colourMode == 0 || colourMode == 8; }
     float activeMinFreqHz() const noexcept;
     float activeMaxFreqHz() const noexcept;
     void  rebuildBinTiltGain();

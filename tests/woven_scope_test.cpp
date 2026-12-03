@@ -277,12 +277,14 @@ void runUnitTests()
     check (mod.getColorMap() == WovenScopeModule::ColorMap::inferno, "Thermal Braid links Inferno");
     check (mod.getSeamStyle() == WovenScopeModule::SeamStyle::loomHead, "Thermal Braid uses Loom Head");
 
-    // 4. Studio dark canvas polarity across all 9 colormaps
+    // 4. Studio dark canvas polarity across all 11 colormaps
     for (int i = 0; i < WovenScopeModule::kNumColorMaps; ++i)
     {
         const auto cm = (WovenScopeModule::ColorMap) i;
         mod.setColorMap (cm);
-        const bool expectDark = (cm != WovenScopeModule::ColorMap::theme && cm != WovenScopeModule::ColorMap::pitch);
+        const bool expectDark = (cm != WovenScopeModule::ColorMap::theme
+                              && cm != WovenScopeModule::ColorMap::dualAccent
+                              && cm != WovenScopeModule::ColorMap::pitch);
         check (mod.usesStudioDarkCanvas() == expectDark, "studio dark canvas polarity matches colormap");
     }
 
@@ -300,7 +302,7 @@ void runUnitTests()
         if (d.id == "colorMap")
         {
             foundColorMap = true;
-            check (d.choices.size() == 9, "colorMap must expose 9 aligned studio choices");
+            check (d.choices.size() == 11, "colorMap must expose 11 aligned studio choices");
         }
         if (d.id == "oledTint" || d.id == "colorMode")
             foundOldOledTint = true;

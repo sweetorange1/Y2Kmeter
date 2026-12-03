@@ -296,6 +296,16 @@ namespace
         x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
         return true;
     }
+
+    constexpr int kOscWaveColorCount = 6;
+    constexpr y2k::palette::PaletteId kOscWaveColorRoster[kOscWaveColorCount] = {
+        y2k::palette::PaletteId::theme,
+        y2k::palette::PaletteId::dualAccent,
+        y2k::palette::PaletteId::miniMeter,
+        y2k::palette::PaletteId::ice,
+        y2k::palette::PaletteId::phosphor,
+        y2k::palette::PaletteId::mono
+    };
 }
 
 OscilloscopeModule::OscilloscopeModule(AnalyserHub& h)
@@ -410,8 +420,13 @@ juce::ValueTree OscilloscopeModule::saveModuleSpecificState() const
     s.setProperty("waveSyncMode",  (int) waveSyncMode, nullptr);
     s.setProperty("pitchCycle",    (int) pitchCycle, nullptr);
     s.setProperty("waveChannel",   waveChannel, nullptr);
-    s.setProperty("gradientColour", gradientColour, nullptr);
-    s.setProperty("bandColour",    bandColour, nullptr);
+    y2k::palette::savePaletteId (s, "wavePaletteId",    waveColor);
+    y2k::palette::savePaletteId (s, "scatterPaletteId", scatterColor);
+    s.setProperty("gradientColour", scatterColor != y2k::palette::PaletteId::theme && ! bandColour, nullptr);
+    s.setProperty("bandColour",     bandColour, nullptr);
+    y2k::palette::saveRgb24 (s, "bandLowColour",  bandLowRgb24);
+    y2k::palette::saveRgb24 (s, "bandMidColour",  bandMidRgb24);
+    y2k::palette::saveRgb24 (s, "bandHighColour", bandHighRgb24);
     s.setProperty("crossLow",      (double) crossLowHz, nullptr);
     s.setProperty("crossHigh",     (double) crossHighHz, nullptr);
     s.setProperty("autoGain",      autoGain, nullptr);
@@ -443,14 +458,44 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
     else if (state.hasProperty ("channelMode"))
         waveChannel = juce::jlimit (0, 2, (int) state.getProperty ("channelMode"));
 
-    if (state.hasProperty ("bandColour"))    bandColour    = (bool) state.getProperty ("bandColour");
-    // 老存档兼容：缺 gradientColour 键时，旧工程若开了频段染色则保持关闭，否则默认启用渐变色
-    if (state.hasProperty ("gradientColour"))
-        gradientColour = (bool) state.getProperty ("gradientColour");
+    y2k::palette::PaletteId loadedWave = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (state, "wavePaletteId", loadedWave))
+        waveColor = loadedWave;
     else
-        gradientColour = ! bandColour;
-    if (bandColour && gradientColour)
-        gradientColour = false;
+        waveColor = y2k::palette::PaletteId::theme;
+
+    bandColour    = false;
+    scatterColor  = y2k::palette::PaletteId::dualAccent;
+    bandLowRgb24  = y2k::bands::kDefaultLowRgb24;
+    bandMidRgb24  = y2k::bands::kDefaultMidRgb24;
+    bandHighRgb24 = y2k::bands::kDefaultHighRgb24;
+
+    y2k::palette::PaletteId loadedScatter = y2k::palette::PaletteId::dualAccent;
+    if (y2k::palette::loadPaletteId (state, "scatterPaletteId", loadedScatter))
+    {
+        if (loadedScatter == y2k::palette::PaletteId::threeBand)
+        {
+            bandColour   = true;
+            scatterColor = y2k::palette::PaletteId::dualAccent;
+        }
+        else
+        {
+            scatterColor = loadedScatter;
+            if (state.hasProperty ("bandColour"))
+                bandColour = (bool) state.getProperty ("bandColour");
+        }
+    }
+    else
+    {
+        // Lossless legacy migration from mutually-exclusive bandColour / gradientColour booleans
+        const bool legacyBand = state.hasProperty ("bandColour") ? (bool) state.getProperty ("bandColour") : false;
+        const bool legacyGrad = state.hasProperty ("gradientColour") ? (bool) state.getProperty ("gradientColour") : (! legacyBand);
+        bandColour   = legacyBand;
+        scatterColor = legacyGrad ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+    }
+    y2k::palette::loadRgb24 (state, "bandLowColour",  bandLowRgb24);
+    y2k::palette::loadRgb24 (state, "bandMidColour",  bandMidRgb24);
+    y2k::palette::loadRgb24 (state, "bandHighColour", bandHighRgb24);
     if (state.hasProperty ("crossLow"))      crossLowHz    = juce::jlimit (80.0f, 1000.0f, (float) (double) state.getProperty ("crossLow"));
     if (state.hasProperty ("crossHigh"))     crossHighHz   = juce::jlimit (500.0f, 10000.0f, (float) (double) state.getProperty ("crossHigh"));
     if (state.hasProperty ("autoGain"))      autoGain      = (bool) state.getProperty ("autoGain");
@@ -548,19 +593,34 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::toggle ("showRings", "Level rings",
         "Concentric rings with dB labels behind the dots.").in ("Scatter").when (isScatter));
 
-    out.push_back (ParamDef::toggle ("gradientColour", "Gradient",
-        "Radial colour gradient from the primary accent near the centre to Accent 2 towards the outer rim. "
-        "Mutually exclusive with Colour by frequency.")
+    out.push_back (ParamDef::choice ("waveColor", "Colour mode",
+        { "Theme", "Dual Accent", "MiniMeter", "Ice", "Phosphor", "Mono" },
+        "Waveform trace colour scheme. Dual Accent contrasts Left vs Right even on monochrome themes.")
+        .in ("Colour").when (isWave));
+    out.push_back (ParamDef::toggle ("bandColour", "3-Band colour",
+        "Split audio into Low, Mid and High frequency bands and colour each band separately.")
         .in ("Colour").when (isScatter));
-    out.push_back (ParamDef::toggle ("bandColour", "Colour by frequency",
-        "Audio is split into three bands and each band's dots are drawn in its own colour: "
-        "red for lows, purple-blue for mids, cyan for highs.")
-        .in ("Colour").when (isScatter));
+    out.push_back (ParamDef::choice ("scatterColor", "Colour mode",
+        y2k::palette::scatterLabels(),
+        "Radial scatter colour scheme when 3-Band colour is OFF: Theme, Dual Accent (centre-to-rim contrast), or studio palettes.")
+        .in ("Colour").when ([this] { return displayMode != DisplayMode::waveform && ! bandColour; }));
+    out.push_back (ParamDef::colour ("bandLowColour", "Low colour",
+        y2k::bands::kDefaultLowRgb24,
+        "Colour for low-frequency band dots below the Low / mid split.")
+        .in ("Colour").when ([this] { return xyBandActive(); }));
+    out.push_back (ParamDef::colour ("bandMidColour", "Mid colour",
+        y2k::bands::kDefaultMidRgb24,
+        "Colour for mid-frequency band dots between the two split frequencies.")
+        .in ("Colour").when ([this] { return xyBandActive(); }));
+    out.push_back (ParamDef::colour ("bandHighColour", "High colour",
+        y2k::bands::kDefaultHighRgb24,
+        "Colour for high-frequency band dots above the Mid / high split.")
+        .in ("Colour").when ([this] { return xyBandActive(); }));
     out.push_back (ParamDef::slider ("crossLow", "Low / mid split", 80.0, 1000.0, 10.0, " Hz",
-        "Low band: below this frequency (red dot cloud).", 200.0)
+        "Frequencies below this crossover belong to the Low band.", 200.0)
         .in ("Colour").when ([this] { return xyBandActive(); }));
     out.push_back (ParamDef::slider ("crossHigh", "Mid / high split", 500.0, 10000.0, 100.0, " Hz",
-        "High band: above this frequency (cyan dot cloud).", 2000.0)
+        "Frequencies above this crossover belong to the High band.", 2000.0)
         .in ("Colour").when ([this] { return xyBandActive(); }));
 }
 
@@ -575,8 +635,13 @@ double OscilloscopeModule::getParamValue (const juce::String& id) const
     if (id == "waveGainDb")     return (double) waveGainDb;
     if (id == "lineWidth")      return (double) lineWidth;
     if (id == "fillWave")       return fillWave ? 1.0 : 0.0;
-    if (id == "gradientColour") return gradientColour ? 1.0 : 0.0;
+    if (id == "waveColor")      return (double) y2k::palette::indexInRoster (kOscWaveColorRoster, kOscWaveColorCount, waveColor, 0);
+    if (id == "scatterColor")   return (double) y2k::palette::indexInRoster (y2k::palette::scatterRoster().data(), y2k::palette::kScatterCount, scatterColor, 1);
+    if (id == "gradientColour") return (scatterColor != y2k::palette::PaletteId::theme && ! bandColour) ? 1.0 : 0.0;
     if (id == "bandColour")     return bandColour ? 1.0 : 0.0;
+    if (id == "bandLowColour")  return (double) bandLowRgb24;
+    if (id == "bandMidColour")  return (double) bandMidRgb24;
+    if (id == "bandHighColour") return (double) bandHighRgb24;
     if (id == "crossLow")       return (double) crossLowHz;
     if (id == "crossHigh")      return (double) crossHighHz;
     if (id == "autoGain")       return autoGain ? 1.0 : 0.0;
@@ -623,34 +688,52 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
     else if (id == "waveGainDb")  waveGainDb  = juce::jlimit (-12.0f, 18.0f, (float) v);
     else if (id == "lineWidth")   lineWidth   = juce::jlimit (1.0f, 4.0f, (float) v);
     else if (id == "fillWave")    fillWave    = v >= 0.5;
+    else if (id == "waveColor")
+    {
+        waveColor = y2k::palette::paletteAtRoster (kOscWaveColorRoster, kOscWaveColorCount, juce::roundToInt (v));
+    }
+    else if (id == "scatterColor")
+    {
+        const auto next = y2k::palette::paletteAtRoster (y2k::palette::scatterRoster().data(),
+                                                         y2k::palette::kScatterCount,
+                                                         juce::roundToInt (v));
+        if (scatterColor != next)
+        {
+            scatterColor = next;
+            trailNeedsClear = true;
+            glForceTrailClear.store (true, std::memory_order_release);
+        }
+    }
     else if (id == "gradientColour")
     {
         const bool next = (v >= 0.5);
-        if (gradientColour != next)
+        const auto target = next ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+        if (scatterColor != target || bandColour)
         {
-            gradientColour = next;
-            if (gradientColour)
-                bandColour = false;
+            bandColour   = false;
+            scatterColor = target;
             trailNeedsClear = true;
+            glForceTrailClear.store (true, std::memory_order_release);
         }
     }
     else if (id == "bandColour")
     {
         const bool next = (v >= 0.5);
-        const bool turningOn = next && ! bandColour;
-        bandColour = next;
-        if (bandColour)
-            gradientColour = false;
-        trailNeedsClear = true;
-
-        if (turningOn)
+        if (bandColour != next)
         {
-            crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;
-            crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;
-            splitter.setCrossover (crossLowHz, crossHighHz);
-            refreshBandSplit();
+            bandColour = next;
+            trailNeedsClear = true;
+            glForceTrailClear.store (true, std::memory_order_release);
+            if (xyBandActive())
+            {
+                splitter.setCrossover (crossLowHz, crossHighHz);
+                refreshBandSplit();
+            }
         }
     }
+    else if (id == "bandLowColour")  { bandLowRgb24  = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; glForceTrailClear.store (true, std::memory_order_release); }
+    else if (id == "bandMidColour")  { bandMidRgb24  = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; glForceTrailClear.store (true, std::memory_order_release); }
+    else if (id == "bandHighColour") { bandHighRgb24 = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; glForceTrailClear.store (true, std::memory_order_release); }
     else if (id == "crossLow")    { crossLowHz  = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (xyBandActive()) refreshBandSplit(); trailNeedsClear = true; }
     else if (id == "crossHigh")   { crossHighHz = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (xyBandActive()) refreshBandSplit(); trailNeedsClear = true; }
     else if (id == "autoGain")
@@ -1013,13 +1096,34 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 OscilloscopeModule::WaveColours OscilloscopeModule::waveColours() const
 {
     WaveColours c;
-    // 主题 chartRamp 阶梯（S4 调色板重构）：波形配色不再提供 Pink 备选；
-    // 双色和谐主题下右声道接入 secondaryAccentOn 形成清晰 L/R 撞色，单色主题严格退回 chartRamp[5..6]
-    const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
-    c.lGlow = PinkXP::chartRamp[3].withAlpha (0.35f); c.lMain = PinkXP::chartRamp[4];
-    const auto rCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::chartRamp[6], darkCanvas ? 2.8f : 2.5f);
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    if (waveColor == y2k::palette::PaletteId::theme)
+    {
+        const auto lCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
+        const auto rCol = y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::chartRamp[6], darkCanvas ? 2.8f : 2.5f);
+        c.lMain = lCol;
+        c.lGlow = lCol.withAlpha (0.35f);
+        c.rMain = rCol;
+        c.rGlow = (PinkXP::Craft::hasDistinctAccent2() ? rCol : PinkXP::chartRamp[5]).withAlpha (0.35f);
+        return c;
+    }
+    if (waveColor == y2k::palette::PaletteId::dualAccent)
+    {
+        const auto lCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
+        const auto rCol = y2k::palette::synthDualSecondaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
+        c.lMain = lCol;
+        c.lGlow = lCol.withAlpha (0.35f);
+        c.rMain = rCol;
+        c.rGlow = rCol.withAlpha (0.35f);
+        return c;
+    }
+
+    const auto lCol = y2k::palette::samplePalette (waveColor, darkCanvas ? 0.78f : 0.74f, ! darkCanvas);
+    const auto rCol = y2k::palette::secondaryTraceColourFor (waveColor, darkCanvas, PinkXP::content);
+    c.lMain = lCol;
+    c.lGlow = lCol.withAlpha (0.35f);
     c.rMain = rCol;
-    c.rGlow = (PinkXP::Craft::hasDistinctAccent2() ? rCol : PinkXP::chartRamp[5]).withAlpha (0.35f);
+    c.rGlow = rCol.withAlpha (0.35f);
     return c;
 }
 
@@ -1064,10 +1168,10 @@ void OscilloscopeModule::collectXYPoints (juce::Rectangle<int> canvas, bool rota
     const bool useBand = xyBandActive() && (int) lowL.size() == N;
     const bool useRadialGradient = (! useBand) && xyGradientActive();
 
-    // 径向渐变 33 档查表：中心主强调色 → 外圈强调色 2（单色预设同色相内核至外环渐变，零杂色）
-    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> radialLut;
+    // 统一径向散点 33 档查表（Theme / Dual Accent / Studio 色板共用）
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> radialLut;
     if (useRadialGradient)
-        PinkXP::Craft::buildRadialScatterLut (radialLut, 1.0f);
+        y2k::palette::buildRadialScatterLut (scatterColor, radialLut, 1.0f);
 
     // 三路时每路降密度：3 层点云总量控制在 ~3k 点（GL 顶点流别爆）
     const int stride = juce::jmax (1, N / (useBand ? 1024 : 2048));
@@ -1108,7 +1212,7 @@ void OscilloscopeModule::collectXYPoints (juce::Rectangle<int> canvas, bool rota
             {
                 const float dist  = std::hypot (px - cx, py - cy);
                 const float normR = (baseRadius > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, dist / baseRadius) : 0.0f;
-                dotC = PinkXP::Craft::sampleRadialScatterLut (radialLut, normR);
+                dotC = y2k::palette::sampleRadialScatterLut (radialLut, normR);
             }
 
             // 残影本身负责衰减，点统一用固定 alpha
@@ -1118,21 +1222,18 @@ void OscilloscopeModule::collectXYPoints (juce::Rectangle<int> canvas, bool rota
 
     if (useBand)
     {
-        // MiniMeters 风格：三路各自的点云 + 固定色，不混色
-        const auto bandCol = [] (const y2k::bands::Rgb& c)
-        {
-            return juce::Colour::fromFloatRGBA (c.r, c.g, c.b, 1.0f);
-        };
+        // 三频段各自独立点云与自定义颜色，不混色
         out.reserve ((size_t) (N / stride * 3 + 3));
-        pushCloud (lowL.data(),  lowR.data(),  bandCol (y2k::bands::kLowRgb),  0, false);
-        pushCloud (midL.data(),  midR.data(),  bandCol (y2k::bands::kMidRgb),  1, false);
-        pushCloud (highL.data(), highR.data(), bandCol (y2k::bands::kHighRgb), 2, false);
+        pushCloud (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f), 0, false);
+        pushCloud (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f), 1, false);
+        pushCloud (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f), 2, false);
     }
     else
     {
+        const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
         out.reserve ((size_t) (N / stride + 1));
         pushCloud (snapshotL.getRawDataPointer(), snapshotR.getRawDataPointer(),
-                   PinkXP::Craft::scatterSolidColour (1.0f), 0, useRadialGradient);
+                   y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f), 0, useRadialGradient);
     }
 }
 
@@ -2426,13 +2527,9 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
 
     if (xyBandActive())
     {
-        const auto bandCol = [] (const y2k::bands::Rgb& c)
-        {
-            return juce::Colour::fromFloatRGBA (c.r, c.g, c.b, 1.0f);
-        };
-        const juce::Colour cols[3] = { bandCol (y2k::bands::kLowRgb),
-                                       bandCol (y2k::bands::kMidRgb),
-                                       bandCol (y2k::bands::kHighRgb) };
+        const juce::Colour cols[3] = { y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f),
+                                       y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f),
+                                       y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f) };
         for (int li = 0; li < 3; ++li)
             paintCloud (pts, li, cols[li]);
     }
@@ -2496,7 +2593,8 @@ void OscilloscopeModule::drawXY(juce::Graphics& g, juce::Rectangle<int> canvas, 
     }
     else
     {
-        paintCloud (pts, -1, PinkXP::Craft::scatterSolidColour (1.0f));
+        const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+        paintCloud (pts, -1, y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f));
     }
 
     // 左下角模式说明 + 当前增益（绿幕不画）

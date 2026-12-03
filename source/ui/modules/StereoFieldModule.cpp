@@ -81,8 +81,12 @@ juce::ValueTree StereoFieldModule::saveModuleSpecificState() const
     s.setProperty ("dotShape",     dotShape, nullptr);
     s.setProperty ("showRings",    showRings, nullptr);
     s.setProperty ("showLabels",   showLabels, nullptr);
-    s.setProperty ("gradientColour", gradientColour, nullptr);
-    s.setProperty ("bandColour",   bandColour, nullptr);
+    y2k::palette::savePaletteId (s, "scatterPaletteId", scatterColor);
+    s.setProperty ("gradientColour", scatterColor != y2k::palette::PaletteId::theme && ! bandColour, nullptr);
+    s.setProperty ("bandColour",     bandColour, nullptr);
+    y2k::palette::saveRgb24 (s, "bandLowColour",  bandLowRgb24);
+    y2k::palette::saveRgb24 (s, "bandMidColour",  bandMidRgb24);
+    y2k::palette::saveRgb24 (s, "bandHighColour", bandHighRgb24);
     s.setProperty ("crossLow",     (double) crossLowHz, nullptr);
     s.setProperty ("crossHigh",    (double) crossHighHz, nullptr);
     return s;
@@ -98,14 +102,40 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
     if (state.hasProperty ("dotShape"))     dotShape     = juce::jlimit (0, 1, (int) state.getProperty ("dotShape"));
     if (state.hasProperty ("showRings"))    showRings    = (bool) state.getProperty ("showRings");
     if (state.hasProperty ("showLabels"))   showLabels   = (bool) state.getProperty ("showLabels");
-    if (state.hasProperty ("bandColour"))   bandColour   = (bool) state.getProperty ("bandColour");
-    // 老存档兼容：缺 gradientColour 键时，旧工程若开了频段染色则保持关闭，否则默认启用渐变色
-    if (state.hasProperty ("gradientColour"))
-        gradientColour = (bool) state.getProperty ("gradientColour");
+
+    bandColour    = false;
+    scatterColor  = y2k::palette::PaletteId::dualAccent;
+    bandLowRgb24  = y2k::bands::kDefaultLowRgb24;
+    bandMidRgb24  = y2k::bands::kDefaultMidRgb24;
+    bandHighRgb24 = y2k::bands::kDefaultHighRgb24;
+
+    y2k::palette::PaletteId loadedScatter = y2k::palette::PaletteId::dualAccent;
+    if (y2k::palette::loadPaletteId (state, "scatterPaletteId", loadedScatter))
+    {
+        if (loadedScatter == y2k::palette::PaletteId::threeBand)
+        {
+            bandColour   = true;
+            scatterColor = y2k::palette::PaletteId::dualAccent;
+        }
+        else
+        {
+            scatterColor = loadedScatter;
+            if (state.hasProperty ("bandColour"))
+                bandColour = (bool) state.getProperty ("bandColour");
+        }
+    }
     else
-        gradientColour = ! bandColour;
-    if (bandColour && gradientColour)
-        gradientColour = false;
+    {
+        // Lossless legacy migration from mutually-exclusive bandColour / gradientColour booleans
+        const bool legacyBand = state.hasProperty ("bandColour") ? (bool) state.getProperty ("bandColour") : false;
+        const bool legacyGrad = state.hasProperty ("gradientColour") ? (bool) state.getProperty ("gradientColour") : (! legacyBand);
+        bandColour   = legacyBand;
+        scatterColor = legacyGrad ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+    }
+
+    y2k::palette::loadRgb24 (state, "bandLowColour",  bandLowRgb24);
+    y2k::palette::loadRgb24 (state, "bandMidColour",  bandMidRgb24);
+    y2k::palette::loadRgb24 (state, "bandHighColour", bandHighRgb24);
     if (state.hasProperty ("crossLow"))     crossLowHz   = juce::jlimit (80.0f, 1000.0f, (float) (double) state.getProperty ("crossLow"));
     if (state.hasProperty ("crossHigh"))    crossHighHz  = juce::jlimit (500.0f, 10000.0f, (float) (double) state.getProperty ("crossHigh"));
 
@@ -114,7 +144,7 @@ void StereoFieldModule::restoreModuleSpecificState (const juce::ValueTree& state
     periodicMaxAccum         = 0.0f;
     lastPeriodicGainUpdateMs = autoGain ? juce::Time::getMillisecondCounterHiRes() : 0.0;
     splitter.setCrossover (crossLowHz, crossHighHz);
-    if (bandColour)
+    if (isBandActive())
         refreshBandSplit();
     trailNeedsClear = true;
 
@@ -142,19 +172,30 @@ void StereoFieldModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Fixed radar radius zoom when Auto zoom is OFF.")
         .in ("Dots").when ([this] { return ! autoGain; }));
 
-    out.push_back (ParamDef::toggle ("gradientColour", "Gradient",
-        "Radial colour gradient from the primary accent near the centre to Accent 2 towards the outer rim. "
-        "Mutually exclusive with Colour by frequency.")
+    out.push_back (ParamDef::toggle ("bandColour", "3-Band colour",
+        "Split audio into Low, Mid and High frequency bands and colour each band separately.")
         .in ("Colour"));
-    out.push_back (ParamDef::toggle ("bandColour", "Colour by frequency",
-        "Audio is split into three bands and each band's dots are drawn in its own colour: "
-        "red for lows, purple-blue for mids, cyan for highs.")
-        .in ("Colour"));
+    out.push_back (ParamDef::choice ("scatterColor", "Colour mode",
+        y2k::palette::scatterLabels(),
+        "Radial scatter colour scheme when 3-Band colour is OFF: Theme, Dual Accent (centre-to-rim contrast), or studio palettes.")
+        .in ("Colour").when ([this] { return ! bandColour; }));
+    out.push_back (ParamDef::colour ("bandLowColour", "Low colour",
+        y2k::bands::kDefaultLowRgb24,
+        "Colour for low-frequency band dots below the Low / mid split.")
+        .in ("Colour").when ([this] { return bandColour; }));
+    out.push_back (ParamDef::colour ("bandMidColour", "Mid colour",
+        y2k::bands::kDefaultMidRgb24,
+        "Colour for mid-frequency band dots between the two split frequencies.")
+        .in ("Colour").when ([this] { return bandColour; }));
+    out.push_back (ParamDef::colour ("bandHighColour", "High colour",
+        y2k::bands::kDefaultHighRgb24,
+        "Colour for high-frequency band dots above the Mid / high split.")
+        .in ("Colour").when ([this] { return bandColour; }));
     out.push_back (ParamDef::slider ("crossLow", "Low / mid split", 80.0, 1000.0, 10.0, " Hz",
-        "Low band: below this frequency (red dot cloud).", 200.0)
+        "Frequencies below this crossover belong to the Low band.", 200.0)
         .in ("Colour").when ([this] { return bandColour; }));
     out.push_back (ParamDef::slider ("crossHigh", "Mid / high split", 500.0, 10000.0, 100.0, " Hz",
-        "High band: above this frequency (cyan dot cloud).", 2000.0)
+        "Frequencies above this crossover belong to the High band.", 2000.0)
         .in ("Colour").when ([this] { return bandColour; }));
 
     out.push_back (ParamDef::toggle ("showRings", "Level rings",
@@ -172,8 +213,12 @@ double StereoFieldModule::getParamValue (const juce::String& id) const
     if (id == "fadeSpeed")      return (double) fadeSpeed;
     if (id == "autoGain")       return autoGain ? 1.0 : 0.0;
     if (id == "manualGainDb")   return (double) manualGainDb;
-    if (id == "gradientColour") return gradientColour ? 1.0 : 0.0;
+    if (id == "scatterColor")   return (double) y2k::palette::indexInRoster (y2k::palette::scatterRoster().data(), y2k::palette::kScatterCount, scatterColor, 1);
+    if (id == "gradientColour") return (scatterColor != y2k::palette::PaletteId::theme && ! bandColour) ? 1.0 : 0.0;
     if (id == "bandColour")     return bandColour ? 1.0 : 0.0;
+    if (id == "bandLowColour")  return (double) bandLowRgb24;
+    if (id == "bandMidColour")  return (double) bandMidRgb24;
+    if (id == "bandHighColour") return (double) bandHighRgb24;
     if (id == "crossLow")       return (double) crossLowHz;
     if (id == "crossHigh")      return (double) crossHighHz;
     if (id == "showRings")      return showRings ? 1.0 : 0.0;
@@ -210,14 +255,27 @@ void StereoFieldModule::setParamValue (const juce::String& id, double v)
             buildGlSnapshot();
         }
     }
+    else if (id == "scatterColor")
+    {
+        const auto next = y2k::palette::paletteAtRoster (y2k::palette::scatterRoster().data(),
+                                                         y2k::palette::kScatterCount,
+                                                         juce::roundToInt (v));
+        if (scatterColor != next)
+        {
+            scatterColor = next;
+            trailNeedsClear = true;
+            invalidateTrail();
+            buildGlSnapshot();
+        }
+    }
     else if (id == "gradientColour")
     {
         const bool next = (v >= 0.5);
-        if (gradientColour != next)
+        const auto target = next ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+        if (scatterColor != target || bandColour)
         {
-            gradientColour = next;
-            if (gradientColour)
-                bandColour = false;
+            bandColour   = false;
+            scatterColor = target;
             trailNeedsClear = true;
             invalidateTrail();
             buildGlSnapshot();
@@ -226,24 +284,24 @@ void StereoFieldModule::setParamValue (const juce::String& id, double v)
     else if (id == "bandColour")
     {
         const bool next = (v >= 0.5);
-        const bool turningOn = next && ! bandColour;
-        bandColour = next;
-        if (bandColour)
-            gradientColour = false;
-        trailNeedsClear = true;
-        invalidateTrail();
-
-        if (turningOn)
+        if (bandColour != next)
         {
-            crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;
-            crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;
-            splitter.setCrossover (crossLowHz, crossHighHz);
-            refreshBandSplit();
+            bandColour = next;
+            trailNeedsClear = true;
+            invalidateTrail();
+            if (bandColour)
+            {
+                splitter.setCrossover (crossLowHz, crossHighHz);
+                refreshBandSplit();
+            }
+            buildGlSnapshot();
         }
-        buildGlSnapshot();
     }
-    else if (id == "crossLow")   { crossLowHz  = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (bandColour) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
-    else if (id == "crossHigh")  { crossHighHz = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (bandColour) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
+    else if (id == "bandLowColour")  { bandLowRgb24  = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
+    else if (id == "bandMidColour")  { bandMidRgb24  = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
+    else if (id == "bandHighColour") { bandHighRgb24 = y2k::palette::paramDoubleToRgb24 (v); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
+    else if (id == "crossLow")   { crossLowHz  = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (isBandActive()) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
+    else if (id == "crossHigh")  { crossHighHz = (float) v; splitter.setCrossover (crossLowHz, crossHighHz); if (isBandActive()) refreshBandSplit(); trailNeedsClear = true; invalidateTrail(); buildGlSnapshot(); }
     else if (id == "showRings")  { showRings  = (v >= 0.5); buildGlSnapshot(); }
     else if (id == "showLabels") { showLabels = (v >= 0.5); }
     else return;
@@ -253,7 +311,7 @@ void StereoFieldModule::setParamValue (const juce::String& id, double v)
 void StereoFieldModule::refreshBandSplit()
 {
     const int n = juce::jmin (snapshotL.size(), snapshotR.size());
-    if (! bandColour || n <= 1)
+    if (! isBandActive() || n <= 1)
         return;
 
     const double fs = hub.getSampleRate();
@@ -289,14 +347,15 @@ void StereoFieldModule::collectPoints (const juce::Rectangle<int>& plot, std::ve
     constexpr int kMaxPoints = 512;
     const int stride = juce::jmax (1, N / kMaxPoints);
     const juce::Rectangle<float> plotF = plot.toFloat();
-    const auto baseCol = PinkXP::Craft::scatterSolidColour (0.9f);
-    const bool useBand = bandColour && (int) lowL.size() == N;
-    const bool useRadialGradient = (! useBand) && gradientColour;
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    const auto baseCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f).withAlpha (0.9f);
+    const bool useBand = isBandActive() && (int) lowL.size() == N;
+    const bool useRadialGradient = (! useBand) && usesPerPointColour();
 
-    // 径向渐变 33 档查表：中心主强调色 → 外圈强调色 2（单色预设同色相内核至外环渐变，零杂色）
-    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> radialLut;
+    // 统一径向散点 33 档查表（Theme / Dual Accent / Studio 色板共用）
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> radialLut;
     if (useRadialGradient)
-        PinkXP::Craft::buildRadialScatterLut (radialLut, 0.9f);
+        y2k::palette::buildRadialScatterLut (scatterColor, radialLut, 0.9f);
 
     // 单层点云：把 (L,R) 映射到雷达坐标（角度 = 声像，半径 = 电平）
     auto pushCloud = [&] (const float* srcL, const float* srcR, juce::Colour col, int layer, bool radialTint)
@@ -323,7 +382,7 @@ void StereoFieldModule::collectPoints (const juce::Rectangle<int>& plot, std::ve
             if (radialTint)
             {
                 const float normR = (R > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, rho / R) : 0.0f;
-                dotC = PinkXP::Craft::sampleRadialScatterLut (radialLut, normR);
+                dotC = y2k::palette::sampleRadialScatterLut (radialLut, normR);
             }
             out.push_back ({ px, py, dotC, layer });
         }
@@ -331,14 +390,10 @@ void StereoFieldModule::collectPoints (const juce::Rectangle<int>& plot, std::ve
 
     if (useBand)
     {
-        const auto toCol = [] (const y2k::bands::Rgb& c)
-        {
-            return juce::Colour::fromFloatRGBA (c.r, c.g, c.b, 0.9f);
-        };
         out.reserve ((size_t) (3 * (N / stride + 1)));
-        pushCloud (lowL.data(),  lowR.data(),  toCol (y2k::bands::kLowRgb),  0, false);
-        pushCloud (midL.data(),  midR.data(),  toCol (y2k::bands::kMidRgb),  1, false);
-        pushCloud (highL.data(), highR.data(), toCol (y2k::bands::kHighRgb), 2, false);
+        pushCloud (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  0.9f), 0, false);
+        pushCloud (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  0.9f), 1, false);
+        pushCloud (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 0.9f), 2, false);
     }
     else
     {
@@ -363,7 +418,7 @@ void StereoFieldModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     std::memcpy (snapshotR.getRawDataPointer(), frame.oscR.data(), (size_t) n * sizeof (float));
 
     // 频段染色：只在开启时才付费把 L/R 滤成低 / 中 / 高三路（与示波器 X-Y 共用 BandSplitter）
-    if (bandColour && n > 1)
+    if (isBandActive() && n > 1)
         refreshBandSplit();
 
     // 自动缩放：累积本帧峰值，每 1 s 结算一次增益（与 XY / Lissajous 同策略）
@@ -640,7 +695,7 @@ void StereoFieldModule::buildGlSnapshot()
 
     // ---- trail 通道参数 ----
     //   三频段染色时每路一条独立轨迹（颜色不互相污染），否则只用一层
-    const int layerCount = bandColour ? kTrailLayers : 1;
+    const int layerCount = isBandActive() ? kTrailLayers : 1;
     snap->trailFbo      = true;
     snap->trailLayers   = layerCount;
     snap->trailClear    = trailNeedsClear;
@@ -1289,7 +1344,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
     const int   rw    = juce::jmax (8, (int) std::lround ((float) cw * scale));
     const int   rh    = juce::jmax (8, (int) std::lround ((float) ch * scale));
 
-    const int   layers = bandColour ? kTrailLayers : 1;
+    const int   layers = isBandActive() ? kTrailLayers : 1;
 
     const float decay = std::pow (kDecayPerFrame, juce::jmax (0.0f, cpuTrailDtAccumSec) * 60.0f * fadeSpeed);
     cpuTrailDtAccumSec = 0.0f;
@@ -1370,7 +1425,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
         {
             const float pad = (skinCrt && userGlow) ? 2.0f : 1.0f;
             const float cw  = juce::jmax (1.0f, snapSize * 0.5f);
-            if (bandColour || gradientColour)
+            if (usesPerPointColour())
             {
                 for (const auto& p : pts)
                 {
@@ -1395,7 +1450,9 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
             }
             else
             {
-                const auto baseCol = PinkXP::Craft::scatterSolidColour (greenScreen ? 1.0f : 0.9f);
+                const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+                const auto baseCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f)
+                                         .withAlpha (greenScreen ? 1.0f : 0.9f);
                 if (skinCrt || userGlow)
                 {
                     juce::RectangleList<float> halos;
@@ -1430,7 +1487,7 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
         }
 
         // 平滑风格（Modern / Chrome / Glass / Neon）：圆形散点（与 GL 同构）
-        if (bandColour || gradientColour)
+        if (usesPerPointColour())
         {
             for (const auto& p : pts)
             {
@@ -1469,7 +1526,9 @@ void StereoFieldModule::updateTrail (juce::Rectangle<int> canvas)
         }
         else
         {
-            const auto baseCol = PinkXP::Craft::scatterSolidColour (greenScreen ? 1.0f : 0.9f);
+            const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+            const auto baseCol = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f)
+                                     .withAlpha (greenScreen ? 1.0f : 0.9f);
             if ((userGlow || skinNeon) && ! greenScreen)
             {
                 tg.setColour (baseCol.withMultipliedAlpha (haloAlphaScale));

@@ -4,6 +4,7 @@
 #include <array>
 #include <vector>
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/FramePacing.h"
 
@@ -36,7 +37,7 @@ public:
     enum class MeterType       { needle = 0, bar = 1 };
     enum class NeedleDialStyle { studio = 0, vintage = 1, dualArc = 2, retroWarm = 3 };
     enum class BarDialStyle    { studioBar = 0, ledBlocks = 1, ledLadder = 2, mirrored = 3, minimal = 4 };
-    enum class ColorMap        { theme = 0, studio = 1, warmVu = 2, miniMeter = 3, ice = 4 };
+    enum class ColorMap        { theme = 0, studio = 1, warmVu = 2, miniMeter = 3, ice = 4, dualAccent = 5 };
     enum class NeedleShape     { thin = 0, tapered = 1, glow = 2 };
     enum class BarDensity      { chunky = 0, medium = 1, fine = 2 };
     enum class BarFinish       { smooth = 0, notched = 1, glow = 2 };

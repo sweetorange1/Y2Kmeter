@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/BandSplit.h"
 
@@ -142,10 +143,21 @@ private:
     int   dotShape   = 0;        // 0 Square（像素方块）/ 1 Glow（核心+柔光晕）
     bool  showRings  = true;     // 同心能量环与 45° 参考线
     bool  showLabels = true;     // L/C/R 与能量环 dB 文字标签
-    bool  gradientColour = true; // 径向渐变（中心主强调色 → 外圈强调色 2，与 bandColour 互斥，默认开启）
-    bool  bandColour = false;    // 频段染色：低 / 中 / 高 = 红 / 蓝紫 / 青（各一层轨迹，与 gradientColour 互斥）
+    y2k::palette::PaletteId scatterColor = y2k::palette::PaletteId::dualAccent; // 径向着色方案（Theme / Dual Accent / Studio）
+    bool         bandColour    = false;                           // 独立三频分色开关
+    juce::uint32 bandLowRgb24  = y2k::bands::kDefaultLowRgb24;    // 低频段颜色
+    juce::uint32 bandMidRgb24  = y2k::bands::kDefaultMidRgb24;    // 中频段颜色
+    juce::uint32 bandHighRgb24 = y2k::bands::kDefaultHighRgb24;   // 高频段颜色
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz
     float crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;   // 2 kHz
+
+    bool isBandActive() const noexcept { return bandColour; }
+    bool usesPerPointColour() const noexcept
+    {
+        return bandColour
+            || scatterColor != y2k::palette::PaletteId::theme
+            || PinkXP::Craft::hasDistinctAccent2();
+    }
 
     // 一个待绘的点（GL 与 CPU 回退共用同一份几何 / 配色）
     //   layer = 写进哪一层残影（三频段染色时 0/1/2 对应低/中/高）

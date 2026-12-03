@@ -4,12 +4,82 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace
 {
+    constexpr int kHarmonicColorCount = HarmonicRollModule::kNumColorModes;
+    constexpr HarmonicRollModule::ColorMode kHarmonicUiRoster[kHarmonicColorCount] = {
+        HarmonicRollModule::ColorMode::pitch,
+        HarmonicRollModule::ColorMode::theme,
+        HarmonicRollModule::ColorMode::dual,
+        HarmonicRollModule::ColorMode::miniMeter,
+        HarmonicRollModule::ColorMode::heat,
+        HarmonicRollModule::ColorMode::magma,
+        HarmonicRollModule::ColorMode::inferno,
+        HarmonicRollModule::ColorMode::plasma,
+        HarmonicRollModule::ColorMode::ice,
+        HarmonicRollModule::ColorMode::viridis,
+        HarmonicRollModule::ColorMode::mono
+    };
+
+    inline int harmonicColorToUiIndex (HarmonicRollModule::ColorMode m) noexcept
+    {
+        for (int i = 0; i < kHarmonicColorCount; ++i)
+            if (kHarmonicUiRoster[i] == m)
+                return i;
+        return 1;
+    }
+
+    inline HarmonicRollModule::ColorMode harmonicColorFromUiIndex (int idx) noexcept
+    {
+        return kHarmonicUiRoster[juce::jlimit (0, kHarmonicColorCount - 1, idx)];
+    }
+
+    inline y2k::palette::PaletteId harmonicColorToPaletteId (HarmonicRollModule::ColorMode m) noexcept
+    {
+        using CM = HarmonicRollModule::ColorMode;
+        using P  = y2k::palette::PaletteId;
+        switch (m)
+        {
+            case CM::pitch:     return P::rainbow;
+            case CM::dual:      return P::dualAccent;
+            case CM::miniMeter: return P::miniMeter;
+            case CM::heat:      return P::heat;
+            case CM::magma:     return P::magma;
+            case CM::inferno:   return P::inferno;
+            case CM::plasma:    return P::plasma;
+            case CM::ice:       return P::ice;
+            case CM::viridis:   return P::viridis;
+            case CM::mono:      return P::mono;
+            case CM::theme:
+            default:            return P::theme;
+        }
+    }
+
+    inline HarmonicRollModule::ColorMode paletteIdToHarmonicColor (y2k::palette::PaletteId id) noexcept
+    {
+        using CM = HarmonicRollModule::ColorMode;
+        using P  = y2k::palette::PaletteId;
+        switch (id)
+        {
+            case P::rainbow:    return CM::pitch;
+            case P::dualAccent: return CM::dual;
+            case P::miniMeter:  return CM::miniMeter;
+            case P::heat:       return CM::heat;
+            case P::magma:      return CM::magma;
+            case P::inferno:    return CM::inferno;
+            case P::plasma:     return CM::plasma;
+            case P::ice:        return CM::ice;
+            case P::viridis:    return CM::viridis;
+            case P::mono:       return CM::mono;
+            case P::theme:
+            default:            return CM::theme;
+        }
+    }
     constexpr const char* kNoteNames[12] = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     };
@@ -608,30 +678,46 @@ juce::Colour HarmonicRollModule::noteColour (int midi, float energy01) const noe
     switch (colorMode)
     {
         case ColorMode::pitch:
-            c = y2k::lab::pitchClassColour (midi % 12, 1.0f);
+            c = y2k::palette::pitchClassColour (midi % 12, dark, 1.0f);
             break;
         case ColorMode::theme:
         {
-            // Orthogonal Theme mapping: pitch position traverses chartRamp + secondary accent harmony,
-            // modulated cleanly by energy so dark/light & mono/dual-accent themes all shine distinctly.
+            // Monotonic Theme mapping on BOTH dark & light canvas (no inverted light ramp):
+            // pure single-hue on Mono themes, harmonious Accent2 upper-register highlight on Dual themes.
             const float u = juce::jlimit (0.0f, 1.0f, normNote * 0.72f + e * 0.28f);
-            const float mapped = dark ? (0.20f + u * 0.80f) : (0.88f - u * 0.56f);
+            const float mapped = dark ? (0.20f + u * 0.80f) : (0.24f + u * 0.72f);
             const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
-            const auto secC  = y2k::lab::secondaryAccent();
-            const float secMix = (normNote > 0.45f) ? ((normNote - 0.45f) / 0.55f) * 0.46f : 0.0f;
-            c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+            if (PinkXP::Craft::hasDistinctAccent2() && normNote > 0.45f)
+            {
+                const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
+                const float secMix = ((normNote - 0.45f) / 0.55f) * 0.46f;
+                c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+            }
+            else
+            {
+                c = rampC;
+            }
             if (! dark)
-                c = c.withMultipliedSaturation (1.08f).darker (0.06f);
+                c = c.withMultipliedSaturation (1.06f);
             break;
         }
         case ColorMode::dual:
         {
-            c = y2k::lab::sampleStudioColour (1, normNote);
+            c = y2k::palette::sampleDualPole (normNote, PinkXP::content, true, dark ? 2.8f : 2.5f);
+            if (dark && e > 0.75f)
+                c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.75f) * 1.6f);
             break;
         }
+        case ColorMode::miniMeter:
         case ColorMode::heat:
+        case ColorMode::magma:
+        case ColorMode::inferno:
+        case ColorMode::plasma:
+        case ColorMode::ice:
+        case ColorMode::viridis:
+        case ColorMode::mono:
         default:
-            c = y2k::lab::sampleStudioColour (2, e);
+            c = y2k::palette::samplePalette (harmonicColorToPaletteId (colorMode), e, ! dark);
             break;
     }
 
@@ -1958,8 +2044,9 @@ void HarmonicRollModule::buildParamDefs (std::vector<ParamDef>& out) const
 
     // Tab 3: Style
     out.push_back (ParamDef::choice ("colorMode", "Colour mode",
-                                     { "Pitch", "Theme", "Dual Accent", "Heat" },
-                                     y2k::help::make ("Colour mode", "Color notes by 12-tone pitch class, current theme, dual accent, or magma heat."))
+                                     { "Pitch", "Theme", "Dual Accent", "MiniMeter", "Heat",
+                                       "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono" },
+                                     y2k::help::make ("Colour mode", "Color notes by 12-tone pitch class, active theme, vivid dual accent, or unified studio colormaps."))
                        .in ("Style"));
     out.push_back (ParamDef::slider ("scrollSpeed", "Scroll speed", 20.0, 180.0, 5.0, " px/s",
                                      y2k::help::make ("Scroll speed", "Horizontal scrolling speed of the piano roll."))
@@ -1980,7 +2067,7 @@ double HarmonicRollModule::getParamValue (const juce::String& id) const
     if (id == "itemWheel")      return showWheel ? 1.0 : 0.0;
     if (id == "itemTuner")      return showTuner ? 1.0 : 0.0;
     if (id == "octaveRange")    return (double) (int) octaveRange;
-    if (id == "colorMode")      return (double) (int) colorMode;
+    if (id == "colorMode")      return (double) harmonicColorToUiIndex (colorMode);
     if (id == "polyMode")       return polyphonic ? 0.0 : 1.0;
     if (id == "harmonicReject") return harmonicReject ? 1.0 : 0.0;
     if (id == "scrollSpeed")    return (double) scrollSpeed;
@@ -2006,7 +2093,7 @@ void HarmonicRollModule::setParamValue (const juce::String& id, double v)
         showTuner = t;
     }
     else if (id == "octaveRange")    octaveRange    = (OctaveRange) juce::jlimit (0, 3, juce::roundToInt (v));
-    else if (id == "colorMode")      colorMode      = (ColorMode) juce::jlimit (0, 3, juce::roundToInt (v));
+    else if (id == "colorMode")      colorMode      = harmonicColorFromUiIndex (juce::roundToInt (v));
     else if (id == "polyMode")       polyphonic     = (juce::roundToInt (v) == 0);
     else if (id == "harmonicReject") harmonicReject = (v >= 0.5);
     else if (id == "scrollSpeed")    scrollSpeed    = (float) juce::jlimit (20.0, 180.0, v);
@@ -2029,6 +2116,7 @@ juce::ValueTree HarmonicRollModule::saveModuleSpecificState() const
     st.setProperty ("itemTuner",      showTuner, nullptr);
     st.setProperty ("octaveRange",    (int) octaveRange, nullptr);
     st.setProperty ("colorMode",      (int) colorMode, nullptr);
+    y2k::palette::savePaletteId (st, "paletteId", harmonicColorToPaletteId (colorMode));
     st.setProperty ("polyMode",       polyphonic ? 0 : 1, nullptr);
     st.setProperty ("harmonicReject", harmonicReject, nullptr);
     st.setProperty ("scrollSpeed",    (double) scrollSpeed, nullptr);
@@ -2048,7 +2136,11 @@ void HarmonicRollModule::restoreModuleSpecificState (const juce::ValueTree& st)
         showRoll = showWheel = showTuner = true;
 
     if (st.hasProperty ("octaveRange"))    octaveRange    = (OctaveRange) juce::jlimit (0, 3, (int) st.getProperty ("octaveRange"));
-    if (st.hasProperty ("colorMode"))      colorMode      = (ColorMode) juce::jlimit (0, 3, (int) st.getProperty ("colorMode"));
+    y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (st, "paletteId", savedPid))
+        colorMode = paletteIdToHarmonicColor (savedPid);
+    else if (st.hasProperty ("colorMode"))
+        colorMode = (ColorMode) juce::jlimit (0, kNumColorModes - 1, (int) st.getProperty ("colorMode"));
     if (st.hasProperty ("polyMode"))       polyphonic     = ((int) st.getProperty ("polyMode") == 0);
     if (st.hasProperty ("harmonicReject")) harmonicReject = (bool) st.getProperty ("harmonicReject");
     if (st.hasProperty ("scrollSpeed"))    scrollSpeed    = (float) juce::jlimit (20.0, 180.0, (double) st.getProperty ("scrollSpeed"));

@@ -12,9 +12,17 @@
 // DynamicsModule（动态模块）
 // ==========================================================
 
-juce::Colour DynamicsModule::dbToColour (float db)
+juce::Colour DynamicsModule::dbToColour (float db, bool isRmsBar) const
 {
-    return y2k::meter::dbColour (db);
+    if (colorMode == y2k::palette::PaletteId::dualAccent && isRmsBar)
+    {
+        const bool dark = y2k::palette::isDarkSurface (PinkXP::content);
+        const auto sec  = y2k::palette::synthDualSecondaryOn (PinkXP::content, dark ? 2.8f : 2.4f);
+        if (db > -3.0f) return y2k::palette::meterPrimaryOn (PinkXP::content, dark ? 2.8f : 2.4f);
+        if (db > -9.0f) return sec;
+        return PinkXP::interpolateOkLab (sec, PinkXP::content, dark ? 0.45f : 0.48f);
+    }
+    return y2k::meter::dbColour (db, colorMode);
 }
 
 DynamicsModule::DynamicsModule(AnalyserHub& h)
@@ -73,6 +81,7 @@ juce::ValueTree DynamicsModule::saveModuleSpecificState() const
     s.setProperty ("peakHold",    showPeakHold, nullptr);
     s.setProperty ("histStyle",   histStyle, nullptr);
     s.setProperty ("histMaxDb",   (double) histMaxDb, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", colorMode);
     return s;
 }
 
@@ -112,6 +121,9 @@ void DynamicsModule::restoreModuleSpecificState (const juce::ValueTree& state)
         histStyle = juce::jlimit (0, 1, (int) state.getProperty ("histStyle"));
     if (state.hasProperty ("histMaxDb"))
         histMaxDb = juce::jlimit (15.0f, 40.0f, (float) (double) state.getProperty ("histMaxDb"));
+    y2k::palette::PaletteId loadedColor = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (state, "paletteId", loadedColor))
+        colorMode = loadedColor;
 
     invalidateStaticLayer();
     layoutContent (getContentBounds());
@@ -146,6 +158,10 @@ void DynamicsModule::buildParamDefs (std::vector<ParamDef>& out) const
         { "Big digits", "Bars + digits" },
         "Big digits: large numbers that fill the cell. Bars + digits: smaller numbers with a progress bar.")
         .in ("Style").when ([this] { return items.drCount() > 0; }));
+    out.push_back (ParamDef::choice ("colorMode", "Colour mode",
+        y2k::palette::levelMeterLabels(),
+        "Theme: follows active skin. Dual Accent: separates Peak vs RMS bars & Crest history in contrasting dual accents even on monochrome themes. Studio: classic broadcast green / amber / red zones.")
+        .in ("Style"));
 
     out.push_back (ParamDef::slider ("histSpan", "History span", 1.0, kMaxSpanSec, 1.0, " s",
         "How much time the crest history graph covers.")
@@ -176,6 +192,7 @@ double DynamicsModule::getParamValue (const juce::String& id) const
     }
     if (id == "peakHold")    return showPeakHold ? 1.0 : 0.0;
     if (id == "style")       return (double) (int) readoutStyle;
+    if (id == "colorMode")   return (double) y2k::palette::indexInRoster (y2k::palette::levelMeterRoster().data(), y2k::palette::kLevelMeterCount, colorMode, 0);
     if (id == "histSpan")    return (double) histSpanSec;
     if (id == "histStyle")   return (double) histStyle;
     if (id == "histMaxDb")   return (double) histMaxDb;
@@ -210,6 +227,15 @@ void DynamicsModule::setParamValue (const juce::String& id, double v)
     else if (id == "style")
     {
         readoutStyle = juce::roundToInt (v) == 1 ? ReadoutStyle::barReadout : ReadoutStyle::bigDigits;
+        invalidateStaticLayer();
+        repaint();
+        return;
+    }
+    else if (id == "colorMode")
+    {
+        colorMode = y2k::palette::paletteAtRoster (y2k::palette::levelMeterRoster().data(),
+                                                   y2k::palette::kLevelMeterCount,
+                                                   juce::roundToInt (v));
         invalidateStaticLayer();
         repaint();
         return;
@@ -537,7 +563,8 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
         && staticLayerItemsMask_     == mask
         && staticLayerStyle_         == styleInt
         && staticLayerFloorDb_       == barFloorDb
-        && staticLayerHistMaxDb_     == histMaxDb)
+        && staticLayerHistMaxDb_     == histMaxDb
+        && staticLayerColorMode_     == (int) colorMode)
     {
         return;
     }
@@ -563,9 +590,10 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
         if (! areaMeters.isEmpty())
         {
             const MeterBar* bars[4];
+            bool barIsRms[4] = {};
             int barCount = 0;
-            if (items.peak) { bars[barCount++] = &bPeakL; bars[barCount++] = &bPeakR; }
-            if (items.rms)  { bars[barCount++] = &bRmsL;  bars[barCount++] = &bRmsR;  }
+            if (items.peak) { bars[barCount] = &bPeakL; barIsRms[barCount++] = false; bars[barCount] = &bPeakR; barIsRms[barCount++] = false; }
+            if (items.rms)  { bars[barCount] = &bRmsL;  barIsRms[barCount++] = true;  bars[barCount] = &bRmsR;  barIsRms[barCount++] = true;  }
 
             if (barCount > 0)
             {
@@ -593,7 +621,7 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
                             const float rowDb   = juce::jmap (rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
                             const int   y       = inner.getY() + row * step;
                             PinkXP::Craft::drawMeterCell (sg, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
-                                                          dbToColour (rowDb), false);
+                                                          dbToColour (rowDb, barIsRms[i]), false);
                         }
                     }
 
@@ -739,6 +767,7 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
     staticLayerStyle_         = styleInt;
     staticLayerFloorDb_       = barFloorDb;
     staticLayerHistMaxDb_     = histMaxDb;
+    staticLayerColorMode_     = (int) colorMode;
 }
 
 // ----------------------------------------------------------
@@ -850,9 +879,10 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     if (area.isEmpty()) return;
 
     const MeterBar* bars[4];
+    bool barIsRms[4] = {};
     int barCount = 0;
-    if (items.peak) { bars[barCount++] = &bPeakL; bars[barCount++] = &bPeakR; }
-    if (items.rms)  { bars[barCount++] = &bRmsL;  bars[barCount++] = &bRmsR;  }
+    if (items.peak) { bars[barCount] = &bPeakL; barIsRms[barCount++] = false; bars[barCount] = &bPeakR; barIsRms[barCount++] = false; }
+    if (items.rms)  { bars[barCount] = &bRmsL;  barIsRms[barCount++] = true;  bars[barCount] = &bRmsR;  barIsRms[barCount++] = true;  }
     if (barCount == 0) return;
 
     const int gap = 4;
@@ -868,7 +898,7 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     {
         juce::Rectangle<int> r(barRow.getX() + i * (barW + gap),
                                barRow.getY(), barW, barRow.getHeight());
-        drawSingleBar(g, r, *bars[i], hasStaticLayer);
+        drawSingleBar(g, r, *bars[i], barIsRms[i], hasStaticLayer);
 
         if (! hasStaticLayer)
         {
@@ -881,7 +911,7 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
     }
 }
 
-void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, const MeterBar& bar, bool hasStaticLayer) const
+void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, const MeterBar& bar, bool isRmsBar, bool hasStaticLayer) const
 {
     const auto& tokens = PinkXP::getSkinTokens();
     if (! hasStaticLayer)
@@ -907,7 +937,7 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
             const float rowDb   = juce::jmap(rowNorm, 0.0f, 1.0f, 0.0f, barFloorDb);
             const int y = inner.getY() + row * step;
             PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
-                                          dbToColour (rowDb), true);
+                                          dbToColour (rowDb, isRmsBar), true);
         }
     }
     else
@@ -919,7 +949,7 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
             const bool  lit     = (rows - 1 - row) < litRows;
             const int y = inner.getY() + row * step;
             PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (inner.getX(), y, inner.getWidth(), cellH),
-                                          dbToColour (rowDb), lit);
+                                          dbToColour (rowDb, isRmsBar), lit);
         }
     }
 
@@ -930,8 +960,8 @@ void DynamicsModule::drawSingleBar(juce::Graphics& g, juce::Rectangle<int> r, co
         const int   peakY = inner.getBottom() - (int) std::round(peakNorm * inner.getHeight());
         if (peakY >= inner.getY() && peakY <= inner.getBottom())
         {
-            const auto monoPeak = dbToColour(bar.peakHold).brighter(0.2f);
-            const auto peakCol  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPeak, 2.3f);
+            const auto monoPeak = dbToColour(bar.peakHold, isRmsBar).brighter(0.2f);
+            const auto peakCol  = y2k::palette::levelMeterAccentCap (colorMode, monoPeak);
             const juce::Rectangle<int> peakRect (inner.getX(), peakY - 1, inner.getWidth(), 2);
             if (tokens.peakCapGlow && ! PinkXP::isGreenScreenBackdrop())
             {
@@ -1163,7 +1193,7 @@ void DynamicsModule::drawDrReadouts(juce::Graphics& g, juce::Rectangle<int> area
         const bool last = (slot == n - 1);
         auto cell = last ? a : a.removeFromTop (h);
         y2k::meter::drawReadout (g, cell, titles[r], drRowValue (r), "dB", drToNorm (drRowValue (r)),
-                                 flash[r], pulsePhase + 2.0f * (float) slot);
+                                 flash[r], pulsePhase + 2.0f * (float) slot, colorMode);
         if (! last) a.removeFromTop (3);
         ++slot;
     }
@@ -1275,8 +1305,13 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (plot);
 
-        const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
-        const auto crestStrokeCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink600, 2.7f);
+        const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+        const bool hasSec = (colorMode != y2k::palette::PaletteId::theme) || PinkXP::Craft::hasDistinctAccent2();
+        const auto crestStrokeCol = (colorMode == y2k::palette::PaletteId::studio)
+                                        ? (darkCanvas ? juce::Colour (0xff2bd46c) : juce::Colour (0xff1a964a))
+                                        : y2k::palette::meterSecondaryOn (PinkXP::content,
+                                                                          colorMode == y2k::palette::PaletteId::dualAccent,
+                                                                          PinkXP::pink600, 2.7f);
 
         if (histStyle == 0)
         {

@@ -743,6 +743,8 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/palette/ThemeSpec.cpp
   source/ui/palette/PaletteGenerator.h
   source/ui/palette/PaletteGenerator.cpp
+  source/ui/palette/ModulePalette.h
+  source/ui/palette/ModulePalette.cpp
   source/ui/palette/PalettePanel.h
   source/ui/palette/PalettePanel.cpp
   source/ui/palette/ThemeLibrary.h
@@ -1710,6 +1712,18 @@ if (MSVC)
   target_compile_options(Y2Kmeter_polar_radar_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_polar_radar_test COMMAND Y2Kmeter_polar_radar_test)
+
+add_executable(Y2Kmeter_module_palette_test tests/module_palette_test.cpp)
+target_compile_features(Y2Kmeter_module_palette_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_module_palette_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_module_palette_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_module_palette_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_module_palette_test COMMAND Y2Kmeter_module_palette_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

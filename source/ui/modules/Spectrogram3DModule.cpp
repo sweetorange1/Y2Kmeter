@@ -2,6 +2,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
@@ -13,6 +14,41 @@
 
 namespace
 {
+    inline y2k::palette::PaletteId spec3dToPaletteId (int mode) noexcept
+    {
+        switch (mode)
+        {
+            case 8:  return y2k::palette::PaletteId::dualAccent;
+            case 9:  return y2k::palette::PaletteId::miniMeter;
+            case 1:  return y2k::palette::PaletteId::heat;
+            case 2:  return y2k::palette::PaletteId::mono;
+            case 3:  return y2k::palette::PaletteId::ice;
+            case 4:  return y2k::palette::PaletteId::magma;
+            case 5:  return y2k::palette::PaletteId::inferno;
+            case 6:  return y2k::palette::PaletteId::plasma;
+            case 7:  return y2k::palette::PaletteId::viridis;
+            case 0:
+            default: return y2k::palette::PaletteId::theme;
+        }
+    }
+
+    inline int spec3dFromPaletteId (y2k::palette::PaletteId p) noexcept
+    {
+        switch (p)
+        {
+            case y2k::palette::PaletteId::dualAccent: return 8;
+            case y2k::palette::PaletteId::miniMeter:  return 9;
+            case y2k::palette::PaletteId::heat:       return 1;
+            case y2k::palette::PaletteId::mono:       return 2;
+            case y2k::palette::PaletteId::ice:        return 3;
+            case y2k::palette::PaletteId::magma:      return 4;
+            case y2k::palette::PaletteId::inferno:    return 5;
+            case y2k::palette::PaletteId::plasma:     return 6;
+            case y2k::palette::PaletteId::viridis:    return 7;
+            default:                                  return 0;
+        }
+    }
+
     struct RidgeStyle
     {
         juce::Colour colour;
@@ -22,23 +58,36 @@ namespace
 
     inline RidgeStyle resolveRidgeStyle (const PinkXP::SkinTokens& tokens,
                                          bool showRidges,
-                                         bool darkScene) noexcept
+                                         bool darkScene,
+                                         int colourMode = 0) noexcept
     {
         if (! showRidges)
             return { juce::Colours::white, 0.0f, 0.0f };
 
+        const bool isDual = (colourMode == 8);
+        const auto dualCrest = isDual
+                                   ? (darkScene
+                                          ? PinkXP::Craft::adaptiveNeonCore (
+                                                y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.8f), 0.36f)
+                                          : PinkXP::Craft::readableAccentOn (
+                                                y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.8f),
+                                                PinkXP::content, 3.2f))
+                                   : juce::Colours::transparentBlack;
+
         // 清晰克制的 3D 等高线山脊轮廓：深底浅色高光、浅底深色描边、霓虹/CRT 辉光描边，
         //   开关切换对比一目了然且始终保持平滑抗锯齿（绝无锯齿虚线/碎点）
-        const juce::Colour darkCrest   = PinkXP::pink50.interpolatedWith (juce::Colours::white, 0.50f);
-        const juce::Colour lightCrest  = PinkXP::pink700.interpolatedWith (PinkXP::ink, 0.50f);
-        const juce::Colour neonGlow    = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.42f);
-        const juce::Colour crtPhosphor = PinkXP::sel.interpolatedWith (juce::Colours::white, 0.34f);
-        const juce::Colour glassCrest  = darkScene
-            ? PinkXP::pink50.interpolatedWith (juce::Colours::white, 0.58f)
-            : PinkXP::pink700.interpolatedWith (PinkXP::ink, 0.45f);
-        const juce::Colour chromeCrest = darkScene
-            ? PinkXP::hl.interpolatedWith (juce::Colours::white, 0.62f)
-            : PinkXP::dark.interpolatedWith (PinkXP::ink, 0.55f);
+        const juce::Colour darkCrest   = isDual ? dualCrest : PinkXP::chartRamp[7].interpolatedWith (juce::Colours::white, 0.50f);
+        const juce::Colour lightCrest  = isDual ? dualCrest : PinkXP::pink700.interpolatedWith (PinkXP::ink, 0.50f);
+        const juce::Colour neonGlow    = isDual ? dualCrest : PinkXP::sel.interpolatedWith (juce::Colours::white, 0.42f);
+        const juce::Colour crtPhosphor = isDual ? dualCrest : PinkXP::sel.interpolatedWith (juce::Colours::white, 0.34f);
+        const juce::Colour glassCrest  = isDual ? dualCrest
+                                                : (darkScene
+                                                       ? PinkXP::chartRamp[7].interpolatedWith (juce::Colours::white, 0.58f)
+                                                       : PinkXP::pink700.interpolatedWith (PinkXP::ink, 0.45f));
+        const juce::Colour chromeCrest = isDual ? dualCrest
+                                                : (darkScene
+                                                       ? PinkXP::hl.interpolatedWith (juce::Colours::white, 0.62f)
+                                                       : PinkXP::dark.interpolatedWith (PinkXP::ink, 0.55f));
 
         const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
         const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
@@ -132,6 +181,7 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
     juce::ValueTree s ("state");
     s.setProperty ("useThemeColours", useThemeColours(), nullptr);   // 保留旧键，降级打开仍能还原着色
     s.setProperty ("colourMode",  colourMode, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", spec3dToPaletteId (colourMode));
     s.setProperty ("depthDir",    depthDir, nullptr);
     s.setProperty ("speed",       (double) pixelsPerSecond, nullptr);
     s.setProperty ("floorDb",     (double) floorDb, nullptr);
@@ -148,10 +198,15 @@ juce::ValueTree Spectrogram3DModule::saveModuleSpecificState() const
 
 void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
-    if (state.hasProperty ("colourMode"))
-        colourMode = juce::jlimit (0, 7, (int) state.getProperty ("colourMode"));
-    else if (state.hasProperty ("useThemeColours"))
-        colourMode = (bool) state.getProperty ("useThemeColours") ? 0 : 1;
+    {
+        y2k::palette::PaletteId pid = y2k::palette::PaletteId::theme;
+        if (y2k::palette::loadPaletteId (state, "paletteId", pid))
+            colourMode = spec3dFromPaletteId (pid);
+        else if (state.hasProperty ("colourMode"))
+            colourMode = juce::jlimit (0, 9, (int) state.getProperty ("colourMode"));
+        else if (state.hasProperty ("useThemeColours"))
+            colourMode = (bool) state.getProperty ("useThemeColours") ? 0 : 1;
+    }
 
     if (state.hasProperty ("depthDir"))    depthDir = juce::jlimit (0, 1, (int) state.getProperty ("depthDir"));
     if (state.hasProperty ("speed"))
@@ -180,9 +235,9 @@ void Spectrogram3DModule::restoreModuleSpecificState (const juce::ValueTree& sta
 void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     out.push_back (ParamDef::choice ("colourMode", "Colours",
-        { "Theme", "Heat", "Grey", "Ice", "Magma", "Inferno", "Plasma", "Viridis" },
-        "Theme follows the current colour theme. Magma, Inferno, Plasma and Viridis are perceptually uniform "
-        "studio colormaps. Heat, Grey and Ice are classic ramps.").in ("Colour"));
+        y2k::palette::standardVizLabels(),
+        "Theme adapts to the current skin; Dual Accent clashes Primary & Accent 2. "
+        "MiniMeter, Heat, Magma, Inferno, Plasma, Ice, Viridis and Mono are unified studio colormaps.").in ("Colour"));
     out.push_back (ParamDef::slider ("floorDb", "Floor", -110.0, -40.0, 2.0, " dB",
         "Lowest level shown on the 3D floor. Raise it to flatten quiet background haze; lower it to lift soft tails.")
         .in ("Colour"));
@@ -225,7 +280,8 @@ void Spectrogram3DModule::buildParamDefs (std::vector<ParamDef>& out) const
 
 double Spectrogram3DModule::getParamValue (const juce::String& id) const
 {
-    if (id == "colourMode")  return (double) colourMode;
+    if (id == "colourMode")  return (double) y2k::palette::indexInRoster (
+        y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, spec3dToPaletteId (colourMode), 0);
     if (id == "floorDb")     return (double) floorDb;
     if (id == "ceilDb")      return (double) ceilDb;
     if (id == "slope")       return (double) slopeDbPerOct;
@@ -242,7 +298,8 @@ double Spectrogram3DModule::getParamValue (const juce::String& id) const
 
 void Spectrogram3DModule::setParamValue (const juce::String& id, double v)
 {
-    if (id == "colourMode")       { colourMode = juce::jlimit (0, 7, juce::roundToInt (v)); depthPalettesDirty = true; }
+    if (id == "colourMode")       { colourMode = spec3dFromPaletteId (y2k::palette::paletteAtRoster (
+        y2k::palette::standardVizRoster().data(), y2k::palette::kStandardVizCount, juce::roundToInt (v))); depthPalettesDirty = true; }
     else if (id == "floorDb")     { floorDb = juce::jlimit (-110.0f, ceilDb - 10.0f, (float) v); buildMagLut(); }
     else if (id == "ceilDb")      { ceilDb  = juce::jlimit (floorDb + 10.0f, 0.0f, (float) v); buildMagLut(); }
     else if (id == "slope")       { slopeDbPerOct = juce::jlimit (0.0f, 9.0f, (float) v); rebuildBinTiltGain(); }
@@ -479,156 +536,20 @@ float Spectrogram3DModule::freqToScreenX (int binIndex, int totalBins) const
 // ----------------------------------------------------------
 juce::Colour Spectrogram3DModule::valueToColour (float t) const noexcept
 {
-    t = juce::jlimit (0.0f, 1.0f, t);
-    auto sampleRamp = [] (const juce::Colour* stops, int n, float u) noexcept -> juce::Colour
-    {
-        const float pos = juce::jlimit (0.0f, 1.0f, u) * (float) (n - 1);
-        const int idx = juce::jmin (n - 2, (int) pos);
-        return stops[idx].interpolatedWith (stops[idx + 1], pos - (float) idx);
-    };
-
-    switch (colourMode)
-    {
-        case 2: return juce::Colour::fromFloatRGBA (t, t, t, 1.0f);   // Grey
-        case 3:                                                        // Ice
-        {
-            const juce::Colour stops[] = { juce::Colour (0xff04081c), juce::Colour (0xff1c4aa0),
-                                           juce::Colour (0xff4cc0e8), juce::Colour (0xfff2fbff) };
-            return sampleRamp (stops, 4, t);
-        }
-        case 4:                                                        // Magma
-        {
-            const juce::Colour stops[] = {
-                juce::Colour (0xff050410), juce::Colour (0xff2b115f),
-                juce::Colour (0xff721f81), juce::Colour (0xffb73779),
-                juce::Colour (0xfff1605d), juce::Colour (0xfffeb078),
-                juce::Colour (0xfffcfdbf)
-            };
-            return sampleRamp (stops, 7, t);
-        }
-        case 5:                                                        // Inferno
-        {
-            const juce::Colour stops[] = {
-                juce::Colour (0xff04030b), juce::Colour (0xff280b53),
-                juce::Colour (0xff65156e), juce::Colour (0xff9f2a63),
-                juce::Colour (0xffd44842), juce::Colour (0xfff57d15),
-                juce::Colour (0xfffac228), juce::Colour (0xfffcffa4)
-            };
-            return sampleRamp (stops, 8, t);
-        }
-        case 6:                                                        // Plasma
-        {
-            const juce::Colour stops[] = {
-                juce::Colour (0xff0d0887), juce::Colour (0xff46039f),
-                juce::Colour (0xff7201a8), juce::Colour (0xff9c179e),
-                juce::Colour (0xffbd3786), juce::Colour (0xffd8576b),
-                juce::Colour (0xffed7953), juce::Colour (0xfffb9f3a),
-                juce::Colour (0xfff0f921)
-            };
-            return sampleRamp (stops, 9, t);
-        }
-        case 7:                                                        // Viridis
-        {
-            const juce::Colour stops[] = {
-                juce::Colour (0xff440154), juce::Colour (0xff482878),
-                juce::Colour (0xff3e4989), juce::Colour (0xff31688e),
-                juce::Colour (0xff26828e), juce::Colour (0xff1f9e89),
-                juce::Colour (0xff35b779), juce::Colour (0xff6ece58),
-                juce::Colour (0xfffde725)
-            };
-            return sampleRamp (stops, 9, t);
-        }
-        case 1:  return heatValueToColour (t);
-        default: return themeValueToColour (t);
-    }
+    const auto pid = spec3dToPaletteId (colourMode);
+    const bool lightScene = useThemeColours() && (PinkXP::content.getPerceivedBrightness() > 0.50f);
+    return y2k::palette::samplePalette (pid, t, lightScene);
 }
 
-// ----------------------------------------------------------
-// 蓝→红固定热力图（低=深蓝，高=红），不依赖主题
-//
-//   t=0.00 → 深蓝（无信号）
-//   t=0.25 → 青色
-//   t=0.50 → 绿色
-//   t=0.75 → 黄色
-//   t=1.00 → 红色（满幅爆点）
-// ----------------------------------------------------------
 juce::Colour Spectrogram3DModule::heatValueToColour (float t) noexcept
 {
-    t = juce::jlimit (0.0f, 1.0f, t);
-
-    // 六段蓝→青→绿→黄→红热力图
-    struct Stop { float t; juce::Colour c; };
-    const Stop stops[] = {
-        { 0.00f, juce::Colour (4,   4,   36)  },  // 深蓝黑
-        { 0.15f, juce::Colour (8,   20,  100) },  // 深蓝
-        { 0.30f, juce::Colour (0,   100, 180) },  // 蓝
-        { 0.45f, juce::Colour (0,   180, 160) },  // 青
-        { 0.60f, juce::Colour (20,  210, 40)  },  // 绿
-        { 0.78f, juce::Colour (230, 230, 0)   },  // 黄
-        { 0.92f, juce::Colour (240, 80,  0)   },  // 橙
-        { 1.00f, juce::Colour (240, 10,  10)  },  // 红
-    };
-    constexpr int N = (int) (sizeof (stops) / sizeof (stops[0]));
-
-    juce::Colour c = stops[N - 1].c;
-    for (int i = 0; i < N - 1; ++i)
-    {
-        if (t <= stops[i + 1].t)
-        {
-            const float span = juce::jmax (1.0e-6f, stops[i + 1].t - stops[i].t);
-            const float u    = juce::jlimit (0.0f, 1.0f, (t - stops[i].t) / span);
-            c = stops[i].c.interpolatedWith (stops[i + 1].c, u);
-            break;
-        }
-    }
-    return c;
+    return y2k::palette::samplePalette (y2k::palette::PaletteId::heat, t, false);
 }
 
-// ----------------------------------------------------------
-// 主题色阶（低=深色主题色，高=亮色主题色），内置预设与自定义主题统一 SSOT
-//     t=0.00 → pink700（最深）
-//     t=0.30 → pink500
-//     t=0.60 → pink300
-//     t=0.85 → pink50 （最亮）
-//     t=1.00 → sel    （满幅爆点高亮）
-// ----------------------------------------------------------
 juce::Colour Spectrogram3DModule::themeValueToColour (float t) noexcept
 {
-    t = juce::jlimit (0.0f, 1.0f, t);
-
     const bool lightCanvas = (PinkXP::content.getPerceivedBrightness() > 0.50f);
-    const bool hasSec      = PinkXP::Craft::hasDistinctAccent2();
-
-    if (lightCanvas)
-    {
-        const auto c0 = PinkXP::chartRamp[1];
-        const auto c1 = PinkXP::chartRamp[3];
-        const auto c2 = PinkXP::chartRamp[5];
-        const auto secPeak = hasSec
-                                 ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.2f)
-                                 : PinkXP::chartRamp[7];
-        if (t <= 0.35f)
-            return PinkXP::interpolateOkLab (c0, c1, t / 0.35f);
-        if (t <= 0.68f)
-            return PinkXP::interpolateOkLab (c1, c2, (t - 0.35f) / 0.33f);
-        const float u = (t - 0.68f) / 0.32f;
-        return hasSec ? PinkXP::Craft::interpolateVivid (c2, secPeak, u)
-                      : PinkXP::interpolateOkLab (c2, secPeak, u);
-    }
-
-    const auto secPeak = hasSec
-                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f)
-                             : PinkXP::sel;
-
-    if (t <= 0.30f)
-        return PinkXP::pink700.interpolatedWith (PinkXP::pink500, t / 0.30f);
-    if (t <= 0.60f)
-        return PinkXP::pink500.interpolatedWith (PinkXP::pink300, (t - 0.30f) / 0.30f);
-    if (hasSec)
-        return PinkXP::Craft::interpolateVivid (PinkXP::pink300, secPeak, (t - 0.60f) / 0.40f);
-    if (t <= 0.85f)
-        return PinkXP::pink300.interpolatedWith (PinkXP::pink50, (t - 0.60f) / 0.25f);
-    return PinkXP::pink50.interpolatedWith (secPeak, (t - 0.85f) / 0.15f);
+    return y2k::palette::samplePalette (y2k::palette::PaletteId::theme, t, lightCanvas);
 }
 
 // ----------------------------------------------------------
@@ -729,7 +650,7 @@ void Spectrogram3DModule::buildGlSnapshot()
 
     const auto& tokens    = PinkXP::getSkinTokens();
     const bool  darkScene = (! useThemeColours()) || (PinkXP::content.getPerceivedBrightness() <= 0.55f);
-    const auto  ridge     = resolveRidgeStyle (tokens, showRidges, darkScene);
+    const auto  ridge     = resolveRidgeStyle (tokens, showRidges, darkScene, colourMode);
 
     auto snap = beginGlSnapshot();
     // v2.9.4：逻辑 FBO 渲染；3D 曲面与山脊始终保持平滑抗锯齿（snapToPixels = false）
@@ -1194,7 +1115,7 @@ void Spectrogram3DModule::renderToImage (juce::Rectangle<int> canvas)
 
     const auto& tokens    = PinkXP::getSkinTokens();
     const bool  darkScene = (! useThemeColours()) || (PinkXP::content.getPerceivedBrightness() <= 0.55f);
-    const auto  ridge     = resolveRidgeStyle (tokens, showRidges, darkScene);
+    const auto  ridge     = resolveRidgeStyle (tokens, showRidges, darkScene, colourMode);
 
     const float ox = (float) plot.getX();
     const float oy = (float) plot.getY();

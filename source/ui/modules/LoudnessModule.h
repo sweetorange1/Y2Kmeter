@@ -5,6 +5,7 @@
 #include <vector>
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/FramePacing.h"
 
@@ -123,14 +124,15 @@ private:
 
     float valueToNorm(float val) const noexcept;
     float targetLufsDb() const noexcept;
-    static juce::Colour lufsToColour(float lufs) noexcept;
-    static juce::Colour dbToColour(float db) noexcept;
+    juce::Colour lufsToColour(float lufs) const noexcept;
+    juce::Colour dbToColour(float db) const noexcept;
 
     // ---- 成员 ----
     AnalyserHub& hub;
 
     Items items;
     Style style = Style::ledBars;
+    y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme;
     int   targetPreset = 0;        // 0 Off / 1 -23 / 2 -16 / 3 -14 / 4 -9 / 5 -6 LUFS
     float floorDb      = -60.0f;   // 刻度下限：-72 / -60 / -48 / -36 dB
     bool  showPeakHold = true;     // LED 灯条峰值保持线
@@ -169,6 +171,7 @@ private:
     juce::uint32 staticLayerFontGen       = 0;
     float staticLayerFloorDb              = 0.0f;
     int   staticLayerTargetPreset         = -1;
+    int   staticLayerColorMode            = -1;
     int themeSubToken = -1;
 
     static constexpr int cellSize  = 6;

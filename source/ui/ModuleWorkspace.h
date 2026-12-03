@@ -195,11 +195,12 @@ bool       isRetiredModuleType (ModuleType t) noexcept;
 // ParamDef —— 模块控制面板里的一个参数（v3.1）
 //   模块只需声明参数表 + 提供 getParamValue / setParamValue，面板控件、
 //   布局、悬停提示、窄模块下的排布全部由 ModuleControlDrawer 统一生成。
-//   值一律用 double 传递：choice = 选项下标，toggle = 0/1，slider = 实际值。
+//   值一律用 double 传递：choice = 选项下标，toggle = 0/1，slider = 实际值，
+//   colour = 24-bit 0x00RRGGBB 整数。
 // ------------------------------------------------------------
 struct ParamDef
 {
-    enum class Kind { choice, toggle, slider };
+    enum class Kind { choice, toggle, slider, colour };
 
     juce::String id;                 // 稳定标识（同时用作存档键，改名即破坏兼容）
     juce::String label;              // 英文原文，显示时经 y2k::tr
@@ -207,6 +208,7 @@ struct ParamDef
     juce::StringArray choices;       // choice：选项原文（经 y2k::tr）
     double minV = 0.0, maxV = 1.0, step = 0.0;
     double skewMid = 0.0;            // slider：>0 时把该值放在行程中点
+    juce::uint32 defaultRgb = 0xFFFFFFu; // colour：默认 24-bit RGB（供恢复默认按钮使用）
     juce::String suffix;             // slider 数值后缀（如 " px/s"）
     juce::String group;              // 分组标题（与上一项不同时画一条标题）
     juce::String tip;                // 悬停提示正文
@@ -231,6 +233,14 @@ struct ParamDef
         ParamDef d; d.id = id; d.label = label; d.kind = Kind::slider;
         d.minV = lo; d.maxV = hi; d.step = step; d.suffix = suffix; d.tip = tip;
         d.skewMid = skewMid; return d;
+    }
+    static ParamDef colour (const juce::String& id, const juce::String& label,
+                            juce::uint32 defaultRgb24, const juce::String& tip = {})
+    {
+        ParamDef d; d.id = id; d.label = label; d.kind = Kind::colour;
+        d.minV = 0.0; d.maxV = (double) 0xFFFFFFu; d.step = 1.0;
+        d.defaultRgb = (defaultRgb24 & 0xFFFFFFu);
+        d.tip = tip; return d;
     }
 
     ParamDef& in (const juce::String& g)              { group = g; return *this; }

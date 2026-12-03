@@ -158,7 +158,7 @@ private:
     int   mirrorMode    = 0;     // 0=Mirrored, 1=Full360, 2=StereoLR (mode==0)
     int   foldsIdx      = 1;     // 0=Low, 1=Medium, 2=High (mode==4,5,7)
     int   barCountIdx   = 2;     // 0=32, 1=48, 2=64, 3=96 (density across all 8 modes)
-    int   colorMode     = 0;     // 0=Theme, 1=Dual Accent, 2=Heat, 3=Ice, 4=Phosphor
+    int   colorMode     = 0;     // Canonical Polar Radar roster index (0=Theme, 1=Dual Accent, 2..10 studio maps)
     float rotationSpeed = 0.50f; // 0.0..2.0x
     float reactivity    = 1.20f; // 0.4..2.4x
     bool  glitchKick    = true;

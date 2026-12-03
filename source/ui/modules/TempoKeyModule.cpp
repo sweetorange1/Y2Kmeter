@@ -3,6 +3,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 
@@ -988,7 +989,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     latest.keyValid,
                     keyStale,
                     keyProv,
-                    PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink500, 2.3f));
+                    y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::pink500, 2.3f));
     }
 
     // ---- 状态行 ----

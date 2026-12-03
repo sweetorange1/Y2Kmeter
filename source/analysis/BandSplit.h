@@ -145,10 +145,13 @@ namespace y2k::bands
         Chain proto;   // 系数原型；split() 拷贝一份并清零状态
     };
 
-    // 三路固定配色（MiniMeters Stereometer 主题默认值）：
+    // 三路默认配色（MiniMeters Stereometer 经典默认值，用户可在模块设置里自定义每段颜色）：
     //   低 #E60045（红）/ 中 #665AFF（蓝紫）/ 高 #00FFFF（青）
     struct Rgb { float r, g, b; };
     inline constexpr Rgb kLowRgb  { 0.902f, 0.000f, 0.271f };   // 230,  0, 69
     inline constexpr Rgb kMidRgb  { 0.400f, 0.353f, 1.000f };   // 102, 90,255
     inline constexpr Rgb kHighRgb { 0.000f, 1.000f, 1.000f };   //   0,255,255
+    inline constexpr unsigned int kDefaultLowRgb24  = 0xE60045u;
+    inline constexpr unsigned int kDefaultMidRgb24  = 0x665AFFu;
+    inline constexpr unsigned int kDefaultHighRgb24 = 0x00FFFFu;
 }

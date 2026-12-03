@@ -5,6 +5,7 @@
 #include <vector>
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/FramePacing.h"
 
@@ -109,7 +110,7 @@ private:
     void drawDrBigDigits(juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
     void drawDrReadouts (juce::Graphics& g, juce::Rectangle<int> area) const;
     void drawCrestBand (juce::Graphics& g, juce::Rectangle<int> area, bool hasStaticLayer = false) const;
-    void drawSingleBar (juce::Graphics& g, juce::Rectangle<int> area, const MeterBar& bar, bool hasStaticLayer = false) const;
+    void drawSingleBar (juce::Graphics& g, juce::Rectangle<int> area, const MeterBar& bar, bool isRmsBar, bool hasStaticLayer = false) const;
 
     void rebuildStaticLayerIfNeeded (juce::Rectangle<int> contentBounds, float scale);
     void invalidateStaticLayer() noexcept;
@@ -123,13 +124,14 @@ private:
     {
         return juce::jlimit(0.0f, 1.0f, juce::jmap(db, barFloorDb, 0.0f, 0.0f, 1.0f));
     }
-    static juce::Colour dbToColour(float db);
+    juce::Colour dbToColour(float db, bool isRmsBar = false) const;
 
     // ---- 成员 ----
     AnalyserHub& hub;
 
     Items items;
     ReadoutStyle readoutStyle = ReadoutStyle::bigDigits;
+    y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme;
     float histSpanSec = 1.0f;     // 默认 1 s = 旧 Dynamics 的实际窗口（120 格 × 1/120 s）
     float barFloorDb  = -60.0f;   // 柱状表底噪（-72 / -60 / -48 / -36 dB）
     bool  showPeakHold = true;    // 柱状表峰值保持线
@@ -166,6 +168,7 @@ private:
     int                  staticLayerStyle_         = -1;
     float                staticLayerFloorDb_       = 0.0f;
     float                staticLayerHistMaxDb_     = 0.0f;
+    int                  staticLayerColorMode_     = -1;
 
     // Crest 历史：120 点/秒 × 35 s（旧 Dynamics 的 120 格同为 120 点/秒）
     static constexpr int   kHistRate   = 120;

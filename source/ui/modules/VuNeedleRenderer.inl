@@ -658,6 +658,7 @@ namespace VuNeedleDetail
                 }
                 break;
 
+            case VuMeterModule::ColorMap::dualAccent:
             case VuMeterModule::ColorMap::theme:
             default:
                 if (darkCanvas)
@@ -717,6 +718,7 @@ namespace VuNeedleDetail
                     s.lampCol    = juce::Colour (0xffff5cc8);
                     s.scaleInk   = juce::Colour (0xffffdcf4);
                     break;
+                case VuMeterModule::ColorMap::dualAccent:
                 case VuMeterModule::ColorMap::theme:
                 default:
                     s.faceCenter = juce::Colour (0xff0d101c).interpolatedWith (PinkXP::sel, backlightOn ? 0.16f : 0.06f);
@@ -745,25 +747,25 @@ namespace VuNeedleDetail
                                                    bool faceIsDark,
                                                    juce::Colour leftBase) noexcept
     {
-        auto hueDelta = [] (float h1, float h2) noexcept
+        const auto surface = faceIsDark ? juce::Colour (0xff14121c) : juce::Colour (0xfff6f2f6);
+        if (map == VuMeterModule::ColorMap::dualAccent)
         {
-            float d = std::abs (h1 - h2);
-            return d > 0.5f ? (1.0f - d) : d;
-        };
+            const auto sec = y2k::palette::synthDualSecondaryOn (surface, faceIsDark ? 3.2f : 2.8f);
+            return faceIsDark ? sec.interpolatedWith (juce::Colours::white, 0.18f) : sec.darker (0.14f);
+        }
 
         if (map == VuMeterModule::ColorMap::theme)
         {
-            const auto a2 = PinkXP::accent2;
-            if (a2.getSaturation() >= 0.25f && hueDelta (a2.getHue(), leftBase.getHue()) >= 0.14f)
+            if (PinkXP::Craft::hasDistinctAccent2())
             {
-                return faceIsDark ? a2.interpolatedWith (juce::Colours::white, 0.24f)
-                                  : a2.darker (0.22f);
+                const auto a2 = y2k::palette::meterSecondaryOn (surface, false, leftBase, faceIsDark ? 3.0f : 2.6f);
+                return faceIsDark ? a2.interpolatedWith (juce::Colours::white, 0.18f) : a2.darker (0.14f);
             }
-            const float lHue = leftBase.getHue();
-            const bool leftIsCoolCyan = (leftBase.getSaturation() >= 0.20f && lHue >= 0.44f && lHue <= 0.72f);
-            if (leftIsCoolCyan)
-                return faceIsDark ? juce::Colour (0xffffc64c) : juce::Colour (0xffc2560c);
-            return faceIsDark ? juce::Colour (0xff4ae6ff) : juce::Colour (0xff125eb2);
+            // Mono theme in Theme mode: preserve pure single-hue harmony (no jarring cyan/gold pollution),
+            // using a high-contrast tonal sibling so Left vs Right needles stay cleanly distinct.
+            return faceIsDark
+                       ? PinkXP::hl.interpolatedWith (PinkXP::chartRamp[6], 0.34f)
+                       : PinkXP::dark.interpolatedWith (PinkXP::chartRamp[4], 0.38f);
         }
 
         if (map == VuMeterModule::ColorMap::ice)
@@ -784,8 +786,9 @@ namespace VuNeedleDetail
     {
         const bool isHot = db >= warnDb;
 
-        const juce::Colour primaryRef = (map == VuMeterModule::ColorMap::theme)
-                                            ? (faceIsDark ? PinkXP::pink500 : PinkXP::pink700)
+        const bool isThemeMap = (map == VuMeterModule::ColorMap::theme || map == VuMeterModule::ColorMap::dualAccent);
+        const juce::Colour primaryRef = isThemeMap
+                                            ? y2k::palette::meterPrimaryOn (faceIsDark ? juce::Colour (0xff14121c) : juce::Colour (0xfff6f2f6), 2.8f)
                                             : paletteCol;
 
         if (shape == VuMeterModule::NeedleShape::glow)
@@ -828,9 +831,10 @@ namespace VuNeedleDetail
                 case VuMeterModule::ColorMap::warmVu:    return juce::Colour (0xffffe2b0);
                 case VuMeterModule::ColorMap::miniMeter: return juce::Colour (0xffff8ad8);
                 case VuMeterModule::ColorMap::ice:       return juce::Colour (0xffccf4ff);
+                case VuMeterModule::ColorMap::dualAccent:
                 case VuMeterModule::ColorMap::theme:
                 default:
-                    return PinkXP::pink500.interpolatedWith (juce::Colours::white, 0.30f);
+                    return y2k::palette::meterPrimaryOn (juce::Colour (0xff14121c), 2.8f).interpolatedWith (juce::Colours::white, 0.28f);
             }
         }
         else
@@ -844,9 +848,10 @@ namespace VuNeedleDetail
                 case VuMeterModule::ColorMap::warmVu:    return juce::Colour (0xff26150a);
                 case VuMeterModule::ColorMap::miniMeter: return juce::Colour (0xff9b1676);
                 case VuMeterModule::ColorMap::ice:       return juce::Colour (0xff0e4884);
+                case VuMeterModule::ColorMap::dualAccent:
                 case VuMeterModule::ColorMap::theme:
                 default:
-                    return PinkXP::pink700.darker (0.18f);
+                    return y2k::palette::meterPrimaryOn (juce::Colour (0xfff6f2f6), 2.8f).darker (0.14f);
             }
         }
     }

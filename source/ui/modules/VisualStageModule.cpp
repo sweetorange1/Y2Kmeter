@@ -4,6 +4,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
@@ -12,6 +13,44 @@
 
 namespace
 {
+    constexpr int kPolarColorCount = 11;
+    constexpr y2k::palette::PaletteId kPolarColorRoster[kPolarColorCount] = {
+        y2k::palette::PaletteId::theme,
+        y2k::palette::PaletteId::dualAccent,
+        y2k::palette::PaletteId::miniMeter,
+        y2k::palette::PaletteId::heat,
+        y2k::palette::PaletteId::magma,
+        y2k::palette::PaletteId::inferno,
+        y2k::palette::PaletteId::plasma,
+        y2k::palette::PaletteId::ice,
+        y2k::palette::PaletteId::viridis,
+        y2k::palette::PaletteId::phosphor,
+        y2k::palette::PaletteId::mono
+    };
+
+    inline y2k::palette::PaletteId polarColorAt (int idx) noexcept
+    {
+        return y2k::palette::paletteAtRoster (kPolarColorRoster, kPolarColorCount, idx);
+    }
+
+    inline int polarColorIndexFor (y2k::palette::PaletteId pid) noexcept
+    {
+        return y2k::palette::indexInRoster (kPolarColorRoster, kPolarColorCount, pid, 0);
+    }
+
+    // Migrate legacy polar_color integer (0=Theme, 1=Dual Accent, 2=Heat, 3=Ice, 4=Phosphor)
+    inline int migrateLegacyPolarColor (int legacyIdx) noexcept
+    {
+        switch (legacyIdx)
+        {
+            case 0:  return polarColorIndexFor (y2k::palette::PaletteId::theme);
+            case 1:  return polarColorIndexFor (y2k::palette::PaletteId::dualAccent);
+            case 2:  return polarColorIndexFor (y2k::palette::PaletteId::heat);
+            case 3:  return polarColorIndexFor (y2k::palette::PaletteId::ice);
+            case 4:  return polarColorIndexFor (y2k::palette::PaletteId::phosphor);
+            default: return juce::jlimit (0, kPolarColorCount - 1, legacyIdx);
+        }
+    }
     constexpr int kPolarBarChoices[4]   = { 32, 48, 64, 96 };
     constexpr int kRosePetalChoices[3]  = { 3, 5, 7 };
     constexpr int kTunnelSideChoices[3] = { 6, 8, 12 };
@@ -527,22 +566,36 @@ juce::Colour VisualStageModule::sampleColor (float t, float alpha) const noexcep
     const auto skin = activeCraftSkin();
     const bool dark = y2k::lab::isDarkCanvas();
 
+    const auto pid = polarColorAt (colorMode);
     juce::Colour c;
-    if (colorMode == 0)
+    if (pid == y2k::palette::PaletteId::theme)
     {
-        // Theme mode: rich OKLab chartRamp + theme secondary accent2
-        const float mapped = dark ? (0.18f + u * 0.82f) : (0.90f - u * 0.56f);
+        // Monotonic Theme mode on BOTH dark & light canvas (no inverted light ramp):
+        // pure single-hue on Mono themes, harmonious Accent2 upper accent on Dual themes.
+        const float mapped = dark ? (0.18f + u * 0.82f) : (0.20f + u * 0.76f);
         const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
-        const auto secC  = y2k::lab::secondaryAccent();
-        const float secMix = (u > 0.55f) ? ((u - 0.55f) / 0.45f) * 0.42f : 0.0f;
-        c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+        if (PinkXP::Craft::hasDistinctAccent2() && u > 0.55f)
+        {
+            const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
+            const float secMix = ((u - 0.55f) / 0.45f) * 0.44f;
+            c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+        }
+        else
+        {
+            c = rampC;
+        }
         if (! dark)
-            c = c.withMultipliedSaturation (1.08f).darker (0.06f);
+            c = c.withMultipliedSaturation (1.06f);
+    }
+    else if (pid == y2k::palette::PaletteId::dualAccent)
+    {
+        c = y2k::palette::sampleDualPole (u, PinkXP::content, true, dark ? 2.8f : 2.5f);
+        if (dark && u > 0.78f)
+            c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.78f) * 2.0f);
     }
     else
     {
-        const int idx = juce::jlimit (1, 4, colorMode);
-        c = y2k::lab::sampleStudioColour (idx, u, 1.0f);
+        c = y2k::palette::samplePalette (pid, u, ! dark);
     }
 
     // Orthogonal Skin optical character (never washes out on light canvas!)
@@ -2414,8 +2467,9 @@ void VisualStageModule::buildParamDefs (std::vector<ParamDef>& out) const
                        .in ("Visual"));
 
     out.push_back (ParamDef::choice ("polar_color", "Colour mode",
-                                     { "Theme", "Dual Accent", "Heat", "Ice", "Phosphor" },
-                                     y2k::help::make ("Colour mode", "Theme & Dual Accent follow your active Y2K Theme; or pick studio Heat / Ice / Phosphor ramps."))
+                                     { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
+                                       "Inferno", "Plasma", "Ice", "Viridis", "Phosphor", "Mono" },
+                                     y2k::help::make ("Colour mode", "Theme & Dual Accent follow your active Y2K Theme (Dual Accent auto-pairs contrasting hues even on Mono themes); or pick any unified studio palette."))
                        .in ("Visual"));
 
     out.push_back (ParamDef::slider ("polar_speed", "Motion speed", 0.0, 2.0, 0.05, "x",
@@ -2461,7 +2515,7 @@ void VisualStageModule::setParamValue (const juce::String& id, double v)
         barCountIdx = juce::jlimit (0, 3, juce::roundToInt (v));
         resetTunnelRings (tunnelActiveRingsFor (barCountIdx));
     }
-    else if (id == "polar_color")     colorMode     = juce::jlimit (0, 4, juce::roundToInt (v));
+    else if (id == "polar_color")     colorMode     = juce::jlimit (0, kPolarColorCount - 1, juce::roundToInt (v));
     else if (id == "polar_speed")     rotationSpeed = (float) juce::jlimit (0.0, 2.0, v);
     else if (id == "polar_react")     reactivity    = (float) juce::jlimit (0.4, 2.4, v);
     else if (id == "polar_glitch")    glitchKick    = (v >= 0.5);
@@ -2483,6 +2537,7 @@ juce::ValueTree VisualStageModule::saveModuleSpecificState() const
     st.setProperty ("polar_folds",     foldsIdx, nullptr);
     st.setProperty ("polar_bars",      barCountIdx, nullptr);
     st.setProperty ("polar_color",     colorMode, nullptr);
+    y2k::palette::savePaletteId (st, "paletteId", polarColorAt (colorMode));
     st.setProperty ("polar_speed",     (double) rotationSpeed, nullptr);
     st.setProperty ("polar_react",     (double) reactivity, nullptr);
     st.setProperty ("polar_glitch",    glitchKick, nullptr);
@@ -2500,7 +2555,11 @@ void VisualStageModule::restoreModuleSpecificState (const juce::ValueTree& st)
     if (st.hasProperty ("polar_mirror"))    mirrorMode    = juce::jlimit (0, 2, (int) st.getProperty ("polar_mirror"));
     if (st.hasProperty ("polar_folds"))     foldsIdx      = juce::jlimit (0, 2, (int) st.getProperty ("polar_folds"));
     if (st.hasProperty ("polar_bars"))      barCountIdx   = juce::jlimit (0, 3, (int) st.getProperty ("polar_bars"));
-    if (st.hasProperty ("polar_color"))     colorMode     = juce::jlimit (0, 4, (int) st.getProperty ("polar_color"));
+    y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (st, "paletteId", savedPid))
+        colorMode = polarColorIndexFor (savedPid);
+    else if (st.hasProperty ("polar_color"))
+        colorMode = migrateLegacyPolarColor ((int) st.getProperty ("polar_color"));
     if (st.hasProperty ("polar_speed"))     rotationSpeed = (float) juce::jlimit (0.0, 2.0, (double) st.getProperty ("polar_speed"));
     if (st.hasProperty ("polar_react"))     reactivity    = (float) juce::jlimit (0.4, 2.4, (double) st.getProperty ("polar_react"));
     if (st.hasProperty ("polar_glitch"))    glitchKick    = (bool) st.getProperty ("polar_glitch");

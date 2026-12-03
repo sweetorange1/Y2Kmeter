@@ -67,6 +67,7 @@ juce::ValueTree LoudnessModule::saveModuleSpecificState() const
     s.setProperty ("floorDb",      (double) floorDb, nullptr);
     s.setProperty ("peakHold",     showPeakHold, nullptr);
     s.setProperty ("peakHoldSec",  (double) peakHoldSec, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", colorMode);
     return s;
 }
 
@@ -93,6 +94,9 @@ void LoudnessModule::restoreModuleSpecificState (const juce::ValueTree& state)
         showPeakHold = (bool) state.getProperty ("peakHold");
     if (state.hasProperty ("peakHoldSec"))
         peakHoldSec = juce::jlimit (0.5f, 5.0f, (float) (double) state.getProperty ("peakHoldSec"));
+    y2k::palette::PaletteId loadedColor = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (state, "paletteId", loadedColor))
+        colorMode = loadedColor;
 
     rebuildBarSlots();
     invalidateStaticLayer();
@@ -106,6 +110,10 @@ void LoudnessModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::choice ("style", "Display style",
         { "LED bars", "Number readouts" },
         "LED bars: pixel meters with a dB scale. Number readouts: big numbers with a progress bar.")
+        .in ("Style"));
+    out.push_back (ParamDef::choice ("colorMode", "Colour mode",
+        y2k::palette::levelMeterLabels(),
+        "Theme: follows active skin. Dual Accent: vivid contrasting hot zone & peak cap even on monochrome themes. Studio: classic broadcast green / amber / red zones.")
         .in ("Style"));
 
     out.push_back (ParamDef::toggle ("itemM", "Momentary",
@@ -138,6 +146,7 @@ void LoudnessModule::buildParamDefs (std::vector<ParamDef>& out) const
 double LoudnessModule::getParamValue (const juce::String& id) const
 {
     if (id == "style")       return (double) (int) style;
+    if (id == "colorMode")   return (double) y2k::palette::indexInRoster (y2k::palette::levelMeterRoster().data(), y2k::palette::kLevelMeterCount, colorMode, 0);
     if (id == "itemM")       return items.m ? 1.0 : 0.0;
     if (id == "itemS")       return items.s ? 1.0 : 0.0;
     if (id == "itemI")       return items.i ? 1.0 : 0.0;
@@ -162,6 +171,15 @@ void LoudnessModule::setParamValue (const juce::String& id, double v)
     {
         style = juce::roundToInt (v) == 1 ? Style::readouts : Style::ledBars;
         layoutContent (getContentBounds());
+        repaint();
+        return;
+    }
+    if (id == "colorMode")
+    {
+        colorMode = y2k::palette::paletteAtRoster (y2k::palette::levelMeterRoster().data(),
+                                                   y2k::palette::kLevelMeterCount,
+                                                   juce::roundToInt (v));
+        invalidateStaticLayer();
         repaint();
         return;
     }
@@ -325,8 +343,8 @@ float LoudnessModule::targetLufsDb() const noexcept
     return kTargets[juce::jlimit (0, 5, targetPreset)];
 }
 
-juce::Colour LoudnessModule::lufsToColour(float lufs) noexcept { return y2k::meter::lufsColour (lufs); }
-juce::Colour LoudnessModule::dbToColour(float db) noexcept     { return y2k::meter::dbColour (db); }
+juce::Colour LoudnessModule::lufsToColour(float lufs) const noexcept { return y2k::meter::lufsColour (lufs, colorMode); }
+juce::Colour LoudnessModule::dbToColour(float db) const noexcept     { return y2k::meter::dbColour (db, colorMode); }
 
 // ==========================================================
 // drawMeterBar —— 绘制单条像素柱状表
@@ -398,7 +416,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
         const bool darkWell   = PinkXP::content.getPerceivedBrightness() < 0.48f;
         const auto monoTgtCol = darkWell ? PinkXP::sel
                                          : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
-        const auto tgtCol     = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoTgtCol, 2.7f);
+        const auto tgtCol     = y2k::palette::levelMeterAccentCap (colorMode, monoTgtCol);
         if ((tokens.frameStyle == PinkXP::FrameStyle::neonTube
              || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor) && ! PinkXP::isGreenScreenBackdrop())
         {
@@ -433,7 +451,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
         const int peakY = offsetY + (numRows - peakRow) * step;
         const auto monoPeak = (isLUFS ? lufsToColour(bar.peakValue)
                                       : dbToColour (bar.peakValue)).brighter(0.2f);
-        const auto peakCol  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPeak, 2.3f);
+        const auto peakCol  = y2k::palette::levelMeterAccentCap (colorMode, monoPeak);
         const juce::Rectangle<int> peakRect (offsetX - 1, peakY, colW + 2, 2);
         if (tokens.peakCapGlow && ! PinkXP::isGreenScreenBackdrop())
         {
@@ -736,14 +754,15 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
         const float v = rdValue[r];
         const float tNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (v, floorDb, 0.0f, 0.0f, 1.0f));
         y2k::meter::drawReadout (g, rr.second, titles[r], v, units[r], tNorm,
-                                 rdFlash[r], pulsePhase + 2.0f * (float) slot);
+                                 rdFlash[r], pulsePhase + 2.0f * (float) slot, colorMode);
 
         // 在 LUFS 读数卡片底部进度条位置绘制目标响度参考刻度
         if (r <= rI && tgt >= floorDb && tgt <= 0.0f && ! PinkXP::isChromaKeySkin())
         {
             const float tgtNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (tgt, floorDb, 0.0f, 0.0f, 1.0f));
             const int x = rr.second.getX() + 6 + juce::roundToInt (tgtNorm * (float) juce::jmax (1, rr.second.getWidth() - 12));
-            const auto tgtCol = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+            const auto monoTgt = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 3.0f);
+            const auto tgtCol  = y2k::palette::levelMeterAccentCap (colorMode, monoTgt);
             g.setColour (tgtCol);
             g.fillRect (x - 1, rr.second.getBottom() - 12, 2, 9);
             if (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::machinedChrome)
@@ -919,6 +938,7 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
         && staticLayerFontGen == fontGen
         && staticLayerFloorDb == floorDb
         && staticLayerTargetPreset == targetPreset
+        && staticLayerColorMode == (int) colorMode
         && staticLayer.getWidth() == pw
         && staticLayer.getHeight() == ph)
     {
@@ -934,6 +954,7 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
     staticLayerFontGen       = fontGen;
     staticLayerFloorDb       = floorDb;
     staticLayerTargetPreset  = targetPreset;
+    staticLayerColorMode     = (int) colorMode;
 
     if (PinkXP::isTransparentBackdrop())
     {

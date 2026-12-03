@@ -75,9 +75,9 @@ namespace y2k::help
                     "- X-Y: left vs right plot (stereo shape)\n"
                     "- Lissajous: mid / side figure\n"
                     "Pitch mode locks onto the fundamental (Multi or Single cycle); Recent scrolls freely.\n"
-                    "X-Y and Liss auto-zoom to the signal peak; both can colour the dots by band.\n"
+                    "X-Y and Liss auto-zoom to the signal peak with Theme, Dual Accent, studio palettes or dedicated 3-Band custom colours.\n"
                     "Press and hold the picture to slow it down 50x, release to go live.\n"
-                    "Display type, sync mode and scatter options sit behind the gear button.");
+                    "Display type, sync mode, colour scheme and scatter options sit behind the gear button.");
 
             case ModuleType::spectrum:
                 return make (name,
@@ -154,9 +154,9 @@ namespace y2k::help
             case ModuleType::waveform:
                 return make (name,
                     "Scrolling waveform history.\n"
-                    "- Colouring: pitch / loudness / sibilance.\n"
+                    "- Colour by: pitch / loudness (with Theme / Dual Accent / Chromatic / studio colour maps), or dedicated sibilance highlight.\n"
                     "- Press and hold the picture to freeze it, release to continue from live.\n"
-                    "Speed, dual-channel split and the sibilance threshold sit behind the gear button.\n"
+                    "Speed, colour map, dual-channel split and sibilance threshold sit behind the gear button.\n"
                     "Hover to read time and level (the note name appears while frozen).");
 
             case ModuleType::vuMeter:
@@ -183,7 +183,7 @@ namespace y2k::help
                 return make (name,
                     "Stereo field radar. Direction = L / R balance, distance = level.\n"
                     "Auto-scales to the recent peak; the dB rings show the current scale.\n"
-                    "Dot size, fade speed, auto zoom and three-band colouring sit behind the gear button.");
+                    "Dot size, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button.");
 
             case ModuleType::stereoMap:
                 return make (name,
@@ -244,7 +244,7 @@ namespace y2k::help
                 return make (name,
                     "Integrated scrolling waveform history + multi-strand woven oscilloscope.\n"
                     "Drag the seam on the canvas to adjust the split ratio (double-click to reset 50%).\n"
-                    "Hold the canvas to freeze; pick a style preset, switch studio colour maps (Theme / MiniMeter / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button.");
+                    "Hold the canvas to freeze; pick a style preset, switch unified colour maps (Theme / Dual Accent / MiniMeter / Heat / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button.");
 
             case ModuleType::harmonicRoll:
                 return make (name,

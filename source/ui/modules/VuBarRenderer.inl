@@ -710,6 +710,19 @@ namespace vuBarDetail
         }
     }
 
+    inline juce::Colour resolveBarPeakAccent (VuMeterModule::ColorMap map,
+                                              bool isRed,
+                                              juce::Colour fallback) noexcept
+    {
+        if (isRed)
+            return fallback;
+        if (map == VuMeterModule::ColorMap::dualAccent)
+            return y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.3f);
+        if (map == VuMeterModule::ColorMap::theme)
+            return y2k::palette::meterSecondaryOn (PinkXP::content, false, fallback, 2.3f);
+        return fallback;
+    }
+
     // Crisp glowing peak-hold vertical cap (ONLY called when shouldDrawPeak is true!).
     template <typename PaletteFn>
     inline void drawPeakHoldCap (juce::Graphics& g,
@@ -722,7 +735,8 @@ namespace vuBarDetail
                                  juce::Colour alertCol,
                                  bool darkCanvas,
                                  PaletteFn&& paletteAt,
-                                 bool useThemeAccent2 = false)
+                                 bool useThemeAccent2 = false,
+                                 bool forceDualAccent = false)
     {
         const float h = yBot - yTop;
         if (h < 2.0f)
@@ -733,7 +747,7 @@ namespace vuBarDetail
         const auto baseCol = inAlert
                                  ? alertCol
                                  : (useThemeAccent2
-                                        ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, fallbackBase, 2.3f)
+                                        ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDualAccent, fallbackBase, 2.3f)
                                         : fallbackBase);
         const auto coreCol = darkCanvas
                            ? baseCol.interpolatedWith (juce::Colours::white, inAlert ? 0.35f : 0.52f)
@@ -1315,10 +1329,12 @@ void VuMeterModule::drawBarStudioDial (juce::Graphics& g, juce::Rectangle<int> d
             if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
             {
                 const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
-                const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                const bool useSecPk = (colorMap_ == ColorMap::dualAccent)
+                                   || ((colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
                 vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
                                               dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                              darkCanvas, paletteAt, useSecPk);
+                                              darkCanvas, paletteAt, useSecPk,
+                                              colorMap_ == ColorMap::dualAccent);
             }
         }
     };
@@ -1595,9 +1611,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     const auto pkFill = darkCanvas ? pkBase.interpolatedWith (juce::Colours::white, 0.30f) : pkBase;
                     PinkXP::Craft::drawMeterCell (g, crI, pkFill, true, 1.0f);
                     g.setColour (darkCanvas ? juce::Colours::white.withAlpha (0.85f)
@@ -1645,9 +1659,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     if (! greenScreen)
                     {
                         g.setColour (pkBase.withAlpha (darkCanvas ? 0.34f : 0.22f));
@@ -1707,9 +1719,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     if (! greenScreen)
                     {
                         g.setColour (pkBase.withAlpha (isNeon ? 0.42f : (cellDark ? 0.34f : 0.24f)));
@@ -1798,9 +1808,7 @@ void VuMeterModule::drawBarLedBlocksDial (juce::Graphics& g, juce::Rectangle<int
             }
             else if (isPeak)
             {
-                const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                        ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                        : col;
+                const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                 if (! greenScreen)
                 {
                     g.setColour (pkBase.withAlpha (darkCanvas ? 0.38f : 0.26f));
@@ -2093,9 +2101,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     const auto pkCol = darkCanvas ? pkBase.interpolatedWith (juce::Colours::white, 0.34f) : pkBase;
                     PinkXP::Craft::drawMeterCell (g, rI, pkCol, true, 1.0f);
                     const int capY = hang ? (rI.getBottom() - 2) : rI.getY();
@@ -2144,9 +2150,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     if (! greenScreen)
                     {
                         g.setColour (pkBase.withAlpha (darkCanvas ? 0.32f : 0.20f));
@@ -2205,9 +2209,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
                 }
                 else if (isPeak)
                 {
-                    const auto pkBase = (! isRed && colorMap_ == ColorMap::theme)
-                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                            : col;
+                    const auto pkBase = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                     if (! greenScreen)
                     {
                         g.setColour (pkBase.withAlpha (isNeon ? 0.40f : (cellDark ? 0.32f : 0.22f)));
@@ -2285,9 +2287,7 @@ void VuMeterModule::drawBarLedLadderDial (juce::Graphics& g, juce::Rectangle<int
             }
             else if (isPeak)
             {
-                const auto pkBaseCol = (! isRed && colorMap_ == ColorMap::theme)
-                                           ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, col, 2.3f)
-                                           : col;
+                const auto pkBaseCol = vuBarDetail::resolveBarPeakAccent (colorMap_, isRed, col);
                 if (! greenScreen)
                 {
                     g.setColour (pkBaseCol.withAlpha (darkCanvas ? 0.34f : 0.22f));
@@ -2514,10 +2514,12 @@ void VuMeterModule::drawBarMirrorDial (juce::Graphics& g, juce::Rectangle<int> d
             if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
             {
                 const float px = juce::jlimit (inner.getX() + 1.0f, inner.getRight() - 1.0f, linearXFor (peakDb));
-                const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                const bool useSecPk = (colorMap_ == ColorMap::dualAccent)
+                                   || ((colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
                 vuBarDetail::drawPeakHoldCap (g, px, inner.getY(), inner.getBottom(),
                                               dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                              darkCanvas, paletteAt, useSecPk);
+                                              darkCanvas, paletteAt, useSecPk,
+                                              colorMap_ == ColorMap::dualAccent);
             }
         }
     };
@@ -3038,9 +3040,7 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                     const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
                     const auto pkCol   = pkAlert
                                              ? alertCol
-                                             : (colorMap_ == ColorMap::theme
-                                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                                    : pkFallback);
+                                             : vuBarDetail::resolveBarPeakAccent (colorMap_, false, pkFallback);
                     g.setColour (darkCanvas ? pkCol.interpolatedWith (juce::Colours::white, 0.45f)
                                             : pkCol.darker (0.18f));
                     g.fillRect (ipx - 1, iy0 - 2, 2, ih + 4);
@@ -3121,9 +3121,7 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                     const auto pkFallback = vuPaletteColour (dialTFor (peakDb), peakDb, darkCanvas);
                     const auto pkCol   = pkAlert
                                              ? alertCol
-                                             : (colorMap_ == ColorMap::theme
-                                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                                    : pkFallback);
+                                             : vuBarDetail::resolveBarPeakAccent (colorMap_, false, pkFallback);
                     if (! greenScreen)
                     {
                         g.setColour (pkCol.withAlpha (darkCanvas ? 0.34f : 0.22f));
@@ -3265,10 +3263,12 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 if (vuBarDetail::shouldDrawPeak (peakHold, peakDb, minDb))
                 {
                     const float px = juce::jlimit (slot.getX() + 1.0f, slot.getRight() - 1.0f, linearXFor (peakDb));
-                    const bool useSecPk = (colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+                    const bool useSecPk = (colorMap_ == ColorMap::dualAccent)
+                                       || ((colorMap_ == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
                     vuBarDetail::drawPeakHoldCap (g, px, yTop - 2.5f, yTop + height + 2.5f,
                                                   dialTFor (peakDb), peakDb, warnDbfs, alertCol,
-                                                  ribDark, paletteAt, useSecPk);
+                                                  ribDark, paletteAt, useSecPk,
+                                                  colorMap_ == ColorMap::dualAccent);
                 }
             }
             return;
@@ -3348,9 +3348,7 @@ void VuMeterModule::drawBarMinimalDial (juce::Graphics& g, juce::Rectangle<int> 
                 const auto  pkFallback = vuPaletteColour (pt, peakDb, darkCanvas);
                 const auto  pkCol   = pkAlert
                                           ? alertCol
-                                          : (colorMap_ == ColorMap::theme
-                                                 ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, pkFallback, 2.3f)
-                                                 : pkFallback);
+                                          : vuBarDetail::resolveBarPeakAccent (colorMap_, false, pkFallback);
                 const float tickTop = yTop - 2.5f;
                 const float tickBot = yTop + height + 2.5f;
 

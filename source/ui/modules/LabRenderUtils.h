@@ -9,6 +9,7 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 
 // ==========================================================
 // LabRenderUtils -- Shared geometry, clipping, palettes, pixel glyphs,
@@ -386,95 +387,57 @@ namespace y2k::lab
         return PinkXP::content.getPerceivedBrightness() < 0.5f;
     }
 
+    // Primary accent strictly rooted on Role::Chart (never titlebar sel, fixing Starlight / Matcha Soda collapse).
     inline juce::Colour primaryAccent() noexcept
     {
         const bool dark = isDarkCanvas();
-        return PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, dark ? 3.2f : 2.6f);
+        return y2k::palette::meterPrimaryOn (PinkXP::content, dark ? 3.0f : 2.6f);
     }
 
-    inline juce::Colour secondaryAccent() noexcept
+    // Secondary accent:
+    //   - forceDual == false -> theme-faithful (exact Accent2 on Dual themes; tonal fallback on Mono).
+    //   - forceDual == true  -> guaranteed dual-accent partner (OKLCH split-complementary on chromatic Mono).
+    inline juce::Colour secondaryAccent (bool forceDual = false) noexcept
     {
         const bool dark = isDarkCanvas();
-        return PinkXP::Craft::secondaryAccentOn (PinkXP::content,
-                                                 PinkXP::chartRamp[dark ? 3 : 6],
-                                                 dark ? 3.0f : 2.4f);
+        return y2k::palette::meterSecondaryOn (PinkXP::content,
+                                               forceDual,
+                                               PinkXP::chartRamp[dark ? 3 : 6],
+                                               dark ? 2.8f : 2.4f);
     }
 
     // 12-semitone chromatic pitch color (C=0 .. B=11), vibrant and readable on dark or light canvas.
     inline juce::Colour pitchClassColour (int pc, float intensity = 1.0f) noexcept
     {
-        const int idx = ((pc % 12) + 12) % 12;
-        static constexpr juce::uint32 kPitchRgb[12] = {
-            0xFFFF3366u, // C  - Hot Rose
-            0xFFFF6633u, // C# - Vermilion
-            0xFFFFAA00u, // D  - Amber
-            0xFFD4FF00u, // D# - Acid Lime
-            0xFF28EE66u, // E  - Emerald
-            0xFF00F0B8u, // F  - Mint Cyan
-            0xFF00D4FFu, // F# - Electric Cyan
-            0xFF3388FFu, // G  - Cobalt
-            0xFF7755FFu, // G# - Electric Indigo
-            0xFFBB44FFu, // A  - Cyber Violet
-            0xFFFF33CCu, // A# - Neon Magenta
-            0xFFFF2288u  // B  - Crimson Pink
-        };
-        auto c = juce::Colour (kPitchRgb[idx]);
-        if (! isDarkCanvas())
-            c = c.withMultipliedBrightness (0.76f).withMultipliedSaturation (1.05f);
-        return c.withMultipliedAlpha (juce::jlimit (0.0f, 1.0f, intensity));
+        return y2k::palette::pitchClassColour (pc, isDarkCanvas(), intensity);
     }
 
-    // Universal studio ramp:
-    //   0 = Theme, 1 = Dual Accent, 2 = Magma/Heat, 3 = Ice/Cyber, 4 = Phosphor Green, 5 = Amber CRT, 6 = GameBoy
+    // Universal studio ramp (unified through ModulePalette, dark & light polarity monotonic):
+    //   0 = Theme, 1 = Dual Accent, 2 = Heat, 3 = Ice, 4 = Phosphor Green, 5 = Amber CRT, 6 = GameBoy
     inline juce::Colour sampleStudioColour (int mode, float t, float alpha = 1.0f) noexcept
     {
         const float u = juce::jlimit (0.0f, 1.0f, t);
+        const bool dark = isDarkCanvas();
         juce::Colour c;
         switch (mode)
         {
-            case 0: // Theme
-            {
-                const bool dark = isDarkCanvas();
-                const float mapped = dark ? (0.18f + u * 0.82f) : (0.85f - u * 0.65f);
-                c = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
+            case 0: // Theme (monotonic on BOTH dark and light canvas!)
+                c = y2k::palette::samplePalette (y2k::palette::PaletteId::theme, u, ! dark);
                 break;
-            }
-            case 1: // Dual Accent Vivid
-            {
-                const auto a = primaryAccent();
-                const auto b = secondaryAccent();
-                c = PinkXP::Craft::interpolateVivid (a, b, u);
-                if (u > 0.78f && isDarkCanvas())
-                    c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.78f) * 2.2f);
+            case 1: // Dual Accent Vivid (auto-paired on Mono themes)
+                c = y2k::palette::sampleDualPole (u, PinkXP::content, true, dark ? 2.8f : 2.5f);
+                if (u > 0.78f && dark)
+                    c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.78f) * 2.0f);
                 break;
-            }
-            case 2: // Heat / Magma
-            {
-                static constexpr juce::uint32 kStops[5] = {
-                    0xFF140826u, 0xFF7B1659u, 0xFFE63946u, 0xFFFF9F1Cu, 0xFFFFF6B3u
-                };
-                const float pos = u * 4.0f;
-                const int i = juce::jlimit (0, 3, (int) pos);
-                c = juce::Colour (kStops[i]).interpolatedWith (juce::Colour (kStops[i + 1]), pos - (float) i);
+            case 2: // Heat (unified)
+                c = y2k::palette::samplePalette (y2k::palette::PaletteId::heat, u, ! dark);
                 break;
-            }
-            case 3: // Ice / Cyber
-            {
-                static constexpr juce::uint32 kStops[5] = {
-                    0xFF0A1026u, 0xFF1F3B99u, 0xFF00B4D8u, 0xFF72EFDDu, 0xFFEFFFFFu
-                };
-                const float pos = u * 4.0f;
-                const int i = juce::jlimit (0, 3, (int) pos);
-                c = juce::Colour (kStops[i]).interpolatedWith (juce::Colour (kStops[i + 1]), pos - (float) i);
+            case 3: // Ice (unified)
+                c = y2k::palette::samplePalette (y2k::palette::PaletteId::ice, u, ! dark);
                 break;
-            }
-            case 4: // Phosphor Green
-            {
-                c = juce::Colour (0xFF072410u).interpolatedWith (juce::Colour (0xFF39FF64u), u);
-                if (u > 0.82f)
-                    c = c.interpolatedWith (juce::Colour (0xFFD8FFE4u), (u - 0.82f) / 0.18f);
+            case 4: // Phosphor Green (unified)
+                c = y2k::palette::samplePalette (y2k::palette::PaletteId::phosphor, u, ! dark);
                 break;
-            }
             case 5: // Amber Terminal
             {
                 c = juce::Colour (0xFF281203u).interpolatedWith (juce::Colour (0xFFFFA812u), u);

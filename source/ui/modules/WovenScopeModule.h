@@ -47,15 +47,17 @@ public:
 
     enum class ColorMap
     {
-        theme     = 0,
-        miniMeter = 1,
-        magma     = 2,
-        inferno   = 3,
-        plasma    = 4,
-        ice       = 5,
-        viridis   = 6,
-        mono      = 7,
-        pitch     = 8
+        theme      = 0,
+        miniMeter  = 1,
+        magma      = 2,
+        inferno    = 3,
+        plasma     = 4,
+        ice        = 5,
+        viridis    = 6,
+        mono       = 7,
+        pitch      = 8,
+        dualAccent = 9,
+        heat       = 10
     };
 
     enum class LayerMode
@@ -103,7 +105,7 @@ public:
 
     static constexpr int   kNumLayers              = 3;
     static constexpr int   kNumStylePresets        = 6; // custom + 5 curated presets
-    static constexpr int   kNumColorMaps           = 9;
+    static constexpr int   kNumColorMaps           = 11;
     static constexpr int   kPaletteLutSize         = 256;
     static constexpr int   kPitchLutSteps          = 64;
     static constexpr int   kPitchConfSteps         = 16;
@@ -152,7 +154,9 @@ public:
     }
     bool usesStudioDarkCanvas() const noexcept
     {
-        return colorMap != ColorMap::theme && colorMap != ColorMap::pitch;
+        return colorMap != ColorMap::theme
+            && colorMap != ColorMap::dualAccent
+            && colorMap != ColorMap::pitch;
     }
 
     // Setters

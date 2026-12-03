@@ -69,6 +69,9 @@ public:
     void selectTab (int index);
     juce::String getHighlightedParamId() const noexcept;
     int getVisibleRowCount() const noexcept;
+    bool openColourEditorForParam (const juce::String& paramId);
+    void closeColourEditor();
+    bool isColourEditorOpen() const noexcept { return activeColourRow_ >= 0; }
 
     // 确保当前内部控件布局与当前尺寸 / 字体 / 缩放 / 可见性 / 当前标签页完全一致
     // （当 setBounds 因外框尺寸未变而未触发 resized() 时由宿主调用）
@@ -97,6 +100,9 @@ public:
     bool keyPressed (const juce::KeyPress& key) override;
 
 private:
+    class ColourSwatchButton;
+    class InlineColourEditor;
+
     struct Row
     {
         ParamDef def;
@@ -106,6 +112,7 @@ private:
         juce::Rectangle<int> highlightRect;                     // inner 坐标（脉冲高亮与滚入视口区域）
         std::vector<std::unique_ptr<juce::TextButton>> btns;    // choice：每个选项一个；toggle：1 个
         std::unique_ptr<juce::Slider> slider;
+        std::unique_ptr<ColourSwatchButton> colourBtn;          // colour：色块 + #RRGGBB 触发按钮
     };
 
     struct GroupBucket
@@ -174,6 +181,8 @@ private:
         int tabPadBot = 1;
 
         int toggleW = 48;
+        int colourBtnW = 114;
+        int colourEditorH = 166;
         int sliderMinTrack = 76;
         int sliderIdealTrack = 112;
 
@@ -189,6 +198,8 @@ private:
         juce::Rectangle<int> labelRect;
         juce::Rectangle<int> highlightRect;
         juce::Rectangle<int> sliderRect;
+        juce::Rectangle<int> colourBtnRect;
+        juce::Rectangle<int> colourEditorRect;
         int sliderBoxW = 0;
         std::vector<juce::Rectangle<int>> btnRects;
     };
@@ -214,6 +225,7 @@ private:
     void applyLayout();
     bool syncFromModuleInternal();
     void onParamChanged (size_t rowIndex, double value);
+    void setActiveColourRow (int rowIndex);
     void finishActiveSliderDrag (bool commitIfChanged);
     void detachSliderCallbacks();
     void refreshThemeColours();
@@ -224,6 +236,8 @@ private:
     juce::Viewport viewport;
     Inner inner { *this };
     std::vector<std::unique_ptr<Row>> rows;
+    std::unique_ptr<InlineColourEditor> colourEditor_;
+    int activeColourRow_ = -1;
     std::vector<GroupBucket> groups_;
     std::vector<GroupHeader> headers;
     std::vector<SectionCard> cards_;

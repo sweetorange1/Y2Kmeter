@@ -32,6 +32,21 @@ namespace
     constexpr float kPitchLowNote  = 24.0f;
     constexpr float kPitchHighNote = 96.0f;
 
+    constexpr int kWavePaletteCount = 11;
+    constexpr std::array<y2k::palette::PaletteId, kWavePaletteCount> kWavePaletteRoster = {
+        y2k::palette::PaletteId::theme,
+        y2k::palette::PaletteId::dualAccent,
+        y2k::palette::PaletteId::rainbow,
+        y2k::palette::PaletteId::miniMeter,
+        y2k::palette::PaletteId::heat,
+        y2k::palette::PaletteId::magma,
+        y2k::palette::PaletteId::inferno,
+        y2k::palette::PaletteId::plasma,
+        y2k::palette::PaletteId::ice,
+        y2k::palette::PaletteId::viridis,
+        y2k::palette::PaletteId::mono
+    };
+
     juce::String windowHintText (float seconds, bool rightwards)
     {
         if (rightwards)
@@ -202,6 +217,7 @@ juce::ValueTree WaveformModule::saveModuleSpecificState() const
     juce::ValueTree s("state");
     s.setProperty("pixelsPerSecond", (double) pixelsPerSecond, nullptr);
     s.setProperty("colorSource", (int) colorSource, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", colorMap);
     s.setProperty("dual", dualChannel, nullptr);
     s.setProperty("sibThreshold", (double) sibThresholdDb, nullptr);
     s.setProperty("symmetric", symmetric, nullptr);
@@ -230,6 +246,14 @@ void WaveformModule::restoreModuleSpecificState(const juce::ValueTree& state)
     else if (state.hasProperty("sibilance") && (bool) state.getProperty("sibilance"))
         setColorSource (ColorSource::sibilance);
 
+    {
+        y2k::palette::PaletteId restoredPal = y2k::palette::PaletteId::theme;
+        if (y2k::palette::loadPaletteId (state, "paletteId", restoredPal))
+            setColorMap (restoredPal);
+        else
+            setColorMap (y2k::palette::PaletteId::theme);
+    }
+
     if (state.hasProperty("dual"))
         setDualChannel ((bool) state.getProperty("dual"));
     if (state.hasProperty("sibThreshold"))
@@ -256,8 +280,14 @@ void WaveformModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
     out.push_back (ParamDef::choice ("colorSource", "Colour by",
         { "Pitch", "Loudness", "Sibilance" },
-        "Pitch: hue follows the musical note. Loudness: colour ramps with level (dBFS). "
+        "Pitch: colour follows the musical note. Loudness: colour ramps with level (dBFS). "
         "Sibilance: highlights 's' sounds (5 - 12 kHz).").in ("Colours"));
+    out.push_back (ParamDef::choice ("colorMap", "Color map",
+        { "Theme", "Dual Accent", "Chromatic", "MiniMeter", "Heat",
+          "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono" },
+        "Colour palette driven by Pitch or Loudness. Theme follows your active Y2K theme; "
+        "Dual Accent clashes Primary & Accent 2; Chromatic maps 12 musical pitch classes.")
+        .in ("Colours").when ([this] { return colorSource != ColorSource::sibilance; }));
     out.push_back (ParamDef::slider ("sibThreshold", "Sibilance threshold", -60.0, -10.0, 1.0, " dB",
         "How loud the 5 - 12 kHz band must be before it counts as sibilance. "
         "Lower catches fainter 's' sounds, higher keeps only strong ones.")
@@ -295,6 +325,7 @@ void WaveformModule::buildParamDefs (std::vector<ParamDef>& out) const
 double WaveformModule::getParamValue (const juce::String& id) const
 {
     if (id == "colorSource")  return (double) (int) colorSource;
+    if (id == "colorMap")     return (double) y2k::palette::indexInRoster (kWavePaletteRoster.data(), kWavePaletteCount, colorMap, 0);
     if (id == "sibThreshold") return (double) sibThresholdDb;
     if (id == "showRms")      return showRms ? 1.0 : 0.0;
     if (id == "symmetric")    return symmetric ? 1.0 : 0.0;
@@ -311,6 +342,7 @@ double WaveformModule::getParamValue (const juce::String& id) const
 void WaveformModule::setParamValue (const juce::String& id, double v)
 {
     if      (id == "colorSource")  setColorSource ((ColorSource) juce::jlimit (0, 2, juce::roundToInt (v)));
+    else if (id == "colorMap")     setColorMap (y2k::palette::paletteAtRoster (kWavePaletteRoster.data(), kWavePaletteCount, juce::roundToInt (v)));
     else if (id == "sibThreshold") setSibilanceThresholdDb ((float) v);
     else if (id == "showRms")      setShowRms (v >= 0.5);
     else if (id == "symmetric")    setSymmetric (v >= 0.5);
@@ -423,8 +455,19 @@ void WaveformModule::setColorSource (ColorSource s)
         colorSource = s;
         invalidateRingVisuals();
         buildGlSnapshot();
+        refreshControlPanel();
         repaint();
     }
+}
+
+void WaveformModule::setColorMap (y2k::palette::PaletteId m)
+{
+    if (colorMap == m)
+        return;
+    colorMap = m;
+    invalidateRingVisuals();
+    buildGlSnapshot();
+    repaint();
 }
 
 // ----------------------------------------------------------
@@ -901,23 +944,45 @@ namespace
 //   · 双色和谐主题高音区经由 OKLCH 极坐标 interpolateVivid 绕过灰心过渡至 secondaryAccentOn。
 juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidence, float level01) const
 {
-    const auto& luts = waveformColorLuts();
-    const float t    = juce::jlimit (0.0f, 1.0f,
-                                     (noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
-    const float w    = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
-    const int   it   = juce::jlimit (0, WaveformColorLuts::kPitchSteps - 1,
-                                     juce::roundToInt (t * (float) (WaveformColorLuts::kPitchSteps - 1)));
-    const int   iw   = juce::jlimit (0, WaveformColorLuts::kConfSteps - 1,
-                                     juce::roundToInt (w * (float) (WaveformColorLuts::kConfSteps - 1)));
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    const float t = juce::jlimit (0.0f, 1.0f,
+                                  (noteNumber - kPitchLowNote) / (kPitchHighNote - kPitchLowNote));
+    const float w = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
+    juce::Colour c;
 
-    juce::Colour c = luts.pitchLut[it][iw];
+    if (colorMap == y2k::palette::PaletteId::theme)
+    {
+        const auto& luts = waveformColorLuts();
+        const int it = juce::jlimit (0, WaveformColorLuts::kPitchSteps - 1,
+                                     juce::roundToInt (t * (float) (WaveformColorLuts::kPitchSteps - 1)));
+        const int iw = juce::jlimit (0, WaveformColorLuts::kConfSteps - 1,
+                                     juce::roundToInt (w * (float) (WaveformColorLuts::kConfSteps - 1)));
+        c = luts.pitchLut[it][iw];
+    }
+    else if (colorMap == y2k::palette::PaletteId::dualAccent)
+    {
+        const auto pole = y2k::palette::sampleDualPole (t, PinkXP::content, true, darkCanvas ? 2.8f : 2.3f);
+        const auto neutral = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.6f : 2.2f);
+        c = PinkXP::Craft::interpolateVivid (neutral, pole, 0.40f + 0.60f * w);
+    }
+    else if (colorMap == y2k::palette::PaletteId::rainbow)
+    {
+        // Chromatic 12-semitone pitch-class colour (C..B)
+        c = y2k::palette::samplePitchChromatic (noteNumber, darkCanvas, confidence);
+    }
+    else
+    {
+        const auto palCol  = y2k::palette::samplePalette (colorMap, 0.22f + 0.76f * t, ! darkCanvas);
+        const auto neutral = y2k::palette::samplePalette (colorMap, 0.56f, ! darkCanvas);
+        c = PinkXP::interpolateOkLab (neutral, palCol, 0.40f + 0.60f * w);
+    }
 
     // 电平微调 + 明度护栏（暗底保亮不发黑；浅底保留柔美清透高净度，绝不强行压暗成泥巴色）
     const float level = juce::jlimit (0.0f, 1.0f, level01);
-    if (luts.darkCanvas)
+    if (darkCanvas)
     {
         c = c.withMultipliedBrightness (0.92f + 0.14f * level);
-        const float minBr = 0.62f + 0.12f * level;
+        const float minBr = 0.60f + 0.12f * level;
         if (c.getBrightness() < minBr)
             c = c.withBrightness (minBr);
     }
@@ -930,14 +995,24 @@ juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidenc
     return c;
 }
 
-// 响度染色：dBFS → 高净度主题 chartRamp（浅底全程清透无暗泥；高电平尖峰绕过灰心过渡至撞色高光）
+// 响度染色：dBFS → 统一配色方案（Theme / Dual Accent / 专业演播室色谱）
 juce::Colour WaveformModule::mapLoudnessToColour (float db) const
 {
-    const auto& luts = waveformColorLuts();
-    const float t    = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
-    const int   idx  = juce::jlimit (0, WaveformColorLuts::kLoudSteps - 1,
-                                     juce::roundToInt (t * (float) (WaveformColorLuts::kLoudSteps - 1)));
-    return luts.loudLut[idx];
+    const float t = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
+    if (colorMap == y2k::palette::PaletteId::theme)
+    {
+        const auto& luts = waveformColorLuts();
+        const int idx = juce::jlimit (0, WaveformColorLuts::kLoudSteps - 1,
+                                      juce::roundToInt (t * (float) (WaveformColorLuts::kLoudSteps - 1)));
+        return luts.loudLut[idx];
+    }
+
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    const float s = std::pow (t, 0.75f);
+    if (colorMap == y2k::palette::PaletteId::dualAccent)
+        return y2k::palette::samplePalette (y2k::palette::PaletteId::dualAccent, 0.14f + 0.86f * s, ! darkCanvas);
+
+    return y2k::palette::samplePalette (colorMap, 0.18f + 0.82f * s, ! darkCanvas);
 }
 
 // 齿音模式：没有齿音的列压成"低存在感灰"，有齿音的列用红色（强度 → 亮度 / 不透明度）
@@ -1058,18 +1133,27 @@ bool WaveformModule::resolveColumn (int xi, int w, int innerY, int innerH, int c
         const int ryBot = juce::jlimit (innerY, innerY + innerH, cy + (int) std::round (rc * halfH));
         out.yRmsMin   = ryTop;
         out.hRmsLine  = juce::jmax (1, ryBot - ryTop);
-        const bool darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
-        if (colorSource != ColorSource::sibilance && PinkXP::Craft::hasDistinctAccent2())
+        const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+        const bool useDualRms = (colorSource != ColorSource::sibilance)
+                             && (colorMap == y2k::palette::PaletteId::dualAccent
+                                 || (colorMap == y2k::palette::PaletteId::theme && PinkXP::Craft::hasDistinctAccent2()));
+        if (useDualRms)
         {
-            // 双色模式严禁与外层主色直线混成灰褐泥巴：直接用纯净清透的 secondaryAccentOn 独立叠画；
-            // 若外层已处高音/峰值同色段，则温和提亮/透白以保留清晰的 Peak-RMS 分层边界。
-            auto rmsSec = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::hl, darkCanvas ? 2.8f : 2.1f);
+            auto rmsSec = y2k::palette::meterSecondaryOn (PinkXP::content,
+                                                          colorMap == y2k::palette::PaletteId::dualAccent,
+                                                          PinkXP::hl, darkCanvas ? 2.8f : 2.1f);
             float dh = std::abs (style.colour.getHue() - rmsSec.getHue());
             if (dh > 0.5f) dh = 1.0f - dh;
             if (dh < 0.12f && style.colour.getSaturation() >= 0.14f)
                 rmsSec = darkCanvas ? PinkXP::Craft::adaptiveNeonCore (rmsSec, 0.34f)
                                     : rmsSec.interpolatedWith (PinkXP::content, 0.36f);
             out.rmsColour = rmsSec.withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.96f));
+        }
+        else if (colorSource != ColorSource::sibilance && colorMap != y2k::palette::PaletteId::theme)
+        {
+            const auto contour = y2k::palette::contourColourFor (colorMap, darkCanvas);
+            out.rmsColour = style.colour.interpolatedWith (contour, darkCanvas ? 0.42f : 0.36f)
+                                        .withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.95f));
         }
         else
         {
@@ -1502,15 +1586,38 @@ void WaveformModule::rasterizeColumnSlot (int slot)
             fillColumnSolid (colDst, ringH_, yTop, yBot, baseCol, false);
         }
 
-        // 内层 RMS 核心包络（暗色主题用纯白提亮而非深灰 PinkXP::hl，保证清晰明亮）
+        // 内层 RMS 核心包络（与 resolveColumn 口径一致：双强调模式下优先使用纯净次强调撞色）
         if (showRms && rmsV > 1.0e-5f)
         {
             const float rc = juce::jlimit (0.0f, 1.0f, rmsV);
             const int ryTop = juce::jlimit (laneTop, laneBot, cy - (int) std::round (rc * halfH));
             const int ryBot = juce::jlimit (laneTop, laneBot, cy + (int) std::round (rc * halfH));
             const int rh    = juce::jmax (1, ryBot - ryTop);
-            const auto rmsCol = style.colour.interpolatedWith (hiTarget, darkCanvas ? 0.38f : 0.44f)
-                                            .withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.94f));
+            juce::Colour rmsBase;
+            const bool useDualRms = (colorSource != ColorSource::sibilance)
+                                 && (colorMap == y2k::palette::PaletteId::dualAccent
+                                     || (colorMap == y2k::palette::PaletteId::theme && PinkXP::Craft::hasDistinctAccent2()));
+            if (useDualRms)
+            {
+                rmsBase = y2k::palette::meterSecondaryOn (PinkXP::content,
+                                                          colorMap == y2k::palette::PaletteId::dualAccent,
+                                                          hiTarget, darkCanvas ? 2.8f : 2.1f);
+                float dh = std::abs (style.colour.getHue() - rmsBase.getHue());
+                if (dh > 0.5f) dh = 1.0f - dh;
+                if (dh < 0.12f && style.colour.getSaturation() >= 0.14f)
+                    rmsBase = darkCanvas ? PinkXP::Craft::adaptiveNeonCore (rmsBase, 0.36f)
+                                         : rmsBase.interpolatedWith (PinkXP::content, 0.38f);
+            }
+            else if (colorSource != ColorSource::sibilance && colorMap != y2k::palette::PaletteId::theme)
+            {
+                rmsBase = style.colour.interpolatedWith (y2k::palette::contourColourFor (colorMap, darkCanvas),
+                                                         darkCanvas ? 0.42f : 0.36f);
+            }
+            else
+            {
+                rmsBase = style.colour.interpolatedWith (hiTarget, darkCanvas ? 0.38f : 0.44f);
+            }
+            const auto rmsCol = rmsBase.withAlpha (juce::jlimit (0.0f, 1.0f, style.alpha * 0.94f));
             fillColumnSolid (colDst, ringH_, ryTop, juce::jmin (laneBot, ryTop + rh), rmsCol, true);
         }
     }

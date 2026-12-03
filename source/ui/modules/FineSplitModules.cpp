@@ -10,6 +10,61 @@
 
 namespace
 {
+    constexpr int kVuColorMapCount = 6;
+    constexpr VuMeterModule::ColorMap kVuColorUiRoster[kVuColorMapCount] = {
+        VuMeterModule::ColorMap::theme,
+        VuMeterModule::ColorMap::dualAccent,
+        VuMeterModule::ColorMap::studio,
+        VuMeterModule::ColorMap::warmVu,
+        VuMeterModule::ColorMap::miniMeter,
+        VuMeterModule::ColorMap::ice
+    };
+
+    inline int vuColorMapToUiIndex (VuMeterModule::ColorMap m) noexcept
+    {
+        for (int i = 0; i < kVuColorMapCount; ++i)
+            if (kVuColorUiRoster[i] == m)
+                return i;
+        return 0;
+    }
+
+    inline VuMeterModule::ColorMap vuColorMapFromUiIndex (int idx) noexcept
+    {
+        return kVuColorUiRoster[juce::jlimit (0, kVuColorMapCount - 1, idx)];
+    }
+
+    inline y2k::palette::PaletteId vuColorMapToPaletteId (VuMeterModule::ColorMap m) noexcept
+    {
+        using CM = VuMeterModule::ColorMap;
+        using P  = y2k::palette::PaletteId;
+        switch (m)
+        {
+            case CM::dualAccent: return P::dualAccent;
+            case CM::studio:     return P::studio;
+            case CM::warmVu:     return P::warmVu;
+            case CM::miniMeter:  return P::miniMeter;
+            case CM::ice:        return P::ice;
+            case CM::theme:
+            default:             return P::theme;
+        }
+    }
+
+    inline VuMeterModule::ColorMap paletteIdToVuColorMap (y2k::palette::PaletteId id) noexcept
+    {
+        using CM = VuMeterModule::ColorMap;
+        using P  = y2k::palette::PaletteId;
+        switch (id)
+        {
+            case P::dualAccent: return CM::dualAccent;
+            case P::studio:     return CM::studio;
+            case P::warmVu:     return CM::warmVu;
+            case P::miniMeter:  return CM::miniMeter;
+            case P::ice:        return CM::ice;
+            case P::theme:
+            default:            return CM::theme;
+        }
+    }
+
     struct VuCoreStop
     {
         float        pos;
@@ -474,6 +529,7 @@ juce::Colour VuMeterModule::vuAlertColour() const noexcept
         case ColorMap::warmVu:    return juce::Colour (0xffe03228);
         case ColorMap::miniMeter: return juce::Colour (0xffff2468);
         case ColorMap::ice:       return juce::Colour (0xffff4b5c);
+        case ColorMap::dualAccent:
         case ColorMap::theme:
         default:                  return PinkXP::danger;
     }
@@ -683,6 +739,21 @@ juce::Colour VuMeterModule::vuPaletteColourUncached (float t01, float dbVal, boo
             return sampleVuCoreStops (darkCanvas ? darkIce : lightIce, 4, t);
         }
 
+        case ColorMap::dualAccent:
+        {
+            if (dbVal >= warnDbfs)
+            {
+                const auto hi = darkCanvas
+                                    ? PinkXP::interpolateOkLab (PinkXP::danger, juce::Colour (0xffff8a7a), 0.32f)
+                                    : PinkXP::danger.darker (0.08f);
+                return PinkXP::interpolateOkLab (PinkXP::danger, hi, overT);
+            }
+            const auto base = y2k::palette::sampleDualPole (t, PinkXP::content, true, darkCanvas ? 2.8f : 2.3f);
+            if (darkCanvas && t > 0.85f)
+                return PinkXP::Craft::adaptiveNeonCore (base, (t - 0.85f) / 0.15f * 0.32f);
+            return base;
+        }
+
         case ColorMap::theme:
         default:
         {
@@ -694,23 +765,40 @@ juce::Colour VuMeterModule::vuPaletteColourUncached (float t01, float dbVal, boo
                 return PinkXP::interpolateOkLab (PinkXP::danger, hi, overT);
             }
 
+            const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
+            const auto pri = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.3f);
+            const auto sec = hasSec
+                                 ? y2k::palette::meterSecondaryOn (PinkXP::content, false, pri, darkCanvas ? 2.8f : 2.2f)
+                                 : pri;
+
             if (darkCanvas)
             {
                 const VuCoreStop stops[4] = {
                     { 0.00f, PinkXP::interpolateOkLab (PinkXP::chartRamp[2], PinkXP::chartRamp[4], 0.45f) },
                     { 0.38f, PinkXP::chartRamp[5] },
-                    { 0.76f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.62f) },
-                    { 1.00f, PinkXP::interpolateOkLab (PinkXP::sel, PinkXP::hl, 0.46f) },
+                    { 0.76f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], pri, 0.62f) },
+                    { 1.00f, hasSec ? PinkXP::Craft::adaptiveNeonCore (sec, 0.24f)
+                                    : PinkXP::interpolateOkLab (pri, PinkXP::hl, 0.42f) },
                 };
+                if (hasSec && t > 0.72f)
+                {
+                    const auto lo = sampleVuCoreStops (stops, 3, 0.76f);
+                    return PinkXP::Craft::interpolateVivid (lo, stops[3].colour, (t - 0.72f) / 0.28f);
+                }
                 return sampleVuCoreStops (stops, 4, t);
             }
 
             const VuCoreStop stops[4] = {
                 { 0.00f, PinkXP::chartRamp[3] },
                 { 0.38f, PinkXP::chartRamp[5] },
-                { 0.76f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.55f) },
-                { 1.00f, PinkXP::interpolateOkLab (PinkXP::chartRamp[7], PinkXP::sel, 0.35f) },
+                { 0.76f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], pri, 0.55f) },
+                { 1.00f, hasSec ? sec : PinkXP::interpolateOkLab (PinkXP::chartRamp[7], pri, 0.35f) },
             };
+            if (hasSec && t > 0.72f)
+            {
+                const auto lo = sampleVuCoreStops (stops, 3, 0.76f);
+                return PinkXP::Craft::interpolateVivid (lo, stops[3].colour, (t - 0.72f) / 0.28f);
+            }
             return sampleVuCoreStops (stops, 4, t);
         }
     }
@@ -1308,6 +1396,7 @@ juce::ValueTree VuMeterModule::saveModuleSpecificState() const
     s.setProperty ("needleDialStyle", (int) needleDialStyle_, nullptr);
     s.setProperty ("barDialStyle",    (int) barDialStyle_,    nullptr);
     s.setProperty ("colorMap",        (int) colorMap_,        nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", vuColorMapToPaletteId (colorMap_));
     s.setProperty ("needleShape",     (int) needleShape_,     nullptr);
     s.setProperty ("barDensity",      (int) barDensity_,      nullptr);
     s.setProperty ("barFinish",       (int) barFinish_,       nullptr);
@@ -1368,8 +1457,11 @@ void VuMeterModule::restoreModuleSpecificState (const juce::ValueTree& state)
         needleDialStyle_ = (NeedleDialStyle) juce::jlimit (0, 3, (int) state.getProperty ("needleDialStyle"));
     if (state.hasProperty ("barDialStyle"))
         barDialStyle_ = (BarDialStyle) juce::jlimit (0, 4, (int) state.getProperty ("barDialStyle"));
-    if (state.hasProperty ("colorMap"))
-        colorMap_ = (ColorMap) juce::jlimit (0, 4, (int) state.getProperty ("colorMap"));
+    y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (state, "paletteId", savedPid))
+        colorMap_ = paletteIdToVuColorMap (savedPid);
+    else if (state.hasProperty ("colorMap"))
+        colorMap_ = (ColorMap) juce::jlimit (0, kVuColorMapCount - 1, (int) state.getProperty ("colorMap"));
     if (state.hasProperty ("needleShape"))
         needleShape_ = (NeedleShape) juce::jlimit (0, 2, (int) state.getProperty ("needleShape"));
     if (state.hasProperty ("barDensity"))
@@ -1438,9 +1530,9 @@ void VuMeterModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Minimal: oversized digital dB readout over a slim ribbon.")
         .in ("Style").when ([this] { return meterType_ == MeterType::bar; }));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "Studio", "Warm VU", "MiniMeter", "Ice" },
+        { "Theme", "Dual Accent", "Studio", "Warm VU", "MiniMeter", "Ice" },
         "Color palette for arcs, bars and glow accents. "
-        "Theme adapts to the active skin; Studio uses classic green-amber-red broadcast zones.")
+        "Theme follows the active skin; Dual Accent drives full Chart-to-Accent2 contrast even on monochrome themes; Studio uses classic green-amber-red broadcast zones.")
         .in ("Style"));
     out.push_back (ParamDef::choice ("needleShape", "Needle",
         { "Thin", "Tapered", "Glow" },
@@ -1519,7 +1611,7 @@ double VuMeterModule::getParamValue (const juce::String& id) const
     if (id == "meterType")       return (double) (int) meterType_;
     if (id == "needleDialStyle") return (double) (int) needleDialStyle_;
     if (id == "barDialStyle")    return (double) (int) barDialStyle_;
-    if (id == "colorMap")        return (double) (int) colorMap_;
+    if (id == "colorMap")        return (double) vuColorMapToUiIndex (colorMap_);
     if (id == "needleShape")     return (double) (int) needleShape_;
     if (id == "barDensity")      return (double) (int) barDensity_;
     if (id == "barFinish")       return (double) (int) barFinish_;
@@ -1548,7 +1640,7 @@ void VuMeterModule::setParamValue (const juce::String& id, double v)
     if      (id == "meterType")       meterType_       = (MeterType)       juce::jlimit (0, 1, juce::roundToInt (v));
     else if (id == "needleDialStyle") needleDialStyle_ = (NeedleDialStyle) juce::jlimit (0, 3, juce::roundToInt (v));
     else if (id == "barDialStyle")    barDialStyle_    = (BarDialStyle)    juce::jlimit (0, 4, juce::roundToInt (v));
-    else if (id == "colorMap")        colorMap_        = (ColorMap)        juce::jlimit (0, 4, juce::roundToInt (v));
+    else if (id == "colorMap")        colorMap_        = vuColorMapFromUiIndex (juce::roundToInt (v));
     else if (id == "needleShape")     needleShape_     = (NeedleShape)     juce::jlimit (0, 2, juce::roundToInt (v));
     else if (id == "barDensity")      barDensity_      = (BarDensity)      juce::jlimit (0, 2, juce::roundToInt (v));
     else if (id == "barFinish")       barFinish_       = (BarFinish)       juce::jlimit (0, 2, juce::roundToInt (v));

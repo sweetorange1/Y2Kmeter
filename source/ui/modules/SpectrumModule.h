@@ -92,7 +92,20 @@ public:
     // ---- 显示风格与频率视野（v3.5 / v3.6）----
     //   注意：fill=0, line=1, bars=2, glow=3 保持原枚举序数向后兼容，新增项依次追加。
     enum class FillStyle { fill = 0, line = 1, bars = 2, glow = 3, energy = 4, led = 5, mirror = 6 };
-    enum class ColorMap  { theme = 0, miniMeter = 1, magma = 2, inferno = 3, plasma = 4, ice = 5, rainbow = 6 };
+    enum class ColorMap
+    {
+        theme      = 0,
+        miniMeter  = 1,
+        magma      = 2,
+        inferno    = 3,
+        plasma     = 4,
+        ice        = 5,
+        rainbow    = 6,
+        dualAccent = 7,
+        heat       = 8,
+        viridis    = 9,
+        mono       = 10
+    };
     enum class BarBands  { b31 = 0, b64 = 1, b96 = 2, b128 = 3 };
     enum class FreqRange { full = 0, music = 1, vocal = 2, bass = 3 };
 

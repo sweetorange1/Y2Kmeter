@@ -1,5 +1,6 @@
 #include "source/ui/modules/WovenScopeModule.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,33 +25,75 @@ namespace
         return std::isfinite (v) ? v : 0.0f;
     }
 
-    struct WeightedColourStop
-    {
-        float        pos;
-        juce::Colour colour;
+    // Canonical UI roster order aligned with Spectrum / Spectrogram / Waveform (plus Pitch at end)
+    constexpr int kWovenUiCount = WovenScopeModule::kNumColorMaps;
+    constexpr WovenScopeModule::ColorMap kWovenUiRoster[kWovenUiCount] = {
+        WovenScopeModule::ColorMap::theme,
+        WovenScopeModule::ColorMap::dualAccent,
+        WovenScopeModule::ColorMap::miniMeter,
+        WovenScopeModule::ColorMap::heat,
+        WovenScopeModule::ColorMap::magma,
+        WovenScopeModule::ColorMap::inferno,
+        WovenScopeModule::ColorMap::plasma,
+        WovenScopeModule::ColorMap::ice,
+        WovenScopeModule::ColorMap::viridis,
+        WovenScopeModule::ColorMap::mono,
+        WovenScopeModule::ColorMap::pitch
     };
 
-    inline juce::Colour sampleWeightedStops (const WeightedColourStop* stops,
-                                             int count,
-                                             float t,
-                                             bool vividHueArc = false) noexcept
+    inline int wovenColorMapToUiIndex (WovenScopeModule::ColorMap m) noexcept
     {
-        if (count <= 0)
-            return juce::Colours::white;
-        if (t <= stops[0].pos)
-            return stops[0].colour;
-        for (int i = 0; i < count - 1; ++i)
+        for (int i = 0; i < kWovenUiCount; ++i)
+            if (kWovenUiRoster[i] == m)
+                return i;
+        return 0;
+    }
+
+    inline WovenScopeModule::ColorMap wovenColorMapFromUiIndex (int idx) noexcept
+    {
+        return kWovenUiRoster[juce::jlimit (0, kWovenUiCount - 1, idx)];
+    }
+
+    inline y2k::palette::PaletteId wovenColorMapToPaletteId (WovenScopeModule::ColorMap m) noexcept
+    {
+        using CM = WovenScopeModule::ColorMap;
+        using P  = y2k::palette::PaletteId;
+        switch (m)
         {
-            if (t <= stops[i + 1].pos)
-            {
-                const float span = stops[i + 1].pos - stops[i].pos;
-                const float frac = (span > 1.0e-5f) ? clamp01 ((t - stops[i].pos) / span) : 0.0f;
-                return vividHueArc
-                           ? PinkXP::Craft::interpolateVivid (stops[i].colour, stops[i + 1].colour, frac)
-                           : PinkXP::interpolateOkLab (stops[i].colour, stops[i + 1].colour, frac);
-            }
+            case CM::dualAccent: return P::dualAccent;
+            case CM::miniMeter:  return P::miniMeter;
+            case CM::heat:       return P::heat;
+            case CM::magma:      return P::magma;
+            case CM::inferno:    return P::inferno;
+            case CM::plasma:     return P::plasma;
+            case CM::ice:        return P::ice;
+            case CM::viridis:    return P::viridis;
+            case CM::mono:       return P::mono;
+            case CM::pitch:      return P::rainbow;
+            case CM::theme:
+            default:             return P::theme;
         }
-        return stops[count - 1].colour;
+    }
+
+    inline WovenScopeModule::ColorMap paletteIdToWovenColorMap (y2k::palette::PaletteId id) noexcept
+    {
+        using CM = WovenScopeModule::ColorMap;
+        using P  = y2k::palette::PaletteId;
+        switch (id)
+        {
+            case P::dualAccent: return CM::dualAccent;
+            case P::miniMeter:  return CM::miniMeter;
+            case P::heat:       return CM::heat;
+            case P::magma:      return CM::magma;
+            case P::inferno:    return CM::inferno;
+            case P::plasma:     return CM::plasma;
+            case P::ice:        return CM::ice;
+            case P::viridis:    return CM::viridis;
+            case P::mono:       return CM::mono;
+            case P::rainbow:    return CM::pitch;
+            case P::theme:
+            default:            return CM::theme;
+        }
     }
 
     inline void pushVert (std::vector<float>& v, float x, float y,
@@ -257,6 +300,7 @@ juce::ValueTree WovenScopeModule::saveModuleSpecificState() const
     juce::ValueTree s ("state");
     s.setProperty ("stylePreset",     (int) stylePreset,       nullptr);
     s.setProperty ("colorMap",        (int) colorMap,          nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", wovenColorMapToPaletteId (colorMap));
     s.setProperty ("darkHalo",        darkHalo,                nullptr);
 
     for (int i = 0; i < kNumLayers; ++i)
@@ -301,8 +345,13 @@ void WovenScopeModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
     applyingPreset_ = true;
 
-    const bool hasModernColorMap = state.hasProperty ("colorMap");
-    if (hasModernColorMap)
+    const bool hasModernColorMap = state.hasProperty ("paletteId") || state.hasProperty ("colorMap");
+    y2k::palette::PaletteId savedPid = y2k::palette::PaletteId::theme;
+    if (y2k::palette::loadPaletteId (state, "paletteId", savedPid))
+    {
+        setColorMap (paletteIdToWovenColorMap (savedPid));
+    }
+    else if (state.hasProperty ("colorMap"))
     {
         setColorMap ((ColorMap) juce::jlimit (0, kNumColorMaps - 1, (int) state.getProperty ("colorMap")));
     }
@@ -435,8 +484,8 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
         .in ("Style"));
 
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "MiniMeter", "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Pitch" },
-        "Studio colour maps aligned with Spectrum & Spectrogram. Theme and Pitch follow the active Y2Kmeter skin; studio maps use a deep dark canvas (unless Transparent or Green Screen backdrop is active).")
+        { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma", "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Pitch" },
+        "Unified studio colour maps aligned with Spectrum, Spectrogram & Waveform. Theme, Dual Accent and Pitch follow the active Y2Kmeter skin; studio maps use a deep dark canvas (unless Transparent or Green Screen backdrop is active).")
         .in ("Style"));
 
     out.push_back (ParamDef::slider ("glowIntensity", "Glow", 0.0, 1.0, 0.05, "",
@@ -547,7 +596,7 @@ void WovenScopeModule::buildParamDefs (std::vector<ParamDef>& out) const
 double WovenScopeModule::getParamValue (const juce::String& id) const
 {
     if (id == "stylePreset")   return (double) (int) stylePreset;
-    if (id == "colorMap")      return (double) (int) colorMap;
+    if (id == "colorMap")      return (double) wovenColorMapToUiIndex (colorMap);
     if (id == "darkHalo")      return darkHalo ? 1.0 : 0.0;
     if (id == "glowIntensity") return (double) glowIntensity;
 
@@ -602,7 +651,7 @@ void WovenScopeModule::setParamValue (const juce::String& id, double v)
         return;
     }
 
-    if      (id == "colorMap")        setColorMap ((ColorMap) juce::jlimit (0, kNumColorMaps - 1, juce::roundToInt (v)));
+    if      (id == "colorMap")        setColorMap (wovenColorMapFromUiIndex (juce::roundToInt (v)));
     else if (id == "darkHalo")        setDarkHalo (v >= 0.5);
     else if (id == "glowIntensity")   setGlowIntensity ((float) v);
     else if (id == "weaveSymmetry")   setWeaveSymmetry (v >= 0.5);
@@ -1575,6 +1624,7 @@ std::uint64_t WovenScopeModule::computeThemeColourKey() const noexcept
     h = mix (h, (std::uint64_t) PinkXP::getAppearanceGeneration());
     h = mix (h, (std::uint64_t) PinkXP::content.getARGB());
     h = mix (h, (std::uint64_t) PinkXP::sel.getARGB());
+    h = mix (h, (std::uint64_t) PinkXP::chartAnchor.getARGB());
     h = mix (h, (std::uint64_t) PinkXP::accent2.getARGB());
     h = mix (h, (std::uint64_t) PinkXP::chartRamp[3].getARGB());
     h = mix (h, (std::uint64_t) PinkXP::chartRamp[6].getARGB());
@@ -1586,6 +1636,7 @@ juce::Colour WovenScopeModule::resolveStudioBgColour() const noexcept
     switch (colorMap)
     {
         case ColorMap::miniMeter: return juce::Colour (0xff070410);
+        case ColorMap::heat:      return juce::Colour (0xff09040a);
         case ColorMap::magma:     return juce::Colour (0xff06050c);
         case ColorMap::inferno:   return juce::Colour (0xff06040b);
         case ColorMap::plasma:    return juce::Colour (0xff080614);
@@ -1593,6 +1644,7 @@ juce::Colour WovenScopeModule::resolveStudioBgColour() const noexcept
         case ColorMap::viridis:   return juce::Colour (0xff060b12);
         case ColorMap::mono:      return juce::Colour (0xff08090c);
         case ColorMap::theme:
+        case ColorMap::dualAccent:
         case ColorMap::pitch:
         default:                  return PinkXP::content;
     }
@@ -1600,174 +1652,36 @@ juce::Colour WovenScopeModule::resolveStudioBgColour() const noexcept
 
 juce::Colour WovenScopeModule::resolveContourColour (bool darkCanvas) const noexcept
 {
-    switch (colorMap)
-    {
-        case ColorMap::miniMeter: return juce::Colour (0xffd2e0fc); // MiniMeter signature cool ice-white peak contour
-        case ColorMap::magma:     return juce::Colour (0xfffef2cf);
-        case ColorMap::inferno:   return juce::Colour (0xfffff5cf);
-        case ColorMap::plasma:    return juce::Colour (0xfff5f8ca);
-        case ColorMap::ice:       return juce::Colour (0xffe8faff);
-        case ColorMap::viridis:   return juce::Colour (0xfff4ffca);
-        case ColorMap::mono:      return juce::Colour (0xffffffff);
-        case ColorMap::theme:
-        case ColorMap::pitch:
-        default:
-            return darkCanvas
-                       ? PinkXP::Craft::adaptiveNeonCore (PinkXP::chartRamp[6], 0.48f)
-                       : PinkXP::Craft::readableAccentOn (PinkXP::chartRamp[5], PinkXP::content, 3.0f);
-    }
+    if (colorMap == ColorMap::pitch)
+        return y2k::palette::contourColourFor (y2k::palette::PaletteId::theme, darkCanvas);
+    return y2k::palette::contourColourFor (wovenColorMapToPaletteId (colorMap), darkCanvas);
 }
 
 void WovenScopeModule::ensurePaletteLuts() const
 {
     const auto themeKey = computeThemeColourKey();
-    const bool themeDependent = (colorMap == ColorMap::theme || colorMap == ColorMap::pitch);
+    const bool themeDependent = (colorMap == ColorMap::theme
+                              || colorMap == ColorMap::dualAccent
+                              || colorMap == ColorMap::pitch);
     if (lutValid_
         && lutColorMap_ == colorMap
         && (! themeDependent || lutThemeKey_ == themeKey))
         return;
 
     const bool lightThemeCanvas = (PinkXP::content.getPerceivedBrightness() > 0.55f);
-
-    auto evalPalette = [&] (float t) -> juce::Colour
-    {
-        t = clamp01 (t);
-        switch (colorMap)
-        {
-            case ColorMap::miniMeter:
-            {
-                const WeightedColourStop stops[7] = {
-                    { 0.00f, juce::Colour (0xff070112) },
-                    { 0.20f, juce::Colour (0xff200338) },
-                    { 0.42f, juce::Colour (0xff5f0375) },
-                    { 0.62f, juce::Colour (0xffba008d) },
-                    { 0.78f, juce::Colour (0xffff0096) },
-                    { 0.92f, juce::Colour (0xffff42bc) },
-                    { 1.00f, juce::Colour (0xffffaae6) },
-                };
-                return sampleWeightedStops (stops, 7, t);
-            }
-            case ColorMap::magma:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff05040d) },
-                    { 0.26f, juce::Colour (0xff3b0f70) },
-                    { 0.54f, juce::Colour (0xffb63679) },
-                    { 0.80f, juce::Colour (0xfffb8861) },
-                    { 1.00f, juce::Colour (0xfffcfdbf) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::inferno:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff04030c) },
-                    { 0.26f, juce::Colour (0xff420a68) },
-                    { 0.54f, juce::Colour (0xffbc3754) },
-                    { 0.80f, juce::Colour (0xfff98e09) },
-                    { 1.00f, juce::Colour (0xfffcffa4) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::plasma:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff0d0887) },
-                    { 0.26f, juce::Colour (0xff6a00a8) },
-                    { 0.54f, juce::Colour (0xffcb4679) },
-                    { 0.80f, juce::Colour (0xfff89540) },
-                    { 1.00f, juce::Colour (0xfff0f921) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::ice:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff030816) },
-                    { 0.26f, juce::Colour (0xff0d2f6b) },
-                    { 0.54f, juce::Colour (0xff1888c8) },
-                    { 0.80f, juce::Colour (0xff6be2f8) },
-                    { 1.00f, juce::Colour (0xfff2fcff) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::viridis:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff0b0d1f) },
-                    { 0.26f, juce::Colour (0xff3b528b) },
-                    { 0.54f, juce::Colour (0xff21918c) },
-                    { 0.80f, juce::Colour (0xff5ec962) },
-                    { 1.00f, juce::Colour (0xfffde725) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::mono:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff171c26) },
-                    { 0.26f, juce::Colour (0xff526078) },
-                    { 0.54f, juce::Colour (0xffa8b8d0) },
-                    { 0.80f, juce::Colour (0xffe4eefc) },
-                    { 1.00f, juce::Colour (0xffffffff) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::theme:
-            case ColorMap::pitch:
-            default:
-            {
-                const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
-                if (lightThemeCanvas)
-                {
-                    const auto topPeak = hasSec
-                                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.2f)
-                                             : PinkXP::chartRamp[6];
-                    const WeightedColourStop stops[5] = {
-                        { 0.00f, PinkXP::content.interpolatedWith (PinkXP::chartRamp[1], 0.52f) },
-                        { 0.28f, PinkXP::chartRamp[2] },
-                        { 0.56f, PinkXP::chartRamp[3] },
-                        { 0.80f, PinkXP::chartRamp[5] },
-                        { 1.00f, topPeak },
-                    };
-                    return sampleWeightedStops (stops, 5, t, hasSec);
-                }
-                if (hasSec)
-                {
-                    const auto darkTopBase = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
-                    const WeightedColourStop stops[5] = {
-                        { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
-                        { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
-                        { 0.56f, PinkXP::chartRamp[5] },
-                        { 0.80f, PinkXP::chartRamp[6] },
-                        { 1.00f, PinkXP::Craft::adaptiveNeonCore (darkTopBase, 0.28f) },
-                    };
-                    return sampleWeightedStops (stops, 5, t, true);
-                }
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
-                    { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
-                    { 0.56f, PinkXP::chartRamp[5] },
-                    { 0.82f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.55f) },
-                    { 1.00f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.30f) },
-                };
-                return sampleWeightedStops (stops, 5, t, false);
-            }
-        }
-    };
-
-    for (int i = 0; i < kPaletteLutSize; ++i)
-        paletteLut_[(size_t) i] = evalPalette ((float) i / (float) (kPaletteLutSize - 1));
+    const bool useLightLut      = lightThemeCanvas && ! usesStudioDarkCanvas();
+    const auto pid              = (colorMap == ColorMap::pitch)
+                                      ? y2k::palette::PaletteId::theme
+                                      : wovenColorMapToPaletteId (colorMap);
+    paletteLut_ = y2k::palette::getPaletteLut (pid, useLightLut);
 
     // OKLCH theme-harmonious pitch LUT (exact same C1..C7 philosophy as WaveformModule)
     if (colorMap == ColorMap::pitch)
     {
         pitchLutDark_ = ! lightThemeCanvas;
         const bool dualAccent = PinkXP::Craft::hasDistinctAccent2();
-        const auto secCol     = dualAccent
-                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2,
-                                                                        pitchLutDark_ ? 2.8f : 2.1f)
-                                    : PinkXP::accent2;
+        const auto secCol     = y2k::palette::meterSecondaryOn (PinkXP::content, false, PinkXP::accent2,
+                                                                pitchLutDark_ ? 2.8f : 2.1f);
         const auto neutral    = PinkXP::sampleChartRamp (pitchLutDark_ ? 0.58f : 0.42f);
 
         for (int it = 0; it < kPitchLutSteps; ++it)
@@ -1836,9 +1750,10 @@ void WovenScopeModule::updateFrameColourCache (FrameColourCache& cache) const
 {
     ensurePaletteLuts();
 
+    const bool forceDual = (colorMap == ColorMap::dualAccent);
     cache.studioDark = usesStudioDarkCanvas();
     cache.darkCanvas = cache.studioDark || (PinkXP::content.getPerceivedBrightness() <= 0.55f);
-    cache.dualAccent = PinkXP::Craft::hasDistinctAccent2();
+    cache.dualAccent = forceDual || PinkXP::Craft::hasDistinctAccent2();
     cache.contourCol = resolveContourColour (cache.darkCanvas);
 
     if (cache.studioDark)
@@ -1850,11 +1765,12 @@ void WovenScopeModule::updateFrameColourCache (FrameColourCache& cache) const
     }
     else
     {
-        cache.baseAccentCol = samplePalette (cache.darkCanvas ? 0.74f : 0.68f);
-        cache.secondaryCol  = cache.dualAccent
-                                  ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2,
-                                                                      cache.darkCanvas ? 2.8f : 2.2f)
-                                  : samplePalette (0.92f);
+        cache.baseAccentCol = forceDual
+                                  ? y2k::palette::meterPrimaryOn (PinkXP::content, cache.darkCanvas ? 2.8f : 2.2f)
+                                  : samplePalette (cache.darkCanvas ? 0.74f : 0.68f);
+        cache.secondaryCol  = y2k::palette::meterSecondaryOn (PinkXP::content, forceDual,
+                                                              samplePalette (0.92f),
+                                                              cache.darkCanvas ? 2.8f : 2.2f);
         cache.gridMajorCol  = PinkXP::pink400;
         cache.gridMinorCol  = PinkXP::pink300;
     }
@@ -1938,11 +1854,13 @@ WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveTrailStrandPalette 
     spec.lowCol  = samplePalette (tLow);
     spec.highCol = samplePalette (tHigh);
 
-    // On dual-accent Theme, give layer 2 a harmonious secondary accent weave shimmer
-    if (colorMap == ColorMap::theme && cache.dualAccent && layerIdx == 1)
+    // On Dual Accent mode (or dual-accent Theme), give layer 2 a vivid secondary accent weave contrast
+    if ((colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent) && cache.dualAccent && layerIdx == 1)
     {
-        spec.lowCol  = PinkXP::Craft::interpolateVivid (spec.lowCol,  cache.secondaryCol, 0.48f);
-        spec.highCol = PinkXP::Craft::interpolateVivid (spec.highCol, cache.secondaryCol, 0.72f);
+        const float mixLo = (colorMap == ColorMap::dualAccent) ? 0.68f : 0.48f;
+        const float mixHi = (colorMap == ColorMap::dualAccent) ? 0.90f : 0.72f;
+        spec.lowCol  = PinkXP::Craft::interpolateVivid (spec.lowCol,  cache.secondaryCol, mixLo);
+        spec.highCol = PinkXP::Craft::interpolateVivid (spec.highCol, cache.secondaryCol, mixHi);
     }
 
     spec.glowCol = spec.highCol;
@@ -2006,7 +1924,7 @@ WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveBandStrandPalette (
     {
         // High: shimmering luminous peak / secondary filament
         spec.lowCol    = samplePalette (cache.darkCanvas ? 0.78f : 0.74f);
-        spec.highCol   = (colorMap == ColorMap::theme && cache.dualAccent)
+        spec.highCol   = ((colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent) && cache.dualAccent)
                              ? cache.secondaryCol
                              : samplePalette (1.00f);
         spec.glowCol   = spec.highCol;
@@ -2036,17 +1954,22 @@ WovenScopeModule::StrandPaletteSpec WovenScopeModule::resolveStereoStrandPalette
         return spec;
     }
 
-    if (colorMap == ColorMap::theme && cache.dualAccent)
+    if ((colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent) && cache.dualAccent)
     {
-        // Dual-accent Theme: Left = primary jewel pole, Right = secondary accent pole
+        // Dual-accent mode / Dual-accent Theme: Left = primary jewel pole, Right = secondary accent pole
         if (! isRight)
         {
-            spec.lowCol  = samplePalette (cache.darkCanvas ? 0.42f : 0.36f);
-            spec.highCol = samplePalette (cache.darkCanvas ? 0.76f : 0.72f);
+            spec.lowCol  = (colorMap == ColorMap::dualAccent)
+                               ? cache.baseAccentCol.interpolatedWith (PinkXP::content, 0.25f)
+                               : samplePalette (cache.darkCanvas ? 0.42f : 0.36f);
+            spec.highCol = (colorMap == ColorMap::dualAccent)
+                               ? cache.baseAccentCol
+                               : samplePalette (cache.darkCanvas ? 0.76f : 0.72f);
         }
         else
         {
-            spec.lowCol  = PinkXP::Craft::interpolateVivid (samplePalette (0.58f), cache.secondaryCol, 0.58f);
+            spec.lowCol  = PinkXP::Craft::interpolateVivid (samplePalette (0.58f), cache.secondaryCol,
+                                                            (colorMap == ColorMap::dualAccent) ? 0.75f : 0.58f);
             spec.highCol = cache.darkCanvas
                                ? PinkXP::Craft::adaptiveNeonCore (cache.secondaryCol, 0.26f)
                                : cache.secondaryCol;

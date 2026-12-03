@@ -6,6 +6,7 @@
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/HoldSlowMo.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/OscHistory.h"
 #include "source/analysis/OscilloscopeSync.h"
@@ -121,7 +122,12 @@ private:
     bool drawsL() const noexcept { return waveChannel == 0 || waveChannel == 2; }
     bool drawsR() const noexcept { return waveChannel == 1 || waveChannel == 2; }
     bool xyBandActive() const noexcept { return bandColour && displayMode != DisplayMode::waveform; }
-    bool xyGradientActive() const noexcept { return gradientColour && ! bandColour && displayMode != DisplayMode::waveform; }
+    bool xyGradientActive() const noexcept
+    {
+        return displayMode != DisplayMode::waveform
+            && ! bandColour
+            && (scatterColor != y2k::palette::PaletteId::theme || PinkXP::Craft::hasDistinctAccent2());
+    }
     void refreshBandSplit();
 
     void rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds);
@@ -147,8 +153,12 @@ private:
     WaveSyncMode waveSyncMode = WaveSyncMode::pitch;
     PitchCycle   pitchCycle   = PitchCycle::multi;
     int   waveChannel = 2;        // 0 L / 1 R / 2 双
-    bool  gradientColour = true;  // X-Y / Lissajous 径向渐变（中心主色 → 外圈强调色 2，与 bandColour 互斥，默认开启）
-    bool  bandColour  = false;    // X-Y / Lissajous 频段染色（与 gradientColour 互斥）
+    y2k::palette::PaletteId waveColor    = y2k::palette::PaletteId::theme;      // Waveform 色板
+    y2k::palette::PaletteId scatterColor = y2k::palette::PaletteId::dualAccent; // X-Y / Lissajous 径向着色方案
+    bool         bandColour    = false;                           // X-Y / Lissajous 独立三频分色开关
+    juce::uint32 bandLowRgb24  = y2k::bands::kDefaultLowRgb24;    // 低频段颜色
+    juce::uint32 bandMidRgb24  = y2k::bands::kDefaultMidRgb24;    // 中频段颜色
+    juce::uint32 bandHighRgb24 = y2k::bands::kDefaultHighRgb24;   // 高频段颜色
     float crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;    // 200 Hz（MiniMeters 默认）
     float crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;   // 2 kHz
     bool  autoGain    = true;     // X-Y / Lissajous 自动缩放

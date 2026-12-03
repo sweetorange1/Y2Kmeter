@@ -3,7 +3,9 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/palette/ModulePalette.h"
 
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -436,6 +438,529 @@ namespace
     }
 }
 
+// ==========================================================
+// ColourSwatchButton —— 单行色块 + #RRGGBB + 展开箭头按钮
+// ==========================================================
+class ModuleControlDrawer::ColourSwatchButton : public juce::Component,
+                                                public juce::SettableTooltipClient
+{
+public:
+    ColourSwatchButton()
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        markNoToy (*this);
+    }
+
+    void setColourRgb24 (juce::uint32 rgb24) noexcept
+    {
+        rgb24 &= 0xFFFFFFu;
+        if (rgb24_ != rgb24)
+        {
+            rgb24_ = rgb24;
+            repaint();
+        }
+    }
+
+    juce::uint32 getColourRgb24() const noexcept { return rgb24_; }
+
+    void setExpanded (bool on) noexcept
+    {
+        if (expanded_ != on)
+        {
+            expanded_ = on;
+            repaint();
+        }
+    }
+
+    std::function<void()> onClick;
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+        if (bounds.isEmpty())
+            return;
+
+        const auto& tokens = PinkXP::getSkinTokens();
+        const auto state = pressed_  ? PinkXP::ControlState::pressed
+                         : expanded_ ? PinkXP::ControlState::active
+                         : hovered_  ? PinkXP::ControlState::hover
+                                     : PinkXP::ControlState::normal;
+        const bool keepNativeHover = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+                                      || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
+                                      || tokens.frameStyle == PinkXP::FrameStyle::neonTube
+                                      || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+        const auto fill = expanded_ ? PinkXP::pink100
+                        : pressed_  ? PinkXP::pink100
+                        : (hovered_ && ! keepNativeHover) ? PinkXP::pink200
+                                                          : PinkXP::btnFace;
+        PinkXP::Craft::drawControlChrome (g, bounds, fill, state);
+
+        auto inner = bounds.reduced (3, 3);
+        if (pressed_)
+            inner.translate (1, 1);
+
+        // 左侧色块
+        const int swW = juce::jlimit (12, 22, inner.getHeight() + 4);
+        const auto swRect = inner.removeFromLeft (swW);
+        g.setColour (y2k::palette::rgb24ToColour (rgb24_));
+        g.fillRect (swRect);
+        g.setColour (PinkXP::dark);
+        g.drawRect (swRect, 1);
+
+        inner.removeFromLeft (4);
+
+        // 右侧纯像素展开/收起三角
+        const int arrowW = 10;
+        const auto arrowArea = inner.removeFromRight (arrowW);
+        const auto ink = PinkXP::readableInkOn (fill);
+        g.setColour (ink.withAlpha (0.85f));
+        const int ax = arrowArea.getCentreX();
+        const int ay = arrowArea.getCentreY();
+        if (expanded_)
+        {
+            g.fillRect (ax,     ay - 2, 1, 1);
+            g.fillRect (ax - 1, ay - 1, 3, 1);
+            g.fillRect (ax - 2, ay,     5, 1);
+        }
+        else
+        {
+            g.fillRect (ax - 2, ay - 1, 5, 1);
+            g.fillRect (ax - 1, ay,     3, 1);
+            g.fillRect (ax,     ay + 1, 1, 1);
+        }
+
+        // 中间 #RRGGBB 六位色值
+        if (inner.getWidth() > 4)
+        {
+            const auto hex  = y2k::palette::rgb24ToHex (rgb24_);
+            const auto font = PinkXP::fitFontToHeight (PinkXP::getFont (10.0f, juce::Font::bold),
+                                                       (float) juce::jmax (1, inner.getHeight()));
+            g.setColour (ink);
+            drawSingleLineTextSafe (g, hex, inner, juce::Justification::centredLeft, font);
+        }
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { hovered_ = true; repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; pressed_ = false; repaint(); }
+    void mouseDown  (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isLeftButtonDown())
+            return;
+        pressed_ = true;
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! pressed_)
+            return;
+        pressed_ = false;
+        const bool inside = getLocalBounds().contains (e.getPosition());
+        repaint();
+        if (inside && onClick)
+            onClick();
+    }
+
+private:
+    juce::uint32 rgb24_ = 0xFFFFFFu;
+    bool expanded_ = false;
+    bool hovered_  = false;
+    bool pressed_  = false;
+};
+
+// ==========================================================
+// InlineColourEditor —— 内嵌 Y2K 轻量取色器（12 快选色块 + SV 方块 + 色相条 + Hex + Default/OK）
+// ==========================================================
+class ModuleControlDrawer::InlineColourEditor : public juce::Component
+{
+public:
+    static constexpr int kSwatchCount = 12;
+
+    InlineColourEditor()
+    {
+        markNoToy (*this);
+
+        hexEditor_.setInputRestrictions (7, "#0123456789abcdefABCDEF");
+        hexEditor_.setSelectAllWhenFocused (true);
+        hexEditor_.onTextChange = [this]
+        {
+            if (updatingHex_)
+                return;
+            juce::uint32 parsed = 0;
+            if (y2k::palette::parseRgb24Hex (hexEditor_.getText(), parsed) && parsed != currentRgb_)
+            {
+                applyRgbInternal (parsed, false);
+                if (onDiscreteColourSelected)
+                    onDiscreteColourSelected (currentRgb_);
+            }
+        };
+        hexEditor_.onReturnKey = [this]
+        {
+            juce::uint32 parsed = 0;
+            if (y2k::palette::parseRgb24Hex (hexEditor_.getText(), parsed))
+            {
+                applyRgbInternal (parsed, true);
+                if (onDiscreteColourSelected)
+                    onDiscreteColourSelected (currentRgb_);
+            }
+            else
+            {
+                syncHexField();
+            }
+        };
+        hexEditor_.onFocusLost = [this] { syncHexField(); };
+        hexEditor_.onEscapeKey = [this] { if (onDone) onDone(); };
+        markNoToy (hexEditor_);
+        addAndMakeVisible (hexEditor_);
+
+        defaultBtn_.setButtonText ("Default");
+        defaultBtn_.setClickingTogglesState (false);
+        defaultBtn_.onClick = [this]
+        {
+            applyRgbInternal (defaultRgb_, true);
+            if (onDiscreteColourSelected)
+                onDiscreteColourSelected (currentRgb_);
+        };
+        markNoToy (defaultBtn_);
+        addAndMakeVisible (defaultBtn_);
+
+        doneBtn_.setButtonText ("OK");
+        doneBtn_.setClickingTogglesState (false);
+        doneBtn_.onClick = [this] { if (onDone) onDone(); };
+        markNoToy (doneBtn_);
+        addAndMakeVisible (doneBtn_);
+
+        applyThemeColours();
+    }
+
+    void setColourAndDefault (juce::uint32 rgb24, juce::uint32 defaultRgb24)
+    {
+        defaultRgb_ = defaultRgb24 & 0xFFFFFFu;
+        applyRgbInternal (rgb24 & 0xFFFFFFu, true);
+    }
+
+    void setColourRgb24 (juce::uint32 rgb24)
+    {
+        if (dragZone_ != DragZone::none)
+            return;
+        applyRgbInternal (rgb24 & 0xFFFFFFu, true);
+    }
+
+    void applyThemeColours()
+    {
+        const bool dark = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+        const auto fg   = dark ? juce::Colours::white : juce::Colours::black;
+        const auto font = PinkXP::getFont (10.0f, juce::Font::bold);
+
+        hexEditor_.setFont (font);
+        hexEditor_.setColour (juce::TextEditor::backgroundColourId, PinkXP::content);
+        hexEditor_.setColour (juce::TextEditor::textColourId, fg);
+        hexEditor_.setColour (juce::CaretComponent::caretColourId, fg);
+        hexEditor_.setColour (juce::TextEditor::outlineColourId, PinkXP::shdw);
+        hexEditor_.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+        hexEditor_.setColour (juce::TextEditor::highlightColourId, PinkXP::sel);
+        hexEditor_.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::selInk);
+        hexEditor_.applyFontToAllText (font);
+        hexEditor_.applyColourToAllText (fg, true);
+        repaint();
+    }
+
+    bool isDragging() const noexcept { return dragZone_ != DragZone::none; }
+
+    std::function<void()>             onDragStart;
+    std::function<void(juce::uint32)> onLiveColourChanged;
+    std::function<void()>             onDragEnd;
+    std::function<void(juce::uint32)> onDiscreteColourSelected;
+    std::function<void()>             onDone;
+
+    void resized() override
+    {
+        const int pad = PinkXP::ui (5);
+        const int gap = PinkXP::ui (4);
+        auto a = getLocalBounds().reduced (pad);
+
+        // 1. 顶部 12 个快选色块行
+        const int swH = PinkXP::ui (15);
+        auto swRow = a.removeFromTop (swH);
+        const int swGap = 2;
+        const int totalGaps = (kSwatchCount - 1) * swGap;
+        const int baseW = juce::jmax (4, (swRow.getWidth() - totalGaps) / kSwatchCount);
+        const int extra = juce::jmax (0, (swRow.getWidth() - totalGaps) % kSwatchCount);
+        int sx = swRow.getX();
+        for (int i = 0; i < kSwatchCount; ++i)
+        {
+            const int w = baseW + (i < extra ? 1 : 0);
+            swatchRects_[(size_t) i] = { sx, swRow.getY(), w, swH };
+            sx += w + swGap;
+        }
+
+        a.removeFromTop (gap);
+
+        // 4. 底部工具行（先从底部分出，给中间 SV 方块留足弹性高度）
+        const int botH = PinkXP::ui (22);
+        auto botRow = a.removeFromBottom (botH);
+        a.removeFromBottom (gap);
+
+        // 3. 水平色相条
+        const int hueH = PinkXP::ui (13);
+        hueRect_ = a.removeFromBottom (hueH);
+        a.removeFromBottom (gap);
+
+        // 2. 剩余空间全给 2D SV 取色方块
+        svRect_ = a;
+
+        // 底部控件：预览块 + Hex 输入框 + Default + OK
+        previewRect_ = botRow.removeFromLeft (PinkXP::ui (18)).reduced (0, 2);
+        botRow.removeFromLeft (4);
+
+        const int okW  = juce::jmax (PinkXP::ui (34), measureButtonWidth ("OK", botH));
+        const int defW = juce::jmax (PinkXP::ui (48), measureButtonWidth ("Default", botH));
+        doneBtn_.setBounds (botRow.removeFromRight (okW));
+        botRow.removeFromRight (4);
+        defaultBtn_.setBounds (botRow.removeFromRight (defW));
+        botRow.removeFromRight (4);
+
+        hexEditor_.setBounds (botRow.withWidth (juce::jmax (PinkXP::ui (56), botRow.getWidth())));
+        applyThemeColours();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+        if (bounds.isEmpty())
+            return;
+
+        const auto& tokens = PinkXP::getSkinTokens();
+        const auto bg = PinkXP::face.darker (PinkXP::face.getPerceivedBrightness() < 0.45f ? 0.14f : 0.05f);
+        if (tokens.isChromaKey)
+            drawKeyedDrawerCard (g, bounds, bg, tokens);
+        else
+            PinkXP::Craft::drawPanelWell (g, bounds, bg, PinkXP::WellKind::recessed);
+
+        // 1. 12 快选色块（10 个经典高对比色 + 当前主题主/次强调色）
+        const auto swatches = buildQuickSwatches();
+        for (int i = 0; i < kSwatchCount; ++i)
+        {
+            const auto r = swatchRects_[(size_t) i];
+            if (r.isEmpty())
+                continue;
+            const juce::uint32 rgb = swatches[(size_t) i];
+            g.setColour (y2k::palette::rgb24ToColour (rgb));
+            g.fillRect (r);
+            if (rgb == currentRgb_)
+            {
+                g.setColour (PinkXP::ink);
+                g.drawRect (r, 1);
+                if (r.getWidth() >= 4 && r.getHeight() >= 4)
+                {
+                    g.setColour (juce::Colours::white);
+                    g.drawRect (r.reduced (1), 1);
+                }
+            }
+            else
+            {
+                g.setColour (PinkXP::dark.withAlpha (0.78f));
+                g.drawRect (r, 1);
+            }
+        }
+
+        // 2. 2D 像素风 SV 取色方块（16x10 格，不模糊、零渐变漂移）
+        if (svRect_.getWidth() > 4 && svRect_.getHeight() > 4)
+        {
+            constexpr int cols = 16;
+            constexpr int rows = 10;
+            const int x0 = svRect_.getX();
+            const int y0 = svRect_.getY();
+            const int w  = svRect_.getWidth();
+            const int h  = svRect_.getHeight();
+            for (int ry = 0; ry < rows; ++ry)
+            {
+                const int py0 = y0 + (ry * h) / rows;
+                const int py1 = y0 + ((ry + 1) * h) / rows;
+                const float v = 1.0f - (float) ry / (float) (rows - 1);
+                for (int rx = 0; rx < cols; ++rx)
+                {
+                    const int px0 = x0 + (rx * w) / cols;
+                    const int px1 = x0 + ((rx + 1) * w) / cols;
+                    const float s = (float) rx / (float) (cols - 1);
+                    g.setColour (juce::Colour::fromHSV (hue_, s, v, 1.0f));
+                    g.fillRect (px0, py0, juce::jmax (1, px1 - px0), juce::jmax (1, py1 - py0));
+                }
+            }
+            g.setColour (PinkXP::dark);
+            g.drawRect (svRect_, 1);
+
+            const int mx = x0 + (int) std::lround (sat_ * (float) (w - 1));
+            const int my = y0 + (int) std::lround ((1.0f - val_) * (float) (h - 1));
+            g.setColour (juce::Colours::black);
+            g.drawRect (mx - 4, my - 4, 8, 8, 1);
+            g.setColour (juce::Colours::white);
+            g.drawRect (mx - 3, my - 3, 6, 6, 1);
+        }
+
+        // 3. 36 段水平色相条
+        if (hueRect_.getWidth() > 4 && hueRect_.getHeight() > 2)
+        {
+            constexpr int segs = 36;
+            const int x0 = hueRect_.getX();
+            const int y0 = hueRect_.getY();
+            const int w  = hueRect_.getWidth();
+            const int h  = hueRect_.getHeight();
+            for (int i = 0; i < segs; ++i)
+            {
+                const int px0 = x0 + (i * w) / segs;
+                const int px1 = x0 + ((i + 1) * w) / segs;
+                g.setColour (juce::Colour::fromHSV ((float) i / (float) segs, 1.0f, 1.0f, 1.0f));
+                g.fillRect (px0, y0, juce::jmax (1, px1 - px0), h);
+            }
+            g.setColour (PinkXP::dark);
+            g.drawRect (hueRect_, 1);
+
+            const int hx = x0 + (int) std::lround (hue_ * (float) (w - 1));
+            g.setColour (juce::Colours::black);
+            g.fillRect (hx - 2, y0 - 1, 5, h + 2);
+            g.setColour (juce::Colours::white);
+            g.fillRect (hx - 1, y0, 3, h);
+        }
+
+        // 4. 底部当前颜色小色块
+        if (! previewRect_.isEmpty())
+        {
+            g.setColour (y2k::palette::rgb24ToColour (currentRgb_));
+            g.fillRect (previewRect_);
+            g.setColour (PinkXP::dark);
+            g.drawRect (previewRect_, 1);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isLeftButtonDown())
+            return;
+
+        const auto p = e.getPosition();
+        const auto swatches = buildQuickSwatches();
+        for (int i = 0; i < kSwatchCount; ++i)
+        {
+            if (swatchRects_[(size_t) i].contains (p))
+            {
+                applyRgbInternal (swatches[(size_t) i], true);
+                if (onDiscreteColourSelected)
+                    onDiscreteColourSelected (currentRgb_);
+                return;
+            }
+        }
+
+        if (svRect_.contains (p))
+        {
+            dragZone_ = DragZone::sv;
+            if (onDragStart)
+                onDragStart();
+            updateFromDrag (p);
+        }
+        else if (hueRect_.contains (p))
+        {
+            dragZone_ = DragZone::hue;
+            if (onDragStart)
+                onDragStart();
+            updateFromDrag (p);
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragZone_ != DragZone::none)
+            updateFromDrag (e.getPosition());
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragZone_ == DragZone::none)
+            return;
+        dragZone_ = DragZone::none;
+        if (onDragEnd)
+            onDragEnd();
+    }
+
+private:
+    enum class DragZone { none, sv, hue };
+
+    static std::array<juce::uint32, kSwatchCount> buildQuickSwatches() noexcept
+    {
+        const auto themePrim = y2k::palette::colourToRgb24 (y2k::palette::meterPrimaryOn (PinkXP::content, 2.6f));
+        const auto themeSec  = y2k::palette::colourToRgb24 (y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.6f));
+        return {
+            0xE60045u, // Classic Low Crimson
+            0xFF6A00u, // Neon Orange
+            0xFFD000u, // Electric Gold
+            0x39FF14u, // Acid Lime
+            0x00E5A0u, // Cyber Mint
+            0x00FFFFu, // Classic High Cyan
+            0x2998FFu, // Sky Blue
+            0x665AFFu, // Classic Mid Violet-Blue
+            0xC04CFFu, // Neon Purple
+            0xFF2EB6u, // Hot Pink
+            themePrim, // Active Theme Primary
+            themeSec   // Active Theme Accent 2
+        };
+    }
+
+    void syncHexField()
+    {
+        const juce::ScopedValueSetter<bool> guard (updatingHex_, true);
+        const bool dark = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+        const auto fg   = dark ? juce::Colours::white : juce::Colours::black;
+        const auto font = PinkXP::getFont (10.0f, juce::Font::bold);
+        hexEditor_.setText (y2k::palette::rgb24ToHex (currentRgb_), false);
+        hexEditor_.applyFontToAllText (font);
+        hexEditor_.applyColourToAllText (fg, true);
+    }
+
+    void applyRgbInternal (juce::uint32 rgb24, bool updateHex)
+    {
+        currentRgb_ = rgb24 & 0xFFFFFFu;
+        const auto c = y2k::palette::rgb24ToColour (currentRgb_);
+        if (c.getSaturation() > 0.01f && c.getBrightness() > 0.01f)
+            hue_ = c.getHue();
+        sat_ = c.getSaturation();
+        val_ = c.getBrightness();
+        if (updateHex)
+            syncHexField();
+        repaint();
+    }
+
+    void updateFromDrag (juce::Point<int> p)
+    {
+        if (dragZone_ == DragZone::sv && svRect_.getWidth() > 0 && svRect_.getHeight() > 0)
+        {
+            sat_ = juce::jlimit (0.0f, 1.0f, (float) (p.x - svRect_.getX()) / (float) svRect_.getWidth());
+            val_ = juce::jlimit (0.0f, 1.0f, 1.0f - (float) (p.y - svRect_.getY()) / (float) svRect_.getHeight());
+        }
+        else if (dragZone_ == DragZone::hue && hueRect_.getWidth() > 0)
+        {
+            hue_ = juce::jlimit (0.0f, 0.9999f, (float) (p.x - hueRect_.getX()) / (float) hueRect_.getWidth());
+        }
+        const auto c = juce::Colour::fromHSV (hue_, sat_, val_, 1.0f);
+        currentRgb_ = y2k::palette::colourToRgb24 (c);
+        syncHexField();
+        repaint();
+        if (onLiveColourChanged)
+            onLiveColourChanged (currentRgb_);
+    }
+
+    std::array<juce::Rectangle<int>, kSwatchCount> swatchRects_ {};
+    juce::Rectangle<int> svRect_;
+    juce::Rectangle<int> hueRect_;
+    juce::Rectangle<int> previewRect_;
+    juce::TextEditor     hexEditor_;
+    juce::TextButton     defaultBtn_;
+    juce::TextButton     doneBtn_;
+    juce::uint32         currentRgb_  = 0xE60045u;
+    juce::uint32         defaultRgb_  = 0xE60045u;
+    float                hue_ = 0.0f, sat_ = 1.0f, val_ = 1.0f;
+    DragZone             dragZone_    = DragZone::none;
+    bool                 updatingHex_ = false;
+};
+
 int ModuleControlDrawer::headerBarHeight() noexcept
 {
     return PinkXP::ui (kTitleBarH);
@@ -862,7 +1387,11 @@ void ModuleControlDrawer::refreshThemeColours()
     {
         if (r->slider != nullptr)
             r->slider->setColour (juce::Slider::textBoxTextColourId, textInk);
+        if (r->colourBtn != nullptr)
+            r->colourBtn->repaint();
     }
+    if (colourEditor_ != nullptr)
+        colourEditor_->applyThemeColours();
 
     viewport.setScrollBarThickness (PinkXP::ui (kScrollBarW));
     viewport.setSingleStepSizes (PinkXP::ui (16), PinkXP::ui (kRowH + kRowGap));
@@ -1027,6 +1556,16 @@ void ModuleControlDrawer::detachSliderCallbacks()
             r->slider->onValueChange = nullptr;
             r->slider->onDragEnd     = nullptr;
         }
+        if (r != nullptr && r->colourBtn != nullptr)
+            r->colourBtn->onClick = nullptr;
+    }
+    if (colourEditor_ != nullptr)
+    {
+        colourEditor_->onDragStart              = nullptr;
+        colourEditor_->onLiveColourChanged      = nullptr;
+        colourEditor_->onDragEnd                = nullptr;
+        colourEditor_->onDiscreteColourSelected = nullptr;
+        colourEditor_->onDone                   = nullptr;
     }
 }
 
@@ -1060,6 +1599,16 @@ void ModuleControlDrawer::visibilityChanged()
     {
         if (activeDragRow_ >= 0)
             finishActiveSliderDrag (true);
+        if (activeColourRow_ >= 0)
+        {
+            activeColourRow_ = -1;
+            for (auto& r : rows)
+                if (r != nullptr && r->colourBtn != nullptr)
+                    r->colourBtn->setExpanded (false);
+            if (colourEditor_ != nullptr)
+                colourEditor_->setVisible (false);
+            layoutDirty_ = true;
+        }
         if (highlightedParamId_.isNotEmpty())
         {
             highlightedParamId_.clear();
@@ -1074,17 +1623,20 @@ void ModuleControlDrawer::rebuild()
 {
     finishActiveSliderDrag (true);
     detachSliderCallbacks();
+    activeColourRow_ = -1;
     rows.clear();
     groups_.clear();
     headers.clear();
     cards_.clear();
     pairDividers_.clear();
+    colourEditor_.reset();
     inner.removeAllChildren();
 
     std::vector<ParamDef> defs;
     owner.buildParamDefs (defs);
 
     const auto textInk = PinkXP::readableInkOn (getCardFillColour());
+    bool hasAnyColourParam = false;
 
     for (auto& d : defs)
     {
@@ -1161,14 +1713,170 @@ void ModuleControlDrawer::rebuild()
                 row->slider = std::move (s);
                 break;
             }
+            case ParamDef::Kind::colour:
+            {
+                hasAnyColourParam = true;
+                auto cb = std::make_unique<ColourSwatchButton>();
+                cb->setColourRgb24 (row->def.defaultRgb);
+                cb->onClick = [this, idx]
+                {
+                    setActiveColourRow (activeColourRow_ == (int) idx ? -1 : (int) idx);
+                };
+                tip (*cb);
+                markNoToy (*cb);
+                inner.addAndMakeVisible (*cb);
+                row->colourBtn = std::move (cb);
+                break;
+            }
         }
 
         rows.push_back (std::move (row));
     }
 
+    if (hasAnyColourParam)
+    {
+        colourEditor_ = std::make_unique<InlineColourEditor>();
+        colourEditor_->onDragStart = [this]
+        {
+            if (syncing || activeColourRow_ < 0 || activeColourRow_ >= (int) rows.size())
+                return;
+            if (activeDragRow_ >= 0 && activeDragRow_ != activeColourRow_)
+                finishActiveSliderDrag (true);
+            if (activeDragRow_ < 0)
+            {
+                activeDragRow_ = activeColourRow_;
+                dragHadValueChange_ = false;
+                if (owner.onWillChangeParamByUser)
+                    owner.onWillChangeParamByUser (owner);
+            }
+        };
+        colourEditor_->onLiveColourChanged = [this] (juce::uint32 rgb24)
+        {
+            if (activeColourRow_ >= 0 && activeColourRow_ < (int) rows.size())
+                onParamChanged ((size_t) activeColourRow_, (double) (rgb24 & 0xFFFFFFu));
+        };
+        colourEditor_->onDragEnd = [this]
+        {
+            if (activeDragRow_ >= 0 && activeDragRow_ == activeColourRow_)
+                finishActiveSliderDrag (true);
+            else if (owner.onParamGestureEnded)
+                owner.onParamGestureEnded (owner);
+        };
+        colourEditor_->onDiscreteColourSelected = [this] (juce::uint32 rgb24)
+        {
+            if (activeColourRow_ < 0 || activeColourRow_ >= (int) rows.size())
+                return;
+            if (activeDragRow_ >= 0)
+                finishActiveSliderDrag (true);
+            onParamChanged ((size_t) activeColourRow_, (double) (rgb24 & 0xFFFFFFu));
+        };
+        colourEditor_->onDone = [this] { setActiveColourRow (-1); };
+        colourEditor_->setVisible (false);
+        inner.addChildComponent (*colourEditor_);
+    }
+
     lastInnerWidth = -1;
     layoutDirty_ = true;
     syncFromModule();
+}
+
+void ModuleControlDrawer::setActiveColourRow (int rowIndex)
+{
+    finishActiveSliderDrag (true);
+
+    if (rowIndex >= 0)
+    {
+        if (rowIndex >= (int) rows.size()
+            || rows[(size_t) rowIndex] == nullptr
+            || rows[(size_t) rowIndex]->def.kind != ParamDef::Kind::colour
+            || ! rows[(size_t) rowIndex]->visible)
+        {
+            rowIndex = -1;
+        }
+    }
+
+    if (activeColourRow_ == rowIndex)
+        return;
+
+    activeColourRow_ = rowIndex;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (rows[i] != nullptr && rows[i]->colourBtn != nullptr)
+            rows[i]->colourBtn->setExpanded ((int) i == activeColourRow_);
+    }
+
+    if (colourEditor_ != nullptr)
+    {
+        if (activeColourRow_ >= 0)
+        {
+            const auto& row = *rows[(size_t) activeColourRow_];
+            const auto rgb  = y2k::palette::paramDoubleToRgb24 (owner.getParamValue (row.def.id));
+            colourEditor_->setColourAndDefault (rgb, row.def.defaultRgb);
+        }
+        else
+        {
+            colourEditor_->setVisible (false);
+        }
+    }
+
+    layoutDirty_ = true;
+    if (! refreshingLayout_ && owner.isControlPanelOpen())
+    {
+        const juce::ScopedValueSetter<bool> guard (refreshingLayout_, true);
+        owner.refreshControlPanel();
+    }
+    else if (getWidth() > 0 && getHeight() > 0)
+    {
+        applyLayout();
+    }
+
+    // 若展开的内嵌取色器落在滚动视口下方，自动滚入可见区域
+    if (activeColourRow_ >= 0 && colourEditor_ != nullptr && colourEditor_->isVisible() && viewport.getViewHeight() > 0)
+    {
+        const auto edRect = colourEditor_->getBounds();
+        const int margin  = PinkXP::ui (6);
+        const int viewY   = viewport.getViewPositionY();
+        const int viewH   = viewport.getViewHeight();
+        if (edRect.getBottom() + margin > viewY + viewH)
+            viewport.setViewPosition (0, juce::jmax (0, edRect.getBottom() + margin - viewH));
+    }
+
+    inner.repaint();
+    repaint();
+}
+
+bool ModuleControlDrawer::openColourEditorForParam (const juce::String& paramId)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        if (rows[i] != nullptr && rows[i]->def.id == paramId
+            && rows[i]->def.kind == ParamDef::Kind::colour && rows[i]->visible)
+        {
+            if (useTabs_)
+            {
+                for (int t = 0; t < (int) groups_.size(); ++t)
+                {
+                    for (size_t ri : groups_[(size_t) t].rowIndices)
+                    {
+                        if (ri == i)
+                        {
+                            if (t != activeTabIndex_)
+                                selectTab (t);
+                            break;
+                        }
+                    }
+                }
+            }
+            setActiveColourRow ((int) i);
+            return activeColourRow_ == (int) i;
+        }
+    }
+    return false;
+}
+
+void ModuleControlDrawer::closeColourEditor()
+{
+    setActiveColourRow (-1);
 }
 
 void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
@@ -1185,15 +1893,17 @@ void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
     if (visChanged || layoutDirty_)
         owner.refreshControlPanel();
 
-    // 连续滑块拖拽期间仅即时更新模块与画面，跳过逐帧 saveLayoutTree()；
+    // 连续滑块/取色器拖拽期间仅即时更新模块与画面，跳过逐帧 saveLayoutTree()；
     // 松手时在 onDragEnd 从 onDragStart 捕获的变更前快照提交 1 条原子撤回记录。
-    if (activeDragRow_ == (int) rowIndex && rows[rowIndex]->def.kind == ParamDef::Kind::slider)
+    const bool isContinuousDrag = (rows[rowIndex]->def.kind == ParamDef::Kind::slider
+                                || rows[rowIndex]->def.kind == ParamDef::Kind::colour);
+    if (activeDragRow_ == (int) rowIndex && isContinuousDrag)
     {
         dragHadValueChange_ = true;
         return;
     }
 
-    // 仅连续滑块设置合并键，离散按钮/开关每次点击都单独成一条撤回记录
+    // 仅连续滑块设置合并键，离散按钮/开关/单次选色每次点击都单独成一条撤回记录
     owner.setLastChangedParamCoalesceKey (
         rows[rowIndex]->def.kind == ParamDef::Kind::slider
             ? ("param:" + owner.getModuleId() + ":" + rows[rowIndex]->def.id)
@@ -1331,6 +2041,31 @@ bool ModuleControlDrawer::syncFromModuleInternal()
                 if (r->slider != nullptr)
                     r->slider->setValue (v, juce::dontSendNotification);
                 break;
+            case ParamDef::Kind::colour:
+                if (r->colourBtn != nullptr)
+                    r->colourBtn->setColourRgb24 (y2k::palette::paramDoubleToRgb24 (v));
+                break;
+        }
+    }
+
+    if (activeColourRow_ >= 0)
+    {
+        if (activeColourRow_ >= (int) rows.size()
+            || rows[(size_t) activeColourRow_] == nullptr
+            || ! rows[(size_t) activeColourRow_]->visible)
+        {
+            activeColourRow_ = -1;
+            for (auto& r : rows)
+                if (r != nullptr && r->colourBtn != nullptr)
+                    r->colourBtn->setExpanded (false);
+            if (colourEditor_ != nullptr)
+                colourEditor_->setVisible (false);
+            visibilityChanged = true;
+        }
+        else if (colourEditor_ != nullptr && ! colourEditor_->isDragging())
+        {
+            const auto& activeRow = *rows[(size_t) activeColourRow_];
+            colourEditor_->setColourRgb24 (y2k::palette::paramDoubleToRgb24 (owner.getParamValue (activeRow.def.id)));
         }
     }
 
@@ -1378,6 +2113,15 @@ void ModuleControlDrawer::selectTab (int index)
         return;
 
     finishActiveSliderDrag (true);
+    if (activeColourRow_ >= 0)
+    {
+        activeColourRow_ = -1;
+        for (auto& r : rows)
+            if (r != nullptr && r->colourBtn != nullptr)
+                r->colourBtn->setExpanded (false);
+        if (colourEditor_ != nullptr)
+            colourEditor_->setVisible (false);
+    }
     activeTabIndex_  = clamped;
     activeGroupName_ = groups_[(size_t) clamped].name;
     layoutDirty_     = true;
@@ -1610,6 +2354,8 @@ ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
     m.toggleW = juce::jmax (PinkXP::ui (48),
                             juce::jmax (measureButtonWidth ("ON", m.rowH),
                                         measureButtonWidth ("OFF", m.rowH)));
+    m.colourBtnW       = PinkXP::ui (114);
+    m.colourEditorH    = PinkXP::ui (168);
     m.sliderMinTrack   = juce::jmax (44, PinkXP::ui (kSliderTrackMinW));
     m.sliderIdealTrack = juce::jmax (m.sliderMinTrack + 20, PinkXP::ui (kSliderTrackIdealW));
 
@@ -1692,6 +2438,15 @@ ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
                 grpSideLabelMax     = juce::jmax (grpSideLabelMax, lw);
                 grpSideIdealCtl     = juce::jmax (grpSideIdealCtl, boxW + m.sliderIdealTrack);
                 grpSideWideCtl      = juce::jmax (grpSideWideCtl,  boxW + m.sliderIdealTrack);
+            }
+            else if (r.def.kind == ParamDef::Kind::colour)
+            {
+                globalMinCardInnerW  = juce::jmax (globalMinCardInnerW, juce::jmax (m.colourBtnW, PinkXP::ui (196)));
+                grpSideLabelMax      = juce::jmax (grpSideLabelMax, lw);
+                grpSideIdealCtl      = juce::jmax (grpSideIdealCtl, m.colourBtnW);
+                grpSideWideCtl       = juce::jmax (grpSideWideCtl,  m.colourBtnW);
+                globalPrefCardInnerW = juce::jmax (globalPrefCardInnerW, PinkXP::ui (224));
+                globalWideCardInnerW = juce::jmax (globalWideCardInnerW, PinkXP::ui (224));
             }
             else if (r.def.kind == ParamDef::Kind::choice)
             {
@@ -1890,6 +2645,8 @@ ModuleControlDrawer::ComputedLayout ModuleControlDrawer::computeLayoutForTab (
         {
             if (r.def.kind == ParamDef::Kind::toggle)
                 return m.toggleW;
+            if (r.def.kind == ParamDef::Kind::colour)
+                return m.colourBtnW;
             if (r.def.kind == ParamDef::Kind::slider)
                 return (cardSliderBoxW > 0 ? cardSliderBoxW : PinkXP::ui (68)) + m.sliderMinTrack;
             int sum = 0;
@@ -2037,6 +2794,34 @@ ModuleControlDrawer::ComputedLayout ModuleControlDrawer::computeLayoutForTab (
                     y += m.rowH + m.gap;
                     rl.highlightRect = { cardInnerX - 2, rowTopY - 2, cardInnerW + 4, (y - m.gap) - rowTopY + 4 };
                 }
+            }
+            else if (r.def.kind == ParamDef::Kind::colour)
+            {
+                const bool sideBySide = (colLabelW > 0)
+                                        && (lw <= colLabelW - m.labelGap)
+                                        && (sideCtlW >= m.colourBtnW);
+                if (sideBySide)
+                {
+                    rl.labelRect     = { cardInnerX, y, colLabelW - m.labelGap, m.rowH };
+                    rl.colourBtnRect = { cardInnerX + colLabelW, y, juce::jmin (sideCtlW, m.colourBtnW), m.rowH };
+                }
+                else
+                {
+                    rl.labelRect = { cardInnerX, y, cardInnerW, m.rowH };
+                    y += m.rowH + m.stackedGap;
+                    rl.colourBtnRect = { cardInnerX, y, juce::jmin (cardInnerW, m.colourBtnW), m.rowH };
+                }
+                y += m.rowH;
+
+                if ((int) idx == activeColourRow_)
+                {
+                    y += m.stackedGap;
+                    rl.colourEditorRect = { cardInnerX, y, cardInnerW, m.colourEditorH };
+                    y += m.colourEditorH;
+                }
+
+                y += m.gap;
+                rl.highlightRect = { cardInnerX - 2, rowTopY - 2, cardInnerW + 4, (y - m.gap) - rowTopY + 4 };
             }
             else // ParamDef::Kind::choice
             {
@@ -2237,12 +3022,14 @@ void ModuleControlDrawer::applyLayout()
 
     {
         const juce::ScopedValueSetter<bool> guard (syncing, true);
+        bool shownColourEditor = false;
         for (const auto& rl : layout.rows)
         {
             auto& r = rows[rl.rowIndex];
             r->shownOnActivePage = rl.visible;
             for (auto& b : r->btns) b->setVisible (rl.visible);
             if (r->slider != nullptr) r->slider->setVisible (rl.visible);
+            if (r->colourBtn != nullptr) r->colourBtn->setVisible (rl.visible);
             if (! rl.visible)
             {
                 r->labelRect     = {};
@@ -2262,6 +3049,18 @@ void ModuleControlDrawer::applyLayout()
                 }
                 r->slider->setBounds (rl.sliderRect);
             }
+            else if (r->def.kind == ParamDef::Kind::colour && r->colourBtn != nullptr)
+            {
+                r->colourBtn->setBounds (rl.colourBtnRect);
+                if ((int) rl.rowIndex == activeColourRow_
+                    && colourEditor_ != nullptr
+                    && ! rl.colourEditorRect.isEmpty())
+                {
+                    colourEditor_->setVisible (true);
+                    colourEditor_->setBounds (rl.colourEditorRect);
+                    shownColourEditor = true;
+                }
+            }
             else
             {
                 const size_t n = juce::jmin (r->btns.size(), rl.btnRects.size());
@@ -2269,6 +3068,8 @@ void ModuleControlDrawer::applyLayout()
                     r->btns[i]->setBounds (rl.btnRects[i]);
             }
         }
+        if (colourEditor_ != nullptr && ! shownColourEditor)
+            colourEditor_->setVisible (false);
     }
 
     lastInnerWidth      = innerW;
@@ -2623,6 +3424,11 @@ bool ModuleControlDrawer::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::escapeKey)
     {
+        if (activeColourRow_ >= 0)
+        {
+            setActiveColourRow (-1);
+            return true;
+        }
         finishActiveSliderDrag (true);
         owner.setControlPanelOpen (false);
         return true;

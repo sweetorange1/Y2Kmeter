@@ -8,6 +8,7 @@
 #include "source/analysis/SibilanceDetector.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/HoldSlowMo.h"
+#include "source/ui/palette/ModulePalette.h"
 
 // ==========================================================
 // WaveformModule —— Pink XP 像素风"滚动波形历史"
@@ -72,6 +73,9 @@ public:
 
     void setColorSource (ColorSource s);
     ColorSource getColorSource() const noexcept { return colorSource; }
+
+    void setColorMap (y2k::palette::PaletteId m);
+    y2k::palette::PaletteId getColorMap() const noexcept { return colorMap; }
 
     // ---- v3.1：按住冻结（取代 Freeze 按钮）----
     //   按住画布左键 → 完全静止：不消费任何样本、不写新列（按下瞬间清空待写列与
@@ -257,9 +261,10 @@ private:
 
     float pixelsPerSecond = kDefaultPixelsPerSecond;   // SPEED（像素列/秒）
 
-    // 颜色来源 + Spectrum 订阅状态（PITCH 模式才需要频谱）
-    ColorSource colorSource      = ColorSource::pitch;
-    bool        spectrumRetained = false;
+    // 颜色来源 + 配色方案 + Spectrum 订阅状态（PITCH 模式才需要频谱）
+    ColorSource              colorSource      = ColorSource::pitch;
+    y2k::palette::PaletteId  colorMap         = y2k::palette::PaletteId::theme;
+    bool                     spectrumRetained = false;
     bool        dualChannel      = false;   // 双声道：上 L / 下 R 两条波形
     bool        symmetric        = false;   // 上下对称峰值镜像（取代旧版 WaveStyle）
     float       gainDb           = 0.0f;    // 纵向缩放增益（-12..+18 dB）

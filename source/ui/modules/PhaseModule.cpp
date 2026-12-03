@@ -216,8 +216,12 @@ juce::ValueTree PhaseModule::saveModuleSpecificState() const
     s.setProperty ("gonioSize",  (double) gonioSize, nullptr);
     s.setProperty ("smoothing",  (double) smoothingScale, nullptr);
     s.setProperty ("showGrid",   showGonioGrid, nullptr);
-    s.setProperty ("gradientColour", gradientColour, nullptr);
+    y2k::palette::savePaletteId (s, "scatterPaletteId", scatterColor);
+    s.setProperty ("gradientColour", scatterColor != y2k::palette::PaletteId::theme && ! bandColour, nullptr);
     s.setProperty ("bandColour",     bandColour, nullptr);
+    y2k::palette::saveRgb24 (s, "bandLowColour",  bandLowRgb24);
+    y2k::palette::saveRgb24 (s, "bandMidColour",  bandMidRgb24);
+    y2k::palette::saveRgb24 (s, "bandHighColour", bandHighRgb24);
     s.setProperty ("crossLow",       (double) crossLowHz, nullptr);
     s.setProperty ("crossHigh",      (double) crossHighHz, nullptr);
     return s;
@@ -248,15 +252,38 @@ void PhaseModule::restoreModuleSpecificState (const juce::ValueTree& state)
         smoothingScale = juce::jlimit (0.2f, 3.0f, (float) (double) state.getProperty ("smoothing"));
     if (state.hasProperty ("showGrid"))
         showGonioGrid = (bool) state.getProperty ("showGrid");
-    if (state.hasProperty ("bandColour"))
-        bandColour = (bool) state.getProperty ("bandColour");
-    // 老存档兼容：缺 gradientColour 键时，旧工程若开了频段染色则保持关闭，否则默认启用渐变色
-    if (state.hasProperty ("gradientColour"))
-        gradientColour = (bool) state.getProperty ("gradientColour");
+
+    bandColour    = false;
+    scatterColor  = y2k::palette::PaletteId::dualAccent;
+    bandLowRgb24  = y2k::bands::kDefaultLowRgb24;
+    bandMidRgb24  = y2k::bands::kDefaultMidRgb24;
+    bandHighRgb24 = y2k::bands::kDefaultHighRgb24;
+
+    y2k::palette::PaletteId loadedScatter = y2k::palette::PaletteId::dualAccent;
+    if (y2k::palette::loadPaletteId (state, "scatterPaletteId", loadedScatter))
+    {
+        if (loadedScatter == y2k::palette::PaletteId::threeBand)
+        {
+            bandColour   = true;
+            scatterColor = y2k::palette::PaletteId::dualAccent;
+        }
+        else
+        {
+            scatterColor = loadedScatter;
+            if (state.hasProperty ("bandColour"))
+                bandColour = (bool) state.getProperty ("bandColour");
+        }
+    }
     else
-        gradientColour = ! bandColour;
-    if (bandColour && gradientColour)
-        gradientColour = false;
+    {
+        const bool legacyBand = state.hasProperty ("bandColour") ? (bool) state.getProperty ("bandColour") : false;
+        const bool legacyGrad = state.hasProperty ("gradientColour") ? (bool) state.getProperty ("gradientColour") : (! legacyBand);
+        bandColour   = legacyBand;
+        scatterColor = legacyGrad ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+    }
+    y2k::palette::loadRgb24 (state, "bandLowColour",  bandLowRgb24);
+    y2k::palette::loadRgb24 (state, "bandMidColour",  bandMidRgb24);
+    y2k::palette::loadRgb24 (state, "bandHighColour", bandHighRgb24);
     if (state.hasProperty ("crossLow"))
         crossLowHz = juce::jlimit (80.0f, 1000.0f, (float) (double) state.getProperty ("crossLow"));
     if (state.hasProperty ("crossHigh"))
@@ -276,7 +303,7 @@ void PhaseModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
 void PhaseModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
-    const auto isGonioDots = [this] { return items.gonio && gonioStyle == GonioStyle::dots; };
+    const auto hasGonio = [this] { return items.gonio; };
 
     out.push_back (ParamDef::toggle ("itemGonio", "Goniometer",
         "Left against right as a mid/side vector scope. A tall thin shape is mono, a wide cloud is stereo.").in ("Show"));
@@ -290,16 +317,16 @@ void PhaseModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::choice ("gonioStyle", "Goniometer style",
         { "Dots", "Trace" },
         "Dots: each sample is a pixel. Trace: neighbouring samples are joined by a thin line.")
-        .in ("Style").when ([this] { return items.gonio; }));
+        .in ("Style").when (hasGonio));
     out.push_back (ParamDef::slider ("gonioGain", "Goniometer zoom", 0.5, 3.0, 0.1, " x",
         "Scale the M/S vector plot so quieter mixes fill the diamond clearly.")
-        .in ("Style").when ([this] { return items.gonio; }));
+        .in ("Style").when (hasGonio));
     out.push_back (ParamDef::slider ("gonioSize", "Dot / line size", 1.0, 4.0, 0.5, " px",
         "Pixel size for goniometer dots or stroke thickness for trace lines.")
-        .in ("Style").when ([this] { return items.gonio; }));
+        .in ("Style").when (hasGonio));
     out.push_back (ParamDef::toggle ("showGrid", "Goniometer grid",
         "Show the diamond frame, M/S crosshairs, L/R diagonals, and axis labels.")
-        .in ("Style").when ([this] { return items.gonio; }));
+        .in ("Style").when (hasGonio));
     out.push_back (ParamDef::choice ("barStyle", "Bar style",
         { "Segmented", "Solid" },
         "Segmented: pixel cells. Solid: one continuous filled bar.")
@@ -308,19 +335,30 @@ void PhaseModule::buildParamDefs (std::vector<ParamDef>& out) const
         "How quickly the correlation needle, width bar, and balance bar react.")
         .in ("Style"));
 
-    out.push_back (ParamDef::toggle ("gradientColour", "Gradient",
-        "Radial colour gradient from the primary accent near the centre to Accent 2 towards the outer rim. "
-        "Mutually exclusive with Colour by frequency.")
-        .in ("Colour").when (isGonioDots));
-    out.push_back (ParamDef::toggle ("bandColour", "Colour by frequency",
-        "Audio is split into three bands and each band's dots are drawn in its own colour: "
-        "red for lows, purple-blue for mids, cyan for highs.")
-        .in ("Colour").when (isGonioDots));
+    out.push_back (ParamDef::toggle ("bandColour", "3-Band colour",
+        "Split audio into Low, Mid and High frequency bands and colour each band separately.")
+        .in ("Colour").when (hasGonio));
+    out.push_back (ParamDef::choice ("scatterColor", "Colour mode",
+        y2k::palette::scatterLabels(),
+        "Radial goniometer colour scheme when 3-Band colour is OFF (works for both Dots and Trace): Theme, Dual Accent, or studio palettes.")
+        .in ("Colour").when ([this] { return items.gonio && ! bandColour; }));
+    out.push_back (ParamDef::colour ("bandLowColour", "Low colour",
+        y2k::bands::kDefaultLowRgb24,
+        "Colour for low-frequency band dots/traces below the Low / mid split.")
+        .in ("Colour").when ([this] { return gonioBandActive(); }));
+    out.push_back (ParamDef::colour ("bandMidColour", "Mid colour",
+        y2k::bands::kDefaultMidRgb24,
+        "Colour for mid-frequency band dots/traces between the two split frequencies.")
+        .in ("Colour").when ([this] { return gonioBandActive(); }));
+    out.push_back (ParamDef::colour ("bandHighColour", "High colour",
+        y2k::bands::kDefaultHighRgb24,
+        "Colour for high-frequency band dots/traces above the Mid / high split.")
+        .in ("Colour").when ([this] { return gonioBandActive(); }));
     out.push_back (ParamDef::slider ("crossLow", "Low / mid split", 80.0, 1000.0, 10.0, " Hz",
-        "Low band: below this frequency (red dot cloud).", 200.0)
+        "Frequencies below this crossover belong to the Low band.", 200.0)
         .in ("Colour").when ([this] { return gonioBandActive(); }));
     out.push_back (ParamDef::slider ("crossHigh", "Mid / high split", 500.0, 10000.0, 100.0, " Hz",
-        "High band: above this frequency (cyan dot cloud).", 2000.0)
+        "Frequencies above this crossover belong to the High band.", 2000.0)
         .in ("Colour").when ([this] { return gonioBandActive(); }));
 }
 
@@ -336,8 +374,12 @@ double PhaseModule::getParamValue (const juce::String& id) const
     if (id == "showGrid")       return showGonioGrid ? 1.0 : 0.0;
     if (id == "barStyle")       return (double) (int) barStyle;
     if (id == "smoothing")      return (double) smoothingScale;
-    if (id == "gradientColour") return gradientColour ? 1.0 : 0.0;
+    if (id == "scatterColor")   return (double) y2k::palette::indexInRoster (y2k::palette::scatterRoster().data(), y2k::palette::kScatterCount, scatterColor, 1);
+    if (id == "gradientColour") return (scatterColor != y2k::palette::PaletteId::theme && ! bandColour) ? 1.0 : 0.0;
     if (id == "bandColour")     return bandColour ? 1.0 : 0.0;
+    if (id == "bandLowColour")  return (double) bandLowRgb24;
+    if (id == "bandMidColour")  return (double) bandMidRgb24;
+    if (id == "bandHighColour") return (double) bandHighRgb24;
     if (id == "crossLow")       return (double) crossLowHz;
     if (id == "crossHigh")      return (double) crossHighHz;
     return 0.0;
@@ -382,14 +424,26 @@ void PhaseModule::setParamValue (const juce::String& id, double v)
         buildGlSnapshot(); repaint();
         return;
     }
+    if (id == "scatterColor")
+    {
+        const auto next = y2k::palette::paletteAtRoster (y2k::palette::scatterRoster().data(),
+                                                         y2k::palette::kScatterCount,
+                                                         juce::roundToInt (v));
+        if (scatterColor != next)
+        {
+            scatterColor = next;
+            buildGlSnapshot(); repaint();
+        }
+        return;
+    }
     if (id == "gradientColour")
     {
         const bool next = (v >= 0.5);
-        if (gradientColour != next)
+        const auto target = next ? y2k::palette::PaletteId::dualAccent : y2k::palette::PaletteId::theme;
+        if (scatterColor != target || bandColour)
         {
-            gradientColour = next;
-            if (gradientColour)
-                bandColour = false;
+            bandColour   = false;
+            scatterColor = target;
             buildGlSnapshot(); repaint();
         }
         return;
@@ -397,20 +451,21 @@ void PhaseModule::setParamValue (const juce::String& id, double v)
     if (id == "bandColour")
     {
         const bool next = (v >= 0.5);
-        const bool turningOn = next && ! bandColour;
-        bandColour = next;
-        if (bandColour)
-            gradientColour = false;
-        if (turningOn)
+        if (bandColour != next)
         {
-            crossLowHz  = y2k::bands::BandSplitter::kDefaultLowCross;
-            crossHighHz = y2k::bands::BandSplitter::kDefaultHighCross;
-            splitter.setCrossover (crossLowHz, crossHighHz);
-            refreshBandSplit();
+            bandColour = next;
+            if (gonioBandActive())
+            {
+                splitter.setCrossover (crossLowHz, crossHighHz);
+                refreshBandSplit();
+            }
+            buildGlSnapshot(); repaint();
         }
-        buildGlSnapshot(); repaint();
         return;
     }
+    if (id == "bandLowColour")  { bandLowRgb24  = y2k::palette::paramDoubleToRgb24 (v); buildGlSnapshot(); repaint(); return; }
+    if (id == "bandMidColour")  { bandMidRgb24  = y2k::palette::paramDoubleToRgb24 (v); buildGlSnapshot(); repaint(); return; }
+    if (id == "bandHighColour") { bandHighRgb24 = y2k::palette::paramDoubleToRgb24 (v); buildGlSnapshot(); repaint(); return; }
     if (id == "crossLow")
     {
         crossLowHz = juce::jlimit (80.0f, 1000.0f, (float) v);
@@ -999,7 +1054,8 @@ void PhaseModule::buildGlSnapshot()
             {
                 const int targetPoints = juce::jmax (96, inner.getWidth() * 2);
                 const int stride = juce::jmax (1, N / targetPoints);
-                const auto solidC = PinkXP::Craft::scatterSolidColour (1.0f);
+                const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+                const auto solidC = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
                 const float denom = (float) juce::jmax (1, N - 1);
                 const auto innerF = inner.toFloat().expanded (1.0f);
                 const float scaledR = R * gonioGain;
@@ -1009,47 +1065,91 @@ void PhaseModule::buildGlSnapshot()
                 const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
                 const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
 
+                const bool useBand   = gonioBandActive() && (int) lowL.size() == N;
+                const bool useRadial = (! useBand) && gonioGradientActive();
+
+                std::array<juce::Colour, y2k::palette::kRadialLutSize> radialLut;
+                if (useRadial)
+                    y2k::palette::buildRadialScatterLut (scatterColor, radialLut, 1.0f);
+
                 if (gonioStyle == GonioStyle::trace)
                 {
-                    float lastX = 0.0f, lastY = 0.0f;
-                    bool haveLast = false;
                     const float lineHalf = juce::jmax (0.4f, gonioSize * 0.35f * tokens.strokeWidthScale);
                     const bool glowTrace = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
                     const float glowHalf = lineHalf * juce::jmax (1.25f, tokens.strokeGlowWidthMul);
                     const bool glassSoft = isGlass && ! greenScreen;
                     const bool coreSheen = (isChrome || isNeon || isCrt) && ! greenScreen;
-                    const auto sheenCol  = PinkXP::Craft::adaptiveNeonCore (solidC, isNeon ? 0.52f : 0.44f);
+                    const float sheenMix = isNeon ? 0.52f : 0.44f;
                     const float sheenMul = isNeon ? 0.72f : (isCrt ? 0.62f : 0.52f);
 
-                    for (int i = 0; i < N; i += stride)
+                    std::array<juce::Colour, y2k::palette::kRadialLutSize> sheenLut;
+                    if (useRadial && coreSheen)
                     {
-                        const float L = oscL.getUnchecked (i);
-                        const float Rs = oscR.getUnchecked (i);
-                        if (! std::isfinite (L) || ! std::isfinite (Rs)) { haveLast = false; continue; }
-                        const float Lc = juce::jlimit (-1.0f, 1.0f, L);
-                        const float Rc = juce::jlimit (-1.0f, 1.0f, Rs);
-                        float px = cx + (Lc - Rc) * 0.7071067f * scaledR;
-                        float py = cy - (Lc + Rc) * 0.7071067f * scaledR;
-                        if (! innerF.contains (px, py)) { haveLast = false; continue; }
-                        if (haveLast)
+                        for (int k = 0; k < y2k::palette::kRadialLutSize; ++k)
+                            sheenLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], sheenMix);
+                    }
+
+                    auto emitTrace = [&] (const float* srcL, const float* srcR,
+                                          juce::Colour baseCol, bool radialTint, int traceStride)
+                    {
+                        float lastX = 0.0f, lastY = 0.0f;
+                        bool haveLast = false;
+                        const auto baseSheen = coreSheen ? PinkXP::Craft::adaptiveNeonCore (baseCol, sheenMix) : baseCol;
+
+                        for (int i = 0; i < N; i += traceStride)
                         {
-                            const float frac = (float) i / denom;
-                            const float a = greenScreen ? (0.55f + 0.45f * frac)
-                                          : transparent ? (0.35f + 0.65f * frac)
-                                                        : (0.20f + 0.60f * frac);
-                            if (glowTrace)
-                                appendLineSegment (snap->vertices, lastX, lastY, px, py, glowHalf,
-                                                   solidC.withAlpha (a * tokens.strokeGlowAlpha));
-                            else if (glassSoft)
-                                appendLineSegment (snap->vertices, lastX, lastY, px, py, lineHalf * 1.65f,
-                                                   solidC.withAlpha (a * 0.16f));
-                            appendLineSegment (snap->vertices, lastX, lastY, px, py, lineHalf, solidC.withAlpha (a));
-                            if (coreSheen)
-                                appendLineSegment (snap->vertices, lastX, lastY, px, py,
-                                                   juce::jmax (0.28f, lineHalf * 0.36f),
-                                                   sheenCol.withAlpha (a * sheenMul));
+                            const float L = srcL[i];
+                            const float Rs = srcR[i];
+                            if (! std::isfinite (L) || ! std::isfinite (Rs)) { haveLast = false; continue; }
+                            const float Lc = juce::jlimit (-1.0f, 1.0f, L);
+                            const float Rc = juce::jlimit (-1.0f, 1.0f, Rs);
+                            const float px = cx + (Lc - Rc) * 0.7071067f * scaledR;
+                            const float py = cy - (Lc + Rc) * 0.7071067f * scaledR;
+                            if (! innerF.contains (px, py)) { haveLast = false; continue; }
+                            if (haveLast)
+                            {
+                                juce::Colour segC = baseCol;
+                                juce::Colour shC  = baseSheen;
+                                if (radialTint)
+                                {
+                                    const float mx = 0.5f * (lastX + px) - cx;
+                                    const float my = 0.5f * (lastY + py) - cy;
+                                    const float normR = (R > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, std::hypot (mx, my) / R) : 0.0f;
+                                    const int lutIdx  = juce::jlimit (0, y2k::palette::kRadialLutSize - 1,
+                                                                      juce::roundToInt (normR * (float) (y2k::palette::kRadialLutSize - 1)));
+                                    segC = radialLut[(size_t) lutIdx];
+                                    if (coreSheen) shC = sheenLut[(size_t) lutIdx];
+                                }
+                                const float frac = (float) i / denom;
+                                const float a = greenScreen ? (0.55f + 0.45f * frac)
+                                              : transparent ? (0.35f + 0.65f * frac)
+                                                            : (0.20f + 0.60f * frac);
+                                if (glowTrace)
+                                    appendLineSegment (snap->vertices, lastX, lastY, px, py, glowHalf,
+                                                       segC.withAlpha (a * tokens.strokeGlowAlpha));
+                                else if (glassSoft)
+                                    appendLineSegment (snap->vertices, lastX, lastY, px, py, lineHalf * 1.65f,
+                                                       segC.withAlpha (a * 0.16f));
+                                appendLineSegment (snap->vertices, lastX, lastY, px, py, lineHalf, segC.withAlpha (a));
+                                if (coreSheen)
+                                    appendLineSegment (snap->vertices, lastX, lastY, px, py,
+                                                       juce::jmax (0.28f, lineHalf * 0.36f),
+                                                       shC.withAlpha (a * sheenMul));
+                            }
+                            lastX = px; lastY = py; haveLast = true;
                         }
-                        lastX = px; lastY = py; haveLast = true;
+                    };
+
+                    if (useBand)
+                    {
+                        const int bandStride = juce::jmax (stride, N / juce::jmax (64, targetPoints / 2));
+                        emitTrace (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f), false, bandStride);
+                        emitTrace (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f), false, bandStride);
+                        emitTrace (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f), false, bandStride);
+                    }
+                    else
+                    {
+                        emitTrace (oscL.getRawDataPointer(), oscR.getRawDataPointer(), solidC, useRadial, stride);
                     }
                 }
                 else
@@ -1065,19 +1165,11 @@ void PhaseModule::buildGlSnapshot()
                     const float pinOff   = hs * 0.18f;
                     const bool needPin   = (crtHalo && snapSize >= 2.0f) || chromePin || (neonHalo && gonioSize >= 2.0f);
 
-                    const bool useBand   = gonioBandActive() && (int) lowL.size() == N;
-                    const bool useRadial = (! useBand) && gonioGradientActive();
-
-                    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> radialLut;
-                    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> pinLut;
-                    if (useRadial)
+                    std::array<juce::Colour, y2k::palette::kRadialLutSize> pinLut;
+                    if (useRadial && needPin)
                     {
-                        PinkXP::Craft::buildRadialScatterLut (radialLut, 1.0f);
-                        if (needPin)
-                        {
-                            for (int k = 0; k < PinkXP::Craft::kRadialScatterLutSize; ++k)
-                                pinLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], 0.58f);
-                        }
+                        for (int k = 0; k < y2k::palette::kRadialLutSize; ++k)
+                            pinLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], 0.58f);
                     }
 
                     auto emitDotCloud = [&] (const float* srcL, const float* srcR,
@@ -1103,8 +1195,8 @@ void PhaseModule::buildGlSnapshot()
                             {
                                 const float dist  = std::hypot (px - cx, py - cy);
                                 const float normR = (R > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, dist / R) : 0.0f;
-                                const int lutIdx  = juce::jlimit (0, PinkXP::Craft::kRadialScatterLutSize - 1,
-                                                                  juce::roundToInt (normR * (float) (PinkXP::Craft::kRadialScatterLutSize - 1)));
+                                const int lutIdx  = juce::jlimit (0, y2k::palette::kRadialLutSize - 1,
+                                                                  juce::roundToInt (normR * (float) (y2k::palette::kRadialLutSize - 1)));
                                 dotC = radialLut[(size_t) lutIdx];
                                 if (needPin)
                                     pinC = pinLut[(size_t) lutIdx];
@@ -1152,14 +1244,10 @@ void PhaseModule::buildGlSnapshot()
 
                     if (useBand)
                     {
-                        const auto bandCol = [] (const y2k::bands::Rgb& c)
-                        {
-                            return juce::Colour::fromFloatRGBA (c.r, c.g, c.b, 1.0f);
-                        };
                         const int bandStride = juce::jmax (1, N / juce::jmax (64, inner.getWidth()));
-                        emitDotCloud (lowL.data(),  lowR.data(),  bandCol (y2k::bands::kLowRgb),  false, bandStride);
-                        emitDotCloud (midL.data(),  midR.data(),  bandCol (y2k::bands::kMidRgb),  false, bandStride);
-                        emitDotCloud (highL.data(), highR.data(), bandCol (y2k::bands::kHighRgb), false, bandStride);
+                        emitDotCloud (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f), false, bandStride);
+                        emitDotCloud (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f), false, bandStride);
+                        emitDotCloud (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f), false, bandStride);
                     }
                     else
                     {
@@ -1558,13 +1646,16 @@ void PhaseModule::buildGlSnapshot()
         auto barArea = layoutBarRow (areaWidth).barRect;
         appendWellFrame (snap->vertices, barArea, PinkXP::content.darker (0.05f));
         auto innerBar = barArea.reduced (2);
+        const bool forceDualBars = (scatterColor == y2k::palette::PaletteId::dualAccent);
+        const auto widthTopCol = y2k::palette::meterSecondaryOn (PinkXP::content, forceDualBars, PinkXP::chartRamp[6],
+                                                                 y2k::palette::isDarkSurface (PinkXP::content) ? 2.8f : 2.3f);
         if (! innerBar.isEmpty() && barStyle == BarStyle::solid)
         {
             const float fillW = (float) innerBar.getWidth() * juce::jlimit (0.0f, 1.0f, smoothedWidth);
             const float y = (float) innerBar.getY() + 1.0f, h = (float) innerBar.getHeight() - 2.0f;
             const float x0 = (float) innerBar.getX();
             const float seg[4] = { 0.0f, 0.6f, 0.85f, 1.0f };
-            const juce::Colour cols[3] = { PinkXP::pink200, PinkXP::pink500, PinkXP::sel };
+            const juce::Colour cols[3] = { PinkXP::pink200, PinkXP::pink500, widthTopCol };
             for (int s = 0; s < 3; ++s)
             {
                 const float a = seg[s] * (float) innerBar.getWidth();
@@ -1588,7 +1679,7 @@ void PhaseModule::buildGlSnapshot()
                 juce::Colour base;
                 if (t < 0.6f)      base = PinkXP::pink200;
                 else if (t < 0.85f) base = PinkXP::pink500;
-                else                base = PinkXP::sel;
+                else                base = widthTopCol;
                 const bool lit = (i < litN);
                 const float pulse = (lit && i == litN - 1) ? 0.45f : 0.0f;
                 appendStyledBarCell (snap->vertices,
@@ -1614,7 +1705,8 @@ void PhaseModule::buildGlSnapshot()
                             true, PinkXP::pink400);
 
             const float b = juce::jlimit (-1.0f, 1.0f, smoothedBalance);
-            const auto balRightCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink600, 2.3f);
+            const bool forceDualBars = (scatterColor == y2k::palette::PaletteId::dualAccent);
+            const auto balRightCol = y2k::palette::meterSecondaryOn (PinkXP::content, forceDualBars, PinkXP::pink600, 2.3f);
 
             if (barStyle == BarStyle::solid)
             {
@@ -1688,55 +1780,100 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
     const bool isGlass  = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool isNeon   = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrt    = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const auto solidC   = PinkXP::Craft::scatterSolidColour (1.0f);
+    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
+    const auto solidC   = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.5f);
+
+    const bool useBand   = gonioBandActive() && (int) lowL.size() == N;
+    const bool useRadial = (! useBand) && gonioGradientActive();
+
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> radialLut;
+    if (useRadial)
+        y2k::palette::buildRadialScatterLut (scatterColor, radialLut, 1.0f);
 
     if (gonioStyle == GonioStyle::trace)
     {
-        float lastX = 0.0f, lastY = 0.0f;
-        bool haveLast = false;
         const float lw = juce::jmax(0.8f, gonioSize * 0.65f * tokens.strokeWidthScale);
         const bool glowTrace  = tokens.strokeGlowPass && ! greenScreen && tokens.strokeGlowAlpha > 0.0f;
         const float glowW     = lw * juce::jmax(1.25f, tokens.strokeGlowWidthMul);
         const bool glassSoft  = isGlass && ! greenScreen;
         const bool coreSheen  = (isChrome || isNeon || isCrt) && ! greenScreen;
-        const auto sheenCol   = PinkXP::Craft::adaptiveNeonCore (solidC, isNeon ? 0.52f : 0.44f);
+        const float sheenMix  = isNeon ? 0.52f : 0.44f;
         const float sheenMul  = isNeon ? 0.72f : (isCrt ? 0.62f : 0.52f);
 
-        for (int i = 0; i < N; i += stride)
+        std::array<juce::Colour, y2k::palette::kRadialLutSize> sheenLut;
+        if (useRadial && coreSheen)
         {
-            const float L = oscL.getUnchecked(i);
-            const float Rs = oscR.getUnchecked(i);
-            if (! std::isfinite(L) || ! std::isfinite(Rs)) { haveLast = false; continue; }
-            const float Lc = juce::jlimit(-1.0f, 1.0f, L);
-            const float Rc = juce::jlimit(-1.0f, 1.0f, Rs);
-            const float px = cx + (Lc - Rc) * 0.7071067f * scaledR;
-            const float py = cy - (Lc + Rc) * 0.7071067f * scaledR;
-            if (! innerF.contains(px, py)) { haveLast = false; continue; }
-            if (haveLast)
+            for (int k = 0; k < y2k::palette::kRadialLutSize; ++k)
+                sheenLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], sheenMix);
+        }
+
+        auto drawTrace = [&] (const float* srcL, const float* srcR,
+                              juce::Colour baseCol, bool radialTint, int traceStride)
+        {
+            float lastX = 0.0f, lastY = 0.0f;
+            bool haveLast = false;
+            const auto baseSheen = coreSheen ? PinkXP::Craft::adaptiveNeonCore (baseCol, sheenMix) : baseCol;
+
+            for (int i = 0; i < N; i += traceStride)
             {
-                const float frac = (float) i / denom;
-                const float alpha = greenScreen ? (0.55f + 0.45f * frac)
-                                  : transparent ? (0.35f + 0.65f * frac)
-                                                : (0.20f + 0.60f * frac);
-                if (glowTrace)
+                const float L = srcL[i];
+                const float Rs = srcR[i];
+                if (! std::isfinite(L) || ! std::isfinite(Rs)) { haveLast = false; continue; }
+                const float Lc = juce::jlimit(-1.0f, 1.0f, L);
+                const float Rc = juce::jlimit(-1.0f, 1.0f, Rs);
+                const float px = cx + (Lc - Rc) * 0.7071067f * scaledR;
+                const float py = cy - (Lc + Rc) * 0.7071067f * scaledR;
+                if (! innerF.contains(px, py)) { haveLast = false; continue; }
+                if (haveLast)
                 {
-                    g.setColour(solidC.withAlpha(alpha * tokens.strokeGlowAlpha));
-                    g.drawLine(lastX, lastY, px, py, glowW);
+                    juce::Colour segC = baseCol;
+                    juce::Colour shC  = baseSheen;
+                    if (radialTint)
+                    {
+                        const float mx = 0.5f * (lastX + px) - cx;
+                        const float my = 0.5f * (lastY + py) - cy;
+                        const float normR = (R > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, std::hypot (mx, my) / R) : 0.0f;
+                        const int lutIdx  = juce::jlimit (0, y2k::palette::kRadialLutSize - 1,
+                                                          juce::roundToInt (normR * (float) (y2k::palette::kRadialLutSize - 1)));
+                        segC = radialLut[(size_t) lutIdx];
+                        if (coreSheen) shC = sheenLut[(size_t) lutIdx];
+                    }
+                    const float frac = (float) i / denom;
+                    const float alpha = greenScreen ? (0.55f + 0.45f * frac)
+                                      : transparent ? (0.35f + 0.65f * frac)
+                                                    : (0.20f + 0.60f * frac);
+                    if (glowTrace)
+                    {
+                        g.setColour(segC.withAlpha(alpha * tokens.strokeGlowAlpha));
+                        g.drawLine(lastX, lastY, px, py, glowW);
+                    }
+                    else if (glassSoft)
+                    {
+                        g.setColour(segC.withAlpha(alpha * 0.16f));
+                        g.drawLine(lastX, lastY, px, py, lw * 1.65f);
+                    }
+                    g.setColour(segC.withAlpha(alpha));
+                    g.drawLine(lastX, lastY, px, py, lw);
+                    if (coreSheen)
+                    {
+                        g.setColour(shC.withAlpha(alpha * sheenMul));
+                        g.drawLine(lastX, lastY, px, py, juce::jmax(0.55f, lw * 0.36f));
+                    }
                 }
-                else if (glassSoft)
-                {
-                    g.setColour(solidC.withAlpha(alpha * 0.16f));
-                    g.drawLine(lastX, lastY, px, py, lw * 1.65f);
-                }
-                g.setColour(solidC.withAlpha(alpha));
-                g.drawLine(lastX, lastY, px, py, lw);
-                if (coreSheen)
-                {
-                    g.setColour(sheenCol.withAlpha(alpha * sheenMul));
-                    g.drawLine(lastX, lastY, px, py, juce::jmax(0.55f, lw * 0.36f));
-                }
+                lastX = px; lastY = py; haveLast = true;
             }
-            lastX = px; lastY = py; haveLast = true;
+        };
+
+        if (useBand)
+        {
+            const int bandStride = juce::jmax (stride, N / juce::jmax (64, targetPoints / 2));
+            drawTrace (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f), false, bandStride);
+            drawTrace (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f), false, bandStride);
+            drawTrace (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f), false, bandStride);
+        }
+        else
+        {
+            drawTrace (oscL.getRawDataPointer(), oscR.getRawDataPointer(), solidC, useRadial, stride);
         }
         return;
     }
@@ -1751,19 +1888,11 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
     const float pinOff   = hs * 0.18f;
     const bool needPin   = (crtHalo && snapSize >= 2.0f) || chromePin || (neonHalo && gonioSize >= 2.0f);
 
-    const bool useBand   = gonioBandActive() && (int) lowL.size() == N;
-    const bool useRadial = (! useBand) && gonioGradientActive();
-
-    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> radialLut;
-    std::array<juce::Colour, PinkXP::Craft::kRadialScatterLutSize> pinLut;
-    if (useRadial)
+    std::array<juce::Colour, y2k::palette::kRadialLutSize> pinLut;
+    if (useRadial && needPin)
     {
-        PinkXP::Craft::buildRadialScatterLut (radialLut, 1.0f);
-        if (needPin)
-        {
-            for (int k = 0; k < PinkXP::Craft::kRadialScatterLutSize; ++k)
-                pinLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], 0.58f);
-        }
+        for (int k = 0; k < y2k::palette::kRadialLutSize; ++k)
+            pinLut[(size_t) k] = PinkXP::Craft::adaptiveNeonCore (radialLut[(size_t) k], 0.58f);
     }
 
     auto drawDotCloud = [&] (const float* srcL, const float* srcR,
@@ -1792,8 +1921,8 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
             {
                 const float dist  = std::hypot (px - cx, py - cy);
                 const float normR = (R > 1.0e-3f) ? juce::jlimit (0.0f, 1.0f, dist / R) : 0.0f;
-                const int lutIdx  = juce::jlimit (0, PinkXP::Craft::kRadialScatterLutSize - 1,
-                                                  juce::roundToInt (normR * (float) (PinkXP::Craft::kRadialScatterLutSize - 1)));
+                const int lutIdx  = juce::jlimit (0, y2k::palette::kRadialLutSize - 1,
+                                                  juce::roundToInt (normR * (float) (y2k::palette::kRadialLutSize - 1)));
                 dotC = radialLut[(size_t) lutIdx];
                 if (needPin)
                     pinC = pinLut[(size_t) lutIdx];
@@ -1857,14 +1986,10 @@ void PhaseModule::drawGonio(juce::Graphics& g, juce::Rectangle<int> area) const
 
     if (useBand)
     {
-        const auto bandCol = [] (const y2k::bands::Rgb& c)
-        {
-            return juce::Colour::fromFloatRGBA (c.r, c.g, c.b, 1.0f);
-        };
         const int bandStride = juce::jmax (1, N / juce::jmax (64, inner.getWidth()));
-        drawDotCloud (lowL.data(),  lowR.data(),  bandCol (y2k::bands::kLowRgb),  false, bandStride);
-        drawDotCloud (midL.data(),  midR.data(),  bandCol (y2k::bands::kMidRgb),  false, bandStride);
-        drawDotCloud (highL.data(), highR.data(), bandCol (y2k::bands::kHighRgb), false, bandStride);
+        drawDotCloud (lowL.data(),  lowR.data(),  y2k::palette::rgb24ToColour (bandLowRgb24,  1.0f), false, bandStride);
+        drawDotCloud (midL.data(),  midR.data(),  y2k::palette::rgb24ToColour (bandMidRgb24,  1.0f), false, bandStride);
+        drawDotCloud (highL.data(), highR.data(), y2k::palette::rgb24ToColour (bandHighRgb24, 1.0f), false, bandStride);
     }
     else
     {
@@ -2050,12 +2175,15 @@ void PhaseModule::drawWidthBar(juce::Graphics& g, juce::Rectangle<int> area) con
     if (innerBar.isEmpty()) return;
 
     const auto& tokens = PinkXP::getSkinTokens();
+    const bool forceDualBars = (scatterColor == y2k::palette::PaletteId::dualAccent);
+    const auto widthTopCol = y2k::palette::meterSecondaryOn (PinkXP::content, forceDualBars, PinkXP::chartRamp[6],
+                                                             y2k::palette::isDarkSurface (PinkXP::content) ? 2.8f : 2.3f);
 
     if (barStyle == BarStyle::solid)
     {
         const float fillW = (float) innerBar.getWidth() * juce::jlimit(0.0f, 1.0f, smoothedWidth);
         const float seg[4] = { 0.0f, 0.6f, 0.85f, 1.0f };
-        const juce::Colour cols[3] = { PinkXP::pink200, PinkXP::pink500, PinkXP::sel };
+        const juce::Colour cols[3] = { PinkXP::pink200, PinkXP::pink500, widthTopCol };
         const auto barF = innerBar.toFloat();
         for (int s = 0; s < 3; ++s)
         {
@@ -2088,7 +2216,7 @@ void PhaseModule::drawWidthBar(juce::Graphics& g, juce::Rectangle<int> area) con
             juce::Colour base;
             if (t < 0.6f)      base = PinkXP::pink200;
             else if (t < 0.85f) base = PinkXP::pink500;
-            else                base = PinkXP::sel;
+            else                base = widthTopCol;
             const bool lit = (i < litN);
             const float pulse = (lit && i == litN - 1) ? 0.45f : 0.0f;
             PinkXP::Craft::drawMeterCell(g, juce::Rectangle<int>(x, y, cellSize, h), base, lit, pulse);
@@ -2117,7 +2245,8 @@ void PhaseModule::drawBalanceBar(juce::Graphics& g, juce::Rectangle<int> area) c
     const auto& tokens = PinkXP::getSkinTokens();
     const int cx = innerBar.getCentreX();
     const float b = juce::jlimit(-1.0f, 1.0f, smoothedBalance);
-    const auto balRightCol = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::pink600, 2.3f);
+    const bool forceDualBars = (scatterColor == y2k::palette::PaletteId::dualAccent);
+    const auto balRightCol = y2k::palette::meterSecondaryOn (PinkXP::content, forceDualBars, PinkXP::pink600, 2.3f);
 
     if (barStyle == BarStyle::solid)
     {

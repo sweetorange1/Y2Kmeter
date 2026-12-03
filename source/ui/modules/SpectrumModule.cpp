@@ -2,6 +2,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 #include "source/analysis/AnalyserHub.h"
@@ -24,30 +25,70 @@ namespace
     constexpr int dbLabelColumnW = 20;  // 左侧 dB 刻度列宽
     constexpr int hzLabelRowH    = 16;  // 底部 Hz 刻度行高
 
-    struct WeightedColourStop
-    {
-        float        pos;
-        juce::Colour colour;
+    // Unified display-order roster for Spectrum ColorMap (preserves legacy ColorMap enum ints)
+    constexpr int kSpecColorMapCount = 11;
+    constexpr std::array<SpectrumModule::ColorMap, kSpecColorMapCount> kSpecColorMapRoster = {
+        SpectrumModule::ColorMap::theme,
+        SpectrumModule::ColorMap::dualAccent,
+        SpectrumModule::ColorMap::miniMeter,
+        SpectrumModule::ColorMap::heat,
+        SpectrumModule::ColorMap::magma,
+        SpectrumModule::ColorMap::inferno,
+        SpectrumModule::ColorMap::plasma,
+        SpectrumModule::ColorMap::ice,
+        SpectrumModule::ColorMap::viridis,
+        SpectrumModule::ColorMap::mono,
+        SpectrumModule::ColorMap::rainbow
     };
 
-    inline juce::Colour sampleWeightedStops (const WeightedColourStop* stops, int count, float t,
-                                             bool vividHueArc = false) noexcept
+    inline y2k::palette::PaletteId toPaletteId (SpectrumModule::ColorMap m) noexcept
     {
-        t = juce::jlimit (0.0f, 1.0f, t);
-        if (count <= 0) return juce::Colours::black;
-        if (count == 1 || t <= stops[0].pos) return stops[0].colour;
-        for (int i = 0; i + 1 < count; ++i)
+        switch (m)
         {
-            if (t <= stops[i + 1].pos)
-            {
-                const float span = juce::jmax (1.0e-5f, stops[i + 1].pos - stops[i].pos);
-                const float frac = juce::jlimit (0.0f, 1.0f, (t - stops[i].pos) / span);
-                return vividHueArc
-                           ? PinkXP::Craft::interpolateVivid (stops[i].colour, stops[i + 1].colour, frac)
-                           : PinkXP::interpolateOkLab (stops[i].colour, stops[i + 1].colour, frac);
-            }
+            case SpectrumModule::ColorMap::dualAccent: return y2k::palette::PaletteId::dualAccent;
+            case SpectrumModule::ColorMap::miniMeter:  return y2k::palette::PaletteId::miniMeter;
+            case SpectrumModule::ColorMap::heat:       return y2k::palette::PaletteId::heat;
+            case SpectrumModule::ColorMap::magma:      return y2k::palette::PaletteId::magma;
+            case SpectrumModule::ColorMap::inferno:    return y2k::palette::PaletteId::inferno;
+            case SpectrumModule::ColorMap::plasma:     return y2k::palette::PaletteId::plasma;
+            case SpectrumModule::ColorMap::ice:        return y2k::palette::PaletteId::ice;
+            case SpectrumModule::ColorMap::viridis:    return y2k::palette::PaletteId::viridis;
+            case SpectrumModule::ColorMap::mono:       return y2k::palette::PaletteId::mono;
+            case SpectrumModule::ColorMap::rainbow:    return y2k::palette::PaletteId::rainbow;
+            case SpectrumModule::ColorMap::theme:
+            default:                                   return y2k::palette::PaletteId::theme;
         }
-        return stops[count - 1].colour;
+    }
+
+    inline SpectrumModule::ColorMap fromPaletteId (y2k::palette::PaletteId p) noexcept
+    {
+        switch (p)
+        {
+            case y2k::palette::PaletteId::dualAccent: return SpectrumModule::ColorMap::dualAccent;
+            case y2k::palette::PaletteId::miniMeter:  return SpectrumModule::ColorMap::miniMeter;
+            case y2k::palette::PaletteId::heat:       return SpectrumModule::ColorMap::heat;
+            case y2k::palette::PaletteId::magma:      return SpectrumModule::ColorMap::magma;
+            case y2k::palette::PaletteId::inferno:    return SpectrumModule::ColorMap::inferno;
+            case y2k::palette::PaletteId::plasma:     return SpectrumModule::ColorMap::plasma;
+            case y2k::palette::PaletteId::ice:        return SpectrumModule::ColorMap::ice;
+            case y2k::palette::PaletteId::viridis:    return SpectrumModule::ColorMap::viridis;
+            case y2k::palette::PaletteId::mono:       return SpectrumModule::ColorMap::mono;
+            case y2k::palette::PaletteId::rainbow:    return SpectrumModule::ColorMap::rainbow;
+            default:                                  return SpectrumModule::ColorMap::theme;
+        }
+    }
+
+    inline int specColorMapToUiIndex (SpectrumModule::ColorMap m) noexcept
+    {
+        for (int i = 0; i < kSpecColorMapCount; ++i)
+            if (kSpecColorMapRoster[(size_t) i] == m)
+                return i;
+        return 0;
+    }
+
+    inline SpectrumModule::ColorMap specColorMapFromUiIndex (int idx) noexcept
+    {
+        return kSpecColorMapRoster[(size_t) juce::jlimit (0, kSpecColorMapCount - 1, idx)];
     }
 
     // 能量柱底部深度衰减色：
@@ -210,6 +251,7 @@ juce::ValueTree SpectrumModule::saveModuleSpecificState() const
                                                                                    : "log"), nullptr);
     s.setProperty("fillStyle",      (int) fillStyle, nullptr);
     s.setProperty("colorMap",       (int) colorMap, nullptr);
+    y2k::palette::savePaletteId (s, "paletteId", toPaletteId (colorMap));
     s.setProperty("energyContrast", (double) energyContrast, nullptr);
     s.setProperty("barBands",       (int) barBands, nullptr);
     s.setProperty("release",        (double) releaseScale, nullptr);
@@ -266,10 +308,15 @@ void SpectrumModule::restoreModuleSpecificState(const juce::ValueTree& state)
     else
         setFillStyle (FillStyle::energy);
 
-    if (state.hasProperty("colorMap"))
-        setColorMap ((ColorMap) juce::jlimit (0, 6, (int) state.getProperty("colorMap")));
-    else
-        setColorMap (ColorMap::theme);
+    {
+        y2k::palette::PaletteId pid = y2k::palette::PaletteId::theme;
+        if (y2k::palette::loadPaletteId (state, "paletteId", pid))
+            setColorMap (fromPaletteId (pid));
+        else if (state.hasProperty("colorMap"))
+            setColorMap ((ColorMap) juce::jlimit (0, 10, (int) state.getProperty("colorMap")));
+        else
+            setColorMap (ColorMap::theme);
+    }
     if (state.hasProperty("energyContrast"))
         setEnergyContrast ((float) (double) state.getProperty("energyContrast"));
     if (state.hasProperty("barBands"))
@@ -347,16 +394,11 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
         "LED: segmented retro LED brick stacks. Mirror: symmetrical vertical energy mirror.")
         .in ("Style"));
     out.push_back (ParamDef::choice ("colorMap", "Color map",
-        { "Theme", "MiniMeter", "Magma", "Inferno", "Plasma", "Ice", "Rainbow" },
-        "Color palette used for Energy, Bars, LED and Mirror modes. "
-        "MiniMeter matches the deep-indigo to blazing neon-magenta energy curtain.")
-        .in ("Style").when ([this]
-        {
-            return fillStyle == FillStyle::energy
-                || fillStyle == FillStyle::bars
-                || fillStyle == FillStyle::led
-                || fillStyle == FillStyle::mirror;
-        }));
+        { "Theme", "Dual Accent", "MiniMeter", "Heat", "Magma",
+          "Inferno", "Plasma", "Ice", "Viridis", "Mono", "Rainbow" },
+        "Unified colour palette for all display modes. Theme follows your active Y2K theme; "
+        "Dual Accent clashes Primary & Accent 2 across fill, curves, bars and peaks.")
+        .in ("Style"));
     out.push_back (ParamDef::slider ("energyContrast", "Energy contrast", 0.5, 2.5, 0.1, {},
         "Shapes how sharply high-energy peaks stand out from quiet valleys in Energy and Mirror modes.")
         .in ("Style").when ([this]
@@ -440,7 +482,7 @@ void SpectrumModule::buildParamDefs (std::vector<ParamDef>& out) const
 double SpectrumModule::getParamValue (const juce::String& id) const
 {
     if (id == "fillStyle")      return (double) (int) fillStyle;
-    if (id == "colorMap")       return (double) (int) colorMap;
+    if (id == "colorMap")       return (double) specColorMapToUiIndex (colorMap);
     if (id == "energyContrast") return (double) energyContrast;
     if (id == "barBands")       return (double) (int) barBands;
     if (id == "peakHold")       return peakHoldEnabled ? 1.0 : 0.0;
@@ -462,7 +504,7 @@ double SpectrumModule::getParamValue (const juce::String& id) const
 void SpectrumModule::setParamValue (const juce::String& id, double v)
 {
     if      (id == "fillStyle")      setFillStyle ((FillStyle) juce::jlimit (0, 6, juce::roundToInt (v)));
-    else if (id == "colorMap")       setColorMap ((ColorMap) juce::jlimit (0, 6, juce::roundToInt (v)));
+    else if (id == "colorMap")       setColorMap (specColorMapFromUiIndex (juce::roundToInt (v)));
     else if (id == "energyContrast") setEnergyContrast ((float) v);
     else if (id == "barBands")       setBarBands ((BarBands) juce::jlimit (0, 3, juce::roundToInt (v)));
     else if (id == "peakHold")       setPeakHoldEnabled (v >= 0.5);
@@ -1484,134 +1526,14 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
 void SpectrumModule::ensureEnergyLut() const
 {
     const auto themeKey = computeThemeColourKey();
+    const bool themeDep = (colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent);
     if (energyLutValid_
         && energyLutMap_ == colorMap
-        && (colorMap != ColorMap::theme || energyLutThemeKey_ == themeKey))
+        && (! themeDep || energyLutThemeKey_ == themeKey))
         return;
 
     const bool lightThemeCanvas = (PinkXP::content.getPerceivedBrightness() > 0.55f);
-
-    auto evalColour = [&] (float t) -> juce::Colour
-    {
-        t = juce::jlimit (0.0f, 1.0f, t);
-        switch (colorMap)
-        {
-            case ColorMap::miniMeter:
-            {
-                // 还原 MiniMeter 垂直频谱光幕：暗夜靛黑 → 深紫罗兰 → 浓郁紫红 → 炽烈霓虹品红 → 炽白粉光顶
-                const WeightedColourStop stops[7] = {
-                    { 0.00f, juce::Colour (0xff070112) },
-                    { 0.20f, juce::Colour (0xff200338) },
-                    { 0.42f, juce::Colour (0xff5f0375) },
-                    { 0.62f, juce::Colour (0xffba008d) },
-                    { 0.78f, juce::Colour (0xffff0096) },
-                    { 0.92f, juce::Colour (0xffff42bc) },
-                    { 1.00f, juce::Colour (0xffffaae6) },
-                };
-                return sampleWeightedStops (stops, 7, t);
-            }
-            case ColorMap::magma:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff05040d) },
-                    { 0.26f, juce::Colour (0xff3b0f70) },
-                    { 0.54f, juce::Colour (0xffb63679) },
-                    { 0.80f, juce::Colour (0xfffb8861) },
-                    { 1.00f, juce::Colour (0xfffcfdbf) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::inferno:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff04030c) },
-                    { 0.26f, juce::Colour (0xff420a68) },
-                    { 0.54f, juce::Colour (0xffbc3754) },
-                    { 0.80f, juce::Colour (0xfff98e09) },
-                    { 1.00f, juce::Colour (0xfffcffa4) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::plasma:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff0d0887) },
-                    { 0.26f, juce::Colour (0xff6a00a8) },
-                    { 0.54f, juce::Colour (0xffcb4679) },
-                    { 0.80f, juce::Colour (0xfff89540) },
-                    { 1.00f, juce::Colour (0xfff0f921) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::ice:
-            {
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, juce::Colour (0xff030816) },
-                    { 0.26f, juce::Colour (0xff0d2f6b) },
-                    { 0.54f, juce::Colour (0xff1888c8) },
-                    { 0.80f, juce::Colour (0xff6be2f8) },
-                    { 1.00f, juce::Colour (0xfff2fcff) },
-                };
-                return sampleWeightedStops (stops, 5, t);
-            }
-            case ColorMap::rainbow:
-            {
-                const WeightedColourStop stops[7] = {
-                    { 0.00f, juce::Colour (0xff080418) },
-                    { 0.18f, juce::Colour (0xff271680) },
-                    { 0.36f, juce::Colour (0xff0e6bd6) },
-                    { 0.54f, juce::Colour (0xff06c4b0) },
-                    { 0.72f, juce::Colour (0xff6be846) },
-                    { 0.86f, juce::Colour (0xffffcc24) },
-                    { 1.00f, juce::Colour (0xffff3888) },
-                };
-                return sampleWeightedStops (stops, 7, t);
-            }
-            case ColorMap::theme:
-            default:
-            {
-                const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
-                if (lightThemeCanvas)
-                {
-                    // 浅底能量幕：低能极清透粉彩融入画布 → 中能纯净鲜明主色 → 高能绕过灰心亮出撞色高光
-                    const auto topPeak = hasSec
-                                             ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.2f)
-                                             : PinkXP::chartRamp[6];
-                    const WeightedColourStop stops[5] = {
-                        { 0.00f, PinkXP::content.interpolatedWith (PinkXP::chartRamp[1], 0.48f) },
-                        { 0.28f, PinkXP::chartRamp[2] },
-                        { 0.56f, PinkXP::chartRamp[3] },
-                        { 0.80f, PinkXP::chartRamp[5] },
-                        { 1.00f, topPeak },
-                    };
-                    return sampleWeightedStops (stops, 5, t, hasSec);
-                }
-                if (hasSec)
-                {
-                    const auto darkTopBase = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
-                    const WeightedColourStop stops[5] = {
-                        { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
-                        { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
-                        { 0.56f, PinkXP::chartRamp[5] },
-                        { 0.80f, PinkXP::chartRamp[6] },
-                        { 1.00f, PinkXP::Craft::adaptiveNeonCore (darkTopBase, 0.28f) },
-                    };
-                    return sampleWeightedStops (stops, 5, t, true);
-                }
-                const WeightedColourStop stops[5] = {
-                    { 0.00f, PinkXP::interpolateOkLab (juce::Colour (0xff07050c), PinkXP::content, 0.45f) },
-                    { 0.26f, PinkXP::interpolateOkLab (PinkXP::content, PinkXP::chartRamp[3], 0.62f) },
-                    { 0.56f, PinkXP::chartRamp[5] },
-                    { 0.82f, PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::sel, 0.55f) },
-                    { 1.00f, PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.30f) },
-                };
-                return sampleWeightedStops (stops, 5, t, false);
-            }
-        }
-    };
-
-    for (int i = 0; i < 256; ++i)
-        energyLut_[(size_t) i] = evalColour ((float) i / 255.0f);
+    energyLut_ = y2k::palette::getPaletteLut (toPaletteId (colorMap), lightThemeCanvas);
 
     energyLutMap_      = colorMap;
     energyLutThemeKey_ = themeKey;
@@ -1626,30 +1548,13 @@ juce::Colour SpectrumModule::sampleEnergyPalette (float t) const noexcept
 
 juce::Colour SpectrumModule::energyContourColour (bool darkCanvas) const noexcept
 {
-    if (colorMap == ColorMap::theme)
-    {
-        return darkCanvas
-                   ? PinkXP::Craft::adaptiveNeonCore (PinkXP::chartRamp[6], 0.46f)
-                   : PinkXP::Craft::readableAccentOn (PinkXP::chartRamp[5], PinkXP::content, 3.0f);
-    }
-
-    switch (colorMap)
-    {
-        case ColorMap::magma:
-        case ColorMap::inferno: return juce::Colour (0xfffef2cf);
-        case ColorMap::plasma:  return juce::Colour (0xfff5f8ca);
-        case ColorMap::ice:     return juce::Colour (0xffe8faff);
-        case ColorMap::rainbow: return juce::Colour (0xfff0f4ff);
-        case ColorMap::miniMeter:
-        default:                return juce::Colour (0xffd2e0fc);   // MiniMeter 标志性冷冰白轮廓线
-    }
+    return y2k::palette::contourColourFor (toPaletteId (colorMap), darkCanvas);
 }
 
 juce::Colour SpectrumModule::energySecondaryColour (bool darkCanvas) const noexcept
 {
-    if (darkCanvas)
-        return juce::Colour (0xff9aa8c7).withAlpha (0.78f);
-    return PinkXP::ink.withAlpha (0.58f);
+    return y2k::palette::secondaryTraceColourFor (toPaletteId (colorMap), darkCanvas, PinkXP::content)
+               .withAlpha (darkCanvas ? 0.84f : 0.78f);
 }
 
 void SpectrumModule::buildSubdividedCurve (const std::vector<float>& dbVals,
@@ -1963,8 +1868,7 @@ void SpectrumModule::buildGlSnapshot()
     const float energyTopA    = greenBackdrop ? 1.0f : juce::jlimit (0.0f, 1.0f, 0.92f * tokens.areaFillAlphaScale);
     const float energyBotA    = greenBackdrop ? 1.0f : juce::jlimit (0.0f, 1.0f, 0.84f * tokens.areaFillAlphaScale);
 
-    if (isEnergyMode || isMirrorMode || isBandMode)
-        ensureEnergyLut();
+    ensureEnergyLut();
 
     // 仅在需要曲线路径时细分主曲线
     if (! isBandMode)
@@ -2104,7 +2008,7 @@ void SpectrumModule::buildGlSnapshot()
     {
         const auto contourCol = ghostTint (energyContourColour (darkCanvas), PinkXP::sel);
         const float coreW     = rawMode ? 1.30f : 1.64f;
-        if (darkCanvas || colorMap == ColorMap::theme)
+        if (darkCanvas || colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent)
         {
             // Pixel XP：零柔焦雾；Neon/CRT：由 appendStyledPolyline 自动叠加辉光底带（绿幕下抑止外晕防绿边）
             if (! rawMode && tokens.antiAliasStrokes && ! tokens.strokeGlowPass && ! greenBackdrop)
@@ -2274,9 +2178,10 @@ void SpectrumModule::buildGlSnapshot()
                     const float pkNorm = juce::jlimit (0.0f, 1.0f, (yBot - pyPk) / spanH);
                     const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
                                                                   energyContourColour (darkCanvas), 0.50f);
-                    const bool useSecPk = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-                    const auto pkBase   = useSecPk ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPk, 2.3f) : monoPk;
-                    const auto pkCol    = ghostTint (pkBase, useSecPk ? PinkXP::accent2 : PinkXP::sel);
+                    const bool forceDual = (colorMap == ColorMap::dualAccent);
+                    const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
+                    const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                    const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                     appendStyledBarCell (snap->vertices, { bx, pyPk, bw, 2.0f }, pkCol, true,
                                          tokens.peakCapGlow ? 0.70f : 0.25f);
                 }
@@ -2342,9 +2247,10 @@ void SpectrumModule::buildGlSnapshot()
                         {
                             const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
                                                                           energyContourColour (darkCanvas), 0.55f);
-                            const bool useSecPk = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-                            const auto pkBase   = useSecPk ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPk, 2.3f) : monoPk;
-                            const auto pkCol    = ghostTint (pkBase, useSecPk ? PinkXP::accent2 : PinkXP::sel);
+                            const bool forceDual = (colorMap == ColorMap::dualAccent);
+                            const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
+                            const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                            const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                             appendStyledBarCell (snap->vertices, { bx, pkTop, brickW, segH }, pkCol, true,
                                                  tokens.peakCapGlow ? 0.75f : 0.35f);
                         }
@@ -2357,10 +2263,26 @@ void SpectrumModule::buildGlSnapshot()
     {
         const float fillBaseA = isGlowMode ? 0.38f : 0.25f;
         const float fillA     = greenBackdrop ? fillBaseA : juce::jlimit (0.0f, 1.0f, fillBaseA * tokens.areaFillAlphaScale);
-        const auto fillC = ghostTint (PinkXP::chartRamp[3].withAlpha (fillA),
-                                      PinkXP::sel.withAlpha (isGlowMode ? 0.32f : 0.22f));
+        const bool  customPal = (colorMap != ColorMap::theme);
+        const auto  fillC     = ghostTint ((customPal ? sampleEnergyPalette (0.58f) : PinkXP::chartRamp[3]).withAlpha (fillA),
+                                           PinkXP::sel.withAlpha (isGlowMode ? 0.32f : 0.22f));
         snap->vertices.reserve (snap->vertices.size() + (size_t) (M - 1) * 36);
-        if (isGlass && ! greenBackdrop)
+        if (customPal)
+        {
+            const auto fillTop = ghostTint (
+                sampleEnergyPalette (0.88f).withAlpha (juce::jlimit (0.0f, 0.92f, fillA * (isGlowMode ? 1.38f : 1.28f))),
+                PinkXP::sel.withAlpha (0.36f));
+            const auto fillBot = ghostTint (
+                sampleEnergyPalette (0.28f).withAlpha (juce::jlimit (0.0f, 0.90f, fillA * 0.42f)),
+                PinkXP::sel.withAlpha (0.14f));
+            for (int i = 0; i + 1 < M; ++i)
+                appendGradientQuad (snap->vertices,
+                                    subX_[(size_t) i],     subY_[(size_t) i],     fillTop,
+                                    subX_[(size_t) i + 1], subY_[(size_t) i + 1], fillTop,
+                                    subX_[(size_t) i],     yBot,                  fillBot,
+                                    subX_[(size_t) i + 1], yBot,                  fillBot);
+        }
+        else if (isGlass && ! greenBackdrop)
         {
             const auto fillTop = ghostTint (
                 PinkXP::chartRamp[4].interpolatedWith (juce::Colours::white, 0.22f)
@@ -2420,14 +2342,13 @@ void SpectrumModule::buildGlSnapshot()
             }
             else
             {
+                const auto secCol = y2k::palette::secondaryTraceColourFor (toPaletteId (colorMap), darkCanvas, PinkXP::content);
                 if (! rawMode && tokens.antiAliasStrokes && ! tokens.strokeGlowPass && ! greenBackdrop)
                     appendPlainRibbon (subX2_, subY2_, 1.4f,
-                                       ghostTint (PinkXP::chartRamp[4].withAlpha (0.34f),
+                                       ghostTint (secCol.withAlpha (0.34f),
                                                   PinkXP::sel.withAlpha (0.34f)));
-                const auto secondaryCore =
-                    PinkXP::interpolateOkLab (PinkXP::chartRamp[5], PinkXP::ink, 0.22f).withAlpha (0.88f);
                 appendStyledCurve (subX2_, subY2_, rawMode ? 1.4f : 1.7f,
-                                   ghostTint (secondaryCore,
+                                   ghostTint (secCol.withAlpha (0.90f),
                                               PinkXP::sel.withAlpha (0.85f)));
             }
         }
@@ -2453,6 +2374,12 @@ void SpectrumModule::buildGlSnapshot()
     else if (! isBandMode && M > 1)
     {
         const bool noFill = ! wantsFill;
+        const bool customPal = (colorMap != ColorMap::theme);
+        const auto glowColBase = customPal ? sampleEnergyPalette (0.68f) : PinkXP::chartRamp[5];
+        const auto mainColBase = customPal ? (colorMap == ColorMap::dualAccent
+                                                  ? y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.6f)
+                                                  : sampleEnergyPalette (0.84f))
+                                           : PinkXP::chartRamp[6];
         if (! rawMode && ! greenBackdrop && (isGlowMode || (tokens.antiAliasStrokes && ! tokens.strokeGlowPass)))
         {
             float glowHalf  = noFill ? 1.8f
@@ -2461,12 +2388,12 @@ void SpectrumModule::buildGlSnapshot()
                                      : (curveMode == CurveMode::semi ? 0.26f : 0.35f);
             if (isGlowMode) { glowHalf *= 1.75f; glowAlpha = 0.52f; }
             appendPlainRibbon (subX_, subY_, glowHalf,
-                               ghostTint (PinkXP::chartRamp[5].withAlpha (glowAlpha),
+                               ghostTint (glowColBase.withAlpha (glowAlpha),
                                           PinkXP::sel.withAlpha (0.60f)));
         }
         const float coreW = rawMode ? (noFill ? 1.4f : 1.1f)
                                     : (noFill ? 1.9f : (isGlowMode ? 1.8f : 1.4f));
-        const auto mainCurveCol = ghostTint (PinkXP::chartRamp[6], PinkXP::sel);
+        const auto mainCurveCol = ghostTint (mainColBase, PinkXP::sel);
         appendStyledCurve (subX_, subY_, coreW, mainCurveCol);
         appendChromeCrestGlint (subX_, subY_, mainCurveCol, darkCanvas ? 0.58f : 0.44f);
     }
@@ -2482,9 +2409,10 @@ void SpectrumModule::buildGlSnapshot()
             const auto monoDashC = ((isEnergyMode || isMirrorMode) && darkCanvas)
                                        ? energyContourColour (true).withAlpha (0.70f)
                                        : PinkXP::ink.withAlpha (0.75f);
-            const bool useSecDash = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+            const bool forceDual  = (colorMap == ColorMap::dualAccent);
+            const bool useSecDash = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
             const auto dashC      = useSecDash
-                                        ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoDashC, 2.7f)
+                                        ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoDashC, 2.7f)
                                               .withAlpha (darkCanvas ? 0.88f : 0.86f)
                                         : monoDashC;
             if (isMirrorMode)
@@ -2510,12 +2438,12 @@ void SpectrumModule::buildGlSnapshot()
     if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
     {
         const float yBotF = (float) inner.getBottom();
-        const bool useSecSharp = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+        const bool forceDual   = (colorMap == ColorMap::dualAccent);
+        const bool useSecSharp = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
         const auto sharpHiCol  = useSecSharp
-                                     ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.5f)
-                                     : PinkXP::sel;
-        // 双色主题下 Sharper 低强度端取自 sharpHiCol 自身清浅版本，严禁绿 pink200 与粉 sharpHiCol 混成灰棕竖线
-        const auto sharpLoCol  = useSecSharp
+                                     ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.5f)
+                                     : (colorMap != ColorMap::theme ? sampleEnergyPalette (0.94f) : PinkXP::sel);
+        const auto sharpLoCol  = (useSecSharp || colorMap != ColorMap::theme)
                                      ? PinkXP::content.interpolatedWith (sharpHiCol, darkCanvas ? 0.45f : 0.34f)
                                      : PinkXP::pink200;
         for (const auto& l : sharpLines)
@@ -2930,8 +2858,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     const float energyTopA    = greenBackdrop ? 1.0f : juce::jlimit (0.0f, 1.0f, 0.92f * tokens.areaFillAlphaScale);
     const float energyBotA    = greenBackdrop ? 1.0f : juce::jlimit (0.0f, 1.0f, 0.84f * tokens.areaFillAlphaScale);
 
-    if (isEnergyMode || isMirrorMode || isBandMode)
-        ensureEnergyLut();
+    ensureEnergyLut();
 
     auto strokeChromeCrestGlintCpu = [&] (const juce::Path& p, juce::Colour baseCol, float alpha)
     {
@@ -2949,7 +2876,7 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     {
         const auto contourCol = ghostTint (energyContourColour (darkCanvas), PinkXP::sel);
         const float coreW     = rawMode ? 1.30f : 1.65f;
-        if (darkCanvas || colorMap == ColorMap::theme)
+        if (darkCanvas || colorMap == ColorMap::theme || colorMap == ColorMap::dualAccent)
         {
             if (! rawMode && tokens.antiAliasStrokes && ! tokens.strokeGlowPass && ! greenBackdrop)
             {
@@ -3157,9 +3084,10 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                     const float pkNorm = juce::jlimit (0.0f, 1.0f, (yBot - pyPk) / spanH);
                     const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
                                                                   energyContourColour (darkCanvas), 0.50f);
-                    const bool useSecPk = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-                    const auto pkBase   = useSecPk ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPk, 2.3f) : monoPk;
-                    const auto pkCol    = ghostTint (pkBase, useSecPk ? PinkXP::accent2 : PinkXP::sel);
+                    const bool forceDual = (colorMap == ColorMap::dualAccent);
+                    const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
+                    const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                    const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                     PinkXP::Craft::drawMeterCell (g, juce::Rectangle<float> (bx, pyPk, bw, 2.0f), pkCol, true,
                                                   tokens.peakCapGlow ? 0.70f : 0.25f);
                 }
@@ -3222,9 +3150,10 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                         {
                             const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
                                                                           energyContourColour (darkCanvas), 0.55f);
-                            const bool useSecPk = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
-                            const auto pkBase   = useSecPk ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoPk, 2.3f) : monoPk;
-                            const auto pkCol    = ghostTint (pkBase, useSecPk ? PinkXP::accent2 : PinkXP::sel);
+                            const bool forceDual = (colorMap == ColorMap::dualAccent);
+                            const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
+                            const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                            const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                             PinkXP::Craft::drawMeterCell (g, juce::Rectangle<float> (bx, pkTop, brickW, segH), pkCol, true,
                                                           tokens.peakCapGlow ? 0.75f : 0.35f);
                         }
@@ -3239,9 +3168,20 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
         buildSmoothPath (fillPath, curvePts, /*closeToBottom*/ true);
         const float fillBaseA = isGlowMode ? 0.38f : 0.25f;
         const float fillA     = greenBackdrop ? fillBaseA : juce::jlimit (0.0f, 1.0f, fillBaseA * tokens.areaFillAlphaScale);
-        const auto fillC = ghostTint (PinkXP::chartRamp[3].withAlpha (fillA),
-                                      PinkXP::sel.withAlpha (isGlowMode ? 0.32f : 0.22f));
-        if (isGlass && ! greenBackdrop)
+        const bool  customPal = (colorMap != ColorMap::theme);
+        const auto  fillC     = ghostTint ((customPal ? sampleEnergyPalette (0.58f) : PinkXP::chartRamp[3]).withAlpha (fillA),
+                                           PinkXP::sel.withAlpha (isGlowMode ? 0.32f : 0.22f));
+        if (customPal)
+        {
+            const auto fillTop = ghostTint (
+                sampleEnergyPalette (0.88f).withAlpha (juce::jlimit (0.0f, 0.92f, fillA * (isGlowMode ? 1.38f : 1.28f))),
+                PinkXP::sel.withAlpha (0.36f));
+            const auto fillBot = ghostTint (
+                sampleEnergyPalette (0.28f).withAlpha (juce::jlimit (0.0f, 0.90f, fillA * 0.42f)),
+                PinkXP::sel.withAlpha (0.14f));
+            g.setGradientFill (juce::ColourGradient::vertical (fillTop, yTop, fillBot, yBot));
+        }
+        else if (isGlass && ! greenBackdrop)
         {
             const auto fillTop = ghostTint (
                 PinkXP::chartRamp[4].interpolatedWith (juce::Colours::white, 0.22f)
@@ -3301,16 +3241,16 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
         {
             secondaryPath.clear();
             buildSmoothPath (secondaryPath, secondaryPts, /*closeToBottom*/ false);
+            const auto secCol = y2k::palette::secondaryTraceColourFor (toPaletteId (colorMap), darkCanvas, PinkXP::content);
             if (! rawMode && tokens.antiAliasStrokes && ! tokens.strokeGlowPass && ! greenBackdrop)
             {
-                g.setColour (ghostTint (PinkXP::chartRamp[4].withAlpha (0.34f),
+                g.setColour (ghostTint (secCol.withAlpha (0.34f),
                                         PinkXP::sel.withAlpha (0.34f)));
                 g.strokePath (secondaryPath, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved,
                                                                    juce::PathStrokeType::rounded));
             }
             PinkXP::Craft::drawStyledStroke (g, secondaryPath,
-                                             ghostTint (PinkXP::interpolateOkLab (PinkXP::chartRamp[5], PinkXP::ink, 0.22f)
-                                                            .withAlpha (0.88f),
+                                             ghostTint (secCol.withAlpha (0.90f),
                                                         PinkXP::sel.withAlpha (0.88f)),
                                              rawMode ? 1.4f : 1.7f);
         }
@@ -3351,6 +3291,12 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     else if (! isBandMode)
     {
         const bool noFillCpu = ! wantsFill;
+        const bool customPal = (colorMap != ColorMap::theme);
+        const auto glowColBase = customPal ? sampleEnergyPalette (0.68f) : PinkXP::chartRamp[5];
+        const auto mainColBase = customPal ? (colorMap == ColorMap::dualAccent
+                                                  ? y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.6f)
+                                                  : sampleEnergyPalette (0.84f))
+                                           : PinkXP::chartRamp[6];
         curvePath.clear();
         buildSmoothPath (curvePath, curvePts, /*closeToBottom*/ false);
         if (! rawMode && ! greenBackdrop && (isGlowMode || (tokens.antiAliasStrokes && ! tokens.strokeGlowPass)))
@@ -3359,14 +3305,14 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                                     : ((curveMode == CurveMode::semi) ? 2.1f : 3.0f);
             float glowA = noFillCpu ? 0.42f : 0.32f;
             if (isGlowMode) { glowW *= 1.75f; glowA = 0.52f; }
-            g.setColour (ghostTint (PinkXP::chartRamp[5].withAlpha (glowA),
+            g.setColour (ghostTint (glowColBase.withAlpha (glowA),
                                     PinkXP::sel.withAlpha (0.60f)));
             g.strokePath (curvePath, juce::PathStrokeType (glowW, juce::PathStrokeType::curved,
                                                            juce::PathStrokeType::rounded));
         }
         const float coreW = rawMode ? (noFillCpu ? 1.4f : 1.1f)
                                     : (noFillCpu ? 1.9f : (isGlowMode ? 1.8f : 1.4f));
-        const auto mainCurveCol = ghostTint (PinkXP::chartRamp[6], PinkXP::sel);
+        const auto mainCurveCol = ghostTint (mainColBase, PinkXP::sel);
         PinkXP::Craft::drawStyledStroke (g, curvePath, mainCurveCol, coreW);
         strokeChromeCrestGlintCpu (curvePath, mainCurveCol, darkCanvas ? 0.58f : 0.44f);
     }
@@ -3378,9 +3324,10 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
         const auto monoDashC = ((isEnergyMode || isMirrorMode) && darkCanvas)
                                    ? energyContourColour (true).withAlpha (0.70f)
                                    : PinkXP::ink.withAlpha (0.75f);
-        const bool useSecDash = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+        const bool forceDual  = (colorMap == ColorMap::dualAccent);
+        const bool useSecDash = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
         const auto dashC      = useSecDash
-                                    ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, monoDashC, 2.7f)
+                                    ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoDashC, 2.7f)
                                           .withAlpha (darkCanvas ? 0.88f : 0.86f)
                                     : monoDashC;
         const float dashW = juce::jmax (1.0f, 1.2f * tokens.strokeWidthScale);
@@ -3446,12 +3393,12 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
     // 4) Sharper：重分配谱线（柱形图 / LED 砖柱模式下不显示锐化谱线）
     if (sharpEnabled && ! isBandMode && ! sharpLines.empty())
     {
-        const bool useSecSharp = (colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2();
+        const bool forceDual   = (colorMap == ColorMap::dualAccent);
+        const bool useSecSharp = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
         const auto sharpHiCol  = useSecSharp
-                                     ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.5f)
-                                     : PinkXP::sel;
-        // 双色主题下 Sharper 低强度端取自 sharpHiCol 自身清浅版本，严禁绿 pink200 与粉 sharpHiCol 混成灰棕竖线
-        const auto sharpLoCol  = useSecSharp
+                                     ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.5f)
+                                     : (colorMap != ColorMap::theme ? sampleEnergyPalette (0.94f) : PinkXP::sel);
+        const auto sharpLoCol  = (useSecSharp || colorMap != ColorMap::theme)
                                      ? PinkXP::content.interpolatedWith (sharpHiCol, darkCanvas ? 0.45f : 0.34f)
                                      : PinkXP::pink200;
         for (const auto& l : sharpLines)

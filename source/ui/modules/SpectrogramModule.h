@@ -55,17 +55,19 @@ public:
     // 滚动方向：Left（默认）新数据从右侧进入；Up/Down 时间纵向、频率横向
     enum class Direction : int { Left = 0, Right = 1, Up = 2, Down = 3 };
 
-    // 颜色色谱（0..3 保持旧存档索引兼容；4..7 为新增专业感知均匀色谱）
+    // 颜色色谱（0..7 保持旧存档索引兼容；8..9 为新增统一色谱）
     enum class ColourScheme : int
     {
-        Theme   = 0,
-        Heat    = 1,
-        Grey    = 2,
-        Ice     = 3,
-        Magma   = 4,
-        Inferno = 5,
-        Plasma  = 6,
-        Viridis = 7
+        Theme      = 0,
+        Heat       = 1,
+        Grey       = 2,
+        Ice        = 3,
+        Magma      = 4,
+        Inferno    = 5,
+        Plasma     = 6,
+        Viridis    = 7,
+        DualAccent = 8,
+        MiniMeter  = 9
     };
 
     // 频率视野预设：全频 / 音乐主频 / 人声 / 低频重低音

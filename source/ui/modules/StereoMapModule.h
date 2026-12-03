@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <vector>
 #include "source/ui/GlDirectModule.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/analysis/FreqScale.h"
 
@@ -35,8 +36,8 @@ public:
 
     enum class VisualStyle
     {
-        curve = 0,    // 默认曲线（PAN 折线+点 / MONO 面积+线）
-        fill  = 1,    // 饱满带状填充
+        curve = 0,    // 默认曲线（PAN 与 MONO 均为干净折线 + 节点，无面积填充）
+        fill  = 1,    // 饱满带状填充（从基线到曲线的半透明带状填充 + 轮廓线）
         bars  = 2     // 分频段竖柱
     };
 
@@ -72,6 +73,7 @@ public:
     void setCancelScalePct (float pct);
     void setShowGrid    (bool on);
     void setShowLabels  (bool on);
+    void setColorMode   (y2k::palette::PaletteId mode);
 
     // 鼠标悬停标尺：绘图区内十字线 + 频率/纵轴坐标读数
     void mouseMove (const juce::MouseEvent& e) override;
@@ -149,6 +151,7 @@ private:
     float cancelFullScale   = 0.50f;   // MONO 满幅标定（0.20..1.00，默认 50%）
     bool  showGrid          = true;
     bool  showLabels        = true;
+    y2k::palette::PaletteId colorMode = y2k::palette::PaletteId::theme;
 
     // 鼠标悬停态（标尺）
     juce::Point<int> hoverPos;

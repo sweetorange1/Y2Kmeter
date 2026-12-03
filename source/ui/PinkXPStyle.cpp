@@ -4264,10 +4264,11 @@ namespace PinkXP
         btnFace  = t.btnFace;
 
         // 调色板重构扩展槽位（S3）：预设主题未填时回退到 pink 阶梯/占位色
-        accent2 = t.accent2.isTransparent() ? t.swatch : t.accent2;
-        danger  = t.danger.isTransparent()  ? sel : t.danger;
-        warn    = t.warn.isTransparent()    ? pink500 : t.warn;
-        ok      = t.ok.isTransparent()      ? pink200 : t.ok;
+        accent2     = t.accent2.isTransparent() ? t.swatch : t.accent2;
+        chartAnchor = t.swatch.isTransparent()  ? t.sel    : t.swatch;
+        danger      = t.danger.isTransparent()  ? sel      : t.danger;
+        warn        = t.warn.isTransparent()    ? pink500  : t.warn;
+        ok          = t.ok.isTransparent()      ? pink200  : t.ok;
 
         // 预设主题无 chartRamp 数据（默认透明）→ 回退 pink50..pink700 阶梯
         if (t.chartRamp[0].isTransparent())
