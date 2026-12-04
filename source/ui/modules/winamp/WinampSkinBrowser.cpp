@@ -366,6 +366,19 @@ public:
         searchBtn_.onClick = [this] { runSearch (searchBox_.getText()); };
         addAndMakeVisible (searchBtn_);
 
+        prepBtn (skinMaskBtn_, "Shaped Cutout");
+        skinMaskBtn_.setClickingTogglesState (true);
+        skinMaskBtn_.setToggleState (callbacks_.initialSkinMaskEnabled, juce::dontSendNotification);
+        skinMaskBtn_.setTooltip (y2k::tr ("Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
+        skinMaskBtn_.onClick = [this]
+        {
+            const bool enabled = skinMaskBtn_.getToggleState();
+            if (callbacks_.onSetSkinMaskEnabled)
+                callbacks_.onSetSkinMaskEnabled (enabled);
+            setStatus (y2k::tr (enabled ? "Shaped skin cutout: ON" : "Shaped skin cutout: OFF"));
+        };
+        addAndMakeVisible (skinMaskBtn_);
+
         // Quick curated Y2K / retro tag chips (all pure search keywords, zero i18n key collisions)
         static const char* kQuickTags[] = {
             "anime", "cyber", "pink", "y2k", "matrix", "gameboy", "goth", "win95", "sony", "pixel"
@@ -454,6 +467,12 @@ public:
             loadCurrentModePage();
     }
 
+    void setSkinMaskEnabled (bool enabled)
+    {
+        skinMaskBtn_.setToggleState (enabled, juce::dontSendNotification);
+        skinMaskBtn_.repaint();
+    }
+
     bool keyPressed (const juce::KeyPress& key) override
     {
         if (key == juce::KeyPress::escapeKey)
@@ -539,8 +558,10 @@ public:
         row1.removeFromRight (6);
         randomBtn_.setBounds (row1.removeFromRight (102));
 
-        // Row 2: Search input + Search button
+        // Row 2: Search input + Search button + Shaped Skin Cutout toggle
         auto row2 = b.removeFromTop (30).reduced (6, 2);
+        skinMaskBtn_.setBounds (row2.removeFromRight (126));
+        row2.removeFromRight (6);
         searchBtn_.setBounds (row2.removeFromRight (84));
         row2.removeFromRight (6);
         searchBox_.setBounds (row2);
@@ -590,6 +611,7 @@ private:
         const auto faceInk = PinkXP::readableInkOn (PinkXP::face);
         statusLabel_.setFont (PinkXP::getNoteFont (11.5f));
         statusLabel_.setColour (juce::Label::textColourId, faceInk);
+        skinMaskBtn_.setTooltip (y2k::tr ("Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
 
         // Repaint all children so PinkXPLookAndFeel picks up latest theme & skin
         for (int i = 0; i < getNumChildComponents(); ++i)
@@ -833,6 +855,7 @@ private:
 
     juce::TextEditor searchBox_;
     juce::TextButton searchBtn_;
+    juce::TextButton skinMaskBtn_;
     std::vector<std::unique_ptr<juce::TextButton>> tagButtons_;
 
     juce::Viewport   viewport_;
@@ -878,7 +901,7 @@ WinampSkinBrowserWindow::WinampSkinBrowserWindow (WinampSkinMuseumClient& shared
     auto* content = new BrowserContent (*this, client_, callbacks);
     setContentOwned (content, false);
 
-    const int w = 680;
+    const int w = 720;
     const int h = 560;
     auto& displays = juce::Desktop::getInstance().getDisplays();
     const auto* disp = ! anchorScreenBounds.isEmpty()
@@ -931,6 +954,12 @@ void WinampSkinBrowserWindow::refreshLocalTabIfActive()
 {
     if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
         c->refreshLocalTabIfActive();
+}
+
+void WinampSkinBrowserWindow::setSkinMaskEnabled (bool enabled)
+{
+    if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
+        c->setSkinMaskEnabled (enabled);
 }
 
 } // namespace y2k::winamp

@@ -44,6 +44,7 @@
 #include "source/ui/toys/GlToyRenderer.h"
 #include "source/ui/GlOpacityPass.h"
 #include "source/ui/WindowClickThrough.h"
+#include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/WindowsFullScreenGuard.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
@@ -1776,6 +1777,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
             // 先 false 再 true 绕过 JUCE setAlwaysOnTop 早退，确保新建 NSWindow 恢复置顶层级
             setAlwaysOnTop (false);
             setAlwaysOnTop (true);
+            if (module_.requiresAlwaysFloating())
+                y2k::maclifecycle::elevateWindowAboveFloating (getWindowHandle());
         }
         else
         {
@@ -2495,6 +2498,7 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
             wnd->detachHostedModule();
             wnd.reset();
             delete panel;
+            enforceAlwaysFloatingAboveMain();
             notifyFloatingWindowsChanged();
             return;
         }
@@ -2979,6 +2983,8 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
             }
         }
     }
+
+    enforceAlwaysFloatingAboveMain();
 
     // 同步工作区中是否存在嵌入态 Milkdrop：
     //   · 存在时立即启动后台线程预扫 9,921 个预设，与窗口创建 / WGL 初始化并行完成；
@@ -3967,6 +3973,27 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         toggleFloatingModuleFullScreen (panel);
     };
 
+    // 4.0) 永久脱离态窗口 Z 序守卫（确保 Winamp 无论主窗口是否开启置顶按钮都始终盖住主窗口）
+    alwaysAboveMainGuard_ = std::make_unique<y2k::winutil::AlwaysAboveMainZOrderGuard>();
+    alwaysAboveMainGuard_->setAlwaysAboveProvider ([this]() -> std::vector<void*>
+    {
+        std::vector<void*> out;
+        if (editorBeingDestructed)
+            return out;
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd != nullptr)
+            {
+                if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->requiresAlwaysFloating())
+                {
+                    if (void* h = wnd->getWindowHandle())
+                        out.push_back (h);
+                }
+            }
+        }
+        return out;
+    });
+
     // 4.0) 模块弹出请求 → 创建浮动窗口（仅 Standalone 模式）
     workspace->onModulePopOutRequested = [this](ModulePanel* panel,
                                                  juce::Rectangle<int> savedBounds)
@@ -4198,6 +4225,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         window->setAlwaysOnTop (true);        // native peer 已存在，置顶生效
         window->setVisible(true);             // ★ DocumentWindow ctor addToDesktop=false 时 isVisible=false，
                                               //    addToDesktop() 仅创建 peer 不保证 setVisible(true)
+        if (panel->requiresAlwaysFloating())
+            enforceAlwaysFloatingAboveMain();
         if (willUseFloatingGl)
             window->setGlHostVisible (true);
 
@@ -5008,6 +5037,10 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // 停止可能正在进行的拖出无缝续拖定时器，避免析构中途访问浮窗
     stopFloatingDragContinuation (false);
+
+    // 尽早解绑主窗口 Z 序子类化守卫，避免析构清理浮窗期间回调到悬垂状态
+    if (alwaysAboveMainGuard_ != nullptr)
+        alwaysAboveMainGuard_->detach();
 
     // -3) 先把所有浮动窗口里的模块 dock 回 workspace，并在停靠前后各存一次布局。
     //   关键：dock 前先清零 onLayoutChanged，防止 dockModule → notifyLayoutChanged
@@ -6914,6 +6947,8 @@ void Y2KmeterAudioProcessorEditor::parentHierarchyChanged()
 
     juce::AudioProcessorEditor::parentHierarchyChanged();
     syncTopLevelUndoKeyListener();
+    if (! isPluginHost && ! mainWindowHiddenInTray_)
+        enforceAlwaysFloatingAboveMain();
 }
 
 bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
@@ -7272,6 +7307,9 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
     // v1.8.3 → v2.8.2：L 闸门不再依赖顶层窗口 constrainer，因此不需要"上屏后补做"，
     //   只需在顶层窗口就绪后同步一次缩放手柄的可交互状态即可（幂等）。
     applyUserResizeGate();
+
+    if (! isPluginHost && ! mainWindowHiddenInTray_)
+        enforceAlwaysFloatingAboveMain();
 }
 
 // ==========================================================
@@ -7593,7 +7631,20 @@ void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
         }
     }
 
+    enforceAlwaysFloatingAboveMain();
     repaint (getTitleBarBounds());
+}
+
+void Y2KmeterAudioProcessorEditor::enforceAlwaysFloatingAboveMain()
+{
+    if (editorBeingDestructed || isPluginHost || alwaysAboveMainGuard_ == nullptr)
+        return;
+
+    void* mainHandle = nullptr;
+    if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+        mainHandle = top->getWindowHandle();
+
+    alwaysAboveMainGuard_->enforceNow (mainHandle);
 }
 
 void Y2KmeterAudioProcessorEditor::syncEditorChromeAlpha()

@@ -823,11 +823,15 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/UtilityTools.cpp
   source/ui/modules/ScreenColourSampler.h
   source/ui/modules/ScreenColourSampler.cpp
-  # Winamp 经典播放器模块（仅 Standalone 独立版开放：3 段经典界面 + 10 段 EQ + .wsz 联网换肤 + 网络电台流）
+  # Winamp 经典播放器模块（仅 Standalone 独立版开放：3 段经典界面 + 10 段 EQ + .wsz 联网换肤 + 歌单中心与全球电台）
   source/ui/modules/winamp/WinampRadioStream.h
   source/ui/modules/winamp/WinampRadioStream.cpp
   source/ui/modules/winamp/WinampAudioEngine.h
   source/ui/modules/winamp/WinampAudioEngine.cpp
+  source/ui/modules/winamp/WinampMediaSources.h
+  source/ui/modules/winamp/WinampMediaSources.cpp
+  source/ui/modules/winamp/WinampPlaylistHub.h
+  source/ui/modules/winamp/WinampPlaylistHub.cpp
   source/ui/modules/winamp/WinampDockLayout.h
   source/ui/modules/winamp/WinampDockLayout.cpp
   source/ui/modules/winamp/WinampSkin.h
@@ -859,6 +863,7 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/BackdropMenuWidgets.h
   source/ui/WindowClickThrough.h
   source/ui/WindowsFullScreenGuard.h
+  source/ui/AlwaysAboveMainGuard.h
   source/standalone/WasapiLoopbackCapture.h
   source/standalone/WasapiLoopbackCapture.cpp
   # 定向程序音频采集（Application Audio Capture）的目标枚举：

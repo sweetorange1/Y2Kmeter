@@ -29,6 +29,7 @@ void installFullScreenTransitionTracker();
 bool isWindowInFullScreenTransition (void* nativeViewHandle);
 void setWindowIgnoresMouseEvents (void* nativeViewHandle, bool ignore);
 void setWindowOpacity (void* nativeViewHandle, float opacity);
+void elevateWindowAboveFloating (void* nativeViewHandle);
 bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered);
 void unregisterGlobalClickThroughHotkey();
 #else
@@ -39,6 +40,7 @@ inline void installFullScreenTransitionTracker() {}
 inline bool isWindowInFullScreenTransition (void*) { return false; }
 inline void setWindowIgnoresMouseEvents (void*, bool) {}
 inline void setWindowOpacity (void*, float) {}
+inline void elevateWindowAboveFloating (void*) {}
 inline bool registerGlobalClickThroughHotkey (std::function<void()>) { return false; }
 inline void unregisterGlobalClickThroughHotkey() {}
 #endif

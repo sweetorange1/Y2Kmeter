@@ -20,6 +20,7 @@ class ToyDirector;       // Toybox 点击互动主管（完整定义在 source/u
 class Y2KTooltipWindow;  // 悬停提示窗口（完整定义在 source/ui/HoverHelp.h）
 namespace y2ktoy { class GlToyRenderer; }
 namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
+namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -294,6 +295,10 @@ public:
     //      强制先 false 再 true 推一次，确保系统层级真的切到 TOPMOST）
     //   · 重绘标题栏以刷新按钮按下/抬起外观
     void setAlwaysOnTopActive (bool shouldBeOnTop);
+
+    // 同步/校正所有永久脱离态模块（如 Winamp）的 OS 级 Z 序，保证无论主窗口是否开启置顶按钮，
+    // 永久脱离态窗口都始终盖住主窗口本体（且不抢主窗口焦点、不影响主窗口缩进托盘）。
+    void enforceAlwaysFloatingAboveMain();
 
     // 背景模式运行时控制 Editor OpenGLContext 摘挂（Standalone Transparent Overlay 需先摘除 GL，
     //   避免子 GL HWND 遮断 Win32 WS_EX_LAYERED 逐像素透明，使 GL 直渲染模块自动回退 CPU 路径）
@@ -1079,6 +1084,7 @@ private:
     juce::Point<int>                                   pendingPopOutScreenTopLeft_;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
+    std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;
 
     // 将当前所有浮动窗口的真实屏幕 bounds 同步到 ModuleWorkspace 的持久化状态。
     void syncFloatingWindowStatesToWorkspace();

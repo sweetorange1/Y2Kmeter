@@ -327,6 +327,19 @@ void setWindowOpacity (void* nativeViewHandle, float opacity)
     }
 }
 
+void elevateWindowAboveFloating (void* nativeViewHandle)
+{
+    @autoreleasepool
+    {
+        if (NSWindow* window = resolveNSWindow (nativeViewHandle))
+        {
+            const NSWindowLevel target = NSFloatingWindowLevel + 1;
+            if ([window level] < target)
+                [window setLevel: target];
+        }
+    }
+}
+
 bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered)
 {
     unregisterGlobalClickThroughHotkey();

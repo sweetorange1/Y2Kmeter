@@ -1115,6 +1115,8 @@ public:
                                                     true, PinkXP::getTransparentOpacity());
        #endif
         mainWindow->setVisible(true);
+        if (cachedEditor != nullptr)
+            cachedEditor->enforceAlwaysFloatingAboveMain();
         initialised_ = true;
         Y2K_DIAGC ("BOOT", "mainWindow visible (首帧 GL 渲染即将开始)");
 
@@ -1233,6 +1235,7 @@ public:
 
                     const bool savedChrome = s.getBoolValue("ui.chromeVisible", true);
                     cachedEditor->setChromeVisible(savedChrome);
+                    cachedEditor->enforceAlwaysFloatingAboveMain();
                 }
 
                #if JUCE_MAC
@@ -3217,6 +3220,8 @@ private:
        #endif
 
         mainWindow->toFront (true);
+        if (cachedEditor != nullptr)
+            cachedEditor->enforceAlwaysFloatingAboveMain();
     }
 
     void suspendAudioCaptureForTray()

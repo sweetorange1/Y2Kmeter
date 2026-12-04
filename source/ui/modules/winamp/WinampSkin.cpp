@@ -1562,6 +1562,7 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         if (errorOut != nullptr) *errorOut = "Archive does not contain main.bmp (not a Classic Winamp skin).";
         return nullptr;
     }
+    skin->hasCustomMain = true;
 
     loadSheet ({ "titlebar.bmp", "titlebar.png" }, skin->titlebarBmp);
     loadSheet ({ "cbuttons.bmp", "cbuttons.png" }, skin->cbuttonsBmp);
@@ -1585,8 +1586,11 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
     }
 
     loadSheet ({ "text.bmp",   "text.png"   }, skin->textBmp);
-    loadSheet ({ "eqmain.bmp", "eqmain.png" }, skin->eqmainBmp);
-    loadSheet ({ "pledit.bmp", "pledit.png" }, skin->pleditBmp);
+    const bool gotEq = loadSheet ({ "eqmain.bmp", "eqmain.png" }, skin->eqmainBmp);
+    skin->hasCustomEq = gotEq && skin->eqmainBmp.getWidth() >= 275 && skin->eqmainBmp.getHeight() >= 116;
+
+    const bool gotPl = loadSheet ({ "pledit.bmp", "pledit.png" }, skin->pleditBmp);
+    skin->hasCustomPlaylist = gotPl && skin->pleditBmp.getWidth() >= 275 && skin->pleditBmp.getHeight() >= 110;
 
     if (auto mb = readEntryBytes ("viscolor.txt"); mb.getSize() > 0)
         skin->visColors = parseVisColorText (mb.toString());

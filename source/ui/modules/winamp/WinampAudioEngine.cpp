@@ -691,6 +691,126 @@ int WinampAudioEngine::addStreamUrl (const juce::String& url, const juce::String
     return newIdx;
 }
 
+int WinampAudioEngine::addTracks (const std::vector<TrackEntry>& entries)
+{
+    int added = 0;
+    for (const auto& entry : entries)
+    {
+        if (entry.isStream())
+        {
+            if (! isHttpStreamUrl (entry.streamUrl))
+                continue;
+            playlist_.push_back (entry);
+            ++added;
+        }
+        else if (entry.file != juce::File())
+        {
+            if (entry.durationSec <= 0.0 && entry.file.existsAsFile())
+            {
+                auto probed = probeFileMetadata (entry.file);
+                if (entry.displayTitle.isNotEmpty())
+                    probed.displayTitle = entry.displayTitle;
+                playlist_.push_back (std::move (probed));
+            }
+            else
+            {
+                playlist_.push_back (entry);
+            }
+            ++added;
+        }
+    }
+
+    if (added > 0)
+    {
+        if (currentIndex_ < 0 && ! playlist_.empty())
+            currentIndex_ = 0;
+        rebuildShuffleOrder (currentIndex_);
+        notifyChanged();
+    }
+    return added;
+}
+
+void WinampAudioEngine::replacePlaylist (const std::vector<TrackEntry>& entries)
+{
+    stop();
+    transportSource_.setSource (nullptr);
+    readerSource_.reset();
+    radioSource_.stopStream();
+    activeIsStream_ = false;
+    if (muxSource_ != nullptr)
+        muxSource_->setUseRadio (false);
+
+    playlist_.clear();
+    shuffleOrder_.clear();
+    shuffleCursor_ = -1;
+    currentIndex_ = -1;
+
+    for (const auto& entry : entries)
+    {
+        if (entry.isStream())
+        {
+            if (isHttpStreamUrl (entry.streamUrl))
+                playlist_.push_back (entry);
+        }
+        else if (entry.file != juce::File())
+        {
+            playlist_.push_back (entry);
+        }
+    }
+
+    if (! playlist_.empty())
+        currentIndex_ = 0;
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+std::vector<TrackEntry> WinampAudioEngine::scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs)
+{
+    std::vector<TrackEntry> out;
+    for (const auto& f : filesOrDirs)
+    {
+        if (isPlaylistFile (f) && f.existsAsFile())
+        {
+            const auto text    = f.loadFileAsString();
+            const auto baseDir = f.getParentDirectory();
+            const auto ext     = f.getFileExtension().toLowerCase();
+            const auto items   = (ext == ".pls")
+                                     ? parsePlsPlaylistEntries (text, baseDir)
+                                     : parseM3uPlaylistEntries (text, baseDir);
+            for (const auto& item : items)
+            {
+                if (item.isStream)
+                {
+                    TrackEntry te;
+                    te.streamUrl    = item.target;
+                    te.displayTitle = item.title.isNotEmpty() ? item.title : makeDisplayTitleFromUrl (item.target);
+                    te.sampleRateHz = 44100;
+                    te.numChannels  = 2;
+                    out.push_back (std::move (te));
+                }
+                else
+                {
+                    juce::File af (item.target);
+                    if (isSupportedAudioFile (af))
+                    {
+                        auto te = probeFileMetadata (af);
+                        if (item.title.isNotEmpty() && te.displayTitle == af.getFileNameWithoutExtension().replaceCharacter ('_', ' '))
+                            te.displayTitle = item.title;
+                        out.push_back (std::move (te));
+                    }
+                }
+            }
+            continue;
+        }
+
+        juce::Array<juce::File> expanded;
+        collectAudioFilesRecursive (f, expanded, 4);
+        for (const auto& af : expanded)
+            out.push_back (probeFileMetadata (af));
+    }
+    return out;
+}
+
 void WinampAudioEngine::removeTrack (int index)
 {
     if (index < 0 || index >= (int) playlist_.size())
@@ -783,6 +903,146 @@ void WinampAudioEngine::sortPlaylistByName()
     }
     rebuildShuffleOrder (currentIndex_);
     notifyChanged();
+}
+
+void WinampAudioEngine::sortPlaylistByDuration()
+{
+    if (playlist_.size() < 2)
+        return;
+
+    const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
+    const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
+
+    std::stable_sort (playlist_.begin(), playlist_.end(),
+                      [] (const TrackEntry& a, const TrackEntry& b)
+                      {
+                          // Place live streams at the end, then ascending duration
+                          if (a.isStream() != b.isStream())
+                              return ! a.isStream();
+                          if (std::abs (a.durationSec - b.durationSec) > 0.05)
+                              return a.durationSec < b.durationSec;
+                          return a.displayTitle.compareNatural (b.displayTitle) < 0;
+                      });
+
+    if (hadCurrent)
+    {
+        for (int i = 0; i < (int) playlist_.size(); ++i)
+        {
+            if (sameTrackIdentity (playlist_[(size_t) i], savedCurrent))
+            {
+                currentIndex_ = i;
+                break;
+            }
+        }
+    }
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+int WinampAudioEngine::removeDuplicates()
+{
+    if (playlist_.size() < 2)
+        return 0;
+
+    const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
+    const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
+
+    std::vector<TrackEntry> unique;
+    unique.reserve (playlist_.size());
+    int removed = 0;
+
+    for (const auto& item : playlist_)
+    {
+        bool dup = false;
+        for (const auto& kept : unique)
+        {
+            if (sameTrackIdentity (kept, item))
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            ++removed;
+        else
+            unique.push_back (item);
+    }
+
+    if (removed == 0)
+        return 0;
+
+    playlist_ = std::move (unique);
+    if (hadCurrent)
+    {
+        currentIndex_ = -1;
+        for (int i = 0; i < (int) playlist_.size(); ++i)
+        {
+            if (sameTrackIdentity (playlist_[(size_t) i], savedCurrent))
+            {
+                currentIndex_ = i;
+                break;
+            }
+        }
+        if (currentIndex_ < 0 && ! playlist_.empty())
+            currentIndex_ = 0;
+    }
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+    return removed;
+}
+
+int WinampAudioEngine::removeMissingLocalFiles()
+{
+    if (playlist_.empty())
+        return 0;
+
+    const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
+    const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
+    const bool currentMissing = hadCurrent && ! savedCurrent.isStream() && ! savedCurrent.file.existsAsFile();
+
+    if (currentMissing)
+        stop();
+
+    std::vector<TrackEntry> kept;
+    kept.reserve (playlist_.size());
+    int removed = 0;
+
+    for (const auto& item : playlist_)
+    {
+        if (! item.isStream() && ! item.file.existsAsFile())
+            ++removed;
+        else
+            kept.push_back (item);
+    }
+
+    if (removed == 0)
+        return 0;
+
+    playlist_ = std::move (kept);
+    if (playlist_.empty())
+    {
+        currentIndex_ = -1;
+    }
+    else if (hadCurrent && ! currentMissing)
+    {
+        currentIndex_ = 0;
+        for (int i = 0; i < (int) playlist_.size(); ++i)
+        {
+            if (sameTrackIdentity (playlist_[(size_t) i], savedCurrent))
+            {
+                currentIndex_ = i;
+                break;
+            }
+        }
+    }
+    else
+    {
+        currentIndex_ = juce::jlimit (0, (int) playlist_.size() - 1, currentIndex_);
+    }
+
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+    return removed;
 }
 
 void WinampAudioEngine::reversePlaylist()
@@ -1221,6 +1481,27 @@ RadioStreamStatus WinampAudioEngine::getRadioStatus() const noexcept
     if (! activeIsStream_)
         return RadioStreamStatus::idle;
     return radioSource_.getMetadata().status;
+}
+
+RadioStreamMetadata WinampAudioEngine::getRadioMetadata() const
+{
+    if (! activeIsStream_)
+    {
+        RadioStreamMetadata empty;
+        empty.targetBufferSec = radioSource_.getTargetBufferSeconds();
+        return empty;
+    }
+    return radioSource_.getMetadata();
+}
+
+void WinampAudioEngine::setRadioBufferSeconds (float seconds) noexcept
+{
+    radioSource_.setTargetBufferSeconds (seconds);
+}
+
+float WinampAudioEngine::getRadioBufferSeconds() const noexcept
+{
+    return radioSource_.getTargetBufferSeconds();
 }
 
 juce::String WinampAudioEngine::getCurrentStreamLiveTitle() const

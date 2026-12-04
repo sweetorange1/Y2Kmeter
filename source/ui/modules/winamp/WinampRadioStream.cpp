@@ -12,9 +12,14 @@ namespace y2k::winamp
 
 namespace
 {
-    constexpr size_t kByteRingCapacity  = 256u * 1024u;
-    constexpr size_t kHeadCacheCapacity = 32u * 1024u;
-    constexpr int    kPcmFifoCapacity   = 192000; // ~4 sec @ 48 kHz stereo
+    // Deep anti-stutter caching buffers for cross-border / high-jitter internet radio:
+    // - 1 MB compressed byte ring (~65 seconds of 128 kbps MP3)
+    // - 20 seconds decoded stereo float PCM FIFO @ 48 kHz (~7.6 MB total)
+    constexpr size_t kByteRingCapacity  = 1024u * 1024u;
+    constexpr int    kPcmFifoCapacity   = 960000; // 20 sec @ 48 kHz stereo
+    constexpr float  kMinBufferSec      = 1.0f;
+    constexpr float  kMaxBufferSec      = 15.0f;
+    constexpr int    kMaxAutoReconnects = 2;
 
     juce::String stripUtf8Bom (juce::String s)
     {
@@ -64,6 +69,7 @@ namespace
     }
 
     // Bounded blocking byte ring buffer connecting NetworkThread -> DecodeThread
+    // with lock-free atomic buffered-byte readout for live UI cache telemetry.
     class ByteRingBuffer
     {
     public:
@@ -98,6 +104,7 @@ namespace
 
                 writePos_ = (writePos_ + n) % buf_.size();
                 count_ += n;
+                countAtomic_.store (count_, std::memory_order_relaxed);
                 offset += n;
                 cvData_.notify_all();
             }
@@ -136,6 +143,9 @@ namespace
 
             readPos_ = (readPos_ + n) % buf_.size();
             count_ -= n;
+            countAtomic_.store (count_, std::memory_order_relaxed);
+            if (eof_ && count_ == 0)
+                finishedAtomic_.store (true, std::memory_order_release);
             cvSpace_.notify_all();
             return n;
         }
@@ -144,6 +154,8 @@ namespace
         {
             std::lock_guard<std::mutex> lk (mutex_);
             eof_ = true;
+            if (count_ == 0)
+                finishedAtomic_.store (true, std::memory_order_release);
             cvData_.notify_all();
             cvSpace_.notify_all();
         }
@@ -152,6 +164,7 @@ namespace
         {
             std::lock_guard<std::mutex> lk (mutex_);
             aborted_ = true;
+            finishedAtomic_.store (true, std::memory_order_release);
             cvData_.notify_all();
             cvSpace_.notify_all();
         }
@@ -162,6 +175,16 @@ namespace
             return aborted_ || (eof_ && count_ == 0);
         }
 
+        bool isFinishedAndEmptyLockFree() const noexcept
+        {
+            return finishedAtomic_.load (std::memory_order_acquire);
+        }
+
+        size_t getBufferedBytesApprox() const noexcept
+        {
+            return countAtomic_.load (std::memory_order_relaxed);
+        }
+
     private:
         mutable std::mutex      mutex_;
         std::condition_variable cvData_;
@@ -170,6 +193,8 @@ namespace
         size_t                  readPos_  = 0;
         size_t                  writePos_ = 0;
         size_t                  count_    = 0;
+        std::atomic<size_t>     countAtomic_ { 0 };
+        std::atomic<bool>       finishedAtomic_ { false };
         bool                    eof_      = false;
         bool                    aborted_  = false;
     };
@@ -196,8 +221,6 @@ namespace
 
         juce::int64 getTotalLength() override
         {
-            // Keep (totalLength / 418) strictly below INT32_MAX because JUCE MP3Reader::findLength()
-            // passes the frame count through roundToInt() (32-bit signed). 200 GB = ~1.5 years @ 128kbps.
             return reportInfiniteLength_ ? (juce::int64 (200) * 1024 * 1024 * 1024) : -1;
         }
 
@@ -237,7 +260,6 @@ namespace
 
             while (totalCopied < maxBytesToRead)
             {
-                // 1) Serve already-buffered bytes from the rolling 64 KB lookback window
                 if (pos_ < windowEnd_)
                 {
                     const juce::int64 avail = windowEnd_ - pos_;
@@ -253,7 +275,6 @@ namespace
                     continue;
                 }
 
-                // 2) Pull fresh bytes from network ring buffer and record into rolling window
                 const size_t want = std::min ((size_t) (maxBytesToRead - totalCopied), (size_t) 8192u);
                 const size_t got  = ring_.pop (dst + totalCopied, want, cancelled_);
                 if (got == 0)
@@ -288,7 +309,7 @@ namespace
 } // namespace
 
 // ============================================================================
-// Pure URL / ICY / Playlist Helpers
+// Pure URL / ICY / Playlist / Telemetry Helpers
 // ============================================================================
 bool isHttpStreamUrl (const juce::String& text) noexcept
 {
@@ -440,17 +461,49 @@ std::vector<PlaylistUrlEntry> parsePlsPlaylistEntries (const juce::String& text,
     return result;
 }
 
+float computeSmoothedDownloadSpeedKBps (float prevKBps, uint64_t deltaBytes, double deltaSec) noexcept
+{
+    if (deltaSec <= 0.001 || ! std::isfinite (deltaSec))
+        return juce::jmax (0.0f, prevKBps);
+
+    const float instantKBps = (float) ((double) deltaBytes / (1024.0 * deltaSec));
+    if (prevKBps <= 0.01f)
+        return juce::jmax (0.0f, instantKBps);
+
+    // Responsive exponential moving average (time constant ~0.65s)
+    const float alpha = juce::jlimit (0.12f, 0.70f, (float) (deltaSec / (0.65 + deltaSec)));
+    return juce::jmax (0.0f, prevKBps + alpha * (instantKBps - prevKBps));
+}
+
+float computeRadioBufferSeconds (int pcmReadyFrames,
+                                 int sampleRateHz,
+                                 size_t compressedBytes,
+                                 int bitrateKbps) noexcept
+{
+    const float sr = (float) juce::jmax (8000, sampleRateHz);
+    const float pcmSec = (float) juce::jmax (0, pcmReadyFrames) / sr;
+
+    // Conservative fallback bitrate (128 kbps = 16 KB/s) when icy-br is absent
+    const float effectiveKbps = (bitrateKbps >= 24 && bitrateKbps <= 1500) ? (float) bitrateKbps : 128.0f;
+    const float bytesPerSec   = (effectiveKbps * 1000.0f) / 8.0f;
+    const float compSec       = (bytesPerSec > 100.0f) ? ((float) compressedBytes / bytesPerSec) : 0.0f;
+
+    return juce::jmax (0.0f, pcmSec + compSec);
+}
+
 // ============================================================================
-// StreamSession (per-stream network + decoder state)
+// StreamSession (per-stream network + decoder state with deep cache & telemetry)
 // ============================================================================
 struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_this<StreamSession>
 {
     StreamSession (const juce::String& url,
+                   float initialTargetBufferSec,
                    std::shared_ptr<std::atomic<bool>> ownerAlive,
                    std::function<void()> onMetaCb)
         : initialUrl (url),
           ownerAliveFlag (std::move (ownerAlive)),
           onMetaCallback (std::move (onMetaCb)),
+          targetBufferSec (juce::jlimit (kMinBufferSec, kMaxBufferSec, initialTargetBufferSec)),
           pcmL ((size_t) kPcmFifoCapacity, 0.0f),
           pcmR ((size_t) kPcmFifoCapacity, 0.0f)
     {
@@ -460,8 +513,6 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
     {
         cancelled.store (true, std::memory_order_release);
         byteRing.abort();
-        // Note: activeWebStream->cancel() is called on reaperThread_ (never on UI thread)
-        // to avoid blocking on JUCE's Windows createConnectionLock during connect().
     }
 
     void cancelWebAndJoin()
@@ -637,9 +688,11 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
                     web.reset();
                     continue;
                 }
-                // Not a playlist after all -> push already read bytes into ring and continue
                 if (mb.getSize() > 0)
+                {
+                    totalBytesRead.fetch_add ((uint64_t) mb.getSize(), std::memory_order_relaxed);
                     byteRing.push (static_cast<const uint8_t*> (mb.getData()), mb.getSize(), cancelled);
+                }
             }
             break;
         }
@@ -670,95 +723,152 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
         }
         setStatus (RadioStreamStatus::buffering);
 
-        // Stream reading loop with optional ICY metadata extraction
-        enum class IcyPhase { audio, metaLen, metaBody };
-        IcyPhase phase = IcyPhase::audio;
-        int bytesUntilMeta = icyMetaInt;
-        int metaRemaining  = 0;
-        std::vector<uint8_t> metaBuf;
-        metaBuf.reserve (4096);
+        // Stream reading loop with ICY metadata stripping, live download-speed telemetry,
+        // and automatic transient reconnect (up to kMaxAutoReconnects times).
+        int reconnectAttempts = 0;
+        double speedWindowStartSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        uint64_t speedWindowBytes  = 0;
 
-        uint8_t chunk[8192];
         while (! cancelled.load (std::memory_order_relaxed))
         {
-            const int got = web->read (chunk, (int) sizeof (chunk));
-            if (got <= 0)
+            enum class IcyPhase { audio, metaLen, metaBody };
+            IcyPhase phase = IcyPhase::audio;
+            int bytesUntilMeta = icyMetaInt;
+            int metaRemaining  = 0;
+            std::vector<uint8_t> metaBuf;
+            metaBuf.reserve (4096);
+
+            uint8_t chunk[16384];
+            bool readAnyInConnection = false;
+
+            while (! cancelled.load (std::memory_order_relaxed))
+            {
+                const int got = web->read (chunk, (int) sizeof (chunk));
+                if (got <= 0)
+                    break;
+
+                readAnyInConnection = true;
+                totalBytesRead.fetch_add ((uint64_t) got, std::memory_order_relaxed);
+
+                const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+                lastDataArrivalMs.store (juce::Time::currentTimeMillis(), std::memory_order_relaxed);
+                speedWindowBytes += (uint64_t) got;
+                const double elapsed = nowSec - speedWindowStartSec;
+                if (elapsed >= 0.25)
+                {
+                    const float prev = downloadSpeedKBps.load (std::memory_order_relaxed);
+                    const float next = computeSmoothedDownloadSpeedKBps (prev, speedWindowBytes, elapsed);
+                    downloadSpeedKBps.store (next, std::memory_order_relaxed);
+                    speedWindowBytes    = 0;
+                    speedWindowStartSec = nowSec;
+                }
+
+                if (icyMetaInt <= 0)
+                {
+                    byteRing.push (chunk, (size_t) got, cancelled);
+                    continue;
+                }
+
+                int pos = 0;
+                while (pos < got && ! cancelled.load (std::memory_order_relaxed))
+                {
+                    if (phase == IcyPhase::audio)
+                    {
+                        const int take = std::min (got - pos, bytesUntilMeta);
+                        if (take > 0)
+                        {
+                            byteRing.push (chunk + pos, (size_t) take, cancelled);
+                            pos += take;
+                            bytesUntilMeta -= take;
+                        }
+                        if (bytesUntilMeta <= 0)
+                            phase = IcyPhase::metaLen;
+                    }
+                    else if (phase == IcyPhase::metaLen)
+                    {
+                        const uint8_t lenByte = chunk[pos++];
+                        metaRemaining = (int) lenByte * 16;
+                        metaBuf.clear();
+                        if (metaRemaining == 0)
+                        {
+                            bytesUntilMeta = icyMetaInt;
+                            phase = IcyPhase::audio;
+                        }
+                        else
+                        {
+                            phase = IcyPhase::metaBody;
+                        }
+                    }
+                    else // metaBody
+                    {
+                        const int take = std::min (got - pos, metaRemaining);
+                        metaBuf.insert (metaBuf.end(), chunk + pos, chunk + pos + take);
+                        pos += take;
+                        metaRemaining -= take;
+                        if (metaRemaining <= 0)
+                        {
+                            const auto metaStr = decodeIcyString (metaBuf.data(), metaBuf.size());
+                            const auto title   = parseIcyStreamTitle (metaStr);
+                            if (title.isNotEmpty())
+                            {
+                                bool changed = false;
+                                {
+                                    const juce::SpinLock::ScopedLockType sl (metaLock);
+                                    if (liveTitle != title)
+                                    {
+                                        liveTitle = title;
+                                        changed = true;
+                                    }
+                                }
+                                if (changed)
+                                    notifyMetadataAsync();
+                            }
+                            bytesUntilMeta = icyMetaInt;
+                            phase = IcyPhase::audio;
+                        }
+                    }
+                }
+            }
+
+            if (cancelled.load (std::memory_order_relaxed))
                 break;
 
-            if (icyMetaInt <= 0)
-            {
-                byteRing.push (chunk, (size_t) got, cancelled);
-                continue;
-            }
+            // Only auto-reconnect for live MP3 streams that actually streamed before dropping
+            // (OGG Vorbis chains reset serial headers on reconnect, so leave OGG clean)
+            const bool isOgg = contentType.containsIgnoreCase ("ogg") || currentUrl.endsWithIgnoreCase (".ogg");
+            if (! readAnyInConnection || isOgg || reconnectAttempts >= kMaxAutoReconnects)
+                break;
 
-            int pos = 0;
-            while (pos < got && ! cancelled.load (std::memory_order_relaxed))
-            {
-                if (phase == IcyPhase::audio)
-                {
-                    const int take = std::min (got - pos, bytesUntilMeta);
-                    if (take > 0)
-                    {
-                        byteRing.push (chunk + pos, (size_t) take, cancelled);
-                        pos += take;
-                        bytesUntilMeta -= take;
-                    }
-                    if (bytesUntilMeta <= 0)
-                        phase = IcyPhase::metaLen;
-                }
-                else if (phase == IcyPhase::metaLen)
-                {
-                    const uint8_t lenByte = chunk[pos++];
-                    metaRemaining = (int) lenByte * 16;
-                    metaBuf.clear();
-                    if (metaRemaining == 0)
-                    {
-                        bytesUntilMeta = icyMetaInt;
-                        phase = IcyPhase::audio;
-                    }
-                    else
-                    {
-                        phase = IcyPhase::metaBody;
-                    }
-                }
-                else // metaBody
-                {
-                    const int take = std::min (got - pos, metaRemaining);
-                    metaBuf.insert (metaBuf.end(), chunk + pos, chunk + pos + take);
-                    pos += take;
-                    metaRemaining -= take;
-                    if (metaRemaining <= 0)
-                    {
-                        const auto metaStr = decodeIcyString (metaBuf.data(), metaBuf.size());
-                        const auto title   = parseIcyStreamTitle (metaStr);
-                        if (title.isNotEmpty())
-                        {
-                            bool changed = false;
-                            {
-                                const juce::SpinLock::ScopedLockType sl (metaLock);
-                                if (liveTitle != title)
-                                {
-                                    liveTitle = title;
-                                    changed = true;
-                                }
-                            }
-                            if (changed)
-                                notifyMetadataAsync();
-                        }
-                        bytesUntilMeta = icyMetaInt;
-                        phase = IcyPhase::audio;
-                    }
-                }
-            }
+            ++reconnectAttempts;
+            downloadSpeedKBps.store (0.0f, std::memory_order_relaxed);
+            Y2K_LOG ("[WinampRadio] Stream dropped; attempting reconnect #" + juce::String (reconnectAttempts));
+
+            for (int w = 0; w < 12 && ! cancelled.load (std::memory_order_relaxed); ++w)
+                std::this_thread::sleep_for (std::chrono::milliseconds (100));
+
+            if (cancelled.load (std::memory_order_relaxed))
+                break;
+
+            juce::String nextCt;
+            int nextMetaInt = 0;
+            auto nextWeb = openStreamWithFallback (currentUrl, nextCt, nextMetaInt);
+            if (nextWeb == nullptr)
+                break;
+
+            web        = std::move (nextWeb);
+            icyMetaInt = nextMetaInt;
+            speedWindowStartSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            speedWindowBytes    = 0;
         }
 
+        downloadSpeedKBps.store (0.0f, std::memory_order_relaxed);
         byteRing.markEof();
     }
 
     void runDecodeLoop()
     {
         // Wait for enough initial stream bytes so format header / MP3 sync frame resolves cleanly
-        if (! byteRing.waitForInitialBytes (4096, cancelled))
+        if (! byteRing.waitForInitialBytes (8192, cancelled))
             return;
 
         juce::String ctype;
@@ -804,11 +914,20 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
 
         constexpr int kBlockSamples = 2048;
         juce::AudioBuffer<float> tmpBuf (2, kBlockSamples);
-        const int prebufferFrames = juce::jlimit (4096, kPcmFifoCapacity / 2, (int) (sr * 0.45));
+
+        auto currentPrebufferFrames = [&]() noexcept -> int
+        {
+            const float sec = juce::jlimit (kMinBufferSec, kMaxBufferSec,
+                                            targetBufferSec.load (std::memory_order_relaxed));
+            return juce::jlimit (sr, kPcmFifoCapacity - kBlockSamples * 4, (int) std::lround ((double) sr * (double) sec));
+        };
 
         juce::int64 readPos = 0;
         while (! cancelled.load (std::memory_order_relaxed))
         {
+            if (underrunNotifyPending.exchange (false, std::memory_order_acq_rel))
+                notifyMetadataAsync();
+
             tmpBuf.clear();
             const bool ok = reader->read (&tmpBuf, 0, kBlockSamples, readPos, true, true);
             if (! ok && byteRing.isFinishedAndEmpty())
@@ -819,17 +938,20 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
             const float* srcL = tmpBuf.getReadPointer (0);
             const float* srcR = (ch >= 2) ? tmpBuf.getReadPointer (1) : srcL;
 
-            // Push decoded stereo block into lock-free PCM FIFO (with polite backoff if full)
+            // Push decoded stereo block into 20-second lock-free PCM FIFO
             int written = 0;
             while (written < kBlockSamples && ! cancelled.load (std::memory_order_relaxed))
             {
+                if (underrunNotifyPending.exchange (false, std::memory_order_acq_rel))
+                    notifyMetadataAsync();
+
                 const int want = kBlockSamples - written;
                 int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
                 pcmFifo.prepareToWrite (want, start1, size1, start2, size2);
                 const int total = size1 + size2;
                 if (total == 0)
                 {
-                    std::this_thread::sleep_for (std::chrono::milliseconds (8));
+                    std::this_thread::sleep_for (std::chrono::milliseconds (12));
                     continue;
                 }
 
@@ -847,8 +969,10 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
                 written += total;
             }
 
-            if (! bufferingReady.load (std::memory_order_relaxed)
-                && pcmFifo.getNumReady() >= prebufferFrames)
+            // Hysteresis gate: stay in BUFFERING until full target runway is cached
+            // (both on initial startup AND after any network underrun!)
+            if (! bufferingReady.load (std::memory_order_acquire)
+                && pcmFifo.getNumReady() >= currentPrebufferFrames())
             {
                 bufferingReady.store (true, std::memory_order_release);
                 setStatus (RadioStreamStatus::playing);
@@ -873,13 +997,19 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
     std::shared_ptr<std::atomic<bool>> ownerAliveFlag;
     std::function<void()>              onMetaCallback;
 
-    std::atomic<bool>                  cancelled           { false };
-    std::atomic<bool>                  bufferingReady      { false };
-    std::atomic<int>                   status              { (int) RadioStreamStatus::connecting };
-    std::atomic<int>                   streamSampleRate    { 44100 };
-    std::atomic<int>                   streamNumChannels   { 2 };
-    std::atomic<int>                   bitrateKbps         { 0 };
-    std::atomic<int64_t>               playedOutputSamples { 0 };
+    std::atomic<bool>                  cancelled             { false };
+    std::atomic<bool>                  bufferingReady        { false };
+    std::atomic<bool>                  underrunNotifyPending { false };
+    std::atomic<int>                   status                { (int) RadioStreamStatus::connecting };
+    std::atomic<int>                   streamSampleRate      { 44100 };
+    std::atomic<int>                   streamNumChannels     { 2 };
+    std::atomic<int>                   bitrateKbps           { 0 };
+    std::atomic<float>                 targetBufferSec       { 4.0f };
+    std::atomic<float>                 downloadSpeedKBps     { 0.0f };
+    std::atomic<int64_t>               lastDataArrivalMs     { 0 };
+    std::atomic<uint64_t>              totalBytesRead        { 0 };
+    std::atomic<int>                   underrunCount         { 0 };
+    std::atomic<int64_t>               playedOutputSamples   { 0 };
 
     mutable juce::SpinLock             metaLock;
     juce::String                       stationName;
@@ -953,12 +1083,26 @@ void WinampRadioStreamSource::retireSession (std::shared_ptr<StreamSession> sess
     reaperCv_.notify_one();
 }
 
+void WinampRadioStreamSource::setTargetBufferSeconds (float seconds) noexcept
+{
+    const float clamped = juce::jlimit (kMinBufferSec, kMaxBufferSec, seconds);
+    targetBufferSec_.store (clamped, std::memory_order_relaxed);
+    std::shared_ptr<StreamSession> s;
+    {
+        const juce::SpinLock::ScopedLockType sl (sessionLock_);
+        s = activeSession_;
+    }
+    if (s != nullptr)
+        s->targetBufferSec.store (clamped, std::memory_order_relaxed);
+}
+
 void WinampRadioStreamSource::startStream (const juce::String& url)
 {
     stopStream();
     paused_.store (false, std::memory_order_release);
 
-    auto next = std::make_shared<StreamSession> (url.trim(), aliveFlag_, [this]
+    const float bufSec = targetBufferSec_.load (std::memory_order_relaxed);
+    auto next = std::make_shared<StreamSession> (url.trim(), bufSec, aliveFlag_, [this]
     {
         if (onMetadataChanged)
             onMetadataChanged();
@@ -1011,6 +1155,8 @@ double WinampRadioStreamSource::getElapsedSec() const noexcept
 RadioStreamMetadata WinampRadioStreamSource::getMetadata() const
 {
     RadioStreamMetadata out;
+    out.targetBufferSec = targetBufferSec_.load (std::memory_order_relaxed);
+
     std::shared_ptr<StreamSession> s;
     {
         const juce::SpinLock::ScopedLockType sl (const_cast<juce::SpinLock&> (sessionLock_));
@@ -1019,10 +1165,39 @@ RadioStreamMetadata WinampRadioStreamSource::getMetadata() const
     if (s == nullptr)
         return out;
 
-    out.status       = static_cast<RadioStreamStatus> (s->status.load (std::memory_order_acquire));
-    out.bitrateKbps  = s->bitrateKbps.load (std::memory_order_relaxed);
-    out.sampleRateHz = s->streamSampleRate.load (std::memory_order_relaxed);
-    out.numChannels  = s->streamNumChannels.load (std::memory_order_relaxed);
+    out.status          = static_cast<RadioStreamStatus> (s->status.load (std::memory_order_acquire));
+    out.bitrateKbps     = s->bitrateKbps.load (std::memory_order_relaxed);
+    out.sampleRateHz    = s->streamSampleRate.load (std::memory_order_relaxed);
+    out.numChannels     = s->streamNumChannels.load (std::memory_order_relaxed);
+    out.targetBufferSec = s->targetBufferSec.load (std::memory_order_relaxed);
+    out.underrunCount   = s->underrunCount.load (std::memory_order_relaxed);
+    out.totalBytesRead  = s->totalBytesRead.load (std::memory_order_relaxed);
+
+    // Decay displayed download speed smoothly to 0 if the socket stalls > 1.2s
+    float spd = s->downloadSpeedKBps.load (std::memory_order_relaxed);
+    const int64_t lastMs = s->lastDataArrivalMs.load (std::memory_order_relaxed);
+    if (lastMs > 0)
+    {
+        const int64_t ageMs = juce::Time::currentTimeMillis() - lastMs;
+        if (ageMs > 1200)
+        {
+            const float decay = std::exp (-(float) (ageMs - 1200) / 1400.0f);
+            spd *= decay;
+            if (spd < 0.05f)
+                spd = 0.0f;
+        }
+    }
+    out.downloadSpeedKBps = spd;
+
+    const int    pcmReady  = s->pcmFifo.getNumReady();
+    const size_t compBytes = s->byteRing.getBufferedBytesApprox();
+    out.bufferedSec = computeRadioBufferSeconds (pcmReady, out.sampleRateHz, compBytes, out.bitrateKbps);
+    const float pcmOnlySec = (float) pcmReady / (float) juce::jmax (8000, out.sampleRateHz);
+    const float denom = juce::jmax (0.5f, out.targetBufferSec);
+    out.bufferProgress01 = (out.status == RadioStreamStatus::buffering)
+                               ? juce::jlimit (0.0f, 1.0f, pcmOnlySec / denom)
+                               : juce::jlimit (0.0f, 1.0f, out.bufferedSec / denom);
+
     {
         const juce::SpinLock::ScopedLockType msl (s->metaLock);
         out.stationName  = s->stationName;
@@ -1075,12 +1250,15 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
     float* dstL = (numCh >= 1) ? info.buffer->getWritePointer (0, info.startSample) : nullptr;
     float* dstR = (numCh >= 2) ? info.buffer->getWritePointer (1, info.startSample) : nullptr;
 
-    // While paused on a live radio stream, gently drain excess buffered audio so resume stays live
+    // While paused on a live radio stream, keep a healthy cached buffer up to targetBufferSec
+    // (don't discard everything to 0.5s, so resuming is instant and glitch-free!)
     if (isPausedNow)
     {
         fadeGain_ = 0.0f;
         const int ready = s->pcmFifo.getNumReady();
-        const int keep  = s->streamSampleRate.load (std::memory_order_relaxed) / 2;
+        const int sr    = juce::jmax (8000, s->streamSampleRate.load (std::memory_order_relaxed));
+        const int keep  = juce::jlimit (sr, kPcmFifoCapacity / 2,
+                                        (int) std::lround ((double) sr * (double) s->targetBufferSec.load (std::memory_order_relaxed)));
         if (ready > keep)
         {
             const int drop = ready - keep;
@@ -1090,6 +1268,21 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
         }
         return;
     }
+
+    // Lock-free underrun handler: switches cleanly back to BUFFERING hysteresis
+    // instead of choppy single-frame machine-gun stutter!
+    auto triggerRebuffer = [&] () noexcept
+    {
+        fadeGain_        = 0.0f;
+        hasResamplePair_ = false;
+        if (! s->byteRing.isFinishedAndEmptyLockFree())
+        {
+            s->bufferingReady.store (false, std::memory_order_release);
+            s->underrunCount.fetch_add (1, std::memory_order_relaxed);
+            s->status.store ((int) RadioStreamStatus::buffering, std::memory_order_release);
+            s->underrunNotifyPending.store (true, std::memory_order_release);
+        }
+    };
 
     const double srcSr = (double) juce::jmax (8000, s->streamSampleRate.load (std::memory_order_relaxed));
     const double outSr = juce::jmax (8000.0, outputSampleRate_.load (std::memory_order_relaxed));
@@ -1115,16 +1308,21 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
         const int avail = size1 + size2;
         if (avail == 0)
         {
-            fadeGain_ = 0.0f;
+            triggerRebuffer();
             return;
         }
 
+        const bool willUnderrun = (avail < nOut);
         int outIdx = 0;
         auto copySeg = [&] (int segStart, int segLen) noexcept
         {
             for (int i = 0; i < segLen; ++i)
             {
-                fadeGain_ = juce::jmin (1.0f, fadeGain_ + (1.0f / 64.0f));
+                if (willUnderrun && (avail - outIdx) <= 64)
+                    fadeGain_ = juce::jmax (0.0f, fadeGain_ - (1.0f / 64.0f));
+                else
+                    fadeGain_ = juce::jmin (1.0f, fadeGain_ + (1.0f / 64.0f));
+
                 const float l = s->pcmL[(size_t) (segStart + i)] * fadeGain_;
                 const float r = s->pcmR[(size_t) (segStart + i)] * fadeGain_;
                 if (dstL != nullptr) dstL[outIdx] = l;
@@ -1136,6 +1334,8 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
         if (size2 > 0) copySeg (start2, size2);
         s->pcmFifo.finishedRead (avail);
         s->playedOutputSamples.fetch_add ((int64_t) avail, std::memory_order_relaxed);
+        if (willUnderrun)
+            triggerRebuffer();
         return;
     }
 
@@ -1144,7 +1344,7 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
     {
         if (! popOneFrame (prevL_, prevR_) || ! popOneFrame (currL_, currR_))
         {
-            fadeGain_ = 0.0f;
+            triggerRebuffer();
             return;
         }
         resampleFrac_    = 0.0;
@@ -1160,9 +1360,17 @@ void WinampRadioStreamSource::getNextAudioBlock (const juce::AudioSourceChannelI
             prevR_ = currR_;
             if (! popOneFrame (currL_, currR_))
             {
-                hasResamplePair_ = false;
-                fadeGain_ = 0.0f;
+                // Smoothly fade the tail of already-produced samples if we hit underrun mid-block
+                const int fadeLen = juce::jmin (produced, 48);
+                for (int k = 0; k < fadeLen; ++k)
+                {
+                    const float g = (float) (fadeLen - 1 - k) / (float) juce::jmax (1, fadeLen);
+                    const int idx = produced - fadeLen + k;
+                    if (dstL != nullptr) dstL[idx] *= g;
+                    if (dstR != nullptr) dstR[idx] *= g;
+                }
                 s->playedOutputSamples.fetch_add ((int64_t) produced, std::memory_order_relaxed);
+                triggerRebuffer();
                 return;
             }
             resampleFrac_ -= 1.0;

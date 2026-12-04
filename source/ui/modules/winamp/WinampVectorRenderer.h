@@ -127,9 +127,12 @@ struct RenderState
     int                            selectedTrackIndex = -1;
     int                            playlistScrollRow  = 0;
 
-    // Live internet radio status
-    RadioStreamStatus              radioStatus        = RadioStreamStatus::idle;
+    // Live internet radio status & cache telemetry
+    RadioStreamStatus              radioStatus            = RadioStreamStatus::idle;
     juce::String                   radioLiveTitle;
+    float                          radioDownloadSpeedKBps = 0.0f;
+    float                          radioBufferedSec       = 0.0f;
+    float                          radioBufferProgress01  = 0.0f;
 
     // Visualizer snapshot
     VisMode               visMode  = VisMode::spectrum;

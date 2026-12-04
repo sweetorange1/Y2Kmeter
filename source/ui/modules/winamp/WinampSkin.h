@@ -66,9 +66,12 @@ struct WinampSkin
     juce::Image eqmainBmp;
     juce::Image pleditBmp;
 
-    bool hasNumbersMinus = false; // true if nums_ex.bmp (width >= 108) provided minus sign
-    bool hasMainRegion   = false;
-    bool hasEqRegion     = false;
+    bool hasCustomMain     = false; // true iff loaded from .wsz/.zip with its own main.bmp/png
+    bool hasCustomEq       = false; // true iff archive supplied eqmain.bmp/png (false => render HD built-in vector EQ)
+    bool hasCustomPlaylist = false; // true iff archive supplied pledit.bmp/png (false => render HD built-in vector Playlist)
+    bool hasNumbersMinus   = false; // true if nums_ex.bmp (width >= 108) provided minus sign
+    bool hasMainRegion     = false;
+    bool hasEqRegion       = false;
 
     std::array<juce::Colour, 24> visColors {};
     PlaylistColors               pleditColors {};

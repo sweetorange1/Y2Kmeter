@@ -4,6 +4,8 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/modules/winamp/WinampDockLayout.h"
+#include "source/ui/modules/winamp/WinampMediaSources.h"
+#include "source/ui/modules/winamp/WinampPlaylistHub.h"
 #include "source/ui/modules/winamp/WinampSkin.h"
 #include "source/ui/modules/winamp/WinampSkinBrowser.h"
 #include "source/ui/modules/winamp/WinampSkinMuseum.h"
@@ -41,11 +43,6 @@ public:
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState (const juce::ValueTree& state) override;
 
-    // Gear control drawer parameters (opened via right-click / [≡] menu)
-    void   buildParamDefs (std::vector<ParamDef>& out) const override;
-    double getParamValue  (const juce::String& id) const override;
-    void   setParamValue  (const juce::String& id, double v) override;
-
     // Hover help tooltips
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
 
@@ -68,9 +65,26 @@ public:
     // Read-only / test inspection helpers
     const y2k::winamp::WinampDockLayout& getDockLayout() const noexcept { return dockLayout_; }
     float getRenderScale() const noexcept;
+    int   getScalePresetIndex() const noexcept { return (int) scalePreset_; }
+    void  setScalePresetIndex (int idx, bool recordUndo = false);
+    static int computeDefaultScalePresetIndexForDisplay (juce::Rectangle<int> logicalTotalArea,
+                                                         double displayScaleFactor) noexcept;
+    static int computeDefaultScalePresetIndexForCurrentDisplay() noexcept;
+    void  setSkinMaskEnabled (bool enabled, bool notifyUser = true);
+    bool  isSkinMaskEnabled() const noexcept { return skinMaskEnabled_; }
+    bool  areAllVisibleDecksShaded() const noexcept;
+    void  toggleAllDecksShadeWithUndo();
     void  syncBoundsToCurrentLayout (bool anchorMain = true);
     void  toggleCompactCollapseForTest() { toggleCompactCollapse(); }
     void  resetAllSettingsAndPlaylist();
+
+    // Playlists & Global Radio Hub + Radio Cache Buffer
+    void  openPlaylistHub (int initialTab = 0);
+    void  setRadioBufferSeconds (float seconds, bool notifyUser = true);
+    float getRadioBufferSeconds() const noexcept { return engine_.getRadioBufferSeconds(); }
+    void  setRadioTelemetryOverrideForTest (const y2k::winamp::RadioStreamMetadata& meta);
+    y2k::winamp::WinampAudioEngine& getAudioEngineForTest() noexcept { return engine_; }
+    bool  isDeckUsingBuiltInVectorForTest (y2k::winamp::DeckId deck) const noexcept { return isDeckUsingBuiltInVector (deck); }
 
     // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.xml).
     // Tests can override the profile file path or disable persistence for isolation.
@@ -124,6 +138,7 @@ private:
     };
 
     bool             isUsingBuiltInSkin() const noexcept;
+    bool             isDeckUsingBuiltInVector (DeckId deck) const noexcept;
     juce::Point<int> computeClusterPixelSize() const noexcept;
     ClusterHit       hitTestCluster (juce::Point<int> localPos) const noexcept;
     juce::Rectangle<int> screenRectForDeckLocal (DeckId deck, float lx, float ly,
@@ -167,7 +182,6 @@ private:
     void showPlListMenu (juce::Rectangle<int> anchorScreenRect);
     void launchAddAudioFilesDialog();
     void launchAddFolderDialog();
-    void launchImportSkinDialog();
     void launchLoadPlaylistDialog();
     void launchSavePlaylistDialog();
     void launchOpenRadioUrlDialog();
@@ -189,8 +203,15 @@ private:
     juce::String                                activeSkinPath_;
     std::unique_ptr<y2k::winamp::WinampSkinMuseumClient>  museumClient_;
     std::unique_ptr<y2k::winamp::WinampSkinBrowserWindow> skinBrowser_;
+    y2k::winamp::WinampPlaylistLibrary          playlistLibrary_;
+    std::unique_ptr<y2k::winamp::WinampMediaSourceClient> mediaSourceClient_;
+    std::unique_ptr<y2k::winamp::WinampPlaylistHubWindow> playlistHub_;
     std::unique_ptr<juce::FileChooser>          fileChooser_;
     std::unique_ptr<juce::AlertWindow>          radioUrlDialog_;
+
+    // Test-only radio telemetry override (for headless visual QA)
+    bool                                        hasRadioTelemetryOverride_ = false;
+    y2k::winamp::RadioStreamMetadata            radioTelemetryOverride_;
 
     // UI options (persisted)
     bool        prevShowEq_       = true;

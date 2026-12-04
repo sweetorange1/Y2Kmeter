@@ -92,12 +92,20 @@ public:
 
     int  addFiles (const juce::Array<juce::File>& filesOrDirs);
     int  addStreamUrl (const juce::String& url, const juce::String& title = {});
+    int  addTracks (const std::vector<TrackEntry>& entries);
+    void replacePlaylist (const std::vector<TrackEntry>& entries);
     void removeTrack (int index);
     void clearPlaylist();
     void moveTrack (int fromIndex, int toIndex);
     void sortPlaylistByName();
+    void sortPlaylistByDuration();
     void reversePlaylist();
     void randomizePlaylistOrder();
+    int  removeDuplicates();
+    int  removeMissingLocalFiles();
+
+    // Scans local files/folders/M3U/PLS into TrackEntry list without mutating the active queue
+    std::vector<TrackEntry> scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs);
 
     bool loadPlaylistFile (const juce::File& file);
     bool savePlaylistM3u (const juce::File& file) const;
@@ -111,10 +119,13 @@ public:
     bool nextTrack (bool wrapIfRepeat = true);
     bool prevTrack();
 
-    PlayState         getPlayState() const noexcept { return playState_; }
-    bool              isCurrentTrackStream() const noexcept;
-    RadioStreamStatus getRadioStatus() const noexcept;
-    juce::String      getCurrentStreamLiveTitle() const;
+    PlayState           getPlayState() const noexcept { return playState_; }
+    bool                isCurrentTrackStream() const noexcept;
+    RadioStreamStatus   getRadioStatus() const noexcept;
+    RadioStreamMetadata getRadioMetadata() const;
+    void                setRadioBufferSeconds (float seconds) noexcept;
+    float               getRadioBufferSeconds() const noexcept;
+    juce::String        getCurrentStreamLiveTitle() const;
     double            getCurrentPositionSec() const noexcept;
     double            getCurrentDurationSec() const noexcept;
     double            getNormalizedPosition() const noexcept;

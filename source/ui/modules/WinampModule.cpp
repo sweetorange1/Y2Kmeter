@@ -219,8 +219,11 @@ WinampModule::WinampModule()
     // Frameless multi-deck cluster: ALWAYS non-opaque so L-shape cutouts stay transparent
     // (never call setGlSafeImageCache here; 30Hz playback animation paints live).
     setOpaque (false);
-    setControlPanelEnabled (true);
+    setControlPanelEnabled (false);
     setWantsKeyboardFocus (true);
+
+    // Resolution-aware default scale: 1.25x on 2K/4K/HiDPI displays, 1x on low-resolution displays (e.g. 1080p/720p)
+    scalePreset_ = (ScalePreset) computeDefaultScalePresetIndexForCurrentDisplay();
 
     // Interactive music player: opt out of Toybox click confetti
     getProperties().set ("toy.optOut", true);
@@ -228,7 +231,7 @@ WinampModule::WinampModule()
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
     lastTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
-    // Restore sticky user profile (playlist, skin, EQ, dock layout, scale) across delete/re-insert
+    // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert
     loadStickyProfileIfPresent();
 
     const auto defSz = computeClusterPixelSize();
@@ -239,6 +242,8 @@ WinampModule::WinampModule()
     {
         if (engine_.getCurrentIndex() >= 0)
             selectedTrackIdx_ = engine_.getCurrentIndex();
+        if (playlistHub_ != nullptr)
+            playlistHub_->refreshLiveQueueView();
         updateTimerCadence();
         repaint();
     };
@@ -273,6 +278,8 @@ WinampModule::~WinampModule()
     saveStickyProfile();
     engine_.onStateChanged = nullptr;
     radioUrlDialog_.reset();
+    playlistHub_.reset();
+    mediaSourceClient_.reset();
     skinBrowser_.reset();
     museumClient_.reset();
 
@@ -305,9 +312,115 @@ float WinampModule::getRenderScale() const noexcept
     }
 }
 
+int WinampModule::computeDefaultScalePresetIndexForDisplay (juce::Rectangle<int> logicalTotalArea,
+                                                            double displayScaleFactor) noexcept
+{
+    const double s = (displayScaleFactor > 0.1) ? displayScaleFactor : 1.0;
+    const int logicalW = logicalTotalArea.getWidth();
+    const int logicalH = logicalTotalArea.getHeight();
+    if (logicalW <= 0 || logicalH <= 0)
+        return (int) ScalePreset::x125;
+
+    const int physW = (int) std::lround ((double) logicalW * s);
+    const int physH = (int) std::lround ((double) logicalH * s);
+
+    // 4K (3840x2160) & 2K/QHD (2560x1440) / HiDPI Retina displays with >= 900 logical height -> 1.25x;
+    // Lower-resolution screens (1080p / 900p / 768p / 720p) -> 1x so Winamp stays compact and unobtrusive.
+    const bool isHighRes = (physW >= 2560 || physH >= 1440) && logicalH >= 900;
+    return isHighRes ? (int) ScalePreset::x125 : (int) ScalePreset::x1;
+}
+
+int WinampModule::computeDefaultScalePresetIndexForCurrentDisplay() noexcept
+{
+    auto& desktop = juce::Desktop::getInstance();
+    const auto& displays = desktop.getDisplays();
+    const juce::Displays::Display* disp = nullptr;
+
+    const auto cursor = desktop.getMainMouseSource().getScreenPosition().roundToInt();
+    disp = displays.getDisplayForPoint (cursor);
+    if (disp == nullptr)
+        disp = displays.getPrimaryDisplay();
+    if (disp == nullptr)
+        return (int) ScalePreset::x125;
+
+    return computeDefaultScalePresetIndexForDisplay (disp->totalArea, disp->scale);
+}
+
+void WinampModule::setScalePresetIndex (int idx, bool recordUndo)
+{
+    applyScalePreset ((ScalePreset) juce::jlimit (0, 3, idx), recordUndo);
+}
+
+void WinampModule::setSkinMaskEnabled (bool enabled, bool notifyUser)
+{
+    if (skinMaskEnabled_ == enabled)
+        return;
+
+    skinMaskEnabled_ = enabled;
+    if (skinBrowser_ != nullptr)
+        skinBrowser_->setSkinMaskEnabled (enabled);
+    setMarqueeStatus (enabled ? "SHAPED CUTOUT: ON" : "SHAPED CUTOUT: OFF", 1.8);
+    repaint();
+    if (notifyUser)
+        notifyUserStateChanged();
+}
+
+bool WinampModule::areAllVisibleDecksShaded() const noexcept
+{
+    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist })
+        if (dockLayout_.isDeckVisible (id) && ! dockLayout_.isDeckShaded (id))
+            return false;
+    return true;
+}
+
+void WinampModule::toggleAllDecksShadeWithUndo()
+{
+    const bool targetShaded = ! areAllVisibleDecksShaded();
+    const auto oldMainTopLeft = dockLayout_.getDeckBounds (DeckId::main).getTopLeft();
+
+    beginUndoGesture();
+    bool anyChanged = false;
+    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist })
+    {
+        if (dockLayout_.isDeckVisible (id) && dockLayout_.isDeckShaded (id) != targetShaded)
+        {
+            const auto c = dockLayout_.setDeckShaded (id, targetShaded);
+            anyChanged = anyChanged || c.changed;
+        }
+    }
+
+    if (anyChanged)
+    {
+        const auto newMainTopLeft = dockLayout_.getDeckBounds (DeckId::main).getTopLeft();
+        LayoutChange combined;
+        combined.changed               = true;
+        combined.unionSize             = dockLayout_.getUnionSize();
+        combined.originDelta           = oldMainTopLeft - newMainTopLeft;
+        combined.cumulativeOriginDelta = combined.originDelta;
+
+        syncBoundsToDockLayout (combined, false);
+        setMarqueeStatus (targetShaded ? "SHADE ALL: ON" : "SHADE ALL: OFF", 1.5);
+        commitInlineLayoutChange (targetShaded ? "Shade All Winamp Windows" : "Expand All Winamp Windows");
+    }
+}
+
 bool WinampModule::isUsingBuiltInSkin() const noexcept
 {
     return activeSkinPath_.isEmpty() && (skin_ == nullptr || skin_->sourceId == "builtin");
+}
+
+bool WinampModule::isDeckUsingBuiltInVector (DeckId deck) const noexcept
+{
+    if (isUsingBuiltInSkin() || skin_ == nullptr)
+        return true;
+
+    switch (deck)
+    {
+        case DeckId::main:     return ! skin_->hasCustomMain;
+        case DeckId::eq:       return ! skin_->hasCustomEq;
+        case DeckId::playlist: return ! skin_->hasCustomPlaylist;
+        default:               return true;
+    }
 }
 
 juce::Point<int> WinampModule::computeClusterPixelSize() const noexcept
@@ -330,6 +443,10 @@ void WinampModule::syncBackdropMode()
 void WinampModule::updateTimerCadence()
 {
     const bool playing = (engine_.getPlayState() == y2k::winamp::PlayState::playing);
+    const auto rs      = engine_.getRadioStatus();
+    const bool radioActive = (rs == y2k::winamp::RadioStreamStatus::connecting
+                              || rs == y2k::winamp::RadioStreamStatus::buffering
+                              || rs == y2k::winamp::RadioStreamStatus::playing);
     bool barsMoving = false;
     for (float v : visBars_)
         if (v > 0.004f) { barsMoving = true; break; }
@@ -340,10 +457,29 @@ void WinampModule::updateTimerCadence()
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool hasTransient = (now < transientMarqueeUntilSec_);
 
-    if (playing || barsMoving || hasTransient)
+    if (playing || radioActive || barsMoving || hasTransient)
         startTimerHz (30);
     else
         stopTimer();
+}
+
+void WinampModule::setRadioBufferSeconds (float seconds, bool notifyUser)
+{
+    engine_.setRadioBufferSeconds (seconds);
+    const float clamped = engine_.getRadioBufferSeconds();
+    if (notifyUser)
+    {
+        setMarqueeStatus ("RADIO CACHE: " + juce::String ((int) std::lround (clamped)) + "S", 2.0);
+        notifyUserStateChanged();
+    }
+    repaint();
+}
+
+void WinampModule::setRadioTelemetryOverrideForTest (const y2k::winamp::RadioStreamMetadata& meta)
+{
+    hasRadioTelemetryOverride_ = true;
+    radioTelemetryOverride_    = meta;
+    repaint();
 }
 
 void WinampModule::beginUndoGesture()
@@ -540,7 +676,6 @@ void WinampModule::applyScalePreset (ScalePreset nextPreset, bool recordUndo)
                     : (nextPreset == ScalePreset::x15)  ? "SCALE: 1.5X"
                                                         : "SCALE: 2X";
     setMarqueeStatus (lbl, 1.8);
-    refreshControlPanel();
     repaint();
 
     if (recordUndo)
@@ -558,7 +693,6 @@ void WinampModule::setDeckVisibleWithUndo (DeckId deck, bool visible)
     if (change.changed)
     {
         syncBoundsToDockLayout (change, false);
-        refreshControlPanel();
         commitInlineLayoutChange (deck == DeckId::eq ? "Toggle Equalizer Deck" : "Toggle Playlist Deck");
     }
 }
@@ -638,7 +772,6 @@ void WinampModule::toggleCompactCollapse()
     if (finalChange.changed)
     {
         syncBoundsToDockLayout (finalChange, false);
-        refreshControlPanel();
         commitInlineLayoutChange ("Toggle Winamp Compact View");
     }
 }
@@ -650,7 +783,6 @@ void WinampModule::resetMagneticLayoutWithUndo()
     const auto change = dockLayout_.resetToDefaultLayout();
     syncBoundsToDockLayout (change, false);
     setMarqueeStatus ("LAYOUT RESET", 1.8);
-    refreshControlPanel();
     commitInlineLayoutChange ("Reset Winamp Layout");
 }
 
@@ -669,11 +801,14 @@ void WinampModule::resetAllSettingsAndPlaylist()
     plScrollRow_       = 0;
     showRemaining_     = false;
     skinMaskEnabled_   = true;
+    if (skinBrowser_ != nullptr)
+        skinBrowser_->setSkinMaskEnabled (true);
     visMode_           = VisMode::spectrum;
-    scalePreset_       = ScalePreset::x125;
+    scalePreset_       = (ScalePreset) computeDefaultScalePresetIndexForCurrentDisplay();
     prevShowEq_        = true;
     prevShowPl_        = true;
     compactSavedLayout_ = {};
+    engine_.setRadioBufferSeconds (4.0f);
 
     activeSkinPath_.clear();
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
@@ -686,7 +821,6 @@ void WinampModule::resetAllSettingsAndPlaylist()
 
     deleteStickyProfile();
     setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
-    refreshControlPanel();
     repaint();
 }
 
@@ -712,7 +846,7 @@ bool WinampModule::hitTest (int x, int y)
     if (deck == DeckId::none)
         return false;
 
-    if (! isUsingBuiltInSkin() && skinMaskEnabled_ && skin_ != nullptr)
+    if (! isDeckUsingBuiltInVector (deck) && skinMaskEnabled_ && skin_ != nullptr)
     {
         const auto& ds = dockLayout_.getDeck (deck);
         if (! ds.shaded)
@@ -806,7 +940,7 @@ int WinampModule::currentPlaylistVisibleRows() const noexcept
 {
     const auto& pl = dockLayout_.getDeck (DeckId::playlist);
     const int plH  = pl.shaded ? dockLayout_.getPlaylistNormalHeight() : pl.rect.getHeight();
-    if (isUsingBuiltInSkin())
+    if (isDeckUsingBuiltInVector (DeckId::playlist))
         return y2k::winamp::WinampVectorRenderer::playlistVisibleRows (plH, getRenderScale());
 
     return juce::jmax (1, (plH - y2k::winamp::kPlTitleHeight - y2k::winamp::kPlBottomHeight)
@@ -841,6 +975,7 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("currentIndex",  engine_.getCurrentIndex(), nullptr);
     state.setProperty ("prevShowEq",    prevShowEq_, nullptr);
     state.setProperty ("prevShowPl",    prevShowPl_, nullptr);
+    state.setProperty ("radioBufferSec", (double) engine_.getRadioBufferSeconds(), nullptr);
 
     state.appendChild (dockLayout_.saveToValueTree(), nullptr);
     if (compactSavedLayout_.isValid())
@@ -881,6 +1016,8 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("visMode"))       visMode_         = (VisMode) juce::jlimit (0, 2, (int) state.getProperty ("visMode"));
     if (state.hasProperty ("prevShowEq"))    prevShowEq_      = (bool) state.getProperty ("prevShowEq");
     if (state.hasProperty ("prevShowPl"))    prevShowPl_      = (bool) state.getProperty ("prevShowPl");
+    if (state.hasProperty ("radioBufferSec"))
+        engine_.setRadioBufferSeconds ((float) (double) state.getProperty ("radioBufferSec"));
 
     if (state.hasProperty ("scaleMode"))
     {
@@ -1004,110 +1141,9 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         }
     }
 
-    refreshControlPanel();
+    if (skinBrowser_ != nullptr)
+        skinBrowser_->setSkinMaskEnabled (skinMaskEnabled_);
     repaint();
-}
-
-// ============================================================================
-// Control Panel Parameters
-// ============================================================================
-void WinampModule::buildParamDefs (std::vector<ParamDef>& out) const
-{
-    out.push_back (ParamDef::choice ("skinActions", "Skin",
-                                     { "Online Store...", "Random Skin", "Built-in" },
-                                     "Browse 105,000+ classic Winamp .wsz skins online, roll a random skin, or switch back to the HD theme-synced built-in skin.")
-                       .in ("Display"));
-
-    out.push_back (ParamDef::choice ("scaleMode", "Pixel Scale",
-                                     { "1x", "1.25x", "1.5x", "2x" },
-                                     "Scale factor for the classic 275px Winamp skin chassis.")
-                       .in ("Display"));
-
-    out.push_back (ParamDef::choice ("visMode", "Mini Visualizer",
-                                     { "Spectrum", "Oscilloscope", "Off" },
-                                     "Classic 76x16 LCD visualizer mode inside the main deck.")
-                       .in ("Display"));
-
-    out.push_back (ParamDef::toggle ("showEq", "Show Equalizer",
-                                     "Expand or collapse the 10-band Winamp classic equalizer deck.")
-                       .in ("Decks"));
-
-    out.push_back (ParamDef::toggle ("showPl", "Show Playlist",
-                                     "Expand or collapse the classic Winamp playlist editor.")
-                       .in ("Decks"));
-
-    out.push_back (ParamDef::toggle ("skinMask", "Shaped Skin Mask",
-                                     "Apply region.txt non-rectangular cutout mask from custom .wsz skins.")
-                       .in ("Decks"));
-}
-
-double WinampModule::getParamValue (const juce::String& id) const
-{
-    if (id == "skinActions") return isUsingBuiltInSkin() ? 2.0 : -1.0;
-    if (id == "scaleMode")   return (double) (int) scalePreset_;
-    if (id == "visMode")     return (double) (int) visMode_;
-    if (id == "showEq")      return dockLayout_.isDeckVisible (DeckId::eq) ? 1.0 : 0.0;
-    if (id == "showPl")      return dockLayout_.isDeckVisible (DeckId::playlist) ? 1.0 : 0.0;
-    if (id == "skinMask")    return skinMaskEnabled_ ? 1.0 : 0.0;
-    return 0.0;
-}
-
-void WinampModule::setParamValue (const juce::String& id, double v)
-{
-    if (id == "skinActions")
-    {
-        const int idx = (int) std::lround (v);
-        if (idx == 0)
-        {
-            juce::Component::SafePointer<WinampModule> safe (this);
-            juce::MessageManager::callAsync ([safe]
-            {
-                if (auto* self = safe.getComponent())
-                {
-                    self->setControlPanelOpen (false);
-                    self->openSkinBrowser();
-                }
-            });
-            return;
-        }
-        if (idx == 1)
-        {
-            rollRandomSkinDirect();
-            return;
-        }
-        if (idx == 2)
-        {
-            resetToBuiltInSkin();
-            return;
-        }
-        return;
-    }
-
-    if (id == "scaleMode")
-    {
-        applyScalePreset ((ScalePreset) juce::jlimit (0, 3, (int) std::lround (v)), true);
-        return;
-    }
-    if (id == "showEq")
-    {
-        setDeckVisibleWithUndo (DeckId::eq, v >= 0.5);
-        return;
-    }
-    if (id == "showPl")
-    {
-        setDeckVisibleWithUndo (DeckId::playlist, v >= 0.5);
-        return;
-    }
-
-    if (id == "visMode")
-        visMode_ = (VisMode) juce::jlimit (0, 2, (int) std::lround (v));
-    else if (id == "skinMask")
-        skinMaskEnabled_ = (v >= 0.5);
-
-    saveStickyProfile();
-    repaint();
-    if (onParamChangedByUser)
-        onParamChangedByUser (*this);
 }
 
 // ============================================================================
@@ -1124,7 +1160,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         // ---- Deck Titlebars & Window Chrome ----
         case HitZone::mainTitleBar:
             return { y2k::help::make ("Winamp Main Window",
-                                      "Drag to move the connected Winamp cluster. Double-click to toggle 14px Shade Mode. Right-click for Settings, Scale, Skins, Radio URL, or Reset."), false };
+                                      "Drag to move the connected Winamp cluster. Double-click to toggle 14px Shade Mode. Right-click for Scale, Skins, Playlists & Radio, or Reset."), false };
         case HitZone::eqTitleBar:
             return { y2k::help::make ("Equalizer",
                                       "Drag to magnetically snap around Main or Playlist. Double-click to toggle 14px Shade Mode."), false };
@@ -1136,7 +1172,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
                                       "Drag to resize Playlist width and height in classic Winamp steps."), false };
         case HitZone::mainMenu:
             return { y2k::help::make ("Winamp Menu",
-                                      "Open Module Settings, Scale, Skins, Radio URL, Layout Reset, and Reset All Options."), false };
+                                      "Open Scale, Shade All Windows, Online Skin Store, Playlists & Global Radio, and Reset options."), false };
         case HitZone::mainMin:
             return { y2k::help::make ("Compact Mode",
                                       "Collapse or restore Equalizer and Playlist decks while preserving their exact magnetic layout."), false };
@@ -1175,7 +1211,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::mainSeek:
             return { y2k::help::make ("Seek Bar", "Drag or click to scrub track position (disabled on live radio streams)."), false };
         case HitZone::clutterO:
-            return { y2k::help::make ("Options Menu (O)", "Open the Winamp menu for Settings, Skins, Radio URL, and Reset."), false };
+            return { y2k::help::make ("Options Menu (O)", "Open the Winamp menu for Scale, Skins, Playlists & Global Radio, and Reset."), false };
         case HitZone::clutterA:
             return { y2k::help::make ("Always On Top (A)", "Winamp Player always floats on top of other windows so you can always find it and control playback."), false };
         case HitZone::clutterI:
@@ -1295,8 +1331,15 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     st.tracks             = &engine_.getTracks();
     st.selectedTrackIndex = selectedTrackIdx_;
     st.playlistScrollRow  = plScrollRow_;
-    st.radioStatus        = engine_.getRadioStatus();
-    st.radioLiveTitle     = engine_.getCurrentStreamLiveTitle();
+
+    const auto rmeta = hasRadioTelemetryOverride_ ? radioTelemetryOverride_ : engine_.getRadioMetadata();
+    st.radioStatus            = rmeta.status;
+    st.radioLiveTitle         = hasRadioTelemetryOverride_ ? rmeta.liveTitle : engine_.getCurrentStreamLiveTitle();
+    st.radioDownloadSpeedKBps = rmeta.downloadSpeedKBps;
+    st.radioBufferedSec       = rmeta.bufferedSec;
+    st.radioBufferProgress01  = rmeta.bufferProgress01;
+    if (hasRadioTelemetryOverride_ && rmeta.status == y2k::winamp::RadioStreamStatus::playing)
+        st.playState = y2k::winamp::PlayState::playing;
 
     st.visMode            = visMode_;
     st.visBars            = visBars_;
@@ -1325,7 +1368,6 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
         return;
 
     const float sc = getRenderScale();
-    const bool builtIn = isUsingBuiltInSkin();
     const auto dragId  = dockLayout_.isDraggingDeck() ? dockLayout_.getDraggingDeck() : DeckId::none;
 
     // Draw order: stationary visible decks first, actively dragged sub-deck on top
@@ -1336,18 +1378,27 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
                                [dragId] (DeckId id) { return id != dragId; });
     }
 
-    if (builtIn)
-    {
-        const auto renderState = buildRenderState();
+    // Build RenderState lazily once if ANY visible deck renders with our HD built-in vector renderer
+    // (covers both full built-in skin AND partial .wsz/.zip skins that omit eqmain.bmp / pledit.bmp!)
+    bool hasVectorState = false;
+    y2k::winamp::RenderState renderState;
 
-        for (DeckId id : order)
+    for (DeckId id : order)
+    {
+        if (! dockLayout_.isDeckVisible (id))
+            continue;
+        const auto& ds = dockLayout_.getDeck (id);
+        const auto dstPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (ds.rect, sc);
+        if (dstPx.isEmpty() || ! g.clipRegionIntersects (dstPx))
+            continue;
+
+        if (isDeckUsingBuiltInVector (id))
         {
-            if (! dockLayout_.isDeckVisible (id))
-                continue;
-            const auto& ds = dockLayout_.getDeck (id);
-            const auto dstPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (ds.rect, sc);
-            if (! g.clipRegionIntersects (dstPx))
-                continue;
+            if (! hasVectorState)
+            {
+                renderState = buildRenderState();
+                hasVectorState = true;
+            }
 
             // Exact unrounded origin so adjacent shared edges round to identical integer pixels
             const float ox = (float) ds.rect.getX() * sc;
@@ -1373,18 +1424,8 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
                 plScrollRow_ = clampedScroll;
             }
         }
-    }
-    else
-    {
-        for (DeckId id : order)
+        else
         {
-            if (! dockLayout_.isDeckVisible (id))
-                continue;
-            const auto& ds = dockLayout_.getDeck (id);
-            const auto dstPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (ds.rect, sc);
-            if (dstPx.isEmpty() || ! g.clipRegionIntersects (dstPx))
-                continue;
-
             juce::Graphics::ScopedSaveState ss (g);
             g.reduceClipRegion (dstPx);
             const float sx = (float) dstPx.getWidth()  / (float) juce::jmax (1, ds.rect.getWidth());
@@ -1534,7 +1575,7 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
             WinampSkin::blitSprite (g, skin_->titlebarBmp, { 0, 36, 17, 7 }, { 226, 4, 17, 7 });
             if (engine_.getTrackCount() > 0 && dur > 0.0)
             {
-                const double norm = juce::jlimit (0.0, 1.0, isDraggingSeek_ ? seekDragNorm_ : engine_.getNormalizedPosition());
+                const double norm = juce::jlimit (0.0, 1.0, isDraggingSeek_ ? seekDragNorm_ : (pos / dur));
                 const int thumbSrcX = (norm < 0.33) ? 17 : (norm < 0.67 ? 20 : 23);
                 const int thumbX    = 226 + (int) std::lround (norm * 14.0);
                 WinampSkin::blitSprite (g, skin_->titlebarBmp, { thumbSrcX, 36, 3, 7 }, { thumbX, 4, 3, 7 });
@@ -1567,12 +1608,13 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
 
     // 3) Play/Pause/Stop LED (24, 28, 9x9)
     int playIconX = 18;
-    if (engine_.getPlayState() == y2k::winamp::PlayState::playing)     playIconX = 0;
-    else if (engine_.getPlayState() == y2k::winamp::PlayState::paused) playIconX = 9;
+    const auto effState = engine_.getPlayState();
+    if (effState == y2k::winamp::PlayState::playing)     playIconX = 0;
+    else if (effState == y2k::winamp::PlayState::paused) playIconX = 9;
     WinampSkin::blitSprite (g, skin_->playpausBmp, { playIconX, 0, 9, 9 }, { 24, 28, 9, 9 });
 
     // 4) Time display digits (MM:SS)
-    const bool stopped = (engine_.getPlayState() == y2k::winamp::PlayState::stopped);
+    const bool stopped = (effState == y2k::winamp::PlayState::stopped);
     const double dur   = engine_.getCurrentDurationSec();
     const double pos   = isDraggingSeek_ ? (seekDragNorm_ * dur) : engine_.getCurrentPositionSec();
     const bool neg     = showRemaining_ && dur > 0.0;
@@ -1637,9 +1679,9 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
 
     // 12) Seek Position Bar
     WinampSkin::blitSprite (g, skin_->posbarBmp, { 0, 0, 248, 10 }, { 16, 72, 248, 10 });
-    if (engine_.getTrackCount() > 0 && engine_.getCurrentDurationSec() > 0.0)
+    if (engine_.getTrackCount() > 0 && dur > 0.0)
     {
-        const double norm = isDraggingSeek_ ? seekDragNorm_ : engine_.getNormalizedPosition();
+        const double norm = isDraggingSeek_ ? seekDragNorm_ : juce::jlimit (0.0, 1.0, pos / dur);
         const int thumbX  = 16 + (int) std::lround (juce::jlimit (0.0, 1.0, norm) * (248.0 - 29.0));
         const int srcX    = isDraggingSeek_ ? 278 : 248;
         WinampSkin::blitSprite (g, skin_->posbarBmp, { srcX, 0, 29, 10 }, { thumbX, 72, 29, 10 });
@@ -1741,16 +1783,27 @@ void WinampModule::paintWszMarqueeText (juce::Graphics& g)
     {
         if (tr->isStream())
         {
-            const auto rs = engine_.getRadioStatus();
+            const auto rmeta = hasRadioTelemetryOverride_ ? radioTelemetryOverride_ : engine_.getRadioMetadata();
             juce::String prefix;
-            if (rs == y2k::winamp::RadioStreamStatus::connecting)
+            if (rmeta.status == y2k::winamp::RadioStreamStatus::connecting)
+            {
                 prefix = "[CONNECTING...] ";
-            else if (rs == y2k::winamp::RadioStreamStatus::buffering)
-                prefix = "[BUFFERING...] ";
-            else if (engine_.getPlayState() == y2k::winamp::PlayState::playing)
-                prefix = "[LIVE] ";
+            }
+            else if (rmeta.status == y2k::winamp::RadioStreamStatus::buffering)
+            {
+                const int pct = juce::jlimit (0, 99, (int) std::lround (rmeta.bufferProgress01 * 100.0f));
+                prefix = rmeta.downloadSpeedKBps >= 0.05f
+                             ? ("[BUF " + juce::String (pct) + "% | " + juce::String (rmeta.downloadSpeedKBps, 1) + " KB/s] ")
+                             : ("[BUF " + juce::String (pct) + "%] ");
+            }
+            else if (engine_.getPlayState() == y2k::winamp::PlayState::playing || rmeta.status == y2k::winamp::RadioStreamStatus::playing)
+            {
+                prefix = rmeta.downloadSpeedKBps >= 0.05f
+                             ? ("[LIVE " + juce::String (rmeta.downloadSpeedKBps, 1) + " KB/s] ")
+                             : "[LIVE] ";
+            }
 
-            const auto live = engine_.getCurrentStreamLiveTitle();
+            const auto live = hasRadioTelemetryOverride_ ? rmeta.liveTitle : engine_.getCurrentStreamLiveTitle();
             text = live.isNotEmpty()
                        ? (prefix + live + " (" + tr->displayTitle + ")")
                        : (prefix + tr->displayTitle);
@@ -2138,8 +2191,29 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
             if (t.durationSec > 0.0)
                 totalDur += t.durationSec;
 
-        const juce::String totalStr = formatDurationMinSec (engine_.getCurrentPositionSec())
-                                    + "/" + formatDurationMinSec (totalDur);
+        juce::String totalStr;
+        if (engine_.isCurrentTrackStream())
+        {
+            const auto rmeta = hasRadioTelemetryOverride_ ? radioTelemetryOverride_ : engine_.getRadioMetadata();
+            if (rmeta.status == y2k::winamp::RadioStreamStatus::buffering)
+            {
+                const int pct = juce::jlimit (0, 99, (int) std::lround (rmeta.bufferProgress01 * 100.0f));
+                totalStr = "BUF " + juce::String (pct) + "% " + juce::String (rmeta.downloadSpeedKBps, 1) + "K";
+            }
+            else if (rmeta.downloadSpeedKBps >= 0.05f || rmeta.bufferedSec > 0.05f)
+            {
+                totalStr = juce::String (rmeta.downloadSpeedKBps, 1) + "KB/S " + juce::String (rmeta.bufferedSec, 1) + "S";
+            }
+            else
+            {
+                totalStr = "LIVE RADIO";
+            }
+        }
+        else
+        {
+            totalStr = formatDurationMinSec (engine_.getCurrentPositionSec())
+                     + "/" + formatDurationMinSec (totalDur);
+        }
         {
             juce::Graphics::ScopedSaveState clipTotal (g);
             g.reduceClipRegion (rx + 8, H - 30, 86, 9);
@@ -2164,8 +2238,13 @@ void WinampModule::timerCallback()
 
     engine_.computeVisualizer (visBars_, visPeaks_, visScope_, dt);
 
-    if (engine_.getPlayState() == y2k::winamp::PlayState::playing)
+    const auto rs = engine_.getRadioStatus();
+    if (engine_.getPlayState() == y2k::winamp::PlayState::playing
+        || rs == y2k::winamp::RadioStreamStatus::connecting
+        || rs == y2k::winamp::RadioStreamStatus::buffering)
+    {
         marqueeScrollPx_ += 22.0f * dt;
+    }
 
     repaintFrameContent();
     updateTimerCadence();
@@ -2382,7 +2461,7 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
     else if (hit.zone == HitZone::plListArea)
     {
         int row = -1;
-        if (isUsingBuiltInSkin())
+        if (isDeckUsingBuiltInVector (DeckId::playlist))
         {
             const float sc   = getRenderScale();
             const auto plLog = dockLayout_.getDeckBounds (DeckId::playlist);
@@ -2641,7 +2720,6 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 visMode_ = (VisMode) (((int) visMode_ + 1) % 3);
                 setMarqueeStatus (visMode_ == VisMode::spectrum ? "VIS: SPECTRUM"
                                   : (visMode_ == VisMode::oscilloscope ? "VIS: OSCILLOSCOPE" : "VIS: OFF"));
-                refreshControlPanel();
                 notifyUserStateChanged();
                 break;
             case HitZone::mainTime:
@@ -2650,7 +2728,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 break;
             case HitZone::mainMarquee:
                 if (engine_.getTrackCount() == 0)
-                    launchAddAudioFilesDialog();
+                    openPlaylistHub (0);
                 break;
             case HitZone::mainEqToggle:
                 setDeckVisibleWithUndo (DeckId::eq, ! dockLayout_.isDeckVisible (DeckId::eq));
@@ -2663,7 +2741,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 break;
             case HitZone::btnPlay:
                 if (engine_.getTrackCount() == 0)
-                    launchAddAudioFilesDialog();
+                    openPlaylistHub (0);
                 else
                     engine_.play();
                 break;
@@ -2778,7 +2856,7 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
     if (hit.zone == HitZone::plListArea)
     {
         int row = -1;
-        if (isUsingBuiltInSkin())
+        if (isDeckUsingBuiltInVector (DeckId::playlist))
         {
             const float sc   = getRenderScale();
             const auto plLog = dockLayout_.getDeckBounds (DeckId::playlist);
@@ -2871,6 +2949,11 @@ bool WinampModule::keyPressed (const juce::KeyPress& key)
         return false;
 
     const auto ch = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (ch == 'h')
+    {
+        openPlaylistHub (0);
+        return true;
+    }
     if (key == juce::KeyPress::spaceKey || ch == 'c')
     {
         engine_.togglePlayPause();
@@ -2997,6 +3080,74 @@ void WinampModule::filesDropped (const juce::StringArray& files, int, int)
 // ============================================================================
 // Skins & Popups (ALL PopupMenus styled with PinkXP LookAndFeel + Fullscreen Safe Area)
 // ============================================================================
+void WinampModule::openPlaylistHub (int initialTab)
+{
+    const int clampedTab = juce::jlimit (0, 1, initialTab);
+    if (playlistHub_ != nullptr)
+    {
+        playlistHub_->selectTab (clampedTab);
+        playlistHub_->refreshLiveQueueView();
+        playlistHub_->setVisible (true);
+        playlistHub_->toFront (true);
+        return;
+    }
+
+    if (mediaSourceClient_ == nullptr)
+        mediaSourceClient_ = std::make_unique<y2k::winamp::WinampMediaSourceClient>();
+
+    juce::Component::SafePointer<WinampModule> safe (this);
+    y2k::winamp::WinampPlaylistHubWindow::Callbacks cbs;
+    cbs.onQueueMutated = [safe]
+    {
+        if (auto* self = safe.getComponent())
+        {
+            self->selectedTrackIdx_ = self->engine_.getCurrentIndex();
+            self->updateTimerCadence();
+            self->notifyUserStateChanged();
+            self->repaint();
+        }
+    };
+    cbs.onBufferSecondsChanged = [safe] (float sec)
+    {
+        if (auto* self = safe.getComponent())
+            self->setRadioBufferSeconds (sec, true);
+    };
+    cbs.onTransportPrev = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->engine_.prevTrack();
+    };
+    cbs.onTransportPlayPause = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->engine_.togglePlayPause();
+    };
+    cbs.onTransportStop = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->engine_.stop();
+    };
+    cbs.onTransportNext = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->engine_.nextTrack();
+    };
+    cbs.onWindowClosed = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (auto* self = safe.getComponent())
+                self->playlistHub_.reset();
+        });
+    };
+
+    const auto anchorBounds = (getTopLevelComponent() != nullptr)
+                                  ? getTopLevelComponent()->getScreenBounds()
+                                  : getScreenBounds();
+    playlistHub_ = std::make_unique<y2k::winamp::WinampPlaylistHubWindow> (
+        engine_, playlistLibrary_, *mediaSourceClient_, anchorBounds, clampedTab, std::move (cbs));
+}
+
 void WinampModule::openSkinBrowser()
 {
     if (skinBrowser_ != nullptr)
@@ -3011,6 +3162,7 @@ void WinampModule::openSkinBrowser()
 
     juce::Component::SafePointer<WinampModule> safe (this);
     y2k::winamp::WinampSkinBrowserWindow::Callbacks cbs;
+    cbs.initialSkinMaskEnabled = skinMaskEnabled_;
     cbs.onApplySkinFile = [safe] (const juce::File& wsz, const juce::String& dispName)
     {
         if (auto* self = safe.getComponent())
@@ -3020,6 +3172,11 @@ void WinampModule::openSkinBrowser()
     {
         if (auto* self = safe.getComponent())
             self->resetToBuiltInSkin();
+    };
+    cbs.onSetSkinMaskEnabled = [safe] (bool enabled)
+    {
+        if (auto* self = safe.getComponent())
+            self->setSkinMaskEnabled (enabled, true);
     };
     cbs.onWindowClosed = [safe]
     {
@@ -3079,7 +3236,6 @@ void WinampModule::applySkinFile (const juce::File& wszFile, const juce::String&
     skin_ = std::move (loaded);
     activeSkinPath_ = wszFile.getFullPathName();
     setMarqueeStatus ("SKIN: " + skin_->skinName.toUpperCase(), 2.5);
-    refreshControlPanel();
     repaint();
     notifyUserStateChanged();
 }
@@ -3089,7 +3245,6 @@ void WinampModule::resetToBuiltInSkin()
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
     activeSkinPath_.clear();
     setMarqueeStatus ("SKIN: IISAAC Y2K HD", 2.5);
-    refreshControlPanel();
     repaint();
     notifyUserStateChanged();
 }
@@ -3101,22 +3256,12 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
 
     const bool locked = isLayoutLockedInHost();
 
-    // Former generic header actions cleanly integrated
-    // (Winamp permanently floats always-on-top; omit Dock/Detach toggle so user never loses playback controls)
-    menu.addItem (100, y2k::tr ("Module Settings..."), hasControlPanel(), isControlPanelOpen());
-    if (! requiresAlwaysFloating())
-    {
-        if (isFloating())
-            menu.addItem (101, y2k::tr ("Dock to Workspace"), ! locked);
-        else if (isPopOutEnabled())
-            menu.addItem (101, y2k::tr ("Detach to Floating Window"), ! locked);
-    }
     menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
     menu.addItem (103, y2k::tr ("Reset All Options & Playlist"), ! locked);
 
     menu.addSeparator();
 
-    // Scale submenu (1x / 1.25x / 1.5x / 2x)
+    // Window Scale submenu (1x / 1.25x / 1.5x / 2x)
     {
         juce::PopupMenu scaleMenu;
         scaleMenu.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -3124,28 +3269,21 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
         scaleMenu.addItem (31, "1.25x",                  true, scalePreset_ == ScalePreset::x125);
         scaleMenu.addItem (32, "1.5x",                   true, scalePreset_ == ScalePreset::x15);
         scaleMenu.addItem (33, y2k::tr ("2x (Double)"),  true, scalePreset_ == ScalePreset::x2);
-        menu.addSubMenu (y2k::tr ("Scale"), scaleMenu);
+        menu.addSubMenu (y2k::tr ("Window Scale"), scaleMenu);
     }
 
-    menu.addItem (20, y2k::tr ("Show Equalizer"), true, dockLayout_.isDeckVisible (DeckId::eq));
-    menu.addItem (21, y2k::tr ("Show Playlist"),  true, dockLayout_.isDeckVisible (DeckId::playlist));
-    menu.addItem (23, y2k::tr ("Shade Main Window"), true, dockLayout_.isDeckShaded (DeckId::main));
-    menu.addItem (22, y2k::tr ("Shaped Skin Mask (region.txt)"), true, skinMaskEnabled_);
+    menu.addItem (20, y2k::tr ("Show Equalizer"),    true, dockLayout_.isDeckVisible (DeckId::eq));
+    menu.addItem (21, y2k::tr ("Show Playlist"),     true, dockLayout_.isDeckVisible (DeckId::playlist));
+    menu.addItem (23, y2k::tr ("Shade All Windows"), true, areAllVisibleDecksShaded());
 
     menu.addSeparator();
 
-    menu.addItem (1, y2k::tr ("Online Skin Store (105,000+ Skins)..."));
-    menu.addItem (2, y2k::tr ("Random Online Skin"));
-    menu.addItem (3, y2k::tr ("Import Local .wsz Skin..."));
-    menu.addItem (4, y2k::tr ("Reset Built-in Y2K Skin"), ! isUsingBuiltInSkin());
+    menu.addItem (1, y2k::tr ("Online Skin Store..."));
+    menu.addItem (4, y2k::tr ("Restore Built-in Skin"), ! isUsingBuiltInSkin());
 
     menu.addSeparator();
 
-    menu.addItem (10, y2k::tr ("Add Audio Files..."));
-    menu.addItem (11, y2k::tr ("Add Folder..."));
-    menu.addItem (14, y2k::tr ("Open Radio Stream URL..."));
-    menu.addItem (12, y2k::tr ("Load Playlist (.m3u / .pls)..."));
-    menu.addItem (13, y2k::tr ("Save Playlist (.m3u)..."), engine_.getTrackCount() > 0);
+    menu.addItem (15, y2k::tr ("Playlists & Global Radio..."));
 
     menu.addSeparator();
 
@@ -3164,22 +3302,6 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
 
                             switch (r)
                             {
-                                case 100:
-                                    // Open control drawer asynchronously after popup dismisses
-                                    juce::MessageManager::callAsync ([safe]
-                                    {
-                                        if (auto* s = safe.getComponent())
-                                            s->setControlPanelOpen (! s->isControlPanelOpen());
-                                    });
-                                    break;
-                                case 101:
-                                    if (! self->requiresAlwaysFloating() && ! self->isLayoutLockedInHost() && self->onPopOutClicked)
-                                    {
-                                        auto cb = self->onPopOutClicked;
-                                        cb (*self);
-                                        return;
-                                    }
-                                    break;
                                 case 102:
                                     if (! self->isLayoutLockedInHost())
                                         self->resetMagneticLayoutWithUndo();
@@ -3203,20 +3325,12 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
                                 case 33: self->applyScalePreset (ScalePreset::x2,   true); break;
 
                                 case 1:  self->openSkinBrowser(); break;
-                                case 2:  self->rollRandomSkinDirect(); break;
-                                case 3:  self->launchImportSkinDialog(); break;
                                 case 4:  self->resetToBuiltInSkin(); break;
-
-                                case 10: self->launchAddAudioFilesDialog(); break;
-                                case 11: self->launchAddFolderDialog(); break;
-                                case 14: self->launchOpenRadioUrlDialog(); break;
-                                case 12: self->launchLoadPlaylistDialog(); break;
-                                case 13: self->launchSavePlaylistDialog(); break;
+                                case 15: self->openPlaylistHub (0); break;
 
                                 case 20: self->setDeckVisibleWithUndo (DeckId::eq,       ! self->dockLayout_.isDeckVisible (DeckId::eq)); break;
                                 case 21: self->setDeckVisibleWithUndo (DeckId::playlist, ! self->dockLayout_.isDeckVisible (DeckId::playlist)); break;
-                                case 22: self->setParamValue ("skinMask", self->skinMaskEnabled_ ? 0.0 : 1.0); self->refreshControlPanel(); break;
-                                case 23: self->toggleDeckShadeWithUndo (DeckId::main); break;
+                                case 23: self->toggleAllDecksShadeWithUndo(); break;
                                 default: break;
                             }
                         });
@@ -3273,9 +3387,11 @@ void WinampModule::showPlAddMenu (juce::Rectangle<int> anchorScreenRect)
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    menu.addItem (10, y2k::tr ("Playlists & Global Radio..."));
+    menu.addItem (11, y2k::tr ("Browse Global Radio..."));
+    menu.addSeparator();
     menu.addItem (1, y2k::tr ("Add Audio Files..."));
     menu.addItem (2, y2k::tr ("Add Folder..."));
-    menu.addSeparator();
     menu.addItem (3, y2k::tr ("Open Radio Stream URL..."));
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -3288,9 +3404,11 @@ void WinampModule::showPlAddMenu (juce::Rectangle<int> anchorScreenRect)
                         {
                             auto* self = safe.getComponent();
                             if (self == nullptr) return;
-                            if (r == 1) self->launchAddAudioFilesDialog();
-                            else if (r == 2) self->launchAddFolderDialog();
-                            else if (r == 3) self->launchOpenRadioUrlDialog();
+                            if (r == 10)      self->openPlaylistHub (0);
+                            else if (r == 11) self->openPlaylistHub (1);
+                            else if (r == 1)  self->launchAddAudioFilesDialog();
+                            else if (r == 2)  self->launchAddFolderDialog();
+                            else if (r == 3)  self->launchOpenRadioUrlDialog();
                         });
 }
 
@@ -3358,7 +3476,7 @@ void WinampModule::showPlMiscMenu (juce::Rectangle<int> anchorScreenRect)
     menu.addItem (2, y2k::tr ("Reverse Playlist"), engine_.getTrackCount() > 1);
     menu.addItem (3, y2k::tr ("Randomize Playlist"), engine_.getTrackCount() > 1);
     menu.addSeparator();
-    menu.addItem (4, y2k::tr ("Online Skin Store (105,000+ Skins)..."));
+    menu.addItem (4, y2k::tr ("Online Skin Store..."));
     menu.addItem (5, y2k::tr ("Random Online Skin"));
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -3383,9 +3501,25 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    menu.addItem (10, y2k::tr ("Playlists & Global Radio..."));
+    menu.addItem (11, y2k::tr ("Global Free Radio..."));
+
+    const auto& savedLists = playlistLibrary_.getPlaylists();
+    if (! savedLists.empty())
+    {
+        juce::PopupMenu savedSub;
+        savedSub.setLookAndFeel (&getPinkXPLookAndFeel());
+        for (int i = 0; i < (int) savedLists.size() && i < 40; ++i)
+        {
+            const auto& pl = savedLists[(size_t) i];
+            savedSub.addItem (1000 + i, pl.name + " (" + juce::String ((int) pl.tracks.size()) + ")");
+        }
+        menu.addSubMenu (y2k::tr ("Saved Playlists"), savedSub);
+    }
+
+    menu.addSeparator();
     menu.addItem (1, y2k::tr ("Load Playlist (.m3u / .pls)..."));
     menu.addItem (2, y2k::tr ("Save Playlist (.m3u)..."), engine_.getTrackCount() > 0);
-    menu.addSeparator();
     menu.addItem (3, y2k::tr ("Open Radio Stream URL..."));
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -3398,9 +3532,31 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
                         {
                             auto* self = safe.getComponent();
                             if (self == nullptr) return;
-                            if (r == 1) self->launchLoadPlaylistDialog();
-                            else if (r == 2) self->launchSavePlaylistDialog();
-                            else if (r == 3) self->launchOpenRadioUrlDialog();
+                            if (r == 10)      self->openPlaylistHub (0);
+                            else if (r == 11) self->openPlaylistHub (1);
+                            else if (r == 1)  self->launchLoadPlaylistDialog();
+                            else if (r == 2)  self->launchSavePlaylistDialog();
+                            else if (r == 3)  self->launchOpenRadioUrlDialog();
+                            else if (r >= 1000)
+                            {
+                                const int idx = r - 1000;
+                                const auto& lists = self->playlistLibrary_.getPlaylists();
+                                if (idx >= 0 && idx < (int) lists.size())
+                                {
+                                    const auto& pl = lists[(size_t) idx];
+                                    std::vector<y2k::winamp::TrackEntry> entries;
+                                    entries.reserve (pl.tracks.size());
+                                    for (const auto& item : pl.tracks)
+                                        entries.push_back (item.toTrackEntry());
+                                    if (! entries.empty())
+                                    {
+                                        self->engine_.replacePlaylist (entries);
+                                        self->engine_.selectAndPlay (0);
+                                        self->setMarqueeStatus ("PLAYLIST: " + pl.name.toUpperCase(), 2.2);
+                                        self->notifyUserStateChanged();
+                                    }
+                                }
+                            }
                         });
 }
 
@@ -3465,31 +3621,6 @@ void WinampModule::launchAddFolderDialog()
                                            self->engine_.selectAndPlay (0);
                                        self->notifyUserStateChanged();
                                    }
-                               });
-}
-
-void WinampModule::launchImportSkinDialog()
-{
-    auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
-    fileChooser_ = std::make_unique<juce::FileChooser> (
-        y2k::tr ("Import Classic Winamp Skin (.wsz / .zip)"),
-        juce::File::getSpecialLocation (juce::File::userDesktopDirectory),
-        "*.wsz;*.zip");
-
-    juce::Component::SafePointer<WinampModule> safe (this);
-    fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
-                               | juce::FileBrowserComponent::canSelectFiles,
-                               [safe, aot] (const juce::FileChooser& fc)
-                               {
-                                   aot->restore();
-                                   auto* self = safe.getComponent();
-                                   if (self == nullptr) return;
-                                   const auto f = fc.getResult();
-                                   if (! f.existsAsFile()) return;
-                                   const auto cached = y2k::winamp::WinampSkinMuseumClient::importLocalSkinToCache (f);
-                                   self->applySkinFile (cached, y2k::winamp::formatSkinDisplayName (cached.getFileName()));
-                                   if (self->skinBrowser_ != nullptr)
-                                       self->skinBrowser_->refreshLocalTabIfActive();
                                });
 }
 

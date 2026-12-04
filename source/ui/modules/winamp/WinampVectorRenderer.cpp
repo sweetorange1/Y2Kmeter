@@ -1432,11 +1432,25 @@ namespace
             {
                 juce::String prefix;
                 if (state.radioStatus == RadioStreamStatus::connecting)
+                {
                     prefix = "[CONNECTING...] ";
+                }
                 else if (state.radioStatus == RadioStreamStatus::buffering)
-                    prefix = "[BUFFERING...] ";
+                {
+                    const int pct = juce::jlimit (0, 99, (int) std::lround (state.radioBufferProgress01 * 100.0f));
+                    if (state.radioDownloadSpeedKBps >= 0.05f)
+                        prefix = "[BUF " + juce::String (pct) + "% | "
+                               + juce::String (state.radioDownloadSpeedKBps, 1) + " KB/s] ";
+                    else
+                        prefix = "[BUF " + juce::String (pct) + "%] ";
+                }
                 else if (state.playState == PlayState::playing)
-                    prefix = "[LIVE] ";
+                {
+                    if (state.radioDownloadSpeedKBps >= 0.05f)
+                        prefix = "[LIVE " + juce::String (state.radioDownloadSpeedKBps, 1) + " KB/s] ";
+                    else
+                        prefix = "[LIVE] ";
+                }
 
                 const juce::String live = state.radioLiveTitle.isNotEmpty()
                                               ? state.radioLiveTitle
@@ -1834,10 +1848,15 @@ namespace
             {
                 if (state.currentTrack->isStream())
                 {
+                    juce::String badge = "[LIVE] ";
+                    if (state.radioStatus == RadioStreamStatus::buffering)
+                        badge = "[BUF " + juce::String (juce::jlimit (0, 99, (int) std::lround (state.radioBufferProgress01 * 100.0f))) + "%] ";
+                    else if (state.radioStatus == RadioStreamStatus::connecting)
+                        badge = "[CONN] ";
                     const auto live = state.radioLiveTitle.isNotEmpty() ? state.radioLiveTitle : state.currentTrack->liveStreamTitle;
                     titleText = live.isNotEmpty()
-                                    ? ("[LIVE] " + live)
-                                    : ("[LIVE] " + state.currentTrack->displayTitle);
+                                    ? (badge + live)
+                                    : (badge + state.currentTrack->displayTitle);
                 }
                 else
                 {
@@ -2622,16 +2641,42 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& g,
         }
 
         juce::String summary;
+        const bool isActiveStream = (state.currentTrack != nullptr && state.currentTrack->isStream());
         if (count == 0)
             summary = "0:00 / 0:00";
-        else if (state.currentTrack != nullptr && state.currentTrack->isStream())
+        else if (isActiveStream)
         {
             if (state.radioStatus == RadioStreamStatus::connecting)
-                summary = "CONNECTING";
+                summary = "CONNECTING...";
             else if (state.radioStatus == RadioStreamStatus::buffering)
-                summary = "BUFFERING";
+            {
+                const int pct = juce::jlimit (0, 99, (int) std::lround (state.radioBufferProgress01 * 100.0f));
+                if (state.radioDownloadSpeedKBps >= 0.05f)
+                    summary = "BUF " + juce::String (pct) + "% " + juce::String (state.radioDownloadSpeedKBps, 1) + "K/s";
+                else
+                    summary = "BUFFERING " + juce::String (pct) + "%";
+            }
+            else if (state.radioStatus == RadioStreamStatus::error)
+                summary = "STREAM ERR";
+            else if (state.radioDownloadSpeedKBps >= 0.05f || state.radioBufferedSec > 0.05f)
+                summary = juce::String (state.radioDownloadSpeedKBps, 1) + "KB/s  "
+                        + juce::String (state.radioBufferedSec, 1) + "s";
             else
                 summary = juce::String (count) + " STN  LIVE";
+
+            // Subtle bottom cache fill meter inside the playlist LCD for live radio
+            const float fillFrac = juce::jlimit (0.0f, 1.0f, state.radioBufferProgress01);
+            if (fillFrac > 0.01f)
+            {
+                const auto inner = totRect.reduced (2, 1);
+                const int barH   = juce::jmax (1, (int) std::lround (1.5f * sc));
+                const int barW   = (int) std::lround (fillFrac * (float) inner.getWidth());
+                if (barW > 0)
+                {
+                    g.setColour ((state.radioStatus == RadioStreamStatus::buffering ? p.lcdHot : p.lcdPrimary).withAlpha (0.45f));
+                    g.fillRect (inner.getX(), inner.getBottom() - barH, barW, barH);
+                }
+            }
         }
         else if (totalDur > 0.0)
             summary = juce::String (count) + " TRK  " + formatDurationMinSec (totalDur);
