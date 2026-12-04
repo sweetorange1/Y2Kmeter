@@ -89,6 +89,7 @@ public:
     static std::vector<MuseumSkinInfo> listLocalCachedSkins();
     static juce::File findCachedSkinFile (const juce::String& md5);
     static juce::File importLocalSkinToCache (const juce::File& sourceWsz);
+    static bool deleteCachedSkin (const MuseumSkinInfo& info);
 
     struct ActiveStreamRegistry;
 

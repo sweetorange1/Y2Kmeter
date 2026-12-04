@@ -28,6 +28,7 @@ public:
         std::function<void (const juce::File& wszFile, const juce::String& displayName)> onApplySkinFile;
         std::function<void()> onResetBuiltInSkin;
         std::function<void (bool enabled)> onSetSkinMaskEnabled;
+        std::function<void (const juce::File& deletedFile)> onSkinDeleted;
         std::function<void()> onWindowClosed;
         bool initialSkinMaskEnabled = true;
     };
@@ -41,6 +42,8 @@ public:
     juce::BorderSize<int> getBorderThickness() const override { return {}; }
     void refreshLocalTabIfActive();
     void setSkinMaskEnabled (bool enabled);
+    void simulateNetworkErrorForTest (const juce::String& errorMessage);
+    void switchToLocalTabForTest();
 
 private:
     class BrowserContent;

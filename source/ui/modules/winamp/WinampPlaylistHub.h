@@ -54,8 +54,9 @@ public:
     void selectTab (int tabIndex);
     void refreshLiveQueueView();
 
-    // Headless visual QA helper (preview live speed/cache telemetry without live network)
+    // Headless visual QA helpers (preview live speed/cache telemetry & offline error banners)
     void setRadioTelemetryOverrideForTest (const RadioStreamMetadata& meta);
+    void simulateRadioCatalogOfflineForTest (bool offline, const juce::String& errReason = {});
 
 private:
     class HubContent;

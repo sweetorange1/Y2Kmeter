@@ -571,10 +571,40 @@ namespace
         auto browser = std::make_unique<y2k::winamp::WinampSkinBrowserWindow> (
             client, juce::Rectangle<int> (100, 100, 900, 600), std::move (cbs));
 
-        // Verify Shaped Cutout toggle syncs state cleanly inside Skin Store
+        // Verify Shaped Cutout toggle, Offline Error Panel, and Local Cache view paint cleanly
         browser->setSkinMaskEnabled (false);
         browser->setSkinMaskEnabled (true);
+        browser->simulateNetworkErrorForTest ("Network error: unable to connect to skins.webamp.org");
+        browser->switchToLocalTabForTest();
         juce::ignoreUnused (lastSkinMask);
+
+        // Verify deleteCachedSkin removes cached .wsz + thumb, and refuses files outside winamp_skins dir
+        {
+            const juce::String testMd5 = "0123456789abcdef0123456789abcdef";
+            const auto cachedFile = y2k::winamp::getWinampSkinsDir().getChildFile (testMd5 + "__unit_del_test.wsz");
+            const auto cachedThumb = y2k::winamp::getWinampThumbsDir().getChildFile (testMd5 + ".png");
+            cachedFile.replaceWithText ("PK_DUMMY_WSZ");
+            cachedThumb.replaceWithText ("PNG_DUMMY");
+
+            y2k::winamp::MuseumSkinInfo info;
+            info.md5       = testMd5;
+            info.localFile = cachedFile;
+            check (y2k::winamp::WinampSkinMuseumClient::deleteCachedSkin (info),
+                   "deleteCachedSkin deletes skin inside winamp_skins cache dir");
+            check (! cachedFile.existsAsFile(), "Cached .wsz removed from disk");
+            check (! cachedThumb.existsAsFile(), "Matching cached thumbnail removed from disk");
+
+            const auto outsideFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                         .getChildFile ("y2k_outside_skin_guard.wsz");
+            outsideFile.replaceWithText ("DO_NOT_DELETE");
+            y2k::winamp::MuseumSkinInfo outInfo;
+            outInfo.md5       = "fedcba9876543210fedcba9876543210";
+            outInfo.localFile = outsideFile;
+            check (! y2k::winamp::WinampSkinMuseumClient::deleteCachedSkin (outInfo),
+                   "deleteCachedSkin refuses to delete files outside winamp_skins cache dir");
+            check (outsideFile.existsAsFile(), "External file untouched by deleteCachedSkin guard");
+            outsideFile.deleteFile();
+        }
 
         // Verify live theme + 6-skin switches repaint cleanly across Dark & Light themes
         const PinkXP::ThemeId themes[] = {
@@ -1613,10 +1643,18 @@ namespace
 
     void testStickyProfileAndResetAll()
     {
+        // Verify default filenames use .settings so Steam Auto-Cloud (*.settings) syncs them automatically
+        WinampModule::setStickyProfileFileOverride ({});
+        y2k::winamp::WinampPlaylistLibrary::setLibraryFileOverride ({});
+        check (WinampModule::getStickyProfileFile().getFileName() == "winamp_profile.settings",
+               "Default Winamp sticky profile uses .settings for Steam Auto-Cloud");
+        check (y2k::winamp::WinampPlaylistLibrary::getLibraryFile().getFileName() == "winamp_playlists.settings",
+               "Default Winamp playlist library uses .settings for Steam Auto-Cloud");
+
         const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                 .getChildFile ("y2k_winamp_sticky_test_" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()));
         tmpDir.createDirectory();
-        const auto profileFile = tmpDir.getChildFile ("winamp_profile.xml");
+        const auto profileFile = tmpDir.getChildFile ("winamp_profile.settings");
         const auto wavFile     = tmpDir.getChildFile ("sticky_track.wav");
 
         // Write a tiny valid 16-bit PCM WAV
@@ -1700,6 +1738,55 @@ namespace
             check (! (bool) saved3.getProperty ("eqEnabled"), "After Reset All: EQ disabled");
             auto tracks3 = saved3.getChildWithName ("tracks");
             check (tracks3.isValid() && tracks3.getNumChildren() == 0, "After Reset All: playlist empty");
+        }
+
+        // 5. Verify seamless legacy .xml -> .settings auto-migration for both sticky profile & playlist library
+        {
+            const auto legacyProfile = tmpDir.getChildFile ("legacy_mig_profile.xml");
+            const auto newProfile    = tmpDir.getChildFile ("legacy_mig_profile.settings");
+            juce::ValueTree legacyTree ("state");
+            legacyTree.setProperty ("scaleMode", 2, nullptr);
+            legacyTree.setProperty ("scalePresetV2", true, nullptr);
+            legacyTree.setProperty ("volume", 0.37, nullptr);
+            if (auto x = legacyTree.createXml())
+                legacyProfile.replaceWithText (x->toString());
+
+            WinampModule::setStickyProfileFileOverride (newProfile);
+            WinampModule::setStickyProfileEnabled (true);
+            {
+                WinampModule modMig;
+                const auto sMig = modMig.saveModuleSpecificState();
+                check ((int) sMig.getProperty ("scaleMode") == 2, "Legacy winamp_profile.xml migrated scaleMode");
+                check (std::abs ((double) sMig.getProperty ("volume") - 0.37) < 0.02, "Legacy winamp_profile.xml migrated volume");
+            }
+            check (newProfile.existsAsFile(), "Migrated winamp_profile.settings created");
+            check (! legacyProfile.existsAsFile(), "Legacy winamp_profile.xml cleaned up after migration");
+
+            const auto legacyLib = tmpDir.getChildFile ("legacy_mig_playlists.xml");
+            const auto newLib    = tmpDir.getChildFile ("legacy_mig_playlists.settings");
+            y2k::winamp::WinampPlaylistLibrary::setLibraryFileOverride (legacyLib);
+            {
+                y2k::winamp::WinampPlaylistLibrary libOld;
+                libOld.createPlaylist ("Cloud Synced Favs", {});
+                y2k::winamp::RadioStationInfo fav;
+                fav.uuid = "cloud-st-1";
+                fav.name = "SomaFM Cloud Test";
+                fav.urlResolved = "https://ice1.somafm.com/groovesalad-128-mp3";
+                libOld.toggleFavoriteStation (fav);
+            }
+            check (legacyLib.existsAsFile(), "Seeded legacy winamp_playlists.xml");
+
+            y2k::winamp::WinampPlaylistLibrary::setLibraryFileOverride (newLib);
+            {
+                y2k::winamp::WinampPlaylistLibrary libNew;
+                check (libNew.getPlaylists().size() == 1 && libNew.getPlaylists()[0].name == "Cloud Synced Favs",
+                       "Legacy winamp_playlists.xml migrated playlists into .settings");
+                check (libNew.isFavoriteStation ("cloud-st-1"),
+                       "Legacy winamp_playlists.xml migrated favorite radio station into .settings");
+            }
+            check (newLib.existsAsFile(), "Migrated winamp_playlists.settings created");
+            check (! legacyLib.existsAsFile(), "Legacy winamp_playlists.xml cleaned up after migration");
+            y2k::winamp::WinampPlaylistLibrary::setLibraryFileOverride ({});
         }
 
         WinampModule::setStickyProfileEnabled (false);
@@ -2627,9 +2714,10 @@ void testPlaylistHubNonBlockingCloseAndTabs (const juce::File& diagOutDir = {})
         renderWinampRadio (mockLive,      "winamp_radio_live_zh.png");
         renderWinampRadio (mockBuffering, "winamp_radio_buffering_zh.png");
 
-        // Also render Online Skin Store (with new Shaped Cutout toggle) in ZH Dark & EN Light
+        // Also render Online Skin Store (Normal / Offline Error Overlay / Local Cache with [x] delete)
         auto renderSkinStoreShot = [&] (const char* lang, PinkXP::SkinId skin, PinkXP::ThemeId theme,
-                                        bool maskOn, const juce::String& fileName)
+                                        bool maskOn, int modeFlag /*0=online, 1=offlineErr, 2=localCache*/,
+                                        const juce::String& fileName)
         {
             y2k::i18n::setLanguage (lang);
             PinkXP::applySkin (skin);
@@ -2642,6 +2730,10 @@ void testPlaylistHubNonBlockingCloseAndTabs (const juce::File& diagOutDir = {})
             auto skinWin = std::make_unique<y2k::winamp::WinampSkinBrowserWindow> (
                 skinClient, juce::Rectangle<int> (100, 100, 900, 600), std::move (scbs));
             skinWin->setLookAndFeel (&getPinkXPLookAndFeel());
+            if (modeFlag == 1)
+                skinWin->simulateNetworkErrorForTest ("Network error: unable to connect to skins.webamp.org");
+            else if (modeFlag == 2)
+                skinWin->switchToLocalTabForTest();
             skinWin->resized();
 
             juce::Image img (juce::Image::ARGB, skinWin->getWidth(), skinWin->getHeight(),
@@ -2658,8 +2750,56 @@ void testPlaylistHubNonBlockingCloseAndTabs (const juce::File& diagOutDir = {})
             skinWin.reset();
         };
 
-        renderSkinStoreShot ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, true,  "skin_store_zh_dark.png");
-        renderSkinStoreShot ("en",    PinkXP::SkinId::modern, PinkXP::ThemeId::paperGrey, false, "skin_store_en_light.png");
+        renderSkinStoreShot ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, true,  0, "skin_store_zh_dark.png");
+        renderSkinStoreShot ("en",    PinkXP::SkinId::modern, PinkXP::ThemeId::paperGrey, false, 0, "skin_store_en_light.png");
+        renderSkinStoreShot ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, true,  1, "skin_store_offline_zh_dark.png");
+        renderSkinStoreShot ("en",    PinkXP::SkinId::modern, PinkXP::ThemeId::paperGrey, false, 1, "skin_store_offline_en_light.png");
+        renderSkinStoreShot ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, true,  2, "skin_store_local_zh_dark.png");
+
+        // Also render Global Radio Hub offline directory & stream connection failed banners
+        auto renderRadioHubErrorShot = [&] (bool isStreamErr, const juce::String& fileName)
+        {
+            y2k::i18n::setLanguage ("zh-CN");
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+            WinampPlaylistHubWindow::Callbacks hcbs;
+            auto hubWin = std::make_unique<WinampPlaylistHubWindow> (
+                engine, library, client, juce::Rectangle<int> (120, 120, 900, 600), 1, std::move (hcbs));
+            hubWin->setLookAndFeel (&getPinkXPLookAndFeel());
+            if (isStreamErr)
+            {
+                RadioStreamMetadata errMeta = mockLive;
+                errMeta.status = RadioStreamStatus::error;
+                errMeta.downloadSpeedKBps = 0.0f;
+                errMeta.bufferedSec = 0.0f;
+                errMeta.bufferProgress01 = 0.0f;
+                errMeta.errorMessage = "Unable to connect to radio stream";
+                hubWin->setRadioTelemetryOverrideForTest (errMeta);
+            }
+            else
+            {
+                hubWin->simulateRadioCatalogOfflineForTest (true, "Connection failed");
+            }
+            hubWin->resized();
+
+            juce::Image img (juce::Image::ARGB, hubWin->getWidth(), hubWin->getHeight(),
+                             true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            hubWin->paintEntireComponent (g, false);
+            const auto outF = diagOutDir.getChildFile (fileName);
+            outF.deleteFile();
+            juce::PNGImageFormat png;
+            if (auto s = outF.createOutputStream())
+                png.writeImageToStream (img, *s);
+            hubWin->setLookAndFeel (nullptr);
+            hubWin->closeButtonPressed();
+            hubWin.reset();
+        };
+
+        renderRadioHubErrorShot (false, "hub_radio_offline_zh_dark.png");
+        renderRadioHubErrorShot (true,  "hub_radio_error_zh_dark.png");
     }
 
     PinkXP::initCustomTypeface (nullptr);

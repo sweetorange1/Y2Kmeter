@@ -145,7 +145,7 @@ juce::File WinampModule::getStickyProfileFile()
    #if JUCE_MAC
     dir = dir.getChildFile ("Application Support");
    #endif
-    return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_profile.xml");
+    return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_profile.settings");
 }
 
 void WinampModule::saveStickyProfile() const
@@ -180,14 +180,37 @@ void WinampModule::loadStickyProfileIfPresent()
     }
 
     const auto file = getStickyProfileFile();
-    if (! file.existsAsFile())
+    juce::File sourceFile = file;
+    bool migratedFromLegacy = false;
+
+    // Seamless one-time migration from legacy winamp_profile.xml -> winamp_profile.settings
+    // so Steam Auto-Cloud (*.settings) syncs Winamp preferences & active queue automatically.
+    if (! sourceFile.existsAsFile() && file.hasFileExtension (".settings"))
+    {
+        const auto legacy = file.withFileExtension (".xml");
+        if (legacy.existsAsFile())
+        {
+            sourceFile = legacy;
+            migratedFromLegacy = true;
+        }
+    }
+
+    if (! sourceFile.existsAsFile())
         return;
 
-    if (auto xml = juce::XmlDocument::parse (file))
+    if (auto xml = juce::XmlDocument::parse (sourceFile))
     {
         const auto tree = juce::ValueTree::fromXml (*xml);
         if (tree.isValid())
+        {
             restoreModuleSpecificState (tree);
+            if (migratedFromLegacy)
+            {
+                saveStickyProfile();
+                if (file.existsAsFile() && file.getSize() > 0)
+                    sourceFile.deleteFile();
+            }
+        }
     }
 }
 
@@ -203,6 +226,12 @@ void WinampModule::deleteStickyProfile() const
     const auto file = getStickyProfileFile();
     if (file.existsAsFile())
         file.deleteFile();
+    if (file.hasFileExtension (".settings"))
+    {
+        const auto legacy = file.withFileExtension (".xml");
+        if (legacy.existsAsFile())
+            legacy.deleteFile();
+    }
 }
 
 // ============================================================================
@@ -3177,6 +3206,18 @@ void WinampModule::openSkinBrowser()
     {
         if (auto* self = safe.getComponent())
             self->setSkinMaskEnabled (enabled, true);
+    };
+    cbs.onSkinDeleted = [safe] (const juce::File& deletedFile)
+    {
+        if (auto* self = safe.getComponent())
+        {
+            if (self->activeSkinPath_.isNotEmpty()
+                && juce::File (self->activeSkinPath_) == deletedFile)
+            {
+                self->resetToBuiltInSkin();
+                self->setMarqueeStatus ("SKIN DELETED -> BUILT-IN", 2.5);
+            }
+        }
     };
     cbs.onWindowClosed = [safe]
     {

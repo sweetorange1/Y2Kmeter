@@ -243,12 +243,15 @@ Steamworks 管理页面目前**没有**创建任何 Stat，所以代码**不调*
 ### 6.1 结论：**不写任何同步代码**
 
 Steam 客户端侧的 Auto-Cloud 已经完成「启动前拉取 / 退出后回写」，程序只需正常读写
-`%APPDATA%\Y2Kmeter\Y2Kmeter.settings`。
+`%APPDATA%\Y2Kmeter\*.settings`（当前包含 `Y2Kmeter.settings` 主程序设置、`winamp_playlists.settings`
+Winamp 歌单与收藏电台、以及 `winamp_profile.settings` Winamp 偏好与重插记忆，三份纯文本合计仅数 KB）。
 
 | 服务端配置项 | 值 |
 |---|---|
 | 配额 | 1 MB / 32 文件 |
 | 根路径 | `WinAppDataRoaming` + `Y2Kmeter` + `*.settings`（跨平台，**非递归**） |
+| 纳入同步 | `Y2Kmeter.settings`、`winamp_playlists.settings`、`winamp_profile.settings` |
+| 排除同步 | `Y2Kmeter.telemetry`、`milkdrop_presets/`、`milkdrop_textures/`、`winamp_skins/`（`.wsz` 二进制缓存与缩略图） |
 | 动态云同步 | 关闭（本程序不处理 `RemoteStorageLocalFileChange_t`） |
 | 开发者专属模式 | **当前开启**（见 §6.3） |
 
@@ -279,7 +282,7 @@ Steamworks 管理页面里的「仅为开发人员启用云支持」目前是**�
 | 把 `telemetry.clientId` 移进 `*.settings` | 两台机器会被统计成同一个用户 |
 | 启用动态云同步 | 需要处理 `RemoteStorageLocalFileChange_t`，本程序未实现 |
 | 在音频/实时回调里写 settings | 频繁写会反复触发云同步 |
-| 把 `milkdrop_presets/`、`milkdrop_textures/` 纳入同步 | 体积 / 数量太大 |
+| 把 `milkdrop_presets/`、`milkdrop_textures/`、`winamp_skins/` 纳入同步 | 体积 / 数量太大，会撑爆 1 MB / 32 文件配额 |
 
 ### 6.5 已知风险：多实例
 

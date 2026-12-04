@@ -959,6 +959,11 @@ public:
         prepBtn (radioFavBtn_, "Favorites");
         radioFavBtn_.onClick = [this] { showFavoriteRadio(); };
 
+        prepBtn (radioRetryBtn_, "Retry");
+        radioRetryBtn_.onClick = [this] { retryRadioConnection(); };
+        radioRetryBtn_.setVisible (false);
+        addChildComponent (radioRetryBtn_);
+
         // Cache / Pre-buffer depth preset buttons (2s / 4s / 8s / 15s)
         static constexpr float kBufPresets[4] = { 2.0f, 4.0f, 8.0f, 15.0f };
         static const char*     kBufLabels[4]  = { "2s", "4s", "8s", "15s" };
@@ -1141,6 +1146,18 @@ public:
         hasTestRadioMeta_ = true;
         testRadioMeta_    = meta;
         updateBufferPresetButtons();
+        resized();
+        repaint();
+    }
+
+    void simulateRadioCatalogOfflineForTest (bool offline, const juce::String& errReason)
+    {
+        radioCatalogOffline_ = offline;
+        radioCatalogError_   = errReason;
+        if (offline)
+            setStatus (y2k::trf ("Radio directory offline ({0}) - showing built-in curated MP3 stations",
+                                 y2k::tr (errReason.isNotEmpty() ? errReason : juce::String ("Connection failed"))));
+        resized();
         repaint();
     }
 
@@ -1267,6 +1284,7 @@ public:
         else if (activeTab_ == 1)
         {
             paintRadioTelemetryBar (g);
+            paintRadioNoticeBanner (g);
             PinkXP::drawSunken (g, radioViewport_.getBounds().expanded (1), PinkXP::content);
         }
 
@@ -1278,26 +1296,34 @@ public:
             const auto npFg = PinkXP::readableInkOn (npBg);
             const auto meta = currentRadioMetadata();
             const bool activeRadio = hasTestRadioMeta_ || (engine_.isCurrentTrackStream() && meta.status != RadioStreamStatus::idle);
+            const bool radioErr    = activeRadio && (meta.status == RadioStreamStatus::error);
 
             const juce::Rectangle<int> tagR (nowPlayingChipRect_.getX() + 4,
                                              nowPlayingChipRect_.getY() + 4,
                                              48, nowPlayingChipRect_.getHeight() - 8);
-            g.setColour (activeRadio ? PinkXP::sel : PinkXP::face);
+            const auto tagBg = radioErr ? juce::Colour (0xFFD93848)
+                                        : (activeRadio ? PinkXP::sel : PinkXP::face);
+            g.setColour (tagBg);
             g.fillRect (tagR);
-            g.setColour (activeRadio ? PinkXP::readableInkOn (PinkXP::sel) : PinkXP::readableInkOn (PinkXP::face));
+            g.setColour (radioErr ? juce::Colours::white
+                                  : (activeRadio ? PinkXP::readableInkOn (PinkXP::sel) : PinkXP::readableInkOn (PinkXP::face)));
             g.setFont (makeHubFont (9.5f));
-            const juce::String badgeText = activeRadio
-                                               ? (meta.status == RadioStreamStatus::buffering ? "BUF" : "RADIO")
-                                               : "LOCAL";
+            const juce::String badgeText = radioErr ? "ERR"
+                                                    : (activeRadio
+                                                           ? (meta.status == RadioStreamStatus::buffering ? "BUF" : "RADIO")
+                                                           : "LOCAL");
             g.drawText (badgeText, tagR, juce::Justification::centred, false);
 
             int textRight = nowPlayingChipRect_.getRight() - 6;
             if (activeRadio)
             {
-                const juce::String spdStr = formatSpeedKBps (meta.downloadSpeedKBps);
+                const juce::String spdStr = radioErr ? y2k::tr ("OFFLINE") : formatSpeedKBps (meta.downloadSpeedKBps);
                 const int spdW = 72;
                 const juce::Rectangle<int> spdR (textRight - spdW, nowPlayingChipRect_.getY(), spdW, nowPlayingChipRect_.getHeight());
-                g.setColour (PinkXP::Craft::readableAccentOn (PinkXP::sel, npBg, 4.5f));
+                const auto spdCol = radioErr
+                                        ? PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), npBg, 4.5f)
+                                        : PinkXP::Craft::readableAccentOn (PinkXP::sel, npBg, 4.5f);
+                g.setColour (spdCol);
                 g.setFont (makeHubFont (10.5f));
                 g.drawText (spdStr, spdR, juce::Justification::centredRight, false);
                 textRight = spdR.getX() - 6;
@@ -1546,6 +1572,83 @@ private:
         g.drawText (y2k::tr ("Buffer:"), radioBufLabelRect_, juce::Justification::centredRight, true);
     }
 
+    bool isRadioNoticeBannerVisible() const
+    {
+        if (activeTab_ != 1)
+            return false;
+        return radioCatalogOffline_ || (currentRadioMetadata().status == RadioStreamStatus::error);
+    }
+
+    void paintRadioNoticeBanner (juce::Graphics& g)
+    {
+        if (radioNoticeBannerRect_.isEmpty())
+            return;
+
+        const auto meta        = currentRadioMetadata();
+        const bool isStreamErr = (meta.status == RadioStreamStatus::error);
+        const auto bg          = PinkXP::content;
+        const auto fg          = PinkXP::readableInkOn (bg);
+        const auto warnCol     = isStreamErr
+                                     ? PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), bg, 4.5f)
+                                     : PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFFB74D), bg, 4.5f);
+
+        PinkXP::drawSunken (g, radioNoticeBannerRect_, bg);
+        g.setColour (warnCol.withAlpha (0.14f));
+        g.fillRect (radioNoticeBannerRect_.reduced (1));
+        g.setColour (warnCol);
+        g.drawRect (radioNoticeBannerRect_, 2);
+
+        const auto badge = juce::Rectangle<int> (radioNoticeBannerRect_.getX() + 8,
+                                                 radioNoticeBannerRect_.getCentreY() - 9,
+                                                 18, 18);
+        g.setColour (warnCol);
+        g.fillRect (badge);
+        g.setColour (PinkXP::readableInkOn (warnCol));
+        g.setFont (makeHubFont (11.5f));
+        g.drawText ("!", badge, juce::Justification::centred, false);
+
+        const int textRight = radioRetryBtn_.isVisible()
+                                  ? (radioRetryBtn_.getX() - 8)
+                                  : (radioNoticeBannerRect_.getRight() - 8);
+        const auto textRect = juce::Rectangle<int> (badge.getRight() + 8,
+                                                    radioNoticeBannerRect_.getY() + 2,
+                                                    juce::jmax (60, textRight - badge.getRight() - 8),
+                                                    radioNoticeBannerRect_.getHeight() - 4);
+
+        const juce::String msg = isStreamErr
+                                     ? y2k::tr ("Unable to connect to radio stream (network or regional restriction). Check proxy, try a larger cache buffer, or pick another station.")
+                                     : y2k::tr ("Global radio directory unreachable (network or IP restricted) - showing built-in curated stations.");
+        g.setColour (fg);
+        g.setFont (makeHubFont (11.0f));
+        g.drawText (msg, textRect, juce::Justification::centredLeft, true);
+    }
+
+    void retryRadioConnection()
+    {
+        const auto meta = currentRadioMetadata();
+        if (meta.status == RadioStreamStatus::error)
+        {
+            hasTestRadioMeta_ = false;
+            const int cur = engine_.getCurrentIndex();
+            if (cur >= 0)
+                engine_.selectAndPlay (cur);
+            else
+                engine_.play();
+            setStatus (y2k::tr ("Retrying radio stream connection..."));
+            resized();
+            repaint();
+            return;
+        }
+
+        if (radioCatalogOffline_)
+        {
+            radioCatalogOffline_ = false;
+            radioCatalogError_.clear();
+            resized();
+            refreshCurrentRadioView (true);
+        }
+    }
+
     void layoutTabPlaylists (juce::Rectangle<int> area)
     {
         auto left = area.removeFromLeft (220);
@@ -1678,6 +1781,23 @@ private:
         radioBufLabelRect_ = telRight.removeFromRight (52);
 
         area.removeFromTop (6);
+
+        // Conditional Offline Directory / Stream Connection Failed notice banner
+        lastRadioErrorVisible_ = isRadioNoticeBannerVisible();
+        if (lastRadioErrorVisible_)
+        {
+            radioNoticeBannerRect_ = area.removeFromTop (34);
+            auto bInner = radioNoticeBannerRect_.reduced (6, 4);
+            radioRetryBtn_.setVisible (true);
+            radioRetryBtn_.setBounds (bInner.removeFromRight (76));
+            area.removeFromTop (6);
+        }
+        else
+        {
+            radioNoticeBannerRect_ = {};
+            radioRetryBtn_.setVisible (false);
+        }
+
         radioViewport_.setBounds (area.reduced (1));
         radioList_.setSize (juce::jmax (300, radioViewport_.getWidth() - radioViewport_.getScrollBarThickness()),
                             radioList_.getHeight());
@@ -1723,6 +1843,7 @@ private:
             b.setVisible (t1);
         for (auto& tb : radioTagBtns_)
             tb->setVisible (t1);
+        radioRetryBtn_.setVisible (t1 && isRadioNoticeBannerVisible());
         radioViewport_.setVisible (t1);
     }
 
@@ -2113,7 +2234,10 @@ private:
     void showCuratedRadio()
     {
         radioViewMode_ = RadioViewMode::curated;
+        radioCatalogOffline_ = false;
+        radioCatalogError_.clear();
         updateRadioViewButtons();
+        resized();
         const int w = juce::jmax (300, radioViewport_.getWidth() - radioViewport_.getScrollBarThickness());
         radioList_.setStations (getCuratedFallbackRadioStations(), w);
         setStatus (y2k::trf ("Showing {0} curated MP3 radio stations.", juce::String ((int) getCuratedFallbackRadioStations().size())));
@@ -2122,7 +2246,10 @@ private:
     void showFavoriteRadio()
     {
         radioViewMode_ = RadioViewMode::favorites;
+        radioCatalogOffline_ = false;
+        radioCatalogError_.clear();
         updateRadioViewButtons();
+        resized();
         const auto& favs = library_.getFavoriteStations();
         radioList_.setEmptyMessage (y2k::tr ("No favorite radio stations yet.\nClick '+' on any station to bookmark it here."));
         const int w = juce::jmax (300, radioViewport_.getWidth() - radioViewport_.getScrollBarThickness());
@@ -2135,19 +2262,31 @@ private:
         radioViewMode_ = RadioViewMode::topVoted;
         radioActiveQuery_.clear();
         radioActiveTag_.clear();
+        radioCatalogOffline_ = false;
+        radioCatalogError_.clear();
         updateRadioViewButtons();
+        resized();
         setStatus (y2k::tr ("Fetching top-voted global radio stations..."));
 
         juce::Component::SafePointer<HubContent> safe (this);
         client_.searchRadioStationsAsync ({}, {}, radioPlayableOnly_, true,
-                                          [safe] (bool, bool, std::vector<RadioStationInfo> stations, juce::String msg)
+                                          [safe] (bool, bool fromFallback, std::vector<RadioStationInfo> stations, juce::String msg)
                                           {
                                               auto* self = safe.getComponent();
                                               if (self == nullptr) return;
+                                              self->radioCatalogOffline_ = fromFallback;
+                                              self->radioCatalogError_   = fromFallback ? msg : juce::String();
                                               self->radioList_.setEmptyMessage (y2k::tr ("No matching radio stations found."));
+                                              self->resized();
                                               const int w = juce::jmax (300, self->radioViewport_.getWidth() - self->radioViewport_.getScrollBarThickness());
+                                              const int count = (int) stations.size();
                                               self->radioList_.setStations (std::move (stations), w);
-                                              self->setStatus (msg);
+                                              if (fromFallback)
+                                                  self->setStatus (y2k::trf ("Radio directory offline ({0}) - showing built-in curated MP3 stations",
+                                                                             y2k::tr (msg)));
+                                              else
+                                                  self->setStatus (y2k::trf ("Found {0} station(s)", juce::String (count)));
+                                              self->repaint();
                                           });
     }
 
@@ -2161,19 +2300,31 @@ private:
         radioViewMode_    = RadioViewMode::search;
         radioActiveQuery_ = query.trim();
         radioActiveTag_   = tag.trim();
+        radioCatalogOffline_ = false;
+        radioCatalogError_.clear();
         updateRadioViewButtons();
+        resized();
         setStatus (y2k::trf ("Searching global radio: {0}...", radioActiveQuery_.isNotEmpty() ? radioActiveQuery_ : radioActiveTag_));
 
         juce::Component::SafePointer<HubContent> safe (this);
         client_.searchRadioStationsAsync (radioActiveQuery_, radioActiveTag_, radioPlayableOnly_, false,
-                                          [safe] (bool, bool, std::vector<RadioStationInfo> stations, juce::String msg)
+                                          [safe] (bool, bool fromFallback, std::vector<RadioStationInfo> stations, juce::String msg)
                                           {
                                               auto* self = safe.getComponent();
                                               if (self == nullptr) return;
+                                              self->radioCatalogOffline_ = fromFallback;
+                                              self->radioCatalogError_   = fromFallback ? msg : juce::String();
                                               self->radioList_.setEmptyMessage (y2k::tr ("No matching radio stations found."));
+                                              self->resized();
                                               const int w = juce::jmax (300, self->radioViewport_.getWidth() - self->radioViewport_.getScrollBarThickness());
+                                              const int count = (int) stations.size();
                                               self->radioList_.setStations (std::move (stations), w);
-                                              self->setStatus (msg);
+                                              if (fromFallback)
+                                                  self->setStatus (y2k::trf ("Radio directory offline ({0}) - showing built-in curated MP3 stations",
+                                                                             y2k::tr (msg)));
+                                              else
+                                                  self->setStatus (y2k::trf ("Found {0} station(s)", juce::String (count)));
+                                              self->repaint();
                                           });
     }
 
@@ -2208,6 +2359,10 @@ private:
 
     void timerCallback() override
     {
+        const bool noticeNow = isRadioNoticeBannerVisible();
+        if (noticeNow != lastRadioErrorVisible_)
+            resized();
+
         // Continuously refresh live radio download speed (KB/s) & buffer cache bar
         if (engine_.isCurrentTrackStream() || activeTab_ == 1 || engine_.getPlayState() == PlayState::playing)
             repaint();
@@ -2262,12 +2417,17 @@ private:
     juce::TextButton                radioCuratedBtn_, radioTopBtn_, radioFavBtn_;
     juce::Rectangle<int>            radioTelemetryRect_;
     juce::Rectangle<int>            radioBufLabelRect_;
+    juce::Rectangle<int>            radioNoticeBannerRect_;
+    juce::TextButton                radioRetryBtn_;
     std::array<juce::TextButton, 4> radioBufBtns_;
     std::vector<std::unique_ptr<juce::TextButton>> radioTagBtns_;
     juce::Viewport                  radioViewport_;
     RadioStationList                radioList_;
-    RadioViewMode                   radioViewMode_     = RadioViewMode::curated;
-    bool                            radioPlayableOnly_ = true;
+    RadioViewMode                   radioViewMode_         = RadioViewMode::curated;
+    bool                            radioPlayableOnly_     = true;
+    bool                            radioCatalogOffline_   = false;
+    bool                            lastRadioErrorVisible_ = false;
+    juce::String                    radioCatalogError_;
     juce::String                    radioActiveQuery_, radioActiveTag_;
     bool                            hasTestRadioMeta_  = false;
     RadioStreamMetadata             testRadioMeta_;
@@ -2370,6 +2530,12 @@ void WinampPlaylistHubWindow::setRadioTelemetryOverrideForTest (const RadioStrea
 {
     if (auto* c = dynamic_cast<HubContent*> (getContentComponent()))
         c->setRadioTelemetryOverrideForTest (meta);
+}
+
+void WinampPlaylistHubWindow::simulateRadioCatalogOfflineForTest (bool offline, const juce::String& errReason)
+{
+    if (auto* c = dynamic_cast<HubContent*> (getContentComponent()))
+        c->simulateRadioCatalogOfflineForTest (offline, errReason);
 }
 
 } // namespace y2k::winamp

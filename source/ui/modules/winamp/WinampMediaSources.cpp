@@ -358,7 +358,7 @@ juce::File WinampPlaylistLibrary::getLibraryFile()
    #if JUCE_MAC
     dir = dir.getChildFile ("Application Support");
    #endif
-    return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_playlists.xml");
+    return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_playlists.settings");
 }
 
 WinampPlaylistLibrary::WinampPlaylistLibrary()
@@ -375,15 +375,32 @@ juce::String WinampPlaylistLibrary::generatePlaylistId()
 bool WinampPlaylistLibrary::loadFromDisk()
 {
     const auto file = getLibraryFile();
-    if (! file.existsAsFile())
+    juce::File sourceFile = file;
+    bool migratedFromLegacy = false;
+
+    // Seamless one-time migration from legacy winamp_playlists.xml -> winamp_playlists.settings
+    // so Steam Auto-Cloud (*.settings) syncs user playlists & favorite radio stations automatically.
+    if (! sourceFile.existsAsFile() && file.hasFileExtension (".settings"))
+    {
+        const auto legacy = file.withFileExtension (".xml");
+        if (legacy.existsAsFile())
+        {
+            sourceFile = legacy;
+            migratedFromLegacy = true;
+        }
+    }
+
+    if (! sourceFile.existsAsFile())
         return false;
 
-    if (auto xml = juce::XmlDocument::parse (file))
+    if (auto xml = juce::XmlDocument::parse (sourceFile))
     {
         const auto tree = juce::ValueTree::fromXml (*xml);
         if (tree.isValid())
         {
             fromValueTree (tree);
+            if (migratedFromLegacy && saveToDisk() && file.existsAsFile() && file.getSize() > 0)
+                sourceFile.deleteFile();
             return true;
         }
     }
@@ -848,7 +865,7 @@ void WinampMediaSourceClient::searchRadioStationsAsync (const juce::String& quer
             }
             if (stations.empty())
                 stations = getCuratedFallbackRadioStations();
-            statusMsg = "Radio Browser offline (" + lastErr + ") - showing built-in curated MP3 stations";
+            statusMsg = lastErr.isNotEmpty() ? lastErr : juce::String ("Connection failed");
         }
         else
         {

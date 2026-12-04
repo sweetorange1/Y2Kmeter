@@ -120,7 +120,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.5.6\r\n")
+                                  "User-Agent: Y2Kmeter/3.5.7\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -195,7 +195,7 @@ namespace
         juce::URL url (urlStr);
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.5.6\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.5.7\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -493,6 +493,26 @@ juce::File WinampSkinMuseumClient::importLocalSkinToCache (const juce::File& sou
     if (sourceWsz.copyFileTo (dst))
         return dst;
     return sourceWsz;
+}
+
+bool WinampSkinMuseumClient::deleteCachedSkin (const MuseumSkinInfo& info)
+{
+    const auto skinsDir = getWinampSkinsDir();
+    juce::File target = info.localFile;
+    if (! target.existsAsFile() && info.md5.isNotEmpty())
+        target = findCachedSkinFile (info.md5);
+
+    if (! target.existsAsFile() || ! target.isAChildOf (skinsDir))
+        return false;
+
+    const bool deleted = target.deleteFile();
+    if (deleted && info.md5.isNotEmpty())
+    {
+        const auto thumb = getWinampThumbsDir().getChildFile (info.md5 + ".png");
+        if (thumb.existsAsFile() && thumb.isAChildOf (getWinampThumbsDir()))
+            thumb.deleteFile();
+    }
+    return deleted;
 }
 
 std::vector<MuseumSkinInfo> WinampSkinMuseumClient::listLocalCachedSkins()

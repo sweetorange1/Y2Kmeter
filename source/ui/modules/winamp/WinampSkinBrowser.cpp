@@ -100,15 +100,28 @@ namespace
     };
 
     // Scrollable 3-column skin thumbnail grid
-    class SkinCardGrid final : public juce::Component
+    class SkinCardGrid final : public juce::Component,
+                               public juce::SettableTooltipClient
     {
     public:
         std::function<void (const MuseumSkinInfo&)> onCardClicked;
+        std::function<void (const MuseumSkinInfo&)> onCardDeleteClicked;
+
+        void setShowDeleteButton (bool show)
+        {
+            if (showDeleteButton_ != show)
+            {
+                showDeleteButton_ = show;
+                hoverDeleteIndex_ = -1;
+                repaint();
+            }
+        }
 
         void setItems (std::vector<MuseumSkinInfo> items)
         {
             items_ = std::move (items);
             hoverIndex_ = -1;
+            hoverDeleteIndex_ = -1;
             updateGridSize (getWidth() > 0 ? getWidth() : 620);
             repaint();
         }
@@ -150,9 +163,12 @@ namespace
             if (items_.empty())
             {
                 g.setColour (contentInk.withAlpha (0.65f));
-                g.setFont (PinkXP::getNoteFont (13.5f));
-                g.drawText (y2k::tr ("No skins to display."), getLocalBounds().reduced (16),
-                            juce::Justification::centred, true);
+                g.setFont (PinkXP::getNoteFont (13.0f));
+                const auto emptyMsg = showDeleteButton_
+                                          ? y2k::tr ("No cached skins yet.\nDownload skins from Museum Online, or click 'Import .wsz' / drag .wsz files onto Winamp.")
+                                          : y2k::tr ("No skins to display.");
+                g.drawFittedText (emptyMsg, getLocalBounds().reduced (24),
+                                  juce::Justification::centred, 3, 0.9f);
                 return;
             }
 
@@ -217,8 +233,30 @@ namespace
                     g.drawText (y2k::tr ("Loading preview..."), imgBox, juce::Justification::centred, false);
                 }
 
-                // Cached / Downloading corner tag
-                if (loading || item.localFile.existsAsFile())
+                // Cached / Downloading corner tag OR crisp [x] Delete button in Local Cache tab
+                if (showDeleteButton_ && item.localFile.existsAsFile() && ! loading)
+                {
+                    const auto delRect = deleteButtonRectForImgBox (imgBox);
+                    const bool delHot  = (i == hoverDeleteIndex_);
+                    if (delHot)
+                    {
+                        g.setColour (juce::Colour (0xFFD93848));
+                        g.fillRect (delRect);
+                        g.setColour (juce::Colours::white.withAlpha (0.90f));
+                        g.drawRect (delRect, 1);
+                    }
+                    else
+                    {
+                        PinkXP::drawRaised (g, delRect, PinkXP::btnFace);
+                    }
+                    const auto xCol = delHot ? juce::Colours::white
+                                             : PinkXP::readableInkOn (PinkXP::btnFace);
+                    const auto xr = delRect.toFloat().reduced (5.0f);
+                    g.setColour (xCol);
+                    g.drawLine (xr.getX(), xr.getY(), xr.getRight(), xr.getBottom(), delHot ? 1.8f : 1.4f);
+                    g.drawLine (xr.getRight(), xr.getY(), xr.getX(), xr.getBottom(), delHot ? 1.8f : 1.4f);
+                }
+                else if (loading || item.localFile.existsAsFile())
                 {
                     const juce::String tag = loading ? y2k::tr ("DOWNLOADING") : y2k::tr ("LOCAL");
                     const auto tagBg = loading ? PinkXP::accent2 : PinkXP::sel;
@@ -244,22 +282,27 @@ namespace
 
         void mouseMove (const juce::MouseEvent& e) override
         {
-            const int idx = hitCard (e.getPosition());
-            if (idx != hoverIndex_)
+            const int idx    = hitCard (e.getPosition());
+            const int delIdx = (showDeleteButton_ && idx >= 0 && hitDeleteOnCard (idx, e.getPosition())) ? idx : -1;
+            if (idx != hoverIndex_ || delIdx != hoverDeleteIndex_)
             {
-                hoverIndex_ = idx;
+                hoverIndex_       = idx;
+                hoverDeleteIndex_ = delIdx;
                 setMouseCursor (idx >= 0 ? juce::MouseCursor::PointingHandCursor
                                          : juce::MouseCursor::NormalCursor);
+                setTooltip (delIdx >= 0 ? y2k::tr ("Delete cached skin from local disk") : juce::String());
                 repaint();
             }
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
-            if (hoverIndex_ != -1)
+            if (hoverIndex_ != -1 || hoverDeleteIndex_ != -1)
             {
-                hoverIndex_ = -1;
+                hoverIndex_       = -1;
+                hoverDeleteIndex_ = -1;
                 setMouseCursor (juce::MouseCursor::NormalCursor);
+                setTooltip ({});
                 repaint();
             }
         }
@@ -267,34 +310,185 @@ namespace
         void mouseUp (const juce::MouseEvent& e) override
         {
             const int idx = hitCard (e.getPosition());
-            if (idx >= 0 && idx < (int) items_.size() && onCardClicked)
+            if (idx < 0 || idx >= (int) items_.size())
+                return;
+
+            if (showDeleteButton_ && hitDeleteOnCard (idx, e.getPosition()))
+            {
+                if (onCardDeleteClicked)
+                    onCardDeleteClicked (items_[(size_t) idx]);
+                return;
+            }
+
+            if (onCardClicked)
                 onCardClicked (items_[(size_t) idx]);
         }
 
     private:
+        static juce::Rectangle<int> deleteButtonRectForImgBox (juce::Rectangle<int> imgBox) noexcept
+        {
+            return { imgBox.getRight() - 21, imgBox.getY() + 3, 18, 18 };
+        }
+
+        juce::Rectangle<int> cardRectAt (int i) const noexcept
+        {
+            const int cardW = juce::jmax (150, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            const int col = i % cols_;
+            const int row = i / cols_;
+            return { kCardGap + col * (cardW + kCardGap),
+                     kCardGap + row * (kCardH + kCardGap),
+                     cardW, kCardH };
+        }
+
+        bool hitDeleteOnCard (int i, juce::Point<int> p) const noexcept
+        {
+            if (i < 0 || i >= (int) items_.size())
+                return false;
+            if (! items_[(size_t) i].localFile.existsAsFile())
+                return false;
+            const auto card   = cardRectAt (i);
+            const auto imgBox = card.reduced (5).removeFromTop (kCardH - 36);
+            return deleteButtonRectForImgBox (imgBox).contains (p);
+        }
+
         int hitCard (juce::Point<int> p) const noexcept
         {
             if (items_.empty() || cols_ <= 0)
                 return -1;
-            const int cardW = juce::jmax (150, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
             for (int i = 0; i < (int) items_.size(); ++i)
-            {
-                const int col = i % cols_;
-                const int row = i / cols_;
-                const juce::Rectangle<int> card (kCardGap + col * (cardW + kCardGap),
-                                                 kCardGap + row * (kCardH + kCardGap),
-                                                 cardW, kCardH);
-                if (card.contains (p))
+                if (cardRectAt (i).contains (p))
                     return i;
-            }
             return -1;
         }
 
         std::vector<MuseumSkinInfo> items_;
         std::unordered_map<std::string, juce::Image> thumbs_;
         juce::String downloadingMd5_;
-        int cols_ = 3;
-        int hoverIndex_ = -1;
+        int  cols_ = 3;
+        int  hoverIndex_ = -1;
+        int  hoverDeleteIndex_ = -1;
+        bool showDeleteButton_ = false;
+    };
+
+    // Centered offline / connection-restricted overlay panel with recovery actions
+    class NetworkErrorPanel final : public juce::Component
+    {
+    public:
+        std::function<void()> onRetry;
+        std::function<void()> onOpenLocalCache;
+        std::function<void()> onImportLocal;
+
+        NetworkErrorPanel()
+        {
+            setOpaque (true);
+            auto prep = [this] (juce::TextButton& b, const char* txt)
+            {
+                b.setButtonText (txt);
+                b.setWantsKeyboardFocus (false);
+                b.setMouseClickGrabsKeyboardFocus (false);
+                addAndMakeVisible (b);
+            };
+            prep (retryBtn_,  "Retry Connection");
+            prep (localBtn_,  "Open Local Cache");
+            prep (importBtn_, "Import Local .wsz");
+
+            retryBtn_.onClick  = [this] { if (onRetry)          onRetry(); };
+            localBtn_.onClick  = [this] { if (onOpenLocalCache) onOpenLocalCache(); };
+            importBtn_.onClick = [this] { if (onImportLocal)    onImportLocal(); };
+        }
+
+        void setErrorReason (const juce::String& err)
+        {
+            errorReason_ = err;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (PinkXP::content);
+
+            const auto card = cardBounds();
+            PinkXP::drawRaised (g, card, PinkXP::face);
+
+            // Hard 2px warning accent frame
+            const auto warnCol = PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), PinkXP::face, 4.0f);
+            g.setColour (warnCol);
+            g.drawRect (card, 2);
+
+            // Header bar
+            auto inner = card.reduced (2);
+            const auto hdr = inner.removeFromTop (28);
+            g.setColour (warnCol.withAlpha (0.20f));
+            g.fillRect (hdr);
+            g.setColour (warnCol);
+            g.fillRect (hdr.getX(), hdr.getBottom() - 1, hdr.getWidth(), 1);
+
+            const auto badge = juce::Rectangle<int> (hdr.getX() + 10, hdr.getY() + 5, 18, 18);
+            g.setColour (warnCol);
+            g.fillRect (badge);
+            g.setColour (PinkXP::readableInkOn (warnCol));
+            g.setFont (PinkXP::getNoteFont (12.0f));
+            g.drawText ("!", badge, juce::Justification::centred, false);
+
+            const auto faceInk = PinkXP::readableInkOn (PinkXP::face);
+            g.setColour (faceInk);
+            g.setFont (PinkXP::getNoteFont (13.0f));
+            g.drawText (y2k::tr ("Unable to Connect to Online Skin Store"),
+                        badge.getRight() + 8, hdr.getY(),
+                        hdr.getRight() - badge.getRight() - 16, hdr.getHeight(),
+                        juce::Justification::centredLeft, true);
+
+            // Body explanation
+            auto body = inner.reduced (14, 10);
+            body.removeFromBottom (38); // space for 3 buttons
+            const auto detailR = body.removeFromBottom (26);
+            body.removeFromBottom (8);
+
+            g.setColour (faceInk.withAlpha (0.90f));
+            g.setFont (PinkXP::getNoteFont (12.0f));
+            g.drawFittedText (
+                y2k::tr ("Online skin catalog (skins.webamp.org) is currently unreachable.\nThis may be caused by network issues, firewall, or regional/IP access restrictions. Check your network/proxy, or use cached / local .wsz skins below."),
+                body, juce::Justification::topLeft, 4, 0.88f);
+
+            // Sunken technical detail strip
+            PinkXP::drawSunken (g, detailR, PinkXP::content);
+            const auto detailInk = PinkXP::readableInkOn (PinkXP::content);
+            g.setColour (detailInk.withAlpha (0.80f));
+            g.setFont (PinkXP::getNoteFont (11.0f));
+            const auto detailText = errorReason_.isNotEmpty()
+                                        ? y2k::trf ("Reason: {0}", y2k::tr (errorReason_))
+                                        : y2k::tr ("Reason: Connection timed out or blocked");
+            g.drawText (detailText, detailR.reduced (8, 0), juce::Justification::centredLeft, true);
+        }
+
+        void resized() override
+        {
+            const auto card = cardBounds();
+            auto btnRow = card.reduced (14, 12).removeFromBottom (28);
+            const int gap = 8;
+            const int avail = btnRow.getWidth() - gap * 2;
+            const int w1 = juce::jmin (148, avail / 3);
+            const int w2 = juce::jmin (154, (avail - w1) / 2);
+            const int w3 = juce::jmin (150, avail - w1 - w2);
+            const int totalW = w1 + w2 + w3 + gap * 2;
+            int x = btnRow.getCentreX() - totalW / 2;
+            retryBtn_.setBounds  (x, btnRow.getY(), w1, btnRow.getHeight()); x += w1 + gap;
+            localBtn_.setBounds  (x, btnRow.getY(), w2, btnRow.getHeight()); x += w2 + gap;
+            importBtn_.setBounds (x, btnRow.getY(), w3, btnRow.getHeight());
+        }
+
+    private:
+        juce::Rectangle<int> cardBounds() const noexcept
+        {
+            const int w = juce::jlimit (360, 540, getWidth() - 32);
+            const int h = juce::jlimit (178, 196, getHeight() - 28);
+            return { (getWidth() - w) / 2, (getHeight() - h) / 2, w, h };
+        }
+
+        juce::String     errorReason_;
+        juce::TextButton retryBtn_;
+        juce::TextButton localBtn_;
+        juce::TextButton importBtn_;
     };
 }
 
@@ -399,11 +593,28 @@ public:
 
         // Scrollable card grid
         grid_.onCardClicked = [this] (const MuseumSkinInfo& info) { applySelectedSkin (info); };
+        grid_.onCardDeleteClicked = [this] (const MuseumSkinInfo& info) { deleteLocalCachedSkin (info); };
         viewport_.setViewedComponent (&grid_, false);
         viewport_.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport_);
 
+        // Offline / network error overlay panel (shown over viewport when online fetch fails)
+        errorPanel_.onRetry          = [this] { loadCurrentModePage(); };
+        errorPanel_.onOpenLocalCache = [this] { switchMode (Mode::local); };
+        errorPanel_.onImportLocal    = [this] { triggerImportLocal(); };
+        errorPanel_.setVisible (false);
+        addChildComponent (errorPanel_);
+
         // Footer controls
+        prepBtn (openCacheDirBtn_, "Open Cache Folder");
+        openCacheDirBtn_.onClick = [this]
+        {
+            const auto dir = getWinampSkinsDir();
+            dir.createDirectory();
+            dir.revealToUser();
+        };
+        addChildComponent (openCacheDirBtn_);
+
         prepBtn (prevBtn_, "< Prev");
         prevBtn_.onClick = [this]
         {
@@ -471,6 +682,22 @@ public:
     {
         skinMaskBtn_.setToggleState (enabled, juce::dontSendNotification);
         skinMaskBtn_.repaint();
+    }
+
+    void simulateNetworkErrorForTest (const juce::String& errorMessage)
+    {
+        client_.cancelPendingJobs();
+        mode_ = Mode::museum;
+        updateTabToggleStates();
+        MuseumPageResult failRes;
+        failRes.ok    = false;
+        failRes.error = errorMessage;
+        handlePageResult (std::move (failRes));
+    }
+
+    void switchToLocalTabForTest()
+    {
+        switchMode (Mode::local);
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -589,14 +816,24 @@ public:
         auto footer = b.removeFromBottom (34).reduced (6, 4);
         resizeCorner_.setBounds (getWidth() - 16, getHeight() - 16, 14, 14);
         footer.removeFromRight (14); // clearance for resize grip
-        nextBtn_.setBounds (footer.removeFromRight (84));
-        footer.removeFromRight (6);
-        prevBtn_.setBounds (footer.removeFromRight (84));
-        footer.removeFromRight (10);
+        if (mode_ == Mode::local)
+        {
+            openCacheDirBtn_.setBounds (footer.removeFromRight (138));
+            footer.removeFromRight (10);
+        }
+        else
+        {
+            nextBtn_.setBounds (footer.removeFromRight (84));
+            footer.removeFromRight (6);
+            prevBtn_.setBounds (footer.removeFromRight (84));
+            footer.removeFromRight (10);
+        }
         statusLabel_.setBounds (footer);
 
-        // Grid viewport
-        viewport_.setBounds (b.reduced (6, 2));
+        // Grid viewport & offline error overlay
+        const auto gridArea = b.reduced (6, 2);
+        viewport_.setBounds (gridArea);
+        errorPanel_.setBounds (gridArea);
         grid_.updateGridSize (juce::jmax (200, viewport_.getWidth() - viewport_.getScrollBarThickness()));
     }
 
@@ -618,6 +855,7 @@ private:
             if (auto* c = getChildComponent (i))
                 c->repaint();
         grid_.repaint();
+        errorPanel_.repaint();
     }
 
     void textEditorReturnKeyPressed (juce::TextEditor&) override
@@ -637,10 +875,16 @@ private:
 
     void updateTabToggleStates()
     {
-        tabMuseumBtn_.setToggleState (mode_ == Mode::museum || mode_ == Mode::search, juce::dontSendNotification);
-        tabLocalBtn_.setToggleState (mode_ == Mode::local, juce::dontSendNotification);
-        prevBtn_.setEnabled (mode_ != Mode::local && pageIndex_ > 0);
-        nextBtn_.setEnabled (mode_ != Mode::local && hasMorePages_);
+        const bool isLocal = (mode_ == Mode::local);
+        tabMuseumBtn_.setToggleState (! isLocal, juce::dontSendNotification);
+        tabLocalBtn_.setToggleState  (isLocal, juce::dontSendNotification);
+        grid_.setShowDeleteButton    (isLocal);
+        openCacheDirBtn_.setVisible  (isLocal);
+        prevBtn_.setVisible          (! isLocal);
+        nextBtn_.setVisible          (! isLocal);
+        prevBtn_.setEnabled          (! isLocal && pageIndex_ > 0);
+        nextBtn_.setEnabled          (! isLocal && hasMorePages_);
+        resized();
     }
 
     void switchMode (Mode newMode)
@@ -672,6 +916,7 @@ private:
     {
         client_.cancelPendingJobs();
         viewport_.setViewPosition (0, 0);
+        errorPanel_.setVisible (false);
 
         if (mode_ == Mode::local)
         {
@@ -679,7 +924,7 @@ private:
             hasMorePages_ = false;
             updateTabToggleStates();
             grid_.setItems (localList);
-            setStatus (y2k::trf ("Local cache: {0} skin(s) | Drag any .wsz file onto Winamp to import",
+            setStatus (y2k::trf ("Local cache: {0} skin(s) | Click X on a card to delete, or drag .wsz onto Winamp",
                                  juce::String ((int) localList.size())));
             for (const auto& s : localList)
             {
@@ -721,11 +966,16 @@ private:
         if (! res.ok)
         {
             hasMorePages_ = false;
+            grid_.setItems ({});
+            errorPanel_.setErrorReason (res.error);
+            errorPanel_.setVisible (true);
+            errorPanel_.toFront (false);
             updateTabToggleStates();
             setStatus (y2k::trf ("Online skin fetch failed: {0}", y2k::tr (res.error)));
             return;
         }
 
+        errorPanel_.setVisible (false);
         hasMorePages_ = ((int) res.skins.size() >= kPageSize - 3);
         updateTabToggleStates();
         grid_.setItems (res.skins);
@@ -750,6 +1000,22 @@ private:
                     self->grid_.setThumbnail (md5, img);
             });
         }
+    }
+
+    void deleteLocalCachedSkin (const MuseumSkinInfo& info)
+    {
+        const auto deletedFile = info.localFile;
+        if (! WinampSkinMuseumClient::deleteCachedSkin (info))
+        {
+            setStatus (y2k::trf ("Failed to delete cached skin: {0}", info.displayName));
+            return;
+        }
+
+        if (callbacks_.onSkinDeleted)
+            callbacks_.onSkinDeleted (deletedFile);
+
+        loadCurrentModePage();
+        setStatus (y2k::trf ("Deleted cached skin: {0}", info.displayName));
     }
 
     void applySelectedSkin (const MuseumSkinInfo& info)
@@ -858,10 +1124,12 @@ private:
     juce::TextButton skinMaskBtn_;
     std::vector<std::unique_ptr<juce::TextButton>> tagButtons_;
 
-    juce::Viewport   viewport_;
-    SkinCardGrid     grid_;
+    juce::Viewport    viewport_;
+    SkinCardGrid      grid_;
+    NetworkErrorPanel errorPanel_;
 
     juce::Label        statusLabel_;
+    juce::TextButton   openCacheDirBtn_;
     juce::TextButton   prevBtn_;
     juce::TextButton   nextBtn_;
     ThemedResizeCorner resizeCorner_;
@@ -960,6 +1228,18 @@ void WinampSkinBrowserWindow::setSkinMaskEnabled (bool enabled)
 {
     if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
         c->setSkinMaskEnabled (enabled);
+}
+
+void WinampSkinBrowserWindow::simulateNetworkErrorForTest (const juce::String& errorMessage)
+{
+    if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
+        c->simulateNetworkErrorForTest (errorMessage);
+}
+
+void WinampSkinBrowserWindow::switchToLocalTabForTest()
+{
+    if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
+        c->switchToLocalTabForTest();
 }
 
 } // namespace y2k::winamp

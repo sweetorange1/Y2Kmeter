@@ -86,7 +86,8 @@ public:
     y2k::winamp::WinampAudioEngine& getAudioEngineForTest() noexcept { return engine_; }
     bool  isDeckUsingBuiltInVectorForTest (y2k::winamp::DeckId deck) const noexcept { return isDeckUsingBuiltInVector (deck); }
 
-    // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.xml).
+    // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.settings,
+    // synced automatically by Steam Auto-Cloud *.settings rule with seamless legacy .xml migration).
     // Tests can override the profile file path or disable persistence for isolation.
     static void       setStickyProfileEnabled (bool enabled) noexcept;
     static void       setStickyProfileFileOverride (const juce::File& file);
