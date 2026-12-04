@@ -52,3 +52,15 @@
 - `source/i18n/Localisation.h`：`y2k::i18n` / `y2k::tr` / `y2k::trf`；语言包 `i18n/*.lang` 注册与合并；查表翻译（精确/数字模板/逐行）；按语言字体；运行时切换广播（详见 PROJECT_OVERVIEW.md §3.3）。
 - 新用户默认语言跟随系统。
 - macOS 中文显示要点（曾踩坑）：混排文本整串换字体会丢 CJK（需逐 run 化）；glyph advance 略大于图标框会整颗丢弃（♥/★ 空白）；需显式回退字体族并避开 PingFang 缺字。便签等自由文本输入框统一使用 `PinkXP::getNoteFont(height)`（显式挂接 `Hiragino Sans GB` 等非 PingFang CJK 回退族，规避 macOS JUCE 8 + CoreText 下 `PingFang SC` 中文空白回归）。
+
+## 7. Winamp & WMP 5-Tab 在线皮肤商店（`WinampSkinBrowser` / `WinampSkinMuseum`，v3.5.8）
+
+- **5 个顶栏标签页**（默认 `860×620`，最小宽度 `660×460` 中英文零裁切、零重叠，实时跟随全部主题/6 套皮肤与 EN/ZH 切换）：
+  1. **`Winamp Classic`**：`skins.webamp.org/graphql` 105,000+ `.wsz` 皮肤，开启 `Shaped Only` 走服务端 FTS `has:transparency -filter:nsfw` 解锁 2,477 套非矩形异形皮肤；
+  2. **`WMP Classic`**：`archive.org/metadata/windowsmediaplayerskinscollection` JSON 直连 175 套经典 WMP `.wmz`（自带 175 张匹配缩略图，超过 50 MB 归档在卡片左下角标橙色体积警示）；
+  3. **`WMP Archive`**：并发聚合 3 个 Archive.org 稀有合集并按 MD5 与 `WMP Classic` 去重（~325 套净增 `.wmz`，含内容安全过滤），无站内缩略图时通过 `thumbPool_ { 4 }` 发有界 `HTTP 206 Range` 懒提取远端 `.wmz` 主背景图并缓存到 `thumbs/<md5>.png`；
+  4. **`Pling OSS`**：`api.pling.com/ocs/v1` Cat 129 开源 XMMS/Audacious/QMMP `.wsz`/`.zip` 皮肤（URL 空格编码、下载遇 `401/403/410` 自动单次刷新 JWT）；
+  5. **`Local Cache`**：浏览 `%APPDATA%/Y2Kmeter/winamp_skins`（macOS `~/Library/Application Support/Y2Kmeter/winamp_skins`）已缓存/导入皮肤，支持单卡右上角 `[×]` 安全删除（带目录边界校验）与「打开缓存目录」。
+- **并发下载管线与防劫持**：独立 `downloadPool_ { 4 }` 与 `pool_`/`thumbPool_` 隔离，`cancelPendingJobs()` 切页/关窗 `<0.1ms` 不中断在途下载；64 KB 流式写 `.part` 临时文件 + `Range: bytes=<offset>-` 断流续传 + 25s 停滞看门狗（`DownloadStallWatchdog`）+ ZIP 校验 + 原子重命名；`SkinCardGrid::activeDownloads_` 同时显示多卡进度与像素进度条，按 `latestRequestedMd5_` 仅自动应用用户最后点击的那套（先完成的旧任务只落缓存不抢占）。
+- **持久化磁盘目录缓存 + 无闪烁 SWR + 手动刷新**：`catalog_cache/` 原子持久化 `wmp_classic_v1.json`（7 天）、`wmp_archive_v1.json`（7 天）、`pling_oss_v1.json`（硬 TTL 24h / 软后台刷新 >6h）及 `winamp_classic_p0_v1.json` / `winamp_shaped_p0_v1.json`（24h）；命中缓存 `<10ms` 即时出图，过期时后台静默更新并原位替换元数据/JWT（离线不弹错）；底部操作栏提供 **`Refresh`（刷新）** 按钮强制绕过缓存重新拉取并重置失败缩略图缓存。
+- **外链拦截提示条**：WMP 皮肤点击外链时彻底阻止打开浏览器，在播放器前景叠绘硬 2px 边框 + 硬阴影的 Y2K 复古提示条（`External website launch blocked` / `已屏蔽网站跳转`），不受透明异形裁切遮挡，2.6s 自动淡出或左键单击立即关闭。

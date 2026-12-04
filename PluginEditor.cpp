@@ -2163,9 +2163,55 @@ bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::keyPressed(
   return false;
 }
 
+bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::isIconicOrMinimised() const noexcept
+{
+    if (isMinimised())
+        return true;
+   #if JUCE_WINDOWS
+    if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        if (IsIconic (hwnd) != FALSE)
+            return true;
+   #endif
+    return false;
+}
+
+bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::tryGetPersistableScreenBounds (juce::Rectangle<int>& outBounds) const noexcept
+{
+    if (pseudoFullScreen_ || isFullScreen() || isIconicOrMinimised())
+        return false;
+
+    const auto b = getScreenBounds();
+    if (b.isEmpty())
+        return false;
+
+   #if JUCE_WINDOWS
+    // Win32 任务栏最小化/还原过渡期 WM_MOVE/WM_SIZE 可能上报 (-32000, -32000) 图标化坐标
+    if (b.getX() <= -16000 || b.getY() <= -16000)
+        return false;
+   #endif
+
+    outBounds = b;
+    return true;
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::minimisationStateChanged (bool isNowMinimised)
+{
+    juce::DocumentWindow::minimisationStateChanged (isNowMinimised);
+
+    if (! isNowMinimised)
+    {
+        requestGlFrame();
+        if (editor_ != nullptr && ! editor_->editorBeingDestructed && module_.requiresAlwaysFloating())
+            editor_->enforceAlwaysFloatingAboveMain();
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::resized()
 {
     DocumentWindow::resized();
+    if (isIconicOrMinimised() || getLocalBounds().isEmpty())
+        return;
+
     glHost_.setBounds (getLocalBounds());
     if (moduleAttached_)
     {
@@ -2188,15 +2234,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::handleAsyncUpdate()
     else
         requestGlFrame();
 
-    // v3.0.1：伪全屏 / macOS 原生全屏只是临时视图，不写回 workspace 的"浮动窗口尺寸"，
-    //   否则用户从全屏直接停靠回工作区或重启时，模块会变成一整屏大小。
-    if (pseudoFullScreen_ || isFullScreen())
+    // v3.0.1：伪全屏 / macOS 原生全屏 / 任务栏最小化（Win32 iconic -32000,-32000）
+    //   只是临时视图，严禁写回 workspace 的"浮动窗口尺寸"，避免覆盖真实桌面坐标。
+    juce::Rectangle<int> persistBounds;
+    if (! tryGetPersistableScreenBounds (persistBounds))
         return;
 
     // 更新 workspace 浮动状态屏幕坐标（持久化用）
     if (editor_->workspace)
         editor_->workspace->updateFloatingStateScreenBounds(
-            module_.getModuleId(), getScreenBounds());
+            module_.getModuleId(), persistBounds);
 }
 
 juce::BorderSize<int> Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getBorderThickness() const
@@ -2876,8 +2923,9 @@ void Y2KmeterAudioProcessorEditor::syncFloatingWindowStatesToWorkspace()
         if (wnd == nullptr) continue;
         auto* panel = wnd->getHostedModule();
         if (panel == nullptr) continue;
-        if (! wnd->isPseudoFullScreen() && ! wnd->isFullScreen())
-            workspace->updateFloatingStateScreenBounds(panel->getModuleId(), wnd->getScreenBounds());
+        juce::Rectangle<int> persistBounds;
+        if (wnd->tryGetPersistableScreenBounds (persistBounds))
+            workspace->updateFloatingStateScreenBounds(panel->getModuleId(), persistBounds);
         workspace->updateFloatingStateModuleState(panel->getModuleId(), wnd->saveModuleSpecificState());
     }
 }
@@ -2909,10 +2957,15 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
 
             const auto& statesNow = workspace->getFloatingModuleStatesRaw();
             if (statesNow.find (c->getModuleId()) == statesNow.end())
+            {
+                juce::Rectangle<int> persistBounds;
+                if (! wnd->tryGetPersistableScreenBounds (persistBounds))
+                    persistBounds = {};
                 workspace->addFloatingState (c->getModuleId(), c->getModuleType(),
-                                             c->getBounds(), wnd->getScreenBounds(),
+                                             c->getBounds(), persistBounds,
                                              c->saveModuleSpecificState(),
                                              c->isManuallyDetached());
+            }
         }
 
         const auto floatingStates = workspace->getFloatingModuleStatesRaw();
@@ -2959,7 +3012,13 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                 if (state.moduleState.isValid())
                     workspace->updateFloatingStateModuleState (id, state.moduleState);
 
-                if (! state.screenBounds.isEmpty() && ! floatingWindows_.empty())
+                const bool hasValidSavedScreenBounds = ! state.screenBounds.isEmpty()
+                   #if JUCE_WINDOWS
+                    && state.screenBounds.getX() > -16000
+                    && state.screenBounds.getY() > -16000
+                   #endif
+                    ;
+                if (hasValidSavedScreenBounds && ! floatingWindows_.empty())
                 {
                     auto* wnd = floatingWindows_.back().get();
                     wnd->setLayoutLocked (false);
@@ -2979,7 +3038,11 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                 }
 
                 if (! floatingWindows_.empty())
-                    workspace->updateFloatingStateScreenBounds (id, floatingWindows_.back()->getScreenBounds());
+                {
+                    juce::Rectangle<int> persistBounds;
+                    if (floatingWindows_.back()->tryGetPersistableScreenBounds (persistBounds))
+                        workspace->updateFloatingStateScreenBounds (id, persistBounds);
+                }
             }
         }
     }
@@ -3072,8 +3135,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.7 debug"
-                                                                               : "v3.5.7"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.8 debug"
+                                                                               : "v3.5.8"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -3120,7 +3183,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.7";
+        const juce::String versionBase = "v3.5.8";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -4075,13 +4138,38 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         // 获取模块脱离前在屏幕上的真实位置和大小（savedBounds 是 workspace 相对坐标，
         // 需用 localAreaToGlobal 转换为屏幕坐标；此时模块已脱离 tree，必须用 workspace 转换）。
-        // 若来自拖出自动脱离（hasPendingPopOutScreenTopLeft_），直接使用鼠标锚定位置避免首帧跳闪。
-        const bool useCursorSpawnPos = hasPendingPopOutScreenTopLeft_;
+        // 若来自拖出自动脱离（hasPendingPopOutScreenTopLeft_），直接使用鼠标锚定位置避免首帧跳闪；
+        // 若来自托盘启动（centerNextPopOutOnActiveDisplay_），无论主窗口显隐均居中落位到光标所在屏。
+        const bool useCursorSpawnPos     = hasPendingPopOutScreenTopLeft_;
+        const bool centerOnActiveDisplay = ! useCursorSpawnPos && centerNextPopOutOnActiveDisplay_;
+        centerNextPopOutOnActiveDisplay_ = false;
         auto screenBounds = workspace->localAreaToGlobal(savedBounds);
         if (useCursorSpawnPos)
         {
             hasPendingPopOutScreenTopLeft_ = false;
             screenBounds.setPosition (pendingPopOutScreenTopLeft_);
+        }
+        else if (centerOnActiveDisplay)
+        {
+            const auto mouseLogical = juce::Desktop::getInstance()
+                                          .getMainMouseSource()
+                                          .getScreenPosition()
+                                          .roundToInt();
+            const auto& displays = juce::Desktop::getInstance().getDisplays();
+            const auto* disp     = displays.getDisplayForPoint (mouseLogical);
+            if (disp == nullptr)
+                disp = displays.getPrimaryDisplay();
+            if (disp != nullptr && ! disp->userArea.isEmpty())
+            {
+                const auto ua = disp->userArea;
+                const int cx = juce::jlimit (ua.getX(),
+                                             juce::jmax (ua.getX(), ua.getRight()  - screenBounds.getWidth()),
+                                             ua.getCentreX() - screenBounds.getWidth() / 2);
+                const int cy = juce::jlimit (ua.getY(),
+                                             juce::jmax (ua.getY(), ua.getBottom() - screenBounds.getHeight()),
+                                             ua.getCentreY() - screenBounds.getHeight() / 2);
+                screenBounds.setPosition (cx, cy);
+            }
         }
 
         // Clamp screen bounds 到可见屏幕区域，防止窗口被创建在屏幕外侧
@@ -4169,7 +4257,38 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         //   以 Editor 物理左上角为基准 SetWindowPos（SWP_NOSIZE，尺寸交给系统按
         //   目标屏处理），再夹到落点所在显示器的物理边界内。窗口尚未 setVisible，
         //   全程不可见，无闪烁。
-        if (! useCursorSpawnPos && ! y2kScreenSimulationActive())
+        if (centerOnActiveDisplay && ! y2kScreenSimulationActive())
+        {
+            POINT cursorPt {};
+            Y2KMonitorPx target;
+            const bool haveTarget =
+                (GetCursorPos (&cursorPt) != FALSE
+                 && y2kGetMonitorPxForPoint ({ (int) cursorPt.x, (int) cursorPt.y }, target)
+                 && ! target.work.isEmpty())
+                || (y2kGetMonitorPxForPoint ({ 0, 0 }, target) && ! target.work.isEmpty());
+            if (haveTarget)
+            {
+                auto centerInWork = [&] (juce::Rectangle<int> rectPx) -> juce::Point<int>
+                {
+                    const int pxX = juce::jlimit (target.work.getX(),
+                                                  juce::jmax (target.work.getX(), target.work.getRight()  - rectPx.getWidth()),
+                                                  target.work.getCentreX() - rectPx.getWidth() / 2);
+                    const int pxY = juce::jlimit (target.work.getY(),
+                                                  juce::jmax (target.work.getY(), target.work.getBottom() - rectPx.getHeight()),
+                                                  target.work.getCentreY() - rectPx.getHeight() / 2);
+                    return { pxX, pxY };
+                };
+
+                const auto winRect = y2kGetWindowRectPx (window);
+                y2kMoveWindowToPx (window, centerInWork (winRect));
+
+                // 跨混合 DPI 屏幕落位触发 WM_DPICHANGED 尺寸变化时，按最终物理尺寸补正一次居中
+                const auto postRect = y2kGetWindowRectPx (window);
+                if (postRect.getWidth() != winRect.getWidth() || postRect.getHeight() != winRect.getHeight())
+                    y2kMoveWindowToPx (window, centerInWork (postRect));
+            }
+        }
+        else if (! useCursorSpawnPos && ! y2kScreenSimulationActive())
         {
             if (auto* top = getTopLevelComponent())
             {
@@ -6697,7 +6816,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.7";
+        const juce::String versionBase = "v3.5.8";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -7755,6 +7874,186 @@ void Y2KmeterAudioProcessorEditor::notifyFloatingWindowsChanged()
 {
     if (! editorBeingDestructed && onFloatingWindowsChanged)
         onFloatingWindowsChanged ((int) floatingWindows_.size());
+}
+
+bool Y2KmeterAudioProcessorEditor::hasFloatingWinampWindow() const noexcept
+{
+    if (editorBeingDestructed)
+        return false;
+
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (const auto* hosted = wnd->getHostedModule())
+        {
+            if (hosted->getModuleType() == ModuleType::winampPlayer)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+bool Y2KmeterAudioProcessorEditor::hasActiveWinampModule() const noexcept
+{
+    if (hasFloatingWinampWindow())
+        return true;
+
+    if (editorBeingDestructed)
+        return false;
+
+    if (workspace != nullptr)
+    {
+        const int count = workspace->getNumModules();
+        for (int i = 0; i < count; ++i)
+        {
+            if (const auto* panel = workspace->getModule (i))
+            {
+                if (panel->getModuleType() == ModuleType::winampPlayer)
+                    return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+bool Y2KmeterAudioProcessorEditor::launchWinampFromTray (bool preferActiveDisplayCenter)
+{
+    if (editorBeingDestructed || isPluginHost || workspace == nullptr)
+        return false;
+
+    if (launchingWinampFromTray_ || hasActiveWinampModule())
+        return false;
+
+    struct ScopeReset
+    {
+        bool& launchFlag;
+        bool& centerFlag;
+        ~ScopeReset()
+        {
+            launchFlag = false;
+            centerFlag = false;
+        }
+    };
+
+    launchingWinampFromTray_         = true;
+    centerNextPopOutOnActiveDisplay_ = preferActiveDisplayCenter;
+    ScopeReset reset { launchingWinampFromTray_, centerNextPopOutOnActiveDisplay_ };
+    juce::ignoreUnused (reset);
+
+    auto* panel = workspace->addModuleByType (ModuleType::winampPlayer);
+    if (panel == nullptr)
+        return false;
+
+    auto* wnd = findFloatingWindowFor (panel);
+    if (wnd == nullptr)
+    {
+        centerNextPopOutOnActiveDisplay_ = preferActiveDisplayCenter;
+        workspace->popOutModule (*panel, /*manuallyDetached=*/true);
+        centerNextPopOutOnActiveDisplay_ = false;
+        wnd = findFloatingWindowFor (panel);
+    }
+
+    if (wnd == nullptr)
+        return false;
+
+    if (wnd->isMinimised())
+        wnd->setMinimised (false);
+    if (! wnd->isVisible())
+        wnd->setVisible (true);
+
+    wnd->setAlwaysOnTop (false);
+    wnd->setAlwaysOnTop (true);
+    enforceAlwaysFloatingAboveMain();
+
+   #if JUCE_WINDOWS
+    if (auto* hwnd = reinterpret_cast<HWND> (wnd->getWindowHandle()))
+    {
+        if (IsIconic (hwnd))
+            ShowWindow (hwnd, SW_RESTORE);
+        else
+            ShowWindow (hwnd, SW_SHOW);
+        BringWindowToTop (hwnd);
+        SetForegroundWindow (hwnd);
+    }
+   #elif JUCE_MAC
+    juce::Process::makeForegroundProcess();
+   #endif
+    wnd->toFront (true);
+
+    juce::Rectangle<int> persistBounds;
+    if (wnd->tryGetPersistableScreenBounds (persistBounds))
+        workspace->updateFloatingStateScreenBounds (panel->getModuleId(), persistBounds);
+    persistCurrentLayoutToProcessor();
+    notifyFloatingWindowsChanged();
+    return true;
+}
+
+bool Y2KmeterAudioProcessorEditor::closeWinampFromTray()
+{
+    if (editorBeingDestructed || isPluginHost)
+        return false;
+
+    if (closingWinampFromTray_ || ! hasActiveWinampModule())
+        return false;
+
+    struct ScopeReset
+    {
+        bool& flag;
+        ~ScopeReset() { flag = false; }
+    };
+    closingWinampFromTray_ = true;
+    ScopeReset reset { closingWinampFromTray_ };
+    juce::ignoreUnused (reset);
+
+    bool closedAny = false;
+
+    std::vector<ModulePanel*> floatingWinamps;
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (auto* hosted = wnd->getHostedModule();
+            hosted != nullptr && hosted->getModuleType() == ModuleType::winampPlayer)
+        {
+            floatingWinamps.push_back (hosted);
+        }
+    }
+    for (auto* panel : floatingWinamps)
+    {
+        closeFloatingModule (panel);
+        closedAny = true;
+    }
+
+    if (workspace != nullptr)
+    {
+        std::vector<ModulePanel*> embeddedWinamps;
+        const int count = workspace->getNumModules();
+        for (int i = 0; i < count; ++i)
+        {
+            if (auto* panel = workspace->getModule (i);
+                panel != nullptr && panel->getModuleType() == ModuleType::winampPlayer)
+            {
+                embeddedWinamps.push_back (panel);
+            }
+        }
+        for (auto* panel : embeddedWinamps)
+        {
+            workspace->removeModule (*panel);
+            closedAny = true;
+        }
+    }
+
+    if (closedAny)
+    {
+        enforceAlwaysFloatingAboveMain();
+        persistCurrentLayoutToProcessor();
+        notifyFloatingWindowsChanged();
+    }
+
+    return closedAny;
 }
 
 // ==========================================================
@@ -9270,6 +9569,10 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
 
     if (closeButtonHovered)
     {
+        if (hasActiveWinampModule())
+            return make ("Hide to tray",
+                         "Winamp is loaded - closing the main window hides it to the system tray "
+                         "while keeping Winamp open. Click the tray icon to restore, or right-click to quit all.");
         if (isClosePromptEnabled && isClosePromptEnabled())
             return make ("Close",
                          "Close the main window: choose whether to minimize to the system tray (default) "

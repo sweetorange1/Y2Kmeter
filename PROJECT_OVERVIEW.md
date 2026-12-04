@@ -41,7 +41,7 @@
 ## 1. 项目概述
 
 ### 1.1 项目定位
-- **产品名**：`Y2Kmeter` （版本：`3.5.7`）
+- **产品名**：`Y2Kmeter` （版本：`3.5.8`）
 - **产品形态**：一款 **音频分析仪/音频计量插件**（纯分析，不产生音频输出的插件模式），带有强烈的 **Y2K / Windows 95-98-XP 像素复古粉色（Pink XP）** 视觉主题。
 - **产品分类**：`VST3_CATEGORIES = "Analyzer" "Fx"`（DAW 分类中会被识别为分析仪）。
 - **发行形态**（在 [CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 中通过 `juce_add_plugin` 定义）：
@@ -96,6 +96,12 @@
 > **v3.4.5 本轮变更**（两个严重 bug）：
 > · **Milkdrop 控制台点一下就消失**：`ModuleWorkspace` 的 `onBroughtToFront` 原来无条件 `clearMilkdropFocus(modules)`，把**刚被点击的那一块**也一起失焦。v3.4.1 的 `ChildClickToFront` 深层鼠标监听在目标 `mouseDown` **之后**才触发，于是"点控制台按钮"= 先置 `pressedOverlayBtn_`、再立刻被 `setFocusVisual(false)` 清空并隐藏控制栏 —— 表现为嵌入态点视频区看不到控制台、点抬头能弹出来但按钮点不动且一按就消失（脱离态不在 `modules` 里，所以正常）。现在 `clearMilkdropFocus` 接受 `except` 参数，`onBroughtToFront` 传入被置顶的 `&p` 跳过自己；画布空白处点击仍清全部。见 `source/ui/ModuleWorkspace.cpp`。
 > · **Load 存档重启后界面毫无变化**（Standalone）：`handleImportSettings` 只做了 `copyFileTo` 物理覆盖，但内存里的 `PropertiesFile` 仍是**导入前**的旧运行时状态 —— 退出路径上 `StandalonePluginHolder` 析构的 `saveAudioDeviceState()`、`ach::detach()`、`appProperties.saveIfNeeded()` 都会把整份内存属性表写回磁盘 → 刚导入的存档被旧进程原样盖回。现在拷贝成功后立刻 `props->reload()`，随后的善后写入只补 `audioSetup` 等本机键，存档内容不再丢失。
+
+> **v3.5.8 本轮变更**（Winamp & WMP 自由形态双引擎 + 5-Tab 在线皮肤商店 + 托盘与交互精修；细节见 [docs/engineering-lessons.md](docs/engineering-lessons.md) §8、[docs/window-layout.md](docs/window-layout.md) §6.4、[docs/ui-features.md](docs/ui-features.md) §7）：
+> · **WMP Freeform `.wmz` 自由形态皮肤引擎（`WmpSkin.*` / `WmpSkinRuntime.*`）**：原生解析 `.wms` XML + 嵌入 QuickJS JScript 运行时 + 纯 C++ RFC GIF87a/89a 动画解码 + 纯 CPU Windows WIC PNG/BMP 极速解码（`13.3s → 13ms`）+ 9-slice 增量锚定与 3 阶段 `clippingImage`/`clippingColor` 蒙版（完美保留混合 32 位 RGBA PNG 原生 `alpha==0` 视窗如 `Plus! Professional` 居中可视化）+ `player.controls.play()` 播放中防重连（根治 `Plus! Plasma Ball` 全球电台重缓冲循环）+ 彻底拦截 `launchURL`/`openURL` 浏览器外链并弹 Y2K 提示条（`已屏蔽网站跳转`）；94 套真实 `.wmz` 压测 **94/94 100% 通过、0 紫边泄漏、0 异常**。
+> · **Classic Winamp 2.x / `.wsz` / `.zip` 完整对齐（`WinampModule.*` / `WinampSkin.*` / `WinampVectorRenderer.*`）**：校准 `monoster.bmp` 与矢量皮 `MONO`/`STEREO` 左右位置、`eqmain.bmp` 曲线渐变采样、Shade / Playlist 烘焙冒号避让与剩余时间、Clutterbar 按下态、`playpaus.bmp` 工作/缓冲 LED、键盘 `S`/`R` 快捷键、`region.txt` `ALTERNATE` 奇偶裁切、UTF-8/16 BOM 剥离与 Pling 嵌套 `.wsz`/`.zip` 自动拆包（45 套真实 `.wsz`/`.zip` **45/45 100% 通过**）。
+> · **5-Tab 在线皮肤商店与极速持久化缓存（`WinampSkinMuseum.*` / `WinampSkinBrowser.*`）**：升级为 `Winamp Classic`（含 2,477 套服务端 FTS 异形筛选）/ `WMP Classic` / `WMP Archive`（3 合集并发去重 + `HTTP 206 Range` 远端懒预览）/ `Pling OSS` / `Local Cache`；4 路并发 `.part` 续传下载器 + 25s 看门狗 + 多卡进度条与防抢占；`catalog_cache/*_v1.json` 原子磁盘缓存 + 无闪烁静默 SWR + 单趟本地索引（消除 6,600+ Win32 FS 调用）+ 底部手动 **`Refresh`（刷新）** 按钮。
+> · **Standalone 托盘、任务栏最小化与全局 `Alt+拖拽`（`StandaloneClosePolicy.h` / `Y2KTrayController.h`）**：Winamp 浮窗支持原生 OS 任务栏最小化并防护 `-32000` 坐标哨兵；按住 `Alt` 可在任意模块/Winamp 集群任意处整体拖拽；关闭主窗且 Winamp 运行时自动藏主窗保播放，系统托盘合并为单个动态 `Launch Winamp / Close Winamp` 切换项并按活跃屏居中弹出。
 
 > **v3.5.0 本轮变更**（社区 PR 合入 + 全模块风格工艺重构 + 正交真透明/绿幕 + 布局预设重做 + 浮动态全量 GL 化）：
 > · **社区 PR 贡献**：合入 `@StageGuard`（[PR #8](https://github.com/sweetorange1/Y2Kmeter/pull/8)）的 Standalone Windows 10 2004+ 定向程序音频采集（`AppAudioTargets.h/.cpp` + `WasapiLoopbackCapture` 进程树回环 + 高采样率 `SilencePacer` 追赶修复 + 采集线程原子错误处理，详见 §5.2.1）；吸纳 `@Chillizu`（[PR #7](https://github.com/sweetorange1/Y2Kmeter/pull/7)）示波器关闭 `Auto zoom` 时清空周期峰值统计状态改进。
@@ -400,7 +406,7 @@
 | [VirtuPetModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/VirtuPetModule.h) | `VirtuPetModule`（宠物状态机 + 精灵图动画） | `Loudness`（用信号强度驱动饥饿/健康）|
 | [SystemMonitorModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/SystemMonitorModule.h) | `SystemMonitorModule`（**v3.3** 电脑状态：CPU / 温度 / GPU / 内存 / 显存 / 磁盘 / 网络 / 电池，四种样式；悬停温度显示数据来源与读不到时的解决办法） | `y2k::sys::Sampler`（[source/system/SystemStats.h](/I:/Y2KMeter/source/system/SystemStats.h)，后台线程，不走 AnalyserHub）|
 | [UtilityModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/UtilityModule.h) + [UtilityTools.h/.cpp](/I:/Y2KMeter/source/ui/modules/UtilityTools.h) | `UtilityModule`（**v3.3** 小工具：计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签；工具视图 `y2k::util::ToolView`，屏幕取色 `ScreenColourSampler`(.cpp / _mac.mm)） | — |
-| [WinampModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/WinampModule.h) + [winamp/](/I:/Y2KMeter/source/ui/modules/winamp) | `WinampModule`（**仅 Standalone 独立版开放，单实例**；经典 Winamp 2.x 三联体播放器：主控台 `275×116` + 10 段真音频 EQ + 可伸缩播放列表，原生 BMP/`.wsz` 解析、`region.txt` 异形皮肤裁切、原创内置默认皮 + 按需联网 Winamp Skin Museum `skins.webamp.org/graphql` 10.5 万+ 皮肤浏览/搜索/随机盲盒与本地缓存，独立 0 输入/2 输出 `AudioDeviceManager` 发声并自然联动系统 Loopback 全套仪表；VST3/AU 插件态菜单、工厂与存档加载三层拦截隐藏） | 独立输出设备（不占 `AnalyserHub` 写路径） |
+| [WinampModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/WinampModule.h) + [winamp/](/I:/Y2KMeter/source/ui/modules/winamp) | `WinampModule`（**仅 Standalone 独立版开放，单实例，v3.5.8 升级双引擎**；经典 Winamp 2.x 三联体 `.wsz`/`.zip`（`region.txt` 异形裁切、10 段真音频 EQ、可伸缩播放列表、全球网络电台）+ WMP Freeform `.wmz` 自由形态皮肤引擎（`WmpSkin.*` / `WmpSkinRuntime.*`、QuickJS、RFC GIF、WIC 解码、外链拦截 Y2K 提示条）；内置 5-Tab 在线皮肤商店（`Winamp Classic` / `WMP Classic` / `WMP Archive` / `Pling OSS` / `Local Cache`）、原子磁盘目录缓存 + SWR + 4 路并发 `.part` 续传下载；独立 0 输入/2 输出 `AudioDeviceManager` 发声并自然联动系统 Loopback 全套仪表；VST3/AU 插件态三层拦截隐藏） | 独立输出设备（不占 `AnalyserHub` 写路径） |
 | [MilkdropModule.h/.cpp](/I:/Y2KMeter/source/ui/modules/MilkdropModule.h) | `MilkdropModule`（v2.5.2：Editor GL 上下文渲染 → offscreen FBO + 跨 FBO blit 零拷贝管线，~60fps 无遮盖 + auto 轮播 + 预设跳转 + 分辨率缩放 1:1/1:2/1:4；GLView 支持浮动态独立 OpenGLContext；新增 Standalone 脱离/浮动/停靠/置顶/布局持久化；archive v2.2.4：PBO 异步回读 + Triple-buffer 无锁帧传输；v2.6.1：color 面板 RGB+Bright 四行滑块 + effects 面板 invert/shadows 纯开关 + 脱离模式 FBO 渲染路径修复；**v2.6.5：效果系统架构重构（注册表驱动 + efftop/effbottom 分类）+ 38 个后处理效果（含第三批 19 个实验性效果）+ effects 面板动态网格布局**；**v2.6.6：wave 样式编辑面板（mode/X/Y/R/G/B/A/Mys 滑块 + dots/thick/add/bright 开关）+ 预设文本改写机制**；**v2.6.7：tweak 面板重构为后处理 uv 几何畸变（7 浮点 zoom/rot/warp/dx/dy/sx/sy + 3 整数万花镜 kaleido/fold_x/fold_y 滑块）+ 实时生效不重载预设**；**v2.7.1：预设收藏库 like（右下角爱心收藏/双向箭头切换 + 双向索引记忆 + 随机去重）**） | `Oscilloscope`（立体声 PCM 推流 → `bass`/`mid`/`treb` 变量调制视觉效果）|
 | [MilkdropVisualState.h](/I:/Y2KMeter/source/ui/modules/MilkdropVisualState.h) | `MilkdropVisualState`（v2.6.1 新增，v2.6.5 扩展：Milkdrop 后处理全局视觉状态结构体，`tint_r/g/b` + `brightness` + 38 个开关效果字段 + `isNeutral()`；v2.6.7 新增 `offset` 成员承载 tweak 后处理 uv 畸变；由 Editor 全局共享并持久化到 Processor host state） | — |
 | [MilkdropEffect.h](/I:/Y2KMeter/source/ui/modules/MilkdropEffect.h) | `MilkdropEffect`（v2.6.5 新增，header-only：`MilkdropEffectId` 枚举 + `MilkdropEffectDef` 元数据 + `GetMilkdropEffectDefs()` 注册表；驱动 effects 面板 UI 动态生成与 shader uniform 传递） | — |
@@ -411,7 +417,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | [Y2KStandaloneApp.cpp](/I:/Y2KMeter/source/standalone/Y2KStandaloneApp.cpp) | 自实现 `juce::JUCEApplication` + `Y2KMainWindow`（DocumentWindow）替换 JUCE 内建的 `StandaloneFilterApp`；单实例唤醒（`--y2k-restart-wait` 自重启放行）+ 系统托盘状态机与智能待机 + 启动窗口恢复保护 + 绑定 Loopback 音源 |
-| [Y2KTrayController.h](/I:/Y2KMeter/source/standalone/Y2KTrayController.h) | **v3.5.0 补充** Standalone 专属系统托盘控制器（头文件实现，零污染 VST3/AU）：Win HiDPI `icon.ico` / macOS 菜单栏模板图标、600ms 双击防抖、右键菜单（Show/Hide、Always on Top、Minimize/Close to Tray、Quit）与首次隐藏气泡提示 |
+| [Y2KTrayController.h](/I:/Y2KMeter/source/standalone/Y2KTrayController.h) + [StandaloneClosePolicy.h](/I:/Y2KMeter/source/standalone/StandaloneClosePolicy.h) | **v3.5.0 / v3.5.8** Standalone 专属系统托盘控制器与关闭策略（头文件实现，零污染 VST3/AU）：Win HiDPI `icon.ico` / macOS 菜单栏模板图标、600ms 双击防抖、右键菜单（Show/Hide、单个动态 `Launch Winamp / Close Winamp` 切换项、Always on Top、Minimize/Close to Tray、Quit）、Winamp 活跃时关闭主窗藏入托盘保播放与首次隐藏气泡提示 |
 | [MacAppLifecycle.h](/I:/Y2KMeter/source/standalone/MacAppLifecycle.h) + [MacAppLifecycle_mac.mm](/I:/Y2KMeter/source/standalone/MacAppLifecycle_mac.mm) | **v3.5.0 补充** macOS Standalone 专属 AppKit 生命周期辅助（非 macOS 为空实现，不引入 `JuceHeader.h`）：动态挂接 `applicationShouldHandleReopen:hasVisibleWindows:` 支持点击 Dock/Spotlight 唤醒托盘主窗，以及补设原生 `NSStatusBarButton` tooltip |
 | [WasapiLoopbackCapture.h/.cpp](/I:/Y2KMeter/source/standalone/WasapiLoopbackCapture.h) | Windows：裸 WASAPI 回环采集器，输出统一立体声 float32。两种目标共用一条采集循环：① 整机输出（默认）= 默认播放端点 + `AUDCLNT_STREAMFLAGS_LOOPBACK`；② 定向程序（`setTargetProcess("chrome.exe")`）= 进程级回环（`ActivateAudioInterfaceAsync` + `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`），目标没在运行时进入"等待"并持续输出静音，启动后自动接上 |
 | [AppAudioTargets.h/.cpp](/I:/Y2KMeter/source/standalone/AppAudioTargets.h) | Windows：定向程序采集的目标枚举 / 解析（`y2k::appaudio`）。`listCapturableApps()` 返回全量列表（音频会话 + 可见顶层窗口），每项带 `isActive`（有 Active 状态的音频会话 = 此刻正在出声），按 exe 去重、解析到同名进程树根、显示名取版本资源 FileDescription；`resolveTargetProcessId()` 把 exe 名解析成当前该采的 PID。非 Windows 为空实现 |
@@ -767,7 +773,7 @@ main
 | `Y2K_PGO_MODE` | OFF | 可切 GENERATE / USE 做 PGO |
 
 ### 6.8 版本号 / Bundle ID 一致性
-- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.7`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处），以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
+- CMake 里 `project(Y2Kmeter VERSION x.y.z)` 与 `juce_add_plugin(... VERSION x.y.z)`（[CMakeLists.txt](/I:/Y2KMeter/CMakeLists.txt) 共 3 处 `VERSION`，当前 `3.5.8`）**必须一致**，任何版本号变更都要同步 [Y2Kmeter_installer.iss](/I:/Y2KMeter/Y2Kmeter_installer.iss) 里的版本字段，**同时**修改 [PluginEditor.cpp](/I:/Y2KMeter/PluginEditor.cpp) 里 3 处 `"vx.y.z"` 字面量（`getStringWidth` 一处，含 debug/正式两变体；`versionText` 两处）、[WinampSkinMuseum.cpp](/I:/Y2KMeter/source/ui/modules/winamp/WinampSkinMuseum.cpp) / [WinampMediaSources.cpp](/I:/Y2KMeter/source/ui/modules/winamp/WinampMediaSources.cpp) 中的 `User-Agent: Y2Kmeter/x.y.z`，以及 [README.md](/I:/Y2KMeter/README.md) 的版本徽章。
 - `BUNDLE_ID = cn.iisaacbeats.Y2Kmeter` **不要改**，改了会导致所有用户 DAW 里的插件实例丢失识别。
 
 ### 6.9 VirtuPet 资源约定

@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.5.7 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.5.8 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.5.7
+        VERSION 3.5.8
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.5.7
+        VERSION 3.5.8
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -836,6 +836,10 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/winamp/WinampDockLayout.cpp
   source/ui/modules/winamp/WinampSkin.h
   source/ui/modules/winamp/WinampSkin.cpp
+  source/ui/modules/winamp/WmpSkin.h
+  source/ui/modules/winamp/WmpSkin.cpp
+  source/ui/modules/winamp/WmpSkinRuntime.h
+  source/ui/modules/winamp/WmpSkinRuntime.cpp
   source/ui/modules/winamp/WinampSkinMuseum.h
   source/ui/modules/winamp/WinampSkinMuseum.cpp
   source/ui/modules/winamp/WinampSkinBrowser.h
@@ -932,6 +936,7 @@ set(Y2KM_COMMON_LINK_LIBS
   Y2KSkinFontData
   juce::juce_audio_utils
   juce::juce_dsp
+  juce::juce_javascript
   # GPU 合成层：Editor 里挂 juce::OpenGLContext 后，整个绘制管线会被翻译
   # 成 GL 批次在 GPU 上执行。
   #   · Windows：JUCE 为 Editor 的 HWND 创建一个 GL 子窗口，底层走系统 OpenGL

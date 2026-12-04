@@ -11,7 +11,8 @@
 //        （对 Windows 双击触发的 LBUTTONDOWN→LBUTTONDBLCLK 做了防抖，
 //        避免双击时「刚恢复立刻又藏回去」）。
 //     3) 右键菜单：使用 PinkXPLookAndFeel 风格 + y2k::tr 实时多语言翻译：
-//          · Show Y2Kmeter / Hide to Tray（与当前主窗口状态同步）
+//          · Show Main Window / Hide to Tray（与当前主窗口状态同步）
+//          · Launch Winamp / Close Winamp（单按钮随 Winamp 运行态切换；启动时在当前屏幕居中弹出）
 //          · Always on Top（勾选态与主窗口置顶状态同步）
 //          · ───
 //          · Minimize to Tray（勾选态，持久化为 ui.minimizeToTray，默认 false）
@@ -34,6 +35,7 @@
 
 #include "BinaryData.h"
 #include "MacAppLifecycle.h"
+#include "StandaloneClosePolicy.h"
 #include "../ui/PinkXPStyle.h"
 #include "../ui/BackdropMenuWidgets.h"
 #include "../i18n/Localisation.h"
@@ -70,9 +72,14 @@ public:
         std::function<bool()>                   isMinimizeToTrayEnabled;
         std::function<CloseButtonAction()>      getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>   getBackdropMode;
+        std::function<bool()>                   isWinampActive;
+        std::function<bool()>                   hasFloatingWindows;
 
+        std::function<void()>                     onShowMainWindow;
         std::function<void()>                     onToggleVisibility;
         std::function<void()>                     onBringToFront;
+        std::function<void()>                     onLaunchWinamp;
+        std::function<void()>                     onCloseWinamp;
         std::function<void()>                     onToggleAlwaysOnTop;
         std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
         std::function<void(float)>                onOpacityChanged;
@@ -127,16 +134,35 @@ public:
             y2k::tr ("Y2Kmeter is still running in the system tray. Click the tray icon to restore, or right-click for options."));
     }
 
-    // 根据是否处于透明穿底模式动态更新托盘图标悬停提示
-    void updateClickThroughTooltip (bool clickThroughActive)
+    // 首次因 Winamp 运行而关闭主窗留驻托盘时展示一次性气泡提示（持久化 ui.winampTrayHintShown）
+    void showWinampKeepAliveHint()
     {
-        const juce::String tip = clickThroughActive
-                                     ? y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)")
-                                     : juce::String ("Y2Kmeter");
+        showInfoBubble (
+            y2k::tr ("Y2Kmeter kept in system tray"),
+            y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
+    }
+
+    // 根据穿底态 / 主窗口托盘隐藏态 / Winamp 运行态动态更新托盘图标悬停提示
+    void updateStatusTooltip (bool clickThroughActive, bool mainWindowHidden, bool winampActive)
+    {
+        juce::String tip ("Y2Kmeter");
+        if (clickThroughActive && ! mainWindowHidden)
+            tip = y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)");
+        else if (mainWindowHidden && winampActive)
+            tip = y2k::tr ("Y2Kmeter - Winamp running (Click to show main window)");
+        else if (mainWindowHidden)
+            tip = y2k::tr ("Y2Kmeter - Click to show main window");
+
         setIconTooltip (tip);
        #if JUCE_MAC
         y2k::maclifecycle::setStatusItemTooltip (getNativeHandle(), tip.toRawUTF8());
        #endif
+    }
+
+    // 兼容旧接口：根据是否处于透明穿底模式动态更新托盘图标悬停提示
+    void updateClickThroughTooltip (bool clickThroughActive)
+    {
+        updateStatusTooltip (clickThroughActive, false, false);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -154,7 +180,9 @@ public:
             lastLeftClickMs_         = nowMs;
             lastLeftActionWasShow_   = hiddenBefore;
 
-            if (callbacks_.onToggleVisibility)
+            if (hiddenBefore && callbacks_.onShowMainWindow)
+                callbacks_.onShowMainWindow();
+            else if (callbacks_.onToggleVisibility)
                 callbacks_.onToggleVisibility();
         }
     }
@@ -166,14 +194,19 @@ public:
 
         // Windows 双击托盘图标会先发 WM_LBUTTONDOWN（已在 mouseDown 切换过一次），
         // 紧接着再发 WM_LBUTTONDBLCLK。短时间内收到双击时绝不能把刚恢复的窗口又藏回去，
-        // 仅确保恢复的窗口保持置前；若是独立的双击消息（间隔 >= 600ms），正常切换。
+        // 仅确保恢复的窗口保持置前；若是独立的双击消息（间隔 >= 600ms），正常切换/恢复。
         const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
         const bool withinDblClickWindow = (lastLeftClickMs_ != 0)
                                           && ((nowMs - lastLeftClickMs_) < 600u);
         if (withinDblClickWindow)
         {
-            if (lastLeftActionWasShow_ && callbacks_.onBringToFront)
-                callbacks_.onBringToFront();
+            if (lastLeftActionWasShow_)
+            {
+                if (callbacks_.onShowMainWindow)
+                    callbacks_.onShowMainWindow();
+                else if (callbacks_.onBringToFront)
+                    callbacks_.onBringToFront();
+            }
             return;
         }
 
@@ -181,7 +214,9 @@ public:
         lastLeftClickMs_        = nowMs;
         lastLeftActionWasShow_  = hiddenBefore;
 
-        if (callbacks_.onToggleVisibility)
+        if (hiddenBefore && callbacks_.onShowMainWindow)
+            callbacks_.onShowMainWindow();
+        else if (callbacks_.onToggleVisibility)
             callbacks_.onToggleVisibility();
     }
 
@@ -193,6 +228,9 @@ private:
         kMenuMinimizeToTray          = 3,
         kMenuQuit                    = 5,
         kMenuExitClickThrough        = 6,
+        kMenuShowMainWindow          = 7,
+        kMenuLaunchWinamp            = 8,
+        kMenuCloseWinamp             = 9,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -210,10 +248,20 @@ private:
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
+        const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
+        const bool hasFloating    = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
         const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+        const auto menuState       = y2k::standalone::evaluateTrayMenuState (! isHidden, winampActive, hasFloating);
+        const bool closeWinampNow  = (menuState.winampMenuAction == y2k::standalone::TrayWinampMenuAction::close);
+        const bool winampItemReady = closeWinampNow ? (bool) callbacks_.onCloseWinamp
+                                                    : (bool) callbacks_.onLaunchWinamp;
 
         const juce::String exitClickThroughLabel = y2k::tr ("Exit Click-Through (Ctrl+P)");
-        const juce::String toggleLabel           = y2k::tr (isHidden ? "Show Y2Kmeter" : "Hide to Tray");
+        const juce::String showMainLabel         = y2k::tr ("Show Main Window");
+        const juce::String hideTrayLabel         = y2k::tr ("Hide to Tray");
+        const juce::String launchWinampLabel     = y2k::tr ("Launch Winamp");
+        const juce::String closeWinampLabel      = y2k::tr ("Close Winamp");
+        const juce::String winampMenuLabel       = closeWinampNow ? closeWinampLabel : launchWinampLabel;
         const juce::String alwaysOnTopLabel      = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel     = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel   = y2k::tr ("Normal (Opaque)");
@@ -225,7 +273,9 @@ private:
         const juce::String closeAskLabel         = y2k::tr ("Ask Every Time");
         const juce::String closeTrayLabel        = y2k::tr ("Hide to System Tray");
         const juce::String closeQuitLabel        = y2k::tr ("Quit Completely");
-        const juce::String quitLabel             = y2k::tr ("Quit Y2Kmeter");
+        const juce::String quitLabel             = y2k::tr (menuState.useExitAllQuitLabel
+                                                                ? "Quit Y2Kmeter (Exit All)"
+                                                                : "Quit Y2Kmeter");
 
         juce::PopupMenu menu;
         juce::Component::SafePointer<Y2KTrayController> safeThis (this);
@@ -245,13 +295,35 @@ private:
             menu.addSeparator();
         }
         {
-            juce::PopupMenu::Item item (toggleLabel);
-            item.setAction ([safeThis]()
+            juce::PopupMenu::Item item (menuState.shouldShowMainWindow ? showMainLabel : hideTrayLabel);
+            item.setAction ([safeThis, shouldShow = menuState.shouldShowMainWindow]()
             {
                 if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onToggleVisibility)
+                {
+                    if (shouldShow && self->callbacks_.onShowMainWindow)
+                        self->callbacks_.onShowMainWindow();
+                    else if (auto fn = self->callbacks_.onToggleVisibility)
                         fn();
+                }
             });
+            menu.addItem (std::move (item));
+        }
+        {
+            juce::PopupMenu::Item item (winampMenuLabel);
+            item.setEnabled (winampItemReady);
+            if (winampItemReady)
+            {
+                item.setAction ([safeThis, closeWinampNow]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                    {
+                        auto fn = closeWinampNow ? self->callbacks_.onCloseWinamp
+                                                 : self->callbacks_.onLaunchWinamp;
+                        if (fn)
+                            juce::MessageManager::callAsync (std::move (fn));
+                    }
+                });
+            }
             menu.addItem (std::move (item));
         }
         {
@@ -357,7 +429,12 @@ private:
             menu.addItem (kMenuExitClickThrough, exitClickThroughLabel);
             menu.addSeparator();
         }
-        menu.addItem (kMenuToggleVisibility, toggleLabel);
+        if (menuState.shouldShowMainWindow)
+            menu.addItem (kMenuShowMainWindow, showMainLabel);
+        else
+            menu.addItem (kMenuToggleVisibility, hideTrayLabel);
+        menu.addItem (closeWinampNow ? kMenuCloseWinamp : kMenuLaunchWinamp,
+                      winampMenuLabel, winampItemReady, false);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
         {
@@ -417,9 +494,26 @@ private:
                         fn (PinkXP::BackdropMode::normal);
                     break;
 
+                case kMenuShowMainWindow:
+                    if (auto fn = self->callbacks_.onShowMainWindow)
+                        fn();
+                    else if (auto fnToggle = self->callbacks_.onToggleVisibility)
+                        fnToggle();
+                    break;
+
                 case kMenuToggleVisibility:
                     if (auto fn = self->callbacks_.onToggleVisibility)
                         fn();
+                    break;
+
+                case kMenuLaunchWinamp:
+                    if (auto fn = self->callbacks_.onLaunchWinamp)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuCloseWinamp:
+                    if (auto fn = self->callbacks_.onCloseWinamp)
+                        juce::MessageManager::callAsync (std::move (fn));
                     break;
 
                 case kMenuAlwaysOnTop:

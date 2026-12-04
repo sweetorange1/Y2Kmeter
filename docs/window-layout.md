@@ -88,6 +88,15 @@
 - **单实例与自重启**：`moreThanOneInstanceAllowed()` 默认返回 `false`，二次启动经 `anotherInstanceStarted()` 唤醒托盘/后台主窗口；导入存档触发自重启时附带 `--y2k-restart-wait` 放行新实例等待旧实例退出释放锁。macOS 启动时设置空 `MenuBarModel`（`setMacMainMenu`）并经 `MacAppLifecycle_mac.mm` 在 `[NSApp delegate]` 上动态挂接 `applicationShouldHandleReopen:hasVisibleWindows:`，确保点击 Dock / Spotlight / Finder 可唤醒藏入托盘的主窗。
 - **边界联动**：Stick 驻留态进托盘时临时释放 AppBar 桌面占位（`stickSuspendedForTray_`），恢复时自动重贴边；真透明与全屏态往返托盘保持原貌；托盘内直接 `Quit` 正确保留隐藏前有效窗口 bounds；`Y2KTrayController` 必须在 `Y2KStandaloneApp::shutdown()` 中**最先销毁**，杜绝进程退出后系统托盘幽灵图标。
 
+## 6.4 Winamp 浮窗、Alt+拖拽与托盘生命周期（v3.5.8）
+
+- **标准 OS 任务栏最小化与 `-32000` 哨兵保护**：Winamp 独立浮窗（及无框 `FloatingModuleWindow`）通过原生 `WS_MINIMIZEBOX` + `WS_EX_APPWINDOW`（零非客户区边框）支持点击 `[_]` / WMP `<minimizebutton>` / `view.minimize()` 真正最小化到任务栏，不再破坏缩放档位或收起 EQ/PL；所有布局保存/重排与位置守护统一检查 `FloatingModuleWindow::isIconicOrMinimised()` 与 `<= -16000` 图标化坐标哨兵，防止 Windows 最小化返回的 `-32000` 污染持久化的窗口坐标。
+- **全局 `Alt+拖拽`（任意面板/模块 + Winamp 整组联动）**：按住 `Alt` 并在任意模块/面板内容区任意位置左键拖拽，可直接拖动该模块或浮动窗口；在 Winamp 上按住 `Alt` 拖拽 Main / EQ / Playlist 或 WMP Freeform 任意视图时，整个 Winamp 集群保持刚体锁定同步平移，而**非 `Alt` 拖拽** EQ / Playlist 标题栏仍保留独立的磁吸重排停靠行为。
+- **Standalone 系统托盘 × Winamp 联动生命周期（`StandaloneClosePolicy.h` + `Y2KTrayController.h`）**：
+  - 当 Winamp 处于活跃状态时，关闭主窗口会自动将主窗口藏入托盘并保持 Winamp 与音频播放不中断；
+  - 托盘右键菜单（Win/Linux `PopupMenu` + macOS `NSMenu`）将原「启动 / 关闭 Winamp」合并为**单个常启用的动态切换项**（`decideTrayWinampMenuAction(isWinampActive)` → 未启动显示 `Launch Winamp` / 已启动显示 `Close Winamp`），位于 `Show Main Window / Hide to Tray` 正下方；
+  - 从托盘或菜单启动 Winamp 时始终按当前活跃显示器工作区物理像素居中定位（混合 DPI 防护），不继承历史屏外坐标。
+
 ## 7. 相关引用
 
 - 全屏/布局预设语义（MV、Studio Monitor、FULL 磁贴预设等）见 `PROJECT_OVERVIEW.md` §4.4。

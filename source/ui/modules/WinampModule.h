@@ -10,8 +10,10 @@
 #include "source/ui/modules/winamp/WinampSkinBrowser.h"
 #include "source/ui/modules/winamp/WinampSkinMuseum.h"
 #include "source/ui/modules/winamp/WinampVectorRenderer.h"
+#include "source/ui/modules/winamp/WmpSkinRuntime.h"
 
 #include <array>
+#include <functional>
 #include <memory>
 
 // ============================================================================
@@ -38,6 +40,8 @@ public:
     bool usesCustomFramelessChrome() const noexcept override { return true; }
     bool requiresAlwaysFloating() const noexcept override    { return true; }
     bool hitTest (int x, int y) override;
+    void parentHierarchyChanged() override;
+    void visibilityChanged() override;
 
     // Persistence (missing key = keep default)
     juce::ValueTree saveModuleSpecificState() const override;
@@ -75,8 +79,182 @@ public:
     bool  areAllVisibleDecksShaded() const noexcept;
     void  toggleAllDecksShadeWithUndo();
     void  syncBoundsToCurrentLayout (bool anchorMain = true);
+    // Pure unit-testable interaction, OS-minimize, and Classic sprite placement helpers
+    enum class ClassicDragTarget
+    {
+        none = 0,
+        moveEntireCluster,
+        redockSubDeck,
+        resizePlaylist,
+        control
+    };
+
+    enum class MinimizeTargetAction
+    {
+        none = 0,
+        minimizeFloatingHostWindow,
+        minimizeTopLevelHostWindow
+    };
+
+    struct ClassicMonosterSprites
+    {
+        juce::Rectangle<int> monoSrc;
+        juce::Rectangle<int> monoDst;
+        juce::Rectangle<int> stereoSrc;
+        juce::Rectangle<int> stereoDst;
+    };
+
+    static constexpr ClassicDragTarget decideClassicMouseDownTarget (y2k::winamp::DeckId deck,
+                                                                     y2k::winamp::HitZone zone,
+                                                                     bool altDown,
+                                                                     bool layoutLocked) noexcept
+    {
+        if (deck == y2k::winamp::DeckId::none)
+            return ClassicDragTarget::none;
+
+        // Alt + Left-Drag on ANY Winamp deck (Main, EQ, or Playlist) always moves the
+        // entire Winamp assembly together as a rigid cluster (bypassing controls & sub-deck detach).
+        if (altDown)
+            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
+
+        if (zone == y2k::winamp::HitZone::mainTitleBar)
+            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
+
+        if (zone == y2k::winamp::HitZone::eqTitleBar || zone == y2k::winamp::HitZone::plTitleBar)
+            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::redockSubDeck;
+
+        if (zone == y2k::winamp::HitZone::plResizeGrip)
+            return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::resizePlaylist;
+
+        return ClassicDragTarget::control;
+    }
+
+    static constexpr juce::Point<int> computeGroupDragTopLeft (juce::Point<int> dragStartOrigin,
+                                                               juce::Point<int> dragStartCursor,
+                                                               juce::Point<int> currentCursor) noexcept
+    {
+        return {
+            dragStartOrigin.x + (currentCursor.x - dragStartCursor.x),
+            dragStartOrigin.y + (currentCursor.y - dragStartCursor.y)
+        };
+    }
+
+    static constexpr MinimizeTargetAction decideMinimizeAction (bool hasTopLevelHost,
+                                                                bool hostHasNativePeer,
+                                                                bool isFloatingHost) noexcept
+    {
+        if (! hasTopLevelHost || ! hostHasNativePeer)
+            return MinimizeTargetAction::none;
+        return isFloatingHost ? MinimizeTargetAction::minimizeFloatingHostWindow
+                              : MinimizeTargetAction::minimizeTopLevelHostWindow;
+    }
+
+    static inline ClassicMonosterSprites computeClassicMonosterSprites (bool isMono,
+                                                                        bool isStereo) noexcept
+    {
+        // Per Winamp 2.x / Webamp specification (monoster.bmp = 56..58 x 24):
+        //   - Sheet layout: STEREO is on the left (x=0, w=29), MONO is on the right (x=29, w=27)
+        //   - Main deck dst: MONO sits on the left (212, 41, 27x12), STEREO sits on the right (239, 41, 29x12)
+        return {
+            { 29, isMono   ? 0 : 12, 27, 12 },
+            { 212, 41, 27, 12 },
+            { 0,  isStereo ? 0 : 12, 29, 12 },
+            { 239, 41, 29, 12 }
+        };
+    }
+
+    static inline juce::Rectangle<int> computeClassicClutterbarSrcRect (y2k::winamp::HitZone pressedZone,
+                                                                        int titlebarWidth,
+                                                                        int titlebarHeight) noexcept
+    {
+        // Per Winamp 2.x titlebar.bmp (344x87): normal clutterbar sits at (304, 0, 8x43),
+        // while pressed O/A/I/D/V slices sit at y=44 across x = 304, 312, 320, 328, 336.
+        if (titlebarWidth >= 344 && titlebarHeight >= 87)
+        {
+            switch (pressedZone)
+            {
+                case y2k::winamp::HitZone::clutterO: return { 304, 44, 8, 43 };
+                case y2k::winamp::HitZone::clutterA: return { 312, 44, 8, 43 };
+                case y2k::winamp::HitZone::clutterI: return { 320, 44, 8, 43 };
+                case y2k::winamp::HitZone::clutterD: return { 328, 44, 8, 43 };
+                case y2k::winamp::HitZone::clutterV: return { 336, 44, 8, 43 };
+                default: break;
+            }
+        }
+        return { 304, 0, 8, 43 };
+    }
+
+    static inline juce::Rectangle<int> computeClassicPlayPausWorkLedSrcRect (y2k::winamp::PlayState playState,
+                                                                             y2k::winamp::RadioStreamStatus radioStatus,
+                                                                             int playpausWidth) noexcept
+    {
+        // Per Winamp 2.x playpaus.bmp (42x9): (36, 0, 3x9) is the green working LED and
+        // (39, 0, 3x9) is the red not-working/buffering LED, overlaid at Main (24, 28, 3x9).
+        if (playState != y2k::winamp::PlayState::playing)
+            return {};
+        const bool isBuffering = (radioStatus == y2k::winamp::RadioStreamStatus::connecting
+                                  || radioStatus == y2k::winamp::RadioStreamStatus::buffering);
+        if (isBuffering && playpausWidth >= 42)
+            return { 39, 0, 3, 9 };
+        if (playpausWidth >= 39)
+            return { 36, 0, 3, 9 };
+        return {};
+    }
+
+    // Sample Classic EQ graph spline color from eqmain.bmp's official (115, 294, 1x19)
+    // vertical color gradient strip, falling back cleanly to viscolor.txt if absent/transparent.
+    static juce::Colour sampleEqGraphSplineColor (const juce::Image& eqmainBmp,
+                                                  const std::array<juce::Colour, 24>& visColors,
+                                                  int row0to18,
+                                                  bool eqEnabled) noexcept;
+
+    // Pure live-radio play-action guard & status toast helpers (unit-testable without timers/peers)
+    static constexpr double kDefaultStatusToastDurationSec = 2.6;
+    static constexpr double kStatusToastFadeOutSec         = 0.45;
+
+    static constexpr bool shouldPlayActionRestartAudio (bool isLiveStream,
+                                                        y2k::winamp::PlayState playState) noexcept
+    {
+        // Classic Winamp restarts a local track on Play while already playing,
+        // but restarting an active live HTTP radio stream tears down & re-buffers it.
+        return ! (isLiveStream && playState == y2k::winamp::PlayState::playing);
+    }
+
+    static inline float computeStatusToastAlpha (double elapsedSec,
+                                                 double totalDurationSec = kDefaultStatusToastDurationSec,
+                                                 double fadeOutSec       = kStatusToastFadeOutSec) noexcept
+    {
+        if (totalDurationSec <= 0.0 || elapsedSec < 0.0 || elapsedSec >= totalDurationSec)
+            return 0.0f;
+        const double fadeStart = juce::jmax (0.0, totalDurationSec - juce::jmax (0.0, fadeOutSec));
+        if (elapsedSec <= fadeStart || fadeOutSec <= 0.0)
+            return 1.0f;
+        return (float) juce::jlimit (0.0, 1.0, (totalDurationSec - elapsedSec) / fadeOutSec);
+    }
+
+    static juce::Rectangle<int> computeStatusToastBounds (juce::Rectangle<int> hostBounds,
+                                                          int desiredTextWidthPx,
+                                                          float renderScale) noexcept;
+
+    // Status toast & blocked external-URL feedback (test inspection hooks)
+    void triggerExternalUrlBlockedForTest (const juce::String& url = "http://example.com");
+    bool isStatusToastVisibleForTest() const noexcept;
+    juce::String getStatusToastTextForTest() const;
+    juce::String getLastBlockedUrlForTest() const { return lastBlockedUrl_; }
+    int getBlockedUrlToastCountForTest() const noexcept { return blockedUrlToastCount_; }
+    juce::Rectangle<int> getStatusToastBoundsForTest() const;
+    void dismissStatusToastForTest() { dismissStatusToast(); }
+
+    // Standard OS window minimize (taskbar on Windows, Dock on macOS) without collapsing decks or stopping audio
+    void  minimizeWinampWindow();
+    int   getMinimizeRequestCountForTest() const noexcept { return minimizeRequestCount_; }
+    void  resetMinimizeRequestCountForTest() noexcept { minimizeRequestCount_ = 0; }
+    void  setMinimizeHookForTest (std::function<void()> hook) { testMinimizeHook_ = std::move (hook); }
+
     void  toggleCompactCollapseForTest() { toggleCompactCollapse(); }
     void  resetAllSettingsAndPlaylist();
+    bool  isSubDeckDragProxyActiveForTest() const noexcept { return subDeckProxyActive_; }
+    juce::Point<int> computeAnchoredHostTopLeftForTest (juce::Point<int> fixedMainScreenPx) const noexcept;
 
     // Playlists & Global Radio Hub + Radio Cache Buffer
     void  openPlaylistHub (int initialTab = 0);
@@ -85,6 +263,10 @@ public:
     void  setRadioTelemetryOverrideForTest (const y2k::winamp::RadioStreamMetadata& meta);
     y2k::winamp::WinampAudioEngine& getAudioEngineForTest() noexcept { return engine_; }
     bool  isDeckUsingBuiltInVectorForTest (y2k::winamp::DeckId deck) const noexcept { return isDeckUsingBuiltInVector (deck); }
+    bool  isUsingWmpFreeformSkin() const noexcept { return wmpRuntime_ != nullptr && wmpRuntime_->isValid(); }
+    y2k::winamp::WmpSkinRuntime* getWmpRuntimeForTest() noexcept { return wmpRuntime_.get(); }
+    bool  applySkinFileForTest (const juce::File& file, const juce::String& displayName = {});
+    void  resetToBuiltInSkinForTest() { resetToBuiltInSkin(); }
 
     // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.settings,
     // synced automatically by Steam Auto-Cloud *.settings rule with seamless legacy .xml migration).
@@ -146,6 +328,12 @@ private:
                                                  float lw, float lh) const noexcept;
 
     void syncBoundsToDockLayout (const LayoutChange& change, bool useSessionAnchor);
+    void beginFloatingSubDeckDragProxy (DeckId deck);
+    void updateFloatingSubDeckDragProxyPosition();
+    void finishFloatingSubDeckDragProxy();
+    void uncloakHostAndDismissOverlay();
+    void paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId deck, int padPx);
+    void paintFullClusterForOverlay (juce::Graphics& g);
     void applyScalePreset (ScalePreset nextPreset, bool recordUndo);
     void setDeckVisibleWithUndo (DeckId deck, bool visible);
     void toggleDeckShadeWithUndo (DeckId deck);
@@ -172,6 +360,8 @@ private:
     // Actions & popups
     void openSkinBrowser();
     void rollRandomSkinDirect();
+    bool loadWmpSkinInternal (const juce::File& wmzFile, const juce::String& displayName);
+    void syncWmpRuntimeBounds();
     void applySkinFile (const juce::File& wszFile, const juce::String& displayName);
     void resetToBuiltInSkin();
     void showMainPopupMenu (juce::Rectangle<int> anchorScreenRect);
@@ -188,6 +378,13 @@ private:
     void launchOpenRadioUrlDialog();
 
     void setMarqueeStatus (const juce::String& text, double holdSec = 2.0);
+    void handleExternalUrlBlocked (const juce::String& url);
+    void showStatusToast (const juce::String& text, double durationSec = kDefaultStatusToastDurationSec);
+    void dismissStatusToast();
+    bool isStatusToastActive (double nowSec) const noexcept;
+    bool isStatusToastActiveNow() const noexcept;
+    juce::Rectangle<int> computeCurrentStatusToastBounds (juce::Rectangle<int> hostBounds) const;
+    void paintStatusToast (juce::Graphics& g, juce::Rectangle<int> contentBounds) const;
     void handleSliderDrag (HitZone zone, DeckId deck, juce::Point<float> deckLocal);
     void ensurePlaylistSelectionVisible (int visibleRows);
     int  currentPlaylistVisibleRows() const noexcept;
@@ -201,6 +398,8 @@ private:
     y2k::winamp::WinampAudioEngine              engine_;
     y2k::winamp::WinampDockLayout               dockLayout_;
     std::shared_ptr<y2k::winamp::WinampSkin>    skin_;
+    std::unique_ptr<y2k::winamp::WmpSkinRuntime> wmpRuntime_;
+    bool                                        wmpDraggingControl_ = false;
     juce::String                                activeSkinPath_;
     std::unique_ptr<y2k::winamp::WinampSkinMuseumClient>  museumClient_;
     std::unique_ptr<y2k::winamp::WinampSkinBrowserWindow> skinBrowser_;
@@ -238,12 +437,20 @@ private:
     int             plScrollRow_      = 0;
 
     // Drag / resize session tracking (screen coords immune to host origin shift)
+    class SubDeckDragOverlay;
     juce::ComponentDragger floatingWindowDragger_;
-    juce::Point<int>       dragStartMouseScreen_    { 0, 0 };
-    juce::Point<int>       dragStartMouseInParent_  { 0, 0 };
-    juce::Point<int>       sessionStartHostTopLeft_ { 0, 0 };
-    juce::Rectangle<int>   sessionStartHostBounds_  {};
-    bool                   sessionMutatedLayout_    = false;
+    juce::Point<int>       dragStartMouseScreen_      { 0, 0 };
+    juce::Point<int>       dragStartMouseInParent_    { 0, 0 };
+    juce::Point<int>       sessionStartHostTopLeft_   { 0, 0 };
+    juce::Point<int>       sessionStartMainLogical_   { 0, 0 };
+    juce::Point<int>       sessionFixedMainScreenPx_  { 0, 0 };
+    juce::Rectangle<int>   sessionStartHostBounds_    {};
+    bool                   sessionMutatedLayout_      = false;
+    bool                   subDeckProxyActive_        = false;
+    DeckId                 subDeckProxyDeck_          = DeckId::none;
+    int                    overlayDismissGen_         = 0;
+    std::unique_ptr<SubDeckDragOverlay> subDeckOverlay_;
+    juce::Component::SafePointer<juce::Component> cloakedHostTop_;
 
     // Visualizer & marquee animation state
     std::array<float, 19> visBars_  {};
@@ -257,6 +464,16 @@ private:
     int themeToken_        = -1;
     int chromaRevealToken_ = -1;
     int langToken_         = -1;
+
+    int                   minimizeRequestCount_ = 0;
+    std::function<void()> testMinimizeHook_;
+
+    // Non-blocking Y2K status toast (e.g. blocked external website launches from WMP skins)
+    juce::String statusToastText_;
+    double       statusToastStartSec_    = 0.0;
+    double       statusToastDurationSec_ = kDefaultStatusToastDurationSec;
+    juce::String lastBlockedUrl_;
+    int          blockedUrlToastCount_   = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)
 };

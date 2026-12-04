@@ -11,6 +11,7 @@
 
 #include "source/analysis/AnalyserHub.h"
 #include "source/i18n/Localisation.h"
+#include "source/standalone/StandaloneClosePolicy.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -25,6 +26,8 @@
 #include "source/ui/modules/winamp/WinampSkinBrowser.h"
 #include "source/ui/modules/winamp/WinampSkinMuseum.h"
 #include "source/ui/modules/winamp/WinampVectorRenderer.h"
+#include "source/ui/modules/winamp/WmpSkin.h"
+#include "source/ui/modules/winamp/WmpSkinRuntime.h"
 
 namespace
 {
@@ -3091,6 +3094,3213 @@ void testPartialWszSkinFallsBackToBuiltInVectorDecks()
     tmpDir.deleteRecursively();
 }
 
+void testFloatingSubDeckDragZeroJitter()
+{
+    using namespace y2k::winamp;
+
+    // Mount a real desktop floating host window holding WinampModule at 1.25x scale
+    // (matching the user's 4K setup where dragging Playlist across the magnetic alignment
+    // detent used to move/resize FloatingModuleWindow on every frame and shake Main/EQ).
+    class FakeFloatingHost final : public juce::Component
+    {
+    public:
+        explicit FakeFloatingHost (WinampModule& m) : mod (m)
+        {
+            addAndMakeVisible (mod);
+        }
+        void resized() override { mod.setBounds (getLocalBounds()); }
+        WinampModule& mod;
+    };
+
+    WinampModule mod;
+    mod.setFloating (true);
+    mod.setScalePresetIndex (1, false); // 1.25x (344x435)
+    const float sc = mod.getRenderScale();
+
+    FakeFloatingHost host (mod);
+    const juce::Rectangle<int> startHostBounds (300, 200, mod.getWidth(), mod.getHeight());
+    host.setBounds (startHostBounds);
+    host.addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIsSemiTransparent);
+    host.setVisible (true);
+
+    // Grab Playlist title bar center (logical y=232+7=239)
+    const auto plLog = mod.getDockLayout().getDeckBounds (DeckId::playlist);
+    const juce::Point<int> plDown {
+        (int) std::lround ((plLog.getX() + 120.0f) * sc),
+        (int) std::lround ((plLog.getY() + 7.0f) * sc)
+    };
+    const auto initialMainLog = mod.getDockLayout().getDeckBounds (DeckId::main).getPosition();
+    const juce::Point<int> initialMainScreenPx = startHostBounds.getTopLeft() + juce::Point<int> {
+        (int) std::lround ((double) initialMainLog.x * (double) sc),
+        (int) std::lround ((double) initialMainLog.y * (double) sc)
+    };
+
+    mod.mouseDown (makeSynthMouse (&mod, plDown, plDown));
+    check (! mod.isSubDeckDragProxyActiveForTest(),
+           "ZeroJitter: proxy is NOT created on plain mouseDown (zero overhead for clicks/double-clicks)");
+
+    // Rapidly oscillate Playlist left & right across magnetic detent (-14..+14 logical) and far left!
+    const int oscDxPx[] = { -6, -15, -22, -10, -2, 0, +10, +24, -18, -12, -28, -90, -200, -344 };
+    for (int dx : oscDxPx)
+    {
+        const juce::Point<int> dragPt (plDown.x + dx, plDown.y);
+        mod.mouseDrag (makeSynthMouse (&mod, dragPt, plDown));
+        check (mod.isSubDeckDragProxyActiveForTest(),
+               "ZeroJitter: floating drag proxy stays active during sub-deck drag");
+        check (host.getBounds() == startHostBounds,
+               "ZeroJitter: FloatingModuleWindow NEVER moves or resizes mid-drag (0px shake on Main/EQ)");
+    }
+
+    // Paint smoke test while proxy is active (ensures Main/EQ stay anchored inside frozen host)
+    {
+        juce::Image fb (juce::Image::ARGB, mod.getWidth(), mod.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g (fb);
+        mod.paintEntireComponent (g, false);
+        check (fb.isValid(), "ZeroJitter: stationary decks paint cleanly while sub-deck proxy is active");
+    }
+
+    // Release mouse with Playlist docked to the LEFT of EQ -> host commits once with Main at exact same pixel!
+    const juce::Point<int> finalDragPt (plDown.x - 344, plDown.y);
+    mod.mouseUp (makeSynthMouse (&mod, finalDragPt, plDown));
+    check (! mod.isSubDeckDragProxyActiveForTest(),
+           "ZeroJitter: drag proxy flag cleared on mouseUp");
+
+    const auto finalMainLog = mod.getDockLayout().getDeckBounds (DeckId::main).getPosition();
+    const juce::Point<int> finalMainScreenPx = host.getBounds().getTopLeft() + juce::Point<int> {
+        (int) std::lround ((double) finalMainLog.x * (double) sc),
+        (int) std::lround ((double) finalMainLog.y * (double) sc)
+    };
+    check (finalMainScreenPx == initialMainScreenPx,
+           "ZeroJitter: Main deck remains at EXACT same screen pixel after dropping Playlist on left at 1.25x");
+
+    // Second drag starting from NON-ZERO Main.x (PL on left, Main shifted right) -> drag PL back to right!
+    const auto startHostBounds2 = host.getBounds();
+    const auto plLog2 = mod.getDockLayout().getDeckBounds (DeckId::playlist);
+    const juce::Point<int> plDown2 {
+        (int) std::lround ((plLog2.getX() + 120.0f) * sc),
+        (int) std::lround ((plLog2.getY() + 7.0f) * sc)
+    };
+    mod.mouseDown (makeSynthMouse (&mod, plDown2, plDown2));
+    for (int dx : { 20, 120, 344, 520, 688 })
+    {
+        mod.mouseDrag (makeSynthMouse (&mod, { plDown2.x + dx, plDown2.y }, plDown2));
+        check (host.getBounds() == startHostBounds2,
+               "ZeroJitter [Non-zero Main origin]: host stays 100% frozen while dragging PL from left to right");
+    }
+    mod.mouseUp (makeSynthMouse (&mod, { plDown2.x + 688, plDown2.y }, plDown2));
+
+    const auto finalMainLog2 = mod.getDockLayout().getDeckBounds (DeckId::main).getPosition();
+    const juce::Point<int> finalMainScreenPx2 = host.getBounds().getTopLeft() + juce::Point<int> {
+        (int) std::lround ((double) finalMainLog2.x * (double) sc),
+        (int) std::lround ((double) finalMainLog2.y * (double) sc)
+    };
+    check (finalMainScreenPx2 == initialMainScreenPx,
+           "ZeroJitter [Non-zero Main origin]: Main deck has 0px rounding drift at 1.25x across full left->right redock");
+
+    host.setVisible (false);
+    host.removeFromDesktop();
+}
+
+void testEnhancedWszRegionAndShapedStore()
+{
+    using namespace y2k::winamp;
+
+    // 1) Multi-line region.txt + [WindowShade] + [EqualizerWS]
+    const juce::String multiLineRegion =
+        "; Multi-line shaped Winamp skin region\n"
+        "[Normal]\n"
+        "NumPoints = 4\n"
+        "PointList = 10, 10,\n"
+        "            265, 10,\n"
+        "            265, 106,\n"
+        "            10, 106\n"
+        "[WindowShade]\n"
+        "NumPoints=4\n"
+        "PointList=20, 0, 255, 0,\n"
+        "          255, 14, 20, 14\n"
+        "[Equalizer]\n"
+        "NumPoints=4\n"
+        "PointList=15,15, 260,15, 260,100, 15,100\n"
+        "[EqualizerWS]\n"
+        "NumPoints=4\n"
+        "PointList=30,0, 245,0, 245,14, 30,14\n";
+
+    const auto pNorm   = parseRegionSection (multiLineRegion, "Normal");
+    const auto pShade  = parseRegionSection (multiLineRegion, "WindowShade");
+    const auto pEq     = parseRegionSection (multiLineRegion, "Equalizer");
+    const auto pEqWs   = parseRegionSection (multiLineRegion, "EqualizerWS");
+
+    check (! pNorm.isEmpty() && pNorm.contains (100.0f, 50.0f) && ! pNorm.contains (2.0f, 2.0f),
+           "EnhancedRegion: multi-line [Normal] parses polygon and excludes transparent corner");
+    check (! pShade.isEmpty() && pShade.contains (120.0f, 7.0f) && ! pShade.contains (5.0f, 7.0f),
+           "EnhancedRegion: multi-line [WindowShade] excludes x=5 and includes x=120");
+    check (! pEq.isEmpty() && pEq.contains (100.0f, 50.0f) && ! pEq.contains (5.0f, 5.0f),
+           "EnhancedRegion: [Equalizer] parsed");
+    check (! pEqWs.isEmpty() && pEqWs.contains (120.0f, 7.0f) && ! pEqWs.contains (10.0f, 7.0f),
+           "EnhancedRegion: [EqualizerWS] excludes x=10 and includes x=120");
+
+    // Verify WinampModule applies [WindowShade] cutout in hitTest when shaded
+    {
+        auto bmp24 = makeSynthetic24BitBmp (275, 116);
+        const auto tmpZip = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_shaped_shade_test.wsz");
+        tmpZip.deleteFile();
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (bmp24.data(), bmp24.size(), true), 0, "main.bmp", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (multiLineRegion.toRawUTF8(), multiLineRegion.getNumBytesAsUTF8(), true),
+                         0, "region.txt", juce::Time::getCurrentTime());
+            if (auto out = tmpZip.createOutputStream())
+                zb.writeToStream (*out, nullptr);
+        }
+
+        WinampModule mod;
+        mod.setScalePresetIndex (0, false); // 1x
+        mod.setSkinMaskEnabled (true, false);
+        check (mod.applySkinFileForTest (tmpZip, "Shaped Shade Test"), "EnhancedRegion: loaded shaped .wsz into WinampModule");
+        check (! mod.hitTest (2, 2) && mod.hitTest (100, 50),
+               "EnhancedRegion: Normal [Normal] cutout makes (2,2) click-through and (100,50) opaque");
+
+        // Shade Main deck -> [WindowShade] makes (5,7) click-through and (120,7) opaque
+        mod.toggleAllDecksShadeWithUndo();
+        check (! mod.hitTest (5, 7) && mod.hitTest (120, 7),
+               "EnhancedRegion: Shaded [WindowShade] cutout makes (5,7) click-through and (120,7) opaque");
+        tmpZip.deleteFile();
+    }
+
+    // 2) GraphQL transparent_pixels + partial GraphQL error tolerance (exact live skins.webamp.org behavior)
+    const auto browseQ = buildMuseumBrowseGraphqlBody (18, 0);
+    const auto searchQ = buildMuseumSearchGraphqlBody ("deus", 18, 0);
+    check (browseQ.contains ("transparent_pixels"), "ShapedStore: browse query requests transparent_pixels");
+    check (searchQ.contains ("transparent_pixels"), "ShapedStore: search query requests transparent_pixels");
+
+    const juce::String partialErrSearchJson = R"JSON({
+        "errors": [
+            { "message": "Unexpected error.", "path": ["search_classic_skins", 1, "transparent_pixels"] }
+        ],
+        "data": {
+            "search_classic_skins": [
+                {
+                    "md5": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "filename": "Deus_Ex_Amp_by_AJ.wsz",
+                    "download_url": "https://r2.webampskins.org/skins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.wsz",
+                    "screenshot_url": "https://r2.webampskins.org/screenshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+                    "nsfw": false,
+                    "transparent_pixels": 13952
+                },
+                {
+                    "md5": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "filename": "Deus_Ex_Null_Tp.wsz",
+                    "download_url": "https://r2.webampskins.org/skins/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wsz",
+                    "screenshot_url": "https://r2.webampskins.org/screenshots/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png",
+                    "nsfw": false,
+                    "transparent_pixels": null
+                }
+            ]
+        }
+    })JSON";
+
+    const auto parsedSearch = parseMuseumGraphqlResponse (partialErrSearchJson, true);
+    check (parsedSearch.ok && parsedSearch.skins.size() == 2,
+           "ShapedStore: partial GraphQL errors do NOT discard valid search results");
+    if (parsedSearch.skins.size() == 2)
+    {
+        check (parsedSearch.skins[0].transparentPixels == 13952 && parsedSearch.skins[0].isShaped(),
+               "ShapedStore: shaped skin parsed with transparentPixels=13952");
+        check (parsedSearch.skins[1].transparentPixels == 0 && ! parsedSearch.skins[1].isShaped(),
+               "ShapedStore: null transparent_pixels safely defaults to 0");
+    }
+
+    // 3) WMP Skins Archive HTML parser (wmpskinsarchive.neocities.org table format)
+    const juce::String sampleWmpHtml = R"HTML(
+        <table>
+            <tr><th>Preview</th><th>Name</th><th>Download</th></tr>
+            <tr>
+                <td><a href="images/Headspace.png"><img src="images/Headspace.png"></a></td>
+                <td>Headspace &amp; Friends</td>
+                <td><a href="https://archive.org/download/windowsmediaplayerskinscollection/Headspace.wmz"><img src="download.png"></a></td>
+            </tr>
+            <tr>
+                <td><a href="images/Alienware Darkstar.png"><img src="images/Alienware Darkstar.png"></a></td>
+                <td>Alienware Darkstar</td>
+                <td><a href="https://archive.org/download/windowsmediaplayerskinscollection/Alienware_Darkstar_WMP11.wmz">DL</a></td>
+            </tr>
+        </table>
+    )HTML";
+
+    const auto wmpItems = parseWmpArchiveCatalogHtml (sampleWmpHtml);
+    check (wmpItems.size() == 2, "WmpArchive: parsed 2 WMP freeform skin rows from HTML");
+    if (wmpItems.size() == 2)
+    {
+        check (wmpItems[0].isWmpFreeform && wmpItems[0].displayName == "Headspace & Friends",
+               "WmpArchive: unescaped HTML entity in displayName and flagged isWmpFreeform");
+        check (wmpItems[0].md5.length() == 32, "WmpArchive: generated deterministic 32-char hex id");
+        check (wmpItems[0].screenshotUrl == "https://wmpskinsarchive.neocities.org/images/Headspace.png",
+               "WmpArchive: resolved relative preview URL");
+        check (wmpItems[1].screenshotUrl == "https://wmpskinsarchive.neocities.org/images/Alienware%20Darkstar.png",
+               "WmpArchive: URL-encoded spaces in preview URL");
+        check (wmpItems[1].filename == "Alienware_Darkstar_WMP11.wmz",
+               "WmpArchive: extracted exact .wmz filename");
+    }
+}
+
+void testWmpFreeformSkinEngineAndModuleIntegration()
+{
+    using namespace y2k::winamp;
+
+    // 1) UTF-16 LE BOM text decoder check (4 of 6 real .wms files use UTF-16 LE!)
+    {
+        const juce::String sample = "<THEME><VIEW id=\"mainView\" width=\"240\" height=\"120\"/></THEME>";
+        std::vector<uint8_t> utf16 { 0xFF, 0xFE };
+        for (int i = 0; i < sample.length(); ++i)
+        {
+            const uint16_t u = (uint16_t) sample[i];
+            utf16.push_back ((uint8_t) (u & 0xFF));
+            utf16.push_back ((uint8_t) ((u >> 8) & 0xFF));
+        }
+        const auto decoded = decodeWmpTextBytes (utf16.data(), utf16.size());
+        check (decoded == sample, "WmpSkin: UTF-16 LE BOM decoded cleanly");
+    }
+
+    // 2) Build a rich synthetic .wmz archive testing:
+    //    - transparencyColor (#FF00FF) AND clippingColor (#FF0000) dual alpha cutout
+    //    - BUTTONGROUP + mappingImage color-keyed custom-shape buttons
+    //    - QuickJS external .js script + case-insensitive DOM Proxy (sDrawer.moveto) + smooth moveTo animation
+    //    - Volume slider bound to wmpprop:player.settings.volume
+    //    - 10-band EQUALIZERSETTINGS bound to wmpprop:eq.gainLevel1 -> WinampAudioEngine
+    auto makePngBytes = [] (const juce::Image& img) -> juce::MemoryBlock
+    {
+        juce::MemoryBlock mb;
+        juce::MemoryOutputStream mos (mb, false);
+        juce::PNGImageFormat png;
+        png.writeImageToStream (img, mos);
+        return mb;
+    };
+
+    // bg.png (200x120): magenta (#FF00FF) top-left corner, red (#FF0000) cutout hole at (100..115, 10..25), dark chassis elsewhere
+    juce::Image bgImg (juce::Image::ARGB, 200, 120, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (bgImg);
+        g.fillAll (juce::Colour (0xFF1A2238));
+        g.setColour (juce::Colour (0xFFFF00FF));
+        g.fillRect (0, 0, 20, 20);
+        g.setColour (juce::Colour (0xFFFF0000));
+        g.fillRect (100, 10, 16, 16);
+    }
+
+    // map.png (200x120): #00FF00 at (25..55, 60..85) = PlayPause; #0000FF at (65..95, 60..85) = DrawerToggle
+    juce::Image mapImg (juce::Image::ARGB, 200, 120, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (mapImg);
+        g.fillAll (juce::Colour (0xFF000000));
+        g.setColour (juce::Colour (0xFF00FF00));
+        g.fillRect (25, 60, 30, 25);
+        g.setColour (juce::Colour (0xFF0000FF));
+        g.fillRect (65, 60, 30, 25);
+    }
+
+    // hover.png (200x120)
+    juce::Image hoverImg (juce::Image::ARGB, 200, 120, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (hoverImg);
+        g.fillAll (juce::Colour (0xFF00FFAA));
+    }
+
+    // drawer.png (60x80)
+    juce::Image drawerImg (juce::Image::ARGB, 60, 80, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (drawerImg);
+        g.fillAll (juce::Colour (0xFF334466));
+    }
+
+    const juce::String wmsXml =
+        "<THEME title=\"Synthetic Freeform\" author=\"Y2KTest\">\n"
+        "  <VIEW id=\"mainView\" width=\"260\" height=\"120\"\n"
+        "        backgroundImage=\"bg.png\" transparencyColor=\"#FF00FF\" clippingColor=\"#FF0000\"\n"
+        "        scriptFile=\"logic.js;res://wmploc.dll/RT_TEXT/#132\">\n"
+        "    <EQUALIZERSETTINGS id=\"eq\"/>\n"
+        "    <SUBVIEW id=\"sDrawer\" left=\"180\" top=\"20\" width=\"60\" height=\"80\" backgroundImage=\"drawer.png\" zIndex=\"-1\"/>\n"
+        "    <BUTTONGROUP mappingImage=\"map.png\" hoverImage=\"hover.png\">\n"
+        "      <PLAYELEMENT mappingColor=\"#00FF00\" toolTip=\"Play Track\"/>\n"
+        "      <BUTTONELEMENT id=\"btnDrawer\" mappingColor=\"#0000FF\" toolTip=\"Slide Drawer\"\n"
+        "                     onClick=\"JScript: toggleDrawer();\"/>\n"
+        "    </BUTTONGROUP>\n"
+        "    <SLIDER id=\"volSlider\" left=\"20\" top=\"96\" width=\"100\" height=\"12\" min=\"0\" max=\"100\"\n"
+        "            backgroundColor=\"#111122\" foregroundColor=\"#00FF88\"\n"
+        "            value=\"wmpprop:player.settings.volume\" onDragEnd=\"JScript: player.settings.volume = value;\"/>\n"
+        "    <SLIDER id=\"eqBand1\" left=\"130\" top=\"96\" width=\"60\" height=\"12\" min=\"-20\" max=\"20\"\n"
+        "            backgroundColor=\"#111122\" foregroundColor=\"#FF3E9D\"\n"
+        "            value=\"wmpprop:eq.gainLevel1\" onDragEnd=\"JScript: eq.gainLevel1 = value;\"/>\n"
+        "    <EFFECTS left=\"125\" top=\"35\" width=\"60\" height=\"24\"/>\n"
+        "  </VIEW>\n"
+        "</THEME>\n";
+
+    const juce::String logicJs =
+        "var drawerOpen = false;\n"
+        "function toggleDrawer() {\n"
+        "  drawerOpen = !drawerOpen;\n"
+        "  sDrawer.moveto(drawerOpen ? 200 : 180, 20, 100);\n"
+        "}\n";
+
+    const auto tmpWmz = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("y2k_synth_freeform_test.wmz");
+    tmpWmz.deleteFile();
+    {
+        const auto bgPng     = makePngBytes (bgImg);
+        const auto mapPng    = makePngBytes (mapImg);
+        const auto hoverPng  = makePngBytes (hoverImg);
+        const auto drawerPng = makePngBytes (drawerImg);
+
+        juce::ZipFile::Builder zb;
+        zb.addEntry (new juce::MemoryInputStream (wmsXml.toRawUTF8(), wmsXml.getNumBytesAsUTF8(), true), 0, "synth.wms", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (logicJs.toRawUTF8(), logicJs.getNumBytesAsUTF8(), true), 0, "logic.js", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (bgPng, true),     0, "bg.png",     juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (mapPng, true),    0, "map.png",    juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (hoverPng, true),  0, "hover.png",  juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (drawerPng, true), 0, "drawer.png", juce::Time::getCurrentTime());
+        if (auto out = tmpWmz.createOutputStream())
+            zb.writeToStream (*out, nullptr);
+    }
+
+    check (WmpSkin::isWmpSkinArchive (tmpWmz), "WmpSkin: isWmpSkinArchive detects synthetic .wmz");
+    const auto preview = WmpSkin::extractPreviewImage (tmpWmz);
+    check (preview.isValid() && preview.getWidth() == 200 && preview.getHeight() == 120,
+           "WmpSkin: extractPreviewImage extracts main view bitmap cleanly");
+
+    WinampModule mod;
+    mod.setScalePresetIndex (0, false); // 1x logical == pixel
+    check (mod.applySkinFileForTest (tmpWmz, "Synthetic Freeform"),
+           "WinampModule: applySkinFileForTest loads .wmz into WmpSkinRuntime");
+    check (mod.isUsingWmpFreeformSkin(), "WinampModule: isUsingWmpFreeformSkin() == true");
+    check (mod.getWidth() == 260 && mod.getHeight() == 120,
+           "WinampModule: bounds resized to WMP skin view dimensions (260x120)");
+
+    // Pixel-exact cutout hitTest
+    check (! mod.hitTest (5, 5),     "WmpRuntime: transparencyColor #FF00FF corner (5,5) is click-through");
+    check (! mod.hitTest (108, 18),  "WmpRuntime: clippingColor #FF0000 hole (108,18) is click-through");
+    check (mod.hitTest (50, 30),     "WmpRuntime: opaque chassis pixel (50,30) returns true");
+
+    // Hover tooltip on color-mapped BUTTONELEMENT
+    const auto hh = mod.getHoverHelp ({ 80, 72 });
+    check (hh.text.contains ("Slide Drawer"), "WmpRuntime: BUTTONELEMENT tooltip resolved via mappingImage");
+
+    // Click #0000FF button at (80, 72) -> fires JS toggleDrawer() -> case-insensitive sDrawer.moveto(200, 20, 100)
+    auto* rt = mod.getWmpRuntimeForTest();
+    check (rt != nullptr, "WmpRuntime: runtime pointer available");
+    if (rt != nullptr)
+    {
+        const double leftBefore = (double) rt->evaluateScriptForTest ("sDrawer.left");
+        check (std::abs (leftBefore - 180.0) < 0.5, "WmpRuntime: initial sDrawer.left == 180");
+
+        mod.mouseDown (makeSynthMouse (&mod, { 80, 72 }, { 80, 72 }));
+        mod.mouseUp   (makeSynthMouse (&mod, { 80, 72 }, { 80, 72 }));
+        for (int i = 0; i < 6; ++i)
+            rt->tick (0.033);
+
+        const double leftAfter = (double) rt->evaluateScriptForTest ("sDrawer.left");
+        check (std::abs (leftAfter - 200.0) < 0.5,
+               "WmpRuntime: clicking mappingImage button ran QuickJS toggleDrawer() and animated sDrawer.left -> 200");
+
+        // Drag volume slider to 25% -> syncs WinampAudioEngine::getVolume()
+        mod.mouseDown (makeSynthMouse (&mod, { 45, 102 }, { 45, 102 }));
+        mod.mouseUp   (makeSynthMouse (&mod, { 45, 102 }, { 45, 102 }));
+        check (std::abs (mod.getAudioEngineForTest().getVolume() - 0.25f) < 0.05f,
+               "WmpRuntime: dragging wmpprop:player.settings.volume slider updates WinampAudioEngine volume");
+
+        // Drag EQ band 1 slider to right edge (+20 WMP -> +12 dB Winamp EQ)
+        mod.mouseDown (makeSynthMouse (&mod, { 188, 102 }, { 188, 102 }));
+        mod.mouseUp   (makeSynthMouse (&mod, { 188, 102 }, { 188, 102 }));
+        check (mod.getAudioEngineForTest().getEqBandDb (0) > 10.0f,
+               "WmpRuntime: dragging wmpprop:eq.gainLevel1 slider boosts WinampAudioEngine 60Hz EQ band");
+    }
+
+    // Software paint smoke test
+    {
+        juce::Image fb (juce::Image::ARGB, mod.getWidth(), mod.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g (fb);
+        mod.paintEntireComponent (g, false);
+        check (fb.getPixelAt (5, 5).getAlpha() == 0,    "WmpRuntime paint: magenta corner pixel alpha == 0");
+        check (fb.getPixelAt (108, 18).getAlpha() == 0, "WmpRuntime paint: red clipping hole alpha == 0");
+        check (fb.getPixelAt (50, 30).getAlpha() == 255,"WmpRuntime paint: opaque chassis pixel alpha == 255");
+    }
+
+    // Persistence roundtrip reloads .wmz cleanly
+    {
+        const auto saved = mod.saveModuleSpecificState();
+        WinampModule mod2;
+        mod2.restoreModuleSpecificState (saved);
+        check (mod2.isUsingWmpFreeformSkin(), "WinampModule: restoreModuleSpecificState reloads saved .wmz freeform skin");
+    }
+
+    // Restore Built-in Skin cleanly tears down WmpSkinRuntime and restores 3-deck magnetic bounds
+    mod.resetToBuiltInSkinForTest();
+    check (! mod.isUsingWmpFreeformSkin(), "WinampModule: resetToBuiltInSkin clears WmpSkinRuntime");
+    check (mod.getWidth() == 275 && mod.getHeight() == 348,
+           "WinampModule: resetToBuiltInSkin restores 1x 3-deck cluster bounds (275x348)");
+
+    tmpWmz.deleteFile();
+}
+
+// ============================================================================
+// Phase 2 Regression Tests:
+//   1) StandaloneClosePolicy matrix (#7)
+//   2) Alt+Drag across ModulePanel (AltDragShield) & Winamp Main/EQ/WMP (#9/#11)
+//   3) Skin Store concurrent download badges & formatDownloadSizeProgress (#8)
+//   4) WMP SDK spec fixes & header-only WmpSkin::getImageSize probe (#12/#14/#16)
+// ============================================================================
+void testStandaloneClosePolicyMatrix()
+{
+    using namespace y2k::standalone;
+
+    // 1) Winamp active ALWAYS keeps running in tray across ALL 8 platform/preference combos
+    for (bool isMac : { false, true })
+    {
+        for (bool muted : { false, true })
+        {
+            for (bool closeToTray : { false, true })
+            {
+                const auto d = decideMainWindowCloseAction ({ isMac, true, muted, closeToTray });
+                check (d == MainWindowCloseDecision::hideToTrayKeepWinamp,
+                       "StandaloneClosePolicy: winampActive=true always returns hideToTrayKeepWinamp");
+                check (shouldKeepRunningInTrayOnMainClose (true, isMac, muted, closeToTray),
+                       "StandaloneClosePolicy: shouldKeepRunningInTrayOnMainClose true when Winamp active");
+            }
+        }
+    }
+
+    // 2) Winamp inactive on macOS ALWAYS quits regardless of Windows close-to-tray prefs
+    for (bool muted : { false, true })
+    {
+        for (bool closeToTray : { false, true })
+        {
+            const auto d = decideMainWindowCloseAction ({ true, false, muted, closeToTray });
+            check (d == MainWindowCloseDecision::quitApplication,
+                   "StandaloneClosePolicy: macOS without Winamp returns quitApplication");
+            check (! shouldKeepRunningInTrayOnMainClose (false, true, muted, closeToTray),
+                   "StandaloneClosePolicy: macOS without Winamp does not keep running in tray");
+        }
+    }
+
+    // 3) Winamp inactive on Windows respects closePromptMuted & closeToTray
+    check (decideMainWindowCloseAction ({ false, false, false, true })  == MainWindowCloseDecision::askUser,
+           "StandaloneClosePolicy: Win unmuted+tray asks user");
+    check (decideMainWindowCloseAction ({ false, false, false, false }) == MainWindowCloseDecision::askUser,
+           "StandaloneClosePolicy: Win unmuted+quit asks user");
+    check (decideMainWindowCloseAction ({ false, false, true,  true })  == MainWindowCloseDecision::hideToTray,
+           "StandaloneClosePolicy: Win muted+tray hides to tray");
+    check (shouldKeepRunningInTrayOnMainClose (false, false, true, true),
+           "StandaloneClosePolicy: Win muted+tray keeps running in tray");
+    check (decideMainWindowCloseAction ({ false, false, true,  false }) == MainWindowCloseDecision::quitApplication,
+           "StandaloneClosePolicy: Win muted+quit quits application");
+    check (! shouldKeepRunningInTrayOnMainClose (false, false, true, false),
+           "StandaloneClosePolicy: Win muted+quit does not keep running in tray");
+
+    // 4) Audio standby in tray: suspend ONLY when no floating windows, no Winamp, no active recorder
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        const bool hasFloating = (mask & 1) != 0;
+        const bool winampOn    = (mask & 2) != 0;
+        const bool recTaking   = (mask & 4) != 0;
+        const bool expectedSuspend = (mask == 0);
+        check (shouldSuspendAudioInTray (hasFloating, winampOn, recTaking) == expectedSuspend,
+               "StandaloneClosePolicy: shouldSuspendAudioInTray exact truth table");
+    }
+
+    // 5) Tray activation restore: restore whenever hidden, pending hide after fullscreen exit, or minimised
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        const bool hidden    = (mask & 1) != 0;
+        const bool pendingFs = (mask & 2) != 0;
+        const bool minimised = (mask & 4) != 0;
+        const bool expectedRestore = (mask != 0);
+        check (shouldRestoreMainWindowOnTrayActivate (hidden, pendingFs, minimised) == expectedRestore,
+               "StandaloneClosePolicy: shouldRestoreMainWindowOnTrayActivate exact truth table");
+    }
+
+    // 6) Tray Launch Winamp menu state & launch dispatch matrix (#36)
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        const bool isMainVisible = (mask & 1) != 0;
+        const bool isWinampOn    = (mask & 2) != 0;
+        const bool hasFloating   = (mask & 4) != 0;
+        const auto st = evaluateTrayMenuState (isMainVisible, isWinampOn, hasFloating);
+        check (st.shouldShowMainWindow == ! isMainVisible,
+               "StandaloneClosePolicy: evaluateTrayMenuState shouldShowMainWindow matches !isMainVisible");
+        check (st.canLaunchWinamp == ! isWinampOn,
+               "StandaloneClosePolicy: evaluateTrayMenuState disables Launch Winamp iff Winamp is active");
+        check (st.canCloseWinamp == isWinampOn,
+               "StandaloneClosePolicy: evaluateTrayMenuState enables Close Winamp iff Winamp is active");
+        check (st.winampMenuAction == decideTrayWinampMenuAction (isWinampOn),
+               "StandaloneClosePolicy: evaluateTrayMenuState winampMenuAction matches single toggle state");
+        check (st.useExitAllQuitLabel == (isWinampOn || hasFloating),
+               "StandaloneClosePolicy: evaluateTrayMenuState useExitAllQuitLabel matches active floating/Winamp");
+    }
+
+    check (decideTrayWinampMenuAction (false) == TrayWinampMenuAction::launch
+           && decideTrayWinampMenuAction (true) == TrayWinampMenuAction::close,
+           "StandaloneClosePolicy: single tray Winamp toggle returns launch when inactive and close when active");
+
+    check (decideTrayWinampLaunchAction (true,  true)  == TrayWinampLaunchAction::noOpAlreadyActive,
+           "StandaloneClosePolicy: tray launch is no-op when main visible & Winamp already active");
+    check (decideTrayWinampLaunchAction (false, true)  == TrayWinampLaunchAction::noOpAlreadyActive,
+           "StandaloneClosePolicy: tray launch is no-op when main hidden & Winamp already active");
+    check (decideTrayWinampLaunchAction (true,  false) == TrayWinampLaunchAction::launchWithVisibleMain,
+           "StandaloneClosePolicy: tray launch with visible main uses launchWithVisibleMain");
+    check (decideTrayWinampLaunchAction (false, false) == TrayWinampLaunchAction::launchFloatingWhileMainHidden,
+           "StandaloneClosePolicy: tray launch with hidden main uses launchFloatingWhileMainHidden");
+
+    // 7) Tray Launch Winamp centered placement & Close Winamp dispatch (#52)
+    check (decideTrayWinampPlacement (TrayWinampLaunchAction::noOpAlreadyActive) == TrayWinampPlacement::none,
+           "StandaloneClosePolicy: noOpAlreadyActive requests TrayWinampPlacement::none");
+    check (decideTrayWinampPlacement (TrayWinampLaunchAction::launchWithVisibleMain) == TrayWinampPlacement::activeDisplayCenter,
+           "StandaloneClosePolicy: launchWithVisibleMain centers Winamp on active display");
+    check (decideTrayWinampPlacement (TrayWinampLaunchAction::launchFloatingWhileMainHidden) == TrayWinampPlacement::activeDisplayCenter,
+           "StandaloneClosePolicy: launchFloatingWhileMainHidden centers Winamp on active display");
+    check (! shouldCenterWinampOnTrayLaunch (TrayWinampLaunchAction::noOpAlreadyActive)
+           && shouldCenterWinampOnTrayLaunch (TrayWinampLaunchAction::launchWithVisibleMain)
+           && shouldCenterWinampOnTrayLaunch (TrayWinampLaunchAction::launchFloatingWhileMainHidden),
+           "StandaloneClosePolicy: shouldCenterWinampOnTrayLaunch exact truth table");
+    check (! shouldCloseWinampFromTray (false) && shouldCloseWinampFromTray (true),
+           "StandaloneClosePolicy: shouldCloseWinampFromTray exact truth table");
+}
+
+void testAltDragAllPanelsAndWinampDecks()
+{
+    using namespace y2k::winamp;
+
+    struct AltOverrideGuard
+    {
+        ~AltOverrideGuard() { ModulePanel::setAltDragTestOverride (0); }
+    } altGuard;
+
+    AnalyserHub hub;
+    ModuleWorkspace ws;
+    ws.setModuleFactory ([&hub] (ModuleType t) -> std::unique_ptr<ModulePanel>
+    {
+        switch (t)
+        {
+            case ModuleType::spectrum:     return std::make_unique<SpectrumModule> (hub);
+            case ModuleType::winampPlayer: return std::make_unique<WinampModule>();
+            default:                       return nullptr;
+        }
+    });
+    ws.setBounds (0, 0, 1280, 720);
+    ws.setVisible (true);
+    ws.resized();
+
+    // --- Part A: Standard ModulePanel (SpectrumModule) AltDragShield + mid-drag Alt release + layout lock ---
+    auto* spec = ws.addModuleByType (ModuleType::spectrum);
+    check (spec != nullptr, "AltDrag: SpectrumModule added to ModuleWorkspace");
+    if (spec != nullptr)
+    {
+        spec->setBounds (40, 40, 320, 200);
+        const juce::Point<int> bodyPt { 160, 120 }; // deep inside module body, far from titlebar
+
+        ModulePanel::setAltDragTestOverride (1);
+        auto* shield = spec->getComponentAt (bodyPt);
+        check (shield != nullptr && shield != spec,
+               "AltDrag: AltDragShield intercepts body hit-test when Alt is held");
+
+        ModulePanel::setAltDragTestOverride (-1);
+        check (spec->getComponentAt (bodyPt) != shield,
+               "AltDrag: AltDragShield is transparent when Alt is not held");
+
+        // Start Alt+drag via AltDragShield, then release Alt mid-drag -> move MUST still complete!
+        if (shield != nullptr && shield != spec)
+        {
+            const auto origPos = spec->getPosition();
+            const auto wsStart = origPos + bodyPt;
+            const juce::Point<int> delta { 96, 64 };
+
+            ModulePanel::setAltDragTestOverride (1);
+            const auto altLeft = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+            const auto plainLeft = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+            shield->mouseDown (makeSynthMouse (shield, bodyPt, bodyPt, altLeft));
+            check (spec->isAltMoveDragging(), "AltDrag: SpectrumModule enters altMoveDragging state");
+
+            // Release Alt mid-drag
+            ModulePanel::setAltDragTestOverride (-1);
+            check (shield->hitTest (bodyPt.x, bodyPt.y),
+                   "AltDrag: AltDragShield stays active mid-drag even after Alt key released");
+
+            const auto wsEnd = wsStart + delta;
+            shield->mouseDrag (makeSynthMouse (shield, wsEnd - spec->getPosition(), wsStart - spec->getPosition(), plainLeft));
+            shield->mouseUp   (makeSynthMouse (shield, wsEnd - spec->getPosition(), wsStart - spec->getPosition(), plainLeft));
+
+            check (! spec->isAltMoveDragging(), "AltDrag: SpectrumModule exits altMoveDragging on mouseUp");
+            check (spec->getX() >= origPos.x + 80 && spec->getY() >= origPos.y + 48,
+                   "AltDrag: SpectrumModule moved cleanly after mid-drag Alt release");
+
+            // Layout lock guard blocks AltDragShield AND direct Alt+mouseDown
+            const auto lockedPos = spec->getPosition();
+            ws.setLayoutLocked (true);
+            ModulePanel::setAltDragTestOverride (1);
+            check (spec->getComponentAt (bodyPt) != shield,
+                   "AltDrag: AltDragShield yields when workspace layout is locked");
+            spec->mouseDown (makeSynthMouse (spec, bodyPt, bodyPt, altLeft));
+            check (! spec->isAltMoveDragging() && spec->getPosition() == lockedPos,
+                   "AltDrag: locked SpectrumModule ignores direct Alt+Left-Drag");
+            ws.setLayoutLocked (false);
+        }
+    }
+
+    // --- Part B: WinampModule 3-deck cluster (Main deck + EQ deck Alt+Drag bypassing controls) ---
+    auto* winampPanel = ws.addModuleByType (ModuleType::winampPlayer);
+    auto* winamp = dynamic_cast<WinampModule*> (winampPanel);
+    check (winamp != nullptr, "AltDrag: WinampModule added to ModuleWorkspace");
+    if (winamp != nullptr)
+    {
+        ModulePanel::setAltDragTestOverride (-1);
+        winamp->setScalePresetIndex (0, false); // 1x exact 275x348
+        winamp->setTopLeftPosition (80, 80);
+
+        auto driveAltDragWinamp = [] (WinampModule& mod, juce::Point<int> startLocal, juce::Point<int> delta, int steps = 8)
+        {
+            const auto altLeft   = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+            const auto plainLeft = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+            const auto startWs   = mod.getPosition() + startLocal;
+            mod.mouseDown (makeSynthMouse (&mod, startLocal, startLocal, altLeft));
+            for (int s = 1; s <= steps; ++s)
+            {
+                const float t = (float) s / (float) steps;
+                const juce::Point<int> curWs {
+                    startWs.x + (int) std::lround ((float) delta.x * t),
+                    startWs.y + (int) std::lround ((float) delta.y * t)
+                };
+                // Drop altModifier during drag to verify mid-drag Alt release works on Winamp too
+                mod.mouseDrag (makeSynthMouse (&mod, curWs - mod.getPosition(), startWs - mod.getPosition(), plainLeft));
+            }
+            const auto endWs = startWs + delta;
+            mod.mouseUp (makeSynthMouse (&mod, endWs - mod.getPosition(), startWs - mod.getPosition(), plainLeft));
+        };
+
+        // 0) Pure WinampModule Alt+drag decision matrix & group-drag delta helper (#54)
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::none, HitZone::none, true, false) == WinampModule::ClassicDragTarget::none,
+               "AltDrag: DeckId::none always yields ClassicDragTarget::none");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::main, HitZone::btnPlay, true, false) == WinampModule::ClassicDragTarget::moveEntireCluster,
+               "AltDrag: Main + Alt -> moveEntireCluster");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::eq, HitZone::eqBand2, true, false) == WinampModule::ClassicDragTarget::moveEntireCluster,
+               "AltDrag: EQ slider body + Alt -> moveEntireCluster");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::eq, HitZone::eqTitleBar, true, false) == WinampModule::ClassicDragTarget::moveEntireCluster,
+               "AltDrag: EQ titlebar + Alt -> moveEntireCluster");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::playlist, HitZone::plListArea, true, false) == WinampModule::ClassicDragTarget::moveEntireCluster,
+               "AltDrag: Playlist list body + Alt -> moveEntireCluster");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::playlist, HitZone::plResizeGrip, true, false) == WinampModule::ClassicDragTarget::moveEntireCluster,
+               "AltDrag: Playlist resize grip + Alt -> moveEntireCluster");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::eq, HitZone::eqBand2, true, true) == WinampModule::ClassicDragTarget::none,
+               "AltDrag: layoutLocked blocks Alt+drag cluster move");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::eq, HitZone::eqTitleBar, false, false) == WinampModule::ClassicDragTarget::redockSubDeck
+               && WinampModule::decideClassicMouseDownTarget (DeckId::playlist, HitZone::plTitleBar, false, false) == WinampModule::ClassicDragTarget::redockSubDeck,
+               "AltDrag: non-Alt EQ/PL titlebar drag preserves redockSubDeck");
+        check (WinampModule::decideClassicMouseDownTarget (DeckId::main, HitZone::mainTitleBar, false, false) == WinampModule::ClassicDragTarget::moveEntireCluster
+               && WinampModule::decideClassicMouseDownTarget (DeckId::playlist, HitZone::plResizeGrip, false, false) == WinampModule::ClassicDragTarget::resizePlaylist
+               && WinampModule::decideClassicMouseDownTarget (DeckId::eq, HitZone::eqBand2, false, false) == WinampModule::ClassicDragTarget::control,
+               "AltDrag: non-Alt Main titlebar, PL resize grip, and EQ band controls retain exact targets");
+        check (WinampModule::computeGroupDragTopLeft ({ 80, 80 }, { 120, 200 }, { 195, 250 }) == juce::Point<int> (155, 130),
+               "AltDrag: computeGroupDragTopLeft computes exact zero-drift delta");
+
+        // 1) Main deck: Alt+drag directly over Play button (45, 95) moves whole cluster & does NOT trigger Play
+        const auto mainStartPos = winamp->getPosition();
+        driveAltDragWinamp (*winamp, { 45, 95 }, { 80, 48 });
+        check (winamp->getPosition() == mainStartPos + juce::Point<int> (80, 48),
+               "AltDrag: Winamp Main deck Alt+drag over Play button moves entire cluster");
+        check (winamp->getAudioEngineForTest().getPlayState() == PlayState::stopped,
+               "AltDrag: Winamp Main deck Alt+drag bypasses Play button click");
+
+        // 2) EQ deck: Alt+drag directly over EQ slider body (100, 175) moves ENTIRE cluster without detaching/re-docking EQ or mutating EQ bands (#54)
+        const auto eqStartPos     = winamp->getPosition();
+        const auto eqBoundsBefore = winamp->getDockLayout().getDeckBounds (DeckId::eq);
+        const auto plBoundsBefore = winamp->getDockLayout().getDeckBounds (DeckId::playlist);
+        const float bandBefore    = winamp->getAudioEngineForTest().getEqBandDb (2);
+        driveAltDragWinamp (*winamp, { 100, 175 }, { 120, 40 });
+        check (winamp->getPosition() == eqStartPos + juce::Point<int> (120, 40),
+               "AltDrag: Winamp EQ deck Alt+drag over slider body moves entire cluster");
+        check (winamp->getDockLayout().isValidConnectedCluster()
+               && winamp->getDockLayout().getDeckBounds (DeckId::eq) == eqBoundsBefore
+               && winamp->getDockLayout().getDeckBounds (DeckId::playlist) == plBoundsBefore,
+               "AltDrag: Winamp EQ deck Alt+drag preserves exact EQ/PL relative dock offsets");
+        check (std::abs (winamp->getAudioEngineForTest().getEqBandDb (2) - bandBefore) < 0.01f,
+               "AltDrag: Winamp EQ deck Alt+drag bypasses EQ slider mutation");
+
+        // 2b) Playlist deck: Alt+drag directly over Playlist list body (120, 280) moves ENTIRE cluster cleanly (#54)
+        const auto plStartPos = winamp->getPosition();
+        driveAltDragWinamp (*winamp, { 120, 280 }, { -40, 24 });
+        check (winamp->getPosition() == plStartPos + juce::Point<int> (-40, 24),
+               "AltDrag: Winamp Playlist deck Alt+drag over list body moves entire cluster");
+        check (winamp->getDockLayout().getDeckBounds (DeckId::eq) == eqBoundsBefore
+               && winamp->getDockLayout().getDeckBounds (DeckId::playlist) == plBoundsBefore,
+               "AltDrag: Winamp Playlist deck Alt+drag preserves exact EQ/PL relative dock offsets");
+
+        // 3) Layout lock blocks Winamp Alt+drag
+        const auto lockedWinampPos = winamp->getPosition();
+        ws.setLayoutLocked (true);
+        driveAltDragWinamp (*winamp, { 45, 95 }, { 60, 60 });
+        check (winamp->getPosition() == lockedWinampPos,
+               "AltDrag: Winamp ignores Alt+drag while workspace layout is locked");
+        ws.setLayoutLocked (false);
+
+        // --- Part C: WMP Freeform skin Alt+drag over interactive BUTTONELEMENT ---
+        auto makePng = [] (const juce::Image& img) -> juce::MemoryBlock
+        {
+            juce::MemoryBlock mb;
+            juce::MemoryOutputStream mos (mb, false);
+            juce::PNGImageFormat png;
+            png.writeImageToStream (img, mos);
+            return mb;
+        };
+        juce::Image bg (juce::Image::ARGB, 160, 120, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (bg);
+            g.fillAll (juce::Colour (0xFF223344));
+            g.setColour (juce::Colour (0xFFFF00FF));
+            g.fillRect (0, 0, 16, 16);
+        }
+        juce::Image mp (juce::Image::ARGB, 160, 120, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (mp);
+            g.fillAll (juce::Colour (0xFF000000));
+            g.setColour (juce::Colour (0xFF00FF00));
+            g.fillRect (30, 50, 40, 30);
+        }
+        const juce::String wms =
+            "<THEME title=\"AltDragWmp\">\n"
+            "  <VIEW id=\"mainView\" width=\"160\" height=\"120\" backgroundImage=\"bg.png\" transparencyColor=\"#FF00FF\" scriptFile=\"s.js\">\n"
+            "    <BUTTONGROUP mappingImage=\"mp.png\">\n"
+            "      <BUTTONELEMENT id=\"btnHit\" mappingColor=\"#00FF00\" onClick=\"clickCount = clickCount + 1;\"/>\n"
+            "    </BUTTONGROUP>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        const juce::String js = "var clickCount = 0;\n";
+        const auto tmpWmz = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_altdrag_wmp_test.wmz");
+        tmpWmz.deleteFile();
+        {
+            const auto bgBytes = makePng (bg);
+            const auto mpBytes = makePng (mp);
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "a.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (js.toRawUTF8(),  js.getNumBytesAsUTF8(),  true), 0, "s.js",  juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (bgBytes, true), 0, "bg.png", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (mpBytes, true), 0, "mp.png", juce::Time::getCurrentTime());
+            if (auto os = tmpWmz.createOutputStream())
+                zb.writeToStream (*os, nullptr);
+        }
+
+        winamp->setScalePresetIndex (0, false);
+        check (winamp->applySkinFileForTest (tmpWmz, "AltDragWmp") && winamp->isUsingWmpFreeformSkin(),
+               "AltDrag: WMP freeform skin loaded for Alt+drag test");
+        winamp->setTopLeftPosition (560, 160);
+
+        if (auto* rt = winamp->getWmpRuntimeForTest())
+        {
+            // Sanity: plain click at (50, 65) triggers BUTTONELEMENT onClick -> clickCount == 1
+            driveMouseClick (*winamp, { 50, 65 });
+            check ((int) rt->evaluateScriptForTest ("clickCount") == 1,
+                   "AltDrag: plain click on WMP BUTTONELEMENT fires onClick");
+
+            // Alt+drag right on top of BUTTONELEMENT (50, 65) moves window WITHOUT firing onClick
+            const auto wmpStart = winamp->getPosition();
+            driveAltDragWinamp (*winamp, { 50, 65 }, { 80, 48 });
+            check (winamp->getX() >= wmpStart.x + 64 && winamp->getY() >= wmpStart.y + 32,
+                   "AltDrag: WMP freeform Alt+drag over interactive button moves window");
+            check ((int) rt->evaluateScriptForTest ("clickCount") == 1,
+                   "AltDrag: WMP freeform Alt+drag bypasses BUTTONELEMENT onClick");
+
+            // Alt+drag on transparent #FF00FF cutout (4, 4) does NOT move window
+            const auto afterMove = winamp->getPosition();
+            driveAltDragWinamp (*winamp, { 4, 4 }, { 50, 50 });
+            check (winamp->getPosition() == afterMove,
+                   "AltDrag: WMP freeform Alt+drag on transparent cutout pixel is ignored");
+        }
+
+        winamp->resetToBuiltInSkinForTest();
+        tmpWmz.deleteFile();
+    }
+}
+
+void testSkinStoreConcurrentDownloadBadgesAndFormatter()
+{
+    using namespace y2k::winamp;
+
+    // 1) formatDownloadSizeProgress unit checks
+    check (formatDownloadSizeProgress (0, -1).isEmpty(),
+           "SkinStore: formatDownloadSizeProgress(0, -1) is empty");
+    check (formatDownloadSizeProgress (480 * 1024, -1) == "480 KB",
+           "SkinStore: formatDownloadSizeProgress unknown total KB");
+    check (formatDownloadSizeProgress (12LL * 1024 * 1024, 60LL * 1024 * 1024) == "12.0 / 60.0 MB (20%)",
+           "SkinStore: formatDownloadSizeProgress MB + percentage");
+    check (formatDownloadSizeProgress (256 * 1024, 512 * 1024) == "256 / 512 KB (50%)",
+           "SkinStore: formatDownloadSizeProgress KB + percentage");
+    check (formatDownloadSizeProgress (500, 1000) == "500 / 1000 B (50%)",
+           "SkinStore: formatDownloadSizeProgress bytes + percentage");
+    check (formatDownloadSizeProgress (1500, 1000) == "1000 / 1000 B (100%)",
+           "SkinStore: formatDownloadSizeProgress clamps downloaded <= total");
+
+    // 2) Concurrent multi-card download badges in WinampSkinBrowserWindow (zero network)
+    WinampSkinMuseumClient client;
+    WinampSkinBrowserWindow::Callbacks cbs;
+    cbs.initialSkinMaskEnabled = true;
+    auto browser = std::make_unique<WinampSkinBrowserWindow> (
+        client, juce::Rectangle<int> (80, 80, 920, 620), std::move (cbs));
+
+    std::vector<MuseumSkinInfo> mockSkins;
+    for (const char* id : { "aaa11111111111111111111111111111",
+                            "bbb22222222222222222222222222222",
+                            "ccc33333333333333333333333333333" })
+    {
+        MuseumSkinInfo s;
+        s.md5           = id;
+        s.filename      = juce::String (id).substring (0, 6) + ".wmz";
+        s.displayName   = "Mock Skin " + juce::String (id).substring (0, 3);
+        s.isWmpFreeform = true;
+        mockSkins.push_back (s);
+    }
+    browser->switchToWmpTabForTest (mockSkins);
+
+    check (browser->getActiveDownloadBadgeCountForTest() == 0,
+           "SkinStore: initially 0 active download badges");
+
+    const juce::String mA = mockSkins[0].md5;
+    const juce::String mB = mockSkins[1].md5;
+    const juce::String mC = mockSkins[2].md5;
+
+    browser->setDownloadProgressForTest (mA, 0.15f);
+    browser->setDownloadProgressForTest (mB, 0.55f);
+    browser->setDownloadProgressForTest (mC, 0.90f);
+
+    check (browser->getActiveDownloadBadgeCountForTest() == 3,
+           "SkinStore: 3 simultaneous concurrent download badges tracked independently");
+    check (browser->isCardDownloadingForTest (mA)
+           && browser->isCardDownloadingForTest (mB)
+           && browser->isCardDownloadingForTest (mC),
+           "SkinStore: all 3 cards report downloading=true simultaneously");
+
+    // Software paint with 3 live progress badges
+    {
+        juce::Image snap (juce::Image::ARGB, browser->getWidth(), browser->getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g (snap);
+        browser->paintEntireComponent (g, false);
+        check (snap.isValid(), "SkinStore: software paint with 3 concurrent download badges succeeds");
+    }
+
+    // Clearing 1 card preserves the other 2 active downloads
+    browser->clearDownloadProgressForTest (mB);
+    check (browser->getActiveDownloadBadgeCountForTest() == 2,
+           "SkinStore: clearing 1 download badge leaves remaining 2 intact");
+    check (! browser->isCardDownloadingForTest (mB), "SkinStore: cleared card reports downloading=false");
+    check (browser->isCardDownloadingForTest (mA) && browser->isCardDownloadingForTest (mC),
+           "SkinStore: remaining 2 cards stay downloading=true");
+
+    browser->clearDownloadProgressForTest (mA);
+    browser->clearDownloadProgressForTest (mC);
+    check (browser->getActiveDownloadBadgeCountForTest() == 0,
+           "SkinStore: clearing all download badges returns count to 0");
+
+    browser->closeButtonPressed();
+    browser.reset();
+}
+
+void testWmpSdkSpecFixesAndHeaderSizeProbe()
+{
+    using namespace y2k::winamp;
+
+    // 1) cleanWmpSkinTitle strips Online Skin Store "<md5>__" cache prefix and normalizes underscores
+    check (cleanWmpSkinTitle ("e0f40f926b267d6a7a8f28857d3f8527__Erektorset") == "Erektorset",
+           "WmpSdk: cleanWmpSkinTitle strips 32-hex MD5 cache prefix");
+    check (cleanWmpSkinTitle ("0123456789abcdef0123456789abcdef__Disney_Mix_Central") == "Disney Mix Central",
+           "WmpSdk: cleanWmpSkinTitle strips MD5 prefix and converts underscores to spaces");
+    check (cleanWmpSkinTitle ("Regular_Skin_Name") == "Regular Skin Name",
+           "WmpSdk: cleanWmpSkinTitle preserves normal titles");
+
+    // 2) res://wmploc(.dll)/RT_STRING/#NNNN localization resolution & unknown URI suppression
+    check (isWmpResourceUri ("res://wmploc.dll/RT_STRING/#1800"),
+           "WmpSdk: isWmpResourceUri detects res://wmploc.dll URI");
+    check (resolveWmpResourceString ("res://wmploc.dll/RT_STRING/#1800") == "Play",
+           "WmpSdk: RT_STRING/#1800 resolves to Play");
+    check (resolveWmpResourceString ("res://wmploc/RT_STRING/#1807") == "Mute",
+           "WmpSdk: RT_STRING/#1807 resolves to Mute");
+    check (resolveWmpResourceString ("res://-/RT_STRING/#1812") == "Close",
+           "WmpSdk: res://-/RT_STRING/#1812 resolves to Close");
+    check (resolveWmpResourceString ("res://wmploc.dll/RT_STRING/#1814") == "Turn Shuffle On",
+           "WmpSdk: RT_STRING/#1814 resolves to Turn Shuffle On");
+    check (resolveWmpResourceString ("res://wmploc.dll/RT_STRING/#999999").isEmpty(),
+           "WmpSdk: unknown res:// URI suppressed to empty string (no raw URI gibberish)");
+
+    // 3) Build a synthetic .wmz archive testing:
+    //    - Header-only WmpSkin::getImageSize for BMP (160x120), PNG (80x60), and GIF (32x16)
+    //    - Cerulean-style subview with backgroundColor="#9AACDB" + backgroundImage="face.bmp"
+    //      + clippingColor="#FF0000" + transparencyColor="#FF00FF" + overhanging zIndex="-1" <effects>
+    //    - theme.loadPreference returning "--" for unset keys & savePreference roundtrip
+    //    - Shorthand <statusText>, <currentPositionText>, <titleText> bindings
+    //    - <view id="MyCustomView"> bound to view handle so MyCustomView.close() invokes onRequestClose
+    //    - res://wmploc.dll/RT_STRING tooltips resolved cleanly
+    auto make24BitBmpFromImage = [] (const juce::Image& src) -> std::vector<uint8_t>
+    {
+        const int w = src.getWidth();
+        const int h = src.getHeight();
+        const int rowStride = ((w * 3 + 3) / 4) * 4;
+        const uint32_t imgSize = (uint32_t) (rowStride * h);
+        const uint32_t fileSize = 54u + imgSize;
+        std::vector<uint8_t> b (fileSize, 0);
+        b[0] = 'B'; b[1] = 'M';
+        auto put32 = [&] (size_t off, uint32_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+            b[off + 2] = (uint8_t) ((v >> 16) & 0xFF);
+            b[off + 3] = (uint8_t) ((v >> 24) & 0xFF);
+        };
+        auto put16 = [&] (size_t off, uint16_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+        };
+        put32 (2, fileSize);
+        put32 (10, 54u);
+        put32 (14, 40u);
+        put32 (18, (uint32_t) w);
+        put32 (22, (uint32_t) h);
+        put16 (26, 1);
+        put16 (28, 24);
+        put32 (34, imgSize);
+        for (int y = 0; y < h; ++y)
+        {
+            const size_t rowOff = 54u + (size_t) (h - 1 - y) * (size_t) rowStride;
+            for (int x = 0; x < w; ++x)
+            {
+                const auto c = src.getPixelAt (x, y);
+                b[rowOff + (size_t) x * 3 + 0] = c.getBlue();
+                b[rowOff + (size_t) x * 3 + 1] = c.getGreen();
+                b[rowOff + (size_t) x * 3 + 2] = c.getRed();
+            }
+        }
+        return b;
+    };
+
+    // face.bmp (160x120): #FF0000 outer 10px frame (clipped!), #FF00FF eye hole (60..100, 40..80), #4488CC face
+    juce::Image faceImg (juce::Image::ARGB, 160, 120, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (faceImg);
+        g.fillAll (juce::Colour (0xFFFF0000));
+        g.setColour (juce::Colour (0xFF4488CC));
+        g.fillRect (10, 10, 140, 100);
+        g.setColour (juce::Colour (0xFFFF00FF));
+        g.fillRect (60, 40, 40, 40);
+    }
+    const auto faceBmp = make24BitBmpFromImage (faceImg);
+
+    // map.bmp (160x120): #0000FF Close button (20..50, 82..106), #00FF00 Play button (55..85, 82..106)
+    juce::Image mapImg (juce::Image::ARGB, 160, 120, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (mapImg);
+        g.fillAll (juce::Colour (0xFF000000));
+        g.setColour (juce::Colour (0xFF0000FF));
+        g.fillRect (20, 82, 30, 24);
+        g.setColour (juce::Colour (0xFF00FF00));
+        g.fillRect (55, 82, 30, 24);
+    }
+    const auto mapBmp = make24BitBmpFromImage (mapImg);
+
+    // probe.png (80x60) & probe.gif (32x16 header) for header-only getImageSize verification
+    juce::MemoryBlock probePng;
+    {
+        juce::Image pngIm (juce::Image::ARGB, 80, 60, true, juce::SoftwareImageType());
+        juce::Graphics g (pngIm);
+        g.fillAll (juce::Colour (0xFF00CC66));
+        juce::MemoryOutputStream mos (probePng, false);
+        juce::PNGImageFormat pngFmt;
+        pngFmt.writeImageToStream (pngIm, mos);
+    }
+    const uint8_t probeGif[14] = { 'G', 'I', 'F', '8', '9', 'a', 32, 0, 16, 0, 0, 0, 0, 0x3B };
+
+    const juce::String wmsXml =
+        "<THEME title=\"0123456789abcdef0123456789abcdef__Cerulean_Spec\">\n"
+        "  <VIEW id=\"MyCustomView\" width=\"160\" height=\"120\" backgroundColor=\"none\">\n"
+        "    <SUBVIEW id=\"sFace\" left=\"0\" top=\"0\" backgroundImage=\"face.bmp\"\n"
+        "             backgroundColor=\"#9AACDB\" clippingColor=\"#FF0000\" transparencyColor=\"#FF00FF\">\n"
+        "      <EFFECTS id=\"vis\" zIndex=\"-1\" left=\"60\" top=\"35\" width=\"99\" height=\"50\"/>\n"
+        "      <statusText id=\"st\" left=\"12\" top=\"12\" width=\"72\" fontSize=\"8\"/>\n"
+        "      <currentPositionText id=\"pos\" left=\"88\" top=\"12\" width=\"48\" fontSize=\"8\"/>\n"
+        "      <titleText id=\"ttl\" left=\"12\" top=\"24\" width=\"120\" fontSize=\"8\"/>\n"
+        "      <BUTTONGROUP mappingImage=\"map.bmp\">\n"
+        "        <BUTTONELEMENT id=\"btnClose\" mappingColor=\"#0000FF\"\n"
+        "                       upToolTip=\"res://wmploc.dll/RT_STRING/#1812\"\n"
+        "                       onClick=\"MyCustomView.close();\"/>\n"
+        "        <PLAYELEMENT id=\"btnPlay\" mappingColor=\"#00FF00\"\n"
+        "                     upToolTip=\"res://wmploc.dll/RT_STRING/#1800\"/>\n"
+        "      </BUTTONGROUP>\n"
+        "    </SUBVIEW>\n"
+        "  </VIEW>\n"
+        "</THEME>\n";
+
+    juce::MemoryOutputStream zipOut;
+    {
+        juce::ZipFile::Builder zb;
+        zb.addEntry (new juce::MemoryInputStream (wmsXml.toRawUTF8(), wmsXml.getNumBytesAsUTF8(), true), 0, "spec.wms",  juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (faceBmp.data(),     faceBmp.size(),             true), 0, "face.bmp",  juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (mapBmp.data(),      mapBmp.size(),              true), 0, "map.bmp",   juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (probePng,           true),                             0, "probe.png", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (probeGif,           sizeof (probeGif),          true), 0, "probe.gif", juce::Time::getCurrentTime());
+        check (zb.writeToStream (zipOut, nullptr), "WmpSdk: synthetic spec .wmz ZIP built");
+    }
+
+    juce::String loadErr;
+    auto skin = WmpSkin::loadFromMemory (zipOut.getData(), zipOut.getDataSize(),
+                                         "0123456789abcdef0123456789abcdef__Cerulean_Spec",
+                                         "mem://wmp_sdk_spec", &loadErr);
+    check (skin != nullptr, "WmpSdk: WmpSkin::loadFromMemory succeeded");
+    if (skin == nullptr)
+        return;
+
+    check (skin->title == "Cerulean Spec",
+           "WmpSdk: loaded skin title stripped MD5 cache prefix");
+    check (skin->getImageSize ("face.bmp")  == juce::Point<int> (160, 120),
+           "WmpSdk: getImageSize header-only probe exact on BMP");
+    check (skin->getImageSize ("probe.png") == juce::Point<int> (80, 60),
+           "WmpSdk: getImageSize header-only probe exact on PNG");
+    check (skin->getImageSize ("probe.gif") == juce::Point<int> (32, 16),
+           "WmpSdk: getImageSize header-only probe exact on GIF");
+
+    y2k::i18n::setLanguage ("en");
+    WinampAudioEngine engine;
+    engine.addStreamUrl ("https://example.invalid/cerulean_demo.mp3", "Cerulean - Neon Track");
+
+    bool closeRequested = false;
+    WmpSkinRuntime::Callbacks rtCbs;
+    rtCbs.onRequestClose = [&closeRequested] { closeRequested = true; };
+
+    WmpSkinRuntime rt (skin, engine, std::move (rtCbs));
+    check (rt.isValid(), "WmpSdk: WmpSkinRuntime constructed cleanly");
+    rt.tick (0.05);
+
+    // 4) theme.loadPreference unset returns "--" (per WMP SDK, prevents Disney Mix Central 0x0 collapse)
+    check (rt.evaluateScriptForTest ("theme.loadPreference('unset_pref_key')").toString() == "--",
+           "WmpSdk: theme.loadPreference returns \"--\" for unset keys");
+    rt.invokeScriptForTest ("theme.savePreference('custom_pref', 'ok123');");
+    check (rt.evaluateScriptForTest ("theme.loadPreference('custom_pref')").toString() == "ok123",
+           "WmpSdk: theme.savePreference / loadPreference roundtrips");
+
+    // 5) Shorthand text tags (<statusText>, <currentPositionText>, <titleText>) populated from engine
+    const auto stVal  = rt.evaluateScriptForTest ("st.value").toString();
+    const auto posVal = rt.evaluateScriptForTest ("pos.value").toString();
+    const auto ttlVal = rt.evaluateScriptForTest ("ttl.value").toString();
+    check (stVal.isNotEmpty(),                  "WmpSdk: <statusText> value populated");
+    check (posVal.contains (":"),               "WmpSdk: <currentPositionText> value formatted as mm:ss");
+    check (ttlVal.contains ("Cerulean"),        "WmpSdk: <titleText> value reflects active track title");
+
+    // 6) Transparency & clippingColor: backgroundColor="#9AACDB" skipped behind masked face.bmp,
+    //    AND overhanging zIndex="-1" <effects> is clipped cleanly at #FF0000 outer border while visible in #FF00FF eye!
+    {
+        std::array<float, 19> bars {}, peaks {};
+        bars.fill (0.6f);
+        peaks.fill (0.8f);
+        juce::Image fb (juce::Image::ARGB, 160, 120, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (fb);
+            rt.paint (g, 1.0f, bars, peaks);
+        }
+        check (fb.getPixelAt (2, 2).getAlpha() == 0,
+               "WmpSdk: #FF0000 clipped corner stays alpha=0 (solid backgroundColor skipped)");
+        check (! rt.hitTestPixel ({ 2, 2 }, 1.0f),
+               "WmpSdk: #FF0000 clipped corner is hit-test click-through");
+        check (fb.getPixelAt (155, 50).getAlpha() == 0,
+               "WmpSdk: zIndex=-1 <effects> overhang past #FF0000 right temple is clipped to alpha=0");
+        check (! rt.hitTestPixel ({ 155, 50 }, 1.0f),
+               "WmpSdk: clipped <effects> overhang is hit-test click-through");
+        check (fb.getPixelAt (80, 60).getAlpha() > 200,
+               "WmpSdk: zIndex=-1 <effects> paints cleanly inside #FF00FF eye socket");
+        check (fb.getPixelAt (30, 50).getAlpha() == 255,
+               "WmpSdk: opaque face pixel stays alpha=255");
+    }
+
+    // 7) Localized tooltip resolution (no raw res:// or MD5 gibberish)
+    const auto tipClose = rt.getTooltipAt ({ 35, 94 }, 1.0f);
+    const auto tipPlay  = rt.getTooltipAt ({ 70, 94 }, 1.0f);
+    check (tipClose == "Close" && ! tipClose.containsIgnoreCase ("res://"),
+           "WmpSdk: button tooltip resolves res://wmploc.dll/RT_STRING/#1812 -> Close");
+    check (tipPlay == "Play" && ! tipPlay.containsIgnoreCase ("res://"),
+           "WmpSdk: PLAYELEMENT tooltip resolves res://wmploc.dll/RT_STRING/#1800 -> Play");
+
+    // 8) <view id="MyCustomView"> bound to "view" handle -> clicking btnClose executes MyCustomView.close()
+    check (! closeRequested, "WmpSdk: onRequestClose initially false");
+    rt.handleMouseDown ({ 35, 94 }, 1.0f);
+    rt.handleMouseUp   ({ 35, 94 }, 1.0f);
+    check (closeRequested,
+           "WmpSdk: clicking button with onClick=\"MyCustomView.close();\" triggers onRequestClose");
+}
+
+// ============================================================================
+// Phase 2B Regression Tests (#36 / #37 / #38):
+//   1) 5-Tab Skin Store parsers: Webamp FTS shaped query, Archive.org JSON,
+//      HTTP 206 Range remote ZIP EOCD/CD preview picker, Pling OCS v1 parser
+//   2) WMP Engine SDK deep compatibility (Catwoman, Plus! Professional, Xbox
+//      GIF89a animated decoder, >4096 sprite strips, customSlider grayscale)
+//      + Pling .zip shallowest-depth & nested .wsz unwrapping
+// ============================================================================
+void testSkinStore5TabParsersAndRemoteZipRange()
+{
+    using namespace y2k::winamp;
+
+    // 1) Webamp server-side FTS shaped query builder
+    check (buildWebampShapedQuery ("") == "has:transparency -filter:nsfw",
+           "SkinStore5Tab: buildWebampShapedQuery(\"\") appends has:transparency -filter:nsfw");
+    check (buildWebampShapedQuery ("cyber") == "cyber has:transparency -filter:nsfw",
+           "SkinStore5Tab: buildWebampShapedQuery(\"cyber\") appends shaped & SFW tokens");
+    check (buildWebampShapedQuery ("retro has:transparency -filter:nsfw") == "retro has:transparency -filter:nsfw",
+           "SkinStore5Tab: buildWebampShapedQuery avoids duplicating existing tokens");
+
+    // 2) formatCompactFileSize & encodeArchiveOrgPath & isFilteredArchiveSkin
+    check (formatCompactFileSize (0).isEmpty(),                      "SkinStore5Tab: formatCompactFileSize(0) empty");
+    check (formatCompactFileSize (512) == "512 B",                   "SkinStore5Tab: formatCompactFileSize bytes");
+    check (formatCompactFileSize (444ll * 1024ll) == "444 KB",       "SkinStore5Tab: formatCompactFileSize KB");
+    check (formatCompactFileSize (3ll * 1024ll * 1024ll) == "3.0 MB","SkinStore5Tab: formatCompactFileSize <10MB 1-decimal");
+    check (formatCompactFileSize (58ll * 1024ll * 1024ll) == "58 MB","SkinStore5Tab: formatCompactFileSize >=10MB integer MB");
+
+    check (encodeArchiveOrgPath ("howarduniversity/Neon Skin #1.wmz") == "howarduniversity/Neon%20Skin%20%231.wmz",
+           "SkinStore5Tab: encodeArchiveOrgPath preserves '/' while percent-encoding spaces and '#'");
+    check (isFilteredArchiveSkin ("howarduniversity/Blackface.wmz"),
+           "SkinStore5Tab: isFilteredArchiveSkin rejects howarduniversity/Blackface.wmz");
+    check (isFilteredArchiveSkin ("BlackFace.wmz"),
+           "SkinStore5Tab: isFilteredArchiveSkin rejects BlackFace.wmz case-insensitively");
+    check (! isFilteredArchiveSkin ("Catwoman.wmz") && ! isFilteredArchiveSkin ("Headspace.wmz"),
+           "SkinStore5Tab: isFilteredArchiveSkin keeps normal skins");
+
+    // 3) Archive.org metadata JSON parser (matched _thumb.jpg + .png fallback, size, >50MB, md5 dedupe, filter)
+    const juce::String sampleIaJson = R"JSON({
+        "files": [
+            { "name": "Alienware_Invader.wmz",           "size": "60817408", "md5": "11111111111111111111111111111111" },
+            { "name": "Alienware_Invader_thumb.jpg",     "size": "18200" },
+            { "name": "Alienware_Invader.png",           "size": "44100" },
+            { "name": "sub dir/Neon Skin.wmz",           "size": "454656",   "md5": "22222222222222222222222222222222" },
+            { "name": "sub dir/Neon Skin.png",           "size": "21000" },
+            { "name": "Rare_NoThumb.wmz",                "size": "320000",   "md5": "33333333333333333333333333333333" },
+            { "name": "Duplicate_Alienware.wmz",         "size": "60817408", "md5": "11111111111111111111111111111111" },
+            { "name": "howarduniversity/Blackface.wmz",  "size": "120000",   "md5": "44444444444444444444444444444444" },
+            { "name": "BlackFace.wmz",                   "size": "120000",   "md5": "55555555555555555555555555555555" }
+        ]
+    })JSON";
+
+    const auto iaItems = parseArchiveOrgMetadataJson (sampleIaJson, "windowsmediaplayerskinscollection", SkinCatalogSource::wmpClassic);
+    check (iaItems.size() == 3, "SkinStore5Tab: Archive.org parser kept 3 unique valid .wmz skins (filtered blackface + deduped md5)");
+    if (iaItems.size() == 3)
+    {
+        check (iaItems[0].md5 == "11111111111111111111111111111111" && iaItems[0].isLargeSkin() && iaItems[0].isWmpFreeform,
+               "SkinStore5Tab: >50MB Archive.org skin flagged isLargeSkin() and isWmpFreeform");
+        check (iaItems[0].screenshotUrl.endsWith ("Alienware_Invader_thumb.jpg")
+               && iaItems[0].screenshotFallbackUrl.endsWith ("Alienware_Invader.png")
+               && ! iaItems[0].remoteRangeThumb,
+               "SkinStore5Tab: matched _thumb.jpg primary + .png fallback disables remoteRangeThumb");
+        check (iaItems[1].downloadUrl == "https://archive.org/download/windowsmediaplayerskinscollection/sub%20dir/Neon%20Skin.wmz"
+               && iaItems[1].screenshotUrl.endsWith ("sub%20dir/Neon%20Skin.png")
+               && ! iaItems[1].isLargeSkin(),
+               "SkinStore5Tab: subdirectory .wmz path percent-encoded cleanly with .png fallback");
+        check (iaItems[2].screenshotUrl.isEmpty() && iaItems[2].remoteRangeThumb,
+               "SkinStore5Tab: .wmz without sidecar thumbnail sets remoteRangeThumb=true");
+    }
+
+    // 4) Remote HTTP 206 Range ZIP EOCD + Central Directory + WMP preview picker on synthetic in-memory ZIP
+    {
+        juce::MemoryOutputStream zipStream;
+        {
+            const std::string smallBuf (1024, 'A');
+            const std::string medBuf   (16000, 'B');
+            const std::string bigBuf   (40000, 'C');
+            const std::string wmsTxt   = "<THEME><VIEW backgroundImage=\"custom_face.png\"/></THEME>";
+
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wmsTxt.data(),   wmsTxt.size(),   true), 0, "skin.wms",        juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (smallBuf.data(), smallBuf.size(), true), 0, "btn_map.png",     juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (smallBuf.data(), smallBuf.size(), true), 0, "hover_mask.png",  juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (bigBuf.data(),   bigBuf.size(),   true), 0, "main_bg.png",     juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (medBuf.data(),   medBuf.size(),   true), 0, "custom_face.png", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zipStream, nullptr), "SkinStore5Tab: synthetic ZIP built for EOCD/CD test");
+        }
+
+        const auto* rawZip = static_cast<const uint8_t*> (zipStream.getData());
+        const size_t zipSz = zipStream.getDataSize();
+
+        RemoteZipEocd eocd {};
+        check (parseZipEocdFromTail (rawZip, zipSz, eocd),
+               "SkinStore5Tab: parseZipEocdFromTail located EOCD cleanly");
+        check (eocd.totalEntries == 5 && (size_t) eocd.centralDirOffset + (size_t) eocd.centralDirSize <= zipSz,
+               "SkinStore5Tab: EOCD entry count and Central Directory range exact");
+
+        if ((size_t) eocd.centralDirOffset + (size_t) eocd.centralDirSize <= zipSz)
+        {
+            const auto entries = parseZipCentralDirectoryFromBytes (rawZip + eocd.centralDirOffset, eocd.centralDirSize);
+            check (entries.size() == 5, "SkinStore5Tab: parseZipCentralDirectoryFromBytes decoded all 5 entries");
+
+            const int wmsIdx = pickBestWmpPreviewEntryIndex (entries, "custom_face.png");
+            check (wmsIdx >= 0 && entries[(size_t) wmsIdx].name == "custom_face.png",
+                   "SkinStore5Tab: pickBestWmpPreviewEntryIndex prefers exact .wms backgroundImage");
+
+            const int heurIdx = pickBestWmpPreviewEntryIndex (entries, {});
+            check (heurIdx >= 0 && entries[(size_t) heurIdx].name == "main_bg.png",
+                   "SkinStore5Tab: heuristic preview picker skips map/mask/hover and selects main_bg.png");
+        }
+    }
+
+    // 5) Pling OCS v1 URL encoder & JSON parser (.wsz/.zip kept; .tar.gz/.tar.bz2/.wal rejected)
+    check (encodePlingDownloadUrl ("https://dl.pling.com/files/My Cool Skin.wsz?jwt=a%2Bb&exp=99")
+               == "https://dl.pling.com/files/My%20Cool%20Skin.wsz?jwt=a%2Bb&exp=99",
+           "SkinStore5Tab: encodePlingDownloadUrl encodes raw spaces without breaking %XX escapes or JWT");
+
+    const juce::String samplePlingJson = R"JSON({
+        "totalitems": "106",
+        "data": [
+            {
+                "id": "1008301",
+                "name": "ReBrushed Reflex",
+                "smallpreviewpic1": "https://images.pling.com/img/small preview.png",
+                "previewpic1": "https://images.pling.com/img/full preview.png",
+                "downloadname1": "ReBrushed.tar.gz",
+                "downloadlink1": "https://dl.pling.com/files/ReBrushed.tar.gz?t=1",
+                "downloadname2": "ReBrushed Reflex.zip",
+                "downloadlink2": "https://dl.pling.com/files/ReBrushed Reflex.zip?jwt=abc%2B1",
+                "downloadsize2": "312"
+            },
+            {
+                "id": "2000001",
+                "name": "Unsupported Tarball",
+                "downloadname1": "Skin.tar.bz2",
+                "downloadlink1": "https://dl.pling.com/files/Skin.tar.bz2",
+                "downloadname2": "Modern.wal",
+                "downloadlink2": "https://dl.pling.com/files/Modern.wal"
+            },
+            {
+                "id": "2073718",
+                "name": "Horizon I",
+                "previewpic1": "https://images.pling.com/img/horizon.png",
+                "downloadname1": "horizon-i-v1.3.wsz",
+                "downloadlink1": "https://dl.pling.com/files/horizon-i-v1.3.wsz?sig=xyz",
+                "downloadmd5sum1": "abcdef0123456789abcdef0123456789",
+                "downloadsize1": "180"
+            }
+        ]
+    })JSON";
+
+    int plingTotal = 0;
+    const auto plingItems = parsePlingOcsJson (samplePlingJson, &plingTotal);
+    check (plingTotal == 106, "SkinStore5Tab: parsePlingOcsJson extracted totalitems=106");
+    check (plingItems.size() == 2, "SkinStore5Tab: parsePlingOcsJson filtered .tar.bz2/.wal and kept .zip/.wsz");
+    if (plingItems.size() == 2)
+    {
+        check (plingItems[0].source == SkinCatalogSource::plingOss
+               && plingItems[0].filename == "ReBrushed Reflex.zip"
+               && plingItems[0].downloadUrl == "https://dl.pling.com/files/ReBrushed%20Reflex.zip?jwt=abc%2B1"
+               && plingItems[0].fileSizeBytes == 312ll * 1024ll
+               && plingItems[0].screenshotUrl == "https://images.pling.com/img/small%20preview.png"
+               && plingItems[0].screenshotFallbackUrl == "https://images.pling.com/img/full%20preview.png",
+               "SkinStore5Tab: Pling .zip slot fallback skipped .tar.gz, encoded URLs, and preserved small/full previews");
+        check (plingItems[1].md5 == "abcdef0123456789abcdef0123456789"
+               && plingItems[1].sourceItemId == "2073718"
+               && plingItems[1].screenshotUrl == "https://images.pling.com/img/horizon.png",
+               "SkinStore5Tab: Pling .wsz item preserved exact md5, sourceItemId, and previewpic1 fallback");
+    }
+
+    // 6) 5-Tab WinampSkinBrowserWindow smoke test at 660px min & 860px default width (zero network)
+    {
+        WinampSkinMuseumClient client;
+        WinampSkinBrowserWindow::Callbacks cbs;
+        cbs.initialSkinMaskEnabled = true;
+        auto browser = std::make_unique<WinampSkinBrowserWindow> (
+            client, juce::Rectangle<int> (60, 60, 660, 540), std::move (cbs));
+
+        browser->switchToWmpArchiveTabForTest (iaItems);
+        if (! iaItems.empty())
+            browser->markThumbnailFailedForTest (iaItems.back().md5);
+        browser->resized();
+        {
+            juce::Image snap (juce::Image::ARGB, browser->getWidth(), browser->getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (snap);
+            browser->paintEntireComponent (g, false);
+            check (snap.isValid(), "SkinStore5Tab: WMP Archive tab with failed-thumb placeholder paints cleanly at 660px");
+        }
+
+        browser->setSize (860, 600);
+        browser->switchToPlingTabForTest (plingItems);
+        browser->resized();
+        {
+            juce::Image snap (juce::Image::ARGB, browser->getWidth(), browser->getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (snap);
+            browser->paintEntireComponent (g, false);
+            check (snap.isValid(), "SkinStore5Tab: Pling OSS tab paints cleanly at 860px");
+        }
+
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        browser->closeButtonPressed();
+        browser.reset();
+        check (juce::Time::getMillisecondCounterHiRes() - t0 < 250.0,
+               "SkinStore5Tab: 5-tab browser close & teardown strictly non-blocking (<250ms)");
+    }
+}
+
+void testWmpSdkPhase2CatwomanPlusXboxAndPlingZip()
+{
+    using namespace y2k::winamp;
+
+    auto makeSolid24BitBmp = [] (int w, int h, juce::Colour fill) -> std::vector<uint8_t>
+    {
+        const int rowStride = ((w * 3 + 3) / 4) * 4;
+        const uint32_t imgSize = (uint32_t) (rowStride * h);
+        const uint32_t fileSize = 54u + imgSize;
+        std::vector<uint8_t> b (fileSize, 0);
+        b[0] = 'B'; b[1] = 'M';
+        auto put32 = [&] (size_t off, uint32_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+            b[off + 2] = (uint8_t) ((v >> 16) & 0xFF);
+            b[off + 3] = (uint8_t) ((v >> 24) & 0xFF);
+        };
+        auto put16 = [&] (size_t off, uint16_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+        };
+        put32 (2, fileSize); put32 (10, 54u); put32 (14, 40u);
+        put32 (18, (uint32_t) w); put32 (22, (uint32_t) h);
+        put16 (26, 1); put16 (28, 24); put32 (34, imgSize);
+        for (int y = 0; y < h; ++y)
+        {
+            const size_t rowOff = 54u + (size_t) y * (size_t) rowStride;
+            for (int x = 0; x < w; ++x)
+            {
+                b[rowOff + (size_t) x * 3 + 0] = fill.getBlue();
+                b[rowOff + (size_t) x * 3 + 1] = fill.getGreen();
+                b[rowOff + (size_t) x * 3 + 2] = fill.getRed();
+            }
+        }
+        return b;
+    };
+
+    auto make24BitBmpFromImg = [] (const juce::Image& src) -> std::vector<uint8_t>
+    {
+        const int w = src.getWidth();
+        const int h = src.getHeight();
+        const int rowStride = ((w * 3 + 3) / 4) * 4;
+        const uint32_t imgSize = (uint32_t) (rowStride * h);
+        const uint32_t fileSize = 54u + imgSize;
+        std::vector<uint8_t> b (fileSize, 0);
+        b[0] = 'B'; b[1] = 'M';
+        auto put32 = [&] (size_t off, uint32_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+            b[off + 2] = (uint8_t) ((v >> 16) & 0xFF);
+            b[off + 3] = (uint8_t) ((v >> 24) & 0xFF);
+        };
+        auto put16 = [&] (size_t off, uint16_t v)
+        {
+            b[off + 0] = (uint8_t) (v & 0xFF);
+            b[off + 1] = (uint8_t) ((v >> 8) & 0xFF);
+        };
+        put32 (2, fileSize); put32 (10, 54u); put32 (14, 40u);
+        put32 (18, (uint32_t) w); put32 (22, (uint32_t) h);
+        put16 (26, 1); put16 (28, 24); put32 (34, imgSize);
+        for (int y = 0; y < h; ++y)
+        {
+            const size_t rowOff = 54u + (size_t) (h - 1 - y) * (size_t) rowStride;
+            for (int x = 0; x < w; ++x)
+            {
+                const auto c = src.getPixelAt (x, y);
+                b[rowOff + (size_t) x * 3 + 0] = c.getBlue();
+                b[rowOff + (size_t) x * 3 + 1] = c.getGreen();
+                b[rowOff + (size_t) x * 3 + 2] = c.getRed();
+            }
+        }
+        return b;
+    };
+
+    // Build a minimal valid RFC GIF89a 2x2 2-frame animated GIF (8-color GCT, minCodeSize=3 -> fixed 4-bit LZW codes):
+    //   Frame 0: opaque red (#FF0000), disposal=2 (restore background -> transparent)
+    //   Frame 1: transparent (idx=0) when one-shot (!looping), or opaque green (#00FF00, idx=2) when looping
+    auto makeSynthetic2FrameGif = [] (bool looping, uint16_t delayCs) -> std::vector<uint8_t>
+    {
+        std::vector<uint8_t> g;
+        auto push = [&g] (std::initializer_list<uint8_t> bytes) { g.insert (g.end(), bytes); };
+        push ({ 'G', 'I', 'F', '8', '9', 'a' });
+        push ({ 2, 0, 2, 0, 0x82, 0, 0 }); // 2x2, GCT=8 colors
+        // GCT: 0=transparent black, 1=red, 2=green, 3..7=black
+        push ({ 0, 0, 0,  255, 0, 0,  0, 255, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0 });
+        if (looping)
+        {
+            push ({ 0x21, 0xFF, 11, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0', 3, 1, 0, 0, 0 });
+        }
+        auto appendFrame = [&] (uint8_t pxIdx)
+        {
+            const uint8_t dLo = (uint8_t) (delayCs & 0xFF);
+            const uint8_t dHi = (uint8_t) ((delayCs >> 8) & 0xFF);
+            push ({ 0x21, 0xF9, 4, 0x09, dLo, dHi, 0, 0 }); // disposal=2, hasTrans=1, transIdx=0
+            push ({ 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0x00 });  // 2x2 at (0,0), no LCT
+            const uint8_t b0 = (uint8_t) ((pxIdx << 4) | 8u);
+            const uint8_t b1 = (uint8_t) ((pxIdx << 4) | pxIdx);
+            const uint8_t b2 = (uint8_t) ((9u << 4) | pxIdx);
+            push ({ 3, 3, b0, b1, b2, 0 });                 // minCodeSize=3, 3-byte sub-block, terminator
+        };
+        appendFrame (1);
+        appendFrame (looping ? 2 : 0);
+        g.push_back (0x3B);
+        return g;
+    };
+
+    std::array<float, 19> bars {}, peaks {};
+    bars.fill (0.4f);
+    peaks.fill (0.6f);
+
+    // ------------------------------------------------------------------------
+    // Part A: Catwoman-pattern resizable view + delta-anchored backgroundTiled
+    //         + windowed <playlist zIndex="0"> above frame tiles + parseJsBool
+    // ------------------------------------------------------------------------
+    {
+        const auto tileBmp   = makeSolid24BitBmp (8, 119, juce::Colour (0xFFFF0000));
+        const auto cornerBmp = makeSolid24BitBmp (82, 119, juce::Colour (0xFF0000FF));
+        const juce::String wms =
+            "<THEME title=\"CatwomanSpec\">\n"
+            "  <VIEW id=\"plView\" width=\"297\" height=\"201\" minWidth=\"380\" backgroundColor=\"none\">\n"
+            "    <SUBVIEW id=\"f_top_tile\" left=\"127\" top=\"0\" width=\"8\" height=\"119\"\n"
+            "             horizontalAlignment=\"stretch\" backgroundTiled=\"true\"\n"
+            "             backgroundImage=\"tile_h.bmp\" zIndex=\"4\"/>\n"
+            "    <SUBVIEW id=\"f_right_corner\" left=\"215\" top=\"0\" width=\"82\" height=\"119\"\n"
+            "             horizontalAlignment=\"right\" backgroundImage=\"corner.bmp\" zIndex=\"4\"/>\n"
+            "    <SUBVIEW id=\"plFrame\" left=\"44\" top=\"44\" width=\"213\" height=\"101\"\n"
+            "             horizontalAlignment=\"stretch\" verticalAlignment=\"stretch\" zIndex=\"0\">\n"
+            "      <PLAYLIST id=\"pl\" left=\"0\" top=\"0\" width=\"213\" height=\"101\"\n"
+            "                horizontalAlignment=\"stretch\" verticalAlignment=\"stretch\"\n"
+            "                backgroundColor=\"#00AA44\" foregroundColor=\"#FFFFFF\" zIndex=\"0\"/>\n"
+            "    </SUBVIEW>\n"
+            "    <SUBVIEW id=\"infoBox\" left=\"10\" top=\"10\" width=\"20\" height=\"20\" visible=\"false\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "cat.wms",    juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (tileBmp.data(),   tileBmp.size(),         true), 0, "tile_h.bmp", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (cornerBmp.data(), cornerBmp.size(),       true), 0, "corner.bmp", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "WmpPhase2-Catwoman: synthetic .wmz built");
+        }
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "CatwomanSpec", "mem://cat", nullptr);
+        check (skin != nullptr, "WmpPhase2-Catwoman: WmpSkin::loadFromMemory succeeded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            eng.addStreamUrl ("https://example.invalid/t1.mp3", "Track One");
+            WmpSkinRuntime rt (skin, eng, {});
+            rt.tick (0.05);
+
+            check (std::abs ((double) rt.evaluateScriptForTest ("plView.width") - 380.0) < 0.5,
+                   "WmpPhase2-Catwoman: plView clamped to minWidth=380");
+            check (std::abs ((double) rt.evaluateScriptForTest ("f_top_tile.width") - 91.0) < 0.5,
+                   "WmpPhase2-Catwoman: delta-anchored stretch tile width = 8 + (380-297) = 91 (not smeared to 253)");
+            check (std::abs ((double) rt.evaluateScriptForTest ("f_right_corner.left") - 298.0) < 0.5,
+                   "WmpPhase2-Catwoman: right-aligned corner shifted by +83 -> left=298");
+            check (std::abs ((double) rt.evaluateScriptForTest ("plFrame.width") - 296.0) < 0.5,
+                   "WmpPhase2-Catwoman: stretch plFrame expanded by +83 -> width=296");
+
+            juce::Image fb (juce::Image::ARGB, 380, 201, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb);
+                rt.paint (g, 1.0f, bars, peaks);
+            }
+            check (fb.getPixelAt (260, 20).getAlpha() == 0,
+                   "WmpPhase2-Catwoman: backgroundTiled did NOT smear past delta-stretched right edge (alpha=0 at x=260)");
+            const auto plPx = fb.getPixelAt (150, 80);
+            check (plPx.getAlpha() == 255 && plPx.getGreen() > 140 && plPx.getRed() < 40,
+                   "WmpPhase2-Catwoman: windowed <playlist zIndex=0> promoted above windowless frame tile (zIndex=4)");
+
+            // JS parseJsBool string coercion ("true" / "false")
+            rt.invokeScriptForTest ("infoBox.visible = 'true';");
+            check ((bool) rt.evaluateScriptForTest ("infoBox.visible") == true,
+                   "WmpPhase2-Catwoman: JS assigning string \"true\" to .visible evaluates true");
+            rt.invokeScriptForTest ("infoBox.visible = 'false';");
+            check ((bool) rt.evaluateScriptForTest ("infoBox.visible") == false,
+                   "WmpPhase2-Catwoman: JS assigning string \"false\" to .visible evaluates false");
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part B: Plus! Professional-pattern minWidth/minHeight clamp + solid
+    //         backgroundColor BEFORE zIndex=-10 <playlist> + itemCount + zIndex sort
+    // ------------------------------------------------------------------------
+    {
+        const juce::String wms =
+            "<THEME title=\"PlusProSpec\">\n"
+            "  <VIEW id=\"plView\" width=\"359\" height=\"259\" minWidth=\"459\" minHeight=\"350\" backgroundColor=\"none\">\n"
+            "    <SUBVIEW id=\"plcenterBox\" left=\"10\" top=\"10\" width=\"339\" height=\"239\"\n"
+            "             horizontalAlignment=\"stretch\" verticalAlignment=\"stretch\"\n"
+            "             backgroundColor=\"#B7BA8C\" zIndex=\"10\">\n"
+            "      <PLAYLIST id=\"plFrame\" left=\"0\" top=\"0\" width=\"339\" height=\"239\"\n"
+            "                horizontalAlignment=\"stretch\" verticalAlignment=\"stretch\"\n"
+            "                backgroundColor=\"#112233\" foregroundColor=\"#EEFFEE\" zIndex=\"-10\"/>\n"
+            "    </SUBVIEW>\n"
+            "    <SUBVIEW id=\"themeLayerA\" left=\"20\" top=\"20\" width=\"40\" height=\"40\" backgroundColor=\"#FF2200\" zIndex=\"12\"/>\n"
+            "    <SUBVIEW id=\"themeLayerB\" left=\"20\" top=\"20\" width=\"40\" height=\"40\" backgroundColor=\"#0044FF\" zIndex=\"14\"/>\n"
+            "  </VIEW>\n"
+            "  <VIEW id=\"auxView1\" width=\"120\" height=\"60\" backgroundColor=\"#222222\"/>\n"
+            "  <VIEW id=\"auxView2\" width=\"120\" height=\"60\" backgroundColor=\"#333333\"/>\n"
+            "</THEME>\n";
+
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "plus.wms", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "WmpPhase2-PlusPro: synthetic .wmz built");
+        }
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "PlusProSpec", "mem://plus", nullptr);
+        check (skin != nullptr, "WmpPhase2-PlusPro: WmpSkin::loadFromMemory succeeded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            eng.addStreamUrl ("https://example.invalid/a.mp3", "Alpha");
+            eng.addStreamUrl ("https://example.invalid/b.mp3", "Beta");
+            eng.addStreamUrl ("https://example.invalid/c.mp3", "Gamma");
+
+            WmpSkinRuntime rt (skin, eng, {});
+            rt.tick (0.05);
+
+            check (std::abs ((double) rt.evaluateScriptForTest ("plView.width") - 459.0) < 0.5
+                   && std::abs ((double) rt.evaluateScriptForTest ("plView.height") - 350.0) < 0.5,
+                   "WmpPhase2-PlusPro: plView clamped to minWidth=459 x minHeight=350");
+            check (std::abs ((double) rt.evaluateScriptForTest ("plFrame.width") - 439.0) < 0.5
+                   && std::abs ((double) rt.evaluateScriptForTest ("plFrame.height") - 330.0) < 0.5,
+                   "WmpPhase2-PlusPro: nested <playlist> stretched to 439x330");
+            check ((int) rt.evaluateScriptForTest ("plFrame.itemCount") == 3,
+                   "WmpPhase2-PlusPro: <playlist>.itemCount returns WinampAudioEngine track count (3)");
+
+            juce::Image fb1 (juce::Image::ARGB, 459, 350, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb1);
+                rt.paint (g, 1.0f, bars, peaks);
+            }
+            const auto plWellPx = fb1.getPixelAt (150, 150);
+            check (plWellPx.getRed() < 40 && plWellPx.getBlue() > 40,
+                   "WmpPhase2-PlusPro: unmasked solid backgroundColor painted BEFORE zIndex=-10 <playlist>");
+
+            const auto beforeZPx = fb1.getPixelAt (30, 30);
+            check (beforeZPx.getBlue() > 200 && beforeZPx.getRed() < 40,
+                   "WmpPhase2-PlusPro: themeLayerB (zIndex=14) initially paints above themeLayerA (zIndex=12)");
+
+            // Mutate zIndex dynamically via JS -> must re-sort parent.children
+            rt.invokeScriptForTest ("themeLayerA.zIndex = '16';");
+            juce::Image fb2 (juce::Image::ARGB, 459, 350, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb2);
+                rt.paint (g, 1.0f, bars, peaks);
+            }
+            const auto afterZPx = fb2.getPixelAt (30, 30);
+            check (afterZPx.getRed() > 200 && afterZPx.getBlue() < 40,
+                   "WmpPhase2-PlusPro: live JS zIndex mutation re-sorted sibling children cleanly");
+
+            // Track proxy getters (player.currentPlaylist.item(i).name / .sourceURL) + openView reallocation safety (#44)
+            check (rt.evaluateScriptForTest ("player.currentPlaylist.item(0).name").toString() == "Alpha"
+                   && rt.evaluateScriptForTest ("player.currentPlaylist.item(2).name").toString() == "Gamma"
+                   && rt.evaluateScriptForTest ("player.currentPlaylist.item(1).sourceURL").toString() == "https://example.invalid/b.mp3",
+                   "WmpPhase2-PlusPro: player.currentPlaylist.item(i) resolves name and sourceURL via track:<N> proxy");
+            check (rt.invokeScriptForTest ("theme.openView('auxView1'); theme.openView('auxView2');")
+                   && rt.getVisibleViewCount() == 3,
+                   "WmpPhase2-PlusPro: invokeScriptForTest safely handles openViews_ reallocation on theme.openView");
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part C: Xbox-pattern RFC GIF89a animated decoder (one-shot + NETSCAPE2.0)
+    //         + >4096 wide sprite strip (4192x13) + <customSlider> grayscale mask
+    // ------------------------------------------------------------------------
+    {
+        const auto oneshotGif = makeSynthetic2FrameGif (false, 10); // 100ms red -> 100ms transparent (stays open)
+        const auto loopingGif = makeSynthetic2FrameGif (true,  10); // 100ms red <-> 100ms green (loops)
+
+        // Wide 4192x13 PNG sprite strip (matching XBOX/seek.png width > 4096)
+        juce::MemoryBlock widePng;
+        {
+            juce::Image strip (juce::Image::ARGB, 4192, 13, true, juce::SoftwareImageType());
+            juce::Graphics g (strip);
+            g.fillAll (juce::Colour (0xFF22DD44));
+            juce::MemoryOutputStream mos (widePng, false);
+            juce::PNGImageFormat pngFmt;
+            pngFmt.writeImageToStream (strip, mos);
+        }
+
+        // CustomSlider positionImage (40x20): x=0..19 #FF00FF, x=20..29 #0000FF, x=30..39 grayscale RGB(128,128,128)
+        juce::Image mapImg (juce::Image::ARGB, 40, 20, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (mapImg);
+            g.setColour (juce::Colour (0xFFFF00FF)); g.fillRect (0,  0, 20, 20);
+            g.setColour (juce::Colour (0xFF0000FF)); g.fillRect (20, 0, 10, 20);
+            g.setColour (juce::Colour (0xFF808080)); g.fillRect (30, 0, 10, 20);
+        }
+        const auto volMapBmp = make24BitBmpFromImg (mapImg);
+        const auto volFgBmp  = makeSolid24BitBmp (40, 20, juce::Colour (0xFFFFFF00));
+
+        const juce::String wms =
+            "<THEME title=\"XboxSpec\">\n"
+            "  <VIEW id=\"mainView\" width=\"80\" height=\"40\" backgroundColor=\"#111111\">\n"
+            "    <SUBVIEW id=\"lcd\" left=\"0\" top=\"0\" width=\"2\" height=\"2\" backgroundColor=\"#00EE44\" zIndex=\"1\"/>\n"
+            "    <SUBVIEW id=\"shutter\" left=\"0\" top=\"0\" width=\"2\" height=\"2\" backgroundImage=\"shutter.gif\" zIndex=\"5\"/>\n"
+            "    <CUSTOMSLIDER id=\"arcVol\" left=\"10\" top=\"10\" width=\"40\" height=\"20\"\n"
+            "                  positionImage=\"vol_map.bmp\" image=\"vol_fg.bmp\" min=\"0\" max=\"100\" value=\"50\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(),     wms.getNumBytesAsUTF8(), true), 0, "xbox.wms",      juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (oneshotGif.data(),   oneshotGif.size(),       true), 0, "shutter.gif",   juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (loopingGif.data(),   loopingGif.size(),       true), 0, "loop.gif",      juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (widePng,             true),                          0, "seek_wide.png", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (volMapBmp.data(),    volMapBmp.size(),        true), 0, "vol_map.bmp",   juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (volFgBmp.data(),     volFgBmp.size(),         true), 0, "vol_fg.bmp",    juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "WmpPhase2-Xbox: synthetic .wmz built");
+        }
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "XboxSpec", "mem://xbox", nullptr);
+        check (skin != nullptr, "WmpPhase2-Xbox: WmpSkin::loadFromMemory succeeded");
+        if (skin != nullptr)
+        {
+            // 1) >4096 wide sprite strip header & pixel decode
+            check (skin->getImageSize ("seek_wide.png") == juce::Point<int> (4192, 13),
+                   "WmpPhase2-Xbox: getImageSize supports >4096 wide sprite strip (4192x13)");
+            const auto wideImg = skin->getRawImage ("seek_wide.png");
+            check (wideImg.isValid() && wideImg.getWidth() == 4192 && wideImg.getHeight() == 13,
+                   "WmpPhase2-Xbox: WIC/software decoder loads 4192x13 wide sprite strip cleanly");
+
+            // 2) Animated GIF one-shot vs NETSCAPE2.0 looping
+            const auto animOnce = skin->getAnimatedImage ("shutter.gif");
+            check (animOnce != nullptr && animOnce->frames.size() == 2 && ! animOnce->loops,
+                   "WmpPhase2-Xbox: one-shot GIF89a decoded 2 frames with loops=false");
+            const auto animLoop = skin->getAnimatedImage ("loop.gif");
+            check (animLoop != nullptr && animLoop->frames.size() == 2 && animLoop->loops,
+                   "WmpPhase2-Xbox: NETSCAPE2.0 GIF89a decoded 2 frames with loops=true");
+            if (animLoop != nullptr && animLoop->frames.size() == 2)
+            {
+                check (animLoop->getFrameIndexForElapsedMs (50.0) == 0
+                       && animLoop->getFrameIndexForElapsedMs (150.0) == 1
+                       && animLoop->getFrameIndexForElapsedMs (250.0) == 0,
+                       "WmpPhase2-Xbox: looping GIF wraps cleanly past totalDurationMs");
+                check (animLoop->frames[0].getPixelAt (0, 0).getRed() > 200
+                       && animLoop->frames[1].getPixelAt (0, 0).getGreen() > 200,
+                       "WmpPhase2-Xbox: GIF89a LZW decoded exact frame 0 red & frame 1 green colors");
+            }
+
+            // 3) Runtime one-shot shutter opens after tick() and stays open
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            {
+                juce::Image fb0 (juce::Image::ARGB, 80, 40, true, juce::SoftwareImageType());
+                juce::Graphics g (fb0);
+                rt.paint (g, 1.0f, bars, peaks);
+                const auto p0 = fb0.getPixelAt (1, 1);
+                check (p0.getRed() > 200 && p0.getGreen() < 40,
+                       "WmpPhase2-Xbox: one-shot GIF shutter initially shows opaque red frame 0");
+            }
+            for (int i = 0; i < 6; ++i)
+                rt.tick (0.05); // 300ms > 200ms totalDurationMs
+            {
+                juce::Image fb1 (juce::Image::ARGB, 80, 40, true, juce::SoftwareImageType());
+                juce::Graphics g (fb1);
+                rt.paint (g, 1.0f, bars, peaks);
+                const auto p1 = fb1.getPixelAt (1, 1);
+                check (p1.getGreen() > 200 && p1.getRed() < 40,
+                       "WmpPhase2-Xbox: one-shot GIF shutter advanced to transparent final frame revealing green LCD");
+            }
+            for (int i = 0; i < 6; ++i)
+                rt.tick (0.05); // 600ms -> must stay on final frame (not loop back to red!)
+            {
+                juce::Image fb2 (juce::Image::ARGB, 80, 40, true, juce::SoftwareImageType());
+                juce::Graphics g (fb2);
+                rt.paint (g, 1.0f, bars, peaks);
+                const auto p2 = fb2.getPixelAt (1, 1);
+                check (p2.getGreen() > 200 && p2.getRed() < 40,
+                       "WmpPhase2-Xbox: one-shot GIF stays permanently on final frame after completion");
+
+                // 4) <customSlider> grayscale R==G==B hit-testing & Mode-B render masking
+                check (! rt.isInteractiveControlAt ({ 15, 15 }, 1.0f),
+                       "WmpPhase2-Xbox: <customSlider> rejects #FF00FF non-track pixels");
+                check (! rt.isInteractiveControlAt ({ 35, 15 }, 1.0f),
+                       "WmpPhase2-Xbox: <customSlider> rejects #0000FF non-track pixels");
+                check (rt.isInteractiveControlAt ({ 45, 15 }, 1.0f),
+                       "WmpPhase2-Xbox: <customSlider> hits grayscale R==G==B active track");
+
+                const auto blueNonTrackPx = fb2.getPixelAt (35, 15);
+                const auto grayTrackPx    = fb2.getPixelAt (45, 15);
+                check (blueNonTrackPx.getRed() < 40,
+                       "WmpPhase2-Xbox: <customSlider> Mode-B gauge does NOT bleed into #0000FF non-track pixels");
+                check (grayTrackPx.getRed() > 200 && grayTrackPx.getGreen() > 200,
+                       "WmpPhase2-Xbox: <customSlider> Mode-B gauge lights grayscale track pixels <= value");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part D: Classic/Pling .zip shallowest-depth priority skipping __MACOSX/._*
+    //         + depth-1 nested .wsz-inside-.zip unwrapping
+    // ------------------------------------------------------------------------
+    {
+        const auto redMain   = makeSolid24BitBmp (275, 116, juce::Colour (0xFFFF0000));
+        const auto greenMain = makeSolid24BitBmp (275, 116, juce::Colour (0xFF00CC44));
+        const auto blueMain  = makeSolid24BitBmp (275, 116, juce::Colour (0xFF0055FF));
+        const char macGarbage[] = "APPLEDOUBLE_GARBAGE_NOT_A_BMP";
+
+        // 1) Shallowest-depth wins over deeper src/main.bmp; __MACOSX/._main.bmp skipped
+        juce::MemoryOutputStream z1;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (macGarbage, sizeof (macGarbage), true), 0, "__MACOSX/._main.bmp",  juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (redMain.data(),   redMain.size(),   true), 0, "Theme/src/main.bmp", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (greenMain.data(), greenMain.size(), true), 0, "Theme/main.bmp",     juce::Time::getCurrentTime());
+            check (zb.writeToStream (z1, nullptr), "PlingZip: synthetic multi-depth .zip built");
+        }
+        auto s1 = WinampSkin::loadFromMemory (z1.getData(), z1.getDataSize(), "PlingDepthTest", "mem://pling1", nullptr);
+        check (s1 != nullptr && s1->mainBmp.isValid(), "PlingZip: loaded multi-depth .zip cleanly");
+        if (s1 != nullptr && s1->mainBmp.isValid())
+        {
+            const auto px = s1->mainBmp.getPixelAt (10, 10);
+            check (px.getGreen() > 180 && px.getRed() < 40,
+                   "PlingZip: shallowest Theme/main.bmp beat deeper Theme/src/main.bmp and skipped __MACOSX/._*");
+        }
+
+        // 2) Depth-1 nested .wsz inside outer .zip container
+        juce::MemoryOutputStream innerWsz;
+        {
+            juce::ZipFile::Builder innerB;
+            innerB.addEntry (new juce::MemoryInputStream (blueMain.data(), blueMain.size(), true), 0, "main.bmp", juce::Time::getCurrentTime());
+            check (innerB.writeToStream (innerWsz, nullptr), "PlingZip: synthetic inner .wsz built");
+        }
+        juce::MemoryOutputStream outerZip;
+        {
+            juce::ZipFile::Builder outerB;
+            outerB.addEntry (new juce::MemoryInputStream (innerWsz.getData(), innerWsz.getDataSize(), true), 0, "Pack/NestedSkin.wsz", juce::Time::getCurrentTime());
+            check (outerB.writeToStream (outerZip, nullptr), "PlingZip: synthetic outer .zip wrapping .wsz built");
+        }
+        auto s2 = WinampSkin::loadFromMemory (outerZip.getData(), outerZip.getDataSize(), "PlingNestedWsz", "mem://pling2", nullptr);
+        check (s2 != nullptr && s2->mainBmp.isValid(), "PlingZip: unwrapped depth-1 nested .wsz inside .zip cleanly");
+        if (s2 != nullptr && s2->mainBmp.isValid())
+        {
+            const auto px = s2->mainBmp.getPixelAt (10, 10);
+            check (px.getBlue() > 200 && px.getRed() < 40,
+                   "PlingZip: nested .wsz main.bmp pixels exact");
+        }
+    }
+}
+
+void testWave3WinampMinimizeMonosterAndWmpSdkFixes()
+{
+    using namespace y2k::winamp;
+
+    std::array<float, 19> bars {};
+    std::array<float, 19> peaks {};
+
+    auto makePngBytes = [] (const juce::Image& img) -> juce::MemoryBlock
+    {
+        juce::MemoryBlock mb;
+        juce::MemoryOutputStream mos (mb, false);
+        juce::PNGImageFormat png;
+        png.writeImageToStream (img, mos);
+        return mb;
+    };
+
+    // Build a synthetic 2x2 2-frame GIF89a with configurable NETSCAPE2.0 loopCount (-1 = omit ext, 0 = infinite, N >= 1 = finite N+1 plays)
+    auto makeGifWithLoopAndDelay = [] (int netscapeLoopCount, uint16_t delayCs) -> std::vector<uint8_t>
+    {
+        std::vector<uint8_t> g;
+        auto push = [&g] (std::initializer_list<uint8_t> bytes) { g.insert (g.end(), bytes); };
+        push ({ 'G', 'I', 'F', '8', '9', 'a' });
+        push ({ 2, 0, 2, 0, 0x82, 0, 0 });
+        push ({ 0, 0, 0,  255, 0, 0,  0, 255, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0 });
+        if (netscapeLoopCount >= 0)
+        {
+            const uint8_t lcLo = (uint8_t) (netscapeLoopCount & 0xFF);
+            const uint8_t lcHi = (uint8_t) ((netscapeLoopCount >> 8) & 0xFF);
+            push ({ 0x21, 0xFF, 11, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0', 3, 1, lcLo, lcHi, 0 });
+        }
+        auto appendFrame = [&] (uint8_t pxIdx)
+        {
+            const uint8_t dLo = (uint8_t) (delayCs & 0xFF);
+            const uint8_t dHi = (uint8_t) ((delayCs >> 8) & 0xFF);
+            push ({ 0x21, 0xF9, 4, 0x09, dLo, dHi, 0, 0 });
+            push ({ 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0x00 });
+            const uint8_t b0 = (uint8_t) ((pxIdx << 4) | 8u);
+            const uint8_t b1 = (uint8_t) ((pxIdx << 4) | pxIdx);
+            const uint8_t b2 = (uint8_t) ((9u << 4) | pxIdx);
+            push ({ 3, 3, b0, b1, b2, 0 });
+        };
+        appendFrame (1);
+        appendFrame (2);
+        g.push_back (0x3B);
+        return g;
+    };
+
+    // ------------------------------------------------------------------------
+    // Part A: Winamp OS Minimize & Classic monoster.bmp Swap Fix (#54)
+    // ------------------------------------------------------------------------
+    {
+        // 1) decideMinimizeAction truth table (all 8 combinations)
+        for (int mask = 0; mask < 8; ++mask)
+        {
+            const bool hasTop  = (mask & 1) != 0;
+            const bool hasPeer = (mask & 2) != 0;
+            const bool isFloat = (mask & 4) != 0;
+            const auto expected = (! hasTop || ! hasPeer)
+                                      ? WinampModule::MinimizeTargetAction::none
+                                      : (isFloat ? WinampModule::MinimizeTargetAction::minimizeFloatingHostWindow
+                                                 : WinampModule::MinimizeTargetAction::minimizeTopLevelHostWindow);
+            check (WinampModule::decideMinimizeAction (hasTop, hasPeer, isFloat) == expected,
+                   "Wave3-Minimize: decideMinimizeAction exact 8-combo truth table");
+        }
+
+        // 2) Classic Main [_] button invokes minimizeWinampWindow() without collapsing EQ/PL or changing scale
+        WinampModule mod;
+        int minHookCalls = 0;
+        mod.setMinimizeHookForTest ([&minHookCalls] { ++minHookCalls; });
+        mod.resetMinimizeRequestCountForTest();
+        mod.setScalePresetIndex (0, false); // 1x -> mainMin at (244..253, 3..12)
+        const auto eqRectBefore = mod.getDockLayout().getDeckBounds (DeckId::eq);
+        const auto plRectBefore = mod.getDockLayout().getDeckBounds (DeckId::playlist);
+
+        driveMouseClick (mod, { 248, 6 });
+        check (minHookCalls == 1 && mod.getMinimizeRequestCountForTest() == 1,
+               "Wave3-Minimize: Classic Main [_] button invokes minimizeWinampWindow()");
+        check (mod.getDockLayout().isDeckVisible (DeckId::eq)
+               && mod.getDockLayout().isDeckVisible (DeckId::playlist)
+               && mod.getDockLayout().getDeckBounds (DeckId::eq) == eqRectBefore
+               && mod.getDockLayout().getDeckBounds (DeckId::playlist) == plRectBefore
+               && mod.getScalePresetIndex() == 0,
+               "Wave3-Minimize: Classic Main [_] preserves EQ/PL visibility, dock rects, and scale preset");
+
+        // At 1.5x scale (preset 2), clicking scaled [_] at (372, 9) must keep scalePreset == 2
+        mod.setScalePresetIndex (2, false);
+        driveMouseClick (mod, { 372, 9 });
+        check (minHookCalls == 2 && mod.getMinimizeRequestCountForTest() == 2 && mod.getScalePresetIndex() == 2,
+               "Wave3-Minimize: Classic Main [_] at 1.5x invokes minimizeWinampWindow() without shrinking scale");
+
+        // 3) WMP Freeform <minimizebutton> AND JS view.minimize() invoke minimizeWinampWindow() cleanly
+        const juce::String minWms =
+            "<THEME title=\"WmpMinTest\">\n"
+            "  <VIEW id=\"mainView\" width=\"120\" height=\"60\" backgroundColor=\"#223344\">\n"
+            "    <MINIMIZEBUTTON id=\"minBtn\" left=\"10\" top=\"10\" width=\"20\" height=\"20\"/>\n"
+            "    <BUTTON id=\"jsMinBtn\" left=\"50\" top=\"10\" width=\"20\" height=\"20\" onClick=\"jscript:view.minimize();\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        const auto tmpMinWmz = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("y2k_wave3_wmp_min_test.wmz");
+        tmpMinWmz.deleteFile();
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (minWms.toRawUTF8(), minWms.getNumBytesAsUTF8(), true), 0, "m.wms", juce::Time::getCurrentTime());
+            if (auto os = tmpMinWmz.createOutputStream())
+                zb.writeToStream (*os, nullptr);
+        }
+        check (mod.applySkinFileForTest (tmpMinWmz, "WmpMinTest") && mod.isUsingWmpFreeformSkin(),
+               "Wave3-Minimize: synthetic WMP minimize .wmz loaded into WinampModule");
+        // Scale is 1.5x -> <minimizebutton> center (20,20) -> (30,30); jsMinBtn center (60,20) -> (90,30)
+        driveMouseClick (mod, { 30, 30 });
+        check (minHookCalls == 3 && mod.getMinimizeRequestCountForTest() == 3 && mod.getScalePresetIndex() == 2,
+               "Wave3-Minimize: WMP <minimizebutton> invokes minimizeWinampWindow() and keeps scale preset");
+        driveMouseClick (mod, { 90, 30 });
+        check (minHookCalls == 4 && mod.getMinimizeRequestCountForTest() == 4 && mod.getScalePresetIndex() == 2,
+               "Wave3-Minimize: WMP JS view.minimize() invokes minimizeWinampWindow() and keeps scale preset");
+        mod.resetToBuiltInSkinForTest();
+        tmpMinWmz.deleteFile();
+
+        // 4) Classic monoster.bmp MONO/STEREO placement & sprite source rects (all 4 combos)
+        for (bool isMono : { false, true })
+        {
+            for (bool isStereo : { false, true })
+            {
+                const auto s = WinampModule::computeClassicMonosterSprites (isMono, isStereo);
+                check (s.monoSrc   == juce::Rectangle<int> (29, isMono   ? 0 : 12, 27, 12),
+                       "Wave3-Monoster: MONO src rect reads right half (29, 0/12, 27, 12)");
+                check (s.monoDst   == juce::Rectangle<int> (212, 41, 27, 12),
+                       "Wave3-Monoster: MONO dst rect sits on LEFT (212, 41, 27, 12)");
+                check (s.stereoSrc == juce::Rectangle<int> (0, isStereo ? 0 : 12, 29, 12),
+                       "Wave3-Monoster: STEREO src rect reads left half (0, 0/12, 29, 12)");
+                check (s.stereoDst == juce::Rectangle<int> (239, 41, 29, 12),
+                       "Wave3-Monoster: STEREO dst rect sits on RIGHT (239, 41, 29, 12)");
+                check (! s.monoDst.intersects (s.stereoDst) && s.monoDst.getRight() == s.stereoDst.getX(),
+                       "Wave3-Monoster: MONO and STEREO dst rects abut cleanly with zero overlap");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part B: WMP SDK Wave 3 Fixes (#55)
+    //   1) Plus! Professional: player.launchURL user-interaction gate + scheme filter,
+    //      player.dvd.isAvailable, player.versionInfo, getItemInfo('#title'), eq.normalization,
+    //      mediacenter.videoStretchToFit / videoShrinkToFit
+    //   2) Official_Xbox_XP: nested <subview> explicit zIndex bezel framing
+    //   3) Official_Xbox_MP71: duplicate id= keeps FIRST non-empty id + empty attr no-clobber
+    //   4) GIF89a delayCs <= 1 -> 20ms floor + finite NETSCAPE2.0 loopCount (maxPlays) + moveSizeTo
+    // ------------------------------------------------------------------------
+    {
+        // B1) Plus! Professional URL launch security gate + SDK properties
+        const juce::String wms =
+            "<THEME title=\"Wave3PlusPro\">\n"
+            "  <VIEW id=\"mainView\" width=\"120\" height=\"60\" backgroundColor=\"#112233\"\n"
+            "        onLoad=\"jscript:player.launchURL('http://evil.invalid/onload');\"\n"
+            "        timerInterval=\"40\" onTimer=\"jscript:player.launchURL('http://evil.invalid/ontimer');\">\n"
+            "    <BUTTON id=\"winMediaLink\" left=\"10\" top=\"10\" width=\"24\" height=\"24\"\n"
+            "            onClick=\"jscript:player.launchURL('http://go.microsoft.com/fwlink/?linkid=10561')\"/>\n"
+            "    <BUTTON id=\"badJsLink\" left=\"40\" top=\"10\" width=\"24\" height=\"24\"\n"
+            "            onClick=\"jscript:player.launchURL('javascript:alert(1)')\"/>\n"
+            "    <BUTTON id=\"badFileLink\" left=\"70\" top=\"10\" width=\"24\" height=\"24\"\n"
+            "            onClick=\"jscript:player.launchURL('file:///C:/Windows/win.ini')\"/>\n"
+            "    <SUBVIEW id=\"animBox\" left=\"0\" top=\"0\" width=\"10\" height=\"10\" backgroundColor=\"#224466\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "p.wms", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "Wave3-WMP-B1: synthetic .wmz built");
+        }
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "Wave3PlusPro", "mem://w3b1", nullptr);
+        check (skin != nullptr, "Wave3-WMP-B1: WmpSkin loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            eng.addStreamUrl ("https://example.invalid/halo.mp3", "Halo Theme");
+            juce::String blockedUrlFromCb;
+            int blockedCbCount = 0;
+            WmpSkinRuntime::Callbacks rtCbs;
+            rtCbs.onExternalUrlBlocked = [&] (const juce::String& url)
+            {
+                blockedUrlFromCb = url;
+                ++blockedCbCount;
+            };
+            WmpSkinRuntime rt (skin, eng, std::move (rtCbs));
+
+            // onLoad & onTimer MUST be silently blocked (zero callback, zero toast spam)
+            check (rt.getLastBlockedUrlForTest().isEmpty() && rt.getBlockedUrlCountForTest() == 0 && blockedCbCount == 0,
+                   "Wave3-WMP-B1: player.launchURL inside onLoad is silently blocked");
+            rt.tick (0.05);
+            rt.tick (0.05);
+            check (rt.getLastBlockedUrlForTest().isEmpty() && rt.getBlockedUrlCountForTest() == 0 && blockedCbCount == 0,
+                   "Wave3-WMP-B1: player.launchURL inside onTimer is silently blocked");
+
+            auto clickPt = [&rt] (juce::Point<int> pt)
+            {
+                rt.handleMouseDown (pt, 1.0f);
+                rt.handleMouseUp   (pt, 1.0f);
+            };
+            clickPt ({ 52, 22 }); // javascript:
+            check (rt.getLastBlockedUrlForTest().isEmpty() && rt.getBlockedUrlCountForTest() == 0 && blockedCbCount == 0,
+                   "Wave3-WMP-B1: player.launchURL silently rejects javascript: scheme");
+            clickPt ({ 82, 22 }); // file:
+            check (rt.getLastBlockedUrlForTest().isEmpty() && rt.getBlockedUrlCountForTest() == 0 && blockedCbCount == 0,
+                   "Wave3-WMP-B1: player.launchURL silently rejects file: scheme");
+            clickPt ({ 22, 22 }); // valid http:// fwlink -> blocked + notifies host callback!
+            check (rt.getLastBlockedUrlForTest() == "http://go.microsoft.com/fwlink/?linkid=10561"
+                   && rt.getBlockedUrlCountForTest() == 1
+                   && blockedCbCount == 1
+                   && blockedUrlFromCb == "http://go.microsoft.com/fwlink/?linkid=10561",
+                   "Wave3-WMP-B1: clicking winMediaLink blocks launch and notifies onExternalUrlBlocked with exact URL");
+
+            // Bonus SDK properties from 21-skin corpus audit
+            check ((bool) rt.evaluateScriptForTest ("player.dvd.isAvailable('dvd')") == false,
+                   "Wave3-WMP-B1: player.dvd.isAvailable('dvd') returns false without TypeError");
+            check (rt.evaluateScriptForTest ("player.versionInfo").toString().isNotEmpty(),
+                   "Wave3-WMP-B1: player.versionInfo returns non-empty WMP version string");
+            check (rt.evaluateScriptForTest ("player.currentMedia.getItemInfo('#title')").toString() == "Halo Theme"
+                   && rt.evaluateScriptForTest ("player.currentPlaylist.item(0).getItemInfo('#title')").toString() == "Halo Theme",
+                   "Wave3-WMP-B1: getItemInfo('#title') strips leading '#' on currentMedia and track proxy");
+            rt.invokeScriptForTest ("eq.normalization = true; mediacenter.videoStretchToFit = true; mediacenter.videoShrinkToFit = true;");
+            check ((bool) rt.evaluateScriptForTest ("eq.normalization") == true
+                   && (bool) rt.evaluateScriptForTest ("mediacenter.videoStretchToFit") == true
+                   && (bool) rt.evaluateScriptForTest ("mediacenter.videoShrinkToFit") == true,
+                   "Wave3-WMP-B1: eq.normalization and mediacenter videoStretchToFit/videoShrinkToFit round-trip");
+
+            // moveSizeTo(x, y, w, h, ms) animated move + resize
+            rt.invokeScriptForTest ("animBox.moveSizeTo(20, 15, 60, 30, 100);");
+            rt.tick (0.05); // 50ms -> halfway
+            const double midW = (double) rt.evaluateScriptForTest ("animBox.width");
+            check (midW > 20.0 && midW < 50.0,
+                   "Wave3-WMP-B1: moveSizeTo interpolates width mid-animation");
+            rt.tick (0.06); // 110ms -> finished
+            check (std::abs ((double) rt.evaluateScriptForTest ("animBox.left")   - 20.0) < 0.5
+                   && std::abs ((double) rt.evaluateScriptForTest ("animBox.top")    - 15.0) < 0.5
+                   && std::abs ((double) rt.evaluateScriptForTest ("animBox.width")  - 60.0) < 0.5
+                   && std::abs ((double) rt.evaluateScriptForTest ("animBox.height") - 30.0) < 0.5,
+                   "Wave3-WMP-B1: moveSizeTo reaches exact target rect (20, 15, 60, 30)");
+        }
+    }
+
+    {
+        // B2) Official_Xbox_XP nested <SUBVIEW> explicit zIndex bezel framing
+        juce::Image visor (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (visor);
+            g.fillAll (juce::Colour (0x00000000)); // transparent center hole
+            g.setColour (juce::Colour (0xFF102080)); // opaque dark-blue outer bezel (8px ring)
+            g.fillRect (0,  0, 40,  8);
+            g.fillRect (0, 32, 40,  8);
+            g.fillRect (0,  8,  8, 24);
+            g.fillRect (32, 8,  8, 24);
+        }
+        const auto visorPng = makePngBytes (visor);
+        const juce::String wms =
+            "<THEME title=\"Wave3XboxXpZ\">\n"
+            "  <VIEW id=\"mainView\" width=\"40\" height=\"40\" backgroundColor=\"none\">\n"
+            "    <SUBVIEW id=\"screenCover\" zIndex=\"20\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" backgroundImage=\"visor.png\">\n"
+            "      <SUBVIEW id=\"xIntro\" zIndex=\"19\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" backgroundColor=\"#FF2200\"/>\n"
+            "    </SUBVIEW>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "x.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (visorPng, true), 0, "visor.png", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "Wave3-WMP-B2: synthetic nested-subview .wmz built");
+        }
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "Wave3XboxXpZ", "mem://w3b2", nullptr);
+        check (skin != nullptr, "Wave3-WMP-B2: WmpSkin loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            juce::Image fb (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb);
+                rt.paint (g, 1.0f, bars, peaks);
+            }
+            const auto bezelPx  = fb.getPixelAt (2, 2);
+            const auto centerPx = fb.getPixelAt (20, 20);
+            check (bezelPx.getBlue() > 100 && bezelPx.getRed() < 40,
+                   "Wave3-WMP-B2: outer visor bezel (z=20) stays on TOP of child <subview z=19>");
+            check (centerPx.getRed() > 200 && centerPx.getBlue() < 40,
+                   "Wave3-WMP-B2: child <subview z=19> shines cleanly through transparent center visor hole");
+        }
+    }
+
+    {
+        // B3) Official_Xbox_MP71 duplicate id= keeps FIRST non-empty id + empty attr never clobbers non-empty
+        // B4) GIF89a delayCs <= 1 -> 20ms floor + finite NETSCAPE2.0 loopCount=1 -> maxPlays=2
+        const auto fastGif    = makeGifWithLoopAndDelay (-1, 1);  // delayCs=1 (10ms) -> clamped to 20ms
+        const auto finite2Gif = makeGifWithLoopAndDelay (1,  10); // loopCount=1 -> maxPlays=2 (2 * 200ms = 400ms)
+        const juce::String wms =
+            "<THEME title=\"Wave3XboxMp71\">\n"
+            "  <VIEW id=\"mainView\" width=\"40\" height=\"40\" backgroundColor=\"#111111\">\n"
+            "    <SUBVIEW id=\"behindLcd\" zIndex=\"10\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" backgroundColor=\"#00EE44\"/>\n"
+            "    <SUBVIEW id=\"mainIntro\" zIndex=\"19\" left=\"0\" top=\"0\" width=\"40\" height=\"40\"\n"
+            "             id=\"introPNG\" backgroundColor=\"#EE1122\" backgroundColor=\"\" visible=\"true\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "m.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (fastGif.data(),    fastGif.size(),    true), 0, "fast.gif",    juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (finite2Gif.data(), finite2Gif.size(), true), 0, "finite2.gif", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "Wave3-WMP-B34: synthetic MP71+GIF .wmz built");
+        }
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "Wave3XboxMp71", "mem://w3b34", nullptr);
+        check (skin != nullptr, "Wave3-WMP-B34: WmpSkin loaded");
+        if (skin != nullptr)
+        {
+            // B3: duplicate id="mainIntro" ... id="introPNG" & duplicate empty backgroundColor=""
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            {
+                juce::Image fb0 (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+                juce::Graphics g (fb0);
+                rt.paint (g, 1.0f, bars, peaks);
+                const auto p0 = fb0.getPixelAt (20, 20);
+                check (p0.getRed() > 200 && p0.getGreen() < 40,
+                       "Wave3-WMP-B3: duplicate empty backgroundColor=\"\" did NOT clobber #EE1122");
+            }
+            check (rt.invokeScriptForTest ("mainIntro.visible = false;")
+                   && (bool) rt.evaluateScriptForTest ("mainIntro.visible") == false,
+                   "Wave3-WMP-B3: duplicate id=\"mainIntro\" ... id=\"introPNG\" kept FIRST id 'mainIntro' for JS");
+            {
+                juce::Image fb1 (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+                juce::Graphics g (fb1);
+                rt.paint (g, 1.0f, bars, peaks);
+                const auto p1 = fb1.getPixelAt (20, 20);
+                check (p1.getGreen() > 200 && p1.getRed() < 40,
+                       "Wave3-WMP-B3: hiding mainIntro cleanly revealed behindLcd green layer");
+            }
+
+            // B4: GIF89a 20ms delay floor & finite NETSCAPE2.0 loopCount=1 -> maxPlays=2
+            const auto fastAnim = skin->getAnimatedImage ("fast.gif");
+            check (fastAnim != nullptr && fastAnim->delaysMs.size() == 2
+                   && fastAnim->delaysMs[0] == 20 && fastAnim->delaysMs[1] == 20
+                   && fastAnim->totalDurationMs == 40 && fastAnim->maxPlays == 1,
+                   "Wave3-WMP-B4: GIF89a delayCs <= 1 clamped to 20ms floor (totalDurationMs=40, maxPlays=1)");
+
+            const auto finAnim = skin->getAnimatedImage ("finite2.gif");
+            check (finAnim != nullptr && finAnim->frames.size() == 2 && finAnim->loops && finAnim->maxPlays == 2,
+                   "Wave3-WMP-B4: NETSCAPE2.0 loopCount=1 decoded as maxPlays=2");
+            if (finAnim != nullptr)
+            {
+                check (finAnim->getFrameIndexForElapsedMs (50.0)  == 0
+                       && finAnim->getFrameIndexForElapsedMs (150.0) == 1
+                       && finAnim->getFrameIndexForElapsedMs (250.0) == 0
+                       && finAnim->getFrameIndexForElapsedMs (350.0) == 1
+                       && finAnim->getFrameIndexForElapsedMs (500.0) == 1,
+                       "Wave3-WMP-B4: finite loopCount=1 plays exactly twice (0->1->0->1) then holds final frame 1");
+            }
+        }
+    }
+}
+
+void testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis()
+{
+    using namespace y2k::winamp;
+
+    auto makePngBytes = [] (const juce::Image& img) -> juce::MemoryBlock
+    {
+        juce::MemoryBlock mb;
+        juce::MemoryOutputStream mos (mb, false);
+        juce::PNGImageFormat png;
+        png.writeImageToStream (img, mos);
+        return mb;
+    };
+
+    // ------------------------------------------------------------------------
+    // Part A: Skin Store Disk Catalog Cache, TTL/SWR, & Refresh Button (#77)
+    // ------------------------------------------------------------------------
+    {
+        CatalogCacheEntry src;
+        src.schemaVersion = kCatalogCacheSchemaVersion;
+        src.savedEpochMs  = 1700000000000ll;
+        src.totalCount    = 325;
+        src.hasMore       = true;
+
+        MuseumSkinInfo s1;
+        s1.md5              = "11112222333344445555666677778888";
+        s1.filename         = "Plus! Plasma Ball.wmz";
+        s1.displayName      = "Plus! Plasma Ball";
+        s1.downloadUrl      = "https://archive.org/download/windowsmediaplayerskinscollection/Plus%21%20Plasma%20Ball.wmz";
+        s1.screenshotUrl    = "https://archive.org/download/windowsmediaplayerskinscollection/Plus%21%20Plasma%20Ball.jpg";
+        s1.fileSizeBytes    = 133967;
+        s1.isWmpFreeform    = true;
+        s1.source           = SkinCatalogSource::wmpArchive;
+        s1.sourceItemId     = "windowsmediaplayerskinscollection";
+        s1.remoteRangeThumb = true;
+        src.skins.push_back (s1);
+
+        MuseumSkinInfo s2;
+        s2.md5               = "aaaabbbbccccddddeeeeffff00001111";
+        s2.filename          = "Retro_Cyan_Amp.zip";
+        s2.displayName       = "Retro Cyan Amp";
+        s2.downloadUrl       = "https://example.invalid/jwt-signed-retro.zip";
+        s2.screenshotUrl     = "https://example.invalid/retro.png";
+        s2.fileSizeBytes     = 1234567;
+        s2.transparentPixels = 9400;
+        s2.isShapedConfirmed = true;
+        s2.source            = SkinCatalogSource::plingOss;
+        s2.sourceItemId      = "123456";
+        src.skins.push_back (s2);
+
+        // 1) JSON serialize / deserialize round-trip
+        const juce::String jsonText = serializeCatalogCacheJson (src);
+        CatalogCacheEntry parsed;
+        check (deserializeCatalogCacheJson (jsonText, parsed),
+               "Wave4-DiskCache: serialize/deserializeCatalogCacheJson round-trip succeeded");
+        check (parsed.schemaVersion == kCatalogCacheSchemaVersion
+               && parsed.savedEpochMs == src.savedEpochMs
+               && parsed.totalCount == 325
+               && parsed.hasMore == true
+               && parsed.skins.size() == 2,
+               "Wave4-DiskCache: top-level CatalogCacheEntry metadata preserved");
+        if (parsed.skins.size() == 2)
+        {
+            check (parsed.skins[0].md5 == s1.md5
+                   && parsed.skins[0].filename == s1.filename
+                   && parsed.skins[0].displayName == s1.displayName
+                   && parsed.skins[0].downloadUrl == s1.downloadUrl
+                   && parsed.skins[0].fileSizeBytes == s1.fileSizeBytes
+                   && parsed.skins[0].isWmpFreeform == true
+                   && parsed.skins[0].source == SkinCatalogSource::wmpArchive
+                   && parsed.skins[0].remoteRangeThumb == true,
+                   "Wave4-DiskCache: WMP Archive MuseumSkinInfo fields exact after round-trip");
+            check (parsed.skins[1].md5 == s2.md5
+                   && parsed.skins[1].source == SkinCatalogSource::plingOss
+                   && parsed.skins[1].sourceItemId == "123456"
+                   && parsed.skins[1].fileSizeBytes == 1234567
+                   && parsed.skins[1].isShapedConfirmed == true,
+                   "Wave4-DiskCache: Pling OSS MuseumSkinInfo fields exact after round-trip");
+        }
+
+        // 2) Atomic disk write & read round-trip + temp cleanup
+        const auto tmpCacheFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                      .getChildFile ("y2k_wave4_catalog_cache_test.json");
+        tmpCacheFile.deleteFile();
+        check (writeCatalogCacheFileAtomically (tmpCacheFile, src) && tmpCacheFile.existsAsFile(),
+               "Wave4-DiskCache: writeCatalogCacheFileAtomically wrote file cleanly");
+        CatalogCacheEntry fromDisk;
+        check (readCatalogCacheFile (tmpCacheFile, fromDisk)
+               && fromDisk.skins.size() == 2
+               && fromDisk.skins[0].displayName == "Plus! Plasma Ball"
+               && fromDisk.totalCount == 325,
+               "Wave4-DiskCache: readCatalogCacheFile reloaded exact entries from disk");
+        tmpCacheFile.deleteFile();
+
+        // 3) Malformed JSON & wrong schemaVersion rejection
+        CatalogCacheEntry bad;
+        check (! deserializeCatalogCacheJson ("", bad),
+               "Wave4-DiskCache: empty JSON rejected");
+        check (! deserializeCatalogCacheJson ("{not valid json!!!", bad),
+               "Wave4-DiskCache: malformed JSON rejected");
+        CatalogCacheEntry wrongVer = src;
+        wrongVer.schemaVersion = 999;
+        check (! deserializeCatalogCacheJson (serializeCatalogCacheJson (wrongVer), bad),
+               "Wave4-DiskCache: mismatched schemaVersion (999) rejected");
+
+        // 4) TTL expiry & SWR soft-revalidate boundary checks
+        const juce::int64 t0 = 1700000000000ll;
+        check (! isCatalogCacheExpired (t0, t0 + kWmpCatalogCacheTtlMs - 1, kWmpCatalogCacheTtlMs),
+               "Wave4-DiskCache: WMP cache NOT expired 1ms before 7-day TTL");
+        check (isCatalogCacheExpired (t0, t0 + kWmpCatalogCacheTtlMs + 1, kWmpCatalogCacheTtlMs),
+               "Wave4-DiskCache: WMP cache expired 1ms after 7-day TTL");
+        check (isCatalogCacheExpired (0, t0, kWmpCatalogCacheTtlMs),
+               "Wave4-DiskCache: zero savedEpochMs treated as expired");
+        check (! shouldRevalidateCatalogCache (t0, t0 + kPlingCatalogSoftRevalidateMs - 1, kPlingCatalogSoftRevalidateMs),
+               "Wave4-DiskCache: Pling cache does NOT soft-revalidate before 6h SWR threshold");
+        check (shouldRevalidateCatalogCache (t0, t0 + kPlingCatalogSoftRevalidateMs + 1, kPlingCatalogSoftRevalidateMs),
+               "Wave4-DiskCache: Pling cache soft-revalidates after 6h SWR threshold");
+
+        // 5) WinampSkinBrowserWindow Refresh button visible & inside bounds at 660x540 min width
+        WinampSkinMuseumClient client;
+        WinampSkinBrowserWindow::Callbacks bcbs;
+        bcbs.initialSkinMaskEnabled = true;
+        auto browser = std::make_unique<WinampSkinBrowserWindow> (
+            client, juce::Rectangle<int> (60, 60, 660, 540), std::move (bcbs));
+        browser->switchToWmpArchiveTabForTest (src.skins);
+        browser->resized();
+        const auto rb = browser->getRefreshButtonBoundsForTest();
+        const auto contentBounds = browser->getContentComponent() != nullptr
+                                       ? browser->getContentComponent()->getLocalBounds()
+                                       : browser->getLocalBounds();
+        check (browser->isRefreshButtonVisibleForTest(),
+               "Wave4-DiskCache: Refresh button is visible on WMP Archive online tab");
+        check (! rb.isEmpty() && rb.getWidth() >= 50 && rb.getHeight() >= 18
+               && contentBounds.contains (rb),
+               "Wave4-DiskCache: Refresh button fits cleanly inside 660x540 min-width Skin Store");
+        browser->closeButtonPressed();
+        browser.reset();
+    }
+
+    // ------------------------------------------------------------------------
+    // Part B: Plus! Plasma Ball PlayState_onchange -> controls.play() Non-Restart
+    //         + Classic live-radio play guard + <buttongroup showBackground="true"> (#76, #78)
+    // ------------------------------------------------------------------------
+    {
+        // 1) Pure WinampModule::shouldPlayActionRestartAudio matrix (#78)
+        check (! WinampModule::shouldPlayActionRestartAudio (true,  PlayState::playing),
+               "Wave4-RadioGuard: live radio already playing must NOT restart on Play");
+        check (WinampModule::shouldPlayActionRestartAudio   (true,  PlayState::stopped),
+               "Wave4-RadioGuard: stopped live radio starts on Play");
+        check (WinampModule::shouldPlayActionRestartAudio   (true,  PlayState::paused),
+               "Wave4-RadioGuard: paused live radio resumes on Play");
+        check (WinampModule::shouldPlayActionRestartAudio   (false, PlayState::playing),
+               "Wave4-RadioGuard: local file already playing preserves Classic restart on Play");
+
+        // 2) WMP skin calling player.controls.play() from PlayState_onchange while already playing
+        //    must NOT restart playback, AND <buttongroup showBackground="true"> renders clipped chassis!
+        const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_wave4_plasma_test.wav");
+        tmpWav.deleteFile();
+        {
+            juce::WavAudioFormat wavFmt;
+            if (auto out = tmpWav.createOutputStream())
+            {
+                if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (
+                        wavFmt.createWriterFor (out.get(), 44100.0, 2, 16, {}, 0)))
+                {
+                    out.release();
+                    juce::AudioBuffer<float> buf (2, 44100 * 3); // 3 seconds
+                    buf.clear();
+                    writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+                }
+            }
+        }
+
+        // Synthetic Plasma-Ball-pattern images (40x40):
+        //   bg.png: solid blue (#0044EE)
+        //   mask.png: outer 6px border white (#FFFFFF -> clipped out), inner 28x28 black (#000000 -> kept)
+        //   map.png: white everywhere except small 8x8 #00FF00 button at (16, 16)
+        juce::Image bgImg (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        { juce::Graphics g (bgImg); g.fillAll (juce::Colour (0xFF0044EE)); }
+        juce::Image maskImg (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (maskImg);
+            g.fillAll (juce::Colour (0xFFFFFFFF));
+            g.setColour (juce::Colour (0xFF000000));
+            g.fillRect (6, 6, 28, 28);
+        }
+        juce::Image mapImg (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (mapImg);
+            g.fillAll (juce::Colour (0xFFFFFFFF));
+            g.setColour (juce::Colour (0xFF00FF00));
+            g.fillRect (16, 16, 8, 8);
+        }
+        const auto bgBytes   = makePngBytes (bgImg);
+        const auto maskBytes = makePngBytes (maskImg);
+        const auto mapBytes  = makePngBytes (mapImg);
+
+        const juce::String wms =
+            "<THEME title=\"PlasmaBallSpec\">\n"
+            "  <VIEW id=\"mainView\" width=\"40\" height=\"40\" backgroundColor=\"none\" scriptFile=\"p.js\">\n"
+            "    <PLAYER PlayState_onchange=\"OnPlayStateChange();\"/>\n"
+            "    <BUTTONGROUP id=\"mainBtns\" left=\"0\" top=\"0\" width=\"40\" height=\"40\"\n"
+            "                 image=\"bg.png\" mappingImage=\"map.png\"\n"
+            "                 clippingImage=\"mask.png\" clippingColor=\"auto\" showBackground=\"true\">\n"
+            "      <BUTTONELEMENT id=\"b1\" mappingColor=\"#00FF00\" onClick=\"btnClicks = btnClicks + 1;\"/>\n"
+            "    </BUTTONGROUP>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        const juce::String js =
+            "var onPlayCalls = 0;\n"
+            "var btnClicks = 0;\n"
+            "function OnPlayStateChange() {\n"
+            "  if (player.playState == psPlaying) { onPlayCalls = onPlayCalls + 1; player.controls.play(); }\n"
+            "}\n";
+
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "p.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (js.toRawUTF8(),  js.getNumBytesAsUTF8(),  true), 0, "p.js",  juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (bgBytes,   true), 0, "bg.png",   juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (maskBytes, true), 0, "mask.png", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (mapBytes,  true), 0, "map.png",  juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "Wave4-PlasmaBall: synthetic .wmz built");
+        }
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "PlasmaBallSpec", "mem://w4plasma", nullptr);
+        check (skin != nullptr, "Wave4-PlasmaBall: WmpSkin loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            eng.setVolume (0.0f);
+            eng.addFiles ({ tmpWav });
+            eng.play();
+            eng.setPositionSec (1.5);
+            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                   "Wave4-PlasmaBall: local WAV engine playing at >= 1.2s before WmpSkinRuntime attach");
+
+            WmpSkinRuntime rt (skin, eng, {});
+            rt.tick (0.05); // triggers PlayState_onchange -> OnPlayStateChange() -> player.controls.play()!
+            check ((int) rt.evaluateScriptForTest ("onPlayCalls") >= 1,
+                   "Wave4-PlasmaBall: PlayState_onchange fired OnPlayStateChange()");
+            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                   "Wave4-PlasmaBall: player.controls.play() from PlayState_onchange did NOT restart active playback");
+
+            rt.invokeScriptForTest ("player.controls.play();");
+            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                   "Wave4-PlasmaBall: direct JS player.controls.play() while playing is a no-op (no restart)");
+
+            // Verify <buttongroup showBackground="true"> renders clipped chassis outside mapped button
+            std::array<float, 19> bars {}, peaks {};
+            juce::Image fb (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb);
+                rt.paint (g, 1.0f, bars, peaks);
+            }
+            const auto cornerPx  = fb.getPixelAt (2, 2);   // clipped out by mask.png #FFFFFF
+            const auto chassisPx = fb.getPixelAt (10, 10); // inside mask, outside #00FF00 button
+            check (cornerPx.getAlpha() == 0,
+                   "Wave4-PlasmaBall: <buttongroup showBackground=true> clips #FFFFFF mask corners cleanly");
+            check (chassisPx.getAlpha() == 255 && chassisPx.getBlue() > 200 && chassisPx.getRed() < 40,
+                   "Wave4-PlasmaBall: <buttongroup showBackground=true> renders clipped blue base image outside mapped buttons");
+            check (! rt.hitTestPixel ({ 2, 2 }, 1.0f) && rt.hitTestPixel ({ 10, 10 }, 1.0f),
+                   "Wave4-PlasmaBall: <buttongroup showBackground=true> hit-tests opaque chassis and ignores clipped corners");
+            eng.stop();
+        }
+        tmpWav.deleteFile();
+    }
+
+    // ------------------------------------------------------------------------
+    // Part C: Blocked External URL Y2K Toast on WinampModule (#76, #78)
+    // ------------------------------------------------------------------------
+    {
+        // 1) Pure toast alpha curve & bounds clamp
+        check (WinampModule::computeStatusToastAlpha (-0.1) == 0.0f
+               && WinampModule::computeStatusToastAlpha (0.0) == 1.0f
+               && WinampModule::computeStatusToastAlpha (1.5) == 1.0f
+               && WinampModule::computeStatusToastAlpha (2.6) == 0.0f,
+               "Wave4-Toast: computeStatusToastAlpha exact full-hold and end boundaries");
+        const float midFade = WinampModule::computeStatusToastAlpha (2.375);
+        check (midFade > 0.25f && midFade < 0.75f,
+               "Wave4-Toast: computeStatusToastAlpha linearly fades over final 0.45s");
+        const auto tb = WinampModule::computeStatusToastBounds ({ 0, 0, 275, 348 }, 160, 1.0f);
+        check (! tb.isEmpty() && juce::Rectangle<int> (0, 0, 275, 348).contains (tb),
+               "Wave4-Toast: computeStatusToastBounds fits cleanly inside host bounds");
+
+        // 2) Live WinampModule toast trigger, paint, dismiss, & end-to-end WMP click wiring
+        WinampModule mod;
+        mod.setScalePresetIndex (0, false);
+        mod.triggerExternalUrlBlockedForTest ("http://go.microsoft.com/fwlink/?linkid=10561");
+        check (mod.isStatusToastVisibleForTest()
+               && mod.getStatusToastTextForTest() == y2k::tr ("External website launch blocked")
+               && mod.getLastBlockedUrlForTest() == "http://go.microsoft.com/fwlink/?linkid=10561"
+               && mod.getBlockedUrlToastCountForTest() == 1
+               && ! mod.getStatusToastBoundsForTest().isEmpty(),
+               "Wave4-Toast: triggerExternalUrlBlockedForTest activates localized Y2K toast with valid bounds");
+        {
+            juce::Image snap (juce::Image::ARGB, juce::jmax (1, mod.getWidth()), juce::jmax (1, mod.getHeight()),
+                              true, juce::SoftwareImageType());
+            juce::Graphics g (snap);
+            mod.paintEntireComponent (g, false);
+            check (snap.isValid(), "Wave4-Toast: WinampModule paints active Y2K blocked-URL toast cleanly");
+        }
+        mod.dismissStatusToastForTest();
+        check (! mod.isStatusToastVisibleForTest(),
+               "Wave4-Toast: dismissStatusToastForTest clears toast immediately");
+
+        // 3) End-to-end WMP button click -> WmpSkinRuntime::onExternalUrlBlocked -> WinampModule toast!
+        const juce::String wms =
+            "<THEME title=\"ToastClickSpec\">\n"
+            "  <VIEW id=\"mainView\" width=\"120\" height=\"60\" backgroundColor=\"#223344\">\n"
+            "    <BUTTON id=\"promoBtn\" left=\"10\" top=\"10\" width=\"30\" height=\"30\"\n"
+            "            onClick=\"jscript:player.launchURL('https://example.invalid/promo')\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        const auto tmpToastWmz = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                     .getChildFile ("y2k_wave4_toast_click_test.wmz");
+        tmpToastWmz.deleteFile();
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "t.wms", juce::Time::getCurrentTime());
+            if (auto os = tmpToastWmz.createOutputStream())
+                zb.writeToStream (*os, nullptr);
+        }
+        check (mod.applySkinFileForTest (tmpToastWmz, "ToastClickSpec") && mod.isUsingWmpFreeformSkin(),
+               "Wave4-Toast: loaded WMP promo-link test skin into WinampModule");
+        driveMouseClick (mod, { 25, 25 });
+        check (mod.isStatusToastVisibleForTest()
+               && mod.getLastBlockedUrlForTest() == "https://example.invalid/promo"
+               && mod.getBlockedUrlToastCountForTest() == 2,
+               "Wave4-Toast: clicking WMP launchURL button fires onExternalUrlBlocked and displays Winamp toast");
+        mod.resetToBuiltInSkinForTest();
+        tmpToastWmz.deleteFile();
+    }
+
+    // ------------------------------------------------------------------------
+    // Part D: Plus! Professional Hybrid 32-bit RGBA PNG clippingColor="#FF00FF"
+    //         + Native alpha==0 Oval Window Hole over zIndex="-1" <EFFECTS> (#76)
+    // ------------------------------------------------------------------------
+    {
+        juce::Image visMask (juce::Image::ARGB, 60, 40, true, juce::SoftwareImageType());
+        {
+            juce::Image::BitmapData bd (visMask, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < 40; ++y)
+            {
+                for (int x = 0; x < 60; ++x)
+                {
+                    if (x < 10 || x >= 50 || y < 6 || y >= 34)
+                        bd.setPixelColour (x, y, juce::Colour (0xFFFF00FF)); // opaque magenta corners -> clipped out!
+                    else if (x < 14 || x >= 46 || y < 10 || y >= 30)
+                        bd.setPixelColour (x, y, juce::Colour (0xFF90A070)); // opaque olive oval rim
+                    else
+                        bd.setPixelColour (x, y, juce::Colour (0x00FFFFFF)); // native PNG alpha==0 glass cutout!
+                }
+            }
+        }
+        const auto maskPng = makePngBytes (visMask);
+        const juce::String wms =
+            "<THEME title=\"PlusProVisSpec\">\n"
+            "  <VIEW id=\"mainView\" width=\"60\" height=\"40\" backgroundColor=\"none\">\n"
+            "    <SUBVIEW id=\"visMask\" zIndex=\"5\" left=\"0\" top=\"0\" backgroundImage=\"vis_mask.png\"\n"
+            "             clippingColor=\"#FF00FF\" passThrough=\"true\" alphaBlend=\"255\">\n"
+            "      <EFFECTS id=\"visEffects\" zIndex=\"-1\" left=\"0\" top=\"0\"\n"
+            "               width=\"jscript:visMask.width\" height=\"jscript:visMask.height\"\n"
+            "               windowed=\"false\" visible=\"true\" clippingColor=\"#FFFFFF\"/>\n"
+            "    </SUBVIEW>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "v.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (maskPng, true), 0, "vis_mask.png", juce::Time::getCurrentTime());
+            check (zb.writeToStream (zos, nullptr), "Wave4-PlusProVis: synthetic RGBA-PNG vis_mask .wmz built");
+        }
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "PlusProVisSpec", "mem://w4vis", nullptr);
+        check (skin != nullptr, "Wave4-PlusProVis: WmpSkin loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            std::array<float, 19> liveBars {}, livePeaks {};
+            liveBars.fill (0.85f);
+            livePeaks.fill (0.95f);
+
+            juce::Image fb (juce::Image::ARGB, 60, 40, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fb);
+                rt.paint (g, 1.0f, liveBars, livePeaks);
+            }
+            const auto cornerPx = fb.getPixelAt (2, 2);
+            const auto rimPx    = fb.getPixelAt (11, 20);
+            check (cornerPx.getAlpha() == 0,
+                   "Wave4-PlusProVis: #FF00FF outer corner cleanly clipped out (alpha==0)");
+            check (rimPx.getAlpha() == 255 && rimPx.getGreen() > 140 && rimPx.getBlue() < 130,
+                   "Wave4-PlusProVis: opaque olive oval bezel rim renders cleanly over <effects> edge");
+
+            int opaqueCenterPx = 0;
+            int brightVisBarPx = 0;
+            for (int y = 12; y < 28; ++y)
+            {
+                for (int x = 16; x < 44; ++x)
+                {
+                    const auto p = fb.getPixelAt (x, y);
+                    if (p.getAlpha() > 240)
+                        ++opaqueCenterPx;
+                    if (p.getAlpha() > 240 && (p.getRed() > 100 || p.getGreen() > 100 || p.getBlue() > 100))
+                        ++brightVisBarPx;
+                }
+            }
+            check (opaqueCenterPx == (44 - 16) * (28 - 12),
+                   "Wave4-PlusProVis: native PNG alpha==0 center oval window preserves 100% of <effects> pixels");
+            check (brightVisBarPx > 40,
+                   "Wave4-PlusProVis: live spectrum visualization bars visibly render inside center oval window");
+
+            // Also verify alphaBlend < 255 fades <effects> smoothly (e.g. paused alphaBlend=100)
+            rt.invokeScriptForTest ("visMask.alphaBlend = 100;");
+            juce::Image fbDim (juce::Image::ARGB, 60, 40, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fbDim);
+                rt.paint (g, 1.0f, liveBars, livePeaks);
+            }
+            const auto dimCenter = fbDim.getPixelAt (30, 20);
+            check (dimCenter.getAlpha() >= 50 && dimCenter.getAlpha() <= 150,
+                   "Wave4-PlusProVis: visMask.alphaBlend=100 smoothly dims <effects> alpha");
+        }
+    }
+}
+
+void testWave5ParityFixesAndStressRegressions()
+{
+    using namespace y2k::winamp;
+
+    auto makePngBytes = [] (const juce::Image& img) -> juce::MemoryBlock
+    {
+        juce::MemoryBlock mb;
+        juce::MemoryOutputStream mos (mb, false);
+        juce::PNGImageFormat png;
+        png.writeImageToStream (img, mos);
+        return mb;
+    };
+
+    auto makeSolidImg = [] (int w, int h, juce::Colour col) -> juce::Image
+    {
+        juce::Image im (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        juce::Graphics g (im);
+        g.fillAll (col);
+        return im;
+    };
+
+    // ------------------------------------------------------------------------
+    // Part A: Classic Winamp 2.x / Webamp Parity Helpers & Shortcuts (#89)
+    // ------------------------------------------------------------------------
+    {
+        // 1) computeClassicClutterbarSrcRect: normal vs pressed O/A/I/D/V + short-sheet guard
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::none,     344, 87) == juce::Rectangle<int> (304, 0,  8, 43),
+               "Wave5-Clutterbar: unpressed returns (304,0,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterO, 344, 87) == juce::Rectangle<int> (304, 44, 8, 43),
+               "Wave5-Clutterbar: pressed O returns (304,44,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterA, 344, 87) == juce::Rectangle<int> (312, 44, 8, 43),
+               "Wave5-Clutterbar: pressed A returns (312,44,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterI, 344, 87) == juce::Rectangle<int> (320, 44, 8, 43),
+               "Wave5-Clutterbar: pressed I returns (320,44,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterD, 344, 87) == juce::Rectangle<int> (328, 44, 8, 43),
+               "Wave5-Clutterbar: pressed D returns (328,44,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterV, 344, 87) == juce::Rectangle<int> (336, 44, 8, 43),
+               "Wave5-Clutterbar: pressed V returns (336,44,8x43)");
+        check (WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterO, 344, 58) == juce::Rectangle<int> (304, 0,  8, 43)
+               && WinampModule::computeClassicClutterbarSrcRect (HitZone::clutterV, 320, 87) == juce::Rectangle<int> (304, 0,  8, 43),
+               "Wave5-Clutterbar: short/narrow titlebar.bmp gracefully falls back to (304,0,8x43)");
+
+        // 2) computeClassicPlayPausWorkLedSrcRect: green playing, red buffering, empty stopped/narrow
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::playing, RadioStreamStatus::idle,       42) == juce::Rectangle<int> (36, 0, 3, 9),
+               "Wave5-WorkLed: playing (idle radio) returns green work LED (36,0,3x9)");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::playing, RadioStreamStatus::playing,    42) == juce::Rectangle<int> (36, 0, 3, 9),
+               "Wave5-WorkLed: playing (active radio) returns green work LED (36,0,3x9)");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::playing, RadioStreamStatus::connecting, 42) == juce::Rectangle<int> (39, 0, 3, 9),
+               "Wave5-WorkLed: connecting radio returns red work LED (39,0,3x9)");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::playing, RadioStreamStatus::buffering,  42) == juce::Rectangle<int> (39, 0, 3, 9),
+               "Wave5-WorkLed: buffering radio returns red work LED (39,0,3x9)");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::stopped, RadioStreamStatus::buffering,  42).isEmpty(),
+               "Wave5-WorkLed: stopped returns empty rect");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::paused,  RadioStreamStatus::idle,       42).isEmpty(),
+               "Wave5-WorkLed: paused returns empty rect");
+        check (WinampModule::computeClassicPlayPausWorkLedSrcRect (PlayState::playing, RadioStreamStatus::idle,       36).isEmpty(),
+               "Wave5-WorkLed: playpaus.bmp width < 39 returns empty rect");
+
+        // 3) sampleEqGraphSplineColor: samples (115, 294+row) when contrasting, else falls back to visColors
+        const auto defaultVis = parseVisColorText ({});
+        juce::Image customEq (juce::Image::ARGB, 275, 315, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (customEq);
+            g.fillAll (juce::Colour (0xFF0A0A0A)); // dark bg at (56, 303)
+            for (int r = 0; r < 19; ++r)
+            {
+                g.setColour (juce::Colour::fromRGB ((uint8_t) (240 - r * 10), (uint8_t) (20 + r * 10), (uint8_t) 64));
+                g.fillRect (115, 294 + r, 1, 1);
+            }
+        }
+        const auto cTop = WinampModule::sampleEqGraphSplineColor (customEq, defaultVis, 0, true);
+        const auto cBot = WinampModule::sampleEqGraphSplineColor (customEq, defaultVis, 18, true);
+        check (cTop == juce::Colour::fromRGB (240, 20, 64) && cBot == juce::Colour::fromRGB (60, 200, 64),
+               "Wave5-EqSpline: samples eqmain.bmp (115, 294+row) accurately when EQ enabled");
+        check (WinampModule::sampleEqGraphSplineColor (customEq, defaultVis, 5, false) == defaultVis[1].brighter (0.4f),
+               "Wave5-EqSpline: returns dimmed visColors[1] when EQ disabled");
+        check (WinampModule::sampleEqGraphSplineColor (juce::Image(), defaultVis, 0, true) == defaultVis[2]
+               && WinampModule::sampleEqGraphSplineColor (juce::Image(), defaultVis, 18, true) == defaultVis[17],
+               "Wave5-EqSpline: falls back to visColors[2..17] when eqmain.bmp missing");
+        const auto flatEq = makeSolidImg (275, 315, juce::Colour (0xFF101010));
+        check (WinampModule::sampleEqGraphSplineColor (flatEq, defaultVis, 0, true) == defaultVis[2],
+               "Wave5-EqSpline: zero-contrast eqmain.bmp strip falls back cleanly to visColors");
+
+        // 4) Classic keyboard shortcuts S (Shuffle) & R (Repeat)
+        WinampModule mod;
+        const bool shuf0 = mod.getAudioEngineForTest().isShuffle();
+        const bool rep0  = mod.getAudioEngineForTest().isRepeat();
+        check (mod.keyPressed (juce::KeyPress ('s', juce::ModifierKeys(), 's'))
+               && mod.getAudioEngineForTest().isShuffle() == ! shuf0,
+               "Wave5-Keys: pressing S toggles Shuffle");
+        check (mod.keyPressed (juce::KeyPress ('s', juce::ModifierKeys(), 's'))
+               && mod.getAudioEngineForTest().isShuffle() == shuf0,
+               "Wave5-Keys: pressing S again restores Shuffle");
+        check (mod.keyPressed (juce::KeyPress ('r', juce::ModifierKeys(), 'r'))
+               && mod.getAudioEngineForTest().isRepeat() == ! rep0,
+               "Wave5-Keys: pressing R toggles Repeat");
+        check (mod.keyPressed (juce::KeyPress ('r', juce::ModifierKeys(), 'r'))
+               && mod.getAudioEngineForTest().isRepeat() == rep0,
+               "Wave5-Keys: pressing R again restores Repeat");
+        check (! mod.keyPressed (juce::KeyPress ('s', juce::ModifierKeys::ctrlModifier, 's'))
+               && mod.getAudioEngineForTest().isShuffle() == shuf0,
+               "Wave5-Keys: Ctrl+S is never hijacked by WinampModule");
+    }
+
+    // ------------------------------------------------------------------------
+    // Part B: WMP <THEME currentViewID>, 3-Stage Clipping, & #FF00FF Default (#90)
+    // ------------------------------------------------------------------------
+    {
+        // B1: <THEME currentViewID="secondView"> selects secondView over first <view> (-Basic- Deluxe pattern)
+        const juce::String wms =
+            "<THEME title=\"CurrentViewSpec\" currentViewID=\"secondView\">\n"
+            "  <VIEW id=\"firstPreview\" width=\"300\" height=\"200\" backgroundColor=\"#FF0000\"/>\n"
+            "  <VIEW id=\"secondView\" width=\"120\" height=\"60\" backgroundColor=\"#112233\"/>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "cv.wms", juce::Time::getCurrentTime());
+            zb.writeToStream (zos, nullptr);
+        }
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "CurrentViewSpec", "mem://w5cv", nullptr);
+        check (skin != nullptr, "Wave5-CurrentViewID: synthetic .wmz loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            check (rt.getActiveViewId().equalsIgnoreCase ("secondView") && rt.getLogicalSize() == juce::Point<int> (120, 60),
+                   "Wave5-CurrentViewID: opens <THEME currentViewID> (secondView 120x60) instead of first <view>");
+        }
+    }
+
+    {
+        // B2: 3-stage clippingColor / clippingImage (Hexagon white-corner clip + Gorillaz solid-key front subview + US Navy clippingImage-only + Cerulean eye hole)
+        juce::Image hexImg (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (hexImg);
+            g.fillAll (juce::Colour (0xFFFFFFFF)); // outer corners = #FFFFFF clippingColor
+            g.setColour (juce::Colour (0xFF3366CC));
+            g.fillRect (8, 8, 24, 24);             // blue hex body
+            g.setColour (juce::Colour (0xFF00004F));
+            g.fillRect (14, 14, 12, 12);           // inner button transparency hole
+        }
+        juce::Image maskImg (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (maskImg);
+            g.fillAll (juce::Colour (0xFF000000)); // clipped out
+            g.setColour (juce::Colour (0xFFFFFFFF));
+            g.fillRect (10, 10, 20, 20);           // kept window
+        }
+        juce::Image solidKeyImg = makeSolidImg (40, 40, juce::Colour (0xFF33CC66));
+        juce::Image cerFace (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (cerFace);
+            g.fillAll (juce::Colour (0xFFFF0000)); // outer #FF0000 clippingColor
+            g.setColour (juce::Colour (0xFF446699));
+            g.fillRect (6, 6, 28, 28);             // blue face
+            g.setColour (juce::Colour (0xFFFF00FF));
+            g.fillRect (14, 14, 12, 12);           // #FF00FF eye socket transparency hole
+        }
+
+        const auto hexPng  = makePngBytes (hexImg);
+        const auto maskPng = makePngBytes (maskImg);
+        const auto keyPng  = makePngBytes (solidKeyImg);
+        const auto cerPng  = makePngBytes (cerFace);
+
+        std::array<float, 19> liveBars {}, livePeaks {};
+        liveBars.fill (0.85f);
+        livePeaks.fill (0.95f);
+
+        // Hexagon pattern
+        {
+            const juce::String wms =
+                "<THEME title=\"HexSpec\">\n"
+                "  <VIEW id=\"main\" width=\"40\" height=\"40\" backgroundColor=\"none\" backgroundImage=\"hex.png\" clippingColor=\"#FFFFFF\">\n"
+                "    <EFFECTS id=\"vis\" zIndex=\"1\" left=\"10\" top=\"10\" width=\"20\" height=\"20\" windowed=\"false\"/>\n"
+                "    <BUTTON id=\"overlay\" zIndex=\"2\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" image=\"hex.png\" transparencyColor=\"#00004F\" enabled=\"false\"/>\n"
+                "  </VIEW>\n"
+                "</THEME>\n";
+            juce::MemoryOutputStream zos;
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "h.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (hexPng, true), 0, "hex.png", juce::Time::getCurrentTime());
+            zb.writeToStream (zos, nullptr);
+            auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "HexSpec", "mem://w5hex", nullptr);
+            check (skin != nullptr, "Wave5-ClipHex: loaded");
+            if (skin != nullptr)
+            {
+                WinampAudioEngine eng;
+                WmpSkinRuntime rt (skin, eng, {});
+                juce::Image fb (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+                { juce::Graphics g (fb); rt.paint (g, 1.0f, liveBars, livePeaks); }
+                check (fb.getPixelAt (2, 2).getAlpha() == 0,
+                       "Wave5-ClipHex: #FFFFFF outer box from front <button> cleanly clipped out (alpha==0)");
+                check (fb.getPixelAt (10, 10).getAlpha() == 255 && fb.getPixelAt (10, 10).getBlue() > 180,
+                       "Wave5-ClipHex: blue hex body inside region remains 100% opaque");
+                check (fb.getPixelAt (20, 20).getAlpha() == 255,
+                       "Wave5-ClipHex: <effects> shows cleanly through #00004F button transparency cutout");
+            }
+        }
+
+        // Gorillaz / Nexus3 solid-key front subview non-regression
+        {
+            const juce::String wms =
+                "<THEME title=\"GorillazSpec\">\n"
+                "  <VIEW id=\"noodle\" width=\"40\" height=\"40\" backgroundImage=\"key.png\" clippingColor=\"#33CC66\">\n"
+                "    <SUBVIEW id=\"head\" left=\"10\" top=\"10\" width=\"20\" height=\"20\" backgroundColor=\"#FF8800\" zIndex=\"10\"/>\n"
+                "  </VIEW>\n"
+                "</THEME>\n";
+            juce::MemoryOutputStream zos;
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "g.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (keyPng, true), 0, "key.png", juce::Time::getCurrentTime());
+            zb.writeToStream (zos, nullptr);
+            auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "GorillazSpec", "mem://w5gor", nullptr);
+            if (skin != nullptr)
+            {
+                WinampAudioEngine eng;
+                WmpSkinRuntime rt (skin, eng, {});
+                juce::Image fb (juce::Image::ARGB, 40, 40, true, juce::SoftwareImageType());
+                { juce::Graphics g (fb); rt.paint (g, 1.0f, liveBars, livePeaks); }
+                check (fb.getPixelAt (2, 2).getAlpha() == 0,
+                       "Wave5-ClipGorillaz: outer #33CC66 view key stays transparent");
+                const auto mid = fb.getPixelAt (20, 20);
+                check (mid.getAlpha() == 255 && mid.getRed() > 220 && mid.getGreen() > 100 && mid.getBlue() < 30,
+                       "Wave5-ClipGorillaz: front <subview> over 100% clippingColor bg stays 100% opaque");
+            }
+        }
+
+        // US Navy clippingImage-only subview (empty backgroundImage) + Cerulean #FF0000 clip / #FF00FF eye hole
+        {
+            const juce::String wms =
+                "<THEME title=\"ClipImgAndCeruleanSpec\">\n"
+                "  <VIEW id=\"main\" width=\"80\" height=\"40\" backgroundColor=\"none\">\n"
+                "    <SUBVIEW id=\"navyMask\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" backgroundColor=\"#FF2288\" clippingImage=\"mask.png\" clippingColor=\"#000000\"/>\n"
+                "    <SUBVIEW id=\"cerFace\" left=\"40\" top=\"0\" width=\"40\" height=\"40\" backgroundImage=\"cer.png\" clippingColor=\"#FF0000\" transparencyColor=\"#FF00FF\">\n"
+                "      <EFFECTS id=\"eyeVis\" zIndex=\"-1\" left=\"0\" top=\"0\" width=\"40\" height=\"40\" windowed=\"false\"/>\n"
+                "    </SUBVIEW>\n"
+                "  </VIEW>\n"
+                "</THEME>\n";
+            juce::MemoryOutputStream zos;
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "c.wms", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (maskPng, true), 0, "mask.png", juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (cerPng,  true), 0, "cer.png",  juce::Time::getCurrentTime());
+            zb.writeToStream (zos, nullptr);
+            auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "ClipImgSpec", "mem://w5navy", nullptr);
+            if (skin != nullptr)
+            {
+                WinampAudioEngine eng;
+                WmpSkinRuntime rt (skin, eng, {});
+                juce::Image fb (juce::Image::ARGB, 80, 40, true, juce::SoftwareImageType());
+                { juce::Graphics g (fb); rt.paint (g, 1.0f, liveBars, livePeaks); }
+                check (fb.getPixelAt (2, 2).getAlpha() == 0
+                       && fb.getPixelAt (20, 20).getAlpha() == 255 && fb.getPixelAt (20, 20).getRed() > 220,
+                       "Wave5-ClipUSNavy: clippingImage masks empty-backgroundImage subview cleanly");
+                check (fb.getPixelAt (42, 2).getAlpha() == 0
+                       && fb.getPixelAt (60, 20).getAlpha() == 255,
+                       "Wave5-ClipCerulean: #FF0000 silhouette clips behind-bg <effects> while #FF00FF eye hole stays open");
+            }
+        }
+    }
+
+    {
+        // B3: Windowless backgroundColor="none" #FF00FF chroma-key default vs explicit transparencyColor="none"
+        juce::Image magBtn (juce::Image::ARGB, 20, 20, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (magBtn);
+            g.fillAll (juce::Colour (0xFFFF00FF)); // pure magenta corners
+            g.setColour (juce::Colour (0xFF22CC88));
+            g.fillRect (5, 5, 10, 10);             // teal core
+        }
+        const auto magPng = makePngBytes (magBtn);
+        const juce::String wms =
+            "<THEME title=\"MagentaDefaultSpec\">\n"
+            "  <VIEW id=\"main\" width=\"60\" height=\"24\" backgroundColor=\"none\">\n"
+            "    <SUBVIEW id=\"keyed\" left=\"0\" top=\"0\" width=\"10\" height=\"10\" transparencyColor=\"#ff00ff\"/>\n"
+            "    <BUTTON id=\"autoKeyBtn\" left=\"0\"  top=\"0\" width=\"20\" height=\"20\" image=\"mag.png\"/>\n"
+            "    <BUTTON id=\"keepMagBtn\" left=\"30\" top=\"0\" width=\"20\" height=\"20\" image=\"mag.png\" transparencyColor=\"none\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        juce::MemoryOutputStream zos;
+        juce::ZipFile::Builder zb;
+        zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "m.wms", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (magPng, true), 0, "mag.png", juce::Time::getCurrentTime());
+        zb.writeToStream (zos, nullptr);
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "MagentaSpec", "mem://w5mag", nullptr);
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            std::array<float, 19> bars {}, peaks {};
+            juce::Image fb (juce::Image::ARGB, 60, 24, true, juce::SoftwareImageType());
+            { juce::Graphics g (fb); rt.paint (g, 1.0f, bars, peaks); }
+            check (fb.getPixelAt (1, 1).getAlpha() == 0
+                   && fb.getPixelAt (10, 10).getAlpha() == 255 && fb.getPixelAt (10, 10).getGreen() > 180,
+                   "Wave5-MagentaDefault: omits transparencyColor in #FF00FF-keyed bg=none view knocks out pure magenta");
+            const auto kept = fb.getPixelAt (31, 1);
+            check (kept.getAlpha() == 255 && kept.getRed() == 255 && kept.getGreen() == 0 && kept.getBlue() == 255,
+                   "Wave5-MagentaDefault: explicit transparencyColor=\"none\" preserves pure #FF00FF pixels");
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part C: Implicit <wmsBaseName>.js, JScript 5.5 gainLevels(i)=v, NewState,
+    //         PascalCase Host Aliases, Extended SDK APIs, & getJsErrorsForTest (#90)
+    // ------------------------------------------------------------------------
+    {
+        check (resolveWmpResourceString ("res://wmploc/RT_STRING/#3906") == "Turn Graphic Equalizer On"
+               && resolveWmpResourceString ("res://wmploc/RT_STRING/#3909") == "Select Equalizer Preset"
+               && resolveWmpResourceString ("res://wmploc/RT_STRING/#2108").isEmpty(),
+               "Wave5-WmpLoc: new res://wmploc IDs #2108/#3906/#3909 resolve cleanly");
+
+        const juce::String wms =
+            "<THEME title=\"SdkJsParity\">\n"
+            "  <VIEW id=\"mainView\" width=\"100\" height=\"60\" backgroundColor=\"#182030\"\n"
+            "        onLoad=\"OnSkinInit(NewState);\">\n"
+            "    <PLAYER playStateChange=\"OnPs(NewState);\" openStateChange=\"OnOs(NewState);\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+        // Implicitly named skinmain.js (no scriptFile attribute on <VIEW> or <THEME>!)
+        const juce::String js =
+            "var gLoaded = false, gInitState = -1, gLastPs = -1, gLastOs = -1;\n"
+            "var gPascalStatus = '', gPascalTitle = '', gPascalCount = -1;\n"
+            "function OnSkinInit(st) {\n"
+            "    gLoaded = true;\n"
+            "    gInitState = st;\n"
+            "    eq.gainLevels(0) = 6;\n"
+            "    gPascalStatus = Player.status;\n"
+            "    gPascalTitle  = Theme.title;\n"
+            "    gPascalCount  = EQ.presetCount;\n"
+            "    view.focusObjectID = 'playBtn';\n"
+            "    player.fullScreen = true;\n"
+            "    mediacenter.showTitles = false;\n"
+            "    mediacenter.contrastMode = 2;\n"
+            "}\n"
+            "function OnPs(st) { gLastPs = st; }\n"
+            "function OnOs(st) { gLastOs = st; }\n";
+
+        juce::MemoryOutputStream zos;
+        juce::ZipFile::Builder zb;
+        zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "skinmain.wms", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (js.toRawUTF8(),  js.getNumBytesAsUTF8(),  true), 0, "skinmain.js",  juce::Time::getCurrentTime());
+        zb.writeToStream (zos, nullptr);
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "SdkJsParity", "mem://w5js", nullptr);
+        check (skin != nullptr, "Wave5-WmpJs: synthetic implicit-JS .wmz loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            check ((bool) rt.evaluateScriptForTest ("gLoaded"),
+                   "Wave5-WmpJs: implicitly auto-loaded <wmsBaseName>.js when scriptFile omitted");
+            check (std::abs (eng.getEqBandDb (0) - 6.0f) < 0.05f,
+                   "Wave5-WmpJs: JScript 5.5 COM setter `eq.gainLevels(0) = 6` rewrote & applied +6 dB");
+            check ((int) rt.evaluateScriptForTest ("gInitState") == 0
+                   && (int) rt.evaluateScriptForTest ("gLastPs") == 1
+                   && (int) rt.evaluateScriptForTest ("gLastOs") == 0,
+                   "Wave5-WmpJs: implicit NewState parameter populated for onLoad/playStateChange/openStateChange");
+            check (rt.evaluateScriptForTest ("gPascalStatus").toString() == "Ready"
+                   && rt.evaluateScriptForTest ("gPascalTitle").toString() == "SdkJsParity"
+                   && (int) rt.evaluateScriptForTest ("gPascalCount") == 6,
+                   "Wave5-WmpJs: PascalCase host globals (Player, Theme, EQ) resolve cleanly");
+
+            // Test eq.bypass, eq.currentPreset, eq.presetCount, eq.presetTitle(0), view.focusObjectID, player.fullScreen, mediacenter.showTitles/contrastMode
+            rt.invokeScriptForTest ("eq.bypass = true;");
+            check (! eng.isEqEnabled() && (bool) rt.evaluateScriptForTest ("eq.bypass"),
+                   "Wave5-WmpJs: eq.bypass=true disables EQ and reads back true");
+            rt.invokeScriptForTest ("eq.bypass = false; eq.currentPreset = 1;");
+            check (eng.isEqEnabled()
+                   && (int) rt.evaluateScriptForTest ("eq.currentPreset") == 1
+                   && rt.evaluateScriptForTest ("eq.currentPresetTitle").toString() == "Rock"
+                   && (int) rt.evaluateScriptForTest ("eq.presetCount") == 6
+                   && rt.evaluateScriptForTest ("eq.presetTitle(0)").toString() == "Custom",
+                   "Wave5-WmpJs: eq.currentPreset/presetCount/presetTitle(0) work accurately");
+            check (rt.evaluateScriptForTest ("view.focusObjectID").toString() == "playBtn"
+                   && (bool) rt.evaluateScriptForTest ("player.fullScreen") == true
+                   && (bool) rt.evaluateScriptForTest ("mediacenter.showTitles") == false
+                   && (int) rt.evaluateScriptForTest ("mediacenter.contrastMode") == 2,
+                   "Wave5-WmpJs: view.focusObjectID, player.fullScreen, mediacenter.showTitles/contrastMode round-trip");
+            check (rt.getJsErrorsForTest().isEmpty(),
+                   "Wave5-WmpJs: getJsErrorsForTest() reports 0 JS errors on compliant WMP SDK script");
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part D: Classic .wsz / .zip Hardening (BOMs, Even-Odd region.txt,
+    //         Extended text.bmp Glyphs, Depth-1 Nested .zip-in-.zip) (#90)
+    // ------------------------------------------------------------------------
+    {
+        // D1: UTF-8 BOM (0xFEFF) stripping on viscolor / pledit / region + Win32 ALTERNATE even-odd hole + degenerate sub-poly skip
+        const juce::String bom = juce::String::charToString ((juce::juce_wchar) 0xFEFF);
+        const auto vc = parseVisColorText (bom + "10,20,30 // bg\n40,50,60 // grid\n200,10,20 // top\n");
+        check (vc[0] == juce::Colour::fromRGB (10, 20, 30) && vc[2] == juce::Colour::fromRGB (200, 10, 20),
+               "Wave5-WszBom: parseVisColorText strips leading UTF-8 BOM");
+
+        const auto pl = parsePleditText (bom + "[Text]\nNormal=#112233\nCurrent=#445566\nNormalBG=#010203\nSelectedBG=#778899\n");
+        check (pl.normal == juce::Colour (0xFF112233) && pl.current == juce::Colour (0xFF445566),
+               "Wave5-WszBom: parsePleditText strips leading UTF-8 BOM");
+
+        const juce::String holeRegion =
+            bom + "[Normal]\n"
+            "NumPoints=4, 2, 4\n"
+            "PointList=0,0, 100,0, 100,100, 0,100,  5,5, 6,6,  25,25, 75,25, 75,75, 25,75\n";
+        const auto regPath = parseRegionSection (holeRegion, "Normal");
+        check (regPath.contains (10.0f, 10.0f)
+               && ! regPath.contains (50.0f, 50.0f)
+               && ! regPath.contains (120.0f, 10.0f),
+               "Wave5-WszRegion: strips BOM, skips degenerate 2-pt sub-poly, and punches even-odd hole (ALTERNATE winding)");
+
+        // D2: Extended text.bmp glyphs (;, `, {, }, |, ~) map to non-space punctuation cells
+        auto skinText = WinampSkin::createBuiltInDefault();
+        skinText->textBmp = juce::Image (juce::Image::ARGB, 155, 18, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (skinText->textBmp);
+            g.fillAll (juce::Colours::black);
+            auto markCell = [&] (int col, int row, juce::Colour c)
+            {
+                g.setColour (c);
+                g.fillRect (col * 5, row * 6, 5, 6);
+            };
+            markCell (12, 1, juce::Colour (0xFFFF0000)); // : / ;
+            markCell (16, 1, juce::Colour (0xFF00FF00)); // ' / `
+            markCell (22, 1, juce::Colour (0xFF0000FF)); // [ / {
+            markCell (23, 1, juce::Colour (0xFFFFFF00)); // ] / }
+            markCell (20, 1, juce::Colour (0xFF00FFFF)); // \ / |
+            markCell (15, 1, juce::Colour (0xFFFF00FF)); // - / ~
+        }
+        juce::Image txtOut (juce::Image::ARGB, 35, 8, true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (txtOut);
+            g.fillAll (juce::Colours::black);
+            skinText->drawBitmapText (g, ";`{}|~", 0, 0, 6);
+        }
+        check (txtOut.getPixelAt (2,  2) == juce::Colour (0xFFFF0000)
+               && txtOut.getPixelAt (7,  2) == juce::Colour (0xFF00FF00)
+               && txtOut.getPixelAt (12, 2) == juce::Colour (0xFF0000FF)
+               && txtOut.getPixelAt (17, 2) == juce::Colour (0xFFFFFF00)
+               && txtOut.getPixelAt (22, 2) == juce::Colour (0xFF00FFFF)
+               && txtOut.getPixelAt (27, 2) == juce::Colour (0xFFFF00FF),
+               "Wave5-WszTextGlyphs: extended punctuation ;`{}|~ maps to exact Winamp text.bmp cells");
+
+        // D3: Depth-1 nested .zip-in-.zip unwrap + UTF-16LE BOM viscolor.txt inside archive
+        const auto mainPng = makePngBytes (makeSolidImg (275, 116, juce::Colour (0xFF3399CC)));
+        // Build UTF-16LE BOM viscolor.txt
+        juce::MemoryBlock utf16Vis;
+        {
+            const uint8_t bomLe[2] = { 0xFF, 0xFE };
+            utf16Vis.append (bomLe, 2);
+            const char* ascii = "12,34,56\r\n";
+            for (const char* p = ascii; *p != 0; ++p)
+            {
+                const uint8_t ch[2] = { (uint8_t) *p, 0 };
+                utf16Vis.append (ch, 2);
+            }
+        }
+        juce::MemoryOutputStream innerZip;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (mainPng,  true), 0, "main.png",     juce::Time::getCurrentTime());
+            zb.addEntry (new juce::MemoryInputStream (utf16Vis, true), 0, "viscolor.txt", juce::Time::getCurrentTime());
+            zb.writeToStream (innerZip, nullptr);
+        }
+        juce::MemoryOutputStream outerZip;
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (innerZip.getData(), innerZip.getDataSize(), true), 0, "skin_pack/inner.zip", juce::Time::getCurrentTime());
+            zb.writeToStream (outerZip, nullptr);
+        }
+        auto nestedSkin = WinampSkin::loadFromMemory (outerZip.getData(), outerZip.getDataSize(), "NestedZipSkin", "mem://w5nested", nullptr);
+        check (nestedSkin != nullptr && nestedSkin->hasCustomMain
+               && nestedSkin->visColors[0] == juce::Colour::fromRGB (12, 34, 56),
+               "Wave5-WszNestedZip: depth-1 nested .zip-in-.zip unwraps cleanly & decodes UTF-16LE BOM viscolor.txt");
+    }
+}
+
+void runDiagWmzVisualQa (const juce::File& wmzDir, const juce::File& outDir)
+{
+    using namespace y2k::winamp;
+    outDir.createDirectory();
+    juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+
+    auto saveOnCheckerboard = [&] (const juce::Image& fg, const juce::File& dst)
+    {
+        const int pad = 16;
+        juce::Image canvas (juce::Image::ARGB, fg.getWidth() + pad * 2, fg.getHeight() + pad * 2,
+                            true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (canvas);
+            for (int y = 0; y < canvas.getHeight(); y += 12)
+            {
+                for (int x = 0; x < canvas.getWidth(); x += 12)
+                {
+                    const bool odd = (((x / 12) + (y / 12)) & 1) != 0;
+                    g.setColour (odd ? juce::Colour (0xFF202430) : juce::Colour (0xFF2A3040));
+                    g.fillRect (x, y, 12, 12);
+                }
+            }
+            g.drawImageAt (fg, pad, pad);
+        }
+        savePngImage (canvas, dst);
+    };
+
+    struct SampleSpec { const char* file; const char* outName; const char* postJs; };
+    const SampleSpec samples[] = {
+        { "Classic.wmz",                  "wmz_classic.png",            nullptr },
+        { "9SeriesDefault.wmz",           "wmz_9series.png",            nullptr },
+        { "Headspace.wmz",                "wmz_headspace_closed.png",   nullptr },
+        { "Headspace.wmz",                "wmz_headspace_open.png",     "ToggleEqView(); TogglePlView();" },
+        { "Age_of_Mythology_MPXP.wmz",    "wmz_age_of_mythology.png",   nullptr },
+        { "Alienware_Darkstar_WMP11.wmz", "wmz_alienware_darkstar.png", nullptr },
+    };
+
+    std::vector<MuseumSkinInfo> wmpMockCards;
+    std::vector<std::pair<juce::String, juce::Image>> wmpMockThumbs;
+
+    for (const auto& s : samples)
+    {
+        const auto f = wmzDir.getChildFile (s.file);
+        if (! f.existsAsFile())
+            continue;
+
+        WinampModule mod;
+        mod.setScalePresetIndex (0, false); // 1x crisp capture
+        mod.getAudioEngineForTest().addStreamUrl ("https://stream.nightride.fm/nightride.mp3", "Nightride FM - Resonance");
+        mod.getAudioEngineForTest().addStreamUrl ("https://ice1.somafm.com/vaporwaves-128-mp3", "SomaFM - Vaporwaves");
+        const bool ok = mod.applySkinFileForTest (f, formatSkinDisplayName (f.getFileName()));
+        check (ok && mod.isUsingWmpFreeformSkin(),
+               (juce::String ("DiagWMZ loaded ") + s.file).toRawUTF8());
+
+        if (auto* rt = mod.getWmpRuntimeForTest())
+        {
+            for (int i = 0; i < 6; ++i)
+                rt->tick (0.05);
+            if (s.postJs != nullptr)
+            {
+                rt->invokeScriptForTest (s.postJs);
+                for (int i = 0; i < 30; ++i)
+                    rt->tick (0.04);
+            }
+
+            std::printf ("DIAG_WMZ %-30s -> size=%dx%d views=%d active=%s\n",
+                         s.outName, mod.getWidth(), mod.getHeight(),
+                         rt->getVisibleViewCount(), rt->getActiveViewId().toRawUTF8());
+
+            juce::Image fg (juce::Image::ARGB, juce::jmax (1, mod.getWidth()), juce::jmax (1, mod.getHeight()),
+                            true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fg);
+                mod.paintEntireComponent (g, false);
+            }
+            saveOnCheckerboard (fg, outDir.getChildFile (s.outName));
+
+            if (s.postJs == nullptr)
+            {
+                MuseumSkinInfo card;
+                card.md5           = juce::String (s.outName);
+                card.filename      = s.file;
+                card.displayName   = formatSkinDisplayName (s.file);
+                card.isWmpFreeform = true;
+                wmpMockCards.push_back (card);
+                wmpMockThumbs.push_back ({ card.md5, fg });
+            }
+        }
+    }
+
+    // Render upgraded 3-tab Online Skin Store screenshots (WMP Freeform tab + Shaped Only Winamp tab)
+    auto renderStore = [&] (const char* lang, PinkXP::SkinId skin, PinkXP::ThemeId theme,
+                            bool wmpTab, const juce::String& fileName)
+    {
+        y2k::i18n::setLanguage (lang);
+        PinkXP::applySkin (skin);
+        PinkXP::applyTheme (theme);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        WinampSkinMuseumClient skinClient;
+        WinampSkinBrowserWindow::Callbacks scbs;
+        scbs.initialSkinMaskEnabled = true;
+        auto win = std::make_unique<WinampSkinBrowserWindow> (
+            skinClient, juce::Rectangle<int> (80, 80, 960, 680), std::move (scbs));
+        win->setLookAndFeel (&getPinkXPLookAndFeel());
+
+        if (wmpTab)
+        {
+            win->switchToWmpTabForTest (wmpMockCards);
+            for (const auto& kv : wmpMockThumbs)
+                win->setThumbnailForTest (kv.first, kv.second);
+        }
+        else
+        {
+            std::vector<MuseumSkinInfo> shapedCards;
+            for (size_t i = 0; i < wmpMockCards.size(); ++i)
+            {
+                auto c = wmpMockCards[i];
+                c.isWmpFreeform     = false;
+                c.transparentPixels = 8500 + (int) i * 1200;
+                c.filename          = c.displayName.replaceCharacter (' ', '_') + ".wsz";
+                shapedCards.push_back (c);
+            }
+            win->setShapedOnlyForTest (true, shapedCards);
+            for (const auto& kv : wmpMockThumbs)
+                win->setThumbnailForTest (kv.first, kv.second);
+        }
+        win->resized();
+
+        juce::Image shot (juce::Image::ARGB, win->getWidth(), win->getHeight(), true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (shot);
+            win->paintEntireComponent (g, false);
+        }
+        savePngImage (shot, outDir.getChildFile (fileName));
+        win->setLookAndFeel (nullptr);
+        win->closeButtonPressed();
+        win.reset();
+    };
+
+    renderStore ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, true,  "store_wmp_tab_zh_dark.png");
+    renderStore ("zh-CN", PinkXP::SkinId::pinkXP, PinkXP::ThemeId::blackPink, false, "store_shaped_only_zh_dark.png");
+    renderStore ("en",    PinkXP::SkinId::modern, PinkXP::ThemeId::paperGrey, true,  "store_wmp_tab_en_light.png");
+
+    PinkXP::initCustomTypeface (nullptr);
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    PinkXP::releaseTypefaceCache();
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -3218,6 +6428,18 @@ int main (int argc, char** argv)
         return 1;
     }
 
+    if (argc >= 4 && std::string (argv[1]) == "--diag-wmz")
+    {
+        runDiagWmzVisualQa (juce::File (argv[2]), juce::File (argv[3]));
+        if (gFailures == 0)
+        {
+            std::printf ("DIAG_WMZ_OK\n");
+            return 0;
+        }
+        std::fprintf (stderr, "DIAG_WMZ_FAILED: %d\n", gFailures);
+        return 1;
+    }
+
     if (argc >= 3 && std::string (argv[1]) == "--diag-hub")
     {
         testPlaylistHubNonBlockingCloseAndTabs (juce::File (argv[2]));
@@ -3249,6 +6471,18 @@ int main (int argc, char** argv)
     testMediaSourcesAndPlaylistLibrary();
     testRadioBufferingTelemetryAndPersistence();
     testPlaylistHubNonBlockingCloseAndTabs();
+    testFloatingSubDeckDragZeroJitter();
+    testEnhancedWszRegionAndShapedStore();
+    testWmpFreeformSkinEngineAndModuleIntegration();
+    testStandaloneClosePolicyMatrix();
+    testAltDragAllPanelsAndWinampDecks();
+    testSkinStoreConcurrentDownloadBadgesAndFormatter();
+    testWmpSdkSpecFixesAndHeaderSizeProbe();
+    testSkinStore5TabParsersAndRemoteZipRange();
+    testWmpSdkPhase2CatwomanPlusXboxAndPlingZip();
+    testWave3WinampMinimizeMonosterAndWmpSdkFixes();
+    testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis();
+    testWave5ParityFixesAndStressRegressions();
 
     if (qaVisualMode)
     {

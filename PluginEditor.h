@@ -226,7 +226,12 @@ public:
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
+    bool hasActiveWinampModule() const noexcept;
+    bool hasFloatingWinampWindow() const noexcept;
+    bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
+    bool closeWinampFromTray();
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
+    bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
     void setMainWindowTrayState (bool hiddenInTray, bool fullStandby);
 
     // ======================================================
@@ -910,10 +915,13 @@ private:
         void paint (juce::Graphics& g) override;
         void closeButtonPressed() override;
         void resized() override;
+        void minimisationStateChanged (bool isNowMinimised) override;
         juce::BorderSize<int> getBorderThickness() const override;
         juce::Rectangle<int> getSavedBounds() const noexcept { return savedBounds_; }
         ModulePanel& getModulePanel() const noexcept { return module_; }
         void setLayoutLocked(bool locked);
+        bool isIconicOrMinimised() const noexcept;
+        bool tryGetPersistableScreenBounds (juce::Rectangle<int>& outBounds) const noexcept;
 
         void attachHostedModule();
         void detachHostedModule();
@@ -1082,6 +1090,9 @@ private:
     juce::Point<int>                                   dragContLastScreenPos_;
     bool                                               hasPendingPopOutScreenTopLeft_ = false;
     juce::Point<int>                                   pendingPopOutScreenTopLeft_;
+    bool                                               centerNextPopOutOnActiveDisplay_ = false;
+    bool                                               launchingWinampFromTray_ = false;
+    bool                                               closingWinampFromTray_ = false;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
     std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;

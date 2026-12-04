@@ -70,13 +70,17 @@ struct WinampSkin
     bool hasCustomEq       = false; // true iff archive supplied eqmain.bmp/png (false => render HD built-in vector EQ)
     bool hasCustomPlaylist = false; // true iff archive supplied pledit.bmp/png (false => render HD built-in vector Playlist)
     bool hasNumbersMinus   = false; // true if nums_ex.bmp (width >= 108) provided minus sign
-    bool hasMainRegion     = false;
-    bool hasEqRegion       = false;
+    bool hasMainRegion      = false;
+    bool hasMainShadeRegion = false;
+    bool hasEqRegion        = false;
+    bool hasEqShadeRegion   = false;
 
     std::array<juce::Colour, 24> visColors {};
     PlaylistColors               pleditColors {};
     juce::Path                   mainRegionPath;
+    juce::Path                   mainShadeRegionPath;
     juce::Path                   eqRegionPath;
+    juce::Path                   eqShadeRegionPath;
 
     // Draw a sprite slice with nearest-neighbor pixel crispness
     static void blitSprite (juce::Graphics& g,

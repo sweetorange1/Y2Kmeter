@@ -2090,11 +2090,12 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
         const bool isMono   = hasAudio && cur->numChannels == 1;
         const auto litBadge = PinkXP::Craft::readableAccentOn (p.accent, p.body, 4.0f);
 
+        // Canonical Winamp 2.x placement: MONO on the left, STEREO on the right
         g.setFont (makeCompactFont (6.8f, sc, true));
-        g.setColour (isStereo ? litBadge : p.bodyInk.withAlpha (0.34f));
-        g.drawText ("STEREO", rm.rect (206.0f, 41.0f, 35.0f, 12.0f), juce::Justification::centred, false);
         g.setColour (isMono ? litBadge : p.bodyInk.withAlpha (0.34f));
-        g.drawText ("MONO",   rm.rect (242.0f, 41.0f, 26.0f, 12.0f), juce::Justification::centred, false);
+        g.drawText ("MONO",   rm.rect (208.0f, 41.0f, 26.0f, 12.0f), juce::Justification::centred, false);
+        g.setColour (isStereo ? litBadge : p.bodyInk.withAlpha (0.34f));
+        g.drawText ("STEREO", rm.rect (235.0f, 41.0f, 34.0f, 12.0f), juce::Justification::centred, false);
     }
 
     // 7) Volume & Balance Sliders
@@ -2710,9 +2711,11 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& g,
 
         const auto mtRect = rm.rect (rx + 189.0f, (float) (midBottom + 23), 33.0f, 11.0f);
         drawDeckWell (g, mtRect, p.lcdBg, p, sc, true, 1);
-        g.setColour (p.lcdPrimary);
+        bool miniNeg = false;
+        const auto miniTimeStr = formatDisplayTime (state, miniNeg);
+        g.setColour (miniNeg ? p.lcdHot : p.lcdPrimary);
         g.setFont (makeCompactFont (6.8f, sc, true));
-        g.drawText (formatDurationMinSec (state.positionSec), mtRect, juce::Justification::centred, false);
+        g.drawText (miniTimeStr, mtRect, juce::Justification::centred, false);
     }
 
     // Bottom-right diagonal corner resize grip (clean skin-native ridges, ZERO hover wireframe box)

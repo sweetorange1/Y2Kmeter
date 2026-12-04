@@ -7,7 +7,7 @@
 <p align="center"><strong>Y2K 像素复古音频分析仪</strong> — VST3 / AU / Standalone</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.5.7-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-3.5.8-blue" alt="Version">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="License">
 </p>
@@ -39,6 +39,7 @@
 | **电脑状态 / 小工具** | CPU / GPU / 温度 / 内存 / 显存 / 磁盘 / 网络 / 电池监控；计算器 / 屏幕取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签 |
 | **VirtuPet / 拼豆像素画** | 随音频信号互动的像素电子宠物状态机，支持拖入图片生成桌面拼豆贴画 |
 | **Milkdrop 可视化** 🔥 | 基于 **libprojectM 4** 原生 OpenGL 渲染，内置精选 `.milk` 预设、收藏库与 38 种后处理特效 |
+| **Winamp & WMP 播放器（独立版）** | 经典 Winamp 2.x 三联体（`.wsz`/`.zip` + `region.txt` 异形裁切）与 WMP Freeform `.wmz` 自由形态皮肤引擎，内置 5 标签在线皮肤商店、本地缓存、10 段真音频 EQ 与全球网络电台 |
 
 ---
 

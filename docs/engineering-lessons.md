@@ -57,3 +57,21 @@
 - **像素级手调偏移只在"单一字体"前提下成立**：`translate(0, -1)` 这类补偿是按某一套字体调的，换字体/换皮肤就变成新的偏差。跨字体统一走实测字形带（`PinkXP::FontOptics`，见 rendering-gl.md §5）。
 - **"默认皮肤零回归"的做法**：把基准字体（Silkscreen）的现行视觉位置当成 0 点，其它字体向它对齐，而不是给所有字体（含默认）重新定一套绝对值。
 - **内联 GLSL 着色器保持纯 ASCII**：macOS Apple OpenGL 驱动遇 UTF-8 非 ASCII 注释可导致编译失败，所有内联 shader 源码与注释一律用纯 ASCII 编写。
+
+## 8. Winamp / WMP 自由形态皮肤引擎与 5-Tab 皮肤商店（v3.5.8，94 套 `.wmz` + 45–62 套 `.wsz`/`.zip` 实测沉淀）
+
+### 8.1 图像解码、ZIP 懒索引与目录缓存
+- **纯 CPU Windows WIC 解码替代 JUCE 8 Direct2D GPU 阻塞**：Windows 上 `juce::ImageFileFormat::loadFrom` 会隐式拉起 D2D/GPU 导致每张 PNG 阻塞 ~226ms；WMP `.wmz` 与 Pling 多 PNG `.wsz` 一律走纯 CPU Windows WIC 解码直出 `SoftwareImageType`（实测加载从 `13.3s → 13ms`），尺寸上限须放宽至 `16384` 以兼容超宽精灵条（如 `4192×13` 的进度/按钮条）。
+- **懒索引 ZIP + 有界 HTTP `206 Range` 远程预览 + 原子磁盘目录缓存**：加载皮肤包时严禁急切全量解压；`WMP Archive` 无现成缩略图时通过有界 `HTTP 206 Range` 仅拉取远端 `.wmz` 尾部 EOCD / Central Directory / `.wms` 与背景图提取预览；目录解析与卡片 `paint()` / `mouseMove()` 严禁逐项调用 `findChildFiles` 或 `existsAsFile()`（曾造成单次 `WMP Archive` 触发 6,600+ 次 Win32 FS 系统调用），统一走后台线程单趟 `buildLocalSkinIndex()` + 预绑定 `localFile`；在线目录落盘至 `<winampSkinsDir>/catalog_cache/*_v1.json`（互斥锁保护 + `.tmp` 原子替换），配合无闪烁静默 SWR（Stale-While-Revalidate）与手动 `Refresh`。
+
+### 8.2 WMP Freeform `.wmz` SDK 关键陷阱（94/94 实机通过）
+1. **启动视图与资源解析**：优先按 `<THEME currentViewID="...">` 选初始视图再回退首个 `<view>`；遵循官方 SDK 隐式自动加载 `<wmsBaseName>.js`（当未显式声明 `scriptFile` 时）；XML 属性出现重复 `id=` 时保留**首个非空 ID** 且空属性不得覆盖既有非空属性（`Official_Xbox_MP71`）；内置 `res://wmploc/RT_STRING/#NNNN` 完整映射表消除原始资源串 tooltip。
+2. **容器 `zIndex` 与层级合成**：嵌套 `<subview>` 若显式声明 `zIndex < parent.zIndex` 须绘在父背景之下（`Official_Xbox_XP` 表框遮罩）；未蒙版的纯色 `backgroundColor` 须先于 `zIndex < 0` 子元素绘制（`Plus! Professional`）；窗口化 `<playlist>` 提升至无窗口边框贴图之上（`Catwoman`）。
+3. **三阶段 `clippingImage` / `clippingColor` 蒙版规则**：显式 `clippingImage` 裁切整个容器（含 `backgroundImage=""` 空底子视图如 `US Navy`）；仅设 `clippingColor` 的混合 32 位 RGBA PNG（如 `Plus! Professional` `vis_mask_w.png`：四角不透明 `#FF00FF` + 中央椭圆原生 PNG `alpha==0` 透视窗）**只能扣掉不透明且命中 `clippingColor` 的像素（`alpha > 16 && colorMatch`）**，必须保留原生 `alpha==0` 窗口让下层 `zIndex < 0` `<effects>` 透出，并在最终合成后对同时命中 `clipKey` 与原图色键的像素收口（修净 `Hexagon` 实白外框且不伤 `Cerulean`）；无窗口 `backgroundColor="none"` 默认继承精确 `#FF00FF`（`tol=0`）色键（显式 `transparencyColor="none"` 除外）。
+4. **原生增量锚定（Delta-Anchoring）**：视图先按 `minWidth` / `minHeight` 夹紧，子元素按 `designSize + delta` 响应 `stretch` / `right` / `bottom` / `center` 对齐，禁止直接粗暴拉伸至父容器边缘（否则 9-slice 平铺条被涂抹错位）。
+5. **纯 C++ RFC GIF87a/89a 解码**：独立实现完整帧处置（disposal）与调色板，`delayCs <= 1` 钳制至 `20ms` 下限，准确解析 `NETSCAPE2.0` 有限循环 `maxPlays`（单次快门/开场动画播完停在末帧），并驱动悬停按钮 GIF 帧推进。
+6. **QuickJS 运行时加固与安全护栏**：UTF-8 O(N) XML 解析；`openView`/`closeView` 走延迟销毁与快照遍历杜绝 `openViews_` 扩容 UAF；预处理重写 JScript 5.5 COM 索引属性赋值（`obj.gainLevels(i) = v` → `obj.gainLevels(i, v)`）；`parseJsBool` 兼容 `"true"`/`"false"` 字符串；补齐隐式 `NewState` 事件参数与 PascalCase 宿主全局别名（`Player`/`Theme`/`View`/`MediaCenter`/`EQ`/`Event`）；配 50ms 执行超时与 2048 次桥接调用熔断器；**`player.controls.play()` 在已处于 `playing` 态时必须 no-op**（根治 `Plus! Plasma Ball` 在 `PlayState_onchange` 里反复重连导致全球电台无限重新缓冲卡顿）；**彻底移除浏览器外链拉起**，所有 `launchURL`/`openURL` 均拦截，仅在用户直接点击时经 `onExternalUrlBlocked` 弹 Y2K 提示条。
+
+### 8.3 经典 Winamp 2.x / `.wsz` 关键陷阱（45–62 套实机验证）
+- **`monoster.bmp` 源与屏左右互换**：精灵图内 `STEREO` 在左（`x=0, w=29`）、`MONO` 在右（`x=29, w=27`），但经典主界面落点是 **`MONO` 在左 `(212, 41)`、`STEREO` 在右 `(239, 41)`**（内置矢量皮同步对齐）。
+- **文本/区域/精灵细节**：`region.txt` 遵循 Win32 `ALTERNATE` 奇偶环绕（`path.setUsingNonZeroWinding(false)`）并跳过退化子多边形；`viscolor.txt`/`pledit.txt`/`region.txt` 统一剥离 UTF-8/UTF-16LE/BE BOM；EQ 曲线取色优先采样 `eqmain.bmp` `(115, 294, 1×19)` 渐变条并垂直桥接防断点；主栏 Shade 与播放列表右下角小时间须避让皮肤烘焙冒号（仅缺失时补绘）并同步响应剩余时间切换；Pling `.zip` 解包按浅层优先跳过 `__MACOSX/._*` 且支持深度 1 嵌套 `.wsz`/`.zip` 自动拆包。

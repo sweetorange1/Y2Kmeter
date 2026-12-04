@@ -1,14 +1,81 @@
 #include "source/ui/modules/WinampModule.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <algorithm>
 #include <cmath>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
 namespace
 {
+   #if JUCE_WINDOWS
+    bool setWinampHostDwmCloak (juce::Component* top, bool cloak) noexcept
+    {
+        if (top == nullptr)
+            return false;
+        auto* hwnd = reinterpret_cast<HWND> (top->getWindowHandle());
+        if (hwnd == nullptr || ! IsWindow (hwnd))
+            return false;
+
+        using FnDwmSetWindowAttribute = HRESULT (WINAPI*) (HWND, DWORD, LPCVOID, DWORD);
+        static FnDwmSetWindowAttribute fnSetAttr = []() -> FnDwmSetWindowAttribute
+        {
+            HMODULE mod = GetModuleHandleW (L"dwmapi.dll");
+            if (mod == nullptr)
+                mod = LoadLibraryW (L"dwmapi.dll");
+            if (mod == nullptr)
+                return nullptr;
+            return reinterpret_cast<FnDwmSetWindowAttribute> (GetProcAddress (mod, "DwmSetWindowAttribute"));
+        }();
+        if (fnSetAttr == nullptr)
+            return false;
+
+        constexpr DWORD kDwmwaCloak = 13;
+        const BOOL val = cloak ? TRUE : FALSE;
+        return SUCCEEDED (fnSetAttr (hwnd, kDwmwaCloak, &val, sizeof (val)));
+    }
+
+    // Ensure borderless WS_POPUP floating Winamp windows advertise standard minimize & taskbar
+    // support on Windows without introducing any WS_CAPTION / WS_SYSMENU chrome or border.
+    void ensureWin32FloatingWindowMinimizable (juce::Component* top) noexcept
+    {
+        if (top == nullptr)
+            return;
+        auto* hwnd = reinterpret_cast<HWND> (top->getWindowHandle());
+        if (hwnd == nullptr || ! IsWindow (hwnd))
+            return;
+
+        const LONG_PTR style = GetWindowLongPtrW (hwnd, GWL_STYLE);
+        if ((style & WS_MINIMIZEBOX) == 0)
+            SetWindowLongPtrW (hwnd, GWL_STYLE, style | WS_MINIMIZEBOX);
+
+        const LONG_PTR exStyle = GetWindowLongPtrW (hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0 || (exStyle & WS_EX_APPWINDOW) == 0)
+            SetWindowLongPtrW (hwnd, GWL_EXSTYLE, (exStyle & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+    }
+   #else
+    bool setWinampHostDwmCloak (juce::Component*, bool) noexcept { return false; }
+    void ensureWin32FloatingWindowMinimizable (juce::Component*) noexcept {}
+   #endif
+
+    bool isWinampAltKeyDownNow() noexcept
+    {
+       #if JUCE_WINDOWS
+        return (GetAsyncKeyState (VK_MENU) & 0x8000) != 0;
+       #else
+        return juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown();
+       #endif
+    }
+
     juce::String formatDurationMinSec (double seconds)
     {
         if (seconds <= 0.0 || ! std::isfinite (seconds))
@@ -58,6 +125,49 @@ namespace
         // Winamp eqmain.bmp has 28 frames: 0 = -12 dB (bottom), 14 = 0 dB, 27 = +12 dB (top)
         const float norm = juce::jlimit (0.0f, 1.0f, (db + 12.0f) / 24.0f);
         return juce::jlimit (0, 27, (int) std::lround (norm * 27.0f));
+    }
+
+    int rgbL1Distance (juce::Colour a, juce::Colour b) noexcept
+    {
+        return std::abs ((int) a.getRed()   - (int) b.getRed())
+             + std::abs ((int) a.getGreen() - (int) b.getGreen())
+             + std::abs ((int) a.getBlue()  - (int) b.getBlue());
+    }
+
+    // Returns true iff the given sprite slice contains at least two distinct pixel colors
+    // (guards against overlaying blank fallback regions from partial .wsz skins).
+    bool hasDistinctPixelRegion (const juce::Image& img, juce::Rectangle<int> region) noexcept
+    {
+        if (! img.isValid())
+            return false;
+        const auto r = region.getIntersection (img.getBounds());
+        if (r.isEmpty())
+            return false;
+        const auto first = img.getPixelAt (r.getX(), r.getY());
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+            for (int x = r.getX(); x < r.getRight(); ++x)
+                if (rgbL1Distance (img.getPixelAt (x, y), first) > 12)
+                    return true;
+        return false;
+    }
+
+    // Detects whether a Winamp sprite sheet (titlebar.bmp shade bar or pledit.bmp bottom-right
+    // mini time) already bakes a colon at (colonX, dotY1/dotY2) relative to empty well (bgX, bgY).
+    bool hasBakedTimeColon (const juce::Image& sheet,
+                            int bgX, int bgY,
+                            int colonX, int dotY1, int dotY2) noexcept
+    {
+        if (! sheet.isValid())
+            return false;
+        const auto bounds = sheet.getBounds();
+        if (! bounds.contains (bgX, bgY)
+            || ! bounds.contains (colonX, dotY1)
+            || ! bounds.contains (colonX, dotY2))
+            return false;
+
+        const auto bg = sheet.getPixelAt (bgX, bgY);
+        return rgbL1Distance (sheet.getPixelAt (colonX, dotY1), bg) > 30
+            || rgbL1Distance (sheet.getPixelAt (colonX, dotY2), bg) > 30;
     }
 
     // Temporarily lowers top-level AlwaysOnTop while a native OS FileChooser is open
@@ -303,9 +413,11 @@ WinampModule::WinampModule()
 
 WinampModule::~WinampModule()
 {
+    uncloakHostAndDismissOverlay();
     stopTimer();
     saveStickyProfile();
     engine_.onStateChanged = nullptr;
+    wmpRuntime_.reset();
     radioUrlDialog_.reset();
     playlistHub_.reset();
     mediaSourceClient_.reset();
@@ -327,6 +439,71 @@ WinampModule::~WinampModule()
         PinkXP::unsubscribeThemeChanged (themeToken_);
         themeToken_ = -1;
     }
+}
+
+void WinampModule::parentHierarchyChanged()
+{
+    ModulePanel::parentHierarchyChanged();
+
+    if (isFloating())
+    {
+        auto* top = getTopLevelComponent();
+        if (top != nullptr && top != this && top->isOnDesktop())
+            ensureWin32FloatingWindowMinimizable (top);
+    }
+}
+
+void WinampModule::visibilityChanged()
+{
+    if (! isShowing())
+        return;
+
+    // On initial desktop show AND when restoring from taskbar / Dock: ensure the floating Win32
+    // HWND advertises WS_MINIMIZEBOX + WS_EX_APPWINDOW, clear stale press/hover state, ensure host
+    // is uncloaked, reset repaint coalescing, and trigger an immediate crisp frame redraw.
+    pressedZone_ = HitZone::none;
+    pressedDeck_ = DeckId::none;
+    if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+    {
+        if (isFloating() && top->isOnDesktop())
+            ensureWin32FloatingWindowMinimizable (top);
+        if (cloakedHostTop_.getComponent() == top)
+            uncloakHostAndDismissOverlay();
+    }
+
+    resetRepaintCoalescing();
+    updateTimerCadence();
+    repaint();
+}
+
+void WinampModule::minimizeWinampWindow()
+{
+    ++minimizeRequestCount_;
+    uncloakHostAndDismissOverlay();
+    hoveredZone_ = HitZone::none;
+    pressedZone_ = HitZone::none;
+    pressedDeck_ = DeckId::none;
+
+    if (testMinimizeHook_)
+    {
+        auto hook = testMinimizeHook_;
+        hook();
+    }
+
+    auto* top = getTopLevelComponent();
+    const bool hasHost = (top != nullptr && top != this);
+    auto* peer = hasHost ? top->getPeer() : nullptr;
+    const auto action = decideMinimizeAction (hasHost, peer != nullptr, isFloating());
+    if (action == MinimizeTargetAction::none)
+        return;
+
+    if (action == MinimizeTargetAction::minimizeFloatingHostWindow)
+        ensureWin32FloatingWindowMinimizable (top);
+
+    if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
+        rw->setMinimised (true);
+    else if (peer != nullptr)
+        peer->setMinimised (true);
 }
 
 float WinampModule::getRenderScale() const noexcept
@@ -435,7 +612,9 @@ void WinampModule::toggleAllDecksShadeWithUndo()
 
 bool WinampModule::isUsingBuiltInSkin() const noexcept
 {
-    return activeSkinPath_.isEmpty() && (skin_ == nullptr || skin_->sourceId == "builtin");
+    return ! isUsingWmpFreeformSkin()
+        && activeSkinPath_.isEmpty()
+        && (skin_ == nullptr || skin_->sourceId == "builtin");
 }
 
 bool WinampModule::isDeckUsingBuiltInVector (DeckId deck) const noexcept
@@ -454,6 +633,16 @@ bool WinampModule::isDeckUsingBuiltInVector (DeckId deck) const noexcept
 
 juce::Point<int> WinampModule::computeClusterPixelSize() const noexcept
 {
+    if (isUsingWmpFreeformSkin())
+    {
+        const auto u  = wmpRuntime_->getLogicalSize();
+        const float s = getRenderScale();
+        return {
+            juce::jmax (64, (int) std::lround ((double) u.x * (double) s)),
+            juce::jmax (32, (int) std::lround ((double) u.y * (double) s))
+        };
+    }
+
     const auto u  = dockLayout_.getUnionSize();
     const float s = getRenderScale();
     return {
@@ -471,6 +660,12 @@ void WinampModule::syncBackdropMode()
 
 void WinampModule::updateTimerCadence()
 {
+    if (isUsingWmpFreeformSkin())
+    {
+        startTimerHz (30);
+        return;
+    }
+
     const bool playing = (engine_.getPlayState() == y2k::winamp::PlayState::playing);
     const auto rs      = engine_.getRadioStatus();
     const bool radioActive = (rs == y2k::winamp::RadioStreamStatus::connecting
@@ -485,8 +680,9 @@ void WinampModule::updateTimerCadence()
 
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool hasTransient = (now < transientMarqueeUntilSec_);
+    const bool hasToast     = isStatusToastActive (now);
 
-    if (playing || radioActive || barsMoving || hasTransient)
+    if (playing || radioActive || barsMoving || hasTransient || hasToast)
         startTimerHz (30);
     else
         stopTimer();
@@ -547,6 +743,565 @@ void WinampModule::setMarqueeStatus (const juce::String& text, double holdSec)
     repaintFrameContent();
 }
 
+juce::Colour WinampModule::sampleEqGraphSplineColor (const juce::Image& eqmainBmp,
+                                                     const std::array<juce::Colour, 24>& visColors,
+                                                     int row0to18,
+                                                     bool eqEnabled) noexcept
+{
+    if (! eqEnabled)
+        return visColors[1].brighter (0.4f);
+
+    const int row = juce::jlimit (0, 18, row0to18);
+    if (eqmainBmp.isValid() && eqmainBmp.getWidth() >= 116 && eqmainBmp.getHeight() >= 313)
+    {
+        const auto px = eqmainBmp.getPixelAt (115, 294 + row);
+        if (px.getAlpha() > 128)
+        {
+            const auto bg = eqmainBmp.getPixelAt (56, 303);
+            bool anyContrast = false;
+            for (int r = 0; r < 19; ++r)
+            {
+                const auto c = eqmainBmp.getPixelAt (115, 294 + r);
+                if (c.getAlpha() > 128 && rgbL1Distance (c, bg) >= 15)
+                {
+                    anyContrast = true;
+                    break;
+                }
+            }
+            if (anyContrast)
+                return px;
+        }
+    }
+
+    const int ci = juce::jlimit (2, 17, 2 + (row * 15) / 18);
+    return visColors[(size_t) ci];
+}
+
+juce::Rectangle<int> WinampModule::computeStatusToastBounds (juce::Rectangle<int> hostBounds,
+                                                             int desiredTextWidthPx,
+                                                             float renderScale) noexcept
+{
+    if (hostBounds.isEmpty())
+        return {};
+
+    const float sc     = juce::jlimit (1.0f, 3.0f, renderScale);
+    const int   margin = juce::jmax (4, (int) std::lround (8.0f * sc));
+    const int   badgeW = juce::jmax (14, (int) std::lround (16.0f * sc));
+    const int   padX   = juce::jmax (8, (int) std::lround (10.0f * sc));
+    const int   prefH  = juce::jmax (22, (int) std::lround (24.0f * sc));
+    const int   h      = juce::jmin (juce::jmax (14, hostBounds.getHeight() - 4), prefH);
+    const int   maxW   = juce::jmax (40, hostBounds.getWidth() - margin * 2);
+    const int   minW   = juce::jmin (maxW, juce::jmax (96, (int) std::lround (120.0f * sc)));
+    const int   w      = juce::jlimit (minW, maxW, badgeW + padX * 2 + juce::jmax (0, desiredTextWidthPx) + 6);
+    const int   x      = hostBounds.getCentreX() - w / 2;
+
+    int y = hostBounds.getY() + margin;
+    if (hostBounds.getHeight() < h + margin * 2)
+    {
+        y = hostBounds.getCentreY() - h / 2;
+    }
+    else
+    {
+        const int maxTopOffset = juce::jmax (margin, (int) std::lround (14.0f * sc));
+        y = hostBounds.getY() + juce::jlimit (margin, maxTopOffset, hostBounds.getHeight() / 8);
+    }
+
+    return juce::Rectangle<int> (x, y, w, h).getIntersection (hostBounds);
+}
+
+void WinampModule::handleExternalUrlBlocked (const juce::String& url)
+{
+    lastBlockedUrl_ = url.trim();
+    ++blockedUrlToastCount_;
+    setMarqueeStatus ("EXTERNAL LINK BLOCKED", kDefaultStatusToastDurationSec);
+    showStatusToast (y2k::tr ("External website launch blocked"), kDefaultStatusToastDurationSec);
+}
+
+void WinampModule::triggerExternalUrlBlockedForTest (const juce::String& url)
+{
+    handleExternalUrlBlocked (url);
+}
+
+void WinampModule::showStatusToast (const juce::String& text, double durationSec)
+{
+    if (text.isEmpty() || durationSec <= 0.0)
+    {
+        dismissStatusToast();
+        return;
+    }
+
+    statusToastText_        = text;
+    statusToastStartSec_    = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    statusToastDurationSec_ = durationSec;
+    updateTimerCadence();
+    repaint();
+}
+
+void WinampModule::dismissStatusToast()
+{
+    if (statusToastText_.isEmpty() && statusToastStartSec_ <= 0.0)
+        return;
+
+    statusToastText_.clear();
+    statusToastStartSec_ = 0.0;
+    updateTimerCadence();
+    repaint();
+}
+
+bool WinampModule::isStatusToastActive (double nowSec) const noexcept
+{
+    return statusToastText_.isNotEmpty()
+        && statusToastStartSec_ > 0.0
+        && computeStatusToastAlpha (nowSec - statusToastStartSec_, statusToastDurationSec_) > 0.001f;
+}
+
+bool WinampModule::isStatusToastActiveNow() const noexcept
+{
+    return isStatusToastActive (juce::Time::getMillisecondCounterHiRes() * 0.001);
+}
+
+bool WinampModule::isStatusToastVisibleForTest() const noexcept
+{
+    return isStatusToastActiveNow();
+}
+
+juce::String WinampModule::getStatusToastTextForTest() const
+{
+    return isStatusToastActiveNow() ? statusToastText_ : juce::String();
+}
+
+juce::Rectangle<int> WinampModule::computeCurrentStatusToastBounds (juce::Rectangle<int> hostBounds) const
+{
+    if (hostBounds.isEmpty() || statusToastText_.isEmpty())
+        return {};
+
+    const float sc   = getRenderScale();
+    const auto  font = y2k::winamp::WinampVectorRenderer::makeUiTextFont (10.5f, sc, true);
+    const int   tw   = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, statusToastText_));
+    return computeStatusToastBounds (hostBounds, tw, sc);
+}
+
+juce::Rectangle<int> WinampModule::getStatusToastBoundsForTest() const
+{
+    if (! isStatusToastActiveNow())
+        return {};
+    return computeCurrentStatusToastBounds (getLocalBounds());
+}
+
+void WinampModule::paintStatusToast (juce::Graphics& g, juce::Rectangle<int> contentBounds) const
+{
+    if (contentBounds.isEmpty() || statusToastText_.isEmpty() || statusToastStartSec_ <= 0.0)
+        return;
+
+    const double now   = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const float  alpha = computeStatusToastAlpha (now - statusToastStartSec_, statusToastDurationSec_);
+    if (alpha <= 0.001f)
+        return;
+
+    const auto r = computeCurrentStatusToastBounds (contentBounds);
+    if (r.isEmpty())
+        return;
+
+    const float sc     = juce::jlimit (1.0f, 3.0f, getRenderScale());
+    const int   badgeW = juce::jmin (r.getWidth() / 4, juce::jmax (14, (int) std::lround (16.0f * sc)));
+
+    juce::Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (contentBounds);
+
+    // Hard 2px Y2K offset drop shadow (no blur, no gradients, no rounded corners)
+    const auto shadowRect = r.translated (2, 2).getIntersection (contentBounds);
+    if (! shadowRect.isEmpty())
+    {
+        g.setColour (juce::Colour (0xD8000000).withMultipliedAlpha (alpha));
+        g.fillRect (shadowRect);
+    }
+
+    // High-contrast dark retro plaque so toast stays razor-sharp over both light and dark skins
+    g.setColour (juce::Colour (0xF212101B).withMultipliedAlpha (alpha));
+    g.fillRect (r);
+
+    // Left accent warning block with pixel-crisp '!' glyph
+    const auto inner = r.reduced (2);
+    if (! inner.isEmpty())
+    {
+        const juce::Rectangle<int> badgeRect (inner.getX(), inner.getY(),
+                                              juce::jmin (badgeW, inner.getWidth()),
+                                              inner.getHeight());
+        g.setColour (PinkXP::sel.withMultipliedAlpha (alpha));
+        g.fillRect (badgeRect);
+
+        const int cx = badgeRect.getCentreX();
+        const int cy = badgeRect.getCentreY();
+        const int strokeW = juce::jmax (2, (int) std::lround (2.0f * sc));
+        const int stemH   = juce::jmax (5, badgeRect.getHeight() / 2 - 2);
+        const int dotH    = juce::jmax (2, strokeW);
+        const int totalH  = stemH + 2 + dotH;
+        const int topY    = cy - totalH / 2;
+
+        g.setColour (PinkXP::selInk.withMultipliedAlpha (alpha));
+        g.fillRect (cx - strokeW / 2, topY, strokeW, stemH);
+        g.fillRect (cx - strokeW / 2, topY + stemH + 2, strokeW, dotH);
+
+        const auto textArea = inner.withTrimmedLeft (badgeRect.getWidth() + juce::jmax (6, (int) std::lround (7.0f * sc)))
+                                   .withTrimmedRight (juce::jmax (4, (int) std::lround (6.0f * sc)));
+        if (! textArea.isEmpty())
+        {
+            g.setColour (juce::Colours::white.withMultipliedAlpha (alpha));
+            g.setFont (y2k::winamp::WinampVectorRenderer::makeUiTextFont (10.5f, sc, true));
+            g.drawFittedText (statusToastText_, textArea, juce::Justification::centredLeft, 1, 0.72f);
+        }
+    }
+
+    // Hard 2px accent frame
+    g.setColour (PinkXP::sel.withMultipliedAlpha (alpha));
+    g.drawRect (r, 2);
+}
+
+// ============================================================================
+// Floating Sub-Deck Drag Proxy & Atomic Commit Cover
+//   Keeps FloatingModuleWindow 100% frozen (zero SetWindowPos / zero async
+//   OpenGL resize tearing) while dragging EQ / Playlist across magnetic snap
+//   boundaries, then hands off the final committed layout behind an atomic
+//   layered cover so stationary decks never jitter by even a single pixel.
+// ============================================================================
+class WinampModule::SubDeckDragOverlay final : public juce::Component
+{
+public:
+    static constexpr int kSeamPadPx = 2;
+
+    SubDeckDragOverlay (WinampModule& owner,
+                        DeckId singleDeck,
+                        bool fullCluster,
+                        juce::Rectangle<int> screenBounds)
+        : owner_ (owner),
+          singleDeck_ (singleDeck),
+          fullCluster_ (fullCluster)
+    {
+        setOpaque (false);
+        setInterceptsMouseClicks (false, false);
+        setWantsKeyboardFocus (false);
+        setAlwaysOnTop (true);
+        setBounds (screenBounds);
+
+        const int peerFlags = juce::ComponentPeer::windowIsTemporary
+                            | juce::ComponentPeer::windowIgnoresMouseClicks
+                            | juce::ComponentPeer::windowIgnoresKeyPresses
+                            | juce::ComponentPeer::windowIsSemiTransparent;
+        addToDesktop (peerFlags);
+
+       #if JUCE_WINDOWS
+        // Software renderer uses atomic UpdateLayeredWindow (pos + size + ARGB bitmap in 1 syscall)
+        // and avoids JUCE 8 D2D/OpenGL teardown hazards on transient overlay windows.
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #elif JUCE_MAC
+        y2k::maclifecycle::elevateWindowAboveFloating (getWindowHandle());
+       #endif
+
+        setVisible (true);
+        toFront (false);
+        repaint();
+        if (auto* peer = getPeer())
+            peer->performAnyPendingRepaintsNow();
+    }
+
+    ~SubDeckDragOverlay() override
+    {
+        setVisible (false);
+        removeFromDesktop();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (fullCluster_)
+            owner_.paintFullClusterForOverlay (g);
+        else
+            owner_.paintSingleDeckAndSeamsForOverlay (g, singleDeck_, kSeamPadPx);
+    }
+
+private:
+    WinampModule& owner_;
+    DeckId        singleDeck_  = DeckId::none;
+    bool          fullCluster_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SubDeckDragOverlay)
+};
+
+juce::Point<int> WinampModule::computeAnchoredHostTopLeftForTest (juce::Point<int> fixedMainScreenPx) const noexcept
+{
+    const float sc = getRenderScale();
+    const auto curMain = dockLayout_.getDeckBounds (DeckId::main).getPosition();
+    const juce::Point<int> curMainPx {
+        (int) std::lround ((double) curMain.x * (double) sc),
+        (int) std::lround ((double) curMain.y * (double) sc)
+    };
+    return fixedMainScreenPx - curMainPx;
+}
+
+void WinampModule::uncloakHostAndDismissOverlay()
+{
+    ++overlayDismissGen_;
+    subDeckProxyActive_ = false;
+    subDeckProxyDeck_   = DeckId::none;
+
+    if (auto* host = cloakedHostTop_.getComponent())
+    {
+        setWinampHostDwmCloak (host, false);
+        cloakedHostTop_ = nullptr;
+    }
+    subDeckOverlay_.reset();
+}
+
+void WinampModule::beginFloatingSubDeckDragProxy (DeckId deck)
+{
+    if (deck == DeckId::none || deck == DeckId::main || ! dockLayout_.isDeckVisible (deck))
+        return;
+
+    uncloakHostAndDismissOverlay();
+
+    const float sc = getRenderScale();
+    const auto curMain = dockLayout_.getDeckBounds (DeckId::main);
+    const auto curDrag = dockLayout_.getDeckBounds (deck);
+    const auto relLog  = curDrag.getPosition() - curMain.getPosition();
+    const auto deckSz  = y2k::winamp::WinampDockLayout::toScaledPixelRect (
+        { 0, 0, curDrag.getWidth(), curDrag.getHeight() }, sc);
+    const juce::Point<int> dragScreenTopLeft {
+        sessionFixedMainScreenPx_.x + (int) std::lround ((double) relLog.x * (double) sc),
+        sessionFixedMainScreenPx_.y + (int) std::lround ((double) relLog.y * (double) sc)
+    };
+
+    const int pad = SubDeckDragOverlay::kSeamPadPx;
+    const juce::Rectangle<int> overlayBounds (
+        dragScreenTopLeft.x - pad,
+        dragScreenTopLeft.y - pad,
+        deckSz.getWidth()  + pad * 2,
+        deckSz.getHeight() + pad * 2);
+
+    subDeckProxyDeck_ = deck;
+    subDeckOverlay_   = std::make_unique<SubDeckDragOverlay> (*this, deck, false, overlayBounds);
+    subDeckProxyActive_ = true;
+    repaint();
+}
+
+void WinampModule::updateFloatingSubDeckDragProxyPosition()
+{
+    if (! subDeckProxyActive_ || subDeckOverlay_ == nullptr)
+        return;
+    if (subDeckProxyDeck_ == DeckId::none || ! dockLayout_.isDeckVisible (subDeckProxyDeck_))
+        return;
+
+    const float sc     = getRenderScale();
+    const auto curMain = dockLayout_.getDeckBounds (DeckId::main);
+    const auto curDrag = dockLayout_.getDeckBounds (subDeckProxyDeck_);
+    const auto relLog  = curDrag.getPosition() - curMain.getPosition();
+    const int pad      = SubDeckDragOverlay::kSeamPadPx;
+
+    const juce::Point<int> nextTopLeft {
+        sessionFixedMainScreenPx_.x + (int) std::lround ((double) relLog.x * (double) sc) - pad,
+        sessionFixedMainScreenPx_.y + (int) std::lround ((double) relLog.y * (double) sc) - pad
+    };
+
+    if (subDeckOverlay_->getPosition() != nextTopLeft)
+        subDeckOverlay_->setTopLeftPosition (nextTopLeft);
+    subDeckOverlay_->repaint();
+}
+
+void WinampModule::finishFloatingSubDeckDragProxy()
+{
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+    {
+        uncloakHostAndDismissOverlay();
+        return;
+    }
+
+    const auto newSize = computeClusterPixelSize();
+    auto finalTopLeft  = computeAnchoredHostTopLeftForTest (sessionFixedMainScreenPx_);
+
+    const auto total = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+    if (! total.isEmpty())
+    {
+        const int minVisible = 40;
+        finalTopLeft.x = juce::jlimit (total.getX() - newSize.x + minVisible,
+                                       total.getRight() - minVisible, finalTopLeft.x);
+        finalTopLeft.y = juce::jlimit (total.getY(),
+                                       juce::jmax (total.getY(), total.getBottom() - minVisible), finalTopLeft.y);
+    }
+
+    const juce::Rectangle<int> finalWinBounds (finalTopLeft.x, finalTopLeft.y, newSize.x, newSize.y);
+    const auto oldWinBounds     = top->getBounds();
+    const bool hostTopLeftMoved = (finalWinBounds.getTopLeft() != oldWinBounds.getTopLeft());
+    const int  gen              = ++overlayDismissGen_;
+
+    // Flip proxy flag OFF first so commit overlay & host paint the complete cluster cleanly.
+    subDeckProxyActive_ = false;
+    subDeckProxyDeck_   = DeckId::none;
+
+    if (hostTopLeftMoved)
+    {
+        // Present an exact full-cluster atomic layered cover at finalWinBounds BEFORE
+        // cloaking and moving FloatingModuleWindow so the async GL resize swap is 100% hidden.
+        auto commitCover = std::make_unique<SubDeckDragOverlay> (*this, DeckId::none, true, finalWinBounds);
+        subDeckOverlay_  = std::move (commitCover);
+
+        if (setWinampHostDwmCloak (top, true))
+            cloakedHostTop_ = top;
+
+        top->setBounds (finalWinBounds);
+        repaint();
+
+        juce::Component::SafePointer<WinampModule> safe (this);
+        juce::Timer::callAfterDelay (60, [safe, gen]
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr || self->overlayDismissGen_ != gen)
+                return;
+
+            if (auto* host = self->cloakedHostTop_.getComponent())
+            {
+                setWinampHostDwmCloak (host, false);
+                self->cloakedHostTop_ = nullptr;
+            }
+
+            // Wait 1 extra compositor tick after uncloak so the uncloaked GL frame is on screen
+            // before removing the layered cover (guarantees zero 1-frame empty flash).
+            juce::Timer::callAfterDelay (16, [safe, gen]
+            {
+                if (auto* s2 = safe.getComponent())
+                    if (s2->overlayDismissGen_ == gen)
+                        s2->subDeckOverlay_.reset();
+            });
+        });
+    }
+    else
+    {
+        // Top-left stayed fixed (e.g. docked on right/bottom or flush back under EQ):
+        // keep single-deck proxy visible briefly while GL paints the deck back into FloatingModuleWindow.
+        if (finalWinBounds != oldWinBounds)
+            top->setBounds (finalWinBounds);
+        else if (getWidth() != newSize.x || getHeight() != newSize.y)
+            setSize (newSize.x, newSize.y);
+        repaint();
+
+        juce::Component::SafePointer<WinampModule> safe (this);
+        juce::Timer::callAfterDelay (55, [safe, gen]
+        {
+            if (auto* self = safe.getComponent())
+                if (self->overlayDismissGen_ == gen)
+                    self->subDeckOverlay_.reset();
+        });
+    }
+}
+
+void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId deck, int padPx)
+{
+    if (skin_ == nullptr || deck == DeckId::none || ! dockLayout_.isDeckVisible (deck))
+        return;
+
+    const float sc = getRenderScale();
+    const auto& ds = dockLayout_.getDeck (deck);
+    const auto deckPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (
+        { 0, 0, ds.rect.getWidth(), ds.rect.getHeight() }, sc);
+    const juce::Rectangle<int> dstPx (padPx, padPx, deckPx.getWidth(), deckPx.getHeight());
+
+    if (isDeckUsingBuiltInVector (deck))
+    {
+        const auto renderState = buildRenderState();
+        const float ox = (float) padPx;
+        const float oy = (float) padPx;
+
+        if (deck == DeckId::main)
+        {
+            y2k::winamp::WinampVectorRenderer::paintMainDeck (g, renderState, ox, oy, ds.shaded);
+        }
+        else if (deck == DeckId::eq)
+        {
+            y2k::winamp::WinampVectorRenderer::paintEqDeck (g, renderState, ox, oy, ds.shaded);
+        }
+        else if (deck == DeckId::playlist)
+        {
+            int clampedScroll = plScrollRow_;
+            y2k::winamp::WinampVectorRenderer::paintPlaylistDeck (
+                g, renderState, ox, oy,
+                ds.rect.getWidth(),
+                ds.shaded ? dockLayout_.getPlaylistNormalHeight() : ds.rect.getHeight(),
+                ds.shaded,
+                &clampedScroll);
+            plScrollRow_ = clampedScroll;
+        }
+    }
+    else
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (dstPx);
+        const float sx = (float) dstPx.getWidth()  / (float) juce::jmax (1, ds.rect.getWidth());
+        const float sy = (float) dstPx.getHeight() / (float) juce::jmax (1, ds.rect.getHeight());
+        g.addTransform (juce::AffineTransform::scale (sx, sy)
+                            .translated ((float) dstPx.getX(), (float) dstPx.getY()));
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+
+        if (deck == DeckId::main)
+            paintWszMainDeck (g, ds.shaded);
+        else if (deck == DeckId::eq)
+            paintWszEqDeck (g, ds.shaded);
+        else if (deck == DeckId::playlist)
+            paintWszPlaylistDeck (g, ds.rect.getWidth(), ds.rect.getHeight(), ds.shaded);
+    }
+
+    // Crisp magnetic contact seam highlight along shared edges with stationary decks
+    const auto dragLog = ds.rect;
+    const auto accent  = PinkXP::sel;
+    const auto core    = PinkXP::selInk;
+
+    for (DeckId otherId : { DeckId::main, DeckId::eq, DeckId::playlist })
+    {
+        if (otherId == deck || ! dockLayout_.isDeckVisible (otherId))
+            continue;
+        const auto otherLog = dockLayout_.getDeckBounds (otherId);
+        if (! y2k::winamp::WinampDockLayout::rectsShareEdge (dragLog, otherLog))
+            continue;
+
+        const auto otherPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (
+            { otherLog.getX() - dragLog.getX(), otherLog.getY() - dragLog.getY(),
+              otherLog.getWidth(), otherLog.getHeight() },
+            sc, { (float) padPx, (float) padPx });
+
+        if (dragLog.getRight() == otherLog.getX() || dragLog.getX() == otherLog.getRight())
+        {
+            const int x  = (dragLog.getRight() == otherLog.getX()) ? dstPx.getRight() : dstPx.getX();
+            const int y0 = juce::jmax (dstPx.getY(), otherPx.getY());
+            const int y1 = juce::jmin (dstPx.getBottom(), otherPx.getBottom());
+            if (y1 > y0)
+            {
+                g.setColour (accent);
+                g.fillRect (x - 1, y0, 3, y1 - y0);
+                g.setColour (core.withAlpha (0.85f));
+                g.fillRect (x, y0 + 1, 1, juce::jmax (1, y1 - y0 - 2));
+            }
+        }
+        else if (dragLog.getBottom() == otherLog.getY() || dragLog.getY() == otherLog.getBottom())
+        {
+            const int y  = (dragLog.getBottom() == otherLog.getY()) ? dstPx.getBottom() : dstPx.getY();
+            const int x0 = juce::jmax (dstPx.getX(), otherPx.getX());
+            const int x1 = juce::jmin (dstPx.getRight(), otherPx.getRight());
+            if (x1 > x0)
+            {
+                g.setColour (accent);
+                g.fillRect (x0, y - 1, x1 - x0, 3);
+                g.setColour (core.withAlpha (0.85f));
+                g.fillRect (x0 + 1, y, juce::jmax (1, x1 - x0 - 2), 1);
+            }
+        }
+    }
+}
+
+void WinampModule::paintFullClusterForOverlay (juce::Graphics& g)
+{
+    const auto sz = computeClusterPixelSize();
+    paintContent (g, { 0, 0, sz.x, sz.y });
+}
+
 // ============================================================================
 // Tight Cluster Bounds Synchronization (Workspace + Floating Window)
 // ============================================================================
@@ -565,7 +1320,9 @@ void WinampModule::syncBoundsToDockLayout (const LayoutChange& change, bool useS
         if (auto* top = getTopLevelComponent())
         {
             const auto oldWin = top->getBounds();
-            auto newTopLeft = (useSessionAnchor ? sessionStartHostTopLeft_ : oldWin.getTopLeft()) + deltaPx;
+            auto newTopLeft = useSessionAnchor
+                                  ? computeAnchoredHostTopLeftForTest (sessionFixedMainScreenPx_)
+                                  : (oldWin.getTopLeft() + deltaPx);
 
             // Keep at least part of the cluster reachable on desktop displays
             const auto total = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
@@ -606,7 +1363,9 @@ void WinampModule::syncBoundsToDockLayout (const LayoutChange& change, bool useS
     if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
         canvas = ws->getCanvasArea();
 
-    auto newTopLeft = (useSessionAnchor ? sessionStartHostTopLeft_ : oldBounds.getTopLeft()) + deltaPx;
+    auto newTopLeft = useSessionAnchor
+                          ? computeAnchoredHostTopLeftForTest (sessionFixedMainScreenPx_)
+                          : (oldBounds.getTopLeft() + deltaPx);
     if (! canvas.isEmpty())
     {
         const int maxX = juce::jmax (canvas.getX(), canvas.getRight()  - newSize.x);
@@ -646,11 +1405,14 @@ void WinampModule::applyScalePreset (ScalePreset nextPreset, bool recordUndo)
     if (scalePreset_ == nextPreset)
         return;
 
+    uncloakHostAndDismissOverlay();
     if (recordUndo)
         beginUndoGesture();
 
     const float oldScale = getRenderScale();
-    const auto  mainLogicalPos = dockLayout_.getDeckBounds (DeckId::main).getTopLeft();
+    const auto  mainLogicalPos = isUsingWmpFreeformSkin()
+                                     ? juce::Point<int> { 0, 0 }
+                                     : dockLayout_.getDeckBounds (DeckId::main).getTopLeft();
 
     scalePreset_ = nextPreset;
     const float newScale = getRenderScale();
@@ -807,6 +1569,7 @@ void WinampModule::toggleCompactCollapse()
 
 void WinampModule::resetMagneticLayoutWithUndo()
 {
+    uncloakHostAndDismissOverlay();
     beginUndoGesture();
     compactSavedLayout_ = {};
     const auto change = dockLayout_.resetToDefaultLayout();
@@ -839,6 +1602,8 @@ void WinampModule::resetAllSettingsAndPlaylist()
     compactSavedLayout_ = {};
     engine_.setRadioBufferSeconds (4.0f);
 
+    wmpRuntime_.reset();
+    wmpDraggingControl_ = false;
     activeSkinPath_.clear();
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
 
@@ -869,6 +1634,12 @@ bool WinampModule::hitTest (int x, int y)
     if (! getLocalBounds().contains (x, y))
         return false;
 
+    if (isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (x, y))
+        return true;
+
+    if (isUsingWmpFreeformSkin())
+        return wmpRuntime_->hitTestPixel ({ x, y }, getRenderScale());
+
     const float sc = getRenderScale();
     const juce::Point<float> lp { (float) x / sc, (float) y / sc };
     const auto deck = dockLayout_.hitTestDeck (lp);
@@ -878,13 +1649,20 @@ bool WinampModule::hitTest (int x, int y)
     if (! isDeckUsingBuiltInVector (deck) && skinMaskEnabled_ && skin_ != nullptr)
     {
         const auto& ds = dockLayout_.getDeck (deck);
-        if (! ds.shaded)
+        const juce::Point<float> dp { lp.x - (float) ds.rect.getX(),
+                                      lp.y - (float) ds.rect.getY() };
+        if (deck == DeckId::main)
         {
-            const juce::Point<float> dp { lp.x - (float) ds.rect.getX(),
-                                          lp.y - (float) ds.rect.getY() };
-            if (deck == DeckId::main && skin_->hasMainRegion)
+            if (ds.shaded && skin_->hasMainShadeRegion)
+                return skin_->mainShadeRegionPath.contains (dp);
+            if (! ds.shaded && skin_->hasMainRegion)
                 return skin_->mainRegionPath.contains (dp);
-            if (deck == DeckId::eq && skin_->hasEqRegion)
+        }
+        if (deck == DeckId::eq)
+        {
+            if (ds.shaded && skin_->hasEqShadeRegion)
+                return skin_->eqShadeRegionPath.contains (dp);
+            if (! ds.shaded && skin_->hasEqRegion)
                 return skin_->eqRegionPath.contains (dp);
         }
     }
@@ -1038,6 +1816,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (! state.isValid())
         return;
 
+    uncloakHostAndDismissOverlay();
     const juce::ScopedValueSetter<bool> guard (restoringState_, true);
 
     if (state.hasProperty ("showRemaining")) showRemaining_   = (bool) state.getProperty ("showRemaining");
@@ -1081,6 +1860,8 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
     if (state.hasProperty ("skinPath"))
     {
+        wmpRuntime_.reset();
+        wmpDraggingControl_ = false;
         const auto savedSkin = state.getProperty ("skinPath").toString();
         if (savedSkin.isEmpty())
         {
@@ -1092,7 +1873,15 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
             juce::File f (savedSkin);
             if (f.existsAsFile())
             {
-                if (auto loaded = y2k::winamp::WinampSkin::loadFromFile (f))
+                if (f.hasFileExtension (".wmz") || y2k::winamp::WmpSkin::isWmpSkinArchive (f))
+                {
+                    if (! loadWmpSkinInternal (f, {}))
+                    {
+                        skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+                        activeSkinPath_.clear();
+                    }
+                }
+                else if (auto loaded = y2k::winamp::WinampSkin::loadFromFile (f))
                 {
                     skin_ = std::move (loaded);
                     activeSkinPath_ = f.getFullPathName();
@@ -1172,6 +1961,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
     if (skinBrowser_ != nullptr)
         skinBrowser_->setSkinMaskEnabled (skinMaskEnabled_);
+    updateTimerCadence();
     repaint();
 }
 
@@ -1180,6 +1970,21 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
 // ============================================================================
 ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) const
 {
+    if (isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (localPos))
+        return {};
+
+    if (isUsingWmpFreeformSkin())
+    {
+        const auto title = wmpRuntime_->getSkin().title.isNotEmpty()
+                               ? wmpRuntime_->getSkin().title
+                               : juce::String ("WMP Freeform Skin");
+        const auto tip = wmpRuntime_->getTooltipAt (localPos, getRenderScale());
+        if (tip.isNotEmpty())
+            return { y2k::help::make (title, tip), false };
+        return { y2k::help::make (title,
+                                  "Drag anywhere on the freeform skin to move. Right-click for Window Scale, Online Skin Store, Restore Built-in Skin, or Playlists & Global Radio."), false };
+    }
+
     const auto hit = hitTestCluster (localPos);
     if (hit.deck == DeckId::none)
         return {};
@@ -1203,8 +2008,8 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
             return { y2k::help::make ("Winamp Menu",
                                       "Open Scale, Shade All Windows, Online Skin Store, Playlists & Global Radio, and Reset options."), false };
         case HitZone::mainMin:
-            return { y2k::help::make ("Compact Mode",
-                                      "Collapse or restore Equalizer and Playlist decks while preserving their exact magnetic layout."), false };
+            return { y2k::help::make ("Minimize",
+                                      "Minimize the Winamp window to the taskbar without stopping playback."), false };
         case HitZone::mainShade:
         case HitZone::eqShade:
         case HitZone::plShade:
@@ -1393,11 +2198,41 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
 
 void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    if (contentBounds.isEmpty() || skin_ == nullptr)
+    if (contentBounds.isEmpty())
         return;
 
     const float sc = getRenderScale();
+    if (isUsingWmpFreeformSkin())
+    {
+        wmpRuntime_->paint (g, sc, visBars_, visPeaks_);
+
+        if (fileDragOver_)
+        {
+            g.setColour (PinkXP::sel.withAlpha (0.25f));
+            g.fillRect (contentBounds);
+            g.setColour (PinkXP::sel);
+            g.drawRect (contentBounds, 2);
+            g.setColour (juce::Colours::white);
+            g.setFont (y2k::winamp::WinampVectorRenderer::makeUiTextFont (11.0f, sc, false));
+            g.drawFittedText (y2k::tr ("Drop Audio / Playlist / .wsz / .wmz Skin"),
+                              contentBounds.reduced (8), juce::Justification::centred, 2);
+        }
+
+        paintStatusToast (g, contentBounds);
+        return;
+    }
+
+    if (skin_ == nullptr)
+        return;
+
     const auto dragId  = dockLayout_.isDraggingDeck() ? dockLayout_.getDraggingDeck() : DeckId::none;
+    const auto curMainLog = dockLayout_.getDeckBounds (DeckId::main).getPosition();
+    const juce::Point<float> originShiftPx = subDeckProxyActive_
+        ? juce::Point<float> {
+            ((float) sessionStartMainLogical_.x - (float) curMainLog.x) * sc,
+            ((float) sessionStartMainLogical_.y - (float) curMainLog.y) * sc
+          }
+        : juce::Point<float> { 0.0f, 0.0f };
 
     // Draw order: stationary visible decks first, actively dragged sub-deck on top
     std::array<DeckId, 3> order { DeckId::main, DeckId::eq, DeckId::playlist };
@@ -1416,8 +2251,10 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
     {
         if (! dockLayout_.isDeckVisible (id))
             continue;
+        if (subDeckProxyActive_ && id == subDeckProxyDeck_)
+            continue;
         const auto& ds = dockLayout_.getDeck (id);
-        const auto dstPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (ds.rect, sc);
+        const auto dstPx = y2k::winamp::WinampDockLayout::toScaledPixelRect (ds.rect, sc, originShiftPx);
         if (dstPx.isEmpty() || ! g.clipRegionIntersects (dstPx))
             continue;
 
@@ -1430,8 +2267,8 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
             }
 
             // Exact unrounded origin so adjacent shared edges round to identical integer pixels
-            const float ox = (float) ds.rect.getX() * sc;
-            const float oy = (float) ds.rect.getY() * sc;
+            const float ox = originShiftPx.x + (float) ds.rect.getX() * sc;
+            const float oy = originShiftPx.y + (float) ds.rect.getY() * sc;
 
             if (id == DeckId::main)
             {
@@ -1473,7 +2310,8 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
     }
 
     // Crisp magnetic contact seam highlight while actively re-docking EQ or Playlist
-    if (interactionMode_ == InteractionMode::dragSubDeck && dragId != DeckId::none)
+    // (In floating proxy mode, SubDeckDragOverlay renders the seam directly on the dragged deck.)
+    if (interactionMode_ == InteractionMode::dragSubDeck && dragId != DeckId::none && ! subDeckProxyActive_)
         paintMagneticSnapSeams (g);
 
     // Drag-and-drop highlight clipped strictly to visible decks (never paints over L-shape cutouts)
@@ -1504,9 +2342,11 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
             dockLayout_.getDeckBounds (DeckId::main), sc);
         g.setColour (juce::Colours::white);
         g.setFont (y2k::winamp::WinampVectorRenderer::makeUiTextFont (11.0f, sc, false));
-        g.drawFittedText (y2k::tr ("Drop Audio / Playlist / .wsz Skin"),
+        g.drawFittedText (y2k::tr ("Drop Audio / Playlist / .wsz / .wmz Skin"),
                           mainPx.reduced (8), juce::Justification::centred, 2);
     }
+
+    paintStatusToast (g, contentBounds);
 }
 
 void WinampModule::paintMagneticSnapSeams (juce::Graphics& g)
@@ -1568,6 +2408,10 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
 
     if (shaded)
     {
+        juce::Graphics::ScopedSaveState ssShade (g);
+        if (skinMaskEnabled_ && skin_->hasMainShadeRegion)
+            g.reduceClipRegion (skin_->mainShadeRegionPath);
+
         // Classic 275x14 Main Shade Bar (titlebar.bmp)
         const bool hasShadeBg = (skin_->titlebarBmp.getHeight() >= 43 && skin_->titlebarBmp.getWidth() >= 302);
         if (hasShadeBg)
@@ -1587,16 +2431,23 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
         if (pressedZone_ == HitZone::mainClose)
             WinampSkin::blitSprite (g, skin_->titlebarBmp, { 18, 9, 9, 9 }, { 264, 3, 9, 9 });
 
-        // Compact time digits at (127, 4)
+        // Compact time digits aligned around titlebar.bmp's baked shade colon at x=144..145:
+        //   '-' at x=128 (only when negative), MM at 133..142, SS at 147..156.
+        //   For the subset of skins without a baked colon in titlebar.bmp, draw ':' at x=143.
         const double dur = engine_.getCurrentDurationSec();
         const double pos = isDraggingSeek_ ? (seekDragNorm_ * dur) : engine_.getCurrentPositionSec();
         const bool neg   = showRemaining_ && dur > 0.0;
         const int dispSec = neg ? (int) std::max (0.0, std::ceil (dur - pos)) : (int) std::floor (pos);
         const int mins = juce::jmin (99, dispSec / 60);
         const int secs = dispSec % 60;
-        const juce::String timeStr = (neg ? "-" : " ") + juce::String (mins).paddedLeft ('0', 2)
-                                   + ":" + juce::String (secs).paddedLeft ('0', 2);
-        skin_->drawBitmapText (g, timeStr, 127, 4, 6);
+        if (neg)
+            skin_->drawBitmapText (g, "-", 128, 4, 1);
+        skin_->drawBitmapText (g, juce::String (mins).paddedLeft ('0', 2), 133, 4, 2);
+        const bool bakedShadeColon = hasShadeBg
+                                  && hasBakedTimeColon (skin_->titlebarBmp, 27 + 135, 29 + 6, 27 + 144, 29 + 6, 29 + 8);
+        if (! bakedShadeColon)
+            skin_->drawBitmapText (g, ":", 143, 4, 1);
+        skin_->drawBitmapText (g, juce::String (secs).paddedLeft ('0', 2), 147, 4, 2);
 
         // Mini posbar at (226, 4, 17x7) + thumb L/C/R (17/20/23, 36, 3x7)
         if (skin_->titlebarBmp.getHeight() >= 43)
@@ -1631,16 +2482,26 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
     if (pressedZone_ == HitZone::mainClose)
         WinampSkin::blitSprite (g, skin_->titlebarBmp, { 18, 9, 9, 9 }, { 264, 3, 9, 9 });
 
-    // Clutterbar (10, 22, 8x43)
+    // Clutterbar (10, 22, 8x43) with classic pressed O/A/I/D/V states from titlebar.bmp (y=44)
     if (skin_->titlebarBmp.getWidth() >= 312)
-        WinampSkin::blitSprite (g, skin_->titlebarBmp, { 304, 0, 8, 43 }, { 10, 22, 8, 43 });
+    {
+        const auto clutterSrc = computeClassicClutterbarSrcRect (
+            pressedZone_, skin_->titlebarBmp.getWidth(), skin_->titlebarBmp.getHeight());
+        WinampSkin::blitSprite (g, skin_->titlebarBmp, clutterSrc, { 10, 22, 8, 43 });
+    }
 
-    // 3) Play/Pause/Stop LED (24, 28, 9x9)
+    // 3) Play/Pause/Stop LED (24, 28, 9x9) + classic 3x9 working/buffering LED (36/39, 0, 3x9)
     int playIconX = 18;
     const auto effState = engine_.getPlayState();
     if (effState == y2k::winamp::PlayState::playing)     playIconX = 0;
     else if (effState == y2k::winamp::PlayState::paused) playIconX = 9;
     WinampSkin::blitSprite (g, skin_->playpausBmp, { playIconX, 0, 9, 9 }, { 24, 28, 9, 9 });
+    {
+        const auto rs = hasRadioTelemetryOverride_ ? radioTelemetryOverride_.status : engine_.getRadioStatus();
+        const auto workSrc = computeClassicPlayPausWorkLedSrcRect (effState, rs, skin_->playpausBmp.getWidth());
+        if (! workSrc.isEmpty() && hasDistinctPixelRegion (skin_->playpausBmp, { 36, 0, 3, 9 }))
+            WinampSkin::blitSprite (g, skin_->playpausBmp, workSrc, { 24, 28, 3, 9 });
+    }
 
     // 4) Time display digits (MM:SS)
     const bool stopped = (effState == y2k::winamp::PlayState::stopped);
@@ -1663,12 +2524,15 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
             skin_->drawBitmapText (g, juce::String (tr->sampleRateHz / 1000).paddedLeft (' ', 2), 156, 43, 2);
     }
 
-    // 8) Stereo / Mono indicators
+    // 8) Mono (left: 212,41 27x12) & Stereo (right: 239,41 29x12) indicators
+    //    Per Winamp 2.x / Webamp spec, monoster.bmp stores STEREO at x=0 (29x12) and MONO at x=29 (27x12),
+    //    while on main.bmp MONO sits on the left and STEREO on the right.
     const auto* tr = engine_.getCurrentTrack();
     const bool isStereo = (tr != nullptr && tr->numChannels >= 2);
     const bool isMono   = (tr != nullptr && tr->numChannels == 1);
-    WinampSkin::blitSprite (g, skin_->monosterBmp, { 0,  isStereo ? 0 : 12, 29, 12 }, { 212, 41, 29, 12 });
-    WinampSkin::blitSprite (g, skin_->monosterBmp, { 29, isMono   ? 0 : 12, 27, 12 }, { 239, 41, 27, 12 });
+    const auto ms = computeClassicMonosterSprites (isMono, isStereo);
+    WinampSkin::blitSprite (g, skin_->monosterBmp, ms.monoSrc,   ms.monoDst);
+    WinampSkin::blitSprite (g, skin_->monosterBmp, ms.stereoSrc, ms.stereoDst);
 
     // 9) Volume Slider
     {
@@ -1896,6 +2760,10 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
 
     if (shaded)
     {
+        juce::Graphics::ScopedSaveState ssShade (g);
+        if (skinMaskEnabled_ && skin_->hasEqShadeRegion)
+            g.reduceClipRegion (skin_->eqShadeRegionPath);
+
         // Classic 275x14 EQ Shade Bar (uses eqmain.bmp titlebar + crisp mini vol/bal/ON overlay)
         WinampSkin::blitSprite (g, skin_->eqmainBmp, { 0, 134, 275, 14 }, { 0, 0, 275, 14 });
 
@@ -1977,14 +2845,23 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
 
     std::array<float, 113> curve {};
     y2k::winamp::sampleEqGraphCurve (engine_.getPreampDb(), engine_.getAllEqBandsDb(), eqOn, curve.data(), 113);
+    int prevCy = 26;
     for (int x = 0; x < 113; ++x)
     {
         const int cy = 17 + juce::jlimit (0, 18, (int) std::lround ((0.5f - curve[(size_t) x] * 0.48f) * 18.0f));
-        const int ci = juce::jlimit (2, 17, 2 + ((cy - 17) * 15) / 18);
-        g.setColour (eqOn ? skin_->visColors[(size_t) ci] : skin_->visColors[1].brighter (0.4f));
-        g.fillRect (86 + x, cy, 1, 1);
-        if (cy + 1 < 36)
+        const int y0 = (x == 0) ? cy : juce::jmin (prevCy, cy);
+        const int y1 = (x == 0) ? cy : juce::jmax (prevCy, cy);
+        for (int py = y0; py <= y1; ++py)
+        {
+            g.setColour (sampleEqGraphSplineColor (skin_->eqmainBmp, skin_->visColors, py - 17, eqOn));
+            g.fillRect (86 + x, py, 1, 1);
+        }
+        if (y1 == y0 && cy + 1 < 36)
+        {
+            g.setColour (sampleEqGraphSplineColor (skin_->eqmainBmp, skin_->visColors, (cy + 1) - 17, eqOn));
             g.fillRect (86 + x, cy + 1, 1, 1);
+        }
+        prevCy = cy;
     }
 
     // 4) Preamp + 10 frequency sliders
@@ -2027,6 +2904,10 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
                 WinampSkin::blitSprite (g, pl, { 72, 57, sw, 14 }, { x, 0, sw, 14 });
             }
             WinampSkin::blitSprite (g, pl, { 99, 42, 50, 14 }, { W - 50, 0, 50, 14 });
+            if (pressedZone_ == HitZone::plShade && pl.getWidth() >= 159 && pl.getHeight() >= 51)
+                WinampSkin::blitSprite (g, pl, { 150, 42, 9, 9 }, { W - 21, 3, 9, 9 });
+            if (pressedZone_ == HitZone::plClose && pl.getWidth() >= 61 && pl.getHeight() >= 51)
+                WinampSkin::blitSprite (g, pl, { 52, 42, 9, 9 }, { W - 11, 3, 9, 9 });
         }
         else
         {
@@ -2128,7 +3009,7 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
 
     // Scrollbar thumb anchored at x = W - 15
     {
-        const int trackH = juce::jmax (18, listRect.getHeight() - 18);
+        const int trackH = juce::jmax (0, listRect.getHeight() - 18);
         const float ratio = (maxScroll > 0) ? ((float) plScrollRow_ / (float) maxScroll) : 0.0f;
         const int thumbY  = 20 + (int) std::lround (ratio * (float) trackH);
         const int thumbX  = (pressedZone_ == HitZone::plScrollbar) ? 61 : 52;
@@ -2248,10 +3129,23 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
             g.reduceClipRegion (rx + 8, H - 30, 86, 9);
             skin_->drawBitmapText (g, totalStr, rx + 10, H - 29, 16);
         }
+        // Mini elapsed / remaining time aligned around pledit.bmp's baked colon at rel x=83..84, y=H-15
         {
             juce::Graphics::ScopedSaveState clipMini (g);
-            g.reduceClipRegion (rx + 66, H - 17, 30, 9);
-            skin_->drawBitmapText (g, formatDurationMinSec (engine_.getCurrentPositionSec()), rx + 68, H - 16, 6);
+            g.reduceClipRegion (rx + 64, H - 16, 33, 8);
+            const double dur = engine_.getCurrentDurationSec();
+            const double pos = isDraggingSeek_ ? (seekDragNorm_ * dur) : engine_.getCurrentPositionSec();
+            const bool neg   = showRemaining_ && dur > 0.0;
+            const int dispSec = neg ? (int) std::max (0.0, std::ceil (dur - pos)) : (int) std::floor (pos);
+            const int mins = juce::jmin (99, dispSec / 60);
+            const int secs = dispSec % 60;
+            if (neg)
+                skin_->drawBitmapText (g, "-", rx + 67, H - 15, 1);
+            skin_->drawBitmapText (g, juce::String (mins).paddedLeft ('0', 2), rx + 72, H - 15, 2);
+            const bool bakedPlColon = hasBakedTimeColon (pl, 126 + 74, 72 + 25, 126 + 83, 72 + 24, 72 + 27);
+            if (! bakedPlColon)
+                skin_->drawBitmapText (g, ":", rx + 82, H - 15, 1);
+            skin_->drawBitmapText (g, juce::String (secs).paddedLeft ('0', 2), rx + 86, H - 15, 2);
         }
     }
 }
@@ -2267,6 +3161,9 @@ void WinampModule::timerCallback()
 
     engine_.computeVisualizer (visBars_, visPeaks_, visScope_, dt);
 
+    if (isUsingWmpFreeformSkin())
+        wmpRuntime_->tick ((double) dt);
+
     const auto rs = engine_.getRadioStatus();
     if (engine_.getPlayState() == y2k::winamp::PlayState::playing
         || rs == y2k::winamp::RadioStreamStatus::connecting
@@ -2275,7 +3172,15 @@ void WinampModule::timerCallback()
         marqueeScrollPx_ += 22.0f * dt;
     }
 
+    if (statusToastText_.isNotEmpty() && ! isStatusToastActive (now))
+    {
+        statusToastText_.clear();
+        statusToastStartSec_ = 0.0;
+    }
+
     repaintFrameContent();
+    if (subDeckOverlay_ != nullptr && subDeckProxyActive_)
+        subDeckOverlay_->repaint();
     updateTimerCadence();
 }
 
@@ -2307,7 +3212,48 @@ void WinampModule::updateCursorForHit (const ClusterHit& hit)
 
 void WinampModule::mouseMove (const juce::MouseEvent& e)
 {
+    const bool locked      = isLayoutLockedInHost();
+    const bool altMoveHint = (e.mods.isAltDown() || (isShowing() && isWinampAltKeyDownNow())) && ! locked;
+
+    if (! altMoveHint && isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (e.getPosition()))
+    {
+        if (isUsingWmpFreeformSkin())
+            wmpRuntime_->handleMouseExit();
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        return;
+    }
+
+    if (isUsingWmpFreeformSkin())
+    {
+        const float sc = getRenderScale();
+        if (altMoveHint)
+        {
+            wmpRuntime_->handleMouseExit();
+            const bool overOpaque = wmpRuntime_->hitTestPixel (e.getPosition(), sc);
+            setMouseCursor (overOpaque ? juce::MouseCursor::DraggingHandCursor
+                                       : juce::MouseCursor::NormalCursor);
+            return;
+        }
+        wmpRuntime_->handleMouseMove (e.getPosition(), sc);
+        const bool interactive = wmpRuntime_->isInteractiveControlAt (e.getPosition(), sc);
+        setMouseCursor (interactive ? juce::MouseCursor::PointingHandCursor
+                                    : juce::MouseCursor::NormalCursor);
+        return;
+    }
+
     const auto hit = hitTestCluster (e.getPosition());
+    if (altMoveHint)
+    {
+        setMouseCursor (hit.deck != DeckId::none ? juce::MouseCursor::DraggingHandCursor
+                                                 : juce::MouseCursor::NormalCursor);
+        if (hoveredZone_ != HitZone::none)
+        {
+            hoveredZone_ = HitZone::none;
+            repaintFrameContent();
+        }
+        return;
+    }
+
     updateCursorForHit (hit);
 
     if (hit.zone != hoveredZone_)
@@ -2320,6 +3266,12 @@ void WinampModule::mouseMove (const juce::MouseEvent& e)
 void WinampModule::mouseExit (const juce::MouseEvent&)
 {
     setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (isUsingWmpFreeformSkin())
+    {
+        wmpRuntime_->handleMouseExit();
+        return;
+    }
+
     if (hoveredZone_ != HitZone::none)
     {
         hoveredZone_ = HitZone::none;
@@ -2393,20 +3345,93 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    const bool locked  = isLayoutLockedInHost();
+    const bool altDrag = (e.mods.isAltDown() || (isShowing() && isWinampAltKeyDownNow()))
+                         && e.mods.isLeftButtonDown();
+
+    if (! altDrag && isStatusToastActiveNow() && getStatusToastBoundsForTest().contains (e.getPosition()))
+    {
+        dismissStatusToast();
+        return;
+    }
+
+    if (isUsingWmpFreeformSkin())
+    {
+        const float sc = getRenderScale();
+        if (altDrag)
+        {
+            // Alt + Left-Drag anywhere on an opaque pixel moves the freeform window
+            // (bypassing buttons, sliders, <EFFECTS>, and <PLAYLIST>).
+            if (locked || ! wmpRuntime_->hitTestPixel (e.getPosition(), sc))
+                return;
+            wmpRuntime_->handleMouseExit();
+        }
+        else if (wmpRuntime_->handleMouseDown (e.getPosition(), sc))
+        {
+            wmpDraggingControl_ = true;
+            interactionMode_ = InteractionMode::control;
+            repaintFrameContent();
+            return;
+        }
+
+        // Clicking an opaque non-control area (or Alt+Left-Click anywhere opaque) drags the entire freeform floating window
+        if (locked)
+            return;
+
+        uncloakHostAndDismissOverlay();
+        interactionMode_      = InteractionMode::dragMainCluster;
+        dragStartMouseScreen_ = e.getScreenPosition();
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        if (isFloating())
+        {
+            if (auto* top = getTopLevelComponent())
+            {
+                sessionStartHostBounds_ = top->getBounds();
+                floatingDragMoved_      = false;
+                floatingWindowDragger_.startDraggingComponent (top, e.getEventRelativeTo (top));
+            }
+        }
+        else if (auto* parent = getParentComponent())
+        {
+            dragStartMouseInParent_ = e.getEventRelativeTo (parent).getPosition();
+            sessionStartHostBounds_ = getBounds();
+        }
+        return;
+    }
+
     const auto hit = hitTestCluster (e.getPosition());
     pressedDeck_   = hit.deck;
     pressedZone_   = hit.zone;
     sessionMutatedLayout_ = false;
 
-    const bool locked = isLayoutLockedInHost();
+    const auto dragTarget = decideClassicMouseDownTarget (hit.deck, hit.zone, altDrag, locked);
 
-    // 1) Main Titlebar -> drag entire connected Winamp cluster (workspace or floating window)
-    if (hit.zone == HitZone::mainTitleBar)
+    // Alt + Left-Drag anywhere on ANY deck (Main, EQ, or Playlist) always drags the entire
+    // Winamp assembly together as one rigid cluster (never detaching/re-docking a sub-deck
+    // and never firing underlying buttons, sliders, or playlist actions).
+    if (altDrag)
     {
-        if (locked)
-            return;
+        pressedZone_ = HitZone::none;
+        if (hoveredZone_ != HitZone::none)
+        {
+            hoveredZone_ = HitZone::none;
+            repaintFrameContent();
+        }
+    }
 
-        interactionMode_ = InteractionMode::dragMainCluster;
+    if (dragTarget == ClassicDragTarget::none)
+    {
+        pressedDeck_ = DeckId::none;
+        pressedZone_ = HitZone::none;
+        return;
+    }
+
+    // 1) Main Titlebar OR Alt+Drag anywhere on Main / EQ / Playlist -> drag entire Winamp cluster together
+    if (dragTarget == ClassicDragTarget::moveEntireCluster)
+    {
+        uncloakHostAndDismissOverlay();
+        interactionMode_      = InteractionMode::dragMainCluster;
+        dragStartMouseScreen_ = e.getScreenPosition();
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
 
         if (isFloating())
@@ -2426,12 +3451,10 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // 2) EQ or Playlist Titlebar -> live magnetic re-docking around connected cluster
-    if (hit.zone == HitZone::eqTitleBar || hit.zone == HitZone::plTitleBar)
+    // 2) Normal (non-Alt) EQ or Playlist Titlebar -> live magnetic re-docking around connected cluster
+    if (dragTarget == ClassicDragTarget::redockSubDeck)
     {
-        if (locked)
-            return;
-
+        uncloakHostAndDismissOverlay();
         beginUndoGesture();
         compactSavedLayout_   = {};
         interactionMode_      = InteractionMode::dragSubDeck;
@@ -2439,6 +3462,14 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         sessionStartHostTopLeft_ = isFloating()
             ? (getTopLevelComponent() != nullptr ? getTopLevelComponent()->getBounds().getTopLeft() : juce::Point<int>())
             : getBounds().getTopLeft();
+        sessionStartMainLogical_ = dockLayout_.getDeckBounds (DeckId::main).getPosition();
+        {
+            const float sc = getRenderScale();
+            sessionFixedMainScreenPx_ = sessionStartHostTopLeft_ + juce::Point<int> {
+                (int) std::lround ((double) sessionStartMainLogical_.x * (double) sc),
+                (int) std::lround ((double) sessionStartMainLogical_.y * (double) sc)
+            };
+        }
         dockLayout_.beginDeckDrag (hit.deck);
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
         repaint();
@@ -2446,11 +3477,9 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
     }
 
     // 3) Playlist Resize Grip or Right/Bottom edge -> live Winamp grid resize
-    if (hit.zone == HitZone::plResizeGrip)
+    if (dragTarget == ClassicDragTarget::resizePlaylist)
     {
-        if (locked)
-            return;
-
+        uncloakHostAndDismissOverlay();
         beginUndoGesture();
         compactSavedLayout_   = {};
         interactionMode_      = InteractionMode::resizePlaylist;
@@ -2459,6 +3488,14 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
         sessionStartHostTopLeft_ = isFloating()
             ? (getTopLevelComponent() != nullptr ? getTopLevelComponent()->getBounds().getTopLeft() : juce::Point<int>())
             : getBounds().getTopLeft();
+        sessionStartMainLogical_ = dockLayout_.getDeckBounds (DeckId::main).getPosition();
+        {
+            const float sc = getRenderScale();
+            sessionFixedMainScreenPx_ = sessionStartHostTopLeft_ + juce::Point<int> {
+                (int) std::lround ((double) sessionStartMainLogical_.x * (double) sc),
+                (int) std::lround ((double) sessionStartMainLogical_.y * (double) sc)
+            };
+        }
         dockLayout_.beginPlaylistResize();
         repaint();
         return;
@@ -2513,6 +3550,13 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
 
 void WinampModule::mouseDrag (const juce::MouseEvent& e)
 {
+    if (isUsingWmpFreeformSkin() && wmpDraggingControl_)
+    {
+        wmpRuntime_->handleMouseDrag (e.getPosition(), getRenderScale());
+        repaintFrameContent();
+        return;
+    }
+
     if (interactionMode_ == InteractionMode::dragMainCluster)
     {
         if (isLayoutLockedInHost())
@@ -2534,7 +3578,9 @@ void WinampModule::mouseDrag (const juce::MouseEvent& e)
         if (auto* parent = getParentComponent())
         {
             const auto mouseInParent = e.getEventRelativeTo (parent).getPosition();
-            auto newTopLeft = sessionStartHostBounds_.getTopLeft() + (mouseInParent - dragStartMouseInParent_);
+            auto newTopLeft = computeGroupDragTopLeft (sessionStartHostBounds_.getTopLeft(),
+                                                       dragStartMouseInParent_,
+                                                       mouseInParent);
 
             juce::Rectangle<int> canvas = parent->getLocalBounds();
             if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
@@ -2565,13 +3611,38 @@ void WinampModule::mouseDrag (const juce::MouseEvent& e)
             (int) std::lround ((double) screenDelta.x / (double) sc),
             (int) std::lround ((double) screenDelta.y / (double) sc)
         };
+
+        // In floating desktop mode, keep FloatingModuleWindow 100% frozen (zero SetWindowPos
+        // and zero async OpenGL resize tearing) by rendering the dragged sub-deck on a
+        // click-through atomic layered proxy until mouseUp.
+        const bool canUseFloatingProxy = isFloating()
+            && getTopLevelComponent() != nullptr
+            && getTopLevelComponent()->isOnDesktop();
+        if (canUseFloatingProxy && ! subDeckProxyActive_ && (logicalDelta.x != 0 || logicalDelta.y != 0))
+            beginFloatingSubDeckDragProxy (dockLayout_.getDraggingDeck());
+
         const auto change = dockLayout_.updateDeckDrag (logicalDelta);
         if (change.changed)
         {
             sessionMutatedLayout_ = true;
-            syncBoundsToDockLayout (change, true);
+            if (subDeckProxyActive_)
+            {
+                updateFloatingSubDeckDragProxyPosition();
+                repaint();
+            }
+            else
+            {
+                syncBoundsToDockLayout (change, true);
+            }
         }
-        repaint();
+        else if (subDeckProxyActive_)
+        {
+            updateFloatingSubDeckDragProxyPosition();
+        }
+        else
+        {
+            repaint();
+        }
         return;
     }
 
@@ -2617,6 +3688,15 @@ void WinampModule::mouseDrag (const juce::MouseEvent& e)
 
 void WinampModule::mouseUp (const juce::MouseEvent& e)
 {
+    if (isUsingWmpFreeformSkin() && wmpDraggingControl_)
+    {
+        wmpDraggingControl_ = false;
+        interactionMode_    = InteractionMode::none;
+        wmpRuntime_->handleMouseUp (e.getPosition(), getRenderScale());
+        repaintFrameContent();
+        return;
+    }
+
     const auto mode = interactionMode_;
     interactionMode_  = InteractionMode::none;
     activeResizeAxis_ = ResizeAxis::none;
@@ -2646,10 +3726,13 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
 
     if (mode == InteractionMode::dragSubDeck)
     {
+        const bool hadProxy = subDeckProxyActive_;
         dockLayout_.endDeckDrag();
         setMouseCursor (juce::MouseCursor::NormalCursor);
         pressedZone_ = HitZone::none;
         pressedDeck_ = DeckId::none;
+        if (hadProxy)
+            finishFloatingSubDeckDragProxy();
         if (sessionMutatedLayout_)
             commitInlineLayoutChange ("Re-dock Winamp Deck");
         repaint();
@@ -2719,7 +3802,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 }
                 break;
             case HitZone::mainMin:
-                toggleCompactCollapse();
+                minimizeWinampWindow();
                 break;
             case HitZone::mainShade:
                 toggleDeckShadeWithUndo (DeckId::main);
@@ -2771,7 +3854,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
             case HitZone::btnPlay:
                 if (engine_.getTrackCount() == 0)
                     openPlaylistHub (0);
-                else
+                else if (shouldPlayActionRestartAudio (engine_.isCurrentTrackStream(), engine_.getPlayState()))
                     engine_.play();
                 break;
             case HitZone::btnPause:
@@ -2863,6 +3946,26 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
 
 void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.mods.isAltDown() || (isShowing() && isWinampAltKeyDownNow()))
+    {
+        if (dockLayout_.isDraggingDeck())
+            dockLayout_.endDeckDrag();
+        if (subDeckProxyActive_)
+            uncloakHostAndDismissOverlay();
+        interactionMode_ = InteractionMode::none;
+        pressedZone_     = HitZone::none;
+        pressedDeck_     = DeckId::none;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        return;
+    }
+
+    if (isUsingWmpFreeformSkin())
+    {
+        wmpRuntime_->handleMouseDoubleClick (e.getPosition(), getRenderScale());
+        repaintFrameContent();
+        return;
+    }
+
     const auto hit = hitTestCluster (e.getPosition());
     if (hit.deck == DeckId::none)
         return;
@@ -2932,6 +4035,23 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
 
 void WinampModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    if (isUsingWmpFreeformSkin())
+    {
+        const float sc = getRenderScale();
+        if (! wmpRuntime_->handleMouseWheel (e.getPosition(), sc, wheel.deltaY))
+        {
+            const int dir = (wheel.deltaY > 0.0f) ? 1 : (wheel.deltaY < 0.0f ? -1 : 0);
+            if (dir != 0)
+            {
+                const float v = juce::jlimit (0.0f, 1.0f, engine_.getVolume() + (float) dir * 0.05f);
+                engine_.setVolume (v);
+                notifyUserStateChanged();
+            }
+        }
+        repaintFrameContent();
+        return;
+    }
+
     const auto hit = hitTestCluster (e.getPosition());
     if (hit.deck == DeckId::none)
         return;
@@ -2989,9 +4109,28 @@ bool WinampModule::keyPressed (const juce::KeyPress& key)
         return true;
     }
     if (ch == 'z') { engine_.prevTrack(); return true; }
-    if (ch == 'x') { engine_.play();      return true; }
+    if (ch == 'x')
+    {
+        if (shouldPlayActionRestartAudio (engine_.isCurrentTrackStream(), engine_.getPlayState()))
+            engine_.play();
+        return true;
+    }
     if (ch == 'v') { engine_.stop();      return true; }
     if (ch == 'b') { engine_.nextTrack(); return true; }
+    if (ch == 's')
+    {
+        engine_.setShuffle (! engine_.isShuffle());
+        setMarqueeStatus (engine_.isShuffle() ? "SHUFFLE: ON" : "SHUFFLE: OFF");
+        notifyUserStateChanged();
+        return true;
+    }
+    if (ch == 'r')
+    {
+        engine_.setRepeat (! engine_.isRepeat());
+        setMarqueeStatus (engine_.isRepeat() ? "REPEAT: ON" : "REPEAT: OFF");
+        notifyUserStateChanged();
+        return true;
+    }
 
     if (key == juce::KeyPress::upKey && engine_.getTrackCount() > 0)
     {
@@ -3046,7 +4185,7 @@ bool WinampModule::isInterestedInFileDrag (const juce::StringArray& files)
         if (f.isDirectory())
             return true;
         const auto ext = f.getFileExtension().toLowerCase();
-        if (ext == ".wsz" || ext == ".zip"
+        if (ext == ".wsz" || ext == ".zip" || ext == ".wmz"
             || y2k::winamp::WinampAudioEngine::isSupportedAudioFile (f)
             || y2k::winamp::WinampAudioEngine::isPlaylistFile (f))
             return true;
@@ -3076,7 +4215,7 @@ void WinampModule::filesDropped (const juce::StringArray& files, int, int)
     {
         juce::File f (path);
         const auto ext = f.getFileExtension().toLowerCase();
-        if (ext == ".wsz" || ext == ".zip")
+        if (ext == ".wsz" || ext == ".zip" || ext == ".wmz")
             skinFile = f;
         else
             audioItems.add (f);
@@ -3262,30 +4401,192 @@ void WinampModule::rollRandomSkinDirect()
     });
 }
 
-void WinampModule::applySkinFile (const juce::File& wszFile, const juce::String& displayName)
+void WinampModule::syncWmpRuntimeBounds()
+{
+    if (! isUsingWmpFreeformSkin())
+        return;
+
+    const auto newSize = computeClusterPixelSize();
+    if (isFloating())
+    {
+        if (auto* top = getTopLevelComponent())
+        {
+            const auto oldWin = top->getBounds();
+            auto tl = oldWin.getTopLeft();
+            const auto total = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+            if (! total.isEmpty())
+            {
+                const int minVisible = 40;
+                tl.x = juce::jlimit (total.getX() - newSize.x + minVisible,
+                                     total.getRight() - minVisible, tl.x);
+                tl.y = juce::jlimit (total.getY(),
+                                     juce::jmax (total.getY(), total.getBottom() - minVisible), tl.y);
+            }
+            const juce::Rectangle<int> nextWin (tl.x, tl.y, newSize.x, newSize.y);
+            if (nextWin != oldWin)
+                top->setBounds (nextWin);
+            else if (getWidth() != newSize.x || getHeight() != newSize.y)
+                setSize (newSize.x, newSize.y);
+        }
+        else
+        {
+            setSize (newSize.x, newSize.y);
+        }
+    }
+    else
+    {
+        const auto oldB = getBounds();
+        int nx = oldB.getX();
+        int ny = oldB.getY();
+        if (auto* parent = getParentComponent())
+        {
+            juce::Rectangle<int> canvas = parent->getLocalBounds();
+            if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
+                canvas = ws->getCanvasArea();
+            if (! canvas.isEmpty())
+            {
+                nx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - newSize.x), nx);
+                ny = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - newSize.y), ny);
+            }
+            const juce::Rectangle<int> nextB (nx, ny, newSize.x, newSize.y);
+            if (nextB != oldB)
+            {
+                setBounds (nextB);
+                parent->repaint (oldB.getUnion (nextB));
+            }
+        }
+        else
+        {
+            setSize (newSize.x, newSize.y);
+        }
+    }
+    repaint();
+}
+
+bool WinampModule::loadWmpSkinInternal (const juce::File& wmzFile, const juce::String& displayName)
 {
     juce::String err;
-    auto loaded = y2k::winamp::WinampSkin::loadFromFile (wszFile, &err);
+    auto wmpSkin = y2k::winamp::WmpSkin::loadFromFile (wmzFile, &err);
+    if (wmpSkin == nullptr)
+        return false;
+
+    if (displayName.isNotEmpty() && wmpSkin->title.isEmpty())
+        wmpSkin->title = displayName;
+
+    juce::Component::SafePointer<WinampModule> safe (this);
+    y2k::winamp::WmpSkinRuntime::Callbacks cbs;
+    cbs.onRequestClose = [safe]
+    {
+        if (auto* self = safe.getComponent())
+        {
+            if (! self->isLayoutLockedInHost() && self->onCloseClicked)
+            {
+                auto cb = self->onCloseClicked;
+                cb (*self);
+            }
+        }
+    };
+    cbs.onRequestMinimize = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->minimizeWinampWindow();
+    };
+    cbs.onRequestOpenPlaylistHub = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->openPlaylistHub (0);
+    };
+    cbs.onBoundsChanged = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->syncWmpRuntimeBounds();
+    };
+    cbs.onNeedsRepaint = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->repaintFrameContent();
+    };
+    cbs.onAudioStateMutated = [safe]
+    {
+        if (auto* self = safe.getComponent())
+            self->notifyUserStateChanged();
+    };
+    cbs.onExternalUrlBlocked = [safe] (const juce::String& url)
+    {
+        if (auto* self = safe.getComponent())
+            self->handleExternalUrlBlocked (url);
+    };
+
+    auto runtime = std::make_unique<y2k::winamp::WmpSkinRuntime> (std::move (wmpSkin), engine_, std::move (cbs));
+    if (! runtime->isValid())
+        return false;
+
+    uncloakHostAndDismissOverlay();
+    wmpDraggingControl_ = false;
+    wmpRuntime_ = std::move (runtime);
+    activeSkinPath_ = wmzFile.getFullPathName();
+    return true;
+}
+
+bool WinampModule::applySkinFileForTest (const juce::File& file, const juce::String& displayName)
+{
+    applySkinFile (file, displayName);
+    return activeSkinPath_ == file.getFullPathName();
+}
+
+void WinampModule::applySkinFile (const juce::File& skinFile, const juce::String& displayName)
+{
+    if (skinFile.hasFileExtension (".wmz") || y2k::winamp::WmpSkin::isWmpSkinArchive (skinFile))
+    {
+        if (! loadWmpSkinInternal (skinFile, displayName))
+        {
+            setMarqueeStatus ("WMP SKIN LOAD FAILED", 3.0);
+            return;
+        }
+
+        syncWmpRuntimeBounds();
+        updateTimerCadence();
+        repaint();
+        notifyUserStateChanged();
+        return;
+    }
+
+    juce::String err;
+    auto loaded = y2k::winamp::WinampSkin::loadFromFile (skinFile, &err);
     if (loaded == nullptr)
     {
         setMarqueeStatus ("SKIN LOAD FAILED", 3.0);
         return;
     }
 
+    const bool wasWmp = isUsingWmpFreeformSkin();
+    wmpRuntime_.reset();
+    wmpDraggingControl_ = false;
+
     if (displayName.isNotEmpty())
         loaded->skinName = displayName;
     skin_ = std::move (loaded);
-    activeSkinPath_ = wszFile.getFullPathName();
+    activeSkinPath_ = skinFile.getFullPathName();
+    if (wasWmp)
+        syncBoundsToCurrentLayout (false);
     setMarqueeStatus ("SKIN: " + skin_->skinName.toUpperCase(), 2.5);
+    updateTimerCadence();
     repaint();
     notifyUserStateChanged();
 }
 
 void WinampModule::resetToBuiltInSkin()
 {
+    const bool wasWmp = isUsingWmpFreeformSkin();
+    wmpRuntime_.reset();
+    wmpDraggingControl_ = false;
+
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
     activeSkinPath_.clear();
+    if (wasWmp)
+        syncBoundsToCurrentLayout (false);
     setMarqueeStatus ("SKIN: IISAAC Y2K HD", 2.5);
+    updateTimerCadence();
     repaint();
     notifyUserStateChanged();
 }
@@ -3296,8 +4597,10 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
 
     const bool locked = isLayoutLockedInHost();
+    const bool isWmp  = isUsingWmpFreeformSkin();
 
-    menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
+    if (! isWmp)
+        menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
     menu.addItem (103, y2k::tr ("Reset All Options & Playlist"), ! locked);
 
     menu.addSeparator();
@@ -3313,9 +4616,12 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
         menu.addSubMenu (y2k::tr ("Window Scale"), scaleMenu);
     }
 
-    menu.addItem (20, y2k::tr ("Show Equalizer"),    true, dockLayout_.isDeckVisible (DeckId::eq));
-    menu.addItem (21, y2k::tr ("Show Playlist"),     true, dockLayout_.isDeckVisible (DeckId::playlist));
-    menu.addItem (23, y2k::tr ("Shade All Windows"), true, areAllVisibleDecksShaded());
+    if (! isWmp)
+    {
+        menu.addItem (20, y2k::tr ("Show Equalizer"),    true, dockLayout_.isDeckVisible (DeckId::eq));
+        menu.addItem (21, y2k::tr ("Show Playlist"),     true, dockLayout_.isDeckVisible (DeckId::playlist));
+        menu.addItem (23, y2k::tr ("Shade All Windows"), true, areAllVisibleDecksShaded());
+    }
 
     menu.addSeparator();
 

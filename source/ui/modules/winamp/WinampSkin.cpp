@@ -4,6 +4,22 @@
 #include <cmath>
 #include <cstring>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
+ #include <objbase.h>
+ #include <wincodec.h>
+ #if defined (_MSC_VER)
+  #pragma comment (lib, "windowscodecs.lib")
+  #pragma comment (lib, "ole32.lib")
+ #endif
+#endif
+
 namespace y2k::winamp
 {
 
@@ -310,6 +326,77 @@ namespace
         return out;
     }
 
+   #if JUCE_WINDOWS
+    template <typename T>
+    struct WinampComPtr
+    {
+        T* ptr = nullptr;
+        ~WinampComPtr() { if (ptr != nullptr) ptr->Release(); }
+        T** put() noexcept { return &ptr; }
+        T* operator->() const noexcept { return ptr; }
+        explicit operator bool() const noexcept { return ptr != nullptr; }
+    };
+
+    juce::Image decodeWinampWithWicToSoftwareArgb (const uint8_t* bytes, size_t sizeBytes)
+    {
+        if (bytes == nullptr || sizeBytes < 8 || sizeBytes > 64u * 1024u * 1024u)
+            return {};
+
+        const HRESULT coHr = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
+        const bool needUninit = SUCCEEDED (coHr);
+        struct CoGuard { bool active; ~CoGuard() { if (active) ::CoUninitialize(); } } coGuard { needUninit };
+
+        WinampComPtr<IWICImagingFactory> factory;
+        if (FAILED (::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS (factory.put()))) || ! factory)
+            return {};
+
+        WinampComPtr<IWICStream> stream;
+        if (FAILED (factory->CreateStream (stream.put())) || ! stream)
+            return {};
+
+        if (FAILED (stream->InitializeFromMemory (const_cast<BYTE*> (reinterpret_cast<const BYTE*> (bytes)),
+                                                  (DWORD) sizeBytes)))
+            return {};
+
+        WinampComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED (factory->CreateDecoderFromStream (stream.ptr, nullptr,
+                                                      WICDecodeMetadataCacheOnDemand,
+                                                      decoder.put())) || ! decoder)
+            return {};
+
+        WinampComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED (decoder->GetFrame (0, frame.put())) || ! frame)
+            return {};
+
+        UINT w = 0, h = 0;
+        if (FAILED (frame->GetSize (&w, &h)) || w == 0 || h == 0 || w > 16384 || h > 16384
+            || (uint64_t) w * (uint64_t) h > 32ull * 1024ull * 1024ull)
+            return {};
+
+        WinampComPtr<IWICFormatConverter> converter;
+        if (FAILED (factory->CreateFormatConverter (converter.put())) || ! converter)
+            return {};
+
+        if (FAILED (converter->Initialize (frame.ptr,
+                                           GUID_WICPixelFormat32bppPBGRA,
+                                           WICBitmapDitherTypeNone,
+                                           nullptr, 0.0,
+                                           WICBitmapPaletteTypeMedianCut)))
+            return {};
+
+        juce::Image out (juce::Image::ARGB, (int) w, (int) h, true, juce::SoftwareImageType());
+        juce::Image::BitmapData bd (out, juce::Image::BitmapData::writeOnly);
+        if (bd.lineStride <= 0 || bd.pixelStride != 4)
+            return {};
+        const UINT stride  = (UINT) bd.lineStride;
+        const UINT bufSize = stride * h;
+        if (FAILED (converter->CopyPixels (nullptr, stride, bufSize, bd.data)))
+            return {};
+        return out;
+    }
+   #endif
+
     // Parse "#RRGGBB" hex color
     bool parseHexColour (const juce::String& raw, juce::Colour& out)
     {
@@ -407,7 +494,7 @@ namespace
         seg (3, 2, 11, 5, 1); // bot
     }
 
-    // Map ASCII character to (col, row) inside Winamp text.bmp (5x6 grid)
+    // Map ASCII / Latin-1 character to (col, row) inside Winamp text.bmp (5x6 grid)
     std::pair<int, int> mapCharToTextBmp (juce::juce_wchar ch) noexcept
     {
         if (ch >= 'a' && ch <= 'z')
@@ -421,17 +508,23 @@ namespace
         switch (ch)
         {
             case ':':  return { 12, 1 };
+            case ';':  return { 12, 1 };
             case '(':  return { 13, 1 };
             case ')':  return { 14, 1 };
             case '-':  return { 15, 1 };
+            case '~':  return { 15, 1 };
             case '\'': return { 16, 1 };
+            case '`':  return { 16, 1 };
             case '!':  return { 17, 1 };
             case '_':  return { 18, 1 };
             case '+':  return { 19, 1 };
             case '\\': return { 20, 1 };
+            case '|':  return { 20, 1 };
             case '/':  return { 21, 1 };
             case '[':  return { 22, 1 };
+            case '{':  return { 22, 1 };
             case ']':  return { 23, 1 };
+            case '}':  return { 23, 1 };
             case '^':  return { 24, 1 };
             case '&':  return { 25, 1 };
             case '%':  return { 26, 1 };
@@ -440,10 +533,53 @@ namespace
             case '=':  return { 28, 1 };
             case '$':  return { 29, 1 };
             case '#':  return { 30, 1 };
+            case 0x00C2: case 0x00E2: case 0x00C5: case 0x00E5: return { 0, 2 }; // Â/Å
+            case 0x00D6: case 0x00F6:                           return { 1, 2 }; // Ö
+            case 0x00C4: case 0x00E4:                           return { 2, 2 }; // Ä
             case '?':  return { 3, 2 };
             case '*':  return { 4, 2 };
             default:   return { 5, 2 }; // space
         }
+    }
+
+    juce::String stripLeadingBom (const juce::String& text)
+    {
+        if (text.startsWithChar ((juce::juce_wchar) 0xFEFF))
+            return text.substring (1);
+        return text;
+    }
+
+    juce::String decodeWinampTextBlock (const juce::MemoryBlock& mb)
+    {
+        const size_t sz = mb.getSize();
+        if (sz == 0)
+            return {};
+        const auto* b = static_cast<const uint8_t*> (mb.getData());
+        if (sz >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
+            return juce::String::fromUTF8 (reinterpret_cast<const char*> (b + 3), (int) (sz - 3));
+        if (sz >= 2 && b[0] == 0xFF && b[1] == 0xFE)
+        {
+            juce::String out;
+            out.preallocateBytes (sz);
+            for (size_t i = 2; i + 1 < sz; i += 2)
+            {
+                const juce::juce_wchar u = (juce::juce_wchar) ((uint16_t) b[i] | ((uint16_t) b[i + 1] << 8));
+                if (u != 0) out += u;
+            }
+            return out;
+        }
+        if (sz >= 2 && b[0] == 0xFE && b[1] == 0xFF)
+        {
+            juce::String out;
+            out.preallocateBytes (sz);
+            for (size_t i = 2; i + 1 < sz; i += 2)
+            {
+                const juce::juce_wchar u = (juce::juce_wchar) (((uint16_t) b[i] << 8) | (uint16_t) b[i + 1]);
+                if (u != 0) out += u;
+            }
+            return out;
+        }
+        return stripLeadingBom (mb.toString());
     }
 
     // Extract normalized lowercase basename from zip entry path (strips single folder prefix if any)
@@ -473,7 +609,13 @@ juce::Image decodeSkinImageData (const void* data, size_t sizeBytes)
             return bmp;
     }
 
-    // Fallback to JUCE PNG / JPEG / GIF loaders (some modern .wsz skins pack PNGs)
+   #if JUCE_WINDOWS
+    // Fast pure-CPU WIC path for PNG/JPEG/GIF (avoids JUCE 8 Direct2D ~226ms/PNG stall on Pling .zip skins!)
+    if (auto wic = decodeWinampWithWicToSoftwareArgb (bytes, sizeBytes); wic.isValid())
+        return wic;
+   #endif
+
+    // Cross-platform fallback to JUCE PNG / JPEG / GIF loaders
     auto decoded = juce::ImageFileFormat::loadFrom (data, sizeBytes);
     return toSoftwareArgb (decoded);
 }
@@ -509,7 +651,7 @@ std::array<juce::Colour, 24> parseVisColorText (const juce::String& text)
     };
 
     juce::StringArray lines;
-    lines.addLines (text);
+    lines.addLines (stripLeadingBom (text));
     int idx = 0;
     for (auto line : lines)
     {
@@ -542,7 +684,7 @@ PlaylistColors parsePleditText (const juce::String& text)
 {
     PlaylistColors out;
     juce::StringArray lines;
-    lines.addLines (text);
+    lines.addLines (stripLeadingBom (text));
 
     for (auto line : lines)
     {
@@ -569,10 +711,15 @@ PlaylistColors parsePleditText (const juce::String& text)
 juce::Path parseRegionSection (const juce::String& text, const juce::String& sectionName)
 {
     juce::Path path;
+    // Win32 CreatePolyPolygonRgn(..., ALTERNATE) uses even-odd fill so nested polygons punch holes cleanly.
+    path.setUsingNonZeroWinding (false);
     juce::StringArray lines;
-    lines.addLines (text);
+    lines.addLines (stripLeadingBom (text));
+
+    enum class ActiveKey { none, numPoints, pointList };
 
     bool inSection = false;
+    ActiveKey activeKey = ActiveKey::none;
     juce::String numPointsStr;
     juce::String pointListStr;
 
@@ -581,7 +728,12 @@ juce::Path parseRegionSection (const juce::String& text, const juce::String& sec
         const int semi = line.indexOfChar (';');
         if (semi >= 0)
             line = line.substring (0, semi);
+        const int slashComment = line.indexOf ("//");
+        if (slashComment >= 0)
+            line = line.substring (0, slashComment);
         line = line.trim();
+        if (line.endsWithChar ('\\'))
+            line = line.dropLastCharacters (1).trim();
         if (line.isEmpty())
             continue;
 
@@ -589,6 +741,7 @@ juce::Path parseRegionSection (const juce::String& text, const juce::String& sec
         {
             const auto sec = line.substring (1, line.length() - 1).trim();
             inSection = sec.equalsIgnoreCase (sectionName);
+            activeKey = ActiveKey::none;
             continue;
         }
 
@@ -596,12 +749,41 @@ juce::Path parseRegionSection (const juce::String& text, const juce::String& sec
             continue;
 
         const int eq = line.indexOfChar ('=');
-        if (eq <= 0)
-            continue;
-        const auto key = line.substring (0, eq).trim().toLowerCase();
-        const auto val = line.substring (eq + 1).trim();
-        if (key == "numpoints")      numPointsStr = val;
-        else if (key == "pointlist") pointListStr = val;
+        if (eq > 0)
+        {
+            const auto key = line.substring (0, eq).trim().toLowerCase();
+            const auto val = line.substring (eq + 1).trim();
+            if (key == "numpoints")
+            {
+                if (numPointsStr.isNotEmpty()) numPointsStr << ",";
+                numPointsStr << val;
+                activeKey = ActiveKey::numPoints;
+            }
+            else if (key == "pointlist")
+            {
+                if (pointListStr.isNotEmpty()) pointListStr << ",";
+                pointListStr << val;
+                activeKey = ActiveKey::pointList;
+            }
+            else
+            {
+                activeKey = ActiveKey::none;
+            }
+        }
+        else if (eq < 0)
+        {
+            // Multi-line continuation of NumPoints= or PointList= (used by many real shaped .wsz skins)
+            if (activeKey == ActiveKey::numPoints)
+            {
+                if (numPointsStr.isNotEmpty()) numPointsStr << ",";
+                numPointsStr << line;
+            }
+            else if (activeKey == ActiveKey::pointList)
+            {
+                if (pointListStr.isNotEmpty()) pointListStr << ",";
+                pointListStr << line;
+            }
+        }
     }
 
     if (numPointsStr.isEmpty() || pointListStr.isEmpty())
@@ -617,7 +799,13 @@ juce::Path parseRegionSection (const juce::String& text, const juce::String& sec
     for (const auto& ct : countToks)
     {
         const int numPts = ct.getIntValue();
-        if (numPts < 3 || ptCursor + numPts * 2 > ptToks.size())
+        if (numPts < 3)
+        {
+            if (numPts > 0)
+                ptCursor += numPts * 2;
+            continue;
+        }
+        if (ptCursor + numPts * 2 > ptToks.size())
             break;
 
         const float x0 = (float) ptToks[ptCursor].getIntValue();
@@ -1511,17 +1699,29 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
     skin->skinName = displayName.isNotEmpty() ? displayName : juce::String ("Custom Skin");
     skin->sourceId = sourceId;
 
-    // Index zip entries case-insensitively by normalized basename
-    std::unordered_map<std::string, int> entryMap;
+    // Index zip entries case-insensitively by normalized basename, preferring shallowest
+    // folder depth and skipping macOS resource forks (__MACOSX / ._*) so nested Pling .zip
+    // source folders (e.g. src/) never shadow primary root/top-level skin sprites.
+    std::unordered_map<std::string, std::pair<int, int>> entryMap; // basename -> (zipIdx, depth)
     for (int i = 0; i < zip.getNumEntries(); ++i)
     {
         if (auto* entry = zip.getEntry (i))
         {
             if (entry->filename.endsWithChar ('/') || entry->filename.endsWithChar ('\\'))
                 continue;
-            const auto norm = normalizeSkinEntryName (entry->filename).toStdString();
-            if (! norm.empty() && entryMap.find (norm) == entryMap.end())
-                entryMap[norm] = i;
+            const auto slashed = entry->filename.replaceCharacter ('\\', '/');
+            if (slashed.containsIgnoreCase ("__MACOSX/"))
+                continue;
+            const auto norm = normalizeSkinEntryName (slashed).toStdString();
+            if (norm.empty() || norm.rfind ("._", 0) == 0)
+                continue;
+            int depth = 0;
+            for (int k = 0; k < slashed.length(); ++k)
+                if (slashed[k] == '/')
+                    ++depth;
+            auto it = entryMap.find (norm);
+            if (it == entryMap.end() || depth < it->second.second)
+                entryMap[norm] = { i, depth };
         }
     }
 
@@ -1530,7 +1730,7 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         auto it = entryMap.find (baseName);
         if (it == entryMap.end())
             return {};
-        std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (it->second));
+        std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (it->second.first));
         if (s == nullptr)
             return {};
         juce::MemoryBlock mb;
@@ -1559,6 +1759,44 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
     const bool gotMain = loadSheet ({ "main.bmp", "main.png" }, skin->mainBmp);
     if (! gotMain)
     {
+        // Some Pling / community .zip packages wrap a .wsz (or inner .zip) archive inside a .zip container.
+        // Safely unwrap the shallowest nested .wsz first, then .zip (depth-limited to 1, <= 32 MB).
+        if (! sourceId.contains ("#nested-wsz:"))
+        {
+            auto findShallowestWithExt = [&entryMap] (const char* ext) -> int
+            {
+                const size_t extLen = std::strlen (ext);
+                int bestIdx = -1;
+                int bestDepth = 9999;
+                for (const auto& kv : entryMap)
+                {
+                    if (kv.first.size() > extLen
+                        && kv.first.compare (kv.first.size() - extLen, extLen, ext) == 0
+                        && kv.second.second < bestDepth)
+                    {
+                        bestIdx   = kv.second.first;
+                        bestDepth = kv.second.second;
+                    }
+                }
+                return bestIdx;
+            };
+
+            int bestNestedIdx = findShallowestWithExt (".wsz");
+            if (bestNestedIdx < 0)
+                bestNestedIdx = findShallowestWithExt (".zip");
+
+            if (bestNestedIdx >= 0)
+            {
+                if (std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (bestNestedIdx)); s != nullptr)
+                {
+                    juce::MemoryBlock nestedMb;
+                    s->readIntoMemoryBlock (nestedMb);
+                    if (nestedMb.getSize() >= 22 && nestedMb.getSize() <= 32u * 1024u * 1024u)
+                        return loadFromMemory (nestedMb.getData(), nestedMb.getSize(),
+                                               displayName, sourceId + "#nested-wsz:1", errorOut);
+                }
+            }
+        }
         if (errorOut != nullptr) *errorOut = "Archive does not contain main.bmp (not a Classic Winamp skin).";
         return nullptr;
     }
@@ -1593,18 +1831,22 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
     skin->hasCustomPlaylist = gotPl && skin->pleditBmp.getWidth() >= 275 && skin->pleditBmp.getHeight() >= 110;
 
     if (auto mb = readEntryBytes ("viscolor.txt"); mb.getSize() > 0)
-        skin->visColors = parseVisColorText (mb.toString());
+        skin->visColors = parseVisColorText (decodeWinampTextBlock (mb));
 
     if (auto mb = readEntryBytes ("pledit.txt"); mb.getSize() > 0)
-        skin->pleditColors = parsePleditText (mb.toString());
+        skin->pleditColors = parsePleditText (decodeWinampTextBlock (mb));
 
     if (auto mb = readEntryBytes ("region.txt"); mb.getSize() > 0)
     {
-        const auto regText = mb.toString();
-        skin->mainRegionPath = parseRegionSection (regText, "Normal");
-        skin->hasMainRegion  = ! skin->mainRegionPath.isEmpty();
-        skin->eqRegionPath   = parseRegionSection (regText, "Equalizer");
-        skin->hasEqRegion    = ! skin->eqRegionPath.isEmpty();
+        const auto regText = decodeWinampTextBlock (mb);
+        skin->mainRegionPath      = parseRegionSection (regText, "Normal");
+        skin->hasMainRegion       = ! skin->mainRegionPath.isEmpty();
+        skin->mainShadeRegionPath = parseRegionSection (regText, "WindowShade");
+        skin->hasMainShadeRegion  = ! skin->mainShadeRegionPath.isEmpty();
+        skin->eqRegionPath        = parseRegionSection (regText, "Equalizer");
+        skin->hasEqRegion         = ! skin->eqRegionPath.isEmpty();
+        skin->eqShadeRegionPath   = parseRegionSection (regText, "EqualizerWS");
+        skin->hasEqShadeRegion    = ! skin->eqShadeRegionPath.isEmpty();
     }
 
     return skin;

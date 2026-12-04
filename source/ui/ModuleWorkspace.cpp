@@ -3173,10 +3173,10 @@ void ModuleWorkspace::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 2) 左键：优先检查是否在已聚焦图片的 × 按钮/缩放手柄上
+    // 2) 左键：优先检查是否在已聚焦图片的 × 按钮/缩放手柄上（按住 Alt 时跳过装饰控件直接平移贴画）
     if (e.mods.isLeftButtonDown())
     {
-        if (! PinkXP::isChromaKeySkin() && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
+        if (! e.mods.isAltDown() && ! PinkXP::isChromaKeySkin() && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
         {
             auto* fimg = perlerImages.getUnchecked (focusedPerlerIdx);
             const auto fb = fimg->getBounds();
@@ -8119,6 +8119,21 @@ void ModuleWorkspace::mouseMove (const juce::MouseEvent& e)
 
     const auto fb  = fimg->getBounds();
     const auto xr  = getDeleteBtnRect (fb);
+
+    // 按住 Alt 悬停在贴画上时直接显示拖动抓手（与 Alt+拖动跳过手柄/×/滑块的行为一致）
+    if (e.mods.isAltDown() && ! layoutLocked)
+    {
+        if (deleteBtnHovered)
+        {
+            deleteBtnHovered = false;
+            repaint (xr.expanded (2));
+        }
+        setMouseCursor (fb.contains (e.getPosition())
+                            ? juce::MouseCursor::DraggingHandCursor
+                            : juce::MouseCursor::NormalCursor);
+        return;
+    }
+
     const bool hoverX = xr.contains (e.getPosition());
     if (hoverX != deleteBtnHovered)
     {

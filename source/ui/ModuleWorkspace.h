@@ -540,6 +540,7 @@ public:
     void resized() override;
     void moved() override;
     void parentHierarchyChanged() override;
+    void childrenChanged() override;
     void mouseEnter(const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -547,6 +548,11 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+
+    // Alt + 左键拖动任意模块（等价于拖动标题栏）状态查询与测试钩子
+    //   testOverride: 0 = 真实硬件 Alt 键；1 = 强制 Alt 按下；-1 = 强制 Alt 抬起
+    bool isAltMoveDragging() const noexcept { return altMoveDragging_; }
+    static void setAltDragTestOverride (int mode) noexcept;
 
 protected:
     virtual void paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds);
@@ -597,6 +603,17 @@ private:
     Edge detectEdge(juce::Point<int> pos) const;
     void updateCursorFor(Edge e);
     void layoutControlDrawer();
+    void syncAltDragShieldOrderAndBounds();
+    void clearTitleButtonHoverStates();
+    void startMoveDragSession (const juce::MouseEvent& panelEvent, bool fromAltDrag);
+    void beginAltMoveDrag (const juce::MouseEvent& panelEvent);
+
+    // Alt + 左键全局抓取层：仅在按住 Alt（或正在进行 Alt 拖动）时响应 hitTest，
+    //   拦截一切内部子控件与派生类交互，直接以与标题栏完全一致的方式移动模块。
+    class AltDragShield;
+    std::unique_ptr<AltDragShield> altDragShield_;
+    bool reorderingAltDragShield_ = false;
+    bool altMoveDragging_         = false;
 
     // ------------------------------------------------------------
     // bug1：点击模块"内部"也要置顶

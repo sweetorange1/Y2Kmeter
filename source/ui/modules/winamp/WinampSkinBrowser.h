@@ -44,6 +44,19 @@ public:
     void setSkinMaskEnabled (bool enabled);
     void simulateNetworkErrorForTest (const juce::String& errorMessage);
     void switchToLocalTabForTest();
+    void switchToWmpTabForTest (const std::vector<MuseumSkinInfo>& mockItems = {});
+    void switchToWmpArchiveTabForTest (const std::vector<MuseumSkinInfo>& mockItems = {});
+    void switchToPlingTabForTest (const std::vector<MuseumSkinInfo>& mockItems = {});
+    void setShapedOnlyForTest (bool enabled, const std::vector<MuseumSkinInfo>& mockItems = {});
+    void setThumbnailForTest (const juce::String& md5, const juce::Image& img);
+    void markThumbnailFailedForTest (const juce::String& md5);
+    void setDownloadProgressForTest (const juce::String& md5, float progress01);
+    void clearDownloadProgressForTest (const juce::String& md5);
+    int  getActiveDownloadBadgeCountForTest() const;
+    bool isCardDownloadingForTest (const juce::String& md5) const;
+    void triggerRefreshForTest();
+    bool isRefreshButtonVisibleForTest() const;
+    juce::Rectangle<int> getRefreshButtonBoundsForTest() const;
 
 private:
     class BrowserContent;

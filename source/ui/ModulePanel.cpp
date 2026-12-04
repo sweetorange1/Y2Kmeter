@@ -9,7 +9,18 @@
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include <juce_opengl/juce_opengl.h>
+#include <atomic>
 #include <unordered_map>
+
+#if JUCE_WINDOWS
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 
 // ============================================================
 // GlSafeComponentImageCache —— y2k::ui::setGlSafeImageCache 的实现
@@ -240,6 +251,31 @@ namespace
         return false;
     }
 
+    // 实时硬件 Alt 键检测（纯只读查询，绝不篡改 JUCE ModifierKeys::currentModifiers）：
+    //   · Windows 用 GetAsyncKeyState(VK_MENU)，无 Alt+Tab 粘滞问题，未聚焦时也准确；
+    //   · macOS / Linux 用 JUCE realtime modifiers；
+    //   · 支持单元测试通过 ModulePanel::setAltDragTestOverride 确定性覆盖。
+    std::atomic<int>& altDragTestOverrideState() noexcept
+    {
+        static std::atomic<int> mode { 0 };
+        return mode;
+    }
+
+    bool isAltKeyDownNow() noexcept
+    {
+        const int overrideMode = altDragTestOverrideState().load (std::memory_order_relaxed);
+        if (overrideMode > 0)
+            return true;
+        if (overrideMode < 0)
+            return false;
+
+       #if JUCE_WINDOWS
+        return (GetAsyncKeyState (VK_MENU) & 0x8000) != 0;
+       #else
+        return juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown();
+       #endif
+    }
+
     // 像素风小齿轮：4 根交叉齿条 + 圆盘 + 中心孔，按按钮尺寸自适应
     void drawGearIcon (juce::Graphics& g, juce::Rectangle<float> r,
                        juce::Colour ink, juce::Colour hole)
@@ -388,6 +424,115 @@ juce::String getModuleDisplayName(ModuleType t)
 }
 
 // ==========================================================
+// ModulePanel::AltDragShield —— 按住 Alt 拖动任意模块（等价于拖动标题栏）
+//   · 不自绘、非不透明、不抢焦点、退出 Toybox（toy.optOut = true）；
+//   · 未按 Alt 且不在 Alt 拖动中时 hitTest 恒返 false，对一切子组件与派生类零干扰；
+//   · 按住 Alt 时位于模块常规子组件最顶层（但避让内嵌控制抽屉与模态弹窗），
+//     直接调用基类 ModulePanel::mouseDrag / mouseUp，彻底避免触发按钮、滑块、
+//     TextEditor、录音红点、子弹时间、3D 拖拽等内部控件副作用。
+// ==========================================================
+class ModulePanel::AltDragShield final : public juce::Component,
+                                         public juce::ComponentListener
+{
+public:
+    explicit AltDragShield (ModulePanel& ownerPanel) noexcept
+        : panel_ (ownerPanel)
+    {
+        setOpaque (false);
+        setWantsKeyboardFocus (false);
+        setInterceptsMouseClicks (true, false);
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        getProperties().set ("toy.optOut", true);
+    }
+
+    void paint (juce::Graphics&) override {}
+
+    bool hitTest (int x, int y) override
+    {
+        if (! getLocalBounds().contains (x, y))
+            return false;
+        if (panel_.isBareMode() || panel_.usesCustomFramelessChrome())
+            return false;
+        if (panel_.isLayoutLockedInHost())
+            return false;
+        if (panel_.isAltMoveDragging())
+            return true;
+        if (juce::Component::getCurrentlyModalComponent() != nullptr)
+            return false;
+        if (! isAltKeyDownNow())
+            return false;
+
+        const auto drawerBounds = panel_.getControlDrawerBounds();
+        if (! drawerBounds.isEmpty() && drawerBounds.contains (x, y))
+            return false;
+
+        return true;
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override
+    {
+        panel_.clearTitleButtonHoverStates();
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    void mouseMove (const juce::MouseEvent&) override
+    {
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const auto panelEvent = e.getEventRelativeTo (&panel_);
+        if (e.mods.isPopupMenu())
+        {
+            if (! panel_.isFloating() && panel_.onRightClick)
+                panel_.onRightClick (panel_, panelEvent.getPosition());
+            return;
+        }
+        if (! e.mods.isLeftButtonDown())
+            return;
+        if (! (e.mods.isAltDown() || isAltKeyDownNow()))
+            return;
+
+        panel_.beginAltMoveDrag (panelEvent);
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! panel_.isAltMoveDragging())
+            return;
+
+        // 直接调用基类 ModulePanel::mouseDrag，绕过派生类（如 VisualStage/WovenScope/Milkdrop）的交互分支
+        panel_.ModulePanel::mouseDrag (e.getEventRelativeTo (&panel_));
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! panel_.isAltMoveDragging())
+            return;
+
+        panel_.ModulePanel::mouseUp (e.getEventRelativeTo (&panel_));
+    }
+
+    void componentMovedOrResized (juce::Component& comp, bool /*wasMoved*/, bool wasResized) override
+    {
+        if (&comp == &panel_ && wasResized)
+            panel_.syncAltDragShieldOrderAndBounds();
+    }
+
+private:
+    ModulePanel& panel_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AltDragShield)
+};
+
+void ModulePanel::setAltDragTestOverride (int mode) noexcept
+{
+    altDragTestOverrideState().store (mode, std::memory_order_relaxed);
+}
+
+// ==========================================================
 // ModulePanel
 // ==========================================================
 ModulePanel::ModulePanel(ModuleType type)
@@ -432,12 +577,28 @@ ModulePanel::ModulePanel(ModuleType type)
         syncPanelBackdropState (*this, false);
     }
 
+    // Alt + 左键抓取层：VirtuPet 自带全区域物理拎起拖动、Winamp 自管多面板分区域拖动，其余标准模块统一接入
+    if (type != ModuleType::virtuPet && type != ModuleType::winampPlayer)
+    {
+        altDragShield_ = std::make_unique<AltDragShield> (*this);
+        addAndMakeVisible (*altDragShield_);
+        addComponentListener (altDragShield_.get());
+        syncAltDragShieldOrderAndBounds();
+    }
+
     // bug1：点击内部子组件也要置顶（见头文件 ChildClickToFront 说明）
     addMouseListener (&childClickToFront, /*wantsEventsForAllNestedChildComponents=*/ true);
 }
 
 ModulePanel::~ModulePanel()
 {
+    if (altDragShield_ != nullptr)
+    {
+        removeComponentListener (altDragShield_.get());
+        removeChildComponent (altDragShield_.get());
+        altDragShield_.reset();
+    }
+
     {
         auto& states = panelChromaStates();
         if (auto it = states.find (this); it != states.end())
@@ -471,8 +632,8 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
 {
     auto* origin = e.originalComponent;
 
-    // 落在面板自己身上的按下由 ModulePanel::mouseDown 处理，这里不重复执行
-    if (origin == nullptr || origin == &panel || ! panel.isParentOf (origin))
+    // 落在面板自己或 AltDragShield 上的按下已有专门置顶逻辑，这里不重复执行
+    if (origin == nullptr || origin == &panel || origin == panel.altDragShield_.get() || ! panel.isParentOf (origin))
         return;
 
     panel.bringToFrontFromChildClick();
@@ -1198,6 +1359,7 @@ void ModulePanel::setFloating(bool floating)
         return;
     if (controlPanelOpen_)
         setControlPanelOpen (false);
+    altMoveDragging_ = false;
     isFloating_ = floating;
     if (!isFloating_)
         floatingLayoutLocked_ = false;
@@ -1218,6 +1380,9 @@ void ModulePanel::setFloatingLayoutLocked(bool locked) noexcept
     {
         dragMode = DragMode::none;
         resizeEdge = Edge::none;
+        isDraggingFloatingWindow_ = false;
+        floatingDragMoved_ = false;
+        altMoveDragging_ = false;
         closeButtonHovered = false;
         closeButtonPressed = false;
         popOutButtonHovered_ = false;
@@ -1857,6 +2022,7 @@ void ModulePanel::resized()
 {
     layoutContent(getContentBounds());
     layoutControlDrawer();
+    syncAltDragShieldOrderAndBounds();
 }
 
 void ModulePanel::moved()
@@ -1871,6 +2037,121 @@ void ModulePanel::parentHierarchyChanged()
     //   pendingFullRepaint 永远不会被旧父容器的 paintOverChildren 消费；
     //   若不清零，接下来 120ms（~7 帧）内所有 repaint 都会被合并守卫静默吞掉。
     resetRepaintCoalescing();
+}
+
+void ModulePanel::childrenChanged()
+{
+    syncAltDragShieldOrderAndBounds();
+}
+
+void ModulePanel::syncAltDragShieldOrderAndBounds()
+{
+    if (altDragShield_ == nullptr || reorderingAltDragShield_)
+        return;
+
+    const auto local = getLocalBounds();
+    if (altDragShield_->getBounds() != local)
+        altDragShield_->setBounds (local);
+
+    const int numChildren = getNumChildComponents();
+    if (numChildren <= 1)
+        return;
+
+    // 保持 AltDragShield 位于全部常规内容子组件（按钮、滑块、TextEditor、GLView）之上，
+    //   但始终低于内嵌控制抽屉（Tier 3）与当前模态子对话框（如 MilkDrop 弹窗）。
+    int firstOverlayIdx = -1;
+    juce::Component* firstOverlay = nullptr;
+    for (int i = 0; i < numChildren; ++i)
+    {
+        auto* ch = getChildComponent (i);
+        if (ch == nullptr || ch == altDragShield_.get())
+            continue;
+        const bool keepAboveShield = (controlDrawer_ != nullptr && ch == controlDrawer_.get())
+                                     || ch->isCurrentlyModal (false);
+        if (keepAboveShield)
+        {
+            firstOverlayIdx = i;
+            firstOverlay    = ch;
+            break;
+        }
+    }
+
+    const int curIndex = getIndexOfChildComponent (altDragShield_.get());
+    if (curIndex < 0)
+        return;
+
+    if (firstOverlay == nullptr)
+    {
+        if (curIndex != numChildren - 1)
+        {
+            const juce::ScopedValueSetter<bool> guard (reorderingAltDragShield_, true);
+            altDragShield_->toFront (false);
+        }
+    }
+    else if (curIndex != firstOverlayIdx - 1)
+    {
+        const juce::ScopedValueSetter<bool> guard (reorderingAltDragShield_, true);
+        altDragShield_->toBehind (firstOverlay);
+    }
+}
+
+void ModulePanel::clearTitleButtonHoverStates()
+{
+    if (closeButtonHovered)
+    {
+        closeButtonHovered = false;
+        repaint (getCloseButtonBounds());
+    }
+    if (popOutButtonHovered_)
+    {
+        popOutButtonHovered_ = false;
+        if (popOutEnabled_ || isFloating_)
+            repaint (getPopOutButtonBounds());
+    }
+    if (controlButtonHovered_)
+    {
+        controlButtonHovered_ = false;
+        if (hasControlPanel())
+            repaint (getControlButtonBounds());
+    }
+}
+
+void ModulePanel::startMoveDragSession (const juce::MouseEvent& panelEvent, bool fromAltDrag)
+{
+    if (isFloating_)
+    {
+        if (auto* topLevel = getTopLevelComponent())
+        {
+            floatingDragStartHostBounds_ = topLevel->getBounds();
+            floatingDragMoved_           = false;
+            floatingWindowDragger_.startDraggingComponent (
+                topLevel, panelEvent.getEventRelativeTo (topLevel));
+            isDraggingFloatingWindow_ = true;
+            altMoveDragging_          = fromAltDrag;
+            if (fromAltDrag)
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        }
+        return;
+    }
+
+    dragMode               = DragMode::move;
+    resizeEdge             = Edge::none;
+    dragStartMouse         = panelEvent.getEventRelativeTo (getParentComponent()).getPosition();
+    dragStartBounds        = getBounds();
+    dragGrabOffsetInPanel_ = panelEvent.getPosition();
+    altMoveDragging_       = fromAltDrag;
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+}
+
+void ModulePanel::beginAltMoveDrag (const juce::MouseEvent& panelEvent)
+{
+    bringModuleToFront();
+
+    if (isPanelLayoutLocked (*this))
+        return;
+
+    clearTitleButtonHoverStates();
+    startMoveDragSession (panelEvent, /*fromAltDrag=*/ true);
 }
 
 // ----------------------------------------------------------
@@ -1934,6 +2215,14 @@ void ModulePanel::mouseMove(const juce::MouseEvent& e)
 {
     // 锁定态：不展示 resize 光标，也不展示关闭按钮 hover（关闭已被禁用）。
     const bool locked = isPanelLayoutLocked (*this);
+
+    // 按住 Alt 悬停时提示整块可拖动（与拖动抬头等价），屏蔽按钮高亮与边缘缩放光标
+    if (e.mods.isAltDown() && ! locked && ! bareMode_ && ! usesCustomFramelessChrome())
+    {
+        clearTitleButtonHoverStates();
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
 
     // 关闭按钮悬浮：锁定态下一律不高亮（确保与"不可点"视觉一致）
     const bool hovered = (! locked) && getCloseButtonBounds().contains(e.getPosition());
@@ -2024,6 +2313,18 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
 
     bringModuleToFront();
 
+    // Alt + 左键按下模块任意位置：直接启动与拖动标题栏完全一致的移动拖动
+    //   （跳过齿轮 / 关闭 / 弹出按钮与边缘缩放热区；锁定态静默早退）。
+    if (e.mods.isAltDown() && e.mods.isLeftButtonDown() && ! bareMode_ && ! usesCustomFramelessChrome())
+    {
+        if (! isPanelLayoutLocked (*this))
+        {
+            clearTitleButtonHoverStates();
+            startMoveDragSession (e, /*fromAltDrag=*/ true);
+        }
+        return;
+    }
+
     const auto pos = e.getPosition();
 
     // 0) 控制按钮：不是布局操作，锁定态下也允许（放在锁定早退之前）
@@ -2057,14 +2358,7 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
     // 浮动态：标题栏区域（非按钮）用于拖拽整个浮动窗口
     if (isFloating_ && getTitleBarBounds().contains(pos))
     {
-        if (auto* topLevel = getTopLevelComponent())
-        {
-            floatingDragStartHostBounds_ = topLevel->getBounds();
-            floatingDragMoved_           = false;
-            floatingWindowDragger_.startDraggingComponent(
-                topLevel, e.getEventRelativeTo(topLevel));
-            isDraggingFloatingWindow_ = true;
-        }
+        startMoveDragSession (e, /*fromAltDrag=*/ false);
         return;
     }
 
@@ -2081,13 +2375,7 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
 
     // 3) 点击标题栏 -> 开始移动
     if (getTitleBarBounds().contains(pos))
-    {
-        dragMode = DragMode::move;
-        dragStartMouse = e.getEventRelativeTo(getParentComponent()).getPosition();
-        dragStartBounds = getBounds();
-        dragGrabOffsetInPanel_ = pos;
-        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
-    }
+        startMoveDragSession (e, /*fromAltDrag=*/ false);
 }
 
 void ModulePanel::mouseDrag(const juce::MouseEvent& e)
@@ -2138,6 +2426,7 @@ void ModulePanel::mouseDrag(const juce::MouseEvent& e)
                     // 结束嵌入态拖拽并恢复脱离前的原工作区 bounds（供后续停靠还原）
                     dragMode = DragMode::none;
                     resizeEdge = Edge::none;
+                    altMoveDragging_ = false;
                     setBounds (dragStartBounds);
                     ws->clearDragPreview();
                     auto cb = onDragOutDetachRequested;
@@ -2223,6 +2512,8 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
         dragMode = DragMode::none;
         resizeEdge = Edge::none;
         isDraggingFloatingWindow_ = false;
+        floatingDragMoved_ = false;
+        altMoveDragging_ = false;
         setMouseCursor(juce::MouseCursor::NormalCursor);
         repaint(getTitleBarBounds());
         return;
@@ -2275,6 +2566,7 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
         resizeEdge = Edge::none;
         isDraggingFloatingWindow_ = false;
         floatingDragMoved_ = false;
+        altMoveDragging_ = false;
         setMouseCursor(juce::MouseCursor::NormalCursor);
 
         if (floatingDrag)
@@ -2304,6 +2596,17 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
 // ----------------------------------------------------------
 void ModulePanel::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.mods.isAltDown())
+    {
+        dragMode = DragMode::none;
+        resizeEdge = Edge::none;
+        isDraggingFloatingWindow_ = false;
+        floatingDragMoved_ = false;
+        altMoveDragging_ = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        return;
+    }
+
     const auto pos = e.getPosition();
 
     if (! getTitleBarBounds().contains (pos))
@@ -2320,6 +2623,8 @@ void ModulePanel::mouseDoubleClick (const juce::MouseEvent& e)
     dragMode = DragMode::none;
     resizeEdge = Edge::none;
     isDraggingFloatingWindow_ = false;
+    floatingDragMoved_ = false;
+    altMoveDragging_ = false;
     setMouseCursor (juce::MouseCursor::NormalCursor);
 
     if (onTitleDoubleClicked)

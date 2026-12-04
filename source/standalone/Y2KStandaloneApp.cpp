@@ -73,8 +73,9 @@
 #include "WasapiLoopbackCapture.h"
 // 定向程序采集的目标枚举（Source 下拉里的程序列表；非 Windows 为空实现）
 #include "AppAudioTargets.h"
-// Standalone 专属系统托盘控制器（头文件实现，不污染 VST3/AU）
+// Standalone 专属系统托盘控制器与纯策略判定（头文件实现，不污染 VST3/AU）
 #include "Y2KTrayController.h"
+#include "StandaloneClosePolicy.h"
 // 透明穿底模式独立提示对话框、关闭确认对话框与全局 Ctrl+P 快捷键
 #include "ClickThroughNoticeDialog.h"
 #include "CloseActionDialog.h"
@@ -966,6 +967,12 @@ public:
                     mainWindow->onMinimisationChanged = [this] (bool isNowMinimised)
                     {
                         handleMainWindowMinimisationChanged (isNowMinimised);
+                        refreshTrayTooltip();
+                    };
+                   #else
+                    mainWindow->onMinimisationChanged = [this] (bool)
+                    {
+                        refreshTrayTooltip();
                     };
                    #endif
 
@@ -977,7 +984,8 @@ public:
                     closeToTray_      = false;
                     closePromptMuted_ = true;
                    #endif
-                    trayHintShown_    = getUserSettings().getBoolValue ("ui.trayHintShown",    false);
+                    trayHintShown_       = getUserSettings().getBoolValue ("ui.trayHintShown",       false);
+                    winampTrayHintShown_ = getUserSettings().getBoolValue ("ui.winampTrayHintShown", false);
 
                     // 监听 AudioDeviceManager 变化（包括外部 Options 面板、
                     //   热插拔等）→ 自动刷新下拉框内容与选中项
@@ -1147,37 +1155,8 @@ public:
             }
            #endif
 
-            Y2KTrayController::Callbacks trayCb;
-            // 若主窗口最小化到了任务栏，托盘菜单同样展示 "Show Y2Kmeter"，单击直接还原置前
-            trayCb.isMainWindowHidden      = [this]()
-            {
-                bool hidden = hiddenInTray_;
-               #if JUCE_MAC
-                hidden = hidden || pendingHideAfterFullScreenExit_;
-               #endif
-                return hidden || (mainWindow != nullptr && mainWindow->isMinimised());
-            };
-            trayCb.isAlwaysOnTop           = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
-            trayCb.isMinimizeToTrayEnabled = [this]() { return minimizeToTray_; };
-            trayCb.getCloseButtonAction    = [this]()
-            {
-                if (! closePromptMuted_)
-                    return Y2KTrayController::CloseButtonAction::ask;
-                return closeToTray_ ? Y2KTrayController::CloseButtonAction::minimizeToTray
-                                    : Y2KTrayController::CloseButtonAction::quit;
-            };
-            trayCb.getBackdropMode         = []()     { return PinkXP::getBackdropMode(); };
-            trayCb.onToggleVisibility      = [this]() { toggleMainWindowTrayVisibility(); };
-            trayCb.onBringToFront          = [this]() { bringMainWindowToForeground(); };
-            trayCb.onToggleAlwaysOnTop     = [this]() { toggleAlwaysOnTopFromTray(); };
-            trayCb.onSelectBackdropMode    = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
-            trayCb.onToggleMinimizeToTray  = [this]() { toggleMinimizeToTrayPreference(); };
-            trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
-            {
-                setCloseButtonActionPreference (action);
-            };
-            trayCb.onQuitRequested         = [this]() { requestRealQuit(); };
-            trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
+            ensureTrayControllerCreated();
+            refreshTrayTooltip();
         }
 
         // 运行时监听背景模式切换（Normal / GreenScreen / Transparent / TransparentClickThrough）：
@@ -1344,6 +1323,7 @@ public:
         cancelBackdropFullScreenTransition();
         cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
+        pendingHideKeptAliveForWinamp_  = false;
         y2k::maclifecycle::uninstallDockReopenHandler();
        #endif
 
@@ -1902,6 +1882,7 @@ private:
             kCloseToTrayKey,
             "ui.closePromptMuted",
             "ui.trayHintShown",
+            "ui.winampTrayHintShown",
             "ui.fpsLimit",
             "ui.fftSize",
             "ui.toyLevel",
@@ -2191,6 +2172,7 @@ private:
         s.setValue (kCloseToTrayKey,            closeToTray_);
         s.setValue ("ui.closePromptMuted",      closePromptMuted_);
         s.setValue ("ui.trayHintShown",         trayHintShown_);
+        s.setValue ("ui.winampTrayHintShown",   winampTrayHintShown_);
         s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
         s.setValue ("ui.clickThroughHintDue",   clickThroughHintDue_);
         lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
@@ -3189,6 +3171,66 @@ private:
         return false;
     }
 
+    bool isWinampModuleLoaded() const noexcept
+    {
+        return cachedEditor != nullptr && cachedEditor->hasActiveWinampModule();
+    }
+
+    bool isMainWindowHiddenOrMinimised() const noexcept
+    {
+        bool pendingMacHide = false;
+       #if JUCE_MAC
+        pendingMacHide = pendingHideAfterFullScreenExit_;
+       #endif
+        const bool minimised = (mainWindow != nullptr && mainWindow->isMinimised());
+        return y2k::standalone::shouldRestoreMainWindowOnTrayActivate (hiddenInTray_, pendingMacHide, minimised);
+    }
+
+    void ensureTrayControllerCreated()
+    {
+        if (trayController_ != nullptr || shuttingDown_ || bootAborted)
+            return;
+
+        Y2KTrayController::Callbacks trayCb;
+        // 若主窗口隐藏在托盘或最小化到任务栏，托盘顶项展示 "Show Main Window"，单击/双击直接还原置前
+        trayCb.isMainWindowHidden        = [this]() { return isMainWindowHiddenOrMinimised(); };
+        trayCb.isAlwaysOnTop             = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
+        trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
+        trayCb.getCloseButtonAction      = [this]()
+        {
+            if (! closePromptMuted_)
+                return Y2KTrayController::CloseButtonAction::ask;
+            return closeToTray_ ? Y2KTrayController::CloseButtonAction::minimizeToTray
+                                : Y2KTrayController::CloseButtonAction::quit;
+        };
+        trayCb.getBackdropMode           = []()     { return PinkXP::getBackdropMode(); };
+        trayCb.isWinampActive            = [this]() { return isWinampModuleLoaded(); };
+        trayCb.hasFloatingWindows        = [this]() { return cachedEditor != nullptr && cachedEditor->hasFloatingWindows(); };
+        trayCb.onShowMainWindow          = [this]() { restoreMainWindowFromTray(); };
+        trayCb.onToggleVisibility        = [this]() { toggleMainWindowTrayVisibility(); };
+        trayCb.onBringToFront            = [this]() { bringMainWindowToForeground(); };
+        trayCb.onLaunchWinamp            = [this]() { launchWinampFromTray(); };
+        trayCb.onCloseWinamp             = [this]() { closeWinampFromTray(); };
+        trayCb.onToggleAlwaysOnTop       = [this]() { toggleAlwaysOnTopFromTray(); };
+        trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
+        trayCb.onToggleMinimizeToTray    = [this]() { toggleMinimizeToTrayPreference(); };
+        trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
+        {
+            setCloseButtonActionPreference (action);
+        };
+        trayCb.onQuitRequested           = [this]() { requestRealQuit(); };
+        trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
+    }
+
+    void refreshTrayTooltip()
+    {
+        if (trayController_ == nullptr || shuttingDown_)
+            return;
+        trayController_->updateStatusTooltip (PinkXP::isClickThroughBackdrop(),
+                                              isMainWindowHiddenOrMinimised(),
+                                              isWinampModuleLoaded());
+    }
+
     void bringMainWindowToForeground()
     {
         if (mainWindow == nullptr)
@@ -3618,10 +3660,13 @@ private:
     }
    #endif
 
-    void hideMainWindowToTray()
+    void hideMainWindowToTray (bool keptAliveForWinamp = false)
     {
         if (shuttingDown_ || hiddenInTray_ || mainWindow == nullptr || cachedEditor == nullptr)
             return;
+
+        // 兜底确保系统托盘图标存在且可见，即使之前的关闭偏好曾是「彻底退出」
+        ensureTrayControllerCreated();
 
         closeActionDialog_.reset();
         {
@@ -3668,6 +3713,7 @@ private:
 
             wasNativeFullScreenBeforeTray_  = mainWindow->isFullScreen() || wasExitingForBackdrop || wasMinimisingFromFs;
             pendingHideAfterFullScreenExit_ = true;
+            pendingHideKeptAliveForWinamp_  = keptAliveForWinamp;
 
             if (trayHideFsCancel_ != nullptr)
                 trayHideFsCancel_->store (true, std::memory_order_release);
@@ -3676,22 +3722,26 @@ private:
 
             exitNativeFullScreenThen (cancel, [this]()
             {
+                const bool keepForWinamp        = pendingHideKeptAliveForWinamp_;
                 pendingHideAfterFullScreenExit_ = false;
+                pendingHideKeptAliveForWinamp_  = false;
                 trayHideFsCancel_.reset();
-                finishHideMainWindowToTray();
+                finishHideMainWindowToTray (keepForWinamp);
             });
             return;
         }
         wasNativeFullScreenBeforeTray_ = wasExitingForBackdrop || wasMinimisingFromFs;
        #endif
 
-        finishHideMainWindowToTray();
+        finishHideMainWindowToTray (keptAliveForWinamp);
     }
 
-    void finishHideMainWindowToTray()
+    void finishHideMainWindowToTray (bool keptAliveForWinamp = false)
     {
         if (shuttingDown_ || hiddenInTray_ || mainWindow == nullptr || cachedEditor == nullptr)
             return;
+
+        ensureTrayControllerCreated();
 
         // 隐藏前快照有效几何（含常规窗口 / Hide-Chrome / 伪全屏），确保在托盘中直接 Quit 时
         // saveMainWindowBounds() 落盘正确坐标与 window.fullscreen，绝不写入隐藏态脏数据。
@@ -3706,24 +3756,41 @@ private:
         }
 
         const bool hasFloating    = cachedEditor->hasFloatingWindows();
+        const bool winampActive   = isWinampModuleLoaded();
         const bool recorderTaking = isAudioRecorderTaking();
-        const bool fullStandby    = ! hasFloating;
+        const bool fullStandby    = ! hasFloating && ! winampActive;
 
         hiddenInTray_ = true;
 
-        // 1) 挂起主窗口侧状态（释放 Stick AppBar、停 chrome 轮询；无浮窗时停帧泵，有浮窗时切内部泵保活）
+        // 1) 挂起主窗口侧状态（释放 Stick AppBar、停 chrome 轮询；无浮窗时停帧泵，有浮窗/Winamp 时切内部泵保活）
         cachedEditor->setMainWindowTrayState (true, fullStandby);
 
-        // 2) 智能音频待机：仅在没有任何脱离浮窗且未处于手动录音时暂停音频采集线程/设备
-        if (fullStandby && ! recorderTaking)
+        // 2) 智能音频待机：仅在没有任何脱离浮窗、无 Winamp 且未处于手动录音时暂停音频采集线程/设备
+        if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, winampActive, recorderTaking))
             suspendAudioCaptureForTray();
 
         // 3) 仅隐藏主窗口（JUCE 自动卸载 Editor::openGLContext 归零主窗口 GPU；
         //    所有 floatingWindows_ 均为独立无主顶层 HWND，完全不受影响）
         mainWindow->setVisible (false);
 
-        // 4) 首次隐藏到托盘：展示一次性系统气泡提示并立即持久化 ui.trayHintShown
-        if (! trayHintShown_)
+        // 保持 Winamp 等永久脱离态窗口的置顶状态不受主窗口隐藏影响，并刷新托盘提示文案
+        cachedEditor->enforceAlwaysFloatingAboveMain();
+        refreshTrayTooltip();
+
+        // 4) 首次隐藏到托盘：展示一次性系统气泡提示并立即持久化
+        if (keptAliveForWinamp && ! winampTrayHintShown_)
+        {
+            winampTrayHintShown_ = true;
+            trayHintShown_       = true;
+            auto& s = getUserSettings();
+            s.setValue ("ui.winampTrayHintShown", true);
+            s.setValue ("ui.trayHintShown",       true);
+            s.saveIfNeeded();
+
+            if (trayController_ != nullptr)
+                trayController_->showWinampKeepAliveHint();
+        }
+        else if (! trayHintShown_)
         {
             trayHintShown_ = true;
             auto& s = getUserSettings();
@@ -3745,6 +3812,7 @@ private:
         if (pendingHideAfterFullScreenExit_)
         {
             pendingHideAfterFullScreenExit_ = false;
+            pendingHideKeptAliveForWinamp_  = false;
             if (trayHideFsCancel_ != nullptr)
             {
                 trayHideFsCancel_->store (true, std::memory_order_release);
@@ -3760,6 +3828,7 @@ private:
             if (cachedEditor != nullptr)
                 cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
             bringMainWindowToForeground();
+            refreshTrayTooltip();
             if (reenterFs)
             {
                 // 退出动画可能仍在进行（toggleFullScreen 会被忽略）：等动画结束后再重进全屏
@@ -3786,6 +3855,7 @@ private:
             if (cachedEditor != nullptr)
                 cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
             bringMainWindowToForeground();
+            refreshTrayTooltip();
             return;
         }
 
@@ -3872,6 +3942,7 @@ private:
 
         // 5) 置前并获取前台焦点
         bringMainWindowToForeground();
+        refreshTrayTooltip();
 
        #if JUCE_MAC
         // 若进入托盘前处于 macOS 原生全屏，在窗口恢复上屏后的下一帧重新进入原生全屏
@@ -3901,14 +3972,98 @@ private:
 
         // 若主窗口隐藏在托盘中，或当前最小化到了任务栏，点击托盘图标一律还原并置前，
         // 避免把已最小化到任务栏的窗口再次隐藏掉。
-        bool shouldRestore = hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised());
-       #if JUCE_MAC
-        shouldRestore = shouldRestore || pendingHideAfterFullScreenExit_;
-       #endif
-        if (shouldRestore)
+        if (isMainWindowHiddenOrMinimised())
             restoreMainWindowFromTray();
         else
             hideMainWindowToTray();
+    }
+
+    void launchWinampFromTray()
+    {
+        if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
+            return;
+
+        if (launchingWinampFromTray_)
+            return;
+
+        struct ScopeReset
+        {
+            bool& flag;
+            ~ScopeReset() { flag = false; }
+        };
+        launchingWinampFromTray_ = true;
+        ScopeReset reset { launchingWinampFromTray_ };
+        juce::ignoreUnused (reset);
+
+        const bool isMainVisible = ! isMainWindowHiddenOrMinimised();
+        const bool winampActive  = isWinampModuleLoaded();
+        const auto action        = y2k::standalone::decideTrayWinampLaunchAction (isMainVisible, winampActive);
+
+        if (action == y2k::standalone::TrayWinampLaunchAction::noOpAlreadyActive)
+        {
+            refreshTrayTooltip();
+            return;
+        }
+
+        const bool centerOnActiveDisplay =
+            y2k::standalone::shouldCenterWinampOnTrayLaunch (action);
+
+        const bool poppedOut = cachedEditor->launchWinampFromTray (centerOnActiveDisplay);
+
+        if (hiddenInTray_ && isWinampModuleLoaded())
+        {
+            // 确保隐藏态下从托盘启动 Winamp 时立刻脱离全待机，保持音频引擎与帧泵活跃
+            if (audioSuspendedForTray_)
+                resumeAudioCaptureFromTray();
+            if (cachedEditor->isTrayFullStandbyActive())
+                cachedEditor->setMainWindowTrayState (true, false);
+
+            // 仅在独立浮窗弹出异常失败时兜底唤起主窗口，避免用户看不到新开的 Winamp
+            if (! poppedOut && ! cachedEditor->hasFloatingWinampWindow())
+                restoreMainWindowFromTray();
+        }
+        else if (! poppedOut && ! isMainVisible && isWinampModuleLoaded() && ! cachedEditor->hasFloatingWinampWindow())
+        {
+            restoreMainWindowFromTray();
+        }
+
+        refreshTrayTooltip();
+    }
+
+    void closeWinampFromTray()
+    {
+        if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
+            return;
+
+        if (closingWinampFromTray_)
+            return;
+
+        struct ScopeReset
+        {
+            bool& flag;
+            ~ScopeReset() { flag = false; }
+        };
+        closingWinampFromTray_ = true;
+        ScopeReset reset { closingWinampFromTray_ };
+        juce::ignoreUnused (reset);
+
+        if (! y2k::standalone::shouldCloseWinampFromTray (isWinampModuleLoaded()))
+        {
+            refreshTrayTooltip();
+            return;
+        }
+
+        cachedEditor->closeWinampFromTray();
+
+        // 防御性确保：主窗口藏在托盘且关闭 Winamp 后已无任何浮窗时立刻切入全待机（零残留音频，托盘图标保持存活）
+        if (hiddenInTray_ && ! isWinampModuleLoaded() && ! cachedEditor->hasFloatingWindows())
+        {
+            cachedEditor->setMainWindowTrayState (true, true);
+            if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
+                suspendAudioCaptureForTray();
+        }
+
+        refreshTrayTooltip();
     }
 
     void toggleAlwaysOnTopFromTray()
@@ -3977,8 +4132,7 @@ private:
 
         clickThroughLifecycleActive_ = wantClickThrough;
 
-        if (trayController_ != nullptr)
-            trayController_->updateClickThroughTooltip (wantClickThrough);
+        refreshTrayTooltip();
 
         if (wantClickThrough)
         {
@@ -4140,22 +4294,35 @@ private:
         if (shuttingDown_)
             return;
 
-       #if ! JUCE_MAC
-        // macOS：[×] 仅执行关闭（退出），不弹 CloseActionDialog、不收起到菜单栏
-        if (! closePromptMuted_)
-        {
-            showCloseActionDialog();
-            return;
-        }
-
-        if (closeToTray_)
-        {
-            hideMainWindowToTray();
-            return;
-        }
+        y2k::standalone::MainWindowClosePolicyInput policyIn;
+       #if JUCE_MAC
+        policyIn.isMacOs = true;
+       #else
+        policyIn.isMacOs = false;
        #endif
+        policyIn.winampActive     = isWinampModuleLoaded();
+        policyIn.closePromptMuted = closePromptMuted_;
+        policyIn.closeToTray      = closeToTray_;
 
-        requestRealQuit();
+        switch (y2k::standalone::decideMainWindowCloseAction (policyIn))
+        {
+            case y2k::standalone::MainWindowCloseDecision::hideToTrayKeepWinamp:
+                // Winamp 不随主软件关闭而关闭：主窗口隐藏到托盘，保留进程、托盘入口与 Winamp 浮窗
+                hideMainWindowToTray (true);
+                return;
+
+            case y2k::standalone::MainWindowCloseDecision::askUser:
+                showCloseActionDialog();
+                return;
+
+            case y2k::standalone::MainWindowCloseDecision::hideToTray:
+                hideMainWindowToTray (false);
+                return;
+
+            case y2k::standalone::MainWindowCloseDecision::quitApplication:
+                requestRealQuit();
+                return;
+        }
     }
 
     void showCloseActionDialog()
@@ -4207,21 +4374,32 @@ private:
 
     void handleFloatingWindowsChanged (int floatingCount)
     {
-        if (shuttingDown_ || ! hiddenInTray_ || cachedEditor == nullptr)
+        if (shuttingDown_)
             return;
 
-        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗 → 立刻切入全待机（0% CPU / 0% GPU）
-        if (floatingCount <= 0)
+        refreshTrayTooltip();
+
+        if (! hiddenInTray_ || cachedEditor == nullptr)
+            return;
+
+        const bool winampActive = isWinampModuleLoaded();
+        const bool hasFloating  = (floatingCount > 0);
+
+        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗（含 Winamp）→ 立刻切入全待机（0% CPU / 0% GPU），
+        // 同时保持系统托盘图标存活，用户可随时点托盘唤起主窗口或右键彻底退出。
+        if (! hasFloating && ! winampActive)
         {
             cachedEditor->setMainWindowTrayState (true, true);
-            if (! isAudioRecorderTaking())
+            if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
                 suspendAudioCaptureForTray();
         }
-        else if (audioSuspendedForTray_)
+        else if (audioSuspendedForTray_ || cachedEditor->isTrayFullStandbyActive())
         {
-            // 防御性兜底：若隐藏态下新增了浮窗，立即恢复采集与帧泵
-            resumeAudioCaptureFromTray();
-            cachedEditor->setMainWindowTrayState (true, false);
+            // 防御性兜底：若隐藏态下新增了浮窗（如托盘启动 Winamp），立即恢复采集与帧泵
+            if (audioSuspendedForTray_)
+                resumeAudioCaptureFromTray();
+            if (cachedEditor->isTrayFullStandbyActive())
+                cachedEditor->setMainWindowTrayState (true, false);
         }
     }
 
@@ -4250,6 +4428,7 @@ private:
         cancelBackdropFullScreenTransition();
         cancelPendingMinimiseFromFullScreen();
         pendingHideAfterFullScreenExit_ = false;
+        pendingHideKeptAliveForWinamp_  = false;
        #endif
 
         // 2) 立刻注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，避免慢速清理期间出现幽灵残留
@@ -4562,10 +4741,13 @@ private:
     static constexpr bool                           kCloseToTrayDefault = true;
    #endif
     bool                                            hiddenInTray_     = false;
+    bool                                            launchingWinampFromTray_ = false;
+    bool                                            closingWinampFromTray_   = false;
     bool                                            minimizeToTray_   = false;
     bool                                            closeToTray_      = kCloseToTrayDefault;
     bool                                            closePromptMuted_ = false;
-    bool                                            trayHintShown_    = false;
+    bool                                            trayHintShown_       = false;
+    bool                                            winampTrayHintShown_ = false;
     bool                                            preTrayBoundsValid_ = false;
     juce::Rectangle<int>                            preTrayMainWindowBounds_;
 
@@ -4590,6 +4772,7 @@ private:
 
     bool                                            wasNativeFullScreenBeforeTray_  = false;
     bool                                            pendingHideAfterFullScreenExit_ = false;
+    bool                                            pendingHideKeptAliveForWinamp_  = false;
     std::shared_ptr<std::atomic<bool>>              trayHideFsCancel_;
     std::shared_ptr<std::atomic<bool>>              backdropFsCancel_;
     // 透明 / 透明穿底保护：原生全屏已被临时替换为伪全屏（离开透明背景时还原原生全屏）
