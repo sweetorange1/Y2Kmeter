@@ -2037,3 +2037,289 @@
 "Speed, colour map, dual-channel split and sibilance threshold sit behind the gear button." = "滚动速度、配色色图、双声道分离与齿音阈值都在齿轮面板里。"
 "Dot size, fade speed, auto zoom, colour mode and dedicated 3-Band custom colours sit behind the gear button." = "点大小、衰减速度、自动缩放、配色模式以及独立三频分色与自定义颜色都在齿轮面板里。"
 "Hold the canvas to freeze; pick a style preset, switch unified colour maps (Theme / Dual Accent / MiniMeter / Heat / Magma / Inferno / Plasma / Ice / Viridis / Mono / Pitch), or stack up to 3 weave layers behind the gear button." = "按住画布可冻结画面；点击齿轮可切换风格预设、统一演播室色图（跟随主题 / 双强调撞色 / MiniMeter / 热力 / 岩浆 / 炼狱 / 等离子 / 冰蓝 / 翠绿 / 单色 / 音高）或叠加最多 3 层编织轨迹。"
+
+# === Winamp 经典播放器模块（Standalone 专属） ===
+"Winamp Player" = "Winamp 播放器"
+"Classic Winamp 2.x audio player (Standalone only) with 10-band EQ, playlist editor and .wsz skin engine." = "经典 Winamp 2.x 本地音频播放器（仅 Standalone 独立版可用），内置 10 段均衡器、播放列表与 .wsz 皮肤引擎。"
+"- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or roll a random skin." = "- 点击右下角闪电徽章（或右键播放器）即可联网浏览 10 万+ 经典皮肤，或一键抽随机皮肤盲盒。"
+"- Drag and drop MP3 / FLAC / WAV / OGG / M4A files, folders, .m3u/.pls playlists, or .wsz skins directly onto the player." = "- 支持直接拖入 MP3 / FLAC / WAV / OGG / M4A 音频、文件夹、.m3u/.pls 歌单或 .wsz 皮肤。"
+"Pixel Scale" = "像素缩放"
+"Skin" = "皮肤"
+"Online Store..." = "在线皮肤库..."
+"Browse 105,000+ classic Winamp .wsz skins online, roll a random skin, or switch back to the HD theme-synced built-in skin." = "联网浏览 105,000+ 套经典 Winamp 皮肤、一键抽随机盲盒，或切回高清随主题变色的内置默认皮肤。"
+"Scale factor for the classic 275px Winamp skin chassis." = "经典 275px Winamp 皮肤界面的像素缩放倍率。"
+"Mini Visualizer" = "迷你可视化"
+"Classic 76x16 LCD visualizer mode inside the main deck." = "主控台内经典 76x16 液晶屏的可视化显示模式。"
+"Show Equalizer" = "显示均衡器"
+"Expand or collapse the 10-band Winamp classic equalizer deck." = "展开或收起 10 段经典 Winamp 均衡器面板。"
+"Show Playlist" = "显示播放列表"
+"Expand or collapse the classic Winamp playlist editor." = "展开或收起经典 Winamp 播放列表面板。"
+"Shaped Skin Mask" = "异形皮肤裁切"
+"Apply region.txt non-rectangular cutout mask from custom .wsz skins." = "启用第三方 .wsz 皮肤内置的 region.txt 异形轮廓透明裁切。"
+"Decks" = "面板"
+"Online Skin Store" = "在线皮肤库"
+"Browse and search 105,000+ classic Winamp .wsz skins online (skins.webamp.org), roll a random skin, or import local .wsz files." = "联网浏览和搜索 105,000+ 套经典 Winamp .wsz 皮肤（Winamp Skin Museum），支持随机抽盲盒或导入本地皮肤。"
+"Open Audio Files" = "打开音频文件"
+"Add MP3 / FLAC / WAV / OGG / M4A files or playlists (.m3u / .pls). You can also drag and drop audio or .wsz skins directly onto the player." = "添加 MP3 / FLAC / WAV / OGG / M4A 音频或 .m3u/.pls 歌单，也可直接拖入音频文件或 .wsz 皮肤。"
+"Click to cycle Spectrum -> Oscilloscope -> Off." = "点击切换 频谱 -> 示波器 -> 关闭。"
+"Time Display" = "时间显示"
+"Click to toggle Elapsed / Remaining time." = "点击切换 已播放 / 剩余时间。"
+"Equalizer Toggle" = "均衡器开关"
+"Show or hide the 10-band classic EQ deck." = "展开或隐藏 10 段经典均衡器面板。"
+"Playlist Toggle" = "播放列表开关"
+"Show or hide the classic playlist editor." = "展开或隐藏经典播放列表面板。"
+"EQ Presets" = "均衡器预设"
+"Choose from 14 classic Winamp equalizer presets or reset flat." = "从 14 套经典 Winamp 均衡器预设中选择，或重置为平直。"
+"Drop Audio / Playlist / .wsz Skin" = "松手载入音频 / 歌单 / .wsz 皮肤"
+"Drop MP3 / FLAC / WAV / .wsz here\nClick EJECT or ADD to load tracks" = "拖入 MP3 / FLAC / WAV / .wsz 皮肤\n或点击 EJECT / ADD 添加曲目"
+"Online Skin Store (105,000+ Skins)..." = "在线皮肤商店（10 万+ 经典皮肤）..."
+"Random Online Skin" = "随机在线换肤（盲盒）"
+"Import Local .wsz Skin..." = "导入本地 .wsz 皮肤..."
+"Reset Built-in Y2K Skin" = "恢复内置 Y2K 经典皮肤"
+"Add Audio Files..." = "添加音频文件..."
+"Add Folder..." = "添加音乐文件夹..."
+"Load Playlist (.m3u / .pls)..." = "载入歌单 (.m3u / .pls)..."
+"Save Playlist (.m3u)..." = "保存歌单 (.m3u)..."
+"Shaped Skin Mask (region.txt)" = "异形皮肤裁切 (region.txt)"
+"Remove Selected Track" = "移除选中曲目"
+"Clear Playlist" = "清空播放列表"
+"Jump to Current Track" = "定位到当前曲目"
+"Sort Playlist by Name" = "按名称排序"
+"Reverse Playlist" = "反转播放列表"
+"Randomize Playlist" = "随机打乱列表"
+"Add Audio Files or Playlists" = "添加音频文件或歌单"
+"Add Music Folder" = "添加音乐文件夹"
+"Import Classic Winamp Skin (.wsz / .zip)" = "导入经典 Winamp 皮肤 (.wsz / .zip)"
+"Load Playlist (.m3u / .pls)" = "载入播放列表 (.m3u / .pls)"
+"Save Playlist (.m3u)" = "保存播放列表 (.m3u)"
+"Winamp Skin Store (skins.webamp.org)" = "Winamp 在线皮肤库 (skins.webamp.org)"
+"Museum Online" = "在线精选库"
+"Local Cache" = "本地缓存"
+"Random Skin" = "随机盲盒"
+"Import .wsz" = "导入皮肤"
+"Built-in" = "内置默认"
+"Search 105,000+ Winamp skins (e.g. anime, cyber, pink, matrix)..." = "搜索 10 万+ 经典 Winamp 皮肤（如 anime、cyber、pink、matrix）..."
+"Search" = "搜索"
+"< Prev" = "< 上一页"
+"Next >" = "下一页 >"
+"No skins to display." = "暂无可显示的皮肤。"
+"Loading preview..." = "加载预览..."
+"DOWNLOADING" = "下载中"
+"LOCAL" = "本地"
+"Switched to built-in iisaac Y2K Classic skin." = "已切换回内置 iisaac Y2K 经典皮肤。"
+"Local cache: {0} skin(s) | Drag any .wsz file onto Winamp to import" = "本地缓存：{0} 套皮肤 · 也可直接把 .wsz 拖到播放器上导入"
+"Fetching curated skins from Winamp Skin Museum (skins.webamp.org)..." = "正在从 Winamp Skin Museum 拉取精选皮肤..."
+"Searching \"{0}\" on Winamp Skin Museum..." = "正在在线皮肤库搜索 \"{0}\"..."
+"Online skin fetch failed: {0}" = "联网拉取皮肤失败：{0}"
+"Winamp Skin Museum ({0} skins) | Page {1} | Click any skin to apply" = "Winamp 皮肤博物馆（共 {0} 套）· 第 {1} 页 · 点击任意卡片立即换肤"
+"Search \"{0}\": {1} result(s) | Page {2} | Click to apply" = "搜索 \"{0}\"：本页 {1} 套 · 第 {2} 页 · 点击立即换肤"
+"Downloading skin: {0}..." = "正在下载皮肤：{0}..."
+"Download failed: {0}" = "下载失败：{0}"
+"Applied skin: {0}" = "已应用皮肤：{0}"
+"Rolling a random skin from Winamp Skin Museum..." = "正在在线皮肤库抽取随机盲盒皮肤..."
+"Random skin failed: {0}" = "随机换肤失败：{0}"
+"Random skin applied: {0}" = "随机换肤成功：{0}"
+"Imported & applied: {0}" = "已导入并应用皮肤：{0}"
+"Network error: unable to connect to skins.webamp.org" = "无法连接 skins.webamp.org（请检查网络或代理）"
+"Network error while downloading asset" = "下载皮肤资源时网络连接失败"
+"Empty response from skin server" = "皮肤服务器返回空响应"
+"Invalid JSON response from skin server" = "皮肤服务器返回数据格式异常"
+"Flat" = "平直"
+"Rock" = "摇滚"
+"Pop" = "流行"
+"Techno" = "电子舞曲"
+"Classical" = "古典"
+"Club" = "俱乐部"
+"Dance" = "舞曲"
+"Full Bass" = "重低音"
+"Full Bass & Treble" = "高低音增强"
+"Full Treble" = "高音增强"
+"Headphones" = "耳机模式"
+"Live" = "现场"
+"Soft" = "柔和"
+"Y2K Loudness" = "Y2K 响度增强"
+"Module Settings..." = "模块设置..."
+"Dock to Workspace" = "停靠回工作区"
+"Detach to Floating Window" = "脱离为独立浮窗"
+"Reset Magnetic Stack Layout" = "重置磁吸堆叠布局"
+"1x (Classic)" = "1x（经典）"
+"2x (Double)" = "2x（双倍）"
+"Shade Main Window" = "折叠主窗口（14px 迷你条）"
+"Close Winamp Player" = "关闭 Winamp 播放器"
+"Winamp Main Window" = "Winamp 主窗口"
+"Drag to move the connected Winamp cluster. Double-click to toggle 14px Shade Mode. Right-click for Settings, Scale, Skins, or Detach." = "拖动可整体移动磁吸连接的 Winamp 窗口组；双击可切换 14px 折叠迷你条；右键可打开设置、缩放、皮肤或脱离浮窗。"
+"Equalizer" = "均衡器"
+"Drag to magnetically snap around Main or Playlist. Double-click to toggle 14px Shade Mode." = "拖动可磁吸贴靠在主窗口或播放列表四周；双击可切换 14px 折叠迷你条。"
+"Playlist Editor" = "播放列表编辑器"
+"Drag to magnetically snap around Main or Equalizer. Double-click to toggle 14px Shade Mode." = "拖动可磁吸贴靠在主窗口或均衡器四周；双击可切换 14px 折叠迷你条。"
+"Resize Playlist" = "调整播放列表大小"
+"Drag to resize Playlist width and height in classic Winamp steps." = "拖动可按经典 Winamp 网格步进调整播放列表的宽度与高度。"
+"Winamp Menu" = "Winamp 菜单"
+"Open Module Settings, Detach/Dock, Scale, Skins, Layout Reset, and Playlist actions." = "打开模块设置、脱离/停靠、缩放、换肤、布局重置与歌单操作。"
+"Window Shade Mode" = "窗口折叠模式"
+"Collapse or expand this sub-deck to a compact 14px bar." = "将该子面板折叠或展开为紧凑的 14px 迷你条。"
+"Remove Winamp Player from the workspace." = "从工作区移除 Winamp 播放器。"
+"Hide Deck" = "隐藏子面板"
+"Hide this sub-deck. Remaining decks stay magnetically connected." = "隐藏该子面板，其余可见子面板将自动保持磁吸连接。"
+"Re-dock Winamp Deck" = "重排 Winamp 子面板磁吸位置"
+"Resize Winamp Playlist" = "调整 Winamp 播放列表尺寸"
+"Scale Winamp Player" = "调整 Winamp 缩放比例"
+"Toggle Equalizer Deck" = "开关均衡器子面板"
+"Toggle Playlist Deck" = "开关播放列表子面板"
+"Toggle Winamp Shade" = "切换 Winamp 折叠条模式"
+"Toggle Winamp Compact View" = "切换 Winamp 精简视图"
+"Reset Winamp Layout" = "重置 Winamp 磁吸布局"
+"Reset All Options & Playlist" = "重置所有选项与歌单"
+
+"Reset All Winamp Options" = "重置 Winamp 所有选项与歌单"
+
+"Open Radio Stream URL..." = "打开网络电台链接..."
+
+"Open Radio Stream URL" = "打开网络电台链接"
+
+"Enter an HTTP / HTTPS radio stream URL (MP3 / OGG) or remote .pls / .m3u playlist:" = "输入 HTTP / HTTPS 网络电台流地址（MP3 / OGG）或在线 .pls / .m3u 歌单链接："
+
+"Stream URL" = "电台流地址"
+
+"Station Name (Optional)" = "电台名称（可选）"
+
+"Play" = "播放"
+
+"Compact Mode" = "精简折叠模式"
+
+"Collapse or restore Equalizer and Playlist decks while preserving their exact magnetic layout." = "一键收起或还原均衡器与播放列表，完整保留当前磁吸排布。"
+
+"Drag to move the connected Winamp cluster. Double-click to toggle 14px Shade Mode. Right-click for Settings, Scale, Skins, Radio URL, or Reset." = "拖动可整体移动磁吸连接的 Winamp 窗口组；双击切换 14px 折叠条；右键可设置、缩放、换肤、打开网络电台或重置全部选项。"
+
+"Open Module Settings, Scale, Skins, Radio URL, Layout Reset, and Reset All Options." = "打开模块设置、缩放、换肤、网络电台、布局重置与重置全部选项。"
+
+"Remove Winamp Player from the workspace (your playlist and settings stay saved for next insert)." = "从工作区移除 Winamp 播放器（歌单与设置将保留，下次插入自动恢复）。"
+
+"Track Ticker" = "曲目与电台滚动栏"
+
+"Displays the active track or live internet radio title. Click when empty to load audio files." = "显示当前播放曲目或网络电台实时歌名；列表为空时点击可添加音频文件。"
+
+"Volume" = "音量"
+
+"Drag to adjust Winamp playback volume (0-100%)." = "拖动调节 Winamp 播放音量（0-100%）。"
+
+"Balance" = "声道平衡"
+
+"Drag to pan stereo output Left / Center / Right." = "拖动调节立体声输出左 / 中 / 右平衡。"
+
+"Seek Bar" = "播放进度条"
+
+"Drag or click to scrub track position (disabled on live radio streams)." = "拖动或点击跳转播放进度（网络直播电台流下不可拖拽）。"
+
+"Options Menu (O)" = "选项菜单 (O)"
+
+"Open the Winamp menu for Settings, Skins, Radio URL, and Reset." = "打开 Winamp 菜单：模块设置、换肤、网络电台与重置。"
+
+"Always On Top (A)" = "永远置顶 (A)"
+
+"Winamp Player always floats on top of other windows so you can always find it and control playback." = "Winamp 播放器始终处于独立脱离置顶状态，方便随时找到窗口暂停或关闭音乐。"
+
+"Skin Info (I)" = "当前皮肤信息 (I)"
+
+"Show the active Winamp skin name in the track ticker." = "在滚动栏显示当前使用的 Winamp 皮肤名称。"
+
+"Double Size (D)" = "双倍缩放 (D)"
+
+"Quickly toggle between 1x and 2x Winamp scale." = "在 1x 与 2x 缩放倍率间一键切换。"
+
+"Visualizer Mode (V)" = "可视化切换 (V)"
+
+"Cycle the Mini Visualizer between Spectrum, Oscilloscope, and Off." = "循环切换迷你可视化：频谱 -> 示波器 -> 关闭。"
+
+"Previous Track" = "上一首 / 上一个电台"
+
+"Jump to the previous track or radio station (shortcut: Z)." = "切回上一首曲目或上一个网络电台（快捷键：Z）。"
+
+"Start playback or restart the current track (shortcut: X)." = "开始播放或从头重播当前曲目（快捷键：X）。"
+
+"Pause / Resume" = "暂停 / 继续"
+
+"Pause or resume audio playback (shortcut: C / Space)." = "暂停或恢复音频播放（快捷键：C / 空格）。"
+
+"Stop" = "停止"
+
+"Stop playback and disconnect active internet radio stream (shortcut: V)." = "停止播放并断开当前网络电台连接（快捷键：V）。"
+
+"Next Track" = "下一首 / 下一个电台"
+
+"Skip to the next track or radio station (shortcut: B)." = "切换到下一首曲目或下一个网络电台（快捷键：B）。"
+
+"Add MP3 / FLAC / WAV / OGG / M4A files or playlists (.m3u / .pls). You can also drag and drop audio, radio playlists, or .wsz skins directly onto the player." = "添加 MP3 / FLAC / WAV / OGG / M4A 音频或 .m3u / .pls 歌单（含网络电台）；也可直接将音频、电台歌单或 .wsz 皮肤拖入播放器。"
+
+"Shuffle" = "随机播放"
+
+"Toggle randomized playlist playback order." = "开关播放列表随机播放顺序。"
+
+"Repeat" = "循环播放"
+
+"Loop the playlist automatically after the last track." = "播完最后一首后自动循环整个播放列表。"
+
+"Equalizer Power (ON)" = "均衡器总开关 (ON)"
+
+"Enable or bypass the 10-band classic Winamp equalizer." = "启用或旁通 10 段经典 Winamp 均衡器。"
+
+"EQ Auto" = "EQ 自动指示 (AUTO)"
+
+"Toggle the Auto EQ indicator." = "切换均衡器 AUTO 状态指示。"
+
+"EQ Preamp" = "均衡器前级增益 (PRE)"
+
+"Drag to adjust master equalizer preamp gain (-12 dB to +12 dB)." = "拖动调节均衡器总前级增益（-12 dB 至 +12 dB）。"
+
+"EQ Band ({0} Hz)" = "均衡器频段（{0} Hz）"
+
+"EQ Band (60 Hz)" = "均衡器 60 Hz 频段"
+
+"EQ Band (170 Hz)" = "均衡器 170 Hz 频段"
+
+"EQ Band (310 Hz)" = "均衡器 310 Hz 频段"
+
+"EQ Band (600 Hz)" = "均衡器 600 Hz 频段"
+
+"EQ Band (1K Hz)" = "均衡器 1 kHz 频段"
+
+"EQ Band (3K Hz)" = "均衡器 3 kHz 频段"
+
+"EQ Band (6K Hz)" = "均衡器 6 kHz 频段"
+
+"EQ Band (12K Hz)" = "均衡器 12 kHz 频段"
+
+"EQ Band (14K Hz)" = "均衡器 14 kHz 频段"
+
+"EQ Band (16K Hz)" = "均衡器 16 kHz 频段"
+
+"Drag to boost or cut this frequency band (-12 dB to +12 dB)." = "拖动提升或衰减该频段增益（-12 dB 至 +12 dB）。"
+
+"Add Tracks / Radio (ADD)" = "添加曲目 / 电台 (ADD)"
+
+"Add local audio files, a music folder, or open an HTTP/HTTPS internet radio URL." = "添加本地音频文件、音乐文件夹，或打开 HTTP/HTTPS 网络电台链接。"
+
+"Remove Tracks (REM)" = "移除曲目 (REM)"
+
+"Remove the selected track or clear the entire playlist." = "移除当前选中曲目或清空整个播放列表。"
+
+"Select Track (SEL)" = "定位当前曲目 (SEL)"
+
+"Jump playlist selection to the currently playing track or station." = "将播放列表选中项跳转到当前正在播放的曲目或电台。"
+
+"Playlist Misc (MSC)" = "歌单工具与皮肤 (MSC)"
+
+"Sort, reverse, or randomize playlist order, or open the Online Skin Store." = "按名称排序、倒序、随机打乱歌单，或打开在线皮肤商店。"
+
+"Playlist File (LST)" = "歌单读写与电台 (LST)"
+
+"Load (.m3u / .pls, including internet radio streams) or save (.m3u) a playlist." = "载入（.m3u / .pls，支持在线网络电台）或保存（.m3u）播放列表。"
+
+"Playlist Tracks" = "播放列表曲目区"
+
+"Click to select, double-click to play, Delete to remove, or drag-and-drop audio / .m3u / .pls / .wsz files here." = "单击选中，双击播放，按 Delete 移除；也可直接拖入音频、.m3u / .pls 歌单或 .wsz 皮肤。"
+
+"Playlist Scrollbar" = "播放列表滚动条"
+
+"Drag or use the mouse wheel to scroll through playlist tracks." = "拖动或滚动鼠标滚轮浏览播放列表曲目。"
+

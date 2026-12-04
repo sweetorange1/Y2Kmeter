@@ -326,6 +326,7 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::wovenScope:        return "woven_scope";
         case ModuleType::harmonicRoll:      return "harmonic_roll";
         case ModuleType::visualStage:       return "visual_stage";
+        case ModuleType::winampPlayer:      return "winamp_player";
     }
 
     return "unknown";
@@ -372,6 +373,8 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "retro_deck",        ModuleType::visualStage },
         { "beat_matrix",       ModuleType::visualStage },
         { "glyph_matrix",      ModuleType::visualStage },
+        { "winamp_player",     ModuleType::winampPlayer },
+        { "winamp",            ModuleType::winampPlayer },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -1627,9 +1630,10 @@ bool ModuleWorkspace::isEmptyCanvasPoint (juce::Point<int> canvasPos) const
     if (! getCanvasArea().contains (canvasPos))
         return false;
 
-    // 模块遮挡
+    // 模块遮挡（尊重自定义无框模块的 L 形 / 异形 hitTest）
     for (auto* m : modules)
-        if (m->getBounds().contains (canvasPos))
+        if (m->isVisible() && m->getBounds().contains (canvasPos)
+            && m->hitTest (canvasPos.x - m->getX(), canvasPos.y - m->getY()))
             return false;
 
     // 拼豆贴画遮挡
@@ -1673,8 +1677,19 @@ void ModuleWorkspace::snapToGrid(ModulePanel& panel)
 {
     auto canvas = getCanvasArea();
 
-    // 1) 先做网格对齐
-    auto snapped = snapRect(panel.getBounds());
+    // 1) 先做网格对齐（自定义无框集群严禁把 w/h 四舍五入到 gridSize=8，仅对齐左上角）
+    juce::Rectangle<int> snapped;
+    if (panel.usesCustomFramelessChrome())
+    {
+        auto b = panel.getBounds();
+        const int sx = juce::roundToInt ((double) b.getX() / (double) gridSize) * gridSize;
+        const int sy = juce::roundToInt ((double) b.getY() / (double) gridSize) * gridSize;
+        snapped = b.withPosition (sx, sy);
+    }
+    else
+    {
+        snapped = snapRect(panel.getBounds());
+    }
 
     // 2) 与邻居吸附（边缘贴齐），guides 在这里不用，仅最终 commit
     juce::Array<int> dummyV, dummyH;
@@ -1790,8 +1805,8 @@ juce::Rectangle<int> ModuleWorkspace::computeMaximizedBoundsFor (ModulePanel& pa
 
 void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
 {
-    if (panel.isFloating())
-        return;   // 浮动态由 Editor 处理（浮动窗口伪全屏）
+    if (panel.isFloating() || panel.usesCustomFramelessChrome())
+        return;   // 浮动态由 Editor 处理；自定义无框模块（如 Winamp）双击抬头用于子窗折叠，不走工作区最大化
 
     // ---- 再次双击 → 恢复 ----
     if (maximizedPanel.getComponent() == &panel)
@@ -1931,7 +1946,8 @@ void ModuleWorkspace::reapplyMaximizeIfNeeded()
 juce::Rectangle<int> ModuleWorkspace::snapToNeighbours(juce::Rectangle<int> r,
                                                        const ModulePanel* except,
                                                        juce::Array<int>& outVGuides,
-                                                       juce::Array<int>& outHGuides) const
+                                                       juce::Array<int>& outHGuides,
+                                                       const std::vector<juce::Rectangle<int>>& extraNeighbours) const
 {
     constexpr int snapThreshold = 6;
 
@@ -1965,11 +1981,19 @@ juce::Rectangle<int> ModuleWorkspace::snapToNeighbours(juce::Rectangle<int> r,
     tryYAlign(canvas.getY(),      canvas.getY());
     tryYAlign(canvas.getBottom(), canvas.getBottom());
 
-    // 邻居模块的边
+    // 邻居模块的边（嵌入态模块 + 可选其他重叠在画布上的独立浮窗）
     for (auto* other : modules)
     {
-        if (other == except) continue;
+        if (other == nullptr || other == except || ! other->isVisible()) continue;
         const auto b = other->getBounds();
+        tryXAlign(b.getX(),      b.getX());
+        tryXAlign(b.getRight(),  b.getRight());
+        tryYAlign(b.getY(),      b.getY());
+        tryYAlign(b.getBottom(), b.getBottom());
+    }
+    for (const auto& b : extraNeighbours)
+    {
+        if (b.isEmpty()) continue;
         tryXAlign(b.getX(),      b.getX());
         tryXAlign(b.getRight(),  b.getRight());
         tryYAlign(b.getY(),      b.getY());
@@ -2049,7 +2073,8 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
             maximizedPanel = nullptr;
         }
 
-        snapToGrid(p);
+        if (! p.isFloating())
+            snapToGrid(p);
         clearDragPreview();
         // Toybox：模块几何变化（缩放/移动）后，取消该面板的 actor（§7.1 步骤 5）
         if (toyDirector != nullptr)
@@ -2113,10 +2138,24 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         }
         toggleModuleMaximize (p);
     };
-    // 弹出按钮：回调到 popOutModule，再由 Editor 订阅 onModulePopOutRequested 创建浮动窗口
-    panel.onPopOutClicked  = [this](ModulePanel& p) { popOutModule(p); };
-    // 同步当前弹出功能开关（插件模式下 popOutEnabled_=false 会隐藏所有按钮）
-    panel.setPopOutEnabled(popOutEnabled_);
+    // 弹出按钮：永久脱离态模块禁止停靠切换；其余模块回调到 popOutModule（标记为主动脱离）
+    if (panel.requiresAlwaysFloating())
+    {
+        panel.onPopOutClicked = nullptr;
+        panel.onDragOutDetachRequested = nullptr;
+        panel.setPopOutEnabled (false);
+    }
+    else
+    {
+        panel.onPopOutClicked = [this](ModulePanel& p) { popOutModule (p, /*manuallyDetached=*/true); };
+        panel.onDragOutDetachRequested = [this](ModulePanel& p, juce::Point<int> grabOffset, juce::Point<int> mouseScreen)
+        {
+            if (onModuleDragOutDetachRequested)
+                onModuleDragOutDetachRequested (&p, grabOffset, mouseScreen);
+        };
+        // 同步当前弹出功能开关（插件模式下 popOutEnabled_=false 会隐藏所有按钮）
+        panel.setPopOutEnabled(popOutEnabled_);
+    }
     // 模块上任意位置右键 → 弹出"添加模块"菜单
     panel.onRightClick = [this](ModulePanel& p, juce::Point<int> localPos)
     {
@@ -2323,9 +2362,12 @@ void ModuleWorkspace::collectToyExclusionRects (const juce::Component& targetSpa
 ModulePanel& ModuleWorkspace::addModule(std::unique_ptr<ModulePanel> panel, bool autoPosition)
 {
     jassert(panel != nullptr);
-    const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_)
-                                           ? saveLayoutTree() : juce::ValueTree();
     auto* raw = panel.get();
+    const bool autoPopOutNow = raw->requiresAlwaysFloating()
+                               && autoPosition
+                               && onModulePopOutRequested != nullptr;
+    const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_ && ! autoPopOutNow)
+                                           ? saveLayoutTree() : juce::ValueTree();
 
     if (raw->getModuleId().isEmpty())
         raw->setModuleId(juce::String(nextIdCounter++));
@@ -2341,7 +2383,19 @@ ModulePanel& ModuleWorkspace::addModule(std::unique_ptr<ModulePanel> panel, bool
         const int w = juce::jmax(raw->getMinWidth(),  raw->getDefaultWidth());
         const int h = juce::jmax(raw->getMinHeight(), raw->getDefaultHeight());
         auto slot = findNextSlot(w, h);
-        raw->setBounds(snapRect(slot));
+        if (raw->usesCustomFramelessChrome())
+        {
+            auto canvas = getCanvasArea();
+            const int sx = juce::roundToInt ((double) slot.getX() / (double) gridSize) * gridSize;
+            const int sy = juce::roundToInt ((double) slot.getY() / (double) gridSize) * gridSize;
+            const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
+            const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
+            raw->setBounds ({ cx, cy, w, h });
+        }
+        else
+        {
+            raw->setBounds(snapRect(slot));
+        }
     }
 
     modules.add(panel.release());
@@ -2349,6 +2403,15 @@ ModulePanel& ModuleWorkspace::addModule(std::unique_ptr<ModulePanel> panel, bool
 
     // 新模块会冒到最顶，把图片/宠物抬回来（图片永远在模块之上）
     raisePerlerLayersAboveModules();
+
+    if (autoPopOutNow)
+    {
+        // 永久脱离态模块（如 Winamp）：插入瞬间直接以独立置顶浮窗弹出，绝不留在主工作区
+        popOutModule (*raw);
+        if (onModuleAdded)
+            onModuleAdded (*raw);
+        return *raw;
+    }
 
     notifyLayoutChanged();
     if (beforeUndo.isValid())
@@ -2418,12 +2481,15 @@ void ModuleWorkspace::setPopOutEnabled(bool enabled)
         m->setPopOutEnabled(enabled);
 }
 
-ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel)
+ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel, bool manuallyDetached)
 {
     for (int i = modules.size(); --i >= 0;)
     {
         if (modules.getUnchecked(i) == &panel)
         {
+            if (maximizedPanel.getComponent() == &panel)
+                maximizedPanel = nullptr;
+
             // 保存模块在 workspace 中的原始位置（供 dockModule 还原）
             const auto savedBounds = panel.getBounds();
             // 从 OwnedArray 取出但不 delete
@@ -2431,9 +2497,12 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel)
             jassert(raw == &panel);
             juce::ignoreUnused(raw);
 
-            // ★ 记录脱离态（含模块类型），供 saveLayoutTree 持久化。
+            const bool effectiveManual = panel.requiresAlwaysFloating() ? true : manuallyDetached;
+            panel.setManuallyDetached (effectiveManual);
+
+            // ★ 记录脱离态（含模块类型与脱离来源），供 saveFloatingModulesTree 持久化。
             // 若这是布局恢复流程中的再次 popOut，同一 moduleId 的 screenBounds
-            // 已由 loadLayoutFromTree 读入；这里必须保留它，不能用脱离瞬间的
+            // 已由 loadFloatingModulesFromTree 读入；这里必须保留它，不能用脱离瞬间的
             // workspace bounds 覆盖掉用户上次退出前的浮动窗口屏幕坐标。
             auto existingState = floatingModuleStates_.find(panel.getModuleId());
             juce::Rectangle<int> existingScreenBounds;
@@ -2446,7 +2515,7 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel)
             if (!existingModuleState.isValid())
                 existingModuleState = panel.saveModuleSpecificState();
             floatingModuleStates_[panel.getModuleId()] = {
-                panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState };
+                panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState, effectiveManual };
 
             repaint();
             notifyLayoutChanged();
@@ -2465,6 +2534,10 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel)
 
 void ModuleWorkspace::dockModule(ModulePanel& panel, juce::Rectangle<int> savedBounds)
 {
+    // 永久脱离态模块（如 Winamp）严禁停靠回主工作区，纵深防御直接拦截
+    if (panel.requiresAlwaysFloating())
+        return;
+
     // 重新挂载到 workspace 子组件树
     addAndMakeVisible(panel);
     hookPanel(panel);
@@ -2472,13 +2545,46 @@ void ModuleWorkspace::dockModule(ModulePanel& panel, juce::Rectangle<int> savedB
     // 恢复原始位置与尺寸，并 clamp 到当前 canvas 内（防止窗口大小变化后越界）
     auto canvas = getCanvasArea();
     auto clamped = savedBounds;
+    if (panel.usesCustomFramelessChrome() && panel.getWidth() > 0 && panel.getHeight() > 0)
+        clamped.setSize (panel.getWidth(), panel.getHeight());
+    else if (! canvas.isEmpty())
+    {
+        if (clamped.getWidth() > canvas.getWidth())
+            clamped.setWidth (juce::jmax (1, canvas.getWidth()));
+        if (clamped.getHeight() > canvas.getHeight())
+            clamped.setHeight (juce::jmax (1, canvas.getHeight()));
+    }
     if (clamped.getRight() > canvas.getRight())
         clamped.setX(juce::jmax(canvas.getX(), canvas.getRight() - clamped.getWidth()));
     if (clamped.getBottom() > canvas.getBottom())
         clamped.setY(juce::jmax(canvas.getY(), canvas.getBottom() - clamped.getHeight()));
     clamped.setX(juce::jmax(canvas.getX(), clamped.getX()));
     clamped.setY(juce::jmax(canvas.getY(), clamped.getY()));
-    panel.setBounds(snapRect(clamped));
+    if (panel.usesCustomFramelessChrome())
+    {
+        const int sx = juce::roundToInt ((double) clamped.getX() / (double) gridSize) * gridSize;
+        const int sy = juce::roundToInt ((double) clamped.getY() / (double) gridSize) * gridSize;
+        clamped.setPosition (juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - clamped.getWidth()),  sx),
+                             juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - clamped.getHeight()), sy));
+        panel.setBounds (clamped);
+    }
+    else if (clamped == savedBounds)
+    {
+        // 已在画布内的预吸附目标（例如拖入自动停靠或未越界的原槽位）保持逐像素精确落位
+        panel.setBounds (clamped);
+    }
+    else
+    {
+        auto snapped = snapRect (clamped);
+        if (! canvas.isEmpty())
+        {
+            snapped.setWidth  (juce::jmin (snapped.getWidth(),  juce::jmax (1, canvas.getWidth())));
+            snapped.setHeight (juce::jmin (snapped.getHeight(), juce::jmax (1, canvas.getHeight())));
+            snapped.setX (juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - snapped.getWidth()),  snapped.getX()));
+            snapped.setY (juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - snapped.getHeight()), snapped.getY()));
+        }
+        panel.setBounds (snapped);
+    }
 
     modules.add(&panel);
     panel.toFront(false);
@@ -2486,7 +2592,10 @@ void ModuleWorkspace::dockModule(ModulePanel& panel, juce::Rectangle<int> savedB
     // dock 回来的模块会冒到最顶，把图片/宠物抬回来
     raisePerlerLayersAboveModules();
 
-    // dock 后模块回到嵌入态，更新按钮外观
+    // dock 后模块回到嵌入态，更新按钮外观与脱离来源标记
+    panel.onFloatingDragMove = nullptr;
+    panel.onFloatingDragEnd  = nullptr;
+    panel.setManuallyDetached (false);
     panel.setFloating(false);
     panel.setPopOutEnabled(popOutEnabled_);
 
@@ -2662,23 +2771,21 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     // ------------------------------------------------------------
     auto isTypeAtInstanceLimit = [this] (ModuleType t) -> bool
     {
-        if (t != ModuleType::milkdrop)
+        if (t != ModuleType::milkdrop && t != ModuleType::winampPlayer)
             return false;
         for (auto* m : modules)
-            if (m != nullptr && m->getModuleType() == ModuleType::milkdrop)
+            if (m != nullptr && m->getModuleType() == t)
                 return true;
-        // ★ 修复：脱离（浮动）的 Milkdrop 模块在 popOutModule 时
+        // ★ 修复：脱离（浮动）的 Milkdrop / Winamp 模块在 popOutModule 时
         // 从 modules 数组移出并记录到 floatingModuleStates_。
-        // 若不检查脱离态缓存，用户脱离一个 Milkdrop 后就能添加
-        // 第二个，导致 libprojectM / OpenGL 上下文冲突。
         for (const auto& [id, state] : floatingModuleStates_)
-            if (state.type == ModuleType::milkdrop)
+            if (state.type == t)
                 return true;
         return false;
     };
 
     // ------------------------------------------------------------
-    // VST3 运行时限制：电子宠物模块仅在 Standalone 中可用，
+    // VST3 运行时限制：电子宠物与 Winamp 播放器模块仅在 Standalone 中可用，
     //   在 VST3/AU 插件形态下从菜单中排除。
     //   使用运行时检测而非编译期 #if，因为 JUCE NMake 共享代码
     //   同时定义 JucePlugin_Build_VST3=1 和
@@ -2688,10 +2795,9 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
     auto isTypeAllowedInCurrentHost = [isPluginHost](ModuleType t) -> bool
     {
-        if (t != ModuleType::virtuPet)
-            return true;
-        // VirtuPet 仅在 Standalone 中可用
-        return !isPluginHost;
+        if (t == ModuleType::virtuPet || t == ModuleType::winampPlayer)
+            return !isPluginHost;
+        return true;
     };
 
     for (int i = 0; i < availableTypes.size(); ++i)
@@ -2815,10 +2921,11 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         if (idx < 0 || idx >= availableTypes.size())
             return;
 
-        // 运行时安全防护：插件形态下不允许添加 VirtuPet
+        // 运行时安全防护：插件形态下不允许添加 VirtuPet / Winamp Player
         // （正常情况下菜单中不会显示该项，此处为纵深防御）
         if (!juce::JUCEApplicationBase::isStandaloneApp()
-            && availableTypes[idx] == ModuleType::virtuPet)
+            && (availableTypes[idx] == ModuleType::virtuPet
+                || availableTypes[idx] == ModuleType::winampPlayer))
             return;
 
         if (! hasPlacement)
@@ -2843,19 +2950,35 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         //   覆盖底部控制区（toolbar：Hide/Source/FPS/ThemeBar 等）。
         //   · 下限仍由 minW/minH 保证，极端窄窗口下模块可能比 canvas 还小但
         //     不会比模块自身最小尺寸小，这是我们能接受的视觉降级（总好过遮挡）。
-        w = juce::jmax (panel->getMinWidth(),  juce::jmin (w, canvas.getWidth()));
-        h = juce::jmax (panel->getMinHeight(), juce::jmin (h, canvas.getHeight()));
+        if (! panel->usesCustomFramelessChrome())
+        {
+            w = juce::jmax (panel->getMinWidth(),  juce::jmin (w, canvas.getWidth()));
+            h = juce::jmax (panel->getMinHeight(), juce::jmin (h, canvas.getHeight()));
+        }
 
         int x = placePos.x;
         int y = placePos.y;
         x = juce::jlimit(canvas.getX(), juce::jmax(canvas.getX(), canvas.getRight()  - w), x);
         y = juce::jlimit(canvas.getY(), juce::jmax(canvas.getY(), canvas.getBottom() - h), y);
 
-        panel->setBounds(snapRect({ x, y, w, h }));
+        if (panel->usesCustomFramelessChrome())
+        {
+            const int sx = juce::roundToInt ((double) x / (double) gridSize) * gridSize;
+            const int sy = juce::roundToInt ((double) y / (double) gridSize) * gridSize;
+            const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
+            const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
+            panel->setBounds ({ cx, cy, w, h });
+        }
+        else
+        {
+            panel->setBounds(snapRect({ x, y, w, h }));
+        }
 
-        const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_)
-                                               ? saveLayoutTree() : juce::ValueTree();
         auto* raw = panel.get();
+        const bool autoPopOutNow = raw->requiresAlwaysFloating()
+                                   && onModulePopOutRequested != nullptr;
+        const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_ && ! autoPopOutNow)
+                                               ? saveLayoutTree() : juce::ValueTree();
         if (raw->getModuleId().isEmpty())
             raw->setModuleId(juce::String(nextIdCounter++));
         addAndMakeVisible(*raw);
@@ -2863,6 +2986,16 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         modules.add(panel.release());
         raw->toFront(false);
         raisePerlerLayersAboveModules();
+
+        if (autoPopOutNow)
+        {
+            // 永久脱离态模块（如 Winamp）：右键添加即弹出独立置顶浮窗，不入驻工作区 canvas
+            popOutModule (*raw);
+            if (onModuleAdded)
+                onModuleAdded (*raw);
+            return;
+        }
+
         notifyLayoutChanged();
         if (beforeUndo.isValid())
             recordUndoStep (beforeUndo, saveLayoutTree(),
@@ -3709,15 +3842,21 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         //     的 perlerLayers[idx]->toFront(true) 调用。
     }
 
-    // Phase E —— 拖拽吸附预览：绘制对齐指示线 + 半透明粉色覆盖
-    if (hasDragPreview)
+    // Phase E —— 嵌入态拖拽吸附预览：绘制对齐指示线 + 半透明粉色覆盖（外部浮窗预览画在 paintOverChildren 顶层）
+    if (hasDragPreview && ! dragPreviewExternal_)
     {
         auto canvas = getCanvasArea();
         g.setColour(PinkXP::pink400.withAlpha(0.75f));
         for (int x : dragPreviewVGuides)
-            g.fillRect(x, canvas.getY(), 1, canvas.getHeight());
+        {
+            const int drawX = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight() - 1), x);
+            g.fillRect(drawX, canvas.getY(), 1, canvas.getHeight());
+        }
         for (int y : dragPreviewHGuides)
-            g.fillRect(canvas.getX(), y, canvas.getWidth(), 1);
+        {
+            const int drawY = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - 1), y);
+            g.fillRect(canvas.getX(), drawY, canvas.getWidth(), 1);
+        }
 
         if (! dragPreview.isEmpty())
         {
@@ -3999,6 +4138,37 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         g.strokePath (dashed, juce::PathStrokeType (1.5f));
     }
 
+    // 外部独立浮窗在主界面内拖动时的实时吸附辅助线 & 落位预览框（画在所有嵌入模块之上，确保密排工作区依然清晰可见）
+    if (hasDragPreview && dragPreviewExternal_)
+    {
+        const auto canvas = getCanvasArea();
+        if (! canvas.isEmpty())
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (canvas);
+
+            g.setColour (PinkXP::pink500.withAlpha (0.90f));
+            for (int x : dragPreviewVGuides)
+            {
+                const int drawX = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight() - 1), x);
+                g.fillRect (drawX, canvas.getY(), 1, canvas.getHeight());
+            }
+            for (int y : dragPreviewHGuides)
+            {
+                const int drawY = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - 1), y);
+                g.fillRect (canvas.getX(), drawY, canvas.getWidth(), 1);
+            }
+
+            if (! dragPreview.isEmpty())
+            {
+                g.setColour (PinkXP::pink300.withAlpha (dragPreviewAutoDock_ ? 0.32f : 0.16f));
+                g.fillRect (dragPreview);
+                g.setColour ((dragPreviewAutoDock_ ? PinkXP::pink500 : PinkXP::pink400).withAlpha (0.95f));
+                g.drawRect (dragPreview, 2);
+            }
+        }
+    }
+
     // v3.5：撤回 / 重做顶部浮层提示（画在所有模块之上）
     drawStatusToast (g);
 }
@@ -4014,7 +4184,11 @@ ModulePanel* ModuleWorkspace::getModuleAtScreenPoint (juce::Point<int> screenPos
             continue;
 
         if (panel->getScreenBounds().contains (screenPos))
-            return panel;
+        {
+            const auto localPt = panel->getLocalPoint (nullptr, screenPos);
+            if (panel->hitTest (localPt.x, localPt.y))
+                return panel;
+        }
     }
     return nullptr;
 }
@@ -4710,17 +4884,20 @@ void ModuleWorkspace::resized()
         {
             auto b = m->getBounds();
 
-            // 1) 尺寸超 canvas：缩到 canvas 内（否则接下来 jlimit 会把 upper < lower，挤到原点）
-            if (b.getWidth()  > canvas.getWidth())  b.setWidth (canvas.getWidth());
-            if (b.getHeight() > canvas.getHeight()) b.setHeight(canvas.getHeight());
+            // 1) 尺寸超 canvas：缩到 canvas 内（自定义无框集群保持精确几何，不失真）
+            if (! m->usesCustomFramelessChrome())
+            {
+                if (b.getWidth()  > canvas.getWidth())  b.setWidth (canvas.getWidth());
+                if (b.getHeight() > canvas.getHeight()) b.setHeight(canvas.getHeight());
+            }
 
             // 2) 位置：仅在"完全离开 canvas 可视区"时回拉；否则保持用户保存的坐标
             //    - 左上超出 canvas（负向）   → 拉回到 canvas 左/上边
             //    - 起点越过 canvas 右/下边缘 → 让起点等于 canvas.right/bottom - size
             if (b.getX() < canvas.getX())            b.setX (canvas.getX());
             if (b.getY() < canvas.getY())            b.setY (canvas.getY());
-            if (b.getX() > canvas.getRight()  - 1)   b.setX (canvas.getRight()  - b.getWidth());
-            if (b.getY() > canvas.getBottom() - 1)   b.setY (canvas.getBottom() - b.getHeight());
+            if (b.getX() > canvas.getRight()  - 1)   b.setX (juce::jmax (canvas.getX(), canvas.getRight()  - b.getWidth()));
+            if (b.getY() > canvas.getBottom() - 1)   b.setY (juce::jmax (canvas.getY(), canvas.getBottom() - b.getHeight()));
 
             if (b != m->getBounds())
             {
@@ -4849,7 +5026,8 @@ bool ModuleWorkspace::hitTest (int x, int y)
     {
         if (auto* m = modules.getUnchecked (i))
         {
-            if (m->isVisible() && m->getBounds().contains (p))
+            if (m->isVisible() && m->getBounds().contains (p)
+                && m->hitTest (p.x - m->getX(), p.y - m->getY()))
                 return true; // 有模块覆盖 → 让 JUCE 继续下钻，事件会被模块独占
         }
     }
@@ -5275,13 +5453,92 @@ void ModuleWorkspace::repaintDragPreviewPieces(juce::Rectangle<int> preview,
     const auto canvas = getCanvasArea();
 
     for (int x : vGuides)
-        repaint(juce::Rectangle<int>(x, canvas.getY(), 1, canvas.getHeight()));
+    {
+        const int drawX = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight() - 1), x);
+        repaint (juce::Rectangle<int> (drawX - 1, canvas.getY(), 3, canvas.getHeight()));
+    }
 
     for (int y : hGuides)
-        repaint(juce::Rectangle<int>(canvas.getX(), y, canvas.getWidth(), 1));
+    {
+        const int drawY = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - 1), y);
+        repaint (juce::Rectangle<int> (canvas.getX(), drawY - 1, canvas.getWidth(), 3));
+    }
 
     if (! preview.isEmpty())
-        repaint(preview.expanded(2));
+        repaint(preview.expanded(3));
+}
+
+juce::Rectangle<int> ModuleWorkspace::computeSnappedExternalRect (
+    juce::Rectangle<int> localRect,
+    bool preserveExactSize,
+    bool clampToCanvas,
+    const std::vector<juce::Rectangle<int>>& extraNeighbours,
+    juce::Array<int>& outVGuides,
+    juce::Array<int>& outHGuides) const
+{
+    auto snapGrid = [] (int v) noexcept -> int
+    {
+        return (int) std::lround ((double) v / (double) gridSize) * gridSize;
+    };
+
+    const int sx = snapGrid (localRect.getX());
+    const int sy = snapGrid (localRect.getY());
+    int sw = preserveExactSize ? juce::jmax (1, localRect.getWidth())
+                               : juce::jmax (gridSize, snapGrid (localRect.getWidth()));
+    int sh = preserveExactSize ? juce::jmax (1, localRect.getHeight())
+                               : juce::jmax (gridSize, snapGrid (localRect.getHeight()));
+
+    const auto canvas = getCanvasArea();
+    if (clampToCanvas && ! preserveExactSize && ! canvas.isEmpty())
+    {
+        sw = juce::jmin (sw, juce::jmax (1, canvas.getWidth()));
+        sh = juce::jmin (sh, juce::jmax (1, canvas.getHeight()));
+    }
+
+    juce::Rectangle<int> r (sx, sy, sw, sh);
+
+    outVGuides.clearQuick();
+    outHGuides.clearQuick();
+    r = snapToNeighbours (r, nullptr, outVGuides, outHGuides, extraNeighbours);
+
+    if (clampToCanvas && ! canvas.isEmpty())
+    {
+        r.setX (juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - r.getWidth()),  r.getX()));
+        r.setY (juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - r.getHeight()), r.getY()));
+    }
+
+    return r;
+}
+
+juce::Rectangle<int> ModuleWorkspace::updateExternalDragPreview (
+    juce::Rectangle<int> localRect,
+    bool preserveExactSize,
+    bool clampToCanvas,
+    bool autoDockHighlight,
+    const std::vector<juce::Rectangle<int>>& extraNeighbours)
+{
+    const auto oldPreview = dragPreview;
+    juce::Array<int> oldVGuides (dragPreviewVGuides);
+    juce::Array<int> oldHGuides (dragPreviewHGuides);
+    const bool hadOldPreview = hasDragPreview;
+
+    juce::Array<int> newVGuides;
+    juce::Array<int> newHGuides;
+    const auto snapped = computeSnappedExternalRect (localRect, preserveExactSize, clampToCanvas,
+                                                     extraNeighbours, newVGuides, newHGuides);
+
+    dragPreview          = snapped;
+    dragPreviewVGuides   = std::move (newVGuides);
+    dragPreviewHGuides   = std::move (newHGuides);
+    dragPreviewAutoDock_ = autoDockHighlight;
+    dragPreviewExternal_ = true;
+    hasDragPreview       = true;
+
+    if (hadOldPreview)
+        repaintDragPreviewPieces (oldPreview, oldVGuides, oldHGuides);
+
+    repaintDragPreviewPieces (dragPreview, dragPreviewVGuides, dragPreviewHGuides);
+    return snapped;
 }
 
 void ModuleWorkspace::updateDragPreview(ModulePanel& movingPanel)
@@ -5291,7 +5548,18 @@ void ModuleWorkspace::updateDragPreview(ModulePanel& movingPanel)
     juce::Array<int> oldHGuides(dragPreviewHGuides);
     const bool hadOldPreview = hasDragPreview;
 
-    auto r = snapRect(movingPanel.getBounds());
+    juce::Rectangle<int> r;
+    if (movingPanel.usesCustomFramelessChrome())
+    {
+        auto b = movingPanel.getBounds();
+        const int sx = juce::roundToInt ((double) b.getX() / (double) gridSize) * gridSize;
+        const int sy = juce::roundToInt ((double) b.getY() / (double) gridSize) * gridSize;
+        r = b.withPosition (sx, sy);
+    }
+    else
+    {
+        r = snapRect(movingPanel.getBounds());
+    }
 
     dragPreviewVGuides.clearQuick();
     dragPreviewHGuides.clearQuick();
@@ -5304,8 +5572,10 @@ void ModuleWorkspace::updateDragPreview(ModulePanel& movingPanel)
     r.setY(juce::jlimit(canvas.getY(), juce::jmax(canvas.getY(),
             canvas.getBottom() - r.getHeight()), r.getY()));
 
-    dragPreview    = r;
-    hasDragPreview = true;
+    dragPreview          = r;
+    dragPreviewAutoDock_ = false;
+    dragPreviewExternal_ = false;
+    hasDragPreview       = true;
 
     if (hadOldPreview)
         repaintDragPreviewPieces(oldPreview, oldVGuides, oldHGuides);
@@ -5321,7 +5591,9 @@ void ModuleWorkspace::clearDragPreview()
     juce::Array<int> oldVGuides(dragPreviewVGuides);
     juce::Array<int> oldHGuides(dragPreviewHGuides);
 
-    hasDragPreview = false;
+    hasDragPreview       = false;
+    dragPreviewAutoDock_ = false;
+    dragPreviewExternal_ = false;
     dragPreview = {};
     dragPreviewVGuides.clearQuick();
     dragPreviewHGuides.clearQuick();
@@ -5386,6 +5658,7 @@ static const juce::Identifier kPropVirtuPetRoleName ("virtuPetRoleName");
 static const juce::Identifier kPropVirtuPetHunger   ("virtuPetHunger");
 static const juce::Identifier kPropVirtuPetHealth   ("virtuPetHealth");
 static const juce::Identifier kPropFloating     ("floating");  // 脱离态标记（旧存档兼容）
+static const juce::Identifier kPropManualDetach ("manualDetach"); // 1=主动按钮脱离；0=拖出画布自动脱离
 // v3.0.6：抬头双击"最大化"态
 //   · maximized="1" 标记该模块当前处于最大化；x/y/w/h 仍是**最大化后的实际
 //     几何**（存档里"看到什么就存什么"），双击还原用的原始 bounds 另存
@@ -5645,6 +5918,47 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
         const auto typeStr = node.getProperty(kPropType).toString();
         const auto type    = stringToModuleType(typeStr, &ok);
         if (! ok) continue;
+        const bool allowStandaloneOnlyModules = juce::JUCEApplicationBase::isStandaloneApp()
+                                                || (onModulePopOutRequested != nullptr && popOutEnabled_);
+        if (! allowStandaloneOnlyModules && type == ModuleType::winampPlayer)
+            continue;
+
+        // 永久脱离态模块（如 Winamp）：旧布局文件若仍以嵌入节点保存，自动迁移为独立置顶浮窗记录，
+        // 绝不再以嵌入态加载进主工作区 canvas。
+        if (moduleTypeRequiresAlwaysFloating (type))
+        {
+            bool alreadyFloating = false;
+            for (const auto& [fid, fstate] : floatingModuleStates_)
+                if (fstate.type == type) { alreadyFloating = true; break; }
+
+            if (! alreadyFloating)
+            {
+                juce::String idStr = node.getProperty (kPropId).toString();
+                if (idStr.isEmpty())
+                    idStr = juce::String (juce::jmax (nextIdCounter, maxId + 1));
+
+                FloatingState migrated;
+                migrated.type   = type;
+                migrated.bounds = { (int) node.getProperty (kPropX, 0),
+                                    (int) node.getProperty (kPropY, 0),
+                                    (int) node.getProperty (kPropW, 344),
+                                    (int) node.getProperty (kPropH, 435) };
+                if (node.hasProperty (kPropScreenX) && node.hasProperty (kPropScreenY))
+                {
+                    migrated.screenBounds = { (int) node.getProperty (kPropScreenX, migrated.bounds.getX()),
+                                              (int) node.getProperty (kPropScreenY, migrated.bounds.getY()),
+                                              (int) node.getProperty (kPropScreenW, migrated.bounds.getWidth()),
+                                              (int) node.getProperty (kPropScreenH, migrated.bounds.getHeight()) };
+                }
+                auto stateChild = node.getChildWithName ("state");
+                if (stateChild.isValid())
+                    migrated.moduleState = stateChild.createCopy();
+
+                floatingModuleStates_[idStr] = migrated;
+                maxId = juce::jmax (maxId, idStr.getIntValue());
+            }
+            continue;
+        }
 
         std::unique_ptr<ModulePanel> panel;
         if (type == ModuleType::virtuPet)
@@ -5758,6 +6072,7 @@ juce::ValueTree ModuleWorkspace::saveFloatingModulesTree() const
     {
         juce::ValueTree node (kLayoutModule);
         node.setProperty (kPropFloating, true, nullptr);
+        node.setProperty (kPropManualDetach, state.manuallyDetached, nullptr);
         node.setProperty (kPropType, moduleTypeToString (state.type), nullptr);
         node.setProperty (kPropId,   id, nullptr);
         // dock 回位用的 workspace 内坐标
@@ -5812,9 +6127,16 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         const auto type = stringToModuleType (node.getProperty (kPropType).toString(), &typeOk);
         if (! typeOk)
             continue;
+        const bool allowStandaloneOnlyModules = juce::JUCEApplicationBase::isStandaloneApp()
+                                                || (onModulePopOutRequested != nullptr && popOutEnabled_);
+        if (! allowStandaloneOnlyModules && type == ModuleType::winampPlayer)
+            continue;
 
         FloatingState state;
-        state.type   = type;
+        state.type = type;
+        state.manuallyDetached = moduleTypeRequiresAlwaysFloating (type)
+                                     ? true
+                                     : (bool) node.getProperty (kPropManualDetach, true);
         state.bounds = { (int) node.getProperty (kPropX, 0),
                          (int) node.getProperty (kPropY, 0),
                          (int) node.getProperty (kPropW, 320),

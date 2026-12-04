@@ -1,0 +1,128 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <vector>
+
+namespace y2k::winamp
+{
+
+// ============================================================================
+// Pure URL, ICY Metadata & M3U/PLS Playlist Parsing Helpers (unit-tested)
+// ============================================================================
+struct PlaylistUrlEntry
+{
+    juce::String target;          // absolute local path OR http(s):// stream URL
+    juce::String title;           // optional #EXTINF or TitleN display name
+    int          lengthSec = -1;  // -1 / 0 for live streams or unknown duration
+    bool         isStream  = false;
+};
+
+bool isHttpStreamUrl (const juce::String& text) noexcept;
+juce::String parseIcyStreamTitle (const juce::String& metaBlock);
+
+std::vector<PlaylistUrlEntry> parseM3uPlaylistEntries (const juce::String& text,
+                                                       const juce::File& baseDir);
+std::vector<PlaylistUrlEntry> parsePlsPlaylistEntries (const juce::String& text,
+                                                       const juce::File& baseDir);
+
+// ============================================================================
+// WinampRadioStreamSource
+//   Non-blocking HTTP/HTTPS Shoutcast & Icecast live internet radio AudioSource:
+//   - Connects on a background network thread with Icy-MetaData: 1
+//   - Follows HTTP redirects and unpacks nested remote .pls / .m3u playlists
+//   - Strips interleaved ICY metadata frames cleanly (zero audio glitches) and
+//     extracts live StreamTitle='Artist - Song' updates for the Winamp marquee
+//   - Decodes live MP3 (and OGG Vorbis) streams sequentially into a lock-free
+//     stereo float FIFO with smooth resampling to match host audio device rate
+//   - Audio thread getNextAudioBlock() is strictly non-blocking / lock-free
+//   - UI stopStream() returns in < 1 ms (teardown handled off-UI-thread)
+// ============================================================================
+enum class RadioStreamStatus
+{
+    idle = 0,
+    connecting,
+    buffering,
+    playing,
+    error
+};
+
+struct RadioStreamMetadata
+{
+    RadioStreamStatus status       = RadioStreamStatus::idle;
+    juce::String      stationName;
+    juce::String      liveTitle;
+    juce::String      errorMessage;
+    int               bitrateKbps  = 0;
+    int               sampleRateHz = 44100;
+    int               numChannels  = 2;
+};
+
+class WinampRadioStreamSource final : public juce::AudioSource
+{
+public:
+    WinampRadioStreamSource();
+    ~WinampRadioStreamSource() override;
+
+    // Start streaming an http:// or https:// audio stream (or remote .pls/.m3u URL)
+    void startStream (const juce::String& url);
+
+    // Stop current stream immediately (< 1ms on UI thread; background reaper joins threads)
+    void stopStream();
+
+    // Pause / resume audio output (keeps buffering or silences cleanly)
+    void setPaused (bool paused) noexcept;
+    bool isPaused() const noexcept { return paused_.load (std::memory_order_relaxed); }
+
+    bool   isActive() const noexcept;
+    double getElapsedSec() const noexcept;
+    RadioStreamMetadata getMetadata() const;
+
+    // juce::AudioSource interface
+    void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override;
+    void releaseResources() override;
+    void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override;
+
+    // Called asynchronously on the JUCE message thread when status or ICY title changes
+    std::function<void()> onMetadataChanged;
+
+private:
+    struct StreamSession;
+
+    void retireSession (std::shared_ptr<StreamSession> session);
+    void reaperLoop();
+
+    juce::SpinLock                     sessionLock_;
+    std::shared_ptr<StreamSession>     activeSession_;
+
+    std::atomic<double>                outputSampleRate_ { 44100.0 };
+    std::atomic<bool>                  paused_           { false };
+
+    // Inline audio-thread linear resampler state (audio thread only)
+    double                             resampleFrac_     = 0.0;
+    float                              prevL_            = 0.0f;
+    float                              prevR_            = 0.0f;
+    float                              currL_            = 0.0f;
+    float                              currR_            = 0.0f;
+    bool                               hasResamplePair_  = false;
+    float                              fadeGain_         = 0.0f;
+
+    // Dedicated off-UI-thread session reaper (avoids detached threads & UI blocking)
+    std::mutex                         reaperMutex_;
+    std::condition_variable            reaperCv_;
+    std::vector<std::shared_ptr<StreamSession>> retiringSessions_;
+    bool                               reaperStop_       = false;
+    std::thread                        reaperThread_;
+
+    std::shared_ptr<std::atomic<bool>> aliveFlag_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampRadioStreamSource)
+};
+
+} // namespace y2k::winamp

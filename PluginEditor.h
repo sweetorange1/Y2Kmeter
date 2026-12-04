@@ -1055,6 +1055,29 @@ private:
     void dockFloatingModule  (ModulePanel* panel, juce::Rectangle<int> savedBounds);
     void closeFloatingModule (ModulePanel* panel);
 
+    // 拖出画布自动脱离 + 浮窗跨工作区吸附 / 拖回自动停靠
+    void beginDragOutAutoDetach (ModulePanel* panel,
+                                 juce::Point<int> grabOffsetInPanel,
+                                 juce::Point<int> mouseScreenPos);
+    void handleFloatingModuleDragging (ModulePanel* panel, juce::Point<int> mouseScreenPos);
+    void handleFloatingModuleDragEnd  (ModulePanel* panel, juce::Point<int> mouseScreenPos);
+    void stopFloatingDragContinuation (bool commitEnd);
+    FloatingModuleWindow* findFloatingWindowFor (const ModulePanel* panel) const noexcept;
+    std::vector<juce::Rectangle<int>> collectOtherFloatingRectsInWorkspace (const ModulePanel* except) const;
+
+    struct FloatingDragContinuationTimer final : public juce::Timer
+    {
+        explicit FloatingDragContinuationTimer (Y2KmeterAudioProcessorEditor& ownerRef) : owner (ownerRef) {}
+        void timerCallback() override;
+        Y2KmeterAudioProcessorEditor& owner;
+    };
+    FloatingDragContinuationTimer                      dragContTimer_ { *this };
+    juce::Component::SafePointer<FloatingModuleWindow> dragContWindow_;
+    juce::Point<int>                                   dragContGrabOffset_;
+    juce::Point<int>                                   dragContLastScreenPos_;
+    bool                                               hasPendingPopOutScreenTopLeft_ = false;
+    juce::Point<int>                                   pendingPopOutScreenTopLeft_;
+
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
 
     // 将当前所有浮动窗口的真实屏幕 bounds 同步到 ModuleWorkspace 的持久化状态。

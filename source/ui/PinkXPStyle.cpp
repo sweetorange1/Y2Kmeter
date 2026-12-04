@@ -201,6 +201,10 @@ namespace PinkXP
         // 主界面实际使用的是 PinkXPLookAndFeel，需同步注入同一 Typeface；
         // 否则会出现"弹窗字体已变更，但主界面仍回退系统字体"的不一致。
         getPinkXPLookAndFeel().setDefaultSansSerifTypeface (ptr);
+
+        // Clear JUCE's internal typeface cache AFTER updating default sans-serif typeface
+        // so implicit lookups (getNoteFont, tooltips, dialogs) never stay pinned to a prior typeface.
+        juce::Typeface::clearTypefaceCache();
     }
 
     static juce::Typeface::Ptr typefaceFromCache (const juce::String& fontId,

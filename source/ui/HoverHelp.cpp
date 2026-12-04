@@ -258,6 +258,12 @@ namespace y2k::help
                     "Modes: Orbital Ring, Sonic Sonar, Wireframe 3D/4D, Polar Wave, Lissajous Rose, Vortex Tunnel, Gravity Nebula, and Prism Kaleido.\n"
                     "Switch Skins (Pixel XP / Chrome / Modern / Glass / Neon / CRT) and Themes to transform geometry, lighting, and bezel motifs. Interactive: drag 3D wireframes or rose curves, or hold to attract gravity particles.");
 
+            case ModuleType::winampPlayer:
+                return make (name,
+                    "Classic Winamp 2.x audio player (Standalone only) with 10-band EQ, playlist editor and .wsz skin engine.\n"
+                    "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or roll a random skin.\n"
+                    "- Drag and drop MP3 / FLAC / WAV / OGG / M4A files, folders, .m3u/.pls playlists, or .wsz skins directly onto the player.");
+
             default:
                 break;
         }

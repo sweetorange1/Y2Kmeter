@@ -32,6 +32,7 @@
 #include "source/ui/modules/RecorderModule.h"
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/ProjectMApi.h"
 #include "source/analysis/AnalyserHub.h"
@@ -1394,7 +1395,9 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
                            #if JUCE_WINDOWS
                             PinkXP::face,  // Windows：始终不透明，严禁触发 WS_EX_LAYERED，由 DWM 硬件合成透明
                            #else
-                            PinkXP::isTransparentBackdrop() ? juce::Colours::transparentBlack : PinkXP::face,
+                            (PinkXP::isTransparentBackdrop()
+                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
+                                ? juce::Colours::transparentBlack : PinkXP::face,
                            #endif
                             juce::DocumentWindow::minimiseButton,
                             false)
@@ -1408,7 +1411,9 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
    #else
     // macOS：必须在 addToDesktop() 创建 NSViewComponentPeer 之前设定 isOpaque，
     //   否则 NSWindow 构造期已定型为不透明窗口，事后 setOpaque(false) 无法开启透明。
-    setOpaque (! PinkXP::isTransparentBackdrop());
+    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+    setOpaque (! wantFramelessAlpha);
    #endif
 
     // 子级 GL 宿主容器作为 DocumentWindow 内容，镜像 Y2KMainWindow → Editor 结构，
@@ -1558,10 +1563,12 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::tryRevealAfterFirstGlFr
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& g)
 {
-    // 透明覆层 / 桌宠模式下跳过 DocumentWindow 的不透明底色填充，保持逐像素透明；
+    // 透明覆层 / 桌宠 / 自定义无框多子窗（非绿幕）模式下跳过 DocumentWindow 的不透明底色填充，保持逐像素透明；
     //   其余模式下（因 OpenGLContext 挂在子组件 glHost_ 上，WM_PAINT 不会进入 module_）
     //   用卡片底色或绿幕色兜底，避免未覆盖区域透出未初始化黑底。
-    if (PinkXP::isTransparentBackdrop()
+    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+    if (wantFramelessAlpha
         || module_.getModuleType() == ModuleType::virtuPet)
         return;
 
@@ -1599,12 +1606,14 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
     const int   vw       = juce::jmax (1, juce::roundToInt ((float) glHost_.getWidth() * dpiScale));
     const int   vh       = juce::jmax (1, juce::roundToInt ((float) logicalH * dpiScale));
 
-    // 清空 FBO 0 后缓冲（透明覆层清为纯 alpha=0；绿幕清为纯绿；正常态清为卡片底色）
+    // 清空 FBO 0 后缓冲（透明覆层 / 自定义无框非绿幕清为纯 alpha=0；绿幕清为纯绿；正常态清为卡片底色）
     glBindFramebuffer (GL_FRAMEBUFFER, 0);
     glViewport (0, 0, vw, vh);
     glDisable (GL_SCISSOR_TEST);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    if (PinkXP::isTransparentBackdrop())
+    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+    if (wantFramelessAlpha)
     {
         glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
     }
@@ -1680,6 +1689,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparency (bool syncGl)
 {
     const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+    const bool wantFramelessAlpha = wantTransparent
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     const bool allowClickThrough = (editor_ == nullptr || ! editor_->isPluginHost);
     const bool wantClickThrough = allowClickThrough && PinkXP::isClickThroughBackdrop();
    #if JUCE_WINDOWS
@@ -1687,7 +1698,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
     // 直接写 backgroundColourId 而不调用 setBackgroundColour(transparentBlack)，
     // 防止 JUCE 内部 setOpaque(false) 触发 HWND 销毁重建与慢速 UpdateLayeredWindow。
     setColour (juce::ResizableWindow::backgroundColourId,
-               wantTransparent ? juce::Colours::transparentBlack : PinkXP::face);
+               wantFramelessAlpha ? juce::Colours::transparentBlack : PinkXP::face);
     if (! isOpaque())
         setOpaque (true);
     if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
@@ -1700,14 +1711,14 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
 
         if (wantClickThrough != clickThroughApplied_)
         {
-            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
+            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantFramelessAlpha);
             clickThroughApplied_   = wantClickThrough;
-            transparentDwmApplied_ = wantTransparent;
+            transparentDwmApplied_ = wantFramelessAlpha;
         }
-        else if (wantTransparent != transparentDwmApplied_)
+        else if (wantFramelessAlpha != transparentDwmApplied_)
         {
-            y2kApplyWindowsDwmTransparency (hwnd, wantTransparent);
-            transparentDwmApplied_ = wantTransparent;
+            y2kApplyWindowsDwmTransparency (hwnd, wantFramelessAlpha);
+            transparentDwmApplied_ = wantFramelessAlpha;
         }
     }
    #else
@@ -1724,7 +1735,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         const bool semi = (p != nullptr)
                        && ((p->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
         y2k::maclifecycle::installFullScreenTransitionTracker();
-        if (p != nullptr && (semi != wantTransparent || wantTransparent)
+        if (p != nullptr && (semi != wantFramelessAlpha || wantTransparent)
             && (isFullScreen() || y2k::maclifecycle::isWindowInFullScreenTransition (getWindowHandle())))
         {
             backdropFsExitPending_ = true;
@@ -1772,9 +1783,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         }
     };
 
-    if (wantTransparent)
+    if (wantFramelessAlpha)
     {
-        // 进入透明覆层前先摘除 GL，避免 NSOpenGLView 遮断 CoreAnimation 逐像素透明
+        // 进入透明覆层或无框异形窗口前先摘除 GL，避免 NSOpenGLView 遮断 CoreAnimation 逐像素透明
         if (syncGl && glEnabledForModule_)
             setOpenGlEnabledForBackdrop (false);
 
@@ -1798,7 +1809,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
 
     if (auto* handle = getWindowHandle())
     {
-        y2k::winutil::applyNativeClickThrough (handle, wantClickThrough, wantTransparent);
+        y2k::winutil::applyNativeClickThrough (handle, wantClickThrough, wantFramelessAlpha);
         y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
         clickThroughApplied_ = wantClickThrough;
     }
@@ -1909,7 +1920,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachGlContextIfEligib
    #if JUCE_WINDOWS
     const bool attachNow = ! GlDirectRenderer::isGloballyDisabled();
    #else
-    const bool attachNow = ! PinkXP::isTransparentBackdrop() && ! GlDirectRenderer::isGloballyDisabled();
+    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+    const bool attachNow = ! wantFramelessAlpha && ! GlDirectRenderer::isGloballyDisabled();
    #endif
 
     if (! attachNow)
@@ -2094,7 +2107,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setOpenGlEnabledForBack
         return;
     }
 
-    if (! PinkXP::isTransparentBackdrop() && ! glContext_.isAttached())
+    const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
+        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+    if (! wantFramelessAlpha && ! glContext_.isAttached())
         attachGlContextIfEligible();
 }
 
@@ -2208,6 +2223,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::applyModuleResizeLimits
 // ----------------------------------------------------------
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen (bool fromBackdrop)
 {
+    if (module_.usesCustomFramelessChrome() && ! pseudoFullScreen_ && ! fromBackdrop)
+        return;
    #if JUCE_MAC
     if (! fromBackdrop)
     {
@@ -2392,6 +2409,13 @@ void Y2KmeterAudioProcessorEditor::dockFloatingModule (ModulePanel* panel,
     if (editorBeingDestructed || panel == nullptr)
         return;
 
+    // 永久脱离态模块（如 Winamp）永远保持独立置顶浮窗，严禁停靠回主工作区
+    if (panel->requiresAlwaysFloating())
+        return;
+
+    if (auto* contWnd = dragContWindow_.getComponent(); contWnd != nullptr && contWnd->getHostedModule() == panel)
+        stopFloatingDragContinuation (false);
+
     const bool editorHasGl = openGLContext.isAttached()
                              && ! GlDirectRenderer::isGloballyDisabled();
 
@@ -2449,6 +2473,9 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
     if (editorBeingDestructed || panel == nullptr)
         return;
 
+    if (auto* contWnd = dragContWindow_.getComponent(); contWnd != nullptr && contWnd->getHostedModule() == panel)
+        stopFloatingDragContinuation (false);
+
     for (auto it = floatingWindows_.begin(); it != floatingWindows_.end(); ++it)
     {
         if ((*it) != nullptr && (*it)->getHostedModule() == panel)
@@ -2474,6 +2501,311 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
     }
 }
 
+Y2KmeterAudioProcessorEditor::FloatingModuleWindow*
+Y2KmeterAudioProcessorEditor::findFloatingWindowFor (const ModulePanel* panel) const noexcept
+{
+    if (panel == nullptr)
+        return nullptr;
+    for (const auto& wnd : floatingWindows_)
+        if (wnd != nullptr && wnd->getHostedModule() == panel)
+            return wnd.get();
+    return nullptr;
+}
+
+std::vector<juce::Rectangle<int>>
+Y2KmeterAudioProcessorEditor::collectOtherFloatingRectsInWorkspace (const ModulePanel* except) const
+{
+    std::vector<juce::Rectangle<int>> out;
+    if (workspace == nullptr || ! workspace->isShowing())
+        return out;
+    const auto canvasScreen = workspace->localAreaToGlobal (workspace->getCanvasArea());
+    if (canvasScreen.isEmpty())
+        return out;
+
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr || ! wnd->isVisible() || wnd->isMinimised())
+            continue;
+        auto* hosted = wnd->getHostedModule();
+        if (hosted == nullptr || hosted == except)
+            continue;
+        const auto scr = wnd->getScreenBounds();
+        if (! scr.isEmpty() && canvasScreen.expanded (8).intersects (scr))
+            out.push_back (workspace->getLocalArea (nullptr, scr));
+    }
+    return out;
+}
+
+void Y2KmeterAudioProcessorEditor::stopFloatingDragContinuation (bool commitEnd)
+{
+    const bool wasRunning = dragContTimer_.isTimerRunning();
+    dragContTimer_.stopTimer();
+
+    auto* wnd = dragContWindow_.getComponent();
+    const auto lastPos = dragContLastScreenPos_;
+    dragContWindow_ = nullptr;
+
+    if (wasRunning && commitEnd && wnd != nullptr && ! editorBeingDestructed)
+    {
+        if (auto* hosted = wnd->getHostedModule())
+            handleFloatingModuleDragEnd (hosted, lastPos);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingDragContinuationTimer::timerCallback()
+{
+    auto* wnd = owner.dragContWindow_.getComponent();
+    if (owner.editorBeingDestructed || wnd == nullptr || ! wnd->isVisible())
+    {
+        owner.stopFloatingDragContinuation (false);
+        return;
+    }
+
+    const auto cursorScreen = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+    owner.dragContLastScreenPos_ = cursorScreen;
+
+    if (! juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown())
+    {
+        owner.stopFloatingDragContinuation (true);
+        return;
+    }
+
+    auto bounds = wnd->getBounds();
+    bounds += wnd->getLocalPoint (nullptr, cursorScreen) - owner.dragContGrabOffset_;
+    if (bounds != wnd->getBounds())
+        wnd->setBounds (bounds);
+
+    if (auto* hosted = wnd->getHostedModule())
+        owner.handleFloatingModuleDragging (hosted, cursorScreen);
+}
+
+void Y2KmeterAudioProcessorEditor::beginDragOutAutoDetach (ModulePanel* panel,
+                                                           juce::Point<int> grabOffsetInPanel,
+                                                           juce::Point<int> mouseScreenPos)
+{
+    if (editorBeingDestructed || isPluginHost || workspace == nullptr || panel == nullptr)
+        return;
+    if (panel->isFloating() || panel->requiresAlwaysFloating() || layoutLocked)
+        return;
+
+    stopFloatingDragContinuation (false);
+
+    const auto liveCursor   = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+    const auto anchorScreen = (liveCursor != juce::Point<int>()) ? liveCursor : mouseScreenPos;
+    auto targetTopLeft = anchorScreen - grabOffsetInPanel;
+
+    const auto totalArea = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+    if (! totalArea.isEmpty())
+    {
+        const int minVis = 40;
+        targetTopLeft.x = juce::jlimit (totalArea.getX() - panel->getWidth() + minVis,
+                                        totalArea.getRight() - minVis, targetTopLeft.x);
+        targetTopLeft.y = juce::jlimit (totalArea.getY(),
+                                        juce::jmax (totalArea.getY(), totalArea.getBottom() - minVis), targetTopLeft.y);
+    }
+
+    // 在创建浮窗之前预设目标屏幕左上角，避免首个可见帧先闪现在原工作区槽位再跳到鼠标下
+    hasPendingPopOutScreenTopLeft_ = true;
+    pendingPopOutScreenTopLeft_    = targetTopLeft;
+
+    // 以「自动脱离（manuallyDetached=false）」方式弹出独立浮窗
+    workspace->popOutModule (*panel, /*manuallyDetached=*/false);
+    hasPendingPopOutScreenTopLeft_ = false;
+
+    auto* wnd = findFloatingWindowFor (panel);
+    if (wnd == nullptr)
+        return;
+
+    wnd->setTopLeftPosition (targetTopLeft);
+    workspace->updateFloatingStateScreenBounds (panel->getModuleId(), wnd->getScreenBounds());
+
+    if (juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown())
+    {
+        dragContWindow_        = wnd;
+        dragContGrabOffset_    = grabOffsetInPanel;
+        dragContLastScreenPos_ = anchorScreen;
+        dragContTimer_.startTimer (8);
+    }
+    else
+    {
+        persistCurrentLayoutToProcessor();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragging (ModulePanel* panel,
+                                                                 juce::Point<int> mouseScreenPos)
+{
+    if (editorBeingDestructed || workspace == nullptr || panel == nullptr)
+        return;
+
+    auto* wnd = findFloatingWindowFor (panel);
+    auto* top = getTopLevelComponent();
+    const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
+    if (wnd == nullptr || wnd->isPseudoFullScreen() || wnd->isFullScreen()
+        || mainWindowHiddenInTray_ || ! workspace->isShowing()
+        || mainMinimised)
+    {
+        workspace->clearDragPreview();
+        return;
+    }
+
+    const auto canvasLocal  = workspace->getCanvasArea();
+    const auto canvasScreen = workspace->localAreaToGlobal (canvasLocal);
+    if (canvasLocal.isEmpty() || canvasScreen.isEmpty())
+    {
+        workspace->clearDragPreview();
+        return;
+    }
+
+    const auto winScreen = wnd->getScreenBounds();
+    if (panel->shouldAutoDockOnWorkspaceDrop())
+    {
+        // 自动脱离模块拖回模块显示区：高亮停靠目标吸附框与辅助线
+        if (canvasScreen.contains (mouseScreenPos))
+        {
+            const auto localRect = workspace->getLocalArea (nullptr, winScreen);
+            const auto extra     = collectOtherFloatingRectsInWorkspace (panel);
+            workspace->updateExternalDragPreview (localRect,
+                                                  panel->usesCustomFramelessChrome(),
+                                                  /*clampToCanvas=*/true,
+                                                  /*autoDockHighlight=*/true,
+                                                  extra);
+            RequestGlFrame();
+        }
+        else
+        {
+            workspace->clearDragPreview();
+            RequestGlFrame();
+        }
+        return;
+    }
+
+    // 主动脱离模块 & Winamp 模块在主软件界面内调整位置：触发工作区吸附辅助线与预览框
+    if (canvasScreen.expanded (6).intersects (winScreen))
+    {
+        const auto localRect = workspace->getLocalArea (nullptr, winScreen);
+        const auto extra     = collectOtherFloatingRectsInWorkspace (panel);
+        workspace->updateExternalDragPreview (localRect,
+                                              /*preserveExactSize=*/true,
+                                              /*clampToCanvas=*/false,
+                                              /*autoDockHighlight=*/false,
+                                              extra);
+        RequestGlFrame();
+    }
+    else
+    {
+        workspace->clearDragPreview();
+        RequestGlFrame();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::handleFloatingModuleDragEnd (ModulePanel* panel,
+                                                                juce::Point<int> mouseScreenPos)
+{
+    if (editorBeingDestructed || workspace == nullptr || panel == nullptr)
+        return;
+
+    auto* wnd = findFloatingWindowFor (panel);
+    if (wnd == nullptr)
+    {
+        workspace->clearDragPreview();
+        return;
+    }
+
+    auto* top = getTopLevelComponent();
+    const bool mainMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
+    const bool workspaceReachable = ! mainWindowHiddenInTray_
+                                    && workspace->isShowing()
+                                    && ! mainMinimised
+                                    && ! wnd->isPseudoFullScreen()
+                                    && ! wnd->isFullScreen();
+
+    if (workspaceReachable)
+    {
+        const auto canvasLocal  = workspace->getCanvasArea();
+        const auto canvasScreen = workspace->localAreaToGlobal (canvasLocal);
+        const auto winScreen    = wnd->getScreenBounds();
+
+        if (! canvasLocal.isEmpty() && ! canvasScreen.isEmpty())
+        {
+            // 1) 自动脱离态模块拖回模块显示区松手 → 自动切回非脱离态（精准落到吸附位）
+            if (panel->shouldAutoDockOnWorkspaceDrop() && canvasScreen.contains (mouseScreenPos))
+            {
+                const auto localRect = workspace->getLocalArea (nullptr, winScreen);
+                const auto extra     = collectOtherFloatingRectsInWorkspace (panel);
+                juce::Array<int> vGuides, hGuides;
+                const auto snappedDockBounds = workspace->computeSnappedExternalRect (
+                    localRect,
+                    panel->usesCustomFramelessChrome(),
+                    /*clampToCanvas=*/true,
+                    extra,
+                    vGuides,
+                    hGuides);
+                workspace->clearDragPreview();
+                RequestGlFrame();
+
+                juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+                juce::Component::SafePointer<ModulePanel> safeP (panel);
+                juce::MessageManager::callAsync ([safeEd, safeP, snappedDockBounds]()
+                {
+                    if (auto* ed = safeEd.getComponent())
+                        if (auto* mp = safeP.getComponent())
+                            ed->dockFloatingModule (mp, snappedDockBounds);
+                });
+                return;
+            }
+
+            // 2) 主动按钮脱离模块 & Winamp 模块在主软件界面内松手 → 保持浮动态并吸附到网格/邻居边
+            if (! panel->shouldAutoDockOnWorkspaceDrop()
+                && canvasScreen.expanded (6).intersects (winScreen))
+            {
+                const auto localRect = workspace->getLocalArea (nullptr, winScreen);
+                const auto extra     = collectOtherFloatingRectsInWorkspace (panel);
+                juce::Array<int> vGuides, hGuides;
+                const auto snappedLocal = workspace->computeSnappedExternalRect (
+                    localRect,
+                    /*preserveExactSize=*/true,
+                    /*clampToCanvas=*/false,
+                    extra,
+                    vGuides,
+                    hGuides);
+                const auto snappedScreen = workspace->localAreaToGlobal (snappedLocal);
+
+               #if JUCE_WINDOWS
+                bool movedPx = false;
+                if (! y2kScreenSimulationActive() && top != nullptr)
+                {
+                    Y2KMonitorPx mon;
+                    if (y2kGetMonitorPxForWindow (top, mon) && ! mon.total.isEmpty())
+                    {
+                        const auto topLogical = top->getScreenBounds();
+                        const auto topPx      = y2kGetWindowRectPx (top);
+                        if (! topPx.isEmpty())
+                        {
+                            const juce::Point<int> targetPx {
+                                topPx.getX() + y2kLogicalToPx (snappedScreen.getX() - topLogical.getX(), mon.scale),
+                                topPx.getY() + y2kLogicalToPx (snappedScreen.getY() - topLogical.getY(), mon.scale)
+                            };
+                            y2kMoveWindowToPx (wnd, targetPx);
+                            movedPx = true;
+                        }
+                    }
+                }
+                if (! movedPx)
+                    wnd->setTopLeftPosition (snappedScreen.getTopLeft());
+               #else
+                wnd->setTopLeftPosition (snappedScreen.getTopLeft());
+               #endif
+            }
+        }
+    }
+
+    workspace->clearDragPreview();
+    workspace->updateFloatingStateScreenBounds (panel->getModuleId(), wnd->getScreenBounds());
+    persistCurrentLayoutToProcessor();
+    RequestGlFrame();
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::refreshThemeColours()
 {
     syncBackdropTransparency();
@@ -2489,6 +2821,15 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::refreshThemeColours()
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setLayoutLocked(bool locked)
 {
     module_.setFloatingLayoutLocked(locked);
+
+    // 自定义无框集群（如 Winamp）已关闭系统边框拉伸并由内部手势尊重 L 锁，
+    // 保持最小/最大范围不变以免折叠/切换子窗时被旧尺寸夹裁。
+    if (module_.usesCustomFramelessChrome())
+    {
+        applyModuleResizeLimits();
+        floatingLockLimitsValid_ = false;
+        return;
+    }
 
     auto* cbc = getConstrainer();
     if (cbc == nullptr)
@@ -2566,7 +2907,8 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
             if (statesNow.find (c->getModuleId()) == statesNow.end())
                 workspace->addFloatingState (c->getModuleId(), c->getModuleType(),
                                              c->getBounds(), wnd->getScreenBounds(),
-                                             c->saveModuleSpecificState());
+                                             c->saveModuleSpecificState(),
+                                             c->isManuallyDetached());
         }
 
         const auto floatingStates = workspace->getFloatingModuleStatesRaw();
@@ -2592,14 +2934,22 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     continue;
 
                 panel->setModuleId (id);
-                if (state.moduleState.isValid())
+                if (panel->usesCustomFramelessChrome() && state.moduleState.isValid())
+                {
+                    panel->setBounds (state.bounds);
                     panel->restoreModuleSpecificState (state.moduleState);
-                panel->setBounds (state.bounds);
+                }
+                else
+                {
+                    if (state.moduleState.isValid())
+                        panel->restoreModuleSpecificState (state.moduleState);
+                    panel->setBounds (state.bounds);
+                }
                 auto* raw = panel.get();
 
-                // addModule 接管所有权；popOutModule 再把它交给 Editor 创建浮动窗口
+                // addModule 接管所有权；popOutModule 再把它交给 Editor 创建浮动窗口（保留主动/自动脱离来源）
                 workspace->addModule (std::move (panel), false);
-                workspace->popOutModule (*raw);
+                workspace->popOutModule (*raw, state.manuallyDetached);
 
                 // popOutModule 会用当前状态重写脱离记录，这里写回备份里的业务状态
                 if (state.moduleState.isValid())
@@ -2609,8 +2959,16 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                 {
                     auto* wnd = floatingWindows_.back().get();
                     wnd->setLayoutLocked (false);
-                    wnd->setBounds (state.screenBounds);
+                    auto targetScreen = state.screenBounds;
+                    if (raw->usesCustomFramelessChrome() && raw->getWidth() > 0 && raw->getHeight() > 0)
+                        targetScreen.setSize (raw->getWidth(), raw->getHeight());
+                    wnd->setBounds (targetScreen);
                     wnd->setLayoutLocked (layoutLocked);
+                    if (raw->requiresAlwaysFloating())
+                    {
+                        wnd->setAlwaysOnTop (false);
+                        wnd->setAlwaysOnTop (true);
+                    }
                     if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (wnd->getHostedModule()))
                         gmod->forceRebuildGlSnapshot();
                     wnd->requestGlFrame();
@@ -2708,8 +3066,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.6 debug"
-                                                                               : "v3.5.6"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.7 debug"
+                                                                               : "v3.5.7"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -2756,7 +3114,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.6";
+        const juce::String versionBase = "v3.5.7";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -3509,7 +3867,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         ModuleType::systemMonitor,
 
         // v3.3：小工具（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
-        ModuleType::utility
+        ModuleType::utility,
+
+        // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
+        ModuleType::winampPlayer
     });
 
 #if JUCE_WINDOWS
@@ -3630,23 +3991,47 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                                        && ! GlDirectRenderer::isGloballyDisabled()
                                       #if ! JUCE_WINDOWS
                                        && ! PinkXP::isTransparentBackdrop()
+                                       && ! (panel->usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
                                       #endif
                                        ;
 
-        // ★ 重新绑定 onPopOutClicked：浮动态下点击停靠按钮 → 异步投递至消息队列执行 dockFloatingModule。
+        // ★ 重新绑定 onPopOutClicked：永久脱离态模块严禁切回嵌入态（置空）；
+        //   其余浮动态模块点击停靠按钮 → 异步投递至消息队列执行 dockFloatingModule。
         //   必须异步执行：① 避免在 FloatingModuleWindow 自身 WM_LBUTTONUP / ModulePanel::mouseUp 栈帧内
         //   同步销毁 HWND peer 与 OpenGLContext；② 避免 workspace->dockModule() → hookPanel() 原地覆写
         //   panel->onPopOutClicked 导致正在执行的闭包 capture（this/panel）被破坏产生 UAF/类型混淆崩溃。
         juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEditor (this);
         juce::Component::SafePointer<ModulePanel> safePanel (panel);
-        panel->onPopOutClicked = [safeEditor, safePanel, savedBounds] (ModulePanel&)
+        if (panel->requiresAlwaysFloating())
         {
-            juce::MessageManager::callAsync ([safeEditor, safePanel, savedBounds]()
+            panel->onPopOutClicked = nullptr;
+            panel->setPopOutEnabled (false);
+        }
+        else
+        {
+            panel->onPopOutClicked = [safeEditor, safePanel, savedBounds] (ModulePanel&)
             {
-                if (auto* ed = safeEditor.getComponent())
-                    if (auto* p = safePanel.getComponent())
-                        ed->dockFloatingModule (p, savedBounds);
-            });
+                juce::MessageManager::callAsync ([safeEditor, safePanel, savedBounds]()
+                {
+                    if (auto* ed = safeEditor.getComponent())
+                        if (auto* p = safePanel.getComponent())
+                            ed->dockFloatingModule (p, savedBounds);
+                });
+            };
+        }
+
+        // 浮动态拖拽移动 / 松手回调：所有浮窗（主动脱离 / 自动脱离 / Winamp）接入统一主界面吸附与自动停靠管线
+        panel->onFloatingDragMove = [safeEditor, safePanel] (ModulePanel&, juce::Point<int> screenPos)
+        {
+            if (auto* ed = safeEditor.getComponent())
+                if (auto* p = safePanel.getComponent())
+                    ed->handleFloatingModuleDragging (p, screenPos);
+        };
+        panel->onFloatingDragEnd = [safeEditor, safePanel] (ModulePanel&, juce::Point<int> screenPos)
+        {
+            if (auto* ed = safeEditor.getComponent())
+                if (auto* p = safePanel.getComponent())
+                    ed->handleFloatingModuleDragEnd (p, screenPos);
         };
 
         // ★ 重新绑定 onCloseClicked：浮动态下关闭模块 → 异步销毁浮动窗口并删除模块，
@@ -3662,10 +4047,18 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         };
 
         // 获取模块脱离前在屏幕上的真实位置和大小（savedBounds 是 workspace 相对坐标，
-        // 需用 localAreaToGlobal 转换为屏幕坐标；此时模块已脱离 tree，必须用 workspace 转换）
+        // 需用 localAreaToGlobal 转换为屏幕坐标；此时模块已脱离 tree，必须用 workspace 转换）。
+        // 若来自拖出自动脱离（hasPendingPopOutScreenTopLeft_），直接使用鼠标锚定位置避免首帧跳闪。
+        const bool useCursorSpawnPos = hasPendingPopOutScreenTopLeft_;
         auto screenBounds = workspace->localAreaToGlobal(savedBounds);
+        if (useCursorSpawnPos)
+        {
+            hasPendingPopOutScreenTopLeft_ = false;
+            screenBounds.setPosition (pendingPopOutScreenTopLeft_);
+        }
 
         // Clamp screen bounds 到可见屏幕区域，防止窗口被创建在屏幕外侧
+        if (! useCursorSpawnPos)
         {
           auto& desktop = juce::Desktop::getInstance();
           auto totalArea = desktop.getDisplays().getTotalBounds(true);  // true=包含所有显示器
@@ -3691,7 +4084,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 {
                     if (auto* ed = safeEditor.getComponent())
                         if (auto* mp = safeP.getComponent())
-                            ed->dockFloatingModule (mp, bounds);
+                        {
+                            // 永久脱离态模块（如 Winamp）收到系统关闭（Alt+F4 / 任务栏关闭）直接关闭并停播，绝不停靠回工作区
+                            if (mp->requiresAlwaysFloating())
+                                ed->closeFloatingModule (mp);
+                            else
+                                ed->dockFloatingModule (mp, bounds);
+                        }
                 });
             },
             this);
@@ -3704,7 +4103,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
         window->setUsingNativeTitleBar(false);
         window->setTitleBarHeight(0);
-        window->setResizable(true, false);
+        window->setResizable(! panel->usesCustomFramelessChrome(), false);
         window->setDropShadowEnabled(false);
         window->setLookAndFeel(&getPinkXPLookAndFeel()); // Bug 修复：防止脱离后 LookAndFeel 链断裂导致子控件回退为系统默认样式
 
@@ -3743,7 +4142,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         //   以 Editor 物理左上角为基准 SetWindowPos（SWP_NOSIZE，尺寸交给系统按
         //   目标屏处理），再夹到落点所在显示器的物理边界内。窗口尚未 setVisible，
         //   全程不可见，无闪烁。
-        if (! y2kScreenSimulationActive())
+        if (! useCursorSpawnPos && ! y2kScreenSimulationActive())
         {
             if (auto* top = getTopLevelComponent())
             {
@@ -3794,7 +4193,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             window->setGlHostVisible (false);
         }
 
-        window->setAlwaysOnTop(true);         // native peer 已存在，置顶生效
+        // 先 false 再 true 绕过 JUCE setAlwaysOnTop 早退，确保原生 TOPMOST 立即生效
+        window->setAlwaysOnTop (false);
+        window->setAlwaysOnTop (true);        // native peer 已存在，置顶生效
         window->setVisible(true);             // ★ DocumentWindow ctor addToDesktop=false 时 isVisible=false，
                                               //    addToDesktop() 仅创建 peer 不保证 setVisible(true)
         if (willUseFloatingGl)
@@ -3820,6 +4221,23 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // screenBounds 不在此处记录：popOutModule 创建的窗口位置尚未被 restore 逻辑
         // 修正（restore 时会在 setBounds 后立即更新），且首个 handleAsyncUpdate 会覆盖。
 
+    };
+
+    // 4.0b) 嵌入态模块拖出模块显示区 → 异步触发无缝自动脱离（仅 Standalone 模式）
+    workspace->onModuleDragOutDetachRequested = [this] (ModulePanel* panel,
+                                                        juce::Point<int> grabOffset,
+                                                        juce::Point<int> mouseScreen)
+    {
+        if (panel == nullptr || isPluginHost)
+            return;
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        juce::Component::SafePointer<ModulePanel> safeP (panel);
+        juce::MessageManager::callAsync ([safeEd, safeP, grabOffset, mouseScreen]()
+        {
+            if (auto* ed = safeEd.getComponent())
+                if (auto* mp = safeP.getComponent())
+                    ed->beginDragOutAutoDetach (mp, grabOffset, mouseScreen);
+        });
     };
 
     // ★ Bug2修复：恢复上一次会话中处于脱离态的模块（仅在 Standalone 模式）
@@ -3868,10 +4286,18 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
             const bool editorHasGl = openGLContext.isAttached()
                                      && ! GlDirectRenderer::isGloballyDisabled();
-            for (auto& wnd : floatingWindows_)
+            for (auto it = floatingWindows_.begin(); it != floatingWindows_.end(); )
             {
+                auto& wnd = *it;
                 if (wnd != nullptr)
                 {
+                    // 永久脱离态模块（如 Winamp）不隶属主工作区预设：切换预设时保持独立置顶浮窗与播放不断
+                    if (auto* content = wnd->getHostedModule(); content != nullptr && content->requiresAlwaysFloating())
+                    {
+                        ++it;
+                        continue;
+                    }
+
                     wnd->detachGlContext (editorHasGl, true);
                     if (auto* content = wnd->getHostedModule())
                     {
@@ -3887,8 +4313,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                     }
                     wnd.reset();
                 }
+                it = floatingWindows_.erase (it);
             }
-            floatingWindows_.clear();
             notifyFloatingWindowsChanged();
         }
 
@@ -4580,6 +5006,9 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         host->removeKeyListener (&topLevelUndoKeyListener_);
     topLevelUndoKeyHost_ = nullptr;
 
+    // 停止可能正在进行的拖出无缝续拖定时器，避免析构中途访问浮窗
+    stopFloatingDragContinuation (false);
+
     // -3) 先把所有浮动窗口里的模块 dock 回 workspace，并在停靠前后各存一次布局。
     //   关键：dock 前先清零 onLayoutChanged，防止 dockModule → notifyLayoutChanged
     //   把 pending 标志留在 workspace 析构函数里调用 onLayoutChanged → saveLayoutTree
@@ -4606,7 +5035,9 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
                 const auto savedBounds = wnd->getSavedBounds();
                 content->setFloating (false);
                 wnd->detachHostedModule();
-                if (workspace != nullptr)
+                if (content->requiresAlwaysFloating() || workspace == nullptr)
+                    delete content;
+                else
                     workspace->dockModule(*content, savedBounds);
             }
             wnd.reset();
@@ -5867,6 +6298,12 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
         case ModuleType::utility:
             return std::make_unique<UtilityModule>();
 
+        case ModuleType::winampPlayer:
+            // Standalone-only module: never instantiate inside VST3/AU plugin hosts
+            if (isPluginHost)
+                return nullptr;
+            return std::make_unique<WinampModule>();
+
         default:
             jassertfalse; // 暂未实现
             return nullptr;
@@ -6227,7 +6664,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.6";
+        const juce::String versionBase = "v3.5.7";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";

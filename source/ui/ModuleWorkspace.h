@@ -79,7 +79,10 @@ enum class ModuleType
 
     // Experimental Module Lab candidates (branch exp/new-modules-lab)
     harmonicRoll,   // 27: Musical pitch piano roll / Circle of Fifths chroma wheel / tuner
-    visualStage     // 28: Unified multi-scene visual playground (Polar / Deck / Beat / Glyph)
+    visualStage,    // 28: Unified multi-scene visual playground (Polar / Deck / Beat / Glyph)
+
+    // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
+    winampPlayer    // 29
 };
 
 juce::String getModuleDisplayName(ModuleType t);
@@ -87,6 +90,10 @@ juce::String getModuleDisplayName(ModuleType t);
 // 类型 ↔ 字符串（用于布局持久化）
 juce::String moduleTypeToString(ModuleType t);
 ModuleType   stringToModuleType(const juce::String& s, bool* ok = nullptr);
+inline bool  moduleTypeRequiresAlwaysFloating (ModuleType t) noexcept
+{
+    return t == ModuleType::winampPlayer;
+}
 
 // ------------------------------------------------------------
 // ThemeSwatchBar —— 参考 Win XP 画图底部调色板样式的主题选择器
@@ -438,6 +445,14 @@ public:
     // v2.9.4：改为 virtual —— GlDirectModuleBase 浮动态需复位 GL 接管标志
     virtual void setFloating(bool floating);
     bool isFloating() const noexcept { return isFloating_; }
+    // 是否由用户主动点击脱离按钮脱离（true = 主动脱离，拖入主界面仅吸附不自动停靠；
+    //   false = 拖出画布自动脱离，拖回主界面松手自动切回非脱离态）
+    void setManuallyDetached (bool manual) noexcept { manuallyDetached_ = manual; }
+    bool isManuallyDetached() const noexcept { return manuallyDetached_; }
+    bool shouldAutoDockOnWorkspaceDrop() const noexcept
+    {
+        return isFloating_ && ! manuallyDetached_ && ! requiresAlwaysFloating();
+    }
     void setFloatingGlHosted(bool hosted) noexcept { floatingGlHosted_ = hosted; }
     bool isFloatingGlHosted() const noexcept { return floatingGlHosted_; }
     void setFloatingLayoutLocked(bool locked) noexcept;
@@ -449,6 +464,17 @@ public:
     // 仅 milkdrop-only 插件变体使用。
     void setBareMode(bool bare) noexcept { if (bareMode_ == bare) return; bareMode_ = bare; repaint(); }
     bool isBareMode() const noexcept { return bareMode_; }
+
+    // 自定义无框外壳模式（如独立 Winamp 多子窗磁吸模块）：
+    //   · 跳过通用 ModulePanel 卡片边框/标题栏/绿幕实色遮罩，内容区即全组件区域；
+    //   · 保持 hasControlPanel() 与外部设置抽屉完整可用（不同于仅限 milkdrop-only 的 bareMode_）；
+    //   · 工作区保留精确集群像素宽高 (w, h)，并尊重子类 L 形 / region.txt 的 hitTest()。
+    virtual bool usesCustomFramelessChrome() const noexcept { return false; }
+
+    // 永久脱离（独立置顶浮窗）模式（如 Winamp 播放器）：
+    //   · 添加/恢复时一律以置顶独立浮窗形态存在，绝不嵌入主工作区 canvas；
+    //   · 禁止任何入口停靠回工作区（防止用户切回非脱离态后找不到窗口无法停播音乐）。
+    virtual bool requiresAlwaysFloating() const noexcept { return false; }
 
     // ------------------------------------------------------------------
     // 软件绘制目标标志（macOS 崩溃修复）
@@ -480,6 +506,12 @@ public:
 
     std::function<void(ModulePanel&)> onBoundsChangedByUser;
     std::function<void(ModulePanel&)> onBoundsDragging;   // 拖拽过程中持续回调（吸附预览用）
+    // 嵌入态拖拽标题栏时鼠标完全移出工作区模块显示区 → 请求无缝自动脱离为独立浮窗
+    //   参数：(panel, grabOffsetInPanel, mouseScreenPos)
+    std::function<void(ModulePanel&, juce::Point<int>, juce::Point<int>)> onDragOutDetachRequested;
+    // 浮动态拖拽标题栏移动中 / 松手结束 → 驱动主工作区吸附预览、吸附落位或自动停靠回工作区
+    std::function<void(ModulePanel&, juce::Point<int>)> onFloatingDragMove;
+    std::function<void(ModulePanel&, juce::Point<int>)> onFloatingDragEnd;
     std::function<void(ModulePanel&)> onCloseClicked;
     // v3.5：模块即将改变外部/异步状态（如 MilkDrop 预设/着色/效果）前调用，供 workspace 捕获精确的变更前快照
     std::function<void(ModulePanel&)> onWillChangeParamByUser;
@@ -539,8 +571,12 @@ protected:
 
     juce::Rectangle<int> getCloseButtonBounds() const;
     juce::Rectangle<int> getPopOutButtonBounds() const;  // 弹出/停靠按钮边界
-    juce::Rectangle<int> getControlButtonBounds() const; // 控制面板（齿轮）按钮边界
+    virtual juce::Rectangle<int> getControlButtonBounds() const; // 控制面板（齿轮）按钮边界
     juce::Rectangle<int> getTitleBarBounds()   const;
+
+    // 与 ModulePanel::mouseDown 一致的置顶逻辑（供自管鼠标交互的无框模块复用）
+    void bringModuleToFront();
+    bool isLayoutLockedInHost() const noexcept;
 
     // 派生类在构造里调用：声明本模块有控制面板（标题栏出现齿轮按钮）
     void setControlPanelEnabled (bool enabled) noexcept;
@@ -617,10 +653,16 @@ private:
     static constexpr int popOutButtonSize = 16;
     static constexpr int edgeHotSize     = 8;
 
+protected:
+    bool floatingDragMoved_ = false;
+    juce::Rectangle<int> floatingDragStartHostBounds_;
+    juce::Point<int> dragGrabOffsetInPanel_;
+
 private:
     bool bareMode_ = false;        // 裸模式：隐藏卡片外壳（milkdrop-only 变体）
     bool softwarePaintTarget_ = false; // 当前绘制目标是软件 Image（快照/预览），禁用 GL 纹理 Image
     bool isFloating_ = false;      // 当前是否处于浮动窗口态
+    bool manuallyDetached_ = false; // 是否由用户点击脱离按钮主动脱离
     bool floatingLayoutLocked_ = false; // 浮动窗口态下由 Editor 下发的全局布局锁定状态
     bool popOutEnabled_ = true;    // 弹出按钮是否可用（插件模式下由 workspace 关闭）
 
@@ -706,7 +748,7 @@ public:
     // ======================================================
     void setPopOutEnabled (bool enabled);
     bool isPopOutEnabled() const noexcept { return popOutEnabled_; }
-    ModulePanel* popOutModule (ModulePanel& panel);
+    ModulePanel* popOutModule (ModulePanel& panel, bool manuallyDetached = true);
     void dockModule (ModulePanel& panel, juce::Rectangle<int> savedBounds);
 
     // 脱离态模块追踪数据结构：moduleId → (moduleType, 脱离前的 workspace 内 bounds)
@@ -718,6 +760,7 @@ public:
       juce::Rectangle<int> bounds;       // 脱离前 workspace 内坐标（dock 回位用）
       juce::Rectangle<int> screenBounds; // 浮动窗口实际屏幕坐标（独立存档用）
       juce::ValueTree moduleState;       // 脱离态模块的业务状态（模式/参数/预设等）
+      bool manuallyDetached = true;      // true=主动按钮脱离；false=拖出自动脱离（拖回画布自动停靠）
     };
 
     // 获取当前处于脱离态的模块信息（moduleId → type+bounds）
@@ -739,14 +782,14 @@ public:
     // 补登记一个脱离态（stick 期间新脱离的模块不在备份布局里，退出时需要补上）
     void addFloatingState (const juce::String& id, ModuleType type,
                            juce::Rectangle<int> bounds, juce::Rectangle<int> screenBounds,
-                           juce::ValueTree state)
+                           juce::ValueTree state, bool manuallyDetached = true)
     {
-        floatingModuleStates_[id] = { type, bounds, screenBounds, state };
+        floatingModuleStates_[id] = { type, bounds, screenBounds, state, manuallyDetached };
     }
     void setFloatingModuleStates(const std::map<juce::String, juce::Rectangle<int>>& states) {
         floatingModuleStates_.clear();
         for (const auto& [id, bounds] : states)
-            floatingModuleStates_[id] = { ModuleType::spectrum, bounds, {}, {} };
+            floatingModuleStates_[id] = { ModuleType::spectrum, bounds, {}, {}, true };
     }
 
     // 更新脱离态模块的浮动窗口屏幕位置，供 FloatingModuleWindow::handleAsyncUpdate 调用
@@ -777,6 +820,8 @@ public:
     // 模块弹出请求回调（参数：待弹出的模块裸指针 + 弹出前的 workspace 内 bounds）
     //   由 Editor 订阅来创建 FloatingModuleWindow 并接管模块生命周期。
     std::function<void(ModulePanel*, juce::Rectangle<int>)> onModulePopOutRequested;
+    // 嵌入态模块拖出画布自动脱离请求回调（参数：模块指针、模块内抓取偏移、当前鼠标屏幕坐标）
+    std::function<void(ModulePanel*, juce::Point<int>, juce::Point<int>)> onModuleDragOutDetachRequested;
 
     int getNumModules() const noexcept { return modules.size(); }
     ModulePanel* getModule(int idx) const noexcept { return modules[idx]; }
@@ -1137,6 +1182,22 @@ public:
 
     // 被 ModulePanel 在 drag 过程中调用，更新吸附预览线
     void updateDragPreview(ModulePanel& movingPanel);
+    // 脱离态模块（主动脱离 / Winamp / 拖回自动停靠）在主工作区上方拖动时：
+    //   · computeSnappedExternalRect：按 8px 网格 + 画布边界 + 嵌入模块 + 其它浮窗做吸附计算；
+    //   · updateExternalDragPreview：在主工作区上实时绘制对齐辅助线与目标吸附框。
+    juce::Rectangle<int> computeSnappedExternalRect (
+        juce::Rectangle<int> localRect,
+        bool preserveExactSize,
+        bool clampToCanvas,
+        const std::vector<juce::Rectangle<int>>& extraNeighbours,
+        juce::Array<int>& outVGuides,
+        juce::Array<int>& outHGuides) const;
+    juce::Rectangle<int> updateExternalDragPreview (
+        juce::Rectangle<int> localRect,
+        bool preserveExactSize,
+        bool clampToCanvas,
+        bool autoDockHighlight,
+        const std::vector<juce::Rectangle<int>>& extraNeighbours = {});
     void clearDragPreview();
 
     // 仅重绘拖拽预览相关脏区（预览框 + 指示线），避免整画布重绘
@@ -1258,12 +1319,13 @@ private:
     juce::Rectangle<int> snapRect(juce::Rectangle<int> r) const;
     void snapToGrid(ModulePanel& panel);
 
-    // Phase E —— 边缘/邻居吸附：对 r 结合 except 之外的已有模块做吸附对齐，并把
+    // Phase E —— 边缘/邻居吸附：对 r 结合 except 之外的已有模块（及可选外部浮窗）做吸附对齐，并把
     // 命中的对齐坐标填入 outGuides（水平线 Y 坐标 / 竖直线 X 坐标）
     juce::Rectangle<int> snapToNeighbours(juce::Rectangle<int> r,
                                           const ModulePanel* except,
                                           juce::Array<int>& outVGuides,
-                                          juce::Array<int>& outHGuides) const;
+                                          juce::Array<int>& outHGuides,
+                                          const std::vector<juce::Rectangle<int>>& extraNeighbours = {}) const;
 
     void notifyLayoutChanged();
 
@@ -1631,6 +1693,8 @@ private:
     juce::Array<int>     dragPreviewVGuides; // 竖线 X 坐标
     juce::Array<int>     dragPreviewHGuides; // 横线 Y 坐标
     bool                 hasDragPreview = false;
+    bool                 dragPreviewAutoDock_ = false;
+    bool                 dragPreviewExternal_ = false;
 
     // 正在从 ValueTree 批量恢复布局，此期间静默通知避免递归
     bool suspendNotifications = false;

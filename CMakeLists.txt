@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.5.6 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.5.7 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.5.6
+        VERSION 3.5.7
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.5.6
+        VERSION 3.5.7
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -635,6 +635,8 @@ set(Y2KM_COMMON_COMPILE_DEFS
     # 关闭 JUCE 默认的 StandaloneFilterApp / StandaloneFilterWindow，
     # 转而使用我们自定义的 source/standalone/Y2KStandaloneApp.cpp（无边框 Y2K 外壳）
     JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
+    # Winamp 播放器模块：启用内置软件 MP3 解码器（跨 Win/macOS 与 WAV/FLAC/OGG/AIFF/M4A 互补）
+    JUCE_USE_MP3AUDIOFORMAT=1
     # Milkdrop 模块现在使用 libprojectM（native OpenGL）而不是 WebView2；
     # 因此不再启用 JUCE_WEB_BROWSER。如果未来其他模块需要，可以按需重新打开。
 )
@@ -821,6 +823,23 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/UtilityTools.cpp
   source/ui/modules/ScreenColourSampler.h
   source/ui/modules/ScreenColourSampler.cpp
+  # Winamp 经典播放器模块（仅 Standalone 独立版开放：3 段经典界面 + 10 段 EQ + .wsz 联网换肤 + 网络电台流）
+  source/ui/modules/winamp/WinampRadioStream.h
+  source/ui/modules/winamp/WinampRadioStream.cpp
+  source/ui/modules/winamp/WinampAudioEngine.h
+  source/ui/modules/winamp/WinampAudioEngine.cpp
+  source/ui/modules/winamp/WinampDockLayout.h
+  source/ui/modules/winamp/WinampDockLayout.cpp
+  source/ui/modules/winamp/WinampSkin.h
+  source/ui/modules/winamp/WinampSkin.cpp
+  source/ui/modules/winamp/WinampSkinMuseum.h
+  source/ui/modules/winamp/WinampSkinMuseum.cpp
+  source/ui/modules/winamp/WinampSkinBrowser.h
+  source/ui/modules/winamp/WinampSkinBrowser.cpp
+  source/ui/modules/winamp/WinampVectorRenderer.h
+  source/ui/modules/winamp/WinampVectorRenderer.cpp
+  source/ui/modules/WinampModule.h
+  source/ui/modules/WinampModule.cpp
   source/ui/modules/VirtuPetModule.h
   source/ui/modules/VirtuPetModule.cpp
   source/ui/modules/MilkdropModule.h
@@ -1724,6 +1743,18 @@ if (MSVC)
   target_compile_options(Y2Kmeter_module_palette_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_module_palette_test COMMAND Y2Kmeter_module_palette_test)
+
+add_executable(Y2Kmeter_winamp_test tests/winamp_test.cpp)
+target_compile_features(Y2Kmeter_winamp_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_winamp_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_winamp_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_winamp_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_winamp_test COMMAND Y2Kmeter_winamp_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

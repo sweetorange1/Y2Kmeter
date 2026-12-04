@@ -87,6 +87,7 @@ juce::String moduleTypeNameById(int id)
         case 26: return "wovenScope";
         case 27: return "harmonicRoll";
         case 28: return "visualStage";
+        case 29: return "winampPlayer";
         default: return juce::String("unknown(") + juce::String(id) + ")";
     }
 }

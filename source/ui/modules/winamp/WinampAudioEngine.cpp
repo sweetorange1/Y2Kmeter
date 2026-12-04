@@ -1,0 +1,1493 @@
+#include "source/ui/modules/winamp/WinampAudioEngine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <random>
+
+namespace y2k::winamp
+{
+
+namespace
+{
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    constexpr float kEqMinDb = -12.0f;
+    constexpr float kEqMaxDb =  12.0f;
+    constexpr int   kVisRingSize = 2048;
+    constexpr int   kVisRingMask = kVisRingSize - 1;
+
+    float clampEqDb (float db) noexcept
+    {
+        return juce::jlimit (kEqMinDb, kEqMaxDb, db);
+    }
+
+    float dbToLinear (float db) noexcept
+    {
+        return std::pow (10.0f, db * 0.05f);
+    }
+
+    juce::String cleanDisplayName (const juce::File& f, const juce::StringPairArray& meta)
+    {
+        auto pickMeta = [&meta] (std::initializer_list<const char*> keys) -> juce::String
+        {
+            for (const char* k : keys)
+            {
+                auto v = meta.getValue (k, {}).trim();
+                if (v.isNotEmpty())
+                    return v;
+            }
+            return {};
+        };
+
+        const auto artist = pickMeta ({ "artist", "ARTIST", "Artist", "TPE1", "IART" });
+        const auto title  = pickMeta ({ "title",  "TITLE",  "Title",  "TIT2", "INAM" });
+
+        if (artist.isNotEmpty() && title.isNotEmpty())
+            return artist + " - " + title;
+        if (title.isNotEmpty())
+            return title;
+
+        return f.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+    }
+
+    void collectAudioFilesRecursive (const juce::File& item,
+                                     juce::Array<juce::File>& out,
+                                     int maxDepth)
+    {
+        if (item.isDirectory())
+        {
+            if (maxDepth <= 0)
+                return;
+
+            juce::Array<juce::File> children;
+            item.findChildFiles (children, juce::File::findFilesAndDirectories, false);
+            children.sort();
+            for (const auto& c : children)
+                collectAudioFilesRecursive (c, out, maxDepth - 1);
+            return;
+        }
+
+        if (WinampAudioEngine::isSupportedAudioFile (item))
+            out.add (item);
+    }
+}
+
+// ============================================================================
+// Built-in classic Winamp EQ presets
+// ============================================================================
+const std::vector<EqPreset>& getBuiltInEqPresets()
+{
+    static const std::vector<EqPreset> presets = {
+        { "Flat",                0.0f, {  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f } },
+        { "Rock",                0.0f, {  4.8f,  3.0f, -3.4f, -4.8f, -2.0f,  2.4f,  5.4f,  6.8f,  6.8f,  6.8f } },
+        { "Pop",                 0.0f, { -1.0f,  2.8f,  4.4f,  4.8f,  3.2f, -0.6f, -1.4f, -1.4f, -1.0f, -1.0f } },
+        { "Techno",              0.0f, {  4.8f,  3.4f,  0.0f, -3.4f, -2.8f,  0.0f,  4.8f,  5.8f,  5.8f,  5.4f } },
+        { "Classical",           0.0f, {  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f, -4.4f, -4.4f, -4.4f, -5.8f } },
+        { "Club",                0.0f, {  0.0f,  0.0f,  4.8f,  3.4f,  3.4f,  3.4f,  2.0f,  0.0f,  0.0f,  0.0f } },
+        { "Dance",               0.0f, {  5.8f,  4.4f,  1.4f,  0.0f,  0.0f, -3.4f, -4.4f, -4.4f,  0.0f,  0.0f } },
+        { "Full Bass",           0.0f, { -4.8f,  5.8f,  5.8f,  3.4f,  1.0f, -2.4f, -5.0f, -6.2f, -6.8f, -6.8f } },
+        { "Full Bass & Treble",  0.0f, {  4.4f,  3.4f,  0.0f, -4.4f, -2.8f,  1.0f,  5.0f,  6.8f,  7.4f,  7.4f } },
+        { "Full Treble",         0.0f, { -5.8f, -5.8f, -5.8f, -2.4f,  1.6f,  6.8f,  9.6f,  9.6f,  9.6f, 10.2f } },
+        { "Headphones",          0.0f, {  2.8f,  6.8f,  3.4f, -2.0f, -1.4f,  1.0f,  2.8f,  5.8f,  7.8f,  8.8f } },
+        { "Live",                0.0f, { -2.8f,  0.0f,  2.4f,  3.4f,  3.4f,  3.4f,  2.4f,  1.4f,  1.4f,  1.4f } },
+        { "Soft",                0.0f, {  2.8f,  1.0f, -0.6f, -1.4f, -0.6f,  2.4f,  5.0f,  5.8f,  6.8f,  7.4f } },
+        { "Y2K Loudness",        0.0f, {  5.5f,  3.5f,  1.0f, -1.5f, -1.0f,  1.5f,  3.5f,  5.0f,  5.5f,  4.5f } }
+    };
+    return presets;
+}
+
+// ============================================================================
+// Pure M3U / PLS playlist helpers
+// ============================================================================
+namespace
+{
+    juce::String makeDisplayTitleFromUrl (const juce::String& url)
+    {
+        auto u = url.trim();
+        if (u.startsWithIgnoreCase ("https://")) u = u.substring (8);
+        else if (u.startsWithIgnoreCase ("http://")) u = u.substring (7);
+        while (u.endsWithChar ('/'))
+            u = u.dropLastCharacters (1);
+        const int q = u.indexOfChar ('?');
+        if (q > 0)
+            u = u.substring (0, q);
+        return u.isNotEmpty() ? u : url.trim();
+    }
+
+    bool sameTrackIdentity (const TrackEntry& a, const TrackEntry& b) noexcept
+    {
+        if (a.isStream() || b.isStream())
+            return a.isStream() && b.isStream() && a.streamUrl == b.streamUrl;
+        return a.file == b.file;
+    }
+}
+
+juce::StringArray parseM3uPlaylistText (const juce::String& text, const juce::File& baseDir)
+{
+    juce::StringArray result;
+    for (const auto& entry : parseM3uPlaylistEntries (text, baseDir))
+        result.add (entry.target);
+    return result;
+}
+
+juce::StringArray parsePlsPlaylistText (const juce::String& text, const juce::File& baseDir)
+{
+    juce::StringArray result;
+    for (const auto& entry : parsePlsPlaylistEntries (text, baseDir))
+        result.add (entry.target);
+    return result;
+}
+
+juce::String formatM3uPlaylistText (const std::vector<TrackEntry>& tracks)
+{
+    juce::String out;
+    out << "#EXTM3U\n";
+    for (const auto& t : tracks)
+    {
+        if (t.isStream())
+        {
+            out << "#EXTINF:-1," << t.displayTitle << "\n";
+            out << t.streamUrl << "\n";
+        }
+        else
+        {
+            const int secs = (int) std::llround (juce::jmax (0.0, t.durationSec));
+            out << "#EXTINF:" << secs << "," << t.displayTitle << "\n";
+            out << t.file.getFullPathName() << "\n";
+        }
+    }
+    return out;
+}
+
+void sampleEqGraphCurve (float preampDb,
+                         const std::array<float, kEqBandCount>& bandsDb,
+                         bool eqEnabled,
+                         float* outCurve,
+                         int numPoints) noexcept
+{
+    if (outCurve == nullptr || numPoints <= 0)
+        return;
+
+    if (! eqEnabled)
+    {
+        std::fill_n (outCurve, numPoints, 0.0f);
+        return;
+    }
+
+    // Smooth Catmull-Rom interpolation across the 10 EQ bands + preamp offset
+    for (int i = 0; i < numPoints; ++i)
+    {
+        const float u = (numPoints > 1)
+                            ? ((float) i / (float) (numPoints - 1)) * (float) (kEqBandCount - 1)
+                            : 0.0f;
+        const int idx = juce::jlimit (0, kEqBandCount - 2, (int) std::floor (u));
+        const float t = juce::jlimit (0.0f, 1.0f, u - (float) idx);
+
+        auto getVal = [&bandsDb] (int k) -> float
+        {
+            return bandsDb[(size_t) juce::jlimit (0, kEqBandCount - 1, k)];
+        };
+
+        const float p0 = getVal (idx - 1);
+        const float p1 = getVal (idx);
+        const float p2 = getVal (idx + 1);
+        const float p3 = getVal (idx + 2);
+
+        const float t2 = t * t;
+        const float t3 = t2 * t;
+        const float db = 0.5f * ((2.0f * p1)
+                                 + (-p0 + p2) * t
+                                 + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+                                 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3)
+                         + preampDb * 0.5f;
+
+        outCurve[i] = juce::jlimit (-1.0f, 1.0f, db / 12.0f);
+    }
+}
+
+// ============================================================================
+// ProcessingSource —— Lock-free 10-band EQ + Volume/Balance + Vis ring tap
+// ============================================================================
+class WinampAudioEngine::ProcessingSource final : public juce::AudioSource
+{
+public:
+    explicit ProcessingSource (juce::AudioSource& input)
+        : inputSource_ (input)
+    {
+        for (auto& g : bandGainsDb_)
+            g.store (0.0f, std::memory_order_relaxed);
+    }
+
+    void setVolume (float v) noexcept
+    {
+        volume_.store (juce::jlimit (0.0f, 1.0f, v), std::memory_order_relaxed);
+    }
+    float getVolume() const noexcept
+    {
+        return volume_.load (std::memory_order_relaxed);
+    }
+
+    void setBalance (float b) noexcept
+    {
+        balance_.store (juce::jlimit (-1.0f, 1.0f, b), std::memory_order_relaxed);
+    }
+    float getBalance() const noexcept
+    {
+        return balance_.load (std::memory_order_relaxed);
+    }
+
+    void setEqEnabled (bool en) noexcept
+    {
+        eqEnabled_.store (en, std::memory_order_relaxed);
+        eqGen_.fetch_add (1, std::memory_order_release);
+    }
+    bool isEqEnabled() const noexcept
+    {
+        return eqEnabled_.load (std::memory_order_relaxed);
+    }
+
+    void setPreampDb (float db) noexcept
+    {
+        preampDb_.store (clampEqDb (db), std::memory_order_relaxed);
+        eqGen_.fetch_add (1, std::memory_order_release);
+    }
+    float getPreampDb() const noexcept
+    {
+        return preampDb_.load (std::memory_order_relaxed);
+    }
+
+    void setBandDb (int band, float db) noexcept
+    {
+        if (band < 0 || band >= kEqBandCount)
+            return;
+        bandGainsDb_[(size_t) band].store (clampEqDb (db), std::memory_order_relaxed);
+        eqGen_.fetch_add (1, std::memory_order_release);
+    }
+    float getBandDb (int band) const noexcept
+    {
+        if (band < 0 || band >= kEqBandCount)
+            return 0.0f;
+        return bandGainsDb_[(size_t) band].load (std::memory_order_relaxed);
+    }
+
+    struct Biquad
+    {
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+        float a1 = 0.0f, a2 = 0.0f;
+        float z1 = 0.0f, z2 = 0.0f;
+
+        void reset() noexcept { z1 = 0.0f; z2 = 0.0f; }
+
+        void setPeaking (double sr, double freqHz, double q, float gainDb) noexcept
+        {
+            const double A     = std::pow (10.0, (double) gainDb / 40.0);
+            const double w0    = (double) kTwoPi * freqHz / sr;
+            const double cosW0 = std::cos (w0);
+            const double sinW0 = std::sin (w0);
+            const double alpha = sinW0 / (2.0 * q);
+
+            const double nb0 =  1.0 + alpha * A;
+            const double nb1 = -2.0 * cosW0;
+            const double nb2 =  1.0 - alpha * A;
+            const double na0 =  1.0 + alpha / A;
+            const double na1 = -2.0 * cosW0;
+            const double na2 =  1.0 - alpha / A;
+
+            const double invA0 = 1.0 / na0;
+            b0 = (float) (nb0 * invA0);
+            b1 = (float) (nb1 * invA0);
+            b2 = (float) (nb2 * invA0);
+            a1 = (float) (na1 * invA0);
+            a2 = (float) (na2 * invA0);
+        }
+
+        inline float process (float x) noexcept
+        {
+            const float y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            return y;
+        }
+    };
+
+    void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override
+    {
+        sampleRate_ = (sampleRate > 8000.0 ? sampleRate : 44100.0);
+        inputSource_.prepareToPlay (samplesPerBlockExpected, sampleRate_);
+
+        for (int b = 0; b < kEqBandCount; ++b)
+        {
+            filtersL_[(size_t) b].reset();
+            filtersR_[(size_t) b].reset();
+        }
+        appliedEqGen_ = eqGen_.load (std::memory_order_acquire) - 1;
+        updateFilterCoefficientsIfNeeded();
+        smoothedGainL_ = volume_.load (std::memory_order_relaxed);
+        smoothedGainR_ = smoothedGainL_;
+    }
+
+    void releaseResources() override
+    {
+        inputSource_.releaseResources();
+    }
+
+    void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override
+    {
+        inputSource_.getNextAudioBlock (info);
+
+        if (info.buffer == nullptr || info.numSamples <= 0)
+            return;
+
+        const int numCh = info.buffer->getNumChannels();
+        const int n     = info.numSamples;
+        if (numCh <= 0)
+            return;
+
+        float* chL = info.buffer->getWritePointer (0, info.startSample);
+        float* chR = (numCh >= 2) ? info.buffer->getWritePointer (1, info.startSample) : nullptr;
+
+        updateFilterCoefficientsIfNeeded();
+
+        const bool eqOn = eqEnabled_.load (std::memory_order_relaxed);
+        if (eqOn)
+        {
+            const float preLin = dbToLinear (preampDb_.load (std::memory_order_relaxed));
+            if (std::abs (preLin - 1.0f) > 0.0005f)
+            {
+                juce::FloatVectorOperations::multiply (chL, preLin, n);
+                if (chR != nullptr)
+                    juce::FloatVectorOperations::multiply (chR, preLin, n);
+            }
+
+            for (int b = 0; b < kEqBandCount; ++b)
+            {
+                if (! bandActive_[(size_t) b])
+                    continue;
+                auto& fL = filtersL_[(size_t) b];
+                auto& fR = filtersR_[(size_t) b];
+                for (int i = 0; i < n; ++i)
+                {
+                    chL[i] = fL.process (chL[i]);
+                    if (chR != nullptr)
+                        chR[i] = fR.process (chR[i]);
+                }
+            }
+        }
+
+        // Volume + Classic Winamp attenuation pan with per-sample smoothing
+        const float vol = volume_.load (std::memory_order_relaxed);
+        // Gentle perceptual curve: blend linear and quadratic for responsive low-end control
+        const float volCurve = vol * (0.25f + 0.75f * vol);
+        const float bal = balance_.load (std::memory_order_relaxed);
+        const float targetL = volCurve * (bal > 0.0f ? (1.0f - bal) : 1.0f);
+        const float targetR = volCurve * (bal < 0.0f ? (1.0f + bal) : 1.0f);
+
+        const float stepL = (targetL - smoothedGainL_) / (float) n;
+        const float stepR = (targetR - smoothedGainR_) / (float) n;
+
+        uint32_t wp = visWritePos_.load (std::memory_order_relaxed);
+        for (int i = 0; i < n; ++i)
+        {
+            smoothedGainL_ += stepL;
+            smoothedGainR_ += stepR;
+
+            float sL = chL[i] * smoothedGainL_;
+            float sR = (chR != nullptr ? chR[i] : chL[i]) * smoothedGainR_;
+
+            // Soft knee ceiling prevents harsh digital clipping when cranking EQ + preamp
+            if (std::abs (sL) > 0.98f) sL = std::tanh (sL);
+            if (std::abs (sR) > 0.98f) sR = std::tanh (sR);
+
+            chL[i] = sL;
+            if (chR != nullptr)
+                chR[i] = sR;
+
+            visRing_[(size_t) (wp & kVisRingMask)] = 0.5f * (sL + sR);
+            ++wp;
+        }
+        visWritePos_.store (wp, std::memory_order_release);
+    }
+
+    void copyRecentVisSamples (float* dest, int count) const noexcept
+    {
+        if (dest == nullptr || count <= 0)
+            return;
+
+        const uint32_t wp = visWritePos_.load (std::memory_order_acquire);
+        const uint32_t start = wp - (uint32_t) count;
+        for (int i = 0; i < count; ++i)
+            dest[i] = visRing_[(size_t) ((start + (uint32_t) i) & kVisRingMask)];
+    }
+
+    void clearVisRing() noexcept
+    {
+        visRing_.fill (0.0f);
+    }
+
+private:
+    void updateFilterCoefficientsIfNeeded() noexcept
+    {
+        const uint32_t gen = eqGen_.load (std::memory_order_acquire);
+        if (gen == appliedEqGen_)
+            return;
+        appliedEqGen_ = gen;
+
+        const double nyquistLimit = sampleRate_ * 0.45;
+        for (int b = 0; b < kEqBandCount; ++b)
+        {
+            const float db = bandGainsDb_[(size_t) b].load (std::memory_order_relaxed);
+            const double freq = juce::jmin ((double) kEqBandFreqsHz[(size_t) b], nyquistLimit);
+            if (std::abs (db) < 0.05f || freq < 20.0)
+            {
+                bandActive_[(size_t) b] = false;
+                continue;
+            }
+            bandActive_[(size_t) b] = true;
+            filtersL_[(size_t) b].setPeaking (sampleRate_, freq, 1.41421356, db);
+            filtersR_[(size_t) b].setPeaking (sampleRate_, freq, 1.41421356, db);
+        }
+    }
+
+    juce::AudioSource& inputSource_;
+    double sampleRate_ = 44100.0;
+
+    std::atomic<float>    volume_    { 0.85f };
+    std::atomic<float>    balance_   { 0.0f };
+    std::atomic<bool>     eqEnabled_ { false };
+    std::atomic<float>    preampDb_  { 0.0f };
+    std::array<std::atomic<float>, kEqBandCount> bandGainsDb_;
+    std::atomic<uint32_t> eqGen_     { 1 };
+    uint32_t              appliedEqGen_ = 0;
+
+    std::array<Biquad, kEqBandCount> filtersL_;
+    std::array<Biquad, kEqBandCount> filtersR_;
+    std::array<bool, kEqBandCount>   bandActive_ {};
+
+    float smoothedGainL_ = 0.85f;
+    float smoothedGainR_ = 0.85f;
+
+    std::array<float, kVisRingSize> visRing_ {};
+    std::atomic<uint32_t>           visWritePos_ { 0 };
+};
+
+// ============================================================================
+// MuxInputSource —— Lock-free selector between local file & live radio stream
+// ============================================================================
+class WinampAudioEngine::MuxInputSource final : public juce::AudioSource
+{
+public:
+    MuxInputSource (juce::AudioSource& fileSrc, juce::AudioSource& radioSrc)
+        : fileSrc_ (fileSrc), radioSrc_ (radioSrc)
+    {
+    }
+
+    void setUseRadio (bool useRadio) noexcept
+    {
+        useRadio_.store (useRadio, std::memory_order_release);
+    }
+
+    void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override
+    {
+        fileSrc_.prepareToPlay (samplesPerBlockExpected, sampleRate);
+        radioSrc_.prepareToPlay (samplesPerBlockExpected, sampleRate);
+    }
+
+    void releaseResources() override
+    {
+        fileSrc_.releaseResources();
+        radioSrc_.releaseResources();
+    }
+
+    void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override
+    {
+        if (useRadio_.load (std::memory_order_acquire))
+            radioSrc_.getNextAudioBlock (info);
+        else
+            fileSrc_.getNextAudioBlock (info);
+    }
+
+private:
+    juce::AudioSource& fileSrc_;
+    juce::AudioSource& radioSrc_;
+    std::atomic<bool>  useRadio_ { false };
+};
+
+// ============================================================================
+// WinampAudioEngine lifecycle
+// ============================================================================
+WinampAudioEngine::WinampAudioEngine()
+{
+    formatManager_.registerBasicFormats();
+    readAheadThread_.startThread (juce::Thread::Priority::normal);
+
+    radioSource_.onMetadataChanged = [this] { handleRadioMetadataChanged(); };
+
+    muxSource_        = std::make_unique<MuxInputSource> (transportSource_, radioSource_);
+    processingSource_ = std::make_unique<ProcessingSource> (*muxSource_);
+    sourcePlayer_.setSource (processingSource_.get());
+
+    // Precompute Hann window for the classic 512-pt mini spectrum visualizer
+    for (int i = 0; i < kVisFftSize; ++i)
+        visWindow_[(size_t) i] = 0.5f * (1.0f - std::cos (kTwoPi * (float) i / (float) (kVisFftSize - 1)));
+
+    startTimerHz (10); // Watch for end-of-track transitions
+}
+
+WinampAudioEngine::~WinampAudioEngine()
+{
+    stopTimer();
+    radioSource_.onMetadataChanged = nullptr;
+    radioSource_.stopStream();
+    transportSource_.stop();
+    transportSource_.setSource (nullptr);
+
+    if (deviceInitialised_)
+    {
+        deviceManager_.removeAudioCallback (&sourcePlayer_);
+        deviceManager_.closeAudioDevice();
+        deviceInitialised_ = false;
+    }
+
+    sourcePlayer_.setSource (nullptr);
+    processingSource_.reset();
+    muxSource_.reset();
+    readerSource_.reset();
+    readAheadThread_.stopThread (1500);
+}
+
+bool WinampAudioEngine::isSupportedAudioFile (const juce::File& f)
+{
+    if (! f.existsAsFile())
+        return false;
+
+    const auto ext = f.getFileExtension().toLowerCase();
+    return ext == ".mp3" || ext == ".wav" || ext == ".flac"
+        || ext == ".ogg" || ext == ".oga" || ext == ".aif"
+        || ext == ".aiff" || ext == ".m4a" || ext == ".aac"
+        || ext == ".wma" || ext == ".caf";
+}
+
+bool WinampAudioEngine::isPlaylistFile (const juce::File& f)
+{
+    if (! f.existsAsFile())
+        return false;
+
+    const auto ext = f.getFileExtension().toLowerCase();
+    return ext == ".m3u" || ext == ".m3u8" || ext == ".pls";
+}
+
+juce::String WinampAudioEngine::getAudioWildcardPattern()
+{
+    return "*.mp3;*.wav;*.flac;*.ogg;*.oga;*.aif;*.aiff;*.m4a;*.aac;*.wma;*.m3u;*.m3u8;*.pls";
+}
+
+bool WinampAudioEngine::ensureAudioDeviceOpen()
+{
+    if (deviceInitialised_)
+        return true;
+
+    // Output-only initialization: 0 inputs, 2 outputs.
+    // Never requests microphone permission and never collides with Loopback capture!
+    const auto err = deviceManager_.initialise (0, 2, nullptr, true);
+    if (err.isNotEmpty())
+    {
+        lastError_ = err;
+        return false;
+    }
+
+    deviceManager_.addAudioCallback (&sourcePlayer_);
+    deviceInitialised_ = true;
+    lastError_.clear();
+    return true;
+}
+
+TrackEntry WinampAudioEngine::probeFileMetadata (const juce::File& f)
+{
+    TrackEntry e;
+    e.file = f;
+    e.displayTitle = f.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+
+    if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (f)))
+    {
+        e.sampleRateHz = (int) std::llround (reader->sampleRate);
+        e.numChannels  = (int) reader->numChannels;
+        if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
+        {
+            e.durationSec = (double) reader->lengthInSamples / reader->sampleRate;
+            if (e.durationSec > 0.1)
+            {
+                const double bits = (double) f.getSize() * 8.0;
+                e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
+            }
+        }
+        e.displayTitle = cleanDisplayName (f, reader->metadataValues);
+    }
+
+    return e;
+}
+
+const TrackEntry* WinampAudioEngine::getTrack (int index) const noexcept
+{
+    if (index < 0 || index >= (int) playlist_.size())
+        return nullptr;
+    return &playlist_[(size_t) index];
+}
+
+const TrackEntry* WinampAudioEngine::getCurrentTrack() const noexcept
+{
+    return getTrack (currentIndex_);
+}
+
+int WinampAudioEngine::addFiles (const juce::Array<juce::File>& filesOrDirs)
+{
+    const int beforeCount = (int) playlist_.size();
+    juce::Array<juce::File> expanded;
+    for (const auto& f : filesOrDirs)
+    {
+        if (isPlaylistFile (f))
+        {
+            loadPlaylistFile (f);
+            continue;
+        }
+        collectAudioFilesRecursive (f, expanded, 4);
+    }
+
+    int directAdded = 0;
+    for (const auto& af : expanded)
+    {
+        playlist_.push_back (probeFileMetadata (af));
+        ++directAdded;
+    }
+
+    if (directAdded > 0)
+    {
+        if (currentIndex_ < 0 && ! playlist_.empty())
+            currentIndex_ = 0;
+        rebuildShuffleOrder (currentIndex_);
+        notifyChanged();
+    }
+    return juce::jmax (0, (int) playlist_.size() - beforeCount);
+}
+
+int WinampAudioEngine::addStreamUrl (const juce::String& url, const juce::String& title)
+{
+    const auto trimmed = url.trim();
+    if (! isHttpStreamUrl (trimmed))
+        return -1;
+
+    TrackEntry e;
+    e.streamUrl    = trimmed;
+    e.displayTitle = title.trim().isNotEmpty() ? title.trim() : makeDisplayTitleFromUrl (trimmed);
+    e.durationSec  = 0.0;
+    e.sampleRateHz = 44100;
+    e.bitrateKbps  = 0;
+    e.numChannels  = 2;
+
+    const int newIdx = (int) playlist_.size();
+    playlist_.push_back (std::move (e));
+    if (currentIndex_ < 0)
+        currentIndex_ = 0;
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+    return newIdx;
+}
+
+void WinampAudioEngine::removeTrack (int index)
+{
+    if (index < 0 || index >= (int) playlist_.size())
+        return;
+
+    const bool removingCurrent = (index == currentIndex_);
+    if (removingCurrent)
+        stop();
+
+    playlist_.erase (playlist_.begin() + index);
+
+    if (playlist_.empty())
+    {
+        currentIndex_ = -1;
+    }
+    else if (removingCurrent)
+    {
+        currentIndex_ = juce::jlimit (0, (int) playlist_.size() - 1, index);
+    }
+    else if (index < currentIndex_)
+    {
+        --currentIndex_;
+    }
+
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::clearPlaylist()
+{
+    stop();
+    transportSource_.setSource (nullptr);
+    readerSource_.reset();
+    radioSource_.stopStream();
+    activeIsStream_ = false;
+    if (muxSource_ != nullptr)
+        muxSource_->setUseRadio (false);
+    playlist_.clear();
+    shuffleOrder_.clear();
+    shuffleCursor_ = -1;
+    currentIndex_ = -1;
+    notifyChanged();
+}
+
+void WinampAudioEngine::moveTrack (int fromIndex, int toIndex)
+{
+    const int n = (int) playlist_.size();
+    if (fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return;
+
+    auto moved = std::move (playlist_[(size_t) fromIndex]);
+    playlist_.erase (playlist_.begin() + fromIndex);
+    playlist_.insert (playlist_.begin() + toIndex, std::move (moved));
+
+    if (currentIndex_ == fromIndex)
+        currentIndex_ = toIndex;
+    else if (fromIndex < currentIndex_ && toIndex >= currentIndex_)
+        --currentIndex_;
+    else if (fromIndex > currentIndex_ && toIndex <= currentIndex_)
+        ++currentIndex_;
+
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::sortPlaylistByName()
+{
+    if (playlist_.size() < 2)
+        return;
+
+    const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
+    const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
+
+    std::stable_sort (playlist_.begin(), playlist_.end(),
+                      [] (const TrackEntry& a, const TrackEntry& b)
+                      {
+                          return a.displayTitle.compareNatural (b.displayTitle) < 0;
+                      });
+
+    if (hadCurrent)
+    {
+        for (int i = 0; i < (int) playlist_.size(); ++i)
+        {
+            if (sameTrackIdentity (playlist_[(size_t) i], savedCurrent))
+            {
+                currentIndex_ = i;
+                break;
+            }
+        }
+    }
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::reversePlaylist()
+{
+    if (playlist_.size() < 2)
+        return;
+
+    std::reverse (playlist_.begin(), playlist_.end());
+    if (currentIndex_ >= 0)
+        currentIndex_ = (int) playlist_.size() - 1 - currentIndex_;
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::randomizePlaylistOrder()
+{
+    if (playlist_.size() < 2)
+        return;
+
+    const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
+    const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
+
+    std::random_device rd;
+    std::mt19937 rng (rd());
+    std::shuffle (playlist_.begin(), playlist_.end(), rng);
+
+    if (hadCurrent)
+    {
+        for (int i = 0; i < (int) playlist_.size(); ++i)
+        {
+            if (sameTrackIdentity (playlist_[(size_t) i], savedCurrent))
+            {
+                currentIndex_ = i;
+                break;
+            }
+        }
+    }
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+bool WinampAudioEngine::loadPlaylistFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    const auto text    = file.loadFileAsString();
+    const auto baseDir = file.getParentDirectory();
+    const auto ext     = file.getFileExtension().toLowerCase();
+
+    const auto entries = (ext == ".pls")
+                             ? parsePlsPlaylistEntries (text, baseDir)
+                             : parseM3uPlaylistEntries (text, baseDir);
+
+    int added = 0;
+    for (const auto& item : entries)
+    {
+        if (item.isStream)
+        {
+            TrackEntry te;
+            te.streamUrl    = item.target;
+            te.displayTitle = item.title.isNotEmpty() ? item.title : makeDisplayTitleFromUrl (item.target);
+            te.durationSec  = 0.0;
+            te.sampleRateHz = 44100;
+            te.numChannels  = 2;
+            playlist_.push_back (std::move (te));
+            ++added;
+        }
+        else
+        {
+            juce::File af (item.target);
+            if (isSupportedAudioFile (af))
+            {
+                auto te = probeFileMetadata (af);
+                if (item.title.isNotEmpty() && te.displayTitle == af.getFileNameWithoutExtension().replaceCharacter ('_', ' '))
+                    te.displayTitle = item.title;
+                playlist_.push_back (std::move (te));
+                ++added;
+            }
+        }
+    }
+
+    if (added > 0)
+    {
+        if (currentIndex_ < 0)
+            currentIndex_ = 0;
+        rebuildShuffleOrder (currentIndex_);
+        notifyChanged();
+    }
+    return added > 0;
+}
+
+bool WinampAudioEngine::savePlaylistM3u (const juce::File& file) const
+{
+    return file.replaceWithText (formatM3uPlaylistText (playlist_));
+}
+
+bool WinampAudioEngine::loadTrackAtIndex (int index)
+{
+    if (index < 0 || index >= (int) playlist_.size())
+        return false;
+
+    const auto& entry = playlist_[(size_t) index];
+
+    transportSource_.stop();
+    transportSource_.setSource (nullptr);
+    readerSource_.reset();
+    radioSource_.stopStream();
+
+    if (entry.isStream())
+    {
+        activeIsStream_ = true;
+        if (muxSource_ != nullptr)
+            muxSource_->setUseRadio (true);
+        currentIndex_ = index;
+        playlist_[(size_t) index].liveStreamTitle.clear();
+        lastError_.clear();
+        radioSource_.startStream (entry.streamUrl);
+        return true;
+    }
+
+    activeIsStream_ = false;
+    if (muxSource_ != nullptr)
+        muxSource_->setUseRadio (false);
+
+    auto* reader = formatManager_.createReaderFor (entry.file);
+    if (reader == nullptr)
+    {
+        lastError_ = "Unsupported or unreadable audio file: " + entry.file.getFileName();
+        return false;
+    }
+
+    // Update entry metadata in case it was restored lazily from saved playlist XML
+    auto& mutableEntry = playlist_[(size_t) index];
+    mutableEntry.sampleRateHz = (int) std::llround (reader->sampleRate);
+    mutableEntry.numChannels  = (int) reader->numChannels;
+    if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
+    {
+        mutableEntry.durationSec = (double) reader->lengthInSamples / reader->sampleRate;
+        if (mutableEntry.durationSec > 0.1)
+        {
+            const double bits = (double) entry.file.getSize() * 8.0;
+            mutableEntry.bitrateKbps = juce::jlimit (32, 9999,
+                                                     (int) std::llround (bits / mutableEntry.durationSec / 1000.0));
+        }
+    }
+
+    readerSource_ = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
+    transportSource_.setSource (readerSource_.get(), 32768, &readAheadThread_, reader->sampleRate, reader->numChannels);
+    currentIndex_ = index;
+    lastError_.clear();
+    return true;
+}
+
+void WinampAudioEngine::handleRadioMetadataChanged()
+{
+    if (! activeIsStream_)
+        return;
+
+    const auto meta = radioSource_.getMetadata();
+    if (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size())
+    {
+        auto& entry = playlist_[(size_t) currentIndex_];
+        if (meta.sampleRateHz > 0)
+            entry.sampleRateHz = meta.sampleRateHz;
+        if (meta.numChannels > 0)
+            entry.numChannels = meta.numChannels;
+        if (meta.bitrateKbps > 0)
+            entry.bitrateKbps = meta.bitrateKbps;
+        if (meta.liveTitle.isNotEmpty())
+            entry.liveStreamTitle = meta.liveTitle;
+        if (meta.stationName.isNotEmpty() && entry.displayTitle == makeDisplayTitleFromUrl (entry.streamUrl))
+            entry.displayTitle = meta.stationName;
+    }
+
+    if (meta.status == RadioStreamStatus::error)
+    {
+        lastError_ = meta.errorMessage;
+        if (playState_ == PlayState::playing)
+            playState_ = PlayState::stopped;
+    }
+    notifyChanged();
+}
+
+bool WinampAudioEngine::selectAndPlay (int index)
+{
+    if (index < 0 || index >= (int) playlist_.size())
+        return false;
+
+    if (! ensureAudioDeviceOpen())
+    {
+        notifyChanged();
+        return false;
+    }
+
+    if (! loadTrackAtIndex (index))
+    {
+        notifyChanged();
+        return false;
+    }
+
+    // Sync shuffle cursor
+    for (int i = 0; i < (int) shuffleOrder_.size(); ++i)
+    {
+        if (shuffleOrder_[(size_t) i] == index)
+        {
+            shuffleCursor_ = i;
+            break;
+        }
+    }
+
+    if (! activeIsStream_)
+    {
+        transportSource_.setPosition (0.0);
+        transportSource_.start();
+    }
+    playState_ = PlayState::playing;
+    notifyChanged();
+    return true;
+}
+
+bool WinampAudioEngine::play()
+{
+    if (playlist_.empty())
+        return false;
+
+    if (activeIsStream_)
+    {
+        if (playState_ == PlayState::paused && radioSource_.isActive())
+        {
+            if (! ensureAudioDeviceOpen())
+                return false;
+            radioSource_.setPaused (false);
+            playState_ = PlayState::playing;
+            notifyChanged();
+            return true;
+        }
+        const int idx = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size()) ? currentIndex_ : 0;
+        return selectAndPlay (idx);
+    }
+
+    if (playState_ == PlayState::paused && readerSource_ != nullptr)
+    {
+        if (! ensureAudioDeviceOpen())
+            return false;
+        transportSource_.start();
+        playState_ = PlayState::playing;
+        notifyChanged();
+        return true;
+    }
+
+    if (playState_ == PlayState::playing && readerSource_ != nullptr)
+    {
+        // Classic Winamp behavior: pressing Play while already playing restarts current track
+        transportSource_.setPosition (0.0);
+        notifyChanged();
+        return true;
+    }
+
+    const int idx = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size()) ? currentIndex_ : 0;
+    return selectAndPlay (idx);
+}
+
+void WinampAudioEngine::pause()
+{
+    if (activeIsStream_)
+    {
+        if (playState_ == PlayState::playing && radioSource_.isActive())
+        {
+            radioSource_.setPaused (true);
+            playState_ = PlayState::paused;
+            notifyChanged();
+        }
+        else if (playState_ == PlayState::paused && radioSource_.isActive())
+        {
+            if (ensureAudioDeviceOpen())
+            {
+                radioSource_.setPaused (false);
+                playState_ = PlayState::playing;
+                notifyChanged();
+            }
+        }
+        return;
+    }
+
+    if (playState_ == PlayState::playing)
+    {
+        transportSource_.stop();
+        playState_ = PlayState::paused;
+        notifyChanged();
+    }
+    else if (playState_ == PlayState::paused && readerSource_ != nullptr)
+    {
+        if (ensureAudioDeviceOpen())
+        {
+            transportSource_.start();
+            playState_ = PlayState::playing;
+            notifyChanged();
+        }
+    }
+}
+
+void WinampAudioEngine::togglePlayPause()
+{
+    if (playState_ == PlayState::playing)
+        pause();
+    else
+        play();
+}
+
+void WinampAudioEngine::stop()
+{
+    transportSource_.stop();
+    transportSource_.setPosition (0.0);
+    radioSource_.stopStream();
+    playState_ = PlayState::stopped;
+    if (processingSource_ != nullptr)
+        processingSource_->clearVisRing();
+    notifyChanged();
+}
+
+void WinampAudioEngine::rebuildShuffleOrder (int anchorIndex)
+{
+    const int n = (int) playlist_.size();
+    shuffleOrder_.resize ((size_t) n);
+    for (int i = 0; i < n; ++i)
+        shuffleOrder_[(size_t) i] = i;
+
+    if (n > 1)
+    {
+        std::random_device rd;
+        std::mt19937 rng (rd());
+        std::shuffle (shuffleOrder_.begin(), shuffleOrder_.end(), rng);
+
+        if (anchorIndex >= 0 && anchorIndex < n)
+        {
+            auto it = std::find (shuffleOrder_.begin(), shuffleOrder_.end(), anchorIndex);
+            if (it != shuffleOrder_.end())
+                std::iter_swap (shuffleOrder_.begin(), it);
+            shuffleCursor_ = 0;
+        }
+        else
+        {
+            shuffleCursor_ = -1;
+        }
+    }
+    else
+    {
+        shuffleCursor_ = (n == 1 ? 0 : -1);
+    }
+}
+
+int WinampAudioEngine::chooseNextIndex (bool manualAdvance, bool wrapIfRepeat)
+{
+    const int n = (int) playlist_.size();
+    if (n <= 0)
+        return -1;
+
+    if (shuffle_)
+    {
+        if ((int) shuffleOrder_.size() != n)
+            rebuildShuffleOrder (currentIndex_);
+
+        const int nextCur = shuffleCursor_ + 1;
+        if (nextCur < n)
+        {
+            shuffleCursor_ = nextCur;
+            return shuffleOrder_[(size_t) shuffleCursor_];
+        }
+        if (manualAdvance || (wrapIfRepeat && repeat_))
+        {
+            rebuildShuffleOrder (-1);
+            shuffleCursor_ = 0;
+            return shuffleOrder_[0];
+        }
+        return -1;
+    }
+
+    const int next = currentIndex_ + 1;
+    if (next < n)
+        return next;
+    if (manualAdvance || (wrapIfRepeat && repeat_))
+        return 0;
+    return -1;
+}
+
+int WinampAudioEngine::choosePrevIndex()
+{
+    const int n = (int) playlist_.size();
+    if (n <= 0)
+        return -1;
+
+    if (shuffle_)
+    {
+        if ((int) shuffleOrder_.size() != n)
+            rebuildShuffleOrder (currentIndex_);
+        shuffleCursor_ = (shuffleCursor_ > 0) ? (shuffleCursor_ - 1) : (n - 1);
+        return shuffleOrder_[(size_t) shuffleCursor_];
+    }
+
+    if (currentIndex_ > 0)
+        return currentIndex_ - 1;
+    return n - 1;
+}
+
+bool WinampAudioEngine::nextTrack (bool wrapIfRepeat)
+{
+    const int next = chooseNextIndex (/*manualAdvance=*/true, wrapIfRepeat);
+    if (next < 0)
+        return false;
+    return selectAndPlay (next);
+}
+
+bool WinampAudioEngine::prevTrack()
+{
+    if (! activeIsStream_ && playState_ == PlayState::playing && getCurrentPositionSec() > 3.0)
+    {
+        setPositionSec (0.0);
+        return true;
+    }
+    const int prev = choosePrevIndex();
+    if (prev < 0)
+        return false;
+    return selectAndPlay (prev);
+}
+
+bool WinampAudioEngine::isCurrentTrackStream() const noexcept
+{
+    if (const auto* t = getCurrentTrack())
+        return t->isStream();
+    return activeIsStream_;
+}
+
+RadioStreamStatus WinampAudioEngine::getRadioStatus() const noexcept
+{
+    if (! activeIsStream_)
+        return RadioStreamStatus::idle;
+    return radioSource_.getMetadata().status;
+}
+
+juce::String WinampAudioEngine::getCurrentStreamLiveTitle() const
+{
+    if (const auto* t = getCurrentTrack())
+        if (t->liveStreamTitle.isNotEmpty())
+            return t->liveStreamTitle;
+    if (activeIsStream_)
+        return radioSource_.getMetadata().liveTitle;
+    return {};
+}
+
+double WinampAudioEngine::getCurrentPositionSec() const noexcept
+{
+    if (activeIsStream_)
+        return radioSource_.getElapsedSec();
+    if (readerSource_ == nullptr)
+        return 0.0;
+    return juce::jmax (0.0, transportSource_.getCurrentPosition());
+}
+
+double WinampAudioEngine::getCurrentDurationSec() const noexcept
+{
+    if (activeIsStream_)
+        return 0.0;
+    if (readerSource_ != nullptr)
+    {
+        const double len = transportSource_.getLengthInSeconds();
+        if (len > 0.0)
+            return len;
+    }
+    if (auto* t = getCurrentTrack())
+        return t->durationSec;
+    return 0.0;
+}
+
+double WinampAudioEngine::getNormalizedPosition() const noexcept
+{
+    if (activeIsStream_)
+        return 0.0;
+    const double dur = getCurrentDurationSec();
+    if (dur <= 0.001)
+        return 0.0;
+    return juce::jlimit (0.0, 1.0, getCurrentPositionSec() / dur);
+}
+
+void WinampAudioEngine::setNormalizedPosition (double norm01)
+{
+    if (activeIsStream_)
+        return;
+    const double dur = getCurrentDurationSec();
+    if (dur <= 0.001)
+        return;
+    setPositionSec (juce::jlimit (0.0, 1.0, norm01) * dur);
+}
+
+void WinampAudioEngine::setPositionSec (double sec)
+{
+    if (activeIsStream_ || readerSource_ == nullptr)
+        return;
+    const double dur = getCurrentDurationSec();
+    transportSource_.setPosition (juce::jlimit (0.0, juce::jmax (0.0, dur - 0.02), sec));
+    notifyChanged();
+}
+
+void WinampAudioEngine::setVolume (float vol01) noexcept
+{
+    if (processingSource_ != nullptr)
+        processingSource_->setVolume (vol01);
+}
+
+float WinampAudioEngine::getVolume() const noexcept
+{
+    return processingSource_ != nullptr ? processingSource_->getVolume() : 0.85f;
+}
+
+void WinampAudioEngine::setBalance (float panNeg1To1) noexcept
+{
+    if (processingSource_ != nullptr)
+        processingSource_->setBalance (panNeg1To1);
+}
+
+float WinampAudioEngine::getBalance() const noexcept
+{
+    return processingSource_ != nullptr ? processingSource_->getBalance() : 0.0f;
+}
+
+void WinampAudioEngine::setShuffle (bool enabled)
+{
+    if (shuffle_ == enabled)
+        return;
+    shuffle_ = enabled;
+    if (shuffle_)
+        rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::setRepeat (bool enabled)
+{
+    if (repeat_ == enabled)
+        return;
+    repeat_ = enabled;
+    notifyChanged();
+}
+
+void WinampAudioEngine::setEqEnabled (bool enabled) noexcept
+{
+    if (processingSource_ != nullptr)
+        processingSource_->setEqEnabled (enabled);
+}
+
+bool WinampAudioEngine::isEqEnabled() const noexcept
+{
+    return processingSource_ != nullptr && processingSource_->isEqEnabled();
+}
+
+void WinampAudioEngine::setPreampDb (float db) noexcept
+{
+    if (processingSource_ != nullptr)
+        processingSource_->setPreampDb (db);
+}
+
+float WinampAudioEngine::getPreampDb() const noexcept
+{
+    return processingSource_ != nullptr ? processingSource_->getPreampDb() : 0.0f;
+}
+
+void WinampAudioEngine::setEqBandDb (int bandIndex, float db) noexcept
+{
+    if (processingSource_ != nullptr)
+        processingSource_->setBandDb (bandIndex, db);
+}
+
+float WinampAudioEngine::getEqBandDb (int bandIndex) const noexcept
+{
+    return processingSource_ != nullptr ? processingSource_->getBandDb (bandIndex) : 0.0f;
+}
+
+std::array<float, kEqBandCount> WinampAudioEngine::getAllEqBandsDb() const noexcept
+{
+    std::array<float, kEqBandCount> out {};
+    for (int i = 0; i < kEqBandCount; ++i)
+        out[(size_t) i] = getEqBandDb (i);
+    return out;
+}
+
+void WinampAudioEngine::applyEqPreset (const EqPreset& preset) noexcept
+{
+    setPreampDb (preset.preampDb);
+    for (int i = 0; i < kEqBandCount; ++i)
+        setEqBandDb (i, preset.bandsDb[(size_t) i]);
+}
+
+void WinampAudioEngine::resetEqFlat() noexcept
+{
+    setPreampDb (0.0f);
+    for (int i = 0; i < kEqBandCount; ++i)
+        setEqBandDb (i, 0.0f);
+}
+
+void WinampAudioEngine::computeVisualizer (std::array<float, 19>& bars19,
+                                           std::array<float, 19>& peaks19,
+                                           std::array<float, 76>& scope76,
+                                           float dtSec)
+{
+    dtSec = juce::jlimit (0.004f, 0.1f, dtSec);
+    const bool active = (playState_ == PlayState::playing && processingSource_ != nullptr);
+
+    if (active)
+    {
+        std::array<float, kVisFftSize> pcm {};
+        processingSource_->copyRecentVisSamples (pcm.data(), kVisFftSize);
+
+        // Downsample 512 samples -> 76 oscilloscope pixels
+        for (int x = 0; x < 76; ++x)
+        {
+            const int srcIdx = juce::jlimit (0, kVisFftSize - 1, (x * kVisFftSize) / 76);
+            visScope_[(size_t) x] = juce::jlimit (-1.0f, 1.0f, pcm[(size_t) srcIdx] * 1.4f);
+        }
+
+        // Windowed FFT for 19 Winamp classic log-spaced bars
+        visFftData_.fill (0.0f);
+        for (int i = 0; i < kVisFftSize; ++i)
+            visFftData_[(size_t) i] = pcm[(size_t) i] * visWindow_[(size_t) i];
+
+        visFft_.performFrequencyOnlyForwardTransform (visFftData_.data());
+
+        // Classic Winamp 19-band logarithmic bin table across 256 FFT bins
+        static constexpr std::array<int, 20> kBinEdges = {
+            1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 22, 28, 36, 47, 61, 79, 103, 134, 175, 240
+        };
+
+        const float fallRate = 2.6f * dtSec;
+        for (int b = 0; b < 19; ++b)
+        {
+            const int b0 = kBinEdges[(size_t) b];
+            const int b1 = juce::jmax (b0 + 1, kBinEdges[(size_t) b + 1]);
+            float peakMag = 0.0f;
+            for (int k = b0; k < b1 && k < kVisFftSize / 2; ++k)
+                peakMag = juce::jmax (peakMag, visFftData_[(size_t) k]);
+
+            // Convert magnitude to perceptually pleasing [0..1] bar height
+            const float normMag = peakMag / (float) (kVisFftSize / 4);
+            const float db = 20.0f * std::log10 (juce::jmax (1e-5f, normMag));
+            // Slight high-frequency tilt (+0.15 per band) like classic Winamp analyzer
+            const float level = juce::jlimit (0.0f, 1.0f, (db + 54.0f + (float) b * 0.65f) / 54.0f);
+
+            if (level >= visBars_[(size_t) b])
+                visBars_[(size_t) b] = level;
+            else
+                visBars_[(size_t) b] = juce::jmax (0.0f, visBars_[(size_t) b] - fallRate);
+
+            if (visBars_[(size_t) b] >= visPeaks_[(size_t) b])
+            {
+                visPeaks_[(size_t) b] = visBars_[(size_t) b];
+                visPeakVel_[(size_t) b] = 0.0f;
+            }
+            else
+            {
+                visPeakVel_[(size_t) b] += 1.6f * dtSec;
+                visPeaks_[(size_t) b] = juce::jmax (visBars_[(size_t) b],
+                                                    visPeaks_[(size_t) b] - visPeakVel_[(size_t) b] * dtSec);
+            }
+        }
+    }
+    else
+    {
+        // Smooth decay to rest when stopped/paused
+        const float decay = 3.0f * dtSec;
+        for (int b = 0; b < 19; ++b)
+        {
+            visBars_[(size_t) b]  = juce::jmax (0.0f, visBars_[(size_t) b] - decay);
+            visPeaks_[(size_t) b] = juce::jmax (0.0f, visPeaks_[(size_t) b] - decay * 0.7f);
+            visPeakVel_[(size_t) b] = 0.0f;
+        }
+        for (int x = 0; x < 76; ++x)
+            visScope_[(size_t) x] *= juce::jmax (0.0f, 1.0f - 10.0f * dtSec);
+    }
+
+    bars19  = visBars_;
+    peaks19 = visPeaks_;
+    scope76 = visScope_;
+}
+
+void WinampAudioEngine::timerCallback()
+{
+    if (playState_ != PlayState::playing || activeIsStream_ || readerSource_ == nullptr)
+        return;
+
+    if (transportSource_.hasStreamFinished())
+    {
+        const int next = chooseNextIndex (/*manualAdvance=*/false, /*wrapIfRepeat=*/true);
+        if (next >= 0)
+        {
+            selectAndPlay (next);
+        }
+        else
+        {
+            stop();
+        }
+    }
+}
+
+void WinampAudioEngine::notifyChanged()
+{
+    if (onStateChanged)
+        onStateChanged();
+}
+
+} // namespace y2k::winamp

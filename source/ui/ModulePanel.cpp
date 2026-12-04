@@ -207,7 +207,7 @@ namespace
         else if (st.forcedNonOpaque)
         {
             st.forcedNonOpaque = false;
-            if (panel.getModuleType() != ModuleType::virtuPet)
+            if (panel.getModuleType() != ModuleType::virtuPet && ! panel.usesCustomFramelessChrome())
             {
                 panel.setOpaque (true);
                 changed = true;
@@ -380,6 +380,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::wovenScope:        return "Woven Scope";
         case ModuleType::harmonicRoll:      return "Transcriber";
         case ModuleType::visualStage:       return "Polar Radar";
+        case ModuleType::winampPlayer:      return "Winamp Player";
 
         default:                            return "Module";
 
@@ -1064,7 +1065,10 @@ void ModulePanel::setControlPanelOpen (bool open)
             detachDrawerDismissListener();
     }
 
-    repaint (getTitleBarBounds());
+    if (usesCustomFramelessChrome())
+        repaint();
+    else
+        repaint (getTitleBarBounds());
 }
 
 // 点空白处自动收起：由顶层 / 桌面全局 MouseListener 调用
@@ -1147,7 +1151,7 @@ ModulePanel::HoverHelp ModulePanel::getHoverHelp (juce::Point<int> pos) const
     HoverHelp h;
     const bool locked = isPanelLayoutLocked (*this);
 
-    if (! bareMode_)
+    if (! bareMode_ && ! usesCustomFramelessChrome())
     {
         if (getCloseButtonBounds().contains (pos))
         {
@@ -1198,7 +1202,10 @@ void ModulePanel::setFloating(bool floating)
     if (!isFloating_)
         floatingLayoutLocked_ = false;
     resetRepaintCoalescing();
-    repaint(getTitleBarBounds());
+    if (usesCustomFramelessChrome())
+        repaint();
+    else
+        repaint(getTitleBarBounds());
 }
 
 void ModulePanel::setFloatingLayoutLocked(bool locked) noexcept
@@ -1225,13 +1232,16 @@ void ModulePanel::setPopOutEnabled(bool enabled) noexcept
     if (popOutEnabled_ == enabled)
         return;
     popOutEnabled_ = enabled;
-    repaint(getTitleBarBounds());
+    if (usesCustomFramelessChrome())
+        repaint();
+    else
+        repaint(getTitleBarBounds());
 }
 
 juce::Rectangle<int> ModulePanel::getContentBounds() const
 {
-    // 裸模式：内容区 = 整个面板（无标题栏/边框）
-    if (bareMode_)
+    // 裸模式或自定义无框外壳：内容区 = 整个面板（无通用标题栏/边框）
+    if (bareMode_ || usesCustomFramelessChrome())
         return getLocalBounds();
 
     // 去掉外边框 2px + 标题栏高度 + 1px 分割线（标题栏高度随 UI 密度缩放）
@@ -1322,7 +1332,7 @@ void ModulePanel::paint(juce::Graphics& g)
                                    && ! isBareMode()
                                    && ! PinkXP::isChromaRevealed (*this);
 
-    if (! transparentHidden)
+    if (! transparentHidden && ! usesCustomFramelessChrome())
     {
         // 1. 像素凸起窗口外壳
         //   v2.9.3：填充色走 getShellFillColour() 钩子 —— GL 直渲染模块返回
@@ -1568,7 +1578,8 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     //   透明模式下严禁刷绿（外壳已在 paint() 中跳过，保持 alpha=0）；
     //   VirtuPet 自身无外壳并在 VirtuPetModule::paint 内隐藏 HUD/聚焦框，不盖纯绿以免遮住宠物精灵。
     if (PinkXP::isGreenScreenBackdrop() && ! isBareMode()
-        && moduleType != ModuleType::virtuPet && ! PinkXP::isChromaRevealed (*this))
+        && moduleType != ModuleType::virtuPet && ! usesCustomFramelessChrome()
+        && ! PinkXP::isChromaRevealed (*this))
     {
         const auto green = PinkXP::chromaKeyGreen();
         {
@@ -1970,18 +1981,14 @@ void ModulePanel::mouseMove(const juce::MouseEvent& e)
         setMouseCursor(juce::MouseCursor::NormalCursor);
 }
 
-void ModulePanel::mouseDown(const juce::MouseEvent& e)
+bool ModulePanel::isLayoutLockedInHost() const noexcept
 {
-    // 右键 → 仅嵌入态模块允许冒泡给 workspace 弹出"添加模块"菜单。
-    // 浮动窗口内没有添加模块语义，避免脱离后右键误触发主窗口菜单。
-    if (e.mods.isPopupMenu())
-    {
-        if (!isFloating_ && onRightClick)
-            onRightClick (*this, e.getPosition());
-        return;
-    }
+    return isPanelLayoutLocked (*this);
+}
 
-    // 抹到顶层（若在工作区内已是最上层普通模块，则跳过无谓的 z-order 重排与整块重绘）
+void ModulePanel::bringModuleToFront()
+{
+    // 提到顶层（若在工作区内已是最上层普通模块，则跳过无谓的 z-order 重排与整块重绘）
     bool alreadyTopmost = false;
     if (! isFloating_)
     {
@@ -2002,6 +2009,20 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
         if (onBroughtToFront)
             onBroughtToFront(*this);
     }
+}
+
+void ModulePanel::mouseDown(const juce::MouseEvent& e)
+{
+    // 右键 → 仅嵌入态模块允许冒泡给 workspace 弹出"添加模块"菜单。
+    // 浮动窗口内没有添加模块语义，避免脱离后右键误触发主窗口菜单。
+    if (e.mods.isPopupMenu())
+    {
+        if (!isFloating_ && onRightClick)
+            onRightClick (*this, e.getPosition());
+        return;
+    }
+
+    bringModuleToFront();
 
     const auto pos = e.getPosition();
 
@@ -2038,6 +2059,8 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
     {
         if (auto* topLevel = getTopLevelComponent())
         {
+            floatingDragStartHostBounds_ = topLevel->getBounds();
+            floatingDragMoved_           = false;
             floatingWindowDragger_.startDraggingComponent(
                 topLevel, e.getEventRelativeTo(topLevel));
             isDraggingFloatingWindow_ = true;
@@ -2062,6 +2085,7 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
         dragMode = DragMode::move;
         dragStartMouse = e.getEventRelativeTo(getParentComponent()).getPosition();
         dragStartBounds = getBounds();
+        dragGrabOffsetInPanel_ = pos;
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
     }
 }
@@ -2077,7 +2101,16 @@ void ModulePanel::mouseDrag(const juce::MouseEvent& e)
         if (isDraggingFloatingWindow_)
         {
             if (auto* topLevel = getTopLevelComponent())
+            {
                 floatingWindowDragger_.dragComponent(topLevel, e.getEventRelativeTo(topLevel), nullptr);
+                if (topLevel->getBounds() != floatingDragStartHostBounds_
+                    || e.getDistanceFromDragStart() >= 4)
+                {
+                    floatingDragMoved_ = true;
+                }
+            }
+            if (floatingDragMoved_ && onFloatingDragMove)
+                onFloatingDragMove (*this, e.getScreenPosition());
         }
         return;
     }
@@ -2090,6 +2123,30 @@ void ModulePanel::mouseDrag(const juce::MouseEvent& e)
 
     if (dragMode == DragMode::move)
     {
+        // 自动脱离：Standalone 下拖拽嵌入态模块时，鼠标完全移出模块显示区（带 8px 贴边防误触余量）立即无缝脱离
+        if (popOutEnabled_ && ! bareMode_ && ! requiresAlwaysFloating() && onDragOutDetachRequested)
+        {
+            if (auto* ws = dynamic_cast<ModuleWorkspace*> (getParentComponent()))
+            {
+                constexpr int kDragOutMarginPx = 8;
+                const auto canvas = ws->getCanvasArea();
+                if (! ws->isMinimalMode() && ! canvas.isEmpty()
+                    && ! canvas.expanded (kDragOutMarginPx).contains (mouseInParent))
+                {
+                    const auto grabOffset = dragGrabOffsetInPanel_;
+                    const auto screenPos  = e.getScreenPosition();
+                    // 结束嵌入态拖拽并恢复脱离前的原工作区 bounds（供后续停靠还原）
+                    dragMode = DragMode::none;
+                    resizeEdge = Edge::none;
+                    setBounds (dragStartBounds);
+                    ws->clearDragPreview();
+                    auto cb = onDragOutDetachRequested;
+                    cb (*this, grabOffset, screenPos);
+                    return;
+                }
+            }
+        }
+
         auto newTopLeft = dragStartBounds.getTopLeft() + delta;
         // 不出父容器
         if (auto* parent = getParentComponent())
@@ -2210,16 +2267,32 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
         //   单纯点一下抬头时 dragMode 已经进入 move 态（但没移动），
         //   旧实现会照常触发 onBoundsChangedByUser → 工作区吸附 + 通知存档，
         //   顺带把"抬头双击最大化"的状态清掉，导致第二次双击无法恢复。
-        const bool boundsChanged = (getBounds() != dragStartBounds);
-        const bool floatingDrag  = isDraggingFloatingWindow_;
+        const bool boundsChanged     = (getBounds() != dragStartBounds);
+        const bool floatingDrag      = isDraggingFloatingWindow_;
+        const bool floatingDidMove   = floatingDragMoved_;
 
         dragMode = DragMode::none;
         resizeEdge = Edge::none;
         isDraggingFloatingWindow_ = false;
+        floatingDragMoved_ = false;
         setMouseCursor(juce::MouseCursor::NormalCursor);
 
-        if ((boundsChanged || floatingDrag) && onBoundsChangedByUser)
-            onBoundsChangedByUser(*this);
+        if (floatingDrag)
+        {
+            if (floatingDidMove && onFloatingDragEnd)
+            {
+                auto cb = onFloatingDragEnd;
+                cb (*this, e.getScreenPosition());
+            }
+            else if (floatingDidMove && onBoundsChangedByUser)
+            {
+                onBoundsChangedByUser (*this);
+            }
+        }
+        else if (boundsChanged && onBoundsChangedByUser)
+        {
+            onBoundsChangedByUser (*this);
+        }
     }
 }
 
