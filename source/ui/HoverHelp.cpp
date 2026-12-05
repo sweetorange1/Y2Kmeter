@@ -277,11 +277,13 @@ namespace y2k::help
             return "Layout locked (L): moving, resizing and closing are disabled.";
 
         if (isFloating)
-            return "Drag title: move window. Double-click title: full screen.";
+            return juce::String ("Drag title: move window. Double-click title: full screen.\n")
+                 + kAltDragModuleTip;
 
-        return "Drag title: move. Drag edges: resize.\n"
-               "Double-click title: maximise / restore.\n"
-               "Right-click: add modules or turn these tips off.";
+        return juce::String ("Drag title: move. Drag edges: resize.\n"
+                             "Double-click title: maximise / restore.\n")
+             + kAltDragModuleTip
+             + "\nRight-click: add modules or turn these tips off.";
     }
 }
 
@@ -384,6 +386,9 @@ juce::String Y2KTooltipWindow::getTipFor (juce::Component& c)
 
         if (info.contentZone && (now - stillSinceMs) < kContentStillMs)
             return {};
+
+        if (info.contentZone && ! info.text.contains (y2k::help::kAltDragModuleTip))
+            return info.text + "\n\n" + y2k::help::kAltDragModuleTip;
 
         return info.text;
     };

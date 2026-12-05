@@ -1,6 +1,7 @@
 #include "source/ui/modules/winamp/WinampSkinBrowser.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 
@@ -539,7 +540,27 @@ namespace
                 hoverDeleteIndex_ = delIdx;
                 setMouseCursor (idx >= 0 ? juce::MouseCursor::PointingHandCursor
                                          : juce::MouseCursor::NormalCursor);
-                setTooltip (delIdx >= 0 ? y2k::tr ("Delete cached skin from local disk") : juce::String());
+                if (delIdx >= 0)
+                {
+                    setTooltip (y2k::help::make ("Delete Cached Skin", "Delete cached skin from local disk"));
+                }
+                else if (idx >= 0 && idx < (int) items_.size())
+                {
+                    const bool isCached = (items_[(size_t) idx].localFile != juce::File());
+                    if (showDeleteButton_)
+                        setTooltip (y2k::help::make ("Apply Cached Skin",
+                                                     "Click to apply this cached skin. Click X in the top-right corner to delete it from disk."));
+                    else if (isCached)
+                        setTooltip (y2k::help::make ("Apply Cached Skin",
+                                                     "Already cached locally. Click to apply immediately."));
+                    else
+                        setTooltip (y2k::help::make ("Download & Apply Skin",
+                                                     "Click to download, cache locally, and apply this skin."));
+                }
+                else
+                {
+                    setTooltip ({});
+                }
                 repaint();
             }
         }
@@ -641,6 +662,13 @@ namespace
             prep (retryBtn_,  "Retry Connection");
             prep (localBtn_,  "Open Local Cache");
             prep (importBtn_, "Import Local Skin");
+
+            retryBtn_.setTooltip  (y2k::help::make ("Retry Connection",
+                                                    "Retry connecting to the online skin catalog server."));
+            localBtn_.setTooltip  (y2k::help::make ("Open Local Cache",
+                                                    "Switch to the Local Cache tab to use downloaded or imported skins offline."));
+            importBtn_.setTooltip (y2k::help::make ("Import Local Skin",
+                                                    "Pick a local .wsz, .zip, or .wmz skin file from disk to apply."));
 
             retryBtn_.onClick  = [this] { if (onRetry)          onRetry(); };
             localBtn_.onClick  = [this] { if (onOpenLocalCache) onOpenLocalCache(); };
@@ -785,43 +813,56 @@ public:
         closeBtn_.setButtonText ("x");
         closeBtn_.getProperties().set ("y2k.iconFont", true);
         closeBtn_.setWantsKeyboardFocus (false);
+        closeBtn_.setTooltip (y2k::help::make ("Close", "Close the Skin Store window (Esc)."));
         closeBtn_.onClick = [this] { owner_.closeButtonPressed(); };
         addAndMakeVisible (closeBtn_);
 
         // Top 5-Tab navigation bar
         prepBtn (tabMuseumBtn_, "Winamp Classic");
-        tabMuseumBtn_.setTooltip (y2k::tr ("Browse 105,000+ classic Winamp .wsz skins and 2,477 shaped skins (skins.webamp.org)"));
+        tabMuseumBtn_.setTooltip (y2k::help::make ("Winamp Classic",
+            "Browse 105,000+ classic Winamp .wsz skins and 2,477 shaped skins (skins.webamp.org)"));
         tabMuseumBtn_.onClick = [this] { switchMode (Mode::museum); };
         addAndMakeVisible (tabMuseumBtn_);
 
         prepBtn (tabWmpBtn_, "WMP Classic");
-        tabWmpBtn_.setTooltip (y2k::tr ("Browse 175 curated freeform WMP .wmz skins with previews (archive.org)"));
+        tabWmpBtn_.setTooltip (y2k::help::make ("WMP Classic",
+            "Browse 175 curated freeform WMP .wmz skins with previews (archive.org)"));
         tabWmpBtn_.onClick = [this] { switchMode (Mode::wmp); };
         addAndMakeVisible (tabWmpBtn_);
 
         prepBtn (tabWmpArchiveBtn_, "WMP Archive");
-        tabWmpArchiveBtn_.setTooltip (y2k::tr ("Browse 320+ rare deduplicated WMP .wmz skins from Archive.org collections"));
+        tabWmpArchiveBtn_.setTooltip (y2k::help::make ("WMP Archive",
+            "Browse 320+ rare deduplicated WMP .wmz skins from Archive.org collections"));
         tabWmpArchiveBtn_.onClick = [this] { switchMode (Mode::wmpArchive); };
         addAndMakeVisible (tabWmpArchiveBtn_);
 
         prepBtn (tabPlingBtn_, "Pling OSS");
-        tabPlingBtn_.setTooltip (y2k::tr ("Browse open-source XMMS / Audacious / QMMP .wsz / .zip skins (pling.com)"));
+        tabPlingBtn_.setTooltip (y2k::help::make ("Pling OSS",
+            "Browse open-source XMMS / Audacious / QMMP .wsz / .zip skins (pling.com)"));
         tabPlingBtn_.onClick = [this] { switchMode (Mode::pling); };
         addAndMakeVisible (tabPlingBtn_);
 
         prepBtn (tabLocalBtn_, "Local Cache");
+        tabLocalBtn_.setTooltip (y2k::help::make ("Local Cache",
+            "Browse locally cached and imported .wsz / .zip / .wmz skins."));
         tabLocalBtn_.onClick = [this] { switchMode (Mode::local); };
         addAndMakeVisible (tabLocalBtn_);
 
         prepBtn (randomBtn_, "Random Skin");
+        randomBtn_.setTooltip (y2k::help::make ("Random Skin",
+            "Pick and apply a random skin from the active tab."));
         randomBtn_.onClick = [this] { triggerRandomSkin(); };
         addAndMakeVisible (randomBtn_);
 
         prepBtn (importBtn_, "Import Skin");
+        importBtn_.setTooltip (y2k::help::make ("Import Skin",
+            "Import a local .wsz, .zip, or .wmz skin file into local cache and apply it."));
         importBtn_.onClick = [this] { triggerImportLocal(); };
         addAndMakeVisible (importBtn_);
 
         prepBtn (resetBtn_, "Built-in");
+        resetBtn_.setTooltip (y2k::help::make ("Built-in",
+            "Switch back to the built-in iisaac Y2K Classic vector skin."));
         resetBtn_.onClick = [this]
         {
             latestRequestedMd5_ = "__manual__";
@@ -834,16 +875,21 @@ public:
         // Search input (uses isolated font pass-through LnF for crisp CJK typing)
         searchBox_.setLookAndFeel (&searchEditorLnf_);
         searchBox_.addListener (this);
+        searchBox_.setTooltip (y2k::help::make ("Search Skins",
+            "Type keywords and press Enter to search or filter skins in the current tab."));
         addAndMakeVisible (searchBox_);
 
         prepBtn (searchBtn_, "Search");
+        searchBtn_.setTooltip (y2k::help::make ("Search",
+            "Run search or filter on the current skin catalog."));
         searchBtn_.onClick = [this] { runSearch (searchBox_.getText()); };
         addAndMakeVisible (searchBtn_);
 
         prepBtn (shapedOnlyBtn_, "Shaped Only");
         shapedOnlyBtn_.setClickingTogglesState (true);
         shapedOnlyBtn_.setToggleState (false, juce::dontSendNotification);
-        shapedOnlyBtn_.setTooltip (y2k::tr ("Filter Winamp Classic skins to 2,477 non-rectangular shaped skins (server-side has:transparency)."));
+        shapedOnlyBtn_.setTooltip (y2k::help::make ("Shaped Only",
+            "Filter Winamp Classic skins to 2,477 non-rectangular shaped skins (server-side has:transparency)."));
         shapedOnlyBtn_.onClick = [this]
         {
             shapedOnly_ = shapedOnlyBtn_.getToggleState();
@@ -855,7 +901,8 @@ public:
         prepBtn (skinMaskBtn_, "Shaped Cutout");
         skinMaskBtn_.setClickingTogglesState (true);
         skinMaskBtn_.setToggleState (callbacks_.initialSkinMaskEnabled, juce::dontSendNotification);
-        skinMaskBtn_.setTooltip (y2k::tr ("Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
+        skinMaskBtn_.setTooltip (y2k::help::make ("Shaped Cutout",
+            "Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
         skinMaskBtn_.onClick = [this]
         {
             const bool enabled = skinMaskBtn_.getToggleState();
@@ -874,6 +921,9 @@ public:
             auto btn = std::make_unique<juce::TextButton>();
             prepBtn (*btn, tag);
             const juce::String q (tag);
+            btn->setTooltip (q == "shaped"
+                                 ? y2k::help::make ("Shaped Skins", "Show 2,477 non-rectangular shaped Winamp Classic skins.")
+                                 : y2k::help::make ("Quick Tag Filter", "Click to filter this tab by this style tag."));
             btn->onClick = [this, q]
             {
                 if (q == "shaped")
@@ -900,6 +950,7 @@ public:
         {
             auto btn = std::make_unique<juce::TextButton>();
             prepBtn (*btn, tag);
+            btn->setTooltip (y2k::help::make ("Quick Tag Filter", "Click to filter this tab by this style tag."));
             const juce::String q (tag);
             btn->onClick = [this, q]
             {
@@ -918,6 +969,7 @@ public:
         {
             auto btn = std::make_unique<juce::TextButton>();
             prepBtn (*btn, tag);
+            btn->setTooltip (y2k::help::make ("Quick Tag Filter", "Click to filter this tab by this style tag."));
             const juce::String q (tag);
             btn->onClick = [this, q]
             {
@@ -936,6 +988,7 @@ public:
         {
             auto btn = std::make_unique<juce::TextButton>();
             prepBtn (*btn, tag);
+            btn->setTooltip (y2k::help::make ("Quick Tag Filter", "Click to filter this tab by this style tag."));
             const juce::String q (tag);
             btn->onClick = [this, q]
             {
@@ -962,11 +1015,14 @@ public:
 
         // Footer controls
         prepBtn (refreshBtn_, "Refresh");
-        refreshBtn_.setTooltip (y2k::tr ("Force-refresh the current skin catalog from the online server (bypasses local cache)"));
+        refreshBtn_.setTooltip (y2k::help::make ("Refresh",
+            "Force-refresh the current skin catalog from the online server (bypasses local cache)"));
         refreshBtn_.onClick = [this] { triggerManualRefresh(); };
         addAndMakeVisible (refreshBtn_);
 
         prepBtn (openCacheDirBtn_, "Open Cache Folder");
+        openCacheDirBtn_.setTooltip (y2k::help::make ("Open Cache Folder",
+            "Open the local winamp_skins cache folder in your file manager."));
         openCacheDirBtn_.onClick = [this]
         {
             const auto dir = getWinampSkinsDir();
@@ -976,6 +1032,7 @@ public:
         addChildComponent (openCacheDirBtn_);
 
         prepBtn (prevBtn_, "< Prev");
+        prevBtn_.setTooltip (y2k::help::make ("Previous Page", "Go to the previous page of skins."));
         prevBtn_.onClick = [this]
         {
             if (pageIndex_ > 0)
@@ -987,6 +1044,7 @@ public:
         addAndMakeVisible (prevBtn_);
 
         prepBtn (nextBtn_, "Next >");
+        nextBtn_.setTooltip (y2k::help::make ("Next Page", "Load the next page of skins."));
         nextBtn_.onClick = [this]
         {
             ++pageIndex_;
@@ -998,6 +1056,9 @@ public:
         addAndMakeVisible (statusLabel_);
 
         addAndMakeVisible (resizeCorner_);
+
+        // In-window PinkXP tooltip overlay (created last so it always floats above all controls)
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (this);
 
         // Subscribe to live Y2Kmeter Theme / Skin & Language changes!
         themeToken_ = PinkXP::subscribeThemeChanged ([this]
@@ -1018,6 +1079,7 @@ public:
 
     ~BrowserContent() override
     {
+        tooltipWindow_.reset();
         if (themeToken_ >= 0)
         {
             PinkXP::unsubscribeThemeChanged (themeToken_);
@@ -1198,6 +1260,23 @@ public:
     juce::Rectangle<int> getRefreshButtonBoundsForTest() const
     {
         return refreshBtn_.getBounds();
+    }
+
+    bool hasTooltipWindowForTest() const
+    {
+        return tooltipWindow_ != nullptr && tooltipWindow_->getParentComponent() == this;
+    }
+
+    int getTooltipCountForTest() const
+    {
+        int count = 0;
+        for (int i = 0; i < getNumChildComponents(); ++i)
+        {
+            if (auto* tc = dynamic_cast<juce::TooltipClient*> (getChildComponent (i)))
+                if (tc->getTooltip().isNotEmpty())
+                    ++count;
+        }
+        return count;
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -1419,15 +1498,8 @@ private:
         const auto faceInk = PinkXP::readableInkOn (PinkXP::face);
         statusLabel_.setFont (PinkXP::getNoteFont (11.5f));
         statusLabel_.setColour (juce::Label::textColourId, faceInk);
-        tabMuseumBtn_.setTooltip (y2k::tr ("Browse 105,000+ classic Winamp .wsz skins and 2,477 shaped skins (skins.webamp.org)"));
-        tabWmpBtn_.setTooltip (y2k::tr ("Browse 175 curated freeform WMP .wmz skins with previews (archive.org)"));
-        tabWmpArchiveBtn_.setTooltip (y2k::tr ("Browse 320+ rare deduplicated WMP .wmz skins from Archive.org collections"));
-        tabPlingBtn_.setTooltip (y2k::tr ("Browse open-source XMMS / Audacious / QMMP .wsz / .zip skins (pling.com)"));
-        shapedOnlyBtn_.setTooltip (y2k::tr ("Filter Winamp Classic skins to 2,477 non-rectangular shaped skins (server-side has:transparency)."));
-        skinMaskBtn_.setTooltip (y2k::tr ("Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
-        refreshBtn_.setTooltip (y2k::tr ("Force-refresh the current skin catalog from the online server (bypasses local cache)"));
 
-        // Repaint all children so PinkXPLookAndFeel picks up latest theme & skin
+        // Repaint all children so PinkXPLookAndFeel picks up latest theme & skin (tooltips translate live in drawTooltip)
         for (int i = 0; i < getNumChildComponents(); ++i)
             if (auto* c = getChildComponent (i))
                 c->repaint();
@@ -1788,6 +1860,8 @@ private:
             errorPanel_.setErrorReason (res.error, currentCatalogSource());
             errorPanel_.setVisible (true);
             errorPanel_.toFront (false);
+            if (tooltipWindow_ != nullptr)
+                tooltipWindow_->toFront (false);
             updatePaginationButtons();
             setStatus (y2k::trf ("Online skin fetch failed: {0}", y2k::tr (res.error)));
             return;
@@ -2149,6 +2223,7 @@ private:
     int langToken_  = -1;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
+    std::unique_ptr<Y2KTooltipWindow>  tooltipWindow_;
 };
 
 // ============================================================================
@@ -2328,6 +2403,20 @@ juce::Rectangle<int> WinampSkinBrowserWindow::getRefreshButtonBoundsForTest() co
     if (const auto* c = dynamic_cast<const BrowserContent*> (getContentComponent()))
         return c->getRefreshButtonBoundsForTest();
     return {};
+}
+
+bool WinampSkinBrowserWindow::hasTooltipWindowForTest() const
+{
+    if (const auto* c = dynamic_cast<const BrowserContent*> (getContentComponent()))
+        return c->hasTooltipWindowForTest();
+    return false;
+}
+
+int WinampSkinBrowserWindow::getTooltipCountForTest() const
+{
+    if (const auto* c = dynamic_cast<const BrowserContent*> (getContentComponent()))
+        return c->getTooltipCountForTest();
+    return 0;
 }
 
 } // namespace y2k::winamp

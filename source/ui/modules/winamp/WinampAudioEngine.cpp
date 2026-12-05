@@ -2,7 +2,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <mutex>
 #include <random>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
+ #include <objbase.h>
+ #include <mfapi.h>
+ #include <mfidl.h>
+ #include <mfreadwrite.h>
+ #include <mferror.h>
+ #include <propsys.h>
+#endif
 
 namespace y2k::winamp
 {
@@ -14,6 +32,7 @@ namespace
     constexpr float kEqMaxDb =  12.0f;
     constexpr int   kVisRingSize = 2048;
     constexpr int   kVisRingMask = kVisRingSize - 1;
+    constexpr const char* kBundledDemoMp3FileName = "Toshiki Kadomatsu - Weekend Fly To The Sun.mp3";
 
     float clampEqDb (float db) noexcept
     {
@@ -66,9 +85,888 @@ namespace
             return;
         }
 
-        if (WinampAudioEngine::isSupportedAudioFile (item))
+        if (WinampAudioEngine::isSupportedAudioFile (item)
+            || (WinampAudioEngine::isLikelyAudioOrPlaylistFile (item)
+                && ! WinampAudioEngine::isPlaylistFile (item)))
             out.add (item);
     }
+
+#if JUCE_WINDOWS
+    // ========================================================================
+    // Native Windows Media Foundation AudioFormat (Zero External Link Libs)
+    //   Dynamically loads mfplat.dll + mfreadwrite.dll (+ shlwapi.dll fallback)
+    //   so .m4a (AAC & ALAC), .aac, .mp4, .wma, .opus, .webm, .mka, .3gp,
+    //   .amr, .ac3, .asf decode natively on Windows 10/11 without extra DLLs.
+    // ========================================================================
+    namespace mf_detail
+    {
+        constexpr GUID kGuidNull = { 0x00000000, 0x0000, 0x0000, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } };
+        constexpr GUID kMF_MT_MAJOR_TYPE = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
+        constexpr GUID kMF_MT_SUBTYPE = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+        constexpr GUID kMF_MT_AUDIO_NUM_CHANNELS = { 0x37e48bf5, 0x645e, 0x4c5b, { 0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a } };
+        constexpr GUID kMF_MT_AUDIO_SAMPLES_PER_SECOND = { 0x5faeeae7, 0x0290, 0x4c31, { 0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba } };
+        constexpr GUID kMF_MT_AUDIO_AVG_BYTES_PER_SECOND = { 0x1aab75c8, 0xcfef, 0x451c, { 0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31 } };
+        constexpr GUID kMF_MT_AUDIO_BITS_PER_SAMPLE = { 0xf2deb57f, 0x40fa, 0x4764, { 0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69 } };
+        constexpr GUID kMFMediaType_Audio = { 0x73647561, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+        constexpr GUID kMFAudioFormat_PCM = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+        constexpr GUID kMFAudioFormat_Float = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+        constexpr GUID kMF_PD_DURATION = { 0x6c990d33, 0xbb8e, 0x477a, { 0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a } };
+        constexpr GUID kMF_BYTESTREAM_ORIGIN_NAME = { 0xfc358288, 0x3cb6, 0x460c, { 0xa4, 0x24, 0xb6, 0x68, 0x12, 0x60, 0x37, 0x5a } };
+        constexpr GUID kMF_PROPERTY_HANDLER_SERVICE = { 0xa3face02, 0x32b8, 0x41dd, { 0x90, 0xe7, 0x5f, 0xef, 0x7c, 0x89, 0x91, 0xb5 } };
+
+        constexpr PROPERTYKEY kPKEY_Title = { { 0xF29F85E0, 0x4FF9, 0x1068, { 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9 } }, 2 };
+        constexpr PROPERTYKEY kPKEY_Author = { { 0xF29F85E0, 0x4FF9, 0x1068, { 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9 } }, 4 };
+        constexpr PROPERTYKEY kPKEY_Music_Artist = { { 0x56A3372E, 0xCE9C, 0x11D2, { 0x9F, 0x0E, 0x00, 0x60, 0x97, 0xC6, 0x86, 0xF6 } }, 2 };
+
+        constexpr size_t kMaxInMemoryStreamBytes = 256u * 1024u * 1024u;
+
+        template <typename T>
+        void safeRelease (T*& ptr) noexcept
+        {
+            if (ptr != nullptr)
+            {
+                ptr->Release();
+                ptr = nullptr;
+            }
+        }
+
+        // Per-thread COM initialization guard:
+        // - UI/message thread uses STA (COINIT_APARTMENTTHREADED) and NEVER calls CoUninitialize
+        // - Worker threads (e.g. Y2KWinampIO) use MTA (COINIT_MULTITHREADED) respecting RPC_E_CHANGED_MODE
+        struct ThreadComGuard
+        {
+            bool shouldUninit = false;
+
+            ThreadComGuard() noexcept
+            {
+                const auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+                const bool isMsgThread = (mm != nullptr && mm->isThisTheMessageThread());
+                const DWORD coInitFlags = isMsgThread ? (DWORD) COINIT_APARTMENTTHREADED
+                                                      : (DWORD) COINIT_MULTITHREADED;
+                const HRESULT hr = ::CoInitializeEx (nullptr, coInitFlags);
+                shouldUninit = (! isMsgThread) && (hr == S_OK || hr == S_FALSE);
+            }
+
+            ~ThreadComGuard() noexcept
+            {
+                if (shouldUninit)
+                    ::CoUninitialize();
+            }
+        };
+
+        void ensureThreadComInit() noexcept
+        {
+            thread_local ThreadComGuard guard;
+            (void) guard;
+        }
+
+        struct MfRuntime
+        {
+            using FnMFStartup = HRESULT (STDAPICALLTYPE*) (ULONG, DWORD);
+            using FnMFShutdown = HRESULT (STDAPICALLTYPE*) ();
+            using FnMFCreateMediaType = HRESULT (STDAPICALLTYPE*) (IMFMediaType**);
+            using FnMFCreateMFByteStreamOnStream = HRESULT (STDAPICALLTYPE*) (IStream*, IMFByteStream**);
+            using FnMFCreateSourceReaderFromURL = HRESULT (STDAPICALLTYPE*) (LPCWSTR, IMFAttributes*, IMFSourceReader**);
+            using FnMFCreateSourceReaderFromByteStream = HRESULT (STDAPICALLTYPE*) (IMFByteStream*, IMFAttributes*, IMFSourceReader**);
+            using FnSHCreateMemStream = IStream* (STDAPICALLTYPE*) (const BYTE*, UINT);
+
+            std::mutex mutex;
+            int        refCount      = 0;
+            bool       loadAttempted = false;
+            bool       dllsReady     = false;
+            bool       mfStarted     = false;
+
+            HMODULE hMfPlat      = nullptr;
+            HMODULE hMfReadWrite = nullptr;
+            HMODULE hShlwapi     = nullptr;
+
+            FnMFStartup                          pMFStartup                          = nullptr;
+            FnMFShutdown                         pMFShutdown                         = nullptr;
+            FnMFCreateMediaType                  pMFCreateMediaType                  = nullptr;
+            FnMFCreateMFByteStreamOnStream       pMFCreateMFByteStreamOnStream       = nullptr;
+            FnMFCreateSourceReaderFromURL        pMFCreateSourceReaderFromURL        = nullptr;
+            FnMFCreateSourceReaderFromByteStream pMFCreateSourceReaderFromByteStream = nullptr;
+            FnSHCreateMemStream                  pSHCreateMemStream                  = nullptr;
+
+            static MfRuntime& get()
+            {
+                static MfRuntime instance;
+                return instance;
+            }
+
+            bool acquire()
+            {
+                ensureThreadComInit();
+                std::lock_guard<std::mutex> lock (mutex);
+
+                if (! loadAttempted)
+                {
+                    loadAttempted = true;
+                    hMfPlat      = ::LoadLibraryW (L"mfplat.dll");
+                    hMfReadWrite = ::LoadLibraryW (L"mfreadwrite.dll");
+                    hShlwapi     = ::LoadLibraryW (L"shlwapi.dll");
+
+                    if (hMfPlat != nullptr && hMfReadWrite != nullptr)
+                    {
+                        pMFStartup                          = reinterpret_cast<FnMFStartup>                          (::GetProcAddress (hMfPlat,      "MFStartup"));
+                        pMFShutdown                         = reinterpret_cast<FnMFShutdown>                         (::GetProcAddress (hMfPlat,      "MFShutdown"));
+                        pMFCreateMediaType                  = reinterpret_cast<FnMFCreateMediaType>                  (::GetProcAddress (hMfPlat,      "MFCreateMediaType"));
+                        pMFCreateMFByteStreamOnStream       = reinterpret_cast<FnMFCreateMFByteStreamOnStream>       (::GetProcAddress (hMfPlat,      "MFCreateMFByteStreamOnStream"));
+                        pMFCreateSourceReaderFromURL        = reinterpret_cast<FnMFCreateSourceReaderFromURL>        (::GetProcAddress (hMfReadWrite, "MFCreateSourceReaderFromURL"));
+                        pMFCreateSourceReaderFromByteStream = reinterpret_cast<FnMFCreateSourceReaderFromByteStream> (::GetProcAddress (hMfReadWrite, "MFCreateSourceReaderFromByteStream"));
+                        if (hShlwapi != nullptr)
+                            pSHCreateMemStream = reinterpret_cast<FnSHCreateMemStream> (::GetProcAddress (hShlwapi, "SHCreateMemStream"));
+
+                        dllsReady = (pMFStartup != nullptr
+                                     && pMFShutdown != nullptr
+                                     && pMFCreateMediaType != nullptr
+                                     && pMFCreateSourceReaderFromURL != nullptr);
+                    }
+                }
+
+                if (! dllsReady)
+                    return false;
+
+                if (refCount == 0)
+                {
+                    const HRESULT hr = pMFStartup (MF_VERSION, MFSTARTUP_NOSOCKET);
+                    if (FAILED (hr))
+                        return false;
+                    mfStarted = true;
+                }
+
+                ++refCount;
+                return true;
+            }
+
+            void release() noexcept
+            {
+                std::lock_guard<std::mutex> lock (mutex);
+                if (refCount <= 0)
+                    return;
+                --refCount;
+                if (refCount == 0 && mfStarted && pMFShutdown != nullptr)
+                {
+                    pMFShutdown();
+                    mfStarted = false;
+                }
+            }
+        };
+
+        struct ScopedMfRef
+        {
+            bool active = false;
+
+            ScopedMfRef() = default;
+            ~ScopedMfRef() { reset(); }
+
+            ScopedMfRef (const ScopedMfRef&) = delete;
+            ScopedMfRef& operator= (const ScopedMfRef&) = delete;
+
+            ScopedMfRef (ScopedMfRef&& other) noexcept : active (other.active) { other.active = false; }
+            ScopedMfRef& operator= (ScopedMfRef&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    reset();
+                    active = other.active;
+                    other.active = false;
+                }
+                return *this;
+            }
+
+            bool acquire()
+            {
+                if (active)
+                    return true;
+                active = MfRuntime::get().acquire();
+                return active;
+            }
+
+            void reset() noexcept
+            {
+                if (active)
+                {
+                    MfRuntime::get().release();
+                    active = false;
+                }
+            }
+        };
+
+        juce::String readPropertyString (IPropertyStore* store, const PROPERTYKEY& key)
+        {
+            if (store == nullptr)
+                return {};
+
+            PROPVARIANT pv;
+            PropVariantInit (&pv);
+            juce::String out;
+
+            if (SUCCEEDED (store->GetValue (key, &pv)))
+            {
+                if (pv.vt == VT_LPWSTR && pv.pwszVal != nullptr)
+                {
+                    out = juce::String (pv.pwszVal).trim();
+                }
+                else if (pv.vt == (VT_VECTOR | VT_LPWSTR) && pv.calpwstr.pElems != nullptr)
+                {
+                    juce::StringArray parts;
+                    for (ULONG i = 0; i < pv.calpwstr.cElems; ++i)
+                    {
+                        if (pv.calpwstr.pElems[i] != nullptr)
+                        {
+                            const auto s = juce::String (pv.calpwstr.pElems[i]).trim();
+                            if (s.isNotEmpty())
+                                parts.add (s);
+                        }
+                    }
+                    out = parts.joinIntoString (", ");
+                }
+            }
+
+            ::PropVariantClear (&pv);
+            return out;
+        }
+
+        class MediaFoundationAudioFormatReader final : public juce::AudioFormatReader
+        {
+        public:
+            MediaFoundationAudioFormatReader (juce::InputStream* in,
+                                              ScopedMfRef&& mfRef,
+                                              IMFSourceReader* reader,
+                                              IMFByteStream* byteStream,
+                                              IStream* memStream)
+                : juce::AudioFormatReader (in, "Windows Media Foundation"),
+                  mfRef_ (std::move (mfRef)),
+                  srcReader_ (reader),
+                  byteStream_ (byteStream),
+                  memStream_ (memStream)
+            {
+                bitsPerSample = 32;
+                usesFloatingPointData = true;
+            }
+
+            ~MediaFoundationAudioFormatReader() override
+            {
+                const juce::ScopedLock sl (readLock_);
+                ensureThreadComInit();
+                safeRelease (srcReader_);
+                safeRelease (byteStream_);
+                safeRelease (memStream_);
+                mfRef_.reset();
+            }
+
+            bool initialiseAndProbe (juce::int64 knownFileSizeBytes)
+            {
+                const juce::ScopedLock sl (readLock_);
+                ensureThreadComInit();
+                if (srcReader_ == nullptr)
+                    return false;
+
+                auto& rt = MfRuntime::get();
+
+                if (FAILED (srcReader_->SetStreamSelection ((DWORD) MF_SOURCE_READER_ALL_STREAMS, FALSE)))
+                    return false;
+                if (FAILED (srcReader_->SetStreamSelection ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE)))
+                    return false;
+
+                // Optional: query native average bytes/sec for duration fallback on headerless streams (e.g. raw .aac ADTS)
+                UINT32 nativeAvgBytesPerSec = 0;
+                {
+                    IMFMediaType* nativeType = nullptr;
+                    if (SUCCEEDED (srcReader_->GetNativeMediaType ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &nativeType))
+                        && nativeType != nullptr)
+                    {
+                        nativeType->GetUINT32 (kMF_MT_AUDIO_AVG_BYTES_PER_SECOND, &nativeAvgBytesPerSec);
+                        safeRelease (nativeType);
+                    }
+                }
+
+                // Request uncompressed 32-bit IEEE float PCM (fallback to 16-bit integer PCM)
+                bool configured = false;
+                {
+                    IMFMediaType* partial = nullptr;
+                    if (SUCCEEDED (rt.pMFCreateMediaType (&partial)) && partial != nullptr)
+                    {
+                        partial->SetGUID (kMF_MT_MAJOR_TYPE, kMFMediaType_Audio);
+                        partial->SetGUID (kMF_MT_SUBTYPE, kMFAudioFormat_Float);
+                        if (SUCCEEDED (srcReader_->SetCurrentMediaType ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, partial)))
+                        {
+                            configured = true;
+                        }
+                        else
+                        {
+                            partial->SetGUID (kMF_MT_SUBTYPE, kMFAudioFormat_PCM);
+                            partial->SetUINT32 (kMF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                            if (SUCCEEDED (srcReader_->SetCurrentMediaType ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, partial)))
+                                configured = true;
+                        }
+                        safeRelease (partial);
+                    }
+                }
+
+                if (! configured)
+                    return false;
+
+                if (! refreshOutputMediaType (/*isInitial=*/true))
+                    return false;
+
+                // Extract container title / artist tags if available
+                {
+                    IPropertyStore* props = nullptr;
+                    if (SUCCEEDED (srcReader_->GetServiceForStream ((DWORD) MF_SOURCE_READER_MEDIASOURCE,
+                                                                    kMF_PROPERTY_HANDLER_SERVICE,
+                                                                    __uuidof (IPropertyStore),
+                                                                    reinterpret_cast<void**> (&props)))
+                        && props != nullptr)
+                    {
+                        const auto title = readPropertyString (props, kPKEY_Title);
+                        auto artist      = readPropertyString (props, kPKEY_Music_Artist);
+                        if (artist.isEmpty())
+                            artist = readPropertyString (props, kPKEY_Author);
+
+                        if (title.isNotEmpty())
+                            metadataValues.set ("title", title);
+                        if (artist.isNotEmpty())
+                            metadataValues.set ("artist", artist);
+
+                        safeRelease (props);
+                    }
+                }
+
+                // Query total duration via MF_PD_DURATION (100-nanosecond ticks)
+                {
+                    PROPVARIANT var;
+                    PropVariantInit (&var);
+                    if (SUCCEEDED (srcReader_->GetPresentationAttribute ((DWORD) MF_SOURCE_READER_MEDIASOURCE,
+                                                                         kMF_PD_DURATION,
+                                                                         &var)))
+                    {
+                        juce::int64 dur100ns = 0;
+                        if (var.vt == VT_UI8)      dur100ns = (juce::int64) var.uhVal.QuadPart;
+                        else if (var.vt == VT_I8)  dur100ns = (juce::int64) var.hVal.QuadPart;
+                        if (dur100ns > 0)
+                            lengthInSamples = (juce::int64) std::llround ((double) dur100ns * sampleRate / 10000000.0);
+                    }
+                    ::PropVariantClear (&var);
+                }
+
+                // Probe-decode the first packet right now:
+                // 1) Catches corrupt/fake/unplayable files immediately during createReaderFor()
+                // 2) Primes pendingInterleaved_ so readSamples(0, ...) has zero wasted work
+                juce::int64 firstTs100ns = 0;
+                if (! decodeNextPacket (&firstTs100ns) || availablePendingFrames() == 0)
+                    return false;
+
+                currentFramePos_ = 0;
+
+                if (lengthInSamples <= 0)
+                {
+                    if (knownFileSizeBytes > 0 && nativeAvgBytesPerSec > 0)
+                    {
+                        const double estSec = (double) knownFileSizeBytes / (double) nativeAvgBytesPerSec;
+                        lengthInSamples = juce::jmax ((juce::int64) availablePendingFrames(),
+                                                      (juce::int64) std::llround (estSec * sampleRate));
+                    }
+                    else
+                    {
+                        lengthInSamples = (juce::int64) availablePendingFrames();
+                    }
+                }
+
+                return (sampleRate > 0.0 && numChannels > 0 && lengthInSamples > 0);
+            }
+
+            bool readSamples (int* const* destChannels,
+                              int numDestChannels,
+                              int startOffsetInDestBuffer,
+                              juce::int64 startSampleInFile,
+                              int numSamples) override
+            {
+                const juce::ScopedLock sl (readLock_);
+                ensureThreadComInit();
+
+                if (destChannels == nullptr || numDestChannels <= 0 || numSamples <= 0)
+                    return true;
+
+                // Pre-clear destination region so EOF or out-of-range regions are always clean silence
+                for (int c = 0; c < numDestChannels; ++c)
+                    if (destChannels[c] != nullptr)
+                        std::memset (destChannels[c] + startOffsetInDestBuffer, 0, (size_t) numSamples * sizeof (float));
+
+                if (srcReader_ == nullptr || startSampleInFile < 0)
+                    return true;
+
+                if (lengthInSamples > 0 && startSampleInFile >= lengthInSamples)
+                    return true;
+
+                int destPos  = startOffsetInDestBuffer;
+                int toRead   = numSamples;
+                const int readerCh = (int) numChannels;
+
+                const juce::int64 delta = startSampleInFile - currentFramePos_;
+                const juce::int64 maxSmallSkip = (juce::int64) std::llround (sampleRate * 1.5);
+
+                if (delta < 0 || delta > maxSmallSkip)
+                {
+                    // Random seek (backward or large forward jump)
+                    pendingInterleaved_.clear();
+                    pendingReadFrame_ = 0;
+                    atEof_ = false;
+
+                    const juce::int64 target100ns = juce::jmax ((juce::int64) 0,
+                        (juce::int64) std::llround ((double) startSampleInFile * 10000000.0 / sampleRate));
+
+                    PROPVARIANT posVar;
+                    PropVariantInit (&posVar);
+                    posVar.vt = VT_I8;
+                    posVar.hVal.QuadPart = target100ns;
+                    const HRESULT hr = srcReader_->SetCurrentPosition (kGuidNull, posVar);
+                    ::PropVariantClear (&posVar);
+
+                    if (FAILED (hr))
+                    {
+                        atEof_ = true;
+                        return true;
+                    }
+
+                    juce::int64 packetTs100ns = target100ns;
+                    if (! decodeNextPacket (&packetTs100ns))
+                        return true;
+
+                    currentFramePos_ = juce::jmax ((juce::int64) 0,
+                        (juce::int64) std::llround ((double) packetTs100ns * sampleRate / 10000000.0));
+
+                    if (currentFramePos_ < startSampleInFile)
+                    {
+                        const juce::int64 skipCount = juce::jmin (startSampleInFile - currentFramePos_,
+                                                                  (juce::int64) std::llround (sampleRate * 10.0));
+                        discardFrames (skipCount);
+                    }
+                    else if (currentFramePos_ > startSampleInFile)
+                    {
+                        const juce::int64 gap = currentFramePos_ - startSampleInFile;
+                        if (gap >= (juce::int64) toRead)
+                            return true;
+                        destPos += (int) gap;
+                        toRead  -= (int) gap;
+                    }
+                }
+                else if (delta > 0)
+                {
+                    discardFrames (delta);
+                }
+
+                while (toRead > 0)
+                {
+                    size_t avail = availablePendingFrames();
+                    if (avail == 0)
+                    {
+                        if (atEof_ || ! decodeNextPacket (nullptr))
+                            break;
+                        avail = availablePendingFrames();
+                        if (avail == 0)
+                            break;
+                    }
+
+                    const int take = (int) juce::jmin ((size_t) toRead, avail);
+                    const float* src = pendingInterleaved_.data() + pendingReadFrame_ * (size_t) readerCh;
+
+                    for (int c = 0; c < numDestChannels && c < readerCh; ++c)
+                    {
+                        if (auto* dst = reinterpret_cast<float*> (destChannels[c]))
+                        {
+                            float* out = dst + destPos;
+                            for (int i = 0; i < take; ++i)
+                                out[i] = src[(size_t) i * (size_t) readerCh + (size_t) c];
+                        }
+                    }
+
+                    pendingReadFrame_ += (size_t) take;
+                    currentFramePos_  += (juce::int64) take;
+                    destPos           += take;
+                    toRead            -= take;
+                }
+
+                return true;
+            }
+
+        private:
+            size_t availablePendingFrames() const noexcept
+            {
+                if (numChannels == 0)
+                    return 0;
+                const size_t totalFrames = pendingInterleaved_.size() / (size_t) numChannels;
+                return (pendingReadFrame_ < totalFrames) ? (totalFrames - pendingReadFrame_) : 0;
+            }
+
+            void discardFrames (juce::int64 count)
+            {
+                while (count > 0)
+                {
+                    size_t avail = availablePendingFrames();
+                    if (avail == 0)
+                    {
+                        if (atEof_ || ! decodeNextPacket (nullptr))
+                            break;
+                        avail = availablePendingFrames();
+                        if (avail == 0)
+                            break;
+                    }
+
+                    const size_t take = (size_t) juce::jmin (count, (juce::int64) avail);
+                    pendingReadFrame_ += take;
+                    currentFramePos_  += (juce::int64) take;
+                    count             -= (juce::int64) take;
+                }
+            }
+
+            bool refreshOutputMediaType (bool isInitial)
+            {
+                IMFMediaType* actualType = nullptr;
+                if (FAILED (srcReader_->GetCurrentMediaType ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actualType))
+                    || actualType == nullptr)
+                    return false;
+
+                UINT32 sr   = 0;
+                UINT32 ch   = 0;
+                UINT32 bits = 0;
+                GUID subtype = kGuidNull;
+
+                const bool okSr   = SUCCEEDED (actualType->GetUINT32 (kMF_MT_AUDIO_SAMPLES_PER_SECOND, &sr));
+                const bool okCh   = SUCCEEDED (actualType->GetUINT32 (kMF_MT_AUDIO_NUM_CHANNELS, &ch));
+                const bool okBits = SUCCEEDED (actualType->GetUINT32 (kMF_MT_AUDIO_BITS_PER_SAMPLE, &bits));
+                const bool okSub  = SUCCEEDED (actualType->GetGUID (kMF_MT_SUBTYPE, &subtype));
+                safeRelease (actualType);
+
+                if (! okSr || ! okCh || ! okBits || ! okSub)
+                    return false;
+
+                if (sr < 8000 || sr > 384000 || ch < 1 || ch > 8)
+                    return false;
+
+                const bool isFloat = (std::memcmp (&subtype, &kMFAudioFormat_Float, sizeof (GUID)) == 0);
+                const bool isPcm   = (std::memcmp (&subtype, &kMFAudioFormat_PCM,   sizeof (GUID)) == 0);
+                if (! isFloat && ! isPcm)
+                    return false;
+                if (isFloat && bits != 32)
+                    return false;
+                if (isPcm && bits != 16 && bits != 24 && bits != 32)
+                    return false;
+
+                outputIsFloat_       = isFloat;
+                outputBitsPerSample_ = (int) bits;
+                outputChannels_      = (int) ch;
+
+                if (isInitial)
+                {
+                    sampleRate  = (double) sr;
+                    numChannels = ch;
+                }
+                return true;
+            }
+
+            bool decodeNextPacket (juce::int64* outTimestamp100ns)
+            {
+                pendingInterleaved_.clear();
+                pendingReadFrame_ = 0;
+
+                if (srcReader_ == nullptr || atEof_)
+                    return false;
+
+                for (int attempt = 0; attempt < 32; ++attempt)
+                {
+                    DWORD streamIdx = 0;
+                    DWORD flags     = 0;
+                    LONGLONG ts100ns = 0;
+                    IMFSample* sample = nullptr;
+
+                    const HRESULT hr = srcReader_->ReadSample ((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                                                               0, &streamIdx, &flags, &ts100ns, &sample);
+                    if (FAILED (hr))
+                    {
+                        safeRelease (sample);
+                        atEof_ = true;
+                        return false;
+                    }
+
+                    if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0)
+                        refreshOutputMediaType (/*isInitial=*/false);
+
+                    if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+                    {
+                        safeRelease (sample);
+                        atEof_ = true;
+                        return false;
+                    }
+
+                    if (sample == nullptr)
+                        continue; // stream tick or empty notification
+
+                    IMFMediaBuffer* mediaBuf = nullptr;
+                    const HRESULT bufHr = sample->ConvertToContiguousBuffer (&mediaBuf);
+                    safeRelease (sample);
+
+                    if (FAILED (bufHr) || mediaBuf == nullptr)
+                    {
+                        safeRelease (mediaBuf);
+                        continue;
+                    }
+
+                    BYTE* rawData = nullptr;
+                    DWORD curLen  = 0;
+                    const HRESULT lockHr = mediaBuf->Lock (&rawData, nullptr, &curLen);
+                    if (SUCCEEDED (lockHr) && rawData != nullptr && curLen > 0)
+                    {
+                        const int srcCh = juce::jmax (1, outputChannels_);
+                        const int dstCh = juce::jmax (1, (int) numChannels);
+                        const int bytesPerSample = juce::jmax (1, outputBitsPerSample_ / 8);
+                        const int bytesPerFrame  = srcCh * bytesPerSample;
+                        const size_t numFrames   = (size_t) (curLen / (DWORD) bytesPerFrame);
+
+                        if (numFrames > 0)
+                        {
+                            pendingInterleaved_.resize (numFrames * (size_t) dstCh, 0.0f);
+
+                            if (outputIsFloat_ && outputBitsPerSample_ == 32)
+                            {
+                                const auto* srcF = reinterpret_cast<const float*> (rawData);
+                                if (srcCh == dstCh)
+                                {
+                                    std::memcpy (pendingInterleaved_.data(), srcF, numFrames * (size_t) dstCh * sizeof (float));
+                                }
+                                else
+                                {
+                                    const int copyCh = juce::jmin (srcCh, dstCh);
+                                    for (size_t f = 0; f < numFrames; ++f)
+                                    {
+                                        for (int c = 0; c < copyCh; ++c)
+                                            pendingInterleaved_[f * (size_t) dstCh + (size_t) c] = srcF[f * (size_t) srcCh + (size_t) c];
+                                    }
+                                }
+                            }
+                            else if (! outputIsFloat_ && outputBitsPerSample_ == 16)
+                            {
+                                const auto* srcI16 = reinterpret_cast<const int16_t*> (rawData);
+                                const int copyCh = juce::jmin (srcCh, dstCh);
+                                constexpr float kScale16 = 1.0f / 32768.0f;
+                                for (size_t f = 0; f < numFrames; ++f)
+                                {
+                                    for (int c = 0; c < copyCh; ++c)
+                                        pendingInterleaved_[f * (size_t) dstCh + (size_t) c] = (float) srcI16[f * (size_t) srcCh + (size_t) c] * kScale16;
+                                }
+                            }
+                            else if (! outputIsFloat_ && outputBitsPerSample_ == 24)
+                            {
+                                const int copyCh = juce::jmin (srcCh, dstCh);
+                                constexpr float kScale24 = 1.0f / 8388608.0f;
+                                for (size_t f = 0; f < numFrames; ++f)
+                                {
+                                    for (int c = 0; c < copyCh; ++c)
+                                    {
+                                        const BYTE* p = rawData + (f * (size_t) srcCh + (size_t) c) * 3u;
+                                        int32_t v = ((int32_t) p[0]) | ((int32_t) p[1] << 8) | ((int32_t) p[2] << 16);
+                                        if ((v & 0x00800000) != 0)
+                                            v |= ~0x00FFFFFF;
+                                        pendingInterleaved_[f * (size_t) dstCh + (size_t) c] = (float) v * kScale24;
+                                    }
+                                }
+                            }
+                            else if (! outputIsFloat_ && outputBitsPerSample_ == 32)
+                            {
+                                const auto* srcI32 = reinterpret_cast<const int32_t*> (rawData);
+                                const int copyCh = juce::jmin (srcCh, dstCh);
+                                constexpr float kScale32 = 1.0f / 2147483648.0f;
+                                for (size_t f = 0; f < numFrames; ++f)
+                                {
+                                    for (int c = 0; c < copyCh; ++c)
+                                        pendingInterleaved_[f * (size_t) dstCh + (size_t) c] = (float) srcI32[f * (size_t) srcCh + (size_t) c] * kScale32;
+                                }
+                            }
+
+                            mediaBuf->Unlock();
+                            safeRelease (mediaBuf);
+                            if (outTimestamp100ns != nullptr)
+                                *outTimestamp100ns = (juce::int64) ts100ns;
+                            return true;
+                        }
+                    }
+
+                    if (SUCCEEDED (lockHr))
+                        mediaBuf->Unlock();
+                    safeRelease (mediaBuf);
+                }
+
+                atEof_ = true;
+                return false;
+            }
+
+            juce::CriticalSection readLock_;
+            ScopedMfRef           mfRef_;
+            IMFSourceReader*      srcReader_  = nullptr;
+            IMFByteStream*        byteStream_ = nullptr;
+            IStream*              memStream_  = nullptr;
+
+            bool                  outputIsFloat_       = true;
+            int                   outputBitsPerSample_ = 32;
+            int                   outputChannels_      = 2;
+            std::vector<float>    pendingInterleaved_;
+            size_t                pendingReadFrame_    = 0;
+            juce::int64           currentFramePos_     = 0;
+            bool                  atEof_               = false;
+        };
+
+        class MediaFoundationAudioFormat final : public juce::AudioFormat
+        {
+        public:
+            MediaFoundationAudioFormat()
+                : juce::AudioFormat ("Windows Media Foundation",
+                                     juce::StringArray { ".m4a", ".aac", ".mp4", ".wma", ".alac",
+                                                         ".opus", ".webm", ".mka", ".3gp", ".amr",
+                                                         ".ac3", ".asf", ".m4b", ".m4r" })
+            {
+                mfRef_.acquire();
+            }
+
+            ~MediaFoundationAudioFormat() override
+            {
+                mfRef_.reset();
+            }
+
+            juce::Array<int> getPossibleSampleRates() override
+            {
+                return { 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 192000 };
+            }
+
+            juce::Array<int> getPossibleBitDepths() override
+            {
+                return { 16, 24, 32 };
+            }
+
+            bool canDoStereo() override   { return true; }
+            bool canDoMono() override     { return true; }
+            bool isCompressed() override  { return true; }
+
+            juce::AudioFormatReader* createReaderFor (juce::InputStream* sourceStream,
+                                                      bool deleteStreamIfOpeningFails) override
+            {
+                auto failCleanup = [&]() -> juce::AudioFormatReader*
+                {
+                    if (deleteStreamIfOpeningFails)
+                        delete sourceStream;
+                    return nullptr;
+                };
+
+                if (sourceStream == nullptr)
+                    return nullptr;
+
+                ScopedMfRef readerMfRef;
+                if (! readerMfRef.acquire())
+                    return failCleanup();
+
+                auto& rt = MfRuntime::get();
+                IMFSourceReader* srcReader  = nullptr;
+                IMFByteStream*   byteStream = nullptr;
+                IStream*         memStream  = nullptr;
+                juce::int64      knownSize  = 0;
+                juce::String     originName;
+
+                if (auto* fileStream = dynamic_cast<juce::FileInputStream*> (sourceStream))
+                {
+                    const auto file = fileStream->getFile();
+                    if (file.existsAsFile())
+                    {
+                        knownSize  = file.getSize();
+                        originName = file.getFileName();
+                        const HRESULT urlHr = rt.pMFCreateSourceReaderFromURL (file.getFullPathName().toWideCharPointer(),
+                                                                               nullptr,
+                                                                               &srcReader);
+                        if (FAILED (urlHr))
+                            safeRelease (srcReader);
+                    }
+                }
+
+                // Fallback for non-FileInputStream inputs OR file paths rejected by MFCreateSourceReaderFromURL (e.g. '#'/'%')
+                if (srcReader == nullptr
+                    && rt.pSHCreateMemStream != nullptr
+                    && rt.pMFCreateMFByteStreamOnStream != nullptr
+                    && rt.pMFCreateSourceReaderFromByteStream != nullptr)
+                {
+                    const juce::int64 savedPos = sourceStream->getPosition();
+                    sourceStream->setPosition (0);
+                    juce::MemoryBlock data;
+                    const juce::int64 totalLen = sourceStream->getTotalLength();
+                    if (totalLen <= 0 || (size_t) totalLen <= kMaxInMemoryStreamBytes)
+                    {
+                        char chunk[16384];
+                        while (! sourceStream->isExhausted() && data.getSize() < kMaxInMemoryStreamBytes)
+                        {
+                            const int n = sourceStream->read (chunk, (int) sizeof (chunk));
+                            if (n <= 0)
+                                break;
+                            data.append (chunk, (size_t) n);
+                        }
+                    }
+                    sourceStream->setPosition (savedPos);
+
+                    if (data.getSize() > 0 && data.getSize() <= (size_t) UINT_MAX)
+                    {
+                        knownSize = (juce::int64) data.getSize();
+                        memStream = rt.pSHCreateMemStream (static_cast<const BYTE*> (data.getData()),
+                                                           (UINT) data.getSize());
+                        if (memStream != nullptr
+                            && SUCCEEDED (rt.pMFCreateMFByteStreamOnStream (memStream, &byteStream))
+                            && byteStream != nullptr)
+                        {
+                            if (originName.isNotEmpty())
+                            {
+                                IMFAttributes* attrs = nullptr;
+                                if (SUCCEEDED (byteStream->QueryInterface (__uuidof (IMFAttributes),
+                                                                           reinterpret_cast<void**> (&attrs)))
+                                    && attrs != nullptr)
+                                {
+                                    attrs->SetString (kMF_BYTESTREAM_ORIGIN_NAME, originName.toWideCharPointer());
+                                    safeRelease (attrs);
+                                }
+                            }
+
+                            if (FAILED (rt.pMFCreateSourceReaderFromByteStream (byteStream, nullptr, &srcReader)))
+                                safeRelease (srcReader);
+                        }
+                    }
+                }
+
+                if (srcReader == nullptr)
+                {
+                    safeRelease (byteStream);
+                    safeRelease (memStream);
+                    return failCleanup();
+                }
+
+                // Ownership of sourceStream moves to reader only if initialiseAndProbe succeeds
+                auto reader = std::make_unique<MediaFoundationAudioFormatReader> (
+                    sourceStream, std::move (readerMfRef), srcReader, byteStream, memStream);
+                if (! reader->initialiseAndProbe (knownSize))
+                {
+                    if (! deleteStreamIfOpeningFails)
+                        reader->input = nullptr; // prevent ~AudioFormatReader from deleting caller's stream
+                    return nullptr;
+                }
+
+                return reader.release();
+            }
+
+            std::unique_ptr<juce::AudioFormatWriter> createWriterFor (std::unique_ptr<juce::OutputStream>&,
+                                                                      const juce::AudioFormatWriterOptions&) override
+            {
+                return nullptr;
+            }
+
+        private:
+            ScopedMfRef mfRef_;
+        };
+    } // namespace mf_detail
+#endif
 }
 
 // ============================================================================
@@ -452,7 +1350,7 @@ private:
 
     std::atomic<float>    volume_    { 0.85f };
     std::atomic<float>    balance_   { 0.0f };
-    std::atomic<bool>     eqEnabled_ { false };
+    std::atomic<bool>     eqEnabled_ { true };
     std::atomic<float>    preampDb_  { 0.0f };
     std::array<std::atomic<float>, kEqBandCount> bandGainsDb_;
     std::atomic<uint32_t> eqGen_     { 1 };
@@ -517,12 +1415,18 @@ private:
 WinampAudioEngine::WinampAudioEngine()
 {
     formatManager_.registerBasicFormats();
+   #if JUCE_WINDOWS
+    // Register AFTER basic formats so WAV/AIFF/FLAC/OGG/MP3 keep JUCE's fast built-in readers
+    // while M4A (AAC & ALAC), AAC, MP4, WMA, Opus, WebM, MKA, 3GP, AMR, AC3, ASF decode via MF.
+    formatManager_.registerFormat (new mf_detail::MediaFoundationAudioFormat(), false);
+   #endif
     readAheadThread_.startThread (juce::Thread::Priority::normal);
 
     radioSource_.onMetadataChanged = [this] { handleRadioMetadataChanged(); };
 
     muxSource_        = std::make_unique<MuxInputSource> (transportSource_, radioSource_);
     processingSource_ = std::make_unique<ProcessingSource> (*muxSource_);
+    processingSource_->setEqEnabled (eqEnabled_);
     sourcePlayer_.setSource (processingSource_.get());
 
     // Precompute Hann window for the classic 512-pt mini spectrum visualizer
@@ -563,7 +1467,11 @@ bool WinampAudioEngine::isSupportedAudioFile (const juce::File& f)
     return ext == ".mp3" || ext == ".wav" || ext == ".flac"
         || ext == ".ogg" || ext == ".oga" || ext == ".aif"
         || ext == ".aiff" || ext == ".m4a" || ext == ".aac"
-        || ext == ".wma" || ext == ".caf";
+        || ext == ".mp4" || ext == ".wma" || ext == ".alac"
+        || ext == ".opus" || ext == ".webm" || ext == ".mka"
+        || ext == ".3gp" || ext == ".amr" || ext == ".ac3"
+        || ext == ".caf" || ext == ".asf" || ext == ".m4b"
+        || ext == ".m4r";
 }
 
 bool WinampAudioEngine::isPlaylistFile (const juce::File& f)
@@ -575,9 +1483,193 @@ bool WinampAudioEngine::isPlaylistFile (const juce::File& f)
     return ext == ".m3u" || ext == ".m3u8" || ext == ".pls";
 }
 
+bool WinampAudioEngine::isLikelyAudioOrPlaylistFile (const juce::File& file)
+{
+    if (file == juce::File() || file.isDirectory())
+        return false;
+
+    const auto ext = file.getFileExtension().toLowerCase();
+    if (ext.isEmpty())
+        return false;
+
+    if (ext == ".mp3" || ext == ".wav" || ext == ".flac"
+        || ext == ".ogg" || ext == ".oga" || ext == ".aif"
+        || ext == ".aiff" || ext == ".m4a" || ext == ".aac"
+        || ext == ".mp4" || ext == ".wma" || ext == ".alac"
+        || ext == ".opus" || ext == ".webm" || ext == ".mka"
+        || ext == ".3gp" || ext == ".amr" || ext == ".ac3"
+        || ext == ".caf" || ext == ".asf" || ext == ".m4b"
+        || ext == ".m4r"
+        || ext == ".m3u" || ext == ".m3u8" || ext == ".pls")
+        return true;
+
+    // Known unsupported/exotic audio extensions so drag-and-drop triggers a friendly
+    // "Unsupported audio format" notice instead of silently doing nothing.
+    return ext == ".ape" || ext == ".wv" || ext == ".dsf" || ext == ".dff"
+        || ext == ".tak" || ext == ".tta" || ext == ".mpc" || ext == ".mp+"
+        || ext == ".mid" || ext == ".midi" || ext == ".ra" || ext == ".rm"
+        || ext == ".shn" || ext == ".spx" || ext == ".ofr" || ext == ".ofs"
+        || ext == ".au"  || ext == ".snd" || ext == ".mod" || ext == ".xm"
+        || ext == ".it"  || ext == ".s3m" || ext == ".m4p";
+}
+
 juce::String WinampAudioEngine::getAudioWildcardPattern()
 {
-    return "*.mp3;*.wav;*.flac;*.ogg;*.oga;*.aif;*.aiff;*.m4a;*.aac;*.wma;*.m3u;*.m3u8;*.pls";
+    return "*.mp3;*.wav;*.flac;*.ogg;*.oga;*.aif;*.aiff;*.m4a;*.aac;*.mp4;*.wma;*.alac;*.opus;*.webm;*.mka;*.3gp;*.amr;*.ac3;*.caf;*.asf;*.m3u;*.m3u8;*.pls";
+}
+
+juce::String WinampAudioEngine::getAudioFileWildcard()
+{
+    return getAudioWildcardPattern();
+}
+
+bool WinampAudioEngine::canDecodeAudioFile (const juce::File& file) const
+{
+    TrackEntry unused;
+    return tryProbeAudioFile (file, unused);
+}
+
+std::unique_ptr<juce::AudioFormatReader> WinampAudioEngine::createAudioReader (const juce::File& file) const
+{
+    if (! file.existsAsFile() || file.getSize() <= 0)
+        return nullptr;
+    auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (file));
+    if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 0)
+        return nullptr;
+    return reader;
+}
+
+juce::File WinampAudioEngine::findBundledDemoMp3()
+{
+    auto tryDir = [] (const juce::File& root) -> juce::File
+    {
+        if (root == juce::File())
+            return {};
+        const auto candidate = root.getChildFile ("assets")
+                                   .getChildFile ("winamp_demo")
+                                   .getChildFile (kBundledDemoMp3FileName);
+        return candidate.existsAsFile() ? candidate : juce::File {};
+    };
+
+    const auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    const auto exeDir  = exeFile.getParentDirectory();
+
+    // 1. Standard Windows install & dev build: <exeDir>/assets/winamp_demo/<demo>.mp3
+    if (auto f = tryDir (exeDir); f.existsAsFile())
+        return f;
+
+    // 2. macOS app bundle: <App>.app/Contents/Resources/assets/winamp_demo/<demo>.mp3
+    if (auto f = tryDir (exeDir.getParentDirectory().getChildFile ("Resources")); f.existsAsFile())
+        return f;
+
+    // 3. User AppData override / cache: <appData>/Y2Kmeter/winamp_demo/<demo>.mp3
+    {
+        auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        appData = appData.getChildFile ("Application Support");
+       #endif
+        const auto appCandidate = appData.getChildFile ("Y2Kmeter")
+                                         .getChildFile ("winamp_demo")
+                                         .getChildFile (kBundledDemoMp3FileName);
+        if (appCandidate.existsAsFile())
+            return appCandidate;
+    }
+
+    // 4. Dev walk-up from executable directory (e.g. build/pr-verify/... -> repo root)
+    {
+        juce::File dir = exeDir;
+        for (int depth = 0; depth < 6; ++depth)
+        {
+            const auto parent = dir.getParentDirectory();
+            if (parent == dir || parent == juce::File())
+                break;
+            dir = parent;
+            if (auto f = tryDir (dir); f.existsAsFile())
+                return f;
+        }
+    }
+
+    // 5. Dev walk-up from current working directory
+    {
+        juce::File dir = juce::File::getCurrentWorkingDirectory();
+        for (int depth = 0; depth < 4; ++depth)
+        {
+            if (auto f = tryDir (dir); f.existsAsFile())
+                return f;
+            const auto parent = dir.getParentDirectory();
+            if (parent == dir || parent == juce::File())
+                break;
+            dir = parent;
+        }
+    }
+
+    return {};
+}
+
+TrackEntry WinampAudioEngine::makeDefaultRadioEntry()
+{
+    TrackEntry e;
+    e.streamUrl    = "https://vaporwave.stream.laut.fm/vaporwave";
+    e.displayTitle = "Laut.fm Vaporwave";
+    e.durationSec  = 0.0;
+    e.sampleRateHz = 44100;
+    e.bitrateKbps  = 128;
+    e.numChannels  = 2;
+    return e;
+}
+
+void WinampAudioEngine::populateDefaultStarterPlaylist (const juce::Array<juce::File>& prependAudioFiles,
+                                                        AddFilesResult* outPrependResult)
+{
+    clearPlaylist();
+
+    AddFilesResult prependRes;
+    if (! prependAudioFiles.isEmpty())
+        prependRes = addFilesChecked (prependAudioFiles);
+    if (outPrependResult != nullptr)
+        *outPrependResult = prependRes;
+
+    const auto demoMp3 = findBundledDemoMp3();
+    if (demoMp3.existsAsFile())
+    {
+        bool alreadyPresent = false;
+        for (const auto& existing : playlist_)
+        {
+            if (! existing.isStream() && existing.file == demoMp3)
+            {
+                alreadyPresent = true;
+                break;
+            }
+        }
+        if (! alreadyPresent)
+        {
+            TrackEntry demoEntry;
+            if (tryProbeAudioFile (demoMp3, demoEntry))
+                playlist_.push_back (std::move (demoEntry));
+            else
+                playlist_.push_back (probeFileMetadata (demoMp3));
+        }
+    }
+
+    const auto defaultRadio = makeDefaultRadioEntry();
+    bool radioPresent = false;
+    for (const auto& existing : playlist_)
+    {
+        if (existing.isStream() && existing.streamUrl.equalsIgnoreCase (defaultRadio.streamUrl))
+        {
+            radioPresent = true;
+            break;
+        }
+    }
+    if (! radioPresent)
+        playlist_.push_back (defaultRadio);
+
+    if (! playlist_.empty())
+        currentIndex_ = 0;
+
+    setEqEnabled (true);
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
 }
 
 bool WinampAudioEngine::ensureAudioDeviceOpen()
@@ -600,28 +1692,38 @@ bool WinampAudioEngine::ensureAudioDeviceOpen()
     return true;
 }
 
-TrackEntry WinampAudioEngine::probeFileMetadata (const juce::File& f)
+bool WinampAudioEngine::tryProbeAudioFile (const juce::File& f, TrackEntry& outEntry) const
+{
+    if (! f.existsAsFile() || f.getSize() <= 0)
+        return false;
+
+    auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (f));
+    if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 0)
+        return false;
+
+    TrackEntry e;
+    e.file         = f;
+    e.sampleRateHz = (int) std::llround (reader->sampleRate);
+    e.numChannels  = (int) reader->numChannels;
+    e.durationSec  = (double) reader->lengthInSamples / reader->sampleRate;
+    if (e.durationSec > 0.1)
+    {
+        const double bits = (double) f.getSize() * 8.0;
+        e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
+    }
+    e.displayTitle = cleanDisplayName (f, reader->metadataValues);
+    outEntry = std::move (e);
+    return true;
+}
+
+TrackEntry WinampAudioEngine::probeFileMetadata (const juce::File& f) const
 {
     TrackEntry e;
+    if (tryProbeAudioFile (f, e))
+        return e;
+
     e.file = f;
     e.displayTitle = f.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
-
-    if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (f)))
-    {
-        e.sampleRateHz = (int) std::llround (reader->sampleRate);
-        e.numChannels  = (int) reader->numChannels;
-        if (reader->sampleRate > 0.0 && reader->lengthInSamples > 0)
-        {
-            e.durationSec = (double) reader->lengthInSamples / reader->sampleRate;
-            if (e.durationSec > 0.1)
-            {
-                const double bits = (double) f.getSize() * 8.0;
-                e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
-            }
-        }
-        e.displayTitle = cleanDisplayName (f, reader->metadataValues);
-    }
-
     return e;
 }
 
@@ -637,35 +1739,105 @@ const TrackEntry* WinampAudioEngine::getCurrentTrack() const noexcept
     return getTrack (currentIndex_);
 }
 
-int WinampAudioEngine::addFiles (const juce::Array<juce::File>& filesOrDirs)
+WinampAudioEngine::AddFilesResult WinampAudioEngine::addFilesChecked (const juce::Array<juce::File>& filesOrDirs)
 {
-    const int beforeCount = (int) playlist_.size();
-    juce::Array<juce::File> expanded;
+    AddFilesResult result;
+
+    auto appendEntry = [&] (TrackEntry&& te)
+    {
+        if (result.firstAddedIndex < 0)
+            result.firstAddedIndex = (int) playlist_.size();
+        playlist_.push_back (std::move (te));
+        ++result.addedCount;
+    };
+
+    auto recordUnsupported = [&] (const juce::File& f)
+    {
+        const auto label = f.getFileName().isNotEmpty() ? f.getFileName() : f.getFullPathName();
+        if (label.isNotEmpty())
+            result.unsupportedFiles.addIfNotAlreadyThere (label);
+    };
+
     for (const auto& f : filesOrDirs)
     {
         if (isPlaylistFile (f))
         {
-            loadPlaylistFile (f);
+            const auto text    = f.loadFileAsString();
+            const auto baseDir = f.getParentDirectory();
+            const auto ext     = f.getFileExtension().toLowerCase();
+            const auto items   = (ext == ".pls")
+                                     ? parsePlsPlaylistEntries (text, baseDir)
+                                     : parseM3uPlaylistEntries (text, baseDir);
+            for (const auto& item : items)
+            {
+                if (item.isStream)
+                {
+                    TrackEntry te;
+                    te.streamUrl    = item.target;
+                    te.displayTitle = item.title.isNotEmpty() ? item.title : makeDisplayTitleFromUrl (item.target);
+                    te.durationSec  = 0.0;
+                    te.sampleRateHz = 44100;
+                    te.numChannels  = 2;
+                    appendEntry (std::move (te));
+                }
+                else
+                {
+                    juce::File af (item.target);
+                    if (! af.existsAsFile())
+                        continue;
+
+                    TrackEntry te;
+                    if (tryProbeAudioFile (af, te))
+                    {
+                        if (item.title.isNotEmpty()
+                            && te.displayTitle == af.getFileNameWithoutExtension().replaceCharacter ('_', ' '))
+                            te.displayTitle = item.title;
+                        appendEntry (std::move (te));
+                    }
+                    else
+                    {
+                        recordUnsupported (af);
+                    }
+                }
+            }
             continue;
         }
-        collectAudioFilesRecursive (f, expanded, 4);
+
+        if (f.isDirectory())
+        {
+            juce::Array<juce::File> expanded;
+            collectAudioFilesRecursive (f, expanded, 4);
+            for (const auto& af : expanded)
+            {
+                TrackEntry te;
+                if (tryProbeAudioFile (af, te))
+                    appendEntry (std::move (te));
+                else
+                    recordUnsupported (af);
+            }
+            continue;
+        }
+
+        TrackEntry te;
+        if (tryProbeAudioFile (f, te))
+            appendEntry (std::move (te));
+        else
+            recordUnsupported (f);
     }
 
-    int directAdded = 0;
-    for (const auto& af : expanded)
-    {
-        playlist_.push_back (probeFileMetadata (af));
-        ++directAdded;
-    }
-
-    if (directAdded > 0)
+    if (result.addedCount > 0)
     {
         if (currentIndex_ < 0 && ! playlist_.empty())
             currentIndex_ = 0;
         rebuildShuffleOrder (currentIndex_);
         notifyChanged();
     }
-    return juce::jmax (0, (int) playlist_.size() - beforeCount);
+    return result;
+}
+
+int WinampAudioEngine::addFiles (const juce::Array<juce::File>& filesOrDirs)
+{
+    return addFilesChecked (filesOrDirs).addedCount;
 }
 
 int WinampAudioEngine::addStreamUrl (const juce::String& url, const juce::String& title)
@@ -764,9 +1936,19 @@ void WinampAudioEngine::replacePlaylist (const std::vector<TrackEntry>& entries)
     notifyChanged();
 }
 
-std::vector<TrackEntry> WinampAudioEngine::scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs)
+std::vector<TrackEntry> WinampAudioEngine::scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs,
+                                                                           juce::StringArray* outUnsupportedFiles)
 {
     std::vector<TrackEntry> out;
+    auto recordUnsupported = [&] (const juce::File& f)
+    {
+        if (outUnsupportedFiles == nullptr)
+            return;
+        const auto label = f.getFileName().isNotEmpty() ? f.getFileName() : f.getFullPathName();
+        if (label.isNotEmpty())
+            outUnsupportedFiles->addIfNotAlreadyThere (label);
+    };
+
     for (const auto& f : filesOrDirs)
     {
         if (isPlaylistFile (f) && f.existsAsFile())
@@ -791,22 +1973,45 @@ std::vector<TrackEntry> WinampAudioEngine::scanFilesAndPlaylistsToEntries (const
                 else
                 {
                     juce::File af (item.target);
-                    if (isSupportedAudioFile (af))
+                    if (! af.existsAsFile())
+                        continue;
+
+                    TrackEntry te;
+                    if (tryProbeAudioFile (af, te))
                     {
-                        auto te = probeFileMetadata (af);
                         if (item.title.isNotEmpty() && te.displayTitle == af.getFileNameWithoutExtension().replaceCharacter ('_', ' '))
                             te.displayTitle = item.title;
                         out.push_back (std::move (te));
+                    }
+                    else
+                    {
+                        recordUnsupported (af);
                     }
                 }
             }
             continue;
         }
 
-        juce::Array<juce::File> expanded;
-        collectAudioFilesRecursive (f, expanded, 4);
-        for (const auto& af : expanded)
-            out.push_back (probeFileMetadata (af));
+        if (f.isDirectory())
+        {
+            juce::Array<juce::File> expanded;
+            collectAudioFilesRecursive (f, expanded, 4);
+            for (const auto& af : expanded)
+            {
+                TrackEntry te;
+                if (tryProbeAudioFile (af, te))
+                    out.push_back (std::move (te));
+                else
+                    recordUnsupported (af);
+            }
+            continue;
+        }
+
+        TrackEntry te;
+        if (tryProbeAudioFile (f, te))
+            out.push_back (std::move (te));
+        else
+            recordUnsupported (f);
     }
     return out;
 }
@@ -1114,9 +2319,9 @@ bool WinampAudioEngine::loadPlaylistFile (const juce::File& file)
         else
         {
             juce::File af (item.target);
-            if (isSupportedAudioFile (af))
+            TrackEntry te;
+            if (tryProbeAudioFile (af, te))
             {
-                auto te = probeFileMetadata (af);
                 if (item.title.isNotEmpty() && te.displayTitle == af.getFileNameWithoutExtension().replaceCharacter ('_', ' '))
                     te.displayTitle = item.title;
                 playlist_.push_back (std::move (te));
@@ -1232,17 +2437,44 @@ bool WinampAudioEngine::selectAndPlay (int index)
     if (index < 0 || index >= (int) playlist_.size())
         return false;
 
-    if (! ensureAudioDeviceOpen())
+    const bool isLocalTrack = ! playlist_[(size_t) index].isStream();
+    if (isLocalTrack)
     {
-        notifyChanged();
-        return false;
+        if (! loadTrackAtIndex (index))
+        {
+            const auto& failedEntry = playlist_[(size_t) index];
+            const auto label = failedEntry.file.getFileName().isNotEmpty()
+                                   ? failedEntry.file.getFileName()
+                                   : failedEntry.displayTitle;
+            notifyChanged();
+            if (onUnsupportedFile)
+                onUnsupportedFile (label);
+            return false;
+        }
+
+        if (! ensureAudioDeviceOpen())
+        {
+            notifyChanged();
+            return false;
+        }
+    }
+    else
+    {
+        if (! ensureAudioDeviceOpen())
+        {
+            notifyChanged();
+            return false;
+        }
+
+        if (! loadTrackAtIndex (index))
+        {
+            notifyChanged();
+            return false;
+        }
     }
 
-    if (! loadTrackAtIndex (index))
-    {
-        notifyChanged();
-        return false;
-    }
+    // Apply per-track EQ AUTO preset memory when switching tracks
+    applyAutoEqForCurrentTrack();
 
     // Sync shuffle cursor
     for (int i = 0; i < (int) shuffleOrder_.size(); ++i)
@@ -1609,19 +2841,38 @@ void WinampAudioEngine::setRepeat (bool enabled)
 
 void WinampAudioEngine::setEqEnabled (bool enabled) noexcept
 {
+    eqEnabled_ = enabled;
     if (processingSource_ != nullptr)
         processingSource_->setEqEnabled (enabled);
 }
 
 bool WinampAudioEngine::isEqEnabled() const noexcept
 {
-    return processingSource_ != nullptr && processingSource_->isEqEnabled();
+    return processingSource_ != nullptr ? processingSource_->isEqEnabled() : eqEnabled_;
+}
+
+void WinampAudioEngine::setEqAuto (bool enabled)
+{
+    if (eqAuto_ == enabled)
+        return;
+
+    eqAuto_ = enabled;
+    if (eqAuto_)
+    {
+        const auto key = getCurrentTrackEqKey();
+        if (key.isNotEmpty() && eqTrackPresets_.find (key) != eqTrackPresets_.end())
+            applyAutoEqForCurrentTrack();
+        else
+            eqDefaultCurve_ = getCurrentEqCurve();
+    }
+    notifyChanged();
 }
 
 void WinampAudioEngine::setPreampDb (float db) noexcept
 {
     if (processingSource_ != nullptr)
         processingSource_->setPreampDb (db);
+    recordCurrentEqChange();
 }
 
 float WinampAudioEngine::getPreampDb() const noexcept
@@ -1633,6 +2884,7 @@ void WinampAudioEngine::setEqBandDb (int bandIndex, float db) noexcept
 {
     if (processingSource_ != nullptr)
         processingSource_->setBandDb (bandIndex, db);
+    recordCurrentEqChange();
 }
 
 float WinampAudioEngine::getEqBandDb (int bandIndex) const noexcept
@@ -1650,16 +2902,272 @@ std::array<float, kEqBandCount> WinampAudioEngine::getAllEqBandsDb() const noexc
 
 void WinampAudioEngine::applyEqPreset (const EqPreset& preset) noexcept
 {
-    setPreampDb (preset.preampDb);
-    for (int i = 0; i < kEqBandCount; ++i)
-        setEqBandDb (i, preset.bandsDb[(size_t) i]);
+    {
+        const juce::ScopedValueSetter<bool> guard (applyingAutoEq_, true);
+        if (processingSource_ != nullptr)
+        {
+            processingSource_->setPreampDb (preset.preampDb);
+            for (int i = 0; i < kEqBandCount; ++i)
+                processingSource_->setBandDb (i, preset.bandsDb[(size_t) i]);
+        }
+    }
+    recordCurrentEqChange();
 }
 
 void WinampAudioEngine::resetEqFlat() noexcept
 {
-    setPreampDb (0.0f);
+    {
+        const juce::ScopedValueSetter<bool> guard (applyingAutoEq_, true);
+        if (processingSource_ != nullptr)
+        {
+            processingSource_->setPreampDb (0.0f);
+            for (int i = 0; i < kEqBandCount; ++i)
+                processingSource_->setBandDb (i, 0.0f);
+        }
+    }
+    recordCurrentEqChange();
+}
+
+juce::String WinampAudioEngine::getTrackEqKey (const TrackEntry& track)
+{
+    if (track.isStream())
+        return track.streamUrl.trim();
+    if (track.file != juce::File())
+    {
+       #if JUCE_WINDOWS
+        return track.file.getFullPathName().trim().toLowerCase();
+       #else
+        return track.file.getFullPathName().trim();
+       #endif
+    }
+    return {};
+}
+
+juce::String WinampAudioEngine::getCurrentTrackEqKey() const
+{
+    if (const auto* tr = getCurrentTrack())
+        return getTrackEqKey (*tr);
+    return {};
+}
+
+WinampAudioEngine::EqCurve WinampAudioEngine::getCurrentEqCurve() const noexcept
+{
+    EqCurve curve {};
+    curve[0] = getPreampDb();
     for (int i = 0; i < kEqBandCount; ++i)
-        setEqBandDb (i, 0.0f);
+        curve[(size_t) (i + 1)] = getEqBandDb (i);
+    return curve;
+}
+
+bool WinampAudioEngine::hasSavedEqPresetForTrack (const juce::String& trackKey) const
+{
+    if (trackKey.isEmpty())
+        return false;
+    return eqTrackPresets_.find (trackKey) != eqTrackPresets_.end();
+}
+
+void WinampAudioEngine::clearEqTrackPresets()
+{
+    eqTrackPresets_.clear();
+    eqTrackPresetOrder_.clear();
+    eqDefaultCurve_.fill (0.0f);
+}
+
+void WinampAudioEngine::applyEqCurveRaw (const EqCurve& curve) noexcept
+{
+    if (processingSource_ == nullptr)
+        return;
+    processingSource_->setPreampDb (clampEqDb (curve[0]));
+    for (int i = 0; i < kEqBandCount; ++i)
+        processingSource_->setBandDb (i, clampEqDb (curve[(size_t) (i + 1)]));
+}
+
+void WinampAudioEngine::upsertTrackEqPreset (const juce::String& key, const EqCurve& curve)
+{
+    if (key.isEmpty())
+        return;
+
+    EqCurve clamped {};
+    for (size_t i = 0; i < clamped.size(); ++i)
+        clamped[i] = clampEqDb (curve[i]);
+
+    eqTrackPresets_[key] = clamped;
+    eqTrackPresetOrder_.erase (std::remove (eqTrackPresetOrder_.begin(), eqTrackPresetOrder_.end(), key),
+                               eqTrackPresetOrder_.end());
+    eqTrackPresetOrder_.push_back (key);
+
+    while ((int) eqTrackPresets_.size() > kMaxEqTrackPresets && ! eqTrackPresetOrder_.empty())
+    {
+        const auto oldestKey = eqTrackPresetOrder_.front();
+        eqTrackPresetOrder_.erase (eqTrackPresetOrder_.begin());
+        eqTrackPresets_.erase (oldestKey);
+    }
+}
+
+void WinampAudioEngine::recordCurrentEqChange()
+{
+    if (applyingAutoEq_)
+        return;
+
+    const EqCurve cur = getCurrentEqCurve();
+    if (eqAuto_)
+    {
+        const auto key = getCurrentTrackEqKey();
+        if (key.isNotEmpty())
+            upsertTrackEqPreset (key, cur);
+        else
+            eqDefaultCurve_ = cur;
+    }
+    else
+    {
+        eqDefaultCurve_ = cur;
+    }
+}
+
+void WinampAudioEngine::applyAutoEqForCurrentTrack()
+{
+    if (! eqAuto_)
+        return;
+
+    const auto key = getCurrentTrackEqKey();
+    const juce::ScopedValueSetter<bool> guard (applyingAutoEq_, true);
+    if (key.isNotEmpty())
+    {
+        const auto it = eqTrackPresets_.find (key);
+        if (it != eqTrackPresets_.end())
+        {
+            applyEqCurveRaw (it->second);
+            eqTrackPresetOrder_.erase (std::remove (eqTrackPresetOrder_.begin(), eqTrackPresetOrder_.end(), key),
+                                       eqTrackPresetOrder_.end());
+            eqTrackPresetOrder_.push_back (key);
+            return;
+        }
+    }
+    applyEqCurveRaw (eqDefaultCurve_);
+}
+
+void WinampAudioEngine::selectTrackForAutoEqTest (int index)
+{
+    if (index < 0 || index >= (int) playlist_.size())
+        return;
+    currentIndex_ = index;
+    applyAutoEqForCurrentTrack();
+    notifyChanged();
+}
+
+juce::ValueTree WinampAudioEngine::saveStateToValueTree() const
+{
+    juce::ValueTree node ("eqAutoState");
+    node.setProperty ("version",   1, nullptr);
+    node.setProperty ("eqEnabled", isEqEnabled(), nullptr);
+    node.setProperty ("eqAuto",    eqAuto_, nullptr);
+
+    const auto cur = getCurrentEqCurve();
+    node.setProperty ("eqPreamp",      (double) cur[0], nullptr);
+    node.setProperty ("defaultPreamp", (double) eqDefaultCurve_[0], nullptr);
+    for (int i = 0; i < kEqBandCount; ++i)
+    {
+        node.setProperty ("eqBand"      + juce::String (i), (double) cur[(size_t) (i + 1)], nullptr);
+        node.setProperty ("defaultBand" + juce::String (i), (double) eqDefaultCurve_[(size_t) (i + 1)], nullptr);
+    }
+
+    juce::ValueTree presetsNode ("trackPresets");
+    auto emitPreset = [&] (const juce::String& key, const EqCurve& curve)
+    {
+        juce::ValueTree p ("preset");
+        p.setProperty ("key",    key, nullptr);
+        p.setProperty ("preamp", (double) curve[0], nullptr);
+        for (int i = 0; i < kEqBandCount; ++i)
+            p.setProperty ("b" + juce::String (i), (double) curve[(size_t) (i + 1)], nullptr);
+        presetsNode.appendChild (p, nullptr);
+    };
+
+    for (const auto& key : eqTrackPresetOrder_)
+    {
+        const auto it = eqTrackPresets_.find (key);
+        if (it != eqTrackPresets_.end())
+            emitPreset (key, it->second);
+    }
+    for (const auto& kv : eqTrackPresets_)
+    {
+        if (std::find (eqTrackPresetOrder_.begin(), eqTrackPresetOrder_.end(), kv.first) == eqTrackPresetOrder_.end())
+            emitPreset (kv.first, kv.second);
+    }
+
+    node.appendChild (presetsNode, nullptr);
+    return node;
+}
+
+void WinampAudioEngine::loadStateFromValueTree (const juce::ValueTree& state)
+{
+    if (! state.isValid())
+        return;
+
+    const bool isDirectNode = state.hasType ("eqAutoState");
+    const juce::ValueTree node = isDirectNode ? state : state.getChildWithName ("eqAutoState");
+    if (! node.isValid())
+        return;
+
+    const juce::ScopedValueSetter<bool> guard (applyingAutoEq_, true);
+
+    eqTrackPresets_.clear();
+    eqTrackPresetOrder_.clear();
+    eqDefaultCurve_.fill (0.0f);
+
+    if (node.hasProperty ("defaultPreamp"))
+        eqDefaultCurve_[0] = clampEqDb ((float) (double) node.getProperty ("defaultPreamp"));
+    for (int i = 0; i < kEqBandCount; ++i)
+    {
+        const auto key = "defaultBand" + juce::String (i);
+        if (node.hasProperty (key))
+            eqDefaultCurve_[(size_t) (i + 1)] = clampEqDb ((float) (double) node.getProperty (key));
+    }
+
+    if (const auto presetsNode = node.getChildWithName ("trackPresets"); presetsNode.isValid())
+    {
+        for (int idx = 0; idx < presetsNode.getNumChildren(); ++idx)
+        {
+            const auto p = presetsNode.getChild (idx);
+            if (! p.hasType ("preset"))
+                continue;
+            const auto key = p.getProperty ("key", "").toString().trim();
+            if (key.isEmpty())
+                continue;
+
+            EqCurve curve {};
+            curve[0] = clampEqDb ((float) (double) p.getProperty ("preamp", 0.0));
+            for (int b = 0; b < kEqBandCount; ++b)
+                curve[(size_t) (b + 1)] = clampEqDb ((float) (double) p.getProperty ("b" + juce::String (b), 0.0));
+            upsertTrackEqPreset (key, curve);
+        }
+    }
+
+    if (isDirectNode)
+    {
+        if (node.hasProperty ("eqEnabled"))
+            setEqEnabled ((bool) node.getProperty ("eqEnabled"));
+        if (node.hasProperty ("eqAuto"))
+            eqAuto_ = (bool) node.getProperty ("eqAuto");
+
+        EqCurve liveCurve = getCurrentEqCurve();
+        bool hasLive = false;
+        if (node.hasProperty ("eqPreamp"))
+        {
+            liveCurve[0] = clampEqDb ((float) (double) node.getProperty ("eqPreamp"));
+            hasLive = true;
+        }
+        for (int i = 0; i < kEqBandCount; ++i)
+        {
+            const auto key = "eqBand" + juce::String (i);
+            if (node.hasProperty (key))
+            {
+                liveCurve[(size_t) (i + 1)] = clampEqDb ((float) (double) node.getProperty (key));
+                hasLive = true;
+            }
+        }
+        if (hasLive)
+            applyEqCurveRaw (liveCurve);
+    }
 }
 
 void WinampAudioEngine::computeVisualizer (std::array<float, 19>& bars19,

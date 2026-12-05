@@ -4021,6 +4021,19 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         persistCurrentLayoutToProcessor();
     };
+    if (! isPluginHost)
+    {
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeSelf (this);
+        workspace->canHandleDroppedAudioFile = [] (const juce::File& file)
+        {
+            return y2k::winamp::WinampAudioEngine::isLikelyAudioOrPlaylistFile (file);
+        };
+        workspace->onAudioFilesDropped = [safeSelf] (const juce::StringArray& audioFiles)
+        {
+            if (auto* ed = safeSelf.getComponent())
+                ed->handleAudioFilesDroppedOnMainWindow (audioFiles);
+        };
+    }
     workspace->onCaptureHostWindowState = [this]()
     {
         return captureHostWindowState();
@@ -8054,6 +8067,77 @@ bool Y2KmeterAudioProcessorEditor::closeWinampFromTray()
     }
 
     return closedAny;
+}
+
+void Y2KmeterAudioProcessorEditor::handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles)
+{
+    if (editorBeingDestructed || isPluginHost || workspace == nullptr || audioFiles.isEmpty())
+        return;
+
+    auto findActiveWinamp = [this]() -> std::pair<WinampModule*, FloatingModuleWindow*>
+    {
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr)
+                continue;
+            if (auto* wm = dynamic_cast<WinampModule*> (wnd->getHostedModule()))
+                return { wm, wnd.get() };
+        }
+        if (workspace != nullptr)
+        {
+            const int count = workspace->getNumModules();
+            for (int i = 0; i < count; ++i)
+            {
+                if (auto* wm = dynamic_cast<WinampModule*> (workspace->getModule (i)))
+                    return { wm, nullptr };
+            }
+        }
+        return { nullptr, nullptr };
+    };
+
+    auto [existingWinamp, existingWnd] = findActiveWinamp();
+    if (existingWinamp != nullptr)
+    {
+        if (existingWnd != nullptr)
+        {
+            if (existingWnd->isMinimised())
+                existingWnd->setMinimised (false);
+            if (! existingWnd->isVisible())
+                existingWnd->setVisible (true);
+            existingWnd->setAlwaysOnTop (false);
+            existingWnd->setAlwaysOnTop (true);
+            enforceAlwaysFloatingAboveMain();
+           #if JUCE_WINDOWS
+            if (auto* hwnd = reinterpret_cast<HWND> (existingWnd->getWindowHandle()))
+            {
+                if (IsIconic (hwnd))
+                    ShowWindow (hwnd, SW_RESTORE);
+                else
+                    ShowWindow (hwnd, SW_SHOW);
+                BringWindowToTop (hwnd);
+                SetForegroundWindow (hwnd);
+            }
+           #elif JUCE_MAC
+            juce::Process::makeForegroundProcess();
+           #endif
+            existingWnd->toFront (true);
+        }
+
+        existingWinamp->importDroppedAudioFiles (audioFiles, /*isFreshFirstLoad=*/false);
+        persistCurrentLayoutToProcessor();
+        return;
+    }
+
+    const bool isFreshFirstLoad = ! WinampModule::hasSavedStickyProfile();
+    launchWinampFromTray (/*preferActiveDisplayCenter=*/true);
+
+    auto [spawnedWinamp, spawnedWnd] = findActiveWinamp();
+    juce::ignoreUnused (spawnedWnd);
+    if (spawnedWinamp != nullptr)
+    {
+        spawnedWinamp->importDroppedAudioFiles (audioFiles, isFreshFirstLoad);
+        persistCurrentLayoutToProcessor();
+    }
 }
 
 // ==========================================================

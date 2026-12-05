@@ -220,6 +220,30 @@ public:
         return ! (isLiveStream && playState == y2k::winamp::PlayState::playing);
     }
 
+    static constexpr int resolvePlaylistRightClickDeleteIndex (int currentSelectedIdx,
+                                                               int clickedRowIdx,
+                                                               int trackCount) noexcept
+    {
+        if (trackCount <= 0)
+            return -1;
+        if (currentSelectedIdx >= 0 && currentSelectedIdx < trackCount)
+            return currentSelectedIdx;
+        if (clickedRowIdx >= 0 && clickedRowIdx < trackCount)
+            return clickedRowIdx;
+        return -1;
+    }
+
+    static constexpr bool shouldAutoPlayOnLoad (bool autoPlayAllowed,
+                                                int trackCount,
+                                                bool alreadyPlaying,
+                                                bool externalSeedReceived) noexcept
+    {
+        return autoPlayAllowed
+            && ! externalSeedReceived
+            && ! alreadyPlaying
+            && trackCount > 0;
+    }
+
     static inline float computeStatusToastAlpha (double elapsedSec,
                                                  double totalDurationSec = kDefaultStatusToastDurationSec,
                                                  double fadeOutSec       = kStatusToastFadeOutSec) noexcept
@@ -268,12 +292,31 @@ public:
     bool  applySkinFileForTest (const juce::File& file, const juce::String& displayName = {});
     void  resetToBuiltInSkinForTest() { resetToBuiltInSkin(); }
 
+    // Main-window / external audio file drop import (returns number of valid tracks added)
+    int importDroppedAudioFiles (const juce::StringArray& files, bool isFreshFirstLoad);
+
     // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.settings,
     // synced automatically by Steam Auto-Cloud *.settings rule with seamless legacy .xml migration).
     // Tests can override the profile file path or disable persistence for isolation.
     static void       setStickyProfileEnabled (bool enabled) noexcept;
     static void       setStickyProfileFileOverride (const juce::File& file);
     static juce::File getStickyProfileFile();
+    static bool       hasSavedStickyProfile();
+
+    // Auto-play on load & dialog test hooks
+    static void setAutoPlayOnLoadOverrideForTest (bool enabled) noexcept;
+    static void clearAutoPlayOnLoadOverrideForTest() noexcept;
+    static bool isAutoPlayOnLoadEffective() noexcept;
+    static void setSuppressDialogsForTest (bool suppress) noexcept;
+
+    int  getSelectedTrackIndexForTest() const noexcept { return selectedTrackIdx_; }
+    void setSelectedTrackIndexForTest (int idx) noexcept { selectedTrackIdx_ = idx; }
+    bool deleteSelectedTrackForTest();
+    const juce::StringArray& getLastUnsupportedAudioFilesForTest() const noexcept { return lastUnsupportedAudioFiles_; }
+    int  getUnsupportedAudioAlertCountForTest() const noexcept { return unsupportedAudioAlertCount_; }
+    bool isRadioUrlDialogOpenForTest() const noexcept;
+    void openRadioUrlDialogForTest() { launchOpenRadioUrlDialog(); }
+    void closeRadioUrlDialogForTest();
 
 protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
@@ -341,8 +384,9 @@ private:
     void resetMagneticLayoutWithUndo();
     void resetAllSettingsAndPlaylistWithUndo();
     void saveStickyProfile() const;
-    void loadStickyProfileIfPresent();
+    bool loadStickyProfileIfPresent();
     void deleteStickyProfile() const;
+    void scheduleAutoPlayOnLoad();
 
     void beginUndoGesture();
     void commitInlineLayoutChange (const juce::String& actionLabel);
@@ -364,7 +408,7 @@ private:
     void syncWmpRuntimeBounds();
     void applySkinFile (const juce::File& wszFile, const juce::String& displayName);
     void resetToBuiltInSkin();
-    void showMainPopupMenu (juce::Rectangle<int> anchorScreenRect);
+    void showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, bool includeDeleteSelectedTrack = false);
     void showEqPresetsMenu (juce::Rectangle<int> anchorScreenRect);
     void showPlAddMenu (juce::Rectangle<int> anchorScreenRect);
     void showPlRemMenu (juce::Rectangle<int> anchorScreenRect);
@@ -376,6 +420,8 @@ private:
     void launchLoadPlaylistDialog();
     void launchSavePlaylistDialog();
     void launchOpenRadioUrlDialog();
+    void showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles);
+    int  playlistTrackIndexAtLocalPos (juce::Point<int> localPos, const ClusterHit& hit) const noexcept;
 
     void setMarqueeStatus (const juce::String& text, double holdSec = 2.0);
     void handleExternalUrlBlocked (const juce::String& url);
@@ -406,8 +452,11 @@ private:
     y2k::winamp::WinampPlaylistLibrary          playlistLibrary_;
     std::unique_ptr<y2k::winamp::WinampMediaSourceClient> mediaSourceClient_;
     std::unique_ptr<y2k::winamp::WinampPlaylistHubWindow> playlistHub_;
+    class RadioUrlDialog;
+    class UnsupportedAudioDialog;
     std::unique_ptr<juce::FileChooser>          fileChooser_;
-    std::unique_ptr<juce::AlertWindow>          radioUrlDialog_;
+    std::unique_ptr<RadioUrlDialog>             radioUrlDialog_;
+    std::unique_ptr<UnsupportedAudioDialog>     unsupportedAudioDialog_;
 
     // Test-only radio telemetry override (for headless visual QA)
     bool                                        hasRadioTelemetryOverride_ = false;
@@ -474,6 +523,10 @@ private:
     double       statusToastDurationSec_ = kDefaultStatusToastDurationSec;
     juce::String lastBlockedUrl_;
     int          blockedUrlToastCount_   = 0;
+
+    bool              externalSeedReceived_       = false;
+    juce::StringArray lastUnsupportedAudioFiles_;
+    int               unsupportedAudioAlertCount_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)
 };

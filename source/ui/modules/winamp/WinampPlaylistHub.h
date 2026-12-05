@@ -4,6 +4,7 @@
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/modules/winamp/WinampMediaSources.h"
 
+#include <array>
 #include <functional>
 
 namespace y2k::winamp
@@ -57,6 +58,11 @@ public:
     // Headless visual QA helpers (preview live speed/cache telemetry & offline error banners)
     void setRadioTelemetryOverrideForTest (const RadioStreamMetadata& meta);
     void simulateRadioCatalogOfflineForTest (bool offline, const juce::String& errReason = {});
+    bool hasTooltipWindowForTest() const;
+    int  getTooltipCountForTest() const;
+    std::array<juce::Rectangle<int>, 4> getTransportButtonBoundsForTest() const;
+    void showUnsupportedAudioNoticeForTest (const juce::StringArray& unsupportedFiles);
+    bool isUnsupportedAudioNoticeVisibleForTest() const;
 
 private:
     class HubContent;

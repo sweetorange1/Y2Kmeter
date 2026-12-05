@@ -210,12 +210,14 @@ namespace
         }
     };
 
-    // Process-wide sticky profile settings (persists Winamp playlist & options across delete/re-insert)
+    // Process-wide sticky profile & auto-play / dialog test configuration
     struct StickyProfileConfig
     {
         juce::SpinLock lock;
-        bool           enabled = true;
+        bool           enabled           = true;
         juce::File     overrideFile;
+        int            autoPlayOverride  = -1; // -1 = auto (standalone only), 0 = off, 1 = on
+        bool           suppressDialogs   = false;
     };
 
     StickyProfileConfig& stickyProfileConfig()
@@ -224,6 +226,579 @@ namespace
         return cfg;
     }
 } // namespace
+
+// ============================================================================
+// Custom PinkXP Y2K Dialogs (Radio Stream URL + Unsupported Audio Format)
+// ============================================================================
+class WinampModule::RadioUrlDialog final : public juce::DocumentWindow
+{
+public:
+    RadioUrlDialog (juce::Rectangle<int> anchorScreenBounds,
+                    std::function<void (bool confirmed, juce::String url, juce::String title)> onFinished)
+        : juce::DocumentWindow (y2k::tr ("Open Radio Stream URL"),
+                                PinkXP::face,
+                                0,
+                                false /*addToDesktop*/),
+          onFinished_ (std::move (onFinished))
+    {
+        setUsingNativeTitleBar (false);
+        setTitleBarHeight (0);
+        setResizable (false, false);
+        setDropShadowEnabled (false);
+        setOpaque (true);
+        setAlwaysOnTop (true);
+
+        content_ = new Content (*this);
+        setContentOwned (content_, true);
+
+        const auto sz = content_->computeRequiredSize();
+        setSize (sz.x, sz.y);
+
+        auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* disp = ! anchorScreenBounds.isEmpty()
+                               ? displays.getDisplayForRect (anchorScreenBounds)
+                               : displays.getPrimaryDisplay();
+        const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
+                              ? disp->userArea
+                              : juce::Rectangle<int> (0, 0, 1280, 720);
+        setBounds (area.getCentreX() - sz.x / 2,
+                   area.getCentreY() - sz.y / 2,
+                   sz.x, sz.y);
+
+        addToDesktop();
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+        setVisible (true);
+        toFront (true);
+        if (content_ != nullptr)
+            content_->focusUrlEditor();
+    }
+
+    ~RadioUrlDialog() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void closeButtonPressed() override
+    {
+        finish (false);
+    }
+
+    juce::BorderSize<int> getBorderThickness() const override { return {}; }
+
+private:
+    void finish (bool confirmed)
+    {
+        if (finished_)
+            return;
+        finished_ = true;
+        juce::String url;
+        juce::String title;
+        if (confirmed && content_ != nullptr)
+        {
+            url   = content_->getUrlText();
+            title = content_->getTitleText();
+        }
+        auto cb = std::move (onFinished_);
+        if (cb)
+            cb (confirmed, std::move (url), std::move (title));
+    }
+
+    class Content final : public juce::Component
+    {
+    public:
+        explicit Content (RadioUrlDialog& owner)
+            : owner_ (owner)
+        {
+            setOpaque (true);
+            setWantsKeyboardFocus (true);
+            setLookAndFeel (&getPinkXPLookAndFeel());
+
+            const auto bg = PinkXP::content;
+            const auto fg = PinkXP::readableInkOn (bg);
+            const auto edFont = PinkXP::getNoteFont (12.5f);
+
+            auto styleEditor = [&] (juce::TextEditor& ed)
+            {
+                ed.setLookAndFeel (&editorLnf_);
+                ed.setMultiLine (false);
+                ed.setReturnKeyStartsNewLine (false);
+                ed.setScrollbarsShown (false);
+                ed.setCaretVisible (true);
+                ed.setSelectAllWhenFocused (true);
+                ed.setFont (edFont);
+                ed.setColour (juce::TextEditor::backgroundColourId,       bg);
+                ed.setColour (juce::TextEditor::textColourId,             fg);
+                ed.setColour (juce::TextEditor::outlineColourId,          PinkXP::dark);
+                ed.setColour (juce::TextEditor::focusedOutlineColourId,   PinkXP::sel);
+                ed.setColour (juce::TextEditor::highlightColourId,        PinkXP::sel.withAlpha (0.45f));
+                ed.setColour (juce::TextEditor::highlightedTextColourId,  PinkXP::readableInkOn (PinkXP::sel));
+                ed.setColour (juce::CaretComponent::caretColourId,        fg);
+            };
+
+            styleEditor (urlEditor_);
+            urlEditor_.setText ("https://somafm.com/groovesalad.pls", false);
+            urlEditor_.applyFontToAllText (edFont, true);
+            urlEditor_.applyColourToAllText (fg, true);
+            urlEditor_.onReturnKey = [this] { owner_.finish (true); };
+            urlEditor_.onEscapeKey = [this] { owner_.finish (false); };
+            addAndMakeVisible (urlEditor_);
+
+            styleEditor (titleEditor_);
+            titleEditor_.setText ({}, false);
+            titleEditor_.applyFontToAllText (edFont, true);
+            titleEditor_.applyColourToAllText (fg, true);
+            titleEditor_.onReturnKey = [this] { owner_.finish (true); };
+            titleEditor_.onEscapeKey = [this] { owner_.finish (false); };
+            addAndMakeVisible (titleEditor_);
+
+            cancelBtn_.setButtonText (y2k::tr ("Cancel"));
+            cancelBtn_.onClick = [this] { owner_.finish (false); };
+            cancelBtn_.setWantsKeyboardFocus (false);
+            addAndMakeVisible (cancelBtn_);
+
+            playBtn_.setButtonText (y2k::tr ("Play"));
+            playBtn_.onClick = [this] { owner_.finish (true); };
+            playBtn_.setWantsKeyboardFocus (false);
+            addAndMakeVisible (playBtn_);
+
+            closeBtn_.setButtonText ("x");
+            closeBtn_.onClick = [this] { owner_.finish (false); };
+            closeBtn_.setWantsKeyboardFocus (false);
+            addAndMakeVisible (closeBtn_);
+        }
+
+        ~Content() override
+        {
+            urlEditor_.setLookAndFeel (nullptr);
+            titleEditor_.setLookAndFeel (nullptr);
+            setLookAndFeel (nullptr);
+        }
+
+        void focusUrlEditor()
+        {
+            urlEditor_.grabKeyboardFocus();
+            urlEditor_.selectAll();
+        }
+
+        juce::String getUrlText() const   { return urlEditor_.getText().trim(); }
+        juce::String getTitleText() const { return titleEditor_.getText().trim(); }
+
+        static int measureButtonWidth (const juce::String& label, int minW)
+        {
+            const auto f = PinkXP::SymbolGlyphs::buttonFont (label, 11.5f, juce::Font::bold);
+            const int tw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (f, label));
+            return juce::jmax (minW, tw + PinkXP::ui (26));
+        }
+
+        juce::Point<int> computeRequiredSize() const
+        {
+            const int pad     = PinkXP::ui (12);
+            const int tbH     = PinkXP::ui (26) + 2;
+            const int lblH    = juce::jmax (18, PinkXP::ui (18));
+            const int editH   = juce::jmax (26, PinkXP::ui (26));
+            const int btnH    = juce::jmax (28, PinkXP::ui (30));
+            const int targetW = juce::jmax (440, PinkXP::ui (460));
+            const auto desc   = buildLeadLayout (targetW - pad * 2 - PinkXP::ui (24));
+            const int cardH   = (int) std::ceil (desc.getHeight()) + PinkXP::ui (22);
+            const int formH   = (lblH + editH + PinkXP::ui (8)) * 2;
+            const int finalH  = tbH + 1 + pad + cardH + PinkXP::ui (10) + formH + PinkXP::ui (8) + btnH + pad + 4;
+            return { targetW, juce::jmax (PinkXP::ui (260), finalH) };
+        }
+
+        void resized() override
+        {
+            const int pad     = PinkXP::ui (12);
+            const int tbH     = PinkXP::ui (26);
+            const int closeSz = PinkXP::ui (18);
+            const int lblH    = juce::jmax (18, PinkXP::ui (18));
+            const int editH   = juce::jmax (26, PinkXP::ui (26));
+            const int btnH    = juce::jmax (28, PinkXP::ui (30));
+            const int gap     = PinkXP::ui (10);
+
+            closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
+                                 (tbH - closeSz) / 2 + 1,
+                                 closeSz, closeSz);
+
+            const int btnY  = getHeight() - pad - btnH - 2;
+            const int playW = measureButtonWidth (playBtn_.getButtonText(),   PinkXP::ui (96));
+            const int cancW = measureButtonWidth (cancelBtn_.getButtonText(), PinkXP::ui (96));
+            playBtn_.setBounds   (getWidth() - pad - playW - 2, btnY, playW, btnH);
+            cancelBtn_.setBounds (playBtn_.getX() - gap - cancW, btnY, cancW, btnH);
+
+            const int titleEditY = btnY - PinkXP::ui (12) - editH;
+            const int urlEditY   = titleEditY - lblH - PinkXP::ui (8) - editH;
+
+            urlEditor_.setBounds   (pad, urlEditY,   getWidth() - pad * 2, editH);
+            titleEditor_.setBounds (pad, titleEditY, getWidth() - pad * 2, editH);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto b = getLocalBounds();
+            PinkXP::drawRaised (g, b, PinkXP::face);
+
+            const auto tb = PinkXP::drawPinkTitleBar (
+                g, b.withHeight (PinkXP::ui (26) + 2),
+                y2k::tr ("Open Radio Stream URL"), 11.0f);
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+
+            const int pad  = PinkXP::ui (12);
+            const int lblH = juce::jmax (18, PinkXP::ui (18));
+
+            const int cardTop    = tb.getBottom() + 1 + pad;
+            const int cardBottom = juce::jmax (cardTop + 24, urlEditor_.getY() - lblH - PinkXP::ui (10));
+            const juce::Rectangle<int> card (pad, cardTop, getWidth() - pad * 2, cardBottom - cardTop);
+            PinkXP::drawSunken (g, card, PinkXP::content);
+
+            const auto textArea = card.reduced (PinkXP::ui (10), PinkXP::ui (8));
+            const auto tl = buildLeadLayout (textArea.getWidth());
+            g.saveState();
+            g.reduceClipRegion (textArea);
+            tl.draw (g, textArea.toFloat());
+            g.restoreState();
+
+            // Field labels above each TextEditor
+            const auto lblFont = PinkXP::SymbolGlyphs::getFont (y2k::tr ("Stream URL"), 8.6f, juce::Font::bold);
+            g.setFont (lblFont);
+            g.setColour (PinkXP::ink);
+            g.drawText (y2k::tr ("Stream URL"),
+                        pad, urlEditor_.getY() - lblH, getWidth() - pad * 2, lblH,
+                        juce::Justification::centredLeft, true);
+            g.drawText (y2k::tr ("Station Name (Optional)"),
+                        pad, titleEditor_.getY() - lblH, getWidth() - pad * 2, lblH,
+                        juce::Justification::centredLeft, true);
+
+            // 2px Y2K hard accent ring on default primary Play button
+            if (! playBtn_.getBounds().isEmpty())
+            {
+                g.setColour (PinkXP::sel);
+                g.drawRect (playBtn_.getBounds().expanded (2), 2);
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.y <= PinkXP::ui (28) && e.mods.isLeftButtonDown())
+            {
+                dragging_ = true;
+                dragger_.startDraggingComponent (&owner_, e.getEventRelativeTo (&owner_));
+            }
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragging_)
+                dragger_.dragComponent (&owner_, e.getEventRelativeTo (&owner_), nullptr);
+        }
+
+        void mouseUp (const juce::MouseEvent&) override { dragging_ = false; }
+
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key == juce::KeyPress::returnKey)
+            {
+                owner_.finish (true);
+                return true;
+            }
+            if (key == juce::KeyPress::escapeKey)
+            {
+                owner_.finish (false);
+                return true;
+            }
+            return false;
+        }
+
+    private:
+        static juce::TextLayout buildLeadLayout (int maxWidth)
+        {
+            const auto lead = y2k::tr ("Enter an HTTP / HTTPS radio stream URL (MP3 / OGG) or remote .pls / .m3u playlist:");
+            const auto font = PinkXP::SymbolGlyphs::getFont (lead, 8.6f, juce::Font::plain);
+            juce::AttributedString as;
+            as.setLineSpacing ((float) PinkXP::ui (3));
+            as.setJustification (juce::Justification::topLeft);
+            as.setWordWrap (juce::AttributedString::byWord);
+            PinkXP::SymbolGlyphs::appendRuns (as, lead, font, PinkXP::ink);
+            juce::TextLayout tl;
+            tl.createLayout (as, (float) juce::jmax (100, maxWidth));
+            return tl;
+        }
+
+        class DialogEditorLookAndFeel final : public juce::LookAndFeel_V4
+        {
+        public:
+            juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
+
+            void fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
+            {
+                g.setColour (ed.findColour (juce::TextEditor::backgroundColourId));
+                g.fillRect (0, 0, w, h);
+            }
+
+            void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
+            {
+                const bool focused = ed.hasKeyboardFocus (true);
+                const auto col = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
+                                                        : juce::TextEditor::outlineColourId);
+                g.setColour (col);
+                const int bw = focused ? 2 : 1;
+                g.fillRect (0, 0, w, bw);
+                g.fillRect (0, h - bw, w, bw);
+                g.fillRect (0, 0, bw, h);
+                g.fillRect (w - bw, 0, bw, h);
+            }
+        };
+
+        DialogEditorLookAndFeel editorLnf_;
+        RadioUrlDialog&         owner_;
+        juce::TextEditor       urlEditor_;
+        juce::TextEditor       titleEditor_;
+        juce::TextButton       cancelBtn_;
+        juce::TextButton       playBtn_;
+        juce::TextButton       closeBtn_;
+        juce::ComponentDragger dragger_;
+        bool                   dragging_ = false;
+    };
+
+    Content* content_ = nullptr;
+    std::function<void (bool, juce::String, juce::String)> onFinished_;
+    bool finished_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RadioUrlDialog)
+};
+
+class WinampModule::UnsupportedAudioDialog final : public juce::DocumentWindow
+{
+public:
+    UnsupportedAudioDialog (juce::Rectangle<int> anchorScreenBounds,
+                            const juce::StringArray& unsupportedFiles,
+                            std::function<void()> onDismissed)
+        : juce::DocumentWindow (y2k::tr ("Unsupported Audio Format"),
+                                PinkXP::face,
+                                0,
+                                false /*addToDesktop*/),
+          onDismissed_ (std::move (onDismissed))
+    {
+        setUsingNativeTitleBar (false);
+        setTitleBarHeight (0);
+        setResizable (false, false);
+        setDropShadowEnabled (false);
+        setOpaque (true);
+        setAlwaysOnTop (true);
+
+        content_ = new Content (*this, unsupportedFiles);
+        setContentOwned (content_, true);
+
+        const auto sz = content_->computeRequiredSize();
+        setSize (sz.x, sz.y);
+
+        auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* disp = ! anchorScreenBounds.isEmpty()
+                               ? displays.getDisplayForRect (anchorScreenBounds)
+                               : displays.getPrimaryDisplay();
+        const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
+                              ? disp->userArea
+                              : juce::Rectangle<int> (0, 0, 1280, 720);
+        setBounds (area.getCentreX() - sz.x / 2,
+                   area.getCentreY() - sz.y / 2,
+                   sz.x, sz.y);
+
+        addToDesktop();
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+        setVisible (true);
+        toFront (true);
+        if (content_ != nullptr)
+            content_->grabKeyboardFocus();
+    }
+
+    ~UnsupportedAudioDialog() override
+    {
+        setLookAndFeel (nullptr);
+    }
+
+    void closeButtonPressed() override { dismiss(); }
+    juce::BorderSize<int> getBorderThickness() const override { return {}; }
+
+private:
+    void dismiss()
+    {
+        if (dismissed_)
+            return;
+        dismissed_ = true;
+        auto cb = std::move (onDismissed_);
+        if (cb)
+            cb();
+    }
+
+    class Content final : public juce::Component
+    {
+    public:
+        Content (UnsupportedAudioDialog& owner, const juce::StringArray& files)
+            : owner_ (owner), files_ (files)
+        {
+            setOpaque (true);
+            setWantsKeyboardFocus (true);
+            setLookAndFeel (&getPinkXPLookAndFeel());
+
+            okBtn_.setButtonText (y2k::tr ("OK"));
+            okBtn_.onClick = [this] { owner_.dismiss(); };
+            okBtn_.setWantsKeyboardFocus (false);
+            addAndMakeVisible (okBtn_);
+
+            closeBtn_.setButtonText ("x");
+            closeBtn_.onClick = [this] { owner_.dismiss(); };
+            closeBtn_.setWantsKeyboardFocus (false);
+            addAndMakeVisible (closeBtn_);
+        }
+
+        ~Content() override
+        {
+            setLookAndFeel (nullptr);
+        }
+
+        juce::Point<int> computeRequiredSize() const
+        {
+            const int pad     = PinkXP::ui (12);
+            const int tbH     = PinkXP::ui (26) + 2;
+            const int btnH    = juce::jmax (28, PinkXP::ui (30));
+            const int targetW = juce::jmax (420, PinkXP::ui (450));
+            const auto tl     = buildMessageLayout (targetW - pad * 2 - PinkXP::ui (24));
+            const int cardH   = (int) std::ceil (tl.getHeight()) + PinkXP::ui (24);
+            const int finalH  = tbH + 1 + pad + cardH + PinkXP::ui (12) + btnH + pad + 4;
+            return { targetW, juce::jmax (PinkXP::ui (200), finalH) };
+        }
+
+        void resized() override
+        {
+            const int pad     = PinkXP::ui (12);
+            const int tbH     = PinkXP::ui (26);
+            const int closeSz = PinkXP::ui (18);
+            const int btnH    = juce::jmax (28, PinkXP::ui (30));
+            const int btnW    = juce::jmax (96, PinkXP::ui (108));
+
+            closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
+                                 (tbH - closeSz) / 2 + 1,
+                                 closeSz, closeSz);
+            okBtn_.setBounds (getWidth() - pad - btnW - 2,
+                              getHeight() - pad - btnH - 2,
+                              btnW, btnH);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto b = getLocalBounds();
+            PinkXP::drawRaised (g, b, PinkXP::face);
+
+            const auto tb = PinkXP::drawPinkTitleBar (
+                g, b.withHeight (PinkXP::ui (26) + 2),
+                y2k::tr ("Unsupported Audio Format"), 11.0f);
+            g.setColour (PinkXP::titleBarDividerColour());
+            g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
+
+            const int pad  = PinkXP::ui (12);
+            const int btnH = juce::jmax (28, PinkXP::ui (30));
+            const auto card = b.withTrimmedTop (tb.getBottom() + 1 + pad)
+                               .withTrimmedBottom (btnH + pad * 2 + 4)
+                               .reduced (pad, 0);
+            PinkXP::drawSunken (g, card, PinkXP::content);
+
+            const auto textArea = card.reduced (PinkXP::ui (12), PinkXP::ui (10));
+            const auto tl = buildMessageLayout (textArea.getWidth());
+            g.saveState();
+            g.reduceClipRegion (textArea);
+            tl.draw (g, textArea.toFloat());
+            g.restoreState();
+
+            if (! okBtn_.getBounds().isEmpty())
+            {
+                g.setColour (PinkXP::sel);
+                g.drawRect (okBtn_.getBounds().expanded (2), 2);
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.y <= PinkXP::ui (28) && e.mods.isLeftButtonDown())
+            {
+                dragging_ = true;
+                dragger_.startDraggingComponent (&owner_, e.getEventRelativeTo (&owner_));
+            }
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragging_)
+                dragger_.dragComponent (&owner_, e.getEventRelativeTo (&owner_), nullptr);
+        }
+
+        void mouseUp (const juce::MouseEvent&) override { dragging_ = false; }
+
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key == juce::KeyPress::returnKey || key == juce::KeyPress::escapeKey)
+            {
+                owner_.dismiss();
+                return true;
+            }
+            return false;
+        }
+
+    private:
+        juce::TextLayout buildMessageLayout (int maxWidth) const
+        {
+            const auto leadStr = y2k::tr ("The following audio file(s) could not be decoded and were skipped:");
+            const auto noteStr = y2k::tr ("Supported formats: MP3, WAV, FLAC, OGG, M4A, AAC, WMA, AIFF, Opus, M3U / PLS.");
+
+            const auto bodyFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.8f, juce::Font::plain);
+            const auto itemFont = PinkXP::SymbolGlyphs::getFont (leadStr, 8.6f, juce::Font::bold);
+            const auto noteFont = PinkXP::SymbolGlyphs::getFont (noteStr, 8.2f, juce::Font::plain);
+
+            juce::AttributedString as;
+            as.setLineSpacing ((float) PinkXP::ui (3));
+            as.setJustification (juce::Justification::topLeft);
+            as.setWordWrap (juce::AttributedString::byWord);
+
+            PinkXP::SymbolGlyphs::appendRuns (as, leadStr + "\n\n", bodyFont, PinkXP::ink);
+
+            const int maxShown = juce::jmin (5, files_.size());
+            for (int i = 0; i < maxShown; ++i)
+                PinkXP::SymbolGlyphs::appendRuns (as, "- " + files_[i] + "\n", itemFont, PinkXP::sel);
+            if (files_.size() > maxShown)
+            {
+                const juce::String moreLine = "(+" + juce::String (files_.size() - maxShown) + " "
+                                            + y2k::tr ("more file(s)") + ")\n";
+                PinkXP::SymbolGlyphs::appendRuns (as, moreLine, noteFont, PinkXP::ink.withAlpha (0.80f));
+            }
+
+            PinkXP::SymbolGlyphs::appendRuns (as, "\n" + noteStr, noteFont, PinkXP::ink.withAlpha (0.82f));
+
+            juce::TextLayout tl;
+            tl.createLayout (as, (float) juce::jmax (100, maxWidth));
+            return tl;
+        }
+
+        UnsupportedAudioDialog& owner_;
+        juce::StringArray       files_;
+        juce::TextButton        okBtn_;
+        juce::TextButton        closeBtn_;
+        juce::ComponentDragger  dragger_;
+        bool                    dragging_ = false;
+    };
+
+    Content* content_ = nullptr;
+    std::function<void()> onDismissed_;
+    bool dismissed_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UnsupportedAudioDialog)
+};
 
 // ============================================================================
 // Sticky Profile Persistence Hooks
@@ -258,6 +833,78 @@ juce::File WinampModule::getStickyProfileFile()
     return dir.getChildFile ("Y2Kmeter").getChildFile ("winamp_profile.settings");
 }
 
+bool WinampModule::hasSavedStickyProfile()
+{
+    auto& cfg = stickyProfileConfig();
+    {
+        const juce::SpinLock::ScopedLockType sl (cfg.lock);
+        if (! cfg.enabled)
+            return false;
+    }
+
+    const auto file = getStickyProfileFile();
+    if (file.existsAsFile() && file.getSize() > 0)
+        return true;
+    if (file.hasFileExtension (".settings"))
+    {
+        const auto legacy = file.withFileExtension (".xml");
+        if (legacy.existsAsFile() && legacy.getSize() > 0)
+            return true;
+    }
+    return false;
+}
+
+void WinampModule::setAutoPlayOnLoadOverrideForTest (bool enabled) noexcept
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    cfg.autoPlayOverride = enabled ? 1 : 0;
+}
+
+void WinampModule::clearAutoPlayOnLoadOverrideForTest() noexcept
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    cfg.autoPlayOverride = -1;
+}
+
+bool WinampModule::isAutoPlayOnLoadEffective() noexcept
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    if (cfg.autoPlayOverride >= 0)
+        return cfg.autoPlayOverride != 0;
+    return juce::JUCEApplicationBase::isStandaloneApp();
+}
+
+void WinampModule::setSuppressDialogsForTest (bool suppress) noexcept
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    cfg.suppressDialogs = suppress;
+}
+
+bool WinampModule::isRadioUrlDialogOpenForTest() const noexcept
+{
+    return radioUrlDialog_ != nullptr;
+}
+
+void WinampModule::closeRadioUrlDialogForTest()
+{
+    radioUrlDialog_.reset();
+}
+
+bool WinampModule::deleteSelectedTrackForTest()
+{
+    if (selectedTrackIdx_ < 0 || selectedTrackIdx_ >= engine_.getTrackCount())
+        return false;
+    engine_.removeTrack (selectedTrackIdx_);
+    selectedTrackIdx_ = juce::jlimit (-1, engine_.getTrackCount() - 1, selectedTrackIdx_);
+    notifyUserStateChanged();
+    repaintFrameContent();
+    return true;
+}
+
 void WinampModule::saveStickyProfile() const
 {
     if (restoringState_)
@@ -280,13 +927,13 @@ void WinampModule::saveStickyProfile() const
         file.replaceWithText (xml->toString());
 }
 
-void WinampModule::loadStickyProfileIfPresent()
+bool WinampModule::loadStickyProfileIfPresent()
 {
     auto& cfg = stickyProfileConfig();
     {
         const juce::SpinLock::ScopedLockType sl (cfg.lock);
         if (! cfg.enabled)
-            return;
+            return false;
     }
 
     const auto file = getStickyProfileFile();
@@ -306,7 +953,7 @@ void WinampModule::loadStickyProfileIfPresent()
     }
 
     if (! sourceFile.existsAsFile())
-        return;
+        return false;
 
     if (auto xml = juce::XmlDocument::parse (sourceFile))
     {
@@ -320,8 +967,33 @@ void WinampModule::loadStickyProfileIfPresent()
                 if (file.existsAsFile() && file.getSize() > 0)
                     sourceFile.deleteFile();
             }
+            return true;
         }
     }
+    return false;
+}
+
+void WinampModule::scheduleAutoPlayOnLoad()
+{
+    juce::Component::SafePointer<WinampModule> safe (this);
+    juce::MessageManager::callAsync ([safe]
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr)
+            return;
+
+        if (! shouldAutoPlayOnLoad (isAutoPlayOnLoadEffective(),
+                                    self->engine_.getTrackCount(),
+                                    self->engine_.getPlayState() == y2k::winamp::PlayState::playing,
+                                    self->externalSeedReceived_))
+            return;
+
+        const int startIdx = (self->selectedTrackIdx_ >= 0 && self->selectedTrackIdx_ < self->engine_.getTrackCount())
+                                 ? self->selectedTrackIdx_
+                                 : 0;
+        self->selectedTrackIdx_ = startIdx;
+        self->engine_.selectAndPlay (startIdx);
+    });
 }
 
 void WinampModule::deleteStickyProfile() const
@@ -370,8 +1042,16 @@ WinampModule::WinampModule()
     skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
     lastTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
-    // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert
-    loadStickyProfileIfPresent();
+    // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert.
+    // On first-ever load (no saved sticky profile), seed the starter playlist ([Demo MP3, Laut.fm Vaporwave])
+    // with EQ enabled by default.
+    const bool loadedSticky = loadStickyProfileIfPresent();
+    if (! loadedSticky)
+    {
+        engine_.populateDefaultStarterPlaylist();
+        engine_.setEqEnabled (true);
+        selectedTrackIdx_ = (engine_.getTrackCount() > 0) ? 0 : -1;
+    }
 
     const auto defSz = computeClusterPixelSize();
     setDefaultSize (defSz.x, defSz.y);
@@ -385,6 +1065,14 @@ WinampModule::WinampModule()
             playlistHub_->refreshLiveQueueView();
         updateTimerCadence();
         repaint();
+    };
+
+    engine_.onUnsupportedFile = [this] (const juce::String& fileNameOrTitle)
+    {
+        juce::StringArray arr;
+        if (fileNameOrTitle.isNotEmpty())
+            arr.add (fileNameOrTitle);
+        showUnsupportedAudioAlert (arr);
     };
 
     themeToken_ = PinkXP::subscribeThemeChanged ([this]
@@ -409,6 +1097,7 @@ WinampModule::WinampModule()
 
     syncBackdropMode();
     updateTimerCadence();
+    scheduleAutoPlayOnLoad();
 }
 
 WinampModule::~WinampModule()
@@ -416,9 +1105,11 @@ WinampModule::~WinampModule()
     uncloakHostAndDismissOverlay();
     stopTimer();
     saveStickyProfile();
-    engine_.onStateChanged = nullptr;
+    engine_.onStateChanged    = nullptr;
+    engine_.onUnsupportedFile = nullptr;
     wmpRuntime_.reset();
     radioUrlDialog_.reset();
+    unsupportedAudioDialog_.reset();
     playlistHub_.reset();
     mediaSourceClient_.reset();
     skinBrowser_.reset();
@@ -1580,16 +2271,17 @@ void WinampModule::resetMagneticLayoutWithUndo()
 
 void WinampModule::resetAllSettingsAndPlaylist()
 {
-    engine_.clearPlaylist();
+    engine_.clearEqTrackPresets();
     engine_.setVolume (0.85f);
     engine_.setBalance (0.0f);
     engine_.setShuffle (false);
     engine_.setRepeat (true);
-    engine_.setEqEnabled (false);
     engine_.setEqAuto (false);
     engine_.resetEqFlat();
+    engine_.populateDefaultStarterPlaylist();
+    engine_.setEqEnabled (true);
 
-    selectedTrackIdx_  = -1;
+    selectedTrackIdx_  = (engine_.getTrackCount() > 0) ? 0 : -1;
     plScrollRow_       = 0;
     showRemaining_     = false;
     skinMaskEnabled_   = true;
@@ -1614,6 +2306,9 @@ void WinampModule::resetAllSettingsAndPlaylist()
     syncBoundsToDockLayout (sizeOnly, false);
 
     deleteStickyProfile();
+    if (isAutoPlayOnLoadEffective() && engine_.getTrackCount() > 0)
+        engine_.selectAndPlay (0);
+
     setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
     repaint();
 }
@@ -1785,6 +2480,7 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("radioBufferSec", (double) engine_.getRadioBufferSeconds(), nullptr);
 
     state.appendChild (dockLayout_.saveToValueTree(), nullptr);
+    state.appendChild (engine_.saveStateToValueTree(), nullptr);
     if (compactSavedLayout_.isValid())
     {
         juce::ValueTree compactWrap ("compactSavedLayout");
@@ -1857,6 +2553,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         if (state.hasProperty (key))
             engine_.setEqBandDb (i, (float) (double) state.getProperty (key));
     }
+    engine_.loadStateFromValueTree (state);
 
     if (state.hasProperty ("skinPath"))
     {
@@ -1982,7 +2679,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         if (tip.isNotEmpty())
             return { y2k::help::make (title, tip), false };
         return { y2k::help::make (title,
-                                  "Drag anywhere on the freeform skin to move. Right-click for Window Scale, Online Skin Store, Restore Built-in Skin, or Playlists & Global Radio."), false };
+                                  "Hold Alt and drag anywhere to move the player. Right-click for Window Scale, Online Skin Store, Restore Built-in Skin, or Playlists & Global Radio."), false };
     }
 
     const auto hit = hitTestCluster (localPos);
@@ -2081,7 +2778,8 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::eqOn:
             return { y2k::help::make ("Equalizer Power (ON)", "Enable or bypass the 10-band classic Winamp equalizer."), false };
         case HitZone::eqAuto:
-            return { y2k::help::make ("EQ Auto", "Toggle the Auto EQ indicator."), false };
+            return { y2k::help::make ("EQ Auto (Per-Track)",
+                                      "Automatically remembers a separate EQ curve for each song or radio station and switches when tracks change."), false };
         case HitZone::eqPresets:
             return { y2k::help::make ("EQ Presets", "Choose from 14 classic Winamp equalizer presets or reset flat."), false };
         case HitZone::eqPreamp:
@@ -3333,6 +4031,26 @@ void WinampModule::handleSliderDrag (HitZone zone, DeckId deck, juce::Point<floa
     }
 }
 
+int WinampModule::playlistTrackIndexAtLocalPos (juce::Point<int> localPos, const ClusterHit& hit) const noexcept
+{
+    int row = -1;
+    if (isDeckUsingBuiltInVector (DeckId::playlist))
+    {
+        const float sc      = getRenderScale();
+        const auto plLog    = dockLayout_.getDeckBounds (DeckId::playlist);
+        const int listTopPx = (int) std::lround ((float) (plLog.getY() + y2k::winamp::kPlTitleHeight) * sc) + 2;
+        const int rowHPx    = juce::jmax (13, (int) std::round ((float) y2k::winamp::kPlRowHeight * sc));
+        row = (int) std::floor ((float) (localPos.y - listTopPx) / (float) rowHPx);
+    }
+    else
+    {
+        row = (int) std::floor ((hit.deckLocal.y - (float) y2k::winamp::kPlTitleHeight)
+                                / (float) y2k::winamp::kPlRowHeight);
+    }
+    const int idx = plScrollRow_ + row;
+    return (idx >= 0 && idx < engine_.getTrackCount()) ? idx : -1;
+}
+
 void WinampModule::mouseDown (const juce::MouseEvent& e)
 {
     bringModuleToFront();
@@ -3340,8 +4058,25 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isPopupMenu())
     {
+        bool includeDeleteTrack = false;
+        if (! isUsingWmpFreeformSkin())
+        {
+            const auto hit = hitTestCluster (e.getPosition());
+            if (hit.deck == DeckId::playlist && hit.zone == HitZone::plListArea)
+            {
+                includeDeleteTrack = true;
+                const int clickedIdx = playlistTrackIndexAtLocalPos (e.getPosition(), hit);
+                const int targetIdx  = resolvePlaylistRightClickDeleteIndex (
+                    selectedTrackIdx_, clickedIdx, engine_.getTrackCount());
+                if (targetIdx >= 0 && targetIdx != selectedTrackIdx_)
+                {
+                    selectedTrackIdx_ = targetIdx;
+                    repaintFrameContent();
+                }
+            }
+        }
         const auto sp = e.getScreenPosition();
-        showMainPopupMenu ({ sp.x, sp.y, 1, 1 });
+        showMainPopupMenu ({ sp.x, sp.y, 1, 1 }, includeDeleteTrack);
         return;
     }
 
@@ -3526,22 +4261,8 @@ void WinampModule::mouseDown (const juce::MouseEvent& e)
     }
     else if (hit.zone == HitZone::plListArea)
     {
-        int row = -1;
-        if (isDeckUsingBuiltInVector (DeckId::playlist))
-        {
-            const float sc   = getRenderScale();
-            const auto plLog = dockLayout_.getDeckBounds (DeckId::playlist);
-            const int listTopPx = (int) std::lround ((float) (plLog.getY() + y2k::winamp::kPlTitleHeight) * sc) + 2;
-            const int rowHPx    = juce::jmax (13, (int) std::round ((float) y2k::winamp::kPlRowHeight * sc));
-            row = (int) std::floor ((float) (e.getPosition().y - listTopPx) / (float) rowHPx);
-        }
-        else
-        {
-            row = (int) std::floor ((hit.deckLocal.y - (float) y2k::winamp::kPlTitleHeight)
-                                    / (float) y2k::winamp::kPlRowHeight);
-        }
-        const int idx = plScrollRow_ + row;
-        if (idx >= 0 && idx < engine_.getTrackCount())
+        const int idx = playlistTrackIndexAtLocalPos (e.getPosition(), hit);
+        if (idx >= 0)
             selectedTrackIdx_ = idx;
     }
 
@@ -3987,22 +4708,8 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
 
     if (hit.zone == HitZone::plListArea)
     {
-        int row = -1;
-        if (isDeckUsingBuiltInVector (DeckId::playlist))
-        {
-            const float sc   = getRenderScale();
-            const auto plLog = dockLayout_.getDeckBounds (DeckId::playlist);
-            const int listTopPx = (int) std::lround ((float) (plLog.getY() + y2k::winamp::kPlTitleHeight) * sc) + 2;
-            const int rowHPx    = juce::jmax (13, (int) std::round ((float) y2k::winamp::kPlRowHeight * sc));
-            row = (int) std::floor ((float) (e.getPosition().y - listTopPx) / (float) rowHPx);
-        }
-        else
-        {
-            row = (int) std::floor ((hit.deckLocal.y - (float) y2k::winamp::kPlTitleHeight)
-                                    / (float) y2k::winamp::kPlRowHeight);
-        }
-        const int idx = plScrollRow_ + row;
-        if (idx >= 0 && idx < engine_.getTrackCount())
+        const int idx = playlistTrackIndexAtLocalPos (e.getPosition(), hit);
+        if (idx >= 0)
         {
             selectedTrackIdx_ = idx;
             engine_.selectAndPlay (idx);
@@ -4186,8 +4893,7 @@ bool WinampModule::isInterestedInFileDrag (const juce::StringArray& files)
             return true;
         const auto ext = f.getFileExtension().toLowerCase();
         if (ext == ".wsz" || ext == ".zip" || ext == ".wmz"
-            || y2k::winamp::WinampAudioEngine::isSupportedAudioFile (f)
-            || y2k::winamp::WinampAudioEngine::isPlaylistFile (f))
+            || y2k::winamp::WinampAudioEngine::isLikelyAudioOrPlaylistFile (f))
             return true;
     }
     return false;
@@ -4203,6 +4909,64 @@ void WinampModule::fileDragExit (const juce::StringArray&)
 {
     fileDragOver_ = false;
     repaint();
+}
+
+int WinampModule::importDroppedAudioFiles (const juce::StringArray& files, bool isFreshFirstLoad)
+{
+    externalSeedReceived_ = true;
+
+    juce::Array<juce::File> audioItems;
+    for (const auto& path : files)
+    {
+        juce::File f (path);
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext == ".wsz" || ext == ".zip" || ext == ".wmz")
+            continue;
+        audioItems.add (f);
+    }
+
+    if (audioItems.isEmpty())
+        return 0;
+
+    y2k::winamp::WinampAudioEngine::AddFilesResult res;
+    if (isFreshFirstLoad)
+    {
+        engine_.populateDefaultStarterPlaylist (audioItems, &res);
+        engine_.setEqEnabled (true);
+        plScrollRow_ = 0;
+        if (res.addedCount > 0)
+        {
+            selectedTrackIdx_ = 0;
+            setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
+            engine_.selectAndPlay (0);
+            notifyUserStateChanged();
+        }
+        else if (engine_.getTrackCount() > 0)
+        {
+            selectedTrackIdx_ = 0;
+        }
+    }
+    else
+    {
+        res = engine_.addFilesChecked (audioItems);
+        if (res.addedCount > 0)
+        {
+            const int playIdx = (res.firstAddedIndex >= 0 && res.firstAddedIndex < engine_.getTrackCount())
+                                    ? res.firstAddedIndex
+                                    : 0;
+            selectedTrackIdx_ = playIdx;
+            ensurePlaylistSelectionVisible (currentPlaylistVisibleRows());
+            setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
+            engine_.selectAndPlay (playIdx);
+            notifyUserStateChanged();
+        }
+    }
+
+    if (! res.unsupportedFiles.isEmpty())
+        showUnsupportedAudioAlert (res.unsupportedFiles);
+
+    repaint();
+    return res.addedCount;
 }
 
 void WinampModule::filesDropped (const juce::StringArray& files, int, int)
@@ -4232,14 +4996,22 @@ void WinampModule::filesDropped (const juce::StringArray& files, int, int)
     if (! audioItems.isEmpty())
     {
         const bool wasEmpty = (engine_.getTrackCount() == 0);
-        const int added = engine_.addFiles (audioItems);
-        if (added > 0)
+        const auto res = engine_.addFilesChecked (audioItems);
+        if (res.addedCount > 0)
         {
-            setMarqueeStatus ("ADDED " + juce::String (added) + " TRACK(S)", 2.0);
+            setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
             if (wasEmpty)
-                engine_.selectAndPlay (0);
+            {
+                const int playIdx = (res.firstAddedIndex >= 0 && res.firstAddedIndex < engine_.getTrackCount())
+                                        ? res.firstAddedIndex
+                                        : 0;
+                selectedTrackIdx_ = playIdx;
+                engine_.selectAndPlay (playIdx);
+            }
             notifyUserStateChanged();
         }
+        if (! res.unsupportedFiles.isEmpty())
+            showUnsupportedAudioAlert (res.unsupportedFiles);
     }
 
     repaint();
@@ -4591,13 +5363,20 @@ void WinampModule::resetToBuiltInSkin()
     notifyUserStateChanged();
 }
 
-void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
+void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, bool includeDeleteSelectedTrack)
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&getPinkXPLookAndFeel());
 
     const bool locked = isLayoutLockedInHost();
     const bool isWmp  = isUsingWmpFreeformSkin();
+
+    if (! isWmp && includeDeleteSelectedTrack)
+    {
+        const bool canDelete = (selectedTrackIdx_ >= 0 && selectedTrackIdx_ < engine_.getTrackCount());
+        menu.addItem (110, y2k::tr ("Delete Selected Track"), canDelete);
+        menu.addSeparator();
+    }
 
     if (! isWmp)
         menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
@@ -4649,6 +5428,16 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect)
 
                             switch (r)
                             {
+                                case 110:
+                                    if (self->selectedTrackIdx_ >= 0
+                                        && self->selectedTrackIdx_ < self->engine_.getTrackCount())
+                                    {
+                                        self->engine_.removeTrack (self->selectedTrackIdx_);
+                                        self->selectedTrackIdx_ = juce::jlimit (-1, self->engine_.getTrackCount() - 1, self->selectedTrackIdx_);
+                                        self->notifyUserStateChanged();
+                                        self->repaintFrameContent();
+                                    }
+                                    break;
                                 case 102:
                                     if (! self->isLayoutLockedInHost())
                                         self->resetMagneticLayoutWithUndo();
@@ -4928,14 +5717,22 @@ void WinampModule::launchAddAudioFilesDialog()
                                    if (results.isEmpty()) return;
 
                                    const bool wasEmpty = (self->engine_.getTrackCount() == 0);
-                                   const int added = self->engine_.addFiles (results);
-                                   if (added > 0)
+                                   const auto res = self->engine_.addFilesChecked (results);
+                                   if (res.addedCount > 0)
                                    {
-                                       self->setMarqueeStatus ("ADDED " + juce::String (added) + " TRACK(S)", 2.0);
+                                       self->setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
                                        if (wasEmpty)
-                                           self->engine_.selectAndPlay (0);
+                                       {
+                                           const int playIdx = (res.firstAddedIndex >= 0 && res.firstAddedIndex < self->engine_.getTrackCount())
+                                                                   ? res.firstAddedIndex
+                                                                   : 0;
+                                           self->selectedTrackIdx_ = playIdx;
+                                           self->engine_.selectAndPlay (playIdx);
+                                       }
                                        self->notifyUserStateChanged();
                                    }
+                                   if (! res.unsupportedFiles.isEmpty())
+                                       self->showUnsupportedAudioAlert (res.unsupportedFiles);
                                });
 }
 
@@ -4960,14 +5757,22 @@ void WinampModule::launchAddFolderDialog()
                                    const bool wasEmpty = (self->engine_.getTrackCount() == 0);
                                    juce::Array<juce::File> arr;
                                    arr.add (dir);
-                                   const int added = self->engine_.addFiles (arr);
-                                   if (added > 0)
+                                   const auto res = self->engine_.addFilesChecked (arr);
+                                   if (res.addedCount > 0)
                                    {
-                                       self->setMarqueeStatus ("ADDED " + juce::String (added) + " TRACK(S)", 2.0);
+                                       self->setMarqueeStatus ("ADDED " + juce::String (res.addedCount) + " TRACK(S)", 2.0);
                                        if (wasEmpty)
-                                           self->engine_.selectAndPlay (0);
+                                       {
+                                           const int playIdx = (res.firstAddedIndex >= 0 && res.firstAddedIndex < self->engine_.getTrackCount())
+                                                                   ? res.firstAddedIndex
+                                                                   : 0;
+                                           self->selectedTrackIdx_ = playIdx;
+                                           self->engine_.selectAndPlay (playIdx);
+                                       }
                                        self->notifyUserStateChanged();
                                    }
+                                   if (! res.unsupportedFiles.isEmpty())
+                                       self->showUnsupportedAudioAlert (res.unsupportedFiles);
                                });
 }
 
@@ -5025,65 +5830,88 @@ void WinampModule::launchSavePlaylistDialog()
                                });
 }
 
+void WinampModule::showUnsupportedAudioAlert (const juce::StringArray& unsupportedFiles)
+{
+    if (unsupportedFiles.isEmpty())
+        return;
+
+    lastUnsupportedAudioFiles_ = unsupportedFiles;
+    ++unsupportedAudioAlertCount_;
+    setMarqueeStatus ("UNSUPPORTED AUDIO FORMAT", 2.8);
+
+    bool suppressed = false;
+    {
+        auto& cfg = stickyProfileConfig();
+        const juce::SpinLock::ScopedLockType sl (cfg.lock);
+        suppressed = cfg.suppressDialogs;
+    }
+    if (suppressed || ! isShowing())
+        return;
+
+    unsupportedAudioDialog_.reset();
+    const auto anchor = (getTopLevelComponent() != nullptr)
+                            ? getTopLevelComponent()->getScreenBounds()
+                            : getScreenBounds();
+    juce::Component::SafePointer<WinampModule> safe (this);
+    unsupportedAudioDialog_ = std::make_unique<UnsupportedAudioDialog> (
+        anchor,
+        unsupportedFiles,
+        [safe]
+        {
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (auto* self = safe.getComponent())
+                    self->unsupportedAudioDialog_.reset();
+            });
+        });
+}
+
 void WinampModule::launchOpenRadioUrlDialog()
 {
-    radioUrlDialog_.reset();
+    if (radioUrlDialog_ != nullptr)
+    {
+        radioUrlDialog_->toFront (true);
+        return;
+    }
+
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
-
-    auto dlg = std::make_unique<juce::AlertWindow> (
-        y2k::tr ("Open Radio Stream URL"),
-        y2k::tr ("Enter an HTTP / HTTPS radio stream URL (MP3 / OGG) or remote .pls / .m3u playlist:"),
-        juce::MessageBoxIconType::NoIcon,
-        this);
-    dlg->setLookAndFeel (&getPinkXPLookAndFeel());
-    dlg->addTextEditor ("url", "https://somafm.com/groovesalad.pls", y2k::tr ("Stream URL"));
-    dlg->addTextEditor ("title", "", y2k::tr ("Station Name (Optional)"));
-    dlg->addButton (y2k::tr ("Play"), 1, juce::KeyPress (juce::KeyPress::returnKey));
-    dlg->addButton (y2k::tr ("Cancel"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
-
-    auto* rawDlg = dlg.get();
-    radioUrlDialog_ = std::move (dlg);
+    const auto anchor = (getTopLevelComponent() != nullptr)
+                            ? getTopLevelComponent()->getScreenBounds()
+                            : getScreenBounds();
 
     juce::Component::SafePointer<WinampModule> safe (this);
-    rawDlg->setAlwaysOnTop (true);
-    rawDlg->enterModalState (true,
-                             juce::ModalCallbackFunction::create ([safe, rawDlg, aot] (int result)
-                             {
-                                 aot->restore();
-                                 auto* self = safe.getComponent();
-                                 if (self == nullptr)
-                                     return;
+    radioUrlDialog_ = std::make_unique<RadioUrlDialog> (
+        anchor,
+        [safe, aot] (bool confirmed, juce::String urlText, juce::String titleText)
+        {
+            aot->restore();
+            juce::MessageManager::callAsync ([safe, confirmed, urlText, titleText]
+            {
+                auto* self = safe.getComponent();
+                if (self == nullptr)
+                    return;
 
-                                 juce::String urlText;
-                                 juce::String titleText;
-                                 if (result == 1 && rawDlg != nullptr)
-                                 {
-                                     urlText   = rawDlg->getTextEditorContents ("url").trim();
-                                     titleText = rawDlg->getTextEditorContents ("title").trim();
-                                 }
+                self->radioUrlDialog_.reset();
 
-                                 juce::MessageManager::callAsync ([safe]
-                                 {
-                                     if (auto* s = safe.getComponent())
-                                         s->radioUrlDialog_.reset();
-                                 });
+                if (! confirmed)
+                    return;
 
-                                 if (result == 1 && y2k::winamp::isHttpStreamUrl (urlText))
-                                 {
-                                     const int idx = self->engine_.addStreamUrl (urlText, titleText);
-                                     if (idx >= 0)
-                                     {
-                                         self->selectedTrackIdx_ = idx;
-                                         self->ensurePlaylistSelectionVisible (self->currentPlaylistVisibleRows());
-                                         self->setMarqueeStatus ("CONNECTING RADIO...", 2.5);
-                                         self->engine_.selectAndPlay (idx);
-                                         self->notifyUserStateChanged();
-                                     }
-                                 }
-                                 else if (result == 1 && urlText.isNotEmpty())
-                                 {
-                                     self->setMarqueeStatus ("INVALID URL (USE HTTP/HTTPS)", 2.5);
-                                 }
-                             }),
-                             false);
+                if (y2k::winamp::isHttpStreamUrl (urlText))
+                {
+                    const int idx = self->engine_.addStreamUrl (urlText, titleText);
+                    if (idx >= 0)
+                    {
+                        self->selectedTrackIdx_ = idx;
+                        self->ensurePlaylistSelectionVisible (self->currentPlaylistVisibleRows());
+                        self->setMarqueeStatus ("CONNECTING RADIO...", 2.5);
+                        self->engine_.selectAndPlay (idx);
+                        self->notifyUserStateChanged();
+                    }
+                }
+                else if (urlText.isNotEmpty())
+                {
+                    self->setMarqueeStatus ("INVALID URL (USE HTTP/HTTPS)", 2.5);
+                }
+            });
+        });
 }

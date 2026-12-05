@@ -7657,7 +7657,17 @@ bool ModuleWorkspace::isInterestedInFileDrag (const juce::StringArray& files)
         Y2K_DIAG ("DROP", "rejected: " + why);
     };
 
-    // 锁定态：拒绝任何拖入文件（避免新增拼豆贴画改变布局）
+    // Standalone 主窗口拖入音频/歌单文件：自动唤醒/导入独立浮动 Winamp，不改变主工作区布局，不受 L 锁限制
+    if (onAudioFilesDropped && canHandleDroppedAudioFile)
+    {
+        for (const auto& f : files)
+        {
+            if (canHandleDroppedAudioFile (juce::File (f)))
+                return true;
+        }
+    }
+
+    // 锁定态：拒绝拖入图片（避免新增拼豆贴画改变布局）
     //   ⚠ 这是"完全拖不进图片"的头号原因：L 处于按下态且被存档持久化，
     //     表现就是拖任何图片都没反应，且界面上没有任何提示。
     if (layoutLocked)
@@ -7686,20 +7696,41 @@ void ModuleWorkspace::fileDragExit  (const juce::StringArray&)            {}
 void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y)
 {
     const juce::Point<int> dropPos { x, y };
-    bool any = false;
+    juce::StringArray audioFiles;
+    bool anyImage = false;
     for (const auto& f : files)
     {
-        const auto ext = juce::File (f).getFileExtension().toLowerCase();
+        const juce::File file (f);
+        if (onAudioFilesDropped && canHandleDroppedAudioFile && canHandleDroppedAudioFile (file))
+        {
+            audioFiles.add (f);
+            continue;
+        }
+
+        if (layoutLocked)
+            continue;
+
+        const auto ext = file.getFileExtension().toLowerCase();
         if (ext != ".png" && ext != ".jpg" && ext != ".jpeg"
             && ext != ".bmp" && ext != ".gif")
             continue;
-        if (addPerlerImageFromFile (juce::File (f), dropPos))
-            any = true;
+        if (addPerlerImageFromFile (file, dropPos))
+            anyImage = true;
     }
-    if (any)
+    if (anyImage)
     {
         repaint();
         commitUndoFromBaseline (y2k::tr ("Add sticker"), {}, true);
+    }
+    if (! audioFiles.isEmpty() && onAudioFilesDropped)
+    {
+        juce::Component::SafePointer<ModuleWorkspace> safeSelf (this);
+        juce::MessageManager::callAsync ([safeSelf, audioFiles]()
+        {
+            if (auto* ws = safeSelf.getComponent())
+                if (auto cb = ws->onAudioFilesDropped)
+                    cb (audioFiles);
+        });
     }
 }
 

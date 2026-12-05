@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -45,6 +46,13 @@ struct TrackEntry
     bool isStream() const noexcept { return streamUrl.isNotEmpty(); }
 };
 
+struct AddFilesResult
+{
+    int               addedCount      = 0;
+    int               firstAddedIndex = -1;
+    juce::StringArray unsupportedFiles;
+};
+
 enum class PlayState
 {
     stopped = 0,
@@ -67,21 +75,40 @@ void sampleEqGraphCurve (float preampDb,
 // ============================================================================
 // WinampAudioEngine
 //   Self-contained output-only audio playback engine for Standalone mode:
-//   - Decodes WAV / AIFF / FLAC / OGG / MP3 / M4A / WMA via JUCE AudioFormatManager
-//   - Lock-free 10-band Winamp classic peaking EQ + Preamp + Volume + Balance
+//   - Decodes WAV / AIFF / FLAC / OGG / MP3 via JUCE built-in readers and
+//     M4A (AAC & ALAC) / AAC / MP4 / WMA / Opus / WebM / MKA / 3GP / AMR / AC3
+//     via native Windows Media Foundation (or CoreAudio on macOS)
+//   - Lock-free 10-band Winamp classic peaking EQ (default ON) + per-track AUTO
+//     preset memory + Preamp + Volume + Balance
 //   - Lock-free 2048-sample ring buffer feeding classic 19-band spectrum + 76px scope
 //   - Full playlist management with Shuffle, Repeat, M3U/PLS load/save
 // ============================================================================
 class WinampAudioEngine : private juce::Timer
 {
 public:
+    using AddFilesResult = y2k::winamp::AddFilesResult;
+    using EqCurve        = std::array<float, kEqBandCount + 1>; // [0]=preampDb, [1..10]=bandsDb[0..9]
+    static constexpr int kMaxEqTrackPresets = 256;
+
     WinampAudioEngine();
     ~WinampAudioEngine() override;
 
     // Supported audio & playlist extensions
     static bool isSupportedAudioFile (const juce::File& f);
     static bool isPlaylistFile (const juce::File& f);
+    static bool isLikelyAudioOrPlaylistFile (const juce::File& file);
     static juce::String getAudioWildcardPattern();
+    static juce::String getAudioFileWildcard();
+
+    // Real decoder validation (verifies audio stream can actually be decoded, not just extension)
+    bool canDecodeAudioFile (const juce::File& file) const;
+    std::unique_ptr<juce::AudioFormatReader> createAudioReader (const juce::File& file) const;
+
+    // Default starter demo MP3 & radio helpers (Wave 6 Item 4)
+    static juce::File findBundledDemoMp3();
+    static TrackEntry makeDefaultRadioEntry();
+    void populateDefaultStarterPlaylist (const juce::Array<juce::File>& prependAudioFiles = {},
+                                         AddFilesResult* outPrependResult = nullptr);
 
     // ---- Playlist management ----
     int  getTrackCount() const noexcept { return (int) playlist_.size(); }
@@ -90,7 +117,8 @@ public:
     const TrackEntry* getCurrentTrack() const noexcept;
     const std::vector<TrackEntry>& getTracks() const noexcept { return playlist_; }
 
-    int  addFiles (const juce::Array<juce::File>& filesOrDirs);
+    int            addFiles (const juce::Array<juce::File>& filesOrDirs);
+    AddFilesResult addFilesChecked (const juce::Array<juce::File>& filesOrDirs);
     int  addStreamUrl (const juce::String& url, const juce::String& title = {});
     int  addTracks (const std::vector<TrackEntry>& entries);
     void replacePlaylist (const std::vector<TrackEntry>& entries);
@@ -105,7 +133,8 @@ public:
     int  removeMissingLocalFiles();
 
     // Scans local files/folders/M3U/PLS into TrackEntry list without mutating the active queue
-    std::vector<TrackEntry> scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs);
+    std::vector<TrackEntry> scanFilesAndPlaylistsToEntries (const juce::Array<juce::File>& filesOrDirs,
+                                                            juce::StringArray* outUnsupportedFiles = nullptr);
 
     bool loadPlaylistFile (const juce::File& file);
     bool savePlaylistM3u (const juce::File& file) const;
@@ -145,14 +174,15 @@ public:
     void setRepeat (bool enabled);
     bool isRepeat() const noexcept { return repeat_; }
 
-    // ---- 10-band EQ ----
+    // ---- 10-band EQ + Per-Track AUTO Preset Memory ----
     void  setEqEnabled (bool enabled) noexcept;
     bool  isEqEnabled() const noexcept;
 
-    void  setEqAuto (bool enabled) noexcept { eqAuto_ = enabled; }
+    void  setEqAuto (bool enabled);
     bool  isEqAuto() const noexcept { return eqAuto_; }
 
     void  setPreampDb (float db) noexcept;
+    void  setEqPreampDb (float db) noexcept { setPreampDb (db); }
     float getPreampDb() const noexcept;
 
     void  setEqBandDb (int bandIndex, float db) noexcept;
@@ -161,6 +191,19 @@ public:
 
     void  applyEqPreset (const EqPreset& preset) noexcept;
     void  resetEqFlat() noexcept;
+
+    static juce::String getTrackEqKey (const TrackEntry& track);
+    juce::String        getCurrentTrackEqKey() const;
+    EqCurve             getCurrentEqCurve() const noexcept;
+    EqCurve             getEqDefaultCurve() const noexcept { return eqDefaultCurve_; }
+    int                 getSavedEqTrackPresetCount() const noexcept { return (int) eqTrackPresets_.size(); }
+    bool                hasSavedEqPresetForTrack (const juce::String& trackKey) const;
+    void                clearEqTrackPresets();
+    void                applyAutoEqForCurrentTrack();
+    void                selectTrackForAutoEqTest (int index);
+
+    juce::ValueTree     saveStateToValueTree() const;
+    void                loadStateFromValueTree (const juce::ValueTree& state);
 
     // ---- Live mini-visualizer readout (UI thread) ----
     //   bars19 : 19 classic Winamp spectrum bars in [0..1]
@@ -176,6 +219,7 @@ public:
 
     // Notifications (invoked on message thread)
     std::function<void()> onStateChanged;
+    std::function<void (const juce::String& fileNameOrTitle)> onUnsupportedFile;
 
 private:
     class ProcessingSource;
@@ -190,9 +234,14 @@ private:
     void timerCallback() override;
     void notifyChanged();
 
-    TrackEntry probeFileMetadata (const juce::File& f);
+    void applyEqCurveRaw (const EqCurve& curve) noexcept;
+    void recordCurrentEqChange();
+    void upsertTrackEqPreset (const juce::String& key, const EqCurve& curve);
 
-    juce::AudioFormatManager                formatManager_;
+    bool       tryProbeAudioFile (const juce::File& f, TrackEntry& outEntry) const;
+    TrackEntry probeFileMetadata (const juce::File& f) const;
+
+    mutable juce::AudioFormatManager        formatManager_;
     juce::TimeSliceThread                   readAheadThread_ { "Y2KWinampIO" };
     juce::AudioTransportSource              transportSource_;
     WinampRadioStreamSource                 radioSource_;
@@ -211,7 +260,12 @@ private:
     PlayState                               playState_     = PlayState::stopped;
     bool                                    shuffle_       = false;
     bool                                    repeat_        = true;
+    bool                                    eqEnabled_     = true;
     bool                                    eqAuto_        = false;
+    bool                                    applyingAutoEq_ = false;
+    EqCurve                                 eqDefaultCurve_ {};
+    std::map<juce::String, EqCurve>         eqTrackPresets_;
+    std::vector<juce::String>               eqTrackPresetOrder_;
     juce::String                            lastError_;
 
     // UI-thread visualizer FFT & ballistics state

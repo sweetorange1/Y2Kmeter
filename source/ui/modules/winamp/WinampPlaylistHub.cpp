@@ -2,6 +2,7 @@
 #include "source/ui/modules/winamp/WinampRadioStream.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 
@@ -148,10 +149,251 @@ namespace
         }
     };
 
+    // Crisp pixel-aligned Y2K vector transport icon button (Prev / Play-Pause / Stop / Next)
+    enum class HubTransportIcon
+    {
+        prev = 0,
+        playPause,
+        stop,
+        next
+    };
+
+    class HubTransportIconButton final : public juce::Button
+    {
+    public:
+        explicit HubTransportIconButton (HubTransportIcon kind)
+            : juce::Button ({}), kind_ (kind)
+        {
+            setWantsKeyboardFocus (false);
+            setMouseClickGrabsKeyboardFocus (false);
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void setPlayingActive (bool playing)
+        {
+            if (playingActive_ != playing)
+            {
+                playingActive_ = playing;
+                repaint();
+            }
+        }
+
+        void paintButton (juce::Graphics& g,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override
+        {
+            const auto b = getLocalBounds();
+            const bool activePlay = (kind_ == HubTransportIcon::playPause && playingActive_);
+            const auto baseBg = activePlay
+                                    ? PinkXP::sel
+                                    : (shouldDrawButtonAsHighlighted
+                                           ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.22f)
+                                           : PinkXP::btnFace);
+
+            if (shouldDrawButtonAsDown)
+                PinkXP::drawSunken (g, b, baseBg);
+            else
+                PinkXP::drawRaised (g, b, baseBg);
+
+            // Hard 2px Y2K highlight border on hover or active playing state (zero gradients / zero blur)
+            if (shouldDrawButtonAsHighlighted || activePlay)
+            {
+                const auto borderCol = activePlay
+                                           ? PinkXP::readableInkOn (PinkXP::sel).withAlpha (0.75f)
+                                           : PinkXP::sel;
+                g.setColour (borderCol);
+                g.fillRect (b.getX(), b.getY(), b.getWidth(), 2);
+                g.fillRect (b.getX(), b.getBottom() - 2, b.getWidth(), 2);
+                g.fillRect (b.getX(), b.getY(), 2, b.getHeight());
+                g.fillRect (b.getRight() - 2, b.getY(), 2, b.getHeight());
+            }
+
+            auto iconCol = PinkXP::readableInkOn (baseBg);
+            if (! isEnabled())
+                iconCol = iconCol.withAlpha (0.40f);
+            g.setColour (iconCol);
+
+            const int ox = shouldDrawButtonAsDown ? 1 : 0;
+            const int oy = shouldDrawButtonAsDown ? 1 : 0;
+            const int cx = b.getCentreX() + ox;
+            const int cy = b.getCentreY() + oy;
+
+            switch (kind_)
+            {
+                case HubTransportIcon::prev:
+                {
+                    // Vertical stop bar on left + crisp left-pointing triangle
+                    g.fillRect (cx - 6, cy - 5, 2, 10);
+                    juce::Path tri;
+                    tri.addTriangle ((float) (cx - 3), (float) cy,
+                                     (float) (cx + 5), (float) (cy - 5),
+                                     (float) (cx + 5), (float) (cy + 5));
+                    g.fillPath (tri);
+                    break;
+                }
+                case HubTransportIcon::playPause:
+                {
+                    if (playingActive_)
+                    {
+                        // Crisp symmetric twin Pause bars
+                        g.fillRect (cx - 5, cy - 5, 3, 10);
+                        g.fillRect (cx + 2, cy - 5, 3, 10);
+                    }
+                    else
+                    {
+                        // Optically centered crisp Play triangle
+                        juce::Path tri;
+                        tri.addTriangle ((float) (cx - 4), (float) (cy - 5),
+                                         (float) (cx + 6), (float) cy,
+                                         (float) (cx - 4), (float) (cy + 5));
+                        g.fillPath (tri);
+                    }
+                    break;
+                }
+                case HubTransportIcon::stop:
+                {
+                    // Centered crisp 9x9 solid Stop square
+                    g.fillRect (cx - 4, cy - 4, 9, 9);
+                    break;
+                }
+                case HubTransportIcon::next:
+                {
+                    // Crisp right-pointing triangle + vertical bar on right
+                    juce::Path tri;
+                    tri.addTriangle ((float) (cx - 5), (float) (cy - 5),
+                                     (float) (cx + 3), (float) cy,
+                                     (float) (cx - 5), (float) (cy + 5));
+                    g.fillPath (tri);
+                    g.fillRect (cx + 4, cy - 5, 2, 10);
+                    break;
+                }
+            }
+        }
+
+    private:
+        HubTransportIcon kind_;
+        bool             playingActive_ = false;
+    };
+
+    // In-window Y2K PinkXP-themed modal warning overlay for unsupported/unreadable audio files
+    class UnsupportedAudioOverlay final : public juce::Component
+    {
+    public:
+        std::function<void()> onDismiss;
+
+        UnsupportedAudioOverlay()
+        {
+            okBtn_.setButtonText ("OK");
+            okBtn_.setWantsKeyboardFocus (false);
+            okBtn_.setMouseClickGrabsKeyboardFocus (false);
+            okBtn_.onClick = [this] { if (onDismiss) onDismiss(); };
+            addAndMakeVisible (okBtn_);
+        }
+
+        void setUnsupportedFiles (const juce::StringArray& files)
+        {
+            files_ = files;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (juce::Colour (0xA80A0812));
+
+            const auto card = cardBounds();
+            // Hard pixel drop shadow (zero blur)
+            g.setColour (juce::Colour (0xCC000000));
+            g.fillRect (card.translated (4, 4));
+
+            PinkXP::drawRaised (g, card, PinkXP::face);
+
+            const auto warnCol = PinkXP::Craft::readableAccentOn (juce::Colour (0xFFFF6B6B), PinkXP::face, 4.0f);
+            g.setColour (warnCol);
+            g.drawRect (card, 2);
+
+            auto inner = card.reduced (2);
+            const auto hdr = inner.removeFromTop (28);
+            g.setColour (warnCol.withAlpha (0.20f));
+            g.fillRect (hdr);
+            g.setColour (warnCol);
+            g.fillRect (hdr.getX(), hdr.getBottom() - 1, hdr.getWidth(), 1);
+
+            const juce::Rectangle<int> badge (hdr.getX() + 10, hdr.getY() + 5, 18, 18);
+            g.setColour (warnCol);
+            g.fillRect (badge);
+            g.setColour (PinkXP::readableInkOn (warnCol));
+            g.setFont (makeHubFont (12.0f));
+            g.drawText ("!", badge, juce::Justification::centred, false);
+
+            const auto faceInk = PinkXP::readableInkOn (PinkXP::face);
+            g.setColour (faceInk);
+            g.setFont (makeHubFont (12.5f));
+            g.drawText (y2k::tr ("Unsupported audio format"),
+                        badge.getRight() + 8, hdr.getY(),
+                        hdr.getRight() - badge.getRight() - 16, hdr.getHeight(),
+                        juce::Justification::centredLeft, true);
+
+            auto body = inner.reduced (14, 10);
+            body.removeFromBottom (36); // space for OK button
+
+            g.setColour (faceInk.withAlpha (0.92f));
+            g.setFont (makeHubFont (11.5f));
+            const auto introRect = body.removeFromTop (36);
+            g.drawFittedText (y2k::tr ("The following audio file(s) could not be decoded and were skipped.\nSupported: MP3 / WAV / FLAC / OGG / AIFF / M4A / AAC / WMA / OPUS"),
+                              introRect, juce::Justification::topLeft, 3, 0.90f);
+
+            body.removeFromTop (6);
+            PinkXP::drawSunken (g, body, PinkXP::content);
+
+            juce::String listText;
+            const int showN = juce::jmin (5, files_.size());
+            for (int i = 0; i < showN; ++i)
+            {
+                if (i > 0) listText += "\n";
+                listText += "- " + files_[i];
+            }
+            if (files_.size() > showN)
+            {
+                listText += "\n" + y2k::trf ("(+{0} more file(s))", juce::String (files_.size() - showN));
+            }
+            g.setColour (PinkXP::readableInkOn (PinkXP::content).withAlpha (0.90f));
+            g.setFont (makeHubFont (11.0f));
+            g.drawFittedText (listText, body.reduced (8, 6), juce::Justification::topLeft, 6, 0.92f);
+        }
+
+        void resized() override
+        {
+            const auto card = cardBounds();
+            const int btnW = 86;
+            const int btnH = 26;
+            okBtn_.setBounds (card.getCentreX() - btnW / 2,
+                              card.getBottom() - btnH - 12,
+                              btnW, btnH);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (! cardBounds().contains (e.getPosition()) && onDismiss)
+                onDismiss();
+        }
+
+    private:
+        juce::Rectangle<int> cardBounds() const noexcept
+        {
+            const int w = juce::jlimit (360, 480, getWidth() - 48);
+            const int h = juce::jlimit (190, 232, getHeight() - 48);
+            return { (getWidth() - w) / 2, (getHeight() - h) / 2, w, h };
+        }
+
+        juce::StringArray files_;
+        juce::TextButton  okBtn_;
+    };
+
     // ========================================================================
     // 1) Left Sidebar: Live Queue + Saved Playlists
     // ========================================================================
-    class PlaylistSidebarList final : public juce::Component
+    class PlaylistSidebarList final : public juce::Component,
+                                      public juce::SettableTooltipClient
     {
     public:
         struct Row
@@ -236,6 +478,17 @@ namespace
                 hoverRow_ = next;
                 setMouseCursor (next >= 0 ? juce::MouseCursor::PointingHandCursor
                                           : juce::MouseCursor::NormalCursor);
+                if (next >= 0)
+                {
+                    if (rows_[(size_t) next].isLiveQueue)
+                        setTooltip (y2k::help::make ("Live Queue", "Currently active Winamp playback queue."));
+                    else
+                        setTooltip (y2k::help::make ("Saved Playlist", "Click to view tracks; double-click to load into Live Queue and play."));
+                }
+                else
+                {
+                    setTooltip ({});
+                }
                 repaint();
             }
         }
@@ -246,6 +499,7 @@ namespace
             {
                 hoverRow_ = -1;
                 setMouseCursor (juce::MouseCursor::NormalCursor);
+                setTooltip ({});
                 repaint();
             }
         }
@@ -279,7 +533,8 @@ namespace
     // ========================================================================
     // 2) Main Track List (Live Queue or Saved Playlist, filterable + inline actions)
     // ========================================================================
-    class HubTrackList final : public juce::Component
+    class HubTrackList final : public juce::Component,
+                               public juce::SettableTooltipClient
     {
     public:
         struct DisplayRow
@@ -431,6 +686,12 @@ namespace
                 hoverBtn_ = nextBtn;
                 setMouseCursor (nextRow >= 0 ? juce::MouseCursor::PointingHandCursor
                                              : juce::MouseCursor::NormalCursor);
+                if (nextBtn == 1)      setTooltip (y2k::help::make ("Play Track", "Play this track immediately."));
+                else if (nextBtn == 2) setTooltip (y2k::help::make ("Move Up", "Move this track one position up."));
+                else if (nextBtn == 3) setTooltip (y2k::help::make ("Move Down", "Move this track one position down."));
+                else if (nextBtn == 4) setTooltip (y2k::help::make ("Remove Track", "Remove this track from the list."));
+                else if (nextRow >= 0) setTooltip (y2k::help::make ("Track Entry", "Double-click to play this track."));
+                else                   setTooltip ({});
                 repaint();
             }
         }
@@ -442,6 +703,7 @@ namespace
                 hoverRow_ = -1;
                 hoverBtn_ = 0;
                 setMouseCursor (juce::MouseCursor::NormalCursor);
+                setTooltip ({});
                 repaint();
             }
         }
@@ -511,7 +773,8 @@ namespace
     // ========================================================================
     // 3) Global Radio Station List
     // ========================================================================
-    class RadioStationList final : public juce::Component
+    class RadioStationList final : public juce::Component,
+                                   public juce::SettableTooltipClient
     {
     public:
         std::function<void (const RadioStationInfo&)> onPlayStation;
@@ -631,6 +894,11 @@ namespace
                 hoverBtn_ = nb;
                 setMouseCursor (nr >= 0 ? juce::MouseCursor::PointingHandCursor
                                         : juce::MouseCursor::NormalCursor);
+                if (nb == 1)      setTooltip (y2k::help::make ("Tune In", "Add this radio station to the Live Queue and start playing."));
+                else if (nb == 2) setTooltip (y2k::help::make ("Add to Queue", "Append this radio station to the Live Queue without interrupting playback."));
+                else if (nb == 3) setTooltip (y2k::help::make ("Favorite Station", "Bookmark or remove this station in your Favorites list."));
+                else if (nr >= 0) setTooltip (y2k::help::make ("Radio Station", "Double-click to tune in to this internet radio station."));
+                else              setTooltip ({});
                 repaint();
             }
         }
@@ -642,6 +910,7 @@ namespace
                 hoverRow_ = -1;
                 hoverBtn_ = 0;
                 setMouseCursor (juce::MouseCursor::NormalCursor);
+                setTooltip ({});
                 repaint();
             }
         }
@@ -734,14 +1003,19 @@ public:
         closeBtn_.setButtonText ("x");
         closeBtn_.getProperties().set ("y2k.iconFont", true);
         closeBtn_.setWantsKeyboardFocus (false);
+        closeBtn_.setTooltip (y2k::help::make ("Close", "Close the Playlists & Global Radio window (Esc)."));
         closeBtn_.onClick = [this] { owner_.closeButtonPressed(); };
         addAndMakeVisible (closeBtn_);
 
         // ---- Top 2 Tabs ----
         prepBtn (tabPlaylistsBtn_, "My Playlists");
+        tabPlaylistsBtn_.setTooltip (y2k::help::make ("My Playlists",
+            "Manage the Live Queue and saved multi-playlists, drag & drop tracks, and import/export M3U/PLS."));
         tabPlaylistsBtn_.onClick = [this] { selectTab (0); };
 
         prepBtn (tabRadioBtn_, "Global Radio");
+        tabRadioBtn_.setTooltip (y2k::help::make ("Global Radio",
+            "Browse 40,000+ free global internet radio stations, monitor live stream speed and cache buffer."));
         tabRadioBtn_.onClick = [this] { selectTab (1); };
 
         // ====================================================================
@@ -771,6 +1045,13 @@ public:
         prepBtn (plImportBtn_,  "Import");
         prepBtn (plExportBtn_,  "Export");
         prepBtn (plDeleteBtn_,  "Delete");
+
+        plNewBtn_.setTooltip    (y2k::help::make ("New Playlist",    "Create a new empty saved playlist."));
+        plRenameBtn_.setTooltip (y2k::help::make ("Rename Playlist", "Rename the currently selected saved playlist."));
+        plDupBtn_.setTooltip    (y2k::help::make ("Copy Playlist",   "Save the Live Queue as a new playlist, or duplicate the selected saved playlist."));
+        plImportBtn_.setTooltip (y2k::help::make ("Import Playlist", "Import an .m3u, .m3u8, or .pls playlist file as a new saved playlist."));
+        plExportBtn_.setTooltip (y2k::help::make ("Export Playlist", "Export the current queue or selected playlist to an .m3u file."));
+        plDeleteBtn_.setTooltip (y2k::help::make ("Delete Playlist", "Permanently delete the selected saved playlist."));
 
         plNewBtn_.onClick    = [this] { beginInlineNamePrompt (false); };
         plRenameBtn_.onClick = [this] { beginInlineNamePrompt (true); };
@@ -812,23 +1093,28 @@ public:
         // Inline Name Prompt (Create / Rename)
         inlineNameEditor_.setLookAndFeel (&editorLnf_);
         inlineNameEditor_.addListener (this);
+        inlineNameEditor_.setTooltip (y2k::help::make ("Playlist Name", "Type a playlist name and press Enter to save (Esc to cancel)."));
         addChildComponent (inlineNameEditor_);
         inlineNameOkBtn_.setButtonText ("OK");
         inlineNameOkBtn_.setWantsKeyboardFocus (false);
+        inlineNameOkBtn_.setTooltip (y2k::help::make ("Confirm", "Save the playlist name (Enter)."));
         inlineNameOkBtn_.onClick = [this] { commitInlineNamePrompt(); };
         addChildComponent (inlineNameOkBtn_);
         inlineNameCancelBtn_.setButtonText ("x");
         inlineNameCancelBtn_.getProperties().set ("y2k.iconFont", true);
         inlineNameCancelBtn_.setWantsKeyboardFocus (false);
+        inlineNameCancelBtn_.setTooltip (y2k::help::make ("Cancel", "Cancel naming this playlist (Esc)."));
         inlineNameCancelBtn_.onClick = [this] { cancelInlineRename(); };
         addChildComponent (inlineNameCancelBtn_);
 
         // Right Track Pane controls
         trackFilterBox_.setLookAndFeel (&editorLnf_);
         trackFilterBox_.addListener (this);
+        trackFilterBox_.setTooltip (y2k::help::make ("Filter Tracks", "Type to filter tracks in the current playlist in real time."));
         addAndMakeVisible (trackFilterBox_);
 
         prepBtn (trackClearFilterBtn_, "Reset");
+        trackClearFilterBtn_.setTooltip (y2k::help::make ("Reset Filter", "Clear the current track filter text."));
         trackClearFilterBtn_.onClick = [this]
         {
             trackFilterBox_.clear();
@@ -848,6 +1134,17 @@ public:
         prepBtn (qDedupBtn_,      "Dedup");
         prepBtn (qCleanMissBtn_,  "Clean");
         prepBtn (qClearBtn_,      "Clear");
+
+        qAddFilesBtn_.setTooltip   (y2k::help::make ("Add Audio Files",   "Add local audio files or .m3u / .pls playlists to the active list."));
+        qAddFolderBtn_.setTooltip  (y2k::help::make ("Add Folder",        "Scan a folder and add all playable audio files."));
+        qSaveQueueBtn_.setTooltip  (y2k::help::make ("Save Queue",        "Save the current Live Queue as a reusable named playlist."));
+        qPlayListBtn_.setTooltip   (y2k::help::make ("Play All",          "Replace the Live Queue with this saved playlist and start playing."));
+        qAppendListBtn_.setTooltip (y2k::help::make ("Append to Queue",   "Append all tracks from this saved playlist to the end of the Live Queue."));
+        qSortNameBtn_.setTooltip   (y2k::help::make ("Sort A-Z",          "Sort tracks in the Live Queue alphabetically by title."));
+        qSortDurBtn_.setTooltip    (y2k::help::make ("Sort by Duration",  "Sort tracks in the Live Queue by track length."));
+        qDedupBtn_.setTooltip      (y2k::help::make ("Remove Duplicates", "Remove duplicate tracks from the Live Queue."));
+        qCleanMissBtn_.setTooltip  (y2k::help::make ("Clean Missing",     "Remove entries whose local audio files no longer exist on disk."));
+        qClearBtn_.setTooltip      (y2k::help::make ("Clear Playlist",    "Remove all tracks from the currently viewed queue or saved playlist."));
 
         qAddFilesBtn_.onClick   = [this] { launchAddAudioFilesDialog(); };
         qAddFolderBtn_.onClick  = [this] { launchAddFolderDialog(); };
@@ -936,12 +1233,18 @@ public:
         // ====================================================================
         radioSearchBox_.setLookAndFeel (&editorLnf_);
         radioSearchBox_.addListener (this);
+        radioSearchBox_.setTooltip (y2k::help::make ("Search Radio Stations",
+            "Search 40,000+ free global radio stations by name, genre, or country and press Enter."));
         addAndMakeVisible (radioSearchBox_);
 
         prepBtn (radioSearchBtn_, "Search");
+        radioSearchBtn_.setTooltip (y2k::help::make ("Search",
+            "Search the Global Radio directory for matching stations."));
         radioSearchBtn_.onClick = [this] { triggerRadioSearch (radioSearchBox_.getText(), {}); };
 
         prepBtn (radioCodecOnlyBtn_, "MP3 / OGG Only");
+        radioCodecOnlyBtn_.setTooltip (y2k::help::make ("MP3 / OGG Filter",
+            "Show only MP3 and OGG radio streams with the highest playback compatibility."));
         radioCodecOnlyBtn_.setToggleState (true, juce::dontSendNotification);
         radioCodecOnlyBtn_.onClick = [this]
         {
@@ -951,15 +1254,23 @@ public:
         };
 
         prepBtn (radioCuratedBtn_, "Curated Y2K");
+        radioCuratedBtn_.setTooltip (y2k::help::make ("Curated Y2K",
+            "Show built-in curated Y2K / vaporwave / lo-fi MP3 radio stations (works even if directory is offline)."));
         radioCuratedBtn_.onClick = [this] { showCuratedRadio(); };
 
         prepBtn (radioTopBtn_, "Top Voted");
+        radioTopBtn_.setTooltip (y2k::help::make ("Top Voted",
+            "Fetch the most popular global radio stations by listener votes."));
         radioTopBtn_.onClick = [this] { triggerRadioTopVoted(); };
 
         prepBtn (radioFavBtn_, "Favorites");
+        radioFavBtn_.setTooltip (y2k::help::make ("Favorites",
+            "Show your bookmarked favorite radio stations."));
         radioFavBtn_.onClick = [this] { showFavoriteRadio(); };
 
         prepBtn (radioRetryBtn_, "Retry");
+        radioRetryBtn_.setTooltip (y2k::help::make ("Retry Connection",
+            "Retry connecting to the radio stream or online station directory."));
         radioRetryBtn_.onClick = [this] { retryRadioConnection(); };
         radioRetryBtn_.setVisible (false);
         addChildComponent (radioRetryBtn_);
@@ -971,6 +1282,8 @@ public:
         {
             auto& btn = radioBufBtns_[(size_t) i];
             prepBtn (btn, kBufLabels[i]);
+            btn.setTooltip (y2k::help::make ("Radio Cache Buffer",
+                "Audio cache pre-buffer depth for Global Radio streams. Increase to 8s or 15s on slower networks to prevent stuttering."));
             const float sec = kBufPresets[i];
             btn.onClick = [this, sec]
             {
@@ -994,6 +1307,8 @@ public:
             btn->setButtonText (t);
             btn->setWantsKeyboardFocus (false);
             btn->setMouseClickGrabsKeyboardFocus (false);
+            btn->setTooltip (y2k::help::make ("Genre Filter",
+                "Click to search global radio stations tagged with this genre."));
             const juce::String tag (t);
             btn->onClick = [this, tag]
             {
@@ -1040,30 +1355,38 @@ public:
         addAndMakeVisible (radioViewport_);
 
         // ====================================================================
-        // Persistent Bottom Now-Playing & Mini Transport Strip
+        // Persistent Bottom Now-Playing & Crisp Vector Mini Transport Strip
         // ====================================================================
         statusLabel_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (statusLabel_);
 
-        auto prepTransportBtn = [this] (juce::TextButton& b, const char* sym)
-        {
-            b.setButtonText (sym);
-            b.getProperties().set ("y2k.iconFont", true);
-            b.setWantsKeyboardFocus (false);
-            b.setMouseClickGrabsKeyboardFocus (false);
-            addAndMakeVisible (b);
-        };
-        prepTransportBtn (miniPrevBtn_, "|<");
-        prepTransportBtn (miniPlayBtn_, ">||");
-        prepTransportBtn (miniStopBtn_, "[]");
-        prepTransportBtn (miniNextBtn_, ">|");
+        miniPrevBtn_.setTooltip (y2k::help::make ("Previous Track", "Jump to the previous track in the Live Queue."));
+        miniPlayBtn_.setTooltip (y2k::help::make ("Play / Pause",   "Start or pause playback of the current track or radio stream."));
+        miniStopBtn_.setTooltip (y2k::help::make ("Stop",           "Stop playback and disconnect any active radio stream."));
+        miniNextBtn_.setTooltip (y2k::help::make ("Next Track",     "Skip to the next track in the Live Queue."));
+        addAndMakeVisible (miniPrevBtn_);
+        addAndMakeVisible (miniPlayBtn_);
+        addAndMakeVisible (miniStopBtn_);
+        addAndMakeVisible (miniNextBtn_);
 
-        miniPrevBtn_.onClick = [this] { if (callbacks_.onTransportPrev)      callbacks_.onTransportPrev(); };
-        miniPlayBtn_.onClick = [this] { if (callbacks_.onTransportPlayPause) callbacks_.onTransportPlayPause(); };
-        miniStopBtn_.onClick = [this] { if (callbacks_.onTransportStop)      callbacks_.onTransportStop(); };
-        miniNextBtn_.onClick = [this] { if (callbacks_.onTransportNext)      callbacks_.onTransportNext(); };
+        miniPrevBtn_.onClick = [this] { if (callbacks_.onTransportPrev)      callbacks_.onTransportPrev();      syncTransportVisualState(); };
+        miniPlayBtn_.onClick = [this] { if (callbacks_.onTransportPlayPause) callbacks_.onTransportPlayPause(); syncTransportVisualState(); };
+        miniStopBtn_.onClick = [this] { if (callbacks_.onTransportStop)      callbacks_.onTransportStop();      syncTransportVisualState(); };
+        miniNextBtn_.onClick = [this] { if (callbacks_.onTransportNext)      callbacks_.onTransportNext();      syncTransportVisualState(); };
 
         addAndMakeVisible (resizeCorner_);
+
+        // In-window Y2K themed overlay for unsupported audio warnings
+        unsupportedOverlay_.onDismiss = [this]
+        {
+            unsupportedOverlay_.setVisible (false);
+            repaint();
+        };
+        unsupportedOverlay_.setVisible (false);
+        addChildComponent (unsupportedOverlay_);
+
+        // In-window PinkXP tooltip overlay (created last so it always floats above all controls)
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (this);
 
         themeToken_ = PinkXP::subscribeThemeChanged ([this]
         {
@@ -1080,6 +1403,7 @@ public:
         });
 
         applyThemeStyling();
+        syncTransportVisualState();
         rebuildSidebar();
         rebuildTrackList();
         showCuratedRadio();
@@ -1093,6 +1417,7 @@ public:
     ~HubContent() override
     {
         stopTimer();
+        tooltipWindow_.reset();
         if (themeToken_ >= 0)
         {
             PinkXP::unsubscribeThemeChanged (themeToken_);
@@ -1138,7 +1463,49 @@ public:
         if (selectedPlaylistId_.isEmpty())
             rebuildTrackList();
         updateBufferPresetButtons();
+        syncTransportVisualState();
         repaint();
+    }
+
+    bool hasTooltipWindowForTest() const
+    {
+        return tooltipWindow_ != nullptr && tooltipWindow_->getParentComponent() == this;
+    }
+
+    int getTooltipCountForTest() const
+    {
+        int count = 0;
+        for (int i = 0; i < getNumChildComponents(); ++i)
+        {
+            if (auto* tc = dynamic_cast<juce::TooltipClient*> (getChildComponent (i)))
+                if (tc->getTooltip().isNotEmpty())
+                    ++count;
+        }
+        return count;
+    }
+
+    std::array<juce::Rectangle<int>, 4> getTransportButtonBoundsForTest() const
+    {
+        return { miniPrevBtn_.getBounds(), miniPlayBtn_.getBounds(),
+                 miniStopBtn_.getBounds(), miniNextBtn_.getBounds() };
+    }
+
+    void showUnsupportedAudioNotice (const juce::StringArray& unsupportedFiles)
+    {
+        if (unsupportedFiles.isEmpty())
+            return;
+        unsupportedOverlay_.setUnsupportedFiles (unsupportedFiles);
+        unsupportedOverlay_.setBounds (getLocalBounds());
+        unsupportedOverlay_.setVisible (true);
+        unsupportedOverlay_.toFront (false);
+        if (tooltipWindow_ != nullptr)
+            tooltipWindow_->toFront (false);
+        repaint();
+    }
+
+    bool isUnsupportedAudioNoticeVisibleForTest() const
+    {
+        return unsupportedOverlay_.isVisible();
     }
 
     void setRadioTelemetryOverrideForTest (const RadioStreamMetadata& meta)
@@ -1167,9 +1534,7 @@ public:
         for (const auto& p : files)
         {
             juce::File f (p);
-            if (f.isDirectory()
-                || WinampAudioEngine::isSupportedAudioFile (f)
-                || WinampAudioEngine::isPlaylistFile (f))
+            if (f.isDirectory() || WinampAudioEngine::isLikelyAudioOrPlaylistFile (f))
                 return true;
         }
         return false;
@@ -1194,31 +1559,22 @@ public:
         for (const auto& p : files)
             arr.add (juce::File (p));
 
-        if (selectedPlaylistId_.isEmpty())
-        {
-            const int added = engine_.addFiles (arr);
-            if (added > 0)
-            {
-                notifyQueueChanged();
-                setStatus (y2k::trf ("Added {0} track(s) to Live Queue.", juce::String (added)));
-            }
-        }
-        else
-        {
-            const auto entries = engine_.scanFilesAndPlaylistsToEntries (arr);
-            if (! entries.empty())
-            {
-                library_.appendTracksToPlaylist (selectedPlaylistId_, entries);
-                rebuildSidebar();
-                rebuildTrackList();
-                setStatus (y2k::trf ("Added {0} track(s) to saved playlist.", juce::String ((int) entries.size())));
-            }
-        }
         selectTab (0);
+        addAudioFilesToActiveList (arr, false);
     }
 
     bool keyPressed (const juce::KeyPress& key) override
     {
+        if (unsupportedOverlay_.isVisible())
+        {
+            if (key == juce::KeyPress::escapeKey || key == juce::KeyPress::returnKey)
+            {
+                unsupportedOverlay_.setVisible (false);
+                repaint();
+                return true;
+            }
+            return true;
+        }
         if (key == juce::KeyPress::escapeKey)
         {
             if (inlineRenameActive_)
@@ -1381,11 +1737,12 @@ public:
         resizeCorner_.setBounds (getWidth() - 16, getHeight() - 16, 14, 14);
         auto fRow = footer.reduced (6, 6);
         fRow.removeFromRight (14);
-        const int tBtnW = 30;
-        miniNextBtn_.setBounds (fRow.removeFromRight (tBtnW));     fRow.removeFromRight (3);
-        miniStopBtn_.setBounds (fRow.removeFromRight (tBtnW));     fRow.removeFromRight (3);
-        miniPlayBtn_.setBounds (fRow.removeFromRight (tBtnW + 4)); fRow.removeFromRight (3);
-        miniPrevBtn_.setBounds (fRow.removeFromRight (tBtnW));     fRow.removeFromRight (8);
+        const int tBtnW = 32;
+        const int tGap  = 4;
+        miniNextBtn_.setBounds (fRow.removeFromRight (tBtnW)); fRow.removeFromRight (tGap);
+        miniStopBtn_.setBounds (fRow.removeFromRight (tBtnW)); fRow.removeFromRight (tGap);
+        miniPlayBtn_.setBounds (fRow.removeFromRight (tBtnW)); fRow.removeFromRight (tGap);
+        miniPrevBtn_.setBounds (fRow.removeFromRight (tBtnW)); fRow.removeFromRight (8);
 
         const int npW = juce::jmin (330, (fRow.getWidth() * 55) / 100);
         nowPlayingChipRect_ = fRow.removeFromLeft (npW);
@@ -1396,6 +1753,9 @@ public:
         auto content = b.reduced (6, 2);
         if (activeTab_ == 0)      layoutTabPlaylists (content);
         else                      layoutTabRadio (content);
+
+        if (unsupportedOverlay_.isVisible())
+            unsupportedOverlay_.setBounds (getLocalBounds());
     }
 
 private:
@@ -1413,12 +1773,18 @@ private:
         return engine_.getRadioMetadata();
     }
 
+    void syncTransportVisualState()
+    {
+        miniPlayBtn_.setPlayingActive (engine_.getPlayState() == PlayState::playing);
+    }
+
     void notifyQueueChanged()
     {
         if (callbacks_.onQueueMutated)
             callbacks_.onQueueMutated();
         rebuildSidebar();
         rebuildTrackList();
+        syncTransportVisualState();
         repaint();
     }
 
@@ -2055,6 +2421,50 @@ private:
         notifyQueueChanged();
     }
 
+    void addAudioFilesToActiveList (const juce::Array<juce::File>& files, bool fromFolder)
+    {
+        if (files.isEmpty())
+            return;
+
+        juce::StringArray unsupported;
+        int addedCount = 0;
+
+        if (selectedPlaylistId_.isEmpty())
+        {
+            const auto res = engine_.addFilesChecked (files);
+            addedCount  = res.addedCount;
+            unsupported = res.unsupportedFiles;
+            if (addedCount > 0)
+            {
+                notifyQueueChanged();
+                setStatus (fromFolder
+                               ? y2k::trf ("Added {0} track(s) from folder.", juce::String (addedCount))
+                               : y2k::trf ("Added {0} track(s) to Live Queue.", juce::String (addedCount)));
+            }
+        }
+        else
+        {
+            const auto entries = engine_.scanFilesAndPlaylistsToEntries (files, &unsupported);
+            addedCount = (int) entries.size();
+            if (! entries.empty())
+            {
+                library_.appendTracksToPlaylist (selectedPlaylistId_, entries);
+                rebuildSidebar();
+                rebuildTrackList();
+                setStatus (fromFolder
+                               ? y2k::trf ("Added {0} track(s) from folder.", juce::String (addedCount))
+                               : y2k::trf ("Added {0} track(s) to saved playlist.", juce::String (addedCount)));
+            }
+        }
+
+        if (! unsupported.isEmpty())
+        {
+            if (addedCount == 0)
+                setStatus (y2k::tr ("Unsupported audio format"));
+            showUnsupportedAudioNotice (unsupported);
+        }
+    }
+
     void launchAddAudioFilesDialog()
     {
         owner_.setAlwaysOnTop (false);
@@ -2074,28 +2484,7 @@ private:
                                        self->owner_.setAlwaysOnTop (false);
                                        self->owner_.setAlwaysOnTop (true);
                                        const auto files = fc.getResults();
-                                       if (files.isEmpty()) return;
-
-                                       if (self->selectedPlaylistId_.isEmpty())
-                                       {
-                                           const int added = self->engine_.addFiles (files);
-                                           if (added > 0)
-                                           {
-                                               self->notifyQueueChanged();
-                                               self->setStatus (y2k::trf ("Added {0} track(s) to Live Queue.", juce::String (added)));
-                                           }
-                                       }
-                                       else
-                                       {
-                                           const auto entries = self->engine_.scanFilesAndPlaylistsToEntries (files);
-                                           if (! entries.empty())
-                                           {
-                                               self->library_.appendTracksToPlaylist (self->selectedPlaylistId_, entries);
-                                               self->rebuildSidebar();
-                                               self->rebuildTrackList();
-                                               self->setStatus (y2k::trf ("Added {0} track(s) to saved playlist.", juce::String ((int) entries.size())));
-                                           }
-                                       }
+                                       self->addAudioFilesToActiveList (files, false);
                                    });
     }
 
@@ -2119,26 +2508,7 @@ private:
 
                                        juce::Array<juce::File> one;
                                        one.add (dir);
-                                       if (self->selectedPlaylistId_.isEmpty())
-                                       {
-                                           const int added = self->engine_.addFiles (one);
-                                           if (added > 0)
-                                           {
-                                               self->notifyQueueChanged();
-                                               self->setStatus (y2k::trf ("Added {0} track(s) from folder.", juce::String (added)));
-                                           }
-                                       }
-                                       else
-                                       {
-                                           const auto entries = self->engine_.scanFilesAndPlaylistsToEntries (one);
-                                           if (! entries.empty())
-                                           {
-                                               self->library_.appendTracksToPlaylist (self->selectedPlaylistId_, entries);
-                                               self->rebuildSidebar();
-                                               self->rebuildTrackList();
-                                               self->setStatus (y2k::trf ("Added {0} track(s) from folder.", juce::String ((int) entries.size())));
-                                           }
-                                       }
+                                       self->addAudioFilesToActiveList (one, true);
                                    });
     }
 
@@ -2163,10 +2533,13 @@ private:
 
                                        juce::Array<juce::File> arr;
                                        arr.add (f);
-                                       const auto entries = self->engine_.scanFilesAndPlaylistsToEntries (arr);
+                                       juce::StringArray unsupported;
+                                       const auto entries = self->engine_.scanFilesAndPlaylistsToEntries (arr, &unsupported);
                                        if (entries.empty())
                                        {
                                            self->setStatus (y2k::tr ("No playable tracks found in playlist file."));
+                                           if (! unsupported.isEmpty())
+                                               self->showUnsupportedAudioNotice (unsupported);
                                            return;
                                        }
 
@@ -2176,6 +2549,8 @@ private:
                                        self->rebuildTrackList();
                                        self->setStatus (y2k::trf ("Imported playlist '{0}' ({1} tracks).",
                                                                   name, juce::String ((int) entries.size())));
+                                       if (! unsupported.isEmpty())
+                                           self->showUnsupportedAudioNotice (unsupported);
                                    });
     }
 
@@ -2359,6 +2734,8 @@ private:
 
     void timerCallback() override
     {
+        syncTransportVisualState();
+
         const bool noticeNow = isRadioNoticeBannerVisible();
         if (noticeNow != lastRadioErrorVisible_)
             resized();
@@ -2433,14 +2810,19 @@ private:
     RadioStreamMetadata             testRadioMeta_;
 
     // Footer
-    juce::Label        statusLabel_;
-    juce::TextButton   miniPrevBtn_, miniPlayBtn_, miniStopBtn_, miniNextBtn_;
-    ThemedResizeCorner resizeCorner_;
+    juce::Label            statusLabel_;
+    HubTransportIconButton miniPrevBtn_ { HubTransportIcon::prev };
+    HubTransportIconButton miniPlayBtn_ { HubTransportIcon::playPause };
+    HubTransportIconButton miniStopBtn_ { HubTransportIcon::stop };
+    HubTransportIconButton miniNextBtn_ { HubTransportIcon::next };
+    ThemedResizeCorner     resizeCorner_;
+    UnsupportedAudioOverlay unsupportedOverlay_;
 
     int themeToken_ = -1;
     int langToken_  = -1;
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
+    std::unique_ptr<Y2KTooltipWindow>  tooltipWindow_;
 };
 
 // ============================================================================
@@ -2536,6 +2918,40 @@ void WinampPlaylistHubWindow::simulateRadioCatalogOfflineForTest (bool offline, 
 {
     if (auto* c = dynamic_cast<HubContent*> (getContentComponent()))
         c->simulateRadioCatalogOfflineForTest (offline, errReason);
+}
+
+bool WinampPlaylistHubWindow::hasTooltipWindowForTest() const
+{
+    if (const auto* c = dynamic_cast<const HubContent*> (getContentComponent()))
+        return c->hasTooltipWindowForTest();
+    return false;
+}
+
+int WinampPlaylistHubWindow::getTooltipCountForTest() const
+{
+    if (const auto* c = dynamic_cast<const HubContent*> (getContentComponent()))
+        return c->getTooltipCountForTest();
+    return 0;
+}
+
+std::array<juce::Rectangle<int>, 4> WinampPlaylistHubWindow::getTransportButtonBoundsForTest() const
+{
+    if (const auto* c = dynamic_cast<const HubContent*> (getContentComponent()))
+        return c->getTransportButtonBoundsForTest();
+    return {};
+}
+
+void WinampPlaylistHubWindow::showUnsupportedAudioNoticeForTest (const juce::StringArray& unsupportedFiles)
+{
+    if (auto* c = dynamic_cast<HubContent*> (getContentComponent()))
+        c->showUnsupportedAudioNotice (unsupportedFiles);
+}
+
+bool WinampPlaylistHubWindow::isUnsupportedAudioNoticeVisibleForTest() const
+{
+    if (const auto* c = dynamic_cast<const HubContent*> (getContentComponent()))
+        return c->isUnsupportedAudioNoticeVisibleForTest();
+    return false;
 }
 
 } // namespace y2k::winamp

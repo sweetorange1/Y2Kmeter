@@ -13,6 +13,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/standalone/StandaloneClosePolicy.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/LoudnessModule.h"
@@ -1731,16 +1732,24 @@ namespace
             mod2.resetAllSettingsAndPlaylist();
         }
 
-        // 4. Re-insert fresh WinampModule after Reset All -> must be factory clean!
+        // 4. Re-insert fresh WinampModule after Reset All -> must be factory clean (EQ ON + starter playlist)!
         {
             WinampModule mod3;
             const auto saved3 = mod3.saveModuleSpecificState();
             check ((int) saved3.getProperty ("scaleMode") == WinampModule::computeDefaultScalePresetIndexForCurrentDisplay(),
                    "After Reset All: scale back to resolution-aware default");
             check (std::abs ((double) saved3.getProperty ("volume") - 0.85) < 0.02, "After Reset All: volume back to 0.85");
-            check (! (bool) saved3.getProperty ("eqEnabled"), "After Reset All: EQ disabled");
+            check ((bool) saved3.getProperty ("eqEnabled"), "After Reset All: EQ enabled by default");
             auto tracks3 = saved3.getChildWithName ("tracks");
-            check (tracks3.isValid() && tracks3.getNumChildren() == 0, "After Reset All: playlist empty");
+            const int expectedStarterCount = y2k::winamp::WinampAudioEngine::findBundledDemoMp3().existsAsFile() ? 2 : 1;
+            check (tracks3.isValid() && tracks3.getNumChildren() == expectedStarterCount,
+                   "After Reset All: restores starter playlist ([Demo MP3, Laut.fm Vaporwave])");
+            if (tracks3.isValid() && tracks3.getNumChildren() > 0)
+            {
+                check (tracks3.getChild (tracks3.getNumChildren() - 1).getProperty ("url").toString()
+                           == y2k::winamp::WinampAudioEngine::makeDefaultRadioEntry().streamUrl,
+                       "After Reset All: starter playlist ends with default Laut.fm Vaporwave stream");
+            }
         }
 
         // 5. Verify seamless legacy .xml -> .settings auto-migration for both sticky profile & playlist library
@@ -3662,6 +3671,40 @@ void testStandaloneClosePolicyMatrix()
            "StandaloneClosePolicy: shouldCenterWinampOnTrayLaunch exact truth table");
     check (! shouldCloseWinampFromTray (false) && shouldCloseWinampFromTray (true),
            "StandaloneClosePolicy: shouldCloseWinampFromTray exact truth table");
+
+    // 8) Symmetric Close-to-Tray Prompt when last floating window (Winamp) closes after Main close (#112 Item 10)
+    for (bool isMac : { false, true })
+    {
+        for (bool muted : { false, true })
+        {
+            for (bool closeToTray : { false, true })
+            {
+                const auto pref = resolveCloseActionPref (isMac, muted, closeToTray);
+                const auto expectedPref = isMac
+                                              ? CloseActionPref::exit
+                                              : (! muted ? CloseActionPref::ask
+                                                         : (closeToTray ? CloseActionPref::minimizeToTray : CloseActionPref::exit));
+                check (pref == expectedPref,
+                       "StandaloneClosePolicy: resolveCloseActionPref exact 8-case truth table");
+            }
+        }
+    }
+
+    // Without a prior main-window close (e.g. intentional Minimize-to-Tray), closing last floating always enters standby
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::ask,            false) == LastFloatingClosedAction::enterTrayStandby,
+           "StandaloneClosePolicy: no pending close + ask -> enterTrayStandby");
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::minimizeToTray, false) == LastFloatingClosedAction::enterTrayStandby,
+           "StandaloneClosePolicy: no pending close + minimizeToTray -> enterTrayStandby");
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::exit,           false) == LastFloatingClosedAction::enterTrayStandby,
+           "StandaloneClosePolicy: no pending close + exit -> enterTrayStandby");
+
+    // With a prior main-window close while Winamp was active, closing last floating respects CloseActionPref symmetrically
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::ask,            true)  == LastFloatingClosedAction::promptCloseOrTray,
+           "StandaloneClosePolicy: pending close + ask -> promptCloseOrTray");
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::minimizeToTray, true)  == LastFloatingClosedAction::enterTrayStandby,
+           "StandaloneClosePolicy: pending close + minimizeToTray -> enterTrayStandby");
+    check (decideLastFloatingClosedWhileMainHidden (CloseActionPref::exit,           true)  == LastFloatingClosedAction::quitImmediately,
+           "StandaloneClosePolicy: pending close + exit -> quitImmediately");
 }
 
 void testAltDragAllPanelsAndWinampDecks()
@@ -5480,22 +5523,39 @@ void testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis()
         {
             WinampAudioEngine eng;
             eng.setVolume (0.0f);
-            eng.addFiles ({ tmpWav });
-            eng.play();
-            eng.setPositionSec (1.5);
-            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
-                   "Wave4-PlasmaBall: local WAV engine playing at >= 1.2s before WmpSkinRuntime attach");
+            check (eng.canDecodeAudioFile (tmpWav),
+                   "Wave4-PlasmaBall: synthetic 3s WAV is decodable");
+            check (eng.addFiles ({ tmpWav }) == 1,
+                   "Wave4-PlasmaBall: added synthetic 3s WAV to engine");
+            const bool audioStarted = eng.play();
+            const auto devErr = eng.getLastError();
+            const bool noAudioHardware = ! audioStarted && devErr.isNotEmpty()
+                                      && ! devErr.startsWithIgnoreCase ("Unsupported");
+            if (noAudioHardware)
+            {
+                std::printf ("SKIP Wave4-PlasmaBall live audio-device subcheck (no active output device: %s)\n",
+                             devErr.toRawUTF8());
+            }
+            else
+            {
+                eng.setPositionSec (1.5);
+                check (audioStarted && eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                       "Wave4-PlasmaBall: local WAV engine playing at >= 1.2s before WmpSkinRuntime attach");
+            }
 
             WmpSkinRuntime rt (skin, eng, {});
             rt.tick (0.05); // triggers PlayState_onchange -> OnPlayStateChange() -> player.controls.play()!
-            check ((int) rt.evaluateScriptForTest ("onPlayCalls") >= 1,
-                   "Wave4-PlasmaBall: PlayState_onchange fired OnPlayStateChange()");
-            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
-                   "Wave4-PlasmaBall: player.controls.play() from PlayState_onchange did NOT restart active playback");
+            if (! noAudioHardware)
+            {
+                check ((int) rt.evaluateScriptForTest ("onPlayCalls") >= 1,
+                       "Wave4-PlasmaBall: PlayState_onchange fired OnPlayStateChange()");
+                check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                       "Wave4-PlasmaBall: player.controls.play() from PlayState_onchange did NOT restart active playback");
 
-            rt.invokeScriptForTest ("player.controls.play();");
-            check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
-                   "Wave4-PlasmaBall: direct JS player.controls.play() while playing is a no-op (no restart)");
+                rt.invokeScriptForTest ("player.controls.play();");
+                check (eng.getPlayState() == PlayState::playing && eng.getCurrentPositionSec() >= 1.2,
+                       "Wave4-PlasmaBall: direct JS player.controls.play() while playing is a no-op (no restart)");
+            }
 
             // Verify <buttongroup showBackground="true"> renders clipped chassis outside mapped button
             std::array<float, 19> bars {}, peaks {};
@@ -6152,6 +6212,435 @@ void testWave5ParityFixesAndStressRegressions()
     }
 }
 
+void testWave6UxFormatsStarterAndTrayPolish()
+{
+    using namespace y2k::winamp;
+
+    // Keep headless tests completely silent and modal-free throughout Wave 6 checks
+    struct Wave6TestGuard
+    {
+        Wave6TestGuard()
+        {
+            WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+            WinampModule::setSuppressDialogsForTest (true);
+        }
+        ~Wave6TestGuard()
+        {
+            WinampModule::clearAutoPlayOnLoadOverrideForTest();
+            WinampModule::setSuppressDialogsForTest (false);
+        }
+    } w6Guard;
+
+    const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("y2k_wave6_test_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)));
+    tmpDir.createDirectory();
+
+    auto writeTinyWav = [] (const juce::File& dst, int samples = 4410) -> bool
+    {
+        dst.deleteFile();
+        juce::WavAudioFormat wavFmt;
+        if (auto out = dst.createOutputStream())
+        {
+            if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (
+                    wavFmt.createWriterFor (out.get(), 44100.0, 2, 16, {}, 0)))
+            {
+                out.release();
+                juce::AudioBuffer<float> buf (2, samples);
+                buf.clear();
+                for (int i = 0; i < samples; ++i)
+                {
+                    const float v = 0.05f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * (float) i / 44100.0f);
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                return writer->writeFromAudioSampleBuffer (buf, 0, samples);
+            }
+        }
+        return false;
+    };
+
+    const auto wavA       = tmpDir.getChildFile ("wave6_track_a.wav");
+    const auto wavB       = tmpDir.getChildFile ("wave6_track_b.wav");
+    const auto wavC       = tmpDir.getChildFile ("wave6_track_c.wav");
+    const auto corruptM4a = tmpDir.getChildFile ("corrupt_fake.m4a");
+    const auto unsupApe   = tmpDir.getChildFile ("unsupported_lossless.ape");
+
+    check (writeTinyWav (wavA) && writeTinyWav (wavB) && writeTinyWav (wavC),
+           "Wave6-Setup: wrote 3 valid PCM WAV test files");
+    corruptM4a.replaceWithText ("NOT_A_REAL_M4A_ATOM_HEADER");
+    unsupApe.replaceWithText   ("MAC_FAKE_APE_BYTES");
+
+    // ------------------------------------------------------------------------
+    // Items 1 & 2 (#113): Skin Browser & Playlist Hub Tooltips, 4 Vector
+    // Transport Buttons, & In-Window Unsupported Audio Notice
+    // ------------------------------------------------------------------------
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+        y2k::i18n::setLanguage ("en");
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        WinampSkinMuseumClient skinClient;
+        WinampSkinBrowserWindow::Callbacks scbs;
+        auto skinWin = std::make_unique<WinampSkinBrowserWindow> (
+            skinClient, juce::Rectangle<int> (80, 80, 900, 620), std::move (scbs));
+        skinWin->setLookAndFeel (&getPinkXPLookAndFeel());
+        skinWin->resized();
+        check (skinWin->hasTooltipWindowForTest(),
+               "Wave6-Item1: WinampSkinBrowserWindow installs Y2KTooltipWindow");
+        check (skinWin->getTooltipCountForTest() >= 8,
+               "Wave6-Item1: WinampSkinBrowserWindow populates hover tooltips across toolbar/tabs");
+        skinWin->setLookAndFeel (nullptr);
+        skinWin->closeButtonPressed();
+        skinWin.reset();
+
+        WinampAudioEngine hubEng;
+        WinampPlaylistLibrary hubLib;
+        WinampMediaSourceClient hubMedia;
+        WinampPlaylistHubWindow::Callbacks hcbs;
+        auto hubWin = std::make_unique<WinampPlaylistHubWindow> (
+            hubEng, hubLib, hubMedia, juce::Rectangle<int> (100, 100, 900, 620), 0, std::move (hcbs));
+        hubWin->setLookAndFeel (&getPinkXPLookAndFeel());
+        hubWin->resized();
+        check (hubWin->hasTooltipWindowForTest(),
+               "Wave6-Item1: WinampPlaylistHubWindow installs Y2KTooltipWindow");
+        check (hubWin->getTooltipCountForTest() >= 12,
+               "Wave6-Item1: WinampPlaylistHubWindow populates hover tooltips across tabs/toolbar/transport");
+
+        const auto tb = hubWin->getTransportButtonBoundsForTest();
+        bool transportValid = true;
+        for (int i = 0; i < 4; ++i)
+        {
+            if (tb[(size_t) i].isEmpty() || tb[(size_t) i].getWidth() < 24 || tb[(size_t) i].getHeight() < 20)
+                transportValid = false;
+            if (i > 0 && tb[(size_t) (i - 1)].getRight() > tb[(size_t) i].getX())
+                transportValid = false;
+        }
+        check (transportValid,
+               "Wave6-Item2: Hub bottom-right 4 vector transport buttons are non-empty, non-overlapping, ordered L->R");
+
+        check (! hubWin->isUnsupportedAudioNoticeVisibleForTest(),
+               "Wave6-Item8-Hub: UnsupportedAudioOverlay starts hidden");
+        hubWin->showUnsupportedAudioNoticeForTest ({ "corrupt_fake.m4a", "unsupported_lossless.ape" });
+        check (hubWin->isUnsupportedAudioNoticeVisibleForTest(),
+               "Wave6-Item8-Hub: showUnsupportedAudioNoticeForTest displays PinkXP in-window overlay");
+        {
+            juce::Image snap (juce::Image::ARGB, hubWin->getWidth(), hubWin->getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g (snap);
+            hubWin->paintEntireComponent (g, false);
+            check (snap.isValid(), "Wave6-Item2/8-Hub: paints vector transport icons & unsupported overlay cleanly");
+        }
+        hubWin->setLookAndFeel (nullptr);
+        hubWin->closeButtonPressed();
+        hubWin.reset();
+
+        PinkXP::initCustomTypeface (nullptr);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        PinkXP::releaseTypefaceCache();
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 3 (#114): Playlist Deck Right-Click "Delete Selected Track"
+    // ------------------------------------------------------------------------
+    {
+        check (WinampModule::resolvePlaylistRightClickDeleteIndex (1, 0, 3) == 1,
+               "Wave6-Item3: keeps valid selected track index over right-clicked row");
+        check (WinampModule::resolvePlaylistRightClickDeleteIndex (-1, 2, 3) == 2,
+               "Wave6-Item3: falls back to right-clicked row when no track selected");
+        check (WinampModule::resolvePlaylistRightClickDeleteIndex (5, 1, 3) == 1,
+               "Wave6-Item3: falls back to right-clicked row when selected index out-of-range");
+        check (WinampModule::resolvePlaylistRightClickDeleteIndex (-1, -1, 3) == -1
+               && WinampModule::resolvePlaylistRightClickDeleteIndex (0, 0, 0) == -1,
+               "Wave6-Item3: returns -1 when no valid row or playlist empty");
+
+        WinampModule mod;
+        auto& eng = mod.getAudioEngineForTest();
+        eng.clearPlaylist();
+        eng.addFiles ({ wavA, wavB, wavC });
+        check (eng.getTrackCount() == 3, "Wave6-Item3: seeded 3 tracks for deletion check");
+        mod.setSelectedTrackIndexForTest (1);
+        check (mod.deleteSelectedTrackForTest() && eng.getTrackCount() == 2,
+               "Wave6-Item3: deleteSelectedTrackForTest removes focused track (3 -> 2)");
+        check (eng.getTracks()[0].file == wavA && eng.getTracks()[1].file == wavC,
+               "Wave6-Item3: remaining tracks preserve exact order [wavA, wavC]");
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 4 (#111, #114, #115): Demo MP3, Starter Playlist, Default EQ ON,
+    //                            Auto-Play Truth Table & Reset All
+    // ------------------------------------------------------------------------
+    {
+        const auto radioDef = WinampAudioEngine::makeDefaultRadioEntry();
+        check (radioDef.isStream()
+               && radioDef.displayTitle == "Laut.fm Vaporwave"
+               && radioDef.streamUrl == "https://vaporwave.stream.laut.fm/vaporwave",
+               "Wave6-Item4: makeDefaultRadioEntry returns Laut.fm Vaporwave stream");
+
+        const auto demoMp3 = WinampAudioEngine::findBundledDemoMp3();
+        if (demoMp3.existsAsFile())
+        {
+            check (demoMp3.getFileName().containsIgnoreCase ("Toshiki Kadomatsu"),
+                   "Wave6-Item4: findBundledDemoMp3 locates bundled Toshiki Kadomatsu demo MP3");
+        }
+
+        WinampAudioEngine freshEng;
+        check (freshEng.isEqEnabled(),
+               "Wave6-Item4: fresh WinampAudioEngine defaults to eqEnabled == true");
+        freshEng.populateDefaultStarterPlaylist();
+        const int expectedCount = demoMp3.existsAsFile() ? 2 : 1;
+        check (freshEng.getTrackCount() == expectedCount,
+               "Wave6-Item4: populateDefaultStarterPlaylist seeds exact expected starter count");
+        if (demoMp3.existsAsFile() && freshEng.getTrackCount() == 2)
+        {
+            check (! freshEng.getTracks()[0].isStream()
+                   && freshEng.getTracks()[0].file == demoMp3
+                   && freshEng.getTracks()[1].isStream()
+                   && freshEng.getTracks()[1].streamUrl == radioDef.streamUrl,
+                   "Wave6-Item4: starter playlist order is [Demo MP3, Laut.fm Vaporwave]");
+        }
+        else if (freshEng.getTrackCount() == 1)
+        {
+            check (freshEng.getTracks()[0].isStream()
+                   && freshEng.getTracks()[0].streamUrl == radioDef.streamUrl,
+                   "Wave6-Item4: fallback starter playlist contains Laut.fm Vaporwave");
+        }
+
+        // Full 16-case truth table for WinampModule::shouldAutoPlayOnLoad
+        for (int mask = 0; mask < 16; ++mask)
+        {
+            const bool allow   = (mask & 1) != 0;
+            const int  count   = ((mask & 2) != 0) ? 2 : 0;
+            const bool playing = (mask & 4) != 0;
+            const bool seeded  = (mask & 8) != 0;
+            const bool expected = allow && (count > 0) && ! playing && ! seeded;
+            check (WinampModule::shouldAutoPlayOnLoad (allow, count, playing, seeded) == expected,
+                   "Wave6-Item4: shouldAutoPlayOnLoad exact 16-case truth table");
+        }
+
+        // Reset All restores starter playlist + EQ ON + clears per-track EQ presets
+        WinampModule mod;
+        mod.getAudioEngineForTest().setEqAuto (true);
+        mod.getAudioEngineForTest().setEqBandDb (0, 7.5f);
+        mod.getAudioEngineForTest().setEqEnabled (false);
+        mod.getAudioEngineForTest().clearPlaylist();
+        mod.resetAllSettingsAndPlaylist();
+        check (mod.getAudioEngineForTest().isEqEnabled(),
+               "Wave6-Item4: resetAllSettingsAndPlaylist restores eqEnabled == true");
+        check (mod.getAudioEngineForTest().getTrackCount() == expectedCount
+               && mod.getAudioEngineForTest().getSavedEqTrackPresetCount() == 0,
+               "Wave6-Item4: resetAllSettingsAndPlaylist restores starter playlist and clears per-track EQ presets");
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 5 (#114): PinkXP Custom Radio URL Dialog Open/Close Lifecycle
+    // ------------------------------------------------------------------------
+    {
+        WinampModule mod;
+        check (! mod.isRadioUrlDialogOpenForTest(), "Wave6-Item5: RadioUrlDialog starts closed");
+        mod.openRadioUrlDialogForTest();
+        check (mod.isRadioUrlDialogOpenForTest(),   "Wave6-Item5: openRadioUrlDialogForTest opens custom PinkXP dialog");
+        mod.closeRadioUrlDialogForTest();
+        check (! mod.isRadioUrlDialogOpenForTest(), "Wave6-Item5: closeRadioUrlDialogForTest closes cleanly");
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 6 + 6(补充) (#114): Global Alt+Drag Tooltip & WMP Hover Help
+    // ------------------------------------------------------------------------
+    {
+        y2k::i18n::setLanguage ("en");
+        const auto floatTip  = y2k::help::moduleTitleUsage (true,  false);
+        const auto dockTip   = y2k::help::moduleTitleUsage (false, false);
+        const auto lockedTip = y2k::help::moduleTitleUsage (false, true);
+        check (floatTip.contains (y2k::help::kAltDragModuleTip),
+               "Wave6-Item6: floating moduleTitleUsage includes kAltDragModuleTip");
+        check (dockTip.contains (y2k::help::kAltDragModuleTip),
+               "Wave6-Item6: unlocked docked moduleTitleUsage includes kAltDragModuleTip");
+        check (! lockedTip.contains (y2k::help::kAltDragModuleTip),
+               "Wave6-Item6: locked moduleTitleUsage omits kAltDragModuleTip");
+
+        // Verify WMP freeform hover help guides Alt+drag (not "blank area") and EQ Auto help mentions per-track memory
+        WinampModule mod;
+        mod.setScalePresetIndex (0, false);
+        const auto eqAutoHelp = mod.getHoverHelp ({ 52, 116 + 24 });
+        check (eqAutoHelp.text.contains ("EQ Auto (Per-Track)"),
+               "Wave6-Item7-Help: HitZone::eqAuto hover help updated to EQ Auto (Per-Track)");
+
+        const juce::String wms =
+            "<THEME title=\"HoverHelpAltSpec\">\n"
+            "  <VIEW id=\"main\" width=\"120\" height=\"60\" backgroundColor=\"#223344\"/>\n"
+            "</THEME>\n";
+        const auto tmpWmz = tmpDir.getChildFile ("hover_alt_spec.wmz");
+        {
+            juce::ZipFile::Builder zb;
+            zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "h.wms", juce::Time::getCurrentTime());
+            if (auto os = tmpWmz.createOutputStream())
+                zb.writeToStream (*os, nullptr);
+        }
+        check (mod.applySkinFileForTest (tmpWmz, "HoverHelpAltSpec") && mod.isUsingWmpFreeformSkin(),
+               "Wave6-Item6: loaded synthetic WMP skin for hover-help check");
+        const auto wmpHelp = mod.getHoverHelp ({ 10, 10 });
+        check (wmpHelp.text.containsIgnoreCase ("Alt")
+               && ! wmpHelp.text.containsIgnoreCase ("blank area"),
+               "Wave6-Item6: WMP freeform hover help guides Hold Alt + drag (no stale 'blank area' wording)");
+        mod.resetToBuiltInSkinForTest();
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 7 (#115): Real Per-Track EQ AUTO Preset Memory + ValueTree Persistence
+    // ------------------------------------------------------------------------
+    {
+        WinampAudioEngine eng;
+        eng.addFiles ({ wavA, wavB });
+        eng.setEqEnabled (true);
+        eng.setEqAuto (true);
+
+        eng.selectTrackForAutoEqTest (0);
+        eng.setEqPreampDb (3.0f);
+        eng.setEqBandDb (0, 6.0f);
+        eng.setEqBandDb (9, -2.5f);
+
+        const auto keyA = WinampAudioEngine::getTrackEqKey (eng.getTracks()[0]);
+        const auto keyB = WinampAudioEngine::getTrackEqKey (eng.getTracks()[1]);
+        check (eng.hasSavedEqPresetForTrack (keyA) && eng.getSavedEqTrackPresetCount() == 1,
+               "Wave6-Item7: adjusting EQ with AUTO ON saves per-track curve for Track 0");
+
+        // Switch to Track 1 (unsaved) -> restores neutral default curve (0 dB)
+        eng.selectTrackForAutoEqTest (1);
+        check (std::abs (eng.getPreampDb()) < 0.05f && std::abs (eng.getEqBandDb (0)) < 0.05f,
+               "Wave6-Item7: switching to unsaved Track 1 restores default neutral EQ curve");
+
+        // Adjust Track 1 -> saves Track 1 curve
+        eng.setEqBandDb (0, -5.0f);
+        check (eng.hasSavedEqPresetForTrack (keyB) && eng.getSavedEqTrackPresetCount() == 2,
+               "Wave6-Item7: adjusting Track 1 saves distinct second per-track EQ curve");
+
+        // Switch back to Track 0 -> recalls Track 0's exact saved curve!
+        eng.selectTrackForAutoEqTest (0);
+        check (std::abs (eng.getPreampDb() - 3.0f) < 0.05f
+               && std::abs (eng.getEqBandDb (0) - 6.0f) < 0.05f
+               && std::abs (eng.getEqBandDb (9) - (-2.5f)) < 0.05f,
+               "Wave6-Item7: switching back to Track 0 recalls exact saved per-track EQ curve");
+
+        // ValueTree persistence round-trip
+        const auto savedEqTree = eng.saveStateToValueTree();
+        WinampAudioEngine eng2;
+        eng2.addFiles ({ wavA, wavB });
+        eng2.loadStateFromValueTree (savedEqTree);
+        check (eng2.isEqAuto() && eng2.getSavedEqTrackPresetCount() == 2
+               && eng2.hasSavedEqPresetForTrack (keyA) && eng2.hasSavedEqPresetForTrack (keyB),
+               "Wave6-Item7: saveStateToValueTree/loadStateFromValueTree round-trips eqAuto and saved curves");
+        eng2.selectTrackForAutoEqTest (1);
+        check (std::abs (eng2.getEqBandDb (0) - (-5.0f)) < 0.05f,
+               "Wave6-Item7: restored engine applies persisted Track 1 curve automatically");
+        eng2.selectTrackForAutoEqTest (0);
+        check (std::abs (eng2.getPreampDb() - 3.0f) < 0.05f && std::abs (eng2.getEqBandDb (0) - 6.0f) < 0.05f,
+               "Wave6-Item7: restored engine applies persisted Track 0 curve automatically");
+
+        eng2.clearEqTrackPresets();
+        check (eng2.getSavedEqTrackPresetCount() == 0,
+               "Wave6-Item7: clearEqTrackPresets empties per-track EQ memory");
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 8 (#115, #114): Extended Format Detection, Decoder Validation &
+    //                      Unsupported File Warning Flow
+    // ------------------------------------------------------------------------
+    {
+        auto touchExt = [&tmpDir] (const char* name) -> juce::File
+        {
+            auto f = tmpDir.getChildFile (name);
+            f.replaceWithText ("stub");
+            return f;
+        };
+        const auto fM4a  = touchExt ("song.m4a");
+        const auto fAac  = touchExt ("song.aac");
+        const auto fWma  = touchExt ("song.wma");
+        const auto fOpus = touchExt ("song.opus");
+        const auto fFlac = touchExt ("song.flac");
+        const auto fApe  = touchExt ("song.ape");
+        const auto fMid  = touchExt ("song.mid");
+        const auto fTxt  = touchExt ("notes.txt");
+
+        check (WinampAudioEngine::isSupportedAudioFile (fM4a)
+               && WinampAudioEngine::isSupportedAudioFile (fAac)
+               && WinampAudioEngine::isSupportedAudioFile (fWma)
+               && WinampAudioEngine::isSupportedAudioFile (fOpus)
+               && WinampAudioEngine::isSupportedAudioFile (fFlac)
+               && ! WinampAudioEngine::isSupportedAudioFile (fApe)
+               && ! WinampAudioEngine::isSupportedAudioFile (fMid)
+               && ! WinampAudioEngine::isSupportedAudioFile (fTxt),
+               "Wave6-Item8: isSupportedAudioFile classifies extended audio vs unsupported formats");
+
+        check (WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.m4a"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.aac"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.wma"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.opus"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.ape"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("song.mid"))
+               && WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("list.m3u"))
+               && ! WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("notes.txt"))
+               && ! WinampAudioEngine::isLikelyAudioOrPlaylistFile (tmpDir.getChildFile ("cover.png")),
+               "Wave6-Item8: isLikelyAudioOrPlaylistFile accepts audio/playlists/known-unsupported audio and ignores non-audio");
+
+        WinampAudioEngine eng;
+        check (eng.canDecodeAudioFile (wavA)
+               && ! eng.canDecodeAudioFile (corruptM4a)
+               && ! eng.canDecodeAudioFile (unsupApe),
+               "Wave6-Item8: canDecodeAudioFile accepts valid WAV and rejects corrupt .m4a and .ape");
+
+        const auto res = eng.addFilesChecked ({ wavA, corruptM4a, unsupApe });
+        check (res.addedCount == 1 && res.firstAddedIndex == 0 && res.unsupportedFiles.size() == 2
+               && eng.getTrackCount() == 1,
+               "Wave6-Item8: addFilesChecked adds valid WAV and reports corrupt .m4a + .ape in unsupportedFiles");
+
+        WinampModule mod;
+        const int beforeAlerts = mod.getUnsupportedAudioAlertCountForTest();
+        const int addedBad = mod.importDroppedAudioFiles ({ corruptM4a.getFullPathName(), unsupApe.getFullPathName() }, false);
+        check (addedBad == 0
+               && mod.getUnsupportedAudioAlertCountForTest() == beforeAlerts + 1
+               && mod.getLastUnsupportedAudioFilesForTest().size() == 2,
+               "Wave6-Item8: importDroppedAudioFiles with invalid files increments unsupported alert count & captures names");
+    }
+
+    // ------------------------------------------------------------------------
+    // Item 9 (#112, #114): Main-Window Audio Drop Seed Ordering (Fresh vs Returning)
+    // ------------------------------------------------------------------------
+    {
+        const auto radioUrl = WinampAudioEngine::makeDefaultRadioEntry().streamUrl;
+        const auto demoMp3  = WinampAudioEngine::findBundledDemoMp3();
+        const int starterCount = demoMp3.existsAsFile() ? 2 : 1;
+
+        // Fresh first load drop -> dropped wavA goes FIRST (Track 0) BEFORE [Demo MP3, Laut.fm Vaporwave], EQ ON!
+        WinampModule mod;
+        const int freshAdded = mod.importDroppedAudioFiles ({ wavA.getFullPathName() }, /*isFreshFirstLoad=*/ true);
+        auto& eng = mod.getAudioEngineForTest();
+        check (freshAdded == 1 && eng.isEqEnabled() && eng.getTrackCount() == 1 + starterCount,
+               "Wave6-Item9: fresh drop seeds dropped track before starter playlist with EQ ON");
+        if (eng.getTrackCount() == 1 + starterCount)
+        {
+            check (eng.getTracks()[0].file == wavA
+                   && eng.getTracks().back().streamUrl == radioUrl,
+                   "Wave6-Item9: fresh drop places wavA at Track 0 and preserves starter tracks behind it");
+            if (demoMp3.existsAsFile())
+                check (eng.getTracks()[1].file == demoMp3,
+                       "Wave6-Item9: fresh drop keeps bundled Demo MP3 immediately after dropped track at Track 1");
+        }
+        eng.stop();
+
+        // Returning drop (isFreshFirstLoad=false) -> appends wavB AFTER existing tracks!
+        const int prevCount = eng.getTrackCount();
+        const int retAdded = mod.importDroppedAudioFiles ({ wavB.getFullPathName() }, /*isFreshFirstLoad=*/ false);
+        check (retAdded == 1 && eng.getTrackCount() == prevCount + 1
+               && eng.getTracks()[0].file == wavA
+               && eng.getTracks().back().file == wavB,
+               "Wave6-Item9: returning drop appends wavB after existing tracks while keeping Track 0 intact");
+        eng.stop();
+    }
+
+    tmpDir.deleteRecursively();
+}
+
 void runDiagWmzVisualQa (const juce::File& wmzDir, const juce::File& outDir)
 {
     using namespace y2k::winamp;
@@ -6483,6 +6972,7 @@ int main (int argc, char** argv)
     testWave3WinampMinimizeMonosterAndWmpSdkFixes();
     testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis();
     testWave5ParityFixesAndStressRegressions();
+    testWave6UxFormatsStarterAndTrayPolish();
 
     if (qaVisualMode)
     {

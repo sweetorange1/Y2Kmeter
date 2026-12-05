@@ -1328,6 +1328,7 @@ public:
        #endif
 
         // 最先注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，确保退出零残留
+        pendingClosePromptAfterFloatingExit_ = false;
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
@@ -3807,6 +3808,9 @@ private:
         if (shuttingDown_ || mainWindow == nullptr)
             return;
 
+        pendingClosePromptAfterFloatingExit_ = false;
+        closeActionDialog_.reset();
+
        #if JUCE_MAC
         // 若正在等待退出原生全屏以隐藏到托盘，用户中途点击恢复则立即取消隐藏并重进全屏
         if (pendingHideAfterFullScreenExit_)
@@ -4307,12 +4311,14 @@ private:
         switch (y2k::standalone::decideMainWindowCloseAction (policyIn))
         {
             case y2k::standalone::MainWindowCloseDecision::hideToTrayKeepWinamp:
-                // Winamp 不随主软件关闭而关闭：主窗口隐藏到托盘，保留进程、托盘入口与 Winamp 浮窗
+                // Winamp 不随主软件关闭而关闭：主窗口隐藏到托盘，保留进程、托盘入口与 Winamp 浮窗；
+                // 记录待续关闭意图：待最后一个浮窗（Winamp）关闭时补弹关闭确认或按偏好退出。
+                pendingClosePromptAfterFloatingExit_ = true;
                 hideMainWindowToTray (true);
                 return;
 
             case y2k::standalone::MainWindowCloseDecision::askUser:
-                showCloseActionDialog();
+                showCloseActionDialog (false);
                 return;
 
             case y2k::standalone::MainWindowCloseDecision::hideToTray:
@@ -4325,7 +4331,7 @@ private:
         }
     }
 
-    void showCloseActionDialog()
+    void showCloseActionDialog (bool restoreMainOnCancel = false)
     {
         if (closeActionDialog_ != nullptr)
         {
@@ -4333,25 +4339,44 @@ private:
             return;
         }
 
-        const auto anchor = (mainWindow != nullptr) ? mainWindow->getScreenBounds() : juce::Rectangle<int>();
+        juce::Rectangle<int> anchor;
+        if (hiddenInTray_)
+        {
+            const auto mousePos = juce::Desktop::getInstance()
+                                      .getMainMouseSource()
+                                      .getScreenPosition()
+                                      .roundToInt();
+            anchor = { mousePos.x, mousePos.y, 1, 1 };
+        }
+        else if (mainWindow != nullptr)
+        {
+            anchor = mainWindow->getScreenBounds();
+        }
         auto alive = aliveFlag_;
         closeActionDialog_ = std::make_unique<CloseActionDialog> (
             anchor,
-            [this, alive] (CloseActionDialog::Choice choice, bool rememberChoice)
+            [this, alive, restoreMainOnCancel] (CloseActionDialog::Choice choice, bool rememberChoice)
             {
                 if (! alive->load (std::memory_order_acquire))
                     return;
 
                 // 异步销毁弹窗再执行后续动作，避免在按钮 onClick / keyPressed 栈内自毁 DialogWindow
-                juce::MessageManager::callAsync ([this, alive, choice, rememberChoice]()
+                juce::MessageManager::callAsync ([this, alive, choice, rememberChoice, restoreMainOnCancel]()
                 {
                     if (! alive->load (std::memory_order_acquire))
                         return;
 
                     closeActionDialog_.reset();
 
-                    if (shuttingDown_ || choice == CloseActionDialog::Choice::cancel)
+                    if (shuttingDown_)
                         return;
+
+                    if (choice == CloseActionDialog::Choice::cancel)
+                    {
+                        if (restoreMainOnCancel && hiddenInTray_)
+                            restoreMainWindowFromTray();
+                        return;
+                    }
 
                     const bool hideToTray = (choice == CloseActionDialog::Choice::minimizeToTray);
                     if (rememberChoice)
@@ -4365,9 +4390,21 @@ private:
                     }
 
                     if (hideToTray)
-                        hideMainWindowToTray();
+                    {
+                        if (! hiddenInTray_)
+                            hideMainWindowToTray();
+                        else if (cachedEditor != nullptr && ! isWinampModuleLoaded() && ! cachedEditor->hasFloatingWindows())
+                        {
+                            cachedEditor->setMainWindowTrayState (true, true);
+                            if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
+                                suspendAudioCaptureForTray();
+                            refreshTrayTooltip();
+                        }
+                    }
                     else
+                    {
                         requestRealQuit();
+                    }
                 });
             });
     }
@@ -4386,12 +4423,50 @@ private:
         const bool hasFloating  = (floatingCount > 0);
 
         // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗（含 Winamp）→ 立刻切入全待机（0% CPU / 0% GPU），
-        // 同时保持系统托盘图标存活，用户可随时点托盘唤起主窗口或右键彻底退出。
+        // 同时保持系统托盘图标存活；若此前是因为关闭主窗口而被 Winamp 保活，则补执行对称关闭确认/退出策略。
         if (! hasFloating && ! winampActive)
         {
             cachedEditor->setMainWindowTrayState (true, true);
             if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
                 suspendAudioCaptureForTray();
+
+            const bool hadPendingClose = pendingClosePromptAfterFloatingExit_;
+            pendingClosePromptAfterFloatingExit_ = false;
+
+           #if JUCE_MAC
+            constexpr bool kIsMac = true;
+           #else
+            constexpr bool kIsMac = false;
+           #endif
+            const auto pref   = y2k::standalone::resolveCloseActionPref (kIsMac, closePromptMuted_, closeToTray_);
+            const auto action = y2k::standalone::decideLastFloatingClosedWhileMainHidden (pref, hadPendingClose);
+
+            if (action == y2k::standalone::LastFloatingClosedAction::quitImmediately)
+            {
+                auto alive = aliveFlag_;
+                juce::MessageManager::callAsync ([this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                        return;
+                    if (! hiddenInTray_ || isWinampModuleLoaded()
+                        || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
+                        return;
+                    requestRealQuit();
+                });
+            }
+            else if (action == y2k::standalone::LastFloatingClosedAction::promptCloseOrTray)
+            {
+                auto alive = aliveFlag_;
+                juce::MessageManager::callAsync ([this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                        return;
+                    if (! hiddenInTray_ || isWinampModuleLoaded()
+                        || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
+                        return;
+                    showCloseActionDialog (/*restoreMainOnCancel=*/true);
+                });
+            }
         }
         else if (audioSuspendedForTray_ || cachedEditor->isTrayFullStandbyActive())
         {
@@ -4432,6 +4507,7 @@ private:
        #endif
 
         // 2) 立刻注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，避免慢速清理期间出现幽灵残留
+        pendingClosePromptAfterFloatingExit_ = false;
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
@@ -4741,6 +4817,7 @@ private:
     static constexpr bool                           kCloseToTrayDefault = true;
    #endif
     bool                                            hiddenInTray_     = false;
+    bool                                            pendingClosePromptAfterFloatingExit_ = false;
     bool                                            launchingWinampFromTray_ = false;
     bool                                            closingWinampFromTray_   = false;
     bool                                            minimizeToTray_   = false;

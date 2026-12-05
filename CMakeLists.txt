@@ -1327,6 +1327,19 @@ if (APPLE)
 
   if (TARGET Y2Kmeter_Standalone)
     y2km_copy_virtupet_into_bundle(Y2Kmeter_Standalone "Y2Kmeter.app")
+
+    set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo")
+    add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E rm -rf
+              "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets/winamp_demo"
+      COMMAND ${CMAKE_COMMAND} -E make_directory
+              "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+              "${Y2KM_WINAMP_DEMO_SRC}"
+              "$<TARGET_BUNDLE_DIR:Y2Kmeter_Standalone>/Contents/Resources/assets/winamp_demo"
+      COMMENT "Y2Kmeter: sync Winamp demo audio into Y2Kmeter.app/Contents/Resources/assets/winamp_demo"
+      VERBATIM
+    )
   endif()
 endif()
 
@@ -1540,6 +1553,19 @@ if (WIN32)
       "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>"
       "Standalone"
       SKIP_TEXTURES)
+
+    set(Y2KM_WINAMP_DEMO_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/winamp_demo")
+    add_custom_command(TARGET Y2Kmeter_Standalone POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E rm -rf
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/winamp_demo"
+      COMMAND ${CMAKE_COMMAND} -E make_directory
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+              "${Y2KM_WINAMP_DEMO_SRC}"
+              "$<TARGET_FILE_DIR:Y2Kmeter_Standalone>/assets/winamp_demo"
+      COMMENT "Y2Kmeter[Standalone]: sync Winamp demo audio into assets/winamp_demo"
+      VERBATIM
+    )
   endif()
 
   # VST3 bundle 内 x86_64-win 目录（$<TARGET_FILE_DIR:Y2Kmeter_VST3>）

@@ -153,4 +153,53 @@ constexpr bool shouldCloseWinampFromTray (bool isWinampActive) noexcept
     return isWinampActive;
 }
 
+enum class CloseActionPref
+{
+    ask = 0,
+    minimizeToTray,
+    exit
+};
+
+constexpr CloseActionPref resolveCloseActionPref (bool isMacOs,
+                                                  bool closePromptMuted,
+                                                  bool closeToTray) noexcept
+{
+    if (isMacOs)
+        return CloseActionPref::exit;
+
+    if (! closePromptMuted)
+        return CloseActionPref::ask;
+
+    return closeToTray ? CloseActionPref::minimizeToTray
+                       : CloseActionPref::exit;
+}
+
+enum class LastFloatingClosedAction
+{
+    enterTrayStandby = 0,
+    promptCloseOrTray,
+    quitImmediately
+};
+
+constexpr LastFloatingClosedAction decideLastFloatingClosedWhileMainHidden (
+    CloseActionPref pref,
+    bool hadPendingClosePrompt) noexcept
+{
+    if (! hadPendingClosePrompt)
+        return LastFloatingClosedAction::enterTrayStandby;
+
+    switch (pref)
+    {
+        case CloseActionPref::exit:
+            return LastFloatingClosedAction::quitImmediately;
+
+        case CloseActionPref::minimizeToTray:
+            return LastFloatingClosedAction::enterTrayStandby;
+
+        case CloseActionPref::ask:
+        default:
+            return LastFloatingClosedAction::promptCloseOrTray;
+    }
+}
+
 } // namespace y2k::standalone

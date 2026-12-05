@@ -1187,6 +1187,10 @@ public:
     //   · 供 Editor 层订阅（如新手引导检测 VirtuPet 模块已添加）
     std::function<void(ModulePanel&)> onModuleAdded;
 
+    // Standalone 主窗口拖入音频/歌单文件回调（VST3/AU 保持为空；不受 L 布局锁限制）
+    std::function<bool(const juce::File&)>        canHandleDroppedAudioFile;
+    std::function<void(const juce::StringArray&)> onAudioFilesDropped;
+
     // 弹出"添加模块"右键菜单（供外部如 TutorialOverlay 触发）
     //   anchorScreenPos: 屏幕坐标，菜单弹出锚点
     //   placeAtCanvasPos: canvas 内坐标，新模块放置位置（-1,-1 表示自动找空位）

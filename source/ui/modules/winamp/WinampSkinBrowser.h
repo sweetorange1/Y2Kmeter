@@ -57,6 +57,8 @@ public:
     void triggerRefreshForTest();
     bool isRefreshButtonVisibleForTest() const;
     juce::Rectangle<int> getRefreshButtonBoundsForTest() const;
+    bool hasTooltipWindowForTest() const;
+    int  getTooltipCountForTest() const;
 
 private:
     class BrowserContent;

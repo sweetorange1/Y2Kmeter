@@ -230,6 +230,7 @@ public:
     bool hasFloatingWinampWindow() const noexcept;
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
+    void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
     void setMainWindowTrayState (bool hiddenInTray, bool fullStandby);

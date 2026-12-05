@@ -95,6 +95,8 @@ Type: files; Name: "{app}\{#MyAppExeName}"; Components: standalone
 Type: filesandordirs; Name: "{app}\assets\VirtuPet"; Components: standalone
 ; Standalone：删除旧 VirtuPet 压缩包（升级清理）
 Type: files; Name: "{app}\assets\virtupet_assets.zip"; Components: standalone
+; Standalone：删除旧 Winamp 内置演示音频目录（升级清理）
+Type: filesandordirs; Name: "{app}\assets\winamp_demo"; Components: standalone
 ; Standalone：删除旧 Milkdrop 运行时（projectM DLL + glew32 + 预设/纹理目录/压缩包，确保升级时全量覆盖）
 Type: files; Name: "{app}\projectM-4.dll"; Components: standalone
 Type: files; Name: "{app}\glew32.dll"; Components: standalone
@@ -133,6 +135,12 @@ Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\{#MyAppExeName}
 ;   · 内部路径保留 VirtuPet/ 前缀，安装后由 [Code] CurStepChanged(ssPostInstall) 解压到 {app}\assets\
 Source: "assets\virtupet_assets.zip"; \
     DestDir: "{app}\assets"; \
+    Flags: ignoreversion; \
+    Components: standalone
+
+; Standalone Winamp 内置默认演示音频（首次打开 Winamp 预置播放列表第 1 首）
+Source: "assets\winamp_demo\Toshiki Kadomatsu - Weekend Fly To The Sun.mp3"; \
+    DestDir: "{app}\assets\winamp_demo"; \
     Flags: ignoreversion; \
     Components: standalone
 
