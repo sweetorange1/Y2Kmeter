@@ -51,31 +51,52 @@ namespace
     static_assert (sizeof (kDiscoveryTagTips) / sizeof (kDiscoveryTagTips[0]) == kNumDiscoveryTags,
                    "Discovery tag tooltip table must match kDiscoveryTags");
 
-    void openSteamUrlWithFallback (const std::string& url, bool tryOverlay)
+    void openSteamClientOrBrowser (WorkshopBrowserWindow& ownerWin,
+                                   const std::string& steamClientUri,
+                                   const std::string& fallbackWebUrl)
     {
-        if (url.empty())
+        if (steamClientUri.empty() && fallbackWebUrl.empty())
             return;
 
-        if (tryOverlay)
+        // Release AlwaysOnTop so the Steam desktop client or browser window
+        // pops cleanly in front of WorkshopBrowserWindow instead of behind it.
+        ownerWin.yieldTopmostForExternalWindow();
+
+        // Prefer the standalone Steam Desktop Client window via steam:// URI
+        // (already signed in, never injects Steam Overlay over a compact Y2K
+        // Meter main window). Fall back cleanly to the system default browser
+        // when offline or if the steam:// protocol handler is unavailable.
+        if (y2k::steam::workshop::available() && ! steamClientUri.empty())
         {
-            if (url == y2k::steam::workshop::getWorkshopHubWebUrl()
-                && y2k::steam::workshop::openWorkshopHubInSteamOverlay())
-                return;
-            if (url == y2k::steam::workshop::getLegalAgreementWebUrl()
-                && y2k::steam::workshop::openLegalAgreementInSteamOverlay())
+            if (juce::Process::openDocument (juce::String::fromUTF8 (steamClientUri.c_str()), {}))
                 return;
         }
-        juce::URL (juce::String::fromUTF8 (url.c_str())).launchInDefaultBrowser();
+
+        if (! fallbackWebUrl.empty())
+            juce::Process::openDocument (juce::String::fromUTF8 (fallbackWebUrl.c_str()), {});
     }
 
-    void openItemUrlWithFallback (y2k::steam::workshop::ItemId id)
+    void openWorkshopHubExternal (WorkshopBrowserWindow& ownerWin)
+    {
+        openSteamClientOrBrowser (ownerWin,
+                                  y2k::steam::workshop::getWorkshopHubSteamClientUrl(),
+                                  y2k::steam::workshop::getWorkshopHubWebUrl());
+    }
+
+    void openLegalAgreementExternal (WorkshopBrowserWindow& ownerWin)
+    {
+        openSteamClientOrBrowser (ownerWin,
+                                  y2k::steam::workshop::getLegalAgreementSteamClientUrl(),
+                                  y2k::steam::workshop::getLegalAgreementWebUrl());
+    }
+
+    void openItemExternal (WorkshopBrowserWindow& ownerWin, y2k::steam::workshop::ItemId id)
     {
         if (id == 0)
             return;
-        if (y2k::steam::workshop::openItemInSteamOverlay (id))
-            return;
-        const auto url = y2k::steam::workshop::getItemWebUrl (id);
-        juce::URL (juce::String::fromUTF8 (url.c_str())).launchInDefaultBrowser();
+        openSteamClientOrBrowser (ownerWin,
+                                  y2k::steam::workshop::getItemSteamClientUrl (id),
+                                  y2k::steam::workshop::getItemWebUrl (id));
     }
 
     juce::File getWorkshopCacheRoot()
@@ -479,7 +500,7 @@ namespace
                     drawMiniBtn (rects.secondary, secLbl, HitBtn::secondary, false, isDanger);
                 }
 
-                // Steam web / overlay button
+                // Steam client / web link button
                 drawMiniBtn (rects.steam, "Steam", HitBtn::steam, false);
             }
         }
@@ -618,7 +639,7 @@ namespace
             if (hoverBtn_ == HitBtn::steam)
             {
                 setTooltip (y2k::help::make ("Open Item on Steam",
-                    "Open this preset's Steam Workshop page in Steam Overlay or your browser to view comments, ratings, or report issues."));
+                    "Open this preset's Steam Workshop page in a separate Steam client window (or your browser) to view comments, ratings, or report issues."));
                 return;
             }
 
@@ -855,10 +876,10 @@ public:
 
         openHubBtn_.setButtonText ("Steam Hub");
         openHubBtn_.setTooltip (y2k::help::make ("Open Steam Workshop",
-            "Open the Y2K Meter Steam Workshop page in Steam Overlay or your browser."));
-        openHubBtn_.onClick = []()
+            "Open the Y2K Meter Steam Workshop page in a separate Steam client window (or your browser if offline)."));
+        openHubBtn_.onClick = [this]()
         {
-            openSteamUrlWithFallback (y2k::steam::workshop::getWorkshopHubWebUrl(), true);
+            openWorkshopHubExternal (owner_);
         };
         addAndMakeVisible (openHubBtn_);
 
@@ -946,7 +967,7 @@ public:
         // Grid viewport
         grid_.onPrimaryAction    = [this] (const auto& item) { handlePrimaryCardAction (item); };
         grid_.onSecondaryAction  = [this] (const auto& item) { handleSecondaryCardAction (item); };
-        grid_.onSteamLinkClicked = [] (const auto& item) { openItemUrlWithFallback (item.id); };
+        grid_.onSteamLinkClicked = [this] (const auto& item) { openItemExternal (owner_, item.id); };
         grid_.onVoteUpClicked    = [this] (const auto& item) { handleVoteUp (item); };
 
         viewport_.setViewedComponent (&grid_, false);
@@ -1076,9 +1097,9 @@ public:
         legalBtn_.setButtonText ("Open Legal Agreement");
         legalBtn_.setTooltip (y2k::help::make ("Steam Workshop Legal Agreement",
             "Open Steam's Subscriber & Workshop Legal Agreement page so your published items can become visible to other users."));
-        legalBtn_.onClick = []()
+        legalBtn_.onClick = [this]()
         {
-            openSteamUrlWithFallback (y2k::steam::workshop::getLegalAgreementWebUrl(), true);
+            openLegalAgreementExternal (owner_);
         };
         addChildComponent (legalBtn_);
 
@@ -1253,17 +1274,8 @@ public:
     {
         auto area = getLocalBounds().reduced (4);
 
-        // Title bar buttons on the right (leaving room for [x])
-        auto titleRow = area.removeFromTop (kTitleBarH);
-        titleRow.removeFromRight (26); // [x] close button
-        openHubBtn_.setBounds (titleRow.removeFromRight (106).reduced (0, 3));
-        titleRow.removeFromRight (4);
-        const bool showRevert = (callbacks_.canRevertPreApply != nullptr && callbacks_.canRevertPreApply());
-        revertBtn_.setVisible (showRevert);
-        if (showRevert)
-            revertBtn_.setBounds (titleRow.removeFromRight (88).reduced (0, 3));
-
-        area.removeFromTop (4);
+        // Pure PinkXP title bar (title text + self-drawn [x] close button only)
+        area.removeFromTop (kTitleBarH + 4);
 
         // Optional offline notice banner
         if (! y2k::steam::workshop::available())
@@ -1276,9 +1288,19 @@ public:
             offlineBannerRect_ = {};
         }
 
-        // Tab bar
+        // Tab bar: 4 main tabs on the left, Revert (when available) + Steam Hub flush-right
         auto tabRow = area.removeFromTop (26);
-        const int tabW = juce::jmin (148, (tabRow.getWidth() - 18) / 4);
+        openHubBtn_.setBounds (tabRow.removeFromRight (104));
+        const bool showRevert = (callbacks_.canRevertPreApply != nullptr && callbacks_.canRevertPreApply());
+        revertBtn_.setVisible (showRevert);
+        if (showRevert)
+        {
+            tabRow.removeFromRight (6);
+            revertBtn_.setBounds (tabRow.removeFromRight (82));
+        }
+        tabRow.removeFromRight (10);
+
+        const int tabW = juce::jlimit (80, 144, (tabRow.getWidth() - 18) / 4);
         tabExploreBtn_.setBounds     (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
         tabSubscribedBtn_.setBounds  (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
         tabMyPublishedBtn_.setBounds (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
@@ -2349,6 +2371,8 @@ private:
 
     void chooseCustomPreviewImage()
     {
+        // Temporarily release AlwaysOnTop so the OS file picker is never hidden behind this popup
+        owner_.setAlwaysOnTop (false);
         auto chooser = std::make_shared<juce::FileChooser> (
             y2k::tr ("Select Workshop preview image (16:9 recommended)"),
             juce::File::getSpecialLocation (juce::File::userPicturesDirectory),
@@ -2361,6 +2385,7 @@ private:
         {
             if (safe == nullptr)
                 return;
+            safe->owner_.setAlwaysOnTop (true);
             const auto f = fc.getResult();
             if (! f.existsAsFile())
                 return;
@@ -2480,7 +2505,7 @@ private:
             if (res.needsLegalAgreement)
             {
                 safe->showLegalButton_ = true;
-                openSteamUrlWithFallback (y2k::steam::workshop::getLegalAgreementWebUrl(), true);
+                openLegalAgreementExternal (safe->owner_);
             }
 
             if (res.ok)
@@ -2649,6 +2674,33 @@ void WorkshopBrowserWindow::closeButtonPressed()
     auto cb = std::move (callbacks_.onWindowClosed);
     if (cb)
         cb();
+}
+
+void WorkshopBrowserWindow::activeWindowStatusChanged()
+{
+    juce::DocumentWindow::activeWindowStatusChanged();
+    if (closing_)
+        return;
+
+    if (! isActiveWindow())
+    {
+        if (yieldState_ == TopmostYieldState::waitingDeactivate)
+            yieldState_ = TopmostYieldState::readyToRestore;
+    }
+    else if (yieldState_ == TopmostYieldState::readyToRestore)
+    {
+        yieldState_ = TopmostYieldState::none;
+        setAlwaysOnTop (true);
+    }
+}
+
+void WorkshopBrowserWindow::yieldTopmostForExternalWindow()
+{
+    if (! closing_)
+    {
+        yieldState_ = TopmostYieldState::waitingDeactivate;
+        setAlwaysOnTop (false);
+    }
 }
 
 void WorkshopBrowserWindow::selectTab (InitialTab tab, y2k::preset::PresetKind publishKind)

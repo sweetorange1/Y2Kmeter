@@ -70,16 +70,30 @@ public:
     ~WorkshopBrowserWindow() override;
 
     void closeButtonPressed() override;
+    void activeWindowStatusChanged() override;
     juce::BorderSize<int> getBorderThickness() const override { return {}; }
+
+    // Temporarily release AlwaysOnTop before summoning an external window
+    // (Steam client / default browser / OS file picker) so it is never hidden
+    // behind this popup; AlwaysOnTop restores automatically when refocused.
+    void yieldTopmostForExternalWindow();
 
     void selectTab (InitialTab tab,
                     y2k::preset::PresetKind publishKind = y2k::preset::PresetKind::fullSetup);
     void refreshSubscribedState();
 
 private:
+    enum class TopmostYieldState
+    {
+        none,
+        waitingDeactivate,
+        readyToRestore
+    };
+
     class Content;
-    HostCallbacks callbacks_;
-    bool          closing_ = false;
+    HostCallbacks     callbacks_;
+    bool              closing_    = false;
+    TopmostYieldState yieldState_ = TopmostYieldState::none;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WorkshopBrowserWindow)
 };

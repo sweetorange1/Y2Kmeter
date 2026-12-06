@@ -216,8 +216,15 @@ bool        openItemInSteamOverlay           (ItemId id);
 bool        openWorkshopHubInSteamOverlay    ();
 bool        openLegalAgreementInSteamOverlay ();
 
-std::string getItemWebUrl           (ItemId id);
-std::string getWorkshopHubWebUrl    ();
-std::string getLegalAgreementWebUrl ();
+std::string getItemWebUrl                   (ItemId id);
+std::string getWorkshopHubWebUrl            ();
+std::string getLegalAgreementWebUrl         ();
+
+// Standalone Steam desktop client protocol URIs (steam://...) so opening
+// Steam Community pages uses Steam's own independent window rather than
+// injecting the in-game Steam Overlay on top of a compact Y2K Meter window.
+std::string getItemSteamClientUrl           (ItemId id);
+std::string getWorkshopHubSteamClientUrl    ();
+std::string getLegalAgreementSteamClientUrl ();
 
 } // namespace y2k::steam::workshop

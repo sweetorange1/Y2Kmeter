@@ -408,6 +408,17 @@ namespace
 
         y2k::steam::workshop::detail::installBackend (nullptr);
         expect (! y2k::steam::workshop::backendLinked(), "backend uninstalled cleanly");
+
+        // Verify standalone steam:// client URIs (zero Steam Overlay occlusion)
+        expect (y2k::steam::workshop::getWorkshopHubSteamClientUrl()
+                    == "steam://url/SteamWorkshopPage/4972120",
+                "Workshop hub steam:// URI targets AppID 4972120");
+        expect (y2k::steam::workshop::getItemSteamClientUrl (3654321098ull)
+                    == "steam://url/CommunityFilePage/3654321098",
+                "Workshop item steam:// URI targets CommunityFilePage/<id>");
+        expect (y2k::steam::workshop::getLegalAgreementSteamClientUrl()
+                    == "steam://openurl/https://steamcommunity.com/sharedfiles/workshoplegalagreement",
+                "Workshop legal agreement steam:// URI wraps official legal URL");
     }
 } // namespace
 

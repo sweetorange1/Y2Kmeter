@@ -287,6 +287,21 @@ std::string getLegalAgreementWebUrl()
     return "https://steamcommunity.com/sharedfiles/workshoplegalagreement";
 }
 
+std::string getItemSteamClientUrl (ItemId id)
+{
+    return "steam://url/CommunityFilePage/" + std::to_string (id);
+}
+
+std::string getWorkshopHubSteamClientUrl()
+{
+    return "steam://url/SteamWorkshopPage/" + std::to_string (kAppId);
+}
+
+std::string getLegalAgreementSteamClientUrl()
+{
+    return "steam://openurl/" + getLegalAgreementWebUrl();
+}
+
 bool openItemInSteamOverlay (ItemId id)
 {
     const auto* b = activeBackend();
