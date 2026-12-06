@@ -36,7 +36,20 @@ namespace
         "Dark",
         "Light"
     };
+    const char* const kDiscoveryTagTips[] = {
+        "Tag this preset for studio mixing, mastering, loudness, and metering workflows.",
+        "Tag this preset for live streaming overlays, OBS capture, or chroma-key setups.",
+        "Tag this preset for everyday desktop audio monitoring and music playback.",
+        "Tag this preset for Milkdrop, Visual Stage, oscilloscopes, and music-reactive visuals.",
+        "Tag this preset as a clean, compact, or low-clutter setup.",
+        "Tag this preset as designed for full-screen or multi-meter wall displays.",
+        "Tag this preset as designed for docked edge-bar (Stick mode) layouts.",
+        "Tag this preset as a dark-background color scheme.",
+        "Tag this preset as a light-background color scheme."
+    };
     constexpr int kNumDiscoveryTags = (int) (sizeof (kDiscoveryTags) / sizeof (kDiscoveryTags[0]));
+    static_assert (sizeof (kDiscoveryTagTips) / sizeof (kDiscoveryTagTips[0]) == kNumDiscoveryTags,
+                   "Discovery tag tooltip table must match kDiscoveryTags");
 
     void openSteamUrlWithFallback (const std::string& url, bool tryOverlay)
     {
@@ -162,7 +175,8 @@ namespace
         ed.setTextToShowWhenEmpty (y2k::tr (placeholderEn), fg.withAlpha (0.45f));
     }
 
-    class ThemedResizeCorner final : public juce::ResizableCornerComponent
+    class ThemedResizeCorner final : public juce::ResizableCornerComponent,
+                                     public juce::SettableTooltipClient
     {
     public:
         using juce::ResizableCornerComponent::ResizableCornerComponent;
@@ -201,6 +215,9 @@ namespace
         {
             mode_ = m;
             pendingDeleteConfirmId_ = 0;
+            hoverIndex_ = -1;
+            hoverBtn_   = HitBtn::none;
+            setTooltip ({});
             repaint();
         }
 
@@ -216,6 +233,7 @@ namespace
             hoverIndex_ = -1;
             hoverBtn_   = HitBtn::none;
             pendingDeleteConfirmId_ = 0;
+            setTooltip ({});
             const int vw = (getParentComponent() != nullptr && getParentComponent()->getWidth() > 0)
                                ? getParentComponent()->getWidth()
                                : (getWidth() > 0 ? getWidth() : 860);
@@ -230,7 +248,13 @@ namespace
         {
             for (auto& it : items_)
                 it.local = y2k::steam::workshop::getLocalItemState (it.id);
+            refreshHoverTooltip();
             repaint();
+        }
+
+        void clearHoverTooltip()
+        {
+            setTooltip ({});
         }
 
         void setThumbnail (y2k::steam::workshop::ItemId id, const juce::Image& img)
@@ -467,7 +491,13 @@ namespace
             {
                 hoverIndex_ = -1;
                 hoverBtn_   = HitBtn::none;
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+                setTooltip ({});
                 repaint();
+            }
+            else if (getTooltip().isNotEmpty())
+            {
+                setTooltip ({});
             }
         }
 
@@ -490,10 +520,12 @@ namespace
                     if (pendingDeleteConfirmId_ != item.id)
                     {
                         pendingDeleteConfirmId_ = item.id;
+                        refreshHoverTooltip();
                         repaint();
                         return;
                     }
                     pendingDeleteConfirmId_ = 0;
+                    refreshHoverTooltip();
                     if (onSecondaryAction) onSecondaryAction (item);
                     return;
                 }
@@ -568,8 +600,113 @@ namespace
                 hoverBtn_   = newBtn;
                 setMouseCursor (newIdx >= 0 ? juce::MouseCursor::PointingHandCursor
                                             : juce::MouseCursor::NormalCursor);
+                refreshHoverTooltip();
                 repaint();
             }
+        }
+
+        void refreshHoverTooltip()
+        {
+            if (hoverIndex_ < 0 || hoverIndex_ >= (int) items_.size())
+            {
+                setTooltip ({});
+                return;
+            }
+
+            const auto& item = items_[(size_t) hoverIndex_];
+
+            if (hoverBtn_ == HitBtn::steam)
+            {
+                setTooltip (y2k::help::make ("Open Item on Steam",
+                    "Open this preset's Steam Workshop page in Steam Overlay or your browser to view comments, ratings, or report issues."));
+                return;
+            }
+
+            if (hoverBtn_ == HitBtn::secondary)
+            {
+                if (mode_ == Mode::myPublished)
+                {
+                    if (pendingDeleteConfirmId_ == item.id)
+                        setTooltip (y2k::help::make ("Confirm Permanent Delete",
+                            "Click again to permanently delete this item from Steam Workshop. This cannot be undone."));
+                    else
+                        setTooltip (y2k::help::make ("Delete Workshop Item",
+                            "Remove this published item from Steam Workshop (requires a second click to confirm)."));
+                }
+                else if (mode_ == Mode::subscribed)
+                {
+                    setTooltip (y2k::help::make ("Unsubscribe",
+                        "Unsubscribe from this preset on Steam Workshop and remove it from your Subscribed list."));
+                }
+                else if (itemHasPalette (item))
+                {
+                    setTooltip (y2k::help::make ("Save Palette to My Themes",
+                        "Save this preset's color theme into your local Palette Studio 'My Themes' library (subscribe/download first if needed)."));
+                }
+                else
+                {
+                    setTooltip (y2k::help::make ("Upvote on Steam",
+                        "Give this Workshop preset a thumbs-up vote on Steam."));
+                }
+                return;
+            }
+
+            if (hoverBtn_ == HitBtn::primary)
+            {
+                if (mode_ == Mode::myPublished)
+                    setTooltip (y2k::help::make ("Update Published Item",
+                        "Open this item in the '+ Publish' tab so you can upload an updated preset, preview, or change note."));
+                else if (item.local.installed)
+                    setTooltip (y2k::help::make ("Apply Preset",
+                        "Hot-apply this downloaded Workshop preset immediately with zero restart. Click Revert or press Ctrl+Z to undo."));
+                else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                    setTooltip (y2k::help::make ("Downloading Preset",
+                        "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
+                else if (item.local.subscribed)
+                    setTooltip (y2k::help::make ("Download & Apply",
+                        "Request Steam to download this subscribed preset now and apply it automatically when ready."));
+                else
+                    setTooltip (y2k::help::make ("Subscribe & Apply",
+                        "Subscribe to this preset on Steam Workshop, download it via Steam, and hot-apply it live (undoable with Revert or Ctrl+Z)."));
+                return;
+            }
+
+            // Card body / thumbnail hover: show preset summary + click action hint
+            const auto titleStr = item.title.empty()
+                                      ? ("#" + juce::String ((juce::uint64) item.id))
+                                      : juce::String::fromUTF8 (item.title.c_str());
+
+            juce::String body;
+            body << y2k::tr ("Type: ") << y2k::tr (detectKindBadge (item));
+            if (! item.authorName.empty())
+                body << "  |  " << y2k::tr ("Author: ") << juce::String::fromUTF8 (item.authorName.c_str());
+
+            if (! item.description.empty())
+            {
+                auto desc = juce::String::fromUTF8 (item.description.c_str())
+                                .replaceCharacters ("\r\n\t", "   ")
+                                .trim();
+                while (desc.contains ("  "))
+                    desc = desc.replace ("  ", " ");
+                if (desc.length() > 120)
+                    desc = desc.substring (0, 117).trimEnd() + "...";
+                if (desc.isNotEmpty())
+                    body << "\n" << desc;
+            }
+
+            body << "\n";
+            if (mode_ == Mode::myPublished)
+                body << y2k::tr ("Click card to open in '+ Publish' for editing or pushing an update.");
+            else if (item.local.installed)
+                body << y2k::tr ("Downloaded locally. Click card to hot-apply immediately.");
+            else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                body << y2k::tr ("Downloading via Steam...");
+            else if (item.local.subscribed)
+                body << y2k::tr ("Subscribed. Click card to download and apply.");
+            else
+                body << y2k::tr ("Click card to subscribe, download, and hot-apply.");
+
+            setTooltip (y2k::help::make (titleStr, body));
         }
 
         Mode mode_ = Mode::explore;
@@ -584,7 +721,8 @@ namespace
     };
 
     // Simple 16:9 preview image display panel for the Publish tab
-    class PublishPreviewPanel final : public juce::Component
+    class PublishPreviewPanel final : public juce::Component,
+                                      public juce::SettableTooltipClient
     {
     public:
         void setImage (const juce::Image& img)
@@ -694,6 +832,7 @@ namespace
 // WorkshopBrowserWindow::Content
 // ============================================================================
 class WorkshopBrowserWindow::Content final : public juce::Component,
+                                             public juce::SettableTooltipClient,
                                              private juce::Timer
 {
 public:
@@ -732,9 +871,17 @@ public:
             addAndMakeVisible (btn);
         };
         setupTab (tabExploreBtn_,     "Explore",      InitialTab::explore);
+        tabExploreBtn_.setTooltip (y2k::help::make ("Explore Workshop",
+            "Browse and search community-published Y2K Meter layouts, full setups, and color palettes on Steam Workshop."));
         setupTab (tabSubscribedBtn_,  "Subscribed",   InitialTab::subscribed);
+        tabSubscribedBtn_.setTooltip (y2k::help::make ("Subscribed Presets",
+            "View presets you subscribed to on Steam Workshop, hot-apply them anytime, or unsubscribe."));
         setupTab (tabMyPublishedBtn_, "My Published", InitialTab::myPublished);
+        tabMyPublishedBtn_.setTooltip (y2k::help::make ("My Published Items",
+            "Manage presets you uploaded to Steam Workshop: push updates, open on Steam, or delete items."));
         setupTab (tabPublishBtn_,     "+ Publish",    InitialTab::publish);
+        tabPublishBtn_.setTooltip (y2k::help::make ("Publish Preset",
+            "Package and share your current workspace layout, color palette, or full setup to Steam Workshop."));
 
         // Explore filter bar
         auto setupFilter = [this] (juce::TextButton& btn, const char* label, int idx)
@@ -750,9 +897,17 @@ public:
             addAndMakeVisible (btn);
         };
         setupFilter (filterAllBtn_,     "All",        0);
+        filterAllBtn_.setTooltip (y2k::help::make ("All Presets",
+            "Show all Steam Workshop presets regardless of type."));
         setupFilter (filterFullBtn_,    "Full Setup", 1);
+        filterFullBtn_.setTooltip (y2k::help::make ("Filter: Full Setup",
+            "Show only complete setups that include both module layout and color theme."));
         setupFilter (filterLayoutBtn_,  "Layout",     2);
+        filterLayoutBtn_.setTooltip (y2k::help::make ("Filter: Layout",
+            "Show only module layout presets (keeps your current color theme when applied)."));
         setupFilter (filterPaletteBtn_, "Palette",    3);
+        filterPaletteBtn_.setTooltip (y2k::help::make ("Filter: Palette",
+            "Show only color palette themes (keeps your current module layout when applied)."));
 
         sortBox_.setLookAndFeel (&getPinkXPLookAndFeel());
         sortBox_.addItem (y2k::tr ("Popular"),          1);
@@ -760,6 +915,8 @@ public:
         sortBox_.addItem (y2k::tr ("Newest"),           3);
         sortBox_.addItem (y2k::tr ("Recently Updated"), 4);
         sortBox_.setSelectedId (1, juce::dontSendNotification);
+        sortBox_.setTooltip (y2k::help::make ("Sort Order",
+            "Sort Workshop results by Popular, Most Subscribed, Newest, or Recently Updated."));
         sortBox_.onChange = [this]()
         {
             explorePage_ = 1;
@@ -769,14 +926,20 @@ public:
 
         searchEditor_.setLookAndFeel (&editorLnf_);
         searchEditor_.setMultiLine (false);
+        searchEditor_.setTooltip (y2k::help::make ("Search Workshop",
+            "Type keywords to search Workshop titles and descriptions. Press Enter or click Search."));
         searchEditor_.onReturnKey = [this]() { explorePage_ = 1; fetchExplorePage(); };
         addAndMakeVisible (searchEditor_);
 
         searchBtn_.setButtonText ("Search");
+        searchBtn_.setTooltip (y2k::help::make ("Search",
+            "Run the keyword search on Steam Workshop."));
         searchBtn_.onClick = [this]() { explorePage_ = 1; fetchExplorePage(); };
         addAndMakeVisible (searchBtn_);
 
         refreshBtn_.setButtonText ("Refresh");
+        refreshBtn_.setTooltip (y2k::help::make ("Refresh",
+            "Reload the current tab list and local subscription status from Steam Workshop."));
         refreshBtn_.onClick = [this]() { refreshCurrentTab(); };
         addAndMakeVisible (refreshBtn_);
 
@@ -792,6 +955,8 @@ public:
 
         // Pagination footer
         prevPageBtn_.setButtonText ("< Prev");
+        prevPageBtn_.setTooltip (y2k::help::make ("Previous Page",
+            "Go to the previous page of Workshop presets."));
         prevPageBtn_.onClick = [this]()
         {
             if (explorePage_ > 1) { --explorePage_; fetchExplorePage(); }
@@ -799,6 +964,8 @@ public:
         addAndMakeVisible (prevPageBtn_);
 
         nextPageBtn_.setButtonText ("Next >");
+        nextPageBtn_.setTooltip (y2k::help::make ("Next Page",
+            "Load the next page of Workshop presets."));
         nextPageBtn_.onClick = [this]()
         {
             ++explorePage_;
@@ -807,6 +974,8 @@ public:
         addAndMakeVisible (nextPageBtn_);
 
         // ---- Publish tab controls ----
+        previewPanel_.setTooltip (y2k::help::make ("Workshop Cover Preview (16:9)",
+            "This 16:9 image will be uploaded as your Steam Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
         addChildComponent (previewPanel_);
 
         recaptureBtn_.setButtonText ("Recapture");
@@ -836,29 +1005,43 @@ public:
             addChildComponent (btn);
         };
         setupKindBtn (kindFullBtn_,    "Full Setup", y2k::preset::PresetKind::fullSetup);
+        kindFullBtn_.setTooltip (y2k::help::make ("Publish Full Setup",
+            "Bundle your complete module layout, active theme/palette, skin craft, and Milkdrop visual preset into one Workshop item."));
         setupKindBtn (kindLayoutBtn_,  "Layout",     y2k::preset::PresetKind::layoutOnly);
+        kindLayoutBtn_.setTooltip (y2k::help::make ("Publish Layout Only",
+            "Share only your module positions, sizes, and module settings. Subscribers keep their own color theme when applying."));
         setupKindBtn (kindPaletteBtn_, "Palette",    y2k::preset::PresetKind::paletteOnly);
+        kindPaletteBtn_.setTooltip (y2k::help::make ("Publish Palette Only",
+            "Share only your active color theme and generate a clean 16:9 palette swatch card. Subscribers keep their own module layout."));
 
         targetItemBox_.setLookAndFeel (&getPinkXPLookAndFeel());
         targetItemBox_.addItem (y2k::tr ("Create New Workshop Item"), 1);
         targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+        targetItemBox_.setTooltip (y2k::help::make ("Publish Target",
+            "Choose 'Create New Workshop Item' to upload a new preset, or pick one of your published items to push an update to it."));
         targetItemBox_.onChange = [this]() { onTargetItemChanged(); };
         addChildComponent (targetItemBox_);
 
         titleEditor_.setLookAndFeel (&editorLnf_);
         titleEditor_.setMultiLine (false);
         titleEditor_.setInputRestrictions (y2k::preset::Limits::kMaxTitleLength);
+        titleEditor_.setTooltip (y2k::help::make ("Preset Title",
+            "Required title shown on Steam Workshop (up to 128 characters)."));
         addChildComponent (titleEditor_);
 
         descEditor_.setLookAndFeel (&editorLnf_);
         descEditor_.setMultiLine (true, true);
         descEditor_.setReturnKeyStartsNewLine (true);
         descEditor_.setInputRestrictions (y2k::preset::Limits::kMaxDescriptionLength);
+        descEditor_.setTooltip (y2k::help::make ("Preset Description",
+            "Optional description of your layout, recommended resolution, visual style, or usage tips."));
         addChildComponent (descEditor_);
 
         changeNoteEditor_.setLookAndFeel (&editorLnf_);
         changeNoteEditor_.setMultiLine (false);
         changeNoteEditor_.setInputRestrictions (256);
+        changeNoteEditor_.setTooltip (y2k::help::make ("Update Change Note",
+            "Optional changelog shown on Steam Workshop's Change Notes tab for this update."));
         addChildComponent (changeNoteEditor_);
 
         visBox_.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -866,10 +1049,14 @@ public:
         visBox_.addItem (y2k::tr ("Friends Only"), 2);
         visBox_.addItem (y2k::tr ("Private"),      3);
         visBox_.setSelectedId (1, juce::dontSendNotification);
+        visBox_.setTooltip (y2k::help::make ("Workshop Visibility",
+            "Control who can see this item on Steam Workshop: Public (everyone), Friends Only, or Private (only you)."));
         addChildComponent (visBox_);
 
         includeStickersToggle_.setButtonText ("Include Perler stickers (re-encoded, no local paths)");
         includeStickersToggle_.setToggleState (false, juce::dontSendNotification);
+        includeStickersToggle_.setTooltip (y2k::help::make ("Include Perler Stickers",
+            "Re-encode canvas Perler bead stickers into clean PNGs with all local file paths stripped. Disabled when the canvas has no stickers."));
         includeStickersToggle_.onClick = [this]() { updatePublishSummaryOnly(); };
         addChildComponent (includeStickersToggle_);
 
@@ -877,14 +1064,18 @@ public:
         {
             tagBtns_[i].setButtonText (kDiscoveryTags[i]);
             tagBtns_[i].setClickingTogglesState (true);
+            tagBtns_[i].setTooltip (y2k::help::make (kDiscoveryTags[i], kDiscoveryTagTips[i]));
             addChildComponent (tagBtns_[i]);
         }
 
         publishNowBtn_.setButtonText ("Publish to Steam Workshop");
         publishNowBtn_.onClick = [this]() { startPublishFlow(); };
         addChildComponent (publishNowBtn_);
+        refreshPublishButtonTooltip();
 
         legalBtn_.setButtonText ("Open Legal Agreement");
+        legalBtn_.setTooltip (y2k::help::make ("Steam Workshop Legal Agreement",
+            "Open Steam's Subscriber & Workshop Legal Agreement page so your published items can become visible to other users."));
         legalBtn_.onClick = []()
         {
             openSteamUrlWithFallback (y2k::steam::workshop::getLegalAgreementWebUrl(), true);
@@ -892,6 +1083,8 @@ public:
         addChildComponent (legalBtn_);
 
         resizeCorner_ = std::make_unique<ThemedResizeCorner> (&owner_, owner_.getConstrainer());
+        resizeCorner_->setTooltip (y2k::help::make ("Resize Window",
+            "Drag this corner to resize the Workshop browser window."));
         addAndMakeVisible (*resizeCorner_);
 
         tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (this);
@@ -911,6 +1104,7 @@ public:
     ~Content() override
     {
         stopTimer();
+        tooltipWindow_.reset();
         alive_->store (false, std::memory_order_release);
         thumbPool_.removeAllJobs (true, 200);
 
@@ -1312,11 +1506,68 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
-        const bool hov = getCloseButtonBounds().contains (e.getPosition());
+        const auto p = e.getPosition();
+        const bool hov = getCloseButtonBounds().contains (p);
         if (hov != closeHovered_)
         {
             closeHovered_ = hov;
             repaint (getCloseButtonBounds());
+        }
+
+        ContentHoverZone newZone = ContentHoverZone::none;
+        if (hov)
+            newZone = ContentHoverZone::closeBtn;
+        else if (p.y <= kTitleBarH + 4)
+            newZone = ContentHoverZone::titleBar;
+        else if (! offlineBannerRect_.isEmpty() && offlineBannerRect_.contains (p))
+            newZone = ContentHoverZone::offlineBanner;
+        else if (activeTab_ == InitialTab::publish && ! summaryBoxRect_.isEmpty() && summaryBoxRect_.contains (p))
+            newZone = ContentHoverZone::summaryBox;
+        else if (activeTab_ == InitialTab::publish && ! uploadBarRect_.isEmpty() && uploadBarRect_.contains (p))
+            newZone = ContentHoverZone::uploadBar;
+        else if (activeTab_ == InitialTab::explore && ! pageInfoRect_.isEmpty() && pageInfoRect_.contains (p))
+            newZone = ContentHoverZone::pageInfo;
+        else if (! statusBarRect_.isEmpty() && statusBarRect_.contains (p))
+            newZone = ContentHoverZone::statusBar;
+
+        if (newZone != hoverZone_)
+        {
+            hoverZone_ = newZone;
+            switch (hoverZone_)
+            {
+                case ContentHoverZone::closeBtn:
+                    setTooltip (y2k::help::make ("Close Workshop",
+                        "Close the Steam Workshop window. Your current workspace and applied presets remain active."));
+                    break;
+                case ContentHoverZone::titleBar:
+                    setTooltip (y2k::help::make ("Y2K Meter - Steam Workshop",
+                        "Drag the title bar to move this window."));
+                    break;
+                case ContentHoverZone::offlineBanner:
+                    setTooltip (y2k::help::make ("Steam Not Connected",
+                        "Launch Y2K Meter from your Steam Library with the Steam client running to browse, subscribe, or publish presets."));
+                    break;
+                case ContentHoverZone::summaryBox:
+                    setTooltip (y2k::help::make ("Package & Privacy Summary",
+                        "Shows what will be uploaded. Audio devices, achievements, private notes, playlist paths, and local file paths are automatically stripped before upload."));
+                    break;
+                case ContentHoverZone::uploadBar:
+                    setTooltip (y2k::help::make ("Upload Progress",
+                        "Displays Steam Workshop packaging and SteamPipe upload progress in real time."));
+                    break;
+                case ContentHoverZone::pageInfo:
+                    setTooltip (y2k::help::make ("Page Indicator",
+                        "Shows the current page and total pages (up to 50 Workshop items per page)."));
+                    break;
+                case ContentHoverZone::statusBar:
+                    setTooltip (y2k::help::make ("Workshop Status",
+                        "Shows the latest Steam Workshop sync, download, apply, or upload message."));
+                    break;
+                case ContentHoverZone::none:
+                default:
+                    setTooltip ({});
+                    break;
+            }
         }
     }
 
@@ -1326,6 +1577,11 @@ public:
         {
             closeHovered_ = false;
             repaint (getCloseButtonBounds());
+        }
+        if (hoverZone_ != ContentHoverZone::none || getTooltip().isNotEmpty())
+        {
+            hoverZone_ = ContentHoverZone::none;
+            setTooltip ({});
         }
     }
 
@@ -1411,6 +1667,8 @@ private:
         sortBox_.sendLookAndFeelChange();
         targetItemBox_.sendLookAndFeelChange();
         visBox_.sendLookAndFeelChange();
+        if (tooltipWindow_ != nullptr)
+            tooltipWindow_->hideTip();
         updateTabHighlights();
         sendLookAndFeelChange();
         repaint();
@@ -1418,6 +1676,11 @@ private:
 
     void applyLiveLanguage()
     {
+        if (tooltipWindow_ != nullptr)
+            tooltipWindow_->hideTip();
+        grid_.clearHoverTooltip();
+        hoverZone_ = ContentHoverZone::none;
+        setTooltip ({});
         owner_.setName (y2k::tr ("Y2K Meter - Steam Workshop"));
         updateSubscribedTabLabel();
 
@@ -1501,6 +1764,10 @@ private:
 
     void switchTab (InitialTab tab)
     {
+        if (tooltipWindow_ != nullptr)
+            tooltipWindow_->hideTip();
+        hoverZone_ = ContentHoverZone::none;
+        setTooltip ({});
         activeTab_ = tab;
         updateTabHighlights();
         updateSubscribedTabLabel();
@@ -1942,6 +2209,7 @@ private:
             targetItemBox_.setSelectedId (prevId, juce::dontSendNotification);
         else
             targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+        refreshPublishButtonTooltip();
     }
 
     void prefillUpdateInPublishTab (const y2k::steam::workshop::ItemInfo& item)
@@ -1977,13 +2245,25 @@ private:
             }
         }
         customPreviewChosen_ = false;
+        refreshPublishButtonTooltip();
         switchTab (InitialTab::publish);
     }
 
     void onTargetItemChanged()
     {
+        refreshPublishButtonTooltip();
         resized();
         repaint();
+    }
+
+    void refreshPublishButtonTooltip()
+    {
+        if (targetItemBox_.getSelectedId() > 1)
+            publishNowBtn_.setTooltip (y2k::help::make ("Upload Workshop Update",
+                "Package your current preset and push a new revision to the selected Steam Workshop item."));
+        else
+            publishNowBtn_.setTooltip (y2k::help::make ("Publish to Steam Workshop",
+                "Sanitize your preset, compress the 16:9 preview under 1 MB, and upload it to Steam Workshop."));
     }
 
     void updatePublishSummaryOnly()
@@ -2224,6 +2504,18 @@ private:
         });
     }
 
+    enum class ContentHoverZone
+    {
+        none,
+        closeBtn,
+        titleBar,
+        offlineBanner,
+        summaryBox,
+        uploadBar,
+        pageInfo,
+        statusBar
+    };
+
     WorkshopBrowserWindow&  owner_;
     HostCallbacks&          callbacks_;
     InitialTab              activeTab_          = InitialTab::explore;
@@ -2236,6 +2528,7 @@ private:
     bool                    showLegalButton_    = false;
     bool                    closeHovered_       = false;
     bool                    closePressed_       = false;
+    ContentHoverZone        hoverZone_          = ContentHoverZone::none;
     bool                    draggingWindow_     = false;
     juce::Point<int>        dragStartScreen_;
     juce::Point<int>        dragStartWinPos_;

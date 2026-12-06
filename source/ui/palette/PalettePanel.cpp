@@ -4,6 +4,7 @@
 #include "source/ui/palette/PalettePanel.h"
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/HoverHelp.h"
 #include "source/i18n/Localisation.h"
 #include <cstdio>
 
@@ -1277,7 +1278,8 @@ PalettePanel::PalettePanel()
     addChildComponent(importBtn_);
 
     workshopBtn_.setButtonText("Workshop");
-    workshopBtn_.setTooltip("Share or browse color palettes on Steam Workshop");
+    workshopBtn_.setTooltip(y2k::help::make("Steam Workshop",
+        "Share or browse color palettes on Steam Workshop"));
     workshopBtn_.onClick = [this]
     {
         if (onOpenWorkshopPalette)
