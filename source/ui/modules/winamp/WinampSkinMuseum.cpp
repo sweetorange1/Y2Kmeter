@@ -1907,6 +1907,59 @@ std::vector<juce::File> findSupporterDlcSkinDirs()
     return dirs;
 }
 
+bool isSupporterDlcSkinFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    const auto targetName = file.getFileName();
+    const auto targetSize = file.getSize();
+    const auto dlcDirs    = findSupporterDlcSkinDirs();
+    for (const auto& dlcDir : dlcDirs)
+    {
+        if (file.isAChildOf (dlcDir))
+            return true;
+
+        // Also catch copies that the user previously dragged from DLC folder into local cache
+        const auto sameName = dlcDir.getChildFile (targetName);
+        if (sameName.existsAsFile() && sameName.getSize() == targetSize)
+            return true;
+    }
+    return false;
+}
+
+juce::File findSupporterDlcSkinByFileName (const juce::String& fileName)
+{
+    const auto clean = fileName.trim();
+    if (clean.isEmpty() || clean.length() > 200
+        || clean.contains ("..") || clean.containsChar ('/')
+        || clean.containsChar ('\\') || clean.containsChar (':'))
+    {
+        return {};
+    }
+    if (! clean.endsWithIgnoreCase (".wsz")
+        && ! clean.endsWithIgnoreCase (".wmz")
+        && ! clean.endsWithIgnoreCase (".zip"))
+    {
+        return {};
+    }
+
+    const auto dlcDirs = findSupporterDlcSkinDirs();
+    for (const auto& dlcDir : dlcDirs)
+    {
+        const auto exact = dlcDir.getChildFile (clean);
+        if (exact.existsAsFile() && exact.isAChildOf (dlcDir))
+            return exact;
+
+        juce::Array<juce::File> files;
+        dlcDir.findChildFiles (files, juce::File::findFiles, false, "*.wsz;*.zip;*.wmz");
+        for (const auto& f : files)
+            if (f.getFileName().equalsIgnoreCase (clean))
+                return f;
+    }
+    return {};
+}
+
 juce::String formatDownloadSizeProgress (juce::int64 bytesDownloaded, juce::int64 totalBytes)
 {
     bytesDownloaded = juce::jmax<juce::int64> (0, bytesDownloaded);

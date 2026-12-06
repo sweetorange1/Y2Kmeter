@@ -316,6 +316,7 @@ private:
         void RequestPresetDelta(int delta);
         void RequestPresetRandom();
         void RequestPresetJump(int index);
+        void RequestPresetByFileName(const juce::String& fileName);
         void RequestRenderScale();  // 循环 1→2→4→1
         void RequestLibraryToggle();  // 切换预设库（浮动态 / macOS 本地路径重扫）
         void RequestUnlinkReload();   // 取消收藏后（若在收藏库）请求重扫并切换到下一个
@@ -370,6 +371,8 @@ private:
         std::atomic<int> requested_preset_jump_{-1};
         std::atomic<bool> requested_preset_random_{false};
         std::atomic<bool> requested_library_toggle_{false};
+        std::atomic<bool> has_requested_preset_filename_{false};
+        juce::String      requested_preset_filename_;
         // 双向索引记忆：切换库时记录各自库的当前预设索引（-1 = 未记录，用 0 兜底）。
         // 仅在 GL 线程消费切换请求时读写，无跨线程竞争。
         int local_builtin_preset_index_ = -1;
@@ -525,7 +528,8 @@ private:
     // 从布局存档恢复或浮动 renderer 同步来的预设索引（-1 = 无存档，首次启动）。
     // 作为持久化快照缓存使用；saveModuleSpecificState() 为 const，但需要在保存前
     // 从浮动态 GLView 同步最新索引，因此该字段允许在 const 上下文更新。
-    mutable int  restored_preset_index_ = -1;
+    mutable int          restored_preset_index_ = -1;
+    mutable juce::String restored_preset_filename_;
 
     // ---- 焦点与叠加层控件 ----
     bool focused_ { false };

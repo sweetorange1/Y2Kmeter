@@ -11576,6 +11576,22 @@ juce::String Y2KmeterAudioProcessorEditor::findFastInitialMilkdropPresetPath (
   if (! presetsDir.isDirectory())
     return {};
 
+  // 0) 若指定了安装包内置预设文件名（例如刚热应用创意工坊预设），首帧直接精准命中 (<0.2ms)
+  if (! useLike && milkdrop_has_requested_filename_.load (std::memory_order_acquire))
+  {
+    juce::String targetFn;
+    {
+      const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+      targetFn = milkdrop_requested_preset_filename_;
+    }
+    if (y2k::preset::isSafeMilkdropPresetFileName (targetFn))
+    {
+      const auto exact = presetsDir.getChildFile (targetFn);
+      if (exact.existsAsFile())
+        return exact.getFullPathName();
+    }
+  }
+
   // 1) 若存在已保存的预设序号（内置库按 4 位数字前缀 0001_... 命名），单步通配符命中 (<0.5ms)
   if (! useLike && preferredIndex >= 0)
   {
@@ -11661,7 +11677,24 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
   if (fullListReadyForLib)
   {
     milkdrop_startup_jump_fallback_ = -1;
-    const int pending = milkdrop_requested_preset_jump_.exchange (-1);
+    int pending = milkdrop_requested_preset_jump_.exchange (-1);
+    if (! useLike && milkdrop_has_requested_filename_.exchange (false, std::memory_order_acq_rel))
+    {
+      const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+      const auto targetFn = milkdrop_requested_preset_filename_;
+      milkdrop_requested_preset_filename_.clear();
+      if (targetFn.isNotEmpty())
+      {
+        for (int i = 0; i < milkdrop_preset_paths_.size(); ++i)
+        {
+          if (juce::File (milkdrop_preset_paths_[i]).getFileName().equalsIgnoreCase (targetFn))
+          {
+            pending = i;
+            break;
+          }
+        }
+      }
+    }
     if (pending >= 0 && pending < totalCount)
       milkdrop_current_preset_ = pending;
     else
@@ -12370,13 +12403,27 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
     return anySwitched;
 
   // 后台扫描刚刚完成：将首帧快速加载的预设路径对账到完整有序表中的真实索引，
-  // 并一并消费在途期间积累的 jump/delta/random 请求。
+  // 并一并消费在途期间积累的 jump/delta/random/filename 请求。
   if (milkdrop_needs_reconcile_.exchange (false, std::memory_order_acq_rel)) {
-    const int  userJump     = milkdrop_requested_preset_jump_.exchange (-1);
+    int        userJump     = milkdrop_requested_preset_jump_.exchange (-1);
     const int  delta        = milkdrop_requested_preset_delta_.exchange (0);
     const bool random       = milkdrop_requested_preset_random_.exchange (false);
     const int  fallbackJump = milkdrop_startup_jump_fallback_;
     milkdrop_startup_jump_fallback_ = -1;
+
+    if (milkdrop_has_requested_filename_.exchange (false, std::memory_order_acq_rel)) {
+      const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+      const auto targetFn = milkdrop_requested_preset_filename_;
+      milkdrop_requested_preset_filename_.clear();
+      if (targetFn.isNotEmpty() && ! milkdrop_scanned_use_like_) {
+        for (int i = 0; i < milkdrop_preset_paths_.size(); ++i) {
+          if (juce::File (milkdrop_preset_paths_[i]).getFileName().equalsIgnoreCase (targetFn)) {
+            userJump = i;
+            break;
+          }
+        }
+      }
+    }
 
     // 仅当用户在扫描期间没有发过任何 jump/delta/random 时，才用启动保存索引兜底，
     // 防止旧 startup jump 吞掉用户的 Next/Prev/Random 点击。
@@ -12416,10 +12463,35 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
   }
 
   // 稳态消费预设切换请求
-  const int  jump_idx = milkdrop_requested_preset_jump_.exchange(-1);
+  int        jump_idx = milkdrop_requested_preset_jump_.exchange(-1);
   const int  delta    = milkdrop_requested_preset_delta_.exchange(0);
   const bool random   = milkdrop_requested_preset_random_.exchange(false);
   bool switched = false;
+
+  if (milkdrop_has_requested_filename_.exchange (false, std::memory_order_acq_rel)) {
+    juce::String targetFn;
+    bool scannedLike = false;
+    {
+      const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+      targetFn    = milkdrop_requested_preset_filename_;
+      scannedLike = milkdrop_scanned_use_like_;
+      milkdrop_requested_preset_filename_.clear();
+    }
+    if (targetFn.isNotEmpty()) {
+      if (scannedLike || milkdrop_use_like_library_.load (std::memory_order_acquire)) {
+        SetMilkdropUseLikeLibrary (false);
+        RescanMilkdropPresetPaths();
+        milkdrop_presets_ready_.store (true, std::memory_order_release);
+      }
+      const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+      for (int i = 0; i < milkdrop_preset_paths_.size(); ++i) {
+        if (juce::File (milkdrop_preset_paths_[i]).getFileName().equalsIgnoreCase (targetFn)) {
+          jump_idx = i;
+          break;
+        }
+      }
+    }
+  }
 
   if (jump_idx >= 0 && jump_idx < MilkdropPresetCount()) {
     milkdrop_current_preset_ = jump_idx;
@@ -13429,6 +13501,29 @@ void Y2KmeterAudioProcessorEditor::RequestMilkdropPresetJump(int index) {
   RequestGlFrame();
 }
 
+bool Y2KmeterAudioProcessorEditor::RequestMilkdropPresetByFileName(const juce::String& fileName) {
+  const auto clean = fileName.trim();
+  if (! y2k::preset::isSafeMilkdropPresetFileName (clean))
+    return false;
+
+  const auto builtInDir = FindMilkdropAssetsDir ("milkdrop_presets");
+  if (! builtInDir.isDirectory() || ! builtInDir.getChildFile (clean).existsAsFile())
+    return false;
+
+  if (milkdrop_use_like_library_.load (std::memory_order_acquire))
+  {
+    SetMilkdropUseLikeLibrary (false);
+    milkdrop_requested_rescan_.store (true, std::memory_order_release);
+  }
+  {
+    const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+    milkdrop_requested_preset_filename_ = clean;
+  }
+  milkdrop_has_requested_filename_.store (true, std::memory_order_release);
+  RequestGlFrame();
+  return true;
+}
+
 void Y2KmeterAudioProcessorEditor::RequestMilkdropPresetRandom() {
   milkdrop_requested_preset_random_.store(true);
   RequestGlFrame();
@@ -13905,20 +14000,94 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
     repaint();
 }
 
+juce::String Y2KmeterAudioProcessorEditor::getBuiltInMilkdropPresetFileNameIfApplicable() const
+{
+    juce::String livePath;
+
+    // 1) If a floating MilkDrop window is open, query its live preset file path
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr) continue;
+        if (auto* md = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
+        {
+            const auto st = md->saveModuleSpecificState();
+            const auto fn = st.getProperty ("presetFileName").toString().trim();
+            if (y2k::preset::isSafeMilkdropPresetFileName (fn))
+                return fn;
+        }
+    }
+
+    // 2) Otherwise query Editor's embedded MilkDrop preset path
+    livePath = GetMilkdropCurrentPresetFilePath();
+    if (livePath.isEmpty())
+        return {};
+
+    const auto fileName = juce::File (livePath).getFileName();
+    if (! y2k::preset::isSafeMilkdropPresetFileName (fileName))
+        return {};
+
+    // Verify the exact filename exists inside the installer's built-in milkdrop_presets folder
+    // (works even when the author was browsing their Favorites/Like copy of a built-in preset,
+    // while strictly excluding user-imported external .milk files).
+    const auto builtInDir = FindMilkdropAssetsDir ("milkdrop_presets");
+    if (builtInDir.isDirectory() && builtInDir.getChildFile (fileName).existsAsFile())
+        return fileName;
+
+    return {};
+}
+
+void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
+{
+    stopFloatingDragContinuation (false);
+
+    bool hadFloatingMilkdrop = false;
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        wnd->cancelAsyncUpdates();
+        wnd->detachGlContext (false, true);
+        if (auto* content = wnd->getHostedModule())
+        {
+            if (content->getModuleType() == ModuleType::milkdrop)
+                hadFloatingMilkdrop = true;
+            // Keep content->isFloating() == true during deletion so MilkdropModule::GLView
+            // DetachOpenGL does not prematurely resume Editor GL before the new layout loads.
+            wnd->detachHostedModule();
+            delete content;
+        }
+        wnd.reset();
+    }
+    floatingWindows_.clear();
+    floating_milkdrop_count_ = 0;
+
+    if (workspace != nullptr)
+        workspace->loadFloatingModulesFromTree ({});
+
+    if (hadFloatingMilkdrop)
+    {
+       #if defined(_WIN32)
+        projectm_api::Api::instance().reload();
+       #endif
+        milkdrop_renderer_suspended_.store (false, std::memory_order_release);
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
 {
     if (workshopPreApplySnapshot_.valid || workspace == nullptr)
         return;
 
     syncFloatingWindowStatesToWorkspace();
-    workshopPreApplySnapshot_.valid          = true;
-    workshopPreApplySnapshot_.layoutTree     = workspace->saveLayoutTree();
-    workshopPreApplySnapshot_.floatingTree   = workspace->saveFloatingModulesTree();
-    workshopPreApplySnapshot_.theme          = captureCurrentThemeSnippet();
-    workshopPreApplySnapshot_.milkdrop.hasVisual = true;
-    workshopPreApplySnapshot_.milkdrop.visual    = GetMilkdropVisualState();
-    workshopPreApplySnapshot_.milkdrop.hasWave   = true;
-    workshopPreApplySnapshot_.milkdrop.wave      = GetMilkdropWaveState();
+    workshopPreApplySnapshot_.valid                   = true;
+    workshopPreApplySnapshot_.layoutTree              = workspace->saveLayoutTree();
+    workshopPreApplySnapshot_.floatingTree            = workspace->saveFloatingModulesTree();
+    workshopPreApplySnapshot_.theme                   = captureCurrentThemeSnippet();
+    workshopPreApplySnapshot_.milkdrop.hasVisual      = true;
+    workshopPreApplySnapshot_.milkdrop.visual         = GetMilkdropVisualState();
+    workshopPreApplySnapshot_.milkdrop.hasWave        = true;
+    workshopPreApplySnapshot_.milkdrop.wave           = GetMilkdropWaveState();
+    workshopPreApplySnapshot_.milkdrop.presetFileName = getBuiltInMilkdropPresetFileNameIfApplicable();
 }
 
 y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopPreset (
@@ -13955,16 +14124,86 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
                 return {};
             };
 
+            auto rawLayout   = workspace->saveLayoutTree();
+            auto rawFloating = workspace->saveFloatingModulesTree();
+
+            // 1) Encode normalized relative desktop coordinates (0..1) on floating modules
+            //    so they respawn in the exact relative desktop corner on any resolution/monitor.
+            auto& displays = juce::Desktop::getInstance().getDisplays();
+            const auto* primaryDisp = displays.getPrimaryDisplay();
+            const auto fallbackArea = (primaryDisp != nullptr && ! primaryDisp->userArea.isEmpty())
+                                          ? primaryDisp->userArea
+                                          : juce::Rectangle<int> (0, 0, 1920, 1080);
+
+            for (int i = 0; i < rawFloating.getNumChildren(); ++i)
+            {
+                auto mod = rawFloating.getChild (i);
+                if (! mod.hasType ("Module"))
+                    continue;
+                if (mod.hasProperty ("sx") && mod.hasProperty ("sy"))
+                {
+                    const int sx = (int) mod.getProperty ("sx", 0);
+                    const int sy = (int) mod.getProperty ("sy", 0);
+                    const int sw = juce::jmax (50, (int) mod.getProperty ("sw", mod.getProperty ("w", 320)));
+                    const int sh = juce::jmax (50, (int) mod.getProperty ("sh", mod.getProperty ("h", 220)));
+                    const auto* disp = displays.getDisplayForRect ({ sx, sy, sw, sh });
+                    const auto area  = (disp != nullptr && ! disp->userArea.isEmpty()) ? disp->userArea : fallbackArea;
+                    const double rx  = juce::jlimit (0.0, 1.0,
+                        (double) (sx - area.getX()) / (double) juce::jmax (1, area.getWidth() - sw));
+                    const double ry  = juce::jlimit (0.0, 1.0,
+                        (double) (sy - area.getY()) / (double) juce::jmax (1, area.getHeight() - sh));
+                    mod.setProperty ("relScreenX", rx, nullptr);
+                    mod.setProperty ("relScreenY", ry, nullptr);
+                }
+            }
+
+            // 2) Bundle user's current Winamp skin (.wsz/.wmz/.zip) while protecting paid
+            //    Supporter Pack DLC (5738650) skins via safe filename marker only.
+            y2k::preset::WinampSkinBundleOptions skinOpts;
+            skinOpts.isSupporterDlcFile = &y2k::winamp::isSupporterDlcSkinFile;
+            y2k::preset::extractAndBundleWinampSkins (
+                rawLayout, rawFloating, pkg.winampSkins, &pkg.supporterDlcSkins, skinOpts);
+
+            // 3) Verify MilkDrop installer built-in preset filename on embedded/floating MilkDrop
+            const auto builtInDir = FindMilkdropAssetsDir ("milkdrop_presets");
+            const auto verifiedBuiltInFn = getBuiltInMilkdropPresetFileNameIfApplicable();
+            auto verifyMilkdropTree = [&] (juce::ValueTree& tree)
+            {
+                for (int i = 0; i < tree.getNumChildren(); ++i)
+                {
+                    auto mod = tree.getChild (i);
+                    if (! mod.hasType ("Module") || mod.getProperty ("type").toString() != "milkdrop")
+                        continue;
+                    auto st = mod.getChildWithName ("state");
+                    if (! st.isValid())
+                        continue;
+                    const auto fn = st.getProperty ("presetFileName").toString().trim();
+                    const bool ok = y2k::preset::isSafeMilkdropPresetFileName (fn)
+                                 && builtInDir.isDirectory()
+                                 && builtInDir.getChildFile (fn).existsAsFile();
+                    if (! ok)
+                    {
+                        if (verifiedBuiltInFn.isNotEmpty())
+                            st.setProperty ("presetFileName", verifiedBuiltInFn, nullptr);
+                        else
+                            st.removeProperty ("presetFileName", nullptr);
+                    }
+                }
+            };
+            verifyMilkdropTree (rawLayout);
+            verifyMilkdropTree (rawFloating);
+
             pkg.layoutTree = y2k::preset::sanitizeLayoutTreeForShare (
-                workspace->saveLayoutTree(), includeStickers, pkg.stickers, provider, &pkg.moduleTypes);
+                rawLayout, includeStickers, pkg.stickers, provider, &pkg.moduleTypes);
 
             pkg.floatingTree = y2k::preset::sanitizeFloatingTreeForShare (
-                workspace->saveFloatingModulesTree(), &pkg.moduleTypes);
+                rawFloating, &pkg.moduleTypes);
 
-            pkg.milkdrop.hasVisual = true;
-            pkg.milkdrop.visual    = GetMilkdropVisualState();
-            pkg.milkdrop.hasWave   = true;
-            pkg.milkdrop.wave      = GetMilkdropWaveState();
+            pkg.milkdrop.hasVisual      = true;
+            pkg.milkdrop.visual         = GetMilkdropVisualState();
+            pkg.milkdrop.hasWave        = true;
+            pkg.milkdrop.wave           = GetMilkdropWaveState();
+            pkg.milkdrop.presetFileName = verifiedBuiltInFn;
         }
     }
 
@@ -13992,15 +14231,34 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
         applyThemeSnippet (pkg.theme);
 
-    // 2) Hot-apply scaled layout + validated stickers + MilkDrop visual/wave (for Full Setup or Layout)
+    juce::String toastMsg = y2k::tr ("Workshop preset applied");
+
+    // 2) Hot-apply scaled layout + validated stickers + bundled Winamp skins +
+    //    cleanly replaced floating modules + MilkDrop built-in preset & full effects.
     if (pkg.kind != y2k::preset::PresetKind::paletteOnly && pkg.layoutTree.isValid())
     {
-        const auto canvas = workspace->getCanvasArea();
-        const auto scaled = y2k::preset::scaleLayoutTreeToCanvas (
-            pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH,
-            juce::jmax (240, canvas.getWidth()),
-            juce::jmax (120, canvas.getHeight()));
-        const auto resolved = y2k::preset::resolvePackageStickersForApply (scaled, pkg.sourceDir);
+        const auto canvas  = workspace->getCanvasArea();
+        const int  targetW = juce::jmax (240, canvas.getWidth());
+        const int  targetH = juce::jmax (120, canvas.getHeight());
+
+        const auto scaled   = y2k::preset::scaleLayoutTreeToCanvas (
+            pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH, targetW, targetH);
+        const auto withSt   = y2k::preset::resolvePackageStickersForApply (scaled, pkg.sourceDir);
+        const auto resolved = y2k::preset::resolvePackageWinampSkinsForApply (
+            withSt, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
+
+        // Cleanly close existing floating windows BEFORE swapping layouts so Winamp /
+        // detached modules never collide on module ID or leak stale windows across switches.
+        closeAllFloatingWindowsForLayoutSwap();
+
+        // Push MilkDrop global visual/wave/built-in preset BEFORE module creation so newly
+        // created embedded/floating MilkDrop instances pick them up on Frame 1.
+        if (pkg.milkdrop.hasVisual)
+            SetMilkdropVisualState (pkg.milkdrop.visual);
+        if (pkg.milkdrop.hasWave)
+            SetMilkdropWaveState (pkg.milkdrop.wave);
+        if (y2k::preset::isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
+            RequestMilkdropPresetByFileName (pkg.milkdrop.presetFileName);
 
         {
             ModuleWorkspace::ScopedUndoTransaction undoTx (
@@ -14014,19 +14272,61 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
         if (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0)
         {
-            workspace->loadFloatingModulesFromTree (pkg.floatingTree);
+            auto& displays = juce::Desktop::getInstance().getDisplays();
+            const auto* disp = displays.getDisplayForRect (getScreenBounds());
+            if (disp == nullptr)
+                disp = displays.getPrimaryDisplay();
+            const auto targetArea = (disp != nullptr && ! disp->userArea.isEmpty())
+                                        ? disp->userArea
+                                        : juce::Rectangle<int> (0, 0, 1280, 720);
+
+            const auto positionedFloat = y2k::preset::resolveFloatingTreeForDisplay (pkg.floatingTree, targetArea);
+            const auto resolvedFloat   = y2k::preset::resolvePackageWinampSkinsForApply (
+                positionedFloat, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
+
+            workspace->loadFloatingModulesFromTree (resolvedFloat);
             restoreFloatingWindowsFromWorkspace();
         }
+        else if (hasEmbeddedMilkdropModule() && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+        {
+            ResumeMilkdropEditorRendererAfterFloating();
+        }
 
+        // Re-apply MilkDrop preset & visual/wave after modules exist so live GL reload is guaranteed
         if (pkg.milkdrop.hasVisual)
             SetMilkdropVisualState (pkg.milkdrop.visual);
         if (pkg.milkdrop.hasWave)
             SetMilkdropWaveState (pkg.milkdrop.wave);
+        if (y2k::preset::isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
+            RequestMilkdropPresetByFileName (pkg.milkdrop.presetFileName);
 
         persistCurrentLayoutToProcessor();
+
+        // Friendly non-blocking proportion / Stick mode mismatch hint
+        if (pkg.isStickLayout && ! isStickActive())
+        {
+            toastMsg = y2k::trf ("Applied! Made for {0}x{1} Stick Bar - enable Stick mode for best proportions.",
+                                 pkg.refCanvasW, pkg.refCanvasH);
+        }
+        else if (! pkg.isStickLayout && isStickActive())
+        {
+            toastMsg = y2k::trf ("Applied! Made for {0}x{1} window - exit Stick mode for best proportions.",
+                                 pkg.refCanvasW, pkg.refCanvasH);
+        }
+        else if (pkg.refCanvasW > 0 && pkg.refCanvasH > 0)
+        {
+            const double refAspect = (double) pkg.refCanvasW / (double) pkg.refCanvasH;
+            const double curAspect = (double) targetW / (double) targetH;
+            const double ratioDiff = juce::jmax (refAspect / curAspect, curAspect / refAspect);
+            if (ratioDiff > 2.2)
+            {
+                toastMsg = y2k::trf ("Applied! Designed for {0}x{1} - resize window for closer proportions.",
+                                     pkg.refCanvasW, pkg.refCanvasH);
+            }
+        }
     }
 
-    workspace->showStatusToast (y2k::tr ("Workshop preset applied"));
+    workspace->showStatusToast (toastMsg);
     repaint();
     return true;
 }
@@ -14041,6 +14341,16 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 
     applyThemeSnippet (snap.theme);
 
+    // Cleanly close all Workshop-spawned floating windows before restoring original setup
+    closeAllFloatingWindowsForLayoutSwap();
+
+    if (snap.milkdrop.hasVisual)
+        SetMilkdropVisualState (snap.milkdrop.visual);
+    if (snap.milkdrop.hasWave)
+        SetMilkdropWaveState (snap.milkdrop.wave);
+    if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
+        RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
+
     if (snap.layoutTree.isValid())
     {
         ModuleWorkspace::ScopedUndoTransaction undoTx (
@@ -14048,16 +14358,22 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
         workspace->loadLayoutFromTree (snap.layoutTree, false);
     }
 
-    if (snap.floatingTree.isValid())
+    if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
     {
         workspace->loadFloatingModulesFromTree (snap.floatingTree);
         restoreFloatingWindowsFromWorkspace();
+    }
+    else if (hasEmbeddedMilkdropModule() && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+    {
+        ResumeMilkdropEditorRendererAfterFloating();
     }
 
     if (snap.milkdrop.hasVisual)
         SetMilkdropVisualState (snap.milkdrop.visual);
     if (snap.milkdrop.hasWave)
         SetMilkdropWaveState (snap.milkdrop.wave);
+    if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
+        RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
     persistCurrentLayoutToProcessor();
     workspace->showStatusToast (y2k::tr ("Reverted to previous setup"));

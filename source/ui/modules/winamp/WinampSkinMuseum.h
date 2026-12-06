@@ -172,6 +172,12 @@ bool writeCatalogCacheFileAtomically (const juce::File& targetFile,
 bool readCatalogCacheFile (const juce::File& sourceFile,
                            CatalogCacheEntry& outEntry);
 
+// Supporter Pack DLC (AppID 5738650) skin detection & lookup helpers.
+// Used by Workshop publisher/applier so paid DLC gift skins are referenced by
+// safe filename marker instead of redistributing paid DLC binaries publicly.
+bool       isSupporterDlcSkinFile (const juce::File& file);
+juce::File findSupporterDlcSkinByFileName (const juce::String& fileName);
+
 // ============================================================================
 // WinampSkinMuseumClient
 //   Async client for 5-Tab Skin Store:

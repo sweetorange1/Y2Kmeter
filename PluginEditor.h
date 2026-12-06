@@ -73,6 +73,7 @@ public:
     // 预设切换请求（原子，renderOpenGL 消费）
     void RequestMilkdropPresetDelta(int delta);
     void RequestMilkdropPresetJump(int index);
+    bool RequestMilkdropPresetByFileName(const juce::String& fileName);
     void RequestMilkdropPresetRandom();
     // 渲染缩放（循环 1→2→4→1，来自 MilkdropModule Overlay 的 [1:n] 按钮）
     void RequestMilkdropRenderScale();
@@ -1253,6 +1254,8 @@ private:
     std::atomic<int>       milkdrop_requested_preset_delta_{ 0 };
     std::atomic<bool>      milkdrop_requested_preset_random_{ false };
     std::atomic<int>       milkdrop_requested_preset_jump_{ -1 };
+    std::atomic<bool>      milkdrop_has_requested_filename_{ false };
+    juce::String           milkdrop_requested_preset_filename_;
     std::atomic<int64_t>   milkdrop_last_preset_switch_ms_{ 0 };
     // 收藏库（like library）：当前是否浏览收藏库（全局共享，仅一个 Milkdrop 模块）。
     // UI 线程写、GL 线程读（RescanMilkdropPresetPaths），用 atomic 消除数据竞争；
@@ -1329,6 +1332,8 @@ private:
 
     // ---- Steam Workshop 浏览器与热应用 ----
     void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
+    juce::String getBuiltInMilkdropPresetFileNameIfApplicable() const;
+    void closeAllFloatingWindowsForLayoutSwap();
     y2k::preset::PresetPackage captureCurrentWorkshopPreset (y2k::preset::PresetKind kind,
                                                              const juce::String& title,
                                                              bool includeStickers);

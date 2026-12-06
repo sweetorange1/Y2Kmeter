@@ -7,9 +7,10 @@
 //   standalone unit tests across Windows / macOS / VST3 / AU / Standalone.
 //
 //   Directory layout inside a Workshop item folder (schema v1):
-//     manifest.json         - Lightweight metadata summary for browsing/audit
-//     payload.xml           - Sanitized <Y2K_WorkshopPreset version="1" ...>
+//     manifest.json          - Lightweight metadata summary for browsing/audit
+//     payload.xml            - Sanitized <Y2K_WorkshopPreset version="1" ...>
 //     stickers/sticker_*.png - Optional re-encoded quantized Perler PNGs
+//     skins/winamp_*.{wsz,wmz,zip} - Optional bundled Winamp/WMP skin archive
 // ============================================================================
 #pragma once
 
@@ -38,24 +39,35 @@ PresetKind   presetKindFromSlug (const juce::String& slug);
 // Security / resource limits (aligned with Valve Workshop security best practices)
 struct Limits
 {
-    static constexpr int         kSchemaVersion         = 1;
-    static constexpr juce::int64 kMaxTotalPackageBytes  = 5 * 1024 * 1024;   // 5 MB
-    static constexpr juce::int64 kMaxManifestBytes      = 64 * 1024;         // 64 KB
-    static constexpr juce::int64 kMaxPayloadXmlBytes    = 512 * 1024;        // 512 KB
-    static constexpr juce::int64 kMaxStickerFileBytes   = 512 * 1024;        // 512 KB
-    static constexpr juce::int64 kMaxPreviewFileBytes   = 960 * 1024;        // < 1 MB Valve limit
-    static constexpr int         kMaxFilesInPackage     = 32;
-    static constexpr int         kMaxModules            = 48;
-    static constexpr int         kMaxStickers           = 16;
-    static constexpr int         kMaxStickerDimension   = 1024;
-    static constexpr int         kMaxTitleLength        = 120;
-    static constexpr int         kMaxDescriptionLength  = 4000;
+    static constexpr int         kSchemaVersion            = 1;
+    static constexpr juce::int64 kMaxTotalPackageBytes     = 25 * 1024 * 1024;  // 25 MB (supports .wmz/.wsz skins + stickers)
+    static constexpr juce::int64 kMaxManifestBytes         = 64 * 1024;         // 64 KB
+    static constexpr juce::int64 kMaxPayloadXmlBytes       = 512 * 1024;        // 512 KB
+    static constexpr juce::int64 kMaxStickerFileBytes      = 512 * 1024;        // 512 KB
+    static constexpr juce::int64 kMaxWinampSkinFileBytes   = 15 * 1024 * 1024;  // 15 MB per bundled skin archive
+    static constexpr juce::int64 kMaxSkinUncompressedBytes = 64 * 1024 * 1024;  // 64 MB anti-zip-bomb ceiling
+    static constexpr int         kMaxSkinArchiveEntries    = 2048;
+    static constexpr juce::int64 kMaxPreviewFileBytes      = 960 * 1024;        // < 1 MB Valve limit
+    static constexpr int         kMaxFilesInPackage        = 32;
+    static constexpr int         kMaxModules               = 48;
+    static constexpr int         kMaxStickers              = 16;
+    static constexpr int         kMaxWinampSkins           = 4;
+    static constexpr int         kMaxStickerDimension      = 1024;
+    static constexpr int         kMaxTitleLength           = 120;
+    static constexpr int         kMaxDescriptionLength     = 4000;
 };
 
 struct BundledSticker
 {
     juce::String relPath;     // e.g. "stickers/sticker_0.png"
     juce::Image  image;       // Quantized software RGBA image (no EXIF)
+};
+
+struct BundledSkin
+{
+    juce::String      relPath;      // e.g. "skins/winamp_0.wsz" or "skins/winamp_0.wmz"
+    juce::MemoryBlock data;         // Validated skin ZIP archive bytes
+    juce::String      displayName;  // Original skin filename (no directory path) for UI summary
 };
 
 struct ThemeSnippet
@@ -79,6 +91,9 @@ struct MilkdropSnippet
     MilkdropVisualState visual {};
     bool                hasWave   = false;
     MilkdropWaveState   wave {};
+    // Pure filename of an installer built-in .milk preset (e.g. "0010_Phat_...milk").
+    // Empty whenever the author's active .milk is external / not shipped in the installer.
+    juce::String        presetFileName;
 };
 
 struct PresetPackage
@@ -98,8 +113,10 @@ struct PresetPackage
     ThemeSnippet                theme;
     MilkdropSnippet             milkdrop;
 
-    std::vector<BundledSticker> stickers;      // Populated on publish when includeStickers=true
-    juce::File                  sourceDir;     // Populated on loadPackageFromDirectory
+    std::vector<BundledSticker> stickers;          // Populated on publish when includeStickers=true
+    std::vector<BundledSkin>    winampSkins;       // Populated on publish when Winamp uses a non-DLC skin
+    juce::StringArray           supporterDlcSkins; // Filenames referenced as Supporter DLC markers (not bundled)
+    juce::File                  sourceDir;         // Populated on loadPackageFromDirectory
 };
 
 // Complete runtime snapshot used for instant pre-apply backup & one-click Revert
@@ -120,9 +137,45 @@ struct WorkspaceUndoSnapshot
 // (no "..", no drive letters, no leading slashes, strictly inside stickers/*.png).
 bool isSafeRelativeStickerPath (const juce::String& relPath);
 
+// Validates that a relative Winamp/WMP skin path is strictly skins/<safe>.{wsz,wmz,zip}.
+bool isSafeRelativeSkinPath (const juce::String& relPath);
+
+// Validates a pure built-in MilkDrop preset filename (no directories, ends with .milk).
+bool isSafeMilkdropPresetFileName (const juce::String& fileName);
+
+// Validates a pure Supporter DLC skin filename marker (no directories, .wsz/.wmz/.zip).
+bool isSafeDlcSkinFileName (const juce::String& fileName);
+
+// Validates that raw bytes or a file on disk form a safe, non-bomb Winamp/WMP ZIP archive
+// containing zero executable entries or path-traversal filenames.
+bool isValidWinampSkinArchive (const void* data, size_t sizeBytes, juce::String* outError = nullptr);
+bool isValidWinampSkinArchiveFile (const juce::File& file, juce::String* outError = nullptr);
+
+// Options for Winamp skin bundling during publish capture.
+struct WinampSkinBundleOptions
+{
+    // Returns true if the given skin file belongs to the paid Supporter Pack DLC
+    // (protected: recorded by safe filename marker rather than uploading raw bytes).
+    std::function<bool (const juce::File&)> isSupporterDlcFile;
+};
+
+// Inspects raw (unsanitized) layout & floating trees for winamp_player modules:
+//   - Paid Supporter DLC skins -> replaces skinPath with safe "supporterDlcSkin" marker.
+//   - Standard .wsz/.wmz/.zip skins -> validates archive, appends to outSkins, and
+//     replaces skinPath with safe "workshopSkinRelPath" ("skins/winamp_N.<ext>").
+//   - Built-in default vector skin (empty skinPath) -> left empty (no file bundled).
+void extractAndBundleWinampSkins (juce::ValueTree& rawLayoutTree,
+                                  juce::ValueTree& rawFloatingTree,
+                                  std::vector<BundledSkin>& outSkins,
+                                  juce::StringArray* outDlcSkinNames = nullptr,
+                                  const WinampSkinBundleOptions& opts = {});
+
 // Sanitizes a single module's <state> ValueTree:
 //   - utility      : strips personal Notes text
-//   - winampPlayer : strips local skinPath and local track file paths
+//   - winampPlayer : strips local skinPath, local track paths/URLs, and per-track EQ auto keys
+//                    while preserving validated workshopSkinRelPath / supporterDlcSkin markers
+//   - milkdrop     : preserves validated built-in presetFileName & all visual/wave/auto settings;
+//                    strips presetIndex when presetFileName is absent (external .milk safety)
 //   - general      : strips any unsafe file-path / device-handle properties
 juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
                                              const juce::ValueTree& rawState);
@@ -159,6 +212,20 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
 juce::ValueTree resolvePackageStickersForApply (const juce::ValueTree& sanitizedLayout,
                                                 const juce::File& packageRoot);
 
+// Prepares a loaded layoutTree or floatingTree for apply by resolving any bundled
+// Winamp skin ("workshopSkinRelPath") or Supporter DLC skin marker ("supporterDlcSkin")
+// into a validated local skinPath (or empty string to apply the built-in vector skin).
+juce::ValueTree resolvePackageWinampSkinsForApply (
+    const juce::ValueTree& sanitizedTree,
+    const juce::File& packageRoot,
+    const std::function<juce::File (const juce::String& dlcFileName)>& dlcSkinResolver = nullptr);
+
+// Reconstructs safe on-screen sx/sy/sw/sh bounds for a sanitized floatingTree using
+// normalized relScreenX/relScreenY (0..1) inside targetDisplayUserArea, guaranteeing
+// every detached module spawns cleanly visible on any single- or multi-monitor setup.
+juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedFloating,
+                                               juce::Rectangle<int> targetDisplayUserArea);
+
 // ----------------------------------------------------------------------------
 // Serialization & Disk I/O (Workshop item content folder)
 // ----------------------------------------------------------------------------
@@ -180,18 +247,21 @@ bool loadPackageFromDirectory (const juce::File& dir,
 // Quick metadata inspection without loading full layout/stickers
 struct PackageSummary
 {
-    bool              valid         = false;
-    PresetKind        kind          = PresetKind::fullSetup;
+    bool              valid             = false;
+    PresetKind        kind              = PresetKind::fullSetup;
     juce::String      title;
     juce::String      appVersion;
-    int               moduleCount   = 0;
-    int               stickerCount  = 0;
-    int               refCanvasW    = 0;
-    int               refCanvasH    = 0;
-    bool              isStickLayout = false;
+    int               moduleCount       = 0;
+    int               floatingCount     = 0;
+    int               stickerCount      = 0;
+    int               winampSkinCount   = 0;
+    bool              hasMilkdropPreset = false;
+    int               refCanvasW        = 0;
+    int               refCanvasH        = 0;
+    bool              isStickLayout     = false;
     juce::String      paletteCode;
     juce::String      themeName;
-    int               skinId        = 0;
+    int               skinId            = 0;
     juce::StringArray moduleTypes;
 };
 

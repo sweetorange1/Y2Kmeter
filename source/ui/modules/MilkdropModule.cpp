@@ -1911,6 +1911,25 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
     restored_preset_index_ = idx;
     s.setProperty("presetIndex", idx, nullptr);
   }
+  {
+    juce::String livePath;
+    if (glView != nullptr)
+      livePath = glView->GetCurrentPresetFilePath();
+    if (livePath.isEmpty() && editor_ != nullptr)
+      livePath = editor_->GetMilkdropCurrentPresetFilePath();
+    if (livePath.isNotEmpty())
+    {
+      const auto fileName = juce::File (livePath).getFileName();
+      const auto builtInDir = FindMilkdropAssetsDirForModule ("milkdrop_presets");
+      if (fileName.endsWithIgnoreCase (".milk")
+          && builtInDir.isDirectory()
+          && builtInDir.getChildFile (fileName).existsAsFile())
+      {
+        restored_preset_filename_ = fileName;
+        s.setProperty ("presetFileName", fileName, nullptr);
+      }
+    }
+  }
   s.setProperty("autoMode", isAutoMode_, nullptr);
   s.setProperty("autoInterval", autoIntervalSeconds_, nullptr);
   s.setProperty("autoBeatMode", autoModeIsBeat_, nullptr);
@@ -2013,9 +2032,27 @@ void MilkdropModule::restoreModuleSpecificState(const juce::ValueTree& state)
     applyWaveToEditor();
   }
 
-  // 3) 恢复预设索引（仅在目标预设真的变了或 wave 覆盖变更时才跳转重载，避免撤回 color/effects 时重播预设）
+  // 3) 恢复预设（优先按安装包内置文件名 presetFileName 精确匹配；未携带时回退整数 presetIndex）
   bool jumpedPreset = false;
-  if (state.hasProperty("presetIndex"))
+  if (state.hasProperty("presetFileName"))
+  {
+    const auto fn = state.getProperty("presetFileName").toString().trim();
+    const bool safeName = fn.isNotEmpty() && fn.length() <= 255
+                       && fn.endsWithIgnoreCase(".milk")
+                       && ! fn.contains("..") && ! fn.containsChar('/')
+                       && ! fn.containsChar('\\') && ! fn.containsChar(':');
+    const auto builtInDir = FindMilkdropAssetsDirForModule("milkdrop_presets");
+    if (safeName && builtInDir.isDirectory() && builtInDir.getChildFile(fn).existsAsFile())
+    {
+      restored_preset_filename_ = fn;
+      if (isFloating() && glView != nullptr)
+        glView->RequestPresetByFileName(fn);
+      else if (editor_ != nullptr)
+        editor_->RequestMilkdropPresetByFileName(fn);
+      jumpedPreset = true;
+    }
+  }
+  if (! jumpedPreset && state.hasProperty("presetIndex"))
   {
     int idx = static_cast<int>(state.getProperty("presetIndex"));
     if (idx >= 0)
@@ -2703,9 +2740,42 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
 
   // 每次 GL 上下文重建都重新扫描预设，保证读取 restored_preset_index_ 前
   // local_preset_paths_ 是最新且完整的（与 e4bc0b78 行为一致）。
+  juce::String pendingFileName;
+  if (has_requested_preset_filename_.exchange(false, std::memory_order_acq_rel))
+  {
+    std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+    pendingFileName = requested_preset_filename_;
+    requested_preset_filename_.clear();
+  }
+  else if (owner_.restored_preset_filename_.isNotEmpty())
+  {
+    pendingFileName = owner_.restored_preset_filename_;
+  }
+  owner_.restored_preset_filename_.clear();
+
+  if (pendingFileName.isNotEmpty() && owner_.editor_ != nullptr && owner_.editor_->IsMilkdropUseLikeLibrary())
+    owner_.editor_->SetMilkdropUseLikeLibrary(false);
+
   ScanPresetFiles();
   int pending = owner_.restored_preset_index_;
   owner_.restored_preset_index_ = -1;
+  if (pendingFileName.isNotEmpty())
+  {
+    int foundIdx = -1;
+    {
+      std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+      for (int i = 0; i < local_preset_paths_.size(); ++i)
+      {
+        if (juce::File(local_preset_paths_[i]).getFileName().equalsIgnoreCase(pendingFileName))
+        {
+          foundIdx = i;
+          break;
+        }
+      }
+    }
+    if (foundIdx >= 0)
+      pending = foundIdx;
+  }
   local_current_preset_ = (pending >= 0 && pending < local_preset_paths_.size()) ? pending : 0;
 
   // 预设 shader 编译前后清错误，避免 projectM 内部 hlslparser→GLSL 编译
@@ -2875,6 +2945,33 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
   int delta = requested_preset_delta_.exchange(0);
   bool random = requested_preset_random_.exchange(false);
   bool switched = false;
+
+  if (has_requested_preset_filename_.exchange(false, std::memory_order_acq_rel)) {
+    juce::String targetFn;
+    {
+      std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+      targetFn = requested_preset_filename_;
+      requested_preset_filename_.clear();
+    }
+    if (targetFn.isNotEmpty()) {
+      if (owner_.editor_ != nullptr && owner_.editor_->IsMilkdropUseLikeLibrary()) {
+        owner_.editor_->SetMilkdropUseLikeLibrary(false);
+        ScanPresetFiles();
+      }
+      int foundIdx = -1;
+      {
+        std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+        for (int i = 0; i < local_preset_paths_.size(); ++i) {
+          if (juce::File(local_preset_paths_[i]).getFileName().equalsIgnoreCase(targetFn)) {
+            foundIdx = i;
+            break;
+          }
+        }
+      }
+      if (foundIdx >= 0)
+        jump = foundIdx;
+    }
+  }
 
   if (jump >= 0 && jump < local_preset_paths_.size()) {
     local_current_preset_ = jump;
@@ -3221,6 +3318,23 @@ void MilkdropModule::GLView::RequestPresetJump(int index) {
   } else if (owner_.editor_ != nullptr) {
     owner_.restored_preset_index_ = -1;
     owner_.editor_->RequestMilkdropPresetJump(index);
+  }
+}
+
+void MilkdropModule::GLView::RequestPresetByFileName(const juce::String& fileName) {
+  if (fileName.isEmpty())
+    return;
+  if (owner_.isFloating()) {
+    {
+      std::lock_guard<std::mutex> lock(preset_paths_mutex_);
+      requested_preset_filename_ = fileName;
+    }
+    has_requested_preset_filename_.store(true, std::memory_order_release);
+    if (attached_)
+      open_gl_context_.triggerRepaint();
+  } else if (owner_.editor_ != nullptr) {
+    owner_.restored_preset_index_ = -1;
+    owner_.editor_->RequestMilkdropPresetByFileName(fileName);
   }
 }
 

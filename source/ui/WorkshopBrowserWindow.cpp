@@ -141,6 +141,62 @@ namespace
         return badge == "PALETTE" || badge == "FULL SETUP";
     }
 
+    struct ParsedItemMeta
+    {
+        int  refCanvasW        = 0;
+        int  refCanvasH        = 0;
+        bool isStickLayout     = false;
+        int  floatingCount     = 0;
+        int  winampSkinCount   = 0;
+        bool hasMilkdropPreset = false;
+    };
+
+    ParsedItemMeta parseItemMetadata (const y2k::steam::workshop::ItemInfo& item)
+    {
+        ParsedItemMeta m;
+        if (item.metadata.empty())
+            return m;
+        const auto parsed = juce::JSON::parse (juce::String::fromUTF8 (item.metadata.c_str()));
+        if (auto* obj = parsed.getDynamicObject())
+        {
+            m.refCanvasW        = (int) obj->getProperty ("refCanvasW");
+            m.refCanvasH        = (int) obj->getProperty ("refCanvasH");
+            m.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
+            m.floatingCount     = (int) obj->getProperty ("floatingCount");
+            m.winampSkinCount   = (int) obj->getProperty ("winampSkinCount");
+            m.hasMilkdropPreset = (bool) obj->getProperty ("hasMilkdropPreset");
+        }
+        return m;
+    }
+
+    juce::String formatAspectLabel (int w, int h, bool isStick)
+    {
+        if (w <= 0 || h <= 0)
+            return {};
+        if (isStick)
+            return y2k::tr ("Stick Bar");
+
+        const double ar = (double) w / (double) h;
+        if (std::abs (ar - 16.0 / 9.0) < 0.09)  return "16:9";
+        if (std::abs (ar - 16.0 / 10.0) < 0.08) return "16:10";
+        if (std::abs (ar - 21.0 / 9.0) < 0.16)  return "21:9";
+        if (std::abs (ar - 32.0 / 9.0) < 0.25)  return "32:9";
+        if (std::abs (ar - 4.0 / 3.0) < 0.08)   return "4:3";
+        if (ar > 3.2 || ar < 0.35)              return y2k::tr ("Strip");
+        return {};
+    }
+
+    juce::String formatCompactCanvasBadge (const ParsedItemMeta& m)
+    {
+        if (m.refCanvasW <= 0 || m.refCanvasH <= 0)
+            return {};
+        juce::String s = juce::String (m.refCanvasW) + "x" + juce::String (m.refCanvasH);
+        const auto aspect = formatAspectLabel (m.refCanvasW, m.refCanvasH, m.isStickLayout);
+        if (aspect.isNotEmpty())
+            s << " " << aspect;
+        return s;
+    }
+
     // Minimal TextEditor LookAndFeel: blocks PinkXP ASCII bitmap font override
     // so CJK + Latin editing inside JUCE 8 DirectWrite TextEditor never garbles.
     class WorkshopEditorLookAndFeel final : public juce::LookAndFeel_V4
@@ -417,6 +473,44 @@ namespace
                     g.setColour (PinkXP::readableInkOn (stateBg));
                     g.setFont (badgeFont);
                     g.drawText (stateText, stBadge, juce::Justification::centred, false);
+                }
+
+                // Bottom-left automatic geometry/aspect pill & bundled Winamp skin pill
+                const auto parsedMeta = parseItemMetadata (item);
+                const auto kindUpper  = detectKindBadge (item);
+                if (kindUpper != "PALETTE")
+                {
+                    int pillX = thumbRect.getX() + 4;
+                    const int pillY = thumbRect.getBottom() - 19;
+                    const auto geoText = formatCompactCanvasBadge (parsedMeta);
+                    if (geoText.isNotEmpty())
+                    {
+                        const int gw = juce::jlimit (48, thumbRect.getWidth() - 56,
+                                                     (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, geoText)) + 10);
+                        const juce::Rectangle<int> geoBadge (pillX, pillY, gw, 15);
+                        g.setColour (PinkXP::dark.withAlpha (0.86f));
+                        g.fillRect (geoBadge);
+                        g.setColour (PinkXP::hl.withAlpha (0.65f));
+                        g.drawRect (geoBadge, 1);
+                        g.setColour (juce::Colours::white);
+                        g.setFont (badgeFont);
+                        g.drawText (geoText, geoBadge, juce::Justification::centred, true);
+                        pillX = geoBadge.getRight() + 4;
+                    }
+                    if (parsedMeta.winampSkinCount > 0 && pillX + 38 < thumbRect.getRight() - 4)
+                    {
+                        const auto skTxt = y2k::tr ("+SKIN");
+                        const int sw = juce::jlimit (36, thumbRect.getRight() - 4 - pillX,
+                                                     (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, skTxt)) + 8);
+                        const juce::Rectangle<int> skBadge (pillX, pillY, sw, 15);
+                        g.setColour (PinkXP::accent2);
+                        g.fillRect (skBadge);
+                        g.setColour (PinkXP::dark);
+                        g.drawRect (skBadge, 1);
+                        g.setColour (PinkXP::readableInkOn (PinkXP::accent2));
+                        g.setFont (badgeFont);
+                        g.drawText (skTxt, skBadge, juce::Justification::centred, true);
+                    }
                 }
 
                 // Title & meta rows
@@ -698,9 +792,25 @@ namespace
                                       : juce::String::fromUTF8 (item.title.c_str());
 
             juce::String body;
-            body << y2k::tr ("Type: ") << y2k::tr (detectKindBadge (item));
+            const auto kindUpper = detectKindBadge (item);
+            body << y2k::tr ("Type: ") << y2k::tr (kindUpper);
             if (! item.authorName.empty())
                 body << "  |  " << y2k::tr ("Author: ") << juce::String::fromUTF8 (item.authorName.c_str());
+
+            const auto pm = parseItemMetadata (item);
+            if (kindUpper != "PALETTE" && pm.refCanvasW > 0 && pm.refCanvasH > 0)
+            {
+                body << "\n" << y2k::tr ("Canvas: ") << formatCompactCanvasBadge (pm);
+                juce::StringArray extras;
+                if (pm.floatingCount > 0)
+                    extras.add (y2k::trf ("{0} floating", pm.floatingCount));
+                if (pm.winampSkinCount > 0)
+                    extras.add (y2k::tr ("Winamp skin"));
+                if (pm.hasMilkdropPreset)
+                    extras.add (y2k::tr ("Built-in MilkDrop"));
+                if (! extras.isEmpty())
+                    body << "  |  " << extras.joinIntoString (", ");
+            }
 
             if (! item.description.empty())
             {
@@ -1223,7 +1333,7 @@ public:
                 g.setColour (PinkXP::readableInkOn (PinkXP::content));
                 g.setFont (PinkXP::getNoteFont (11.0f));
                 g.drawFittedText (publishSummaryText_, summaryBoxRect_.reduced (8, 6),
-                                  juce::Justification::topLeft, 5, 0.9f);
+                                  juce::Justification::topLeft, 8, 0.85f);
             }
 
             if (! uploadBarRect_.isEmpty())
@@ -2304,15 +2414,52 @@ private:
                 if (pkg.layoutTree.getChild (i).hasType ("Module"))
                     ++modCount;
 
+        int floatCount = 0;
+        if (pkg.floatingTree.isValid())
+            for (int i = 0; i < pkg.floatingTree.getNumChildren(); ++i)
+                if (pkg.floatingTree.getChild (i).hasType ("Module"))
+                    ++floatCount;
+
         juce::String summary;
         summary << y2k::tr ("Type: ") << y2k::tr (y2k::preset::presetKindToTag (pkg.kind)) << "\n";
         if (pkg.kind != y2k::preset::PresetKind::paletteOnly)
-            summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, pkg.refCanvasW, pkg.refCanvasH) << "\n";
+        {
+            if (floatCount > 0)
+                summary << y2k::trf ("Layout: {0} docked + {1} floating ({2}x{3})",
+                                     modCount, floatCount, pkg.refCanvasW, pkg.refCanvasH);
+            else
+                summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, pkg.refCanvasW, pkg.refCanvasH);
+            if (pkg.isStickLayout)
+                summary << " [" << y2k::tr ("Stick Bar") << "]";
+            summary << "\n";
+        }
         if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
             summary << y2k::tr ("Palette: ") << pkg.theme.themeName << "\n";
+        if (pkg.kind != y2k::preset::PresetKind::paletteOnly)
+        {
+            if (! pkg.winampSkins.empty())
+                summary << y2k::trf ("Winamp skin: {0} (bundled)", pkg.winampSkins[0].displayName) << "\n";
+            else if (! pkg.supporterDlcSkins.isEmpty())
+                summary << y2k::trf ("Winamp skin: {0} (Supporter DLC marker)", pkg.supporterDlcSkins[0]) << "\n";
+
+            if (pkg.moduleTypes.contains ("milkdrop"))
+            {
+                if (y2k::preset::isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
+                {
+                    auto mdName = pkg.milkdrop.presetFileName.upToLastOccurrenceOf (".milk", false, true);
+                    if (mdName.length() > 36)
+                        mdName = mdName.substring (0, 33) + "...";
+                    summary << y2k::trf ("MilkDrop: {0} (built-in + effects)", mdName) << "\n";
+                }
+                else
+                {
+                    summary << y2k::tr ("MilkDrop: effects only (external .milk skipped)") << "\n";
+                }
+            }
+        }
         if (! pkg.stickers.empty())
             summary << y2k::trf ("Stickers: {0} sanitized PNGs", (int) pkg.stickers.size()) << "\n";
-        summary << y2k::tr ("Privacy sanitized: no audio devices, achievements, private notes, or local paths.");
+        summary << y2k::tr ("Privacy sanitized: no audio devices, achievements, Winamp playlists, private notes, or local paths.");
 
         publishSummaryText_ = summary;
         if (! summaryBoxRect_.isEmpty())

@@ -8,6 +8,7 @@
 #include "source/ui/palette/PaletteGenerator.h"
 
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace y2k::preset
@@ -149,10 +150,10 @@ namespace
     void readMilkdropVisualFromXml (const juce::XmlElement& el, MilkdropVisualState& vis)
     {
         vis = MilkdropVisualState {};
-        vis.tint_r     = juce::jlimit (0.0f, 3.0f, (float) el.getDoubleAttribute ("tintR", 1.0));
-        vis.tint_g     = juce::jlimit (0.0f, 3.0f, (float) el.getDoubleAttribute ("tintG", 1.0));
-        vis.tint_b     = juce::jlimit (0.0f, 3.0f, (float) el.getDoubleAttribute ("tintB", 1.0));
-        vis.brightness = juce::jlimit (0.2f, 3.0f, (float) el.getDoubleAttribute ("brightness", 1.0));
+        vis.tint_r     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintR", 1.0));
+        vis.tint_g     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintG", 1.0));
+        vis.tint_b     = juce::jlimit (0.0f, 2.0f, (float) el.getDoubleAttribute ("tintB", 1.0));
+        vis.brightness = juce::jlimit (0.0f, 8.0f, (float) el.getDoubleAttribute ("brightness", 1.0));
 
         for (const auto& def : GetMilkdropEffectDefs())
             if (def.implemented && el.getBoolAttribute (def.display_name, false))
@@ -163,7 +164,7 @@ namespace
                 (float) el.getDoubleAttribute ("off" + juce::String (i), 0.0));
 
         for (int i = 0; i < MilkdropVisualOffsetState::kIntParamCount; ++i)
-            vis.offset.ivalue[i] = juce::jlimit (-16, 16,
+            vis.offset.ivalue[i] = juce::jlimit (0, 16,
                 el.getIntAttribute ("ioff" + juce::String (i), 0));
     }
 
@@ -188,13 +189,13 @@ namespace
     {
         wv = MilkdropWaveState {};
         wv.enabled  = el.getBoolAttribute ("enabled", false);
-        wv.mode     = juce::jlimit (0, 8, el.getIntAttribute ("mode", 0));
+        wv.mode     = juce::jlimit (0, 15, el.getIntAttribute ("mode", 6));
         wv.x        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("x", 0.5));
         wv.y        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("y", 0.5));
         wv.r        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("r", 1.0));
         wv.g        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("g", 1.0));
         wv.b        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("b", 1.0));
-        wv.a        = juce::jlimit (0.0f, 1.0f, (float) el.getDoubleAttribute ("a", 1.0));
+        wv.a        = juce::jlimit (0.0f, 4.0f, (float) el.getDoubleAttribute ("a", 1.0));
         wv.mystery  = juce::jlimit (-1.0f, 1.0f, (float) el.getDoubleAttribute ("mystery", 0.0));
         wv.usedots  = el.getBoolAttribute ("usedots", false);
         wv.thick    = el.getBoolAttribute ("thick", false);
@@ -378,6 +379,275 @@ bool isSafeRelativeStickerPath (const juce::String& relPath)
     return true;
 }
 
+bool isSafeRelativeSkinPath (const juce::String& relPath)
+{
+    if (relPath.isEmpty() || relPath.length() > 96)
+        return false;
+    if (relPath.contains ("..") || relPath.containsChar ('\\')
+        || relPath.containsChar (':') || relPath.startsWithChar ('/'))
+        return false;
+    if (! relPath.startsWith ("skins/"))
+        return false;
+    if (! relPath.endsWithIgnoreCase (".wsz")
+        && ! relPath.endsWithIgnoreCase (".wmz")
+        && ! relPath.endsWithIgnoreCase (".zip"))
+    {
+        return false;
+    }
+
+    const auto fileName = relPath.substring (6); // after "skins/"
+    if (fileName.isEmpty() || fileName.containsChar ('/'))
+        return false;
+
+    for (auto ch : fileName)
+    {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                     || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+        if (! ok)
+            return false;
+    }
+    return true;
+}
+
+bool isSafeMilkdropPresetFileName (const juce::String& fileName)
+{
+    const auto s = fileName.trim();
+    if (s.isEmpty() || s.length() > 255)
+        return false;
+    if (! s.endsWithIgnoreCase (".milk"))
+        return false;
+    if (s.contains ("..") || s.containsChar ('/') || s.containsChar ('\\') || s.containsChar (':'))
+        return false;
+    for (auto p = s.getCharPointer(); ! p.isEmpty();)
+    {
+        const auto ch = p.getAndAdvance();
+        if (ch < 0x20 || ch == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+bool isSafeDlcSkinFileName (const juce::String& fileName)
+{
+    const auto s = fileName.trim();
+    if (s.isEmpty() || s.length() > 200)
+        return false;
+    if (! s.endsWithIgnoreCase (".wsz")
+        && ! s.endsWithIgnoreCase (".wmz")
+        && ! s.endsWithIgnoreCase (".zip"))
+    {
+        return false;
+    }
+    if (s.contains ("..") || s.containsChar ('/') || s.containsChar ('\\') || s.containsChar (':'))
+        return false;
+    for (auto p = s.getCharPointer(); ! p.isEmpty();)
+    {
+        const auto ch = p.getAndAdvance();
+        if (ch < 0x20 || ch == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+namespace
+{
+    bool isDangerousArchiveEntryName (const juce::String& entryName)
+    {
+        if (entryName.isEmpty())
+            return true;
+        if (entryName.contains ("..") || entryName.containsChar (':')
+            || entryName.startsWithChar ('/') || entryName.startsWithChar ('\\'))
+        {
+            return true;
+        }
+        const auto lower = entryName.toLowerCase();
+        static const char* const kBlockedExts[] = {
+            ".exe", ".dll", ".com", ".bat", ".cmd", ".ps1",
+            ".vbs", ".vbe", ".scr", ".msi", ".pif", ".hta",
+            ".sh",  ".dylib", ".so"
+        };
+        for (const auto* ext : kBlockedExts)
+            if (lower.endsWith (ext))
+                return true;
+        return false;
+    }
+
+    bool isWinampModuleType (const juce::String& typeStr)
+    {
+        return typeStr == "winamp_player" || typeStr == "winamp" || typeStr == "winampPlayer";
+    }
+} // namespace
+
+bool isValidWinampSkinArchive (const void* data, size_t sizeBytes, juce::String* outError)
+{
+    if (data == nullptr || sizeBytes < 22 || (juce::int64) sizeBytes > Limits::kMaxWinampSkinFileBytes)
+    {
+        if (outError != nullptr)
+            *outError = "Winamp skin archive is empty or exceeds the 15 MB safety limit.";
+        return false;
+    }
+
+    juce::MemoryInputStream mis (data, sizeBytes, false);
+    juce::ZipFile zip (mis);
+    const int n = zip.getNumEntries();
+    if (n <= 0 || n > Limits::kMaxSkinArchiveEntries)
+    {
+        if (outError != nullptr)
+            *outError = "Winamp skin archive is invalid or has too many entries.";
+        return false;
+    }
+
+    juce::int64 totalUncompressed = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto* entry = zip.getEntry (i);
+        if (entry == nullptr)
+            continue;
+        if (isDangerousArchiveEntryName (entry->filename))
+        {
+            if (outError != nullptr)
+                *outError = "Winamp skin archive contains an unsafe entry path or executable file.";
+            return false;
+        }
+        if (entry->uncompressedSize < 0)
+        {
+            if (outError != nullptr)
+                *outError = "Winamp skin archive contains a corrupted entry size.";
+            return false;
+        }
+        totalUncompressed += entry->uncompressedSize;
+        if (totalUncompressed > Limits::kMaxSkinUncompressedBytes)
+        {
+            if (outError != nullptr)
+                *outError = "Winamp skin archive exceeds safe uncompressed size limit.";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isValidWinampSkinArchiveFile (const juce::File& file, juce::String* outError)
+{
+    if (! file.existsAsFile() || file.isSymbolicLink())
+    {
+        if (outError != nullptr)
+            *outError = "Winamp skin file does not exist or is a symlink.";
+        return false;
+    }
+    const auto sz = file.getSize();
+    if (sz < 22 || sz > Limits::kMaxWinampSkinFileBytes)
+    {
+        if (outError != nullptr)
+            *outError = "Winamp skin file exceeds the 15 MB safety limit.";
+        return false;
+    }
+    juce::MemoryBlock mb;
+    if (! file.loadFileAsData (mb))
+    {
+        if (outError != nullptr)
+            *outError = "Failed to read Winamp skin file.";
+        return false;
+    }
+    return isValidWinampSkinArchive (mb.getData(), mb.getSize(), outError);
+}
+
+void extractAndBundleWinampSkins (juce::ValueTree& rawLayoutTree,
+                                  juce::ValueTree& rawFloatingTree,
+                                  std::vector<BundledSkin>& outSkins,
+                                  juce::StringArray* outDlcSkinNames,
+                                  const WinampSkinBundleOptions& opts)
+{
+    outSkins.clear();
+    if (outDlcSkinNames != nullptr)
+        outDlcSkinNames->clear();
+
+    std::unordered_map<std::string, juce::String> pathToRelPath;
+
+    auto processTree = [&] (juce::ValueTree& tree)
+    {
+        if (! tree.isValid())
+            return;
+
+        for (int i = 0; i < tree.getNumChildren(); ++i)
+        {
+            auto mod = tree.getChild (i);
+            if (! mod.hasType ("Module"))
+                continue;
+            if (! isWinampModuleType (mod.getProperty ("type").toString().trim()))
+                continue;
+
+            auto state = mod.getChildWithName ("state");
+            if (! state.isValid())
+                continue;
+
+            const auto rawSkinPath = state.getProperty ("skinPath").toString().trim();
+            state.removeProperty ("skinPath", nullptr);
+            state.removeProperty ("workshopSkinRelPath", nullptr);
+            state.removeProperty ("supporterDlcSkin", nullptr);
+
+            if (rawSkinPath.isEmpty())
+                continue;
+
+            const juce::File skinFile (rawSkinPath);
+            if (! skinFile.existsAsFile() || skinFile.isSymbolicLink())
+                continue;
+
+            const auto extLower = skinFile.getFileExtension().toLowerCase();
+            if (extLower != ".wsz" && extLower != ".wmz" && extLower != ".zip")
+                continue;
+
+            // Paid Supporter Pack DLC skins are protected: record a safe filename
+            // marker so DLC owners auto-load locally while non-DLC users fall back.
+            if (opts.isSupporterDlcFile != nullptr && opts.isSupporterDlcFile (skinFile))
+            {
+                const auto dlcName = skinFile.getFileName();
+                if (isSafeDlcSkinFileName (dlcName))
+                {
+                    state.setProperty ("supporterDlcSkin", dlcName, nullptr);
+                    if (outDlcSkinNames != nullptr && ! outDlcSkinNames->contains (dlcName))
+                        outDlcSkinNames->add (dlcName);
+                }
+                continue;
+            }
+
+            const std::string canonicalKey = skinFile.getFullPathName().toStdString();
+            if (auto it = pathToRelPath.find (canonicalKey); it != pathToRelPath.end())
+            {
+                state.setProperty ("workshopSkinRelPath", it->second, nullptr);
+                continue;
+            }
+
+            if ((int) outSkins.size() >= Limits::kMaxWinampSkins)
+                continue;
+
+            const auto fileSize = skinFile.getSize();
+            if (fileSize < 22 || fileSize > Limits::kMaxWinampSkinFileBytes)
+                continue;
+
+            juce::MemoryBlock mb;
+            if (! skinFile.loadFileAsData (mb))
+                continue;
+            if (! isValidWinampSkinArchive (mb.getData(), mb.getSize()))
+                continue;
+
+            const auto relPath = "skins/winamp_" + juce::String ((int) outSkins.size()) + extLower;
+            if (! isSafeRelativeSkinPath (relPath))
+                continue;
+
+            BundledSkin bs;
+            bs.relPath     = relPath;
+            bs.data        = std::move (mb);
+            bs.displayName = skinFile.getFileName();
+            outSkins.push_back (std::move (bs));
+            pathToRelPath[canonicalKey] = relPath;
+            state.setProperty ("workshopSkinRelPath", relPath, nullptr);
+        }
+    };
+
+    processTree (rawLayoutTree);
+    processTree (rawFloatingTree);
+}
+
 juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
                                              const juce::ValueTree& rawState)
 {
@@ -401,11 +671,26 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         }
     }
 
-    // 2) Winamp module: strip local skin path, local tracks/URLs, and per-track EQ auto keys
-    if (moduleType == "winamp_player" || moduleType == "winamp" || moduleType == "winampPlayer")
+    // 2) Winamp module: strip local skin path, local tracks/URLs, and per-track EQ auto keys;
+    //    preserve only validated workshopSkinRelPath or supporterDlcSkin markers.
+    if (isWinampModuleType (moduleType))
     {
         copy.removeProperty ("skinPath", nullptr);
         copy.removeProperty ("currentIndex", nullptr);
+
+        if (copy.hasProperty ("workshopSkinRelPath"))
+        {
+            const auto rel = copy.getProperty ("workshopSkinRelPath").toString();
+            if (! isSafeRelativeSkinPath (rel))
+                copy.removeProperty ("workshopSkinRelPath", nullptr);
+        }
+        if (copy.hasProperty ("supporterDlcSkin"))
+        {
+            const auto dlc = copy.getProperty ("supporterDlcSkin").toString();
+            if (! isSafeDlcSkinFileName (dlc))
+                copy.removeProperty ("supporterDlcSkin", nullptr);
+        }
+
         for (int i = copy.getNumChildren(); --i >= 0;)
         {
             auto child = copy.getChild (i);
@@ -422,7 +707,29 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         }
     }
 
-    // 3) Generic defense-in-depth recursive strip for any accidental path/secret key
+    // 3) MilkDrop module: preserve verified built-in presetFileName & all visual/wave/auto
+    //    settings; strip presetIndex when presetFileName is absent (external .milk safety).
+    if (moduleType == "milkdrop")
+    {
+        bool hasValidBuiltIn = false;
+        if (copy.hasProperty ("presetFileName"))
+        {
+            const auto fn = copy.getProperty ("presetFileName").toString().trim();
+            if (isSafeMilkdropPresetFileName (fn))
+            {
+                copy.setProperty ("presetFileName", fn, nullptr);
+                hasValidBuiltIn = true;
+            }
+            else
+            {
+                copy.removeProperty ("presetFileName", nullptr);
+            }
+        }
+        if (! hasValidBuiltIn)
+            copy.removeProperty ("presetIndex", nullptr);
+    }
+
+    // 4) Generic defense-in-depth recursive strip for any accidental path/secret key
     stripUnsafePropsRecursive (copy, 0);
     return copy;
 }
@@ -595,11 +902,20 @@ juce::ValueTree sanitizeFloatingTreeForShare (const juce::ValueTree& rawFloating
         mod.setProperty ("h",            juce::jlimit (kMinModuleH, kMaxCoordAbs, (int) child.getProperty ("h", 220)), nullptr);
 
         // Intentionally strip sx / sy absolute multi-monitor screen coordinates;
-        // preserve only width/height hints so floating modules respawn inside subscriber screen.
+        // preserve width/height hints and optional normalized relScreenX/Y (0..1)
+        // so floating modules respawn in the exact relative desktop corner on any display.
         const int sw = juce::jlimit (kMinModuleW, 2560, (int) child.getProperty ("sw", mod.getProperty ("w")));
         const int sh = juce::jlimit (kMinModuleH, 1600, (int) child.getProperty ("sh", mod.getProperty ("h")));
         mod.setProperty ("sw", sw, nullptr);
         mod.setProperty ("sh", sh, nullptr);
+
+        if (child.hasProperty ("relScreenX") && child.hasProperty ("relScreenY"))
+        {
+            const double rx = juce::jlimit (0.0, 1.0, (double) child.getProperty ("relScreenX", 0.5));
+            const double ry = juce::jlimit (0.0, 1.0, (double) child.getProperty ("relScreenY", 0.5));
+            mod.setProperty ("relScreenX", rx, nullptr);
+            mod.setProperty ("relScreenY", ry, nullptr);
+        }
 
         const auto rawState = child.getChildWithName ("state");
         if (rawState.isValid())
@@ -755,6 +1071,117 @@ juce::ValueTree resolvePackageStickersForApply (const juce::ValueTree& sanitized
     return out;
 }
 
+juce::ValueTree resolvePackageWinampSkinsForApply (
+    const juce::ValueTree& sanitizedTree,
+    const juce::File& packageRoot,
+    const std::function<juce::File (const juce::String& dlcFileName)>& dlcSkinResolver)
+{
+    if (! sanitizedTree.isValid())
+        return {};
+
+    juce::ValueTree out = sanitizedTree.createCopy();
+    for (int i = 0; i < out.getNumChildren(); ++i)
+    {
+        auto mod = out.getChild (i);
+        if (! mod.hasType ("Module"))
+            continue;
+        if (! isWinampModuleType (mod.getProperty ("type").toString().trim()))
+            continue;
+
+        auto state = mod.getChildWithName ("state");
+        if (! state.isValid())
+        {
+            state = juce::ValueTree ("state");
+            mod.appendChild (state, nullptr);
+        }
+
+        const auto relSkin = state.getProperty ("workshopSkinRelPath").toString().trim();
+        const auto dlcSkin = state.getProperty ("supporterDlcSkin").toString().trim();
+        state.removeProperty ("workshopSkinRelPath", nullptr);
+        state.removeProperty ("supporterDlcSkin", nullptr);
+
+        juce::String resolvedSkinPath;
+        if (relSkin.isNotEmpty() && isSafeRelativeSkinPath (relSkin) && packageRoot.isDirectory())
+        {
+            const auto fullFile = packageRoot.getChildFile (relSkin);
+            if (fullFile.existsAsFile()
+                && fullFile.isAChildOf (packageRoot)
+                && ! fullFile.isSymbolicLink()
+                && isValidWinampSkinArchiveFile (fullFile))
+            {
+                resolvedSkinPath = fullFile.getFullPathName();
+            }
+        }
+        else if (dlcSkin.isNotEmpty() && isSafeDlcSkinFileName (dlcSkin) && dlcSkinResolver != nullptr)
+        {
+            const auto dlcFile = dlcSkinResolver (dlcSkin);
+            if (dlcFile.existsAsFile() && ! dlcFile.isSymbolicLink())
+                resolvedSkinPath = dlcFile.getFullPathName();
+        }
+
+        // Always write skinPath (empty = built-in vector default) so subscriber sees
+        // the exact intended skin while tracks remain absent (playlist untouched).
+        state.setProperty ("skinPath", resolvedSkinPath, nullptr);
+    }
+
+    return out;
+}
+
+juce::ValueTree resolveFloatingTreeForDisplay (const juce::ValueTree& sanitizedFloating,
+                                               juce::Rectangle<int> targetDisplayUserArea)
+{
+    if (! sanitizedFloating.isValid())
+        return {};
+
+    juce::ValueTree out = sanitizedFloating.createCopy();
+    const auto area = targetDisplayUserArea.isEmpty()
+                          ? juce::Rectangle<int> (0, 0, 1280, 720)
+                          : targetDisplayUserArea;
+
+    int fallbackIdx = 0;
+    for (int i = 0; i < out.getNumChildren(); ++i)
+    {
+        auto mod = out.getChild (i);
+        if (! mod.hasType ("Module"))
+            continue;
+
+        const int rawW = (int) mod.getProperty ("sw", mod.getProperty ("w", 320));
+        const int rawH = (int) mod.getProperty ("sh", mod.getProperty ("h", 220));
+        const int sw   = juce::jlimit (kMinModuleW, juce::jmax (kMinModuleW, area.getWidth()),  rawW);
+        const int sh   = juce::jlimit (kMinModuleH, juce::jmax (kMinModuleH, area.getHeight()), rawH);
+
+        const int maxOffsetX = juce::jmax (0, area.getWidth()  - sw);
+        const int maxOffsetY = juce::jmax (0, area.getHeight() - sh);
+
+        int sx = area.getX();
+        int sy = area.getY();
+
+        if (mod.hasProperty ("relScreenX") && mod.hasProperty ("relScreenY"))
+        {
+            const double rx = juce::jlimit (0.0, 1.0, (double) mod.getProperty ("relScreenX", 0.5));
+            const double ry = juce::jlimit (0.0, 1.0, (double) mod.getProperty ("relScreenY", 0.5));
+            sx = area.getX() + (int) std::round (rx * (double) maxOffsetX);
+            sy = area.getY() + (int) std::round (ry * (double) maxOffsetY);
+        }
+        else
+        {
+            const int step = 44 * fallbackIdx;
+            sx = area.getX() + juce::jmin (maxOffsetX, 48 + (step % juce::jmax (1, maxOffsetX + 1)));
+            sy = area.getY() + juce::jmin (maxOffsetY, 48 + (step % juce::jmax (1, maxOffsetY + 1)));
+        }
+        ++fallbackIdx;
+
+        mod.removeProperty ("relScreenX", nullptr);
+        mod.removeProperty ("relScreenY", nullptr);
+        mod.setProperty ("sx", juce::jlimit (area.getX(), area.getX() + maxOffsetX, sx), nullptr);
+        mod.setProperty ("sy", juce::jlimit (area.getY(), area.getY() + maxOffsetY, sy), nullptr);
+        mod.setProperty ("sw", sw, nullptr);
+        mod.setProperty ("sh", sh, nullptr);
+    }
+
+    return out;
+}
+
 juce::String buildManifestJson (const PresetPackage& pkg)
 {
     auto* obj = new juce::DynamicObject();
@@ -767,9 +1194,12 @@ juce::String buildManifestJson (const PresetPackage& pkg)
     obj->setProperty ("refCanvasH",    pkg.refCanvasH);
     obj->setProperty ("isStickLayout", pkg.isStickLayout);
     obj->setProperty ("stickEdge",     pkg.stickEdge);
-    obj->setProperty ("stickerCount",  (int) pkg.stickers.size());
+    obj->setProperty ("stickerCount",      (int) pkg.stickers.size());
+    obj->setProperty ("winampSkinCount",   (int) pkg.winampSkins.size());
+    obj->setProperty ("hasMilkdropPreset", isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName));
 
-    int moduleCount = 0;
+    int moduleCount   = 0;
+    int floatingCount = 0;
     if (pkg.layoutTree.isValid())
     {
         for (int i = 0; i < pkg.layoutTree.getNumChildren(); ++i)
@@ -780,9 +1210,13 @@ juce::String buildManifestJson (const PresetPackage& pkg)
     {
         for (int i = 0; i < pkg.floatingTree.getNumChildren(); ++i)
             if (pkg.floatingTree.getChild (i).hasType ("Module"))
+            {
                 ++moduleCount;
+                ++floatingCount;
+            }
     }
-    obj->setProperty ("moduleCount", moduleCount);
+    obj->setProperty ("moduleCount",   moduleCount);
+    obj->setProperty ("floatingCount", floatingCount);
 
     juce::Array<juce::var> mods;
     for (const auto& m : pkg.moduleTypes)
@@ -840,9 +1274,12 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
         t->setAttribute ("presetIcon",         pkg.theme.presetIcon);
     }
 
-    if (pkg.kind != PresetKind::paletteOnly && (pkg.milkdrop.hasVisual || pkg.milkdrop.hasWave))
+    if (pkg.kind != PresetKind::paletteOnly
+        && (pkg.milkdrop.hasVisual || pkg.milkdrop.hasWave || isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName)))
     {
         auto* md = root.createNewChildElement ("Milkdrop");
+        if (isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
+            md->setAttribute ("presetFileName", pkg.milkdrop.presetFileName.trim());
         if (pkg.milkdrop.hasVisual)
             writeMilkdropVisualToXml (*md->createNewChildElement ("Visual"), pkg.milkdrop.visual);
         if (pkg.milkdrop.hasWave)
@@ -1024,6 +1461,9 @@ bool parsePayloadXml (const juce::String& xmlText,
 
     if (auto* mdEl = xml->getChildByName ("Milkdrop"))
     {
+        const auto pfn = mdEl->getStringAttribute ("presetFileName").trim();
+        if (isSafeMilkdropPresetFileName (pfn))
+            pkg.milkdrop.presetFileName = pfn;
         if (auto* vEl = mdEl->getChildByName ("Visual"))
         {
             pkg.milkdrop.hasVisual = true;
@@ -1115,7 +1555,7 @@ bool writePackageToDirectory (const PresetPackage& pkg,
                 continue;
             if (totalBytes + (juce::int64) mos.getDataSize() > Limits::kMaxTotalPackageBytes)
             {
-                outError = "Total preset package exceeds 5 MB Workshop safety limit.";
+                outError = "Total preset package exceeds 25 MB Workshop safety limit.";
                 return false;
             }
             if (! dest.replaceWithData (mos.getData(), mos.getDataSize()))
@@ -1124,6 +1564,35 @@ bool writePackageToDirectory (const PresetPackage& pkg,
                 return false;
             }
             totalBytes += (juce::int64) mos.getDataSize();
+        }
+    }
+
+    if (! pkg.winampSkins.empty() && pkg.kind != PresetKind::paletteOnly)
+    {
+        auto skinsDir = targetDir.getChildFile ("skins");
+        skinsDir.createDirectory();
+
+        for (const auto& sk : pkg.winampSkins)
+        {
+            if (! isSafeRelativeSkinPath (sk.relPath) || sk.data.getSize() < 22)
+                continue;
+            if (! isValidWinampSkinArchive (sk.data.getData(), sk.data.getSize()))
+                continue;
+
+            auto dest = targetDir.getChildFile (sk.relPath);
+            if (! dest.isAChildOf (targetDir))
+                continue;
+            if (totalBytes + (juce::int64) sk.data.getSize() > Limits::kMaxTotalPackageBytes)
+            {
+                outError = "Total preset package exceeds 25 MB Workshop safety limit.";
+                return false;
+            }
+            if (! dest.replaceWithData (sk.data.getData(), sk.data.getSize()))
+            {
+                outError = "Failed to write bundled Winamp skin archive.";
+                return false;
+            }
+            totalBytes += (juce::int64) sk.data.getSize();
         }
     }
 
@@ -1155,7 +1624,7 @@ bool loadPackageFromDirectory (const juce::File& dir,
         totalSize += f.getSize();
         if (fileCount > Limits::kMaxFilesInPackage || totalSize > Limits::kMaxTotalPackageBytes)
         {
-            outError = "Workshop item exceeds safe file count or 5 MB limit.";
+            outError = "Workshop item exceeds safe file count or 25 MB limit.";
             return false;
         }
     }
@@ -1218,18 +1687,21 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
         const auto parsed = juce::JSON::parse (manifestFile.loadFileAsString());
         if (auto* obj = parsed.getDynamicObject())
         {
-            summary.valid         = true;
-            summary.kind          = presetKindFromSlug (obj->getProperty ("kind").toString());
-            summary.title         = obj->getProperty ("title").toString();
-            summary.appVersion    = obj->getProperty ("appVersion").toString();
-            summary.moduleCount   = (int) obj->getProperty ("moduleCount");
-            summary.stickerCount  = (int) obj->getProperty ("stickerCount");
-            summary.refCanvasW    = (int) obj->getProperty ("refCanvasW");
-            summary.refCanvasH    = (int) obj->getProperty ("refCanvasH");
-            summary.isStickLayout = (bool) obj->getProperty ("isStickLayout");
-            summary.paletteCode   = obj->getProperty ("paletteCode").toString();
-            summary.themeName     = obj->getProperty ("themeName").toString();
-            summary.skinId        = (int) obj->getProperty ("skinId");
+            summary.valid             = true;
+            summary.kind              = presetKindFromSlug (obj->getProperty ("kind").toString());
+            summary.title             = obj->getProperty ("title").toString();
+            summary.appVersion        = obj->getProperty ("appVersion").toString();
+            summary.moduleCount       = (int) obj->getProperty ("moduleCount");
+            summary.floatingCount     = (int) obj->getProperty ("floatingCount");
+            summary.stickerCount      = (int) obj->getProperty ("stickerCount");
+            summary.winampSkinCount   = (int) obj->getProperty ("winampSkinCount");
+            summary.hasMilkdropPreset = (bool) obj->getProperty ("hasMilkdropPreset");
+            summary.refCanvasW        = (int) obj->getProperty ("refCanvasW");
+            summary.refCanvasH        = (int) obj->getProperty ("refCanvasH");
+            summary.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
+            summary.paletteCode       = obj->getProperty ("paletteCode").toString();
+            summary.themeName         = obj->getProperty ("themeName").toString();
+            summary.skinId            = (int) obj->getProperty ("skinId");
 
             if (auto* arr = obj->getProperty ("moduleTypes").getArray())
                 for (const auto& v : *arr)
@@ -1243,17 +1715,18 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
     juce::String err;
     if (loadPackageFromDirectory (dir, pkg, err))
     {
-        summary.valid         = true;
-        summary.kind          = pkg.kind;
-        summary.title         = pkg.title;
-        summary.appVersion    = pkg.appVersion;
-        summary.refCanvasW    = pkg.refCanvasW;
-        summary.refCanvasH    = pkg.refCanvasH;
-        summary.isStickLayout = pkg.isStickLayout;
-        summary.paletteCode   = pkg.theme.shareCode;
-        summary.themeName     = pkg.theme.themeName;
-        summary.skinId        = pkg.theme.skinId;
-        summary.moduleTypes   = pkg.moduleTypes;
+        summary.valid             = true;
+        summary.kind              = pkg.kind;
+        summary.title             = pkg.title;
+        summary.appVersion        = pkg.appVersion;
+        summary.hasMilkdropPreset = isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName);
+        summary.refCanvasW        = pkg.refCanvasW;
+        summary.refCanvasH        = pkg.refCanvasH;
+        summary.isStickLayout     = pkg.isStickLayout;
+        summary.paletteCode       = pkg.theme.shareCode;
+        summary.themeName         = pkg.theme.themeName;
+        summary.skinId            = pkg.theme.skinId;
+        summary.moduleTypes       = pkg.moduleTypes;
         if (pkg.layoutTree.isValid())
         {
             for (int i = 0; i < pkg.layoutTree.getNumChildren(); ++i)
@@ -1263,6 +1736,20 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
                 else if (ch.hasType ("Perler")) ++summary.stickerCount;
             }
         }
+        if (pkg.floatingTree.isValid())
+        {
+            for (int i = 0; i < pkg.floatingTree.getNumChildren(); ++i)
+            {
+                if (pkg.floatingTree.getChild (i).hasType ("Module"))
+                {
+                    ++summary.moduleCount;
+                    ++summary.floatingCount;
+                }
+            }
+        }
+        auto skinsDir = dir.getChildFile ("skins");
+        if (skinsDir.isDirectory())
+            summary.winampSkinCount = skinsDir.findChildFiles (juce::File::findFiles, false, "*.wsz;*.wmz;*.zip").size();
     }
     return summary;
 }

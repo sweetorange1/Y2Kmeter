@@ -420,6 +420,208 @@ namespace
                     == "steam://openurl/https://steamcommunity.com/sharedfiles/workshoplegalagreement",
                 "Workshop legal agreement steam:// URI wraps official legal URL");
     }
+
+    juce::MemoryBlock makeTestZipBytes (const std::vector<std::pair<juce::String, juce::String>>& entries)
+    {
+        juce::ZipFile::Builder builder;
+        for (const auto& [name, content] : entries)
+        {
+            auto utf8 = content.toStdString();
+            // ZipFile::Builder::addEntry takes ownership of the InputStream*
+            builder.addEntry (new juce::MemoryInputStream (utf8.data(), utf8.size(), true),
+                              0, name, juce::Time::getCurrentTime());
+        }
+        juce::MemoryOutputStream out;
+        builder.writeToStream (out, nullptr);
+        return out.getMemoryBlock();
+    }
+
+    void testMilkdropBuiltInAndFullEffectsRoundTrip()
+    {
+        // Filename validator accepts real installer built-in names & rejects traversal
+        expect (y2k::preset::isSafeMilkdropPresetFileName ("0001_$$$ Royal - Mashup (104).milk"),
+                "accepts real built-in MilkDrop filename with special chars");
+        expect (! y2k::preset::isSafeMilkdropPresetFileName ("../secret.milk"),
+                "rejects traversal MilkDrop filename");
+        expect (! y2k::preset::isSafeMilkdropPresetFileName ("C:\\presets\\a.milk"),
+                "rejects Windows drive path in MilkDrop filename");
+        expect (! y2k::preset::isSafeMilkdropPresetFileName ("not_a_preset.txt"),
+                "rejects non-.milk extension");
+
+        // External .milk (no presetFileName) must strip presetIndex to avoid wrong jumps
+        juce::ValueTree extMd ("state");
+        extMd.setProperty ("presetIndex", 42, nullptr);
+        extMd.setProperty ("autoMode", true, nullptr);
+        const auto cleanExtMd = y2k::preset::sanitizeModuleStateForShare ("milkdrop", extMd);
+        expect (! cleanExtMd.hasProperty ("presetIndex"),
+                "external MilkDrop strips presetIndex when presetFileName is absent");
+        expect ((bool) cleanExtMd.getProperty ("autoMode", false),
+                "external MilkDrop keeps autoMode settings");
+
+        // Built-in .milk keeps presetFileName + presetIndex + all visual/wave effects
+        juce::ValueTree biMd ("state");
+        biMd.setProperty ("presetIndex", 9, nullptr);
+        biMd.setProperty ("presetFileName", "0010_Phat_Zylot_EoS Trippy_rotation_v2_alt_colours.milk", nullptr);
+        const auto cleanBiMd = y2k::preset::sanitizeModuleStateForShare ("milkdrop", biMd);
+        expect (cleanBiMd.getProperty ("presetFileName").toString()
+                    == "0010_Phat_Zylot_EoS Trippy_rotation_v2_alt_colours.milk",
+                "built-in MilkDrop keeps presetFileName");
+
+        // Full visual (brightness up to 8.0) & wave (mode up to 15, alpha > 1.0) round-trip
+        y2k::preset::PresetPackage pkg;
+        pkg.kind       = y2k::preset::PresetKind::fullSetup;
+        pkg.title      = "MilkDrop Effects QA";
+        pkg.layoutTree = juce::ValueTree ("PBEQ_Layout");
+        pkg.theme.present   = true;
+        pkg.theme.shareCode = y2kpal::ThemeSpec{}.shareCode();
+
+        pkg.milkdrop.presetFileName     = "0010_Phat_Zylot_EoS Trippy_rotation_v2_alt_colours.milk";
+        pkg.milkdrop.hasVisual          = true;
+        pkg.milkdrop.visual.tint_r      = 1.75f;
+        pkg.milkdrop.visual.brightness  = 6.5f;   // Exceeds old 3.0 cap
+        pkg.milkdrop.visual.vhs         = true;
+        pkg.milkdrop.visual.kaleidoscope = true;
+        pkg.milkdrop.visual.offset.value[0]  = 0.45f;
+        pkg.milkdrop.visual.offset.ivalue[0] = 12;
+        pkg.milkdrop.hasWave            = true;
+        pkg.milkdrop.wave.enabled       = true;
+        pkg.milkdrop.wave.mode          = 13;     // Exceeds old 8 cap
+        pkg.milkdrop.wave.a             = 2.5f;
+        pkg.milkdrop.wave.additive      = true;
+
+        const auto xml = y2k::preset::buildPayloadXml (pkg);
+        y2k::preset::PresetPackage parsed;
+        juce::String err;
+        expect (y2k::preset::parsePayloadXml (xml, parsed, err), "MilkDrop full effects XML parses");
+        expect (parsed.milkdrop.presetFileName == pkg.milkdrop.presetFileName,
+                "MilkDrop built-in presetFileName round-trips");
+        expect (std::abs (parsed.milkdrop.visual.brightness - 6.5f) < 1e-3f,
+                "MilkDrop brightness 6.5 preserved without clipping to 3.0");
+        expect (parsed.milkdrop.visual.vhs && parsed.milkdrop.visual.kaleidoscope,
+                "MilkDrop effect toggles preserved");
+        expect (parsed.milkdrop.visual.offset.ivalue[0] == 12,
+                "MilkDrop kaleido integer offset preserved");
+        expect (parsed.milkdrop.wave.enabled && parsed.milkdrop.wave.mode == 13
+                    && std::abs (parsed.milkdrop.wave.a - 2.5f) < 1e-3f && parsed.milkdrop.wave.additive,
+                "MilkDrop wave mode 13 and alpha 2.5 preserved");
+    }
+
+    void testWinampSkinBundlingAndDlcProtection()
+    {
+        const auto tempRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("y2k_ws_skin_test_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)));
+        tempRoot.createDirectory();
+
+        // 1) Valid classic .wsz & malicious .wsz archive validation
+        const auto validZip = makeTestZipBytes ({ { "main.bmp", "BM_FAKE" }, { "pledit.txt", "[Text]" } });
+        const auto evilZip  = makeTestZipBytes ({ { "main.bmp", "BM" }, { "payload.exe", "MZ" } });
+        const auto travZip  = makeTestZipBytes ({ { "../escape.bmp", "BM" } });
+        expect (y2k::preset::isValidWinampSkinArchive (validZip.getData(), validZip.getSize()),
+                "accepts valid .wsz zip archive");
+        expect (! y2k::preset::isValidWinampSkinArchive (evilZip.getData(), evilZip.getSize()),
+                "rejects .wsz archive containing executable");
+        expect (! y2k::preset::isValidWinampSkinArchive (travZip.getData(), travZip.getSize()),
+                "rejects .wsz archive containing path traversal");
+
+        const auto normalSkinFile = tempRoot.getChildFile ("my_cyber.wsz");
+        const auto dlcSkinFile    = tempRoot.getChildFile ("01_supporter_gift.wmz");
+        normalSkinFile.replaceWithData (validZip.getData(), validZip.getSize());
+        dlcSkinFile.replaceWithData (validZip.getData(), validZip.getSize());
+
+        // 2) Extract normal skin + protect Supporter DLC skin while stripping tracks
+        juce::ValueTree rawLayout ("PBEQ_Layout");
+        juce::ValueTree rawFloat ("PBEQ_FloatingModules");
+
+        auto makeWinampMod = [] (const juce::String& id, const juce::String& skinPath)
+        {
+            juce::ValueTree mod ("Module");
+            mod.setProperty ("type", "winamp_player", nullptr);
+            mod.setProperty ("id", id, nullptr);
+            mod.setProperty ("sw", 275, nullptr);
+            mod.setProperty ("sh", 348, nullptr);
+            mod.setProperty ("relScreenX", 0.9, nullptr);
+            mod.setProperty ("relScreenY", 0.85, nullptr);
+            juce::ValueTree st ("state");
+            st.setProperty ("skinPath", skinPath, nullptr);
+            st.setProperty ("volume", 0.75, nullptr);
+            juce::ValueTree tracks ("tracks");
+            juce::ValueTree trk ("t");
+            trk.setProperty ("path", "D:\\PrivateMusic\\secret.flac", nullptr);
+            tracks.appendChild (trk, nullptr);
+            st.appendChild (tracks, nullptr);
+            mod.appendChild (st, nullptr);
+            return mod;
+        };
+
+        rawFloat.appendChild (makeWinampMod ("f1", normalSkinFile.getFullPathName()), nullptr);
+        rawFloat.appendChild (makeWinampMod ("f2", dlcSkinFile.getFullPathName()), nullptr);
+
+        std::vector<y2k::preset::BundledSkin> bundled;
+        juce::StringArray dlcNames;
+        y2k::preset::WinampSkinBundleOptions opts;
+        opts.isSupporterDlcFile = [&dlcSkinFile] (const juce::File& f) { return f == dlcSkinFile; };
+        y2k::preset::extractAndBundleWinampSkins (rawLayout, rawFloat, bundled, &dlcNames, opts);
+
+        expect (bundled.size() == 1 && bundled[0].relPath == "skins/winamp_0.wsz",
+                "normal Winamp skin bundled to skins/winamp_0.wsz");
+        expect (dlcNames.size() == 1 && dlcNames[0] == "01_supporter_gift.wmz",
+                "Supporter DLC skin protected as filename marker, not bundled");
+
+        // 3) Sanitize + write + reload from disk
+        y2k::preset::PresetPackage pkg;
+        pkg.kind         = y2k::preset::PresetKind::fullSetup;
+        pkg.title        = "Winamp Skin Bundle QA";
+        pkg.layoutTree   = y2k::preset::sanitizeLayoutTreeForShare (rawLayout, false, pkg.stickers);
+        pkg.floatingTree = y2k::preset::sanitizeFloatingTreeForShare (rawFloat, &pkg.moduleTypes);
+        pkg.winampSkins  = std::move (bundled);
+        pkg.theme.present   = true;
+        pkg.theme.shareCode = y2kpal::ThemeSpec{}.shareCode();
+
+        const auto pkgDir = tempRoot.getChildFile ("staged_pkg");
+        juce::String err;
+        expect (y2k::preset::writePackageToDirectory (pkg, pkgDir, err), "writes package with bundled Winamp skin");
+        expect (pkgDir.getChildFile ("skins/winamp_0.wsz").existsAsFile(), "bundled skin file exists on disk");
+
+        const auto summary = y2k::preset::inspectPackageDirectory (pkgDir);
+        expect (summary.valid && summary.winampSkinCount == 1 && summary.floatingCount == 2,
+                "manifest summary reports winampSkinCount=1 and floatingCount=2");
+
+        y2k::preset::PresetPackage loaded;
+        expect (y2k::preset::loadPackageFromDirectory (pkgDir, loaded, err), "reloads package with bundled Winamp skin");
+
+        // 4) Resolve skins for subscriber WITH DLC vs WITHOUT DLC
+        const auto resolvedWithDlc = y2k::preset::resolvePackageWinampSkinsForApply (
+            loaded.floatingTree, loaded.sourceDir,
+            [&dlcSkinFile] (const juce::String& name) { return name == "01_supporter_gift.wmz" ? dlcSkinFile : juce::File{}; });
+        const auto st0 = resolvedWithDlc.getChild (0).getChildWithName ("state");
+        const auto st1 = resolvedWithDlc.getChild (1).getChildWithName ("state");
+        expect (juce::File (st0.getProperty ("skinPath").toString()) == pkgDir.getChildFile ("skins/winamp_0.wsz"),
+                "subscriber resolves bundled Winamp skin path");
+        expect (juce::File (st1.getProperty ("skinPath").toString()) == dlcSkinFile,
+                "DLC owner resolves local Supporter DLC skin");
+        expect (! st0.getChildWithName ("tracks").isValid(),
+                "Winamp tracks remain stripped so subscriber playlist is untouched");
+
+        const auto resolvedNoDlc = y2k::preset::resolvePackageWinampSkinsForApply (
+            loaded.floatingTree, loaded.sourceDir,
+            [] (const juce::String&) { return juce::File{}; });
+        expect (resolvedNoDlc.getChild (1).getChildWithName ("state").getProperty ("skinPath").toString().isEmpty(),
+                "non-DLC subscriber falls back cleanly to built-in vector skin");
+
+        // 5) Floating relative screen positioning clamps cleanly inside any display
+        const juce::Rectangle<int> smallDisp (0, 0, 1280, 720);
+        const auto positioned = y2k::preset::resolveFloatingTreeForDisplay (loaded.floatingTree, smallDisp);
+        const auto f0 = positioned.getChild (0);
+        const int sx = (int) f0.getProperty ("sx", -1);
+        const int sy = (int) f0.getProperty ("sy", -1);
+        const int sw = (int) f0.getProperty ("sw", 0);
+        const int sh = (int) f0.getProperty ("sh", 0);
+        expect (sx >= 0 && sy >= 0 && sx + sw <= smallDisp.getRight() && sy + sh <= smallDisp.getBottom(),
+                "floating module normalized relScreenX/Y resolves strictly on-screen");
+        expect (sx > 700 && sy > 250, "floating module preserves bottom-right relative corner");
+
+        tempRoot.deleteRecursively();
+    }
 } // namespace
 
 int main()
@@ -430,6 +632,8 @@ int main()
     testPrivacySanitization();
     testPackageRoundTripAndSecurity();
     testWorkshopFacadeIsolationAndMock();
+    testMilkdropBuiltInAndFullEffectsRoundTrip();
+    testWinampSkinBundlingAndDlcProtection();
 
     if (gFailures == 0)
     {
