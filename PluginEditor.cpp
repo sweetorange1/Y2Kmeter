@@ -49,6 +49,8 @@
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
+#include "source/steam/Y2KWorkshop.h"
+#include "source/ui/WorkshopBrowserWindow.h"
 #include "source/Y2KLogging.h"
 
 #if JUCE_WINDOWS
@@ -3135,8 +3137,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.5.8 debug"
-                                                                               : "v3.5.8"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.0 debug"
+                                                                               : "v3.6.0"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -3183,7 +3185,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.8";
+        const juce::String versionBase = "v3.6.0";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -4525,6 +4527,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (onLoadSettingsRequested) onLoadSettingsRequested (src);
     };
 
+    // 4.05b2) Steam Workshop 入口（仅 Steam Standalone 显示按钮，非 Steam / VST3 完全隐藏）
+    workspace->onWorkshopClicked = [this]()
+    {
+        openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
+    };
+    workspace->onPaletteWorkshopClicked = [this]()
+    {
+        openWorkshopWindow (3 /*Publish*/, 2 /*Palette*/);
+    };
+    workspace->setWorkshopUiVisible (! isPluginHost && y2k::steam::workshop::backendLinked());
+
 #if JUCE_WINDOWS
     // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / 四边菜单选择
     workspace->onStickClicked      = [this]() { enterStickMode(); };
@@ -4864,6 +4877,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             //   预设文件（与 Standalone Save 出的 .settings 互通）。按钮独立贴在
             //   Grid 左侧显示。
             workspace->setSaveLoadUiVisible (true);
+            workspace->setWorkshopUiVisible (false);
 
             // 插件模式下不提供模块弹出功能（无法创建独立顶层窗口）
             workspace->setPopOutEnabled (false);
@@ -4921,6 +4935,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         workspace->setAudioSourceUiVisible (false);
         workspace->setLayoutPresetUiVisible (false);
         workspace->setSaveLoadUiVisible (false);
+        workspace->setWorkshopUiVisible (false);
         workspace->setPopOutEnabled (false);
 
         const auto canvas = workspace->getCanvasArea();
@@ -5148,8 +5163,13 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     milkdrop_scan_shutdown_.store (true, std::memory_order_release);
     stopMilkdropPresetScanThread();
 
-    // 悬停提示窗口最先拆：停掉它的轮询 Timer / 全局鼠标监听，
-    //   避免后续 dock / workspace 析构过程中再去查询正在销毁的模块。
+    // 悬停提示窗口与 Steam Workshop 浮窗最先拆：避免析构中途回调到悬垂 Editor。
+    {
+        workshopCapturePending_.store (false, std::memory_order_release);
+        std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
+        workshopCaptureCallback_ = nullptr;
+    }
+    workshopWindow_.reset();
     tooltipWindow.reset();
 
     y2k::diag::setThreadTag ("UI");
@@ -6829,7 +6849,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.5.8";
+        const juce::String versionBase = "v3.6.0";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -12520,6 +12540,53 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
 
   if (PinkXP::isTransparentBackdrop() && glOpacityPass_ != nullptr)
     glOpacityPass_->apply (openGLContext, PinkXP::getTransparentOpacity());
+
+  // One-shot Steam Workshop preview screenshot readback (zero overhead when idle)
+  if (workshopCapturePending_.exchange (false, std::memory_order_acq_rel))
+  {
+    using namespace juce::gl;
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+    GLint vp[4] { 0, 0, 0, 0 };
+    glGetIntegerv (GL_VIEWPORT, vp);
+    const int fbW = vp[2];
+    const int fbH = vp[3];
+    juce::Image captured;
+    if (fbW >= 64 && fbH >= 64 && fbW <= 8192 && fbH <= 4320)
+    {
+      std::vector<uint8_t> rgba ((size_t) fbW * (size_t) fbH * 4u);
+      glPixelStorei (GL_PACK_ALIGNMENT, 1);
+      glReadPixels (vp[0], vp[1], fbW, fbH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+      captured = juce::Image (juce::Image::ARGB, fbW, fbH, true, juce::SoftwareImageType());
+      {
+        juce::Image::BitmapData bd (captured, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < fbH; ++y)
+        {
+          const uint8_t* srcRow = rgba.data() + (size_t) (fbH - 1 - y) * (size_t) fbW * 4u;
+          for (int x = 0; x < fbW; ++x)
+          {
+            const uint8_t r = srcRow[x * 4 + 0];
+            const uint8_t g = srcRow[x * 4 + 1];
+            const uint8_t b = srcRow[x * 4 + 2];
+            bd.setPixelColour (x, y, juce::Colour::fromRGB (r, g, b));
+          }
+        }
+      }
+    }
+
+    std::function<void (juce::Image)> cb;
+    {
+      std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
+      cb = std::move (workshopCaptureCallback_);
+    }
+    if (cb)
+    {
+      juce::MessageManager::callAsync ([cb = std::move (cb), captured]() mutable
+      {
+        cb (captured);
+      });
+    }
+  }
 }
 
 void Y2KmeterAudioProcessorEditor::renderOpenGL() {
@@ -13749,4 +13816,367 @@ void Y2KmeterAudioProcessorEditor::pushMilkdropAutomationParams()
         if (idx >= 0)
             setI (MilkdropParams::kPresetIndex, idx);
     }
+}
+
+// ============================================================================
+// Steam Workshop 浏览器、脱敏快照打包、热应用与一键还原
+// ============================================================================
+y2k::preset::ThemeSnippet Y2KmeterAudioProcessorEditor::captureCurrentThemeSnippet() const
+{
+    y2k::preset::ThemeSnippet ts;
+    ts.present            = true;
+    ts.isCustom           = PinkXP::isCustomThemeActive();
+    ts.themeId            = (int) PinkXP::getCurrentThemeId();
+    ts.themeName          = ts.isCustom ? PinkXP::getCustomThemeName()
+                                        : PinkXP::getCurrentTheme().displayName;
+    ts.shareCode          = juce::String (PinkXP::getCurrentThemeSpec().shareCode());
+    ts.skinId             = (int) PinkXP::getCurrentSkin();
+    ts.includeSkin        = true;
+    ts.transparentOpacity = PinkXP::getTransparentOpacity();
+
+    const auto decor = PinkXP::getPresetDecor();
+    ts.decorActive   = decor.active && ! ts.isCustom && decor.id == PinkXP::getCurrentThemeId();
+    ts.presetPattern = ts.decorActive ? (int) decor.pattern : -1;
+    ts.presetIcon    = ts.decorActive ? decor.titleIconIndex : -1;
+    return ts;
+}
+
+void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSnippet& theme)
+{
+    if (! theme.present)
+        return;
+
+    y2kpal::ThemeSpec spec;
+    const bool hasValidSpec = theme.shareCode.isNotEmpty()
+                           && y2kpal::ThemeSpec::fromShareCode (theme.shareCode.toStdString(), spec);
+
+    if (! theme.isCustom)
+    {
+        const auto& all = PinkXP::getAllThemes();
+        bool foundBuiltIn = false;
+        PinkXP::ThemeId target = PinkXP::ThemeId::blackPink;
+        for (const auto& t : all)
+        {
+            if ((int) t.id == theme.themeId)
+            {
+                target = t.id;
+                foundBuiltIn = true;
+                break;
+            }
+        }
+
+        if (foundBuiltIn)
+        {
+            PinkXP::PresetDecor decor;
+            if (theme.decorActive && theme.presetPattern >= 0 && theme.presetPattern < y2kpal::kPatternCount)
+            {
+                decor.active         = true;
+                decor.id             = target;
+                decor.pattern        = static_cast<y2kpal::Pattern> (theme.presetPattern);
+                decor.titleIconIndex = theme.presetIcon;
+            }
+            PinkXP::setPresetDecor (decor);
+            PinkXP::applyTheme (target);
+        }
+        else if (hasValidSpec)
+        {
+            // Forward-compat fallback if preset references a newer built-in ThemeId
+            PinkXP::applyThemeFromSpec (spec, theme.themeName.isNotEmpty() ? theme.themeName : "Workshop Theme");
+        }
+    }
+    else if (hasValidSpec)
+    {
+        PinkXP::applyThemeFromSpec (spec, theme.themeName.isNotEmpty() ? theme.themeName : "Workshop Theme");
+    }
+
+    if (theme.includeSkin)
+        PinkXP::applySkin (PinkXP::skinFromInt (theme.skinId));
+
+    PinkXP::setTransparentOpacity (juce::jlimit (PinkXP::kMinTransparentOpacity, 1.0f, theme.transparentOpacity));
+
+    if (PinkXP::activeTypefaceStale())
+    {
+        if (auto tf = PinkXP::loadActiveTypeface())
+            PinkXP::initCustomTypeface (tf);
+        if (workspace != nullptr)
+            workspace->relayoutToolbarOnly();
+    }
+    invalidateDesktopCache();
+    repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
+{
+    if (workshopPreApplySnapshot_.valid || workspace == nullptr)
+        return;
+
+    syncFloatingWindowStatesToWorkspace();
+    workshopPreApplySnapshot_.valid          = true;
+    workshopPreApplySnapshot_.layoutTree     = workspace->saveLayoutTree();
+    workshopPreApplySnapshot_.floatingTree   = workspace->saveFloatingModulesTree();
+    workshopPreApplySnapshot_.theme          = captureCurrentThemeSnippet();
+    workshopPreApplySnapshot_.milkdrop.hasVisual = true;
+    workshopPreApplySnapshot_.milkdrop.visual    = GetMilkdropVisualState();
+    workshopPreApplySnapshot_.milkdrop.hasWave   = true;
+    workshopPreApplySnapshot_.milkdrop.wave      = GetMilkdropWaveState();
+}
+
+y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopPreset (
+    y2k::preset::PresetKind kind,
+    const juce::String& title,
+    bool includeStickers)
+{
+    y2k::preset::PresetPackage pkg;
+    pkg.kind       = kind;
+    pkg.title      = title.trim().substring (0, y2k::preset::Limits::kMaxTitleLength);
+    pkg.appVersion = JucePlugin_VersionString;
+
+    if (workspace != nullptr)
+    {
+        syncFloatingWindowStatesToWorkspace();
+        const auto canvas = workspace->getCanvasArea();
+        pkg.refCanvasW    = juce::jmax (240, canvas.getWidth());
+        pkg.refCanvasH    = juce::jmax (120, canvas.getHeight());
+        pkg.isStickLayout = isStickActive();
+       #if JUCE_WINDOWS
+        pkg.stickEdge     = (int) stickEdge;
+       #endif
+
+        if (kind != y2k::preset::PresetKind::paletteOnly)
+        {
+            const auto perlerSnaps = workspace->exportPerlerSnapshots();
+            auto provider = [&perlerSnaps] (const juce::String& origPath, int idx) -> juce::Image
+            {
+                if (idx >= 0 && idx < (int) perlerSnaps.size())
+                    return perlerSnaps[(size_t) idx].second;
+                for (const auto& pair : perlerSnaps)
+                    if (pair.first == origPath)
+                        return pair.second;
+                return {};
+            };
+
+            pkg.layoutTree = y2k::preset::sanitizeLayoutTreeForShare (
+                workspace->saveLayoutTree(), includeStickers, pkg.stickers, provider, &pkg.moduleTypes);
+
+            pkg.floatingTree = y2k::preset::sanitizeFloatingTreeForShare (
+                workspace->saveFloatingModulesTree(), &pkg.moduleTypes);
+
+            pkg.milkdrop.hasVisual = true;
+            pkg.milkdrop.visual    = GetMilkdropVisualState();
+            pkg.milkdrop.hasWave   = true;
+            pkg.milkdrop.wave      = GetMilkdropWaveState();
+        }
+    }
+
+    if (kind != y2k::preset::PresetKind::layoutOnly)
+    {
+        pkg.theme             = captureCurrentThemeSnippet();
+        pkg.theme.includeSkin = (kind == y2k::preset::PresetKind::fullSetup);
+    }
+
+    return pkg;
+}
+
+bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg,
+                                                               juce::String& outError)
+{
+    if (workspace == nullptr)
+    {
+        outError = "Workspace is not ready.";
+        return false;
+    }
+
+    capturePreApplySnapshotIfEmpty();
+
+    // 1) Apply color palette / skin (for Full Setup or Palette)
+    if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
+        applyThemeSnippet (pkg.theme);
+
+    // 2) Hot-apply scaled layout + validated stickers + MilkDrop visual/wave (for Full Setup or Layout)
+    if (pkg.kind != y2k::preset::PresetKind::paletteOnly && pkg.layoutTree.isValid())
+    {
+        const auto canvas = workspace->getCanvasArea();
+        const auto scaled = y2k::preset::scaleLayoutTreeToCanvas (
+            pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH,
+            juce::jmax (240, canvas.getWidth()),
+            juce::jmax (120, canvas.getHeight()));
+        const auto resolved = y2k::preset::resolvePackageStickersForApply (scaled, pkg.sourceDir);
+
+        {
+            ModuleWorkspace::ScopedUndoTransaction undoTx (
+                *workspace, y2k::tr ("Apply Steam Workshop preset"), /*structural=*/true, /*captureWindow=*/false);
+            if (! workspace->loadLayoutFromTree (resolved, false))
+            {
+                outError = "Failed to load layout modules from Workshop preset.";
+                return false;
+            }
+        }
+
+        if (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0)
+        {
+            workspace->loadFloatingModulesFromTree (pkg.floatingTree);
+            restoreFloatingWindowsFromWorkspace();
+        }
+
+        if (pkg.milkdrop.hasVisual)
+            SetMilkdropVisualState (pkg.milkdrop.visual);
+        if (pkg.milkdrop.hasWave)
+            SetMilkdropWaveState (pkg.milkdrop.wave);
+
+        persistCurrentLayoutToProcessor();
+    }
+
+    workspace->showStatusToast (y2k::tr ("Workshop preset applied"));
+    repaint();
+    return true;
+}
+
+bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
+{
+    if (! workshopPreApplySnapshot_.valid || workspace == nullptr)
+        return false;
+
+    const auto snap = workshopPreApplySnapshot_;
+    workshopPreApplySnapshot_ = {};
+
+    applyThemeSnippet (snap.theme);
+
+    if (snap.layoutTree.isValid())
+    {
+        ModuleWorkspace::ScopedUndoTransaction undoTx (
+            *workspace, y2k::tr ("Revert Steam Workshop preset"), /*structural=*/true, /*captureWindow=*/false);
+        workspace->loadLayoutFromTree (snap.layoutTree, false);
+    }
+
+    if (snap.floatingTree.isValid())
+    {
+        workspace->loadFloatingModulesFromTree (snap.floatingTree);
+        restoreFloatingWindowsFromWorkspace();
+    }
+
+    if (snap.milkdrop.hasVisual)
+        SetMilkdropVisualState (snap.milkdrop.visual);
+    if (snap.milkdrop.hasWave)
+        SetMilkdropWaveState (snap.milkdrop.wave);
+
+    persistCurrentLayoutToProcessor();
+    workspace->showStatusToast (y2k::tr ("Reverted to previous setup"));
+    repaint();
+    return true;
+}
+
+void Y2KmeterAudioProcessorEditor::requestWorkshopWorkspacePreview (std::function<void (juce::Image)> onCaptured)
+{
+    if (! onCaptured)
+        return;
+
+    if (openGLContext.isAttached() && getWidth() >= 64 && getHeight() >= 64)
+    {
+        {
+            std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
+            workshopCaptureCallback_ = std::move (onCaptured);
+        }
+        workshopCapturePending_.store (true, std::memory_order_release);
+        openGLContext.triggerRepaint();
+        repaint();
+        return;
+    }
+
+    // Software fallback when OpenGL is not attached
+    juce::Image snap = createComponentSnapshot (getLocalBounds());
+    onCaptured (snap);
+}
+
+void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)
+{
+    const auto tab  = static_cast<y2k::workshop_ui::InitialTab> (juce::jlimit (0, 3, initialTab));
+    const auto kind = static_cast<y2k::preset::PresetKind> (juce::jlimit (0, 2, initialPublishKind));
+
+    if (workshopWindow_ != nullptr)
+    {
+        workshopWindow_->selectTab (tab, kind);
+        workshopWindow_->setVisible (true);
+        workshopWindow_->toFront (true);
+        return;
+    }
+
+    y2k::workshop_ui::WorkshopBrowserWindow::HostCallbacks cbs;
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safe (this);
+
+    cbs.captureCurrentPreset = [safe] (y2k::preset::PresetKind k, const juce::String& title, bool incStickers)
+    {
+        if (safe == nullptr)
+            return y2k::preset::PresetPackage {};
+        return safe->captureCurrentWorkshopPreset (k, title, incStickers);
+    };
+
+    cbs.getStickerCount = [safe]() -> int
+    {
+        if (safe == nullptr || safe->workspace == nullptr)
+            return 0;
+        return safe->workspace->getNumPerlerImages();
+    };
+
+    cbs.captureWorkspacePreview = [safe] (std::function<void (juce::Image)> onCap)
+    {
+        if (safe == nullptr)
+            return;
+        safe->requestWorkshopWorkspacePreview (std::move (onCap));
+    };
+
+    cbs.applyPresetPackage = [safe] (const y2k::preset::PresetPackage& pkg, juce::String& outErr) -> bool
+    {
+        if (safe == nullptr)
+        {
+            outErr = "Editor closed.";
+            return false;
+        }
+        return safe->applyWorkshopPresetPackage (pkg, outErr);
+    };
+
+    cbs.savePaletteToLibrary = [] (const y2k::preset::ThemeSnippet& theme,
+                                   const juce::String& fallbackName,
+                                   juce::String& outMsg) -> bool
+    {
+        y2kpal::ThemeSpec spec;
+        if (theme.shareCode.isEmpty() || ! y2kpal::ThemeSpec::fromShareCode (theme.shareCode.toStdString(), spec))
+        {
+            outMsg = y2k::tr ("Invalid palette code in Workshop item.");
+            return false;
+        }
+        const auto name = theme.themeName.trim().isNotEmpty() ? theme.themeName.trim() : fallbackName;
+        auto& lib = PinkXP::ThemeLibrary::instance();
+        lib.ensureLoadedFromLibraryFile();
+        if (! lib.saveTheme (name, spec))
+        {
+            outMsg = y2k::trf ("Library full (max {0}). Delete a theme first.",
+                               PinkXP::ThemeLibrary::kMaxUserThemes);
+            return false;
+        }
+        outMsg = y2k::trf ("Saved palette '{0}' to My Themes!", name);
+        return true;
+    };
+
+    cbs.canRevertPreApply = [safe]() -> bool
+    {
+        return safe != nullptr && safe->workshopPreApplySnapshot_.valid;
+    };
+
+    cbs.revertPreApply = [safe]() -> bool
+    {
+        return safe != nullptr && safe->revertWorkshopPreApplySnapshot();
+    };
+
+    cbs.onWindowClosed = [safe]()
+    {
+        juce::MessageManager::callAsync ([safe]()
+        {
+            if (safe != nullptr)
+                safe->workshopWindow_.reset();
+        });
+    };
+
+    const auto anchor = getScreenBounds();
+    workshopWindow_ = std::make_unique<y2k::workshop_ui::WorkshopBrowserWindow> (
+        anchor, std::move (cbs), tab, kind);
 }

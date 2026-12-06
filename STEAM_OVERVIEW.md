@@ -4,7 +4,7 @@
 > 通用架构、模块系统、分析链路、UI 框架等请见 [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md)，本文不重复。
 >
 > 适用范围：`3.0.6` 起。AppID `4972120` / Depot `4972121`。
-> 最后更新：2026-11-09（成就 16 → 7 收敛、Steam 渠道首次接入）。
+> 最后更新：2026-12-06（接入 Steam 创意工坊 `ISteamUGC`：整套方案 / 纯布局 / 纯配色脱敏打包与零重启热应用）。
 
 ---
 
@@ -34,8 +34,13 @@
 |---|---|---|
 | `source/steam/Y2KSteam.h` | 对外接口（`initialise / tick / unlock / isUnlocked / indicateProgress / restartRequested …`）+ 后端函数表声明。**不含任何 Steamworks 头** | 共享静态库 |
 | `source/steam/Y2KSteam.cpp` | 调度层：只持有 `Backend*` 并转发；无后端时全部走空实现 | 共享静态库 |
-| `source/steam/Y2KSteamSteamworks.cpp` | **全仓唯一** `#include <steam/steam_api.h>` 的地方；真实 Steamworks 调用；静态初始化阶段注册后端 | **只有 `Y2Kmeter_Standalone`**，且仅 `Y2K_STEAM_BUILD=ON` |
+| `source/steam/Y2KSteamSteamworks.cpp` | `#include <steam/steam_api.h>` 成就/初始化真实后端；静态初始化阶段注册并驱动 `Y2KWorkshop` 生命周期 | **只有 `Y2Kmeter_Standalone`**，且仅 `Y2K_STEAM_BUILD=ON` |
+| `source/steam/Y2KWorkshop.h/.cpp` | Steam 创意工坊门面层与运行期函数表（**不含任何 Steamworks / JUCE 头**，非 Steam / VST3 零符号） | 共享静态库 |
+| `source/steam/Y2KWorkshopSteamworks.cpp` | `ISteamUGC` 真实后端（查询/订阅/下载/发布/更新/投票/删除/Overlay 法律协议跳转） | **只有 `Y2Kmeter_Standalone`**，且仅 `Y2K_STEAM_BUILD=ON` |
+| `source/preset/Y2KPresetPackage.h/.cpp` | 跨平台便携预设包（`Full Setup` / `Layout` / `Palette` 脱敏打包、安全校验、跨分辨率 8px 缩放、800×450 预览卡渲染） | 共享静态库（零 Steam 依赖） |
+| `source/ui/WorkshopBrowserWindow.h/.cpp` | 4-Tab 创意工坊浏览器与发布器（`Explore` / `Subscribed` / `My Published` / `+ Publish`，跟随全主题 + 6 皮肤 + EN/ZH，禁 D2D） | 共享静态库（仅 Steam Standalone 显示入口） |
 | `source/steam/Y2KAchievements.h/.cpp` | 成就触发逻辑 + 跨会话累计值持久化（7 条） | 共享静态库 |
+| `tests/workshop_test.cpp` | CTest 自动化单测（脱敏/安全路径/跨分辨率缩放/预览卡 < 1MB / Mock UGC 后端隔离） | `Y2Kmeter_workshop_test` |
 | `cmake/steam_appid.txt` | 开发期用 AppID（内容 `4972120`），POST_BUILD 拷到构建产物目录 | 不进任何 target |
 | `build_steam.ps1` | configure → build → 打包 → 自检 → 写 `manifest.json` | 工具脚本 |
 | `CMakeLists.txt` 末尾 `if (Y2K_STEAM_BUILD)` 段 | SDK 校验、ASCII 暂存、宏、链接、DLL/appid 拷贝 | — |
@@ -376,16 +381,18 @@ steam backend=1 ready=1
 - [ ] 版本号（`CMakeLists.txt` 的 `project(Y2Kmeter VERSION …)`）已更新
 - [ ] Steamworks 管理页面里的「仅为开发人员启用云支持」已**取消**并发布
 - [ ] Steamworks 管理页面的成就图标 / 名称 / 描述齐全，且与 `ids` 完全一致
-- [ ] 商店页「Steam 成就」「云存档」复选框在功能可测后再勾
+- [ ] 创意工坊（`partner.steamgames.com/apps/workshop/4972120`）：已勾选「立即可用内容」+「为文件传输启用 ISteamUGC」（不占 Auto-Cloud 配额）、上传 `948×203` 品牌横幅、配置标签并上传至少 1 个公开示例预设后切为「所有人可见」
+- [ ] 商店页「Steam 成就」「云存档」「Steam 创意工坊」复选框在功能可测后再勾
 
 ---
 
 ## 10. 相关文件索引
 
 - 构建与打包：`CMakeLists.txt`（末尾 Steamworks 段）、`CMakePresets.json`、`build_steam.ps1`、`cmake/steam_appid.txt`
-- Steam 封装：`source/steam/Y2KSteam.h`、`Y2KSteam.cpp`、`Y2KSteamSteamworks.cpp`
+- Steam 封装：`source/steam/Y2KSteam.h`、`Y2KSteam.cpp`、`Y2KSteamSteamworks.cpp`、`Y2KWorkshop.h`、`Y2KWorkshop.cpp`、`Y2KWorkshopSteamworks.cpp`
+- 创意工坊与预设包：`source/preset/Y2KPresetPackage.h/.cpp`、`source/ui/WorkshopBrowserWindow.h/.cpp`、`tests/workshop_test.cpp`
 - 成就逻辑：`source/steam/Y2KAchievements.h`、`Y2KAchievements.cpp`
 - 接入点：`source/standalone/Y2KStandaloneApp.cpp`（初始化 / 心跳 / 退出 / `audioSetup` 对账）、
-  `PluginEditor.cpp`（标题点击、1 Hz 心跳、预设采样）、`source/analysis/AnalyserHub.cpp`（响度判定）、
+  `PluginEditor.cpp`（标题点击、1 Hz 心跳、预设采样、创意工坊热应用 / GL 单帧预览抓取 / 一键还原）、`source/ui/ModuleWorkspace.cpp`（工具栏 `Workshop` 按钮）、`source/ui/palette/PalettePanel.cpp`（调色台 `Workshop` 快捷入口）、`source/analysis/AnalyserHub.cpp`（响度判定）、
   `source/analysis/AudioRecorder.cpp`、`source/ui/palette/ThemeLibrary.cpp`
 - 通用架构：`PROJECT_OVERVIEW.md`

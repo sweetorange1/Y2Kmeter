@@ -11,6 +11,7 @@
 // ==========================================================
 
 #include "Y2KSteam.h"
+#include "Y2KWorkshop.h"
 
 #if Y2K_STEAM
 
@@ -47,6 +48,7 @@ namespace
             return false;
 
         g_ready.store (true, std::memory_order_release);
+        workshop::detail::notifySteamInitialised();
 
         // 不需要（也不能）再调 ISteamUserStats::RequestCurrentStats()：
         //   SDK v1.58 起该接口已删除（v1.65 的 isteamuserstats.h 里只剩注释），
@@ -62,6 +64,7 @@ namespace
         if (! g_ready.exchange (false, std::memory_order_acq_rel))
             return;
 
+        workshop::detail::notifySteamShutdown();
         SteamAPI_Shutdown();
     }
 

@@ -515,7 +515,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.5.8\r\n")
+                                  "User-Agent: Y2Kmeter/3.6.0\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -591,7 +591,7 @@ namespace
         juce::URL url (encodeUrlSpaces (urlStr));
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.5.8\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.0\r\n")
                .withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (6);
 
@@ -842,7 +842,7 @@ namespace
         if (urlStr.isEmpty() || (isCancelled && isCancelled()))
             return false;
 
-        juce::String headers = "User-Agent: Y2Kmeter/3.5.8\r\nAccept-Encoding: identity\r\n";
+        juce::String headers = "User-Agent: Y2Kmeter/3.6.0\r\nAccept-Encoding: identity\r\n";
         if (rangeHeader.isNotEmpty())
             headers << "Range: " << rangeHeader << "\r\n";
 
@@ -1259,7 +1259,7 @@ namespace
                 partFile.deleteFile();
             }
 
-            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.5.8\r\nAccept-Encoding: identity\r\n";
+            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.0\r\nAccept-Encoding: identity\r\n";
             if (tryingResume)
                 extraHeaders << "Range: bytes=" << juce::String (bytesWritten) << "-\r\n";
 

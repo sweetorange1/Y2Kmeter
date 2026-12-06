@@ -116,7 +116,7 @@ namespace
 
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (urlStr), false);
         stream->withConnectionTimeout (kMediaHttpTimeoutMs)
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.5.8\r\nAccept: application/json, */*\r\n");
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.0\r\nAccept: application/json, */*\r\n");
 
         ScopedStreamReg guard (reg, stream);
         if (! stream->connect (nullptr))

@@ -6,6 +6,7 @@
 #include "BinaryData.h"
 #include "projectM-4/types.h"  // projectm_handle
 #include "source/ui/VBlankPacer.h"
+#include "source/preset/Y2KPresetPackage.h"
 #include <memory>
 #include <thread>
 
@@ -21,6 +22,7 @@ class Y2KTooltipWindow;  // 悬停提示窗口（完整定义在 source/ui/Hover
 namespace y2ktoy { class GlToyRenderer; }
 namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
+namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -1300,6 +1302,16 @@ private:
     juce::Component::SafePointer<juce::Component> topLevelUndoKeyHost_;
     void syncTopLevelUndoKeyListener();
 
+    // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
+    std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
+    y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
+    std::atomic<bool>                                        workshopCapturePending_ { false };
+    std::mutex                                               workshopCaptureMutex_;
+    std::function<void (juce::Image)>                        workshopCaptureCallback_;
+    y2k::preset::ThemeSnippet                                captureCurrentThemeSnippet() const;
+    void                                                     applyThemeSnippet (const y2k::preset::ThemeSnippet& theme);
+    void                                                     capturePreApplySnapshotIfEmpty();
+
     // 布局预设切换等改变主窗口尺寸的撤回事务：一并捕获与还原窗口几何/全屏/约束
     juce::ValueTree captureHostWindowState();
     void            restoreHostWindowState (const juce::ValueTree& state);
@@ -1314,6 +1326,15 @@ private:
                         uint64_t gen,
                         int triesLeft);
    #endif
+
+    // ---- Steam Workshop 浏览器与热应用 ----
+    void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
+    y2k::preset::PresetPackage captureCurrentWorkshopPreset (y2k::preset::PresetKind kind,
+                                                             const juce::String& title,
+                                                             bool includeStickers);
+    bool applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg, juce::String& outError);
+    bool revertWorkshopPreApplySnapshot();
+    void requestWorkshopWorkspacePreview (std::function<void (juce::Image)> onCaptured);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Y2KmeterAudioProcessorEditor)
 };

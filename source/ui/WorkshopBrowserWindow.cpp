@@ -1,0 +1,2366 @@
+// ============================================================================
+// WorkshopBrowserWindow.cpp
+//   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
+// ============================================================================
+#include "source/ui/WorkshopBrowserWindow.h"
+
+#include "source/i18n/Localisation.h"
+#include "source/ui/HoverHelp.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/SkinCraft.h"
+
+#include <atomic>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace y2k::workshop_ui
+{
+
+namespace
+{
+    constexpr int kTitleBarH   = 26;
+    constexpr int kCardGap     = 10;
+    constexpr int kCardW       = 256;
+    constexpr int kCardH       = 222;
+    constexpr int kPageSize    = 50; // Steam ISteamUGC fixed page size
+
+    const char* const kDiscoveryTags[] = {
+        "Mixing & Mastering",
+        "Streaming & OBS",
+        "Desktop Companion",
+        "Music Visuals",
+        "Minimal",
+        "Fullscreen",
+        "Stick Bar",
+        "Dark",
+        "Light"
+    };
+    constexpr int kNumDiscoveryTags = (int) (sizeof (kDiscoveryTags) / sizeof (kDiscoveryTags[0]));
+
+    void openSteamUrlWithFallback (const std::string& url, bool tryOverlay)
+    {
+        if (url.empty())
+            return;
+
+        if (tryOverlay)
+        {
+            if (url == y2k::steam::workshop::getWorkshopHubWebUrl()
+                && y2k::steam::workshop::openWorkshopHubInSteamOverlay())
+                return;
+            if (url == y2k::steam::workshop::getLegalAgreementWebUrl()
+                && y2k::steam::workshop::openLegalAgreementInSteamOverlay())
+                return;
+        }
+        juce::URL (juce::String::fromUTF8 (url.c_str())).launchInDefaultBrowser();
+    }
+
+    void openItemUrlWithFallback (y2k::steam::workshop::ItemId id)
+    {
+        if (id == 0)
+            return;
+        if (y2k::steam::workshop::openItemInSteamOverlay (id))
+            return;
+        const auto url = y2k::steam::workshop::getItemWebUrl (id);
+        juce::URL (juce::String::fromUTF8 (url.c_str())).launchInDefaultBrowser();
+    }
+
+    juce::File getWorkshopCacheRoot()
+    {
+        auto root = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                        .getChildFile ("Y2Kmeter")
+                        .getChildFile ("workshop_cache");
+        root.createDirectory();
+        return root;
+    }
+
+    juce::File getThumbCacheFile (y2k::steam::workshop::ItemId id)
+    {
+        auto dir = getWorkshopCacheRoot().getChildFile ("thumbs");
+        dir.createDirectory();
+        return dir.getChildFile (juce::String ((juce::uint64) id) + ".img");
+    }
+
+    juce::String detectKindBadge (const y2k::steam::workshop::ItemInfo& item)
+    {
+        for (const auto& t : item.tags)
+        {
+            const auto s = juce::String::fromUTF8 (t.c_str()).trim().toLowerCase();
+            if (s == "palette")    return "PALETTE";
+            if (s == "layout")     return "LAYOUT";
+            if (s == "full setup") return "FULL SETUP";
+        }
+        if (! item.metadata.empty())
+        {
+            const auto parsed = juce::JSON::parse (juce::String::fromUTF8 (item.metadata.c_str()));
+            if (auto* obj = parsed.getDynamicObject())
+                return y2k::preset::presetKindToTag (
+                           y2k::preset::presetKindFromSlug (obj->getProperty ("kind").toString()))
+                    .toUpperCase();
+        }
+        return "PRESET";
+    }
+
+    bool itemHasPalette (const y2k::steam::workshop::ItemInfo& item)
+    {
+        const auto badge = detectKindBadge (item);
+        return badge == "PALETTE" || badge == "FULL SETUP";
+    }
+
+    // Minimal TextEditor LookAndFeel: blocks PinkXP ASCII bitmap font override
+    // so CJK + Latin editing inside JUCE 8 DirectWrite TextEditor never garbles.
+    class WorkshopEditorLookAndFeel final : public juce::LookAndFeel_V4
+    {
+    public:
+        juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return nullptr; }
+
+        void fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
+        {
+            g.setColour (ed.findColour (juce::TextEditor::backgroundColourId));
+            g.fillRect (0, 0, w, h);
+        }
+
+        void drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed) override
+        {
+            const bool focused = ed.hasKeyboardFocus (true);
+            const auto col = ed.findColour (focused ? juce::TextEditor::focusedOutlineColourId
+                                                    : juce::TextEditor::outlineColourId);
+            g.setColour (col);
+            const int bw = focused ? 2 : 1;
+            g.fillRect (0, 0, w, bw);
+            g.fillRect (0, h - bw, w, bw);
+            g.fillRect (0, 0, bw, h);
+            g.fillRect (w - bw, 0, bw, h);
+        }
+    };
+
+    void styleThemedEditor (juce::TextEditor& ed, const juce::String& placeholderEn, float fontPt = 13.0f)
+    {
+        const auto bg = PinkXP::content;
+        const auto fg = PinkXP::readableInkOn (bg);
+        const auto& tokens = PinkXP::getSkinTokens();
+        const auto outline = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
+                              || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                 ? PinkXP::skinHairlineOn (bg, 0.28f)
+                             : (tokens.frameStyle == PinkXP::FrameStyle::neonTube
+                                || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                                 ? PinkXP::sel.withAlpha (0.65f)
+                                 : PinkXP::dark;
+
+        ed.setColour (juce::TextEditor::backgroundColourId, bg);
+        ed.setColour (juce::TextEditor::textColourId, fg);
+        ed.setColour (juce::CaretComponent::caretColourId, fg);
+        ed.setColour (juce::TextEditor::outlineColourId, outline);
+        ed.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+        ed.setColour (juce::TextEditor::highlightColourId, PinkXP::sel.withAlpha (0.45f));
+        ed.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::readableInkOn (PinkXP::sel));
+
+        const auto f = PinkXP::getNoteFont (fontPt);
+        ed.setFont (f);
+        ed.applyFontToAllText (f, true);
+        ed.applyColourToAllText (fg, true);
+        ed.setTextToShowWhenEmpty (y2k::tr (placeholderEn), fg.withAlpha (0.45f));
+    }
+
+    class ThemedResizeCorner final : public juce::ResizableCornerComponent
+    {
+    public:
+        using juce::ResizableCornerComponent::ResizableCornerComponent;
+
+        void paint (juce::Graphics& g) override
+        {
+            const int w = getWidth();
+            const int h = getHeight();
+            const auto lineDark = PinkXP::skinHairlineOn (PinkXP::face, 0.55f);
+            const auto lineLite = PinkXP::hl.withAlpha (0.55f);
+            for (int off = 3; off <= 11; off += 4)
+            {
+                g.setColour (lineDark);
+                g.drawLine ((float) (w - off), (float) h, (float) w, (float) (h - off), 1.0f);
+                g.setColour (lineLite);
+                g.drawLine ((float) (w - off + 1), (float) h, (float) w, (float) (h - off + 1), 1.0f);
+            }
+        }
+    };
+
+    // ========================================================================
+    // WorkshopCardGrid: scrollable 16:9 card grid for Explore / Subscribed / Mine
+    // ========================================================================
+    class WorkshopCardGrid final : public juce::Component,
+                                   public juce::SettableTooltipClient
+    {
+    public:
+        enum class Mode { explore, subscribed, myPublished };
+
+        std::function<void (const y2k::steam::workshop::ItemInfo&)> onPrimaryAction;
+        std::function<void (const y2k::steam::workshop::ItemInfo&)> onSecondaryAction;
+        std::function<void (const y2k::steam::workshop::ItemInfo&)> onSteamLinkClicked;
+        std::function<void (const y2k::steam::workshop::ItemInfo&)> onVoteUpClicked;
+
+        void setMode (Mode m)
+        {
+            mode_ = m;
+            pendingDeleteConfirmId_ = 0;
+            repaint();
+        }
+
+        void setEmptyMessage (const juce::String& msg)
+        {
+            emptyMsg_ = msg;
+            repaint();
+        }
+
+        void setItems (std::vector<y2k::steam::workshop::ItemInfo> items)
+        {
+            items_ = std::move (items);
+            hoverIndex_ = -1;
+            hoverBtn_   = HitBtn::none;
+            pendingDeleteConfirmId_ = 0;
+            const int vw = (getParentComponent() != nullptr && getParentComponent()->getWidth() > 0)
+                               ? getParentComponent()->getWidth()
+                               : (getWidth() > 0 ? getWidth() : 860);
+            const int vh = (getParentComponent() != nullptr && getParentComponent()->getHeight() > 0)
+                               ? getParentComponent()->getHeight()
+                               : 260;
+            updateGridSize (vw, vh);
+            repaint();
+        }
+
+        void refreshLocalStates()
+        {
+            for (auto& it : items_)
+                it.local = y2k::steam::workshop::getLocalItemState (it.id);
+            repaint();
+        }
+
+        void setThumbnail (y2k::steam::workshop::ItemId id, const juce::Image& img)
+        {
+            if (img.isValid())
+                thumbs_[id] = img;
+            repaint();
+        }
+
+        bool hasThumbnail (y2k::steam::workshop::ItemId id) const
+        {
+            auto it = thumbs_.find (id);
+            return it != thumbs_.end() && it->second.isValid();
+        }
+
+        void setPendingApplyId (y2k::steam::workshop::ItemId id)
+        {
+            pendingAutoApplyId_ = id;
+            repaint();
+        }
+
+        void updateGridSize (int viewportWidth, int viewportHeight = 260)
+        {
+            const int availW = juce::jmax (kCardW + kCardGap * 2, viewportWidth);
+            cols_ = juce::jmax (1, (availW - kCardGap) / (kCardW + kCardGap));
+            const int rows = ((int) items_.size() + cols_ - 1) / cols_;
+            const int totalH = juce::jmax (juce::jmax (220, viewportHeight), rows * (kCardH + kCardGap) + kCardGap);
+            setSize (availW, totalH);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (PinkXP::content);
+            const auto contentInk = PinkXP::readableInkOn (PinkXP::content);
+
+            if (items_.empty())
+            {
+                g.setColour (contentInk.withAlpha (0.68f));
+                g.setFont (PinkXP::getNoteFont (13.5f));
+                g.drawFittedText (emptyMsg_, getLocalBounds().reduced (28),
+                                  juce::Justification::centred, 4, 0.9f);
+                return;
+            }
+
+            const int cardW = juce::jmax (210, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            const auto titleFont = PinkXP::getNoteFont (12.5f);
+            const auto metaFont  = PinkXP::getNoteFont (10.5f);
+            const auto badgeFont = PinkXP::getNoteFont (9.5f);
+            const auto cardInk   = PinkXP::readableInkOn (PinkXP::btnFace);
+
+            for (int i = 0; i < (int) items_.size(); ++i)
+            {
+                const auto card = cardRectFor (i, cardW);
+                if (! g.getClipBounds().intersects (card))
+                    continue;
+
+                const auto& item   = items_[(size_t) i];
+                const bool hovered = (i == hoverIndex_);
+                const auto fill = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.12f)
+                                          : PinkXP::btnFace;
+                PinkXP::drawRaised (g, card, fill);
+
+                if (hovered)
+                {
+                    g.setColour (PinkXP::sel);
+                    g.drawRect (card, 2);
+                }
+
+                // 16:9 thumbnail box
+                const auto thumbRect = card.reduced (6).removeFromTop ((cardW - 12) * 9 / 16);
+                g.setColour (PinkXP::desktop.darker (0.25f));
+                g.fillRect (thumbRect);
+
+                auto thumbIt = thumbs_.find (item.id);
+                if (thumbIt != thumbs_.end() && thumbIt->second.isValid())
+                {
+                    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                    g.drawImageWithin (thumbIt->second,
+                                       thumbRect.getX(), thumbRect.getY(),
+                                       thumbRect.getWidth(), thumbRect.getHeight(),
+                                       juce::RectanglePlacement::centred);
+                }
+                else
+                {
+                    g.setColour (PinkXP::readableInkOn (PinkXP::desktop.darker (0.25f)).withAlpha (0.55f));
+                    g.setFont (metaFont);
+                    g.drawText (y2k::tr ("Loading preview..."), thumbRect,
+                                juce::Justification::centred, false);
+                }
+
+                g.setColour (PinkXP::dark);
+                g.drawRect (thumbRect, 1);
+
+                // Top-left type badge
+                const auto kindText = y2k::tr (detectKindBadge (item));
+                const int kindW = juce::jlimit (46, thumbRect.getWidth() / 2,
+                                                (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, kindText)) + 12);
+                const juce::Rectangle<int> kindBadge (thumbRect.getX() + 4, thumbRect.getY() + 4, kindW, 17);
+                g.setColour (PinkXP::sel);
+                g.fillRect (kindBadge);
+                g.setColour (PinkXP::dark);
+                g.drawRect (kindBadge, 1);
+                g.setColour (PinkXP::readableInkOn (PinkXP::sel));
+                g.setFont (badgeFont);
+                g.drawText (kindText, kindBadge, juce::Justification::centred, false);
+
+                // Top-right state badge (INSTALLED / DOWNLOADING / SUBSCRIBED)
+                juce::String stateText;
+                juce::Colour stateBg = PinkXP::ok;
+                if (item.local.downloading || item.id == pendingAutoApplyId_)
+                {
+                    int pct = 0;
+                    if (item.local.bytesTotal > 0)
+                        pct = (int) juce::jlimit<uint64_t> (0, 100, item.local.bytesDownloaded * 100 / item.local.bytesTotal);
+                    stateText = pct > 0 ? (juce::String (pct) + "%") : y2k::tr ("DL...");
+                    stateBg   = PinkXP::accent2;
+                }
+                else if (item.local.installed)
+                {
+                    stateText = y2k::tr ("READY");
+                    stateBg   = PinkXP::ok;
+                }
+                else if (item.local.subscribed)
+                {
+                    stateText = y2k::tr ("SUB");
+                    stateBg   = PinkXP::warn;
+                }
+
+                if (stateText.isNotEmpty())
+                {
+                    const int stW = juce::jlimit (38, 84,
+                                                  (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, stateText)) + 10);
+                    const juce::Rectangle<int> stBadge (thumbRect.getRight() - stW - 4, thumbRect.getY() + 4, stW, 17);
+                    g.setColour (stateBg);
+                    g.fillRect (stBadge);
+                    g.setColour (PinkXP::dark);
+                    g.drawRect (stBadge, 1);
+                    g.setColour (PinkXP::readableInkOn (stateBg));
+                    g.setFont (badgeFont);
+                    g.drawText (stateText, stBadge, juce::Justification::centred, false);
+                }
+
+                // Title & meta rows
+                auto infoArea = card.reduced (6);
+                infoArea.removeFromTop (thumbRect.getHeight() + 4);
+
+                const auto titleStr = item.title.empty()
+                                          ? ("#" + juce::String ((juce::uint64) item.id))
+                                          : juce::String::fromUTF8 (item.title.c_str());
+                g.setColour (cardInk);
+                g.setFont (titleFont.boldened());
+                g.drawText (titleStr, infoArea.removeFromTop (18), juce::Justification::centredLeft, true);
+
+                juce::String metaLine;
+                if (! item.authorName.empty())
+                    metaLine << juce::String::fromUTF8 (item.authorName.c_str());
+                if (item.votesUp > 0 || item.subscriptions > 0)
+                {
+                    if (metaLine.isNotEmpty()) metaLine << "  ";
+                    metaLine << "+" << (int) item.votesUp << "  DL:" << (juce::int64) item.subscriptions;
+                }
+                if (metaLine.isEmpty())
+                    metaLine = "ID: " + juce::String ((juce::uint64) item.id);
+
+                g.setColour (cardInk.withAlpha (0.72f));
+                g.setFont (metaFont);
+                g.drawText (metaLine, infoArea.removeFromTop (16), juce::Justification::centredLeft, true);
+
+                // Action buttons row at bottom
+                const auto btnRow = card.reduced (6).removeFromBottom (22);
+                ButtonRects rects = computeButtons (btnRow, item);
+
+                auto drawMiniBtn = [&] (juce::Rectangle<int> r, const juce::String& label,
+                                        HitBtn kind, bool primary, bool dangerStyle = false)
+                {
+                    if (r.isEmpty())
+                        return;
+                    const bool isHov = hovered && (hoverBtn_ == kind);
+                    juce::Colour bg = primary ? PinkXP::sel : PinkXP::face;
+                    if (dangerStyle) bg = PinkXP::danger;
+                    if (isHov) bg = bg.brighter (0.14f);
+                    PinkXP::drawRaised (g, r, bg);
+                    g.setColour (PinkXP::readableInkOn (bg));
+                    g.setFont (badgeFont.boldened());
+                    g.drawText (label, r, juce::Justification::centred, true);
+                };
+
+                // Primary button label
+                juce::String primaryLbl;
+                if (mode_ == Mode::myPublished)
+                    primaryLbl = y2k::tr ("Update");
+                else if (item.local.installed)
+                    primaryLbl = y2k::tr ("Apply");
+                else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                    primaryLbl = y2k::tr ("Downloading...");
+                else if (item.local.subscribed)
+                    primaryLbl = y2k::tr ("Download");
+                else
+                    primaryLbl = y2k::tr ("Sub & Apply");
+
+                drawMiniBtn (rects.primary, primaryLbl, HitBtn::primary, true);
+
+                // Secondary button
+                if (! rects.secondary.isEmpty())
+                {
+                    juce::String secLbl;
+                    bool isDanger = false;
+                    if (mode_ == Mode::myPublished)
+                    {
+                        isDanger = (pendingDeleteConfirmId_ == item.id);
+                        secLbl   = isDanger ? y2k::tr ("Confirm?") : y2k::tr ("Delete");
+                    }
+                    else if (mode_ == Mode::subscribed)
+                    {
+                        secLbl = y2k::tr ("Unsub");
+                    }
+                    else
+                    {
+                        secLbl = itemHasPalette (item) ? y2k::tr ("+Theme") : y2k::tr ("+1");
+                    }
+                    drawMiniBtn (rects.secondary, secLbl, HitBtn::secondary, false, isDanger);
+                }
+
+                // Steam web / overlay button
+                drawMiniBtn (rects.steam, "Steam", HitBtn::steam, false);
+            }
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override { updateHover (e.getPosition()); }
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hoverIndex_ != -1 || hoverBtn_ != HitBtn::none)
+            {
+                hoverIndex_ = -1;
+                hoverBtn_   = HitBtn::none;
+                repaint();
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            updateHover (e.getPosition());
+            if (hoverIndex_ < 0 || hoverIndex_ >= (int) items_.size())
+                return;
+
+            const auto item = items_[(size_t) hoverIndex_];
+            if (hoverBtn_ == HitBtn::steam)
+            {
+                if (onSteamLinkClicked) onSteamLinkClicked (item);
+                return;
+            }
+            if (hoverBtn_ == HitBtn::secondary)
+            {
+                if (mode_ == Mode::myPublished)
+                {
+                    if (pendingDeleteConfirmId_ != item.id)
+                    {
+                        pendingDeleteConfirmId_ = item.id;
+                        repaint();
+                        return;
+                    }
+                    pendingDeleteConfirmId_ = 0;
+                    if (onSecondaryAction) onSecondaryAction (item);
+                    return;
+                }
+                if (mode_ == Mode::explore && ! itemHasPalette (item))
+                {
+                    if (onVoteUpClicked) onVoteUpClicked (item);
+                    return;
+                }
+                if (onSecondaryAction) onSecondaryAction (item);
+                return;
+            }
+
+            // Clicking primary button or card body triggers primary action
+            if (onPrimaryAction)
+                onPrimaryAction (item);
+        }
+
+    private:
+        enum class HitBtn { none, primary, secondary, steam };
+
+        struct ButtonRects
+        {
+            juce::Rectangle<int> primary;
+            juce::Rectangle<int> secondary;
+            juce::Rectangle<int> steam;
+        };
+
+        juce::Rectangle<int> cardRectFor (int index, int cardW) const
+        {
+            const int col = index % cols_;
+            const int row = index / cols_;
+            return { kCardGap + col * (cardW + kCardGap),
+                     kCardGap + row * (kCardH + kCardGap),
+                     cardW, kCardH };
+        }
+
+        ButtonRects computeButtons (juce::Rectangle<int> row, const y2k::steam::workshop::ItemInfo&) const
+        {
+            ButtonRects r;
+            r.steam = row.removeFromRight (44);
+            row.removeFromRight (4);
+            r.secondary = row.removeFromRight (58);
+            row.removeFromRight (4);
+            r.primary = row;
+            return r;
+        }
+
+        void updateHover (juce::Point<int> p)
+        {
+            const int cardW = juce::jmax (210, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
+            int newIdx = -1;
+            HitBtn newBtn = HitBtn::none;
+
+            for (int i = 0; i < (int) items_.size(); ++i)
+            {
+                const auto card = cardRectFor (i, cardW);
+                if (card.contains (p))
+                {
+                    newIdx = i;
+                    const auto rects = computeButtons (card.reduced (6).removeFromBottom (22),
+                                                       items_[(size_t) i]);
+                    if (rects.steam.contains (p))          newBtn = HitBtn::steam;
+                    else if (rects.secondary.contains (p)) newBtn = HitBtn::secondary;
+                    else if (rects.primary.contains (p))   newBtn = HitBtn::primary;
+                    break;
+                }
+            }
+
+            if (newIdx != hoverIndex_ || newBtn != hoverBtn_)
+            {
+                hoverIndex_ = newIdx;
+                hoverBtn_   = newBtn;
+                setMouseCursor (newIdx >= 0 ? juce::MouseCursor::PointingHandCursor
+                                            : juce::MouseCursor::NormalCursor);
+                repaint();
+            }
+        }
+
+        Mode mode_ = Mode::explore;
+        int  cols_ = 3;
+        int  hoverIndex_ = -1;
+        HitBtn hoverBtn_ = HitBtn::none;
+        y2k::steam::workshop::ItemId pendingDeleteConfirmId_ = 0;
+        y2k::steam::workshop::ItemId pendingAutoApplyId_     = 0;
+        juce::String emptyMsg_;
+        std::vector<y2k::steam::workshop::ItemInfo> items_;
+        std::unordered_map<y2k::steam::workshop::ItemId, juce::Image> thumbs_;
+    };
+
+    // Simple 16:9 preview image display panel for the Publish tab
+    class PublishPreviewPanel final : public juce::Component
+    {
+    public:
+        void setImage (const juce::Image& img)
+        {
+            image_ = img;
+            repaint();
+        }
+
+        const juce::Image& getImage() const noexcept { return image_; }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds();
+            PinkXP::drawSunken (g, r, PinkXP::desktop.darker (0.2f));
+            auto inner = r.reduced (3);
+            if (image_.isValid())
+            {
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.drawImageWithin (image_, inner.getX(), inner.getY(),
+                                   inner.getWidth(), inner.getHeight(),
+                                   juce::RectanglePlacement::centred);
+            }
+            else
+            {
+                g.setColour (PinkXP::readableInkOn (PinkXP::desktop.darker (0.2f)).withAlpha (0.65f));
+                g.setFont (PinkXP::getNoteFont (12.0f));
+                g.drawText (y2k::tr ("Generating 16:9 preview..."), inner,
+                            juce::Justification::centred, false);
+            }
+        }
+
+    private:
+        juce::Image image_;
+    };
+
+    // Background preview thumbnail downloader job (fast-abort on window close)
+    class ThumbFetchJob final : public juce::ThreadPoolJob
+    {
+    public:
+        ThumbFetchJob (y2k::steam::workshop::ItemId id,
+                       juce::String url,
+                       std::shared_ptr<std::atomic<bool>> alive,
+                       std::function<void (y2k::steam::workshop::ItemId, juce::Image)> onDone)
+            : juce::ThreadPoolJob ("WorkshopThumb"),
+              id_ (id), url_ (std::move (url)), alive_ (std::move (alive)), onDone_ (std::move (onDone))
+        {}
+
+        JobStatus runJob() override
+        {
+            if (shouldExit() || ! alive_->load (std::memory_order_acquire))
+                return jobHasFinished;
+
+            juce::Image loaded;
+            const auto cacheFile = getThumbCacheFile (id_);
+            if (cacheFile.existsAsFile() && cacheFile.getSize() > 16
+                && cacheFile.getSize() <= 2 * 1024 * 1024)
+            {
+                loaded = juce::ImageFileFormat::loadFrom (cacheFile);
+            }
+
+            if (! loaded.isValid() && url_.startsWithIgnoreCase ("http"))
+            {
+                auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                .withConnectionTimeoutMs (6000)
+                                .withNumRedirectsToFollow (3);
+                if (auto stream = juce::URL (url_).createInputStream (opts))
+                {
+                    if (! shouldExit() && alive_->load (std::memory_order_acquire))
+                    {
+                        juce::MemoryBlock mb;
+                        stream->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
+                        if (mb.getSize() > 16)
+                        {
+                            loaded = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
+                            if (loaded.isValid())
+                                cacheFile.replaceWithData (mb.getData(), mb.getSize());
+                        }
+                    }
+                }
+            }
+
+            if (loaded.isValid() && ! shouldExit() && alive_->load (std::memory_order_acquire))
+            {
+                // Normalize to software image so it is 100% safe across any graphics context
+                auto fitted = y2k::preset::fitImageToWorkshopPreview (loaded, 320, 180);
+                auto cb     = onDone_;
+                auto alive  = alive_;
+                const auto itemId = id_;
+                juce::MessageManager::callAsync ([alive, cb, itemId, fitted]()
+                {
+                    if (alive->load (std::memory_order_acquire) && cb)
+                        cb (itemId, fitted);
+                });
+            }
+            return jobHasFinished;
+        }
+
+    private:
+        y2k::steam::workshop::ItemId       id_;
+        juce::String                       url_;
+        std::shared_ptr<std::atomic<bool>> alive_;
+        std::function<void (y2k::steam::workshop::ItemId, juce::Image)> onDone_;
+    };
+} // namespace
+
+// ============================================================================
+// WorkshopBrowserWindow::Content
+// ============================================================================
+class WorkshopBrowserWindow::Content final : public juce::Component,
+                                             private juce::Timer
+{
+public:
+    Content (WorkshopBrowserWindow& ownerWin,
+             HostCallbacks& cbs,
+             InitialTab initialTab,
+             y2k::preset::PresetKind initialPublishKind)
+        : owner_ (ownerWin),
+          callbacks_ (cbs),
+          publishKind_ (initialPublishKind)
+    {
+        setLookAndFeel (&getPinkXPLookAndFeel());
+
+        // Top action buttons (Revert / Steam Hub)
+        revertBtn_.setButtonText ("Revert");
+        revertBtn_.setTooltip (y2k::help::make ("Revert",
+            "Restore your workspace and theme to how they were before applying a Workshop preset."));
+        revertBtn_.onClick = [this]() { performRevert(); };
+        addAndMakeVisible (revertBtn_);
+
+        openHubBtn_.setButtonText ("Steam Hub");
+        openHubBtn_.setTooltip (y2k::help::make ("Open Steam Workshop",
+            "Open the Y2K Meter Steam Workshop page in Steam Overlay or your browser."));
+        openHubBtn_.onClick = []()
+        {
+            openSteamUrlWithFallback (y2k::steam::workshop::getWorkshopHubWebUrl(), true);
+        };
+        addAndMakeVisible (openHubBtn_);
+
+        // 4 Navigation tabs
+        auto setupTab = [this] (juce::TextButton& btn, const char* label, InitialTab tab)
+        {
+            btn.setButtonText (label);
+            btn.setClickingTogglesState (false);
+            btn.onClick = [this, tab]() { switchTab (tab); };
+            addAndMakeVisible (btn);
+        };
+        setupTab (tabExploreBtn_,     "Explore",      InitialTab::explore);
+        setupTab (tabSubscribedBtn_,  "Subscribed",   InitialTab::subscribed);
+        setupTab (tabMyPublishedBtn_, "My Published", InitialTab::myPublished);
+        setupTab (tabPublishBtn_,     "+ Publish",    InitialTab::publish);
+
+        // Explore filter bar
+        auto setupFilter = [this] (juce::TextButton& btn, const char* label, int idx)
+        {
+            btn.setButtonText (label);
+            btn.onClick = [this, idx]()
+            {
+                exploreKindFilter_ = idx;
+                explorePage_       = 1;
+                updateTabHighlights();
+                fetchExplorePage();
+            };
+            addAndMakeVisible (btn);
+        };
+        setupFilter (filterAllBtn_,     "All",        0);
+        setupFilter (filterFullBtn_,    "Full Setup", 1);
+        setupFilter (filterLayoutBtn_,  "Layout",     2);
+        setupFilter (filterPaletteBtn_, "Palette",    3);
+
+        sortBox_.setLookAndFeel (&getPinkXPLookAndFeel());
+        sortBox_.addItem (y2k::tr ("Popular"),          1);
+        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
+        sortBox_.addItem (y2k::tr ("Newest"),           3);
+        sortBox_.addItem (y2k::tr ("Recently Updated"), 4);
+        sortBox_.setSelectedId (1, juce::dontSendNotification);
+        sortBox_.onChange = [this]()
+        {
+            explorePage_ = 1;
+            fetchExplorePage();
+        };
+        addAndMakeVisible (sortBox_);
+
+        searchEditor_.setLookAndFeel (&editorLnf_);
+        searchEditor_.setMultiLine (false);
+        searchEditor_.onReturnKey = [this]() { explorePage_ = 1; fetchExplorePage(); };
+        addAndMakeVisible (searchEditor_);
+
+        searchBtn_.setButtonText ("Search");
+        searchBtn_.onClick = [this]() { explorePage_ = 1; fetchExplorePage(); };
+        addAndMakeVisible (searchBtn_);
+
+        refreshBtn_.setButtonText ("Refresh");
+        refreshBtn_.onClick = [this]() { refreshCurrentTab(); };
+        addAndMakeVisible (refreshBtn_);
+
+        // Grid viewport
+        grid_.onPrimaryAction    = [this] (const auto& item) { handlePrimaryCardAction (item); };
+        grid_.onSecondaryAction  = [this] (const auto& item) { handleSecondaryCardAction (item); };
+        grid_.onSteamLinkClicked = [] (const auto& item) { openItemUrlWithFallback (item.id); };
+        grid_.onVoteUpClicked    = [this] (const auto& item) { handleVoteUp (item); };
+
+        viewport_.setViewedComponent (&grid_, false);
+        viewport_.setScrollBarsShown (true, false);
+        addAndMakeVisible (viewport_);
+
+        // Pagination footer
+        prevPageBtn_.setButtonText ("< Prev");
+        prevPageBtn_.onClick = [this]()
+        {
+            if (explorePage_ > 1) { --explorePage_; fetchExplorePage(); }
+        };
+        addAndMakeVisible (prevPageBtn_);
+
+        nextPageBtn_.setButtonText ("Next >");
+        nextPageBtn_.onClick = [this]()
+        {
+            ++explorePage_;
+            fetchExplorePage();
+        };
+        addAndMakeVisible (nextPageBtn_);
+
+        // ---- Publish tab controls ----
+        addChildComponent (previewPanel_);
+
+        recaptureBtn_.setButtonText ("Recapture");
+        recaptureBtn_.setTooltip (y2k::help::make ("Recapture preview",
+            "Capture a fresh 16:9 preview from your live workspace (or regenerate the Palette card)."));
+        recaptureBtn_.onClick = [this]() { regeneratePublishPreview(); };
+        addChildComponent (recaptureBtn_);
+
+        chooseImgBtn_.setButtonText ("Choose Image...");
+        chooseImgBtn_.setTooltip (y2k::help::make ("Custom preview image",
+            "Pick a local PNG/JPG image as the 16:9 Steam Workshop cover (auto-fitted under 1 MB)."));
+        chooseImgBtn_.onClick = [this]() { chooseCustomPreviewImage(); };
+        addChildComponent (chooseImgBtn_);
+
+        auto setupKindBtn = [this] (juce::TextButton& btn, const char* lbl, y2k::preset::PresetKind k)
+        {
+            btn.setButtonText (lbl);
+            btn.onClick = [this, k]()
+            {
+                publishKind_ = k;
+                customPreviewChosen_ = false;
+                updatePublishSummaryAndPreview();
+                updateTabHighlights();
+                resized();
+                repaint();
+            };
+            addChildComponent (btn);
+        };
+        setupKindBtn (kindFullBtn_,    "Full Setup", y2k::preset::PresetKind::fullSetup);
+        setupKindBtn (kindLayoutBtn_,  "Layout",     y2k::preset::PresetKind::layoutOnly);
+        setupKindBtn (kindPaletteBtn_, "Palette",    y2k::preset::PresetKind::paletteOnly);
+
+        targetItemBox_.setLookAndFeel (&getPinkXPLookAndFeel());
+        targetItemBox_.addItem (y2k::tr ("Create New Workshop Item"), 1);
+        targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+        targetItemBox_.onChange = [this]() { onTargetItemChanged(); };
+        addChildComponent (targetItemBox_);
+
+        titleEditor_.setLookAndFeel (&editorLnf_);
+        titleEditor_.setMultiLine (false);
+        titleEditor_.setInputRestrictions (y2k::preset::Limits::kMaxTitleLength);
+        addChildComponent (titleEditor_);
+
+        descEditor_.setLookAndFeel (&editorLnf_);
+        descEditor_.setMultiLine (true, true);
+        descEditor_.setReturnKeyStartsNewLine (true);
+        descEditor_.setInputRestrictions (y2k::preset::Limits::kMaxDescriptionLength);
+        addChildComponent (descEditor_);
+
+        changeNoteEditor_.setLookAndFeel (&editorLnf_);
+        changeNoteEditor_.setMultiLine (false);
+        changeNoteEditor_.setInputRestrictions (256);
+        addChildComponent (changeNoteEditor_);
+
+        visBox_.setLookAndFeel (&getPinkXPLookAndFeel());
+        visBox_.addItem (y2k::tr ("Public"),       1);
+        visBox_.addItem (y2k::tr ("Friends Only"), 2);
+        visBox_.addItem (y2k::tr ("Private"),      3);
+        visBox_.setSelectedId (1, juce::dontSendNotification);
+        addChildComponent (visBox_);
+
+        includeStickersToggle_.setButtonText ("Include Perler stickers (re-encoded, no local paths)");
+        includeStickersToggle_.setToggleState (false, juce::dontSendNotification);
+        includeStickersToggle_.onClick = [this]() { updatePublishSummaryOnly(); };
+        addChildComponent (includeStickersToggle_);
+
+        for (int i = 0; i < kNumDiscoveryTags; ++i)
+        {
+            tagBtns_[i].setButtonText (kDiscoveryTags[i]);
+            tagBtns_[i].setClickingTogglesState (true);
+            addChildComponent (tagBtns_[i]);
+        }
+
+        publishNowBtn_.setButtonText ("Publish to Steam Workshop");
+        publishNowBtn_.onClick = [this]() { startPublishFlow(); };
+        addChildComponent (publishNowBtn_);
+
+        legalBtn_.setButtonText ("Open Legal Agreement");
+        legalBtn_.onClick = []()
+        {
+            openSteamUrlWithFallback (y2k::steam::workshop::getLegalAgreementWebUrl(), true);
+        };
+        addChildComponent (legalBtn_);
+
+        resizeCorner_ = std::make_unique<ThemedResizeCorner> (&owner_, owner_.getConstrainer());
+        addAndMakeVisible (*resizeCorner_);
+
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (this);
+
+        // Live theme, i18n, and Steam UGC event subscriptions
+        themeSubToken_ = PinkXP::subscribeThemeChanged ([this]() { applyLiveTheme(); });
+        langSubToken_  = y2k::i18n::subscribe ([this]() { applyLiveLanguage(); });
+        ugcSubToken_   = y2k::steam::workshop::addItemsChangedListener (
+            [this] (y2k::steam::workshop::ItemId id) { onWorkshopItemEvent (id); });
+
+        applyLiveTheme();
+        applyLiveLanguage();
+        switchTab (initialTab);
+        startTimerHz (4);
+    }
+
+    ~Content() override
+    {
+        stopTimer();
+        alive_->store (false, std::memory_order_release);
+        thumbPool_.removeAllJobs (true, 200);
+
+        if (ugcSubToken_ > 0)
+            y2k::steam::workshop::removeItemsChangedListener (ugcSubToken_);
+        if (langSubToken_ > 0)
+            y2k::i18n::unsubscribe (langSubToken_);
+        if (themeSubToken_ >= 0)
+            PinkXP::unsubscribeThemeChanged (themeSubToken_);
+
+        searchEditor_.setLookAndFeel (nullptr);
+        titleEditor_.setLookAndFeel (nullptr);
+        descEditor_.setLookAndFeel (nullptr);
+        changeNoteEditor_.setLookAndFeel (nullptr);
+        sortBox_.setLookAndFeel (nullptr);
+        targetItemBox_.setLookAndFeel (nullptr);
+        visBox_.setLookAndFeel (nullptr);
+        setLookAndFeel (nullptr);
+    }
+
+    void selectTabExternal (InitialTab tab, y2k::preset::PresetKind publishKind)
+    {
+        if (tab == InitialTab::publish)
+        {
+            publishKind_ = publishKind;
+            customPreviewChosen_ = false;
+        }
+        switchTab (tab);
+    }
+
+    void refreshSubscribedExternal()
+    {
+        if (activeTab_ == InitialTab::subscribed)
+            fetchSubscribedItems();
+        else
+            grid_.refreshLocalStates();
+        updateSubscribedTabLabel();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+        PinkXP::drawRaised (g, bounds, PinkXP::face);
+
+        // Custom PinkXP title bar
+        const auto tb = bounds.reduced (2).removeFromTop (kTitleBarH);
+        PinkXP::drawPinkTitleBar (g, tb, y2k::tr ("Y2K METER - STEAM WORKSHOP"), 12.0f);
+        g.setColour (PinkXP::titleBarDividerColour());
+        g.fillRect (tb.getX(), tb.getBottom() - 1, tb.getWidth(), 1);
+
+        // Self-drawn close button [x]
+        const auto cb = getCloseButtonBounds();
+        if (closePressed_)
+            PinkXP::drawPressed (g, cb, PinkXP::btnFace);
+        else
+            PinkXP::drawRaised (g, cb, closeHovered_ ? PinkXP::btnFace.brighter (0.12f) : PinkXP::btnFace);
+        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
+        g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
+        g.drawText ("x", cb, juce::Justification::centred, false);
+
+        // Offline / Steam unavailable warning banner
+        if (! offlineBannerRect_.isEmpty())
+        {
+            PinkXP::drawSunken (g, offlineBannerRect_, PinkXP::warn.withAlpha (0.24f));
+            g.setColour (PinkXP::readableInkOn (PinkXP::face));
+            g.setFont (PinkXP::getNoteFont (11.5f));
+            g.drawText (y2k::tr ("Steam is not connected. Launch Y2K Meter via Steam to browse, subscribe or publish Workshop presets."),
+                        offlineBannerRect_.reduced (8, 0), juce::Justification::centredLeft, true);
+        }
+
+        // Publish tab labels & summary box & upload progress bar
+        if (activeTab_ == InitialTab::publish)
+        {
+            const auto ink = PinkXP::readableInkOn (PinkXP::face);
+            g.setColour (ink);
+            g.setFont (PinkXP::getNoteFont (11.5f).boldened());
+
+            auto drawLbl = [&] (const juce::Rectangle<int>& r, const char* txt)
+            {
+                if (! r.isEmpty())
+                    g.drawText (y2k::tr (txt), r, juce::Justification::centredLeft, true);
+            };
+            drawLbl (lblKindRect_,       "Preset Type:");
+            drawLbl (lblTargetRect_,     "Publish Target:");
+            drawLbl (lblTitleRect_,      "Title:");
+            drawLbl (lblDescRect_,       "Description:");
+            drawLbl (lblVisRect_,        "Visibility:");
+            drawLbl (lblTagsRect_,       "Tags (optional):");
+            if (! lblChangeNoteRect_.isEmpty())
+                drawLbl (lblChangeNoteRect_, "Change Note:");
+
+            if (! summaryBoxRect_.isEmpty())
+            {
+                PinkXP::drawSunken (g, summaryBoxRect_, PinkXP::content);
+                g.setColour (PinkXP::readableInkOn (PinkXP::content));
+                g.setFont (PinkXP::getNoteFont (11.0f));
+                g.drawFittedText (publishSummaryText_, summaryBoxRect_.reduced (8, 6),
+                                  juce::Justification::topLeft, 5, 0.9f);
+            }
+
+            if (! uploadBarRect_.isEmpty())
+            {
+                PinkXP::drawSunken (g, uploadBarRect_, PinkXP::content);
+                if (uploadProgress_.active)
+                {
+                    float frac = 0.15f;
+                    if (uploadProgress_.bytesTotal > 0)
+                        frac = juce::jlimit (0.05f, 1.0f,
+                            (float) uploadProgress_.bytesProcessed / (float) uploadProgress_.bytesTotal);
+                    else
+                        frac = juce::jlimit (0.1f, 0.95f, ((int) uploadProgress_.stage) / 5.0f);
+
+                    auto fill = uploadBarRect_.reduced (2);
+                    fill.setWidth (juce::jmax (4, (int) std::round (fill.getWidth() * frac)));
+                    g.setColour (PinkXP::sel);
+                    g.fillRect (fill);
+                }
+                g.setColour (PinkXP::readableInkOn (PinkXP::content));
+                g.setFont (PinkXP::getNoteFont (11.0f).boldened());
+                g.drawText (publishStatusText_, uploadBarRect_.reduced (6, 0),
+                            juce::Justification::centred, true);
+            }
+        }
+
+        // Bottom status bar
+        if (! statusBarRect_.isEmpty())
+        {
+            PinkXP::drawSunken (g, statusBarRect_, PinkXP::content);
+            g.setColour (PinkXP::readableInkOn (PinkXP::content));
+            g.setFont (PinkXP::getNoteFont (11.5f));
+            g.drawText (statusText_, statusBarRect_.reduced (8, 0),
+                        juce::Justification::centredLeft, true);
+        }
+
+        if (! pageInfoRect_.isEmpty() && activeTab_ == InitialTab::explore)
+        {
+            g.setColour (PinkXP::readableInkOn (PinkXP::face));
+            g.setFont (PinkXP::getNoteFont (11.5f));
+            const int totalPages = juce::jmax (1, (int) ((exploreTotal_ + kPageSize - 1) / kPageSize));
+            g.drawText (juce::String ((int) explorePage_) + " / " + juce::String (totalPages),
+                        pageInfoRect_, juce::Justification::centred, false);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (4);
+
+        // Title bar buttons on the right (leaving room for [x])
+        auto titleRow = area.removeFromTop (kTitleBarH);
+        titleRow.removeFromRight (26); // [x] close button
+        openHubBtn_.setBounds (titleRow.removeFromRight (106).reduced (0, 3));
+        titleRow.removeFromRight (4);
+        const bool showRevert = (callbacks_.canRevertPreApply != nullptr && callbacks_.canRevertPreApply());
+        revertBtn_.setVisible (showRevert);
+        if (showRevert)
+            revertBtn_.setBounds (titleRow.removeFromRight (88).reduced (0, 3));
+
+        area.removeFromTop (4);
+
+        // Optional offline notice banner
+        if (! y2k::steam::workshop::available())
+        {
+            offlineBannerRect_ = area.removeFromTop (24);
+            area.removeFromTop (4);
+        }
+        else
+        {
+            offlineBannerRect_ = {};
+        }
+
+        // Tab bar
+        auto tabRow = area.removeFromTop (26);
+        const int tabW = juce::jmin (148, (tabRow.getWidth() - 18) / 4);
+        tabExploreBtn_.setBounds     (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
+        tabSubscribedBtn_.setBounds  (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
+        tabMyPublishedBtn_.setBounds (tabRow.removeFromLeft (tabW)); tabRow.removeFromLeft (6);
+        tabPublishBtn_.setBounds     (tabRow.removeFromLeft (tabW));
+        area.removeFromTop (6);
+
+        // Bottom footer
+        auto footer = area.removeFromBottom (24);
+        if (resizeCorner_ != nullptr)
+            resizeCorner_->setBounds (getWidth() - 16, getHeight() - 16, 14, 14);
+        footer.removeFromRight (16);
+
+        const bool showPaging = (activeTab_ == InitialTab::explore);
+        prevPageBtn_.setVisible (showPaging);
+        nextPageBtn_.setVisible (showPaging);
+        if (showPaging)
+        {
+            nextPageBtn_.setBounds (footer.removeFromRight (64));
+            footer.removeFromRight (4);
+            pageInfoRect_ = footer.removeFromRight (52);
+            footer.removeFromRight (4);
+            prevPageBtn_.setBounds (footer.removeFromRight (64));
+            footer.removeFromRight (8);
+        }
+        else
+        {
+            pageInfoRect_ = {};
+        }
+        statusBarRect_ = footer;
+        area.removeFromBottom (6);
+
+        const bool isPublish = (activeTab_ == InitialTab::publish);
+        const bool isExplore = (activeTab_ == InitialTab::explore);
+
+        // Explore filter bar visibility
+        filterAllBtn_.setVisible (isExplore);
+        filterFullBtn_.setVisible (isExplore);
+        filterLayoutBtn_.setVisible (isExplore);
+        filterPaletteBtn_.setVisible (isExplore);
+        sortBox_.setVisible (isExplore);
+        searchEditor_.setVisible (isExplore);
+        searchBtn_.setVisible (isExplore);
+        refreshBtn_.setVisible (! isPublish);
+
+        viewport_.setVisible (! isPublish);
+
+        // Publish controls visibility
+        previewPanel_.setVisible (isPublish);
+        recaptureBtn_.setVisible (isPublish);
+        chooseImgBtn_.setVisible (isPublish);
+        kindFullBtn_.setVisible (isPublish);
+        kindLayoutBtn_.setVisible (isPublish);
+        kindPaletteBtn_.setVisible (isPublish);
+        targetItemBox_.setVisible (isPublish);
+        titleEditor_.setVisible (isPublish);
+        descEditor_.setVisible (isPublish);
+        visBox_.setVisible (isPublish);
+        includeStickersToggle_.setVisible (isPublish && publishKind_ != y2k::preset::PresetKind::paletteOnly);
+        for (int i = 0; i < kNumDiscoveryTags; ++i)
+            tagBtns_[i].setVisible (isPublish);
+        publishNowBtn_.setVisible (isPublish);
+        legalBtn_.setVisible (isPublish && showLegalButton_);
+        const bool isUpdatingExisting = (targetItemBox_.getSelectedId() > 1);
+        changeNoteEditor_.setVisible (isPublish && isUpdatingExisting);
+
+        if (! isPublish)
+        {
+            auto bar = area.removeFromTop (24);
+            refreshBtn_.setBounds (bar.removeFromRight (72));
+            if (isExplore)
+            {
+                bar.removeFromRight (6);
+                searchBtn_.setBounds (bar.removeFromRight (62));
+                bar.removeFromRight (4);
+                searchEditor_.setBounds (bar.removeFromRight (juce::jlimit (100, 180, bar.getWidth() / 3)));
+                bar.removeFromRight (6);
+                sortBox_.setBounds (bar.removeFromRight (126));
+                bar.removeFromRight (8);
+
+                const int availFilterW = juce::jmax (180, bar.getWidth() - 12);
+                const int wAll     = juce::jmin (48, availFilterW * 16 / 100);
+                const int wFull    = juce::jmin (102, availFilterW * 33 / 100);
+                const int wLayout  = juce::jmin (78, availFilterW * 25 / 100);
+                const int wPalette = juce::jmin (84, juce::jmax (48, availFilterW - wAll - wFull - wLayout));
+                filterAllBtn_.setBounds     (bar.removeFromLeft (wAll));     bar.removeFromLeft (4);
+                filterFullBtn_.setBounds    (bar.removeFromLeft (wFull));    bar.removeFromLeft (4);
+                filterLayoutBtn_.setBounds  (bar.removeFromLeft (wLayout));  bar.removeFromLeft (4);
+                filterPaletteBtn_.setBounds (bar.removeFromLeft (wPalette));
+            }
+            area.removeFromTop (6);
+            viewport_.setBounds (area);
+            grid_.updateGridSize (viewport_.getMaximumVisibleWidth(), viewport_.getHeight());
+        }
+        else
+        {
+            // Two-column publish layout
+            const int leftW = juce::jlimit (245, 315, area.getWidth() * 35 / 100);
+            auto leftCol = area.removeFromLeft (leftW);
+            area.removeFromLeft (12);
+            auto rightCol = area;
+
+            const int prevH = leftCol.getWidth() * 9 / 16;
+            previewPanel_.setBounds (leftCol.removeFromTop (prevH));
+            leftCol.removeFromTop (8);
+
+            auto imgBtns = leftCol.removeFromTop (24);
+            recaptureBtn_.setBounds (imgBtns.removeFromLeft ((imgBtns.getWidth() - 6) / 2));
+            imgBtns.removeFromLeft (6);
+            chooseImgBtn_.setBounds (imgBtns);
+            leftCol.removeFromTop (8);
+
+            summaryBoxRect_ = leftCol.removeFromTop (juce::jmax (90, leftCol.getHeight() - 32));
+            leftCol.removeFromTop (6);
+            if (showLegalButton_)
+                legalBtn_.setBounds (leftCol.removeFromTop (24));
+
+            // Right column form
+            auto row1 = rightCol.removeFromTop (24);
+            lblKindRect_ = row1.removeFromLeft (92);
+            const int kw = (row1.getWidth() - 8) / 3;
+            kindFullBtn_.setBounds    (row1.removeFromLeft (kw)); row1.removeFromLeft (4);
+            kindLayoutBtn_.setBounds  (row1.removeFromLeft (kw)); row1.removeFromLeft (4);
+            kindPaletteBtn_.setBounds (row1);
+            rightCol.removeFromTop (6);
+
+            auto row2 = rightCol.removeFromTop (24);
+            lblTargetRect_ = row2.removeFromLeft (92);
+            targetItemBox_.setBounds (row2);
+            rightCol.removeFromTop (6);
+
+            auto row3 = rightCol.removeFromTop (24);
+            lblTitleRect_ = row3.removeFromLeft (92);
+            titleEditor_.setBounds (row3);
+            rightCol.removeFromTop (6);
+
+            auto row4 = rightCol.removeFromTop (76);
+            lblDescRect_ = row4.removeFromLeft (92).removeFromTop (22);
+            descEditor_.setBounds (row4);
+            rightCol.removeFromTop (6);
+
+            if (isUpdatingExisting)
+            {
+                auto rowCn = rightCol.removeFromTop (24);
+                lblChangeNoteRect_ = rowCn.removeFromLeft (92);
+                changeNoteEditor_.setBounds (rowCn);
+                rightCol.removeFromTop (6);
+            }
+            else
+            {
+                lblChangeNoteRect_ = {};
+            }
+
+            auto rowVis = rightCol.removeFromTop (24);
+            lblVisRect_ = rowVis.removeFromLeft (92);
+            visBox_.setBounds (rowVis.removeFromLeft (130));
+            rowVis.removeFromLeft (8);
+            if (publishKind_ != y2k::preset::PresetKind::paletteOnly)
+                includeStickersToggle_.setBounds (rowVis);
+            rightCol.removeFromTop (6);
+
+            lblTagsRect_ = rightCol.removeFromTop (18);
+            rightCol.removeFromTop (2);
+            // 3x3 tag pill grid
+            const int tagCols = 3;
+            const int tagRows = (kNumDiscoveryTags + tagCols - 1) / tagCols;
+            const int tagW = (rightCol.getWidth() - 8) / tagCols;
+            for (int r = 0; r < tagRows; ++r)
+            {
+                auto tr = rightCol.removeFromTop (22);
+                for (int c = 0; c < tagCols; ++c)
+                {
+                    const int idx = r * tagCols + c;
+                    if (idx < kNumDiscoveryTags)
+                        tagBtns_[idx].setBounds (tr.removeFromLeft (tagW));
+                    if (c < tagCols - 1)
+                        tr.removeFromLeft (4);
+                }
+                rightCol.removeFromTop (4);
+            }
+
+            rightCol.removeFromTop (4);
+            auto actionRow = rightCol.removeFromBottom (28);
+            publishNowBtn_.setBounds (actionRow.removeFromRight (264));
+            actionRow.removeFromRight (8);
+            uploadBarRect_ = actionRow;
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (getCloseButtonBounds().contains (e.getPosition()))
+        {
+            closePressed_ = true;
+            repaint (getCloseButtonBounds());
+            return;
+        }
+        if (e.y <= kTitleBarH + 4)
+        {
+            draggingWindow_ = true;
+            dragStartScreen_ = e.getScreenPosition();
+            dragStartWinPos_ = owner_.getPosition();
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (draggingWindow_)
+        {
+            const auto delta = e.getScreenPosition() - dragStartScreen_;
+            owner_.setTopLeftPosition (dragStartWinPos_ + delta);
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        draggingWindow_ = false;
+        if (closePressed_)
+        {
+            closePressed_ = false;
+            repaint (getCloseButtonBounds());
+            if (getCloseButtonBounds().contains (e.getPosition()))
+                owner_.closeButtonPressed();
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool hov = getCloseButtonBounds().contains (e.getPosition());
+        if (hov != closeHovered_)
+        {
+            closeHovered_ = hov;
+            repaint (getCloseButtonBounds());
+        }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (closeHovered_)
+        {
+            closeHovered_ = false;
+            repaint (getCloseButtonBounds());
+        }
+    }
+
+private:
+    juce::Rectangle<int> getCloseButtonBounds() const
+    {
+        return { getWidth() - 24, 5, 18, 18 };
+    }
+
+    void timerCallback() override
+    {
+        // Poll active Steam upload progress and downloading items
+        const auto prog = y2k::steam::workshop::getUploadProgress();
+        if (prog.active || uploadProgress_.active)
+        {
+            uploadProgress_ = prog;
+            if (prog.active)
+            {
+                switch (prog.stage)
+                {
+                    case y2k::steam::workshop::UploadStage::preparingConfig:   publishStatusText_ = y2k::tr ("Preparing config..."); break;
+                    case y2k::steam::workshop::UploadStage::preparingContent:  publishStatusText_ = y2k::tr ("Preparing preset files..."); break;
+                    case y2k::steam::workshop::UploadStage::uploadingContent:  publishStatusText_ = y2k::tr ("Uploading preset content..."); break;
+                    case y2k::steam::workshop::UploadStage::uploadingPreview:  publishStatusText_ = y2k::tr ("Uploading preview image..."); break;
+                    case y2k::steam::workshop::UploadStage::committingChanges: publishStatusText_ = y2k::tr ("Committing to Steam..."); break;
+                    default:                                                   publishStatusText_ = y2k::tr ("Uploading..."); break;
+                }
+            }
+            if (! uploadBarRect_.isEmpty())
+                repaint (uploadBarRect_);
+        }
+
+        // Check if an item queued for "Sub & Apply" finished installing
+        if (pendingAutoApplyId_ != 0)
+        {
+            const auto st = y2k::steam::workshop::getLocalItemState (pendingAutoApplyId_);
+            if (st.installed && ! st.installFolder.empty())
+            {
+                const auto id = pendingAutoApplyId_;
+                pendingAutoApplyId_ = 0;
+                grid_.setPendingApplyId (0);
+                applyInstalledFolder (juce::File (juce::String::fromUTF8 (st.installFolder.c_str())), id);
+                grid_.refreshLocalStates();
+            }
+            else if (st.downloading)
+            {
+                grid_.refreshLocalStates();
+            }
+        }
+    }
+
+    void onWorkshopItemEvent (y2k::steam::workshop::ItemId id)
+    {
+        updateSubscribedTabLabel();
+        if (id != 0 && id == pendingAutoApplyId_)
+        {
+            const auto st = y2k::steam::workshop::getLocalItemState (id);
+            if (st.installed && ! st.installFolder.empty())
+            {
+                pendingAutoApplyId_ = 0;
+                grid_.setPendingApplyId (0);
+                applyInstalledFolder (juce::File (juce::String::fromUTF8 (st.installFolder.c_str())), id);
+            }
+        }
+        if (activeTab_ == InitialTab::subscribed)
+            fetchSubscribedItems();
+        else
+            grid_.refreshLocalStates();
+    }
+
+    void applyLiveTheme()
+    {
+        owner_.setBackgroundColour (PinkXP::face);
+        styleThemedEditor (searchEditor_,     "Search presets...", 12.5f);
+        styleThemedEditor (titleEditor_,      "e.g. Cyber Mixing Wall", 13.0f);
+        styleThemedEditor (descEditor_,       "Describe your layout, modules, or color theme...", 12.5f);
+        styleThemedEditor (changeNoteEditor_, "What changed in this update?", 12.5f);
+
+        includeStickersToggle_.setColour (juce::ToggleButton::textColourId, PinkXP::readableInkOn (PinkXP::face));
+        includeStickersToggle_.setColour (juce::ToggleButton::tickColourId, PinkXP::sel);
+        includeStickersToggle_.setColour (juce::ToggleButton::tickDisabledColourId, PinkXP::shdw);
+
+        sortBox_.sendLookAndFeelChange();
+        targetItemBox_.sendLookAndFeelChange();
+        visBox_.sendLookAndFeelChange();
+        updateTabHighlights();
+        sendLookAndFeelChange();
+        repaint();
+    }
+
+    void applyLiveLanguage()
+    {
+        owner_.setName (y2k::tr ("Y2K Meter - Steam Workshop"));
+        updateSubscribedTabLabel();
+
+        const int prevSort = juce::jmax (1, sortBox_.getSelectedId());
+        sortBox_.clear (juce::dontSendNotification);
+        sortBox_.addItem (y2k::tr ("Popular"),          1);
+        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
+        sortBox_.addItem (y2k::tr ("Newest"),           3);
+        sortBox_.addItem (y2k::tr ("Recently Updated"), 4);
+        sortBox_.setSelectedId (prevSort, juce::dontSendNotification);
+
+        const int prevVis = juce::jmax (1, visBox_.getSelectedId());
+        visBox_.clear (juce::dontSendNotification);
+        visBox_.addItem (y2k::tr ("Public"),       1);
+        visBox_.addItem (y2k::tr ("Friends Only"), 2);
+        visBox_.addItem (y2k::tr ("Private"),      3);
+        visBox_.setSelectedId (prevVis, juce::dontSendNotification);
+
+        rebuildTargetItemCombo();
+
+        const int stickerCount = callbacks_.getStickerCount ? callbacks_.getStickerCount() : 0;
+        includeStickersToggle_.setButtonText (
+            stickerCount > 0
+                ? y2k::trf ("Include {0} Perler stickers (no local paths)", stickerCount)
+                : y2k::tr ("No Perler stickers on canvas"));
+
+        if (! uploadProgress_.active)
+            publishStatusText_ = y2k::tr ("Ready to publish");
+
+        if (! y2k::steam::workshop::available())
+            statusText_ = y2k::tr ("Offline (Steam not connected)");
+
+        styleThemedEditor (searchEditor_,     "Search presets...", 12.5f);
+        styleThemedEditor (titleEditor_,      "e.g. Cyber Mixing Wall", 13.0f);
+        styleThemedEditor (descEditor_,       "Describe your layout, modules, or color theme...", 12.5f);
+        styleThemedEditor (changeNoteEditor_, "What changed in this update?", 12.5f);
+
+        if (activeTab_ == InitialTab::publish)
+            updatePublishSummaryOnly();
+        else if (! y2k::steam::workshop::available())
+            refreshCurrentTab();
+
+        repaint();
+    }
+
+    void updateSubscribedTabLabel()
+    {
+        const auto ids = y2k::steam::workshop::getSubscribedItemIds();
+        juce::String lbl = y2k::tr ("Subscribed");
+        if (! ids.empty())
+            lbl << " (" << (int) ids.size() << ")";
+        tabSubscribedBtn_.setButtonText (lbl);
+    }
+
+    void updateTabHighlights()
+    {
+        auto markBtn = [] (juce::TextButton& b, bool active)
+        {
+            b.setToggleState (active, juce::dontSendNotification);
+            b.setColour (juce::TextButton::buttonColourId, active ? PinkXP::sel : PinkXP::btnFace);
+            b.setColour (juce::TextButton::textColourOffId,
+                         active ? PinkXP::readableInkOn (PinkXP::sel)
+                                : PinkXP::readableInkOn (PinkXP::btnFace));
+            b.repaint();
+        };
+
+        markBtn (tabExploreBtn_,     activeTab_ == InitialTab::explore);
+        markBtn (tabSubscribedBtn_,  activeTab_ == InitialTab::subscribed);
+        markBtn (tabMyPublishedBtn_, activeTab_ == InitialTab::myPublished);
+        markBtn (tabPublishBtn_,     activeTab_ == InitialTab::publish);
+
+        markBtn (filterAllBtn_,     exploreKindFilter_ == 0);
+        markBtn (filterFullBtn_,    exploreKindFilter_ == 1);
+        markBtn (filterLayoutBtn_,  exploreKindFilter_ == 2);
+        markBtn (filterPaletteBtn_, exploreKindFilter_ == 3);
+
+        markBtn (kindFullBtn_,    publishKind_ == y2k::preset::PresetKind::fullSetup);
+        markBtn (kindLayoutBtn_,  publishKind_ == y2k::preset::PresetKind::layoutOnly);
+        markBtn (kindPaletteBtn_, publishKind_ == y2k::preset::PresetKind::paletteOnly);
+    }
+
+    void switchTab (InitialTab tab)
+    {
+        activeTab_ = tab;
+        updateTabHighlights();
+        updateSubscribedTabLabel();
+        resized();
+
+        switch (tab)
+        {
+            case InitialTab::explore:
+                grid_.setMode (WorkshopCardGrid::Mode::explore);
+                fetchExplorePage();
+                break;
+            case InitialTab::subscribed:
+                grid_.setMode (WorkshopCardGrid::Mode::subscribed);
+                fetchSubscribedItems();
+                break;
+            case InitialTab::myPublished:
+                grid_.setMode (WorkshopCardGrid::Mode::myPublished);
+                fetchMyPublishedItems();
+                break;
+            case InitialTab::publish:
+                preparePublishTab();
+                break;
+        }
+        repaint();
+    }
+
+    void refreshCurrentTab()
+    {
+        if (activeTab_ == InitialTab::explore)          fetchExplorePage();
+        else if (activeTab_ == InitialTab::subscribed)  fetchSubscribedItems();
+        else if (activeTab_ == InitialTab::myPublished) fetchMyPublishedItems();
+    }
+
+    void setStatus (const juce::String& text)
+    {
+        statusText_ = text;
+        if (! statusBarRect_.isEmpty())
+            repaint (statusBarRect_);
+    }
+
+    void enqueueThumbnails (const std::vector<y2k::steam::workshop::ItemInfo>& items)
+    {
+        for (const auto& item : items)
+        {
+            if (item.id == 0 || item.previewUrl.empty() || grid_.hasThumbnail (item.id))
+                continue;
+            if (requestedThumbs_.count (item.id) > 0)
+                continue;
+            requestedThumbs_.insert (item.id);
+
+            juce::Component::SafePointer<Content> safe (this);
+            thumbPool_.addJob (new ThumbFetchJob (
+                item.id,
+                juce::String::fromUTF8 (item.previewUrl.c_str()),
+                alive_,
+                [safe] (y2k::steam::workshop::ItemId id, juce::Image img)
+                {
+                    if (safe != nullptr)
+                        safe->grid_.setThumbnail (id, img);
+                }), true);
+        }
+    }
+
+    // ---- Explore tab ----
+    void fetchExplorePage()
+    {
+        if (! y2k::steam::workshop::available())
+        {
+            grid_.setEmptyMessage (y2k::tr ("Launch Y2K Meter via Steam to explore community presets."));
+            grid_.setItems ({});
+            setStatus (y2k::tr ("Offline (Steam not connected)"));
+            return;
+        }
+
+        y2k::steam::workshop::QueryRequest req;
+        req.page = explorePage_;
+        req.searchText = searchEditor_.getText().trim().toStdString();
+        switch (sortBox_.getSelectedId())
+        {
+            case 2:  req.sort = y2k::steam::workshop::QuerySort::mostSubscribed; break;
+            case 3:  req.sort = y2k::steam::workshop::QuerySort::newest;         break;
+            case 4:  req.sort = y2k::steam::workshop::QuerySort::lastUpdated;    break;
+            default: req.sort = y2k::steam::workshop::QuerySort::popular;        break;
+        }
+        if (exploreKindFilter_ == 1)      req.requiredTags.push_back ("Full Setup");
+        else if (exploreKindFilter_ == 2) req.requiredTags.push_back ("Layout");
+        else if (exploreKindFilter_ == 3) req.requiredTags.push_back ("Palette");
+
+        setStatus (y2k::tr ("Querying Steam Workshop..."));
+        const uint32_t seq = ++querySeq_;
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::queryBrowse (req, [safe, seq] (y2k::steam::workshop::QueryResult res)
+        {
+            if (safe == nullptr || safe->querySeq_ != seq)
+                return;
+
+            if (! res.ok)
+            {
+                safe->grid_.setEmptyMessage (y2k::tr ("Could not load Steam Workshop items.") + "\n"
+                                             + juce::String::fromUTF8 (res.errorMessage.c_str()));
+                safe->grid_.setItems ({});
+                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                return;
+            }
+
+            safe->exploreTotal_ = res.totalMatching;
+            if (res.items.empty())
+                safe->grid_.setEmptyMessage (y2k::tr ("No matching presets yet. Be the first to publish one in the '+ Publish' tab!"));
+            safe->grid_.setItems (res.items);
+            safe->enqueueThumbnails (res.items);
+            safe->setStatus (y2k::trf ("Loaded {0} items (total {1})",
+                                       (int) res.items.size(), (int) res.totalMatching));
+            safe->repaint();
+        });
+    }
+
+    // ---- Subscribed tab ----
+    void fetchSubscribedItems()
+    {
+        const auto ids = y2k::steam::workshop::getSubscribedItemIds();
+        updateSubscribedTabLabel();
+
+        if (ids.empty())
+        {
+            grid_.setEmptyMessage (y2k::tr ("No subscribed Workshop presets yet.\nBrowse the 'Explore' tab or Steam Workshop to subscribe."));
+            grid_.setItems ({});
+            setStatus (y2k::tr ("0 subscribed items"));
+            return;
+        }
+
+        // First populate immediately from local install folders so UI responds in <1ms
+        std::vector<y2k::steam::workshop::ItemInfo> localItems;
+        localItems.reserve (ids.size());
+        for (const auto id : ids)
+        {
+            y2k::steam::workshop::ItemInfo info;
+            info.id    = id;
+            info.local = y2k::steam::workshop::getLocalItemState (id);
+            if (info.local.installed && ! info.local.installFolder.empty())
+            {
+                const auto summary = y2k::preset::inspectPackageDirectory (
+                    juce::File (juce::String::fromUTF8 (info.local.installFolder.c_str())));
+                if (summary.valid)
+                {
+                    info.title = summary.title.toStdString();
+                    info.tags.push_back (y2k::preset::presetKindToTag (summary.kind).toStdString());
+                }
+            }
+            if (info.title.empty())
+                info.title = "Workshop Item #" + std::to_string (id);
+            localItems.push_back (std::move (info));
+        }
+
+        grid_.setItems (localItems);
+        setStatus (y2k::trf ("{0} subscribed items synced", (int) ids.size()));
+
+        if (! y2k::steam::workshop::available())
+            return;
+
+        // Enrich with full Steam metadata + preview URLs asynchronously
+        const uint32_t seq = ++querySeq_;
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::queryItemDetails (ids, [safe, seq] (y2k::steam::workshop::QueryResult res)
+        {
+            if (safe == nullptr || safe->querySeq_ != seq || safe->activeTab_ != InitialTab::subscribed)
+                return;
+            if (res.ok && ! res.items.empty())
+            {
+                safe->grid_.setItems (res.items);
+                safe->enqueueThumbnails (res.items);
+                safe->setStatus (y2k::trf ("{0} subscribed items ready", (int) res.items.size()));
+            }
+        });
+    }
+
+    // ---- My Published tab ----
+    void fetchMyPublishedItems()
+    {
+        if (! y2k::steam::workshop::available())
+        {
+            grid_.setEmptyMessage (y2k::tr ("Launch Y2K Meter via Steam to view and update your published presets."));
+            grid_.setItems ({});
+            setStatus (y2k::tr ("Offline (Steam not connected)"));
+            return;
+        }
+
+        setStatus (y2k::tr ("Loading your published Workshop presets..."));
+        const uint32_t seq = ++querySeq_;
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::queryUserPublished (1, [safe, seq] (y2k::steam::workshop::QueryResult res)
+        {
+            if (safe == nullptr || safe->querySeq_ != seq)
+                return;
+            if (! res.ok)
+            {
+                safe->grid_.setEmptyMessage (y2k::tr ("Could not load your published items.") + "\n"
+                                             + juce::String::fromUTF8 (res.errorMessage.c_str()));
+                safe->grid_.setItems ({});
+                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                return;
+            }
+            safe->myPublishedItems_ = res.items;
+            safe->rebuildTargetItemCombo();
+            if (res.items.empty())
+                safe->grid_.setEmptyMessage (y2k::tr ("You have not published any Workshop presets yet.\nOpen the '+ Publish' tab to share your current setup or palette!"));
+            safe->grid_.setItems (res.items);
+            safe->enqueueThumbnails (res.items);
+            safe->setStatus (y2k::trf ("{0} published items", (int) res.items.size()));
+        });
+    }
+
+    // ---- Card action handlers ----
+    void handlePrimaryCardAction (const y2k::steam::workshop::ItemInfo& item)
+    {
+        if (activeTab_ == InitialTab::myPublished)
+        {
+            // Jump to Publish tab pre-populated for updating this item
+            prefillUpdateInPublishTab (item);
+            return;
+        }
+
+        const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+        if (local.installed && ! local.installFolder.empty())
+        {
+            applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
+            return;
+        }
+
+        if (local.subscribed)
+        {
+            pendingAutoApplyId_ = item.id;
+            grid_.setPendingApplyId (item.id);
+            y2k::steam::workshop::requestDownload (item.id, true);
+            setStatus (y2k::tr ("Downloading preset from Steam Workshop..."));
+            return;
+        }
+
+        // Subscribe + auto-download + auto-apply when installed
+        pendingAutoApplyId_ = item.id;
+        grid_.setPendingApplyId (item.id);
+        setStatus (y2k::tr ("Subscribing and downloading preset..."));
+
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::subscribe (item.id, [safe] (y2k::steam::workshop::ActionResult res)
+        {
+            if (safe == nullptr)
+                return;
+            if (! res.ok)
+            {
+                if (safe->pendingAutoApplyId_ == res.itemId)
+                {
+                    safe->pendingAutoApplyId_ = 0;
+                    safe->grid_.setPendingApplyId (0);
+                }
+                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                return;
+            }
+            safe->updateSubscribedTabLabel();
+            safe->grid_.refreshLocalStates();
+        });
+    }
+
+    void handleSecondaryCardAction (const y2k::steam::workshop::ItemInfo& item)
+    {
+        if (activeTab_ == InitialTab::myPublished)
+        {
+            setStatus (y2k::tr ("Deleting Workshop item..."));
+            juce::Component::SafePointer<Content> safe (this);
+            y2k::steam::workshop::deleteItem (item.id, [safe] (y2k::steam::workshop::ActionResult res)
+            {
+                if (safe == nullptr)
+                    return;
+                if (res.ok)
+                {
+                    safe->setStatus (y2k::tr ("Workshop item deleted."));
+                    safe->fetchMyPublishedItems();
+                }
+                else
+                {
+                    safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                }
+            });
+            return;
+        }
+
+        if (activeTab_ == InitialTab::subscribed)
+        {
+            setStatus (y2k::tr ("Unsubscribing..."));
+            juce::Component::SafePointer<Content> safe (this);
+            y2k::steam::workshop::unsubscribe (item.id, [safe] (y2k::steam::workshop::ActionResult res)
+            {
+                if (safe == nullptr)
+                    return;
+                if (res.ok)
+                {
+                    safe->setStatus (y2k::tr ("Unsubscribed from preset."));
+                    safe->fetchSubscribedItems();
+                }
+                else
+                {
+                    safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                }
+            });
+            return;
+        }
+
+        // Explore tab: "+Theme" saves the palette into ThemeLibrary
+        const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+        if (! local.installed || local.installFolder.empty())
+        {
+            setStatus (y2k::tr ("Subscribe first so the preset downloads locally, then save its palette."));
+            return;
+        }
+        y2k::preset::PresetPackage pkg;
+        juce::String err;
+        if (! y2k::preset::loadPackageFromDirectory (
+                juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), pkg, err)
+            || ! pkg.theme.present)
+        {
+            setStatus (err.isNotEmpty() ? err : y2k::tr ("This item does not contain a color palette."));
+            return;
+        }
+
+        if (callbacks_.savePaletteToLibrary)
+        {
+            juce::String msg;
+            const auto fallbackName = item.title.empty()
+                                          ? juce::String ("Workshop Theme")
+                                          : juce::String::fromUTF8 (item.title.c_str());
+            callbacks_.savePaletteToLibrary (pkg.theme, fallbackName, msg);
+            setStatus (msg);
+        }
+    }
+
+    void handleVoteUp (const y2k::steam::workshop::ItemInfo& item)
+    {
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::voteUp (item.id, true, [safe] (y2k::steam::workshop::ActionResult res)
+        {
+            if (safe == nullptr)
+                return;
+            safe->setStatus (res.ok ? y2k::tr ("Upvoted on Steam Workshop!")
+                                    : juce::String::fromUTF8 (res.errorMessage.c_str()));
+        });
+    }
+
+    void applyInstalledFolder (const juce::File& folder, y2k::steam::workshop::ItemId id)
+    {
+        y2k::preset::PresetPackage pkg;
+        juce::String err;
+        if (! y2k::preset::loadPackageFromDirectory (folder, pkg, err))
+        {
+            setStatus (y2k::tr ("Failed to load preset: ") + err);
+            return;
+        }
+
+        if (callbacks_.applyPresetPackage == nullptr)
+            return;
+
+        if (! callbacks_.applyPresetPackage (pkg, err))
+        {
+            setStatus (y2k::tr ("Failed to apply preset: ") + err);
+            return;
+        }
+
+        resized(); // Reveals the Revert button in the title bar
+        setStatus (y2k::trf ("Applied preset '{0}' (#{1}) - click Revert or Ctrl+Z to undo",
+                             pkg.title.isNotEmpty() ? pkg.title : y2k::preset::presetKindToTag (pkg.kind),
+                             juce::String ((juce::uint64) id)));
+    }
+
+    void performRevert()
+    {
+        if (callbacks_.revertPreApply != nullptr && callbacks_.revertPreApply())
+        {
+            resized();
+            setStatus (y2k::tr ("Restored your previous workspace and theme."));
+        }
+    }
+
+    // ---- Publish tab helpers ----
+    void preparePublishTab()
+    {
+        if (titleEditor_.getText().trim().isEmpty())
+        {
+            if (publishKind_ == y2k::preset::PresetKind::paletteOnly)
+                titleEditor_.setText (PinkXP::isCustomThemeActive()
+                                          ? PinkXP::getCustomThemeName()
+                                          : PinkXP::getCurrentTheme().displayName,
+                                      juce::dontSendNotification);
+            else
+                titleEditor_.setText ("My Y2K Setup", juce::dontSendNotification);
+        }
+
+        const int stickerCount = callbacks_.getStickerCount ? callbacks_.getStickerCount() : 0;
+        includeStickersToggle_.setEnabled (stickerCount > 0);
+        if (stickerCount == 0)
+            includeStickersToggle_.setToggleState (false, juce::dontSendNotification);
+        includeStickersToggle_.setButtonText (
+            stickerCount > 0
+                ? y2k::trf ("Include {0} Perler stickers (no local paths)", stickerCount)
+                : y2k::tr ("No Perler stickers on canvas"));
+
+        // Populate existing published items list for "Update Existing" dropdown
+        if (y2k::steam::workshop::available() && myPublishedItems_.empty())
+        {
+            juce::Component::SafePointer<Content> safe (this);
+            y2k::steam::workshop::queryUserPublished (1, [safe] (y2k::steam::workshop::QueryResult res)
+            {
+                if (safe != nullptr && res.ok)
+                {
+                    safe->myPublishedItems_ = res.items;
+                    safe->rebuildTargetItemCombo();
+                }
+            });
+        }
+        else
+        {
+            rebuildTargetItemCombo();
+        }
+
+        updatePublishSummaryAndPreview();
+    }
+
+    void rebuildTargetItemCombo()
+    {
+        const int prevId = targetItemBox_.getSelectedId();
+        targetItemBox_.clear (juce::dontSendNotification);
+        targetItemBox_.addItem (y2k::tr ("Create New Workshop Item"), 1);
+        for (int i = 0; i < (int) myPublishedItems_.size(); ++i)
+        {
+            const auto& it = myPublishedItems_[(size_t) i];
+            const auto label = y2k::tr ("Update: ")
+                             + juce::String::fromUTF8 (it.title.c_str())
+                             + " (#" + juce::String ((juce::uint64) it.id) + ")";
+            targetItemBox_.addItem (label, i + 2);
+        }
+        if (prevId >= 1 && prevId <= (int) myPublishedItems_.size() + 1)
+            targetItemBox_.setSelectedId (prevId, juce::dontSendNotification);
+        else
+            targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+    }
+
+    void prefillUpdateInPublishTab (const y2k::steam::workshop::ItemInfo& item)
+    {
+        titleEditor_.setText (juce::String::fromUTF8 (item.title.c_str()), juce::dontSendNotification);
+        descEditor_.setText  (juce::String::fromUTF8 (item.description.c_str()), juce::dontSendNotification);
+        switch (item.visibility)
+        {
+            case y2k::steam::workshop::Visibility::friendsOnly: visBox_.setSelectedId (2, juce::dontSendNotification); break;
+            case y2k::steam::workshop::Visibility::privateVis:  visBox_.setSelectedId (3, juce::dontSendNotification); break;
+            default:                                            visBox_.setSelectedId (1, juce::dontSendNotification); break;
+        }
+        for (int i = 0; i < kNumDiscoveryTags; ++i)
+        {
+            bool found = false;
+            for (const auto& t : item.tags)
+                if (t == kDiscoveryTags[i]) { found = true; break; }
+            tagBtns_[i].setToggleState (found, juce::dontSendNotification);
+        }
+
+        const auto badge = detectKindBadge (item);
+        if (badge == "PALETTE")     publishKind_ = y2k::preset::PresetKind::paletteOnly;
+        else if (badge == "LAYOUT") publishKind_ = y2k::preset::PresetKind::layoutOnly;
+        else                        publishKind_ = y2k::preset::PresetKind::fullSetup;
+
+        rebuildTargetItemCombo();
+        for (int i = 0; i < (int) myPublishedItems_.size(); ++i)
+        {
+            if (myPublishedItems_[(size_t) i].id == item.id)
+            {
+                targetItemBox_.setSelectedId (i + 2, juce::dontSendNotification);
+                break;
+            }
+        }
+        customPreviewChosen_ = false;
+        switchTab (InitialTab::publish);
+    }
+
+    void onTargetItemChanged()
+    {
+        resized();
+        repaint();
+    }
+
+    void updatePublishSummaryOnly()
+    {
+        if (! callbacks_.captureCurrentPreset)
+            return;
+
+        const auto pkg = callbacks_.captureCurrentPreset (
+            publishKind_,
+            titleEditor_.getText().trim(),
+            includeStickersToggle_.getToggleState());
+
+        int modCount = 0;
+        if (pkg.layoutTree.isValid())
+            for (int i = 0; i < pkg.layoutTree.getNumChildren(); ++i)
+                if (pkg.layoutTree.getChild (i).hasType ("Module"))
+                    ++modCount;
+
+        juce::String summary;
+        summary << y2k::tr ("Type: ") << y2k::tr (y2k::preset::presetKindToTag (pkg.kind)) << "\n";
+        if (pkg.kind != y2k::preset::PresetKind::paletteOnly)
+            summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, pkg.refCanvasW, pkg.refCanvasH) << "\n";
+        if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
+            summary << y2k::tr ("Palette: ") << pkg.theme.themeName << "\n";
+        if (! pkg.stickers.empty())
+            summary << y2k::trf ("Stickers: {0} sanitized PNGs", (int) pkg.stickers.size()) << "\n";
+        summary << y2k::tr ("Privacy sanitized: no audio devices, achievements, private notes, or local paths.");
+
+        publishSummaryText_ = summary;
+        if (! summaryBoxRect_.isEmpty())
+            repaint (summaryBoxRect_);
+    }
+
+    void updatePublishSummaryAndPreview()
+    {
+        updatePublishSummaryOnly();
+        if (! customPreviewChosen_)
+            regeneratePublishPreview();
+    }
+
+    void regeneratePublishPreview()
+    {
+        customPreviewChosen_ = false;
+
+        if (publishKind_ == y2k::preset::PresetKind::paletteOnly)
+        {
+            const auto title = titleEditor_.getText().trim().isNotEmpty()
+                                   ? titleEditor_.getText().trim()
+                                   : PinkXP::getCustomThemeName();
+            previewPanel_.setImage (y2k::preset::renderPalettePreviewCard (
+                PinkXP::getCurrentThemeSpec(), title, 800, 450));
+            return;
+        }
+
+        if (callbacks_.captureWorkspacePreview)
+        {
+            juce::Component::SafePointer<Content> safe (this);
+            callbacks_.captureWorkspacePreview ([safe] (juce::Image captured)
+            {
+                if (safe == nullptr)
+                    return;
+                if (captured.isValid())
+                {
+                    safe->previewPanel_.setImage (
+                        y2k::preset::fitImageToWorkshopPreview (captured, 800, 450));
+                }
+                else if (safe->callbacks_.captureCurrentPreset)
+                {
+                    const auto pkg = safe->callbacks_.captureCurrentPreset (
+                        safe->publishKind_, safe->titleEditor_.getText().trim(), false);
+                    safe->previewPanel_.setImage (
+                        y2k::preset::renderLayoutSchematicPreview (pkg, 800, 450));
+                }
+            });
+        }
+        else if (callbacks_.captureCurrentPreset)
+        {
+            const auto pkg = callbacks_.captureCurrentPreset (
+                publishKind_, titleEditor_.getText().trim(), false);
+            previewPanel_.setImage (y2k::preset::renderLayoutSchematicPreview (pkg, 800, 450));
+        }
+    }
+
+    void chooseCustomPreviewImage()
+    {
+        auto chooser = std::make_shared<juce::FileChooser> (
+            y2k::tr ("Select Workshop preview image (16:9 recommended)"),
+            juce::File::getSpecialLocation (juce::File::userPicturesDirectory),
+            "*.png;*.jpg;*.jpeg;*.bmp");
+
+        juce::Component::SafePointer<Content> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles,
+                              [safe, chooser] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+            const auto f = fc.getResult();
+            if (! f.existsAsFile())
+                return;
+            const auto img = juce::ImageFileFormat::loadFrom (f);
+            if (! img.isValid())
+            {
+                safe->setStatus (y2k::tr ("Selected file is not a valid image."));
+                return;
+            }
+            safe->customPreviewChosen_ = true;
+            safe->previewPanel_.setImage (y2k::preset::fitImageToWorkshopPreview (img, 800, 450));
+        });
+    }
+
+    void startPublishFlow()
+    {
+        if (! y2k::steam::workshop::available())
+        {
+            publishStatusText_ = y2k::tr ("Steam is not connected.");
+            setStatus (publishStatusText_);
+            repaint();
+            return;
+        }
+
+        const auto title = titleEditor_.getText().trim();
+        if (title.isEmpty())
+        {
+            publishStatusText_ = y2k::tr ("Please enter a title first.");
+            setStatus (publishStatusText_);
+            repaint();
+            return;
+        }
+
+        if (! callbacks_.captureCurrentPreset)
+            return;
+
+        // 1) Build sanitized package
+        const auto pkg = callbacks_.captureCurrentPreset (
+            publishKind_, title, includeStickersToggle_.getToggleState());
+
+        // 2) Stage content directory + <1 MB preview file in workshop_cache/staging
+        const auto stageRoot = getWorkshopCacheRoot().getChildFile ("staging");
+        const auto contentDir = stageRoot.getChildFile ("content");
+        juce::String err;
+        if (! y2k::preset::writePackageToDirectory (pkg, contentDir, err))
+        {
+            publishStatusText_ = err;
+            setStatus (err);
+            repaint();
+            return;
+        }
+
+        juce::Image prevImg = previewPanel_.getImage();
+        if (! prevImg.isValid())
+        {
+            prevImg = (publishKind_ == y2k::preset::PresetKind::paletteOnly)
+                          ? y2k::preset::renderPalettePreviewCard (PinkXP::getCurrentThemeSpec(), title, 800, 450)
+                          : y2k::preset::renderLayoutSchematicPreview (pkg, 800, 450);
+        }
+
+        juce::File actualPreviewFile;
+        if (! y2k::preset::savePreviewImageUnderLimit (
+                prevImg, stageRoot.getChildFile ("preview.png"), actualPreviewFile, err))
+        {
+            publishStatusText_ = err;
+            setStatus (err);
+            repaint();
+            return;
+        }
+
+        // 3) Assemble ISteamUGC PublishRequest
+        y2k::steam::workshop::PublishRequest req;
+        const int targetSel = targetItemBox_.getSelectedId();
+        if (targetSel >= 2 && (targetSel - 2) < (int) myPublishedItems_.size())
+            req.existingItemId = myPublishedItems_[(size_t) (targetSel - 2)].id;
+
+        req.title         = title.toStdString();
+        req.description   = descEditor_.getText().toStdString();
+        req.changeNote    = changeNoteEditor_.getText().trim().toStdString();
+        req.contentFolder = contentDir.getFullPathName().toStdString();
+        req.previewFile   = actualPreviewFile.getFullPathName().toStdString();
+        req.metadata      = y2k::preset::buildManifestJson (pkg).toStdString();
+
+        switch (visBox_.getSelectedId())
+        {
+            case 2:  req.visibility = y2k::steam::workshop::Visibility::friendsOnly; break;
+            case 3:  req.visibility = y2k::steam::workshop::Visibility::privateVis;  break;
+            default: req.visibility = y2k::steam::workshop::Visibility::publicVis;   break;
+        }
+
+        req.tags.push_back (y2k::preset::presetKindToTag (publishKind_).toStdString());
+        for (int i = 0; i < kNumDiscoveryTags; ++i)
+            if (tagBtns_[i].getToggleState())
+                req.tags.push_back (kDiscoveryTags[i]);
+
+        publishNowBtn_.setEnabled (false);
+        showLegalButton_   = false;
+        publishStatusText_ = y2k::tr ("Uploading to Steam Workshop...");
+        setStatus (publishStatusText_);
+        repaint();
+
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::publishItem (req, [safe] (y2k::steam::workshop::PublishResult res)
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->publishNowBtn_.setEnabled (true);
+            safe->uploadProgress_ = {};
+
+            if (res.needsLegalAgreement)
+            {
+                safe->showLegalButton_ = true;
+                openSteamUrlWithFallback (y2k::steam::workshop::getLegalAgreementWebUrl(), true);
+            }
+
+            if (res.ok)
+            {
+                safe->publishStatusText_ = res.needsLegalAgreement
+                    ? y2k::tr ("Published! Please accept the Steam Workshop Legal Agreement to make it public.")
+                    : y2k::trf ("Published successfully! Item #{0}", juce::String ((juce::uint64) res.itemId));
+                safe->setStatus (safe->publishStatusText_);
+                safe->myPublishedItems_.clear();
+                safe->resized();
+                safe->repaint();
+            }
+            else
+            {
+                safe->publishStatusText_ = y2k::tr ("Publish failed: ")
+                                         + juce::String::fromUTF8 (res.errorMessage.c_str());
+                safe->setStatus (safe->publishStatusText_);
+                safe->resized();
+                safe->repaint();
+            }
+        });
+    }
+
+    WorkshopBrowserWindow&  owner_;
+    HostCallbacks&          callbacks_;
+    InitialTab              activeTab_          = InitialTab::explore;
+    y2k::preset::PresetKind publishKind_        = y2k::preset::PresetKind::fullSetup;
+    int                     exploreKindFilter_  = 0; // 0=All 1=Full 2=Layout 3=Palette
+    uint32_t                explorePage_        = 1;
+    uint32_t                exploreTotal_       = 0;
+    uint32_t                querySeq_           = 0;
+    bool                    customPreviewChosen_= false;
+    bool                    showLegalButton_    = false;
+    bool                    closeHovered_       = false;
+    bool                    closePressed_       = false;
+    bool                    draggingWindow_     = false;
+    juce::Point<int>        dragStartScreen_;
+    juce::Point<int>        dragStartWinPos_;
+
+    y2k::steam::workshop::ItemId         pendingAutoApplyId_ = 0;
+    y2k::steam::workshop::UploadProgress uploadProgress_;
+    std::vector<y2k::steam::workshop::ItemInfo> myPublishedItems_;
+
+    WorkshopEditorLookAndFeel editorLnf_;
+
+    juce::TextButton revertBtn_, openHubBtn_;
+    juce::TextButton tabExploreBtn_, tabSubscribedBtn_, tabMyPublishedBtn_, tabPublishBtn_;
+
+    // Explore / Subscribed / My Published controls
+    juce::TextButton filterAllBtn_, filterFullBtn_, filterLayoutBtn_, filterPaletteBtn_;
+    juce::ComboBox   sortBox_;
+    juce::TextEditor searchEditor_;
+    juce::TextButton searchBtn_, refreshBtn_;
+    juce::Viewport   viewport_;
+    WorkshopCardGrid grid_;
+    juce::TextButton prevPageBtn_, nextPageBtn_;
+
+    // Publish controls
+    PublishPreviewPanel previewPanel_;
+    juce::TextButton    recaptureBtn_, chooseImgBtn_;
+    juce::TextButton    kindFullBtn_, kindLayoutBtn_, kindPaletteBtn_;
+    juce::ComboBox      targetItemBox_;
+    juce::TextEditor    titleEditor_, descEditor_, changeNoteEditor_;
+    juce::ComboBox      visBox_;
+    juce::ToggleButton  includeStickersToggle_;
+    juce::TextButton    tagBtns_[kNumDiscoveryTags];
+    juce::TextButton    publishNowBtn_, legalBtn_;
+
+    juce::Rectangle<int> offlineBannerRect_, statusBarRect_, pageInfoRect_;
+    juce::Rectangle<int> summaryBoxRect_, uploadBarRect_;
+    juce::Rectangle<int> lblKindRect_, lblTargetRect_, lblTitleRect_, lblDescRect_;
+    juce::Rectangle<int> lblChangeNoteRect_, lblVisRect_, lblTagsRect_;
+
+    juce::String statusText_        { "Ready" };
+    juce::String publishSummaryText_;
+    juce::String publishStatusText_ { "Ready to publish" };
+
+    std::unique_ptr<ThemedResizeCorner> resizeCorner_;
+    std::unique_ptr<Y2KTooltipWindow>   tooltipWindow_;
+
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>> (true);
+    juce::ThreadPool                   thumbPool_ { 3 };
+    std::unordered_set<y2k::steam::workshop::ItemId> requestedThumbs_;
+
+    int themeSubToken_ = -1;
+    int langSubToken_  = 0;
+    int ugcSubToken_   = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Content)
+};
+
+// ============================================================================
+// WorkshopBrowserWindow
+// ============================================================================
+WorkshopBrowserWindow::WorkshopBrowserWindow (juce::Rectangle<int> anchorScreenBounds,
+                                              HostCallbacks callbacks,
+                                              InitialTab initialTab,
+                                              y2k::preset::PresetKind initialPublishKind)
+    : juce::DocumentWindow (y2k::tr ("Y2K Meter - Steam Workshop"),
+                            PinkXP::face,
+                            0,
+                            false /*addToDesktop*/),
+      callbacks_ (std::move (callbacks))
+{
+    setUsingNativeTitleBar (false);
+    setTitleBarHeight (0);
+    setResizable (true, false);
+    setResizeLimits (680, 480, 1440, 1020);
+    setDropShadowEnabled (false);
+    setOpaque (true);
+    setAlwaysOnTop (true);
+
+    auto* content = new Content (*this, callbacks_, initialTab, initialPublishKind);
+    setContentOwned (content, false);
+
+    const int w = 920;
+    const int h = 620;
+    auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* disp = ! anchorScreenBounds.isEmpty()
+                           ? displays.getDisplayForRect (anchorScreenBounds)
+                           : displays.getPrimaryDisplay();
+    const auto area = (disp != nullptr && ! disp->userArea.isEmpty())
+                          ? disp->userArea
+                          : juce::Rectangle<int> (0, 0, 1280, 720);
+    setBounds (area.getCentreX() - w / 2,
+               area.getCentreY() - h / 2,
+               w, h);
+
+    addToDesktop();
+   #if JUCE_WINDOWS
+    // Critical: force Software/GDI rendering on secondary Windows peer (matching WinampSkinBrowserWindow)
+    // to prevent JUCE 8 Direct2D / OpenGL teardown deadlocks on window close.
+    if (auto* peer = getPeer())
+        if (peer->getAvailableRenderingEngines().size() > 1)
+            peer->setCurrentRenderingEngine (0);
+   #endif
+    setVisible (true);
+    toFront (true);
+}
+
+WorkshopBrowserWindow::~WorkshopBrowserWindow()
+{
+    clearContentComponent();
+    removeFromDesktop();
+}
+
+void WorkshopBrowserWindow::closeButtonPressed()
+{
+    if (closing_)
+        return;
+    closing_ = true;
+    setVisible (false);
+    auto cb = std::move (callbacks_.onWindowClosed);
+    if (cb)
+        cb();
+}
+
+void WorkshopBrowserWindow::selectTab (InitialTab tab, y2k::preset::PresetKind publishKind)
+{
+    if (auto* c = dynamic_cast<Content*> (getContentComponent()))
+        c->selectTabExternal (tab, publishKind);
+}
+
+void WorkshopBrowserWindow::refreshSubscribedState()
+{
+    if (auto* c = dynamic_cast<Content*> (getContentComponent()))
+        c->refreshSubscribedExternal();
+}
+
+} // namespace y2k::workshop_ui

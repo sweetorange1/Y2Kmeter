@@ -1056,6 +1056,7 @@ public:
     //   · 默认 true，且布局受 layoutPresetUiVisible 约束（当 layoutPreset 可见时
     //     两按钮贴在下拉旁；不可见时两按钮独立贴 Grid）。
     void setSaveLoadUiVisible (bool shouldBeVisible);
+    void setWorkshopUiVisible (bool shouldBeVisible);
 
 
     //   · 点击可在 30 / 60 / 120 / no limit（不限制）之间循环切换（默认 120）
@@ -1177,6 +1178,10 @@ public:
     std::function<void(juce::File)> onSavePresetRequested;
     std::function<void(juce::File)> onLoadPresetRequested;
 
+    // Steam Workshop 入口回调（仅 Steam Standalone 显示按钮）
+    std::function<void()> onWorkshopClicked;
+    std::function<void()> onPaletteWorkshopClicked;
+
     // stick 模式回调（Windows 专属）：STICK 按钮进入 / X 退出 / 4 边菜单选择（0=顶 1=底 2=左 3=右）
     std::function<void()>    onStickClicked;
     std::function<void()>    onStickExitClicked;
@@ -1271,6 +1276,8 @@ public:
     // 清空所有拼豆贴画（外部可调用；目前未提供 UI 按钮，保留给未来使用）
     void clearPerlerImages();
     int  getNumPerlerImages() const noexcept;
+    // 导出当前画布拼豆贴画的 (sourcePath, quantizedPixelImage) 供创意工坊安全打包（不含本地路径落盘）
+    std::vector<std::pair<juce::String, juce::Image>> exportPerlerSnapshots() const;
 
     // 把索引 idx 对应的 PerlerImageLayer 子组件的 bounds 同步到当前
     //   PerlerImage 的 getBounds()，并 repaint 它自己。任何修改图片
@@ -1422,6 +1429,7 @@ private:
     //     但保留 saveLoadUiVisible=true，让两个按钮独立贴在 Grid 按钮左侧显示 ——
     //     用于在 DAW 中把当前插件状态另存为 .settings 文件 / 从文件加载布局。
     bool                           saveLoadUiVisible     = true;
+    bool                           workshopUiVisible     = false;
 
 
 
@@ -1646,6 +1654,7 @@ private:
     //     把选中的 File 传给 Editor → Standalone App 去做真正的复制 / 重载。
     juce::TextButton savePresetBtn;
     juce::TextButton loadPresetBtn;
+    juce::TextButton workshopBtn;
 
     // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留）
     //   · STICK：进入 stick（未激活时显示）

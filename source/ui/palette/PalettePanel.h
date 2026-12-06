@@ -265,6 +265,7 @@ public:
 
     std::function<void()> onClosed;         // 关闭时通知父组件
     std::function<void()> onHeightChanged;  // 面板高度变化（折叠展开）时通知父组件重定位
+    std::function<void()> onOpenWorkshopPalette; // 仅 Steam Standalone 绑定：打开创意工坊配色/发布页
 
 private:
     // ---- 打开面板时的快照（还原点，R3）----
@@ -297,7 +298,7 @@ private:
     MyThemesList myThemesList_;
     std::unique_ptr<juce::Viewport> myThemesViewport_;
     juce::Label myThemesHint_;
-    juce::TextButton copyCodeBtn_, pasteCodeBtn_, exportBtn_, importBtn_;
+    juce::TextButton copyCodeBtn_, pasteCodeBtn_, exportBtn_, importBtn_, workshopBtn_;
 
     // ---- 内嵌命名输入栏（插件模式下 JUCE_MODAL_LOOPS_PERMITTED=0，
     //   AlertWindow::runModalLoop 不可用，故命名/重命名走面板内嵌输入）----

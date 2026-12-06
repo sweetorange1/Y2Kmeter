@@ -975,6 +975,16 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible (loadPresetBtn);
 
+    workshopBtn.setButtonText ("Workshop");
+    workshopBtn.setTooltip (y2k::help::make ("Steam Workshop",
+        "Browse, subscribe, and publish Y2K Meter layout & color presets on Steam Workshop."));
+    workshopBtn.onClick = [this]()
+    {
+        if (onWorkshopClicked)
+            onWorkshopClicked();
+    };
+    addChildComponent (workshopBtn);
+
 #if JUCE_WINDOWS
     // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）
     //   · STICK：进入 stick（未激活时显示）
@@ -1079,6 +1089,7 @@ ModuleWorkspace::ModuleWorkspace()
                 &self->fpsLabel, &self->fpsBtn, &self->langBtn,
                 &self->fftSizeLabel, &self->fftSizeBtn, &self->gridBtn,
                 &self->layoutPresetBox, &self->savePresetBtn, &self->loadPresetBtn,
+                &self->workshopBtn,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
                 &self->toolbarOverflowBtn, &self->gainBtn, &self->gainSlider,
                 self->toolbarBackdrop.get(), self->toolbarOverflowBackdrop.get(),
@@ -1532,6 +1543,14 @@ void ModuleWorkspace::ensurePalettePanel()
 
     palettePanel = std::make_unique<PalettePanel>();
     addChildComponent (*palettePanel);
+    if (workshopUiVisible && onPaletteWorkshopClicked)
+    {
+        palettePanel->onOpenWorkshopPalette = [this]()
+        {
+            if (onPaletteWorkshopClicked)
+                onPaletteWorkshopClicked();
+        };
+    }
     palettePanel->onHeightChanged = [this]() { updatePalettePanelPlacement(); };
     palettePanel->onClosed = [this]()
     {
@@ -2288,6 +2307,7 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == &layoutPresetBox
                  || child == &savePresetBtn
                  || child == &loadPresetBtn
+                 || child == &workshopBtn
                  || child == &stickBtn
                  || child == &stickExitBtn
                  || child == &stickToggleBtn
@@ -3585,6 +3605,7 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     layoutPresetBox.toFront (false);
     savePresetBtn.toFront (false);
     loadPresetBtn.toFront (false);
+    workshopBtn.toFront (false);
     stickBtn.toFront (false);
     stickExitBtn.toFront (false);
     stickToggleBtn.toFront (false);
@@ -3628,7 +3649,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
-        &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox, &savePresetBtn, &loadPresetBtn,
+        &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox, &savePresetBtn, &loadPresetBtn, &workshopBtn,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &gainBtn, &hideBtn
     };
@@ -4279,6 +4300,13 @@ void ModuleWorkspace::resized()
 
         const int langBtnW     = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
         const int layoutBoxW   = PinkXP::ui (verticalStick ? 92 : (stickActive ? 200 : 150));
+        const int workshopBtnW = [&]
+        {
+            const juce::String shown = y2k::tr ("Workshop");
+            const float w = PinkXP::SymbolGlyphs::getTextWidth (
+                shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold));
+            return juce::jmax (btnW + PinkXP::ui (16), (int) std::ceil (w) + PinkXP::ui (12));
+        }();
         const int overflowBtnW = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
         const int minThemeW    = PinkXP::ui (verticalStick ? 28 : 220);
 
@@ -4288,8 +4316,8 @@ void ModuleWorkspace::resized()
         const bool stickAvail = false;
        #endif
 
-        // 统一布局控制区（[吸附] [载入] [保存] [预设 v]）的内部宽度（区内部不加竖线分隔）
-        auto layoutZoneWidth = [&] (bool uLayout, bool uSaveLoad, bool uStick) -> int
+        // 统一布局控制区（[吸附] [工坊] [载入] [保存] [预设 v]）的内部宽度（区内部不加竖线分隔）
+        auto layoutZoneWidth = [&] (bool uLayout, bool uSaveLoad, bool uWorkshop, bool uStick) -> int
         {
             int w = 0;
             int parts = 0;
@@ -4304,6 +4332,12 @@ void ModuleWorkspace::resized()
                 w += btnW + gap + btnW;
                 ++parts;
             }
+            if (uWorkshop && workshopUiVisible)
+            {
+                if (parts > 0) w += gap;
+                w += workshopBtnW;
+                ++parts;
+            }
             if (uStick && stickAvail)
             {
                 if (parts > 0) w += gap;
@@ -4314,7 +4348,7 @@ void ModuleWorkspace::resized()
         };
 
         auto measureSectionsWidth = [&] (bool sSource, bool sLang,
-                                         bool sLayout, bool sSaveLoad, bool sStick,
+                                         bool sLayout, bool sSaveLoad, bool sWorkshop, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hasRightNeighbour, bool includeLeftBoundaryDiv) -> int
         {
@@ -4330,7 +4364,7 @@ void ModuleWorkspace::resized()
 
             if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
             if (sLang)                           addSec (langBtnW);
-            addSec (layoutZoneWidth (sLayout, sSaveLoad, sStick));
+            addSec (layoutZoneWidth (sLayout, sSaveLoad, sWorkshop, sStick));
             if (sGrid)                           addSec (btnW);
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
             if (sGain)                           addSec (btnW);
@@ -4346,6 +4380,7 @@ void ModuleWorkspace::resized()
         bool showFps      = true;
         bool showGrid     = true;
         bool showStick    = stickAvail;
+        bool showWorkshop = workshopUiVisible;
         bool showSaveLoad = saveLoadUiVisible;
         bool showLayout   = layoutPresetUiVisible;
         bool showLang     = true;
@@ -4355,6 +4390,7 @@ void ModuleWorkspace::resized()
         {
             return ! showFft || ! showGain || ! showFps || ! showGrid
                 || (stickAvail && ! showStick)
+                || (workshopUiVisible && ! showWorkshop)
                 || (saveLoadUiVisible && ! showSaveLoad)
                 || (layoutPresetUiVisible && ! showLayout)
                 || ! showLang
@@ -4365,7 +4401,7 @@ void ModuleWorkspace::resized()
         {
             const bool collapsed = hasHiddenAny();
             const int sectionsW  = measureSectionsWidth (showSource, showLang,
-                                                         showLayout, showSaveLoad, showStick,
+                                                         showLayout, showSaveLoad, showWorkshop, showStick,
                                                          showGrid, showFps, showGain, showFft,
                                                          true /*hideBtn on right*/,
                                                          ! collapsed /*leading divider if no More*/);
@@ -4383,6 +4419,7 @@ void ModuleWorkspace::resized()
             if (! fitsNow() && showGain)     showGain     = false;
             if (! fitsNow() && showFps)      showFps      = false;
             if (! fitsNow() && showGrid)     showGrid     = false;
+            if (! fitsNow() && showWorkshop) showWorkshop = false;
             if (! fitsNow() && showSource)   showSource   = false;
             if (! fitsNow() && showLang)     showLang     = false;
             if (! fitsNow() && showSaveLoad) showSaveLoad = false;
@@ -4396,6 +4433,7 @@ void ModuleWorkspace::resized()
             if (! fitsNow() && showFps)      showFps      = false;
             if (! fitsNow() && showGrid)     showGrid     = false;
             if (! fitsNow() && showStick)    showStick    = false;
+            if (! fitsNow() && showWorkshop) showWorkshop = false;
             if (! fitsNow() && showSaveLoad) showSaveLoad = false;
             if (! fitsNow() && showLayout)   showLayout   = false;
             if (! fitsNow() && showLang)     showLang     = false;
@@ -4407,6 +4445,7 @@ void ModuleWorkspace::resized()
         const bool hideFps      = ! showFps;
         const bool hideGrid     = ! showGrid;
         const bool hideStick    = stickAvail && ! showStick;
+        const bool hideWorkshop = workshopUiVisible && ! showWorkshop;
         const bool hideSaveLoad = saveLoadUiVisible && ! showSaveLoad;
         const bool hideLayout   = layoutPresetUiVisible && ! showLayout;
         const bool hideLang     = ! showLang;
@@ -4428,7 +4467,7 @@ void ModuleWorkspace::resized()
                                          std::vector<int>& divs,
                                          bool hasRightNeighbour,
                                          bool sSource, bool sLang,
-                                         bool sLayout, bool sSaveLoad, bool sStick,
+                                         bool sLayout, bool sSaveLoad, bool sWorkshop, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hideExcluded)
         {
@@ -4471,12 +4510,13 @@ void ModuleWorkspace::resized()
                 langBtn.setVisible (false);
             }
 
-            // ---- 3. 统一布局控制区（[吸附] [载入] [保存] [布局预设 v]，位于语言左侧，区内部无竖线）----
+            // ---- 3. 统一布局控制区（[吸附] [工坊] [载入] [保存] [布局预设 v]，位于语言左侧，区内部无竖线）----
             const bool doLayout   = layoutPresetUiVisible && sLayout;
             const bool doSaveLoad = saveLoadUiVisible && sSaveLoad;
+            const bool doWorkshop = workshopUiVisible && sWorkshop;
             const bool doStick    = stickAvail && sStick;
 
-            if (doLayout || doSaveLoad || doStick)
+            if (doLayout || doSaveLoad || doWorkshop || doStick)
             {
                 beginSection();
                 bool placedInZone = false;
@@ -4510,6 +4550,19 @@ void ModuleWorkspace::resized()
                 {
                     savePresetBtn.setVisible (false);
                     loadPresetBtn.setVisible (false);
+                }
+
+                if (doWorkshop)
+                {
+                    if (placedInZone) area.removeFromRight (gap);
+                    auto wsArea = area.removeFromRight (workshopBtnW);
+                    workshopBtn.setBounds (wsArea.withSizeKeepingCentre (workshopBtnW, btnH));
+                    workshopBtn.setVisible (true);
+                    placedInZone = true;
+                }
+                else if (hideExcluded)
+                {
+                    workshopBtn.setVisible (false);
                 }
 
                #if JUCE_WINDOWS
@@ -4553,6 +4606,7 @@ void ModuleWorkspace::resized()
                 layoutPresetBox.setVisible (false);
                 savePresetBtn.setVisible (false);
                 loadPresetBtn.setVisible (false);
+                workshopBtn.setVisible (false);
                #if JUCE_WINDOWS
                 stickBtn.setVisible (false);
                 stickExitBtn.setVisible (false);
@@ -4628,7 +4682,7 @@ void ModuleWorkspace::resized()
         // 3) 放置主工具栏右侧可见控制区
         placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
                               showSource, showLang,
-                              showLayout, showSaveLoad, showStick,
+                              showLayout, showSaveLoad, showWorkshop, showStick,
                               showGrid, showFps, showGain, showFft,
                               true /*hideExcluded*/);
 
@@ -4659,7 +4713,7 @@ void ModuleWorkspace::resized()
                 }
 
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
-                                                             hideLayout, hideSaveLoad, hideStick,
+                                                             hideLayout, hideSaveLoad, hideWorkshop, hideStick,
                                                              hideGrid, hideFps, hideGain, hideFft,
                                                              false /*no right neighbour*/,
                                                              false /*no left boundary div*/);
@@ -4681,7 +4735,7 @@ void ModuleWorkspace::resized()
                     auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
                     placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
                                           hideSource, hideLang,
-                                          hideLayout, hideSaveLoad, hideStick,
+                                          hideLayout, hideSaveLoad, hideWorkshop, hideStick,
                                           hideGrid, hideFps, hideGain, hideFft,
                                           false /*do not hide main-bar controls*/);
                 }
@@ -4690,11 +4744,11 @@ void ModuleWorkspace::resized()
                     // Narrow sidebar wrap: pack hidden sections into stacked rows so nothing clips off-screen
                     struct OverflowRow
                     {
-                        bool src = false, lang = false, layout = false, saveLoad = false, stick = false;
+                        bool src = false, lang = false, layout = false, saveLoad = false, workshop = false, stick = false;
                         bool grid = false, fps = false, gain = false, fft = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || saveLoad || stick || grid || fps || gain || fft;
+                            return src || lang || layout || saveLoad || workshop || stick || grid || fps || gain || fft;
                         }
                     };
                     const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
@@ -4707,7 +4761,7 @@ void ModuleWorkspace::resized()
                         OverflowRow cand = rows.back();
                         setter (cand, true);
                         const int w = measureSectionsWidth (cand.src, cand.lang,
-                                                            cand.layout, cand.saveLoad, cand.stick,
+                                                            cand.layout, cand.saveLoad, cand.workshop, cand.stick,
                                                             cand.grid, cand.fps, cand.gain, cand.fft,
                                                             false, false);
                         if (rows.back().any() && w > innerCap)
@@ -4725,6 +4779,7 @@ void ModuleWorkspace::resized()
                     tryAddToRow (hideLang,     [] (OverflowRow& r, bool v) { r.lang     = v; });
                     tryAddToRow (hideLayout,   [] (OverflowRow& r, bool v) { r.layout   = v; });
                     tryAddToRow (hideSaveLoad, [] (OverflowRow& r, bool v) { r.saveLoad = v; });
+                    tryAddToRow (hideWorkshop, [] (OverflowRow& r, bool v) { r.workshop = v; });
                     tryAddToRow (hideStick,    [] (OverflowRow& r, bool v) { r.stick    = v; });
                     tryAddToRow (hideGrid,     [] (OverflowRow& r, bool v) { r.grid     = v; });
                     tryAddToRow (hideFps,      [] (OverflowRow& r, bool v) { r.fps      = v; });
@@ -4747,7 +4802,7 @@ void ModuleWorkspace::resized()
                         auto rowRect = juce::Rectangle<int> (panelX + 6, panelY + 3 + ri * rowH,
                                                              panelW - 12, rowH).reduced (0, 2);
                         placeControlSections (rowRect, dummyDivs, false,
-                                              r.src, r.lang, r.layout, r.saveLoad, r.stick,
+                                              r.src, r.lang, r.layout, r.saveLoad, r.workshop, r.stick,
                                               r.grid, r.fps, r.gain, r.fft,
                                               false);
                     }
@@ -4827,6 +4882,7 @@ void ModuleWorkspace::resized()
         layoutPresetBox.setVisible (false);
         savePresetBtn.setVisible   (false);
         loadPresetBtn.setVisible   (false);
+        workshopBtn.setVisible     (false);
         stickBtn.setVisible        (false);
         stickExitBtn.setVisible    (false);
         stickToggleBtn.setVisible  (false);
@@ -5298,6 +5354,35 @@ void ModuleWorkspace::setSaveLoadUiVisible (bool shouldBeVisible)
     {
         savePresetBtn.setVisible (false);
         loadPresetBtn.setVisible (false);
+    }
+
+    relayoutToolbarOnly();
+    repaint();
+}
+
+void ModuleWorkspace::setWorkshopUiVisible (bool shouldBeVisible)
+{
+    if (workshopUiVisible == shouldBeVisible) return;
+    workshopUiVisible = shouldBeVisible;
+
+    if (! shouldBeVisible)
+        workshopBtn.setVisible (false);
+
+    if (palettePanel != nullptr)
+    {
+        if (shouldBeVisible && onPaletteWorkshopClicked)
+        {
+            palettePanel->onOpenWorkshopPalette = [this]()
+            {
+                if (onPaletteWorkshopClicked)
+                    onPaletteWorkshopClicked();
+            };
+        }
+        else
+        {
+            palettePanel->onOpenWorkshopPalette = nullptr;
+        }
+        palettePanel->resized();
     }
 
     relayoutToolbarOnly();
@@ -7615,6 +7700,18 @@ void ModuleWorkspace::clearPerlerImages()
 int ModuleWorkspace::getNumPerlerImages() const noexcept
 {
     return perlerImages.size();
+}
+
+std::vector<std::pair<juce::String, juce::Image>> ModuleWorkspace::exportPerlerSnapshots() const
+{
+    std::vector<std::pair<juce::String, juce::Image>> out;
+    out.reserve ((size_t) perlerImages.size());
+    for (auto* p : perlerImages)
+    {
+        if (p != nullptr && p->pixelImage.isValid())
+            out.emplace_back (p->sourcePath, p->pixelImage);
+    }
+    return out;
 }
 
 // ----------------------------------------------------------

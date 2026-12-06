@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.5.8 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.6.0 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.5.8
+        VERSION 3.6.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.5.8
+        VERSION 3.6.0
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -762,6 +762,12 @@ set(Y2KM_PLUGIN_SOURCES
   # === 自定义弹窗组件 ===
   source/ui/UpdateDialog.h
   source/ui/UpdateDialog.cpp
+  source/ui/WorkshopBrowserWindow.h
+  source/ui/WorkshopBrowserWindow.cpp
+
+  # === 便携预设包（脱敏/校验/跨分辨率热应用/16:9 预览卡，零 Steam 依赖）===
+  source/preset/Y2KPresetPackage.h
+  source/preset/Y2KPresetPackage.cpp
 
   # === 分析模块 ===
   source/ui/modules/LoudnessModule.h
@@ -890,6 +896,8 @@ source/ui/modules/OscilloscopeModule.cpp
   #     的 Steamworks 段），保证 VST3 目标永远链接不到 Steam。
   source/steam/Y2KSteam.h
   source/steam/Y2KSteam.cpp
+  source/steam/Y2KWorkshop.h
+  source/steam/Y2KWorkshop.cpp
   source/steam/Y2KAchievements.h
   source/steam/Y2KAchievements.cpp
 )
@@ -1231,9 +1239,10 @@ if (Y2K_STEAM_BUILD)
     target_compile_options(Y2Kmeter_Standalone PRIVATE /utf-8 /wd4828)
   endif()
 
-  # 真实后端只在这里出现：静态初始化阶段把函数表注册给 y2k::steam
+  # 真实后端只在这里出现：静态初始化阶段把函数表注册给 y2k::steam / y2k::steam::workshop
   target_sources(Y2Kmeter_Standalone PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/source/steam/Y2KSteamSteamworks.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/steam/Y2KWorkshopSteamworks.cpp"
   )
 
   target_link_libraries(Y2Kmeter_Standalone PRIVATE "${_steam_lib}")
@@ -1791,6 +1800,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_winamp_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_winamp_test COMMAND Y2Kmeter_winamp_test)
+
+# Steam Workshop 便携预设包（脱敏/安全路径/跨分辨率缩放/预览卡/Mock 后端）自动化单测
+add_executable(Y2Kmeter_workshop_test tests/workshop_test.cpp)
+target_compile_features(Y2Kmeter_workshop_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_workshop_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_workshop_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_workshop_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_workshop_test COMMAND Y2Kmeter_workshop_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

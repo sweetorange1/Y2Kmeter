@@ -1276,6 +1276,15 @@ PalettePanel::PalettePanel()
     importBtn_.onClick = [this] { importFromFile(); };
     addChildComponent(importBtn_);
 
+    workshopBtn_.setButtonText("Workshop");
+    workshopBtn_.setTooltip("Share or browse color palettes on Steam Workshop");
+    workshopBtn_.onClick = [this]
+    {
+        if (onOpenWorkshopPalette)
+            onOpenWorkshopPalette();
+    };
+    addChildComponent(workshopBtn_);
+
     // ---- 内嵌命名输入栏（PinkXP 样式：浅底 + 深边 + 主题文字色）----
     // 与 hex 输入框一致：项目像素字体（写入后同样要 applyFontToAllText 重排版）
     nameEditor_.setFont(hexFieldFont());
@@ -2333,6 +2342,8 @@ void PalettePanel::resized()
     pasteCodeBtn_.setVisible(myThemesOpen_);
     exportBtn_.setVisible(myThemesOpen_);
     importBtn_.setVisible(myThemesOpen_);
+    const bool showWorkshop = myThemesOpen_ && (onOpenWorkshopPalette != nullptr);
+    workshopBtn_.setVisible(showWorkshop);
     myThemesHint_.setVisible(myThemesOpen_);
 
     if (myThemesOpen_)
@@ -2352,7 +2363,9 @@ void PalettePanel::resized()
         place(pasteCodeBtn_, 54);
         place(exportBtn_, 58);
         place(importBtn_, 58);
-        myThemesHint_.setBounds(x, my.getY() + 124, my.getWidth() - x - my.getX() - 6, 16);
+        if (showWorkshop)
+            place(workshopBtn_, 74);
+        myThemesHint_.setBounds(x, my.getY() + 124, juce::jmax(0, my.getRight() - x - 6), 16);
     }
 
     // ---- 取色器（覆盖在面板左上角，避开右侧预览卡，R9）----
