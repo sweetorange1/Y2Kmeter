@@ -812,7 +812,13 @@ namespace
                 out.needsLegalAgreement = publishNeedsLegalAgreement_
                                        || pResult->m_bUserNeedsToAcceptWorkshopLegalAgreement;
                 if (! out.ok)
+                {
                     out.errorMessage = formatEResult (pResult->m_eResult);
+                    // Clean up empty orphan item if initial upload of a newly created item failed
+                    if (pendingPublishReq_.existingItemId == 0 && out.itemId != 0)
+                        if (auto* ugc = SteamUGC())
+                            ugc->DeleteItem (out.itemId);
+                }
             }
 
             auto cb = std::move (pendingPublishCb_);

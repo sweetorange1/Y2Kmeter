@@ -22,7 +22,7 @@ namespace
     constexpr int kTitleBarH   = 26;
     constexpr int kCardGap     = 10;
     constexpr int kCardW       = 256;
-    constexpr int kCardH       = 222;
+    constexpr int kCardH       = 248;
     constexpr int kPageSize    = 50; // Steam ISteamUGC fixed page size
 
     const char* const kDiscoveryTags[] = {
@@ -317,8 +317,9 @@ namespace
                 {
                     g.setColour (PinkXP::readableInkOn (PinkXP::desktop.darker (0.25f)).withAlpha (0.55f));
                     g.setFont (metaFont);
-                    g.drawText (y2k::tr ("Loading preview..."), thumbRect,
-                                juce::Justification::centred, false);
+                    g.drawText (item.previewUrl.empty() ? y2k::tr ("No preview")
+                                                        : y2k::tr ("Loading preview..."),
+                                thumbRect, juce::Justification::centred, false);
                 }
 
                 g.setColour (PinkXP::dark);
@@ -2133,7 +2134,13 @@ private:
         }
 
         juce::Image prevImg = previewPanel_.getImage();
-        if (! prevImg.isValid())
+        if (publishKind_ == y2k::preset::PresetKind::paletteOnly && ! customPreviewChosen_)
+        {
+            // Always match the user's final typed title on the auto-generated Palette card
+            prevImg = y2k::preset::renderPalettePreviewCard (PinkXP::getCurrentThemeSpec(), title, 800, 450);
+            previewPanel_.setImage (prevImg);
+        }
+        else if (! prevImg.isValid())
         {
             prevImg = (publishKind_ == y2k::preset::PresetKind::paletteOnly)
                           ? y2k::preset::renderPalettePreviewCard (PinkXP::getCurrentThemeSpec(), title, 800, 450)
