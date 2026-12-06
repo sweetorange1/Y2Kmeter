@@ -299,6 +299,18 @@ namespace
                     g.fillRect (card.getX(), card.getY(), 2, card.getHeight());
                     g.fillRect (card.getRight() - 2, card.getY(), 2, card.getHeight());
                 }
+                else if (item.isSupporterDlc)
+                {
+                    // Hard 2px collector gold accent border for Supporter Pack DLC gift skins
+                    const auto dlcBorder = (PinkXP::btnFace.getPerceivedBrightness() > 0.62f)
+                                               ? juce::Colour (0xFFD48800)
+                                               : juce::Colour (0xFFFFC440);
+                    g.setColour (dlcBorder);
+                    g.fillRect (card.getX(), card.getY(), card.getWidth(), 2);
+                    g.fillRect (card.getX(), card.getBottom() - 2, card.getWidth(), 2);
+                    g.fillRect (card.getX(), card.getY(), 2, card.getHeight());
+                    g.fillRect (card.getRight() - 2, card.getY(), 2, card.getHeight());
+                }
 
                 // Preview image well with crisp theme-adaptive 1px hairline border
                 const auto imgBox = card.reduced (5).removeFromTop (kCardH - 36);
@@ -417,10 +429,54 @@ namespace
                     }
                 }
 
-                // Cached / Downloading corner tag OR crisp [x] Delete button in Local Cache tab
+                // Cached / Downloading / Supporter DLC corner tag OR crisp [x] Delete button in Local Cache tab
                 // (Uses pre-indexed localFile != File() to guarantee ZERO filesystem syscalls during paint)
                 const bool isCachedLocally = (item.localFile != juce::File());
-                if (showDeleteButton_ && isCachedLocally && ! loading)
+                if (item.isSupporterDlc && ! loading)
+                {
+                    // Hard-edged Y2K cyber-gold corner badge with 4-point pixel star + hard magenta shadow
+                    const juce::String dlcTag = y2k::tr ("DLC GIFT");
+                    const auto dlcFont = PinkXP::getNoteFont (9.5f);
+                    const int maxRightBadgeW = juce::jmax (56, imgBox.getRight() - 4 - leftBadgeRight);
+                    const int textW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (dlcFont, dlcTag));
+                    const int badgeW = juce::jmin (maxRightBadgeW, juce::jmax (66, textW + 26));
+                    const juce::Rectangle<int> dlcBadge (imgBox.getRight() - badgeW - 4,
+                                                         imgBox.getY() + 3,
+                                                         badgeW, 16);
+
+                    // Crisp 2px hard magenta shadow (no Gaussian blur)
+                    g.setColour (juce::Colour (0xFFF0508A));
+                    g.fillRect (dlcBadge.translated (2, 2));
+
+                    // Warm cyber-gold fill + 1px crisp obsidian border
+                    g.setColour (juce::Colour (0xFFFFC440));
+                    g.fillRect (dlcBadge);
+                    g.setColour (juce::Colour (0xFF0A0614));
+                    g.drawRect (dlcBadge, 1);
+
+                    // Crisp geometric 4-point star vector icon (zero font/emoji tofu risk)
+                    const float scx = (float) dlcBadge.getX() + 8.0f;
+                    const float scy = (float) dlcBadge.getCentreY();
+                    juce::Path star;
+                    star.startNewSubPath (scx, scy - 4.5f);
+                    star.lineTo (scx + 1.4f, scy - 1.4f);
+                    star.lineTo (scx + 4.5f, scy);
+                    star.lineTo (scx + 1.4f, scy + 1.4f);
+                    star.lineTo (scx, scy + 4.5f);
+                    star.lineTo (scx - 1.4f, scy + 1.4f);
+                    star.lineTo (scx - 4.5f, scy);
+                    star.lineTo (scx - 1.4f, scy - 1.4f);
+                    star.closeSubPath();
+                    g.setColour (juce::Colour (0xFFD41E6C));
+                    g.fillPath (star);
+
+                    // High-contrast obsidian text beside star (extra horizontal headroom for wide Neon/Orbitron glyphs)
+                    const auto textBox = dlcBadge.withTrimmedLeft (15).withTrimmedRight (4);
+                    g.setColour (juce::Colour (0xFF12081A));
+                    g.setFont (dlcFont);
+                    g.drawText (dlcTag, textBox, juce::Justification::centred, false);
+                }
+                else if (showDeleteButton_ && isCachedLocally && ! loading)
                 {
                     const auto delRect = deleteButtonRectForImgBox (imgBox);
                     const bool delHot  = (i == hoverDeleteIndex_);
@@ -546,8 +602,12 @@ namespace
                 }
                 else if (idx >= 0 && idx < (int) items_.size())
                 {
-                    const bool isCached = (items_[(size_t) idx].localFile != juce::File());
-                    if (showDeleteButton_)
+                    const auto& hoveredItem = items_[(size_t) idx];
+                    const bool isCached = (hoveredItem.localFile != juce::File());
+                    if (hoveredItem.isSupporterDlc)
+                        setTooltip (y2k::help::make ("Supporter DLC Gift Skin",
+                                                     "Gifted for supporting the Y2K Meter Supporter Pack DLC. Click to apply immediately."));
+                    else if (showDeleteButton_)
                         setTooltip (y2k::help::make ("Apply Cached Skin",
                                                      "Click to apply this cached skin. Click X in the top-right corner to delete it from disk."));
                     else if (isCached)
@@ -613,6 +673,8 @@ namespace
         bool hitDeleteOnCard (int i, juce::Point<int> p) const noexcept
         {
             if (i < 0 || i >= (int) items_.size())
+                return false;
+            if (items_[(size_t) i].isSupporterDlc)
                 return false;
             if (items_[(size_t) i].localFile == juce::File())
                 return false;
@@ -1641,17 +1703,35 @@ private:
             const auto q = activeQuery_.trim().toLowerCase();
             if (q.isNotEmpty())
             {
+                const bool matchesDlcTag = q.contains ("dlc") || q.contains ("supporter") || q.contains ("gift")
+                                        || q.contains (juce::String::fromUTF8 ("\xe8\xb5\xa0\xe7\xa4\xbc"))   // 赠礼
+                                        || q.contains (juce::String::fromUTF8 ("\xe8\xb5\x9e\xe8\xb5\x8f")); // 赞赏
                 std::vector<MuseumSkinInfo> filtered;
                 for (auto& s : localList)
-                    if (s.displayName.toLowerCase().contains (q) || s.filename.toLowerCase().contains (q))
+                    if (s.displayName.toLowerCase().contains (q)
+                        || s.filename.toLowerCase().contains (q)
+                        || (s.isSupporterDlc && matchesDlcTag))
                         filtered.push_back (std::move (s));
                 localList = std::move (filtered);
             }
+            int dlcCount = 0;
+            for (const auto& s : localList)
+                if (s.isSupporterDlc)
+                    ++dlcCount;
+
             hasMorePages_ = false;
             updatePaginationButtons();
             grid_.setItems (localList);
-            setStatus (y2k::trf ("Local cache: {0} skin(s) | Click X on a card to delete, or drag .wsz / .wmz onto Winamp",
-                                 juce::String ((int) localList.size())));
+            if (dlcCount > 0)
+            {
+                setStatus (y2k::trf ("Local cache: {0} skin(s) ({1} Supporter DLC gift(s)) | Click any skin to apply",
+                                     juce::String ((int) localList.size()), juce::String (dlcCount)));
+            }
+            else
+            {
+                setStatus (y2k::trf ("Local cache: {0} skin(s) | Click X on a card to delete, or drag .wsz / .wmz onto Winamp",
+                                     juce::String ((int) localList.size())));
+            }
             if (! trackedDownloads_.empty())
                 updateDownloadStatusText();
             for (const auto& s : localList)
@@ -1877,7 +1957,7 @@ private:
 
     void deleteLocalCachedSkin (const MuseumSkinInfo& info)
     {
-        if (grid_.isDownloading (info.md5))
+        if (info.isSupporterDlc || grid_.isDownloading (info.md5))
             return;
 
         const auto deletedFile = info.localFile;

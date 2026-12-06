@@ -1,6 +1,7 @@
 #include "source/ui/modules/winamp/WinampSkinMuseum.h"
 #include "source/ui/modules/winamp/WinampSkin.h"
 #include "source/ui/modules/winamp/WmpSkin.h"
+#include "source/steam/Y2KSteam.h"
 #include "source/Y2KLogging.h"
 
 #include <algorithm>
@@ -1637,6 +1638,275 @@ juce::String formatSkinDisplayName (const juce::String& filename)
     return name.isNotEmpty() ? name : juce::String ("Unnamed Skin");
 }
 
+juce::String formatSupporterSkinDisplayName (const juce::String& filename)
+{
+    auto name = stripKnownSkinExtension (filename);
+    const int sep = name.indexOf ("__");
+    if (sep == 32)
+        name = name.substring (34);
+
+    // Strip optional leading numeric sort prefix like "01_" .. "99_" on curated DLC files
+    if (name.length() >= 4
+        && juce::CharacterFunctions::isDigit (name[0])
+        && juce::CharacterFunctions::isDigit (name[1])
+        && (name[2] == '_' || name[2] == '-' || name[2] == ' '))
+    {
+        name = name.substring (3);
+    }
+
+    name = name.replaceCharacter ('_', ' ').trim();
+    return name.isNotEmpty() ? name : formatSkinDisplayName (filename);
+}
+
+namespace
+{
+    // Extracts `"key"  "value"` from a single Valve VDF/ACF line (handles escaped \\ and \", UTF-8 safe).
+    bool parseVdfQuotedPair (const juce::String& rawLine, juce::String& keyOut, juce::String& valOut)
+    {
+        auto s = rawLine.trim();
+        if (s.isEmpty() || s.startsWith ("//") || s[0] != '"')
+            return false;
+
+        auto readQuoted = [&s] (int& idx, juce::String& out) -> bool
+        {
+            while (idx < s.length() && juce::CharacterFunctions::isWhitespace (s[idx]))
+                ++idx;
+            if (idx >= s.length() || s[idx] != '"')
+                return false;
+            ++idx;
+            out.clear();
+            while (idx < s.length())
+            {
+                const auto ch = s[idx++];
+                if (ch == '\\' && idx < s.length())
+                {
+                    const auto next = s[idx++];
+                    if (next == '\\' || next == '"')
+                        out += juce::String::charToString (next);
+                    else if (next == 'n')
+                        out += "\n";
+                    else if (next == 't')
+                        out += "\t";
+                    else
+                        out += juce::String::charToString (next);
+                }
+                else if (ch == '"')
+                {
+                    return true;
+                }
+                else
+                {
+                    out += juce::String::charToString (ch);
+                }
+            }
+            return false;
+        };
+
+        int pos = 0;
+        if (! readQuoted (pos, keyOut))
+            return false;
+        if (! readQuoted (pos, valOut))
+            return false;
+        return true;
+    }
+
+    juce::String canonicalDirKey (const juce::File& dir)
+    {
+        auto p = dir.getFullPathName().trimCharactersAtEnd ("\\/");
+       #if JUCE_WINDOWS
+        p = p.replaceCharacter ('/', '\\').toLowerCase();
+       #endif
+        return p;
+    }
+
+    void appendUniqueExistingDir (std::vector<juce::File>& out,
+                                  std::unordered_set<std::string>& seen,
+                                  const juce::File& candidate)
+    {
+        if (! candidate.isDirectory())
+            return;
+        const auto key = canonicalDirKey (candidate).toStdString();
+        if (key.empty() || ! seen.insert (key).second)
+            return;
+        out.push_back (candidate);
+    }
+
+    void appendSupporterPackCandidate (std::vector<juce::File>& out,
+                                       std::unordered_set<std::string>& seen,
+                                       const juce::File& appRootDir)
+    {
+        if (! appRootDir.isDirectory())
+            return;
+        appendUniqueExistingDir (out, seen,
+                                 appRootDir.getChildFile ("Y2KMeter_SupporterPack").getChildFile ("Winamp_Skins"));
+    }
+
+    std::vector<juce::File> findSteamRootDirs()
+    {
+        std::vector<juce::File> roots;
+        std::unordered_set<std::string> seen;
+
+       #if JUCE_WINDOWS
+        const auto regPath = juce::WindowsRegistry::getValue (
+            "HKEY_CURRENT_USER\\Software\\Valve\\Steam\\SteamPath").trim();
+        if (regPath.isNotEmpty())
+            appendUniqueExistingDir (roots, seen, juce::File (regPath));
+
+        const auto regPath2 = juce::WindowsRegistry::getValue (
+            "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Valve\\Steam\\InstallPath").trim();
+        if (regPath2.isNotEmpty())
+            appendUniqueExistingDir (roots, seen, juce::File (regPath2));
+
+        appendUniqueExistingDir (roots, seen, juce::File ("C:\\Program Files (x86)\\Steam"));
+        appendUniqueExistingDir (roots, seen, juce::File ("C:\\Program Files\\Steam"));
+       #elif JUCE_MAC
+        const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+        appendUniqueExistingDir (roots, seen,
+                                 home.getChildFile ("Library/Application Support/Steam"));
+       #endif
+        return roots;
+    }
+}
+
+std::vector<juce::String> parseSteamLibraryFoldersVdf (const juce::String& vdfText)
+{
+    std::vector<juce::String> paths;
+    std::unordered_set<std::string> seen;
+    juce::StringArray lines;
+    lines.addLines (vdfText);
+
+    auto addPath = [&] (juce::String p)
+    {
+        p = p.trim().trimCharactersAtEnd ("\\/");
+        if (p.isEmpty())
+            return;
+        auto normKey = p;
+       #if JUCE_WINDOWS
+        normKey = normKey.replaceCharacter ('/', '\\').toLowerCase();
+       #endif
+        if (seen.insert (normKey.toStdString()).second)
+            paths.push_back (p);
+    };
+
+    for (const auto& line : lines)
+    {
+        juce::String key, val;
+        if (! parseVdfQuotedPair (line, key, val))
+            continue;
+
+        if (key.equalsIgnoreCase ("path"))
+        {
+            addPath (val);
+            continue;
+        }
+
+        // Legacy Steam libraryfolders.vdf format: numeric key ("1", "2", ...) mapped directly to path
+        if (key.isNotEmpty() && key.containsOnly ("0123456789")
+            && (val.containsChar (':') || val.startsWithChar ('/')))
+        {
+            addPath (val);
+        }
+    }
+    return paths;
+}
+
+juce::String parseSteamAppManifestInstallDir (const juce::String& acfText)
+{
+    juce::StringArray lines;
+    lines.addLines (acfText);
+    for (const auto& line : lines)
+    {
+        juce::String key, val;
+        if (! parseVdfQuotedPair (line, key, val))
+            continue;
+        if (key.equalsIgnoreCase ("installdir"))
+        {
+            val = val.trim();
+            if (val.isEmpty() || val.contains ("..") || val.containsChar ('/') || val.containsChar ('\\'))
+                return {};
+            return val;
+        }
+    }
+    return {};
+}
+
+std::vector<juce::File> findSupporterDlcSkinDirs()
+{
+    std::vector<juce::File> dirs;
+    std::unordered_set<std::string> seen;
+
+    // Tier 0: Explicit environment override (for deterministic unit tests & live visual QA)
+    const auto envOverride = juce::SystemStats::getEnvironmentVariable ("Y2K_SUPPORTER_DLC_DIR", {}).trim();
+    if (envOverride.isNotEmpty())
+    {
+        if (envOverride.equalsIgnoreCase ("none") || envOverride == "0")
+            return {};
+
+        const juce::File ov (envOverride);
+        appendUniqueExistingDir (dirs, seen, ov.getChildFile ("Winamp_Skins"));
+        appendSupporterPackCandidate (dirs, seen, ov);
+        if (dirs.empty())
+            appendUniqueExistingDir (dirs, seen, ov);
+        return dirs;
+    }
+
+    // Tier 1: Exact Steamworks ISteamApps query (message-thread safe; active in Steam Standalone build)
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        mm != nullptr && mm->isThisTheMessageThread()
+        && y2k::steam::available()
+        && y2k::steam::isDlcInstalled (kSteamSupporterDlcAppId))
+    {
+        char installBuf[2048] {};
+        if (y2k::steam::getAppInstallDir (kSteamMainAppId, installBuf, (int) sizeof (installBuf)) > 0)
+        {
+            const auto installPath = juce::String::fromUTF8 (installBuf).trim();
+            if (installPath.isNotEmpty())
+                appendSupporterPackCandidate (dirs, seen, juce::File (installPath));
+        }
+    }
+
+    // Tier 2: Relative to current executable / macOS .app bundle (works offline in Standalone)
+    const auto exeDir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+    appendSupporterPackCandidate (dirs, seen, exeDir);
+   #if JUCE_MAC
+    // Inside Y2Kmeter.app/Contents/MacOS -> sibling folder next to Y2Kmeter.app, plus Resources fallback
+    appendSupporterPackCandidate (dirs, seen, exeDir.getParentDirectory().getParentDirectory().getParentDirectory());
+    appendSupporterPackCandidate (dirs, seen, exeDir.getParentDirectory().getChildFile ("Resources"));
+   #endif
+
+    // Tier 3: Read-only Steam libraryfolders.vdf + appmanifest_4972120.acf discovery
+    // (Zero Steam SDK dependency — enables DAW VST3/AU & offline Standalone to surface installed DLC skins!)
+    const auto steamRoots = findSteamRootDirs();
+    std::vector<juce::File> libraryRoots;
+    std::unordered_set<std::string> seenLibs;
+    for (const auto& sr : steamRoots)
+    {
+        appendUniqueExistingDir (libraryRoots, seenLibs, sr);
+        const auto vdfFile = sr.getChildFile ("steamapps").getChildFile ("libraryfolders.vdf");
+        if (vdfFile.existsAsFile() && vdfFile.getSize() < 1024 * 1024)
+        {
+            const auto parsed = parseSteamLibraryFoldersVdf (vdfFile.loadFileAsString());
+            for (const auto& libPath : parsed)
+                appendUniqueExistingDir (libraryRoots, seenLibs, juce::File (libPath));
+        }
+    }
+
+    const juce::String manifestName = "appmanifest_" + juce::String (kSteamMainAppId) + ".acf";
+    for (const auto& lib : libraryRoots)
+    {
+        const auto steamapps = lib.getChildFile ("steamapps");
+        const auto acfFile   = steamapps.getChildFile (manifestName);
+        if (! acfFile.existsAsFile() || acfFile.getSize() >= 1024 * 1024)
+            continue;
+
+        const auto installDir = parseSteamAppManifestInstallDir (acfFile.loadFileAsString());
+        if (installDir.isNotEmpty())
+            appendSupporterPackCandidate (dirs, seen, steamapps.getChildFile ("common").getChildFile (installDir));
+    }
+
+    return dirs;
+}
+
 juce::String formatDownloadSizeProgress (juce::int64 bytesDownloaded, juce::int64 totalBytes)
 {
     bytesDownloaded = juce::jmax<juce::int64> (0, bytesDownloaded);
@@ -2676,6 +2946,9 @@ juce::File WinampSkinMuseumClient::importLocalSkinToCache (const juce::File& sou
 
 bool WinampSkinMuseumClient::deleteCachedSkin (const MuseumSkinInfo& info)
 {
+    if (info.isSupporterDlc)
+        return false;
+
     const auto skinsDir = getWinampSkinsDir();
     juce::File target = info.localFile;
     if (! target.existsAsFile() && info.md5.isNotEmpty())
@@ -2697,6 +2970,55 @@ bool WinampSkinMuseumClient::deleteCachedSkin (const MuseumSkinInfo& info)
 std::vector<MuseumSkinInfo> WinampSkinMuseumClient::listLocalCachedSkins()
 {
     std::vector<MuseumSkinInfo> out;
+
+    // 1) Auto-discovered Supporter Pack DLC skins (pinned to top, protected from accidental delete)
+    std::unordered_set<std::string> seenSupporterNames;
+    std::unordered_set<std::string> seenSupporterNameAndSize;
+    std::vector<MuseumSkinInfo> dlcSkins;
+    const auto dlcDirs = findSupporterDlcSkinDirs();
+    for (const auto& dlcDir : dlcDirs)
+    {
+        juce::Array<juce::File> dlcFiles;
+        dlcDir.findChildFiles (dlcFiles, juce::File::findFiles, false, "*.wsz;*.zip;*.wmz");
+        for (const auto& f : dlcFiles)
+        {
+            const auto lowName = f.getFileName().toLowerCase().toStdString();
+            if (! seenSupporterNames.insert (lowName).second)
+                continue;
+
+            const auto sz = f.getSize();
+            seenSupporterNameAndSize.insert (lowName + "#" + std::to_string (sz));
+
+            MuseumSkinInfo info;
+            info.md5 = makeDeterministicHexId32 (
+                "supporter_dlc::" + f.getFileName().toLowerCase()
+                + "::" + juce::String (sz)
+                + "::" + juce::String (f.getLastModificationTime().toMilliseconds()));
+            info.filename       = f.getFileName();
+            info.displayName    = formatSupporterSkinDisplayName (f.getFileName());
+            info.localFile      = f;
+            info.fileSizeBytes  = sz;
+            info.source         = SkinCatalogSource::localCache;
+            info.isSupporterDlc = true;
+            info.isWmpFreeform  = f.hasFileExtension (".wmz")
+                               || (f.hasFileExtension (".zip") && WmpSkin::isWmpSkinArchive (f));
+            dlcSkins.push_back (std::move (info));
+        }
+    }
+
+    // Showcase animated freeform (.wmz) relics first, then classic (.wsz), sorted naturally by filename
+    std::sort (dlcSkins.begin(), dlcSkins.end(),
+               [] (const MuseumSkinInfo& a, const MuseumSkinInfo& b)
+               {
+                   if (a.isWmpFreeform != b.isWmpFreeform)
+                       return a.isWmpFreeform && ! b.isWmpFreeform;
+                   return a.filename.compareIgnoreCase (b.filename) < 0;
+               });
+    out.reserve (dlcSkins.size() + 32);
+    for (auto& s : dlcSkins)
+        out.push_back (std::move (s));
+
+    // 2) User local cache (%APPDATA%/Y2Kmeter/winamp_skins)
     auto dir = getWinampSkinsDir();
     juce::Array<juce::File> files;
     dir.findChildFiles (files, juce::File::findFiles, false, "*.wsz;*.zip;*.wmz");
@@ -2709,6 +3031,15 @@ std::vector<MuseumSkinInfo> WinampSkinMuseumClient::listLocalCachedSkins()
 
     for (const auto& f : files)
     {
+        // Deduplicate if the user previously dragged an exact copy of a Supporter DLC skin into cache
+        auto bareName = f.getFileName();
+        const int sep = bareName.indexOf ("__");
+        if (sep == 32)
+            bareName = bareName.substring (34);
+        const auto dedupKey = bareName.toLowerCase().toStdString() + "#" + std::to_string (f.getSize());
+        if (seenSupporterNameAndSize.find (dedupKey) != seenSupporterNameAndSize.end())
+            continue;
+
         MuseumSkinInfo info;
         const auto stem = f.getFileNameWithoutExtension();
         if (stem.indexOf ("__") == 32)

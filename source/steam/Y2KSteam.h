@@ -48,6 +48,8 @@ namespace y2k::steam
         void (*indicateProgress)(const char* apiName, int cur, int max) = nullptr;
         bool (*isUnlocked)      (const char* apiName)                 = nullptr;
         bool (*restartRequested)()                                    = nullptr;
+        bool (*isDlcInstalled)  (unsigned int dlcAppId)               = nullptr;
+        int  (*getAppInstallDir)(unsigned int appId, char* outUtf8, int outBufBytes) = nullptr;
     };
 
     namespace detail
@@ -105,5 +107,15 @@ namespace y2k::steam
 
     /** 查询是否已解锁。Steam 不可用时恒 false。 */
     bool isUnlocked (const char* apiName);
+
+    // ------------------------------------------------------
+    // DLC / 安装目录查询（仅 Steam 版 Standalone 生效，其余构建静默返回 false / 0）
+    // ------------------------------------------------------
+
+    /** 查询指定 DLC AppID 是否已安装（如 Supporter Pack 5738650）。Steam 不可用时恒 false。 */
+    bool isDlcInstalled (unsigned int dlcAppId);
+
+    /** 读取指定 AppID 的 Steam 安装目录（UTF-8）。失败或不可用时返回 0。 */
+    int getAppInstallDir (unsigned int appId, char* outUtf8, int outBufBytes);
 
 } // namespace y2k::steam

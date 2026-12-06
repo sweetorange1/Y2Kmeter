@@ -6790,6 +6790,194 @@ void runDiagWmzVisualQa (const juce::File& wmzDir, const juce::File& outDir)
     PinkXP::releaseTypefaceCache();
 }
 
+static void testSupporterDlcSkinsAutoDiscoveryAndBadge()
+{
+    using namespace y2k::winamp;
+
+    auto setEnv = [] (const char* name, const char* val)
+    {
+       #if JUCE_WINDOWS
+        _putenv_s (name, val != nullptr ? val : "");
+       #else
+        if (val != nullptr && val[0] != '\0')
+            setenv (name, val, 1);
+        else
+            unsetenv (name);
+       #endif
+    };
+
+    struct ScopedDlcEnvGuard
+    {
+        juce::String prev;
+        std::function<void (const char*, const char*)> setter;
+        ~ScopedDlcEnvGuard() { setter ("Y2K_SUPPORTER_DLC_DIR", prev.toRawUTF8()); }
+    } envGuard { juce::SystemStats::getEnvironmentVariable ("Y2K_SUPPORTER_DLC_DIR", {}), setEnv };
+
+    // 1. Pure VDF & ACF parsers (including real Unicode Steam installdir & legacy VDF)
+    const juce::String sampleVdf =
+        "\"libraryfolders\"\n{\n"
+        "\t\"0\"\n\t{\n\t\t\"path\"\t\t\"F:\\\\Steam\"\n\t}\n"
+        "\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\SteamLibrary\"\n\t}\n"
+        "\t\"2\"\t\t\"E:\\\\LegacySteam\"\n"
+        "}\n";
+    const auto libPaths = parseSteamLibraryFoldersVdf (sampleVdf);
+    check (libPaths.size() == 3, "VDF parser extracts both modern and legacy library paths");
+    check (libPaths.size() >= 1 && libPaths[0] == "F:\\Steam", "VDF unescapes double backslashes");
+    check (libPaths.size() >= 2 && libPaths[1] == "D:\\SteamLibrary", "VDF parses second library root");
+    check (libPaths.size() >= 3 && libPaths[2] == "E:\\LegacySteam", "VDF parses legacy numeric path entry");
+
+    const juce::String unicodeDir = juce::String::fromUTF8 ("\xe2\x8b\x86\xef\xbd\xa1\xc2\xb0\xe2\x9c\xa9 Y2K Meter \xe2\x9c\xa9\xc2\xb0\xef\xbd\xa1\xe2\x8b\x86");
+    const juce::String sampleAcf =
+        "\"AppState\"\n{\n"
+        "\t\"appid\"\t\t\"4972120\"\n"
+        "\t\"installdir\"\t\t\"" + unicodeDir + "\"\n"
+        "}\n";
+    check (parseSteamAppManifestInstallDir (sampleAcf) == unicodeDir,
+           "ACF parser preserves full UTF-8 Unicode installdir");
+    check (parseSteamAppManifestInstallDir ("\"installdir\" \"..\\\\evil\"").isEmpty(),
+           "ACF parser rejects path traversal installdir");
+
+    // 2. Display name formatting for curated DLC skins
+    check (formatSupporterSkinDisplayName ("06_iisaac_Logo_LiquidChrome_Anim.wmz") == "iisaac Logo LiquidChrome Anim",
+           "Supporter display name strips leading 06_ prefix cleanly");
+    check (formatSupporterSkinDisplayName ("01_iisaac_Liquid_Silver.wsz") == "iisaac Liquid Silver",
+           "Supporter display name strips leading 01_ prefix cleanly");
+
+    // 3. Disabled override ("none") yields zero DLC skins
+    setEnv ("Y2K_SUPPORTER_DLC_DIR", "none");
+    check (findSupporterDlcSkinDirs().empty(), "Y2K_SUPPORTER_DLC_DIR=none returns zero DLC dirs");
+    {
+        const auto withoutDlc = WinampSkinMuseumClient::listLocalCachedSkins();
+        int dlcCount = 0;
+        for (const auto& s : withoutDlc)
+            if (s.isSupporterDlc)
+                ++dlcCount;
+        check (dlcCount == 0, "Zero supporter DLC items when DLC is not installed");
+    }
+
+    // 4. Temp mock Supporter Pack directory: verify pinning to top, .wmz first, dedup & delete protection
+    const auto tmpRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_supporter_dlc_unit_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)));
+    const auto tmpSkinsDir = tmpRoot.getChildFile ("Y2KMeter_SupporterPack").getChildFile ("Winamp_Skins");
+    tmpSkinsDir.createDirectory();
+
+    const auto fWsz1 = tmpSkinsDir.getChildFile ("01_iisaac_Liquid_Silver.wsz");
+    const auto fWsz2 = tmpSkinsDir.getChildFile ("02_iisaac_Obsidian_Chrome.wsz");
+    const auto fWmz6 = tmpSkinsDir.getChildFile ("06_iisaac_Logo_LiquidChrome_Anim.wmz");
+    fWsz1.replaceWithText ("MOCK_WSZ_SILVER_DATA_001");
+    fWsz2.replaceWithText ("MOCK_WSZ_OBSIDIAN_DATA_002");
+    fWmz6.replaceWithText ("MOCK_WMZ_LOGO_ANIM_DATA_006");
+
+    const auto dupCacheCopy = getWinampSkinsDir().getChildFile ("01_iisaac_Liquid_Silver.wsz");
+    const bool hadPreExistingCopy = dupCacheCopy.existsAsFile();
+    if (! hadPreExistingCopy)
+        fWsz1.copyFileTo (dupCacheCopy);
+
+    setEnv ("Y2K_SUPPORTER_DLC_DIR", tmpRoot.getFullPathName().toRawUTF8());
+
+    const auto dirs = findSupporterDlcSkinDirs();
+    check (dirs.size() == 1 && dirs[0] == tmpSkinsDir, "findSupporterDlcSkinDirs resolves Y2KMeter_SupporterPack/Winamp_Skins");
+
+    const auto listed = WinampSkinMuseumClient::listLocalCachedSkins();
+    check (listed.size() >= 3, "listLocalCachedSkins includes all 3 mock Supporter DLC skins");
+    if (listed.size() >= 3)
+    {
+        check (listed[0].isSupporterDlc && listed[0].isWmpFreeform && listed[0].filename == "06_iisaac_Logo_LiquidChrome_Anim.wmz",
+               "Animated .wmz DLC skin pinned first with isSupporterDlc=true");
+        check (listed[1].isSupporterDlc && ! listed[1].isWmpFreeform && listed[1].filename == "01_iisaac_Liquid_Silver.wsz",
+               "First classic .wsz DLC skin pinned second with isSupporterDlc=true");
+        check (listed[2].isSupporterDlc && listed[2].filename == "02_iisaac_Obsidian_Chrome.wsz",
+               "Second classic .wsz DLC skin pinned third with isSupporterDlc=true");
+        check (listed[0].displayName == "iisaac Logo LiquidChrome Anim",
+               "DLC card displayName strips numeric sort prefix");
+        check (listed[0].md5.length() == 32, "DLC skin receives deterministic 32-char hex key");
+
+        int silverCount = 0;
+        for (const auto& s : listed)
+            if (s.filename.equalsIgnoreCase ("01_iisaac_Liquid_Silver.wsz"))
+                ++silverCount;
+        check (silverCount == 1, "Manual cache copy matching DLC skin is deduplicated cleanly");
+
+        check (! WinampSkinMuseumClient::deleteCachedSkin (listed[0]),
+               "deleteCachedSkin refuses to delete Supporter DLC skin");
+        check (fWmz6.existsAsFile(), "Supporter DLC skin file remains untouched on disk");
+    }
+
+    if (! hadPreExistingCopy && dupCacheCopy.existsAsFile())
+        dupCacheCopy.deleteFile();
+    tmpRoot.deleteRecursively();
+}
+
+static void runDiagDlcBrowserVisualQa (const juce::File& dlcRootDir, const juce::File& outDir)
+{
+    using namespace y2k::winamp;
+
+   #if JUCE_WINDOWS
+    _putenv_s ("Y2K_SUPPORTER_DLC_DIR", dlcRootDir.getFullPathName().toRawUTF8());
+   #else
+    setenv ("Y2K_SUPPORTER_DLC_DIR", dlcRootDir.getFullPathName().toRawUTF8(), 1);
+   #endif
+
+    outDir.createDirectory();
+    juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+
+    auto renderSnapshot = [&] (const char* langCode, PinkXP::ThemeId theme, PinkXP::SkinId skin, const char* fileName)
+    {
+        y2k::i18n::setLanguage (langCode);
+        PinkXP::applySkin (skin);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        PinkXP::applyTheme (theme);
+
+        WinampSkinMuseumClient client;
+        WinampSkinBrowserWindow::Callbacks cbs;
+        auto win = std::make_unique<WinampSkinBrowserWindow> (
+            client, juce::Rectangle<int> (80, 80, 900, 620), std::move (cbs));
+        win->setLookAndFeel (&getPinkXPLookAndFeel());
+        win->setSize (680, 580);
+        win->switchToLocalTabForTest();
+        win->resized();
+
+        // Synchronously decode real .wsz/.wmz thumbnails (exact same decoders as fetchThumbnailAsync)
+        const auto listedSkins = WinampSkinMuseumClient::listLocalCachedSkins();
+        for (const auto& s : listedSkins)
+        {
+            if (! s.localFile.existsAsFile())
+                continue;
+            juce::Image thumb;
+            if (s.isWmpFreeform || WmpSkin::isWmpSkinArchive (s.localFile))
+                thumb = WmpSkin::extractPreviewImage (s.localFile);
+            else if (auto skinObj = WinampSkin::loadFromFile (s.localFile))
+                thumb = skinObj->mainBmp;
+            if (thumb.isValid())
+                win->setThumbnailForTest (s.md5, thumb);
+        }
+
+        juce::Image shot (juce::Image::ARGB, win->getWidth(), win->getHeight(), true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (shot);
+            win->paintEntireComponent (g, false);
+        }
+        savePngImage (shot, outDir.getChildFile (fileName));
+
+        win->setLookAndFeel (nullptr);
+        win->closeButtonPressed();
+        win.reset();
+    };
+
+    renderSnapshot ("zh-CN", PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP, "dlc_browser_zh_dark.png");
+    renderSnapshot ("zh-CN", PinkXP::ThemeId::bubblegum, PinkXP::SkinId::pinkXP, "dlc_browser_zh_light.png");
+    renderSnapshot ("en",    PinkXP::ThemeId::blackPink, PinkXP::SkinId::neon,   "dlc_browser_en_neon.png");
+
+    PinkXP::initCustomTypeface (nullptr);
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    PinkXP::releaseTypefaceCache();
+   #if JUCE_WINDOWS
+    _putenv_s ("Y2K_SUPPORTER_DLC_DIR", "");
+   #else
+    unsetenv ("Y2K_SUPPORTER_DLC_DIR");
+   #endif
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -6929,6 +7117,13 @@ int main (int argc, char** argv)
         return 1;
     }
 
+    if (argc >= 4 && std::string (argv[1]) == "--diag-dlc-browser")
+    {
+        runDiagDlcBrowserVisualQa (juce::File (argv[2]), juce::File (argv[3]));
+        std::printf ("DIAG_DLC_BROWSER_OK\n");
+        return 0;
+    }
+
     if (argc >= 3 && std::string (argv[1]) == "--diag-hub")
     {
         testPlaylistHubNonBlockingCloseAndTabs (juce::File (argv[2]));
@@ -6973,6 +7168,7 @@ int main (int argc, char** argv)
     testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis();
     testWave5ParityFixesAndStressRegressions();
     testWave6UxFormatsStarterAndTrayPolish();
+    testSupporterDlcSkinsAutoDiscoveryAndBadge();
 
     if (qaVisualMode)
     {

@@ -45,6 +45,7 @@ struct MuseumSkinInfo
     juce::String      sourceItemId;          // Pling numeric ID (for JWT refresh) or IA item ID
     bool              remoteRangeThumb  = false; // true for WMP Archive items needing lazy HTTP 206 Range thumb
     bool              isShapedConfirmed = false; // true for server-side FTS "has:transparency" matches
+    bool              isSupporterDlc    = false; // true for skins auto-discovered from installed Supporter Pack DLC
 
     bool isShaped() const noexcept
     {
@@ -86,6 +87,17 @@ juce::File getWinampCatalogCacheDir();
 
 // Clean human-readable display name from a .wsz/.zip/.wmz filename
 juce::String formatSkinDisplayName (const juce::String& filename);
+
+// Clean display name for Supporter Pack DLC skins (strips optional leading "01_" sort prefix)
+juce::String formatSupporterSkinDisplayName (const juce::String& filename);
+
+// Pure Steam libraryfolders.vdf & appmanifest_*.acf parsers + Supporter Pack DLC skin folder discovery
+// (Zero Steam SDK dependency; works in Standalone, VST3/AU, offline, Windows & macOS; unit-tested)
+inline constexpr unsigned int kSteamMainAppId         = 4972120u;
+inline constexpr unsigned int kSteamSupporterDlcAppId = 5738650u;
+std::vector<juce::String> parseSteamLibraryFoldersVdf (const juce::String& vdfText);
+juce::String              parseSteamAppManifestInstallDir (const juce::String& acfText);
+std::vector<juce::File>   findSupporterDlcSkinDirs();
 
 // Human-readable download transfer progress (e.g. "12.4 / 60.5 MB (20%)" or "480 KB")
 juce::String formatDownloadSizeProgress (juce::int64 bytesDownloaded, juce::int64 totalBytes);

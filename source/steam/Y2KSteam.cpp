@@ -117,4 +117,29 @@ bool isUnlocked (const char* apiName)
     return b->isUnlocked (apiName);
 }
 
+bool isDlcInstalled (unsigned int dlcAppId)
+{
+    if (dlcAppId == 0u)
+        return false;
+
+    const auto* b = activeBackend();
+    if (b == nullptr || b->isDlcInstalled == nullptr)
+        return false;
+
+    return b->isDlcInstalled (dlcAppId);
+}
+
+int getAppInstallDir (unsigned int appId, char* outUtf8, int outBufBytes)
+{
+    if (appId == 0u || outUtf8 == nullptr || outBufBytes <= 1)
+        return 0;
+
+    outUtf8[0] = '\0';
+    const auto* b = activeBackend();
+    if (b == nullptr || b->getAppInstallDir == nullptr)
+        return 0;
+
+    return b->getAppInstallDir (appId, outUtf8, outBufBytes);
+}
+
 } // namespace y2k::steam

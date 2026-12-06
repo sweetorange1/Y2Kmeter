@@ -4,7 +4,7 @@
 > 通用架构、模块系统、分析链路、UI 框架等请见 [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md)，本文不重复。
 >
 > 适用范围：`3.0.6` 起。AppID `4972120` / Depot `4972121`。
-> 最后更新：2026-12-06（接入 Steam 创意工坊 `ISteamUGC`：整套方案 / 纯布局 / 纯配色脱敏打包与零重启热应用）。
+> 最后更新：2026-12-06（v3.6.0：接入 Steam 创意工坊 `ISteamUGC` + 支持者 DLC `5738650` 皮肤自动发现与「本地缓存」赠礼角标）。
 
 ---
 
@@ -32,7 +32,7 @@
 
 | 文件 | 职责 | 编进哪个 target |
 |---|---|---|
-| `source/steam/Y2KSteam.h` | 对外接口（`initialise / tick / unlock / isUnlocked / indicateProgress / restartRequested …`）+ 后端函数表声明。**不含任何 Steamworks 头** | 共享静态库 |
+| `source/steam/Y2KSteam.h` | 对外接口（`initialise / tick / unlock / isUnlocked / indicateProgress / restartRequested / isDlcInstalled / getAppInstallDir …`）+ 后端函数表声明。**不含任何 Steamworks 头** | 共享静态库 |
 | `source/steam/Y2KSteam.cpp` | 调度层：只持有 `Backend*` 并转发；无后端时全部走空实现 | 共享静态库 |
 | `source/steam/Y2KSteamSteamworks.cpp` | `#include <steam/steam_api.h>` 成就/初始化真实后端；静态初始化阶段注册并驱动 `Y2KWorkshop` 生命周期 | **只有 `Y2Kmeter_Standalone`**，且仅 `Y2K_STEAM_BUILD=ON` |
 | `source/steam/Y2KWorkshop.h/.cpp` | Steam 创意工坊门面层与运行期函数表（**不含任何 Steamworks / JUCE 头**，非 Steam / VST3 零符号） | 共享静态库 |

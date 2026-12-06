@@ -132,6 +132,31 @@ namespace
         return g_restartRequest.load (std::memory_order_acquire);
     }
 
+    bool steamIsDlcInstalled (unsigned int dlcAppId)
+    {
+        if (dlcAppId == 0u || ! g_ready.load (std::memory_order_acquire))
+            return false;
+
+        auto* apps = SteamApps();
+        return apps != nullptr && apps->BIsDlcInstalled ((AppId_t) dlcAppId);
+    }
+
+    int steamGetAppInstallDir (unsigned int appId, char* outUtf8, int outBufBytes)
+    {
+        if (appId == 0u || outUtf8 == nullptr || outBufBytes <= 1
+            || ! g_ready.load (std::memory_order_acquire))
+            return 0;
+
+        auto* apps = SteamApps();
+        if (apps == nullptr)
+            return 0;
+
+        outUtf8[0] = '\0';
+        const uint32 written = apps->GetAppInstallDir ((AppId_t) appId, outUtf8, (uint32) outBufBytes);
+        outUtf8[outBufBytes - 1] = '\0';
+        return (int) written;
+    }
+
     const Backend g_backend
     {
         &steamInitialise,
@@ -141,7 +166,9 @@ namespace
         &steamUnlock,
         &steamIndicateProgress,
         &steamIsUnlocked,
-        &steamRestartRequested
+        &steamRestartRequested,
+        &steamIsDlcInstalled,
+        &steamGetAppInstallDir
     };
 
     // 静态注册：保证 main() 之前后端就已就位（早于 JUCEApplication::initialise）。

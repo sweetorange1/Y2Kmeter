@@ -2927,3 +2927,9 @@
 "Saved palette '{0}' to My Themes!" = "已将配色「{0}」存入我的主题库！"
 "Ready" = "就绪"
 "Ready to publish" = "准备就绪，点击右侧发布"
+
+// === Supporter Pack DLC 自动发现皮肤与赠礼角标 (v3.6.0) ===
+"DLC GIFT" = "DLC 赠礼"
+"Supporter DLC Gift Skin" = "赞赏 DLC 赠礼皮肤"
+"Gifted for supporting the Y2K Meter Supporter Pack DLC. Click to apply immediately." = "感谢支持 Y2K Meter 赞赏 DLC，附赠此专属定制皮肤。点击即可立即应用。"
+"Local cache: {0} skin(s) ({1} Supporter DLC gift(s)) | Click any skin to apply" = "本地缓存共 {0} 套皮肤（含 {1} 套赞赏 DLC 赠礼）| 点击卡片即可应用"
