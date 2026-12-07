@@ -228,9 +228,13 @@ namespace
         srcPkg.kind          = y2k::preset::PresetKind::fullSetup;
         srcPkg.title         = "Neon Studio Wall";
         srcPkg.appVersion    = "3.6.0";
-        srcPkg.refCanvasW    = 1920;
-        srcPkg.refCanvasH    = 1080;
-        srcPkg.moduleTypes   = { "spectrum", "loudness" };
+        srcPkg.refCanvasW     = 1920;
+        srcPkg.refCanvasH     = 1080;
+        srcPkg.isStickLayout  = true;
+        srcPkg.stickEdge      = 3; // right
+        srcPkg.stickThickness = 360;
+        srcPkg.chromeHidden   = true;
+        srcPkg.moduleTypes    = { "spectrum", "loudness" };
         srcPkg.theme.present     = true;
         srcPkg.theme.isCustom    = true;
         srcPkg.theme.themeName   = "Cyber Pink";
@@ -278,10 +282,15 @@ namespace
         expect (summary.valid, "inspectPackageDirectory valid");
         expect (summary.kind == y2k::preset::PresetKind::fullSetup, "summary kind matches");
         expect (summary.moduleCount == 1 && summary.stickerCount == 1, "summary counts match");
+        expect (summary.isStickLayout && summary.stickEdge == 3 && summary.chromeHidden,
+                "summary records stick mode, stick edge, and chromeHidden");
 
         y2k::preset::PresetPackage loaded;
         expect (y2k::preset::loadPackageFromDirectory (pkgDir, loaded, err), "loadPackageFromDirectory succeeded");
         expect (loaded.title == "Neon Studio Wall", "title round-tripped");
+        expect (loaded.isStickLayout && loaded.stickEdge == 3
+                    && loaded.stickThickness == 360 && loaded.chromeHidden,
+                "stick mode, edge, thickness, and chromeHidden round-tripped");
         expect (loaded.theme.present && loaded.theme.shareCode == srcPkg.theme.shareCode, "theme shareCode round-tripped");
         expect (loaded.theme.skinId == 4, "skinId round-tripped");
         expect (loaded.milkdrop.hasVisual && loaded.milkdrop.visual.crt, "milkdrop visual round-tripped");

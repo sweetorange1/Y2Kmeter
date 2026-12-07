@@ -930,6 +930,10 @@ public:
                     {
                         handleWindowCloseRequested();
                     };
+                    y2kEditor->onShowMainWindowRequested = [this]()
+                    {
+                        restoreMainWindowFromTray();
+                    };
                     y2kEditor->isMinimizeToTrayEnabled = [this]()
                     {
                         return minimizeToTray_;

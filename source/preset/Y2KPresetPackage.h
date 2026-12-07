@@ -102,10 +102,12 @@ struct PresetPackage
     PresetKind                  kind          = PresetKind::fullSetup;
     juce::String                title;
     juce::String                appVersion;
-    int                         refCanvasW    = 960;
-    int                         refCanvasH    = 600;
-    bool                        isStickLayout = false;
-    int                         stickEdge     = 0;
+    int                         refCanvasW     = 960;
+    int                         refCanvasH     = 600;
+    bool                        isStickLayout  = false;
+    int                         stickEdge      = 0;
+    int                         stickThickness = 0;
+    bool                        chromeHidden   = false;
     juce::StringArray           moduleTypes;
 
     juce::ValueTree             layoutTree;    // Sanitized <PBEQ_Layout>
@@ -122,11 +124,15 @@ struct PresetPackage
 // Complete runtime snapshot used for instant pre-apply backup & one-click Revert
 struct WorkspaceUndoSnapshot
 {
-    bool            valid              = false;
+    bool            valid          = false;
     juce::ValueTree layoutTree;
     juce::ValueTree floatingTree;
     ThemeSnippet    theme;
     MilkdropSnippet milkdrop;
+    bool            isStickLayout  = false;
+    int             stickEdge      = 0;
+    int             stickThickness = 0;
+    bool            chromeHidden   = false;
 };
 
 // ----------------------------------------------------------------------------
@@ -259,6 +265,8 @@ struct PackageSummary
     int               refCanvasW        = 0;
     int               refCanvasH        = 0;
     bool              isStickLayout     = false;
+    int               stickEdge         = 0;
+    bool              chromeHidden      = false;
     juce::String      paletteCode;
     juce::String      themeName;
     int               skinId            = 0;

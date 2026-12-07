@@ -2929,9 +2929,25 @@ void Y2KmeterAudioProcessorEditor::syncFloatingWindowStatesToWorkspace()
         auto* panel = wnd->getHostedModule();
         if (panel == nullptr) continue;
         juce::Rectangle<int> persistBounds;
-        if (wnd->tryGetPersistableScreenBounds (persistBounds))
-            workspace->updateFloatingStateScreenBounds(panel->getModuleId(), persistBounds);
-        workspace->updateFloatingStateModuleState(panel->getModuleId(), wnd->saveModuleSpecificState());
+        const bool hasPersistBounds = wnd->tryGetPersistableScreenBounds (persistBounds);
+        const auto savedState = wnd->saveModuleSpecificState();
+        const auto modId = panel->getModuleId();
+        if (modId.isNotEmpty())
+        {
+            const auto& statesNow = workspace->getFloatingModuleStatesRaw();
+            if (statesNow.find (modId) == statesNow.end())
+            {
+                workspace->addFloatingState (modId, panel->getModuleType(),
+                                             panel->getBounds(),
+                                             hasPersistBounds ? persistBounds : juce::Rectangle<int>{},
+                                             savedState,
+                                             panel->isManuallyDetached());
+                continue;
+            }
+        }
+        if (hasPersistBounds)
+            workspace->updateFloatingStateScreenBounds(modId, persistBounds);
+        workspace->updateFloatingStateModuleState(modId, savedState);
     }
 }
 
@@ -14083,6 +14099,115 @@ void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
     }
 }
 
+void Y2KmeterAudioProcessorEditor::ensureMainWindowVisibleForWorkshop()
+{
+    if (isPluginHost || editorBeingDestructed)
+        return;
+
+    auto* top = getTopLevelComponent();
+    const bool topMinimised = (top != nullptr && top->getPeer() != nullptr && top->getPeer()->isMinimised());
+    const bool needsWake    = mainWindowHiddenInTray_
+                           || ! isShowing()
+                           || (top != nullptr && (! top->isVisible() || topMinimised));
+    if (! needsWake)
+        return;
+
+    if (onShowMainWindowRequested)
+    {
+        onShowMainWindowRequested();
+    }
+    else if (top != nullptr)
+    {
+        if (auto* peer = top->getPeer())
+            if (peer->isMinimised())
+                peer->setMinimised (false);
+        top->setVisible (true);
+        top->toFront (true);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::applyWorkshopWindowModes (bool wantStick,
+                                                             int stickEdgeInt,
+                                                             int stickThickness,
+                                                             bool wantChromeHidden,
+                                                             int refCanvasW,
+                                                             int refCanvasH)
+{
+    if (workspace == nullptr || editorBeingDestructed)
+        return;
+
+    const bool targetChromeVisible = ! wantChromeHidden;
+
+   #if JUCE_WINDOWS
+    if (! isPluginHost)
+    {
+        using SE = Y2KmeterAudioProcessor::StickEdge;
+        const SE targetEdge = static_cast<SE> (juce::jlimit (0, 3, stickEdgeInt));
+        const bool vertical = Y2KmeterAudioProcessor::isVerticalStickEdge (targetEdge);
+
+        int desiredThickness = stickThickness;
+        if (wantStick && desiredThickness <= 0)
+        {
+            if (vertical)
+                desiredThickness = (refCanvasW > 0) ? refCanvasW : 360;
+            else
+                desiredThickness = (refCanvasH > 0)
+                                       ? (wantChromeHidden ? (refCanvasH + getChromeHeightPx()) : refCanvasH)
+                                       : 250;
+        }
+        if (wantStick && desiredThickness > 0)
+            desiredThickness = vertical ? juce::jlimit (kStandaloneMinW, 960, desiredThickness)
+                                        : juce::jlimit (kStandaloneMinH, 900, desiredThickness);
+
+        const bool stickChanging = (wantStick != stickActive)
+                                || (wantStick && stickEdge != targetEdge)
+                                || (wantStick && desiredThickness > 0
+                                    && std::abs (stickEditorThicknessForSave() - desiredThickness) > 4);
+
+        // Expand chrome before Stick state/geometry transitions so Stick uses Show-state equivalent dimensions
+        if (! isChromeVisible() && (stickChanging || targetChromeVisible))
+            setChromeVisible (true);
+
+        if (! wantStick && stickActive)
+        {
+            exitStickMode();
+        }
+        else if (wantStick)
+        {
+            if (desiredThickness > 0)
+                processor.setSavedStickThickness (targetEdge, desiredThickness);
+
+            if (! stickActive)
+            {
+                processor.setSavedStickSession (false, targetEdge);
+                enterStickMode();
+            }
+            else if (stickEdge != targetEdge)
+            {
+                setStickEdge (targetEdge);
+            }
+            else if (desiredThickness > 0
+                     && std::abs (stickEditorThicknessForSave() - desiredThickness) > 4)
+            {
+                applyStickBarGeometry (stickEdge, desiredThickness);
+                redockStickAfterGeometryChange();
+                applyStickResizeLocks();
+                processor.setSavedStickThickness (stickEdge, stickEditorThicknessForSave());
+            }
+        }
+    }
+   #else
+    juce::ignoreUnused (wantStick, stickEdgeInt, stickThickness, refCanvasW, refCanvasH);
+   #endif
+
+    if (isChromeVisible() != targetChromeVisible)
+    {
+        setChromeVisible (targetChromeVisible);
+        if (! targetChromeVisible)
+            revealArmed = true;
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
 {
     if (workshopPreApplySnapshot_.valid || workspace == nullptr)
@@ -14098,6 +14223,12 @@ void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
     workshopPreApplySnapshot_.milkdrop.hasWave        = true;
     workshopPreApplySnapshot_.milkdrop.wave           = GetMilkdropWaveState();
     workshopPreApplySnapshot_.milkdrop.presetFileName = getBuiltInMilkdropPresetFileNameIfApplicable();
+    workshopPreApplySnapshot_.isStickLayout           = isStickActive();
+    workshopPreApplySnapshot_.chromeHidden            = ! isChromeVisible();
+   #if JUCE_WINDOWS
+    workshopPreApplySnapshot_.stickEdge               = (int) stickEdge;
+    workshopPreApplySnapshot_.stickThickness          = isStickActive() ? stickEditorThicknessForSave() : 0;
+   #endif
 }
 
 y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopPreset (
@@ -14113,12 +14244,14 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
     if (workspace != nullptr)
     {
         syncFloatingWindowStatesToWorkspace();
-        const auto canvas = workspace->getCanvasArea();
-        pkg.refCanvasW    = juce::jmax (240, canvas.getWidth());
-        pkg.refCanvasH    = juce::jmax (120, canvas.getHeight());
-        pkg.isStickLayout = isStickActive();
+        const auto canvas  = workspace->getCanvasArea();
+        pkg.refCanvasW     = juce::jmax (240, canvas.getWidth());
+        pkg.refCanvasH     = juce::jmax (120, canvas.getHeight());
+        pkg.isStickLayout  = isStickActive();
+        pkg.chromeHidden   = (kind != y2k::preset::PresetKind::paletteOnly) && ! isChromeVisible();
        #if JUCE_WINDOWS
-        pkg.stickEdge     = (int) stickEdge;
+        pkg.stickEdge      = (int) stickEdge;
+        pkg.stickThickness = isStickActive() ? stickEditorThicknessForSave() : 0;
        #endif
 
         if (kind != y2k::preset::PresetKind::paletteOnly)
@@ -14235,6 +14368,10 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         return false;
     }
 
+    // 0) If the main meter window was hidden to system tray or minimized while Workshop
+    //    stayed open, automatically wake it (resuming audio capture, GL, timers, and Stick AppBar).
+    ensureMainWindowVisibleForWorkshop();
+
     capturePreApplySnapshotIfEmpty();
 
     // 1) Apply color palette / skin (for Full Setup or Palette)
@@ -14243,23 +14380,30 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
     juce::String toastMsg = y2k::tr ("Workshop preset applied");
 
-    // 2) Hot-apply scaled layout + validated stickers + bundled Winamp skins +
-    //    cleanly replaced floating modules + MilkDrop built-in preset & full effects.
-    if (pkg.kind != y2k::preset::PresetKind::paletteOnly && pkg.layoutTree.isValid())
+    // 2) Hot-apply Stick mode/edge + bottom-right Hide bar state + scaled layout +
+    //    validated stickers + bundled Winamp skins + cleanly replaced floating modules
+    //    (including Winamp) + MilkDrop built-in preset & full effects.
+    const bool hasLayoutOrFloating = pkg.layoutTree.isValid()
+                                  || (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0);
+    if (pkg.kind != y2k::preset::PresetKind::paletteOnly && hasLayoutOrFloating)
     {
+        // Cleanly close existing floating windows BEFORE transitioning Stick/Hide modes so
+        // Winamp / detached modules never collide on module ID or leak stale windows.
+        closeAllFloatingWindowsForLayoutSwap();
+
+        // Sync Stick dock mode & edge direction + bottom-right Hide bar state FIRST so
+        // workspace->getCanvasArea() reflects the exact final viewport dimensions.
+        applyWorkshopWindowModes (pkg.isStickLayout, pkg.stickEdge, pkg.stickThickness,
+                                  pkg.chromeHidden, pkg.refCanvasW, pkg.refCanvasH);
+
+        // Stick mode transitions (enter/exit/edge switch) may reload old slot floating windows;
+        // sweep them cleanly before loading this Workshop preset's exact modules.
+        if (! floatingWindows_.empty() || ! workspace->getFloatingModuleStatesRaw().empty())
+            closeAllFloatingWindowsForLayoutSwap();
+
         const auto canvas  = workspace->getCanvasArea();
         const int  targetW = juce::jmax (240, canvas.getWidth());
         const int  targetH = juce::jmax (120, canvas.getHeight());
-
-        const auto scaled   = y2k::preset::scaleLayoutTreeToCanvas (
-            pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH, targetW, targetH);
-        const auto withSt   = y2k::preset::resolvePackageStickersForApply (scaled, pkg.sourceDir);
-        const auto resolved = y2k::preset::resolvePackageWinampSkinsForApply (
-            withSt, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
-
-        // Cleanly close existing floating windows BEFORE swapping layouts so Winamp /
-        // detached modules never collide on module ID or leak stale windows across switches.
-        closeAllFloatingWindowsForLayoutSwap();
 
         // Push MilkDrop global visual/wave/built-in preset BEFORE module creation so newly
         // created embedded/floating MilkDrop instances pick them up on Frame 1.
@@ -14270,7 +14414,14 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         if (y2k::preset::isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName))
             RequestMilkdropPresetByFileName (pkg.milkdrop.presetFileName);
 
+        if (pkg.layoutTree.isValid())
         {
+            const auto scaled   = y2k::preset::scaleLayoutTreeToCanvas (
+                pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH, targetW, targetH);
+            const auto withSt   = y2k::preset::resolvePackageStickersForApply (scaled, pkg.sourceDir);
+            const auto resolved = y2k::preset::resolvePackageWinampSkinsForApply (
+                withSt, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
+
             ModuleWorkspace::ScopedUndoTransaction undoTx (
                 *workspace, y2k::tr ("Apply Steam Workshop preset"), /*structural=*/true, /*captureWindow=*/false);
             if (! workspace->loadLayoutFromTree (resolved, false))
@@ -14295,12 +14446,28 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
                 positionedFloat, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
 
             workspace->loadFloatingModulesFromTree (resolvedFloat);
+        }
+
+        if (! workspace->getFloatingModuleStatesRaw().empty())
+        {
             restoreFloatingWindowsFromWorkspace();
+            for (auto& wnd : floatingWindows_)
+            {
+                if (wnd == nullptr)
+                    continue;
+                if (wnd->isMinimised())
+                    wnd->setMinimised (false);
+                if (! wnd->isVisible())
+                    wnd->setVisible (true);
+            }
+            enforceAlwaysFloatingAboveMain();
         }
         else if (hasEmbeddedMilkdropModule() && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
         {
             ResumeMilkdropEditorRendererAfterFloating();
         }
+
+        notifyFloatingWindowsChanged();
 
         // Re-apply MilkDrop preset & visual/wave after modules exist so live GL reload is guaranteed
         if (pkg.milkdrop.hasVisual)
@@ -14312,7 +14479,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
         persistCurrentLayoutToProcessor();
 
-        // Friendly non-blocking proportion / Stick mode mismatch hint
+        // Friendly non-blocking proportion / Stick mode hint (only when platform/host cannot sync Stick mode)
         if (pkg.isStickLayout && ! isStickActive())
         {
             toastMsg = y2k::trf ("Applied! Made for {0}x{1} Stick Bar - enable Stick mode for best proportions.",
@@ -14323,7 +14490,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             toastMsg = y2k::trf ("Applied! Made for {0}x{1} window - exit Stick mode for best proportions.",
                                  pkg.refCanvasW, pkg.refCanvasH);
         }
-        else if (pkg.refCanvasW > 0 && pkg.refCanvasH > 0)
+        else if (! pkg.isStickLayout && pkg.refCanvasW > 0 && pkg.refCanvasH > 0)
         {
             const double refAspect = (double) pkg.refCanvasW / (double) pkg.refCanvasH;
             const double curAspect = (double) targetW / (double) targetH;
@@ -14346,13 +14513,21 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (! workshopPreApplySnapshot_.valid || workspace == nullptr)
         return false;
 
+    ensureMainWindowVisibleForWorkshop();
+
     const auto snap = workshopPreApplySnapshot_;
     workshopPreApplySnapshot_ = {};
 
     applyThemeSnippet (snap.theme);
 
-    // Cleanly close all Workshop-spawned floating windows before restoring original setup
+    // Cleanly close all Workshop-spawned floating windows before restoring Stick/Hide & original setup
     closeAllFloatingWindowsForLayoutSwap();
+
+    applyWorkshopWindowModes (snap.isStickLayout, snap.stickEdge, snap.stickThickness,
+                              snap.chromeHidden, 0, 0);
+
+    if (! floatingWindows_.empty() || ! workspace->getFloatingModuleStatesRaw().empty())
+        closeAllFloatingWindowsForLayoutSwap();
 
     if (snap.milkdrop.hasVisual)
         SetMilkdropVisualState (snap.milkdrop.visual);
@@ -14371,12 +14546,28 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
     {
         workspace->loadFloatingModulesFromTree (snap.floatingTree);
+    }
+
+    if (! workspace->getFloatingModuleStatesRaw().empty())
+    {
         restoreFloatingWindowsFromWorkspace();
+        for (auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr)
+                continue;
+            if (wnd->isMinimised())
+                wnd->setMinimised (false);
+            if (! wnd->isVisible())
+                wnd->setVisible (true);
+        }
+        enforceAlwaysFloatingAboveMain();
     }
     else if (hasEmbeddedMilkdropModule() && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
     {
         ResumeMilkdropEditorRendererAfterFloating();
     }
+
+    notifyFloatingWindowsChanged();
 
     if (snap.milkdrop.hasVisual)
         SetMilkdropVisualState (snap.milkdrop.visual);

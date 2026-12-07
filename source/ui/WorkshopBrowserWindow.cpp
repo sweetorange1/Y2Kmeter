@@ -146,10 +146,24 @@ namespace
         int  refCanvasW        = 0;
         int  refCanvasH        = 0;
         bool isStickLayout     = false;
+        int  stickEdge         = 0;
+        bool chromeHidden      = false;
         int  floatingCount     = 0;
         int  winampSkinCount   = 0;
         bool hasMilkdropPreset = false;
     };
+
+    juce::String formatStickEdgeLabel (int stickEdge)
+    {
+        switch (juce::jlimit (0, 3, stickEdge))
+        {
+            case 1:  return y2k::tr ("Stick Bottom");
+            case 2:  return y2k::tr ("Stick Left");
+            case 3:  return y2k::tr ("Stick Right");
+            case 0:
+            default: return y2k::tr ("Stick Top");
+        }
+    }
 
     ParsedItemMeta parseItemMetadata (const y2k::steam::workshop::ItemInfo& item)
     {
@@ -162,6 +176,8 @@ namespace
             m.refCanvasW        = (int) obj->getProperty ("refCanvasW");
             m.refCanvasH        = (int) obj->getProperty ("refCanvasH");
             m.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
+            m.stickEdge         = juce::jlimit (0, 3, (int) obj->getProperty ("stickEdge"));
+            m.chromeHidden      = (bool) obj->getProperty ("chromeHidden");
             m.floatingCount     = (int) obj->getProperty ("floatingCount");
             m.winampSkinCount   = (int) obj->getProperty ("winampSkinCount");
             m.hasMilkdropPreset = (bool) obj->getProperty ("hasMilkdropPreset");
@@ -169,12 +185,12 @@ namespace
         return m;
     }
 
-    juce::String formatAspectLabel (int w, int h, bool isStick)
+    juce::String formatAspectLabel (int w, int h, bool isStick, int stickEdge = 0)
     {
         if (w <= 0 || h <= 0)
             return {};
         if (isStick)
-            return y2k::tr ("Stick Bar");
+            return formatStickEdgeLabel (stickEdge);
 
         const double ar = (double) w / (double) h;
         if (std::abs (ar - 16.0 / 9.0) < 0.09)  return "16:9";
@@ -191,7 +207,7 @@ namespace
         if (m.refCanvasW <= 0 || m.refCanvasH <= 0)
             return {};
         juce::String s = juce::String (m.refCanvasW) + "x" + juce::String (m.refCanvasH);
-        const auto aspect = formatAspectLabel (m.refCanvasW, m.refCanvasH, m.isStickLayout);
+        const auto aspect = formatAspectLabel (m.refCanvasW, m.refCanvasH, m.isStickLayout, m.stickEdge);
         if (aspect.isNotEmpty())
             s << " " << aspect;
         return s;
@@ -351,6 +367,20 @@ namespace
         void setPendingApplyId (y2k::steam::workshop::ItemId id)
         {
             pendingAutoApplyId_ = id;
+            repaint();
+        }
+
+        void markVotedUp (y2k::steam::workshop::ItemId id)
+        {
+            if (id == 0)
+                return;
+            const bool firstVote = votedUpIds_.insert (id).second;
+            if (firstVote)
+            {
+                for (auto& it : items_)
+                    if (it.id == id)
+                        ++it.votesUp;
+            }
             repaint();
         }
 
@@ -583,7 +613,7 @@ namespace
                     drawMiniBtn (rects.primary, primaryLbl, HitBtn::primary, true);
                 }
 
-                // Secondary button
+                // Secondary button (+Theme in Explore, Unsub in Subscribed, Delete in My Published)
                 if (! rects.secondary.isEmpty())
                 {
                     juce::String secLbl;
@@ -599,9 +629,22 @@ namespace
                     }
                     else
                     {
-                        secLbl = itemHasPalette (item) ? y2k::tr ("+Theme") : y2k::tr ("+1");
+                        secLbl = y2k::tr ("+Theme");
                     }
                     drawMiniBtn (rects.secondary, secLbl, HitBtn::secondary, false, isDanger);
+                }
+
+                // Permanent "+1" vote button (Explore & Subscribed — never displaced by "+Theme")
+                if (! rects.vote.isEmpty())
+                {
+                    const bool voted = votedUpIds_.count (item.id) > 0;
+                    const bool isHov = hovered && (hoverBtn_ == HitBtn::vote);
+                    juce::Colour bg  = voted ? PinkXP::ok : PinkXP::face;
+                    if (isHov) bg = bg.brighter (0.14f);
+                    PinkXP::drawRaised (g, rects.vote, bg);
+                    g.setColour (PinkXP::readableInkOn (bg));
+                    g.setFont (badgeFont.boldened());
+                    g.drawText (y2k::tr ("+1"), rects.vote, juce::Justification::centred, true);
                 }
 
                 // Steam client / web link button
@@ -644,6 +687,11 @@ namespace
                 if (onSteamLinkClicked) onSteamLinkClicked (item);
                 return;
             }
+            if (hoverBtn_ == HitBtn::vote)
+            {
+                if (onVoteUpClicked) onVoteUpClicked (item);
+                return;
+            }
             if (hoverBtn_ == HitBtn::secondary)
             {
                 if (mode_ == Mode::myPublished)
@@ -660,11 +708,6 @@ namespace
                     if (onSecondaryAction) onSecondaryAction (item);
                     return;
                 }
-                if (mode_ == Mode::explore && ! itemHasPalette (item))
-                {
-                    if (onVoteUpClicked) onVoteUpClicked (item);
-                    return;
-                }
                 if (onSecondaryAction) onSecondaryAction (item);
                 return;
             }
@@ -675,13 +718,14 @@ namespace
         }
 
     private:
-        enum class HitBtn { none, apply, primary, secondary, steam };
+        enum class HitBtn { none, apply, primary, secondary, vote, steam };
 
         struct ButtonRects
         {
             juce::Rectangle<int> apply;
             juce::Rectangle<int> primary;
             juce::Rectangle<int> secondary;
+            juce::Rectangle<int> vote;
             juce::Rectangle<int> steam;
         };
 
@@ -694,26 +738,44 @@ namespace
                      cardW, kCardH };
         }
 
-        ButtonRects computeButtons (juce::Rectangle<int> row, const y2k::steam::workshop::ItemInfo&) const
+        ButtonRects computeButtons (juce::Rectangle<int> row, const y2k::steam::workshop::ItemInfo& item) const
         {
             ButtonRects r;
+            const bool compact = row.getWidth() < 236;
+            const int gap    = compact ? 3 : 4;
+            const int steamW = compact ? 38 : 42;
+
             if (mode_ == Mode::myPublished)
             {
-                const bool compact = row.getWidth() < 236;
-                const int gap    = compact ? 3 : 4;
-                const int steamW = compact ? 38 : 42;
-                const int delW   = compact ? 42 : 48;
-                const int updW   = compact ? 46 : 56;
+                const int delW = compact ? 42 : 48;
+                const int updW = compact ? 46 : 56;
                 r.steam     = row.removeFromRight (steamW); row.removeFromRight (gap);
                 r.secondary = row.removeFromRight (delW);   row.removeFromRight (gap);
                 r.primary   = row.removeFromRight (updW);   row.removeFromRight (gap);
                 r.apply     = row;
                 return r;
             }
-            r.steam = row.removeFromRight (44);
-            row.removeFromRight (4);
-            r.secondary = row.removeFromRight (58);
-            row.removeFromRight (4);
+
+            const int voteW = compact ? 30 : 34;
+            r.steam = row.removeFromRight (steamW); row.removeFromRight (gap);
+            r.vote  = row.removeFromRight (voteW);  row.removeFromRight (gap);
+
+            if (mode_ == Mode::subscribed)
+            {
+                const int unsubW = compact ? 40 : 46;
+                r.secondary = row.removeFromRight (unsubW);
+                row.removeFromRight (gap);
+                r.primary = row;
+                return r;
+            }
+
+            // Explore: "+Theme" appears alongside (never replacing) the permanent "+1" vote button
+            if (itemHasPalette (item))
+            {
+                const int themeW = compact ? 46 : 52;
+                r.secondary = row.removeFromRight (themeW);
+                row.removeFromRight (gap);
+            }
             r.primary = row;
             return r;
         }
@@ -733,6 +795,7 @@ namespace
                     const auto rects = computeButtons (card.reduced (6).removeFromBottom (22),
                                                        items_[(size_t) i]);
                     if (rects.steam.contains (p))          newBtn = HitBtn::steam;
+                    else if (rects.vote.contains (p))      newBtn = HitBtn::vote;
                     else if (rects.secondary.contains (p)) newBtn = HitBtn::secondary;
                     else if (rects.primary.contains (p))   newBtn = HitBtn::primary;
                     else if (rects.apply.contains (p))     newBtn = HitBtn::apply;
@@ -768,6 +831,13 @@ namespace
                 return;
             }
 
+            if (hoverBtn_ == HitBtn::vote)
+            {
+                setTooltip (y2k::help::make ("Upvote on Steam",
+                    "Give this Workshop preset a thumbs-up vote on Steam."));
+                return;
+            }
+
             if (hoverBtn_ == HitBtn::secondary)
             {
                 if (mode_ == Mode::myPublished)
@@ -784,15 +854,10 @@ namespace
                     setTooltip (y2k::help::make ("Unsubscribe",
                         "Unsubscribe from this preset on Steam Workshop and remove it from your Subscribed list."));
                 }
-                else if (itemHasPalette (item))
+                else
                 {
                     setTooltip (y2k::help::make ("Save Palette to My Themes",
                         "Save this preset's color theme into your local Palette Studio 'My Themes' library (subscribe/download first if needed)."));
-                }
-                else
-                {
-                    setTooltip (y2k::help::make ("Upvote on Steam",
-                        "Give this Workshop preset a thumbs-up vote on Steam."));
                 }
                 return;
             }
@@ -849,6 +914,8 @@ namespace
                 juce::StringArray extras;
                 if (pm.floatingCount > 0)
                     extras.add (y2k::trf ("{0} floating", pm.floatingCount));
+                if (pm.chromeHidden)
+                    extras.add (y2k::tr ("Auto-Hide Bar"));
                 if (pm.winampSkinCount > 0)
                     extras.add (y2k::tr ("Winamp skin"));
                 if (pm.hasMilkdropPreset)
@@ -894,6 +961,7 @@ namespace
         juce::String emptyMsg_;
         std::vector<y2k::steam::workshop::ItemInfo> items_;
         std::unordered_map<y2k::steam::workshop::ItemId, juce::Image> thumbs_;
+        std::unordered_set<y2k::steam::workshop::ItemId> votedUpIds_;
     };
 
     // Simple 16:9 preview image display panel for the Publish tab
@@ -2334,8 +2402,16 @@ private:
         {
             if (safe == nullptr)
                 return;
-            safe->setStatus (res.ok ? y2k::tr ("Upvoted on Steam Workshop!")
-                                    : juce::String::fromUTF8 (res.errorMessage.c_str()));
+            if (res.ok)
+            {
+                safe->exploreBypassCacheOnce_ = true;
+                safe->grid_.markVotedUp (res.itemId);
+                safe->setStatus (y2k::tr ("Upvoted on Steam Workshop!"));
+            }
+            else
+            {
+                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+            }
         });
     }
 
@@ -2523,7 +2599,9 @@ private:
             else
                 summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, pkg.refCanvasW, pkg.refCanvasH);
             if (pkg.isStickLayout)
-                summary << " [" << y2k::tr ("Stick Bar") << "]";
+                summary << " [" << formatStickEdgeLabel (pkg.stickEdge) << "]";
+            if (pkg.chromeHidden)
+                summary << " [" << y2k::tr ("Auto-Hide Bar") << "]";
             summary << "\n";
         }
         if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)

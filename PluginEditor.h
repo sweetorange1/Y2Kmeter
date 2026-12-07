@@ -220,6 +220,7 @@ public:
     // ======================================================
     std::function<void()>    onMinimizeRequested;
     std::function<void()>    onCloseRequested;
+    std::function<void()>    onShowMainWindowRequested;
     std::function<bool()>    isMinimizeToTrayEnabled;
     std::function<bool()>    isCloseToTrayEnabled;
     std::function<bool()>    isClosePromptEnabled;
@@ -1334,6 +1335,9 @@ private:
     void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
     juce::String getBuiltInMilkdropPresetFileNameIfApplicable() const;
     void closeAllFloatingWindowsForLayoutSwap();
+    void ensureMainWindowVisibleForWorkshop();
+    void applyWorkshopWindowModes (bool wantStick, int stickEdgeInt, int stickThickness,
+                                   bool wantChromeHidden, int refCanvasW, int refCanvasH);
     y2k::preset::PresetPackage captureCurrentWorkshopPreset (y2k::preset::PresetKind kind,
                                                              const juce::String& title,
                                                              bool includeStickers);

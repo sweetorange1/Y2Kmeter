@@ -1190,10 +1190,12 @@ juce::String buildManifestJson (const PresetPackage& pkg)
     obj->setProperty ("kindTag",       presetKindToTag (pkg.kind));
     obj->setProperty ("title",         pkg.title.substring (0, Limits::kMaxTitleLength));
     obj->setProperty ("appVersion",    pkg.appVersion);
-    obj->setProperty ("refCanvasW",    pkg.refCanvasW);
-    obj->setProperty ("refCanvasH",    pkg.refCanvasH);
-    obj->setProperty ("isStickLayout", pkg.isStickLayout);
-    obj->setProperty ("stickEdge",     pkg.stickEdge);
+    obj->setProperty ("refCanvasW",        pkg.refCanvasW);
+    obj->setProperty ("refCanvasH",        pkg.refCanvasH);
+    obj->setProperty ("isStickLayout",     pkg.isStickLayout);
+    obj->setProperty ("stickEdge",         pkg.stickEdge);
+    obj->setProperty ("stickThickness",    pkg.stickThickness);
+    obj->setProperty ("chromeHidden",      pkg.chromeHidden);
     obj->setProperty ("stickerCount",      (int) pkg.stickers.size());
     obj->setProperty ("winampSkinCount",   (int) pkg.winampSkins.size());
     obj->setProperty ("hasMilkdropPreset", isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName));
@@ -1244,6 +1246,9 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
     root.setAttribute ("refCanvasH",    pkg.refCanvasH);
     root.setAttribute ("isStickLayout", pkg.isStickLayout ? 1 : 0);
     root.setAttribute ("stickEdge",     pkg.stickEdge);
+    if (pkg.stickThickness > 0)
+        root.setAttribute ("stickThickness", pkg.stickThickness);
+    root.setAttribute ("chromeHidden",  pkg.chromeHidden ? 1 : 0);
 
     if (pkg.kind != PresetKind::paletteOnly)
     {
@@ -1318,10 +1323,12 @@ bool parsePayloadXml (const juce::String& xmlText,
     pkg.kind          = presetKindFromSlug (xml->getStringAttribute ("kind", "full"));
     pkg.title         = xml->getStringAttribute ("title").substring (0, Limits::kMaxTitleLength);
     pkg.appVersion    = xml->getStringAttribute ("appVersion").substring (0, 32);
-    pkg.refCanvasW    = juce::jlimit (240, 8192, xml->getIntAttribute ("refCanvasW", 960));
-    pkg.refCanvasH    = juce::jlimit (120, 4320, xml->getIntAttribute ("refCanvasH", 600));
-    pkg.isStickLayout = xml->getBoolAttribute ("isStickLayout", false);
-    pkg.stickEdge     = juce::jlimit (0, 3, xml->getIntAttribute ("stickEdge", 0));
+    pkg.refCanvasW     = juce::jlimit (240, 8192, xml->getIntAttribute ("refCanvasW", 960));
+    pkg.refCanvasH     = juce::jlimit (120, 4320, xml->getIntAttribute ("refCanvasH", 600));
+    pkg.isStickLayout  = xml->getBoolAttribute ("isStickLayout", false);
+    pkg.stickEdge      = juce::jlimit (0, 3, xml->getIntAttribute ("stickEdge", 0));
+    pkg.stickThickness = juce::jlimit (0, 2000, xml->getIntAttribute ("stickThickness", 0));
+    pkg.chromeHidden   = xml->getBoolAttribute ("chromeHidden", false);
 
     if (pkg.kind != PresetKind::paletteOnly)
     {
@@ -1699,6 +1706,8 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
             summary.refCanvasW        = (int) obj->getProperty ("refCanvasW");
             summary.refCanvasH        = (int) obj->getProperty ("refCanvasH");
             summary.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
+            summary.stickEdge         = juce::jlimit (0, 3, (int) obj->getProperty ("stickEdge"));
+            summary.chromeHidden      = (bool) obj->getProperty ("chromeHidden");
             summary.paletteCode       = obj->getProperty ("paletteCode").toString();
             summary.themeName         = obj->getProperty ("themeName").toString();
             summary.skinId            = (int) obj->getProperty ("skinId");
@@ -1723,6 +1732,8 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
         summary.refCanvasW        = pkg.refCanvasW;
         summary.refCanvasH        = pkg.refCanvasH;
         summary.isStickLayout     = pkg.isStickLayout;
+        summary.stickEdge         = pkg.stickEdge;
+        summary.chromeHidden      = pkg.chromeHidden;
         summary.paletteCode       = pkg.theme.shareCode;
         summary.themeName         = pkg.theme.themeName;
         summary.skinId            = pkg.theme.skinId;
