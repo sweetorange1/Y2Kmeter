@@ -885,7 +885,7 @@ namespace
             outTotalSize  = cl;
         }
 
-        juce::MemoryOutputStream mos (juce::jmin<size_t> (maxAllowedBytes, 65536u));
+        juce::MemoryOutputStream mos (std::min (maxAllowedBytes, size_t { 65536 }));
         char buf[16384];
         while (! stream->isExhausted())
         {

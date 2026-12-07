@@ -7334,6 +7334,12 @@ void testWinampClassifiedEqAnemoneVisAndCutoutRemoval()
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    const juce::ScopeGuard releaseFonts { []
+    {
+        PinkXP::initCustomTypeface (nullptr);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        PinkXP::releaseTypefaceCache();
+    } };
     WinampModule::setStickyProfileEnabled (false);
     const auto isolatedLib = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                  .getChildFile ("y2k_winamp_test_isolated_lib.xml");
