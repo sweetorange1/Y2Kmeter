@@ -294,14 +294,14 @@ namespace
 
         mod.setRadioBufferSeconds (8.0f, false);
         mod.setScalePresetIndex (2, false); // 1.5x
-        mod.setSkinMaskEnabled (false, false);
 
-        const auto saved = mod.saveModuleSpecificState();
+        auto saved = mod.saveModuleSpecificState();
+        saved.setProperty ("skinMask", false, nullptr); // Simulate legacy preset with old cutout toggle OFF
         WinampModule mod2;
         mod2.restoreModuleSpecificState (saved);
         check (std::abs (mod2.getRadioBufferSeconds() - 8.0f) < 0.05f, "WinampModule radioBufferSeconds == 8s after restore");
         check (mod2.getScalePresetIndex() == 2, "WinampModule scaleMode persisted");
-        check (! mod2.isSkinMaskEnabled(), "WinampModule skinMask persisted");
+        check (mod2.isSkinMaskEnabled(), "WinampModule keeps shaped cutout enabled even when restoring legacy skinMask=false");
 
         // Verify atomic Shade All Windows toggle on default vertical stack (1x: 275x348 -> 275x42 -> 275x348)
         mod2.setScalePresetIndex (0, false);
@@ -566,21 +566,15 @@ namespace
     {
         y2k::winamp::WinampSkinMuseumClient client;
         bool closedNotified = false;
-        bool lastSkinMask   = true;
         y2k::winamp::WinampSkinBrowserWindow::Callbacks cbs;
-        cbs.initialSkinMaskEnabled = true;
-        cbs.onSetSkinMaskEnabled   = [&lastSkinMask] (bool on) { lastSkinMask = on; };
-        cbs.onWindowClosed         = [&closedNotified] { closedNotified = true; };
+        cbs.onWindowClosed = [&closedNotified] { closedNotified = true; };
 
         auto browser = std::make_unique<y2k::winamp::WinampSkinBrowserWindow> (
             client, juce::Rectangle<int> (100, 100, 900, 600), std::move (cbs));
 
-        // Verify Shaped Cutout toggle, Offline Error Panel, and Local Cache view paint cleanly
-        browser->setSkinMaskEnabled (false);
-        browser->setSkinMaskEnabled (true);
+        // Verify Offline Error Panel and Local Cache view paint cleanly (and Shaped Cutout button was removed)
         browser->simulateNetworkErrorForTest ("Network error: unable to connect to skins.webamp.org");
         browser->switchToLocalTabForTest();
-        juce::ignoreUnused (lastSkinMask);
 
         // Verify deleteCachedSkin removes cached .wsz + thumb, and refuses files outside winamp_skins dir
         {
@@ -2738,7 +2732,7 @@ void testPlaylistHubNonBlockingCloseAndTabs (const juce::File& diagOutDir = {})
 
             y2k::winamp::WinampSkinMuseumClient skinClient;
             y2k::winamp::WinampSkinBrowserWindow::Callbacks scbs;
-            scbs.initialSkinMaskEnabled = maskOn;
+            juce::ignoreUnused (maskOn);
             auto skinWin = std::make_unique<y2k::winamp::WinampSkinBrowserWindow> (
                 skinClient, juce::Rectangle<int> (100, 100, 900, 600), std::move (scbs));
             skinWin->setLookAndFeel (&getPinkXPLookAndFeel());
@@ -3982,7 +3976,6 @@ void testSkinStoreConcurrentDownloadBadgesAndFormatter()
     // 2) Concurrent multi-card download badges in WinampSkinBrowserWindow (zero network)
     WinampSkinMuseumClient client;
     WinampSkinBrowserWindow::Callbacks cbs;
-    cbs.initialSkinMaskEnabled = true;
     auto browser = std::make_unique<WinampSkinBrowserWindow> (
         client, juce::Rectangle<int> (80, 80, 920, 620), std::move (cbs));
 
@@ -4445,7 +4438,6 @@ void testSkinStore5TabParsersAndRemoteZipRange()
     {
         WinampSkinMuseumClient client;
         WinampSkinBrowserWindow::Callbacks cbs;
-        cbs.initialSkinMaskEnabled = true;
         auto browser = std::make_unique<WinampSkinBrowserWindow> (
             client, juce::Rectangle<int> (60, 60, 660, 540), std::move (cbs));
 
@@ -5411,7 +5403,6 @@ void testWave4DiskCacheRadioLoopBlockedToastAndPlusProVis()
         // 5) WinampSkinBrowserWindow Refresh button visible & inside bounds at 660x540 min width
         WinampSkinMuseumClient client;
         WinampSkinBrowserWindow::Callbacks bcbs;
-        bcbs.initialSkinMaskEnabled = true;
         auto browser = std::make_unique<WinampSkinBrowserWindow> (
             client, juce::Rectangle<int> (60, 60, 660, 540), std::move (bcbs));
         browser->switchToWmpArchiveTabForTest (src.skins);
@@ -6136,15 +6127,16 @@ void testWave5ParityFixesAndStressRegressions()
         check (pl.normal == juce::Colour (0xFF112233) && pl.current == juce::Colour (0xFF445566),
                "Wave5-WszBom: parsePleditText strips leading UTF-8 BOM");
 
-        const juce::String holeRegion =
+        const juce::String unionRegion =
             bom + "[Normal]\n"
             "NumPoints=4, 2, 4\n"
-            "PointList=0,0, 100,0, 100,100, 0,100,  5,5, 6,6,  25,25, 75,25, 75,75, 25,75\n";
-        const auto regPath = parseRegionSection (holeRegion, "Normal");
-        check (regPath.contains (10.0f, 10.0f)
-               && ! regPath.contains (50.0f, 50.0f)
+            "PointList=1,0, 99,0, 99,100, 1,100,  5,5, 6,6,  0,1, 100,1, 100,99, 0,99\n";
+        const auto regPath = parseRegionSection (unionRegion, "Normal");
+        check (regPath.contains (50.0f, 50.0f)
+               && regPath.contains (0.5f, 50.0f)
+               && ! regPath.contains (0.2f, 0.2f)
                && ! regPath.contains (120.0f, 10.0f),
-               "Wave5-WszRegion: strips BOM, skips degenerate 2-pt sub-poly, and punches even-odd hole (ALTERNATE winding)");
+               "Wave5-WszRegion: strips BOM, skips degenerate 2-pt sub-poly, and unions overlapping rects (Winamp RGN_OR)");
 
         // D2: Extended text.bmp glyphs (;, `, {, }, |, ~) map to non-space punctuation cells
         auto skinText = WinampSkin::createBuiltInDefault();
@@ -6742,7 +6734,6 @@ void runDiagWmzVisualQa (const juce::File& wmzDir, const juce::File& outDir)
 
         WinampSkinMuseumClient skinClient;
         WinampSkinBrowserWindow::Callbacks scbs;
-        scbs.initialSkinMaskEnabled = true;
         auto win = std::make_unique<WinampSkinBrowserWindow> (
             skinClient, juce::Rectangle<int> (80, 80, 960, 680), std::move (scbs));
         win->setLookAndFeel (&getPinkXPLookAndFeel());
@@ -6978,6 +6969,368 @@ static void runDiagDlcBrowserVisualQa (const juce::File& dlcRootDir, const juce:
    #endif
 }
 
+void testFreeWinampScaleAndCtrlWheelModuleResize()
+{
+    struct CtrlOverrideGuard
+    {
+        ~CtrlOverrideGuard() { ModulePanel::setCtrlWheelTestOverride (0); }
+    } ctrlGuard;
+
+    AnalyserHub hub;
+    ModuleWorkspace ws;
+    ws.setModuleFactory ([&hub] (ModuleType t) -> std::unique_ptr<ModulePanel>
+    {
+        switch (t)
+        {
+            case ModuleType::spectrum:     return std::make_unique<SpectrumModule> (hub);
+            case ModuleType::winampPlayer: return std::make_unique<WinampModule>();
+            default:                       return nullptr;
+        }
+    });
+    ws.setBounds (0, 0, 1280, 720);
+    ws.setVisible (true);
+    ws.resized();
+
+    auto makeWheelEvent = [] (juce::Component* target, juce::Point<int> pos, bool ctrl) -> juce::MouseEvent
+    {
+        const auto mods = ctrl ? juce::ModifierKeys (juce::ModifierKeys::ctrlModifier)
+                               : juce::ModifierKeys();
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 pos.toFloat(),
+                                 mods,
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 target, target,
+                                 juce::Time::getCurrentTime(),
+                                 pos.toFloat(),
+                                 juce::Time::getCurrentTime(),
+                                 1, false);
+    };
+
+    auto makeWheelDetails = [] (float deltaY, bool smooth = false) -> juce::MouseWheelDetails
+    {
+        juce::MouseWheelDetails d {};
+        d.deltaX     = 0.0f;
+        d.deltaY     = deltaY;
+        d.isReversed = false;
+        d.isSmooth   = smooth;
+        d.isInertial = false;
+        return d;
+    };
+
+    // --- Part A: Winamp free continuous scale (0.50x - 3.00x), persistence, legacy compat & Ctrl+Wheel ---
+    {
+        WinampModule::setStickyProfileEnabled (false);
+        WinampModule mod;
+        mod.setRenderScale (1.37f, false);
+        check (std::abs (mod.getRenderScale() - 1.37f) < 0.001f,
+               "FreeScale: Winamp accepts continuous non-preset renderScale (1.37x)");
+
+        mod.setRenderScale (0.20f, false);
+        check (std::abs (mod.getRenderScale() - WinampModule::kMinRenderScale) < 0.001f,
+               "FreeScale: Winamp clamps below minimum to 0.50x");
+
+        mod.setRenderScale (5.00f, false);
+        check (std::abs (mod.getRenderScale() - WinampModule::kMaxRenderScale) < 0.001f,
+               "FreeScale: Winamp clamps above maximum to 3.00x");
+
+        mod.setRenderScale (1.63f, false);
+        const auto saved = mod.saveModuleSpecificState();
+        check (saved.hasProperty ("renderScale"), "FreeScale: saveModuleSpecificState writes renderScale");
+
+        WinampModule modRestored;
+        modRestored.restoreModuleSpecificState (saved);
+        check (std::abs (modRestored.getRenderScale() - 1.63f) < 0.001f,
+               "FreeScale: restoreModuleSpecificState preserves exact continuous scale (1.63x)");
+
+        // Legacy scaleMode-only ValueTree still migrates seamlessly
+        juce::ValueTree legacy ("state");
+        legacy.setProperty ("scaleMode", 2, nullptr);
+        legacy.setProperty ("scalePresetV2", true, nullptr);
+        WinampModule modLegacy;
+        modLegacy.restoreModuleSpecificState (legacy);
+        check (std::abs (modLegacy.getRenderScale() - 1.50f) < 0.001f,
+               "FreeScale: legacy scaleMode=2 still migrates to 1.50x");
+
+        // Ctrl + Wheel zooms Winamp without mutating volume
+        mod.setRenderScale (1.00f, false);
+        const double volBefore = (double) mod.saveModuleSpecificState().getProperty ("volume");
+        ModulePanel::setCtrlWheelTestOverride (1);
+        mod.mouseWheelMove (makeWheelEvent (&mod, { 80, 40 }, true), makeWheelDetails (+0.25f));
+        check (std::abs (mod.getRenderScale() - 1.05f) < 0.001f,
+               "FreeScale: Ctrl+Wheel up steps Winamp from 1.00x to 1.05x");
+        const double volAfter = (double) mod.saveModuleSpecificState().getProperty ("volume");
+        check (std::abs (volAfter - volBefore) < 0.001,
+               "FreeScale: Ctrl+Wheel on Winamp does not change audio volume");
+
+        mod.mouseWheelMove (makeWheelEvent (&mod, { 80, 40 }, true), makeWheelDetails (-0.25f));
+        check (std::abs (mod.getRenderScale() - 1.00f) < 0.001f,
+               "FreeScale: Ctrl+Wheel down steps Winamp back to 1.00x");
+
+        mod.setFloatingLayoutLocked (true);
+        mod.mouseWheelMove (makeWheelEvent (&mod, { 80, 40 }, true), makeWheelDetails (+0.25f));
+        check (std::abs (mod.getRenderScale() - 1.00f) < 0.001f,
+               "FreeScale: Ctrl+Wheel on locked Winamp is ignored");
+        mod.setFloatingLayoutLocked (false);
+    }
+
+    // --- Part B: Generic ModulePanel (SpectrumModule) Ctrl + Wheel quick resize + lock + undo ---
+    {
+        auto* spec = ws.addModuleByType (ModuleType::spectrum);
+        check (spec != nullptr, "CtrlWheel: SpectrumModule added to ModuleWorkspace");
+        if (spec != nullptr)
+        {
+            spec->setBounds (160, 120, 320, 200);
+            ws.resetUndoHistory();
+
+            const auto startBounds = spec->getBounds();
+            const auto canvas      = ws.getCanvasArea();
+
+            // Plain wheel without Ctrl does NOT resize module
+            ModulePanel::setCtrlWheelTestOverride (-1);
+            spec->mouseWheelMove (makeWheelEvent (spec, { 160, 100 }, false), makeWheelDetails (+0.25f));
+            check (spec->getBounds() == startBounds,
+                   "CtrlWheel: plain mouse wheel without Ctrl leaves module bounds unchanged");
+
+            // Ctrl + Wheel up enlarges module proportionally, aligned to 8px grid, within canvas
+            ModulePanel::setCtrlWheelTestOverride (1);
+            spec->mouseWheelMove (makeWheelEvent (spec, { 160, 100 }, true), makeWheelDetails (+0.25f));
+            const auto bigger = spec->getBounds();
+            check (bigger.getWidth() > startBounds.getWidth() && bigger.getHeight() > startBounds.getHeight(),
+                   "CtrlWheel: Ctrl+Wheel up enlarges SpectrumModule");
+            check (canvas.contains (bigger),
+                   "CtrlWheel: enlarged SpectrumModule stays strictly inside workspace canvas");
+            check ((bigger.getWidth() % 8) == 0 && (bigger.getHeight() % 8) == 0,
+                   "CtrlWheel: embedded Ctrl+Wheel resize snaps dimensions to 8px grid");
+
+            // Multiple rapid Ctrl+Wheel ticks coalesce into 1 undo step
+            spec->mouseWheelMove (makeWheelEvent (spec, { 160, 100 }, true), makeWheelDetails (+0.25f));
+            const auto evenBigger = spec->getBounds();
+            check (evenBigger.getWidth() > bigger.getWidth(),
+                   "CtrlWheel: consecutive Ctrl+Wheel up ticks keep growing");
+            check (ws.canUndo(), "CtrlWheel: resize recorded undo step");
+            check (ws.undo(), "CtrlWheel: single Undo reverts coalesced Ctrl+Wheel resize gesture");
+            check (spec->getBounds() == startBounds,
+                   "CtrlWheel: Undo restores exact pre-scroll bounds in one step");
+
+            // Shrink repeatedly down to min clamp without violating minW/minH
+            for (int i = 0; i < 40; ++i)
+                spec->mouseWheelMove (makeWheelEvent (spec, { 32, 32 }, true), makeWheelDetails (-0.25f));
+            check (spec->getWidth() >= spec->getMinWidth() && spec->getHeight() >= spec->getMinHeight(),
+                   "CtrlWheel: repeated shrink clamps cleanly at module minimum size");
+
+            // Layout lock blocks Ctrl+Wheel resize completely
+            const auto lockedBounds = spec->getBounds();
+            ws.setLayoutLocked (true);
+            spec->mouseWheelMove (makeWheelEvent (spec, { 32, 32 }, true), makeWheelDetails (+0.25f));
+            check (spec->getBounds() == lockedBounds,
+                   "CtrlWheel: layout lock (L) blocks Ctrl+Wheel module resize");
+            ws.setLayoutLocked (false);
+        }
+    }
+}
+
+void testWinampClassifiedEqAnemoneVisAndCutoutRemoval()
+{
+    using namespace y2k::winamp;
+
+    // 1) Winamp5 Classified v5.5 [Equalizer] (6 overlapping rounded-corner rects) + Bento Classified (2 overlapping rects)
+    //    Must produce a solid rounded-corner union (NOT even-odd cancelled transparent interior!).
+    {
+        const juce::String classifiedRegion =
+            "[Normal]\n"
+            "NumPoints=4,4,4,4,4,4,4\n"
+            "PointList=5,0 270,0 270,115 5,115 3,1 272,1 272,114 3,114 2,2 273,2 273,113 2,113 1,3 274,3 274,112 1,112 0,5 275,5 275,110 0,110 4,114 271,114 271,115 4,115 6,115 269,115 269,116 6,116\n"
+            "[Equalizer]\n"
+            "NumPoints=4,4,4,4,4,4\n"
+            "PointList=6,0 269,0 269,116 6,116 4,1 271,1 271,115 4,115 3,2 272,2 272,114 3,114 2,3 273,3 273,113 2,113 1,4 274,4 274,112 1,112 0,6 275,6 275,110 0,110\n";
+
+        const auto eqPath = parseRegionSection (classifiedRegion, "Equalizer");
+        check (eqPath.contains (137.0f, 58.0f) && eqPath.contains (20.0f, 20.0f) && eqPath.contains (255.0f, 95.0f),
+               "ClassifiedEQ: 6 overlapping rounded-corner rects keep EQ interior 100% solid");
+        check (! eqPath.contains (0.5f, 0.5f) && ! eqPath.contains (274.5f, 0.5f) && ! eqPath.contains (0.5f, 115.5f),
+               "ClassifiedEQ: rounded outer corners remain cleanly cut out");
+
+        // Also verify reverse-wound (CCW) overlapping rects still union cleanly
+        const juce::String mixedWinding =
+            "[Equalizer]\n"
+            "NumPoints=4,4\n"
+            "PointList=1,0 274,0 274,116 1,116  0,1 0,116 275,116 275,1\n";
+        const auto mixedPath = parseRegionSection (mixedWinding, "Equalizer");
+        check (mixedPath.contains (137.0f, 58.0f) && ! mixedPath.contains (0.2f, 0.2f),
+               "ClassifiedEQ: mixed CW+CCW overlapping rects normalize to additive union");
+    }
+
+    // 2) Anemone-style transparent <VIEW backgroundColor="none"> with behind blback.bmp + zIndex=-1 <EFFECTS>
+    //    + front background.bmp: VIS must render strictly inside the blback/shell union with alpha==0 and
+    //    click-through on all rectangular overflow corners outside the organic silhouette!
+    {
+        auto makePngBytes = [] (const juce::Image& img) -> juce::MemoryBlock
+        {
+            juce::MemoryOutputStream mos;
+            juce::PNGImageFormat png;
+            png.writeImageToStream (img, mos);
+            return mos.getMemoryBlock();
+        };
+
+        // 100x100 organic shell (circle radius 42 with center hole radius 22) + #00FF00 transparent outside & inside hole
+        juce::Image shellImg (juce::Image::ARGB, 100, 100, true, juce::SoftwareImageType());
+        juce::Image blbackImg (juce::Image::ARGB, 60, 60, true, juce::SoftwareImageType());
+        {
+            juce::Graphics sg (shellImg);
+            sg.fillAll (juce::Colour (0xFF00FF00));
+            sg.setColour (juce::Colour (0xFF335588));
+            sg.fillEllipse (8.0f, 8.0f, 84.0f, 84.0f);
+            sg.setColour (juce::Colour (0xFF00FF00));
+            sg.fillEllipse (28.0f, 28.0f, 44.0f, 44.0f); // center VIS hole
+
+            juce::Graphics bg (blbackImg);
+            bg.fillAll (juce::Colour (0xFF00FF00));
+            bg.setColour (juce::Colour (0xFF000000));
+            bg.fillEllipse (8.0f, 8.0f, 44.0f, 44.0f); // exact matching inner VIS backing (at offset 20,20 -> 28..72)
+        }
+
+        // visEffects is deliberately oversized (10,10, 80x80) so its 4 corners (12,12), (88,12), (12,88), (88,88)
+        // stick straight outside the circle shell (dist from center (50,50) = 53.7 > radius 42)!
+        const juce::String wms =
+            "<THEME title=\"AnemoneVisClipSpec\">\n"
+            "  <VIEW id=\"myview\" backgroundColor=\"none\" width=\"100\" height=\"100\" titleBar=\"false\">\n"
+            "    <SUBVIEW id=\"blback\" zIndex=\"-1\" left=\"20\" top=\"20\" width=\"60\" height=\"60\" backgroundImage=\"blback.png\" transparencyColor=\"#00FF00\"/>\n"
+            "    <EFFECTS id=\"visEffects\" zIndex=\"-1\" left=\"10\" top=\"10\" width=\"80\" height=\"80\" windowed=\"false\" visible=\"true\" onClick=\"next();\"/>\n"
+            "    <SUBVIEW id=\"large\" width=\"100\" height=\"100\" backgroundColor=\"none\" backgroundImage=\"shell.png\" transparencyColor=\"#00FF00\"/>\n"
+            "  </VIEW>\n"
+            "</THEME>\n";
+
+        juce::MemoryOutputStream zos;
+        juce::ZipFile::Builder zb;
+        const auto shellPng  = makePngBytes (shellImg);
+        const auto blbackPng = makePngBytes (blbackImg);
+        zb.addEntry (new juce::MemoryInputStream (wms.toRawUTF8(), wms.getNumBytesAsUTF8(), true), 0, "anemone.wms", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (shellPng, true), 0, "shell.png", juce::Time::getCurrentTime());
+        zb.addEntry (new juce::MemoryInputStream (blbackPng, true), 0, "blback.png", juce::Time::getCurrentTime());
+        zb.writeToStream (zos, nullptr);
+
+        auto skin = WmpSkin::loadFromMemory (zos.getData(), zos.getDataSize(), "AnemoneVisClipSpec", "mem://anemone_spec", nullptr);
+        check (skin != nullptr, "AnemoneVisClip: synthetic .wmz loaded");
+        if (skin != nullptr)
+        {
+            WinampAudioEngine eng;
+            WmpSkinRuntime rt (skin, eng, {});
+            std::array<float, 19> bars {}, peaks {};
+            bars.fill (0.85f);
+            peaks.fill (0.95f);
+
+            for (float sc : { 1.0f, 1.5f })
+            {
+                const int sz = (int) std::lround (100.0f * sc);
+                juce::Image fb (juce::Image::ARGB, sz, sz, true, juce::SoftwareImageType());
+                {
+                    juce::Graphics g (fb);
+                    rt.paint (g, sc, bars, peaks);
+                }
+
+                // Overflow corners of visEffects (12,12), (88,12), (12,88), (88,88) MUST be strictly alpha == 0!
+                const int c1 = (int) std::lround (12.0f * sc);
+                const int c2 = (int) std::lround (88.0f * sc);
+                const int mid = (int) std::lround (50.0f * sc);
+                const int rim = (int) std::lround (20.0f * sc);
+                check (fb.getPixelAt (c1, c1).getAlpha() == 0
+                       && fb.getPixelAt (c2, c1).getAlpha() == 0
+                       && fb.getPixelAt (c1, c2).getAlpha() == 0
+                       && fb.getPixelAt (c2, c2).getAlpha() == 0,
+                       "AnemoneVisClip: oversized zIndex=-1 <effects> corners outside silhouette clipped to alpha==0");
+                check (fb.getPixelAt (mid, mid).getAlpha() == 255,
+                       "AnemoneVisClip: center VIS display hole remains 100% opaque");
+                check (fb.getPixelAt (mid, rim).getAlpha() == 255 && fb.getPixelAt (mid, rim).getBlue() > 100,
+                       "AnemoneVisClip: front shell frames VIS hole cleanly");
+            }
+
+            // Hit-testing on overflow corner must be click-through (false), while center hole & shell are true
+            check (! rt.hitTestPixel ({ 12, 12 }, 1.0f) && ! rt.hitTestPixel ({ 88, 88 }, 1.0f),
+                   "AnemoneVisClip: overflow <effects> corners are strictly click-through in hitTest");
+            check (rt.hitTestPixel ({ 50, 50 }, 1.0f) && rt.hitTestPixel ({ 50, 20 }, 1.0f),
+                   "AnemoneVisClip: center VIS hole and front shell remain hittable");
+        }
+    }
+
+    // 3) Live smoke check against real cached Winamp5_Classified_v5.5.wsz and anemone.wmz if present locally
+    {
+        const auto skinsDir = getWinampSkinsDir();
+        const auto classifiedFile = skinsDir.getChildFile ("b0fb83cc20af3abe264291bb17fb2a13__Winamp5_Classified_v5.5.wsz");
+        if (classifiedFile.existsAsFile())
+        {
+            auto s = WinampSkin::loadFromFile (classifiedFile);
+            check (s != nullptr && s->hasEqRegion && s->eqRegionPath.contains (137.0f, 58.0f),
+                   "LiveSkin-Winamp5Classified: real [Equalizer] region keeps EQ panel center opaque");
+            if (s != nullptr)
+            {
+                WinampModule mod;
+                mod.setScalePresetIndex (0, false);
+                mod.applySkinFileForTest (classifiedFile, "Winamp5 Classified v5.5");
+                juce::Image fb (juce::Image::ARGB, mod.getWidth(), mod.getHeight(), true, juce::SoftwareImageType());
+                {
+                    juce::Graphics g (fb);
+                    mod.paintEntireComponent (g, false);
+                }
+                // EQ deck sits directly below Main (y=116..232); center (137, 174) MUST be opaque!
+                check (fb.getPixelAt (137, 174).getAlpha() == 255,
+                       "LiveSkin-Winamp5Classified: rendered EQ panel center pixel is 100% opaque");
+            }
+        }
+
+        const auto anemoneFile = skinsDir.getChildFile ("8ee486fcd79157ee8e747974b3aad4df__anemone.wmz");
+        if (anemoneFile.existsAsFile())
+        {
+            auto s = WmpSkin::loadFromFile (anemoneFile);
+            check (s != nullptr, "LiveSkin-Anemone: real anemone.wmz loaded");
+            if (s != nullptr)
+            {
+                WinampAudioEngine eng;
+                WmpSkinRuntime rt (s, eng, {});
+                std::array<float, 19> bars {}, peaks {};
+                bars.fill (0.9f);
+                peaks.fill (1.0f);
+                const auto sz = rt.getLogicalSize();
+                juce::Image fb (juce::Image::ARGB, sz.x, sz.y, true, juce::SoftwareImageType());
+                {
+                    juce::Graphics g (fb);
+                    rt.paint (g, 1.0f, bars, peaks);
+                }
+                // Known overflow corner in anemone.wmz: (50, 215) is inside visEffects (39..279, 37..227)
+                // but strictly outside BOTH blback.bmp and background.bmp -> must be alpha==0 & click-through!
+                check (fb.getPixelAt (50, 215).getAlpha() == 0 && ! rt.hitTestPixel ({ 50, 215 }, 1.0f),
+                       "LiveSkin-Anemone: bottom-left VIS overflow (50, 215) is strictly alpha==0 and click-through");
+                // Center of blback.bmp VIS hole (160, 130) must be opaque!
+                check (fb.getPixelAt (160, 130).getAlpha() == 255 && rt.hitTestPixel ({ 160, 130 }, 1.0f),
+                       "LiveSkin-Anemone: center VIS window (160, 130) renders opaque and clickable");
+            }
+        }
+    }
+
+    // 4) Skin Browser no longer exposes a "Shaped Cutout" toggle button
+    {
+        WinampSkinMuseumClient client;
+        WinampSkinBrowserWindow::Callbacks cbs;
+        auto browser = std::make_unique<WinampSkinBrowserWindow> (
+            client, juce::Rectangle<int> (80, 80, 900, 600), std::move (cbs));
+        bool foundCutoutBtn = false;
+        std::function<void (juce::Component*)> scan = [&] (juce::Component* c)
+        {
+            if (c == nullptr) return;
+            if (auto* b = dynamic_cast<juce::Button*> (c))
+            {
+                const auto txt = b->getButtonText();
+                if (txt.containsIgnoreCase ("Shaped Cutout")
+                    || txt.contains (juce::String::fromUTF8 ("\xe5\xbc\x82\xe5\xbd\xa2\xe7\x9a\xae\xe8\x82\xa4\xe8\xa3\x81\xe5\x88\x87")))
+                    foundCutoutBtn = true;
+            }
+            for (int i = 0; i < c->getNumChildComponents(); ++i)
+                scan (c->getChildComponent (i));
+        };
+        scan (browser.get());
+        check (! foundCutoutBtn, "SkinStore: redundant Shaped Cutout button has been completely removed");
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -7169,6 +7522,8 @@ int main (int argc, char** argv)
     testWave5ParityFixesAndStressRegressions();
     testWave6UxFormatsStarterAndTrayPolish();
     testSupporterDlcSkinsAutoDiscoveryAndBadge();
+    testFreeWinampScaleAndCtrlWheelModuleResize();
+    testWinampClassifiedEqAnemoneVisAndCutoutRemoval();
 
     if (qaVisualMode)
     {

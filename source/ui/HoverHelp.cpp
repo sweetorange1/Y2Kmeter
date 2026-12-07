@@ -76,8 +76,8 @@ namespace y2k::help
                     "- Lissajous: mid / side figure\n"
                     "Pitch mode locks onto the fundamental (Multi or Single cycle); Recent scrolls freely.\n"
                     "X-Y and Liss auto-zoom to the signal peak with Theme, Dual Accent, studio palettes or dedicated 3-Band custom colours.\n"
-                    "Press and hold the picture to slow it down 50x, release to go live.\n"
-                    "Display type, sync mode, colour scheme and scatter options sit behind the gear button.");
+                    "Press and hold the picture to slow it down (default 50x, adjustable up to complete freeze under the Hold tab), release to go live.\n"
+                    "Display type, sync mode, colour scheme, scatter and hold slow-mo options sit behind the gear button.");
 
             case ModuleType::spectrum:
                 return make (name,
@@ -250,7 +250,8 @@ namespace y2k::help
                 return make (name,
                     "Real-time pitch transcription, chord readout and sub-cent chromatic tuner.\n"
                     "Uses 16384-pt harmonic matching, overtone cancellation and YIN sub-bass lock (works cleanly on piano, 808 bass and polyphonic chords).\n"
-                    "Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default); hold canvas to freeze.");
+                    "Click or drag the vertical piano keys to audition pure sine waves with wave-pulse feedback; hold the roll canvas to freeze.\n"
+                    "Toggle Piano Roll / Chroma Wheel / Tuner independently under the Show tab (all 3 ON by default).");
 
             case ModuleType::visualStage:
                 return make (name,
@@ -278,11 +279,13 @@ namespace y2k::help
 
         if (isFloating)
             return juce::String ("Drag title: move window. Double-click title: full screen.\n")
-                 + kAltDragModuleTip;
+                 + kAltDragModuleTip + "\n"
+                 + kCtrlWheelResizeTip;
 
         return juce::String ("Drag title: move. Drag edges: resize.\n"
                              "Double-click title: maximise / restore.\n")
-             + kAltDragModuleTip
+             + kAltDragModuleTip + "\n"
+             + kCtrlWheelResizeTip
              + "\nRight-click: add modules or turn these tips off.";
     }
 }

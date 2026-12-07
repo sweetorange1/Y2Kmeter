@@ -960,20 +960,6 @@ public:
         };
         addAndMakeVisible (shapedOnlyBtn_);
 
-        prepBtn (skinMaskBtn_, "Shaped Cutout");
-        skinMaskBtn_.setClickingTogglesState (true);
-        skinMaskBtn_.setToggleState (callbacks_.initialSkinMaskEnabled, juce::dontSendNotification);
-        skinMaskBtn_.setTooltip (y2k::help::make ("Shaped Cutout",
-            "Apply region.txt non-rectangular cutout mask from custom .wsz skins."));
-        skinMaskBtn_.onClick = [this]
-        {
-            const bool enabled = skinMaskBtn_.getToggleState();
-            if (callbacks_.onSetSkinMaskEnabled)
-                callbacks_.onSetSkinMaskEnabled (enabled);
-            setStatus (y2k::tr (enabled ? "Shaped skin cutout: ON" : "Shaped skin cutout: OFF"));
-        };
-        addAndMakeVisible (skinMaskBtn_);
-
         // Quick curated Y2K / retro tag chips for Winamp Classic
         static const char* kWinampQuickTags[] = {
             "shaped", "anime", "cyber", "pink", "y2k", "matrix", "gameboy", "goth", "win95", "sony", "pixel"
@@ -1161,12 +1147,6 @@ public:
     {
         if (mode_ == Mode::local)
             loadCurrentModePage();
-    }
-
-    void setSkinMaskEnabled (bool enabled)
-    {
-        skinMaskBtn_.setToggleState (enabled, juce::dontSendNotification);
-        skinMaskBtn_.repaint();
     }
 
     void simulateNetworkErrorForTest (const juce::String& errorMessage)
@@ -1442,32 +1422,24 @@ public:
         row2.removeFromRight (5);
         searchBox_.setBounds (row2);
 
-        // Row 3: Contextual cutout/shaped toggles + per-tab quick tag chips
+        // Row 3: Contextual shaped-catalog filter + per-tab quick tag chips (collapsed on Local Cache)
         const bool showShapedOnly = (mode_ == Mode::museum || mode_ == Mode::search);
-        const bool showCutout     = (mode_ == Mode::museum || mode_ == Mode::search
-                                     || mode_ == Mode::pling || mode_ == Mode::local);
         shapedOnlyBtn_.setVisible (showShapedOnly);
-        skinMaskBtn_.setVisible   (showCutout);
 
         for (auto& tb : tagButtons_)           tb->setVisible (false);
         for (auto& tb : wmpTagButtons_)        tb->setVisible (false);
         for (auto& tb : wmpArchiveTagButtons_) tb->setVisible (false);
         for (auto& tb : plingTagButtons_)      tb->setVisible (false);
 
-        auto row3 = b.removeFromTop (28).reduced (6, 3);
-        if (showShapedOnly)
-        {
-            shapedOnlyBtn_.setBounds (row3.removeFromLeft (compact ? 92 : 102));
-            row3.removeFromLeft (5);
-        }
-        if (showCutout)
-        {
-            skinMaskBtn_.setBounds (row3.removeFromLeft (compact ? 98 : 108));
-            row3.removeFromLeft (6);
-        }
-
         if (mode_ != Mode::local)
         {
+            auto row3 = b.removeFromTop (28).reduced (6, 3);
+            if (showShapedOnly)
+            {
+                shapedOnlyBtn_.setBounds (row3.removeFromLeft (compact ? 92 : 102));
+                row3.removeFromLeft (5);
+            }
+
             auto& activeTags = (mode_ == Mode::wmp)        ? wmpTagButtons_
                              : (mode_ == Mode::wmpArchive) ? wmpArchiveTagButtons_
                              : (mode_ == Mode::pling)      ? plingTagButtons_
@@ -2265,7 +2237,6 @@ private:
     juce::TextEditor searchBox_;
     juce::TextButton searchBtn_;
     juce::TextButton shapedOnlyBtn_;
-    juce::TextButton skinMaskBtn_;
     std::vector<std::unique_ptr<juce::TextButton>> tagButtons_;
     std::vector<std::unique_ptr<juce::TextButton>> wmpTagButtons_;
     std::vector<std::unique_ptr<juce::TextButton>> wmpArchiveTagButtons_;
@@ -2383,12 +2354,6 @@ void WinampSkinBrowserWindow::refreshLocalTabIfActive()
 {
     if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
         c->refreshLocalTabIfActive();
-}
-
-void WinampSkinBrowserWindow::setSkinMaskEnabled (bool enabled)
-{
-    if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
-        c->setSkinMaskEnabled (enabled);
 }
 
 void WinampSkinBrowserWindow::simulateNetworkErrorForTest (const juce::String& errorMessage)

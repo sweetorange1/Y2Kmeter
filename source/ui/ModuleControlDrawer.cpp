@@ -1633,7 +1633,7 @@ void ModuleControlDrawer::rebuild()
     inner.removeAllChildren();
 
     std::vector<ParamDef> defs;
-    owner.buildParamDefs (defs);
+    owner.buildFullParamDefs (defs);
 
     const auto textInk = PinkXP::readableInkOn (getCardFillColour());
     bool hasAnyColourParam = false;
@@ -1681,7 +1681,12 @@ void ModuleControlDrawer::rebuild()
                 if (row->def.skewMid > row->def.minV && row->def.skewMid < row->def.maxV)
                     s->setSkewFactorFromMidPoint (row->def.skewMid);
                 s->setTextBoxStyle (juce::Slider::TextBoxRight, false, PinkXP::ui (68), PinkXP::ui (kRowH));
-                s->setTextValueSuffix (row->def.suffix);
+                if (row->def.valueToText)
+                    s->textFromValueFunction = row->def.valueToText;
+                else
+                    s->setTextValueSuffix (row->def.suffix);
+                if (row->def.textToValue)
+                    s->valueFromTextFunction = row->def.textToValue;
                 s->setColour (juce::Slider::textBoxTextColourId, textInk);
                 s->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
                 s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -1810,7 +1815,7 @@ void ModuleControlDrawer::setActiveColourRow (int rowIndex)
         if (activeColourRow_ >= 0)
         {
             const auto& row = *rows[(size_t) activeColourRow_];
-            const auto rgb  = y2k::palette::paramDoubleToRgb24 (owner.getParamValue (row.def.id));
+            const auto rgb  = y2k::palette::paramDoubleToRgb24 (owner.getFullParamValue (row.def.id));
             colourEditor_->setColourAndDefault (rgb, row.def.defaultRgb);
         }
         else
@@ -1887,7 +1892,7 @@ void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
     if (activeDragRow_ >= 0 && activeDragRow_ != (int) rowIndex)
         finishActiveSliderDrag (true);
 
-    owner.setParamValue (rows[rowIndex]->def.id, value);
+    owner.setFullParamValue (rows[rowIndex]->def.id, value);
     // 模块可能联动改了别的参数（互斥 / 可见性），整体回读一遍
     const bool visChanged = syncFromModuleInternal();
     if (visChanged || layoutDirty_)
@@ -1943,6 +1948,7 @@ bool ModuleControlDrawer::rebuildGroups()
     }
 
     bool allNamed = ! nextGroups.empty();
+    bool hasInteractGroup = false;
     for (const auto& g : nextGroups)
     {
         if (g.name.isEmpty())
@@ -1950,9 +1956,12 @@ bool ModuleControlDrawer::rebuildGroups()
             allNamed = false;
             break;
         }
+        if (g.name == "Interact")
+            hasInteractGroup = true;
     }
 
-    const bool nextUseTabs = allNamed && (nextGroups.size() >= 2) && (nextTotalVisible > kTabThresholdRows);
+    const bool nextUseTabs = allNamed && (nextGroups.size() >= 2)
+                             && (nextTotalVisible > kTabThresholdRows || hasInteractGroup);
 
     int nextActiveTab = 0;
     if (nextUseTabs && ! nextGroups.empty())
@@ -2022,7 +2031,7 @@ bool ModuleControlDrawer::syncFromModuleInternal()
             visibilityChanged = true;
         }
 
-        const double v = owner.getParamValue (r->def.id);
+        const double v = owner.getFullParamValue (r->def.id);
 
         switch (r->def.kind)
         {
@@ -2065,7 +2074,7 @@ bool ModuleControlDrawer::syncFromModuleInternal()
         else if (colourEditor_ != nullptr && ! colourEditor_->isDragging())
         {
             const auto& activeRow = *rows[(size_t) activeColourRow_];
-            colourEditor_->setColourRgb24 (y2k::palette::paramDoubleToRgb24 (owner.getParamValue (activeRow.def.id)));
+            colourEditor_->setColourRgb24 (y2k::palette::paramDoubleToRgb24 (owner.getFullParamValue (activeRow.def.id)));
         }
     }
 

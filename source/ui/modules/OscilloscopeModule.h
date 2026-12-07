@@ -61,6 +61,15 @@ public:
     void setPitchCycle (PitchCycle c);
     PitchCycle getPitchCycle() const noexcept { return pitchCycle; }
 
+    // 按住慢放倍率范围（1x = 实时，50x = 经典默认，201 档 / holdFreeze = 完全静止）
+    static constexpr float kMinHoldSlowdown       = 1.0f;
+    static constexpr float kMaxHoldSlowdown       = 200.0f;
+    static constexpr float kHoldFreezeSliderValue = 201.0f;
+
+    float getHoldSlowdown() const noexcept      { return holdSlowdown; }
+    bool  isHoldFreezeEnabled() const noexcept  { return holdFreeze; }
+    bool  isHoldActive() const noexcept         { return hold.active; }
+
     // 按住慢放：按住画布（非标题栏 / 抽屉）左键开始，松手回到实时
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
@@ -69,6 +78,7 @@ public:
     juce::Rectangle<int> getToyCanvasBounds() const { return getCanvasBounds (getContentBounds()); }
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
+    void onToyInteractionEnabledChanged (bool enabled) override;
     double lastToyPokeTime_ = 0.0;   // 轻量连点防抖
 
     // ---- 持久化 + 控制面板 ----
@@ -80,6 +90,10 @@ public:
 
 protected:
     void layoutContent(juce::Rectangle<int> contentBounds) override;
+    void processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame);
+    void setHoldActiveForTest (bool active);
+    double getHoldPlayPosForTest() const noexcept { return holdPlayPos; }
+    const juce::Array<float>& getSnapshotLForTest() const noexcept { return snapshotL; }
 
     // ---- GlDirectModuleBase 钩子（v2.9.4 迁移自 v2.9.3 直渲染样板）----
     void buildGlSnapshot() override;
@@ -171,6 +185,8 @@ private:
     bool  fillWave    = false;    // 波形到零线的半透明填充
     bool  showGrid    = true;     // 背景点阵 / 十字轴 / 分区虚线
     float scatterGainDb = 0.0f;   // X-Y / 李萨如关闭自动缩放时的手动增益（-12..+18 dB）
+    float holdSlowdown  = HoldSlowMo::kSlowdown; // 按住慢放倍率（1x..200x，默认 50x）
+    bool  holdFreeze    = false;                 // 按住完全静止（true 时完全冻结波形与散点）
 
     // 快照（UI 线程独占使用）：实时窗口，或慢放时从历史读出的窗口（供 X-Y / 李萨如与 Toybox）
     juce::Array<float> snapshotL;

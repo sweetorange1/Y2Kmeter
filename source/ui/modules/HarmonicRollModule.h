@@ -65,6 +65,41 @@ public:
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
 
+    // ---- Toybox 与可弹奏钢琴键交互 ----
+    enum class ToyZone : int
+    {
+        pianoKey = 0,
+        roll     = 1,
+        wheel    = 2,
+        tuner    = 3
+    };
+
+    bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
+    void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
+    void onToyInteractionEnabledChanged (bool enabled) override;
+
+    int  hitTestPianoKey (juce::Point<int> localPos,
+                          juce::Rectangle<float>* outKeyRect  = nullptr,
+                          juce::Rectangle<float>* outLaneRect = nullptr) const noexcept;
+    int  hitTestWheelPitchClass (juce::Point<int> localPos) const noexcept;
+    void pressPianoKey (int midi);
+    void releasePianoKey();
+    int  getPressedKeyMidi() const noexcept { return pressedKeyMidi; }
+    float getKeyPressFlashForTest (int midi) const noexcept
+    {
+        const int idx = midi - kMinMidi;
+        return (idx >= 0 && idx < kNumSemitones) ? keyPressFlash[(size_t) idx] : 0.0f;
+    }
+    void  feedAnalysisFrameForTest (const AnalyserHub::FrameSnapshot& frame) { updateAnalysis (frame); }
+    void  buildPianoRollVertsForTest (std::vector<float>& v, juce::Rectangle<int> pane) const { buildPianoRollVerts (v, pane); }
+    float getRollColAccumForTest() const noexcept { return rollColAccum; }
+    int   getRollWriteColForTest() const noexcept { return rollWriteCol; }
+    float getNoteSmoothForTest (int midi) const noexcept
+    {
+        const int idx = midi - kMinMidi;
+        return (idx >= 0 && idx < kNumSemitones) ? noteSmooth[(size_t) idx] : 0.0f;
+    }
+
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState (const juce::ValueTree& state) override;
 
@@ -134,6 +169,7 @@ private:
 
     // Smoothed UI state
     std::array<float, kNumSemitones> noteSmooth {};
+    std::array<float, kNumSemitones> noteHoldSec {};
     std::array<float, 12> chroma {};
     std::array<float, 12> chromaTrail {};
 
@@ -162,10 +198,16 @@ private:
     int   tunerHistWrite  = 0;
     float tunerHistAccum  = 0.0f;
 
-    // Interaction
+    // Interaction & Playable Piano Keyboard
     HoldSlowMo       holdFreeze;
     bool             hoverActive = false;
     juce::Point<int> hoverPos;
+    int              pressedKeyMidi    = -1;
+    int              hoveredKeyMidi    = -1;
+    int              lastPlayedKeyMidi = -1;
+    float            keyBadgeAlpha     = 0.0f;
+    std::array<float, kNumSemitones> keyPressFlash {};
+    double           lastToyPokeTime_  = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HarmonicRollModule)
 };

@@ -105,6 +105,7 @@ public:
     juce::Rectangle<int> getToyCanvasBounds() const { return getCanvasBounds (getContentBounds()); }
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
+    void onToyInteractionEnabledChanged (bool enabled) override;
 
     // 读点击处列的电平峰值（波形幅度 -1..1 的绝对最大值；无数据返回 0）
     float toyReadColumnPeak (float x) const

@@ -220,6 +220,8 @@ struct ParamDef
     juce::String group;              // 分组标题（与上一项不同时画一条标题）
     juce::String tip;                // 悬停提示正文
     std::function<bool()> visibleIf; // 为空 = 恒可见
+    std::function<juce::String(double)> valueToText; // slider：自定义显示文本（如最慢档显示 Freeze）
+    std::function<double(const juce::String&)> textToValue; // slider：自定义解析文本
 
     static ParamDef choice (const juce::String& id, const juce::String& label,
                             const juce::StringArray& options, const juce::String& tip = {})
@@ -252,6 +254,13 @@ struct ParamDef
 
     ParamDef& in (const juce::String& g)              { group = g; return *this; }
     ParamDef& when (std::function<bool()> f)          { visibleIf = std::move (f); return *this; }
+    ParamDef& format (std::function<juce::String(double)> toText,
+                      std::function<double(const juce::String&)> fromText = {})
+    {
+        valueToText = std::move (toText);
+        textToValue = std::move (fromText);
+        return *this;
+    }
 };
 
 class ModuleControlDrawer; // 定义见 ModulePanel 之后
@@ -294,6 +303,12 @@ public:
     // 默认实现返回空/无操作 → 不持久化任何状态 = 兼容旧行为及旧存档。
     virtual juce::ValueTree saveModuleSpecificState() const    { return {}; }
     virtual void restoreModuleSpecificState(const juce::ValueTree& state) { juce::ignoreUnused(state); }
+
+    // 统一持久化入口（自动合入模块公共交互设置 toyInteract / toyEmojiBurst）
+    juce::ValueTree savePersistentState() const;
+    void            restorePersistentState (const juce::ValueTree& state);
+    void            appendCommonStateTo    (juce::ValueTree& state) const;
+    void            restoreCommonStateFrom (const juce::ValueTree& state);
 
     // ---- 模块控制面板（v3.1 参数系统）----
     //   标题栏的齿轮按钮点开后，在内容区顶部以"覆盖式抽屉"展开参数面板：
@@ -349,9 +364,23 @@ public:
     // 返回当前打开的窗口内设置面板在 target 坐标系下的矩形（用于 ToyOverlay 避让裁剪）
     static juce::Rectangle<int> getOpenInWindowDrawerBoundsIn (const juce::Component& target);
 
+    static constexpr const char* kParamToyInteract   = "toyInteract";
+    static constexpr const char* kParamToyEmojiBurst = "toyEmojiBurst";
+
     virtual void   buildParamDefs (std::vector<ParamDef>& out) const { juce::ignoreUnused (out); }
     virtual double getParamValue  (const juce::String& id) const     { juce::ignoreUnused (id); return 0.0; }
     virtual void   setParamValue  (const juce::String& id, double v) { juce::ignoreUnused (id, v); }
+
+    // 控制抽屉统一调用：自动追加全模块通用的「Interact（互动）」页签参数
+    void   buildFullParamDefs (std::vector<ParamDef>& out) const;
+    double getFullParamValue  (const juce::String& id) const;
+    void   setFullParamValue  (const juce::String& id, double v);
+
+    // 模块级互动开关（默认开启 Toybox 互动、默认关闭点击弹 Emoji；随布局/预设持久化）
+    bool isToyInteractionEnabled() const noexcept { return toyInteractionEnabled_; }
+    void setToyInteractionEnabled (bool enabled);
+    bool isToyEmojiBurstEnabled() const noexcept { return toyEmojiBurstEnabled_; }
+    void setToyEmojiBurstEnabled (bool enabled);
 
     // 下发当前插件 CPU 占用率（[0..1]），UI 线程调用；
     //   改变足够大时会触发右下角小字区域的局部 repaint。
@@ -505,6 +534,7 @@ public:
     DiagPaintCounters diagTakePaintCounters() noexcept;
 
     std::function<void(ModulePanel&)> onBoundsChangedByUser;
+    std::function<void(ModulePanel&)> onBoundsWheelResized; // Ctrl + 滚轮快捷缩放（合并单步撤回）
     std::function<void(ModulePanel&)> onBoundsDragging;   // 拖拽过程中持续回调（吸附预览用）
     // 嵌入态拖拽标题栏时鼠标完全移出工作区模块显示区 → 请求无缝自动脱离为独立浮窗
     //   参数：(panel, grabOffsetInPanel, mouseScreenPos)
@@ -548,11 +578,17 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    // Ctrl + 滚轮快捷缩放当前模块（Winamp 可覆写改为连续缩放渲染倍率；默认等比缩放窗口边界）
+    virtual bool handleCtrlWheelResize (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel);
 
     // Alt + 左键拖动任意模块（等价于拖动标题栏）状态查询与测试钩子
-    //   testOverride: 0 = 真实硬件 Alt 键；1 = 强制 Alt 按下；-1 = 强制 Alt 抬起
+    //   testOverride: 0 = 真实硬件键；1 = 强制按下；-1 = 强制抬起
     bool isAltMoveDragging() const noexcept { return altMoveDragging_; }
     static void setAltDragTestOverride (int mode) noexcept;
+    static void setCtrlWheelTestOverride (int mode) noexcept;
+    static bool isCtrlWheelModifierDown (juce::ModifierKeys mods) noexcept;
 
 protected:
     virtual void paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds);
@@ -586,6 +622,9 @@ protected:
 
     // 派生类在构造里调用：声明本模块有控制面板（标题栏出现齿轮按钮）
     void setControlPanelEnabled (bool enabled) noexcept;
+
+    // 派生类可覆写：关闭模块互动时立刻中止正在进行的按住慢放/冻结/弹琴/拖拽等交互
+    virtual void onToyInteractionEnabledChanged (bool enabled) { juce::ignoreUnused (enabled); }
 
     juce::String titleText;  // 模块标题文字（protected，子类 paint() 可读取）
 
@@ -632,15 +671,30 @@ private:
     {
         explicit ChildClickToFront (ModulePanel& p) noexcept : panel (p) {}
         void mouseDown (const juce::MouseEvent& e) override;
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
         ModulePanel& panel;
     };
 
     void bringToFrontFromChildClick();
+    bool tryHandleCtrlWheelEvent (const juce::MouseEvent& e,
+                                  const juce::MouseWheelDetails& wheel,
+                                  bool fromChildListener);
 
     ChildClickToFront childClickToFront { *this };
 
-    bool controlPanelEnabled_ = false;
-    bool controlPanelOpen_    = false;
+    // Ctrl + 滚轮事件去重（避免面板自身 mouseWheelMove 与深层监听器重复触发）与连续缩放会话
+    bool                 directWheelHandledPendingListener_ = false;
+    juce::Time           lastHandledDirectWheelTime_;
+    juce::Component*     lastHandledDirectWheelOrigin_      = nullptr;
+    juce::Rectangle<int> wheelResizeExpectedBounds_;
+    double               wheelResizeExactW_                 = 0.0;
+    double               wheelResizeExactH_                 = 0.0;
+    juce::uint32         wheelResizeLastMs_                 = 0;
+
+    bool controlPanelEnabled_   = false;
+    bool controlPanelOpen_      = false;
+    bool toyInteractionEnabled_ = true;
+    bool toyEmojiBurstEnabled_  = false;
     juce::String lastChangedParamCoalesceKey_;
     juce::String lastChangedParamActionLabel_;
     juce::String lastChangedParamFocusHint_;
@@ -1048,13 +1102,13 @@ public:
     //     而且窗口几何完全归宿主管理，无法保证条状驻留。
     void setStickUiVisible (bool shouldBeVisible);
 
-    // 控制"布局预设 Save / Load"两个按钮的独立可见性（与布局预设下拉互相解耦）。
-    //   · 用于 VST3 / AU 等插件模式：DAW 里我们仍然要让用户能 Save/Load 预设文件
-    //     （与 Standalone 的 .settings 互通），但布局预设下拉因为会改顶层窗口尺寸
-    //     不适合显示。此开关允许在 setLayoutPresetUiVisible(false) 之后再单独
-    //     setSaveLoadUiVisible(true)，让两个按钮贴在 Grid 按钮左侧显示。
-    //   · 默认 true，且布局受 layoutPresetUiVisible 约束（当 layoutPreset 可见时
-    //     两按钮贴在下拉旁；不可见时两按钮独立贴 Grid）。
+    // 控制预设下拉框内"本地保存 / 载入预设"两个条目的可见性（与内置布局列表解耦）。
+    //   · 用于 VST3 / AU 等插件模式：DAW 里我们仍然要让用户能保存/载入 .settings
+    //     预设文件（与 Standalone 互通），但内置布局列表会改顶层窗口尺寸不适合显示。
+    //     此开关允许在 setLayoutPresetUiVisible(false) 后保留预设下拉框，且下拉内
+    //     仅展示本地保存/载入预设两个条目。
+    //   · setWorkshopUiVisible(true) 控制是否在同一预设下拉框内展示"分享到创意工坊 /
+    //     从创意工坊下载预设"两项，以及是否显示调色板弹窗内的创意工坊入口。
     void setSaveLoadUiVisible (bool shouldBeVisible);
     void setWorkshopUiVisible (bool shouldBeVisible);
 
@@ -1166,20 +1220,23 @@ public:
     void setStickPresetLabel (const juce::String& label);
 
     // ======================================================
-    // 预设导出 / 导入回调（Save/Load 按钮触发）
-    //   · onSavePresetRequested(juce::File dest)：用户在 Save 点击后弹出的
-    //     FileChooser 中选定目标文件，Workspace 会把 File 原样回调给外层；
-    //     外层（Y2KStandaloneApp）负责把当前 settings 物理文件复制过去。
-    //   · onLoadPresetRequested(juce::File src)：用户在 Load 点击后弹出的
-    //     FileChooser 中选定源文件，Workspace 会把 File 原样回调给外层；
-    //     外层负责把源文件复制到 settings 物理位置并触发重启以应用。
+    // 预设导出 / 导入回调（预设下拉框"保存预设到本地 / 载入本地预设"触发）
+    //   · onSavePresetRequested(juce::File dest)：用户在保存预设弹出的 FileChooser
+    //     中选定目标文件，Workspace 会把 File 原样回调给外层；外层（Y2KStandaloneApp
+    //     或插件 Editor）负责把当前 settings 写到目标路径。
+    //   · onLoadPresetRequested(juce::File src)：用户在载入预设弹出的 FileChooser
+    //     中选定源文件，Workspace 会把 File 原样回调给外层；外层负责载入并应用。
     //   · 空 File 表示用户取消了 FileChooser（外层可忽略）。
     // ======================================================
     std::function<void(juce::File)> onSavePresetRequested;
     std::function<void(juce::File)> onLoadPresetRequested;
 
-    // Steam Workshop 入口回调（仅 Steam Standalone 显示按钮）
+    // Steam Workshop 入口回调（仅 Steam Standalone 可见）
+    //   · onWorkshopClicked：从创意工坊下载预设（打开 Explore 发现工坊页）
+    //   · onWorkshopPublishClicked：分享到创意工坊（打开 + Publish 发布页，整套方案）
+    //   · onPaletteWorkshopClicked：调色板内的创意工坊按钮（打开 + Publish，纯配色）
     std::function<void()> onWorkshopClicked;
+    std::function<void()> onWorkshopPublishClicked;
     std::function<void()> onPaletteWorkshopClicked;
 
     // stick 模式回调（Windows 专属）：STICK 按钮进入 / X 退出 / 4 边菜单选择（0=顶 1=底 2=左 3=右）
@@ -1331,6 +1388,8 @@ public:
     // 收集工作区内需要遮挡 GL ToyBox 粒子的覆盖层矩形（映射到 targetSpace 坐标系）
     void collectToyExclusionRects (const juce::Component& targetSpace,
                                    std::vector<juce::Rectangle<int>>& out) const;
+
+    static constexpr int getGridSize() noexcept { return gridSize; }
 
 private:
     static constexpr int gridSize       = 8;
@@ -1631,30 +1690,37 @@ private:
     bool        canvasBgCacheDirty   = true;
     int         canvasBgCacheKey     = -1;   // themeId*100 + (custom 时的明暗)，见 rebuildCanvasBgCacheIfNeeded
 
-    // 布局预设下拉（位于语言切换按钮左侧，与吸附 / 载入 / 保存同属一个布局控制区）
+    // 统一预设下拉（位于语言切换按钮左侧，聚合本地预设保存/载入、Steam 创意工坊
+    // 分享/下载与内置一键布局列表）
     //   · 样式：与 audioSourceBox 一致 —— PinkXP LookAndFeel 下的 ComboBox
-    //   · 选中后通过 onLayoutPresetChanged 通知 Editor 执行布局变更
+    //   · 内置布局选中后通过 onLayoutPresetChanged 通知 Editor 执行布局变更；
+    //     本地保存/载入弹 FileChooser；工坊两项分别触发 onWorkshopPublishClicked /
+    //     onWorkshopClicked。
     juce::ComboBox   layoutPresetBox;
+
+    // 预设下拉动作项 ID（与 LayoutPreset 枚举 1..35 严格隔离）
+    static constexpr int kPresetActionBase             = 1000;
+    static constexpr int kPresetActionSaveLocal        = 1001;
+    static constexpr int kPresetActionLoadLocal        = 1002;
+    static constexpr int kPresetActionWorkshopPublish  = 1003;
+    static constexpr int kPresetActionWorkshopDownload = 1004;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };
 
-    // 重建预设下拉条目：
-    //   · 普通态 = 全部预设
-    //   · stick 驻留态 = 全部"条状"预设（经典 + SPECTROGRAM / MILKDROP / 叠加），
-    //     条高与贴边逻辑一致，选任何一个窗口都还是那一条
-    void rebuildLayoutPresetItems();
+    // 预设下拉是否至少含有一组可用功能（内置布局 / 本地预设 / 创意工坊）
+    bool isPresetDropdownAvailable() const noexcept
+    {
+        return layoutPresetUiVisible || saveLoadUiVisible || workshopUiVisible;
+    }
 
-    // 预设 Save/Load 按钮（紧邻 layoutPresetBox 左侧）
-    //   · Save：用户把当前 settings 文件另存为到指定位置（自定义文件名，后缀 .settings）
-    //   · Load：用户选择一个之前 Save 过的 .settings 文件覆盖当前 settings，然后
-    //           由外层（Y2KStandaloneApp）触发重启以应用所有持久化项。
-    //   · 仅在 layoutPresetUiVisible==true（Standalone 模式）时可见。
-    //   · 下拉弹出 FileChooser 后通过 onSavePresetRequested / onLoadPresetRequested
-    //     把选中的 File 传给 Editor → Standalone App 去做真正的复制 / 重载。
-    juce::TextButton savePresetBtn;
-    juce::TextButton loadPresetBtn;
-    juce::TextButton workshopBtn;
+    // 重建预设下拉条目与悬停说明：
+    //   · 顶部按可见性放入：保存预设到本地 / 载入本地预设 / 分享到创意工坊 / 从创意工坊下载预设
+    //   · 下方在 layoutPresetUiVisible==true 时放入全部内置布局（普通态）或条状/侧栏布局（stick 态）
+    void rebuildLayoutPresetItems();
+    void updatePresetBoxTooltip();
+    void launchSavePresetChooser();
+    void launchLoadPresetChooser();
 
     // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留）
     //   · STICK：进入 stick（未激活时显示）

@@ -1024,8 +1024,8 @@ WinampModule::WinampModule()
 {
     dockLayout_.resetToDefaultLayout();
 
-    // Smallest valid cluster is 1x Main Shaded (275x14)
-    setMinSize (y2k::winamp::kMainWidth, y2k::winamp::kShadeHeight);
+    // Smallest valid cluster at minimum free scale (0.5x Main Shaded / compact WMP)
+    setMinSize (64, juce::jmax (7, (int) std::floor ((double) y2k::winamp::kShadeHeight * (double) kMinRenderScale)));
 
     // Frameless multi-deck cluster: ALWAYS non-opaque so L-shape cutouts stay transparent
     // (never call setGlSafeImageCache here; 30Hz playback animation paints live).
@@ -1034,7 +1034,8 @@ WinampModule::WinampModule()
     setWantsKeyboardFocus (true);
 
     // Resolution-aware default scale: 1.25x on 2K/4K/HiDPI displays, 1x on low-resolution displays (e.g. 1080p/720p)
-    scalePreset_ = (ScalePreset) computeDefaultScalePresetIndexForCurrentDisplay();
+    renderScale_      = scaleForPresetIndex (computeDefaultScalePresetIndexForCurrentDisplay());
+    wheelTargetScale_ = renderScale_;
 
     // Interactive music player: opt out of Toybox click confetti
     getProperties().set ("toy.optOut", true);
@@ -1102,6 +1103,9 @@ WinampModule::WinampModule()
 
 WinampModule::~WinampModule()
 {
+    wheelScaleTimer_.stopTimer();
+    wheelScaleAnimating_     = false;
+    wheelScaleGestureActive_ = false;
     uncloakHostAndDismissOverlay();
     stopTimer();
     saveStickyProfile();
@@ -1197,16 +1201,48 @@ void WinampModule::minimizeWinampWindow()
         peer->setMinimised (true);
 }
 
-float WinampModule::getRenderScale() const noexcept
+float WinampModule::quantizeRenderScale (float raw) noexcept
 {
-    switch (scalePreset_)
+    const float clamped = juce::jlimit (kMinRenderScale, kMaxRenderScale, raw);
+    return juce::jlimit (kMinRenderScale, kMaxRenderScale,
+                         std::round (clamped * 100.0f) * 0.01f);
+}
+
+float WinampModule::scaleForPresetIndex (int idx) noexcept
+{
+    switch (juce::jlimit (0, 3, idx))
     {
-        case ScalePreset::x1:   return 1.0f;
-        case ScalePreset::x125: return 1.25f;
-        case ScalePreset::x15:  return 1.5f;
-        case ScalePreset::x2:   return 2.0f;
-        default:                return 1.25f;
+        case 0:  return 1.00f;
+        case 1:  return 1.25f;
+        case 2:  return 1.50f;
+        case 3:  return 2.00f;
+        default: return 1.25f;
     }
+}
+
+int WinampModule::nearestScalePresetIndex (float scale) noexcept
+{
+    static constexpr float kPresets[4] = { 1.00f, 1.25f, 1.50f, 2.00f };
+    int   bestIdx  = 1;
+    float bestDist = 1.0e9f;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float d = std::abs (scale - kPresets[i]);
+        if (d < bestDist)
+        {
+            bestDist = d;
+            bestIdx  = i;
+        }
+    }
+    return bestIdx;
+}
+
+void WinampModule::setRenderScale (float nextScale, bool recordUndo, bool coalesceUndo)
+{
+    cancelWheelScaleAnimation();
+    flushWheelScaleGesture (false);
+    applyRenderScale (nextScale, recordUndo, coalesceUndo, nullptr, false);
+    wheelTargetScale_ = renderScale_;
 }
 
 int WinampModule::computeDefaultScalePresetIndexForDisplay (juce::Rectangle<int> logicalTotalArea,
@@ -1248,18 +1284,11 @@ void WinampModule::setScalePresetIndex (int idx, bool recordUndo)
     applyScalePreset ((ScalePreset) juce::jlimit (0, 3, idx), recordUndo);
 }
 
-void WinampModule::setSkinMaskEnabled (bool enabled, bool notifyUser)
+void WinampModule::setSkinMaskEnabled (bool /*enabled*/, bool /*notifyUser*/)
 {
-    if (skinMaskEnabled_ == enabled)
-        return;
-
-    skinMaskEnabled_ = enabled;
-    if (skinBrowser_ != nullptr)
-        skinBrowser_->setSkinMaskEnabled (enabled);
-    setMarqueeStatus (enabled ? "SHAPED CUTOUT: ON" : "SHAPED CUTOUT: OFF", 1.8);
-    repaint();
-    if (notifyUser)
-        notifyUserStateChanged();
+    // Shaped skin cutout (region.txt) is now permanently enabled now that all classic & WMP shaped
+    // skins are fully supported; legacy callers keep skinMaskEnabled_ = true.
+    skinMaskEnabled_ = true;
 }
 
 bool WinampModule::areAllVisibleDecksShaded() const noexcept
@@ -1404,16 +1433,19 @@ void WinampModule::beginUndoGesture()
         onWillChangeParamByUser (*this);
 }
 
-void WinampModule::commitInlineLayoutChange (const juce::String& actionLabel)
+void WinampModule::commitInlineLayoutChange (const juce::String& actionLabel,
+                                             const juce::String& coalesceKey)
 {
     saveStickyProfile();
     setLastChangedParamActionLabel (actionLabel);
+    setLastChangedParamCoalesceKey (coalesceKey);
     setLastChangedParamFocusHint ("inline");
     if (onParamChangedByUser)
         onParamChangedByUser (*this);
     setLastChangedParamFocusHint ({});
+    setLastChangedParamCoalesceKey ({});
     setLastChangedParamActionLabel ({});
-    if (onParamGestureEnded)
+    if (coalesceKey.isEmpty() && onParamGestureEnded)
         onParamGestureEnded (*this);
 }
 
@@ -1475,7 +1507,7 @@ juce::Rectangle<int> WinampModule::computeStatusToastBounds (juce::Rectangle<int
     if (hostBounds.isEmpty())
         return {};
 
-    const float sc     = juce::jlimit (1.0f, 3.0f, renderScale);
+    const float sc     = juce::jlimit (kMinRenderScale, kMaxRenderScale, renderScale);
     const int   margin = juce::jmax (4, (int) std::lround (8.0f * sc));
     const int   badgeW = juce::jmax (14, (int) std::lround (16.0f * sc));
     const int   padX   = juce::jmax (8, (int) std::lround (10.0f * sc));
@@ -1593,7 +1625,7 @@ void WinampModule::paintStatusToast (juce::Graphics& g, juce::Rectangle<int> con
     if (r.isEmpty())
         return;
 
-    const float sc     = juce::jlimit (1.0f, 3.0f, getRenderScale());
+    const float sc     = juce::jlimit (kMinRenderScale, kMaxRenderScale, getRenderScale());
     const int   badgeW = juce::jmin (r.getWidth() / 4, juce::jmax (14, (int) std::lround (16.0f * sc)));
 
     juce::Graphics::ScopedSaveState ss (g);
@@ -2091,38 +2123,71 @@ void WinampModule::syncBoundsToCurrentLayout (bool anchorMain)
     syncBoundsToDockLayout (change, false);
 }
 
-void WinampModule::applyScalePreset (ScalePreset nextPreset, bool recordUndo)
+void WinampModule::applyRenderScale (float nextScale,
+                                     bool recordUndo,
+                                     bool coalesceUndo,
+                                     const juce::Point<int>* zoomAnchorLocalPx,
+                                     bool keepFloatingOriginFixed)
 {
-    if (scalePreset_ == nextPreset)
+    const float newScale = quantizeRenderScale (nextScale);
+    if (std::abs (renderScale_ - newScale) < 1.0e-4f)
         return;
 
     uncloakHostAndDismissOverlay();
     if (recordUndo)
         beginUndoGesture();
 
-    const float oldScale = getRenderScale();
+    const float oldScale = renderScale_;
     const auto  mainLogicalPos = isUsingWmpFreeformSkin()
                                      ? juce::Point<int> { 0, 0 }
                                      : dockLayout_.getDeckBounds (DeckId::main).getTopLeft();
 
-    scalePreset_ = nextPreset;
-    const float newScale = getRenderScale();
-    const auto  newSize  = computeClusterPixelSize();
+    renderScale_ = newScale;
+    const auto newSize = computeClusterPixelSize();
 
-    // Keep Main deck's screen top-left anchored when scaling up/down
-    const juce::Point<int> anchorShiftPx {
-        (int) std::lround ((double) mainLogicalPos.x * (double) (oldScale - newScale)),
-        (int) std::lround ((double) mainLogicalPos.y * (double) (oldScale - newScale))
-    };
+    // On Windows DWM + async OpenGL FloatingModuleWindow, changing HWND (x, y) and (w, h)
+    // simultaneously produces a 1-frame origin-vs-GL-surface bounce ("jitter"). Keep floating
+    // top-left origin fixed during interactive wheel & slider scaling for silky-smooth frames.
+    juce::Point<int> anchorShiftPx { 0, 0 };
+    if (! (keepFloatingOriginFixed && isFloating()))
+    {
+        anchorShiftPx = {
+            (int) std::lround ((double) mainLogicalPos.x * (double) (oldScale - newScale)),
+            (int) std::lround ((double) mainLogicalPos.y * (double) (oldScale - newScale))
+        };
+        if (zoomAnchorLocalPx != nullptr && oldScale > 0.01f)
+        {
+            const double ratio = (double) newScale / (double) oldScale;
+            anchorShiftPx = {
+                (int) std::lround ((double) zoomAnchorLocalPx->x * (1.0 - ratio)),
+                (int) std::lround ((double) zoomAnchorLocalPx->y * (1.0 - ratio))
+            };
+        }
+    }
 
     if (isFloating())
     {
         if (auto* top = getTopLevelComponent())
         {
             const auto oldWin = top->getBounds();
-            top->setBounds ({ oldWin.getX() + anchorShiftPx.x,
-                              oldWin.getY() + anchorShiftPx.y,
-                              newSize.x, newSize.y });
+            int nx = oldWin.getX() + anchorShiftPx.x;
+            int ny = oldWin.getY() + anchorShiftPx.y;
+
+            if (anchorShiftPx.x != 0 || anchorShiftPx.y != 0)
+            {
+                const auto total = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+                if (! total.isEmpty())
+                {
+                    const int minVisible = 40;
+                    nx = juce::jlimit (total.getX() - newSize.x + minVisible,
+                                       total.getRight() - minVisible, nx);
+                    const int minTop = juce::jmin (oldWin.getY(), total.getY());
+                    ny = juce::jlimit (minTop,
+                                       juce::jmax (minTop, total.getBottom() - minVisible), ny);
+                }
+            }
+
+            top->setBounds ({ nx, ny, newSize.x, newSize.y });
         }
         else
         {
@@ -2153,15 +2218,153 @@ void WinampModule::applyScalePreset (ScalePreset nextPreset, bool recordUndo)
         }
     }
 
-    const char* lbl = (nextPreset == ScalePreset::x1)   ? "SCALE: 1X"
-                    : (nextPreset == ScalePreset::x125) ? "SCALE: 1.25X"
-                    : (nextPreset == ScalePreset::x15)  ? "SCALE: 1.5X"
-                                                        : "SCALE: 2X";
-    setMarqueeStatus (lbl, 1.8);
+    const int pct = (int) std::lround (newScale * 100.0f);
+    setMarqueeStatus ("SCALE: " + juce::String (pct) + "%", 1.8);
     repaint();
 
     if (recordUndo)
+    {
+        commitInlineLayoutChange ("Scale Winamp Player",
+                                  coalesceUndo ? ("winamp:scale:" + getModuleId()) : juce::String());
+    }
+}
+
+void WinampModule::cancelWheelScaleAnimation() noexcept
+{
+    wheelScaleAnimating_ = false;
+    wheelTargetScale_    = renderScale_;
+    wheelScaleRemainder_ = 0.0f;
+    if (! wheelScaleGestureActive_)
+        wheelScaleTimer_.stopTimer();
+}
+
+void WinampModule::flushWheelScaleGesture (bool commitUndo)
+{
+    if (! wheelScaleGestureActive_)
+        return;
+
+    wheelScaleGestureActive_ = false;
+    wheelScaleAnimating_     = false;
+    wheelTargetScale_        = renderScale_;
+    wheelScaleTimer_.stopTimer();
+
+    if (commitUndo && std::abs (renderScale_ - wheelScaleGestureStart_) > 1.0e-4f)
         commitInlineLayoutChange ("Scale Winamp Player");
+    else if (onParamGestureEnded)
+        onParamGestureEnded (*this);
+}
+
+void WinampModule::onWheelScaleTimerTick()
+{
+    if (wheelScaleAnimating_)
+    {
+        const float diff = wheelTargetScale_ - renderScale_;
+        if (std::abs (diff) <= 0.012f)
+        {
+            wheelScaleAnimating_ = false;
+            applyRenderScale (wheelTargetScale_, /*recordUndo=*/ false, /*coalesceUndo=*/ false,
+                              nullptr, /*keepFloatingOriginFixed=*/ true);
+        }
+        else
+        {
+            float step = diff * 0.42f;
+            if (std::abs (step) < 0.01f)
+                step = (diff > 0.0f) ? 0.01f : -0.01f;
+            const float next = quantizeRenderScale (renderScale_ + step);
+            if (std::abs (next - renderScale_) < 1.0e-4f)
+            {
+                wheelScaleAnimating_ = false;
+                applyRenderScale (wheelTargetScale_, /*recordUndo=*/ false, /*coalesceUndo=*/ false,
+                                  nullptr, /*keepFloatingOriginFixed=*/ true);
+            }
+            else
+            {
+                applyRenderScale (next, /*recordUndo=*/ false, /*coalesceUndo=*/ false,
+                                  nullptr, /*keepFloatingOriginFixed=*/ true);
+            }
+        }
+    }
+
+    if (! wheelScaleAnimating_)
+    {
+        if (wheelScaleGestureActive_)
+        {
+            const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+            if ((nowMs - wheelScaleLastMs_) >= 350u)
+                flushWheelScaleGesture (true);
+        }
+        else
+        {
+            wheelScaleTimer_.stopTimer();
+        }
+    }
+}
+
+void WinampModule::stepRenderScaleByWheel (const juce::MouseWheelDetails& wheel,
+                                           bool animateIfVisible)
+{
+    if (std::abs (wheel.deltaY) < 1.0e-5f)
+        return;
+
+    const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+    if (! wheelScaleGestureActive_)
+    {
+        beginUndoGesture();
+        wheelScaleGestureActive_ = true;
+        wheelScaleGestureStart_  = renderScale_;
+        wheelTargetScale_        = renderScale_;
+    }
+
+    const float baseScale = wheelScaleAnimating_ ? wheelTargetScale_ : renderScale_;
+    float targetScale = baseScale;
+
+    if (wheel.isSmooth)
+    {
+        if ((nowMs - wheelScaleLastMs_) > 400u)
+            wheelScaleRemainder_ = 0.0f;
+        wheelScaleRemainder_ += wheel.deltaY * 0.40f;
+        const float quantizedDelta = std::trunc (wheelScaleRemainder_ * 100.0f) * 0.01f;
+        if (std::abs (quantizedDelta) < 0.01f)
+            return;
+        wheelScaleRemainder_ -= quantizedDelta;
+        targetScale = quantizeRenderScale (baseScale + quantizedDelta);
+    }
+    else
+    {
+        wheelScaleRemainder_ = 0.0f;
+        if (wheel.deltaY > 0.0f)
+            targetScale = quantizeRenderScale (std::floor (baseScale / kWheelScaleStep + 1.0e-4f) * kWheelScaleStep + kWheelScaleStep);
+        else
+            targetScale = quantizeRenderScale (std::ceil (baseScale / kWheelScaleStep - 1.0e-4f) * kWheelScaleStep - kWheelScaleStep);
+    }
+
+    wheelScaleLastMs_ = nowMs;
+    wheelTargetScale_ = targetScale;
+
+    // Live visible window: smoothly glide at 60Hz with fixed floating origin & zero per-tick disk I/O;
+    // headless unit tests (!isShowing()): apply synchronously & flush immediately for determinism.
+    if (animateIfVisible && isShowing())
+    {
+        wheelScaleAnimating_ = (std::abs (wheelTargetScale_ - renderScale_) >= 1.0e-4f);
+        onWheelScaleTimerTick();
+        if (wheelScaleAnimating_ || wheelScaleGestureActive_)
+            wheelScaleTimer_.startTimer (16);
+    }
+    else
+    {
+        wheelScaleAnimating_ = false;
+        applyRenderScale (wheelTargetScale_, /*recordUndo=*/ false, /*coalesceUndo=*/ false,
+                          nullptr, /*keepFloatingOriginFixed=*/ true);
+        flushWheelScaleGesture (true);
+    }
+}
+
+void WinampModule::applyScalePreset (ScalePreset nextPreset, bool recordUndo)
+{
+    cancelWheelScaleAnimation();
+    flushWheelScaleGesture (false);
+    applyRenderScale (scaleForPresetIndex ((int) nextPreset), recordUndo, false, nullptr, false);
+    wheelTargetScale_ = renderScale_;
 }
 
 void WinampModule::setDeckVisibleWithUndo (DeckId deck, bool visible)
@@ -2285,10 +2488,11 @@ void WinampModule::resetAllSettingsAndPlaylist()
     plScrollRow_       = 0;
     showRemaining_     = false;
     skinMaskEnabled_   = true;
-    if (skinBrowser_ != nullptr)
-        skinBrowser_->setSkinMaskEnabled (true);
     visMode_           = VisMode::spectrum;
-    scalePreset_       = (ScalePreset) computeDefaultScalePresetIndexForCurrentDisplay();
+    renderScale_       = scaleForPresetIndex (computeDefaultScalePresetIndexForCurrentDisplay());
+    wheelTargetScale_  = renderScale_;
+    cancelWheelScaleAnimation();
+    wheelScaleGestureActive_ = false;
     prevShowEq_        = true;
     prevShowPl_        = true;
     compactSavedLayout_ = {};
@@ -2461,7 +2665,8 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("showRemaining", showRemaining_, nullptr);
     state.setProperty ("skinMask",      skinMaskEnabled_, nullptr);
     state.setProperty ("visMode",       (int) visMode_, nullptr);
-    state.setProperty ("scaleMode",     (int) scalePreset_, nullptr);
+    state.setProperty ("renderScale",   (double) renderScale_, nullptr);
+    state.setProperty ("scaleMode",     nearestScalePresetIndex (renderScale_), nullptr);
     state.setProperty ("scalePresetV2", true, nullptr);
 
     state.setProperty ("volume",        (double) engine_.getVolume(), nullptr);
@@ -2516,28 +2721,49 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     const juce::ScopedValueSetter<bool> guard (restoringState_, true);
 
     if (state.hasProperty ("showRemaining")) showRemaining_   = (bool) state.getProperty ("showRemaining");
-    if (state.hasProperty ("skinMask"))      skinMaskEnabled_ = (bool) state.getProperty ("skinMask");
+    // Always keep shaped skin cutout enabled even when loading older presets saved with skinMask=false
+    skinMaskEnabled_ = true;
     if (state.hasProperty ("visMode"))       visMode_         = (VisMode) juce::jlimit (0, 2, (int) state.getProperty ("visMode"));
     if (state.hasProperty ("prevShowEq"))    prevShowEq_      = (bool) state.getProperty ("prevShowEq");
     if (state.hasProperty ("prevShowPl"))    prevShowPl_      = (bool) state.getProperty ("prevShowPl");
     if (state.hasProperty ("radioBufferSec"))
         engine_.setRadioBufferSeconds ((float) (double) state.getProperty ("radioBufferSec"));
 
-    if (state.hasProperty ("scaleMode"))
+    const bool hasRenderScale = state.hasProperty ("renderScale");
+    const bool hasScaleMode   = state.hasProperty ("scaleMode");
+    if (hasRenderScale)
+    {
+        const float rs = quantizeRenderScale ((float) (double) state.getProperty ("renderScale"));
+        if (hasScaleMode && (bool) state.getProperty ("scalePresetV2", false))
+        {
+            const int modeIdx = juce::jlimit (0, 3, (int) state.getProperty ("scaleMode"));
+            renderScale_ = (nearestScalePresetIndex (rs) == modeIdx)
+                               ? rs
+                               : scaleForPresetIndex (modeIdx);
+        }
+        else
+        {
+            renderScale_ = rs;
+        }
+    }
+    else if (hasScaleMode)
     {
         const int raw = (int) state.getProperty ("scaleMode");
         if ((bool) state.getProperty ("scalePresetV2", false))
         {
-            scalePreset_ = (ScalePreset) juce::jlimit (0, 3, raw);
+            renderScale_ = scaleForPresetIndex (juce::jlimit (0, 3, raw));
         }
         else
         {
             // Migrate legacy v1 ScaleMode (0=autoFit, 1=x1, 2=x2)
-            if (raw == 1)      scalePreset_ = ScalePreset::x1;
-            else if (raw == 2) scalePreset_ = ScalePreset::x2;
-            else               scalePreset_ = ScalePreset::x125;
+            if (raw == 1)      renderScale_ = 1.00f;
+            else if (raw == 2) renderScale_ = 2.00f;
+            else               renderScale_ = 1.25f;
         }
     }
+    wheelTargetScale_ = renderScale_;
+    cancelWheelScaleAnimation();
+    wheelScaleGestureActive_ = false;
 
     if (state.hasProperty ("volume"))        engine_.setVolume ((float) (double) state.getProperty ("volume"));
     if (state.hasProperty ("balance"))       engine_.setBalance ((float) (double) state.getProperty ("balance"));
@@ -2656,8 +2882,6 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         }
     }
 
-    if (skinBrowser_ != nullptr)
-        skinBrowser_->setSkinMaskEnabled (skinMaskEnabled_);
     updateTimerCadence();
     repaint();
 }
@@ -4543,7 +4767,13 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 setMarqueeStatus ("ALWAYS ON TOP: LOCKED ON", 2.0);
                 break;
             case HitZone::clutterD:
-                applyScalePreset (scalePreset_ == ScalePreset::x2 ? ScalePreset::x1 : ScalePreset::x2, true);
+                if (! isLayoutLockedInHost())
+                {
+                    cancelWheelScaleAnimation();
+                    flushWheelScaleGesture (false);
+                    applyRenderScale (std::abs (renderScale_ - 2.0f) < 0.01f ? 1.0f : 2.0f, true, false, nullptr, true);
+                    wheelTargetScale_ = renderScale_;
+                }
                 break;
             case HitZone::clutterI:
                 setMarqueeStatus ("SKIN: " + skin_->skinName.toUpperCase(), 3.0);
@@ -4740,8 +4970,26 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
     }
 }
 
+bool WinampModule::handleCtrlWheelResize (const juce::MouseEvent& /*e*/, const juce::MouseWheelDetails& wheel)
+{
+    if (isLayoutLockedInHost())
+        return true;
+
+    if (std::abs (wheel.deltaY) < 1.0e-5f)
+        return true;
+
+    stepRenderScaleByWheel (wheel, /*animateIfVisible=*/ true);
+    return true;
+}
+
 void WinampModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    if (ModulePanel::isCtrlWheelModifierDown (e.mods))
+    {
+        handleCtrlWheelResize (e, wheel);
+        return;
+    }
+
     if (isUsingWmpFreeformSkin())
     {
         const float sc = getRenderScale();
@@ -5102,7 +5350,6 @@ void WinampModule::openSkinBrowser()
 
     juce::Component::SafePointer<WinampModule> safe (this);
     y2k::winamp::WinampSkinBrowserWindow::Callbacks cbs;
-    cbs.initialSkinMaskEnabled = skinMaskEnabled_;
     cbs.onApplySkinFile = [safe] (const juce::File& wsz, const juce::String& dispName)
     {
         if (auto* self = safe.getComponent())
@@ -5112,11 +5359,6 @@ void WinampModule::openSkinBrowser()
     {
         if (auto* self = safe.getComponent())
             self->resetToBuiltInSkin();
-    };
-    cbs.onSetSkinMaskEnabled = [safe] (bool enabled)
-    {
-        if (auto* self = safe.getComponent())
-            self->setSkinMaskEnabled (enabled, true);
     };
     cbs.onSkinDeleted = [safe] (const juce::File& deletedFile)
     {
@@ -5363,6 +5605,240 @@ void WinampModule::resetToBuiltInSkin()
     notifyUserStateChanged();
 }
 
+// ============================================================================
+// Right-click PopupMenu Free-Scale Slider (PinkXP 2px hard-border pixel style)
+// ============================================================================
+class WinampModule::ScaleSliderMenuItem final : public juce::PopupMenu::CustomComponent
+{
+public:
+    ScaleSliderMenuItem (WinampModule& owner, bool enabled)
+        : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/),
+          owner_ (&owner),
+          enabled_ (enabled)
+    {
+        setMouseCursor (enabled_ ? juce::MouseCursor::PointingHandCursor
+                                 : juce::MouseCursor::NormalCursor);
+    }
+
+    ~ScaleSliderMenuItem() override
+    {
+        finishDragCommit();
+    }
+
+    void getIdealSize (int& idealWidth, int& idealHeight) override
+    {
+        idealWidth  = juce::jmax (232, PinkXP::ui (248));
+        idealHeight = juce::jmax (30,  PinkXP::ui (32));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+        const auto* self = owner_.getComponent();
+        const float scale = (self != nullptr) ? self->getRenderScale() : 1.0f;
+        const int pct = (int) std::lround (scale * 100.0f);
+
+        if (enabled_ && (dragging_ || hovered_))
+        {
+            g.setColour (PinkXP::pink100.withAlpha (0.35f));
+            g.fillRect (bounds.reduced (2, 1));
+        }
+
+        const auto labelStr = y2k::tr ("Zoom");
+        const auto valueStr = juce::String (pct) + "%";
+        const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::bold);
+        const auto valFont  = PinkXP::getFont (10.5f, juce::Font::bold);
+
+        const int padX   = PinkXP::ui (10);
+        const int labelW = juce::jmax (PinkXP::ui (42),
+                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font)) + PinkXP::ui (6));
+        const int valW   = juce::jmax (PinkXP::ui (40),
+                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth ("300%", valFont)) + PinkXP::ui (4));
+
+        auto row = bounds.reduced (padX, 0);
+        const auto labelArea = row.removeFromLeft (labelW);
+        const auto valArea   = row.removeFromRight (valW);
+        const auto trackArea = computeTrackBounds (row);
+
+        const auto textCol = enabled_ ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f);
+        g.setColour (textCol);
+        PinkXP::SymbolGlyphs::drawText (g, labelStr, labelArea, juce::Justification::centredLeft, font);
+        g.setColour (textCol);
+        PinkXP::SymbolGlyphs::drawText (g, valueStr, valArea, juce::Justification::centredRight, valFont);
+
+        // Hard 2px sunken pixel track (no gradients, no rounded corners)
+        PinkXP::drawSunken (g, trackArea, PinkXP::content);
+
+        const auto inner = trackArea.reduced (2);
+        const float span = WinampModule::kMaxRenderScale - WinampModule::kMinRenderScale;
+        const float norm = juce::jlimit (0.0f, 1.0f, (scale - WinampModule::kMinRenderScale) / span);
+
+        const int fillW = juce::jlimit (0, inner.getWidth(),
+                                        (int) std::lround ((float) inner.getWidth() * norm));
+        if (fillW > 0 && inner.getHeight() > 0)
+        {
+            g.setColour (enabled_ ? PinkXP::sel : PinkXP::shdw);
+            g.fillRect (inner.getX(), inner.getY(), fillW, inner.getHeight());
+        }
+
+        // Subtle 100% (1.0x) reference tick mark on the track
+        const float oneXNorm = (1.0f - WinampModule::kMinRenderScale) / span;
+        const int   oneX     = inner.getX() + (int) std::lround ((float) inner.getWidth() * oneXNorm);
+        g.setColour (PinkXP::dark.withAlpha (0.55f));
+        g.fillRect (oneX, trackArea.getY() - 2, 1, 2);
+        g.fillRect (oneX, trackArea.getBottom(), 1, 2);
+
+        // Crisp raised/pressed pixel thumb
+        const int thumbW = juce::jmax (8, PinkXP::ui (9));
+        const int thumbH = juce::jmax (14, trackArea.getHeight() + PinkXP::ui (4));
+        const int travel = juce::jmax (1, inner.getWidth() - thumbW);
+        const int thumbX = inner.getX() + (int) std::lround ((float) travel * norm);
+        const int thumbY = trackArea.getCentreY() - thumbH / 2;
+        const juce::Rectangle<int> thumb (thumbX, thumbY, thumbW, thumbH);
+
+        if (dragging_)
+            PinkXP::drawPressed (g, thumb, PinkXP::btnFace);
+        else
+            PinkXP::drawRaised (g, thumb, PinkXP::btnFace);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override
+    {
+        hovered_ = true;
+        repaint();
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hovered_ = false;
+        repaint();
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! enabled_ || ! e.mods.isLeftButtonDown())
+            return;
+        if (auto* self = owner_.getComponent())
+        {
+            self->cancelWheelScaleAnimation();
+            self->flushWheelScaleGesture (true);
+            dragging_       = true;
+            dragStartScale_ = self->getRenderScale();
+            self->beginUndoGesture();
+            applyFromX (e.x);
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! enabled_ || ! dragging_)
+            return;
+        applyFromX (e.x);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        finishDragCommit();
+        repaint();
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! enabled_ || ! e.mods.isLeftButtonDown())
+            return;
+        dragging_ = false;
+        if (auto* self = owner_.getComponent())
+        {
+            self->cancelWheelScaleAnimation();
+            self->flushWheelScaleGesture (false);
+            self->applyRenderScale (1.0f, /*recordUndo=*/ true, /*coalesceUndo=*/ false,
+                                    nullptr, /*keepFloatingOriginFixed=*/ true);
+            self->wheelTargetScale_ = self->renderScale_;
+            repaint();
+        }
+    }
+
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        if (! enabled_ || std::abs (wheel.deltaY) < 1.0e-5f)
+            return;
+        if (auto* self = owner_.getComponent())
+        {
+            self->stepRenderScaleByWheel (wheel, /*animateIfVisible=*/ false);
+            repaint();
+        }
+    }
+
+private:
+    juce::Rectangle<int> computeTrackBounds (juce::Rectangle<int> midArea) const noexcept
+    {
+        const auto trackHost = midArea.reduced (PinkXP::ui (6), 0);
+        const int trackH = juce::jmax (10, PinkXP::ui (10));
+        return { trackHost.getX(), trackHost.getCentreY() - trackH / 2,
+                 juce::jmax (24, trackHost.getWidth()), trackH };
+    }
+
+    juce::Rectangle<int> getTrackArea() const
+    {
+        const auto bounds   = getLocalBounds();
+        const auto labelStr = y2k::tr ("Zoom");
+        const auto font     = PinkXP::SymbolGlyphs::getFont (labelStr, 10.5f, juce::Font::bold);
+        const auto valFont  = PinkXP::getFont (10.5f, juce::Font::bold);
+
+        const int padX   = PinkXP::ui (10);
+        const int labelW = juce::jmax (PinkXP::ui (42),
+                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (labelStr, font)) + PinkXP::ui (6));
+        const int valW   = juce::jmax (PinkXP::ui (40),
+                                       (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth ("300%", valFont)) + PinkXP::ui (4));
+
+        auto row = bounds.reduced (padX, 0);
+        row.removeFromLeft (labelW);
+        row.removeFromRight (valW);
+        return computeTrackBounds (row);
+    }
+
+    void applyFromX (int localX)
+    {
+        auto* self = owner_.getComponent();
+        if (self == nullptr)
+            return;
+        const auto inner = getTrackArea().reduced (2);
+        if (inner.getWidth() <= 1)
+            return;
+        const float t = juce::jlimit (0.0f, 1.0f,
+                                      (float) (localX - inner.getX()) / (float) inner.getWidth());
+        float next = WinampModule::kMinRenderScale
+                   + t * (WinampModule::kMaxRenderScale - WinampModule::kMinRenderScale);
+        // Gentle magnetic snap onto exact 100% (1.0x) when dragging right over the 1x tick
+        if (std::abs (next - 1.0f) <= 0.015f)
+            next = 1.0f;
+        self->applyRenderScale (next, /*recordUndo=*/ false, /*coalesceUndo=*/ false,
+                                nullptr, /*keepFloatingOriginFixed=*/ true);
+        self->wheelTargetScale_ = self->renderScale_;
+        repaint();
+    }
+
+    void finishDragCommit()
+    {
+        if (! dragging_)
+            return;
+        dragging_ = false;
+        if (auto* self = owner_.getComponent())
+        {
+            if (std::abs (self->getRenderScale() - dragStartScale_) > 1.0e-4f)
+                self->commitInlineLayoutChange ("Scale Winamp Player");
+            else if (self->onParamGestureEnded)
+                self->onParamGestureEnded (*self);
+        }
+    }
+
+    juce::Component::SafePointer<WinampModule> owner_;
+    bool  enabled_        = true;
+    bool  hovered_        = false;
+    bool  dragging_       = false;
+    float dragStartScale_ = 1.0f;
+};
+
 void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, bool includeDeleteSelectedTrack)
 {
     juce::PopupMenu menu;
@@ -5384,16 +5860,9 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
 
     menu.addSeparator();
 
-    // Window Scale submenu (1x / 1.25x / 1.5x / 2x)
-    {
-        juce::PopupMenu scaleMenu;
-        scaleMenu.setLookAndFeel (&getPinkXPLookAndFeel());
-        scaleMenu.addItem (30, y2k::tr ("1x (Classic)"), true, scalePreset_ == ScalePreset::x1);
-        scaleMenu.addItem (31, "1.25x",                  true, scalePreset_ == ScalePreset::x125);
-        scaleMenu.addItem (32, "1.5x",                   true, scalePreset_ == ScalePreset::x15);
-        scaleMenu.addItem (33, y2k::tr ("2x (Double)"),  true, scalePreset_ == ScalePreset::x2);
-        menu.addSubMenu (y2k::tr ("Window Scale"), scaleMenu);
-    }
+    // Free Window Scale slider (50% - 300%, live drag, double-click for 100%, wheel supported)
+    menu.addCustomItem (30, std::make_unique<ScaleSliderMenuItem> (*this, ! locked));
+    menu.addSeparator();
 
     if (! isWmp)
     {
@@ -5454,11 +5923,6 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                         return;
                                     }
                                     break;
-
-                                case 30: self->applyScalePreset (ScalePreset::x1,   true); break;
-                                case 31: self->applyScalePreset (ScalePreset::x125, true); break;
-                                case 32: self->applyScalePreset (ScalePreset::x15,  true); break;
-                                case 33: self->applyScalePreset (ScalePreset::x2,   true); break;
 
                                 case 1:  self->openSkinBrowser(); break;
                                 case 4:  self->resetToBuiltInSkin(); break;

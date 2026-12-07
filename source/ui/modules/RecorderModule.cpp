@@ -38,6 +38,7 @@ RecorderModule::RecorderModule (AnalyserHub& hub)
 {
     setMinSize (160, 170);
     setDefaultSize (300, 228);
+    setControlPanelEnabled (true);
 
     // ---- 拖动条：1–60 s ----
     //   不用 Slider 自带的数值框：它的字体/配色由 LNF 固定（不随模块缩放、也不跟主题），

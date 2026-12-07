@@ -86,10 +86,11 @@ struct ItemInfo
 
 struct QueryRequest
 {
-    QuerySort                sort = QuerySort::popular;
-    uint32_t                 page = 1;
+    QuerySort                sort        = QuerySort::newest;
+    uint32_t                 page        = 1;
     std::string              searchText;
     std::vector<std::string> requiredTags;
+    bool                     bypassCache = false;
 };
 
 struct QueryResult

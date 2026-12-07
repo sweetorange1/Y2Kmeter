@@ -43,8 +43,9 @@ namespace y2k::help
     // 标题栏附加的通用操作提示（拖动 / 缩放 / 双击最大化等）
     juce::String moduleTitleUsage (bool isFloating, bool layoutLocked);
 
-    // 通用 Alt+拖动模块操作提示（单行独立翻译键，供标题栏与内容区共用）
-    inline constexpr const char* kAltDragModuleTip = "Hold Alt + drag anywhere on the module to move it.";
+    // 通用 Alt+拖动 / Ctrl+滚轮模块操作提示（单行独立翻译键，供标题栏与内容区共用）
+    inline constexpr const char* kAltDragModuleTip   = "Hold Alt + drag anywhere on the module to move it.";
+    inline constexpr const char* kCtrlWheelResizeTip = "Hold Ctrl + scroll anywhere on the module to resize it.";
 }
 
 // ----------------------------------------------------------

@@ -276,6 +276,28 @@ namespace
        #endif
     }
 
+    std::atomic<int>& ctrlWheelTestOverrideState() noexcept
+    {
+        static std::atomic<int> mode { 0 };
+        return mode;
+    }
+
+    bool isCtrlKeyDownNow() noexcept
+    {
+        const int overrideMode = ctrlWheelTestOverrideState().load (std::memory_order_relaxed);
+        if (overrideMode > 0)
+            return true;
+        if (overrideMode < 0)
+            return false;
+
+       #if JUCE_WINDOWS
+        return (GetAsyncKeyState (VK_CONTROL) & 0x8000) != 0;
+       #else
+        const auto m = juce::ModifierKeys::getCurrentModifiersRealtime();
+        return m.isCtrlDown() || m.isCommandDown();
+       #endif
+    }
+
     // 像素风小齿轮：4 根交叉齿条 + 圆盘 + 中心孔，按按钮尺寸自适应
     void drawGearIcon (juce::Graphics& g, juce::Rectangle<float> r,
                        juce::Colour ink, juce::Colour hole)
@@ -532,6 +554,21 @@ void ModulePanel::setAltDragTestOverride (int mode) noexcept
     altDragTestOverrideState().store (mode, std::memory_order_relaxed);
 }
 
+void ModulePanel::setCtrlWheelTestOverride (int mode) noexcept
+{
+    ctrlWheelTestOverrideState().store (mode, std::memory_order_relaxed);
+}
+
+bool ModulePanel::isCtrlWheelModifierDown (juce::ModifierKeys mods) noexcept
+{
+    const int overrideMode = ctrlWheelTestOverrideState().load (std::memory_order_relaxed);
+    if (overrideMode > 0)
+        return true;
+    if (overrideMode < 0)
+        return false;
+    return mods.isCtrlDown() || mods.isCommandDown() || isCtrlKeyDownNow();
+}
+
 // ==========================================================
 // ModulePanel
 // ==========================================================
@@ -637,6 +674,258 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
         return;
 
     panel.bringToFrontFromChildClick();
+}
+
+void ModulePanel::ChildClickToFront::mouseWheelMove (const juce::MouseEvent& e,
+                                                     const juce::MouseWheelDetails& wheel)
+{
+    panel.tryHandleCtrlWheelEvent (e, wheel, /*fromChildListener=*/ true);
+}
+
+bool ModulePanel::tryHandleCtrlWheelEvent (const juce::MouseEvent& e,
+                                           const juce::MouseWheelDetails& wheel,
+                                           bool fromChildListener)
+{
+    if (! isCtrlWheelModifierDown (e.mods))
+        return false;
+
+    auto* origin = e.originalComponent;
+    if (fromChildListener)
+    {
+        if (directWheelHandledPendingListener_
+            && e.eventTime == lastHandledDirectWheelTime_
+            && origin == lastHandledDirectWheelOrigin_)
+        {
+            directWheelHandledPendingListener_ = false;
+            return true;
+        }
+        directWheelHandledPendingListener_ = false;
+
+        // 落在面板自己身上的事件应由 mouseWheelMove 自己处理（避免覆写了 mouseWheelMove 的子类被重复触发）
+        if (origin == nullptr || origin == this || ! isParentOf (origin))
+            return false;
+    }
+
+    // 避让已打开的内嵌设置抽屉与模态弹窗，避免滚动抽屉参数时误缩放模块
+    if (controlDrawer_ != nullptr
+        && origin != nullptr
+        && (origin == controlDrawer_.get() || controlDrawer_->isParentOf (origin)))
+        return false;
+
+    if (juce::Component::getCurrentlyModalComponent() != nullptr)
+        return false;
+
+    if (! fromChildListener)
+    {
+        directWheelHandledPendingListener_ = true;
+        lastHandledDirectWheelTime_        = e.eventTime;
+        lastHandledDirectWheelOrigin_      = origin;
+    }
+
+    const auto panelEvent = (origin == this) ? e : e.getEventRelativeTo (this);
+    return handleCtrlWheelResize (panelEvent, wheel);
+}
+
+void ModulePanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (tryHandleCtrlWheelEvent (e, wheel, /*fromChildListener=*/ false))
+        return;
+
+    juce::Component::mouseWheelMove (e, wheel);
+}
+
+bool ModulePanel::handleCtrlWheelResize (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (bareMode_ || usesCustomFramelessChrome())
+        return false;
+
+    if (isPanelLayoutLocked (*this))
+        return true; // 布局锁定时吞掉 Ctrl+滚轮，禁止缩放且不误触底层滚轮
+
+    const float deltaY = wheel.deltaY;
+    if (std::abs (deltaY) < 1.0e-5f)
+        return true;
+
+    const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+
+    auto computeScaledDims = [&] (int oldW, int oldH, int maxW, int maxH, int gridSnap,
+                                  int& outW, int& outH)
+    {
+        const double factor = wheel.isSmooth
+            ? std::exp (juce::jlimit (-0.35, 0.35, (double) deltaY * 0.45))
+            : (deltaY > 0.0f ? 1.08 : (1.0 / 1.08));
+
+        double nextW = wheelResizeExactW_ * factor;
+        double nextH = wheelResizeExactH_ * factor;
+
+        // 优先保持原宽高比做统一夹持，触达最小或最大边界时不把模块压扁变形
+        const double minScaleNeeded = juce::jmax ((double) minW / juce::jmax (1.0, nextW),
+                                                  (double) minH / juce::jmax (1.0, nextH));
+        const double maxScaleAllowed = juce::jmin ((double) maxW / juce::jmax (1.0, nextW),
+                                                   (double) maxH / juce::jmax (1.0, nextH));
+
+        if (minScaleNeeded <= maxScaleAllowed + 1.0e-6)
+        {
+            if (minScaleNeeded > 1.0)
+            {
+                nextW *= minScaleNeeded;
+                nextH *= minScaleNeeded;
+            }
+            else if (maxScaleAllowed < 1.0)
+            {
+                nextW *= maxScaleAllowed;
+                nextH *= maxScaleAllowed;
+            }
+        }
+        else
+        {
+            nextW = juce::jlimit ((double) minW, (double) maxW, nextW);
+            nextH = juce::jlimit ((double) minH, (double) maxH, nextH);
+        }
+
+        auto quantize = [&] (double w, double h, int& qw, int& qh)
+        {
+            if (gridSnap > 1)
+            {
+                qw = juce::jlimit (minW, maxW, juce::roundToInt (w / (double) gridSnap) * gridSnap);
+                qh = juce::jlimit (minH, maxH, juce::roundToInt (h / (double) gridSnap) * gridSnap);
+            }
+            else
+            {
+                qw = juce::jlimit (minW, maxW, juce::roundToInt (w));
+                qh = juce::jlimit (minH, maxH, juce::roundToInt (h));
+            }
+        };
+
+        quantize (nextW, nextH, outW, outH);
+
+        // 非平滑滚轮每格确保至少变化一个步进，避免小尺寸模块按格滚动时卡在原地
+        if (! wheel.isSmooth && outW == oldW && outH == oldH)
+        {
+            const int stepPx = juce::jmax (1, gridSnap);
+            if (deltaY > 0.0f && (oldW < maxW || oldH < maxH))
+            {
+                const double bump = (oldW >= oldH)
+                    ? ((double) (oldW + stepPx) / (double) juce::jmax (1, oldW))
+                    : ((double) (oldH + stepPx) / (double) juce::jmax (1, oldH));
+                nextW = wheelResizeExactW_ * bump;
+                nextH = wheelResizeExactH_ * bump;
+                const double cap = juce::jmin ((double) maxW / juce::jmax (1.0, nextW),
+                                               (double) maxH / juce::jmax (1.0, nextH));
+                if (cap < 1.0) { nextW *= cap; nextH *= cap; }
+                quantize (nextW, nextH, outW, outH);
+            }
+            else if (deltaY < 0.0f && (oldW > minW || oldH > minH))
+            {
+                const double shrink = (oldW >= oldH)
+                    ? ((double) juce::jmax (minW, oldW - stepPx) / (double) juce::jmax (1, oldW))
+                    : ((double) juce::jmax (minH, oldH - stepPx) / (double) juce::jmax (1, oldH));
+                nextW = wheelResizeExactW_ * shrink;
+                nextH = wheelResizeExactH_ * shrink;
+                const double floorF = juce::jmax ((double) minW / juce::jmax (1.0, nextW),
+                                                  (double) minH / juce::jmax (1.0, nextH));
+                if (floorF > 1.0) { nextW *= floorF; nextH *= floorF; }
+                quantize (nextW, nextH, outW, outH);
+            }
+        }
+
+        wheelResizeExactW_ = nextW;
+        wheelResizeExactH_ = nextH;
+        wheelResizeLastMs_ = nowMs;
+    };
+
+    // 1) 独立浮动窗口态：缩放顶层 FloatingModuleWindow
+    if (isFloating_)
+    {
+        auto* topLevel = getTopLevelComponent();
+        if (topLevel == nullptr)
+            return false;
+
+        if ((bool) topLevel->getProperties().getWithDefault ("y2k.pseudoFullScreen", false))
+            return true;
+        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (topLevel))
+            if (rw->isFullScreen())
+                return true;
+
+        const auto oldWin = topLevel->getBounds();
+        if (oldWin.isEmpty())
+            return true;
+
+        if ((nowMs - wheelResizeLastMs_) > 1200u || oldWin != wheelResizeExpectedBounds_)
+        {
+            wheelResizeExactW_ = (double) oldWin.getWidth();
+            wheelResizeExactH_ = (double) oldWin.getHeight();
+        }
+
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (oldWin);
+        const juce::Rectangle<int> limArea = (disp != nullptr && ! disp->userArea.isEmpty())
+                                                 ? disp->userArea
+                                                 : juce::Rectangle<int> (0, 0, 3840, 2160);
+        const int maxW = juce::jmax (oldWin.getWidth(),  juce::jmax (minW, limArea.getWidth()));
+        const int maxH = juce::jmax (oldWin.getHeight(), juce::jmax (minH, limArea.getHeight()));
+
+        int newW = oldWin.getWidth();
+        int newH = oldWin.getHeight();
+        computeScaledDims (oldWin.getWidth(), oldWin.getHeight(), maxW, maxH, 1, newW, newH);
+
+        // 独立浮窗保持左上角原点不动（只改尺寸），规避 Windows DWM + 异步 GL 浮窗同时移动原点带来的帧跳抖动
+        const juce::Rectangle<int> newWin (oldWin.getX(), oldWin.getY(), newW, newH);
+        if (newWin != oldWin)
+        {
+            topLevel->setBounds (newWin);
+            wheelResizeExpectedBounds_ = topLevel->getBounds();
+        }
+        return true;
+    }
+
+    // 2) 嵌入工作区态：围绕光标等比缩放 + 8px 网格对齐 + 严格裁剪在画布内（不越过底部工具栏）
+    auto* parent = getParentComponent();
+    if (parent == nullptr)
+        return false;
+
+    juce::Rectangle<int> canvas = parent->getLocalBounds();
+    if (auto* ws = dynamic_cast<ModuleWorkspace*> (parent))
+        canvas = ws->getCanvasArea();
+    if (canvas.isEmpty())
+        return true;
+
+    const auto oldBounds = getBounds();
+    if (oldBounds.isEmpty())
+        return true;
+
+    if ((nowMs - wheelResizeLastMs_) > 1200u || oldBounds != wheelResizeExpectedBounds_)
+    {
+        wheelResizeExactW_ = (double) oldBounds.getWidth();
+        wheelResizeExactH_ = (double) oldBounds.getHeight();
+    }
+
+    const int maxW = juce::jmax (minW, canvas.getWidth());
+    const int maxH = juce::jmax (minH, canvas.getHeight());
+    constexpr int kGrid = ModuleWorkspace::getGridSize();
+
+    int newW = oldBounds.getWidth();
+    int newH = oldBounds.getHeight();
+    computeScaledDims (oldBounds.getWidth(), oldBounds.getHeight(), maxW, maxH, kGrid, newW, newH);
+
+    const double fx = juce::jlimit (0.0, 1.0, (double) e.x / (double) juce::jmax (1, oldBounds.getWidth()));
+    const double fy = juce::jlimit (0.0, 1.0, (double) e.y / (double) juce::jmax (1, oldBounds.getHeight()));
+    int nx = oldBounds.getX() + (int) std::lround ((double) (oldBounds.getWidth()  - newW) * fx);
+    int ny = oldBounds.getY() + (int) std::lround ((double) (oldBounds.getHeight() - newH) * fy);
+    nx = juce::roundToInt ((double) nx / (double) kGrid) * kGrid;
+    ny = juce::roundToInt ((double) ny / (double) kGrid) * kGrid;
+    nx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - newW), nx);
+    ny = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - newH), ny);
+
+    const juce::Rectangle<int> newBounds (nx, ny, newW, newH);
+    if (newBounds != oldBounds)
+    {
+        setBounds (newBounds);
+        parent->repaint (oldBounds.getUnion (getBounds()));
+        wheelResizeExpectedBounds_ = getBounds();
+        if (onBoundsWheelResized)
+            onBoundsWheelResized (*this);
+    }
+    return true;
 }
 
 void ModulePanel::bringToFrontFromChildClick()
@@ -1423,6 +1712,9 @@ juce::Rectangle<int> ModulePanel::getContentBounds() const
 // ----------------------------------------------------------
 bool ModulePanel::toyAccepts (juce::Point<int> panelPos) const
 {
+    if (! toyInteractionEnabled_)
+        return false;
+
     // 仅内容区，且排除 8px 边缘缩放热区（§6.1）
     if (! getContentBounds().contains (panelPos))
         return false;
@@ -1431,6 +1723,108 @@ bool ModulePanel::toyAccepts (juce::Point<int> panelPos) const
         panelPos.y < hot || panelPos.y >= getHeight() - hot)
         return false;
     return true;
+}
+
+void ModulePanel::setToyInteractionEnabled (bool enabled)
+{
+    if (toyInteractionEnabled_ == enabled)
+        return;
+    toyInteractionEnabled_ = enabled;
+    if (! toyInteractionEnabled_ && toyState != nullptr)
+        toyState->clear();
+    onToyInteractionEnabledChanged (toyInteractionEnabled_);
+    repaint();
+}
+
+void ModulePanel::setToyEmojiBurstEnabled (bool enabled)
+{
+    if (toyEmojiBurstEnabled_ == enabled)
+        return;
+    toyEmojiBurstEnabled_ = enabled;
+}
+
+void ModulePanel::buildFullParamDefs (std::vector<ParamDef>& out) const
+{
+    buildParamDefs (out);
+
+    out.push_back (ParamDef::toggle (kParamToyInteract, "Toybox interaction",
+        "ON: clicking inside this module triggers interactive Toybox effects. "
+        "OFF: disables all click interaction effects inside this module.")
+        .in ("Interact"));
+    out.push_back (ParamDef::toggle (kParamToyEmojiBurst, "Emoji burst on click",
+        "ON: clicking inside this module also pops floating emojis like clicking empty background space.")
+        .in ("Interact"));
+}
+
+double ModulePanel::getFullParamValue (const juce::String& id) const
+{
+    if (id == kParamToyInteract)   return toyInteractionEnabled_ ? 1.0 : 0.0;
+    if (id == kParamToyEmojiBurst) return toyEmojiBurstEnabled_  ? 1.0 : 0.0;
+    return getParamValue (id);
+}
+
+void ModulePanel::setFullParamValue (const juce::String& id, double v)
+{
+    if (id == kParamToyInteract)
+    {
+        setToyInteractionEnabled (v >= 0.5);
+        return;
+    }
+    if (id == kParamToyEmojiBurst)
+    {
+        setToyEmojiBurstEnabled (v >= 0.5);
+        return;
+    }
+    setParamValue (id, v);
+}
+
+void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const
+{
+    if (! state.isValid())
+        return;
+    if (! toyInteractionEnabled_)
+        state.setProperty (kParamToyInteract, false, nullptr);
+    else
+        state.removeProperty (kParamToyInteract, nullptr);
+
+    if (toyEmojiBurstEnabled_)
+        state.setProperty (kParamToyEmojiBurst, true, nullptr);
+    else
+        state.removeProperty (kParamToyEmojiBurst, nullptr);
+}
+
+void ModulePanel::restoreCommonStateFrom (const juce::ValueTree& state)
+{
+    const bool nextInteract = state.isValid()
+                                  ? (bool) state.getProperty (kParamToyInteract, true)
+                                  : true;
+    const bool nextEmoji    = state.isValid()
+                                  ? (bool) state.getProperty (kParamToyEmojiBurst, false)
+                                  : false;
+    const bool changed = (nextInteract != toyInteractionEnabled_)
+                      || (nextEmoji    != toyEmojiBurstEnabled_);
+    setToyInteractionEnabled (nextInteract);
+    setToyEmojiBurstEnabled  (nextEmoji);
+    if (changed)
+        refreshControlPanel();
+}
+
+juce::ValueTree ModulePanel::savePersistentState() const
+{
+    auto state = saveModuleSpecificState();
+    const bool hasCustomCommon = (! toyInteractionEnabled_) || toyEmojiBurstEnabled_;
+    if (! state.isValid() && hasCustomCommon)
+        state = juce::ValueTree ("state");
+    if (state.isValid())
+        appendCommonStateTo (state);
+    return state;
+}
+
+void ModulePanel::restorePersistentState (const juce::ValueTree& state)
+{
+    restoreCommonStateFrom (state);
+    if (state.isValid())
+        restoreModuleSpecificState (state);
 }
 
 bool ModulePanel::toyHitTest (juce::Point<int>, ToyHit&) const

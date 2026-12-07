@@ -369,6 +369,82 @@ private:
 };
 
 // ==========================================================
+// PianoPreviewOutput —— Standalone 模式下扒谱钢琴键的输出专用音频通道
+//   · 仅在 Standalone 模式首次按下钢琴键时懒加载初始化（0 输入 / 2 输出）；
+//   · 永不申请麦克风权限，与 WASAPI Loopback / ScreenCaptureKit 采集零冲突；
+//   · 插件模式（VST3/AU）不启用此类，直接由 PluginProcessor::processBlock 混入宿主输出。
+// ==========================================================
+class AnalyserHub::PianoPreviewOutput : public juce::AudioIODeviceCallback
+{
+public:
+    explicit PianoPreviewOutput (y2k::audio::PianoSineSynth& synthRef)
+        : synth (synthRef)
+    {}
+
+    ~PianoPreviewOutput() override
+    {
+        close();
+    }
+
+    bool ensureOpen()
+    {
+        if (initialised)
+            return true;
+
+        const auto err = deviceManager.initialise (0, 2, nullptr, true);
+        if (err.isNotEmpty())
+            return false;
+
+        deviceManager.addAudioCallback (this);
+        initialised = true;
+        return true;
+    }
+
+    void close()
+    {
+        if (! initialised)
+            return;
+        deviceManager.removeAudioCallback (this);
+        deviceManager.closeAudioDevice();
+        initialised = false;
+    }
+
+    void audioDeviceAboutToStart (juce::AudioIODevice* device) override
+    {
+        currentSampleRate = (device != nullptr && device->getCurrentSampleRate() > 8000.0)
+                                ? device->getCurrentSampleRate()
+                                : 48000.0;
+    }
+
+    void audioDeviceStopped() override {}
+
+    void audioDeviceIOCallbackWithContext (const float* const* /*inputChannelData*/,
+                                           int /*numInputChannels*/,
+                                           float* const* outputChannelData,
+                                           int numOutputChannels,
+                                           int numSamples,
+                                           const juce::AudioIODeviceCallbackContext& /*context*/) override
+    {
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            if (outputChannelData[ch] != nullptr)
+                juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
+
+        if (numOutputChannels <= 0 || numSamples <= 0 || ! synth.isAudible())
+            return;
+
+        float* outL = outputChannelData[0];
+        float* outR = (numOutputChannels >= 2) ? outputChannelData[1] : nullptr;
+        synth.renderAdd (outL, outR, numSamples, currentSampleRate);
+    }
+
+private:
+    y2k::audio::PianoSineSynth& synth;
+    juce::AudioDeviceManager    deviceManager;
+    double                      currentSampleRate = 48000.0;
+    bool                        initialised       = false;
+};
+
+// ==========================================================
 // AnalyserHub
 // ==========================================================
 AnalyserHub::AnalyserHub()
@@ -403,6 +479,44 @@ AnalyserHub::~AnalyserHub()
 {
     if (frameDispatcher != nullptr)
         frameDispatcher->stopTimer();
+    if (pianoPreviewOutput != nullptr)
+    {
+        pianoPreviewOutput->close();
+        pianoPreviewOutput.reset();
+    }
+}
+
+void AnalyserHub::pianoPreviewNoteOn (int midi, float velocity)
+{
+    if (standalonePreviewMode.load (std::memory_order_acquire))
+    {
+        if (pianoPreviewOutput == nullptr)
+            pianoPreviewOutput = std::make_unique<PianoPreviewOutput> (pianoSynth);
+        pianoPreviewOutput->ensureOpen();
+    }
+    pianoSynth.noteOn (midi, velocity);
+}
+
+void AnalyserHub::pianoPreviewNoteOff (int midi) noexcept
+{
+    pianoSynth.noteOff (midi);
+}
+
+void AnalyserHub::pianoPreviewAllNotesOff() noexcept
+{
+    pianoSynth.allNotesOff();
+}
+
+void AnalyserHub::renderPianoPreviewAdd (juce::AudioBuffer<float>& buffer, double sampleRate) noexcept
+{
+    const int numCh = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numCh <= 0 || numSamples <= 0 || ! pianoSynth.isAudible())
+        return;
+
+    float* outL = buffer.getWritePointer (0);
+    float* outR = (numCh >= 2) ? buffer.getWritePointer (1) : nullptr;
+    pianoSynth.renderAdd (outL, outR, numSamples, sampleRate);
 }
 
 void AnalyserHub::prepare(double sampleRate, int samplesPerBlock)

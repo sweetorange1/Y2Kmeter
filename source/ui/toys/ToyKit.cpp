@@ -976,8 +976,6 @@ void ToyDirector::mouseDown (const juce::MouseEvent& e)
         return;
 
     auto* orig = e.originalComponent;
-    if (isOptOut (orig))
-        return;
 
     // 控件自己吃事件：Button/Slider/ComboBox/TextEditor/ScrollBar 一律排除（§6.1）
     for (juce::Component* c = orig; c != nullptr; c = c->getParentComponent())
@@ -989,15 +987,73 @@ void ToyDirector::mouseDown (const juce::MouseEvent& e)
         if (c == &editor) break;
     }
 
-    // 找到命中面板
+    // 找到命中面板，并区分"面板内子层 optOut（如控制抽屉 / AltDragShield）"与"面板自身 optOut（如小工具）"
     ModulePanel* panel = nullptr;
+    bool childOrExternalOptOut = false;
+    bool panelSelfOptOut       = false;
     for (juce::Component* c = orig; c != nullptr; c = c->getParentComponent())
     {
-        if (auto* p = dynamic_cast<ModulePanel*> (c)) { panel = p; break; }
-        if (c == &editor) break;
+        const bool opt = c->getProperties().getWithDefault ("toy.optOut", false);
+        if (auto* p = dynamic_cast<ModulePanel*> (c))
+        {
+            panel = p;
+            if (opt)
+                panelSelfOptOut = true;
+            break;
+        }
+        if (opt)
+            childOrExternalOptOut = true;
+        if (c == &editor)
+            break;
+    }
+
+    if (childOrExternalOptOut)
+        return;
+
+    // 模块在外部父链（不含面板自身）若标记 optOut，仍退出
+    if (panel != nullptr)
+    {
+        for (juce::Component* c = panel->getParentComponent(); c != nullptr; c = c->getParentComponent())
+        {
+            if (c->getProperties().getWithDefault ("toy.optOut", false))
+                return;
+            if (c == &editor)
+                break;
+        }
+
+        // 模块设置中关闭了「Toybox 互动」→ 关闭该模块内所有点击互动效果（含点击弹 Emoji）
+        if (! panel->isToyInteractionEnabled())
+            return;
     }
 
     const auto editorPos = e.getEventRelativeTo (&editor).getPosition().toFloat();
+
+    // 标记了 toy.optOut 的交互型面板（如小工具）：默认不触发通用点击彩蛋；
+    // 若用户显式开启了「点击弹 Emoji」，在非控件空白区点击时也往外蹦 Emoji。
+    if (panel != nullptr && panelSelfOptOut)
+    {
+        if (panel->isToyEmojiBurstEnabled())
+        {
+            const auto panelPos = e.getEventRelativeTo (panel).getPosition();
+            if (panel->toyAccepts (panelPos))
+            {
+                if (! panel->isFloating())
+                {
+                    spawnCanvasFountain (editorPos, 0.0f);
+                }
+                else
+                {
+                    if (panel->toyState == nullptr)
+                        panel->toyState = std::make_unique<ModuleToyState> (*panel, *this);
+                    clock->trackPanel (*panel);
+                    spawnGenericFallback (*panel, panelPos.toFloat());
+                    ++totalPokes_;
+                }
+                registerComboClick (editorPos);
+            }
+        }
+        return;
+    }
 
     // E.5 统一 onClick：可点击 actor 优先消费（Clippo / Invader / TruePeak OK 等）
     if (panel && panel->toyState)
@@ -1047,6 +1103,9 @@ void ToyDirector::spawnBurst (juce::Point<float> at)
 
 void ToyDirector::routeModule (ModulePanel& panel, const juce::MouseEvent& e)
 {
+    if (! panel.isToyInteractionEnabled())
+        return;
+
     const auto p = e.getEventRelativeTo (&panel).getPosition();
     if (! panel.toyAccepts (p))
         return;
@@ -1072,8 +1131,24 @@ void ToyDirector::routeModule (ModulePanel& panel, const juce::MouseEvent& e)
         spawnGenericFallback (panel, p.toFloat());
     }
 
-    ++totalPokes_;
-    registerComboClick (e.getEventRelativeTo (&editor).getPosition().toFloat());
+    const auto editorPos = e.getEventRelativeTo (&editor).getPosition().toFloat();
+    bool spawnedFountain = false;
+    if (panel.isToyEmojiBurstEnabled())
+    {
+        if (! panel.isFloating())
+        {
+            spawnCanvasFountain (editorPos, 0.0f);
+            spawnedFountain = true;
+        }
+        else
+        {
+            ctx.addModuleActor (std::make_unique<SparkBurstActor> (p.toFloat(), 4, 0.8f));
+        }
+    }
+
+    if (! spawnedFountain)
+        ++totalPokes_;
+    registerComboClick (editorPos);
 }
 
 void ToyDirector::routeGlobal (juce::Component*, const juce::MouseEvent& e)

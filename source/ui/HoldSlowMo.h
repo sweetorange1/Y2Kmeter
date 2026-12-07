@@ -27,4 +27,15 @@ struct HoldSlowMo
     {
         return active ? dtRealSec / kSlowdown : dtRealSec;
     }
+
+    // 可配置慢放倍率版本：slowdownFactor <= 0 表示完全静止（0x 速度，返回 0）；
+    // 否则按 1 / max(1, slowdownFactor) 缩放时间。
+    float dilate (float dtRealSec, float slowdownFactor) const noexcept
+    {
+        if (! active)
+            return dtRealSec;
+        if (slowdownFactor <= 0.0f)
+            return 0.0f;
+        return dtRealSec / juce::jmax (1.0f, slowdownFactor);
+    }
 };

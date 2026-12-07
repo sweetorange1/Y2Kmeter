@@ -6,6 +6,7 @@
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/ModuleWorkspace.h"
 
 #include <array>
 #include <cmath>
@@ -1692,6 +1693,12 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
+        if (ModulePanel::isCtrlWheelModifierDown (e.mods))
+        {
+            juce::Component::mouseWheelMove (e, w);
+            return;
+        }
+
         if (running || ! displayRect.contains (e.getPosition()))
             return;
 
@@ -2937,7 +2944,20 @@ private:
         notifyChanged();
     }
 
-    juce::TextEditor editor;
+    struct CtrlWheelPassThroughTextEditor final : public juce::TextEditor
+    {
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            if (ModulePanel::isCtrlWheelModifierDown (e.mods))
+            {
+                juce::Component::mouseWheelMove (e, w);
+                return;
+            }
+            juce::TextEditor::mouseWheelMove (e, w);
+        }
+    };
+
+    CtrlWheelPassThroughTextEditor editor;
     float fontSize = 15.0f;
 };
 

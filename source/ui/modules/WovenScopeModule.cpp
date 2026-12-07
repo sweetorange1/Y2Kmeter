@@ -1209,6 +1209,15 @@ void WovenScopeModule::mouseExit (const juce::MouseEvent& e)
     }
 }
 
+void WovenScopeModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled && hold.active)
+    {
+        hold.release();
+        markVisualDirtyAndRequestFrame();
+    }
+}
+
 void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
@@ -1230,7 +1239,7 @@ void WovenScopeModule::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (canvas.reduced (6).contains (pos))
+    if (isToyInteractionEnabled() && canvas.reduced (6).contains (pos))
     {
         hold.press();
         clearPendingColumns();

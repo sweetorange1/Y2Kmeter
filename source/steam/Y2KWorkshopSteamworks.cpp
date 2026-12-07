@@ -201,7 +201,7 @@ namespace
 
             ugc->SetReturnLongDescription (handle, true);
             ugc->SetReturnMetadata (handle, true);
-            ugc->SetAllowCachedResponse (handle, 30);
+            ugc->SetAllowCachedResponse (handle, req.bypassCache ? 0u : 30u);
             if (hasSearch)
                 ugc->SetSearchText (handle, req.searchText.c_str());
 

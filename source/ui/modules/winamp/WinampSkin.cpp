@@ -711,8 +711,12 @@ PlaylistColors parsePleditText (const juce::String& text)
 juce::Path parseRegionSection (const juce::String& text, const juce::String& sectionName)
 {
     juce::Path path;
-    // Win32 CreatePolyPolygonRgn(..., ALTERNATE) uses even-odd fill so nested polygons punch holes cleanly.
-    path.setUsingNonZeroWinding (false);
+    // Per Winamp 2.x spec (region.txt / CombineRgn RGN_OR): every polygon in NumPoints is additive
+    // ("Anything inside a polygon is drawn"). Using non-zero winding with normalized clockwise
+    // sub-paths computes the exact geometric union of overlapping rectangles (e.g. Winamp5 Classified
+    // [Equalizer] 6 overlapping rounded-corner rects, Bento Classified, Maxim's region.txt generator)
+    // instead of even-odd cancelling overlapping regions to transparent!
+    path.setUsingNonZeroWinding (true);
     juce::StringArray lines;
     lines.addLines (stripLeadingBom (text));
 
@@ -808,17 +812,33 @@ juce::Path parseRegionSection (const juce::String& text, const juce::String& sec
         if (ptCursor + numPts * 2 > ptToks.size())
             break;
 
-        const float x0 = (float) ptToks[ptCursor].getIntValue();
-        const float y0 = (float) ptToks[ptCursor + 1].getIntValue();
-        path.startNewSubPath (x0, y0);
-        ptCursor += 2;
-        for (int i = 1; i < numPts; ++i)
+        std::vector<juce::Point<float>> poly;
+        poly.reserve ((size_t) numPts);
+        for (int i = 0; i < numPts; ++i)
         {
             const float x = (float) ptToks[ptCursor].getIntValue();
             const float y = (float) ptToks[ptCursor + 1].getIntValue();
-            path.lineTo (x, y);
+            poly.emplace_back (x, y);
             ptCursor += 2;
         }
+
+        // Normalize every additive polygon to clockwise (positive 2*area in Y-down coordinates)
+        // so non-zero winding always produces their union (RGN_OR), never mutual cancellation.
+        double area2 = 0.0;
+        for (size_t i = 0; i < poly.size(); ++i)
+        {
+            const auto& p0 = poly[i];
+            const auto& p1 = poly[(i + 1u) % poly.size()];
+            area2 += (double) p0.x * (double) p1.y - (double) p1.x * (double) p0.y;
+        }
+        if (std::abs (area2) < 1.0e-5)
+            continue;
+        if (area2 < 0.0)
+            std::reverse (poly.begin(), poly.end());
+
+        path.startNewSubPath (poly[0]);
+        for (size_t i = 1; i < poly.size(); ++i)
+            path.lineTo (poly[i]);
         path.closeSubPath();
     }
 

@@ -284,6 +284,7 @@ namespace
         enum class Mode { explore, subscribed, myPublished };
 
         std::function<void (const y2k::steam::workshop::ItemInfo&)> onPrimaryAction;
+        std::function<void (const y2k::steam::workshop::ItemInfo&)> onApplyPublishedAction;
         std::function<void (const y2k::steam::workshop::ItemInfo&)> onSecondaryAction;
         std::function<void (const y2k::steam::workshop::ItemInfo&)> onSteamLinkClicked;
         std::function<void (const y2k::steam::workshop::ItemInfo&)> onVoteUpClicked;
@@ -558,20 +559,29 @@ namespace
                     g.drawText (label, r, juce::Justification::centred, true);
                 };
 
-                // Primary button label
-                juce::String primaryLbl;
-                if (mode_ == Mode::myPublished)
-                    primaryLbl = y2k::tr ("Update");
-                else if (item.local.installed)
-                    primaryLbl = y2k::tr ("Apply");
-                else if (item.local.downloading || item.id == pendingAutoApplyId_)
-                    primaryLbl = y2k::tr ("Downloading...");
-                else if (item.local.subscribed)
-                    primaryLbl = y2k::tr ("Download");
+                // My Published: dedicated one-click Apply button on the left + Update / Delete / Steam
+                if (mode_ == Mode::myPublished && ! rects.apply.isEmpty())
+                {
+                    const bool isDl = item.local.downloading || item.id == pendingAutoApplyId_;
+                    const juce::String applyLbl = isDl ? y2k::tr ("Downloading...") : y2k::tr ("Apply");
+                    drawMiniBtn (rects.apply, applyLbl, HitBtn::apply, true);
+                    drawMiniBtn (rects.primary, y2k::tr ("Update"), HitBtn::primary, false);
+                }
                 else
-                    primaryLbl = y2k::tr ("Sub & Apply");
+                {
+                    // Primary button label (Explore / Subscribed)
+                    juce::String primaryLbl;
+                    if (item.local.installed)
+                        primaryLbl = y2k::tr ("Apply");
+                    else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                        primaryLbl = y2k::tr ("Downloading...");
+                    else if (item.local.subscribed)
+                        primaryLbl = y2k::tr ("Download");
+                    else
+                        primaryLbl = y2k::tr ("Sub & Apply");
 
-                drawMiniBtn (rects.primary, primaryLbl, HitBtn::primary, true);
+                    drawMiniBtn (rects.primary, primaryLbl, HitBtn::primary, true);
+                }
 
                 // Secondary button
                 if (! rects.secondary.isEmpty())
@@ -623,6 +633,12 @@ namespace
                 return;
 
             const auto item = items_[(size_t) hoverIndex_];
+            if (hoverBtn_ == HitBtn::apply)
+            {
+                pendingDeleteConfirmId_ = 0;
+                if (onApplyPublishedAction) onApplyPublishedAction (item);
+                return;
+            }
             if (hoverBtn_ == HitBtn::steam)
             {
                 if (onSteamLinkClicked) onSteamLinkClicked (item);
@@ -659,10 +675,11 @@ namespace
         }
 
     private:
-        enum class HitBtn { none, primary, secondary, steam };
+        enum class HitBtn { none, apply, primary, secondary, steam };
 
         struct ButtonRects
         {
+            juce::Rectangle<int> apply;
             juce::Rectangle<int> primary;
             juce::Rectangle<int> secondary;
             juce::Rectangle<int> steam;
@@ -680,6 +697,19 @@ namespace
         ButtonRects computeButtons (juce::Rectangle<int> row, const y2k::steam::workshop::ItemInfo&) const
         {
             ButtonRects r;
+            if (mode_ == Mode::myPublished)
+            {
+                const bool compact = row.getWidth() < 236;
+                const int gap    = compact ? 3 : 4;
+                const int steamW = compact ? 38 : 42;
+                const int delW   = compact ? 42 : 48;
+                const int updW   = compact ? 46 : 56;
+                r.steam     = row.removeFromRight (steamW); row.removeFromRight (gap);
+                r.secondary = row.removeFromRight (delW);   row.removeFromRight (gap);
+                r.primary   = row.removeFromRight (updW);   row.removeFromRight (gap);
+                r.apply     = row;
+                return r;
+            }
             r.steam = row.removeFromRight (44);
             row.removeFromRight (4);
             r.secondary = row.removeFromRight (58);
@@ -705,6 +735,7 @@ namespace
                     if (rects.steam.contains (p))          newBtn = HitBtn::steam;
                     else if (rects.secondary.contains (p)) newBtn = HitBtn::secondary;
                     else if (rects.primary.contains (p))   newBtn = HitBtn::primary;
+                    else if (rects.apply.contains (p))     newBtn = HitBtn::apply;
                     break;
                 }
             }
@@ -763,6 +794,20 @@ namespace
                     setTooltip (y2k::help::make ("Upvote on Steam",
                         "Give this Workshop preset a thumbs-up vote on Steam."));
                 }
+                return;
+            }
+
+            if (hoverBtn_ == HitBtn::apply)
+            {
+                if (item.local.downloading || item.id == pendingAutoApplyId_)
+                    setTooltip (y2k::help::make ("Downloading Preset",
+                        "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
+                else if (item.local.installed && ! item.local.needsUpdate)
+                    setTooltip (y2k::help::make ("Apply Preset",
+                        "Hot-apply this published Workshop preset immediately with zero restart. Click Revert or press Ctrl+Z to undo."));
+                else
+                    setTooltip (y2k::help::make ("Apply Preset",
+                        "Download this published preset from Steam Workshop and hot-apply it live (undoable with Revert or Ctrl+Z)."));
                 return;
             }
 
@@ -1041,11 +1086,11 @@ public:
             "Show only color palette themes (keeps your current module layout when applied)."));
 
         sortBox_.setLookAndFeel (&getPinkXPLookAndFeel());
-        sortBox_.addItem (y2k::tr ("Popular"),          1);
-        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
         sortBox_.addItem (y2k::tr ("Newest"),           3);
         sortBox_.addItem (y2k::tr ("Recently Updated"), 4);
-        sortBox_.setSelectedId (1, juce::dontSendNotification);
+        sortBox_.addItem (y2k::tr ("Popular"),          1);
+        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
+        sortBox_.setSelectedId (3, juce::dontSendNotification);
         sortBox_.setTooltip (y2k::help::make ("Sort Order",
             "Sort Workshop results by Popular, Most Subscribed, Newest, or Recently Updated."));
         sortBox_.onChange = [this]()
@@ -1071,14 +1116,15 @@ public:
         refreshBtn_.setButtonText ("Refresh");
         refreshBtn_.setTooltip (y2k::help::make ("Refresh",
             "Reload the current tab list and local subscription status from Steam Workshop."));
-        refreshBtn_.onClick = [this]() { refreshCurrentTab(); };
+        refreshBtn_.onClick = [this]() { refreshCurrentTab (true); };
         addAndMakeVisible (refreshBtn_);
 
         // Grid viewport
-        grid_.onPrimaryAction    = [this] (const auto& item) { handlePrimaryCardAction (item); };
-        grid_.onSecondaryAction  = [this] (const auto& item) { handleSecondaryCardAction (item); };
-        grid_.onSteamLinkClicked = [this] (const auto& item) { openItemExternal (owner_, item.id); };
-        grid_.onVoteUpClicked    = [this] (const auto& item) { handleVoteUp (item); };
+        grid_.onPrimaryAction        = [this] (const auto& item) { handlePrimaryCardAction (item); };
+        grid_.onApplyPublishedAction = [this] (const auto& item) { handleApplyPublishedCardAction (item); };
+        grid_.onSecondaryAction      = [this] (const auto& item) { handleSecondaryCardAction (item); };
+        grid_.onSteamLinkClicked     = [this] (const auto& item) { openItemExternal (owner_, item.id); };
+        grid_.onVoteUpClicked        = [this] (const auto& item) { handleVoteUp (item); };
 
         viewport_.setViewedComponent (&grid_, false);
         viewport_.setScrollBarsShown (true, false);
@@ -1746,11 +1792,11 @@ private:
                 repaint (uploadBarRect_);
         }
 
-        // Check if an item queued for "Sub & Apply" finished installing
+        // Check if an item queued for "Sub & Apply" or My Published one-click Apply finished installing
         if (pendingAutoApplyId_ != 0)
         {
             const auto st = y2k::steam::workshop::getLocalItemState (pendingAutoApplyId_);
-            if (st.installed && ! st.installFolder.empty())
+            if (! st.downloading && ! st.needsUpdate && st.installed && ! st.installFolder.empty())
             {
                 const auto id = pendingAutoApplyId_;
                 pendingAutoApplyId_ = 0;
@@ -1771,7 +1817,7 @@ private:
         if (id != 0 && id == pendingAutoApplyId_)
         {
             const auto st = y2k::steam::workshop::getLocalItemState (id);
-            if (st.installed && ! st.installFolder.empty())
+            if (! st.downloading && ! st.needsUpdate && st.installed && ! st.installFolder.empty())
             {
                 pendingAutoApplyId_ = 0;
                 grid_.setPendingApplyId (0);
@@ -1816,12 +1862,12 @@ private:
         owner_.setName (y2k::tr ("Y2K Meter - Steam Workshop"));
         updateSubscribedTabLabel();
 
-        const int prevSort = juce::jmax (1, sortBox_.getSelectedId());
+        const int prevSort = sortBox_.getSelectedId() > 0 ? sortBox_.getSelectedId() : 3;
         sortBox_.clear (juce::dontSendNotification);
-        sortBox_.addItem (y2k::tr ("Popular"),          1);
-        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
         sortBox_.addItem (y2k::tr ("Newest"),           3);
         sortBox_.addItem (y2k::tr ("Recently Updated"), 4);
+        sortBox_.addItem (y2k::tr ("Popular"),          1);
+        sortBox_.addItem (y2k::tr ("Most Subscribed"),  2);
         sortBox_.setSelectedId (prevSort, juce::dontSendNotification);
 
         const int prevVis = juce::jmax (1, visBox_.getSelectedId());
@@ -1926,9 +1972,9 @@ private:
         repaint();
     }
 
-    void refreshCurrentTab()
+    void refreshCurrentTab (bool bypassCache = false)
     {
-        if (activeTab_ == InitialTab::explore)          fetchExplorePage();
+        if (activeTab_ == InitialTab::explore)          fetchExplorePage (bypassCache);
         else if (activeTab_ == InitialTab::subscribed)  fetchSubscribedItems();
         else if (activeTab_ == InitialTab::myPublished) fetchMyPublishedItems();
     }
@@ -1964,7 +2010,7 @@ private:
     }
 
     // ---- Explore tab ----
-    void fetchExplorePage()
+    void fetchExplorePage (bool bypassCache = false)
     {
         if (! y2k::steam::workshop::available())
         {
@@ -1974,15 +2020,20 @@ private:
             return;
         }
 
+        const bool shouldBypassCache = bypassCache || exploreBypassCacheOnce_;
+        exploreBypassCacheOnce_ = false;
+
         y2k::steam::workshop::QueryRequest req;
-        req.page = explorePage_;
-        req.searchText = searchEditor_.getText().trim().toStdString();
+        req.page        = explorePage_;
+        req.searchText  = searchEditor_.getText().trim().toStdString();
+        req.bypassCache = shouldBypassCache;
         switch (sortBox_.getSelectedId())
         {
+            case 1:  req.sort = y2k::steam::workshop::QuerySort::popular;        break;
             case 2:  req.sort = y2k::steam::workshop::QuerySort::mostSubscribed; break;
-            case 3:  req.sort = y2k::steam::workshop::QuerySort::newest;         break;
             case 4:  req.sort = y2k::steam::workshop::QuerySort::lastUpdated;    break;
-            default: req.sort = y2k::steam::workshop::QuerySort::popular;        break;
+            case 3:
+            default: req.sort = y2k::steam::workshop::QuerySort::newest;         break;
         }
         if (exploreKindFilter_ == 1)      req.requiredTags.push_back ("Full Setup");
         else if (exploreKindFilter_ == 2) req.requiredTags.push_back ("Layout");
@@ -2112,6 +2163,47 @@ private:
     }
 
     // ---- Card action handlers ----
+    void handleApplyPublishedCardAction (const y2k::steam::workshop::ItemInfo& item)
+    {
+        const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+        if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
+        {
+            applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
+            return;
+        }
+
+        // ISteamUGC::DownloadItem supports direct cached download even for unsubscribed items
+        pendingAutoApplyId_ = item.id;
+        grid_.setPendingApplyId (item.id);
+        if (y2k::steam::workshop::requestDownload (item.id, true))
+        {
+            setStatus (y2k::tr ("Downloading preset from Steam Workshop..."));
+            grid_.refreshLocalStates();
+            return;
+        }
+
+        // Fallback: subscribe + download if direct download was declined by Steam
+        setStatus (y2k::tr ("Subscribing and downloading preset..."));
+        juce::Component::SafePointer<Content> safe (this);
+        y2k::steam::workshop::subscribe (item.id, [safe] (y2k::steam::workshop::ActionResult res)
+        {
+            if (safe == nullptr)
+                return;
+            if (! res.ok)
+            {
+                if (safe->pendingAutoApplyId_ == res.itemId)
+                {
+                    safe->pendingAutoApplyId_ = 0;
+                    safe->grid_.setPendingApplyId (0);
+                }
+                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                return;
+            }
+            safe->updateSubscribedTabLabel();
+            safe->grid_.refreshLocalStates();
+        });
+    }
+
     void handlePrimaryCardAction (const y2k::steam::workshop::ItemInfo& item)
     {
         if (activeTab_ == InitialTab::myPublished)
@@ -2174,6 +2266,7 @@ private:
                     return;
                 if (res.ok)
                 {
+                    safe->exploreBypassCacheOnce_ = true;
                     safe->setStatus (y2k::tr ("Workshop item deleted."));
                     safe->fetchMyPublishedItems();
                 }
@@ -2657,10 +2750,14 @@ private:
 
             if (res.ok)
             {
+                safe->exploreBypassCacheOnce_ = true;
+                const auto idText = juce::String ((juce::uint64) res.itemId);
                 safe->publishStatusText_ = res.needsLegalAgreement
                     ? y2k::tr ("Published! Please accept the Steam Workshop Legal Agreement to make it public.")
-                    : y2k::trf ("Published successfully! Item #{0}", juce::String ((juce::uint64) res.itemId));
-                safe->setStatus (safe->publishStatusText_);
+                    : y2k::trf ("Published successfully! Item #{0}", idText);
+                safe->setStatus (res.needsLegalAgreement
+                    ? safe->publishStatusText_
+                    : y2k::trf ("Published #{0}! Visible now in 'My Published'; Steam's 'Explore' index syncs within ~1 min.", idText));
                 safe->myPublishedItems_.clear();
                 safe->resized();
                 safe->repaint();
@@ -2696,6 +2793,7 @@ private:
     uint32_t                explorePage_        = 1;
     uint32_t                exploreTotal_       = 0;
     uint32_t                querySeq_           = 0;
+    bool                    exploreBypassCacheOnce_ = false;
     bool                    customPreviewChosen_= false;
     bool                    showLegalButton_    = false;
     bool                    closeHovered_       = false;

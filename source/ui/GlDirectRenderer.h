@@ -720,9 +720,13 @@ public:
             glDisable (GL_SCISSOR_TEST);
             for (int li = 0; li < layerCount; ++li)
             {
+                const bool needsClear = (! gpu.glTrailCleared[li] || snap->trailClear || forceClearTrail);
+                if (snap->trailFreeze && ! needsClear)
+                    continue;   // 完全静止：保留现有残影纹理，不做衰减 / -2/255 清残 / 叠点
+
                 glBindFramebuffer (GL_FRAMEBUFFER, gpu.glTrailFbo[li]);
                 glViewport (0, 0, snap->texW, snap->texH);
-                if (! gpu.glTrailCleared[li] || snap->trailClear || forceClearTrail)
+                if (needsClear)
                 {
                     glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
                     glClear (GL_COLOR_BUFFER_BIT);
@@ -733,41 +737,44 @@ public:
                 ndcUniform_->set (2.0f / (float) snap->texW, 2.0f / (float) snap->texH, -1.0f, -1.0f);
                 transformUniform_->set (1.0f, -1.0f, 0.0f, (float) snap->texH);
                 snapUniform_->set (0.0f);
-                glBlendFunc (GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                if (! snap->trailFreeze)
                 {
-                    const float w = (float) snap->texW, h = (float) snap->texH;
-                    const float a = 1.0f - snap->trailDecay;
-                    const float quad[36] = {
-                        0.0f, 0.0f, 1, 1, 1, a,   w, 0.0f, 1, 1, 1, a,   0.0f, h, 1, 1, 1, a,
-                        w, 0.0f, 1, 1, 1, a,      w, h, 1, 1, 1, a,      0.0f, h, 1, 1, 1, a,
-                    };
-                    glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-                    glVertexAttribPointer ((GLuint) posAttrib_, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
-                    glEnableVertexAttribArray ((GLuint) posAttrib_);
-                    glVertexAttribPointer ((GLuint) colAttrib_, 4, GL_FLOAT, GL_FALSE, 24, (void*) 8);
-                    glEnableVertexAttribArray ((GLuint) colAttrib_);
-                    glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
-                    glDrawArrays (GL_TRIANGLES, 0, 6);
-                }
+                    glBlendFunc (GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                    {
+                        const float w = (float) snap->texW, h = (float) snap->texH;
+                        const float a = 1.0f - snap->trailDecay;
+                        const float quad[36] = {
+                            0.0f, 0.0f, 1, 1, 1, a,   w, 0.0f, 1, 1, 1, a,   0.0f, h, 1, 1, 1, a,
+                            w, 0.0f, 1, 1, 1, a,      w, h, 1, 1, 1, a,      0.0f, h, 1, 1, 1, a,
+                        };
+                        glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
+                        glVertexAttribPointer ((GLuint) posAttrib_, 2, GL_FLOAT, GL_FALSE, 24, nullptr);
+                        glEnableVertexAttribArray ((GLuint) posAttrib_);
+                        glVertexAttribPointer ((GLuint) colAttrib_, 4, GL_FLOAT, GL_FALSE, 24, (void*) 8);
+                        glEnableVertexAttribArray ((GLuint) colAttrib_);
+                        glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
+                        glDrawArrays (GL_TRIANGLES, 0, 6);
+                    }
 
-                // 残值清零 pass（dst -= 2/255，杜绝 8bit 量化灰点）
-                {
-                    constexpr float kFlush = 2.0f / 255.0f;
-                    const float w = (float) snap->texW, h = (float) snap->texH;
-                    const float quad[36] = {
-                        0.0f, 0.0f, kFlush, kFlush, kFlush, kFlush,
-                        w, 0.0f, kFlush, kFlush, kFlush, kFlush,
-                        0.0f, h, kFlush, kFlush, kFlush, kFlush,
-                        w, 0.0f, kFlush, kFlush, kFlush, kFlush,
-                        w, h, kFlush, kFlush, kFlush, kFlush,
-                        0.0f, h, kFlush, kFlush, kFlush, kFlush,
-                    };
-                    glBlendEquation (GL_FUNC_REVERSE_SUBTRACT);
-                    glBlendFunc (GL_ONE, GL_ONE);
-                    glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
-                    glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
-                    glDrawArrays (GL_TRIANGLES, 0, 6);
-                    glBlendEquation (GL_FUNC_ADD);
+                    // 残值清零 pass（dst -= 2/255，杜绝 8bit 量化灰点）
+                    {
+                        constexpr float kFlush = 2.0f / 255.0f;
+                        const float w = (float) snap->texW, h = (float) snap->texH;
+                        const float quad[36] = {
+                            0.0f, 0.0f, kFlush, kFlush, kFlush, kFlush,
+                            w, 0.0f, kFlush, kFlush, kFlush, kFlush,
+                            0.0f, h, kFlush, kFlush, kFlush, kFlush,
+                            w, 0.0f, kFlush, kFlush, kFlush, kFlush,
+                            w, h, kFlush, kFlush, kFlush, kFlush,
+                            0.0f, h, kFlush, kFlush, kFlush, kFlush,
+                        };
+                        glBlendEquation (GL_FUNC_REVERSE_SUBTRACT);
+                        glBlendFunc (GL_ONE, GL_ONE);
+                        glBindBuffer (GL_ARRAY_BUFFER, quadVbo_);
+                        glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
+                        glDrawArrays (GL_TRIANGLES, 0, 6);
+                        glBlendEquation (GL_FUNC_ADD);
+                    }
                 }
 
                 glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

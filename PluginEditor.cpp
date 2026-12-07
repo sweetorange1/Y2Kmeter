@@ -2317,6 +2317,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
             pseudoFullScreenWorkPx_ = monPx.work;
             pseudoFullScreenEdgeCheckTicks_ = 0;
             pseudoFullScreen_ = true;
+            getProperties().set ("y2k.pseudoFullScreen", true);
             triggerAsyncUpdate();
             return;
         }
@@ -2337,6 +2338,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         y2kReapplyDwmTransparencyIfActive (this);
        #endif
         pseudoFullScreen_ = true;
+        getProperties().set ("y2k.pseudoFullScreen", true);
     }
     else
     {
@@ -2345,6 +2347,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
             applyModuleResizeLimits();
 
         pseudoFullScreen_    = false;
+        getProperties().set ("y2k.pseudoFullScreen", false);
         pseudoFsForBackdrop_ = false;
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx_ = {};
@@ -2913,7 +2916,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setLayoutLocked(bool lo
 
 juce::ValueTree Y2KmeterAudioProcessorEditor::FloatingModuleWindow::saveModuleSpecificState() const
 {
-    return module_.saveModuleSpecificState();
+    return module_.savePersistentState();
 }
 
 void Y2KmeterAudioProcessorEditor::syncFloatingWindowStatesToWorkspace()
@@ -2965,7 +2968,7 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     persistBounds = {};
                 workspace->addFloatingState (c->getModuleId(), c->getModuleType(),
                                              c->getBounds(), persistBounds,
-                                             c->saveModuleSpecificState(),
+                                             c->savePersistentState(),
                                              c->isManuallyDetached());
             }
         }
@@ -2996,12 +2999,12 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                 if (panel->usesCustomFramelessChrome() && state.moduleState.isValid())
                 {
                     panel->setBounds (state.bounds);
-                    panel->restoreModuleSpecificState (state.moduleState);
+                    panel->restorePersistentState (state.moduleState);
                 }
                 else
                 {
                     if (state.moduleState.isValid())
-                        panel->restoreModuleSpecificState (state.moduleState);
+                        panel->restorePersistentState (state.moduleState);
                     panel->setBounds (state.bounds);
                 }
                 auto* raw = panel.get();
@@ -4527,10 +4530,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (onLoadSettingsRequested) onLoadSettingsRequested (src);
     };
 
-    // 4.05b2) Steam Workshop 入口（仅 Steam Standalone 显示按钮，非 Steam / VST3 完全隐藏）
+    // 4.05b2) Steam Workshop 入口（仅 Steam Standalone 可见，非 Steam / VST3 完全隐藏）
+    //   · onWorkshopClicked        → 预设下拉「从创意工坊下载预设」（Explore 发现工坊页）
+    //   · onWorkshopPublishClicked → 预设下拉「分享到创意工坊」（+ Publish 发布页，整套方案）
+    //   · onPaletteWorkshopClicked → 调色板底部「创意工坊」按钮（+ Publish 发布页，纯配色）
     workspace->onWorkshopClicked = [this]()
     {
         openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
+    };
+    workspace->onWorkshopPublishClicked = [this]()
+    {
+        openWorkshopWindow (3 /*Publish*/, 0 /*Full Setup*/);
     };
     workspace->onPaletteWorkshopClicked = [this]()
     {

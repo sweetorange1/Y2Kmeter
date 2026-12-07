@@ -439,6 +439,8 @@ juce::ValueTree OscilloscopeModule::saveModuleSpecificState() const
     s.setProperty("fillWave",      fillWave, nullptr);
     s.setProperty("showGrid",      showGrid, nullptr);
     s.setProperty("scatterGainDb", (double) scatterGainDb, nullptr);
+    s.setProperty("holdSlowdown",  (double) holdSlowdown, nullptr);
+    s.setProperty("holdFreeze",    holdFreeze, nullptr);
     return s;
 }
 
@@ -508,6 +510,8 @@ void OscilloscopeModule::restoreModuleSpecificState(const juce::ValueTree& state
     if (state.hasProperty ("fillWave"))      fillWave      = (bool) state.getProperty ("fillWave");
     if (state.hasProperty ("showGrid"))      showGrid      = (bool) state.getProperty ("showGrid");
     if (state.hasProperty ("scatterGainDb")) scatterGainDb = juce::jlimit (-12.0f, 18.0f, (float) (double) state.getProperty ("scatterGainDb"));
+    if (state.hasProperty ("holdSlowdown"))  holdSlowdown  = juce::jlimit (kMinHoldSlowdown, kMaxHoldSlowdown, (float) (double) state.getProperty ("holdSlowdown"));
+    if (state.hasProperty ("holdFreeze"))    holdFreeze    = (bool) state.getProperty ("holdFreeze");
 
     if (! autoGain)
     {
@@ -622,6 +626,35 @@ void OscilloscopeModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::slider ("crossHigh", "Mid / high split", 500.0, 10000.0, 100.0, " Hz",
         "Frequencies above this crossover belong to the High band.", 2000.0)
         .in ("Colour").when ([this] { return xyBandActive(); }));
+
+    out.push_back (ParamDef::slider ("holdSlowdown", "Slowdown",
+        (double) kMinHoldSlowdown, (double) kHoldFreezeSliderValue, 1.0, "x",
+        "How much time slows down while holding the canvas (1x = live, 50x = classic slow-mo, far right = complete freeze).",
+        35.0)
+        .in ("Interact")
+        .format (
+            [] (double v) -> juce::String
+            {
+                if (v >= (double) kHoldFreezeSliderValue - 0.5)
+                    return y2k::tr ("Freeze");
+                return juce::String (juce::roundToInt (v)) + "x";
+            },
+            [] (const juce::String& text) -> double
+            {
+                const auto t = text.trim().toLowerCase();
+                if (t == "freeze" || t == "still" || t == "inf" || t == "0"
+                    || t == y2k::tr ("Freeze").trim().toLowerCase()
+                    || t == juce::String::fromUTF8 ("\xe9\x9d\x99\xe6\xad\xa2")
+                    || t == juce::String::fromUTF8 ("\xe5\xae\x8c\xe5\x85\xa8\xe9\x9d\x99\xe6\xad\xa2"))
+                    return (double) kHoldFreezeSliderValue;
+                const double parsed = t.trimCharactersAtEnd ("xX").getDoubleValue();
+                if (parsed <= 0.0)
+                    return (double) kHoldFreezeSliderValue;
+                return juce::jlimit ((double) kMinHoldSlowdown, (double) kMaxHoldSlowdown, parsed);
+            }));
+    out.push_back (ParamDef::toggle ("holdFreeze", "Complete freeze",
+        "ON: holding the canvas completely freezes the waveform or scatter display until released.")
+        .in ("Interact"));
 }
 
 double OscilloscopeModule::getParamValue (const juce::String& id) const
@@ -649,6 +682,8 @@ double OscilloscopeModule::getParamValue (const juce::String& id) const
     if (id == "showRings")      return showRings ? 1.0 : 0.0;
     if (id == "dotSize")        return (double) dotSize;
     if (id == "fadeSpeed")      return (double) fadeSpeed;
+    if (id == "holdSlowdown")   return holdFreeze ? (double) kHoldFreezeSliderValue : (double) holdSlowdown;
+    if (id == "holdFreeze")     return holdFreeze ? 1.0 : 0.0;
     return 0.0;
 }
 
@@ -763,6 +798,22 @@ void OscilloscopeModule::setParamValue (const juce::String& id, double v)
     else if (id == "showRings")   showRings = v >= 0.5;
     else if (id == "dotSize")     dotSize   = juce::jlimit (1.0f, 6.0f, (float) v);
     else if (id == "fadeSpeed")   fadeSpeed = juce::jlimit (0.2f, 4.0f, (float) v);
+    else if (id == "holdSlowdown")
+    {
+        if (v >= (double) kHoldFreezeSliderValue - 0.5)
+        {
+            holdFreeze = true;
+        }
+        else
+        {
+            holdFreeze   = false;
+            holdSlowdown = juce::jlimit (kMinHoldSlowdown, kMaxHoldSlowdown, (float) v);
+        }
+    }
+    else if (id == "holdFreeze")
+    {
+        holdFreeze = (v >= 0.5);
+    }
     else return;
 
     invalidateDynamicLayer();
@@ -826,13 +877,20 @@ void OscilloscopeModule::setPitchCycle (PitchCycle c)
 // ----------------------------------------------------------
 // 按住慢放（参照 SpectrumModule 的子弹时间，状态机见 HoldSlowMo）
 // ----------------------------------------------------------
+void OscilloscopeModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled && (hold.active || holdPendingStart))
+        endHold();
+}
+
 void OscilloscopeModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
-    // 只在"左键按在画布内部（避开边缘缩放热区）"时进入慢放；抽屉是子组件，
+    // 只在"左键按在画布内部（避开边缘缩放热区）"且模块互动未关闭时进入慢放；抽屉是子组件，
     //   点击它不会走到这里。
-    if (e.mods.isLeftButtonDown()
+    if (isToyInteractionEnabled()
+        && e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).reduced (6).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {
@@ -924,12 +982,32 @@ void OscilloscopeModule::refreshWaveformTrace()
     ++waveTraceGen;
 }
 
+void OscilloscopeModule::setHoldActiveForTest (bool active)
+{
+    if (active)
+    {
+        hold.press();
+        holdPendingStart = true;
+        invalidateDynamicLayer();
+        buildGlSnapshot();
+    }
+    else if (hold.active || holdPendingStart)
+    {
+        endHold();
+    }
+}
+
 // ----------------------------------------------------------
 // onFrame：Hub 分发器回调
 // ----------------------------------------------------------
 void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (! isShowing() || ! isVisuallyActiveInWorkspace()) return;
+    processFrameSnapshot (frame);
+}
+
+void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& frame)
+{
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
     const int    n  = (int) frame.oscL.size();
@@ -957,56 +1035,65 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         lastIngestedOscTotal = total;
     }
 
+    bool holdFrameCapturedThisTick = false;
     if (hold.active)
     {
-        // ---- 慢放：从长历史里按"被拉长 50 倍的时间"推进读指针 ----
-        if (holdPendingStart || ! history.isRecording())
-            beginHold (frame);
-        else
-            history.feed (frame);
-
-        holdPlayPos += (double) hold.dilate (frame.dtSec) * fs;
-        const double hi = (double) history.totalWritten();
-        const double lo = (double) history.oldestReadable() + (double) n;
-        holdPlayPos = juce::jlimit (lo < hi ? lo : hi, hi, holdPlayPos);
-
-        // 同步推进慢放专用的 holdSync（保留精确分数样本末尾位置，实现 50x 慢放零抖动平移/演进）
-        if (holdSync != nullptr)
+        const bool startingHold = (holdPendingStart || ! history.isRecording());
+        if (startingHold)
         {
-            holdSync->prepare (fs);
-            holdSync->setTriggerChannel (waveChannel);
-
-            const std::uint64_t targetSample = std::min<std::uint64_t> (
-                (std::uint64_t) std::ceil (holdPlayPos), history.totalWritten());
-
-            if (targetSample > holdSyncCursor)
-            {
-                const std::uint64_t diff = targetSample - holdSyncCursor;
-                const int feedN = (int) std::min<std::uint64_t> (
-                    diff, (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
-                readBufL.resize ((size_t) feedN);
-                readBufR.resize ((size_t) feedN);
-                history.read (targetSample, feedN, readBufL.data(), readBufR.data());
-                holdSync->pushStereo (readBufL.data(), readBufR.data(), feedN, false);
-                holdSyncCursor = targetSample;
-            }
-
-            if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
-                holdSync->updateNow();
-
-            const double fracBehind = std::max (0.0, (double) holdSyncCursor - holdPlayPos);
-            holdEndExact = std::max (0.0, (double) holdSync->totalSamples() - fracBehind);
+            beginHold (frame);
+            holdFrameCapturedThisTick = true;
+        }
+        else if (! holdFreeze)
+        {
+            // ---- 慢放：从长历史里按"被拉长 holdSlowdown 倍的时间"推进读指针 ----
+            history.feed (frame);
+            holdPlayPos += (double) hold.dilate (frame.dtSec, holdSlowdown) * fs;
+            const double hi = (double) history.totalWritten();
+            const double lo = (double) history.oldestReadable() + (double) n;
+            holdPlayPos = juce::jlimit (lo < hi ? lo : hi, hi, holdPlayPos);
         }
 
-        readBufL.resize ((size_t) n);
-        readBufR.resize ((size_t) n);
-        history.read ((std::uint64_t) holdPlayPos, n, readBufL.data(), readBufR.data());
+        if (startingHold || ! holdFreeze)
+        {
+            // 同步推进慢放专用的 holdSync（保留精确分数样本末尾位置，实现任意倍率慢放零抖动平移/演进）
+            if (holdSync != nullptr)
+            {
+                holdSync->prepare (fs);
+                holdSync->setTriggerChannel (waveChannel);
 
-        snapshotL.resize (n);
-        snapshotR.resize (n);
-        std::memcpy (snapshotL.getRawDataPointer(), readBufL.data(), (size_t) n * sizeof (float));
-        std::memcpy (snapshotR.getRawDataPointer(), readBufR.data(), (size_t) n * sizeof (float));
-        snapshotBaseIndex = (juce::int64) (std::uint64_t) holdPlayPos - (juce::int64) n;
+                const std::uint64_t targetSample = std::min<std::uint64_t> (
+                    (std::uint64_t) std::ceil (holdPlayPos), history.totalWritten());
+
+                if (targetSample > holdSyncCursor)
+                {
+                    const std::uint64_t diff = targetSample - holdSyncCursor;
+                    const int feedN = (int) std::min<std::uint64_t> (
+                        diff, (std::uint64_t) y2k::osc::OscilloscopeSync::kRawRingSize);
+                    readBufL.resize ((size_t) feedN);
+                    readBufR.resize ((size_t) feedN);
+                    history.read (targetSample, feedN, readBufL.data(), readBufR.data());
+                    holdSync->pushStereo (readBufL.data(), readBufR.data(), feedN, false);
+                    holdSyncCursor = targetSample;
+                }
+
+                if (displayMode == DisplayMode::waveform && waveSyncMode == WaveSyncMode::pitch)
+                    holdSync->updateNow();
+
+                const double fracBehind = std::max (0.0, (double) holdSyncCursor - holdPlayPos);
+                holdEndExact = std::max (0.0, (double) holdSync->totalSamples() - fracBehind);
+            }
+
+            readBufL.resize ((size_t) n);
+            readBufR.resize ((size_t) n);
+            history.read ((std::uint64_t) holdPlayPos, n, readBufL.data(), readBufR.data());
+
+            snapshotL.resize (n);
+            snapshotR.resize (n);
+            std::memcpy (snapshotL.getRawDataPointer(), readBufL.data(), (size_t) n * sizeof (float));
+            std::memcpy (snapshotR.getRawDataPointer(), readBufR.data(), (size_t) n * sizeof (float));
+            snapshotBaseIndex = (juce::int64) (std::uint64_t) holdPlayPos - (juce::int64) n;
+        }
     }
     else
     {
@@ -1018,7 +1105,9 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         snapshotBaseIndex = (juce::int64) frame.oscTotalSamples - (juce::int64) n;
     }
 
-    if (displayMode == DisplayMode::waveform)
+    const bool frozenHoldSteady = (hold.active && holdFreeze && ! holdFrameCapturedThisTick);
+
+    if (displayMode == DisplayMode::waveform && ! frozenHoldSteady)
         refreshWaveformTrace();
 
     // 方案 A：只有数据真正变化才标脏动态层，避免每帧无谓软件重绘
@@ -1032,7 +1121,7 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     //   · 每帧取样本最大欧氏距离 sqrt(L²+R²)，累积到 periodicMaxAccum
     //   · 每秒结算一次：gain = 1.0 / periodicMaxAccum → 峰值落在边界
     //   · 与上周期的 gain 差 <10% 则不缩放，避免频繁抖动
-    if (scatter && autoGain && n > 0)
+    if (scatter && autoGain && n > 0 && ! frozenHoldSteady)
     {
         float frameMax = 0.0f;
         const int nr = juce::jmin (snapshotL.size(), snapshotR.size());
@@ -1074,12 +1163,20 @@ void OscilloscopeModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 
     // 频段染色：把当前窗口的 L/R 滤成低 / 中 / 高三路（仅 X-Y / 李萨如 + 开启时才付费）
-    if (xyBandActive())
+    if (xyBandActive() && ! frozenHoldSteady)
         refreshBandSplit();
 
     // 散点残影：累计 dt，供 buildGlSnapshot 换算与帧率无关的衰减系数
+    //   · 完全静止时冻结残影（不衰减）；慢放时同步按 holdSlowdown 放慢残影衰减
     if (scatter)
-        trailDtAccumSec = juce::jmin (0.5f, trailDtAccumSec + frame.dtSec);
+    {
+        if (hold.active && holdFreeze)
+            trailDtAccumSec = 0.0f;
+        else if (hold.active)
+            trailDtAccumSec = juce::jmin (0.5f, trailDtAccumSec + hold.dilate (frame.dtSec, holdSlowdown));
+        else
+            trailDtAccumSec = juce::jmin (0.5f, trailDtAccumSec + frame.dtSec);
+    }
 
     // v2.9.3：同步生成 GL 直渲染快照（waveform / XY / Lissajous 三种模式）
     buildGlSnapshot();
@@ -1617,10 +1714,14 @@ void OscilloscopeModule::buildGlSnapshot()
     if (scatterMode)
     {
         // 散点：点云走持久残影通道（3 频段染色时每频段独占一层 FBO，颜色互不污染）
+        const bool freezeTrail = (hold.active && holdFreeze && ! trailNeedsClear);
         snap->trailFbo    = true;
         snap->trailLayers = layerCount;
-        snap->trailDecay  = std::pow (kTrailDecayPerFrame,
-                                      juce::jmax (0.0f, trailDtAccumSec) * 60.0f * fadeSpeed);
+        snap->trailFreeze = freezeTrail;
+        snap->trailDecay  = freezeTrail
+                                ? 1.0f
+                                : std::pow (kTrailDecayPerFrame,
+                                            juce::jmax (0.0f, trailDtAccumSec) * 60.0f * fadeSpeed);
         snap->trailClear  = trailNeedsClear;
         trailNeedsClear   = false;
         trailDtAccumSec   = 0.0f;

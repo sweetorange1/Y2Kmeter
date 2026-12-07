@@ -65,11 +65,21 @@ public:
     void mouseUp   (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool handleCtrlWheelResize (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    // Free continuous render scale range (50% - 300%)
+    static constexpr float kMinRenderScale = 0.50f;
+    static constexpr float kMaxRenderScale = 3.00f;
+    static constexpr float kWheelScaleStep = 0.05f;
 
     // Read-only / test inspection helpers
     const y2k::winamp::WinampDockLayout& getDockLayout() const noexcept { return dockLayout_; }
-    float getRenderScale() const noexcept;
-    int   getScalePresetIndex() const noexcept { return (int) scalePreset_; }
+    static float quantizeRenderScale (float raw) noexcept;
+    static float scaleForPresetIndex (int idx) noexcept;
+    static int   nearestScalePresetIndex (float scale) noexcept;
+    float getRenderScale() const noexcept { return renderScale_; }
+    void  setRenderScale (float nextScale, bool recordUndo = false, bool coalesceUndo = false);
+    int   getScalePresetIndex() const noexcept { return nearestScalePresetIndex (renderScale_); }
     void  setScalePresetIndex (int idx, bool recordUndo = false);
     static int computeDefaultScalePresetIndexForDisplay (juce::Rectangle<int> logicalTotalArea,
                                                          double displayScaleFactor) noexcept;
@@ -377,6 +387,24 @@ private:
     void uncloakHostAndDismissOverlay();
     void paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId deck, int padPx);
     void paintFullClusterForOverlay (juce::Graphics& g);
+    class ScaleSliderMenuItem;
+    struct WheelScaleTimer final : public juce::Timer
+    {
+        explicit WheelScaleTimer (WinampModule& o) noexcept : owner (o) {}
+        void timerCallback() override { owner.onWheelScaleTimerTick(); }
+        WinampModule& owner;
+    };
+
+    void applyRenderScale (float nextScale,
+                           bool recordUndo,
+                           bool coalesceUndo = false,
+                           const juce::Point<int>* zoomAnchorLocalPx = nullptr,
+                           bool keepFloatingOriginFixed = false);
+    void stepRenderScaleByWheel (const juce::MouseWheelDetails& wheel,
+                                 bool animateIfVisible = true);
+    void onWheelScaleTimerTick();
+    void flushWheelScaleGesture (bool commitUndo);
+    void cancelWheelScaleAnimation() noexcept;
     void applyScalePreset (ScalePreset nextPreset, bool recordUndo);
     void setDeckVisibleWithUndo (DeckId deck, bool visible);
     void toggleDeckShadeWithUndo (DeckId deck);
@@ -389,7 +417,8 @@ private:
     void scheduleAutoPlayOnLoad();
 
     void beginUndoGesture();
-    void commitInlineLayoutChange (const juce::String& actionLabel);
+    void commitInlineLayoutChange (const juce::String& actionLabel,
+                                   const juce::String& coalesceKey = {});
     void notifyUserStateChanged();
 
     // Classic .wsz bitmap skin painters (in deck-local Winamp logical coordinates)
@@ -469,8 +498,15 @@ private:
     bool        restoringState_   = false;
     bool        showRemaining_    = false;
     bool        skinMaskEnabled_  = true;
-    VisMode     visMode_          = VisMode::spectrum;
-    ScalePreset scalePreset_      = ScalePreset::x125;
+    VisMode     visMode_               = VisMode::spectrum;
+    float       renderScale_           = 1.25f;
+    float       wheelTargetScale_      = 1.25f;
+    float       wheelScaleGestureStart_= 1.25f;
+    float       wheelScaleRemainder_   = 0.0f;
+    juce::uint32 wheelScaleLastMs_     = 0;
+    bool        wheelScaleAnimating_   = false;
+    bool        wheelScaleGestureActive_ = false;
+    WheelScaleTimer wheelScaleTimer_   { *this };
 
     // Transient interaction state
     InteractionMode interactionMode_ = InteractionMode::none;

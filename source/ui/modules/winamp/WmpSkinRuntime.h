@@ -123,6 +123,8 @@ private:
     juce::Point<float> computeElementAbsPos (const ViewInstance& v, int elemIdx) const noexcept;
     juce::Rectangle<float> computeElementAbsRect (const ViewInstance& v, int elemIdx) const noexcept;
     bool isPointOpaqueInElement (const ViewInstance& v, const ElementInstance& el, juce::Point<float> localPt) const;
+    bool shouldMaskTransparentViewEffects (const ViewInstance& v, int effElemIdx) const noexcept;
+    bool isPointInViewGraphicSubviews (const ViewInstance& v, juce::Point<float> viewLocalPt) const;
 
     // Rendering & text measurement helpers
     juce::Image resolveElementFrame (const ElementInstance& el,

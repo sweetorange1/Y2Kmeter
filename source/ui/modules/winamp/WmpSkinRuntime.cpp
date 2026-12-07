@@ -3307,6 +3307,12 @@ bool WmpSkinRuntime::isPointOpaqueInElement (const ViewInstance& v,
         return true;
     }
 
+    if (isEffectsOrVideoTag (el.tag) && shouldMaskTransparentViewEffects (v, el.index))
+    {
+        const juce::Point<float> viewLocalPt { (float) el.left + localPt.x, (float) el.top + localPt.y };
+        return isPointInViewGraphicSubviews (v, viewLocalPt);
+    }
+
     if (isSliderTag (el.tag) || isEffectsOrVideoTag (el.tag) || isPlaylistTag (el.tag))
         return true;
 
@@ -3346,6 +3352,75 @@ bool WmpSkinRuntime::isPointOpaqueInElement (const ViewInstance& v,
         }
     }
 
+    return false;
+}
+
+bool WmpSkinRuntime::shouldMaskTransparentViewEffects (const ViewInstance& v, int effElemIdx) const noexcept
+{
+    if (effElemIdx <= 0 || effElemIdx >= (int) v.elements.size())
+        return false;
+    const auto& el = v.elements[(size_t) effElemIdx];
+    if (! isEffectsOrVideoTag (el.tag) || el.parentIdx != 0 || el.zIndex >= 0 || el.clippingImage.isNotEmpty())
+        return false;
+    if (el.width <= 0.0 || el.height <= 0.0)
+        return false;
+
+    const auto& root = v.elements[0];
+    if (root.tag != "view" || root.backgroundImage.isNotEmpty()
+        || hasExplicitClipMask (root.clippingImage, root.clippingColor))
+        return false;
+
+    juce::Colour rootBgCol;
+    if (parseWmpColor (root.backgroundColor, rootBgCol))
+        return false;
+
+    // Require an overlapping behind-or-coplanar graphic <subview> (e.g. anemone.wmz blback.bmp z=-1,
+    // ExtremeSports.wms drawer_wmp.bmp z=-2) whose opaque pixels establish the window HRGN for the VIS hole.
+    const juce::Rectangle<double> effRect (el.left, el.top, el.width, el.height);
+    for (int ci : root.children)
+    {
+        if (ci == effElemIdx || ci <= 0 || ci >= (int) v.elements.size())
+            continue;
+        const auto& sib = v.elements[(size_t) ci];
+        if (sib.tag != "subview" || ! sib.visible || sib.alphaBlend <= 2.5 || sib.zIndex > el.zIndex)
+            continue;
+
+        juce::Colour sibBgCol;
+        const bool sibGraphic = sib.backgroundImage.isNotEmpty() || parseWmpColor (sib.backgroundColor, sibBgCol);
+        if (! sibGraphic)
+            continue;
+
+        const double sw = sib.width  > 0.0 ? sib.width  : root.width;
+        const double sh = sib.height > 0.0 ? sib.height : root.height;
+        const juce::Rectangle<double> sibRect (sib.left, sib.top, sw, sh);
+        if (sibRect.intersects (effRect))
+            return true;
+    }
+    return false;
+}
+
+bool WmpSkinRuntime::isPointInViewGraphicSubviews (const ViewInstance& v, juce::Point<float> viewLocalPt) const
+{
+    if (v.elements.empty())
+        return false;
+    const auto& root = v.elements[0];
+    for (int ci : root.children)
+    {
+        if (ci <= 0 || ci >= (int) v.elements.size())
+            continue;
+        const auto& sib = v.elements[(size_t) ci];
+        if (sib.tag != "subview" || ! sib.visible || sib.alphaBlend <= 2.5)
+            continue;
+        const juce::Point<float> sibLocal { viewLocalPt.x - (float) sib.left, viewLocalPt.y - (float) sib.top };
+        if (sibLocal.x < 0.0f || sibLocal.y < 0.0f)
+            continue;
+        if (sib.width > 0.0 && sibLocal.x >= (float) sib.width)
+            continue;
+        if (sib.height > 0.0 && sibLocal.y >= (float) sib.height)
+            continue;
+        if (isPointOpaqueInElement (v, sib, sibLocal))
+            return true;
+    }
     return false;
 }
 
@@ -4991,7 +5066,140 @@ void WmpSkinRuntime::paintElementTree (juce::Graphics& g,
     else if (isEffectsOrVideoTag (el.tag))
     {
         if (! dst.isEmpty())
-            paintEffectsCanvas (g, el, dst, alpha, visBars, visPeaks);
+        {
+            const auto r = dst.toNearestInt();
+            if (shouldMaskTransparentViewEffects (v, elemIdx)
+                && ! r.isEmpty() && r.getWidth() <= 2048 && r.getHeight() <= 2048)
+            {
+                // Per Microsoft WMP SDK (<VIEW backgroundColor="none"> SetWindowRgn semantics):
+                // windowless zIndex < 0 <effects> (e.g. anemone.wmz 240x190 visEffects over blback.bmp
+                // & behind background.bmp) cannot extend outside the view's graphic subview silhouette.
+                struct SiblingMaskLayer
+                {
+                    juce::Image img;
+                    std::unique_ptr<juce::Image::BitmapData> bd;
+                    float left = 0.0f, top = 0.0f, width = 0.0f, height = 0.0f;
+                    bool  tiled = false, resized = false, solidFill = false;
+                };
+
+                std::vector<SiblingMaskLayer> maskLayers;
+                const auto& root = v.elements[0];
+                const juce::Rectangle<float> effLogical ((float) el.left, (float) el.top,
+                                                         (float) el.width, (float) el.height);
+                for (int ci : root.children)
+                {
+                    if (ci == elemIdx || ci <= 0 || ci >= (int) v.elements.size())
+                        continue;
+                    const auto& sib = v.elements[(size_t) ci];
+                    if (sib.tag != "subview" || ! sib.visible || sib.alphaBlend <= 2.5)
+                        continue;
+
+                    SiblingMaskLayer layer;
+                    layer.left    = (float) sib.left;
+                    layer.top     = (float) sib.top;
+                    layer.tiled   = sib.backgroundTiled;
+                    layer.resized = sib.resizeBackgroundImage;
+
+                    const bool imgHasMask = sib.backgroundImage.isNotEmpty()
+                                         && hasEffectiveColorKeyOrClip (sib.transparencyColor,
+                                                                        sib.clippingImage, sib.clippingColor);
+                    juce::Colour sibBgCol;
+                    if (! imgHasMask && parseWmpColor (sib.backgroundColor, sibBgCol))
+                    {
+                        layer.solidFill = true;
+                        layer.width     = (float) (sib.width  > 0.0 ? sib.width  : root.width);
+                        layer.height    = (float) (sib.height > 0.0 ? sib.height : root.height);
+                        if (juce::Rectangle<float> (layer.left, layer.top, layer.width, layer.height).intersects (effLogical))
+                            maskLayers.push_back (std::move (layer));
+                        continue;
+                    }
+
+                    if (sib.backgroundImage.isNotEmpty())
+                    {
+                        auto im = resolveElementFrame (sib, sib.backgroundImage, sib.transparencyColor,
+                                                       sib.clippingImage, sib.clippingColor);
+                        if (im.isValid() && im.getWidth() > 0 && im.getHeight() > 0)
+                        {
+                            layer.width  = (float) (sib.width  > 0.0 ? sib.width  : (double) im.getWidth());
+                            layer.height = (float) (sib.height > 0.0 ? sib.height : (double) im.getHeight());
+                            if (juce::Rectangle<float> (layer.left, layer.top, layer.width, layer.height).intersects (effLogical))
+                            {
+                                layer.img = std::move (im);
+                                layer.bd  = std::make_unique<juce::Image::BitmapData> (layer.img, juce::Image::BitmapData::readOnly);
+                                maskLayers.push_back (std::move (layer));
+                            }
+                        }
+                    }
+                }
+
+                juce::Image buf (juce::Image::ARGB, r.getWidth(), r.getHeight(), true, juce::SoftwareImageType());
+                {
+                    juce::Graphics bg (buf);
+                    paintEffectsCanvas (bg, el, { 0.0f, 0.0f, (float) r.getWidth(), (float) r.getHeight() },
+                                        1.0f, visBars, visPeaks);
+                }
+
+                if (! maskLayers.empty())
+                {
+                    juce::Image::BitmapData dstBd (buf, juce::Image::BitmapData::readWrite);
+                    const float invSc = 1.0f / juce::jmax (0.05f, sc);
+                    for (int py = 0; py < r.getHeight(); ++py)
+                    {
+                        const float viewY = ((float) (r.getY() + py) + 0.5f) * invSc - parentAbsY;
+                        for (int px = 0; px < r.getWidth(); ++px)
+                        {
+                            if (dstBd.getPixelColour (px, py).getAlpha() == 0)
+                                continue;
+                            const float viewX = ((float) (r.getX() + px) + 0.5f) * invSc - parentAbsX;
+
+                            bool insideChassis = false;
+                            for (const auto& ml : maskLayers)
+                            {
+                                const float sx = viewX - ml.left;
+                                const float sy = viewY - ml.top;
+                                if (sx < 0.0f || sy < 0.0f || sx >= ml.width || sy >= ml.height)
+                                    continue;
+                                if (ml.solidFill)
+                                {
+                                    insideChassis = true;
+                                    break;
+                                }
+                                const int mw = ml.img.getWidth();
+                                const int mh = ml.img.getHeight();
+                                int mx = (int) std::floor (sx);
+                                int my = (int) std::floor (sy);
+                                if (ml.tiled)
+                                {
+                                    mx = ((mx % mw) + mw) % mw;
+                                    my = ((my % mh) + mh) % mh;
+                                }
+                                else if (ml.resized && ml.width > 0.0f && ml.height > 0.0f)
+                                {
+                                    mx = (int) std::floor (sx * (float) mw / ml.width);
+                                    my = (int) std::floor (sy * (float) mh / ml.height);
+                                }
+                                if (mx >= 0 && my >= 0 && mx < mw && my < mh
+                                    && ml.bd->getPixelColour (mx, my).getAlpha() > 16)
+                                {
+                                    insideChassis = true;
+                                    break;
+                                }
+                            }
+
+                            if (! insideChassis)
+                                dstBd.setPixelColour (px, py, juce::Colours::transparentBlack);
+                        }
+                    }
+                }
+
+                g.setOpacity (juce::jlimit (0.0f, 1.0f, alpha));
+                g.drawImageAt (buf, r.getX(), r.getY());
+            }
+            else
+            {
+                paintEffectsCanvas (g, el, dst, alpha, visBars, visPeaks);
+            }
+        }
     }
     // 7) <playlist> -> Embedded live WinampAudioEngine track list
     //    (Non-listbox playlists with all-non-negative ancestor chain paint in windowed Pass 2!)

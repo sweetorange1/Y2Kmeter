@@ -86,7 +86,20 @@ private:
 
     AudioRecorder& recorder;
 
-    juce::Slider     durationSlider;
+    struct CtrlWheelPassThroughSlider final : public juce::Slider
+    {
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            if (ModulePanel::isCtrlWheelModifierDown (e.mods))
+            {
+                juce::Component::mouseWheelMove (e, w);
+                return;
+            }
+            juce::Slider::mouseWheelMove (e, w);
+        }
+    };
+
+    CtrlWheelPassThroughSlider durationSlider;
     juce::TextButton saveButton;
 
     double       selectedSeconds = 10.0;

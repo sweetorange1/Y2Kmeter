@@ -4126,6 +4126,554 @@ namespace
             return expanded;
         }
     };
+    // ------------------------------------------------------
+    // 16) Transcriber（扒谱模块）：
+    //     A) HarmonicKeyWaveActor —— 钢琴键按下发射正弦波脉冲光带 + 音名/Hz 浮标 + 边缘回弹火花
+    //     B) HarmonicWheelPulseActor —— 十二音轮点击点亮五度圈和声三角共振星束
+    //     C) HarmonicTunerForkActor —— 调音器点击激起对称驻波音叉涟漪
+    // ------------------------------------------------------
+    struct HarmonicKeyWaveActor : public ToyActor
+    {
+        static constexpr int kMaxSparks = 14;
+
+        juce::Point<float>     origin;
+        juce::Rectangle<int>   canvas;
+        juce::Rectangle<float> inner;
+        juce::Colour           noteCol;
+        float                  freqHz = 440.0f;
+        juce::String           noteTag;
+        bool                   fromKey = true;
+
+        float                  headDist  = 0.0f;
+        float                  travelSpd = 320.0f;
+        float                  maxTravel = 240.0f;
+        float                  spatialK  = 0.14f;
+        float                  waveAmp   = 6.5f;
+        bool                   hitEdge   = false;
+
+        std::array<MicroSpark, kMaxSparks> sparks {};
+        int                    sparkCount = 0;
+
+        std::function<bool()>  isSlowMo;
+        float                  slowFade = 1.0f;
+
+        HarmonicKeyWaveActor (juce::Point<float> startPos,
+                              juce::Rectangle<int> rollCanvas,
+                              juce::Colour col,
+                              float freq,
+                              const juce::String& tag,
+                              bool triggeredFromKey,
+                              std::function<bool()> slowMoQuery)
+            : origin (startPos),
+              canvas (rollCanvas),
+              inner (rollCanvas.reduced (2).toFloat()),
+              noteCol (col),
+              freqHz (juce::jmax (20.0f, freq)),
+              noteTag (tag),
+              fromKey (triggeredFromKey),
+              isSlowMo (std::move (slowMoQuery))
+        {
+            ttl = fromKey ? 1.15f : 1.05f;
+            if (inner.getWidth() < 12.0f || inner.getHeight() < 10.0f)
+            {
+                alive = false;
+                return;
+            }
+
+            origin.x = clampFinite (origin.x, inner.getX(), inner.getRight(), inner.getX());
+            origin.y = clampFinite (origin.y, inner.getY() + 3.0f, inner.getBottom() - 3.0f, inner.getCentreY());
+
+            const float rightSpan = juce::jmax (16.0f, inner.getRight() - origin.x);
+            const float leftSpan  = juce::jmax (16.0f, origin.x - inner.getX());
+            maxTravel = fromKey ? rightSpan : juce::jmax (rightSpan, leftSpan);
+            travelSpd = juce::jlimit (210.0f, 540.0f, maxTravel * (fromKey ? 1.35f : 1.15f));
+
+            // 真实音高决定视觉正弦波的空间密度（低音宽波、高音细密高频波）
+            const float octAboveA1 = juce::jlimit (0.0f, 6.5f, std::log2 (freqHz / 55.0f));
+            const float cyclesPer100Px = 1.15f + octAboveA1 * 0.62f;
+            spatialK = kTwoPi * cyclesPer100Px / 100.0f;
+            waveAmp  = juce::jlimit (3.5f, 8.5f, inner.getHeight() * 0.055f);
+
+            auto& rng = juce::Random::getSystemRandom();
+            const int initSparks = fromKey ? 6 : 5;
+            for (int i = 0; i < initSparks && sparkCount < kMaxSparks; ++i)
+            {
+                auto& sp = sparks[(size_t) sparkCount++];
+                sp.x = origin.x;
+                sp.y = origin.y;
+                const float spd = 48.0f + rng.nextFloat() * 88.0f;
+                const float ang = fromKey
+                                      ? ((rng.nextFloat() - 0.5f) * 1.45f)
+                                      : (rng.nextFloat() * kTwoPi);
+                sp.vx = std::cos (ang) * spd;
+                sp.vy = std::sin (ang) * spd;
+                sp.life = 0.0f;
+                sp.maxLife = 0.24f + rng.nextFloat() * 0.18f;
+                sp.useAccent2 = ((i & 1) != 0);
+            }
+        }
+
+        void spawnEdgeBounceSparks (float ex, float ey, float nx)
+        {
+            auto& rng = juce::Random::getSystemRandom();
+            for (int k = 0; k < 5 && sparkCount < kMaxSparks; ++k)
+            {
+                auto& sp = sparks[(size_t) sparkCount++];
+                sp.x = ex;
+                sp.y = ey;
+                const float spd = 38.0f + rng.nextFloat() * 72.0f;
+                const float ang = (rng.nextFloat() - 0.5f) * 1.85f;
+                sp.vx = nx * (0.45f + 0.55f * std::abs (std::cos (ang))) * spd;
+                sp.vy = std::sin (ang) * spd;
+                sp.life = 0.0f;
+                sp.maxLife = 0.22f + rng.nextFloat() * 0.18f;
+                sp.useAccent2 = ((k & 1) != 0);
+            }
+        }
+
+        void step (float dt, ToyDirector& dir) override
+        {
+            const bool holding = (! fromKey) && (isSlowMo != nullptr) && isSlowMo();
+            const float targetFade = holding ? 0.24f : 1.0f;
+            slowFade += (targetFade - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
+
+            const float effDt = dt * (holding ? 0.10f : 1.0f);
+            age += effDt;
+
+            const float boost = 1.0f + 0.18f * juce::jlimit (0.0f, 1.0f, dir.audioEnergy());
+            headDist += travelSpd * boost * effDt;
+
+            if (! hitEdge && headDist >= maxTravel)
+            {
+                hitEdge = true;
+                if (fromKey)
+                    spawnEdgeBounceSparks (inner.getRight() - 1.5f, origin.y, -1.0f);
+            }
+
+            const float drag = std::exp (-effDt * 4.8f);
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife)
+                    continue;
+                sp.life += effDt;
+                sp.x += sp.vx * effDt;
+                sp.y += sp.vy * effDt;
+                sp.vx *= drag;
+                sp.vy *= drag;
+            }
+
+            if (age >= ttl)
+                alive = false;
+        }
+
+        void drawSineRibbon (juce::Graphics& g, float dirSign, float lifeAlpha, float phaseScroll) const
+        {
+            const float ribbonLen = juce::jlimit (42.0f, 165.0f, inner.getWidth() * 0.44f);
+            const float frontDist = headDist;
+            const float backDist  = juce::jmax (0.0f, frontDist - ribbonLen);
+            if (frontDist <= 2.0f || backDist >= maxTravel)
+                return;
+
+            const float clampedFront = juce::jmin (frontDist, maxTravel);
+            const float span = clampedFront - backDist;
+            if (span <= 2.0f)
+                return;
+
+            const int segs = juce::jlimit (14, 42, (int) (span * 0.34f));
+            juce::Path p;
+            float tipX = origin.x;
+            float tipY = origin.y;
+
+            for (int i = 0; i <= segs; ++i)
+            {
+                const float u = (float) i / (float) segs;
+                const float d = backDist + u * span;
+                const float x = juce::jlimit (inner.getX(), inner.getRight(), origin.x + dirSign * d);
+                const float env = std::sin (u * kPi);
+                const float wave = std::sin (d * spatialK - phaseScroll) * waveAmp * env * env;
+                const float y = juce::jlimit (inner.getY() + 1.0f, inner.getBottom() - 1.0f, origin.y + wave);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+                if (i == segs)
+                {
+                    tipX = x;
+                    tipY = y;
+                }
+            }
+
+            const float distFade = juce::jlimit (0.0f, 1.0f, 1.0f - (backDist / juce::jmax (1.0f, maxTravel)) * 0.85f);
+            const float a = lifeAlpha * distFade;
+            if (a <= 0.01f)
+                return;
+
+            g.setColour (noteCol.withAlpha (0.28f * a));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (noteCol.withAlpha (0.92f * a));
+            g.strokePath (p, juce::PathStrokeType (1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (PinkXP::hl.withAlpha (0.76f * a));
+            g.strokePath (p, juce::PathStrokeType (0.75f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            if (frontDist <= maxTravel + 8.0f)
+                drawGlowDot (g, tipX, tipY, noteCol, a * 0.95f, 4.2f, 1.6f);
+        }
+
+        void paint (juce::Graphics& g, ToyDirector&) override
+        {
+            if (! alive)
+                return;
+
+            const float t = juce::jlimit (0.0f, 1.0f, age / juce::jmax (0.01f, ttl));
+            const float lifeAlpha = (1.0f - t * t) * slowFade;
+            if (lifeAlpha <= 0.01f)
+                return;
+
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (canvas);
+
+            if (age < 0.42f)
+            {
+                const float rt = age / 0.42f;
+                const float ra = (1.0f - rt) * (1.0f - rt) * slowFade;
+                drawPulseRing (g, origin.x, origin.y, 3.0f + rt * 20.0f, noteCol, 0.85f * ra, 1.25f);
+                drawPulseRing (g, origin.x, origin.y, 1.5f + rt * 11.0f, PinkXP::hl, 0.72f * ra, 0.9f);
+            }
+
+            const float phaseScroll = age * 22.0f;
+            drawSineRibbon (g, +1.0f, lifeAlpha, phaseScroll);
+            if (! fromKey)
+                drawSineRibbon (g, -1.0f, lifeAlpha, phaseScroll);
+
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                const auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife)
+                    continue;
+                const float sf = 1.0f - sp.life / sp.maxLife;
+                const auto col = sp.useAccent2 ? PinkXP::hl : noteCol;
+                g.setColour (col.withAlpha (0.90f * sf * slowFade));
+                g.fillRect (sp.x - 1.0f, sp.y - 1.0f, 2.0f, 2.0f);
+            }
+
+            if (noteTag.isNotEmpty() && age < 0.85f)
+            {
+                const float nt = age / 0.85f;
+                const float na = (1.0f - nt * nt) * slowFade;
+                const float tx = juce::jlimit (inner.getX() + 4.0f,
+                                               juce::jmax (inner.getX() + 4.0f, inner.getRight() - 88.0f),
+                                               origin.x + (fromKey ? 10.0f : -36.0f));
+                const float ty = juce::jlimit (inner.getY() + 2.0f,
+                                               juce::jmax (inner.getY() + 2.0f, inner.getBottom() - 14.0f),
+                                               origin.y - 14.0f - nt * 10.0f);
+                const auto r = juce::Rectangle<int> (juce::roundToInt (tx), juce::roundToInt (ty), 86, 13);
+                g.setFont (PinkXP::getAxisFont (8.5f, juce::Font::bold));
+                g.setColour (PinkXP::content.withAlpha (0.72f * na));
+                g.drawText (noteTag, r.translated (1, 1), juce::Justification::centredLeft, false);
+                g.setColour (noteCol.interpolatedWith (PinkXP::hl, 0.35f).withAlpha (0.96f * na));
+                g.drawText (noteTag, r, juce::Justification::centredLeft, false);
+            }
+        }
+
+        juce::Rectangle<float> getBounds() const override
+        {
+            if (! alive)
+                return {};
+            BoundsAccum acc;
+            acc.includePoint (origin.x, origin.y, 26.0f);
+            const float rightX = juce::jmin (inner.getRight(), origin.x + headDist + 8.0f);
+            acc.includeRect (origin.x, origin.y - waveAmp - 22.0f,
+                             juce::jmax (rightX, origin.x + 98.0f), origin.y + waveAmp + 10.0f, 10.0f);
+            if (! fromKey)
+            {
+                const float leftX = juce::jmax (inner.getX(), origin.x - headDist - 8.0f);
+                acc.includeRect (leftX, origin.y - waveAmp - 10.0f, origin.x, origin.y + waveAmp + 10.0f, 10.0f);
+            }
+            for (int i = 0; i < sparkCount; ++i)
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                    acc.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 4.0f);
+            return acc.finish (canvas, 6.0f);
+        }
+    };
+
+    struct HarmonicWheelPulseActor : public ToyActor
+    {
+        static constexpr int kMaxSparks = 10;
+
+        juce::Rectangle<int>  canvas;
+        juce::Point<float>    center;
+        float                 radius = 40.0f;
+        int                   spokeIdx = 0;
+        juce::Colour          noteCol;
+        std::array<MicroSpark, kMaxSparks> sparks {};
+        int                   sparkCount = 0;
+        std::function<bool()> isSlowMo;
+        float                 slowFade = 1.0f;
+
+        HarmonicWheelPulseActor (juce::Rectangle<int> wheelCanvas,
+                                 juce::Point<float> clickPos,
+                                 int pitchClass,
+                                 juce::Colour col,
+                                 std::function<bool()> slowMoQuery)
+            : canvas (wheelCanvas),
+              center (wheelCanvas.toFloat().getCentre()),
+              radius (juce::jmax (14.0f, juce::jmin ((float) wheelCanvas.getWidth(), (float) wheelCanvas.getHeight()) * 0.36f)),
+              noteCol (col),
+              isSlowMo (std::move (slowMoQuery))
+        {
+            ttl = 1.10f;
+            if (wheelCanvas.getWidth() < 24 || wheelCanvas.getHeight() < 24)
+            {
+                alive = false;
+                return;
+            }
+
+            static constexpr int kFifths[12] = { 0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5 };
+            const int pc = ((pitchClass % 12) + 12) % 12;
+            for (int i = 0; i < 12; ++i)
+                if (kFifths[i] == pc) { spokeIdx = i; break; }
+
+            auto& rng = juce::Random::getSystemRandom();
+            for (int i = 0; i < 8 && sparkCount < kMaxSparks; ++i)
+            {
+                auto& sp = sparks[(size_t) sparkCount++];
+                sp.x = clickPos.x;
+                sp.y = clickPos.y;
+                const float ang = rng.nextFloat() * kTwoPi;
+                const float spd = 34.0f + rng.nextFloat() * 68.0f;
+                sp.vx = std::cos (ang) * spd;
+                sp.vy = std::sin (ang) * spd;
+                sp.life = 0.0f;
+                sp.maxLife = 0.25f + rng.nextFloat() * 0.22f;
+                sp.useAccent2 = ((i & 1) != 0);
+            }
+        }
+
+        juce::Point<float> spokePoint (int idx, float rScale = 1.0f) const noexcept
+        {
+            const int m = ((idx % 12) + 12) % 12;
+            const float a = -kPi * 0.5f + (float) m * (kTwoPi / 12.0f);
+            return { center.x + std::cos (a) * radius * rScale,
+                     center.y + std::sin (a) * radius * rScale };
+        }
+
+        void step (float dt, ToyDirector&) override
+        {
+            const bool holding = (isSlowMo != nullptr) && isSlowMo();
+            slowFade += ((holding ? 0.25f : 1.0f) - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
+            const float effDt = dt * (holding ? 0.12f : 1.0f);
+            age += effDt;
+
+            const float drag = std::exp (-effDt * 4.2f);
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                sp.life += effDt;
+                sp.x += sp.vx * effDt;
+                sp.y += sp.vy * effDt;
+                sp.vx *= drag;
+                sp.vy *= drag;
+            }
+            if (age >= ttl)
+                alive = false;
+        }
+
+        void paint (juce::Graphics& g, ToyDirector&) override
+        {
+            if (! alive)
+                return;
+            const float t = juce::jlimit (0.0f, 1.0f, age / juce::jmax (0.01f, ttl));
+            const float a = (1.0f - t * t) * slowFade;
+            if (a <= 0.01f)
+                return;
+
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (canvas);
+
+            const auto pRoot  = spokePoint (spokeIdx, 0.96f);
+            const auto pFifth = spokePoint (spokeIdx + 1, 0.96f);
+            const auto pThird = spokePoint (spokeIdx + 4, 0.96f);
+
+            const float expand = juce::jlimit (0.0f, 1.0f, age / 0.16f);
+            const auto beamEnd = center + (pRoot - center) * expand;
+            g.setColour (noteCol.withAlpha (0.85f * a));
+            g.drawLine (center.x, center.y, beamEnd.x, beamEnd.y, 1.6f);
+            g.setColour (PinkXP::hl.withAlpha (0.70f * a));
+            g.drawLine (center.x, center.y, beamEnd.x, beamEnd.y, 0.8f);
+
+            const auto c1 = PinkXP::accent2.withAlpha (0.68f * a * expand);
+            g.setColour (c1);
+            g.drawLine (pRoot.x, pRoot.y, pFifth.x, pFifth.y, 1.15f);
+            g.drawLine (pFifth.x, pFifth.y, pThird.x, pThird.y, 1.05f);
+            g.drawLine (pThird.x, pThird.y, pRoot.x, pRoot.y, 1.15f);
+
+            drawPulseRing (g, center.x, center.y, radius * (0.22f + t * 0.95f), noteCol, 0.65f * a, 1.1f);
+            drawGlowDot (g, pRoot.x, pRoot.y, noteCol, a, 4.4f, 1.8f);
+            drawGlowDot (g, pFifth.x, pFifth.y, PinkXP::accent2, a * 0.80f, 3.2f, 1.2f);
+            drawGlowDot (g, pThird.x, pThird.y, PinkXP::accent2, a * 0.80f, 3.2f, 1.2f);
+
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                const auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                const float sf = 1.0f - sp.life / sp.maxLife;
+                g.setColour ((sp.useAccent2 ? PinkXP::hl : noteCol).withAlpha (0.88f * sf * slowFade));
+                g.fillRect (sp.x - 1.0f, sp.y - 1.0f, 2.0f, 2.0f);
+            }
+        }
+
+        juce::Rectangle<float> getBounds() const override
+        {
+            if (! alive)
+                return {};
+            BoundsAccum acc;
+            acc.includePoint (center.x, center.y, radius * 1.22f + 6.0f);
+            for (int i = 0; i < sparkCount; ++i)
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                    acc.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 4.0f);
+            return acc.finish (canvas, 6.0f);
+        }
+    };
+
+    struct HarmonicTunerForkActor : public ToyActor
+    {
+        static constexpr int kMaxSparks = 8;
+
+        juce::Rectangle<int>  canvas;
+        juce::Point<float>    origin;
+        juce::Colour          accentCol;
+        std::array<MicroSpark, kMaxSparks> sparks {};
+        int                   sparkCount = 0;
+        std::function<bool()> isSlowMo;
+        float                 slowFade = 1.0f;
+
+        HarmonicTunerForkActor (juce::Rectangle<int> tunerCanvas,
+                                juce::Point<float> clickPos,
+                                juce::Colour col,
+                                std::function<bool()> slowMoQuery)
+            : canvas (tunerCanvas),
+              origin (clickPos),
+              accentCol (col),
+              isSlowMo (std::move (slowMoQuery))
+        {
+            ttl = 0.95f;
+            if (tunerCanvas.getWidth() < 20 || tunerCanvas.getHeight() < 16)
+            {
+                alive = false;
+                return;
+            }
+            const auto inner = tunerCanvas.reduced (4).toFloat();
+            origin.x = clampFinite (origin.x, inner.getX(), inner.getRight(), inner.getCentreX());
+            origin.y = clampFinite (origin.y, inner.getY(), inner.getBottom(), inner.getCentreY());
+
+            auto& rng = juce::Random::getSystemRandom();
+            for (int i = 0; i < 6 && sparkCount < kMaxSparks; ++i)
+            {
+                auto& sp = sparks[(size_t) sparkCount++];
+                sp.x = origin.x;
+                sp.y = origin.y;
+                const float ang = rng.nextFloat() * kTwoPi;
+                const float spd = 30.0f + rng.nextFloat() * 58.0f;
+                sp.vx = std::cos (ang) * spd;
+                sp.vy = std::sin (ang) * spd;
+                sp.life = 0.0f;
+                sp.maxLife = 0.22f + rng.nextFloat() * 0.20f;
+                sp.useAccent2 = ((i & 1) != 0);
+            }
+        }
+
+        void step (float dt, ToyDirector&) override
+        {
+            const bool holding = (isSlowMo != nullptr) && isSlowMo();
+            slowFade += ((holding ? 0.25f : 1.0f) - slowFade) * juce::jlimit (0.0f, 1.0f, dt * 14.0f);
+            const float effDt = dt * (holding ? 0.12f : 1.0f);
+            age += effDt;
+
+            const float drag = std::exp (-effDt * 4.5f);
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                sp.life += effDt;
+                sp.x += sp.vx * effDt;
+                sp.y += sp.vy * effDt;
+                sp.vx *= drag;
+                sp.vy *= drag;
+            }
+            if (age >= ttl)
+                alive = false;
+        }
+
+        void paint (juce::Graphics& g, ToyDirector&) override
+        {
+            if (! alive)
+                return;
+            const float t = juce::jlimit (0.0f, 1.0f, age / juce::jmax (0.01f, ttl));
+            const float a = (1.0f - t * t) * slowFade;
+            if (a <= 0.01f)
+                return;
+
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (canvas);
+
+            const auto inner = canvas.reduced (5).toFloat();
+            const float halfSpan = juce::jmin (inner.getWidth() * 0.45f, 16.0f + t * inner.getWidth() * 0.55f);
+            const float amp = juce::jlimit (3.0f, 9.0f, inner.getHeight() * 0.14f) * (1.0f - t);
+            const float vib = std::cos (age * 36.0f);
+
+            juce::Path upper, lower;
+            constexpr int kSegs = 28;
+            for (int i = 0; i <= kSegs; ++i)
+            {
+                const float u = (float) i / (float) kSegs;
+                const float x = origin.x + (u * 2.0f - 1.0f) * halfSpan;
+                const float env = std::sin (u * kPi);
+                const float dy  = std::sin (u * kTwoPi * 1.5f) * amp * env * vib;
+                if (i == 0)
+                {
+                    upper.startNewSubPath (x, origin.y + dy);
+                    lower.startNewSubPath (x, origin.y - dy);
+                }
+                else
+                {
+                    upper.lineTo (x, origin.y + dy);
+                    lower.lineTo (x, origin.y - dy);
+                }
+            }
+
+            g.setColour (accentCol.withAlpha (0.85f * a));
+            g.strokePath (upper, juce::PathStrokeType (1.35f));
+            g.setColour (PinkXP::hl.withAlpha (0.72f * a));
+            g.strokePath (lower, juce::PathStrokeType (1.0f));
+
+            drawPulseRing (g, origin.x, origin.y, 4.0f + t * 24.0f, accentCol, 0.72f * a, 1.15f);
+            drawGlowDot (g, origin.x, origin.y, accentCol, a, 3.8f, 1.5f);
+
+            for (int i = 0; i < sparkCount; ++i)
+            {
+                const auto& sp = sparks[(size_t) i];
+                if (sp.life >= sp.maxLife) continue;
+                const float sf = 1.0f - sp.life / sp.maxLife;
+                g.setColour ((sp.useAccent2 ? PinkXP::hl : accentCol).withAlpha (0.85f * sf * slowFade));
+                g.fillRect (sp.x - 1.0f, sp.y - 1.0f, 2.0f, 2.0f);
+            }
+        }
+
+        juce::Rectangle<float> getBounds() const override
+        {
+            if (! alive)
+                return {};
+            BoundsAccum acc;
+            acc.includeRect (origin.x - canvas.getWidth() * 0.5f, origin.y - 28.0f,
+                             origin.x + canvas.getWidth() * 0.5f, origin.y + 28.0f, 6.0f);
+            for (int i = 0; i < sparkCount; ++i)
+                if (sparks[(size_t) i].life < sparks[(size_t) i].maxLife)
+                    acc.includePoint (sparks[(size_t) i].x, sparks[(size_t) i].y, 4.0f);
+            return acc.finish (canvas, 6.0f);
+        }
+    };
 }
 
 // ==========================================================
@@ -4284,6 +4832,34 @@ std::unique_ptr<ToyActor> makePolarRadarToyActor (juce::Point<float> clickPos,
                                                   std::function<bool()> isDragging)
 {
     return std::make_unique<PolarRadarToyActor> (clickPos, canvas, mode, symmetryCount, std::move (isDragging));
+}
+
+std::unique_ptr<ToyActor> makeHarmonicKeyWaveActor (juce::Point<float> origin,
+                                                    juce::Rectangle<int> rollCanvas,
+                                                    juce::Colour noteColour,
+                                                    float freqHz,
+                                                    const juce::String& noteTag,
+                                                    bool fromKey,
+                                                    std::function<bool()> isSlowMo)
+{
+    return std::make_unique<HarmonicKeyWaveActor> (origin, rollCanvas, noteColour, freqHz, noteTag, fromKey, std::move (isSlowMo));
+}
+
+std::unique_ptr<ToyActor> makeHarmonicWheelPulseActor (juce::Rectangle<int> wheelCanvas,
+                                                       juce::Point<float> clickPos,
+                                                       int pitchClass,
+                                                       juce::Colour noteColour,
+                                                       std::function<bool()> isSlowMo)
+{
+    return std::make_unique<HarmonicWheelPulseActor> (wheelCanvas, clickPos, pitchClass, noteColour, std::move (isSlowMo));
+}
+
+std::unique_ptr<ToyActor> makeHarmonicTunerForkActor (juce::Rectangle<int> tunerCanvas,
+                                                      juce::Point<float> clickPos,
+                                                      juce::Colour accentColour,
+                                                      std::function<bool()> isSlowMo)
+{
+    return std::make_unique<HarmonicTunerForkActor> (tunerCanvas, clickPos, accentColour, std::move (isSlowMo));
 }
 
 std::unique_ptr<ToyActor> makeReadoutBubble (juce::Point<float> at, const juce::String& text,

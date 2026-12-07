@@ -674,6 +674,8 @@ set(Y2KM_PLUGIN_SOURCES
   # v2.9.9 补充：录音机后端（pre-gain 原始输入 → 32-bit float WAV）
   source/analysis/AudioRecorder.h
   source/analysis/AudioRecorder.cpp
+  # 扒谱模块钢琴键纯正弦波发声核心（零 JUCE 依赖，无锁音频线程安全）
+  source/analysis/PianoSineSynth.h
 
   # === 实时 BPM / 调性分析（v3.1）===
   #   music/ 下除 MusicAnalysisEngine 外全部是纯 C++（不依赖 JUCE），
@@ -1813,6 +1815,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_workshop_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_workshop_test COMMAND Y2Kmeter_workshop_test)
+
+# 示波器按住慢放独立页签/完全静止 + 扒谱可弹奏钢琴键正弦波与 Toybox 自动化单测
+add_executable(Y2Kmeter_osc_harmonic_test tests/osc_harmonic_test.cpp)
+target_compile_features(Y2Kmeter_osc_harmonic_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_osc_harmonic_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_osc_harmonic_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_osc_harmonic_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_osc_harmonic_test COMMAND Y2Kmeter_osc_harmonic_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

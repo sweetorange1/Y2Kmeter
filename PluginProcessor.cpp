@@ -36,6 +36,7 @@ Y2KmeterAudioProcessor::Y2KmeterAudioProcessor()
     ),
       analyserHub(std::make_unique<AnalyserHub>())
 {
+    analyserHub->setStandalonePreviewMode (wrapperType == wrapperType_Standalone);
     // ================================================================
     // VST3 遥测 + 更新检查（进程级去重，避免 DAW 扫描期重复触发）
     //
@@ -359,7 +360,13 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int i = 0; i < totalOut; ++i)
             buffer.clear (i, 0, buffer.getNumSamples());
     }
-    // else（插件模式）：保留 buffer 内容不动，输入 = 输出，分析+透传。
+    else if (analyserHub != nullptr && analyserHub->hasActivePianoPreview())
+    {
+        // 插件模式：在完成 step 1 分析后再把扒谱钢琴键纯正弦波混入宿主监听输出，
+        // 既不污染仪表输入分析，也避免额外打开声卡与 DAW 独占 ASIO 冲突。
+        analyserHub->renderPianoPreviewAdd (buffer, getSampleRate());
+    }
+    // else（插件模式且无钢琴按键发声）：保留 buffer 内容不动，输入 = 输出，分析+透传。
 }
 
 // ---- 兼容旧接口 ----

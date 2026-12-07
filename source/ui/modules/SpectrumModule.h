@@ -137,6 +137,7 @@ public:
     float toyReadDbAtX (float x) const;
     bool toyHitTest (juce::Point<int> panelPos, ToyHit& out) const override;
     void toyPoke    (const ToyHit& hit, ToyContext& ctx) override;
+    void onToyInteractionEnabledChanged (bool enabled) override;
 
 protected:
     void layoutContent(juce::Rectangle<int> contentBounds) override;

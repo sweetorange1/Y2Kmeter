@@ -133,6 +133,7 @@ public:
     void mouseDrag        (const juce::MouseEvent& e) override;
     void mouseUp          (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void onToyInteractionEnabledChanged (bool enabled) override;
 
     // Persistence & control drawer
     juce::ValueTree saveModuleSpecificState() const override;

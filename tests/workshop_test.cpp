@@ -347,13 +347,15 @@ namespace
         // Install a mock backend to verify full dispatch & listener lifecycle
         static bool mockCalledBrowse  = false;
         static bool mockCalledPublish = false;
+        static y2k::steam::workshop::QueryRequest lastBrowseReq {};
         static y2k::steam::workshop::Backend mockBackend {};
         mockBackend.available = []() { return true; };
         mockBackend.getSubscribedItemIds = []() { return std::vector<y2k::steam::workshop::ItemId> { 123456ull }; };
-        mockBackend.queryBrowse = [] (const y2k::steam::workshop::QueryRequest&,
+        mockBackend.queryBrowse = [] (const y2k::steam::workshop::QueryRequest& req,
                                       std::function<void (y2k::steam::workshop::QueryResult)> cb)
         {
             mockCalledBrowse = true;
+            lastBrowseReq    = req;
             y2k::steam::workshop::QueryResult r;
             r.ok = true;
             r.totalMatching = 1;
@@ -386,6 +388,14 @@ namespace
             gotBrowse = r.ok && r.items.size() == 1 && r.items[0].id == 123456ull;
         });
         expect (mockCalledBrowse && gotBrowse, "mock queryBrowse dispatched");
+        expect (lastBrowseReq.sort == y2k::steam::workshop::QuerySort::newest
+                    && ! lastBrowseReq.bypassCache,
+                "default QueryRequest uses newest sort with bypassCache=false");
+
+        y2k::steam::workshop::QueryRequest freshReq;
+        freshReq.bypassCache = true;
+        y2k::steam::workshop::queryBrowse (freshReq, nullptr);
+        expect (lastBrowseReq.bypassCache, "bypassCache=true forwards cleanly to backend");
 
         bool gotPublish = false;
         y2k::steam::workshop::publishItem ({}, [&] (y2k::steam::workshop::PublishResult r)

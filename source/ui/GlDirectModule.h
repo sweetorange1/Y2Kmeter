@@ -93,6 +93,7 @@ public:
         int   trailSegStart = 0;            // segments 前缀（背景）画后缓冲
         int   trailLayers = 1;              // 残影层数 1..3：每层独立 FBO、独立衰减
         bool  trailClear = false;           // true = 本帧先把所有层清空（切模式 / 改参数）
+        bool  trailFreeze = false;          // true = 冻结既有残影 FBO（跳过衰减、清残与重绘点云，仅合成）
 
         juce::uint64 version = 0;
         std::vector<float> vertices;

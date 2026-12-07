@@ -332,6 +332,24 @@ std::unique_ptr<ToyActor> makePolarRadarToyActor (juce::Point<float> clickPos,
                                                   int symmetryCount,
                                                   std::function<bool()> isDragging = {});
 
+// Transcriber（扒谱模块）：钢琴键正弦波光带 / 十二音轮共振星束 / 调音器驻波音叉
+std::unique_ptr<ToyActor> makeHarmonicKeyWaveActor (juce::Point<float> origin,
+                                                    juce::Rectangle<int> rollCanvas,
+                                                    juce::Colour noteColour,
+                                                    float freqHz,
+                                                    const juce::String& noteTag,
+                                                    bool fromKey,
+                                                    std::function<bool()> isSlowMo = {});
+std::unique_ptr<ToyActor> makeHarmonicWheelPulseActor (juce::Rectangle<int> wheelCanvas,
+                                                       juce::Point<float> clickPos,
+                                                       int pitchClass,
+                                                       juce::Colour noteColour,
+                                                       std::function<bool()> isSlowMo = {});
+std::unique_ptr<ToyActor> makeHarmonicTunerForkActor (juce::Rectangle<int> tunerCanvas,
+                                                      juce::Point<float> clickPos,
+                                                      juce::Colour accentColour,
+                                                      std::function<bool()> isSlowMo = {});
+
 // ==========================================================
 // EmojiAtlas —— 系统 emoji 字体烘焙成软件图集（§5 / E.3.2）
 //   预烘焙在消息线程分帧完成；paint 只读，未就绪返回空图。

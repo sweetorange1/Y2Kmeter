@@ -2232,10 +2232,19 @@ void VisualStageModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
 // ==========================================================
 // Interactive Mouse Control (3D Orbit / Rose Warp / Gravity)
 // ==========================================================
+void VisualStageModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled)
+    {
+        draggingInteractive = false;
+        attractorStrength   = 0.0f;
+    }
+}
+
 void VisualStageModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
-    if (! e.mods.isLeftButtonDown())
+    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown())
         return;
     const auto canvas = canvasBounds();
     if (! canvas.contains (e.getPosition()))

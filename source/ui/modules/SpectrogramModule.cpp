@@ -1217,11 +1217,21 @@ void SpectrogramModule::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
+void SpectrogramModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled && hold.active)
+    {
+        hold.release();
+        repaint();
+    }
+}
+
 void SpectrogramModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
 
-    if (e.mods.isLeftButtonDown()
+    if (isToyInteractionEnabled()
+        && e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).reduced (6).contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {

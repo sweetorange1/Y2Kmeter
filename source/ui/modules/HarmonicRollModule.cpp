@@ -5,6 +5,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
+#include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -542,6 +543,7 @@ HarmonicRollModule::HarmonicRollModule (AnalyserHub& h)
 
 HarmonicRollModule::~HarmonicRollModule()
 {
+    releasePianoKey();
     hub.removeFrameListener (this);
     hub.release (AnalyserHub::Kind::Oscilloscope);
 }
@@ -802,9 +804,11 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
     }
 
     analysisTimerSec += dtSec;
-    if (analysisTimerSec >= 0.028f)
+    if (analysisTimerSec >= 0.025f)
     {
-        analysisTimerSec = 0.0f;
+        analysisTimerSec -= 0.025f;
+        if (analysisTimerSec > 0.025f)
+            analysisTimerSec = 0.0f;
 
         y2k::harmonic::AnalysisConfig cfg;
         cfg.sensitivity    = sensitivity;
@@ -815,15 +819,32 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
         lastResult = engine.analyse (cfg);
     }
 
-    const float atk = 1.0f - std::exp (-dtSec * 34.0f);
-    const float rel = 1.0f - std::exp (-dtSec * 12.0f);
+    // 带短暂 65ms 防抖保持的包络平滑：避免多音追踪在瞬态偶发掉 1 帧时把持续音符条撕出闪动暗缝
+    const float atk     = 1.0f - std::exp (-dtSec * 28.0f);
+    const float trackDn = 1.0f - std::exp (-dtSec * 9.5f);
+    const float holdRel = 1.0f - std::exp (-dtSec * 2.5f);
+    const float rel     = 1.0f - std::exp (-dtSec * 11.0f);
     for (int i = 0; i < kNumSemitones; ++i)
     {
         const float target = lastResult.noteEnergy[(size_t) i];
-        const float cur    = noteSmooth[(size_t) i];
-        noteSmooth[(size_t) i] = cur + (target - cur) * (target > cur ? atk : rel);
-        if (noteSmooth[(size_t) i] < 0.01f)
-            noteSmooth[(size_t) i] = 0.0f;
+        float       cur    = noteSmooth[(size_t) i];
+        if (target >= 0.14f)
+        {
+            noteHoldSec[(size_t) i] = 0.065f;
+            cur += (target - cur) * (target > cur ? atk : trackDn);
+        }
+        else if (noteHoldSec[(size_t) i] > 0.0f)
+        {
+            noteHoldSec[(size_t) i] = juce::jmax (0.0f, noteHoldSec[(size_t) i] - dtSec);
+            cur += (target - cur) * holdRel;
+        }
+        else
+        {
+            cur += (target - cur) * rel;
+        }
+        if (cur < 0.008f)
+            cur = 0.0f;
+        noteSmooth[(size_t) i] = cur;
     }
 
     const float cSmooth = 1.0f - std::exp (-dtSec * 16.0f);
@@ -909,7 +930,7 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
         const float colRate = juce::jlimit (10.0f, 160.0f, scrollSpeed * 0.45f);
         rollColAccum += dtSec * colRate;
         const int steps = juce::jmin (6, (int) std::floor (rollColAccum));
-        rollColAccum -= (float) steps;
+        rollColAccum = juce::jlimit (0.0f, 0.9999f, rollColAccum - (float) steps);
 
         for (int s = 0; s < steps; ++s)
         {
@@ -928,6 +949,33 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
             tunerValidHist[(size_t) tunerHistWrite] = tunerValid ? 1 : 0;
             tunerHistWrite = (tunerHistWrite + 1) % kTunerHistLen;
         }
+    }
+
+    // 钢琴键按下视觉反馈衰减（按住期间锁定 1.0，松手后平滑回落）
+    const float keyFlashDecay = std::exp (-dtSec * 5.2f);
+    for (int n = 0; n < kNumSemitones; ++n)
+    {
+        if (pressedKeyMidi == kMinMidi + n)
+        {
+            keyPressFlash[(size_t) n] = 1.0f;
+        }
+        else if (keyPressFlash[(size_t) n] > 0.0f)
+        {
+            keyPressFlash[(size_t) n] *= keyFlashDecay;
+            if (keyPressFlash[(size_t) n] < 0.01f)
+                keyPressFlash[(size_t) n] = 0.0f;
+        }
+    }
+
+    if (pressedKeyMidi >= kMinMidi)
+    {
+        keyBadgeAlpha = 1.0f;
+    }
+    else if (keyBadgeAlpha > 0.0f)
+    {
+        keyBadgeAlpha *= std::exp (-dtSec * 2.4f);
+        if (keyBadgeAlpha < 0.01f)
+            keyBadgeAlpha = 0.0f;
     }
 }
 
@@ -1020,110 +1068,286 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
         }
     }
 
-    // 2) Scrolling note ribbons (crafted per active skin)
-    const float colW = rollRect.getWidth() / (float) kHistoryCols;
-    const float gapY = (rowH > 4.0f) ? ((skin == CraftSkin::pixelXP) ? 1.0f : 0.6f) : 0.0f;
+    // 2) Scrolling note ribbons (sub-pixel continuous shift + zero-overlap run coalescing)
+    //    · 使用 rollColAccum * colW 做连续亚像素右移，并用 c=0 实时生长列无缝填补琴键接缝；
+    //    · 同音高连续列归并为共享精确浮点边界的水平条带，彻底消除旧版 floor/ceil + 0.45px
+    //      半透明重叠造成的 1x/2x/3x 过绘明暗闪动与 CRT 奇偶列频闪。
+    const auto  rollClip = rollRect.getIntersection (clip);
+    const float colW     = rollRect.getWidth() / (float) kHistoryCols;
+    const float subShift = juce::jlimit (0.0f, colW, rollColAccum * colW);
+    const float gapY     = (rowH > 4.0f) ? ((skin == CraftSkin::pixelXP) ? 1.0f : 0.6f) : 0.0f;
+    const float invRollW = 1.0f / juce::jmax (1.0f, rollRect.getWidth());
 
-    for (int colOffset = 0; colOffset < kHistoryCols; ++colOffset)
+    static constexpr float kVisMin  = 0.055f;
+    static constexpr float kVisFull = 0.140f;
+    static constexpr int   kTotalSlots = kHistoryCols + 1; // slot 0 = live tip, 1..kHistoryCols = ring history
+
+    auto xEdgeOf = [&] (int slot) noexcept -> float
     {
-        const int ringIdx = (rollWriteCol - 1 - colOffset + kHistoryCols) % kHistoryCols;
-        const uint8_t* colData = rollCols.data() + (size_t) ringIdx * kNumSemitones;
-        const float x0 = rollRect.getX() + (float) colOffset * colW;
-        const float xW = colW + 0.45f;
-        const float ageFade = 1.0f - 0.50f * ((float) colOffset / (float) kHistoryCols);
+        if (slot <= 0)
+            return rollRect.getX();
+        return rollRect.getX() + subShift + (float) (slot - 1) * colW;
+    };
 
+    auto ageFadeAtX = [&] (float x) noexcept -> float
+    {
+        const float u = juce::jlimit (0.0f, 1.0f, (x - rollRect.getX()) * invRollW);
+        return 1.0f - 0.50f * u;
+    };
+
+    auto visFadeOf = [] (float e) noexcept -> float
+    {
+        if (e <= kVisMin)  return 0.0f;
+        if (e >= kVisFull) return 1.0f;
+        return (e - kVisMin) / (kVisFull - kVisMin);
+    };
+
+    std::array<float, kHistoryCols + 1> rowEnergy {};
+
+    if (! rollClip.isEmpty())
+    {
         for (int i = 0; i < numVis; ++i)
         {
-            const int noteIdx = (loMidi - kMinMidi) + i;
-            const uint8_t raw = colData[noteIdx];
-            if (raw < 20)
+            const int midi    = loMidi + i;
+            const int noteIdx = midi - kMinMidi;
+
+            rowEnergy[0] = noteSmooth[(size_t) noteIdx];
+            bool anyActive = (rowEnergy[0] > kVisMin);
+            for (int c = 0; c < kHistoryCols; ++c)
+            {
+                const int ringIdx = (rollWriteCol - 1 - c + kHistoryCols) % kHistoryCols;
+                const float e = (float) rollCols[(size_t) ringIdx * kNumSemitones + (size_t) noteIdx] * (1.0f / 255.0f);
+                rowEnergy[(size_t) (c + 1)] = e;
+                if (e > kVisMin)
+                    anyActive = true;
+            }
+            if (! anyActive)
                 continue;
 
-            const float e = (float) raw / 255.0f;
             const float yBottom = rollRect.getBottom() - (float) i * rowH;
             const float yTop    = yBottom - rowH;
-            const auto col = noteColour (loMidi + i, e).withMultipliedAlpha (ageFade);
-
-            const float ry = yTop + gapY * 0.5f;
-            const float rh = juce::jmax (1.5f, rowH - gapY);
-
-            switch (skin)
+            float ry = yTop + gapY * 0.5f;
+            float rh = juce::jmax (1.5f, rowH - gapY);
+            if (skin == CraftSkin::pixelXP || skin == CraftSkin::crt)
             {
-                case CraftSkin::pixelXP:
+                ry = std::floor (ry);
+                rh = juce::jmax (1.5f, std::floor (rh));
+            }
+
+            auto colourAt = [&] (float e, float x) noexcept -> juce::Colour
+            {
+                return noteColour (midi, e).withMultipliedAlpha (ageFadeAtX (x) * visFadeOf (e));
+            };
+
+            int slot = 0;
+            while (slot < kTotalSlots)
+            {
+                if (rowEnergy[(size_t) slot] <= kVisMin)
                 {
-                    const float px = std::floor (x0);
-                    const float py = std::floor (ry);
-                    const float pw = juce::jmax (1.5f, std::ceil (xW));
-                    const float ph = juce::jmax (1.5f, std::floor (rh));
-                    if (! chromaKey && ph >= 3.0f)
-                        y2k::lab::appendClippedQuad (v, { px, py + ph, pw, 1.0f }, clip,
-                                                     PinkXP::dark.withAlpha (ageFade * 0.35f));
-                    y2k::lab::appendClippedQuad (v, { px, py, pw, ph }, clip, col);
-                    if (e > 0.36f && ph >= 3.0f)
-                        y2k::lab::appendClippedQuad (v, { px, py, pw, 1.0f }, clip,
-                                                     PinkXP::hl.withAlpha (ageFade * 0.58f));
-                    break;
+                    ++slot;
+                    continue;
                 }
-                case CraftSkin::chrome:
+
+                const int runStart = slot;
+                while (slot < kTotalSlots && rowEnergy[(size_t) slot] > kVisMin)
+                    ++slot;
+                const int runEnd = slot;
+
+                const float xRun0 = xEdgeOf (runStart);
+                const float xRun1 = xEdgeOf (runEnd);
+                const float wRun  = xRun1 - xRun0;
+                if (wRun <= 0.05f || xRun1 <= rollClip.getX() || xRun0 >= rollClip.getRight())
+                    continue;
+
+                // 1) 整段底影 / 外发光（按连续音符条一次性绘制，绝无逐列重叠闪缝）
+                if (! chromaKey)
                 {
-                    const auto hiC = col.interpolatedWith (PinkXP::hl, dark ? 0.52f : 0.40f);
-                    const auto loC = col.darker (0.28f);
-                    y2k::lab::appendClippedGradQuadV (v, { x0, ry, xW, rh }, clip, hiC, loC);
-                    if (rh >= 3.0f)
-                        y2k::lab::appendClippedQuad (v, { x0, ry, xW, 0.9f }, clip,
-                                                     PinkXP::hl.withAlpha (ageFade * 0.65f));
-                    break;
-                }
-                case CraftSkin::modern:
-                {
-                    y2k::lab::appendClippedQuad (v, { x0, ry, xW, rh }, clip, col);
-                    if (e > 0.55f && rh >= 3.0f)
-                        y2k::lab::appendClippedQuad (v, { x0, ry, xW, 1.0f }, clip,
-                                                     PinkXP::Craft::adaptiveNeonCore (col, 0.32f).withAlpha (ageFade * 0.72f));
-                    break;
-                }
-                case CraftSkin::glass:
-                {
-                    if (! chromaKey && e > 0.35f)
-                        y2k::lab::appendClippedQuad (v, { x0, ry - 0.8f, xW, rh + 1.6f }, clip,
-                                                     col.withMultipliedAlpha (dark ? 0.24f : 0.14f));
-                    y2k::lab::appendClippedQuad (v, { x0, ry, xW, rh }, clip, col.withMultipliedAlpha (0.80f));
-                    if (rh >= 2.6f)
-                        y2k::lab::appendClippedQuad (v, { x0, ry, xW, rh * 0.42f }, clip,
-                                                     juce::Colours::white.withAlpha (ageFade * (dark ? 0.30f : 0.42f)));
-                    break;
-                }
-                case CraftSkin::neon:
-                {
-                    if (! chromaKey)
-                        y2k::lab::appendClippedQuad (v, { x0, ry - 1.4f, xW, rh + 2.8f }, clip,
-                                                     col.withMultipliedAlpha (dark ? 0.26f : 0.16f));
-                    y2k::lab::appendClippedQuad (v, { x0, ry, xW, rh }, clip, col);
-                    if (e > 0.42f && rh >= 2.5f)
+                    if (skin == CraftSkin::pixelXP && rh >= 3.0f)
                     {
-                        const float ch = juce::jmax (1.0f, rh * 0.38f);
-                        y2k::lab::appendClippedQuad (v, { x0, ry + (rh - ch) * 0.5f, xW, ch }, clip,
-                                                     PinkXP::Craft::adaptiveNeonCore (col, 0.72f).withAlpha (ageFade * 0.94f));
+                        const auto shL = PinkXP::dark.withAlpha (ageFadeAtX (xRun0) * 0.35f * visFadeOf (rowEnergy[(size_t) runStart]));
+                        const auto shR = PinkXP::dark.withAlpha (ageFadeAtX (xRun1) * 0.35f * visFadeOf (rowEnergy[(size_t) (runEnd - 1)]));
+                        y2k::lab::appendClippedGradQuadH (v, { xRun0, ry + rh, wRun, 1.0f }, rollClip, shL, shR);
                     }
-                    break;
+                    else if (skin == CraftSkin::neon || skin == CraftSkin::crt)
+                    {
+                        const float padGlow = (skin == CraftSkin::neon) ? 1.4f : 0.8f;
+                        const float aMul    = (skin == CraftSkin::neon) ? (dark ? 0.26f : 0.16f)
+                                                                        : (dark ? 0.24f : 0.14f);
+                        int g0 = runStart;
+                        while (g0 < runEnd)
+                        {
+                            const float eBase = rowEnergy[(size_t) g0];
+                            int g1 = g0 + 1;
+                            while (g1 < runEnd && (g1 - g0) < 12 && std::abs (rowEnergy[(size_t) g1] - eBase) <= 0.08f)
+                                ++g1;
+                            const float gx0 = xEdgeOf (g0);
+                            const float gx1 = xEdgeOf (g1);
+                            const auto gcL = colourAt (rowEnergy[(size_t) g0], gx0).withMultipliedAlpha (aMul);
+                            const auto gcR = colourAt (rowEnergy[(size_t) (g1 - 1)], gx1).withMultipliedAlpha (aMul);
+                            y2k::lab::appendClippedGradQuadH (v, { gx0, ry - padGlow, gx1 - gx0, rh + padGlow * 2.0f },
+                                                              rollClip, gcL, gcR);
+                            g0 = g1;
+                        }
+                    }
+                    else if (skin == CraftSkin::glass)
+                    {
+                        int g0 = runStart;
+                        while (g0 < runEnd)
+                        {
+                            if (rowEnergy[(size_t) g0] <= 0.35f) { ++g0; continue; }
+                            int g1 = g0 + 1;
+                            while (g1 < runEnd && rowEnergy[(size_t) g1] > 0.35f && (g1 - g0) < 12)
+                                ++g1;
+                            const float gx0 = xEdgeOf (g0);
+                            const float gx1 = xEdgeOf (g1);
+                            const float aMul = dark ? 0.24f : 0.14f;
+                            const auto gcL = colourAt (rowEnergy[(size_t) g0], gx0).withMultipliedAlpha (aMul);
+                            const auto gcR = colourAt (rowEnergy[(size_t) (g1 - 1)], gx1).withMultipliedAlpha (aMul);
+                            y2k::lab::appendClippedGradQuadH (v, { gx0, ry - 0.8f, gx1 - gx0, rh + 1.6f },
+                                                              rollClip, gcL, gcR);
+                            g0 = g1;
+                        }
+                    }
                 }
-                case CraftSkin::crt:
+
+                // 2) 主音符条带（相邻能量相近的列合并，共享精确浮点边界，零重叠）
+                int s0 = runStart;
+                while (s0 < runEnd)
                 {
-                    const float px = std::floor (x0);
-                    const float py = std::floor (ry);
-                    const float pw = juce::jmax (1.5f, std::ceil (xW));
-                    const float ph = juce::jmax (1.5f, std::floor (rh));
-                    if (! chromaKey)
-                        y2k::lab::appendClippedQuad (v, { px, py - 0.8f, pw, ph + 1.6f }, clip,
-                                                     col.withMultipliedAlpha (dark ? 0.24f : 0.14f));
-                    const float scanMod = ((colOffset & 1) == 0) ? 1.0f : 0.78f;
-                    y2k::lab::appendClippedQuad (v, { px, py, pw, ph }, clip, col.withMultipliedAlpha (scanMod));
-                    if (e > 0.48f && ph >= 2.5f)
-                        y2k::lab::appendClippedQuad (v, { px, py + ph * 0.35f, pw, juce::jmax (1.0f, ph * 0.30f) }, clip,
-                                                     PinkXP::Craft::adaptiveNeonCore (col, 0.58f).withAlpha (ageFade * 0.90f));
-                    break;
+                    const float eBase = rowEnergy[(size_t) s0];
+                    int s1 = s0 + 1;
+                    while (s1 < runEnd && (s1 - s0) < 10 && std::abs (rowEnergy[(size_t) s1] - eBase) <= 0.055f)
+                        ++s1;
+
+                    const float sx0 = xEdgeOf (s0);
+                    const float sx1 = xEdgeOf (s1);
+                    const float sw  = sx1 - sx0;
+                    if (sw > 0.01f)
+                    {
+                        const float eL = rowEnergy[(size_t) s0];
+                        const float eR = rowEnergy[(size_t) (s1 - 1)];
+                        const auto  cL = colourAt (eL, sx0);
+                        const auto  cR = colourAt (eR, sx1);
+
+                        if (skin == CraftSkin::chrome)
+                        {
+                            const float eMid = 0.5f * (eL + eR);
+                            const auto cMid  = colourAt (eMid, 0.5f * (sx0 + sx1));
+                            const auto hiC   = cMid.interpolatedWith (PinkXP::hl, dark ? 0.52f : 0.40f);
+                            const auto loC   = cMid.darker (0.28f);
+                            y2k::lab::appendClippedGradQuadV (v, { sx0, ry, sw, rh }, rollClip, hiC, loC);
+                        }
+                        else if (skin == CraftSkin::glass)
+                        {
+                            y2k::lab::appendClippedGradQuadH (v, { sx0, ry, sw, rh }, rollClip,
+                                                              cL.withMultipliedAlpha (0.80f),
+                                                              cR.withMultipliedAlpha (0.80f));
+                        }
+                        else
+                        {
+                            y2k::lab::appendClippedGradQuadH (v, { sx0, ry, sw, rh }, rollClip, cL, cR);
+                        }
+                    }
+                    s0 = s1;
+                }
+
+                // 3) 整段顶沿高光 / 内芯辉光（零重叠绘制）
+                if (skin == CraftSkin::pixelXP && rh >= 3.0f)
+                {
+                    int h0 = runStart;
+                    while (h0 < runEnd)
+                    {
+                        if (rowEnergy[(size_t) h0] <= 0.36f) { ++h0; continue; }
+                        int h1 = h0 + 1;
+                        while (h1 < runEnd && rowEnergy[(size_t) h1] > 0.36f) ++h1;
+                        const float hx0 = xEdgeOf (h0), hx1 = xEdgeOf (h1);
+                        y2k::lab::appendClippedGradQuadH (v, { hx0, ry, hx1 - hx0, 1.0f }, rollClip,
+                                                          PinkXP::hl.withAlpha (ageFadeAtX (hx0) * 0.58f),
+                                                          PinkXP::hl.withAlpha (ageFadeAtX (hx1) * 0.58f));
+                        h0 = h1;
+                    }
+                }
+                else if (skin == CraftSkin::chrome && rh >= 3.0f)
+                {
+                    y2k::lab::appendClippedGradQuadH (v, { xRun0, ry, wRun, 0.9f }, rollClip,
+                                                      PinkXP::hl.withAlpha (ageFadeAtX (xRun0) * 0.65f),
+                                                      PinkXP::hl.withAlpha (ageFadeAtX (xRun1) * 0.65f));
+                }
+                else if (skin == CraftSkin::modern && rh >= 3.0f)
+                {
+                    int h0 = runStart;
+                    while (h0 < runEnd)
+                    {
+                        if (rowEnergy[(size_t) h0] <= 0.55f) { ++h0; continue; }
+                        int h1 = h0 + 1;
+                        while (h1 < runEnd && rowEnergy[(size_t) h1] > 0.55f && (h1 - h0) < 12) ++h1;
+                        const float hx0 = xEdgeOf (h0), hx1 = xEdgeOf (h1);
+                        const auto hcL = PinkXP::Craft::adaptiveNeonCore (noteColour (midi, rowEnergy[(size_t) h0]), 0.32f)
+                                             .withAlpha (ageFadeAtX (hx0) * 0.72f);
+                        const auto hcR = PinkXP::Craft::adaptiveNeonCore (noteColour (midi, rowEnergy[(size_t) (h1 - 1)]), 0.32f)
+                                             .withAlpha (ageFadeAtX (hx1) * 0.72f);
+                        y2k::lab::appendClippedGradQuadH (v, { hx0, ry, hx1 - hx0, 1.0f }, rollClip, hcL, hcR);
+                        h0 = h1;
+                    }
+                }
+                else if (skin == CraftSkin::glass && rh >= 2.6f)
+                {
+                    const float aBase = dark ? 0.30f : 0.42f;
+                    y2k::lab::appendClippedGradQuadH (v, { xRun0, ry, wRun, rh * 0.42f }, rollClip,
+                                                      juce::Colours::white.withAlpha (ageFadeAtX (xRun0) * aBase),
+                                                      juce::Colours::white.withAlpha (ageFadeAtX (xRun1) * aBase));
+                }
+                else if ((skin == CraftSkin::neon || skin == CraftSkin::crt) && rh >= 2.5f)
+                {
+                    const float thresh = (skin == CraftSkin::neon) ? 0.42f : 0.48f;
+                    const float coreFrac = (skin == CraftSkin::neon) ? 0.38f : 0.30f;
+                    const float whMix    = (skin == CraftSkin::neon) ? 0.72f : 0.58f;
+                    const float coreA    = (skin == CraftSkin::neon) ? 0.94f : 0.90f;
+                    const float ch       = juce::jmax (1.0f, rh * coreFrac);
+                    const float cyTop    = ry + (rh - ch) * 0.5f;
+
+                    int h0 = runStart;
+                    while (h0 < runEnd)
+                    {
+                        if (rowEnergy[(size_t) h0] <= thresh) { ++h0; continue; }
+                        int h1 = h0 + 1;
+                        while (h1 < runEnd && rowEnergy[(size_t) h1] > thresh && (h1 - h0) < 12) ++h1;
+                        const float hx0 = xEdgeOf (h0), hx1 = xEdgeOf (h1);
+                        const auto hcL = PinkXP::Craft::adaptiveNeonCore (noteColour (midi, rowEnergy[(size_t) h0]), whMix)
+                                             .withAlpha (ageFadeAtX (hx0) * coreA);
+                        const auto hcR = PinkXP::Craft::adaptiveNeonCore (noteColour (midi, rowEnergy[(size_t) (h1 - 1)]), whMix)
+                                             .withAlpha (ageFadeAtX (hx1) * coreA);
+                        y2k::lab::appendClippedGradQuadH (v, { hx0, cyTop, hx1 - hx0, ch }, rollClip, hcL, hcR);
+                        h0 = h1;
+                    }
                 }
             }
+        }
+    }
+
+    // 2.5) Playable piano key lane feedback beam across the roll
+    for (int i = 0; i < numVis; ++i)
+    {
+        const int midi = loMidi + i;
+        const int noteIdx = midi - kMinMidi;
+        const float press = keyPressFlash[(size_t) noteIdx];
+        if (press <= 0.01f)
+            continue;
+
+        const float yBottom = rollRect.getBottom() - (float) i * rowH;
+        const float yTop    = yBottom - rowH;
+        const auto glowCol  = noteColour (midi, 1.0f);
+        const float laneA   = press * (dark ? 0.34f : 0.24f);
+        y2k::lab::appendClippedGradQuadH (v, { rollRect.getX(), yTop, rollRect.getWidth(), rowH }, clip,
+                                          glowCol.withAlpha (laneA), glowCol.withAlpha (laneA * 0.08f));
+        if (rowH >= 2.2f)
+        {
+            const float cy = yTop + rowH * 0.5f;
+            const auto coreC = (skin == CraftSkin::pixelXP)
+                                   ? PinkXP::hl.withAlpha (press * 0.72f)
+                                   : PinkXP::Craft::adaptiveNeonCore (glowCol, 0.70f).withAlpha (press * 0.85f);
+            y2k::lab::appendClippedGradQuadH (v, { rollRect.getX(), cy - 0.5f, rollRect.getWidth() * 0.65f, 1.0f },
+                                              clip, coreC, coreC.withAlpha (0.0f));
         }
     }
 
@@ -1135,6 +1359,9 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
         const int midi    = loMidi + i;
         const int noteIdx = midi - kMinMidi;
         const float e     = noteSmooth[(size_t) noteIdx];
+        const float press = keyPressFlash[(size_t) noteIdx];
+        const bool isPressed = (midi == pressedKeyMidi);
+        const bool isHovered = (midi == hoveredKeyMidi && ! isPressed);
         const bool blk    = isBlackKey (midi);
 
         const float yBottom = keyRect.getBottom() - (float) i * rowH;
@@ -1188,12 +1415,36 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
             }
         }
 
-        if (e > 0.08f)
+        if (isHovered && press <= 0.05f)
         {
-            const auto lit = noteColour (midi, juce::jmax (0.45f, e)).withAlpha (juce::jlimit (0.0f, 1.0f, 0.42f + e * 0.58f));
-            const juce::Rectangle<float> litR { keyRect.getX(), yTop, kw, rowH };
+            const auto hoverTint = noteColour (midi, 0.85f).withAlpha (dark ? 0.36f : 0.28f);
+            const juce::Rectangle<float> hovR { keyRect.getX(), yTop, kw, rowH };
+            y2k::lab::appendClippedQuad (v, hovR, clip, hoverTint);
+            y2k::lab::appendClippedQuad (v, { keyRect.getX() + kw - 2.0f, yTop, 2.0f, rowH }, clip,
+                                         PinkXP::hl.withAlpha (0.72f));
+        }
+
+        const float litLevel = juce::jmax (e, press);
+        if (litLevel > 0.08f)
+        {
+            const auto lit = noteColour (midi, juce::jmax (0.48f, litLevel))
+                                 .withAlpha (juce::jlimit (0.0f, 1.0f, 0.45f + litLevel * 0.55f));
+            const float indent = isPressed ? 2.0f : (press > 0.25f ? 1.0f : 0.0f);
+            const juce::Rectangle<float> litR { keyRect.getX() + indent, yTop,
+                                                juce::jmax (2.0f, kw - indent), rowH };
             if (skin == CraftSkin::neon && ! chromaKey)
-                y2k::lab::appendClippedQuad (v, litR.expanded (0.0f, 1.2f), clip, lit.withMultipliedAlpha (0.28f));
+                y2k::lab::appendClippedQuad (v, litR.expanded (0.0f, 1.2f + press * 0.8f), clip,
+                                             lit.withMultipliedAlpha (0.28f + press * 0.16f));
+
+            if (indent > 0.0f)
+            {
+                // 物理按下凹陷阴影（硬边像素/金属触感）
+                y2k::lab::appendClippedQuad (v, { keyRect.getX(), yTop, indent, rowH }, clip,
+                                             PinkXP::dark.withAlpha (0.85f));
+                if (rowH >= 3.0f)
+                    y2k::lab::appendClippedQuad (v, { litR.getX(), yTop, litR.getWidth(), 1.0f }, clip,
+                                                 PinkXP::dark.withAlpha (0.65f));
+            }
 
             if (skin == CraftSkin::chrome)
                 y2k::lab::appendClippedGradQuadH (v, litR, clip, lit.interpolatedWith (PinkXP::hl, 0.35f), lit);
@@ -1205,9 +1456,10 @@ void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Recta
                                              juce::Colours::white.withAlpha (0.35f));
 
             const auto tipCol = (skin == CraftSkin::pixelXP)
-                                    ? PinkXP::hl.withAlpha (0.92f)
-                                    : PinkXP::Craft::adaptiveNeonCore (lit, 0.65f);
-            y2k::lab::appendClippedQuad (v, { keyRect.getX() + kw - 3.0f, yTop, 3.0f, rowH }, clip, tipCol);
+                                    ? PinkXP::hl.withAlpha (0.95f)
+                                    : PinkXP::Craft::adaptiveNeonCore (lit, 0.68f + press * 0.22f);
+            const float tipW = (isPressed || press > 0.4f) ? 4.0f : 3.0f;
+            y2k::lab::appendClippedQuad (v, { keyRect.getX() + kw - tipW, yTop, tipW, rowH }, clip, tipCol);
         }
 
         if (rowH >= 2.5f)
@@ -1684,7 +1936,9 @@ void HarmonicRollModule::populateVertexStream (VertexStream& stream, juce::Recta
 
     stream.canvasLocal  = canvas;
     stream.fxRect       = canvas;
-    stream.snapToPixels = tokens.pixelSnapped;
+    // 关闭 shader 全局顶点强制取整：静态像素风元素（琴键/分割线/角标）已在 CPU 端对齐，
+    // 保留滚动音符条的亚像素连续平移，避免 GL 顶点量化抖动。
+    stream.snapToPixels = false;
 
     appendWellFrame (stream.vertices, canvas, PinkXP::content);
 
@@ -1816,7 +2070,36 @@ void HarmonicRollModule::paintRollOverlay (juce::Graphics& g, juce::Rectangle<in
         }
     }
 
-    if (hoverActive && pane.contains (hoverPos) && hoverPos.x > pane.getX() + keyW + 2)
+    // 按下或悬停钢琴键时的音名 / 频率读数浮标（紧贴琴键右侧，不遮挡琴键本身）
+    const int badgeMidi = (pressedKeyMidi >= loMidi && pressedKeyMidi <= hiMidi)
+                              ? pressedKeyMidi
+                              : ((keyBadgeAlpha > 0.08f && lastPlayedKeyMidi >= loMidi && lastPlayedKeyMidi <= hiMidi)
+                                     ? lastPlayedKeyMidi
+                                     : ((hoveredKeyMidi >= loMidi && hoveredKeyMidi <= hiMidi) ? hoveredKeyMidi : -1));
+    if (badgeMidi >= 0 && pane.getWidth() > keyW + 70)
+    {
+        const bool isLivePress = (badgeMidi == pressedKeyMidi);
+        const float badgeA     = isLivePress ? 1.0f : (badgeMidi == hoveredKeyMidi ? 0.92f : keyBadgeAlpha);
+        const int rowIdx       = badgeMidi - loMidi;
+        const float rowMidY    = (float) pane.getBottom() - ((float) rowIdx + 0.5f) * rowH;
+        const float hz         = y2k::harmonic::midiToFreq ((float) badgeMidi);
+        const juce::String txt = midiToName (badgeMidi) + "  " + juce::String (hz, 1) + " Hz";
+        const int tw           = 98;
+        const int tx           = juce::jmin (pane.getRight() - tw - 4, pane.getX() + keyW + 6);
+        const int ty           = juce::jlimit (pane.getY() + 3, juce::jmax (pane.getY() + 3, pane.getBottom() - 19),
+                                               juce::roundToInt (rowMidY - 8.0f));
+        const auto r           = juce::Rectangle<int> (tx, ty, tw, 16);
+        const auto nCol        = noteColour (badgeMidi, 1.0f);
+
+        PinkXP::Craft::drawBadgePill (g, r, badge.fill.withMultipliedAlpha (badgeA),
+                                      (isLivePress ? nCol : badge.border).withMultipliedAlpha (badgeA));
+        g.setColour (nCol.withAlpha (badgeA));
+        g.fillRect (r.getX() + 4, r.getCentreY() - 2, 4, 4);
+        g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::bold));
+        g.setColour (badge.text.withMultipliedAlpha (badgeA));
+        g.drawText (txt, r.withTrimmedLeft (10), juce::Justification::centredLeft, false);
+    }
+    else if (hoverActive && pane.contains (hoverPos) && hoverPos.x > pane.getX() + keyW + 2)
     {
         const float normY = 1.0f - (float) (hoverPos.y - pane.getY()) / juce::jmax (1.0f, (float) pane.getHeight());
         const int hoveredMidi = juce::jlimit (loMidi, hiMidi, loMidi + (int) std::floor (normY * (float) numVis));
@@ -1963,13 +2246,257 @@ void HarmonicRollModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
     paintGlOverlay (g, canvas);
 }
 
+int HarmonicRollModule::hitTestPianoKey (juce::Point<int> localPos,
+                                         juce::Rectangle<float>* outKeyRect,
+                                         juce::Rectangle<float>* outLaneRect) const noexcept
+{
+    if (! showRoll)
+        return -1;
+    const auto panes = computePaneRects (canvasBounds());
+    if (panes.roll.getWidth() < 30 || panes.roll.getHeight() < 24)
+        return -1;
+
+    const int keyW = keyStripWidthFor (panes.roll);
+    const auto strip = juce::Rectangle<int> (panes.roll.getX(), panes.roll.getY(),
+                                             keyW, panes.roll.getHeight());
+    if (! strip.contains (localPos))
+        return -1;
+
+    int loMidi = kMinMidi, hiMidi = kMinMidi + kNumSemitones - 1;
+    getVisibleMidiBounds (loMidi, hiMidi);
+    const int numVis = hiMidi - loMidi + 1;
+    const float rowH = (float) panes.roll.getHeight() / (float) juce::jmax (1, numVis);
+
+    const float fromBottom = (float) panes.roll.getBottom() - (float) localPos.y;
+    const int idx = juce::jlimit (0, numVis - 1, (int) std::floor (fromBottom / juce::jmax (0.5f, rowH)));
+    const int midi = loMidi + idx;
+
+    const float yBottom = (float) panes.roll.getBottom() - (float) idx * rowH;
+    const float yTop    = yBottom - rowH;
+
+    if (outKeyRect != nullptr)
+        *outKeyRect = { (float) strip.getX(), yTop, (float) keyW, rowH };
+    if (outLaneRect != nullptr)
+        *outLaneRect = { (float) (strip.getRight() + 2), yTop,
+                         juce::jmax (10.0f, (float) panes.roll.getRight() - (float) (strip.getRight() + 2)),
+                         rowH };
+    return midi;
+}
+
+int HarmonicRollModule::hitTestWheelPitchClass (juce::Point<int> localPos) const noexcept
+{
+    if (! showWheel)
+        return -1;
+    const auto panes = computePaneRects (canvasBounds());
+    if (panes.wheel.getWidth() < 36 || panes.wheel.getHeight() < 36 || ! panes.wheel.contains (localPos))
+        return -1;
+
+    const float dx = (float) localPos.x - (float) panes.wheel.getCentreX();
+    const float dy = (float) localPos.y - (float) panes.wheel.getCentreY();
+    float ang = std::atan2 (dy, dx) + y2k::lab::kPi * 0.5f;
+    if (ang < 0.0f)
+        ang += y2k::lab::kTwoPi;
+    const int spoke = ((int) std::floor (ang / (y2k::lab::kTwoPi / 12.0f) + 0.5f)) % 12;
+    return kFifthsOrder[juce::jlimit (0, 11, spoke)];
+}
+
+void HarmonicRollModule::pressPianoKey (int midi)
+{
+    if (midi < kMinMidi || midi >= kMinMidi + kNumSemitones)
+        return;
+
+    if (pressedKeyMidi == midi)
+        return;
+
+    if (pressedKeyMidi >= kMinMidi)
+        hub.pianoPreviewNoteOff (pressedKeyMidi);
+
+    pressedKeyMidi    = midi;
+    lastPlayedKeyMidi = midi;
+    keyBadgeAlpha     = 1.0f;
+    keyPressFlash[(size_t) (midi - kMinMidi)] = 1.0f;
+
+    hub.pianoPreviewNoteOn (midi, 1.0f);
+
+    if (wantsGlSnapshot())
+        buildGlSnapshot();
+    repaintFrameContent();
+}
+
+void HarmonicRollModule::releasePianoKey()
+{
+    if (pressedKeyMidi < kMinMidi)
+        return;
+
+    hub.pianoPreviewNoteOff (pressedKeyMidi);
+    pressedKeyMidi = -1;
+
+    if (wantsGlSnapshot())
+        buildGlSnapshot();
+    repaintFrameContent();
+}
+
+bool HarmonicRollModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
+{
+    const auto canvas = canvasBounds();
+    if (! canvas.contains (panelPos))
+        return false;
+
+    const auto panes = computePaneRects (canvas);
+
+    // 1) 钢琴键条：最高优先级，精确命中对应 MIDI 键位
+    juce::Rectangle<float> keyRect, laneRect;
+    const int keyMidi = hitTestPianoKey (panelPos, &keyRect, &laneRect);
+    if (keyMidi >= kMinMidi)
+    {
+        out.kind = (int) ToyZone::pianoKey;
+        out.id   = keyMidi;
+        out.rect = panes.roll.toFloat();
+        out.pos  = { keyRect.getRight() + 2.0f, keyRect.getCentreY() };
+        out.v[0] = y2k::harmonic::midiToFreq ((float) keyMidi);
+        return true;
+    }
+
+    // 2) 钢琴卷帘画布
+    if (showRoll && panes.roll.contains (panelPos))
+    {
+        int loMidi = kMinMidi, hiMidi = kMinMidi + kNumSemitones - 1;
+        getVisibleMidiBounds (loMidi, hiMidi);
+        const int numVis = hiMidi - loMidi + 1;
+        const float normY = 1.0f - (float) (panelPos.y - panes.roll.getY())
+                                       / juce::jmax (1.0f, (float) panes.roll.getHeight());
+        const int midi = juce::jlimit (loMidi, hiMidi, loMidi + (int) std::floor (normY * (float) numVis));
+        out.kind = (int) ToyZone::roll;
+        out.id   = midi;
+        out.rect = panes.roll.toFloat();
+        out.pos  = panelPos.toFloat();
+        out.v[0] = y2k::harmonic::midiToFreq ((float) midi);
+        return true;
+    }
+
+    // 3) 十二音轮
+    const int pc = hitTestWheelPitchClass (panelPos);
+    if (pc >= 0)
+    {
+        out.kind = (int) ToyZone::wheel;
+        out.id   = pc;
+        out.rect = panes.wheel.toFloat();
+        out.pos  = panelPos.toFloat();
+        out.v[0] = y2k::harmonic::midiToFreq ((float) (60 + pc));
+        return true;
+    }
+
+    // 4) 调音器
+    if (showTuner && panes.tuner.contains (panelPos))
+    {
+        out.kind = (int) ToyZone::tuner;
+        out.id   = tunerValid ? tunerMidi : 69;
+        out.rect = panes.tuner.toFloat();
+        out.pos  = panelPos.toFloat();
+        out.v[0] = tunerValid ? tunerFreqHz : 440.0f;
+        return true;
+    }
+
+    return false;
+}
+
+void HarmonicRollModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
+{
+    const auto zone = (ToyZone) hit.kind;
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    // 钢琴键允许高速连弹不吞点击；其余区域轻度防抖
+    if (zone != ToyZone::pianoKey && (now - lastToyPokeTime_) < 0.12)
+        return;
+    lastToyPokeTime_ = now;
+
+    const auto panes = computePaneRects (canvasBounds());
+    juce::Component::SafePointer<HarmonicRollModule> safeThis (this);
+    auto isFrozen = [safeThis] () -> bool
+    {
+        return safeThis != nullptr && safeThis->holdFreeze.active;
+    };
+
+    if (zone == ToyZone::pianoKey)
+    {
+        const int midi = juce::jlimit (kMinMidi, kMinMidi + kNumSemitones - 1, hit.id);
+        const float hz = (hit.v[0] > 20.0f) ? hit.v[0] : y2k::harmonic::midiToFreq ((float) midi);
+        const auto col = noteColour (midi, 1.0f);
+        const juce::String tag = midiToName (midi) + "  " + juce::String (juce::roundToInt (hz)) + "Hz";
+        const int keyW = keyStripWidthFor (panes.roll);
+        const auto waveArea = panes.roll.withTrimmedLeft (keyW);
+        ctx.addModuleActorCapped (
+            makeHarmonicKeyWaveActor (hit.pos, waveArea, col, hz, tag, true, {}),
+            10);
+        return;
+    }
+
+    if (zone == ToyZone::roll)
+    {
+        const int midi = juce::jlimit (kMinMidi, kMinMidi + kNumSemitones - 1, hit.id);
+        const float hz = (hit.v[0] > 20.0f) ? hit.v[0] : y2k::harmonic::midiToFreq ((float) midi);
+        const auto col = noteColour (midi, 1.0f);
+        const juce::String tag = midiToName (midi) + "  " + juce::String (juce::roundToInt (hz)) + "Hz";
+        const int keyW = keyStripWidthFor (panes.roll);
+        const auto waveArea = panes.roll.withTrimmedLeft (keyW);
+        ctx.addModuleActorCapped (
+            makeHarmonicKeyWaveActor (hit.pos, waveArea, col, hz, tag, false, std::move (isFrozen)),
+            8);
+        return;
+    }
+
+    if (zone == ToyZone::wheel)
+    {
+        const int pc = ((hit.id % 12) + 12) % 12;
+        const auto col = noteColour (60 + pc, 1.0f);
+        ctx.addModuleActorCapped (
+            makeHarmonicWheelPulseActor (panes.wheel, hit.pos, pc, col, std::move (isFrozen)),
+            6);
+        return;
+    }
+
+    if (zone == ToyZone::tuner)
+    {
+        const auto col = tunerValid ? noteColour (tunerMidi, 1.0f) : y2k::lab::primaryAccent();
+        ctx.addModuleActorCapped (
+            makeHarmonicTunerForkActor (panes.tuner, hit.pos, col, std::move (isFrozen)),
+            6);
+    }
+}
+
+void HarmonicRollModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled)
+    {
+        releasePianoKey();
+        holdFreeze.release();
+        if (hoveredKeyMidi >= 0)
+        {
+            hoveredKeyMidi = -1;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+        }
+        if (wantsGlSnapshot())
+            buildGlSnapshot();
+        repaintFrameContent();
+    }
+}
+
 void HarmonicRollModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
     hoverPos = e.getPosition();
     const auto panes = computePaneRects (canvasBounds());
     const bool inside = showRoll && panes.roll.contains (hoverPos);
-    if (inside != hoverActive || inside)
+    const int nextHoveredKey = isToyInteractionEnabled() ? hitTestPianoKey (hoverPos) : -1;
+    const bool keyChanged = (nextHoveredKey != hoveredKeyMidi);
+    hoveredKeyMidi = nextHoveredKey;
+
+    if (hoveredKeyMidi >= 0)
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+
+    if (keyChanged && wantsGlSnapshot())
+        buildGlSnapshot();
+
+    if (keyChanged || inside != hoverActive || inside)
     {
         hoverActive = inside;
         repaintHover (canvasBounds());
@@ -1982,6 +2509,36 @@ void HarmonicRollModule::mouseDrag (const juce::MouseEvent& e)
     hoverPos = e.getPosition();
     const auto panes = computePaneRects (canvasBounds());
     hoverActive = showRoll && panes.roll.contains (hoverPos);
+
+    if (isToyInteractionEnabled() && pressedKeyMidi >= kMinMidi && showRoll && ! panes.roll.isEmpty())
+    {
+        // 在琴键区按住上下拖动时支持顺滑滑音（glissando），水平轻微偏移仍锁定在琴键条内
+        const int keyW = keyStripWidthFor (panes.roll);
+        const int clampedY = juce::jlimit (panes.roll.getY(), panes.roll.getBottom() - 1, hoverPos.y);
+        juce::Rectangle<float> keyRect;
+        const int nextMidi = hitTestPianoKey ({ panes.roll.getX() + keyW / 2, clampedY }, &keyRect);
+        if (nextMidi >= kMinMidi && nextMidi != pressedKeyMidi)
+        {
+            hoveredKeyMidi = nextMidi;
+            pressPianoKey (nextMidi);
+
+            // 若 Toybox 已在本面板活跃，滑音经过的每个新键同步发射正弦波脉冲
+            if (toyState != nullptr)
+            {
+                const float hz = y2k::harmonic::midiToFreq ((float) nextMidi);
+                const auto col = noteColour (nextMidi, 1.0f);
+                const juce::String tag = midiToName (nextMidi) + "  " + juce::String (juce::roundToInt (hz)) + "Hz";
+                const auto waveArea = panes.roll.withTrimmedLeft (keyW);
+                if (toyState->actors.size() >= 10)
+                    toyState->actors.erase (toyState->actors.begin());
+                toyState->actors.push_back (
+                    makeHarmonicKeyWaveActor ({ keyRect.getRight() + 2.0f, keyRect.getCentreY() },
+                                              waveArea, col, hz, tag, true, {}));
+            }
+        }
+        return;
+    }
+
     if (hoverActive)
         repaintHover (canvasBounds());
 }
@@ -1989,7 +2546,12 @@ void HarmonicRollModule::mouseDrag (const juce::MouseEvent& e)
 void HarmonicRollModule::mouseExit (const juce::MouseEvent& e)
 {
     ModulePanel::mouseExit (e);
-    if (hoverActive)
+    const bool hadHoverKey = (hoveredKeyMidi >= 0);
+    hoveredKeyMidi = -1;
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (hadHoverKey && wantsGlSnapshot())
+        buildGlSnapshot();
+    if (hoverActive || hadHoverKey)
     {
         hoverActive = false;
         repaintHover (canvasBounds());
@@ -1999,13 +2561,25 @@ void HarmonicRollModule::mouseExit (const juce::MouseEvent& e)
 void HarmonicRollModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);
-    if (e.mods.isLeftButtonDown() && canvasBounds().contains (e.getPosition()))
+    if (! isToyInteractionEnabled() || ! e.mods.isLeftButtonDown() || getControlDrawerBounds().contains (e.getPosition()))
+        return;
+
+    const int keyMidi = hitTestPianoKey (e.getPosition());
+    if (keyMidi >= kMinMidi)
+    {
+        hoveredKeyMidi = keyMidi;
+        pressPianoKey (keyMidi);
+        return; // 按钢琴键发声与反馈，不冻结卷帘
+    }
+
+    if (canvasBounds().contains (e.getPosition()))
         holdFreeze.press();
 }
 
 void HarmonicRollModule::mouseUp (const juce::MouseEvent& e)
 {
     ModulePanel::mouseUp (e);
+    releasePianoKey();
     holdFreeze.release();
 }
 

@@ -8,6 +8,7 @@
 
 #include "source/analysis/AudioRecorder.h"
 #include "source/analysis/FreqScale.h"
+#include "source/analysis/PianoSineSynth.h"
 #include "source/analysis/PitchTracker.h"
 #include "source/analysis/music/MusicAnalysisEngine.h"
 
@@ -692,6 +693,20 @@ public:
     void setMainFftSize (int size) noexcept;
     int  getMainFftSize() const noexcept { return mainFftSizeRequest.load (std::memory_order_relaxed); }
 
+    // ======================================================
+    // 扒谱模块钢琴键纯正弦波预览（独立版走输出专用声卡，插件版混入 processBlock）
+    // ======================================================
+    void setStandalonePreviewMode (bool isStandalone) noexcept
+    {
+        standalonePreviewMode.store (isStandalone, std::memory_order_release);
+    }
+    void pianoPreviewNoteOn  (int midi, float velocity = 1.0f);
+    void pianoPreviewNoteOff (int midi) noexcept;
+    void pianoPreviewAllNotesOff() noexcept;
+    bool hasActivePianoPreview() const noexcept { return pianoSynth.isAudible(); }
+    void renderPianoPreviewAdd (juce::AudioBuffer<float>& buffer, double sampleRate) noexcept;
+    y2k::audio::PianoSineSynth& getPianoSineSynthForTest() noexcept { return pianoSynth; }
+
 private:
     // ---- 单路 FFT 尺寸（运行时可变）----
     static constexpr int mainFftSizeDefault = 2048;
@@ -826,6 +841,12 @@ private:
 
     // 外部帧时钟是否接管（UI 线程读写）
     bool                                 externalFrameClock = false;
+
+    // 扒谱钢琴键正弦波合成器 + Standalone 输出专用声卡（pimpl 懒加载，零启动开销/零麦克风权限）
+    y2k::audio::PianoSineSynth           pianoSynth;
+    std::atomic<bool>                    standalonePreviewMode { false };
+    class PianoPreviewOutput;
+    std::unique_ptr<PianoPreviewOutput>  pianoPreviewOutput;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AnalyserHub)
 };

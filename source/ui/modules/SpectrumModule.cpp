@@ -2520,14 +2520,25 @@ void SpectrumModule::mouseDrag (const juce::MouseEvent& e)
 // 子弹时间：按住频谱画布 → release 回落放慢 50 倍 + 曲线转为残影色；
 //   松手 → 恢复原速，残影色按 ghostFadeSec 渐隐
 // ----------------------------------------------------------
+void SpectrumModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled && bulletTimeActive)
+    {
+        bulletTimeActive = false;
+        buildGlSnapshot();
+        repaintFrameContent();
+    }
+}
+
 void SpectrumModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
-    // 只在"左键按在频谱画布内"时进入子弹时间：
+    // 只在"左键按在频谱画布内"且模块互动未关闭时进入子弹时间：
     //   工具栏按钮 / 标题栏 / 边缘的按下交给基类逻辑（拖动、resize），
     //   不触发减速（JUCE 的按钮点击先于本组件的 mouseDown，互不干扰）。
-    if (e.mods.isLeftButtonDown()
+    if (isToyInteractionEnabled()
+        && e.mods.isLeftButtonDown()
         && getCanvasBounds (getContentBounds()).contains (e.getPosition()))
     {
         bulletTimeActive = true;

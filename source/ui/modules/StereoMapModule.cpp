@@ -1177,12 +1177,22 @@ void StereoMapModule::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
+void StereoMapModule::onToyInteractionEnabledChanged (bool enabled)
+{
+    if (! enabled && bulletTimeActive)
+    {
+        bulletTimeActive = false;
+        repaint();
+    }
+}
+
 void StereoMapModule::mouseDown (const juce::MouseEvent& e)
 {
     ModulePanel::mouseDown (e);   // 保留基类行为（toFront / 右键菜单 / 边缘拖拽）
 
-    // 只在"左键按在画布内部（避开边缘缩放热区与抽屉）"时进入子弹时间
-    if (e.mods.isLeftButtonDown()
+    // 只在"左键按在画布内部（避开边缘缩放热区与抽屉）"且模块互动未关闭时进入子弹时间
+    if (isToyInteractionEnabled()
+        && e.mods.isLeftButtonDown()
         && canvasBounds().contains (e.getPosition())
         && ! getControlDrawerBounds().contains (e.getPosition()))
     {

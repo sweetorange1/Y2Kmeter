@@ -861,44 +861,55 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible (gridBtn);
 
-    // 布局预设下拉框（位于 Grid 按钮左侧）
+    // 统一预设下拉框（位于语言切换按钮左侧）
     //   · 样式与音频源下拉完全一致：显式挂 PinkXP LookAndFeel，ComboBox 箭头 + 条目
-    //     颜色跟随主题；nothing-selected 文本作为占位，选中后触发 onLayoutPresetChanged
+    //     颜色跟随主题；nothing-selected 文本作为占位（"preset" 或 stick 预设名），
+    //     选中后触发对应动作并立即清回 nothing-selected 以便下次重复点击同一项。
     layoutPresetBox.setTextWhenNothingSelected ("preset");
-    layoutPresetBox.setTooltip (y2k::help::make ("Layout presets",
-        "Rearrange the workspace in one click for everyday desktop, mixing, mastering, "
-        "vocal/podcast, DJ, streaming overlays, MV and full-screen command centers. "
-        "Replaces the current module layout."));
     layoutPresetBox.setLookAndFeel (&getPinkXPLookAndFeel());
     rebuildLayoutPresetItems();
     layoutPresetBox.onChange = [this]()
     {
         const int id = layoutPresetBox.getSelectedId();
+        if (id <= 0) return;
 
-        // stick 驻留态：下拉里只有"当前这一侧"的形态项 —— 选中它表示把该侧
-        //   重置为默认横向条布局（条高与驻留边不变，由 Editor 处理）。
-        if (stickActive)
+        // 1) 顶部动作条目：本地预设保存/载入 & Steam 创意工坊分享/下载
+        if (id >= kPresetActionBase)
         {
-            if (id <= 0) return;
-
-            const auto preset = (LayoutPreset) id;
             juce::Component::SafePointer<ModuleWorkspace> safe (this);
-            juce::MessageManager::callAsync ([safe, preset]()
+            juce::MessageManager::callAsync ([safe, id]()
             {
                 if (safe == nullptr) return;
-                if (safe->onLayoutPresetChanged)
-                    safe->onLayoutPresetChanged (preset);
                 safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+
+                switch (id)
+                {
+                    case kPresetActionSaveLocal:
+                        safe->launchSavePresetChooser();
+                        break;
+                    case kPresetActionLoadLocal:
+                        safe->launchLoadPresetChooser();
+                        break;
+                    case kPresetActionWorkshopPublish:
+                        if (safe->onWorkshopPublishClicked)
+                            safe->onWorkshopPublishClicked();
+                        break;
+                    case kPresetActionWorkshopDownload:
+                        if (safe->onWorkshopClicked)
+                            safe->onWorkshopClicked();
+                        break;
+                    default:
+                        break;
+                }
             });
             return;
         }
 
-        if (id <= 0) return;
-        const auto preset = (LayoutPreset) id;
-
+        // 2) 内置一键布局（stick 驻留态或常规窗口态）
         // 选中后立刻清回 "nothing selected"，这样下一次点同一个预设也能
         // 触发 onChange（ComboBox 默认的"已选中同一项不再回调"语义会让 Preset 1
         // 变成一次性按钮，用户重新点无响应）。用 dontSendNotification 避免递归。
+        const auto preset = (LayoutPreset) id;
         juce::Component::SafePointer<ModuleWorkspace> safe (this);
         juce::MessageManager::callAsync ([safe, preset]()
         {
@@ -910,80 +921,6 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible (layoutPresetBox);
     layoutPresetBox.addMouseListener (&layoutPresetProbe, true);
-
-    // 布局预设 Save/Load 按钮（紧邻 layoutPresetBox 左侧）
-    //   · 按钮样式跟随全局 LookAndFeel（与 gridBtn / fpsBtn 一致，像素化 TextButton）
-    //   · 点击 Save：弹 FileChooser 让用户选择"另存为"位置，默认后缀 .settings；
-    //               选定后通过 onSavePresetRequested 把 File 传给外层去复制。
-    //   · 点击 Load：弹 FileChooser 让用户挑选之前保存的 .settings 文件；选定后
-    //               通过 onLoadPresetRequested 把 File 传给外层去覆盖当前 settings
-    //               并触发重启。
-    //   · 用 std::shared_ptr<juce::FileChooser> 持有（launchAsync 要求 chooser 生命
-    //     周期覆盖到回调触发；lambda 捕获 shared_ptr 保证不析构）。
-    savePresetBtn.setButtonText ("Save");
-    savePresetBtn.setTooltip    (y2k::help::make ("Save",
-        "Export everything - layout, module settings, theme and window - to a .settings "
-        "file you can back up or share."));
-    savePresetBtn.onClick = [this]()
-    {
-        auto chooser = std::make_shared<juce::FileChooser> (
-            y2k::tr ("Save current settings as preset"),
-            getDefaultSettingsFile(),
-            "*.settings");
-
-        const auto flags = juce::FileBrowserComponent::saveMode
-                         | juce::FileBrowserComponent::canSelectFiles
-                         | juce::FileBrowserComponent::warnAboutOverwriting;
-
-        juce::Component::SafePointer<ModuleWorkspace> safe (this);
-        chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
-        {
-            if (safe == nullptr) return;
-            auto result = fc.getResult();
-            if (result == juce::File{}) return;                 // 用户取消
-            if (result.getFileExtension().isEmpty())
-                result = result.withFileExtension ("settings");  // 补全后缀
-            if (safe->onSavePresetRequested)
-                safe->onSavePresetRequested (result);
-        });
-    };
-    addAndMakeVisible (savePresetBtn);
-
-    loadPresetBtn.setButtonText ("Load");
-    loadPresetBtn.setTooltip    (y2k::help::make ("Load",
-        "Load a .settings file saved with Save. Replaces the current setup "
-        "(the standalone app restarts to apply it)."));
-    loadPresetBtn.onClick = [this]()
-    {
-        auto chooser = std::make_shared<juce::FileChooser> (
-            y2k::tr ("Load preset"),
-            getDefaultSettingsFile().getParentDirectory(),
-            "*.settings");
-
-        const auto flags = juce::FileBrowserComponent::openMode
-                         | juce::FileBrowserComponent::canSelectFiles;
-
-        juce::Component::SafePointer<ModuleWorkspace> safe (this);
-        chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
-        {
-            if (safe == nullptr) return;
-            const auto result = fc.getResult();
-            if (result == juce::File{} || ! result.existsAsFile()) return;   // 用户取消/无效
-            if (safe->onLoadPresetRequested)
-                safe->onLoadPresetRequested (result);
-        });
-    };
-    addAndMakeVisible (loadPresetBtn);
-
-    workshopBtn.setButtonText ("Workshop");
-    workshopBtn.setTooltip (y2k::help::make ("Steam Workshop",
-        "Browse, subscribe, and publish Y2K Meter layout & color presets on Steam Workshop."));
-    workshopBtn.onClick = [this]()
-    {
-        if (onWorkshopClicked)
-            onWorkshopClicked();
-    };
-    addChildComponent (workshopBtn);
 
 #if JUCE_WINDOWS
     // stick 模式按钮（Windows 专属：AppBar 硬 stick 驻留，支持顶/底/左/右四边）
@@ -1088,8 +1025,7 @@ ModuleWorkspace::ModuleWorkspace()
                 &self->themeBar, &self->audioSourceLabel, &self->audioSourceBox,
                 &self->fpsLabel, &self->fpsBtn, &self->langBtn,
                 &self->fftSizeLabel, &self->fftSizeBtn, &self->gridBtn,
-                &self->layoutPresetBox, &self->savePresetBtn, &self->loadPresetBtn,
-                &self->workshopBtn,
+                &self->layoutPresetBox,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
                 &self->toolbarOverflowBtn, &self->gainBtn, &self->gainSlider,
                 self->toolbarBackdrop.get(), self->toolbarOverflowBackdrop.get(),
@@ -2101,6 +2037,20 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         notifyLayoutChanged();
         commitUndoFromBaseline (y2k::trf ("Move / resize {0}", y2k::tr (p.getTitleText())), {}, true);
     };
+    panel.onBoundsWheelResized = [this](ModulePanel& p)
+    {
+        if (maximizedPanel.getComponent() == &p)
+            maximizedPanel = nullptr;
+
+        clearDragPreview();
+        if (toyDirector != nullptr)
+            toyDirector->clock->cancelPanel (p);
+        notifyLayoutChanged();
+        commitUndoFromBaseline (y2k::trf ("Resize {0}", y2k::tr (p.getTitleText())),
+                                "module:wheelResize:" + p.getModuleId(),
+                                true,
+                                p.getModuleId());
+    };
     panel.onBoundsDragging = [this](ModulePanel& p)
     {
         updateDragPreview(p);
@@ -2305,9 +2255,6 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == &fftSizeBtn
                  || child == &gridBtn
                  || child == &layoutPresetBox
-                 || child == &savePresetBtn
-                 || child == &loadPresetBtn
-                 || child == &workshopBtn
                  || child == &stickBtn
                  || child == &stickExitBtn
                  || child == &stickToggleBtn
@@ -2533,7 +2480,7 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel, bool manuallyDeta
                 existingModuleState = existingState->second.moduleState;
             }
             if (!existingModuleState.isValid())
-                existingModuleState = panel.saveModuleSpecificState();
+                existingModuleState = panel.savePersistentState();
             floatingModuleStates_[panel.getModuleId()] = {
                 panel.getModuleType(), savedBounds, existingScreenBounds, existingModuleState, effectiveManual };
 
@@ -3603,9 +3550,6 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     fftSizeLabel.toFront (false);
     gridBtn.toFront (false);
     layoutPresetBox.toFront (false);
-    savePresetBtn.toFront (false);
-    loadPresetBtn.toFront (false);
-    workshopBtn.toFront (false);
     stickBtn.toFront (false);
     stickExitBtn.toFront (false);
     stickToggleBtn.toFront (false);
@@ -3649,7 +3593,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
-        &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox, &savePresetBtn, &loadPresetBtn, &workshopBtn,
+        &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &gainBtn, &hideBtn
     };
@@ -4231,7 +4175,7 @@ void ModuleWorkspace::resized()
     if (isToolbarShown())
     {
         // 底部工具栏从左到右逻辑分区（优先级从低到高，窄窗从左向右依次收进 More）：
-        //   [ThemeBar] | [FFT 大小] | [增益] | [FPS] | [网格] | [吸附 载入 保存 布局预设] | [语言] | [音源] | [隐藏]
+        //   [ThemeBar] | [FFT 大小] | [增益] | [FPS] | [网格] | [吸附 预设 v] | [语言] | [音源] | [隐藏]
         auto tb = getToolbarArea().reduced (6, 4);
 
         const int gap     = PinkXP::ui (4);  // 同组控件间距
@@ -4298,17 +4242,13 @@ void ModuleWorkspace::resized()
                                (int) std::ceil (textW) + PinkXP::ui (10));
         }();
 
-        const int langBtnW     = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
-        const int layoutBoxW   = PinkXP::ui (verticalStick ? 92 : (stickActive ? 200 : 150));
-        const int workshopBtnW = [&]
-        {
-            const juce::String shown = y2k::tr ("Workshop");
-            const float w = PinkXP::SymbolGlyphs::getTextWidth (
-                shown, PinkXP::SymbolGlyphs::buttonFont (shown, 12.0f, juce::Font::bold));
-            return juce::jmax (btnW + PinkXP::ui (16), (int) std::ceil (w) + PinkXP::ui (12));
-        }();
-        const int overflowBtnW = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
-        const int minThemeW    = PinkXP::ui (verticalStick ? 28 : 220);
+        const int langBtnW       = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
+        const bool presetBoxAvail = isPresetDropdownAvailable();
+        const int layoutBoxW     = PinkXP::ui (verticalStick ? 92
+                                                             : (stickActive ? 200
+                                                                            : (layoutPresetUiVisible ? 150 : 96)));
+        const int overflowBtnW   = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
+        const int minThemeW      = PinkXP::ui (verticalStick ? 28 : 220);
 
        #if JUCE_WINDOWS
         const bool stickAvail = stickUiVisible;
@@ -4316,26 +4256,14 @@ void ModuleWorkspace::resized()
         const bool stickAvail = false;
        #endif
 
-        // 统一布局控制区（[吸附] [工坊] [载入] [保存] [预设 v]）的内部宽度（区内部不加竖线分隔）
-        auto layoutZoneWidth = [&] (bool uLayout, bool uSaveLoad, bool uWorkshop, bool uStick) -> int
+        // 统一布局控制区（[吸附] [预设 v]）的内部宽度（区内部不加竖线分隔）
+        auto layoutZoneWidth = [&] (bool uLayout, bool uStick) -> int
         {
             int w = 0;
             int parts = 0;
-            if (uLayout && layoutPresetUiVisible)
+            if (uLayout && presetBoxAvail)
             {
                 w += layoutBoxW;
-                ++parts;
-            }
-            if (uSaveLoad && saveLoadUiVisible)
-            {
-                if (parts > 0) w += gap;
-                w += btnW + gap + btnW;
-                ++parts;
-            }
-            if (uWorkshop && workshopUiVisible)
-            {
-                if (parts > 0) w += gap;
-                w += workshopBtnW;
                 ++parts;
             }
             if (uStick && stickAvail)
@@ -4348,7 +4276,7 @@ void ModuleWorkspace::resized()
         };
 
         auto measureSectionsWidth = [&] (bool sSource, bool sLang,
-                                         bool sLayout, bool sSaveLoad, bool sWorkshop, bool sStick,
+                                         bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hasRightNeighbour, bool includeLeftBoundaryDiv) -> int
         {
@@ -4364,7 +4292,7 @@ void ModuleWorkspace::resized()
 
             if (sSource && audioSourceUiVisible) addSec (sourceLabelW + lblGap + sourceBoxW);
             if (sLang)                           addSec (langBtnW);
-            addSec (layoutZoneWidth (sLayout, sSaveLoad, sWorkshop, sStick));
+            addSec (layoutZoneWidth (sLayout, sStick));
             if (sGrid)                           addSec (btnW);
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
             if (sGain)                           addSec (btnW);
@@ -4380,9 +4308,7 @@ void ModuleWorkspace::resized()
         bool showFps      = true;
         bool showGrid     = true;
         bool showStick    = stickAvail;
-        bool showWorkshop = workshopUiVisible;
-        bool showSaveLoad = saveLoadUiVisible;
-        bool showLayout   = layoutPresetUiVisible;
+        bool showLayout   = presetBoxAvail;
         bool showLang     = true;
         bool showSource   = audioSourceUiVisible;
 
@@ -4390,9 +4316,7 @@ void ModuleWorkspace::resized()
         {
             return ! showFft || ! showGain || ! showFps || ! showGrid
                 || (stickAvail && ! showStick)
-                || (workshopUiVisible && ! showWorkshop)
-                || (saveLoadUiVisible && ! showSaveLoad)
-                || (layoutPresetUiVisible && ! showLayout)
+                || (presetBoxAvail && ! showLayout)
                 || ! showLang
                 || (audioSourceUiVisible && ! showSource);
         };
@@ -4401,7 +4325,7 @@ void ModuleWorkspace::resized()
         {
             const bool collapsed = hasHiddenAny();
             const int sectionsW  = measureSectionsWidth (showSource, showLang,
-                                                         showLayout, showSaveLoad, showWorkshop, showStick,
+                                                         showLayout, showStick,
                                                          showGrid, showFps, showGain, showFft,
                                                          true /*hideBtn on right*/,
                                                          ! collapsed /*leading divider if no More*/);
@@ -4419,10 +4343,8 @@ void ModuleWorkspace::resized()
             if (! fitsNow() && showGain)     showGain     = false;
             if (! fitsNow() && showFps)      showFps      = false;
             if (! fitsNow() && showGrid)     showGrid     = false;
-            if (! fitsNow() && showWorkshop) showWorkshop = false;
             if (! fitsNow() && showSource)   showSource   = false;
             if (! fitsNow() && showLang)     showLang     = false;
-            if (! fitsNow() && showSaveLoad) showSaveLoad = false;
             if (! fitsNow() && showLayout)   showLayout   = false;
             if (! fitsNow() && showStick)    showStick    = false;
         }
@@ -4433,8 +4355,6 @@ void ModuleWorkspace::resized()
             if (! fitsNow() && showFps)      showFps      = false;
             if (! fitsNow() && showGrid)     showGrid     = false;
             if (! fitsNow() && showStick)    showStick    = false;
-            if (! fitsNow() && showWorkshop) showWorkshop = false;
-            if (! fitsNow() && showSaveLoad) showSaveLoad = false;
             if (! fitsNow() && showLayout)   showLayout   = false;
             if (! fitsNow() && showLang)     showLang     = false;
             if (! fitsNow() && showSource)   showSource   = false;
@@ -4445,9 +4365,7 @@ void ModuleWorkspace::resized()
         const bool hideFps      = ! showFps;
         const bool hideGrid     = ! showGrid;
         const bool hideStick    = stickAvail && ! showStick;
-        const bool hideWorkshop = workshopUiVisible && ! showWorkshop;
-        const bool hideSaveLoad = saveLoadUiVisible && ! showSaveLoad;
-        const bool hideLayout   = layoutPresetUiVisible && ! showLayout;
+        const bool hideLayout   = presetBoxAvail && ! showLayout;
         const bool hideLang     = ! showLang;
         const bool hideSource   = audioSourceUiVisible && ! showSource;
 
@@ -4467,7 +4385,7 @@ void ModuleWorkspace::resized()
                                          std::vector<int>& divs,
                                          bool hasRightNeighbour,
                                          bool sSource, bool sLang,
-                                         bool sLayout, bool sSaveLoad, bool sWorkshop, bool sStick,
+                                         bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hideExcluded)
         {
@@ -4510,13 +4428,11 @@ void ModuleWorkspace::resized()
                 langBtn.setVisible (false);
             }
 
-            // ---- 3. 统一布局控制区（[吸附] [工坊] [载入] [保存] [布局预设 v]，位于语言左侧，区内部无竖线）----
-            const bool doLayout   = layoutPresetUiVisible && sLayout;
-            const bool doSaveLoad = saveLoadUiVisible && sSaveLoad;
-            const bool doWorkshop = workshopUiVisible && sWorkshop;
-            const bool doStick    = stickAvail && sStick;
+            // ---- 3. 统一布局控制区（[吸附] [预设 v]，位于语言左侧，区内部无竖线）----
+            const bool doLayout = presetBoxAvail && sLayout;
+            const bool doStick  = stickAvail && sStick;
 
-            if (doLayout || doSaveLoad || doWorkshop || doStick)
+            if (doLayout || doStick)
             {
                 beginSection();
                 bool placedInZone = false;
@@ -4531,38 +4447,6 @@ void ModuleWorkspace::resized()
                 else if (hideExcluded)
                 {
                     layoutPresetBox.setVisible (false);
-                }
-
-                if (doSaveLoad)
-                {
-                    if (placedInZone) area.removeFromRight (gap);
-                    auto saveArea = area.removeFromRight (btnW);
-                    savePresetBtn.setBounds (saveArea.withSizeKeepingCentre (btnW, btnH));
-                    savePresetBtn.setVisible (true);
-
-                    area.removeFromRight (gap);
-                    auto loadArea = area.removeFromRight (btnW);
-                    loadPresetBtn.setBounds (loadArea.withSizeKeepingCentre (btnW, btnH));
-                    loadPresetBtn.setVisible (true);
-                    placedInZone = true;
-                }
-                else if (hideExcluded)
-                {
-                    savePresetBtn.setVisible (false);
-                    loadPresetBtn.setVisible (false);
-                }
-
-                if (doWorkshop)
-                {
-                    if (placedInZone) area.removeFromRight (gap);
-                    auto wsArea = area.removeFromRight (workshopBtnW);
-                    workshopBtn.setBounds (wsArea.withSizeKeepingCentre (workshopBtnW, btnH));
-                    workshopBtn.setVisible (true);
-                    placedInZone = true;
-                }
-                else if (hideExcluded)
-                {
-                    workshopBtn.setVisible (false);
                 }
 
                #if JUCE_WINDOWS
@@ -4604,9 +4488,6 @@ void ModuleWorkspace::resized()
             else if (hideExcluded)
             {
                 layoutPresetBox.setVisible (false);
-                savePresetBtn.setVisible (false);
-                loadPresetBtn.setVisible (false);
-                workshopBtn.setVisible (false);
                #if JUCE_WINDOWS
                 stickBtn.setVisible (false);
                 stickExitBtn.setVisible (false);
@@ -4682,7 +4563,7 @@ void ModuleWorkspace::resized()
         // 3) 放置主工具栏右侧可见控制区
         placeControlSections (tb, toolbarDividerXs, true /*hideBtn on right*/,
                               showSource, showLang,
-                              showLayout, showSaveLoad, showWorkshop, showStick,
+                              showLayout, showStick,
                               showGrid, showFps, showGain, showFft,
                               true /*hideExcluded*/);
 
@@ -4713,7 +4594,7 @@ void ModuleWorkspace::resized()
                 }
 
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
-                                                             hideLayout, hideSaveLoad, hideWorkshop, hideStick,
+                                                             hideLayout, hideStick,
                                                              hideGrid, hideFps, hideGain, hideFft,
                                                              false /*no right neighbour*/,
                                                              false /*no left boundary div*/);
@@ -4735,7 +4616,7 @@ void ModuleWorkspace::resized()
                     auto panelTb = toolbarOverflowPanelBounds.reduced (6, 4);
                     placeControlSections (panelTb, overflowDividerXs, false /*no right neighbour*/,
                                           hideSource, hideLang,
-                                          hideLayout, hideSaveLoad, hideWorkshop, hideStick,
+                                          hideLayout, hideStick,
                                           hideGrid, hideFps, hideGain, hideFft,
                                           false /*do not hide main-bar controls*/);
                 }
@@ -4744,11 +4625,11 @@ void ModuleWorkspace::resized()
                     // Narrow sidebar wrap: pack hidden sections into stacked rows so nothing clips off-screen
                     struct OverflowRow
                     {
-                        bool src = false, lang = false, layout = false, saveLoad = false, workshop = false, stick = false;
+                        bool src = false, lang = false, layout = false, stick = false;
                         bool grid = false, fps = false, gain = false, fft = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || saveLoad || workshop || stick || grid || fps || gain || fft;
+                            return src || lang || layout || stick || grid || fps || gain || fft;
                         }
                     };
                     const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
@@ -4761,7 +4642,7 @@ void ModuleWorkspace::resized()
                         OverflowRow cand = rows.back();
                         setter (cand, true);
                         const int w = measureSectionsWidth (cand.src, cand.lang,
-                                                            cand.layout, cand.saveLoad, cand.workshop, cand.stick,
+                                                            cand.layout, cand.stick,
                                                             cand.grid, cand.fps, cand.gain, cand.fft,
                                                             false, false);
                         if (rows.back().any() && w > innerCap)
@@ -4775,16 +4656,14 @@ void ModuleWorkspace::resized()
                         }
                     };
 
-                    tryAddToRow (hideSource,   [] (OverflowRow& r, bool v) { r.src      = v; });
-                    tryAddToRow (hideLang,     [] (OverflowRow& r, bool v) { r.lang     = v; });
-                    tryAddToRow (hideLayout,   [] (OverflowRow& r, bool v) { r.layout   = v; });
-                    tryAddToRow (hideSaveLoad, [] (OverflowRow& r, bool v) { r.saveLoad = v; });
-                    tryAddToRow (hideWorkshop, [] (OverflowRow& r, bool v) { r.workshop = v; });
-                    tryAddToRow (hideStick,    [] (OverflowRow& r, bool v) { r.stick    = v; });
-                    tryAddToRow (hideGrid,     [] (OverflowRow& r, bool v) { r.grid     = v; });
-                    tryAddToRow (hideFps,      [] (OverflowRow& r, bool v) { r.fps      = v; });
-                    tryAddToRow (hideGain,     [] (OverflowRow& r, bool v) { r.gain     = v; });
-                    tryAddToRow (hideFft,      [] (OverflowRow& r, bool v) { r.fft      = v; });
+                    tryAddToRow (hideSource, [] (OverflowRow& r, bool v) { r.src    = v; });
+                    tryAddToRow (hideLang,   [] (OverflowRow& r, bool v) { r.lang   = v; });
+                    tryAddToRow (hideLayout, [] (OverflowRow& r, bool v) { r.layout = v; });
+                    tryAddToRow (hideStick,  [] (OverflowRow& r, bool v) { r.stick  = v; });
+                    tryAddToRow (hideGrid,   [] (OverflowRow& r, bool v) { r.grid   = v; });
+                    tryAddToRow (hideFps,    [] (OverflowRow& r, bool v) { r.fps    = v; });
+                    tryAddToRow (hideGain,   [] (OverflowRow& r, bool v) { r.gain   = v; });
+                    tryAddToRow (hideFft,    [] (OverflowRow& r, bool v) { r.fft    = v; });
 
                     const int numRows = juce::jmax (1, (int) rows.size());
                     const int panelW  = panelWCap;
@@ -4802,7 +4681,7 @@ void ModuleWorkspace::resized()
                         auto rowRect = juce::Rectangle<int> (panelX + 6, panelY + 3 + ri * rowH,
                                                              panelW - 12, rowH).reduced (0, 2);
                         placeControlSections (rowRect, dummyDivs, false,
-                                              r.src, r.lang, r.layout, r.saveLoad, r.workshop, r.stick,
+                                              r.src, r.lang, r.layout, r.stick,
                                               r.grid, r.fps, r.gain, r.fft,
                                               false);
                     }
@@ -4880,9 +4759,6 @@ void ModuleWorkspace::resized()
         setGainPopupVisible (false);
         gridBtn.setVisible  (false);
         layoutPresetBox.setVisible (false);
-        savePresetBtn.setVisible   (false);
-        loadPresetBtn.setVisible   (false);
-        workshopBtn.setVisible     (false);
         stickBtn.setVisible        (false);
         stickExitBtn.setVisible    (false);
         stickToggleBtn.setVisible  (false);
@@ -5202,13 +5078,9 @@ void ModuleWorkspace::setLayoutPresetUiVisible (bool shouldBeVisible)
     if (layoutPresetUiVisible == shouldBeVisible) return;
     layoutPresetUiVisible = shouldBeVisible;
 
-    if (! shouldBeVisible)
-    {
+    rebuildLayoutPresetItems();
+    if (! isPresetDropdownAvailable())
         layoutPresetBox.setVisible (false);
-        // 注意：Save/Load 按钮的显隐由独立开关 saveLoadUiVisible 决定，
-        //       这里不再一起强制隐藏 —— VST3 插件模式下允许"隐藏下拉但保留 Save/Load"。
-        // 若 saveLoadUiVisible 也是 false，resized() 分支会负责真正隐藏两按钮。
-    }
 
     relayoutToolbarOnly();
     repaint();
@@ -5242,81 +5114,189 @@ void ModuleWorkspace::setStickActive (bool active, int edge)
     repaint();
 }
 
+void ModuleWorkspace::updatePresetBoxTooltip()
+{
+    if (saveLoadUiVisible && workshopUiVisible && layoutPresetUiVisible)
+    {
+        layoutPresetBox.setTooltip (y2k::help::make ("Presets",
+            "Save or load local .settings presets, share or download community presets on "
+            "Steam Workshop, or switch built-in one-click layouts."));
+    }
+    else if (saveLoadUiVisible && layoutPresetUiVisible)
+    {
+        layoutPresetBox.setTooltip (y2k::help::make ("Presets",
+            "Save or load local .settings presets, or rearrange the workspace with built-in "
+            "one-click layouts."));
+    }
+    else if (saveLoadUiVisible)
+    {
+        layoutPresetBox.setTooltip (y2k::help::make ("Presets",
+            "Save your current module layout to a .settings file or load a saved local preset."));
+    }
+    else
+    {
+        layoutPresetBox.setTooltip (y2k::help::make ("Layout presets",
+            "Rearrange the workspace in one click for everyday desktop, mixing, mastering, "
+            "vocal/podcast, DJ, streaming overlays, MV and full-screen command centers. "
+            "Replaces the current module layout."));
+    }
+}
+
+void ModuleWorkspace::launchSavePresetChooser()
+{
+    auto chooser = std::make_shared<juce::FileChooser> (
+        y2k::tr ("Save current settings as preset"),
+        getDefaultSettingsFile(),
+        "*.settings");
+
+    const auto flags = juce::FileBrowserComponent::saveMode
+                     | juce::FileBrowserComponent::canSelectFiles
+                     | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
+    {
+        if (safe == nullptr) return;
+        auto result = fc.getResult();
+        if (result == juce::File{}) return;                 // 用户取消
+        if (result.getFileExtension().isEmpty())
+            result = result.withFileExtension ("settings");  // 补全后缀
+        if (safe->onSavePresetRequested)
+            safe->onSavePresetRequested (result);
+    });
+}
+
+void ModuleWorkspace::launchLoadPresetChooser()
+{
+    auto chooser = std::make_shared<juce::FileChooser> (
+        y2k::tr ("Load preset"),
+        getDefaultSettingsFile().getParentDirectory(),
+        "*.settings");
+
+    const auto flags = juce::FileBrowserComponent::openMode
+                     | juce::FileBrowserComponent::canSelectFiles;
+
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
+    {
+        if (safe == nullptr) return;
+        const auto result = fc.getResult();
+        if (result == juce::File{} || ! result.existsAsFile()) return;   // 用户取消/无效
+        if (safe->onLoadPresetRequested)
+            safe->onLoadPresetRequested (result);
+    });
+}
+
 void ModuleWorkspace::rebuildLayoutPresetItems()
 {
     layoutPresetBox.clear (juce::dontSendNotification);
 
-    // 驻留态（Windows AppBar）：按水平边（顶/底）或垂直边（左/右）分别提供专属条状预设
-    if (stickActive)
-    {
-        layoutPresetBox.setTextWhenNothingSelected (stickPresetLabel);
+    const bool hasLocal    = saveLoadUiVisible;
+    const bool hasWorkshop = workshopUiVisible;
+    const bool hasActions  = hasLocal || hasWorkshop;
 
-        if (stickEdge == 2 || stickEdge == 3)
+    // 1) 顶部预设操作区：本地保存/载入 + Steam 创意工坊分享/下载
+    if (hasActions)
+    {
+        if (layoutPresetUiVisible)
+            layoutPresetBox.addSectionHeading (hasWorkshop ? "Presets & Workshop" : "Local Presets");
+
+        if (hasLocal)
         {
-            const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
-                                                   : (int) LayoutPreset::verticalLeft;
-            layoutPresetBox.addItem ("Side: Classic",        classicId);
-            layoutPresetBox.addItem ("Side: Transcriber",    (int) LayoutPreset::stickSideTranscriber);
-            layoutPresetBox.addItem ("Side: Polar Stage",    (int) LayoutPreset::stickSidePolar);
-            layoutPresetBox.addItem ("Side: Mixing",         (int) LayoutPreset::stickSideMixing);
-            layoutPresetBox.addItem ("Side: Desk Companion", (int) LayoutPreset::stickSideDesk);
+            layoutPresetBox.addItem ("Save Preset Locally", kPresetActionSaveLocal);
+            layoutPresetBox.addItem ("Load Local Preset",   kPresetActionLoadLocal);
+        }
+        if (hasWorkshop)
+        {
+            layoutPresetBox.addItem ("Share to Workshop",      kPresetActionWorkshopPublish);
+            layoutPresetBox.addItem ("Download from Workshop", kPresetActionWorkshopDownload);
+        }
+    }
+
+    // 2) 下方内置一键布局区（插件模式下 layoutPresetUiVisible=false，仅保留上方本地预设项）
+    if (layoutPresetUiVisible)
+    {
+        if (hasActions)
+            layoutPresetBox.addSeparator();
+
+        // 驻留态（Windows AppBar）：按水平边（顶/底）或垂直边（左/右）分别提供专属条状预设
+        if (stickActive)
+        {
+            layoutPresetBox.setTextWhenNothingSelected (stickPresetLabel);
+            if (hasActions)
+                layoutPresetBox.addSectionHeading ("Stick Layouts");
+
+            if (stickEdge == 2 || stickEdge == 3)
+            {
+                const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
+                                                       : (int) LayoutPreset::verticalLeft;
+                layoutPresetBox.addItem ("Side: Classic",        classicId);
+                layoutPresetBox.addItem ("Side: Transcriber",    (int) LayoutPreset::stickSideTranscriber);
+                layoutPresetBox.addItem ("Side: Polar Stage",    (int) LayoutPreset::stickSidePolar);
+                layoutPresetBox.addItem ("Side: Mixing",         (int) LayoutPreset::stickSideMixing);
+                layoutPresetBox.addItem ("Side: Desk Companion", (int) LayoutPreset::stickSideDesk);
+            }
+            else
+            {
+                const int classicId = (stickEdge == 1) ? (int) LayoutPreset::horizontalBottom
+                                                       : (int) LayoutPreset::horizontalFull;
+                layoutPresetBox.addItem ("Bar: Classic",        classicId);
+                layoutPresetBox.addItem ("Bar: Transcriber",    (int) LayoutPreset::stickBarTranscriber);
+                layoutPresetBox.addItem ("Bar: Polar Stage",    (int) LayoutPreset::stickBarPolar);
+                layoutPresetBox.addItem ("Bar: Mixing",         (int) LayoutPreset::stickBarMixing);
+                layoutPresetBox.addItem ("Bar: Visuals",        (int) LayoutPreset::stickBarVisuals);
+                layoutPresetBox.addItem ("Bar: Desk Companion", (int) LayoutPreset::stickBarDesk);
+            }
         }
         else
         {
-            const int classicId = (stickEdge == 1) ? (int) LayoutPreset::horizontalBottom
-                                                   : (int) LayoutPreset::horizontalFull;
-            layoutPresetBox.addItem ("Bar: Classic",        classicId);
-            layoutPresetBox.addItem ("Bar: Transcriber",    (int) LayoutPreset::stickBarTranscriber);
-            layoutPresetBox.addItem ("Bar: Polar Stage",    (int) LayoutPreset::stickBarPolar);
-            layoutPresetBox.addItem ("Bar: Mixing",         (int) LayoutPreset::stickBarMixing);
-            layoutPresetBox.addItem ("Bar: Visuals",        (int) LayoutPreset::stickBarVisuals);
-            layoutPresetBox.addItem ("Bar: Desk Companion", (int) LayoutPreset::stickBarDesk);
-        }
+            layoutPresetBox.setTextWhenNothingSelected ("preset");
 
-        layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
-        return;
+            layoutPresetBox.addSectionHeading ("Everyday & Desktop");
+            layoutPresetBox.addItem ("Default Workspace",     (int) LayoutPreset::defaultGrid);
+            layoutPresetBox.addItem ("Compact Mini Bar",      (int) LayoutPreset::compactMiniBar);
+            layoutPresetBox.addItem ("Desktop Companion",     (int) LayoutPreset::desktopCompanion);
+            layoutPresetBox.addItem ("Top Dock Bar",          (int) LayoutPreset::horizontalFull);
+            layoutPresetBox.addItem ("Bottom Dock Bar",       (int) LayoutPreset::horizontalBottom);
+            layoutPresetBox.addItem ("Left Dock Sidebar",     (int) LayoutPreset::verticalLeft);
+            layoutPresetBox.addItem ("Right Dock Sidebar",    (int) LayoutPreset::verticalRight);
+
+            layoutPresetBox.addSeparator();
+            layoutPresetBox.addSectionHeading ("Mixing & Audio Analysis");
+            layoutPresetBox.addItem ("Mixing Console",        (int) LayoutPreset::mixingConsole);
+            layoutPresetBox.addItem ("Mastering & Broadcast", (int) LayoutPreset::masteringBroadcast);
+            layoutPresetBox.addItem ("Vocal & Podcast",       (int) LayoutPreset::vocalPodcast);
+            layoutPresetBox.addItem ("DJ & Beat Analysis",    (int) LayoutPreset::djBeatLive);
+            layoutPresetBox.addItem ("Transcriber Studio",    (int) LayoutPreset::transcriberStudio);
+            layoutPresetBox.addItem ("Beat & Pitch Lab",      (int) LayoutPreset::beatPitchLab);
+
+            layoutPresetBox.addSeparator();
+            layoutPresetBox.addSectionHeading ("Visuals & Streaming");
+            layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
+            layoutPresetBox.addItem ("Stream: Polar & Pitch",     (int) LayoutPreset::streamPolarPitch);
+            layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
+            layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
+            layoutPresetBox.addItem ("Polar Radar Stage",         (int) LayoutPreset::polarRadarStage);
+            layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
+
+            layoutPresetBox.addSeparator();
+            layoutPresetBox.addSectionHeading ("Full Screen");
+            layoutPresetBox.addItem ("Full: Deep Analysis",       (int) LayoutPreset::fullDeepAnalysis);
+            layoutPresetBox.addItem ("Full: All-in-One",          (int) LayoutPreset::fullAllInOne);
+            layoutPresetBox.addItem ("Full: Transcriber & Polar", (int) LayoutPreset::fullTranscriberPolar);
+            layoutPresetBox.addItem ("Full: Center Stage",        (int) LayoutPreset::fullCenterStage);
+            layoutPresetBox.addItem ("Full: Studio Master Wall",  (int) LayoutPreset::fullStudioMasterWall);
+            layoutPresetBox.addItem ("Full: Cyber Cockpit",       (int) LayoutPreset::fullCyberCockpit);
+            layoutPresetBox.addItem ("Full: Producer Desk Wall",  (int) LayoutPreset::fullProducerDeskWall);
+        }
+    }
+    else
+    {
+        layoutPresetBox.setTextWhenNothingSelected ("preset");
     }
 
-    layoutPresetBox.setTextWhenNothingSelected ("preset");
-
-    layoutPresetBox.addSectionHeading ("Everyday & Desktop");
-    layoutPresetBox.addItem ("Default Workspace",     (int) LayoutPreset::defaultGrid);
-    layoutPresetBox.addItem ("Compact Mini Bar",      (int) LayoutPreset::compactMiniBar);
-    layoutPresetBox.addItem ("Desktop Companion",     (int) LayoutPreset::desktopCompanion);
-    layoutPresetBox.addItem ("Top Dock Bar",          (int) LayoutPreset::horizontalFull);
-    layoutPresetBox.addItem ("Bottom Dock Bar",       (int) LayoutPreset::horizontalBottom);
-    layoutPresetBox.addItem ("Left Dock Sidebar",     (int) LayoutPreset::verticalLeft);
-    layoutPresetBox.addItem ("Right Dock Sidebar",    (int) LayoutPreset::verticalRight);
-
-    layoutPresetBox.addSeparator();
-    layoutPresetBox.addSectionHeading ("Mixing & Audio Analysis");
-    layoutPresetBox.addItem ("Mixing Console",        (int) LayoutPreset::mixingConsole);
-    layoutPresetBox.addItem ("Mastering & Broadcast", (int) LayoutPreset::masteringBroadcast);
-    layoutPresetBox.addItem ("Vocal & Podcast",       (int) LayoutPreset::vocalPodcast);
-    layoutPresetBox.addItem ("DJ & Beat Analysis",    (int) LayoutPreset::djBeatLive);
-    layoutPresetBox.addItem ("Transcriber Studio",    (int) LayoutPreset::transcriberStudio);
-    layoutPresetBox.addItem ("Beat & Pitch Lab",      (int) LayoutPreset::beatPitchLab);
-
-    layoutPresetBox.addSeparator();
-    layoutPresetBox.addSectionHeading ("Visuals & Streaming");
-    layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
-    layoutPresetBox.addItem ("Stream: Polar & Pitch",     (int) LayoutPreset::streamPolarPitch);
-    layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
-    layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
-    layoutPresetBox.addItem ("Polar Radar Stage",         (int) LayoutPreset::polarRadarStage);
-    layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
-
-    layoutPresetBox.addSeparator();
-    layoutPresetBox.addSectionHeading ("Full Screen");
-    layoutPresetBox.addItem ("Full: Deep Analysis",       (int) LayoutPreset::fullDeepAnalysis);
-    layoutPresetBox.addItem ("Full: All-in-One",          (int) LayoutPreset::fullAllInOne);
-    layoutPresetBox.addItem ("Full: Transcriber & Polar", (int) LayoutPreset::fullTranscriberPolar);
-    layoutPresetBox.addItem ("Full: Center Stage",        (int) LayoutPreset::fullCenterStage);
-    layoutPresetBox.addItem ("Full: Studio Master Wall",  (int) LayoutPreset::fullStudioMasterWall);
-    layoutPresetBox.addItem ("Full: Cyber Cockpit",       (int) LayoutPreset::fullCyberCockpit);
-    layoutPresetBox.addItem ("Full: Producer Desk Wall",  (int) LayoutPreset::fullProducerDeskWall);
-
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+    updatePresetBoxTooltip();
 }
 
 void ModuleWorkspace::setStickPresetLabel (const juce::String& label)
@@ -5350,11 +5330,9 @@ void ModuleWorkspace::setSaveLoadUiVisible (bool shouldBeVisible)
     if (saveLoadUiVisible == shouldBeVisible) return;
     saveLoadUiVisible = shouldBeVisible;
 
-    if (! shouldBeVisible)
-    {
-        savePresetBtn.setVisible (false);
-        loadPresetBtn.setVisible (false);
-    }
+    rebuildLayoutPresetItems();
+    if (! isPresetDropdownAvailable())
+        layoutPresetBox.setVisible (false);
 
     relayoutToolbarOnly();
     repaint();
@@ -5365,8 +5343,9 @@ void ModuleWorkspace::setWorkshopUiVisible (bool shouldBeVisible)
     if (workshopUiVisible == shouldBeVisible) return;
     workshopUiVisible = shouldBeVisible;
 
-    if (! shouldBeVisible)
-        workshopBtn.setVisible (false);
+    rebuildLayoutPresetItems();
+    if (! isPresetDropdownAvailable())
+        layoutPresetBox.setVisible (false);
 
     if (palettePanel != nullptr)
     {
@@ -5823,8 +5802,8 @@ juce::ValueTree ModuleWorkspace::saveLayoutTree() const
                 }
             }
 
-            // v1.8.4：保存模块特定状态（displayMode / channelMode / peakHold 等）
-            auto specificState = m->saveModuleSpecificState();
+            // v1.8.4：保存模块特定状态（displayMode / channelMode / peakHold + 通用互动开关）
+            auto specificState = m->savePersistentState();
             if (specificState.isValid())
                 node.appendChild(specificState, nullptr);
 
@@ -6087,10 +6066,10 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
             }
         }
 
-        // v1.8.4：恢复模块特定状态（displayMode / channelMode / peakHold 等）
+        // v1.8.4：恢复模块特定状态（displayMode / channelMode / peakHold + 通用互动开关）
         auto stateChild = node.getChildWithName("state");
         if (stateChild.isValid())
-            raw->restoreModuleSpecificState(stateChild);
+            raw->restorePersistentState(stateChild);
 
         // v3.0.6：恢复"抬头双击最大化"态
         //   · bounds 已经是存档里的最大化几何（上面 setBounds 用过）；
@@ -9222,11 +9201,14 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
         }
 
         const auto stateChild = t.node.getChildWithName ("state");
-        if (stateChild.isValid())
+        const auto curState   = panel->savePersistentState();
+        const bool needRestore = (! isKept) || (! stateChild.isEquivalentTo (curState));
+        if (needRestore)
         {
-            const bool needRestore = (! isKept) || (! stateChild.isEquivalentTo (panel->saveModuleSpecificState()));
-            if (needRestore)
-                panel->restoreModuleSpecificState (stateChild);
+            if (stateChild.isValid())
+                panel->restorePersistentState (stateChild);
+            else
+                panel->restoreCommonStateFrom ({});
         }
 
         if ((bool) t.node.getProperty (kPropMaximized, false))
