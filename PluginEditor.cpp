@@ -2483,24 +2483,53 @@ void Y2KmeterAudioProcessorEditor::dockFloatingModule (ModulePanel* panel,
 
             // 仅 Milkdrop 需要从浮动态本地 GLView 把当前预设写回模块状态；
             // 其余模块（含 Spectrogram3D）状态本就在 panel 内，避免在即将销毁的浮窗上下文里触发多余快照重建与重绘。
-            if (panel->getModuleType() == ModuleType::milkdrop)
+            const bool isMilkdrop = (panel->getModuleType() == ModuleType::milkdrop);
+            int savedMilkdropPresetIdx = -1;
+            if (isMilkdrop)
             {
                 if (auto state = panel->saveModuleSpecificState(); state.isValid())
+                {
+                    if (state.hasProperty ("presetIndex"))
+                        savedMilkdropPresetIdx = (int) state.getProperty ("presetIndex", -1);
                     panel->restoreModuleSpecificState (state);
-                --floating_milkdrop_count_;
+                }
+                floating_milkdrop_count_ = juce::jmax (0, floating_milkdrop_count_ - 1);
             }
 
             // 目标宿主（Editor）同样有活跃 GL 时，在隐藏并释放浮窗 GL 的过程中保持 glDirectActive，
             //   避免停靠瞬间回退到 paintLegacyContent() 闪出旧软件帧。
             wnd->detachGlContext (editorHasGl, true);
-            wnd->detachHostedModule();
 
             if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (panel))
+            {
+                wnd->detachHostedModule();
                 gmod->prepareForHostTransfer (false, editorHasGl);
+            }
             else
+            {
+                // ★ 非 GlDirectModule（含 Milkdrop）：必须先标记回嵌入态，再拆浮动窗口内容。
+                //   否则 detachHostedModule() 触发 MilkdropModule::GLView::DetachOpenGL() 时
+                //   owner_.isFloating() 仍为 true，导致跳过 GLEW DLL 重载与 Editor projectM 恢复，
+                //   拖回主窗口后 Milkdrop 引擎永久停留在挂起态卡死。
                 panel->setFloating (false);
+                wnd->detachHostedModule();
+            }
 
             wnd.reset();
+
+            // 兜底：若 Milkdrop 浮窗在停靠前已因最小化/隐藏提前触发 DetachOpenGL（或极速拖出
+            //   拖回时尚未完成 GLView attach），上方 detachHostedModule() 不会再进入恢复分支，
+            //   此处补齐 DLL/GLEW 重载与 Editor projectM 恢复，确保绝不永久挂起。
+            if (isMilkdrop && floating_milkdrop_count_ == 0
+                && milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+            {
+               #if defined(_WIN32)
+                projectm_api::Api::instance().reload();
+               #endif
+                if (savedMilkdropPresetIdx >= 0)
+                    RequestMilkdropPresetJump (savedMilkdropPresetIdx);
+                ResumeMilkdropEditorRendererAfterFloating();
+            }
 
             if (workspace != nullptr)
                 workspace->dockModule (*panel, savedBounds);
@@ -2538,18 +2567,32 @@ void Y2KmeterAudioProcessorEditor::closeFloatingModule (ModulePanel* panel)
             auto wnd = std::move (*it);
             floatingWindows_.erase (it);
 
+            const bool wasMilkdrop = (panel->getModuleType() == ModuleType::milkdrop);
             wnd->detachGlContext (false, true);
-            // ★ 先标记回嵌入态，再拆浮动窗口内容：保证 Milkdrop DetachOpenGL 的 should_resume 为真，
-            //   Editor renderer 能正确恢复。
+            // ★ 先递减计数并标记回嵌入态，再拆浮动窗口内容：保证 Milkdrop DetachOpenGL 的
+            //   should_resume 为真，Editor renderer 能正确恢复。
+            if (wasMilkdrop)
+                floating_milkdrop_count_ = juce::jmax (0, floating_milkdrop_count_ - 1);
             panel->setFloating (false);
             if (workspace != nullptr)
                 workspace->removeFloatingState (panel->getModuleId());
-            if (panel->getModuleType() == ModuleType::milkdrop)
-                --floating_milkdrop_count_;
 
             wnd->detachHostedModule();
             wnd.reset();
             delete panel;
+
+            // 兜底：若被关闭的浮动 Milkdrop 此前已因最小化/隐藏提前 detach，确保不再残留挂起态。
+            if (wasMilkdrop && floating_milkdrop_count_ == 0
+                && milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+            {
+               #if defined(_WIN32)
+                projectm_api::Api::instance().reload();
+               #endif
+                if (hasEmbeddedMilkdropModule())
+                    ResumeMilkdropEditorRendererAfterFloating();
+                else
+                    milkdrop_renderer_suspended_.store (false, std::memory_order_release);
+            }
             enforceAlwaysFloatingAboveMain();
             notifyFloatingWindowsChanged();
             return;
@@ -11770,7 +11813,21 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     Y2K_LOG("[EditorGL] Milkdrop tint pass init OK");
   }
 
+  SetMilkdropError ({});
   milkdrop_render_ready_.store (true, std::memory_order_release);
+
+  // 立即通知消息线程重绘一次，清除模块在脱离→回靠过渡期显示的静态快照层，
+  // 让重建完成的 Editor GL MilkDrop 首帧零延迟透出。
+  juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+  juce::MessageManager::callAsync ([safeEd]()
+  {
+    if (auto* ed = safeEd.getComponent())
+    {
+      if (ed->workspace != nullptr)
+        ed->workspace->repaint();
+      ed->RequestGlFrame();
+    }
+  });
 
   Y2K_DIAGC ("MD", juce::String ("editor projectM init | fboAPI=")
                         + (api.hasOpenglRenderFrameFbo() ? "1" : "0")
@@ -13240,6 +13297,10 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
   milkdrop_startup_jump_fallback_ = -1;
   milkdrop_last_fbo_w_ = 0;
   milkdrop_last_fbo_h_ = 0;
+  milkdrop_pre_done_ = false;
+  milkdrop_pre_w_ = 0;
+  milkdrop_pre_h_ = 0;
+  milkdrop_pre_blit_fbo_ = 0;
   milkdrop_render_ready_.store (false, std::memory_order_release);
 }
 
@@ -13318,9 +13379,13 @@ void Y2KmeterAudioProcessorEditor::ResumeMilkdropEditorRendererAfterFloating() {
   if (editorBeingDestructed || !openGLContext.isAttached()) return;
 
   openGLContext.executeOnGLThread([this](juce::OpenGLContext&) {
-    if (!milkdrop_render_ready_.load() && milkdrop_pm_handle_ == nullptr)
+    if (!editorBeingDestructed
+        && !milkdrop_renderer_suspended_.load (std::memory_order_acquire)
+        && !milkdrop_render_ready_.load (std::memory_order_acquire)
+        && milkdrop_pm_handle_ == nullptr)
       initMilkdropEditorResources();
   }, false);
+  RequestGlFrame();
 }
 
 // ----------------------------------------------------------

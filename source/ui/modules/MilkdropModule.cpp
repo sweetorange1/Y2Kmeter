@@ -2606,8 +2606,10 @@ void MilkdropModule::GLView::DetachOpenGL() {
 
   SyncOwnerPresetIndexFromRenderer();
 
-  // 浮动态 detach 时恢复 Editor renderer（dock 回嵌入态由 Editor GL 继续渲染）。
-  const bool should_resume_editor_renderer = !owner_.isFloating();
+  // 浮动态 detach 时恢复 Editor renderer（dock 回嵌入态由 Editor GL 继续渲染；
+  // 若仍有其他浮动 Milkdrop 存活则绝不可提前卸载 DLL/GLEW 或恢复 Editor renderer）。
+  const bool should_resume_editor_renderer = !owner_.isFloating()
+      && (owner_.editor_ == nullptr || !owner_.editor_->HasFloatingMilkdrop());
 
   open_gl_context_.detach();
   attached_ = false;

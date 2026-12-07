@@ -115,6 +115,8 @@ public:
     // 持有的 projectM handle，避免 Windows/GLEW 下跨上下文多 handle 崩溃。
     void SuspendMilkdropEditorRendererForFloating();
     void ResumeMilkdropEditorRendererAfterFloating();
+    bool HasFloatingMilkdrop() const noexcept { return floating_milkdrop_count_ > 0; }
+    bool IsMilkdropRendererSuspended() const noexcept { return milkdrop_renderer_suspended_.load (std::memory_order_acquire); }
 
     // 请求 Editor GL 出帧（只驱动 renderOpenGL，不标脏组件层）。
     //   · Editor 的 OpenGLContext 是 setContinuousRepainting(false)：只有组件层
