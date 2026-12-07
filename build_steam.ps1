@@ -1,4 +1,4 @@
-# ==========================================================
+﻿# ==========================================================
 #  build_steam.ps1  -  Y2Kmeter Steam build & packaging
 #
 #  Produces:  dist-steam\content\  (the only folder uploaded to the depot)
@@ -219,6 +219,11 @@ try
                       -InnerName 'milkdrop_textures' `
                       -DestRoot $assetsRoot
 
+    Install-AssetTree -SourceDir (Join-Path $assetSrc 'winamp_demo') `
+                      -ZipPath  (Join-Path $assetSrc 'winamp_demo.zip') `
+                      -InnerName 'winamp_demo' `
+                      -DestRoot $assetsRoot
+
     # --------------------------------------------------
     # 5. Self-checks (fail the build, never ship a broken depot)
     # --------------------------------------------------
@@ -276,7 +281,7 @@ try
         }
         file_count      = $files.Count
         total_bytes     = $totalBytes
-        notes           = 'Steam build: achievements + Auto-Cloud. steam_appid.txt excluded.'
+        notes           = 'Steam build: achievements + Auto-Cloud + Workshop. steam_appid.txt excluded.'
     }
 
     $manifestPath = Join-Path $script:DistDir 'manifest.json'
