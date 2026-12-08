@@ -43,7 +43,7 @@ struct Limits
     static constexpr juce::int64 kMaxTotalPackageBytes     = 25 * 1024 * 1024;  // 25 MB (supports .wmz/.wsz skins + stickers)
     static constexpr juce::int64 kMaxManifestBytes         = 64 * 1024;         // 64 KB
     static constexpr juce::int64 kMaxPayloadXmlBytes       = 512 * 1024;        // 512 KB
-    static constexpr juce::int64 kMaxStickerFileBytes      = 512 * 1024;        // 512 KB
+    static constexpr juce::int64 kMaxStickerFileBytes      = 4 * 1024 * 1024;   // 4 MB per sticker PNG (bounded by 25 MB package cap)
     static constexpr juce::int64 kMaxWinampSkinFileBytes   = 15 * 1024 * 1024;  // 15 MB per bundled skin archive
     static constexpr juce::int64 kMaxSkinUncompressedBytes = 64 * 1024 * 1024;  // 64 MB anti-zip-bomb ceiling
     static constexpr int         kMaxSkinArchiveEntries    = 2048;
@@ -52,7 +52,8 @@ struct Limits
     static constexpr int         kMaxModules               = 48;
     static constexpr int         kMaxStickers              = 16;
     static constexpr int         kMaxWinampSkins           = 4;
-    static constexpr int         kMaxStickerDimension      = 1024;
+    static constexpr int         kMaxStickerDimension      = 2048;              // Crisp 1:1 PNG up to 2048px
+    static constexpr int         kMaxStickerRenderDimension = 4096;             // Max cellsW*cellSize / cellsH*cellSize (4K safe)
     static constexpr int         kMaxTitleLength           = 120;
     static constexpr int         kMaxDescriptionLength     = 4000;
     static constexpr int         kMaxNoteTextLength        = 8000;

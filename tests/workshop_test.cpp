@@ -679,6 +679,130 @@ namespace
 
         tempRoot.deleteRecursively();
     }
+
+    void testLargePerlerStickerScaleAndCrossRes()
+    {
+        // Reproduces enlarged cellSize=1 sticker (952x952 at x=808, y=32 on 2560x1330 canvas)
+        // which previously lost scale due to a 400-cell clamp and unscaled <Perler> in scaleLayoutTreeToCanvas.
+        juce::ValueTree raw ("PBEQ_Layout");
+        {
+            juce::ValueTree p ("Perler");
+            p.setProperty ("path",     "C:\\Users\\alice\\Pictures\\big_logo.png", nullptr);
+            p.setProperty ("x",        808, nullptr);
+            p.setProperty ("y",        32,  nullptr);
+            p.setProperty ("cellsW",   952, nullptr);
+            p.setProperty ("cellsH",   952, nullptr);
+            p.setProperty ("cellSize", 1,   nullptr);
+            raw.appendChild (p, nullptr);
+        }
+
+        const auto bigStickerImg = makeTestSticker (952, 952, juce::Colours::hotpink);
+        std::vector<y2k::preset::BundledSticker> stickers;
+        const auto sanitized = y2k::preset::sanitizeLayoutTreeForShare (
+            raw, true, stickers,
+            [&bigStickerImg] (const juce::String&, int) { return bigStickerImg; });
+
+        expect (stickers.size() == 1, "large sticker bundled");
+        expect (stickers[0].image.getWidth() == 952 && stickers[0].image.getHeight() == 952,
+                "large 952x952 sticker PNG preserved 1:1 without shrinking");
+        expect (sanitized.getNumChildren() == 1, "sanitized layout contains Perler node");
+        const auto sp = sanitized.getChild (0);
+        expect ((int) sp.getProperty ("cellsW") == 952 && (int) sp.getProperty ("cellsH") == 952
+                    && (int) sp.getProperty ("cellSize") == 1,
+                "sanitizeLayoutTreeForShare preserves enlarged cellsW=952 cellsH=952 cellSize=1 (no 400-cell clamp)");
+
+        // Disk round-trip via writePackageToDirectory + loadPackageFromDirectory + resolvePackageStickersForApply
+        const auto tempRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("y2k_workshop_sticker_scale_test_" + juce::Uuid().toString());
+        tempRoot.deleteRecursively();
+        tempRoot.createDirectory();
+        const auto pkgDir = tempRoot.getChildFile ("pkg");
+
+        y2k::preset::PresetPackage pkg;
+        pkg.kind       = y2k::preset::PresetKind::fullSetup;
+        pkg.title      = "Big Sticker Scale QA";
+        pkg.appVersion = "3.6.1";
+        pkg.refCanvasW = 2560;
+        pkg.refCanvasH = 1330;
+        pkg.layoutTree = sanitized;
+        pkg.stickers   = stickers;
+        pkg.theme.present   = true;
+        pkg.theme.shareCode = juce::String (y2kpal::ThemeSpec{}.shareCode());
+
+        juce::String err;
+        expect (y2k::preset::writePackageToDirectory (pkg, pkgDir, err),
+                "writePackageToDirectory succeeds with 952x952 sticker");
+
+        y2k::preset::PresetPackage loaded;
+        expect (y2k::preset::loadPackageFromDirectory (pkgDir, loaded, err),
+                "loadPackageFromDirectory reloads 952x952 sticker");
+
+        const auto lp = loaded.layoutTree.getChild (0);
+        expect ((int) lp.getProperty ("cellsW") == 952 && (int) lp.getProperty ("cellsH") == 952
+                    && (int) lp.getProperty ("cellSize") == 1,
+                "parsePayloadXml preserves enlarged cellsW=952 cellsH=952 cellSize=1");
+
+        const auto resolved = y2k::preset::resolvePackageStickersForApply (loaded.layoutTree, loaded.sourceDir);
+        expect (resolved.getNumChildren() == 1
+                    && juce::File (resolved.getChild (0).getProperty ("path").toString()).existsAsFile(),
+                "resolvePackageStickersForApply accepts 952x952 sticker PNG");
+
+        // 1) Same canvas (2560x1330 -> 2560x1330): bit-exact position & size
+        {
+            const auto same = y2k::preset::scaleLayoutTreeToCanvas (loaded.layoutTree, 2560, 1330, 2560, 1330);
+            const auto p0   = same.getChild (0);
+            expect ((int) p0.getProperty ("x") == 808 && (int) p0.getProperty ("y") == 32
+                        && (int) p0.getProperty ("cellsW") == 952 && (int) p0.getProperty ("cellsH") == 952,
+                    "same-canvas apply keeps sticker position and size bit-exact");
+        }
+
+        // 2) Half canvas (2560x1330 -> 1280x665): scales down uniformly 0.5x -> 476x476
+        {
+            const auto half = y2k::preset::scaleLayoutTreeToCanvas (loaded.layoutTree, 2560, 1330, 1280, 665);
+            const auto p0   = half.getChild (0);
+            expect ((int) p0.getProperty ("cellsW") == 476 && (int) p0.getProperty ("cellsH") == 476,
+                    "half-canvas apply scales sticker proportionally from 952x952 to 476x476");
+            const int hx = (int) p0.getProperty ("x");
+            expect (std::abs (hx - 404) <= 8, "half-canvas sticker x stays aligned with scaled center");
+
+            // 3) Scale back up (1280x665 -> 2560x1330): scales up 2.0x -> 952x952
+            const auto dbl = y2k::preset::scaleLayoutTreeToCanvas (half, 1280, 665, 2560, 1330);
+            const auto pUp = dbl.getChild (0);
+            expect ((int) pUp.getProperty ("cellsW") == 952 && (int) pUp.getProperty ("cellsH") == 952,
+                    "larger-canvas apply scales sticker up proportionally from 476x476 to 952x952");
+        }
+
+        // 4) Non-uniform aspect ratio (2560x1330 -> 1280x1000): preserves square aspect ratio (zero stretch)
+        {
+            const auto tall = y2k::preset::scaleLayoutTreeToCanvas (loaded.layoutTree, 2560, 1330, 1280, 1000);
+            const auto p0   = tall.getChild (0);
+            expect ((int) p0.getProperty ("cellsW") == 476 && (int) p0.getProperty ("cellsH") == 476,
+                    "non-uniform target canvas preserves square sticker aspect ratio");
+        }
+
+        // 5) Security bound: hostile XML with huge cellsW/cellsH is clamped proportionally to <= 4096 px
+        {
+            const juce::String hugeXml =
+                "<Y2K_WorkshopPreset version=\"1\" kind=\"layout\" title=\"Huge\" refCanvasW=\"2560\" refCanvasH=\"1440\">"
+                "<PBEQ_Layout>"
+                "<Perler relPath=\"stickers/sticker_0.png\" x=\"0\" y=\"0\" cellsW=\"99999\" cellsH=\"49999\" cellSize=\"4\"/>"
+                "</PBEQ_Layout>"
+                "</Y2K_WorkshopPreset>";
+            y2k::preset::PresetPackage parsedHuge;
+            expect (y2k::preset::parsePayloadXml (hugeXml, parsedHuge, err),
+                    "parsePayloadXml clamps absurd Perler cell counts safely");
+            const auto hp = parsedHuge.layoutTree.getChild (0);
+            const int hcw = (int) hp.getProperty ("cellsW");
+            const int hch = (int) hp.getProperty ("cellsH");
+            const int hcs = (int) hp.getProperty ("cellSize");
+            expect (hcs == 4 && hcw * hcs <= y2k::preset::Limits::kMaxStickerRenderDimension
+                        && hch * hcs <= y2k::preset::Limits::kMaxStickerRenderDimension
+                        && hcw == 1024 && hch == 511,
+                    "security clamp bounds rendered pixels to <= 4096 while preserving aspect ratio");
+        }
+
+        tempRoot.deleteRecursively();
+    }
 } // namespace
 
 int main()
@@ -691,6 +815,7 @@ int main()
     testWorkshopFacadeIsolationAndMock();
     testMilkdropBuiltInAndFullEffectsRoundTrip();
     testWinampSkinBundlingAndDlcProtection();
+    testLargePerlerStickerScaleAndCrossRes();
 
     if (gFailures == 0)
     {

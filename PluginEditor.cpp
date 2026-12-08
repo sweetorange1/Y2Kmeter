@@ -14683,9 +14683,22 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
 
     if (workshopWindow_ != nullptr)
     {
+        if (workshopWindow_->isMinimised())
+            workshopWindow_->setMinimised (false);
         workshopWindow_->selectTab (tab, kind);
+        workshopWindow_->setAlwaysOnTop (true);
         workshopWindow_->setVisible (true);
+       #if JUCE_MAC
+        juce::Process::makeForegroundProcess();
+       #endif
         workshopWindow_->toFront (true);
+       #if JUCE_WINDOWS
+        if (auto* hwnd = reinterpret_cast<HWND> (workshopWindow_->getWindowHandle()))
+        {
+            BringWindowToTop (hwnd);
+            SetForegroundWindow (hwnd);
+        }
+       #endif
         return;
     }
 
@@ -14765,7 +14778,32 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
         });
     };
 
-    const auto anchor = getScreenBounds();
+    juce::Rectangle<int> anchor;
+    if (isShowing())
+    {
+        anchor = getScreenBounds();
+    }
+    else
+    {
+        const auto mp = juce::Desktop::getInstance()
+                            .getMainMouseSource()
+                            .getScreenPosition()
+                            .roundToInt();
+        anchor = { mp.x, mp.y, 1, 1 };
+    }
+   #if JUCE_MAC
+    juce::Process::makeForegroundProcess();
+   #endif
     workshopWindow_ = std::make_unique<y2k::workshop_ui::WorkshopBrowserWindow> (
         anchor, std::move (cbs), tab, kind);
+   #if JUCE_WINDOWS
+    if (workshopWindow_ != nullptr)
+    {
+        if (auto* hwnd = reinterpret_cast<HWND> (workshopWindow_->getWindowHandle()))
+        {
+            BringWindowToTop (hwnd);
+            SetForegroundWindow (hwnd);
+        }
+    }
+   #endif
 }

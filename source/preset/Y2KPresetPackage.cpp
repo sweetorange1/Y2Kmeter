@@ -33,6 +33,25 @@ namespace
         return juce::jmax (minVal, snapped);
     }
 
+    // Preserve exact user-scaled Perler sticker dimensions (including high-detail
+    // cellSize=1/2 stickers enlarged past 400 cells on 1440p/4K canvases) while
+    // proportionally bounding final rendered pixel size against malicious XMLs.
+    void clampPerlerGridForSecurity (int& cellsW, int& cellsH, int& cellSize) noexcept
+    {
+        cellSize = juce::jlimit (1, 15, cellSize);
+        cellsW   = juce::jmax (1, cellsW);
+        cellsH   = juce::jmax (1, cellsH);
+
+        const int maxCells = juce::jmax (1, Limits::kMaxStickerRenderDimension / cellSize);
+        if (cellsW > maxCells || cellsH > maxCells)
+        {
+            const double s = juce::jmin ((double) maxCells / (double) cellsW,
+                                         (double) maxCells / (double) cellsH);
+            cellsW = juce::jmax (1, (int) std::floor ((double) cellsW * s));
+            cellsH = juce::jmax (1, (int) std::floor ((double) cellsH * s));
+        }
+    }
+
     bool isUnsafeGenericPropertyKey (const juce::String& key)
     {
         const auto lower = key.toLowerCase();
@@ -855,13 +874,18 @@ juce::ValueTree sanitizeLayoutTreeForShare (
             const auto relPath = "stickers/sticker_" + juce::String (stickerOutIdx) + ".png";
             outStickers.push_back ({ relPath, img });
 
+            int cellsW   = (int) child.getProperty ("cellsW", 32);
+            int cellsH   = (int) child.getProperty ("cellsH", 32);
+            int cellSize = (int) child.getProperty ("cellSize", 4);
+            clampPerlerGridForSecurity (cellsW, cellsH, cellSize);
+
             juce::ValueTree p ("Perler");
             p.setProperty ("relPath",  relPath, nullptr);
             p.setProperty ("x",        juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("x", 0)), nullptr);
             p.setProperty ("y",        juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("y", 0)), nullptr);
-            p.setProperty ("cellsW",   juce::jlimit (1, 400, (int) child.getProperty ("cellsW", 32)), nullptr);
-            p.setProperty ("cellsH",   juce::jlimit (1, 400, (int) child.getProperty ("cellsH", 32)), nullptr);
-            p.setProperty ("cellSize", juce::jlimit (1, 15,  (int) child.getProperty ("cellSize", 4)), nullptr);
+            p.setProperty ("cellsW",   cellsW,   nullptr);
+            p.setProperty ("cellsH",   cellsH,   nullptr);
+            p.setProperty ("cellSize", cellSize, nullptr);
             if ((bool) child.getProperty ("perlerBeads", false))
                 p.setProperty ("perlerBeads", true, nullptr);
             const double op = juce::jlimit (0.05, 1.0, (double) child.getProperty ("perlerOpacity", 1.0));
@@ -1014,12 +1038,53 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
         {
             const int px = (int) node.getProperty ("x", 0);
             const int py = (int) node.getProperty ("y", 0);
-            const int nx = juce::jlimit (0, juce::jmax (0, targetW - 16),
-                                         needsScale ? snapToGrid ((int) std::round (px * sx), 0) : px);
-            const int ny = juce::jlimit (0, juce::jmax (0, targetH - 16),
-                                         needsScale ? snapToGrid ((int) std::round (py * sy), 0) : py);
-            node.setProperty ("x", nx, nullptr);
-            node.setProperty ("y", ny, nullptr);
+            int cw = (int) node.getProperty ("cellsW", 32);
+            int ch = (int) node.getProperty ("cellsH", 32);
+            int cs = (int) node.getProperty ("cellSize", 4);
+            clampPerlerGridForSecurity (cw, ch, cs);
+
+            if (needsScale)
+            {
+                const int origPxW = cw * cs;
+                const int origPxH = ch * cs;
+
+                // Uniform scale preserves sticker aspect ratio so imported art/logos never stretch
+                const double uniScale = juce::jmin (sx, sy);
+                int newCw = juce::jmax (1, (int) std::round ((double) cw * uniScale));
+                int newCh = juce::jmax (1, (int) std::round ((double) ch * uniScale));
+
+                if (newCw * cs > targetW || newCh * cs > targetH)
+                {
+                    const double fit = juce::jmin ((double) juce::jmax (cs, targetW) / (double) juce::jmax (1, newCw * cs),
+                                                   (double) juce::jmax (cs, targetH) / (double) juce::jmax (1, newCh * cs));
+                    newCw = juce::jmax (1, (int) std::floor ((double) newCw * fit));
+                    newCh = juce::jmax (1, (int) std::floor ((double) newCh * fit));
+                }
+                clampPerlerGridForSecurity (newCw, newCh, cs);
+
+                const int newPxW = newCw * cs;
+                const int newPxH = newCh * cs;
+                const double mappedCenterX = ((double) px + (double) origPxW * 0.5) * sx;
+                const double mappedCenterY = ((double) py + (double) origPxH * 0.5) * sy;
+                const int rawX = snapToGrid ((int) std::round (mappedCenterX - (double) newPxW * 0.5), 0);
+                const int rawY = snapToGrid ((int) std::round (mappedCenterY - (double) newPxH * 0.5), 0);
+
+                node.setProperty ("x",        juce::jlimit (0, juce::jmax (0, targetW - newPxW), rawX), nullptr);
+                node.setProperty ("y",        juce::jlimit (0, juce::jmax (0, targetH - newPxH), rawY), nullptr);
+                node.setProperty ("cellsW",   newCw, nullptr);
+                node.setProperty ("cellsH",   newCh, nullptr);
+                node.setProperty ("cellSize", cs,    nullptr);
+            }
+            else
+            {
+                const int nx = juce::jlimit (0, juce::jmax (0, targetW - 16), px);
+                const int ny = juce::jlimit (0, juce::jmax (0, targetH - 16), py);
+                node.setProperty ("x",        nx, nullptr);
+                node.setProperty ("y",        ny, nullptr);
+                node.setProperty ("cellsW",   cw, nullptr);
+                node.setProperty ("cellsH",   ch, nullptr);
+                node.setProperty ("cellSize", cs, nullptr);
+            }
         }
     }
 
@@ -1412,13 +1477,18 @@ bool parsePayloadXml (const juce::String& xmlText,
                     const auto relPath = child.getProperty ("relPath").toString();
                     if (! isSafeRelativeStickerPath (relPath))
                         continue;
+                    int cellsW   = (int) child.getProperty ("cellsW", 32);
+                    int cellsH   = (int) child.getProperty ("cellsH", 32);
+                    int cellSize = (int) child.getProperty ("cellSize", 4);
+                    clampPerlerGridForSecurity (cellsW, cellsH, cellSize);
+
                     juce::ValueTree p ("Perler");
                     p.setProperty ("relPath",  relPath, nullptr);
                     p.setProperty ("x",        juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("x", 0)), nullptr);
                     p.setProperty ("y",        juce::jlimit (-kMaxCoordAbs, kMaxCoordAbs, (int) child.getProperty ("y", 0)), nullptr);
-                    p.setProperty ("cellsW",   juce::jlimit (1, 400, (int) child.getProperty ("cellsW", 32)), nullptr);
-                    p.setProperty ("cellsH",   juce::jlimit (1, 400, (int) child.getProperty ("cellsH", 32)), nullptr);
-                    p.setProperty ("cellSize", juce::jlimit (1, 15,  (int) child.getProperty ("cellSize", 4)), nullptr);
+                    p.setProperty ("cellsW",   cellsW,   nullptr);
+                    p.setProperty ("cellsH",   cellsH,   nullptr);
+                    p.setProperty ("cellSize", cellSize, nullptr);
                     if ((bool) child.getProperty ("perlerBeads", false))
                         p.setProperty ("perlerBeads", true, nullptr);
                     p.setProperty ("perlerOpacity",
@@ -1561,10 +1631,28 @@ bool writePackageToDirectory (const PresetPackage& pkg,
             if (! dest.isAChildOf (targetDir))
                 continue;
 
+            juce::Image encodeImg = st.image;
             juce::MemoryOutputStream mos;
-            if (! pngFmt.writeImageToStream (st.image, mos))
-                continue;
-            if ((juce::int64) mos.getDataSize() > Limits::kMaxStickerFileBytes)
+            bool encodedOk = false;
+            for (int attempt = 0; attempt < 6; ++attempt)
+            {
+                mos.reset();
+                if (! pngFmt.writeImageToStream (encodeImg, mos))
+                    break;
+                if ((juce::int64) mos.getDataSize() <= Limits::kMaxStickerFileBytes)
+                {
+                    encodedOk = true;
+                    break;
+                }
+                const int curMax = juce::jmax (encodeImg.getWidth(), encodeImg.getHeight());
+                const int nextMax = (int) std::round ((double) curMax * 0.75);
+                if (nextMax < 64)
+                    break;
+                encodeImg = normalizeSoftwareImage (encodeImg, nextMax);
+                if (! encodeImg.isValid())
+                    break;
+            }
+            if (! encodedOk || mos.getDataSize() == 0)
                 continue;
             if (totalBytes + (juce::int64) mos.getDataSize() > Limits::kMaxTotalPackageBytes)
             {

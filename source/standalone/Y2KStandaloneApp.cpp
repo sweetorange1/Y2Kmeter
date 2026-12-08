@@ -68,6 +68,7 @@
 //   · Y2KAchievements.h 集中管理成就触发与跨会话累计值
 #include "../steam/Y2KSteam.h"
 #include "../steam/Y2KAchievements.h"
+#include "../steam/Y2KWorkshop.h"
 
 // WASAPI Loopback 采集器（捕捉系统混音输出 / 定向程序输出）
 #include "WasapiLoopbackCapture.h"
@@ -3216,6 +3217,8 @@ private:
         trayCb.onBringToFront            = [this]() { bringMainWindowToForeground(); };
         trayCb.onLaunchWinamp            = [this]() { launchWinampFromTray(); };
         trayCb.onCloseWinamp             = [this]() { closeWinampFromTray(); };
+        if (y2k::steam::workshop::backendLinked())
+            trayCb.onOpenWorkshop        = [this]() { openWorkshopFromTray(); };
         trayCb.onToggleAlwaysOnTop       = [this]() { toggleAlwaysOnTopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
         trayCb.onToggleMinimizeToTray    = [this]() { toggleMinimizeToTrayPreference(); };
@@ -4072,6 +4075,16 @@ private:
         }
 
         refreshTrayTooltip();
+    }
+
+    void openWorkshopFromTray()
+    {
+        if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
+            return;
+        if (! y2k::steam::workshop::backendLinked())
+            return;
+
+        cachedEditor->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
     }
 
     void toggleAlwaysOnTopFromTray()

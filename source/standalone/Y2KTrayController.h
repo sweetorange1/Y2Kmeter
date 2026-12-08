@@ -13,6 +13,7 @@
 //     3) 右键菜单：使用 PinkXPLookAndFeel 风格 + y2k::tr 实时多语言翻译：
 //          · Show Main Window / Hide to Tray（与当前主窗口状态同步）
 //          · Launch Winamp / Close Winamp（单按钮随 Winamp 运行态切换；启动时在当前屏幕居中弹出）
+//          · Steam Workshop（仅 Steam 版显示，快捷打开创意工坊界面）
 //          · Always on Top（勾选态与主窗口置顶状态同步）
 //          · ───
 //          · Minimize to Tray（勾选态，持久化为 ui.minimizeToTray，默认 false）
@@ -80,6 +81,7 @@ public:
         std::function<void()>                     onBringToFront;
         std::function<void()>                     onLaunchWinamp;
         std::function<void()>                     onCloseWinamp;
+        std::function<void()>                     onOpenWorkshop;
         std::function<void()>                     onToggleAlwaysOnTop;
         std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
         std::function<void(float)>                onOpacityChanged;
@@ -231,6 +233,7 @@ private:
         kMenuShowMainWindow          = 7,
         kMenuLaunchWinamp            = 8,
         kMenuCloseWinamp             = 9,
+        kMenuOpenWorkshop            = 10,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -255,6 +258,7 @@ private:
         const bool closeWinampNow  = (menuState.winampMenuAction == y2k::standalone::TrayWinampMenuAction::close);
         const bool winampItemReady = closeWinampNow ? (bool) callbacks_.onCloseWinamp
                                                     : (bool) callbacks_.onLaunchWinamp;
+        const bool hasWorkshopEntry = (bool) callbacks_.onOpenWorkshop;
 
         const juce::String exitClickThroughLabel = y2k::tr ("Exit Click-Through (Ctrl+P)");
         const juce::String showMainLabel         = y2k::tr ("Show Main Window");
@@ -262,6 +266,7 @@ private:
         const juce::String launchWinampLabel     = y2k::tr ("Launch Winamp");
         const juce::String closeWinampLabel      = y2k::tr ("Close Winamp");
         const juce::String winampMenuLabel       = closeWinampNow ? closeWinampLabel : launchWinampLabel;
+        const juce::String workshopMenuLabel     = y2k::tr ("Steam Workshop");
         const juce::String alwaysOnTopLabel      = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel     = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel   = y2k::tr ("Normal (Opaque)");
@@ -324,6 +329,17 @@ private:
                     }
                 });
             }
+            menu.addItem (std::move (item));
+        }
+        if (hasWorkshopEntry)
+        {
+            juce::PopupMenu::Item item (workshopMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onOpenWorkshop)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
             menu.addItem (std::move (item));
         }
         {
@@ -435,6 +451,8 @@ private:
             menu.addItem (kMenuToggleVisibility, hideTrayLabel);
         menu.addItem (closeWinampNow ? kMenuCloseWinamp : kMenuLaunchWinamp,
                       winampMenuLabel, winampItemReady, false);
+        if (hasWorkshopEntry)
+            menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
         {
@@ -513,6 +531,11 @@ private:
 
                 case kMenuCloseWinamp:
                     if (auto fn = self->callbacks_.onCloseWinamp)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuOpenWorkshop:
+                    if (auto fn = self->callbacks_.onOpenWorkshop)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 

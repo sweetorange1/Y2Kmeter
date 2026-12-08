@@ -236,6 +236,7 @@ public:
     bool hasFloatingWinampWindow() const noexcept;
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
+    void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
@@ -1334,7 +1335,6 @@ private:
    #endif
 
     // ---- Steam Workshop 浏览器与热应用 ----
-    void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
     juce::String getBuiltInMilkdropPresetFileNameIfApplicable() const;
     void closeAllFloatingWindowsForLayoutSwap();
     void ensureMainWindowVisibleForWorkshop();

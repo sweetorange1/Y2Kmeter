@@ -7694,9 +7694,17 @@ std::vector<std::pair<juce::String, juce::Image>> ModuleWorkspace::exportPerlerS
 {
     std::vector<std::pair<juce::String, juce::Image>> out;
     out.reserve ((size_t) perlerImages.size());
-    for (auto* p : perlerImages)
+
+    // Emit in the exact same z-order (getChildren()) as saveLayoutTree() so
+    // Workshop stickerProvider(origPath, idx) matches 1:1 even after re-stacking.
+    for (auto* child : getChildren())
     {
-        if (p != nullptr && p->pixelImage.isValid())
+        auto* layer = dynamic_cast<PerlerImageLayer*> (child);
+        if (layer == nullptr) continue;
+        const int idx = perlerLayers.indexOf (layer);
+        if (idx < 0 || idx >= perlerImages.size()) continue;
+        auto* p = perlerImages.getUnchecked (idx);
+        if (p != nullptr && p->sourcePath.isNotEmpty() && p->pixelImage.isValid())
             out.emplace_back (p->sourcePath, p->pixelImage);
     }
     return out;
@@ -8643,15 +8651,15 @@ juce::Image ModuleWorkspace::buildPerlerImageFixed (const juce::Image& source,
 
     for (int cy = 0; cy < targetCellsH; ++cy)
     {
-        const int y0 = (int) std::floor (cy       * stepY);
-        const int y1 = juce::jmin (srcH, (int) std::floor ((cy + 1) * stepY));
-        const int yh = juce::jmax (1, y1 - y0);
+        const int y0 = juce::jlimit (0, srcH - 1, (int) std::floor (cy * stepY));
+        const int y1 = juce::jlimit (y0 + 1, srcH, (int) std::floor ((cy + 1) * stepY));
+        const int yh = y1 - y0;
 
         for (int cx = 0; cx < targetCellsW; ++cx)
         {
-            const int x0 = (int) std::floor (cx       * stepX);
-            const int x1 = juce::jmin (srcW, (int) std::floor ((cx + 1) * stepX));
-            const int xw = juce::jmax (1, x1 - x0);
+            const int x0 = juce::jlimit (0, srcW - 1, (int) std::floor (cx * stepX));
+            const int x1 = juce::jlimit (x0 + 1, srcW, (int) std::floor ((cx + 1) * stepX));
+            const int xw = x1 - x0;
 
             juce::uint64 sumR = 0, sumG = 0, sumB = 0;
             int count = 0;
@@ -8761,8 +8769,9 @@ void ModuleWorkspace::rebuildPerlerImageCellSize (int idx, int newCellSize)
     int newCellsW = juce::jmax (1, (int) std::round ((double) screenW / (double) newCellSize));
     int newCellsH = juce::jmax (1, (int) std::round ((double) screenH / (double) newCellSize));
 
-    // Bug2: hard upper bound -- avoid freeze from excessive cells (max 400 per side)
-    const int hardMax = 400;
+    // Hard upper bound -- allow large high-detail stickers (e.g. 952x952 at cellSize=1)
+    // without silently shrinking them to 400px, while bounding pathological extreme grids.
+    const int hardMax = 2048;
     if (newCellsW > hardMax || newCellsH > hardMax)
     {
         const double sx = (double) hardMax / juce::jmax (1, newCellsW);
