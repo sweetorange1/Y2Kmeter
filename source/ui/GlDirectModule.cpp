@@ -247,7 +247,51 @@ std::shared_ptr<GlDirectModuleBase::VertexStream> GlDirectModuleBase::beginGlSna
     if (diagOn)
         diagBuildStartMs = juce::Time::getMillisecondCounterHiRes();
 
-    auto snap = std::make_shared<VertexStream>();
+    // Reuse an unreferenced VertexStream slot from the 3-slot pool so per-frame
+    // GL snapshots retain their vertices/segments vector capacity (zero malloc/free churn).
+    std::shared_ptr<VertexStream> snap;
+    for (auto& slot : vertexStreamPool_)
+    {
+        if (slot != nullptr && slot.use_count() == 1)
+        {
+            snap = slot;
+            break;
+        }
+    }
+    if (snap == nullptr)
+    {
+        snap = std::make_shared<VertexStream>();
+        for (auto& slot : vertexStreamPool_)
+        {
+            if (slot == nullptr)
+            {
+                slot = snap;
+                break;
+            }
+        }
+    }
+    else
+    {
+        // Reset all scalar fields to exact defaults via VertexStream{}, while preserving
+        // vertices/segments/texPixels vector heap capacities (zero per-frame malloc/free).
+        auto verts  = std::move (snap->vertices);
+        auto segs   = std::move (snap->segments);
+        auto texPx  = std::move (snap->texPixels);
+        *snap = VertexStream {};
+        verts.clear();
+        segs.clear();
+        texPx.clear();
+        if (verts.capacity() > 4 * 1024 * 1024)
+            verts.shrink_to_fit();
+        if (segs.capacity() > 4096)
+            segs.shrink_to_fit();
+        if (texPx.capacity() > 4 * 1024 * 1024)
+            texPx.shrink_to_fit();
+        snap->vertices  = std::move (verts);
+        snap->segments  = std::move (segs);
+        snap->texPixels = std::move (texPx);
+    }
+
     snap->version = ++glSnapshotVersion;
     return snap;
 }

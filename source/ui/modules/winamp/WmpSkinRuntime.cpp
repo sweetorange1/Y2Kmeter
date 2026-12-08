@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 
 namespace y2k::winamp
@@ -456,10 +457,22 @@ function __wmpRecordErr(ctx, e) {
         __wmpErrors.push(ctx + ': ' + (e && e.message ? e.message : String(e)));
 }
 
+var __wmpExecCache = Object.create(null);
+var __wmpExecCacheCount = 0;
+var __wmpEvalCache = Object.create(null);
+var __wmpEvalCacheCount = 0;
+
 function __wmpExecIn(handle, code) {
     var selfObj = __makeWmpProxy(handle);
     try {
-        var fn = new Function('__self', 'with (__self) { ' + code + ' }');
+        var key = String(code);
+        var fn = __wmpExecCache[key];
+        if (!fn) {
+            fn = new Function('__self', 'with (__self) { ' + key + ' }');
+            if (__wmpExecCacheCount >= 512) { __wmpExecCache = Object.create(null); __wmpExecCacheCount = 0; }
+            __wmpExecCache[key] = fn;
+            __wmpExecCacheCount++;
+        }
         return fn.call(selfObj, selfObj);
     } catch (e) {
         __wmpRecordErr('exec(' + handle + ')', e);
@@ -469,13 +482,29 @@ function __wmpExecIn(handle, code) {
 
 function __wmpEvalIn(handle, expr) {
     var selfObj = __makeWmpProxy(handle);
+    var key = String(expr);
+    var fn = __wmpEvalCache[key];
+    if (fn) {
+        try {
+            return fn.call(selfObj, selfObj);
+        } catch (eRun) {
+            __wmpRecordErr('eval(' + handle + ')', eRun);
+            return undefined;
+        }
+    }
     try {
-        var cleaned = String(expr).replace(/;+\s*$/, '');
-        var fn = new Function('__self', 'with (__self) { return (' + cleaned + '); }');
+        var cleaned = key.replace(/;+\s*$/, '');
+        fn = new Function('__self', 'with (__self) { return (' + cleaned + '); }');
+        if (__wmpEvalCacheCount >= 512) { __wmpEvalCache = Object.create(null); __wmpEvalCacheCount = 0; }
+        __wmpEvalCache[key] = fn;
+        __wmpEvalCacheCount++;
         return fn.call(selfObj, selfObj);
     } catch (e) {
         try {
-            var fn2 = new Function('__self', 'with (__self) { ' + expr + ' }');
+            var fn2 = new Function('__self', 'with (__self) { ' + key + ' }');
+            if (__wmpEvalCacheCount >= 512) { __wmpEvalCache = Object.create(null); __wmpEvalCacheCount = 0; }
+            __wmpEvalCache[key] = fn2;
+            __wmpEvalCacheCount++;
             return fn2.call(selfObj, selfObj);
         } catch (e2) {
             __wmpRecordErr('eval(' + handle + ')', e2);
@@ -558,6 +587,10 @@ struct WmpSkinRuntime::ElementInstance
     // Slider / Text / Button specifics
     juce::String foregroundImage;
     juce::String positionImage;
+    mutable juce::Image  cachedCustomSliderMaskImg;
+    mutable juce::String cachedCustomSliderImgKey;
+    mutable juce::String cachedCustomSliderPosKey;
+    mutable int          cachedCustomSliderThresh = -1;
     juce::String thumbImage;
     juce::String thumbHoverImage;
     juce::String thumbDownImage;
@@ -3182,17 +3215,47 @@ bool WmpSkinRuntime::tick (double deltaSec)
                 break;
             if (auto* curV = findAliveView (vid))
             {
-                if (curV->layoutDirty)
+                const bool wasDirty = curV->layoutDirty;
+                if (wasDirty)
                     evaluateBindingsForView (*curV, false);
                 else
                     evaluateBindingsForView (*curV, true);
+                if (wasDirty || curV->layoutDirty)
+                    changed = true;
             }
         }
-        changed = true;
+        const auto ps = engine_.getPlayState();
+        const auto rs = engine_.getRadioStatus();
+        if (ps == PlayState::playing
+            || rs == RadioStreamStatus::connecting
+            || rs == RadioStreamStatus::buffering
+            || rs == RadioStreamStatus::playing)
+            changed = true;
     }
 
     layoutOpenViews();
     return changed;
+}
+
+bool WmpSkinRuntime::hasActiveAnimations() const noexcept
+{
+    for (const auto& vp : openViews_)
+    {
+        if (vp == nullptr)
+            continue;
+        if (! vp->timerTripped && vp->timerIntervalMs > 0.0 && vp->onTimerScript.isNotEmpty())
+            return true;
+        if (vp->layoutDirty)
+            return true;
+        for (const auto& el : vp->elements)
+        {
+            if (el.moveAnimActive || el.sizeAnimActive || el.alphaAnimActive)
+                return true;
+            if (el.visible && el.alphaBlend >= 4.0 && el.animActiveImgKey.isNotEmpty())
+                return true;
+        }
+    }
+    return false;
 }
 
 // ============================================================================
@@ -3621,11 +3684,12 @@ bool WmpSkinRuntime::isInteractiveControlAt (juce::Point<int> localPx, float ren
 // ============================================================================
 // Mouse Interaction & Built-in Control Dispatch
 // ============================================================================
-void WmpSkinRuntime::handleMouseMove (juce::Point<int> localPx, float renderScale)
+bool WmpSkinRuntime::handleMouseMove (juce::Point<int> localPx, float renderScale)
 {
-    if (renderScale <= 0.0f) return;
+    if (renderScale <= 0.0f) return false;
     const juce::Point<float> lp { (float) localPx.x / renderScale, (float) localPx.y / renderScale };
     const auto hit = findHitTarget (lp, true);
+    const bool isInteractive = (hit.elemIdx >= 0 && hit.isControl);
 
     if (hit.viewIdx != hoverViewIdx_ || hit.elemIdx != hoverElemIdx_)
     {
@@ -3679,6 +3743,7 @@ void WmpSkinRuntime::handleMouseMove (juce::Point<int> localPx, float renderScal
         if (moveCode.isNotEmpty())
             execElementScript (curV, hoverElemIdx_, moveCode);
     }
+    return isInteractive;
 }
 
 void WmpSkinRuntime::handleMouseExit()
@@ -4668,48 +4733,129 @@ void WmpSkinRuntime::paintElementTree (juce::Graphics& g,
                     {
                         juce::Image::BitmapData maskBd (rawMask, juce::Image::BitmapData::readOnly);
                         juce::Image::BitmapData dstBd  (buf,     juce::Image::BitmapData::readWrite);
+
+                        maskMxScratch_.resize ((size_t) bw);
+                        int* mxLut = maskMxScratch_.data();
+                        for (int px = 0; px < bw; ++px)
+                        {
+                            int mx = (int) std::floor (((float) (bx0 + px) + 0.5f - originX) * invScX);
+                            if (tileMask) mx = (mx % mw + mw) % mw;
+                            mxLut[px] = (mx >= 0 && mx < mw) ? mx : -1;
+                        }
+
+                        const int keyR = (int) clipKey.getRed();
+                        const int keyG = (int) clipKey.getGreen();
+                        const int keyB = (int) clipKey.getBlue();
+                        const bool fast4ByteDst  = (dstBd.pixelFormat  == juce::Image::ARGB && dstBd.pixelStride  == 4);
+                        const bool fast4ByteMask = (maskBd.pixelFormat == juce::Image::ARGB && maskBd.pixelStride == 4);
+
                         for (int py = 0; py < bh; ++py)
                         {
                             int my = (int) std::floor (((float) (by0 + py) + 0.5f - originY) * invScY);
                             if (tileMask) my = (my % mh + mh) % mh;
                             const bool yValid = (my >= 0 && my < mh);
+                            uint8_t* dstLine = dstBd.getLinePointer (py);
+                            const uint8_t* maskLine = yValid ? maskBd.getLinePointer (my) : nullptr;
+
                             for (int px = 0; px < bw; ++px)
                             {
-                                const auto dp = dstBd.getPixelColour (px, py);
-                                if (dp.getAlpha() == 0)
-                                    continue;
+                                juce::Colour dp;
+                                if (fast4ByteDst)
+                                {
+                                    const auto* p = reinterpret_cast<const juce::PixelARGB*> (dstLine + px * 4);
+                                    if (p->getAlpha() == 0)
+                                        continue;
+                                    if (onlyKnockOutMatchingDstKey)
+                                    {
+                                        juce::PixelARGB u (*p);
+                                        u.unpremultiply();
+                                        dp = juce::Colour (u.getRed(), u.getGreen(), u.getBlue(), u.getAlpha());
+                                    }
+                                }
+                                else
+                                {
+                                    dp = dstBd.getPixelColour (px, py);
+                                    if (dp.getAlpha() == 0)
+                                        continue;
+                                }
 
                                 bool maskClippedOut = true;
-                                if (yValid)
+                                const int mx = mxLut[px];
+                                if (maskLine != nullptr && mx >= 0)
                                 {
-                                    int mx = (int) std::floor (((float) (bx0 + px) + 0.5f - originX) * invScX);
-                                    if (tileMask) mx = (mx % mw + mw) % mw;
-                                    if (mx >= 0 && mx < mw)
+                                    int mA = 0, mR = 0, mG = 0, mB = 0;
+                                    if (fast4ByteMask)
+                                    {
+                                        const auto* mp = reinterpret_cast<const juce::PixelARGB*> (maskLine + mx * 4);
+                                        mA = (int) mp->getAlpha();
+                                        if (mA > 16 && hasClipKey)
+                                        {
+                                            juce::PixelARGB u (*mp);
+                                            u.unpremultiply();
+                                            mR = (int) u.getRed(); mG = (int) u.getGreen(); mB = (int) u.getBlue();
+                                        }
+                                    }
+                                    else
                                     {
                                         const auto cp = maskBd.getPixelColour (mx, my);
-                                        maskClippedOut = usesClipImg
-                                            ? (cp.getAlpha() <= 16 || (hasClipKey && WmpSkin::colorsMatchExactOrNear (cp, clipKey, 2)))
-                                            : (hasClipKey && cp.getAlpha() > 16 && WmpSkin::colorsMatchExactOrNear (cp, clipKey, 2));
+                                        mA = (int) cp.getAlpha();
+                                        mR = (int) cp.getRed(); mG = (int) cp.getGreen(); mB = (int) cp.getBlue();
                                     }
+                                    const bool matchesKey = hasClipKey
+                                        && std::abs (mR - keyR) <= 2
+                                        && std::abs (mG - keyG) <= 2
+                                        && std::abs (mB - keyB) <= 2;
+                                    maskClippedOut = usesClipImg
+                                        ? (mA <= 16 || matchesKey)
+                                        : (mA > 16 && matchesKey);
                                 }
 
                                 if (maskClippedOut)
                                 {
                                     if (! onlyKnockOutMatchingDstKey
-                                        || (hasClipKey && WmpSkin::colorsMatchExactOrNear (dp, clipKey, 2)))
+                                        || (hasClipKey
+                                            && std::abs ((int) dp.getRed()   - keyR) <= 2
+                                            && std::abs ((int) dp.getGreen() - keyG) <= 2
+                                            && std::abs ((int) dp.getBlue()  - keyB) <= 2))
                                     {
-                                        dstBd.setPixelColour (px, py, juce::Colours::transparentBlack);
+                                        if (fast4ByteDst)
+                                            *reinterpret_cast<uint32_t*> (dstLine + px * 4) = 0u;
+                                        else
+                                            dstBd.setPixelColour (px, py, juce::Colours::transparentBlack);
                                     }
                                 }
                             }
                         }
                     };
 
-                    juce::Image clipBuf (juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
+                    // Reuse persistent SoftwareImageType scratch buffer (zero 30Hz multi-MB Image allocations!)
+                    // Guard against recursive nested clipped containers by only borrowing clipBufScratch_ at outer level.
+                    juce::Image localClipBuf;
+                    juce::Image* clipBufPtr = nullptr;
+                    const bool borrowScratch = (clipBufScratch_.isNull()
+                                                || (clipBufScratch_.getWidth() == bw && clipBufScratch_.getHeight() == bh)
+                                                || true);
+                    thread_local int clipBufDepth = 0;
+                    if (clipBufDepth == 0 && borrowScratch)
+                    {
+                        if (! clipBufScratch_.isValid() || clipBufScratch_.getWidth() != bw || clipBufScratch_.getHeight() != bh)
+                            clipBufScratch_ = juce::Image (juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
+                        else
+                            clipBufScratch_.clear (clipBufScratch_.getBounds());
+                        clipBufPtr = &clipBufScratch_;
+                    }
+                    else
+                    {
+                        localClipBuf = juce::Image (juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
+                        clipBufPtr = &localClipBuf;
+                    }
+                    struct ClipDepthGuard { int& d; ClipDepthGuard (int& x) : d (x) { ++d; } ~ClipDepthGuard() { --d; } } depthGuard { clipBufDepth };
+                    juce::Image& clipBuf = *clipBufPtr;
                     if (usesClipImg || paintWindowedPlaylistsPass)
                     {
                         {
                             juce::Graphics cg (clipBuf);
+                            cg.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
                             cg.addTransform (juce::AffineTransform::translation ((float) -bx0, (float) -by0));
                             paintContainerContents (cg, 1.0f);
                         }
@@ -4733,6 +4879,7 @@ void WmpSkinRuntime::paintElementTree (juce::Graphics& g,
                         {
                             {
                                 juce::Graphics cg (clipBuf);
+                                cg.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
                                 cg.addTransform (juce::AffineTransform::translation ((float) -bx0, (float) -by0));
                                 for (int ci : el.children)
                                     if (isBehindParentBg (v.elements[(size_t) ci]))
@@ -4744,6 +4891,7 @@ void WmpSkinRuntime::paintElementTree (juce::Graphics& g,
                         // Stage 2: Paint container backgroundImage + front children onto clipBuf
                         {
                             juce::Graphics cg (clipBuf);
+                            cg.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
                             cg.addTransform (juce::AffineTransform::translation ((float) -bx0, (float) -by0));
 
                             if (el.backgroundImage.isNotEmpty())
@@ -4938,36 +5086,74 @@ void WmpSkinRuntime::paintElementTree (juce::Graphics& g,
                 {
                     const int numFrames = juce::jmax (1, fh / ph);
                     const int frameIdx  = juce::jlimit (0, numFrames - 1, (int) std::lround (t * (double) (numFrames - 1)));
-                    auto frame = fgIm.getClippedImage ({ 0, frameIdx * ph, juce::jmin (fw, pw), ph });
-                    drawImgScaled (frame, dst);
+                    // Direct sub-rect draw avoids fgIm.getClippedImage() GL texture cache thrashing!
+                    if (! dst.isEmpty())
+                    {
+                        g.setOpacity (alpha);
+                        g.drawImage (fgIm,
+                                     (int) std::lround (dst.getX()), (int) std::lround (dst.getY()),
+                                     juce::jmax (1, (int) std::lround (dst.getWidth())),
+                                     juce::jmax (1, (int) std::lround (dst.getHeight())),
+                                     0, frameIdx * ph, juce::jmin (fw, pw), ph);
+                    }
                 }
                 else if (isHorizStrip)
                 {
                     const int numFrames = juce::jmax (1, fw / pw);
                     const int frameIdx  = juce::jlimit (0, numFrames - 1, (int) std::lround (t * (double) (numFrames - 1)));
-                    auto frame = fgIm.getClippedImage ({ frameIdx * pw, 0, pw, juce::jmin (fh, ph) });
-                    drawImgScaled (frame, dst);
+                    if (! dst.isEmpty())
+                    {
+                        g.setOpacity (alpha);
+                        g.drawImage (fgIm,
+                                     (int) std::lround (dst.getX()), (int) std::lround (dst.getY()),
+                                     juce::jmax (1, (int) std::lround (dst.getWidth())),
+                                     juce::jmax (1, (int) std::lround (dst.getHeight())),
+                                     frameIdx * pw, 0, pw, juce::jmin (fh, ph));
+                    }
                 }
                 else
                 {
                     const int w = juce::jmin (fw, pw);
                     const int h = juce::jmin (fh, ph);
                     const int thresh = juce::jlimit (0, 255, (int) std::lround (t * 255.0));
-                    juce::Image masked (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
-                    juce::Image::BitmapData sD (fgIm,   juce::Image::BitmapData::readOnly);
-                    juce::Image::BitmapData pD (posIm,  juce::Image::BitmapData::readOnly);
-                    juce::Image::BitmapData dD (masked, juce::Image::BitmapData::readWrite);
-                    for (int y = 0; y < h; ++y)
-                        for (int x = 0; x < w; ++x)
+                    if (! el.cachedCustomSliderMaskImg.isValid()
+                        || el.cachedCustomSliderMaskImg.getWidth() != w
+                        || el.cachedCustomSliderMaskImg.getHeight() != h
+                        || el.cachedCustomSliderThresh != thresh
+                        || el.cachedCustomSliderImgKey != el.image
+                        || el.cachedCustomSliderPosKey != el.positionImage)
+                    {
+                        if (! el.cachedCustomSliderMaskImg.isValid()
+                            || el.cachedCustomSliderMaskImg.getWidth() != w
+                            || el.cachedCustomSliderMaskImg.getHeight() != h)
                         {
-                            const auto pc = pD.getPixelColour (x, y);
-                            const bool isGray = (pc.getAlpha() > 16
-                                                 && std::abs ((int) pc.getRed() - (int) pc.getGreen()) <= 3
-                                                 && std::abs ((int) pc.getGreen() - (int) pc.getBlue()) <= 3);
-                            if (isGray && pc.getRed() <= thresh && thresh > 0)
-                                dD.setPixelColour (x, y, sD.getPixelColour (x, y));
+                            el.cachedCustomSliderMaskImg = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
                         }
-                    drawImgScaled (masked, dst);
+                        else
+                        {
+                            el.cachedCustomSliderMaskImg.clear ({ 0, 0, w, h });
+                        }
+                        if (thresh > 0)
+                        {
+                            juce::Image::BitmapData sD (fgIm,  juce::Image::BitmapData::readOnly);
+                            juce::Image::BitmapData pD (posIm, juce::Image::BitmapData::readOnly);
+                            juce::Image::BitmapData dD (el.cachedCustomSliderMaskImg, juce::Image::BitmapData::readWrite);
+                            for (int y = 0; y < h; ++y)
+                                for (int x = 0; x < w; ++x)
+                                {
+                                    const auto pc = pD.getPixelColour (x, y);
+                                    const bool isGray = (pc.getAlpha() > 16
+                                                         && std::abs ((int) pc.getRed() - (int) pc.getGreen()) <= 3
+                                                         && std::abs ((int) pc.getGreen() - (int) pc.getBlue()) <= 3);
+                                    if (isGray && pc.getRed() <= thresh)
+                                        dD.setPixelColour (x, y, sD.getPixelColour (x, y));
+                                }
+                        }
+                        el.cachedCustomSliderThresh = thresh;
+                        el.cachedCustomSliderImgKey = el.image;
+                        el.cachedCustomSliderPosKey = el.positionImage;
+                    }
+                    drawImgScaled (el.cachedCustomSliderMaskImg, dst);
                 }
             }
         }

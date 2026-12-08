@@ -326,13 +326,30 @@ namespace y2k::lab
         const int segs = juce::jlimit (6, 48, segments);
         const auto center = makeColorVert (cx, cy, c);
         const float step = kTwoPi / (float) segs;
+        const float dCos = std::cos (step);
+        const float dSin = std::sin (step);
+        float c0 = 1.0f, s0 = 0.0f;
+        const bool fullyInside = (cx - radius >= clip.getX() && cx + radius <= clip.getRight()
+                                  && cy - radius >= clip.getY() && cy + radius <= clip.getBottom());
+        const float cr = c.getFloatRed(), cg = c.getFloatGreen(), cb = c.getFloatBlue(), ca = c.getFloatAlpha();
         for (int i = 0; i < segs; ++i)
         {
-            const float a0 = (float) i * step;
-            const float a1 = (float) (i + 1) * step;
-            const auto p0 = makeColorVert (cx + std::cos (a0) * radius, cy + std::sin (a0) * radius, c);
-            const auto p1 = makeColorVert (cx + std::cos (a1) * radius, cy + std::sin (a1) * radius, c);
-            appendClippedTri (v, center, p0, p1, clip);
+            const float c1 = (i + 1 == segs) ? 1.0f : (c0 * dCos - s0 * dSin);
+            const float s1 = (i + 1 == segs) ? 0.0f : (s0 * dCos + c0 * dSin);
+            if (fullyInside)
+            {
+                pushVertexRgba (v, cx, cy, cr, cg, cb, ca);
+                pushVertexRgba (v, cx + c0 * radius, cy + s0 * radius, cr, cg, cb, ca);
+                pushVertexRgba (v, cx + c1 * radius, cy + s1 * radius, cr, cg, cb, ca);
+            }
+            else
+            {
+                const auto p0 = makeColorVert (cx + c0 * radius, cy + s0 * radius, c);
+                const auto p1 = makeColorVert (cx + c1 * radius, cy + s1 * radius, c);
+                appendClippedTri (v, center, p0, p1, clip);
+            }
+            c0 = c1;
+            s0 = s1;
         }
     }
 
@@ -352,18 +369,42 @@ namespace y2k::lab
             || cy + rOuter < clip.getY() || cy - rOuter > clip.getBottom())
             return;
         const float da = (aEnd - aStart) / (float) segments;
+        const float dCos = std::cos (da);
+        const float dSin = std::sin (da);
+        float c0 = std::cos (aStart);
+        float s0 = std::sin (aStart);
+        const bool fullyInside = (cx - rOuter >= clip.getX() && cx + rOuter <= clip.getRight()
+                                  && cy - rOuter >= clip.getY() && cy + rOuter <= clip.getBottom());
+        const float ir = colInner.getFloatRed(), ig = colInner.getFloatGreen(), ib = colInner.getFloatBlue(), ia = colInner.getFloatAlpha();
+        const float or_ = colOuter.getFloatRed(), og = colOuter.getFloatGreen(), ob = colOuter.getFloatBlue(), oa = colOuter.getFloatAlpha();
         for (int i = 0; i < segments; ++i)
         {
-            const float a0 = aStart + da * (float) i;
-            const float a1 = aStart + da * (float) (i + 1);
-            const float c0 = std::cos (a0), s0 = std::sin (a0);
-            const float c1 = std::cos (a1), s1 = std::sin (a1);
-            const auto in0  = makeColorVert (cx + c0 * rInner, cy + s0 * rInner, colInner);
-            const auto out0 = makeColorVert (cx + c0 * rOuter, cy + s0 * rOuter, colOuter);
-            const auto out1 = makeColorVert (cx + c1 * rOuter, cy + s1 * rOuter, colOuter);
-            const auto in1  = makeColorVert (cx + c1 * rInner, cy + s1 * rInner, colInner);
-            appendClippedTri (v, in0, out0, out1, clip);
-            appendClippedTri (v, in0, out1, in1, clip);
+            const float c1 = c0 * dCos - s0 * dSin;
+            const float s1 = s0 * dCos + c0 * dSin;
+            const float ix0 = cx + c0 * rInner, iy0 = cy + s0 * rInner;
+            const float ox0 = cx + c0 * rOuter, oy0 = cy + s0 * rOuter;
+            const float ox1 = cx + c1 * rOuter, oy1 = cy + s1 * rOuter;
+            const float ix1 = cx + c1 * rInner, iy1 = cy + s1 * rInner;
+            if (fullyInside)
+            {
+                pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
+                pushVertexRgba (v, ox0, oy0, or_, og, ob, oa);
+                pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
+                pushVertexRgba (v, ix0, iy0, ir, ig, ib, ia);
+                pushVertexRgba (v, ox1, oy1, or_, og, ob, oa);
+                pushVertexRgba (v, ix1, iy1, ir, ig, ib, ia);
+            }
+            else
+            {
+                const auto in0  = makeColorVert (ix0, iy0, colInner);
+                const auto out0 = makeColorVert (ox0, oy0, colOuter);
+                const auto out1 = makeColorVert (ox1, oy1, colOuter);
+                const auto in1  = makeColorVert (ix1, iy1, colInner);
+                appendClippedTri (v, in0, out0, out1, clip);
+                appendClippedTri (v, in0, out1, in1, clip);
+            }
+            c0 = c1;
+            s0 = s1;
         }
     }
 
@@ -624,7 +665,24 @@ namespace y2k::lab
                 return;
             }
 
-            // Triangles: coalesce axis-aligned rectangle pairs (6 verts = 2 tris) into fast fillRect
+            // Triangles: coalesce axis-aligned rectangle pairs into fillRect AND batch
+            // consecutive same-colour arbitrary triangles into a single reusable juce::Path
+            // (eliminates 2,000-6,000 individual Path allocs & EdgeTable fills in hover preview).
+            juce::Path batchPath;
+            juce::uint32 batchArgb = 0;
+            bool hasBatch = false;
+            int batchTris = 0;
+            auto flushBatch = [&]()
+            {
+                if (! hasBatch)
+                    return;
+                g.setColour (juce::Colour (batchArgb));
+                g.fillPath (batchPath);
+                batchPath.clear();
+                hasBatch = false;
+                batchTris = 0;
+            };
+
             int i = startVert;
             while (i + 2 < endVert)
             {
@@ -632,31 +690,49 @@ namespace y2k::lab
                 const size_t b1 = (size_t) (i + 1) * 6;
                 const size_t b2 = (size_t) (i + 2) * 6;
 
-                // Fast check for standard appendQuad pair (v0=TL, v1=TR, v2=BR, v3=TL, v4=BR, v5=BL)
+                // Fast check for BOTH axis-aligned quad windings:
+                //   Winding A (GlDirectModule::appendQuad): (TL, TR, BL) + (TR, BR, BL)
+                //   Winding B (appendClippedQuad/Line):     (TL, TR, BR) + (TL, BR, BL)
                 if (i + 5 < endVert)
                 {
                     const size_t b3 = (size_t) (i + 3) * 6;
                     const size_t b4 = (size_t) (i + 4) * 6;
                     const size_t b5 = (size_t) (i + 5) * 6;
-                    if (std::abs (verts[b0] - verts[b3]) < 0.01f
+
+                    const bool isQuadA =
+                        std::abs (verts[b1] - verts[b3]) < 0.01f
+                        && std::abs (verts[b1 + 1] - verts[b3 + 1]) < 0.01f
+                        && std::abs (verts[b2] - verts[b5]) < 0.01f
+                        && std::abs (verts[b2 + 1] - verts[b5 + 1]) < 0.01f
+                        && std::abs (verts[b0 + 1] - verts[b1 + 1]) < 0.01f
+                        && std::abs (verts[b0] - verts[b2]) < 0.01f
+                        && std::abs (verts[b3] - verts[b4]) < 0.01f
+                        && std::abs (verts[b4 + 1] - verts[b5 + 1]) < 0.01f;
+
+                    const bool isQuadB = (! isQuadA)
+                        && std::abs (verts[b0] - verts[b3]) < 0.01f
                         && std::abs (verts[b0 + 1] - verts[b3 + 1]) < 0.01f
                         && std::abs (verts[b2] - verts[b4]) < 0.01f
                         && std::abs (verts[b2 + 1] - verts[b4 + 1]) < 0.01f
                         && std::abs (verts[b0 + 1] - verts[b1 + 1]) < 0.01f
                         && std::abs (verts[b0] - verts[b5]) < 0.01f
                         && std::abs (verts[b1] - verts[b2]) < 0.01f
-                        && std::abs (verts[b2 + 1] - verts[b5 + 1]) < 0.01f)
+                        && std::abs (verts[b2 + 1] - verts[b5 + 1]) < 0.01f;
+
+                    if (isQuadA || isQuadB)
                     {
-                        const float rAvg = 0.5f * (verts[b0 + 2] + verts[b2 + 2]);
-                        const float gAvg = 0.5f * (verts[b0 + 3] + verts[b2 + 3]);
-                        const float bAvg = 0.5f * (verts[b0 + 4] + verts[b2 + 4]);
-                        const float aAvg = 0.5f * (verts[b0 + 5] + verts[b2 + 5]);
+                        const size_t bOpp = isQuadA ? b4 : b2;
+                        const float rAvg = 0.5f * (verts[b0 + 2] + verts[bOpp + 2]);
+                        const float gAvg = 0.5f * (verts[b0 + 3] + verts[bOpp + 3]);
+                        const float bAvg = 0.5f * (verts[b0 + 4] + verts[bOpp + 4]);
+                        const float aAvg = 0.5f * (verts[b0 + 5] + verts[bOpp + 5]);
                         if (aAvg > 0.002f)
                         {
+                            flushBatch();
                             const float xL = juce::jmin (verts[b0], verts[b1]);
                             const float xR = juce::jmax (verts[b0], verts[b1]);
-                            const float yT = juce::jmin (verts[b0 + 1], verts[b2 + 1]);
-                            const float yB = juce::jmax (verts[b0 + 1], verts[b2 + 1]);
+                            const float yT = juce::jmin (verts[b0 + 1], verts[bOpp + 1]);
+                            const float yB = juce::jmax (verts[b0 + 1], verts[bOpp + 1]);
                             g.setColour (juce::Colour::fromFloatRGBA (rAvg, gAvg, bAvg, aAvg));
                             g.fillRect (juce::Rectangle<float> (xL, yT, xR - xL, yB - yT));
                         }
@@ -665,21 +741,25 @@ namespace y2k::lab
                     }
                 }
 
-                const float rAvg = (verts[b0 + 2] + verts[b1 + 2] + verts[b2 + 2]) / 3.0f;
-                const float gAvg = (verts[b0 + 3] + verts[b1 + 3] + verts[b2 + 3]) / 3.0f;
-                const float bAvg = (verts[b0 + 4] + verts[b1 + 4] + verts[b2 + 4]) / 3.0f;
-                const float aAvg = (verts[b0 + 5] + verts[b1 + 5] + verts[b2 + 5]) / 3.0f;
+                const float rAvg = (verts[b0 + 2] + verts[b1 + 2] + verts[b2 + 2]) * (1.0f / 3.0f);
+                const float gAvg = (verts[b0 + 3] + verts[b1 + 3] + verts[b2 + 3]) * (1.0f / 3.0f);
+                const float bAvg = (verts[b0 + 4] + verts[b1 + 4] + verts[b2 + 4]) * (1.0f / 3.0f);
+                const float aAvg = (verts[b0 + 5] + verts[b1 + 5] + verts[b2 + 5]) * (1.0f / 3.0f);
                 if (aAvg > 0.002f)
                 {
-                    juce::Path p;
-                    p.addTriangle (verts[b0], verts[b0 + 1],
-                                   verts[b1], verts[b1 + 1],
-                                   verts[b2], verts[b2 + 1]);
-                    g.setColour (juce::Colour::fromFloatRGBA (rAvg, gAvg, bAvg, aAvg));
-                    g.fillPath (p);
+                    const auto argb = juce::Colour::fromFloatRGBA (rAvg, gAvg, bAvg, aAvg).getARGB();
+                    if (hasBatch && (argb != batchArgb || batchTris >= 24))
+                        flushBatch();
+                    batchArgb = argb;
+                    hasBatch  = true;
+                    ++batchTris;
+                    batchPath.addTriangle (verts[b0], verts[b0 + 1],
+                                           verts[b1], verts[b1 + 1],
+                                           verts[b2], verts[b2 + 1]);
                 }
                 i += 3;
             }
+            flushBatch();
         };
 
         if (stream.segments.empty())

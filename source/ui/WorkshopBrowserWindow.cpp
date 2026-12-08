@@ -3,6 +3,7 @@
 //   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
 // ============================================================================
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/ui/WinWicImageLoader.h"
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
@@ -1024,7 +1025,7 @@ namespace
             if (cacheFile.existsAsFile() && cacheFile.getSize() > 16
                 && cacheFile.getSize() <= 2 * 1024 * 1024)
             {
-                loaded = juce::ImageFileFormat::loadFrom (cacheFile);
+                loaded = y2k::winwic::decodeFileSafe (cacheFile, 4096);
             }
 
             if (! loaded.isValid() && url_.startsWithIgnoreCase ("http"))
@@ -1040,7 +1041,7 @@ namespace
                         stream->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
                         if (mb.getSize() > 16)
                         {
-                            loaded = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
+                            loaded = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
                             if (loaded.isValid())
                                 cacheFile.replaceWithData (mb.getData(), mb.getSize());
                         }
@@ -2707,7 +2708,7 @@ private:
             const auto f = fc.getResult();
             if (! f.existsAsFile())
                 return;
-            const auto img = juce::ImageFileFormat::loadFrom (f);
+            const auto img = y2k::winwic::decodeFileSafe (f, 8192);
             if (! img.isValid())
             {
                 safe->setStatus (y2k::tr ("Selected file is not a valid image."));

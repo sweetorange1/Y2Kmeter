@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WmpSkin.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "source/ui/modules/winamp/WinampSkin.h"
 
 #include <algorithm>
@@ -329,66 +330,7 @@ namespace
 
     juce::Image decodeWithWicToSoftwareArgb (const uint8_t* bytes, size_t sizeBytes)
     {
-        if (bytes == nullptr || sizeBytes < 8 || sizeBytes > 64u * 1024u * 1024u)
-            return {};
-
-        const HRESULT coHr = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = SUCCEEDED (coHr);
-        struct CoGuard
-        {
-            bool active;
-            ~CoGuard() { if (active) ::CoUninitialize(); }
-        } coGuard { needUninit };
-
-        ScopedComPtr<IWICImagingFactory> factory;
-        if (FAILED (::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS (factory.put()))) || ! factory)
-            return {};
-
-        ScopedComPtr<IWICStream> stream;
-        if (FAILED (factory->CreateStream (stream.put())) || ! stream)
-            return {};
-
-        if (FAILED (stream->InitializeFromMemory (const_cast<BYTE*> (reinterpret_cast<const BYTE*> (bytes)),
-                                                  (DWORD) sizeBytes)))
-            return {};
-
-        ScopedComPtr<IWICBitmapDecoder> decoder;
-        if (FAILED (factory->CreateDecoderFromStream (stream.ptr, nullptr,
-                                                      WICDecodeMetadataCacheOnDemand,
-                                                      decoder.put())) || ! decoder)
-            return {};
-
-        ScopedComPtr<IWICBitmapFrameDecode> frame;
-        if (FAILED (decoder->GetFrame (0, frame.put())) || ! frame)
-            return {};
-
-        UINT w = 0, h = 0;
-        if (FAILED (frame->GetSize (&w, &h)) || w == 0 || h == 0 || w > 16384 || h > 16384
-            || (uint64_t) w * (uint64_t) h > 32ull * 1024ull * 1024ull)
-            return {};
-
-        ScopedComPtr<IWICFormatConverter> converter;
-        if (FAILED (factory->CreateFormatConverter (converter.put())) || ! converter)
-            return {};
-
-        if (FAILED (converter->Initialize (frame.ptr,
-                                           GUID_WICPixelFormat32bppPBGRA,
-                                           WICBitmapDitherTypeNone,
-                                           nullptr, 0.0,
-                                           WICBitmapPaletteTypeMedianCut)))
-            return {};
-
-        juce::Image out (juce::Image::ARGB, (int) w, (int) h, true, juce::SoftwareImageType());
-        juce::Image::BitmapData bd (out, juce::Image::BitmapData::writeOnly);
-        if (bd.lineStride <= 0 || bd.pixelStride != 4)
-            return {};
-        const UINT stride  = (UINT) bd.lineStride;
-        const UINT bufSize = stride * h;
-        if (FAILED (converter->CopyPixels (nullptr, stride, bufSize, bd.data)))
-            return {};
-
-        return out;
+        return y2k::winwic::decodeMemoryToSoftwareArgb (bytes, sizeBytes, 16384);
     }
    #endif
 

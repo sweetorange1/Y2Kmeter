@@ -1919,14 +1919,23 @@ juce::ValueTree MilkdropModule::saveModuleSpecificState() const
       livePath = editor_->GetMilkdropCurrentPresetFilePath();
     if (livePath.isNotEmpty())
     {
-      const auto fileName = juce::File (livePath).getFileName();
-      const auto builtInDir = FindMilkdropAssetsDirForModule ("milkdrop_presets");
-      if (fileName.endsWithIgnoreCase (".milk")
-          && builtInDir.isDirectory()
-          && builtInDir.getChildFile (fileName).existsAsFile())
+      if (livePath != cached_builtin_probe_path_)
       {
-        restored_preset_filename_ = fileName;
-        s.setProperty ("presetFileName", fileName, nullptr);
+        cached_builtin_probe_path_ = livePath;
+        cached_builtin_probe_name_.clear();
+        const auto fileName = juce::File (livePath).getFileName();
+        const auto builtInDir = FindMilkdropAssetsDirForModule ("milkdrop_presets");
+        if (fileName.endsWithIgnoreCase (".milk")
+            && builtInDir.isDirectory()
+            && builtInDir.getChildFile (fileName).existsAsFile())
+        {
+          cached_builtin_probe_name_ = fileName;
+        }
+      }
+      if (cached_builtin_probe_name_.isNotEmpty())
+      {
+        restored_preset_filename_ = cached_builtin_probe_name_;
+        s.setProperty ("presetFileName", cached_builtin_probe_name_, nullptr);
       }
     }
   }

@@ -905,6 +905,13 @@ bool WinampModule::deleteSelectedTrackForTest()
     return true;
 }
 
+void WinampModule::scheduleStickyProfileSave()
+{
+    if (restoringState_)
+        return;
+    stickySaveTimer_.startTimer (350);
+}
+
 void WinampModule::saveStickyProfile() const
 {
     if (restoringState_)
@@ -976,7 +983,9 @@ bool WinampModule::loadStickyProfileIfPresent()
 void WinampModule::scheduleAutoPlayOnLoad()
 {
     juce::Component::SafePointer<WinampModule> safe (this);
-    juce::MessageManager::callAsync ([safe]
+    // Defer 80ms so the floating Winamp window paints & reveals smoothly BEFORE
+    // selectAndPlay() opens WASAPI/DirectSound audio output on the UI thread.
+    juce::Timer::callAfterDelay (80, [safe]
     {
         auto* self = safe.getComponent();
         if (self == nullptr)
@@ -1040,7 +1049,7 @@ WinampModule::WinampModule()
     // Interactive music player: opt out of Toybox click confetti
     getProperties().set ("toy.optOut", true);
 
-    skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+    // Built-in HD vector skin uses skin_ == nullptr (skips building 12 unused classic BMPs on ctor!)
     lastTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert.
@@ -1104,6 +1113,7 @@ WinampModule::WinampModule()
 WinampModule::~WinampModule()
 {
     wheelScaleTimer_.stopTimer();
+    stickySaveTimer_.stopTimer();
     wheelScaleAnimating_     = false;
     wheelScaleGestureActive_ = false;
     uncloakHostAndDismissOverlay();
@@ -1380,12 +1390,6 @@ void WinampModule::syncBackdropMode()
 
 void WinampModule::updateTimerCadence()
 {
-    if (isUsingWmpFreeformSkin())
-    {
-        startTimerHz (30);
-        return;
-    }
-
     const bool playing = (engine_.getPlayState() == y2k::winamp::PlayState::playing);
     const auto rs      = engine_.getRadioStatus();
     const bool radioActive = (rs == y2k::winamp::RadioStreamStatus::connecting
@@ -1402,10 +1406,27 @@ void WinampModule::updateTimerCadence()
     const bool hasTransient = (now < transientMarqueeUntilSec_);
     const bool hasToast     = isStatusToastActive (now);
 
+    if (isUsingWmpFreeformSkin())
+    {
+        const bool wmpBusy = playing || radioActive || barsMoving || hasTransient || hasToast
+                          || wmpRuntime_->hasActiveAnimations();
+        const int targetHz = wmpBusy ? 30 : 4;
+        const int targetMs = 1000 / targetHz;
+        if (! isTimerRunning() || std::abs (getTimerInterval() - targetMs) > 4)
+            startTimerHz (targetHz);
+        return;
+    }
+
     if (playing || radioActive || barsMoving || hasTransient || hasToast)
-        startTimerHz (30);
+    {
+        if (! isTimerRunning() || getTimerInterval() > 40)
+            startTimerHz (30);
+    }
     else
-        stopTimer();
+    {
+        if (isTimerRunning())
+            stopTimer();
+    }
 }
 
 void WinampModule::setRadioBufferSeconds (float seconds, bool notifyUser)
@@ -1436,7 +1457,7 @@ void WinampModule::beginUndoGesture()
 void WinampModule::commitInlineLayoutChange (const juce::String& actionLabel,
                                              const juce::String& coalesceKey)
 {
-    saveStickyProfile();
+    scheduleStickyProfileSave();
     setLastChangedParamActionLabel (actionLabel);
     setLastChangedParamCoalesceKey (coalesceKey);
     setLastChangedParamFocusHint ("inline");
@@ -1451,7 +1472,7 @@ void WinampModule::commitInlineLayoutChange (const juce::String& actionLabel,
 
 void WinampModule::notifyUserStateChanged()
 {
-    saveStickyProfile();
+    scheduleStickyProfileSave();
     setLastChangedParamFocusHint ("inline");
     if (onParamChangedByUser)
         onParamChangedByUser (*this);
@@ -1477,23 +1498,51 @@ juce::Colour WinampModule::sampleEqGraphSplineColor (const juce::Image& eqmainBm
     const int row = juce::jlimit (0, 18, row0to18);
     if (eqmainBmp.isValid() && eqmainBmp.getWidth() >= 116 && eqmainBmp.getHeight() >= 313)
     {
-        const auto px = eqmainBmp.getPixelAt (115, 294 + row);
-        if (px.getAlpha() > 128)
+        struct SplineLutSlot
         {
-            const auto bg = eqmainBmp.getPixelAt (56, 303);
-            bool anyContrast = false;
-            for (int r = 0; r < 19; ++r)
+            const void* key = nullptr;
+            uint32_t    visSig = 0;
+            std::array<juce::Colour, 19> lut {};
+        };
+        thread_local SplineLutSlot slots[4] {};
+        thread_local int nextSlot = 0;
+
+        const void* key = eqmainBmp.getPixelData();
+        const uint32_t visSig = visColors[2].getARGB() ^ (visColors[17].getARGB() * 2654435761u);
+        for (const auto& s : slots)
+            if (s.key == key && s.visSig == visSig)
+                return s.lut[(size_t) row];
+
+        auto& dst = slots[nextSlot++ & 3];
+        dst.key    = key;
+        dst.visSig = visSig;
+
+        const auto bg = eqmainBmp.getPixelAt (56, 303);
+        bool anyContrast = false;
+        for (int r = 0; r < 19; ++r)
+        {
+            const auto c = eqmainBmp.getPixelAt (115, 294 + r);
+            if (c.getAlpha() > 128 && rgbL1Distance (c, bg) >= 15)
             {
-                const auto c = eqmainBmp.getPixelAt (115, 294 + r);
-                if (c.getAlpha() > 128 && rgbL1Distance (c, bg) >= 15)
+                anyContrast = true;
+                break;
+            }
+        }
+        for (int r = 0; r < 19; ++r)
+        {
+            if (anyContrast)
+            {
+                const auto px = eqmainBmp.getPixelAt (115, 294 + r);
+                if (px.getAlpha() > 128)
                 {
-                    anyContrast = true;
-                    break;
+                    dst.lut[(size_t) r] = px;
+                    continue;
                 }
             }
-            if (anyContrast)
-                return px;
+            const int ci = juce::jlimit (2, 17, 2 + (r * 15) / 18);
+            dst.lut[(size_t) r] = visColors[(size_t) ci];
         }
+        return dst.lut[(size_t) row];
     }
 
     const int ci = juce::jlimit (2, 17, 2 + (row * 15) / 18);
@@ -1919,7 +1968,7 @@ void WinampModule::finishFloatingSubDeckDragProxy()
 
 void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId deck, int padPx)
 {
-    if (skin_ == nullptr || deck == DeckId::none || ! dockLayout_.isDeckVisible (deck))
+    if (deck == DeckId::none || ! dockLayout_.isDeckVisible (deck))
         return;
 
     const float sc = getRenderScale();
@@ -1954,7 +2003,7 @@ void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId 
             plScrollRow_ = clampedScroll;
         }
     }
-    else
+    else if (skin_ != nullptr)
     {
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (dstPx);
@@ -2501,7 +2550,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
     wmpRuntime_.reset();
     wmpDraggingControl_ = false;
     activeSkinPath_.clear();
-    skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+    skin_.reset();
 
     const auto change = dockLayout_.resetToDefaultLayout();
     LayoutChange sizeOnly = change;
@@ -2509,6 +2558,7 @@ void WinampModule::resetAllSettingsAndPlaylist()
     sizeOnly.cumulativeOriginDelta = { 0, 0 };
     syncBoundsToDockLayout (sizeOnly, false);
 
+    stickySaveTimer_.stopTimer();
     deleteStickyProfile();
     if (isAutoPlayOnLoadEffective() && engine_.getTrackCount() > 0)
         engine_.selectAndPlay (0);
@@ -2705,6 +2755,16 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
         else
         {
             tn.setProperty ("path", t.file.getFullPathName(), nullptr);
+            if (t.displayTitle.isNotEmpty())
+                tn.setProperty ("title", t.displayTitle, nullptr);
+            if (t.durationSec > 0.0)
+                tn.setProperty ("dur", t.durationSec, nullptr);
+            if (t.sampleRateHz > 0)
+                tn.setProperty ("sr", t.sampleRateHz, nullptr);
+            if (t.bitrateKbps > 0)
+                tn.setProperty ("kbps", t.bitrateKbps, nullptr);
+            if (t.numChannels > 0)
+                tn.setProperty ("ch", t.numChannels, nullptr);
         }
         tracksNode.appendChild (tn, nullptr);
     }
@@ -2788,7 +2848,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         const auto savedSkin = state.getProperty ("skinPath").toString();
         if (savedSkin.isEmpty())
         {
-            skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+            skin_.reset();
             activeSkinPath_.clear();
         }
         else
@@ -2800,7 +2860,7 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                 {
                     if (! loadWmpSkinInternal (f, {}))
                     {
-                        skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+                        skin_.reset();
                         activeSkinPath_.clear();
                     }
                 }
@@ -2827,33 +2887,49 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     auto tracksNode = state.getChildWithName ("tracks");
     if (tracksNode.isValid())
     {
-        // Replace existing playlist cleanly so workspace restore never duplicates sticky-loaded tracks
-        engine_.clearPlaylist();
+        // Batch restore playlist cleanly in ONE pass (avoids O(N) UI-thread file reader probes + O(N^2) shuffle rebuilds!)
         selectedTrackIdx_ = -1;
         plScrollRow_ = 0;
 
-        for (int i = 0; i < tracksNode.getNumChildren(); ++i)
+        const int numChild = tracksNode.getNumChildren();
+        std::vector<y2k::winamp::TrackEntry> restored;
+        restored.reserve ((size_t) juce::jmax (0, numChild));
+
+        for (int i = 0; i < numChild; ++i)
         {
             const auto tn = tracksNode.getChild (i);
             const auto url = tn.getProperty ("url").toString().trim();
             if (y2k::winamp::isHttpStreamUrl (url))
             {
-                engine_.addStreamUrl (url, tn.getProperty ("title").toString());
+                y2k::winamp::TrackEntry e;
+                e.streamUrl    = url;
+                e.displayTitle = tn.getProperty ("title").toString().trim();
+                if (e.displayTitle.isEmpty())
+                    e.displayTitle = url;
+                e.sampleRateHz = 44100;
+                e.numChannels  = 2;
+                restored.push_back (std::move (e));
                 continue;
             }
             juce::File f (tn.getProperty ("path").toString());
             if (f.existsAsFile())
             {
-                juce::Array<juce::File> one;
-                one.add (f);
-                engine_.addFiles (one);
+                y2k::winamp::TrackEntry e;
+                e.file         = f;
+                e.displayTitle = tn.getProperty ("title").toString().trim();
+                if (e.displayTitle.isEmpty())
+                    e.displayTitle = f.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+                e.durationSec  = (double) tn.getProperty ("dur", 0.0);
+                e.sampleRateHz = (int) tn.getProperty ("sr", 44100);
+                e.bitrateKbps  = (int) tn.getProperty ("kbps", 0);
+                e.numChannels  = (int) tn.getProperty ("ch", 2);
+                restored.push_back (std::move (e));
             }
         }
+        const int savedCur = (int) state.getProperty ("currentIndex", 0);
+        engine_.restoreSavedPlaylistBatch (restored, savedCur);
         if (engine_.getTrackCount() > 0)
-        {
-            const int savedCur = (int) state.getProperty ("currentIndex", 0);
             selectedTrackIdx_ = juce::jlimit (0, engine_.getTrackCount() - 1, savedCur);
-        }
     }
 
     // Apply exact cluster pixel (w, h) while preserving saved (x, y) without firing user callbacks
@@ -3144,9 +3220,6 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
         return;
     }
 
-    if (skin_ == nullptr)
-        return;
-
     const auto dragId  = dockLayout_.isDraggingDeck() ? dockLayout_.getDraggingDeck() : DeckId::none;
     const auto curMainLog = dockLayout_.getDeckBounds (DeckId::main).getPosition();
     const juce::Point<float> originShiftPx = subDeckProxyActive_
@@ -3212,7 +3285,7 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
                 plScrollRow_ = clampedScroll;
             }
         }
-        else
+        else if (skin_ != nullptr)
         {
             juce::Graphics::ScopedSaveState ss (g);
             g.reduceClipRegion (dstPx);
@@ -3365,8 +3438,7 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
         if (neg)
             skin_->drawBitmapText (g, "-", 128, 4, 1);
         skin_->drawBitmapText (g, juce::String (mins).paddedLeft ('0', 2), 133, 4, 2);
-        const bool bakedShadeColon = hasShadeBg
-                                  && hasBakedTimeColon (skin_->titlebarBmp, 27 + 135, 29 + 6, 27 + 144, 29 + 6, 29 + 8);
+        const bool bakedShadeColon = hasShadeBg && skin_->hasBakedMainShadeColon;
         if (! bakedShadeColon)
             skin_->drawBitmapText (g, ":", 143, 4, 1);
         skin_->drawBitmapText (g, juce::String (secs).paddedLeft ('0', 2), 147, 4, 2);
@@ -3421,7 +3493,7 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
     {
         const auto rs = hasRadioTelemetryOverride_ ? radioTelemetryOverride_.status : engine_.getRadioStatus();
         const auto workSrc = computeClassicPlayPausWorkLedSrcRect (effState, rs, skin_->playpausBmp.getWidth());
-        if (! workSrc.isEmpty() && hasDistinctPixelRegion (skin_->playpausBmp, { 36, 0, 3, 9 }))
+        if (! workSrc.isEmpty() && skin_->hasDistinctWorkLedGreen)
             WinampSkin::blitSprite (g, skin_->playpausBmp, workSrc, { 24, 28, 3, 9 });
     }
 
@@ -3527,12 +3599,19 @@ void WinampModule::paintWszMiniVisualizer (juce::Graphics& g)
     const juce::Rectangle<int> vr (24, 43, 76, 16);
     const auto& vc = skin_->visColors;
 
-    g.setColour (vc[0]);
-    g.fillRect (vr);
-    g.setColour (vc[1]);
-    for (int y = vr.getY() + 1; y < vr.getBottom(); y += 2)
-        for (int x = vr.getX() + 1; x < vr.getRight(); x += 2)
-            g.fillRect (x, y, 1, 1);
+    if (skin_->visBgDotImg.isValid())
+    {
+        g.drawImageAt (skin_->visBgDotImg, vr.getX(), vr.getY());
+    }
+    else
+    {
+        g.setColour (vc[0]);
+        g.fillRect (vr);
+        g.setColour (vc[1]);
+        for (int y = vr.getY() + 1; y < vr.getBottom(); y += 2)
+            for (int x = vr.getX() + 1; x < vr.getRight(); x += 2)
+                g.fillRect (x, y, 1, 1);
+    }
 
     if (visMode_ == VisMode::off)
         return;
@@ -3655,7 +3734,7 @@ void WinampModule::paintWszMarqueeText (juce::Graphics& g)
     }
     else
     {
-        const auto fg = sampleTextBmpForeground (skin_->textBmp);
+        const auto fg = skin_->textBmpFgColour;
         const auto font = y2k::winamp::WinampVectorRenderer::makeUiTextFont (9.0f, 1.0f, false);
         g.setColour (fg);
         g.setFont (font);
@@ -3775,12 +3854,14 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
         const int y1 = (x == 0) ? cy : juce::jmax (prevCy, cy);
         for (int py = y0; py <= y1; ++py)
         {
-            g.setColour (sampleEqGraphSplineColor (skin_->eqmainBmp, skin_->visColors, py - 17, eqOn));
+            const int row = juce::jlimit (0, 18, py - 17);
+            g.setColour (eqOn ? skin_->eqSplineColorsOn[(size_t) row] : skin_->eqSplineColorOff);
             g.fillRect (86 + x, py, 1, 1);
         }
         if (y1 == y0 && cy + 1 < 36)
         {
-            g.setColour (sampleEqGraphSplineColor (skin_->eqmainBmp, skin_->visColors, (cy + 1) - 17, eqOn));
+            const int row = juce::jlimit (0, 18, (cy + 1) - 17);
+            g.setColour (eqOn ? skin_->eqSplineColorsOn[(size_t) row] : skin_->eqSplineColorOff);
             g.fillRect (86 + x, cy + 1, 1, 1);
         }
         prevCy = cy;
@@ -4064,7 +4145,7 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
             if (neg)
                 skin_->drawBitmapText (g, "-", rx + 67, H - 15, 1);
             skin_->drawBitmapText (g, juce::String (mins).paddedLeft ('0', 2), rx + 72, H - 15, 2);
-            const bool bakedPlColon = hasBakedTimeColon (pl, 126 + 74, 72 + 25, 126 + 83, 72 + 24, 72 + 27);
+            const bool bakedPlColon = skin_->hasBakedPlTimeColon;
             if (! bakedPlColon)
                 skin_->drawBitmapText (g, ":", rx + 82, H - 15, 1);
             skin_->drawBitmapText (g, juce::String (secs).paddedLeft ('0', 2), rx + 86, H - 15, 2);
@@ -4083,24 +4164,110 @@ void WinampModule::timerCallback()
 
     engine_.computeVisualizer (visBars_, visPeaks_, visScope_, dt);
 
-    if (isUsingWmpFreeformSkin())
-        wmpRuntime_->tick ((double) dt);
+    const bool usingWmp = isUsingWmpFreeformSkin();
+    bool wmpChanged = false;
+    if (usingWmp)
+        wmpChanged = wmpRuntime_->tick ((double) dt);
 
+    const auto ps = engine_.getPlayState();
     const auto rs = engine_.getRadioStatus();
-    if (engine_.getPlayState() == y2k::winamp::PlayState::playing
-        || rs == y2k::winamp::RadioStreamStatus::connecting
-        || rs == y2k::winamp::RadioStreamStatus::buffering)
-    {
+    const bool playingOrBuffering = (ps == y2k::winamp::PlayState::playing
+                                     || rs == y2k::winamp::RadioStreamStatus::connecting
+                                     || rs == y2k::winamp::RadioStreamStatus::buffering);
+    if (playingOrBuffering)
         marqueeScrollPx_ += 22.0f * dt;
-    }
 
-    if (statusToastText_.isNotEmpty() && ! isStatusToastActive (now))
+    bool toastNeedsRepaint = false;
+    const bool toastActiveNow = isStatusToastActive (now);
+    if (statusToastText_.isNotEmpty() && ! toastActiveNow)
     {
         statusToastText_.clear();
         statusToastStartSec_ = 0.0;
+        toastNeedsRepaint = true;
+    }
+    if (toastActiveNow || hadActiveToast_)
+        toastNeedsRepaint = true;
+    hadActiveToast_ = toastActiveNow;
+
+    if (usingWmp)
+    {
+        bool barsMoving = false;
+        for (float v : visBars_)
+            if (v > 0.004f) { barsMoving = true; break; }
+        if (! barsMoving)
+            for (float v : visPeaks_)
+                if (v > 0.004f) { barsMoving = true; break; }
+
+        if (wmpChanged || playingOrBuffering || barsMoving || toastNeedsRepaint)
+            repaintFrameContent();
+    }
+    else
+    {
+        // Dirty-rect partial repaint at 30Hz: ONLY Main deck animated area (vis, marquee, time, seek)
+        // repaints at 30Hz; EQ deck is NEVER repainted by timer, and Playlist bottom-right time LCD
+        // repaints ONLY when the displayed second or radio speed changes (~1Hz)!
+        const float sc = getRenderScale();
+        if (dockLayout_.isDeckVisible (DeckId::main)
+            && ! (subDeckProxyActive_ && subDeckProxyDeck_ == DeckId::main))
+        {
+            const auto& mainDs = dockLayout_.getDeck (DeckId::main);
+            if (mainDs.shaded)
+            {
+                repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (mainDs.rect, sc).expanded (1));
+            }
+            else
+            {
+                const juce::Rectangle<int> animLog (
+                    mainDs.rect.getX() + 14,
+                    mainDs.rect.getY() + 20,
+                    254,
+                    64);
+                repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (animLog, sc).expanded (2));
+            }
+        }
+
+        if (dockLayout_.isDeckVisible (DeckId::playlist)
+            && ! (subDeckProxyActive_ && subDeckProxyDeck_ == DeckId::playlist))
+        {
+            const auto& plDs = dockLayout_.getDeck (DeckId::playlist);
+            const double dur = engine_.getCurrentDurationSec();
+            const double pos = isDraggingSeek_ ? (seekDragNorm_ * dur) : engine_.getCurrentPositionSec();
+            const bool neg   = showRemaining_ && dur > 0.0;
+            const int dispSec = neg ? (int) std::max (0.0, std::ceil (dur - pos)) : (int) std::floor (pos);
+            uint32_t radioSig = (uint32_t) rs;
+            if (engine_.isCurrentTrackStream())
+            {
+                const auto rmeta = hasRadioTelemetryOverride_ ? radioTelemetryOverride_ : engine_.getRadioMetadata();
+                radioSig ^= (uint32_t) juce::roundToInt (rmeta.downloadSpeedKBps * 10.0f) * 2654435761u
+                          ^ (uint32_t) juce::roundToInt (rmeta.bufferProgress01 * 100.0f) * 2246822519u;
+            }
+            if (dispSec != lastPlTimeDispSec_ || neg != lastPlTimeNeg_ || radioSig != lastPlRadioSig_)
+            {
+                lastPlTimeDispSec_ = dispSec;
+                lastPlTimeNeg_     = neg;
+                lastPlRadioSig_    = radioSig;
+                if (plDs.shaded)
+                {
+                    repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (plDs.rect, sc).expanded (1));
+                }
+                else
+                {
+                    const int plW = plDs.rect.getWidth();
+                    const int plH = plDs.rect.getHeight();
+                    const juce::Rectangle<int> plFootLog (
+                        plDs.rect.getX() + juce::jmax (0, plW - 150),
+                        plDs.rect.getY() + juce::jmax (0, plH - 36),
+                        juce::jmin (plW, 150),
+                        juce::jmin (plH, 36));
+                    repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (plFootLog, sc).expanded (2));
+                }
+            }
+        }
+
+        if (toastNeedsRepaint)
+            repaint();
     }
 
-    repaintFrameContent();
     if (subDeckOverlay_ != nullptr && subDeckProxyActive_)
         subDeckOverlay_->repaint();
     updateTimerCadence();
@@ -4156,8 +4323,7 @@ void WinampModule::mouseMove (const juce::MouseEvent& e)
                                        : juce::MouseCursor::NormalCursor);
             return;
         }
-        wmpRuntime_->handleMouseMove (e.getPosition(), sc);
-        const bool interactive = wmpRuntime_->isInteractiveControlAt (e.getPosition(), sc);
+        const bool interactive = wmpRuntime_->handleMouseMove (e.getPosition(), sc);
         setMouseCursor (interactive ? juce::MouseCursor::PointingHandCursor
                                     : juce::MouseCursor::NormalCursor);
         return;
@@ -5595,7 +5761,7 @@ void WinampModule::resetToBuiltInSkin()
     wmpRuntime_.reset();
     wmpDraggingControl_ = false;
 
-    skin_ = y2k::winamp::WinampSkin::createBuiltInDefault();
+    skin_.reset();
     activeSkinPath_.clear();
     if (wasWmp)
         syncBoundsToCurrentLayout (false);

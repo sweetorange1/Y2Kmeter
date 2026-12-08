@@ -394,6 +394,16 @@ private:
         void timerCallback() override { owner.onWheelScaleTimerTick(); }
         WinampModule& owner;
     };
+    struct StickySaveTimer final : public juce::Timer
+    {
+        explicit StickySaveTimer (WinampModule& o) noexcept : owner (o) {}
+        void timerCallback() override
+        {
+            stopTimer();
+            owner.saveStickyProfile();
+        }
+        WinampModule& owner;
+    };
 
     void applyRenderScale (float nextScale,
                            bool recordUndo,
@@ -412,6 +422,7 @@ private:
     void resetMagneticLayoutWithUndo();
     void resetAllSettingsAndPlaylistWithUndo();
     void saveStickyProfile() const;
+    void scheduleStickyProfileSave();
     bool loadStickyProfileIfPresent();
     void deleteStickyProfile() const;
     void scheduleAutoPlayOnLoad();
@@ -563,6 +574,12 @@ private:
     bool              externalSeedReceived_       = false;
     juce::StringArray lastUnsupportedAudioFiles_;
     int               unsupportedAudioAlertCount_ = 0;
+
+    StickySaveTimer   stickySaveTimer_   { *this };
+    int               lastPlTimeDispSec_ = -1;
+    bool              lastPlTimeNeg_     = false;
+    uint32_t          lastPlRadioSig_    = 0;
+    bool              hadActiveToast_    = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)
 };

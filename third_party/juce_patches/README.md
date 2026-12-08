@@ -20,6 +20,7 @@
 | 0008 | `juce_OpenGLContext.h/.cpp` | 新增 `OpenGLContext::triggerRepaintPacedToDisplay()`：显式出帧请求也走 0005 的按刷新合并（mac）；其它平台等同 `triggerRepaint()`。Milkdrop 嵌入态逐帧出帧请求改用它 | v3.4.x（mac 性能） |
 | 0009 | `juce_OpenGL_windows.h` | 像素格式启用 `PFD_SUPPORT_COMPOSITION` 并在 `wglChoosePixelFormatARB` 中优选带 Alpha 位且支持 DWM 合成的格式，支撑 Windows 真透明模式（`BackdropMode::transparent`）硬件 Alpha 合成 | v3.5.0（Win 透明性能） |
 | 0010 | `juce_OpenGLRenderer.h`、`juce_OpenGLContext.h/.cpp` | Windows/非 macOS 外部 VBlank 帧合并（`setExternalFramePacing` / `flushPacedRepaint`，含 100ms 看门狗）；独立 `RenderThread` 选项（`setUseDedicatedRenderThread`，消除多窗口 VSync `SwapBuffers` 串行排队）；受控非连续上下文跳过 `renderFrame()` 固定 2ms sleep；组件层合成之后、锁外且 `swap()` 之前新增 `renderOpenGLPostComponentBuffer()` 钩子供 GL 批渲染 ToyBox 使用 | v3.5.0（60Hz 帧节奏与 ToyBox GPU 化） |
+| 0011 | `juce_Windowing_windows.cpp` | Windows 下 `DraggingHandCursor` / `CopyingCursor` 直接写入 `SoftwareImageType`（替代 `ImageFileFormat::loadFrom` 隐式构造 `Direct2DImageType`），根治首次建模块 1.6s 与每次建模块/Alt 悬停 193ms 的 Direct2D/D3D11 初始化卡顿及 AMD 卸载风险 | v3.6.0（模块创建与多窗口性能优化） |
 
 ## 升级 JUCE 时
 

@@ -349,9 +349,9 @@ private:
     std::shared_ptr<ActiveStreamRegistry>  downloadStreams_;
     std::shared_ptr<DownloadRegistry>      downloadRegistry_;
     std::shared_ptr<SharedCatalogCache>    catalogCache_;
-    juce::ThreadPool                       pool_ { 3 };
-    juce::ThreadPool                       thumbPool_ { 4 };
-    juce::ThreadPool                       downloadPool_ { 4 };
+    juce::ThreadPool                       pool_ { 2 };
+    juce::ThreadPool                       thumbPool_ { 2 };
+    juce::ThreadPool                       downloadPool_ { 2 };
     juce::ThreadPool                       cancelPool_ { 1 };
     std::unique_ptr<DownloadStallWatchdog> watchdog_;
 

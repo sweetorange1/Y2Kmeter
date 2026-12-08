@@ -42,6 +42,12 @@
 - **节流必须带"最后一帧补齐"**：只按时间窗口丢弃重绘，拖拽停下的瞬间会丢掉最后一次事件，UI 定格在上一帧位置（悬停十字线尤其明显）。做法是累积区域 + 一次 `juce::Timer::callAfterDelay` 补发（见 `ModulePanel::repaintHover`）。
 - **头文件合并避免 MSVC include-guard 串扰**：多类合并到同一头（`AnalyserHub.h`、`ModuleWorkspace.h`），不要拆散（详见 PROJECT_OVERVIEW.md §6.1）。
 - **音频线程约束**：`pushStereo`/`processBlock`/`registerLoopbackRenderTime` 必须无锁/无堆分配/无系统调用（详见 PROJECT_OVERVIEW.md §6.3）。
+- **JUCE 8 Windows 标准鼠标光标隐式 Direct2D 陷阱（v3.6.0，补丁 0011）**：JUCE 8 的 `MouseCursor::DraggingHandCursor` / `CopyingCursor` 在 Windows 上通过默认 `ImageFileFormat::loadFrom` 解码内置 PNG，只要模块构造期调用 `setMouseCursor(DraggingHandCursor)` 就会隐式拉起 Direct2D/D3D11/DXGI 工厂，实测首次加模块卡顿 **`1,608 ms`**、后续每次再加卡顿 **`193 ms`**（并伴随 AMD `atidxx64.dll` 卸载死锁风险）。补丁 `0011-win-software-standard-cursors.patch` 改为直接解码进 `SoftwareImageType()`，模块构造降至 **`0.20–0.74 ms`**。
+- **调色板缓存防 IEEE-754 哈希碰撞与逐像素 WCAG 抖动（v3.6.0）**：`ModulePalette.cpp` 用 `static_cast<uint64_t>(minContrast * 100.0f)` 或浅 XOR 拼键极易在高对比度双色交替调用下反复击穿缓存（每击穿一次触发 24 步 OKLCH/WCAG 迭代搜索）；应统一对浮点参数做明确量化 + SplitMix64 雪崩混合与 32–64 槽缓存，并在渲染热路径（如 `WovenScopeModule` 浅色主题、`WaveformModule` DualAccent、`StereoMapModule::makeSideRamp`）将结果预烘焙进 per-generation LUT。
+- **重分析 DSP 严禁留在 UI 线程，MP3/MediaFoundation 禁止同步全文件扫描（v3.6.0）**：
+  - `HarmonicPitchEngine` 改用 N/2 实数 FFT + $O(N \log N)$ FFT 自相关 YIN（替代 190 万次暴力循环，单帧 `1.085ms → 0.206ms`），并由 `HarmonicRollModule` 懒启动后台 `AsyncAnalysisWorker` 线程使 UI 线程 DSP 归零（`0.00ms`）；
+  - `WinampAudioEngine` 的 `MediaFoundationAudioFormat` 改为首次解码 M4A/AAC/WMA 时才懒加载 `mfplat.dll` / `MFStartup()`；`tryProbeAudioFile()` 对 `.mp3` 走两帧连续同步校验 + Xing/Info/VBRI/CBR 头部快探测 + 64 槽进程级 `(path, size, mtime)` 探测缓存，彻底规避 JUCE `MP3AudioFormat::createReaderFor` 同步全文件扫帧阻塞 UI 线程（单首 8MB MP3 曾卡 75ms）。
+- **高频滚轮缩放与配置落盘必须防抖合并（v3.6.0）**：`ModuleWorkspace` 的 `Ctrl+滚轮` 缩放走 250ms `WheelResizeUndoTimer` 合并撤销快照（且 `canUndo()` / `getUndoDepth()` 感知待提交态、`undo()`/`redo()`/事务切换前立即 flush），`WinampModule` 的 `saveStickyState()` 走 350ms `StickySaveTimer` 合并写盘并在析构前 flush，消除交互期高频 JSON/XML 同步 I/O。
 
 ## 5. 全量构建 / 枚举 / 类布局
 
@@ -61,7 +67,9 @@
 ## 8. Winamp / WMP 自由形态皮肤引擎与 5-Tab 皮肤商店（v3.5.8，94 套 `.wmz` + 45–62 套 `.wsz`/`.zip` 实测沉淀）
 
 ### 8.1 图像解码、ZIP 懒索引与目录缓存
-- **纯 CPU Windows WIC 解码替代 JUCE 8 Direct2D GPU 阻塞**：Windows 上 `juce::ImageFileFormat::loadFrom` 会隐式拉起 D2D/GPU 导致每张 PNG 阻塞 ~226ms；WMP `.wmz` 与 Pling 多 PNG `.wsz` 一律走纯 CPU Windows WIC 解码直出 `SoftwareImageType`（实测加载从 `13.3s → 13ms`），尺寸上限须放宽至 `16384` 以兼容超宽精灵条（如 `4192×13` 的进度/按钮条）。
+- **纯 CPU Windows WIC 解码替代 JUCE 8 Direct2D GPU 阻塞（v3.6.0 统一抽离 `WinWicImageLoader.h`）**：Windows 上 `juce::ImageFileFormat::loadFrom` 会隐式拉起 D2D/GPU 导致每张 PNG 阻塞 ~226ms；`WmpSkin`、`WinampSkin`、`WinampSkinMuseum`、`WorkshopBrowserWindow`、`Y2KPresetPackage` 统一复用 `source/ui/WinWicImageLoader.h` 线程局部纯 CPU `IWICImagingFactory` 直出 `SoftwareImageType`（遵循 §2 绝不在消息线程调 `CoUninitialize()`，尺寸上限 `16384` 兼容超宽精灵条）。
+- **WMP 运行时渲染与脚本缓存规范（v3.6.0）**：`WmpSkinRuntime` 内置 512 槽 JS `Function` 编译缓存（`__wmpExecCache` / `__wmpEvalCache`）消除悬停/点击期每事件 `new Function(...)` 重新编译；`applyRawMaskToBuf` 复用成员 `clipBufScratch_` + 预计算 X 查找表 + 4 字节 `PixelARGB` 扫描线循环；前景贴图统一走带源子矩形的 `g.drawImage(...)` 严禁 `getClippedImage()`（防 GL `CachedImageList` 100% 击穿）；`tick()` 严格仅在动画实际推进时返回 `true` 并在 WMP 静止时退回 4Hz 心跳。
+- **Winamp 矢量渲染与 30Hz 锁隔离（v3.6.0）**：`WinampVectorRenderer` 按 DPI 物理像素缓存 Main 静态外壳、完整 EQ 面板与完整 Playlist 面板并走 1:1 无缩放 `drawImageAt` 贴图；`WinampModule::timerCallback()` 仅对 Main 动态区执行 `repaint(dirtyRect)`（跳过静态外壳、EQ 面板与秒数未变的 Playlist 时间 LCD），且在 `.wsz` 加载期 `precomputeDerivedFields()` 一次性预烘焙 EQ 渐变色数组与 `76×16` 背景点阵，消除 30Hz 热路径上的数千次 `getPixelAt()` 锁表访问。
 - **懒索引 ZIP + 有界 HTTP `206 Range` 远程预览 + 原子磁盘目录缓存**：加载皮肤包时严禁急切全量解压；`WMP Archive` 无现成缩略图时通过有界 `HTTP 206 Range` 仅拉取远端 `.wmz` 尾部 EOCD / Central Directory / `.wms` 与背景图提取预览；目录解析与卡片 `paint()` / `mouseMove()` 严禁逐项调用 `findChildFiles` 或 `existsAsFile()`（曾造成单次 `WMP Archive` 触发 6,600+ 次 Win32 FS 系统调用），统一走后台线程单趟 `buildLocalSkinIndex()` + 预绑定 `localFile`；在线目录落盘至 `<winampSkinsDir>/catalog_cache/*_v1.json`（互斥锁保护 + `.tmp` 原子替换），配合无闪烁静默 SWR（Stale-While-Revalidate）与手动 `Refresh`。
 
 ### 8.2 WMP Freeform `.wmz` SDK 关键陷阱（94/94 实机通过）

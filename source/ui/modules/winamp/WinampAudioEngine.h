@@ -122,6 +122,7 @@ public:
     int  addStreamUrl (const juce::String& url, const juce::String& title = {});
     int  addTracks (const std::vector<TrackEntry>& entries);
     void replacePlaylist (const std::vector<TrackEntry>& entries);
+    void restoreSavedPlaylistBatch (const std::vector<TrackEntry>& entries, int savedCurrentIndex);
     void removeTrack (int index);
     void clearPlaylist();
     void moveTrack (int fromIndex, int toIndex);

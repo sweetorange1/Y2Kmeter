@@ -82,6 +82,22 @@ struct WinampSkin
     juce::Path                   eqRegionPath;
     juce::Path                   eqShadeRegionPath;
 
+    // Precomputed per-skin derived values (computed ONCE on skin load -> zero per-frame getPixelAt)
+    std::array<juce::Colour, 19> eqSplineColorsOn {};
+    juce::Colour                 eqSplineColorOff { 0xFF808080 };
+    juce::Colour                 textBmpFgColour  { 0xFF4CFF88 };
+    bool                         hasBakedMainShadeColon  = false;
+    bool                         hasBakedPlTimeColon     = false;
+    bool                         hasDistinctWorkLedGreen = false;
+    bool                         hasDistinctWorkLedRed   = false;
+    juce::Image                  visBgDotImg; // 76x16 SoftwareImageType pre-baked vis backdrop + dot grid
+
+    void precomputeDerivedFields();
+
+    // Fast thumbnail extractor: reads ONLY main.bmp/main.png from a .wsz/.zip archive
+    // without allocating createBuiltInDefault() or decoding the other 11 sheets.
+    static juce::Image extractMainBitmapOnly (const juce::File& wszFile);
+
     // Draw a sprite slice with nearest-neighbor pixel crispness
     static void blitSprite (juce::Graphics& g,
                             const juce::Image& sheet,

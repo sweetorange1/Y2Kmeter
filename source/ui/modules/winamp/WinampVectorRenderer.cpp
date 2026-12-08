@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace y2k::winamp
 {
@@ -1908,6 +1909,77 @@ namespace
                              state.pressedZone == HitZone::plClose,
                              state.hoveredZone == HitZone::plClose, false, p, sc);
     }
+    // ========================================================================
+    // DPI-Aware SoftwareImageType Static Deck Caches (Main shell, EQ, Playlist)
+    //   Eliminates re-rasterizing brushed gradients, scanlines, 18 beveled buttons,
+    //   113-pt EQ splines, and 24 track drawText calls on 30Hz playback ticks!
+    // ========================================================================
+    inline uint64_t hashMix64 (uint64_t h, uint64_t v) noexcept
+    {
+        h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        return h;
+    }
+
+    inline uint64_t hashFloatBits (float f) noexcept
+    {
+        uint32_t b = 0;
+        std::memcpy (&b, &f, sizeof (b));
+        return (uint64_t) b;
+    }
+
+    inline uint64_t hashCommonDeckKey (float sc, float dpi, bool activeFocus, bool shaded) noexcept
+    {
+        uint64_t h = 0xcbf29ce484222325ull;
+        h = hashMix64 (h, (uint64_t) PinkXP::getAppearanceGeneration());
+        h = hashMix64 (h, (uint64_t) PinkXP::getSkinTokens().frameStyle);
+        h = hashMix64 (h, (uint64_t) (PinkXP::isGreenScreenBackdrop() ? 1u : 0u)
+                        | ((uint64_t) (PinkXP::isTransparentBackdrop() ? 1u : 0u) << 1)
+                        | ((uint64_t) (activeFocus ? 1u : 0u) << 2)
+                        | ((uint64_t) (shaded ? 1u : 0u) << 3));
+        h = hashMix64 (h, hashFloatBits (sc));
+        h = hashMix64 (h, hashFloatBits (dpi));
+        return h;
+    }
+
+    struct VectorDeckCacheSlot
+    {
+        uint64_t    key   = 0;
+        int         physW = 0;
+        int         physH = 0;
+        juce::Image img;
+    };
+
+    inline float resolvePhysicalDpiScale (const juce::Graphics& g) noexcept
+    {
+        return juce::jlimit (1.0f, 4.0f, (float) g.getInternalContext().getPhysicalPixelScaleFactor());
+    }
+
+    inline void blitCachedDeckImage (juce::Graphics& g,
+                                     const juce::Image& img,
+                                     juce::Rectangle<int> deckRect)
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.setOpacity (1.0f);
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        const float dpi = resolvePhysicalDpiScale (g);
+        const int expectedW = juce::jmax (1, (int) std::ceil ((float) deckRect.getWidth()  * dpi));
+        const int expectedH = juce::jmax (1, (int) std::ceil ((float) deckRect.getHeight() * dpi));
+        // When physical pixel dimensions match 1:1 with the Graphics DPI scale, cancel the
+        // scale and use drawImageAt so JUCE's SoftwareRenderer hits its fast unscaled blit!
+        if (img.getWidth() == expectedW && img.getHeight() == expectedH && dpi >= 0.999f)
+        {
+            const float invDpi = 1.0f / dpi;
+            g.addTransform (juce::AffineTransform::scale (invDpi, invDpi));
+            g.drawImageAt (img,
+                           (int) std::lround ((float) deckRect.getX() * dpi),
+                           (int) std::lround ((float) deckRect.getY() * dpi));
+            return;
+        }
+        g.drawImage (img,
+                     deckRect.getX(), deckRect.getY(),
+                     deckRect.getWidth(), deckRect.getHeight(),
+                     0, 0, img.getWidth(), img.getHeight());
+    }
 }
 
 // ============================================================================
@@ -1944,293 +2016,374 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
 
     const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
     const auto deckRect = rm.rect (0.0f, 0.0f, (float) kMainWidth, (float) kMainHeight);
-    const auto tbSpan   = rm.rect (0.0f, 0.0f, (float) kMainWidth, 14.0f);
-    const auto tbRect   = makeInsetTitleBarRect (deckRect, tbSpan.getBottom());
+    const float dpi = resolvePhysicalDpiScale (g);
+    const int physW = juce::jmax (1, (int) std::ceil ((float) deckRect.getWidth()  * dpi));
+    const int physH = juce::jmax (1, (int) std::ceil ((float) deckRect.getHeight() * dpi));
 
-    // 1) Outer hardware chassis styled for active SkinId (exact 2px outer border)
-    drawDeckChassis (g, deckRect, p, sc, tbRect.getBottom() - deckRect.getY());
+    const auto* curTrack = state.currentTrack;
+    const int kbps  = (curTrack != nullptr && curTrack->bitrateKbps > 0) ? curTrack->bitrateKbps : 0;
+    const int khz   = (curTrack != nullptr && curTrack->sampleRateHz > 0)
+                          ? (int) std::lround ((double) curTrack->sampleRateHz / 1000.0) : 0;
+    const int numCh = (curTrack != nullptr) ? curTrack->numChannels : 0;
 
-    // 2) Inset themed titlebar (y=2..tbBottom, aligned top horizontal edge with ModulePanel)
+    uint64_t staticKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    staticKey = hashMix64 (staticKey, (uint64_t) deckRect.getWidth() | ((uint64_t) deckRect.getHeight() << 16));
+    staticKey = hashMix64 (staticKey, (uint64_t) state.playState
+                                    | ((uint64_t) (state.showEq ? 1u : 0u) << 4)
+                                    | ((uint64_t) (state.showPl ? 1u : 0u) << 5)
+                                    | ((uint64_t) (state.shuffle ? 1u : 0u) << 6)
+                                    | ((uint64_t) (state.repeat ? 1u : 0u) << 7));
+    staticKey = hashMix64 (staticKey, hashFloatBits (state.volume));
+    staticKey = hashMix64 (staticKey, hashFloatBits (state.balance));
+    staticKey = hashMix64 (staticKey, (uint64_t) (kbps & 0xFFFF) | ((uint64_t) (khz & 0xFF) << 16) | ((uint64_t) (numCh & 0xFF) << 24));
+    staticKey = hashMix64 (staticKey, (uint64_t) state.pressedZone | ((uint64_t) state.hoveredZone << 16));
+
+    thread_local VectorDeckCacheSlot mainCache[2] {};
+    thread_local int mainNextSlot = 0;
+    VectorDeckCacheSlot* mainSlot = nullptr;
+    for (auto& slot : mainCache)
     {
-        const auto ls = rm.rect (20.0f,  0.0f, 74.0f, 14.0f);
-        const auto rs = rm.rect (181.0f, 0.0f, 58.0f, 14.0f);
-        const auto hd = rm.rect (96.0f,  0.0f, 83.0f, 14.0f);
-        const int stripeY = tbRect.getY() + juce::jmax (1, tbRect.getHeight() / 6);
-        const int stripeH = juce::jmax (4, tbRect.getHeight() - juce::jmax (1, tbRect.getHeight() / 6) * 2);
-        drawDeckTitleBar (g, tbRect, p, sc, true,
-                          { ls.getX(), stripeY, ls.getWidth(), stripeH },
-                          { rs.getX(), stripeY, rs.getWidth(), stripeH });
-        drawTitleHeadingText (g, "Y2K AMP",
-                              { hd.getX(), tbRect.getY() + 1, hd.getWidth(), juce::jmax (6, tbRect.getHeight() - 2) },
-                              p, 8.4f, sc);
-    }
-
-    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 6.0f,   9.0f), 'O',
-                         state.pressedZone == HitZone::mainMenu,
-                         state.hoveredZone == HitZone::mainMenu, false, p, sc);
-    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 244.0f, 9.0f), '_',
-                         state.pressedZone == HitZone::mainMin,
-                         state.hoveredZone == HitZone::mainMin, false, p, sc);
-    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 254.0f, 9.0f), '=',
-                         state.pressedZone == HitZone::mainShade,
-                         state.hoveredZone == HitZone::mainShade, false, p, sc);
-    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 264.0f, 9.0f), 'X',
-                         state.pressedZone == HitZone::mainClose,
-                         state.hoveredZone == HitZone::mainClose, false, p, sc);
-
-    // 3) Clutterbar (O A I D V)
-    {
-        const auto cbRect = rm.rect (10.0f, 22.0f, 8.0f, 43.0f);
-        drawDeckWell (g, cbRect, p.bodyDark, p, sc, false, 1);
-        static const char* kClLetters[5] = { "O", "A", "I", "D", "V" };
-        g.setFont (makeCompactFont (6.2f, sc, true));
-        for (int i = 0; i < 5; ++i)
+        if (slot.key == staticKey && slot.physW == physW && slot.physH == physH && slot.img.isValid())
         {
-            const auto z = (HitZone) ((int) HitZone::clutterO + i);
-            const bool hi = (state.hoveredZone == z || state.pressedZone == z);
-            g.setColour (hi ? PinkXP::Craft::readableAccentOn (p.accent, p.bodyDark, 3.5f)
-                            : p.bodyInk.withAlpha (0.56f));
-            g.drawText (kClLetters[i], rm.rect (10.0f, 22.0f + (float) i * 8.4f, 8.0f, 8.4f),
-                        juce::Justification::centred, false);
+            mainSlot = &slot;
+            break;
         }
     }
 
-    // 4) Left LCD well: Play/Pause/Stop + Vector 7-Segment Time + Native-DPI Mini Visualizer
+    if (mainSlot == nullptr)
+    {
+        auto& slot = mainCache[mainNextSlot++ & 1];
+        if (! slot.img.isValid() || slot.physW != physW || slot.physH != physH)
+            slot.img = juce::Image (juce::Image::ARGB, physW, physH, true, juce::SoftwareImageType());
+        else
+            slot.img.clear ({ 0, 0, physW, physH });
+
+        {
+            juce::Graphics cg (slot.img);
+            cg.addTransform (juce::AffineTransform::scale ((float) physW / (float) juce::jmax (1, deckRect.getWidth()),
+                                                           (float) physH / (float) juce::jmax (1, deckRect.getHeight())));
+            const RectMapper lrm { 0.0f, 0.0f, sc };
+            const auto lDeckRect = lrm.rect (0.0f, 0.0f, (float) kMainWidth, (float) kMainHeight);
+            const auto lTbSpan   = lrm.rect (0.0f, 0.0f, (float) kMainWidth, 14.0f);
+            const auto lTbRect   = makeInsetTitleBarRect (lDeckRect, lTbSpan.getBottom());
+
+            drawDeckChassis (cg, lDeckRect, p, sc, lTbRect.getBottom() - lDeckRect.getY());
+
+            {
+                const auto ls = lrm.rect (20.0f,  0.0f, 74.0f, 14.0f);
+                const auto rs = lrm.rect (181.0f, 0.0f, 58.0f, 14.0f);
+                const auto hd = lrm.rect (96.0f,  0.0f, 83.0f, 14.0f);
+                const int stripeY = lTbRect.getY() + juce::jmax (1, lTbRect.getHeight() / 6);
+                const int stripeH = juce::jmax (4, lTbRect.getHeight() - juce::jmax (1, lTbRect.getHeight() / 6) * 2);
+                drawDeckTitleBar (cg, lTbRect, p, sc, true,
+                                  { ls.getX(), stripeY, ls.getWidth(), stripeH },
+                                  { rs.getX(), stripeY, rs.getWidth(), stripeH });
+                drawTitleHeadingText (cg, "Y2K AMP",
+                                      { hd.getX(), lTbRect.getY() + 1, hd.getWidth(), juce::jmax (6, lTbRect.getHeight() - 2) },
+                                      p, 8.4f, sc);
+            }
+
+            drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 6.0f,   9.0f), 'O',
+                                 state.pressedZone == HitZone::mainMenu,
+                                 state.hoveredZone == HitZone::mainMenu, false, p, sc);
+            drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 244.0f, 9.0f), '_',
+                                 state.pressedZone == HitZone::mainMin,
+                                 state.hoveredZone == HitZone::mainMin, false, p, sc);
+            drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 254.0f, 9.0f), '=',
+                                 state.pressedZone == HitZone::mainShade,
+                                 state.hoveredZone == HitZone::mainShade, false, p, sc);
+            drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 264.0f, 9.0f), 'X',
+                                 state.pressedZone == HitZone::mainClose,
+                                 state.hoveredZone == HitZone::mainClose, false, p, sc);
+
+            {
+                const auto cbRect = lrm.rect (10.0f, 22.0f, 8.0f, 43.0f);
+                drawDeckWell (cg, cbRect, p.bodyDark, p, sc, false, 1);
+                static const char* kClLetters[5] = { "O", "A", "I", "D", "V" };
+                cg.setFont (makeCompactFont (6.2f, sc, true));
+                for (int i = 0; i < 5; ++i)
+                {
+                    const auto z = (HitZone) ((int) HitZone::clutterO + i);
+                    const bool hi = (state.hoveredZone == z || state.pressedZone == z);
+                    cg.setColour (hi ? PinkXP::Craft::readableAccentOn (p.accent, p.bodyDark, 3.5f)
+                                     : p.bodyInk.withAlpha (0.56f));
+                    cg.drawText (kClLetters[i], lrm.rect (10.0f, 22.0f + (float) i * 8.4f, 8.0f, 8.4f),
+                                 juce::Justification::centred, false);
+                }
+            }
+
+            {
+                const auto kbpsBox = lrm.rect (109.0f, 41.0f, 21.0f, 11.0f);
+                const auto khzBox  = lrm.rect (154.0f, 41.0f, 17.0f, 11.0f);
+                drawDeckWell (cg, kbpsBox, p.lcdBg, p, sc, true, 1);
+                drawDeckWell (cg, khzBox,  p.lcdBg, p, sc, true, 1);
+
+                cg.setFont (makeCompactFont (7.2f, sc, true));
+                cg.setColour (p.lcdPrimary);
+                if (kbps > 0)
+                    cg.drawText (juce::String (juce::jlimit (0, 999, kbps)), kbpsBox, juce::Justification::centred, false);
+                if (khz > 0)
+                    cg.drawText (juce::String (juce::jlimit (0, 99, khz)), khzBox, juce::Justification::centred, false);
+
+                cg.setColour (p.bodyInk.withAlpha (0.74f));
+                cg.drawText ("kbps", lrm.rect (132.0f, 41.0f, 22.0f, 11.0f), juce::Justification::centredLeft, false);
+                cg.drawText ("kHz",  lrm.rect (173.0f, 41.0f, 20.0f, 11.0f), juce::Justification::centredLeft, false);
+
+                const bool isStereo = (numCh >= 2);
+                const bool isMono   = (numCh == 1);
+                const auto litBadge = PinkXP::Craft::readableAccentOn (p.accent, p.body, 4.0f);
+
+                cg.setFont (makeCompactFont (6.8f, sc, true));
+                cg.setColour (isMono ? litBadge : p.bodyInk.withAlpha (0.34f));
+                cg.drawText ("MONO",   lrm.rect (208.0f, 41.0f, 26.0f, 12.0f), juce::Justification::centred, false);
+                cg.setColour (isStereo ? litBadge : p.bodyInk.withAlpha (0.34f));
+                cg.drawText ("STEREO", lrm.rect (235.0f, 41.0f, 34.0f, 12.0f), juce::Justification::centred, false);
+            }
+
+            {
+                const auto volRect = lrm.rect (107.0f, 57.0f, 68.0f, 13.0f);
+                drawHorizontalSliderTrack (cg, volRect, p, sc);
+                const float vol = juce::jlimit (0.0f, 1.0f, state.volume);
+                const auto volInner = volRect.reduced (juce::jmax (2, bw), juce::jmax (3, (int) std::round (3.5f * sc)));
+                const int fillW = (int) std::lround (vol * (float) volInner.getWidth());
+                if (fillW > 0)
+                {
+                    const auto fillCol = p.dualAccent
+                                             ? PinkXP::Craft::interpolateVivid (p.lcdPrimary, p.lcdHot, vol)
+                                             : p.lcdPrimary.interpolatedWith (p.lcdHot, vol);
+                    cg.setColour (fillCol);
+                    cg.fillRect (volInner.getX(), volInner.getY(), fillW, volInner.getHeight());
+                }
+                const int vThumbW = juce::jmax (8, (int) std::round (11.0f * sc));
+                const int vThumbX = volRect.getX() + (int) std::lround (vol * (float) juce::jmax (1, volRect.getWidth() - vThumbW));
+                drawSliderThumb (cg, { vThumbX, volRect.getY() + 1, vThumbW, juce::jmax (4, volRect.getHeight() - 2) },
+                                 true, state.pressedZone == HitZone::mainVolume, state.hoveredZone == HitZone::mainVolume, p, sc);
+
+                const auto balRect = lrm.rect (177.0f, 57.0f, 38.0f, 13.0f);
+                drawHorizontalSliderTrack (cg, balRect, p, sc);
+                const float bal = juce::jlimit (-1.0f, 1.0f, state.balance);
+                const auto balInner = balRect.reduced (juce::jmax (2, bw), juce::jmax (3, (int) std::round (3.5f * sc)));
+                const int balCx  = balInner.getCentreX();
+                const int balOff = (int) std::lround (bal * (float) (balInner.getWidth() / 2));
+                cg.setColour (p.lcdPrimary.interpolatedWith (p.lcdHot, std::abs (bal)));
+                if (balOff >= 0) cg.fillRect (balCx, balInner.getY(), juce::jmax (1, balOff), balInner.getHeight());
+                else             cg.fillRect (balCx + balOff, balInner.getY(), -balOff, balInner.getHeight());
+
+                const int bThumbW = juce::jmax (7, (int) std::round (9.5f * sc));
+                const int bThumbX = balRect.getX() + (int) std::lround (((bal + 1.0f) * 0.5f) * (float) juce::jmax (1, balRect.getWidth() - bThumbW));
+                drawSliderThumb (cg, { bThumbX, balRect.getY() + 1, bThumbW, juce::jmax (4, balRect.getHeight() - 2) },
+                                 true, state.pressedZone == HitZone::mainBalance, state.hoveredZone == HitZone::mainBalance, p, sc);
+            }
+
+            drawLedToggleButton (cg, lrm.rect (219.0f, 58.0f, 23.0f, 12.0f), "EQ", state.showEq,
+                                 state.pressedZone == HitZone::mainEqToggle,
+                                 state.hoveredZone == HitZone::mainEqToggle, p, sc, 6.8f);
+            drawLedToggleButton (cg, lrm.rect (242.0f, 58.0f, 23.0f, 12.0f), "PL", state.showPl,
+                                 state.pressedZone == HitZone::mainPlToggle,
+                                 state.hoveredZone == HitZone::mainPlToggle, p, sc, 6.8f);
+
+            {
+                struct BtnSpec { HitZone z; float x, y, w, h; int glyph; };
+                static constexpr BtnSpec kBtns[6] = {
+                    { HitZone::btnPrev,  16.0f,  88.0f, 23.0f, 18.0f, 0 },
+                    { HitZone::btnPlay,  39.0f,  88.0f, 23.0f, 18.0f, 1 },
+                    { HitZone::btnPause, 62.0f,  88.0f, 23.0f, 18.0f, 2 },
+                    { HitZone::btnStop,  85.0f,  88.0f, 23.0f, 18.0f, 3 },
+                    { HitZone::btnNext,  108.0f, 88.0f, 22.0f, 18.0f, 4 },
+                    { HitZone::btnEject, 136.0f, 89.0f, 22.0f, 16.0f, 5 }
+                };
+
+                for (const auto& tb : kBtns)
+                {
+                    const auto br = lrm.rect (tb.x, tb.y, tb.w, tb.h);
+                    const bool down   = (state.pressedZone == tb.z);
+                    const bool hov    = (state.hoveredZone == tb.z);
+                    const bool active = (tb.z == HitZone::btnPlay  && state.playState == PlayState::playing)
+                                     || (tb.z == HitZone::btnPause && state.playState == PlayState::paused);
+
+                    drawDeckButton (cg, br, p, sc, active, down, hov, false);
+                    drawVectorTransportGlyph (cg, down ? br.translated (1, 1) : br, tb.glyph,
+                                              (down || active) ? p.iconActive : p.iconInk, false);
+                }
+            }
+
+            drawLedToggleButton (cg, lrm.rect (164.0f, 89.0f, 47.0f, 15.0f), "SHUFFLE", state.shuffle,
+                                 state.pressedZone == HitZone::btnShuffle,
+                                 state.hoveredZone == HitZone::btnShuffle, p, sc, 6.8f);
+            drawLedToggleButton (cg, lrm.rect (210.0f, 89.0f, 28.0f, 15.0f), "REP", state.repeat,
+                                 state.pressedZone == HitZone::btnRepeat,
+                                 state.hoveredZone == HitZone::btnRepeat, p, sc, 6.8f);
+
+            {
+                const auto sr   = lrm.rect (250.0f, 88.0f, 19.0f, 18.0f);
+                const bool down = (state.pressedZone == HitZone::btnSkinStore);
+                const bool hov  = (state.hoveredZone == HitZone::btnSkinStore);
+                drawDeckButton (cg, sr, p, sc, false, down, hov, true);
+                const auto boltCol = down ? p.titleInk
+                                          : PinkXP::Craft::readableAccentOn (p.accent, hov ? p.btnHover : p.btnBg, 3.8f);
+                drawVectorLightning (cg, down ? sr.translated (1, 1) : sr, boltCol);
+            }
+        }
+        slot.key   = staticKey;
+        slot.physW = physW;
+        slot.physH = physH;
+        mainSlot   = &slot;
+    }
+
+    blitCachedDeckImage (g, mainSlot->img, deckRect);
+
+    // 4) Dynamic Left LCD well: Play/Pause/Stop + Vector 7-Segment Time + Native-DPI Mini Visualizer
     {
         const auto lcdRect = rm.rect (20.0f, 22.0f, 84.0f, 42.0f);
-        drawDeckWell (g, lcdRect, p.lcdBg, p, sc, true, bw);
-
-        // Status glyph
-        const auto indBox = rm.rect (24.0f, 27.0f, 9.0f, 9.0f);
-        if (state.playState == PlayState::playing)
-            drawVectorTransportGlyph (g, indBox, 1, p.lcdPrimary, true);
-        else if (state.playState == PlayState::paused)
-            drawVectorTransportGlyph (g, indBox, 2, p.lcdText, true);
-        else
-            drawVectorTransportGlyph (g, indBox, 3, p.lcdHot, true);
-
-        // Vector 7-Segment Time MM:SS
-        double sec = state.isDraggingSeek
-                         ? (state.seekDragNorm * state.durationSec)
-                         : state.positionSec;
-        bool negative = false;
-        if (state.showRemaining && state.durationSec > 0.0)
+        if (g.clipRegionIntersects (lcdRect))
         {
-            sec = juce::jmax (0.0, state.durationSec - sec);
-            negative = true;
+            drawDeckWell (g, lcdRect, p.lcdBg, p, sc, true, bw);
+
+            const auto indBox = rm.rect (24.0f, 27.0f, 9.0f, 9.0f);
+            if (state.playState == PlayState::playing)
+                drawVectorTransportGlyph (g, indBox, 1, p.lcdPrimary, true);
+            else if (state.playState == PlayState::paused)
+                drawVectorTransportGlyph (g, indBox, 2, p.lcdText, true);
+            else
+                drawVectorTransportGlyph (g, indBox, 3, p.lcdHot, true);
+
+            double sec = state.isDraggingSeek
+                             ? (state.seekDragNorm * state.durationSec)
+                             : state.positionSec;
+            bool negative = false;
+            if (state.showRemaining && state.durationSec > 0.0)
+            {
+                sec = juce::jmax (0.0, state.durationSec - sec);
+                negative = true;
+            }
+            const int total = (int) std::floor (juce::jmax (0.0, sec));
+            const int mins  = juce::jmin (99, total / 60);
+            const int secs  = total % 60;
+            const bool hasTracks  = (state.tracks != nullptr && ! state.tracks->empty());
+            const bool showDigits = (state.playState != PlayState::stopped || hasTracks);
+            const auto dimSeg     = p.lcdPrimary.withAlpha (0.11f);
+
+            if (negative && showDigits)
+            {
+                g.setColour (p.lcdHot);
+                const auto mr = rm.rect (38.0f, 31.0f, 6.0f, 2.0f);
+                g.fillRect (mr.getX(), mr.getY(), mr.getWidth(), juce::jmax (1, (int) std::round (1.5f * sc)));
+            }
+
+            drawVector7SegDigit (g, rm.rectF (47.0f, 25.5f, 8.6f, 13.0f), showDigits ? (mins / 10) : -1, p.lcdPrimary, dimSeg, p);
+            drawVector7SegDigit (g, rm.rectF (58.5f, 25.5f, 8.6f, 13.0f), showDigits ? (mins % 10) : -1, p.lcdPrimary, dimSeg, p);
+            drawVector7SegDigit (g, rm.rectF (74.5f, 25.5f, 8.6f, 13.0f), showDigits ? (secs / 10) : -1, p.lcdPrimary, dimSeg, p);
+            drawVector7SegDigit (g, rm.rectF (86.0f, 25.5f, 8.6f, 13.0f), showDigits ? (secs % 10) : -1, p.lcdPrimary, dimSeg, p);
+
+            const int dotSz = juce::jmax (2, (int) std::round (1.8f * sc));
+            g.setColour (showDigits ? p.lcdPrimary : dimSeg);
+            const auto c1 = rm.rect (70.0f, 29.0f, 2.0f, 2.0f);
+            const auto c2 = rm.rect (70.0f, 34.5f, 2.0f, 2.0f);
+            g.fillRect (c1.getX(), c1.getY(), dotSz, dotSz);
+            g.fillRect (c2.getX(), c2.getY(), dotSz, dotSz);
+
+            drawMiniVisualizer (g, rm.rect (24.0f, 43.0f, 76.0f, 16.0f), state, p, sc);
         }
-        const int total = (int) std::floor (juce::jmax (0.0, sec));
-        const int mins  = juce::jmin (99, total / 60);
-        const int secs  = total % 60;
-        const bool hasTracks  = (state.tracks != nullptr && ! state.tracks->empty());
-        const bool showDigits = (state.playState != PlayState::stopped || hasTracks);
-        const auto dimSeg     = p.lcdPrimary.withAlpha (0.11f);
-
-        if (negative && showDigits)
-        {
-            g.setColour (p.lcdHot);
-            const auto mr = rm.rect (38.0f, 31.0f, 6.0f, 2.0f);
-            g.fillRect (mr.getX(), mr.getY(), mr.getWidth(), juce::jmax (1, (int) std::round (1.5f * sc)));
-        }
-
-        drawVector7SegDigit (g, rm.rectF (47.0f, 25.5f, 8.6f, 13.0f), showDigits ? (mins / 10) : -1, p.lcdPrimary, dimSeg, p);
-        drawVector7SegDigit (g, rm.rectF (58.5f, 25.5f, 8.6f, 13.0f), showDigits ? (mins % 10) : -1, p.lcdPrimary, dimSeg, p);
-        drawVector7SegDigit (g, rm.rectF (74.5f, 25.5f, 8.6f, 13.0f), showDigits ? (secs / 10) : -1, p.lcdPrimary, dimSeg, p);
-        drawVector7SegDigit (g, rm.rectF (86.0f, 25.5f, 8.6f, 13.0f), showDigits ? (secs % 10) : -1, p.lcdPrimary, dimSeg, p);
-
-        const int dotSz = juce::jmax (2, (int) std::round (1.8f * sc));
-        g.setColour (showDigits ? p.lcdPrimary : dimSeg);
-        const auto c1 = rm.rect (70.0f, 29.0f, 2.0f, 2.0f);
-        const auto c2 = rm.rect (70.0f, 34.5f, 2.0f, 2.0f);
-        g.fillRect (c1.getX(), c1.getY(), dotSz, dotSz);
-        g.fillRect (c2.getX(), c2.getY(), dotSz, dotSz);
-
-        // Mini Visualizer (76x16 logical)
-        drawMiniVisualizer (g, rm.rect (24.0f, 43.0f, 76.0f, 16.0f), state, p, sc);
     }
 
-    // 5) Song Title Marquee LCD (109, 22, 158x16)
+    // 5) Dynamic Song Title Marquee LCD (109, 22, 158x16)
     {
         const auto mr = rm.rect (109.0f, 22.0f, 158.0f, 16.0f);
-        drawDeckWell (g, mr, p.lcdBg, p, sc, true, 1);
-
-        bool isTransient = false;
-        const auto text = resolveMarqueeString (state, isTransient);
-        drawScrollingMarqueeText (g, mr.reduced (juce::jmax (3, (int) std::round (3.0f * sc)), 1),
-                                  text, isTransient, state.marqueeScrollPx, p, sc, 8.6f);
-        applyLcdPostFx (g, mr.reduced (1), p);
-    }
-
-    // 6) Bitrate & Sample Rate LCDs + kbps / kHz + STEREO / MONO
-    {
-        const auto kbpsBox = rm.rect (109.0f, 41.0f, 21.0f, 11.0f);
-        const auto khzBox  = rm.rect (154.0f, 41.0f, 17.0f, 11.0f);
-        drawDeckWell (g, kbpsBox, p.lcdBg, p, sc, true, 1);
-        drawDeckWell (g, khzBox,  p.lcdBg, p, sc, true, 1);
-
-        const auto* cur = state.currentTrack;
-        const int kbps = (cur != nullptr && cur->bitrateKbps > 0) ? cur->bitrateKbps : 0;
-        const int khz  = (cur != nullptr && cur->sampleRateHz > 0)
-                             ? (int) std::lround ((double) cur->sampleRateHz / 1000.0)
-                             : 0;
-
-        g.setFont (makeCompactFont (7.2f, sc, true));
-        g.setColour (p.lcdPrimary);
-        if (kbps > 0)
-            g.drawText (juce::String (juce::jlimit (0, 999, kbps)), kbpsBox, juce::Justification::centred, false);
-        if (khz > 0)
-            g.drawText (juce::String (juce::jlimit (0, 99, khz)), khzBox, juce::Justification::centred, false);
-
-        g.setColour (p.bodyInk.withAlpha (0.74f));
-        g.drawText ("kbps", rm.rect (132.0f, 41.0f, 22.0f, 11.0f), juce::Justification::centredLeft, false);
-        g.drawText ("kHz",  rm.rect (173.0f, 41.0f, 20.0f, 11.0f), juce::Justification::centredLeft, false);
-
-        const bool hasAudio = (cur != nullptr && cur->numChannels > 0);
-        const bool isStereo = hasAudio && cur->numChannels >= 2;
-        const bool isMono   = hasAudio && cur->numChannels == 1;
-        const auto litBadge = PinkXP::Craft::readableAccentOn (p.accent, p.body, 4.0f);
-
-        // Canonical Winamp 2.x placement: MONO on the left, STEREO on the right
-        g.setFont (makeCompactFont (6.8f, sc, true));
-        g.setColour (isMono ? litBadge : p.bodyInk.withAlpha (0.34f));
-        g.drawText ("MONO",   rm.rect (208.0f, 41.0f, 26.0f, 12.0f), juce::Justification::centred, false);
-        g.setColour (isStereo ? litBadge : p.bodyInk.withAlpha (0.34f));
-        g.drawText ("STEREO", rm.rect (235.0f, 41.0f, 34.0f, 12.0f), juce::Justification::centred, false);
-    }
-
-    // 7) Volume & Balance Sliders
-    {
-        const auto volRect = rm.rect (107.0f, 57.0f, 68.0f, 13.0f);
-        drawHorizontalSliderTrack (g, volRect, p, sc);
-        const float vol = juce::jlimit (0.0f, 1.0f, state.volume);
-        const auto volInner = volRect.reduced (juce::jmax (2, bw), juce::jmax (3, (int) std::round (3.5f * sc)));
-        const int fillW = (int) std::lround (vol * (float) volInner.getWidth());
-        if (fillW > 0)
+        if (g.clipRegionIntersects (mr))
         {
-            const auto fillCol = p.dualAccent
-                                     ? PinkXP::Craft::interpolateVivid (p.lcdPrimary, p.lcdHot, vol)
-                                     : p.lcdPrimary.interpolatedWith (p.lcdHot, vol);
-            g.setColour (fillCol);
-            g.fillRect (volInner.getX(), volInner.getY(), fillW, volInner.getHeight());
+            drawDeckWell (g, mr, p.lcdBg, p, sc, true, 1);
+
+            bool isTransient = false;
+            const auto text = resolveMarqueeString (state, isTransient);
+            drawScrollingMarqueeText (g, mr.reduced (juce::jmax (3, (int) std::round (3.0f * sc)), 1),
+                                      text, isTransient, state.marqueeScrollPx, p, sc, 8.6f);
+            applyLcdPostFx (g, mr.reduced (1), p);
         }
-        const int vThumbW = juce::jmax (8, (int) std::round (11.0f * sc));
-        const int vThumbX = volRect.getX() + (int) std::lround (vol * (float) juce::jmax (1, volRect.getWidth() - vThumbW));
-        drawSliderThumb (g, { vThumbX, volRect.getY() + 1, vThumbW, juce::jmax (4, volRect.getHeight() - 2) },
-                         true, state.pressedZone == HitZone::mainVolume, state.hoveredZone == HitZone::mainVolume, p, sc);
-
-        const auto balRect = rm.rect (177.0f, 57.0f, 38.0f, 13.0f);
-        drawHorizontalSliderTrack (g, balRect, p, sc);
-        const float bal = juce::jlimit (-1.0f, 1.0f, state.balance);
-        const auto balInner = balRect.reduced (juce::jmax (2, bw), juce::jmax (3, (int) std::round (3.5f * sc)));
-        const int balCx  = balInner.getCentreX();
-        const int balOff = (int) std::lround (bal * (float) (balInner.getWidth() / 2));
-        g.setColour (p.lcdPrimary.interpolatedWith (p.lcdHot, std::abs (bal)));
-        if (balOff >= 0) g.fillRect (balCx, balInner.getY(), juce::jmax (1, balOff), balInner.getHeight());
-        else             g.fillRect (balCx + balOff, balInner.getY(), -balOff, balInner.getHeight());
-
-        const int bThumbW = juce::jmax (7, (int) std::round (9.5f * sc));
-        const int bThumbX = balRect.getX() + (int) std::lround (((bal + 1.0f) * 0.5f) * (float) juce::jmax (1, balRect.getWidth() - bThumbW));
-        drawSliderThumb (g, { bThumbX, balRect.getY() + 1, bThumbW, juce::jmax (4, balRect.getHeight() - 2) },
-                         true, state.pressedZone == HitZone::mainBalance, state.hoveredZone == HitZone::mainBalance, p, sc);
     }
 
-    // 8) EQ & PL Toggle Buttons
-    drawLedToggleButton (g, rm.rect (219.0f, 58.0f, 23.0f, 12.0f), "EQ", state.showEq,
-                         state.pressedZone == HitZone::mainEqToggle,
-                         state.hoveredZone == HitZone::mainEqToggle, p, sc, 6.8f);
-    drawLedToggleButton (g, rm.rect (242.0f, 58.0f, 23.0f, 12.0f), "PL", state.showPl,
-                         state.pressedZone == HitZone::mainPlToggle,
-                         state.hoveredZone == HitZone::mainPlToggle, p, sc, 6.8f);
-
-    // 9) Seek Position Bar (16, 72, 248x10)
+    // 9) Dynamic Seek Position Bar (16, 72, 248x10)
     {
         const auto seekRect = rm.rect (16.0f, 72.0f, 248.0f, 10.0f);
-        drawHorizontalSliderTrack (g, seekRect, p, sc);
-
-        const auto trackLine = seekRect.reduced (juce::jmax (3, (int) std::round (3.0f * sc)),
-                                                 juce::jmax (2, seekRect.getHeight() / 3));
-        g.setColour (p.lcdGrid.brighter (0.18f));
-        g.fillRect (trackLine);
-
-        const bool hasTrack = (state.tracks != nullptr && ! state.tracks->empty());
-        if (hasTrack && state.durationSec > 0.0)
+        if (g.clipRegionIntersects (seekRect))
         {
-            const double norm = juce::jlimit (0.0, 1.0,
-                                              state.isDraggingSeek
-                                                  ? state.seekDragNorm
-                                                  : (state.positionSec / state.durationSec));
-            const int fillW = (int) std::lround (norm * (double) trackLine.getWidth());
-            g.setColour (p.lcdPrimary);
-            g.fillRect (trackLine.getX(), trackLine.getY(), fillW, trackLine.getHeight());
+            drawHorizontalSliderTrack (g, seekRect, p, sc);
 
-            const int tW = juce::jmax (14, (int) std::round (26.0f * sc));
-            const int tX = seekRect.getX() + (int) std::lround (norm * (double) juce::jmax (1, seekRect.getWidth() - tW));
-            drawSliderThumb (g, { tX, seekRect.getY() + 1, tW, juce::jmax (4, seekRect.getHeight() - 2) },
-                             false, state.isDraggingSeek, state.hoveredZone == HitZone::mainSeek, p, sc);
+            const auto trackLine = seekRect.reduced (juce::jmax (3, (int) std::round (3.0f * sc)),
+                                                     juce::jmax (2, seekRect.getHeight() / 3));
+            g.setColour (p.lcdGrid.brighter (0.18f));
+            g.fillRect (trackLine);
+
+            const bool hasTrack = (state.tracks != nullptr && ! state.tracks->empty());
+            if (hasTrack && state.durationSec > 0.0)
+            {
+                const double norm = juce::jlimit (0.0, 1.0,
+                                                  state.isDraggingSeek
+                                                      ? state.seekDragNorm
+                                                      : (state.positionSec / state.durationSec));
+                const int fillW = (int) std::lround (norm * (double) trackLine.getWidth());
+                g.setColour (p.lcdPrimary);
+                g.fillRect (trackLine.getX(), trackLine.getY(), fillW, trackLine.getHeight());
+
+                const int tW = juce::jmax (14, (int) std::round (26.0f * sc));
+                const int tX = seekRect.getX() + (int) std::lround (norm * (double) juce::jmax (1, seekRect.getWidth() - tW));
+                drawSliderThumb (g, { tX, seekRect.getY() + 1, tW, juce::jmax (4, seekRect.getHeight() - 2) },
+                                 false, state.isDraggingSeek, state.hoveredZone == HitZone::mainSeek, p, sc);
+            }
         }
-    }
-
-    // 10) 6 Classic Transport Buttons (Prev, Play, Pause, Stop, Next, Eject)
-    {
-        struct BtnSpec { HitZone z; float x, y, w, h; int glyph; };
-        static constexpr BtnSpec kBtns[6] = {
-            { HitZone::btnPrev,  16.0f,  88.0f, 23.0f, 18.0f, 0 },
-            { HitZone::btnPlay,  39.0f,  88.0f, 23.0f, 18.0f, 1 },
-            { HitZone::btnPause, 62.0f,  88.0f, 23.0f, 18.0f, 2 },
-            { HitZone::btnStop,  85.0f,  88.0f, 23.0f, 18.0f, 3 },
-            { HitZone::btnNext,  108.0f, 88.0f, 22.0f, 18.0f, 4 },
-            { HitZone::btnEject, 136.0f, 89.0f, 22.0f, 16.0f, 5 }
-        };
-
-        for (const auto& tb : kBtns)
-        {
-            const auto br = rm.rect (tb.x, tb.y, tb.w, tb.h);
-            const bool down   = (state.pressedZone == tb.z);
-            const bool hov    = (state.hoveredZone == tb.z);
-            const bool active = (tb.z == HitZone::btnPlay  && state.playState == PlayState::playing)
-                             || (tb.z == HitZone::btnPause && state.playState == PlayState::paused);
-
-            drawDeckButton (g, br, p, sc, active, down, hov, false);
-            drawVectorTransportGlyph (g, down ? br.translated (1, 1) : br, tb.glyph,
-                                      (down || active) ? p.iconActive : p.iconInk, false);
-        }
-    }
-
-    // 11) SHUFFLE & REP Toggle Buttons
-    drawLedToggleButton (g, rm.rect (164.0f, 89.0f, 47.0f, 15.0f), "SHUFFLE", state.shuffle,
-                         state.pressedZone == HitZone::btnShuffle,
-                         state.hoveredZone == HitZone::btnShuffle, p, sc, 6.8f);
-    drawLedToggleButton (g, rm.rect (210.0f, 89.0f, 28.0f, 15.0f), "REP", state.repeat,
-                         state.pressedZone == HitZone::btnRepeat,
-                         state.hoveredZone == HitZone::btnRepeat, p, sc, 6.8f);
-
-    // 12) Bottom-right Skin Store Lightning Badge (clean skin-native button chrome — zero hover wireframes!)
-    {
-        const auto sr   = rm.rect (250.0f, 88.0f, 19.0f, 18.0f);
-        const bool down = (state.pressedZone == HitZone::btnSkinStore);
-        const bool hov  = (state.hoveredZone == HitZone::btnSkinStore);
-        drawDeckButton (g, sr, p, sc, false, down, hov, true);
-        const auto boltCol = down ? p.titleInk
-                                  : PinkXP::Craft::readableAccentOn (p.accent, hov ? p.btnHover : p.btnBg, 3.8f);
-        drawVectorLightning (g, down ? sr.translated (1, 1) : sr, boltCol);
     }
 }
 
-void WinampVectorRenderer::paintEqDeck (juce::Graphics& g,
+void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
                                         const RenderState& state,
-                                        float ox, float oy,
+                                        float outerOx, float outerOy,
                                         bool shaded)
 {
     const float sc = juce::jmax (0.25f, state.scale);
-    const RectMapper rm { ox, oy, sc };
+    const RectMapper outerRm { outerOx, outerOy, sc };
     const auto p = makeDeckPalette (state.activeFocus);
 
     if (shaded)
     {
-        paintEqDeckShaded (g, state, rm, p);
+        paintEqDeckShaded (outerG, state, outerRm, p);
         return;
     }
 
+    const auto outerDeckRect = outerRm.rect (0.0f, 0.0f, (float) kEqWidth, (float) kEqHeight);
+    const float dpi = resolvePhysicalDpiScale (outerG);
+    const int physW = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getWidth()  * dpi));
+    const int physH = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getHeight() * dpi));
+
+    uint64_t eqKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    eqKey = hashMix64 (eqKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));
+    eqKey = hashMix64 (eqKey, (uint64_t) (state.eqEnabled ? 1u : 0u) | ((uint64_t) (state.eqAuto ? 1u : 0u) << 1));
+    eqKey = hashMix64 (eqKey, hashFloatBits (state.preampDb));
+    for (float b : state.eqBandsDb)
+        eqKey = hashMix64 (eqKey, hashFloatBits (b));
+    eqKey = hashMix64 (eqKey, (uint64_t) state.pressedZone | ((uint64_t) state.hoveredZone << 16));
+
+    thread_local VectorDeckCacheSlot eqCache[2] {};
+    thread_local int eqNextSlot = 0;
+    for (const auto& slot : eqCache)
+    {
+        if (slot.key == eqKey && slot.physW == physW && slot.physH == physH && slot.img.isValid())
+        {
+            blitCachedDeckImage (outerG, slot.img, outerDeckRect);
+            return;
+        }
+    }
+
+    auto& slot = eqCache[eqNextSlot++ & 1];
+    if (! slot.img.isValid() || slot.physW != physW || slot.physH != physH)
+        slot.img = juce::Image (juce::Image::ARGB, physW, physH, true, juce::SoftwareImageType());
+    else
+        slot.img.clear ({ 0, 0, physW, physH });
+
+    {
+    juce::Graphics g (slot.img);
+    g.addTransform (juce::AffineTransform::scale ((float) physW / (float) juce::jmax (1, outerDeckRect.getWidth()),
+                                                  (float) physH / (float) juce::jmax (1, outerDeckRect.getHeight())));
+    const float ox = 0.0f, oy = 0.0f;
+    const RectMapper rm { ox, oy, sc };
     const auto deckRect = rm.rect (0.0f, 0.0f, (float) kEqWidth, (float) kEqHeight);
     const auto tbSpan   = rm.rect (0.0f, 0.0f, (float) kEqWidth, 14.0f);
     const auto tbRect   = makeInsetTitleBarRect (deckRect, tbSpan.getBottom());
@@ -2387,11 +2540,17 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& g,
     drawVecEqSlider (21.0f, state.preampDb, HitZone::eqPreamp);
     for (int i = 0; i < kEqBandCount; ++i)
         drawVecEqSlider (78.0f + (float) (i * 18), state.eqBandsDb[(size_t) i], (HitZone) ((int) HitZone::eqBand0 + i));
+    }
+
+    slot.key   = eqKey;
+    slot.physW = physW;
+    slot.physH = physH;
+    blitCachedDeckImage (outerG, slot.img, outerDeckRect);
 }
 
-void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& g,
+void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                                               const RenderState& state,
-                                              float ox, float oy,
+                                              float outerOx, float outerOy,
                                               int logicalW, int logicalH,
                                               bool shaded,
                                               int* outClampedScrollRow)
@@ -2399,18 +2558,94 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& g,
     const float sc = juce::jmax (0.25f, state.scale);
     const int W = juce::jmax (kPlWidth, logicalW);
     const int H = juce::jmax (kPlMinHeight, logicalH);
-    const RectMapper rm { ox, oy, sc };
+    const RectMapper outerRm { outerOx, outerOy, sc };
     const auto p = makeDeckPalette (state.activeFocus);
 
     if (shaded)
     {
         if (outClampedScrollRow != nullptr)
             *outClampedScrollRow = state.playlistScrollRow;
-        paintPlaylistDeckShaded (g, state, rm, p, W);
+        paintPlaylistDeckShaded (outerG, state, outerRm, p, W);
         return;
     }
 
     const int midBottom = H - kPlBottomHeight;
+    const auto outerDeckRect = outerRm.rect (0.0f, 0.0f, (float) W, (float) H);
+    const auto listRectPre   = outerRm.rect (10.0f, (float) kPlTitleHeight,
+                                             (float) (W - 30),
+                                             (float) juce::jmax (1, midBottom - kPlTitleHeight));
+    const auto listInnerPre  = listRectPre.reduced (2);
+    const int rowHPre        = juce::jmax (13, (int) std::round ((float) kPlRowHeight * sc));
+    const int visRowsPre     = juce::jmax (1, listInnerPre.getHeight() / rowHPre);
+    const int countPre       = (state.tracks != nullptr) ? (int) state.tracks->size() : 0;
+    const int maxScrollPre   = juce::jmax (0, countPre - visRowsPre);
+    const int scrollRowPre   = juce::jlimit (0, maxScrollPre, state.playlistScrollRow);
+    if (outClampedScrollRow != nullptr)
+        *outClampedScrollRow = scrollRowPre;
+
+    const float dpi = resolvePhysicalDpiScale (outerG);
+    const int physW = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getWidth()  * dpi));
+    const int physH = juce::jmax (1, (int) std::ceil ((float) outerDeckRect.getHeight() * dpi));
+
+    bool miniNegPre = false;
+    const auto miniTimeStrPre = formatDisplayTime (state, miniNegPre);
+    uint64_t plKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
+    plKey = hashMix64 (plKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));
+    plKey = hashMix64 (plKey, (uint64_t) W | ((uint64_t) H << 16));
+    plKey = hashMix64 (plKey, (uint64_t) state.playState
+                            | ((uint64_t) (miniNegPre ? 1u : 0u) << 4)
+                            | ((uint64_t) state.radioStatus << 8));
+    plKey = hashMix64 (plKey, (uint64_t) (state.currentTrackIndex + 2)
+                            | ((uint64_t) (state.selectedTrackIndex + 2) << 16)
+                            | ((uint64_t) scrollRowPre << 32)
+                            | ((uint64_t) countPre << 48));
+    plKey = hashMix64 (plKey, (uint64_t) state.pressedZone | ((uint64_t) state.hoveredZone << 16));
+    plKey = hashMix64 (plKey, (uint64_t) miniTimeStrPre.hashCode64());
+    plKey = hashMix64 (plKey, (uint64_t) y2k::i18n::getCurrentLanguageCode().hashCode64());
+    if (state.currentTrack != nullptr && state.currentTrack->isStream())
+    {
+        plKey = hashMix64 (plKey, (uint64_t) juce::roundToInt (state.radioDownloadSpeedKBps * 10.0f));
+        plKey = hashMix64 (plKey, (uint64_t) juce::roundToInt (state.radioBufferedSec * 10.0f));
+        plKey = hashMix64 (plKey, (uint64_t) juce::roundToInt (state.radioBufferProgress01 * 100.0f));
+        plKey = hashMix64 (plKey, (uint64_t) state.radioLiveTitle.hashCode64());
+    }
+    if (state.tracks != nullptr)
+    {
+        double totalDurAcc = 0.0;
+        for (const auto& t : *state.tracks)
+            if (t.durationSec > 0.0) totalDurAcc += t.durationSec;
+        plKey = hashMix64 (plKey, (uint64_t) std::llround (totalDurAcc));
+        const int endVis = juce::jmin (countPre, scrollRowPre + visRowsPre + 1);
+        for (int idx = scrollRowPre; idx < endVis; ++idx)
+        {
+            const auto& t = (*state.tracks)[(size_t) idx];
+            plKey = hashMix64 (plKey, (uint64_t) t.displayTitle.hashCode64());
+            plKey = hashMix64 (plKey, (uint64_t) std::llround (t.durationSec) ^ (t.isStream() ? 0x55aa55aaull : 0ull));
+        }
+    }
+
+    thread_local VectorDeckCacheSlot plCache[2] {};
+    thread_local int plNextSlot = 0;
+    for (const auto& slot : plCache)
+    {
+        if (slot.key == plKey && slot.physW == physW && slot.physH == physH && slot.img.isValid())
+        {
+            blitCachedDeckImage (outerG, slot.img, outerDeckRect);
+            return;
+        }
+    }
+
+    auto& slot = plCache[plNextSlot++ & 1];
+    if (! slot.img.isValid() || slot.physW != physW || slot.physH != physH)
+        slot.img = juce::Image (juce::Image::ARGB, physW, physH, true, juce::SoftwareImageType());
+    else
+        slot.img.clear ({ 0, 0, physW, physH });
+
+    {
+    juce::Graphics g (slot.img);
+    g.addTransform (juce::AffineTransform::scale ((float) physW / (float) juce::jmax (1, outerDeckRect.getWidth()),
+                                                  (float) physH / (float) juce::jmax (1, outerDeckRect.getHeight())));
+    const RectMapper rm { 0.0f, 0.0f, sc };
     const float rx      = (float) (W - kPlWidth); // right-anchor delta (0 when W == 275)
 
     const auto deckRect = rm.rect (0.0f, 0.0f, (float) W, (float) H);
@@ -2744,6 +2979,12 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& g,
             }
         }
     }
+    }
+
+    slot.key   = plKey;
+    slot.physW = physW;
+    slot.physH = physH;
+    blitCachedDeckImage (outerG, slot.img, outerDeckRect);
 }
 
 // ============================================================================

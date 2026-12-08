@@ -1587,9 +1587,16 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::newOpenGLContextCreated()
 {
     glContext_.setImageCacheSize (32 * 1024 * 1024);
-    if (glDirectRenderer_ == nullptr)
-        glDirectRenderer_ = std::make_unique<GlDirectRenderer>();
-    glDirectRenderer_->ensureInitialised (glContext_);
+    // Only allocate & compile GlDirectRenderer shaders for GlDirectModuleBase modules.
+    // Non-GL modules (e.g. WinampModule, SystemMonitor, Loudness, Utility) use the
+    // OpenGLContext solely for hardware DWM alpha / component compositing, so skipping
+    // GlDirectRenderer eliminates shader compilation & VBO/FBO setup on window creation.
+    if (dynamic_cast<GlDirectModuleBase*> (&module_) != nullptr)
+    {
+        if (glDirectRenderer_ == nullptr)
+            glDirectRenderer_ = std::make_unique<GlDirectRenderer>();
+        glDirectRenderer_->ensureInitialised (glContext_);
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
@@ -3199,8 +3206,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.0 debug"
-                                                                               : "v3.6.0"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.1 debug"
+                                                                               : "v3.6.1"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -3247,7 +3254,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.0";
+        const juce::String versionBase = "v3.6.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -6918,7 +6925,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.0";
+        const juce::String versionBase = "v3.6.1";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";

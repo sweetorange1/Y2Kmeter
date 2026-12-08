@@ -15,13 +15,21 @@
 #include <juce_opengl/juce_opengl.h>
 
 #include "source/analysis/AnalyserHub.h"
+#include "source/analysis/HarmonicPitchEngine.h"
 #include "source/ui/PerlerBeadRaster.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/FineSplitModules.h"
+#include "source/ui/modules/HarmonicRollModule.h"
 #include "source/ui/modules/LoudnessModule.h"
 #include "source/ui/modules/SystemMonitorModule.h"
+#include "source/ui/modules/VisualStageModule.h"
+#include "source/ui/modules/WaveformModule.h"
+#include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/WovenScopeModule.h"
+#include "source/ui/modules/winamp/WinampVectorRenderer.h"
+#include "source/ui/palette/ModulePalette.h"
 #include "source/ui/palette/PaletteGenerator.h"
 
 #include <algorithm>
@@ -1290,11 +1298,550 @@ void runBenchAllSkinsAndThemes (const y2kpal::ThemeSpec& customSpec)
                  worstComboMs, worstComboName.c_str(), (unsigned) sink);
 }
 
+// ==========================================================
+// Benchmark 5: v3.6.0 Post-Optimization Regression Audit
+//   Measures the exact bottlenecks added between 7ef32cd1 and HEAD:
+//     5A. ModulePalette hot calls (Black Pink hash thrash, uncached radial LUT /
+//         meterPrimaryOn / levelMeterZoneColour)
+//     5B. HarmonicPitchEngine + HarmonicRollModule (ctor, analyse(), onFrame(),
+//         buildGlSnapshot(), CPU hover snapshot)
+//     5C. VisualStageModule / Polar Radar (ctor, 8 modes x Neon+Light+DualAccent,
+//         CPU hover snapshot)
+//     5D. WovenScopeModule (ctor, Light Theme Solid active/silent, Neon multi-pass)
+//     5E. WinampModule + WinampVectorRenderer (ctor, full 3-deck paint vs main-only,
+//         classic .wsz EQ/vis/CJK marquee paint)
+//     5F. WaveformModule non-Theme (dualAccent) full ring rebuild
+// ==========================================================
+void runBenchV360Audit()
+{
+    std::printf ("\n[5] v3.6.0 Regression Suite (ModulePalette / New Modules / Winamp / Windows)\n");
+    volatile uint32_t sink = 0;
+
+    auto makeV360Frame = [] (uint64_t tick) -> AnalyserHub::FrameSnapshot
+    {
+        AnalyserHub::FrameSnapshot f;
+        f.activeMask = (1u << (int) AnalyserHub::Kind::Oscilloscope)
+                     | (1u << (int) AnalyserHub::Kind::Loudness)
+                     | (1u << (int) AnalyserHub::Kind::Dynamics)
+                     | (1u << (int) AnalyserHub::Kind::Spectrum)
+                     | (1u << (int) AnalyserHub::Kind::Phase);
+        f.tickCount  = tick;
+        f.timeSec    = (double) tick / 60.0;
+        f.dtSec      = 1.0f / 60.0f;
+        const float ph = (float) tick * 0.17f;
+        f.loudness.lufsM = -12.0f + 4.0f * std::sin (ph);
+        f.loudness.lufsS = -13.5f + 2.0f * std::cos (ph * 0.5f);
+        f.loudness.rmsL  = -10.0f + 3.0f * std::sin (ph);
+        f.loudness.rmsR  = -10.5f + 3.0f * std::cos (ph);
+        f.loudness.truePeakL = -2.0f;
+        f.loudness.truePeakR = -2.4f;
+        f.phase.correlation = 0.65f + 0.25f * std::sin (ph * 0.4f);
+        f.oscTotalSamples   = (tick + 1u) * 800u;
+        for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+        {
+            const float s = 0.55f * std::sin ((float) i * 0.04f + ph);
+            f.oscL[(size_t) i] = s;
+            f.oscR[(size_t) i] = 0.50f * std::sin ((float) i * 0.04f + ph + 0.6f);
+        }
+        return f;
+    };
+
+    // ---- 5A: ModulePalette hot calls ----
+    {
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+        // 5A.1 synthDualSecondaryOn alternating 2.8f / 2.3f (same low3 bits in IEEE-754!)
+        {
+            const auto t0 = Clock::now();
+            for (int i = 0; i < 1000; ++i)
+            {
+                auto c1 = y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.8f);
+                auto c2 = y2k::palette::synthDualSecondaryOn (PinkXP::content, 2.3f);
+                sink ^= c1.getARGB() ^ c2.getARGB();
+            }
+            const double ms = msSince (t0, Clock::now());
+            std::printf ("  5A.1 synthDualSecondaryOn 1000x (2.8/2.3 alt, BlackPink) : %7.3f ms\n", ms);
+        }
+
+        // 5A.2 buildRadialScatterLut dualAccent (BlackPink + Bubblegum Light)
+        {
+            std::array<juce::Colour, y2k::palette::kRadialLutSize> lut {};
+            const auto t0 = Clock::now();
+            for (int i = 0; i < 1000; ++i)
+            {
+                y2k::palette::buildRadialScatterLut (y2k::palette::PaletteId::dualAccent, lut, 0.9f);
+                sink ^= lut[16].getARGB();
+            }
+            const double msDark = msSince (t0, Clock::now());
+
+            PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+            const auto t1 = Clock::now();
+            for (int i = 0; i < 1000; ++i)
+            {
+                y2k::palette::buildRadialScatterLut (y2k::palette::PaletteId::dualAccent, lut, 0.9f);
+                sink ^= lut[16].getARGB();
+            }
+            const double msLight = msSince (t1, Clock::now());
+            std::printf ("  5A.2 buildRadialScatterLut 1000x (DualAccent Dark/Light) : %7.3f ms / %7.3f ms\n",
+                         msDark, msLight);
+        }
+
+        // 5A.3 meterPrimaryOn + levelMeterZoneColour on Light Theme
+        {
+            PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+            const auto t0 = Clock::now();
+            for (int i = 0; i < 2000; ++i)
+            {
+                auto c = y2k::palette::meterPrimaryOn (PinkXP::content, 2.8f);
+                sink ^= c.getARGB();
+            }
+            const double msPrim = msSince (t0, Clock::now());
+
+            const auto t1 = Clock::now();
+            for (int i = 0; i < 2000; ++i)
+            {
+                auto c1 = y2k::palette::levelMeterZoneColour (y2k::palette::PaletteId::dualAccent, -18.0f, false);
+                auto c2 = y2k::palette::levelMeterZoneColour (y2k::palette::PaletteId::dualAccent, -6.0f, false);
+                auto c3 = y2k::palette::levelMeterZoneColour (y2k::palette::PaletteId::dualAccent, -1.0f, false);
+                sink ^= c1.getARGB() ^ c2.getARGB() ^ c3.getARGB();
+            }
+            const double msZone = msSince (t1, Clock::now());
+            std::printf ("  5A.3 meterPrimaryOn 2000x / levelMeterZone 6000x (Light) : %7.3f ms / %7.3f ms\n",
+                         msPrim, msZone);
+        }
+    }
+
+    // ---- 5B: HarmonicPitchEngine & HarmonicRollModule ----
+    {
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+
+        // 5B.1 Engine ctor + prepare + analyse (chord + bass)
+        {
+            const auto tc0 = Clock::now();
+            y2k::harmonic::HarmonicPitchEngine eng;
+            eng.prepare (48000.0);
+            const double ctorMs = msSince (tc0, Clock::now());
+
+            std::vector<float> buf (16384, 0.0f);
+            constexpr double sr = 48000.0;
+            constexpr double twoPi = 6.28318530717958647692;
+            for (int i = 0; i < 16384; ++i)
+            {
+                const double t = (double) i / sr;
+                buf[(size_t) i] = 0.25f * (float) std::sin (twoPi * 65.41 * t)   // C2
+                                + 0.22f * (float) std::sin (twoPi * 261.63 * t)  // C4
+                                + 0.20f * (float) std::sin (twoPi * 329.63 * t)  // E4
+                                + 0.18f * (float) std::sin (twoPi * 392.00 * t)  // G4
+                                + 0.10f * (float) std::sin (twoPi * 523.25 * t); // C5 harmonic
+            }
+            eng.pushMono (buf.data(), (int) buf.size());
+
+            y2k::harmonic::AnalysisConfig cfg;
+            cfg.polyphonic = true;
+            cfg.harmonicReject = true;
+
+            auto warm = eng.analyse (cfg);
+            sink ^= (uint32_t) warm.activeNotes.size();
+
+            std::vector<double> times;
+            times.reserve (15);
+            for (int it = 0; it < 15; ++it)
+            {
+                const auto t0 = Clock::now();
+                auto res = eng.analyse (cfg);
+                times.push_back (msSince (t0, Clock::now()));
+                sink ^= (uint32_t) (res.dominantMidi + (int) res.activeNotes.size());
+            }
+            const auto st = summarize (times);
+            std::printf ("  5B.1 HarmonicPitchEngine ctor+prep=%6.2fms | analyse(48k chord): mean=%6.3fms p95=%6.3fms\n",
+                         ctorMs, st.mean, st.p95);
+        }
+
+        // 5B.2 HarmonicRollModule ctor breakdown + 30 frames + CPU hover snapshot
+        {
+            AnalyserHub hub;
+            hub.stopFrameDispatcher();
+            hub.prepare (48000.0, 512);
+            const auto tc0 = Clock::now();
+            HarmonicRollModule mod (hub);
+            const auto tc1 = Clock::now();
+            mod.setBounds (0, 0, 600, 300);
+            const auto tc2 = Clock::now();
+            mod.setGlHostAvailable (true);
+            const auto tc3 = Clock::now();
+
+            // Construct a second time to separate one-time process init from per-add cost
+            const auto tc4 = Clock::now();
+            HarmonicRollModule mod2 (hub);
+            mod2.setBounds (0, 0, 600, 300);
+            const auto tc5 = Clock::now();
+
+            auto frame = makeV360Frame (100);
+            frame.oscTotalSamples = 2048;
+            constexpr double twoPi = 6.28318530717958647692;
+            for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+            {
+                const double t = (double) i / 48000.0;
+                const float s = 0.28f * (float) std::sin (twoPi * 261.63 * t)
+                              + 0.24f * (float) std::sin (twoPi * 329.63 * t)
+                              + 0.20f * (float) std::sin (twoPi * 392.00 * t);
+                frame.oscL[(size_t) i] = s;
+                frame.oscR[(size_t) i] = s;
+            }
+
+            mod.setParamValue ("colorMode", 2.0); // Dual Accent
+            std::vector<double> frameTimes;
+            frameTimes.reserve (30);
+            for (int f = 0; f < 30; ++f)
+            {
+                frame.timeSec += 0.01667;
+                frame.oscTotalSamples += 800;
+                const auto t0 = Clock::now();
+                mod.feedAnalysisFrameForTest (frame);
+                mod.forceRebuildGlSnapshot();
+                frameTimes.push_back (msSince (t0, Clock::now()));
+            }
+            const auto stF = summarize (frameTimes);
+
+            mod.glDirectActive.store (false, std::memory_order_release);
+            juce::Image swBuf (juce::Image::ARGB, 900, 450, true, juce::SoftwareImageType());
+            const auto ts0 = Clock::now();
+            {
+                juce::Graphics g (swBuf);
+                g.addTransform (juce::AffineTransform::scale (1.5f));
+                mod.paint (g);
+            }
+            const double swSnapMs = msSince (ts0, Clock::now());
+            std::printf ("  5B.2 HarmonicRoll 1st(ctor=%.2f bounds=%.2f gl=%.2f) 2nd=%.2fms | frame+GL=%.3fms (p95=%.3fms) | CPU-snap=%.2fms\n",
+                         msSince (tc0, tc1), msSince (tc1, tc2), msSince (tc2, tc3), msSince (tc4, tc5),
+                         stF.mean, stF.p95, swSnapMs);
+        }
+    }
+
+    // ---- 5C: VisualStageModule (Polar Radar, all 8 active modes!) ----
+    {
+        struct BenchVisualStage : public VisualStageModule
+        {
+            using VisualStageModule::VisualStageModule;
+            void feedAndBuild (const AnalyserHub::FrameSnapshot& f) { processFrameSnapshot (f); buildGlSnapshot(); }
+            void buildOnly() { buildGlSnapshot(); }
+        };
+
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+        AnalyserHub hub;
+        hub.stopFrameDispatcher();
+        hub.prepare (48000.0, 512);
+
+        // Push audio into hub so Spectrum / Phase / Osc buffers are live
+        std::array<float, 512> aL {}, aR {};
+        for (int blk = 0; blk < 20; ++blk)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const double t = (double) (blk * 512 + i) / 48000.0;
+                aL[(size_t) i] = 0.35f * (float) std::sin (6.2831853 * 120.0 * t)
+                               + 0.25f * (float) std::sin (6.2831853 * 880.0 * t)
+                               + 0.15f * (float) std::sin (6.2831853 * 3500.0 * t);
+                aR[(size_t) i] = 0.30f * (float) std::sin (6.2831853 * 120.0 * t + 0.5)
+                               + 0.22f * (float) std::sin (6.2831853 * 1320.0 * t);
+            }
+            hub.pushStereo (aL.data(), aR.data(), 512, 2);
+        }
+
+        const auto tc0 = Clock::now();
+        BenchVisualStage mod (hub);
+        const auto tc1 = Clock::now();
+        mod.setBounds (0, 0, 520, 360);
+        mod.setGlHostAvailable (true);
+        const auto tc2 = Clock::now();
+
+        mod.setParamValue ("colorMode", 1.0); // Dual Accent
+        mod.setParamValue ("barCount", 3.0);  // 96 bars / high density
+        mod.setParamValue ("wireShape", 2.0); // Torus
+        auto frame = makeV360Frame (200);
+        double modeSum = 0.0;
+        double worstModeMs = 0.0;
+        int worstModeIdx = 0;
+        double modeMeans[8] {};
+        for (int m = 0; m < 8; ++m)
+        {
+            mod.setParamValue ("mode", (double) m);
+            // Warm 20 frames (populates sonar grid / tunnel rings / rose trails / nebula)
+            for (int w = 0; w < 20; ++w)
+            {
+                frame.timeSec += 0.01667;
+                mod.feedAndBuild (frame);
+            }
+            std::vector<double> ts;
+            for (int f = 0; f < 15; ++f)
+            {
+                frame.timeSec += 0.01667;
+                const auto t0 = Clock::now();
+                mod.feedAndBuild (frame);
+                ts.push_back (msSince (t0, Clock::now()));
+            }
+            const auto st = summarize (ts);
+            modeMeans[m] = st.mean;
+            modeSum += st.mean;
+            if (st.mean > worstModeMs) { worstModeMs = st.mean; worstModeIdx = m; }
+        }
+
+        // Hover-preview software snapshot on Wireframe3D Torus (mode 2)
+        mod.setParamValue ("mode", 2.0);
+        mod.glDirectActive.store (false, std::memory_order_release);
+        juce::Image swBuf (juce::Image::ARGB, 780, 540, true, juce::SoftwareImageType());
+        const auto ts0 = Clock::now();
+        {
+            juce::Graphics g (swBuf);
+            g.addTransform (juce::AffineTransform::scale (1.5f));
+            mod.paint (g);
+        }
+        const double swSnapMs = msSince (ts0, Clock::now());
+        std::printf ("  5C   PolarRadar(Neon+Light+Dual) ctor=%.2fms bounds=%.2fms | 8-mode mean=%.3fms worst(m%d)=%.3fms | CPU-snap=%.2fms\n",
+                     msSince (tc0, tc1), msSince (tc1, tc2), modeSum / 8.0, worstModeIdx, worstModeMs, swSnapMs);
+        std::printf ("       modes(0..7 ms): %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n",
+                     modeMeans[0], modeMeans[1], modeMeans[2], modeMeans[3],
+                     modeMeans[4], modeMeans[5], modeMeans[6], modeMeans[7]);
+    }
+
+    // ---- 5D: WovenScopeModule (active + silent, Light Theme Solid & Neon) ----
+    {
+        struct BenchWovenScope : public WovenScopeModule
+        {
+            using WovenScopeModule::WovenScopeModule;
+            void feedFrame (const AnalyserHub::FrameSnapshot& f) { processFrameSnapshot (f); }
+            void buildNow() { buildGlSnapshot(); }
+        };
+
+        PinkXP::applySkin (PinkXP::SkinId::neon);
+        PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+        AnalyserHub hub;
+        hub.stopFrameDispatcher();
+        hub.prepare (48000.0, 512);
+
+        const auto tc0 = Clock::now();
+        BenchWovenScope mod (hub);
+        const auto tc1 = Clock::now();
+        mod.setBounds (0, 0, 840, 320);
+        mod.setGlHostAvailable (true);
+        const auto tc2 = Clock::now();
+
+        mod.setParamValue ("historyStyle", 1.0); // Solid
+        auto frame = makeV360Frame (300);
+        frame.oscTotalSamples = 2048;
+        for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+        {
+            const float s = 0.65f * std::sin ((float) i * 0.05f);
+            frame.oscL[(size_t) i] = s;
+            frame.oscR[(size_t) i] = s * 0.85f;
+        }
+        for (int w = 0; w < 60; ++w)
+        {
+            frame.timeSec += 0.01667;
+            frame.oscTotalSamples += 800;
+            mod.feedFrame (frame);
+        }
+
+        std::vector<double> tsActive;
+        for (int f = 0; f < 20; ++f)
+        {
+            frame.timeSec += 0.01667;
+            frame.oscTotalSamples += 800;
+            const auto t0 = Clock::now();
+            mod.feedFrame (frame);
+            mod.buildNow();
+            tsActive.push_back (msSince (t0, Clock::now()));
+        }
+        const auto stAct = summarize (tsActive);
+
+        // Silent frames (drain history)
+        frame.oscL.fill (0.0f);
+        frame.oscR.fill (0.0f);
+        for (int w = 0; w < 120; ++w)
+        {
+            frame.timeSec += 0.01667;
+            frame.oscTotalSamples += 800;
+            mod.feedFrame (frame);
+        }
+        std::vector<double> tsSilent;
+        for (int f = 0; f < 20; ++f)
+        {
+            frame.timeSec += 0.01667;
+            frame.oscTotalSamples += 800;
+            const auto t0 = Clock::now();
+            mod.feedFrame (frame);
+            mod.buildNow();
+            tsSilent.push_back (msSince (t0, Clock::now()));
+        }
+        const auto stSil = summarize (tsSilent);
+        std::printf ("  5D   WovenScope(Neon+Light Solid) ctor=%.2fms bounds=%.2fms | active=%.3fms (p95=%.3fms) | silent=%.3fms\n",
+                     msSince (tc0, tc1), msSince (tc1, tc2), stAct.mean, stAct.p95, stSil.mean);
+    }
+
+    // ---- 5E: WinampVectorRenderer (3-deck full paint at 1.25x scale, 1.5x DPI) ----
+    {
+        PinkXP::applySkin (PinkXP::SkinId::chrome);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+        y2k::winamp::RenderState rs;
+        rs.playState   = y2k::winamp::PlayState::playing;
+        rs.positionSec = 42.5;
+        rs.durationSec = 215.0;
+        rs.scale       = 1.25f;
+        rs.showEq      = true;
+        rs.showPl      = true;
+        rs.eqEnabled   = true;
+        for (int i = 0; i < 19; ++i)
+        {
+            rs.visBars[(size_t) i]  = 0.35f + 0.55f * (float) ((i * 7) % 10) / 10.0f;
+            rs.visPeaks[(size_t) i] = juce::jmin (1.0f, rs.visBars[(size_t) i] + 0.12f);
+        }
+        std::vector<y2k::winamp::TrackEntry> tracks;
+        for (int t = 0; t < 24; ++t)
+        {
+            y2k::winamp::TrackEntry ti;
+            ti.displayTitle = "Track " + juce::String (t + 1) + " - Y2K Demo Mix";
+            ti.durationSec  = 180.0 + t * 5.0;
+            tracks.push_back (ti);
+        }
+        rs.tracks            = &tracks;
+        rs.currentTrackIndex = 0;
+        rs.currentTrack      = &tracks[0];
+        rs.selectedTrackIndex = 0;
+
+        const int imgW = juce::roundToInt (275.0f * 1.25f * 1.5f);
+        const int imgH = juce::roundToInt (348.0f * 1.25f * 1.5f);
+        juce::Image buf (juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType());
+
+        std::vector<double> fullTimes;
+        for (int f = 0; f < 30; ++f)
+        {
+            rs.marqueeScrollPx += 1.0f;
+            const auto t0 = Clock::now();
+            {
+                juce::Graphics g (buf);
+                g.addTransform (juce::AffineTransform::scale (1.5f));
+                y2k::winamp::WinampVectorRenderer::paintMainDeck (g, rs, 0.0f, 0.0f, false);
+                y2k::winamp::WinampVectorRenderer::paintEqDeck (g, rs, 0.0f, 116.0f * 1.25f, false);
+                int scroll = 0;
+                y2k::winamp::WinampVectorRenderer::paintPlaylistDeck (g, rs, 0.0f, 232.0f * 1.25f, 275, 116, false, &scroll);
+            }
+            fullTimes.push_back (msSince (t0, Clock::now()));
+        }
+        const auto stFull = summarize (fullTimes);
+
+        // Also benchmark WinampSkin::createBuiltInDefault() + sampleEqGraphSplineColor storm
+        const auto ts0 = Clock::now();
+        auto builtInSkin = y2k::winamp::WinampSkin::createBuiltInDefault();
+        const double skinCtorMs = msSince (ts0, Clock::now());
+
+        const auto teq0 = Clock::now();
+        for (int f = 0; f < 30; ++f)
+        {
+            for (int x = 0; x < 113; ++x)
+            {
+                auto c = WinampModule::sampleEqGraphSplineColor (builtInSkin->eqmainBmp, builtInSkin->visColors, x % 19, true);
+                sink ^= c.getARGB();
+            }
+        }
+        const double eqSplineMsPerFrame = msSince (teq0, Clock::now()) / 30.0;
+
+        std::printf ("  5E   WinampVector 3-Deck(Chrome 1.25x@1.5DPI): mean=%6.3fms p95=%6.3fms | createBuiltInSkin=%5.2fms | wszEqSpline=%5.3fms/f\n",
+                     stFull.mean, stFull.p95, skinCtorMs, eqSplineMsPerFrame);
+
+        // Also benchmark live 30Hz dirty-rect Main-animated-only paint (what timerCallback actually triggers!)
+        std::vector<double> dirtyTimes;
+        const auto animClip = juce::Rectangle<float> (14.0f, 20.0f, 254.0f, 64.0f)
+                                  .transformedBy (juce::AffineTransform::scale (1.25f))
+                                  .getSmallestIntegerContainer();
+        for (int f = 0; f < 30; ++f)
+        {
+            rs.marqueeScrollPx += 1.0f;
+            const auto t0 = Clock::now();
+            {
+                juce::Graphics g (buf);
+                g.addTransform (juce::AffineTransform::scale (1.5f));
+                g.reduceClipRegion (animClip);
+                y2k::winamp::WinampVectorRenderer::paintMainDeck (g, rs, 0.0f, 0.0f, false);
+            }
+            dirtyTimes.push_back (msSince (t0, Clock::now()));
+        }
+        const auto stDirty = summarize (dirtyTimes);
+
+        // Benchmark WinampModule ctor & dtor separately (lazy skin + lazy MF + fast MP3 probe + lazy readAheadThread)
+        WinampModule::setStickyProfileEnabled (false);
+        WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+        double wmCtorMs = 0.0, wmDtorMs = 0.0;
+        {
+            const auto tw0 = Clock::now();
+            auto wm = std::make_unique<WinampModule>();
+            wmCtorMs = msSince (tw0, Clock::now());
+            sink ^= (uint32_t) wm->getWidth();
+            const auto td0 = Clock::now();
+            wm.reset();
+            wmDtorMs = msSince (td0, Clock::now());
+        }
+        WinampModule::clearAutoPlayOnLoadOverrideForTest();
+        std::printf ("       Winamp 30Hz dirty-rect Main-only: mean=%6.3fms p95=%6.3fms | WinampModule ctor=%5.2fms dtor=%5.2fms\n",
+                     stDirty.mean, stDirty.p95, wmCtorMs, wmDtorMs);
+    }
+
+    // ---- 5F: WaveformModule DualAccent full ring rebuild on Light Theme ----
+    {
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::bubblegum);
+        AnalyserHub hub;
+        hub.stopFrameDispatcher();
+        hub.prepare (48000.0, 512);
+
+        WaveformModule wf (hub);
+        wf.setBounds (0, 0, 1000, 260);
+        wf.setGlHostAvailable (true);
+        wf.setParamValue ("colorMap", 9.0); // Dual Accent (or non-theme)
+        wf.setParamValue ("showRms", 1.0);
+
+        auto frame = makeV360Frame (400);
+        frame.oscTotalSamples = 2048;
+        for (int i = 0; i < AnalyserHub::oscilloscopeBufferSize; ++i)
+        {
+            frame.oscL[(size_t) i] = 0.6f * std::sin ((float) i * 0.04f);
+            frame.oscR[(size_t) i] = 0.5f * std::cos ((float) i * 0.04f);
+        }
+        for (int w = 0; w < 60; ++w)
+        {
+            frame.timeSec += 0.01667;
+            frame.oscTotalSamples += 800;
+            wf.onFrame (frame);
+        }
+
+        std::vector<double> dragTimes;
+        for (int k = 0; k < 8; ++k)
+        {
+            const auto t0 = Clock::now();
+            wf.setBounds (0, 0, 1000 + (k & 1) * 4, 260); // trigger ring resize rebuild
+            wf.forceRebuildGlSnapshot();
+            dragTimes.push_back (msSince (t0, Clock::now()));
+        }
+        const auto stWf = summarize (dragTimes);
+        std::printf ("  5F   WaveformModule DualAccent 1000px ring rebuild (Light) : mean=%6.3fms p95=%6.3fms [sink=0x%X]\n",
+                     stWf.mean, stWf.p95, (unsigned) sink);
+    }
+}
+
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    bool v360Only = false;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp (argv[i], "--v360") == 0)
+            v360Only = true;
 
     std::printf ("=== Y2Kmeter Exhaustive Headless Performance Audit Benchmark (1.5x DPI / 4K) ===\n");
 
@@ -1306,10 +1853,21 @@ int main()
     if (! y2kpal::ThemeSpec::fromShareCode ("Y2KT4-1A3MAtAHQCoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", customSpec))
         customSpec = y2kpal::getBuiltinPresetSpecs().front().spec;
 
+    if (v360Only)
+    {
+        runBenchV360Audit();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        PinkXP::releaseChromaHoverTracker();
+        PinkXP::releaseTypefaceCache();
+        std::printf ("\nPERF_V360_OK\n");
+        return 0;
+    }
+
     const bool perlerOk   = runBenchPerler();
     const bool sysMonOk   = runBenchLargeSystemMonitor (customSpec);
     const bool glAndCrtOk = runBenchGlCacheAndCrtTiles (customSpec);
     runBenchAllSkinsAndThemes (customSpec);
+    runBenchV360Audit();
 
     // Cleanly release JUCE global caches/timers before ScopedJuceInitialiser_GUI tears down
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);

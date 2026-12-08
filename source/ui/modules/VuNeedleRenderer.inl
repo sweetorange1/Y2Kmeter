@@ -834,7 +834,7 @@ namespace VuNeedleDetail
                 case VuMeterModule::ColorMap::dualAccent:
                 case VuMeterModule::ColorMap::theme:
                 default:
-                    return y2k::palette::meterPrimaryOn (juce::Colour (0xff14121c), 2.8f).interpolatedWith (juce::Colours::white, 0.28f);
+                    return primaryRef.interpolatedWith (juce::Colours::white, 0.28f);
             }
         }
         else
@@ -851,7 +851,7 @@ namespace VuNeedleDetail
                 case VuMeterModule::ColorMap::dualAccent:
                 case VuMeterModule::ColorMap::theme:
                 default:
-                    return y2k::palette::meterPrimaryOn (juce::Colour (0xfff6f2f6), 2.8f).darker (0.14f);
+                    return primaryRef.darker (0.14f);
             }
         }
     }

@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "source/analysis/AnalyserHub.h"
@@ -280,6 +281,8 @@ private:
     struct StrandIR
     {
         std::vector<StrandPointIR> pts;
+        std::vector<float>         miterX;
+        std::vector<float>         miterY;
         juce::Colour               lowColour;
         juce::Colour               highColour;
         juce::Colour               glowColour;
@@ -400,6 +403,7 @@ private:
     void rebuildRenderIR (juce::Rectangle<int> canvas);
 
     enum class StrandPass { halo, glow, body, core };
+    static void computeStrandMiters (StrandIR& strand);
     void emitStrandGl (std::vector<float>& verts, const StrandIR& strand,
                        StrandPass pass, const juce::Rectangle<float>& clipRect) const;
     void emitSolidHistoryGl (std::vector<float>& verts, const juce::Rectangle<float>& clipRect,
@@ -459,6 +463,7 @@ private:
 
     // ---- Precomputed Palette LUTs (rebuilt lazily on theme/colormap change) ----
     mutable std::array<juce::Colour, kPaletteLutSize> paletteLut_ {};
+    mutable std::array<juce::Colour, kPaletteLutSize> lightContourLut_ {};
     mutable std::array<std::array<juce::Colour, kPitchConfSteps>, kPitchLutSteps> pitchLut_ {};
     mutable ColorMap      lutColorMap_  = ColorMap::theme;
     mutable std::uint64_t lutThemeKey_  = 0;
@@ -507,8 +512,9 @@ private:
     float         silenceTimerSec  = 0.0f;
     double        lastFrameTimeMs  = 0.0;
 
-    // Reusable analysis helpers
-    y2k::osc::OscilloscopeSync liveSync;
+    // Reusable analysis helpers (liveSync_ allocated lazily only when Pitch sync / Cycle layer active)
+    y2k::osc::OscilloscopeSync& ensureLiveSync();
+    std::unique_ptr<y2k::osc::OscilloscopeSync> liveSync_;
     y2k::bands::BandSplitter   bandSplitter;
     double                     splitterSampleRate = 0.0;
     std::vector<float>         bandLowL, bandLowR, bandMidL, bandMidR, bandHighL, bandHighR;
@@ -520,8 +526,10 @@ private:
     std::vector<float> syncBufL, syncBufR;
     std::vector<float> scratchWave;
     mutable std::vector<float> scratchSmoothTmp;
-    mutable std::vector<float> miterX_;
-    mutable std::vector<float> miterY_;
+    mutable std::vector<float> ridgeHalfScratch_;
+    std::uint64_t silentSamplesRun_ = 0;
+    bool hadActiveHistoryCols_ = true;
+    bool steadySilentSnapshotPublished_ = false;
 
     // ---- Interaction ----
     HoldSlowMo hold;

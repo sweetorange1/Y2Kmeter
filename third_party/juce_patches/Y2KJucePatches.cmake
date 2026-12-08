@@ -40,6 +40,8 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|renderOpenGLPostComponentBuffer"
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|externalPacedRepaintPending"
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|ownedRenderThread"
+  # 0011 Win 标准拖拽/拷贝光标改用 SoftwareImageType，杜绝隐式拉起 Direct2D/D3D11（193ms-1.6s 卡顿）
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|makeSoftwareCursorImage"
 )
 
 function(y2k_verify_juce_patches juce_dir)

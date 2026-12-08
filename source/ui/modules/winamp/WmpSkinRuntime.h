@@ -68,7 +68,8 @@ public:
     bool isInteractiveControlAt (juce::Point<int> localPx, float renderScale) const;
 
     // Mouse interaction (return true if consumed by a control; false means caller may drag the window)
-    void handleMouseMove (juce::Point<int> localPx, float renderScale);
+    bool handleMouseMove (juce::Point<int> localPx, float renderScale);
+    bool hasActiveAnimations() const noexcept;
     void handleMouseExit();
     bool handleMouseDown (juce::Point<int> localPx, float renderScale);
     bool handleMouseDrag (juce::Point<int> localPx, float renderScale);
@@ -220,6 +221,10 @@ private:
     float        preMuteVolume_   = 0.85f;
     bool         reentrantLayout_ = false;
     bool         closing_         = false;
+
+    // Persistent software scratch buffers (eliminates 30Hz multi-MB Image allocs in paintElementTree)
+    mutable juce::Image       clipBufScratch_;
+    mutable std::vector<int>  maskMxScratch_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WmpSkinRuntime)
 };

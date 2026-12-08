@@ -1153,6 +1153,8 @@ ModuleWorkspace::~ModuleWorkspace()
     //   注：stopTimer 仍必须调用，否则 timer 可能在析构中途回调到已销毁的 this。
     layoutChangeCoalescer.stopTimer();
     layoutChangePending = false;
+    wheelResizeUndoTimer_.stopTimer();
+    wheelResizeUndoPending_ = false;
     toastTimer_.stopTimer();
 
     // 如果析构时 gainPopup 仍处打开态（监听器还挂在 topLevel），必须先摘下来，
@@ -2046,10 +2048,17 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         if (toyDirector != nullptr)
             toyDirector->clock->cancelPanel (p);
         notifyLayoutChanged();
-        commitUndoFromBaseline (y2k::trf ("Resize {0}", y2k::tr (p.getTitleText())),
-                                "module:wheelResize:" + p.getModuleId(),
-                                true,
-                                p.getModuleId());
+
+        // Coalesce rapid Ctrl+Wheel resize notches so saveLayoutTree() runs once after wheel settles
+        // instead of traversing all modules on every single wheel tick (flushed synchronously before any undo/edit).
+        const auto nextKey = "module:wheelResize:" + p.getModuleId();
+        if (wheelResizeUndoPending_ && wheelResizeUndoKey_ != nextKey)
+            flushPendingWheelResizeUndo();
+        wheelResizeUndoDesc_     = y2k::trf ("Resize {0}", y2k::tr (p.getTitleText()));
+        wheelResizeUndoKey_      = nextKey;
+        wheelResizeUndoModuleId_ = p.getModuleId();
+        wheelResizeUndoPending_  = true;
+        wheelResizeUndoTimer_.startTimer (250);
     };
     panel.onBoundsDragging = [this](ModulePanel& p)
     {
@@ -8921,6 +8930,7 @@ void ModuleWorkspace::beginUndoTransaction (const juce::String& description,
                                             bool structural,
                                             bool captureWindow)
 {
+    flushPendingWheelResizeUndo();
     if (undoTransactionDepth_ == 0)
     {
         undoTransactionBefore_        = saveLayoutTree();
@@ -9027,12 +9037,26 @@ void ModuleWorkspace::recordUndoStep (const juce::ValueTree& before,
     undoBaselineTree_ = after;
 }
 
+void ModuleWorkspace::flushPendingWheelResizeUndo()
+{
+    if (! wheelResizeUndoPending_)
+        return;
+    wheelResizeUndoTimer_.stopTimer();
+    wheelResizeUndoPending_ = false;
+    const auto desc = std::move (wheelResizeUndoDesc_);
+    const auto key  = std::move (wheelResizeUndoKey_);
+    const auto mid  = std::move (wheelResizeUndoModuleId_);
+    commitUndoFromBaseline (desc, key, true, mid);
+}
+
 void ModuleWorkspace::commitUndoFromBaseline (const juce::String& description,
                                               const juce::String& coalesceKey,
                                               bool structural,
                                               const juce::String& targetModuleId,
                                               const juce::String& targetFocusHint)
 {
+    if (wheelResizeUndoPending_)
+        flushPendingWheelResizeUndo();
     if (undoSuspended_ || suspendNotifications)
         return;
 
@@ -9057,6 +9081,8 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
 
     layoutChangeCoalescer.stopTimer();
     layoutChangePending = false;
+    wheelResizeUndoTimer_.stopTimer();
+    wheelResizeUndoPending_ = false;
     pendingPreChangeTree_  = juce::ValueTree();
     gainDragPreChangeTree_ = juce::ValueTree();
     gainDragDirty_         = false;
@@ -9310,6 +9336,7 @@ void ModuleWorkspace::revealUndoTarget (const UndoEntry& entry)
 
 bool ModuleWorkspace::undo()
 {
+    flushPendingWheelResizeUndo();
     if (undoStack_.empty())
     {
         showStatusToast (y2k::tr ("Nothing to undo"));
@@ -9346,6 +9373,7 @@ bool ModuleWorkspace::undo()
 
 bool ModuleWorkspace::redo()
 {
+    flushPendingWheelResizeUndo();
     if (redoStack_.empty())
     {
         showStatusToast (y2k::tr ("Nothing to redo"));

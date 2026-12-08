@@ -3895,7 +3895,7 @@ namespace
                 default:
                 {
                     const float sector = kTwoPi / (float) symmetry;
-                    // 1) N-fold mirrored diamond crystal facet burst (0..0.78s)
+                    // 1) N-fold mirrored diamond crystal facet burst (0..0.78s) — batched into 2 Paths (sel + accent2)
                     if (age < 0.78f)
                     {
                         const float t = age / 0.78f;
@@ -3906,58 +3906,100 @@ namespace
                         const float rMid = 0.5f * (rIn + rTip);
                         const float hw   = sector * (0.21f - 0.06f * t);
 
+                        juce::Path diamondsSel, diamondsAcc2;
                         for (int f = 0; f < symmetry; ++f)
                         {
                             const float aC = clickAng + (float) f * sector;
+                            const float cC = std::cos (aC), sC = std::sin (aC);
+                            auto& dstPath = (f & 1) ? diamondsAcc2 : diamondsSel;
+                            dstPath.startNewSubPath (cx + cC * rIn,  cy + sC * rIn);
+                            dstPath.lineTo          (cx + std::cos (aC - hw) * rMid, cy + std::sin (aC - hw) * rMid);
+                            dstPath.lineTo          (cx + cC * rTip, cy + sC * rTip);
+                            dstPath.lineTo          (cx + std::cos (aC + hw) * rMid, cy + std::sin (aC + hw) * rMid);
+                            dstPath.closeSubPath();
                             const auto col = (f & 1) ? PinkXP::accent2 : PinkXP::sel;
-                            juce::Path diamond;
-                            diamond.startNewSubPath (cx + std::cos (aC) * rIn,  cy + std::sin (aC) * rIn);
-                            diamond.lineTo          (cx + std::cos (aC - hw) * rMid, cy + std::sin (aC - hw) * rMid);
-                            diamond.lineTo          (cx + std::cos (aC) * rTip, cy + std::sin (aC) * rTip);
-                            diamond.lineTo          (cx + std::cos (aC + hw) * rMid, cy + std::sin (aC + hw) * rMid);
-                            diamond.closeSubPath();
-                            g.setColour (col.withAlpha (0.85f * fa));
-                            g.strokePath (diamond, juce::PathStrokeType (1.8f));
-                            g.setColour (coreFilamentCol (col).withAlpha (0.84f * fa));
-                            g.strokePath (diamond, juce::PathStrokeType (0.85f));
-                            drawStarBead (g, cx + std::cos (aC) * rTip, cy + std::sin (aC) * rTip, col, 0.92f * fa, 4.0f, 1.6f);
+                            drawStarBead (g, cx + cC * rTip, cy + sC * rTip, col, 0.92f * fa, 4.0f, 1.6f);
+                        }
+                        const juce::PathStrokeType outerSt (1.8f);
+                        const juce::PathStrokeType coreSt  (0.85f);
+                        if (! diamondsSel.isEmpty())
+                        {
+                            g.setColour (PinkXP::sel.withAlpha (0.85f * fa));
+                            g.strokePath (diamondsSel, outerSt);
+                            g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (0.84f * fa));
+                            g.strokePath (diamondsSel, coreSt);
+                        }
+                        if (! diamondsAcc2.isEmpty())
+                        {
+                            g.setColour (PinkXP::accent2.withAlpha (0.85f * fa));
+                            g.strokePath (diamondsAcc2, outerSt);
+                            g.setColour (coreFilamentCol (PinkXP::accent2).withAlpha (0.84f * fa));
+                            g.strokePath (diamondsAcc2, coreSt);
                         }
                     }
 
                     // 2) Paired mirrored refraction beads sweeping symmetrically across all N folds
-                    for (int f = 0; f < symmetry; ++f)
+                    //    Batch outer trail polylines per color (2 strokes instead of 2*N*kKaleidoHist!)
                     {
-                        const float aBase = clickAng + (float) f * sector;
-                        for (int sgn = -1; sgn <= 1; sgn += 2)
+                        juce::Path trailSel, trailAcc2;
+                        juce::Path glintPath;
+                        const bool showGlint = (age > 0.70f && age < 1.18f);
+                        for (int f = 0; f < symmetry; ++f)
                         {
-                            const auto col = (((f & 1) != 0) ^ (sgn > 0)) ? PinkXP::accent2 : PinkXP::sel;
-                            for (int i = 1; i < kaleidoHistCount; ++i)
+                            const float aBase = clickAng + (float) f * sector;
+                            for (int sgn = -1; sgn <= 1; sgn += 2)
                             {
-                                const float frac = 1.0f - (float) i / (float) kKaleidoHist;
-                                const float a0 = aBase + (float) sgn * kaleidoDelta[(size_t) (i - 1)];
-                                const float a1 = aBase + (float) sgn * kaleidoDelta[(size_t) i];
-                                const float r0 = kaleidoR[(size_t) (i - 1)];
-                                const float r1 = kaleidoR[(size_t) i];
-                                drawDualTrailSeg (g, { cx + std::cos (a0) * r0, cy + std::sin (a0) * r0 },
-                                                  { cx + std::cos (a1) * r1, cy + std::sin (a1) * r1 },
-                                                  col, frac, masterA, 0.85f);
+                                const bool useAcc2 = (((f & 1) != 0) ^ (sgn > 0));
+                                const auto col = useAcc2 ? PinkXP::accent2 : PinkXP::sel;
+                                auto& trPath = useAcc2 ? trailAcc2 : trailSel;
+                                if (kaleidoHistCount >= 2)
+                                {
+                                    const float a0 = aBase + (float) sgn * kaleidoDelta[0];
+                                    trPath.startNewSubPath (cx + std::cos (a0) * kaleidoR[0],
+                                                            cy + std::sin (a0) * kaleidoR[0]);
+                                    for (int i = 1; i < kaleidoHistCount; ++i)
+                                    {
+                                        const float ai = aBase + (float) sgn * kaleidoDelta[(size_t) i];
+                                        trPath.lineTo (cx + std::cos (ai) * kaleidoR[(size_t) i],
+                                                       cy + std::sin (ai) * kaleidoR[(size_t) i]);
+                                    }
+                                }
+                                const float ah = aBase + (float) sgn * kaleidoDelta[0];
+                                const float rh = kaleidoR[0];
+                                drawStarBead (g, cx + std::cos (ah) * rh, cy + std::sin (ah) * rh, col, 0.95f * masterA, 4.2f, 1.7f);
                             }
-                            const float ah = aBase + (float) sgn * kaleidoDelta[0];
-                            const float rh = kaleidoR[0];
-                            drawStarBead (g, cx + std::cos (ah) * rh, cy + std::sin (ah) * rh, col, 0.95f * masterA, 4.2f, 1.7f);
-                        }
 
-                        // Midpoint interference glint when adjacent fold beads meet
-                        if (age > 0.70f && age < 1.18f)
+                            if (showGlint)
+                            {
+                                const float aMid = aBase + sector * 0.50f;
+                                const float gx = cx + std::cos (aMid) * kaleidoR[0];
+                                const float gy = cy + std::sin (aMid) * kaleidoR[0];
+                                glintPath.startNewSubPath (gx - 4.5f, gy);
+                                glintPath.lineTo          (gx + 4.5f, gy);
+                                glintPath.startNewSubPath (gx, gy - 4.5f);
+                                glintPath.lineTo          (gx, gy + 4.5f);
+                            }
+                        }
+                        if (! trailSel.isEmpty())
+                        {
+                            g.setColour (PinkXP::sel.withAlpha (0.62f * masterA));
+                            g.strokePath (trailSel, juce::PathStrokeType (1.85f));
+                            g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (0.58f * masterA));
+                            g.strokePath (trailSel, juce::PathStrokeType (0.85f));
+                        }
+                        if (! trailAcc2.isEmpty())
+                        {
+                            g.setColour (PinkXP::accent2.withAlpha (0.62f * masterA));
+                            g.strokePath (trailAcc2, juce::PathStrokeType (1.85f));
+                            g.setColour (coreFilamentCol (PinkXP::accent2).withAlpha (0.58f * masterA));
+                            g.strokePath (trailAcc2, juce::PathStrokeType (0.85f));
+                        }
+                        if (showGlint && ! glintPath.isEmpty())
                         {
                             const float gt = (age - 0.70f) / 0.48f;
                             const float ga = std::sin (gt * kPi) * masterA;
-                            const float aMid = aBase + sector * 0.50f;
-                            const float gx = cx + std::cos (aMid) * kaleidoR[0];
-                            const float gy = cy + std::sin (aMid) * kaleidoR[0];
                             g.setColour (coreFilamentCol (PinkXP::sel).withAlpha (0.92f * ga));
-                            g.drawLine (gx - 4.5f, gy, gx + 4.5f, gy, 1.15f);
-                            g.drawLine (gx, gy - 4.5f, gx, gy + 4.5f, 1.15f);
+                            g.strokePath (glintPath, juce::PathStrokeType (1.15f));
                         }
                     }
                     break;

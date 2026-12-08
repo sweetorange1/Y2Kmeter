@@ -8,7 +8,12 @@
 #include "source/ui/toys/ToyKit.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
 
 namespace
 {
@@ -525,6 +530,132 @@ namespace
     }
 }
 
+// ==========================================================
+// AsyncAnalysisWorker -- Offloads 16384-pt FFT + YIN + Klapuri
+// off the JUCE UI/MessageManager thread during live onFrame()
+// ==========================================================
+struct HarmonicRollModule::AsyncAnalysisWorker
+{
+    std::mutex              mtx;
+    std::condition_variable cv;
+    std::vector<float>      stagedMono;
+    double                  targetSampleRate = 48000.0;
+    y2k::harmonic::AnalysisConfig pendingCfg;
+    bool                    needReset        = false;
+    bool                    jobQueued        = false;
+    bool                    stopRequested    = false;
+
+    y2k::harmonic::AnalysisOutput published;
+    uint64_t                publishedGen     = 0;
+
+    y2k::harmonic::HarmonicPitchEngine workerEngine;
+    std::thread             workerThread;
+
+    AsyncAnalysisWorker (double sr)
+        : targetSampleRate (sr)
+    {
+        stagedMono.reserve (8192);
+        workerThread = std::thread ([this]() { runLoop(); });
+    }
+
+    ~AsyncAnalysisWorker()
+    {
+        {
+            std::lock_guard<std::mutex> lk (mtx);
+            stopRequested = true;
+        }
+        cv.notify_one();
+        if (workerThread.joinable())
+            workerThread.join();
+    }
+
+    void pushStereoAsMono (const float* left, const float* right, int count)
+    {
+        if (left == nullptr || right == nullptr || count <= 0)
+            return;
+        std::lock_guard<std::mutex> lk (mtx);
+        // Cap backlog to 16384 samples so worker never falls behind on long pause
+        if ((int) stagedMono.size() + count > y2k::harmonic::kRingCapacity)
+            stagedMono.clear();
+        const size_t oldSz = stagedMono.size();
+        stagedMono.resize (oldSz + (size_t) count);
+        float* dst = stagedMono.data() + oldSz;
+        for (int i = 0; i < count; ++i)
+            dst[i] = 0.5f * (left[i] + right[i]);
+    }
+
+    void setSampleRate (double sr)
+    {
+        std::lock_guard<std::mutex> lk (mtx);
+        targetSampleRate = sr;
+        needReset = true;
+        stagedMono.clear();
+    }
+
+    void triggerAnalyse (const y2k::harmonic::AnalysisConfig& cfg)
+    {
+        {
+            std::lock_guard<std::mutex> lk (mtx);
+            pendingCfg = cfg;
+            jobQueued  = true;
+        }
+        cv.notify_one();
+    }
+
+    bool pollResult (uint64_t& lastConsumedGen, y2k::harmonic::AnalysisOutput& out)
+    {
+        std::lock_guard<std::mutex> lk (mtx);
+        if (publishedGen == lastConsumedGen)
+            return false;
+        out = published;
+        lastConsumedGen = publishedGen;
+        return true;
+    }
+
+    void runLoop()
+    {
+        std::vector<float> localMono;
+        localMono.reserve (8192);
+        double preparedSr = 0.0;
+
+        for (;;)
+        {
+            y2k::harmonic::AnalysisConfig cfg;
+            double srNow = 48000.0;
+            bool doReset = false;
+
+            {
+                std::unique_lock<std::mutex> lk (mtx);
+                cv.wait (lk, [this]() { return stopRequested || jobQueued; });
+                if (stopRequested)
+                    break;
+                localMono.swap (stagedMono);
+                stagedMono.clear();
+                cfg     = pendingCfg;
+                srNow   = targetSampleRate;
+                doReset = needReset;
+                needReset = false;
+                jobQueued = false;
+            }
+
+            if (doReset || std::abs (srNow - preparedSr) > 0.5)
+            {
+                preparedSr = srNow;
+                workerEngine.prepare (preparedSr);
+            }
+            if (! localMono.empty())
+                workerEngine.pushMono (localMono.data(), (int) localMono.size());
+
+            auto res = workerEngine.analyse (cfg);
+            {
+                std::lock_guard<std::mutex> lk (mtx);
+                published = std::move (res);
+                ++publishedGen;
+            }
+        }
+    }
+};
+
 HarmonicRollModule::HarmonicRollModule (AnalyserHub& h)
     : GlDirectModuleBase (ModuleType::harmonicRoll),
       hub (h)
@@ -535,7 +666,8 @@ HarmonicRollModule::HarmonicRollModule (AnalyserHub& h)
 
     rollCols.assign ((size_t) (kHistoryCols * kNumSemitones), 0);
     preparedSampleRate = hub.getSampleRate();
-    engine.prepare (preparedSampleRate);
+    if (preparedSampleRate < 8000.0)
+        preparedSampleRate = 44100.0;
 
     hub.retain (AnalyserHub::Kind::Oscilloscope);
     hub.addFrameListener (this);
@@ -546,6 +678,7 @@ HarmonicRollModule::~HarmonicRollModule()
     releasePianoKey();
     hub.removeFrameListener (this);
     hub.release (AnalyserHub::Kind::Oscilloscope);
+    asyncWorker_.reset();
 }
 
 juce::Rectangle<int> HarmonicRollModule::canvasFromContent (juce::Rectangle<int> content) const
@@ -668,94 +801,121 @@ juce::String HarmonicRollModule::midiToName (int midi)
     return juce::String (kNoteNames[pc]) + juce::String (oct);
 }
 
+void HarmonicRollModule::ensureNoteColorLut() const noexcept
+{
+    const juce::uint32 gen  = PinkXP::getAppearanceGeneration();
+    const auto         skin = activeCraftSkin();
+    const bool         dark = y2k::lab::isDarkCanvas();
+    const int          cm   = (int) colorMode;
+    const int          sk   = (int) skin;
+
+    if (noteLutValid_ && noteLutGen_ == gen && noteLutColorMode_ == cm
+        && noteLutSkin_ == sk && noteLutDark_ == dark)
+        return;
+
+    const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
+    const auto palId  = harmonicColorToPaletteId (colorMode);
+
+    for (int idx = 0; idx < kNumSemitones; ++idx)
+    {
+        const int midi = kMinMidi + idx;
+        const float normNote = (float) idx / (float) (kNumSemitones - 1);
+        const juce::Colour dualBase = (colorMode == ColorMode::dual)
+                                          ? y2k::palette::sampleDualPole (normNote, PinkXP::content, true, dark ? 2.8f : 2.5f)
+                                          : juce::Colour {};
+        const juce::Colour pitchBase = (colorMode == ColorMode::pitch)
+                                           ? y2k::palette::pitchClassColour (midi % 12, dark, 1.0f)
+                                           : juce::Colour {};
+
+        for (int ei = 0; ei < kEnergyLutSteps; ++ei)
+        {
+            const float e = (float) ei / (float) (kEnergyLutSteps - 1);
+            juce::Colour c;
+            switch (colorMode)
+            {
+                case ColorMode::pitch:
+                    c = pitchBase;
+                    break;
+                case ColorMode::theme:
+                {
+                    const float u = juce::jlimit (0.0f, 1.0f, normNote * 0.72f + e * 0.28f);
+                    const float mapped = dark ? (0.20f + u * 0.80f) : (0.24f + u * 0.72f);
+                    const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
+                    if (hasSec && normNote > 0.45f)
+                    {
+                        const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
+                        const float secMix = ((normNote - 0.45f) / 0.55f) * 0.46f;
+                        c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+                    }
+                    else
+                    {
+                        c = rampC;
+                    }
+                    if (! dark)
+                        c = c.withMultipliedSaturation (1.06f);
+                    break;
+                }
+                case ColorMode::dual:
+                {
+                    c = dualBase;
+                    if (dark && e > 0.75f)
+                        c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.75f) * 1.6f);
+                    break;
+                }
+                default:
+                    c = y2k::palette::samplePalette (palId, e, ! dark);
+                    break;
+            }
+
+            switch (skin)
+            {
+                case CraftSkin::chrome:
+                    if (dark && e > 0.62f)
+                        c = c.interpolatedWith (PinkXP::hl, (e - 0.62f) / 0.38f * 0.38f);
+                    else if (! dark && e < 0.45f)
+                        c = c.darker (0.16f);
+                    break;
+                case CraftSkin::glass:
+                    if (dark)
+                        c = c.interpolatedWith (juce::Colours::white, 0.14f);
+                    else
+                        c = c.withMultipliedSaturation (1.10f).darker (0.08f);
+                    break;
+                case CraftSkin::neon:
+                    c = c.withMultipliedSaturation (1.16f);
+                    if (dark && e > 0.65f)
+                        c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.65f) / 0.35f * 0.52f);
+                    break;
+                case CraftSkin::crt:
+                    if (dark && e > 0.68f)
+                        c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.68f) / 0.32f * 0.48f);
+                    else if (! dark)
+                        c = c.darker (0.20f);
+                    break;
+                case CraftSkin::pixelXP:
+                case CraftSkin::modern:
+                default:
+                    break;
+            }
+
+            noteLut_[(size_t) idx][(size_t) ei] = c;
+        }
+    }
+
+    noteLutGen_       = gen;
+    noteLutColorMode_ = cm;
+    noteLutSkin_      = sk;
+    noteLutDark_      = dark;
+    noteLutValid_     = true;
+}
+
 juce::Colour HarmonicRollModule::noteColour (int midi, float energy01) const noexcept
 {
-    const float e = juce::jlimit (0.0f, 1.0f, energy01);
-    const auto skin = activeCraftSkin();
-    const bool dark = y2k::lab::isDarkCanvas();
-    const float normNote = (float) juce::jlimit (0, kNumSemitones - 1, midi - kMinMidi)
-                           / (float) (kNumSemitones - 1);
-
-    juce::Colour c;
-    switch (colorMode)
-    {
-        case ColorMode::pitch:
-            c = y2k::palette::pitchClassColour (midi % 12, dark, 1.0f);
-            break;
-        case ColorMode::theme:
-        {
-            // Monotonic Theme mapping on BOTH dark & light canvas (no inverted light ramp):
-            // pure single-hue on Mono themes, harmonious Accent2 upper-register highlight on Dual themes.
-            const float u = juce::jlimit (0.0f, 1.0f, normNote * 0.72f + e * 0.28f);
-            const float mapped = dark ? (0.20f + u * 0.80f) : (0.24f + u * 0.72f);
-            const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
-            if (PinkXP::Craft::hasDistinctAccent2() && normNote > 0.45f)
-            {
-                const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
-                const float secMix = ((normNote - 0.45f) / 0.55f) * 0.46f;
-                c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
-            }
-            else
-            {
-                c = rampC;
-            }
-            if (! dark)
-                c = c.withMultipliedSaturation (1.06f);
-            break;
-        }
-        case ColorMode::dual:
-        {
-            c = y2k::palette::sampleDualPole (normNote, PinkXP::content, true, dark ? 2.8f : 2.5f);
-            if (dark && e > 0.75f)
-                c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.75f) * 1.6f);
-            break;
-        }
-        case ColorMode::miniMeter:
-        case ColorMode::heat:
-        case ColorMode::magma:
-        case ColorMode::inferno:
-        case ColorMode::plasma:
-        case ColorMode::ice:
-        case ColorMode::viridis:
-        case ColorMode::mono:
-        default:
-            c = y2k::palette::samplePalette (harmonicColorToPaletteId (colorMode), e, ! dark);
-            break;
-    }
-
-    // Orthogonal Skin optical character (strictly dark & light polarity safe)
-    switch (skin)
-    {
-        case CraftSkin::chrome:
-            if (dark && e > 0.62f)
-                c = c.interpolatedWith (PinkXP::hl, (e - 0.62f) / 0.38f * 0.38f);
-            else if (! dark && e < 0.45f)
-                c = c.darker (0.16f);
-            break;
-        case CraftSkin::glass:
-            if (dark)
-                c = c.interpolatedWith (juce::Colours::white, 0.14f);
-            else
-                c = c.withMultipliedSaturation (1.10f).darker (0.08f);
-            break;
-        case CraftSkin::neon:
-            c = c.withMultipliedSaturation (1.16f);
-            if (dark && e > 0.65f)
-                c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.65f) / 0.35f * 0.52f);
-            break;
-        case CraftSkin::crt:
-            if (dark && e > 0.68f)
-                c = PinkXP::Craft::adaptiveNeonCore (c, (e - 0.68f) / 0.32f * 0.48f);
-            else if (! dark)
-                c = c.darker (0.20f);
-            break;
-        case CraftSkin::pixelXP:
-        case CraftSkin::modern:
-        default:
-            break;
-    }
-
-    return c.withMultipliedAlpha (0.28f + 0.72f * e);
+    ensureNoteColorLut();
+    const float e   = juce::jlimit (0.0f, 1.0f, energy01);
+    const int   idx = juce::jlimit (0, kNumSemitones - 1, midi - kMinMidi);
+    const int   ei  = juce::jlimit (0, kEnergyLutSteps - 1, juce::roundToInt (e * (float) (kEnergyLutSteps - 1)));
+    return noteLut_[(size_t) idx][(size_t) ei].withMultipliedAlpha (0.28f + 0.72f * e);
 }
 
 void HarmonicRollModule::layoutContent (juce::Rectangle<int> contentBounds)
@@ -765,7 +925,7 @@ void HarmonicRollModule::layoutContent (juce::Rectangle<int> contentBounds)
         buildGlSnapshot();
 }
 
-void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame)
+void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame, bool useAsyncWorker)
 {
     const float dtSec = frame.dtSec;
 
@@ -773,9 +933,20 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
     if (srNow > 1000.0 && std::abs (srNow - preparedSampleRate) > 1.0)
     {
         preparedSampleRate = srNow;
-        engine.prepare (preparedSampleRate);
+        if (useAsyncWorker)
+        {
+            if (asyncWorker_ != nullptr)
+                asyncWorker_->setSampleRate (preparedSampleRate);
+        }
+        else
+        {
+            engine.prepare (preparedSampleRate);
+        }
         hasOscCursor = false;
     }
+
+    if (useAsyncWorker && asyncWorker_ == nullptr)
+        asyncWorker_ = std::make_unique<AsyncAnalysisWorker> (preparedSampleRate > 1000.0 ? preparedSampleRate : 48000.0);
 
     if (frame.has (AnalyserHub::Kind::Oscilloscope))
     {
@@ -797,9 +968,17 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
         if (toTake > 0)
         {
             const int offset = kBufN - toTake;
-            engine.pushStereoAsMono (frame.oscL.data() + offset,
-                                     frame.oscR.data() + offset,
-                                     toTake);
+            if (useAsyncWorker)
+                asyncWorker_->pushStereoAsMono (frame.oscL.data() + offset,
+                                                frame.oscR.data() + offset,
+                                                toTake);
+            else
+            {
+                engine.prepare (preparedSampleRate > 1000.0 ? preparedSampleRate : 44100.0);
+                engine.pushStereoAsMono (frame.oscL.data() + offset,
+                                         frame.oscR.data() + offset,
+                                         toTake);
+            }
         }
     }
 
@@ -816,8 +995,14 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
         cfg.polyphonic     = polyphonic && (showRoll || showWheel);
         getVisibleMidiBounds (cfg.minMidi, cfg.maxMidi);
 
-        lastResult = engine.analyse (cfg);
+        if (useAsyncWorker)
+            asyncWorker_->triggerAnalyse (cfg);
+        else
+            lastResult = engine.analyse (cfg);
     }
+
+    if (useAsyncWorker && asyncWorker_ != nullptr)
+        asyncWorker_->pollResult (consumedAsyncGen_, lastResult);
 
     // 带短暂 65ms 防抖保持的包络平滑：避免多音追踪在瞬态偶发掉 1 帧时把持续音符条撕出闪动暗缝
     const float atk     = 1.0f - std::exp (-dtSec * 28.0f);
@@ -895,14 +1080,17 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
                 }
                 else
                 {
-                    auto sorted = lastResult.activeNotes;
-                    std::sort (sorted.begin(), sorted.end(),
-                               [] (const auto& a, const auto& b) { return a.midi < b.midi; });
+                    int mids[8] {};
+                    int nMids = 0;
+                    for (const auto& n : lastResult.activeNotes)
+                        if (nMids < 8)
+                            mids[nMids++] = n.midi;
+                    std::sort (mids, mids + nMids);
                     juce::String notesStr;
-                    for (size_t k = 0; k < sorted.size() && k < 4; ++k)
+                    for (int k = 0; k < nMids && k < 4; ++k)
                     {
                         if (k > 0) notesStr += " ";
-                        notesStr += midiToName (sorted[k].midi);
+                        notesStr += midiToName (mids[k]);
                     }
                     displayedSubLabel = notesStr;
                 }
@@ -984,12 +1172,68 @@ void HarmonicRollModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (! isVisuallyActiveInWorkspace())
         return;
 
-    updateAnalysis (frame);
+    updateAnalysis (frame, true);
 
     if (wantsGlSnapshot())
         buildGlSnapshot();
 
-    repaintFrameContent();
+    // Build compact overlay signature so software CachedImage repaints ONLY when
+    // visible text/badge/tuner/wheel-label/hover overlay state actually changes,
+    // routing all other 60-120Hz frames through zero-CPU requestGlFrameOnly().
+    uint16_t wheelMask = 0;
+    if (showWheel)
+    {
+        for (int pc = 0; pc < 12; ++pc)
+            if (chroma[(size_t) pc] > 0.25f)
+                wheelMask |= (uint16_t) (1u << pc);
+    }
+
+    OverlayStateSig sig;
+    sig.appearanceGen  = PinkXP::getAppearanceGeneration();
+    sig.label          = showChord ? displayedLabel : juce::String{};
+    sig.subLabel       = showChord ? displayedSubLabel : juce::String{};
+    sig.rootPc         = detectedRootPc;
+    sig.tunerValid     = showTuner && tunerValid;
+    sig.tunerMidi      = sig.tunerValid ? tunerMidi : -1;
+    sig.tunerCentHalf  = sig.tunerValid ? juce::roundToInt (tunerSmoothCent * 2.0f) : 0;
+    sig.tunerFreqFifth = sig.tunerValid ? juce::roundToInt (tunerFreqHz * 5.0f) : 0;
+    sig.wheelMask      = wheelMask;
+    sig.pressedKey     = pressedKeyMidi;
+    sig.hoveredKey     = hoveredKeyMidi;
+    sig.lastPlayedKey  = (keyBadgeAlpha > 0.08f) ? lastPlayedKeyMidi : -1;
+    sig.keyBadgeQ      = juce::roundToInt (keyBadgeAlpha * 16.0f);
+    sig.hoverActive    = hoverActive;
+    sig.hoverX         = hoverActive ? hoverPos.x : 0;
+    sig.hoverY         = hoverActive ? hoverPos.y : 0;
+    sig.flags          = (uint8_t) ((showRoll ? 1 : 0) | (showWheel ? 2 : 0)
+                                    | (showTuner ? 4 : 0) | (showChord ? 8 : 0)
+                                    | (((int) octaveRange & 3) << 4)
+                                    | (((int) colorMode & 3) << 6));
+
+    const bool interactiveChanged = (! hasLastOverlaySig_)
+                                    || (sig.appearanceGen != lastOverlaySig_.appearanceGen)
+                                    || (sig.pressedKey    != lastOverlaySig_.pressedKey)
+                                    || (sig.hoveredKey    != lastOverlaySig_.hoveredKey)
+                                    || (sig.hoverActive   != lastOverlaySig_.hoverActive)
+                                    || (sig.hoverX        != lastOverlaySig_.hoverX)
+                                    || (sig.hoverY        != lastOverlaySig_.hoverY)
+                                    || (sig.flags         != lastOverlaySig_.flags);
+
+    bool needOverlayRepaint = interactiveChanged;
+    if (! needOverlayRepaint && sig != lastOverlaySig_)
+    {
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        if (nowMs - lastOverlayPaintMs_ >= 62.5) // ~16Hz cadence for numeric chord/tuner readout updates
+            needOverlayRepaint = true;
+    }
+
+    if (needOverlayRepaint || ! requestGlFrameOnly())
+    {
+        lastOverlaySig_     = std::move (sig);
+        hasLastOverlaySig_  = true;
+        lastOverlayPaintMs_ = juce::Time::getMillisecondCounterHiRes();
+        repaintFrameContent();
+    }
 }
 
 void HarmonicRollModule::buildPianoRollVerts (std::vector<float>& v, juce::Rectangle<int> pane) const
@@ -1645,10 +1889,10 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
         drawCornerThemeMotifs (v, clip, accentA.withAlpha (dark ? 0.32f : 0.26f), clip);
     }
 
-    // 2) 12 Fifths sectors, radial energy bars & skin-crafted nodes
+    // 2) 12 Fifths sectors, radial energy bars & skin-crafted nodes (stack array, zero heap alloc)
     struct WheelPt { float x, y, e; int pc; juce::Colour col; };
-    std::vector<WheelPt> activePts;
-    activePts.reserve (12);
+    WheelPt activePts[12] {};
+    int activePtCount = 0;
 
     const float sectorStep = y2k::lab::kTwoPi / 12.0f;
     for (int i = 0; i < 12; ++i)
@@ -1715,45 +1959,45 @@ void HarmonicRollModule::buildChromaWheelVerts (std::vector<float>& v, juce::Rec
                          isAct ? col : gridCol.withMultipliedAlpha (1.25f),
                          isAct, clip, skin, chromaKey);
 
-        if (e > 0.22f)
-            activePts.push_back ({ px, py, e, pc, col });
+        if (e > 0.22f && activePtCount < 12)
+            activePts[activePtCount++] = { px, py, e, pc, col };
     }
 
     // 3) Chord constellation geometry (skin-crafted strokes)
-    if (activePts.size() == 1)
+    if (activePtCount == 1)
     {
-        const auto& p = activePts.front();
+        const auto& p = activePts[0];
         const float dx = p.x - cx, dy = p.y - cy;
         const float len = juce::jmax (1.0f, std::hypot (dx, dy));
         appendCraftStroke (v, cx + (dx / len) * innerR, cy + (dy / len) * innerR,
                            p.x, p.y, 1.55f, p.col.withAlpha (0.92f), clip, skin, chromaKey);
     }
-    else if (activePts.size() >= 2)
+    else if (activePtCount >= 2)
     {
-        if (activePts.size() >= 3)
+        if (activePtCount >= 3)
         {
             float avgX = 0.0f, avgY = 0.0f;
-            for (const auto& p : activePts) { avgX += p.x; avgY += p.y; }
-            avgX /= (float) activePts.size();
-            avgY /= (float) activePts.size();
+            for (int i = 0; i < activePtCount; ++i) { avgX += activePts[i].x; avgY += activePts[i].y; }
+            avgX /= (float) activePtCount;
+            avgY /= (float) activePtCount;
 
             const auto coreCol = (detectedRootPc >= 0 ? noteColour (60 + detectedRootPc, 0.9f)
                                                       : accentA).withAlpha (skin == CraftSkin::glass ? 0.26f : 0.18f);
             const auto centerV = y2k::lab::makeColorVert (avgX, avgY, coreCol);
-            for (size_t i = 0; i < activePts.size(); ++i)
+            for (int i = 0; i < activePtCount; ++i)
             {
                 const auto& p0 = activePts[i];
-                const auto& p1 = activePts[(i + 1) % activePts.size()];
+                const auto& p1 = activePts[(i + 1) % activePtCount];
                 y2k::lab::appendClippedTri (v, centerV,
                                             y2k::lab::makeColorVert (p0.x, p0.y, p0.col.withAlpha (0.28f)),
                                             y2k::lab::makeColorVert (p1.x, p1.y, p1.col.withAlpha (0.28f)),
                                             clip);
             }
         }
-        for (size_t i = 0; i < activePts.size(); ++i)
+        for (int i = 0; i < activePtCount; ++i)
         {
             const auto& p0 = activePts[i];
-            const auto& p1 = activePts[(i + 1) % activePts.size()];
+            const auto& p1 = activePts[(i + 1) % activePtCount];
             appendCraftStroke (v, p0.x, p0.y, p1.x, p1.y, 1.25f,
                                p0.col.interpolatedWith (p1.col, 0.5f).withAlpha (0.90f),
                                clip, skin, chromaKey);
@@ -1936,9 +2180,9 @@ void HarmonicRollModule::populateVertexStream (VertexStream& stream, juce::Recta
 
     stream.canvasLocal  = canvas;
     stream.fxRect       = canvas;
-    // 关闭 shader 全局顶点强制取整：静态像素风元素（琴键/分割线/角标）已在 CPU 端对齐，
-    // 保留滚动音符条的亚像素连续平移，避免 GL 顶点量化抖动。
     stream.snapToPixels = false;
+    if (stream.vertices.capacity() < 24576)
+        stream.vertices.reserve (24576);
 
     appendWellFrame (stream.vertices, canvas, PinkXP::content);
 

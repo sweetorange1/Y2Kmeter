@@ -98,18 +98,32 @@ namespace
         }
     }
 
+    struct RotMat3
+    {
+        float cx, sx, cy, sy, cz, sz;
+
+        static RotMat3 make (float rx, float ry, float rz) noexcept
+        {
+            return { std::cos (rx), std::sin (rx),
+                     std::cos (ry), std::sin (ry),
+                     std::cos (rz), std::sin (rz) };
+        }
+
+        Vec3 apply (Vec3 p) const noexcept
+        {
+            const float y1 = p.y * cx - p.z * sx;
+            const float z1 = p.y * sx + p.z * cx;
+            const float x2 = p.x * cy + z1 * sy;
+            const float z2 = -p.x * sy + z1 * cy;
+            const float x3 = x2 * cz - y1 * sz;
+            const float y3 = x2 * sz + y1 * cz;
+            return { x3, y3, z2 };
+        }
+    };
+
     inline Vec3 rotate3D (Vec3 p, float rx, float ry, float rz) noexcept
     {
-        const float cx = std::cos (rx), sx = std::sin (rx);
-        const float cy = std::cos (ry), sy = std::sin (ry);
-        const float cz = std::cos (rz), sz = std::sin (rz);
-        const float y1 = p.y * cx - p.z * sx;
-        const float z1 = p.y * sx + p.z * cx;
-        const float x2 = p.x * cy + z1 * sy;
-        const float z2 = -p.x * sy + z1 * cy;
-        const float x3 = x2 * cz - y1 * sz;
-        const float y3 = x2 * sz + y1 * cz;
-        return { x3, y3, z2 };
+        return RotMat3::make (rx, ry, rz).apply (p);
     }
 
     inline float polarDbToNorm (float linMag, float freqNorm) noexcept
@@ -560,77 +574,99 @@ void VisualStageModule::layoutContent (juce::Rectangle<int> contentBounds)
 // ==========================================================
 // Orthogonal Theme + Skin Colour Sampling (Dark & Light Polarity Safe)
 // ==========================================================
-juce::Colour VisualStageModule::sampleColor (float t, float alpha) const noexcept
+void VisualStageModule::ensureColorLut() const noexcept
 {
-    const float u = juce::jlimit (0.0f, 1.0f, t);
-    const auto skin = activeCraftSkin();
-    const bool dark = y2k::lab::isDarkCanvas();
+    const juce::uint32 gen  = PinkXP::getAppearanceGeneration();
+    const auto         skin = activeCraftSkin();
+    const bool         dark = y2k::lab::isDarkCanvas();
+    const int          sk   = (int) skin;
 
-    const auto pid = polarColorAt (colorMode);
-    juce::Colour c;
-    if (pid == y2k::palette::PaletteId::theme)
+    if (colorLutValid_ && colorLutGen_ == gen && colorLutMode_ == colorMode
+        && colorLutSkin_ == sk && colorLutDark_ == dark)
+        return;
+
+    const auto pid    = polarColorAt (colorMode);
+    const bool hasSec = PinkXP::Craft::hasDistinctAccent2();
+
+    for (int i = 0; i < kColorLutSize; ++i)
     {
-        // Monotonic Theme mode on BOTH dark & light canvas (no inverted light ramp):
-        // pure single-hue on Mono themes, harmonious Accent2 upper accent on Dual themes.
-        const float mapped = dark ? (0.18f + u * 0.82f) : (0.20f + u * 0.76f);
-        const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
-        if (PinkXP::Craft::hasDistinctAccent2() && u > 0.55f)
+        const float u = (float) i / (float) (kColorLutSize - 1);
+        juce::Colour c;
+        if (pid == y2k::palette::PaletteId::theme)
         {
-            const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
-            const float secMix = ((u - 0.55f) / 0.45f) * 0.44f;
-            c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+            const float mapped = dark ? (0.18f + u * 0.82f) : (0.20f + u * 0.76f);
+            const auto rampC = PinkXP::sampleChartRamp (juce::jlimit (0.0f, 1.0f, mapped));
+            if (hasSec && u > 0.55f)
+            {
+                const auto secC = y2k::palette::meterSecondaryOn (PinkXP::content, false, rampC, dark ? 2.8f : 2.4f);
+                const float secMix = ((u - 0.55f) / 0.45f) * 0.44f;
+                c = PinkXP::Craft::interpolateVivid (rampC, secC, secMix);
+            }
+            else
+            {
+                c = rampC;
+            }
+            if (! dark)
+                c = c.withMultipliedSaturation (1.06f);
+        }
+        else if (pid == y2k::palette::PaletteId::dualAccent)
+        {
+            c = y2k::palette::sampleDualPole (u, PinkXP::content, true, dark ? 2.8f : 2.5f);
+            if (dark && u > 0.78f)
+                c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.78f) * 2.0f);
         }
         else
         {
-            c = rampC;
+            c = y2k::palette::samplePalette (pid, u, ! dark);
         }
-        if (! dark)
-            c = c.withMultipliedSaturation (1.06f);
-    }
-    else if (pid == y2k::palette::PaletteId::dualAccent)
-    {
-        c = y2k::palette::sampleDualPole (u, PinkXP::content, true, dark ? 2.8f : 2.5f);
-        if (dark && u > 0.78f)
-            c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.78f) * 2.0f);
-    }
-    else
-    {
-        c = y2k::palette::samplePalette (pid, u, ! dark);
+
+        switch (skin)
+        {
+            case CraftSkin::chrome:
+                if (dark && u > 0.68f)
+                    c = c.interpolatedWith (PinkXP::hl, (u - 0.68f) / 0.32f * 0.42f);
+                else if (! dark && u < 0.38f)
+                    c = c.darker (0.20f);
+                break;
+            case CraftSkin::glass:
+                if (dark)
+                    c = c.interpolatedWith (juce::Colours::white, 0.14f);
+                else
+                    c = c.withMultipliedSaturation (1.12f).darker (0.10f);
+                break;
+            case CraftSkin::neon:
+                c = c.withMultipliedSaturation (1.15f);
+                if (dark && u > 0.72f)
+                    c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.72f) / 0.28f * 0.55f);
+                break;
+            case CraftSkin::crt:
+                if (dark && u > 0.74f)
+                    c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.74f) / 0.26f * 0.50f);
+                else if (! dark)
+                    c = c.darker (0.22f);
+                break;
+            case CraftSkin::pixelXP:
+            case CraftSkin::modern:
+            default:
+                break;
+        }
+
+        colorLut_[(size_t) i] = c;
     }
 
-    // Orthogonal Skin optical character (never washes out on light canvas!)
-    switch (skin)
-    {
-        case CraftSkin::chrome:
-            if (dark && u > 0.68f)
-                c = c.interpolatedWith (PinkXP::hl, (u - 0.68f) / 0.32f * 0.42f);
-            else if (! dark && u < 0.38f)
-                c = c.darker (0.20f);
-            break;
-        case CraftSkin::glass:
-            if (dark)
-                c = c.interpolatedWith (juce::Colours::white, 0.14f);
-            else
-                c = c.withMultipliedSaturation (1.12f).darker (0.10f);
-            break;
-        case CraftSkin::neon:
-            c = c.withMultipliedSaturation (1.15f);
-            if (dark && u > 0.72f)
-                c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.72f) / 0.28f * 0.55f);
-            break;
-        case CraftSkin::crt:
-            if (dark && u > 0.74f)
-                c = PinkXP::Craft::adaptiveNeonCore (c, (u - 0.74f) / 0.26f * 0.50f);
-            else if (! dark)
-                c = c.darker (0.22f);
-            break;
-        case CraftSkin::pixelXP:
-        case CraftSkin::modern:
-        default:
-            break;
-    }
+    colorLutGen_   = gen;
+    colorLutMode_  = colorMode;
+    colorLutSkin_  = sk;
+    colorLutDark_  = dark;
+    colorLutValid_ = true;
+}
 
-    return c.withMultipliedAlpha (juce::jlimit (0.0f, 1.0f, alpha));
+juce::Colour VisualStageModule::sampleColor (float t, float alpha) const noexcept
+{
+    ensureColorLut();
+    const int idx = juce::jlimit (0, kColorLutSize - 1,
+                                  juce::roundToInt (juce::jlimit (0.0f, 1.0f, t) * (float) (kColorLutSize - 1)));
+    return colorLut_[(size_t) idx].withMultipliedAlpha (juce::jlimit (0.0f, 1.0f, alpha));
 }
 
 // ==========================================================
@@ -1517,12 +1553,12 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     struct ProjV { float x, y, z, d01; Vec3 rot; };
     std::vector<ProjV> proj;
     proj.reserve (verts3.size());
-    const float rxF = wrappedPhase (rotX, 1.0);
-    const float ryF = wrappedPhase (rotY, 1.0);
-    const float rzF = wrappedPhase (rotZ, 1.0);
+    const auto rotMat = RotMat3::make (wrappedPhase (rotX, 1.0),
+                                       wrappedPhase (rotY, 1.0),
+                                       wrappedPhase (rotZ, 1.0));
     for (const auto& p : verts3)
     {
-        const auto r = rotate3D (p, rxF, ryF, rzF);
+        const auto r = rotMat.apply (p);
         const float persp = 3.8f / juce::jmax (1.4f, 3.8f - r.z);
         proj.push_back ({ cx + r.x * scale * persp, cy + r.y * scale * persp, r.z,
                           juce::jlimit (0.0f, 1.0f, (r.z + 1.3f) / 2.6f), r });
@@ -2149,6 +2185,8 @@ void VisualStageModule::populateVertexStream (VertexStream& stream, juce::Rectan
     stream.canvasLocal  = canvas;
     stream.fxRect       = canvas;
     stream.snapToPixels = PinkXP::getSkinTokens().pixelSnapped;
+    if (stream.vertices.capacity() < 32768)
+        stream.vertices.reserve (32768);
 
     appendWellFrame (stream.vertices, canvas, PinkXP::content);
 

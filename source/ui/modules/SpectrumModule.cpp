@@ -2176,11 +2176,12 @@ void SpectrumModule::buildGlSnapshot()
                     if (tokens.pixelSnapped)
                         pyPk = std::floor (pyPk);
                     const float pkNorm = juce::jlimit (0.0f, 1.0f, (yBot - pyPk) / spanH);
-                    const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
-                                                                  energyContourColour (darkCanvas), 0.50f);
                     const bool forceDual = (colorMap == ColorMap::dualAccent);
                     const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
-                    const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                    const auto pkBase    = useSecPk
+                                               ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.3f)
+                                               : PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
+                                                                           energyContourColour (darkCanvas), 0.50f);
                     const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                     appendStyledBarCell (snap->vertices, { bx, pyPk, bw, 2.0f }, pkCol, true,
                                          tokens.peakCapGlow ? 0.70f : 0.25f);
@@ -2245,11 +2246,12 @@ void SpectrumModule::buildGlSnapshot()
                         const float pkTop = yBotRef - (float) pkSeg * segPitch - segH;
                         if (pkTop >= yTop - 0.5f)
                         {
-                            const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
-                                                                          energyContourColour (darkCanvas), 0.55f);
                             const bool forceDual = (colorMap == ColorMap::dualAccent);
                             const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
-                            const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                            const auto pkBase    = useSecPk
+                                                       ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.3f)
+                                                       : PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
+                                                                                   energyContourColour (darkCanvas), 0.55f);
                             const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                             appendStyledBarCell (snap->vertices, { bx, pkTop, brickW, segH }, pkCol, true,
                                                  tokens.peakCapGlow ? 0.75f : 0.35f);
@@ -3093,11 +3095,12 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                     if (snapPx)
                         pyPk = std::floor (pyPk);
                     const float pkNorm = juce::jlimit (0.0f, 1.0f, (yBot - pyPk) / spanH);
-                    const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
-                                                                  energyContourColour (darkCanvas), 0.50f);
                     const bool forceDual = (colorMap == ColorMap::dualAccent);
                     const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
-                    const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                    const auto pkBase    = useSecPk
+                                               ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.3f)
+                                               : PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.60f, pkNorm)),
+                                                                           energyContourColour (darkCanvas), 0.50f);
                     const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                     PinkXP::Craft::drawMeterCell (g, juce::Rectangle<float> (bx, pyPk, bw, 2.0f), pkCol, true,
                                                   tokens.peakCapGlow ? 0.70f : 0.25f);
@@ -3159,11 +3162,12 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
                         const float pkTop = yBotRef - (float) pkSeg * segPitch - segH;
                         if (pkTop >= yTop - 0.5f)
                         {
-                            const auto monoPk = PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
-                                                                          energyContourColour (darkCanvas), 0.55f);
                             const bool forceDual = (colorMap == ColorMap::dualAccent);
                             const bool useSecPk  = forceDual || ((colorMap == ColorMap::theme) && PinkXP::Craft::hasDistinctAccent2());
-                            const auto pkBase    = useSecPk ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, monoPk, 2.3f) : monoPk;
+                            const auto pkBase    = useSecPk
+                                                       ? y2k::palette::meterSecondaryOn (PinkXP::content, forceDual, PinkXP::sel, 2.3f)
+                                                       : PinkXP::interpolateOkLab (sampleEnergyPalette (juce::jmax (0.65f, pkNorm)),
+                                                                                   energyContourColour (darkCanvas), 0.55f);
                             const auto pkCol     = ghostTint (pkBase, useSecPk ? pkBase : PinkXP::sel);
                             PinkXP::Craft::drawMeterCell (g, juce::Rectangle<float> (bx, pkTop, brickW, segH), pkCol, true,
                                                           tokens.peakCapGlow ? 0.75f : 0.35f);

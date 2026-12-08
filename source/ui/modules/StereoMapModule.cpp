@@ -5,7 +5,9 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/toys/ToyKit.h"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace
 {
@@ -48,6 +50,24 @@ namespace
 
     SideRamp makeSideRamp (juce::Colour anchor)
     {
+        struct SideRampSlot
+        {
+            juce::uint32 anchorArgb  = 0;
+            juce::uint32 contentArgb = 0;
+            juce::uint32 hlArgb      = 0;
+            bool         valid       = false;
+            SideRamp     ramp;
+        };
+        thread_local SideRampSlot slots[4] {};
+        thread_local int nextSlot = 0;
+
+        const auto aKey = anchor.getARGB();
+        const auto cKey = PinkXP::content.getARGB();
+        const auto hKey = PinkXP::hl.getARGB();
+        for (const auto& s : slots)
+            if (s.valid && s.anchorArgb == aKey && s.contentArgb == cKey && s.hlArgb == hKey)
+                return s.ramp;
+
         const bool darkCanvas = PinkXP::content.getPerceivedBrightness() < 0.5f;
 
         SideRamp r;
@@ -57,6 +77,13 @@ namespace
         r.hi  = darkCanvas
                     ? PinkXP::interpolateOkLab (anchor, PinkXP::hl, 0.42f)
                     : anchor.withMultipliedBrightness (0.84f).withMultipliedSaturation (1.12f);
+
+        auto& dst = slots[nextSlot++ & 3];
+        dst.anchorArgb  = aKey;
+        dst.contentArgb = cKey;
+        dst.hlArgb      = hKey;
+        dst.valid       = true;
+        dst.ramp        = r;
         return r;
     }
 

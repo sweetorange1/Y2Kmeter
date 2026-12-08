@@ -3587,7 +3587,7 @@ namespace PinkXP
                 uint32_t inkHlHash    = 0;
                 juce::Colour resultRgb;
             };
-            thread_local Slot cache[32];
+            thread_local Slot cache[64];
 
             const uint32_t gen          = getAppearanceGeneration();
             const uint32_t fgRgb        = accent.getARGB()  & 0x00ffffffu;
@@ -3595,8 +3595,11 @@ namespace PinkXP
             const uint32_t contrastBits = floatBits (minContrast);
             const uint32_t inkHlHash    = ink.getARGB() ^ (hl.getARGB() * 2654435761u);
 
-            const uint32_t h = ((fgRgb * 2654435761u) ^ (bgRgb * 2246822519u) ^ contrastBits);
-            auto& slot = cache[(h >> 27) & 31u];
+            uint32_t h = (fgRgb * 2654435761u) ^ (bgRgb * 2246822519u) ^ (contrastBits * 3266489917u);
+            h ^= h >> 16;
+            h *= 2246822519u;
+            h ^= h >> 13;
+            auto& slot = cache[h & 63u];
             if (slot.gen == gen && slot.fgRgb == fgRgb && slot.bgRgb == bgRgb
                 && slot.contrastBits == contrastBits && slot.inkHlHash == inkHlHash)
             {

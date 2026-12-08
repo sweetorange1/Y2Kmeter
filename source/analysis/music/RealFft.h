@@ -51,17 +51,32 @@ public:
     // 幅度按 2/N 归一化：满幅正弦在其所属 bin 上读数为 ≈ 1.0。
     void magnitude (const float* input, float* outMagnitude);
 
+    // 线性/循环互相关：outCorr[tau] = sum_{j=0}^{N-1} a[j] * b[(j + tau) mod N]
+    // 当 a[N/2..N-1] 为 0 时，tau in [0..N/2] 无混叠精确等于 sum_{j=0}^{N/2-1} a[j] * b[j + tau]。
+    // a, b 长度均为 size()，outCount <= size()。
+    void crossCorrelate (const float* a, const float* b, float* outCorr, int outCount);
+
 private:
-    void transform();
+    void transformComplex (int len, float* rPtr, float* iPtr, const int* bitRev,
+                           const float* cosT, const float* sinT) const noexcept;
 
     int n     = 0;
     int order = 0;
 
+    // 完整 N 点表（用于复 FFT / 互相关）
     std::vector<int>   bitReverse;
     std::vector<float> cosTable;
     std::vector<float> sinTable;
+
+    // N/2 点表（用于实数分裂基 magnitude，计算量减半）
+    std::vector<int>   halfBitReverse;
+    std::vector<float> halfCosTable;
+    std::vector<float> halfSinTable;
+
     std::vector<float> re;
     std::vector<float> im;
+    std::vector<float> corrRe;
+    std::vector<float> corrIm;
 };
 
 } // namespace y2k::music

@@ -6,7 +6,9 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -55,59 +57,105 @@ namespace y2k::palette
             return stops[count - 1].col;
         }
 
+        inline uint32_t mixHash32 (uint32_t h) noexcept
+        {
+            h ^= h >> 16;
+            h *= 0x7feb352du;
+            h ^= h >> 15;
+            h *= 0x846ca68bu;
+            h ^= h >> 16;
+            return h;
+        }
+
         // Light-surface vibrant contrast adjustment (mirrors SkinCraft::secondaryAccentOn
         // so pastel colors stay jewel-clean and never turn muddy brown).
+        // 64-slot thread_local cache keyed on (fgRgb, bgRgb, cBits) eliminates per-frame
+        // WCAG binary-search std::pow storms across all meters and visualizers.
         inline juce::Colour adaptColourForSurface (juce::Colour col, juce::Colour surface, float minContrast) noexcept
         {
             const float origA = col.getFloatAlpha();
+            const uint32_t fgRgb = col.getARGB() & 0x00ffffffu;
+            const uint32_t bgRgb = surface.getARGB() & 0x00ffffffu;
+            uint32_t cBits = 0;
+            std::memcpy (&cBits, &minContrast, sizeof (cBits));
+
+            struct AdaptSlot
+            {
+                uint32_t fgRgb = 0xffffffffu;
+                uint32_t bgRgb = 0xffffffffu;
+                uint32_t cBits = 0;
+                bool     valid = false;
+                juce::Colour rgb;
+            };
+            thread_local AdaptSlot cache[64];
+
+            const uint32_t h = mixHash32 ((fgRgb * 2654435761u) ^ (bgRgb * 2246822519u) ^ (cBits * 3266489917u));
+            auto& slot = cache[h & 63u];
+            if (slot.valid && slot.fgRgb == fgRgb && slot.bgRgb == bgRgb && slot.cBits == cBits)
+                return slot.rgb.withAlpha (origA);
+
             const auto fg = col.withAlpha (1.0f);
             const auto bg = surface.withAlpha (1.0f);
             const bool darkBg = (bg.getPerceivedBrightness() < 0.48f);
 
-            const auto fgRgb = toRgb8 (fg);
-            const auto bgRgb = toRgb8 (bg);
-            if (y2kpal::wcagContrast (fgRgb, bgRgb) >= minContrast)
-                return col;
-
-            if (! darkBg)
+            juce::Colour outRgb = fg;
+            const auto fgRgb8 = toRgb8 (fg);
+            const auto bgRgb8 = toRgb8 (bg);
+            if (y2kpal::wcagContrast (fgRgb8, bgRgb8) < minContrast)
             {
-                auto evalVibrant = [&] (float m) noexcept -> juce::Colour
+                bool solved = false;
+                if (! darkBg)
                 {
-                    const float p = 1.0f + 1.65f * m;
-                    const float s = 1.0f - 0.18f * m;
-                    const float r = clamp01 (std::pow (fg.getFloatRed(),   p) * s);
-                    const float g = clamp01 (std::pow (fg.getFloatGreen(), p) * s);
-                    const float b = clamp01 (std::pow (fg.getFloatBlue(),  p) * s);
-                    return juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
-                };
-
-                const bool isGraphic = (minContrast < 3.3f);
-                const float maxM = isGraphic ? 0.68f : 1.0f;
-                if (y2kpal::wcagContrast (toRgb8 (evalVibrant (maxM)), bgRgb) >= minContrast)
-                {
-                    float lo = 0.0f, hi = maxM;
-                    juce::Colour best = evalVibrant (maxM);
-                    for (int it = 0; it < 10; ++it)
+                    auto evalVibrant = [&] (float m) noexcept -> juce::Colour
                     {
-                        const float mid = 0.5f * (lo + hi);
-                        const auto cand = evalVibrant (mid);
-                        if (y2kpal::wcagContrast (toRgb8 (cand), bgRgb) >= minContrast)
+                        const float p = 1.0f + 1.65f * m;
+                        const float s = 1.0f - 0.18f * m;
+                        const float r = clamp01 (std::pow (fg.getFloatRed(),   p) * s);
+                        const float g = clamp01 (std::pow (fg.getFloatGreen(), p) * s);
+                        const float b = clamp01 (std::pow (fg.getFloatBlue(),  p) * s);
+                        return juce::Colour::fromFloatRGBA (r, g, b, 1.0f);
+                    };
+
+                    const bool isGraphic = (minContrast < 3.3f);
+                    const float maxM = isGraphic ? 0.68f : 1.0f;
+                    if (y2kpal::wcagContrast (toRgb8 (evalVibrant (maxM)), bgRgb8) >= minContrast)
+                    {
+                        float lo = 0.0f, hi = maxM;
+                        juce::Colour best = evalVibrant (maxM);
+                        for (int it = 0; it < 10; ++it)
                         {
-                            best = cand;
-                            hi = mid;
+                            const float mid = 0.5f * (lo + hi);
+                            const auto cand = evalVibrant (mid);
+                            if (y2kpal::wcagContrast (toRgb8 (cand), bgRgb8) >= minContrast)
+                            {
+                                best = cand;
+                                hi = mid;
+                            }
+                            else
+                            {
+                                lo = mid;
+                            }
                         }
-                        else
-                        {
-                            lo = mid;
-                        }
+                        outRgb = best;
+                        solved = true;
                     }
-                    return best.withAlpha (origA);
+                    else if (isGraphic)
+                    {
+                        outRgb = evalVibrant (maxM);
+                        solved = true;
+                    }
                 }
-                if (isGraphic)
-                    return evalVibrant (maxM).withAlpha (origA);
+
+                if (! solved)
+                    outRgb = PinkXP::Craft::readableAccentOn (fg, bg, minContrast).withAlpha (1.0f);
             }
 
-            return PinkXP::Craft::readableAccentOn (fg, bg, minContrast).withAlpha (origA);
+            slot.fgRgb = fgRgb;
+            slot.bgRgb = bgRgb;
+            slot.cBits = cBits;
+            slot.rgb   = outRgb;
+            slot.valid = true;
+            return outRgb.withAlpha (origA);
         }
 
         inline uint32_t paletteSignature() noexcept
@@ -373,12 +421,42 @@ namespace y2k::palette
 
     juce::Colour meterPrimaryOn (juce::Colour surface, float minContrast) noexcept
     {
+        struct PrimarySlot
+        {
+            uint32_t gen   = 0;
+            uint32_t sig   = 0;
+            uint32_t bgRgb = 0xffffffffu;
+            uint32_t cBits = 0;
+            bool     valid = false;
+            juce::Colour col;
+        };
+        thread_local PrimarySlot slots[32];
+
+        const uint32_t gen   = PinkXP::getAppearanceGeneration();
+        const uint32_t sig   = paletteSignature();
+        const uint32_t bgRgb = surface.getARGB() & 0x00ffffffu;
+        uint32_t cBits = 0;
+        std::memcpy (&cBits, &minContrast, sizeof (cBits));
+
+        const uint32_t h = mixHash32 ((bgRgb * 2654435761u) ^ (cBits * 2246822519u) ^ (gen * 3266489917u));
+        auto& slot = slots[h & 31u];
+        if (slot.valid && slot.gen == gen && slot.sig == sig && slot.bgRgb == bgRgb && slot.cBits == cBits)
+            return slot.col;
+
         const bool dark = isDarkSurface (surface);
         // Strictly rooted on Role::Chart (PinkXP::chartAnchor / chartRamp), never titlebar PinkXP::sel.
         juce::Colour base = PinkXP::chartAnchor.isTransparent()
                                 ? (dark ? PinkXP::chartRamp[5] : PinkXP::chartRamp[4])
                                 : PinkXP::chartAnchor;
-        return adaptColourForSurface (base, surface, minContrast);
+        const auto result = adaptColourForSurface (base, surface, minContrast);
+
+        slot.gen   = gen;
+        slot.sig   = sig;
+        slot.bgRgb = bgRgb;
+        slot.cBits = cBits;
+        slot.col   = result;
+        slot.valid = true;
+        return result;
     }
 
     juce::Colour synthDualSecondaryOn (juce::Colour surface, float minContrast) noexcept
@@ -390,6 +468,7 @@ namespace y2k::palette
 
         // Cached synthesis for Mono / Neutral themes so clicking "Dual Accent" always delivers
         // an instant, curated Y2K dual-tone contrast on every preset (including default Black Pink!).
+        // 32 slots + full 32-bit avalanche mix prevents IEEE-754 low-bit collisions (e.g. 2.3f vs 2.8f).
         struct CacheSlot
         {
             uint32_t gen = 0;
@@ -399,14 +478,14 @@ namespace y2k::palette
             bool     valid = false;
             juce::Colour col;
         };
-        thread_local CacheSlot slots[8];
+        thread_local CacheSlot slots[32];
 
         const uint32_t gen = PinkXP::getAppearanceGeneration();
         const uint32_t sig = paletteSignature();
         const uint32_t bgRgb = surface.getARGB() & 0x00ffffffu;
         uint32_t cBits = 0;
         std::memcpy (&cBits, &minContrast, sizeof (cBits));
-        const unsigned slotIdx = ((bgRgb * 2654435761u) ^ cBits ^ gen) & 7u;
+        const unsigned slotIdx = mixHash32 ((bgRgb * 2654435761u) ^ (cBits * 2246822519u) ^ (gen * 3266489917u)) & 31u;
         auto& slot = slots[slotIdx];
         if (slot.valid && slot.gen == gen && slot.sig == sig && slot.bgRgb == bgRgb && slot.cBits == cBits)
             return slot.col;
@@ -686,10 +765,14 @@ namespace y2k::palette
 
         if (id == PaletteId::theme)
         {
+            const float minC = darkCanvas ? 2.8f : 2.5f;
+            if (PinkXP::Craft::hasDistinctAccent2())
+                return PinkXP::Craft::secondaryAccentOn (surface, PinkXP::accent2, minC);
+
             const auto monoFallback = darkCanvas
                                           ? PinkXP::interpolateOkLab (PinkXP::chartRamp[5], PinkXP::hl, 0.25f)
                                           : PinkXP::interpolateOkLab (PinkXP::chartRamp[6], PinkXP::ink, 0.22f);
-            return PinkXP::Craft::secondaryAccentOn (surface, monoFallback, darkCanvas ? 2.8f : 2.5f);
+            return PinkXP::Craft::secondaryAccentOn (surface, monoFallback, minC);
         }
 
         return samplePalette (id, 0.88f, ! darkCanvas);
@@ -737,6 +820,30 @@ namespace y2k::palette
                                 float alpha) noexcept
     {
         const float a = clamp01 (alpha);
+        const uint8_t aByte = (uint8_t) juce::jlimit (0, 255, juce::roundToInt (a * 255.0f));
+        const uint32_t gen = PinkXP::getAppearanceGeneration();
+        const uint32_t sig = paletteSignature();
+        const uint32_t pid = (uint32_t) id;
+
+        struct RadialCacheSlot
+        {
+            uint32_t gen   = 0;
+            uint32_t sig   = 0;
+            uint32_t pid   = 0xffffffffu;
+            uint8_t  aByte = 0;
+            bool     valid = false;
+            std::array<juce::Colour, kRadialLutSize> lut {};
+        };
+        thread_local RadialCacheSlot cache[16];
+
+        const uint32_t h = mixHash32 ((pid * 2654435761u) ^ ((uint32_t) aByte * 2246822519u) ^ (gen * 3266489917u));
+        auto& slot = cache[h & 15u];
+        if (slot.valid && slot.gen == gen && slot.sig == sig && slot.pid == pid && slot.aByte == aByte)
+        {
+            outLut = slot.lut;
+            return;
+        }
+
         const bool darkCanvas = isDarkSurface (PinkXP::content);
 
         if (id == PaletteId::theme)
@@ -754,13 +861,11 @@ namespace y2k::palette
             {
                 const float rawR = (float) k / (float) last;
                 const float t = clamp01 ((rawR - 0.12f) / 0.80f);
-                outLut[(size_t) k] = dual ? PinkXP::Craft::interpolateVivid (centerCol, outerCol, t)
-                                          : PinkXP::interpolateOkLab (centerCol, outerCol, t);
+                slot.lut[(size_t) k] = dual ? PinkXP::Craft::interpolateVivid (centerCol, outerCol, t)
+                                            : PinkXP::interpolateOkLab (centerCol, outerCol, t);
             }
-            return;
         }
-
-        if (id == PaletteId::dualAccent)
+        else if (id == PaletteId::dualAccent)
         {
             const auto centerCol = meterPrimaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.2f).withAlpha (a);
             const auto outerCol  = synthDualSecondaryOn (PinkXP::content, darkCanvas ? 2.8f : 2.2f).withAlpha (a);
@@ -772,62 +877,97 @@ namespace y2k::palette
             {
                 const float rawR = (float) k / (float) last;
                 const float t = clamp01 ((rawR - 0.08f) / 0.82f);
-                outLut[(size_t) k] = isGrey ? PinkXP::interpolateOkLab (effCenter, outerCol, t)
-                                            : PinkXP::Craft::interpolateVivid (effCenter, outerCol, t);
+                slot.lut[(size_t) k] = isGrey ? PinkXP::interpolateOkLab (effCenter, outerCol, t)
+                                              : PinkXP::Craft::interpolateVivid (effCenter, outerCol, t);
             }
-            return;
+        }
+        else
+        {
+            // Studio colormaps (MiniMeter, Heat, Magma, Plasma, Ice, etc.):
+            // Map center -> rich mid-body (t=0.38) and outer rim -> blazing peak (t=0.98) so dots stay vivid.
+            constexpr int last = kRadialLutSize - 1;
+            for (int k = 0; k < kRadialLutSize; ++k)
+            {
+                const float rawR = (float) k / (float) last;
+                const float t = 0.34f + 0.64f * rawR;
+                slot.lut[(size_t) k] = samplePalette (id, t, ! darkCanvas).withAlpha (a);
+            }
         }
 
-        // Studio colormaps (MiniMeter, Heat, Magma, Plasma, Ice, etc.):
-        // Map center -> rich mid-body (t=0.38) and outer rim -> blazing peak (t=0.98) so dots stay vivid.
-        constexpr int last = kRadialLutSize - 1;
-        for (int k = 0; k < kRadialLutSize; ++k)
-        {
-            const float rawR = (float) k / (float) last;
-            const float t = 0.34f + 0.64f * rawR;
-            outLut[(size_t) k] = samplePalette (id, t, ! darkCanvas).withAlpha (a);
-        }
+        slot.gen   = gen;
+        slot.sig   = sig;
+        slot.pid   = pid;
+        slot.aByte = aByte;
+        slot.valid = true;
+        outLut     = slot.lut;
     }
 
     juce::Colour levelMeterZoneColour (PaletteId mode, float db, bool isLufs) noexcept
     {
         const float hiThresh  = isLufs ? -9.0f  : -3.0f;
         const float midThresh = isLufs ? -14.0f : -9.0f;
+        const int zoneIdx = (db > hiThresh) ? 2 : ((db > midThresh) ? 1 : 0);
+
+        const int modeKey = (mode == PaletteId::studio) ? 0
+                          : (mode == PaletteId::dualAccent ? 1 : 2);
+
+        struct ZoneCacheEntry
+        {
+            uint32_t gen   = 0;
+            uint32_t sig   = 0;
+            bool     valid = false;
+            juce::Colour cols[3];
+        };
+        thread_local ZoneCacheEntry cache[3];
+
+        const uint32_t gen = PinkXP::getAppearanceGeneration();
+        const uint32_t sig = paletteSignature();
+        auto& entry = cache[modeKey];
+        if (entry.valid && entry.gen == gen && entry.sig == sig)
+            return entry.cols[zoneIdx];
+
         const bool dark = isDarkSurface (PinkXP::content);
 
-        if (mode == PaletteId::studio)
+        if (modeKey == 0) // studio
         {
-            if (db > hiThresh)  return dark ? juce::Colour (0xffe8263a) : juce::Colour (0xffd61e32);
-            if (db > midThresh) return dark ? juce::Colour (0xfff4ae20) : juce::Colour (0xffd8880c);
-            return dark ? juce::Colour (0xff26c864) : juce::Colour (0xff1ca050);
+            entry.cols[0] = dark ? juce::Colour (0xff26c864) : juce::Colour (0xff1ca050);
+            entry.cols[1] = dark ? juce::Colour (0xfff4ae20) : juce::Colour (0xffd8880c);
+            entry.cols[2] = dark ? juce::Colour (0xffe8263a) : juce::Colour (0xffd61e32);
         }
-
-        if (mode == PaletteId::dualAccent)
+        else if (modeKey == 1) // dualAccent
         {
             const auto prim = meterPrimaryOn (PinkXP::content, dark ? 2.6f : 2.3f);
             const auto sec  = synthDualSecondaryOn (PinkXP::content, dark ? 2.8f : 2.4f);
-            if (db > hiThresh)  return sec;
-            if (db > midThresh) return PinkXP::Craft::interpolateVivid (prim, sec, 0.36f);
-            return dark ? PinkXP::interpolateOkLab (PinkXP::content, prim, 0.68f)
-                        : PinkXP::interpolateOkLab (PinkXP::content, prim, 0.56f);
+            entry.cols[0] = dark ? PinkXP::interpolateOkLab (PinkXP::content, prim, 0.68f)
+                                 : PinkXP::interpolateOkLab (PinkXP::content, prim, 0.56f);
+            entry.cols[1] = PinkXP::Craft::interpolateVivid (prim, sec, 0.36f);
+            entry.cols[2] = sec;
+        }
+        else // theme (default, backward compatible)
+        {
+            entry.cols[0] = PinkXP::pink200;
+            entry.cols[1] = PinkXP::pink500;
+            if (! PinkXP::Craft::hasDistinctAccent2())
+            {
+                entry.cols[2] = PinkXP::sel;
+            }
+            else
+            {
+                float dh = std::abs (PinkXP::sel.getHue() - PinkXP::pink500.getHue());
+                if (dh > 0.5f) dh = 1.0f - dh;
+                const bool selAlreadyContrasting = (PinkXP::sel.getSaturation() >= 0.14f
+                                                    && PinkXP::pink500.getSaturation() >= 0.10f
+                                                    && dh >= 0.08f);
+                entry.cols[2] = selAlreadyContrasting
+                                    ? PinkXP::sel
+                                    : PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+            }
         }
 
-        // PaletteId::theme (default, backward compatible)
-        if (db > hiThresh)
-        {
-            if (! PinkXP::Craft::hasDistinctAccent2())
-                return PinkXP::sel;
-            float dh = std::abs (PinkXP::sel.getHue() - PinkXP::pink500.getHue());
-            if (dh > 0.5f) dh = 1.0f - dh;
-            const bool selAlreadyContrasting = (PinkXP::sel.getSaturation() >= 0.14f
-                                                && PinkXP::pink500.getSaturation() >= 0.10f
-                                                && dh >= 0.08f);
-            return selAlreadyContrasting
-                       ? PinkXP::sel
-                       : PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
-        }
-        if (db > midThresh) return PinkXP::pink500;
-        return PinkXP::pink200;
+        entry.gen   = gen;
+        entry.sig   = sig;
+        entry.valid = true;
+        return entry.cols[zoneIdx];
     }
 
     juce::Colour levelMeterAccentCap (PaletteId mode, juce::Colour monoFallback) noexcept

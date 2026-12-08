@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "source/analysis/AnalyserHub.h"
@@ -90,7 +91,7 @@ public:
         const int idx = midi - kMinMidi;
         return (idx >= 0 && idx < kNumSemitones) ? keyPressFlash[(size_t) idx] : 0.0f;
     }
-    void  feedAnalysisFrameForTest (const AnalyserHub::FrameSnapshot& frame) { updateAnalysis (frame); }
+    void  feedAnalysisFrameForTest (const AnalyserHub::FrameSnapshot& frame) { updateAnalysis (frame, false); }
     void  buildPianoRollVertsForTest (std::vector<float>& v, juce::Rectangle<int> pane) const { buildPianoRollVerts (v, pane); }
     float getRollColAccumForTest() const noexcept { return rollColAccum; }
     int   getRollWriteColForTest() const noexcept { return rollWriteCol; }
@@ -129,7 +130,8 @@ private:
     juce::Rectangle<int> canvasFromContent (juce::Rectangle<int> content) const;
     PaneRects computePaneRects (juce::Rectangle<int> canvas) const noexcept;
     void getVisibleMidiBounds (int& loMidi, int& hiMidi) const noexcept;
-    void updateAnalysis (const AnalyserHub::FrameSnapshot& frame);
+    void updateAnalysis (const AnalyserHub::FrameSnapshot& frame, bool useAsyncWorker = true);
+    void ensureNoteColorLut() const noexcept;
     void populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const;
     void buildPianoRollVerts   (std::vector<float>& v, juce::Rectangle<int> pane) const;
     void buildChromaWheelVerts (std::vector<float>& v, juce::Rectangle<int> pane) const;
@@ -145,12 +147,73 @@ private:
     AnalyserHub& hub;
 
     // Harmonic pitch DSP engine (independent of toolbar FFT size)
-    y2k::harmonic::HarmonicPitchEngine engine;
-    y2k::harmonic::AnalysisOutput      lastResult;
+    // Live onFrame() offloads heavy FFT/YIN/Klapuri to asyncWorker_ (0ms UI-thread DSP);
+    // synchronous `engine` is kept lazily for deterministic test/sync fallback.
+    struct AsyncAnalysisWorker;
+    std::unique_ptr<AsyncAnalysisWorker> asyncWorker_;
+    y2k::harmonic::HarmonicPitchEngine   engine;
+    y2k::harmonic::AnalysisOutput        lastResult;
     double       preparedSampleRate = 0.0;
     juce::uint64 lastOscTotal       = 0;
     bool         hasOscCursor       = false;
     float        analysisTimerSec   = 0.0f;
+    uint64_t     consumedAsyncGen_  = 0;
+
+    // 16Hz overlay dirty tracking for requestGlFrameOnly()
+    struct OverlayStateSig
+    {
+        juce::uint32 appearanceGen   = 0;
+        juce::String label;
+        juce::String subLabel;
+        int          rootPc          = -1;
+        bool         tunerValid      = false;
+        int          tunerMidi       = -1;
+        int          tunerCentHalf   = 0;
+        int          tunerFreqFifth  = 0;
+        uint16_t     wheelMask       = 0;
+        int          pressedKey      = -1;
+        int          hoveredKey      = -1;
+        int          lastPlayedKey   = -1;
+        int          keyBadgeQ       = 0;
+        bool         hoverActive     = false;
+        int          hoverX          = 0;
+        int          hoverY          = 0;
+        uint8_t      flags           = 0;
+
+        bool operator== (const OverlayStateSig& o) const noexcept
+        {
+            return appearanceGen == o.appearanceGen
+                && rootPc == o.rootPc
+                && tunerValid == o.tunerValid
+                && tunerMidi == o.tunerMidi
+                && tunerCentHalf == o.tunerCentHalf
+                && tunerFreqFifth == o.tunerFreqFifth
+                && wheelMask == o.wheelMask
+                && pressedKey == o.pressedKey
+                && hoveredKey == o.hoveredKey
+                && lastPlayedKey == o.lastPlayedKey
+                && keyBadgeQ == o.keyBadgeQ
+                && hoverActive == o.hoverActive
+                && hoverX == o.hoverX
+                && hoverY == o.hoverY
+                && flags == o.flags
+                && label == o.label
+                && subLabel == o.subLabel;
+        }
+        bool operator!= (const OverlayStateSig& o) const noexcept { return ! (*this == o); }
+    };
+    OverlayStateSig lastOverlaySig_;
+    bool            hasLastOverlaySig_ = false;
+    double          lastOverlayPaintMs_ = 0.0;
+
+    // Cached 2D note color LUT (76 semitones x 16 energy levels)
+    static constexpr int kEnergyLutSteps = 16;
+    mutable bool         noteLutValid_     = false;
+    mutable juce::uint32 noteLutGen_       = 0;
+    mutable int          noteLutColorMode_ = -1;
+    mutable int          noteLutSkin_      = -1;
+    mutable bool         noteLutDark_      = true;
+    mutable std::array<std::array<juce::Colour, kEnergyLutSteps>, kNumSemitones> noteLut_ {};
 
     // Sub-module visibility toggles (all 3 ON by default, matching PhaseModule pattern)
     bool showRoll  = true;

@@ -1834,9 +1834,15 @@ public:
     //   · 就地智能差量恢复：仍存活的同 ID 模块不销毁重建（保持实时缓冲与已打开设置面板不关），
     //     只补建被删模块、移除新增模块，并仅对发生变化的模块调用 restoreModuleSpecificState。
     // ======================================================
-    bool canUndo() const noexcept { return ! undoStack_.empty(); }
+    bool canUndo() const noexcept { return ! undoStack_.empty() || wheelResizeUndoPending_; }
     bool canRedo() const noexcept { return ! redoStack_.empty(); }
-    int  getUndoDepth() const noexcept { return (int) undoStack_.size(); }
+    int  getUndoDepth() const noexcept
+    {
+        int d = (int) undoStack_.size();
+        if (wheelResizeUndoPending_ && (undoStack_.empty() || undoStack_.back().coalesceKey != wheelResizeUndoKey_))
+            ++d;
+        return d;
+    }
     int  getRedoDepth() const noexcept { return (int) redoStack_.size(); }
     bool undo();
     bool redo();
@@ -1914,6 +1920,22 @@ private:
                                  bool structural = true,
                                  const juce::String& targetModuleId  = {},
                                  const juce::String& targetFocusHint = {});
+    void flushPendingWheelResizeUndo();
+    struct WheelResizeUndoTimer final : public juce::Timer
+    {
+        explicit WheelResizeUndoTimer (ModuleWorkspace& o) noexcept : owner (o) {}
+        void timerCallback() override
+        {
+            stopTimer();
+            owner.flushPendingWheelResizeUndo();
+        }
+        ModuleWorkspace& owner;
+    };
+    WheelResizeUndoTimer wheelResizeUndoTimer_ { *this };
+    bool                 wheelResizeUndoPending_ = false;
+    juce::String         wheelResizeUndoDesc_;
+    juce::String         wheelResizeUndoKey_;
+    juce::String         wheelResizeUndoModuleId_;
     void syncUndoBaseline();
     void restoreSnapshotInPlace (const juce::ValueTree& targetTree);
     void revealUndoTarget (const UndoEntry& entry);

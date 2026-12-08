@@ -825,7 +825,8 @@ namespace
                                                          ".opus", ".webm", ".mka", ".3gp", ".amr",
                                                          ".ac3", ".asf", ".m4b", ".m4r" })
             {
-                mfRef_.acquire();
+                // Lazy MFStartup/LoadLibrary: createReaderFor() acquires ScopedMfRef on demand
+                // when an M4A/AAC/WMA/etc. file is actually opened, avoiding DLL load stalls on Winamp creation.
             }
 
             ~MediaFoundationAudioFormat() override
@@ -1420,7 +1421,8 @@ WinampAudioEngine::WinampAudioEngine()
     // while M4A (AAC & ALAC), AAC, MP4, WMA, Opus, WebM, MKA, 3GP, AMR, AC3, ASF decode via MF.
     formatManager_.registerFormat (new mf_detail::MediaFoundationAudioFormat(), false);
    #endif
-    readAheadThread_.startThread (juce::Thread::Priority::normal);
+    // Lazy-start readAheadThread_ on first local-file load (avoids spawning/joining
+    // an idle OS thread during WinampModule construction & teardown).
 
     radioSource_.onMetadataChanged = [this] { handleRadioMetadataChanged(); };
 
@@ -1455,7 +1457,8 @@ WinampAudioEngine::~WinampAudioEngine()
     processingSource_.reset();
     muxSource_.reset();
     readerSource_.reset();
-    readAheadThread_.stopThread (1500);
+    if (readAheadThread_.isThreadRunning())
+        readAheadThread_.stopThread (1500);
 }
 
 bool WinampAudioEngine::isSupportedAudioFile (const juce::File& f)
@@ -1692,28 +1695,235 @@ bool WinampAudioEngine::ensureAudioDeviceOpen()
     return true;
 }
 
+namespace
+{
+    // Fast MP3 header prober (ISO 11172-3 / 13818-3 Layer III + Xing/Info/VBRI).
+    // Avoids JUCE MP3AudioFormat::createReaderFor() synchronously scanning every
+    // MPEG frame of an entire MP3 file on the UI thread (~75 ms per 8 MB MP3!).
+    // Requires two consecutive valid MPEG frames with matching version/layer/SR
+    // so corrupt or non-MP3 files safely return false and fall back to JUCE.
+    bool tryFastProbeMp3Header (const juce::File& f, int64_t fileSize, TrackEntry& outEntry)
+    {
+        if (fileSize < 128 || ! f.hasFileExtension (".mp3"))
+            return false;
+
+        juce::FileInputStream in (f);
+        if (! in.openedOk())
+            return false;
+
+        int64_t audioStart = 0;
+        uint8_t id3[10] {};
+        if (in.read (id3, 10) == 10
+            && id3[0] == 'I' && id3[1] == 'D' && id3[2] == '3'
+            && id3[3] < 0xFF && id3[4] < 0xFF
+            && (id3[6] & 0x80) == 0 && (id3[7] & 0x80) == 0
+            && (id3[8] & 0x80) == 0 && (id3[9] & 0x80) == 0)
+        {
+            const int64_t tagSize = ((int64_t) id3[6] << 21)
+                                  | ((int64_t) id3[7] << 14)
+                                  | ((int64_t) id3[8] << 7)
+                                  |  (int64_t) id3[9];
+            const int64_t footerSize = (id3[5] & 0x10) ? 10 : 0;
+            audioStart = 10 + tagSize + footerSize;
+        }
+
+        if (audioStart < 0 || audioStart >= fileSize - 16)
+            return false;
+        if (! in.setPosition (audioStart))
+            return false;
+
+        constexpr int kProbeBytes = 16384;
+        uint8_t buf[kProbeBytes];
+        const int bufLen = in.read (buf, kProbeBytes);
+        if (bufLen < 16)
+            return false;
+
+        static constexpr int kBitrateMpeg1L3[16] = {
+            0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0
+        };
+        static constexpr int kBitrateMpeg2L3[16] = {
+            0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0
+        };
+        static constexpr int kSampleRates[4][3] = {
+            { 11025, 12000,  8000 }, // 0: MPEG 2.5
+            {     0,     0,     0 }, // 1: reserved
+            { 22050, 24000, 16000 }, // 2: MPEG 2
+            { 44100, 48000, 32000 }  // 3: MPEG 1
+        };
+
+        auto readBe32 = [] (const uint8_t* p) noexcept -> uint32_t
+        {
+            return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16)
+                 | ((uint32_t) p[2] << 8)  |  (uint32_t) p[3];
+        };
+
+        for (int pos = 0; pos + 8 <= bufLen; ++pos)
+        {
+            if (buf[pos] != 0xFF || (buf[pos + 1] & 0xE0) != 0xE0)
+                continue;
+
+            const int verBits   = (buf[pos + 1] >> 3) & 0x3;
+            const int layerBits = (buf[pos + 1] >> 1) & 0x3;
+            const int brIdx     = (buf[pos + 2] >> 4) & 0xF;
+            const int srIdx     = (buf[pos + 2] >> 2) & 0x3;
+            const int padding   = (buf[pos + 2] >> 1) & 0x1;
+            const int chanMode  = (buf[pos + 3] >> 6) & 0x3;
+
+            // Fast path handles MPEG 1/2/2.5 Layer III (layerBits == 1) only.
+            if (verBits == 1 || layerBits != 1 || brIdx == 0 || brIdx == 15 || srIdx == 3)
+                continue;
+
+            const int sr = kSampleRates[verBits][srIdx];
+            const int brKbps = (verBits == 3) ? kBitrateMpeg1L3[brIdx] : kBitrateMpeg2L3[brIdx];
+            if (sr <= 0 || brKbps <= 0)
+                continue;
+
+            const int samplesPerFrame = (verBits == 3) ? 1152 : 576;
+            const int frameBytes = ((verBits == 3 ? 144000 : 72000) * brKbps) / sr + padding;
+            if (frameBytes < 24 || pos + frameBytes + 4 > bufLen)
+                continue;
+
+            // Verify second consecutive MPEG header to reject false syncs / corrupt files.
+            const uint8_t* n = buf + pos + frameBytes;
+            if (n[0] != 0xFF || (n[1] & 0xE0) != 0xE0)
+                continue;
+            const int nVer   = (n[1] >> 3) & 0x3;
+            const int nLayer = (n[1] >> 1) & 0x3;
+            const int nBr    = (n[2] >> 4) & 0xF;
+            const int nSr    = (n[2] >> 2) & 0x3;
+            if (nVer != verBits || nLayer != layerBits || nBr == 0 || nBr == 15 || nSr != srIdx)
+                continue;
+
+            const int channels = (chanMode == 3) ? 1 : 2;
+            const int sideInfoBytes = (verBits == 3) ? (channels == 1 ? 17 : 32)
+                                                     : (channels == 1 ? 9 : 17);
+
+            double durationSec = 0.0;
+            const int xingOff = pos + 4 + sideInfoBytes;
+            if (xingOff + 12 <= bufLen
+                && ((buf[xingOff] == 'X' && buf[xingOff + 1] == 'i' && buf[xingOff + 2] == 'n' && buf[xingOff + 3] == 'g')
+                    || (buf[xingOff] == 'I' && buf[xingOff + 1] == 'n' && buf[xingOff + 2] == 'f' && buf[xingOff + 3] == 'o')))
+            {
+                const uint32_t flags = readBe32 (buf + xingOff + 4);
+                if ((flags & 0x1u) != 0u)
+                {
+                    const uint32_t totalFrames = readBe32 (buf + xingOff + 8);
+                    if (totalFrames > 0u)
+                        durationSec = (double) totalFrames * (double) samplesPerFrame / (double) sr;
+                }
+            }
+
+            if (durationSec <= 0.0)
+            {
+                const int vbriOff = pos + 4 + 32;
+                if (vbriOff + 18 <= bufLen
+                    && buf[vbriOff] == 'V' && buf[vbriOff + 1] == 'B'
+                    && buf[vbriOff + 2] == 'R' && buf[vbriOff + 3] == 'I')
+                {
+                    const uint32_t totalFrames = readBe32 (buf + vbriOff + 14);
+                    if (totalFrames > 0u)
+                        durationSec = (double) totalFrames * (double) samplesPerFrame / (double) sr;
+                }
+            }
+
+            const int64_t audioBytes = juce::jmax<int64_t> (0, fileSize - (audioStart + pos));
+            if (durationSec <= 0.0 && audioBytes > 0)
+                durationSec = ((double) audioBytes * 8.0) / ((double) brKbps * 1000.0);
+
+            if (durationSec <= 0.0)
+                continue;
+
+            TrackEntry e;
+            e.file         = f;
+            e.sampleRateHz = sr;
+            e.numChannels  = channels;
+            e.durationSec  = durationSec;
+            if (e.durationSec > 0.1)
+            {
+                const double bits = (double) fileSize * 8.0;
+                e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
+            }
+            else
+            {
+                e.bitrateKbps = brKbps;
+            }
+            e.displayTitle = cleanDisplayName (f, {});
+            outEntry = std::move (e);
+            return true;
+        }
+        return false;
+    }
+
+    struct AudioProbeCacheSlot
+    {
+        juce::String fullPath;
+        int64_t      sizeBytes = -1;
+        int64_t      mtimeMs   = 0;
+        TrackEntry   entry;
+    };
+
+    constexpr size_t kAudioProbeCacheCap = 64;
+    std::mutex gAudioProbeCacheMutex;
+    std::array<AudioProbeCacheSlot, kAudioProbeCacheCap> gAudioProbeCache {};
+    size_t gAudioProbeCacheCursor = 0;
+}
+
 bool WinampAudioEngine::tryProbeAudioFile (const juce::File& f, TrackEntry& outEntry) const
 {
-    if (! f.existsAsFile() || f.getSize() <= 0)
+    if (! f.existsAsFile())
+        return false;
+    const int64_t fileSize = f.getSize();
+    if (fileSize <= 0)
         return false;
 
-    auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (f));
-    if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 0)
-        return false;
+    const auto fullPath = f.getFullPathName();
+    const int64_t mtimeMs = f.getLastModificationTime().toMilliseconds();
+
+    {
+        std::lock_guard<std::mutex> lock (gAudioProbeCacheMutex);
+        for (const auto& slot : gAudioProbeCache)
+        {
+            if (slot.sizeBytes == fileSize && slot.mtimeMs == mtimeMs && slot.fullPath == fullPath)
+            {
+                outEntry = slot.entry;
+                return true;
+            }
+        }
+    }
 
     TrackEntry e;
-    e.file         = f;
-    e.sampleRateHz = (int) std::llround (reader->sampleRate);
-    e.numChannels  = (int) reader->numChannels;
-    e.durationSec  = (double) reader->lengthInSamples / reader->sampleRate;
-    if (e.durationSec > 0.1)
+    bool ok = tryFastProbeMp3Header (f, fileSize, e);
+    if (! ok)
     {
-        const double bits = (double) f.getSize() * 8.0;
-        e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
+        auto reader = std::unique_ptr<juce::AudioFormatReader> (formatManager_.createReaderFor (f));
+        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 0)
+            return false;
+
+        e.file         = f;
+        e.sampleRateHz = (int) std::llround (reader->sampleRate);
+        e.numChannels  = (int) reader->numChannels;
+        e.durationSec  = (double) reader->lengthInSamples / reader->sampleRate;
+        if (e.durationSec > 0.1)
+        {
+            const double bits = (double) fileSize * 8.0;
+            e.bitrateKbps = juce::jlimit (32, 9999, (int) std::llround (bits / e.durationSec / 1000.0));
+        }
+        e.displayTitle = cleanDisplayName (f, reader->metadataValues);
+        ok = true;
     }
-    e.displayTitle = cleanDisplayName (f, reader->metadataValues);
-    outEntry = std::move (e);
-    return true;
+
+    if (ok)
+    {
+        std::lock_guard<std::mutex> lock (gAudioProbeCacheMutex);
+        auto& slot = gAudioProbeCache[gAudioProbeCacheCursor];
+        gAudioProbeCacheCursor = (gAudioProbeCacheCursor + 1) % kAudioProbeCacheCap;
+        slot.fullPath  = fullPath;
+        slot.sizeBytes = fileSize;
+        slot.mtimeMs   = mtimeMs;
+        slot.entry     = e;
+        outEntry = std::move (e);
+    }
+    return ok;
 }
 
 TrackEntry WinampAudioEngine::probeFileMetadata (const juce::File& f) const
@@ -1932,6 +2142,50 @@ void WinampAudioEngine::replacePlaylist (const std::vector<TrackEntry>& entries)
 
     if (! playlist_.empty())
         currentIndex_ = 0;
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+}
+
+void WinampAudioEngine::restoreSavedPlaylistBatch (const std::vector<TrackEntry>& entries, int savedCurrentIndex)
+{
+    stop();
+    transportSource_.setSource (nullptr);
+    readerSource_.reset();
+    radioSource_.stopStream();
+    activeIsStream_ = false;
+    if (muxSource_ != nullptr)
+        muxSource_->setUseRadio (false);
+
+    playlist_.clear();
+    shuffleOrder_.clear();
+    shuffleCursor_ = -1;
+    currentIndex_ = -1;
+
+    playlist_.reserve (entries.size());
+    for (const auto& entry : entries)
+    {
+        if (entry.isStream())
+        {
+            if (isHttpStreamUrl (entry.streamUrl))
+                playlist_.push_back (entry);
+        }
+        else if (entry.file != juce::File())
+        {
+            if (entry.displayTitle.isNotEmpty())
+            {
+                playlist_.push_back (entry);
+            }
+            else
+            {
+                TrackEntry copy = entry;
+                copy.displayTitle = copy.file.getFileNameWithoutExtension().replaceCharacter ('_', ' ');
+                playlist_.push_back (std::move (copy));
+            }
+        }
+    }
+
+    if (! playlist_.empty())
+        currentIndex_ = juce::jlimit (0, (int) playlist_.size() - 1, savedCurrentIndex);
     rebuildShuffleOrder (currentIndex_);
     notifyChanged();
 }
@@ -2395,6 +2649,8 @@ bool WinampAudioEngine::loadTrackAtIndex (int index)
         }
     }
 
+    if (! readAheadThread_.isThreadRunning())
+        readAheadThread_.startThread (juce::Thread::Priority::normal);
     readerSource_ = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
     transportSource_.setSource (readerSource_.get(), 32768, &readAheadThread_, reader->sampleRate, reader->numChannels);
     currentIndex_ = index;

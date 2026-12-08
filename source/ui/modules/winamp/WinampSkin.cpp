@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WinampSkin.h"
+#include "source/ui/WinWicImageLoader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -339,61 +340,7 @@ namespace
 
     juce::Image decodeWinampWithWicToSoftwareArgb (const uint8_t* bytes, size_t sizeBytes)
     {
-        if (bytes == nullptr || sizeBytes < 8 || sizeBytes > 64u * 1024u * 1024u)
-            return {};
-
-        const HRESULT coHr = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = SUCCEEDED (coHr);
-        struct CoGuard { bool active; ~CoGuard() { if (active) ::CoUninitialize(); } } coGuard { needUninit };
-
-        WinampComPtr<IWICImagingFactory> factory;
-        if (FAILED (::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS (factory.put()))) || ! factory)
-            return {};
-
-        WinampComPtr<IWICStream> stream;
-        if (FAILED (factory->CreateStream (stream.put())) || ! stream)
-            return {};
-
-        if (FAILED (stream->InitializeFromMemory (const_cast<BYTE*> (reinterpret_cast<const BYTE*> (bytes)),
-                                                  (DWORD) sizeBytes)))
-            return {};
-
-        WinampComPtr<IWICBitmapDecoder> decoder;
-        if (FAILED (factory->CreateDecoderFromStream (stream.ptr, nullptr,
-                                                      WICDecodeMetadataCacheOnDemand,
-                                                      decoder.put())) || ! decoder)
-            return {};
-
-        WinampComPtr<IWICBitmapFrameDecode> frame;
-        if (FAILED (decoder->GetFrame (0, frame.put())) || ! frame)
-            return {};
-
-        UINT w = 0, h = 0;
-        if (FAILED (frame->GetSize (&w, &h)) || w == 0 || h == 0 || w > 16384 || h > 16384
-            || (uint64_t) w * (uint64_t) h > 32ull * 1024ull * 1024ull)
-            return {};
-
-        WinampComPtr<IWICFormatConverter> converter;
-        if (FAILED (factory->CreateFormatConverter (converter.put())) || ! converter)
-            return {};
-
-        if (FAILED (converter->Initialize (frame.ptr,
-                                           GUID_WICPixelFormat32bppPBGRA,
-                                           WICBitmapDitherTypeNone,
-                                           nullptr, 0.0,
-                                           WICBitmapPaletteTypeMedianCut)))
-            return {};
-
-        juce::Image out (juce::Image::ARGB, (int) w, (int) h, true, juce::SoftwareImageType());
-        juce::Image::BitmapData bd (out, juce::Image::BitmapData::writeOnly);
-        if (bd.lineStride <= 0 || bd.pixelStride != 4)
-            return {};
-        const UINT stride  = (UINT) bd.lineStride;
-        const UINT bufSize = stride * h;
-        if (FAILED (converter->CopyPixels (nullptr, stride, bufSize, bd.data)))
-            return {};
-        return out;
+        return y2k::winwic::decodeMemoryToSoftwareArgb (bytes, sizeBytes, 16384);
     }
    #endif
 
@@ -1688,7 +1635,199 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
         skin->pleditColors.selectedBg = kTitleAct;
     }
 
+    skin->precomputeDerivedFields();
     return skin;
+}
+
+void WinampSkin::precomputeDerivedFields()
+{
+    auto rgbL1 = [] (juce::Colour a, juce::Colour b) noexcept -> int
+    {
+        return std::abs ((int) a.getRed()   - (int) b.getRed())
+             + std::abs ((int) a.getGreen() - (int) b.getGreen())
+             + std::abs ((int) a.getBlue()  - (int) b.getBlue());
+    };
+
+    // 1) Precompute EQ graph spline 19-row color LUT (eliminates 2,147 getPixelAt() calls/frame!)
+    eqSplineColorOff = visColors[1].brighter (0.4f);
+    bool eqStripHasContrast = false;
+    if (eqmainBmp.isValid() && eqmainBmp.getWidth() >= 116 && eqmainBmp.getHeight() >= 313)
+    {
+        const auto bg = eqmainBmp.getPixelAt (56, 303);
+        for (int r = 0; r < 19; ++r)
+        {
+            const auto c = eqmainBmp.getPixelAt (115, 294 + r);
+            if (c.getAlpha() > 128 && rgbL1 (c, bg) > 24)
+            {
+                eqStripHasContrast = true;
+                break;
+            }
+        }
+    }
+    for (int row = 0; row < 19; ++row)
+    {
+        bool resolved = false;
+        if (eqStripHasContrast)
+        {
+            const auto px = eqmainBmp.getPixelAt (115, 294 + row);
+            if (px.getAlpha() > 128)
+            {
+                eqSplineColorsOn[(size_t) row] = px;
+                resolved = true;
+            }
+        }
+        if (! resolved)
+        {
+            const int visIdx = juce::jlimit (2, 17, 2 + (row * 15) / 18);
+            eqSplineColorsOn[(size_t) row] = visColors[(size_t) visIdx];
+        }
+    }
+
+    // 2) Precompute CJK fallback text foreground color from text.bmp
+    textBmpFgColour = juce::Colour (0xFF4CFF88);
+    if (textBmp.isValid())
+    {
+        float bestLum = 0.15f;
+        const int w = juce::jmin (textBmp.getWidth(), 80);
+        const int h = juce::jmin (textBmp.getHeight(), 12);
+        for (int y = 0; y < h; ++y)
+        {
+            for (int x = 0; x < w; ++x)
+            {
+                const auto c = textBmp.getPixelAt (x, y);
+                const float lum = c.getPerceivedBrightness();
+                if (lum > bestLum)
+                {
+                    bestLum = lum;
+                    textBmpFgColour = c;
+                }
+            }
+        }
+    }
+
+    // 3) Precompute baked time-colon flags
+    auto checkBakedColon = [&rgbL1] (const juce::Image& sheet, int bgX, int bgY, int cx, int y1, int y2) noexcept -> bool
+    {
+        if (! sheet.isValid())
+            return false;
+        const auto b = sheet.getBounds();
+        if (! b.contains (bgX, bgY) || ! b.contains (cx, y1) || ! b.contains (cx, y2))
+            return false;
+        const auto bg = sheet.getPixelAt (bgX, bgY);
+        return rgbL1 (sheet.getPixelAt (cx, y1), bg) > 30
+            || rgbL1 (sheet.getPixelAt (cx, y2), bg) > 30;
+    };
+    hasBakedMainShadeColon = checkBakedColon (titlebarBmp, 27 + 135, 29 + 6, 27 + 144, 29 + 6, 29 + 8);
+    hasBakedPlTimeColon    = checkBakedColon (pleditBmp,  126 + 74, 72 + 25, 126 + 83, 72 + 24, 72 + 27);
+
+    // 4) Precompute distinct playpaus.bmp work-LED flags
+    auto checkDistinctRect = [&rgbL1] (const juce::Image& img, juce::Rectangle<int> region) noexcept -> bool
+    {
+        if (! img.isValid())
+            return false;
+        const auto r = region.getIntersection (img.getBounds());
+        if (r.isEmpty())
+            return false;
+        const auto first = img.getPixelAt (r.getX(), r.getY());
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+            for (int x = r.getX(); x < r.getRight(); ++x)
+                if (rgbL1 (img.getPixelAt (x, y), first) > 12)
+                    return true;
+        return false;
+    };
+    hasDistinctWorkLedGreen = checkDistinctRect (playpausBmp, { 36, 0, 3, 9 });
+    hasDistinctWorkLedRed   = checkDistinctRect (playpausBmp, { 39, 0, 3, 9 });
+
+    // 5) Pre-bake 76x16 mini visualizer dot-grid backdrop (replaces 305 fillRect calls/frame with 1 blit!)
+    visBgDotImg = juce::Image (juce::Image::ARGB, 76, 16, true, juce::SoftwareImageType());
+    {
+        juce::Graphics vg (visBgDotImg);
+        vg.fillAll (visColors[0]);
+        vg.setColour (visColors[1]);
+        for (int y = 1; y < 16; y += 2)
+            for (int x = 1; x < 76; x += 2)
+                vg.fillRect (x, y, 1, 1);
+    }
+}
+
+juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
+{
+    if (! wszFile.existsAsFile())
+        return {};
+    juce::MemoryBlock mb;
+    if (! wszFile.loadFileAsData (mb) || mb.getSize() < 22)
+        return {};
+
+    auto extractFromZipBytes = [] (auto&& self, const void* bytes, size_t sz, int depth) -> juce::Image
+    {
+        if (bytes == nullptr || sz < 22 || depth > 1)
+            return {};
+        juce::MemoryInputStream memStream (bytes, sz, false);
+        juce::ZipFile zip (&memStream, false);
+        const int n = zip.getNumEntries();
+        if (n <= 0)
+            return {};
+
+        auto findByBase = [&zip, n] (const juce::String& targetLower) -> int
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (const auto* e = zip.getEntry (i))
+                {
+                    auto name = e->filename.replaceCharacter ('\\', '/');
+                    if (name.endsWithChar ('/'))
+                        continue;
+                    const int slash = name.lastIndexOfChar ('/');
+                    const auto base = (slash >= 0 ? name.substring (slash + 1) : name).toLowerCase();
+                    if (base == targetLower)
+                        return i;
+                }
+            }
+            return -1;
+        };
+
+        for (const char* cand : { "main.bmp", "main.png" })
+        {
+            const int idx = findByBase (cand);
+            if (idx >= 0)
+            {
+                if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (idx)))
+                {
+                    juce::MemoryBlock imgMb;
+                    s->readIntoMemoryBlock (imgMb);
+                    if (imgMb.getSize() > 8)
+                    {
+                        auto img = decodeSkinImageData (imgMb.getData(), imgMb.getSize());
+                        if (img.isValid())
+                            return img;
+                    }
+                }
+            }
+        }
+
+        if (depth == 0)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (const auto* e = zip.getEntry (i))
+                {
+                    const auto lower = e->filename.toLowerCase();
+                    if (! lower.endsWith (".wsz"))
+                        continue;
+                    if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (i)))
+                    {
+                        juce::MemoryBlock nested;
+                        s->readIntoMemoryBlock (nested);
+                        if (nested.getSize() >= 22 && nested.getSize() <= 32u * 1024u * 1024u)
+                            return self (self, nested.getData(), nested.getSize(), 1);
+                    }
+                }
+            }
+        }
+        return {};
+    };
+
+    return extractFromZipBytes (extractFromZipBytes, mb.getData(), mb.getSize(), 0);
 }
 
 // ============================================================================
@@ -1869,6 +2008,7 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         skin->hasEqShadeRegion    = ! skin->eqShadeRegionPath.isEmpty();
     }
 
+    skin->precomputeDerivedFields();
     return skin;
 }
 

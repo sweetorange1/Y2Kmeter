@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WinampSkinMuseum.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "source/ui/modules/winamp/WinampSkin.h"
 #include "source/ui/modules/winamp/WmpSkin.h"
 #include "source/steam/Y2KSteam.h"
@@ -516,7 +517,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.6.0\r\n")
+                                  "User-Agent: Y2Kmeter/3.6.1\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -592,7 +593,7 @@ namespace
         juce::URL url (encodeUrlSpaces (urlStr));
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.0\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.1\r\n")
                .withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (6);
 
@@ -699,67 +700,12 @@ namespace
         explicit operator bool() const noexcept { return ptr != nullptr; }
     };
 
-    // Pure-CPU Windows WIC decoder -> SoftwareImageType ARGB (avoids JUCE 8 Direct2D ~226ms/PNG stall)
+    // Pure-CPU Windows WIC decoder -> SoftwareImageType ARGB (thread-local factory, zero D2D/CoUninit on UI)
     juce::Image decodeThumbWithWicToSoftwareArgb (const uint8_t* bytes, size_t sizeBytes)
     {
         if (bytes == nullptr || sizeBytes < 8 || sizeBytes > 16u * 1024u * 1024u)
             return {};
-
-        const HRESULT coHr = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
-        const bool needUninit = SUCCEEDED (coHr);
-        struct CoGuard
-        {
-            bool active;
-            ~CoGuard() { if (active) ::CoUninitialize(); }
-        } coGuard { needUninit };
-
-        ScopedThumbComPtr<IWICImagingFactory> factory;
-        if (FAILED (::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS (factory.put()))) || ! factory)
-            return {};
-
-        ScopedThumbComPtr<IWICStream> stream;
-        if (FAILED (factory->CreateStream (stream.put())) || ! stream)
-            return {};
-
-        if (FAILED (stream->InitializeFromMemory (const_cast<BYTE*> (reinterpret_cast<const BYTE*> (bytes)),
-                                                  (DWORD) sizeBytes)))
-            return {};
-
-        ScopedThumbComPtr<IWICBitmapDecoder> decoder;
-        if (FAILED (factory->CreateDecoderFromStream (stream.ptr, nullptr,
-                                                      WICDecodeMetadataCacheOnDemand,
-                                                      decoder.put())) || ! decoder)
-            return {};
-
-        ScopedThumbComPtr<IWICBitmapFrameDecode> frame;
-        if (FAILED (decoder->GetFrame (0, frame.put())) || ! frame)
-            return {};
-
-        UINT w = 0, h = 0;
-        if (FAILED (frame->GetSize (&w, &h)) || w == 0 || h == 0 || w > 4096 || h > 4096)
-            return {};
-
-        ScopedThumbComPtr<IWICFormatConverter> converter;
-        if (FAILED (factory->CreateFormatConverter (converter.put())) || ! converter)
-            return {};
-
-        if (FAILED (converter->Initialize (frame.ptr,
-                                           GUID_WICPixelFormat32bppPBGRA,
-                                           WICBitmapDitherTypeNone,
-                                           nullptr, 0.0,
-                                           WICBitmapPaletteTypeMedianCut)))
-            return {};
-
-        juce::Image out (juce::Image::ARGB, (int) w, (int) h, true, juce::SoftwareImageType());
-        juce::Image::BitmapData bd (out, juce::Image::BitmapData::writeOnly);
-        if (bd.lineStride <= 0 || bd.pixelStride != 4)
-            return {};
-        const UINT stride  = (UINT) bd.lineStride;
-        const UINT bufSize = stride * h;
-        if (FAILED (converter->CopyPixels (nullptr, stride, bufSize, bd.data)))
-            return {};
-        return out;
+        return y2k::winwic::decodeMemoryToSoftwareArgb (bytes, sizeBytes, 4096);
     }
    #endif
 
@@ -843,7 +789,7 @@ namespace
         if (urlStr.isEmpty() || (isCancelled && isCancelled()))
             return false;
 
-        juce::String headers = "User-Agent: Y2Kmeter/3.6.0\r\nAccept-Encoding: identity\r\n";
+        juce::String headers = "User-Agent: Y2Kmeter/3.6.1\r\nAccept-Encoding: identity\r\n";
         if (rangeHeader.isNotEmpty())
             headers << "Range: " << rangeHeader << "\r\n";
 
@@ -1260,7 +1206,7 @@ namespace
                 partFile.deleteFile();
             }
 
-            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.0\r\nAccept-Encoding: identity\r\n";
+            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.1\r\nAccept-Encoding: identity\r\n";
             if (tryingResume)
                 extraHeaders << "Range: bytes=" << juce::String (bytesWritten) << "-\r\n";
 
@@ -3076,14 +3022,17 @@ std::vector<MuseumSkinInfo> WinampSkinMuseumClient::listLocalCachedSkins()
     juce::Array<juce::File> files;
     dir.findChildFiles (files, juce::File::findFiles, false, "*.wsz;*.zip;*.wmz");
 
-    std::sort (files.begin(), files.end(),
-               [] (const juce::File& a, const juce::File& b)
-               {
-                   return a.getLastModificationTime() > b.getLastModificationTime();
-               });
-
+    // Pre-fetch mtimes once instead of repeated stat() syscalls inside std::sort comparator
+    std::vector<std::pair<juce::int64, juce::File>> datedFiles;
+    datedFiles.reserve ((size_t) files.size());
     for (const auto& f : files)
+        datedFiles.emplace_back (f.getLastModificationTime().toMilliseconds(), f);
+    std::sort (datedFiles.begin(), datedFiles.end(),
+               [] (const auto& a, const auto& b) { return a.first > b.first; });
+
+    for (const auto& entry : datedFiles)
     {
+        const auto& f = entry.second;
         // Deduplicate if the user previously dragged an exact copy of a Supporter DLC skin into cache
         auto bareName = f.getFileName();
         const int sep = bareName.indexOf ("__");
@@ -3133,10 +3082,10 @@ WinampSkinMuseumClient::~WinampSkinMuseumClient()
         watchdog_->stop();
     activeStreams_->cancelAll();
     downloadStreams_->cancelAll();
-    pool_.removeAllJobs (true, 1500);
-    thumbPool_.removeAllJobs (true, 1000);
-    downloadPool_.removeAllJobs (true, 1500);
-    cancelPool_.removeAllJobs (true, 500);
+    pool_.removeAllJobs (true, 400);
+    thumbPool_.removeAllJobs (true, 300);
+    downloadPool_.removeAllJobs (true, 400);
+    cancelPool_.removeAllJobs (true, 200);
 }
 
 void WinampSkinMuseumClient::cancelPendingJobs()
@@ -5140,9 +5089,14 @@ void WinampSkinMuseumClient::fetchThumbnailAsync (const MuseumSkinInfo& info,
                                                       savePngToCache (img);
                                                   }
                                               }
-                                              else if (auto skin = WinampSkin::loadFromFile (info.localFile))
+                                              else
                                               {
-                                                  img = skin->mainBmp;
+                                                  auto rawMain = WinampSkin::extractMainBitmapOnly (info.localFile);
+                                                  if (rawMain.isValid())
+                                                  {
+                                                      img = scaleThumbnailSoftware (rawMain, 240, 160);
+                                                      savePngToCache (img);
+                                                  }
                                               }
                                           }
 

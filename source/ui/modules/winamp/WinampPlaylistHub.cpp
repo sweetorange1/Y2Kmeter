@@ -427,7 +427,10 @@ namespace
             const auto font = makeHubFont (12.0f);
             g.setFont (font);
 
-            for (int i = 0; i < (int) rows_.size(); ++i)
+            const auto clip = g.getClipBounds();
+            const int firstRow = juce::jmax (0, clip.getY() / kRowH);
+            const int lastRow  = juce::jmin ((int) rows_.size(), (clip.getBottom() + kRowH - 1) / kRowH);
+            for (int i = firstRow; i < lastRow; ++i)
             {
                 const auto& r = rows_[(size_t) i];
                 const juce::Rectangle<int> rect (0, i * kRowH, getWidth(), kRowH);
@@ -587,7 +590,10 @@ namespace
             }
 
             const auto font = makeHubFont (12.0f);
-            for (int i = 0; i < (int) rows_.size(); ++i)
+            const auto clip = g.getClipBounds();
+            const int firstRow = juce::jmax (0, clip.getY() / kRowH);
+            const int lastRow  = juce::jmin ((int) rows_.size(), (clip.getBottom() + kRowH - 1) / kRowH);
+            for (int i = firstRow; i < lastRow; ++i)
             {
                 const auto& r = rows_[(size_t) i];
                 const juce::Rectangle<int> rowRect (0, i * kRowH, getWidth(), kRowH);
@@ -816,7 +822,10 @@ namespace
 
             const auto accentInk = PinkXP::Craft::readableAccentOn (PinkXP::sel, bg, 3.0f);
 
-            for (int i = 0; i < (int) stations_.size(); ++i)
+            const auto clip = g.getClipBounds();
+            const int firstRow = juce::jmax (0, clip.getY() / kRowH);
+            const int lastRow  = juce::jmin ((int) stations_.size(), (clip.getBottom() + kRowH - 1) / kRowH);
+            for (int i = firstRow; i < lastRow; ++i)
             {
                 const auto& st = stations_[(size_t) i];
                 const juce::Rectangle<int> rr (0, i * kRowH, getWidth(), kRowH);
@@ -1404,10 +1413,13 @@ public:
 
         applyThemeStyling();
         syncTransportVisualState();
-        rebuildSidebar();
-        rebuildTrackList();
         showCuratedRadio();
         selectTab (juce::jlimit (0, 1, initialTabIndex));
+        if (activeTab_ != 0)
+        {
+            rebuildSidebar();
+            rebuildTrackList();
+        }
         if (activeTab_ == 0)
             setStatus (y2k::trf ("Ready - {0} track(s) in Live Queue.", juce::String (engine_.getTrackCount())));
 
@@ -2284,7 +2296,7 @@ private:
                 row.sourceIndex = i;
                 row.title       = tr.displayTitle;
                 row.isStream    = tr.isStream();
-                row.isMissing   = (! tr.isStream() && tr.file != juce::File() && ! tr.file.existsAsFile());
+                row.isMissing   = (! tr.isStream() && tr.file != juce::File() && ! checkFileExistsCached (tr.file));
                 row.isPlaying   = (i == curIdx && playing);
                 row.durationSec = tr.durationSec;
                 rows.push_back (std::move (row));
@@ -2310,7 +2322,7 @@ private:
                 row.sourceIndex = i;
                 row.title       = title;
                 row.isStream    = it.isStream;
-                row.isMissing   = (! it.isStream && ! juce::File (it.target).existsAsFile());
+                row.isMissing   = (! it.isStream && ! checkFileExistsCached (juce::File (it.target)));
                 row.isPlaying   = false;
                 row.durationSec = it.durationSec;
                 rows.push_back (std::move (row));
@@ -2740,10 +2752,30 @@ private:
         if (noticeNow != lastRadioErrorVisible_)
             resized();
 
-        // Continuously refresh live radio download speed (KB/s) & buffer cache bar
+        // Narrow 4Hz repaint to ONLY the dynamic telemetry/now-playing strips (never full-window repaint!)
         if (engine_.isCurrentTrackStream() || activeTab_ == 1 || engine_.getPlayState() == PlayState::playing)
-            repaint();
+        {
+            if (! nowPlayingChipRect_.isEmpty())
+                repaint (nowPlayingChipRect_);
+            if (activeTab_ == 1 && ! radioTelemetryRect_.isEmpty())
+                repaint (radioTelemetryRect_);
+        }
     }
+
+    bool checkFileExistsCached (const juce::File& f) const
+    {
+        const auto key = f.getFullPathName().toStdString();
+        auto it = fileExistsCache_.find (key);
+        if (it != fileExistsCache_.end())
+            return it->second;
+        if (fileExistsCache_.size() >= 2048u)
+            fileExistsCache_.clear();
+        const bool ok = f.existsAsFile();
+        fileExistsCache_.emplace (key, ok);
+        return ok;
+    }
+
+    mutable std::unordered_map<std::string, bool> fileExistsCache_;
 
     // ---- Members ----
     WinampPlaylistHubWindow& owner_;

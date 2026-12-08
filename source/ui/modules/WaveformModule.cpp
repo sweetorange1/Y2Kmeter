@@ -856,96 +856,148 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
 
 namespace
 {
-    // 按 appearanceGeneration 缓存 Waveform 音高/响度色表，避免逐列调用 OKLCH/WCAG 超越函数。
+    // 按 (appearanceGeneration, colorMap) 缓存 Waveform 音高/响度色表，
+    // 让 Theme / Dual Accent / 全部演播室色谱均为 O(1) 查表，彻底消除逐列 OKLCH/WCAG/pow 开销。
     struct WaveformColorLuts
     {
         static constexpr int kPitchSteps = 33;
         static constexpr int kConfSteps  = 9;
         static constexpr int kLoudSteps  = 129;
 
-        juce::uint32 gen        = 0;
-        bool         darkCanvas = true;
-        juce::Colour pitchLut[kPitchSteps][kConfSteps];
-        juce::Colour loudLut[kLoudSteps];
+        juce::uint32            gen        = 0;
+        y2k::palette::PaletteId colorMap   = y2k::palette::PaletteId::theme;
+        bool                    darkCanvas = true;
+        juce::Colour            pitchLut[kPitchSteps][kConfSteps];
+        juce::Colour            loudLut[kLoudSteps];
 
-        void ensureBuilt() noexcept
+        void ensureBuilt (y2k::palette::PaletteId map) noexcept
         {
             const auto curGen = PinkXP::getAppearanceGeneration();
-            if (gen == curGen && gen != 0)
+            if (gen == curGen && gen != 0 && colorMap == map)
                 return;
 
             gen        = curGen;
-            darkCanvas = (PinkXP::content.getPerceivedBrightness() < 0.50f);
+            colorMap   = map;
+            darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
 
-            const bool dualAccent = PinkXP::Craft::hasDistinctAccent2();
-            const auto secCol     = dualAccent
-                                        ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.1f)
-                                        : PinkXP::accent2;
-            const auto neutral    = PinkXP::sampleChartRamp (darkCanvas ? 0.58f : 0.42f);
-
-            for (int it = 0; it < kPitchSteps; ++it)
+            if (map == y2k::palette::PaletteId::theme)
             {
-                const float t     = (float) it / (float) (kPitchSteps - 1);
-                const float rampT = darkCanvas ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
-                juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
+                const bool dualAccent = PinkXP::Craft::hasDistinctAccent2();
+                const auto secCol     = dualAccent
+                                            ? PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::accent2, darkCanvas ? 2.8f : 2.1f)
+                                            : PinkXP::accent2;
+                const auto neutral    = PinkXP::sampleChartRamp (darkCanvas ? 0.58f : 0.42f);
 
-                if (dualAccent && t > 0.50f)
+                for (int it = 0; it < kPitchSteps; ++it)
                 {
-                    const float u  = juce::jlimit (0.0f, 1.0f, (t - 0.50f) / 0.50f);
-                    const float sm = u * u * (3.0f - 2.0f * u);
-                    rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
+                    const float t     = (float) it / (float) (kPitchSteps - 1);
+                    const float rampT = darkCanvas ? (0.42f + 0.58f * t) : (0.16f + 0.56f * t);
+                    juce::Colour rampCol = PinkXP::sampleChartRamp (rampT);
+
+                    if (dualAccent && t > 0.50f)
+                    {
+                        const float u  = juce::jlimit (0.0f, 1.0f, (t - 0.50f) / 0.50f);
+                        const float sm = u * u * (3.0f - 2.0f * u);
+                        rampCol = PinkXP::Craft::interpolateVivid (rampCol, secCol, sm * 0.90f);
+                    }
+
+                    for (int iw = 0; iw < kConfSteps; ++iw)
+                    {
+                        const float w = (float) iw / (float) (kConfSteps - 1);
+                        pitchLut[it][iw] = PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
+                    }
                 }
 
-                for (int iw = 0; iw < kConfSteps; ++iw)
+                const auto hiMain       = PinkXP::sampleChartRamp (0.76f);
+                const auto peakTipLight = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
+                const auto peakTipDark  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
+
+                for (int i = 0; i < kLoudSteps; ++i)
                 {
-                    const float w = (float) iw / (float) (kConfSteps - 1);
-                    pitchLut[it][iw] = PinkXP::Craft::interpolateVivid (neutral, rampCol, 0.45f + 0.55f * w);
+                    const float t = (float) i / (float) (kLoudSteps - 1);
+                    const float s = std::pow (t, 0.75f);
+
+                    if (! darkCanvas)
+                    {
+                        if (s >= 0.84f)
+                        {
+                            const float u  = juce::jlimit (0.0f, 1.0f, (s - 0.84f) / 0.16f);
+                            const float sm = u * u * (3.0f - 2.0f * u);
+                            loudLut[i] = PinkXP::Craft::interpolateVivid (hiMain, peakTipLight, sm);
+                        }
+                        else
+                        {
+                            loudLut[i] = PinkXP::sampleChartRamp (0.14f + 0.62f * (s / 0.84f));
+                        }
+                    }
+                    else
+                    {
+                        if (s >= 0.88f)
+                        {
+                            const float u = juce::jlimit (0.0f, 1.0f, (s - 0.88f) / 0.12f);
+                            loudLut[i] = PinkXP::Craft::interpolateVivid (PinkXP::chartRamp[7], peakTipDark, u);
+                        }
+                        else
+                        {
+                            loudLut[i] = PinkXP::sampleChartRamp (s / 0.88f);
+                        }
+                    }
                 }
             }
-
-            const auto hiMain       = PinkXP::sampleChartRamp (0.76f);
-            const auto peakTipLight = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.1f);
-            const auto peakTipDark  = PinkXP::Craft::secondaryAccentOn (PinkXP::content, PinkXP::sel, 2.8f);
-
-            for (int i = 0; i < kLoudSteps; ++i)
+            else if (map == y2k::palette::PaletteId::dualAccent)
             {
-                const float t = (float) i / (float) (kLoudSteps - 1);
-                const float s = std::pow (t, 0.75f);
-
-                if (! darkCanvas)
+                const auto neutral = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.6f : 2.2f);
+                for (int it = 0; it < kPitchSteps; ++it)
                 {
-                    if (s >= 0.84f)
+                    const float t = (float) it / (float) (kPitchSteps - 1);
+                    const auto pole = y2k::palette::sampleDualPole (t, PinkXP::content, true, darkCanvas ? 2.8f : 2.3f);
+                    for (int iw = 0; iw < kConfSteps; ++iw)
                     {
-                        const float u  = juce::jlimit (0.0f, 1.0f, (s - 0.84f) / 0.16f);
-                        const float sm = u * u * (3.0f - 2.0f * u);
-                        loudLut[i] = PinkXP::Craft::interpolateVivid (hiMain, peakTipLight, sm);
-                    }
-                    else
-                    {
-                        loudLut[i] = PinkXP::sampleChartRamp (0.14f + 0.62f * (s / 0.84f));
+                        const float w = (float) iw / (float) (kConfSteps - 1);
+                        pitchLut[it][iw] = PinkXP::Craft::interpolateVivid (neutral, pole, 0.40f + 0.60f * w);
                     }
                 }
-                else
+                for (int i = 0; i < kLoudSteps; ++i)
                 {
-                    if (s >= 0.88f)
+                    const float t = (float) i / (float) (kLoudSteps - 1);
+                    const float s = std::pow (t, 0.75f);
+                    loudLut[i] = y2k::palette::samplePalette (y2k::palette::PaletteId::dualAccent, 0.14f + 0.86f * s, ! darkCanvas);
+                }
+            }
+            else
+            {
+                const auto neutral = y2k::palette::samplePalette (map, 0.56f, ! darkCanvas);
+                for (int it = 0; it < kPitchSteps; ++it)
+                {
+                    const float t = (float) it / (float) (kPitchSteps - 1);
+                    const auto palCol = y2k::palette::samplePalette (map, 0.22f + 0.76f * t, ! darkCanvas);
+                    for (int iw = 0; iw < kConfSteps; ++iw)
                     {
-                        const float u = juce::jlimit (0.0f, 1.0f, (s - 0.88f) / 0.12f);
-                        loudLut[i] = PinkXP::Craft::interpolateVivid (PinkXP::chartRamp[7], peakTipDark, u);
+                        const float w = (float) iw / (float) (kConfSteps - 1);
+                        pitchLut[it][iw] = PinkXP::interpolateOkLab (neutral, palCol, 0.40f + 0.60f * w);
                     }
-                    else
-                    {
-                        loudLut[i] = PinkXP::sampleChartRamp (s / 0.88f);
-                    }
+                }
+                for (int i = 0; i < kLoudSteps; ++i)
+                {
+                    const float t = (float) i / (float) (kLoudSteps - 1);
+                    const float s = std::pow (t, 0.75f);
+                    loudLut[i] = y2k::palette::samplePalette (map, 0.18f + 0.82f * s, ! darkCanvas);
                 }
             }
         }
     };
 
-    WaveformColorLuts& waveformColorLuts() noexcept
+    WaveformColorLuts& waveformColorLuts (y2k::palette::PaletteId map) noexcept
     {
-        thread_local WaveformColorLuts luts;
-        luts.ensureBuilt();
-        return luts;
+        thread_local WaveformColorLuts slots[2];
+        thread_local int nextSlot = 0;
+        const auto curGen = PinkXP::getAppearanceGeneration();
+        for (auto& s : slots)
+            if (s.gen == curGen && s.gen != 0 && s.colorMap == map)
+                return s;
+        auto& dst = slots[nextSlot++ & 1];
+        dst.ensureBuilt (map);
+        return dst;
     }
 }
 
@@ -960,31 +1012,19 @@ juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidenc
     const float w = juce::jlimit (0.0f, 1.0f, (confidence - 0.05f) / 0.40f);
     juce::Colour c;
 
-    if (colorMap == y2k::palette::PaletteId::theme)
-    {
-        const auto& luts = waveformColorLuts();
-        const int it = juce::jlimit (0, WaveformColorLuts::kPitchSteps - 1,
-                                     juce::roundToInt (t * (float) (WaveformColorLuts::kPitchSteps - 1)));
-        const int iw = juce::jlimit (0, WaveformColorLuts::kConfSteps - 1,
-                                     juce::roundToInt (w * (float) (WaveformColorLuts::kConfSteps - 1)));
-        c = luts.pitchLut[it][iw];
-    }
-    else if (colorMap == y2k::palette::PaletteId::dualAccent)
-    {
-        const auto pole = y2k::palette::sampleDualPole (t, PinkXP::content, true, darkCanvas ? 2.8f : 2.3f);
-        const auto neutral = y2k::palette::meterPrimaryOn (PinkXP::content, darkCanvas ? 2.6f : 2.2f);
-        c = PinkXP::Craft::interpolateVivid (neutral, pole, 0.40f + 0.60f * w);
-    }
-    else if (colorMap == y2k::palette::PaletteId::rainbow)
+    if (colorMap == y2k::palette::PaletteId::rainbow)
     {
         // Chromatic 12-semitone pitch-class colour (C..B)
         c = y2k::palette::samplePitchChromatic (noteNumber, darkCanvas, confidence);
     }
     else
     {
-        const auto palCol  = y2k::palette::samplePalette (colorMap, 0.22f + 0.76f * t, ! darkCanvas);
-        const auto neutral = y2k::palette::samplePalette (colorMap, 0.56f, ! darkCanvas);
-        c = PinkXP::interpolateOkLab (neutral, palCol, 0.40f + 0.60f * w);
+        const auto& luts = waveformColorLuts (colorMap);
+        const int it = juce::jlimit (0, WaveformColorLuts::kPitchSteps - 1,
+                                     juce::roundToInt (t * (float) (WaveformColorLuts::kPitchSteps - 1)));
+        const int iw = juce::jlimit (0, WaveformColorLuts::kConfSteps - 1,
+                                     juce::roundToInt (w * (float) (WaveformColorLuts::kConfSteps - 1)));
+        c = luts.pitchLut[it][iw];
     }
 
     // 电平微调 + 明度护栏（暗底保亮不发黑；浅底保留柔美清透高净度，绝不强行压暗成泥巴色）
@@ -1009,20 +1049,10 @@ juce::Colour WaveformModule::mapPitchToColour (float noteNumber, float confidenc
 juce::Colour WaveformModule::mapLoudnessToColour (float db) const
 {
     const float t = juce::jlimit (0.0f, 1.0f, (db - kLoudFloorDb) / -kLoudFloorDb);
-    if (colorMap == y2k::palette::PaletteId::theme)
-    {
-        const auto& luts = waveformColorLuts();
-        const int idx = juce::jlimit (0, WaveformColorLuts::kLoudSteps - 1,
-                                      juce::roundToInt (t * (float) (WaveformColorLuts::kLoudSteps - 1)));
-        return luts.loudLut[idx];
-    }
-
-    const bool darkCanvas = y2k::palette::isDarkSurface (PinkXP::content);
-    const float s = std::pow (t, 0.75f);
-    if (colorMap == y2k::palette::PaletteId::dualAccent)
-        return y2k::palette::samplePalette (y2k::palette::PaletteId::dualAccent, 0.14f + 0.86f * s, ! darkCanvas);
-
-    return y2k::palette::samplePalette (colorMap, 0.18f + 0.82f * s, ! darkCanvas);
+    const auto& luts = waveformColorLuts (colorMap);
+    const int idx = juce::jlimit (0, WaveformColorLuts::kLoudSteps - 1,
+                                  juce::roundToInt (t * (float) (WaveformColorLuts::kLoudSteps - 1)));
+    return luts.loudLut[idx];
 }
 
 // 齿音模式：没有齿音的列压成"低存在感灰"，有齿音的列用红色（强度 → 亮度 / 不透明度）

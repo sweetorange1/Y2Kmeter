@@ -1,6 +1,7 @@
 #include "source/analysis/AnalyserHub.h"
-#include <cmath>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 #include "source/perf/PerformanceCounterSystem.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
@@ -391,10 +392,20 @@ public:
         if (initialised)
             return true;
 
-        const auto err = deviceManager.initialise (0, 2, nullptr, true);
-        if (err.isNotEmpty())
+        // Avoid repeated 100-400ms synchronous AudioDeviceManager::initialise() stalls
+        // during glissando mouse drags if no output device is available.
+        const auto nowMs = juce::Time::getMillisecondCounter();
+        if (lastFailMs != 0 && (nowMs - lastFailMs) < 5000u)
             return false;
 
+        const auto err = deviceManager.initialise (0, 2, nullptr, true);
+        if (err.isNotEmpty())
+        {
+            lastFailMs = nowMs;
+            return false;
+        }
+
+        lastFailMs = 0;
         deviceManager.addAudioCallback (this);
         initialised = true;
         return true;
@@ -442,6 +453,7 @@ private:
     juce::AudioDeviceManager    deviceManager;
     double                      currentSampleRate = 48000.0;
     bool                        initialised       = false;
+    juce::uint32                lastFailMs        = 0;
 };
 
 // ==========================================================
@@ -1120,11 +1132,72 @@ void AnalyserHub::getSpectrumMagnitudesBlended (juce::Array<float>& dest,
 
     auto* outData = dest.getRawDataPointer();
 
-    auto peakInRange = [] (const float* buf, int bufN, int binLo, int binHi) noexcept
+    // Cached frequency-to-bin plan shared across Blended / BlendedLR / BlendedSide (TLS 4-slot LRU)
+    struct SpecBinPlan
     {
-        binLo = juce::jlimit (0, bufN - 1, binLo);
-        binHi = juce::jlimit (0, bufN - 1, binHi);
-        if (binHi < binLo) std::swap (binLo, binHi);
+        int                numPoints = 0;
+        double             fLo       = 0.0;
+        double             fHi       = 0.0;
+        double             hzToBin   = 0.0;
+        int                bufN      = 0;
+        bool               perBin    = false;
+        y2k::fscale::Scale scale     = y2k::fscale::Scale::log;
+        std::vector<int>   lo; // binLo (or nearest bin if perBin)
+        std::vector<int>   hi; // binHi (unused if perBin)
+    };
+    auto getSpecBinPlan = [] (int numPts, double fLo, double fHi, double hzToBinVal,
+                              int bufN, bool perBinFlag, y2k::fscale::Scale sc) -> const SpecBinPlan&
+    {
+        thread_local std::array<SpecBinPlan, 4> plans {};
+        thread_local int nextVictim = 0;
+        for (const auto& p : plans)
+        {
+            if (p.numPoints == numPts && p.bufN == bufN && p.perBin == perBinFlag && p.scale == sc
+                && p.fLo == fLo && p.fHi == fHi && p.hzToBin == hzToBinVal)
+                return p;
+        }
+        auto& dst = plans[(size_t) (nextVictim++ & 3)];
+        dst.numPoints = numPts;
+        dst.fLo       = fLo;
+        dst.fHi       = fHi;
+        dst.hzToBin   = hzToBinVal;
+        dst.bufN      = bufN;
+        dst.perBin    = perBinFlag;
+        dst.scale     = sc;
+        dst.lo.resize ((size_t) numPts);
+        dst.hi.resize ((size_t) numPts);
+
+        const double invDenom = 1.0 / static_cast<double> (numPts - 1);
+        double fPrev = y2k::fscale::fromUnit (sc, 0.0, fLo, fHi);
+        double fCur  = fPrev;
+        for (int i = 0; i < numPts; ++i)
+        {
+            const double fNext = (i + 1 < numPts)
+                ? y2k::fscale::fromUnit (sc, static_cast<double> (i + 1) * invDenom, fLo, fHi)
+                : fCur;
+            if (perBinFlag)
+            {
+                dst.lo[(size_t) i] = juce::jlimit (0, bufN - 1, (int) std::lround (fCur * hzToBinVal));
+                dst.hi[(size_t) i] = dst.lo[(size_t) i];
+            }
+            else
+            {
+                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
+                const double f1 = (i + 1 == numPts) ? fCur : std::sqrt (fCur * fNext);
+                int bLo = juce::jlimit (0, bufN - 1, static_cast<int> (std::floor (f0 * hzToBinVal)));
+                int bHi = juce::jlimit (0, bufN - 1, static_cast<int> (std::ceil  (f1 * hzToBinVal)));
+                if (bHi < bLo) std::swap (bLo, bHi);
+                dst.lo[(size_t) i] = bLo;
+                dst.hi[(size_t) i] = bHi;
+            }
+            fPrev = fCur;
+            fCur  = fNext;
+        }
+        return dst;
+    };
+
+    auto peakInRange = [] (const float* buf, int binLo, int binHi) noexcept
+    {
         float m = 0.0f;
         for (int b = binLo; b <= binHi; ++b)
         {
@@ -1134,39 +1207,26 @@ void AnalyserHub::getSpectrumMagnitudesBlended (juce::Array<float>& dest,
         return m;
     };
 
-    for (int i = 0; i < numPoints; ++i)
+    if (hzToBin <= 0.0 || magSnapshot.empty())
     {
-        // 以点 i 为中心的频率带宽 [f0, f1]（几何平均法）
-        const double t   = static_cast<double> (i) / static_cast<double> (numPoints - 1);
-        const double f   = y2k::fscale::fromUnit (scale, t, fLo2, fHi2);
+        std::fill (outData, outData + numPoints, 0.0f);
+        return;
+    }
 
-        const double tPrev = static_cast<double> (i - 1) / static_cast<double> (numPoints - 1);
-        const double tNext = static_cast<double> (i + 1) / static_cast<double> (numPoints - 1);
-        const double fPrev = (i == 0)               ? f : y2k::fscale::fromUnit (scale, tPrev, fLo2, fHi2);
-        const double fNext = (i == numPoints - 1)   ? f : y2k::fscale::fromUnit (scale, tNext, fLo2, fHi2);
-        const double f0    = std::sqrt (fPrev * f);
-        const double f1    = std::sqrt (f * fNext);
-
-        // ---- 主路取值 ----
-        float mag = 0.0f;
-        if (hzToBin > 0.0 && ! magSnapshot.empty())
-        {
-            if (perBin)
-            {
-                // 逐 bin：只取"频率中心最近的那个 bin"，不做带宽合并
-                const int b = juce::jlimit (0, (int) magSnapshot.size() - 1,
-                                            (int) std::lround (f * hzToBin));
-                mag = std::abs (magSnapshot[(size_t) b]);
-            }
-            else
-            {
-                const int binLo = static_cast<int> (std::floor (f0 * hzToBin));
-                const int binHi = static_cast<int> (std::ceil  (f1 * hzToBin));
-                mag = peakInRange (magSnapshot.data(), (int) magSnapshot.size(), binLo, binHi);
-            }
-        }
-
-        outData[i] = mag;
+    const auto& plan = getSpecBinPlan (numPoints, fLo2, fHi2, hzToBin,
+                                       (int) magSnapshot.size(), perBin, scale);
+    const float* src = magSnapshot.data();
+    const int* loPtr = plan.lo.data();
+    const int* hiPtr = plan.hi.data();
+    if (perBin)
+    {
+        for (int i = 0; i < numPoints; ++i)
+            outData[i] = std::abs (src[loPtr[i]]);
+    }
+    else
+    {
+        for (int i = 0; i < numPoints; ++i)
+            outData[i] = peakInRange (src, loPtr[i], hiPtr[i]);
     }
 }
 
@@ -1209,58 +1269,101 @@ void AnalyserHub::getSpectrumMagnitudesBlendedLR (juce::Array<float>& destL,
             std::memcpy (magSnapshotR.data(), magDataR.data(), sizeof (float) * magSnapshotR.size());
     }
 
-    const double hzToBin = (magSnapshotL.size() > 1)
-        ? (static_cast<double> (magSnapshotL.size() - 1) / nyquist)
+    const int nBins = (int) std::min (magSnapshotL.size(), magSnapshotR.size());
+    const double hzToBin = (nBins > 1)
+        ? (static_cast<double> (nBins - 1) / nyquist)
         : 0.0;
-
-    auto peakInRange = [] (const float* buf, int bufN, int binLo, int binHi) noexcept
+    if (hzToBin <= 0.0 || nBins <= 0)
     {
-        binLo = juce::jlimit (0, bufN - 1, binLo);
-        binHi = juce::jlimit (0, bufN - 1, binHi);
-        if (binHi < binLo) std::swap (binLo, binHi);
-        float m = 0.0f;
-        for (int b = binLo; b <= binHi; ++b)
-        {
-            const float v = std::abs (buf[b]);
-            if (std::isfinite (v) && v > m) m = v;
-        }
-        return m;
+        std::fill (outL, outL + numPoints, 0.0f);
+        std::fill (outR, outR + numPoints, 0.0f);
+        return;
+    }
+
+    struct LrBinPlan
+    {
+        int numPoints = 0, bufN = 0;
+        double fLo = 0.0, fHi = 0.0, hzToBin = 0.0;
+        bool perBin = false;
+        y2k::fscale::Scale scale = y2k::fscale::Scale::log;
+        std::vector<int> lo, hi;
     };
-
-    for (int i = 0; i < numPoints; ++i)
+    thread_local std::array<LrBinPlan, 4> plans {};
+    thread_local int nextVictim = 0;
+    const LrBinPlan* found = nullptr;
+    for (const auto& p : plans)
     {
-        const double t     = static_cast<double> (i) / static_cast<double> (numPoints - 1);
-        const double f     = y2k::fscale::fromUnit (scale, t, fLo2, fHi2);
-        const double tPrev = static_cast<double> (i - 1) / static_cast<double> (numPoints - 1);
-        const double tNext = static_cast<double> (i + 1) / static_cast<double> (numPoints - 1);
-        const double fPrev = (i == 0) ? f : y2k::fscale::fromUnit (scale, tPrev, fLo2, fHi2);
-        const double fNext = (i == numPoints - 1) ? f : y2k::fscale::fromUnit (scale, tNext, fLo2, fHi2);
-        const double f0    = std::sqrt (fPrev * f);
-        const double f1    = std::sqrt (f * fNext);
-
-        float mL = 0.0f, mR = 0.0f;
-        if (hzToBin > 0.0 && ! magSnapshotL.empty() && ! magSnapshotR.empty())
+        if (p.numPoints == numPoints && p.bufN == nBins && p.perBin == perBin && p.scale == scale
+            && p.fLo == fLo2 && p.fHi == fHi2 && p.hzToBin == hzToBin)
         {
+            found = &p;
+            break;
+        }
+    }
+    if (found == nullptr)
+    {
+        auto& dst = plans[(size_t) (nextVictim++ & 3)];
+        dst.numPoints = numPoints; dst.bufN = nBins; dst.perBin = perBin; dst.scale = scale;
+        dst.fLo = fLo2; dst.fHi = fHi2; dst.hzToBin = hzToBin;
+        dst.lo.resize ((size_t) numPoints);
+        dst.hi.resize ((size_t) numPoints);
+        const double invDenom = 1.0 / static_cast<double> (numPoints - 1);
+        double fPrev = y2k::fscale::fromUnit (scale, 0.0, fLo2, fHi2);
+        double fCur  = fPrev;
+        for (int i = 0; i < numPoints; ++i)
+        {
+            const double fNext = (i + 1 < numPoints)
+                ? y2k::fscale::fromUnit (scale, static_cast<double> (i + 1) * invDenom, fLo2, fHi2)
+                : fCur;
             if (perBin)
             {
-                // 逐 bin：同一 bin 索引同时取 L / R，不做带宽合并
-                const int bL = juce::jlimit (0, (int) magSnapshotL.size() - 1,
-                                             (int) std::lround (f * hzToBin));
-                const int bR = juce::jlimit (0, (int) magSnapshotR.size() - 1,
-                                             (int) std::lround (f * hzToBin));
-                mL = std::abs (magSnapshotL[(size_t) bL]);
-                mR = std::abs (magSnapshotR[(size_t) bR]);
+                dst.lo[(size_t) i] = juce::jlimit (0, nBins - 1, (int) std::lround (fCur * hzToBin));
+                dst.hi[(size_t) i] = dst.lo[(size_t) i];
             }
             else
             {
-                const int binLo = static_cast<int> (std::floor (f0 * hzToBin));
-                const int binHi = static_cast<int> (std::ceil  (f1 * hzToBin));
-                mL = peakInRange (magSnapshotL.data(), (int) magSnapshotL.size(), binLo, binHi);
-                mR = peakInRange (magSnapshotR.data(), (int) magSnapshotR.size(), binLo, binHi);
+                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
+                const double f1 = (i + 1 == numPoints) ? fCur : std::sqrt (fCur * fNext);
+                int bLo = juce::jlimit (0, nBins - 1, static_cast<int> (std::floor (f0 * hzToBin)));
+                int bHi = juce::jlimit (0, nBins - 1, static_cast<int> (std::ceil  (f1 * hzToBin)));
+                if (bHi < bLo) std::swap (bLo, bHi);
+                dst.lo[(size_t) i] = bLo;
+                dst.hi[(size_t) i] = bHi;
             }
+            fPrev = fCur;
+            fCur  = fNext;
         }
-        outL[i] = mL;
-        outR[i] = mR;
+        found = &dst;
+    }
+
+    const float* srcL = magSnapshotL.data();
+    const float* srcR = magSnapshotR.data();
+    const int* loPtr = found->lo.data();
+    const int* hiPtr = found->hi.data();
+    if (perBin)
+    {
+        for (int i = 0; i < numPoints; ++i)
+        {
+            const int b = loPtr[i];
+            outL[i] = std::abs (srcL[b]);
+            outR[i] = std::abs (srcR[b]);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < numPoints; ++i)
+        {
+            float mL = 0.0f, mR = 0.0f;
+            for (int b = loPtr[i]; b <= hiPtr[i]; ++b)
+            {
+                const float vL = std::abs (srcL[b]);
+                const float vR = std::abs (srcR[b]);
+                if (std::isfinite (vL) && vL > mL) mL = vL;
+                if (std::isfinite (vR) && vR > mR) mR = vR;
+            }
+            outL[i] = mL;
+            outR[i] = mR;
+        }
     }
 }
 
@@ -1298,52 +1401,92 @@ void AnalyserHub::getSpectrumMagnitudesBlendedSide (juce::Array<float>& dest,
             std::memcpy (magSnapshotS.data(), magDataS.data(), sizeof (float) * magSnapshotS.size());
     }
 
-    const double hzToBin = (magSnapshotS.size() > 1)
-        ? (static_cast<double> (magSnapshotS.size() - 1) / nyquist)
+    const int nBins = (int) magSnapshotS.size();
+    const double hzToBin = (nBins > 1)
+        ? (static_cast<double> (nBins - 1) / nyquist)
         : 0.0;
-
-    auto peakInRange = [] (const float* buf, int bufN, int binLo, int binHi) noexcept
+    if (hzToBin <= 0.0 || nBins <= 0)
     {
-        binLo = juce::jlimit (0, bufN - 1, binLo);
-        binHi = juce::jlimit (0, bufN - 1, binHi);
-        if (binHi < binLo) std::swap (binLo, binHi);
-        float m = 0.0f;
-        for (int b = binLo; b <= binHi; ++b)
-        {
-            const float v = std::abs (buf[b]);
-            if (std::isfinite (v) && v > m) m = v;
-        }
-        return m;
+        std::fill (out, out + numPoints, 0.0f);
+        return;
+    }
+
+    struct SideBinPlan
+    {
+        int numPoints = 0, bufN = 0;
+        double fLo = 0.0, fHi = 0.0, hzToBin = 0.0;
+        bool perBin = false;
+        y2k::fscale::Scale scale = y2k::fscale::Scale::log;
+        std::vector<int> lo, hi;
     };
-
-    for (int i = 0; i < numPoints; ++i)
+    thread_local std::array<SideBinPlan, 4> plans {};
+    thread_local int nextVictim = 0;
+    const SideBinPlan* found = nullptr;
+    for (const auto& p : plans)
     {
-        const double t     = static_cast<double> (i) / static_cast<double> (numPoints - 1);
-        const double f     = y2k::fscale::fromUnit (scale, t, fLo2, fHi2);
-        const double tPrev = static_cast<double> (i - 1) / static_cast<double> (numPoints - 1);
-        const double tNext = static_cast<double> (i + 1) / static_cast<double> (numPoints - 1);
-        const double fPrev = (i == 0) ? f : y2k::fscale::fromUnit (scale, tPrev, fLo2, fHi2);
-        const double fNext = (i == numPoints - 1) ? f : y2k::fscale::fromUnit (scale, tNext, fLo2, fHi2);
-        const double f0    = std::sqrt (fPrev * f);
-        const double f1    = std::sqrt (f * fNext);
-
-        float m = 0.0f;
-        if (hzToBin > 0.0 && ! magSnapshotS.empty())
+        if (p.numPoints == numPoints && p.bufN == nBins && p.perBin == perBin && p.scale == scale
+            && p.fLo == fLo2 && p.fHi == fHi2 && p.hzToBin == hzToBin)
         {
+            found = &p;
+            break;
+        }
+    }
+    if (found == nullptr)
+    {
+        auto& dst = plans[(size_t) (nextVictim++ & 3)];
+        dst.numPoints = numPoints; dst.bufN = nBins; dst.perBin = perBin; dst.scale = scale;
+        dst.fLo = fLo2; dst.fHi = fHi2; dst.hzToBin = hzToBin;
+        dst.lo.resize ((size_t) numPoints);
+        dst.hi.resize ((size_t) numPoints);
+        const double invDenom = 1.0 / static_cast<double> (numPoints - 1);
+        double fPrev = y2k::fscale::fromUnit (scale, 0.0, fLo2, fHi2);
+        double fCur  = fPrev;
+        for (int i = 0; i < numPoints; ++i)
+        {
+            const double fNext = (i + 1 < numPoints)
+                ? y2k::fscale::fromUnit (scale, static_cast<double> (i + 1) * invDenom, fLo2, fHi2)
+                : fCur;
             if (perBin)
             {
-                const int b = juce::jlimit (0, (int) magSnapshotS.size() - 1,
-                                            (int) std::lround (f * hzToBin));
-                m = std::abs (magSnapshotS[(size_t) b]);
+                dst.lo[(size_t) i] = juce::jlimit (0, nBins - 1, (int) std::lround (fCur * hzToBin));
+                dst.hi[(size_t) i] = dst.lo[(size_t) i];
             }
             else
             {
-                const int binLo = static_cast<int> (std::floor (f0 * hzToBin));
-                const int binHi = static_cast<int> (std::ceil  (f1 * hzToBin));
-                m = peakInRange (magSnapshotS.data(), (int) magSnapshotS.size(), binLo, binHi);
+                const double f0 = (i == 0) ? fCur : std::sqrt (fPrev * fCur);
+                const double f1 = (i + 1 == numPoints) ? fCur : std::sqrt (fCur * fNext);
+                int bLo = juce::jlimit (0, nBins - 1, static_cast<int> (std::floor (f0 * hzToBin)));
+                int bHi = juce::jlimit (0, nBins - 1, static_cast<int> (std::ceil  (f1 * hzToBin)));
+                if (bHi < bLo) std::swap (bLo, bHi);
+                dst.lo[(size_t) i] = bLo;
+                dst.hi[(size_t) i] = bHi;
             }
+            fPrev = fCur;
+            fCur  = fNext;
         }
-        out[i] = m;
+        found = &dst;
+    }
+
+    const float* srcS = magSnapshotS.data();
+    const int* loPtr = found->lo.data();
+    const int* hiPtr = found->hi.data();
+    if (perBin)
+    {
+        for (int i = 0; i < numPoints; ++i)
+            out[i] = std::abs (srcS[loPtr[i]]);
+    }
+    else
+    {
+        for (int i = 0; i < numPoints; ++i)
+        {
+            float m = 0.0f;
+            for (int b = loPtr[i]; b <= hiPtr[i]; ++b)
+            {
+                const float v = std::abs (srcS[b]);
+                if (std::isfinite (v) && v > m) m = v;
+            }
+            out[i] = m;
+        }
     }
 }
 

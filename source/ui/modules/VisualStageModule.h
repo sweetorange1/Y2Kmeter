@@ -129,6 +129,7 @@ private:
     void initSimulationBuffers();
     void resetTunnelRings (int activeRings);
 
+    void ensureColorLut() const noexcept;
     juce::Colour sampleColor (float t, float alpha = 1.0f) const noexcept;
     void populateVertexStream (VertexStream& stream, juce::Rectangle<int> canvas) const;
 
@@ -206,6 +207,15 @@ private:
     std::array<RoseTrail, kRoseTrailCount> roseTrails {};
     float roseTrailAccum = 0.0f;
     int   roseTrailWrite = 0;
+
+    // Precomputed 256-entry skin-baked color LUT (rebuilt only on theme/skin/colorMode change)
+    static constexpr int kColorLutSize = 256;
+    mutable bool         colorLutValid_ = false;
+    mutable juce::uint32 colorLutGen_   = 0;
+    mutable int          colorLutMode_  = -1;
+    mutable int          colorLutSkin_  = -1;
+    mutable bool         colorLutDark_  = true;
+    mutable std::array<juce::Colour, kColorLutSize> colorLut_ {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VisualStageModule)
 };

@@ -530,6 +530,8 @@ private:
     // 从浮动态 GLView 同步最新索引，因此该字段允许在 const 上下文更新。
     mutable int          restored_preset_index_ = -1;
     mutable juce::String restored_preset_filename_;
+    mutable juce::String cached_builtin_probe_path_;
+    mutable juce::String cached_builtin_probe_name_;
 
     // ---- 焦点与叠加层控件 ----
     bool focused_ { false };

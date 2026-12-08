@@ -3,6 +3,7 @@
 //   Implementation of Y2K Meter's portable, sanitized preset package layer.
 // ============================================================================
 #include "source/preset/Y2KPresetPackage.h"
+#include "source/ui/WinWicImageLoader.h"
 
 #include "source/ui/modules/MilkdropEffect.h"
 #include "source/ui/palette/PaletteGenerator.h"
@@ -839,7 +840,7 @@ juce::ValueTree sanitizeLayoutTreeForShare (
             {
                 const juce::File f (origPath);
                 if (f.existsAsFile() && f.getSize() <= Limits::kMaxTotalPackageBytes)
-                    img = juce::ImageFileFormat::loadFrom (f);
+                    img = y2k::winwic::decodeFileSafe (f, 8192);
             }
 
             img = normalizeSoftwareImage (img, Limits::kMaxStickerDimension);
@@ -1055,7 +1056,7 @@ juce::ValueTree resolvePackageStickersForApply (const juce::ValueTree& sanitized
         }
 
         // Verify image header/dimensions before handing path to workspace
-        auto decoded = juce::ImageFileFormat::loadFrom (fullFile);
+        auto decoded = y2k::winwic::decodeFileSafe (fullFile, Limits::kMaxStickerDimension);
         if (! decoded.isValid()
             || decoded.getWidth() <= 0 || decoded.getHeight() <= 0
             || decoded.getWidth() > Limits::kMaxStickerDimension

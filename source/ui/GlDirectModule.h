@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -301,6 +302,7 @@ private:
 
     mutable juce::SpinLock glSnapshotLock;
     std::shared_ptr<VertexStream> glSnapshot;
+    std::array<std::shared_ptr<VertexStream>, 3> vertexStreamPool_;
     juce::uint64 glSnapshotVersion = 0;
     int          lastGlCanvasW_ = 0, lastGlCanvasH_ = 0;   // 尺寸守卫缓存
     int          glThemeSubToken_ = -1;
