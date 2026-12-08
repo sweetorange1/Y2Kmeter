@@ -3856,6 +3856,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (self == nullptr) return;
         self->customTypeface = PinkXP::loadActiveTypeface();
         PinkXP::initCustomTypeface(self->customTypeface);
+        // 通知工作区与全部独立浮窗刷新字体（确保启动期先于异步字体完成排版的
+        //   TextEditor 如音频换算器/便签不会在高 DPI 下残留旧字体的 glyph ID）
+        self->sendLookAndFeelChange();
+        for (auto& wnd : self->floatingWindows_)
+        {
+            if (wnd != nullptr)
+            {
+                wnd->sendLookAndFeelChange();
+                wnd->repaint();
+            }
+        }
         // 仅重排底部工具栏字宽，不执行模块越界夹紧：
         //   本回调在 Editor 构造时入队，早于 Y2KStandaloneApp 的 callAsync（restorePseudoFullScreen），
         //   若走完整 workspace->resized()，在 window.fullscreen=1 启动恢复前会把全屏模块永久挤进

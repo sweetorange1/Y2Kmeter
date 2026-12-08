@@ -30,6 +30,7 @@ public:
     void   buildParamDefs (std::vector<ParamDef>& out) const override;
     double getParamValue  (const juce::String& id) const override;
     void   setParamValue  (const juce::String& id, double v) override;
+    void   lookAndFeelChanged() override;
 
 protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;

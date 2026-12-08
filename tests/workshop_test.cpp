@@ -7,6 +7,7 @@
 #include <JuceHeader.h>
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/steam/Y2KWorkshop.h"
+#include "source/ui/PinkXPStyle.h"
 
 #include <cmath>
 #include <cstdio>
@@ -803,6 +804,49 @@ namespace
 
         tempRoot.deleteRecursively();
     }
+
+    void testNoteFontImmuneToCustomTypefaceAndHiDpiReset()
+    {
+        // Reproduces Windows HiDPI startup garble in Utility Notes:
+        //   1) Before async Silkscreen loads, NotesView shapes English text with PinkXP::getNoteFont(15.0f).
+        //   2) Async callAsync loads Silkscreen via PinkXP::initCustomTypeface + Typeface::clearTypefaceCache().
+        //   3) On HiDPI (1.5x), drawGlyph calls Font::setHeight(h * 1.5f) -> font->resetTypeface().
+        //   If getNoteFont did not pin FontOptions::typeface, resetTypeface() re-resolves via
+        //   PinkXPLookAndFeel::getTypefaceForFont() -> Silkscreen, rendering prior Verdana glyph IDs
+        //   through Silkscreen's glyph table (garbling English while keeping fallback Chinese intact).
+        juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+        PinkXP::initCustomTypeface (nullptr);
+        PinkXP::releaseTypefaceCache();
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+
+        const juce::Font noteFontBefore = PinkXP::getNoteFont (15.0f);
+        auto* tfBefore = noteFontBefore.getTypefacePtr().get();
+        expect (tfBefore != nullptr, "getNoteFont resolves a valid system typeface before custom typeface loads");
+
+        auto customTf = PinkXP::loadActiveTypeface();
+        expect (customTf != nullptr, "loadActiveTypeface loads Silkscreen/active typeface");
+        PinkXP::initCustomTypeface (customTf);
+
+        // Simulate SoftwareRenderer / OpenGL ShaderContext HiDPI 1.5x drawGlyph -> Font::setHeight() -> resetTypeface()
+        auto scaledNoteFont = noteFontBefore;
+        scaledNoteFont.setHeight (scaledNoteFont.getHeight() * 1.5f);
+        auto* tfAfterHiDpi = scaledNoteFont.getTypefacePtr().get();
+        expect (tfAfterHiDpi == tfBefore,
+                "getNoteFont keeps pinned typeface after initCustomTypeface + clearTypefaceCache + HiDPI setHeight");
+        expect (tfAfterHiDpi != customTf.get(),
+                "getNoteFont is never hijacked by PinkXPLookAndFeel custom pixel typeface");
+
+        // Fresh getNoteFont after Silkscreen is active must also keep the same pinned system typeface
+        const juce::Font noteFontAfter = PinkXP::getNoteFont (15.0f);
+        expect (noteFontAfter.getTypefacePtr().get() == tfBefore,
+                "subsequent getNoteFont calls remain pinned to system note typeface");
+
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        PinkXP::initCustomTypeface (nullptr);
+        customTf = nullptr;
+        PinkXP::releaseTypefaceCache();
+        juce::Typeface::clearTypefaceCache();
+    }
 } // namespace
 
 int main()
@@ -816,6 +860,7 @@ int main()
     testMilkdropBuiltInAndFullEffectsRoundTrip();
     testWinampSkinBundlingAndDlcProtection();
     testLargePerlerStickerScaleAndCrossRes();
+    testNoteFontImmuneToCustomTypefaceAndHiDpiReset();
 
     if (gFailures == 0)
     {

@@ -629,6 +629,41 @@ namespace PinkXP
             return juce::Font (juce::FontOptions (gNoteTypeface)
                                    .withFallbacks (uiFallbackFamilies())
                                    .withHeight (height));
+       #elif JUCE_WINDOWS
+        // Windows：显式锁定系统 CJK+Latin 字体（优先 Microsoft YaHei UI / Microsoft YaHei / Segoe UI）
+        // 写入 FontOptions::typeface，避免：
+        //   1) PinkXPLookAndFeel::getTypefaceForFont() 强制劫持为仅含拉丁字形的 Silkscreen；
+        //   2) 高分屏（125%/150%/200% DPI）启动期 TextEditor 先按系统字体排版，
+        //      异步加载 Silkscreen + clearTypefaceCache() 后 Font::setHeight() 触发 resetTypeface()
+        //      导致用 Silkscreen 字表渲染 Verdana glyph ID 而把便签英文变成乱码。
+        if (gNoteTypeface == nullptr)
+        {
+            for (const char* family : { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" })
+            {
+                if (! juce::Font::findAllTypefaceStyles (family).isEmpty())
+                {
+                    gNoteTypeface = juce::Typeface::createSystemTypefaceFor (
+                        juce::Font (juce::FontOptions (family, 16.0f, juce::Font::plain)));
+                    if (gNoteTypeface != nullptr)
+                        break;
+                }
+            }
+            if (gNoteTypeface == nullptr)
+                gNoteTypeface = juce::Typeface::findSystemTypeface();
+        }
+
+        if (gNoteTypeface != nullptr)
+            return juce::Font (juce::FontOptions (gNoteTypeface)
+                                   .withFallbacks (uiFallbackFamilies())
+                                   .withHeight (height));
+       #else
+        if (gNoteTypeface == nullptr)
+            gNoteTypeface = juce::Typeface::findSystemTypeface();
+
+        if (gNoteTypeface != nullptr)
+            return juce::Font (juce::FontOptions (gNoteTypeface)
+                                   .withFallbacks (uiFallbackFamilies())
+                                   .withHeight (height));
        #endif
         return juce::Font (juce::FontOptions (height)
                                .withFallbacks (uiFallbackFamilies()));

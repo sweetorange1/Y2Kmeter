@@ -86,6 +86,13 @@ void UtilityModule::syncBackdropMode()
         cache->invalidateAll();
 }
 
+void UtilityModule::lookAndFeelChanged()
+{
+    ModulePanel::lookAndFeelChanged();
+    if (view != nullptr)
+        view->themeChanged();
+}
+
 void UtilityModule::updateTitle()
 {
     setTitleText (y2k::util::toolDisplayName (tool));
