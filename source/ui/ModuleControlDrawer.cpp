@@ -1452,6 +1452,11 @@ void ModuleControlDrawer::setDesktopFloating (bool shouldFloat, juce::Component*
         setOpaque (true);
         setAlwaysOnTop (true);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
         updateTimerState();
 
         if (wasVisible)

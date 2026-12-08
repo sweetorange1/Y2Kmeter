@@ -1,6 +1,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/PerlerBeadRaster.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/BackdropMenuWidgets.h"
 #include "source/ui/SkinCraft.h"
@@ -238,7 +239,7 @@ namespace
         AddMenuItemComponent (ModuleWorkspace& ws, ModuleType t, juce::String name,
                               bool enabled = true)
             : juce::PopupMenu::CustomComponent (true /*triggeredAutomatically*/),
-              workspace (ws), moduleType (t), displayName (std::move (name)),
+              workspace (&ws), moduleType (t), displayName (std::move (name)),
               itemEnabled (enabled)
         {
             // 禁用时让 JUCE 不把点击当作"选中该项"
@@ -273,17 +274,19 @@ namespace
         void mouseEnter (const juce::MouseEvent&) override
         {
             if (! itemEnabled) return;
-            workspace.setAddMenuHoverPreview (true, moduleType);
+            if (auto* ws = workspace.getComponent())
+                ws->setAddMenuHoverPreview (true, moduleType);
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
             if (! itemEnabled) return;
-            workspace.setAddMenuHoverPreview (false, moduleType);
+            if (auto* ws = workspace.getComponent())
+                ws->setAddMenuHoverPreview (false, moduleType);
         }
 
     private:
-        ModuleWorkspace& workspace;
+        juce::Component::SafePointer<ModuleWorkspace> workspace;
         ModuleType       moduleType;
         juce::String     displayName;
         bool             itemEnabled = true;
@@ -2870,15 +2873,21 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
                 display->safeAreaInsets.subtractedFrom (display->totalArea));
     }
 
+    options = options.withDeletionCheck (*this);
     const auto placePos = placeAtCanvasPos;
+    juce::Component::SafePointer<ModuleWorkspace> safeWs (this);
 
-    m.showMenuAsync(options, [this, hasPlacement, placePos, onMenuClosed](int result)
+    m.showMenuAsync(options, [safeWs, hasPlacement, placePos, onMenuClosed](int result)
     {
+        auto* self = safeWs.getComponent();
+        if (self == nullptr)
+            return;
+
         // 无论用户是选中了某项还是取消菜单，都清除 hover 预览
-        if (hoverPreviewActive)
+        if (self->hoverPreviewActive)
         {
-            hoverPreviewActive = false;
-            repaint();
+            self->hoverPreviewActive = false;
+            self->repaint();
         }
 
         if (result <= 0)
@@ -2894,32 +2903,32 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         }
 
         const int idx = result - 1;
-        if (idx < 0 || idx >= availableTypes.size())
+        if (idx < 0 || idx >= self->availableTypes.size())
             return;
 
         // 运行时安全防护：插件形态下不允许添加 VirtuPet / Winamp Player
         // （正常情况下菜单中不会显示该项，此处为纵深防御）
         if (!juce::JUCEApplicationBase::isStandaloneApp()
-            && (availableTypes[idx] == ModuleType::virtuPet
-                || availableTypes[idx] == ModuleType::winampPlayer))
+            && (self->availableTypes[idx] == ModuleType::virtuPet
+                || self->availableTypes[idx] == ModuleType::winampPlayer))
             return;
 
         if (! hasPlacement)
         {
-            addModuleByType(availableTypes[idx]);
+            self->addModuleByType(self->availableTypes[idx]);
             return;
         }
 
         // 把新模块放到点击位置（canvas 内部坐标 = ModuleWorkspace 组件坐标）
-        if (factory == nullptr) { jassertfalse; return; }
-        auto panel = factory(availableTypes[idx]);
+        if (self->factory == nullptr) { jassertfalse; return; }
+        auto panel = self->factory(self->availableTypes[idx]);
         if (panel == nullptr) return;
 
         // 使用该模块自己声明的 default 大小
         int w = juce::jmax(panel->getMinWidth(),  panel->getDefaultWidth());
         int h = juce::jmax(panel->getMinHeight(), panel->getDefaultHeight());
 
-        auto canvas = getCanvasArea();
+        auto canvas = self->getCanvasArea();
 
         // 自动缩小：当窗口被用户调到很小、default 尺寸装不进 canvas 时，
         //   把 w/h 夹到 canvas 的实际可用宽高，避免模块溢出 canvas 下边界
@@ -2939,52 +2948,49 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
         if (panel->usesCustomFramelessChrome())
         {
-            const int sx = juce::roundToInt ((double) x / (double) gridSize) * gridSize;
-            const int sy = juce::roundToInt ((double) y / (double) gridSize) * gridSize;
+            const int sx = juce::roundToInt ((double) x / (double) self->gridSize) * self->gridSize;
+            const int sy = juce::roundToInt ((double) y / (double) self->gridSize) * self->gridSize;
             const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
             const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
             panel->setBounds ({ cx, cy, w, h });
         }
         else
         {
-            panel->setBounds(snapRect({ x, y, w, h }));
+            panel->setBounds(self->snapRect({ x, y, w, h }));
         }
 
         auto* raw = panel.get();
         const bool autoPopOutNow = raw->requiresAlwaysFloating()
-                                   && onModulePopOutRequested != nullptr;
-        const juce::ValueTree beforeUndo = (! suspendNotifications && ! undoSuspended_ && ! autoPopOutNow)
-                                               ? saveLayoutTree() : juce::ValueTree();
+                                   && self->onModulePopOutRequested != nullptr;
+        const juce::ValueTree beforeUndo = (! self->suspendNotifications && ! self->undoSuspended_ && ! autoPopOutNow)
+                                               ? self->saveLayoutTree() : juce::ValueTree();
         if (raw->getModuleId().isEmpty())
-            raw->setModuleId(juce::String(nextIdCounter++));
-        addAndMakeVisible(*raw);
-        hookPanel(*raw);
-        modules.add(panel.release());
+            raw->setModuleId(juce::String(self->nextIdCounter++));
+        self->addAndMakeVisible(*raw);
+        self->hookPanel(*raw);
+        self->modules.add(panel.release());
         raw->toFront(false);
-        raisePerlerLayersAboveModules();
+        self->raisePerlerLayersAboveModules();
 
         if (autoPopOutNow)
         {
             // 永久脱离态模块（如 Winamp）：右键添加即弹出独立置顶浮窗，不入驻工作区 canvas
-            popOutModule (*raw);
-            if (onModuleAdded)
-                onModuleAdded (*raw);
+            self->popOutModule (*raw);
+            if (self->onModuleAdded)
+                self->onModuleAdded (*raw);
             return;
         }
 
-        notifyLayoutChanged();
+        self->notifyLayoutChanged();
         if (beforeUndo.isValid())
-            recordUndoStep (beforeUndo, saveLayoutTree(),
-                            y2k::trf ("Add {0}", y2k::tr (raw->getTitleText())), {}, true);
+            self->recordUndoStep (beforeUndo, self->saveLayoutTree(),
+                                  y2k::trf ("Add {0}", y2k::tr (raw->getTitleText())), {}, true);
     });
 }
 
 // ----------------------------------------------------------
-// getDefaultSizeForType —— 按模块类型取它在构造器里通过 setDefaultSize
-//   声明的默认尺寸。因为 paintOverChildren / hover 脏区计算等场景只有
-//   ModuleType（没有 panel 实例），这里通过 factory 懒造临时 panel
-//   读取 getDefaultWidth/Height 并缓存。
-//   · factory 未绑定 / 构造失败 → 回退为 ModulePanel 基类默认 320×220
+// getDefaultSizeForType —— 纯静态表查取各模块默认尺寸（零构造、零副作用、
+//   可安全在绘制/悬停脏区计算路径调用；缓存中若已由消息线程快照写入精确尺寸则优先复用）
 // ----------------------------------------------------------
 juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
 {
@@ -2994,30 +3000,59 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
     if (it != hoverPreviewSizeCache.end())
         return it->second;
 
-    juce::Point<int> sz { 320, 220 }; // 回退值：与 ModulePanel 基类 default 一致
-
-    if (factory != nullptr)
+    juce::Point<int> sz { 320, 220 };
+    switch (t)
     {
-        if (auto panel = factory (t))
-            sz = { panel->getDefaultWidth(), panel->getDefaultHeight() };
+        case ModuleType::loudness:         sz = { 320, 256 }; break;
+        case ModuleType::oscilloscope:     sz = { 384, 256 }; break;
+        case ModuleType::spectrum:         sz = { 384, 256 }; break;
+        case ModuleType::phase:            sz = { 320, 192 }; break;
+        case ModuleType::dynamics:         sz = { 384, 256 }; break;
+        case ModuleType::lufsRealtime:
+        case ModuleType::truePeak:
+        case ModuleType::oscilloscopeWave:
+        case ModuleType::phaseCorrelation:
+        case ModuleType::phaseBalance:
+        case ModuleType::dynamicsMeters:
+        case ModuleType::dynamicsDr:
+        case ModuleType::dynamicsCrest:    sz = { 320, 224 }; break;
+        case ModuleType::waveform:         sz = { 384, 256 }; break;
+        case ModuleType::vuMeter:          sz = { 320, 220 }; break;
+        case ModuleType::spectrogram:      sz = { 384, 224 }; break;
+        case ModuleType::spectrogram3d:    sz = { 384, 256 }; break;
+        case ModuleType::stereoField:      sz = { 320, 220 }; break;
+        case ModuleType::stereoMap:        sz = { 384, 240 }; break;
+        case ModuleType::virtuPet:         sz = { 128, 128 }; break;
+        case ModuleType::milkdrop:         sz = { 400, 300 }; break;
+        case ModuleType::tempoKey:         sz = { 352, 200 }; break;
+        case ModuleType::recorder:         sz = { 300, 228 }; break;
+        case ModuleType::systemMonitor:    sz = { 384, 240 }; break;
+        case ModuleType::utility:          sz = { 304, 288 }; break;
+        case ModuleType::wovenScope:       sz = { 460, 150 }; break;
+        case ModuleType::harmonicRoll:     sz = { 600, 300 }; break;
+        case ModuleType::visualStage:      sz = { 420, 320 }; break;
+        case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
+        default:                           sz = { 320, 220 }; break;
     }
 
-    hoverPreviewSizeCache.emplace (key, sz);
     return sz;
 }
 
+const juce::Image& ModuleWorkspace::findCachedHoverPreviewImage (ModuleType t) const noexcept
+{
+    static const juce::Image emptyImg;
+    auto it = hoverPreviewCache.find ((int) t);
+    if (it != hoverPreviewCache.end() && it->second.isValid())
+        return it->second;
+    return emptyImg;
+}
+
 // ----------------------------------------------------------
-// getHoverPreviewImage —— 按需懒构造指定模块类型的"空态快照"
-//   · 首次 hover 某 type（或缓存被主题切换清空后）：
-//       1) 通过 factory 创建一个临时 ModulePanel
-//       2) setBounds 到 panel->getDefaultWidth()×getDefaultHeight()，让 resized()/
-//          layoutContent() 把子组件放好
-//       3) createComponentSnapshot 递归绘制自身 + 子组件到 Image
-//       4) panel 随 unique_ptr 出域销毁（hub.release / removeFrameListener
-//          等清理动作已在各模块的析构函数里实现，无长期副作用）
-//   · 渲染出的 Image 会被缓存，后续 hover 直接返回
-//   · 各模块在无音频输入 / 无历史数据时的 paint 本身就是"空态样式"
-//     （比如空的波形区、无数值的仪表），正是我们想要的预览外观
+// getHoverPreviewImage —— 仅在消息线程按需构造纯软件（SoftwareImageType）
+//   空态快照并缓存：
+//   · 严禁在 OpenGL 渲染线程内调用 factory 或 Direct2D createComponentSnapshot
+//     （否则在无 COM 的 GL 线程构造 Winamp/Milkdrop/Direct2DImageType 会偶发崩溃）；
+//   · 显式分配 juce::SoftwareImageType() 并 paintEntireComponent，100% 避开 Direct2D。
 // ----------------------------------------------------------
 const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
 {
@@ -3032,40 +3067,38 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
     if (it != hoverPreviewCache.end() && it->second.isValid())
         return it->second;
 
-    // 懒构造
+    // 仅允许消息线程执行模块构造与快照烘焙；GL 渲染线程仅读缓存
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (mm == nullptr || ! mm->isThisTheMessageThread())
+        return emptyImg;
+
+    // 懒构造（带 buildingHoverPreview_ 守卫，跳过 Milkdrop 全局置位与 Winamp 磁盘配置/自动播）
+    const juce::ScopedValueSetter<bool> previewGuard (buildingHoverPreview_, true);
     auto panel = factory (t);
     if (panel == nullptr) return emptyImg;
 
-    // 尺寸：优先走每个模块自己的 default（与正式加入 Workspace 时的初始尺寸一致，
-    //   保证 hover 预览看到的大小 ≈ 放下后的大小）。
-    const int w = panel->getDefaultWidth();
-    const int h = panel->getDefaultHeight();
-    // 顺手写入 size 缓存（节省下次 getDefaultSizeForType 重新 factory 一次）
-    hoverPreviewSizeCache[(int) t] = { w, h };
-    // 给它一个临时 id（避免部分模块在 id 未设时的 assert），但不 addAndMakeVisible
+    const int w = juce::jmax (1, panel->getDefaultWidth());
+    const int h = juce::jmax (1, panel->getDefaultHeight());
+    hoverPreviewSizeCache[key] = { w, h };
+
     if (panel->getModuleId().isEmpty())
         panel->setModuleId ("preview");
 
-    // ⚠ 关键修复：临时 panel 没有父组件链，Component::getLookAndFeel() 会回退到
-    //   JUCE 进程级默认 LookAndFeel（LookAndFeel_V4），于是所有 TextButton 会被
-    //   画成浅蓝渐变的默认样式，与实际模块（继承父链拿到的 PinkXPLookAndFeel）不一致。
-    //   这里显式给临时 panel 挂上 PinkXPLookAndFeel，并通过 sendLookAndFeelChange()
-    //   让它的所有子组件（按钮 / ComboBox / ...）也重新查询并应用该 LookAndFeel。
     panel->setLookAndFeel (&getPinkXPLookAndFeel());
     panel->setBounds (0, 0, w, h);
     panel->sendLookAndFeelChange();
-    // 确保 resized/layoutContent 已跑；setBounds 会触发 resized()。
 
-    // 用 createComponentSnapshot 递归绘制（含子组件）到 Image
-    //   ⚠ 快照目标是软件 Image：必须通知模块本次绘制不是 GL 目标。
-    //     否则 Spectrogram3D 等模块会凭"当前有 GL 上下文"创建 OpenGL 纹理
-    //     Image，再由 CoreGraphics 光栅器消费 —— macOS 下 CFDataCreate 越界
-    //     读（_platform_memmove）直接闪退。
+    // 显式创建纯 CPU SoftwareImageType 位图并递归绘制：
+    //   严禁调用省略 ImageType 的 createComponentSnapshot（Windows JUCE 8 默认走 Direct2DImageType，
+    //   不仅慢且在 GL 合成回读时可能触发 Direct2DPixelData 空指针崩溃）。
     panel->setSoftwarePaintTarget (true);
-    auto snapshot = panel->createComponentSnapshot ({ 0, 0, w, h }, /*clipImageToSrc*/ true);
+    juce::Image snapshot (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+    {
+        juce::Graphics sg (snapshot);
+        panel->paintEntireComponent (sg, true);
+    }
     panel->setSoftwarePaintTarget (false);
 
-    // 显式解绑 LookAndFeel，防止 panel 析构期间 LookAndFeel 单例被访问的潜在时序问题。
     panel->setLookAndFeel (nullptr);
 
     auto [ins, ok] = hoverPreviewCache.emplace (key, std::move (snapshot));
@@ -3074,10 +3107,9 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
 
 // ----------------------------------------------------------
 // 添加模块菜单 hover 预览状态更新
-//   由 AddMenuItemComponent::setHighlighted 调用。
-//   · active=true  → 画 hoverPreviewType 的占位框（见 paint()）
+//   由 AddMenuItemComponent::mouseEnter/mouseExit 在消息线程调用。
+//   · active=true  → 先在消息线程预烘焙纯软件快照缓存，再触发局部 repaint
 //   · active=false → 清除预览
-//   只对显示状态做 repaint 脏区处理，避免每次 hover 导致全窗口重绘。
 // ----------------------------------------------------------
 void ModuleWorkspace::setAddMenuHoverPreview (bool active, ModuleType t)
 {
@@ -3088,6 +3120,9 @@ void ModuleWorkspace::setAddMenuHoverPreview (bool active, ModuleType t)
     {
         hoverPreviewActive = true;
         hoverPreviewType   = t;
+        // 在消息线程提前生成纯 CPU SoftwareImageType 预览图，确保后续
+        // OpenGL 渲染线程的 paintOverChildren 只做零分配缓存查表。
+        (void) getHoverPreviewImage (t);
     }
     else
     {
@@ -4073,10 +4108,8 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         juce::Graphics::ScopedSaveState save (g);
         g.reduceClipRegion (canvas);
 
-        // 优先：用真实模块的空态快照（含标题栏 / 仪表骨架 / 按钮等子组件）
-        //   · createComponentSnapshot 已经渲染了子组件，但模块内部还没收到任何
-        //     分析帧，所以波形/数值区保持空态 —— 正好是"预览样式"
-        const juce::Image& snap = getHoverPreviewImage (hoverPreviewType);
+        // 优先：仅读取消息线程预烘焙的纯软件空态快照，严禁在 GL 渲染线程内构造模块
+        const juce::Image& snap = findCachedHoverPreviewImage (hoverPreviewType);
         if (snap.isValid())
         {
             g.setOpacity (0.55f);
@@ -7129,6 +7162,9 @@ void ThemeSwatchBar::mouseExit(const juce::MouseEvent&)
 
 void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
 {
+    if (! e.mods.isLeftButtonDown())
+        return;
+
     const Hit h = hitTest(e.getPosition());
 
     if (h.kind == 1 || h.kind == 4)
@@ -7142,6 +7178,8 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
     if (h.kind == 2)
     {
         const auto& themes = PinkXP::getAllThemes();
+        if (h.index < 0 || h.index >= (int) themes.size())
+            return;
         PinkXP::applyTheme(themes[(size_t) h.index].id);
         if (auto* top = getTopLevelComponent()) top->repaint();
         else                                    repaint();
@@ -7514,7 +7552,7 @@ bool ModuleWorkspace::addPerlerImageFromFile (const juce::File& file,
 {
     if (! file.existsAsFile()) return false;
 
-    auto src = juce::ImageFileFormat::loadFrom (file);
+    auto src = y2k::winwic::decodeFileSafe (file, 8192);
     if (src.isNull()) return false;
 
     // 默认像素块大小：4×4（聚焦图片后可经左侧滑块在 [1..15] 切换）
@@ -7562,9 +7600,19 @@ bool ModuleWorkspace::addPerlerImageFromFile (const juce::File& file,
     juce::Image pixel;
     if (fixedCellsW > 0 && fixedCellsH > 0)
     {
-        pixel  = buildPerlerImageFixed (src, cellSize, fixedCellsW, fixedCellsH);
-        cellsW = fixedCellsW;
-        cellsH = fixedCellsH;
+        const int maxAllowedCells = juce::jmin (2048, juce::jmax (1, 4096 / juce::jmax (1, cellSize)));
+        int clampedW = fixedCellsW;
+        int clampedH = fixedCellsH;
+        if (clampedW > maxAllowedCells || clampedH > maxAllowedCells)
+        {
+            const double s = juce::jmin ((double) maxAllowedCells / (double) juce::jmax (1, clampedW),
+                                         (double) maxAllowedCells / (double) juce::jmax (1, clampedH));
+            clampedW = juce::jmax (1, (int) std::floor ((double) clampedW * s));
+            clampedH = juce::jmax (1, (int) std::floor ((double) clampedH * s));
+        }
+        pixel  = buildPerlerImageFixed (src, cellSize, clampedW, clampedH);
+        cellsW = clampedW;
+        cellsH = clampedH;
     }
     else
     {
@@ -8709,6 +8757,14 @@ void ModuleWorkspace::rebuildPerlerImage (int idx, int newCellsW, int newCellsH)
     const int cellSize = juce::jmax (1, img->cellSize);
     newCellsW = juce::jmax (1, newCellsW);
     newCellsH = juce::jmax (1, newCellsH);
+    const int maxAllowedCells = juce::jmin (2048, juce::jmax (1, 4096 / cellSize));
+    if (newCellsW > maxAllowedCells || newCellsH > maxAllowedCells)
+    {
+        const double s = juce::jmin ((double) maxAllowedCells / (double) newCellsW,
+                                     (double) maxAllowedCells / (double) newCellsH);
+        newCellsW = juce::jmax (1, (int) std::floor ((double) newCellsW * s));
+        newCellsH = juce::jmax (1, (int) std::floor ((double) newCellsH * s));
+    }
 
     juce::Image newPixel;
 
@@ -8718,7 +8774,7 @@ void ModuleWorkspace::rebuildPerlerImage (int idx, int newCellsW, int newCellsH)
         const juce::File f (img->sourcePath);
         if (f.existsAsFile())
         {
-            const auto src = juce::ImageFileFormat::loadFrom (f);
+            const auto src = y2k::winwic::decodeFileSafe (f, 8192);
             if (! src.isNull())
                 newPixel = buildPerlerImageFixed (src, cellSize, newCellsW, newCellsH);
         }
@@ -8789,7 +8845,7 @@ void ModuleWorkspace::rebuildPerlerImageCellSize (int idx, int newCellSize)
         const juce::File f (img->sourcePath);
         if (f.existsAsFile())
         {
-            const auto src = juce::ImageFileFormat::loadFrom (f);
+            const auto src = y2k::winwic::decodeFileSafe (f, 8192);
             if (! src.isNull())
                 newPixel = buildPerlerImageFixed (src, newCellSize, newCellsW, newCellsH);
         }

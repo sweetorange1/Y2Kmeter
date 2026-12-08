@@ -57,6 +57,11 @@ namespace y2k::winutil
             return out;
         }();
 
+        if (enable)
+            SetPropW (topHwnd, L"Y2K_DwmAlpha", reinterpret_cast<HANDLE> (1));
+        else
+            RemovePropW (topHwnd, L"Y2K_DwmAlpha");
+
         if (fns.blurBehind != nullptr)
         {
             HRGN emptyRgn = enable ? CreateRectRgn (0, 0, -1, -1) : nullptr;
@@ -76,6 +81,21 @@ namespace y2k::winutil
             constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu; // DWMWA_COLOR_DEFAULT
             const DWORD borderCol = enable ? kDwmwaColorNone : kDwmwaColorDefault;
             fns.setAttr (topHwnd, kDwmwaBorderColor, &borderCol, sizeof (borderCol));
+        }
+
+        if (enable)
+        {
+            // 清空顶层 HWND GDI 重定向表面残留的 0xFF000000（Image::RGB 255 Alpha 不透明黑底），
+            // 确保 DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) 子层直接与桌面做真透明硬件混合。
+            RECT rc {};
+            if (GetClientRect (topHwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top)
+            {
+                if (HDC topDc = GetDCEx (topHwnd, nullptr, DCX_CACHE))
+                {
+                    PatBlt (topDc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, BLACKNESS);
+                    ReleaseDC (topHwnd, topDc);
+                }
+            }
         }
     }
 
@@ -103,6 +123,52 @@ namespace y2k::winutil
 
         // 重推 DWM 透明合成属性，防止修改 GWL_EXSTYLE 后个别显卡驱动重置 DWM BlurBehind 标志
         applyWindowsDwmTransparency (topHwnd, keepDwmTransparency);
+    }
+
+    // 针对已处于原生 UpdateLayeredWindow 逐像素透明模式（WS_EX_LAYERED，setOpaque(false)）的窗口：
+    //   仅切换 WS_EX_TRANSPARENT，严禁调用 SetLayeredWindowAttributes 或剥离 WS_EX_LAYERED
+    //   （否则会破坏 UpdateLayeredWindow 合成路径，见 JUCE juce_Windowing_windows.cpp:2651）。
+    inline void applyWindowsLayeredClickThrough (HWND topHwnd, bool enable) noexcept
+    {
+        if (topHwnd == nullptr)
+            return;
+
+        const LONG_PTR prevEx = GetWindowLongPtrW (topHwnd, GWL_EXSTYLE);
+        const LONG_PTR nextEx = enable ? (prevEx | (LONG_PTR) WS_EX_TRANSPARENT)
+                                       : (prevEx & ~(LONG_PTR) WS_EX_TRANSPARENT);
+        if (nextEx != prevEx)
+        {
+            SetWindowLongPtrW (topHwnd, GWL_EXSTYLE, nextEx);
+            SetWindowPos (topHwnd, nullptr, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+
+    // Windows 11+ 无框透明窗口关闭 1px 系统主题色外框（仅写 DWMWA_BORDER_COLOR，绝不调用 DwmEnableBlurBehindWindow）
+    inline void applyWindowsBorderlessColor (HWND topHwnd, bool borderless) noexcept
+    {
+        if (topHwnd == nullptr)
+            return;
+
+        using FnSetAttr = HRESULT (WINAPI*) (HWND, DWORD, LPCVOID, DWORD);
+        static const FnSetAttr setAttr = []() -> FnSetAttr
+        {
+            HMODULE mod = GetModuleHandleW (L"dwmapi.dll");
+            if (mod == nullptr)
+                mod = LoadLibraryW (L"dwmapi.dll");
+            return mod != nullptr
+                       ? reinterpret_cast<FnSetAttr> (GetProcAddress (mod, "DwmSetWindowAttribute"))
+                       : nullptr;
+        }();
+
+        if (setAttr != nullptr)
+        {
+            constexpr DWORD kDwmwaBorderColor  = 34;          // DWMWA_BORDER_COLOR (Win11+)
+            constexpr DWORD kDwmwaColorNone    = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
+            constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu; // DWMWA_COLOR_DEFAULT
+            const DWORD borderCol = borderless ? kDwmwaColorNone : kDwmwaColorDefault;
+            setAttr (topHwnd, kDwmwaBorderColor, &borderCol, sizeof (borderCol));
+        }
     }
 #endif
 

@@ -316,6 +316,13 @@ public:
     // 背景模式运行时控制 Editor OpenGLContext 摘挂（Standalone Transparent Overlay 需先摘除 GL，
     //   避免子 GL HWND 遮断 Win32 WS_EX_LAYERED 逐像素透明，使 GL 直渲染模块自动回退 CPU 路径）
     void setOpenGlEnabledForBackdrop (bool enabled);
+    void setTransparentGlComposition (bool enabled) noexcept;
+    bool isEditorGlAttached() const noexcept { return openGLContext.isAttached(); }
+    bool isTransparentGlCompositionEnabled() const noexcept { return openGLContext.isTransparentCompositionEnabled(); }
+    int  effectiveRequestedFpsLimit() const noexcept;
+    // Windows 顶层 HWND 重建（普通 ↔ 透明 WS_EX_LAYERED）前后挂起/恢复 Stick AppBar，防止旧 HWND 泄漏桌面占位条
+    void suspendStickAppBarForPeerRebuild();
+    void resumeStickAppBarAfterPeerRebuild();
 
     // 从持久化恢复 FPS 限制值（Standalone 启动时调用）
     void RestoreFpsLimit (int hz);
@@ -649,7 +656,8 @@ private:
 
 #if JUCE_WINDOWS
     // ---- stick 模式状态（Windows 专属，支持顶/底/左/右四边）----
-    bool                              stickSuspendedForTray_ = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
+    bool                              stickSuspendedForTray_        = false; // 主窗口藏入托盘时临时释放 AppBar 桌面占位，恢复时重贴边
+    bool                              stickSuspendedForPeerRebuild_ = false; // 主窗口切换透明 peer 重建 HWND 前后暂释/重贴 AppBar
     Y2KmeterAudioProcessor::StickEdge stickEdge = Y2KmeterAudioProcessor::StickEdge::top;
     juce::ValueTree      stickBackupLayout;            // 进入 stick 前的模块布局备份
     juce::ValueTree      stickBackupHostWindowState;   // 进入 stick 前完整窗口几何/伪全屏快照
@@ -677,11 +685,15 @@ private:
     //   · pseudoFullScreen: 当前是否处于"伪最大化"（用户 double-click 标题栏触发）
     //   · preFullScreenBounds: 进入前顶层窗口 bounds，用于退出时还原
     bool                 pseudoFullScreen = false;
+    bool                 applyingPseudoFullScreenGeometry_ = false;
+    bool                 peerRebuildInProgress_ = false;
+    juce::Rectangle<int> pseudoFullScreenBounds; // 进入伪全屏后顶层窗口的目标逻辑 bounds
     juce::Rectangle<int> preFullScreenBounds;
     juce::Rectangle<int> preFullScreenRectPx;   // Windows：进入前的物理矩形（退出时优先用它还原）
     juce::Rectangle<int> pseudoFullScreenRectPx; // Windows：本次伪全屏提交的物理矩形（拓扑变化时用来判断是否需要重新贴合）
     juce::Rectangle<int> pseudoFullScreenWorkPx; // Windows：计算 pseudoFullScreenRectPx 时对应的原始 rcWork（避免稳态轮询重复查任务栏）
     int                  pseudoFullScreenEdgeCheckTicks = 0;
+    void checkManualResizeExitFromPseudoFullScreen() noexcept;
 
     // Windows 下强制关闭 Direct2D 渲染器的一次性 flag。
     //   背景：JUCE 8 默认在 Windows 上启用 Direct2D。VST3 DLL 被宿主
@@ -953,6 +965,7 @@ private:
         void beginCloakUntilFirstGlFrame();
         void cancelCloakReveal (bool uncloakNow = true);
         void setGlHostVisible (bool visible) { glHost_.setVisible (visible); }
+        bool usesNativeLayeredAlpha() const noexcept;
         bool isGlAttached() const noexcept { return glContext_.isAttached(); }
         juce::int64 getGlFrameCount() const noexcept { return glFrameCounter_.load (std::memory_order_relaxed); }
 
@@ -1021,6 +1034,8 @@ private:
 
         // v3.0.1：伪全屏状态（双击抬头切换）
         bool                 pseudoFullScreen_ = false;
+        bool                 applyingPseudoFullScreen_ = false;
+        juce::Rectangle<int> pseudoFullScreenBounds_;
         juce::Rectangle<int> preFullScreenBounds_;
        #if JUCE_WINDOWS
         juce::Rectangle<int> preFullScreenRectPx_;
@@ -1028,6 +1043,7 @@ private:
         juce::Rectangle<int> pseudoFullScreenWorkPx_;
         int                  pseudoFullScreenEdgeCheckTicks_ = 0;
        #endif
+        void checkManualResizeExitFromPseudoFullScreen() noexcept;
 
         // macOS 透明 / 透明穿底保护：原生全屏被临时替换为伪全屏（离开透明后还原原生全屏）
         bool                 pseudoFsForBackdrop_   = false;
@@ -1060,9 +1076,7 @@ private:
         bool                              glEnabledForModule_    = false;
         bool                              transparentDwmApplied_ = false;
         bool                              clickThroughApplied_   = false;
-       #if ! JUCE_WINDOWS
         bool                              syncingBackdropPeer_   = false;
-       #endif
         std::atomic<bool>                 glClosing_ { false };
         std::atomic<bool>                 glPreserveActiveOnClose_ { false };
         std::atomic<bool>                 firstGlFrameRendered_ { false };

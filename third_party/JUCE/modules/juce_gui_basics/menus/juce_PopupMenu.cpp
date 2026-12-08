@@ -883,6 +883,10 @@ struct MenuWindow final : public Component
                 return compDisp;
             return allDisplays.getDisplayForPoint (targetPoint * scaleFactor);
         }();
+        if (display == nullptr)
+            display = Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        if (display == nullptr)
+            return {};
         auto parentArea = display->userArea.getIntersection (display->safeAreaInsets.subtractedFrom (display->totalArea));
 
         // App-supplied override: allows menus to extend over desktop space that the

@@ -1033,10 +1033,22 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
 // ============================================================================
 // WinampRadioStreamSource Implementation
 // ============================================================================
-WinampRadioStreamSource::WinampRadioStreamSource()
-    : aliveFlag_ (std::make_shared<std::atomic<bool>> (true))
+struct WinampRadioStreamSource::ReaperState
 {
-    reaperThread_ = std::thread ([this] { reaperLoop(); });
+    std::mutex                         mutex;
+    std::condition_variable            cv;
+    std::condition_variable            exitCv;
+    std::vector<std::shared_ptr<StreamSession>> retiringSessions;
+    bool                               stop   = false;
+    bool                               exited = false;
+};
+
+WinampRadioStreamSource::WinampRadioStreamSource()
+    : reaperState_ (std::make_shared<ReaperState>()),
+      aliveFlag_ (std::make_shared<std::atomic<bool>> (true))
+{
+    auto st = reaperState_;
+    reaperThread_ = std::thread ([st = std::move (st)] { reaperLoop (st); });
 }
 
 WinampRadioStreamSource::~WinampRadioStreamSource()
@@ -1044,43 +1056,63 @@ WinampRadioStreamSource::~WinampRadioStreamSource()
     aliveFlag_->store (false, std::memory_order_release);
     stopStream();
 
+    bool finishedPromptly = false;
+    if (reaperState_ != nullptr)
     {
-        std::lock_guard<std::mutex> lk (reaperMutex_);
-        reaperStop_ = true;
+        std::unique_lock<std::mutex> lk (reaperState_->mutex);
+        reaperState_->stop = true;
+        reaperState_->cv.notify_all();
+        finishedPromptly = reaperState_->exitCv.wait_for (
+            lk, std::chrono::milliseconds (80),
+            [this] { return reaperState_->exited; });
     }
-    reaperCv_.notify_all();
+
     if (reaperThread_.joinable())
-        reaperThread_.join();
+    {
+        if (finishedPromptly)
+            reaperThread_.join();
+        else
+            reaperThread_.detach();
+    }
 }
 
-void WinampRadioStreamSource::reaperLoop()
+void WinampRadioStreamSource::reaperLoop (std::shared_ptr<ReaperState> state)
 {
+    if (state == nullptr)
+        return;
+
     for (;;)
     {
         std::vector<std::shared_ptr<StreamSession>> batch;
         {
-            std::unique_lock<std::mutex> lk (reaperMutex_);
-            reaperCv_.wait (lk, [this] { return reaperStop_ || ! retiringSessions_.empty(); });
-            batch.swap (retiringSessions_);
-            if (batch.empty() && reaperStop_)
+            std::unique_lock<std::mutex> lk (state->mutex);
+            state->cv.wait (lk, [&state] { return state->stop || ! state->retiringSessions.empty(); });
+            batch.swap (state->retiringSessions);
+            if (batch.empty() && state->stop)
                 break;
         }
         for (auto& s : batch)
             if (s != nullptr)
                 s->cancelWebAndJoin();
     }
+
+    {
+        std::lock_guard<std::mutex> lk (state->mutex);
+        state->exited = true;
+    }
+    state->exitCv.notify_all();
 }
 
 void WinampRadioStreamSource::retireSession (std::shared_ptr<StreamSession> session)
 {
-    if (session == nullptr)
+    if (session == nullptr || reaperState_ == nullptr)
         return;
     session->cancelNow();
     {
-        std::lock_guard<std::mutex> lk (reaperMutex_);
-        retiringSessions_.push_back (std::move (session));
+        std::lock_guard<std::mutex> lk (reaperState_->mutex);
+        reaperState_->retiringSessions.push_back (std::move (session));
     }
-    reaperCv_.notify_one();
+    reaperState_->cv.notify_one();
 }
 
 void WinampRadioStreamSource::setTargetBufferSeconds (float seconds) noexcept

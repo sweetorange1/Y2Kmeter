@@ -2618,16 +2618,60 @@ bool WmpSkinRuntime::isWmpActionAvailable (const juce::String& actionLower) cons
 
 void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
 {
-    if (v.jsEngine == nullptr)
+    if (v.jsEngine == nullptr || closing_)
         return;
 
-    for (auto& el : v.elements)
+    // 固定外层 jsCallDepth_ > 0，防止任意元素绑定表达式（如切 view / closeView）在循环中途
+    // 清空 deferredDestroyViews_ 把当前 ViewInstance v 与 v.elements 提前释放（UAF 闪退）。
+    struct JsDepthScope
     {
-        for (const auto& b : el.bindings)
+        WmpSkinRuntime& self;
+        explicit JsDepthScope (WmpSkinRuntime& r) : self (r)
         {
-            const auto& attr = b.first;
-            const auto  raw  = b.second.trim();
-            const auto  low  = raw.toLowerCase();
+            if (self.jsCallDepth_ == 0)
+                self.bridgeCallsThisExec_ = 0;
+            ++self.jsCallDepth_;
+        }
+        ~JsDepthScope()
+        {
+            --self.jsCallDepth_;
+            if (self.jsCallDepth_ == 0 && ! self.deferredDestroyViews_.empty())
+            {
+                auto toFree = std::move (self.deferredDestroyViews_);
+                self.deferredDestroyViews_.clear();
+            }
+        }
+    } depthGuard (*this);
+
+    const std::string targetViewId = v.idLower;
+    auto isTargetViewStillOpen = [this, &targetViewId]() -> bool
+    {
+        if (closing_)
+            return false;
+        for (const auto& ov : openViews_)
+            if (ov != nullptr && ov->idLower == targetViewId)
+                return true;
+        return false;
+    };
+
+    const double passDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 15.0;
+    bool budgetExceeded = false;
+
+    for (size_t ei = 0; ei < v.elements.size() && ! budgetExceeded; ++ei)
+    {
+        if (! isTargetViewStillOpen())
+            return;
+
+        const size_t numBindings = v.elements[ei].bindings.size();
+        for (size_t bi = 0; bi < numBindings; ++bi)
+        {
+            if (ei >= v.elements.size() || bi >= v.elements[ei].bindings.size())
+                break;
+
+            const auto attr = v.elements[ei].bindings[bi].first;
+            const auto raw  = v.elements[ei].bindings[bi].second.trim();
+            const auto low  = raw.toLowerCase();
+            const int  elemIndex = v.elements[ei].index;
 
             if (playerOnly
                 && ! low.contains ("player.")
@@ -2653,21 +2697,23 @@ void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
                 if (dot >= 0) target = target.substring (dot + 1);
                 val = ! isWmpActionAvailable (target);
             }
-            else if (low.startsWith ("wmpprop:"))
+            else if (low.startsWith ("wmpprop:") || low.startsWith ("wmppprop:") || low.startsWith ("jscript:"))
             {
-                val = evalElementExpression (v, el.index, raw.substring (8).trim());
-            }
-            else if (low.startsWith ("wmppprop:"))
-            {
-                val = evalElementExpression (v, el.index, raw.substring (9).trim());
-            }
-            else if (low.startsWith ("jscript:"))
-            {
-                val = evalElementExpression (v, el.index, raw.substring (8).trim());
+                if (juce::Time::getMillisecondCounterHiRes() >= passDeadlineMs)
+                {
+                    budgetExceeded = true;
+                    break;
+                }
+                const int prefixLen = low.startsWith ("wmppprop:") ? 9 : 8;
+                val = evalElementExpression (v, elemIndex, raw.substring (prefixLen).trim());
+                if (! isTargetViewStillOpen() || ei >= v.elements.size())
+                    return;
             }
 
             if (val.isUndefined() || val.isVoid())
                 continue;
+
+            auto& el = v.elements[ei];
 
             // Avoid overwriting slider value while user is actively dragging that slider!
             if (draggingSlider_ && pressedElemIdx_ == el.index && attr == "value")
@@ -2720,11 +2766,18 @@ void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
             else if (attr == "foregroundcolor") el.foregroundColor = val.toString();
         }
 
+        if (! isTargetViewStillOpen() || ei >= v.elements.size())
+            return;
+
+        auto& el = v.elements[ei];
         // Sync shorthand built-in toggle button states
         if (el.tag == "shufflebutton") el.down = engine_.isShuffle();
         else if (el.tag == "repeatbutton") el.down = engine_.isRepeat();
         else if (el.tag == "mutebutton") el.down = muted_;
     }
+
+    if (! isTargetViewStillOpen())
+        return;
 
     if (v.designCaptured && ! playerOnly)
         applyAlignmentLayout (v);
@@ -2923,18 +2976,23 @@ void WmpSkinRuntime::syncAudioEventsToViews()
     for (const auto& ov : openViews_)
         viewIds.push_back (ov->idLower);
 
+    const double syncDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 20.0;
+    bool syncBudgetExceeded = false;
+
     for (const auto& vid : viewIds)
     {
+        if (closing_ || syncBudgetExceeded)
+            break;
         auto* vp = findAliveView (vid);
         if (vp == nullptr)
             continue;
 
         const int numElems = (int) vp->elements.size();
-        for (int ei = 0; ei < numElems; ++ei)
+        for (int ei = 0; ei < numElems && ! syncBudgetExceeded; ++ei)
         {
             auto runIfPresent = [&] (bool cond, const juce::String ElementInstance::* field, int newStateArg = -1)
             {
-                if (! cond)
+                if (! cond || closing_ || syncBudgetExceeded)
                     return;
                 auto* curV = findAliveView (vid);
                 if (curV == nullptr || ei >= (int) curV->elements.size())
@@ -2942,6 +3000,11 @@ void WmpSkinRuntime::syncAudioEventsToViews()
                 const auto scriptCopy = curV->elements[(size_t) ei].*field;
                 if (scriptCopy.isNotEmpty())
                 {
+                    if (juce::Time::getMillisecondCounterHiRes() >= syncDeadlineMs)
+                    {
+                        syncBudgetExceeded = true;
+                        return;
+                    }
                     if (newStateArg >= 0 && curV->jsEngine != nullptr)
                         curV->jsEngine->execute ("NewState = newState = newstate = " + juce::String (newStateArg) + ";");
                     execElementScript (*curV, ei, scriptCopy);
@@ -4176,15 +4239,17 @@ bool WmpSkinRuntime::handleMouseDoubleClick (juce::Point<int> localPx, float ren
     if (hit.elemIdx >= 0 && hit.viewIdx >= 0 && hit.viewIdx < (int) openViews_.size()
         && hit.elemIdx < (int) openViews_[(size_t) hit.viewIdx]->elements.size())
     {
-        auto& v  = *openViews_[(size_t) hit.viewIdx];
-        const auto dblCode = v.elements[(size_t) hit.elemIdx].onDblClick;
+        auto& v            = *openViews_[(size_t) hit.viewIdx];
+        const int elemIdx  = hit.elemIdx;
+        const auto elemTag = v.elements[(size_t) elemIdx].tag;
+        const auto dblCode = v.elements[(size_t) elemIdx].onDblClick;
         if (dblCode.isNotEmpty())
         {
             struct UserInteractGuard { bool& f; bool prev; UserInteractGuard (bool& b) : f (b), prev (b) { f = true; } ~UserInteractGuard() { f = prev; } } uiGuard { inUserInteraction_ };
-            execElementScript (v, hit.elemIdx, dblCode);
+            execElementScript (v, elemIdx, dblCode);
             return true;
         }
-        if (isPlaylistTag (v.elements[(size_t) hit.elemIdx].tag))
+        if (isPlaylistTag (elemTag))
         {
             if (callbacks_.onRequestOpenPlaylistHub)
                 callbacks_.onRequestOpenPlaylistHub();

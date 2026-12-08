@@ -426,9 +426,12 @@ private:
         void mouseDown(const juce::MouseEvent& e) override;
 
     private:
+        void dismiss(bool accepted);
+
         MilkdropModule& owner_;
         std::function<void(float)> onResult_;
         juce::TextEditor editor_;
+        bool dismissed_ { false };
     };
 
     // ------------------------------------------------------
@@ -446,10 +449,13 @@ private:
         void mouseDown(const juce::MouseEvent& e) override;
 
     private:
+        void dismiss(bool accepted);
+
         MilkdropModule& owner_;
         int total_;
         std::function<void(int)> onResult_;
         juce::TextEditor editor_;
+        bool dismissed_ { false };
     };
 
 #if JUCE_MAC
@@ -502,6 +508,8 @@ private:
     bool         hubRetained = false;       ///< 标记是否成功 retain（析构时 release）
     Y2KmeterAudioProcessorEditor* editor_;  ///< Editor 引用，脱离浮动窗口后仍可用于桥接 projectM
     std::unique_ptr<GLView> glView;
+    juce::Component::SafePointer<juce::Component> activeModalDialog_;
+    void closeActiveModalDialogNow();
 #if JUCE_MAC
     std::unique_ptr<OverlayView> overlayView_;  ///< macOS：顶层悬浮窗口，绘制控制栏
 

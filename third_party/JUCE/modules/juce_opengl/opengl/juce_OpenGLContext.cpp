@@ -188,19 +188,12 @@ public:
 
     void stop()
     {
-        // make sure everything has finished executing
+        // make sure everything has finished executing: stop the render thread entry FIRST,
+        // then clear any remaining unpopped async jobs (BlockingWorker::~BlockingWorker signals
+        // any waiting caller), avoiding an infinite spin if wglMakeCurrent failed on RenderThread.
         state |= StateFlags::pendingDestruction;
-
-        if (workQueue.size() > 0)
-        {
-            if (! renderThread->contains (this))
-                resume();
-
-            while (workQueue.size() != 0)
-                Thread::sleep (20);
-        }
-
         pause();
+        workQueue.clear();
     }
 
     //==============================================================================
@@ -445,6 +438,10 @@ public:
         auto& stats = context.renderStatsAccum;
         auto tMark = StatsClock::now();
 
+        const bool isPacedNonContinuous = ! context.continuousRepaint.load (std::memory_order_acquire)
+            && (context.componentRepaintsPacedToDisplay.load (std::memory_order_acquire)
+                || context.externalFramePacing.load (std::memory_order_acquire));
+
         if (context.renderComponents && isUpdating)
         {
             bool abortScope = false;
@@ -478,10 +475,6 @@ public:
             // Y2Kmeter patch: paced non-continuous contexts are already bounded by
             //   the display VBlank cadence; skip the hardcoded 2ms sleep (yield only
             //   if <250us since lock release) so burst/recovery frames stay inside 16.67ms.
-            const bool isPacedNonContinuous = ! context.continuousRepaint.load (std::memory_order_acquire)
-                && (context.componentRepaintsPacedToDisplay.load (std::memory_order_acquire)
-                    || context.externalFramePacing.load (std::memory_order_acquire));
-
             if (isPacedNonContinuous)
             {
                 if (std::chrono::steady_clock::now() < lastMMLockReleaseTime + std::chrono::microseconds { 250 })
@@ -534,6 +527,12 @@ public:
 
             const auto currentAreaAndScale = areaAndScale.get();
             const auto viewportArea = currentAreaAndScale.area;
+
+           #if JUCE_WINDOWS
+            nativeContext->prepareFrameTarget (viewportArea.getWidth(),
+                                               viewportArea.getHeight(),
+                                               context.isTransparentCompositionEnabled());
+           #endif
 
             if (context.renderer != nullptr)
             {
@@ -592,7 +591,7 @@ public:
             }
         }
 
-        bufferSwapper.swap();
+        bufferSwapper.swap (isPacedNonContinuous);
 
         stats.swapUs += usBetween (tMark, StatsClock::now());
         stats.frames += 1;
@@ -858,6 +857,11 @@ public:
             : originalWorker (std::move (workerToUse))
         {}
 
+        ~BlockingWorker() override
+        {
+            finishedSignal.signal();
+        }
+
         void operator() (OpenGLContext& calleeContext) override
         {
             if (originalWorker != nullptr)
@@ -874,9 +878,13 @@ public:
 
     void doWorkWhileWaitingForLock (ScopedContextActivator& contextActivator)
     {
-        while (const auto work = workQueue.removeAndReturn (0))
+        while (workQueue.size() > 0)
         {
             if (renderThread->isListChanging() || ! contextActivator.activate (context))
+                break;
+
+            const auto work = workQueue.removeAndReturn (0);
+            if (work == nullptr)
                 break;
 
             NativeContext::Locker locker (*nativeContext);
@@ -1114,7 +1122,7 @@ public:
             cancelPendingUpdate();
         }
 
-        void swap()
+        void swap (bool isPacedNonContinuous = false)
         {
             static const auto swapBuffersOnMainThread = []
             {
@@ -1127,9 +1135,18 @@ public:
             }();
 
             if (swapBuffersOnMainThread && ! MessageManager::getInstance()->isThisTheMessageThread())
+            {
                 triggerAsyncUpdate();
+            }
             else
+            {
+               #if JUCE_WINDOWS
+                image.nativeContext->swapBuffers (isPacedNonContinuous);
+               #else
+                ignoreUnused (isPacedNonContinuous);
                 image.nativeContext->swapBuffers();
+               #endif
+            }
         }
 
     private:
@@ -1642,6 +1659,17 @@ void OpenGLContext::deactivateCurrentContext()
 {
     NativeContext::deactivateCurrentContext();
     currentThreadActiveContext = nullptr;
+}
+
+void OpenGLContext::setTransparentCompositionEnabled (bool shouldEnable) noexcept
+{
+    if (transparentCompositionEnabled.exchange (shouldEnable, std::memory_order_acq_rel) != shouldEnable)
+        triggerRepaint();
+}
+
+bool OpenGLContext::isTransparentCompositionEnabled() const noexcept
+{
+    return transparentCompositionEnabled.load (std::memory_order_acquire);
 }
 
 void OpenGLContext::triggerRepaint()

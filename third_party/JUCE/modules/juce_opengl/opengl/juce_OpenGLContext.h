@@ -227,6 +227,15 @@ public:
     */
     void setUseDedicatedRenderThread (bool shouldUseDedicated) noexcept;
 
+    /** (Y2Kmeter patch, Windows) Routes OpenGL output through an offscreen RGBA8 FBO
+        and a zero-copy DirectComposition premultiplied-alpha DXGI swapchain
+        (WGL_NV_DX_interop + DXGI_ALPHA_MODE_PREMULTIPLIED) instead of WGL SwapBuffers().
+        Eliminates opaque black backgrounds on NVIDIA DXGI-layered / Optimus / AMD drivers
+        while preserving full 60-240 FPS hardware OpenGL rendering.
+    */
+    void setTransparentCompositionEnabled (bool shouldEnable) noexcept;
+    bool isTransparentCompositionEnabled() const noexcept;
+
     /** (Y2Kmeter patch) Per-phase timing of the render thread, accumulated since the last
         call to takeRenderStats(). All times are in milliseconds, summed over `frames`.
     */
@@ -432,6 +441,7 @@ private:
     std::atomic<bool> continuousRepaint { false };
     std::atomic<bool> componentRepaintsPacedToDisplay { false };
     std::atomic<bool> externalFramePacing { false };
+    std::atomic<bool> transparentCompositionEnabled { false };
     bool useDedicatedRenderThread = false;
 
     // Y2Kmeter patch: render thread phase timing (microseconds, written by the GL thread)

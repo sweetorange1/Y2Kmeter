@@ -71,6 +71,7 @@ private:
 
   // 标题栏拖拽
   bool is_dragging_ = false;
+  bool closing_     = false;
   juce::Point<int> drag_offset_;
 
   juce::Rectangle<int> GetDialogBounds() const;

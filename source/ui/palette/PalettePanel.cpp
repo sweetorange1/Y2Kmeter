@@ -1979,6 +1979,11 @@ void PalettePanel::setFloating (bool shouldFloat, juce::Component* mainWindow)
         // setAlwaysOnTop 必须早于 addToDesktop —— Windows 在创建 peer 时读取该标志
         setAlwaysOnTop (true);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
 
         if (wasVisible)
             setVisible (true);

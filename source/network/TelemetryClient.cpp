@@ -50,16 +50,35 @@ TelemetryClient& TelemetryClient::GetInstance() {
 // 执行，取代原先每次请求 detach 一个线程的做法。析构时置 stopWorker_ 并
 // join，保证进程退出时后台线程不会游离、被 OS 强制终止。
 // --------------------------------------------------
-TelemetryClient::TelemetryClient() {
-  workerThread_ = std::thread([this]() { WorkerLoop(); });
-}
+TelemetryClient::TelemetryClient()
+    : state_(std::make_shared<WorkerState>()) {}
 
 TelemetryClient::~TelemetryClient() {
-  {
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    stopWorker_.store(true, std::memory_order_release);
+  if (state_ != nullptr) {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->stop.store(true, std::memory_order_release);
+    state_->tasks.clear();
+    if (state_->activeStream != nullptr)
+      state_->activeStream->cancel();
+    state_->cv.notify_all();
   }
-  queueCv_.notify_all();
+  // 注意：static 单例析构在 Windows VST3 FreeLibrary 时运行于 DllMain(DLL_PROCESS_DETACH)，
+  //   此时 OS 持有 LdrpLoaderLock，绝不能在此调用 workerThread_.join()（否则必现 Loader-Lock 永久死锁）。
+  //   Standalone 已在 Y2KStandaloneApp::shutdown() 中显式调用 Shutdown() 完成安全 join；
+  //   若此处仍 joinable，由于 WorkerLoop 仅持有 shared_ptr<WorkerState>（零 this 访问），detach 完全安全。
+  if (workerThread_.joinable())
+    workerThread_.detach();
+}
+
+void TelemetryClient::Shutdown() noexcept {
+  if (state_ != nullptr) {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->stop.store(true, std::memory_order_release);
+    state_->tasks.clear();
+    if (state_->activeStream != nullptr)
+      state_->activeStream->cancel();
+    state_->cv.notify_all();
+  }
   if (workerThread_.joinable())
     workerThread_.join();
 }
@@ -233,8 +252,13 @@ juce::var TelemetryClient::CollectSystemInfo(
   return BuildSystemInfoPayload(snap);
 }
 
-void TelemetryClient::SendSerializedPost(const juce::URL& url,
-                                         const juce::String& body) {
+void TelemetryClient::SendSerializedPost(
+    const std::shared_ptr<WorkerState>& state,
+    const juce::URL& url,
+    const juce::String& body) {
+  if (state == nullptr || state->stop.load(std::memory_order_acquire))
+    return;
+
   const auto postUrl = url.withPOSTData(body);
 
   auto opts = juce::URL::InputStreamOptions(
@@ -245,9 +269,46 @@ void TelemetryClient::SendSerializedPost(const juce::URL& url,
                     "Accept: application/json\r\n")
                 .withHttpRequestCmd("POST");
 
-  if (auto stream = postUrl.createInputStream(opts)) {
+  auto stream = postUrl.createInputStream(opts);
+  auto* webStream = dynamic_cast<juce::WebInputStream*>(stream.get());
+  if (webStream != nullptr) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->stop.load(std::memory_order_acquire)) {
+      webStream->cancel();
+      return;
+    }
+    state->activeStream = webStream;
+  }
+
+  if (stream != nullptr && !state->stop.load(std::memory_order_acquire)) {
     stream->readEntireStreamAsString();
   }
+
+  if (webStream != nullptr) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->activeStream == webStream)
+      state->activeStream = nullptr;
+  }
+}
+
+void TelemetryClient::EnqueueTask(
+    std::function<void(const std::shared_ptr<WorkerState>&)> fn) {
+  if (state_ == nullptr)
+    return;
+
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  if (state_->stop.load(std::memory_order_acquire))
+    return;
+
+  if (!state_->started) {
+    state_->started = true;
+    auto st = state_;
+    workerThread_ = std::thread([st]() { WorkerLoop(st); });
+  }
+
+  auto st = state_;
+  state_->tasks.emplace_back([st, fn = std::move(fn)]() { fn(st); });
+  state_->cv.notify_one();
 }
 
 // --------------------------------------------------
@@ -255,32 +316,28 @@ void TelemetryClient::SendSerializedPost(const juce::URL& url,
 // --------------------------------------------------
 void TelemetryClient::PostJsonAsync(const juce::URL& url,
                                      const juce::var& json) {
+  if (!IsEnabled()) return;
   const auto body = juce::JSON::toString(json, false);
-
-  {
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    tasks_.emplace_back([url, body]() {
-      SendSerializedPost(url, body);
-    });
-  }
-  queueCv_.notify_one();
+  EnqueueTask([url, body](const std::shared_ptr<WorkerState>& st) {
+    SendSerializedPost(st, url, body);
+  });
 }
 
 // --------------------------------------------------
 // 后台 worker 主循环
 // --------------------------------------------------
-void TelemetryClient::WorkerLoop() {
-  while (true) {
+void TelemetryClient::WorkerLoop(std::shared_ptr<WorkerState> state) {
+  while (state != nullptr) {
     std::function<void()> task;
     {
-      std::unique_lock<std::mutex> lock(queueMutex_);
-      queueCv_.wait(lock, [this]() {
-        return stopWorker_.load(std::memory_order_acquire) || !tasks_.empty();
+      std::unique_lock<std::mutex> lock(state->mutex);
+      state->cv.wait(lock, [&state]() {
+        return state->stop.load(std::memory_order_acquire) || !state->tasks.empty();
       });
-      if (stopWorker_.load(std::memory_order_acquire) && tasks_.empty())
+      if (state->stop.load(std::memory_order_acquire))
         return;
-      task = std::move(tasks_.front());
-      tasks_.pop_front();
+      task = std::move(state->tasks.front());
+      state->tasks.pop_front();
     }
     task();
   }
@@ -292,6 +349,8 @@ void TelemetryClient::WorkerLoop() {
 void TelemetryClient::SendStartupPing(juce::PropertiesFile* settings,
                                        bool isPlugin) {
   if (!IsEnabled()) return;
+  // VST3 插件模式下禁止拉起跨 DLL 生命周期的后台网络线程，防止宿主卸载插件时与 WinINet 锁冲突
+  if (isPlugin) return;
 
   UiSnapshot snap;
   snap.clientId = GetOrCreateClientId(settings);
@@ -309,15 +368,11 @@ void TelemetryClient::SendStartupPing(juce::PropertiesFile* settings,
   }
 
   const auto url = juce::URL("https://iisaacbeats.cn/api/telemetry/ping");
-  {
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    tasks_.emplace_back([url, snap = std::move(snap)]() {
-      const auto payload = BuildSystemInfoPayload(snap);
-      const auto body = juce::JSON::toString(payload, false);
-      SendSerializedPost(url, body);
-    });
-  }
-  queueCv_.notify_one();
+  EnqueueTask([url, snap = std::move(snap)](const std::shared_ptr<WorkerState>& st) {
+    const auto payload = BuildSystemInfoPayload(snap);
+    const auto body = juce::JSON::toString(payload, false);
+    SendSerializedPost(st, url, body);
+  });
 }
 
 }  // namespace network

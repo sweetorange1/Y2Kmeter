@@ -56,6 +56,8 @@ public:
     juce::Rectangle<int> getRefreshButtonBoundsForTest() const;
     bool hasTooltipWindowForTest() const;
     int  getTooltipCountForTest() const;
+    bool triggerDeleteLocalSkinByFileForTest (const juce::File& skinFile);
+    juce::String getStatusTextForTest() const;
 
 private:
     class BrowserContent;

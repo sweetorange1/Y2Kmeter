@@ -418,8 +418,30 @@ public:
     explicit QuickJSWrapper (const RelativeTime* maximumExecutionTimeIn)
         : maximumExecutionTime { *maximumExecutionTimeIn }
     {
-        qjs::JS_SetInterruptHandler (getQuickJSRuntime(), handleInterrupt, (void*) this);
+        auto* rt = getQuickJSRuntime();
+        qjs::JS_SetInterruptHandler (rt, handleInterrupt, (void*) this);
+        qjs::JS_SetMaxStackSize (rt, 512 * 1024);
+        qjs::JS_SetMemoryLimit (rt, 64 * 1024 * 1024);
     }
+
+    struct ScopedExecution
+    {
+        QuickJSWrapper& owner;
+
+        explicit ScopedExecution (QuickJSWrapper& w) noexcept : owner (w)
+        {
+            if (owner.activeCallDepth++ == 0)
+            {
+                owner.resetTimeout();
+                qjs::JS_UpdateStackTop (owner.getQuickJSRuntime());
+            }
+        }
+
+        ~ScopedExecution() noexcept
+        {
+            --owner.activeCallDepth;
+        }
+    };
 
     qjs::JSContext* getQuickJSContext() const
     {
@@ -451,6 +473,7 @@ private:
     std::unique_ptr<qjs::QuickJSContext> impl = std::make_unique<qjs::QuickJSContext>();
     const RelativeTime& maximumExecutionTime;
     std::atomic<int64> timeout{};
+    int activeCallDepth = 0;
 };
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 

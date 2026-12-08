@@ -42,6 +42,12 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_opengl/opengl/juce_OpenGLContext.cpp|ownedRenderThread"
   # 0011 Win 标准拖拽/拷贝光标改用 SoftwareImageType，杜绝隐式拉起 Direct2D/D3D11（193ms-1.6s 卡顿）
   "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|makeSoftwareCursorImage"
+  # 0012 v3.6.2 Win GL DirectComposition 预乘透明交换链 + 分层窗口增量脏矩形 + QuickJS 栈/超时/内存防护 + 菜单软件后端与 CachedImage 防死锁
+  "modules/juce_opengl/native/juce_OpenGL_windows.h|WinDCompGlPresenter"
+  "modules/juce_opengl/opengl/juce_OpenGLContext.h|setTransparentCompositionEnabled"
+  "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|Y2K_DwmAlpha"
+  "modules/juce_gui_basics/menus/juce_PopupMenu.cpp|getPrimaryDisplay()"
+  "modules/juce_javascript/detail/juce_QuickJSHelpers.h|ScopedExecution"
 )
 
 function(y2k_verify_juce_patches juce_dir)

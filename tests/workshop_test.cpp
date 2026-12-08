@@ -7,11 +7,19 @@
 #include <JuceHeader.h>
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/steam/Y2KWorkshop.h"
+#include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/WindowClickThrough.h"
+#include "source/ui/WindowsFullScreenGuard.h"
+#include "source/ui/modules/UtilityModule.h"
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <thread>
 
 namespace
 {
@@ -847,6 +855,433 @@ namespace
         PinkXP::releaseTypefaceCache();
         juce::Typeface::clearTypefaceCache();
     }
+
+    void testExternalBugFixRegressions()
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+
+        // 1) Right-click hover preview builds cleanly on Message Thread into SoftwareImageType
+        //    with buildingHoverPreview_=true, and subsequent paints never re-invoke factory.
+        {
+            ModuleWorkspace ws;
+            ws.setBounds (0, 0, 800, 600);
+            int factoryCalls = 0;
+            bool sawBuildingFlag = false;
+            ws.setModuleFactory ([&] (ModuleType t) -> std::unique_ptr<ModulePanel>
+            {
+                ++factoryCalls;
+                sawBuildingFlag = ws.isBuildingHoverPreview();
+                if (t == ModuleType::utility)
+                    return std::make_unique<UtilityModule>();
+                return nullptr;
+            });
+
+            ws.setAddMenuHoverPreview (true, ModuleType::utility);
+            expect (factoryCalls == 1, "hover preview builds once on Message Thread");
+            expect (sawBuildingFlag, "isBuildingHoverPreview() is true inside hover-preview factory call");
+            expect (! ws.isBuildingHoverPreview(), "isBuildingHoverPreview() resets after hover preview build");
+
+            juce::Image fb (juce::Image::ARGB, 800, 600, true, juce::SoftwareImageType());
+            juce::Graphics g (fb);
+            ws.paintEntireComponent (g, false);
+            ws.setAddMenuHoverPreview (true, ModuleType::utility);
+            ws.paintEntireComponent (g, false);
+            expect (factoryCalls == 1, "paintOverChildren & repeated hover preview use cache without re-invoking factory");
+        }
+
+        // 2) Calculator stability: tiny bounds, in-place restore (no child destruction on undo),
+        //    numeric overflow/divide-by-zero finite recovery, and Converter extreme octave safety.
+        {
+            UtilityModule util;
+            util.setBounds (0, 0, 10, 10);
+            {
+                juce::Image tinyFb (juce::Image::ARGB, 10, 10, true, juce::SoftwareImageType());
+                juce::Graphics g (tinyFb);
+                util.paintEntireComponent (g, false);
+            }
+
+            util.setBounds (0, 0, 260, 340);
+            y2k::util::ToolView* viewBefore = nullptr;
+            for (int i = 0; i < util.getNumChildComponents(); ++i)
+                if (auto* tv = dynamic_cast<y2k::util::ToolView*> (util.getChildComponent (i)))
+                    viewBefore = tv;
+            expect (viewBefore != nullptr, "UtilityModule creates Calculator ToolView by default");
+
+            // Same-tool restore must update in-place without destroying CalculatorView / TextButtons
+            const auto savedBefore = util.saveModuleSpecificState();
+            util.restoreModuleSpecificState (savedBefore);
+            y2k::util::ToolView* viewAfter = nullptr;
+            for (int i = 0; i < util.getNumChildComponents(); ++i)
+                if (auto* tv = dynamic_cast<y2k::util::ToolView*> (util.getChildComponent (i)))
+                    viewAfter = tv;
+            expect (viewAfter == viewBefore,
+                    "restoreModuleSpecificState keeps existing CalculatorView pointer in-place");
+
+            // Drive Calculator overflow (1e308 x 10 =) and verify finite acc + error reset
+            juce::ValueTree overflowState ("state");
+            overflowState.setProperty ("tool", 0, nullptr);
+            juce::ValueTree overflowTools ("tools");
+            juce::ValueTree calcNode ("calculator");
+            calcNode.setProperty ("acc",   1.0e308,    nullptr);
+            calcNode.setProperty ("op",    "x",        nullptr);
+            calcNode.setProperty ("entry", "10",       nullptr);
+            calcNode.setProperty ("expr",  "1e+308 x", nullptr);
+            calcNode.setProperty ("fresh", false,      nullptr);
+            overflowTools.appendChild (calcNode, nullptr);
+            overflowState.appendChild (overflowTools, nullptr);
+            util.restoreModuleSpecificState (overflowState);
+
+            if (viewAfter != nullptr)
+                viewAfter->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+
+            const auto afterOverflow = util.saveModuleSpecificState();
+            const auto savedCalc = afterOverflow.getChildWithName ("tools").getChildWithName ("calculator");
+            const double savedAcc = (double) savedCalc.getProperty ("acc", 123.0);
+            expect (std::isfinite (savedAcc) && savedAcc == 0.0,
+                    "Calculator overflow resets acc cleanly to finite 0.0");
+            expect (savedCalc.getProperty ("op").toString().isEmpty()
+                        && savedCalc.getProperty ("entry").toString() == "0",
+                    "Calculator overflow resets pending operator and entry cleanly");
+
+            // Drive Converter extreme note ("A9999") and huge dB ("99999") without crash or non-finite output
+            juce::ValueTree convState ("state");
+            convState.setProperty ("tool", (int) y2k::util::ToolKind::converter, nullptr);
+            juce::ValueTree convTools ("tools");
+            juce::ValueTree convNode ("converter");
+            convNode.setProperty ("mode", 1,       nullptr); // Note
+            convNode.setProperty ("in1",  "A9999", nullptr);
+            convNode.setProperty ("in3",  "99999", nullptr);
+            convTools.appendChild (convNode, nullptr);
+            convState.appendChild (convTools, nullptr);
+            util.restoreModuleSpecificState (convState);
+            {
+                juce::Image fb (juce::Image::ARGB, 260, 340, true, juce::SoftwareImageType());
+                juce::Graphics g (fb);
+                util.paintEntireComponent (g, false);
+            }
+
+            convNode.setProperty ("mode", 3, nullptr); // dB
+            util.restoreModuleSpecificState (convState);
+            {
+                juce::Image fb (juce::Image::ARGB, 260, 340, true, juce::SoftwareImageType());
+                juce::Graphics g (fb);
+                util.paintEntireComponent (g, false);
+                expect (fb.isValid(), "Converter paints cleanly with extreme note/dB inputs");
+            }
+        }
+
+        // 3) Off-Message-Thread DAW getStateInformation() must NEVER invoke UI flush callback
+        //    and must safely read/serialize layout XML under savedStateXmlLock_.
+        {
+            Y2KmeterAudioProcessor proc;
+            proc.setSavedLayoutXml ("<PBEQ_Layout/>");
+            proc.setSavedFloatingModulesXml ("<PBEQ_FloatingModules/>");
+            std::atomic<int> flushCalls { 0 };
+            proc.setFlushPendingUiStateBeforeSave ([&flushCalls]
+            {
+                flushCalls.fetch_add (1, std::memory_order_relaxed);
+            });
+
+            juce::MemoryBlock bgBlob;
+            std::thread bg ([&]
+            {
+                proc.getStateInformation (bgBlob);
+            });
+            bg.join();
+            expect (flushCalls.load() == 0,
+                    "Off-Message-Thread getStateInformation skips UI flush callback");
+            expect (bgBlob.getSize() > 0,
+                    "Off-Message-Thread getStateInformation still serializes valid processor state");
+
+            juce::MemoryBlock mainBlob;
+            proc.getStateInformation (mainBlob);
+            expect (flushCalls.load() == 1,
+                    "Message-Thread getStateInformation invokes UI flush callback");
+            proc.setFlushPendingUiStateBeforeSave ({});
+        }
+
+        // 4) Perler sticker extreme dimension clamping prevents multi-GB allocation / OOM crash
+        {
+            const auto tmpPng = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("y2k_perler_clamp_test.png");
+            {
+                auto img = makeTestSticker (32, 32, juce::Colours::hotpink);
+                juce::PNGImageFormat png;
+                tmpPng.deleteFile();
+                if (auto out = tmpPng.createOutputStream())
+                    png.writeImageToStream (img, *out);
+            }
+
+            ModuleWorkspace ws;
+            ws.setModuleFactory ([] (ModuleType) -> std::unique_ptr<ModulePanel> { return nullptr; });
+            ws.setSize (800, 600);
+            juce::ValueTree extremeTree ("PBEQ_Layout");
+            juce::ValueTree perlerNode ("Perler");
+            perlerNode.setProperty ("path",     tmpPng.getFullPathName(), nullptr);
+            perlerNode.setProperty ("x",        40,                       nullptr);
+            perlerNode.setProperty ("y",        40,                       nullptr);
+            perlerNode.setProperty ("cellsW",   99999,                    nullptr);
+            perlerNode.setProperty ("cellsH",   99999,                    nullptr);
+            perlerNode.setProperty ("cellSize", 4,                        nullptr);
+            extremeTree.appendChild (perlerNode, nullptr);
+
+            const bool loaded = ws.loadLayoutFromTree (extremeTree);
+            expect (loaded && ws.getNumPerlerImages() == 1,
+                    "Extreme Perler XML dimensions load safely without OOM crash");
+            const juce::String savedXml = ws.saveLayoutAsXml();
+            expect (! savedXml.contains ("99999"),
+                    "Extreme Perler XML cellsW/cellsH clamped below pathological 99999");
+            tmpPng.deleteFile();
+        }
+
+       #if JUCE_WINDOWS
+        // 5) Win32 WS_EX_LAYERED per-pixel SoftwareRenderContext incremental dirty-rect & zero-repaint setAlpha
+        {
+            struct LayeredProbeComp final : public juce::Component
+            {
+                int paintCalls = 0;
+                juce::Rectangle<int> lastClip;
+
+                LayeredProbeComp()
+                {
+                    setOpaque (false);
+                    setSize (320, 240);
+                }
+
+                void paint (juce::Graphics& g) override
+                {
+                    ++paintCalls;
+                    lastClip = g.getClipBounds();
+                    g.fillAll (juce::Colour (0x80204060));
+                }
+            };
+
+            LayeredProbeComp probe;
+            probe.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+            if (auto* peer = probe.getPeer())
+            {
+                if (peer->getAvailableRenderingEngines().size() > 1)
+                    peer->setCurrentRenderingEngine (0); // SoftwareRenderContext
+                probe.setVisible (true);
+                peer->performAnyPendingRepaintsNow();
+                const int afterInitial = probe.paintCalls;
+                expect (afterInitial >= 1, "Layered Software window painted initial full frame");
+
+                probe.repaint (20, 30, 40, 50);
+                peer->performAnyPendingRepaintsNow();
+                expect (probe.paintCalls == afterInitial + 1,
+                        "Small dirty repaint on layered window executed incremental paint");
+                expect (probe.lastClip.getWidth() < 200 && probe.lastClip.getHeight() < 160,
+                        "Layered Software window restricted clip bounds to dirty region instead of full window");
+
+                const int beforeAlpha = probe.paintCalls;
+                probe.setAlpha (0.65f);
+                expect (probe.paintCalls == beforeAlpha,
+                        "setAlpha() on valid layered Software window updates constant alpha without repainting");
+            }
+            probe.removeFromDesktop();
+        }
+       #endif
+
+        // 6) End-to-end repro: Detach Milkdrop -> Switch layout preset to Pure MilkDrop (onlyMilkdrop)
+        //    + PseudoFullScreen manual top-border resize downward auto-exits pseudoFullScreen & keeps FSO guard.
+        {
+            struct HostDocWin final : public juce::DocumentWindow
+            {
+                HostDocWin() : juce::DocumentWindow ("Y2KTestHost", juce::Colours::black, 0, false)
+                {
+                    setUsingNativeTitleBar (false);
+                    setTitleBarHeight (0);
+                    setResizable (true, false);
+                    setDropShadowEnabled (false);
+                }
+                juce::BorderSize<int> getBorderThickness() const override { return {}; }
+                void closeButtonPressed() override {}
+            };
+
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            Y2KmeterAudioProcessor proc;
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            expect (ed != nullptr, "Created Standalone Y2KmeterAudioProcessorEditor for preset & fullscreen regression");
+
+            if (ed != nullptr)
+            {
+                HostDocWin topWin;
+                topWin.setContentNonOwned (ed.get(), true);
+                topWin.setBounds (80, 80, 960, 640);
+                topWin.addToDesktop();
+               #if JUCE_WINDOWS
+                if (auto* p = topWin.getPeer())
+                    if (p->getAvailableRenderingEngines().size() > 1)
+                        p->setCurrentRenderingEngine (0);
+               #endif
+                topWin.setVisible (true);
+
+                ModuleWorkspace* ws = nullptr;
+                for (int i = 0; i < ed->getNumChildComponents(); ++i)
+                    if (auto* candidate = dynamic_cast<ModuleWorkspace*> (ed->getChildComponent (i)))
+                        ws = candidate;
+                expect (ws != nullptr, "Located Editor's ModuleWorkspace child");
+
+                if (ws != nullptr && ws->onLayoutPresetChanged)
+                {
+                    // Step A: Switch to Pure MilkDrop, detach Milkdrop, then switch to Pure MilkDrop again
+                    ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::onlyMilkdrop);
+                    ModulePanel* milkPanel = nullptr;
+                    for (int i = 0; i < ws->getNumModules(); ++i)
+                        if (auto* m = ws->getModule (i); m != nullptr && m->getModuleType() == ModuleType::milkdrop)
+                            milkPanel = m;
+                    expect (milkPanel != nullptr, "Pure MilkDrop created embedded MilkdropModule");
+
+                    if (milkPanel != nullptr)
+                    {
+                        ws->popOutModule (*milkPanel, true);
+                        expect (ed->HasFloatingMilkdrop(),
+                                "Detaching Milkdrop increments floating Milkdrop count");
+                        expect (ed->IsMilkdropRendererSuspended(),
+                                "Detaching Milkdrop suspends Editor Milkdrop renderer");
+
+                        // Exact user repro: switch to Pure MilkDrop while Milkdrop is floating!
+                        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::onlyMilkdrop);
+                        expect (! ed->HasFloatingMilkdrop(),
+                                "Switching to Pure MilkDrop docks/clears floating Milkdrop count to 0");
+                        expect (! ed->IsMilkdropRendererSuspended(),
+                                "Switching to Pure MilkDrop resumes Editor Milkdrop renderer (zero freeze)");
+
+                        bool hasEmbeddedMilkAfter = false;
+                        for (int i = 0; i < ws->getNumModules(); ++i)
+                            if (auto* m = ws->getModule (i); m != nullptr && m->getModuleType() == ModuleType::milkdrop)
+                                hasEmbeddedMilkAfter = true;
+                        expect (hasEmbeddedMilkAfter,
+                                "Pure MilkDrop has active embedded MilkdropModule after preset switch");
+                    }
+                }
+
+                // Step B: Enter pseudoFullScreen -> verify Win32 avoids True Fullscreen FSO -> pull top border down 100px
+                topWin.setBounds (100, 100, 900, 600);
+                ed->setPseudoFullScreenDirect (true);
+                expect (ed->isPseudoFullScreen(),
+                        "setPseudoFullScreenDirect(true) enters pseudoFullScreen");
+               #if JUCE_WINDOWS
+                if (auto* hwnd = reinterpret_cast<HWND> (topWin.getWindowHandle()))
+                {
+                    expect (! y2k::winfs::isWin32HwndCoveringMonitorPx (hwnd),
+                            "Windows pseudoFullScreen strictly avoids covering entire monitor (no FSO true fullscreen)");
+                }
+               #endif
+
+                // Simulate user dragging top border downward by 100px
+                const auto fsBounds = topWin.getBounds();
+                if (fsBounds.getHeight() > 260)
+                {
+                    topWin.setBounds (fsBounds.withTrimmedTop (100));
+                    expect (! ed->isPseudoFullScreen(),
+                            "Pulling top window border downward automatically exits pseudoFullScreen so title bar can drag");
+
+                    // Re-entering pseudoFullScreen via double-click / direct toggle works cleanly again
+                    ed->setPseudoFullScreenDirect (true);
+                    expect (ed->isPseudoFullScreen(),
+                            "Double-clicking title bar after manual border resize cleanly re-enters pseudoFullScreen");
+                    ed->setPseudoFullScreenDirect (false);
+                }
+
+               #if JUCE_WINDOWS
+                // Step C: Transparent & Transparent Click-Through keep full-FPS hardware OpenGL + DirectComposition
+                //         (zero 30 FPS cap on main or detached modules, zero opaque GDI black background)
+                {
+                    ed->RestoreFpsLimit (0);
+                    PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+                    auto* topHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+                    if (topHwnd != nullptr)
+                        y2k::winutil::applyWindowsDwmTransparency (topHwnd, true);
+
+                    expect (ed->isEditorGlAttached(),
+                            "Windows Transparent mode keeps Editor OpenGLContext attached on GPU");
+                    expect (ed->isTransparentGlCompositionEnabled(),
+                            "Windows Transparent mode enables DirectComposition premultiplied-alpha OpenGL presenter");
+                    expect (ed->effectiveRequestedFpsLimit() == 0,
+                            "Windows Transparent mode preserves Unlimited (0) FPS without 30Hz software cap");
+
+                    ed->RestoreFpsLimit (120);
+                    expect (ed->effectiveRequestedFpsLimit() == 120,
+                            "Windows Transparent mode preserves 120Hz FPS limit without 30Hz software cap");
+
+                    // Detach a GL module while in Transparent mode and pump messages so DComp presents first frame
+                    if (ws != nullptr && ws->onLayoutPresetChanged)
+                    {
+                        ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::streamOverlay);
+                        for (int i = 0; i < ws->getNumModules(); ++i)
+                        {
+                            if (auto* m = ws->getModule (i);
+                                m != nullptr
+                                && m->getModuleType() != ModuleType::milkdrop
+                                && ! m->usesCustomFramelessChrome())
+                            {
+                                ws->popOutModule (*m, true);
+                                break;
+                            }
+                        }
+                    }
+
+                    ed->RequestGlFrame();
+                    for (int tick = 0; tick < 30; ++tick)
+                    {
+                        MSG msg {};
+                        while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                        {
+                            TranslateMessage (&msg);
+                            DispatchMessageW (&msg);
+                        }
+                        Sleep (15);
+                        if (topHwnd != nullptr)
+                        {
+                            if (HWND dcompChild = FindWindowExW (topHwnd, nullptr, L"Y2K_JuceGlDCompChild", nullptr))
+                                if (IsWindowVisible (dcompChild) != FALSE)
+                                    break;
+                        }
+                    }
+
+                    if (topHwnd != nullptr)
+                    {
+                        HWND dcompChild = FindWindowExW (topHwnd, nullptr, L"Y2K_JuceGlDCompChild", nullptr);
+                        expect (dcompChild != nullptr && IsWindowVisible (dcompChild) != FALSE,
+                                "DirectComposition premultiplied-alpha child surface is created and visible in Transparent mode");
+                        expect (GetPropW (topHwnd, L"Y2K_DwmAlpha") != nullptr,
+                                "applyWindowsDwmTransparency sets Y2K_DwmAlpha zero-alpha GDI guard");
+                    }
+
+                    PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparentClickThrough);
+                    if (topHwnd != nullptr)
+                        y2k::winutil::applyWindowsClickThrough (topHwnd, true, true);
+                    expect (ed->isEditorGlAttached() && ed->isTransparentGlCompositionEnabled(),
+                            "Windows Transparent Click-Through keeps GPU OpenGL + DirectComposition active");
+                    expect (ed->effectiveRequestedFpsLimit() == 120,
+                            "Windows Transparent Click-Through keeps full 120Hz FPS without 30Hz cap");
+
+                    // Restore Normal backdrop
+                    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+                    if (topHwnd != nullptr)
+                    {
+                        y2k::winutil::applyWindowsClickThrough (topHwnd, false, false);
+                        y2k::winutil::applyWindowsDwmTransparency (topHwnd, false);
+                        expect (GetPropW (topHwnd, L"Y2K_DwmAlpha") == nullptr,
+                                "Switching back to Normal backdrop removes Y2K_DwmAlpha guard");
+                    }
+                    expect (ed->isEditorGlAttached() && ! ed->isTransparentGlCompositionEnabled(),
+                            "Switching back to Normal backdrop restores classic WGL FBO 0 presentation");
+                }
+               #endif
+
+                topWin.clearContentComponent();
+                topWin.removeFromDesktop();
+            }
+            ed.reset();
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        }
+
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
 } // namespace
 
 int main()
@@ -861,6 +1296,7 @@ int main()
     testWinampSkinBundlingAndDlcProtection();
     testLargePerlerStickerScaleAndCrossRes();
     testNoteFontImmuneToCustomTypefaceAndHiDpiReset();
+    testExternalBugFixRegressions();
 
     if (gFailures == 0)
     {

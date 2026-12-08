@@ -551,9 +551,13 @@ namespace
     // 在对话框真正退出模态状态时才恢复 GLView 的可见性。
     class GlViewRestorer : public juce::ModalComponentManager::Callback {
     public:
-        explicit GlViewRestorer(juce::Component& v) : view(v) {}
-        void modalStateFinished(int) override { view.setVisible(true); }
-        juce::Component& view;
+        explicit GlViewRestorer(juce::Component& v) : view(&v) {}
+        void modalStateFinished(int) override
+        {
+            if (auto* v = view.getComponent())
+                v->setVisible(true);
+        }
+        juce::Component::SafePointer<juce::Component> view;
     };
 
     static juce::File GetMilkdropAppDataRootForModule()
@@ -1751,13 +1755,12 @@ MilkdropModule::MilkdropModule (AnalyserHub* hub_,
 
 MilkdropModule::~MilkdropModule()
 {
-    // 关键顺序：
-    //   1) 显式 detach GL —— 同步等待 GL 线程收尾（destroy projectM handle）；
-    //   2) 解除 hub 挂钩（保证在 detach 之后再解除，避免 GL 线程 render 中
-    //      读到 pcmMutex 保护的数据被并发销毁）；
-    if (glView != nullptr)
-        // detachAndWait removed: no GL context;
+    // 0) 先销毁任何仍处于模态状态的预设跳转 / 轮播间隔子对话框，
+    //    防止 ~MilkdropModule() 先释放 glView 后，ModalComponentManager 回调解引用悬垂引用。
+    closeActiveModalDialogNow();
 
+    // 关键顺序：
+    //   1) 解除 hub 挂钩（避免销毁后残留悬垂 FrameListener 指针）；
     if (hub != nullptr && hubRetained)
     {
         hub->removeFrameListener (this);
@@ -1776,6 +1779,17 @@ MilkdropModule::~MilkdropModule()
 #endif
 
     glView.reset(); // 现在可以安全地销毁子组件
+}
+
+void MilkdropModule::closeActiveModalDialogNow()
+{
+    if (auto* dlg = activeModalDialog_.getComponent())
+    {
+        activeModalDialog_ = nullptr;
+        dlg->exitModalState (0);
+        dlg->setVisible (false);
+        delete dlg;
+    }
 }
 
 int MilkdropModule::resolveLivePresetIndex() const
@@ -2367,6 +2381,9 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (! frame.has (AnalyserHub::Kind::Oscilloscope) || glView == nullptr)
         return;
 
+    if (! isFloating() && (editor_ == nullptr || ! editor_->isEditorGlAttached()))
+        return;
+
     // 把 L/R 数组交错成 LRLR，供 projectM 的立体声接口消费。
     constexpr int N = (int) AnalyserHub::oscilloscopeBufferSize;
     // 用 alloca-alike 静态缓冲避免每帧 heap alloc：60Hz × 2×2048 float ≈ 240 KB/s
@@ -2671,7 +2688,7 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
   // 后端有较大概率累积 GL error 队列。若不清空，下一帧 renderOpenGL()
   // 进入 JUCE 的 checkGLError() 就会命中 jassertfalse 或死循环（peer
   // 未 valid 时的 continue 无法消费错误）。前后各清一次保双保险。
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
   auto& api = projectm_api::Api::instance();
   auto path = local_preset_paths_[local_current_preset_];
@@ -2690,7 +2707,7 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
     api.loadPresetFile(local_pm_handle_, path.toRawUTF8(), true);
   }
 
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 }
 
 void MilkdropModule::GLView::newOpenGLContextCreated() {
@@ -2708,9 +2725,9 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
   // 2) 立即黑帧。后面 projectm_create() / initGlew() 中程会阻塞 GL 线程
   //    几百毫秒，期间 AppKit 仍会以 NSOpenGLView 的 back buffer 合成到
   //    窗口。若不先 clear，用户看到的是未初始化的 GPU 显存 =“乱码”。
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
   juce::OpenGLHelpers::clear(juce::Colours::black);
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
   auto& api = projectm_api::Api::instance();
   Y2K_LOG("[MilkdropGLView] newOpenGLContextCreated: isAvailable="
@@ -2791,9 +2808,9 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
 
   // 预设 shader 编译前后清错误，避免 projectM 内部 hlslparser→GLSL 编译
   // 过程产生的无害 warning 污染 error 队列、拖到下一帧 checkGLError 里卡死。
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
   LoadCurrentPreset();
-  while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+  for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
   last_preset_switch_ms_ = static_cast<int64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2917,9 +2934,9 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
     local_current_preset_ = local_preset_paths_.isEmpty() ? -1 : target;
 
     if (local_current_preset_ >= 0) {
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       LoadCurrentPreset();
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       last_preset_switch_ms_ = static_cast<int64_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(
               std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -2943,9 +2960,9 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
     }
 
     if (local_current_preset_ >= 0) {
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       LoadCurrentPreset();
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       last_preset_switch_ms_ = static_cast<int64_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(
               std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -3020,11 +3037,11 @@ void MilkdropModule::GLView::ConsumePresetRequests() {
     // 卡顿感缓解：将 shader 编译期间的“旧帧定格”换成黑帧，
     // 让用户感知为“切换中”而非“卡住”。
     // 同时前后清错误避免 Debug checkGLError 死循环。
-    while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+    for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
     juce::OpenGLHelpers::clear(juce::Colours::black);
-    while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+    for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
     LoadCurrentPreset();
-    while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+    for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
     last_preset_switch_ms_ = static_cast<int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -3249,7 +3266,7 @@ void MilkdropModule::GLView::renderOpenGL() {
 
       if (! tintOk)
       {
-        while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+        for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
         juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, scale_fbo_);
         juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, 0);
         juce::gl::glBlitFramebuffer (
@@ -3265,7 +3282,7 @@ void MilkdropModule::GLView::renderOpenGL() {
     } else {
       // ---- 降分辨率无染色：blit 拉伸到默认 framebuffer ----
       // 注意：macOS OpenGL Core Profile 对拉伸 blit 有严格限制（须 GL_NEAREST）。
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
       juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, scale_fbo_);
       juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, 0);
       juce::gl::glBlitFramebuffer (
@@ -6006,22 +6023,29 @@ MilkdropModule::AutoIntervalDialog::AutoIntervalDialog(
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(8, "0123456789.");
     editor_.setSelectAllWhenFocused(true);
-    AutoIntervalDialog* self = this;
-    editor_.onReturnKey = [this, self] {
+    editor_.onReturnKey = [this] { dismiss(true); };
+    editor_.onEscapeKey = [this] { dismiss(false); };
+    addAndMakeVisible(editor_);
+}
+
+void MilkdropModule::AutoIntervalDialog::dismiss(bool accepted)
+{
+    if (dismissed_)
+        return;
+    dismissed_ = true;
+
+    if (accepted && onResult_)
+    {
         float val = juce::jlimit(kMinAutoInterval, kMaxAutoInterval,
                                  editor_.getText().getFloatValue());
         val = std::round(val * 1000.0f) / 1000.0f;
         onResult_(val);
-        exitModalState(1);
-        setVisible(false);
-        juce::MessageManager::callAsync([self] { delete self; });
-    };
-    editor_.onEscapeKey = [this, self] {
-        exitModalState(0);
-        setVisible(false);
-        juce::MessageManager::callAsync([self] { delete self; });
-    };
-    addAndMakeVisible(editor_);
+    }
+
+    exitModalState(accepted ? 1 : 0);
+    setVisible(false);
+    juce::Component::SafePointer<juce::Component> safeSelf(this);
+    juce::MessageManager::callAsync([safeSelf] { delete safeSelf.getComponent(); });
 }
 
 void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
@@ -6161,13 +6185,7 @@ void MilkdropModule::AutoIntervalDialog::mouseDown(const juce::MouseEvent&)
     auto goRect = juce::Rectangle<int>(
         dlgX + kDlgW - 66, dlgY + kDlgH - 34, 54, 22);
     if (goRect.contains(getMouseXYRelative())) {
-      float val = juce::jlimit(kMinAutoInterval, kMaxAutoInterval,
-                               editor_.getText().getFloatValue());
-      val = std::round(val * 1000.0f) / 1000.0f;
-      onResult_(val);
-      exitModalState(1);
-      setVisible(false);
-      juce::MessageManager::callAsync([self = this] { delete self; });
+      dismiss(true);
       return;
     }
 
@@ -6175,9 +6193,7 @@ void MilkdropModule::AutoIntervalDialog::mouseDown(const juce::MouseEvent&)
     auto cancelRect = juce::Rectangle<int>(
         goRect.getX() - 62, dlgY + kDlgH - 34, 54, 22);
     if (cancelRect.contains(getMouseXYRelative())) {
-      exitModalState(0);
-      setVisible(false);
-      juce::MessageManager::callAsync([self = this] { delete self; });
+      dismiss(false);
       return;
     }
 }
@@ -6212,23 +6228,30 @@ MilkdropModule::PresetJumpDialog::PresetJumpDialog(
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(6, "0123456789");
     editor_.setSelectAllWhenFocused(true);
-    PresetJumpDialog* self = this;
-    editor_.onReturnKey = [this, self] {
+    editor_.onReturnKey = [this] { dismiss(true); };
+    editor_.onEscapeKey = [this] { dismiss(false); };
+    addAndMakeVisible(editor_);
+}
+
+void MilkdropModule::PresetJumpDialog::dismiss(bool accepted)
+{
+    if (dismissed_)
+        return;
+    dismissed_ = true;
+
+    if (accepted && onResult_)
+    {
         juce::String input = editor_.getText().trim();
         int val = input.getIntValue();
         if (val < 1) val = 1;
         if (val > total_) val = total_;
         onResult_(val - 1);
-        exitModalState(1);
-        setVisible(false);
-        juce::MessageManager::callAsync([self] { delete self; });
-    };
-    editor_.onEscapeKey = [this, self] {
-        exitModalState(0);
-        setVisible(false);
-        juce::MessageManager::callAsync([self] { delete self; });
-    };
-    addAndMakeVisible(editor_);
+    }
+
+    exitModalState(accepted ? 1 : 0);
+    setVisible(false);
+    juce::Component::SafePointer<juce::Component> safeSelf(this);
+    juce::MessageManager::callAsync([safeSelf] { delete safeSelf.getComponent(); });
 }
 
 void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
@@ -6368,14 +6391,7 @@ void MilkdropModule::PresetJumpDialog::mouseDown(const juce::MouseEvent&)
     auto goRect = juce::Rectangle<int>(
         dlgX + kDlgW - 66, dlgY + kDlgH - 34, 54, 22);
     if (goRect.contains(getMouseXYRelative())) {
-      juce::String input = editor_.getText().trim();
-      int val = input.getIntValue();
-      if (val < 1) val = 1;
-      if (val > total_) val = total_;
-      onResult_(val - 1);
-      exitModalState(1);
-      setVisible(false);
-      juce::MessageManager::callAsync([self = this] { delete self; });
+      dismiss(true);
       return;
     }
 
@@ -6383,9 +6399,7 @@ void MilkdropModule::PresetJumpDialog::mouseDown(const juce::MouseEvent&)
     auto cancelRect = juce::Rectangle<int>(
         goRect.getX() - 62, dlgY + kDlgH - 34, 54, 22);
     if (cancelRect.contains(getMouseXYRelative())) {
-      exitModalState(0);
-      setVisible(false);
-      juce::MessageManager::callAsync([self = this] { delete self; });
+      dismiss(false);
       return;
     }
 }
@@ -6399,14 +6413,19 @@ void MilkdropModule::showPresetJumpDialog()
     if (total <= 0)
         return;
 
+    closeActiveModalDialogNow();
+
     int current = glView->GetCurrentPresetIndex();
     if (current < 0) current = 0;
 
+    juce::Component::SafePointer<MilkdropModule> safeThis(this);
     auto* dlg = new PresetJumpDialog(*this, total, current,
-        [this](int result) {
-            if (result >= 0)
-                jumpToPresetIndex(result);
+        [safeThis](int result) {
+            if (auto* m = safeThis.getComponent())
+                if (result >= 0)
+                    m->jumpToPresetIndex(result);
         });
+    activeModalDialog_ = dlg;
     dlg->setBounds(getLocalBounds());
     addAndMakeVisible(dlg);
 
@@ -6427,10 +6446,15 @@ void MilkdropModule::showAutoIntervalDialog()
     if (glView == nullptr)
         return;
 
+    closeActiveModalDialogNow();
+
+    juce::Component::SafePointer<MilkdropModule> safeThis(this);
     auto* dlg = new AutoIntervalDialog(*this, autoIntervalSeconds_,
-        [this](float result) {
-            applyAutoInterval(result);
+        [safeThis](float result) {
+            if (auto* m = safeThis.getComponent())
+                m->applyAutoInterval(result);
         });
+    activeModalDialog_ = dlg;
     dlg->setBounds(getLocalBounds());
     addAndMakeVisible(dlg);
 

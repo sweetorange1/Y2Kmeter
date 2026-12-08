@@ -146,8 +146,16 @@ public:
     //   · 与 normal / stickT / stickB / stickL / stickR 布局槽完全解耦，槽切换不会改动它；
     //   · 记录 moduleId、类型、dock 回位 bounds、浮动窗口屏幕坐标、模块业务状态；
     //   · 删除 / 停靠浮动模块后由下一次 persist 覆盖写回。
-    juce::String getSavedFloatingModulesXml() const { return savedFloatingModulesXml; }
-    void         setSavedFloatingModulesXml (const juce::String& xml) { savedFloatingModulesXml = xml; }
+    juce::String getSavedFloatingModulesXml() const
+    {
+        const juce::ScopedLock sl (savedStateXmlLock_);
+        return savedFloatingModulesXml;
+    }
+    void setSavedFloatingModulesXml (const juce::String& xml)
+    {
+        const juce::ScopedLock sl (savedStateXmlLock_);
+        savedFloatingModulesXml = xml;
+    }
 
     // ---- stick 会话持久化（Windows 专属语义；其它平台仅原样保存字段）----
     //   active : 上次退出时是否处于 AppBar 驻留态 → 重启后自动恢复
@@ -245,11 +253,15 @@ public:
     int  getSavedToyLevel() const noexcept { return savedToyLevel; }
     void setSavedToyLevel (int level) noexcept { savedToyLevel = level; }
 
-    // P4：host 调用 getStateInformation 前，Processor 会先触发此钩子，
+    // P4：host 调用 getStateInformation 前，Processor 仅在 Message Thread 上触发此钩子，
     //   让 Editor 端 flush 掉 ModuleWorkspace 里处于 debounce 合并中的
     //   布局变更通知，保证保存到 host 的布局 XML 永远是最新版本。
-    //   Editor 构造时注册，析构时清空。
-    std::function<void()> flushPendingUiStateBeforeSave;
+    //   Editor 构造时注册，析构时清空（受 savedStateXmlLock_ 保护）。
+    void setFlushPendingUiStateBeforeSave (std::function<void()> cb)
+    {
+        const juce::ScopedLock sl (savedStateXmlLock_);
+        flushPendingUiStateBeforeSave_ = std::move (cb);
+    }
 
     // ---- Milkdrop 整体染色 + 效果持久化（全局状态，所有 Milkdrop 模块共享）----
     //   · tint_r/g/b 为加性偏移系数（master output colors），默认 1.0 = 中性；
@@ -315,6 +327,11 @@ private:
     std::unique_ptr<AnalyserHub> analyserHub;
 
     std::atomic<bool> analysisActive { true };
+
+    // 保护 savedLayoutXml* / savedFloatingModulesXml / flushPendingUiStateBeforeSave_
+    // 防止 DAW 后台保存线程（getStateInformation/setStateInformation）与 Message Thread 竞争。
+    mutable juce::CriticalSection savedStateXmlLock_;
+    std::function<void()>         flushPendingUiStateBeforeSave_;
 
     // Phase E —— 最近一次保存的布局（由 Editor 同步过来；序列化到 host 状态）
     //   · savedLayoutXml            = 非 stick 槽（旧存档里的 <PBEQ_Layout>）

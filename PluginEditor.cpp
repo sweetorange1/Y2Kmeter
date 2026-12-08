@@ -46,6 +46,7 @@
 #include "source/ui/WindowClickThrough.h"
 #include "source/ui/AlwaysAboveMainGuard.h"
 #include "source/ui/WindowsFullScreenGuard.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/diag/Y2KDiagLog.h"
 #include "source/steam/Y2KAchievements.h"
@@ -131,58 +132,6 @@ namespace {
             ShowWindow (hwnd, SW_RESTORE);
 
         return MoveWindow (hwnd, r.getX(), r.getY(), r.getWidth(), r.getHeight(), TRUE) != FALSE;
-    }
-
-    // Windows DWM 硬件透明覆层开关（供独立 GL 浮窗同步真透明模式，与 Y2KMainWindow 完全一致）：
-    //   配合 WGL PFD_SUPPORT_COMPOSITION + 8bit alpha FBO 0，60-120 FPS 真透明零卡顿。
-    void y2kApplyWindowsDwmTransparency (HWND topHwnd, bool enable) noexcept
-    {
-        if (topHwnd == nullptr)
-            return;
-
-        using FnBlurBehind = HRESULT (WINAPI*) (HWND, const DWM_BLURBEHIND*);
-        using FnSetAttr    = HRESULT (WINAPI*) (HWND, DWORD, LPCVOID, DWORD);
-
-        struct DwmFns
-        {
-            FnBlurBehind blurBehind = nullptr;
-            FnSetAttr    setAttr    = nullptr;
-        };
-
-        static const DwmFns fns = []() -> DwmFns
-        {
-            DwmFns out;
-            HMODULE mod = GetModuleHandleW (L"dwmapi.dll");
-            if (mod == nullptr)
-                mod = LoadLibraryW (L"dwmapi.dll");
-            if (mod != nullptr)
-            {
-                out.blurBehind = reinterpret_cast<FnBlurBehind> (GetProcAddress (mod, "DwmEnableBlurBehindWindow"));
-                out.setAttr    = reinterpret_cast<FnSetAttr> (GetProcAddress (mod, "DwmSetWindowAttribute"));
-            }
-            return out;
-        }();
-
-        if (fns.blurBehind != nullptr)
-        {
-            HRGN emptyRgn = enable ? CreateRectRgn (0, 0, -1, -1) : nullptr;
-            DWM_BLURBEHIND bb {};
-            bb.dwFlags  = DWM_BB_ENABLE | DWM_BB_BLURREGION;
-            bb.fEnable  = enable ? TRUE : FALSE;
-            bb.hRgnBlur = emptyRgn;
-            fns.blurBehind (topHwnd, &bb);
-            if (emptyRgn != nullptr)
-                DeleteObject (emptyRgn);
-        }
-
-        if (fns.setAttr != nullptr)
-        {
-            constexpr DWORD kDwmwaBorderColor  = 34;          // DWMWA_BORDER_COLOR (Win11+)
-            constexpr DWORD kDwmwaColorNone    = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
-            constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu; // DWMWA_COLOR_DEFAULT
-            const DWORD borderCol = enable ? kDwmwaColorNone : kDwmwaColorDefault;
-            fns.setAttr (topHwnd, kDwmwaBorderColor, &borderCol, sizeof (borderCol));
-        }
     }
 
     // Windows DWMWA_CLOAK：让窗口在逻辑/消息/GL 层面均已可见，但在首帧 OpenGL SwapBuffers
@@ -482,10 +431,15 @@ namespace {
 
     void y2kReapplyDwmTransparencyIfActive (juce::Component* window) noexcept
     {
-        if (! PinkXP::isTransparentBackdrop())
+        if (window == nullptr || ! PinkXP::isTransparentBackdrop())
             return;
         if (const HWND hwnd = y2kGetWindowHwnd (window))
-            y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
+        {
+            if ((GetWindowLongPtr (hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 && ! window->isOpaque())
+                y2k::winutil::applyWindowsBorderlessColor (hwnd, true);
+            else
+                y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
+        }
     }
 
     // 调试用屏幕尺寸模拟（Y2KM_SIMULATE_SCREEN）开着时，跳过所有物理像素定位，
@@ -1396,11 +1350,13 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     Y2KmeterAudioProcessorEditor* editor)
     : juce::DocumentWindow(name,
                            #if JUCE_WINDOWS
-                            PinkXP::face,  // Windows：始终不透明，严禁触发 WS_EX_LAYERED，由 DWM 硬件合成透明
+                            (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
+                                ? juce::Colours::transparentBlack
+                                : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face),
                            #else
-                            (PinkXP::isTransparentBackdrop()
-                             || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
-                                ? juce::Colours::transparentBlack : PinkXP::face,
+                            ((PinkXP::isTransparentBackdrop()
+                              || (module.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop()))
+                                ? juce::Colours::transparentBlack : PinkXP::face),
                            #endif
                             juce::DocumentWindow::minimiseButton,
                             false)
@@ -1410,10 +1366,12 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     , editor_(editor)
 {
    #if JUCE_WINDOWS
-    setOpaque (true);
+    // Windows：Winamp/WMP 无框异形窗口（纯 CPU 绘制）走原生 WS_EX_LAYERED + UpdateLayeredWindow；
+    //   其余全部浮动态模块保持 setOpaque(true) + 硬件 OpenGL（60-240 FPS），透明 / 透明穿底模式通过
+    //   DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) 实现满帧率真透明（Milkdrop 走 LWA_ALPHA）。
+    const bool winLayeredShape = module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop();
+    setOpaque (! winLayeredShape);
    #else
-    // macOS：必须在 addToDesktop() 创建 NSViewComponentPeer 之前设定 isOpaque，
-    //   否则 NSWindow 构造期已定型为不透明窗口，事后 setOpaque(false) 无法开启透明。
     const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
         || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     setOpaque (! wantFramelessAlpha);
@@ -1566,6 +1524,14 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::tryRevealAfterFirstGlFr
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& g)
 {
+   #if JUCE_WINDOWS
+    if (module_.getModuleType() == ModuleType::milkdrop)
+    {
+        g.fillAll (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face);
+        return;
+    }
+   #endif
+
     // 透明覆层 / 桌宠 / 自定义无框多子窗（非绿幕）模式下跳过 DocumentWindow 的不透明底色填充，保持逐像素透明；
     //   其余模式下（因 OpenGLContext 挂在子组件 glHost_ 上，WM_PAINT 不会进入 module_）
     //   用卡片底色或绿幕色兜底，避免未覆盖区域透出未初始化黑底。
@@ -1575,7 +1541,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
         || module_.getModuleType() == ModuleType::virtuPet)
         return;
 
-    if (glEnabledForModule_)
+    if (glEnabledForModule_ || usesNativeLayeredAlpha())
     {
         g.fillAll (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face);
         return;
@@ -1616,8 +1582,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
     const int   vw       = juce::jmax (1, juce::roundToInt ((float) glHost_.getWidth() * dpiScale));
     const int   vh       = juce::jmax (1, juce::roundToInt ((float) logicalH * dpiScale));
 
-    // 清空 FBO 0 后缓冲（透明覆层 / 自定义无框非绿幕清为纯 alpha=0；绿幕清为纯绿；正常态清为卡片底色）
-    glBindFramebuffer (GL_FRAMEBUFFER, 0);
+    // 清空目标帧缓冲（透明覆层 / 自定义无框非绿幕清为纯 alpha=0；绿幕清为纯绿；正常态清为卡片底色）
+    const unsigned int targetFbo = glContext_.getFrameBufferID();
+    glBindFramebuffer (GL_FRAMEBUFFER, targetFbo);
     glViewport (0, 0, vw, vh);
     glDisable (GL_SCISSOR_TEST);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1642,7 +1609,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::renderOpenGL()
                 && glDirectRenderer_ != nullptr
                 && glDirectRenderer_->ensureInitialised (glContext_))
             {
-                auto guard = glDirectRenderer_->beginFrame (vw, vh);
+                auto guard = glDirectRenderer_->beginFrame (vw, vh, targetFbo);
                 glDirectRenderer_->renderModule (glHost_, *gmod, dpiScale, logicalH, vh, vw, vh);
                 glDirectRenderer_->endFrame (guard);
             }
@@ -1696,6 +1663,15 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::openGLContextClosing()
     }
 }
 
+bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::usesNativeLayeredAlpha() const noexcept
+{
+   #if JUCE_WINDOWS
+    return module_.usesCustomFramelessChrome();
+   #else
+    return false;
+   #endif
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparency (bool syncGl)
 {
     const bool wantTransparent  = PinkXP::isTransparentBackdrop();
@@ -1704,13 +1680,95 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
     const bool allowClickThrough = (editor_ == nullptr || ! editor_->isPluginHost);
     const bool wantClickThrough = allowClickThrough && PinkXP::isClickThroughBackdrop();
    #if JUCE_WINDOWS
+    if (usesNativeLayeredAlpha())
+    {
+        // Winamp / WMP 无框异形浮窗（纯 CPU 绘制，不挂 OpenGL）：
+        //   永久保持原生 WS_EX_LAYERED + UpdateLayeredWindow 逐像素透明，彻底绕开
+        //   NVIDIA「优先在 DXGI 交换链上分层」/ AMD / Intel / 双显卡 WGL+DWM 纯黑底框问题，
+        //   并自动获得透明边距原生鼠标穿透。
+        setColour (juce::ResizableWindow::backgroundColourId,
+                   wantFramelessAlpha ? juce::Colours::transparentBlack
+                                      : PinkXP::chromaKeyGreen());
+        if (isOpaque())
+            setOpaque (false);
+        if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            if (wantTransparent && ! y2kScreenSimulationActive())
+            {
+                if (y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd) && pseudoFullScreen_)
+                    pseudoFullScreenRectPx_ = y2kGetWindowRectPx (this);
+            }
+            y2k::winutil::applyWindowsBorderlessColor (hwnd, wantFramelessAlpha);
+            if (wantClickThrough != clickThroughApplied_)
+            {
+                y2k::winutil::applyWindowsLayeredClickThrough (hwnd, wantClickThrough);
+                clickThroughApplied_ = wantClickThrough;
+            }
+        }
+        syncTransparentOpacity();
+        repaint();
+        return;
+    }
+
+    if (module_.getModuleType() == ModuleType::milkdrop)
+    {
+        // 浮动态 Milkdrop 内含独立原生 WS_CHILD OpenGL GLView：
+        //   Windows 下顶层 HWND 绝不能走 UpdateLayeredWindow (perPixel)，否则子 GL HWND 会被挖空为 alpha=0；
+        //   保持 setOpaque(true)，透明 / 透明穿底模式改用 WS_EX_LAYERED + SetLayeredWindowAttributes(LWA_ALPHA) 整窗透明度。
+        setColour (juce::ResizableWindow::backgroundColourId,
+                   PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face);
+        if (! isOpaque())
+            setOpaque (true);
+        if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+        {
+            if (wantTransparent && ! y2kScreenSimulationActive())
+            {
+                if (y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd) && pseudoFullScreen_)
+                    pseudoFullScreenRectPx_ = y2kGetWindowRectPx (this);
+            }
+            const LONG_PTR ex = GetWindowLongPtr (hwnd, GWL_EXSTYLE);
+            if (wantTransparent)
+            {
+                LONG_PTR desired = (ex | WS_EX_LAYERED);
+                if (wantClickThrough)
+                    desired |= WS_EX_TRANSPARENT;
+                else
+                    desired &= ~static_cast<LONG_PTR> (WS_EX_TRANSPARENT);
+                if (desired != ex)
+                    SetWindowLongPtr (hwnd, GWL_EXSTYLE, desired);
+                const float op = juce::jlimit (0.15f, 1.0f, PinkXP::getTransparentOpacity());
+                SetLayeredWindowAttributes (hwnd, 0, (BYTE) juce::roundToInt (255.0f * op), LWA_ALPHA);
+            }
+            else
+            {
+                const LONG_PTR desired = ex & ~static_cast<LONG_PTR> (WS_EX_LAYERED | WS_EX_TRANSPARENT);
+                if (desired != ex)
+                {
+                    SetWindowLongPtr (hwnd, GWL_EXSTYLE, desired);
+                    RedrawWindow (hwnd, nullptr, nullptr,
+                                  RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+                }
+            }
+            y2k::winutil::applyWindowsBorderlessColor (hwnd, wantTransparent);
+        }
+        clickThroughApplied_   = wantTransparent && wantClickThrough;
+        transparentDwmApplied_ = wantTransparent;
+        repaint();
+        return;
+    }
+
     juce::ignoreUnused (syncGl);
-    // 直接写 backgroundColourId 而不调用 setBackgroundColour(transparentBlack)，
-    // 防止 JUCE 内部 setOpaque(false) 触发 HWND 销毁重建与慢速 UpdateLayeredWindow。
+    // 常规 / GL 直渲染浮窗（Windows）：始终保持 setOpaque(true) + 硬件 OpenGLContext（60-240 FPS），
+    //   零 HWND 重建、零 CPU UpdateLayeredWindow；透明 / 透明穿底切换 DirectComposition
+    //   (DXGI_ALPHA_MODE_PREMULTIPLIED) + DwmEnableBlurBehindWindow，彻底杜绝各显卡黑底与掉帧。
     setColour (juce::ResizableWindow::backgroundColourId,
-               wantFramelessAlpha ? juce::Colours::transparentBlack : PinkXP::face);
+               wantFramelessAlpha ? juce::Colours::transparentBlack
+                                  : (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face));
     if (! isOpaque())
         setOpaque (true);
+
+    glContext_.setTransparentCompositionEnabled (wantFramelessAlpha);
+
     if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
     {
         if (wantTransparent && ! y2kScreenSimulationActive())
@@ -1719,18 +1777,22 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
                 pseudoFullScreenRectPx_ = y2kGetWindowRectPx (this);
         }
 
-        if (wantClickThrough != clickThroughApplied_)
+        const bool effectiveClickThrough = wantFramelessAlpha && wantClickThrough;
+        if (effectiveClickThrough != clickThroughApplied_)
         {
-            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantFramelessAlpha);
-            clickThroughApplied_   = wantClickThrough;
+            y2k::winutil::applyWindowsClickThrough (hwnd, effectiveClickThrough, wantFramelessAlpha);
+            clickThroughApplied_   = effectiveClickThrough;
             transparentDwmApplied_ = wantFramelessAlpha;
         }
         else if (wantFramelessAlpha != transparentDwmApplied_)
         {
-            y2kApplyWindowsDwmTransparency (hwnd, wantFramelessAlpha);
+            y2k::winutil::applyWindowsDwmTransparency (hwnd, wantFramelessAlpha);
             transparentDwmApplied_ = wantFramelessAlpha;
         }
     }
+    if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
+        glContext_.triggerRepaint();
+    repaint();
    #else
     if (syncingBackdropPeer_ || backdropFsExitPending_)
         return;
@@ -1906,6 +1968,34 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncTransparentOpacity(
     if (auto* handle = getWindowHandle())
         y2k::winutil::applyNativeWindowOpacity (handle, wantTransparent, PinkXP::getTransparentOpacity());
    #else
+   #if JUCE_WINDOWS
+    if (module_.getModuleType() == ModuleType::milkdrop)
+    {
+        if (wantTransparent)
+        {
+            if (auto* hwnd = reinterpret_cast<HWND> (getWindowHandle()))
+            {
+                const LONG_PTR ex = GetWindowLongPtr (hwnd, GWL_EXSTYLE);
+                if ((ex & WS_EX_LAYERED) == 0)
+                    SetWindowLongPtr (hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                const float op = juce::jlimit (0.15f, 1.0f, PinkXP::getTransparentOpacity());
+                SetLayeredWindowAttributes (hwnd, 0, (BYTE) juce::roundToInt (255.0f * op), LWA_ALPHA);
+            }
+        }
+        return;
+    }
+   #endif
+    if (! isOpaque() || usesNativeLayeredAlpha())
+    {
+        const float targetAlpha = wantTransparent
+            ? juce::jlimit (0.15f, 1.0f, PinkXP::getTransparentOpacity())
+            : 1.0f;
+        if (std::abs (getAlpha() - targetAlpha) > 0.001f)
+            setAlpha (targetAlpha);
+        if (auto* milk = dynamic_cast<MilkdropModule*> (&module_))
+            milk->repaint();
+        return;
+    }
     if (! wantTransparent)
         return;
     if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
@@ -1917,11 +2007,13 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncTransparentOpacity(
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachGlContextIfEligible()
 {
-    // Milkdrop 浮动态已自带独立原生 GLView + OpenGLContext，严禁重复挂载嵌套 GL 上下文
-    if (module_.getModuleType() == ModuleType::milkdrop)
+    // Milkdrop 浮动态已自带独立原生 GLView + OpenGLContext，严禁重复挂载嵌套 GL 上下文；
+    // Windows 无框 Winamp/WMP 浮窗走原生 WS_EX_LAYERED + UpdateLayeredWindow（零显卡驱动黑框）。
+    if (module_.getModuleType() == ModuleType::milkdrop || usesNativeLayeredAlpha())
     {
         glEnabledForModule_ = false;
         cancelCloakReveal (true);
+        module_.setFloatingGlHosted (false);
         return;
     }
 
@@ -2215,11 +2307,68 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::minimisationStateChange
     }
 }
 
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::checkManualResizeExitFromPseudoFullScreen() noexcept
+{
+    if (! pseudoFullScreen_ || applyingPseudoFullScreen_ || syncingBackdropPeer_ || isIconicOrMinimised() || ! isShowing())
+        return;
+
+   #if JUCE_WINDOWS
+    if (! y2kScreenSimulationActive() && ! pseudoFullScreenRectPx_.isEmpty())
+    {
+        const auto winPx = y2kGetWindowRectPx (this);
+        if (winPx.isEmpty() || winPx.getX() <= -16000 || winPx.getY() <= -16000)
+            return;
+
+        Y2KMonitorPx mon;
+        const bool haveMon  = y2kGetMonitorPxForWindow (this, mon) && ! mon.work.isEmpty();
+        const bool workSame = (! haveMon || pseudoFullScreenWorkPx_.isEmpty() || mon.work == pseudoFullScreenWorkPx_);
+        const bool mouseDragging = juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown();
+        constexpr int kTolPx = 4;
+        if ((workSame || mouseDragging)
+            && (std::abs (winPx.getX()      - pseudoFullScreenRectPx_.getX())      > kTolPx
+             || std::abs (winPx.getY()      - pseudoFullScreenRectPx_.getY())      > kTolPx
+             || std::abs (winPx.getWidth()  - pseudoFullScreenRectPx_.getWidth())  > kTolPx
+             || std::abs (winPx.getHeight() - pseudoFullScreenRectPx_.getHeight()) > kTolPx))
+        {
+            pseudoFullScreen_               = false;
+            getProperties().set ("y2k.pseudoFullScreen", false);
+            pseudoFsForBackdrop_            = false;
+            pseudoFullScreenBounds_         = {};
+            pseudoFullScreenRectPx_         = {};
+            pseudoFullScreenWorkPx_         = {};
+            pseudoFullScreenEdgeCheckTicks_ = 0;
+            preFullScreenBounds_            = {};
+            preFullScreenRectPx_            = {};
+        }
+        return;
+    }
+   #endif
+
+    if (! pseudoFullScreenBounds_.isEmpty())
+    {
+        const auto curB = getBounds();
+        constexpr int kTolLogical = 3;
+        if (std::abs (curB.getX()      - pseudoFullScreenBounds_.getX())      > kTolLogical
+         || std::abs (curB.getY()      - pseudoFullScreenBounds_.getY())      > kTolLogical
+         || std::abs (curB.getWidth()  - pseudoFullScreenBounds_.getWidth())  > kTolLogical
+         || std::abs (curB.getHeight() - pseudoFullScreenBounds_.getHeight()) > kTolLogical)
+        {
+            pseudoFullScreen_       = false;
+            getProperties().set ("y2k.pseudoFullScreen", false);
+            pseudoFsForBackdrop_    = false;
+            pseudoFullScreenBounds_ = {};
+            preFullScreenBounds_    = {};
+        }
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::resized()
 {
     DocumentWindow::resized();
     if (isIconicOrMinimised() || getLocalBounds().isEmpty())
         return;
+
+    checkManualResizeExitFromPseudoFullScreen();
 
     glHost_.setBounds (getLocalBounds());
     if (moduleAttached_)
@@ -2306,6 +2455,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         return;
    #endif
 
+    const juce::ScopedValueSetter<bool> applyGuard (applyingPseudoFullScreen_, true);
+
     if (! pseudoFullScreen_)
     {
         preFullScreenBounds_ = getBounds();
@@ -2318,9 +2469,12 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
              && ! monPx.work.isEmpty())
         {
             const auto targetRect = y2kComputeSafePseudoFullScreenRectPx (monPx);
+            applyModuleResizeLimits();
             y2kMoveWindowToRectPx (this, targetRect);
             y2kReapplyDwmTransparencyIfActive (this);
-            pseudoFullScreenRectPx_ = targetRect;
+            const auto actualPx = y2kGetWindowRectPx (this);
+            pseudoFullScreenRectPx_ = actualPx.isEmpty() ? targetRect : actualPx;
+            pseudoFullScreenBounds_ = getBounds();
             pseudoFullScreenWorkPx_ = monPx.work;
             pseudoFullScreenEdgeCheckTicks_ = 0;
             pseudoFullScreen_ = true;
@@ -2344,6 +2498,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
        #if JUCE_WINDOWS
         y2kReapplyDwmTransparencyIfActive (this);
        #endif
+        pseudoFullScreenBounds_ = getBounds();
         pseudoFullScreen_ = true;
         getProperties().set ("y2k.pseudoFullScreen", true);
     }
@@ -2353,9 +2508,10 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::togglePseudoFullScreen 
         if (wasLocked)
             applyModuleResizeLimits();
 
-        pseudoFullScreen_    = false;
+        pseudoFullScreen_       = false;
         getProperties().set ("y2k.pseudoFullScreen", false);
-        pseudoFsForBackdrop_ = false;
+        pseudoFsForBackdrop_    = false;
+        pseudoFullScreenBounds_ = {};
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx_ = {};
         pseudoFullScreenWorkPx_ = {};
@@ -2411,6 +2567,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::ensureWindowOnScreenWin
     Y2KMonitorPx mon;
     if (! y2kGetMonitorPxForWindow (this, mon) || mon.work.isEmpty())
         return;
+
+    checkManualResizeExitFromPseudoFullScreen();
 
     if (pseudoFullScreen_ && ! pseudoFullScreenRectPx_.isEmpty())
     {
@@ -3206,8 +3364,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.1 debug"
-                                                                               : "v3.6.1"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.2 debug"
+                                                                               : "v3.6.2"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -3254,7 +3412,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.1";
+        const juce::String versionBase = "v3.6.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -3886,8 +4044,15 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
       static const juce::Image sCachedLogo = []() -> juce::Image {
         try {
-          juce::Image decoded = juce::ImageFileFormat::loadFrom (
-              BinaryData::logo_png, (size_t) BinaryData::logo_pngSize);
+         #if JUCE_WINDOWS
+          juce::Image decoded = y2k::winwic::decodeMemorySafe (
+              BinaryData::logo_png, (size_t) BinaryData::logo_pngSize, 4096);
+          if (decoded.isNull())
+         #else
+          juce::Image decoded;
+         #endif
+            decoded = juce::ImageFileFormat::loadFrom (
+                BinaryData::logo_png, (size_t) BinaryData::logo_pngSize);
           if (decoded.isNull())
             return {};
 
@@ -4173,10 +4338,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 glDirectRenderer_->scheduleReleaseModule (gmod->glResourceKey);
 
         const bool willUseFloatingGl = (panel->getModuleType() != ModuleType::milkdrop)
+                                       && ! panel->usesCustomFramelessChrome()
                                        && ! GlDirectRenderer::isGloballyDisabled()
                                       #if ! JUCE_WINDOWS
                                        && ! PinkXP::isTransparentBackdrop()
-                                       && ! (panel->usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop())
                                       #endif
                                        ;
 
@@ -4492,9 +4657,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 4.b) P4：host 调用 getStateInformation 前，Processor 会触发此钩子，
     //      把 ModuleWorkspace 里 debounce 合并中的变更立即 flush，并
     //      同步回写最新 XML 到 savedLayoutXml，避免保存到工程的布局
-    //      落后 16ms 的"上一版"。
-    processor.flushPendingUiStateBeforeSave = [this]()
+    //      落后 16ms 的"上一版"（仅 Message Thread 上执行，避免跨线程触碰 UI）。
+    processor.setFlushPendingUiStateBeforeSave ([this]()
     {
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        if (mm == nullptr || ! mm->isThisTheMessageThread())
+            return;
+
         if (workspace != nullptr)
         {
             syncFloatingWindowStatesToWorkspace();
@@ -4504,7 +4673,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             // 再写一次也廉价（仅字符串赋值），保证一致性。
             persistCurrentLayoutToProcessor();
         }
-    };
+    });
 
     // 4.05) 布局预设切换：Preset 1 = 默认布局 + 默认窗口大小；
     //       Preset 2 = 把顶层窗口宽度拉到当前屏幕宽，并让默认模块横向等分 canvas。
@@ -4527,38 +4696,23 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             // 先保存当前布局（包含浮动模块的干净布局，写入当前活动槽）
             persistCurrentLayoutToProcessor();
 
-            const bool editorHasGl = openGLContext.isAttached()
-                                     && ! GlDirectRenderer::isGloballyDisabled();
-            for (auto it = floatingWindows_.begin(); it != floatingWindows_.end(); )
+            // 收集所有非永久脱离态浮窗，统一走标准 dockFloatingModule() 归位：
+            //   ★ 关键修复：此前此处手写循环先调 detachHostedModule() 后调 setFloating(false)，
+            //     且漏减 floating_milkdrop_count_、漏调 projectM/GLEW reload 与解除 milkdrop_renderer_suspended_，
+            //     导致「先把 Milkdrop 脱离，再切换到带 Milkdrop 的预设（如 Pure MilkDrop）」100% 永久挂起卡死！
+            std::vector<std::pair<ModulePanel*, juce::Rectangle<int>>> toDock;
+            toDock.reserve (floatingWindows_.size());
+            for (const auto& wnd : floatingWindows_)
             {
-                auto& wnd = *it;
-                if (wnd != nullptr)
-                {
-                    // 永久脱离态模块（如 Winamp）不隶属主工作区预设：切换预设时保持独立置顶浮窗与播放不断
-                    if (auto* content = wnd->getHostedModule(); content != nullptr && content->requiresAlwaysFloating())
-                    {
-                        ++it;
-                        continue;
-                    }
-
-                    wnd->detachGlContext (editorHasGl, true);
-                    if (auto* content = wnd->getHostedModule())
-                    {
-                        const auto savedBounds = wnd->getSavedBounds();
-                        wnd->detachHostedModule();
-                        if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (content))
-                            gmod->prepareForHostTransfer (false, editorHasGl);
-                        else
-                            content->setFloating (false);
-                        workspace->dockModule(*content, savedBounds);
-                        if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (content))
-                            gmod->forceRebuildGlSnapshot();
-                    }
-                    wnd.reset();
-                }
-                it = floatingWindows_.erase (it);
+                if (wnd == nullptr)
+                    continue;
+                auto* content = wnd->getHostedModule();
+                if (content != nullptr && ! content->requiresAlwaysFloating())
+                    toDock.emplace_back (content, wnd->getSavedBounds());
             }
-            notifyFloatingWindowsChanged();
+
+            for (const auto& item : toDock)
+                dockFloatingModule (item.first, item.second);
         }
 
         // ★ 预设切换前：先退出 Hide（窗口展开回常驻态）。
@@ -4765,10 +4919,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (! isPluginHost)
             {
                 setOpaque (false);
-               #if ! JUCE_WINDOWS
-                // Windows 通过 DWM 硬件 Alpha 保持 OpenGLContext 持续挂载（60-120 FPS）；
-                //   非 Windows（macOS）Standalone 走 CoreAnimation 透明层，摘除 GL 由 CPU 路径绘制。
-                //   VST3/AU 插件宿主内 Editor 仅为宿主窗口子 NSView，不摘除 GL。
+               #if JUCE_WINDOWS
+                // Windows Standalone 通过 DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) 保持 OpenGLContext
+                //   全程挂载（60-240 FPS 零掉帧 + 零驱动黑底）；macOS 走 CoreAnimation 摘除 GL。
+                setTransparentGlComposition (true);
+               #else
                 setOpenGlEnabledForBackdrop (false);
                #endif
             }
@@ -4776,7 +4931,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         else
         {
             setOpaque (true);
-           #if ! JUCE_WINDOWS
+           #if JUCE_WINDOWS
+            setTransparentGlComposition (false);
+           #else
             // macOS VST3/AU 插件模式无 Y2KStandaloneApp::syncBackdropWindowMode()，
             //   此处补回 GL 挂载（Standalone 由 syncBackdropWindowMode 重建不透明 peer 后统一挂载）。
             if (isPluginHost)
@@ -4831,7 +4988,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             return;
         if (PinkXP::isTransparentBackdrop())
         {
-            // 拖动透明度滑条时直接立即触发 GL 出帧，保证即便静音/低帧率也能零延迟跟手预览
+            // 拖动透明度滑条时直接立即触发 GL 出帧（GlOpacityPass GPU 零开销缩放），120+ FPS 丝滑跟手预览
             if (self->openGLContext.isAttached() && ! self->mainWindowHiddenInTray_)
                 self->openGLContext.triggerRepaint();
            #if ! JUCE_WINDOWS
@@ -5188,11 +5345,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
     // 诊断：attachTo 是"整个窗口进入 GL 合成"的开关，某些驱动在这一步就会
     //   卡住或抛异常。前后各留一行，卡在这里时日志能立刻看出来。
-    //   · Windows：即使在 BackdropMode::transparent 下也始终挂载 OpenGLContext，
-    //     借助 DwmEnableBlurBehindWindow + FBO 0 Premultiplied Alpha 实现 60-120 FPS 真透明；
-    //   · 非 Windows（macOS）：Standalone 透明模式跳过 GL 挂载，走 CoreAnimation 逐像素透明；
-    //     VST3/AU 插件模式始终保持 GL 挂载（子 NSView 无法令宿主窗口透明）。
    #if JUCE_WINDOWS
+    openGLContext.setTransparentCompositionEnabled (! isPluginHost && PinkXP::isTransparentBackdrop());
     const bool attachGlNow = true;
    #else
     const bool attachGlNow = isPluginHost || ! PinkXP::isTransparentBackdrop();
@@ -5325,7 +5479,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // P4：先解绑 Processor → Editor 的 flush 钩子，避免析构阶段里
     //   宿主线程调 getStateInformation 触发回调到已部分销毁的 this。
-    processor.flushPendingUiStateBeforeSave = nullptr;
+    processor.setFlushPendingUiStateBeforeSave ({});
 
     // 注销宿主参数监听器，避免 Editor 析构后 APVTS 再回调到悬垂的 this。
     if (hostParamListener_ != nullptr)
@@ -5566,16 +5720,20 @@ void Y2KmeterAudioProcessorEditor::startTutorial()
                 tutorialStep = TutorialStep::step1_menuOpened;
 
                 // 弹出受限菜单：仅 VirtuPet 可选，关闭时恢复 STEP1 文案
+                juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
                 workspace->showAddMenu (screenPos, canvasPos,
                     { ModuleType::virtuPet },
-                    [this]()
+                    [safeEd]()
                     {
+                        auto* ed = safeEd.getComponent();
+                        if (ed == nullptr)
+                            return;
                         // 用户关闭了菜单但没有选择 → 恢复文案，回到 STEP1
-                        if (tutorialOverlay != nullptr && tutorialStep == TutorialStep::step1_menuOpened)
+                        if (ed->tutorialOverlay != nullptr && ed->tutorialStep == TutorialStep::step1_menuOpened)
                         {
-                            tutorialOverlay->showStep1 (
-                                tutorialOverlay->getHighlightArea());
-                            tutorialStep = TutorialStep::step1_rightClick;
+                            ed->tutorialOverlay->showStep1 (
+                                ed->tutorialOverlay->getHighlightArea());
+                            ed->tutorialStep = TutorialStep::step1_rightClick;
                         }
                     });
             }
@@ -5803,6 +5961,7 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     if (pseudoFullScreen)
     {
         pseudoFullScreen               = false;
+        pseudoFullScreenBounds         = {};
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx         = {};
         pseudoFullScreenWorkPx         = {};
@@ -6138,6 +6297,12 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     // 统一收口窗口尺寸约束（Stick 态自动锁定固定轴；其余全部预设共享统一底限与上限）
     syncWindowResizeLimits();
 
+    // 同步当前工作区是否含有嵌入态 Milkdrop（从含脱离 Milkdrop 的布局切到无 Milkdrop 预设时同步清零标志）
+    const bool hasEmbeddedMd = hasEmbeddedMilkdropModule();
+    milkdrop_has_module_in_editor_.store (hasEmbeddedMd, std::memory_order_release);
+    if (hasEmbeddedMd)
+        RequestGlFrame();
+
     // ------------------------------------------------------------------
     // 修复：切换预设（特别是预设 2）后顶层窗口的 alwaysOnTop 会"显示按下但
     // 实际不置顶"的 bug。根因：
@@ -6235,6 +6400,16 @@ void Y2KmeterAudioProcessorEditor::applyFullScreenTilePreset (int presetId)
     // v3.5.6：全屏磁贴预设仅负责把窗口铺满显示器工作区，不再暗中锁死边框 resizeLimits；
     // 统一沿用普通态可自由拖拽的底限/上限（需要锁定时由用户显式点击标题栏 L 按钮）。
     syncWindowResizeLimits();
+   #if JUCE_WINDOWS
+    // 防止 syncWindowResizeLimits() 的逻辑坐标 setBoundsConstrained 在 125%/150%/175% 非整数 DPI 下
+    // 将 1 物理像素防 FSO 缩进四舍五入回整屏物理尺寸（误触 Windows 真全屏 FSO）。
+    if (top != this && usePxTarget && ! safeWorkPx.isEmpty())
+    {
+        if (y2kGetWindowRectPx (top) != safeWorkPx)
+            y2kMoveWindowToRectPx (top, safeWorkPx);
+        y2kReapplyDwmTransparencyIfActive (top);
+    }
+   #endif
 
     const auto canvas = workspace->getCanvasArea();
     constexpr int kGrid = 8;
@@ -6501,7 +6676,7 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
            #if JUCE_WINDOWS
             gmod->setGlHostAvailable (! GlDirectRenderer::isGloballyDisabled());
            #else
-            gmod->setGlHostAvailable (! PinkXP::isTransparentBackdrop()
+            gmod->setGlHostAvailable ((isPluginHost || ! PinkXP::isTransparentBackdrop())
                                       && ! GlDirectRenderer::isGloballyDisabled());
            #endif
         }
@@ -6552,10 +6727,36 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return std::make_unique<VirtuPetModule>();
 
         case ModuleType::milkdrop:
-            milkdrop_has_module_in_editor_.store (true, std::memory_order_release);
-            if (! milkdrop_presets_ready_.load (std::memory_order_acquire))
-                startMilkdropPresetScanAsync (milkdrop_use_like_library_.load (std::memory_order_acquire));
-            RequestGlFrame();
+            if (workspace == nullptr || ! workspace->isBuildingHoverPreview())
+            {
+                // 纵深防御：libprojectM / GLEW 全局仅允许单渲染实例。
+                // 若在撤回（Ctrl+Z）、退出 Stick 或重载布局创建嵌入态 Milkdrop 时仍残留浮动 Milkdrop，
+                // 或残留 milkdrop_renderer_suspended_ 挂起标志，立即清理并重载 GLEW 恢复 Editor 渲染权，
+                // 彻底杜绝任何路径下嵌入态 Milkdrop 因挂起标志残留而卡死。
+                if (! floatingWindows_.empty())
+                {
+                    std::vector<ModulePanel*> staleFloatingMilks;
+                    for (const auto& wnd : floatingWindows_)
+                        if (wnd != nullptr)
+                            if (auto* c = wnd->getHostedModule(); c != nullptr && c->getModuleType() == ModuleType::milkdrop)
+                                staleFloatingMilks.push_back (c);
+                    for (auto* m : staleFloatingMilks)
+                        closeFloatingModule (m);
+                }
+                if (floating_milkdrop_count_ == 0
+                    && milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+                {
+                   #if defined(_WIN32)
+                    projectm_api::Api::instance().reload();
+                   #endif
+                    milkdrop_renderer_suspended_.store (false, std::memory_order_release);
+                }
+
+                milkdrop_has_module_in_editor_.store (true, std::memory_order_release);
+                if (! milkdrop_presets_ready_.load (std::memory_order_acquire))
+                    startMilkdropPresetScanAsync (milkdrop_use_like_library_.load (std::memory_order_acquire));
+                RequestGlFrame();
+            }
             return std::make_unique<MilkdropModule>(&processor.getAnalyserHub(), this);
 
         case ModuleType::tempoKey:
@@ -6574,6 +6775,11 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             // Standalone-only module: never instantiate inside VST3/AU plugin hosts
             if (isPluginHost)
                 return nullptr;
+            if (workspace != nullptr && workspace->isBuildingHoverPreview())
+            {
+                WinampModule::ScopedPreviewMode previewGuard;
+                return std::make_unique<WinampModule>();
+            }
             return std::make_unique<WinampModule>();
 
         default:
@@ -6936,7 +7142,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.1";
+        const juce::String versionBase = "v3.6.2";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -7072,8 +7278,78 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
 //   titleBar (26px) | workspace（自带底部 toolbar 36px） —— 三段占满整个 Editor
 //   workspace 内部的 toolbar 会自动占据最底部 36px（由 ModuleWorkspace 处理）
 // ----------------------------------------------------------
+void Y2KmeterAudioProcessorEditor::checkManualResizeExitFromPseudoFullScreen() noexcept
+{
+    if (! pseudoFullScreen
+        || isPluginHost
+        || applyingPseudoFullScreenGeometry_
+        || peerRebuildInProgress_
+        || editorBeingDestructed.load (std::memory_order_acquire)
+        || mainWindowHiddenInTray_)
+    {
+        return;
+    }
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr || top == this || ! top->isShowing())
+        return;
+
+    auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
+    if (rw != nullptr && (rw->isMinimised() || rw->isFullScreen()))
+        return;
+
+   #if JUCE_WINDOWS
+    if (! y2kScreenSimulationActive() && ! pseudoFullScreenRectPx.isEmpty())
+    {
+        const auto winPx = y2kGetWindowRectPx (top);
+        if (winPx.isEmpty() || winPx.getX() <= -16000 || winPx.getY() <= -16000)
+            return;
+
+        Y2KMonitorPx mon;
+        const bool haveMon  = y2kGetMonitorPxForWindow (top, mon) && ! mon.work.isEmpty();
+        const bool workSame = (! haveMon || pseudoFullScreenWorkPx.isEmpty() || mon.work == pseudoFullScreenWorkPx);
+        const bool mouseDragging = juce::ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown();
+        constexpr int kTolPx = 4;
+        if ((workSame || mouseDragging)
+            && (std::abs (winPx.getX()      - pseudoFullScreenRectPx.getX())      > kTolPx
+             || std::abs (winPx.getY()      - pseudoFullScreenRectPx.getY())      > kTolPx
+             || std::abs (winPx.getWidth()  - pseudoFullScreenRectPx.getWidth())  > kTolPx
+             || std::abs (winPx.getHeight() - pseudoFullScreenRectPx.getHeight()) > kTolPx))
+        {
+            // 用户通过拖拽窗口上/下/左/右边缘或边角手动缩放了全屏窗口：
+            // 立即退出伪全屏标记，释放抬头拖拽移动能力，同时保留用户刚拖出的当前窗口几何。
+            pseudoFullScreen               = false;
+            pseudoFullScreenBounds         = {};
+            pseudoFullScreenRectPx         = {};
+            pseudoFullScreenWorkPx         = {};
+            pseudoFullScreenEdgeCheckTicks = 0;
+            preFullScreenBounds            = {};
+            preFullScreenRectPx            = {};
+        }
+        return;
+    }
+   #endif
+
+    if (! pseudoFullScreenBounds.isEmpty())
+    {
+        const auto curB = top->getBounds();
+        constexpr int kTolLogical = 3;
+        if (std::abs (curB.getX()      - pseudoFullScreenBounds.getX())      > kTolLogical
+         || std::abs (curB.getY()      - pseudoFullScreenBounds.getY())      > kTolLogical
+         || std::abs (curB.getWidth()  - pseudoFullScreenBounds.getWidth())  > kTolLogical
+         || std::abs (curB.getHeight() - pseudoFullScreenBounds.getHeight()) > kTolLogical)
+        {
+            pseudoFullScreen       = false;
+            pseudoFullScreenBounds = {};
+            preFullScreenBounds    = {};
+            preFullScreenRectPx    = {};
+        }
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::resized()
 {
+    checkManualResizeExitFromPseudoFullScreen();
     // 注意：这里**不再**无条件 invalidateDesktopCache()。
     //   · rebuildDesktopCacheIfNeeded() 内部已经做了 bounds 对比，workspace 尺寸
     //     真正变化时会自己走重建分支；
@@ -7420,6 +7696,7 @@ void Y2KmeterAudioProcessorEditor::continueRestoreHostWindowStateAfterFullScreen
 
 void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::ValueTree& state)
 {
+    const juce::ScopedValueSetter<bool> applyGuard (applyingPseudoFullScreenGeometry_, true);
     auto* top = getTopLevelComponent();
     auto* rw  = (top != nullptr && top != this)
                     ? dynamic_cast<juce::ResizableWindow*> (top) : nullptr;
@@ -7765,6 +8042,8 @@ void Y2KmeterAudioProcessorEditor::ensureWindowOnScreen()
     if (! y2kGetMonitorPxForWindow (top, mon) || mon.work.isEmpty())
         return;
 
+    checkManualResizeExitFromPseudoFullScreen();
+
     // 2) 伪全屏：与"安全伪全屏目标矩形"（隐藏任务栏 / 无任务栏副屏时已扣 1 物理像素）比对，
     //    绝不用原始 mon.work 覆盖，否则会把 1px 防 FSO 护栏重新拉成真全屏导致透明变黑。
     if (pseudoFullScreen && ! pseudoFullScreenRectPx.isEmpty())
@@ -7965,6 +8244,38 @@ void Y2KmeterAudioProcessorEditor::setOpenGlEnabledForBackdrop (bool enabled)
     syncGlHostFlags (syncGlHostFlags, this);
     invalidateDesktopCache();
     repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::setTransparentGlComposition (bool enabled) noexcept
+{
+    openGLContext.setTransparentCompositionEnabled (! isPluginHost && enabled);
+    if (openGLContext.isAttached() && ! mainWindowHiddenInTray_)
+        openGLContext.triggerRepaint();
+}
+
+void Y2KmeterAudioProcessorEditor::suspendStickAppBarForPeerRebuild()
+{
+    peerRebuildInProgress_ = true;
+   #if JUCE_WINDOWS
+    if (stickActive && ! stickSuspendedForTray_ && ! stickSuspendedForPeerRebuild_)
+    {
+        y2kAppBarUndock (getTopLevelComponent());
+        stickSuspendedForPeerRebuild_ = true;
+    }
+   #endif
+}
+
+void Y2KmeterAudioProcessorEditor::resumeStickAppBarAfterPeerRebuild()
+{
+    peerRebuildInProgress_ = false;
+   #if JUCE_WINDOWS
+    if (stickActive && stickSuspendedForPeerRebuild_)
+    {
+        stickSuspendedForPeerRebuild_ = false;
+        if (! stickSuspendedForTray_)
+            redockStickAfterGeometryChange();
+    }
+   #endif
 }
 
 // 最小化：仅当 Standalone 启用「最小化时隐藏到托盘（ui.minimizeToTray=true）」时将主窗口藏入托盘；
@@ -8395,7 +8706,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
                                     || openGLContext.getTargetComponent() != nullptr)
                                    && ! GlDirectRenderer::isGloballyDisabled()
                                   #if ! JUCE_WINDOWS
-                                   && ! PinkXP::isTransparentBackdrop()
+                                   && (isPluginHost || ! PinkXP::isTransparentBackdrop())
                                   #endif
                                    ;
 
@@ -10051,6 +10362,9 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 
     if (juce::JUCEApplicationBase::isStandaloneApp())
     {
+        // 若用户刚通过拖拽窗口边缘缩放退出了全屏几何，在按下抬头瞬间确保伪全屏标志已即时解除
+        checkManualResizeExitFromPseudoFullScreen();
+
         // 锁定态 / stick 驻留态 / 伪全屏态：不启动顶层窗口拖拽。
         //   stick 驻留态的几何由 AppBar 管理，拖动会与占位脱节；双击全屏也会
         //   破坏贴边矩形，因此 mouseDoubleClick 里同样对 stickActive 早退。
@@ -10451,6 +10765,8 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
     auto* rw = dynamic_cast<juce::ResizableWindow*> (top);
     if (rw == nullptr) return;
 
+    const juce::ScopedValueSetter<bool> applyGuard (applyingPseudoFullScreenGeometry_, true);
+
     if (! pseudoFullScreen)
     {
         // -------- 进入伪全屏 --------
@@ -10472,12 +10788,18 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
             {
                 const auto targetRect = y2kComputeSafePseudoFullScreenRectPx (mon);
                 y2kMoveWindowToRectPx (top, targetRect);
-                y2kReapplyDwmTransparencyIfActive (top);
-                pseudoFullScreenRectPx = targetRect;
-                pseudoFullScreenWorkPx = mon.work;
-                pseudoFullScreenEdgeCheckTicks = 0;
                 pseudoFullScreen = true;
                 syncWindowResizeLimits();
+                // 必须在 syncWindowResizeLimits() 之后再次对齐物理像素矩形，防止 125%/150%/175% DPI 下
+                // 逻辑 setBoundsConstrained 四舍五入抹掉 1px 防 FSO 缩进而误入 Windows 真全屏！
+                if (y2kGetWindowRectPx (top) != targetRect)
+                    y2kMoveWindowToRectPx (top, targetRect);
+                y2kReapplyDwmTransparencyIfActive (top);
+                const auto actualPx = y2kGetWindowRectPx (top);
+                pseudoFullScreenRectPx = actualPx.isEmpty() ? targetRect : actualPx;
+                pseudoFullScreenBounds = top->getBounds();
+                pseudoFullScreenWorkPx = mon.work;
+                pseudoFullScreenEdgeCheckTicks = 0;
                 return;
             }
         }
@@ -10507,12 +10829,14 @@ void Y2KmeterAudioProcessorEditor::togglePseudoFullScreenGeometry()
 
         pseudoFullScreen = true;
         syncWindowResizeLimits();
+        pseudoFullScreenBounds = top->getBounds();
     }
     else
     {
         // -------- 退出伪全屏，恢复原 bounds 与统一 limits --------
         relaxWindowResizeLimits();
 
+        pseudoFullScreenBounds = {};
        #if JUCE_WINDOWS
         pseudoFullScreenRectPx = {};
         pseudoFullScreenWorkPx = {};
@@ -11106,12 +11430,17 @@ void Y2KmeterAudioProcessorEditor::syncExternalFramePacing (bool active)
 #endif
 }
 
+int Y2KmeterAudioProcessorEditor::effectiveRequestedFpsLimit() const noexcept
+{
+    return userRequestedFpsLimit;
+}
+
 void Y2KmeterAudioProcessorEditor::syncToyExpectedFps()
 {
     if (toyDirector == nullptr)
         return;
 
-    const double target = vblankPacer_.effectiveTargetHz (userRequestedFpsLimit);
+    const double target = vblankPacer_.effectiveTargetHz (effectiveRequestedFpsLimit());
     if (std::abs (target - lastSyncedExpectedFps_) > 0.25)
     {
         lastSyncedExpectedFps_ = target;
@@ -11136,7 +11465,7 @@ void Y2KmeterAudioProcessorEditor::onDisplayVBlank (double timestampSec)
         vblankLastSec = timestampSec;
         syncToyExpectedFps();
         updateFramePacingFallbackTimer();
-        if (vblankPacer_.shouldDispatchOnVBlank (userRequestedFpsLimit, 0.0, nowWallMs))
+        if (vblankPacer_.shouldDispatchOnVBlank (effectiveRequestedFpsLimit(), 0.0, nowWallMs))
             performFrameDispatch (true, timestampSec, nowWallMs);
         return;
     }
@@ -11166,7 +11495,7 @@ void Y2KmeterAudioProcessorEditor::tryDispatchFromVBlank (double nowWallMs, doub
     vblankLastSec = timestampSec;
 
     const bool shouldDispatch =
-        vblankPacer_.shouldDispatchOnVBlank (userRequestedFpsLimit, dtMs, nowWallMs);
+        vblankPacer_.shouldDispatchOnVBlank (effectiveRequestedFpsLimit(), dtMs, nowWallMs);
 
     // 显示器刷新率首次锁定或跨屏切换后，同步期望帧率与兜底 Timer 周期
     syncToyExpectedFps();
@@ -11181,7 +11510,7 @@ void Y2KmeterAudioProcessorEditor::tryDispatchFromFallbackTimer (double nowWallM
     if (mainWindowHiddenInTray_)
         return;
 
-    if (vblankPacer_.shouldDispatchOnFallback (userRequestedFpsLimit, nowWallMs))
+    if (vblankPacer_.shouldDispatchOnFallback (effectiveRequestedFpsLimit(), nowWallMs))
         performFrameDispatch (false, 0.0, nowWallMs);
 }
 
@@ -11194,7 +11523,7 @@ void Y2KmeterAudioProcessorEditor::updateFramePacingFallbackTimer()
     {
         // 所有模式（含无上限 userRequestedFpsLimit==0）均挂兜底 Timer；
         //   仅当推荐周期改变时才重启定时器，避免每次 VBlank 重置倒计时。
-        const int intervalMs = vblankPacer_.recommendedFallbackTimerMs (userRequestedFpsLimit);
+        const int intervalMs = vblankPacer_.recommendedFallbackTimerMs (effectiveRequestedFpsLimit());
         if (intervalMs != activeFallbackTimerMs_ || ! framePacingFallback->isTimerRunning())
         {
             activeFallbackTimerMs_ = intervalMs;
@@ -11326,7 +11655,7 @@ namespace {
 
       glBindFramebuffer (GL_READ_FRAMEBUFFER,
                          (unsigned int) juce::jmax (0, (int) prevRead));
-      while (glGetError() != GL_NO_ERROR) {}   // 采样自身的错误不要污染帧级检查
+      for (int errIter = 0; errIter < 64 && glGetError() != GL_NO_ERROR; ++errIter) {}   // 采样自身的错误不要污染帧级检查
 
       out.valid = true;
       return out;
@@ -12022,7 +12351,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
     juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, milkdrop_render_fbo_);
     const auto st = juce::gl::glCheckFramebufferStatus (juce::gl::GL_FRAMEBUFFER);
     juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, 0);
-    while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+    for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
     Y2K_DIAG ("MD", juce::String (need_realloc ? "fbo alloc " : "fbo resize ")
                           + juce::String (fbo_w) + "x" + juce::String (fbo_h)
@@ -12198,7 +12527,7 @@ unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, i
 
       // 先清空错误队列：apply() 内部靠"画完查错"判断这一帧有没有真的落笔，
       //   不能让 projectM / 前面步骤残留的错误污染判定。
-      while (juce::gl::glGetError() != juce::gl::GL_NO_ERROR) {}
+      for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
 
       const bool tintOk = milkdrop_tint_pass_->apply(milkdrop_render_tex_, visual_state);
       juce::gl::glBindFramebuffer(juce::gl::GL_FRAMEBUFFER, 0);
@@ -12718,7 +13047,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
   if (workshopCapturePending_.exchange (false, std::memory_order_acq_rel))
   {
     using namespace juce::gl;
-    glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, openGLContext.getFrameBufferID());
     GLint vp[4] { 0, 0, 0, 0 };
     glGetIntegerv (GL_VIEWPORT, vp);
     const int fbW = vp[2];
@@ -12907,7 +13236,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   //   JUCE drawComponentBuffer 合成前，把 FBO 0 整幅清成 (0,0,0,0)，确保空背景真透明。
   if (PinkXP::isTransparentBackdrop())
   {
-    glBindFramebuffer (GL_FRAMEBUFFER, 0);
+    glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
     glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
     glDisable (GL_SCISSOR_TEST);
     glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -13022,7 +13351,7 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     // 透明覆层模式：整幅清空 FBO 0 为 (0,0,0,0)，保证直渲染模块与组件层之下纯透明
     if (PinkXP::isTransparentBackdrop())
     {
-      glBindFramebuffer (GL_FRAMEBUFFER, 0);
+      glBindFramebuffer (GL_FRAMEBUFFER, openGLContext.getFrameBufferID());
       glViewport (orig_viewport[0], orig_viewport[1], orig_viewport[2], orig_viewport[3]);
       glDisable (GL_SCISSOR_TEST);
       glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -13118,7 +13447,8 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
   const int vh = juce::jmax (1, editorPhysH);
   const bool isTransparentBackdrop = PinkXP::isTransparentBackdrop();
 
-  const auto frameGuard = glDirectRenderer_->beginFrame (vw, vh);
+  const unsigned int targetFbo = openGLContext.getFrameBufferID();
+  const auto frameGuard = glDirectRenderer_->beginFrame (vw, vh, targetFbo);
 
   // 底部工具栏防遮挡 GL 裁剪区（物理 px，左下原点）：
   //   当底部工具栏可见（正常常驻态，或 Hide 悬停浮层且非隐身透明态）时，
@@ -13182,7 +13512,7 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
 
             Y2K_DIAG_PHASE ("gl:BlitFramebuffer (milkdrop -> screen)");
             glBindFramebuffer (GL_READ_FRAMEBUFFER, milkdropBlitSourceFbo);
-            glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+            glBindFramebuffer (GL_DRAW_FRAMEBUFFER, targetFbo);
             if (clipToCanvas)
             {
               glEnable (GL_SCISSOR_TEST);
@@ -13201,7 +13531,7 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
                 alphaRect = alphaRect.getIntersection (canvasClipPx);
               if (! alphaRect.isEmpty())
               {
-                glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                glBindFramebuffer (GL_FRAMEBUFFER, targetFbo);
                 glViewport (0, 0, vw, vh);
                 glColorMask (GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
                 glEnable (GL_SCISSOR_TEST);
@@ -13399,6 +13729,7 @@ void Y2KmeterAudioProcessorEditor::ResumeMilkdropEditorRendererAfterFloating() {
   openGLContext.executeOnGLThread([this](juce::OpenGLContext&) {
     if (!editorBeingDestructed
         && !milkdrop_renderer_suspended_.load (std::memory_order_acquire)
+        && milkdrop_has_module_in_editor_.load (std::memory_order_acquire)
         && !milkdrop_render_ready_.load (std::memory_order_acquire)
         && milkdrop_pm_handle_ == nullptr)
       initMilkdropEditorResources();
@@ -14682,8 +15013,14 @@ void Y2KmeterAudioProcessorEditor::requestWorkshopWorkspacePreview (std::functio
         return;
     }
 
-    // Software fallback when OpenGL is not attached
-    juce::Image snap = createComponentSnapshot (getLocalBounds());
+    // Software fallback when OpenGL is not attached (explicit SoftwareImageType avoids Direct2D)
+    const int sw = juce::jmax (1, getWidth());
+    const int sh = juce::jmax (1, getHeight());
+    juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType());
+    {
+        juce::Graphics sg (snap);
+        paintEntireComponent (sg, true);
+    }
     onCaptured (snap);
 }
 

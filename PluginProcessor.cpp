@@ -541,10 +541,19 @@ void Y2KmeterAudioProcessor::changeProgramName(int, const juce::String&) {}
 void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     // P4：如果 Editor 在运行，debounce 合并中的 workspace 布局变更可能
-    //   还没落到 savedLayoutXml。先 flush，保证下面序列化的是最新布局。
-    //   非 UI 打开状态下此回调为空，no-op。
-    if (flushPendingUiStateBeforeSave)
-        flushPendingUiStateBeforeSave();
+    //   还没落到 savedLayoutXml。仅在 Message Thread 上同步 flush，避免 DAW
+    //   后台保存线程并发遍历 UI 组件树导致竞争/崩溃。
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        mm != nullptr && mm->isThisTheMessageThread())
+    {
+        std::function<void()> flushCb;
+        {
+            const juce::ScopedLock sl (savedStateXmlLock_);
+            flushCb = flushPendingUiStateBeforeSave_;
+        }
+        if (flushCb)
+            flushCb();
+    }
 
     // 顶层 <PBEQ_State>
     //   <Layout>...</Layout>        ← UI 布局
@@ -662,17 +671,28 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
         }
     };
 
-    appendLayoutSlot ("PBEQ_Layout",            savedLayoutXml);
-    appendLayoutSlot ("PBEQ_LayoutStickTop",    savedLayoutXmlStickTop);
-    appendLayoutSlot ("PBEQ_LayoutStickBottom", savedLayoutXmlStickBottom);
-    appendLayoutSlot ("PBEQ_LayoutStickLeft",   savedLayoutXmlStickLeft);
-    appendLayoutSlot ("PBEQ_LayoutStickRight",  savedLayoutXmlStickRight);
+    juce::String layoutNormal, layoutTop, layoutBottom, layoutLeft, layoutRight, floatingXml;
+    {
+        const juce::ScopedLock sl (savedStateXmlLock_);
+        layoutNormal = savedLayoutXml;
+        layoutTop    = savedLayoutXmlStickTop;
+        layoutBottom = savedLayoutXmlStickBottom;
+        layoutLeft   = savedLayoutXmlStickLeft;
+        layoutRight  = savedLayoutXmlStickRight;
+        floatingXml  = savedFloatingModulesXml;
+    }
+
+    appendLayoutSlot ("PBEQ_Layout",            layoutNormal);
+    appendLayoutSlot ("PBEQ_LayoutStickTop",    layoutTop);
+    appendLayoutSlot ("PBEQ_LayoutStickBottom", layoutBottom);
+    appendLayoutSlot ("PBEQ_LayoutStickLeft",   layoutLeft);
+    appendLayoutSlot ("PBEQ_LayoutStickRight",  layoutRight);
 
     // 脱离态模块独立存档（不隶属于任何布局槽）。
     //   saveFloatingModulesAsXml() 始终返回合法的 <PBEQ_FloatingModules> 根节点
     //   （无浮动模块时为空节点），因此这里一定会写出 —— 用于区分"新格式：无浮动模块"
     //   与"旧格式：根本没有这份记录"。
-    appendLayoutSlot ("PBEQ_FloatingModules",   savedFloatingModulesXml);
+    appendLayoutSlot ("PBEQ_FloatingModules",   floatingXml);
 
     // stick 会话
     //   · active     只在驻留态写入（决定重启是否自动驻留）
@@ -1020,13 +1040,14 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
                                || root.getChildWithName ("PBEQ_LayoutStickLeft").isValid()
                                || root.getChildWithName ("PBEQ_LayoutStickRight").isValid();
 
+    juce::String nextNormal, nextTop, nextBottom, nextLeft, nextRight;
     if (hasAnyLayoutSlot)
     {
-        savedLayoutXml            = readLayoutSlot ("PBEQ_Layout");
-        savedLayoutXmlStickTop    = readLayoutSlot ("PBEQ_LayoutStickTop");
-        savedLayoutXmlStickBottom = readLayoutSlot ("PBEQ_LayoutStickBottom");
-        savedLayoutXmlStickLeft   = readLayoutSlot ("PBEQ_LayoutStickLeft");
-        savedLayoutXmlStickRight  = readLayoutSlot ("PBEQ_LayoutStickRight");
+        nextNormal = readLayoutSlot ("PBEQ_Layout");
+        nextTop    = readLayoutSlot ("PBEQ_LayoutStickTop");
+        nextBottom = readLayoutSlot ("PBEQ_LayoutStickBottom");
+        nextLeft   = readLayoutSlot ("PBEQ_LayoutStickLeft");
+        nextRight  = readLayoutSlot ("PBEQ_LayoutStickRight");
     }
 
     // 脱离态模块独立存档。
@@ -1034,19 +1055,22 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
     //     （表示用户已经关闭了所有浮动模块，不能再从旧布局里"迁移"回来）。
     //   · 旧格式：没有该节点 → 从 normal 槽的 <Module floating="true"> 迁移一次。
     //     stick 槽里的旧浮动记录一律忽略 —— 那些记录正是"切换 stick 后已删除模块复活"的来源。
+    bool hasNextFloating = false;
+    juce::String nextFloating;
     if (auto floatingTree = root.getChildWithName ("PBEQ_FloatingModules"); floatingTree.isValid())
     {
         if (auto xml = floatingTree.createXml())
         {
             xml->setTagName ("PBEQ_FloatingModules");
-            savedFloatingModulesXml = xml->toString (juce::XmlElement::TextFormat{}.singleLine());
+            nextFloating    = xml->toString (juce::XmlElement::TextFormat{}.singleLine());
+            hasNextFloating = true;
         }
     }
     else if (hasAnyLayoutSlot)
     {
-        savedFloatingModulesXml.clear();
+        hasNextFloating = true;
 
-        if (auto parsed = juce::parseXML (savedLayoutXml))
+        if (auto parsed = juce::parseXML (nextNormal))
         {
             const auto layoutTree = juce::ValueTree::fromXml (*parsed);
             juce::ValueTree floatingTree ("PBEQ_FloatingModules");
@@ -1056,8 +1080,23 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
                     floatingTree.appendChild (child.createCopy(), nullptr);
 
             if (auto xml = floatingTree.createXml())
-                savedFloatingModulesXml = xml->toString (juce::XmlElement::TextFormat{}.singleLine());
+                nextFloating = xml->toString (juce::XmlElement::TextFormat{}.singleLine());
         }
+    }
+
+    if (hasAnyLayoutSlot || hasNextFloating)
+    {
+        const juce::ScopedLock sl (savedStateXmlLock_);
+        if (hasAnyLayoutSlot)
+        {
+            savedLayoutXml            = nextNormal;
+            savedLayoutXmlStickTop    = nextTop;
+            savedLayoutXmlStickBottom = nextBottom;
+            savedLayoutXmlStickLeft   = nextLeft;
+            savedLayoutXmlStickRight  = nextRight;
+        }
+        if (hasNextFloating)
+            savedFloatingModulesXml = nextFloating;
     }
 
     // stick 会话状态：只在文档显式带有该属性时更新（旧存档缺失 → 保持现状，
@@ -1126,16 +1165,19 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
 // ---- Phase E —— UI 布局字符串桥接 ----
 juce::String Y2KmeterAudioProcessor::getSavedLayoutXml() const
 {
+    const juce::ScopedLock sl (savedStateXmlLock_);
     return savedLayoutXml;
 }
 
 void Y2KmeterAudioProcessor::setSavedLayoutXml(const juce::String& xml)
 {
+    const juce::ScopedLock sl (savedStateXmlLock_);
     savedLayoutXml = xml;
 }
 
 juce::String Y2KmeterAudioProcessor::getSavedLayoutXml (LayoutSlot slot) const
 {
+    const juce::ScopedLock sl (savedStateXmlLock_);
     switch (slot)
     {
         case LayoutSlot::stickTop:    return savedLayoutXmlStickTop;
@@ -1149,6 +1191,7 @@ juce::String Y2KmeterAudioProcessor::getSavedLayoutXml (LayoutSlot slot) const
 
 void Y2KmeterAudioProcessor::setSavedLayoutXml (LayoutSlot slot, const juce::String& xml)
 {
+    const juce::ScopedLock sl (savedStateXmlLock_);
     switch (slot)
     {
         case LayoutSlot::stickTop:    savedLayoutXmlStickTop    = xml; break;

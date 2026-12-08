@@ -989,6 +989,7 @@ LRE_BOOL lre_is_space(int c);
 
 /* must be provided by the user */
 LRE_BOOL lre_check_stack_overflow(void *opaque, size_t alloca_size);
+LRE_BOOL lre_check_timeout(void *opaque);
 void *lre_realloc(void *opaque, void *ptr, size_t size);
 
 /* JS identifier test */
@@ -6336,7 +6337,11 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     cbuf_type = s->cbuf_type;
     cbuf_end = s->cbuf_end;
 
+    uint32_t poll_steps = 0;
+
     for(;;) {
+        if (js_unlikely((++poll_steps & 1023u) == 0u) && lre_check_timeout(s->opaque))
+            return -1;
         //        printf("top=%p: pc=%d\n", th_list.top, (int)(pc - (bc_buf + RE_HEADER_LEN)));
         opcode = *pc++;
         switch(opcode) {
@@ -9428,7 +9433,7 @@ int JS_SetModuleExportList(JSContext *ctx, JSModuleDef *m,
 //#define CONFIG_ATOMICS
 #endif
 
-#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK || _MSC_VER)
+#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK)
  #define CONFIG_STACK_CHECK
 #endif
 
@@ -11522,7 +11527,11 @@ static inline BOOL js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
 /* Note: OS and CPU dependent */
 static inline uintptr_t js_get_stack_pointer(void)
 {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (uintptr_t)_AddressOfReturnAddress();
+#else
     return (uintptr_t)__builtin_frame_address(0);
+#endif
 }
 
 static inline BOOL js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
@@ -52490,6 +52499,20 @@ inline BOOL lre_check_stack_overflow(void *opaque, size_t alloca_size)
 {
     auto ctx = (JSContext*) opaque;
     return js_check_stack_overflow(ctx->rt, alloca_size);
+}
+
+inline BOOL lre_check_timeout(void *opaque)
+{
+    auto ctx = (JSContext*) opaque;
+    if (!ctx || !ctx->rt)
+        return FALSE;
+    JSRuntime *rt = ctx->rt;
+    if (rt->interrupt_handler && rt->interrupt_handler(rt, rt->interrupt_opaque))
+    {
+        JS_ThrowInternalError(ctx, "interrupted");
+        return TRUE;
+    }
+    return FALSE;
 }
 
 inline void *lre_realloc(void *opaque, void *ptr, size_t size)

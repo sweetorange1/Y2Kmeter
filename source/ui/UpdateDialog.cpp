@@ -307,13 +307,21 @@ void UpdateDialog::ExecuteButton(int idx) {
 // CloseDialog：隐藏、回调、从桌面移除并异步自删除
 // ==========================================================
 void UpdateDialog::CloseDialog() {
+  if (closing_)
+    return;
+  closing_ = true;
   setVisible(false);
   if (onClose_) {
-    onClose_();
+    auto cb = std::move(onClose_);
+    onClose_ = nullptr;
+    cb();
   }
-  juce::MessageManager::callAsync([self = this] {
-    self->removeFromDesktop();
-    delete self;
+  juce::Component::SafePointer<UpdateDialog> safeSelf(this);
+  juce::MessageManager::callAsync([safeSelf] {
+    if (auto* self = safeSelf.getComponent()) {
+      self->removeFromDesktop();
+      delete self;
+    }
   });
 }
 
@@ -352,6 +360,11 @@ UpdateDialog* UpdateDialog::ShowInComponent(
   auto* dlg = new UpdateDialog(info, settings, std::move(onClose));
 
   dlg->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+#if JUCE_WINDOWS
+  if (auto* peer = dlg->getPeer())
+    if (peer->getAvailableRenderingEngines().size() > 1)
+      peer->setCurrentRenderingEngine(0);
+#endif
   dlg->setAlwaysOnTop(true);
   dlg->toFront(true);
 

@@ -1756,15 +1756,20 @@ private:
     //   · 主题切换不影响默认尺寸，故此缓存不随主题切换失效。
     std::unordered_map<int, juce::Point<int>> hoverPreviewSizeCache;
 
-    // 取（必要时构造）指定 type 的预览快照。返回的 Image 可能为空（factory 未绑定 /
-    //   构造失败等异常场景），调用方需做空判断。
+    // 取（必要时在消息线程构造）指定 type 的纯软件预览快照。
+    //   严禁在 OpenGL 渲染线程调用 factory 或 Direct2D createComponentSnapshot。
     const juce::Image& getHoverPreviewImage (ModuleType t);
+    const juce::Image& findCachedHoverPreviewImage (ModuleType t) const noexcept;
+    bool buildingHoverPreview_ = false;
 
-    // 取（必要时构造）指定 type 的"默认大小"。factory 未绑定或构造失败时
-    //   回退到 ModulePanel 基类默认（320×220）。
+    // 取指定 type 的"默认大小"（纯静态查表 + 缓存，绝不在绘制线程调用 factory）。
     juce::Point<int> getDefaultSizeForType (ModuleType t);
 
 public:
+    // 供 Editor::createModule() 识别当前是否处于菜单悬停预览构造期，
+    //   跳过 Milkdrop 全局置位/预设扫描与 Winamp 磁盘配置读写/自动播放。
+    bool isBuildingHoverPreview() const noexcept { return buildingHoverPreview_; }
+
     // 内部使用：AddMenuItemComponent 在 hover 变化时调用，更新预览状态并触发重绘。
     //   · t 为当前被高亮的模块类型；active=false 表示 hover 离开（菜单关闭/切别项前）
     void setAddMenuHoverPreview (bool active, ModuleType t);

@@ -52,16 +52,50 @@ UpdateInfo ParseUpdateResponse(const juce::var& json) {
 // 统一 join，取代原先 std::thread(...).detach() 导致线程游离、被 OS 强制
 // 终止的问题。join 最多等待网络超时（5 秒）。
 // --------------------------------------------------
+struct RegistryState {
+  std::mutex                 mutex;
+  juce::WebInputStream*      activeStream = nullptr;
+  std::atomic<bool>          shuttingDown{false};
+};
+
 struct BackgroundThreadRegistry {
+  BackgroundThreadRegistry() : state(std::make_shared<RegistryState>()) {}
+
   ~BackgroundThreadRegistry() {
-    std::lock_guard<std::mutex> lock(mutex);
+    if (state != nullptr) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->shuttingDown.store(true, std::memory_order_release);
+      if (state->activeStream != nullptr)
+        state->activeStream->cancel();
+    }
+    // 严禁在 static 析构（Windows DllMain DLL_PROCESS_DETACH 持有 LdrpLoaderLock）内调用 t.join()！
+    // Standalone 已在 ShutdownUpdateChecker() 中显式 join；此处残余线程仅持有 shared_ptr<RegistryState>，detach 安全。
+    std::lock_guard<std::mutex> tlock(threadsMutex);
     for (auto& t : threads)
+      if (t.joinable())
+        t.detach();
+  }
+
+  void ShutdownExplicitly() noexcept {
+    if (state != nullptr) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->shuttingDown.store(true, std::memory_order_release);
+      if (state->activeStream != nullptr)
+        state->activeStream->cancel();
+    }
+    std::vector<std::thread> toJoin;
+    {
+      std::lock_guard<std::mutex> tlock(threadsMutex);
+      toJoin.swap(threads);
+    }
+    for (auto& t : toJoin)
       if (t.joinable())
         t.join();
   }
 
-  std::mutex mutex;
-  std::vector<std::thread> threads;
+  std::shared_ptr<RegistryState> state;
+  std::mutex                     threadsMutex;
+  std::vector<std::thread>       threads;
 };
 
 BackgroundThreadRegistry& GetBackgroundThreadRegistry() {
@@ -69,10 +103,13 @@ BackgroundThreadRegistry& GetBackgroundThreadRegistry() {
   return registry;
 }
 
-void LaunchBackgroundThread(std::function<void()> fn) {
+void LaunchBackgroundThread(std::function<void(const std::shared_ptr<RegistryState>&)> fn) {
   auto& registry = GetBackgroundThreadRegistry();
-  std::lock_guard<std::mutex> lock(registry.mutex);
-  registry.threads.emplace_back(std::move(fn));
+  auto st = registry.state;
+  if (st == nullptr || st->shuttingDown.load(std::memory_order_acquire))
+    return;
+  std::lock_guard<std::mutex> lock(registry.threadsMutex);
+  registry.threads.emplace_back([st, fn = std::move(fn)]() { fn(st); });
 }
 
 }  // namespace
@@ -150,11 +187,26 @@ void ShowUpdateDialog(const UpdateInfo& info,
 //   避免 Standalone 模式下 PluginProcessor.ctor 与 StandaloneApp::initialise()
 //   各自独立触发导致重复 HTTP 请求和重复弹窗。
 // --------------------------------------------------
+void ShutdownUpdateChecker() noexcept {
+  GetBackgroundThreadRegistry().ShutdownExplicitly();
+}
+
 void CheckForUpdatesAsync(
     const juce::String& current_version,
     const juce::String& platform,
     juce::PropertiesFile* settings,
     std::function<void(const UpdateInfo&)> callback) {
+  juce::ignoreUnused(settings);
+  if (!TelemetryClient::GetInstance().IsEnabled()
+      || juce::PluginHostType::getPluginLoadedAs() != juce::AudioProcessor::wrapperType_Standalone) {
+    if (callback) {
+      juce::MessageManager::callAsync([callback]() {
+        callback(UpdateInfo{});
+      });
+    }
+    return;
+  }
+
   static std::atomic<bool> s_checked_this_session{false};
   if (s_checked_this_session.exchange(true, std::memory_order_acquire)) {
     // 已经由其他入口触发过更新检查，直接返回空结果
@@ -174,8 +226,11 @@ void CheckForUpdatesAsync(
 
   Y2K_LOG("[UpdateCheck] URL: " + urlStr);
 
-  // 后台线程执行 HTTP GET（句柄由登记器持有，进程退出时统一 join）
-  LaunchBackgroundThread([url, callback, current_version]() {
+  // 后台线程执行 HTTP GET（Standalone 退出时由 ShutdownUpdateChecker 取消并 join）
+  LaunchBackgroundThread([url, callback, current_version](const std::shared_ptr<RegistryState>& st) {
+    if (st == nullptr || st->shuttingDown.load(std::memory_order_acquire))
+      return;
+
     UpdateInfo info;
 
     auto opts = juce::URL::InputStreamOptions(
@@ -184,7 +239,18 @@ void CheckForUpdatesAsync(
                   .withExtraHeaders("Accept: application/json\r\n")
                   .withHttpRequestCmd("GET");
 
-    if (auto stream = url.createInputStream(opts)) {
+    auto stream = url.createInputStream(opts);
+    auto* webStream = dynamic_cast<juce::WebInputStream*>(stream.get());
+    if (webStream != nullptr) {
+      std::lock_guard<std::mutex> lock(st->mutex);
+      if (st->shuttingDown.load(std::memory_order_acquire)) {
+        webStream->cancel();
+        return;
+      }
+      st->activeStream = webStream;
+    }
+
+    if (stream != nullptr && !st->shuttingDown.load(std::memory_order_acquire)) {
       const auto body = stream->readEntireStreamAsString();
       Y2K_LOG("[UpdateCheck] Response body: " + body);
 
@@ -197,6 +263,15 @@ void CheckForUpdatesAsync(
     } else {
       Y2K_LOG("[UpdateCheck] HTTP request FAILED (stream is null)");
     }
+
+    if (webStream != nullptr) {
+      std::lock_guard<std::mutex> lock(st->mutex);
+      if (st->activeStream == webStream)
+        st->activeStream = nullptr;
+    }
+
+    if (st->shuttingDown.load(std::memory_order_acquire))
+      return;
 
     if (info.has_update && info.latest_version.isNotEmpty()) {
       const int cmp = CompareVersionStrings(

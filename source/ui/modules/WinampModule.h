@@ -305,6 +305,15 @@ public:
     // Main-window / external audio file drop import (returns number of valid tracks added)
     int importDroppedAudioFiles (const juce::StringArray& files, bool isFreshFirstLoad);
 
+    // RAII guard for hover-preview construction: skips disk profile I/O, starter playlist,
+    // autoplay timers, and destructor profile writes so menu hover never touches disk or WASAPI.
+    struct ScopedPreviewMode
+    {
+        ScopedPreviewMode() noexcept;
+        ~ScopedPreviewMode() noexcept;
+        JUCE_DECLARE_NON_COPYABLE (ScopedPreviewMode)
+    };
+
     // Sticky profile persistence across delete / re-insert (%APPDATA%\Y2Kmeter\winamp_profile.settings,
     // synced automatically by Steam Auto-Cloud *.settings rule with seamless legacy .xml migration).
     // Tests can override the profile file path or disable persistence for isolation.
@@ -580,6 +589,7 @@ private:
     bool              lastPlTimeNeg_     = false;
     uint32_t          lastPlRadioSig_    = 0;
     bool              hadActiveToast_    = false;
+    bool              previewOnly_       = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)
 };

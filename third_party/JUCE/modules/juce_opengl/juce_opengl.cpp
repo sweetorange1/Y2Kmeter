@@ -83,6 +83,10 @@
 //==============================================================================
 #elif JUCE_WINDOWS
  #include <windowsx.h>
+ #include <d3d11.h>
+ #include <dxgi1_2.h>
+ #include <dcomp.h>
+ #include <wrl/client.h>
 
  #if ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
   #pragma comment(lib, "OpenGL32.Lib")

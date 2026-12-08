@@ -349,10 +349,10 @@ private:
     std::shared_ptr<ActiveStreamRegistry>  downloadStreams_;
     std::shared_ptr<DownloadRegistry>      downloadRegistry_;
     std::shared_ptr<SharedCatalogCache>    catalogCache_;
-    juce::ThreadPool                       pool_ { 2 };
-    juce::ThreadPool                       thumbPool_ { 2 };
-    juce::ThreadPool                       downloadPool_ { 2 };
-    juce::ThreadPool                       cancelPool_ { 1 };
+    std::shared_ptr<juce::ThreadPool>      pool_         = std::make_shared<juce::ThreadPool> (2);
+    std::shared_ptr<juce::ThreadPool>      thumbPool_    = std::make_shared<juce::ThreadPool> (2);
+    std::shared_ptr<juce::ThreadPool>      downloadPool_ = std::make_shared<juce::ThreadPool> (2);
+    std::shared_ptr<juce::ThreadPool>      cancelPool_   = std::make_shared<juce::ThreadPool> (1);
     std::unique_ptr<DownloadStallWatchdog> watchdog_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampSkinMuseumClient)

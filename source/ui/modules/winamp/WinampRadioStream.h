@@ -113,9 +113,10 @@ public:
 
 private:
     struct StreamSession;
+    struct ReaperState;
 
     void retireSession (std::shared_ptr<StreamSession> session);
-    void reaperLoop();
+    static void reaperLoop (std::shared_ptr<ReaperState> state);
 
     juce::SpinLock                     sessionLock_;
     std::shared_ptr<StreamSession>     activeSession_;
@@ -133,11 +134,9 @@ private:
     bool                               hasResamplePair_  = false;
     float                              fadeGain_         = 0.0f;
 
-    // Dedicated off-UI-thread session reaper (avoids detached threads & UI blocking)
-    std::mutex                         reaperMutex_;
-    std::condition_variable            reaperCv_;
-    std::vector<std::shared_ptr<StreamSession>> retiringSessions_;
-    bool                               reaperStop_       = false;
+    // Dedicated off-UI-thread session reaper backed by shared state so destruction never deadlocks
+    // or blocks the UI thread if a stale radio socket is hung inside WinINet DNS resolution.
+    std::shared_ptr<ReaperState>       reaperState_;
     std::thread                        reaperThread_;
 
     std::shared_ptr<std::atomic<bool>> aliveFlag_;

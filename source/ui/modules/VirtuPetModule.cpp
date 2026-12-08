@@ -3,6 +3,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/WinWicImageLoader.h"
 
 #include <cmath>
 #include <random>
@@ -530,7 +531,7 @@ bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleI
         {
             const int seq = (styleId - 1) * frameCount + (frame - 1);
             const auto fileName = juce::String::formatted ("egg_%03d_%d_%d.png", seq, styleId, frame);
-            const auto image = juce::ImageFileFormat::loadFrom (eggDir.getChildFile (fileName));
+            const auto image = y2k::winwic::decodeFileSafe (eggDir.getChildFile (fileName));
             if (image.isNull())
             {
                 validStyle = false;
@@ -579,7 +580,7 @@ bool loadRoleFramesFromDirectory (const juce::File& roleDir,
 
         for (const auto& pf : pngFiles)
         {
-            auto src = juce::ImageFileFormat::loadFrom (pf);
+            auto src = y2k::winwic::decodeFileSafe (pf);
             if (src.isNull())
                 continue;
 
@@ -1544,7 +1545,7 @@ bool VirtuPetModule::loadRandomRoleAnimations()
         return false;
 
     auto selected = rolePngs.getReference (juce::Random::getSystemRandom().nextInt (rolePngs.size()));
-    auto single = juce::ImageFileFormat::loadFrom (selected);
+    auto single = y2k::winwic::decodeFileSafe (selected);
     if (single.isNull())
         return false;
 

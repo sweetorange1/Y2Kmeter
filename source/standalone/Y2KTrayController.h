@@ -39,6 +39,7 @@
 #include "StandaloneClosePolicy.h"
 #include "../ui/PinkXPStyle.h"
 #include "../ui/BackdropMenuWidgets.h"
+#include "../ui/WinWicImageLoader.h"
 #include "../i18n/Localisation.h"
 
 #include <cmath>
@@ -753,8 +754,8 @@ private:
         const int targetPx = 32;
        #endif
 
-        // 回退路径（Linux / 无图标资源的测试可执行文件）：从内置 logo_png 渐进缩图
-        auto decoded = juce::ImageFileFormat::loadFrom (BinaryData::logo_png, BinaryData::logo_pngSize);
+        // 回退路径（Linux / 无图标资源的测试可执行文件）：从内置 logo_png 渐进缩图（Windows 走纯 CPU WIC，零 Direct2D）
+        auto decoded = y2k::winwic::decodeMemorySafe (BinaryData::logo_png, (size_t) BinaryData::logo_pngSize, 1024);
         if (decoded.isValid())
             return downscaleProgressively (std::move (decoded), targetPx);
 

@@ -211,8 +211,9 @@ namespace
 
 struct WinampSkinMuseumClient::DownloadStallWatchdog
 {
-    DownloadStallWatchdog (std::shared_ptr<DownloadRegistry> reg, juce::ThreadPool& cancelPool)
-        : registry_ (std::move (reg)), cancelPool_ (cancelPool) {}
+    DownloadStallWatchdog (std::shared_ptr<DownloadRegistry> reg,
+                           std::shared_ptr<juce::ThreadPool> cancelPool)
+        : registry_ (std::move (reg)), cancelPool_ (std::move (cancelPool)) {}
 
     ~DownloadStallWatchdog()
     {
@@ -284,7 +285,7 @@ private:
                          + "/" + juce::String (entry->totalBytes.load (std::memory_order_acquire)));
                 if (streamToCancel != nullptr)
                 {
-                    cancelPool_.addJob (new LambdaJob ("WinampCancelStalledDownload",
+                    cancelPool_->addJob (new LambdaJob ("WinampCancelStalledDownload",
                                                        [streamToCancel] (const juce::ThreadPoolJob&)
                                                        {
                                                            streamToCancel->cancel();
@@ -296,7 +297,7 @@ private:
     }
 
     std::shared_ptr<DownloadRegistry> registry_;
-    juce::ThreadPool&                 cancelPool_;
+    std::shared_ptr<juce::ThreadPool> cancelPool_;
     std::mutex                        mutex_;
     std::condition_variable           cv_;
     bool                              started_  = false;
@@ -517,7 +518,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.6.1\r\n")
+                                  "User-Agent: Y2Kmeter/3.6.2\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -593,7 +594,7 @@ namespace
         juce::URL url (encodeUrlSpaces (urlStr));
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.1\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.2\r\n")
                .withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (6);
 
@@ -789,7 +790,7 @@ namespace
         if (urlStr.isEmpty() || (isCancelled && isCancelled()))
             return false;
 
-        juce::String headers = "User-Agent: Y2Kmeter/3.6.1\r\nAccept-Encoding: identity\r\n";
+        juce::String headers = "User-Agent: Y2Kmeter/3.6.2\r\nAccept-Encoding: identity\r\n";
         if (rangeHeader.isNotEmpty())
             headers << "Range: " << rangeHeader << "\r\n";
 
@@ -1206,7 +1207,7 @@ namespace
                 partFile.deleteFile();
             }
 
-            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.1\r\nAccept-Encoding: identity\r\n";
+            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.2\r\nAccept-Encoding: identity\r\n";
             if (tryingResume)
                 extraHeaders << "Range: bytes=" << juce::String (bytesWritten) << "-\r\n";
 
@@ -3080,12 +3081,64 @@ WinampSkinMuseumClient::~WinampSkinMuseumClient()
     generation_->fetch_add (1, std::memory_order_acq_rel);
     if (watchdog_ != nullptr)
         watchdog_->stop();
-    activeStreams_->cancelAll();
-    downloadStreams_->cancelAll();
-    pool_.removeAllJobs (true, 400);
-    thumbPool_.removeAllJobs (true, 300);
-    downloadPool_.removeAllJobs (true, 400);
-    cancelPool_.removeAllJobs (true, 200);
+
+    auto activeSnap   = activeStreams_ != nullptr ? activeStreams_->snapshot()
+                                                  : std::vector<std::shared_ptr<juce::WebInputStream>>{};
+    auto downloadSnap = downloadStreams_ != nullptr ? downloadStreams_->snapshot()
+                                                    : std::vector<std::shared_ptr<juce::WebInputStream>>{};
+
+    if (pool_ != nullptr)         pool_->removeAllJobs (true, 0);
+    if (thumbPool_ != nullptr)    thumbPool_->removeAllJobs (true, 0);
+    if (downloadPool_ != nullptr) downloadPool_->removeAllJobs (true, 0);
+    if (cancelPool_ != nullptr)   cancelPool_->removeAllJobs (true, 0);
+
+    const bool hasInFlight =
+        ! activeSnap.empty() || ! downloadSnap.empty()
+        || (pool_ != nullptr && pool_->getNumJobs() > 0)
+        || (thumbPool_ != nullptr && thumbPool_->getNumJobs() > 0)
+        || (downloadPool_ != nullptr && downloadPool_->getNumJobs() > 0)
+        || (cancelPool_ != nullptr && cancelPool_->getNumJobs() > 0);
+
+    if (hasInFlight)
+    {
+        // 严禁在 UI 线程同步调 WebInputStream::cancel()（DNS 解析期会死等 createConnectionLock），
+        // 也严禁让 ~ThreadPool() 超时触发 Win32 TerminateThread 破坏 wininet.dll / ntdll 堆锁：
+        // 交由后台清理线程先取消网络流，再等待全部工作线程自然收尾后安全释放 ThreadPool。
+        std::thread ([s1 = std::move (activeSnap),
+                      s2 = std::move (downloadSnap),
+                      p1 = std::move (pool_),
+                      p2 = std::move (thumbPool_),
+                      p3 = std::move (downloadPool_),
+                      p4 = std::move (cancelPool_)]() mutable
+        {
+            for (auto& s : s1) if (s != nullptr) s->cancel();
+            for (auto& s : s2) if (s != nullptr) s->cancel();
+
+            auto drainPool = [] (std::shared_ptr<juce::ThreadPool>& p)
+            {
+                if (p == nullptr) return;
+                while (p->getNumJobs() > 0)
+                {
+                    p->removeAllJobs (true, 250);
+                    if (p->getNumJobs() > 0)
+                        juce::Thread::sleep (50);
+                }
+                p.reset();
+            };
+
+            drainPool (p1);
+            drainPool (p2);
+            drainPool (p3);
+            drainPool (p4);
+        }).detach();
+    }
+    else
+    {
+        pool_.reset();
+        thumbPool_.reset();
+        downloadPool_.reset();
+        cancelPool_.reset();
+    }
 }
 
 void WinampSkinMuseumClient::cancelPendingJobs()
@@ -3100,7 +3153,7 @@ void WinampSkinMuseumClient::cancelPendingJobs()
     auto snap = activeStreams_->snapshot();
     if (! snap.empty())
     {
-        cancelPool_.addJob (new LambdaJob ("WinampCancelStreams",
+        cancelPool_->addJob (new LambdaJob ("WinampCancelStreams",
                                            [snap = std::move (snap)] (const juce::ThreadPoolJob&)
                                            {
                                                for (const auto& s : snap)
@@ -3109,8 +3162,8 @@ void WinampSkinMuseumClient::cancelPendingJobs()
                                            }),
                             true);
     }
-    pool_.removeAllJobs (true, 0);
-    thumbPool_.removeAllJobs (true, 0);
+    pool_->removeAllJobs (true, 0);
+    thumbPool_->removeAllJobs (true, 0);
 }
 
 bool WinampSkinMuseumClient::isDownloadActive (const juce::String& md5) const
@@ -3146,7 +3199,7 @@ void WinampSkinMuseumClient::cancelAllDownloads()
     auto snap = downloadStreams_->snapshot();
     if (! snap.empty())
     {
-        cancelPool_.addJob (new LambdaJob ("WinampCancelDownloads",
+        cancelPool_->addJob (new LambdaJob ("WinampCancelDownloads",
                                            [snap = std::move (snap)] (const juce::ThreadPoolJob&)
                                            {
                                                for (const auto& s : snap)
@@ -3155,7 +3208,7 @@ void WinampSkinMuseumClient::cancelAllDownloads()
                                            }),
                             true);
     }
-    downloadPool_.removeAllJobs (true, 0);
+    downloadPool_->removeAllJobs (true, 0);
 }
 
 namespace
@@ -4063,7 +4116,7 @@ void WinampSkinMuseumClient::fetchMuseumPageAsync (int first, int offset, bool s
     first  = juce::jlimit (1, 60, first);
     offset = juce::jmax (0, offset);
 
-    pool_.addJob (new LambdaJob ("WinampMuseumBrowse",
+    pool_->addJob (new LambdaJob ("WinampMuseumBrowse",
                                  [first, offset, shapedOnly, forceRefresh, gen, alive, genPtr, reg, cache,
                                   cb = std::move (onDone), bgCb = std::move (onBackgroundUpdated)]
                                  (const juce::ThreadPoolJob& job) mutable
@@ -4184,7 +4237,7 @@ void WinampSkinMuseumClient::searchSkinsAsync (const juce::String& query, int fi
     first  = juce::jlimit (1, 60, first);
     offset = juce::jmax (0, offset);
 
-    pool_.addJob (new LambdaJob ("WinampMuseumSearch",
+    pool_->addJob (new LambdaJob ("WinampMuseumSearch",
                                  [query, first, offset, shapedOnly, gen, alive, genPtr, reg, cb = std::move (onDone)] (const juce::ThreadPoolJob& job) mutable
                                  {
                                      auto cancelled = [&]() -> bool
@@ -4241,7 +4294,7 @@ void WinampSkinMuseumClient::fetchWmpFreeformPageAsync (const juce::String& quer
     first  = juce::jlimit (1, 60, first);
     offset = juce::jmax (0, offset);
 
-    pool_.addJob (new LambdaJob ("WmpClassicBrowse",
+    pool_->addJob (new LambdaJob ("WmpClassicBrowse",
                                  [query, first, offset, forceRefresh, gen, alive, genPtr, reg, cache,
                                   cb = std::move (onDone), bgCb = std::move (onBackgroundUpdated)]
                                  (const juce::ThreadPoolJob& job) mutable
@@ -4324,7 +4377,7 @@ void WinampSkinMuseumClient::fetchWmpArchivePageAsync (const juce::String& query
     first  = juce::jlimit (1, 60, first);
     offset = juce::jmax (0, offset);
 
-    pool_.addJob (new LambdaJob ("WmpArchiveMultiBrowse",
+    pool_->addJob (new LambdaJob ("WmpArchiveMultiBrowse",
                                  [query, first, offset, forceRefresh, gen, alive, genPtr, reg, cache,
                                   cb = std::move (onDone), bgCb = std::move (onBackgroundUpdated)]
                                  (const juce::ThreadPoolJob& job) mutable
@@ -4405,7 +4458,7 @@ void WinampSkinMuseumClient::fetchPlingOssPageAsync (const juce::String& query, 
     first  = juce::jlimit (1, 60, first);
     offset = juce::jmax (0, offset);
 
-    pool_.addJob (new LambdaJob ("PlingOssBrowse",
+    pool_->addJob (new LambdaJob ("PlingOssBrowse",
                                  [query, first, offset, forceRefresh, gen, alive, genPtr, reg, cache,
                                   cb = std::move (onDone), bgCb = std::move (onBackgroundUpdated)]
                                  (const juce::ThreadPoolJob& job) mutable
@@ -4663,7 +4716,7 @@ void WinampSkinMuseumClient::downloadSkinAsync (const MuseumSkinInfo& info,
         finishEntry (false, {}, "Download cancelled");
     };
 
-    downloadPool_.addJob (new GuaranteedJob ("WinampDownloadSkin", std::move (runFn), std::move (droppedFn)), true);
+    downloadPool_->addJob (new GuaranteedJob ("WinampDownloadSkin", std::move (runFn), std::move (droppedFn)), true);
 }
 
 void WinampSkinMuseumClient::fetchRandomWmpSkinAsync (std::function<void (bool ok,
@@ -4750,7 +4803,7 @@ void WinampSkinMuseumClient::fetchRandomWmpSkinAsync (std::function<void (bool o
         finishRandom (false, {}, {}, "Download cancelled");
     };
 
-    downloadPool_.addJob (new GuaranteedJob ("WmpRandomSkin", std::move (runFn), std::move (droppedFn)), true);
+    downloadPool_->addJob (new GuaranteedJob ("WmpRandomSkin", std::move (runFn), std::move (droppedFn)), true);
 }
 
 void WinampSkinMuseumClient::fetchRandomWmpArchiveSkinAsync (std::function<void (bool ok,
@@ -4836,7 +4889,7 @@ void WinampSkinMuseumClient::fetchRandomWmpArchiveSkinAsync (std::function<void 
         finishRandom (false, {}, {}, "Download cancelled");
     };
 
-    downloadPool_.addJob (new GuaranteedJob ("WmpArchiveRandomSkin", std::move (runFn), std::move (droppedFn)), true);
+    downloadPool_->addJob (new GuaranteedJob ("WmpArchiveRandomSkin", std::move (runFn), std::move (droppedFn)), true);
 }
 
 void WinampSkinMuseumClient::fetchRandomPlingSkinAsync (std::function<void (bool ok,
@@ -4935,7 +4988,7 @@ void WinampSkinMuseumClient::fetchRandomPlingSkinAsync (std::function<void (bool
         finishRandom (false, {}, {}, "Download cancelled");
     };
 
-    downloadPool_.addJob (new GuaranteedJob ("PlingRandomSkin", std::move (runFn), std::move (droppedFn)), true);
+    downloadPool_->addJob (new GuaranteedJob ("PlingRandomSkin", std::move (runFn), std::move (droppedFn)), true);
 }
 
 void WinampSkinMuseumClient::fetchRandomSkinAsync (bool shapedOnly,
@@ -5032,7 +5085,7 @@ void WinampSkinMuseumClient::fetchRandomSkinAsync (bool shapedOnly,
         finishRandom (false, {}, {}, "Download cancelled");
     };
 
-    downloadPool_.addJob (new GuaranteedJob ("WinampRandomSkin", std::move (runFn), std::move (droppedFn)), true);
+    downloadPool_->addJob (new GuaranteedJob ("WinampRandomSkin", std::move (runFn), std::move (droppedFn)), true);
 }
 
 void WinampSkinMuseumClient::fetchThumbnailAsync (const MuseumSkinInfo& info,
@@ -5044,7 +5097,7 @@ void WinampSkinMuseumClient::fetchThumbnailAsync (const MuseumSkinInfo& info,
     auto reg    = activeStreams_;
     auto cache  = catalogCache_;
 
-    thumbPool_.addJob (new LambdaJob ("WinampThumbFetch",
+    thumbPool_->addJob (new LambdaJob ("WinampThumbFetch",
                                       [info, gen, alive, genPtr, reg, cache, cb = std::move (onDone)] (const juce::ThreadPoolJob& job) mutable
                                       {
                                           auto cancelled = [&]() -> bool

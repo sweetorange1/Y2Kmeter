@@ -55,5 +55,8 @@ void CheckForUpdatesAsync(
 void ShowUpdateDialog(const UpdateInfo& info,
                       juce::PropertiesFile* settings);
 
+// Standalone 进程退出前（main() 返回前）显式取消在途更新检查并安全回收后台线程
+void ShutdownUpdateChecker() noexcept;
+
 }  // namespace network
 }  // namespace y2k

@@ -1,0 +1,1347 @@
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+index 49ea114b..a2402e57 100644
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+@@ -883,6 +883,10 @@ struct MenuWindow final : public Component
+                 return compDisp;
+             return allDisplays.getDisplayForPoint (targetPoint * scaleFactor);
+         }();
++        if (display == nullptr)
++            display = Desktop::getInstance().getDisplays().getPrimaryDisplay();
++        if (display == nullptr)
++            return {};
+         auto parentArea = display->userArea.getIntersection (display->safeAreaInsets.subtractedFrom (display->totalArea));
+ 
+         // App-supplied override: allows menus to extend over desktop space that the
+diff --git a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+index 89c05677..3e41b0da 100644
+--- a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
++++ b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+@@ -4857,6 +4857,22 @@ public:
+ 
+     void updateConstantAlpha() override
+     {
++        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel)
++        {
++            const auto r = getWindowScreenRect (peer.getHWND());
++            const int winW = r.right - r.left;
++            const int winH = r.bottom - r.top;
++            const double scale = peer.getPlatformScaleFactor();
++            if (winW > 0 && winH > 0 && offscreenImageGenerator.hasMatchingValidLayeredFrame (winW, winH, scale))
++            {
++                if (auto* image = static_cast<WindowsBitmapImage*> (offscreenImageGenerator.peekImage().getPixelData().get()))
++                {
++                    image->updateLayeredWindow (peer.getHWND(), { 0, 0 }, peer.getComponent().getAlpha());
++                    return;
++                }
++            }
++        }
++
+         InvalidateRect (peer.getHWND(), nullptr, false);
+     }
+ 
+@@ -4895,6 +4911,9 @@ public:
+     {
+         JUCE_TRACE_EVENT_INT_RECT (etw::repaint, etw::paintKeyword, area);
+         deferredRepaints.add (area);
++
++        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel)
++            layeredDirtyRects.add (area);
+     }
+ 
+     void dispatchDeferredRepaints() override
+@@ -4918,8 +4937,19 @@ public:
+         WeakReference localRef (&peer.getComponent());
+         MSG m;
+ 
+-        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel
+-            || PeekMessage (&m, peer.getHWND(), WM_PAINT, WM_PAINT, PM_REMOVE))
++        const bool isPerPixel = (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel);
++        const bool needsLayeredPaint = isPerPixel
++            && (! layeredDirtyRects.isEmpty()
++                || [&]()
++                {
++                    const auto r = getWindowScreenRect (peer.getHWND());
++                    return ! offscreenImageGenerator.hasMatchingValidLayeredFrame (
++                        r.right - r.left, r.bottom - r.top, peer.getPlatformScaleFactor());
++                }());
++
++        const bool hadWmPaint = (PeekMessage (&m, peer.getHWND(), WM_PAINT, WM_PAINT, PM_REMOVE) != FALSE);
++
++        if (needsLayeredPaint || hadWmPaint)
+         {
+             if (localRef != nullptr) // (the PeekMessage call can dispatch messages, which may delete this comp)
+                 handlePaintMessage();
+@@ -4933,7 +4963,15 @@ public:
+              : createSnapshotOfNormalWindow();
+     }
+ 
+-    void onVBlank() override {}
++    void onVBlank() override
++    {
++        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel
++            && ! layeredDirtyRects.isEmpty()
++            && peer.getComponent().isVisible())
++        {
++            performAnyPendingRepaintsNow();
++        }
++    }
+ 
+     void handleShowWindow() override {}
+ 
+@@ -5003,7 +5041,20 @@ private:
+         int w = paintStruct.rcPaint.right - x;
+         int h = paintStruct.rcPaint.bottom - y;
+ 
++        const int dirtyX = x;
++        const int dirtyY = y;
++        const int dirtyW = w;
++        const int dirtyH = h;
++
+         const auto perPixelTransparent = peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel;
++        const double scaleFactor = peer.getPlatformScaleFactor();
++
++        if (! perPixelTransparent && GetPropW (peer.getHWND(), L"Y2K_DwmAlpha") != nullptr)
++        {
++            if (w > 0 && h > 0)
++                PatBlt (dc, x, y, w, h, BLACKNESS);
++            return;
++        }
+ 
+         if (perPixelTransparent)
+         {
+@@ -5018,14 +5069,42 @@ private:
+ 
+         if (w > 0 && h > 0)
+         {
+-            Image& offscreenImage = offscreenImageGenerator.getImage (perPixelTransparent, w, h);
++            const bool hasValidLayered = perPixelTransparent
++                && offscreenImageGenerator.hasMatchingValidLayeredFrame (w, h, scaleFactor);
++
++            RectangleList<int> pendingLayeredDirty;
++            if (perPixelTransparent)
++            {
++                pendingLayeredDirty = std::move (layeredDirtyRects);
++                layeredDirtyRects.clear();
++                if (dirtyW > 0 && dirtyH > 0)
++                    pendingLayeredDirty.add (Rectangle<int> (dirtyX, dirtyY, dirtyW, dirtyH));
++            }
++
++            if (hasValidLayered && pendingLayeredDirty.isEmpty())
++                return;
++
++            Image& offscreenImage = offscreenImageGenerator.getImage (perPixelTransparent, w, h, scaleFactor);
+ 
+             RectangleList<int> contextClip;
+             const Rectangle<int> clipBounds (w, h);
+ 
+             bool needToPaintAll = true;
+ 
+-            if (regionType == COMPLEXREGION && ! perPixelTransparent)
++            if (perPixelTransparent && hasValidLayered)
++            {
++                for (const auto& dr : pendingLayeredDirty)
++                {
++                    const auto clipped = dr.getIntersection (clipBounds);
++                    if (! clipped.isEmpty())
++                        contextClip.add (clipped);
++                }
++                if (! contextClip.isEmpty())
++                    needToPaintAll = false;
++                else
++                    return;
++            }
++            else if (regionType == COMPLEXREGION && ! perPixelTransparent)
+             {
+                 HRGN clipRgn = CreateRectRgnIndirect (&paintStruct.rcPaint);
+                 CombineRgn (rgn, rgn, clipRgn, RGN_AND);
+@@ -5087,7 +5166,7 @@ private:
+                                        .getLookAndFeel()
+                                        .createGraphicsContext (offscreenImage, { -x, -y }, contextClip);
+ 
+-                    context->addTransform (AffineTransform::scale ((float) peer.getPlatformScaleFactor()));
++                    context->addTransform (AffineTransform::scale ((float) scaleFactor));
+                     peer.handlePaint (*context);
+                 }
+ 
+@@ -5096,6 +5175,7 @@ private:
+                 if (perPixelTransparent)
+                 {
+                     image->updateLayeredWindow (peer.getHWND(), { x, y }, peer.getComponent().getAlpha());
++                    offscreenImageGenerator.markLayeredFrameValid (w, h, scaleFactor);
+                 }
+                 else
+                 {
+@@ -5147,25 +5227,68 @@ private:
+     {
+         TemporaryImage() = default;
+ 
+-        Image& getImage (bool transparent, int w, int h)
++        Image& getImage (bool transparent, int w, int h, double scale)
+         {
+             auto format = transparent ? Image::ARGB : Image::RGB;
+ 
+             if ((! image.isValid()) || image.getWidth() < w || image.getHeight() < h || image.getFormat() != format)
++            {
+                 image = Image (new WindowsBitmapImage (format, (w + 31) & ~31, (h + 31) & ~31, false));
++                invalidateLayeredFrame();
++            }
++            else if (! transparent || validLayeredW != w || validLayeredH != h || std::abs (validScale - scale) > 1.0e-4)
++            {
++                invalidateLayeredFrame();
++            }
+ 
+-            startTimer (3000);
++            if (transparent)
++                stopTimer();
++            else
++                startTimer (3000);
+             return image;
+         }
+ 
++        bool hasMatchingValidLayeredFrame (int w, int h, double scale) const noexcept
++        {
++            return hasValidLayeredFrame
++                && image.isValid()
++                && image.getFormat() == Image::ARGB
++                && validLayeredW == w
++                && validLayeredH == h
++                && std::abs (validScale - scale) <= 1.0e-4;
++        }
++
++        void markLayeredFrameValid (int w, int h, double scale) noexcept
++        {
++            hasValidLayeredFrame = true;
++            validLayeredW = w;
++            validLayeredH = h;
++            validScale    = scale;
++        }
++
++        void invalidateLayeredFrame() noexcept
++        {
++            hasValidLayeredFrame = false;
++            validLayeredW = 0;
++            validLayeredH = 0;
++            validScale    = 0.0;
++        }
++
++        Image& peekImage() noexcept { return image; }
++
+         void timerCallback() override
+         {
+             stopTimer();
++            invalidateLayeredFrame();
+             image = {};
+         }
+ 
+     private:
+         Image image;
++        bool hasValidLayeredFrame = false;
++        int validLayeredW = 0;
++        int validLayeredH = 0;
++        double validScale = 0.0;
+ 
+         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TemporaryImage)
+     };
+@@ -5173,6 +5296,7 @@ private:
+     HWNDComponentPeer& peer;
+     TemporaryImage offscreenImageGenerator;
+     RectangleList<int> deferredRepaints;
++    RectangleList<int> layeredDirtyRects;
+ };
+ 
+ class D2DRenderContext : public RenderContext,
+diff --git a/modules/juce_javascript/choc/javascript/choc_javascript_QuickJS.h b/modules/juce_javascript/choc/javascript/choc_javascript_QuickJS.h
+index 06173073..4082badc 100644
+--- a/modules/juce_javascript/choc/javascript/choc_javascript_QuickJS.h
++++ b/modules/juce_javascript/choc/javascript/choc_javascript_QuickJS.h
+@@ -989,6 +989,7 @@ LRE_BOOL lre_is_space(int c);
+ 
+ /* must be provided by the user */
+ LRE_BOOL lre_check_stack_overflow(void *opaque, size_t alloca_size);
++LRE_BOOL lre_check_timeout(void *opaque);
+ void *lre_realloc(void *opaque, void *ptr, size_t size);
+ 
+ /* JS identifier test */
+@@ -6336,7 +6337,11 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+     cbuf_type = s->cbuf_type;
+     cbuf_end = s->cbuf_end;
+ 
++    uint32_t poll_steps = 0;
++
+     for(;;) {
++        if (js_unlikely((++poll_steps & 1023u) == 0u) && lre_check_timeout(s->opaque))
++            return -1;
+         //        printf("top=%p: pc=%d\n", th_list.top, (int)(pc - (bc_buf + RE_HEADER_LEN)));
+         opcode = *pc++;
+         switch(opcode) {
+@@ -9428,7 +9433,7 @@ int JS_SetModuleExportList(JSContext *ctx, JSModuleDef *m,
+ //#define CONFIG_ATOMICS
+ #endif
+ 
+-#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK || _MSC_VER)
++#if ! (defined(EMSCRIPTEN) || CHOC_QUICKJS_NO_STACK_CHECK)
+  #define CONFIG_STACK_CHECK
+ #endif
+ 
+@@ -11522,7 +11527,11 @@ static inline BOOL js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
+ /* Note: OS and CPU dependent */
+ static inline uintptr_t js_get_stack_pointer(void)
+ {
++#if defined(_MSC_VER) && !defined(__clang__)
++    return (uintptr_t)_AddressOfReturnAddress();
++#else
+     return (uintptr_t)__builtin_frame_address(0);
++#endif
+ }
+ 
+ static inline BOOL js_check_stack_overflow(JSRuntime *rt, size_t alloca_size)
+@@ -52492,6 +52501,20 @@ inline BOOL lre_check_stack_overflow(void *opaque, size_t alloca_size)
+     return js_check_stack_overflow(ctx->rt, alloca_size);
+ }
+ 
++inline BOOL lre_check_timeout(void *opaque)
++{
++    auto ctx = (JSContext*) opaque;
++    if (!ctx || !ctx->rt)
++        return FALSE;
++    JSRuntime *rt = ctx->rt;
++    if (rt->interrupt_handler && rt->interrupt_handler(rt, rt->interrupt_opaque))
++    {
++        JS_ThrowInternalError(ctx, "interrupted");
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ inline void *lre_realloc(void *opaque, void *ptr, size_t size)
+ {
+     auto ctx = (JSContext*) opaque;
+diff --git a/modules/juce_javascript/detail/juce_QuickJSHelpers.h b/modules/juce_javascript/detail/juce_QuickJSHelpers.h
+index 6ecb1bde..304fb6c3 100644
+--- a/modules/juce_javascript/detail/juce_QuickJSHelpers.h
++++ b/modules/juce_javascript/detail/juce_QuickJSHelpers.h
+@@ -418,9 +418,31 @@ public:
+     explicit QuickJSWrapper (const RelativeTime* maximumExecutionTimeIn)
+         : maximumExecutionTime { *maximumExecutionTimeIn }
+     {
+-        qjs::JS_SetInterruptHandler (getQuickJSRuntime(), handleInterrupt, (void*) this);
++        auto* rt = getQuickJSRuntime();
++        qjs::JS_SetInterruptHandler (rt, handleInterrupt, (void*) this);
++        qjs::JS_SetMaxStackSize (rt, 512 * 1024);
++        qjs::JS_SetMemoryLimit (rt, 64 * 1024 * 1024);
+     }
+ 
++    struct ScopedExecution
++    {
++        QuickJSWrapper& owner;
++
++        explicit ScopedExecution (QuickJSWrapper& w) noexcept : owner (w)
++        {
++            if (owner.activeCallDepth++ == 0)
++            {
++                owner.resetTimeout();
++                qjs::JS_UpdateStackTop (owner.getQuickJSRuntime());
++            }
++        }
++
++        ~ScopedExecution() noexcept
++        {
++            --owner.activeCallDepth;
++        }
++    };
++
+     qjs::JSContext* getQuickJSContext() const
+     {
+         return impl->context;
+@@ -451,6 +473,7 @@ private:
+     std::unique_ptr<qjs::QuickJSContext> impl = std::make_unique<qjs::QuickJSContext>();
+     const RelativeTime& maximumExecutionTime;
+     std::atomic<int64> timeout{};
++    int activeCallDepth = 0;
+ };
+ JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+ 
+diff --git a/modules/juce_javascript/javascript/juce_JavascriptEngine.cpp b/modules/juce_javascript/javascript/juce_JavascriptEngine.cpp
+index 671e8c0d..f67cd7e7 100644
+--- a/modules/juce_javascript/javascript/juce_JavascriptEngine.cpp
++++ b/modules/juce_javascript/javascript/juce_JavascriptEngine.cpp
+@@ -115,7 +115,7 @@ public:
+ 
+     var evaluate (const String& code, Result* errorMessage)
+     {
+-        engine->resetTimeout();
++        const detail::QuickJSWrapper::ScopedExecution execScope (*engine);
+ 
+         if (errorMessage != nullptr)
+             *errorMessage = Result::ok();
+@@ -148,7 +148,7 @@ public:
+                       const var::NativeFunctionArgs& args,
+                       Result* errorMessage)
+     {
+-        engine->resetTimeout();
++        const detail::QuickJSWrapper::ScopedExecution execScope (*engine);
+ 
+         auto* ctx = engine->getQuickJSContext();
+         const auto functionStr = function.toString();
+diff --git a/modules/juce_javascript/juce_javascript.cpp b/modules/juce_javascript/juce_javascript.cpp
+index fba90dbe..9ea228c1 100644
+--- a/modules/juce_javascript/juce_javascript.cpp
++++ b/modules/juce_javascript/juce_javascript.cpp
+@@ -48,7 +48,11 @@
+  #undef CONFIG_BIGNUM
+ #endif
+ 
+-#define CHOC_QUICKJS_NO_STACK_CHECK 1
++#if defined(_MSC_VER)
++ #include <intrin.h>
++#endif
++
++#define CHOC_QUICKJS_NO_STACK_CHECK 0
+ 
+ #define choc juce::detail::choc
+ #include <juce_javascript/choc/javascript/choc_javascript_QuickJS.h>
+diff --git a/modules/juce_opengl/juce_opengl.cpp b/modules/juce_opengl/juce_opengl.cpp
+index 9140cdff..f66f6042 100644
+--- a/modules/juce_opengl/juce_opengl.cpp
++++ b/modules/juce_opengl/juce_opengl.cpp
+@@ -83,6 +83,10 @@
+ //==============================================================================
+ #elif JUCE_WINDOWS
+  #include <windowsx.h>
++ #include <d3d11.h>
++ #include <dxgi1_2.h>
++ #include <dcomp.h>
++ #include <wrl/client.h>
+ 
+  #if ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
+   #pragma comment(lib, "OpenGL32.Lib")
+diff --git a/modules/juce_opengl/native/juce_OpenGL_windows.h b/modules/juce_opengl/native/juce_OpenGL_windows.h
+index 6daefce4..17ae3486 100644
+--- a/modules/juce_opengl/native/juce_OpenGL_windows.h
++++ b/modules/juce_opengl/native/juce_OpenGL_windows.h
+@@ -37,6 +37,498 @@ namespace juce
+ 
+ extern ComponentPeer* createNonRepaintingEmbeddedWindowsPeer (Component&, Component* parent);
+ 
++//==============================================================================
++// Y2Kmeter patch: Zero-copy OpenGL -> Direct3D 11 + DirectComposition presenter
++//   with DXGI_ALPHA_MODE_PREMULTIPLIED (via WGL_NV_DX_interop on NVIDIA/AMD/Intel,
++//   with automatic glReadPixels->D3D11 fallback on VMs/WARP).
++//   Eliminates opaque black backgrounds caused by NVIDIA "Prefer layered on DXGI
++//   Swapchain" / Optimus / AMD WGL drivers while keeping full 60-240 FPS GPU GL.
++class WinDCompGlPresenter
++{
++public:
++    WinDCompGlPresenter() = default;
++    ~WinDCompGlPresenter() { jassert (glCompFbo == 0 && hInteropDev == nullptr); }
++
++    GLuint beginFrame (HWND targetHwnd, int width, int height, bool needDepthStencil)
++    {
++        if (targetHwnd == nullptr || width <= 0 || height <= 0)
++            return 0;
++
++        if (! ensureD3DAndDComp (targetHwnd, width, height))
++            return 0;
++
++        if (! ensureGlCompFbo (width, height, needDepthStencil))
++            return 0;
++
++        if (! visualAttached && dcompTarget != nullptr && dcompVisual != nullptr && dcompDevice != nullptr)
++        {
++            dcompVisual->SetContent (swapChain.Get());
++            dcompTarget->SetRoot (dcompVisual.Get());
++            if (SUCCEEDED (dcompDevice->Commit()))
++                visualAttached = true;
++        }
++
++        return glCompFbo;
++    }
++
++    bool presentFrame (UINT syncInterval)
++    {
++        if (glCompFbo == 0 || swapChain == nullptr || d3dContext == nullptr || curW <= 0 || curH <= 0)
++            return false;
++
++        Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuf;
++        if (FAILED (swapChain->GetBuffer (0, __uuidof (ID3D11Texture2D),
++                                          reinterpret_cast<void**> (backBuf.GetAddressOf())))
++            || backBuf == nullptr)
++        {
++            releaseOnGlThread();
++            return false;
++        }
++
++        bool copied = false;
++        if (hInteropDev != nullptr && hInteropObj != nullptr && glInteropFbo != 0
++            && fnWglDXLockObjectsNV != nullptr && fnWglDXUnlockObjectsNV != nullptr)
++        {
++            if (fnWglDXLockObjectsNV (hInteropDev, 1, &hInteropObj))
++            {
++                glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
++                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, glInteropFbo);
++                glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, glInteropRbo);
++                glDisable (GL_SCISSOR_TEST);
++               #ifdef GL_FRAMEBUFFER_SRGB
++                glDisable (GL_FRAMEBUFFER_SRGB);
++               #endif
++                // GPU Y-flip: OpenGL bottom-up [0..curH] -> D3D11 top-down [curH..0]
++                glBlitFramebuffer (0, 0, curW, curH,
++                                   0, curH, curW, 0,
++                                   GL_COLOR_BUFFER_BIT, GL_NEAREST);
++                glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
++                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
++                fnWglDXUnlockObjectsNV (hInteropDev, 1, &hInteropObj);
++
++                d3dContext->CopyResource (backBuf.Get(), sharedTexture.Get());
++                copied = true;
++            }
++        }
++
++        if (! copied)
++        {
++            const size_t rowBytes = (size_t) curW * 4u;
++            const size_t totalBytes = rowBytes * (size_t) curH;
++            cpuReadScratch.resize (totalBytes);
++            cpuFlipScratch.resize (totalBytes);
++
++            glBindFramebuffer (GL_READ_FRAMEBUFFER, glCompFbo);
++            glPixelStorei (GL_PACK_ALIGNMENT, 1);
++            constexpr GLenum kGlBgra = 0x80E1; // GL_BGRA
++            glReadPixels (0, 0, curW, curH, kGlBgra, GL_UNSIGNED_BYTE, cpuReadScratch.data());
++            glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
++
++            for (int y = 0; y < curH; ++y)
++                std::memcpy (cpuFlipScratch.data() + (size_t) y * rowBytes,
++                             cpuReadScratch.data() + (size_t) (curH - 1 - y) * rowBytes,
++                             rowBytes);
++
++            d3dContext->UpdateSubresource (backBuf.Get(), 0, nullptr, cpuFlipScratch.data(), (UINT) rowBytes, 0);
++        }
++
++        const HRESULT hr = swapChain->Present (syncInterval, 0);
++        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
++        {
++            releaseOnGlThread();
++            return false;
++        }
++        return SUCCEEDED (hr);
++    }
++
++    void detachVisual() noexcept
++    {
++        if (visualAttached && dcompTarget != nullptr && dcompDevice != nullptr)
++        {
++            dcompTarget->SetRoot (nullptr);
++            dcompDevice->Commit();
++        }
++        visualAttached = false;
++    }
++
++    void releaseOnGlThread() noexcept
++    {
++        detachVisual();
++        releaseInteropTexture();
++        releaseGlCompFbo();
++
++        dcompVisual.Reset();
++        dcompTarget.Reset();
++        dcompDevice.Reset();
++        swapChain.Reset();
++
++        if (hInteropDev != nullptr && fnWglDXCloseDeviceNV != nullptr)
++            fnWglDXCloseDeviceNV (hInteropDev);
++        hInteropDev = nullptr;
++
++        d3dContext.Reset();
++        d3dDevice.Reset();
++        boundHwnd = nullptr;
++        curW = 0;
++        curH = 0;
++        cpuReadScratch.clear();
++        cpuReadScratch.shrink_to_fit();
++        cpuFlipScratch.clear();
++        cpuFlipScratch.shrink_to_fit();
++    }
++
++private:
++    using FnD3D11CreateDevice         = HRESULT (WINAPI*) (IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
++                                                           const D3D_FEATURE_LEVEL*, UINT, UINT,
++                                                           ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
++    using FnCreateDXGIFactory1        = HRESULT (WINAPI*) (REFIID, void**);
++    using FnDCompositionCreateDevice  = HRESULT (WINAPI*) (IDXGIDevice*, REFIID, void**);
++
++    using FnWglDXOpenDeviceNV         = HANDLE (WINAPI*) (void*);
++    using FnWglDXCloseDeviceNV        = BOOL   (WINAPI*) (HANDLE);
++    using FnWglDXRegisterObjectNV     = HANDLE (WINAPI*) (HANDLE, void*, GLuint, GLenum, GLenum);
++    using FnWglDXUnregisterObjectNV   = BOOL   (WINAPI*) (HANDLE, HANDLE);
++    using FnWglDXLockObjectsNV        = BOOL   (WINAPI*) (HANDLE, GLint, HANDLE*);
++    using FnWglDXUnlockObjectsNV      = BOOL   (WINAPI*) (HANDLE, GLint, HANDLE*);
++
++    struct SysDllFns
++    {
++        FnD3D11CreateDevice        d3d11CreateDevice        = nullptr;
++        FnCreateDXGIFactory1       createDxgiFactory1       = nullptr;
++        FnDCompositionCreateDevice dcompCreateDevice        = nullptr;
++    };
++
++    static const SysDllFns& getSysFns() noexcept
++    {
++        static const SysDllFns fns = []() -> SysDllFns
++        {
++            SysDllFns out;
++            if (HMODULE mD3d = LoadLibraryW (L"d3d11.dll"))
++                out.d3d11CreateDevice = reinterpret_cast<FnD3D11CreateDevice> (GetProcAddress (mD3d, "D3D11CreateDevice"));
++            if (HMODULE mDxgi = LoadLibraryW (L"dxgi.dll"))
++                out.createDxgiFactory1 = reinterpret_cast<FnCreateDXGIFactory1> (GetProcAddress (mDxgi, "CreateDXGIFactory1"));
++            if (HMODULE mDcomp = LoadLibraryW (L"dcomp.dll"))
++                out.dcompCreateDevice = reinterpret_cast<FnDCompositionCreateDevice> (GetProcAddress (mDcomp, "DCompositionCreateDevice"));
++            return out;
++        }();
++        return fns;
++    }
++
++    void resolveWglInteropFns() noexcept
++    {
++        if (wglInteropResolved)
++            return;
++        wglInteropResolved = true;
++        fnWglDXOpenDeviceNV       = reinterpret_cast<FnWglDXOpenDeviceNV>       (OpenGLHelpers::getExtensionFunction ("wglDXOpenDeviceNV"));
++        fnWglDXCloseDeviceNV      = reinterpret_cast<FnWglDXCloseDeviceNV>      (OpenGLHelpers::getExtensionFunction ("wglDXCloseDeviceNV"));
++        fnWglDXRegisterObjectNV   = reinterpret_cast<FnWglDXRegisterObjectNV>   (OpenGLHelpers::getExtensionFunction ("wglDXRegisterObjectNV"));
++        fnWglDXUnregisterObjectNV = reinterpret_cast<FnWglDXUnregisterObjectNV> (OpenGLHelpers::getExtensionFunction ("wglDXUnregisterObjectNV"));
++        fnWglDXLockObjectsNV      = reinterpret_cast<FnWglDXLockObjectsNV>      (OpenGLHelpers::getExtensionFunction ("wglDXLockObjectsNV"));
++        fnWglDXUnlockObjectsNV    = reinterpret_cast<FnWglDXUnlockObjectsNV>    (OpenGLHelpers::getExtensionFunction ("wglDXUnlockObjectsNV"));
++    }
++
++    void releaseInteropTexture() noexcept
++    {
++        if (hInteropDev != nullptr && hInteropObj != nullptr && fnWglDXUnregisterObjectNV != nullptr)
++            fnWglDXUnregisterObjectNV (hInteropDev, hInteropObj);
++        hInteropObj = nullptr;
++
++        if (glInteropFbo != 0)
++        {
++            glDeleteFramebuffers (1, &glInteropFbo);
++            glInteropFbo = 0;
++        }
++        if (glInteropRbo != 0)
++        {
++            glDeleteRenderbuffers (1, &glInteropRbo);
++            glInteropRbo = 0;
++        }
++        sharedTexture.Reset();
++    }
++
++    void releaseGlCompFbo() noexcept
++    {
++        if (glCompFbo != 0)
++        {
++            glDeleteFramebuffers (1, &glCompFbo);
++            glCompFbo = 0;
++        }
++        if (glCompColorTex != 0)
++        {
++            glDeleteTextures (1, &glCompColorTex);
++            glCompColorTex = 0;
++        }
++        if (glCompDepthStencilRbo != 0)
++        {
++            glDeleteRenderbuffers (1, &glCompDepthStencilRbo);
++            glCompDepthStencilRbo = 0;
++        }
++        compFboW = 0;
++        compFboH = 0;
++        compHasDepthStencil = false;
++    }
++
++    bool ensureGlCompFbo (int width, int height, bool needDepthStencil)
++    {
++        if (glCompFbo != 0 && compFboW == width && compFboH == height && compHasDepthStencil == needDepthStencil)
++            return true;
++
++        releaseGlCompFbo();
++
++        glGenFramebuffers (1, &glCompFbo);
++        glGenTextures (1, &glCompColorTex);
++        if (glCompFbo == 0 || glCompColorTex == 0)
++        {
++            releaseGlCompFbo();
++            return false;
++        }
++
++        glBindTexture (GL_TEXTURE_2D, glCompColorTex);
++        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glBindTexture (GL_TEXTURE_2D, 0);
++
++        glBindFramebuffer (GL_FRAMEBUFFER, glCompFbo);
++        glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glCompColorTex, 0);
++
++        if (needDepthStencil)
++        {
++            glGenRenderbuffers (1, &glCompDepthStencilRbo);
++            if (glCompDepthStencilRbo != 0)
++            {
++                glBindRenderbuffer (GL_RENDERBUFFER, glCompDepthStencilRbo);
++                glRenderbufferStorage (GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
++                glBindRenderbuffer (GL_RENDERBUFFER, 0);
++                glFramebufferRenderbuffer (GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, glCompDepthStencilRbo);
++            }
++        }
++
++        const GLenum status = glCheckFramebufferStatus (GL_FRAMEBUFFER);
++        glBindFramebuffer (GL_FRAMEBUFFER, 0);
++        if (status != GL_FRAMEBUFFER_COMPLETE)
++        {
++            releaseGlCompFbo();
++            return false;
++        }
++
++        compFboW = width;
++        compFboH = height;
++        compHasDepthStencil = needDepthStencil;
++        return true;
++    }
++
++    bool allocateInteropTexture (int width, int height)
++    {
++        releaseInteropTexture();
++        if (hInteropDev == nullptr || d3dDevice == nullptr || fnWglDXRegisterObjectNV == nullptr)
++            return false;
++
++        D3D11_TEXTURE2D_DESC td {};
++        td.Width            = (UINT) width;
++        td.Height           = (UINT) height;
++        td.MipLevels        = 1;
++        td.ArraySize        = 1;
++        td.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
++        td.SampleDesc.Count = 1;
++        td.Usage            = D3D11_USAGE_DEFAULT;
++        td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++
++        if (FAILED (d3dDevice->CreateTexture2D (&td, nullptr, sharedTexture.GetAddressOf())) || sharedTexture == nullptr)
++            return false;
++
++        glGenRenderbuffers (1, &glInteropRbo);
++        glGenFramebuffers (1, &glInteropFbo);
++        if (glInteropRbo == 0 || glInteropFbo == 0)
++        {
++            releaseInteropTexture();
++            return false;
++        }
++
++        constexpr GLenum kWglAccessReadWriteNv = 0x0001;
++        hInteropObj = fnWglDXRegisterObjectNV (hInteropDev, sharedTexture.Get(), glInteropRbo, GL_RENDERBUFFER, kWglAccessReadWriteNv);
++        if (hInteropObj == nullptr)
++        {
++            releaseInteropTexture();
++            return false;
++        }
++
++        return true;
++    }
++
++    bool ensureD3DAndDComp (HWND targetHwnd, int width, int height)
++    {
++        const auto& sys = getSysFns();
++        if (sys.d3d11CreateDevice == nullptr || sys.createDxgiFactory1 == nullptr || sys.dcompCreateDevice == nullptr)
++            return false;
++
++        resolveWglInteropFns();
++
++        if (boundHwnd != nullptr && boundHwnd != targetHwnd)
++            releaseOnGlThread();
++
++        Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory;
++        if (FAILED (sys.createDxgiFactory1 (__uuidof (IDXGIFactory2),
++                                            reinterpret_cast<void**> (dxgiFactory.GetAddressOf())))
++            || dxgiFactory == nullptr)
++            return false;
++
++        if (d3dDevice == nullptr)
++        {
++            const D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
++
++            // First try matching the exact DXGI adapter owning the current OpenGL context (handles Optimus dual-GPU laptops)
++            if (fnWglDXOpenDeviceNV != nullptr)
++            {
++                for (UINT idx = 0;; ++idx)
++                {
++                    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
++                    if (dxgiFactory->EnumAdapters1 (idx, adapter.GetAddressOf()) == DXGI_ERROR_NOT_FOUND)
++                        break;
++
++                    Microsoft::WRL::ComPtr<ID3D11Device> candDev;
++                    Microsoft::WRL::ComPtr<ID3D11DeviceContext> candCtx;
++                    if (SUCCEEDED (sys.d3d11CreateDevice (adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
++                                                          D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                                                          featureLevels, (UINT) numElementsInArray (featureLevels),
++                                                          D3D11_SDK_VERSION,
++                                                          candDev.GetAddressOf(), nullptr, candCtx.GetAddressOf())))
++                    {
++                        if (HANDLE hDev = fnWglDXOpenDeviceNV (candDev.Get()))
++                        {
++                            d3dDevice   = candDev;
++                            d3dContext  = candCtx;
++                            hInteropDev = hDev;
++                            break;
++                        }
++                    }
++                }
++            }
++
++            // Fallback if WGL_NV_DX_interop is absent (e.g. VM / WARP)
++            if (d3dDevice == nullptr)
++            {
++                if (FAILED (sys.d3d11CreateDevice (nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
++                                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                                                   featureLevels, (UINT) numElementsInArray (featureLevels),
++                                                   D3D11_SDK_VERSION,
++                                                   d3dDevice.GetAddressOf(), nullptr, d3dContext.GetAddressOf())))
++                {
++                    if (FAILED (sys.d3d11CreateDevice (nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
++                                                       D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                                                       featureLevels, (UINT) numElementsInArray (featureLevels),
++                                                       D3D11_SDK_VERSION,
++                                                       d3dDevice.GetAddressOf(), nullptr, d3dContext.GetAddressOf())))
++                        return false;
++                }
++            }
++        }
++
++        if (dcompDevice == nullptr)
++        {
++            // Pass nullptr so DirectComposition handles cross-adapter Optimus presentation natively
++            if (FAILED (sys.dcompCreateDevice (nullptr, __uuidof (IDCompositionDevice),
++                                               reinterpret_cast<void**> (dcompDevice.GetAddressOf())))
++                || dcompDevice == nullptr)
++                return false;
++        }
++
++        if (swapChain == nullptr)
++        {
++            DXGI_SWAP_CHAIN_DESC1 scd {};
++            scd.Width            = (UINT) width;
++            scd.Height           = (UINT) height;
++            scd.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
++            scd.SampleDesc.Count = 1;
++            scd.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
++            scd.BufferCount      = 2;
++            scd.Scaling          = DXGI_SCALING_STRETCH;
++            scd.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
++            scd.AlphaMode        = DXGI_ALPHA_MODE_PREMULTIPLIED;
++
++            if (FAILED (dxgiFactory->CreateSwapChainForComposition (d3dDevice.Get(), &scd, nullptr, swapChain.GetAddressOf()))
++                || swapChain == nullptr)
++                return false;
++
++            curW = width;
++            curH = height;
++            allocateInteropTexture (width, height);
++        }
++        else if (curW != width || curH != height)
++        {
++            releaseInteropTexture();
++            if (d3dContext != nullptr)
++            {
++                d3dContext->ClearState();
++                d3dContext->Flush();
++            }
++            const HRESULT hr = swapChain->ResizeBuffers (2, (UINT) width, (UINT) height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
++            if (FAILED (hr))
++            {
++                releaseOnGlThread();
++                return false;
++            }
++            curW = width;
++            curH = height;
++            allocateInteropTexture (width, height);
++        }
++
++        if (dcompTarget == nullptr)
++        {
++            if (FAILED (dcompDevice->CreateTargetForHwnd (targetHwnd, TRUE, dcompTarget.GetAddressOf()))
++                || dcompTarget == nullptr)
++                return false;
++            boundHwnd = targetHwnd;
++        }
++
++        if (dcompVisual == nullptr)
++        {
++            if (FAILED (dcompDevice->CreateVisual (dcompVisual.GetAddressOf()))
++                || dcompVisual == nullptr)
++                return false;
++            visualAttached = false;
++        }
++
++        return true;
++    }
++
++    Microsoft::WRL::ComPtr<ID3D11Device>        d3dDevice;
++    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
++    Microsoft::WRL::ComPtr<IDXGISwapChain1>     swapChain;
++    Microsoft::WRL::ComPtr<ID3D11Texture2D>     sharedTexture;
++    Microsoft::WRL::ComPtr<IDCompositionDevice> dcompDevice;
++    Microsoft::WRL::ComPtr<IDCompositionTarget> dcompTarget;
++    Microsoft::WRL::ComPtr<IDCompositionVisual> dcompVisual;
++
++    HWND   boundHwnd      = nullptr;
++    HANDLE hInteropDev    = nullptr;
++    HANDLE hInteropObj    = nullptr;
++    GLuint glInteropRbo   = 0;
++    GLuint glInteropFbo   = 0;
++
++    GLuint glCompFbo             = 0;
++    GLuint glCompColorTex        = 0;
++    GLuint glCompDepthStencilRbo = 0;
++    int    compFboW              = 0;
++    int    compFboH              = 0;
++    bool   compHasDepthStencil   = false;
++
++    int    curW           = 0;
++    int    curH           = 0;
++    bool   visualAttached = false;
++
++    bool                      wglInteropResolved        = false;
++    FnWglDXOpenDeviceNV       fnWglDXOpenDeviceNV       = nullptr;
++    FnWglDXCloseDeviceNV      fnWglDXCloseDeviceNV      = nullptr;
++    FnWglDXRegisterObjectNV   fnWglDXRegisterObjectNV   = nullptr;
++    FnWglDXUnregisterObjectNV fnWglDXUnregisterObjectNV = nullptr;
++    FnWglDXLockObjectsNV      fnWglDXLockObjectsNV      = nullptr;
++    FnWglDXUnlockObjectsNV    fnWglDXUnlockObjectsNV    = nullptr;
++
++    std::vector<uint8> cpuReadScratch;
++    std::vector<uint8> cpuFlipScratch;
++};
++
+ //==============================================================================
+ class OpenGLContext::NativeContext  : private ComponentPeer::ScaleFactorListener,
+                                       private AsyncUpdater
+@@ -47,7 +539,8 @@ public:
+                    void* contextToShareWithIn,
+                    bool /*useMultisampling*/,
+                    OpenGLVersion version)
+-        : sharedContext (contextToShareWithIn)
++        : sharedContext (contextToShareWithIn),
++          needDepthStencilBuffer (pixelFormat.depthBufferBits > 0 || pixelFormat.stencilBufferBits > 0)
+     {
+         placeholderComponent.reset (new PlaceholderComponent (*this));
+         createNativeWindow (component);
+@@ -75,6 +568,7 @@ public:
+                 // can't change the pixel format of a window, so need to delete the
+                 // old one and create a new one.
+                 dc.reset();
++                destroyDCompWindow();
+                 nativeWindow = nullptr;
+                 createNativeWindow (component);
+ 
+@@ -95,6 +589,7 @@ public:
+         cancelPendingUpdate();
+         renderContext.reset();
+         dc.reset();
++        destroyDCompWindow();
+ 
+         if (safeComponent != nullptr)
+             if (auto* peer = safeComponent->getTopLevelComponent()->getPeer())
+@@ -130,6 +625,10 @@ public:
+ 
+     void shutdownOnRenderThread()
+     {
++        if (makeActive())
++            dcompPresenter.releaseOnGlThread();
++        activeFrameBufferId.store (0, std::memory_order_relaxed);
++        usingDCompNow.store (false, std::memory_order_release);
+         deactivateCurrentContext();
+         context = nullptr;
+         threadAwarenessSetter = nullptr;
+@@ -139,24 +638,68 @@ public:
+     bool makeActive() const noexcept        { return isActive() || wglMakeCurrent (dc.get(), renderContext.get()) != FALSE; }
+     bool isActive() const noexcept          { return wglGetCurrentContext() == renderContext.get(); }
+ 
+-    void swapBuffers() noexcept
++    void prepareFrameTarget (int width, int height, bool wantTransparentComp) noexcept
++    {
++        if (wantTransparentComp && dcompHwnd != nullptr && width > 0 && height > 0)
++        {
++            const GLuint fbo = dcompPresenter.beginFrame (dcompHwnd, width, height, needDepthStencilBuffer);
++            if (fbo != 0)
++            {
++                activeFrameBufferId.store (fbo, std::memory_order_relaxed);
++                glBindFramebuffer (GL_FRAMEBUFFER, fbo);
++                glViewport (0, 0, width, height);
++                glDisable (GL_SCISSOR_TEST);
++                glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++                glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
++                glClear (GL_COLOR_BUFFER_BIT | (needDepthStencilBuffer ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
++                return;
++            }
++        }
++
++        if (usingDCompNow.load (std::memory_order_acquire))
++            dcompPresenter.detachVisual();
++
++        activeFrameBufferId.store (0, std::memory_order_relaxed);
++        glBindFramebuffer (GL_FRAMEBUFFER, 0);
++    }
++
++    void swapBuffers (bool isPacedNonContinuous = false) noexcept
+     {
++        if (activeFrameBufferId.load (std::memory_order_relaxed) != 0)
++        {
++            const UINT syncInterval = isPacedNonContinuous ? 0u : (UINT) jlimit (0, 1, cachedSwapInterval);
++            if (dcompPresenter.presentFrame (syncInterval))
++            {
++                const bool firstSwap = ! std::exchange (haveBuffersBeenSwapped, true);
++                const bool switchedToDComp = ! usingDCompNow.exchange (true, std::memory_order_acq_rel);
++                if (firstSwap || switchedToDComp)
++                    triggerAsyncUpdate();
++                return;
++            }
++
++            // Fallback to WGL if DComp present failed due to device loss
++            activeFrameBufferId.store (0, std::memory_order_relaxed);
++        }
++
+         SwapBuffers (dc.get());
+ 
+-        if (! std::exchange (haveBuffersBeenSwapped, true))
++        const bool firstSwap = ! std::exchange (haveBuffersBeenSwapped, true);
++        const bool switchedToWgl = usingDCompNow.exchange (false, std::memory_order_acq_rel);
++        if (firstSwap || switchedToWgl)
+             triggerAsyncUpdate();
+     }
+ 
+     bool setSwapInterval (int numFramesPerSwap)
+     {
+         jassert (isActive()); // this can only be called when the context is active
++        cachedSwapInterval = numFramesPerSwap;
+         return wglSwapIntervalEXT != nullptr && wglSwapIntervalEXT (numFramesPerSwap) != FALSE;
+     }
+ 
+     int getSwapInterval() const
+     {
+         jassert (isActive()); // this can only be called when the context is active
+-        return wglGetSwapIntervalEXT != nullptr ? wglGetSwapIntervalEXT() : 0;
++        return wglGetSwapIntervalEXT != nullptr ? wglGetSwapIntervalEXT() : cachedSwapInterval;
+     }
+ 
+     void updateWindowPosition (Rectangle<int> bounds)
+@@ -169,12 +712,17 @@ public:
+             SetWindowPos ((HWND) nativeWindow->getNativeHandle(), nullptr,
+                           bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
+                           SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
++
++            if (dcompHwnd != nullptr)
++                SetWindowPos (dcompHwnd, HWND_TOP,
++                              bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
++                              SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+         }
+     }
+ 
+     bool createdOk() const noexcept                 { return getRawContext() != nullptr; }
+     void* getRawContext() const noexcept            { return renderContext.get(); }
+-    unsigned int getFrameBufferID() const noexcept  { return 0; }
++    unsigned int getFrameBufferID() const noexcept  { return activeFrameBufferId.load (std::memory_order_relaxed); }
+ 
+     void triggerRepaint()
+     {
+@@ -203,7 +751,33 @@ private:
+     //==============================================================================
+     void handleAsyncUpdate() override
+     {
+-        nativeWindow->setVisible (true);
++        const bool useDComp = usingDCompNow.load (std::memory_order_acquire);
++        if (useDComp && dcompHwnd != nullptr)
++        {
++            if (! IsWindowVisible (dcompHwnd))
++                ShowWindow (dcompHwnd, SW_SHOWNA);
++            if (nativeWindow != nullptr)
++                nativeWindow->setVisible (false);
++            if (parentTopHwnd != nullptr && IsWindow (parentTopHwnd))
++            {
++                RECT rc {};
++                if (GetClientRect (parentTopHwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top)
++                {
++                    if (HDC topDc = GetDCEx (parentTopHwnd, nullptr, DCX_CACHE))
++                    {
++                        PatBlt (topDc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, BLACKNESS);
++                        ReleaseDC (parentTopHwnd, topDc);
++                    }
++                }
++            }
++        }
++        else
++        {
++            if (nativeWindow != nullptr && haveBuffersBeenSwapped)
++                nativeWindow->setVisible (true);
++            if (dcompHwnd != nullptr && IsWindowVisible (dcompHwnd))
++                ShowWindow (dcompHwnd, SW_HIDE);
++        }
+     }
+ 
+     static void initialiseWGLExtensions (HDC dcIn)
+@@ -331,15 +905,64 @@ private:
+         }
+     }
+ 
++    static ATOM getDCompChildWindowClass() noexcept
++    {
++        static const ATOM atom = []() -> ATOM
++        {
++            WNDCLASSEXW wc {};
++            wc.cbSize        = sizeof (wc);
++            wc.lpfnWndProc   = [] (HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT
++            {
++                if (m == WM_ERASEBKGND) return 1;
++                if (m == WM_NCHITTEST)  return HTTRANSPARENT;
++                return DefWindowProcW (h, m, w, l);
++            };
++            wc.hInstance     = GetModuleHandleW (nullptr);
++            wc.lpszClassName = L"Y2K_JuceGlDCompChild";
++            return RegisterClassExW (&wc);
++        }();
++        return atom;
++    }
++
++    void destroyDCompWindow() noexcept
++    {
++        if (dcompHwnd != nullptr)
++        {
++            if (IsWindow (dcompHwnd))
++                DestroyWindow (dcompHwnd);
++            dcompHwnd = nullptr;
++        }
++        parentTopHwnd = nullptr;
++    }
++
+     void createNativeWindow (Component& component)
+     {
+         auto* topComp = component.getTopLevelComponent();
+ 
+         {
+             auto* parentHWND = topComp->getWindowHandle();
++            parentTopHwnd = static_cast<HWND> (parentHWND);
+ 
+             ScopedThreadDPIAwarenessSetter setter { parentHWND };
+             nativeWindow.reset (createNonRepaintingEmbeddedWindowsPeer (*placeholderComponent, topComp));
++
++            if (parentTopHwnd != nullptr && getDCompChildWindowClass() != 0)
++            {
++               #ifndef WS_EX_NOREDIRECTIONBITMAP
++                constexpr DWORD kExNoRedirectionBitmap = 0x00200000L;
++               #else
++                constexpr DWORD kExNoRedirectionBitmap = WS_EX_NOREDIRECTIONBITMAP;
++               #endif
++                dcompHwnd = CreateWindowExW (kExNoRedirectionBitmap | WS_EX_TRANSPARENT,
++                                             L"Y2K_JuceGlDCompChild",
++                                             L"",
++                                             WS_CHILD,
++                                             0, 0, 1, 1,
++                                             parentTopHwnd,
++                                             nullptr,
++                                             GetModuleHandleW (nullptr),
++                                             nullptr);
++            }
+         }
+ 
+         if (auto* peer = topComp->getPeer())
+@@ -396,7 +1019,7 @@ private:
+             atts[n++] = 0;
+             jassert (n <= numElementsInArray (atts));
+ 
+-            int formats[32] = {};
++            int formats[128] = {};
+             UINT formatsCount = 0;
+             if (wglChoosePixelFormatARB (dc.get(), atts, nullptr, (UINT) numElementsInArray (formats), formats, &formatsCount)
+                 && formatsCount > 0)
+@@ -458,6 +1081,13 @@ private:
+     void* sharedContext = nullptr;
+     double nativeScaleFactor = 1.0;
+     bool haveBuffersBeenSwapped = false;
++    bool needDepthStencilBuffer = false;
++    int cachedSwapInterval = 1;
++    HWND parentTopHwnd = nullptr;
++    HWND dcompHwnd = nullptr;
++    std::atomic<unsigned int> activeFrameBufferId { 0 };
++    std::atomic<bool> usingDCompNow { false };
++    WinDCompGlPresenter dcompPresenter;
+ 
+     //==============================================================================
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NativeContext)
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+index 4d2d6f99..308613c8 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLContext.cpp
+@@ -188,19 +188,12 @@ public:
+ 
+     void stop()
+     {
+-        // make sure everything has finished executing
++        // make sure everything has finished executing: stop the render thread entry FIRST,
++        // then clear any remaining unpopped async jobs (BlockingWorker::~BlockingWorker signals
++        // any waiting caller), avoiding an infinite spin if wglMakeCurrent failed on RenderThread.
+         state |= StateFlags::pendingDestruction;
+-
+-        if (workQueue.size() > 0)
+-        {
+-            if (! renderThread->contains (this))
+-                resume();
+-
+-            while (workQueue.size() != 0)
+-                Thread::sleep (20);
+-        }
+-
+         pause();
++        workQueue.clear();
+     }
+ 
+     //==============================================================================
+@@ -445,6 +438,10 @@ public:
+         auto& stats = context.renderStatsAccum;
+         auto tMark = StatsClock::now();
+ 
++        const bool isPacedNonContinuous = ! context.continuousRepaint.load (std::memory_order_acquire)
++            && (context.componentRepaintsPacedToDisplay.load (std::memory_order_acquire)
++                || context.externalFramePacing.load (std::memory_order_acquire));
++
+         if (context.renderComponents && isUpdating)
+         {
+             bool abortScope = false;
+@@ -478,10 +475,6 @@ public:
+             // Y2Kmeter patch: paced non-continuous contexts are already bounded by
+             //   the display VBlank cadence; skip the hardcoded 2ms sleep (yield only
+             //   if <250us since lock release) so burst/recovery frames stay inside 16.67ms.
+-            const bool isPacedNonContinuous = ! context.continuousRepaint.load (std::memory_order_acquire)
+-                && (context.componentRepaintsPacedToDisplay.load (std::memory_order_acquire)
+-                    || context.externalFramePacing.load (std::memory_order_acquire));
+-
+             if (isPacedNonContinuous)
+             {
+                 if (std::chrono::steady_clock::now() < lastMMLockReleaseTime + std::chrono::microseconds { 250 })
+@@ -535,6 +528,12 @@ public:
+             const auto currentAreaAndScale = areaAndScale.get();
+             const auto viewportArea = currentAreaAndScale.area;
+ 
++           #if JUCE_WINDOWS
++            nativeContext->prepareFrameTarget (viewportArea.getWidth(),
++                                               viewportArea.getHeight(),
++                                               context.isTransparentCompositionEnabled());
++           #endif
++
+             if (context.renderer != nullptr)
+             {
+                 OpenGLRendering::SavedBinding<OpenGLRendering::TraitsVAO> vaoBinding;
+@@ -592,7 +591,7 @@ public:
+             }
+         }
+ 
+-        bufferSwapper.swap();
++        bufferSwapper.swap (isPacedNonContinuous);
+ 
+         stats.swapUs += usBetween (tMark, StatsClock::now());
+         stats.frames += 1;
+@@ -858,6 +857,11 @@ public:
+             : originalWorker (std::move (workerToUse))
+         {}
+ 
++        ~BlockingWorker() override
++        {
++            finishedSignal.signal();
++        }
++
+         void operator() (OpenGLContext& calleeContext) override
+         {
+             if (originalWorker != nullptr)
+@@ -874,11 +878,15 @@ public:
+ 
+     void doWorkWhileWaitingForLock (ScopedContextActivator& contextActivator)
+     {
+-        while (const auto work = workQueue.removeAndReturn (0))
++        while (workQueue.size() > 0)
+         {
+             if (renderThread->isListChanging() || ! contextActivator.activate (context))
+                 break;
+ 
++            const auto work = workQueue.removeAndReturn (0);
++            if (work == nullptr)
++                break;
++
+             NativeContext::Locker locker (*nativeContext);
+ 
+             (*work) (context);
+@@ -1114,7 +1122,7 @@ public:
+             cancelPendingUpdate();
+         }
+ 
+-        void swap()
++        void swap (bool isPacedNonContinuous = false)
+         {
+             static const auto swapBuffersOnMainThread = []
+             {
+@@ -1127,9 +1135,18 @@ public:
+             }();
+ 
+             if (swapBuffersOnMainThread && ! MessageManager::getInstance()->isThisTheMessageThread())
++            {
+                 triggerAsyncUpdate();
++            }
+             else
++            {
++               #if JUCE_WINDOWS
++                image.nativeContext->swapBuffers (isPacedNonContinuous);
++               #else
++                ignoreUnused (isPacedNonContinuous);
+                 image.nativeContext->swapBuffers();
++               #endif
++            }
+         }
+ 
+     private:
+@@ -1644,6 +1661,17 @@ void OpenGLContext::deactivateCurrentContext()
+     currentThreadActiveContext = nullptr;
+ }
+ 
++void OpenGLContext::setTransparentCompositionEnabled (bool shouldEnable) noexcept
++{
++    if (transparentCompositionEnabled.exchange (shouldEnable, std::memory_order_acq_rel) != shouldEnable)
++        triggerRepaint();
++}
++
++bool OpenGLContext::isTransparentCompositionEnabled() const noexcept
++{
++    return transparentCompositionEnabled.load (std::memory_order_acquire);
++}
++
+ void OpenGLContext::triggerRepaint()
+ {
+     if (auto* cachedImage = getCachedImage())
+diff --git a/modules/juce_opengl/opengl/juce_OpenGLContext.h b/modules/juce_opengl/opengl/juce_OpenGLContext.h
+index 3c976f1d..4a603fcb 100644
+--- a/modules/juce_opengl/opengl/juce_OpenGLContext.h
++++ b/modules/juce_opengl/opengl/juce_OpenGLContext.h
+@@ -227,6 +227,15 @@ public:
+     */
+     void setUseDedicatedRenderThread (bool shouldUseDedicated) noexcept;
+ 
++    /** (Y2Kmeter patch, Windows) Routes OpenGL output through an offscreen RGBA8 FBO
++        and a zero-copy DirectComposition premultiplied-alpha DXGI swapchain
++        (WGL_NV_DX_interop + DXGI_ALPHA_MODE_PREMULTIPLIED) instead of WGL SwapBuffers().
++        Eliminates opaque black backgrounds on NVIDIA DXGI-layered / Optimus / AMD drivers
++        while preserving full 60-240 FPS hardware OpenGL rendering.
++    */
++    void setTransparentCompositionEnabled (bool shouldEnable) noexcept;
++    bool isTransparentCompositionEnabled() const noexcept;
++
+     /** (Y2Kmeter patch) Per-phase timing of the render thread, accumulated since the last
+         call to takeRenderStats(). All times are in milliseconds, summed over `frames`.
+     */
+@@ -432,6 +441,7 @@ private:
+     std::atomic<bool> continuousRepaint { false };
+     std::atomic<bool> componentRepaintsPacedToDisplay { false };
+     std::atomic<bool> externalFramePacing { false };
++    std::atomic<bool> transparentCompositionEnabled { false };
+     bool useDedicatedRenderThread = false;
+ 
+     // Y2Kmeter patch: render thread phase timing (microseconds, written by the GL thread)

@@ -40,11 +40,17 @@ namespace
             std::vector<std::shared_ptr<juce::WebInputStream>> snap;
             {
                 std::lock_guard<std::mutex> lock (mutex);
-                snap = streams;
+                snap.swap (streams);
             }
-            for (auto& s : snap)
-                if (s != nullptr)
-                    s->cancel();
+            if (! snap.empty())
+            {
+                std::thread ([snap = std::move (snap)]() mutable
+                {
+                    for (auto& s : snap)
+                        if (s != nullptr)
+                            s->cancel();
+                }).detach();
+            }
         }
     };
 
@@ -116,7 +122,7 @@ namespace
 
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (urlStr), false);
         stream->withConnectionTimeout (kMediaHttpTimeoutMs)
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.1\r\nAccept: application/json, */*\r\n");
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.2\r\nAccept: application/json, */*\r\n");
 
         ScopedStreamReg guard (reg, stream);
         if (! stream->connect (nullptr))

@@ -135,10 +135,12 @@ void UtilityModule::setTool (ToolKind kind, bool force)
 
     view->onStateChanged = [this]
     {
+        setLastChangedParamCoalesceKey ("utility:inline:" + getModuleId());
         setLastChangedParamFocusHint ("inline");
         if (onParamChangedByUser)
             onParamChangedByUser (*this);
         setLastChangedParamFocusHint ({});
+        setLastChangedParamCoalesceKey ({});
     };
 
     // z 序放在最底层：控制面板抽屉 / 其它子组件始终盖在工具上面
@@ -294,7 +296,21 @@ void UtilityModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty (kToolParam))
         kind = (ToolKind) juce::jlimit (0, y2k::util::kNumTools - 1, (int) state.getProperty (kToolParam));
 
-    // 强制重建：即使工具没变，也要用存档里的内容替换当前视图
+    // 同工具就地恢复：避免 Ctrl+Z 撤回计算器按键时在键盘事件链路途中销毁重建整个视图与 20 颗按钮
+    if (view != nullptr && kind == tool)
+    {
+        const auto toolState = toolStates.getChildWithName (y2k::util::toolStateName (kind));
+        if (toolState.isValid())
+        {
+            view->restore (toolState);
+            syncBackdropMode();
+            repaint();
+            refreshControlPanel();
+            return;
+        }
+    }
+
+    // 切换了工具或存档不含该工具节点时重建视图
     if (view != nullptr)
     {
         view->onStateChanged = nullptr;

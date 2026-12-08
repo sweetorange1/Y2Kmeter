@@ -12,6 +12,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1003,6 +1005,36 @@ namespace
         juce::Image image_;
     };
 
+    struct ActiveThumbStreams
+    {
+        std::mutex mutex;
+        std::vector<std::shared_ptr<juce::WebInputStream>> streams;
+
+        void add (const std::shared_ptr<juce::WebInputStream>& s)
+        {
+            if (s == nullptr) return;
+            std::lock_guard<std::mutex> lk (mutex);
+            streams.push_back (s);
+        }
+
+        void remove (const juce::WebInputStream* raw)
+        {
+            if (raw == nullptr) return;
+            std::lock_guard<std::mutex> lk (mutex);
+            streams.erase (std::remove_if (streams.begin(), streams.end(),
+                                           [raw] (const auto& p) { return p.get() == raw; }),
+                           streams.end());
+        }
+
+        std::vector<std::shared_ptr<juce::WebInputStream>> takeAll()
+        {
+            std::vector<std::shared_ptr<juce::WebInputStream>> out;
+            std::lock_guard<std::mutex> lk (mutex);
+            out.swap (streams);
+            return out;
+        }
+    };
+
     // Background preview thumbnail downloader job (fast-abort on window close)
     class ThumbFetchJob final : public juce::ThreadPoolJob
     {
@@ -1010,9 +1042,11 @@ namespace
         ThumbFetchJob (y2k::steam::workshop::ItemId id,
                        juce::String url,
                        std::shared_ptr<std::atomic<bool>> alive,
+                       std::shared_ptr<ActiveThumbStreams> activeStreams,
                        std::function<void (y2k::steam::workshop::ItemId, juce::Image)> onDone)
             : juce::ThreadPoolJob ("WorkshopThumb"),
-              id_ (id), url_ (std::move (url)), alive_ (std::move (alive)), onDone_ (std::move (onDone))
+              id_ (id), url_ (std::move (url)), alive_ (std::move (alive)),
+              activeStreams_ (std::move (activeStreams)), onDone_ (std::move (onDone))
         {}
 
         JobStatus runJob() override
@@ -1030,15 +1064,24 @@ namespace
 
             if (! loaded.isValid() && url_.startsWithIgnoreCase ("http"))
             {
-                auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                .withConnectionTimeoutMs (6000)
-                                .withNumRedirectsToFollow (3);
-                if (auto stream = juce::URL (url_).createInputStream (opts))
+                auto web = std::make_shared<juce::WebInputStream> (juce::URL (url_), false);
+                web->withConnectionTimeout (6000).withNumRedirectsToFollow (3);
+                if (activeStreams_ != nullptr)
+                    activeStreams_->add (web);
+
+                struct StreamCleanup
                 {
-                    if (! shouldExit() && alive_->load (std::memory_order_acquire))
+                    std::shared_ptr<ActiveThumbStreams> reg;
+                    juce::WebInputStream* raw;
+                    ~StreamCleanup() { if (reg != nullptr) reg->remove (raw); }
+                } cleanup { activeStreams_, web.get() };
+
+                if (! shouldExit() && alive_->load (std::memory_order_acquire) && web->connect (nullptr))
+                {
+                    if (! shouldExit() && alive_->load (std::memory_order_acquire) && ! web->isError())
                     {
                         juce::MemoryBlock mb;
-                        stream->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
+                        web->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
                         if (mb.getSize() > 16)
                         {
                             loaded = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
@@ -1069,6 +1112,7 @@ namespace
         y2k::steam::workshop::ItemId       id_;
         juce::String                       url_;
         std::shared_ptr<std::atomic<bool>> alive_;
+        std::shared_ptr<ActiveThumbStreams> activeStreams_;
         std::function<void (y2k::steam::workshop::ItemId, juce::Image)> onDone_;
     };
 } // namespace
@@ -1356,7 +1400,40 @@ public:
         stopTimer();
         tooltipWindow_.reset();
         alive_->store (false, std::memory_order_release);
-        thumbPool_.removeAllJobs (true, 200);
+        auto streamsToCancel = thumbStreams_ != nullptr
+            ? thumbStreams_->takeAll()
+            : std::vector<std::shared_ptr<juce::WebInputStream>>{};
+        if (thumbPool_ != nullptr)
+        {
+            thumbPool_->removeAllJobs (true, streamsToCancel.empty() ? 40 : 0);
+            if (! streamsToCancel.empty() || thumbPool_->getNumJobs() > 0)
+            {
+                // 严禁在 UI 线程同步阻塞等 WinINet DNS，也严禁让 ~ThreadPool() 超时触发 TerminateThread
+                // 破坏 wininet.dll / ntdll 进程堆锁：交由后台清理线程先 cancel 流，再等任务自然退出后析构线程池。
+                auto poolToRetire = std::move (thumbPool_);
+                std::thread ([pool = std::move (poolToRetire),
+                              snap = std::move (streamsToCancel)]() mutable
+                {
+                    for (auto& s : snap)
+                        if (s != nullptr)
+                            s->cancel();
+                    if (pool != nullptr)
+                    {
+                        while (pool->getNumJobs() > 0)
+                        {
+                            pool->removeAllJobs (true, 250);
+                            if (pool->getNumJobs() > 0)
+                                juce::Thread::sleep (50);
+                        }
+                        pool.reset();
+                    }
+                }).detach();
+            }
+            else
+            {
+                thumbPool_.reset();
+            }
+        }
 
         if (ugcSubToken_ > 0)
             y2k::steam::workshop::removeItemsChangedListener (ugcSubToken_);
@@ -2070,15 +2147,19 @@ private:
             requestedThumbs_.insert (item.id);
 
             juce::Component::SafePointer<Content> safe (this);
-            thumbPool_.addJob (new ThumbFetchJob (
-                item.id,
-                juce::String::fromUTF8 (item.previewUrl.c_str()),
-                alive_,
-                [safe] (y2k::steam::workshop::ItemId id, juce::Image img)
-                {
-                    if (safe != nullptr)
-                        safe->grid_.setThumbnail (id, img);
-                }), true);
+            if (thumbPool_ != nullptr)
+            {
+                thumbPool_->addJob (new ThumbFetchJob (
+                    item.id,
+                    juce::String::fromUTF8 (item.previewUrl.c_str()),
+                    alive_,
+                    thumbStreams_,
+                    [safe] (y2k::steam::workshop::ItemId id, juce::Image img)
+                    {
+                        if (safe != nullptr)
+                            safe->grid_.setThumbnail (id, img);
+                    }), true);
+            }
         }
     }
 
@@ -2935,8 +3016,9 @@ private:
     std::unique_ptr<ThemedResizeCorner> resizeCorner_;
     std::unique_ptr<Y2KTooltipWindow>   tooltipWindow_;
 
-    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>> (true);
-    juce::ThreadPool                   thumbPool_ { 3 };
+    std::shared_ptr<std::atomic<bool>>   alive_        = std::make_shared<std::atomic<bool>> (true);
+    std::shared_ptr<ActiveThumbStreams>  thumbStreams_ = std::make_shared<ActiveThumbStreams>();
+    std::shared_ptr<juce::ThreadPool>    thumbPool_    = std::make_shared<juce::ThreadPool> (3);
     std::unordered_set<y2k::steam::workshop::ItemId> requestedThumbs_;
 
     int themeSubToken_ = -1;

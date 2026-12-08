@@ -1297,6 +1297,12 @@ namespace PinkXP
         using StaticTextCache = std::unordered_map<StaticTextKey, StaticText, StaticTextKeyHash>;
 
         // 有意不析构（同 fontCacheState）；正常释放走 releaseTypefaceCache
+        juce::CriticalSection& staticTextCacheLock()
+        {
+            static auto& cs = *new juce::CriticalSection();
+            return cs;
+        }
+
         StaticTextCache& staticTextCache()
         {
             static auto& cache = *new StaticTextCache();
@@ -1350,6 +1356,7 @@ namespace PinkXP
 
     static void releaseStaticTextCache()
     {
+        const juce::ScopedLock sl (staticTextCacheLock());
         staticTextCache().clear();
     }
 
@@ -1553,12 +1560,14 @@ namespace PinkXP
                             uiScale(), (int) fontKind, padForSymbols,
                             getFontGeneration(), scale };
 
-        // 仅在消息线程 / 持 MessageManager 锁的 GL 渲染线程上绘制调用，天然串行
-        auto& cache = staticTextCache();
-
-        const auto it = cache.find (key);
-        if (it != cache.end())
-            return it->second;
+        // 持锁查找缓存，防止跨上下文/跨线程访问破坏 unordered_map
+        {
+            const juce::ScopedLock sl (staticTextCacheLock());
+            auto& cache = staticTextCache();
+            const auto it = cache.find (key);
+            if (it != cache.end())
+                return it->second;
+        }
 
         // 实时拖动调色预览期：未命中时直接返回空，让调用方走 GPU 直接字形绘制，
         // 避免高频临时颜色每帧分配软件位图 + 上传纹理并冲爆 1024 槽位触发整表 clear()。
@@ -1630,9 +1639,13 @@ namespace PinkXP
 
         // 容量保护：超限整体清空（静态文本数量有限，正常远达不到；
         //   按钮上的 FPS 等少量动态文本也走这里，故留足余量）
-        if (cache.size() > 1024)
-            cache.clear();
-        cache.emplace (std::move (key), t);
+        {
+            const juce::ScopedLock sl (staticTextCacheLock());
+            auto& cache = staticTextCache();
+            if (cache.size() > 1024)
+                cache.clear();
+            cache.emplace (std::move (key), t);
+        }
         return t;
     }
     } // namespace
@@ -4796,6 +4809,8 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     const bool symbolsOnly = forceIconFont || PinkXP::SymbolGlyphs::isSymbolsOnly (shown);
 
     auto area = button.getLocalBounds();
+    if (area.isEmpty())
+        return;
     if (shouldDrawButtonAsDown || button.getToggleState())
         area.translate(1, 1);
 
@@ -4806,7 +4821,7 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     const auto  probe   = symbolsOnly
                             ? PinkXP::SymbolGlyphs::iconFont (nominal, juce::Font::bold)
                             : PinkXP::SymbolGlyphs::buttonFont (shown, nominal, juce::Font::bold);
-    const float maxH    = (float) button.getHeight();
+    const float maxH    = (float) juce::jmax (1, button.getHeight());
     const float fontSize = (probe.getHeight() > maxH && probe.getHeight() > 0.0f)
                                ? nominal * maxH / probe.getHeight()
                                : nominal;
@@ -6356,6 +6371,14 @@ void PinkXPLookAndFeel::preparePopupMenuWindow (juce::Component& newWindow)
     //   HWND 已创建）。与 "menu window create" 的时间差 = 构造主体 + 原生窗口
     //   创建耗时；与首帧 paint 的时间差 = setVisible 上屏 + 首帧调度耗时。
     Y2K_DIAG ("UIPOPUP", "menu window prepared (preparePopupMenuWindow)");
+
+   #if JUCE_WINDOWS
+    // 强制独立顶层 PopupMenu 窗口走 Software 2D 后端（与主窗/浮窗/弹窗完全一致），
+    //   杜绝每次右键弹菜单隐式拉起 Direct2D/D3D11 交换链引发 AMD atidxx64.dll 等偶发崩溃。
+    if (auto* peer = newWindow.getPeer())
+        if (peer->getAvailableRenderingEngines().size() > 1)
+            peer->setCurrentRenderingEngine (0);
+   #endif
 
     juce::LookAndFeel_V4::preparePopupMenuWindow (newWindow);
 }

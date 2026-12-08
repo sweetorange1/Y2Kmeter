@@ -414,66 +414,6 @@ static void resetTccIfVersionChanged (juce::ApplicationProperties& appProps)
 //   无原生标题栏、无边框；内容直接是 AudioProcessorEditor。
 //   关闭请求统一走 JUCEApplication::quit()。
 // ----------------------------------------------------------
-#if JUCE_WINDOWS
-namespace
-{
-    // Windows 10/11 GPU OpenGL 逐像素透明（DWM 硬件合成，无 WS_EX_LAYERED / UpdateLayeredWindow）：
-    //   · 动态加载 dwmapi.dll（零额外链接依赖）；
-    //   · 用空 HRGN (0,0,-1,-1) 调用 DwmEnableBlurBehindWindow 开启 DWM Alpha 合成（无高斯模糊、无非客户区阴影）；
-    //   · Windows 11 下同步关闭 DWMWA_BORDER_COLOR（避免 1px 主题色外框），退出透明时还原系统默认；
-    //   · 配合 WGL PFD_SUPPORT_COMPOSITION + 8bit alpha FBO 0，全屏多模块维持 60-120 FPS。
-    void applyWindowsDwmTransparency (HWND topHwnd, bool enable) noexcept
-    {
-        if (topHwnd == nullptr)
-            return;
-
-        using FnBlurBehind = HRESULT (WINAPI*) (HWND, const DWM_BLURBEHIND*);
-        using FnSetAttr    = HRESULT (WINAPI*) (HWND, DWORD, LPCVOID, DWORD);
-
-        struct DwmFns
-        {
-            FnBlurBehind blurBehind = nullptr;
-            FnSetAttr    setAttr    = nullptr;
-        };
-
-        static const DwmFns fns = []() -> DwmFns
-        {
-            DwmFns out;
-            HMODULE mod = GetModuleHandleW (L"dwmapi.dll");
-            if (mod == nullptr)
-                mod = LoadLibraryW (L"dwmapi.dll");
-            if (mod != nullptr)
-            {
-                out.blurBehind = reinterpret_cast<FnBlurBehind> (GetProcAddress (mod, "DwmEnableBlurBehindWindow"));
-                out.setAttr    = reinterpret_cast<FnSetAttr> (GetProcAddress (mod, "DwmSetWindowAttribute"));
-            }
-            return out;
-        }();
-
-        if (fns.blurBehind != nullptr)
-        {
-            HRGN emptyRgn = enable ? CreateRectRgn (0, 0, -1, -1) : nullptr;
-            DWM_BLURBEHIND bb {};
-            bb.dwFlags  = DWM_BB_ENABLE | DWM_BB_BLURREGION;
-            bb.fEnable  = enable ? TRUE : FALSE;
-            bb.hRgnBlur = emptyRgn;
-            fns.blurBehind (topHwnd, &bb);
-            if (emptyRgn != nullptr)
-                DeleteObject (emptyRgn);
-        }
-
-        if (fns.setAttr != nullptr)
-        {
-            constexpr DWORD kDwmwaBorderColor  = 34;          // DWMWA_BORDER_COLOR (Win11+)
-            constexpr DWORD kDwmwaColorNone    = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
-            constexpr DWORD kDwmwaColorDefault = 0xFFFFFFFFu; // DWMWA_COLOR_DEFAULT
-            const DWORD borderCol = enable ? kDwmwaColorNone : kDwmwaColorDefault;
-            fns.setAttr (topHwnd, kDwmwaBorderColor, &borderCol, sizeof (borderCol));
-        }
-    }
-}
-#endif
-
 class Y2KMainWindow  : public juce::DocumentWindow
 {
 public:
@@ -844,17 +784,15 @@ public:
         pluginHolder->reloadPluginState();
 
         // 2) 构建无边框窗口
-        //    · Windows：始终保持 mainWindow->setOpaque(true)（非 WS_EX_LAYERED，绝不走慢速
-        //      UpdateLayeredWindow），透明模式依靠 DwmEnableBlurBehindWindow + 硬件 OpenGL FBO 0
-        //      Alpha 通道实现 60-120 FPS 真透明；
+        //    · Windows：始终保持 mainWindow->setOpaque(true)（不走慢速 CPU UpdateLayeredWindow），
+        //      透明 / 透明穿底模式通过 DirectComposition (WGL_NV_DX_interop + DXGI_ALPHA_MODE_PREMULTIPLIED)
+        //      + DwmEnableBlurBehindWindow 实现 60-240 FPS 硬件 OpenGL 真透明且彻底根治各显卡驱动黑底；
         //    · macOS：透明模式在 addToDesktop 前置 non-opaque + transparentBlack 走 CoreAnimation 透明。
         const bool bootTransparent = PinkXP::isTransparentBackdrop();
         mainWindow = std::make_unique<Y2KMainWindow> (
             getApplicationName(),
             bootTransparent ? juce::Colours::transparentBlack : juce::Colours::black);
        #if JUCE_WINDOWS
-        // 注意：DocumentWindow/ResizableWindow 构造里按 bg.isOpaque() 设置了 opaque，
-        //   Windows 侧必须在其后显式拉回 setOpaque(true) 以避免触发 WS_EX_LAYERED！
         mainWindow->setOpaque (true);
        #else
         mainWindow->setOpaque (! bootTransparent);
@@ -1105,13 +1043,18 @@ public:
             mainWindow->setBackgroundColour (wantTransparent ? juce::Colours::transparentBlack
                                                              : juce::Colours::black);
            #if JUCE_WINDOWS
-            mainWindow->setOpaque (true); // 禁止 WS_EX_LAYERED，透明由下方 DWM + GPU GL 提供
+            mainWindow->setOpaque (true);
+            if (cachedEditor != nullptr)
+                cachedEditor->setTransparentGlComposition (wantTransparent);
            #else
             mainWindow->setOpaque (! wantTransparent);
+            if (wantTransparent)
+                mainWindow->setAlpha (juce::jlimit (0.15f, 1.0f, PinkXP::getTransparentOpacity()));
             if (cachedEditor != nullptr && wantTransparent)
                 cachedEditor->setOpaque (false);
            #endif
             lastAppliedTransparentBackdrop_ = wantTransparent;
+            lastAppliedClickThrough_        = wantTransparent && PinkXP::isClickThroughBackdrop();
         }
         mainWindow->addToDesktop();
        #if JUCE_WINDOWS
@@ -1121,7 +1064,13 @@ public:
         if (juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
             y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (reinterpret_cast<HWND> (mainWindow->getWindowHandle()));
         if (PinkXP::isTransparentBackdrop())
-            applyWindowsDwmTransparency (reinterpret_cast<HWND> (mainWindow->getWindowHandle()), true);
+        {
+            auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
+            if (PinkXP::isClickThroughBackdrop())
+                y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
+            else
+                y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
+        }
        #elif JUCE_MAC
         if (PinkXP::isTransparentBackdrop())
             y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
@@ -1165,8 +1114,8 @@ public:
         }
 
         // 运行时监听背景模式切换（Normal / GreenScreen / Transparent / TransparentClickThrough）：
-        //   · Windows：瞬时切换 DwmEnableBlurBehindWindow 与 WS_EX_LAYERED|WS_EX_TRANSPARENT，无需重建 peer / GL；
-        //   · macOS  ：透明↔透明穿底直接翻转 ignoresMouseEvents（零重建），不透明↔透明异步切 peer；
+        //   · Windows / macOS 统一通过 callAsync 切换 peer（不透明 GL ↔ 原生逐像素透明），
+        //     避免在菜单/按钮回调栈帧内同步销毁 HWND；透明↔透明穿底则原地瞬时切换点击穿透。
         //   · 进入透明穿底时自动置顶、注册全局 Ctrl+P、更新托盘提示并弹出独立说明对话框。
         backdropThemeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
         {
@@ -1426,6 +1375,10 @@ public:
         juce::Logger::setCurrentLogger (nullptr);
         runtimeFileLogger.reset();
        #endif
+
+        // 5.2) 干净收尾后台遥测与版本检查网络流，防止退出期悬空连接或线程竞态
+        y2k::network::ShutdownUpdateChecker();
+        y2k::network::TelemetryClient::GetInstance().Shutdown();
 
         // 5.5) Steam 收尾：必须在所有 Steam 调用结束之后（成就 / 云均已停工）。
         //      未初始化时是安全的 no-op，非 Steam 构建里同样安全。
@@ -3253,7 +3206,8 @@ private:
                 ShowWindow (hwnd, SW_SHOW);
 
             const HWND  fg        = GetForegroundWindow();
-            const DWORD fgThread  = (fg != nullptr) ? GetWindowThreadProcessId (fg, nullptr) : 0;
+            const bool  fgAlive   = (fg != nullptr && ! IsHungAppWindow (fg));
+            const DWORD fgThread  = fgAlive ? GetWindowThreadProcessId (fg, nullptr) : 0;
             const DWORD curThread = GetCurrentThreadId();
             const bool  attached  = (fgThread != 0 && fgThread != curThread)
                                     && (AttachThreadInput (fgThread, curThread, TRUE) != FALSE);
@@ -3893,7 +3847,7 @@ private:
         // 1) 先恢复音频采集（若曾因无浮窗待机暂停）
         resumeAudioCaptureFromTray();
 
-        // 2) 显示主窗口（JUCE 自动重建 Editor::openGLContext；Windows 下严禁 WS_EX_LAYERED）
+        // 2) 显示主窗口（Windows 始终保持 setOpaque(true) 与硬件 OpenGL DirectComposition 透明，绝不走慢速 UpdateLayeredWindow）
        #if JUCE_WINDOWS
         if (! mainWindow->isOpaque())
             mainWindow->setOpaque (true);
@@ -3902,16 +3856,15 @@ private:
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
 
-        // 3) Windows 透明/透明穿底模式：显式重推 DwmEnableBlurBehindWindow + 穿底扩展样式，
-        //    确保从隐藏态恢复后透明合成与点击穿透均完整生效；其他平台/背景变更走 syncBackdropWindowMode()。
-        //    ★ 关键：使用 setColour(backgroundColourId, ...) 而非 setBackgroundColour(transparentBlack)，
-        //      后者会内部调用 setOpaque(false) 导致 Windows 销毁重建 HWND（并丢失 Software Renderer）。
+        // 3) 恢复透明 / 透明穿底状态
        #if JUCE_WINDOWS
         if (PinkXP::isTransparentBackdrop())
         {
             const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
             mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
                                    juce::Colours::transparentBlack);
+            if (cachedEditor != nullptr)
+                cachedEditor->setTransparentGlComposition (true);
             auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
             if (juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
                 y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
@@ -3920,7 +3873,7 @@ private:
             else if (lastAppliedClickThrough_)
                 y2k::winutil::applyWindowsClickThrough (hwnd, false, true);
             else
-                applyWindowsDwmTransparency (hwnd, true);
+                y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
             lastAppliedTransparentBackdrop_ = true;
             lastAppliedClickThrough_        = wantClickThrough;
         }
@@ -4554,9 +4507,11 @@ private:
 
     // ----------------------------------------------------
     // 运行时同步顶层窗口的 OS 逐像素透明状态：
-    //   · Windows：保持 OpenGLContext 挂载与非 WS_EX_LAYERED（setOpaque(true)），仅通过
-    //     DwmEnableBlurBehindWindow(topHwnd) 瞬时开关 DWM 硬件 Alpha 合成（<1ms、全帧 60-120 FPS）；
-    //   · macOS  ：通过 NSWindow non-opaque + transparentBlack 配合 CoreAnimation 硬件透明。
+    //   · Windows：普通/绿幕走不透明 HWND + 硬件 OpenGL（60-120 FPS）；
+    //     进入透明 / 透明穿底时摘除 OpenGL 并切换为原生 WS_EX_LAYERED + Software UpdateLayeredWindow，
+    //     彻底免疫 NVIDIA「优先在 DXGI 交换链上分层」/ AMD / Intel / 双显卡笔记本 WGL+DWM 黑底问题；
+    //     透明 ↔ 透明穿底之间零重建原地切换 WS_EX_TRANSPARENT。
+    //   · macOS  ：通过 NSWindow non-opaque + transparentBlack 配合 CoreAnimation 透明。
     // ----------------------------------------------------
     void syncBackdropWindowMode (bool duringFullScreenTransition = false)
     {
@@ -4574,7 +4529,7 @@ private:
 
        #if JUCE_WINDOWS
         if (wantTransparent == lastAppliedTransparentBackdrop_
-            && wantClickThrough == lastAppliedClickThrough_)
+            && (wantTransparent && wantClickThrough) == lastAppliedClickThrough_)
             return;
 
         struct ReentrancyGuard
@@ -4586,24 +4541,30 @@ private:
         ReentrancyGuard guard { syncingBackdropPeer_ };
         juce::ignoreUnused (guard);
 
-        // 直接写 backgroundColourId 而不调用 setBackgroundColour()，避免内部 setOpaque(false)
-        // 触发 Win32 HWND 销毁重建（同时保留启动时设置的 Software Renderer 与原生 HWND）。
+        // Windows 始终保持 OpenGLContext 挂载与 setOpaque(true)（零 HWND 重建、零 CPU UpdateLayeredWindow）：
+        //   透明 / 透明穿底通过 DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) + WGL_NV_DX_interop
+        //   维持 60-240 FPS 满帧率硬件加速并彻底免疫各显卡驱动黑底。
         mainWindow->setColour (juce::ResizableWindow::backgroundColourId,
                                wantTransparent ? juce::Colours::transparentBlack
                                                : juce::Colours::black);
         if (! mainWindow->isOpaque())
             mainWindow->setOpaque (true);
 
+        if (cachedEditor != nullptr)
+            cachedEditor->setTransparentGlComposition (wantTransparent);
+
         auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
         if (wantTransparent && juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
             y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
-        if (wantClickThrough != lastAppliedClickThrough_)
-            y2k::winutil::applyWindowsClickThrough (hwnd, wantClickThrough, wantTransparent);
+
+        const bool effectiveClickThrough = wantTransparent && wantClickThrough;
+        if (effectiveClickThrough != lastAppliedClickThrough_)
+            y2k::winutil::applyWindowsClickThrough (hwnd, effectiveClickThrough, wantTransparent);
         else
-            applyWindowsDwmTransparency (hwnd, wantTransparent);
+            y2k::winutil::applyWindowsDwmTransparency (hwnd, wantTransparent);
 
         lastAppliedTransparentBackdrop_ = wantTransparent;
-        lastAppliedClickThrough_        = wantClickThrough;
+        lastAppliedClickThrough_        = effectiveClickThrough;
         mainWindow->repaint();
         if (cachedEditor != nullptr)
         {

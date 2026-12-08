@@ -53,6 +53,9 @@ public:
     return enabled_.load(std::memory_order_acquire);
   }
 
+  // 进程退出前（main() 返回前，非 DllMain Loader-Lock 内）显式取消在途请求并安全回收后台线程
+  void Shutdown() noexcept;
+
   // 发送启动心跳（异步，调用后立即返回）。
   //   · 内部采集系统信息 + 组装 JSON → 投递到后台线程 POST。
   //   · 若 IsEnabled()==false，立即返回。
@@ -95,24 +98,26 @@ private:
   // 异步执行 HTTP POST，失败静默。
   void PostJsonAsync(const juce::URL& url, const juce::var& json);
 
-  // 后台发送已序列化的 JSON（在 workerThread_ 上调用）
-  static void SendSerializedPost(const juce::URL& url, const juce::String& body);
+  struct WorkerState {
+    std::mutex                        mutex;
+    std::condition_variable           cv;
+    std::deque<std::function<void()>> tasks;
+    juce::WebInputStream*             activeStream = nullptr;
+    std::atomic<bool>                 stop{false};
+    bool                              started = false;
+  };
 
-  // 后台 worker 主循环：从任务队列取任务执行，直到 stopWorker_ 置位。
-  void WorkerLoop();
+  static void SendSerializedPost(const std::shared_ptr<WorkerState>& state,
+                                 const juce::URL& url,
+                                 const juce::String& body);
+  static void WorkerLoop(std::shared_ptr<WorkerState> state);
+  void EnqueueTask(std::function<void(const std::shared_ptr<WorkerState>&)> fn);
 
   // 隐私授权标志。默认 false（未授权），仅当 LoadFromRegistry()
   // 读到注册表值为 1 时才设为 true。
-  std::atomic<bool> enabled_{false};
-
-  // 单一后台 worker 线程 + 任务队列（取代 std::thread(...).detach()）。
-  //   · 单例构造时启动，析构时置 stopWorker_ 并 join，保证退出时优雅收尾；
-  //   · 队列由 queueMutex_ 保护，queueCv_ 负责唤醒 worker。
-  std::thread             workerThread_;
-  std::mutex              queueMutex_;
-  std::condition_variable queueCv_;
-  std::deque<std::function<void()>> tasks_;
-  std::atomic<bool>       stopWorker_{false};
+  std::atomic<bool>            enabled_{false};
+  std::shared_ptr<WorkerState> state_;
+  std::thread                  workerThread_;
 };
 
 }  // namespace network

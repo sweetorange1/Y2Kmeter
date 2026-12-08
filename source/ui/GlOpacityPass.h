@@ -43,7 +43,7 @@ namespace y2k::ui
             // 运行于 renderOpenGLPostComponentBuffer() 末尾（紧贴 SwapBuffers 之前）：
             // 避免每帧执行 17 次同步 glGet*/glIsEnabled 驱动状态回读；
             // 直接设置所需混合管线状态，绘制完单三角形后复位为干净默认态。
-            glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+            glBindFramebuffer (GL_DRAW_FRAMEBUFFER, ctx.getFrameBufferID());
             glDisable (GL_SCISSOR_TEST);
             glDisable (GL_DEPTH_TEST);
             glDisable (GL_CULL_FACE);

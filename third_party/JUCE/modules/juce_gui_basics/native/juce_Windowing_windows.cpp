@@ -4857,6 +4857,22 @@ public:
 
     void updateConstantAlpha() override
     {
+        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel)
+        {
+            const auto r = getWindowScreenRect (peer.getHWND());
+            const int winW = r.right - r.left;
+            const int winH = r.bottom - r.top;
+            const double scale = peer.getPlatformScaleFactor();
+            if (winW > 0 && winH > 0 && offscreenImageGenerator.hasMatchingValidLayeredFrame (winW, winH, scale))
+            {
+                if (auto* image = static_cast<WindowsBitmapImage*> (offscreenImageGenerator.peekImage().getPixelData().get()))
+                {
+                    image->updateLayeredWindow (peer.getHWND(), { 0, 0 }, peer.getComponent().getAlpha());
+                    return;
+                }
+            }
+        }
+
         InvalidateRect (peer.getHWND(), nullptr, false);
     }
 
@@ -4895,6 +4911,9 @@ public:
     {
         JUCE_TRACE_EVENT_INT_RECT (etw::repaint, etw::paintKeyword, area);
         deferredRepaints.add (area);
+
+        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel)
+            layeredDirtyRects.add (area);
     }
 
     void dispatchDeferredRepaints() override
@@ -4918,8 +4937,19 @@ public:
         WeakReference localRef (&peer.getComponent());
         MSG m;
 
-        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel
-            || PeekMessage (&m, peer.getHWND(), WM_PAINT, WM_PAINT, PM_REMOVE))
+        const bool isPerPixel = (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel);
+        const bool needsLayeredPaint = isPerPixel
+            && (! layeredDirtyRects.isEmpty()
+                || [&]()
+                {
+                    const auto r = getWindowScreenRect (peer.getHWND());
+                    return ! offscreenImageGenerator.hasMatchingValidLayeredFrame (
+                        r.right - r.left, r.bottom - r.top, peer.getPlatformScaleFactor());
+                }());
+
+        const bool hadWmPaint = (PeekMessage (&m, peer.getHWND(), WM_PAINT, WM_PAINT, PM_REMOVE) != FALSE);
+
+        if (needsLayeredPaint || hadWmPaint)
         {
             if (localRef != nullptr) // (the PeekMessage call can dispatch messages, which may delete this comp)
                 handlePaintMessage();
@@ -4933,7 +4963,15 @@ public:
              : createSnapshotOfNormalWindow();
     }
 
-    void onVBlank() override {}
+    void onVBlank() override
+    {
+        if (peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel
+            && ! layeredDirtyRects.isEmpty()
+            && peer.getComponent().isVisible())
+        {
+            performAnyPendingRepaintsNow();
+        }
+    }
 
     void handleShowWindow() override {}
 
@@ -5003,7 +5041,20 @@ private:
         int w = paintStruct.rcPaint.right - x;
         int h = paintStruct.rcPaint.bottom - y;
 
+        const int dirtyX = x;
+        const int dirtyY = y;
+        const int dirtyW = w;
+        const int dirtyH = h;
+
         const auto perPixelTransparent = peer.getTransparencyKind() == HWNDComponentPeer::TransparencyKind::perPixel;
+        const double scaleFactor = peer.getPlatformScaleFactor();
+
+        if (! perPixelTransparent && GetPropW (peer.getHWND(), L"Y2K_DwmAlpha") != nullptr)
+        {
+            if (w > 0 && h > 0)
+                PatBlt (dc, x, y, w, h, BLACKNESS);
+            return;
+        }
 
         if (perPixelTransparent)
         {
@@ -5018,14 +5069,42 @@ private:
 
         if (w > 0 && h > 0)
         {
-            Image& offscreenImage = offscreenImageGenerator.getImage (perPixelTransparent, w, h);
+            const bool hasValidLayered = perPixelTransparent
+                && offscreenImageGenerator.hasMatchingValidLayeredFrame (w, h, scaleFactor);
+
+            RectangleList<int> pendingLayeredDirty;
+            if (perPixelTransparent)
+            {
+                pendingLayeredDirty = std::move (layeredDirtyRects);
+                layeredDirtyRects.clear();
+                if (dirtyW > 0 && dirtyH > 0)
+                    pendingLayeredDirty.add (Rectangle<int> (dirtyX, dirtyY, dirtyW, dirtyH));
+            }
+
+            if (hasValidLayered && pendingLayeredDirty.isEmpty())
+                return;
+
+            Image& offscreenImage = offscreenImageGenerator.getImage (perPixelTransparent, w, h, scaleFactor);
 
             RectangleList<int> contextClip;
             const Rectangle<int> clipBounds (w, h);
 
             bool needToPaintAll = true;
 
-            if (regionType == COMPLEXREGION && ! perPixelTransparent)
+            if (perPixelTransparent && hasValidLayered)
+            {
+                for (const auto& dr : pendingLayeredDirty)
+                {
+                    const auto clipped = dr.getIntersection (clipBounds);
+                    if (! clipped.isEmpty())
+                        contextClip.add (clipped);
+                }
+                if (! contextClip.isEmpty())
+                    needToPaintAll = false;
+                else
+                    return;
+            }
+            else if (regionType == COMPLEXREGION && ! perPixelTransparent)
             {
                 HRGN clipRgn = CreateRectRgnIndirect (&paintStruct.rcPaint);
                 CombineRgn (rgn, rgn, clipRgn, RGN_AND);
@@ -5087,7 +5166,7 @@ private:
                                        .getLookAndFeel()
                                        .createGraphicsContext (offscreenImage, { -x, -y }, contextClip);
 
-                    context->addTransform (AffineTransform::scale ((float) peer.getPlatformScaleFactor()));
+                    context->addTransform (AffineTransform::scale ((float) scaleFactor));
                     peer.handlePaint (*context);
                 }
 
@@ -5096,6 +5175,7 @@ private:
                 if (perPixelTransparent)
                 {
                     image->updateLayeredWindow (peer.getHWND(), { x, y }, peer.getComponent().getAlpha());
+                    offscreenImageGenerator.markLayeredFrameValid (w, h, scaleFactor);
                 }
                 else
                 {
@@ -5147,25 +5227,68 @@ private:
     {
         TemporaryImage() = default;
 
-        Image& getImage (bool transparent, int w, int h)
+        Image& getImage (bool transparent, int w, int h, double scale)
         {
             auto format = transparent ? Image::ARGB : Image::RGB;
 
             if ((! image.isValid()) || image.getWidth() < w || image.getHeight() < h || image.getFormat() != format)
+            {
                 image = Image (new WindowsBitmapImage (format, (w + 31) & ~31, (h + 31) & ~31, false));
+                invalidateLayeredFrame();
+            }
+            else if (! transparent || validLayeredW != w || validLayeredH != h || std::abs (validScale - scale) > 1.0e-4)
+            {
+                invalidateLayeredFrame();
+            }
 
-            startTimer (3000);
+            if (transparent)
+                stopTimer();
+            else
+                startTimer (3000);
             return image;
         }
+
+        bool hasMatchingValidLayeredFrame (int w, int h, double scale) const noexcept
+        {
+            return hasValidLayeredFrame
+                && image.isValid()
+                && image.getFormat() == Image::ARGB
+                && validLayeredW == w
+                && validLayeredH == h
+                && std::abs (validScale - scale) <= 1.0e-4;
+        }
+
+        void markLayeredFrameValid (int w, int h, double scale) noexcept
+        {
+            hasValidLayeredFrame = true;
+            validLayeredW = w;
+            validLayeredH = h;
+            validScale    = scale;
+        }
+
+        void invalidateLayeredFrame() noexcept
+        {
+            hasValidLayeredFrame = false;
+            validLayeredW = 0;
+            validLayeredH = 0;
+            validScale    = 0.0;
+        }
+
+        Image& peekImage() noexcept { return image; }
 
         void timerCallback() override
         {
             stopTimer();
+            invalidateLayeredFrame();
             image = {};
         }
 
     private:
         Image image;
+        bool hasValidLayeredFrame = false;
+        int validLayeredW = 0;
+        int validLayeredH = 0;
+        double validScale = 0.0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TemporaryImage)
     };
@@ -5173,6 +5296,7 @@ private:
     HWNDComponentPeer& peer;
     TemporaryImage offscreenImageGenerator;
     RectangleList<int> deferredRepaints;
+    RectangleList<int> layeredDirtyRects;
 };
 
 class D2DRenderContext : public RenderContext,

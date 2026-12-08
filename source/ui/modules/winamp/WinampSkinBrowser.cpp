@@ -643,15 +643,33 @@ namespace
             if (idx < 0 || idx >= (int) items_.size())
                 return;
 
+            // Copy by value BEFORE invoking callbacks: delete/apply may call
+            // loadCurrentModePage() -> grid_.setItems(...) which reallocates/frees items_!
+            const MuseumSkinInfo clickedItem = items_[(size_t) idx];
+
             if (showDeleteButton_ && hitDeleteOnCard (idx, e.getPosition()))
             {
                 if (onCardDeleteClicked)
-                    onCardDeleteClicked (items_[(size_t) idx]);
+                    onCardDeleteClicked (clickedItem);
                 return;
             }
 
             if (onCardClicked)
-                onCardClicked (items_[(size_t) idx]);
+                onCardClicked (clickedItem);
+        }
+
+        bool triggerDeleteByFileForTest (const juce::File& skinFile)
+        {
+            for (size_t i = 0; i < items_.size(); ++i)
+            {
+                if (items_[i].localFile == skinFile)
+                {
+                    if (onCardDeleteClicked)
+                        onCardDeleteClicked (items_[i]);
+                    return true;
+                }
+            }
+            return false;
         }
 
     private:
@@ -1321,6 +1339,16 @@ public:
         return count;
     }
 
+    bool triggerDeleteLocalSkinByFileForTest (const juce::File& skinFile)
+    {
+        return grid_.triggerDeleteByFileForTest (skinFile);
+    }
+
+    juce::String getStatusTextForTest() const
+    {
+        return statusLabel_.getText();
+    }
+
     bool keyPressed (const juce::KeyPress& key) override
     {
         if (key == juce::KeyPress::escapeKey)
@@ -1927,15 +1955,16 @@ private:
         fetchMissingThumbnailsForSkins (res.skins);
     }
 
-    void deleteLocalCachedSkin (const MuseumSkinInfo& info)
+    void deleteLocalCachedSkin (MuseumSkinInfo info)
     {
         if (info.isSupporterDlc || grid_.isDownloading (info.md5))
             return;
 
         const auto deletedFile = info.localFile;
+        const auto displayName = info.displayName;
         if (! WinampSkinMuseumClient::deleteCachedSkin (info))
         {
-            setStatus (y2k::trf ("Failed to delete cached skin: {0}", info.displayName));
+            setStatus (y2k::trf ("Failed to delete cached skin: {0}", displayName));
             return;
         }
 
@@ -1943,7 +1972,7 @@ private:
             callbacks_.onSkinDeleted (deletedFile);
 
         loadCurrentModePage();
-        setStatus (y2k::trf ("Deleted cached skin: {0}", info.displayName));
+        setStatus (y2k::trf ("Deleted cached skin: {0}", displayName));
     }
 
     void updateDownloadStatusText()
@@ -2100,7 +2129,7 @@ private:
         client_.downloadSkinAsync (info, std::move (onDone), std::move (onProgress));
     }
 
-    void applySelectedSkin (const MuseumSkinInfo& info)
+    void applySelectedSkin (MuseumSkinInfo info)
     {
         latestRequestedMd5_ = info.md5;
 
@@ -2462,6 +2491,20 @@ int WinampSkinBrowserWindow::getTooltipCountForTest() const
     if (const auto* c = dynamic_cast<const BrowserContent*> (getContentComponent()))
         return c->getTooltipCountForTest();
     return 0;
+}
+
+bool WinampSkinBrowserWindow::triggerDeleteLocalSkinByFileForTest (const juce::File& skinFile)
+{
+    if (auto* c = dynamic_cast<BrowserContent*> (getContentComponent()))
+        return c->triggerDeleteLocalSkinByFileForTest (skinFile);
+    return false;
+}
+
+juce::String WinampSkinBrowserWindow::getStatusTextForTest() const
+{
+    if (const auto* c = dynamic_cast<const BrowserContent*> (getContentComponent()))
+        return c->getStatusTextForTest();
+    return {};
 }
 
 } // namespace y2k::winamp

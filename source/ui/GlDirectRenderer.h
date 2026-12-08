@@ -234,16 +234,17 @@ public:
         return glReady_;
     }
 
-    FrameGuard beginFrame (int vw, int vh)
+    FrameGuard beginFrame (int vw, int vh, unsigned int targetFbo = 0)
     {
         using namespace juce::gl;
+        targetFbo_ = targetFbo;
         FrameGuard g;
         g.prevSrgb = (glIsEnabled (GL_FRAMEBUFFER_SRGB) != GL_FALSE);
         g.active   = true;
 
         flushPendingReleases();
 
-        glBindFramebuffer (GL_FRAMEBUFFER, 0);
+        glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
         glViewport (0, 0, vw, vh);
         glDisable (GL_CULL_FACE);
         glDisable (GL_SCISSOR_TEST);
@@ -352,7 +353,7 @@ public:
         }
 
         // 状态重置：避免 projectM 或其它组件绘制残留破坏 2D 直绘
-        glBindFramebuffer (GL_FRAMEBUFFER, 0);
+        glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
         glViewport (0, 0, vw, vh);
         glDisable (GL_CULL_FACE);
         glDisable (GL_SCISSOR_TEST);
@@ -476,7 +477,7 @@ public:
                 return;
 
             const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int>());
-            glBindFramebuffer (GL_FRAMEBUFFER, 0);
+            glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
             glViewport (0, 0, vw, vh);
             glEnable (GL_BLEND);
             glBlendEquation (GL_FUNC_ADD);
@@ -561,7 +562,7 @@ public:
                         Y2K_DIAG ("GL", "module FBO incomplete: status=0x" + juce::String::toHexString ((int) st)
                                               + " size=" + juce::String (fboW) + "x" + juce::String (fboH));
                 }
-                glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                 gpu.glFboW = fboW;
                 gpu.glFboH = fboH;
             }
@@ -596,7 +597,7 @@ public:
 
             if (isTransparentBackdrop && texShader_ != nullptr)
             {
-                glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                 glViewport (0, 0, vw, vh);
                 applyHostScissor();
                 glActiveTexture (GL_TEXTURE0);
@@ -623,7 +624,7 @@ public:
 
                     Y2K_DIAG_PHASE ("gl:BlitFramebuffer (module logical->screen)");
                     glBindFramebuffer (GL_READ_FRAMEBUFFER, gpu.glFbo);
-                    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+                    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, targetFbo_);
                     glViewport (0, 0, vw, vh);
                     applyHostScissor();
                     glBlitFramebuffer (0, 0, fboW, fboH,
@@ -650,7 +651,7 @@ public:
 
                 if (blitBroken_ && texShader_ != nullptr)
                 {
-                    glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                    glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                     glViewport (0, 0, vw, vh);
                     applyHostScissor();
                     glActiveTexture (GL_TEXTURE0);
@@ -706,7 +707,7 @@ public:
                 glBindFramebuffer (GL_FRAMEBUFFER, gpu.glTrailFbo[li]);
                 glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                         GL_TEXTURE_2D, gpu.glTrailTex[li], 0);
-                glBindFramebuffer (GL_FRAMEBUFFER, 0);
+                glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
                 gpu.glTrailCleared[li] = false;
             }
 
@@ -792,7 +793,7 @@ public:
                 }
             }
 
-            glBindFramebuffer (GL_FRAMEBUFFER, 0);
+            glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
             glViewport (0, 0, vw, vh);
             applyHostScissor();
             {
@@ -1193,8 +1194,9 @@ private:
     std::unique_ptr<juce::OpenGLShaderProgram::Uniform> fxTintUniform_;
     std::unique_ptr<juce::OpenGLShaderProgram::Uniform> fxRectSizeUniform_;
 
-    unsigned int vao_     = 0;
-    unsigned int quadVbo_ = 0;
+    unsigned int vao_       = 0;
+    unsigned int quadVbo_   = 0;
+    unsigned int targetFbo_ = 0;
     int posAttrib_ = 0, colAttrib_ = 1;
     int texPosAttrib_ = 0, texUvAttrib_ = 1;
     int fxPosAttrib_ = -1, fxUvAttrib_ = -1;

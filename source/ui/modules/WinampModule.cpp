@@ -225,7 +225,20 @@ namespace
         static StickyProfileConfig cfg;
         return cfg;
     }
+
+    thread_local int gWinampPreviewModeDepth = 0;
 } // namespace
+
+WinampModule::ScopedPreviewMode::ScopedPreviewMode() noexcept
+{
+    ++gWinampPreviewModeDepth;
+}
+
+WinampModule::ScopedPreviewMode::~ScopedPreviewMode() noexcept
+{
+    if (gWinampPreviewModeDepth > 0)
+        --gWinampPreviewModeDepth;
+}
 
 // ============================================================================
 // Custom PinkXP Y2K Dialogs (Radio Stream URL + Unsupported Audio Format)
@@ -1049,65 +1062,76 @@ WinampModule::WinampModule()
     // Interactive music player: opt out of Toybox click confetti
     getProperties().set ("toy.optOut", true);
 
+    previewOnly_ = (gWinampPreviewModeDepth > 0);
+
     // Built-in HD vector skin uses skin_ == nullptr (skips building 12 unused classic BMPs on ctor!)
     lastTickSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     // Restore sticky user profile (playlist, skin, EQ, dock layout, scale, radio buffer) across delete/re-insert.
     // On first-ever load (no saved sticky profile), seed the starter playlist ([Demo MP3, Laut.fm Vaporwave])
-    // with EQ enabled by default.
-    const bool loadedSticky = loadStickyProfileIfPresent();
-    if (! loadedSticky)
+    // with EQ enabled by default. Preview-only snapshots skip all disk I/O & audio init.
+    if (! previewOnly_)
     {
-        engine_.populateDefaultStarterPlaylist();
-        engine_.setEqEnabled (true);
-        selectedTrackIdx_ = (engine_.getTrackCount() > 0) ? 0 : -1;
+        const bool loadedSticky = loadStickyProfileIfPresent();
+        if (! loadedSticky)
+        {
+            engine_.populateDefaultStarterPlaylist();
+            engine_.setEqEnabled (true);
+            selectedTrackIdx_ = (engine_.getTrackCount() > 0) ? 0 : -1;
+        }
     }
 
     const auto defSz = computeClusterPixelSize();
     setDefaultSize (defSz.x, defSz.y);
     setSize (defSz.x, defSz.y);
 
-    engine_.onStateChanged = [this]
+    if (! previewOnly_)
     {
-        if (engine_.getCurrentIndex() >= 0)
-            selectedTrackIdx_ = engine_.getCurrentIndex();
-        if (playlistHub_ != nullptr)
-            playlistHub_->refreshLiveQueueView();
-        updateTimerCadence();
-        repaint();
-    };
+        engine_.onStateChanged = [this]
+        {
+            if (engine_.getCurrentIndex() >= 0)
+                selectedTrackIdx_ = engine_.getCurrentIndex();
+            if (playlistHub_ != nullptr)
+                playlistHub_->refreshLiveQueueView();
+            updateTimerCadence();
+            repaint();
+        };
 
-    engine_.onUnsupportedFile = [this] (const juce::String& fileNameOrTitle)
-    {
-        juce::StringArray arr;
-        if (fileNameOrTitle.isNotEmpty())
-            arr.add (fileNameOrTitle);
-        showUnsupportedAudioAlert (arr);
-    };
+        engine_.onUnsupportedFile = [this] (const juce::String& fileNameOrTitle)
+        {
+            juce::StringArray arr;
+            if (fileNameOrTitle.isNotEmpty())
+                arr.add (fileNameOrTitle);
+            showUnsupportedAudioAlert (arr);
+        };
 
-    themeToken_ = PinkXP::subscribeThemeChanged ([this]
-    {
-        syncBackdropMode();
-        repaint();
-    });
-
-    chromaRevealToken_ = PinkXP::subscribeChromaRevealChanged ([this] (juce::Component* prev, juce::Component* next)
-    {
-        if (prev == this || next == this || next == nullptr)
+        themeToken_ = PinkXP::subscribeThemeChanged ([this]
         {
             syncBackdropMode();
             repaint();
-        }
-    });
+        });
 
-    langToken_ = y2k::i18n::subscribe ([this]
-    {
-        repaint();
-    });
+        chromaRevealToken_ = PinkXP::subscribeChromaRevealChanged ([this] (juce::Component* prev, juce::Component* next)
+        {
+            if (prev == this || next == this || next == nullptr)
+            {
+                syncBackdropMode();
+                repaint();
+            }
+        });
+
+        langToken_ = y2k::i18n::subscribe ([this]
+        {
+            repaint();
+        });
+    }
 
     syncBackdropMode();
-    updateTimerCadence();
-    scheduleAutoPlayOnLoad();
+    if (! previewOnly_)
+    {
+        updateTimerCadence();
+        scheduleAutoPlayOnLoad();
+    }
 }
 
 WinampModule::~WinampModule()
@@ -1118,7 +1142,8 @@ WinampModule::~WinampModule()
     wheelScaleGestureActive_ = false;
     uncloakHostAndDismissOverlay();
     stopTimer();
-    saveStickyProfile();
+    if (! previewOnly_)
+        saveStickyProfile();
     engine_.onStateChanged    = nullptr;
     engine_.onUnsupportedFile = nullptr;
     wmpRuntime_.reset();
@@ -5657,14 +5682,19 @@ bool WinampModule::loadWmpSkinInternal (const juce::File& wmzFile, const juce::S
     y2k::winamp::WmpSkinRuntime::Callbacks cbs;
     cbs.onRequestClose = [safe]
     {
-        if (auto* self = safe.getComponent())
+        // 严禁在 QuickJS 脚本栈帧（如 view.close()）内同步销毁 WinampModule 自身，
+        // 统一异步投递到下一轮消息循环执行关闭。
+        juce::MessageManager::callAsync ([safe]
         {
-            if (! self->isLayoutLockedInHost() && self->onCloseClicked)
+            if (auto* self = safe.getComponent())
             {
-                auto cb = self->onCloseClicked;
-                cb (*self);
+                if (! self->isLayoutLockedInHost() && self->onCloseClicked)
+                {
+                    auto cb = self->onCloseClicked;
+                    cb (*self);
+                }
             }
-        }
+        });
     };
     cbs.onRequestMinimize = [safe]
     {

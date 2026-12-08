@@ -24,6 +24,9 @@ namespace
     // ------------------------------------------------------
     juce::Font fitFont (const juce::String& text, float maxW, float maxH, float minH, int flags)
     {
+        if (maxW <= 1.0f)
+            return PinkXP::getAxisFont (minH, flags);
+
         float h = juce::jmax (minH, maxH);
 
         for (int pass = 0; pass < 5; ++pass)
@@ -31,7 +34,7 @@ namespace
             const auto f = PinkXP::getAxisFont (h, flags);
             const float w = juce::GlyphArrangement::getStringWidth (f, text);
 
-            if (w <= maxW || h <= minH)
+            if (w <= 0.0f || w <= maxW || h <= minH)
                 return f;
 
             h = juce::jmax (minH, h * maxW / w * 0.97f);
@@ -357,7 +360,7 @@ public:
     void save (juce::ValueTree& s) const override
     {
         s.setProperty ("entry", entry, nullptr);
-        s.setProperty ("acc", acc, nullptr);
+        s.setProperty ("acc", std::isfinite (acc) ? acc : 0.0, nullptr);
         s.setProperty ("op", op == 0 ? juce::String() : juce::String::charToString (op), nullptr);
         s.setProperty ("expr", expr, nullptr);
         s.setProperty ("fresh", fresh, nullptr);
@@ -367,8 +370,14 @@ public:
 
     void restore (const juce::ValueTree& s) override
     {
+        error = false;
+        errorText.clear();
         if (s.hasProperty ("entry")) entry = s.getProperty ("entry").toString();
-        if (s.hasProperty ("acc"))   acc   = (double) s.getProperty ("acc");
+        if (s.hasProperty ("acc"))
+        {
+            const double loadedAcc = (double) s.getProperty ("acc");
+            acc = std::isfinite (loadedAcc) ? loadedAcc : 0.0;
+        }
         if (s.hasProperty ("op"))
         {
             const auto o = s.getProperty ("op").toString();
@@ -396,16 +405,16 @@ public:
         r.removeFromTop (4);
 
         const int cols = 4, rows = 5;
-        const int bw = (r.getWidth()  - gap * (cols - 1)) / cols;
-        const int bh = (r.getHeight() - gap * (rows - 1)) / rows;
+        const int bw = juce::jmax (1, (r.getWidth()  - gap * (cols - 1)) / cols);
+        const int bh = juce::jmax (1, (r.getHeight() - gap * (rows - 1)) / rows);
 
         for (int i = 0; i < (int) buttons.size(); ++i)
         {
             const int c = i % cols, row = i / cols;
             const int x = r.getX() + c * (bw + gap);
             const int y = r.getY() + row * (bh + gap);
-            const int w = (c == cols - 1) ? r.getRight() - x : bw;
-            const int h = (row == rows - 1) ? r.getBottom() - y : bh;
+            const int w = juce::jmax (1, (c == cols - 1) ? r.getRight() - x : bw);
+            const int h = juce::jmax (1, (row == rows - 1) ? r.getBottom() - y : bh);
             buttons[(size_t) i]->setBounds (x, y, w, h);
         }
     }
@@ -466,6 +475,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! e.mods.isLeftButtonDown())
+            return;
+
         grabKeyboardFocus();
 
         if (displayRect.contains (e.getPosition()) && ! error)
@@ -525,18 +537,26 @@ private:
         entry = "0"; acc = 0.0; op = 0; expr.clear(); fresh = true; error = false;
     }
 
-    static double apply (double a, juce::juce_wchar o, double b, bool& err)
+    static double apply (double a, juce::juce_wchar o, double b, bool& divZero, bool& overflow)
     {
+        double res = b;
         switch (o)
         {
-            case '+': return a + b;
-            case '-': return a - b;
-            case 'x': return a * b;
+            case '+': res = a + b; break;
+            case '-': res = a - b; break;
+            case 'x': res = a * b; break;
             case '/':
-                if (b == 0.0) { err = true; return 0.0; }
-                return a / b;
-            default:  return b;
+                if (b == 0.0) { divZero = true; return 0.0; }
+                res = a / b;
+                break;
+            default:  res = b; break;
         }
+        if (! std::isfinite (res))
+        {
+            overflow = true;
+            return 0.0;
+        }
+        return res;
     }
 
     void addTape (const juce::String& line)
@@ -582,9 +602,15 @@ private:
         {
             if (op != 0 && ! fresh)
             {
-                bool err = false;
-                const double r = apply (acc, op, entryValue(), err);
-                if (err) { setError ("Cannot divide by zero"); repaint(); notifyChanged(); return; }
+                bool divZero = false, overflow = false;
+                const double r = apply (acc, op, entryValue(), divZero, overflow);
+                if (divZero || overflow)
+                {
+                    setError (divZero ? "Cannot divide by zero" : "Overflow");
+                    repaint();
+                    notifyChanged();
+                    return;
+                }
                 acc = r;
                 entry = fmt (r);
             }
@@ -602,11 +628,17 @@ private:
             if (op != 0)
             {
                 const double b = entryValue();
-                bool err = false;
-                const double r = apply (acc, op, b, err);
+                bool divZero = false, overflow = false;
+                const double r = apply (acc, op, b, divZero, overflow);
                 expr = fmt (acc) + " " + opText (op) + " " + fmt (b) + " =";
 
-                if (err) { setError ("Cannot divide by zero"); repaint(); notifyChanged(); return; }
+                if (divZero || overflow)
+                {
+                    setError (divZero ? "Cannot divide by zero" : "Overflow");
+                    repaint();
+                    notifyChanged();
+                    return;
+                }
 
                 addTape (expr + " " + fmt (r));
                 entry = fmt (r);
@@ -638,6 +670,13 @@ private:
         else if (key == "%")
         {
             const double v = (op == '+' || op == '-') ? acc * entryValue() / 100.0 : entryValue() / 100.0;
+            if (! std::isfinite (v))
+            {
+                setError ("Overflow");
+                repaint();
+                notifyChanged();
+                return;
+            }
             entry = fmt (v);
             fresh = false;
         }
@@ -2074,10 +2113,14 @@ private:
         else if (i < t.length() && t[i] == 'B' && i + 1 < t.length()) { --pc; ++i; }   // "Bb4"：第二个 B 是降号
 
         const auto octStr = t.substring (i).trim();
-        if (octStr.isEmpty() || ! octStr.containsOnly ("-0123456789"))
+        if (octStr.isEmpty() || ! octStr.containsOnly ("-0123456789") || octStr.length() > 4)
             return false;
 
-        midiOut = 12.0 * (octStr.getIntValue() + 1) + pc;
+        const int oct = octStr.getIntValue();
+        if (oct < -2 || oct > 12)
+            return false;
+
+        midiOut = 12.0 * (oct + 1) + pc;
         return true;
     }
 
@@ -2129,6 +2172,9 @@ private:
                     midi = 69.0 + 12.0 * std::log2 (hz / a4);
                 }
 
+                if (! std::isfinite (hz) || hz < 1.0e-3 || hz > 1.0e7 || ! std::isfinite (midi))
+                    return;
+
                 const int nearest = (int) std::lround (midi);
                 const int cents = (int) std::lround ((midi - nearest) * 100.0);
                 const juce::String centsText = (cents >= 0 ? "+" : "") + juce::String (cents) + " c";
@@ -2160,6 +2206,9 @@ private:
                         return;
                     db = t.removeCharacters ("db").getDoubleValue();
                 }
+
+                if (! std::isfinite (db) || db < -300.0 || db > 300.0)
+                    return;
 
                 const double amp = std::pow (10.0, db / 20.0);
                 rows.push_back ({ y2k::tr ("Level"), juce::String (db, 2) + " dB", "", "" });

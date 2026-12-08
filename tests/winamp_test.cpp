@@ -566,8 +566,10 @@ namespace
     {
         y2k::winamp::WinampSkinMuseumClient client;
         bool closedNotified = false;
+        juce::Array<juce::File> deletedFiles;
         y2k::winamp::WinampSkinBrowserWindow::Callbacks cbs;
         cbs.onWindowClosed = [&closedNotified] { closedNotified = true; };
+        cbs.onSkinDeleted  = [&deletedFiles] (const juce::File& f) { deletedFiles.add (f); };
 
         auto browser = std::make_unique<y2k::winamp::WinampSkinBrowserWindow> (
             client, juce::Rectangle<int> (100, 100, 900, 600), std::move (cbs));
@@ -575,6 +577,43 @@ namespace
         // Verify Offline Error Panel and Local Cache view paint cleanly (and Shaped Cutout button was removed)
         browser->simulateNetworkErrorForTest ("Network error: unable to connect to skins.webamp.org");
         browser->switchToLocalTabForTest();
+
+        // Regression test (v3.6.1 crash): deleting a local cached skin via SkinCardGrid's
+        // delete button path must not UAF when loadCurrentModePage() destroys/rebuilds items_.
+        {
+            const juce::String md5A = "aaaa1111222233334444555566667777";
+            const juce::String md5B = "bbbb1111222233334444555566667777";
+            const auto fileA = y2k::winamp::getWinampSkinsDir().getChildFile (md5A + "__LocalAlphaSkin.wsz");
+            const auto fileB = y2k::winamp::getWinampSkinsDir().getChildFile (md5B + "__LocalBetaSkin.wsz");
+            fileA.replaceWithText ("PK_DUMMY_WSZ_A");
+            fileB.replaceWithText ("PK_DUMMY_WSZ_B");
+
+            browser->switchToLocalTabForTest();
+            check (browser->triggerDeleteLocalSkinByFileForTest (fileA),
+                   "UI local skin delete triggers cleanly without UAF (first item)");
+            check (! fileA.existsAsFile(), "First local skin deleted from disk via UI path");
+            check (fileB.existsAsFile(),   "Second local skin untouched after deleting first");
+            check (deletedFiles.contains (fileA), "onSkinDeleted callback fired with deleted file");
+            check (browser->getStatusTextForTest().isNotEmpty(),
+                   "Status label updated cleanly after UI local skin delete");
+
+            check (browser->triggerDeleteLocalSkinByFileForTest (fileB),
+                   "UI local skin delete triggers cleanly without UAF (last remaining item)");
+            check (! fileB.existsAsFile(), "Second local skin deleted from disk via UI path");
+            check (deletedFiles.contains (fileB), "onSkinDeleted callback fired for second file");
+        }
+
+        // Regression test (v3.6.1 right-click): ScopedPreviewMode constructs a software-paintable
+        // WinampModule without mutating sticky profile or starting autoplay.
+        {
+            WinampModule::ScopedPreviewMode previewGuard;
+            WinampModule previewMod;
+            previewMod.setBounds (0, 0, 275, 232);
+            juce::Image previewSnap (juce::Image::ARGB, 275, 232, true, juce::SoftwareImageType());
+            juce::Graphics pg (previewSnap);
+            previewMod.paintEntireComponent (pg, false);
+            check (previewSnap.isValid(), "WinampModule ScopedPreviewMode paints cleanly in software");
+        }
 
         // Verify deleteCachedSkin removes cached .wsz + thumb, and refuses files outside winamp_skins dir
         {
@@ -7331,6 +7370,108 @@ void testWinampClassifiedEqAnemoneVisAndCutoutRemoval()
     }
 }
 
+void testCrashAndQuickJsSandboxRegressions()
+{
+    using namespace y2k::winamp;
+
+    // 1) QuickJS MSVC stack-overflow protection: infinite JS recursion must fail cleanly, never 0xC00000FD crash
+    {
+        juce::JavascriptEngine js;
+        js.maximumExecutionTime = juce::RelativeTime::seconds (2.0);
+        const auto res = js.execute ("function recurseForever(n) { return recurseForever(n + 1) + 1; } recurseForever(0);");
+        check (res.failed(), "QuickJS Sandbox: infinite recursion caught cleanly by stack check without process crash");
+    }
+
+    // 2) QuickJS catastrophic regex backtracking interrupt check inside lre_exec_backtrack
+    {
+        juce::JavascriptEngine js;
+        js.maximumExecutionTime = juce::RelativeTime::milliseconds (60);
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        const auto res = js.execute ("/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab');");
+        const double dtMs = juce::Time::getMillisecondCounterHiRes() - t0;
+        check (res.failed(), "QuickJS Sandbox: catastrophic regex backtracking aborted via interrupt handler");
+        check (dtMs < 1000.0, "QuickJS Sandbox: regex backtracking aborted promptly (< 1s)");
+    }
+
+    // 3) QuickJS 64MB runtime memory cap prevents runaway allocation OOM crash
+    {
+        juce::JavascriptEngine js;
+        js.maximumExecutionTime = juce::RelativeTime::seconds (2.0);
+        const auto res = js.execute ("var chunks = []; while (true) { chunks.push('x'.repeat(1048576)); }");
+        check (res.failed(), "QuickJS Sandbox: runaway allocation stopped cleanly by 64MB memory limit");
+    }
+
+    // 4) WMP mid-binding view switch + script view.close() async self-destruction (zero UAF)
+    {
+        const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_wmp_uaf_guard_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)));
+        tmpDir.createDirectory();
+        const auto wmzFile = tmpDir.getChildFile ("uaf_guard.wmz");
+        {
+            const juce::String wmsXml =
+                "<theme title=\"UafGuard\" author=\"Test\">\r\n"
+                "  <view id=\"viewA\" width=\"240\" height=\"120\" backgroundColor=\"#101820\">\r\n"
+                "    <text id=\"t1\" left=\"4\" top=\"4\" width=\"100\" height=\"20\" value=\"jscript:(theme.currentViewID='viewB','switched')\"/>\r\n"
+                "    <text id=\"t2\" left=\"4\" top=\"28\" width=\"100\" height=\"20\" value=\"jscript:'afterSwitch'\"/>\r\n"
+                "    <text id=\"t3\" left=\"4\" top=\"52\" width=\"100\" height=\"20\" value=\"jscript:'stillSafe'\"/>\r\n"
+                "  </view>\r\n"
+                "  <view id=\"viewB\" width=\"220\" height=\"110\" backgroundColor=\"#201018\">\r\n"
+                "    <button id=\"closeBtn\" left=\"10\" top=\"10\" width=\"80\" height=\"40\" onClick=\"JScript:view.close();\"/>\r\n"
+                "  </view>\r\n"
+                "</theme>\r\n";
+
+            juce::ZipFile::Builder zb;
+            const auto xmlFile = tmpDir.getChildFile ("skin.wms");
+            xmlFile.replaceWithText (wmsXml);
+            zb.addFile (xmlFile, 0, "skin.wms");
+            wmzFile.deleteFile();
+            if (auto out = wmzFile.createOutputStream())
+                zb.writeToStream (*out, nullptr);
+        }
+
+        auto mod = std::make_unique<WinampModule>();
+        bool asyncCloseFired = false;
+        mod->onCloseClicked = [&mod, &asyncCloseFired] (ModulePanel&)
+        {
+            asyncCloseFired = true;
+            mod.reset(); // Destroys WinampModule + WmpSkinRuntime + QuickJS!
+        };
+
+        mod->setScalePresetIndex (0, false); // 1x logical == pixel
+        const bool loaded = mod->applySkinFileForTest (wmzFile, "UafGuard");
+        check (loaded, "WMP UAF Guard: loaded multi-view test .wmz skin");
+        if (loaded && mod != nullptr)
+        {
+            // Trigger click on viewB's closeBtn (at x=30, y=30) which executes view.close() inside QuickJS
+            const juce::MouseEvent downEv (
+                juce::Desktop::getInstance().getMainMouseSource(),
+                juce::Point<float> (30.0f, 30.0f),
+                juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                mod.get(), mod.get(), juce::Time::getCurrentTime(),
+                juce::Point<float> (30.0f, 30.0f), juce::Time::getCurrentTime(), 1, false);
+            mod->mouseDown (downEv);
+            mod->mouseUp (downEv);
+
+            check (mod != nullptr && ! asyncCloseFired,
+                   "WMP UAF Guard: view.close() does NOT synchronously destroy WinampModule mid-JS_Eval");
+
+           #if JUCE_WINDOWS
+            MSG msg {};
+            for (int i = 0; i < 64 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE); ++i)
+            {
+                TranslateMessage (&msg);
+                DispatchMessageW (&msg);
+            }
+            check (asyncCloseFired && mod == nullptr,
+                   "WMP UAF Guard: deferred async view.close() cleanly destroyed WinampModule on next message tick");
+           #endif
+        }
+
+        tmpDir.deleteRecursively();
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -7530,6 +7671,7 @@ int main (int argc, char** argv)
     testSupporterDlcSkinsAutoDiscoveryAndBadge();
     testFreeWinampScaleAndCtrlWheelModuleResize();
     testWinampClassifiedEqAnemoneVisAndCutoutRemoval();
+    testCrashAndQuickJsSandboxRegressions();
 
     if (qaVisualMode)
     {
