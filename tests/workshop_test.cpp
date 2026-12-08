@@ -54,7 +54,7 @@ namespace
         raw.setProperty ("gridVisible", true, nullptr);
         raw.setProperty ("inputGainDb", 3.5, nullptr);
 
-        // Utility module with private notes text
+        // Utility module with sticky notes text (preserved for sharing in Workshop presets)
         {
             juce::ValueTree m ("Module");
             m.setProperty ("type", "utility", nullptr);
@@ -67,7 +67,7 @@ namespace
             st.setProperty ("tool", 6, nullptr);
             juce::ValueTree tools ("tools");
             juce::ValueTree notes ("notes");
-            notes.setProperty ("text", "SECRET API KEY & BANK PIN 9999", nullptr);
+            notes.setProperty ("text", juce::String::fromUTF8 ("Mix Checklist:\n- Kick -6 dB\n- 母带目标 -14 LUFS"), nullptr);
             notes.setProperty ("noteSize", 16.0, nullptr);
             tools.appendChild (notes, nullptr);
             st.appendChild (tools, nullptr);
@@ -112,12 +112,50 @@ namespace
         expect (cleanNoStickers.getNumChildren() == 2, "only 2 modules remain when stickers excluded");
         expect (modTypes.contains ("utility") && modTypes.contains ("spectrum"), "moduleTypes collected");
 
-        // Verify utility note text stripped
+        // Verify utility sticky notes text & font size are preserved (and oversized notes clamped)
         const auto utilNode = cleanNoStickers.getChild (0);
         const auto utilNotes = utilNode.getChildWithName ("state").getChildWithName ("tools").getChildWithName ("notes");
         expect (utilNotes.isValid(), "notes node preserved");
-        expect (utilNotes.getProperty ("text").toString().isEmpty(), "private notes text stripped");
+        expect (utilNotes.getProperty ("text").toString()
+                == juce::String::fromUTF8 ("Mix Checklist:\n- Kick -6 dB\n- 母带目标 -14 LUFS"),
+                "utility sticky notes text (multiline + UTF-8) preserved");
         expect ((double) utilNotes.getProperty ("noteSize", 0.0) == 16.0, "non-sensitive noteSize preserved");
+
+        // Verify oversized utility notes text is clamped to Limits::kMaxNoteTextLength
+        {
+            juce::ValueTree bigSt ("state");
+            bigSt.setProperty ("tool", 6, nullptr);
+            juce::ValueTree bigTools ("tools");
+            juce::ValueTree bigNotes ("notes");
+            bigNotes.setProperty ("text", juce::String::repeatedString ("A", y2k::preset::Limits::kMaxNoteTextLength + 500), nullptr);
+            bigTools.appendChild (bigNotes, nullptr);
+            bigSt.appendChild (bigTools, nullptr);
+            const auto clampedSt = y2k::preset::sanitizeModuleStateForShare ("utility", bigSt);
+            const auto clampedText = clampedSt.getChildWithName ("tools").getChildWithName ("notes").getProperty ("text").toString();
+            expect (clampedText.length() == y2k::preset::Limits::kMaxNoteTextLength,
+                    "oversized utility notes text clamped to safe limit");
+        }
+
+        // Verify sticky notes survive full buildPayloadXml -> parsePayloadXml round-trip
+        {
+            y2k::preset::PresetPackage notePkg;
+            notePkg.kind       = y2k::preset::PresetKind::layoutOnly;
+            notePkg.title      = "Notes Roundtrip";
+            notePkg.appVersion = "3.6.1";
+            notePkg.layoutTree = cleanNoStickers;
+            const auto noteXml = y2k::preset::buildPayloadXml (notePkg);
+            y2k::preset::PresetPackage parsedNotePkg;
+            juce::String noteErr;
+            expect (y2k::preset::parsePayloadXml (noteXml, parsedNotePkg, noteErr), "notes payload XML parsed");
+            const auto rtNotes = parsedNotePkg.layoutTree.getChild (0)
+                                     .getChildWithName ("state")
+                                     .getChildWithName ("tools")
+                                     .getChildWithName ("notes");
+            expect (rtNotes.isValid()
+                    && rtNotes.getProperty ("text").toString()
+                       == juce::String::fromUTF8 ("Mix Checklist:\n- Kick -6 dB\n- 母带目标 -14 LUFS"),
+                    "utility sticky notes text preserved through payload XML round-trip");
+        }
 
         // Verify accidental local path stripped while fftScale kept
         const auto specState = cleanNoStickers.getChild (1).getChildWithName ("state");

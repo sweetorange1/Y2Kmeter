@@ -657,7 +657,8 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
 
     juce::ValueTree copy = rawState.createCopy();
 
-    // 1) Utility module: strip personal sticky notes text to prevent privacy leaks
+    // 1) Utility module: preserve sticky notes text (clamped to safe length) so authors can
+    //    share setup notes, checklists, chord charts, or credits in Workshop presets.
     if (moduleType == "utility")
     {
         auto tools = copy.getChildWithName ("tools");
@@ -666,8 +667,12 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
             for (int i = 0; i < tools.getNumChildren(); ++i)
             {
                 auto t = tools.getChild (i);
-                if (t.hasType ("notes") || t.hasProperty ("text"))
-                    t.setProperty ("text", juce::String(), nullptr);
+                if (t.hasType ("notes") && t.hasProperty ("text"))
+                {
+                    const auto noteText = t.getProperty ("text").toString();
+                    if (noteText.length() > Limits::kMaxNoteTextLength)
+                        t.setProperty ("text", noteText.substring (0, Limits::kMaxNoteTextLength), nullptr);
+                }
             }
         }
     }

@@ -55,6 +55,7 @@ struct Limits
     static constexpr int         kMaxStickerDimension      = 1024;
     static constexpr int         kMaxTitleLength           = 120;
     static constexpr int         kMaxDescriptionLength     = 4000;
+    static constexpr int         kMaxNoteTextLength        = 8000;
 };
 
 struct BundledSticker
@@ -177,7 +178,7 @@ void extractAndBundleWinampSkins (juce::ValueTree& rawLayoutTree,
                                   const WinampSkinBundleOptions& opts = {});
 
 // Sanitizes a single module's <state> ValueTree:
-//   - utility      : strips personal Notes text
+//   - utility      : preserves sticky Notes text (clamped to Limits::kMaxNoteTextLength)
 //   - winampPlayer : strips local skinPath, local track paths/URLs, and per-track EQ auto keys
 //                    while preserving validated workshopSkinRelPath / supporterDlcSkin markers
 //   - milkdrop     : preserves validated built-in presetFileName & all visual/wave/auto settings;

@@ -1796,7 +1796,7 @@ public:
                     break;
                 case ContentHoverZone::summaryBox:
                     setTooltip (y2k::help::make ("Package & Privacy Summary",
-                        "Shows what will be uploaded. Audio devices, achievements, private notes, playlist paths, and local file paths are automatically stripped before upload."));
+                        "Shows what will be uploaded. Audio devices, achievements, playlist paths, and local file paths are automatically stripped before upload."));
                     break;
                 case ContentHoverZone::uploadBar:
                     setTooltip (y2k::help::make ("Upload Progress",
@@ -2631,7 +2631,7 @@ private:
         }
         if (! pkg.stickers.empty())
             summary << y2k::trf ("Stickers: {0} sanitized PNGs", (int) pkg.stickers.size()) << "\n";
-        summary << y2k::tr ("Privacy sanitized: no audio devices, achievements, Winamp playlists, private notes, or local paths.");
+        summary << y2k::tr ("Privacy sanitized: no audio devices, achievements, Winamp playlists, or local paths.");
 
         publishSummaryText_ = summary;
         if (! summaryBoxRect_.isEmpty())
