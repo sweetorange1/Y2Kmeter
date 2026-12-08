@@ -1303,7 +1303,11 @@ public:
         includeStickersToggle_.setToggleState (false, juce::dontSendNotification);
         includeStickersToggle_.setTooltip (y2k::help::make ("Include Perler Stickers",
             "Re-encode canvas Perler bead stickers into clean PNGs with all local file paths stripped. Disabled when the canvas has no stickers."));
-        includeStickersToggle_.onClick = [this]() { updatePublishSummaryOnly(); };
+        includeStickersToggle_.onClick = [this]()
+        {
+            stickersToggleUserCustomized_ = true;
+            updatePublishSummaryOnly();
+        };
         addChildComponent (includeStickersToggle_);
 
         for (int i = 0; i < kNumDiscoveryTags; ++i)
@@ -2467,7 +2471,14 @@ private:
         const int stickerCount = callbacks_.getStickerCount ? callbacks_.getStickerCount() : 0;
         includeStickersToggle_.setEnabled (stickerCount > 0);
         if (stickerCount == 0)
+        {
             includeStickersToggle_.setToggleState (false, juce::dontSendNotification);
+            stickersToggleUserCustomized_ = false;
+        }
+        else if (! stickersToggleUserCustomized_)
+        {
+            includeStickersToggle_.setToggleState (true, juce::dontSendNotification);
+        }
         includeStickersToggle_.setButtonText (
             stickerCount > 0
                 ? y2k::trf ("Include {0} Perler stickers (no local paths)", stickerCount)
@@ -2908,6 +2919,7 @@ private:
     juce::TextEditor    titleEditor_, descEditor_, changeNoteEditor_;
     juce::ComboBox      visBox_;
     juce::ToggleButton  includeStickersToggle_;
+    bool                stickersToggleUserCustomized_ = false;
     juce::TextButton    tagBtns_[kNumDiscoveryTags];
     juce::TextButton    publishNowBtn_, legalBtn_;
 
