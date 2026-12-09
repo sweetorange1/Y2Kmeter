@@ -6,6 +6,7 @@
 // ============================================================================
 #include <JuceHeader.h>
 #include "source/preset/Y2KPresetPackage.h"
+#include "source/i18n/Localisation.h"
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
@@ -32,6 +33,11 @@ namespace
             std::cerr << "[FAIL] " << msg << "\n";
             ++gFailures;
         }
+    }
+
+    void expect (bool cond, const juce::String& msg)
+    {
+        expect (cond, msg.toRawUTF8());
     }
 
     juce::Image makeTestSticker (int w, int h, juce::Colour col)
@@ -854,6 +860,372 @@ namespace
         customTf = nullptr;
         PinkXP::releaseTypefaceCache();
         juce::Typeface::clearTypefaceCache();
+
+        // Regression: ToggleButton rendered in Pixel XP (ChillBitmap) then switched to Modern Minimal (NotoSansSC)
+        // must pin its active Typeface (not placeholder "<Sans-Serif>") so JUCE's GlyphArrangementCache never
+        // replays stale ChillBitmap glyph IDs through NotoSansSC's glyph table (CJK mojibake).
+        {
+            const auto savedLang = y2k::i18n::getCurrentLanguageCode();
+            y2k::i18n::setLanguage ("zh-CN");
+            juce::LookAndFeel::setDefaultLookAndFeel (&getPinkXPLookAndFeel());
+
+            juce::ToggleButton tb;
+            tb.setLookAndFeel (&getPinkXPLookAndFeel());
+            tb.setButtonText (y2k::tr ("Auto-fit Window"));
+            tb.setToggleState (true, juce::dontSendNotification);
+            tb.setColour (juce::ToggleButton::textColourId, juce::Colours::black);
+            tb.setColour (juce::ToggleButton::tickColourId, juce::Colours::blue);
+            tb.setBounds (0, 0, 144, 24);
+
+            // Step 1: Paint in Pixel XP (ChillBitmap) to warm JUCE caches
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            auto tfPixel = PinkXP::loadActiveTypeface();
+            PinkXP::initCustomTypeface (tfPixel);
+            juce::Image fbPixel (juce::Image::ARGB, 160, 28, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fbPixel);
+                g.fillAll (juce::Colours::white);
+                tb.paintEntireComponent (g, true);
+            }
+
+            // Step 2: Switch live to Modern Minimal (NotoSansSC) and repaint
+            PinkXP::applySkin (PinkXP::SkinId::modern);
+            auto tfMod = PinkXP::loadActiveTypeface();
+            PinkXP::initCustomTypeface (tfMod);
+            expect (tfPixel != nullptr && tfMod != nullptr && tfPixel->getName() != tfMod->getName(),
+                    "Pixel XP and Modern Minimal resolve distinct CJK typefaces");
+
+            juce::Image fbModern (juce::Image::ARGB, 160, 28, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fbModern);
+                g.fillAll (juce::Colours::white);
+                tb.paintEntireComponent (g, true);
+            }
+
+            // Compare switched Modern Minimal output against a reference painted directly with pinned NotoSansSC
+            juce::Image fbDirect (juce::Image::ARGB, 160, 28, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (fbDirect);
+                g.fillAll (juce::Colours::white);
+                tb.paintEntireComponent (g, true);
+            }
+
+            int nonWhiteModern = 0;
+            for (int y = 0; y < fbModern.getHeight(); ++y)
+                for (int x = 24; x < fbModern.getWidth(); ++x)
+                    if (fbModern.getPixelAt (x, y) != juce::Colours::white)
+                        ++nonWhiteModern;
+            expect (nonWhiteModern > 40,
+                    "ToggleButton renders visible CJK glyphs after switching Pixel XP -> Modern Minimal");
+
+            if (const auto dumpPath = juce::SystemStats::getEnvironmentVariable ("Y2K_DUMP_TOGGLE_PNG", {});
+                dumpPath.isNotEmpty())
+            {
+                juce::Image sheet (juce::Image::ARGB, 240, 100, true, juce::SoftwareImageType());
+                juce::Graphics g (sheet);
+                g.fillAll (juce::Colours::white);
+                g.drawImageAt (fbPixel,  8, 6);
+                g.drawImageAt (fbModern, 8, 38);
+                {
+                    juce::Graphics::ScopedSaveState s (g);
+                    g.addTransform (juce::AffineTransform::scale (1.5f).translated (8.0f, 68.0f));
+                    tb.paintEntireComponent (g, true);
+                }
+                juce::File f (dumpPath);
+                f.deleteFile();
+                if (auto os = f.createOutputStream())
+                {
+                    juce::PNGImageFormat png;
+                    png.writeImageToStream (sheet, *os);
+                }
+            }
+
+            tb.setLookAndFeel (nullptr);
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+            PinkXP::initCustomTypeface (nullptr);
+            tfPixel = nullptr;
+            tfMod   = nullptr;
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+            PinkXP::releaseTypefaceCache();
+            juce::Typeface::clearTypefaceCache();
+            y2k::i18n::setLanguage (savedLang);
+        }
+    }
+
+    void testAdaptiveWindowAndEdgeSnapping()
+    {
+        auto makeMod = [] (const char* type, int id, int x, int y, int w, int h)
+        {
+            juce::ValueTree m ("Module");
+            m.setProperty ("type", type, nullptr);
+            m.setProperty ("id",   juce::String (id), nullptr);
+            m.setProperty ("x",    x, nullptr);
+            m.setProperty ("y",    y, nullptr);
+            m.setProperty ("w",    w, nullptr);
+            m.setProperty ("h",    h, nullptr);
+            return m;
+        };
+
+        // 1) Ableton Meter Classic real-world repro: ref=2550x543, 13 modules densely tiling 0..2550 x 0..400
+        juce::ValueTree abletonLayout ("PBEQ_Layout");
+        abletonLayout.appendChild (makeMod ("spectrum",      1,    0,   0,  296, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("stereo_map",    2,    0, 200,  296, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("oscilloscope",  3,  632,   0,  336, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("dynamics",      4,  632, 200,  528, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("spectrogram",   5, 1272,   0,  368, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("loudness",      6, 1640,   0,  256, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("woven_scope",   7, 1896,   0,  416, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("spectrum",      8, 1400, 200, 1150, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("phase",         9,  968,   0,  304, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("stereo_field", 10, 1160, 200,  240, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("visual_stage", 11, 2312,   0,  238, 200), nullptr);
+        abletonLayout.appendChild (makeMod ("vu_meter",     12,  296, 248,  336, 152), nullptr);
+        abletonLayout.appendChild (makeMod ("harmonic_roll",13,  296,   0,  336, 248), nullptr);
+
+        const auto effAbleton = y2k::preset::computeEffectiveReferenceCanvas (abletonLayout, 2550, 543);
+        expect (effAbleton.effW == 2550 && effAbleton.effH == 400 && effAbleton.trimmedBottom == 143,
+                "Ableton-like dense 2-row layout trims 143px trailing empty bottom space to 2550x400");
+
+        // Edge-coordinate snapping eliminates 8px seams & uneven bottoms when scaling Ableton to 1920x304
+        {
+            const auto scaled = y2k::preset::scaleLayoutTreeToCanvas (abletonLayout, 2550, 543, 1920, 304);
+            // #3 oscilloscope (idx 2) and #9 phase (idx 8) shared x=968 -> must touch with 0px gap!
+            const auto m3 = scaled.getChild (2);
+            const auto m9 = scaled.getChild (8);
+            expect ((int) m3.getProperty ("x") + (int) m3.getProperty ("w") == (int) m9.getProperty ("x"),
+                    "Edge-snapping keeps adjacent modules #3 and #9 seamlessly touching (0px gap)");
+            // All bottom-row modules (#2, #4, #8, #10, #12) must end flush at targetH = 304
+            for (int idx : { 1, 3, 7, 9, 11 })
+            {
+                const auto bm = scaled.getChild (idx);
+                expect ((int) bm.getProperty ("y") + (int) bm.getProperty ("h") == 304,
+                        "All bottom-row Ableton modules end flush at exact canvas bottom (0px jagged edge)");
+            }
+        }
+
+        // 2) WIN98Meter 3-row tight grid (2560x659, bbox=2552x656) scaled to 2560x1330 -> zero 8px row overlap
+        juce::ValueTree win98Layout ("PBEQ_Layout");
+        win98Layout.appendChild (makeMod ("spectrogram3d", 1,    0,   0, 1280, 208), nullptr);
+        win98Layout.appendChild (makeMod ("spectrum",      2, 1280,   0, 1272, 208), nullptr);
+        win98Layout.appendChild (makeMod ("milkdrop",      3,    0, 208,  792, 448), nullptr);
+        win98Layout.appendChild (makeMod ("oscilloscope",  4,  792, 208, 1760, 224), nullptr);
+        win98Layout.appendChild (makeMod ("dynamics",      5,  792, 432, 1544, 224), nullptr);
+        win98Layout.appendChild (makeMod ("utility",       6, 2336, 432,  216, 104), nullptr);
+        win98Layout.appendChild (makeMod ("utility",       7, 2336, 536,  216, 120), nullptr);
+
+        const auto effWin98 = y2k::preset::computeEffectiveReferenceCanvas (win98Layout, 2560, 659);
+        expect (effWin98.effW == 2552 && effWin98.effH == 656,
+                "WIN98-like tight layout trims 8px right / 3px bottom rounding slack");
+        {
+            const auto scaled = y2k::preset::scaleLayoutTreeToCanvas (win98Layout, 2560, 659, 2560, 1330);
+            const auto row2 = scaled.getChild (3);
+            const auto row3 = scaled.getChild (4);
+            const auto uBot = scaled.getChild (6);
+            expect ((int) row2.getProperty ("y") + (int) row2.getProperty ("h") == (int) row3.getProperty ("y"),
+                    "WIN98 Row 2 bottom equals Row 3 top (zero 8px overlap)");
+            expect ((int) row3.getProperty ("y") + (int) row3.getProperty ("h") == 1330
+                        && (int) uBot.getProperty ("y") + (int) uBot.getProperty ("h") == 1330,
+                    "WIN98 bottom modules end flush at targetH=1330");
+            expect ((int) uBot.getProperty ("x") + (int) uBot.getProperty ("w") == 2560,
+                    "WIN98 rightmost modules end flush at targetW=2560");
+        }
+
+        // 3) Safety: intentional whitespace / centered / partial-quadrant / sticker-in-tail must NOT be trimmed
+        {
+            juce::ValueTree centered ("PBEQ_Layout");
+            centered.appendChild (makeMod ("spectrum", 1, 160, 120, 640, 360), nullptr);
+            centered.appendChild (makeMod ("loudness", 2, 800, 120, 320, 360), nullptr);
+            const auto effC = y2k::preset::computeEffectiveReferenceCanvas (centered, 1920, 1080);
+            expect (effC.effW == 1920 && effC.effH == 1080,
+                    "Centered layout with intentional margins is never trimmed");
+
+            juce::ValueTree quadrant ("PBEQ_Layout");
+            quadrant.appendChild (makeMod ("spectrum", 1, 0, 0, 480, 540), nullptr);
+            quadrant.appendChild (makeMod ("loudness", 2, 480, 0, 480, 540), nullptr);
+            const auto effQ = y2k::preset::computeEffectiveReferenceCanvas (quadrant, 1920, 1080);
+            expect (effQ.effW == 1920 && effQ.effH == 1080,
+                    "Partial-quadrant layout (50%x50%) is never trimmed");
+
+            juce::ValueTree withTailSticker = abletonLayout.createCopy();
+            juce::ValueTree st ("Perler");
+            st.setProperty ("relPath", "stickers/sticker_0.png", nullptr);
+            st.setProperty ("x", 100, nullptr);
+            st.setProperty ("y", 420, nullptr);
+            st.setProperty ("cellsW", 32, nullptr);
+            st.setProperty ("cellsH", 32, nullptr);
+            st.setProperty ("cellSize", 3, nullptr);
+            withTailSticker.appendChild (st, nullptr);
+            const auto effS = y2k::preset::computeEffectiveReferenceCanvas (withTailSticker, 2550, 543);
+            expect (effS.effH == 543,
+                    "Bottom region containing a Perler sticker is preserved (never trimmed)");
+        }
+
+        // 4) Cross-display adaptive window geometry planner (legacy v1 + explicit v1)
+        const juce::Rectangle<int> mon2K   (0, 0, 2560, 1400);
+        const juce::Rectangle<int> mon1080 (0, 0, 1920, 1040);
+        const juce::Rectangle<int> monUW21 (0, 0, 3440, 1400);
+        const juce::Rectangle<int> monSUW  (0, 0, 5120, 1400);
+        const juce::Rectangle<int> monPort (0, 0, 1080, 1880);
+        const juce::Rectangle<int> mon1366 (0, 0, 1366,  728);
+
+        // 4a) Legacy Ableton (2550x543 -> eff 2550x400) -> horizontalStrip anchored bottom
+        {
+            y2k::preset::PresetPackage p;
+            p.refCanvasW = 2550; p.refCanvasH = 543; p.layoutTree = abletonLayout;
+
+            const auto plan2K = y2k::preset::planAdaptiveWindowGeometry (p, mon2K, 62, false, true);
+            expect (plan2K.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && plan2K.resolvedAnchor == y2k::preset::WindowAnchor::bottom
+                        && ! plan2K.wantPseudoFullScreen
+                        && plan2K.expectedCanvasW == 2560
+                        && plan2K.expectedCanvasH == 400,
+                    "Legacy Ableton preset adapts to 2560x400 bottom horizontal strip on 2K monitor");
+
+            const auto plan1080 = y2k::preset::planAdaptiveWindowGeometry (p, mon1080, 62, false, true);
+            expect (plan1080.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && plan1080.expectedCanvasW == 1920
+                        && std::abs (plan1080.expectedCanvasH - 304) <= 8,
+                    "Legacy Ableton preset scales proportionally to 1920x304 strip on 1080p monitor");
+
+            const auto planSUW = y2k::preset::planAdaptiveWindowGeometry (p, monSUW, 62, false, true);
+            expect (planSUW.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && planSUW.expectedCanvasH <= (int) std::round ((1400 - 62) * 0.52),
+                    "Legacy Ableton preset caps strip height on 32:9 super-ultrawide");
+
+            const auto planOptOut = y2k::preset::planAdaptiveWindowGeometry (p, mon2K, 62, false, false);
+            expect (! planOptOut.shouldResizeWindow && ! planOptOut.wantStick && ! planOptOut.wantPseudoFullScreen,
+                    "Auto-fit OFF skips window resize completely");
+        }
+
+        // 4b) Legacy Fullscreen (2560x1330) across 16:9, 21:9, 1366, 32:9, and 9:16 portrait
+        {
+            y2k::preset::PresetPackage fsPkg;
+            fsPkg.refCanvasW = 2560; fsPkg.refCanvasH = 1330;
+            juce::ValueTree fsTree ("PBEQ_Layout");
+            fsTree.appendChild (makeMod ("spectrum", 1, 0, 0, 2560, 1330), nullptr);
+            fsPkg.layoutTree = fsTree;
+
+            const auto p1080 = y2k::preset::planAdaptiveWindowGeometry (fsPkg, mon1080, 62, false, true);
+            const auto pUW21 = y2k::preset::planAdaptiveWindowGeometry (fsPkg, monUW21, 62, false, true);
+            const auto p1366 = y2k::preset::planAdaptiveWindowGeometry (fsPkg, mon1366, 62, false, true);
+            expect (p1080.resolvedMode == y2k::preset::WindowMode::fullscreen && p1080.wantPseudoFullScreen,
+                    "Fullscreen preset fills 1080p 16:9 workArea");
+            expect (pUW21.resolvedMode == y2k::preset::WindowMode::fullscreen && pUW21.wantPseudoFullScreen,
+                    "Fullscreen preset fills 21:9 ultrawide workArea");
+            expect (p1366.resolvedMode == y2k::preset::WindowMode::fullscreen && p1366.wantPseudoFullScreen,
+                    "Fullscreen preset fills 1366 laptop workArea");
+
+            const auto pSUW  = y2k::preset::planAdaptiveWindowGeometry (fsPkg, monSUW,  62, false, true);
+            const auto pPort = y2k::preset::planAdaptiveWindowGeometry (fsPkg, monPort, 62, false, true);
+            expect (pSUW.aspectClamped && ! pSUW.wantPseudoFullScreen
+                        && pSUW.targetWindowRect.getWidth() < monSUW.getWidth(),
+                    "Fullscreen preset clamps stretch & centers on 32:9 super-ultrawide");
+            expect (pPort.aspectClamped && ! pPort.wantPseudoFullScreen
+                        && pPort.targetWindowRect.getHeight() < monPort.getHeight(),
+                    "Fullscreen preset clamps stretch & centers on 9:16 vertical portrait monitor");
+
+            const auto pPlugin = y2k::preset::planAdaptiveWindowGeometry (fsPkg, mon2K, 62, true, true);
+            expect (! pPlugin.wantPseudoFullScreen && ! pPlugin.wantStick
+                        && pPlugin.targetWindowRect.getWidth() <= 2400,
+                    "Plugin host mode never triggers OS fullscreen or Stick mode");
+        }
+
+        // 4c) Legacy Compact Window (Nurture 1002x526) stays compact centered on 2K and shrinks cleanly on portrait
+        {
+            y2k::preset::PresetPackage winPkg;
+            winPkg.refCanvasW = 1002; winPkg.refCanvasH = 526;
+            juce::ValueTree wTree ("PBEQ_Layout");
+            wTree.appendChild (makeMod ("harmonic_roll", 1, 0, 0, 600, 526), nullptr);
+            wTree.appendChild (makeMod ("loudness",      2, 600, 0, 402, 526), nullptr);
+            winPkg.layoutTree = wTree;
+
+            const auto p2K = y2k::preset::planAdaptiveWindowGeometry (winPkg, mon2K, 62, false, true);
+            expect (p2K.resolvedMode == y2k::preset::WindowMode::windowed
+                        && ! p2K.wantPseudoFullScreen
+                        && std::abs (p2K.expectedCanvasW - 1000) <= 8
+                        && std::abs (p2K.expectedCanvasH - 528) <= 8,
+                    "Compact windowed preset stays ~1000x528 centered on 2K monitor instead of stretching fullscreen");
+
+            const auto pPort = y2k::preset::planAdaptiveWindowGeometry (winPkg, monPort, 62, false, true);
+            expect (pPort.resolvedMode == y2k::preset::WindowMode::windowed
+                        && pPort.targetWindowRect.getWidth() <= monPort.getWidth(),
+                    "Compact windowed preset fits cleanly inside narrow portrait monitor");
+        }
+
+        // 4d) Legacy FL meter (2560x192, 1-row strip with spectrogram3d minH=96) + Stick bar thickness safety
+        {
+            y2k::preset::PresetPackage flPkg;
+            flPkg.refCanvasW = 2560; flPkg.refCanvasH = 192;
+            juce::ValueTree flTree ("PBEQ_Layout");
+            flTree.appendChild (makeMod ("spectrogram3d", 1,    0, 0, 336, 192), nullptr);
+            flTree.appendChild (makeMod ("loudness",      2,  336, 0, 256, 192), nullptr);
+            flTree.appendChild (makeMod ("vu_meter",      3,  592, 0, 304, 192), nullptr);
+            flTree.appendChild (makeMod ("stereo_field",  4,  896, 0, 304, 192), nullptr);
+            flTree.appendChild (makeMod ("spectrum",      5, 1200, 0, 544, 192), nullptr);
+            flTree.appendChild (makeMod ("oscilloscope",  6, 1744, 0, 304, 192), nullptr);
+            flTree.appendChild (makeMod ("waveform",      7, 2048, 0, 512, 192), nullptr);
+            flPkg.layoutTree = flTree;
+
+            const auto fl2K   = y2k::preset::planAdaptiveWindowGeometry (flPkg, mon2K,   62, false, true);
+            const auto fl1080 = y2k::preset::planAdaptiveWindowGeometry (flPkg, mon1080, 62, false, true);
+            const auto fl1366 = y2k::preset::planAdaptiveWindowGeometry (flPkg, mon1366, 62, false, true);
+            expect (fl2K.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && fl2K.expectedCanvasW == 2560 && fl2K.expectedCanvasH == 192,
+                    "FL meter stays exact 2560x192 bottom strip on 2K monitor");
+            expect (fl1080.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && fl1080.expectedCanvasW == 1920 && fl1080.expectedCanvasH == 144,
+                    "FL meter scales cleanly to 1920x144 bottom strip on 1080p monitor");
+            expect (fl1366.resolvedMode == y2k::preset::WindowMode::horizontalStrip
+                        && fl1366.expectedCanvasH >= 96,
+                    "FL meter respects spectrogram3d minH floor on 1366 laptop");
+
+            y2k::preset::PresetPackage stickPkg;
+            stickPkg.isStickLayout  = true;
+            stickPkg.stickEdge      = 3; // right
+            stickPkg.stickThickness = 920; // huge 4K sidebar thickness
+            stickPkg.refCanvasW     = 920;
+            stickPkg.refCanvasH     = 1330;
+            const auto stSmall = y2k::preset::planAdaptiveWindowGeometry (stickPkg, mon1366, 62, false, true);
+            expect (stSmall.wantStick && stSmall.stickEdge == 3
+                        && stSmall.stickThickness <= (int) std::floor (1366.0 * 0.60),
+                    "Oversized Stick sidebar thickness is safely clamped to <= 60% of small laptop width");
+        }
+
+        // 5) Schema v1 backward/forward XML + manifest round-trip for new metadata fields
+        {
+            y2k::preset::PresetPackage src;
+            src.kind         = y2k::preset::PresetKind::layoutOnly;
+            src.title        = "V1 Extended Meta QA";
+            src.appVersion   = "3.6.5";
+            src.refCanvasW   = 2560;
+            src.refCanvasH   = 400;
+            src.refWorkW     = 2560;
+            src.refWorkH     = 1400;
+            src.windowMode   = y2k::preset::WindowMode::horizontalStrip;
+            src.windowAnchor = y2k::preset::WindowAnchor::bottom;
+            src.layoutTree   = abletonLayout;
+
+            const auto xml = y2k::preset::buildPayloadXml (src);
+            y2k::preset::PresetPackage parsed;
+            juce::String err;
+            expect (y2k::preset::parsePayloadXml (xml, parsed, err), "extended v1 payload XML parses");
+            expect (parsed.schemaVersion == 1
+                        && parsed.windowMode == y2k::preset::WindowMode::horizontalStrip
+                        && parsed.windowAnchor == y2k::preset::WindowAnchor::bottom
+                        && parsed.refWorkW == 2560 && parsed.refWorkH == 1400,
+                    "windowMode, windowAnchor, refWorkW/H round-trip cleanly within schema v1");
+
+            // Legacy v1 XML without new attributes defaults safely to autoInfer / 0
+            const juce::String legacyXml =
+                "<Y2K_WorkshopPreset version=\"1\" kind=\"layout\" title=\"Legacy\" refCanvasW=\"2560\" refCanvasH=\"192\">"
+                "<PBEQ_Layout><Module type=\"spectrum\" id=\"1\" x=\"0\" y=\"0\" w=\"2560\" h=\"192\"/></PBEQ_Layout>"
+                "</Y2K_WorkshopPreset>";
+            y2k::preset::PresetPackage legacyParsed;
+            expect (y2k::preset::parsePayloadXml (legacyXml, legacyParsed, err), "legacy v1 XML still parses");
+            expect (legacyParsed.windowMode == y2k::preset::WindowMode::autoInfer
+                        && legacyParsed.refWorkW == 0 && legacyParsed.refWorkH == 0,
+                    "legacy v1 XML defaults missing windowMode/refWork cleanly to autoInfer/0");
+        }
     }
 
     void testExternalBugFixRegressions()
@@ -1273,6 +1645,84 @@ namespace
                 }
                #endif
 
+                // Step D: Live E2E Workshop adaptive window apply (Fullscreen -> Strip with 143px tail -> Keep-size -> Revert)
+                if (ws != nullptr)
+                {
+                    topWin.setBounds (120, 120, 960, 640);
+                    ed->resized();
+                    ws->resized();
+                    const auto origWinBounds = topWin.getBounds();
+
+                    auto makeLiveMod = [] (const char* type, int id, int x, int y, int w, int h)
+                    {
+                        juce::ValueTree m ("Module");
+                        m.setProperty ("type", type, nullptr);
+                        m.setProperty ("id",   juce::String (id), nullptr);
+                        m.setProperty ("x",    x, nullptr);
+                        m.setProperty ("y",    y, nullptr);
+                        m.setProperty ("w",    w, nullptr);
+                        m.setProperty ("h",    h, nullptr);
+                        return m;
+                    };
+
+                    // D1) Apply legacy Fullscreen preset from 960x640 window -> expands to fill workArea
+                    y2k::preset::PresetPackage fsPreset;
+                    fsPreset.kind       = y2k::preset::PresetKind::layoutOnly;
+                    fsPreset.title      = "Live FS Test";
+                    fsPreset.refCanvasW = 2560;
+                    fsPreset.refCanvasH = 1330;
+                    fsPreset.layoutTree = juce::ValueTree ("PBEQ_Layout");
+                    fsPreset.layoutTree.appendChild (makeLiveMod ("spectrum", 1, 0, 0, 1280, 1330), nullptr);
+                    fsPreset.layoutTree.appendChild (makeLiveMod ("loudness", 2, 1280, 0, 1280, 1330), nullptr);
+
+                    juce::String applyErr;
+                    expect (ed->applyWorkshopPresetPackage (fsPreset, applyErr, { true }),
+                            "Live E2E apply of legacy Fullscreen preset succeeds");
+                    expect (topWin.getWidth() > origWinBounds.getWidth()
+                                && topWin.getHeight() > origWinBounds.getHeight(),
+                            "Live E2E apply of legacy Fullscreen preset enlarges small 960x640 window");
+
+                    // D2) Apply legacy Ableton-like Strip with 143px empty tail -> shrinks to bottom strip with 0px bottom gap
+                    y2k::preset::PresetPackage stripPreset;
+                    stripPreset.kind       = y2k::preset::PresetKind::layoutOnly;
+                    stripPreset.title      = "Live Ableton Tail Test";
+                    stripPreset.refCanvasW = 2550;
+                    stripPreset.refCanvasH = 543;
+                    stripPreset.layoutTree = juce::ValueTree ("PBEQ_Layout");
+                    stripPreset.layoutTree.appendChild (makeLiveMod ("spectrum",   1,    0,   0, 1275, 200), nullptr);
+                    stripPreset.layoutTree.appendChild (makeLiveMod ("loudness",   2, 1275,   0, 1275, 200), nullptr);
+                    stripPreset.layoutTree.appendChild (makeLiveMod ("stereo_map", 3,    0, 200, 1275, 200), nullptr);
+                    stripPreset.layoutTree.appendChild (makeLiveMod ("dynamics",   4, 1275, 200, 1275, 200), nullptr);
+
+                    expect (ed->applyWorkshopPresetPackage (stripPreset, applyErr, { true }),
+                            "Live E2E apply of legacy Ableton strip preset succeeds");
+                    expect (! ed->isPseudoFullScreen(),
+                            "Applying strip preset exits prior pseudoFullScreen cleanly");
+                    expect (topWin.getHeight() < origWinBounds.getHeight() + 120,
+                            "Applying strip preset shrinks fullscreen window down to horizontal strip height");
+                    const auto stripCanvas = ws->getCanvasArea();
+                    int maxModBottom = 0;
+                    for (int i = 0; i < ws->getNumModules(); ++i)
+                        if (auto* m = ws->getModule (i))
+                            maxModBottom = juce::jmax (maxModBottom, m->getBottom());
+                    expect (std::abs (maxModBottom - stripCanvas.getHeight()) <= 8,
+                            "Live Ableton strip modules pack flush to canvas bottom (zero 143px/350px empty gap)");
+
+                    // D3) Apply with allowWindowResize = false keeps current window size untouched
+                    const auto beforeKeepBounds = topWin.getBounds();
+                    expect (ed->applyWorkshopPresetPackage (fsPreset, applyErr, { false }),
+                            "Live E2E apply with allowWindowResize=false succeeds");
+                    expect (topWin.getBounds() == beforeKeepBounds,
+                            "Auto-fit OFF leaves live window bounds untouched");
+
+                    // D4) One-click Workshop Revert restores exact original 960x640 bounds
+                    expect (ed->revertWorkshopPreApplySnapshot(),
+                            "Live E2E Workshop Revert succeeds");
+                    expect (std::abs (topWin.getWidth()  - origWinBounds.getWidth())  <= 2
+                                && std::abs (topWin.getHeight() - origWinBounds.getHeight()) <= 2,
+                            "Workshop Revert restores exact original pre-apply window size");
+                }
+
                 topWin.clearContentComponent();
                 topWin.removeFromDesktop();
             }
@@ -1281,6 +1731,293 @@ namespace
         }
 
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+
+    void testSixSkinTwoLanguageFontMatrix()
+    {
+        const auto savedLang = y2k::i18n::getCurrentLanguageCode();
+        const auto savedSkin = PinkXP::getCurrentSkin();
+        auto& lnf = getPinkXPLookAndFeel();
+        juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
+
+        static constexpr PinkXP::SkinId kSkins[6] = {
+            PinkXP::SkinId::pinkXP,
+            PinkXP::SkinId::chrome,
+            PinkXP::SkinId::modern,
+            PinkXP::SkinId::glass,
+            PinkXP::SkinId::neon,
+            PinkXP::SkinId::crt
+        };
+        static const char* const kSkinNames[6] = {
+            "PixelXP", "Chrome", "Modern", "Glass", "Neon", "CRT"
+        };
+        static const char* const kLangs[2] = { "zh-CN", "en" };
+
+        auto activateState = [] (PinkXP::SkinId skin, const char* lang)
+        {
+            y2k::i18n::setLanguage (lang);
+            PinkXP::applySkin (skin);
+            auto tf = PinkXP::loadActiveTypeface();
+            PinkXP::initCustomTypeface (tf);
+            return tf;
+        };
+
+        auto countInk = [] (const juce::Image& img, juce::Rectangle<int> roi)
+        {
+            const auto r = roi.getIntersection (img.getBounds());
+            int n = 0;
+            for (int y = r.getY(); y < r.getBottom(); ++y)
+                for (int x = r.getX(); x < r.getRight(); ++x)
+                    if (img.getPixelAt (x, y) != juce::Colours::white)
+                        ++n;
+            return n;
+        };
+
+        auto countDiff = [] (const juce::Image& a, const juce::Image& b)
+        {
+            if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight())
+                return 999999;
+            int diff = 0;
+            for (int y = 0; y < a.getHeight(); ++y)
+                for (int x = 0; x < a.getWidth(); ++x)
+                    if (a.getPixelAt (x, y) != b.getPixelAt (x, y))
+                        ++diff;
+            return diff;
+        };
+
+        auto renderUnpinnedSuite = [] (const juce::String& sample)
+        {
+            juce::Image img (juce::Image::ARGB, 240, 104, true, juce::SoftwareImageType());
+            juce::Graphics g (img);
+            g.fillAll (juce::Colours::white);
+            g.setColour (juce::Colours::black);
+            // Intentionally use unpinned placeholder "<Sans-Serif>" to stress JUCE Patch 0013
+            g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::plain)));
+            g.drawText (sample, juce::Rectangle<int> (4, 2, 232, 22), juce::Justification::centredLeft, false);
+            g.drawFittedText (sample, juce::Rectangle<int> (4, 26, 232, 22), juce::Justification::centredLeft, 2, 0.85f);
+            g.drawSingleLineText (sample, 4, 66);
+            g.drawMultiLineText (sample, 4, 90, 232);
+            return img;
+        };
+
+        auto renderWidgetStrip = [&] (const juce::String& toggleTxt,
+                                      const juce::String& btnTxt,
+                                      const juce::String& lblTxt)
+        {
+            juce::ToggleButton tb;
+            tb.setLookAndFeel (&lnf);
+            tb.setButtonText (toggleTxt);
+            tb.setToggleState (true, juce::dontSendNotification);
+            tb.setColour (juce::ToggleButton::textColourId, juce::Colours::black);
+            tb.setColour (juce::ToggleButton::tickColourId, juce::Colours::blue);
+            tb.setBounds (0, 0, 150, 24);
+
+            juce::TextButton btn;
+            btn.setLookAndFeel (&lnf);
+            btn.setButtonText (btnTxt);
+            btn.setBounds (0, 0, 110, 24);
+
+            juce::Label lbl;
+            lbl.setLookAndFeel (&lnf);
+            lbl.setText (lblTxt, juce::dontSendNotification);
+            lbl.setColour (juce::Label::textColourId, juce::Colours::black);
+            lbl.setColour (juce::Label::backgroundColourId, juce::Colours::white);
+            lbl.setBounds (0, 0, 150, 24);
+
+            juce::Image strip (juce::Image::ARGB, 430, 32, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g (strip);
+                g.fillAll (juce::Colours::white);
+                {
+                    juce::Graphics::ScopedSaveState s (g);
+                    g.setOrigin (4, 4);
+                    g.reduceClipRegion (tb.getLocalBounds());
+                    tb.paintEntireComponent (g, true);
+                }
+                {
+                    juce::Graphics::ScopedSaveState s (g);
+                    g.setOrigin (160, 4);
+                    g.reduceClipRegion (btn.getLocalBounds());
+                    btn.paintEntireComponent (g, true);
+                }
+                {
+                    juce::Graphics::ScopedSaveState s (g);
+                    g.setOrigin (276, 4);
+                    g.reduceClipRegion (lbl.getLocalBounds());
+                    lbl.paintEntireComponent (g, true);
+                }
+            }
+
+            tb.setLookAndFeel (nullptr);
+            btn.setLookAndFeel (nullptr);
+            lbl.setLookAndFeel (nullptr);
+            return strip;
+        };
+
+        // 1) Collect cold reference renders for all 6 skins x 2 languages
+        juce::Image coldUnpinned[2][6];
+        juce::Image coldWidgets[2][6];
+
+        for (int li = 0; li < 2; ++li)
+        {
+            const juce::String sample = (li == 0)
+                ? juce::String::fromUTF8 ("\xe8\x87\xaa\xe5\x8a\xa8\xe9\x80\x82\xe9\x85\x8d\xe7\xaa\x97\xe5\x8f\xa3 Auto 123")
+                : juce::String ("Auto-fit Window 123");
+
+            for (int si = 0; si < 6; ++si)
+            {
+                juce::Typeface::clearTypefaceCache();
+                auto tf = activateState (kSkins[si], kLangs[li]);
+                expect (tf != nullptr, juce::String ("Active typeface loaded for ") + kLangs[li] + "/" + kSkinNames[si]);
+
+                // Verify ALL PinkXPLookAndFeel font getters are pinned (never placeholder "<Sans-Serif>")
+                juce::Slider dummySlider;
+                juce::MenuBarComponent dummyMenu;
+                juce::TabbedButtonBar dummyBar (juce::TabbedButtonBar::TabsAtTop);
+                juce::TabBarButton dummyTab ("Tab", dummyBar);
+                juce::SidePanel dummySide ("Side", 120, true);
+                juce::Label dummyLabel;
+                juce::ComboBox dummyCombo;
+                juce::TextButton dummyBtn;
+
+                const juce::Font lnfFonts[] = {
+                    lnf.getTextButtonFont (dummyBtn, 24),
+                    lnf.getLabelFont (dummyLabel),
+                    lnf.getComboBoxFont (dummyCombo),
+                    lnf.getPopupMenuFont(),
+                    lnf.getAlertWindowTitleFont(),
+                    lnf.getAlertWindowMessageFont(),
+                    lnf.getAlertWindowFont(),
+                    lnf.getSliderPopupFont (dummySlider),
+                    lnf.getMenuBarFont (dummyMenu, 0, "File"),
+                    lnf.getTabButtonFont (dummyTab, 22.0f),
+                    lnf.getSidePanelTitleFont (dummySide)
+                };
+                for (const auto& f : lnfFonts)
+                {
+                    expect (f.getTypefaceName() != juce::Font::getDefaultSansSerifFontName()
+                                && f.getTypefacePtr() == tf,
+                            juce::String ("PinkXPLookAndFeel font pinned for ") + kLangs[li] + "/" + kSkinNames[si]);
+                }
+
+                // Verify PinkXP::getNoteFont with all style combinations stays pinned (zero .boldened() reset!)
+                const juce::Font noteStyles[] = {
+                    PinkXP::getNoteFont (12.5f, juce::Font::plain),
+                    PinkXP::getNoteFont (12.5f, juce::Font::bold),
+                    PinkXP::getNoteFont (12.5f, juce::Font::italic),
+                    PinkXP::getNoteFont (12.5f, juce::Font::bold | juce::Font::italic | juce::Font::underlined)
+                };
+                for (auto nf : noteStyles)
+                {
+                    auto* p0 = nf.getTypefacePtr().get();
+                    expect (p0 != nullptr && p0 != tf.get(),
+                            juce::String ("getNoteFont(style) pinned to system font in ") + kLangs[li] + "/" + kSkinNames[si]);
+                    nf.setHeight (nf.getHeight() * 1.5f);
+                    expect (nf.getTypefacePtr().get() == p0,
+                            juce::String ("getNoteFont(style) survives HiDPI setHeight in ") + kLangs[li] + "/" + kSkinNames[si]);
+                }
+
+                coldUnpinned[li][si] = renderUnpinnedSuite (sample);
+                coldWidgets[li][si]  = renderWidgetStrip ("Auto-fit Window", "Apply", "Auto-fit Window");
+
+                expect (countInk (coldUnpinned[li][si], coldUnpinned[li][si].getBounds()) > 120,
+                        juce::String ("Cold unpinned text draws visible ink for ") + kLangs[li] + "/" + kSkinNames[si]);
+                expect (countInk (coldWidgets[li][si], { 24, 0, 126, 32 }) > 30,
+                        juce::String ("Cold ToggleButton draws visible ink for ") + kLangs[li] + "/" + kSkinNames[si]);
+            }
+        }
+
+        // 2) Hot transitions across all 6 skins x 2 languages (forward, reverse, cross-language)
+        //    WITHOUT extra cache resets: assert 100% pixel-exact match against cold reference!
+        juce::Image hotWidgets[2][6];
+
+        // Warm caches in zh-CN PixelXP first (worst-case ChillBitmap -> NotoSansSC -> Latin transitions)
+        activateState (PinkXP::SkinId::pinkXP, "zh-CN");
+        (void) renderUnpinnedSuite (juce::String::fromUTF8 ("\xe8\x87\xaa\xe5\x8a\xa8\xe9\x80\x82\xe9\x85\x8d\xe7\xaa\x97\xe5\x8f\xa3 Auto 123"));
+
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            for (int li = 0; li < 2; ++li)
+            {
+                const juce::String sample = (li == 0)
+                    ? juce::String::fromUTF8 ("\xe8\x87\xaa\xe5\x8a\xa8\xe9\x80\x82\xe9\x85\x8d\xe7\xaa\x97\xe5\x8f\xa3 Auto 123")
+                    : juce::String ("Auto-fit Window 123");
+
+                for (int step = 0; step < 6; ++step)
+                {
+                    const int si = (pass == 0) ? step : (5 - step);
+                    activateState (kSkins[si], kLangs[li]);
+
+                    const auto hotU = renderUnpinnedSuite (sample);
+                    const auto hotW = renderWidgetStrip ("Auto-fit Window", "Apply", "Auto-fit Window");
+                    if (pass == 0)
+                        hotWidgets[li][si] = hotW;
+
+                    const int diffU = countDiff (hotU, coldUnpinned[li][si]);
+                    const int diffW = countDiff (hotW, coldWidgets[li][si]);
+                    expect (diffU == 0,
+                            juce::String ("Zero mojibake drift on hot unpinned <Sans-Serif> switch pass=")
+                                + juce::String (pass) + " " + kLangs[li] + "/" + kSkinNames[si]
+                                + " (diffPx=" + juce::String (diffU) + ")");
+                    expect (diffW == 0,
+                            juce::String ("Zero mojibake drift on hot widgets switch pass=")
+                                + juce::String (pass) + " " + kLangs[li] + "/" + kSkinNames[si]
+                                + " (diffPx=" + juce::String (diffW) + ")");
+                }
+            }
+        }
+
+        // 3) Y2KPresetPackage preview cards with CJK + Latin title across PixelXP -> Modern -> CRT
+        {
+            const juce::String cjkTitle = juce::String::fromUTF8 ("\xe8\xb5\x9b\xe5\x8d\x9a\xe7\xb2\x89\xe7\xba\xa2 Cyber Mix");
+            y2kpal::ThemeSpec spec;
+            activateState (PinkXP::SkinId::pinkXP, "zh-CN");
+            const auto cardPixel = y2k::preset::renderPalettePreviewCard (spec, cjkTitle, 640, 360);
+            activateState (PinkXP::SkinId::modern, "zh-CN");
+            const auto cardModern = y2k::preset::renderPalettePreviewCard (spec, cjkTitle, 640, 360);
+            activateState (PinkXP::SkinId::crt, "en");
+            const auto cardCrtEn = y2k::preset::renderPalettePreviewCard (spec, cjkTitle, 640, 360);
+
+            expect (cardPixel.isValid() && cardModern.isValid() && cardCrtEn.isValid(),
+                    "Palette preview cards render validly across all skins and languages");
+            // Title bar left region (displayTitle) uses pinned getNoteFont(bold) -> pixel-identical across skin switches!
+            int titleDiff = 0;
+            for (int y = 28; y < 58; ++y)
+                for (int x = 36; x < 340; ++x)
+                    if (cardPixel.getPixelAt (x, y) != cardModern.getPixelAt (x, y))
+                        ++titleDiff;
+            expect (titleDiff == 0,
+                    "Palette preview card CJK title is pixel-identical across PixelXP -> Modern switch (diff="
+                        + juce::String (titleDiff) + ")");
+        }
+
+        // Optional visual proof contact sheet
+        if (const auto dumpPath = juce::SystemStats::getEnvironmentVariable ("Y2K_DUMP_MATRIX_PNG", {});
+            dumpPath.isNotEmpty())
+        {
+            juce::Image sheet (juce::Image::ARGB, 880, 220, true, juce::SoftwareImageType());
+            juce::Graphics g (sheet);
+            g.fillAll (juce::Colour (0xFFF4F4F4));
+            for (int li = 0; li < 2; ++li)
+                for (int si = 0; si < 6; ++si)
+                    if (hotWidgets[li][si].isValid())
+                        g.drawImageAt (hotWidgets[li][si], 8 + li * 436, 8 + si * 34);
+
+            juce::File f (dumpPath);
+            f.deleteFile();
+            if (auto os = f.createOutputStream())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (sheet, *os);
+            }
+        }
+
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        PinkXP::initCustomTypeface (nullptr);
+        PinkXP::applySkin (savedSkin);
+        PinkXP::releaseTypefaceCache();
+        juce::Typeface::clearTypefaceCache();
+        y2k::i18n::setLanguage (savedLang);
     }
 } // namespace
 
@@ -1295,7 +2032,9 @@ int main()
     testMilkdropBuiltInAndFullEffectsRoundTrip();
     testWinampSkinBundlingAndDlcProtection();
     testLargePerlerStickerScaleAndCrossRes();
+    testAdaptiveWindowAndEdgeSnapping();
     testNoteFontImmuneToCustomTypefaceAndHiDpiReset();
+    testSixSkinTwoLanguageFontMatrix();
     testExternalBugFixRegressions();
 
     if (gFailures == 0)

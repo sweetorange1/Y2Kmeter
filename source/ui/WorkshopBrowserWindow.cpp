@@ -9,6 +9,7 @@
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/UiPrefs.h"
 
 #include <atomic>
 #include <cmath>
@@ -146,14 +147,17 @@ namespace
 
     struct ParsedItemMeta
     {
-        int  refCanvasW        = 0;
-        int  refCanvasH        = 0;
-        bool isStickLayout     = false;
-        int  stickEdge         = 0;
-        bool chromeHidden      = false;
-        int  floatingCount     = 0;
-        int  winampSkinCount   = 0;
-        bool hasMilkdropPreset = false;
+        int                      refCanvasW        = 0;
+        int                      refCanvasH        = 0;
+        int                      refWorkW          = 0;
+        int                      refWorkH          = 0;
+        y2k::preset::WindowMode  windowMode        = y2k::preset::WindowMode::autoInfer;
+        bool                     isStickLayout     = false;
+        int                      stickEdge         = 0;
+        bool                     chromeHidden      = false;
+        int                      floatingCount     = 0;
+        int                      winampSkinCount   = 0;
+        bool                     hasMilkdropPreset = false;
     };
 
     juce::String formatStickEdgeLabel (int stickEdge)
@@ -168,6 +172,21 @@ namespace
         }
     }
 
+    juce::String formatWindowModeBadge (y2k::preset::WindowMode mode, bool isStick, int stickEdge)
+    {
+        if (isStick || mode == y2k::preset::WindowMode::stick)
+            return formatStickEdgeLabel (stickEdge);
+        switch (mode)
+        {
+            case y2k::preset::WindowMode::fullscreen:      return y2k::tr ("Fullscreen");
+            case y2k::preset::WindowMode::horizontalStrip: return y2k::tr ("H-Strip");
+            case y2k::preset::WindowMode::verticalStrip:   return y2k::tr ("V-Strip");
+            case y2k::preset::WindowMode::windowed:        return y2k::tr ("Window");
+            case y2k::preset::WindowMode::autoInfer:
+            default:                                       return {};
+        }
+    }
+
     ParsedItemMeta parseItemMetadata (const y2k::steam::workshop::ItemInfo& item)
     {
         ParsedItemMeta m;
@@ -178,6 +197,9 @@ namespace
         {
             m.refCanvasW        = (int) obj->getProperty ("refCanvasW");
             m.refCanvasH        = (int) obj->getProperty ("refCanvasH");
+            m.refWorkW          = (int) obj->getProperty ("refWorkW");
+            m.refWorkH          = (int) obj->getProperty ("refWorkH");
+            m.windowMode        = y2k::preset::windowModeFromSlug (obj->getProperty ("windowMode").toString());
             m.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
             m.stickEdge         = juce::jlimit (0, 3, (int) obj->getProperty ("stickEdge"));
             m.chromeHidden      = (bool) obj->getProperty ("chromeHidden");
@@ -188,21 +210,17 @@ namespace
         return m;
     }
 
-    juce::String formatAspectLabel (int w, int h, bool isStick, int stickEdge = 0)
+    juce::String formatAspectLabel (int w, int h, bool isStick, int stickEdge = 0,
+                                    y2k::preset::WindowMode mode = y2k::preset::WindowMode::autoInfer)
     {
         if (w <= 0 || h <= 0)
             return {};
-        if (isStick)
-            return formatStickEdgeLabel (stickEdge);
+        const auto explicitTag = formatWindowModeBadge (mode, isStick, stickEdge);
+        if (explicitTag.isNotEmpty())
+            return explicitTag;
 
-        const double ar = (double) w / (double) h;
-        if (std::abs (ar - 16.0 / 9.0) < 0.09)  return "16:9";
-        if (std::abs (ar - 16.0 / 10.0) < 0.08) return "16:10";
-        if (std::abs (ar - 21.0 / 9.0) < 0.16)  return "21:9";
-        if (std::abs (ar - 32.0 / 9.0) < 0.25)  return "32:9";
-        if (std::abs (ar - 4.0 / 3.0) < 0.08)   return "4:3";
-        if (ar > 3.2 || ar < 0.35)              return y2k::tr ("Strip");
-        return {};
+        const auto inferred = y2k::preset::inferWindowModeFromCanvas (false, w, h, 0, 0, 62);
+        return formatWindowModeBadge (inferred, false, 0);
     }
 
     juce::String formatCompactCanvasBadge (const ParsedItemMeta& m)
@@ -210,7 +228,7 @@ namespace
         if (m.refCanvasW <= 0 || m.refCanvasH <= 0)
             return {};
         juce::String s = juce::String (m.refCanvasW) + "x" + juce::String (m.refCanvasH);
-        const auto aspect = formatAspectLabel (m.refCanvasW, m.refCanvasH, m.isStickLayout, m.stickEdge);
+        const auto aspect = formatAspectLabel (m.refCanvasW, m.refCanvasH, m.isStickLayout, m.stickEdge, m.windowMode);
         if (aspect.isNotEmpty())
             s << " " << aspect;
         return s;
@@ -411,10 +429,11 @@ namespace
             }
 
             const int cardW = juce::jmax (210, (getWidth() - kCardGap * (cols_ + 1)) / cols_);
-            const auto titleFont = PinkXP::getNoteFont (12.5f);
-            const auto metaFont  = PinkXP::getNoteFont (10.5f);
-            const auto badgeFont = PinkXP::getNoteFont (9.5f);
-            const auto cardInk   = PinkXP::readableInkOn (PinkXP::btnFace);
+            const auto titleFont     = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+            const auto metaFont      = PinkXP::getNoteFont (10.5f);
+            const auto badgeFont     = PinkXP::getNoteFont (9.5f);
+            const auto badgeBoldFont = PinkXP::getNoteFont (9.5f, juce::Font::bold);
+            const auto cardInk       = PinkXP::readableInkOn (PinkXP::btnFace);
 
             for (int i = 0; i < (int) items_.size(); ++i)
             {
@@ -555,7 +574,7 @@ namespace
                                           ? ("#" + juce::String ((juce::uint64) item.id))
                                           : juce::String::fromUTF8 (item.title.c_str());
                 g.setColour (cardInk);
-                g.setFont (titleFont.boldened());
+                g.setFont (titleFont);
                 g.drawText (titleStr, infoArea.removeFromTop (18), juce::Justification::centredLeft, true);
 
                 juce::String metaLine;
@@ -588,7 +607,7 @@ namespace
                     if (isHov) bg = bg.brighter (0.14f);
                     PinkXP::drawRaised (g, r, bg);
                     g.setColour (PinkXP::readableInkOn (bg));
-                    g.setFont (badgeFont.boldened());
+                    g.setFont (badgeBoldFont);
                     g.drawText (label, r, juce::Justification::centred, true);
                 };
 
@@ -648,7 +667,7 @@ namespace
                     if (isHov) bg = bg.brighter (0.14f);
                     PinkXP::drawRaised (g, rects.vote, bg);
                     g.setColour (PinkXP::readableInkOn (bg));
-                    g.setFont (badgeFont.boldened());
+                    g.setFont (badgeBoldFont);
                     g.drawText (y2k::tr ("+1"), rects.vote, juce::Justification::centred, true);
                 }
 
@@ -1270,6 +1289,17 @@ public:
         };
         addAndMakeVisible (nextPageBtn_);
 
+        autoFitWindowToggle_.setButtonText (y2k::tr ("Auto-fit Window"));
+        autoFitWindowToggle_.setToggleState (y2k::prefs::getBool ("workshopAutoFitWindow", true),
+                                             juce::dontSendNotification);
+        autoFitWindowToggle_.setTooltip (y2k::help::make ("Auto-fit Window Size",
+            "Automatically adjust the main window size and form factor (fullscreen, horizontal/vertical strip, floating window, or Stick bar) to match each Workshop preset. Uncheck to keep your current window bounds."));
+        autoFitWindowToggle_.onClick = [this]()
+        {
+            y2k::prefs::setBool ("workshopAutoFitWindow", autoFitWindowToggle_.getToggleState());
+        };
+        addAndMakeVisible (autoFitWindowToggle_);
+
         // ---- Publish tab controls ----
         previewPanel_.setTooltip (y2k::help::make ("Workshop Cover Preview (16:9)",
             "This 16:9 image will be uploaded as your Steam Workshop cover (auto-compressed under 1 MB). Use Recapture or Choose Image below to update it."));
@@ -1498,7 +1528,7 @@ public:
         {
             const auto ink = PinkXP::readableInkOn (PinkXP::face);
             g.setColour (ink);
-            g.setFont (PinkXP::getNoteFont (11.5f).boldened());
+            g.setFont (PinkXP::getNoteFont (11.5f, juce::Font::bold));
 
             auto drawLbl = [&] (const juce::Rectangle<int>& r, const char* txt)
             {
@@ -1541,7 +1571,7 @@ public:
                     g.fillRect (fill);
                 }
                 g.setColour (PinkXP::readableInkOn (PinkXP::content));
-                g.setFont (PinkXP::getNoteFont (11.0f).boldened());
+                g.setFont (PinkXP::getNoteFont (11.0f, juce::Font::bold));
                 g.drawText (publishStatusText_, uploadBarRect_.reduced (6, 0),
                             juce::Justification::centred, true);
             }
@@ -1626,6 +1656,15 @@ public:
         {
             pageInfoRect_ = {};
         }
+
+        const bool showAutoFit = (activeTab_ != InitialTab::publish);
+        autoFitWindowToggle_.setVisible (showAutoFit);
+        if (showAutoFit)
+        {
+            autoFitWindowToggle_.setBounds (footer.removeFromRight (138));
+            footer.removeFromRight (8);
+        }
+
         statusBarRect_ = footer;
         area.removeFromBottom (6);
 
@@ -1983,6 +2022,10 @@ private:
         includeStickersToggle_.setColour (juce::ToggleButton::tickColourId, PinkXP::sel);
         includeStickersToggle_.setColour (juce::ToggleButton::tickDisabledColourId, PinkXP::shdw);
 
+        autoFitWindowToggle_.setColour (juce::ToggleButton::textColourId, PinkXP::readableInkOn (PinkXP::face));
+        autoFitWindowToggle_.setColour (juce::ToggleButton::tickColourId, PinkXP::sel);
+        autoFitWindowToggle_.setColour (juce::ToggleButton::tickDisabledColourId, PinkXP::shdw);
+
         sortBox_.sendLookAndFeelChange();
         targetItemBox_.sendLookAndFeelChange();
         visBox_.sendLookAndFeelChange();
@@ -2025,6 +2068,7 @@ private:
             stickerCount > 0
                 ? y2k::trf ("Include {0} Perler stickers (no local paths)", stickerCount)
                 : y2k::tr ("No Perler stickers on canvas"));
+        autoFitWindowToggle_.setButtonText (y2k::tr ("Auto-fit Window"));
 
         if (! uploadProgress_.active)
             publishStatusText_ = y2k::tr ("Ready to publish");
@@ -2516,7 +2560,10 @@ private:
         if (callbacks_.applyPresetPackage == nullptr)
             return;
 
-        if (! callbacks_.applyPresetPackage (pkg, err))
+        y2k::preset::ApplyOptions applyOpts;
+        applyOpts.allowWindowResize = autoFitWindowToggle_.getToggleState();
+
+        if (! callbacks_.applyPresetPackage (pkg, applyOpts, err))
         {
             setStatus (y2k::tr ("Failed to apply preset: ") + err);
             return;
@@ -2688,16 +2735,22 @@ private:
         summary << y2k::tr ("Type: ") << y2k::tr (y2k::preset::presetKindToTag (pkg.kind)) << "\n";
         if (pkg.kind != y2k::preset::PresetKind::paletteOnly)
         {
+            const auto eff = y2k::preset::computeEffectiveReferenceCanvas (
+                pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH);
             if (floatCount > 0)
                 summary << y2k::trf ("Layout: {0} docked + {1} floating ({2}x{3})",
-                                     modCount, floatCount, pkg.refCanvasW, pkg.refCanvasH);
+                                     modCount, floatCount, eff.effW, eff.effH);
             else
-                summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, pkg.refCanvasW, pkg.refCanvasH);
-            if (pkg.isStickLayout)
-                summary << " [" << formatStickEdgeLabel (pkg.stickEdge) << "]";
+                summary << y2k::trf ("Layout: {0} modules ({1}x{2})", modCount, eff.effW, eff.effH);
+            const auto modeLabel = formatWindowModeBadge (pkg.windowMode, pkg.isStickLayout, pkg.stickEdge);
+            if (modeLabel.isNotEmpty())
+                summary << " [" << modeLabel << "]";
             if (pkg.chromeHidden)
                 summary << " [" << y2k::tr ("Auto-Hide Bar") << "]";
             summary << "\n";
+            const int trimmedGap = juce::jmax (eff.trimmedBottom, eff.trimmedRight);
+            if (trimmedGap > 16)
+                summary << y2k::trf ("Trimmed {0}px empty margin on apply", trimmedGap) << "\n";
         }
         if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
             summary << y2k::tr ("Palette: ") << pkg.theme.themeName << "\n";
@@ -2993,6 +3046,7 @@ private:
     juce::Viewport   viewport_;
     WorkshopCardGrid grid_;
     juce::TextButton prevPageBtn_, nextPageBtn_;
+    juce::ToggleButton autoFitWindowToggle_;
 
     // Publish controls
     PublishPreviewPanel previewPanel_;

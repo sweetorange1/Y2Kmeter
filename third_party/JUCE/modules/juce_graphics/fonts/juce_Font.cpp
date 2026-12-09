@@ -185,6 +185,10 @@ void Typeface::clearTypefaceCache()
 {
     TypefaceCache::getInstance()->clear();
 
+    // [Y2Kmeter patch] 同步失效 Graphics::drawText / drawFittedText / drawSingleLineText / drawMultiLineText
+    //   的 GlyphArrangementCache，避免切换皮肤/语言后复用旧字体的 glyph ID 导致乱码。
+    y2kGlyphArrangementCacheGen.fetch_add (1, std::memory_order_release);
+
     RenderingHelpers::SoftwareRendererSavedState::clearGlyphCache();
 
     NullCheckedInvocation::invoke (clearOpenGLGlyphCache);

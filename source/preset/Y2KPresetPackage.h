@@ -20,6 +20,7 @@
 #include "source/ui/modules/MilkdropWaveState.h"
 
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace y2k::preset
@@ -35,6 +36,38 @@ enum class PresetKind : int
 juce::String presetKindToSlug (PresetKind kind);
 juce::String presetKindToTag  (PresetKind kind);
 PresetKind   presetKindFromSlug (const juce::String& slug);
+
+// Window form-factor metadata (optional schema v1 extension — 100% backward/forward compatible).
+// Legacy Workshop items without windowMode default to autoInfer and are classified by
+// computeEffectiveReferenceCanvas() + inferWindowModeFromCanvas().
+enum class WindowMode : int
+{
+    autoInfer       = 0,
+    windowed        = 1,
+    fullscreen      = 2,
+    horizontalStrip = 3,
+    verticalStrip   = 4,
+    stick           = 5
+};
+
+enum class WindowAnchor : int
+{
+    center = 0,
+    top    = 1,
+    bottom = 2,
+    left   = 3,
+    right  = 4
+};
+
+juce::String windowModeToSlug     (WindowMode mode);
+WindowMode   windowModeFromSlug   (const juce::String& slug);
+juce::String windowAnchorToSlug   (WindowAnchor anchor);
+WindowAnchor windowAnchorFromSlug (const juce::String& slug);
+
+struct ApplyOptions
+{
+    bool allowWindowResize = true;
+};
 
 // Security / resource limits (aligned with Valve Workshop security best practices)
 struct Limits
@@ -106,6 +139,10 @@ struct PresetPackage
     juce::String                appVersion;
     int                         refCanvasW     = 960;
     int                         refCanvasH     = 600;
+    int                         refWorkW       = 0;  // Author monitor workArea width (logical DIPs, 0 = legacy/unknown)
+    int                         refWorkH       = 0;  // Author monitor workArea height (logical DIPs, 0 = legacy/unknown)
+    WindowMode                  windowMode     = WindowMode::autoInfer;
+    WindowAnchor                windowAnchor   = WindowAnchor::center;
     bool                        isStickLayout  = false;
     int                         stickEdge      = 0;
     int                         stickThickness = 0;
@@ -135,6 +172,7 @@ struct WorkspaceUndoSnapshot
     int             stickEdge      = 0;
     int             stickThickness = 0;
     bool            chromeHidden   = false;
+    juce::ValueTree hostWindowState; // Captured HostWindowState for exact 1:1 Revert of window bounds & fullscreen
 };
 
 // ----------------------------------------------------------------------------
@@ -205,11 +243,62 @@ juce::ValueTree sanitizeFloatingTreeForShare (const juce::ValueTree& rawFloating
                                               juce::StringArray* outModuleTypes = nullptr);
 
 // ----------------------------------------------------------------------------
-// Cross-Resolution Layout Adaptation
+// Cross-Resolution Layout & Adaptive Window Geometry
 // ----------------------------------------------------------------------------
 
-// Scales module & sticker coordinates proportionally from (refW x refH) to
-// (targetW x targetH), snapping to 8px grid and enforcing safe minimum bounds.
+// Per-module-type minimum size floor matching ModulePanel::setMinSize() defaults.
+std::pair<int, int> getMinModuleSizeForType (const juce::String& typeStr) noexcept;
+
+// Effective reference canvas after conservatively trimming accidental trailing
+// whitespace on dense top-left-anchored tiled layouts (protects intentional
+// whitespace, partial-quadrant layouts, and Perler stickers).
+struct EffectiveCanvasInfo
+{
+    int effW          = 960;
+    int effH          = 600;
+    int trimmedRight  = 0;
+    int trimmedBottom = 0;
+    int reqMinW       = 240; // Minimum canvas width so scaled modules never violate minW
+    int reqMinH       = 120; // Minimum canvas height so scaled modules never violate minH
+    int moduleCount   = 0;
+};
+
+EffectiveCanvasInfo computeEffectiveReferenceCanvas (const juce::ValueTree& layoutTree,
+                                                     int refW, int refH);
+
+// Classifies a legacy (autoInfer) layout preset into its intended window form-factor.
+WindowMode inferWindowModeFromCanvas (bool isStickLayout,
+                                      int effW, int effH,
+                                      int targetWorkW, int targetWorkH,
+                                      int chromeHeightPx) noexcept;
+
+// Complete, pure-logic window geometry plan for applying a Workshop preset on
+// any display resolution / aspect ratio (16:9, 16:10, 21:9, 32:9, 4:3, 9:16).
+struct AdaptiveWindowPlan
+{
+    EffectiveCanvasInfo  effectiveCanvas {};
+    WindowMode           resolvedMode         = WindowMode::windowed;
+    WindowAnchor         resolvedAnchor       = WindowAnchor::center;
+    bool                 shouldResizeWindow   = false;
+    bool                 wantStick            = false;
+    int                  stickEdge            = 0;
+    int                  stickThickness       = 0;
+    bool                 wantPseudoFullScreen = false;
+    bool                 aspectClamped        = false; // True when 32:9 / 9:16 extreme stretch was capped
+    juce::Rectangle<int> targetWindowRect;             // Logical rect inside targetWorkArea
+    int                  expectedCanvasW      = 960;
+    int                  expectedCanvasH      = 600;
+};
+
+AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
+                                               juce::Rectangle<int> targetWorkArea,
+                                               int chromeHeightPx,
+                                               bool isPluginHost,
+                                               bool allowWindowResize = true);
+
+// Scales module & sticker coordinates proportionally from effective (refW x refH) to
+// (targetW x targetH), using edge-coordinate 8px grid snapping so adjacent shared
+// edges remain mathematically seamless (0px gap / 0px overlap).
 juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
                                          int refW, int refH,
                                          int targetW, int targetH);
@@ -266,6 +355,10 @@ struct PackageSummary
     bool              hasMilkdropPreset = false;
     int               refCanvasW        = 0;
     int               refCanvasH        = 0;
+    int               refWorkW          = 0;
+    int               refWorkH          = 0;
+    WindowMode        windowMode        = WindowMode::autoInfer;
+    WindowAnchor      windowAnchor      = WindowAnchor::center;
     bool              isStickLayout     = false;
     int               stickEdge         = 0;
     bool              chromeHidden      = false;

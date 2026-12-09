@@ -66,6 +66,9 @@ namespace PinkXP
     // 便签专用系统 CJK 字体缓存（macOS 显式绑定 Hiragino Sans GB 避开 PingFang SC；
     //   在 releaseTypefaceCache 中与其它 Typeface 一同释放，避免静态析构崩溃）
     static juce::Typeface::Ptr gNoteTypeface;
+    static juce::Typeface::Ptr gNoteBoldTypeface;
+    static juce::Typeface::Ptr gNoteItalicTypeface;
+    static juce::Typeface::Ptr gNoteBoldItalicTypeface;
     static juce::Typeface::Ptr gInfinityTypeface;
 
     // loadActiveTypeface 缓存：fontId → Typeface（同一字体只解析一次；
@@ -329,6 +332,9 @@ namespace PinkXP
         gSymbolTypeface = nullptr;
         gSymbolTypefaceId.clear();
         gNoteTypeface = nullptr;
+        gNoteBoldTypeface = nullptr;
+        gNoteItalicTypeface = nullptr;
+        gNoteBoldItalicTypeface = nullptr;
         gInfinityTypeface = nullptr;
         gLoadedFontId.clear();
     }
@@ -642,59 +648,82 @@ namespace PinkXP
         });
     }
 
-    juce::Font getNoteFont (float height)
+    juce::Font getNoteFont (float height, int styleFlags)
     {
-        const juce::ScopedLock sl (typefaceCacheLock());
-       #if JUCE_MAC
-        // macOS：显式绑定 Hiragino Sans GB Typeface 并附带非 PingFang 回退族，
-        // 既避免 PinkXPLookAndFeel::getTypefaceForFont() 强制替回仅含拉丁字形的像素字，
-        // 也规避 JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白（0 像素）的回归。
-        if (gNoteTypeface == nullptr)
-            gNoteTypeface = juce::Typeface::createSystemTypefaceFor (
-                juce::Font (juce::FontOptions ("Hiragino Sans GB", height, juce::Font::plain)));
+        const bool wantBold      = (styleFlags & juce::Font::bold) != 0;
+        const bool wantItalic    = (styleFlags & juce::Font::italic) != 0;
+        const bool wantUnderline = (styleFlags & juce::Font::underlined) != 0;
 
-        if (gNoteTypeface != nullptr)
-            return juce::Font (juce::FontOptions (gNoteTypeface)
-                                   .withFallbacks (uiFallbackFamilies())
-                                   .withHeight (height));
-       #elif JUCE_WINDOWS
-        // Windows：显式锁定系统 CJK+Latin 字体（优先 Microsoft YaHei UI / Microsoft YaHei / Segoe UI）
-        // 写入 FontOptions::typeface，避免：
-        //   1) PinkXPLookAndFeel::getTypefaceForFont() 强制劫持为仅含拉丁字形的 Silkscreen；
-        //   2) 高分屏（125%/150%/200% DPI）启动期 TextEditor 先按系统字体排版，
-        //      异步加载 Silkscreen + clearTypefaceCache() 后 Font::setHeight() 触发 resetTypeface()
-        //      导致用 Silkscreen 字表渲染 Verdana glyph ID 而把便签英文变成乱码。
-        if (gNoteTypeface == nullptr)
+        auto makePinned = [height, wantUnderline] (const juce::Typeface::Ptr& tf)
         {
+            auto opts = juce::FontOptions (tf)
+                            .withFallbacks (uiFallbackFamilies())
+                            .withHeight (height);
+            if (wantUnderline)
+                opts = opts.withUnderline (true);
+            return juce::Font (opts);
+        };
+
+        const juce::ScopedLock sl (typefaceCacheLock());
+        auto& slot = (wantBold && wantItalic) ? gNoteBoldItalicTypeface
+                   : wantBold                 ? gNoteBoldTypeface
+                   : wantItalic               ? gNoteItalicTypeface
+                                              : gNoteTypeface;
+
+        if (slot == nullptr)
+        {
+            const int resolvedFlags = (wantBold ? juce::Font::bold : 0)
+                                    | (wantItalic ? juce::Font::italic : 0);
+           #if JUCE_MAC
+            // macOS：显式绑定 Hiragino Sans GB Typeface 并附带非 PingFang 回退族，
+            // 既避免 PinkXPLookAndFeel::getTypefaceForFont() 强制替回仅含拉丁字形的像素字，
+            // 也规避 JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白（0 像素）的回归。
+            const juce::String macStyle = wantBold ? "W6" : "W3";
+            slot = juce::Typeface::createSystemTypefaceFor (
+                juce::Font (juce::FontOptions ("Hiragino Sans GB", macStyle, 16.0f)));
+            if (slot == nullptr && gNoteTypeface == nullptr)
+                gNoteTypeface = juce::Typeface::createSystemTypefaceFor (
+                    juce::Font (juce::FontOptions ("Hiragino Sans GB", 16.0f, juce::Font::plain)));
+            if (slot == nullptr)
+                slot = gNoteTypeface;
+           #elif JUCE_WINDOWS
+            // Windows：显式锁定系统 CJK+Latin 字体（优先 Microsoft YaHei UI / Microsoft YaHei / Segoe UI）
+            // 写入 FontOptions::typeface，避免：
+            //   1) PinkXPLookAndFeel::getTypefaceForFont() 强制劫持为仅含拉丁字形的 Silkscreen；
+            //   2) 高分屏（125%/150%/200% DPI）启动期 TextEditor 先按系统字体排版，
+            //      异步加载 Silkscreen + clearTypefaceCache() 后 Font::setHeight() 触发 resetTypeface()
+            //      导致用 Silkscreen 字表渲染 Verdana glyph ID 而把便签英文变成乱码；
+            //   3) 调用方 .boldened() 触发 JUCE 8 Font::setStyleFlags() 清空 typeface 退化为未锁定字体。
             for (const char* family : { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" })
             {
                 if (! juce::Font::findAllTypefaceStyles (family).isEmpty())
                 {
-                    gNoteTypeface = juce::Typeface::createSystemTypefaceFor (
-                        juce::Font (juce::FontOptions (family, 16.0f, juce::Font::plain)));
-                    if (gNoteTypeface != nullptr)
+                    slot = juce::Typeface::createSystemTypefaceFor (
+                        juce::Font (juce::FontOptions (family, 16.0f, resolvedFlags)));
+                    if (slot != nullptr)
                         break;
                 }
             }
+            if (slot == nullptr && gNoteTypeface != nullptr)
+                slot = gNoteTypeface;
+            if (slot == nullptr)
+                slot = juce::Typeface::findSystemTypeface();
+           #else
+            juce::ignoreUnused (resolvedFlags);
             if (gNoteTypeface == nullptr)
                 gNoteTypeface = juce::Typeface::findSystemTypeface();
+            slot = gNoteTypeface;
+           #endif
         }
 
-        if (gNoteTypeface != nullptr)
-            return juce::Font (juce::FontOptions (gNoteTypeface)
-                                   .withFallbacks (uiFallbackFamilies())
-                                   .withHeight (height));
-       #else
-        if (gNoteTypeface == nullptr)
-            gNoteTypeface = juce::Typeface::findSystemTypeface();
+        if (slot != nullptr)
+            return makePinned (slot);
 
-        if (gNoteTypeface != nullptr)
-            return juce::Font (juce::FontOptions (gNoteTypeface)
-                                   .withFallbacks (uiFallbackFamilies())
-                                   .withHeight (height));
-       #endif
-        return juce::Font (juce::FontOptions (height)
-                               .withFallbacks (uiFallbackFamilies()));
+        auto opts = juce::FontOptions (height, styleFlags)
+                        .withFallbacks (uiFallbackFamilies());
+        if (wantUnderline)
+            opts = opts.withUnderline (true);
+        return juce::Font (opts);
     }
 
     // ==========================================================
@@ -4925,9 +4954,120 @@ void PinkXPLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
                                   juce::Colours::transparentBlack, false);
 }
 
+void PinkXPLookAndFeel::drawToggleButton (juce::Graphics& g,
+                                          juce::ToggleButton& button,
+                                          bool shouldDrawButtonAsHighlighted,
+                                          bool shouldDrawButtonAsDown)
+{
+    // 重要：不要退回 LookAndFeel_V4::drawToggleButton() 的 g.setFont(fontSize)！
+    //   默认路径使用未锁定 Typeface 的占位字体 "<Sans-Serif>"，在像素复古（ChillBitmap）
+    //   切换至现代简约（NotoSansSC）后，JUCE 内部 GlyphArrangementCache 仍会按 "<Sans-Serif>"
+    //   命中旧字体的 glyph ID，并用新字体字表渲染导致中文彻底乱码。
+    //   这里改用显式绑定当前 Typeface 的 PinkXP::getFont / SymbolGlyphs::buttonFont，
+    //   并同步支持延迟翻译与跨皮肤光学居中。
+    const float h         = (float) juce::jmax (1, button.getHeight());
+    const float tickSize  = juce::jlimit (12.0f, 16.0f, h * 0.68f);
+    const float tickX     = 3.0f;
+    const float tickY     = (h - tickSize) * 0.5f;
+
+    drawTickBox (g, button, tickX, tickY, tickSize, tickSize,
+                 button.getToggleState(),
+                 button.isEnabled(),
+                 shouldDrawButtonAsHighlighted,
+                 shouldDrawButtonAsDown);
+
+    const auto textArea = button.getLocalBounds()
+                              .withTrimmedLeft (juce::roundToInt (tickX + tickSize) + 6)
+                              .withTrimmedRight (2);
+    if (textArea.isEmpty())
+        return;
+
+    const juce::String shown = y2k::tr (button.getButtonText());
+    if (shown.isEmpty())
+        return;
+
+    const juce::Colour tc = button.findColour (juce::ToggleButton::textColourId);
+    const juce::Colour textColour = (tc.getAlpha() > 0 ? tc : PinkXP::ink)
+                                        .withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f);
+
+    const float nominal = 11.5f;
+    const auto  probe   = PinkXP::SymbolGlyphs::buttonFont (shown, nominal, juce::Font::plain);
+    const float maxH    = (float) juce::jmax (1, textArea.getHeight());
+    const float fontSize = (probe.getHeight() > maxH && probe.getHeight() > 0.0f)
+                               ? nominal * maxH / probe.getHeight()
+                               : nominal;
+
+    const auto font = PinkXP::SymbolGlyphs::buttonFont (shown, fontSize, juce::Font::plain);
+    g.setColour (textColour);
+
+    const auto runs = PinkXP::SymbolGlyphs::splitRuns (shown);
+    const bool needsRunLayout = runs.size() > 1 || (runs.size() == 1 && runs[0].symbol);
+    if (needsRunLayout && ! shown.containsChar ('\n'))
+    {
+        PinkXP::SymbolGlyphs::drawText (g, shown, textArea, juce::Justification::centredLeft, font);
+    }
+    else
+    {
+        const juce::Font rebased (PinkXP::SymbolGlyphs::rebase (font, shown));
+        g.setFont (rebased);
+        auto drawArea = textArea.toFloat();
+        if (! shown.containsChar ('\n'))
+            drawArea.translate (0.0f, PinkXP::opticalNudge (rebased));
+        g.drawFittedText (shown, drawArea.toNearestInt(),
+                          juce::Justification::centredLeft,
+                          juce::jmax (1, (int) ((float) textArea.getHeight() / juce::jmax (1.0f, rebased.getHeight()))),
+                          0.82f);
+    }
+}
+
+void PinkXPLookAndFeel::changeToggleButtonWidthToFitText (juce::ToggleButton& button)
+{
+    const float h        = (float) juce::jmax (16, button.getHeight());
+    const float tickSize = juce::jlimit (12.0f, 16.0f, h * 0.68f);
+    const juce::String shown = y2k::tr (button.getButtonText());
+    const auto font = PinkXP::SymbolGlyphs::buttonFont (shown, 11.5f, juce::Font::plain);
+    const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shown, font));
+    button.setSize (juce::roundToInt (tickSize) + 14 + textW, button.getHeight());
+}
+
 juce::Font PinkXPLookAndFeel::getTextButtonFont(juce::TextButton&, int buttonHeight)
 {
     return PinkXP::getFont(juce::jmin(14.0f, buttonHeight * 0.55f), juce::Font::bold);
+}
+
+juce::Font PinkXPLookAndFeel::getAlertWindowTitleFont()
+{
+    return PinkXP::getFont (12.0f, juce::Font::bold);
+}
+
+juce::Font PinkXPLookAndFeel::getAlertWindowMessageFont()
+{
+    return PinkXP::getFont (10.5f, juce::Font::plain);
+}
+
+juce::Font PinkXPLookAndFeel::getAlertWindowFont()
+{
+    return PinkXP::getFont (9.5f, juce::Font::plain);
+}
+
+juce::Font PinkXPLookAndFeel::getSliderPopupFont (juce::Slider&)
+{
+    return PinkXP::getFont (10.5f, juce::Font::bold);
+}
+
+juce::Font PinkXPLookAndFeel::getMenuBarFont (juce::MenuBarComponent&, int, const juce::String&)
+{
+    return PinkXP::getFont (11.0f, juce::Font::bold);
+}
+
+juce::Font PinkXPLookAndFeel::getTabButtonFont (juce::TabBarButton&, float height)
+{
+    return PinkXP::fitFontToHeight (PinkXP::getFont (10.5f, juce::Font::bold), juce::jmax (8.0f, height * 0.72f));
+}
+
+juce::Font PinkXPLookAndFeel::getSidePanelTitleFont (juce::SidePanel&)
+{
+    return PinkXP::getFont (12.0f, juce::Font::bold);
 }
 
 int PinkXPLookAndFeel::getTextButtonWidthToFitText (juce::TextButton& b, int buttonHeight)

@@ -2163,6 +2163,7 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
         if (std::abs (autoGainFactor - 1.0f) > 0.05f)
         {
             const juce::String gainText = juce::String (autoGainFactor, 1) + "x";
+            g.setFont (PinkXP::getAxisFont (8.5f, juce::Font::plain));
             g.drawText (y2k::tr (gainText), canvas.getRight() - 46, canvas.getBottom() - 14,
                         42, 12, juce::Justification::centredRight, false);
         }

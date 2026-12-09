@@ -1,4 +1,5 @@
 #include "source/ui/modules/winamp/WinampSkin.h"
+#include "source/ui/PinkXPStyle.h"
 #include "source/ui/WinWicImageLoader.h"
 
 #include <algorithm>
@@ -1056,7 +1057,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
 
         // Tiny static labels: kbps / kHz
         g.setColour (kDimText.brighter (0.35f));
-        g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+        g.setFont (PinkXP::getNoteFont (8.0f, juce::Font::bold));
         g.drawText ("kbps", 131, 41, 22, 11, juce::Justification::centredLeft, false);
         g.drawText ("kHz",  171, 41, 20, 11, juce::Justification::centredLeft, false);
 
@@ -1119,7 +1120,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
                 g.fillRect (192, y + 4 + row * 2, 74, 1);
             }
             g.setColour ((state == 0) ? juce::Colours::white : kDimText.brighter (0.3f));
-            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
             g.drawText ("Y2K AMP", 116, y + 1, 72, 12, juce::Justification::centred, false);
 
             // Bake unpressed mini-buttons directly onto titlebar (matching standard Winamp 2.x skins)
@@ -1182,7 +1183,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
         // Clutterbar (304, 0, 8, 43)
         drawBevelBox (g, { 304, 0, 8, 43 }, kBodyDark, kBevelHi, kBevelLo, true);
         g.setColour (kDimText.brighter (0.25f));
-        g.setFont (juce::FontOptions (6.5f, juce::Font::bold));
+        g.setFont (PinkXP::getNoteFont (6.5f, juce::Font::bold));
         const char* clLetters[5] = { "O", "A", "I", "D", "V" };
         for (int i = 0; i < 5; ++i)
             g.drawText (clLetters[i], 304, 2 + i * 8, 8, 8, juce::Justification::centred, false);
@@ -1255,7 +1256,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
     {
         skin->shufrepBmp = juce::Image (juce::Image::ARGB, 92, 85, true, juce::SoftwareImageType());
         juce::Graphics g (skin->shufrepBmp);
-        g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+        g.setFont (PinkXP::getNoteFont (8.0f, juce::Font::bold));
 
         auto drawToggle = [&] (int x, int y, int w, int h, const char* lbl, bool on, bool down)
         {
@@ -1334,7 +1335,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
     {
         skin->monosterBmp = juce::Image (juce::Image::ARGB, 58, 24, true, juce::SoftwareImageType());
         juce::Graphics g (skin->monosterBmp);
-        g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+        g.setFont (PinkXP::getNoteFont (7.5f, juce::Font::bold));
         // Stereo active (0,0) / inactive (0,12)
         g.setColour (kBody); g.fillAll();
         g.setColour (kGreen);   g.drawText ("STEREO", 0,  0, 29, 12, juce::Justification::centred, false);
@@ -1424,7 +1425,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
 
         // Band labels underneath sliders
         g.setColour (kDimText.brighter (0.45f));
-        g.setFont (juce::FontOptions (7.0f, juce::Font::bold));
+        g.setFont (PinkXP::getNoteFont (7.0f, juce::Font::bold));
         g.drawText ("PRE", 16, 102, 24, 10, juce::Justification::centred, false);
         static const char* bandLbls[10] = { "60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K" };
         for (int i = 0; i < 10; ++i)
@@ -1451,7 +1452,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
             g.setColour (on ? kPink : kDimText);
             g.fillRect (x + 2, y + 2, 3, h - 4);
             g.setColour (on ? juce::Colours::white : kDimText.brighter (0.4f));
-            g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (7.5f, juce::Font::bold));
             g.drawText (lbl, x + 5, y, w - 6, h, juce::Justification::centred, false);
         };
         drawEqBtn (10,  119, 25, 12, "ON",   false, false);
@@ -1476,7 +1477,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
                 g.fillRect (186, ty + 4 + r * 2, 64, 1);
             }
             g.setColour (st == 0 ? juce::Colours::white : kDimText.brighter (0.3f));
-            g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
             g.drawText ("EQUALIZER", 92, ty + 1, 90, 12, juce::Justification::centred, false);
 
             // Bake unpressed shade (=) and close (X) buttons directly onto EQ titlebar
@@ -1499,7 +1500,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
         {
             drawBevelBox (g, { 224, 164 + p * 12, 44, 12 }, p ? kTitleAct : kPanel, kBevelHi, kBevelLo, p != 0);
             g.setColour (juce::Colours::white);
-            g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (7.5f, juce::Font::bold));
             g.drawText ("PRESETS", 224, 164 + p * 12, 44, 12, juce::Justification::centred, false);
         }
 
@@ -1584,7 +1585,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
             }
 
             g.setColour (st == 0 ? juce::Colours::white : kDimText.brighter (0.3f));
-            g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
             g.drawText ("PLAYLIST", 26, y + 3, 100, 14, juce::Justification::centred, false);
         }
 
@@ -1693,7 +1694,7 @@ std::shared_ptr<WinampSkin> WinampSkin::createBuiltInDefault()
         {
             drawBevelBox (g, { x, y, w, h }, kPanel, kBevelHi, kBevelLo);
             g.setColour (kCyan);
-            g.setFont (juce::FontOptions (7.0f, juce::Font::bold));
+            g.setFont (PinkXP::getNoteFont (7.0f, juce::Font::bold));
             g.drawText (txt, x, y, w, h, juce::Justification::centred, false);
         };
         drawPlBtn (12,  82, 24, 18, "ADD");

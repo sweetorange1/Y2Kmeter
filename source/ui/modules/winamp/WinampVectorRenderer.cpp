@@ -254,8 +254,7 @@ namespace
     // ========================================================================
     juce::Font makeCompactFont (float pt, float sc, bool bold = true)
     {
-        auto f = PinkXP::getNoteFont (juce::jmax (6.5f, pt * sc));
-        return bold ? f.boldened() : f;
+        return PinkXP::getNoteFont (juce::jmax (6.5f, pt * sc), bold ? juce::Font::bold : juce::Font::plain);
     }
 
     juce::Font makeLocalizedBodyFont (float pt, float sc, bool bold = false)
@@ -2722,7 +2721,8 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
         juce::Graphics::ScopedSaveState clip (g);
         g.reduceClipRegion (listInner);
         const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
-        const auto rowFont = makeLocalizedBodyFont (9.2f, sc, false);
+        const auto rowFont     = makeLocalizedBodyFont (9.2f, sc, false);
+        const auto rowBoldFont = isZh ? rowFont : makeLocalizedBodyFont (9.2f, sc, true);
         g.setFont (rowFont);
 
         if (count == 0)
@@ -2783,7 +2783,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                 }
 
                 g.setColour (isSel ? p.listSelInk : (isCur ? p.listCurInk : p.listInk));
-                g.setFont ((! isZh && isCur) ? rowFont.boldened() : rowFont);
+                g.setFont ((! isZh && isCur) ? rowBoldFont : rowFont);
 
                 const juce::String durStr = tr.isStream()
                                                 ? juce::String ("LIVE")
@@ -3261,8 +3261,7 @@ juce::Font WinampVectorRenderer::makeUiTextFont (float logicalPt, float scale, b
         return f;
     }
 
-    auto f = PinkXP::getNoteFont (targetPx);
-    return bold ? f.boldened() : f;
+    return PinkXP::getNoteFont (targetPx, bold ? juce::Font::bold : juce::Font::plain);
 }
 
 } // namespace y2k::winamp

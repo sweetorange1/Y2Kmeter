@@ -6047,8 +6047,8 @@ MilkdropModule::AutoIntervalDialog::AutoIntervalDialog(
                             || dlgStyle == PinkXP::FrameStyle::frostedGlass
                             || dlgStyle == PinkXP::FrameStyle::neonTube
                             || dlgStyle == PinkXP::FrameStyle::crtPhosphor);
-    editor_.setText(juce::String(current, 3));
-    editor_.setFont(PinkXP::getFont(11.0f, juce::Font::plain));
+    const auto edFont = PinkXP::getFont(11.0f, juce::Font::plain);
+    editor_.setFont(edFont);
     editor_.setColour(juce::TextEditor::backgroundColourId,
                       themedDlg ? PinkXP::content : PinkXP::pink50);
     editor_.setColour(juce::TextEditor::textColourId,
@@ -6060,6 +6060,8 @@ MilkdropModule::AutoIntervalDialog::AutoIntervalDialog(
     editor_.setColour(juce::TextEditor::focusedOutlineColourId,
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(8, "0123456789.");
+    editor_.setText(juce::String(current, 3), juce::dontSendNotification);
+    editor_.applyFontToAllText(edFont, true);
     editor_.setSelectAllWhenFocused(true);
     editor_.onReturnKey = [this] { dismiss(true); };
     editor_.onEscapeKey = [this] { dismiss(false); };
@@ -6252,8 +6254,8 @@ MilkdropModule::PresetJumpDialog::PresetJumpDialog(
                             || dlgStyle == PinkXP::FrameStyle::frostedGlass
                             || dlgStyle == PinkXP::FrameStyle::neonTube
                             || dlgStyle == PinkXP::FrameStyle::crtPhosphor);
-    editor_.setText(juce::String(current + 1));
-    editor_.setFont(PinkXP::getFont(11.0f, juce::Font::plain));
+    const auto edFont = PinkXP::getFont(11.0f, juce::Font::plain);
+    editor_.setFont(edFont);
     editor_.setColour(juce::TextEditor::backgroundColourId,
                       themedDlg ? PinkXP::content : PinkXP::pink50);
     editor_.setColour(juce::TextEditor::textColourId,
@@ -6265,6 +6267,8 @@ MilkdropModule::PresetJumpDialog::PresetJumpDialog(
     editor_.setColour(juce::TextEditor::focusedOutlineColourId,
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(6, "0123456789");
+    editor_.setText(juce::String(current + 1), juce::dontSendNotification);
+    editor_.applyFontToAllText(edFont, true);
     editor_.setSelectAllWhenFocused(true);
     editor_.onReturnKey = [this] { dismiss(true); };
     editor_.onEscapeKey = [this] { dismiss(false); };

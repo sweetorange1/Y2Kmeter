@@ -48,6 +48,7 @@ public:
         // Hot-apply a loaded & validated PresetPackage onto the live app (zero restart!).
         // Returns true on success; sets outError on failure.
         std::function<bool (const y2k::preset::PresetPackage& pkg,
+                            y2k::preset::ApplyOptions opts,
                             juce::String& outError)> applyPresetPackage;
 
         // Save a palette snippet directly into ThemeLibrary ("My Themes").

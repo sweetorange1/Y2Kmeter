@@ -48,6 +48,9 @@ set(Y2K_JUCE_PATCH_MARKERS
   "modules/juce_gui_basics/native/juce_Windowing_windows.cpp|Y2K_DwmAlpha"
   "modules/juce_gui_basics/menus/juce_PopupMenu.cpp|getPrimaryDisplay()"
   "modules/juce_javascript/detail/juce_QuickJSHelpers.h|ScopedExecution"
+  # 0013 Typeface::clearTypefaceCache() 同步懒失效 Graphics::GlyphArrangementCache，杜绝跨皮肤/跨语言切换时未锁定 <Sans-Serif> 字体命中旧字体 glyph ID 乱码
+  "modules/juce_graphics/contexts/juce_GraphicsContext.cpp|y2kGlyphArrangementCacheGen"
+  "modules/juce_graphics/fonts/juce_Font.cpp|y2kGlyphArrangementCacheGen"
 )
 
 function(y2k_verify_juce_patches juce_dir)

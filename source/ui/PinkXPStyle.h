@@ -206,8 +206,10 @@ namespace PinkXP
     juce::Font getAxisFont(float height, int styleFlags = juce::Font::plain);
 
     // 便签等自由文本输入专用字体：显式挂接非 PingFang 的 CJK 回退族
-    //   （规避 macOS JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白的回归）
-    juce::Font getNoteFont(float height);
+    //   （规避 macOS JUCE 8 + CoreText 下 PingFang SC 中文渲染为空白的回归；
+    //     同时按 styleFlags 显式锁定对应粗/斜体 Typeface，避免调用方写 .boldened()
+    //     触发 JUCE 8 Font::setStyleFlags() 置空 typeface 退化回未锁定字体）。
+    juce::Font getNoteFont(float height, int styleFlags = juce::Font::plain);
 
     // ==========================================================
     // 文本光学排版（跨字体统一）—— 所有"控件内单行文字 / 图标字符"都走这里
@@ -816,7 +818,18 @@ public:
     void drawButtonBackground(juce::Graphics&, juce::Button&,
                               const juce::Colour&, bool, bool) override;
     void drawButtonText(juce::Graphics&, juce::TextButton&, bool, bool) override;
+    void drawToggleButton(juce::Graphics&, juce::ToggleButton&,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+    void changeToggleButtonWidthToFitText(juce::ToggleButton&) override;
     juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    juce::Font getAlertWindowTitleFont() override;
+    juce::Font getAlertWindowMessageFont() override;
+    juce::Font getAlertWindowFont() override;
+    juce::Font getSliderPopupFont(juce::Slider&) override;
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int itemIndex, const juce::String& itemText) override;
+    juce::Font getTabButtonFont(juce::TabBarButton&, float height) override;
+    juce::Font getSidePanelTitleFont(juce::SidePanel&) override;
 
     void drawLinearSlider(juce::Graphics&, int x, int y, int w, int h,
                           float sliderPos, float, float,

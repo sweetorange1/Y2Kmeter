@@ -4540,14 +4540,14 @@ juce::String WmpSkinRuntime::getTooltipAt (juce::Point<int> localPx, float rende
 juce::Font WmpSkinRuntime::makeElementTextFont (const ElementInstance& el, float sc) const
 {
     const float pxSize = juce::jmax (8.0f, (float) el.fontSize * 1.25f * sc);
-    auto font = PinkXP::getNoteFont (pxSize);
+    int styleFlags = juce::Font::plain;
     if (el.fontStyle.contains ("bold"))
-        font = font.boldened();
+        styleFlags |= juce::Font::bold;
     if (el.fontStyle.contains ("italic"))
-        font = font.italicised();
+        styleFlags |= juce::Font::italic;
     if (el.fontStyle.contains ("underline"))
-        font = font.withStyle (font.getStyleFlags() | juce::Font::underlined);
-    return font;
+        styleFlags |= juce::Font::underlined;
+    return PinkXP::getNoteFont (pxSize, styleFlags);
 }
 
 float WmpSkinRuntime::measureElementTextWidth (const ElementInstance& el) const

@@ -1287,9 +1287,10 @@ PalettePanel::PalettePanel()
     };
     addChildComponent(workshopBtn_);
 
-    // ---- 内嵌命名输入栏（PinkXP 样式：浅底 + 深边 + 主题文字色）----
-    // 与 hex 输入框一致：项目像素字体（写入后同样要 applyFontToAllText 重排版）
-    nameEditor_.setFont(hexFieldFont());
+    // ---- 内嵌命名输入栏（CJK+Latin 安全系统字体 + 极简 LnF，英文皮肤下输入/显示中文名也不乱码）----
+    nameEditor_.setLookAndFeel(&nameEditorLnf_);
+    const auto nameFont = PinkXP::getNoteFont(12.5f);
+    nameEditor_.setFont(nameFont);
     nameEditor_.setInputRestrictions(32, {});
     nameEditor_.setTextToShowWhenEmpty(y2k::tr("theme name"), juce::Colours::grey);
     // 配色规则与 hex 输入框一致：底色 Surface，文字按主题明暗黑/白
@@ -1304,6 +1305,7 @@ PalettePanel::PalettePanel()
         nameEditor_.setColour(juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
         nameEditor_.setColour(juce::CaretComponent::caretColourId, fg);
     }
+    nameEditor_.applyFontToAllText(nameFont, true);
     nameEditor_.onReturnKey = [this] { closeNamePrompt(true); };
     addChildComponent(nameEditor_);
 
@@ -1352,6 +1354,7 @@ PalettePanel::PalettePanel()
 PalettePanel::~PalettePanel()
 {
     stopTimer();
+    nameEditor_.setLookAndFeel(nullptr);
     if (liveDragActive_)
     {
         liveDragActive_ = false;
@@ -1521,8 +1524,11 @@ void PalettePanel::syncNameEditorColours()
     nameEditor_.setColour(juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
 
     // 同 hex 输入框：颜色/字体是逐字符存的，必须显式刷到存量文本
+    const auto nameFont = PinkXP::getNoteFont(12.5f);
+    nameEditor_.setFont(nameFont);
     nameEditor_.applyColourToAllText(fg, true);
-    nameEditor_.applyFontToAllText(hexFieldFont(), true);
+    nameEditor_.applyFontToAllText(nameFont, true);
+    nameEditor_.setTextToShowWhenEmpty(y2k::tr("theme name"), fg.withAlpha(0.45f));
 }
 
 void PalettePanel::refreshRoleRows()

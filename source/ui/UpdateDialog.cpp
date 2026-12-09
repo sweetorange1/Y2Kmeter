@@ -116,13 +116,13 @@ void UpdateDialog::paint(juce::Graphics& g) {
              textCol.getWidth(), 18,
              juce::Justification::centredLeft, false);
 
-  // 第二行：当前版本 + 最新版本
+  // 第二行：当前版本 + 最新版本（→ 在 ChillBitmap 中为空白字形，走 SymbolGlyphs 按 run 绘制）
   auto verRow = textCol.withY(textCol.getY() + 20).withHeight(16);
   g.setColour(PinkXP::pink700.withAlpha(0.7f));
-  g.setFont(PinkXP::getFont(9.0f, juce::Font::plain));
-  g.drawText(y2k::trf("Current: {0}", JucePlugin_VersionString)
-               + "    \xe2\x86\x92    " + y2k::trf("Latest: {0}", info_.latest_version),
-             verRow, juce::Justification::centredLeft, false);
+  const auto verText = y2k::trf("Current: {0}", JucePlugin_VersionString)
+                     + "    \xe2\x86\x92    " + y2k::trf("Latest: {0}", info_.latest_version);
+  PinkXP::SymbolGlyphs::drawText(g, verText, verRow, juce::Justification::centredLeft,
+                                 PinkXP::getFont(9.0f, juce::Font::plain));
 
   // 更新日志区域
   if (info_.changelog.isNotEmpty()) {

@@ -1296,6 +1296,7 @@ void Spectrogram3DModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int
         else
         {
             g.setColour (badgeText);
+            g.setFont (PinkXP::getAxisFont (labelPt, juce::Font::plain));
             g.drawFittedText (y2k::tr (l.label), tagRect.reduced (2, 0), juce::Justification::centred, 1, 0.70f);
         }
     }

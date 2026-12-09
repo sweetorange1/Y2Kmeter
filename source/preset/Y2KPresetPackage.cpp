@@ -11,6 +11,7 @@
 #include "source/ui/palette/PaletteGenerator.h"
 
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -385,6 +386,54 @@ PresetKind presetKindFromSlug (const juce::String& slug)
     if (s == "layout" || s == "layoutonly")   return PresetKind::layoutOnly;
     if (s == "palette" || s == "paletteonly") return PresetKind::paletteOnly;
     return PresetKind::fullSetup;
+}
+
+juce::String windowModeToSlug (WindowMode mode)
+{
+    switch (mode)
+    {
+        case WindowMode::windowed:        return "windowed";
+        case WindowMode::fullscreen:      return "fullscreen";
+        case WindowMode::horizontalStrip: return "horizontal_strip";
+        case WindowMode::verticalStrip:   return "vertical_strip";
+        case WindowMode::stick:           return "stick";
+        case WindowMode::autoInfer:
+        default:                          return {};
+    }
+}
+
+WindowMode windowModeFromSlug (const juce::String& slug)
+{
+    const auto s = slug.trim().toLowerCase();
+    if (s == "windowed" || s == "window")                           return WindowMode::windowed;
+    if (s == "fullscreen" || s == "full")                           return WindowMode::fullscreen;
+    if (s == "horizontal_strip" || s == "horizontalstrip" || s == "hstrip") return WindowMode::horizontalStrip;
+    if (s == "vertical_strip" || s == "verticalstrip" || s == "vstrip")     return WindowMode::verticalStrip;
+    if (s == "stick")                                               return WindowMode::stick;
+    return WindowMode::autoInfer;
+}
+
+juce::String windowAnchorToSlug (WindowAnchor anchor)
+{
+    switch (anchor)
+    {
+        case WindowAnchor::top:    return "top";
+        case WindowAnchor::bottom: return "bottom";
+        case WindowAnchor::left:   return "left";
+        case WindowAnchor::right:  return "right";
+        case WindowAnchor::center:
+        default:                   return "center";
+    }
+}
+
+WindowAnchor windowAnchorFromSlug (const juce::String& slug)
+{
+    const auto s = slug.trim().toLowerCase();
+    if (s == "top")    return WindowAnchor::top;
+    if (s == "bottom") return WindowAnchor::bottom;
+    if (s == "left")   return WindowAnchor::left;
+    if (s == "right")  return WindowAnchor::right;
+    return WindowAnchor::center;
 }
 
 bool isSafeRelativeStickerPath (const juce::String& relPath)
@@ -979,6 +1028,420 @@ juce::ValueTree sanitizeFloatingTreeForShare (const juce::ValueTree& rawFloating
     return clean;
 }
 
+std::pair<int, int> getMinModuleSizeForType (const juce::String& typeStr) noexcept
+{
+    if (typeStr == "spectrogram3d")                                     return { 128, 96  };
+    if (typeStr == "milkdrop")                                          return { 160, 70  };
+    if (typeStr == "recorder")                                          return { 160, 170 };
+    if (typeStr == "virtuPet")                                          return { 128, 128 };
+    if (typeStr == "spectrogram" || typeStr == "stereo_map"
+        || typeStr == "vu_meter")                                       return { 96,  80  };
+    if (typeStr == "system_monitor")                                    return { 96,  64  };
+    return { 64, 64 };
+}
+
+EffectiveCanvasInfo computeEffectiveReferenceCanvas (const juce::ValueTree& layoutTree,
+                                                     int refW, int refH)
+{
+    EffectiveCanvasInfo info;
+    info.effW = juce::jmax (240, refW);
+    info.effH = juce::jmax (120, refH);
+
+    if (! layoutTree.isValid())
+        return info;
+
+    int minX = std::numeric_limits<int>::max();
+    int minY = std::numeric_limits<int>::max();
+    int maxR = 0;
+    int maxB = 0;
+    double areaSum = 0.0;
+    int modCount = 0;
+
+    int stickerMaxR = 0;
+    int stickerMaxB = 0;
+
+    for (int i = 0; i < layoutTree.getNumChildren(); ++i)
+    {
+        const auto node = layoutTree.getChild (i);
+        if (node.hasType ("Module"))
+        {
+            const int x = juce::jmax (0, (int) node.getProperty ("x", 0));
+            const int y = juce::jmax (0, (int) node.getProperty ("y", 0));
+            const int w = juce::jmax (kMinModuleW, (int) node.getProperty ("w", 320));
+            const int h = juce::jmax (kMinModuleH, (int) node.getProperty ("h", 220));
+            minX = juce::jmin (minX, x);
+            minY = juce::jmin (minY, y);
+            maxR = juce::jmax (maxR, x + w);
+            maxB = juce::jmax (maxB, y + h);
+            areaSum += (double) w * (double) h;
+            ++modCount;
+        }
+        else if (node.hasType ("Perler"))
+        {
+            const int px = juce::jmax (0, (int) node.getProperty ("x", 0));
+            const int py = juce::jmax (0, (int) node.getProperty ("y", 0));
+            int cw = (int) node.getProperty ("cellsW", 32);
+            int ch = (int) node.getProperty ("cellsH", 32);
+            int cs = (int) node.getProperty ("cellSize", 4);
+            clampPerlerGridForSecurity (cw, ch, cs);
+            stickerMaxR = juce::jmax (stickerMaxR, px + cw * cs);
+            stickerMaxB = juce::jmax (stickerMaxB, py + ch * cs);
+        }
+    }
+
+    info.moduleCount = modCount;
+    if (modCount == 0)
+        return info;
+
+    const int bboxW = juce::jmax (1, maxR - minX);
+    const int bboxH = juce::jmax (1, maxB - minY);
+    const double fillRatio = areaSum / ((double) bboxW * (double) bboxH);
+
+    // Conservative dense-grid trailing-whitespace trim:
+    //   1) Anchored flush to top-left (minX <= 8, minY <= 8) and densely tiled (fillRatio >= 0.85).
+    //   2) Tiny outer grid slack (<= 16px) is trimmed on either axis when no sticker sits in the slack.
+    //   3) Larger single-axis trailing whitespace (e.g. Ableton Meter Classic: 2550x400 modules inside
+    //      a 2550x543 window) is ONLY trimmed when modCount >= 2 AND the perpendicular axis spans
+    //      >= 90% of the canvas — strictly preserving single-module or partial-quadrant layouts!
+    const bool denseTopLeft = (minX <= 8 && minY <= 8 && fillRatio >= 0.85);
+    const bool spansWidth   = (maxR >= (int) std::floor ((double) info.effW * 0.90));
+    const bool spansHeight  = (maxB >= (int) std::floor ((double) info.effH * 0.90));
+
+    int effW = info.effW;
+    int effH = info.effH;
+
+    if (denseTopLeft)
+    {
+        const int gapR = effW - maxR;
+        if (gapR > 0 && maxR >= 240 && stickerMaxR <= maxR + 8)
+        {
+            if (gapR <= 16 || (modCount >= 2 && spansHeight))
+            {
+                info.trimmedRight = gapR;
+                effW = maxR;
+            }
+        }
+
+        const int gapB = effH - maxB;
+        if (gapB > 0 && maxB >= 120 && stickerMaxB <= maxB + 8)
+        {
+            if (gapB <= 16 || (modCount >= 2 && spansWidth))
+            {
+                info.trimmedBottom = gapB;
+                effH = maxB;
+            }
+        }
+    }
+
+    // Absorb minor 1..16px module overshoot (e.g. 528px module in 526px refCanvas)
+    if (maxR > effW && maxR <= effW + 16)
+        effW = maxR;
+    if (maxB > effH && maxB <= effH + 16)
+        effH = maxB;
+
+    info.effW = juce::jmax (240, effW);
+    info.effH = juce::jmax (120, effH);
+
+    // Estimate minimum canvas size so no module is crushed below its real ModulePanel minW/minH
+    int reqW = 240;
+    int reqH = 120;
+    for (int i = 0; i < layoutTree.getNumChildren(); ++i)
+    {
+        const auto node = layoutTree.getChild (i);
+        if (! node.hasType ("Module"))
+            continue;
+        const int w = juce::jmax (kMinModuleW, (int) node.getProperty ("w", 320));
+        const int h = juce::jmax (kMinModuleH, (int) node.getProperty ("h", 220));
+        const auto [minW, minH] = getMinModuleSizeForType (node.getProperty ("type").toString().trim());
+        reqW = juce::jmax (reqW, (int) std::ceil ((double) minW * (double) info.effW / (double) w));
+        reqH = juce::jmax (reqH, (int) std::ceil ((double) minH * (double) info.effH / (double) h));
+    }
+    info.reqMinW = reqW;
+    info.reqMinH = reqH;
+    return info;
+}
+
+WindowMode inferWindowModeFromCanvas (bool isStickLayout,
+                                      int effW, int effH,
+                                      int targetWorkW, int targetWorkH,
+                                      int chromeHeightPx) noexcept
+{
+    if (isStickLayout)
+        return WindowMode::stick;
+
+    const int safeW = juce::jmax (240, effW);
+    const int safeH = juce::jmax (120, effH);
+    const double ar = (double) safeW / (double) safeH;
+
+    if (ar >= 2.85)
+        return WindowMode::horizontalStrip;
+    if (ar <= 0.45)
+        return WindowMode::verticalStrip;
+
+    const int maxCH = juce::jmax (120, targetWorkH - juce::jmax (0, chromeHeightPx));
+    if ((safeW >= 1800 && safeH >= 850)
+        || (targetWorkW > 0 && targetWorkH > 0
+            && safeW >= (int) std::floor ((double) targetWorkW * 0.92)
+            && safeH >= (int) std::floor ((double) maxCH * 0.85)))
+    {
+        return WindowMode::fullscreen;
+    }
+
+    return WindowMode::windowed;
+}
+
+AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
+                                               juce::Rectangle<int> targetWorkArea,
+                                               int chromeHeightPx,
+                                               bool isPluginHost,
+                                               bool allowWindowResize)
+{
+    AdaptiveWindowPlan plan;
+    const auto work = targetWorkArea.isEmpty()
+                          ? juce::Rectangle<int> (0, 0, 1920, 1040)
+                          : targetWorkArea;
+    const int chromeH = pkg.chromeHidden ? 0 : juce::jmax (0, chromeHeightPx);
+    const int workW   = juce::jmax (240, work.getWidth());
+    const int workH   = juce::jmax (120, work.getHeight());
+    const int maxCW   = juce::jmax (240, workW);
+    const int maxCH   = juce::jmax (120, workH - chromeH);
+
+    plan.effectiveCanvas = computeEffectiveReferenceCanvas (pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH);
+    const int effW = plan.effectiveCanvas.effW;
+    const int effH = plan.effectiveCanvas.effH;
+    const double effAR = (double) effW / (double) juce::jmax (1, effH);
+
+    // 1) Resolve form-factor mode (explicit metadata takes precedence; legacy v1 auto-infers)
+    if (pkg.isStickLayout || pkg.windowMode == WindowMode::stick)
+        plan.resolvedMode = WindowMode::stick;
+    else if (pkg.windowMode != WindowMode::autoInfer)
+        plan.resolvedMode = pkg.windowMode;
+    else
+        plan.resolvedMode = inferWindowModeFromCanvas (false, effW, effH, workW, workH, chromeH);
+
+    // Resolve anchor (explicit metadata takes precedence; sensible defaults for legacy strips)
+    if (pkg.windowMode != WindowMode::autoInfer)
+    {
+        plan.resolvedAnchor = pkg.windowAnchor;
+    }
+    else if (plan.resolvedMode == WindowMode::horizontalStrip)
+    {
+        plan.resolvedAnchor = WindowAnchor::bottom;
+    }
+    else if (plan.resolvedMode == WindowMode::verticalStrip)
+    {
+        plan.resolvedAnchor = WindowAnchor::right;
+    }
+    else
+    {
+        plan.resolvedAnchor = WindowAnchor::center;
+    }
+
+    if (! allowWindowResize)
+    {
+        plan.shouldResizeWindow   = false;
+        plan.wantStick            = false;
+        plan.wantPseudoFullScreen = false;
+        plan.expectedCanvasW      = maxCW;
+        plan.expectedCanvasH      = maxCH;
+        return plan;
+    }
+
+    // 2) Plugin host mode (VST3/AU): never enter Stick or OS Fullscreen; keep safe DAW bounds
+    if (isPluginHost)
+    {
+        constexpr int kPluginCapW = 2400;
+        constexpr int kPluginCapH = 1400;
+        const int capW = juce::jmax (320, juce::jmin (kPluginCapW, (int) std::floor ((double) workW * 0.88)));
+        const int capH = juce::jmax (200, juce::jmin (kPluginCapH, (int) std::floor ((double) workH * 0.85)) - chromeH);
+
+        int cw = effW;
+        int ch = effH;
+        const double fit = juce::jmin (1.0,
+                                       (double) capW / (double) juce::jmax (1, cw),
+                                       (double) capH / (double) juce::jmax (1, ch));
+        cw = juce::jlimit (240, capW, snapToGrid ((int) std::round ((double) cw * fit), 240));
+        ch = juce::jlimit (120, capH, snapToGrid ((int) std::round ((double) ch * fit), 120));
+
+        plan.shouldResizeWindow   = true;
+        plan.wantStick            = false;
+        plan.wantPseudoFullScreen = false;
+        plan.expectedCanvasW      = cw;
+        plan.expectedCanvasH      = ch;
+        plan.targetWindowRect     = { work.getX(), work.getY(), cw, ch + chromeH };
+        return plan;
+    }
+
+    // 3) Stick mode (Windows AppBar dock)
+    if (plan.resolvedMode == WindowMode::stick)
+    {
+        const int edge = juce::jlimit (0, 3, pkg.stickEdge);
+        const bool vertical = (edge == 2 || edge == 3);
+        const int showChromeH = juce::jmax (0, chromeHeightPx);
+        int thick = pkg.stickThickness;
+        if (thick <= 0)
+            thick = vertical ? effW : (effH + showChromeH);
+
+        // Gently scale Stick thickness if author's screen workArea was recorded and differs greatly
+        if (pkg.refWorkW > 0 && pkg.refWorkH > 0)
+        {
+            const int refAxis  = vertical ? pkg.refWorkW : pkg.refWorkH;
+            const int workAxis = vertical ? workW        : workH;
+            const double ratio = juce::jlimit (0.70, 1.25, (double) workAxis / (double) juce::jmax (1, refAxis));
+            if (std::abs (ratio - 1.0) > 0.12)
+                thick = snapToGrid ((int) std::round ((double) thick * ratio), vertical ? 240 : 120);
+        }
+
+        const int maxThick = vertical ? juce::jmax (240, juce::jmin (960, (int) std::floor ((double) workW * 0.60)))
+                                      : juce::jmax (120, juce::jmin (900, (int) std::floor ((double) workH * 0.65)));
+        const int minThick = vertical ? 240 : 120;
+        thick = juce::jlimit (minThick, maxThick, thick);
+
+        plan.shouldResizeWindow = true;
+        plan.wantStick          = true;
+        plan.stickEdge          = edge;
+        plan.stickThickness     = thick;
+        plan.expectedCanvasW    = vertical ? thick : workW;
+        plan.expectedCanvasH    = vertical ? (workH - chromeH) : juce::jmax (120, thick - showChromeH);
+        return plan;
+    }
+
+    // 4) Non-Stick Standalone window sizing
+    int cw = effW;
+    int ch = effH;
+    const double workAR = (double) maxCW / (double) juce::jmax (1, maxCH);
+
+    if (plan.resolvedMode == WindowMode::fullscreen)
+    {
+        constexpr double kMaxFullscreenStretch = 1.65;
+        const double ratioDiff = juce::jmax (workAR / effAR, effAR / workAR);
+        if (ratioDiff <= kMaxFullscreenStretch)
+        {
+            // Covers 4:3 <-> 16:10 <-> 16:9 <-> 21:9 seamlessly: true full workArea!
+            plan.shouldResizeWindow   = true;
+            plan.wantPseudoFullScreen = true;
+            plan.expectedCanvasW      = maxCW;
+            plan.expectedCanvasH      = maxCH;
+            plan.targetWindowRect     = work;
+            return plan;
+        }
+
+        // Extreme aspect mismatch (32:9 super-ultrawide or 9:16 portrait): cap stretch & center
+        plan.aspectClamped = true;
+        if (workAR > effAR)
+        {
+            ch = maxCH;
+            cw = juce::jlimit (240, maxCW, snapToGrid ((int) std::round ((double) ch * effAR * kMaxFullscreenStretch), 240));
+        }
+        else
+        {
+            cw = maxCW;
+            ch = juce::jlimit (120, maxCH, snapToGrid ((int) std::round ((double) cw / (effAR / kMaxFullscreenStretch)), 120));
+        }
+        plan.resolvedAnchor = WindowAnchor::center;
+    }
+    else if (plan.resolvedMode == WindowMode::horizontalStrip)
+    {
+        // Cap comfortable strip height so ultra-wide 32:9 screens never inflate a 2-row DAW bar into fullscreen
+        double capFrac = (effAR >= 5.0) ? 0.50 : 0.72;
+        if (pkg.refWorkH > 0)
+        {
+            const double authorFrac = juce::jlimit (0.14, 0.72, (double) (effH + chromeH) / (double) pkg.refWorkH);
+            capFrac = juce::jlimit (0.20, 0.75, authorFrac * 1.25);
+        }
+        const int capH = juce::jmax (120, juce::jmin (maxCH, (int) std::floor ((double) maxCH * capFrac)));
+        const int floorH = juce::jmin (plan.effectiveCanvas.reqMinH, capH);
+
+        cw = maxCW;
+        const double idealH = (double) cw / effAR;
+        if (idealH <= (double) capH)
+        {
+            ch = juce::jlimit (floorH, capH, snapToGrid ((int) std::round (idealH), 120));
+        }
+        else
+        {
+            // Target monitor is dramatically wider than author's (e.g. 32:9 5120px)
+            ch = juce::jlimit (floorH, maxCH, snapToGrid (capH, 120));
+            const double maxAllowedW = (double) ch * effAR * 1.45;
+            if ((double) cw > maxAllowedW)
+            {
+                cw = juce::jlimit (240, maxCW, snapToGrid ((int) std::round (maxAllowedW), 240));
+                plan.aspectClamped = true;
+            }
+        }
+        cw = juce::jmin (maxCW, cw);
+        ch = juce::jmin (maxCH, ch);
+    }
+    else if (plan.resolvedMode == WindowMode::verticalStrip)
+    {
+        double capFrac = (effAR <= 0.30) ? 0.35 : 0.52;
+        if (pkg.refWorkW > 0)
+        {
+            const double authorFrac = juce::jlimit (0.14, 0.55, (double) effW / (double) pkg.refWorkW);
+            capFrac = juce::jlimit (0.18, 0.60, authorFrac * 1.25);
+        }
+        const int capW = juce::jmax (240, juce::jmin (maxCW, (int) std::floor ((double) maxCW * capFrac)));
+        const int floorW = juce::jmin (plan.effectiveCanvas.reqMinW, capW);
+
+        ch = maxCH;
+        const double idealW = (double) ch * effAR;
+        if (idealW <= (double) capW)
+        {
+            cw = juce::jlimit (floorW, capW, snapToGrid ((int) std::round (idealW), 240));
+        }
+        else
+        {
+            cw = juce::jlimit (floorW, maxCW, snapToGrid (capW, 240));
+            const double maxAllowedH = (double) cw / (effAR / 1.45);
+            if ((double) ch > maxAllowedH)
+            {
+                ch = juce::jlimit (120, maxCH, snapToGrid ((int) std::round (maxAllowedH), 120));
+                plan.aspectClamped = true;
+            }
+        }
+        cw = juce::jmin (maxCW, cw);
+        ch = juce::jmin (maxCH, ch);
+    }
+    else // WindowMode::windowed
+    {
+        double scale = 1.0;
+        if (pkg.refWorkW > 0 && pkg.refWorkH > 0)
+        {
+            const double sx = (double) workW / (double) pkg.refWorkW;
+            const double sy = (double) workH / (double) pkg.refWorkH;
+            scale = juce::jlimit (0.55, 1.35, juce::jmin (sx, sy));
+        }
+        const double rawW = (double) effW * scale;
+        const double rawH = (double) effH * scale;
+        const double fit  = juce::jmin (1.0,
+                                        ((double) maxCW * 0.90) / juce::jmax (1.0, rawW),
+                                        ((double) maxCH * 0.90) / juce::jmax (1.0, rawH));
+        cw = juce::jlimit (240, maxCW, snapToGrid ((int) std::round (rawW * fit), 240));
+        ch = juce::jlimit (120, maxCH, snapToGrid ((int) std::round (rawH * fit), 120));
+    }
+
+    const int winW = juce::jmin (workW, cw);
+    const int winH = juce::jmin (workH, ch + chromeH);
+
+    int wx = work.getX() + (workW - winW) / 2;
+    int wy = work.getY() + (workH - winH) / 2;
+    switch (plan.resolvedAnchor)
+    {
+        case WindowAnchor::top:    wy = work.getY(); break;
+        case WindowAnchor::bottom: wy = work.getBottom() - winH; break;
+        case WindowAnchor::left:   wx = work.getX(); break;
+        case WindowAnchor::right:  wx = work.getRight() - winW; break;
+        case WindowAnchor::center:
+        default:                   break;
+    }
+
+    plan.shouldResizeWindow = true;
+    plan.expectedCanvasW    = juce::jmax (240, winW);
+    plan.expectedCanvasH    = juce::jmax (120, winH - chromeH);
+    plan.targetWindowRect   = { wx, wy, winW, winH };
+    return plan;
+}
+
 juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
                                          int refW, int refH,
                                          int targetW, int targetH)
@@ -990,32 +1453,57 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
     if (refW <= 0 || refH <= 0 || targetW <= 0 || targetH <= 0)
         return out;
 
-    const double sx = (double) targetW / (double) refW;
-    const double sy = (double) targetH / (double) refH;
-    const bool   needsScale = (std::abs (sx - 1.0) > 0.03 || std::abs (sy - 1.0) > 0.03);
+    // 1) Resolve effective reference canvas (conservatively trims accidental single-axis empty tails
+    //    on dense top-left tiled presets while preserving intentional whitespace and stickers).
+    const auto eff = computeEffectiveReferenceCanvas (out, refW, refH);
+    const int effW = eff.effW;
+    const int effH = eff.effH;
 
-    auto mapRect = [sx, sy, targetW, targetH, needsScale] (int x, int y, int w, int h,
-                                                           int& ox, int& oy, int& ow, int& oh)
+    const double sx = (double) targetW / (double) effW;
+    const double sy = (double) targetH / (double) effH;
+    const bool   needsScale = (std::abs (targetW - effW) > 2 || std::abs (targetH - effH) > 2);
+
+    // 2) Edge-coordinate snapping: adjacent modules sharing an edge (A.right == B.left or
+    //    A.bottom == B.top) pass the exact same coordinate to mapEdge(), guaranteeing 0px seams,
+    //    0px rounding overlaps, and flush right/bottom alignment against the target canvas.
+    auto mapEdge = [] (int coord, int effSpan, int targetSpan, double scale) noexcept -> int
     {
+        if (coord <= 2)
+            return 0;
+        if (std::abs (coord - effSpan) <= 2)
+            return targetSpan;
+        return juce::jlimit (0, targetSpan, snapToGrid ((int) std::round ((double) coord * scale), 0));
+    };
+
+    auto mapRect = [&] (const juce::String& typeStr,
+                        int x, int y, int w, int h,
+                        int& ox, int& oy, int& ow, int& oh)
+    {
+        const auto [minW, minH] = getMinModuleSizeForType (typeStr);
+        const int safeMinW = juce::jmin (minW, juce::jmax (kMinModuleW, targetW));
+        const int safeMinH = juce::jmin (minH, juce::jmax (kMinModuleH, targetH));
+
         if (needsScale)
         {
-            ox = snapToGrid ((int) std::round (x * sx), 0);
-            oy = snapToGrid ((int) std::round (y * sy), 0);
-            ow = snapToGrid ((int) std::round (w * sx), kMinModuleW);
-            oh = snapToGrid ((int) std::round (h * sy), kMinModuleH);
+            const int x0 = mapEdge (x,     effW, targetW, sx);
+            const int x1 = mapEdge (x + w, effW, targetW, sx);
+            const int y0 = mapEdge (y,     effH, targetH, sy);
+            const int y1 = mapEdge (y + h, effH, targetH, sy);
+
+            ow = juce::jlimit (safeMinW, juce::jmax (safeMinW, targetW), x1 - x0);
+            oh = juce::jlimit (safeMinH, juce::jmax (safeMinH, targetH), y1 - y0);
+            ox = juce::jlimit (0, juce::jmax (0, targetW - ow), x0);
+            oy = juce::jlimit (0, juce::jmax (0, targetH - oh), y0);
         }
         else
         {
             ox = juce::jmax (0, x);
             oy = juce::jmax (0, y);
-            ow = juce::jmax (kMinModuleW, w);
-            oh = juce::jmax (kMinModuleH, h);
+            ow = juce::jlimit (safeMinW, juce::jmax (safeMinW, targetW), w);
+            oh = juce::jlimit (safeMinH, juce::jmax (safeMinH, targetH), h);
+            ox = juce::jlimit (0, juce::jmax (0, targetW - ow), ox);
+            oy = juce::jlimit (0, juce::jmax (0, targetH - oh), oy);
         }
-
-        ow = juce::jmin (ow, juce::jmax (kMinModuleW, targetW));
-        oh = juce::jmin (oh, juce::jmax (kMinModuleH, targetH));
-        ox = juce::jlimit (0, juce::jmax (0, targetW - ow), ox);
-        oy = juce::jlimit (0, juce::jmax (0, targetH - oh), oy);
     };
 
     for (int i = 0; i < out.getNumChildren(); ++i)
@@ -1023,8 +1511,10 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
         auto node = out.getChild (i);
         if (node.hasType ("Module"))
         {
+            const auto typeStr = node.getProperty ("type").toString().trim();
             int ox = 0, oy = 0, ow = 320, oh = 220;
-            mapRect ((int) node.getProperty ("x", 0),
+            mapRect (typeStr,
+                     (int) node.getProperty ("x", 0),
                      (int) node.getProperty ("y", 0),
                      (int) node.getProperty ("w", 320),
                      (int) node.getProperty ("h", 220),
@@ -1037,7 +1527,8 @@ juce::ValueTree scaleLayoutTreeToCanvas (const juce::ValueTree& layoutTree,
             if ((bool) node.getProperty ("maximized", false))
             {
                 int rx = 0, ry = 0, rw = 320, rh = 220;
-                mapRect ((int) node.getProperty ("rx", ox),
+                mapRect (typeStr,
+                         (int) node.getProperty ("rx", ox),
                          (int) node.getProperty ("ry", oy),
                          (int) node.getProperty ("rw", ow),
                          (int) node.getProperty ("rh", oh),
@@ -1277,6 +1768,16 @@ juce::String buildManifestJson (const PresetPackage& pkg)
     obj->setProperty ("appVersion",    pkg.appVersion);
     obj->setProperty ("refCanvasW",        pkg.refCanvasW);
     obj->setProperty ("refCanvasH",        pkg.refCanvasH);
+    if (pkg.refWorkW > 0 && pkg.refWorkH > 0)
+    {
+        obj->setProperty ("refWorkW",      pkg.refWorkW);
+        obj->setProperty ("refWorkH",      pkg.refWorkH);
+    }
+    const auto modeSlug = windowModeToSlug (pkg.windowMode);
+    if (modeSlug.isNotEmpty())
+        obj->setProperty ("windowMode",    modeSlug);
+    if (pkg.windowMode != WindowMode::autoInfer)
+        obj->setProperty ("windowAnchor",  windowAnchorToSlug (pkg.windowAnchor));
     obj->setProperty ("isStickLayout",     pkg.isStickLayout);
     obj->setProperty ("stickEdge",         pkg.stickEdge);
     obj->setProperty ("stickThickness",    pkg.stickThickness);
@@ -1329,6 +1830,16 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
     root.setAttribute ("appVersion",    pkg.appVersion);
     root.setAttribute ("refCanvasW",    pkg.refCanvasW);
     root.setAttribute ("refCanvasH",    pkg.refCanvasH);
+    if (pkg.refWorkW > 0 && pkg.refWorkH > 0)
+    {
+        root.setAttribute ("refWorkW",  pkg.refWorkW);
+        root.setAttribute ("refWorkH",  pkg.refWorkH);
+    }
+    const auto modeSlug = windowModeToSlug (pkg.windowMode);
+    if (modeSlug.isNotEmpty())
+        root.setAttribute ("windowMode", modeSlug);
+    if (pkg.windowMode != WindowMode::autoInfer)
+        root.setAttribute ("windowAnchor", windowAnchorToSlug (pkg.windowAnchor));
     root.setAttribute ("isStickLayout", pkg.isStickLayout ? 1 : 0);
     root.setAttribute ("stickEdge",     pkg.stickEdge);
     if (pkg.stickThickness > 0)
@@ -1410,6 +1921,10 @@ bool parsePayloadXml (const juce::String& xmlText,
     pkg.appVersion    = xml->getStringAttribute ("appVersion").substring (0, 32);
     pkg.refCanvasW     = juce::jlimit (240, 8192, xml->getIntAttribute ("refCanvasW", 960));
     pkg.refCanvasH     = juce::jlimit (120, 4320, xml->getIntAttribute ("refCanvasH", 600));
+    pkg.refWorkW       = juce::jlimit (0, 16384,  xml->getIntAttribute ("refWorkW", 0));
+    pkg.refWorkH       = juce::jlimit (0, 8640,   xml->getIntAttribute ("refWorkH", 0));
+    pkg.windowMode     = windowModeFromSlug   (xml->getStringAttribute ("windowMode"));
+    pkg.windowAnchor   = windowAnchorFromSlug (xml->getStringAttribute ("windowAnchor"));
     pkg.isStickLayout  = xml->getBoolAttribute ("isStickLayout", false);
     pkg.stickEdge      = juce::jlimit (0, 3, xml->getIntAttribute ("stickEdge", 0));
     pkg.stickThickness = juce::jlimit (0, 2000, xml->getIntAttribute ("stickThickness", 0));
@@ -1813,6 +2328,10 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
             summary.hasMilkdropPreset = (bool) obj->getProperty ("hasMilkdropPreset");
             summary.refCanvasW        = (int) obj->getProperty ("refCanvasW");
             summary.refCanvasH        = (int) obj->getProperty ("refCanvasH");
+            summary.refWorkW          = juce::jlimit (0, 16384, (int) obj->getProperty ("refWorkW"));
+            summary.refWorkH          = juce::jlimit (0, 8640,  (int) obj->getProperty ("refWorkH"));
+            summary.windowMode        = windowModeFromSlug   (obj->getProperty ("windowMode").toString());
+            summary.windowAnchor      = windowAnchorFromSlug (obj->getProperty ("windowAnchor").toString());
             summary.isStickLayout     = (bool) obj->getProperty ("isStickLayout");
             summary.stickEdge         = juce::jlimit (0, 3, (int) obj->getProperty ("stickEdge"));
             summary.chromeHidden      = (bool) obj->getProperty ("chromeHidden");
@@ -1839,6 +2358,10 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
         summary.hasMilkdropPreset = isSafeMilkdropPresetFileName (pkg.milkdrop.presetFileName);
         summary.refCanvasW        = pkg.refCanvasW;
         summary.refCanvasH        = pkg.refCanvasH;
+        summary.refWorkW          = pkg.refWorkW;
+        summary.refWorkH          = pkg.refWorkH;
+        summary.windowMode        = pkg.windowMode;
+        summary.windowAnchor      = pkg.windowAnchor;
         summary.isStickLayout     = pkg.isStickLayout;
         summary.stickEdge         = pkg.stickEdge;
         summary.chromeHidden      = pkg.chromeHidden;
@@ -1915,7 +2438,7 @@ juce::Image renderPalettePreviewCard (const y2kpal::ThemeSpec& spec,
     g.fillRect (titleBar.getX(), titleBar.getBottom() - 2, titleBar.getWidth(), 2);
 
     g.setColour (selInk);
-    g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+    g.setFont (PinkXP::getNoteFont (16.0f, juce::Font::bold));
     const auto displayTitle = title.trim().isNotEmpty() ? title.trim() : juce::String ("Y2K PALETTE");
     g.drawText (displayTitle, titleBar.reduced (12, 0), juce::Justification::centredLeft, true);
 
@@ -1981,7 +2504,7 @@ juce::Image renderPalettePreviewCard (const y2kpal::ThemeSpec& spec,
     auto codeBox = leftPane;
     drawBevelFrame (g, codeBox, content, shdw, hl, dark);
     g.setColour (ink);
-    g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    g.setFont (PinkXP::getNoteFont (11.5f, juce::Font::bold));
     g.drawFittedText (juce::String (spec.shareCode()), codeBox.reduced (8, 2),
                       juce::Justification::centredLeft, 1, 0.85f);
 
@@ -2021,11 +2544,11 @@ juce::Image renderPalettePreviewCard (const y2kpal::ThemeSpec& spec,
 
         ci.removeFromLeft (6);
         g.setColour (ink);
-        g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        g.setFont (PinkXP::getNoteFont (11.0f, juce::Font::bold));
         g.drawText (swatches[i].name, ci.removeFromTop (ci.getHeight() / 2),
                     juce::Justification::centredLeft, false);
         g.setColour (ink.withAlpha (0.75f));
-        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::plain)));
+        g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::plain));
         g.drawText ("#" + swatches[i].col.toDisplayString (false).toUpperCase(),
                     ci, juce::Justification::centredLeft, false);
     }
@@ -2069,7 +2592,7 @@ juce::Image renderLayoutSchematicPreview (const PresetPackage& pkg,
     g.setColour (sel);
     g.fillRect (topBar);
     g.setColour (selInk);
-    g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+    g.setFont (PinkXP::getNoteFont (14.0f, juce::Font::bold));
     g.drawText (pkg.title.isNotEmpty() ? pkg.title : "Y2K METER LAYOUT",
                 topBar.reduced (10, 0), juce::Justification::centredLeft, true);
     g.drawText (presetKindToTag (pkg.kind).toUpperCase(),
@@ -2083,8 +2606,9 @@ juce::Image renderLayoutSchematicPreview (const PresetPackage& pkg,
 
     if (pkg.layoutTree.isValid())
     {
-        const double sx = (double) canvas.getWidth()  / (double) juce::jmax (1, pkg.refCanvasW);
-        const double sy = (double) canvas.getHeight() / (double) juce::jmax (1, pkg.refCanvasH);
+        const auto eff = computeEffectiveReferenceCanvas (pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH);
+        const double sx = (double) canvas.getWidth()  / (double) juce::jmax (1, eff.effW);
+        const double sy = (double) canvas.getHeight() / (double) juce::jmax (1, eff.effH);
 
         for (int i = 0; i < pkg.layoutTree.getNumChildren(); ++i)
         {
@@ -2105,7 +2629,7 @@ juce::Image renderLayoutSchematicPreview (const PresetPackage& pkg,
             g.setColour (sel);
             g.fillRect (hdr);
             g.setColour (ink);
-            g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            g.setFont (PinkXP::getNoteFont (11.0f, juce::Font::bold));
             g.drawFittedText (node.getProperty ("type").toString().toUpperCase(),
                               mr.reduced (4).withTop (hdr.getBottom() + 2),
                               juce::Justification::centred, 2, 0.8f);

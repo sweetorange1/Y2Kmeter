@@ -10117,6 +10117,14 @@ void Y2KmeterAudioProcessorEditor::applyLanguageChange()
     if (workspace != nullptr)
         workspace->refreshLanguageUi();
 
+   #if Y2K_STEAM_BUILD && JUCE_WINDOWS
+    if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
+    {
+        workshopWindow_->sendLookAndFeelChange();
+        workshopWindow_->repaint();
+    }
+   #endif
+
     resized();
     repaint();
 }
@@ -14594,10 +14602,9 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
 
     if (PinkXP::activeTypefaceStale())
     {
-        if (auto tf = PinkXP::loadActiveTypeface())
-            PinkXP::initCustomTypeface (tf);
-        if (workspace != nullptr)
-            workspace->relayoutToolbarOnly();
+        // 完整走与切皮肤/切语言一致的字体重载 + 广播 + sendLookAndFeelChange + 浮窗/工坊刷新路径，
+        // 避免仅局部 initCustomTypeface 后吞掉异步 applyLanguageChange 导致浮窗/控件/抽屉停在旧字体。
+        applyLanguageChange();
     }
     invalidateDesktopCache();
     repaint();
@@ -14785,6 +14792,217 @@ void Y2KmeterAudioProcessorEditor::applyWorkshopWindowModes (bool wantStick,
     }
 }
 
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getWorkshopLogicalWorkArea()
+{
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+        top = this;
+
+   #if JUCE_WINDOWS
+    Y2KMonitorPx monPx;
+    if (top != this && ! y2kScreenSimulationActive()
+        && y2kGetMonitorPxForWindow (top, monPx) && ! monPx.work.isEmpty())
+    {
+        return { y2kPxToLogical (monPx.work.getX(),      monPx.scale),
+                 y2kPxToLogical (monPx.work.getY(),      monPx.scale),
+                 juce::jmax (240, y2kPxToLogical (monPx.work.getWidth(),  monPx.scale)),
+                 juce::jmax (120, y2kPxToLogical (monPx.work.getHeight(), monPx.scale)) };
+    }
+   #endif
+
+    auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* display = displays.getDisplayForPoint (top->getScreenBounds().getCentre());
+    if (display == nullptr)
+        display = displays.getPrimaryDisplay();
+    const auto realArea = (display != nullptr && ! display->userArea.isEmpty())
+                              ? display->userArea
+                              : juce::Rectangle<int> (0, 0, 1280, 720);
+    return resolveDisplayArea (realArea);
+}
+
+void Y2KmeterAudioProcessorEditor::applyWorkshopAdaptiveWindowGeometry (
+    const y2k::preset::AdaptiveWindowPlan& plan,
+    bool wantChromeHidden)
+{
+    if (workspace == nullptr || editorBeingDestructed)
+        return;
+
+    // 1) Clear any prior pseudo-fullscreen state before transitioning window geometry
+    if (pseudoFullScreen)
+    {
+        pseudoFullScreen               = false;
+        pseudoFullScreenBounds         = {};
+       #if JUCE_WINDOWS
+        pseudoFullScreenRectPx         = {};
+        pseudoFullScreenWorkPx         = {};
+        pseudoFullScreenEdgeCheckTicks = 0;
+       #endif
+        preFullScreenBounds            = {};
+        preFullScreenRectPx            = {};
+    }
+
+    // 2) Stick dock presets use dedicated AppBar geometry & chrome transition path
+    if (plan.wantStick)
+    {
+        applyWorkshopWindowModes (true, plan.stickEdge, plan.stickThickness,
+                                  wantChromeHidden, plan.expectedCanvasW, plan.expectedCanvasH);
+        return;
+    }
+
+    // 3) Non-Stick path: exit Stick if currently active, then sync Hide/Show chrome
+    applyWorkshopWindowModes (false, 0, 0, wantChromeHidden, 0, 0);
+
+    if (! plan.shouldResizeWindow)
+        return;
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+        top = this;
+
+    // 4) Plugin host (VST3/AU): safely resize editor within DAW-friendly limits
+    if (isPluginHost || top == this)
+    {
+        relaxWindowResizeLimits();
+        setSize (juce::jmax (240, plan.targetWindowRect.getWidth()),
+                 juce::jmax (120, plan.targetWindowRect.getHeight()));
+        syncWindowResizeLimits();
+        resized();
+        if (workspace != nullptr)
+            workspace->resized();
+        return;
+    }
+
+    // 5) Standalone window resize (Windows physical-pixel DPI-safe & anti-FSO path)
+    const auto preBounds = top->getBounds();
+   #if JUCE_WINDOWS
+    const auto preRectPx = ! y2kScreenSimulationActive() ? y2kGetWindowRectPx (top) : juce::Rectangle<int>{};
+    Y2KMonitorPx monPx;
+    const bool usePxTarget = ! y2kScreenSimulationActive()
+                             && y2kGetMonitorPxForWindow (top, monPx)
+                             && ! monPx.work.isEmpty();
+   #endif
+
+    const auto workArea = getWorkshopLogicalWorkArea();
+    const int  workW    = juce::jmax (240, workArea.getWidth());
+    const int  workH    = juce::jmax (120, workArea.getHeight());
+
+    relaxWindowResizeLimits();
+
+    if (plan.wantPseudoFullScreen)
+    {
+        const juce::ScopedValueSetter<bool> applyGuard (applyingPseudoFullScreenGeometry_, true);
+       #if JUCE_WINDOWS
+        if (usePxTarget)
+        {
+            const auto safeWorkPx = y2kComputeSafePseudoFullScreenRectPx (monPx);
+            if (! safeWorkPx.isEmpty())
+            {
+                y2kMoveWindowToRectPx (top, safeWorkPx);
+                pseudoFullScreen               = true;
+                preFullScreenBounds            = preBounds;
+                preFullScreenRectPx            = preRectPx;
+                syncWindowResizeLimits();
+                // Guard against 125%/150%/175% DPI rounding dropping the 1px anti-FSO inset
+                if (y2kGetWindowRectPx (top) != safeWorkPx)
+                    y2kMoveWindowToRectPx (top, safeWorkPx);
+                y2kReapplyDwmTransparencyIfActive (top);
+                const auto actualPx            = y2kGetWindowRectPx (top);
+                pseudoFullScreenRectPx         = actualPx.isEmpty() ? safeWorkPx : actualPx;
+                pseudoFullScreenBounds         = top->getBounds();
+                pseudoFullScreenWorkPx         = monPx.work;
+                pseudoFullScreenEdgeCheckTicks = 0;
+            }
+        }
+        else
+       #endif
+        {
+            top->setBounds (workArea);
+            pseudoFullScreen       = true;
+            preFullScreenBounds    = preBounds;
+            pseudoFullScreenBounds = top->getBounds();
+            syncWindowResizeLimits();
+        }
+    }
+    else
+    {
+        auto placeAnchored = [&] (int winW, int winH)
+        {
+            const int clampedW = juce::jlimit (240, workW, winW);
+            const int clampedH = juce::jlimit (120, workH, winH);
+
+           #if JUCE_WINDOWS
+            if (usePxTarget)
+            {
+                const int wPx = (clampedW >= workW - 2)
+                                    ? monPx.work.getWidth()
+                                    : juce::jlimit (1, monPx.work.getWidth(),  y2kLogicalToPx (clampedW, monPx.scale));
+                const int hPx = (clampedH >= workH - 2)
+                                    ? monPx.work.getHeight()
+                                    : juce::jlimit (1, monPx.work.getHeight(), y2kLogicalToPx (clampedH, monPx.scale));
+
+                int xPx = monPx.work.getX() + (monPx.work.getWidth()  - wPx) / 2;
+                int yPx = monPx.work.getY() + (monPx.work.getHeight() - hPx) / 2;
+                switch (plan.resolvedAnchor)
+                {
+                    case y2k::preset::WindowAnchor::top:    yPx = monPx.work.getY(); break;
+                    case y2k::preset::WindowAnchor::bottom: yPx = monPx.work.getBottom() - hPx; break;
+                    case y2k::preset::WindowAnchor::left:   xPx = monPx.work.getX(); break;
+                    case y2k::preset::WindowAnchor::right:  xPx = monPx.work.getRight() - wPx; break;
+                    case y2k::preset::WindowAnchor::center:
+                    default:                                break;
+                }
+
+                const auto safePx = y2kAvoidTrueFullScreenRectPx ({ xPx, yPx, wPx, hPx }, monPx);
+                if (y2kMoveWindowToRectPx (top, safePx))
+                {
+                    y2kReapplyDwmTransparencyIfActive (top);
+                    return;
+                }
+            }
+           #endif
+
+            int lx = workArea.getX() + (workW - clampedW) / 2;
+            int ly = workArea.getY() + (workH - clampedH) / 2;
+            switch (plan.resolvedAnchor)
+            {
+                case y2k::preset::WindowAnchor::top:    ly = workArea.getY(); break;
+                case y2k::preset::WindowAnchor::bottom: ly = workArea.getBottom() - clampedH; break;
+                case y2k::preset::WindowAnchor::left:   lx = workArea.getX(); break;
+                case y2k::preset::WindowAnchor::right:  lx = workArea.getRight() - clampedW; break;
+                case y2k::preset::WindowAnchor::center:
+                default:                                break;
+            }
+            top->setBounds (lx, ly, clampedW, clampedH);
+           #if JUCE_WINDOWS
+            y2kReapplyDwmTransparencyIfActive (top);
+           #endif
+        };
+
+        // Two-pass overhead-exact resize (mirrors resizeToTargetCanvas):
+        // Pass 1 applies estimated window size, probes actual chrome+border overheadH,
+        // Pass 2 aligns canvas height cleanly to the planned 8px-grid canvas size.
+        placeAnchored (plan.targetWindowRect.getWidth(), plan.targetWindowRect.getHeight());
+        resized();
+        if (workspace != nullptr)
+            workspace->resized();
+
+        const int overheadH = juce::jmax (0, top->getHeight() - workspace->getCanvasArea().getHeight());
+        const int alignedH  = juce::jlimit (120, workH, plan.expectedCanvasH + overheadH);
+        if (std::abs (alignedH - top->getHeight()) > 1)
+            placeAnchored (plan.targetWindowRect.getWidth(), alignedH);
+
+        syncWindowResizeLimits();
+    }
+
+    resized();
+    if (workspace != nullptr)
+        workspace->resized();
+
+    // Re-assert Windows TopMost bit if pinned (major MoveWindow can drop HWND_TOPMOST)
+    if (alwaysOnTopActive)
+        setAlwaysOnTopActive (true);
+}
+
 void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
 {
     if (workshopPreApplySnapshot_.valid || workspace == nullptr)
@@ -14802,6 +15020,7 @@ void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
     workshopPreApplySnapshot_.milkdrop.presetFileName = getBuiltInMilkdropPresetFileNameIfApplicable();
     workshopPreApplySnapshot_.isStickLayout           = isStickActive();
     workshopPreApplySnapshot_.chromeHidden            = ! isChromeVisible();
+    workshopPreApplySnapshot_.hostWindowState         = captureHostWindowState (false);
    #if JUCE_WINDOWS
     workshopPreApplySnapshot_.stickEdge               = (int) stickEdge;
     workshopPreApplySnapshot_.stickThickness          = isStickActive() ? stickEditorThicknessForSave() : 0;
@@ -14924,6 +15143,100 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
             pkg.milkdrop.hasWave        = true;
             pkg.milkdrop.wave           = GetMilkdropWaveState();
             pkg.milkdrop.presetFileName = verifiedBuiltInFn;
+
+            // 4) Record monitor logical workArea + window form-factor & anchor so subscribers on
+            //    any resolution / aspect ratio get faithful automatic window adaptation.
+            const auto workArea = getWorkshopLogicalWorkArea();
+            pkg.refWorkW        = workArea.getWidth();
+            pkg.refWorkH        = workArea.getHeight();
+
+            const auto eff = y2k::preset::computeEffectiveReferenceCanvas (
+                pkg.layoutTree, pkg.refCanvasW, pkg.refCanvasH);
+
+            if (pkg.isStickLayout)
+            {
+                pkg.windowMode = y2k::preset::WindowMode::stick;
+                switch (juce::jlimit (0, 3, pkg.stickEdge))
+                {
+                    case 1:  pkg.windowAnchor = y2k::preset::WindowAnchor::bottom; break;
+                    case 2:  pkg.windowAnchor = y2k::preset::WindowAnchor::left;   break;
+                    case 3:  pkg.windowAnchor = y2k::preset::WindowAnchor::right;  break;
+                    case 0:
+                    default: pkg.windowAnchor = y2k::preset::WindowAnchor::top;    break;
+                }
+            }
+            else
+            {
+                auto* top = getTopLevelComponent();
+                if (top == nullptr) top = this;
+
+                juce::Rectangle<int> winLogical = top->getScreenBounds();
+               #if JUCE_WINDOWS
+                Y2KMonitorPx monPx;
+                if (top != this && ! y2kScreenSimulationActive()
+                    && y2kGetMonitorPxForWindow (top, monPx) && ! monPx.work.isEmpty())
+                {
+                    const auto winPx = y2kGetWindowRectPx (top);
+                    if (! winPx.isEmpty())
+                    {
+                        winLogical = { y2kPxToLogical (winPx.getX(),      monPx.scale),
+                                       y2kPxToLogical (winPx.getY(),      monPx.scale),
+                                       y2kPxToLogical (winPx.getWidth(),  monPx.scale),
+                                       y2kPxToLogical (winPx.getHeight(), monPx.scale) };
+                    }
+                }
+               #endif
+
+                const int chromeH = pkg.chromeHidden ? 0 : getChromeHeightPx();
+                const int maxCH   = juce::jmax (120, workArea.getHeight() - chromeH);
+                const double effAR = (double) eff.effW / (double) juce::jmax (1, eff.effH);
+
+                const bool fillsWidth  = (winLogical.getWidth()  >= (int) std::floor ((double) workArea.getWidth()  * 0.90));
+                const bool fillsHeight = (winLogical.getHeight() >= (int) std::floor ((double) workArea.getHeight() * 0.90));
+                const bool effFillsH   = (eff.effH >= (int) std::floor ((double) maxCH * 0.75));
+                const bool effFillsW   = (eff.effW >= (int) std::floor ((double) workArea.getWidth() * 0.75));
+
+                if ((pseudoFullScreen || (fillsWidth && fillsHeight)) && effFillsH && effFillsW)
+                {
+                    pkg.windowMode   = y2k::preset::WindowMode::fullscreen;
+                    pkg.windowAnchor = y2k::preset::WindowAnchor::center;
+                }
+                else if (effAR >= 2.85 || (fillsWidth && eff.effH <= (int) std::floor ((double) maxCH * 0.72)))
+                {
+                    pkg.windowMode = y2k::preset::WindowMode::horizontalStrip;
+                    const int distTop    = std::abs (winLogical.getY() - workArea.getY());
+                    const int distBottom = std::abs (workArea.getBottom() - winLogical.getBottom());
+                    if (distBottom <= 64 && distBottom <= distTop)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::bottom;
+                    else if (distTop <= 64 && distTop < distBottom)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::top;
+                    else if (std::abs (distTop - distBottom) <= 64)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::center;
+                    else
+                        pkg.windowAnchor = (distBottom < distTop) ? y2k::preset::WindowAnchor::bottom
+                                                                  : y2k::preset::WindowAnchor::top;
+                }
+                else if (effAR <= 0.45 || (fillsHeight && eff.effW <= (int) std::floor ((double) workArea.getWidth() * 0.55)))
+                {
+                    pkg.windowMode = y2k::preset::WindowMode::verticalStrip;
+                    const int distLeft  = std::abs (winLogical.getX() - workArea.getX());
+                    const int distRight = std::abs (workArea.getRight() - winLogical.getRight());
+                    if (distRight <= 64 && distRight <= distLeft)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::right;
+                    else if (distLeft <= 64 && distLeft < distRight)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::left;
+                    else if (std::abs (distLeft - distRight) <= 64)
+                        pkg.windowAnchor = y2k::preset::WindowAnchor::center;
+                    else
+                        pkg.windowAnchor = (distRight < distLeft) ? y2k::preset::WindowAnchor::right
+                                                                  : y2k::preset::WindowAnchor::left;
+                }
+                else
+                {
+                    pkg.windowMode   = y2k::preset::WindowMode::windowed;
+                    pkg.windowAnchor = y2k::preset::WindowAnchor::center;
+                }
+            }
         }
     }
 
@@ -14937,7 +15250,8 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
 }
 
 bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg,
-                                                               juce::String& outError)
+                                                               juce::String& outError,
+                                                               y2k::preset::ApplyOptions opts)
 {
     if (workspace == nullptr)
     {
@@ -14957,9 +15271,9 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
     juce::String toastMsg = y2k::tr ("Workshop preset applied");
 
-    // 2) Hot-apply Stick mode/edge + bottom-right Hide bar state + scaled layout +
-    //    validated stickers + bundled Winamp skins + cleanly replaced floating modules
-    //    (including Winamp) + MilkDrop built-in preset & full effects.
+    // 2) Hot-apply adaptive window mode/size (or keep current window if opted out) +
+    //    Hide bar state + edge-snapped scaled layout + validated stickers + bundled
+    //    Winamp skins + cleanly replaced floating modules + MilkDrop preset & effects.
     const bool hasLayoutOrFloating = pkg.layoutTree.isValid()
                                   || (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0);
     if (pkg.kind != y2k::preset::PresetKind::paletteOnly && hasLayoutOrFloating)
@@ -14973,20 +15287,37 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
         // Open a single unified Undo transaction (captureWindow=true) BEFORE closing existing
         // floating windows so Ctrl+Z restores BOTH docked <PBEQ_Layout> modules AND all pre-existing
-        // floating windows (<PBEQ_FloatingModules>, e.g. Notes & Winamp) + window modes (L4-05).
+        // floating windows (<PBEQ_FloatingModules>, e.g. Notes & Winamp) + window bounds & modes.
         std::unique_ptr<ModuleWorkspace::ScopedUndoTransaction> undoTx =
             std::make_unique<ModuleWorkspace::ScopedUndoTransaction> (
                 *workspace, y2k::tr ("Apply Steam Workshop preset"),
                 /*structural=*/true, /*captureWindow=*/true);
 
-        // Cleanly close existing floating windows BEFORE transitioning Stick/Hide modes so
+        // Cleanly close existing floating windows BEFORE transitioning window/Stick/Hide modes so
         // Winamp / detached modules never collide on module ID or leak stale windows.
         closeAllFloatingWindowsForLayoutSwap();
 
-        // Sync Stick dock mode & edge direction + bottom-right Hide bar state FIRST so
-        // workspace->getCanvasArea() reflects the exact final viewport dimensions.
-        applyWorkshopWindowModes (pkg.isStickLayout, pkg.stickEdge, pkg.stickThickness,
-                                  pkg.chromeHidden, pkg.refCanvasW, pkg.refCanvasH);
+        // Plan adaptive window form-factor & geometry for the current display's workArea,
+        // supporting both new presets (explicit windowMode/refWork) and legacy v1 Workshop items.
+        const auto workArea = getWorkshopLogicalWorkArea();
+        const auto winPlan  = y2k::preset::planAdaptiveWindowGeometry (
+            pkg, workArea, getChromeHeightPx(), isPluginHost, opts.allowWindowResize);
+
+        if (opts.allowWindowResize)
+        {
+            applyWorkshopAdaptiveWindowGeometry (winPlan, pkg.chromeHidden);
+        }
+        else
+        {
+            // Keep user's current window bounds/Stick state untouched; only sync Hide bar if needed
+            const bool wantChromeVisible = ! pkg.chromeHidden;
+            if (isChromeVisible() != wantChromeVisible)
+            {
+                setChromeVisible (wantChromeVisible);
+                if (! wantChromeVisible)
+                    revealArmed = true;
+            }
+        }
 
         // Stick mode transitions (enter/exit/edge switch) may reload old slot floating windows;
         // sweep them cleanly before loading this Workshop preset's exact modules.
@@ -15074,27 +15405,41 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
         persistCurrentLayoutToProcessor();
 
-        // Friendly non-blocking proportion / Stick mode hint (only when platform/host cannot sync Stick mode)
-        if (pkg.isStickLayout && ! isStickActive())
+        // Keep Workshop browser visible in front of the newly resized/fullscreen main window
+        // so the user can immediately inspect the result, try another preset, or click Revert.
+        if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
+            workshopWindow_->toFront (false);
+
+        // Concise adaptation feedback toast
+        if (opts.allowWindowResize && winPlan.shouldResizeWindow)
+        {
+            if (winPlan.aspectClamped)
+                toastMsg = y2k::trf ("Applied! Adapted to {0}x{1} (centered to preserve proportions).", targetW, targetH);
+            else if (winPlan.resolvedMode == y2k::preset::WindowMode::horizontalStrip)
+                toastMsg = y2k::trf ("Applied! Adapted to {0}x{1} horizontal strip.", targetW, targetH);
+            else if (winPlan.resolvedMode == y2k::preset::WindowMode::verticalStrip)
+                toastMsg = y2k::trf ("Applied! Adapted to {0}x{1} vertical strip.", targetW, targetH);
+            else if (winPlan.resolvedMode == y2k::preset::WindowMode::fullscreen)
+                toastMsg = y2k::trf ("Applied! Adapted to full workspace ({0}x{1}).", targetW, targetH);
+            else if (winPlan.resolvedMode == y2k::preset::WindowMode::windowed)
+                toastMsg = y2k::trf ("Applied! Adapted to {0}x{1} window.", targetW, targetH);
+        }
+        else if (! opts.allowWindowResize)
+        {
+            const int effW = winPlan.effectiveCanvas.effW;
+            const int effH = winPlan.effectiveCanvas.effH;
+            const double refAspect = (double) effW / (double) juce::jmax (1, effH);
+            const double curAspect = (double) targetW / (double) juce::jmax (1, targetH);
+            const double ratioDiff = juce::jmax (refAspect / curAspect, curAspect / refAspect);
+            if (ratioDiff > 2.2)
+                toastMsg = y2k::trf ("Applied (kept window size). Designed for {0}x{1}.", effW, effH);
+            else
+                toastMsg = y2k::tr ("Workshop preset applied (kept window size)");
+        }
+        else if (pkg.isStickLayout && ! isStickActive())
         {
             toastMsg = y2k::trf ("Applied! Made for {0}x{1} Stick Bar - enable Stick mode for best proportions.",
                                  pkg.refCanvasW, pkg.refCanvasH);
-        }
-        else if (! pkg.isStickLayout && isStickActive())
-        {
-            toastMsg = y2k::trf ("Applied! Made for {0}x{1} window - exit Stick mode for best proportions.",
-                                 pkg.refCanvasW, pkg.refCanvasH);
-        }
-        else if (! pkg.isStickLayout && pkg.refCanvasW > 0 && pkg.refCanvasH > 0)
-        {
-            const double refAspect = (double) pkg.refCanvasW / (double) pkg.refCanvasH;
-            const double curAspect = (double) targetW / (double) targetH;
-            const double ratioDiff = juce::jmax (refAspect / curAspect, curAspect / refAspect);
-            if (ratioDiff > 2.2)
-            {
-                toastMsg = y2k::trf ("Applied! Designed for {0}x{1} - resize window for closer proportions.",
-                                     pkg.refCanvasW, pkg.refCanvasH);
-            }
         }
     }
 
@@ -15123,8 +15468,30 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     // Cleanly close all Workshop-spawned floating windows before restoring Stick/Hide & original setup
     closeAllFloatingWindowsForLayoutSwap();
 
-    applyWorkshopWindowModes (snap.isStickLayout, snap.stickEdge, snap.stickThickness,
-                              snap.chromeHidden, 0, 0);
+    if (snap.isStickLayout)
+    {
+        // Clear non-stick pseudo-fullscreen flag before re-docking Stick AppBar
+        if (pseudoFullScreen)
+        {
+            pseudoFullScreen = false;
+            pseudoFullScreenBounds = {};
+           #if JUCE_WINDOWS
+            pseudoFullScreenRectPx = {};
+            pseudoFullScreenWorkPx = {};
+            pseudoFullScreenEdgeCheckTicks = 0;
+           #endif
+            preFullScreenBounds = {};
+            preFullScreenRectPx = {};
+        }
+        applyWorkshopWindowModes (true, snap.stickEdge, snap.stickThickness,
+                                  snap.chromeHidden, 0, 0);
+    }
+    else
+    {
+        applyWorkshopWindowModes (false, 0, 0, snap.chromeHidden, 0, 0);
+        if (snap.hostWindowState.isValid())
+            restoreHostWindowState (snap.hostWindowState);
+    }
 
     if (! floatingWindows_.empty() || ! workspace->getFloatingModuleStatesRaw().empty())
         closeAllFloatingWindowsForLayoutSwap();
@@ -15176,6 +15543,12 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
     persistCurrentLayoutToProcessor();
+
+    if (alwaysOnTopActive)
+        setAlwaysOnTopActive (true);
+    if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
+        workshopWindow_->toFront (false);
+
     workspace->showStatusToast (y2k::tr ("Reverted to previous setup"));
     repaint();
     return true;
@@ -15259,14 +15632,16 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
         safe->requestWorkshopWorkspacePreview (std::move (onCap));
     };
 
-    cbs.applyPresetPackage = [safe] (const y2k::preset::PresetPackage& pkg, juce::String& outErr) -> bool
+    cbs.applyPresetPackage = [safe] (const y2k::preset::PresetPackage& pkg,
+                                     y2k::preset::ApplyOptions opts,
+                                     juce::String& outErr) -> bool
     {
         if (safe == nullptr)
         {
             outErr = "Editor closed.";
             return false;
         }
-        return safe->applyWorkshopPresetPackage (pkg, outErr);
+        return safe->applyWorkshopPresetPackage (pkg, outErr, opts);
     };
 
     cbs.savePaletteToLibrary = [] (const y2k::preset::ThemeSnippet& theme,

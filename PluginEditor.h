@@ -1354,13 +1354,21 @@ private:
     juce::String getBuiltInMilkdropPresetFileNameIfApplicable() const;
     void closeAllFloatingWindowsForLayoutSwap();
     void ensureMainWindowVisibleForWorkshop();
+    juce::Rectangle<int> getWorkshopLogicalWorkArea();
     void applyWorkshopWindowModes (bool wantStick, int stickEdgeInt, int stickThickness,
                                    bool wantChromeHidden, int refCanvasW, int refCanvasH);
+    void applyWorkshopAdaptiveWindowGeometry (const y2k::preset::AdaptiveWindowPlan& plan,
+                                              bool wantChromeHidden);
+public:
     y2k::preset::PresetPackage captureCurrentWorkshopPreset (y2k::preset::PresetKind kind,
                                                              const juce::String& title,
                                                              bool includeStickers);
-    bool applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg, juce::String& outError);
+    bool applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg,
+                                     juce::String& outError,
+                                     y2k::preset::ApplyOptions opts = {});
     bool revertWorkshopPreApplySnapshot();
+
+private:
     void requestWorkshopWorkspacePreview (std::function<void (juce::Image)> onCaptured);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Y2KmeterAudioProcessorEditor)

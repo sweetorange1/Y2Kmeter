@@ -22,6 +22,7 @@
 | 0010 | `juce_OpenGLRenderer.h`、`juce_OpenGLContext.h/.cpp` | Windows/非 macOS 外部 VBlank 帧合并（`setExternalFramePacing` / `flushPacedRepaint`，含 100ms 看门狗）；独立 `RenderThread` 选项（`setUseDedicatedRenderThread`，消除多窗口 VSync `SwapBuffers` 串行排队）；受控非连续上下文跳过 `renderFrame()` 固定 2ms sleep；组件层合成之后、锁外且 `swap()` 之前新增 `renderOpenGLPostComponentBuffer()` 钩子供 GL 批渲染 ToyBox 使用 | v3.5.0（60Hz 帧节奏与 ToyBox GPU 化） |
 | 0011 | `juce_Windowing_windows.cpp` | Windows 下 `DraggingHandCursor` / `CopyingCursor` 直接写入 `SoftwareImageType`（替代 `ImageFileFormat::loadFrom` 隐式构造 `Direct2DImageType`），根治首次建模块 1.6s 与每次建模块/Alt 悬停 193ms 的 Direct2D/D3D11 初始化卡顿及 AMD 卸载风险 | v3.6.0（模块创建与多窗口性能优化） |
 | 0012 | `juce_opengl.cpp`、`juce_OpenGL_windows.h`、`juce_OpenGLContext.h/.cpp`、`juce_Windowing_windows.cpp`、`juce_PopupMenu.cpp`、`juce_javascript*` | Windows 零拷贝 `OpenGL → DirectComposition` 预乘透明交换链（`WGL_NV_DX_interop` + `DXGI_ALPHA_MODE_PREMULTIPLIED`）与 `Y2K_DwmAlpha` 零黑底守护；`WS_EX_LAYERED` 软件窗口增量脏矩形重绘；`PopupMenu` 强制软件后端防 Direct2D 闪退；`CachedImage` 生命周期防死锁；QuickJS 动态栈顶/正则回溯超时/64MB 内存上限防护 | v3.6.2（透明高帧率零黑底与跨平台稳定性加固） |
+| 0013 | `juce_GraphicsContext.cpp`、`juce_Font.cpp` | `Typeface::clearTypefaceCache()` 递增原子代次 `y2kGlyphArrangementCacheGen` 懒清空 4 个 `GlyphArrangementCache` 单例，根治 JUCE 8 动态切换皮肤/语言后未锁定 `<Sans-Serif>` 字体命中旧字体 glyph ID 导致的全局乱码 | v3.6.3（跨皮肤字体缓存一致性） |
 
 ## 升级 JUCE 时
 

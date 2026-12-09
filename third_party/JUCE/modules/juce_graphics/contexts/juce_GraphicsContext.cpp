@@ -53,6 +53,10 @@ static auto operator< (const Justification& a, const Justification& b)
 }
 
 //==============================================================================
+// [Y2Kmeter patch] 供 Typeface::clearTypefaceCache() 递增，懒失效全部 GlyphArrangementCache 单例，
+//   修复 JUCE 8 动态切换默认字体后 <Sans-Serif> 排版缓存复用旧字体 glyph ID 导致的跨皮肤乱码。
+static std::atomic<uint64_t> y2kGlyphArrangementCacheGen { 0 };
+
 namespace
 {
     template <typename ArrangementArgs>
@@ -70,8 +74,17 @@ namespace
         [[nodiscard]] auto get (ArrangementArgs&& args, ConfigureArrangement&& configureArrangement)
         {
             const ScopedTryLock stl (lock);
-            return stl.isLocked() ? cache.get (std::forward<ArrangementArgs> (args), std::forward<ConfigureArrangement> (configureArrangement))
-                                  : configureArrangement (args);
+            if (! stl.isLocked())
+                return configureArrangement (args);
+
+            const auto curGen = y2kGlyphArrangementCacheGen.load (std::memory_order_acquire);
+            if (generation != curGen)
+            {
+                cache.clear();
+                generation = curGen;
+            }
+
+            return cache.get (std::forward<ArrangementArgs> (args), std::forward<ConfigureArrangement> (configureArrangement));
         }
 
         JUCE_DECLARE_SINGLETON_INLINE (GlyphArrangementCache<ArrangementArgs>, false)
@@ -79,6 +92,7 @@ namespace
     private:
         LruCache<ArrangementArgs, GlyphArrangement> cache;
         CriticalSection lock;
+        uint64_t generation = 0;
     };
 
     //==============================================================================
