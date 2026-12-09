@@ -243,8 +243,8 @@ void AudioRecorder::startCapture()
     takeAwaitingFirstBlock = false;
     {
         const juce::ScopedLock sl (takeLock);
-        pendingTakeFile = {};
-        activeTakeFile  = {};
+        pendingTakeFile = juce::File {};
+        activeTakeFile  = juce::File {};
     }
     setStatus ("CAPTURING");
 
@@ -631,7 +631,7 @@ void AudioRecorder::closeTakeWriter()
     {
         const juce::ScopedLock sl (takeLock);
         saved = (activeTakeFile != juce::File()) ? activeTakeFile : pendingTakeFile;
-        activeTakeFile = {};
+        activeTakeFile = juce::File {};
     }
 
     {
