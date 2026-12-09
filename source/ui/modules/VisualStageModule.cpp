@@ -695,9 +695,15 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
 
     for (int i = 0; i < nBars; ++i)
     {
-        const float u  = (float) i / (float) juce::jmax (1, nBars - 1);
-        const float cL = juce::jlimit (0.0f, 1.0f, (i < specL.size() ? polarDbToNorm (specL[i], u) : 0.0f) * reactivity);
-        const float cR = juce::jlimit (0.0f, 1.0f, (i < specR.size() ? polarDbToNorm (specR[i], u) : 0.0f) * reactivity);
+        const float u     = (float) i / (float) juce::jmax (1, nBars - 1);
+        const float rawCL = (i < specL.size() ? polarDbToNorm (specL[i], u) : 0.0f) * reactivity;
+        const float rawCR = (i < specR.size() ? polarDbToNorm (specR[i], u) : 0.0f) * reactivity;
+        const float cL    = std::isfinite (rawCL) ? juce::jlimit (0.0f, 1.0f, rawCL) : 0.0f;
+        const float cR    = std::isfinite (rawCR) ? juce::jlimit (0.0f, 1.0f, rawCR) : 0.0f;
+        if (! std::isfinite (barValL[(size_t) i]))  barValL[(size_t) i]  = 0.0f;
+        if (! std::isfinite (barValR[(size_t) i]))  barValR[(size_t) i]  = 0.0f;
+        if (! std::isfinite (peakValL[(size_t) i])) peakValL[(size_t) i] = 0.0f;
+        if (! std::isfinite (peakValR[(size_t) i])) peakValR[(size_t) i] = 0.0f;
         barValL[(size_t) i] += (cL - barValL[(size_t) i]) * (cL > barValL[(size_t) i] ? atk : rel);
         barValR[(size_t) i] += (cR - barValR[(size_t) i]) * (cR > barValR[(size_t) i] ? atk : rel);
         peakValL[(size_t) i] = juce::jmax (barValL[(size_t) i], juce::jmax (0.0f, peakValL[(size_t) i] - pkFall));
@@ -712,8 +718,10 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
     bassEnergy  = bCnt > 0 ? (bSum / (float) bCnt) : 0.0f;
     midEnergy   = mCnt > 0 ? (mSum / (float) mCnt) : 0.0f;
     highEnergy  = hCnt > 0 ? (hSum / (float) hCnt) : 0.0f;
-    stereoWidth = frame.has (AnalyserHub::Kind::Phase) ? frame.phase.width : 0.35f;
-    correlation = frame.has (AnalyserHub::Kind::Phase) ? frame.phase.correlation : 0.5f;
+    const float rawWidth = frame.has (AnalyserHub::Kind::Phase) ? frame.phase.width : 0.35f;
+    const float rawCorr  = frame.has (AnalyserHub::Kind::Phase) ? frame.phase.correlation : 0.5f;
+    stereoWidth = std::isfinite (rawWidth) ? juce::jlimit (0.0f, 2.0f, rawWidth) : 0.35f;
+    correlation = std::isfinite (rawCorr)  ? juce::jlimit (-1.0f, 1.0f, rawCorr) : 0.5f;
 
     const float bassDelta = bassEnergy - prevBass;
     prevBass = bassEnergy;
@@ -742,15 +750,31 @@ void VisualStageModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot& 
 
     if (frame.has (AnalyserHub::Kind::Oscilloscope))
     {
-        constexpr int oscN = AnalyserHub::oscilloscopeBufferSize;
-        int start = oscN - 512;
-        for (int i = oscN - 384; i > oscN - 1024; --i)
-            if (frame.oscL[(size_t) (i - 1)] <= 0.0f && frame.oscL[(size_t) i] > 0.0f) { start = i; break; }
-        for (int i = 0; i < 128; ++i)
+        const int oscN = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
+        if (oscN >= 1024)
         {
-            const int idx = juce::jlimit (0, oscN - 1, start + (i * 384) / 128);
-            waveSamples[(size_t) i]  += (frame.oscL[(size_t) idx] * reactivity - waveSamples[(size_t) i])  * 0.55f;
-            waveSamplesR[(size_t) i] += (frame.oscR[(size_t) idx] * reactivity - waveSamplesR[(size_t) i]) * 0.55f;
+            int start = oscN - 512;
+            for (int i = oscN - 384; i > oscN - 1024; --i)
+            {
+                const float prevS = frame.oscL[(size_t) (i - 1)];
+                const float curS  = frame.oscL[(size_t) i];
+                if (std::isfinite (prevS) && std::isfinite (curS) && prevS <= 0.0f && curS > 0.0f)
+                {
+                    start = i;
+                    break;
+                }
+            }
+            const float safeReact = std::isfinite (reactivity) ? reactivity : 1.0f;
+            for (int i = 0; i < 128; ++i)
+            {
+                const int idx  = juce::jlimit (0, oscN - 1, start + (i * 384) / 128);
+                const float sL = std::isfinite (frame.oscL[(size_t) idx]) ? frame.oscL[(size_t) idx] : 0.0f;
+                const float sR = std::isfinite (frame.oscR[(size_t) idx]) ? frame.oscR[(size_t) idx] : 0.0f;
+                if (! std::isfinite (waveSamples[(size_t) i]))  waveSamples[(size_t) i]  = 0.0f;
+                if (! std::isfinite (waveSamplesR[(size_t) i])) waveSamplesR[(size_t) i] = 0.0f;
+                waveSamples[(size_t) i]  += (sL * safeReact - waveSamples[(size_t) i])  * 0.55f;
+                waveSamplesR[(size_t) i] += (sR * safeReact - waveSamplesR[(size_t) i]) * 0.55f;
+            }
         }
     }
 
@@ -1567,8 +1591,15 @@ void VisualStageModule::buildWireframe3DVerts (std::vector<float>& v, juce::Rect
     if (! faces.empty() && skin != CraftSkin::crt)
     {
         std::vector<std::pair<float, int>> order;
+        order.reserve (faces.size());
         for (int i = 0; i < (int) faces.size(); ++i)
-            order.push_back ({ (proj[(size_t) faces[(size_t) i][0]].z + proj[(size_t) faces[(size_t) i][1]].z + proj[(size_t) faces[(size_t) i][2]].z) / 3.0f, i });
+        {
+            const float zSum = proj[(size_t) faces[(size_t) i][0]].z
+                             + proj[(size_t) faces[(size_t) i][1]].z
+                             + proj[(size_t) faces[(size_t) i][2]].z;
+            const float avgZ = std::isfinite (zSum) ? (zSum / 3.0f) : 0.0f;
+            order.push_back ({ avgZ, i });
+        }
         std::sort (order.begin(), order.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
 
         for (const auto& it : order)
@@ -1870,11 +1901,17 @@ void VisualStageModule::buildVortexTunnelVerts (std::vector<float>& v, juce::Rec
 
     drawSkinReticle (v, cx, cy, maxR, 0.0f, clip);
 
+    std::array<float, kTunnelRings> safeRingZ {};
     std::array<int, kTunnelRings> order {};
-    for (int i = 0; i < activeRings; ++i) order[(size_t) i] = i;
-    std::sort (order.begin(), order.begin() + activeRings, [this] (int a, int b)
+    for (int i = 0; i < activeRings; ++i)
     {
-        return tunnelRings[(size_t) a].z > tunnelRings[(size_t) b].z;
+        const float rz = tunnelRings[(size_t) i].z;
+        safeRingZ[(size_t) i] = std::isfinite (rz) ? rz : 0.0f;
+        order[(size_t) i] = i;
+    }
+    std::sort (order.begin(), order.begin() + activeRings, [&safeRingZ] (int a, int b)
+    {
+        return safeRingZ[(size_t) a] > safeRingZ[(size_t) b];
     });
 
     const float gs = (glitchKick && glitchTimer > 0.0f) ? (glitchTimer / 0.15f) * 6.0f * std::sin (wrappedPhase (phaseAngle, 23.0)) : 0.0f;

@@ -494,7 +494,7 @@ namespace
     public:
         bool read (BridgeTemps& out)
         {
-            const auto now = juce::Time::getMillisecondCounter();
+            const juce::int64 now = (juce::int64) juce::Time::getMillisecondCounterHiRes();
             if (now < retryAfterMs)
                 return false;
 
@@ -586,7 +586,7 @@ namespace
             return bestCpu > 0 || bestGpu > 0;
         }
 
-        juce::uint32 retryAfterMs = 0;
+        juce::int64 retryAfterMs = 0;
     };
 
     // ======================================================
@@ -600,7 +600,7 @@ namespace
 
         bool read (BridgeTemps& out, juce::String& sourceName)
         {
-            const auto now = juce::Time::getMillisecondCounter();
+            const juce::int64 now = (juce::int64) juce::Time::getMillisecondCounterHiRes();
 
             if (services == nullptr)
             {
@@ -749,7 +749,7 @@ namespace
         IWbemLocator*  locator  = nullptr;
         IWbemServices* services = nullptr;
         juce::String   connectedName;
-        juce::uint32   retryAfterMs = 0;
+        juce::int64    retryAfterMs = 0;
     };
 
     // ======================================================

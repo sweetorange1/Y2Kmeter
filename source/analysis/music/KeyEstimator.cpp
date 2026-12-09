@@ -287,7 +287,8 @@ void KeyEstimator::pushAudio (const float* mono, int numSamples)
 
     for (int i = 0; i < numSamples; ++i)
     {
-        hist[(size_t) histWrite] = mono[i];
+        const float raw = mono[i];
+        hist[(size_t) histWrite] = std::isfinite (raw) ? std::clamp (raw, -1.0e4f, 1.0e4f) : 0.0f;
 
         if (++histWrite >= windowSize)
             histWrite = 0;
@@ -347,7 +348,7 @@ void KeyEstimator::accumulateOctaveHistogram (const float* mag, const float* whi
                                               int numBins, double binHz)
 {
     for (auto& v : octAcc)
-        v *= kOctAccDecay;
+        v = std::isfinite (v) ? (v * kOctAccDecay) : 0.0f;
 
     //   调音估计只用低频段（55–700 Hz）：这一段里绝大多数谱峰就是**基频**，
     //   而高次谐波（3 次 = +702 音分、5 次 = +386 音分）会把 12 格折叠的
@@ -419,8 +420,13 @@ void KeyEstimator::accumulateOctaveHistogram (const float* mag, const float* whi
         const int    slot = std::clamp ((int) (cents / 10.0), 0, kOctaveSlots - 2);
         const double frac = cents / 10.0 - (double) slot;
 
-        octAcc[(size_t) slot]       += (float) (m * (1.0 - frac));
-        octAcc[(size_t) (slot + 1)] += (float) (m * frac);
+        const float add0 = (float) (m * (1.0 - frac));
+        const float add1 = (float) (m * frac);
+        if (std::isfinite (add0) && std::isfinite (add1))
+        {
+            octAcc[(size_t) slot]       += add0;
+            octAcc[(size_t) (slot + 1)] += add1;
+        }
     }
 }
 
@@ -445,12 +451,22 @@ void KeyEstimator::accumulateOctaveHistogram (const float* mag, const float* whi
 // ==========================================================
 void KeyEstimator::refreshTuning()
 {
+    if (! std::isfinite (tuningCentsValue))
+    {
+        tuningCentsValue = 0.0f;
+        tuningInit       = false;
+    }
+
     double total = 0.0;
 
-    for (float v : octAcc)
+    for (float& v : octAcc)
+    {
+        if (! std::isfinite (v))
+            v = 0.0f;
         total += (double) v;
+    }
 
-    if (total < 1.0e-6)
+    if (! std::isfinite (total) || total < 1.0e-6)
         return;   // 还没有足够数据，保留上次估计
 
     double sumCos = 0.0;
@@ -465,6 +481,8 @@ void KeyEstimator::refreshTuning()
     }
 
     double cents = std::atan2 (sumSin, sumCos) * 100.0 / (2.0 * kPi);
+    if (! std::isfinite (cents))
+        return;
 
     // 折到 (-50, +50]
     if (cents > 50.0)  cents -= 100.0;

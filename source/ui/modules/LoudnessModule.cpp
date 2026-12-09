@@ -278,6 +278,7 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
         auto sm = [&] (float cur, float target, float a)
         {
+            if (! std::isfinite (cur))    cur = -144.0f;
             if (! std::isfinite (target)) target = -144.0f;
             return cur + alphaForDt (a, dt) * (target - cur);
         };
@@ -290,7 +291,11 @@ void LoudnessModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
         rdValue[rRms] = juce::jmax (rmsSmoothL, rmsSmoothR);
 
         // True Peak：短保持 + 自动回落（0.5 s 保持，之后 0.28 dB / 120Hz 帧）
-        const float tpInstantMax = juce::jmax (snap.truePeakL, snap.truePeakR);
+        const float safeTpL = std::isfinite (snap.truePeakL) ? snap.truePeakL : -144.0f;
+        const float safeTpR = std::isfinite (snap.truePeakR) ? snap.truePeakR : -144.0f;
+        const float tpInstantMax = juce::jmax (safeTpL, safeTpR);
+        if (! std::isfinite (rdValue[rTp]))
+            rdValue[rTp] = -144.0f;
         constexpr float holdSec = framesToSec (60.0f);
         if (tpInstantMax >= rdValue[rTp] - 0.0001f)
         {
@@ -491,7 +496,7 @@ void LoudnessModule::drawMeterBar(juce::Graphics& g,
 
 void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea) const
 {
-    if (PinkXP::isChromaKeySkin() || scaleArea.getWidth() < 8 || scaleArea.getHeight() < 12)
+    if (PinkXP::isGreenScreenBackdrop() || scaleArea.getWidth() < 8 || scaleArea.getHeight() < 12)
         return;
 
     const auto scaleBg     = PinkXP::Craft::panelSurfaceColour();
@@ -581,7 +586,8 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
                                          (float) (scaleArea.getX() + 4), (float) tickY,
                                          major, pixelTick);
             g.setColour (pixelTick.withAlpha (major ? 0.68f : 0.42f));
-            g.fillRect (scaleArea.getX(), tickY, 2, 1);
+            const int tickPx = PinkXP::isTransparentBackdrop() ? (major ? 4 : 3) : 2;
+            g.fillRect (scaleArea.getX(), tickY, tickPx, 1);
         }
 
         g.setColour(scaleInk.withAlpha(labelAlpha));
@@ -777,11 +783,12 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
 
 void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    // 绿幕：静态层（凹槽 + 暗格 + 刻度）整层不画
-    const bool chromaKey = PinkXP::isChromaKeySkin();
+    // 仅绿幕抠像跳过凹槽 + 暗格 + 刻度；透明覆层保留槽框、暗格与 dB 刻度尺
+    const bool chromaKey   = PinkXP::isChromaKeySkin();
+    const bool greenScreen = PinkXP::isGreenScreenBackdrop();
     const float curScale = juce::jlimit (0.5f, 4.0f,
         std::round ((float) g.getInternalContext().getPhysicalPixelScaleFactor() * 100.0f) * 0.01f);
-    if (! chromaKey)
+    if (! greenScreen)
     {
         rebuildStaticLayerIfNeeded(contentBounds, curScale);
         if (staticLayer.isValid())
@@ -793,7 +800,7 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
     for (size_t i = 0; i < slots.size() && i < barAreas.size(); ++i)
         drawMeterBar(g, barAreas[i], *slots[i].bar, slots[i].isLufs);
 
-    if (! chromaKey && ! staticLayer.isValid())
+    if (! greenScreen && ! staticLayer.isValid())
         drawScale(g, areaScale);
 
     // 底部标签 + 数字读数（与 computeBarGeometry 共用同一份布局区）
@@ -869,7 +876,18 @@ void LoudnessModule::drawMeterBarStaticLayer(juce::Graphics& g,
                                              juce::Rectangle<int> barArea,
                                              bool isLUFS) const
 {
-    PinkXP::Craft::drawPanelWell (g, barArea, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
+    const bool transpBackdrop = PinkXP::isTransparentBackdrop();
+    if (transpBackdrop)
+    {
+        g.setColour (PinkXP::content.darker (0.15f).withAlpha (0.28f));
+        g.fillRect (barArea);
+        g.setColour (PinkXP::ink.withAlpha (0.34f));
+        g.drawRect (barArea, 1);
+    }
+    else
+    {
+        PinkXP::Craft::drawPanelWell (g, barArea, PinkXP::content.darker (0.05f), PinkXP::WellKind::trough);
+    }
 
     const int padding = 3;
     auto inner = barArea.reduced(padding);
@@ -890,8 +908,16 @@ void LoudnessModule::drawMeterBarStaticLayer(juce::Graphics& g,
         if ((float) db <= floorDb + 1.0f) continue;
         const float norm = valueToNorm ((float) db);
         const float y    = std::round ((float) offsetY + (1.0f - norm) * (float) totalH);
-        PinkXP::Craft::drawGridLine (g, (float) inner.getX(), y, (float) inner.getRight(), y,
-                                     (db == -12 || db == -24), PinkXP::ink);
+        if (transpBackdrop)
+        {
+            g.setColour (PinkXP::ink.withAlpha ((db == -12 || db == -24) ? 0.30f : 0.18f));
+            g.fillRect (inner.getX(), juce::roundToInt (y), inner.getWidth(), 1);
+        }
+        else
+        {
+            PinkXP::Craft::drawGridLine (g, (float) inner.getX(), y, (float) inner.getRight(), y,
+                                         (db == -12 || db == -24), PinkXP::ink);
+        }
     }
 
     for (int row = 0; row < numRows; ++row)
@@ -900,7 +926,15 @@ void LoudnessModule::drawMeterBarStaticLayer(juce::Graphics& g,
         const float rowNorm = 1.0f - (float)row / (float)juce::jmax(1, numRows - 1);
         const float rowDb   = juce::jmap(rowNorm, floorDb, 0.0f);
         const auto base = isLUFS ? lufsToColour(rowDb) : dbToColour(rowDb);
-        PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellSize), base, false);
+        if (transpBackdrop)
+        {
+            g.setColour (base.withAlpha (0.16f));
+            g.fillRect (offsetX, y, colW, cellSize);
+        }
+        else
+        {
+            PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (offsetX, y, colW, cellSize), base, false);
+        }
     }
 }
 
@@ -914,7 +948,7 @@ int LoudnessModule::firstVisibleRowForValue(float value, int numRows) const noex
 
 void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds, float scale)
 {
-    if (contentBounds.isEmpty() || PinkXP::isChromaKeySkin())
+    if (contentBounds.isEmpty() || PinkXP::isGreenScreenBackdrop())
     {
         staticLayer = juce::Image();
         staticLayerContentBounds = {};
@@ -926,11 +960,14 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
 
     const auto appGen  = PinkXP::getAppearanceGeneration();
     const auto fontGen = PinkXP::getFontGeneration();
+    const bool transpBackdrop = PinkXP::isTransparentBackdrop();
+    const auto fmt = transpBackdrop ? juce::Image::ARGB : juce::Image::RGB;
 
     const int pw = juce::jmax (1, (int) std::ceil ((float) contentBounds.getWidth()  * scale));
     const int ph = juce::jmax (1, (int) std::ceil ((float) contentBounds.getHeight() * scale));
 
     if (staticLayer.isValid()
+        && staticLayer.getFormat() == fmt
         && staticLayerContentBounds == contentBounds
         && std::abs (staticLayerScale - scale) < 1.0e-3f
         && staticLayerBarCount == (int) slots.size()
@@ -945,7 +982,6 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
         return;
     }
 
-    const auto fmt = PinkXP::isTransparentBackdrop() ? juce::Image::ARGB : juce::Image::RGB;
     staticLayer = juce::Image(fmt, pw, ph, fmt == juce::Image::ARGB, juce::SoftwareImageType());
     staticLayerContentBounds = contentBounds;
     staticLayerScale         = scale;
@@ -956,19 +992,17 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
     staticLayerTargetPreset  = targetPreset;
     staticLayerColorMode     = (int) colorMode;
 
-    if (PinkXP::isTransparentBackdrop())
-    {
+    if (transpBackdrop)
         staticLayer.clear (staticLayer.getBounds(), juce::Colours::transparentBlack);
-        return;
-    }
 
     juce::Graphics sg(staticLayer);
-    if (fmt == juce::Image::RGB)
+    if (! transpBackdrop)
         sg.fillAll (PinkXP::Craft::panelSurfaceColour());
     sg.addTransform (juce::AffineTransform::scale (scale));
 
     const juce::Rectangle<int> localBounds (0, 0, contentBounds.getWidth(), contentBounds.getHeight());
-    PinkXP::Craft::fillPanelSurface (sg, localBounds);
+    if (! transpBackdrop)
+        PinkXP::Craft::fillPanelSurface (sg, localBounds);
 
     std::vector<juce::Rectangle<int>> bars;
     juce::Rectangle<int> scaleArea;

@@ -106,28 +106,34 @@ double LoudnessMeter::applyKWeighting(double sample, ChannelFilter& ch) const no
 // ==========================================================
 LoudnessMeter::LoudnessMeter()
 {
-    // 默认系数（44100 Hz）
-    calcKWeightingCoeffs(44100.0, preFilterCoeffs, rlbFilterCoeffs);
-
     // True Peak 多相插值核（与采样率无关，构造时生成一次）
     initTruePeakCoeffs (tpFirCoeffs);
+
+    // 默认按 44100 Hz 预分配全部环形缓冲与门控块容量
+    prepare (44100.0, 512);
 }
 
 void LoudnessMeter::prepare(double sr, int /*samplesPerBlock*/)
 {
-    sampleRate = sr;
-    calcKWeightingCoeffs(sr, preFilterCoeffs, rlbFilterCoeffs);
+    const double safeSr = (std::isfinite (sr) && sr >= 8000.0)
+                              ? juce::jmin (sr, 768000.0)
+                              : 8000.0;
+    sampleRate = safeSr;
+    calcKWeightingCoeffs (safeSr, preFilterCoeffs, rlbFilterCoeffs);
 
-    // 100ms 子块（门控块 400ms = 4 个子块，步进 100ms）
-    momentaryBlockSize  = juce::roundToInt(sr * 0.1);
+    // 100ms 子块（门控块 400ms = 4 个子块，步进 100ms），保证 >= 1 防止低采样率除零
+    momentaryBlockSize  = juce::jmax (1, juce::roundToInt (safeSr * 0.1));
     momentaryWriteCount = 0;
     momentarySumL = momentarySumR = 0.0;
 
-    // Momentary 实时滑动窗口（400ms）
-    momentaryWindowSize = juce::roundToInt(sr * 0.4);
+    // Momentary 实时滑动窗口（400ms）与 RMS 100ms 窗口预分配
+    momentaryWindowSize = juce::jmax (1, juce::roundToInt (safeSr * 0.4));
+    rmsWindowSize       = juce::jmax (1, juce::roundToInt (safeSr * 0.1));
 
-    // RMS 100ms 窗口
-    rmsWindowSize = juce::roundToInt(sr * 0.1);
+    momentaryHistL.assign ((size_t) momentaryWindowSize, 0.0);
+    momentaryHistR.assign ((size_t) momentaryWindowSize, 0.0);
+    rmsHistL.assign ((size_t) rmsWindowSize, 0.0);
+    rmsHistR.assign ((size_t) rmsWindowSize, 0.0);
 
     reset();
 }
@@ -142,19 +148,33 @@ void LoudnessMeter::reset()
     momentaryWriteCount = 0;
     momentarySumL = momentarySumR = 0.0;
 
-    momentaryHistL.clear();
-    momentaryHistR.clear();
+    momentaryHistCount = 0;
+    momentaryHistWrite = 0;
     momentarySlideSumL = momentarySlideSumR = 0.0;
 
-    energy100L.clear();
-    energy100R.clear();
+    energy100Count = 0;
+    energy100Write = 0;
 
-    gatedBlocks.clear();
+    if (gatedTotalCount > 0 && gatedMinBin <= gatedMaxBin)
+    {
+        const int lo = juce::jlimit (0, kGatedHistBins - 1, gatedMinBin);
+        const int hi = juce::jlimit (lo, kGatedHistBins - 1, gatedMaxBin);
+        std::fill (gatedHistCount.begin()  + lo, gatedHistCount.begin()  + hi + 1, (juce::uint64) 0);
+        std::fill (gatedHistEnergy.begin() + lo, gatedHistEnergy.begin() + hi + 1, 0.0);
+    }
+    else
+    {
+        gatedHistCount.fill (0);
+        gatedHistEnergy.fill (0.0);
+    }
+    gatedTotalCount = 0;
+    gatedMinBin     = kGatedHistBins;
+    gatedMaxBin     = -1;
 
     silenceSamples = 0.0;
 
-    rmsHistL.clear();
-    rmsHistR.clear();
+    rmsHistCount = 0;
+    rmsHistWrite = 0;
     rmsSumL = rmsSumR = 0.0;
 
     {
@@ -179,103 +199,159 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
     const double chWeight = (numChannels <= 1) ? 0.5 : 1.0;
     const double w        = std::sqrt (chWeight);
 
+    const int momWin = juce::jmax (1, momentaryWindowSize);
+    const int rmsWin = juce::jmax (1, rmsWindowSize);
+    const int momBlk = juce::jmax (1, momentaryBlockSize);
+
     for (int i = 0; i < numSamples; ++i)
     {
-        const double l = (double) left[i];
-        const double r = (double) right[i];
+        const float rawL = left[i];
+        const float rawR = right[i];
+        const float fl   = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
+        const float fr   = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
+        const double l   = (double) fl;
+        const double r   = (double) fr;
 
         // ---- K-weighting ----
-        const double kl = applyKWeighting(l, filterL) * w;
-        const double kr = applyKWeighting(r, filterR) * w;
+        const double klRaw = applyKWeighting (l, filterL) * w;
+        const double krRaw = applyKWeighting (r, filterR) * w;
+        const double kl    = std::isfinite (klRaw) ? klRaw : 0.0;
+        const double kr    = std::isfinite (krRaw) ? krRaw : 0.0;
+        const double kl2   = kl * kl;
+        const double kr2   = kr * kr;
 
-        // ---- 累积 400ms 块均方（供 Short-term / Integrated）----
-        momentarySumL += kl * kl;
-        momentarySumR += kr * kr;
+        // ---- 累积 100ms 子块均方（供 Short-term / Integrated）----
+        momentarySumL += kl2;
+        momentarySumR += kr2;
         ++momentaryWriteCount;
 
-        // ---- Momentary 实时滑动窗口（400ms，供 LUFS-M）----
-        momentaryHistL.push_back(kl);
-        momentaryHistR.push_back(kr);
-        momentarySlideSumL += kl * kl;
-        momentarySlideSumR += kr * kr;
-        if ((int)momentaryHistL.size() > momentaryWindowSize)
+        // ---- Momentary 实时滑动窗口（400ms 定长环形缓冲，供 LUFS-M）----
+        if (momentaryHistCount < momWin)
         {
-            const double old = momentaryHistL.front(); momentaryHistL.pop_front();
-            momentarySlideSumL -= old * old;
+            momentaryHistL[(size_t) momentaryHistWrite] = kl2;
+            momentaryHistR[(size_t) momentaryHistWrite] = kr2;
+            momentarySlideSumL += kl2;
+            momentarySlideSumR += kr2;
+            ++momentaryHistCount;
         }
-        if ((int)momentaryHistR.size() > momentaryWindowSize)
+        else
         {
-            const double old = momentaryHistR.front(); momentaryHistR.pop_front();
-            momentarySlideSumR -= old * old;
+            const double oldL2 = momentaryHistL[(size_t) momentaryHistWrite];
+            const double oldR2 = momentaryHistR[(size_t) momentaryHistWrite];
+            momentaryHistL[(size_t) momentaryHistWrite] = kl2;
+            momentaryHistR[(size_t) momentaryHistWrite] = kr2;
+            momentarySlideSumL += kl2 - oldL2;
+            momentarySlideSumR += kr2 - oldR2;
         }
+        if (++momentaryHistWrite >= momWin)
+        {
+            momentaryHistWrite = 0;
+            // 每 400ms 环回精确重算一次滑动和，彻底消除 +36 dB 高增益脉冲后的浮点尾差残留
+            double exactL = 0.0, exactR = 0.0;
+            for (int j = 0; j < momentaryHistCount; ++j)
+            {
+                exactL += momentaryHistL[(size_t) j];
+                exactR += momentaryHistR[(size_t) j];
+            }
+            momentarySlideSumL = exactL;
+            momentarySlideSumR = exactR;
+        }
+        if (! std::isfinite (momentarySlideSumL) || momentarySlideSumL < 0.0) momentarySlideSumL = 0.0;
+        if (! std::isfinite (momentarySlideSumR) || momentarySlideSumR < 0.0) momentarySlideSumR = 0.0;
 
-        // ---- RMS（100ms 滑动）----
+        // ---- RMS（100ms 定长环形滑动）----
         {
-            const float fl = left[i];
-            const float fr = right[i];
-            rmsSumL += (double)(fl * fl);
-            rmsSumR += (double)(fr * fr);
-            rmsHistL.push_back(fl);
-            rmsHistR.push_back(fr);
-            if ((int)rmsHistL.size() > rmsWindowSize)
+            const double rl2 = (double) fl * (double) fl;
+            const double rr2 = (double) fr * (double) fr;
+            if (rmsHistCount < rmsWin)
             {
-                const float old = rmsHistL.front(); rmsHistL.pop_front();
-                rmsSumL -= (double)(old * old);
+                rmsHistL[(size_t) rmsHistWrite] = rl2;
+                rmsHistR[(size_t) rmsHistWrite] = rr2;
+                rmsSumL += rl2;
+                rmsSumR += rr2;
+                ++rmsHistCount;
             }
-            if ((int)rmsHistR.size() > rmsWindowSize)
+            else
             {
-                const float old = rmsHistR.front(); rmsHistR.pop_front();
-                rmsSumR -= (double)(old * old);
+                const double oldL2 = rmsHistL[(size_t) rmsHistWrite];
+                const double oldR2 = rmsHistR[(size_t) rmsHistWrite];
+                rmsHistL[(size_t) rmsHistWrite] = rl2;
+                rmsHistR[(size_t) rmsHistWrite] = rr2;
+                rmsSumL += rl2 - oldL2;
+                rmsSumR += rr2 - oldR2;
             }
+            if (++rmsHistWrite >= rmsWin)
+            {
+                rmsHistWrite = 0;
+                double exactL = 0.0, exactR = 0.0;
+                for (int j = 0; j < rmsHistCount; ++j)
+                {
+                    exactL += rmsHistL[(size_t) j];
+                    exactR += rmsHistR[(size_t) j];
+                }
+                rmsSumL = exactL;
+                rmsSumR = exactR;
+            }
+            if (! std::isfinite (rmsSumL) || rmsSumL < 0.0) rmsSumL = 0.0;
+            if (! std::isfinite (rmsSumR) || rmsSumR < 0.0) rmsSumR = 0.0;
         }
 
         // ---- True Peak ----
         {
-            tpL.push(left[i]);
-            tpR.push(right[i]);
+            tpL.push (fl);
+            tpR.push (fr);
             for (int ph = 0; ph < tpOversample; ++ph)
             {
-                tpL.peak = juce::jmax (tpL.peak, std::abs (tpL.interpolate (ph, tpFirCoeffs)));
-                tpR.peak = juce::jmax (tpR.peak, std::abs (tpR.interpolate (ph, tpFirCoeffs)));
+                const float interpL = std::abs (tpL.interpolate (ph, tpFirCoeffs));
+                const float interpR = std::abs (tpR.interpolate (ph, tpFirCoeffs));
+                if (std::isfinite (interpL)) tpL.peak = juce::jmax (tpL.peak, interpL);
+                if (std::isfinite (interpR)) tpR.peak = juce::jmax (tpR.peak, interpR);
             }
         }
 
         // ---- 100ms 子块结束 ----
-        //   BS.1770-4 的门控块是 400ms 窗口、100ms 步进（相邻重叠 75%），
-        //   旧实现用 400ms 非重叠块，统计样本数只有 1/4，I 会随素材偏差。
-        if (momentaryWriteCount >= momentaryBlockSize)
+        if (momentaryWriteCount >= momBlk)
         {
-            const double e100L = momentarySumL / (double) momentaryBlockSize;
-            const double e100R = momentarySumR / (double) momentaryBlockSize;
-            // BS.1770-4：立体声两通道能量"相加"（G_L = G_R = 1.0），不是平均。
+            const double rawE100L = momentarySumL / (double) momBlk;
+            const double rawE100R = momentarySumR / (double) momBlk;
+            const double e100L    = (std::isfinite (rawE100L) && rawE100L >= 0.0) ? rawE100L : 0.0;
+            const double e100R    = (std::isfinite (rawE100R) && rawE100R >= 0.0) ? rawE100R : 0.0;
 
-            // Short-term 环形队列：最近 30 个 100ms 子块 = 3.0 s（无门限）
-            energy100L.push_back (e100L);
-            energy100R.push_back (e100R);
-            while ((int) energy100L.size() > shortTermSubBlocks)
-            {
-                energy100L.pop_front();
-                energy100R.pop_front();
-            }
+            // Short-term 定长环形队列：最近 30 个 100ms 子块 = 3.0 s（无门限）
+            energy100L[(size_t) energy100Write] = e100L;
+            energy100R[(size_t) energy100Write] = e100R;
+            energy100Write = (energy100Write + 1) % shortTermSubBlocks;
+            if (energy100Count < shortTermSubBlocks)
+                ++energy100Count;
 
             // Integrated 门控块：最近 4 个子块 = 400ms（与上一块重叠 300ms）
-            if ((int) energy100L.size() >= gatingSubBlocks)
+            if (energy100Count >= gatingSubBlocks)
             {
                 double sumL = 0.0, sumR = 0.0;
-                const int n = (int) energy100L.size();
-                for (int k = n - gatingSubBlocks; k < n; ++k)
+                for (int j = 0; j < gatingSubBlocks; ++j)
                 {
-                    sumL += energy100L[(size_t) k];
-                    sumR += energy100R[(size_t) k];
+                    const int idx = (energy100Write - 1 - j + shortTermSubBlocks) % shortTermSubBlocks;
+                    sumL += energy100L[(size_t) idx];
+                    sumR += energy100R[(size_t) idx];
                 }
 
-                const double blockMean = sumL / (double) gatingSubBlocks
-                                       + sumR / (double) gatingSubBlocks;
+                const double blockMean = (sumL + sumR) / (double) gatingSubBlocks;
 
-                // 绝对门限（-70 LUFS ≈ 1.1725e-7 线性均方）：
-                //   低于门限的块不参与相对门限的计算。
-                if (blockMean >= absGateThreshold)
-                    gatedBlocks.push_back (blockMean);
+                // 绝对门限（-70 LUFS ≈ 1.1725e-7 线性均方）：写入定长精确能量直方图（O(1) 零分配、无时长上限）
+                if (std::isfinite (blockMean) && blockMean >= absGateThreshold)
+                {
+                    const double blockLufs = -0.691 + 10.0 * std::log10 (blockMean);
+                    if (std::isfinite (blockLufs))
+                    {
+                        const int bin = juce::jlimit (0, kGatedHistBins - 1,
+                                                      (int) std::floor ((blockLufs - kGatedMinLufs) * kInvGatedBinWidthLu));
+                        ++gatedHistCount[(size_t) bin];
+                        gatedHistEnergy[(size_t) bin] += blockMean;
+                        ++gatedTotalCount;
+                        if (bin < gatedMinBin) gatedMinBin = bin;
+                        if (bin > gatedMaxBin) gatedMaxBin = bin;
+                    }
+                }
             }
 
             momentarySumL = momentarySumR = 0.0;
@@ -283,29 +359,47 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
 
             updateSnapshot();
 
-            // True Peak 改为按块统计：发布快照后清零，下一块重新累计。
             tpL.peak = 0.0f;
             tpR.peak = 0.0f;
         }
     }
 
     // ---- Integrated 静音自动重置 ----
-    //   基于 100ms 滑动 RMS 的合成均方判断“无信号”：连续 silenceResetSeconds
-    //   秒低于 -60 dBFS 门限时清空 integrated 积分，下次有信号重新累积。
     {
-        const int rmsN = static_cast<int>(rmsHistL.size());
+        const int rmsN = rmsHistCount;
         if (rmsN > 0)
         {
-            const double meanSq = (rmsSumL + rmsSumR) / (2.0 * static_cast<double>(rmsN));
-            if (meanSq < silenceMeanSqThreshold)
+            const double meanSq = (rmsSumL + rmsSumR) / (2.0 * static_cast<double> (rmsN));
+            if (! std::isfinite (meanSq) || meanSq < silenceMeanSqThreshold)
             {
-                silenceSamples += static_cast<double>(numSamples);
-                if (silenceSamples >= sampleRate * silenceResetSeconds
-                    && !gatedBlocks.empty())
+                silenceSamples += static_cast<double> (numSamples);
+                if (silenceSamples >= sampleRate * silenceResetSeconds)
                 {
-                    gatedBlocks.clear();
+                    // 精确重算滑动能量和，避免长时间静音后浮点残差导致幽灵读数
+                    double exactMomL = 0.0, exactMomR = 0.0;
+                    for (int j = 0; j < momentaryHistCount; ++j)
+                    {
+                        exactMomL += momentaryHistL[(size_t) j];
+                        exactMomR += momentaryHistR[(size_t) j];
+                    }
+                    momentarySlideSumL = exactMomL;
+                    momentarySlideSumR = exactMomR;
+
+                    if (gatedTotalCount > 0)
+                    {
+                        if (gatedMinBin <= gatedMaxBin)
+                        {
+                            const int lo = juce::jlimit (0, kGatedHistBins - 1, gatedMinBin);
+                            const int hi = juce::jlimit (lo, kGatedHistBins - 1, gatedMaxBin);
+                            std::fill (gatedHistCount.begin()  + lo, gatedHistCount.begin()  + hi + 1, (juce::uint64) 0);
+                            std::fill (gatedHistEnergy.begin() + lo, gatedHistEnergy.begin() + hi + 1, 0.0);
+                        }
+                        gatedTotalCount = 0;
+                        gatedMinBin     = kGatedHistBins;
+                        gatedMaxBin     = -1;
+                        updateSnapshot();
+                    }
                     silenceSamples = 0.0;
-                    updateSnapshot(); // 立即刷新快照，让 lufsI 归零
                 }
             }
             else
@@ -315,15 +409,14 @@ void LoudnessMeter::pushStereo(const float* left, const float* right, int numSam
         }
     }
 
-    // 每次 pushStereo 都刷新 LUFS-M（实时滑动窗口；静音时 400ms 内归零）。
-    //   这是修复"停止后 M 不归零"的关键：不再依赖 400ms 块凑满才更新。
+    // 每次 pushStereo 都刷新 LUFS-M（实时滑动窗口；静音时 400ms 内归零）
     {
-        const int n = juce::jmax(1, (int)momentaryHistL.size());
+        const int n = juce::jmax (1, momentaryHistCount);
         const double msL = momentarySlideSumL / (double) n;
         const double msR = momentarySlideSumR / (double) n;
         const double ms  = msL + msR;
-        const float lufsM = (ms >= absGateThreshold) ? linearToLUFS(ms) : -144.0f;
-        const juce::SpinLock::ScopedLockType sl(snapshotLock);
+        const float lufsM = (std::isfinite (ms) && ms >= absGateThreshold) ? linearToLUFS (ms) : -144.0f;
+        const juce::SpinLock::ScopedLockType sl (snapshotLock);
         snapshot.lufsM = lufsM;
     }
 }
@@ -337,70 +430,93 @@ void LoudnessMeter::updateSnapshot()
 
     // Momentary（400ms 实时滑动窗口）
     {
-        const int n = juce::jmax(1, (int)momentaryHistL.size());
+        const int n = juce::jmax (1, momentaryHistCount);
         const double msL = momentarySlideSumL / (double) n;
         const double msR = momentarySlideSumR / (double) n;
         const double ms  = msL + msR;
-        s.lufsM = (ms >= absGateThreshold) ? linearToLUFS(ms) : -144.0f;
+        s.lufsM = (std::isfinite (ms) && ms >= absGateThreshold) ? linearToLUFS (ms) : -144.0f;
     }
 
     // Short-term（最近 30 个 100ms 子块 = 3.0 s 的矩形滑动窗口，无门限）
-    //   EBU Tech 3341：S 不应用 -70 LUFS 或相对 -10 LU 门限，窗口内容变小时
-    //   读数应随之降低（旧实现把低能量块归零，相当于偷偷加了门限）。
-    if (!energy100L.empty())
+    if (energy100Count > 0)
     {
         double sumL = 0.0, sumR = 0.0;
-        for (auto v : energy100L) sumL += v;
-        for (auto v : energy100R) sumR += v;
-        const int n = (int) energy100L.size();
-        const double meanS = (sumL + sumR) / (double) n;
-        s.lufsS = (meanS >= absGateThreshold) ? linearToLUFS (meanS) : -144.0f;
+        for (int i = 0; i < energy100Count; ++i)
+        {
+            sumL += energy100L[(size_t) i];
+            sumR += energy100R[(size_t) i];
+        }
+        const double meanS = (sumL + sumR) / (double) energy100Count;
+        s.lufsS = (std::isfinite (meanS) && meanS >= absGateThreshold) ? linearToLUFS (meanS) : -144.0f;
     }
 
-    // Integrated（BS.1770 两阶段门限）
-    if (!gatedBlocks.empty())
+    // Integrated（BS.1770-4 两阶段门限，基于精确线性均方能量直方图统计）
+    if (gatedTotalCount > 0 && gatedMinBin <= gatedMaxBin)
     {
-        // 相对门限：通过绝对门限的块的平均能量再 -10 LU（×0.1）
-        double sum = 0.0;
-        for (double e : gatedBlocks) sum += e;
-        const double relativeGate = (sum / (double) gatedBlocks.size()) * 0.1;
+        const int lo = juce::jlimit (0, kGatedHistBins - 1, gatedMinBin);
+        const int hi = juce::jlimit (lo, kGatedHistBins - 1, gatedMaxBin);
 
-        // 只对 blockMean >= 相对门限 的块求平均
-        double gatedSum = 0.0;
-        int    gatedCount = 0;
-        for (double e : gatedBlocks)
+        double       sumEnergy = 0.0;
+        juce::uint64 totalCnt  = 0;
+        for (int b = lo; b <= hi; ++b)
         {
-            if (e >= relativeGate) { gatedSum += e; ++gatedCount; }
+            const juce::uint64 cnt = gatedHistCount[(size_t) b];
+            if (cnt == 0)
+                continue;
+            const double e = gatedHistEnergy[(size_t) b];
+            if (std::isfinite (e) && e > 0.0)
+            {
+                sumEnergy += e;
+                totalCnt  += cnt;
+            }
         }
-        if (gatedCount > 0)
+
+        if (totalCnt > 0 && sumEnergy > 0.0)
         {
-            s.lufsI = linearToLUFS(gatedSum / (double) gatedCount);
-            s.integrated = true;
+            const double relativeGate = (sumEnergy / (double) totalCnt) * 0.1;
+            double       gatedSum   = 0.0;
+            juce::uint64 gatedCount = 0;
+            for (int b = lo; b <= hi; ++b)
+            {
+                const juce::uint64 cnt = gatedHistCount[(size_t) b];
+                if (cnt == 0)
+                    continue;
+                const double e = gatedHistEnergy[(size_t) b];
+                if (! std::isfinite (e) || e <= 0.0)
+                    continue;
+                const double binMean = e / (double) cnt;
+                if (binMean >= relativeGate)
+                {
+                    gatedSum   += e;
+                    gatedCount += cnt;
+                }
+            }
+            if (gatedCount > 0)
+            {
+                s.lufsI = linearToLUFS (gatedSum / (double) gatedCount);
+                s.integrated = true;
+            }
         }
     }
 
-    // RMS（dBFS = 10·log10(均方)）。不能用 linearToLUFS —— 它带 -0.691 的
-    //   LUFS 校准偏移，会让 RMS 读数偏低 0.691 dB。
+    // RMS（dBFS = 10·log10(均方)）
     {
-        const int n = juce::jmax(1, (int)rmsHistL.size());
+        const int n = juce::jmax (1, rmsHistCount);
         const double msL = rmsSumL / (double) n;
         const double msR = rmsSumR / (double) n;
-        // RMS 是"电平条"用途，仍按 -45 dBFS 均方把本底噪声压成"无读数"；
-        //   不能用 absGateThreshold（那是 -70 LUFS 的响度门限），否则
-        //   loopback / 输入本底（约 -55 dBFS）会一直显示成有效 RMS。
         constexpr double rmsFloor = 3.162e-5;   // 10^(-45/10)
-        s.rmsL = (msL >= rmsFloor) ? (float)(10.0 * std::log10(msL)) : -144.0f;
-        s.rmsR = (msR >= rmsFloor) ? (float)(10.0 * std::log10(msR)) : -144.0f;
+        s.rmsL = (std::isfinite (msL) && msL >= rmsFloor) ? (float) (10.0 * std::log10 (msL)) : -144.0f;
+        s.rmsR = (std::isfinite (msR) && msR >= rmsFloor) ? (float) (10.0 * std::log10 (msR)) : -144.0f;
     }
 
-    // True Peak：峰值比 RMS 高 crest factor（噪声约 10~15dB），用 -45dB 均方门限的
-    //   开方（-45dB 幅度）会把本底峰值（约 -40dB）误判为有效值。改用 -35dB 幅度门限。
-    const float tpGate = 1.78e-2f;  // 10^(-35/20)
-    s.truePeakL = (tpL.peak >= tpGate)
-        ? juce::Decibels::gainToDecibels(tpL.peak)
+    // True Peak：门限下探至 -80 dBFS（1.0e-4f），确保 -36 dBFS 等弱电平校准音正常显示 True Peak，
+    //   同时仍能把数字静音与极低底噪压回 -144 dBTP。
+    constexpr float tpGate = 1.0e-4f; // -80 dBFS
+    s.truePeakL = (std::isfinite (tpL.peak) && tpL.peak >= tpGate)
+        ? juce::Decibels::gainToDecibels (tpL.peak)
         : -144.0f;
-    s.truePeakR = (tpR.peak >= tpGate)
-        ? juce::Decibels::gainToDecibels(tpR.peak)
+    s.truePeakR = (std::isfinite (tpR.peak) && tpR.peak >= tpGate)
+        ? juce::Decibels::gainToDecibels (tpR.peak)
         : -144.0f;
 
     {
@@ -423,7 +539,8 @@ LoudnessMeter::Snapshot LoudnessMeter::getSnapshot() const
 // ==========================================================
 float LoudnessMeter::linearToLUFS(double meanSquare) noexcept
 {
-    if (meanSquare <= 1.0e-10)
+    if (! std::isfinite (meanSquare) || meanSquare <= 1.0e-10)
         return -144.0f;
-    return (float)(-0.691 + 10.0 * std::log10(meanSquare));
+    const double lufs = -0.691 + 10.0 * std::log10 (meanSquare);
+    return std::isfinite (lufs) ? (float) lufs : -144.0f;
 }

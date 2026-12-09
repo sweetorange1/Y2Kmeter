@@ -950,20 +950,24 @@ void HarmonicRollModule::updateAnalysis (const AnalyserHub::FrameSnapshot& frame
 
     if (frame.has (AnalyserHub::Kind::Oscilloscope))
     {
-        constexpr int kBufN = AnalyserHub::oscilloscopeBufferSize;
+        const int kBufN = (int) std::min<size_t> ((size_t) AnalyserHub::oscilloscopeBufferSize,
+                                                  std::min (frame.oscL.size(), frame.oscR.size()));
         int toTake = 0;
 
-        if (! hasOscCursor || frame.oscTotalSamples < lastOscTotal)
+        if (kBufN > 0)
         {
-            toTake = kBufN;
-            hasOscCursor = true;
+            if (! hasOscCursor || frame.oscTotalSamples < lastOscTotal)
+            {
+                toTake = kBufN;
+                hasOscCursor = true;
+            }
+            else
+            {
+                const juce::uint64 delta = frame.oscTotalSamples - lastOscTotal;
+                toTake = (int) juce::jmin<juce::uint64> (delta, (juce::uint64) kBufN);
+            }
+            lastOscTotal = frame.oscTotalSamples;
         }
-        else
-        {
-            const juce::uint64 delta = frame.oscTotalSamples - lastOscTotal;
-            toTake = (int) juce::jmin<juce::uint64> (delta, (juce::uint64) kBufN);
-        }
-        lastOscTotal = frame.oscTotalSamples;
 
         if (toTake > 0)
         {

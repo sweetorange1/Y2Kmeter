@@ -323,6 +323,37 @@ namespace
         return juce::String::fromUTF8 (out.data(), (int) out.size());
     }
 
+    // Strict JS string literal escaper (prevents quote breakout / code injection when embedding XML IDs or strings)
+    juce::String escapeJsStringLiteral (const juce::String& s)
+    {
+        juce::String out;
+        out.preallocateBytes ((size_t) s.length() * 2u + 8u);
+        for (int i = 0; i < s.length(); ++i)
+        {
+            const juce::juce_wchar ch = s[i];
+            switch (ch)
+            {
+                case '\\':   out << "\\\\"; break;
+                case '"':    out << "\\\""; break;
+                case '\'':   out << "\\'";  break;
+                case '\r':   out << "\\r";  break;
+                case '\n':   out << "\\n";  break;
+                case '\t':   out << "\\t";  break;
+                case '\b':   out << "\\b";  break;
+                case '\f':   out << "\\f";  break;
+                case 0x2028: out << "\\u2028"; break;
+                case 0x2029: out << "\\u2029"; break;
+                default:
+                    if (ch < 0x20)
+                        out << "\\u" << juce::String::toHexString ((int) ch).paddedLeft ('0', 4);
+                    else
+                        out << juce::String::charToString (ch);
+                    break;
+            }
+        }
+        return out;
+    }
+
     // Standard WMP JScript bootstrap injected into every ViewInstance QuickJS context:
     //   - Defines all WMP OpenState / PlayState constants (replaces res://wmploc.dll/RT_TEXT/#132)
     //   - Wraps every DOM object in a case-insensitive ES6 Proxy matching Windows COM IDispatch
@@ -444,10 +475,11 @@ var EQ = eq, Eq = eq, VideoSettings = videosettings, Event = event;
 var NewState = 0, newState = 0, newstate = 0;
 
 function __wmpBindId(name, handle) {
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype') return;
     var p = __makeWmpProxy(handle);
     globalThis[name] = p;
     var low = String(name).toLowerCase();
-    if (low !== name && globalThis[low] === undefined)
+    if (low !== name && low !== '__proto__' && low !== 'constructor' && low !== 'prototype' && globalThis[low] === undefined)
         globalThis[low] = p;
 }
 
@@ -667,6 +699,8 @@ struct WmpSkinRuntime::ElementInstance
 
     // Dynamic bindings (attrNameLower -> raw binding string like "wmpprop:...", "jscript:...", "wmpenabled:...")
     std::vector<std::pair<std::string, juce::String>> bindings;
+    int  consecutiveJsBindingTimeouts = 0;
+    bool jsBindingsTripped            = false;
 
     // Child indices (sorted by zIndex for painting)
     std::vector<int> children;
@@ -710,8 +744,10 @@ struct WmpSkinRuntime::ViewInstance
     double       timerAccumMs    = 0.0;
     double       xmlInitialWidth  = 0.0;
     double       xmlInitialHeight = 0.0;
-    int          consecutiveTimerTimeouts = 0;
-    bool         timerTripped    = false;
+    int          consecutiveTimerTimeouts   = 0;
+    bool         timerTripped               = false;
+    int          consecutiveBindingTimeouts = 0;
+    bool         bindingsTripped            = false;
     bool         isPrimary       = false;
     bool         designCaptured  = false;
     bool         layoutDirty     = true;
@@ -1448,27 +1484,29 @@ void WmpSkinRuntime::setupViewJsEngine (ViewInstance& v)
             || el.idLower == "mediacenter")
             continue;
 
+        const auto escapedId = escapeJsStringLiteral (juce::String::fromUTF8 (el.id.data(), (int) el.id.size()));
+
         // Bind <view id="ErectorView"> / <view id="vwPlayer"> (index 0) directly to "view"
         // so scripts calling ErectorView.minimize()/close()/returnToMediaCenter() work cleanly!
         if (el.index == 0)
         {
-            bindCode << "__wmpBindId(\"" << juce::String (el.id) << "\", \"view\");\n";
+            bindCode << "__wmpBindId(\"" << escapedId << "\", \"view\");\n";
             continue;
         }
 
         // Bind special WMP control tags (<EQUALIZERSETTINGS id="...">, <VIDEOSETTINGS id="...">) to their native handles
         if (el.tag == "equalizersettings")
         {
-            bindCode << "__wmpBindId(\"" << juce::String (el.id) << "\", \"eq\");\n";
+            bindCode << "__wmpBindId(\"" << escapedId << "\", \"eq\");\n";
             continue;
         }
         if (el.tag == "videosettings")
         {
-            bindCode << "__wmpBindId(\"" << juce::String (el.id) << "\", \"videosettings\");\n";
+            bindCode << "__wmpBindId(\"" << escapedId << "\", \"videosettings\");\n";
             continue;
         }
 
-        bindCode << "__wmpBindId(\"" << juce::String (el.id) << "\", \"el:" << el.index << "\");\n";
+        bindCode << "__wmpBindId(\"" << escapedId << "\", \"el:" << el.index << "\");\n";
     }
     if (bindCode.isNotEmpty())
         v.jsEngine->execute (bindCode);
@@ -2654,8 +2692,11 @@ void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
         return false;
     };
 
-    const double passDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 15.0;
+    const double passStartMs    = juce::Time::getMillisecondCounterHiRes();
+    const double passDeadlineMs = passStartMs + 15.0;
     bool budgetExceeded = false;
+    bool ranJsBinding   = false;
+    bool singleBindingTimedOut = false;
 
     for (size_t ei = 0; ei < v.elements.size() && ! budgetExceeded; ++ei)
     {
@@ -2699,15 +2740,37 @@ void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
             }
             else if (low.startsWith ("wmpprop:") || low.startsWith ("wmppprop:") || low.startsWith ("jscript:"))
             {
+                if (v.bindingsTripped || v.elements[ei].jsBindingsTripped)
+                    continue;
                 if (juce::Time::getMillisecondCounterHiRes() >= passDeadlineMs)
                 {
                     budgetExceeded = true;
                     break;
                 }
+                ranJsBinding = true;
+                const double exprStartMs = juce::Time::getMillisecondCounterHiRes();
                 const int prefixLen = low.startsWith ("wmppprop:") ? 9 : 8;
                 val = evalElementExpression (v, elemIndex, raw.substring (prefixLen).trim());
+                const double exprElapsedMs = juce::Time::getMillisecondCounterHiRes() - exprStartMs;
                 if (! isTargetViewStillOpen() || ei >= v.elements.size())
                     return;
+
+                if (exprElapsedMs > 40.0 || bridgeCallsThisExec_ > 2048)
+                {
+                    singleBindingTimedOut = true;
+                    budgetExceeded = true;
+                    if (++v.elements[ei].consecutiveJsBindingTimeouts >= 3)
+                    {
+                        v.elements[ei].jsBindingsTripped = true;
+                        Y2K_LOG ("[WmpSkin] Disabled runaway element JS binding (el:"
+                                 + juce::String (elemIndex) + ") in view: " + juce::String (v.id));
+                    }
+                    break;
+                }
+                else
+                {
+                    v.elements[ei].consecutiveJsBindingTimeouts = 0;
+                }
             }
 
             if (val.isUndefined() || val.isVoid())
@@ -2778,6 +2841,20 @@ void WmpSkinRuntime::evaluateBindingsForView (ViewInstance& v, bool playerOnly)
 
     if (! isTargetViewStillOpen())
         return;
+
+    const double passElapsedMs = juce::Time::getMillisecondCounterHiRes() - passStartMs;
+    if (singleBindingTimedOut || budgetExceeded || passElapsedMs > 40.0 || bridgeCallsThisExec_ > 2048)
+    {
+        if (++v.consecutiveBindingTimeouts >= 3)
+        {
+            v.bindingsTripped = true;
+            Y2K_LOG ("[WmpSkin] Disabled runaway JS expression bindings in view: " + juce::String (v.id));
+        }
+    }
+    else if (ranJsBinding)
+    {
+        v.consecutiveBindingTimeouts = 0;
+    }
 
     if (v.designCaptured && ! playerOnly)
         applyAlignmentLayout (v);

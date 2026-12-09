@@ -68,7 +68,7 @@ if (APPLE)
   message(STATUS "[macOS] Architectures    : ${CMAKE_OSX_ARCHITECTURES}")
 endif()
 
-project(Y2Kmeter VERSION 3.6.2 LANGUAGES C CXX)
+project(Y2Kmeter VERSION 3.6.5 LANGUAGES C CXX)
 
 # ==========================================================
 # Steam 构建开关（默认 OFF，绝不影响官网 / Inno Setup 流水线）
@@ -427,7 +427,7 @@ Y2Kmeter
         # 反写域名作为 bundle ID / VST3 Plug Identifier，保证在 DAW 里稳定识别
         # （升级版本或改 COMPANY_NAME 都不会换 ID，用户工程里的插件实例不会丢）
         BUNDLE_ID "cn.iisaacbeats.Y2Kmeter"
-        VERSION 3.6.2
+        VERSION 3.6.5
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Km
@@ -480,7 +480,7 @@ Y2Kmeter_milkdrop
         PLUGIN_NAME "Y2Kmeter_milkdrop"
         # 独立 bundle ID，避免与完整版 Y2Kmeter 冲突（宿主内可同时加载两个插件）
         BUNDLE_ID "cn.iisaacbeats.Y2KmeterMilkdrop"
-        VERSION 3.6.2
+        VERSION 3.6.5
         COMPANY_NAME "iisaacbeats.cn"
         PLUGIN_MANUFACTURER_CODE Y2KM
         PLUGIN_CODE Y2Kd
@@ -607,6 +607,13 @@ endif()
 if (WIN32 AND NOT EXISTS "${Y2KM_PROJECTM_BIN}/projectM-4.dll")
   message(FATAL_ERROR "缺少 libprojectM 运行时：${Y2KM_PROJECTM_BIN}/projectM-4.dll\n"
                       "请参考 third_party/projectm/README.md 重新拉取。")
+endif()
+if (WIN32)
+  foreach(_crt_dll IN ITEMS msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+    if (NOT EXISTS "${Y2KM_PROJECTM_BIN}/${_crt_dll}")
+      message(FATAL_ERROR "缺少随包分发的 MSVC CRT 运行时：${Y2KM_PROJECTM_BIN}/${_crt_dll}")
+    endif()
+  endforeach()
 endif()
 if (APPLE AND NOT EXISTS "${Y2KM_PROJECTM_BIN_MACOS}/libprojectM-4.dylib")
   message(FATAL_ERROR "缺少 libprojectM macOS 运行时：${Y2KM_PROJECTM_BIN_MACOS}/libprojectM-4.dylib\n"
@@ -1352,6 +1359,14 @@ if (APPLE)
       VERBATIM
     )
   endif()
+
+  if (TARGET Y2Kmeter_VST3)
+    y2km_copy_virtupet_into_bundle(Y2Kmeter_VST3 "Y2Kmeter.vst3")
+  endif()
+
+  if (TARGET Y2Kmeter_AU)
+    y2km_copy_virtupet_into_bundle(Y2Kmeter_AU "Y2Kmeter.component")
+  endif()
 endif()
 
 # ==========================================================
@@ -1508,6 +1523,9 @@ if (WIN32)
   set(Y2KM_PROJECTM_DLLS
       "${Y2KM_PROJECTM_BIN}/projectM-4.dll"
       "${Y2KM_PROJECTM_BIN}/glew32.dll"
+      "${Y2KM_PROJECTM_BIN}/msvcp140.dll"
+      "${Y2KM_PROJECTM_BIN}/vcruntime140.dll"
+      "${Y2KM_PROJECTM_BIN}/vcruntime140_1.dll"
   )
 
   function(y2km_copy_projectm_runtime tgt dest_expr comment_tag)

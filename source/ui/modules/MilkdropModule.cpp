@@ -597,6 +597,29 @@ namespace
       if (isValidAssetsDir(appDataDir))
         return appDataDir;
 
+      const juce::String zipFileName =
+          (subdir == "milkdrop_presets")  ? juce::String ("milkdrop_presets.zip")
+        : (subdir == "milkdrop_textures") ? juce::String ("milkdrop_textures.zip")
+                                          : juce::String {};
+
+      // 安装包压缩形态回退（milkdrop_presets.zip / milkdrop_textures.zip）：
+      // 当 AppData 尚无有效目录且 bundle / 安装目录仅含 .zip 时，线程安全地一次性解压到 AppData。
+      auto seedZipToAppDataIfNeeded = [&](const juce::File& zipFile) -> juce::File {
+        static std::mutex sModuleZipSeedMutex;
+        std::lock_guard<std::mutex> lk (sModuleZipSeedMutex);
+        if (isValidAssetsDir (appDataDir))
+          return appDataDir;
+        auto parent = appDataDir.getParentDirectory();
+        if (!parent.exists())
+          parent.createDirectory();
+        if (!appDataDir.exists())
+          appDataDir.createDirectory();
+        juce::ZipFile zf (zipFile);
+        if (zf.uncompressTo (appDataDir, true).wasOk() && isValidAssetsDir (appDataDir))
+          return appDataDir;
+        return isValidAssetsDir (appDataDir) ? appDataDir : juce::File {};
+      };
+
      #if defined (__APPLE__)
       // macOS Seed 机制（v2.4+）：
       //   VST3/AU bundle 中不再内置 milkdrop_presets（DMG 瘦身约 500 MB），
@@ -608,45 +631,20 @@ namespace
       auto seedToAppDataIfNeeded = [&](const juce::File& srcDir) -> juce::File {
         if (!isValidAssetsDir(srcDir))
           return srcDir;
-        // 只对 milkdrop_presets 做 seed（textures 三端 bundle 各自内置，无需共享）
+        // 只对 milkdrop_presets 做目录拷贝 seed（textures 目录存在时直接读取；若仅存 .zip 则走 seedZipToAppDataIfNeeded）
         if (subdir != "milkdrop_presets")
           return srcDir;
-        // AppData 已有有效内容 —— 上面已经 return 了，这里 AppData 一定无效
-        // （不存在 / 空目录 / 无 .milk）。触发一次性 seed 复制。
         auto parent = appDataDir.getParentDirectory();
         if (!parent.exists())
           parent.createDirectory();
-        // copyDirectoryTo 会在目标不存在时创建目标目录。若目标存在（空目录），
-        // 会把源目录内容合并进去。macOS 上大约需要 3-5 秒复制 ~200 MB。
         if (srcDir.copyDirectoryTo(appDataDir) && isValidAssetsDir(appDataDir))
           return appDataDir;
         return srcDir;
-      };
-
-      // v2.9.6：安装包将 milkdrop_presets 压缩为单文件 zip（约 1 万个 .milk → 1 个
-      //   zip）以大幅加速 pkg 安装。这里负责：bundle 内只有 zip（无目录）时，
-      //   首次启动解压 seed 到 AppData。zip 顶层直接是 .milk 文件，故解压目标
-      //   是 appDataDir 本身（而非其父目录）。
-      auto seedZipToAppDataIfNeeded = [&](const juce::File& zipFile) -> juce::File {
-        auto parent = appDataDir.getParentDirectory();
-        if (!parent.exists())
-          parent.createDirectory();
-        if (!appDataDir.exists())
-          appDataDir.createDirectory();
-        juce::ZipFile zf (zipFile);
-        if (zf.uncompressTo (appDataDir, true).wasOk() && isValidAssetsDir (appDataDir))
-          return appDataDir;
-        return appDataDir;
       };
      #endif
 
      #if defined (__APPLE__)
       // 2) macOS bundle 内置路径：
-      //    可执行文件位于 Y2Kmeter.app/Contents/MacOS/Y2Kmeter，
-      //    资源打包在    Y2Kmeter.app/Contents/Resources/assets/<subdir>
-      //    currentExecutableFile → .../Contents/MacOS/Y2Kmeter
-      //    getParentDirectory()  → .../Contents/MacOS
-      //    getParentDirectory()  → .../Contents
       {
         auto contentsDir = juce::File::getSpecialLocation(
             juce::File::currentExecutableFile)
@@ -658,24 +656,21 @@ namespace
             .getChildFile(subdir);
         if (isValidAssetsDir(bundleCandidate))
           return seedToAppDataIfNeeded(bundleCandidate);
-        // 安装包压缩形态：目录被压缩成 milkdrop_presets.zip
-        if (subdir == "milkdrop_presets")
+        if (zipFileName.isNotEmpty())
         {
           auto zipCandidate = contentsDir
               .getChildFile("Resources")
               .getChildFile("assets")
-              .getChildFile("milkdrop_presets.zip");
+              .getChildFile(zipFileName);
           if (zipCandidate.existsAsFile())
-            return seedZipToAppDataIfNeeded(zipCandidate);
+          {
+            auto seeded = seedZipToAppDataIfNeeded(zipCandidate);
+            if (isValidAssetsDir(seeded))
+              return seeded;
+          }
         }
       }
       // 3) VST3 / AU bundle 内置路径：
-      //    Y2Kmeter.vst3/Contents/MacOS/Y2Kmeter.vst3（或 .component）
-      //    资源打包在 Y2Kmeter.vst3/Contents/Resources/assets/<subdir>
-      //    同上逻辑，currentApplicationFile 指向 bundle 根，
-      //    再进入 Contents/Resources/assets/
-      //    注意：v2.4+ VST3/AU bundle 已剥离 milkdrop_presets（走共享 AppData），
-      //    只保留 milkdrop_textures 副本；此分支仅对 textures 命中。
       {
         auto appFile = juce::File::getSpecialLocation(
             juce::File::currentApplicationFile);
@@ -688,21 +683,22 @@ namespace
               .getChildFile(subdir);
           if (isValidAssetsDir(pluginCandidate))
             return seedToAppDataIfNeeded(pluginCandidate);
-          // 安装包压缩形态：目录被压缩成 milkdrop_presets.zip
-          if (subdir == "milkdrop_presets")
+          if (zipFileName.isNotEmpty())
           {
             auto pluginZip = pluginContents
                 .getChildFile("Resources")
                 .getChildFile("assets")
-                .getChildFile("milkdrop_presets.zip");
+                .getChildFile(zipFileName);
             if (pluginZip.existsAsFile())
-              return seedZipToAppDataIfNeeded(pluginZip);
+            {
+              auto seeded = seedZipToAppDataIfNeeded(pluginZip);
+              if (isValidAssetsDir(seeded))
+                return seeded;
+            }
           }
         }
       }
-      // 3b) 历史版本兼容兜底：旧版 macOS 因 userApplicationDataDirectory 返回 ~/Library，
-      //     预设可能已被 seed 在 ~/Library/Y2Kmeter/<subdir>。若新路径与 bundle 均未命中
-      //     （例如 VST3/AU 在 Standalone 重新 seed 之前启动），回退到旧路径避免丢失预设。
+      // 3b) 历史版本兼容兜底：
       {
         auto legacyDir = juce::File::getSpecialLocation(
             juce::File::userApplicationDataDirectory)
@@ -713,17 +709,43 @@ namespace
       }
      #endif
 
-      // 4) 开发期兜底：从可执行文件目录向上逐级查找 assets/<subdir>
-      //    （Windows 生产环境也走此路径，exe 旁边有 assets/ 目录）
-      juce::File exeDir = juce::File::getSpecialLocation(
-          juce::File::currentExecutableFile).getParentDirectory();
-      juce::File cur = exeDir;
-      for (int i = 0; i < 8; ++i)
+      // 4) 开发期 & Windows 安装目录兜底：从可执行文件/插件目录向上逐级查找 assets/<subdir>，
+      //    若目录尚未展开则自动解压回退 assets/<subdir>.zip（milkdrop_presets.zip / milkdrop_textures.zip）。
+      juce::Array<juce::File> searchRoots;
+      searchRoots.add (juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory());
+      const auto appParent = juce::File::getSpecialLocation (juce::File::currentApplicationFile).getParentDirectory();
+      if (! searchRoots.contains (appParent))
+        searchRoots.add (appParent);
+
+      for (const auto& root : searchRoots)
       {
-        auto candidate = cur.getChildFile("assets").getChildFile(subdir);
-        if (isValidAssetsDir(candidate))
-          return candidate;
-        cur = cur.getParentDirectory();
+        juce::File cur = root;
+        for (int i = 0; i < 8 && cur.exists(); ++i)
+        {
+          auto candidate = cur.getChildFile ("assets").getChildFile (subdir);
+          if (isValidAssetsDir (candidate))
+            return candidate;
+          cur = cur.getParentDirectory();
+        }
+      }
+
+      if (zipFileName.isNotEmpty())
+      {
+        for (const auto& root : searchRoots)
+        {
+          juce::File cur = root;
+          for (int i = 0; i < 8 && cur.exists(); ++i)
+          {
+            auto zipCandidate = cur.getChildFile ("assets").getChildFile (zipFileName);
+            if (zipCandidate.existsAsFile())
+            {
+              auto seeded = seedZipToAppDataIfNeeded (zipCandidate);
+              if (isValidAssetsDir (seeded))
+                return seeded;
+            }
+            cur = cur.getParentDirectory();
+          }
+        }
       }
       return {};
     }
@@ -2704,7 +2726,7 @@ void MilkdropModule::GLView::LoadCurrentPreset() {
       api.loadPresetData(local_pm_handle_, FixMilkdropShaderTypes(data), true);
     }
   } else {
-    api.loadPresetFile(local_pm_handle_, path.toRawUTF8(), true);
+    api.loadPresetFile(local_pm_handle_, projectm_api::toProjectMFilesystemPath(path.toRawUTF8()), true);
   }
 
   for (int errIter = 0; errIter < 64 && juce::gl::glGetError() != juce::gl::GL_NO_ERROR; ++errIter) {}
@@ -2740,7 +2762,17 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
     Y2K_LOG("[MilkdropGLView] projectM unavailable: " + local_error_);
     return;
   }
+#if defined(_WIN32)
+  if (!api.tryAcquireSingleInstanceSlot()) {
+    local_error_ = "Only 1 Milkdrop instance allowed (libprojectM limit).";
+    Y2K_LOG("[MilkdropGLView] single-instance slot busy");
+    return;
+  }
+#endif
   if (!api.initGlew()) {
+#if defined(_WIN32)
+    api.releaseSingleInstanceSlot();
+#endif
     local_error_ = api.loadError();
     Y2K_LOG("[MilkdropGLView] glewInit failed: " + local_error_);
     return;
@@ -2750,6 +2782,9 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
   Y2K_LOG("[MilkdropGLView] projectm_create -> "
       + juce::String(local_pm_handle_ != nullptr ? "OK" : "NULL"));
   if (local_pm_handle_ == nullptr) {
+#if defined(_WIN32)
+    api.releaseSingleInstanceSlot();
+#endif
     local_error_ = "projectm_create() returned NULL.";
     return;
   }
@@ -2762,7 +2797,7 @@ void MilkdropModule::GLView::newOpenGLContextCreated() {
 
   auto tex_dir = FindMilkdropAssetsDirForModule("milkdrop_textures");
   if (tex_dir.exists()) {
-    std::vector<std::string> paths{tex_dir.getFullPathName().toStdString()};
+    std::vector<std::string> paths{projectm_api::toProjectMFilesystemPath(tex_dir.getFullPathName().toRawUTF8())};
     api.setTextureSearchPaths(local_pm_handle_, paths);
   }
 
@@ -2845,6 +2880,9 @@ void MilkdropModule::GLView::openGLContextClosing() {
     auto& api = projectm_api::Api::instance();
     api.destroy(local_pm_handle_);
     local_pm_handle_ = nullptr;
+#if defined(_WIN32)
+    api.releaseSingleInstanceSlot();
+#endif
     api.resetGlewInitialization();
   }
   local_render_ready_ = false;
@@ -6069,7 +6107,7 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
     const bool hasStyledCard = (isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
     PinkXP::drawRaised(g, dlg, PinkXP::face);
     auto titleBar = juce::Rectangle<int>(dlg.getX() + 2, dlg.getY() + 2, dlg.getWidth() - 4, 22);
-    PinkXP::drawPinkTitleBar(g, titleBar, "Set Auto Interval", 10.0f);
+    PinkXP::drawPinkTitleBar(g, titleBar, y2k::tr ("Set Auto Interval"), 10.0f);
     g.setColour(PinkXP::titleBarDividerColour());
     g.fillRect(titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
 
@@ -6275,7 +6313,7 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
     const bool hasStyledCard = (isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
     PinkXP::drawRaised(g, dlg, PinkXP::face);
     auto titleBar = juce::Rectangle<int>(dlg.getX() + 2, dlg.getY() + 2, dlg.getWidth() - 4, 22);
-    PinkXP::drawPinkTitleBar(g, titleBar, "Jump to Preset", 10.0f);
+    PinkXP::drawPinkTitleBar(g, titleBar, y2k::tr ("Jump to Preset"), 10.0f);
     g.setColour(PinkXP::titleBarDividerColour());
     g.fillRect(titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
 

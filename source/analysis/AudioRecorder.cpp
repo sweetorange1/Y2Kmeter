@@ -240,6 +240,12 @@ void AudioRecorder::startCapture()
     takeActive.store (false, std::memory_order_release);
     takeHitLimit.store (false, std::memory_order_release);
     takeSamples.store (0, std::memory_order_relaxed);
+    takeAwaitingFirstBlock = false;
+    {
+        const juce::ScopedLock sl (takeLock);
+        pendingTakeFile = {};
+        activeTakeFile  = {};
+    }
     setStatus ("CAPTURING");
 
     capturing.store (true, std::memory_order_release);
@@ -294,10 +300,10 @@ void AudioRecorder::pushRaw (const float* left, const float* right,
         || left == nullptr || right == nullptr || numSamples <= 0)
         return;
 
-    if (sampleRate > 0.0)
-        inputSampleRate.store (sampleRate, std::memory_order_relaxed);
+    if (sampleRate > 0.0 && std::isfinite (sampleRate))
+        inputSampleRate.store (sampleRate, std::memory_order_release);
 
-    const int wanted = juce::jmin (numSamples, fifoCapacityPerChannel);
+    const int wanted = juce::jmin (numSamples, fifoCapacityPerChannel - 1);
 
     int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
     fifo.prepareToWrite (wanted, start1, size1, start2, size2);
@@ -327,43 +333,75 @@ void AudioRecorder::pushRaw (const float* left, const float* right,
 // ==========================================================
 void AudioRecorder::run()
 {
+    auto latchPendingTake = [this]()
+    {
+        if (takeAwaitingFirstBlock)
+        {
+            takeAwaitingFirstBlock = false;
+            openTakeWriter (inputSampleRate.load (std::memory_order_acquire));
+        }
+        closeTakeWriter();
+
+        {
+            const juce::ScopedLock sl (takeLock);
+            activeTakeFile = pendingTakeFile;
+        }
+        takeAwaitingFirstBlock = true;
+    };
+
     for (;;)
     {
-        // 手动录制开始请求：先把 WAV 打开，随后排空的数据才会进文件
+        // 手动录制开始请求：即使调用方在极短时间内立即调用了 stopTake()（takeActive 已变回 false），
+        //   也必须无条件锁存 activeTakeFile 并置位 takeAwaitingFirstBlock = true，
+        //   确保已入队的样本（或 0 帧空录制）完整建头并收尾为 SAVED。
         if (takeRequested.exchange (false, std::memory_order_acq_rel))
+            latchPendingTake();
+
+        while (fifo.getNumReady() > 0)
         {
-            if (takeActive.load (std::memory_order_acquire))
-                openTakeWriter (inputSampleRate.load (std::memory_order_relaxed));
+            if (takeRequested.exchange (false, std::memory_order_acq_rel))
+                latchPendingTake();
+
+            const double srNow = inputSampleRate.load (std::memory_order_acquire);
+            ensureHistory (srNow);
+            appendFromFifo (srNow);
         }
 
-        if (fifo.getNumReady() > 0)
+        // 停止请求 + 数据已排空 → 关闭手动录制文件（若期间从未收到任何音频块则写合法 0 帧 WAV 收尾）
+        if (! takeActive.load (std::memory_order_acquire) && fifo.getNumReady() == 0)
         {
-            // 只在真正有数据时才按当前采样率分配滚动缓冲
-            //   （hover 预览等临时模块会 retain/release 一次，没有数据时不留 20+ MB）
-            ensureHistory (inputSampleRate.load (std::memory_order_relaxed));
-            appendFromFifo();
+            if (takeAwaitingFirstBlock)
+            {
+                takeAwaitingFirstBlock = false;
+                openTakeWriter (inputSampleRate.load (std::memory_order_acquire));
+            }
+            if (takeWriter != nullptr)
+                closeTakeWriter();
         }
-
-        // 停止请求 + 数据已排空 → 关闭手动录制文件（最后一块也写进去）
-        if (! takeActive.load (std::memory_order_acquire)
-            && takeWriter != nullptr
-            && fifo.getNumReady() == 0)
-            closeTakeWriter();
 
         if (! captureEnabled.load (std::memory_order_acquire) || threadShouldExit())
             break;
 
         if (fifo.getNumReady() == 0)
-            wait (10);
+            wait (2);
     }
 
-    // 停采前把 FIFO 残余写完，并确保手动录制文件被正确关闭
+    // 停采前处理可能刚到达的录制请求、把 FIFO 残余写完，并确保手动录制文件被正确关闭
+    if (takeRequested.exchange (false, std::memory_order_acq_rel))
+        latchPendingTake();
+
     while (fifo.getNumReady() > 0)
     {
-        ensureHistory (inputSampleRate.load (std::memory_order_relaxed));
-        appendFromFifo();
+        const double srNow = inputSampleRate.load (std::memory_order_acquire);
+        ensureHistory (srNow);
+        appendFromFifo (srNow);
     }
 
+    if (takeAwaitingFirstBlock)
+    {
+        takeAwaitingFirstBlock = false;
+        openTakeWriter (inputSampleRate.load (std::memory_order_acquire));
+    }
     closeTakeWriter();
 
     capturing.store (false, std::memory_order_release);
@@ -392,7 +430,7 @@ void AudioRecorder::ensureHistory (double sampleRate)
     historyReady.store (0, std::memory_order_relaxed);
 }
 
-void AudioRecorder::appendFromFifo()
+void AudioRecorder::appendFromFifo (double currentSampleRate)
 {
     const int ready = fifo.getNumReady();
     if (ready <= 0)
@@ -405,7 +443,8 @@ void AudioRecorder::appendFromFifo()
     {
         writeTake (fifoData.data() + start1,
                    fifoData.data() + fifoCapacityPerChannel + start1,
-                   size1);
+                   size1,
+                   currentSampleRate);
 
         appendHistory (fifoData.data() + start1,
                        fifoData.data() + fifoCapacityPerChannel + start1,
@@ -416,7 +455,8 @@ void AudioRecorder::appendFromFifo()
     {
         writeTake (fifoData.data() + start2,
                    fifoData.data() + fifoCapacityPerChannel + start2,
-                   size2);
+                   size2,
+                   currentSampleRate);
 
         appendHistory (fifoData.data() + start2,
                        fifoData.data() + fifoCapacityPerChannel + start2,
@@ -478,17 +518,23 @@ bool AudioRecorder::startTake()
         return false;
     }
 
-    const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
-    auto file = dir.getChildFile (juce::String (takePrefix) + stamp + ".wav");
-    if (file.existsAsFile())
-        file = file.getNonexistentSibling (false);
+    const auto stamp    = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
+    const auto baseName = juce::String (takePrefix) + stamp;
 
     {
         const juce::ScopedLock sl (takeLock);
+        auto file = dir.getChildFile (baseName + ".wav");
+        for (int suffix = 1;
+             file.existsAsFile() || file == pendingTakeFile || file == activeTakeFile;
+             ++suffix)
+        {
+            file = dir.getChildFile (baseName + " (" + juce::String (suffix) + ").wav");
+        }
         pendingTakeFile = file;
     }
 
     takeSamples.store (0, std::memory_order_relaxed);
+    takeSampleRate.store (inputSampleRate.load (std::memory_order_acquire), std::memory_order_relaxed);
     takeHitLimit.store (false, std::memory_order_release);
     takeRequested.store (true, std::memory_order_release);
     setStatus ("RECORDING");
@@ -526,7 +572,9 @@ void AudioRecorder::openTakeWriter (double sampleRate)
     juce::File file;
     {
         const juce::ScopedLock sl (takeLock);
-        file = pendingTakeFile;
+        if (activeTakeFile == juce::File())
+            activeTakeFile = pendingTakeFile;
+        file = activeTakeFile;
     }
 
     if (file == juce::File())
@@ -539,6 +587,8 @@ void AudioRecorder::openTakeWriter (double sampleRate)
         sampleRate = kFallbackSampleRate;
 
     file.getParentDirectory().createDirectory();
+    if (file.existsAsFile())
+        file.deleteFile();
 
     auto fileStream = file.createOutputStream();
     if (fileStream == nullptr)
@@ -580,17 +630,22 @@ void AudioRecorder::closeTakeWriter()
     juce::File saved;
     {
         const juce::ScopedLock sl (takeLock);
-        saved = pendingTakeFile;
+        saved = (activeTakeFile != juce::File()) ? activeTakeFile : pendingTakeFile;
+        activeTakeFile = {};
     }
 
     {
         const juce::SpinLock::ScopedLockType sl (metaLock);
-        const bool hitLimit = takeHitLimit.load (std::memory_order_acquire);
+        const bool hitLimit    = takeHitLimit.load (std::memory_order_acquire);
+        const bool nextRunning = takeActive.load (std::memory_order_acquire);
 
-        if (saved == juce::File())
-            statusText = {};
-        else
-            statusText = hitLimit ? juce::String ("SAVED (1 H LIMIT)") : juce::String ("SAVED");
+        if (! nextRunning)
+        {
+            if (saved == juce::File())
+                statusText = {};
+            else
+                statusText = hitLimit ? juce::String ("SAVED (1 H LIMIT)") : juce::String ("SAVED");
+        }
 
         if (saved != juce::File())
             lastSavedFile = saved;
@@ -611,9 +666,52 @@ void AudioRecorder::closeTakeWriter()
     }
 }
 
-void AudioRecorder::writeTake (const float* left, const float* right, int numSamples)
+void AudioRecorder::writeTake (const float* left, const float* right, int numSamples, double currentSampleRate)
 {
-    if (takeWriter == nullptr || numSamples <= 0)
+    if (numSamples <= 0)
+        return;
+
+    const double effectiveSr = (currentSampleRate > 0.0 && std::isfinite (currentSampleRate))
+                                   ? currentSampleRate
+                                   : kFallbackSampleRate;
+
+    if (takeAwaitingFirstBlock)
+    {
+        takeAwaitingFirstBlock = false;
+        if (takeHitLimit.load (std::memory_order_acquire))
+            return;
+        openTakeWriter (effectiveSr);
+    }
+    else if (takeWriter != nullptr)
+    {
+        const double writerSr = takeSampleRate.load (std::memory_order_relaxed);
+        if (std::abs (effectiveSr - writerSr) > 0.5)
+        {
+            if (takeSamples.load (std::memory_order_relaxed) == 0)
+            {
+                // 尚未写入任何样本即发生采样率切换：直接在原路径重建新采样率 WAV 头
+                takeWriter.reset();
+                openTakeWriter (effectiveSr);
+            }
+            else
+            {
+                // 录制中途采样率切换：先安全封口前一段文件，再以新采样率切入同目录新分段文件
+                takeWriter->flush();
+                takeWriter.reset();
+                {
+                    const juce::ScopedLock sl (takeLock);
+                    if (activeTakeFile != juce::File())
+                    {
+                        activeTakeFile  = activeTakeFile.getNonexistentSibling (false);
+                        pendingTakeFile = activeTakeFile;
+                    }
+                }
+                openTakeWriter (effectiveSr);
+            }
+        }
+    }
+
+    if (takeWriter == nullptr)
         return;
 
     // ---- 单段最长 1 小时 ----

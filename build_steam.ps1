@@ -186,7 +186,15 @@ try
     New-Item -ItemType Directory -Force -Path $script:Content | Out-Null
 
     Write-Step 'copy runtime files'
-    $runtimeFiles = @('Y2Kmeter.exe', 'steam_api64.dll', 'glew32.dll', 'projectM-4.dll')
+    $runtimeFiles = @(
+        'Y2Kmeter.exe',
+        'steam_api64.dll',
+        'glew32.dll',
+        'projectM-4.dll',
+        'msvcp140.dll',
+        'vcruntime140.dll',
+        'vcruntime140_1.dll'
+    )
     foreach ($name in $runtimeFiles)
     {
         $src = Join-Path $script:ExeDir $name

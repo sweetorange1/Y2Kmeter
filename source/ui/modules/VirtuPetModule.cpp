@@ -334,171 +334,209 @@ void drawKeyedPetTrough (juce::Graphics& g,
     }
 }
 
-#if defined(__APPLE__)
-// macOS .app / .vst3 / .component bundle 资源路径辅助函数
-//   可执行文件路径：<bundle>/Contents/MacOS/<name>
-//   资源路径：      <bundle>/Contents/Resources/assets/
-//   IDE 直跑时 CWD=项目根目录，assets/ 直接可访问；
-//   但 DMG 安装到 /Applications 后从启动台或 Finder 启动时 CWD=/，
-//   必须额外搜索 bundle 内部 Contents/Resources/assets/ 路径。
-//
-// 注意：本函数返回的是 Contents/Resources/（即"assets/"的父目录），
-//   因为下方 findVirtuPet*Root() 里 tryFromBase 会在 base 上再拼一次
-//   "assets"，若这里返回 ".../Resources/assets"，就会变成
-//   ".../Resources/assets/assets/VirtuPet/..."，多一层 assets 导致找不到
-//   （这是 v2.5.x 出现"assets/VirtuPet not found"的根因）。
-//   currentApplicationFile 在 .app 里指向 bundle 根目录，其内
-//   Contents/Resources/assets/ 才是真实资源目录。
-static juce::File findBundleResourcesBaseDir()
+static juce::File getVirtuPetUserDataBaseDir()
 {
-    auto appFile = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
-    // 情况 A：Standalone 从启动台/Finder 启动，currentApplicationFile
-    //         指向 Y2Kmeter.app 本身。
-    auto contentsResources = appFile.getChildFile("Contents").getChildFile("Resources");
-    if (contentsResources.isDirectory())
-        return contentsResources;
+    auto appDataRoot = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+#if JUCE_MAC
+    const auto macSupport = appDataRoot.getChildFile ("Application Support").getChildFile ("Y2Kmeter");
+    if (macSupport.isDirectory() || ! appDataRoot.getChildFile ("Y2Kmeter").isDirectory())
+        return macSupport;
+#endif
+    return appDataRoot.getChildFile ("Y2Kmeter");
+}
 
-    // 情况 B：从 IDE 直跑或其它嵌入场景，currentApplicationFile 可能
-    //         指向可执行文件本身：<bundle>/Contents/MacOS/Y2Kmeter。
-    //         向上两级得到 Contents/，再进 Resources/。
-    auto viaExe = appFile.getParentDirectory()   // MacOS/
-                         .getParentDirectory()   // Contents/
-                         .getChildFile("Resources");
-    if (viaExe.isDirectory())
-        return viaExe;
+static juce::File probeVirtuPetSubdirAtRoot (const juce::File& base, const char* subdirName)
+{
+    if (! base.exists())
+        return {};
+
+    const juce::File candidates[] = {
+        base.getChildFile ("assets").getChildFile ("VirtuPet").getChildFile (subdirName),
+        base.getChildFile ("VirtuPet").getChildFile (subdirName),
+        base.getChildFile ("Contents").getChildFile ("Resources").getChildFile ("assets").getChildFile ("VirtuPet").getChildFile (subdirName),
+        base.getChildFile ("Contents").getChildFile ("Resources").getChildFile ("VirtuPet").getChildFile (subdirName)
+    };
+
+    for (const auto& c : candidates)
+        if (c.isDirectory())
+            return c;
 
     return {};
 }
-#endif
 
-juce::File findVirtuPetAssetsRoot()
-
+static juce::File probeVirtuPetZipAtRoot (const juce::File& base)
 {
-    auto tryFromBase = [] (juce::File base) -> juce::File
-    {
-        for (int i = 0; i < 10 && base.exists(); ++i)
-        {
-            auto roleCut = base.getChildFile ("assets")
-                               .getChildFile ("VirtuPet")
-                               .getChildFile ("role_cut_by_xlsx_40x40");
-            if (roleCut.isDirectory())
-                return roleCut;
+    if (! base.exists())
+        return {};
 
-            base = base.getParentDirectory();
+    const juce::File candidates[] = {
+        base.getChildFile ("assets").getChildFile ("virtupet_assets.zip"),
+        base.getChildFile ("virtupet_assets.zip"),
+        base.getChildFile ("Contents").getChildFile ("Resources").getChildFile ("assets").getChildFile ("virtupet_assets.zip"),
+        base.getChildFile ("Contents").getChildFile ("Resources").getChildFile ("virtupet_assets.zip")
+    };
+
+    for (const auto& c : candidates)
+        if (c.existsAsFile())
+            return c;
+
+    return {};
+}
+
+static juce::File findVirtuPetSubdirDirect (const char* subdirName)
+{
+    auto walkUp = [subdirName] (juce::File dir) -> juce::File
+    {
+        for (int i = 0; i < 10 && dir.exists(); ++i)
+        {
+            if (auto found = probeVirtuPetSubdirAtRoot (dir, subdirName); found.isDirectory())
+                return found;
+            const auto parent = dir.getParentDirectory();
+            if (parent == dir)
+                break;
+            dir = parent;
         }
         return {};
     };
 
-    if (auto f = tryFromBase (juce::File::getCurrentWorkingDirectory()); f.isDirectory())
+    if (auto f = walkUp (juce::File::getCurrentWorkingDirectory()); f.isDirectory())
         return f;
 
-    if (auto f = tryFromBase (juce::File::getSpecialLocation (juce::File::currentApplicationFile)
-                                  .getParentDirectory()); f.isDirectory())
+    const auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    if (auto f = walkUp (exeFile.isDirectory() ? exeFile : exeFile.getParentDirectory()); f.isDirectory())
         return f;
 
-#if defined(__APPLE__)
-    if (auto f = tryFromBase (findBundleResourcesBaseDir()); f.isDirectory())
+    const auto appFile = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+    if (auto f = walkUp (appFile.isDirectory() ? appFile : appFile.getParentDirectory()); f.isDirectory())
+        return f;
+
+    const auto userAppData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+#if JUCE_MAC
+    if (auto f = probeVirtuPetSubdirAtRoot (userAppData.getChildFile ("Application Support").getChildFile ("Y2Kmeter"), subdirName); f.isDirectory())
+        return f;
+#endif
+    if (auto f = probeVirtuPetSubdirAtRoot (userAppData.getChildFile ("Y2Kmeter"), subdirName); f.isDirectory())
+        return f;
+
+#if JUCE_WINDOWS
+    const auto progFiles = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory)
+                               .getChildFile ("iisaacbeats.cn")
+                               .getChildFile ("Y2Kmeter");
+    if (auto f = probeVirtuPetSubdirAtRoot (progFiles, subdirName); f.isDirectory())
+        return f;
+#elif JUCE_MAC
+    if (auto f = probeVirtuPetSubdirAtRoot (juce::File ("/Applications/Y2Kmeter.app"), subdirName); f.isDirectory())
+        return f;
+    if (auto f = probeVirtuPetSubdirAtRoot (juce::File ("/Library/Application Support/Y2Kmeter"), subdirName); f.isDirectory())
         return f;
 #endif
 
     return {};
+}
+
+static void tryExtractVirtuPetAssetsZipOnce()
+{
+    static juce::CriticalSection sExtractLock;
+    static bool sAttempted = false;
+    const juce::ScopedLock sl (sExtractLock);
+    if (sAttempted)
+        return;
+    sAttempted = true;
+
+    auto walkUpZip = [] (juce::File dir) -> juce::File
+    {
+        for (int i = 0; i < 10 && dir.exists(); ++i)
+        {
+            if (auto z = probeVirtuPetZipAtRoot (dir); z.existsAsFile())
+                return z;
+            const auto parent = dir.getParentDirectory();
+            if (parent == dir)
+                break;
+            dir = parent;
+        }
+        return {};
+    };
+
+    juce::File zipFile = walkUpZip (juce::File::getCurrentWorkingDirectory());
+    if (! zipFile.existsAsFile())
+    {
+        const auto exeFile = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        zipFile = walkUpZip (exeFile.isDirectory() ? exeFile : exeFile.getParentDirectory());
+    }
+    if (! zipFile.existsAsFile())
+    {
+        const auto appFile = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+        zipFile = walkUpZip (appFile.isDirectory() ? appFile : appFile.getParentDirectory());
+    }
+    if (! zipFile.existsAsFile())
+        zipFile = probeVirtuPetZipAtRoot (getVirtuPetUserDataBaseDir());
+#if JUCE_WINDOWS
+    if (! zipFile.existsAsFile())
+    {
+        const auto progFiles = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory)
+                                   .getChildFile ("iisaacbeats.cn")
+                                   .getChildFile ("Y2Kmeter");
+        zipFile = probeVirtuPetZipAtRoot (progFiles);
+    }
+#elif JUCE_MAC
+    if (! zipFile.existsAsFile())
+        zipFile = probeVirtuPetZipAtRoot (juce::File ("/Applications/Y2Kmeter.app"));
+#endif
+
+    if (! zipFile.existsAsFile())
+        return;
+
+    juce::ZipFile zip (zipFile);
+    if (zip.getNumEntries() <= 0)
+        return;
+
+    bool hasVirtuPetTopFolder = false;
+    for (int i = 0; i < juce::jmin (8, zip.getNumEntries()); ++i)
+    {
+        if (const auto* entry = zip.getEntry (i))
+        {
+            const auto fn = entry->filename.replaceCharacter ('\\', '/');
+            if (fn.startsWithIgnoreCase ("VirtuPet/"))
+            {
+                hasVirtuPetTopFolder = true;
+                break;
+            }
+        }
+    }
+
+    const auto y2kUserDir = getVirtuPetUserDataBaseDir();
+    const auto extractDest = hasVirtuPetTopFolder ? y2kUserDir : y2kUserDir.getChildFile ("VirtuPet");
+    extractDest.createDirectory();
+    (void) zip.uncompressTo (extractDest, true);
+}
+
+static juce::File findVirtuPetSubdir (const char* subdirName)
+{
+    if (auto f = findVirtuPetSubdirDirect (subdirName); f.isDirectory())
+        return f;
+
+    tryExtractVirtuPetAssetsZipOnce();
+    return findVirtuPetSubdirDirect (subdirName);
+}
+
+juce::File findVirtuPetAssetsRoot()
+{
+    return findVirtuPetSubdir ("role_cut_by_xlsx_40x40");
 }
 
 juce::File findVirtuPetMirrorAssetsRoot()
-
 {
-    auto tryFromBase = [] (juce::File base) -> juce::File
-    {
-        for (int i = 0; i < 10 && base.exists(); ++i)
-        {
-            auto roleCut = base.getChildFile ("assets")
-                               .getChildFile ("VirtuPet")
-                               .getChildFile ("role_cut_by_xlsx_40x40_fan");
-            if (roleCut.isDirectory())
-                return roleCut;
-
-            base = base.getParentDirectory();
-        }
-        return {};
-    };
-
-    if (auto f = tryFromBase (juce::File::getCurrentWorkingDirectory()); f.isDirectory())
-        return f;
-
-    if (auto f = tryFromBase (juce::File::getSpecialLocation (juce::File::currentApplicationFile)
-                                  .getParentDirectory()); f.isDirectory())
-        return f;
-
-#if defined(__APPLE__)
-    if (auto f = tryFromBase (findBundleResourcesBaseDir()); f.isDirectory())
-        return f;
-#endif
-
-    return {};
+    return findVirtuPetSubdir ("role_cut_by_xlsx_40x40_fan");
 }
 
 juce::File findVirtuPetRolePngDir()
 {
-    auto tryFromBase = [] (juce::File base) -> juce::File
-    {
-        for (int i = 0; i < 10 && base.exists(); ++i)
-        {
-            auto roleDir = base.getChildFile ("assets")
-                               .getChildFile ("VirtuPet")
-                               .getChildFile ("role");
-            if (roleDir.isDirectory())
-                return roleDir;
-
-            base = base.getParentDirectory();
-        }
-        return {};
-    };
-
-    if (auto f = tryFromBase (juce::File::getCurrentWorkingDirectory()); f.isDirectory())
-        return f;
-
-    if (auto f = tryFromBase (juce::File::getSpecialLocation (juce::File::currentApplicationFile)
-                                  .getParentDirectory()); f.isDirectory())
-        return f;
-
-#if defined(__APPLE__)
-    if (auto f = tryFromBase (findBundleResourcesBaseDir()); f.isDirectory())
-        return f;
-#endif
-
-    return {};
+    return findVirtuPetSubdir ("role");
 }
 
 juce::File findVirtuPetEggAssetsDir()
 {
-    auto tryFromBase = [] (juce::File base) -> juce::File
-    {
-        for (int i = 0; i < 10 && base.exists(); ++i)
-        {
-            auto eggDir = base.getChildFile ("assets")
-                              .getChildFile ("VirtuPet")
-                              .getChildFile ("egg_38x38");
-            if (eggDir.isDirectory())
-                return eggDir;
-
-            base = base.getParentDirectory();
-        }
-        return {};
-    };
-
-    if (auto f = tryFromBase (juce::File::getCurrentWorkingDirectory()); f.isDirectory())
-        return f;
-
-    if (auto f = tryFromBase (juce::File::getSpecialLocation (juce::File::currentApplicationFile)
-                                  .getParentDirectory()); f.isDirectory())
-        return f;
-
-#if defined(__APPLE__)
-    if (auto f = tryFromBase (findBundleResourcesBaseDir()); f.isDirectory())
-        return f;
-#endif
-
-    return {};
+    return findVirtuPetSubdir ("egg_38x38");
 }
 
 bool loadRandomEggFrames (juce::Array<juce::Image>& outEggFrames, int& outStyleId)
@@ -577,6 +615,15 @@ bool loadRoleFramesFromDirectory (const juce::File& roleDir,
 
         juce::Array<juce::File> pngFiles;
         dir.findChildFiles (pngFiles, juce::File::findFiles, false, "*.png");
+        juce::File::NaturalFileComparator naturalSorter (false);
+        pngFiles.sort (naturalSorter);
+
+        auto isRightDirToken = [] (const juce::String& tok) noexcept
+        {
+            const auto t = tok.toLowerCase();
+            return t == "r" || t == "right" || t == "mirror"
+                || t == "mirrored" || t == "flip" || t == "flipped";
+        };
 
         for (const auto& pf : pngFiles)
         {
@@ -590,21 +637,26 @@ bool loadRoleFramesFromDirectory (const juce::File& roleDir,
             if (tokens.size() < 4)
                 continue;
 
-            const int animId = tokens[tokens.size() - 2].getIntValue();
-            if (animId < 1 || animId > 33)
-                continue;
-
             bool isRightVariant = forceRight;
             if (! forceRight)
             {
-                const juce::String lowerStem = stem.toLowerCase();
-                isRightVariant = lowerStem.contains ("_right")
-                              || lowerStem.contains ("_r")
-                              || lowerStem.contains ("_mirror")
-                              || lowerStem.contains ("_mirrored")
-                              || lowerStem.contains ("_flip")
-                              || lowerStem.contains ("_flipped");
+                for (const auto& tok : tokens)
+                {
+                    if (isRightDirToken (tok))
+                    {
+                        isRightVariant = true;
+                        break;
+                    }
+                }
             }
+
+            int effectiveTokenCount = tokens.size();
+            if (effectiveTokenCount >= 5 && isRightDirToken (tokens[effectiveTokenCount - 1]))
+                --effectiveTokenCount;
+
+            const int animId = tokens[effectiveTokenCount - 2].getIntValue();
+            if (animId < 1 || animId > 33)
+                continue;
 
             if (isRightVariant)
                 outRight[(size_t) (animId - 1)].add (src);
@@ -3169,13 +3221,15 @@ void VirtuPetConfirmOverlay::mouseDown (const juce::MouseEvent& e)
     const int hit = hitTestButton (e.getPosition());
     if (hit == 1)       // 确认 → 删除模块
     {
-        if (onConfirmCb)
-            onConfirmCb();
+        auto cb = onConfirmCb;
+        if (cb)
+            cb();
     }
     else                // 取消 / 点击对话框外
     {
-        if (onDismissCb)
-            onDismissCb();
+        auto cb = onDismissCb;
+        if (cb)
+            cb();
     }
 }
 
@@ -3191,8 +3245,9 @@ void VirtuPetConfirmOverlay::mouseMove (const juce::MouseEvent& e)
 
 void VirtuPetConfirmOverlay::dismiss()
 {
-    if (onDismissCb)
-        onDismissCb();
+    auto cb = onDismissCb;
+    if (cb)
+        cb();
 }
 
 juce::Rectangle<int> VirtuPetConfirmOverlay::getButtonBounds (int idx) const
@@ -3236,16 +3291,21 @@ void VirtuPetModule::showConfirmOverlay()
         // 确认 → 删除模块
         [this]()
         {
-            confirmOverlay.reset();
-            if (onCloseClicked)
-                onCloseClicked (*this);
+            auto* self = this;
+            auto closeCb = self->onCloseClicked;
+            auto oldOverlay = std::move (self->confirmOverlay);
+            oldOverlay.reset();
+            if (closeCb)
+                closeCb (*self);
         },
 
         // 取消 → 关闭覆盖层
         [this]()
         {
-            confirmOverlay.reset();
-            repaintSelfAndParent();
+            auto* self = this;
+            auto oldOverlay = std::move (self->confirmOverlay);
+            oldOverlay.reset();
+            self->repaintSelfAndParent();
         });
 
     ws->addAndMakeVisible (*confirmOverlay);
@@ -3256,7 +3316,8 @@ void VirtuPetModule::dismissConfirmOverlay()
 {
     if (confirmOverlay != nullptr)
     {
-        confirmOverlay.reset();
+        auto oldOverlay = std::move (confirmOverlay);
+        oldOverlay.reset();
         repaintSelfAndParent();
     }
 }

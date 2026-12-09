@@ -39,9 +39,128 @@ namespace
              | ((uint32_t) p[3] << 24);
     }
 
+    inline uint16_t readU16BE (const uint8_t* p) noexcept
+    {
+        return (uint16_t) (((uint16_t) p[0] << 8) | (uint16_t) p[1]);
+    }
+
+    inline uint32_t readU32BE (const uint8_t* p) noexcept
+    {
+        return ((uint32_t) p[0] << 24)
+             | ((uint32_t) p[1] << 16)
+             | ((uint32_t) p[2] << 8)
+             | (uint32_t) p[3];
+    }
+
+    constexpr size_t   kMaxWinampZipEntryBytes   = 16u * 1024u * 1024u; // 16 MB per skin entry
+    constexpr size_t   kMaxWinampSkinTotalBytes  = 64u * 1024u * 1024u; // 64 MB total inflated per .wsz
+    constexpr int      kMaxWinampImageDim        = 4096;
+    constexpr uint64_t kMaxWinampImagePixels     = 16ull * 1024ull * 1024ull; // <= 64 MB ARGB
+
+    bool readStreamBounded (juce::InputStream& s, juce::MemoryBlock& out, size_t maxBytes)
+    {
+        out.reset();
+        uint8_t chunk[32768];
+        size_t total = 0;
+        for (;;)
+        {
+            const int got = s.read (chunk, (int) sizeof (chunk));
+            if (got <= 0)
+                break;
+            total += (size_t) got;
+            if (total > maxBytes)
+            {
+                out.reset();
+                return false;
+            }
+            out.append (chunk, (size_t) got);
+        }
+        return true;
+    }
+
     inline int32_t readI32LE (const uint8_t* p) noexcept
     {
         return (int32_t) readU32LE (p);
+    }
+
+    // Fast O(1) header dimension pre-check to reject decompression bombs (e.g. 16384x16384 PNG = 1.07 GB)
+    // before invoking WIC or cross-platform image decoders.
+    bool isEncodedImageWithinBudget (const uint8_t* b, size_t n) noexcept
+    {
+        if (b == nullptr || n < 8 || n > kMaxWinampZipEntryBytes)
+            return false;
+
+        auto dimsOk = [] (int64_t w, int64_t h) noexcept -> bool
+        {
+            return w > 0 && h > 0
+                && w <= kMaxWinampImageDim && h <= kMaxWinampImageDim
+                && (uint64_t) w * (uint64_t) h <= kMaxWinampImagePixels;
+        };
+
+        // PNG
+        if (n >= 24
+            && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'
+            && b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A
+            && b[12] == 'I' && b[13] == 'H' && b[14] == 'D' && b[15] == 'R')
+        {
+            return dimsOk ((int64_t) readU32BE (b + 16), (int64_t) readU32BE (b + 20));
+        }
+
+        // BMP
+        if (b[0] == 'B' && b[1] == 'M')
+        {
+            if (n < 26)
+                return false;
+            const uint32_t dibSize = readU32LE (b + 14);
+            if (dibSize == 12)
+                return dimsOk ((int64_t) readU16LE (b + 18), (int64_t) readU16LE (b + 20));
+            if (dibSize >= 40)
+            {
+                const int64_t rawW = (int64_t) readI32LE (b + 18);
+                const int64_t rawH = (int64_t) readI32LE (b + 22);
+                return dimsOk (rawW, rawH < 0 ? -rawH : rawH);
+            }
+            return false;
+        }
+
+        // GIF
+        if (n >= 10 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F'
+            && b[3] == '8' && (b[4] == '7' || b[4] == '9') && b[5] == 'a')
+        {
+            return dimsOk ((int64_t) readU16LE (b + 6), (int64_t) readU16LE (b + 8));
+        }
+
+        // JPEG
+        if (n >= 4 && b[0] == 0xFF && b[1] == 0xD8)
+        {
+            size_t pos = 2;
+            while (pos + 4 <= n)
+            {
+                if (b[pos] != 0xFF)
+                    break;
+                while (pos < n && b[pos] == 0xFF)
+                    ++pos;
+                if (pos >= n)
+                    break;
+                const uint8_t marker = b[pos++];
+                if (marker == 0xD9 || marker == 0xDA)
+                    break;
+                if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8))
+                    continue;
+                if (pos + 2 > n)
+                    break;
+                const uint16_t segLen = readU16BE (b + pos);
+                if (segLen < 2 || pos + segLen > n)
+                    break;
+                const bool isSof = (marker >= 0xC0 && marker <= 0xCF)
+                                && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+                if (isSof && segLen >= 7 && pos + 7 <= n)
+                    return dimsOk ((int64_t) readU16BE (b + pos + 5), (int64_t) readU16BE (b + pos + 3));
+                pos += segLen;
+            }
+        }
+
+        return true;
     }
 
     inline uint8_t extractMaskedChannel (uint32_t pixel, uint32_t mask) noexcept
@@ -97,11 +216,15 @@ namespace
             colorsUsed  = readU32LE (bytes + 46);
         }
 
-        const bool topDown = (height < 0);
-        const int  w       = (int) width;
-        const int  h       = (int) (topDown ? -height : height);
-        if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+        const int64_t rawW = (int64_t) width;
+        const int64_t rawH = (int64_t) height;
+        const bool topDown = (rawH < 0);
+        const int64_t absH = topDown ? -rawH : rawH;
+        if (rawW <= 0 || absH <= 0 || rawW > kMaxWinampImageDim || absH > kMaxWinampImageDim
+            || (uint64_t) rawW * (uint64_t) absH > kMaxWinampImagePixels)
             return {};
+        const int w = (int) rawW;
+        const int h = (int) absH;
 
         // BI_RGB=0, BI_RLE8=1, BI_RLE4=2, BI_BITFIELDS=3
         if (compression > 3)
@@ -545,10 +668,13 @@ namespace
 // ============================================================================
 juce::Image decodeSkinImageData (const void* data, size_t sizeBytes)
 {
-    if (data == nullptr || sizeBytes < 8)
+    if (data == nullptr || sizeBytes < 8 || sizeBytes > kMaxWinampZipEntryBytes)
         return {};
 
     const auto* bytes = static_cast<const uint8_t*> (data);
+    if (! isEncodedImageWithinBudget (bytes, sizeBytes))
+        return {};
+
     if (bytes[0] == 'B' && bytes[1] == 'M')
     {
         auto bmp = decodeBmpToSoftwareImage (bytes, sizeBytes);
@@ -556,14 +682,13 @@ juce::Image decodeSkinImageData (const void* data, size_t sizeBytes)
             return bmp;
     }
 
-   #if JUCE_WINDOWS
-    // Fast pure-CPU WIC path for PNG/JPEG/GIF (avoids JUCE 8 Direct2D ~226ms/PNG stall on Pling .zip skins!)
-    if (auto wic = decodeWinampWithWicToSoftwareArgb (bytes, sizeBytes); wic.isValid())
-        return wic;
-   #endif
-
-    // Cross-platform fallback to JUCE PNG / JPEG / GIF loaders
-    auto decoded = juce::ImageFileFormat::loadFrom (data, sizeBytes);
+    // Decode via WinWicImageLoader (pure-CPU WIC on Windows -> SoftwareImageType fallback)
+    auto decoded = y2k::winwic::decodeMemorySafe (data, sizeBytes, kMaxWinampImageDim);
+    if (! decoded.isValid())
+        return {};
+    if (decoded.getWidth() > kMaxWinampImageDim || decoded.getHeight() > kMaxWinampImageDim
+        || (uint64_t) decoded.getWidth() * (uint64_t) decoded.getHeight() > kMaxWinampImagePixels)
+        return {};
     return toSoftwareArgb (decoded);
 }
 
@@ -1794,8 +1919,7 @@ juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
                 if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (idx)))
                 {
                     juce::MemoryBlock imgMb;
-                    s->readIntoMemoryBlock (imgMb);
-                    if (imgMb.getSize() > 8)
+                    if (readStreamBounded (*s, imgMb, kMaxWinampZipEntryBytes) && imgMb.getSize() > 8)
                     {
                         auto img = decodeSkinImageData (imgMb.getData(), imgMb.getSize());
                         if (img.isValid())
@@ -1817,8 +1941,8 @@ juce::Image WinampSkin::extractMainBitmapOnly (const juce::File& wszFile)
                     if (auto s = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (i)))
                     {
                         juce::MemoryBlock nested;
-                        s->readIntoMemoryBlock (nested);
-                        if (nested.getSize() >= 22 && nested.getSize() <= 32u * 1024u * 1024u)
+                        if (readStreamBounded (*s, nested, 32u * 1024u * 1024u)
+                            && nested.getSize() >= 22)
                             return self (self, nested.getData(), nested.getSize(), 1);
                     }
                 }
@@ -1884,16 +2008,26 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
         }
     }
 
+    size_t totalInflatedBytes = 0;
     auto readEntryBytes = [&] (const char* baseName) -> juce::MemoryBlock
     {
         auto it = entryMap.find (baseName);
         if (it == entryMap.end())
             return {};
+        const auto* entry = zip.getEntry (it->second.first);
+        if (entry != nullptr && entry->uncompressedSize > (juce::int64) kMaxWinampZipEntryBytes)
+            return {};
         std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (it->second.first));
         if (s == nullptr)
             return {};
+        if (totalInflatedBytes >= kMaxWinampSkinTotalBytes)
+            return {};
+        const size_t remainingBudget = juce::jmin (kMaxWinampZipEntryBytes,
+                                                   kMaxWinampSkinTotalBytes - totalInflatedBytes);
         juce::MemoryBlock mb;
-        s->readIntoMemoryBlock (mb);
+        if (! readStreamBounded (*s, mb, remainingBudget))
+            return {};
+        totalInflatedBytes += mb.getSize();
         return mb;
     };
 
@@ -1949,8 +2083,8 @@ std::shared_ptr<WinampSkin> WinampSkin::loadFromMemory (const void* zipBytes,
                 if (std::unique_ptr<juce::InputStream> s (zip.createStreamForEntry (bestNestedIdx)); s != nullptr)
                 {
                     juce::MemoryBlock nestedMb;
-                    s->readIntoMemoryBlock (nestedMb);
-                    if (nestedMb.getSize() >= 22 && nestedMb.getSize() <= 32u * 1024u * 1024u)
+                    if (readStreamBounded (*s, nestedMb, 32u * 1024u * 1024u)
+                        && nestedMb.getSize() >= 22)
                         return loadFromMemory (nestedMb.getData(), nestedMb.getSize(),
                                                displayName, sourceId + "#nested-wsz:1", errorOut);
                 }

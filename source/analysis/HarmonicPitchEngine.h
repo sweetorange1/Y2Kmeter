@@ -123,11 +123,21 @@ public:
 
     void prepare (double newSampleRate)
     {
-        const double clampedSr = (newSampleRate >= 8000.0 && newSampleRate <= 384000.0) ? newSampleRate : 44100.0;
+        const double clampedSr = (std::isfinite (newSampleRate) && newSampleRate >= 8000.0 && newSampleRate <= 384000.0)
+                                     ? newSampleRate
+                                     : 44100.0;
         if (prepared_ && std::abs (clampedSr - sampleRate) < 0.5)
             return;
 
         sampleRate = clampedSr;
+        if (sampleRate > 256000.0)      decimationFactor = 8;
+        else if (sampleRate > 128000.0) decimationFactor = 4;
+        else if (sampleRate > 64000.0)  decimationFactor = 2;
+        else                            decimationFactor = 1;
+
+        analysisSampleRate = sampleRate / (double) decimationFactor;
+        configureDecimationFilter();
+
         if (! prepared_)
         {
             fft.prepare (kFftSize);
@@ -170,6 +180,9 @@ public:
         ring.fill (0.0f);
         ringWrite    = 0;
         totalPushed  = 0;
+        decimPhase   = 0;
+        decimStage1.reset();
+        decimStage2.reset();
     }
 
     void pushMono (const float* samples, int count) noexcept
@@ -177,10 +190,7 @@ public:
         if (samples == nullptr || count <= 0)
             return;
         for (int i = 0; i < count; ++i)
-        {
-            ring[(size_t) ringWrite] = samples[i];
-            ringWrite = (ringWrite + 1) & kRingMask;
-        }
+            pushOneSample (samples[i]);
         totalPushed += (uint64_t) count;
     }
 
@@ -190,8 +200,9 @@ public:
             return;
         for (int i = 0; i < count; ++i)
         {
-            ring[(size_t) ringWrite] = 0.5f * (left[i] + right[i]);
-            ringWrite = (ringWrite + 1) & kRingMask;
+            const float l = sanitizeSample (left[i]);
+            const float r = sanitizeSample (right[i]);
+            pushOneSample (0.5f * (l + r));
         }
         totalPushed += (uint64_t) count;
     }
@@ -221,22 +232,28 @@ public:
 
         const float rmsWindow = (float) std::sqrt (sumSqWindow / (double) kWindowSize);
         const float rmsRecent = (float) std::sqrt (sumSqRecent / (double) kRecentN);
-        const float rmsEff    = std::max (rmsWindow, rmsRecent);
+        const float rmsEffRaw = std::max (rmsWindow, rmsRecent);
+        const float rmsEff    = std::isfinite (rmsEffRaw) ? rmsEffRaw : 0.0f;
         out.rmsDb = 20.0f * std::log10 (std::max (1e-7f, rmsEff));
+        if (! std::isfinite (out.rmsDb))
+            out.rmsDb = -120.0f;
 
         // Silence gate (adaptive slightly by sensitivity, but keeps noise floor clean)
         const float silenceGateDb = -62.0f - (cfg.sensitivity - 1.0f) * 8.0f;
-        if (out.rmsDb < silenceGateDb || rmsRecent < 1.5e-4f)
+        if (out.rmsDb < silenceGateDb || rmsRecent < 1.5e-4f || ! std::isfinite (rmsRecent))
             return out;
 
-        // 2. Run 16384-pt Blackman-Harris FFT
+        // 2. Run 16384-pt Blackman-Harris FFT (at decimated analysisSampleRate so 88.2k..192k preserve sub-bass resolution)
         fft.magnitude (fftInput.data(), fftMag.data());
         const int numBins = fft.numBins();
-        const float binHz = (float) (sampleRate / (double) kFftSize);
+        const float binHz = (float) (analysisSampleRate / (double) kFftSize);
 
-        // Correct amplitudes so full-scale sine == 1.0
+        // Correct amplitudes so full-scale sine == 1.0 (and sanitize non-finite FFT bins)
         for (int k = 0; k < numBins; ++k)
-            fftMag[(size_t) k] *= windowGainCorr;
+        {
+            const float mv = fftMag[(size_t) k] * windowGainCorr;
+            fftMag[(size_t) k] = std::isfinite (mv) ? mv : 0.0f;
+        }
 
         // 3. Run fast time-domain YIN CMNDF on most recent kYinWindow samples (for sub-bass / mono precision)
         float yinFreqHz = 0.0f;
@@ -276,7 +293,11 @@ public:
                 if (std::abs (d) < innerSkip) continue;
                 const int j = k + d;
                 if (j >= 1 && j < numBins - 1 && nbrCnt < 40)
-                    nbrVals[nbrCnt++] = fftMag[(size_t) j];
+                {
+                    const float nv = fftMag[(size_t) j];
+                    if (std::isfinite (nv))
+                        nbrVals[nbrCnt++] = nv;
+                }
             }
             float localFloor = 0.0f;
             if (nbrCnt > 0)
@@ -654,9 +675,9 @@ private:
         if (energy < 1e-6)
             return;
 
-        // Lag bounds: 26 Hz .. 1100 Hz
-        const int minTau = std::max (20, (int) std::floor (sampleRate / 1100.0));
-        const int maxTau = std::min (halfW - 2, (int) std::ceil (sampleRate / 26.0));
+        // Lag bounds: 26 Hz .. 1100 Hz (in decimated analysisSampleRate domain)
+        const int minTau = std::max (20, (int) std::floor (analysisSampleRate / 1100.0));
+        const int maxTau = std::min (halfW - 2, (int) std::ceil (analysisSampleRate / 26.0));
         if (maxTau <= minTau + 4)
             return;
 
@@ -752,8 +773,12 @@ private:
 
         if (betterTau > 1.0)
         {
-            outFreqHz  = (float) (sampleRate / betterTau);
-            outClarity = std::clamp (1.0f - yinDiff[(size_t) refTau], 0.0f, 1.0f);
+            const float fEst = (float) (analysisSampleRate / betterTau);
+            if (std::isfinite (fEst))
+            {
+                outFreqHz  = fEst;
+                outClarity = std::clamp (1.0f - yinDiff[(size_t) refTau], 0.0f, 1.0f);
+            }
         }
     }
 
@@ -901,8 +926,92 @@ private:
         }
     }
 
-    bool   prepared_  = false;
-    double sampleRate = 44100.0;
+    struct DecimBiquad
+    {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+
+        void setLowPass (double fs, double fc, double q) noexcept
+        {
+            constexpr double kPi = 3.14159265358979323846;
+            const double w0    = 2.0 * kPi * std::clamp (fc, 100.0, fs * 0.45) / fs;
+            const double cosW  = std::cos (w0);
+            const double sinW  = std::sin (w0);
+            const double alpha = sinW / (2.0 * q);
+            const double a0Inv = 1.0 / (1.0 + alpha);
+            b1 = (1.0 - cosW) * a0Inv;
+            b0 = 0.5 * b1;
+            b2 = b0;
+            a1 = (-2.0 * cosW) * a0Inv;
+            a2 = (1.0 - alpha) * a0Inv;
+            reset();
+        }
+
+        float process (float x) noexcept
+        {
+            const double in = (double) x;
+            const double y  = b0 * in + z1;
+            z1 = b1 * in - a1 * y + z2;
+            z2 = b2 * in - a2 * y;
+            if (! std::isfinite (y) || ! std::isfinite (z1) || ! std::isfinite (z2))
+            {
+                z1 = z2 = 0.0;
+                return 0.0f;
+            }
+            return (float) y;
+        }
+
+        void reset() noexcept { z1 = z2 = 0.0; }
+    };
+
+    static float sanitizeSample (float x) noexcept
+    {
+        return std::isfinite (x) ? std::clamp (x, -1.0e4f, 1.0e4f) : 0.0f;
+    }
+
+    void configureDecimationFilter() noexcept
+    {
+        decimPhase = 0;
+        if (decimationFactor > 1)
+        {
+            // 4th-order maximally flat Butterworth anti-aliasing low-pass (0.00 dB passband ripple across 25..6500 Hz)
+            const double fc = std::min (10000.0, 0.40 * (analysisSampleRate * 0.5));
+            decimStage1.setLowPass (sampleRate, fc, 0.5411961001461970);
+            decimStage2.setLowPass (sampleRate, fc, 1.3065629648763766);
+        }
+        else
+        {
+            decimStage1.reset();
+            decimStage2.reset();
+        }
+    }
+
+    void pushOneSample (float raw) noexcept
+    {
+        const float s = sanitizeSample (raw);
+        if (decimationFactor <= 1)
+        {
+            ring[(size_t) ringWrite] = s;
+            ringWrite = (ringWrite + 1) & kRingMask;
+            return;
+        }
+
+        const float filtered = decimStage2.process (decimStage1.process (s));
+        if (++decimPhase >= decimationFactor)
+        {
+            decimPhase = 0;
+            ring[(size_t) ringWrite] = filtered;
+            ringWrite = (ringWrite + 1) & kRingMask;
+        }
+    }
+
+    bool   prepared_          = false;
+    double sampleRate         = 44100.0;
+    double analysisSampleRate = 44100.0;
+    int    decimationFactor   = 1;
+    int    decimPhase         = 0;
+    DecimBiquad decimStage1;
+    DecimBiquad decimStage2;
     y2k::music::RealFft fft;
     y2k::music::RealFft yinFft;
     std::vector<float> window;

@@ -14,6 +14,7 @@
 #include "UpdateChecker.h"
 #include "Version.h"
 #include "TelemetryClient.h"
+#include "source/steam/Y2KSteam.h"
 #include "source/ui/UpdateDialog.h"
 #include "source/i18n/Localisation.h"
 #include "source/Y2KLogging.h"
@@ -169,11 +170,12 @@ void ShowUpdateDialog(const UpdateInfo& info,
       //   1 = 第二个按钮 (Remind Me Later)
       if (result == 0) {
         Y2K_LOG("[UpdateCheck] Download button pressed (or dialog closed), opening URL");
-        if (info.download_url.isNotEmpty()) {
-          juce::URL(info.download_url).launchInDefaultBrowser();
-        } else {
+        const auto dlUrl = info.download_url.trim();
+        const bool validHttps = dlUrl.startsWithIgnoreCase("https://");
+        if (validHttps)
+          juce::URL(dlUrl).launchInDefaultBrowser();
+        else
           juce::URL("https://iisaacbeats.cn").launchInDefaultBrowser();
-        }
       } else {
         Y2K_LOG("[UpdateCheck] Remind Me Later / dismissed, no action");
       }
@@ -197,6 +199,10 @@ void CheckForUpdatesAsync(
     juce::PropertiesFile* settings,
     std::function<void(const UpdateInfo&)> callback) {
   juce::ignoreUnused(settings);
+  // Steam 构建一律由 Steam 客户端分发更新，严禁查询或弹出外部网站安装包自更新提示
+  if (y2k::steam::backendLinked())
+    return;
+
   if (!TelemetryClient::GetInstance().IsEnabled()
       || juce::PluginHostType::getPluginLoadedAs() != juce::AudioProcessor::wrapperType_Standalone) {
     if (callback) {
@@ -233,25 +239,31 @@ void CheckForUpdatesAsync(
 
     UpdateInfo info;
 
-    auto opts = juce::URL::InputStreamOptions(
-                  juce::URL::ParameterHandling::inAddress)
-                  .withConnectionTimeoutMs(5000)
-                  .withExtraHeaders("Accept: application/json\r\n")
-                  .withHttpRequestCmd("GET");
+    auto webStream = std::make_unique<juce::WebInputStream>(url, false);
+    webStream->withConnectionTimeout(5000)
+              .withExtraHeaders("Accept: application/json\r\n")
+              .withCustomRequestCommand("GET");
 
-    auto stream = url.createInputStream(opts);
-    auto* webStream = dynamic_cast<juce::WebInputStream*>(stream.get());
-    if (webStream != nullptr) {
+    {
       std::lock_guard<std::mutex> lock(st->mutex);
-      if (st->shuttingDown.load(std::memory_order_acquire)) {
-        webStream->cancel();
+      if (st->shuttingDown.load(std::memory_order_acquire))
         return;
-      }
-      st->activeStream = webStream;
+      st->activeStream = webStream.get();
     }
 
-    if (stream != nullptr && !st->shuttingDown.load(std::memory_order_acquire)) {
-      const auto body = stream->readEntireStreamAsString();
+    struct ActiveStreamGuard {
+      const std::shared_ptr<RegistryState>& st;
+      juce::WebInputStream* raw;
+      ~ActiveStreamGuard() {
+        std::lock_guard<std::mutex> lock(st->mutex);
+        if (st->activeStream == raw)
+          st->activeStream = nullptr;
+      }
+    } streamGuard{st, webStream.get()};
+
+    if (webStream->connect(nullptr) && !webStream->isError()
+        && !st->shuttingDown.load(std::memory_order_acquire)) {
+      const auto body = webStream->readEntireStreamAsString();
       Y2K_LOG("[UpdateCheck] Response body: " + body);
 
       if (body.isNotEmpty()) {
@@ -261,13 +273,7 @@ void CheckForUpdatesAsync(
             + " latest_version=" + info.latest_version);
       }
     } else {
-      Y2K_LOG("[UpdateCheck] HTTP request FAILED (stream is null)");
-    }
-
-    if (webStream != nullptr) {
-      std::lock_guard<std::mutex> lock(st->mutex);
-      if (st->activeStream == webStream)
-        st->activeStream = nullptr;
+      Y2K_LOG("[UpdateCheck] HTTP request FAILED or cancelled");
     }
 
     if (st->shuttingDown.load(std::memory_order_acquire))

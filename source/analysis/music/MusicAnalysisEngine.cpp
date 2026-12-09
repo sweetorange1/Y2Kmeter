@@ -260,7 +260,8 @@ void MusicAnalysisEngine::pushStereo (const float* left, const float* right, int
     {
         for (int i = 0; i < n; ++i)
         {
-            ring[(size_t) idx] = left[i];
+            const float v = left[i];
+            ring[(size_t) idx] = std::isfinite (v) ? std::clamp (v, -1.0e4f, 1.0e4f) : 0.0f;
             idx = (idx + 1) & ringMask;
         }
     }
@@ -268,7 +269,9 @@ void MusicAnalysisEngine::pushStereo (const float* left, const float* right, int
     {
         for (int i = 0; i < n; ++i)
         {
-            ring[(size_t) idx] = 0.5f * (left[i] + right[i]);
+            const float vl = std::isfinite (left[i])  ? std::clamp (left[i],  -1.0e4f, 1.0e4f) : 0.0f;
+            const float vr = std::isfinite (right[i]) ? std::clamp (right[i], -1.0e4f, 1.0e4f) : 0.0f;
+            ring[(size_t) idx] = 0.5f * (vl + vr);
             idx = (idx + 1) & ringMask;
         }
     }

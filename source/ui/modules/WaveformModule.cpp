@@ -691,7 +691,7 @@ void WaveformModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     if (columnHistory.empty() || samplesPerColumn <= 0.0f)
         return;
 
-    const int snapshotLen = (int) frame.oscL.size();
+    const int snapshotLen = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
     if (snapshotLen <= 0)
         return;
 
@@ -792,13 +792,15 @@ void WaveformModule::pushHistorySamples (const float* L, const float* R,
         }
         else
         {
-            float m = 0.5f * (l + r);
+            const float ls = std::isfinite (l) ? juce::jlimit (-1.0f, 1.0f, l) : 0.0f;
+            const float rs = std::isfinite (r) ? juce::jlimit (-1.0f, 1.0f, r) : 0.0f;
+            float m = 0.5f * (ls + rs);
             if (! std::isfinite (m)) m = 0.0f;
             m = juce::jlimit (-1.0f, 1.0f, m);
 
             // 齿音：逐样本推进检测器（立体声独立处理后再联动，不做 (L+R)/2 降混）。
             //   状态跨列连续，时间常数固定 —— 与 SPEED / 列宽无关。
-            const float sib = sibDetector.pushSample (l, r);
+            const float sib = sibDetector.pushSample (ls, rs);
             if (sib > accSibMax) accSibMax = sib;
 
             if (m < accMin) accMin = m;

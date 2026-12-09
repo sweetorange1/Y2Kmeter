@@ -385,11 +385,51 @@ namespace y2k::i18n
             return out;
         }
 
-        juce::String substitute (juce::String templ, const juce::StringArray& args)
+        juce::String substitute (const juce::String& templ, const juce::StringArray& args)
         {
-            for (int i = args.size(); --i >= 0;)
-                templ = templ.replace ("{" + juce::String (i) + "}", args[i]);
-            return templ;
+            if (args.isEmpty() || ! templ.containsChar ('{'))
+                return templ;
+
+            juce::String out;
+            out.preallocateBytes ((size_t) templ.getNumBytesAsUTF8() + 32u);
+
+            auto p = templ.getCharPointer();
+            while (! p.isEmpty())
+            {
+                const juce_wchar c = p.getAndAdvance();
+                if (c == '{')
+                {
+                    auto scan = p;
+                    int idx = 0;
+                    int digits = 0;
+                    while (! scan.isEmpty())
+                    {
+                        const juce_wchar d = *scan;
+                        if (d >= '0' && d <= '9')
+                        {
+                            if (digits < 6)
+                                idx = idx * 10 + (int) (d - '0');
+                            ++digits;
+                            ++scan;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    if (digits > 0 && digits <= 6 && ! scan.isEmpty() && *scan == '}'
+                        && idx >= 0 && idx < args.size())
+                    {
+                        out << args[idx];
+                        p = ++scan;
+                        continue;
+                    }
+                }
+
+                out += c;
+            }
+            return out;
         }
 
         bool lookup (const Pack& pk, const juce::String& key, juce::String& out)

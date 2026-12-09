@@ -293,7 +293,8 @@ namespace y2k::meter
                                                   juce::jlimit (0.0f, 1.0f, flash) * (isDarkCard ? 0.60f : 0.45f)));
         g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (20.0f, juce::Font::bold),
                                             (float) juce::jmax (10, inner.getHeight())));
-        const juce::String numStr = (v <= -60.0f) ? juce::String ("-144") : juce::String (v, 1);
+        const bool vFinite = std::isfinite (v);
+        const juce::String numStr = (! vFinite || v <= -60.0f) ? juce::String ("-144") : juce::String (juce::jlimit (-60.0f, 99.9f, v), 1);
         g.drawText (y2k::tr (numStr), inner, juce::Justification::centredLeft, false);
 
         g.setColour (PinkXP::ink.withAlpha (unitAlpha));

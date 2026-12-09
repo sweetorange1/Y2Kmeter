@@ -88,10 +88,11 @@ public:
     void pushRaw (const float* left, const float* right, int numSamples, double sampleRate) noexcept;
 
 private:
-    // 音频线程 → 采集线程 的搬运缓冲（每声道样本数）：1<<16 @48kHz ≈ 1.36 s
-    static constexpr int fifoCapacityPerChannel = 1 << 16;
+    // 音频线程 → 采集线程 的搬运缓冲（每声道样本数）：1<<19 (524,288) @192kHz ≈ 2.73 s，
+    //   足以吸收采集线程首次分配 60s 滚动历史缓冲期间的 192 kHz 连续突发音频块而零丢帧。
+    static constexpr int fifoCapacityPerChannel = 1 << 19;
     // 采集线程单次搬运的最大样本数
-    static constexpr int moveChunkSize = 4096;
+    static constexpr int moveChunkSize = 8192;
 
     void run() override;
 
@@ -99,13 +100,13 @@ private:
     void stopCapture();
 
     void ensureHistory (double sampleRate);
-    void appendFromFifo();
+    void appendFromFifo (double currentSampleRate);
     void appendHistory (const float* left, const float* right, int numSamples);
 
     // 手动录制（全部在采集线程执行，UI 线程只发请求 / 读状态）
     void openTakeWriter (double sampleRate);
     void closeTakeWriter();
-    void writeTake (const float* left, const float* right, int numSamples);
+    void writeTake (const float* left, const float* right, int numSamples, double currentSampleRate);
 
     void setStatus (const juce::String& text);
 
@@ -137,7 +138,9 @@ private:
     std::atomic<bool> shuttingDown { false };
     juce::CriticalSection takeLock;
     juce::File pendingTakeFile;                        // UI 写、采集线程读
+    juce::File activeTakeFile;                         // 当前采集线程正在写入/待建头的目标文件
     std::unique_ptr<juce::AudioFormatWriter> takeWriter; // 采集线程独占
+    bool takeAwaitingFirstBlock = false;               // 采集线程独占：延后到首块真实音频到达时按实际采样率写 WAV 头
 
     // 展示信息
     mutable juce::SpinLock metaLock;

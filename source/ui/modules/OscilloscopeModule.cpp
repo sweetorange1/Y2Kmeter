@@ -1010,7 +1010,9 @@ void OscilloscopeModule::processFrameSnapshot (const AnalyserHub::FrameSnapshot&
 {
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
-    const int    n  = (int) frame.oscL.size();
+    const int n = (int) std::min (frame.oscL.size(), frame.oscR.size());
+    if (n <= 0)
+        return;
     const double fs = hub.getSampleRate();
 
     // 始终把新增的连续立体声样本无缺口压入 liveSync（采样率变化或重置自动处理）

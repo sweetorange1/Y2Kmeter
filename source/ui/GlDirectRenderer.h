@@ -82,9 +82,14 @@ public:
             "void main() { gl_FragColor = vColour; }\n";
 
         shader_ = std::make_unique<juce::OpenGLShaderProgram> (ctx);
-        if (shader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (vs))
-            && shader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (fs))
-            && shader_->link())
+        const bool shaderAdded = shader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (vs))
+                              && shader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (fs));
+        if (shaderAdded)
+        {
+            glBindAttribLocation (shader_->getProgramID(), 0, "position");
+            glBindAttribLocation (shader_->getProgramID(), 1, "colour");
+        }
+        if (shaderAdded && shader_->link())
         {
             shader_->use();
             transformUniform_.reset (new juce::OpenGLShaderProgram::Uniform (*shader_, "transform"));
@@ -132,9 +137,14 @@ public:
             "}\n";
 
         texShader_ = std::make_unique<juce::OpenGLShaderProgram> (ctx);
-        if (texShader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (tvs))
-            && texShader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (tfs))
-            && texShader_->link())
+        const bool texAdded = texShader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (tvs))
+                           && texShader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (tfs));
+        if (texAdded)
+        {
+            glBindAttribLocation (texShader_->getProgramID(), 0, "position");
+            glBindAttribLocation (texShader_->getProgramID(), 1, "texCoord");
+        }
+        if (texAdded && texShader_->link())
         {
             texShader_->use();
             texTransformUniform_.reset (new juce::OpenGLShaderProgram::Uniform (*texShader_, "transform"));
@@ -210,9 +220,14 @@ public:
             "}\n";
 
         skinFxShader_ = std::make_unique<juce::OpenGLShaderProgram> (ctx);
-        if (skinFxShader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (fxVs))
-            && skinFxShader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (fxFs))
-            && skinFxShader_->link())
+        const bool fxAdded = skinFxShader_->addVertexShader (juce::OpenGLHelpers::translateVertexShaderToV3 (fxVs))
+                          && skinFxShader_->addFragmentShader (juce::OpenGLHelpers::translateFragmentShaderToV3 (fxFs));
+        if (fxAdded)
+        {
+            glBindAttribLocation (skinFxShader_->getProgramID(), 0, "position");
+            glBindAttribLocation (skinFxShader_->getProgramID(), 1, "texCoord");
+        }
+        if (fxAdded && skinFxShader_->link())
         {
             skinFxShader_->use();
             fxTransformUniform_.reset (new juce::OpenGLShaderProgram::Uniform (*skinFxShader_, "transform"));
@@ -428,6 +443,12 @@ public:
             glEnableVertexAttribArray ((GLuint) colAttrib_);
         };
 
+        auto disableVertexAttribs = [&] ()
+        {
+            if (posAttrib_ >= 0) glDisableVertexAttribArray ((GLuint) posAttrib_);
+            if (colAttrib_ >= 0) glDisableVertexAttribArray ((GLuint) colAttrib_);
+        };
+
         auto drawTexQuad = [&] (GLuint tex, juce::Rectangle<int> target,
                                 float scrollU, float winW, bool transposed = false)
         {
@@ -469,6 +490,8 @@ public:
             glEnableVertexAttribArray ((GLuint) texUvAttrib_);
             glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
             glDrawArrays (GL_TRIANGLES, 0, 6);
+            glDisableVertexAttribArray ((GLuint) texPosAttrib_);
+            glDisableVertexAttribArray ((GLuint) texUvAttrib_);
         };
 
         auto drawSkinFxQuad = [&] (juce::Rectangle<int> target)
@@ -521,6 +544,8 @@ public:
             glEnableVertexAttribArray ((GLuint) fxUvAttrib_);
             glBufferData (GL_ARRAY_BUFFER, sizeof (quad), quad, GL_DYNAMIC_DRAW);
             glDrawArrays (GL_TRIANGLES, 0, 6);
+            glDisableVertexAttribArray ((GLuint) fxPosAttrib_);
+            glDisableVertexAttribArray ((GLuint) fxUvAttrib_);
         };
 
         if (snap->renderToLogical && snap->logicalW > 0 && snap->logicalH > 0)
@@ -583,13 +608,21 @@ public:
                                     (float) (fboH + snap->canvasLocal.getY() * kSsaa));
             snapUniform_->set (0.0f);
 
-            setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
+            {
+                glBindBuffer (GL_ARRAY_BUFFER, gpu.glVbo);
                 uploadModuleVbo (gpu, snap->vertices);
-            for (const auto& seg : snap->segments)
-                if (seg.count > 0)
-                    glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
-                                  seg.offset, seg.count);
+            }
+            if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
+            {
+                setVertexAttribs();
+                const int availVerts = (int) (snap->vertices.size() / 6u);
+                for (const auto& seg : snap->segments)
+                    if (seg.count > 0 && seg.offset >= 0 && seg.offset + seg.count <= availVerts)
+                        glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
+                                      seg.offset, seg.count);
+                disableVertexAttribs();
+            }
             diagCheckGl ("logical-draw");
 
             const auto cPos = hostComponent.getLocalPoint (&mod, snap->canvasLocal.getPosition());
@@ -713,9 +746,12 @@ public:
 
             Y2K_DIAG_PHASE ("gl:draw module (trail FBO)");
 
-            setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
+            {
+                glBindBuffer (GL_ARRAY_BUFFER, gpu.glVbo);
                 uploadModuleVbo (gpu, snap->vertices);
+            }
+            const int availTrailVerts = (int) (snap->vertices.size() / 6u);
 
             const bool forceClearTrail = mod.glForceTrailClear.exchange (false, std::memory_order_acq_rel);
             glDisable (GL_SCISSOR_TEST);
@@ -776,26 +812,33 @@ public:
                         glDrawArrays (GL_TRIANGLES, 0, 6);
                         glBlendEquation (GL_FUNC_ADD);
                     }
+                    disableVertexAttribs();
                 }
 
                 glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 transformUniform_->set (1.0f, -1.0f,
                                         -(float) snap->canvasLocal.getX(),
                                         (float) (snap->texH + snap->canvasLocal.getY()));
-                setVertexAttribs();
-                for (size_t si = (size_t) snap->trailSegStart; si < snap->segments.size(); ++si)
+                if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
                 {
-                    const auto& seg = snap->segments[si];
-                    if (seg.count <= 0 || juce::jlimit (0, layerCount - 1, seg.trailLayer) != li)
-                        continue;
-                    glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
-                                  seg.offset, seg.count);
+                    setVertexAttribs();
+                    for (size_t si = (size_t) snap->trailSegStart; si < snap->segments.size(); ++si)
+                    {
+                        const auto& seg = snap->segments[si];
+                        if (seg.count <= 0 || seg.offset < 0 || seg.offset + seg.count > availTrailVerts
+                            || juce::jlimit (0, layerCount - 1, seg.trailLayer) != li)
+                            continue;
+                        glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
+                                      seg.offset, seg.count);
+                    }
+                    disableVertexAttribs();
                 }
             }
 
             glBindFramebuffer (GL_FRAMEBUFFER, targetFbo_);
             glViewport (0, 0, vw, vh);
             applyHostScissor();
+            if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
             {
                 const auto tl = hostComponent.getLocalPoint (&mod, juce::Point<int>());
                 ndcUniform_->set (2.0f / (float) vw, 2.0f / (float) vh, -1.0f, -1.0f);
@@ -807,10 +850,11 @@ public:
                 for (size_t si = 0; si < (size_t) snap->trailSegStart && si < snap->segments.size(); ++si)
                 {
                     const auto& seg = snap->segments[si];
-                    if (seg.count > 0)
+                    if (seg.count > 0 && seg.offset >= 0 && seg.offset + seg.count <= availTrailVerts)
                         glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
                                       seg.offset, seg.count);
                 }
+                disableVertexAttribs();
             }
 
             glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -838,13 +882,21 @@ public:
                                     (float) hostPhysH - (float) tl.y * dpiScale);
             snapUniform_->set (snap->snapToPixels ? 1.0f : 0.0f);
 
-            setVertexAttribs();
             if (needUpload && ! snap->vertices.empty())
+            {
+                glBindBuffer (GL_ARRAY_BUFFER, gpu.glVbo);
                 uploadModuleVbo (gpu, snap->vertices);
-            for (const auto& seg : snap->segments)
-                if (seg.count > 0)
-                    glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
-                                  seg.offset, seg.count);
+            }
+            if (! snap->vertices.empty() && gpu.glVboCapBytes > 0)
+            {
+                setVertexAttribs();
+                const int availVerts = (int) (snap->vertices.size() / 6u);
+                for (const auto& seg : snap->segments)
+                    if (seg.count > 0 && seg.offset >= 0 && seg.offset + seg.count <= availVerts)
+                        glDrawArrays (seg.primitive == GlDirectModuleBase::Primitive::Lines ? GL_LINES : GL_TRIANGLES,
+                                      seg.offset, seg.count);
+                disableVertexAttribs();
+            }
 
             if (snap->texW > 0 && snap->texH > 0 && texShader_ != nullptr)
             {

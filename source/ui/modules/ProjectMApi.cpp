@@ -24,6 +24,65 @@
 namespace projectm_api
 {
 
+std::string toProjectMFilesystemPath (const char* utf8Path)
+{
+    if (utf8Path == nullptr || utf8Path[0] == '\0')
+        return {};
+
+   #if defined (_WIN32)
+    const int wideLen = ::MultiByteToWideChar (CP_UTF8, 0, utf8Path, -1, nullptr, 0);
+    if (wideLen <= 1)
+        return std::string (utf8Path);
+
+    std::wstring wide ((std::size_t) (wideLen - 1), L'\0');
+    ::MultiByteToWideChar (CP_UTF8, 0, utf8Path, -1, wide.data(), wideLen - 1);
+
+    // 1) 优先尝试 Win32 8.3 短路径（纯 ASCII，即使用户名含非 CP_ACP 字符也能无损寻址）
+    const DWORD shortLen = ::GetShortPathNameW (wide.c_str(), nullptr, 0);
+    if (shortLen > 0)
+    {
+        std::vector<wchar_t> shortBuf ((std::size_t) shortLen + 1u, L'\0');
+        const DWORD written = ::GetShortPathNameW (wide.c_str(), shortBuf.data(), shortLen);
+        if (written > 0 && written < shortLen)
+        {
+            BOOL usedDefault = FALSE;
+            const int acpLen = ::WideCharToMultiByte (CP_ACP, WC_NO_BEST_FIT_CHARS,
+                                                      shortBuf.data(), (int) written,
+                                                      nullptr, 0, nullptr, &usedDefault);
+            if (acpLen > 0 && ! usedDefault)
+            {
+                std::string out ((std::size_t) acpLen, '\0');
+                ::WideCharToMultiByte (CP_ACP, WC_NO_BEST_FIT_CHARS,
+                                       shortBuf.data(), (int) written,
+                                       out.data(), acpLen, nullptr, nullptr);
+                return out;
+            }
+        }
+    }
+
+    // 2) 卷禁用了 8.3 短路径：按当前系统 CP_ACP 编码（匹配 projectM-4.dll 内 MSVC std::filesystem::path(std::string)）
+    {
+        BOOL usedDefault = FALSE;
+        const int acpLen = ::WideCharToMultiByte (CP_ACP, WC_NO_BEST_FIT_CHARS,
+                                                  wide.c_str(), (int) wide.size(),
+                                                  nullptr, 0, nullptr, &usedDefault);
+        if (acpLen > 0 && ! usedDefault)
+        {
+            std::string out ((std::size_t) acpLen, '\0');
+            ::WideCharToMultiByte (CP_ACP, WC_NO_BEST_FIT_CHARS,
+                                   wide.c_str(), (int) wide.size(),
+                                   out.data(), acpLen, nullptr, nullptr);
+            return out;
+        }
+    }
+
+    // 3) UTF-8 兜底
+    return std::string (utf8Path);
+   #else
+    return std::string (utf8Path);
+   #endif
+}
+
 /**
  * @brief 在候选路径列表里挑一个存在的返回。用于同时兼容：
  *          1) 开发期 CMake 源目录下的 third_party/projectm/bin/*.dll；
@@ -191,11 +250,22 @@ Api::Api()
 
 Api::~Api()
 {
-    unloadLibrary();
+    // 静态单例析构可能运行于 DLL_PROCESS_DETACH (LdrpLoaderLock) 下：
+    // 仅重置函数指针，避免在 Loader Lock 或存活实例未退尽时调 FreeLibrary 死锁/崩溃。
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
+    glewInitialized = false;
+    resetSymbols();
 }
 
 void Api::unloadLibrary()
 {
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
+    if (activeHandles_.load (std::memory_order_acquire) > 0
+        || instanceSlots_.load (std::memory_order_acquire) > 0)
+    {
+        glewInitialized = false;
+        return;
+    }
    #if defined (_WIN32)
     if (moduleHandle != nullptr)
     {
@@ -240,9 +310,15 @@ void Api::resetSymbols()
 
 void Api::reload()
 {
-    // 调用侧已确保无存活 handle。这里直接卸载、重新加载、重新解析。
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
+    // 若仍有其他插件实例或浮动 GLView 持有存活 handle/槽位，绝不卸载 projectM-4.dll / glew32.dll！
+    if (activeHandles_.load (std::memory_order_acquire) > 0
+        || instanceSlots_.load (std::memory_order_acquire) > 0)
+    {
+        glewInitialized = false;
+        return;
+    }
     unloadLibrary();
-    // unloadLibrary 已把 glewInitialized 置 false，下一次 initGlew() 会在新上下文重新初始化。
     loadLibrary();
     if (moduleHandle != nullptr)
         resolveSymbols();
@@ -250,7 +326,22 @@ void Api::reload()
 
 void Api::resetGlewInitialization() noexcept
 {
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
     glewInitialized = false;
+}
+
+bool Api::tryAcquireSingleInstanceSlot() noexcept
+{
+    const int prev = instanceSlots_.fetch_add (1, std::memory_order_acq_rel);
+    if (prev == 0)
+        return true;
+    instanceSlots_.fetch_sub (1, std::memory_order_acq_rel);
+    return false;
+}
+
+void Api::releaseSingleInstanceSlot() noexcept
+{
+    instanceSlots_.fetch_sub (1, std::memory_order_acq_rel);
 }
 
 // ============================================================
@@ -258,18 +349,29 @@ void Api::resetGlewInitialization() noexcept
 // ============================================================
 bool Api::initGlew()
 {
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
    #if defined (_WIN32)
     if (glewInitialized)
         return true;
 
-    // glew32.dll 与 projectM-4.dll 同目录，projectM 加载时已隐式拉起。
-    // 这里直接 GetModuleHandleW 拿一个不增引的句柄。若不在当前进程（理论上不应该，
-    // 因为 projectM-4.dll 已 LoadLibrary），回退到 LoadLibraryW 主动拉。
+    // glew32.dll 与 projectM-4.dll 同目录，LoadLibraryExW(LOAD_WITH_ALTERED_SEARCH_PATH) 时已隐式拉起。
+    // 这里直接 GetModuleHandleW 拿不增引句柄；若尚未在进程中，则按同目录绝对路径显式加载（绝不污染宿主 SetDllDirectoryW）。
     HMODULE glew = ::GetModuleHandleW (L"glew32.dll");
     if (glew == nullptr)
     {
-        // 已 SetDllDirectoryW 到 projectM-4.dll 目录，直接拉名字即可。
-        glew = ::LoadLibraryW (L"glew32.dll");
+        if (! loadedDllDirUtf8_.empty())
+        {
+            const auto glewFile = juce::File (juce::String::fromUTF8 (loadedDllDirUtf8_.c_str()))
+                                      .getChildFile ("glew32.dll");
+            if (glewFile.existsAsFile())
+            {
+                glew = ::LoadLibraryExW (glewFile.getFullPathName().toWideCharPointer(),
+                                         nullptr,
+                                         LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
+        }
+        if (glew == nullptr)
+            glew = ::LoadLibraryW (L"glew32.dll");
         glewModule = (void*) glew;
     }
     if (glew == nullptr)
@@ -308,6 +410,7 @@ bool Api::initGlew()
 
 void Api::loadLibrary()
 {
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
    #if defined (_WIN32)
     auto dll = locateProjectMDll();
 
@@ -321,13 +424,10 @@ void Api::loadLibrary()
         return;
     }
 
-    // 提前把 glew32.dll 所在目录加入 DLL 搜索路径 —— projectM-4.dll 加载时依赖它。
-    // SetDllDirectoryW 只影响进程后续的隐式加载搜索路径；对已加载的模块无影响。
-    auto dllDir = dll.getParentDirectory().getFullPathName();
-    ::SetDllDirectoryW (dllDir.toWideCharPointer());
+    loadedDllDirUtf8_ = std::string (dll.getParentDirectory().getFullPathName().toRawUTF8());
 
-    // LOAD_WITH_ALTERED_SEARCH_PATH 让 LoadLibrary 把 dll 所在目录当作搜索根，
-    // 从而能自动找到同目录里的 glew32.dll。
+    // LOAD_WITH_ALTERED_SEARCH_PATH 让 LoadLibraryExW 以绝对路径 dll 所在目录为搜索根，
+    // 自动解析同目录里的 glew32.dll，无需调用会污染整个宿主 DAW 进程的 SetDllDirectoryW。
     moduleHandle = (void*) ::LoadLibraryExW (dll.getFullPathName().toWideCharPointer(),
                                              nullptr,
                                              LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -456,19 +556,16 @@ namespace {
 
 projectm_handle Api::create() const
 {
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
     if (! available || fn_create == nullptr)
     {
         // ⬆ 关键防御：不能在 available==true 但 fn_create==nullptr 时盲目调用。
-        // 这个分支历史上真实到达过——因为 resolveRequired 在中途失败会把 available 置 false，
-        // 但中途失败之前已经解析成功的指针照样不为空；而后续失败又会继续赋 nullptr——
-        // 一旦有外部调用方先看到 available==true 就直接进入了这里，就会跳到 0x0。
         return nullptr;
     }
 
     projectm_handle h = nullptr;
    #if defined (_WIN32)
     DWORD sehCode = 0;
-    // reinterpret_cast 因两个别名类型完全一致（同签名的 C 函数指针）是无害的。
     const bool ok = callFnCreateWithSeh (reinterpret_cast<LocalFnCreate> (fn_create), h, sehCode);
     if (! ok)
         return nullptr;
@@ -476,12 +573,19 @@ projectm_handle Api::create() const
     h = fn_create();
    #endif
 
+    if (h != nullptr)
+        activeHandles_.fetch_add (1, std::memory_order_acq_rel);
     return h;
 }
 
 void Api::destroy (projectm_handle h) const
 {
-    if (available && h != nullptr) fn_destroy (h);
+    std::lock_guard<std::recursive_mutex> lock (apiMutex_);
+    if (available && h != nullptr && fn_destroy != nullptr)
+    {
+        fn_destroy (h);
+        activeHandles_.fetch_sub (1, std::memory_order_acq_rel);
+    }
 }
 
 void Api::setWindowSize (projectm_handle h, std::size_t w, std::size_t hgt) const

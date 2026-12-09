@@ -355,13 +355,14 @@ void DynamicsModule::layoutContent(juce::Rectangle<int> content)
 {
     areaMeters = areaDr = areaCrest = {};
 
+    if (content.isEmpty())
+        return;
+
     const bool hasM = items.barCount() > 0;
     const bool hasD = items.drCount() > 0;
     const bool hasH = items.hist;
     const int  n    = (hasM ? 1 : 0) + (hasD ? 1 : 0) + (hasH ? 1 : 0);
     if (n == 0) return;
-
-    constexpr int gap = 6;
 
     if (n == 1)
     {
@@ -369,39 +370,82 @@ void DynamicsModule::layoutContent(juce::Rectangle<int> content)
         return;
     }
 
-    // 每根柱 40px（四柱 = 旧版 160px），DR 区 180px
-    const int metersW = 40 * juce::jmax (1, items.barCount());
-    const int drW     = 180;
+    const int cw    = content.getWidth();
+    const int gap   = (cw >= n * 24) ? 6 : (cw >= n * 10 ? 2 : 0);
+    const int avail = juce::jmax (n, cw - gap * (n - 1));
+
+    // 每根柱 40px（四柱 = 旧版 160px），DR 区 180px，Crest 历史至少 120px
+    const int metersNominal = 40 * juce::jmax (1, items.barCount());
+    const int drNominal     = 180;
+    const int crestNominal  = 120;
 
     if (hasH)
     {
-        // 与旧 Dynamics 同一套：历史带吃剩余宽度，窗口过窄时兜底 120px 或 30%
-        const int leftW = (hasM ? metersW : 0) + (hasD ? drW : 0) + ((hasM && hasD) ? gap : 0);
-        const int minCrestW = 120;
-        int crestW = content.getWidth() - leftW - gap;
-        if (crestW < minCrestW)
-            crestW = juce::jmax (minCrestW, content.getWidth() * 3 / 10);
-
-        areaCrest = content.withX (content.getRight() - crestW).withWidth (crestW);
-
-        if (hasM && hasD)
+        const int leftNominal = (hasM ? metersNominal : 0) + (hasD ? drNominal : 0);
+        if (avail >= leftNominal + crestNominal)
         {
-            areaMeters = content.withWidth (metersW);
-            areaDr     = content.withTrimmedLeft (metersW + gap).withTrimmedRight (crestW + gap);
+            int x = content.getX();
+            if (hasM)
+            {
+                areaMeters = content.withX (x).withWidth (metersNominal);
+                x += metersNominal + gap;
+            }
+            if (hasD)
+            {
+                areaDr = content.withX (x).withWidth (drNominal);
+                x += drNominal + gap;
+            }
+            areaCrest = content.withX (x).withRight (content.getRight());
+            return;
         }
-        else
+
+        // 窄窗口防重叠压缩：按名义权重比例瓜分 avail，确保各子区严格单调不重叠且不越出 content 边界
+        const int totalWeight = juce::jmax (1, leftNominal + crestNominal);
+        int mW = hasM ? juce::jmax (1, (avail * metersNominal) / totalWeight) : 0;
+        int dW = hasD ? juce::jmax (1, (avail * drNominal)     / totalWeight) : 0;
+        if (mW + dW >= avail)
         {
-            auto left = content.withTrimmedRight (crestW + gap);
-            (hasM ? areaMeters : areaDr) = left;
+            if (hasM && hasD)
+            {
+                mW = juce::jmax (1, avail / 3);
+                dW = juce::jmax (1, avail / 3);
+            }
+            else if (hasM)
+            {
+                mW = juce::jmax (1, avail / 2);
+            }
+            else if (hasD)
+            {
+                dW = juce::jmax (1, avail / 2);
+            }
         }
+        const int cW = juce::jmax (1, avail - mW - dW);
+
+        int x = content.getX();
+        if (hasM)
+        {
+            const int w = juce::jmin (mW, juce::jmax (0, content.getRight() - x));
+            areaMeters = content.withX (x).withWidth (w);
+            x += w + gap;
+        }
+        if (hasD)
+        {
+            const int w = juce::jmin (dW, juce::jmax (0, content.getRight() - x));
+            areaDr = content.withX (x).withWidth (w);
+            x += w + gap;
+        }
+        const int clampedX = juce::jmin (content.getRight(), x);
+        const int remW     = juce::jmax (0, content.getRight() - clampedX);
+        areaCrest = content.withX (clampedX).withWidth (juce::jmax (remW, juce::jmin (cW, remW)));
         return;
     }
 
-    // 没有历史带：柱组与 DR 区按权重瓜分
-    const int total = content.getWidth() - gap;
-    const int mW = juce::jmax (30, total * metersW / (metersW + drW));
-    areaMeters = content.withWidth (mW);
-    areaDr     = content.withTrimmedLeft (mW + gap);
+    // 没有历史带：柱组与 DR 区按权重瓜分且不越界
+    const int mW  = juce::jlimit (1, juce::jmax (1, avail - 1),
+                                  avail * metersNominal / (metersNominal + drNominal));
+    areaMeters    = content.withWidth (mW);
+    const int drX = juce::jmin (content.getRight(), content.getX() + mW + gap);
+    areaDr        = content.withX (drX).withRight (content.getRight());
 }
 
 // ----------------------------------------------------------

@@ -336,10 +336,10 @@ namespace
         return list;
     }
 
-    juce::Component::SafePointer<juce::Component>& drawerListenerHost()
+    juce::Array<juce::Component::SafePointer<juce::Component>>& drawerListenerHosts()
     {
-        static juce::Component::SafePointer<juce::Component> host;
-        return host;
+        static juce::Array<juce::Component::SafePointer<juce::Component>> hosts;
+        return hosts;
     }
 
     bool& drawerListenerOnDesktop()
@@ -371,34 +371,108 @@ namespace
             juce::Desktop::getInstance().removeGlobalMouseListener (&drawerDismissListener());
             drawerListenerOnDesktop() = false;
         }
-        if (drawerListenerHost().getComponent() != nullptr)
+        auto& hosts = drawerListenerHosts();
+        for (int i = hosts.size(); --i >= 0;)
         {
-            drawerListenerHost()->removeMouseListener (&drawerDismissListener());
-            drawerListenerHost() = nullptr;
+            if (auto* h = hosts.getReference (i).getComponent())
+                h->removeMouseListener (&drawerDismissListener());
+        }
+        hosts.clear();
+    }
+
+    void syncDrawerDismissListeners()
+    {
+        bool needDesktop = false;
+        juce::Array<juce::Component*> neededTops;
+
+        auto& panels = openDrawerPanels();
+        for (int i = panels.size(); --i >= 0;)
+        {
+            auto* p = panels.getUnchecked (i);
+            if (p == nullptr || ! p->isControlPanelOpen())
+            {
+                panels.remove (i);
+                continue;
+            }
+            if (auto* top = p->getTopLevelComponent())
+                neededTops.addIfNotAlreadyThere (top);
+            // Check if any open drawer is a desktop floating window (top-level peer distinct from owner's top-level)
+            for (int k = 0; k < juce::Desktop::getInstance().getNumComponents(); ++k)
+            {
+                if (auto* dc = juce::Desktop::getInstance().getComponent (k))
+                    if (p->isComponentInControlDrawer (dc))
+                        needDesktop = true;
+            }
+        }
+
+        if (needDesktop && ! drawerListenerOnDesktop())
+        {
+            juce::Desktop::getInstance().addGlobalMouseListener (&drawerDismissListener());
+            drawerListenerOnDesktop() = true;
+        }
+        else if (! needDesktop && drawerListenerOnDesktop())
+        {
+            juce::Desktop::getInstance().removeGlobalMouseListener (&drawerDismissListener());
+            drawerListenerOnDesktop() = false;
+        }
+
+        auto& hosts = drawerListenerHosts();
+        for (int i = hosts.size(); --i >= 0;)
+        {
+            auto* comp = hosts.getReference (i).getComponent();
+            if (comp == nullptr || ! neededTops.contains (comp))
+            {
+                if (comp != nullptr)
+                    comp->removeMouseListener (&drawerDismissListener());
+                hosts.remove (i);
+            }
+        }
+
+        for (auto* top : neededTops)
+        {
+            bool already = false;
+            for (const auto& h : hosts)
+            {
+                if (h.getComponent() == top)
+                {
+                    already = true;
+                    break;
+                }
+            }
+            if (! already)
+            {
+                top->addMouseListener (&drawerDismissListener(), true);
+                hosts.add (juce::Component::SafePointer<juce::Component> (top));
+            }
         }
     }
 
     void attachDrawerDismissListener (juce::Component* owner, bool desktopFloating)
     {
-        if (desktopFloating)
+        if (desktopFloating && ! drawerListenerOnDesktop())
         {
-            if (drawerListenerOnDesktop())
-                return;
-            detachDrawerDismissListener();
             juce::Desktop::getInstance().addGlobalMouseListener (&drawerDismissListener());
             drawerListenerOnDesktop() = true;
-            return;
         }
 
-        auto* top = (owner != nullptr) ? owner->getTopLevelComponent() : nullptr;
-        if (top == nullptr)
-            return;
-        if (! drawerListenerOnDesktop() && drawerListenerHost().getComponent() == top)
-            return;
-
-        detachDrawerDismissListener();
-        top->addMouseListener (&drawerDismissListener(), true);
-        drawerListenerHost() = top;
+        if (auto* top = (owner != nullptr) ? owner->getTopLevelComponent() : nullptr)
+        {
+            auto& hosts = drawerListenerHosts();
+            bool already = false;
+            for (const auto& h : hosts)
+            {
+                if (h.getComponent() == top)
+                {
+                    already = true;
+                    break;
+                }
+            }
+            if (! already)
+            {
+                top->addMouseListener (&drawerDismissListener(), true);
+                hosts.add (juce::Component::SafePointer<juce::Component> (top));
+            }
+        }
     }
 }
 
@@ -663,6 +737,8 @@ ModulePanel::~ModulePanel()
     openDrawerPanels().removeAllInstancesOf (this);
     if (openDrawerPanels().isEmpty())
         detachDrawerDismissListener();
+    else
+        syncDrawerDismissListeners();
 }
 
 void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
@@ -1474,9 +1550,23 @@ void ModulePanel::setControlPanelOpen (bool open)
     if (controlPanelOpen_ == open)
         return;
 
-    // 打开前先收起别人的：同时只允许一个设置面板，点别的齿轮时旧的自动让位
+    // 打开前仅收起同一顶层编辑器实例内的其他设置面板（多 VST3 实例各自独立，互不干扰）
     if (open)
-        closeOpenControlDrawers (nullptr, {});
+    {
+        auto* myTop    = getTopLevelComponent();
+        auto* myParent = getParentComponent();
+        const juce::Array<ModulePanel*> snapshot (openDrawerPanels());
+        for (auto* p : snapshot)
+        {
+            if (p == nullptr || p == this || ! p->isControlPanelOpen())
+                continue;
+            const bool sameEditor = (myTop != nullptr)
+                                        ? (p->getTopLevelComponent() == myTop)
+                                        : (myParent != nullptr && p->getParentComponent() == myParent);
+            if (sameEditor)
+                p->setControlPanelOpen (false);
+        }
+    }
 
     controlPanelOpen_ = open;
 
@@ -1513,6 +1603,8 @@ void ModulePanel::setControlPanelOpen (bool open)
         openDrawerPanels().removeAllInstancesOf (this);
         if (openDrawerPanels().isEmpty())
             detachDrawerDismissListener();
+        else
+            syncDrawerDismissListeners();
     }
 
     if (usesCustomFramelessChrome())
@@ -1521,12 +1613,14 @@ void ModulePanel::setControlPanelOpen (bool open)
         repaint (getTitleBarBounds());
 }
 
-// 点空白处自动收起：由顶层 / 桌面全局 MouseListener 调用
+// 点空白处自动收起：由顶层 / 桌面全局 MouseListener 调用（严格限定在触发点击的顶层编辑器实例内）
 void ModulePanel::closeOpenControlDrawers (const juce::Component* source,
                                            juce::Point<int>       posInSource)
 {
     if (openDrawerPanels().isEmpty())
         return;
+
+    const juce::Component* srcTop = (source != nullptr) ? source->getTopLevelComponent() : nullptr;
 
     // 点在某个模块的齿轮按钮上 → 由该模块自己切换开合，这里不插手
     if (source != nullptr)
@@ -1546,6 +1640,24 @@ void ModulePanel::closeOpenControlDrawers (const juce::Component* source,
     {
         if (p == nullptr || ! p->isControlPanelOpen())
             continue;
+
+        // 多实例隔离：仅收起属于同一个顶层编辑器窗口的抽屉
+        if (source != nullptr)
+        {
+            const auto* panelTop = p->getTopLevelComponent();
+            const bool isDesktopDrawer = (p->controlDrawer_ != nullptr && p->controlDrawer_->isDesktopFloating());
+            if (! isDesktopDrawer)
+            {
+                if (panelTop != srcTop)
+                    continue;
+            }
+            else
+            {
+                const auto* drawerTop = p->controlDrawer_->getTopLevelComponent();
+                if (srcTop != panelTop && srcTop != drawerTop)
+                    continue;
+            }
+        }
 
         // 点在这个设置面板内部（含其滑块 / 按钮 / 标题条）→ 保留
         if (source != nullptr && p->isComponentInControlDrawer (source))

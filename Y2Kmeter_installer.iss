@@ -9,7 +9,7 @@
 ;   用 #ifndef 保护，保证直接编译本脚本时行为与以前完全一致。
 ; -----------------------------------------------------------------------
 #ifndef MyAppVersion
-#define MyAppVersion   "3.6.2"
+#define MyAppVersion   "3.6.5"
 #endif
 
 ; 打包产物来源目录：默认使用用户自己编译的 VS 工程输出（而非 AI 编译的 build\msvc）
@@ -93,13 +93,14 @@ Name: "vst3";       Description: "VST3 Plugin";                   Types: full cu
 Type: files; Name: "{app}\{#MyAppExeName}"; Components: standalone
 ; Standalone：删除旧 VirtuPet 动画资源目录（若存在，v2.3.1 及之前为散装文件安装）
 Type: filesandordirs; Name: "{app}\assets\VirtuPet"; Components: standalone
-; Standalone：删除旧 VirtuPet 压缩包（升级清理）
-Type: files; Name: "{app}\assets\virtupet_assets.zip"; Components: standalone
 ; Standalone：删除旧 Winamp 内置演示音频目录（升级清理）
 Type: filesandordirs; Name: "{app}\assets\winamp_demo"; Components: standalone
-; Standalone：删除旧 Milkdrop 运行时（projectM DLL + glew32 + 预设/纹理目录/压缩包，确保升级时全量覆盖）
+; Standalone：删除旧 Milkdrop 运行时与随包 MSVC CRT（确保升级时全量覆盖）
 Type: files; Name: "{app}\projectM-4.dll"; Components: standalone
 Type: files; Name: "{app}\glew32.dll"; Components: standalone
+Type: files; Name: "{app}\msvcp140.dll"; Components: standalone
+Type: files; Name: "{app}\vcruntime140.dll"; Components: standalone
+Type: files; Name: "{app}\vcruntime140_1.dll"; Components: standalone
 Type: filesandordirs; Name: "{app}\assets\milkdrop_presets"; Components: standalone
 Type: filesandordirs; Name: "{app}\assets\milkdrop_textures"; Components: standalone
 Type: files; Name: "{app}\assets\milkdrop_presets.zip"; Components: standalone
@@ -107,11 +108,14 @@ Type: files; Name: "{app}\assets\milkdrop_presets.zip"; Components: standalone
 Type: files; Name: "{app}\toy_perf_log.txt"; Components: standalone
 Type: files; Name: "{app}\Y2Kmeter_debug.log"; Components: standalone
 ; AppData 共享目录：删除旧版散装文件（若存在，v2.3.1 及之前为直接安装），升级时统一改为 ZIP 解压
-;   不绑定组件，确保 Standalone 或 VST3 单独/同时升级时都能清理旧预设
+;   不绑定单一组件，确保 Standalone 或 VST3 单独/同时升级时都能清理并更新共享资源
 Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\milkdrop_textures"
 Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\milkdrop_presets"
+Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\VirtuPet"
 Type: files; Name: "{userappdata}\Y2Kmeter\milkdrop_textures.zip"
 Type: files; Name: "{userappdata}\Y2Kmeter\milkdrop_presets.zip"
+Type: files; Name: "{userappdata}\Y2Kmeter\virtupet_assets.zip"; Components: vst3 standalone
+Type: files; Name: "{app}\assets\virtupet_assets.zip"; Components: vst3 standalone
 ; VST3：删除旧 bundle 目录（若存在），用户选择的目录由 [Code] 段 GetVst3Dir 决定
 Type: filesandordirs; Name: "{code:GetVst3Dir}\{#MyPluginBundle}"; Components: vst3
 ; VST3：删除旧 milkdrop-only bundle 目录（升级时强制覆盖）
@@ -119,6 +123,17 @@ Type: filesandordirs; Name: "{code:GetVst3Dir}\{#MyPluginBundleMilkdrop}"; Compo
 ; VST3：删除系统默认 VST3 路径下的旧版 Milkdrop 预设/纹理（迁移至 AppData 集中存储后不再随 VST3 bundle 分发）
 Type: filesandordirs; Name: "{commoncf}\VST3\iisaacbeats.cn\{#MyPluginBundle}\Contents\x86_64-win\milkdrop_presets"; Components: vst3
 Type: filesandordirs; Name: "{commoncf}\VST3\iisaacbeats.cn\{#MyPluginBundle}\Contents\x86_64-win\milkdrop_textures"; Components: vst3
+
+; -----------------------------------------------------------------------
+; 卸载清理：移除 ssPostInstall 运行期解压生成的目录，避免残留 ~160+ MB 孤立文件
+; -----------------------------------------------------------------------
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\assets\VirtuPet"
+Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\milkdrop_presets"
+Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\milkdrop_textures"
+Type: filesandordirs; Name: "{userappdata}\Y2Kmeter\VirtuPet"
+Type: dirifempty;     Name: "{app}\assets"
+Type: dirifempty;     Name: "{userappdata}\Y2Kmeter"
 
 ; -----------------------------------------------------------------------
 ; 文件：按组件分别复制
@@ -130,21 +145,13 @@ Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\{#MyAppExeName}
     Flags: ignoreversion; \
     Components: standalone
 
-; Standalone VirtuPet 动画资源（打包为 ZIP 以加速安装，2652 个 PNG 文件合并为 1 个）
-;   · ZIP 预置于 assets/virtupet_assets.zip，更新动画资源后需重新手动打包
-;   · 内部路径保留 VirtuPet/ 前缀，安装后由 [Code] CurStepChanged(ssPostInstall) 解压到 {app}\assets\
-Source: "assets\virtupet_assets.zip"; \
-    DestDir: "{app}\assets"; \
-    Flags: ignoreversion; \
-    Components: standalone
-
 ; Standalone Winamp 内置默认演示音频（首次打开 Winamp 预置播放列表第 1 首）
 Source: "assets\winamp_demo\Toshiki Kadomatsu - Weekend Fly To The Sun.mp3"; \
     DestDir: "{app}\assets\winamp_demo"; \
     Flags: ignoreversion; \
     Components: standalone
 
-; Standalone Milkdrop 运行时 DLL（projectM 渲染库 + OpenGL 扩展加载器）
+; Standalone Milkdrop 运行时 DLL（projectM 渲染库 + OpenGL 扩展加载器 + App-Local VC++ CRT）
 Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\projectM-4.dll"; \
     DestDir: "{app}"; \
     Flags: ignoreversion; \
@@ -153,6 +160,26 @@ Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\glew32.dll"; \
     DestDir: "{app}"; \
     Flags: ignoreversion; \
     Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\msvcp140.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+Source: "{#MyBuildDir}\Y2Kmeter_artefacts\{#MyConfig}\Standalone\vcruntime140_1.dll"; \
+    DestDir: "{app}"; \
+    Flags: ignoreversion; \
+    Components: standalone
+
+; VirtuPet 动画资源（打包为 ZIP 以加速安装，2652 个 PNG 文件合并为 1 个，内部路径保留 VirtuPet/ 前缀）
+;   · 同时服务 Standalone 与 VST3（宿主 CWD 非安装目录时从 %APPDATA%\Y2Kmeter\VirtuPet 读取）
+;   · 安装后由 [Code] CurStepChanged(ssPostInstall) 解压到 {userappdata}\Y2Kmeter（及勾选 standalone 时的 {app}\assets）
+Source: "assets\virtupet_assets.zip"; \
+    DestDir: "{userappdata}\Y2Kmeter"; \
+    Flags: ignoreversion; \
+    Components: vst3 standalone
 
 ; Milkdrop 预设（打包为单一 ZIP 以加速安装）
 ;   · ZIP 预置于 assets/milkdrop_presets.zip，更新预设后需重新手动打包
@@ -384,7 +411,7 @@ end;
 // ============================================================
 function ExtractZip(const ZipPath, DestPath: String): Boolean;
 var
-  Cmd, TarExe: String;
+  Cmd, TarExe, EscZipPath, EscDestPath: String;
   ResultCode: Integer;
 begin
   Result := False;
@@ -426,8 +453,12 @@ begin
   else
     Log('tar.exe not found, falling back to PowerShell');
 
-  // 策略 2：PowerShell Expand-Archive（兼容旧版 Windows / 非标环境）
-  Cmd := '-NoProfile -Command "Expand-Archive -LiteralPath ''' + ZipPath + ''' -DestinationPath ''' + DestPath + ''' -Force"';
+  // 策略 2：PowerShell Expand-Archive（兼容旧版 Windows / 非标环境，转义路径中的单引号防注入断裂）
+  EscZipPath  := ZipPath;
+  EscDestPath := DestPath;
+  StringChangeEx(EscZipPath,  '''', '''''', True);
+  StringChangeEx(EscDestPath, '''', '''''', True);
+  Cmd := '-NoProfile -Command "Expand-Archive -LiteralPath ''' + EscZipPath + ''' -DestinationPath ''' + EscDestPath + ''' -Force"';
   if Exec('powershell.exe', Cmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     if ResultCode = 0 then
@@ -457,7 +488,7 @@ end;
 // ============================================================
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  ZipPath, DestPath: String;
+  ZipPath, DestPath, AppVirtuPetZip: String;
 begin
   if CurStep = ssInstall then
   begin
@@ -487,12 +518,20 @@ begin
     DestPath := ExpandConstant('{userappdata}') + '\Y2Kmeter\milkdrop_textures';
     ExtractZip(ZipPath, DestPath);
 
-    // ---------- Standalone 专属资源 ----------
-    if WizardIsComponentSelected('standalone') then
+    // 3) VirtuPet 动画资源（内部含 VirtuPet/ 前缀）：
+    //    始终解压到 %APPDATA%\Y2Kmeter\VirtuPet 供 VST3/Standalone 共享；
+    //    若同时勾选了 standalone，先复制一份解压到 {app}\assets\VirtuPet 保持本地目录结构一致。
+    ZipPath := ExpandConstant('{userappdata}') + '\Y2Kmeter\virtupet_assets.zip';
+    if WizardIsComponentSelected('standalone') and FileExists(ZipPath) then
     begin
-      // VirtuPet 动画资源
-      ZipPath  := ExpandConstant('{app}') + '\assets\virtupet_assets.zip';
-      DestPath := ExpandConstant('{app}') + '\assets';
+      ForceDirectories(ExpandConstant('{app}\assets'));
+      AppVirtuPetZip := ExpandConstant('{app}\assets\virtupet_assets.zip');
+      if FileCopy(ZipPath, AppVirtuPetZip, False) then
+        ExtractZip(AppVirtuPetZip, ExpandConstant('{app}\assets'));
+    end;
+    if WizardIsComponentSelected('vst3') or WizardIsComponentSelected('standalone') then
+    begin
+      DestPath := ExpandConstant('{userappdata}') + '\Y2Kmeter';
       ExtractZip(ZipPath, DestPath);
     end;
   end;

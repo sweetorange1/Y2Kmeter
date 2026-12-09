@@ -136,7 +136,7 @@ void VuMeterModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     if (! frame.has (AnalyserHub::Kind::Oscilloscope)) return;
 
-    const int bufLen = (int) frame.oscL.size();
+    const int bufLen = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
     if (bufLen <= 0) return;
 
     const double sr = (hub.getSampleRate() > 0.0) ? hub.getSampleRate() : 48000.0;
@@ -148,8 +148,10 @@ void VuMeterModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     double sumSqR = 0.0;
     for (int i = startIdx; i < bufLen; ++i)
     {
-        const float sL = frame.oscL[(size_t) i];
-        const float sR = frame.oscR[(size_t) i];
+        const float rawL = frame.oscL[(size_t) i];
+        const float rawR = frame.oscR[(size_t) i];
+        const float sL = std::isfinite (rawL) ? rawL : 0.0f;
+        const float sR = std::isfinite (rawR) ? rawR : 0.0f;
         sumSqL += (double) sL * (double) sL;
         sumSqR += (double) sR * (double) sR;
     }
@@ -192,7 +194,7 @@ void VuMeterModule::timerCallback()
     {
         if (frame->has (AnalyserHub::Kind::Oscilloscope))
         {
-            const int bufLen = (int) frame->oscL.size();
+            const int bufLen = (int) juce::jmin (frame->oscL.size(), frame->oscR.size());
             if (bufLen > 0)
             {
                 const double sr = (hub.getSampleRate() > 0.0) ? hub.getSampleRate() : 48000.0;
@@ -204,8 +206,10 @@ void VuMeterModule::timerCallback()
                 double sumSqR = 0.0;
                 for (int i = startIdx; i < bufLen; ++i)
                 {
-                    const float sL = frame->oscL[(size_t) i];
-                    const float sR = frame->oscR[(size_t) i];
+                    const float rawL = frame->oscL[(size_t) i];
+                    const float rawR = frame->oscR[(size_t) i];
+                    const float sL = std::isfinite (rawL) ? rawL : 0.0f;
+                    const float sR = std::isfinite (rawR) ? rawR : 0.0f;
                     sumSqL += (double) sL * (double) sL;
                     sumSqR += (double) sR * (double) sR;
                 }

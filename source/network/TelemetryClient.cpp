@@ -113,8 +113,25 @@ void TelemetryClient::LoadFromRegistry() {
     SetEnabled(false);
   }
 #else
-  // 非 Windows 平台暂不支持注册表授权，默认禁用
-  SetEnabled(false);
+  // macOS / 非 Windows 平台：从 Y2Kmeter.uiPrefs.xml 读取偏好（未显式关闭时默认 true，
+  // 与 Windows 安装包默认写入 TelemetryEnabled=1 的 opt-out 行为一致，确保 macOS 更新检查与遥测正常工作）。
+  auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+ #if JUCE_MAC
+  dir = dir.getChildFile("Application Support");
+ #endif
+  const auto prefsFile = dir.getChildFile("Y2Kmeter.uiPrefs.xml");
+  bool enabledPref = true;
+  if (prefsFile.existsAsFile()) {
+    if (auto xml = juce::parseXML(prefsFile)) {
+      if (xml->hasTagName("Y2KUiPrefs")) {
+        if (xml->hasAttribute("telemetryEnabled"))
+          enabledPref = xml->getBoolAttribute("telemetryEnabled", true);
+        else if (xml->hasAttribute("TelemetryEnabled"))
+          enabledPref = xml->getBoolAttribute("TelemetryEnabled", true);
+      }
+    }
+  }
+  SetEnabled(enabledPref);
 #endif
 }
 
@@ -260,34 +277,33 @@ void TelemetryClient::SendSerializedPost(
     return;
 
   const auto postUrl = url.withPOSTData(body);
+  auto webStream = std::make_unique<juce::WebInputStream>(postUrl, true);
+  webStream->withConnectionTimeout(5000)
+            .withExtraHeaders(
+                "Content-Type: application/json\r\n"
+                "Accept: application/json\r\n")
+            .withCustomRequestCommand("POST");
 
-  auto opts = juce::URL::InputStreamOptions(
-                juce::URL::ParameterHandling::inPostData)
-                .withConnectionTimeoutMs(5000)
-                .withExtraHeaders(
-                    "Content-Type: application/json\r\n"
-                    "Accept: application/json\r\n")
-                .withHttpRequestCmd("POST");
-
-  auto stream = postUrl.createInputStream(opts);
-  auto* webStream = dynamic_cast<juce::WebInputStream*>(stream.get());
-  if (webStream != nullptr) {
+  {
     std::lock_guard<std::mutex> lock(state->mutex);
-    if (state->stop.load(std::memory_order_acquire)) {
-      webStream->cancel();
+    if (state->stop.load(std::memory_order_acquire))
       return;
+    state->activeStream = webStream.get();
+  }
+
+  struct ActiveStreamGuard {
+    const std::shared_ptr<WorkerState>& st;
+    juce::WebInputStream* raw;
+    ~ActiveStreamGuard() {
+      std::lock_guard<std::mutex> lock(st->mutex);
+      if (st->activeStream == raw)
+        st->activeStream = nullptr;
     }
-    state->activeStream = webStream;
-  }
+  } streamGuard{state, webStream.get()};
 
-  if (stream != nullptr && !state->stop.load(std::memory_order_acquire)) {
-    stream->readEntireStreamAsString();
-  }
-
-  if (webStream != nullptr) {
-    std::lock_guard<std::mutex> lock(state->mutex);
-    if (state->activeStream == webStream)
-      state->activeStream = nullptr;
+  if (webStream->connect(nullptr) && !webStream->isError()
+      && !state->stop.load(std::memory_order_acquire)) {
+    webStream->readEntireStreamAsString();
   }
 }
 

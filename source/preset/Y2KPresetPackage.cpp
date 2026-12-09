@@ -3,6 +3,8 @@
 //   Implementation of Y2K Meter's portable, sanitized preset package layer.
 // ============================================================================
 #include "source/preset/Y2KPresetPackage.h"
+#include "source/i18n/Localisation.h"
+#include "source/ui/PinkXPStyle.h"
 #include "source/ui/WinWicImageLoader.h"
 
 #include "source/ui/modules/MilkdropEffect.h"
@@ -66,14 +68,26 @@ namespace
         return false;
     }
 
-    bool looksLikeAbsoluteLocalPath (const juce::String& value)
+    bool looksLikeAbsoluteLocalPath (const juce::String& rawValue)
     {
+        const auto value = rawValue.trim();
         if (value.length() >= 3 && juce::CharacterFunctions::isLetter (value[0])
             && value[1] == ':' && (value[2] == '\\' || value[2] == '/'))
             return true;
-        if (value.startsWith ("\\\\") || value.startsWith ("/Users/")
-            || value.startsWith ("/home/") || value.startsWith ("C:/")
-            || value.startsWith ("C:\\"))
+        if (value.startsWith ("\\\\")
+            || value.startsWith ("~/")
+            || value.startsWith ("~\\")
+            || value.startsWithIgnoreCase ("file://")
+            || value.startsWithIgnoreCase ("/Users/")
+            || value.startsWithIgnoreCase ("/home/")
+            || value.startsWithIgnoreCase ("/Volumes/")
+            || value.startsWithIgnoreCase ("/Applications/")
+            || value.startsWithIgnoreCase ("/Library/")
+            || value.startsWithIgnoreCase ("/private/")
+            || value.startsWithIgnoreCase ("/tmp/")
+            || value.startsWithIgnoreCase ("/var/")
+            || value.startsWithIgnoreCase ("/opt/")
+            || value.startsWithIgnoreCase ("/etc/"))
             return true;
         return false;
     }
@@ -1520,7 +1534,7 @@ bool parsePayloadXml (const juce::String& xmlText,
         pkg.theme.themeId            = juce::jlimit (0, 64, themeEl->getIntAttribute ("themeId", 0));
         pkg.theme.themeName          = themeEl->getStringAttribute ("themeName", "Workshop Theme").substring (0, 64);
         pkg.theme.shareCode          = codeValid ? code : juce::String (y2kpal::ThemeSpec{}.shareCode());
-        pkg.theme.skinId             = juce::jlimit (0, 5, themeEl->getIntAttribute ("skinId", 0));
+        pkg.theme.skinId             = static_cast<int> (PinkXP::skinFromInt (themeEl->getIntAttribute ("skinId", 0)));
         pkg.theme.includeSkin        = themeEl->getBoolAttribute ("includeSkin", pkg.kind == PresetKind::fullSetup);
         pkg.theme.transparentOpacity = juce::jlimit (0.15f, 1.0f,
                                                      (float) themeEl->getDoubleAttribute ("transparentOpacity", 1.0));
@@ -1804,7 +1818,7 @@ PackageSummary inspectPackageDirectory (const juce::File& dir)
             summary.chromeHidden      = (bool) obj->getProperty ("chromeHidden");
             summary.paletteCode       = obj->getProperty ("paletteCode").toString();
             summary.themeName         = obj->getProperty ("themeName").toString();
-            summary.skinId            = (int) obj->getProperty ("skinId");
+            summary.skinId            = static_cast<int> (PinkXP::skinFromInt ((int) obj->getProperty ("skinId")));
 
             if (auto* arr = obj->getProperty ("moduleTypes").getArray())
                 for (const auto& v : *arr)
@@ -1905,8 +1919,9 @@ juce::Image renderPalettePreviewCard (const y2kpal::ThemeSpec& spec,
     const auto displayTitle = title.trim().isNotEmpty() ? title.trim() : juce::String ("Y2K PALETTE");
     g.drawText (displayTitle, titleBar.reduced (12, 0), juce::Justification::centredLeft, true);
 
-    g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    g.drawText ("PALETTE PRESET", titleBar.reduced (12, 0), juce::Justification::centredRight, false);
+    const auto presetBadge = y2k::tr ("PALETTE PRESET");
+    g.setFont (PinkXP::SymbolGlyphs::getFont (presetBadge, 12.0f, juce::Font::bold));
+    g.drawText (presetBadge, titleBar.reduced (12, 0), juce::Justification::centredRight, false);
 
     inner.removeFromTop (10);
     auto body = inner.reduced (12, 4);

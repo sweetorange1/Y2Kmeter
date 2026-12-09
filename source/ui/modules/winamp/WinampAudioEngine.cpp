@@ -1201,9 +1201,19 @@ public:
 
         inline float process (float x) noexcept
         {
-            const float y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
+            if (! std::isfinite (x))
+                x = 0.0f;
+            const float y   = b0 * x + z1;
+            const float nz1 = b1 * x - a1 * y + z2;
+            const float nz2 = b2 * x - a2 * y;
+            if (! std::isfinite (y) || ! std::isfinite (nz1) || ! std::isfinite (nz2))
+            {
+                z1 = 0.0f;
+                z2 = 0.0f;
+                return 0.0f;
+            }
+            z1 = nz1;
+            z2 = nz2;
             return y;
         }
     };
@@ -1231,6 +1241,8 @@ public:
 
     void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override
     {
+        juce::ScopedNoDenormals noDenormals;
+
         inputSource_.getNextAudioBlock (info);
 
         if (info.buffer == nullptr || info.numSamples <= 0)
@@ -1243,6 +1255,23 @@ public:
 
         float* chL = info.buffer->getWritePointer (0, info.startSample);
         float* chR = (numCh >= 2) ? info.buffer->getWritePointer (1, info.startSample) : nullptr;
+
+        for (int i = 0; i < n; ++i)
+        {
+            if (! std::isfinite (chL[i]))
+                chL[i] = 0.0f;
+        }
+        if (chR != nullptr)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (! std::isfinite (chR[i]))
+                    chR[i] = 0.0f;
+            }
+        }
+
+        if (! std::isfinite (smoothedGainL_)) smoothedGainL_ = 0.0f;
+        if (! std::isfinite (smoothedGainR_)) smoothedGainR_ = 0.0f;
 
         updateFilterCoefficientsIfNeeded();
 
@@ -1291,6 +1320,8 @@ public:
 
             float sL = chL[i] * smoothedGainL_;
             float sR = (chR != nullptr ? chR[i] : chL[i]) * smoothedGainR_;
+            if (! std::isfinite (sL)) sL = 0.0f;
+            if (! std::isfinite (sR)) sR = 0.0f;
 
             // Soft knee ceiling prevents harsh digital clipping when cranking EQ + preamp
             if (std::abs (sL) > 0.98f) sL = std::tanh (sL);

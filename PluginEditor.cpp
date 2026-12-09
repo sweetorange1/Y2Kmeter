@@ -1840,6 +1840,11 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::syncBackdropTransparenc
         const bool wasOnTop       = isAlwaysOnTop();
         removeFromDesktop();
         addToDesktop (getDesktopWindowStyleFlags());
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
         setBounds (savedWinBounds);
         if (wasVisible)
             setVisible (true);
@@ -3364,8 +3369,8 @@ public:
         const juce::Font urlFont     = PinkXP::getFont (10.0f, juce::Font::plain);
         const int nameW    = nameFont.getStringWidth (y2k::tr ("Y2Kmeter"));
         // 与 paint() 保持一致：诊断构建的版本号后面还有 " debug"（否则命中矩形偏窄）
-        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.2 debug"
-                                                                               : "v3.6.2"));
+        const int versionW = versionFont.getStringWidth (y2k::tr (y2kIsDiagnosticBuild() ? "v3.6.5 debug"
+                                                                               : "v3.6.5"));
         const int urlW     = urlFont.getStringWidth (y2k::tr ("iisaacbeats.cn"));
         constexpr int gap1 = 6;
         constexpr int gap2 = 10;
@@ -3412,7 +3417,7 @@ public:
         // ------- 1) 顶部抬头文字：软件名 + 版本号 + 官网（低对比度，贴在底图上）-------
         //   诊断构建额外追加 " debug"（与标题栏 drawTitleBar 保持一致）。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.2";
+        const juce::String versionBase = "v3.6.5";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -3975,6 +3980,14 @@ private:
 // 中部放置 ModuleWorkspace，所有分析模块都作为子模块存在
 // ==========================================================
 
+namespace
+{
+    // Process-wide live editor counter: guards shared PinkXP / LookAndFeel / DirectWrite
+    // static caches so closing a secondary instance (Editor B) never wipes live fonts,
+    // desktop textures, or ChromaHoverTracker while Editor A is still open (L0-02D / L4-07).
+    std::atomic<int> gActivePluginEditors { 0 };
+}
+
 juce::Font Y2KmeterAudioProcessorEditor::getCustomFont(float height, int styleFlags)
 {
     return PinkXP::getFont(height, styleFlags);
@@ -3989,6 +4002,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
       // Standalone 以外的一切情况我们都视为"插件宿主模式"。
       isPluginHost (p.wrapperType != juce::AudioProcessor::wrapperType_Standalone)
 {
+    gActivePluginEditors.fetch_add (1, std::memory_order_acq_rel);
     Y2K_LOG ("[boot] PluginEditor ctor begin");
 
     // 0) 运行时诊断日志（现场排查用）：插件形态下也必须尽早初始化，
@@ -4283,7 +4297,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     }
     workspace->onCaptureHostWindowState = [this]()
     {
-        return captureHostWindowState();
+        return captureHostWindowState (/*includeFloatingAndModes=*/true);
     };
     workspace->onRestoreHostWindowState = [this](const juce::ValueTree& state)
     {
@@ -5560,51 +5574,34 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     // Editor 销毁后关闭分析，避免后台继续进行无意义计算
     processor.setAnalysisActive(false);
 
-    // 2) 解绑 LookAndFeel（本组件 + 自身）
-    setLookAndFeel(nullptr);
-
-    // 3) 关键：清空全局 Typeface 缓存，防止插件 DLL 卸载时
-    //    BinaryData 内存已被释放而全局 gTypeface 仍持有悬垂引用导致宿主卡死
-    PinkXP::initCustomTypeface(nullptr);
+    // 2) 解绑本实例的 LookAndFeel 与 Typeface 引用
+    setLookAndFeel (nullptr);
     customTypeface = nullptr;
-    // 同理释放按界面语言加载的字体缓存（Silkscreen / 中文像素字体等）
-    PinkXP::releaseTypefaceCache();
-    // 绿幕悬停轮询定时器（进程级静态对象）：不能拖到 DLL 卸载期再析构
-    PinkXP::releaseChromaHoverTracker();
 
-    // 3.1) 关键：清空 PinkXPStyle 的桌面纹理缓存（getSharedDesktopTexture）。
-    //
-    //   【此行是 2026-05 Windows VST3 FL Studio 删除插件卡死修复的核心】
-    //
-    //   根因：该缓存以 TU 内部 static vector 持有若干 juce::Image，Windows 上
-    //   实际类型是 Direct2DPixelData，内部通过 SharedResourcePointer<DirectX>
-    //   持有 ID3D11Device / DxgiAdapters 全局单例。若不在这里主动清理：
-    //     · DLL 卸载时 CRT 走 execute_onexit_table 析构这些 Image；
-    //     · Direct2DPixelData 析构 → DirectX 引用计数归零 → ID3D11Device 释放；
-    //     · AMD 驱动 atidxx64.dll::CDevice::DestroyDriverInstance 内部需要
-    //       等待 GPU worker thread 退出（GetExitCodeThread / SleepEx）；
-    //     · 但此时 CRT 持有 atexit lock，loader lock 也在 FreeLibrary 链路里
-    //       被持有，驱动 worker 线程无法完成 DLL 引用链处理 → 主线程永久等待。
-    //   修复：在 Editor 析构时（此时 loader lock 未持有、audio 回调已停），
-    //   主动把这些 Image 释放干净，让 DirectX 单例在此刻就自然析构，DLL 卸载
-    //   时 atexit 链里就没有"等 GPU 驱动 worker 线程"这种重活。
-    PinkXP::invalidateDesktopTextureCache();
+    // 3) 仅当最后一个存活的 Editor 实例销毁时，才释放进程级共享的 PinkXP 字体缓存、
+    //    绿幕悬停轮询器、桌面纹理缓存与全局 LookAndFeel / JUCE Typeface 缓存（L0-02D / L4-07）：
+    //    · 多实例（如同一 DAW 内开两个 Y2Kmeter 窗口，其一处于透明背景/自定义主题）关闭 Editor B 时，
+    //      绝不能清空仍在运行的 Editor A 依赖的全局字体、桌面纹理或 ChromaHoverTracker；
+    //    · 最后一个 Editor 关闭时仍全量主动释放（此时 loader lock 未持有、audio 回调已停），
+    //      杜绝 Windows VST3 DLL 卸载期在 atexit / loader lock 内析构 Direct2D / DirectWrite /
+    //      D3D11 全局资源导致宿主死锁。
+    const int prevEditors = gActivePluginEditors.fetch_sub (1, std::memory_order_acq_rel);
+    if (prevEditors <= 1)
+    {
+        if (prevEditors < 1)
+            gActivePluginEditors.store (0, std::memory_order_release);
 
-    // 3.2) 关键：解除 LookAndFeel 对 Typeface 的引用。
-    //   PinkXPLookAndFeel 是 TU 级 static 实例（生命周期与 DLL 相同），通过
-    //   setDefaultSansSerifTypeface 持有 Typeface::Ptr。Windows 上
-    //   DirectWriteTypeface 内部持有 SharedResourcePointer<Direct2DFactories>，
-    //   不提前解引用的话，同样会在 atexit 阶段触发 DirectWrite / Direct2D
-    //   全局资源的 DLL 卸载链析构。
-    getPinkXPLookAndFeel().setDefaultSansSerifTypeface (nullptr);
-    juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (nullptr);
+        PinkXP::initCustomTypeface (nullptr);
+        PinkXP::releaseTypefaceCache();
+        PinkXP::releaseChromaHoverTracker();
+        PinkXP::invalidateDesktopTextureCache();
 
-    // 4) 清空 ImageCache（保险；我们自己不用它，但有些 JUCE 默认路径可能写入）
-    juce::ImageCache::releaseUnusedImages();
+        getPinkXPLookAndFeel().setDefaultSansSerifTypeface (nullptr);
+        juce::LookAndFeel::getDefaultLookAndFeel().setDefaultSansSerifTypeface (nullptr);
 
-    // 4.1) 清空 JUCE 内置 Typeface 缓存（juce::Font 查字型时内部 LRU；
-    //   也可能持有 DirectWriteTypeface 实例 → 同样的 atexit 风险）。
-    juce::Typeface::clearTypefaceCache();
+        juce::ImageCache::releaseUnusedImages();
+        juce::Typeface::clearTypefaceCache();
+    }
 
     // 5) 实例成员 customTypeface / logoImage 会在随后自动析构，
     //    此时已没有任何 LookAndFeel / Font / Image 引用 BinaryData，安全
@@ -7142,7 +7139,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //   诊断构建（RelWithDebInfo / 显式开启诊断日志）在版本号右侧追加 " debug"，
         //   让用户和客服一眼确认装的是"能出日志"的诊断包。
         const juce::String nameText    = "Y2Kmeter";
-        const juce::String versionBase = "v3.6.2";
+        const juce::String versionBase = "v3.6.5";
         const juce::String versionTag  = y2kIsDiagnosticBuild() ? " debug" : juce::String();
         const juce::String versionText = versionBase + versionTag;
         const juce::String urlText     = "iisaacbeats.cn";
@@ -7507,7 +7504,7 @@ void Y2KmeterAudioProcessorEditor::syncTopLevelUndoKeyListener()
         newHost->addKeyListener (&topLevelUndoKeyListener_);
 }
 
-juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState()
+juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState (bool includeFloatingAndModes)
 {
     juce::ValueTree s ("HostWindowState");
     s.setProperty ("editorW", getWidth(),  nullptr);
@@ -7579,6 +7576,21 @@ juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState()
             s.setProperty ("macFullScreen", rw->isFullScreen(), nullptr);
            #endif
         }
+    }
+
+    if (includeFloatingAndModes && workspace != nullptr && ! isPluginHost)
+    {
+        syncFloatingWindowStatesToWorkspace();
+        s.setProperty ("hasFloatingSnapshot", true, nullptr);
+        s.appendChild (workspace->saveFloatingModulesTree().createCopy(), nullptr);
+
+        s.setProperty ("hasWorkshopWindowModes", true, nullptr);
+        s.setProperty ("chromeHidden", ! isChromeVisible(), nullptr);
+        s.setProperty ("stickActive", isStickActive(), nullptr);
+       #if JUCE_WINDOWS
+        s.setProperty ("stickEdge", (int) stickEdge, nullptr);
+        s.setProperty ("stickThickness", isStickActive() ? stickEditorThicknessForSave() : 0, nullptr);
+       #endif
     }
 
     return s;
@@ -7779,6 +7791,63 @@ void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::
     resized();
     if (workspace != nullptr)
         workspace->resized();
+
+    if ((bool) state.getProperty ("hasWorkshopWindowModes", false)
+        && workspace != nullptr && ! isPluginHost)
+    {
+        const bool wantStick        = (bool) state.getProperty ("stickActive", false);
+        const bool wantChromeHidden = (bool) state.getProperty ("chromeHidden", false);
+        const int  wantStickEdge    = (int)  state.getProperty ("stickEdge", 0);
+        const int  wantStickThick   = (int)  state.getProperty ("stickThickness", 0);
+       #if JUCE_WINDOWS
+        const bool stickDiffers = (wantStick != isStickActive())
+                               || (wantStick && ((int) stickEdge != wantStickEdge
+                                                 || (wantStickThick > 0
+                                                     && std::abs (stickEditorThicknessForSave() - wantStickThick) > 4)));
+       #else
+        const bool stickDiffers = (wantStick != isStickActive());
+       #endif
+        if (stickDiffers || wantChromeHidden != (! isChromeVisible()))
+            applyWorkshopWindowModes (wantStick, wantStickEdge, wantStickThick, wantChromeHidden, 0, 0);
+    }
+
+    if ((bool) state.getProperty ("hasFloatingSnapshot", false)
+        && workspace != nullptr && ! isPluginHost)
+    {
+        syncFloatingWindowStatesToWorkspace();
+        const auto currentFloating = workspace->saveFloatingModulesTree();
+        const auto targetFloating  = state.getChildWithName ("PBEQ_FloatingModules");
+        const int  targetCount     = targetFloating.isValid() ? targetFloating.getNumChildren() : 0;
+        const bool sameFloating    = ((int) floatingWindows_.size() == targetCount)
+                                  && (targetCount == 0
+                                          ? (currentFloating.getNumChildren() == 0)
+                                          : currentFloating.isEquivalentTo (targetFloating));
+        if (! sameFloating)
+        {
+            closeAllFloatingWindowsForLayoutSwap();
+            if (targetFloating.isValid() && targetCount > 0)
+            {
+                workspace->loadFloatingModulesFromTree (targetFloating.createCopy());
+                restoreFloatingWindowsFromWorkspace();
+                for (auto& wnd : floatingWindows_)
+                {
+                    if (wnd == nullptr)
+                        continue;
+                    if (wnd->isMinimised())
+                        wnd->setMinimised (false);
+                    if (! wnd->isVisible())
+                        wnd->setVisible (true);
+                }
+                enforceAlwaysFloatingAboveMain();
+            }
+            else if (hasEmbeddedMilkdropModule()
+                     && ! milkdrop_renderer_suspended_.load (std::memory_order_acquire))
+            {
+                ResumeMilkdropEditorRendererAfterFloating();
+            }
+            notifyFloatingWindowsChanged();
+        }
+    }
 
    #if JUCE_WINDOWS
     if (stickActive)
@@ -11263,14 +11332,19 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
     if (! isPluginHost)
         checkTutorialStep2Condition();
 
-    // 仅当存在 VirtuPet 模块时，才保活/计算对应的音频信号。
+    // 仅当存在 VirtuPet 模块（停靠态或独立浮窗脱离态）时，才保活/计算对应的音频信号（L4-06）。
     const int n = workspace->getNumModules();
     juce::Array<VirtuPetModule*> virtuPetModules;
-    virtuPetModules.ensureStorageAllocated (n);
+    virtuPetModules.ensureStorageAllocated (n + (int) floatingWindows_.size());
 
     for (int i = 0; i < n; ++i)
         if (auto* virtuPet = dynamic_cast<VirtuPetModule*> (workspace->getModule (i)))
             virtuPetModules.add (virtuPet);
+
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr)
+            if (auto* virtuPet = dynamic_cast<VirtuPetModule*> (wnd->getHostedModule()))
+                virtuPetModules.addIfNotAlreadyThere (virtuPet);
 
     const bool hasVirtuPet = ! virtuPetModules.isEmpty();
     if (hasVirtuPet != virtuPetSignalRetained)
@@ -11321,6 +11395,10 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
     for (int i = 0; i < n; ++i)
         if (auto* m = workspace->getModule (i))
             m->setCpuLoad (cpu01);
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr)
+            if (auto* m = wnd->getHostedModule())
+                m->setCpuLoad (cpu01);
 
     for (auto* virtuPet : virtuPetModules)
         virtuPet->setSignalLevel01 (signal01);
@@ -11723,26 +11801,17 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
   }
  #endif
 
- #if defined (__APPLE__)
-  // macOS Seed 机制（v2.4+）：Standalone bundle 内的 milkdrop_presets
-  // 首次被查找命中时同步复制到 AppData，让 VST3/AU 后续可以从共享 AppData
-  // 目录读取（VST3/AU bundle 已不再内置 presets）。
-  auto seedToAppDataIfNeeded = [&](const juce::File& srcDir) -> juce::File {
-    if (!isValidAssetsDir(srcDir))
-      return srcDir;
-    if (subdir != "milkdrop_presets")
-      return srcDir;
-    auto parent = appDataDir.getParentDirectory();
-    if (!parent.exists())
-      parent.createDirectory();
-    if (srcDir.copyDirectoryTo(appDataDir) && isValidAssetsDir(appDataDir))
-      return appDataDir;
-    return srcDir;
-  };
+  const juce::String zipFileName = (subdir == "milkdrop_presets")
+                                       ? juce::String ("milkdrop_presets.zip")
+                                       : ((subdir == "milkdrop_textures")
+                                              ? juce::String ("milkdrop_textures.zip")
+                                              : juce::String());
 
-  // v2.9.7：安装包将 milkdrop_presets 压缩为单文件 zip，bundle 内只有 zip 时
-  //   首次查找即解压 seed 到 AppData（zip 顶层直接是 .milk 文件）。
   auto seedZipToAppDataIfNeeded = [&](const juce::File& zipFile) -> juce::File {
+    static std::mutex sMilkdropEditorSeedMutex;
+    std::lock_guard<std::mutex> lk (sMilkdropEditorSeedMutex);
+    if (isValidAssetsDir (appDataDir))
+      return appDataDir;
     auto parent = appDataDir.getParentDirectory();
     if (!parent.exists())
       parent.createDirectory();
@@ -11751,7 +11820,27 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
     juce::ZipFile zf (zipFile);
     if (zf.uncompressTo (appDataDir, true).wasOk() && isValidAssetsDir (appDataDir))
       return appDataDir;
+    // Handle archives packaged with a single top-level <subdir>/ directory
+    const juce::File nestedDir = appDataDir.getChildFile (subdir);
+    if (isValidAssetsDir (nestedDir))
+      return nestedDir;
     return appDataDir;
+  };
+
+ #if defined (__APPLE__)
+  // macOS Seed 机制（v2.4+）：Standalone / 插件 bundle 内的 milkdrop_presets 或 milkdrop_textures
+  // 首次被查找命中时同步复制到 AppData，让 VST3/AU 与 Standalone 共享同一份 AppData 资源。
+  auto seedToAppDataIfNeeded = [&](const juce::File& srcDir) -> juce::File {
+    if (!isValidAssetsDir(srcDir))
+      return srcDir;
+    if (subdir != "milkdrop_presets" && subdir != "milkdrop_textures")
+      return srcDir;
+    auto parent = appDataDir.getParentDirectory();
+    if (!parent.exists())
+      parent.createDirectory();
+    if (srcDir.copyDirectoryTo(appDataDir) && isValidAssetsDir(appDataDir))
+      return appDataDir;
+    return srcDir;
   };
 
   // macOS bundle 内置路径（优先级高于向上遍历）：
@@ -11771,21 +11860,23 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
         .getChildFile(subdir);
     if (isValidAssetsDir(bundleCandidate))
       return seedToAppDataIfNeeded(bundleCandidate);
-    if (subdir == "milkdrop_presets")
+    if (zipFileName.isNotEmpty())
     {
       auto zipCandidate = contentsDir
           .getChildFile("Resources")
           .getChildFile("assets")
-          .getChildFile("milkdrop_presets.zip");
+          .getChildFile(zipFileName);
       if (zipCandidate.existsAsFile())
-        return seedZipToAppDataIfNeeded(zipCandidate);
+      {
+        auto seeded = seedZipToAppDataIfNeeded(zipCandidate);
+        if (isValidAssetsDir(seeded))
+          return seeded;
+      }
     }
   }
   // VST3 / AU bundle 内置路径：
   //   currentApplicationFile 在插件场景下指向 .vst3/.component bundle 根，
   //   资源打包在 <bundle>/Contents/Resources/assets/<subdir>
-  //   注意：v2.4+ VST3/AU bundle 已剥离 milkdrop_presets（走共享 AppData），
-  //   只保留 milkdrop_textures 副本。
   {
     auto appFile = juce::File::getSpecialLocation(
         juce::File::currentApplicationFile);
@@ -11798,14 +11889,18 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
           .getChildFile(subdir);
       if (isValidAssetsDir(pluginCandidate))
         return seedToAppDataIfNeeded(pluginCandidate);
-      if (subdir == "milkdrop_presets")
+      if (zipFileName.isNotEmpty())
       {
         auto pluginZip = pluginContents
             .getChildFile("Resources")
             .getChildFile("assets")
-            .getChildFile("milkdrop_presets.zip");
+            .getChildFile(zipFileName);
         if (pluginZip.existsAsFile())
-          return seedZipToAppDataIfNeeded(pluginZip);
+        {
+          auto seeded = seedZipToAppDataIfNeeded(pluginZip);
+          if (isValidAssetsDir(seeded))
+            return seeded;
+        }
       }
     }
   }
@@ -11814,15 +11909,26 @@ juce::File Y2KmeterAudioProcessorEditor::FindMilkdropAssetsDir(
   juce::File exeDir = juce::File::getSpecialLocation(
       juce::File::currentExecutableFile).getParentDirectory();
   juce::Array<juce::File> candidates;
-  // 从 exe 所在目录向上逐层搜索 assets/<subdir>，最多 8 层，
+  juce::Array<juce::File> zipCandidates;
+  // 从 exe 所在目录向上逐层搜索 assets/<subdir>（及 assets/<subdir>.zip 兜底），最多 8 层，
   // 覆盖 CMake build tree、IDE 输出目录、安装目录等各种布局
   juce::File cur = exeDir;
   for (int i = 0; i < 8; ++i) {
-    candidates.add(cur.getChildFile("assets").getChildFile(subdir));
+    const auto assetsDir = cur.getChildFile("assets");
+    candidates.add(assetsDir.getChildFile(subdir));
+    if (zipFileName.isNotEmpty())
+      zipCandidates.add(assetsDir.getChildFile(zipFileName));
     cur = cur.getParentDirectory();
   }
   for (auto& f : candidates) {
     if (isValidAssetsDir(f)) return f;
+  }
+  for (auto& zf : zipCandidates) {
+    if (zf.existsAsFile()) {
+      auto seeded = seedZipToAppDataIfNeeded(zf);
+      if (isValidAssetsDir(seeded))
+        return seeded;
+    }
   }
   return {};
 }
@@ -12038,9 +12144,14 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     return;
   }
 
-  // 单实例防护
-  int expected = 0;
-  if (!gEditorProjectMInstances.compare_exchange_strong(expected, 1)) {
+  // 单实例防护（对称 fetch_add/fetch_sub + ProjectMApi 跨 Editor/浮窗全局引用计数，L0-02D）
+  if (!api.tryAcquireSingleInstanceSlot()) {
+    SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
+    return;
+  }
+  if (gEditorProjectMInstances.fetch_add (1, std::memory_order_acq_rel) != 0) {
+    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
+    api.releaseSingleInstanceSlot();
     SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
     return;
   }
@@ -12048,7 +12159,8 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
   // GLEW init（Editor GL 上下文中，一次性）
   if (!api.initGlew()) {
     SetMilkdropError (api.loadError());
-    gEditorProjectMInstances.store(0);
+    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
+    api.releaseSingleInstanceSlot();
     return;
   }
 
@@ -12058,7 +12170,8 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
           + " hasFboAPI=" + juce::String(api.hasOpenglRenderFrameFbo() ? 1 : 0));
   if (milkdrop_pm_handle_ == nullptr) {
     SetMilkdropError ("projectm_create() returned NULL.");
-    gEditorProjectMInstances.store(0);
+    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
+    api.releaseSingleInstanceSlot();
     return;
   }
 
@@ -12069,10 +12182,11 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
   api.setSoftCutDuration(milkdrop_pm_handle_, kMilkdropSoftCut);
   api.setHardCutEnabled(milkdrop_pm_handle_, false);
 
-  // 纹理搜索路径
+  // 纹理搜索路径（Windows 下转换为 8.3 短路径或 CP_ACP，兼容中文/非 ASCII 用户名目录，L0-06）
   auto texDir = FindMilkdropAssetsDir("milkdrop_textures");
   if (texDir.exists()) {
-    std::vector<std::string> paths{texDir.getFullPathName().toStdString()};
+    std::vector<std::string> paths{
+        projectm_api::toProjectMFilesystemPath (texDir.getFullPathName().toRawUTF8())};
     api.setTextureSearchPaths(milkdrop_pm_handle_, paths);
   }
 
@@ -12952,6 +13066,7 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
   }
 
   if (switched) {
+    milkdrop_requested_wave_reload_.store (false, std::memory_order_release);
     LoadMilkdropPresetInternal();
     milkdrop_current_preset_ui_.store(milkdrop_current_preset_);
     milkdrop_last_preset_switch_ms_.store(
@@ -12959,6 +13074,23 @@ bool Y2KmeterAudioProcessorEditor::processPendingMilkdropPresetRequests()
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count()));
     anySwitched = true;
+  } else if (milkdrop_requested_wave_reload_.exchange (false, std::memory_order_acq_rel)) {
+    if (! anySwitched && milkdrop_pm_handle_ != nullptr) {
+      if (milkdrop_current_preset_ >= 0 && milkdrop_current_preset_ < MilkdropPresetCount()) {
+        LoadMilkdropPresetInternal();
+        anySwitched = true;
+      } else {
+        juce::String loadedPath;
+        {
+          const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
+          loadedPath = milkdrop_loaded_preset_path_;
+        }
+        if (loadedPath.isNotEmpty()) {
+          loadMilkdropPresetPathInternal (loadedPath, 0, 1);
+          anySwitched = true;
+        }
+      }
+    }
   }
 
   return anySwitched;
@@ -13610,7 +13742,8 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
     auto& api = projectm_api::Api::instance();
     api.destroy(milkdrop_pm_handle_);
     milkdrop_pm_handle_ = nullptr;
-    gEditorProjectMInstances.store(0);
+    gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
+    api.releaseSingleInstanceSlot();
     api.resetGlewInitialization();
   }
   // 销毁整体染色后处理着色器与 post FBO
@@ -13890,7 +14023,8 @@ bool Y2KmeterAudioProcessorEditor::loadMilkdropPresetPathInternal (
                           + juce::String (displayIdx) + "/"
                           + juce::String (displayTotal)
                           + " file=" + path.fromLastOccurrenceOf("/", false, false));
-  api.loadPresetFile(milkdrop_pm_handle_, path.toRawUTF8(), true);
+  const auto fsPath = projectm_api::toProjectMFilesystemPath (path.toRawUTF8());
+  api.loadPresetFile(milkdrop_pm_handle_, fsPath.c_str(), true);
   {
     const std::lock_guard<std::mutex> lock (milkdrop_state_mutex_);
     milkdrop_loaded_preset_path_ = path;
@@ -14180,6 +14314,25 @@ bool Y2KmeterAudioProcessorEditor::applyVisualAndWaveFromHostParams()
         if (changed)
         {
             SetMilkdropWaveState (ws);
+            milkdrop_requested_wave_reload_.store (true, std::memory_order_release);
+            RequestGlFrame();
+            if (workspace != nullptr)
+            {
+                for (int mi = 0; mi < workspace->getNumModules(); ++mi)
+                    if (auto* md = dynamic_cast<MilkdropModule*> (workspace->getModule (mi)))
+                    {
+                       #if JUCE_MAC
+                        md->reloadCurrentPresetForWave();
+                       #else
+                        if (md->isFloating())
+                            md->reloadCurrentPresetForWave();
+                       #endif
+                    }
+            }
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr)
+                    if (auto* md = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
+                        md->reloadCurrentPresetForWave();
             anyChanged = true;
         }
     }
@@ -14195,12 +14348,17 @@ void Y2KmeterAudioProcessorEditor::pullMilkdropAutomationParams()
     pullingParams_ = true;   // 抑制 pull 过程中 SetMilkdrop*State 内部触发的 push
     auto& apvts = processor.getApvts();
 
-    // 从 workspace 中找到唯一的 MilkdropModule。
+    // 从 workspace 或浮窗中找到唯一的 MilkdropModule。
     MilkdropModule* md = nullptr;
     if (workspace != nullptr)
         for (int i = 0; i < workspace->getNumModules(); ++i)
             if (auto* m = dynamic_cast<MilkdropModule*> (workspace->getModule (i)))
             { md = m; break; }
+    if (md == nullptr)
+        for (auto& wnd : floatingWindows_)
+            if (wnd != nullptr)
+                if (auto* m = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
+                { md = m; break; }
 
     // ---- 1+2. Visual + Wave 状态（color/effects/tweak/wave）----
     //   复用 applyVisualAndWaveFromHostParams（listener 高频也用它），
@@ -14336,6 +14494,11 @@ void Y2KmeterAudioProcessorEditor::pushMilkdropAutomationParams()
             for (int i = 0; i < workspace->getNumModules(); ++i)
                 if (auto* m = dynamic_cast<MilkdropModule*> (workspace->getModule (i)))
                 { md = m; break; }
+        if (md == nullptr)
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr)
+                    if (auto* m = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
+                    { md = m; break; }
         if (md != nullptr)
         {
             setB (MilkdropParams::kAutoMode,     md->isAutoModeActive());
@@ -14801,6 +14964,21 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
                                   || (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0);
     if (pkg.kind != y2k::preset::PresetKind::paletteOnly && hasLayoutOrFloating)
     {
+        // Pre-validate layout tree type before opening the undo transaction or closing floating windows
+        if (pkg.layoutTree.isValid() && ! pkg.layoutTree.hasType ("PBEQ_Layout"))
+        {
+            outError = "Failed to load layout modules from Workshop preset.";
+            return false;
+        }
+
+        // Open a single unified Undo transaction (captureWindow=true) BEFORE closing existing
+        // floating windows so Ctrl+Z restores BOTH docked <PBEQ_Layout> modules AND all pre-existing
+        // floating windows (<PBEQ_FloatingModules>, e.g. Notes & Winamp) + window modes (L4-05).
+        std::unique_ptr<ModuleWorkspace::ScopedUndoTransaction> undoTx =
+            std::make_unique<ModuleWorkspace::ScopedUndoTransaction> (
+                *workspace, y2k::tr ("Apply Steam Workshop preset"),
+                /*structural=*/true, /*captureWindow=*/true);
+
         // Cleanly close existing floating windows BEFORE transitioning Stick/Hide modes so
         // Winamp / detached modules never collide on module ID or leak stale windows.
         closeAllFloatingWindowsForLayoutSwap();
@@ -14836,13 +15014,15 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
             const auto resolved = y2k::preset::resolvePackageWinampSkinsForApply (
                 withSt, pkg.sourceDir, &y2k::winamp::findSupporterDlcSkinByFileName);
 
-            ModuleWorkspace::ScopedUndoTransaction undoTx (
-                *workspace, y2k::tr ("Apply Steam Workshop preset"), /*structural=*/true, /*captureWindow=*/false);
             if (! workspace->loadLayoutFromTree (resolved, false))
             {
                 outError = "Failed to load layout modules from Workshop preset.";
                 return false;
             }
+        }
+        else
+        {
+            workspace->clearAllModules();
         }
 
         if (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0)
@@ -14882,6 +15062,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         }
 
         notifyFloatingWindowsChanged();
+        undoTx.reset();
 
         // Re-apply MilkDrop preset & visual/wave after modules exist so live GL reload is guaranteed
         if (pkg.milkdrop.hasVisual)
@@ -14934,6 +15115,11 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 
     applyThemeSnippet (snap.theme);
 
+    std::unique_ptr<ModuleWorkspace::ScopedUndoTransaction> undoTx =
+        std::make_unique<ModuleWorkspace::ScopedUndoTransaction> (
+            *workspace, y2k::tr ("Revert Steam Workshop preset"),
+            /*structural=*/true, /*captureWindow=*/true);
+
     // Cleanly close all Workshop-spawned floating windows before restoring Stick/Hide & original setup
     closeAllFloatingWindowsForLayoutSwap();
 
@@ -14952,8 +15138,6 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 
     if (snap.layoutTree.isValid())
     {
-        ModuleWorkspace::ScopedUndoTransaction undoTx (
-            *workspace, y2k::tr ("Revert Steam Workshop preset"), /*structural=*/true, /*captureWindow=*/false);
         workspace->loadLayoutFromTree (snap.layoutTree, false);
     }
 
@@ -14982,6 +15166,7 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     }
 
     notifyFloatingWindowsChanged();
+    undoTx.reset();
 
     if (snap.milkdrop.hasVisual)
         SetMilkdropVisualState (snap.milkdrop.visual);

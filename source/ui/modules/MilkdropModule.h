@@ -258,6 +258,7 @@ public:
     void setAutoBeats(int beats);              ///< 宿主自动化：设置拍数（1~64）
     // 宿主自动化 pull 修改 Editor 全局状态后，刷新本地缓存与二级面板控件。
     void refreshStateFromEditor();
+    void reloadCurrentPresetForWave();                                  ///< 用当前 wave 覆盖重载当前预设
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseMove(const juce::MouseEvent& e) override;
@@ -639,7 +640,6 @@ private:
     void syncWaveFromEditor();                                          ///< 从 Editor 全局 wave 状态读回本地缓存
     void applyWaveToEditor();                                           ///< 写回 Editor 全局 wave 状态
     void updateWaveFromSlider(int row, float proportion);               ///< 0=X,1=Y,2=R,3=G,4=B,5=A,6=Mystery
-    void reloadCurrentPresetForWave();                                  ///< 用当前 wave 覆盖重载当前预设
 
     // ---- 全局变换偏移控制（tweak 按钮 + 双向偏移滑块，后处理 uv 实时生效）----
     void toggleTweakPanel();                                            ///< 展开/收起全局变换偏移控制器

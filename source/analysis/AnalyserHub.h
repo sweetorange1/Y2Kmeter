@@ -4,7 +4,8 @@
 #include <JuceHeader.h>
 #include <juce_dsp/juce_dsp.h>
 #include <array>
-#include <deque>
+#include <cmath>
+#include <vector>
 
 #include "source/analysis/AudioRecorder.h"
 #include "source/analysis/FreqScale.h"
@@ -80,9 +81,18 @@ private:
         double z1 = 0.0, z2 = 0.0;
         double process(double x, const BiquadCoeffs& c) noexcept
         {
+            if (! std::isfinite (x))
+                x = 0.0;
             double y = c.b0 * x + z1;
+            if (! std::isfinite (y))
+            {
+                z1 = z2 = 0.0;
+                return 0.0;
+            }
             z1 = c.b1 * x - c.a1 * y + z2;
             z2 = c.b2 * x - c.a2 * y;
+            if (! std::isfinite (z1) || ! std::isfinite (z2))
+                z1 = z2 = 0.0;
             return y;
         }
         void reset() noexcept { z1 = z2 = 0.0; }
@@ -143,27 +153,33 @@ private:
     double momentarySumL    = 0.0;
     double momentarySumR    = 0.0;
 
-    // Momentary 实时滑动窗口（400ms，逐样本滑动）：LUFS-M 用它做实时响度，
-    //   信号停止后旧样本被逐样本替换，最多 400ms 内归零（不再依赖块凑满）。
+    // Momentary 实时滑动窗口（400ms，逐样本滑动）：预分配环形缓冲，音频线程零堆分配。
     int    momentaryWindowSize = 0;
-    std::deque<double> momentaryHistL;
-    std::deque<double> momentaryHistR;
+    std::vector<double> momentaryHistL;
+    std::vector<double> momentaryHistR;
+    int    momentaryHistCount = 0;
+    int    momentaryHistWrite = 0;
     double momentarySlideSumL = 0.0;
     double momentarySlideSumR = 0.0;
 
     // 短期（Short-term）：最近 30 个 100ms 子块 = 3.0 s（EBU Tech 3341 / BS.1770）
-    //   v3.0.1 之前是 8 个 400ms 块（3.2 s）且对静音块做了归零（相当于加了门限），
-    //   与标准不符：S 不应用任何门限，窗口内变安静时读数应随之降低。
     static constexpr int shortTermSubBlocks = 30;
     static constexpr int gatingSubBlocks    = 4;    // 400ms / 100ms
-    std::deque<double> energy100L;
-    std::deque<double> energy100R;
+    std::array<double, shortTermSubBlocks> energy100L {};
+    std::array<double, shortTermSubBlocks> energy100R {};
+    int energy100Count = 0;
+    int energy100Write = 0;
 
-    // 积分（Integrated）：BS.1770-4 两阶段门限
-    //   · 绝对门限：blockMean >= absGateThreshold（-70 LUFS）
-    //   · 相对门限：对通过绝对门限的所有块求平均，再 -10 LU（×0.1）
-    //   · 最终 Integrated = 对 blockMean >= 相对门限 的块求平均
-    std::deque<double> gatedBlocks; // 通过绝对门限的 400ms 块能量（左右合成均方）
+    // 积分（Integrated）：BS.1770-4 两阶段门限 —— 定长 4096 箱精确能量直方图（[-72, +132.8] LUFS，0.05 LU/箱）
+    //   每箱同时记录块计数与真实线性均方能量和：音频线程零堆分配、无时长上限（24h+ 零权重偏斜、零合并跳变）。
+    static constexpr int    kGatedHistBins      = 4096;
+    static constexpr double kGatedMinLufs       = -72.0;
+    static constexpr double kInvGatedBinWidthLu = 20.0; // 1 / 0.05 LU
+    std::array<juce::uint64, kGatedHistBins> gatedHistCount {};
+    std::array<double,       kGatedHistBins> gatedHistEnergy {};
+    juce::uint64 gatedTotalCount = 0;
+    int          gatedMinBin     = kGatedHistBins;
+    int          gatedMaxBin     = -1;
     // 绝对门限：ITU-R BS.1770-4 规定 -70 LUFS，换算成线性均方即
     //   z = 10^((-70 + 0.691) / 10) = 1.1725e-7。
     //   v3.0.1 修正：旧值 3.162e-5 实际是 -45 dBFS（注释误写成 -70 LUFS），
@@ -180,9 +196,11 @@ private:
     static constexpr double silenceResetSeconds    = 2.0;       // 静音 2s 后重置 Integrated
     double silenceSamples = 0.0; // 连续静音累计样本数
 
-    // RMS（100ms 滑动窗口）
+    // RMS（100ms 滑动窗口，预分配环形缓冲）
     int rmsWindowSize  = 0;
-    std::deque<float> rmsHistL, rmsHistR;
+    std::vector<double> rmsHistL, rmsHistR;
+    int rmsHistCount = 0;
+    int rmsHistWrite = 0;
     double rmsSumL = 0.0, rmsSumR = 0.0;
 
     // 快照（SpinLock 保护）
@@ -296,10 +314,12 @@ private:
     double blockSumSqL   = 0.0;
     double blockSumSqR   = 0.0;
 
-    // 短时块队列（30 块≈ 3s）
+    // 短时块环形队列（30 块≈ 3s，定长零分配）
     static constexpr int shortBlockCount = 30;
-    std::deque<float> shortPeakDb;   // 每块 peak（max(L,R)） dB
-    std::deque<float> shortRmsDb;    // 每块 rms dB
+    std::array<float, shortBlockCount> shortPeakDb {};   // 每块 peak（max(L,R)） dB
+    std::array<float, shortBlockCount> shortRmsDb  {};   // 每块 rms dB
+    int shortCount = 0;
+    int shortWrite = 0;
 
     // ---- 全程 DR 统计：固定分箱直方图 ----
     //   旧实现把每块 peak/rms 塞进两个 std::deque，并在每个 100ms 块里拷进
@@ -332,7 +352,7 @@ private:
     float lastRmsR  = -144.0f;
 
     void finishBlock();
-    static float percentileTop20(const std::deque<float>& v);
+    static float percentileTop20(const std::array<float, shortBlockCount>& v, int count) noexcept;
 
     // 直方图写入 / 上尾 20% 均值（integrated DR 用，零分配）
     static void  addToHist (std::array<int, drHistBins>& h, float db) noexcept;
@@ -708,7 +728,13 @@ public:
     y2k::audio::PianoSineSynth& getPianoSineSynthForTest() noexcept { return pianoSynth; }
 
 private:
-    // ---- 单路 FFT 尺寸（运行时可变）----
+    // ---- 单路 FFT 尺寸（运行时可变，全部在构造期按最大档 16384 预分配，音频线程零分配）----
+    static constexpr int kMinMainFftOrder  = 10; // 1024
+    static constexpr int kMaxMainFftOrder  = 14; // 16384
+    static constexpr int kNumMainFftOrders = kMaxMainFftOrder - kMinMainFftOrder + 1;
+    static constexpr int kMaxMainFftSize   = 1 << kMaxMainFftOrder;
+    static constexpr int kMaxMainFftBins   = kMaxMainFftSize / 2;
+
     static constexpr int mainFftSizeDefault = 2048;
     std::atomic<int>     mainFftSizeRequest { mainFftSizeDefault };  // UI 线程写 / 音频线程读
     int mainFftSize  = mainFftSizeDefault;   // 音频线程实际生效的尺寸
@@ -729,44 +755,47 @@ private:
     // ---- 频谱（单声道混合，FFT）----
     void pushSamplesToSpectrum(const float* left, const float* right, int numSamples);
 
-    // 只保护发布给 UI 的频谱快照数组；FFT/FIFO 工作状态由音频线程单写。
+    // 只保护发布给 UI 的频谱快照数组与尺寸元数据；FFT/FIFO 工作状态由音频线程单写。
     juce::SpinLock specLock;
-    // 单路 FFT：尺寸运行时可调（反馈 #7），故 FFT/窗口/缓冲全部动态分配
-    std::unique_ptr<juce::dsp::FFT> fft;
-    std::unique_ptr<juce::dsp::WindowingFunction<float>> window;
-    std::vector<float> fftFifo;     // mainFftSize（环形，75% overlap）
-    std::vector<float> fftData;     // mainFftSize * 2
-    std::vector<float> fftFifoL;    // 左声道环形 FIFO（mainFftSize）
-    std::vector<float> fftFifoR;    // 右声道环形 FIFO（mainFftSize）
-    std::vector<float> fftDataL;    // 左声道 FFT 工作区（mainFftSize * 2）
-    std::vector<float> fftDataR;    // 右声道 FFT 工作区（mainFftSize * 2）
+    // 预分配 5 个档位（1024..16384）的 FFT 与 Hann 窗，音频线程切换档位零堆分配
+    std::array<std::unique_ptr<juce::dsp::FFT>, kNumMainFftOrders> fftPool {};
+    std::array<std::unique_ptr<juce::dsp::WindowingFunction<float>>, kNumMainFftOrders> windowPool {};
+    juce::dsp::FFT* activeFft = nullptr;
+    juce::dsp::WindowingFunction<float>* activeWindow = nullptr;
+
+    std::vector<float> fftFifo;     // 预分配 kMaxMainFftSize，有效 [0..mainFftSize)
+    std::vector<float> fftData;     // 预分配 kMaxMainFftSize * 2
+    std::vector<float> fftFifoL;
+    std::vector<float> fftFifoR;
+    std::vector<float> fftDataL;
+    std::vector<float> fftDataR;
     std::array<float, spectrumBins> specData {};
     std::array<float, spectrumBins> specDataWork {};
-    // 高精度 FFT 幅度缓冲（尺寸 = mainFftSize/2，随 FFT size 变化）
+    // 高精度 FFT 幅度缓冲（预分配 kMaxMainFftBins，有效 [0..publishedBins)）
     std::vector<float> magData;
     std::vector<float> magDataWork;
     std::vector<float> magDataL;
     std::vector<float> magDataR;
     std::vector<float> magDataWorkL;
     std::vector<float> magDataWorkR;
-    // side 路 = (L-R)/2：与 mid/L/R 同尺寸，音频线程逐 bin 合成后发布
     std::vector<float> magDataS;
     std::vector<float> magDataWorkS;
     int fftFifoIndex = 0;
+    bool hasPrevSpecWorkFrame = false;
 
-    // 主路复频谱帧对（供重分配谱图：hop = size/4 → 无折叠范围恒 ±2 bin，
-    // 覆盖 Hann 主瓣，无折叠伪影）。
-    //   音频线程私有的"帧对"：一个音频块可能触发 ≥2 次 FFT，发布时若只滚一次
-    //   会跳帧（帧对时间差 ≠ hop，瞬时频率系数就错了）。提取新帧时先把旧
-    //   workCur 挪到 workPrev，保证发布出去的 prev/current 永远相邻。
-    std::vector<float> specReWork;       // 工作区：当前帧 re（mainFftSize/2）
-    std::vector<float> specImWork;       // 工作区：当前帧 im
-    std::vector<float> specReWorkPrev;   // 工作区：上一帧 re
-    std::vector<float> specImWorkPrev;   // 工作区：上一帧 im
+    // 主路复频谱帧对（预分配 kMaxMainFftBins）
+    std::vector<float> specReWork;
+    std::vector<float> specImWork;
+    std::vector<float> specReWorkPrev;
+    std::vector<float> specImWorkPrev;
     std::vector<float> specRe;           // 发布区（specLock 保护）
     std::vector<float> specIm;
     std::vector<float> prevSpecRe;
     std::vector<float> prevSpecIm;
+    int  publishedFftSize          = mainFftSizeDefault; // specLock 保护
+    int  publishedHop              = mainFftSizeDefault / 4; // specLock 保护
+    int  publishedBins             = mainFftSizeDefault / 2; // specLock 保护
+    bool publishedHasPrevSpecFrame = false; // specLock 保护
 
     // 按指定 order 重建主路 FFT / 窗口 / 工作缓冲（音频线程）
     void rebuildMainFft (int order);

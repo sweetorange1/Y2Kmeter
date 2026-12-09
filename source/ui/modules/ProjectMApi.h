@@ -53,6 +53,7 @@
 // 避免标准库头文件与 projectM C 头在 MSVC 下产生不可预期的交互。
 #include "projectM-4/types.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -61,6 +62,13 @@
 
 namespace projectm_api
 {
+
+/**
+ * @brief 将 UTF-8 文件/目录路径转换为 libprojectM 底层文件系统 API 安全窄字节路径。
+ *        Windows 下优先走 GetShortPathNameW (8.3 纯 ASCII)，禁用 8.3 的卷回退到
+ *        WideCharToMultiByte(CP_ACP)（最终 UTF-8 兜底），避免非 ASCII %APPDATA% 路径纹理丢失。
+ */
+std::string toProjectMFilesystemPath (const char* utf8Path);
 
 /**
  * @brief 单例封装，负责在首次访问时 LoadLibrary 加载 projectM-4.dll，
@@ -136,6 +144,11 @@ public:
      * GL 生命周期回调只能使用本轻量复位。
      */
     void resetGlewInitialization() noexcept;
+
+    /** 进程级单实例槽位与存活 handle 计数（防止多实例并发初始化 GLEW 或在存活 handle 期间 FreeLibrary）。 */
+    bool tryAcquireSingleInstanceSlot() noexcept;
+    void releaseSingleInstanceSlot() noexcept;
+    int  activeHandleCount() const noexcept { return activeHandles_.load (std::memory_order_acquire); }
 
     // --- Core -------------------------------------------------------------
     projectm_handle create() const;
@@ -244,6 +257,11 @@ private:
 
     bool         available = false;
     std::string  errorMessage;
+    std::string  loadedDllDirUtf8_;
+
+    mutable std::recursive_mutex apiMutex_;
+    mutable std::atomic<int>     activeHandles_ { 0 };
+    std::atomic<int>             instanceSlots_ { 0 };
 };
 
 } // namespace projectm_api

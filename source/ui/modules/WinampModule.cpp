@@ -3424,6 +3424,9 @@ void WinampModule::paintMagneticSnapSeams (juce::Graphics& g)
 // ============================================================================
 void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
 {
+    if (skin_ == nullptr)
+        return;
+
     using y2k::winamp::WinampSkin;
 
     if (shaded)
@@ -3782,6 +3785,9 @@ void WinampModule::paintWszMarqueeText (juce::Graphics& g)
 
 void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
 {
+    if (skin_ == nullptr)
+        return;
+
     using y2k::winamp::WinampSkin;
 
     if (shaded)
@@ -3914,6 +3920,9 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
 
 void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int logicalH, bool shaded)
 {
+    if (skin_ == nullptr)
+        return;
+
     using y2k::winamp::WinampSkin;
 
     const int W = juce::jmax (y2k::winamp::kPlMinWidth, logicalW);
@@ -4967,8 +4976,15 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 }
                 break;
             case HitZone::clutterI:
-                setMarqueeStatus ("SKIN: " + skin_->skinName.toUpperCase(), 3.0);
+            {
+                juce::String skinLabel = "IISAAC Y2K HD VECTOR";
+                if (skin_ != nullptr && skin_->skinName.isNotEmpty())
+                    skinLabel = skin_->skinName;
+                else if (wmpRuntime_ != nullptr && wmpRuntime_->getSkin().title.isNotEmpty())
+                    skinLabel = wmpRuntime_->getSkin().title;
+                setMarqueeStatus ("SKIN: " + skinLabel.toUpperCase(), 3.0);
                 break;
+            }
             case HitZone::clutterV:
             case HitZone::mainVis:
                 visMode_ = (VisMode) (((int) visMode_ + 1) % 3);

@@ -38,12 +38,21 @@ namespace y2k::winamp
 struct WinampSkinMuseumClient::ActiveStreamRegistry
 {
     std::mutex mutex;
+    bool       shuttingDown = false;
     std::vector<std::shared_ptr<juce::WebInputStream>> streams;
 
     void add (const std::shared_ptr<juce::WebInputStream>& s)
     {
-        std::lock_guard<std::mutex> lock (mutex);
-        streams.push_back (s);
+        bool cancelImmediately = false;
+        {
+            std::lock_guard<std::mutex> lock (mutex);
+            if (shuttingDown)
+                cancelImmediately = true;
+            else
+                streams.push_back (s);
+        }
+        if (cancelImmediately && s != nullptr)
+            s->cancel();
     }
 
     void remove (const juce::WebInputStream* raw)
@@ -58,6 +67,15 @@ struct WinampSkinMuseumClient::ActiveStreamRegistry
     {
         std::lock_guard<std::mutex> lock (mutex);
         return streams;
+    }
+
+    std::vector<std::shared_ptr<juce::WebInputStream>> shutdownAndTakeAll()
+    {
+        std::vector<std::shared_ptr<juce::WebInputStream>> out;
+        std::lock_guard<std::mutex> lock (mutex);
+        shuttingDown = true;
+        out.swap (streams);
+        return out;
     }
 
     void cancelAll()
@@ -518,7 +536,7 @@ namespace
         stream->withCustomRequestCommand ("POST")
                .withExtraHeaders ("Content-Type: application/json\r\n"
                                   "Accept: application/json\r\n"
-                                  "User-Agent: Y2Kmeter/3.6.2\r\n")
+                                  "User-Agent: Y2Kmeter/3.6.5\r\n")
                .withConnectionTimeout (kHttpTimeoutMs)
                .withNumRedirectsToFollow (5);
 
@@ -594,7 +612,7 @@ namespace
         juce::URL url (encodeUrlSpaces (urlStr));
         auto stream = std::make_shared<juce::WebInputStream> (url, false);
         stream->withCustomRequestCommand ("GET")
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.2\r\n")
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.5\r\n")
                .withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (6);
 
@@ -790,7 +808,7 @@ namespace
         if (urlStr.isEmpty() || (isCancelled && isCancelled()))
             return false;
 
-        juce::String headers = "User-Agent: Y2Kmeter/3.6.2\r\nAccept-Encoding: identity\r\n";
+        juce::String headers = "User-Agent: Y2Kmeter/3.6.5\r\nAccept-Encoding: identity\r\n";
         if (rangeHeader.isNotEmpty())
             headers << "Range: " << rangeHeader << "\r\n";
 
@@ -1207,7 +1225,7 @@ namespace
                 partFile.deleteFile();
             }
 
-            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.2\r\nAccept-Encoding: identity\r\n";
+            juce::String extraHeaders = "User-Agent: Y2Kmeter/3.6.5\r\nAccept-Encoding: identity\r\n";
             if (tryingResume)
                 extraHeaders << "Range: bytes=" << juce::String (bytesWritten) << "-\r\n";
 
@@ -3082,63 +3100,46 @@ WinampSkinMuseumClient::~WinampSkinMuseumClient()
     if (watchdog_ != nullptr)
         watchdog_->stop();
 
-    auto activeSnap   = activeStreams_ != nullptr ? activeStreams_->snapshot()
+    auto activeSnap   = activeStreams_ != nullptr ? activeStreams_->shutdownAndTakeAll()
                                                   : std::vector<std::shared_ptr<juce::WebInputStream>>{};
-    auto downloadSnap = downloadStreams_ != nullptr ? downloadStreams_->snapshot()
+    auto downloadSnap = downloadStreams_ != nullptr ? downloadStreams_->shutdownAndTakeAll()
                                                     : std::vector<std::shared_ptr<juce::WebInputStream>>{};
+
+    // Drop queued-but-unstarted jobs immediately without blocking, then abort active streams
+    // before joining worker pools so no detached thread can outlive object/VST3 DLL unload.
+    if (pool_ != nullptr)         pool_->removeAllJobs (false, 0);
+    if (thumbPool_ != nullptr)    thumbPool_->removeAllJobs (false, 0);
+    if (downloadPool_ != nullptr) downloadPool_->removeAllJobs (false, 0);
+    if (cancelPool_ != nullptr)   cancelPool_->removeAllJobs (false, 0);
 
     if (pool_ != nullptr)         pool_->removeAllJobs (true, 0);
     if (thumbPool_ != nullptr)    thumbPool_->removeAllJobs (true, 0);
     if (downloadPool_ != nullptr) downloadPool_->removeAllJobs (true, 0);
-    if (cancelPool_ != nullptr)   cancelPool_->removeAllJobs (true, 0);
 
-    const bool hasInFlight =
-        ! activeSnap.empty() || ! downloadSnap.empty()
-        || (pool_ != nullptr && pool_->getNumJobs() > 0)
-        || (thumbPool_ != nullptr && thumbPool_->getNumJobs() > 0)
-        || (downloadPool_ != nullptr && downloadPool_->getNumJobs() > 0)
-        || (cancelPool_ != nullptr && cancelPool_->getNumJobs() > 0);
+    for (auto& s : activeSnap)
+        if (s != nullptr)
+            s->cancel();
+    for (auto& s : downloadSnap)
+        if (s != nullptr)
+            s->cancel();
 
-    if (hasInFlight)
+    auto drainAndJoinPool = [] (std::shared_ptr<juce::ThreadPool>& p)
     {
-        // 严禁在 UI 线程同步调 WebInputStream::cancel()（DNS 解析期会死等 createConnectionLock），
-        // 也严禁让 ~ThreadPool() 超时触发 Win32 TerminateThread 破坏 wininet.dll / ntdll 堆锁：
-        // 交由后台清理线程先取消网络流，再等待全部工作线程自然收尾后安全释放 ThreadPool。
-        std::thread ([s1 = std::move (activeSnap),
-                      s2 = std::move (downloadSnap),
-                      p1 = std::move (pool_),
-                      p2 = std::move (thumbPool_),
-                      p3 = std::move (downloadPool_),
-                      p4 = std::move (cancelPool_)]() mutable
+        if (p == nullptr)
+            return;
+        while (p->getNumJobs() > 0)
         {
-            for (auto& s : s1) if (s != nullptr) s->cancel();
-            for (auto& s : s2) if (s != nullptr) s->cancel();
+            p->removeAllJobs (true, 250);
+            if (p->getNumJobs() > 0)
+                juce::Thread::sleep (10);
+        }
+        p.reset();
+    };
 
-            auto drainPool = [] (std::shared_ptr<juce::ThreadPool>& p)
-            {
-                if (p == nullptr) return;
-                while (p->getNumJobs() > 0)
-                {
-                    p->removeAllJobs (true, 250);
-                    if (p->getNumJobs() > 0)
-                        juce::Thread::sleep (50);
-                }
-                p.reset();
-            };
-
-            drainPool (p1);
-            drainPool (p2);
-            drainPool (p3);
-            drainPool (p4);
-        }).detach();
-    }
-    else
-    {
-        pool_.reset();
-        thumbPool_.reset();
-        downloadPool_.reset();
-        cancelPool_.reset();
-    }
+    drainAndJoinPool (pool_);
+    drainAndJoinPool (thumbPool_);
+    drainAndJoinPool (downloadPool_);
+    drainAndJoinPool (cancelPool_);
 }
 
 void WinampSkinMuseumClient::cancelPendingJobs()

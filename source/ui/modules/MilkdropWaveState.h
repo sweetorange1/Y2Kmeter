@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -102,37 +103,80 @@ inline const char* GetWaveModeName(int mode)
     return kNames[mode];
 }
 
-// 在一行文本中，把某个 wave 键（如 "wave_mode"）后跟的赋值（支持
-// "key=value" 与 "key = value" 两种写法）替换为目标值。循环查找以覆盖
-// 同一行出现多次、以及短键作为长键前缀（wave_a 是 wave_additive 前缀）的情况。
+// 在一行文本中，把某个 wave 键（如 "wave_x" / "nWaveMode"）后跟的赋值（支持
+// "key=value" 与 "key = value" 两种写法）替换为目标值，严格排除标识符子串及
+// "==" / "!=" / "<=" / ">=" 比较表达式（例如 if(wave_x == 0.5, ...)）。
 inline bool ReplaceWaveKeyValue(std::string& line,
                                 const std::string& key,
                                 const std::string& value)
 {
+    auto isIdentChar = [](char ch) noexcept -> bool
+    {
+        return std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '_';
+    };
+
     bool replaced = false;
     std::size_t search_from = 0;
-    while (true)
+    while (search_from < line.size())
     {
         const std::size_t pos = line.find(key, search_from);
         if (pos == std::string::npos)
             break;
 
-        std::size_t eq = pos + key.size();
+        const std::size_t after_key = pos + key.size();
+        if ((pos > 0 && isIdentChar(line[pos - 1]))
+            || (after_key < line.size() && isIdentChar(line[after_key])))
+        {
+            search_from = after_key;
+            continue;
+        }
+
+        std::size_t eq = after_key;
         while (eq < line.size() && (line[eq] == ' ' || line[eq] == '\t'))
             ++eq;
-        if (eq < line.size() && line[eq] == '=')
+
+        // 仅匹配独立赋值 '='，排除 '=='（以及在 eq 处不为 '=' 的 '!=' / '<=' / '>='）
+        if (eq < line.size() && line[eq] == '='
+            && (eq + 1 >= line.size() || line[eq + 1] != '='))
         {
             const std::size_t val_start = eq + 1;
-            std::size_t val_end = line.find(';', val_start);
-            if (val_end == std::string::npos)
-                val_end = line.size();
+            std::size_t val_end = val_start;
+            int paren_depth = 0;
+            while (val_end < line.size())
+            {
+                const char c = line[val_end];
+                if (c == '(')
+                {
+                    ++paren_depth;
+                }
+                else if (c == ')')
+                {
+                    if (paren_depth > 0)
+                        --paren_depth;
+                    else
+                        break;
+                }
+                else if (c == ',' && paren_depth == 0)
+                {
+                    break;
+                }
+                else if (c == ';' || c == '\r')
+                {
+                    break;
+                }
+                else if (c == '/' && val_end + 1 < line.size() && line[val_end + 1] == '/')
+                {
+                    break;
+                }
+                ++val_end;
+            }
             line.replace(val_start, val_end - val_start, value);
             replaced = true;
             search_from = val_start + value.size();
         }
         else
         {
-            search_from = eq + 1;
+            search_from = (eq < line.size()) ? (eq + 1) : line.size();
         }
     }
     return replaced;

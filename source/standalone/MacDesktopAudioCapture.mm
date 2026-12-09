@@ -421,11 +421,7 @@ struct MacDesktopAudioCapture::Impl : public std::enable_shared_from_this<Impl>
 
     static float protectOutputSample (float v)
     {
-        if (! std::isfinite (v))
-            return 0.0f;
-
-        // 轻微软限幅，避免错误解码导致的硬削顶方波
-        return std::tanh (v);
+        return std::isfinite (v) ? v : 0.0f;
     }
 
     static uint32_t byteSwap32 (uint32_t v)

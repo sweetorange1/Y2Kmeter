@@ -41,11 +41,12 @@ public:
   TelemetryClient(const TelemetryClient&) = delete;
   TelemetryClient& operator=(const TelemetryClient&) = delete;
 
-  // 从 Windows 注册表读取授权状态。
-  //   · 读取 HKCU\Software\iisaacbeats\Y2Kmeter\TelemetryEnabled (REG_DWORD)
-  //   · 值为 1 → 启用遥测；值为 0 或键不存在 → 禁用（默认未授权）
-  //   · 非 Windows 平台直接设为禁用
-  //   · 应在启动流程早期调用，替代旧的 PropertiesFile 读取逻辑
+  // 读取遥测与更新检查授权状态：
+  //   · Windows：读取 HKCU\Software\iisaacbeats\Y2Kmeter\TelemetryEnabled (REG_DWORD)
+  //              值为 1 → 启用；值为 0 或键不存在 → 禁用
+  //   · macOS / 非 Windows：读取用户目录下 Y2Kmeter.uiPrefs.xml 的 telemetryEnabled 属性
+  //              （未设置时默认为 true，与 Windows 安装包默认开启行为一致）
+  //   · 应在启动流程早期调用
   void LoadFromRegistry();
 
   // 查询是否已启用（线程安全）

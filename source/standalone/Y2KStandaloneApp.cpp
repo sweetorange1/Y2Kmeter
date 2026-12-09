@@ -3174,6 +3174,23 @@ private:
             trayCb.onOpenWorkshop        = [this]() { openWorkshopFromTray(); };
         trayCb.onToggleAlwaysOnTop       = [this]() { toggleAlwaysOnTopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
+        trayCb.onOpacityChanged          = [this] (float v)
+        {
+            if (shuttingDown_)
+                return;
+            PinkXP::setTransparentOpacity (v);
+            getUserSettings().setValue ("ui.transparentOpacity", (double) PinkXP::getTransparentOpacity());
+           #if ! JUCE_WINDOWS
+            if (mainWindow != nullptr && PinkXP::isTransparentBackdrop())
+                y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
+                                                        true, PinkXP::getTransparentOpacity());
+           #endif
+            if (cachedEditor != nullptr)
+            {
+                cachedEditor->repaint();
+                cachedEditor->RequestGlFrame();
+            }
+        };
         trayCb.onToggleMinimizeToTray    = [this]() { toggleMinimizeToTrayPreference(); };
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {

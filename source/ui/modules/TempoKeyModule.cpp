@@ -614,19 +614,21 @@ juce::String TempoKeyModule::scaleNoteNames (int root, y2k::music::Mode mode)
     static const char kLetters[7]  = { 'C', 'D', 'E', 'F', 'G', 'A', 'B' };
     static const int  kLetterPc[7] = { 0, 2, 4, 5, 7, 9, 11 };
 
-    static const int kMajorSteps[7]    = { 0, 2, 4, 5, 7, 9, 11 };
-    static const int kNatMinorSteps[7] = { 0, 2, 3, 5, 7, 8, 10 };
-    static const int kHarmSteps[7]     = { 0, 2, 3, 5, 7, 8, 11 };
-    static const int kMelSteps[7]      = { 0, 2, 3, 5, 7, 9, 11 };
+    static const int kMajorSteps[7]      = { 0, 2, 4, 5, 7, 9, 11 };
+    static const int kNatMinorSteps[7]   = { 0, 2, 3, 5, 7, 8, 10 };
+    static const int kHarmSteps[7]       = { 0, 2, 3, 5, 7, 8, 11 };
+    static const int kMelSteps[7]        = { 0, 2, 3, 5, 7, 9, 11 };
+    static const int kMixolydianSteps[7] = { 0, 2, 4, 5, 7, 9, 10 };
 
     const int* steps = kMajorSteps;
 
     switch (mode)
     {
-        case y2k::music::Mode::major:         steps = kMajorSteps;    break;
-        case y2k::music::Mode::naturalMinor:  steps = kNatMinorSteps; break;
-        case y2k::music::Mode::harmonicMinor: steps = kHarmSteps;     break;
-        case y2k::music::Mode::melodicMinor:  steps = kMelSteps;      break;
+        case y2k::music::Mode::major:         steps = kMajorSteps;      break;
+        case y2k::music::Mode::naturalMinor:  steps = kNatMinorSteps;   break;
+        case y2k::music::Mode::harmonicMinor: steps = kHarmSteps;       break;
+        case y2k::music::Mode::melodicMinor:  steps = kMelSteps;        break;
+        case y2k::music::Mode::mixolydian:    steps = kMixolydianSteps; break;
     }
 
     int letterIndex = 0;

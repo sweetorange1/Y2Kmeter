@@ -3,8 +3,10 @@
 #include <JuceHeader.h>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <thread>
 
 #ifndef Y2K_ENABLE_PERF_COUNTERS
@@ -106,6 +108,7 @@ public:
     juce::File exportNow();
     void setAutoExportEnabled(bool enabled) noexcept;
     bool isAutoExportEnabled() const noexcept { return autoExportEnabled.load(std::memory_order_relaxed); }
+    void shutdown() noexcept;
 
 private:
     PerformanceCounterSystem();
@@ -172,6 +175,8 @@ private:
 
     std::atomic<bool> autoExportEnabled { false };
     std::atomic<bool> stopWorker        { false };
+    std::mutex workerMutex;
+    std::condition_variable workerCv;
     std::thread workerThread;
 
     std::atomic<juce::int64> windowStartNs { 0 };

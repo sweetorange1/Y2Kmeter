@@ -601,6 +601,31 @@ private:
 
    #if ! JUCE_MAC
     // ------------------------------------------------------
+    // 纯 CPU SoftwareImageType 缩图辅助：严禁调用 juce::Image::rescaled()，
+    // 因为 JUCE 8 Image::rescaled 默认实例化 NativeImageType（Windows 上会暗中拉起 Direct2D / DXGI）。
+    // ------------------------------------------------------
+    static juce::Image rescaleSoftwareArgb (const juce::Image& src,
+                                            int dstW,
+                                            int dstH,
+                                            juce::Graphics::ResamplingQuality quality
+                                                = juce::Graphics::highResamplingQuality)
+    {
+        if (! src.isValid() || dstW <= 0 || dstH <= 0)
+            return {};
+
+        if (src.getWidth() == dstW && src.getHeight() == dstH)
+            return src;
+
+        juce::Image dst (juce::Image::ARGB, dstW, dstH, true, juce::SoftwareImageType {});
+        juce::Graphics g (dst);
+        g.setImageResamplingQuality (quality);
+        g.drawImage (src,
+                     0, 0, dstW, dstH,
+                     0, 0, src.getWidth(), src.getHeight());
+        return dst;
+    }
+
+    // ------------------------------------------------------
     // 渐进高质量下采样：把 3000×3000 的 logo_png 逐级减半到目标尺寸，
     // 避免单步大幅缩图带来的锯齿与发糊。
     // ------------------------------------------------------
@@ -614,11 +639,11 @@ private:
         {
             const int nextW = juce::jmax (targetSize, cur.getWidth()  / 2);
             const int nextH = juce::jmax (targetSize, cur.getHeight() / 2);
-            cur = cur.rescaled (nextW, nextH, juce::Graphics::highResamplingQuality);
+            cur = rescaleSoftwareArgb (cur, nextW, nextH, juce::Graphics::highResamplingQuality);
         }
 
         if (cur.getWidth() != targetSize || cur.getHeight() != targetSize)
-            cur = cur.rescaled (targetSize, targetSize, juce::Graphics::highResamplingQuality);
+            cur = rescaleSoftwareArgb (cur, targetSize, targetSize, juce::Graphics::highResamplingQuality);
 
         return cur;
     }
@@ -688,7 +713,7 @@ private:
 
                         if (anyAlpha)
                         {
-                            result = juce::Image (juce::Image::ARGB, w, h, true);
+                            result = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
                             juce::Image::BitmapData bd (result, juce::Image::BitmapData::writeOnly);
                             for (int y = 0; y < h; ++y)
                             {
@@ -713,7 +738,7 @@ private:
         DestroyIcon (hIcon);
 
         if (result.isValid() && (result.getWidth() != targetW || result.getHeight() != targetH))
-            result = result.rescaled (targetW, targetH, juce::Graphics::highResamplingQuality);
+            result = rescaleSoftwareArgb (result, targetW, targetH, juce::Graphics::highResamplingQuality);
 
         return result;
     }
@@ -759,12 +784,12 @@ private:
         if (decoded.isValid())
             return downscaleProgressively (std::move (decoded), targetPx);
 
-        // 极端兜底：矢量绘制粉色小仪表图标，保证托盘图标永不为空
-        juce::Image fallback (juce::Image::ARGB, targetPx, targetPx, true);
+        // 极端兜底：矢量绘制粉色小仪表图标，保证托盘图标永不为空（纯 CPU SoftwareImageType + 硬朗直角）
+        juce::Image fallback (juce::Image::ARGB, targetPx, targetPx, true, juce::SoftwareImageType {});
         juce::Graphics g (fallback);
         const float s = (float) targetPx;
         g.setColour (PinkXP::pink500);
-        g.fillRoundedRectangle (1.0f, 1.0f, s - 2.0f, s - 2.0f, s * 0.18f);
+        g.fillRect (1, 1, juce::jmax (1, targetPx - 2), juce::jmax (1, targetPx - 2));
         g.setColour (juce::Colours::white);
         g.fillRect (s * 0.20f, s * 0.45f, s * 0.16f, s * 0.35f);
         g.fillRect (s * 0.42f, s * 0.22f, s * 0.16f, s * 0.58f);

@@ -216,18 +216,28 @@ namespace VuNeedleDetail
         if (rect.getWidth() < 8.0f || rect.getHeight() < 8.0f)
             return;
 
-        constexpr float rad = 2.0f;
+        const auto curSkin = PinkXP::getCurrentSkin();
+        const float rad = (curSkin == PinkXP::SkinId::pinkXP || curSkin == PinkXP::SkinId::crt) ? 0.0f : 2.0f;
         g.setColour (interiorBg);
-        g.fillRoundedRectangle (rect, rad);
+        if (rad > 0.0f)
+            g.fillRoundedRectangle (rect, rad);
+        else
+            g.fillRect (rect);
 
         // Outer soft neon tube aura + sharp 1px hot white-tinted tube core
         if (! PinkXP::isGreenScreenBackdrop())
         {
             g.setColour (accentCol.withAlpha (0.28f));
-            g.drawRoundedRectangle (rect.reduced (0.5f), rad, 3.2f);
+            if (rad > 0.0f)
+                g.drawRoundedRectangle (rect.reduced (0.5f), rad, 3.2f);
+            else
+                g.drawRect (rect, 2.0f);
         }
         g.setColour (accentCol.interpolatedWith (juce::Colours::white, 0.38f).withAlpha (0.92f));
-        g.drawRoundedRectangle (rect.reduced (0.5f), rad, 1.1f);
+        if (rad > 0.0f)
+            g.drawRoundedRectangle (rect.reduced (0.5f), rad, 1.1f);
+        else
+            g.drawRect (rect.reduced (0.5f), 1.0f);
 
         // Crisp 5px glowing corner techno L-brackets
         if (rect.getWidth() >= 30.0f && rect.getHeight() >= 24.0f)
@@ -3664,6 +3674,16 @@ void VuMeterModule::drawNeedleRetroWarmDial (juce::Graphics& g, juce::Rectangle<
                     PinkXP::Craft::drawBadgePill (g, tagI, tagBg, tagBd);
                     PinkXP::drawCachedText (g, channelTag, tagI, juce::Justification::centred,
                                             isCrt ? 7.8f : 8.5f, juce::Font::bold, PinkXP::readableInkOn (tagBg), true);
+                }
+                else if (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
+                {
+                    const auto tagI = tagBox.toNearestInt();
+                    g.setColour (face.scaleInk.withAlpha (0.14f));
+                    g.fillRect (tagI);
+                    g.setColour (face.scaleInk.withAlpha (0.45f));
+                    g.drawRect (tagI, 1);
+                    PinkXP::drawCachedText (g, channelTag, tagBox, juce::Justification::centred,
+                                            8.5f, juce::Font::bold, face.scaleInk.withAlpha (0.86f), true);
                 }
                 else
                 {

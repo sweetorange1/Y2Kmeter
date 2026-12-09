@@ -90,13 +90,17 @@ void UpdateDialog::paint(juce::Graphics& g) {
                                        iconCol.getY() + 6, 42, 42);
   if (info_.force_update) {
     g.setColour(PinkXP::pink600.withAlpha(0.12f));
-    g.fillRoundedRectangle(iconBox.toFloat(), 4.0f);
+    g.fillRect(iconBox);
+    g.setColour(PinkXP::pink600.withAlpha(0.45f));
+    g.drawRect(iconBox, 1);
     g.setColour(PinkXP::pink600);
     g.setFont(PinkXP::getFont(22.0f, juce::Font::bold));
     g.drawText(y2k::tr ("!!"), iconBox, juce::Justification::centred, false);
   } else {
     g.setColour(PinkXP::pink300.withAlpha(0.20f));
-    g.fillRoundedRectangle(iconBox.toFloat(), 4.0f);
+    g.fillRect(iconBox);
+    g.setColour(PinkXP::pink500.withAlpha(0.45f));
+    g.drawRect(iconBox, 1);
     g.setColour(PinkXP::pink500);
     g.setFont(PinkXP::getFont(22.0f, juce::Font::bold));
     g.drawText(y2k::tr ("i"), iconBox, juce::Justification::centred, false);
@@ -137,8 +141,11 @@ void UpdateDialog::paint(juce::Graphics& g) {
 
       auto logArea = changeArea.withY(changeArea.getY() + 14)
                                 .withHeight(changeArea.getHeight() - 14);
+      const auto logBox = logArea.reduced(0, 2);
       g.setColour(PinkXP::pink50.withAlpha(0.5f));
-      g.fillRoundedRectangle(logArea.toFloat().reduced(0, 2), 2.0f);
+      g.fillRect(logBox);
+      g.setColour(PinkXP::shdw.withAlpha(0.35f));
+      g.drawRect(logBox, 1);
 
       g.setColour(PinkXP::ink.withAlpha(0.75f));
       g.setFont(PinkXP::getFont(8.5f, juce::Font::plain));
@@ -287,11 +294,11 @@ void UpdateDialog::ExecuteButton(int idx) {
   switch (static_cast<ButtonId>(idx)) {
     case ButtonId::kDownload: {
       Y2K_LOG("[UpdateDialog] Download button -> opening URL");
-      if (info_.download_url.isNotEmpty()) {
-        juce::URL(info_.download_url).launchInDefaultBrowser();
-      } else {
+      const auto safeUrl = info_.download_url.trim();
+      if (safeUrl.startsWithIgnoreCase("https://"))
+        juce::URL(safeUrl).launchInDefaultBrowser();
+      else
         juce::URL("https://iisaacbeats.cn").launchInDefaultBrowser();
-      }
       break;
     }
     case ButtonId::kRemind: {

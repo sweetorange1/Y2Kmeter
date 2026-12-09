@@ -591,11 +591,14 @@ void PhaseModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     // Oscilloscope 点云数据（从聚合帧内的 oscL/oscR 直接 memcpy 入 juce::Array）
     if (items.gonio && frame.has (AnalyserHub::Kind::Oscilloscope))
     {
-        const int n = (int) frame.oscL.size();
+        const int n = (int) juce::jmin (frame.oscL.size(), frame.oscR.size());
         oscL.resize(n);
         oscR.resize(n);
-        std::memcpy (oscL.getRawDataPointer(), frame.oscL.data(), (size_t) n * sizeof (float));
-        std::memcpy (oscR.getRawDataPointer(), frame.oscR.data(), (size_t) n * sizeof (float));
+        if (n > 0)
+        {
+            std::memcpy (oscL.getRawDataPointer(), frame.oscL.data(), (size_t) n * sizeof (float));
+            std::memcpy (oscR.getRawDataPointer(), frame.oscR.data(), (size_t) n * sizeof (float));
+        }
         if (gonioBandActive())
             refreshBandSplit();
     }

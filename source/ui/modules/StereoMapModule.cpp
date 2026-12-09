@@ -156,9 +156,10 @@ namespace
         static constexpr int kWSteps   = 33;
         static constexpr int kValSteps = 17;
 
-        juce::uint32 gen        = 0;
-        juce::uint32 leftArgb   = 0;
-        juce::uint32 rightArgb  = 0;
+        bool         built       = false;
+        juce::uint32 gen         = 0;
+        juce::uint32 leftArgb    = 0;
+        juce::uint32 rightArgb   = 0;
         juce::uint32 contentArgb = 0;
         juce::Colour table[kWSteps][kValSteps];
 
@@ -168,9 +169,10 @@ namespace
             const auto lKey = leftRamp.mid.getARGB();
             const auto rKey = rightRamp.mid.getARGB();
             const auto cKey = PinkXP::content.getARGB();
-            if (gen == gNow && gen != 0 && leftArgb == lKey && rightArgb == rKey && contentArgb == cKey)
+            if (built && gen == gNow && leftArgb == lKey && rightArgb == rKey && contentArgb == cKey)
                 return;
 
+            built       = true;
             gen         = gNow;
             leftArgb    = lKey;
             rightArgb   = rKey;

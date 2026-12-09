@@ -232,7 +232,8 @@ void TempoEstimator::pushAudio (const float* mono, int numSamples)
 
     for (int i = 0; i < numSamples; ++i)
     {
-        hist[(size_t) histWrite] = mono[i];
+        const float raw = mono[i];
+        hist[(size_t) histWrite] = std::isfinite (raw) ? std::clamp (raw, -1.0e4f, 1.0e4f) : 0.0f;
 
         if (++histWrite >= windowSize)
             histWrite = 0;
@@ -817,8 +818,8 @@ void TempoEstimator::estimateTempo()
             {
                 const double d = (double) (beats[k] - beats[k - 1]);
 
-                // 剔除漏检（约 2×）与多检（约 0.5×）
-                if (d > refinedLag * 0.7 && d < refinedLag * 1.4)
+                // 剔除异常非有限值以及漏检（约 2×）与多检（约 0.5×）
+                if (std::isfinite (d) && d > refinedLag * 0.7 && d < refinedLag * 1.4)
                     intervals.push_back (d);
             }
 

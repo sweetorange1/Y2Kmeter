@@ -162,9 +162,8 @@ namespace MilkdropParams
         layout.add (std::make_unique<juce::AudioParameterBool> (kPresetPrev,   "Preset Prev",   false));
         layout.add (std::make_unique<juce::AudioParameterBool> (kPresetRandom, "Preset Random", false));
         // 当前预设索引（持久化；宿主可 automation 跳转）。
-        // 范围上限保守取 4095：预设集 1114 个足够，同时避免 AudioParameterInt
-        // getNumSteps 过大（100000 级）给部分宿主参数枚举带来兼容性负担。
-        layout.add (std::make_unique<juce::AudioParameterInt>  (kPresetIndex,  "Preset Index",  0, 4095, 0));
+        // 范围上限提升至 32767（32,768 槽位），完整覆盖全部 9,921 个内置 .milk 预设及用户扩展预设。
+        layout.add (std::make_unique<juce::AudioParameterInt>  (kPresetIndex,  "Preset Index",  0, 32767, 0));
 
         return layout;
     }

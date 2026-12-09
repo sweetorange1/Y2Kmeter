@@ -108,8 +108,16 @@ void ModuleToyState::paint (juce::Graphics& g)
 // ==========================================================
 // ToyContext
 // ==========================================================
+namespace
+{
+    inline float sanitizeEnergy01 (float e) noexcept
+    {
+        return std::isfinite (e) ? juce::jlimit (0.0f, 1.0f, e) : 0.5f;
+    }
+}
+
 ToyLevel ToyContext::level() const { return director ? director->getLevel() : ToyLevel::Normal; }
-float    ToyContext::audioEnergy() const { return director ? director->audioEnergy() : 0.5f; }
+float    ToyContext::audioEnergy() const { return sanitizeEnergy01 (director ? director->audioEnergy() : 0.5f); }
 float    ToyContext::uiScale() const noexcept { return director ? director->uiScale() : 1.0f; }
 
 juce::Rectangle<int> ToyContext::contentBounds() const
@@ -1336,15 +1344,21 @@ float ToyDirector::audioEnergy() const
 
     if (frame->has (AnalyserHub::Kind::Loudness))
     {
-        const float rms = (frame->loudness.rmsL + frame->loudness.rmsR) * 0.5f; // dBFS -144..0
-        return juce::jlimit (0.0f, 1.0f, (rms + 60.0f) / 60.0f);
+        const float rL  = std::isfinite (frame->loudness.rmsL) ? frame->loudness.rmsL : -144.0f;
+        const float rR  = std::isfinite (frame->loudness.rmsR) ? frame->loudness.rmsR : -144.0f;
+        const float rms = (rL + rR) * 0.5f; // dBFS -144..0
+        return std::isfinite (rms) ? juce::jlimit (0.0f, 1.0f, (rms + 60.0f) / 60.0f) : 0.0f;
     }
-    if (frame->has (AnalyserHub::Kind::Oscilloscope))
+    if (frame->has (AnalyserHub::Kind::Oscilloscope) && ! frame->oscL.empty())
     {
         double sum = 0.0;
-        for (float s : frame->oscL) sum += (double) s * s;
+        for (float s : frame->oscL)
+        {
+            const float fs = std::isfinite (s) ? s : 0.0f;
+            sum += (double) fs * (double) fs;
+        }
         const float rms = (float) std::sqrt (sum / (double) frame->oscL.size());
-        return juce::jlimit (0.0f, 1.0f, rms * 8.0f);
+        return std::isfinite (rms) ? juce::jlimit (0.0f, 1.0f, rms * 8.0f) : 0.0f;
     }
     return 0.5f;
 }

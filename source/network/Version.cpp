@@ -10,16 +10,18 @@
 namespace y2k {
 namespace network {
 
-// 解析 "X.Y.Z" 或 "X.Y.Z-prerelease" 或 "X.Y.Z-prerelease+build"
+// 解析 "X.Y.Z" / "vX.Y.Z" / "X.Y.Z-prerelease" / "X.Y.Z-prerelease+build"
 // 解析失败时返回 SemVer{major=-1}
 SemVer SemVer::Parse(const juce::String& raw) {
   SemVer v;
-  if (raw.isEmpty()) {
+  auto str = raw.trim();
+  if (str.startsWithChar('v') || str.startsWithChar('V')) {
+    str = str.substring(1);
+  }
+  if (str.isEmpty()) {
     v.major = -1;
     return v;
   }
-
-  auto str = raw.trimStart();
 
   // 剥离 build 元数据（不参与比较）
   const int plusPos = str.indexOfChar('+');
@@ -33,6 +35,12 @@ SemVer SemVer::Parse(const juce::String& raw) {
   if (dashPos >= 0) {
     v.prerelease = str.substring(dashPos + 1);
     str = str.substring(0, dashPos);
+  }
+
+  if (str.isEmpty() || str.startsWithChar('.') || str.endsWithChar('.')
+      || str.contains("..")) {
+    v.major = -1;
+    return v;
   }
 
   // 解析 major.minor.patch

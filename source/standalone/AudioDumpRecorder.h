@@ -2,6 +2,11 @@
 
 #include <JuceHeader.h>
 #include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 class AudioDumpRecorder
 {
@@ -17,17 +22,21 @@ public:
     void configureFromEnvironment();
     bool isEnabled() const noexcept { return enabled.load (std::memory_order_acquire); }
 
+    // Real-time lock-free SPSC push: zero heap allocations, zero SpinLock, zero disk I/O on audio thread.
     void push (Route route,
                const float* left,
                const float* right,
                int numSamples,
-               double sampleRate);
+               double sampleRate) noexcept;
 
     void flushSummary();
     juce::File getSessionDirectory() const;
 
 private:
-    AudioDumpRecorder() = default;
+    AudioDumpRecorder();
+    ~AudioDumpRecorder();
+
+    static constexpr int kFifoCapacityFrames = 1 << 18; // 262,144 stereo frames (~1.36s @ 192 kHz)
 
     struct StreamStats
     {
@@ -41,22 +50,28 @@ private:
 
     struct StreamState
     {
-        std::unique_ptr<juce::FileOutputStream> stream;
+        juce::AbstractFifo fifo { kFifoCapacityFrames };
+        std::vector<float> fifoInterleaved;
+        std::atomic<double> latestSampleRate { 0.0 };
+
+        std::FILE* rawFile = nullptr;
         StreamStats stats;
         juce::String fileName;
     };
 
-    void ensureSessionPrepared();
-    void writeStream (StreamState& state,
-                      const float* left,
-                      const float* right,
-                      int numSamples,
-                      double sampleRate);
-    void writeSummaryToDisk() const;
+    void workerLoop();
+    void drainAllStreamsLocked();
+    void drainStreamLocked (StreamState& state);
+    void writeSummaryToDiskLocked() const;
+    static std::FILE* openBinaryWrite (const juce::File& file) noexcept;
 
-    mutable juce::SpinLock lock;
-    std::atomic<bool> enabled { false };
-    bool configured = false;
+    mutable std::mutex ioMutex;
+    std::condition_variable writerCv;
+    std::thread writerThread;
+
+    std::atomic<bool> enabled    { false };
+    std::atomic<bool> configured { false };
+    std::atomic<bool> stopWriter { false };
 
     juce::File sessionDir;
     StreamState micState;

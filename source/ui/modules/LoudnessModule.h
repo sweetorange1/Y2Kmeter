@@ -71,6 +71,10 @@ private:
         {
             if (! std::isfinite(newValue))
                 newValue = -144.0f;
+            if (! std::isfinite(smoothed))
+                smoothed = -144.0f;
+            if (! std::isfinite(peakValue))
+                peakValue = -144.0f;
 
             // 平滑：上升快，下降慢（按 dt 换算，120Hz 标定）
             const float dtSec = deltaMs * 0.001f;

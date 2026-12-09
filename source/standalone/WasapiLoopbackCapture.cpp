@@ -309,26 +309,72 @@ namespace
         JUCE_DECLARE_NON_COPYABLE (TargetWatch)
     };
 
-    // 采集主循环：两种目标共用。返回 = stop() / 采集流失效 / 目标程序退出。
-    //   dataEvent / watch 为空 = 整机输出模式（纯轮询、不关心进程死活）。
+    // 整机输出模式：监听系统默认播放端点是否切换（如扬声器 → USB/蓝牙耳机）
+    class DefaultEndpointWatch
+    {
+    public:
+        explicit DefaultEndpointWatch (std::wstring activeId)
+            : currentId (std::move (activeId))
+        {
+            CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                              IID_PPV_ARGS (enumerator.GetAddressOf()));
+        }
+
+        bool changed()
+        {
+            if (enumerator == nullptr || currentId.empty())
+                return false;
+
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastPoll < std::chrono::milliseconds (500))
+                return false;
+            lastPoll = now;
+
+            ComPtr<IMMDevice> device;
+            if (FAILED (enumerator->GetDefaultAudioEndpoint (eRender, eConsole, &device)) || device == nullptr)
+                return true; // 默认端点消失（全部外放设备拔出）→ 退出当前流并进入重连等待
+
+            LPWSTR rawId = nullptr;
+            if (FAILED (device->GetId (&rawId)) || rawId == nullptr)
+                return false;
+
+            const bool diff = (currentId != rawId);
+            CoTaskMemFree (rawId);
+            return diff;
+        }
+
+    private:
+        ComPtr<IMMDeviceEnumerator> enumerator;
+        std::wstring                currentId;
+        std::chrono::steady_clock::time_point lastPoll = std::chrono::steady_clock::now();
+
+        JUCE_DECLARE_NON_COPYABLE (DefaultEndpointWatch)
+    };
+
+    // 采集主循环：两种目标共用。返回 = stop() / 采集流失效 / 默认端点切换 / 目标程序退出。
+    //   dataEvent / watch 为空 = 整机输出模式（纯轮询、由 endpointWatch 检测默认外放切换）。
     void pumpCapture (IAudioCaptureClient*      captureClient,
                       const WAVEFORMATEX*       format,
                       HANDLE                    dataEvent,
                       TargetWatch*              watch,
+                      DefaultEndpointWatch*     endpointWatch,
                       const std::atomic<bool>&  shouldStop,
                       CaptureSink&              sink)
     {
         const double sampleRate = (double) format->nSamplesPerSec;
 
-        // 没数据时最多等这么久，再回来补静音 / 看 stop() / 看目标是否退出
+        // 没数据时最多等这么久，再回来补静音 / 看 stop() / 看目标是否退出或默认设备切换
         const DWORD pollMs = 5;
 
         while (! shouldStop.load (std::memory_order_acquire))
         {
+            if (endpointWatch != nullptr && endpointWatch->changed())
+                return;
+
             UINT32 packetLength = 0;
             HRESULT hr = captureClient->GetNextPacketSize (&packetLength);
             if (FAILED (hr))
-                return;   // 流失效（设备被拔 / 格式变化 / 引擎重启 ...）
+                return;   // 流失效（AUDCLNT_E_DEVICE_INVALIDATED：设备被拔 / 采样率变化 / 引擎重启 ...）
 
             if (packetLength == 0)
             {
@@ -354,7 +400,8 @@ namespace
                 DWORD   flags    = 0;
 
                 hr = captureClient->GetBuffer (&data, &frames, &flags, nullptr, nullptr);
-                if (FAILED (hr)) { packetLength = 0; break; }
+                if (FAILED (hr))
+                    return;   // 流在读取中途失效（如 AUDCLNT_E_DEVICE_INVALIDATED），立即交回上层重连
 
                 if (frames > 0)
                 {
@@ -372,16 +419,26 @@ namespace
 
                 captureClient->ReleaseBuffer (frames);
 
+                if (shouldStop.load (std::memory_order_acquire)
+                    || (endpointWatch != nullptr && endpointWatch->changed()))
+                    return;
+
                 hr = captureClient->GetNextPacketSize (&packetLength);
-                if (FAILED (hr)) { packetLength = 0; break; }
+                if (FAILED (hr))
+                    return;
             }
         }
     }
 
-    // 打开"默认"渲染端点（就是系统当前外放设备）的 IAudioClient 并取它的 mix format。
+    // 打开"默认"渲染端点（就是系统当前外放设备）的 IAudioClient 并取它的 mix format（及可选的端点 ID）。
     //   成功返回空串，失败返回错误描述。
-    juce::String openDefaultRenderClient (ComPtr<IAudioClient>& client, MixFormatPtr& mixFormat)
+    juce::String openDefaultRenderClient (ComPtr<IAudioClient>& client,
+                                          MixFormatPtr&         mixFormat,
+                                          std::wstring*         outEndpointId = nullptr)
     {
+        if (outEndpointId != nullptr)
+            outEndpointId->clear();
+
         ComPtr<IMMDeviceEnumerator> enumerator;
         if (FAILED (CoCreateInstance (__uuidof (MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                       IID_PPV_ARGS (enumerator.GetAddressOf()))))
@@ -390,6 +447,16 @@ namespace
         ComPtr<IMMDevice> device;
         if (FAILED (enumerator->GetDefaultAudioEndpoint (eRender, eConsole, &device)) || device == nullptr)
             return "GetDefaultAudioEndpoint(eRender) failed; no active playback device?";
+
+        if (outEndpointId != nullptr)
+        {
+            LPWSTR rawId = nullptr;
+            if (SUCCEEDED (device->GetId (&rawId)) && rawId != nullptr)
+            {
+                *outEndpointId = rawId;
+                CoTaskMemFree (rawId);
+            }
+        }
 
         if (FAILED (device->Activate (__uuidof (IAudioClient), CLSCTX_ALL, nullptr,
                                       (void**) client.ReleaseAndGetAddressOf())))
@@ -670,43 +737,105 @@ void WasapiLoopbackCapture::runCaptureThread()
 }
 
 // ----------------------------------------------------------
-// A) 整机输出：默认渲染端点回环
+// A) 整机输出：默认渲染端点回环（支持 AUDCLNT_E_DEVICE_INVALIDATED / 采样率变更 / 默认设备热插拔自动重连）
 // ----------------------------------------------------------
 void WasapiLoopbackCapture::runEndpointCapture()
 {
-    ComPtr<IAudioClient> audioClient;
-    MixFormatPtr         mixFormat;
-
-    const juce::String openError = openDefaultRenderClient (audioClient, mixFormat);
-    if (openError.isNotEmpty())
-        return fail (openError);
-
-    // 100ms buffer（REFERENCE_TIME 单位 = 100ns）
-    const REFERENCE_TIME bufferDuration = 10 * 1000 * 100;
-    HRESULT hr = audioClient->Initialize (AUDCLNT_SHAREMODE_SHARED,
-                                          AUDCLNT_STREAMFLAGS_LOOPBACK,
-                                          bufferDuration,
-                                          0,
-                                          mixFormat.get(),
-                                          nullptr);
-    if (FAILED (hr))
-        return fail ("IAudioClient::Initialize(LOOPBACK) failed (" + hrText (hr) + ")");
-
-    ComPtr<IAudioCaptureClient> captureClient;
-    hr = audioClient->GetService (__uuidof (IAudioCaptureClient), (void**) captureClient.GetAddressOf());
-    if (FAILED (hr))
-        return fail ("IAudioClient::GetService(IAudioCaptureClient) failed");
-
-    hr = audioClient->Start();
-    if (FAILED (hr))
-        return fail ("IAudioClient::Start failed");
-
-    running.store (true, std::memory_order_release);
-
     CaptureSink sink (onAudio);
-    pumpCapture (captureClient.Get(), mixFormat.get(), nullptr, nullptr, shouldStop, sink);
+    double      fallbackSampleRate = 48000.0;
+    bool        everStarted        = false;
 
-    audioClient->Stop();
+    auto tryOpenEndpointStream = [&] (ComPtr<IAudioClient>&        outAudioClient,
+                                      ComPtr<IAudioCaptureClient>& outCaptureClient,
+                                      MixFormatPtr&                outMixFormat,
+                                      std::wstring&                outEndpointId) -> juce::String
+    {
+        outCaptureClient.Reset();
+        outAudioClient.Reset();
+        outMixFormat.reset();
+        outEndpointId.clear();
+
+        const juce::String openError = openDefaultRenderClient (outAudioClient, outMixFormat, &outEndpointId);
+        if (openError.isNotEmpty())
+            return openError;
+
+        // 100ms buffer（REFERENCE_TIME 单位 = 100ns）
+        const REFERENCE_TIME bufferDuration = 10 * 1000 * 100;
+        HRESULT hr = outAudioClient->Initialize (AUDCLNT_SHAREMODE_SHARED,
+                                                 AUDCLNT_STREAMFLAGS_LOOPBACK,
+                                                 bufferDuration,
+                                                 0,
+                                                 outMixFormat.get(),
+                                                 nullptr);
+        if (FAILED (hr))
+            return "IAudioClient::Initialize(LOOPBACK) failed (" + hrText (hr) + ")";
+
+        hr = outAudioClient->GetService (__uuidof (IAudioCaptureClient),
+                                         (void**) outCaptureClient.ReleaseAndGetAddressOf());
+        if (FAILED (hr) || outCaptureClient == nullptr)
+            return "IAudioClient::GetService(IAudioCaptureClient) failed";
+
+        hr = outAudioClient->Start();
+        if (FAILED (hr))
+            return "IAudioClient::Start failed";
+
+        return {};
+    };
+
+    while (! shouldStop.load (std::memory_order_acquire))
+    {
+        ComPtr<IAudioClient>        audioClient;
+        ComPtr<IAudioCaptureClient> captureClient;
+        MixFormatPtr                mixFormat;
+        std::wstring                endpointId;
+
+        const juce::String err = tryOpenEndpointStream (audioClient, captureClient, mixFormat, endpointId);
+        if (err.isEmpty())
+        {
+            if (mixFormat != nullptr && mixFormat->nSamplesPerSec >= 8000)
+                fallbackSampleRate = (double) mixFormat->nSamplesPerSec;
+
+            everStarted = true;
+            running.store (true, std::memory_order_release);
+
+            DefaultEndpointWatch endpointWatch (std::move (endpointId));
+            pumpCapture (captureClient.Get(), mixFormat.get(),
+                         nullptr, nullptr, &endpointWatch, shouldStop, sink);
+
+            captureClient.Reset();
+            if (audioClient != nullptr)
+            {
+                audioClient->Stop();
+                audioClient.Reset();
+            }
+
+            if (shouldStop.load (std::memory_order_acquire))
+                break;
+
+            // 设备刚失效或默认端点切换：给 Windows CoreAudio 50ms 完成端点状态迁移再重连，期间维持静音节拍
+            const auto settleUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds (50);
+            while (! shouldStop.load (std::memory_order_acquire)
+                   && std::chrono::steady_clock::now() < settleUntil)
+            {
+                sink.emitSilenceIfDue (fallbackSampleRate);
+                Sleep (5);
+            }
+            continue;
+        }
+
+        // 首次启动即无法打开默认播放端点：立即按失败返回给 start() 调用方
+        if (! everStarted)
+            return fail (err);
+
+        // 运行中途设备被拔出或音频服务重启：保持 running == true，持续输出静音并每 250ms 自动重试接回新默认端点
+        const auto retryUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds (250);
+        while (! shouldStop.load (std::memory_order_acquire)
+               && std::chrono::steady_clock::now() < retryUntil)
+        {
+            sink.emitSilenceIfDue (fallbackSampleRate);
+            Sleep (5);
+        }
+    }
 }
 
 // ----------------------------------------------------------
@@ -739,6 +868,13 @@ void WasapiLoopbackCapture::runProcessCapture()
 
         if (pid != 0)
         {
+            {
+                ComPtr<IAudioClient> client;
+                MixFormatPtr         mixFormat;
+                if (openDefaultRenderClient (client, mixFormat).isEmpty() && mixFormat->nSamplesPerSec >= 8000)
+                    sampleRate = (double) mixFormat->nSamplesPerSec;
+            }
+
             ProcessStream stream;
             const juce::String error = stream.open (pid, (DWORD) sampleRate, shouldStop);
 
@@ -749,7 +885,7 @@ void WasapiLoopbackCapture::runProcessCapture()
                 // 返回 = stop() / 目标退出 / 流失效；后两种落到下面的等待，稍后重新解析目标
                 TargetWatch watch (pid, targetExeName);
                 pumpCapture (stream.capture.Get(), &stream.format.Format,
-                             stream.dataEvent, &watch, shouldStop, sink);
+                             stream.dataEvent, &watch, nullptr, shouldStop, sink);
             }
             else if (! running.load (std::memory_order_acquire))
             {

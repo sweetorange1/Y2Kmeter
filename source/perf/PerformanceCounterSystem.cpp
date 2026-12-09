@@ -109,16 +109,29 @@ juce::int64 PerformanceCounterSystem::nowNs() noexcept
 PerformanceCounterSystem::PerformanceCounterSystem()
 {
     windowStartNs.store(nowNs(), std::memory_order_relaxed);
-#if Y2K_ENABLE_PERF_COUNTERS
-    maybeStartWorker();
-#endif
 }
 
 PerformanceCounterSystem::~PerformanceCounterSystem()
 {
-    stopWorker.store(true, std::memory_order_relaxed);
+    stopWorker.store(true, std::memory_order_release);
+    workerCv.notify_all();
+    // DLL_PROCESS_DETACH LdrpLoaderLock safety: never call thread::join inside static singleton destructor.
     if (workerThread.joinable())
-        workerThread.join();
+        workerThread.detach();
+}
+
+void PerformanceCounterSystem::shutdown() noexcept
+{
+    stopWorker.store(true, std::memory_order_release);
+    workerCv.notify_all();
+    std::thread toJoin;
+    {
+        const std::lock_guard<std::mutex> lk(workerMutex);
+        if (workerThread.joinable())
+            toJoin = std::move(workerThread);
+    }
+    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id())
+        toJoin.join();
 }
 
 void PerformanceCounterSystem::markCurrentThreadRole(ThreadRole role, const char* threadNameHint) noexcept
@@ -244,6 +257,10 @@ void PerformanceCounterSystem::setAutoExportEnabled(bool enabled) noexcept
     autoExportEnabled.store(false, std::memory_order_relaxed);
 #else
     autoExportEnabled.store(enabled, std::memory_order_relaxed);
+    if (enabled)
+    {
+        try { maybeStartWorker(); } catch (...) {}
+    }
 #endif
 }
 
@@ -628,14 +645,24 @@ juce::String PerformanceCounterSystem::buildCsv(juce::int64 nowNsValue, double w
 
 void PerformanceCounterSystem::maybeStartWorker()
 {
+    const std::lock_guard<std::mutex> lk(workerMutex);
+    if (workerThread.joinable())
+        return;
+    stopWorker.store(false, std::memory_order_release);
     workerThread = std::thread([this]() { workerLoop(); });
 }
 
 void PerformanceCounterSystem::workerLoop()
 {
-    while (! stopWorker.load(std::memory_order_relaxed))
+    while (! stopWorker.load(std::memory_order_acquire))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        {
+            std::unique_lock<std::mutex> lk(workerMutex);
+            workerCv.wait_for(lk, std::chrono::milliseconds(500),
+                              [this]() { return stopWorker.load(std::memory_order_acquire); });
+        }
+        if (stopWorker.load(std::memory_order_acquire))
+            break;
 
         if (! autoExportEnabled.load(std::memory_order_relaxed))
             continue;

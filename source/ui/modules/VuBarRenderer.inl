@@ -538,6 +538,8 @@ namespace vuBarDetail
         const bool isGlassBar = isGlassDome();
         const bool isNeonBar  = isNeonRings();
         const bool isCrtBar   = isCrtVector();
+        const bool isSharpBar = isCrtBar || isPixelHardware()
+                             || (PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP);
         const bool barDark    = darkCanvas;
 
         // 1) Optional outer neon/phosphor bloom halo (skip ONLY on greenScreen to avoid green fringing)
@@ -559,8 +561,8 @@ namespace vuBarDetail
                                                      juce::jmin (innerRect.getWidth() + 2.0f, litW + 2.5f),
                                                      innerRect.getHeight() + haloY * 2.0f);
             g.setGradientFill (glowGradOuter);
-            if (isCrtBar) g.fillRect (outerBloom);
-            else          g.fillRoundedRectangle (outerBloom, isNeonBar ? 2.0f : 3.0f);
+            if (isSharpBar) g.fillRect (outerBloom);
+            else            g.fillRoundedRectangle (outerBloom, isNeonBar ? 2.0f : 3.0f);
 
             const float midHalo = haloY * 0.5f;
             const juce::Rectangle<float> innerBloom (innerRect.getX(),
@@ -568,8 +570,8 @@ namespace vuBarDetail
                                                      juce::jmin (innerRect.getWidth() + 1.0f, litW + 1.2f),
                                                      innerRect.getHeight() + midHalo * 2.0f);
             g.setGradientFill (glowGradInner);
-            if (isCrtBar) g.fillRect (innerBloom);
-            else          g.fillRoundedRectangle (innerBloom, isNeonBar ? 1.0f : 2.0f);
+            if (isSharpBar) g.fillRect (innerBloom);
+            else            g.fillRoundedRectangle (innerBloom, isNeonBar ? 1.0f : 2.0f);
         }
 
         // 2) Main horizontal multi-stop palette fill
@@ -753,7 +755,7 @@ namespace vuBarDetail
                            ? baseCol.interpolatedWith (juce::Colours::white, inAlert ? 0.35f : 0.52f)
                            : baseCol.darker (0.12f);
 
-        if (isPixelHardware())
+        if (isPixelHardware() || PinkXP::getCurrentSkin() == PinkXP::SkinId::pinkXP)
         {
             // Hard 2px integer pixel peak marker (zero rounded halo blur!)
             const int ipx   = juce::roundToInt (peakX);

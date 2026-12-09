@@ -34,7 +34,7 @@ namespace
     // -------------------------------------------------------------------------
     // 常量
     // -------------------------------------------------------------------------
-    constexpr int    kMaxThreadSlots   = 12;
+    constexpr int    kMaxThreadSlots   = 64;
     constexpr int    kWriterTickMs     = 250;      // 缓冲刷盘周期
     constexpr double kSummaryInterval  = 5000.0;   // 统计摘要周期
     constexpr double kStallRepeat      = 15000.0;  // 持续卡死时的重复报告周期
@@ -64,24 +64,84 @@ namespace
 
     // -------------------------------------------------------------------------
     // 线程局部数据（阶段标记 / 线程别名）
-    //   阶段字符串必须是常驻内存：动态字符串拷进 tls 定长缓冲，
-    //   发布给看门狗的是缓冲地址（不会随 String 重分配而失效）。
+    //   阶段与线程名直接按值拷贝进 Core::threads[slot] 自有的定长缓冲（SpinLock 保护），
+    //   绝不向全局表发布 TLS 原始指针；线程退出时 ~ThreadLocalData() 自动清空并回收槽位。
     // -------------------------------------------------------------------------
+    void releaseThreadSlot (int slotIndex) noexcept;
+
     struct ThreadLocalData
     {
-        char tagBuf[32]   {};
-        char phaseBuf[192] {};
-        const char* lastPhasePtr = nullptr;   // 快路径：指针不变则跳过拷贝
-        int  slot = -1;
+        ~ThreadLocalData() noexcept;
+
+        char        tagBuf[64];
+        const char* lastPhasePtr = nullptr;   // 快路径：字面量指针未变则跳过拷贝
+        int         slot = -1;
     };
+
+    ThreadLocalData::~ThreadLocalData() noexcept
+    {
+        if (slot >= 0)
+        {
+            releaseThreadSlot (slot);
+            slot = -1;
+        }
+    }
 
     thread_local ThreadLocalData tls;
 
     struct ThreadSlot
     {
-        std::atomic<bool>        used  { false };
-        std::atomic<const char*> tag   { nullptr };
-        std::atomic<const char*> phase { nullptr };
+        std::atomic<bool> used { false };
+        juce::SpinLock    textLock;
+        char              tag[64]    {};
+        char              phase[192] {};
+
+        void setTag (const char* src) noexcept
+        {
+            const juce::SpinLock::ScopedLockType sl (textLock);
+            if (src != nullptr)
+            {
+                std::strncpy (tag, src, sizeof (tag) - 1);
+                tag[sizeof (tag) - 1] = '\0';
+            }
+            else
+            {
+                tag[0] = '\0';
+            }
+        }
+
+        void setPhase (const char* src) noexcept
+        {
+            const juce::SpinLock::ScopedLockType sl (textLock);
+            if (src != nullptr)
+            {
+                std::strncpy (phase, src, sizeof (phase) - 1);
+                phase[sizeof (phase) - 1] = '\0';
+            }
+            else
+            {
+                phase[0] = '\0';
+            }
+        }
+
+        void readSnapshot (char (&outTag)[64], char (&outPhase)[192]) noexcept
+        {
+            const juce::SpinLock::ScopedLockType sl (textLock);
+            std::memcpy (outTag, tag, sizeof (outTag));
+            outTag[sizeof (outTag) - 1] = '\0';
+            std::memcpy (outPhase, phase, sizeof (outPhase));
+            outPhase[sizeof (outPhase) - 1] = '\0';
+        }
+
+        void clearAndRelease() noexcept
+        {
+            {
+                const juce::SpinLock::ScopedLockType sl (textLock);
+                tag[0]   = '\0';
+                phase[0] = '\0';
+            }
+            used.store (false, std::memory_order_release);
+        }
     };
 
     // -------------------------------------------------------------------------
@@ -145,11 +205,26 @@ namespace
         int             dumpsWritten = 0;
     };
 
+    std::atomic<Core*> gCoreInstance { nullptr };
+
     Core& core()
     {
         // C++11 起函数内静态初始化线程安全
-        static Core* instance = new Core();
+        static Core* instance = []()
+        {
+            auto* p = new Core();
+            gCoreInstance.store (p, std::memory_order_release);
+            return p;
+        }();
         return *instance;
+    }
+
+    void releaseThreadSlot (int slotIndex) noexcept
+    {
+        if (slotIndex < 0 || slotIndex >= kMaxThreadSlots)
+            return;
+        if (auto* c = gCoreInstance.load (std::memory_order_acquire))
+            c->threads[slotIndex].clearAndRelease();
     }
 
     double nowMs() noexcept
@@ -391,13 +466,16 @@ namespace
         int usedCount = 0;
         for (int i = 0; i < kMaxThreadSlots; ++i)
         {
-            if (! c.threads[i].used.load())
+            if (! c.threads[i].used.load (std::memory_order_acquire))
+                continue;
+            char tagCopy[64] {};
+            char phaseCopy[192] {};
+            c.threads[i].readSnapshot (tagCopy, phaseCopy);
+            if (! c.threads[i].used.load (std::memory_order_acquire))
                 continue;
             ++usedCount;
-            const char* tag   = c.threads[i].tag.load();
-            const char* phase = c.threads[i].phase.load();
-            s << "    [" << (tag != nullptr ? tag : "?") << "] "
-              << (phase != nullptr ? phase : "(no phase set)") << "\n";
+            s << "    [" << (tagCopy[0] != '\0' ? tagCopy : "?") << "] "
+              << (phaseCopy[0] != '\0' ? phaseCopy : "(no phase set)") << "\n";
         }
         if (usedCount == 0)
             s << "    (none)\n";
@@ -915,8 +993,12 @@ namespace
         for (int i = 0; i < kMaxThreadSlots; ++i)
         {
             bool expected = false;
-            if (c.threads[i].used.compare_exchange_strong (expected, true))
+            if (c.threads[i].used.compare_exchange_strong (expected, true, std::memory_order_acq_rel))
+            {
+                if (tls.tagBuf[0] != '\0')
+                    c.threads[i].setTag (tls.tagBuf);
                 return i;
+            }
         }
         return -1;
     }
@@ -927,14 +1009,13 @@ void setThreadTag (const char* tag) noexcept
     if (! isEnabled() || tag == nullptr)
         return;
 
+    std::strncpy (tls.tagBuf, tag, sizeof (tls.tagBuf) - 1);
+    tls.tagBuf[sizeof (tls.tagBuf) - 1] = '\0';
+
     if (tls.slot < 0)
         tls.slot = claimThreadSlot();
-
-    std::strncpy (tls.tagBuf, tag, sizeof (tls.tagBuf) - 1);
-    tls.tagBuf[sizeof (tls.tagBuf) - 1] = 0;
-
-    if (tls.slot >= 0)
-        core().threads[tls.slot].tag.store (tls.tagBuf);
+    else
+        core().threads[tls.slot].setTag (tls.tagBuf);
 }
 
 void setPhase (const char* phase) noexcept
@@ -943,22 +1024,20 @@ void setPhase (const char* phase) noexcept
         return;
 
     if (tls.slot < 0)
+    {
         tls.slot = claimThreadSlot();
+        tls.lastPhasePtr = nullptr;
+    }
     if (tls.slot < 0)
         return;
 
-    // 关键：一律拷进**本线程**的定长缓冲再发布指针。
-    //   绝不能直接保存调用方指针 —— 阶段名可能来自模块成员（std::string），
-    //   模块析构后看门狗再读就是悬垂指针（诊断代码反而把程序搞崩）。
-    //   指针未变（同一字符串字面量/同一模块的常驻成员）时走快路径跳过拷贝。
+    // 关键：一律按值拷进 ThreadSlot 自有的常驻定长缓冲（绝不向全局表暴露调用方或 TLS 指针）。
+    //   字面量指针未变且属于同一槽位时走快路径跳过拷贝。
     if (phase == tls.lastPhasePtr)
         return;
 
-    std::strncpy (tls.phaseBuf, phase, sizeof (tls.phaseBuf) - 1);
-    tls.phaseBuf[sizeof (tls.phaseBuf) - 1] = 0;
     tls.lastPhasePtr = phase;
-
-    core().threads[tls.slot].phase.store (tls.phaseBuf);
+    core().threads[tls.slot].setPhase (phase);
 }
 
 void setPhase (const juce::String& phase) noexcept
@@ -967,17 +1046,18 @@ void setPhase (const juce::String& phase) noexcept
         return;
 
     if (tls.slot < 0)
+    {
         tls.slot = claimThreadSlot();
+        tls.lastPhasePtr = nullptr;
+    }
     if (tls.slot < 0)
         return;
 
     try
     {
-        // 动态字符串：强制拷贝（内容可能每次不同，不能走指针快路径）
-        std::strncpy (tls.phaseBuf, phase.toRawUTF8(), sizeof (tls.phaseBuf) - 1);
-        tls.phaseBuf[sizeof (tls.phaseBuf) - 1] = 0;
+        // 动态字符串：强制按值拷贝进 ThreadSlot 自有定长缓冲
         tls.lastPhasePtr = nullptr;
-        core().threads[tls.slot].phase.store (tls.phaseBuf);
+        core().threads[tls.slot].setPhase (phase.toRawUTF8());
     }
     catch (...)
     {

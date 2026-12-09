@@ -225,7 +225,11 @@ namespace y2ktoy
             }
 
             // 3) Configure state & premultiplied Porter-Duff Source-Over blending
-            glBindFramebuffer (GL_FRAMEBUFFER, 0);
+            //    Preserve active offscreen capture FBO (e.g. customFbo / GlOpacityPass / macOS layer FBO)
+            const GLuint targetFbo = (stateGuard.prevDrawFbo != 0)
+                                         ? (GLuint) stateGuard.prevDrawFbo
+                                         : ctx.getFrameBufferID();
+            glBindFramebuffer (GL_FRAMEBUFFER, targetFbo);
             glDisable (GL_FRAMEBUFFER_SRGB);
             glDisable (GL_SCISSOR_TEST);
             glDisable (GL_DEPTH_TEST);

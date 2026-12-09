@@ -12,7 +12,8 @@ void PhaseCorrelator::prepare(double sampleRate)
 {
     // EMA 一阶低通：tau = 50ms
     const double tau = 0.050;
-    alpha = 1.0 - std::exp(-1.0 / (tau * juce::jmax(1.0, sampleRate)));
+    const double safeSr = (std::isfinite (sampleRate) && sampleRate >= 1.0) ? sampleRate : 48000.0;
+    alpha = 1.0 - std::exp (-1.0 / (tau * safeSr));
     reset();
 }
 
@@ -34,11 +35,18 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
 
     double lLocal = sLL, rLocal = sRR, lrLocal = sLR;
     double mmLocal = sMM, ssLocal = sSS;
+    if (! std::isfinite (lLocal) || ! std::isfinite (rLocal) || ! std::isfinite (lrLocal)
+        || ! std::isfinite (mmLocal) || ! std::isfinite (ssLocal))
+    {
+        lLocal = rLocal = lrLocal = mmLocal = ssLocal = 0.0;
+    }
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const double L = left[i];
-        const double R = right[i];
+        const float rawL = left[i];
+        const float rawR = right[i];
+        const double L = std::isfinite (rawL) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0;
+        const double R = std::isfinite (rawR) ? (double) juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0;
         const double M = (L + R) * 0.5;
         const double S = (L - R) * 0.5;
 
@@ -49,23 +57,29 @@ void PhaseCorrelator::pushStereo(const float* left, const float* right, int numS
         ssLocal = oneMinusA * ssLocal + a * S * S;
     }
 
+    if (! std::isfinite (lLocal) || ! std::isfinite (rLocal) || ! std::isfinite (lrLocal)
+        || ! std::isfinite (mmLocal) || ! std::isfinite (ssLocal))
+    {
+        lLocal = rLocal = lrLocal = mmLocal = ssLocal = 0.0;
+    }
+
     sLL = lLocal; sRR = rLocal; sLR = lrLocal;
     sMM = mmLocal; sSS = ssLocal;
 
-    // 计算快照
+    // 计算快照（juce::jlimit 对 NaN 会原样穿透，故先做 std::isfinite 守卫）
     Snapshot ns;
-    const double denom = std::sqrt(juce::jmax(1.0e-20, sLL * sRR));
-    ns.correlation = (float) juce::jlimit(-1.0, 1.0, sLR / denom);
+    const double prodLR = sLL * sRR;
+    const double denom  = (std::isfinite (prodLR) && prodLR > 1.0e-20) ? std::sqrt (prodLR) : 0.0;
+    const double rawCorr = (denom > 0.0) ? (sLR / denom) : 0.0;
+    ns.correlation = std::isfinite (rawCorr) ? (float) juce::jlimit (-1.0, 1.0, rawCorr) : 0.0f;
 
     const double totalMS = sMM + sSS;
-    ns.width = (totalMS > 1.0e-20)
-                 ? (float) juce::jlimit(0.0, 1.0, sSS / totalMS)
-                 : 0.0f;
+    const double rawWidth = (std::isfinite (totalMS) && totalMS > 1.0e-20) ? (sSS / totalMS) : 0.0;
+    ns.width = std::isfinite (rawWidth) ? (float) juce::jlimit (0.0, 1.0, rawWidth) : 0.0f;
 
     const double totalLR = sLL + sRR;
-    ns.balance = (totalLR > 1.0e-20)
-                   ? (float) juce::jlimit(-1.0, 1.0, (sRR - sLL) / totalLR)
-                   : 0.0f;
+    const double rawBal = (std::isfinite (totalLR) && totalLR > 1.0e-20) ? ((sRR - sLL) / totalLR) : 0.0;
+    ns.balance = std::isfinite (rawBal) ? (float) juce::jlimit (-1.0, 1.0, rawBal) : 0.0f;
 
     const juce::SpinLock::ScopedLockType sl(snapLock);
     snap = ns;

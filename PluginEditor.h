@@ -1286,6 +1286,8 @@ private:
     int                    milkdrop_like_preset_index_ = -1;
     // 取消收藏触发的重扫请求（renderOpenGL 消费）。
     std::atomic<bool>      milkdrop_requested_rescan_{ false };
+    // 宿主自动化修改 md_wave_* 参数触发的当前预设 wave 文本重载请求（GL 线程锁外消费）。
+    std::atomic<bool>      milkdrop_requested_wave_reload_{ false };
     // 脱离态（floating）期间置 true，阻止 Editor::newOpenGLContextCreated 异步
     // 创建 Editor projectM handle。Windows 下 libprojectM/GLEW 依赖进程全局指针表，
     // 若 Editor handle 与 GLView 的本地 handle 同时存在会互相干扰（表现为预设
@@ -1333,8 +1335,8 @@ private:
     void                                                     applyThemeSnippet (const y2k::preset::ThemeSnippet& theme);
     void                                                     capturePreApplySnapshotIfEmpty();
 
-    // 布局预设切换等改变主窗口尺寸的撤回事务：一并捕获与还原窗口几何/全屏/约束
-    juce::ValueTree captureHostWindowState();
+    // 布局预设切换等改变主窗口尺寸的撤回事务：一并捕获与还原窗口几何/全屏/约束（及可选的浮窗快照）
+    juce::ValueTree captureHostWindowState (bool includeFloatingAndModes = false);
     void            restoreHostWindowState (const juce::ValueTree& state);
     void            applyRestoredHostWindowGeometry (const juce::ValueTree& state);
    #if JUCE_MAC

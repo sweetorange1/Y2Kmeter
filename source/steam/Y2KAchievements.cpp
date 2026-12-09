@@ -122,6 +122,9 @@ bool isActive()
 // ----------------------------------------------------------
 void reportFirstBoot()
 {
+    if (gSettings == nullptr)
+        return;
+
     // 不做本地标记：Steam 账号侧的解锁状态才是真值。离线首启没解锁的玩家，
     // 下次带 Steam 启动时会自动补上（unlock 幂等）。
     y2k::steam::unlock (ids::firstBoot);

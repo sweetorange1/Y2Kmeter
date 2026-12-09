@@ -9,8 +9,9 @@
 
 void DynamicRangeMeter::prepare(double sr)
 {
-    sampleRate = juce::jmax(1.0, sr);
-    blockSize  = (int) std::round(sampleRate * 0.1); // 100ms
+    const double safeSr = (std::isfinite (sr) && sr >= 10.0) ? juce::jmin (sr, 768000.0) : 44100.0;
+    sampleRate = safeSr;
+    blockSize  = juce::jmax (1, (int) std::round (sampleRate * 0.1)); // 100ms
     reset();
 }
 
@@ -20,8 +21,10 @@ void DynamicRangeMeter::reset()
     blockPeakL = blockPeakR = 0.0f;
     blockSumSqL = blockSumSqR = 0.0;
 
-    shortPeakDb.clear();
-    shortRmsDb.clear();
+    shortPeakDb.fill (-144.0f);
+    shortRmsDb.fill (-144.0f);
+    shortCount = 0;
+    shortWrite = 0;
 
     allPeakHist.fill(0);
     allRmsHist .fill(0);
@@ -35,15 +38,24 @@ void DynamicRangeMeter::reset()
     snap = Snapshot{};
 }
 
-float DynamicRangeMeter::percentileTop20(const std::deque<float>& v)
+float DynamicRangeMeter::percentileTop20(const std::array<float, shortBlockCount>& v, int count) noexcept
 {
-    const int N = (int) v.size();
-    if (N <= 0 || N > shortBlockCount) return -144.0f;
+    const int cap = juce::jlimit (0, shortBlockCount, count);
+    if (cap <= 0)
+        return -144.0f;
 
-    // 栈上定长拷贝 + 排序：短时队列上限 30 个元素，
-    //   避免音频线程每块都 new/delete 一个 std::vector。
+    // 栈上定长拷贝 + std::isfinite 过滤（防止 NaN 破坏 std::sort 严格弱序 UB）
     std::array<float, shortBlockCount> tmp {};
-    std::copy (v.begin(), v.end(), tmp.begin());
+    int N = 0;
+    for (int i = 0; i < cap; ++i)
+    {
+        const float val = v[(size_t) i];
+        if (std::isfinite (val))
+            tmp[(size_t) N++] = val;
+    }
+    if (N <= 0)
+        return -144.0f;
+
     std::sort (tmp.begin(), tmp.begin() + N);  // 升序
 
     // top 20% 对应下标 [ceil(0.8*N) , N)，取其均值
@@ -94,29 +106,35 @@ void DynamicRangeMeter::finishBlock()
 {
     if (blockCounter <= 0) return;
 
-    const float peakL = blockPeakL;
-    const float peakR = blockPeakR;
-    const float rmsL  = (float) std::sqrt(blockSumSqL / (double) blockCounter);
-    const float rmsR  = (float) std::sqrt(blockSumSqR / (double) blockCounter);
+    const float peakL = std::isfinite (blockPeakL) ? blockPeakL : 0.0f;
+    const float peakR = std::isfinite (blockPeakR) ? blockPeakR : 0.0f;
+    const double meanSqL = std::isfinite (blockSumSqL) && blockSumSqL >= 0.0
+                               ? (blockSumSqL / (double) blockCounter) : 0.0;
+    const double meanSqR = std::isfinite (blockSumSqR) && blockSumSqR >= 0.0
+                               ? (blockSumSqR / (double) blockCounter) : 0.0;
+    const float rmsL  = (float) std::sqrt (meanSqL);
+    const float rmsR  = (float) std::sqrt (meanSqR);
 
     // 转 dB
     auto toDb = [](float lin) -> float
     {
-        return (lin < 1.0e-7f) ? -144.0f
-                               : juce::Decibels::gainToDecibels(lin);
+        if (! std::isfinite (lin) || lin < 1.0e-7f)
+            return -144.0f;
+        const float db = juce::Decibels::gainToDecibels (lin);
+        return std::isfinite (db) ? db : -144.0f;
     };
 
     const float peakDb   = toDb(juce::jmax(peakL, peakR));
-    // 能量平均：sqrt((rmsL² + rmsR²)/2)。算术平均 0.5*(rmsL+rmsR) 会在左右
-    //   声道不均衡时低估混合 RMS（单声道时最多差 3 dB）。
-    const float rmsMixed = std::sqrt (0.5f * (rmsL * rmsL + rmsR * rmsR));
+    // 能量平均：sqrt((rmsL² + rmsR²)/2)
+    const float rmsMixed = (float) std::sqrt (0.5 * (meanSqL + meanSqR));
     const float rmsDb    = toDb(rmsMixed);
 
-    // 写入短时队列
-    shortPeakDb.push_back(peakDb);
-    shortRmsDb .push_back(rmsDb);
-    while ((int) shortPeakDb.size() > shortBlockCount) shortPeakDb.pop_front();
-    while ((int) shortRmsDb .size() > shortBlockCount) shortRmsDb .pop_front();
+    // 写入短时定长环形队列（零堆分配）
+    shortPeakDb[(size_t) shortWrite] = peakDb;
+    shortRmsDb [(size_t) shortWrite] = rmsDb;
+    shortWrite = (shortWrite + 1) % shortBlockCount;
+    if (shortCount < shortBlockCount)
+        ++shortCount;
 
     // 写入全程直方图（供 integratedDR 分位数计算，恒定内存、零分配）
     addToHist (allPeakHist, peakDb);
@@ -128,18 +146,20 @@ void DynamicRangeMeter::finishBlock()
     ns.peakR = toDb(peakR);
     ns.rmsL  = toDb(rmsL);
     ns.rmsR  = toDb(rmsR);
-    ns.crest = peakDb - rmsDb;
-    ns.crest = juce::jlimit(0.0f, 60.0f, ns.crest);
+    const float rawCrest = peakDb - rmsDb;
+    ns.crest = std::isfinite (rawCrest) ? juce::jlimit (0.0f, 60.0f, rawCrest) : 0.0f;
 
     // shortDR
-    const float sPeakTop = percentileTop20(shortPeakDb);
-    const float sRmsTop  = percentileTop20(shortRmsDb);
-    ns.shortDR = juce::jlimit(0.0f, 60.0f, sPeakTop - sRmsTop);
+    const float sPeakTop = percentileTop20 (shortPeakDb, shortCount);
+    const float sRmsTop  = percentileTop20 (shortRmsDb,  shortCount);
+    const float rawShortDr = sPeakTop - sRmsTop;
+    ns.shortDR = std::isfinite (rawShortDr) ? juce::jlimit (0.0f, 60.0f, rawShortDr) : 0.0f;
 
     // integratedDR：与 shortDR 一致的分位数法，窗口为全程（直方图统计）
     const float iPeakTop = percentileTop20FromHist (allPeakHist);
     const float iRmsTop  = percentileTop20FromHist (allRmsHist);
-    ns.integratedDR = juce::jlimit(0.0f, 60.0f, iPeakTop - iRmsTop);
+    const float rawIntDr = iPeakTop - iRmsTop;
+    ns.integratedDR = std::isfinite (rawIntDr) ? juce::jlimit (0.0f, 60.0f, rawIntDr) : 0.0f;
 
     // 记录最后一次原始值
     lastPeakL = ns.peakL;
@@ -187,13 +207,15 @@ void DynamicRangeMeter::pushStereo(const float* left, const float* right, int nu
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float L = left[i];
-        const float R = right[i];
-        const float absL = std::abs(L);
-        const float absR = std::abs(R);
+        const float rawL = left[i];
+        const float rawR = right[i];
+        const float L = std::isfinite (rawL) ? juce::jlimit (-1.0e6f, 1.0e6f, rawL) : 0.0f;
+        const float R = std::isfinite (rawR) ? juce::jlimit (-1.0e6f, 1.0e6f, rawR) : 0.0f;
+        const float absL = std::abs (L);
+        const float absR = std::abs (R);
 
-        blockPeakL = juce::jmax(blockPeakL, absL);
-        blockPeakR = juce::jmax(blockPeakR, absR);
+        blockPeakL = juce::jmax (blockPeakL, absL);
+        blockPeakR = juce::jmax (blockPeakR, absR);
         blockSumSqL += (double) L * (double) L;
         blockSumSqR += (double) R * (double) R;
 

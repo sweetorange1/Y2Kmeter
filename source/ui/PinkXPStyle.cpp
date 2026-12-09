@@ -66,9 +66,16 @@ namespace PinkXP
     // 便签专用系统 CJK 字体缓存（macOS 显式绑定 Hiragino Sans GB 避开 PingFang SC；
     //   在 releaseTypefaceCache 中与其它 Typeface 一同释放，避免静态析构崩溃）
     static juce::Typeface::Ptr gNoteTypeface;
+    static juce::Typeface::Ptr gInfinityTypeface;
 
     // loadActiveTypeface 缓存：fontId → Typeface（同一字体只解析一次；
-    //   中文像素字体 12 MB，重复 createSystemTypefaceFor 代价很高）
+    //   中文像素字体 12 MB，重复 createSystemTypefaceFor 代价很高；
+    //   跨 UI 线程与 OpenGL 渲染线程访问，由 typefaceCacheLock() 同步保护）
+    static juce::CriticalSection& typefaceCacheLock()
+    {
+        static auto& lk = *new juce::CriticalSection();
+        return lk;
+    }
     static std::vector<std::pair<juce::String, juce::Typeface::Ptr>> gTypefaceCache;
 
     // ---- 风格字体表 ----
@@ -210,16 +217,25 @@ namespace PinkXP
     static juce::Typeface::Ptr typefaceFromCache (const juce::String& fontId,
                                                   const void* data, size_t size)
     {
-        for (auto& kv : gTypefaceCache)
-            if (kv.first == fontId)
-                return kv.second;
+        {
+            const juce::ScopedLock sl (typefaceCacheLock());
+            for (auto& kv : gTypefaceCache)
+                if (kv.first == fontId)
+                    return kv.second;
+        }
 
         if (data == nullptr || size == 0)
             return nullptr;
 
         auto tf = juce::Typeface::createSystemTypefaceFor (data, size);
         if (tf != nullptr)
+        {
+            const juce::ScopedLock sl (typefaceCacheLock());
+            for (auto& kv : gTypefaceCache)
+                if (kv.first == fontId)
+                    return kv.second;
             gTypefaceCache.emplace_back (fontId, tf);
+        }
         return tf;
     }
 
@@ -276,6 +292,12 @@ namespace PinkXP
         };
 
         // 有意不析构（同其它字体缓存；正常释放走 releaseTypefaceCache）
+        juce::SpinLock& fontOpticsCacheLock()
+        {
+            static auto& lk = *new juce::SpinLock();
+            return lk;
+        }
+
         std::map<FontOpticsKey, FontOptics>& fontOpticsCache()
         {
             static auto& cache = *new std::map<FontOpticsKey, FontOptics>();
@@ -285,7 +307,10 @@ namespace PinkXP
 
     static void releaseFontOpticsCache()
     {
-        fontOpticsCache().clear();
+        {
+            const juce::SpinLock::ScopedLockType sl (fontOpticsCacheLock());
+            fontOpticsCache().clear();
+        }
 
         // 字形墨迹缓存（键含 Typeface 指针，定义见下方 glyphInkCache）
         glyphInkCacheClear();
@@ -299,10 +324,12 @@ namespace PinkXP
         releaseFontInstanceCache();
         releaseStaticTextCache();
         releaseFontOpticsCache();
+        const juce::ScopedLock sl (typefaceCacheLock());
         gTypefaceCache.clear();
         gSymbolTypeface = nullptr;
         gSymbolTypefaceId.clear();
         gNoteTypeface = nullptr;
+        gInfinityTypeface = nullptr;
         gLoadedFontId.clear();
     }
 
@@ -617,6 +644,7 @@ namespace PinkXP
 
     juce::Font getNoteFont (float height)
     {
+        const juce::ScopedLock sl (typefaceCacheLock());
        #if JUCE_MAC
         // macOS：显式绑定 Hiragino Sans GB Typeface 并附带非 PingFang 回退族，
         // 既避免 PinkXPLookAndFeel::getTypefaceForFont() 强制替回仅含拉丁字形的像素字，
@@ -715,10 +743,15 @@ namespace PinkXP
         // 英文 UI 字体随风格切换：英文界面下与 gTypeface 是同一个缓存对象
         //   （指针相等 → needsSymbolFont 直接 no-op，零额外字体）
         const auto spec = skinFontSpec (gCurrentSkin);
-        if (gSymbolTypeface != nullptr && gSymbolTypefaceId == spec.id)
-            return gSymbolTypeface;
+        {
+            const juce::ScopedLock sl (typefaceCacheLock());
+            if (gSymbolTypeface != nullptr && gSymbolTypefaceId == spec.id)
+                return gSymbolTypeface;
+        }
 
-        gSymbolTypeface   = typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
+        auto tf = typefaceFromCache (spec.id, spec.data, (size_t) spec.size);
+        const juce::ScopedLock sl (typefaceCacheLock());
+        gSymbolTypeface   = tf;
         gSymbolTypefaceId = spec.id;
         return gSymbolTypeface;
     }
@@ -810,6 +843,12 @@ namespace PinkXP
         }
 
         // 单个 glyph 的墨迹缓存（图标按钮每次 paint 都要用；按 typeface + 高度 + 字符缓存）
+        juce::SpinLock& glyphInkCacheLock()
+        {
+            static auto& lk = *new juce::SpinLock();
+            return lk;
+        }
+
         std::map<std::tuple<const juce::Typeface*, int, juce::String>, juce::Rectangle<float>>&
             glyphInkCache()
         {
@@ -824,11 +863,16 @@ namespace PinkXP
                                               (int) std::lround (font.getHeight() * 20.0f),
                                               text);
 
-            auto& cache = glyphInkCache();
-            if (auto it = cache.find (key); it != cache.end())
-                return it->second;
+            {
+                const juce::SpinLock::ScopedLockType sl (glyphInkCacheLock());
+                auto& cache = glyphInkCache();
+                if (auto it = cache.find (key); it != cache.end())
+                    return it->second;
+            }
 
             const auto ink = measureInk (font, text);
+            const juce::SpinLock::ScopedLockType sl (glyphInkCacheLock());
+            auto& cache = glyphInkCache();
             if (cache.size() > 512)
                 cache.clear();
             return cache.emplace (key, ink).first->second;
@@ -837,6 +881,7 @@ namespace PinkXP
 
     static void glyphInkCacheClear()
     {
+        const juce::SpinLock::ScopedLockType sl (glyphInkCacheLock());
         glyphInkCache().clear();
     }
 
@@ -907,9 +952,12 @@ namespace PinkXP
             SymbolGlyphs::cjkFontActive()
         };
 
-        auto& cache = fontOpticsCache();
-        if (auto it = cache.find (key); it != cache.end())
-            return it->second;
+        {
+            const juce::SpinLock::ScopedLockType sl (fontOpticsCacheLock());
+            auto& cache = fontOpticsCache();
+            if (auto it = cache.find (key); it != cache.end())
+                return it->second;
+        }
 
         FontOptics o;
         const float h = font.getHeight();
@@ -952,7 +1000,8 @@ namespace PinkXP
         const float targetFactor = cjkFont ? 0.0f : pixelReferenceFactor();
         o.nudge = (targetFactor - (cjkFont ? cjkFactor : latinFactor)) * h;
 
-        return cache.emplace (key, o).first->second;   // std::map：插入不失效已有引用
+        const juce::SpinLock::ScopedLockType sl (fontOpticsCacheLock());
+        return fontOpticsCache().emplace (key, o).first->second;   // std::map：插入不失效已有引用
     }
 
     float opticalNudge (const juce::Font& font)
@@ -1062,13 +1111,45 @@ namespace PinkXP
         const float scaled = (height >= 8.0f) ? height * 1.5f : height;
         const float h = scaled * uiScale();
 
-        // 显式指定主字体：Arial Unicode MS 的 ∞ 字面高约为 0.32 字高，
-        //   比 symbolFallbackFamilies() 首选的 Apple Symbols（约 0.19）饱满得多。
-        //   忽略 styleFlags：Arial Unicode MS 没有 bold 字型，带 bold 去查会被
-        //   系统替换成别的字体（字形 / 字宽都会变），∞ 只需要一个固定字形。
+        // 显式绑定包含非空 ∞ (U+221E) 字形的系统 Typeface，杜绝中文模式下被
+        //   LookAndFeel::getTypefaceForFont 劫持成 ChillBitmap（其 cmap 中 ∞ 为空白字形）。
         juce::ignoreUnused (styleFlags);
-        return juce::Font (juce::FontOptions ("Arial Unicode MS", h, juce::Font::plain)
-                               .withFallbacks (symbolFallbackFamilies()));
+        juce::Typeface::Ptr infTf;
+        {
+            const juce::ScopedLock sl (typefaceCacheLock());
+            if (gInfinityTypeface == nullptr)
+            {
+                const juce::String infStr = juce::String::fromUTF8 ("\xE2\x88\x9E");
+                static const char* const kCandidates[] = {
+                    "Arial Unicode MS", "Segoe UI Symbol", "Segoe UI",
+                    "Apple Symbols", "Lucida Grande", "Arial", "DejaVu Sans"
+                };
+                for (const char* family : kCandidates)
+                {
+                    if (juce::Font::findAllTypefaceStyles (family).isEmpty())
+                        continue;
+                    auto cand = juce::Font::getDefaultTypefaceForFont (
+                        juce::Font (juce::FontOptions (family, 16.0f, juce::Font::plain)));
+                    if (cand != nullptr)
+                    {
+                        const juce::Font probeFont (juce::FontOptions (cand).withHeight (20.0f));
+                        if (! measureInk (probeFont, infStr).isEmpty())
+                        {
+                            gInfinityTypeface = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+            infTf = gInfinityTypeface;
+        }
+
+        if (infTf != nullptr)
+            return juce::Font (juce::FontOptions (infTf)
+                                   .withFallbacks (symbolFallbackFamilies())
+                                   .withHeight (h));
+
+        return makeSymbolFont (h);
     }
 
     // ==========================================================
@@ -3701,7 +3782,14 @@ namespace PinkXP
         // 旧版本条目视为未命中，强制重新烘焙（避免升级后仍显示旧纹理）。
         static constexpr int kDesktopPatternVersion = 5;
 
-        // 采用普通 vector + 简单 LRU 淘汰；N 不会很大（通常 1~3 种尺寸）
+        // 采用普通 vector + 简单 LRU 淘汰；N 不会很大（通常 1~3 种尺寸）；
+        //   跨 UI 线程与 OpenGL 渲染线程并发访问，由 getDesktopTextureCacheLock() 同步保护。
+        static juce::CriticalSection& getDesktopTextureCacheLock()
+        {
+            static auto& lock = *new juce::CriticalSection();
+            return lock;
+        }
+
         static std::vector<DesktopTextureEntry>& getDesktopTextureCache()
         {
             static std::vector<DesktopTextureEntry> cache;
@@ -3716,6 +3804,7 @@ namespace PinkXP
         if (width <= 0 || height <= 0)
             return {};
 
+        const juce::ScopedLock sl (getDesktopTextureCacheLock());
         auto& cache = getDesktopTextureCache();
         const auto currentTheme = getCurrentThemeId();
 
@@ -3764,6 +3853,7 @@ namespace PinkXP
 
     void invalidateDesktopTextureCache()
     {
+        const juce::ScopedLock sl (getDesktopTextureCacheLock());
         getDesktopTextureCache().clear();
     }
 
@@ -6084,7 +6174,15 @@ juce::Font PinkXPLookAndFeel::getPopupMenuFont()
 // 避免"局部生效、整体回退系统字体"的混用风格。Windows / macOS 均受益。
 juce::Typeface::Ptr PinkXPLookAndFeel::getTypefaceForFont (const juce::Font& f)
 {
-    juce::ignoreUnused (f);
+    const auto name = f.getTypefaceName();
+    const bool isPlaceholder = name.isEmpty()
+                            || name == juce::Font::getDefaultSansSerifFontName()
+                            || name == juce::Font::getSystemUIFontName()
+                            || name == juce::Font::getDefaultSerifFontName()
+                            || name == juce::Font::getDefaultMonospacedFontName();
+    if (! isPlaceholder)
+        return juce::LookAndFeel_V4::getTypefaceForFont (f);
+
     // 使用已缓存的 Typeface 而非每次调用 loadActiveTypeface()。
     // loadActiveTypeface() 内部会创建 SharedResourcePointer<Direct2DFactories>，
     // 每次调用开销大且在 DWrite 未就绪时可能崩溃。

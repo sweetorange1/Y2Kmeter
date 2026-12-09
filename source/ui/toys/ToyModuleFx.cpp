@@ -3086,10 +3086,24 @@ namespace
             g.setColour (PinkXP::ink);
             g.fillRect (juce::Rectangle<float> (x1 - 1.5f, y - h, 3.0f, h * 2.0f));
             const juce::Rectangle<float> box (fromX - 6.0f, y - 7.0f, 12.0f, 14.0f);
-            g.setColour (PinkXP::sel);
-            g.fillRoundedRectangle (box, 3.0f);
-            g.setColour (PinkXP::ink);
-            g.drawRoundedRectangle (box, 3.0f, 1.0f);
+            const auto skin = PinkXP::getCurrentSkin();
+            const bool sharpBox = (skin == PinkXP::SkinId::pinkXP
+                                   || skin == PinkXP::SkinId::chrome
+                                   || skin == PinkXP::SkinId::crt);
+            if (sharpBox)
+            {
+                g.setColour (PinkXP::sel);
+                g.fillRect (box);
+                g.setColour (PinkXP::ink);
+                g.drawRect (box, 1.0f);
+            }
+            else
+            {
+                g.setColour (PinkXP::sel);
+                g.fillRoundedRectangle (box, 3.0f);
+                g.setColour (PinkXP::ink);
+                g.drawRoundedRectangle (box, 3.0f, 1.0f);
+            }
 
             if (outT >= 1.0f && backT <= 0.0f)
             {

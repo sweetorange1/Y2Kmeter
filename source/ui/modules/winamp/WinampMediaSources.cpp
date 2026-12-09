@@ -18,13 +18,27 @@ namespace
 
     struct ActiveStreamRegistry
     {
+        struct WorkerSlot
+        {
+            std::thread                        thread;
+            std::shared_ptr<std::atomic<bool>> done;
+        };
+
         std::mutex mutex;
+        bool       shuttingDown = false;
         std::vector<std::shared_ptr<juce::WebInputStream>> streams;
 
-        void add (const std::shared_ptr<juce::WebInputStream>& s)
+        std::mutex              workersMutex;
+        std::vector<WorkerSlot> workers;
+
+        bool tryAdd (const std::shared_ptr<juce::WebInputStream>& s,
+                     const std::function<bool()>& isCancelled)
         {
             std::lock_guard<std::mutex> lock (mutex);
+            if (shuttingDown || (isCancelled && isCancelled()))
+                return false;
             streams.push_back (s);
+            return true;
         }
 
         void remove (const juce::WebInputStream* raw)
@@ -35,7 +49,46 @@ namespace
                            streams.end());
         }
 
-        void cancelAll()
+        void reapFinishedWorkersLocked()
+        {
+            auto it = workers.begin();
+            while (it != workers.end())
+            {
+                if (it->done != nullptr && it->done->load (std::memory_order_acquire))
+                {
+                    if (it->thread.joinable())
+                        it->thread.join();
+                    it = workers.erase (it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+
+        void spawnWorker (std::function<void()> task)
+        {
+            std::lock_guard<std::mutex> lk (workersMutex);
+            reapFinishedWorkersLocked();
+            {
+                std::lock_guard<std::mutex> slk (mutex);
+                if (shuttingDown)
+                    return;
+            }
+            auto doneFlag = std::make_shared<std::atomic<bool>> (false);
+            WorkerSlot slot;
+            slot.done = doneFlag;
+            slot.thread = std::thread ([fn = std::move (task), doneFlag]() mutable
+            {
+                if (fn)
+                    fn();
+                doneFlag->store (true, std::memory_order_release);
+            });
+            workers.push_back (std::move (slot));
+        }
+
+        void cancelAllAsync()
         {
             std::vector<std::shared_ptr<juce::WebInputStream>> snap;
             {
@@ -44,12 +97,39 @@ namespace
             }
             if (! snap.empty())
             {
-                std::thread ([snap = std::move (snap)]() mutable
+                spawnWorker ([snap = std::move (snap)]() mutable
                 {
                     for (auto& s : snap)
                         if (s != nullptr)
                             s->cancel();
-                }).detach();
+                });
+            }
+        }
+
+        void shutdownAndJoinAll()
+        {
+            std::vector<std::shared_ptr<juce::WebInputStream>> snap;
+            {
+                std::lock_guard<std::mutex> lock (mutex);
+                shuttingDown = true;
+                snap.swap (streams);
+            }
+            for (auto& s : snap)
+                if (s != nullptr)
+                    s->cancel();
+
+            for (;;)
+            {
+                std::vector<WorkerSlot> batch;
+                {
+                    std::lock_guard<std::mutex> lk (workersMutex);
+                    if (workers.empty())
+                        break;
+                    batch.swap (workers);
+                }
+                for (auto& w : batch)
+                    if (w.thread.joinable())
+                        w.thread.join();
             }
         }
     };
@@ -58,18 +138,20 @@ namespace
     {
         std::shared_ptr<ActiveStreamRegistry> reg;
         std::shared_ptr<juce::WebInputStream> stream;
+        bool                                  registered = false;
 
         ScopedStreamReg (std::shared_ptr<ActiveStreamRegistry> r,
-                         std::shared_ptr<juce::WebInputStream> s)
+                         std::shared_ptr<juce::WebInputStream> s,
+                         const std::function<bool()>& isCancelled)
             : reg (std::move (r)), stream (std::move (s))
         {
             if (reg != nullptr && stream != nullptr)
-                reg->add (stream);
+                registered = reg->tryAdd (stream, isCancelled);
         }
 
         ~ScopedStreamReg()
         {
-            if (reg != nullptr && stream != nullptr)
+            if (registered && reg != nullptr && stream != nullptr)
                 reg->remove (stream.get());
         }
     };
@@ -122,9 +204,14 @@ namespace
 
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (urlStr), false);
         stream->withConnectionTimeout (kMediaHttpTimeoutMs)
-               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.2\r\nAccept: application/json, */*\r\n");
+               .withExtraHeaders ("User-Agent: Y2Kmeter/3.6.5\r\nAccept: application/json, */*\r\n");
 
-        ScopedStreamReg guard (reg, stream);
+        ScopedStreamReg guard (reg, stream, isCancelled);
+        if (! guard.registered)
+        {
+            errorOut = "Cancelled";
+            return false;
+        }
         if (! stream->connect (nullptr))
         {
             errorOut = "Connection failed";
@@ -748,7 +835,7 @@ namespace
             }
         }
         if (reg != nullptr)
-            reg->cancelAll();
+            reg->shutdownAndJoinAll();
     }
 } // namespace
 
@@ -769,18 +856,21 @@ void WinampMediaSourceClient::cancelPendingJobs() noexcept
 {
     state_->generation.fetch_add (1, std::memory_order_acq_rel);
     if (auto reg = getRegistryFor (this))
-        reg->cancelAll();
+        reg->cancelAllAsync();
 }
 
 void WinampMediaSourceClient::runDetachedTask (
     std::function<void (uint64_t gen, const std::shared_ptr<SharedState>& state)> fn)
 {
     const uint64_t gen = state_->generation.fetch_add (1, std::memory_order_acq_rel) + 1;
-    auto st = state_;
-    std::thread ([gen, st = std::move (st), fn = std::move (fn)]
+    auto st  = state_;
+    auto reg = getRegistryFor (this);
+    if (reg == nullptr)
+        return;
+    reg->spawnWorker ([gen, st = std::move (st), fn = std::move (fn)]
     {
         fn (gen, st);
-    }).detach();
+    });
 }
 
 void WinampMediaSourceClient::searchRadioStationsAsync (const juce::String& query,

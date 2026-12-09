@@ -517,17 +517,15 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
 
     void cancelWebAndJoin()
     {
-        cancelled.store (true, std::memory_order_release);
-        byteRing.abort();
+        std::shared_ptr<juce::WebInputStream> ws;
         {
-            std::shared_ptr<juce::WebInputStream> ws;
-            {
-                std::lock_guard<std::mutex> lk (webMutex);
-                ws = activeWebStream;
-            }
-            if (ws != nullptr)
-                ws->cancel();
+            std::lock_guard<std::mutex> lk (webMutex);
+            cancelled.store (true, std::memory_order_release);
+            ws = activeWebStream;
         }
+        byteRing.abort();
+        if (ws != nullptr)
+            ws->cancel();
         if (netThread.joinable())
             netThread.join();
         if (decThread.joinable())
@@ -586,16 +584,20 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
             web->withConnectionTimeout (10000);
             web->withNumRedirectsToFollow (5);
 
+            bool alreadyCancelled = false;
             {
                 std::lock_guard<std::mutex> lk (webMutex);
-                activeWebStream = web;
+                if (cancelled.load (std::memory_order_acquire))
+                    alreadyCancelled = true;
+                else
+                    activeWebStream = web;
             }
 
-            if (cancelled.load (std::memory_order_relaxed))
+            if (alreadyCancelled)
                 return nullptr;
 
             const bool ok = web->connect (nullptr);
-            if (cancelled.load (std::memory_order_relaxed))
+            if (cancelled.load (std::memory_order_acquire))
                 return nullptr;
 
             const int code = web->getStatusCode();
@@ -843,8 +845,8 @@ struct WinampRadioStreamSource::StreamSession : public std::enable_shared_from_t
             downloadSpeedKBps.store (0.0f, std::memory_order_relaxed);
             Y2K_LOG ("[WinampRadio] Stream dropped; attempting reconnect #" + juce::String (reconnectAttempts));
 
-            for (int w = 0; w < 12 && ! cancelled.load (std::memory_order_relaxed); ++w)
-                std::this_thread::sleep_for (std::chrono::milliseconds (100));
+            for (int w = 0; w < 60 && ! cancelled.load (std::memory_order_acquire); ++w)
+                std::this_thread::sleep_for (std::chrono::milliseconds (20));
 
             if (cancelled.load (std::memory_order_relaxed))
                 break;
@@ -1056,24 +1058,15 @@ WinampRadioStreamSource::~WinampRadioStreamSource()
     aliveFlag_->store (false, std::memory_order_release);
     stopStream();
 
-    bool finishedPromptly = false;
     if (reaperState_ != nullptr)
     {
-        std::unique_lock<std::mutex> lk (reaperState_->mutex);
+        std::lock_guard<std::mutex> lk (reaperState_->mutex);
         reaperState_->stop = true;
         reaperState_->cv.notify_all();
-        finishedPromptly = reaperState_->exitCv.wait_for (
-            lk, std::chrono::milliseconds (80),
-            [this] { return reaperState_->exited; });
     }
 
     if (reaperThread_.joinable())
-    {
-        if (finishedPromptly)
-            reaperThread_.join();
-        else
-            reaperThread_.detach();
-    }
+        reaperThread_.join();
 }
 
 void WinampRadioStreamSource::reaperLoop (std::shared_ptr<ReaperState> state)

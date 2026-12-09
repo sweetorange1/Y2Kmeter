@@ -604,10 +604,12 @@ namespace
                 {
                     // Primary button label (Explore / Subscribed)
                     juce::String primaryLbl;
-                    if (item.local.installed)
-                        primaryLbl = y2k::tr ("Apply");
-                    else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                    if (item.local.downloading || item.id == pendingAutoApplyId_)
                         primaryLbl = y2k::tr ("Downloading...");
+                    else if (item.local.installed && ! item.local.needsUpdate)
+                        primaryLbl = y2k::tr ("Apply");
+                    else if (item.local.installed && item.local.needsUpdate)
+                        primaryLbl = y2k::tr ("Update");
                     else if (item.local.subscribed)
                         primaryLbl = y2k::tr ("Download");
                     else
@@ -1008,13 +1010,17 @@ namespace
     struct ActiveThumbStreams
     {
         std::mutex mutex;
+        bool       shuttingDown = false;
         std::vector<std::shared_ptr<juce::WebInputStream>> streams;
 
-        void add (const std::shared_ptr<juce::WebInputStream>& s)
+        bool tryAdd (const std::shared_ptr<juce::WebInputStream>& s)
         {
-            if (s == nullptr) return;
+            if (s == nullptr) return false;
             std::lock_guard<std::mutex> lk (mutex);
+            if (shuttingDown)
+                return false;
             streams.push_back (s);
+            return true;
         }
 
         void remove (const juce::WebInputStream* raw)
@@ -1026,10 +1032,11 @@ namespace
                            streams.end());
         }
 
-        std::vector<std::shared_ptr<juce::WebInputStream>> takeAll()
+        std::vector<std::shared_ptr<juce::WebInputStream>> shutdownAndTakeAll()
         {
             std::vector<std::shared_ptr<juce::WebInputStream>> out;
             std::lock_guard<std::mutex> lk (mutex);
+            shuttingDown = true;
             out.swap (streams);
             return out;
         }
@@ -1066,17 +1073,17 @@ namespace
             {
                 auto web = std::make_shared<juce::WebInputStream> (juce::URL (url_), false);
                 web->withConnectionTimeout (6000).withNumRedirectsToFollow (3);
-                if (activeStreams_ != nullptr)
-                    activeStreams_->add (web);
+                const bool registered = (activeStreams_ != nullptr) && activeStreams_->tryAdd (web);
 
                 struct StreamCleanup
                 {
                     std::shared_ptr<ActiveThumbStreams> reg;
                     juce::WebInputStream* raw;
-                    ~StreamCleanup() { if (reg != nullptr) reg->remove (raw); }
-                } cleanup { activeStreams_, web.get() };
+                    bool active;
+                    ~StreamCleanup() { if (active && reg != nullptr) reg->remove (raw); }
+                } cleanup { activeStreams_, web.get(), registered };
 
-                if (! shouldExit() && alive_->load (std::memory_order_acquire) && web->connect (nullptr))
+                if (registered && ! shouldExit() && alive_->load (std::memory_order_acquire) && web->connect (nullptr))
                 {
                     if (! shouldExit() && alive_->load (std::memory_order_acquire) && ! web->isError())
                     {
@@ -1401,38 +1408,22 @@ public:
         tooltipWindow_.reset();
         alive_->store (false, std::memory_order_release);
         auto streamsToCancel = thumbStreams_ != nullptr
-            ? thumbStreams_->takeAll()
+            ? thumbStreams_->shutdownAndTakeAll()
             : std::vector<std::shared_ptr<juce::WebInputStream>>{};
         if (thumbPool_ != nullptr)
         {
-            thumbPool_->removeAllJobs (true, streamsToCancel.empty() ? 40 : 0);
-            if (! streamsToCancel.empty() || thumbPool_->getNumJobs() > 0)
+            thumbPool_->removeAllJobs (false, 0);
+            thumbPool_->removeAllJobs (true, 0);
+            for (auto& s : streamsToCancel)
+                if (s != nullptr)
+                    s->cancel();
+            while (thumbPool_->getNumJobs() > 0)
             {
-                // 严禁在 UI 线程同步阻塞等 WinINet DNS，也严禁让 ~ThreadPool() 超时触发 TerminateThread
-                // 破坏 wininet.dll / ntdll 进程堆锁：交由后台清理线程先 cancel 流，再等任务自然退出后析构线程池。
-                auto poolToRetire = std::move (thumbPool_);
-                std::thread ([pool = std::move (poolToRetire),
-                              snap = std::move (streamsToCancel)]() mutable
-                {
-                    for (auto& s : snap)
-                        if (s != nullptr)
-                            s->cancel();
-                    if (pool != nullptr)
-                    {
-                        while (pool->getNumJobs() > 0)
-                        {
-                            pool->removeAllJobs (true, 250);
-                            if (pool->getNumJobs() > 0)
-                                juce::Thread::sleep (50);
-                        }
-                        pool.reset();
-                    }
-                }).detach();
+                thumbPool_->removeAllJobs (true, 250);
+                if (thumbPool_->getNumJobs() > 0)
+                    juce::Thread::sleep (10);
             }
-            else
-            {
-                thumbPool_.reset();
-            }
+            thumbPool_.reset();
         }
 
         if (ugcSubToken_ > 0)
@@ -2368,18 +2359,29 @@ private:
         }
 
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
-        if (local.installed && ! local.installFolder.empty())
+        if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
             applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
             return;
         }
 
-        if (local.subscribed)
+        if (local.subscribed || local.needsUpdate)
         {
             pendingAutoApplyId_ = item.id;
             grid_.setPendingApplyId (item.id);
-            y2k::steam::workshop::requestDownload (item.id, true);
-            setStatus (y2k::tr ("Downloading preset from Steam Workshop..."));
+            if (y2k::steam::workshop::requestDownload (item.id, true))
+            {
+                setStatus (y2k::tr ("Downloading preset from Steam Workshop..."));
+                grid_.refreshLocalStates();
+                return;
+            }
+            if (local.installed && ! local.downloading && ! local.installFolder.empty())
+            {
+                pendingAutoApplyId_ = 0;
+                grid_.setPendingApplyId (0);
+                applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
+                return;
+            }
             return;
         }
 

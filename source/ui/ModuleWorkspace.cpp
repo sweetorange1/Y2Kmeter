@@ -1515,7 +1515,7 @@ void ModuleWorkspace::dismissTransientOverlays()
     }
     setToolbarOverflowExpanded (false);
     setGainPopupVisible (false);
-    ModulePanel::closeOpenControlDrawers (nullptr, {});
+    ModulePanel::closeOpenControlDrawers (this, { -10000, -10000 });
 }
 
 void ModuleWorkspace::updatePalettePanelPlacement()
@@ -2985,6 +2985,8 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         if (beforeUndo.isValid())
             self->recordUndoStep (beforeUndo, self->saveLayoutTree(),
                                   y2k::trf ("Add {0}", y2k::tr (raw->getTitleText())), {}, true);
+        if (self->onModuleAdded)
+            self->onModuleAdded (*raw);
     });
 }
 
@@ -4579,7 +4581,8 @@ void ModuleWorkspace::resized()
             else if (hideExcluded)
             {
                 gainBtn.setVisible (false);
-                setGainPopupVisible (false);
+                // 注意：不要在此处提前调用 setGainPopupVisible(false) —— 窄窗口展开 "More" 二级控制栏时，
+                //   步骤 4 会立即把 gainBtn 重新设为可见；最终是否收起弹窗统一由步骤 4 之后的第 4780 行判定。
             }
 
             // ---- 7. FFT 大小（最低优先级，最左）----
@@ -4744,15 +4747,19 @@ void ModuleWorkspace::resized()
         // gain 弹出控制条的位置依赖 gainBtn 最终 bounds，必须放在动态布局之后。
         if (gainBtn.isVisible())
         {
-            const int gainPopupW = PinkXP::ui (380);
-            const auto toolbar = getToolbarArea();
-            const int popupX = juce::jlimit (toolbar.getX() + 8,
-                                             toolbar.getRight() - gainPopupW - 8,
-                                             gainBtn.getBounds().getCentreX() - gainPopupW / 2);
+            const auto toolbar    = getToolbarArea();
+            const int availPopupW = juce::jmax (110, toolbar.getWidth() - 16);
+            const int gainPopupW  = juce::jmin (PinkXP::ui (380), availPopupW);
+            const int minPopupX   = toolbar.getX() + 8;
+            const int maxPopupX   = juce::jmax (minPopupX, toolbar.getRight() - gainPopupW - 8);
+            const int popupX      = juce::jlimit (minPopupX,
+                                                  maxPopupX,
+                                                  gainBtn.getBounds().getCentreX() - gainPopupW / 2);
 
             auto popup = gainBtn.getBounds().withY (juce::jmax (4, gainBtn.getY() - 34)).withHeight (30);
             popup = popup.withWidth (gainPopupW).withX (popupX);
-            auto sliderArea = popup.reduced (8, 6).withTrimmedRight (58);
+            const int trimRight = juce::jmin (58, juce::jmax (0, popup.getWidth() - 32));
+            auto sliderArea = popup.reduced (8, 6).withTrimmedRight (trimRight);
 
             if (! gainSliderDragging)
             {

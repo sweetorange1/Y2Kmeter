@@ -16,8 +16,12 @@
 
 namespace
 {
+std::atomic<int> gLiveProcessorInstances { 0 };
+
 inline float clampGainDb (float db) noexcept
 {
+    if (! std::isfinite (db))
+        return 0.0f;
     return juce::jlimit (-10.0f, 36.0f, db);
 }
 }
@@ -36,6 +40,7 @@ Y2KmeterAudioProcessor::Y2KmeterAudioProcessor()
     ),
       analyserHub(std::make_unique<AnalyserHub>())
 {
+    gLiveProcessorInstances.fetch_add (1, std::memory_order_acq_rel);
     analyserHub->setStandalonePreviewMode (wrapperType == wrapperType_Standalone);
     // ================================================================
     // VST3 遥测 + 更新检查（进程级去重，避免 DAW 扫描期重复触发）
@@ -111,7 +116,15 @@ Y2KmeterAudioProcessor::Y2KmeterAudioProcessor()
         *this, nullptr, "Y2KmeterMilkdropParams", MilkdropParams::createLayout());
 }
 
-Y2KmeterAudioProcessor::~Y2KmeterAudioProcessor() {}
+Y2KmeterAudioProcessor::~Y2KmeterAudioProcessor()
+{
+    if (gLiveProcessorInstances.fetch_sub (1, std::memory_order_acq_rel) == 1)
+    {
+#if Y2K_ENABLE_PERF_COUNTERS
+        y2k::perf::PerformanceCounterSystem::instance().shutdown();
+#endif
+    }
+}
 
 bool Y2KmeterAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
@@ -134,15 +147,19 @@ bool Y2KmeterAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) 
 
 void Y2KmeterAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    hostPlayheadPpqInitialized     = false;
+    hostPlayheadLastPlayingPpqInit = false;
+    hostPlayheadLastPlayingPpq     = 0.0;
+
     analyserHub->prepare(sampleRate, samplesPerBlock);
 
     // CPU 占用率测量器：重置每个 block 的目标时长（= samplesPerBlock / sampleRate）
     // loadMeasurer 内部会用 start/stop 测出实际耗时 / 目标时长，得出占比。
     loadMeasurer.reset(sampleRate, samplesPerBlock);
 
-    // P2-2：音频线程分析增益临时缓冲预分配，避免每个 block 的
-    //   juce::AudioBuffer 构造 / HeapBlock::malloc 开销。
-    const int cap = juce::jmax (32, samplesPerBlock);
+    // P2-2：音频线程分析增益临时缓冲按 >=16384 帧上限预分配，
+    //   即使宿主在 prepareToPlay(512) 后突发喂入 4096/8192 超大音频块也零堆重分配。
+    const int cap = juce::jmax (16384, samplesPerBlock);
     analysisGainBufferStereo.setSize (2, cap, /*keepExistingContent=*/ false,
                                       /*clearExtraSpace=*/ false,
                                       /*avoidReallocating=*/ false);
@@ -195,18 +212,32 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
 
                 if (const auto ppq = pos->getPpqPosition())
                 {
-                    // 宿主"重置播放"跟随：ppq 相对上一块显著回退（transport 跳回
-                    //   开头 / 循环段折返 / 手动 seek 到更早位置）→ 请求重置
-                    //   integrated 响度积分（下一块 consumePendingLoudnessReset
-                    //   统一在音频线程消费，与增益变更共用同一通道）。
-                    //   Standalone 无 playhead，天然不进入此分支；软件版行为不变。
-                    const double p = *ppq;
-                    if (hostPlayheadPpqInitialized && pos->getIsPlaying()
-                        && p < hostPlayheadPpq.load (std::memory_order_relaxed) - 1.0)
-                        pendingLoudnessReset.store (true, std::memory_order_relaxed);
+                    // 宿主"重置播放"跟随：
+                    //   1) 播放中 ppq 显著回退（transport 跳回开头 / 循环折返）；
+                    //   2) 「停止 → 在停止态回拖时间线 → <2s 内重新播放」：停止期间宿主会持续上报新的小 ppq，
+                    //      因此单独维护 hostPlayheadLastPlayingPpq 对比上次播放位置，并在停止态向后跳跃时同步置位。
+                    const double p         = *ppq;
+                    const bool   isPlaying = pos->getIsPlaying();
+                    const double prevPpq   = hostPlayheadPpq.load (std::memory_order_relaxed);
 
-                    hostPlayheadPpq.store (p, std::memory_order_relaxed);
-                    hostPlayheadPpqInitialized = true;
+                    if (std::isfinite (p))
+                    {
+                        if (isPlaying)
+                        {
+                            if (hostPlayheadLastPlayingPpqInit && p < hostPlayheadLastPlayingPpq - 1.0)
+                                pendingLoudnessReset.store (true, std::memory_order_relaxed);
+
+                            hostPlayheadLastPlayingPpq     = p;
+                            hostPlayheadLastPlayingPpqInit = true;
+                        }
+                        else if (hostPlayheadPpqInitialized && p < prevPpq - 1.0)
+                        {
+                            pendingLoudnessReset.store (true, std::memory_order_relaxed);
+                        }
+
+                        hostPlayheadPpq.store (p, std::memory_order_relaxed);
+                        hostPlayheadPpqInitialized = true;
+                    }
                 }
                 else
                 {
@@ -240,7 +271,6 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     if (wrapperType == wrapperType_Standalone)
     {
         auto& dump = AudioDumpRecorder::instance();
-        dump.configureFromEnvironment();
         if (dump.isEnabled())
         {
             const float* L = (totalIn >= 1 ? buffer.getReadPointer (0) : nullptr);

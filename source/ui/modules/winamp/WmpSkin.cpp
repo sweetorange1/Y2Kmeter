@@ -209,11 +209,58 @@ namespace
              | ((uint32_t) p[2] << 8)  | (uint32_t) p[3];
     }
 
-    // Parse image (width, height) directly from header bytes in O(1) without decoding pixels
-    bool parseImageDimensionsFromHeader (const uint8_t* b, size_t n, int& outW, int& outH) noexcept
+    constexpr size_t   kMaxWmpEntryInflateBytes    = 32u * 1024u * 1024u;  // 32 MB max single entry stream
+    constexpr size_t   kMaxWmsXmlInflateBytes      = 8u * 1024u * 1024u;   // 8 MB max .wms XML stream
+    constexpr int      kMaxWmpSingleImageDim       = 8192;
+    constexpr uint64_t kMaxWmpSingleImagePixels    = 16ull * 1024ull * 1024ull; // <= 64 MB ARGB per decoded bitmap
+    constexpr uint64_t kMaxAnimatedGifTotalBytes   = 32ull * 1024ull * 1024ull; // <= 32 MB total across all GIF frames
+    constexpr size_t   kMaxGifLzwCompressedBytes   = 16u * 1024u * 1024u;
+
+    bool readWmpStreamBounded (juce::InputStream& s, juce::MemoryBlock& out, size_t maxBytes)
     {
+        out.reset();
+        uint8_t chunk[32768];
+        size_t total = 0;
+        for (;;)
+        {
+            const int got = s.read (chunk, (int) sizeof (chunk));
+            if (got <= 0)
+                break;
+            total += (size_t) got;
+            if (total > maxBytes)
+            {
+                out.reset();
+                return false;
+            }
+            out.append (chunk, (size_t) got);
+        }
+        return true;
+    }
+
+    // Parse image (width, height) directly from header bytes in O(1) without decoding pixels.
+    // Sets outRejected=true when a recognized header exceeds safe dimension/memory limits.
+    bool parseImageDimensionsFromHeader (const uint8_t* b, size_t n, int& outW, int& outH,
+                                         bool* outRejected = nullptr) noexcept
+    {
+        if (outRejected != nullptr)
+            *outRejected = false;
         if (b == nullptr || n < 10)
             return false;
+
+        auto acceptDims = [&] (int64_t w, int64_t h) noexcept -> bool
+        {
+            if (w > 0 && h > 0
+                && w <= kMaxWmpSingleImageDim && h <= kMaxWmpSingleImageDim
+                && (uint64_t) w * (uint64_t) h <= kMaxWmpSingleImagePixels)
+            {
+                outW = (int) w;
+                outH = (int) h;
+                return true;
+            }
+            if (outRejected != nullptr)
+                *outRejected = true;
+            return false;
+        };
 
         // PNG: 8-byte signature + IHDR chunk (w at 16..19, h at 20..23, big-endian)
         if (n >= 24
@@ -221,55 +268,33 @@ namespace
             && b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A
             && b[12] == 'I' && b[13] == 'H' && b[14] == 'D' && b[15] == 'R')
         {
-            const uint32_t w = readU32BE (b + 16);
-            const uint32_t h = readU32BE (b + 20);
-            if (w > 0 && h > 0 && w <= 16384 && h <= 16384)
-            {
-                outW = (int) w;
-                outH = (int) h;
-                return true;
-            }
-            return false;
+            return acceptDims ((int64_t) readU32BE (b + 16), (int64_t) readU32BE (b + 20));
         }
 
         // BMP: "BM", DIB header size at 14..17
         if (n >= 26 && b[0] == 'B' && b[1] == 'M')
         {
             const uint32_t dibSize = readU32LE (b + 14);
-            int w = 0, h = 0;
+            int64_t w = 0, h = 0;
             if (dibSize == 12)
             {
-                w = (int) readU16LE (b + 18);
-                h = (int) readU16LE (b + 20);
+                w = (int64_t) readU16LE (b + 18);
+                h = (int64_t) readU16LE (b + 20);
             }
             else if (dibSize >= 40)
             {
-                w = (int) (int32_t) readU32LE (b + 18);
-                const int32_t rawH = (int32_t) readU32LE (b + 22);
+                w = (int64_t) (int32_t) readU32LE (b + 18);
+                const int64_t rawH = (int64_t) (int32_t) readU32LE (b + 22);
                 h = (rawH < 0) ? -rawH : rawH;
             }
-            if (w > 0 && h > 0 && w <= 16384 && h <= 16384)
-            {
-                outW = w;
-                outH = h;
-                return true;
-            }
-            return false;
+            return acceptDims (w, h);
         }
 
         // GIF: "GIF87a" / "GIF89a", little-endian u16 at [6..9]
         if (n >= 10 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F'
             && b[3] == '8' && (b[4] == '7' || b[4] == '9') && b[5] == 'a')
         {
-            const int w = (int) readU16LE (b + 6);
-            const int h = (int) readU16LE (b + 8);
-            if (w > 0 && h > 0 && w <= 16384 && h <= 16384)
-            {
-                outW = w;
-                outH = h;
-                return true;
-            }
-            return false;
+            return acceptDims ((int64_t) readU16LE (b + 6), (int64_t) readU16LE (b + 8));
         }
 
         // JPEG: SOI (FF D8) -> scan markers for SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
@@ -298,15 +323,9 @@ namespace
                                 && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
                 if (isSof && segLen >= 7 && pos + 7 <= n)
                 {
-                    const int h = (int) readU16BE (b + pos + 3);
-                    const int w = (int) readU16BE (b + pos + 5);
-                    if (w > 0 && h > 0 && w <= 8192 && h <= 8192)
-                    {
-                        outW = w;
-                        outH = h;
-                        return true;
-                    }
-                    return false;
+                    const int64_t h = (int64_t) readU16BE (b + pos + 3);
+                    const int64_t w = (int64_t) readU16BE (b + pos + 5);
+                    return acceptDims (w, h);
                 }
                 pos += segLen;
             }
@@ -330,7 +349,7 @@ namespace
 
     juce::Image decodeWithWicToSoftwareArgb (const uint8_t* bytes, size_t sizeBytes)
     {
-        return y2k::winwic::decodeMemoryToSoftwareArgb (bytes, sizeBytes, 16384);
+        return y2k::winwic::decodeMemoryToSoftwareArgb (bytes, sizeBytes, kMaxWmpSingleImageDim);
     }
    #endif
 
@@ -396,8 +415,14 @@ namespace
         std::array<uint8_t, 4096> stack {};
 
         constexpr int kMaxGifFrames = 256;
+        const uint64_t frameBytes = (uint64_t) screenW * (uint64_t) screenH * 4ull;
+        const int maxAllowedFrames = (frameBytes > 0)
+            ? (int) juce::jmin<uint64_t> ((uint64_t) kMaxGifFrames, kMaxAnimatedGifTotalBytes / frameBytes)
+            : 0;
+        if (maxAllowedFrames < 2)
+            return {};
 
-        while (pos < n && (int) anim->frames.size() < kMaxGifFrames)
+        while (pos < n && (int) anim->frames.size() < maxAllowedFrames)
         {
             const uint8_t intro = b[pos++];
             if (intro == 0x3B) // Trailer
@@ -481,17 +506,27 @@ namespace
                 break;
             const int minCodeSize = (int) b[pos++];
             lzwData.clear();
+            bool lzwOverflow = false;
             while (pos < n)
             {
                 const uint8_t subLen = b[pos++];
                 if (subLen == 0)
                     break;
                 if (pos + subLen > n) { pos = n; break; }
+                if (lzwData.size() + subLen > kMaxGifLzwCompressedBytes)
+                {
+                    lzwOverflow = true;
+                    pos += subLen;
+                    skipSubBlocks (pos);
+                    break;
+                }
                 lzwData.insert (lzwData.end(), b + pos, b + pos + subLen);
                 pos += subLen;
             }
 
-            if (fw <= 0 || fh <= 0 || minCodeSize < 2 || minCodeSize > 8)
+            if (lzwOverflow || fw <= 0 || fh <= 0 || fw > 2048 || fh > 2048
+                || (uint64_t) fw * (uint64_t) fh > 1024ull * 1024ull
+                || minCodeSize < 2 || minCodeSize > 8)
             {
                 hasTrans = false; disposal = 0; delayMs = 100;
                 continue;
@@ -1432,7 +1467,7 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromMemoryBlock (juce::MemoryBlock&& archi
             continue;
         if (entry->filename.containsIgnoreCase ("__MACOSX/"))
             continue;
-        if (entry->uncompressedSize > 64 * 1024 * 1024)
+        if (entry->uncompressedSize > (juce::int64) kMaxWmpEntryInflateBytes)
             continue;
 
         const std::string key = normalizeKey (entry->filename);
@@ -1455,7 +1490,7 @@ std::shared_ptr<WmpSkin> WmpSkin::loadFromMemoryBlock (juce::MemoryBlock&& archi
 
     juce::MemoryBlock wmsBytes;
     if (auto stream = std::unique_ptr<juce::InputStream> (skin->zipFile_->createStreamForEntry (primaryWmsIndex)))
-        stream->readIntoMemoryBlock (wmsBytes);
+        readWmpStreamBounded (*stream, wmsBytes, kMaxWmsXmlInflateBytes);
 
     if (wmsBytes.getSize() == 0)
     {
@@ -1502,11 +1537,14 @@ bool WmpSkin::readEntryBytes (const juce::String& name, juce::MemoryBlock& out) 
         return false;
 
     std::lock_guard<std::mutex> lk (zipMutex_);
+    const auto* entry = zipFile_->getEntry (it->second);
+    if (entry != nullptr && entry->uncompressedSize > (juce::int64) kMaxWmpEntryInflateBytes)
+        return false;
     auto stream = std::unique_ptr<juce::InputStream> (zipFile_->createStreamForEntry (it->second));
     if (stream == nullptr)
         return false;
-    out.reset();
-    stream->readIntoMemoryBlock (out);
+    if (! readWmpStreamBounded (*stream, out, kMaxWmpEntryInflateBytes))
+        return false;
     return out.getSize() > 0;
 }
 
@@ -1605,6 +1643,12 @@ juce::Image WmpSkin::getRawImage (const juce::String& name) const
     const auto* bytes = static_cast<const uint8_t*> (mb.getData());
     const size_t sz   = mb.getSize();
 
+    int hdrW = 0, hdrH = 0;
+    bool hdrRejected = false;
+    parseImageDimensionsFromHeader (bytes, sz, hdrW, hdrH, &hdrRejected);
+    if (hdrRejected)
+        return {};
+
     juce::Image img;
     bool alreadySoftwareArgb = false;
 
@@ -1627,6 +1671,12 @@ juce::Image WmpSkin::getRawImage (const juce::String& name) const
     {
         img = decodeSkinImageData (bytes, sz);
         alreadySoftwareArgb = img.isValid();
+    }
+
+    if (img.isValid() && (img.getWidth() > kMaxWmpSingleImageDim || img.getHeight() > kMaxWmpSingleImageDim
+                          || (uint64_t) img.getWidth() * (uint64_t) img.getHeight() > kMaxWmpSingleImagePixels))
+    {
+        img = {};
     }
 
     if (img.isValid() && ! alreadySoftwareArgb)
