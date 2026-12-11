@@ -40,6 +40,13 @@
 #include <string>
 #include <vector>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
 namespace
 {
 
@@ -157,6 +164,57 @@ bool savePng (const juce::Image& img, const juce::File& file)
         return false;
     juce::PNGImageFormat png;
     return png.writeImageToStream (img, out);
+}
+
+// ==========================================================
+// 真实桌面 peer 鼠标点击注入：向组件所属 JUCE HWND 发送真实 WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP，
+// 完整走 JUCE HWNDComponentPeer -> MouseInputSource -> Component::internalMouseDown/Up
+// （含 Desktop 全局鼠标监听器派发），与用户实机点击路径完全一致。
+// ==========================================================
+void pumpWin32MessagesForTest (int rounds = 3)
+{
+   #if JUCE_WINDOWS
+    for (int r = 0; r < rounds; ++r)
+    {
+        MSG msg {};
+        while (::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            ::TranslateMessage (&msg);
+            ::DispatchMessageW (&msg);
+        }
+        juce::Thread::sleep (12);
+    }
+   #else
+    juce::ignoreUnused (rounds);
+   #endif
+}
+
+bool sendRealDesktopPeerClick (juce::Component& desktopComp, juce::Point<int> localPt)
+{
+   #if JUCE_WINDOWS
+    auto* peer = desktopComp.getPeer();
+    if (peer == nullptr)
+        return false;
+    HWND hwnd = static_cast<HWND> (peer->getNativeHandle());
+    if (hwnd == nullptr || ! ::IsWindow (hwnd))
+        return false;
+
+    // 防止并行 ctest -j 4 中其他测试进程的临时置顶窗遮挡 WindowFromPoint 命中检测
+    ::SetWindowPos (hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    const double scale = peer->getPlatformScaleFactor();
+    const int px = juce::roundToInt ((double) localPt.x * scale);
+    const int py = juce::roundToInt ((double) localPt.y * scale);
+    const LPARAM lp = MAKELPARAM (px, py);
+    ::SendMessageW (hwnd, WM_MOUSEMOVE,   0,          lp);
+    ::SendMessageW (hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+    ::SendMessageW (hwnd, WM_LBUTTONUP,   0,          lp);
+    return true;
+   #else
+    juce::ignoreUnused (desktopComp, localPt);
+    return false;
+   #endif
 }
 
 juce::Image captureEditorLive (Y2KmeterAudioProcessor& proc,
@@ -547,6 +605,143 @@ void testPowerThrottleCaptureProtection()
 }
 
 // ==========================================================
+// T5: PresetAccordionPopup 真实桌面 peer 点击回归（GM Win11 Build 26200 实机「展开即闪退」修复）
+//   根因：旧版把 popup 自身注册为 Desktop 全局鼠标监听器 -> JUCE internalMouseUp 先调 this->mouseUp，
+//         再对全局监听器以同一事件调用第二次 mouseUp -> toggleGroupAt 连执行 2 次（展开 -> 立刻折叠）。
+// ==========================================================
+void testPresetAccordionRealDesktopPeerClicks()
+{
+    loadFreshLanguageAndTypeface ("zh-CN");
+    ScopedStandaloneWrapper sa;
+    Y2KmeterAudioProcessor proc;
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (ed == nullptr || ed->getWorkspace() == nullptr)
+    {
+        check (false, "T5.0 Standalone editor & workspace available for accordion regression");
+        return;
+    }
+    ed->setSize (1120, 680);
+
+    const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+    const auto userArea = (primary != nullptr) ? primary->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
+    const juce::Rectangle<int> anchor (userArea.getX() + 120, userArea.getY() + 60, 120, 24);
+
+    auto makeClickEvent = [] (juce::Component& c, juce::Point<int> p)
+    {
+        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        const auto pf = p.toFloat();
+        return juce::MouseEvent (ms, pf, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &c, &c, juce::Time::getCurrentTime(),
+                                 pf, juce::Time::getCurrentTime(), 1, false);
+    };
+
+    // ---- Phase A: 严格复刻 JUCE internalMouseUp 的双重派发（组件自身 + Desktop 全局监听器）----
+    {
+        bool dismissed = false;
+        y2k::ui::PresetAccordionPopup popup (ed->getWorkspace()->buildPresetAccordionState(),
+                                             [] (int) {}, [&] { dismissed = true; });
+        popup.showAtScreenAnchor (anchor, ed.get());
+
+        const auto hdr0 = popup.getGroupHeaderBoundsForTest (0);
+        auto ev = makeClickEvent (popup, hdr0.getCentre());
+        popup.mouseDown (ev);
+        popup.getOutsideClickListenerForTest().mouseDown (ev);
+        popup.mouseUp (ev);
+        popup.getOutsideClickListenerForTest().mouseUp (ev);
+
+        check (! hdr0.isEmpty()
+               && popup.getState().expandedGroupIndex == 0
+               && ! popup.isDismissed() && ! dismissed,
+               "T5.1 Direct + Desktop-global dual mouseUp dispatch expands group 0 exactly once (no double-toggle)",
+               "expanded=" + juce::String (popup.getState().expandedGroupIndex));
+        popup.dismiss();
+    }
+
+   #if JUCE_WINDOWS
+    // ---- Phase B: 真实 Win32 桌面 peer 消息（完整 JUCE HWNDComponentPeer 路径 + 全局监听器 + 消息泵）----
+    {
+        bool dismissed = false;
+        int  selectedId = 0;
+        y2k::ui::PresetAccordionPopup popup (ed->getWorkspace()->buildPresetAccordionState(),
+                                             [&] (int id) { selectedId = id; },
+                                             [&] { dismissed = true; });
+        popup.showAtScreenAnchor (anchor, ed.get());
+        pumpWin32MessagesForTest();
+
+        const bool peerOk = popup.isOnDesktop() && popup.getPeer() != nullptr && popup.isDesktopPopup();
+        check (peerOk, "T5.2 PresetAccordionPopup shows as real temporary desktop peer with Desktop global listener active");
+
+        const int group0Items = (popup.getState().groups.size() > 0) ? (int) popup.getState().groups[0].items.size() : 0;
+        const bool c0 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (0).getCentre());
+        pumpWin32MessagesForTest();
+        check (c0 && popup.getState().expandedGroupIndex == 0 && ! popup.isDismissed() && ! dismissed
+               && ! popup.getPresetItemBoundsForTest (0, 0).isEmpty() && group0Items == 7,
+               "T5.3 Real desktop-peer click on group 0 (7 items) STAYS expanded and popup remains visible",
+               "expanded=" + juce::String (popup.getState().expandedGroupIndex)
+               + " dismissed=" + juce::String (popup.isDismissed() ? 1 : 0)
+               + " items=" + juce::String (group0Items));
+
+        juce::Thread::sleep (420); // 避免与上一击合并为双击
+        const bool c1 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (1).getCentre());
+        pumpWin32MessagesForTest();
+        check (c1 && popup.getState().expandedGroupIndex == 1 && popup.getState().getOpenGroupCount() == 1
+               && ! popup.isDismissed() && ! dismissed,
+               "T5.4 Real desktop-peer click on group 1 single-expands it (group 0 collapses)",
+               "expanded=" + juce::String (popup.getState().expandedGroupIndex));
+
+        int expectedId = 0;
+        if (popup.getState().groups.size() > 1 && ! popup.getState().groups[1].items.empty())
+            expectedId = popup.getState().groups[1].items[0].id;
+        juce::Thread::sleep (420);
+        const bool c2 = sendRealDesktopPeerClick (popup, popup.getPresetItemBoundsForTest (1, 0).getCentre());
+        pumpWin32MessagesForTest();
+        check (c2 && expectedId > 0 && selectedId == expectedId && popup.isDismissed() && dismissed,
+               "T5.5 Real desktop-peer click on a preset child fires onActionSelected(presetId) and dismisses",
+               "selected=" + juce::String (selectedId) + " expected=" + juce::String (expectedId));
+    }
+
+    {
+        bool dismissed = false;
+        y2k::ui::PresetAccordionPopup popup (ed->getWorkspace()->buildPresetAccordionState(),
+                                             [] (int) {}, [&] { dismissed = true; });
+        popup.showAtScreenAnchor (anchor, ed.get());
+        pumpWin32MessagesForTest();
+
+        struct OutsideProbe final : public juce::Component
+        {
+            void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::black); }
+        } outside;
+        const auto popRc = popup.getScreenBounds();
+        outside.setAlwaysOnTop (true);
+        outside.setBounds (popRc.getRight() + 60, popRc.getY(), 160, 120);
+        outside.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+        if (auto* p = outside.getPeer())
+            if (p->getAvailableRenderingEngines().size() > 1)
+                p->setCurrentRenderingEngine (0);
+        outside.setVisible (true);
+        outside.toFront (false);
+        pumpWin32MessagesForTest();
+
+        const bool c = sendRealDesktopPeerClick (outside, { 40, 40 });
+        pumpWin32MessagesForTest();
+        check (c && popup.isDismissed() && dismissed && ! popup.isOnDesktop(),
+               "T5.6 Real desktop-peer click outside popup screen bounds dismisses cleanly",
+               "c=" + juce::String (c ? 1 : 0)
+               + " popDismissed=" + juce::String (popup.isDismissed() ? 1 : 0)
+               + " cbDismissed=" + juce::String (dismissed ? 1 : 0)
+               + " onDesktop=" + juce::String (popup.isOnDesktop() ? 1 : 0));
+        outside.removeFromDesktop();
+    }
+   #else
+    check (true, "T5.2 Non-Windows real desktop-peer click regression skipped cleanly");
+   #endif
+
+    ed.reset();
+}
+
+// ==========================================================
 // T4: 新增精细化 zh-CN.lang 词条 100% 翻译覆盖
 // ==========================================================
 void testRefinementI18nCoverage()
@@ -569,9 +764,7 @@ void testRefinementI18nCoverage()
         "Green Screen (#00FF00)",
         "Transparent Backdrop",
         "[Test: Preview Review Banner]",
-        "Pinned behind desktop icons - right-click Tray icon to unpin",
-        "Pinned to desktop (above icons in Transparent mode) - right-click Tray icon to unpin",
-        "Pinned to desktop layer - right-click Tray icon to unpin",
+        "Pinned to desktop bottom layer (below all apps) - right-click Tray to unpin; use Ctrl+P click-through to access desktop icons",
         "Review banner preview closed (settings unchanged)",
         "Switched to True Transparent - check Allow Transparency in OBS.",
         "Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.",
@@ -690,13 +883,20 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                 }
             }
 
-            // 构造真实 PresetAccordionPopup（单展开：展开第 0 组「日常与桌面」，其余组折叠）
-            auto accState = ed->getWorkspace()->buildPresetAccordionState();
-            accState.expandedGroupIndex = 0;
-            y2k::ui::PresetAccordionPopup popup (std::move (accState), [](int) {});
-            const auto popSz = popup.computeIdealSize();
-            popup.setBounds (0, 0, popSz.x, popSz.y);
-            popup.resized();
+            // 构造真实 PresetAccordionPopup 桌面 peer，并通过「真实 Win32 鼠标消息」点击展开第 0 组「日常与桌面」
+            y2k::ui::PresetAccordionPopup popup (ed->getWorkspace()->buildPresetAccordionState(), [](int) {});
+            {
+                const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+                const auto ua = (primary != nullptr) ? primary->userArea : juce::Rectangle<int> (0, 0, 1280, 720);
+                popup.showAtScreenAnchor ({ ua.getX() + 120, ua.getY() + 60, 120, 24 }, ed.get());
+                pumpWin32MessagesForTest();
+                if (! sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (0).getCentre()))
+                    popup.toggleGroupAt (0);
+                pumpWin32MessagesForTest();
+            }
+            const juce::Point<int> popSz { popup.getWidth(), popup.getHeight() };
+            std::cout << "[SHOT01] accordion expandedGroupIndex=" << popup.getState().expandedGroupIndex
+                      << " dismissed=" << (popup.isDismissed() ? 1 : 0) << "\n";
 
             const auto img = captureEditorLive (proc, *ed, kW, kH, {}, [&] (juce::Graphics& g)
             {
@@ -712,6 +912,7 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                 g.drawImageAt (popImg, px, py);
             });
             savePng (img, outDir.getChildFile ("01_preset_accordion_and_daw_rec_fix_zh.png"));
+            popup.dismiss();
             ed.reset();
         }
     }
@@ -1012,6 +1213,7 @@ int main (int argc, char** argv)
     testSimpleObsGuideAndWindowLock();
     testPowerThrottleCaptureProtection();
     testRefinementI18nCoverage();
+    testPresetAccordionRealDesktopPeerClicks();
 
     if (gFailures == 0)
     {

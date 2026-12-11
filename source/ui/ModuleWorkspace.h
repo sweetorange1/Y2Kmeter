@@ -1778,6 +1778,10 @@ private:
     };
     AccordionTriggerBox                           layoutPresetBox;
     std::unique_ptr<y2k::ui::PresetAccordionPopup> presetAccordionPopup_;
+    // 防「关闭后立刻重开」：点击 preset 触发按钮时，弹窗可能先因失焦/外部点击被关闭，
+    // 随后同一次点击又命中触发按钮 -> 150ms 内忽略重开请求，保证再次点击 = 干净关闭。
+    juce::uint32                                   lastPresetPopupDismissMs_ = 0;
+    static constexpr juce::uint32                  kPresetPopupReopenDebounceMs = 150;
 
     // 预设下拉动作项 ID（与 LayoutPreset 枚举 1..35 严格隔离）
     static constexpr int kPresetActionBase             = 1000;

@@ -221,12 +221,19 @@ public:
                              juce::Component* referenceComponent = nullptr);
 
     void dismiss();
+    bool isDismissed() const noexcept     { return dismissed_; }
+    bool isDesktopPopup() const noexcept  { return desktopPopup_; }
 
     // Direct state & geometry access (for deterministic screenshots & unit tests)
     PresetAccordionState&       getState() noexcept       { return state_; }
     const PresetAccordionState& getState() const noexcept { return state_; }
     void                        toggleGroupAt (int groupIndex);
     juce::Point<int>            computeIdealSize() const noexcept;
+
+    // Test seams: local row bounds (scroll-adjusted) + the dedicated outside-click Desktop listener
+    juce::Rectangle<int> getGroupHeaderBoundsForTest (int groupIndex) const noexcept;
+    juce::Rectangle<int> getPresetItemBoundsForTest (int groupIndex, int itemIndex) const noexcept;
+    juce::MouseListener& getOutsideClickListenerForTest() noexcept { return outsideClickListener_; }
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -244,11 +251,26 @@ private:
         juce::Rectangle<int>      bounds;
     };
 
-    void mouseDown (const juce::MouseEvent& e) override;
+    // Dedicated Desktop-wide outside-click listener.
+    //   NEVER register the popup itself via Desktop::addGlobalMouseListener (this): JUCE's
+    //   Component::internalMouseUp() calls this->mouseUp() AND then every global listener's
+    //   mouseUp() with the SAME event, which double-toggled the clicked group (expand -> collapse).
+    //   This listener only reacts to mouseDown OUTSIDE the popup and never handles mouseUp.
+    class OutsideClickDismissListener final : public juce::MouseListener
+    {
+    public:
+        explicit OutsideClickDismissListener (PresetAccordionPopup& owner) noexcept : owner_ (owner) {}
+        void mouseDown (const juce::MouseEvent& e) override;
+
+    private:
+        PresetAccordionPopup& owner_;
+    };
+
     void rebuildRowLayouts();
     void updatePopupDesktopBounds();
     int  rowIndexAt (juce::Point<int> pt) const noexcept;
     void triggerActionAndDismiss (int actionId);
+    bool isPointerInteractingInside() const noexcept;
 
     PresetAccordionState                state_;
     std::function<void (int)>           onActionSelected_;
@@ -260,8 +282,11 @@ private:
     int                                 hoveredRow_      = -1;
     bool                                desktopPopup_    = false;
     bool                                dismissed_       = false;
+    bool                                updatingBounds_  = false;
+    bool                                globalListenerAdded_ = false;
     juce::Rectangle<int>                anchorScreenRc_;
     juce::Rectangle<int>                displayAreaRc_;
+    OutsideClickDismissListener         outsideClickListener_ { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetAccordionPopup)
 };

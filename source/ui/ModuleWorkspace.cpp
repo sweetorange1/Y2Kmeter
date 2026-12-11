@@ -5480,6 +5480,12 @@ void ModuleWorkspace::openPresetAccordionPopup()
         return;
     }
 
+    // Toggle debounce: the same click on the preset trigger may first dismiss the popup
+    // (focus loss / outside click) and then land on the trigger -> do not instantly reopen.
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (lastPresetPopupDismissMs_ != 0 && (nowMs - lastPresetPopupDismissMs_) < kPresetPopupReopenDebounceMs)
+        return;
+
     auto state = buildPresetAccordionState();
     juce::Component::SafePointer<ModuleWorkspace> safe (this);
     presetAccordionPopup_ = std::make_unique<y2k::ui::PresetAccordionPopup> (
@@ -5491,6 +5497,8 @@ void ModuleWorkspace::openPresetAccordionPopup()
         },
         [safe]
         {
+            if (auto* self = safe.getComponent())
+                self->lastPresetPopupDismissMs_ = juce::jmax<juce::uint32> (1u, juce::Time::getMillisecondCounter());
             juce::MessageManager::callAsync ([safe]
             {
                 if (auto* self = safe.getComponent())

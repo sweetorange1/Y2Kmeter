@@ -416,47 +416,28 @@ void testWindowLayerMutualExclusionAndEditorWiring()
            && computeBottomPinZOrderPolicy (true, false, true) == BottomPinZOrderPolicy::passthrough,
            "T3.15 DesktopBottomPin passthrough on self-Z-order and SWP_NOZORDER (zero AlwaysAboveMainGuard fight)");
 
-    // Refinement Group 2: True Wallpaper-Layer Host Resolver (Win10 WorkerW + Win11 24H2+ RaisedDesktop + Transparent fallback + Negative-origin translation)
+    // GM Win11 Build 26200 regression: Pin-to-Desktop must stay a pure top-level HWND (source lint)
     {
-        WallpaperShellProbe pWin10;
-        pWin10.progmanHwnd                 = 0x100u;
-        pWin10.defViewHwnd                 = 0x200u;
-        pWin10.defViewParentHwnd           = 0x250u;
-        pWin10.siblingWorkerWBehindDefView = 0x300u;
-        const auto win10 = resolveWallpaperHostTarget (pWin10);
-        check (win10.strategy == WallpaperHostStrategy::win10SiblingWorkerW && win10.parentHwnd == 0x300u,
-               "T3.18 Win10 wallpaper host resolves sibling WorkerW behind SHELLDLL_DefView");
-
-        WallpaperShellProbe pWin11;
-        pWin11.progmanHwnd              = 0x100u;
-        pWin11.defViewHwnd              = 0x200u;
-        pWin11.defViewParentHwnd        = 0x100u;
-        pWin11.childWorkerWUnderProgman = 0x400u;
-        pWin11.isWin11RaisedDesktop     = true;
-        const auto win11 = resolveWallpaperHostTarget (pWin11);
-        check (win11.strategy == WallpaperHostStrategy::win11RaisedDesktop
-               && win11.parentHwnd == 0x100u && win11.insertAfterHwnd == 0x200u,
-               "T3.19 Win11 24H2+ RaisedDesktop resolves Progman parent behind SHELLDLL_DefView");
-
-        WallpaperShellProbe pEmpty;
-        pEmpty.progmanHwnd = 0x100u;
-        const auto fallback = resolveWallpaperHostTarget (pEmpty);
-        check (fallback.strategy == WallpaperHostStrategy::fallbackAboveDesktopShell,
-               "T3.20 Missing SHELLDLL_DefView cleanly falls back to aboveDesktopShell");
-
-        // Challenge 1: Transparent/Click-Through + Pin auto-falls back to top-level aboveDesktopShell (zero DWM black box)
-        WallpaperShellProbe pTrans = pWin11;
-        pTrans.transparentBackdrop = true;
-        const auto transFallback = resolveWallpaperHostTarget (pTrans);
-        check (transFallback.strategy == WallpaperHostStrategy::fallbackAboveDesktopShell
-               && transFallback.parentHwnd == 0,
-               "T3.20b Transparent+Pin auto-falls back to top-level aboveDesktopShell (DWM alpha safe)");
-
-        // Challenge 1: Negative-origin multi-monitor screen -> parent-client translation
-        const auto negPt = translateScreenToParentClient (-1800, -120, -1920, -300);
-        check (negPt.x == 120 && negPt.y == 180,
-               "T3.20c translateScreenToParentClient maps negative-origin secondary monitor accurately",
-               "pt=" + juce::String (negPt.x) + "," + juce::String (negPt.y));
+        juce::File dir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+        juce::File pinHeader;
+        for (int depth = 0; depth < 8 && ! pinHeader.existsAsFile(); ++depth)
+        {
+            auto candidate = dir.getChildFile ("source").getChildFile ("ui").getChildFile ("DesktopBottomPin.h");
+            if (candidate.existsAsFile())
+                pinHeader = candidate;
+            dir = dir.getParentDirectory();
+        }
+        if (pinHeader.existsAsFile())
+        {
+            const auto src = pinHeader.loadFileAsString();
+            check (! src.contains ("::SetParent") && ! src.contains ("GWL_STYLE,") && ! src.contains ("WS_CHILD |")
+                   && ! src.contains ("WorkerW\", nullptr) ;") && ! src.contains ("0x052C"),
+                   "T3.18 DesktopBottomPin.h has ZERO SetParent / WS_CHILD style writes / 0x052C WorkerW spawning");
+        }
+        else
+        {
+            check (true, "T3.18 DesktopBottomPin.h source not co-located with binary (lint skipped cleanly)");
+        }
     }
 
     // Refinement Group 1 + Challenge 3: Taskbar Backdrop CLI parser + Steam URI + Signature Skip + Hermetic Jump List & Clear
@@ -887,13 +868,13 @@ void testInstallerUninstallCleanup()
 }
 
 // ==========================================================
-// T9: Challenge 1 & Challenge 3 真实 Win32 HWND 离屏集成测试（零触碰真实 Explorer / 注册表）
-//   1) 进程内假父窗 (负坐标副屏 -2400,-300) + 假 DefView：
-//      · 验证 GetParent == fakeParent 与 Z 序严格在 fakeDefView 之后；
-//      · 验证负坐标多屏定位 & setTopLeftPosition WM_WINDOWPOSCHANGING 精确转换；
-//      · 验证连续 20 次 reassert 产生 0 次额外 SetParent 且命中缓存 0 次额外探测；
-//      · 验证 DestroyWindow(fakeParent) 模拟 Explorer 重启后 <= 2 拍自愈为可见顶层窗；
-//      · 验证 Transparent + Pin 自动回退顶层 aboveDesktopShell (GetParent == nullptr)。
+// T9: 真实 Win32 顶层 HWND「桌面底层贴墙」集成测试（GM Win11 Build 26200 / 25H2 回归固化）
+//   1) 真实 JUCE DocumentWindow + PluginEditor + 普通同级测试窗（零触碰 Explorer / 注册表）：
+//      · attach 后 GetParent == nullptr、GWL_STYLE 零 WS_CHILD 且与贴墙前逐位一致、
+//        WS_EX_TOOLWINDOW 生效且去除 WS_EX_APPWINDOW、Z 序严格低于普通同级窗；
+//      · 20 次 reassert + 外部抢顶 SetWindowPos(HWND_TOP)：0 次重复完整附着、始终低于普通同级窗；
+//      · detach 精确还原 GWL_STYLE / GWL_EXSTYLE / 可见性 / 顶层父窗；
+//      · 5 轮 attach/detach（Normal <-> Transparent 交替）：HWND 零重建、样式逐位还原、软件渲染不崩溃。
 //   2) WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合：
 //      · 先装 A 再装 B，先卸 A 再发自定义消息，验证原 WndProc 绝不被旁路！
 // ==========================================================
@@ -912,10 +893,24 @@ namespace
         }
         return ::DefWindowProcW (hwnd, msg, wParam, lParam);
     }
+
+    bool isHwndAboveForTest (HWND a, HWND b) noexcept
+    {
+        if (a == nullptr || b == nullptr || a == b)
+            return false;
+        HWND cur = ::GetWindow (b, GW_HWNDPREV);
+        for (int steps = 0; cur != nullptr && steps < 8192; ++steps)
+        {
+            if (cur == a)
+                return true;
+            cur = ::GetWindow (cur, GW_HWNDPREV);
+        }
+        return false;
+    }
 } // namespace
 #endif
 
-void testRealHwndWallpaperLifecycleAndSubclassComposition()
+void testRealHwndDesktopBottomPinAndSubclassComposition()
 {
    #if JUCE_WINDOWS
     using namespace y2k::winutil;
@@ -924,25 +919,18 @@ void testRealHwndWallpaperLifecycleAndSubclassComposition()
     loadFreshLanguageAndTypeface ("en");
     ScopedStandaloneWrapper sa;
 
-    // 1) 进程内负坐标假壁纸父窗 + 假 SHELLDLL_DefView（绝不触碰真实 Explorer！）
-    constexpr int kParentX = -2400;
-    constexpr int kParentY = -300;
-    HWND fakeParent = ::CreateWindowExW (
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        L"STATIC", L"Y2KTestFakeWallpaperHost",
-        WS_POPUP | WS_CLIPCHILDREN,
-        kParentX, kParentY, 2200, 1200,
+    // 1) 普通（非置顶、可见）同级测试窗：贴墙窗口必须始终位于其之下
+    HWND sibling = ::CreateWindowExW (
+        WS_EX_NOACTIVATE,
+        L"STATIC", L"Y2KTestNormalSiblingWindow",
+        WS_POPUP | WS_VISIBLE,
+        -21000, -21000, 320, 200,
         nullptr, nullptr, ::GetModuleHandleW (nullptr), nullptr);
-    HWND fakeDefView = ::CreateWindowExW (
-        0,
-        L"STATIC", L"Y2KTestFakeDefView",
-        WS_CHILD | WS_CLIPSIBLINGS,
-        0, 0, 2200, 1200,
-        fakeParent, nullptr, ::GetModuleHandleW (nullptr), nullptr);
-    check (fakeParent != nullptr && fakeDefView != nullptr,
-           "T9.1 Created in-process fake wallpaper parent (-2400,-300) and fake DefView");
+    check (sibling != nullptr && ::IsWindowVisible (sibling)
+           && (::GetWindowLongPtrW (sibling, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
+           "T9.1 Created real visible non-topmost normal sibling top-level window");
 
-    if (fakeParent != nullptr && fakeDefView != nullptr)
+    if (sibling != nullptr)
     {
         struct HostDocWin final : public juce::DocumentWindow
         {
@@ -961,174 +949,118 @@ void testRealHwndWallpaperLifecycleAndSubclassComposition()
             dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
         HostDocWin topWin;
         topWin.setContentNonOwned (ed.get(), false);
-        topWin.setBounds (-2100, -180, 640, 380);
+        topWin.setBounds (-20000, -20000, 640, 380);
         topWin.addToDesktop();
         if (auto* p = topWin.getPeer())
             if (p->getAvailableRenderingEngines().size() > 1)
                 p->setCurrentRenderingEngine (0);
         topWin.setVisible (true);
 
-        int peerRecreatedCount = 0;
-        ed->onMainWindowPeerRecreatedAfterExplorerRestart = [&]() { ++peerRecreatedCount; };
-
         auto* guard = ed->getDesktopBottomPinGuardForTest();
-        check (guard != nullptr, "T9.1b Editor exposes DesktopBottomPinGuard for real-HWND test");
-        if (guard == nullptr)
-        {
-            topWin.clearContentComponent();
-            topWin.removeFromDesktop();
-            ed.reset();
-            ::DestroyWindow (fakeParent);
-            return;
-        }
-        HWND activeFakeParent  = fakeParent;
-        HWND activeFakeDefView = fakeDefView;
-        guard->setCustomShellProbeForTest ([&]() -> WallpaperShellProbe
-        {
-            WallpaperShellProbe pr;
-            if (activeFakeParent != nullptr && ::IsWindow (activeFakeParent)
-                && activeFakeDefView != nullptr && ::IsWindow (activeFakeDefView))
-            {
-                pr.progmanHwnd          = reinterpret_cast<uintptr_t> (activeFakeParent);
-                pr.defViewHwnd          = reinterpret_cast<uintptr_t> (activeFakeDefView);
-                pr.defViewParentHwnd    = reinterpret_cast<uintptr_t> (activeFakeParent);
-                pr.isWin11RaisedDesktop = true;
-            }
-            return pr;
-        });
-
-        ed->setPinToDesktopActive (true);
         HWND edHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+        constexpr LONG_PTR kManagedEx = (LONG_PTR) (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW);
 
-        const bool parentMatches = (edHwnd != nullptr && ::GetParent (edHwnd) == fakeParent
-                                    && guard->isEmbeddedInWallpaperLayer());
-        bool behindDefView = false;
-        if (parentMatches)
+        if (guard != nullptr && edHwnd != nullptr)
         {
-            for (HWND walk = ::GetWindow (fakeDefView, GW_HWNDNEXT); walk != nullptr; walk = ::GetWindow (walk, GW_HWNDNEXT))
+            // 窗口创建后把普通同级窗抬到最顶非置顶层，构造确定性 Z 序基线
+            ::SetWindowPos (sibling, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+            const LONG_PTR styleBefore = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
+            const LONG_PTR exBefore    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
+
+            ed->setPinToDesktopActive (true);
+            const LONG_PTR stylePinned = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
+            const LONG_PTR exPinned    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
+            const bool pinnedOk = guard->isAttached()
+                               && ::GetParent (edHwnd) == nullptr
+                               && (stylePinned & WS_CHILD) == 0
+                               && stylePinned == styleBefore
+                               && (exPinned & WS_EX_TOOLWINDOW) != 0
+                               && (exPinned & WS_EX_APPWINDOW) == 0
+                               && ::IsWindowVisible (edHwnd)
+                               && isHwndAboveForTest (sibling, edHwnd);
+            check (pinnedOk,
+                   "T9.2 attach keeps genuine top-level HWND (GetParent==nullptr, zero WS_CHILD, identical GWL_STYLE, WS_EX_TOOLWINDOW) strictly below normal sibling",
+                   "parentNull=" + juce::String (::GetParent (edHwnd) == nullptr ? 1 : 0)
+                   + " child=" + juce::String ((stylePinned & WS_CHILD) != 0 ? 1 : 0)
+                   + " styleSame=" + juce::String (stylePinned == styleBefore ? 1 : 0)
+                   + " below=" + juce::String (isHwndAboveForTest (sibling, edHwnd) ? 1 : 0));
+
+            // 20 次 reassert + 外部抢顶：0 次重复完整附着，Z 序始终低于普通同级窗
+            const uint64_t fullAttachBefore = guard->getFullAttachCountForTest();
+            bool alwaysBelow = true;
+            for (int i = 0; i < 20; ++i)
             {
-                if (walk == edHwnd)
+                ed->reassertPinToDesktopAfterPeerChange();
+                if (i == 10)
+                    ::SetWindowPos (edHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if (! isHwndAboveForTest (sibling, edHwnd) || ::GetParent (edHwnd) != nullptr
+                    || (::GetWindowLongPtrW (edHwnd, GWL_STYLE) & WS_CHILD) != 0)
+                    alwaysBelow = false;
+            }
+            const uint64_t extraFullAttach = guard->getFullAttachCountForTest() - fullAttachBefore;
+            check (alwaysBelow && extraFullAttach == 0,
+                   "T9.3 20 idempotent reasserts + external HWND_TOP raise keep window below normal sibling with 0 re-attaches",
+                   "extraFullAttach=" + juce::String ((juce::int64) extraFullAttach));
+
+            ed->setPinToDesktopActive (false);
+            const LONG_PTR styleAfter = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
+            const LONG_PTR exAfter    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
+            check (! guard->isAttached()
+                   && styleAfter == styleBefore
+                   && (exAfter & kManagedEx) == (exBefore & kManagedEx)
+                   && ::IsWindowVisible (edHwnd)
+                   && ::GetParent (edHwnd) == nullptr
+                   && reinterpret_cast<HWND> (topWin.getWindowHandle()) == edHwnd,
+                   "T9.4 detach restores exact GWL_STYLE, GWL_EXSTYLE managed bits, visibility & top-level parent on the SAME HWND");
+
+            // 5 轮 attach / detach（Normal <-> Transparent 交替）：HWND 零重建、样式逐位还原、软件渲染不崩溃
+            bool cyclesOk = true;
+            juce::String cycleDetail;
+            for (int cycle = 0; cycle < 5; ++cycle)
+            {
+                PinkXP::applyBackdropMode ((cycle % 2) == 0 ? PinkXP::BackdropMode::transparent
+                                                            : PinkXP::BackdropMode::normal);
+                ed->setPinToDesktopActive (true);
+                const LONG_PTR sP = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
+                const LONG_PTR eP = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
+                if (! guard->isAttached() || ::GetParent (edHwnd) != nullptr || (sP & WS_CHILD) != 0
+                    || sP != styleBefore || (eP & WS_EX_TOOLWINDOW) == 0)
                 {
-                    behindDefView = true;
-                    break;
+                    cyclesOk = false;
+                    cycleDetail = "pinned-state mismatch at cycle " + juce::String (cycle);
                 }
+
+                ed->setPinToDesktopActive (false);
+                const LONG_PTR sU = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
+                const LONG_PTR eU = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
+                if (guard->isAttached() || sU != styleBefore || (eU & kManagedEx) != (exBefore & kManagedEx)
+                    || ! ::IsWindowVisible (edHwnd) || ::GetParent (edHwnd) != nullptr
+                    || reinterpret_cast<HWND> (topWin.getWindowHandle()) != edHwnd)
+                {
+                    cyclesOk = false;
+                    cycleDetail = "restore mismatch at cycle " + juce::String (cycle);
+                }
+
+                juce::Image probe (juce::Image::ARGB, 160, 100, true, juce::SoftwareImageType {});
+                juce::Graphics pg (probe);
+                ed->paintEntireComponent (pg, true);
             }
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            check (cyclesOk,
+                   "T9.5 5 attach/detach cycles across Normal <-> Transparent keep the same live HWND, zero WS_CHILD and exact style restore",
+                   cycleDetail);
         }
-        check (parentMatches && behindDefView,
-               "T9.2 Real HWND embeds into fake wallpaper parent strictly behind fake DefView",
-               "parentMatch=" + juce::String (parentMatches ? 1 : 0) + " behind=" + juce::String (behindDefView ? 1 : 0));
-
-        // 负坐标多屏定位校验（首次嵌入 + 后续 setTopLeftPosition 经 WM_WINDOWPOSCHANGING 转换）
-        RECT wrInit {};
-        ::GetWindowRect (edHwnd, &wrInit);
-        const bool initCoordOk = (std::abs ((int) wrInit.left - (-2100)) <= 4
-                                  && std::abs ((int) wrInit.top - (-180)) <= 4);
-
-        topWin.setTopLeftPosition (-1950, -120);
-        RECT wrMoved {};
-        ::GetWindowRect (edHwnd, &wrMoved);
-        const bool movedCoordOk = (std::abs ((int) wrMoved.left - (-1950)) <= 4
-                                   && std::abs ((int) wrMoved.top - (-120)) <= 4);
-        check (initCoordOk && movedCoordOk,
-               "T9.3 Negative-origin multi-monitor embed & WM_WINDOWPOSCHANGING move land at exact screen coords",
-               "init=" + juce::String ((int) wrInit.left) + "," + juce::String ((int) wrInit.top)
-               + " moved=" + juce::String ((int) wrMoved.left) + "," + juce::String ((int) wrMoved.top));
-
-        // 严格幂等性校验：连续 20 次 reassert 必须 0 次额外 SetParent & 0 次额外探测！
-        const uint64_t setParentBefore = guard->getSetParentCallCountForTest();
-        const uint64_t probeBefore     = guard->getShellProbeCallCountForTest();
-        for (int i = 0; i < 20; ++i)
-            ed->reassertPinToDesktopAfterPeerChange();
-        const uint64_t extraSetParent = guard->getSetParentCallCountForTest() - setParentBefore;
-        const uint64_t extraProbes    = guard->getShellProbeCallCountForTest() - probeBefore;
-        check (extraSetParent == 0 && extraProbes == 0,
-               "T9.4 20 consecutive reasserts trigger 0 additional SetParent calls and 0 redundant shell probes",
-               "extraSetParent=" + juce::String ((juce::int64) extraSetParent)
-               + " extraProbes=" + juce::String ((juce::int64) extraProbes));
-
-        // Explorer 重启灾难演练：DestroyWindow(fakeParent) 销毁父窗 -> 2 拍消息循环内自愈为可见顶层窗！
-        ::DestroyWindow (fakeParent);
-        fakeParent        = nullptr;
-        fakeDefView       = nullptr;
-        activeFakeParent  = nullptr;
-        activeFakeDefView = nullptr;
-
-        for (int tick = 0; tick < 2; ++tick)
+        else
         {
-            MSG msg {};
-            while (::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
-            {
-                ::TranslateMessage (&msg);
-                ::DispatchMessageW (&msg);
-            }
-            juce::Thread::sleep (15);
+            check (false, "T9.2 Editor exposes DesktopBottomPinGuard and a live desktop HWND");
         }
 
-        HWND recoveredHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
-        const bool recoveredVisible = topWin.isVisible() && topWin.isOnDesktop()
-                                   && recoveredHwnd != nullptr && ::IsWindow (recoveredHwnd)
-                                   && ::GetParent (recoveredHwnd) == nullptr
-                                   && ed->isPinToDesktopActive()
-                                   && ! guard->isEmbeddedInWallpaperLayer()
-                                   && peerRecreatedCount >= 1;
-        check (recoveredVisible,
-               "T9.5 DestroyWindow(fakeParent) recovers editor visible & pinned as top-level aboveDesktopShell within 2 ticks",
-               "visible=" + juce::String (topWin.isVisible() ? 1 : 0)
-               + " onDesktop=" + juce::String (topWin.isOnDesktop() ? 1 : 0)
-               + " recreated=" + juce::String (peerRecreatedCount));
-
-        // Transparent + Pin 自动回退顶层校验（哪怕新假父窗可用，透明背景也绝不 SetParent 进壁纸层导致黑底）
-        HWND fakeParent2 = ::CreateWindowExW (
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            L"STATIC", L"Y2KTestFakeWallpaperHost2",
-            WS_POPUP | WS_CLIPCHILDREN,
-            -2400, -300, 2200, 1200,
-            nullptr, nullptr, ::GetModuleHandleW (nullptr), nullptr);
-        HWND fakeDefView2 = ::CreateWindowExW (
-            0, L"STATIC", L"Y2KTestFakeDefView2",
-            WS_CHILD | WS_CLIPSIBLINGS,
-            0, 0, 2200, 1200,
-            fakeParent2, nullptr, ::GetModuleHandleW (nullptr), nullptr);
-        activeFakeParent  = fakeParent2;
-        activeFakeDefView = fakeDefView2;
-        guard->invalidateShellProbeCache();
-
-        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
-        ed->reassertPinToDesktopAfterPeerChange();
-        HWND transHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
-        check (transHwnd != nullptr && ::GetParent (transHwnd) == nullptr
-               && ! guard->isEmbeddedInWallpaperLayer() && ed->isPinToDesktopActive(),
-               "T9.6 Transparent+Pin automatically falls back to top-level aboveDesktopShell (zero WS_CHILD DWM black box)");
-
-        // 退出透明回到 Normal，再验证可平滑重嵌到新假父窗
-        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
-        ed->reassertPinToDesktopAfterPeerChange();
-        HWND reEmbedHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
-        check (reEmbedHwnd != nullptr && ::GetParent (reEmbedHwnd) == fakeParent2
-               && guard->isEmbeddedInWallpaperLayer(),
-               "T9.7 Switching back to Normal backdrop smoothly re-embeds into fresh wallpaper host");
-
-        // Challenge 1c (D1): 已嵌入 Normal 壁纸层 -> 切换 Transparent 必先退出 WS_CHILD 再以顶层 HWND 重推 DWM！
-        const uint64_t dwmBeforeSwitch = ed->getDwmReapplyCountAfterUnembedForTest();
-        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
-        ed->reassertPinToDesktopAfterPeerChange();
-        HWND afterSwitchHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
-        const uint64_t dwmAfterSwitch = ed->getDwmReapplyCountAfterUnembedForTest();
-        check (afterSwitchHwnd != nullptr
-               && ::GetParent (afterSwitchHwnd) == nullptr
-               && ! guard->isEmbeddedInWallpaperLayer()
-               && dwmAfterSwitch > dwmBeforeSwitch
-               && ed->wasLastDwmReapplyTopLevelForTest(),
-               "T9.9 Embedded Normal -> Transparent unembeds first and pushes DWM transparency while top-level (zero black box)",
-               "dwmDelta=" + juce::String ((juce::int64) (dwmAfterSwitch - dwmBeforeSwitch))
-               + " wasTopLevel=" + juce::String (ed->wasLastDwmReapplyTopLevelForTest() ? 1 : 0));
-
-        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         ed->setPinToDesktopActive (false);
         topWin.clearContentComponent();
         topWin.removeFromDesktop();
         ed.reset();
-        if (fakeParent2 != nullptr) ::DestroyWindow (fakeParent2);
+        ::DestroyWindow (sibling);
     }
 
     // 2) Challenge 3: WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合测试
@@ -1148,10 +1080,9 @@ void testRealHwndWallpaperLifecycleAndSubclassComposition()
         {
             WindowSystemBackdropMenuGuard menuGuard;
             DesktopBottomPinGuard         pinGuard;
-            pinGuard.setCustomShellProbeForTest ([]() { return WallpaperShellProbe{}; });
 
             const bool menuOk = menuGuard.attachToRawHwnd (testHwnd, [](PinkXP::BackdropMode) {});
-            pinGuard.attach (testHwnd, /*transparent=*/true, /*forceFallback=*/true);
+            pinGuard.attach (testHwnd);
 
             // 刻意乱序：先卸载先挂载的 menuGuard，pinGuard 仍挂载中 -> 原 WndProc 必须完整收到消息！
             menuGuard.uninstall();
@@ -1494,7 +1425,7 @@ int main (int argc, char** argv)
     testSteamResidentHandoffContent();
     testI18nCoverage();
     testInstallerUninstallCleanup();
-    testRealHwndWallpaperLifecycleAndSubclassComposition();
+    testRealHwndDesktopBottomPinAndSubclassComposition();
 
     if (screenshotDir.isNotEmpty())
         dumpP02Screenshots (juce::File (screenshotDir));

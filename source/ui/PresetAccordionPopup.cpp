@@ -34,11 +34,13 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
 
 PresetAccordionPopup::~PresetAccordionPopup()
 {
-    if (desktopPopup_)
+    if (globalListenerAdded_)
     {
-        juce::Desktop::getInstance().removeGlobalMouseListener (this);
-        removeFromDesktop();
+        juce::Desktop::getInstance().removeGlobalMouseListener (&outsideClickListener_);
+        globalListenerAdded_ = false;
     }
+    if (desktopPopup_)
+        removeFromDesktop();
 }
 
 juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
@@ -125,7 +127,8 @@ void PresetAccordionPopup::showAtScreenAnchor (juce::Rectangle<int> anchorScreen
             peer->setCurrentRenderingEngine (0);
    #endif
 
-    juce::Desktop::getInstance().addGlobalMouseListener (this);
+    juce::Desktop::getInstance().addGlobalMouseListener (&outsideClickListener_);
+    globalListenerAdded_ = true;
     setVisible (true);
     toFront (true);
     grabKeyboardFocus();
@@ -161,8 +164,13 @@ void PresetAccordionPopup::updatePopupDesktopBounds()
                           y);
     }
 
+    // Guard: resizing/moving the temporary desktop peer on group toggle must never be mistaken
+    // for a focus loss / outside interaction that dismisses the popup.
+    const bool wasUpdating = updatingBounds_;
+    updatingBounds_ = true;
     setBounds (x, y, sz.x, sz.y);
     rebuildRowLayouts();
+    updatingBounds_ = wasUpdating;
 }
 
 void PresetAccordionPopup::dismiss()
@@ -171,9 +179,14 @@ void PresetAccordionPopup::dismiss()
         return;
     dismissed_ = true;
 
+    if (globalListenerAdded_)
+    {
+        juce::Desktop::getInstance().removeGlobalMouseListener (&outsideClickListener_);
+        globalListenerAdded_ = false;
+    }
+
     if (desktopPopup_)
     {
-        juce::Desktop::getInstance().removeGlobalMouseListener (this);
         setVisible (false);
         removeFromDesktop();
         desktopPopup_ = false;
@@ -247,6 +260,31 @@ int PresetAccordionPopup::rowIndexAt (juce::Point<int> pt) const noexcept
         if (rowLayouts_[(size_t) i].bounds.contains (scrolled))
             return i;
     return -1;
+}
+
+juce::Rectangle<int> PresetAccordionPopup::getGroupHeaderBoundsForTest (int groupIndex) const noexcept
+{
+    for (const auto& rl : rowLayouts_)
+        if (rl.row.kind == PresetAccordionVisibleRow::Kind::groupHeader && rl.row.groupIndex == groupIndex)
+            return rl.bounds.translated (0, -scrollOffsetY_);
+    return {};
+}
+
+juce::Rectangle<int> PresetAccordionPopup::getPresetItemBoundsForTest (int groupIndex, int itemIndex) const noexcept
+{
+    for (const auto& rl : rowLayouts_)
+        if (rl.row.kind == PresetAccordionVisibleRow::Kind::presetItem
+            && rl.row.groupIndex == groupIndex && rl.row.itemIndex == itemIndex)
+            return rl.bounds.translated (0, -scrollOffsetY_);
+    return {};
+}
+
+bool PresetAccordionPopup::isPointerInteractingInside() const noexcept
+{
+    if (! desktopPopup_ || ! isOnDesktop())
+        return false;
+    const auto mousePos = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+    return getScreenBounds().contains (mousePos);
 }
 
 void PresetAccordionPopup::resized()
@@ -443,14 +481,21 @@ void PresetAccordionPopup::mouseExit (const juce::MouseEvent& e)
     }
 }
 
-void PresetAccordionPopup::mouseDown (const juce::MouseEvent& e)
+void PresetAccordionPopup::OutsideClickDismissListener::mouseDown (const juce::MouseEvent& e)
 {
-    // Global click outside popup bounds dismisses cleanly
-    if (desktopPopup_ && e.eventComponent != this)
-    {
-        if (! getScreenBounds().contains (e.getScreenPosition()))
-            dismiss();
-    }
+    auto& o = owner_;
+    if (o.dismissed_ || ! o.desktopPopup_)
+        return;
+
+    // Clicks delivered to the popup itself (or its children) are handled ONLY by the popup's own
+    // mouseUp -> never dismiss, never toggle twice.
+    if (e.eventComponent == &o || (e.eventComponent != nullptr && o.isParentOf (e.eventComponent)))
+        return;
+
+    if (o.getScreenBounds().contains (e.getScreenPosition()))
+        return;
+
+    o.dismiss();
 }
 
 void PresetAccordionPopup::mouseUp (const juce::MouseEvent& e)
@@ -561,16 +606,21 @@ bool PresetAccordionPopup::keyPressed (const juce::KeyPress& key)
 
 void PresetAccordionPopup::focusLost (FocusChangeType)
 {
-    if (desktopPopup_ && ! dismissed_)
+    if (! desktopPopup_ || dismissed_ || updatingBounds_)
+        return;
+
+    juce::Component::SafePointer<PresetAccordionPopup> safe (this);
+    juce::MessageManager::callAsync ([safe]
     {
-        juce::Component::SafePointer<PresetAccordionPopup> safe (this);
-        juce::MessageManager::callAsync ([safe]
-        {
-            if (auto* self = safe.getComponent())
-                if (! self->hasKeyboardFocus (true))
-                    self->dismiss();
-        });
-    }
+        auto* self = safe.getComponent();
+        if (self == nullptr || self->dismissed_ || ! self->desktopPopup_ || self->updatingBounds_)
+            return;
+        // Never dismiss while the user is clicking / hovering inside the popup itself
+        // (Windows temporary peers may transiently report focus changes around mouseDown/Up).
+        if (self->hasKeyboardFocus (true) || self->isPointerInteractingInside())
+            return;
+        self->dismiss();
+    });
 }
 
 void PresetAccordionPopup::triggerActionAndDismiss (int actionId)

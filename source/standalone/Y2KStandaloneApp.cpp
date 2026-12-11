@@ -1102,24 +1102,6 @@ public:
                         s.saveIfNeeded();
                         refreshTrayTooltip();
                     };
-                    y2kEditor->onMainWindowPeerRecreatedAfterExplorerRestart = [this]()
-                    {
-                        if (shuttingDown_ || mainWindow == nullptr)
-                            return;
-                        attachSystemBackdropMenu();
-                       #if JUCE_WINDOWS
-                        if (auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
-                        {
-                            const bool wantTransparent  = PinkXP::isTransparentBackdrop();
-                            const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
-                            if (wantTransparent && wantClickThrough)
-                                y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
-                            else if (wantTransparent)
-                                y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
-                        }
-                       #endif
-                        refreshTrayTooltip();
-                    };
                     y2kEditor->onRelaunchViaSteamRequested = [this]()
                     {
                         if (shuttingDown_)
@@ -5501,11 +5483,6 @@ private:
 
         if (cachedEditor != nullptr)
             cachedEditor->setTransparentGlComposition (wantTransparent);
-
-        // Challenge 1c: 切入真透明/穿底时若当前正嵌入壁纸层 (WS_CHILD)，必须先退出壁纸层恢复顶层 HWND，
-        // 再施加 DwmEnableBlurBehindWindow / WS_EX_TRANSPARENT（DWM 透明对 WS_CHILD 无效，否则黑底！）
-        if (wantTransparent && cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
-            cachedEditor->reassertPinToDesktopAfterPeerChange();
 
         auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
         if (wantTransparent && juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
