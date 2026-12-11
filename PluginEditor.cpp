@@ -52,6 +52,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/network/TelemetryClient.h"
 #include "source/Y2KLogging.h"
 
 #if JUCE_WINDOWS
@@ -5405,6 +5406,26 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 首次启动检测：非插件模式且 processor 未记录完成 → 启动引导
     if (! isPluginHost && ! processor.isTutorialCompleted())
         startTutorial();
+
+    // P01：安全恢复插件（VST3/AU）遥测 —— 绝不在 AudioProcessor 构造期（DAW 扫描）触发，
+    //   仅当用户实际打开插件界面时按 .telemetry 的 lastPluginPingUtcDay 每日最多上报 1 次；
+    //   Windows 走 WinHTTP 异步短超时 + 析构前确定性取消并 join，macOS 走可取消 WebInputStream。
+    if (isPluginHost)
+    {
+        auto& tc = y2k::network::TelemetryClient::GetInstance();
+        tc.LoadFromRegistry();
+        if (tc.IsEnabled())
+        {
+            juce::PropertiesFile telemetryProps (
+                y2k::network::TelemetryClient::MakePluginTelemetryFileOptions());
+            pluginTelemetrySession_ = std::make_unique<y2k::network::PluginTelemetrySession>();
+            if (! pluginTelemetrySession_->startIfDue (
+                    &telemetryProps, y2k::network::channels::kWebPlugin))
+            {
+                pluginTelemetrySession_.reset();
+            }
+        }
+    }
 }
 
 Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
@@ -5413,6 +5434,16 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     //   嵌入子窗口时塞给我们的 ~175×85 极小中间态）都不应被 resized() 回写到
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
     editorBeingDestructed.store (true, std::memory_order_release);
+
+    // P01：最先取消并安全回收插件异步遥测会话（确保在 FreeLibrary / DllMain 前零残留线程）
+    if (pluginTelemetrySession_ != nullptr)
+    {
+        pluginTelemetrySession_->cancelAndJoin();
+        if (pluginTelemetrySession_->didSucceed())
+            y2k::network::TelemetryClient::PersistPluginPingUtcDay (
+                pluginTelemetrySession_->getTargetUtcDay());
+        pluginTelemetrySession_.reset();
+    }
 
     // 停掉并回收 Milkdrop 后台预设扫描线程（先置 shutdown 再获锁 join，确保之后任何线程都无法重启）
     milkdrop_scan_shutdown_.store (true, std::memory_order_release);

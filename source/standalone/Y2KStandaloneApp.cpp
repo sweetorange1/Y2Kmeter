@@ -532,6 +532,8 @@ public:
         if (shuttingDown_ || bootAborted || mainWindow == nullptr)
             return;
 
+        recordDailyUserInteraction();
+
         if (hiddenInTray_)
         {
             restoreMainWindowFromTray();
@@ -1104,6 +1106,7 @@ public:
                     if (! alive->load (std::memory_order_acquire)
                         || shuttingDown_ || bootAborted || mainWindow == nullptr)
                         return;
+                    recordDailyUserInteraction();
                     restoreMainWindowFromTray();
                 });
             }
@@ -1144,6 +1147,18 @@ public:
         //      y2k::steam::tick()：驱动 Steam 回调（成就通知 / 云状态）。
         //      非 Steam 构建里是空实现，定时器本身成本可忽略。
         startTimer (200);
+
+        // 6.6) P01：初始化跨 UTC 日真实活跃遥测调度器并启动 60s 低频心跳定时器
+        //      · 严禁刷假活跃：跨日后仅当窗口可见、或收到 >=3s >-60 dBFS 有效音频、
+        //        或用户操作托盘/快捷键后，在 [0, 3600]s 随机抖动窗口到达时补发 1 次。
+        {
+            auto& settings = getUserSettings();
+            const auto clientId = y2k::network::TelemetryClient::GetOrCreateClientId (&settings);
+            const auto persistedDay = y2k::network::TelemetryClient::GetLastPingUtcDay (&settings, false);
+            const auto sessionSalt = static_cast<uint64_t> (juce::Random::getSystemRandom().nextInt64());
+            dailyActivityScheduler_.initialize (clientId, persistedDay, juce::Time::currentTimeMillis(), sessionSalt);
+            dailyTelemetryTimer_.startTimer (60 * 1000);
+        }
 
         if (cachedEditor != nullptr)
         {
@@ -1224,10 +1239,14 @@ public:
 
                 auto& settings = getUserSettings();
                 const bool isPlugin = false;
+                const auto channel = resolveStandaloneChannel();
 
-                // 1) 启动心跳（若未授权则内部跳过）
+                // 1) 启动心跳（若未授权或当日已上报则内部跳过；携带精确渠道标签）
                 y2k::network::TelemetryClient::GetInstance()
-                    .SendStartupPing(&settings, isPlugin);
+                    .SendStartupPing (&settings, isPlugin, channel);
+                const auto sentDay = y2k::network::TelemetryClient::GetLastPingUtcDay (&settings, false);
+                if (sentDay.isNotEmpty())
+                    dailyActivityScheduler_.markPingSentForDay (sentDay);
 
                 // 2) 异步检查更新
 #if JUCE_WINDOWS
@@ -1304,6 +1323,7 @@ public:
         }
 
         // -3) 停掉心跳（Steam 回调在 SteamAPI_Shutdown 之后再泵会崩）
+        dailyTelemetryTimer_.stopTimer();
         stopTimer();
 
         // 若是「单实例拦截直接退出的第二实例」（initialise() 从未执行），绝不能碰 settings /
@@ -1406,14 +1426,76 @@ private:
     }
 
     // ----------------------------------------------------
+    // P01：渠道标识解析（严守 STEAM_OVERVIEW.md 五条隔离不变量，仅调 Y2KSteam 门面）
+    // ----------------------------------------------------
+    static const char* resolveStandaloneChannel() noexcept
+    {
+        if (! y2k::steam::backendLinked())
+            return y2k::network::channels::kWebStandalone;
+        return y2k::steam::available()
+                   ? y2k::network::channels::kSteamActive
+                   : y2k::network::channels::kSteamResident;
+    }
+
+    void recordDailyUserInteraction()
+    {
+        if (shuttingDown_ || bootAborted)
+            return;
+        dailyActivityScheduler_.recordUserInteraction (juce::Time::currentTimeMillis());
+    }
+
+    bool pollSustainedAudioActivityFromHub()
+    {
+        if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
+            return false;
+        if (auto* proc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
+            return proc->getAnalyserHub().consumeSustainedAudioActivity();
+        return false;
+    }
+
+    void handleDailyTelemetryTick()
+    {
+        if (shuttingDown_ || bootAborted || ! initialised_)
+            return;
+
+        const auto nowMs = juce::Time::currentTimeMillis();
+        const bool mainVisible = (mainWindow != nullptr
+                                  && mainWindow->isVisible()
+                                  && ! mainWindow->isMinimised()
+                                  && ! hiddenInTray_);
+        const bool floatingVisible = (cachedEditor != nullptr && cachedEditor->hasFloatingWindows());
+        const bool isWindowVisible = mainVisible || floatingVisible;
+        const bool hadSustainedAudio = pollSustainedAudioActivityFromHub();
+
+        if (! dailyActivityScheduler_.evaluateTick (nowMs, isWindowVisible, hadSustainedAudio))
+            return;
+
+        auto& settings = getUserSettings();
+        const auto channel = resolveStandaloneChannel();
+        if (y2k::network::TelemetryClient::GetInstance()
+                .SendDailyActivePing (&settings, /*isPlugin=*/false, channel))
+        {
+            dailyActivityScheduler_.markPingSentForDay (
+                y2k::network::TelemetryClient::FormatUtcDay (nowMs));
+        }
+    }
+
+    // ----------------------------------------------------
     // 200ms 心跳
     //   · y2k::steam::tick()：Steam 回调泵（成就弹窗 / 云状态刷新）。
     //     非 Steam 构建里是空实现，等于什么都不做。
     //   · 官方要求 RunCallbacks 至少 1Hz；200ms 留足余量。
+    //   · 每 5 拍（~1Hz）顺带无锁消费一次音频线程 3s 非静音活跃标志，避免跨零点前 1 秒的信号漏到次日。
     // ----------------------------------------------------
     void timerCallback() override
     {
         y2k::steam::tick();
+        if (++audioActivityPollSubTick_ >= 5)
+        {
+            audioActivityPollSubTick_ = 0;
+            if (! shuttingDown_ && ! bootAborted && pollSustainedAudioActivityFromHub())
+                dailyActivityScheduler_.recordSustainedAudioActivity (juce::Time::currentTimeMillis());
+        }
        #if JUCE_MAC
         guardTransparentBackdropAgainstNativeFullScreen();
        #endif
@@ -3165,19 +3247,20 @@ private:
         trayCb.getBackdropMode           = []()     { return PinkXP::getBackdropMode(); };
         trayCb.isWinampActive            = [this]() { return isWinampModuleLoaded(); };
         trayCb.hasFloatingWindows        = [this]() { return cachedEditor != nullptr && cachedEditor->hasFloatingWindows(); };
-        trayCb.onShowMainWindow          = [this]() { restoreMainWindowFromTray(); };
-        trayCb.onToggleVisibility        = [this]() { toggleMainWindowTrayVisibility(); };
-        trayCb.onBringToFront            = [this]() { bringMainWindowToForeground(); };
-        trayCb.onLaunchWinamp            = [this]() { launchWinampFromTray(); };
-        trayCb.onCloseWinamp             = [this]() { closeWinampFromTray(); };
+        trayCb.onShowMainWindow          = [this]() { recordDailyUserInteraction(); restoreMainWindowFromTray(); };
+        trayCb.onToggleVisibility        = [this]() { recordDailyUserInteraction(); toggleMainWindowTrayVisibility(); };
+        trayCb.onBringToFront            = [this]() { recordDailyUserInteraction(); bringMainWindowToForeground(); };
+        trayCb.onLaunchWinamp            = [this]() { recordDailyUserInteraction(); launchWinampFromTray(); };
+        trayCb.onCloseWinamp             = [this]() { recordDailyUserInteraction(); closeWinampFromTray(); };
         if (y2k::steam::workshop::backendLinked())
-            trayCb.onOpenWorkshop        = [this]() { openWorkshopFromTray(); };
-        trayCb.onToggleAlwaysOnTop       = [this]() { toggleAlwaysOnTopFromTray(); };
-        trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
+            trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
+        trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
+        trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };
         trayCb.onOpacityChanged          = [this] (float v)
         {
             if (shuttingDown_)
                 return;
+            recordDailyUserInteraction();
             PinkXP::setTransparentOpacity (v);
             getUserSettings().setValue ("ui.transparentOpacity", (double) PinkXP::getTransparentOpacity());
            #if ! JUCE_WINDOWS
@@ -3191,9 +3274,10 @@ private:
                 cachedEditor->RequestGlFrame();
             }
         };
-        trayCb.onToggleMinimizeToTray    = [this]() { toggleMinimizeToTrayPreference(); };
+        trayCb.onToggleMinimizeToTray    = [this]() { recordDailyUserInteraction(); toggleMinimizeToTrayPreference(); };
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {
+            recordDailyUserInteraction();
             setCloseButtonActionPreference (action);
         };
         trayCb.onQuitRequested           = [this]() { requestRealQuit(); };
@@ -4151,6 +4235,7 @@ private:
             {
                 if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                     return;
+                recordDailyUserInteraction();
                 if (PinkXP::isClickThroughBackdrop())
                     handleCtrlPToggleClickThrough (true);
             });
@@ -4830,6 +4915,19 @@ private:
 
     // 生命周期守卫：供异步 callAsync / Timer 回调安全判定 Y2KStandaloneApp 是否仍存活
     std::shared_ptr<std::atomic<bool>>              aliveFlag_ = std::make_shared<std::atomic<bool>> (true);
+
+    // P01：跨 UTC 日真实活跃门禁 + 60 秒低频定时器（防常驻用户漏记与 00:00 UTC 雪崩）
+    class DailyTelemetryTimer final : public juce::Timer
+    {
+    public:
+        explicit DailyTelemetryTimer (Y2KStandaloneApp& owner) : owner_ (owner) {}
+        void timerCallback() override { owner_.handleDailyTelemetryTick(); }
+    private:
+        Y2KStandaloneApp& owner_;
+    };
+    y2k::network::DailyActivityScheduler            dailyActivityScheduler_;
+    DailyTelemetryTimer                             dailyTelemetryTimer_ { *this };
+    int                                             audioActivityPollSubTick_ = 0;
 
    #if JUCE_MAC
     // macOS 空菜单栏模型：确保 JuceMainMenuHandler::instance 与 currentModel 非空，

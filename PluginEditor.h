@@ -23,6 +23,7 @@ namespace y2ktoy { class GlToyRenderer; }
 namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
 namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
+namespace y2k::network { class PluginTelemetrySession; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -1370,6 +1371,10 @@ public:
 
 private:
     void requestWorkshopWorkspacePreview (std::function<void (juce::Image)> onCaptured);
+
+    // P01：仅插件模式（VST3/AU）在打开 Editor 时按 UTC 日最多触发 1 次的安全遥测会话，
+    //   在 ~Y2KmeterAudioProcessorEditor() 中立即取消并安全 join，杜绝 FreeLibrary 死锁。
+    std::unique_ptr<y2k::network::PluginTelemetrySession> pluginTelemetrySession_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Y2KmeterAudioProcessorEditor)
 };
