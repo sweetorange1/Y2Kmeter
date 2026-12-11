@@ -1270,8 +1270,13 @@ public:
     // P06: Plain-language OBS Capture Help dialog callback (Standalone preset popup)
     std::function<void()> onOpenObsGuideClicked;
 
-    // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu)
+    // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenShareCardClicked;
+    juce::StringArray     getActiveModuleDisplayNames() const;
+    bool                  isOverflowShareCardButtonVisibleForTest() const noexcept { return shareCardBtn.isVisible(); }
+    juce::Rectangle<int>  getOverflowShareCardButtonBoundsForTest() const noexcept { return shareCardBtn.getBounds(); }
+    void                  setToolbarOverflowExpandedForTest (bool expanded) { setToolbarOverflowExpanded (expanded); }
+    void                  clickOverflowShareCardButtonForTest() { if (shareCardBtn.onClick) shareCardBtn.onClick(); }
 
     // Single-Expand Accordion Preset Popup state builder & trigger (exposed for tests & UI)
     y2k::ui::PresetAccordionState buildPresetAccordionState() const;
@@ -1553,6 +1558,7 @@ private:
     // 右下角的 Hide/Show 按钮（隐藏白色底框 + 控制区）
     HideChromeButton hideBtn;
     juce::TextButton toolbarOverflowBtn; // 工具栏宽度不足时显示"More"，展开二级控制区
+    juce::TextButton shareCardBtn;       // P09：展开 More 二级控制区时直达 3 秒桌搭分享卡
     bool             chromeVisible = true;
 
     // 布局锁定态（v1.8.3）：true = 一切拖动/resize 交互均早退。由 Editor 在

@@ -274,6 +274,8 @@ public:
     void openShareCardDialog();
     void closeShareCardDialog();
     bool isShareCardDialogOpen() const noexcept;
+    juce::Rectangle<int> getShareCardCaptureCropLogical() const;
+    juce::Image          captureShareCardWorkspaceCpu();
     void requestShareCardWorkspaceCapture (std::function<void (juce::Image)> onCaptured);
     y2k::sharecard::ShareCardDialog* getShareCardDialogForTest() const noexcept { return shareCardDialog_.get(); }
     juce::String getActivePresetDisplayName() const noexcept { return activePresetDisplayName_; }
@@ -1434,8 +1436,11 @@ private:
     std::mutex                                               workshopCaptureMutex_;
     std::function<void (juce::Image)>                        workshopCaptureCallback_;
     std::atomic<bool>                                        shareCardCapturePending_ { false };
+    std::atomic<uint64_t>                                    shareCardCaptureGen_     { 0 };
     std::mutex                                               shareCardCaptureMutex_;
     std::function<void (juce::Image)>                        shareCardCaptureCallback_;
+    juce::Rectangle<int>                                     shareCardCaptureCropLogical_;
+    juce::Point<int>                                         shareCardCaptureEditorSize_;
     y2k::preset::ThemeSnippet                                captureCurrentThemeSnippet() const;
     void                                                     applyThemeSnippet (const y2k::preset::ThemeSnippet& theme);
     void                                                     capturePreApplySnapshotIfEmpty();

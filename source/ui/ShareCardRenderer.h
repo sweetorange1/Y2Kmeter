@@ -40,6 +40,7 @@ struct ShareCardMetadata
     juce::String         themeDisplayName { "Black Pink" };
     PinkXP::BackdropMode sourceBackdrop   = PinkXP::BackdropMode::normal;
     bool                 includeSteamBadge = true;
+    juce::StringArray    activeModuleNames;
 
     // Captures current style names & backdrop mode read-only (zero global mutation).
     static ShareCardMetadata fromCurrentStyle();
@@ -51,8 +52,10 @@ struct ShareCardRenderResult
     juce::Rectangle<int> frameBounds;
     juce::Rectangle<int> specBarBounds;
     juce::Rectangle<int> steamBadgeBounds;
+    juce::Rectangle<int> moduleRosterBounds;
     juce::String         leftSpecText;
     juce::String         rightSpecText;
+    bool                 usedLightMat = false;
 };
 
 // Pure-CPU bilinear/box software blit helper (zero Direct2D, zero Image::rescaled).

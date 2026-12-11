@@ -5043,6 +5043,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         workshopCaptureCallback_ = nullptr;
     }
     {
+        shareCardCaptureGen_.fetch_add (1, std::memory_order_acq_rel);
         shareCardCapturePending_.store (false, std::memory_order_release);
         std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
         shareCardCaptureCallback_ = nullptr;
@@ -14078,10 +14079,20 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
   }
 
   // P09: One-shot Desk Share Card live workspace GL readback (zero overhead when idle;
-  //      preserves un-premultiplied alpha in Transparent mode so ShareCardRenderer composites
-  //      cleanly onto a theme-matched showcase canvas with zero black-alpha glitches).
+  //      crops strictly to workspace->getCanvasArea() so zero window chrome/toolbar leaks,
+  //      and preserves un-premultiplied alpha in Transparent mode).
   if (shareCardCapturePending_.exchange (false, std::memory_order_acq_rel))
   {
+    std::function<void (juce::Image)> cb;
+    juce::Rectangle<int> cropLogical;
+    juce::Point<int>     editorLogicalSize;
+    {
+      std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
+      cb                = std::move (shareCardCaptureCallback_);
+      cropLogical       = shareCardCaptureCropLogical_;
+      editorLogicalSize = shareCardCaptureEditorSize_;
+    }
+
     using namespace juce::gl;
     glBindFramebuffer (GL_READ_FRAMEBUFFER, openGLContext.getFrameBufferID());
     GLint vp[4] { 0, 0, 0, 0 };
@@ -14092,17 +14103,41 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
     juce::Image captured;
     if (fbW >= 64 && fbH >= 64 && fbW <= 8192 && fbH <= 4320)
     {
-      std::vector<uint8_t> rgba ((size_t) fbW * (size_t) fbH * 4u);
-      glPixelStorei (GL_PACK_ALIGNMENT, 1);
-      glReadPixels (vp[0], vp[1], fbW, fbH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      int cropX = 0;
+      int cropY = 0;
+      int cropW = fbW;
+      int cropH = fbH;
+      if (editorLogicalSize.x >= 64 && editorLogicalSize.y >= 64
+          && cropLogical.getWidth() >= 32 && cropLogical.getHeight() >= 32)
+      {
+        const double sx = (double) fbW / (double) editorLogicalSize.x;
+        const double sy = (double) fbH / (double) editorLogicalSize.y;
+        const int x0 = juce::jlimit (0, fbW - 1, juce::roundToInt ((double) cropLogical.getX() * sx));
+        const int y0 = juce::jlimit (0, fbH - 1, juce::roundToInt ((double) cropLogical.getY() * sy));
+        const int x1 = juce::jlimit (x0 + 1, fbW, juce::roundToInt ((double) cropLogical.getRight() * sx));
+        const int y1 = juce::jlimit (y0 + 1, fbH, juce::roundToInt ((double) cropLogical.getBottom() * sy));
+        if ((x1 - x0) >= 64 && (y1 - y0) >= 64)
+        {
+          cropX = x0;
+          cropY = y0;
+          cropW = x1 - x0;
+          cropH = y1 - y0;
+        }
+      }
 
-      captured = juce::Image (juce::Image::ARGB, fbW, fbH, true, juce::SoftwareImageType());
+      const int glReadX = vp[0] + cropX;
+      const int glReadY = vp[1] + (fbH - (cropY + cropH));
+      std::vector<uint8_t> rgba ((size_t) cropW * (size_t) cropH * 4u);
+      glPixelStorei (GL_PACK_ALIGNMENT, 1);
+      glReadPixels (glReadX, glReadY, cropW, cropH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+      captured = juce::Image (juce::Image::ARGB, cropW, cropH, true, juce::SoftwareImageType());
       {
         juce::Image::BitmapData bd (captured, juce::Image::BitmapData::writeOnly);
-        for (int y = 0; y < fbH; ++y)
+        for (int y = 0; y < cropH; ++y)
         {
-          const uint8_t* srcRow = rgba.data() + (size_t) (fbH - 1 - y) * (size_t) fbW * 4u;
-          for (int x = 0; x < fbW; ++x)
+          const uint8_t* srcRow = rgba.data() + (size_t) (cropH - 1 - y) * (size_t) cropW * 4u;
+          for (int x = 0; x < cropW; ++x)
           {
             const uint8_t r = srcRow[x * 4 + 0];
             const uint8_t g = srcRow[x * 4 + 1];
@@ -14132,11 +14167,6 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
       }
     }
 
-    std::function<void (juce::Image)> cb;
-    {
-      std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
-      cb = std::move (shareCardCaptureCallback_);
-    }
     if (cb)
     {
       juce::MessageManager::callAsync ([cb = std::move (cb), captured]() mutable
@@ -16655,32 +16685,80 @@ bool Y2KmeterAudioProcessorEditor::isShareCardDialogOpen() const noexcept
     return shareCardDialog_ != nullptr;
 }
 
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getShareCardCaptureCropLogical() const
+{
+    const auto full = getLocalBounds();
+    if (workspace != nullptr)
+    {
+        const auto canvasInEditor = workspace->getCanvasArea()
+                                        .translated (workspace->getX(), workspace->getY())
+                                        .getIntersection (full);
+        if (canvasInEditor.getWidth() >= 64 && canvasInEditor.getHeight() >= 64)
+            return canvasInEditor;
+    }
+    return full;
+}
+
+juce::Image Y2KmeterAudioProcessorEditor::captureShareCardWorkspaceCpu()
+{
+    const auto crop = getShareCardCaptureCropLogical();
+    const int sw = juce::jmax (1, crop.getWidth());
+    const int sh = juce::jmax (1, crop.getHeight());
+    juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics sg (snap);
+        sg.addTransform (juce::AffineTransform::translation ((float) -crop.getX(), (float) -crop.getY()));
+        paintEntireComponent (sg, true);
+    }
+    return snap;
+}
+
 void Y2KmeterAudioProcessorEditor::requestShareCardWorkspaceCapture (std::function<void (juce::Image)> onCaptured)
 {
     if (! onCaptured)
         return;
 
+    const auto cropLogical = getShareCardCaptureCropLogical();
+
     if (openGLContext.isAttached() && getWidth() >= 64 && getHeight() >= 64)
     {
+        const uint64_t gen = shareCardCaptureGen_.fetch_add (1, std::memory_order_acq_rel) + 1;
         {
             std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
-            shareCardCaptureCallback_ = std::move (onCaptured);
+            shareCardCaptureCallback_    = std::move (onCaptured);
+            shareCardCaptureCropLogical_ = cropLogical;
+            shareCardCaptureEditorSize_  = { getWidth(), getHeight() };
         }
         shareCardCapturePending_.store (true, std::memory_order_release);
         openGLContext.triggerRepaint();
         repaint();
+
+        // Bounded 250ms timeout fallback: if GL is frozen/occluded/restoring from tray,
+        // atomically clear pending flag and fall back cleanly to pure-CPU SoftwareImageType capture.
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        juce::Timer::callAfterDelay (250, [safeEd, gen]()
+        {
+            auto* ed = safeEd.getComponent();
+            if (ed == nullptr || ed->editorBeingDestructed.load (std::memory_order_acquire))
+                return;
+            if (ed->shareCardCaptureGen_.load (std::memory_order_acquire) != gen)
+                return;
+            if (! ed->shareCardCapturePending_.exchange (false, std::memory_order_acq_rel))
+                return;
+
+            std::function<void (juce::Image)> cb;
+            {
+                std::lock_guard<std::mutex> lk (ed->shareCardCaptureMutex_);
+                cb = std::move (ed->shareCardCaptureCallback_);
+            }
+            if (cb)
+                cb (ed->captureShareCardWorkspaceCpu());
+        });
         return;
     }
 
     // Pure-CPU SoftwareImageType fallback (headless tests / non-GL environments; zero Direct2D)
-    const int sw = juce::jmax (1, getWidth());
-    const int sh = juce::jmax (1, getHeight());
-    juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType {});
-    {
-        juce::Graphics sg (snap);
-        paintEntireComponent (sg, true);
-    }
-    onCaptured (snap);
+    onCaptured (captureShareCardWorkspaceCpu());
 }
 
 void Y2KmeterAudioProcessorEditor::openShareCardDialog()
@@ -16688,7 +16766,15 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
     if (editorBeingDestructed)
         return;
 
-    const auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+    auto buildCurrentMeta = [this]()
+    {
+        auto m = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+        if (workspace != nullptr)
+            m.activeModuleNames = workspace->getActiveModuleDisplayNames();
+        return m;
+    };
+
+    const auto meta = buildCurrentMeta();
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
 
     requestShareCardWorkspaceCapture ([safeEd, meta] (juce::Image captured) mutable
@@ -16698,13 +16784,7 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
             return;
 
         if (! captured.isValid())
-        {
-            const int sw = juce::jmax (64, ed->getWidth());
-            const int sh = juce::jmax (64, ed->getHeight());
-            captured = juce::Image (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType {});
-            juce::Graphics sg (captured);
-            ed->paintEntireComponent (sg, true);
-        }
+            captured = ed->captureShareCardWorkspaceCpu();
 
         if (ed->shareCardDialog_ != nullptr)
         {
@@ -16722,6 +16802,26 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
             {
                 if (auto* self = safeEd.getComponent())
                     self->closeShareCardDialog();
+            });
+        };
+        cbs.onRecaptureRequested = [safeEd]()
+        {
+            auto* self = safeEd.getComponent();
+            if (self == nullptr || self->editorBeingDestructed)
+                return;
+
+            auto freshMeta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+            if (self->workspace != nullptr)
+                freshMeta.activeModuleNames = self->workspace->getActiveModuleDisplayNames();
+
+            self->requestShareCardWorkspaceCapture ([safeEd, freshMeta] (juce::Image freshImg) mutable
+            {
+                auto* edNow = safeEd.getComponent();
+                if (edNow == nullptr || edNow->editorBeingDestructed || edNow->shareCardDialog_ == nullptr)
+                    return;
+                if (! freshImg.isValid())
+                    freshImg = edNow->captureShareCardWorkspaceCpu();
+                edNow->shareCardDialog_->updateCapturedWorkspace (std::move (freshImg), std::move (freshMeta));
             });
         };
         cbs.onStatusFeedback = [safeEd] (const juce::String& msg)

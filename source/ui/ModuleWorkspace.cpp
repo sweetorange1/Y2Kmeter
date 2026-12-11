@@ -678,6 +678,19 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible (toolbarOverflowBtn);
     toolbarOverflowBtn.setVisible (false);
 
+    // P09：工具栏 More 溢出二级控制区内的「桌搭分享卡」快捷按钮（不影响主工具栏宽度与 360px 吸附条）
+    shareCardBtn.setButtonText ("Share Card");
+    shareCardBtn.setTooltip (y2k::help::make ("Desk Share Card",
+        "Capture the clean visualizer workspace and export a 3-second share card PNG or copy to clipboard (Ctrl+Shift+S)."));
+    shareCardBtn.onClick = [this]()
+    {
+        setToolbarOverflowExpanded (false);
+        if (onOpenShareCardClicked)
+            onOpenShareCardClicked();
+    };
+    addAndMakeVisible (shareCardBtn);
+    shareCardBtn.setVisible (false);
+
     // 左下角：FPS 限制按钮 + 实时 FPS 标签
     //   · 按钮文案循环："30FPS" → "60FPS" → "120FPS" → "no limit"（中文：不限制）
     fpsBtn.setButtonText ("120FPS");
@@ -3588,6 +3601,7 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     stickBtn.toFront (false);
     stickExitBtn.toFront (false);
     stickToggleBtn.toFront (false);
+    shareCardBtn.toFront (false);
 }
 
 void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
@@ -3630,7 +3644,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
         &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
-        &toolbarOverflowBtn, &gainBtn, &hideBtn
+        &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
     };
 
     const bool hasPopupOrOverlay = toolbarOverflowExpanded
@@ -4281,6 +4295,12 @@ void ModuleWorkspace::resized()
                                                              : (stickActive ? 200
                                                                             : (layoutPresetUiVisible ? 150 : 96)));
         const int overflowBtnW   = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
+        const int shareCardBtnW  = [&]()
+        {
+            const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+            const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
+            return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
+        }();
         const int minThemeW      = PinkXP::ui (verticalStick ? 28 : 220);
 
        #if JUCE_WINDOWS
@@ -4311,7 +4331,8 @@ void ModuleWorkspace::resized()
         auto measureSectionsWidth = [&] (bool sSource, bool sLang,
                                          bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
-                                         bool hasRightNeighbour, bool includeLeftBoundaryDiv) -> int
+                                         bool hasRightNeighbour, bool includeLeftBoundaryDiv,
+                                         bool sShareCard = false) -> int
         {
             int total = 0;
             bool hasPrevOnRight = hasRightNeighbour;
@@ -4330,6 +4351,7 @@ void ModuleWorkspace::resized()
             if (sFps)                            addSec (fpsBtnW + gap + fpsLabelW);
             if (sGain)                           addSec (btnW);
             if (sFft)                            addSec (fftLabelW + fftLblGap + fftBtnW);
+            if (sShareCard)                      addSec (shareCardBtnW);
 
             if (includeLeftBoundaryDiv && hasPrevOnRight)
                 total += divW;
@@ -4420,7 +4442,8 @@ void ModuleWorkspace::resized()
                                          bool sSource, bool sLang,
                                          bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
-                                         bool hideExcluded)
+                                         bool hideExcluded,
+                                         bool sShareCard = false)
         {
             bool hasPrevOnRight = hasRightNeighbour;
             auto beginSection = [&]()
@@ -4592,6 +4615,19 @@ void ModuleWorkspace::resized()
                 fftSizeBtn.setVisible (false);
                 fftSizeLabel.setVisible (false);
             }
+
+            // ---- 8. P09 桌搭分享卡按钮（仅在 More 溢出二级控制区显示，不影响主栏宽度）----
+            if (sShareCard)
+            {
+                beginSection();
+                auto shareArea = area.removeFromRight (shareCardBtnW);
+                shareCardBtn.setBounds (shareArea.withSizeKeepingCentre (shareCardBtnW, btnH));
+                shareCardBtn.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                shareCardBtn.setVisible (false);
+            }
         };
 
         // 3) 放置主工具栏右侧可见控制区
@@ -4615,6 +4651,7 @@ void ModuleWorkspace::resized()
 
             if (! toolbarOverflowExpanded)
             {
+                shareCardBtn.setVisible (false);
                 if (toolbarOverflowBackdrop != nullptr)
                     toolbarOverflowBackdrop->setVisible (false);
                 toolbarOverflowPanelBounds = {};
@@ -4627,11 +4664,16 @@ void ModuleWorkspace::resized()
                     addChildComponent (*toolbarOverflowBackdrop);
                 }
 
+                const bool showOverflowShare = (onOpenShareCardClicked != nullptr);
+                if (! showOverflowShare)
+                    shareCardBtn.setVisible (false);
+
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
                                                              hideLayout, hideStick,
                                                              hideGrid, hideFps, hideGain, hideFft,
                                                              false /*no right neighbour*/,
-                                                             false /*no left boundary div*/);
+                                                             false /*no left boundary div*/,
+                                                             showOverflowShare);
                 const auto bar       = getToolbarArea();
                 const int panelNeed  = hiddenNeed + PinkXP::ui (16);
                 const int panelWCap  = juce::jmax (PinkXP::ui (140), bar.getWidth() - 8);
@@ -4652,7 +4694,8 @@ void ModuleWorkspace::resized()
                                           hideSource, hideLang,
                                           hideLayout, hideStick,
                                           hideGrid, hideFps, hideGain, hideFft,
-                                          false /*do not hide main-bar controls*/);
+                                          false /*do not hide main-bar controls*/,
+                                          showOverflowShare);
                 }
                 else
                 {
@@ -4660,10 +4703,10 @@ void ModuleWorkspace::resized()
                     struct OverflowRow
                     {
                         bool src = false, lang = false, layout = false, stick = false;
-                        bool grid = false, fps = false, gain = false, fft = false;
+                        bool grid = false, fps = false, gain = false, fft = false, shareCard = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || stick || grid || fps || gain || fft;
+                            return src || lang || layout || stick || grid || fps || gain || fft || shareCard;
                         }
                     };
                     const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
@@ -4678,7 +4721,7 @@ void ModuleWorkspace::resized()
                         const int w = measureSectionsWidth (cand.src, cand.lang,
                                                             cand.layout, cand.stick,
                                                             cand.grid, cand.fps, cand.gain, cand.fft,
-                                                            false, false);
+                                                            false, false, cand.shareCard);
                         if (rows.back().any() && w > innerCap)
                         {
                             rows.emplace_back();
@@ -4690,14 +4733,15 @@ void ModuleWorkspace::resized()
                         }
                     };
 
-                    tryAddToRow (hideSource, [] (OverflowRow& r, bool v) { r.src    = v; });
-                    tryAddToRow (hideLang,   [] (OverflowRow& r, bool v) { r.lang   = v; });
-                    tryAddToRow (hideLayout, [] (OverflowRow& r, bool v) { r.layout = v; });
-                    tryAddToRow (hideStick,  [] (OverflowRow& r, bool v) { r.stick  = v; });
-                    tryAddToRow (hideGrid,   [] (OverflowRow& r, bool v) { r.grid   = v; });
-                    tryAddToRow (hideFps,    [] (OverflowRow& r, bool v) { r.fps    = v; });
-                    tryAddToRow (hideGain,   [] (OverflowRow& r, bool v) { r.gain   = v; });
-                    tryAddToRow (hideFft,    [] (OverflowRow& r, bool v) { r.fft    = v; });
+                    tryAddToRow (hideSource,        [] (OverflowRow& r, bool v) { r.src       = v; });
+                    tryAddToRow (hideLang,          [] (OverflowRow& r, bool v) { r.lang      = v; });
+                    tryAddToRow (hideLayout,        [] (OverflowRow& r, bool v) { r.layout    = v; });
+                    tryAddToRow (hideStick,         [] (OverflowRow& r, bool v) { r.stick     = v; });
+                    tryAddToRow (hideGrid,          [] (OverflowRow& r, bool v) { r.grid      = v; });
+                    tryAddToRow (hideFps,           [] (OverflowRow& r, bool v) { r.fps       = v; });
+                    tryAddToRow (hideGain,          [] (OverflowRow& r, bool v) { r.gain      = v; });
+                    tryAddToRow (hideFft,           [] (OverflowRow& r, bool v) { r.fft       = v; });
+                    tryAddToRow (showOverflowShare, [] (OverflowRow& r, bool v) { r.shareCard = v; });
 
                     const int numRows = juce::jmax (1, (int) rows.size());
                     const int panelW  = panelWCap;
@@ -4717,7 +4761,7 @@ void ModuleWorkspace::resized()
                         placeControlSections (rowRect, dummyDivs, false,
                                               r.src, r.lang, r.layout, r.stick,
                                               r.grid, r.fps, r.gain, r.fft,
-                                              false);
+                                              false, r.shareCard);
                     }
                 }
             }
@@ -4725,6 +4769,7 @@ void ModuleWorkspace::resized()
         else
         {
             toolbarOverflowBtn.setVisible (false);
+            shareCardBtn.setVisible (false);
             if (toolbarOverflowBackdrop != nullptr)
                 toolbarOverflowBackdrop->setVisible (false);
             toolbarOverflowPanelBounds = {};
@@ -4788,6 +4833,7 @@ void ModuleWorkspace::resized()
         fpsLabel.setVisible (false);
         langBtn.setVisible  (false);
         toolbarOverflowBtn.setVisible (false);
+        shareCardBtn.setVisible (false);
         toolbarOverflowCollapsed = false;
         toolbarOverflowExpanded  = false;
         if (toolbarOverflowBackdrop != nullptr)
@@ -9818,4 +9864,30 @@ void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
     g.setFont (font);
     g.setColour (PinkXP::readableInkOn (PinkXP::face));
     g.drawFittedText (toastText_, textRect, juce::Justification::centred, 1, 0.85f);
+}
+
+juce::StringArray ModuleWorkspace::getActiveModuleDisplayNames() const
+{
+    std::vector<const ModulePanel*> visible;
+    visible.reserve ((size_t) modules.size());
+    for (auto* m : modules)
+        if (m != nullptr && m->isVisible())
+            visible.push_back (m);
+
+    std::stable_sort (visible.begin(), visible.end(), [] (const ModulePanel* a, const ModulePanel* b)
+    {
+        const int dy = a->getY() - b->getY();
+        if (std::abs (dy) > 24)
+            return a->getY() < b->getY();
+        return a->getX() < b->getX();
+    });
+
+    juce::StringArray names;
+    for (const auto* m : visible)
+    {
+        const auto name = getModuleDisplayName (m->getModuleType()).trim();
+        if (name.isNotEmpty() && ! names.contains (name))
+            names.add (name);
+    }
+    return names;
 }

@@ -30,6 +30,7 @@ namespace y2k::sharecard
 struct ShareCardCallbacks
 {
     std::function<void()>                    onCloseRequested;
+    std::function<void()>                    onRecaptureRequested;
     std::function<void (const juce::String&)> onStatusFeedback;
     bool                                     allowOsClipboardMutation = true;
 };
@@ -64,12 +65,14 @@ public:
 
     // Automated verification helpers
     juce::Rectangle<int> getRatioButtonBoundsForTest (AspectRatio ratio) const;
+    juce::Rectangle<int> getRecaptureButtonBoundsForTest() const noexcept { return recaptureBtnRc_; }
     juce::Rectangle<int> getCopyButtonBoundsForTest() const noexcept { return copyBtnRc_; }
     juce::Rectangle<int> getSaveButtonBoundsForTest() const noexcept { return saveBtnRc_; }
     juce::Rectangle<int> getPreviewWellBoundsForTest() const noexcept { return previewWellRc_; }
     juce::String         getStatusNoteForTest() const noexcept { return statusNote_; }
     bool                 triggerCopyAction();
     void                 triggerSavePngDialog();
+    bool                 triggerRecaptureAction();
 
 private:
     struct RatioBtn
@@ -94,6 +97,7 @@ private:
     juce::Rectangle<int>  titleBarRc_;
     juce::Rectangle<int>  closeBtnRc_;
     juce::Rectangle<int>  ratioBarRc_;
+    juce::Rectangle<int>  recaptureBtnRc_;
     juce::Rectangle<int>  dimBadgeRc_;
     juce::Rectangle<int>  previewWellRc_;
     juce::Rectangle<int>  statusStripRc_;
@@ -108,6 +112,7 @@ private:
 
     int                   hoveredRatioIdx_  = -1;
     bool                  closeHovered_     = false;
+    bool                  recaptureHovered_ = false;
     bool                  copyHovered_      = false;
     bool                  saveHovered_      = false;
     juce::String          pressedId_;

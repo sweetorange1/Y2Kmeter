@@ -220,14 +220,19 @@ void testShareCardRendererAllRatiosAndBackdrops()
            && countDistinctPixels (r16x9.image) > 2000,
            "T1.2 16:9 Landscape ShareCard outputs exact 1920x1080 with crisp STEAM badge");
 
-    // T1.3 3:4 Portrait (exact 1440x1920)
+    // T1.3 3:4 Portrait (exact 1440x1920, tight side margins, active module roster)
+    meta.activeModuleNames = { "Track Card", "Spectrum", "Oscilloscope", "Polar Radar", "Loudness" };
     const auto r3x4 = renderShareCard (fakeWs, AspectRatio::portrait3x4, meta);
     check (r3x4.image.isValid()
            && r3x4.image.getWidth() == 1440 && r3x4.image.getHeight() == 1920
+           && r3x4.frameBounds.getWidth() >= 1340
+           && ! r3x4.moduleRosterBounds.isEmpty()
+           && ! r3x4.frameBounds.intersects (r3x4.moduleRosterBounds)
+           && ! r3x4.moduleRosterBounds.intersects (r3x4.specBarBounds)
            && ! r3x4.frameBounds.intersects (r3x4.specBarBounds)
            && r3x4.specBarBounds.contains (r3x4.steamBadgeBounds)
            && countDistinctPixels (r3x4.image) > 2000,
-           "T1.3 3:4 Portrait ShareCard outputs exact 1440x1920 with balanced editorial layout");
+           "T1.3 3:4 Portrait ShareCard outputs exact 1440x1920 with tight margins & active module rack");
 
     // T1.4 Transparent backdrop compositing (alpha=0 corners become opaque dark Y2K backing, pink module preserved)
     {
@@ -280,6 +285,69 @@ void testShareCardRendererAllRatiosAndBackdrops()
     const auto fn = makeDefaultShareCardFilename (juce::Time (2026, 11, 11, 20, 30, 45, 0, true));
     check (fn.startsWith ("Y2Kmeter_ShareCard_") && fn.endsWith (".png") && fn.length() == 38,
            "T1.6 Default Share Card filename matches Y2Kmeter_ShareCard_YYYYMMDD_HHMMSS.png", fn);
+
+    // T1.7 Green-Screen 1.15x bilinear upscale ZERO neon-green fringe halo along module border
+    {
+        juce::Image src (juce::Image::ARGB, 200, 120, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (src);
+            g.fillAll (juce::Colour (0xff00ff00));
+            // Solid dark-magenta module (g = 12) over pure chroma green (#00FF00)
+            g.setColour (juce::Colour (0xffd80c78));
+            g.fillRect (40, 20, 120, 80);
+        }
+        // 1.15x upscale destination over dark mat (g = 10)
+        const int dw = 230;
+        const int dh = 138;
+        juce::Image dst (juce::Image::ARGB, dw, dh, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (dst);
+            g.fillAll (juce::Colour (0xff100a14));
+        }
+        blitImageSoftwareCrisp (dst, { 0, 0, dw, dh }, src, false, /*keyGreenScreen=*/true);
+
+        uint8_t maxGreenBleed = 0;
+        for (int y = 0; y < dh; ++y)
+        {
+            for (int x = 0; x < dw; ++x)
+            {
+                const auto px = dst.getPixelAt (x, y);
+                if (px.getGreen() > maxGreenBleed)
+                    maxGreenBleed = px.getGreen();
+            }
+        }
+        const auto midPx = dst.getPixelAt (dw / 2, dh / 2);
+        check (maxGreenBleed < 32 && midPx.getRed() > 190 && midPx.getBlue() > 90,
+               "T1.7 Green-Screen 1.15x bilinear upscale has ZERO green fringe halo (maxG < 32)",
+               "maxG=" + juce::String ((int) maxGreenBleed));
+    }
+
+    // T1.8 Light-Theme crisp high-contrast light mat & dark-ink spec bar
+    {
+        PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+        auto lightMeta = ShareCardMetadata::fromCurrentStyle();
+        lightMeta.activeModuleNames = { "Spectrum", "Oscilloscope" };
+        const auto res = renderShareCard (fakeWs, AspectRatio::landscape16x9, lightMeta);
+        const auto matPx  = res.image.getPixelAt (18, 18);
+        const auto barPx  = res.image.getPixelAt (res.specBarBounds.getCentreX(), res.specBarBounds.getY() + 10);
+        int darkInkInBar = 0;
+        for (int y = res.specBarBounds.getY() + 6; y < res.specBarBounds.getBottom() - 6; y += 2)
+            for (int x = 20; x < 520; x += 2)
+                if (res.image.getPixelAt (x, y).getPerceivedBrightness() < 0.25f)
+                    ++darkInkInBar;
+
+        check (res.usedLightMat
+               && matPx.getPerceivedBrightness() > 0.78f
+               && barPx.getPerceivedBrightness() > 0.75f
+               && darkInkInBar > 120,
+               "T1.8 Light theme exports crisp high-contrast light pixel-grid mat & dark-ink spec bar",
+               "matB=" + juce::String (matPx.getPerceivedBrightness(), 2)
+                   + " barB=" + juce::String (barPx.getPerceivedBrightness(), 2)
+                   + " darkInk=" + juce::String (darkInkInBar));
+
+        // Restore default Black Pink theme
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    }
 }
 
 // ============================================================================
@@ -342,6 +410,54 @@ void testClipboardImageSerializersHermetic()
 
     check (! copyImageToSystemClipboard (img, /*allowOsClipboardMutation=*/false),
            "T2.4 copyImageToSystemClipboard strictly respects allowOsClipboardMutation=false (hermetic)");
+
+    // T2.5 Odd-width (641x421) DIB stride & PNG round-trip safety
+    {
+        constexpr int ow = 641;
+        constexpr int oh = 421;
+        juce::Image oddImg (juce::Image::ARGB, ow, oh, true, juce::SoftwareImageType {});
+        {
+            juce::Image::BitmapData bd (oddImg, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < oh; ++y)
+                for (int x = 0; x < ow; ++x)
+                    bd.setPixelColour (x, y, juce::Colour::fromRGB (0x18, 0x10, 0x20));
+            bd.setPixelColour (0,      0,      juce::Colour::fromRGB (250, 10, 20));  // top-left
+            bd.setPixelColour (ow - 1, 0,      juce::Colour::fromRGB (10, 240, 30));  // top-right
+            bd.setPixelColour (0,      oh - 1, juce::Colour::fromRGB (20, 30, 245));  // bottom-left
+            bd.setPixelColour (ow - 1, oh - 1, juce::Colour::fromRGB (235, 220, 15)); // bottom-right
+        }
+        std::vector<uint8_t> oddDib;
+        const bool okDib = encodeOpaqueDibV3 (oddImg, oddDib);
+        const size_t expectedSz = 40u + (size_t) ow * (size_t) oh * 4u;
+        auto dibPixelMatches = [&] (int x, int y, uint8_t r, uint8_t g, uint8_t b)
+        {
+            const size_t row = (size_t) (oh - 1 - y);
+            const size_t off = 40u + (row * (size_t) ow + (size_t) x) * 4u;
+            return off + 3u < oddDib.size()
+                && oddDib[off + 0] == b && oddDib[off + 1] == g
+                && oddDib[off + 2] == r && oddDib[off + 3] == 255u;
+        };
+        const bool oddDibValid = okDib
+                              && oddDib.size() == expectedSz
+                              && readLe32 (oddDib, 4) == (uint32_t) ow
+                              && readLe32 (oddDib, 8) == (uint32_t) oh
+                              && dibPixelMatches (0, 0, 250, 10, 20)
+                              && dibPixelMatches (ow - 1, 0, 10, 240, 30)
+                              && dibPixelMatches (0, oh - 1, 20, 30, 245)
+                              && dibPixelMatches (ow - 1, oh - 1, 235, 220, 15);
+
+        std::vector<uint8_t> oddPng;
+        const bool okPng = encodePngBytes (oddImg, oddPng);
+        juce::Image decOdd;
+        if (okPng)
+            decOdd = juce::ImageFileFormat::loadFrom (oddPng.data(), oddPng.size());
+        const bool oddPngValid = okPng && decOdd.isValid()
+                              && decOdd.getWidth() == ow && decOdd.getHeight() == oh
+                              && decOdd.getPixelAt (ow - 1, oh - 1).getRed() == 235;
+
+        check (oddDibValid && oddPngValid,
+               "T2.5 Odd-width (641x421) encodeOpaqueDibV3 & encodePngBytes preserve exact stride and corner pixels");
+    }
 }
 
 // ============================================================================
@@ -378,17 +494,20 @@ void testShareCardDialogLayoutAndInteractions()
             const auto r0 = content.getRatioButtonBoundsForTest (AspectRatio::current);
             const auto r1 = content.getRatioButtonBoundsForTest (AspectRatio::landscape16x9);
             const auto r2 = content.getRatioButtonBoundsForTest (AspectRatio::portrait3x4);
+            const auto recRc  = content.getRecaptureButtonBoundsForTest();
             const auto copyRc = content.getCopyButtonBoundsForTest();
             const auto saveRc = content.getSaveButtonBoundsForTest();
             const auto prevRc = content.getPreviewWellBoundsForTest();
 
-            const bool layoutOk = ! r0.isEmpty() && ! r1.isEmpty() && ! r2.isEmpty()
+            const bool layoutOk = ! r0.isEmpty() && ! r1.isEmpty() && ! r2.isEmpty() && ! recRc.isEmpty()
                                && ! copyRc.isEmpty() && ! saveRc.isEmpty() && ! prevRc.isEmpty()
                                && ! r0.intersects (r1) && ! r1.intersects (r2) && ! r0.intersects (r2)
+                               && ! r2.intersects (recRc)
                                && ! copyRc.intersects (saveRc)
                                && ! prevRc.intersects (copyRc) && ! prevRc.intersects (saveRc)
                                && content.getLocalBounds().contains (r0)
                                && content.getLocalBounds().contains (r2)
+                               && content.getLocalBounds().contains (recRc)
                                && content.getLocalBounds().contains (copyRc)
                                && content.getLocalBounds().contains (saveRc);
 
@@ -425,6 +544,42 @@ void testShareCardDialogLayoutAndInteractions()
         c = std::make_unique<ShareCardContent> (fakeWs, ShareCardMetadata::fromCurrentStyle(), cbs);
         c->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
         check (closeCalls == 1 && c == nullptr, "T3.5 Esc key fires UAF-safe close callback cleanly");
+    }
+
+    // T3.6 Recapture button & R / F5 shortcuts update live preview in-place
+    {
+        int recapCalls = 0;
+        ShareCardCallbacks cbs;
+        cbs.allowOsClipboardMutation = false;
+        std::unique_ptr<ShareCardContent> c;
+        cbs.onRecaptureRequested = [&]()
+        {
+            ++recapCalls;
+            juce::Image fresh (juce::Image::ARGB, 960, 540, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (fresh);
+                g.fillAll (juce::Colour (0xff20d8ff));
+            }
+            if (c != nullptr)
+                c->setCapturedWorkspace (fresh, ShareCardMetadata::fromCurrentStyle());
+        };
+        c = std::make_unique<ShareCardContent> (fakeWs, ShareCardMetadata::fromCurrentStyle(), cbs);
+        const auto req = c->computeRequiredSize();
+        c->setBounds (0, 0, req.x, req.y);
+        c->resized();
+
+        const auto beforePx = c->getRenderedResult().image.getPixelAt (
+            c->getRenderedResult().frameBounds.getCentreX(),
+            c->getRenderedResult().frameBounds.getCentreY());
+        const bool rKeyOk  = c->keyPressed (juce::KeyPress ('R', juce::ModifierKeys::noModifiers, 0));
+        const bool f5KeyOk = c->keyPressed (juce::KeyPress (juce::KeyPress::F5Key));
+        const auto afterPx = c->getRenderedResult().image.getPixelAt (
+            c->getRenderedResult().frameBounds.getCentreX(),
+            c->getRenderedResult().frameBounds.getCentreY());
+
+        check (rKeyOk && f5KeyOk && recapCalls == 2
+               && beforePx.getRed() > 180 && afterPx.getBlue() > 200,
+               "T3.6 Recapture callback (R / F5) refreshes live preview image in-place");
     }
 }
 
@@ -498,6 +653,34 @@ void testEditorIntegrationZeroMutationAndShortcuts()
     check (! spaceStolen && ! ed->isShareCardDialogOpen(),
            "T4.4 Spacebar never triggers Share Card dialog (DAW playback safe)");
 
+    // T4.5 Clean canvas-only capture excludes top titlebar & bottom utility toolbar + More overflow entry works
+    const auto cropLogical = ed->getShareCardCaptureCropLogical();
+    const auto cpuCap      = ed->captureShareCardWorkspaceCpu();
+    const bool cleanCanvasCrop = cropLogical.getY() > 0
+                              && cropLogical.getHeight() < ed->getHeight() - 40
+                              && cpuCap.getWidth() == cropLogical.getWidth()
+                              && cpuCap.getHeight() == cropLogical.getHeight();
+
+    // Narrow window triggers More overflow panel -> Share Card button visible & clickable
+    ed->setSize (720, 560);
+    ed->resized();
+    ed->getWorkspace()->setToolbarOverflowExpandedForTest (true);
+    const bool overflowVisible = ed->getWorkspace()->isOverflowShareCardButtonVisibleForTest();
+    const auto overflowBounds  = ed->getWorkspace()->getOverflowShareCardButtonBoundsForTest();
+    const bool overflowInBounds = ! overflowBounds.isEmpty()
+                               && ed->getWorkspace()->getLocalBounds().contains (overflowBounds);
+    ed->getWorkspace()->clickOverflowShareCardButtonForTest();
+    const bool openedFromMore = ed->isShareCardDialogOpen();
+    ed->closeShareCardDialog();
+    ed->setSize (1120, 680);
+    ed->resized();
+
+    check (cleanCanvasCrop && overflowVisible && overflowInBounds && openedFromMore,
+           "T4.5 Clean canvas-only capture excludes chrome/toolbar AND More overflow panel opens ShareCardDialog",
+           "cropH=" + juce::String (cropLogical.getHeight()) + " edH=" + juce::String (ed->getHeight())
+               + " overflowVis=" + juce::String ((int) overflowVisible)
+               + " openedFromMore=" + juce::String ((int) openedFromMore));
+
     // Restore defaults
     PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
     PinkXP::applySkin (PinkXP::SkinId::pinkXP);
@@ -524,11 +707,15 @@ void testP09I18nCoverage()
         "Save Desk Share Card PNG",
         "Workspace only - zero desktop wallpaper captured. 1 click to copy or save PNG.",
         "Copied to clipboard! Press Ctrl+V in WeChat / QQ / Discord / Xiaohongshu.",
+        "Copied to clipboard! Press Cmd+V in WeChat / QQ / Discord / Xiaohongshu.",
         "Share card copied to clipboard!",
         "Could not write to clipboard - try Save PNG instead.",
         "Saved PNG:",
         "Saved Desk Share Card PNG!",
-        "Failed to save PNG file - check folder permissions."
+        "Failed to save PNG file - check folder permissions.",
+        "Share Card",
+        "Recapture",
+        "Recapturing live workspace frame..."
     };
 
     int missing = 0;
@@ -557,7 +744,10 @@ void dumpP09Screenshots (const juce::File& outDir)
     constexpr int kW = 1120;
     constexpr int kH = 680;
 
-    auto buildShowcaseWorkspaceCapture = [&] (const char* lang, juce::Image& outCaptured, ShareCardMetadata& outMeta)
+    auto buildShowcaseWorkspaceCapture = [&] (const char* lang,
+                                              juce::Image& outFullWindowBg,
+                                              juce::Image& outCleanCanvas,
+                                              ShareCardMetadata& outMeta)
     {
         loadFreshLanguageAndTypeface (lang);
         ScopedStandaloneWrapper sa;
@@ -608,21 +798,24 @@ void dumpP09Screenshots (const juce::File& outDir)
         stage->setBounds (pad + w1 + gap, r2Y, w2, r2H);
         loud->setBounds  (pad + w1 + gap + w2 + gap, r2Y, w3, r2H);
 
-        outMeta     = ShareCardMetadata::fromCurrentStyle();
-        outCaptured = captureEditorLive (proc, *ed, kW, kH);
+        outMeta                   = ShareCardMetadata::fromCurrentStyle();
+        outMeta.activeModuleNames = ws->getActiveModuleDisplayNames();
+        outFullWindowBg           = captureEditorLive (proc, *ed, kW, kH);
+        outCleanCanvas            = ed->captureShareCardWorkspaceCpu();
         ed.reset();
     };
 
     auto dumpDialogComposite = [&] (const char* lang,
                                     AspectRatio ratio,
-                                    const juce::Image& bgCapture,
+                                    const juce::Image& fullWindowBg,
+                                    const juce::Image& cleanCanvas,
                                     const ShareCardMetadata& meta,
                                     const juce::String& fileName)
     {
         loadFreshLanguageAndTypeface (lang);
         ShareCardCallbacks cbs;
         cbs.allowOsClipboardMutation = false;
-        ShareCardContent dlg (bgCapture, meta, cbs);
+        ShareCardContent dlg (cleanCanvas, meta, cbs);
         dlg.setAspectRatio (ratio);
         const auto dsz = dlg.computeRequiredSize();
         dlg.setBounds (0, 0, dsz.x, dsz.y);
@@ -637,7 +830,7 @@ void dumpP09Screenshots (const juce::File& outDir)
         juce::Image frame (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
         {
             juce::Graphics g (frame);
-            g.drawImageAt (bgCapture, 0, 0);
+            g.drawImageAt (fullWindowBg, 0, 0);
             g.setColour (juce::Colours::black.withAlpha (0.44f));
             g.fillRect (0, 0, kW, kH);
             const int ox = (kW - dsz.x) / 2;
@@ -649,20 +842,20 @@ void dumpP09Screenshots (const juce::File& outDir)
         check (savePng (frame, outDir.getChildFile (fileName)), "P09 Screenshot saved: " + fileName);
     };
 
-    juce::Image zhCapture, enCapture;
+    juce::Image zhBg, zhCanvas, enBg, enCanvas;
     ShareCardMetadata zhMeta, enMeta;
-    buildShowcaseWorkspaceCapture ("zh-CN", zhCapture, zhMeta);
-    buildShowcaseWorkspaceCapture ("en",    enCapture, enMeta);
+    buildShowcaseWorkspaceCapture ("zh-CN", zhBg, zhCanvas, zhMeta);
+    buildShowcaseWorkspaceCapture ("en",    enBg, enCanvas, enMeta);
 
     // 1..3: Dialog screenshots (Current ZH, 16:9 EN, 3:4 ZH)
-    dumpDialogComposite ("zh-CN", AspectRatio::current,       zhCapture, zhMeta, "01_share_card_dialog_current_zh.png");
-    dumpDialogComposite ("en",    AspectRatio::landscape16x9, enCapture, enMeta, "02_share_card_dialog_16x9_en.png");
-    dumpDialogComposite ("zh-CN", AspectRatio::portrait3x4,   zhCapture, zhMeta, "03_share_card_dialog_3x4_zh.png");
+    dumpDialogComposite ("zh-CN", AspectRatio::current,       zhBg, zhCanvas, zhMeta, "01_share_card_dialog_current_zh.png");
+    dumpDialogComposite ("en",    AspectRatio::landscape16x9, enBg, enCanvas, enMeta, "02_share_card_dialog_16x9_en.png");
+    dumpDialogComposite ("zh-CN", AspectRatio::portrait3x4,   zhBg, zhCanvas, zhMeta, "03_share_card_dialog_3x4_zh.png");
 
     // 4 & 5: Actual full-resolution exported Share Card PNGs (1920x1080 & 1440x1920)
     loadFreshLanguageAndTypeface ("zh-CN");
-    const auto full16x9 = renderShareCard (zhCapture, AspectRatio::landscape16x9, zhMeta);
-    const auto full3x4  = renderShareCard (zhCapture, AspectRatio::portrait3x4,   zhMeta);
+    const auto full16x9 = renderShareCard (zhCanvas, AspectRatio::landscape16x9, zhMeta);
+    const auto full3x4  = renderShareCard (zhCanvas, AspectRatio::portrait3x4,   zhMeta);
     check (savePng (full16x9.image, outDir.getChildFile ("04_exported_png_16x9_full.png")),
            "P09 Screenshot saved: 04_exported_png_16x9_full.png");
     check (savePng (full3x4.image, outDir.getChildFile ("05_exported_png_3x4_full.png")),

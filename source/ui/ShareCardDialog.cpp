@@ -166,14 +166,18 @@ void ShareCardContent::rebuildLayout()
     const int padY = PinkXP::ui (10);
     auto body = area.reduced (padX, padY);
 
-    // 1) Top ratio segmented bar (3 toggles + pixel resolution readout badge)
+    // 1) Top ratio segmented bar (3 toggles + compact Recapture button + pixel resolution readout badge)
     const int ratioH = PinkXP::ui (28);
     ratioBarRc_ = body.removeFromTop (ratioH);
     body.removeFromTop (PinkXP::ui (8));
 
     auto rWork = ratioBarRc_;
-    const int dimW = PinkXP::ui (114);
+    const int dimW = PinkXP::ui (102);
     dimBadgeRc_ = rWork.removeFromRight (dimW);
+    rWork.removeFromRight (PinkXP::ui (6));
+
+    const int recapW = PinkXP::ui (98);
+    recaptureBtnRc_ = rWork.removeFromRight (recapW);
     rWork.removeFromRight (PinkXP::ui (8));
 
     const int rGap = PinkXP::ui (6);
@@ -258,6 +262,10 @@ void ShareCardContent::paint (juce::Graphics& g)
                              hoveredRatioIdx_ == (int) i, pressedId_ == pid);
     }
 
+    // Compact 1-click Recapture button (keeps bottom footer strictly 2 buttons ONLY)
+    drawFlatPixelButton (g, recaptureBtnRc_, y2k::tr ("Recapture"), ratioFont,
+                         false, false, recaptureHovered_, pressedId_ == "recapture");
+
     // Pixel dimensions pill
     PinkXP::drawSunken (g, dimBadgeRc_, PinkXP::content);
     const juce::String dimText = rendered_.image.isValid()
@@ -319,29 +327,33 @@ void ShareCardContent::mouseMove (const juce::MouseEvent& e)
         if (ratioBtns_[i].bounds.contains (p))
             nextRatio = (int) i;
 
-    const bool nextClose = closeBtnRc_.contains (p);
-    const bool nextCopy  = copyBtnRc_.contains (p);
-    const bool nextSave  = saveBtnRc_.contains (p);
+    const bool nextClose     = closeBtnRc_.contains (p);
+    const bool nextRecapture = recaptureBtnRc_.contains (p);
+    const bool nextCopy      = copyBtnRc_.contains (p);
+    const bool nextSave      = saveBtnRc_.contains (p);
 
     if (nextRatio != hoveredRatioIdx_ || nextClose != closeHovered_
+        || nextRecapture != recaptureHovered_
         || nextCopy != copyHovered_ || nextSave != saveHovered_)
     {
-        hoveredRatioIdx_ = nextRatio;
-        closeHovered_    = nextClose;
-        copyHovered_     = nextCopy;
-        saveHovered_     = nextSave;
+        hoveredRatioIdx_  = nextRatio;
+        closeHovered_     = nextClose;
+        recaptureHovered_ = nextRecapture;
+        copyHovered_      = nextCopy;
+        saveHovered_      = nextSave;
         repaint();
     }
 }
 
 void ShareCardContent::mouseExit (const juce::MouseEvent&)
 {
-    if (hoveredRatioIdx_ != -1 || closeHovered_ || copyHovered_ || saveHovered_)
+    if (hoveredRatioIdx_ != -1 || closeHovered_ || recaptureHovered_ || copyHovered_ || saveHovered_)
     {
-        hoveredRatioIdx_ = -1;
-        closeHovered_    = false;
-        copyHovered_     = false;
-        saveHovered_     = false;
+        hoveredRatioIdx_  = -1;
+        closeHovered_     = false;
+        recaptureHovered_ = false;
+        copyHovered_      = false;
+        saveHovered_      = false;
         repaint();
     }
 }
@@ -367,6 +379,13 @@ void ShareCardContent::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
+    }
+
+    if (recaptureBtnRc_.contains (p))
+    {
+        pressedId_ = "recapture";
+        repaint();
+        return;
     }
 
     if (copyBtnRc_.contains (p))
@@ -424,6 +443,12 @@ void ShareCardContent::mouseUp (const juce::MouseEvent& e)
         }
     }
 
+    if (id == "recapture" && recaptureBtnRc_.contains (p))
+    {
+        triggerRecaptureAction();
+        return;
+    }
+
     if (id == "copy" && copyBtnRc_.contains (p))
     {
         triggerCopyAction();
@@ -463,6 +488,28 @@ bool ShareCardContent::keyPressed (const juce::KeyPress& key)
         triggerSavePngDialog();
         return true;
     }
+    const bool noMods = ! mods.isCtrlDown() && ! mods.isCommandDown() && ! mods.isAltDown();
+    if (noMods && (code == 'R' || code == 'r' || code == juce::KeyPress::F5Key))
+    {
+        return triggerRecaptureAction();
+    }
+    return false;
+}
+
+bool ShareCardContent::triggerRecaptureAction()
+{
+    if (auto cb = callbacks_.onRecaptureRequested)
+    {
+        statusIsSuccess_ = false;
+        statusIsError_   = false;
+        statusNote_      = y2k::tr ("Recapturing live workspace frame...");
+        repaint();
+        cb();
+        return true;
+    }
+    regenerateCard();
+    rebuildPreviewCache();
+    repaint();
     return false;
 }
 
@@ -478,7 +525,11 @@ bool ShareCardContent::triggerCopyAction()
     {
         statusIsSuccess_ = true;
         statusIsError_   = false;
+       #if JUCE_MAC
+        statusNote_      = y2k::tr ("Copied to clipboard! Press Cmd+V in WeChat / QQ / Discord / Xiaohongshu.");
+       #else
         statusNote_      = y2k::tr ("Copied to clipboard! Press Ctrl+V in WeChat / QQ / Discord / Xiaohongshu.");
+       #endif
         if (auto cb = callbacks_.onStatusFeedback)
             cb (y2k::tr ("Share card copied to clipboard!"));
     }
