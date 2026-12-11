@@ -35,7 +35,9 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 
 #include "BinaryData.h"
+#include "AutostartHelper.h"
 #include "MacAppLifecycle.h"
+#include "PowerThrottleController.h"
 #include "StandaloneClosePolicy.h"
 #include "../ui/PinkXPStyle.h"
 #include "../ui/BackdropMenuWidgets.h"
@@ -69,29 +71,38 @@ public:
 
     struct Callbacks
     {
-        std::function<bool()>                   isMainWindowHidden;
-        std::function<bool()>                   isAlwaysOnTop;
-        std::function<bool()>                   isMinimizeToTrayEnabled;
-        std::function<bool()>                   isAutostartEnabled;
-        std::function<CloseButtonAction()>      getCloseButtonAction;
-        std::function<PinkXP::BackdropMode()>   getBackdropMode;
-        std::function<bool()>                   isWinampActive;
-        std::function<bool()>                   hasFloatingWindows;
+        std::function<bool()>                                isMainWindowHidden;
+        std::function<bool()>                                isAlwaysOnTop;
+        std::function<bool()>                                isPinToDesktop;
+        std::function<bool()>                                isMinimizeToTrayEnabled;
+        std::function<bool()>                                isAutostartEnabled;
+        std::function<y2k::standalone::AutostartLaunchMode()> getAutostartLaunchMode;
+        std::function<bool()>                                isSteamBuild;
+        std::function<y2k::standalone::SteamAutostartMode()>  getSteamAutostartMode;
+        std::function<bool()>                                isAutoPowerSaveEnabled;
+        std::function<CloseButtonAction()>                   getCloseButtonAction;
+        std::function<PinkXP::BackdropMode()>                getBackdropMode;
+        std::function<bool()>                                isWinampActive;
+        std::function<bool()>                                hasFloatingWindows;
 
-        std::function<void()>                     onShowMainWindow;
-        std::function<void()>                     onToggleVisibility;
-        std::function<void()>                     onBringToFront;
-        std::function<void()>                     onLaunchWinamp;
-        std::function<void()>                     onCloseWinamp;
-        std::function<void()>                     onOpenWorkshop;
-        std::function<void()>                     onOpenOnboardingWizard;
-        std::function<void()>                     onToggleAlwaysOnTop;
-        std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
-        std::function<void(float)>                onOpacityChanged;
-        std::function<void()>                     onToggleMinimizeToTray;
-        std::function<void()>                     onToggleAutostart;
-        std::function<void(CloseButtonAction)>    onSelectCloseButtonAction;
-        std::function<void()>                     onQuitRequested;
+        std::function<void()>                                        onShowMainWindow;
+        std::function<void()>                                        onToggleVisibility;
+        std::function<void()>                                        onBringToFront;
+        std::function<void()>                                        onLaunchWinamp;
+        std::function<void()>                                        onCloseWinamp;
+        std::function<void()>                                        onOpenWorkshop;
+        std::function<void()>                                        onOpenOnboardingWizard;
+        std::function<void()>                                        onToggleAlwaysOnTop;
+        std::function<void()>                                        onTogglePinToDesktop;
+        std::function<void(PinkXP::BackdropMode)>                    onSelectBackdropMode;
+        std::function<void(float)>                                   onOpacityChanged;
+        std::function<void()>                                        onToggleMinimizeToTray;
+        std::function<void()>                                        onToggleAutostart;
+        std::function<void(y2k::standalone::AutostartLaunchMode)>    onSelectAutostartLaunchMode;
+        std::function<void(y2k::standalone::SteamAutostartMode)>     onSelectSteamAutostartMode;
+        std::function<void()>                                        onToggleAutoPowerSave;
+        std::function<void(CloseButtonAction)>                       onSelectCloseButtonAction;
+        std::function<void()>                                        onQuitRequested;
     };
 
     explicit Y2KTrayController (Callbacks callbacks)
@@ -148,8 +159,12 @@ public:
             y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
-    // 根据穿底态 / 主窗口托盘隐藏态 / Winamp 运行态动态更新托盘图标悬停提示
-    void updateStatusTooltip (bool clickThroughActive, bool mainWindowHidden, bool winampActive)
+    // 根据穿底态 / 托盘隐藏态 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
+    void updateStatusTooltip (bool clickThroughActive,
+                              bool mainWindowHidden,
+                              bool winampActive,
+                              bool pinToDesktop = false,
+                              y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal)
     {
         juce::String tip ("Y2Kmeter");
         if (clickThroughActive && ! mainWindowHidden)
@@ -158,6 +173,12 @@ public:
             tip = y2k::tr ("Y2Kmeter - Winamp running (Click to show main window)");
         else if (mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter - Click to show main window");
+        else if (powerMode == y2k::standalone::PowerThrottleMode::frozen)
+            tip = y2k::tr ("Y2Kmeter (Paused for Fullscreen)");
+        else if (powerMode == y2k::standalone::PowerThrottleMode::silenceEco)
+            tip = y2k::tr ("Y2Kmeter (Eco 15fps)");
+        else if (pinToDesktop)
+            tip = y2k::tr ("Y2Kmeter (Pinned to Desktop)");
 
         setIconTooltip (tip);
        #if JUCE_MAC
@@ -240,6 +261,8 @@ private:
         kMenuOpenWorkshop            = 10,
         kMenuOpenOnboardingWizard    = 11,
         kMenuToggleAutostart         = 12,
+        kMenuPinToDesktop            = 13,
+        kMenuToggleAutoPowerSave     = 14,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -247,16 +270,28 @@ private:
         kMenuBackdropOpacitySlider   = 199,
         kMenuCloseActionAsk          = 200,
         kMenuCloseActionTray         = 201,
-        kMenuCloseActionQuit         = 202
+        kMenuCloseActionQuit         = 202,
+        kMenuAutostartModeDesktop    = 210,
+        kMenuAutostartModeTray       = 211,
+        kMenuSteamAutostartResident  = 220,
+        kMenuSteamAutostartClient    = 221
     };
 
     void showContextMenu()
     {
         const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
+        const bool pinToDesktop   = callbacks_.isPinToDesktop          ? callbacks_.isPinToDesktop()          : false;
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
         const bool hasAutostart   = (bool) callbacks_.onToggleAutostart;
-        const bool autostartOn    = callbacks_.isAutostartEnabled ? callbacks_.isAutostartEnabled() : false;
+        const bool autostartOn    = callbacks_.isAutostartEnabled      ? callbacks_.isAutostartEnabled()      : false;
+        const auto launchMode     = callbacks_.getAutostartLaunchMode  ? callbacks_.getAutostartLaunchMode()
+                                                                       : y2k::standalone::AutostartLaunchMode::desktop;
+        const bool steamBuild     = callbacks_.isSteamBuild            ? callbacks_.isSteamBuild()            : false;
+        const auto steamMode      = callbacks_.getSteamAutostartMode   ? callbacks_.getSteamAutostartMode()
+                                                                       : y2k::standalone::SteamAutostartMode::resident;
+        const bool hasAutoPower   = (bool) callbacks_.onToggleAutoPowerSave;
+        const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled  ? callbacks_.isAutoPowerSaveEnabled()  : true;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
@@ -269,29 +304,36 @@ private:
         const bool hasWorkshopEntry = (bool) callbacks_.onOpenWorkshop;
         const bool hasWizardEntry   = (bool) callbacks_.onOpenOnboardingWizard;
 
-        const juce::String exitClickThroughLabel = y2k::tr ("Exit Click-Through (Ctrl+P)");
-        const juce::String showMainLabel         = y2k::tr ("Show Main Window");
-        const juce::String hideTrayLabel         = y2k::tr ("Hide to Tray");
-        const juce::String launchWinampLabel     = y2k::tr ("Launch Winamp");
-        const juce::String closeWinampLabel      = y2k::tr ("Close Winamp");
-        const juce::String winampMenuLabel       = closeWinampNow ? closeWinampLabel : launchWinampLabel;
-        const juce::String workshopMenuLabel     = y2k::tr ("Steam Workshop");
-        const juce::String wizardMenuLabel       = y2k::tr ("Quick Setup Wizard...");
-        const juce::String alwaysOnTopLabel      = y2k::tr ("Always on Top");
-        const juce::String backdropMenuLabel     = y2k::tr ("Backdrop Mode");
-        const juce::String backdropNormalLabel   = y2k::tr ("Normal (Opaque)");
-        const juce::String backdropGreenLabel    = y2k::tr ("Green Screen");
-        const juce::String backdropTransLabel    = y2k::tr ("Transparent Overlay");
-        const juce::String backdropPassLabel     = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
-        const juce::String minimizeToTrayLabel   = y2k::tr ("Minimize to Tray");
-        const juce::String autostartLabel        = y2k::tr ("Start at Login");
-        const juce::String closeButtonMenuLabel  = y2k::tr ("Close Button");
-        const juce::String closeAskLabel         = y2k::tr ("Ask Every Time");
-        const juce::String closeTrayLabel        = y2k::tr ("Hide to System Tray");
-        const juce::String closeQuitLabel        = y2k::tr ("Quit Completely");
-        const juce::String quitLabel             = y2k::tr (menuState.useExitAllQuitLabel
-                                                                ? "Quit Y2Kmeter (Exit All)"
-                                                                : "Quit Y2Kmeter");
+        const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
+        const juce::String showMainLabel             = y2k::tr ("Show Main Window");
+        const juce::String hideTrayLabel             = y2k::tr ("Hide to Tray");
+        const juce::String launchWinampLabel         = y2k::tr ("Launch Winamp");
+        const juce::String closeWinampLabel          = y2k::tr ("Close Winamp");
+        const juce::String winampMenuLabel           = closeWinampNow ? closeWinampLabel : launchWinampLabel;
+        const juce::String workshopMenuLabel         = y2k::tr ("Steam Workshop");
+        const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
+        const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
+        const juce::String pinToDesktopLabel         = y2k::tr ("Pin to Desktop");
+        const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
+        const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
+        const juce::String backdropGreenLabel        = y2k::tr ("Green Screen");
+        const juce::String backdropTransLabel        = y2k::tr ("Transparent Overlay");
+        const juce::String backdropPassLabel         = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
+        const juce::String minimizeToTrayLabel       = y2k::tr ("Minimize to Tray");
+        const juce::String autostartLabel            = y2k::tr ("Start at Login");
+        const juce::String autostartEnableLabel      = y2k::tr ("Enable Start at Login");
+        const juce::String autostartDesktopLabel     = y2k::tr ("Restore Desktop Layout (Recommended)");
+        const juce::String autostartTrayLabel        = y2k::tr ("Start Minimized to Tray");
+        const juce::String steamResidentLabel        = y2k::tr ("Steam: Silent Resident (Recommended)");
+        const juce::String steamClientLabel          = y2k::tr ("Steam: Launch via Steam (Track Playtime & Achievements)");
+        const juce::String autoPowerSaveLabel        = y2k::tr ("Smart Power Save (Game Freeze / Eco)");
+        const juce::String closeButtonMenuLabel      = y2k::tr ("Close Button");
+        const juce::String closeAskLabel             = y2k::tr ("Ask Every Time");
+        const juce::String closeTrayLabel            = y2k::tr ("Hide to System Tray");
+        const juce::String closeQuitLabel            = y2k::tr ("Quit Completely");
+        const juce::String quitLabel                 = y2k::tr (menuState.useExitAllQuitLabel
+                                                                    ? "Quit Y2Kmeter (Exit All)"
+                                                                    : "Quit Y2Kmeter");
 
         juce::PopupMenu menu;
         juce::Component::SafePointer<Y2KTrayController> safeThis (this);
@@ -375,6 +417,18 @@ private:
             });
             menu.addItem (std::move (item));
         }
+        if (callbacks_.onTogglePinToDesktop)
+        {
+            juce::PopupMenu::Item item (pinToDesktopLabel);
+            item.setTicked (pinToDesktop);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onTogglePinToDesktop)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
         menu.addSeparator();
         {
             juce::PopupMenu backdropSub;
@@ -441,12 +495,78 @@ private:
         }
         if (hasAutostart)
         {
-            juce::PopupMenu::Item item (autostartLabel);
-            item.setTicked (autostartOn);
+            juce::PopupMenu autostartSub;
+            {
+                juce::PopupMenu::Item item (autostartEnableLabel);
+                item.setTicked (autostartOn);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onToggleAutostart)
+                            fn();
+                });
+                autostartSub.addItem (std::move (item));
+            }
+            autostartSub.addSeparator();
+            {
+                juce::PopupMenu::Item item (autostartDesktopLabel);
+                item.setTicked (launchMode == y2k::standalone::AutostartLaunchMode::desktop);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectAutostartLaunchMode)
+                            fn (y2k::standalone::AutostartLaunchMode::desktop);
+                });
+                autostartSub.addItem (std::move (item));
+            }
+            {
+                juce::PopupMenu::Item item (autostartTrayLabel);
+                item.setTicked (launchMode == y2k::standalone::AutostartLaunchMode::tray);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectAutostartLaunchMode)
+                            fn (y2k::standalone::AutostartLaunchMode::tray);
+                });
+                autostartSub.addItem (std::move (item));
+            }
+            if (steamBuild && callbacks_.onSelectSteamAutostartMode)
+            {
+                autostartSub.addSeparator();
+                {
+                    juce::PopupMenu::Item item (steamResidentLabel);
+                    item.setTicked (steamMode == y2k::standalone::SteamAutostartMode::resident);
+                    item.setAction ([safeThis]()
+                    {
+                        if (auto* self = safeThis.getComponent())
+                            if (auto fn = self->callbacks_.onSelectSteamAutostartMode)
+                                fn (y2k::standalone::SteamAutostartMode::resident);
+                    });
+                    autostartSub.addItem (std::move (item));
+                }
+                {
+                    juce::PopupMenu::Item item (steamClientLabel);
+                    item.setTicked (steamMode == y2k::standalone::SteamAutostartMode::steamClient);
+                    item.setAction ([safeThis]()
+                    {
+                        if (auto* self = safeThis.getComponent())
+                            if (auto fn = self->callbacks_.onSelectSteamAutostartMode)
+                                fn (y2k::standalone::SteamAutostartMode::steamClient);
+                    });
+                    autostartSub.addItem (std::move (item));
+                }
+            }
+            menu.addSubMenu (autostartLabel, autostartSub, true,
+                             std::unique_ptr<juce::Drawable>(), autostartOn);
+        }
+        if (hasAutoPower)
+        {
+            juce::PopupMenu::Item item (autoPowerSaveLabel);
+            item.setTicked (autoPowerOn);
             item.setAction ([safeThis]()
             {
                 if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onToggleAutostart)
+                    if (auto fn = self->callbacks_.onToggleAutoPowerSave)
                         fn();
             });
             menu.addItem (std::move (item));
@@ -490,6 +610,8 @@ private:
         if (hasWizardEntry)
             menu.addItem (kMenuOpenOnboardingWizard, wizardMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
+        if (callbacks_.onTogglePinToDesktop)
+            menu.addItem (kMenuPinToDesktop, pinToDesktopLabel,   true, pinToDesktop);
         menu.addSeparator();
         {
             juce::PopupMenu backdropSub;
@@ -513,7 +635,28 @@ private:
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
         if (hasAutostart)
-            menu.addItem (kMenuToggleAutostart, autostartLabel, true, autostartOn);
+        {
+            juce::PopupMenu autostartSub;
+            autostartSub.setLookAndFeel (&getPinkXPLookAndFeel());
+            autostartSub.addItem (kMenuToggleAutostart,      autostartEnableLabel,  true, autostartOn);
+            autostartSub.addSeparator();
+            autostartSub.addItem (kMenuAutostartModeDesktop, autostartDesktopLabel, true,
+                                  launchMode == y2k::standalone::AutostartLaunchMode::desktop);
+            autostartSub.addItem (kMenuAutostartModeTray,    autostartTrayLabel,    true,
+                                  launchMode == y2k::standalone::AutostartLaunchMode::tray);
+            if (steamBuild && callbacks_.onSelectSteamAutostartMode)
+            {
+                autostartSub.addSeparator();
+                autostartSub.addItem (kMenuSteamAutostartResident, steamResidentLabel, true,
+                                      steamMode == y2k::standalone::SteamAutostartMode::resident);
+                autostartSub.addItem (kMenuSteamAutostartClient,   steamClientLabel,   true,
+                                      steamMode == y2k::standalone::SteamAutostartMode::steamClient);
+            }
+            menu.addSubMenu (autostartLabel, autostartSub, true,
+                             std::unique_ptr<juce::Drawable>(), autostartOn);
+        }
+        if (hasAutoPower)
+            menu.addItem (kMenuToggleAutoPowerSave, autoPowerSaveLabel, true, autoPowerOn);
         {
             juce::PopupMenu closeSub;
             closeSub.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -587,6 +730,11 @@ private:
                         fn();
                     break;
 
+                case kMenuPinToDesktop:
+                    if (auto fn = self->callbacks_.onTogglePinToDesktop)
+                        fn();
+                    break;
+
                 case kMenuBackdropNormal:
                     if (auto fn = self->callbacks_.onSelectBackdropMode)
                         fn (PinkXP::BackdropMode::normal);
@@ -614,6 +762,31 @@ private:
 
                 case kMenuToggleAutostart:
                     if (auto fn = self->callbacks_.onToggleAutostart)
+                        fn();
+                    break;
+
+                case kMenuAutostartModeDesktop:
+                    if (auto fn = self->callbacks_.onSelectAutostartLaunchMode)
+                        fn (y2k::standalone::AutostartLaunchMode::desktop);
+                    break;
+
+                case kMenuAutostartModeTray:
+                    if (auto fn = self->callbacks_.onSelectAutostartLaunchMode)
+                        fn (y2k::standalone::AutostartLaunchMode::tray);
+                    break;
+
+                case kMenuSteamAutostartResident:
+                    if (auto fn = self->callbacks_.onSelectSteamAutostartMode)
+                        fn (y2k::standalone::SteamAutostartMode::resident);
+                    break;
+
+                case kMenuSteamAutostartClient:
+                    if (auto fn = self->callbacks_.onSelectSteamAutostartMode)
+                        fn (y2k::standalone::SteamAutostartMode::steamClient);
+                    break;
+
+                case kMenuToggleAutoPowerSave:
+                    if (auto fn = self->callbacks_.onToggleAutoPowerSave)
                         fn();
                     break;
 

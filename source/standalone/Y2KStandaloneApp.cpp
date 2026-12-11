@@ -78,6 +78,8 @@
 #include "Y2KTrayController.h"
 #include "StandaloneClosePolicy.h"
 #include "AutostartHelper.h"
+#include "PowerThrottleController.h"
+#include "../ui/DesktopBottomPin.h"
 #include "../ui/OnboardingFlow.h"
 #include "../ui/SteamReviewBanner.h"
 // 透明穿底模式独立提示对话框、关闭确认对话框与全局 Ctrl+P 快捷键
@@ -564,10 +566,29 @@ public:
         y2k::diag::setPhase ("App::initialise");
         Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::initialise begin");
 
-        // 0.04) 识别开机自启参数（--autostart）：
-        //       静默常驻启动时跳过 SteamAPI_RestartAppIfNecessary / SteamAPI_Init，
-        //       绝不强拉 Steam 客户端弹窗、不霸占好友「正在游戏」状态也不锁死家庭共享。
-        launchedViaAutostart_ = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
+        // 0.04) 识别开机自启参数（--autostart / --autostart-steam）：
+        //       · --autostart：无感独立常驻（默认推荐），跳过 SteamAPI，绝不强拉 Steam 客户端、
+        //         不霸占好友「正在游戏」状态也不锁死家庭共享；
+        //       · --autostart-steam：随 Steam 启动模式，非阻塞等待/拉起 steam://rungameid/4972120
+        //         后静默退出当前引导进程（零窗口闪烁、零 CMD 黑框、零设置污染）。
+        launchedViaAutostart_      = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
+        launchedViaAutostartSteam_ = y2k::standalone::hasAutostartSteamCommandLineFlag (commandLine);
+
+        if (launchedViaAutostartSteam_ && y2k::steam::backendLinked())
+        {
+            Y2K_DIAGC ("BOOT", "Autostart-Steam handoff requested -> wait/launch steam://rungameid/4972120");
+            bootAborted = true;
+            if (y2k::standalone::isSteamClientRunningNow())
+            {
+                y2k::standalone::launchViaSteamClientUri();
+                setApplicationReturnValue (0);
+                quit();
+                return;
+            }
+            steamHandoffElapsedSec_ = 0;
+            steamHandoffTimer_.startTimer (1000);
+            return;
+        }
 
         // 0.05) Steam 初始化（仅 Steam 版 exe 里有后端）
         //   · 默认构建 / VST3：backendLinked() == false → initialise() 立刻返回
@@ -677,11 +698,23 @@ public:
                 s.saveIfNeeded();
             }
 
+            autostartLaunchMode_ = y2k::standalone::autostartLaunchModeFromString (
+                s.getValue (y2k::standalone::kKeyAutostartLaunchMode, "desktop"));
+            steamAutostartMode_ = y2k::standalone::steamAutostartModeFromString (
+                s.getValue (y2k::standalone::kKeySteamAutostartMode, "resident"));
+            pinToDesktop_  = s.getBoolValue ("ui.pinToDesktop", false);
+            autoPowerSave_ = s.getBoolValue ("ui.autoPowerSave", true);
+
             if (y2k::standalone::isAutostartPlatformSupported())
             {
                 autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
                 if (autostartEnabled_ && ! y2k::standalone::detail::isAutostartDryRunMode())
-                    y2k::standalone::setLaunchAtLoginEnabled (true); // 升级既有 Run/plist 条目补齐 --autostart
+                {
+                    const auto effectiveSteamMode = y2k::steam::backendLinked()
+                                                        ? steamAutostartMode_
+                                                        : y2k::standalone::SteamAutostartMode::resident;
+                    y2k::standalone::setLaunchAtLoginEnabled (true, effectiveSteamMode);
+                }
             }
             else
             {
@@ -963,6 +996,25 @@ public:
                     {
                         handleSteamReviewBannerAction (clickedReview);
                     };
+                    y2kEditor->onPinToDesktopChanged = [this] (bool pinned)
+                    {
+                        if (shuttingDown_)
+                            return;
+                        pinToDesktop_ = pinned;
+                        auto& s = getUserSettings();
+                        s.setValue ("ui.pinToDesktop", pinToDesktop_);
+                        if (pinToDesktop_)
+                            s.setValue ("ui.alwaysOnTop", false);
+                        s.saveIfNeeded();
+                        refreshTrayTooltip();
+                    };
+                    y2kEditor->onRelaunchViaSteamRequested = [this]()
+                    {
+                        if (shuttingDown_)
+                            return;
+                        y2k::standalone::launchViaSteamClientUri();
+                        requestRealQuit();
+                    };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
                         handleWindowCloseRequested();
@@ -1040,7 +1092,10 @@ public:
                     //       getTopLevelComponent() 能返回到 Y2KMainWindow。
                     const bool savedAlwaysOnTop = getUserSettings()
                         .getBoolValue ("ui.alwaysOnTop", true);
-                    y2kEditor->setAlwaysOnTopActive (savedAlwaysOnTop);
+                    if (pinToDesktop_)
+                        y2kEditor->setPinToDesktopActive (true);
+                    else
+                        y2kEditor->setAlwaysOnTopActive (savedAlwaysOnTop);
 
                     // 4.4) 恢复 FPS 限制档位（默认 120）
                     const int savedFpsLimit = getUserSettings()
@@ -1146,11 +1201,41 @@ public:
             y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
                                                     true, PinkXP::getTransparentOpacity());
        #endif
-        mainWindow->setVisible(true);
-        if (cachedEditor != nullptr)
-            cachedEditor->enforceAlwaysFloatingAboveMain();
+        const bool startHiddenInTray = launchedViaAutostart_
+                                    && (autostartLaunchMode_ == y2k::standalone::AutostartLaunchMode::tray);
+        if (startHiddenInTray)
+        {
+            const auto bootBounds = mainWindow->getBounds();
+            if (bootBounds.getWidth() >= 64 && bootBounds.getHeight() >= 32)
+            {
+                preTrayMainWindowBounds_ = bootBounds;
+                preTrayBoundsValid_      = true;
+            }
+            hiddenInTray_ = true;
+            if (cachedEditor != nullptr)
+            {
+                const bool hasFloating    = cachedEditor->hasFloatingWindows();
+                const bool winampActive   = isWinampModuleLoaded();
+                const bool recorderTaking = isAudioRecorderTaking();
+                const bool fullStandby    = ! hasFloating && ! winampActive;
+                cachedEditor->setMainWindowTrayState (true, fullStandby);
+                if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, winampActive, recorderTaking))
+                    suspendAudioCaptureForTray();
+            }
+            Y2K_DIAGC ("BOOT", "Autostart tray mode -> started silently in system tray");
+        }
+        else
+        {
+            mainWindow->setVisible (true);
+            if (cachedEditor != nullptr)
+            {
+                if (pinToDesktop_)
+                    cachedEditor->reassertPinToDesktopAfterPeerChange();
+                cachedEditor->enforceAlwaysFloatingAboveMain();
+            }
+            Y2K_DIAGC ("BOOT", "mainWindow visible (首帧 GL 渲染即将开始)");
+        }
         initialised_ = true;
-        Y2K_DIAGC ("BOOT", "mainWindow visible (首帧 GL 渲染即将开始)");
 
         // 6.2) Standalone 常驻系统托盘图标（窗口与 Editor 初始化完毕后创建，bootAborted 已提前返回）
         if (! bootAborted)
@@ -1165,8 +1250,9 @@ public:
             // macOS：拦截 Dock 图标 / Spotlight / Finder 点击事件（applicationShouldHandleReopen），
             // 确保主窗口藏入菜单栏托盘后点击 Dock 图标可立即恢复并置前。
             {
-                // 跟踪原生全屏进入/退出动画：退出动画期间 orderOut / miniaturize 会被 AppKit 忽略
+                // 跟踪原生全屏进入/退出动画与系统息屏/会话离席通知
                 y2k::maclifecycle::installFullScreenTransitionTracker();
+                y2k::maclifecycle::installPowerSleepObservers();
 
                 auto alive = aliveFlag_;
                 y2k::maclifecycle::installDockReopenHandler ([this, alive]()
@@ -1389,7 +1475,10 @@ public:
         pendingHideAfterFullScreenExit_ = false;
         pendingHideKeptAliveForWinamp_  = false;
         y2k::maclifecycle::uninstallDockReopenHandler();
+        y2k::maclifecycle::uninstallPowerSleepObservers();
        #endif
+
+        steamHandoffTimer_.stopTimer();
 
         // 最先注销全局热键、关闭穿底提示窗与关闭确认框、销毁托盘图标，确保退出零残留
         pendingClosePromptAfterFloatingExit_ = false;
@@ -1581,12 +1670,77 @@ private:
     //   · 官方要求 RunCallbacks 至少 1Hz；200ms 留足余量。
     //   · 每 5 拍（~1Hz）顺带无锁消费一次音频线程 3s 非静音活跃标志，避免跨零点前 1 秒的信号漏到次日。
     // ----------------------------------------------------
+    void handleSteamAutostartHandoffTick()
+    {
+        if (shuttingDown_)
+        {
+            steamHandoffTimer_.stopTimer();
+            return;
+        }
+
+        ++steamHandoffElapsedSec_;
+        if (y2k::standalone::isSteamClientRunningNow() || steamHandoffElapsedSec_ >= 15)
+        {
+            steamHandoffTimer_.stopTimer();
+            y2k::standalone::launchViaSteamClientUri();
+            setApplicationReturnValue (0);
+            quit();
+        }
+    }
+
+    float readLatestInputRmsDbLockFree() const noexcept
+    {
+        if (pluginHolder == nullptr || pluginHolder->processor == nullptr)
+            return -144.0f;
+        if (auto* proc = dynamic_cast<Y2KmeterAudioProcessor*> (pluginHolder->processor.get()))
+            return proc->getAnalyserHub().getLatestInputRmsDb();
+        return -144.0f;
+    }
+
+    void handlePowerThrottleTick()
+    {
+        if (shuttingDown_ || bootAborted || ! initialised_ || hiddenInTray_ || cachedEditor == nullptr)
+            return;
+
+        y2k::standalone::PowerThrottleInput in;
+        in.autoPowerSaveEnabled   = autoPowerSave_;
+        in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
+        in.nowSeconds             = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
+        in.userRequestedFps       = cachedEditor->GetUserRequestedFpsLimit();
+        in.ecoFps                 = y2k::standalone::kPowerDefaultEcoFps;
+
+        if (autoPowerSave_)
+        {
+            const auto probe = y2k::standalone::probeOsPowerOcclusion (
+                mainWindow != nullptr ? mainWindow->getWindowHandle() : nullptr);
+            in.fullscreenOccluded   = probe.fullscreenOccluded;
+            in.screenLockedOrAsleep = probe.screenLockedOrAsleep;
+        }
+
+        const auto dec = powerThrottleController_.evaluate (in);
+        if (dec.changed)
+        {
+            cachedEditor->setPowerThrottleMode (dec.mode, in.ecoFps);
+            refreshTrayTooltip();
+        }
+    }
+
     void timerCallback() override
     {
         y2k::steam::tick();
+
+        // 非正常态（frozen / silenceEco）以 5Hz 轮询，保证退出全屏游戏或触碰交互后 <= 200ms 瞬时唤醒
+        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal);
+        if (fastPowerPoll)
+            handlePowerThrottleTick();
+
         if (++audioActivityPollSubTick_ >= 5)
         {
             audioActivityPollSubTick_ = 0;
+            if (! fastPowerPoll)
+                handlePowerThrottleTick();
+
             if (! shuttingDown_ && ! bootAborted && pollSustainedAudioActivityFromHub())
                 dailyActivityScheduler_.recordSustainedAudioActivity (juce::Time::currentTimeMillis());
 
@@ -2043,6 +2197,8 @@ private:
             "settings.schemaVersion",
             "ui.chromeVisible",
             "ui.alwaysOnTop",
+            "ui.pinToDesktop",
+            "ui.autoPowerSave",
             "ui.minimizeToTray",
             kCloseToTrayKey,
             "ui.closePromptMuted",
@@ -2050,6 +2206,8 @@ private:
             "ui.winampTrayHintShown",
             "ui.firstRunCompleted",
             "ui.autostartEnabled",
+            y2k::standalone::kKeyAutostartLaunchMode,
+            y2k::standalone::kKeySteamAutostartMode,
             "ui.fpsLimit",
             "ui.fftSize",
             "ui.toyLevel",
@@ -2255,7 +2413,10 @@ private:
             aliveFlag_->store (false, std::memory_order_release);
        #if JUCE_MAC
         y2k::maclifecycle::uninstallDockReopenHandler();
+        y2k::maclifecycle::uninstallPowerSleepObservers();
        #endif
+
+        steamHandoffTimer_.stopTimer();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
         trayController_.reset();
@@ -2332,16 +2493,22 @@ private:
                                           ? alwaysOnTopBeforeClickThrough_
                                           : cachedEditor->isAlwaysOnTopActive();
             s.setValue ("ui.alwaysOnTop",    persistOnTop);
+            s.setValue ("ui.pinToDesktop",   cachedEditor->isPinToDesktopActive());
         }
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
-        s.setValue ("ui.minimizeToTray",        minimizeToTray_);
-        s.setValue (kCloseToTrayKey,            closeToTray_);
-        s.setValue ("ui.closePromptMuted",      closePromptMuted_);
-        s.setValue ("ui.trayHintShown",         trayHintShown_);
-        s.setValue ("ui.winampTrayHintShown",   winampTrayHintShown_);
-        s.setValue ("ui.firstRunCompleted",     firstRunCompleted_);
-        s.setValue ("ui.autostartEnabled",      autostartEnabled_);
+        s.setValue ("ui.autoPowerSave",          autoPowerSave_);
+        s.setValue ("ui.minimizeToTray",         minimizeToTray_);
+        s.setValue (kCloseToTrayKey,             closeToTray_);
+        s.setValue ("ui.closePromptMuted",       closePromptMuted_);
+        s.setValue ("ui.trayHintShown",          trayHintShown_);
+        s.setValue ("ui.winampTrayHintShown",    winampTrayHintShown_);
+        s.setValue ("ui.firstRunCompleted",      firstRunCompleted_);
+        s.setValue ("ui.autostartEnabled",       autostartEnabled_);
+        s.setValue (y2k::standalone::kKeyAutostartLaunchMode,
+                    y2k::standalone::autostartLaunchModeToString (autostartLaunchMode_));
+        s.setValue (y2k::standalone::kKeySteamAutostartMode,
+                    y2k::standalone::steamAutostartModeToString (steamAutostartMode_));
         s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
         s.setValue ("ui.clickThroughHintDue",   clickThroughHintDue_);
         lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
@@ -3364,7 +3531,9 @@ private:
         // 若主窗口隐藏在托盘或最小化到任务栏，托盘顶项展示 "Show Main Window"，单击/双击直接还原置前
         trayCb.isMainWindowHidden        = [this]() { return isMainWindowHiddenOrMinimised(); };
         trayCb.isAlwaysOnTop             = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
+        trayCb.isPinToDesktop            = [this]() { return cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_; };
         trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
+        trayCb.isAutoPowerSaveEnabled    = [this]() { return autoPowerSave_; };
         trayCb.getCloseButtonAction      = [this]()
         {
             if (! closePromptMuted_)
@@ -3384,6 +3553,7 @@ private:
             trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
         trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
         trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
+        trayCb.onTogglePinToDesktop      = [this]() { recordDailyUserInteraction(); togglePinToDesktopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };
         trayCb.onOpacityChanged          = [this] (float v)
         {
@@ -3406,9 +3576,27 @@ private:
         trayCb.onToggleMinimizeToTray    = [this]() { recordDailyUserInteraction(); toggleMinimizeToTrayPreference(); };
         if (y2k::standalone::isAutostartPlatformSupported())
         {
-            trayCb.isAutostartEnabled    = [this]() { return autostartEnabled_; };
-            trayCb.onToggleAutostart     = [this]() { recordDailyUserInteraction(); toggleAutostartPreference(); };
+            trayCb.isAutostartEnabled          = [this]() { return autostartEnabled_; };
+            trayCb.onToggleAutostart           = [this]() { recordDailyUserInteraction(); toggleAutostartPreference(); };
+            trayCb.getAutostartLaunchMode      = [this]() { return autostartLaunchMode_; };
+            trayCb.onSelectAutostartLaunchMode = [this] (y2k::standalone::AutostartLaunchMode mode)
+            {
+                recordDailyUserInteraction();
+                setAutostartLaunchModePreference (mode);
+            };
+            trayCb.isSteamBuild                = []() { return y2k::steam::backendLinked(); };
+            trayCb.getSteamAutostartMode       = [this]() { return steamAutostartMode_; };
+            trayCb.onSelectSteamAutostartMode  = [this] (y2k::standalone::SteamAutostartMode mode)
+            {
+                recordDailyUserInteraction();
+                setSteamAutostartModePreference (mode);
+            };
         }
+        trayCb.onToggleAutoPowerSave = [this]()
+        {
+            recordDailyUserInteraction();
+            toggleAutoPowerSavePreference();
+        };
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {
             recordDailyUserInteraction();
@@ -3422,9 +3610,12 @@ private:
     {
         if (trayController_ == nullptr || shuttingDown_)
             return;
+        const bool pinnedNow = cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_;
         trayController_->updateStatusTooltip (PinkXP::isClickThroughBackdrop(),
                                               isMainWindowHiddenOrMinimised(),
-                                              isWinampModuleLoaded());
+                                              isWinampModuleLoaded(),
+                                              pinnedNow,
+                                              powerThrottleController_.currentMode());
     }
 
     void bringMainWindowToForeground()
@@ -4132,15 +4323,20 @@ private:
        #endif
 
         // 4) 恢复 Editor 定时器、FrameDispatcher、Stick AppBar、嵌入态 GL 快照与 Milkdrop 预设
+        powerThrottleController_.reset();
+        const bool pinnedToDesktop = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
         if (cachedEditor != nullptr)
         {
             cachedEditor->setMainWindowTrayState (false, false);
-            // 重推 Always-on-Top（内部 false→true 绕开 JUCE 早退）
-            cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+            if (pinnedToDesktop)
+                cachedEditor->reassertPinToDesktopAfterPeerChange();
+            else
+                cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
         }
 
-        // 5) 置前并获取前台焦点
-        bringMainWindowToForeground();
+        // 5) 非底层贴墙态置前并获取前台焦点；贴墙态保持桌面底层不抢焦
+        if (! pinnedToDesktop)
+            bringMainWindowToForeground();
         refreshTrayTooltip();
 
        #if JUCE_MAC
@@ -4296,6 +4492,18 @@ private:
         cachedEditor->setAlwaysOnTopActive (! cachedEditor->isAlwaysOnTopActive());
     }
 
+    void togglePinToDesktopFromTray()
+    {
+        if (shuttingDown_ || cachedEditor == nullptr)
+            return;
+
+        autoPinnedForClickThrough_ = false;
+        if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+            restoreMainWindowFromTray();
+
+        cachedEditor->setPinToDesktopActive (! cachedEditor->isPinToDesktopActive());
+    }
+
     void selectBackdropModeFromTray (PinkXP::BackdropMode mode)
     {
         if (shuttingDown_)
@@ -4359,11 +4567,12 @@ private:
             const bool suppressDialog = suppressNextClickThroughDialog_;
             suppressNextClickThroughDialog_ = false;
 
-            // 1) 进入透明穿底模式自动开启窗口置顶（防止点击下方程序后立刻被盖住）
+            // 1) 进入透明穿底模式自动开启窗口置顶（防止点击下方程序后立刻被盖住）；
+            //    若当前已处于「桌面底层贴墙」模式，两者严格正交，绝不强制切回置顶！
             if (cachedEditor != nullptr)
             {
                 alwaysOnTopBeforeClickThrough_ = cachedEditor->isAlwaysOnTopActive();
-                if (! alwaysOnTopBeforeClickThrough_)
+                if (! alwaysOnTopBeforeClickThrough_ && ! cachedEditor->isPinToDesktopActive())
                 {
                     autoPinnedForClickThrough_ = true;
                     cachedEditor->setAlwaysOnTopActive (true);
@@ -4418,7 +4627,7 @@ private:
             if (autoPinnedForClickThrough_)
             {
                 autoPinnedForClickThrough_ = false;
-                if (cachedEditor != nullptr)
+                if (cachedEditor != nullptr && ! cachedEditor->isPinToDesktopActive())
                     cachedEditor->setAlwaysOnTopActive (alwaysOnTopBeforeClickThrough_);
             }
         }
@@ -4482,7 +4691,10 @@ private:
         if (shuttingDown_ || ! y2k::standalone::isAutostartPlatformSupported())
             return;
 
-        if (y2k::standalone::setLaunchAtLoginEnabled (enabled))
+        const auto effectiveSteamMode = y2k::steam::backendLinked()
+                                            ? steamAutostartMode_
+                                            : y2k::standalone::SteamAutostartMode::resident;
+        if (y2k::standalone::setLaunchAtLoginEnabled (enabled, effectiveSteamMode))
             autostartEnabled_ = enabled;
         else
             autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
@@ -4490,6 +4702,55 @@ private:
         auto& s = getUserSettings();
         s.setValue ("ui.autostartEnabled", autostartEnabled_);
         s.saveIfNeeded();
+    }
+
+    void setAutostartLaunchModePreference (y2k::standalone::AutostartLaunchMode mode)
+    {
+        if (shuttingDown_)
+            return;
+        autostartLaunchMode_ = mode;
+        auto& s = getUserSettings();
+        s.setValue (y2k::standalone::kKeyAutostartLaunchMode,
+                    y2k::standalone::autostartLaunchModeToString (autostartLaunchMode_));
+        s.saveIfNeeded();
+    }
+
+    void setSteamAutostartModePreference (y2k::standalone::SteamAutostartMode mode)
+    {
+        if (shuttingDown_)
+            return;
+        steamAutostartMode_ = mode;
+        auto& s = getUserSettings();
+        s.setValue (y2k::standalone::kKeySteamAutostartMode,
+                    y2k::standalone::steamAutostartModeToString (steamAutostartMode_));
+        s.saveIfNeeded();
+
+        // 若已启用开机自启，立即刷新 OS 注册表/LaunchAgent 参数（--autostart <-> --autostart-steam）
+        if (autostartEnabled_ && y2k::standalone::isAutostartPlatformSupported())
+        {
+            const auto effectiveMode = y2k::steam::backendLinked()
+                                           ? steamAutostartMode_
+                                           : y2k::standalone::SteamAutostartMode::resident;
+            y2k::standalone::setLaunchAtLoginEnabled (true, effectiveMode);
+        }
+    }
+
+    void toggleAutoPowerSavePreference()
+    {
+        if (shuttingDown_)
+            return;
+        autoPowerSave_ = ! autoPowerSave_;
+        auto& s = getUserSettings();
+        s.setValue ("ui.autoPowerSave", autoPowerSave_);
+        s.saveIfNeeded();
+
+        if (! autoPowerSave_)
+        {
+            powerThrottleController_.reset();
+            if (cachedEditor != nullptr)
+                cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal);
+            refreshTrayTooltip();
+        }
     }
 
     void toggleAutostartPreference()
@@ -4882,6 +5143,8 @@ private:
         mainWindow->repaint();
         if (cachedEditor != nullptr)
         {
+            if (cachedEditor->isPinToDesktopActive())
+                cachedEditor->reassertPinToDesktopAfterPeerChange();
             cachedEditor->repaint();
             cachedEditor->RequestGlFrame();
         }
@@ -4928,6 +5191,7 @@ private:
         juce::ignoreUnused (guard);
 
         const auto savedBounds = mainWindow->getBounds();
+        const bool savedPinToDesktop = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
         const bool savedOnTop  = (cachedEditor != nullptr)
                                      ? cachedEditor->isAlwaysOnTopActive()
                                      : mainWindow->isAlwaysOnTop();
@@ -4949,9 +5213,16 @@ private:
                 mainWindow->setBounds (savedBounds);
                 mainWindow->setVisible (true);
                 if (cachedEditor != nullptr)
-                    cachedEditor->setAlwaysOnTopActive (savedOnTop);
+                {
+                    if (savedPinToDesktop)
+                        cachedEditor->reassertPinToDesktopAfterPeerChange();
+                    else
+                        cachedEditor->setAlwaysOnTopActive (savedOnTop);
+                }
                 else
+                {
                     mainWindow->setAlwaysOnTop (savedOnTop);
+                }
             }
         }
         else
@@ -4968,9 +5239,16 @@ private:
                 mainWindow->setBounds (savedBounds);
                 mainWindow->setVisible (true);
                 if (cachedEditor != nullptr)
-                    cachedEditor->setAlwaysOnTopActive (savedOnTop);
+                {
+                    if (savedPinToDesktop)
+                        cachedEditor->reassertPinToDesktopAfterPeerChange();
+                    else
+                        cachedEditor->setAlwaysOnTopActive (savedOnTop);
+                }
                 else
+                {
                     mainWindow->setAlwaysOnTop (savedOnTop);
+                }
             }
 
             if (cachedEditor != nullptr)
@@ -5118,8 +5396,25 @@ private:
     bool                                            trayHintShown_       = false;
     bool                                            winampTrayHintShown_ = false;
     bool                                            firstRunCompleted_   = false;
-    bool                                            autostartEnabled_    = false;
-    bool                                            launchedViaAutostart_ = false;
+    bool                                            autostartEnabled_         = false;
+    bool                                            launchedViaAutostart_     = false;
+    bool                                            launchedViaAutostartSteam_ = false;
+    y2k::standalone::AutostartLaunchMode            autostartLaunchMode_      = y2k::standalone::AutostartLaunchMode::desktop;
+    y2k::standalone::SteamAutostartMode             steamAutostartMode_       = y2k::standalone::SteamAutostartMode::resident;
+    bool                                            pinToDesktop_             = false;
+    bool                                            autoPowerSave_            = true;
+    y2k::standalone::PowerThrottleController        powerThrottleController_;
+
+    class SteamHandoffTimer final : public juce::Timer
+    {
+    public:
+        explicit SteamHandoffTimer (Y2KStandaloneApp& owner) : owner_ (owner) {}
+        void timerCallback() override { owner_.handleSteamAutostartHandoffTick(); }
+    private:
+        Y2KStandaloneApp& owner_;
+    };
+    SteamHandoffTimer                               steamHandoffTimer_ { *this };
+    int                                             steamHandoffElapsedSec_   = 0;
     bool                                            steamReviewPromptShown_ = false;
     int                                             steamDistinctActiveDays_ = 0;
     juce::String                                    lastRecordedSteamDay_;

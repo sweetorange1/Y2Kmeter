@@ -1121,6 +1121,8 @@ public:
     void setFpsLimit (int hz);                 // 外部可调用（例如恢复上次设置），
                                                // 有效值：30 / 60 / 120 / 0（0=无上限）
     void setMeasuredFps (float fps);           // Editor 每秒更新一次显示
+    // P02 智能节能状态覆盖（例如 "ECO 15fps" / "PAUSED"；传空字符串恢复正常帧率显示）
+    void setPowerStatusOverride (const juce::String& statusText);
 
     // 用户点击 FPS 按钮切换后的回调
     std::function<void(int hz)> onFpsLimitChanged;
@@ -1570,6 +1572,7 @@ private:
     juce::TextButton fpsBtn;
     juce::Label      fpsLabel;
     int              fpsLimit = 120; // 30 / 60 / 120 / 0（0=无上限）
+    juce::String     powerStatusOverride_;
 
     // 界面语言切换按钮（FPS 区右侧、分割线之后）
     //   · 文案 = 当前语言短标签（"EN" / "中"，不参与翻译）

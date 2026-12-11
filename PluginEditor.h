@@ -26,6 +26,9 @@ namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab 
 namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
+namespace y2k::ui { class SteamResidentHandoffDialog; }
+namespace y2k::winutil { class DesktopBottomPinGuard; }
+namespace y2k::standalone { enum class PowerThrottleMode : int; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -235,6 +238,8 @@ public:
     std::function<void(bool)> onAutostartPreferenceChanged;
     std::function<void()>    onOnboardingCompletedOrSkipped;
     std::function<void(bool)> onSteamReviewBannerAction;
+    std::function<void(bool)> onPinToDesktopChanged;
+    std::function<void()>    onRelaunchViaSteamRequested;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
@@ -332,6 +337,18 @@ public:
     //      强制先 false 再 true 推一次，确保系统层级真的切到 TOPMOST）
     //   · 重绘标题栏以刷新按钮按下/抬起外观
     void setAlwaysOnTopActive (bool shouldBeOnTop);
+    bool isPinToDesktopActive() const noexcept { return pinToDesktopActive_; }
+    void setPinToDesktopActive (bool shouldPinToDesktop);
+    void reassertPinToDesktopAfterPeerChange();
+
+    // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
+    void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
+    y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
+    double getLastUiInteractionTimeSec() const noexcept;
+    void markUiInteractionNow() noexcept;
+
+    // P02 Steam 无感独立常驻模式下点击创意工坊时的友好交棒弹窗
+    void showSteamResidentHandoffDialog();
 
     // 同步/校正所有永久脱离态模块（如 Winamp）的 OS 级 Z 序，保证无论主窗口是否开启置顶按钮，
     // 永久脱离态窗口都始终盖住主窗口本体（且不抢主窗口焦点、不影响主窗口缩进托盘）。
@@ -478,6 +495,7 @@ private:
     //   样式完全复用 ModulePanel 的 × 按钮（drawRaised + pink200 hover）
     juce::Rectangle<int> getCloseButtonBounds()    const;
     juce::Rectangle<int> getPinButtonBounds()      const; // 固定（置顶）
+    juce::Rectangle<int> getDesktopWallButtonBounds() const; // P02 桌面底层贴墙
     juce::Rectangle<int> getMinimiseButtonBounds() const; // 最小化
     juce::Rectangle<int> getLockButtonBounds()     const; // 布局锁定（v1.8.3 新增）
 
@@ -659,12 +677,23 @@ private:
     bool closeButtonPressed   = false;
     bool pinButtonHovered     = false;
     bool pinButtonPressed     = false;
+    bool wallButtonHovered_   = false;
+    bool wallButtonPressed_   = false;
     bool minButtonHovered     = false;
     bool minButtonPressed     = false;
     bool lockButtonHovered    = false;   // v1.8.3
     bool lockButtonPressed    = false;
     bool alwaysOnTopActive    = true;  // 固定按钮当前状态：默认启用（置顶不被遮挡）
+    bool pinToDesktopActive_  = false; // P02 桌面底层贴墙态（与 alwaysOnTopActive 严格互斥）
     bool layoutLocked         = false; // v1.8.3：布局锁定态（抱锁后不可拖动/resize）
+
+    std::unique_ptr<y2k::winutil::DesktopBottomPinGuard> desktopBottomPinGuard_;
+    std::unique_ptr<y2k::ui::SteamResidentHandoffDialog> steamResidentHandoffDialog_;
+    y2k::standalone::PowerThrottleMode powerThrottleMode_ = static_cast<y2k::standalone::PowerThrottleMode> (0);
+    int powerEcoFps_ = 15;
+    std::atomic<double> lastUiInteractionSec_ { 0.0 };
+
+    void handleDesktopWallClicked();
 
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，供 paint 判断隐藏按钮）
     bool stickActive = false;

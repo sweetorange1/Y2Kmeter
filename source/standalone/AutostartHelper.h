@@ -2,12 +2,16 @@
 
 // ==========================================================
 // source/standalone/AutostartHelper.h
-//   Standalone 专属「开机自动启动」系统级读写封装（零 UAC，零插件污染）。
+//   Standalone 专属「开机自动启动 + Steam 双轨自启」系统级封装（零 UAC，零插件污染）。
 //
 //   平台实现：
 //     · Windows：HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
-//                值名 "Y2Kmeter"，键值 "\"<exeFullPath>\""
+//                值名 "Y2Kmeter"
+//                - 无感独立常驻（默认推荐）："\"<exeFullPath>\" --autostart"
+//                - 随 Steam 启动（可选）：   "\"<exeFullPath>\" --autostart-steam"
+//                绝不生成 .bat，绝不闪黑 CMD 窗口。
 //     · macOS  ：~/Library/LaunchAgents/cn.iisaacbeats.y2kmeter.plist
+//                ProgramArguments 附带 "--autostart" 或 "--autostart-steam"。
 //     · 其他平台：安全降级返回 false（不虚报成功）。
 //
 //   测试隔离：
@@ -17,9 +21,11 @@
 // ==========================================================
 
 #include <juce_core/juce_core.h>
+#include "MacAppLifecycle.h"
 
 #include <atomic>
 #include <cwchar>
+#include <functional>
 #include <string>
 
 #if JUCE_WINDOWS
@@ -27,34 +33,91 @@
   #define NOMINMAX
  #endif
  #include <windows.h>
+ #include <shellapi.h>
 #endif
 
 namespace y2k::standalone
 {
 
-inline constexpr const char* kAutostartFlag = "--autostart";
+enum class AutostartLaunchMode : int
+{
+    desktop = 0, // 静默贴墙显示上次布局（默认推荐）
+    tray    = 1  // 静默收进系统托盘
+};
 
-inline juce::String buildWindowsAutostartCommand (const juce::String& exePath)
+enum class SteamAutostartMode : int
+{
+    resident    = 0, // 无感独立常驻（--autostart：跳过 SteamAPI，不拉起 Steam、不霸占正在游戏）
+    steamClient = 1  // 随 Steam 启动（--autostart-steam：等待/拉起 steam://rungameid/4972120 累计时长与成就）
+};
+
+inline constexpr const char* kAutostartFlag         = "--autostart";
+inline constexpr const char* kAutostartSteamFlag    = "--autostart-steam";
+inline constexpr const char* kSteamRunGameIdUri     = "steam://rungameid/4972120";
+inline constexpr const char* kKeyAutostartLaunchMode = "ui.autostartLaunchMode";
+inline constexpr const char* kKeySteamAutostartMode  = "ui.steamAutostartMode";
+
+inline juce::String autostartLaunchModeToString (AutostartLaunchMode mode)
+{
+    return (mode == AutostartLaunchMode::tray) ? "tray" : "desktop";
+}
+
+inline AutostartLaunchMode autostartLaunchModeFromString (const juce::String& raw)
+{
+    return raw.trim().equalsIgnoreCase ("tray")
+               ? AutostartLaunchMode::tray
+               : AutostartLaunchMode::desktop;
+}
+
+inline juce::String steamAutostartModeToString (SteamAutostartMode mode)
+{
+    return (mode == SteamAutostartMode::steamClient) ? "steam_client" : "resident";
+}
+
+inline SteamAutostartMode steamAutostartModeFromString (const juce::String& raw)
+{
+    return raw.trim().equalsIgnoreCase ("steam_client")
+               ? SteamAutostartMode::steamClient
+               : SteamAutostartMode::resident;
+}
+
+inline const char* autostartArgForMode (SteamAutostartMode mode) noexcept
+{
+    return (mode == SteamAutostartMode::steamClient) ? kAutostartSteamFlag : kAutostartFlag;
+}
+
+inline juce::String buildWindowsAutostartCommand (const juce::String& exePath,
+                                                  SteamAutostartMode mode = SteamAutostartMode::resident)
 {
     const auto trimmed = exePath.trim();
     if (trimmed.isEmpty())
         return {};
-    return "\"" + trimmed + "\" " + kAutostartFlag;
+    return "\"" + trimmed + "\" " + autostartArgForMode (mode);
 }
 
-inline bool hasAutostartCommandLineFlag (const juce::String& commandLine)
+inline bool hasCommandLineFlagExact (const juce::String& commandLine, const char* targetFlag)
 {
-    if (commandLine.isEmpty())
+    if (commandLine.isEmpty() || targetFlag == nullptr || targetFlag[0] == '\0')
         return false;
 
     const auto tokens = juce::StringArray::fromTokens (commandLine, true);
     for (const auto& rawTok : tokens)
     {
         const auto tok = rawTok.unquoted().trim();
-        if (tok.equalsIgnoreCase (kAutostartFlag))
+        if (tok.equalsIgnoreCase (targetFlag))
             return true;
     }
     return false;
+}
+
+inline bool hasAutostartCommandLineFlag (const juce::String& commandLine)
+{
+    return hasCommandLineFlagExact (commandLine, kAutostartFlag);
+}
+
+inline bool hasAutostartSteamCommandLineFlag (const juce::String& commandLine)
+{
+    return hasCommandLineFlagExact (commandLine, kAutostartSteamFlag);
 }
 
 inline bool isAutostartPlatformSupported() noexcept
@@ -72,6 +135,12 @@ namespace detail
     {
         static std::atomic<bool> state { false };
         return state;
+    }
+
+    inline std::atomic<int>& dryRunSteamMode() noexcept
+    {
+        static std::atomic<int> mode { (int) SteamAutostartMode::resident };
+        return mode;
     }
 
     inline bool isAutostartDryRunMode() noexcept
@@ -99,6 +168,11 @@ namespace detail
     }
    #endif
 } // namespace detail
+
+inline SteamAutostartMode getDryRunSteamAutostartMode() noexcept
+{
+    return static_cast<SteamAutostartMode> (detail::dryRunSteamMode().load (std::memory_order_acquire));
+}
 
 inline bool isLaunchAtLoginEnabled()
 {
@@ -130,11 +204,13 @@ inline bool isLaunchAtLoginEnabled()
    #endif
 }
 
-inline bool setLaunchAtLoginEnabled (bool enable)
+inline bool setLaunchAtLoginEnabled (bool enable, SteamAutostartMode mode = SteamAutostartMode::resident)
 {
     if (detail::isAutostartDryRunMode())
     {
         detail::dryRunState().store (enable, std::memory_order_release);
+        if (enable)
+            detail::dryRunSteamMode().store ((int) mode, std::memory_order_release);
         return true;
     }
 
@@ -160,7 +236,7 @@ inline bool setLaunchAtLoginEnabled (bool enable)
                                  .getFullPathName();
         if (exePath.isNotEmpty())
         {
-            const juce::String cmd = buildWindowsAutostartCommand (exePath);
+            const juce::String cmd = buildWindowsAutostartCommand (exePath, mode);
             const auto wide = cmd.toWideCharPointer();
             const DWORD bytes = (DWORD) ((std::wcslen (wide) + 1u) * sizeof (wchar_t));
             ok = (::RegSetValueExW (hKey,
@@ -201,7 +277,7 @@ inline bool setLaunchAtLoginEnabled (bool enable)
         "    <key>ProgramArguments</key>\n"
         "    <array>\n"
         "        <string>" + detail::escapeXmlText (exePath) + "</string>\n"
-        "        <string>" + juce::String (kAutostartFlag) + "</string>\n"
+        "        <string>" + juce::String (autostartArgForMode (mode)) + "</string>\n"
         "    </array>\n"
         "    <key>RunAtLoad</key>\n"
         "    <true/>\n"
@@ -211,7 +287,66 @@ inline bool setLaunchAtLoginEnabled (bool enable)
         "</plist>\n";
     return plistFile.replaceWithText (xml, false, false, "\n");
    #else
-    juce::ignoreUnused (enable);
+    juce::ignoreUnused (enable, mode);
+    return false;
+   #endif
+}
+
+// 轻量探测 Steam 客户端是否已就绪（零快照、零阻塞）
+inline bool isSteamClientRunningNow() noexcept
+{
+   #if JUCE_WINDOWS
+    HKEY hKey = nullptr;
+    if (::RegOpenKeyExW (HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS
+        || hKey == nullptr)
+        return false;
+
+    DWORD pid = 0;
+    DWORD pidSize = sizeof (pid);
+    DWORD type = 0;
+    const bool ok = (::RegQueryValueExW (hKey, L"pid", nullptr, &type, reinterpret_cast<BYTE*> (&pid), &pidSize) == ERROR_SUCCESS)
+                 && (type == REG_DWORD)
+                 && (pid != 0);
+    ::RegCloseKey (hKey);
+    if (! ok)
+        return false;
+
+    HANDLE proc = ::OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (proc == nullptr)
+        return false;
+    DWORD exitCode = 0;
+    const bool alive = (::GetExitCodeProcess (proc, &exitCode) != FALSE) && (exitCode == STILL_ACTIVE);
+    ::CloseHandle (proc);
+    return alive;
+   #elif JUCE_MAC
+    return y2k::maclifecycle::isSteamClientRunning();
+   #else
+    return false;
+   #endif
+}
+
+// 经由 steam://rungameid/4972120 交棒 Steam 客户端拉起本应用（无 CMD 闪黑窗，支持单测注入 opener）
+inline bool launchViaSteamClientUri (const juce::String& uri = kSteamRunGameIdUri,
+                                     std::function<bool (const juce::String&)> opener = {})
+{
+    const auto trimmed = uri.trim();
+    if (! trimmed.startsWithIgnoreCase ("steam://"))
+        return false;
+
+    if (opener)
+        return opener (trimmed);
+
+    if (detail::isAutostartDryRunMode())
+        return true;
+
+   #if JUCE_WINDOWS
+    const auto wide = trimmed.toWideCharPointer();
+    const auto res = reinterpret_cast<std::intptr_t> (
+        ::ShellExecuteW (nullptr, L"open", wide, nullptr, nullptr, SW_SHOWNORMAL));
+    return res > 32;
+   #elif JUCE_MAC
+    return y2k::maclifecycle::openExternalUri (trimmed.toRawUTF8());
+   #else
     return false;
    #endif
 }

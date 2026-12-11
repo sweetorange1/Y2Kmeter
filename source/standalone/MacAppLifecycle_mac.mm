@@ -12,6 +12,7 @@
 #import <Carbon/Carbon.h>
 #import <objc/runtime.h>
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <unordered_map>
@@ -38,6 +39,17 @@ namespace
     std::function<void()> gHotKeyCallback;
     EventHandlerRef       gHotKeyHandlerRef = nullptr;
     EventHotKeyRef        gHotKeyRef        = nullptr;
+
+    // P02：macOS 桌面底层贴墙原属性快照 + 屏幕休眠/锁屏状态观察者
+    struct SavedDesktopPinProps
+    {
+        NSWindowLevel              level = NSNormalWindowLevel;
+        NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorDefault;
+    };
+    std::unordered_map<const void*, SavedDesktopPinProps> gSavedPinProps;
+    std::atomic<bool> gMacScreenAsleepOrResigned { false };
+    bool              gPowerObserversInstalled = false;
+    NSMutableArray*   gPowerObserverTokens     = nil;
 
     OSStatus y2kCarbonHotKeyHandler (EventHandlerCallRef, EventRef event, void*)
     {
@@ -393,6 +405,122 @@ void unregisterGlobalClickThroughHotkey()
     }
     std::lock_guard<std::mutex> lock (gHotKeyMutex);
     gHotKeyCallback = {};
+}
+
+void setWindowPinnedToDesktop (void* nativeViewHandle, bool pinned)
+{
+    @autoreleasepool
+    {
+        NSWindow* window = resolveNSWindow (nativeViewHandle);
+        if (window == nil)
+            return;
+
+        const void* key = windowKey (window);
+        if (pinned)
+        {
+            if (gSavedPinProps.find (key) == gSavedPinProps.end())
+                gSavedPinProps[key] = SavedDesktopPinProps { [window level], [window collectionBehavior] };
+
+            [window setLevel: (NSWindowLevel) (kCGDesktopWindowLevel + 1)];
+            [window setCollectionBehavior: NSWindowCollectionBehaviorCanJoinAllSpaces
+                                         | NSWindowCollectionBehaviorStationary
+                                         | NSWindowCollectionBehaviorIgnoresCycle];
+        }
+        else
+        {
+            auto it = gSavedPinProps.find (key);
+            if (it != gSavedPinProps.end())
+            {
+                [window setLevel: it->second.level];
+                [window setCollectionBehavior: it->second.behavior];
+                gSavedPinProps.erase (it);
+            }
+            else
+            {
+                [window setLevel: NSNormalWindowLevel];
+                [window setCollectionBehavior: NSWindowCollectionBehaviorDefault];
+            }
+        }
+    }
+}
+
+bool openExternalUri (const char* utf8Uri)
+{
+    if (utf8Uri == nullptr || utf8Uri[0] == '\0')
+        return false;
+
+    @autoreleasepool
+    {
+        NSString* s = [NSString stringWithUTF8String: utf8Uri];
+        if (s == nil)
+            return false;
+        NSURL* url = [NSURL URLWithString: s];
+        if (url == nil)
+            return false;
+        return [[NSWorkspace sharedWorkspace] openURL: url] == YES;
+    }
+}
+
+bool isSteamClientRunning()
+{
+    @autoreleasepool
+    {
+        NSArray<NSRunningApplication*>* apps =
+            [NSRunningApplication runningApplicationsWithBundleIdentifier: @"com.valvesoftware.steam"];
+        return apps != nil && [apps count] > 0;
+    }
+}
+
+void installPowerSleepObservers()
+{
+    if (gPowerObserversInstalled)
+        return;
+
+    @autoreleasepool
+    {
+        gPowerObserverTokens = [[NSMutableArray alloc] init];
+        NSNotificationCenter* nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+        auto addObs = [&] (NSNotificationName name, bool asleep)
+        {
+            id tok = [nc addObserverForName: name
+                                     object: nil
+                                      queue: nil
+                                 usingBlock: ^(NSNotification*)
+                                 {
+                                     gMacScreenAsleepOrResigned.store (asleep, std::memory_order_release);
+                                 }];
+            if (tok != nil)
+                [gPowerObserverTokens addObject: tok];
+        };
+        addObs (NSWorkspaceScreensDidSleepNotification,       true);
+        addObs (NSWorkspaceScreensDidWakeNotification,        false);
+        addObs (NSWorkspaceSessionDidResignActiveNotification, true);
+        addObs (NSWorkspaceSessionDidBecomeActiveNotification, false);
+        gPowerObserversInstalled = true;
+    }
+}
+
+void uninstallPowerSleepObservers()
+{
+    if (! gPowerObserversInstalled)
+        return;
+
+    @autoreleasepool
+    {
+        NSNotificationCenter* nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+        for (id tok in gPowerObserverTokens)
+            [nc removeObserver: tok];
+        [gPowerObserverTokens removeAllObjects];
+        gPowerObserversInstalled = false;
+        gMacScreenAsleepOrResigned.store (false, std::memory_order_release);
+    }
+}
+
+bool isMacScreenLockedOrCaptured()
+{
+    if (gMacScreenAsleepOrResigned.load (std::memory_order_acquire))
+        return true;
+    return CGDisplayIsCaptured (CGMainDisplayID()) != 0;
 }
 
 } // namespace y2k::maclifecycle

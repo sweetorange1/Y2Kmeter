@@ -5620,8 +5620,26 @@ void ModuleWorkspace::cycleFftSize()
     setFftSize (next);
 }
 
+void ModuleWorkspace::setPowerStatusOverride (const juce::String& statusText)
+{
+    if (powerStatusOverride_ == statusText)
+        return;
+    powerStatusOverride_ = statusText;
+    if (powerStatusOverride_.isNotEmpty())
+        fpsLabel.setText (powerStatusOverride_, juce::dontSendNotification);
+    else
+        fpsLabel.setText ("-- fps", juce::dontSendNotification);
+}
+
 void ModuleWorkspace::setMeasuredFps (float fps)
 {
+    if (powerStatusOverride_.isNotEmpty())
+    {
+        if (fpsLabel.getText() != powerStatusOverride_)
+            fpsLabel.setText (powerStatusOverride_, juce::dontSendNotification);
+        return;
+    }
+
     // 显示保留 1 位小数，如 "29.8 fps"；未启动时 fps<=0 显示占位 "-- fps"
     //
     // 性能优化（阶段1）：

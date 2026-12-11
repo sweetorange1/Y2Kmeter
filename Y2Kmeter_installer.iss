@@ -536,3 +536,15 @@ begin
     end;
   end;
 end;
+
+// 卸载清理：移除开机自动启动注册表项（HKCU\...\Run\Y2Kmeter），零残留
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RegDeleteValue(
+      HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run',
+      'Y2Kmeter');
+  end;
+end;

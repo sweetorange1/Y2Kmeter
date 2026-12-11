@@ -733,6 +733,13 @@ set(Y2KM_PLUGIN_SOURCES
   # Steam 老用户温和邀评非模态底条（运行期经 y2k::steam 隔离，非 Steam / VST3 零符号）
   source/ui/SteamReviewBanner.h
   source/ui/SteamReviewBanner.cpp
+  # P02 桌面常驻三件套 + Steam 双轨自启（零插件污染、零 Steam 头泄漏）
+  source/ui/DesktopBottomPin.h
+  source/ui/SteamResidentHandoffDialog.h
+  source/ui/SteamResidentHandoffDialog.cpp
+  source/standalone/AutostartHelper.h
+  source/standalone/PowerThrottleController.h
+  source/standalone/PowerThrottleController.cpp
   # 进程级 UI 偏好（悬停提示开关 / 界面语言），独立于布局与预设
   source/ui/UiPrefs.h
   source/ui/UiPrefs.cpp
@@ -1882,6 +1889,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_telemetry_p01_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_telemetry_p01_test COMMAND Y2Kmeter_telemetry_p01_test)
+
+# P02 桌面常驻三件套 + Steam 双轨自启自动化单测（智能节能状态机 / Z序互斥 / 双轨自启 / 交棒弹窗与离屏截图）
+add_executable(Y2Kmeter_desktop_resident_p02_test tests/desktop_resident_p02_test.cpp)
+target_compile_features(Y2Kmeter_desktop_resident_p02_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_desktop_resident_p02_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_desktop_resident_p02_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_desktop_resident_p02_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_desktop_resident_p02_test COMMAND Y2Kmeter_desktop_resident_p02_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
