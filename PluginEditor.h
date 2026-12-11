@@ -25,6 +25,7 @@ namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态
 namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
 namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
 namespace y2k::review { class SteamReviewBanner; }
+namespace y2k::network { class PluginTelemetrySession; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -1397,6 +1398,10 @@ public:
 
 private:
     void requestWorkshopWorkspacePreview (std::function<void (juce::Image)> onCaptured);
+
+    // P01：仅插件模式（VST3/AU）在打开 Editor 时按 UTC 日最多触发 1 次的安全遥测会话，
+    //   在 ~Y2KmeterAudioProcessorEditor() 中立即取消并安全 join，杜绝 FreeLibrary 死锁。
+    std::unique_ptr<y2k::network::PluginTelemetrySession> pluginTelemetrySession_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Y2KmeterAudioProcessorEditor)
 };

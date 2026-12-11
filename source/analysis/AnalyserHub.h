@@ -701,6 +701,20 @@ public:
     PerfCounters getPerfCounters() const noexcept;
     void         resetPerfCounters() noexcept;
 
+    // ---- 音频线程活跃电平快照（P01 遥测防假活跃：纯原子无锁、零堆分配）----
+    //   · getLatestInputRmsDb()：最近一个音频块的双声道 RMS（dBFS，静音 = -144.0f）
+    //   · consumeSustainedAudioActivity()：当连续 >=3 秒出现 >-60 dBFS 有效音频时置位，
+    //     由 UI 线程低频消费并清零，用于确认后台常驻进程是否真实处理过音频。
+    float getLatestInputRmsDb() const noexcept
+    {
+        return latestInputRmsDb_.load (std::memory_order_relaxed);
+    }
+
+    bool consumeSustainedAudioActivity() noexcept
+    {
+        return sustainedAudioActivityLatched_.exchange (false, std::memory_order_acq_rel);
+    }
+
     // ---- 参数查询 ----
     double getSampleRate() const noexcept { return cachedSampleRate.load (std::memory_order_relaxed); }
 
@@ -829,6 +843,11 @@ private:
     //   prepare() 在音频线程准备阶段写入，getSampleRate()/频谱混合在 UI 线程读取，
     //   用 std::atomic<double> 消除跨线程数据竞争（无锁，读写均 relaxed 即可）。
     std::atomic<double> cachedSampleRate { 44100.0 };
+
+    // ---- P01 音频真实活跃监测（仅原子标量与音频线程私有计数器，100% 零堆分配零锁）----
+    std::atomic<float>  latestInputRmsDb_              { -144.0f };
+    std::atomic<bool>   sustainedAudioActivityLatched_ { false };
+    double              continuousNonSilentSec_        = 0.0;
 
     // ---- Phase E 性能计数（音频线程写，UI 线程读；用 atomic 保证无锁）----
     std::atomic<juce::int64> perfPushCount  { 0 };

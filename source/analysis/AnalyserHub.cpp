@@ -603,6 +603,11 @@ void AnalyserHub::prepare(double sampleRate, int samplesPerBlock)
     // 节拍 / 调性分析：采样率变化时重建 FFT 尺寸与频带映射，
     //   并清空环形缓冲（旧采样率的数据不能和新采样率混在一起）。
     musicEngine.prepare (sampleRate, samplesPerBlock);
+
+    // P01 音频活跃监测状态复位（避免采样率切换残留旧计数）
+    continuousNonSilentSec_ = 0.0;
+    latestInputRmsDb_.store (-144.0f, std::memory_order_relaxed);
+    sustainedAudioActivityLatched_.store (false, std::memory_order_relaxed);
 }
 
 // ==========================================================
@@ -615,6 +620,53 @@ void AnalyserHub::pushStereo(const float* left, const float* right, int numSampl
 
     // 诊断：音频链路心跳（开关开启时一次原子写；关闭时一次原子读）
     y2k::diag::heartbeat (y2k::diag::Channel::Audio);
+
+    // P01 真实音频活跃监测：独立于模块 refCount，纯浮点累加 + 原子发布，零锁零堆分配。
+    //   · 门限：>-60 dBFS（均方 > 1e-6）连续持续 >=3.0 秒才置位 sustainedAudioActivityLatched_。
+    //   · 严格 std::isfinite 守卫，单个 NaN/Inf 样本不会毒化 RMS 或计时器。
+    {
+        double sumSq = 0.0;
+        int validCount = 0;
+        const bool stereoDistinct = (numChannels >= 2 && right != left);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float l = left[i];
+            if (std::isfinite (l))
+            {
+                sumSq += static_cast<double> (l) * static_cast<double> (l);
+                ++validCount;
+            }
+            if (stereoDistinct)
+            {
+                const float r = right[i];
+                if (std::isfinite (r))
+                {
+                    sumSq += static_cast<double> (r) * static_cast<double> (r);
+                    ++validCount;
+                }
+            }
+        }
+
+        const double meanSq = (validCount > 0) ? (sumSq / static_cast<double> (validCount)) : 0.0;
+        constexpr double kMinus60DbfsMeanSq = 1.0e-6; // 10^(-60/10)
+        const float rmsDb = (meanSq > 1.0e-15)
+                                ? static_cast<float> (10.0 * std::log10 (meanSq))
+                                : -144.0f;
+        latestInputRmsDb_.store (rmsDb, std::memory_order_relaxed);
+
+        const double sr = cachedSampleRate.load (std::memory_order_relaxed);
+        const double blockSec = (sr > 1.0) ? (static_cast<double> (numSamples) / sr) : 0.0;
+        if (meanSq > kMinus60DbfsMeanSq && blockSec > 0.0)
+        {
+            continuousNonSilentSec_ += blockSec;
+            if (continuousNonSilentSec_ >= 3.0)
+                sustainedAudioActivityLatched_.store (true, std::memory_order_release);
+        }
+        else
+        {
+            continuousNonSilentSec_ = 0.0;
+        }
+    }
 
 #if Y2K_ENABLE_PERF_COUNTERS
     y2k::perf::PerformanceCounterSystem::instance().markCurrentThreadRole(y2k::perf::ThreadRole::audio, "Audio-AnalyserHub");

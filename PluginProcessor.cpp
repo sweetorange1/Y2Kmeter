@@ -3,8 +3,6 @@
 #include "PluginEditor.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/perf/PerformanceCounterSystem.h"
-#include "source/network/TelemetryClient.h"
-#include "source/network/UpdateChecker.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/palette/ThemeLibrary.h"
 
@@ -42,71 +40,10 @@ Y2KmeterAudioProcessor::Y2KmeterAudioProcessor()
 {
     gLiveProcessorInstances.fetch_add (1, std::memory_order_acq_rel);
     analyserHub->setStandalonePreviewMode (wrapperType == wrapperType_Standalone);
-    // ================================================================
-    // VST3 遥测 + 更新检查（进程级去重，避免 DAW 扫描期重复触发）
-    //
-    // 策略：
-    //   · 使用 static atomic 确保同一进程内最多触发一次；
-    //   · 延迟 5 秒执行（DAW 扫描通常在 3 秒内完成加载+销毁）；
-    //   · 授权状态由安装包写入注册表，LoadFromRegistry() 读取；
-    //     默认未授权（不发送数据），VST3 无独立安装程序，
-    //     直接复用同一注册表键值；
-    //   · client_id 持久化到 %APPDATA%/Y2Kmeter.telemetry 文件，
-    //     作为 PropertiesFile 单 key 存根，与 Standalone 共享同一 UUID。
-    //   · sTelemetryProps 为 static 确保其生命周期覆盖所有异步回调
-    //     （callback / ShowUpdateDialog 中的 settings 指针不会悬空）。
-    // ================================================================
-    static std::atomic<bool> telemetryOnceFlag{false};
-    // 仅插件宿主形态（VST3/AU 等）触发本 5s 定时器；Standalone 由 Y2KStandaloneApp::initialise()
-    // 自行在 3s 后统一执行一次遥测与更新检查，避免重复打开 Y2Kmeter.telemetry 磁盘文件与重复上报。
-    if (wrapperType != wrapperType_Standalone
-        && !telemetryOnceFlag.exchange(true, std::memory_order_acquire))
-    {
-        // ApplicationProperties 必须为 static，否则 callAfterDelay
-        // lambda 返回后被析构，导致 background thread / dialog
-        // callback 中 settings 指针 Use-After-Free 崩溃。
-        static juce::ApplicationProperties sTelemetryProps;
-        {
-            juce::PropertiesFile::Options opts;
-            opts.applicationName = "Y2Kmeter";
-            opts.filenameSuffix  = ".telemetry";
-            opts.folderName      = "";
-            opts.osxLibrarySubFolder = "Application Support";
-            opts.storageFormat   = juce::PropertiesFile::storeAsXML;
-            sTelemetryProps.setStorageParameters(opts);
-        }
 
-        juce::Timer::callAfterDelay(5000, []() {
-            auto* telemetrySettings =
-                sTelemetryProps.getUserSettings();
-
-            auto& tc = y2k::network::TelemetryClient::GetInstance();
-            tc.LoadFromRegistry();
-
-            tc.SendStartupPing(telemetrySettings, /*isPlugin=*/true);
-
-#if JUCE_WINDOWS
-            const juce::String platform = "win-x64";
-#elif JUCE_MAC
-            const juce::String platform = "macos";
-#elif JUCE_LINUX
-            const juce::String platform = "linux";
-#else
-            const juce::String platform = "unknown";
-#endif
-            y2k::network::CheckForUpdatesAsync(
-                juce::String(JucePlugin_VersionString),
-                platform,
-                telemetrySettings,
-                [telemetrySettings](
-                    const y2k::network::UpdateInfo& info) {
-                    if (info.has_update) {
-                        y2k::network::ShowUpdateDialog(
-                            info, telemetrySettings);
-                    }
-                });
-        });
-    }
+    // P01：插件遥测绝不在 AudioProcessor 构造期（DAW 后台插件扫描阶段）触发；
+    //   仅当用户实际打开插件界面（PluginEditor 构造）时，由 Editor 作用域独占的
+    //   PluginTelemetrySession 按 .telemetry 中的 lastPluginPingUtcDay 每日最多安全上报 1 次。
 
     // 创建宿主自动化参数树（milkdrop-only 与完整版插件共用）。
     // APVTS 构造函数内部会 addParameterGroup 到 *this，宿主即可枚举并自动化；

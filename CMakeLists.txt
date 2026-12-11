@@ -987,8 +987,9 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_milkdrop PRIVATE ole32 uuid avrt mmdevapi version)
   # v3.3 电脑状态模块：PDH 性能计数器 / DXGI 显卡枚举 / WMI（读取用户自行运行的
   #   LibreHardwareMonitor 温度）。源文件里也有 #pragma comment，这里显式列出便于审阅。
-  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32)
-  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32)
+  # P01 遥测插件异步请求：winhttp（系统自带 DLL，短超时可取消，避免 WinINet Loader-Lock）。
+  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
+  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
 endif()
 
 # ==========================================================
@@ -1866,6 +1867,22 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_onboarding_test COMMAND Y2Kmeter_onboarding_test)
 
+# P01 遥测堵洞与万级抗压自动化单测（UTC 跨日门禁 / 10k 抖动分布 / 渠道契约 / 50x 插件启停压测）
+add_executable(Y2Kmeter_telemetry_p01_test tests/telemetry_p01_test.cpp)
+target_compile_features(Y2Kmeter_telemetry_p01_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_telemetry_p01_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_telemetry_p01_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_telemetry_p01_test PRIVATE winhttp ws2_32)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_telemetry_p01_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_telemetry_p01_test COMMAND Y2Kmeter_telemetry_p01_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================
@@ -1893,7 +1910,7 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_perf_audit_bench PRIVATE
     Y2Kmeter
     ${Y2KM_COMMON_LINK_LIBS}
-    ole32 uuid avrt mmdevapi version pdh dxgi wbemuuid oleaut32
+    ole32 uuid avrt mmdevapi version pdh dxgi wbemuuid oleaut32 winhttp
   )
   if (MSVC)
     target_compile_options(Y2Kmeter_perf_audit_bench PRIVATE /utf-8)
