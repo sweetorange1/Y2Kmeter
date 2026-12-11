@@ -1232,6 +1232,7 @@ private:
 
     // 新手引导流程控制
     void applyPixelPetCompanionLayout();
+    void applyDawRecordingLayout();
     void positionVirtuPetInOpenPlayground (ModulePanel& petPanel);
     void showOnboardingStep (int stepIndex);
     void advanceOnboardingStep();
@@ -1418,6 +1419,11 @@ private:
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
+    juce::String                                             activeWorkshopItemId_;
+public:
+    void setActiveWorkshopItemId (const juce::String& id) { activeWorkshopItemId_ = id.retainCharacters ("0123456789").substring (0, 16); }
+    juce::String getActiveWorkshopItemId() const noexcept { return activeWorkshopItemId_; }
+private:
     std::atomic<bool>                                        workshopCapturePending_ { false };
     std::mutex                                               workshopCaptureMutex_;
     std::function<void (juce::Image)>                        workshopCaptureCallback_;

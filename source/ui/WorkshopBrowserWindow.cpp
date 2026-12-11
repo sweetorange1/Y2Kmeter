@@ -2569,6 +2569,9 @@ private:
             return;
         }
 
+        if (callbacks_.onActiveWorkshopItemChanged != nullptr && id != 0)
+            callbacks_.onActiveWorkshopItemChanged (id);
+
         resized(); // Reveals the Revert button in the title bar
         setStatus (y2k::trf ("Applied preset '{0}' (#{1}) - click Revert or Ctrl+Z to undo",
                              pkg.title.isNotEmpty() ? pkg.title : y2k::preset::presetKindToTag (pkg.kind),
@@ -2977,6 +2980,8 @@ private:
             if (res.ok)
             {
                 safe->exploreBypassCacheOnce_ = true;
+                if (safe->callbacks_.onActiveWorkshopItemChanged != nullptr && res.itemId != 0)
+                    safe->callbacks_.onActiveWorkshopItemChanged (res.itemId);
                 const auto idText = juce::String ((juce::uint64) res.itemId);
                 safe->publishStatusText_ = res.needsLegalAgreement
                     ? y2k::tr ("Published! Please accept the Steam Workshop Legal Agreement to make it public.")

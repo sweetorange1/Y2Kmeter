@@ -514,6 +514,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::visualStage:       return "Polar Radar";
         case ModuleType::winampPlayer:      return "Winamp Player";
         case ModuleType::nowPlaying:        return "Now Playing";
+        case ModuleType::trackCard:         return "Track Card";
 
         default:                            return "Module";
 
@@ -1889,6 +1890,16 @@ void ModulePanel::setFullParamValue (const juce::String& id, double v)
         return;
     }
     setParamValue (id, v);
+}
+
+juce::String ModulePanel::getFullParamText (const juce::String& id) const
+{
+    return getParamText (id);
+}
+
+void ModulePanel::setFullParamText (const juce::String& id, const juce::String& text)
+{
+    setParamText (id, text);
 }
 
 void ModulePanel::appendCommonStateTo (juce::ValueTree& state) const

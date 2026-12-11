@@ -37,8 +37,11 @@ enum class Scenario : int
     musicDesk     = 1,  // 听歌 / 副屏桌搭（按需打开复古音乐播放器 + 皮肤商店 + MilkDrop + 创意工坊）
     pixelPet      = 2,  // 电子宠物伴侣（VirtuPet 领养 + 听歌孵化 + 透明穿底陪伴）
     proAudio      = 3,  // 专业混音 / 编曲扒谱（混音工作台 + 齿轮参数 + 定向音频采集 + 扒谱）
-    streamOverlay = 4   // 主播直播 / OBS 挂件（VU/频谱/波形/极坐标声环 + 绿幕开/关引导 + 定向音源 + 隐藏边框）
+    streamOverlay = 4,  // 主播直播 / OBS 挂件（VU/频谱/波形/极坐标声环 + 绿幕开/关引导 + 定向音源 + 隐藏边框）
+    dawRecording  = 5   // 制作工程录屏（Track Card 歌曲信息铭牌 + 频谱 + 示波器 + 响度/调性 + 极净透明录屏）
 };
+
+inline constexpr int kScenarioCount = 5;
 
 enum class SpotlightKind : int
 {
@@ -166,6 +169,7 @@ public:
     bool keyPressed (const juce::KeyPress& key) override;
 
     // 测试/自动化辅助：获取各卡片与按钮矩形
+    int                  getCardCount() const noexcept { return kScenarioCount; }
     juce::Rectangle<int> getCardBounds (int index) const;
     juce::Rectangle<int> getAutostartRowBounds() const;
     juce::Rectangle<int> getAutostartHitBounds() const;
@@ -179,8 +183,8 @@ private:
     bool showAutostartOption_      = true;
     bool autostartChecked_         = true;
     bool autostartUserOverridden_  = false;
-    int  hoveredCard_              = -1;   // 0..3
-    int  focusedCard_              = 0;    // 键盘焦点 0..3
+    int  hoveredCard_              = -1;   // 0..4
+    int  focusedCard_              = 0;    // 键盘焦点 0..4
     int  pressedCard_              = -1;
     bool autostartHovered_         = false;
     bool workshopHovered_          = false;

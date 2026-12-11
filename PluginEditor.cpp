@@ -34,6 +34,7 @@
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/NowPlayingModule.h"
+#include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/ProjectMApi.h"
 #include "source/analysis/AnalyserHub.h"
@@ -3763,7 +3764,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         ModuleType::winampPlayer,
 
         // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
-        ModuleType::nowPlaying
+        ModuleType::nowPlaying,
+        // P05: Producer / DAW Screen-Recording Track Card (Standalone + VST3/AU)
+        ModuleType::trackCard
     });
 
 #if JUCE_WINDOWS
@@ -5452,6 +5455,13 @@ void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::on
             applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::streamOverlay);
             break;
 
+        case y2k::onboarding::Scenario::dawRecording:
+            if (hasActiveWinampModule())
+                closeWinampFromTray();
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            applyDawRecordingLayout();
+            break;
+
         case y2k::onboarding::Scenario::none:
         default:
             break;
@@ -5521,6 +5531,12 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
             {
                 for (int i = 0; i < workspace->getNumModules(); ++i)
                     if (auto* m = workspace->getModule (i); m != nullptr && m->hasControlPanel())
+                    { targetMod = m; break; }
+            }
+            else if (onboardingScenario_ == y2k::onboarding::Scenario::dawRecording)
+            {
+                for (int i = 0; i < workspace->getNumModules(); ++i)
+                    if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::trackCard)
                     { targetMod = m; break; }
             }
 
@@ -5779,6 +5795,72 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
                 vp->restorePersistentState (st.roleName, st.hunger, st.health);
             positionVirtuPetInOpenPlayground (*restored);
         }
+    }
+
+    workspace->repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
+{
+    if (workspace == nullptr)
+        return;
+
+    // P05 第 5 首启场景「制作工程录屏」开局布局：
+    //   · 上排：左侧 Track Card 歌曲信息铭牌（48%）+ 右侧 实时频谱（52%）
+    //   · 下排：左 示波器（38%）+ 中 响度表（34%）+ 右 节拍调性 TempoKey（28%）
+    //   零重叠、对齐 8px 网格，开箱即用即可直接录屏或切透明浮在 DAW 上方！
+    workspace->clearAllModules();
+
+    auto canvas = workspace->getCanvasArea();
+    if (canvas.getWidth() < 320 || canvas.getHeight() < 240)
+        canvas = { 0, 0, juce::jmax (640, getWidth()), juce::jmax (420, getHeight() - PinkXP::ui (62)) };
+
+    constexpr int kGrid = 8;
+    const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
+    const int xR = (canvas.getRight()  / kGrid) * kGrid;
+    const int yT = ((canvas.getY() + kGrid - 1) / kGrid) * kGrid;
+    const int yB = (canvas.getBottom() / kGrid) * kGrid;
+    const int usableW = juce::jmax (kGrid * 12, xR - xL);
+    const int usableH = juce::jmax (kGrid * 12, yB - yT);
+
+    const int topH = juce::jlimit (152, juce::jmax (152, usableH / 2),
+                                   ((int) std::round (usableH * 0.44) / kGrid) * kGrid);
+    const int botY = yT + topH;
+    const int botH = juce::jmax (120, yB - botY);
+
+    const int tcW  = juce::jmax (320, ((usableW * 48) / 100 / kGrid) * kGrid);
+    const int spX  = xL + tcW;
+    const int spW  = juce::jmax (200, xR - spX);
+
+    if (auto tc = createModule (ModuleType::trackCard))
+    {
+        tc->setBounds (xL, yT, tcW, topH);
+        workspace->addModule (std::move (tc), /*autoPosition=*/false);
+    }
+    if (auto spec = createModule (ModuleType::spectrum))
+    {
+        spec->setBounds (spX, yT, spW, topH);
+        workspace->addModule (std::move (spec), /*autoPosition=*/false);
+    }
+
+    const int w1 = ((usableW * 38) / 100 / kGrid) * kGrid;
+    const int w2 = ((usableW * 34) / 100 / kGrid) * kGrid;
+    const int w3 = juce::jmax (160, xR - (xL + w1 + w2));
+
+    if (auto osc = createModule (ModuleType::oscilloscope))
+    {
+        osc->setBounds (xL, botY, w1, botH);
+        workspace->addModule (std::move (osc), /*autoPosition=*/false);
+    }
+    if (auto loud = createModule (ModuleType::loudness))
+    {
+        loud->setBounds (xL + w1, botY, w2, botH);
+        workspace->addModule (std::move (loud), /*autoPosition=*/false);
+    }
+    if (auto tk = createModule (ModuleType::tempoKey))
+    {
+        tk->setBounds (xL + w1 + w2, botY, w3, botH);
+        workspace->addModule (std::move (tk), /*autoPosition=*/false);
     }
 
     workspace->repaint();
@@ -7152,6 +7234,25 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
                 if (auto* ed = safeEd.getComponent())
                     if (ed->onAutoWakeOnMusicChanged)
                         ed->onAutoWakeOnMusicChanged (enabled);
+            };
+            return mod;
+        }
+
+        case ModuleType::trackCard:
+        {
+            auto mod = std::make_unique<TrackCardModule> (processor.getAnalyserHub(), isPluginHost);
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+            mod->playheadProvider = [safeEd]() -> HostPlayheadSnapshot
+            {
+                if (auto* ed = safeEd.getComponent())
+                    return ed->processor.getHostPlayheadSnapshot();
+                return {};
+            };
+            mod->activeWorkshopIdProvider = [safeEd]() -> juce::String
+            {
+                if (auto* ed = safeEd.getComponent())
+                    return ed->getActiveWorkshopItemId();
+                return {};
             };
             return mod;
         }
@@ -16526,6 +16627,12 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
     cbs.revertPreApply = [safe]() -> bool
     {
         return safe != nullptr && safe->revertWorkshopPreApplySnapshot();
+    };
+
+    cbs.onActiveWorkshopItemChanged = [safe] (y2k::steam::workshop::ItemId id)
+    {
+        if (safe != nullptr && id != 0)
+            safe->setActiveWorkshopItemId (juce::String ((juce::uint64) id));
     };
 
     cbs.onWindowClosed = [safe]()

@@ -331,6 +331,7 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
         case ModuleType::nowPlaying:        return "now_playing";
+        case ModuleType::trackCard:         return "track_card";
     }
 
     return "unknown";
@@ -381,6 +382,8 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "winamp",            ModuleType::winampPlayer },
         { "now_playing",       ModuleType::nowPlaying },
         { "nowplaying",        ModuleType::nowPlaying },
+        { "track_card",        ModuleType::trackCard },
+        { "trackcard",         ModuleType::trackCard },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -3042,6 +3045,7 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
         case ModuleType::nowPlaying:       sz = { 360, 128 }; break;
+        case ModuleType::trackCard:        sz = { 420, 146 }; break;
         default:                           sz = { 320, 220 }; break;
     }
 

@@ -104,11 +104,13 @@ void testStateMachineAndDescriptors()
     check (scenarioFromInt (2) == Scenario::pixelPet,      "scenarioFromInt(2)");
     check (scenarioFromInt (3) == Scenario::proAudio,      "scenarioFromInt(3)");
     check (scenarioFromInt (4) == Scenario::streamOverlay, "scenarioFromInt(4)");
+    check (scenarioFromInt (5) == Scenario::dawRecording,  "scenarioFromInt(5)");
     check (scenarioFromInt (99) == Scenario::none,         "scenarioFromInt(99) clamps to none");
     check (getStepCount (Scenario::none) == 0,             "none has 0 steps");
+    check (! defaultAutostartForScenario (Scenario::dawRecording), "defaultAutostart(dawRecording) is false");
 
-    const Scenario all[4] = {
-        Scenario::musicDesk, Scenario::pixelPet, Scenario::proAudio, Scenario::streamOverlay
+    const Scenario all[5] = {
+        Scenario::musicDesk, Scenario::pixelPet, Scenario::proAudio, Scenario::streamOverlay, Scenario::dawRecording
     };
 
     for (Scenario s : all)
@@ -290,6 +292,8 @@ void testChooserAndOverlayInteractions (const juce::File& dumpDir)
         check (picked == Scenario::proAudio, "key 3 picks proAudio");
         check (chooser.keyPressed (juce::KeyPress ('4', juce::ModifierKeys(), '4')), "key 4 handled");
         check (picked == Scenario::streamOverlay, "key 4 picks streamOverlay");
+        check (chooser.keyPressed (juce::KeyPress ('5', juce::ModifierKeys(), '5')), "key 5 handled");
+        check (picked == Scenario::dawRecording, "key 5 picks dawRecording");
         check (chooser.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)), "Esc handled");
         check (skipped, "Esc triggers skip");
     }
@@ -735,11 +739,11 @@ void testAutostartAndSteamWorkshopChooser()
             check (! wsBtn.intersects (skipBtn), "150% DPI @ 1280x720: workshop and skip do not overlap");
             check (! optRow.intersects (wsBtn) && ! optRow.intersects (skipBtn),
                    "150% DPI @ 1280x720: autostart row does not overlap footer buttons");
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < 5; ++i)
             {
                 const auto card = chooser.getCardBounds (i);
                 check (b.contains (card) && card.getWidth() >= 220 && card.getHeight() >= 140,
-                       "150% DPI @ 1280x720: all 4 cards inside bounds with readable height");
+                       "150% DPI @ 1280x720: all 5 cards inside bounds with readable height");
                 check (! card.intersects (optRow), "150% DPI @ 1280x720: card does not overlap autostart row");
             }
             const auto img = renderComponentSoftware (chooser, w, h);

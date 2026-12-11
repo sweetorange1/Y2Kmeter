@@ -60,6 +60,9 @@ public:
         std::function<bool()> canRevertPreApply;
         std::function<bool()> revertPreApply;
 
+        // Notify host of the active applied/published Steam Workshop ItemId (for P05 TrackCard WS #ID badge).
+        std::function<void (y2k::steam::workshop::ItemId)> onActiveWorkshopItemChanged;
+
         // Called when user closes the window so the host can asynchronously destroy it.
         std::function<void()> onWindowClosed;
     };

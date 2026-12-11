@@ -17,12 +17,13 @@ namespace y2k::onboarding
 namespace
 {
 
-// 4 张场景卡固定顺序（1..4 对应快捷键 1..4）
-constexpr std::array<Scenario, 4> kOrderedScenarios = {
+// 5 张场景卡固定顺序（1..5 对应快捷键 1..5；上排 3 卡 + 下排 2 卡均衡排版）
+constexpr std::array<Scenario, 5> kOrderedScenarios = {
     Scenario::musicDesk,
     Scenario::pixelPet,
     Scenario::proAudio,
-    Scenario::streamOverlay
+    Scenario::streamOverlay,
+    Scenario::dawRecording
 };
 
 // 安全测量单行文本宽度（含 SymbolGlyphs 分段兼容）
@@ -120,6 +121,7 @@ Scenario scenarioFromInt (int raw) noexcept
         case 2:  return Scenario::pixelPet;
         case 3:  return Scenario::proAudio;
         case 4:  return Scenario::streamOverlay;
+        case 5:  return Scenario::dawRecording;
         default: return Scenario::none;
     }
 }
@@ -141,6 +143,7 @@ int getStepCount (Scenario s) noexcept
         case Scenario::pixelPet:      return 3;
         case Scenario::proAudio:      return isStickModeSupportedOnPlatform() ? 4 : 3;
         case Scenario::streamOverlay: return 4;
+        case Scenario::dawRecording:  return 3;
         case Scenario::none:
         default:                      return 0;
     }
@@ -171,6 +174,7 @@ const char* scenarioTitleKey (Scenario s) noexcept
         case Scenario::pixelPet:      return "Pixel Pet Companion";
         case Scenario::proAudio:      return "Pro Audio & Mixing";
         case Scenario::streamOverlay: return "Stream / OBS Overlay";
+        case Scenario::dawRecording:  return "DAW Screen-Rec";
         case Scenario::none:
         default:                      return "";
     }
@@ -188,6 +192,8 @@ const char* scenarioSubtitleKey (Scenario s) noexcept
             return "LUFS loudness, spectrum, phase, stereo map & live transcriber.";
         case Scenario::streamOverlay:
             return "Ready-to-capture audio bar with Green Screen & Transparent mode.";
+        case Scenario::dawRecording:
+            return "Producer Track Card (BPM/Key/BAR), spectrum & clean transparent capture.";
         case Scenario::none:
         default:
             return "";
@@ -206,6 +212,8 @@ std::array<const char*, 3> scenarioTagKeys (Scenario s, bool isSteamBuild) noexc
             return { "LUFS / Peak", isStickModeSupportedOnPlatform() ? "Stick Dock" : "Gear Drawer", "App Audio" };
         case Scenario::streamOverlay:
             return { "Green Screen", "Transparent", "OBS Ready" };
+        case Scenario::dawRecording:
+            return { "Track Card", "BPM / BAR", "Zero Crop" };
         case Scenario::none:
         default:
             return { "", "", "" };
@@ -369,6 +377,34 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::hideChromeNow;
                 d.titleKey        = "OBS OVERLAY (4/4)";
                 d.bodyKey         = "Click Hide to strip all borders & toolbars for clean OBS capture (hover reveals them). Press Ctrl+P to lock click-through.";
+                d.actionButtonKey = "Hide Chrome Now";
+            }
+            break;
+
+        case Scenario::dawRecording:
+            if (d.stepIndex == 0)
+            {
+                d.spotlight             = SpotlightKind::moduleBounds;
+                d.action                = ActionKind::openModuleGear;
+                d.preferSideOfSpotlight = true;
+                d.titleKey              = "DAW RECORDING (1/3)";
+                d.bodyKey               = "Your Track Card nameplate is live! Double-click its title or producer credit to edit inline, drop a cover PNG, or open Gear to toggle BPM/BAR & hardware stamp.";
+                d.actionButtonKey       = "Open Gear Panel";
+            }
+            else if (d.stepIndex == 1)
+            {
+                d.spotlight       = SpotlightKind::audioSource;
+                d.action          = ActionKind::none;
+                d.titleKey        = "DAW RECORDING (2/3)";
+                d.bodyKey         = "Load Y2Kmeter VST3/AU on your DAW master bus for exact BAR/BPM sync, or pick App Audio Capture here to isolate FL Studio / Ableton / Logic.";
+                d.actionButtonKey = "";
+            }
+            else
+            {
+                d.spotlight       = SpotlightKind::hideChrome;
+                d.action          = ActionKind::hideChromeNow;
+                d.titleKey        = "DAW RECORDING (3/3)";
+                d.bodyKey         = "Click Hide (or SKIN -> Transparent) to float your Track Card + meters seamlessly over your DAW piano roll with zero frame clutter!";
                 d.actionButtonKey = "Hide Chrome Now";
             }
             break;
@@ -549,6 +585,26 @@ void drawScenarioPixelIcon (juce::Graphics& g,
                 "....####....",
                 "..########..",
                 "............",
+                "............"
+            };
+            drawBitmap12x12 (g, area, kRows, primary, PinkXP::danger, accent);
+            break;
+        }
+        case Scenario::dawRecording:
+        {
+            // 场记板 + REC 红灯 + DAW 节拍竖条（零 Emoji 缺字）
+            static const char* const kRows[12] = {
+                "##..##..##..",
+                ".##..##..##.",
+                "############",
+                "#AA........#",
+                "#AA..HH..H.#",
+                "#....HH.HH.#",
+                "#..HHHHHHH.#",
+                "#.HHHHHHHH.#",
+                "#..........#",
+                "#..HHHHHH..#",
+                "############",
                 "............"
             };
             drawBitmap12x12 (g, area, kRows, primary, PinkXP::danger, accent);
@@ -935,6 +991,68 @@ void drawScenarioMiniPreview (juce::Graphics& g,
             break;
         }
 
+        case Scenario::dawRecording:
+        {
+            // 左侧 DAW 钢琴卷帘底纹 + 右上 TrackCard 铭牌（BAR / 丝印）+ 右下粉红频谱
+            const int leftW = juce::jmax (44, (iw * 46) / 100);
+            auto piano = juce::Rectangle<int> (ix + 3, iy + 3, leftW, ih - 6);
+            g.setColour (crtPanel);
+            g.fillRect (piano);
+            g.setColour (lineDim);
+            g.drawRect (piano, 1);
+
+            const int laneH = juce::jmax (5, (piano.getHeight() - 4) / 4);
+            for (int r = 1; r < 4; ++r)
+                g.fillRect (piano.getX() + 1, piano.getY() + r * laneH, piano.getWidth() - 2, 1);
+            g.setColour (neonPink);
+            g.fillRect (piano.getX() + 4,  piano.getY() + 3,             14, 3);
+            g.fillRect (piano.getX() + 22, piano.getY() + 3 + laneH * 2, 18, 3);
+            g.setColour (neonCyan);
+            g.fillRect (piano.getX() + 10, piano.getY() + 3 + laneH,     16, 3);
+            g.fillRect (piano.getX() + 6,  piano.getY() + 3 + laneH * 3, 20, 3);
+
+            const int rx = piano.getRight() + 4;
+            const int rw = juce::jmax (36, ix + iw - rx - 3);
+            const int cardH = juce::jmax (16, (ih - 8) * 56 / 100);
+            auto tc = juce::Rectangle<int> (rx, iy + 3, rw, cardH);
+            g.setColour (juce::Colour (0xff140914));
+            g.fillRect (tc);
+            g.setColour (neonPink);
+            g.drawRect (tc, 1);
+
+            const int covSz = juce::jmax (10, tc.getHeight() - 6);
+            g.setColour (neonYellow);
+            g.fillRect (tc.getX() + 3, tc.getY() + 3, covSz, covSz / 2);
+            g.setColour (neonPink);
+            g.fillRect (tc.getX() + 3, tc.getY() + 3 + covSz / 2, covSz, covSz - covSz / 2);
+
+            const int tx = tc.getX() + covSz + 6;
+            const int tw = juce::jmax (12, tc.getRight() - tx - 3);
+            g.setColour (neonGreen);
+            g.fillRect (tx, tc.getY() + 3, juce::jmin (tw, 24), 3);
+            g.setColour (juce::Colours::white);
+            g.fillRect (tx, tc.getY() + 8, juce::jmin (tw, 42), 2);
+            g.setColour (neonSoft);
+            g.fillRect (tc.getRight() - juce::jmin (tw, 26) - 2, tc.getBottom() - 5, juce::jmin (tw, 26), 2);
+
+            auto bot = juce::Rectangle<int> (rx, tc.getBottom() + 2, rw, (iy + ih - 3) - (tc.getBottom() + 2));
+            if (bot.getHeight() >= 6)
+            {
+                g.setColour (crtPanel);
+                g.fillRect (bot);
+                g.setColour (lineDim);
+                g.drawRect (bot, 1);
+                static constexpr int kDawSpec[8] = { 3, 7, 10, 6, 9, 11, 5, 4 };
+                for (int k = 0; k < 8 && bot.getX() + 3 + k * 6 < bot.getRight() - 2; ++k)
+                {
+                    const int bh = juce::jmin (bot.getHeight() - 3, kDawSpec[k]);
+                    g.setColour ((k & 1) ? neonPink : neonCyan);
+                    g.fillRect (bot.getX() + 3 + k * 6, bot.getBottom() - 2 - bh, 4, bh);
+                }
+            }
+            break;
+        }
+
         case Scenario::none:
         default:
             break;
@@ -970,7 +1088,7 @@ void OnboardingChooserContent::setInitialAutostartState (bool enabled, bool user
 
 void OnboardingChooserContent::syncContextAutostartForIndex (int cardIndex)
 {
-    if (autostartUserOverridden_ || cardIndex < 0 || cardIndex >= 4)
+    if (autostartUserOverridden_ || cardIndex < 0 || cardIndex >= kScenarioCount)
         return;
     autostartChecked_ = defaultAutostartForScenario (kOrderedScenarios[(size_t) cardIndex]);
 }
@@ -979,45 +1097,42 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 {
     const int pad       = PinkXP::ui (14);
     const int tbH       = PinkXP::ui (28);
-    const int headerH   = PinkXP::ui (48);
-    const int previewH  = PinkXP::ui (46);
+    const int headerH   = PinkXP::ui (46);
+    const int previewH  = PinkXP::ui (44);
     const int optRowH   = showAutostartOption_ ? PinkXP::ui (26) : 0;
-    const int footerH   = PinkXP::ui (40);
+    const int footerH   = PinkXP::ui (38);
     const int gridGap   = PinkXP::ui (10);
 
-    const auto titleFont = PinkXP::getFont (10.5f, juce::Font::bold);
+    const auto titleFont = PinkXP::getFont (10.0f, juce::Font::bold);
     const auto subFont   = PinkXP::getFont (8.5f,  juce::Font::plain);
-    const auto tagFont   = PinkXP::getFont (8.0f,  juce::Font::bold);
 
-    int maxCardW = PinkXP::ui (364);
-    int maxCardH = PinkXP::ui (176);
-
-    for (const auto s : kOrderedScenarios)
+    int topCardW = PinkXP::ui (272);
+    for (int i = 0; i < 3; ++i)
     {
+        const auto s = kOrderedScenarios[(size_t) i];
         const int titleW = PinkXP::ui (36) + measureSingleLineWidth (y2k::tr (scenarioTitleKey (s)), titleFont) + PinkXP::ui (42);
-        int tagsRowW = PinkXP::ui (24);
-        for (const char* tagKey : scenarioTagKeys (s, isSteamBuild_))
-            tagsRowW += measureSingleLineWidth (y2k::tr (tagKey), tagFont) + PinkXP::ui (18);
-        tagsRowW += PinkXP::ui (44); // 右下角 GO > 徽章预留
-
-        maxCardW = juce::jmax (maxCardW, juce::jmax (titleW, tagsRowW));
+        topCardW = juce::jmax (topCardW, titleW);
     }
+    topCardW = juce::jlimit (PinkXP::ui (264), PinkXP::ui (296), topCardW);
 
-    // 限制单卡宽度避免超宽屏过于拉长，同时留出充分换行空间
-    maxCardW = juce::jlimit (PinkXP::ui (356), PinkXP::ui (424), maxCardW);
+    const int gridWFor3 = topCardW * 3 + gridGap * 2;
+    const int botCardW  = (gridWFor3 - gridGap) / 2;
 
-    for (const auto s : kOrderedScenarios)
+    int maxCardH = PinkXP::ui (172);
+    for (int i = 0; i < kScenarioCount; ++i)
     {
-        const int textW = maxCardW - PinkXP::ui (22);
-        const auto tl   = buildWrappedTextLayout (y2k::tr (scenarioSubtitleKey (s)), subFont, PinkXP::ink, textW);
-        const int descH = (int) std::ceil (tl.getHeight()) + PinkXP::ui (6);
-        const int cardH = PinkXP::ui (9) + PinkXP::ui (28) + PinkXP::ui (5)
-                        + previewH + PinkXP::ui (5) + descH + PinkXP::ui (4)
-                        + PinkXP::ui (22) + PinkXP::ui (9);
+        const auto s     = kOrderedScenarios[(size_t) i];
+        const int  cW    = (i < 3) ? topCardW : botCardW;
+        const int  textW = cW - PinkXP::ui (20);
+        const auto tl    = buildWrappedTextLayout (y2k::tr (scenarioSubtitleKey (s)), subFont, PinkXP::ink, textW);
+        const int  descH = (int) std::ceil (tl.getHeight()) + PinkXP::ui (6);
+        const int  cardH = PinkXP::ui (8) + PinkXP::ui (28) + PinkXP::ui (5)
+                         + previewH + PinkXP::ui (5) + descH + PinkXP::ui (4)
+                         + PinkXP::ui (22) + PinkXP::ui (8);
         maxCardH = juce::jmax (maxCardH, cardH);
     }
 
-    int minFooterW = PinkXP::ui (520);
+    int minFooterW = PinkXP::ui (560);
     if (isSteamBuild_)
     {
         const auto wsLabel   = y2k::tr ("Or browse Steam Workshop presets ->");
@@ -1030,13 +1145,13 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
                    + measureSingleLineWidth (skipLabel, skipFont) + PinkXP::ui (26);
     }
 
-    const int totalW = juce::jmax (minFooterW, pad * 2 + maxCardW * 2 + gridGap);
+    const int totalW = juce::jmax (minFooterW, pad * 2 + gridWFor3);
     const int totalH = tbH + 1 + pad + headerH + maxCardH * 2 + gridGap
                      + (showAutostartOption_ ? (PinkXP::ui (8) + optRowH) : 0)
-                     + PinkXP::ui (12) + footerH + PinkXP::ui (10);
+                     + PinkXP::ui (10) + footerH + PinkXP::ui (10);
 
-    return { juce::jmax (PinkXP::ui (748), totalW),
-             juce::jmax (PinkXP::ui (512), totalH) };
+    return { juce::jmax (PinkXP::ui (828), totalW),
+             juce::jmax (PinkXP::ui (508), totalH) };
 }
 
 void OnboardingChooserContent::refreshLanguageAndTheme()
@@ -1112,17 +1227,28 @@ juce::Rectangle<int> OnboardingChooserContent::getCardsGridBounds() const
 
 juce::Rectangle<int> OnboardingChooserContent::getCardBounds (int index) const
 {
-    if (index < 0 || index >= 4)
+    if (index < 0 || index >= kScenarioCount)
         return {};
     const auto grid = getCardsGridBounds();
     const int  gap  = PinkXP::ui (10);
-    const int  col  = index % 2;
-    const int  row  = index / 2;
-    const int  cw   = (grid.getWidth()  - gap) / 2;
-    const int  ch   = (grid.getHeight() - gap) / 2;
-    return { grid.getX() + col * (cw + gap),
-             grid.getY() + row * (ch + gap),
-             cw, ch };
+    const int  rowH = (grid.getHeight() - gap) / 2;
+
+    if (index < 3)
+    {
+        // 上排 3 卡等宽铺满（[1] 听歌桌搭 / [2] 电子宠物 / [3] 专业混音）
+        const int cw = (grid.getWidth() - gap * 2) / 3;
+        const int x  = grid.getX() + index * (cw + gap);
+        const int w  = (index == 2) ? (grid.getRight() - x) : cw;
+        return { x, grid.getY(), w, rowH };
+    }
+
+    // 下排 2 卡等宽铺满（[4] 主播直播 OBS / [5] 制作工程录屏）
+    const int col = index - 3;
+    const int cw  = (grid.getWidth() - gap) / 2;
+    const int x   = grid.getX() + col * (cw + gap);
+    const int y   = grid.getY() + rowH + gap;
+    const int w   = (col == 1) ? (grid.getRight() - x) : cw;
+    return { x, y, w, grid.getBottom() - y };
 }
 
 juce::Rectangle<int> OnboardingChooserContent::getWorkshopButtonBounds() const
@@ -1206,13 +1332,13 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
             PinkXP::getFont (8.5f, juce::Font::plain));
     }
 
-    // 3) 2×2 场景选择卡片
+    // 3) 上 3 下 2 均衡 5 场景选择卡片
     const auto titleFont = PinkXP::getFont (10.0f, juce::Font::bold);
     const auto subFont   = PinkXP::getFont (8.5f,  juce::Font::plain);
     const auto tagFont   = PinkXP::getFont (8.0f,  juce::Font::bold);
     const auto keyFont   = PinkXP::SymbolGlyphs::iconFont (8.5f, juce::Font::bold);
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kScenarioCount; ++i)
     {
         const auto scenario = kOrderedScenarios[(size_t) i];
         const auto card     = getCardBounds (i);
@@ -1366,7 +1492,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
 
         auto labelArea = optRow.withTrimmedLeft (boxSz + PinkXP::ui (7));
         const int  labelNeedW  = juce::jmax (0, hitBox.getWidth() - boxSz - PinkXP::ui (7));
-        const auto keyHintText = y2k::tr ("Keys 1-4: Instant Start  |  Esc: Skip");
+        const auto keyHintText = y2k::tr ("Keys 1-5: Instant Start  |  Esc: Skip");
         const auto keyHintFont = PinkXP::getFont (8.0f, juce::Font::plain);
         const int  keyHintW    = measureSingleLineWidth (keyHintText, keyHintFont) + PinkXP::ui (10);
         if (isSteamBuild_ && labelArea.getWidth() >= labelNeedW + keyHintW + PinkXP::ui (12))
@@ -1415,7 +1541,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
             auto hintArea = footer.withRight (skipBtn.getX() - PinkXP::ui (10));
             g.setColour (PinkXP::ink.withAlpha (0.76f));
             PinkXP::SymbolGlyphs::drawText (
-                g, y2k::tr ("Keys 1-4: Instant Start  |  Esc: Skip"),
+                g, y2k::tr ("Keys 1-5: Instant Start  |  Esc: Skip"),
                 hintArea, juce::Justification::centredLeft,
                 PinkXP::getFont (8.0f, juce::Font::plain));
         }
@@ -1434,7 +1560,7 @@ void OnboardingChooserContent::mouseMove (const juce::MouseEvent& e)
     const auto p = e.getPosition();
 
     int newCard = -1;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kScenarioCount; ++i)
     {
         if (getCardBounds (i).contains (p))
         {
@@ -1517,7 +1643,7 @@ void OnboardingChooserContent::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kScenarioCount; ++i)
     {
         if (getCardBounds (i).contains (p))
         {
@@ -1551,7 +1677,7 @@ void OnboardingChooserContent::mouseUp (const juce::MouseEvent& e)
         const int idx = pressedCard_;
         pressedCard_ = -1;
         repaint();
-        if (idx < 4 && getCardBounds (idx).contains (e.getPosition()))
+        if (idx < kScenarioCount && getCardBounds (idx).contains (e.getPosition()))
             invokeChoose (kOrderedScenarios[(size_t) idx]);
     }
 }
@@ -1586,9 +1712,28 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
         invokeChoose (Scenario::streamOverlay);
         return true;
     }
-    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
+    if (ch == '5' || code == '5' || code == juce::KeyPress::numberPad5)
     {
-        focusedCard_ ^= 1;
+        invokeChoose (Scenario::dawRecording);
+        return true;
+    }
+    if (key == juce::KeyPress::leftKey)
+    {
+        if (focusedCard_ < 3)
+            focusedCard_ = (focusedCard_ + 2) % 3;
+        else
+            focusedCard_ = (focusedCard_ == 3) ? 4 : 3;
+        hoveredCard_ = -1;
+        syncContextAutostartForIndex (focusedCard_);
+        repaint();
+        return true;
+    }
+    if (key == juce::KeyPress::rightKey)
+    {
+        if (focusedCard_ < 3)
+            focusedCard_ = (focusedCard_ + 1) % 3;
+        else
+            focusedCard_ = (focusedCard_ == 3) ? 4 : 3;
         hoveredCard_ = -1;
         syncContextAutostartForIndex (focusedCard_);
         repaint();
@@ -1596,7 +1741,10 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
     {
-        focusedCard_ ^= 2;
+        if (focusedCard_ < 3)
+            focusedCard_ = (focusedCard_ <= 1) ? 3 : 4;
+        else
+            focusedCard_ = (focusedCard_ == 3) ? 0 : 2;
         hoveredCard_ = -1;
         syncContextAutostartForIndex (focusedCard_);
         repaint();
@@ -1604,7 +1752,7 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::returnKey || key == juce::KeyPress::spaceKey)
     {
-        const int idx = juce::jlimit (0, 3, focusedCard_);
+        const int idx = juce::jlimit (0, kScenarioCount - 1, focusedCard_);
         invokeChoose (kOrderedScenarios[(size_t) idx]);
         return true;
     }

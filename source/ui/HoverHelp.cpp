@@ -271,6 +271,12 @@ namespace y2k::help
                     "- Reads track title, artist, album art and progress from Spotify, Apple Music, NetEase Cloud Music, QQ Music, Bilibili and browsers.\n"
                     "- Switch Classic Card / Compact Strip / Retro Vinyl, pixel cover filter and Auto-Wake on Music behind the gear button.");
 
+            case ModuleType::trackCard:
+                return make (name,
+                    "Producer & DAW screen-recording Track Card nameplate (Standalone & VST3/AU).\n"
+                    "- Double-click title or producer credit to edit inline; drop any PNG/JPG onto the cover slot.\n"
+                    "- Syncs live DAW BPM + BAR counter (or real-time AnalyserHub BPM/Key + Peak LED) and optional Y2K METER // FREE hardware stamp & Workshop ID.");
+
             default:
                 break;
         }

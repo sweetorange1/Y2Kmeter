@@ -113,6 +113,7 @@ private:
         std::vector<std::unique_ptr<juce::TextButton>> btns;    // choice：每个选项一个；toggle：1 个
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<ColourSwatchButton> colourBtn;          // colour：色块 + #RRGGBB 触发按钮
+        std::unique_ptr<juce::TextEditor> textEditor;           // text：单行文本输入框（如 TrackCard 歌名/署名/工坊 ID）
     };
 
     struct GroupBucket
@@ -200,6 +201,7 @@ private:
         juce::Rectangle<int> sliderRect;
         juce::Rectangle<int> colourBtnRect;
         juce::Rectangle<int> colourEditorRect;
+        juce::Rectangle<int> textRect;
         int sliderBoxW = 0;
         std::vector<juce::Rectangle<int>> btnRects;
     };
@@ -225,6 +227,7 @@ private:
     void applyLayout();
     bool syncFromModuleInternal();
     void onParamChanged (size_t rowIndex, double value);
+    void onParamTextChanged (size_t rowIndex, const juce::String& text);
     void setActiveColourRow (int rowIndex);
     void finishActiveSliderDrag (bool commitIfChanged);
     void detachSliderCallbacks();

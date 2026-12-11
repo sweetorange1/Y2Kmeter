@@ -85,7 +85,10 @@ enum class ModuleType
     winampPlayer,   // 29
 
     // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
-    nowPlaying      // 30
+    nowPlaying,     // 30
+
+    // P05: Producer / DAW Screen-Recording Track Card nameplate (Standalone + VST3/AU)
+    trackCard       // 31
 };
 
 juce::String getModuleDisplayName(ModuleType t);
@@ -210,7 +213,7 @@ bool       isRetiredModuleType (ModuleType t) noexcept;
 // ------------------------------------------------------------
 struct ParamDef
 {
-    enum class Kind { choice, toggle, slider, colour };
+    enum class Kind { choice, toggle, slider, colour, text };
 
     juce::String id;                 // 稳定标识（同时用作存档键，改名即破坏兼容）
     juce::String label;              // 英文原文，显示时经 y2k::tr
@@ -220,6 +223,8 @@ struct ParamDef
     double skewMid = 0.0;            // slider：>0 时把该值放在行程中点
     juce::uint32 defaultRgb = 0xFFFFFFu; // colour：默认 24-bit RGB（供恢复默认按钮使用）
     juce::String suffix;             // slider 数值后缀（如 " px/s"）
+    juce::String placeholder;        // text：空内容占位提示（经 y2k::tr）
+    int          maxLength = 80;     // text：最大字符数限制
     juce::String group;              // 分组标题（与上一项不同时画一条标题）
     juce::String tip;                // 悬停提示正文
     std::function<bool()> visibleIf; // 为空 = 恒可见
@@ -252,6 +257,14 @@ struct ParamDef
         ParamDef d; d.id = id; d.label = label; d.kind = Kind::colour;
         d.minV = 0.0; d.maxV = (double) 0xFFFFFFu; d.step = 1.0;
         d.defaultRgb = (defaultRgb24 & 0xFFFFFFu);
+        d.tip = tip; return d;
+    }
+    static ParamDef text (const juce::String& id, const juce::String& label,
+                          const juce::String& placeholder = {}, int maxLength = 80,
+                          const juce::String& tip = {})
+    {
+        ParamDef d; d.id = id; d.label = label; d.kind = Kind::text;
+        d.placeholder = placeholder; d.maxLength = juce::jlimit (4, 240, maxLength);
         d.tip = tip; return d;
     }
 
@@ -370,14 +383,18 @@ public:
     static constexpr const char* kParamToyInteract   = "toyInteract";
     static constexpr const char* kParamToyEmojiBurst = "toyEmojiBurst";
 
-    virtual void   buildParamDefs (std::vector<ParamDef>& out) const { juce::ignoreUnused (out); }
-    virtual double getParamValue  (const juce::String& id) const     { juce::ignoreUnused (id); return 0.0; }
-    virtual void   setParamValue  (const juce::String& id, double v) { juce::ignoreUnused (id, v); }
+    virtual void         buildParamDefs (std::vector<ParamDef>& out) const { juce::ignoreUnused (out); }
+    virtual double       getParamValue  (const juce::String& id) const     { juce::ignoreUnused (id); return 0.0; }
+    virtual void         setParamValue  (const juce::String& id, double v) { juce::ignoreUnused (id, v); }
+    virtual juce::String getParamText   (const juce::String& id) const     { juce::ignoreUnused (id); return {}; }
+    virtual void         setParamText   (const juce::String& id, const juce::String& text) { juce::ignoreUnused (id, text); }
 
     // 控制抽屉统一调用：自动追加全模块通用的「Interact（互动）」页签参数
-    void   buildFullParamDefs (std::vector<ParamDef>& out) const;
-    double getFullParamValue  (const juce::String& id) const;
-    void   setFullParamValue  (const juce::String& id, double v);
+    void         buildFullParamDefs (std::vector<ParamDef>& out) const;
+    double       getFullParamValue  (const juce::String& id) const;
+    void         setFullParamValue  (const juce::String& id, double v);
+    juce::String getFullParamText   (const juce::String& id) const;
+    void         setFullParamText   (const juce::String& id, const juce::String& text);
 
     // 模块级互动开关（默认开启 Toybox 互动、默认关闭点击弹 Emoji；随布局/预设持久化）
     bool isToyInteractionEnabled() const noexcept { return toyInteractionEnabled_; }

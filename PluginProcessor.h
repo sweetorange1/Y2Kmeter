@@ -20,10 +20,14 @@ class AnalyserHub;
 // ==========================================================
 struct HostPlayheadSnapshot
 {
-    bool   valid       = false;  // 是否有可用的播放位置信息（无 playhead / 宿主未报告时为 false）
-    bool   isPlaying   = false;  // 宿主是否正在播放
-    double bpm         = 0.0;    // 当前 BPM（0 = 未知）
-    double ppqPosition = 0.0;    // 当前播放位置（四分音符）
+    bool    valid                      = false;  // 是否有可用的播放位置信息（无 playhead / 宿主未报告时为 false）
+    bool    isPlaying                  = false;  // 宿主是否正在播放
+    double  bpm                        = 0.0;    // 当前 BPM（0 = 未知）
+    double  ppqPosition                = 0.0;    // 当前播放位置（四分音符）
+    int     timeSigNumerator           = 4;      // 拍号分子（默认 4）
+    int     timeSigDenominator         = 4;      // 拍号分母（默认 4）
+    double  ppqPositionOfLastBarStart  = -1.0;   // 最近小节起始 PPQ（< 0 表示未知）
+    int64_t barCount                   = -1;     // 当前 0-based 小节序号（< 0 表示未知）
 };
 
 // ==========================================================
@@ -397,10 +401,14 @@ private:
     // ---- 宿主播放位置缓存（音频线程写，UI 线程读，原子无锁）----
     //   · processBlock 每个音频块开头从 AudioPlayHead 读取并缓存；
     //   · Standalone 形态无 playhead，valid 恒为 false。
-    std::atomic<bool>   hostPlayheadValid   { false };
-    std::atomic<bool>   hostPlayheadPlaying { false };
-    std::atomic<double> hostPlayheadBpm     { 0.0 };
-    std::atomic<double> hostPlayheadPpq     { 0.0 };
+    std::atomic<bool>    hostPlayheadValid      { false };
+    std::atomic<bool>    hostPlayheadPlaying    { false };
+    std::atomic<double>  hostPlayheadBpm        { 0.0 };
+    std::atomic<double>  hostPlayheadPpq        { 0.0 };
+    std::atomic<int>     hostPlayheadTsNum      { 4 };
+    std::atomic<int>     hostPlayheadTsDen      { 4 };
+    std::atomic<double>  hostPlayheadLastBarPpq { -1.0 };
+    std::atomic<int64_t> hostPlayheadBarCount   { -1 };
 
     // 上一块缓存的 ppq 是否有效（仅音频线程读写，非原子）。
     //   用于检测宿主"重置播放"（transport 跳回开头 / 循环折返 / 停止后回拖时间线再播放）：

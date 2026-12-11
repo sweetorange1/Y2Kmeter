@@ -147,6 +147,27 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                 else
                     hostPlayheadBpm.store (0.0, std::memory_order_relaxed);
 
+                if (const auto ts = pos->getTimeSignature())
+                {
+                    hostPlayheadTsNum.store (ts->numerator > 0 ? ts->numerator : 4, std::memory_order_relaxed);
+                    hostPlayheadTsDen.store (ts->denominator > 0 ? ts->denominator : 4, std::memory_order_relaxed);
+                }
+                else
+                {
+                    hostPlayheadTsNum.store (4, std::memory_order_relaxed);
+                    hostPlayheadTsDen.store (4, std::memory_order_relaxed);
+                }
+
+                if (const auto lastBar = pos->getPpqPositionOfLastBarStart(); lastBar.hasValue() && std::isfinite (*lastBar))
+                    hostPlayheadLastBarPpq.store (*lastBar, std::memory_order_relaxed);
+                else
+                    hostPlayheadLastBarPpq.store (-1.0, std::memory_order_relaxed);
+
+                if (const auto bar = pos->getBarCount(); bar.hasValue() && *bar >= 0)
+                    hostPlayheadBarCount.store (*bar, std::memory_order_relaxed);
+                else
+                    hostPlayheadBarCount.store (-1, std::memory_order_relaxed);
+
                 if (const auto ppq = pos->getPpqPosition())
                 {
                     // 宿主"重置播放"跟随：
@@ -345,10 +366,14 @@ AnalyserHub& Y2KmeterAudioProcessor::getAnalyserHub() noexcept
 HostPlayheadSnapshot Y2KmeterAudioProcessor::getHostPlayheadSnapshot() const noexcept
 {
     HostPlayheadSnapshot s;
-    s.valid       = hostPlayheadValid.load (std::memory_order_relaxed);
-    s.isPlaying   = hostPlayheadPlaying.load (std::memory_order_relaxed);
-    s.bpm         = hostPlayheadBpm.load (std::memory_order_relaxed);
-    s.ppqPosition = hostPlayheadPpq.load (std::memory_order_relaxed);
+    s.valid                     = hostPlayheadValid.load (std::memory_order_relaxed);
+    s.isPlaying                 = hostPlayheadPlaying.load (std::memory_order_relaxed);
+    s.bpm                       = hostPlayheadBpm.load (std::memory_order_relaxed);
+    s.ppqPosition               = hostPlayheadPpq.load (std::memory_order_relaxed);
+    s.timeSigNumerator          = hostPlayheadTsNum.load (std::memory_order_relaxed);
+    s.timeSigDenominator        = hostPlayheadTsDen.load (std::memory_order_relaxed);
+    s.ppqPositionOfLastBarStart = hostPlayheadLastBarPpq.load (std::memory_order_relaxed);
+    s.barCount                  = hostPlayheadBarCount.load (std::memory_order_relaxed);
     return s;
 }
 

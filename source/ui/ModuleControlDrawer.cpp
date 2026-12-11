@@ -1563,6 +1563,13 @@ void ModuleControlDrawer::detachSliderCallbacks()
         }
         if (r != nullptr && r->colourBtn != nullptr)
             r->colourBtn->onClick = nullptr;
+        if (r != nullptr && r->textEditor != nullptr)
+        {
+            r->textEditor->onTextChange = nullptr;
+            r->textEditor->onReturnKey  = nullptr;
+            r->textEditor->onEscapeKey  = nullptr;
+            r->textEditor->onFocusLost  = nullptr;
+        }
     }
     if (colourEditor_ != nullptr)
     {
@@ -1736,6 +1743,30 @@ void ModuleControlDrawer::rebuild()
                 markNoToy (*cb);
                 inner.addAndMakeVisible (*cb);
                 row->colourBtn = std::move (cb);
+                break;
+            }
+            case ParamDef::Kind::text:
+            {
+                auto te = std::make_unique<juce::TextEditor>();
+                te->setMultiLine (false);
+                te->setReturnKeyStartsNewLine (false);
+                te->setInputRestrictions (row->def.maxLength);
+                te->setFont (PinkXP::getNoteFont (10.0f, juce::Font::plain));
+                te->setColour (juce::TextEditor::backgroundColourId, PinkXP::content);
+                te->setColour (juce::TextEditor::textColourId,       PinkXP::ink);
+                te->setColour (juce::TextEditor::outlineColourId,    PinkXP::dark);
+                te->setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+                te->setColour (juce::CaretComponent::caretColourId,  PinkXP::sel);
+                if (row->def.placeholder.isNotEmpty())
+                    te->setTextToShowWhenEmpty (y2k::tr (row->def.placeholder), PinkXP::ink.withAlpha (0.45f));
+                te->onTextChange = [this, idx, tp = te.get()] { onParamTextChanged (idx, tp->getText()); };
+                te->onReturnKey  = [tp = te.get()] { tp->giveAwayKeyboardFocus(); };
+                te->onEscapeKey  = [tp = te.get()] { tp->giveAwayKeyboardFocus(); };
+                te->onFocusLost  = [this, idx, tp = te.get()] { onParamTextChanged (idx, tp->getText()); };
+                tip (*te);
+                markNoToy (*te);
+                inner.addAndMakeVisible (*te);
+                row->textEditor = std::move (te);
                 break;
             }
         }
@@ -1925,6 +1956,20 @@ void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
     owner.setLastChangedParamFocusHint ({});
 }
 
+void ModuleControlDrawer::onParamTextChanged (size_t rowIndex, const juce::String& text)
+{
+    if (syncing || rowIndex >= rows.size())
+        return;
+
+    owner.setFullParamText (rows[rowIndex]->def.id, text);
+    owner.setLastChangedParamCoalesceKey ("param:" + owner.getModuleId() + ":" + rows[rowIndex]->def.id);
+    owner.setLastChangedParamFocusHint ("drawer:" + rows[rowIndex]->def.id);
+    if (owner.onParamChangedByUser)
+        owner.onParamChangedByUser (owner);
+    owner.setLastChangedParamCoalesceKey ({});
+    owner.setLastChangedParamFocusHint ({});
+}
+
 bool ModuleControlDrawer::rebuildGroups()
 {
     std::vector<GroupBucket> nextGroups;
@@ -2058,6 +2103,14 @@ bool ModuleControlDrawer::syncFromModuleInternal()
             case ParamDef::Kind::colour:
                 if (r->colourBtn != nullptr)
                     r->colourBtn->setColourRgb24 (y2k::palette::paramDoubleToRgb24 (v));
+                break;
+            case ParamDef::Kind::text:
+                if (r->textEditor != nullptr && ! r->textEditor->hasKeyboardFocus (true))
+                {
+                    const auto curText = owner.getFullParamText (r->def.id);
+                    if (r->textEditor->getText() != curText)
+                        r->textEditor->setText (curText, juce::dontSendNotification);
+                }
                 break;
         }
     }
@@ -2462,6 +2515,17 @@ ModuleControlDrawer::DrawerMetrics ModuleControlDrawer::computeMetrics()
                 globalPrefCardInnerW = juce::jmax (globalPrefCardInnerW, PinkXP::ui (224));
                 globalWideCardInnerW = juce::jmax (globalWideCardInnerW, PinkXP::ui (224));
             }
+            else if (r.def.kind == ParamDef::Kind::text)
+            {
+                const int minTextW   = PinkXP::ui (128);
+                const int idealTextW = PinkXP::ui (186);
+                globalMinCardInnerW  = juce::jmax (globalMinCardInnerW, minTextW);
+                grpSideLabelMax      = juce::jmax (grpSideLabelMax, lw);
+                grpSideIdealCtl      = juce::jmax (grpSideIdealCtl, idealTextW);
+                grpSideWideCtl       = juce::jmax (grpSideWideCtl,  idealTextW);
+                globalPrefCardInnerW = juce::jmax (globalPrefCardInnerW, PinkXP::ui (260));
+                globalWideCardInnerW = juce::jmax (globalWideCardInnerW, PinkXP::ui (280));
+            }
             else if (r.def.kind == ParamDef::Kind::choice)
             {
                 int maxBtnW = 0;
@@ -2661,6 +2725,8 @@ ModuleControlDrawer::ComputedLayout ModuleControlDrawer::computeLayoutForTab (
                 return m.toggleW;
             if (r.def.kind == ParamDef::Kind::colour)
                 return m.colourBtnW;
+            if (r.def.kind == ParamDef::Kind::text)
+                return PinkXP::ui (128);
             if (r.def.kind == ParamDef::Kind::slider)
                 return (cardSliderBoxW > 0 ? cardSliderBoxW : PinkXP::ui (68)) + m.sliderMinTrack;
             int sum = 0;
@@ -2835,6 +2901,26 @@ ModuleControlDrawer::ComputedLayout ModuleControlDrawer::computeLayoutForTab (
                 }
 
                 y += m.gap;
+                rl.highlightRect = { cardInnerX - 2, rowTopY - 2, cardInnerW + 4, (y - m.gap) - rowTopY + 4 };
+            }
+            else if (r.def.kind == ParamDef::Kind::text)
+            {
+                const int minTextW = PinkXP::ui (128);
+                const bool sideBySide = (colLabelW > 0)
+                                        && (lw <= colLabelW - m.labelGap)
+                                        && (sideCtlW >= minTextW);
+                if (sideBySide)
+                {
+                    rl.labelRect = { cardInnerX, y, colLabelW - m.labelGap, m.rowH };
+                    rl.textRect  = { cardInnerX + colLabelW, y, sideCtlW, m.rowH };
+                }
+                else
+                {
+                    rl.labelRect = { cardInnerX, y, cardInnerW, m.rowH };
+                    y += m.rowH + m.stackedGap;
+                    rl.textRect  = { cardInnerX, y, cardInnerW, m.rowH };
+                }
+                y += m.rowH + m.gap;
                 rl.highlightRect = { cardInnerX - 2, rowTopY - 2, cardInnerW + 4, (y - m.gap) - rowTopY + 4 };
             }
             else // ParamDef::Kind::choice
@@ -3044,6 +3130,7 @@ void ModuleControlDrawer::applyLayout()
             for (auto& b : r->btns) b->setVisible (rl.visible);
             if (r->slider != nullptr) r->slider->setVisible (rl.visible);
             if (r->colourBtn != nullptr) r->colourBtn->setVisible (rl.visible);
+            if (r->textEditor != nullptr) r->textEditor->setVisible (rl.visible);
             if (! rl.visible)
             {
                 r->labelRect     = {};
@@ -3074,6 +3161,10 @@ void ModuleControlDrawer::applyLayout()
                     colourEditor_->setBounds (rl.colourEditorRect);
                     shownColourEditor = true;
                 }
+            }
+            else if (r->def.kind == ParamDef::Kind::text && r->textEditor != nullptr)
+            {
+                r->textEditor->setBounds (rl.textRect);
             }
             else
             {

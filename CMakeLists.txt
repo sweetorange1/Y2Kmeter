@@ -851,6 +851,9 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/NowPlayingModule.h
   source/ui/modules/NowPlayingModule.cpp
   source/standalone/AutoWakeController.h
+  # P05：录屏美学「歌曲信息铭牌 / Track Card」（Standalone + VST3/AU 双端）
+  source/ui/modules/TrackCardModule.h
+  source/ui/modules/TrackCardModule.cpp
   # v3.3：小工具模块（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
   source/ui/modules/UtilityModule.h
   source/ui/modules/UtilityModule.cpp
@@ -1923,6 +1926,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_now_playing_p03_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_now_playing_p03_test COMMAND Y2Kmeter_now_playing_p03_test)
+
+# P05 录屏美学「歌曲信息铭牌 / Track Card」与 5 场景首启向导测试与离屏截图
+add_executable(Y2Kmeter_track_card_p05_test tests/track_card_p05_test.cpp)
+target_compile_features(Y2Kmeter_track_card_p05_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_track_card_p05_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_track_card_p05_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_track_card_p05_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_track_card_p05_test COMMAND Y2Kmeter_track_card_p05_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

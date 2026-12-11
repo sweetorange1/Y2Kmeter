@@ -136,7 +136,7 @@ namespace
             "tempo_key", "recorder", "system_monitor", "utility",
             "woven_scope", "harmonic_roll",
             "visual_stage", "polar_radar", "retro_deck", "beat_matrix", "glyph_matrix",
-            "winamp_player", "winamp", "now_playing"
+            "winamp_player", "winamp", "now_playing", "track_card"
         };
         return kAllowed.find (typeStr.toStdString()) != kAllowed.end();
     }
@@ -828,6 +828,39 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         };
         for (const char* k : kPrivateKeys)
             copy.removeProperty (k, nullptr);
+    }
+
+    // 3.6) P05 Track Card module: preserve visual toggles and bounded user-authored display fields;
+    //      strip absolute local file paths, local base64 cover blobs, and live SMTC private fields.
+    if (moduleType == "track_card" || moduleType == "trackcard")
+    {
+        static const char* const kStripTrackCardKeys[] = {
+            "coverPath", "imagePath", "filePath", "coverArtPngB64",
+            "artwork", "artworkBase64", "coverBase64",
+            "liveTitle", "liveArtist", "liveAlbum", "sourceApp", "sourceAppId", "sourceAppName"
+        };
+        for (const char* k : kStripTrackCardKeys)
+            copy.removeProperty (k, nullptr);
+
+        // If followSystem was active, never leak private listening titles into shared Workshop packages
+        if ((bool) copy.getProperty ("followSystem", false))
+        {
+            copy.removeProperty ("trackTitle", nullptr);
+            copy.removeProperty ("producerCredit", nullptr);
+        }
+        else
+        {
+            if (copy.hasProperty ("trackTitle"))
+                copy.setProperty ("trackTitle", copy.getProperty ("trackTitle").toString().substring (0, 80), nullptr);
+            if (copy.hasProperty ("producerCredit"))
+                copy.setProperty ("producerCredit", copy.getProperty ("producerCredit").toString().substring (0, 60), nullptr);
+        }
+
+        if (copy.hasProperty ("customWorkshopId"))
+        {
+            const auto rawId = copy.getProperty ("customWorkshopId").toString().retainCharacters ("0123456789").substring (0, 16);
+            copy.setProperty ("customWorkshopId", rawId, nullptr);
+        }
     }
 
     // 4) Generic defense-in-depth recursive strip for any accidental path/secret key
