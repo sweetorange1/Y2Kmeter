@@ -37,7 +37,7 @@ inline constexpr int    kPowerDefaultEcoFps            = 15;
 struct PowerThrottleInput
 {
     bool   autoPowerSaveEnabled   = true;
-    bool   obsOverlayActive       = false; // P06: OBS 透明挂件直播采集期间严禁触发 0 FPS 冻结或静音降帧
+    bool   captureProtected       = false; // 窗口尺寸锁定 / 绿幕等 OBS 采集态期间严禁触发 0 FPS 冻结或静音降帧
     bool   fullscreenOccluded     = false;
     bool   screenLockedOrAsleep   = false;
     float  latestAudioRmsDb       = -144.0f;

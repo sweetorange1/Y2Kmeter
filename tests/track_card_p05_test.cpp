@@ -370,7 +370,7 @@ void testInlineEditAndDrawerTextParams()
     const bool exitedClean = ! card.isInlineEditingActive();
     check (enteredEdit && exitedClean, "T3.2 Double-click opens inline TextEditor and exits cleanly without trapping focus");
 
-    // 校验 ParamDef::Kind::text 读写闭环
+    // 校验 ParamDef::Kind::text 读写闭环（含 Manual-First BPM / Key 字段）+ Auto-Detect 默认关闭
     std::vector<ParamDef> defs;
     card.buildParamDefs (defs);
     int textParamCount = 0;
@@ -379,12 +379,83 @@ void testInlineEditAndDrawerTextParams()
             ++textParamCount;
     card.setFullParamText ("trackTitle", "NEON DRIFT 2001");
     card.setFullParamText ("producerCredit", "PROD. BY @ISAAC");
+    card.setFullParamText ("customBpm", "142.5");
+    card.setFullParamText ("customKey", "C#m");
     card.setFullParamText ("customWorkshopId", "WS #123456789");
-    check (textParamCount == 3
+    check (textParamCount == 5
+           && ! card.isAutoDetectBpmKeyEnabled()
            && card.getFullParamText ("trackTitle") == "NEON DRIFT 2001"
            && card.getFullParamText ("producerCredit") == "PROD. BY @ISAAC"
+           && card.getFullParamText ("customBpm") == "142.5"
+           && card.getFullParamText ("customKey") == "C#m"
            && card.getFullParamText ("customWorkshopId") == "123456789",
-           "T3.3 ModulePanel ParamDef::Kind::text round-trips Track/Producer/Workshop ID cleanly");
+           "T3.3 ModulePanel ParamDef::Kind::text round-trips Track/Producer/BPM/Key/Workshop ID cleanly & autoDetect defaults OFF");
+
+    // 校验 Manual-First BPM / Key 优先级与双击内联编辑 BPM / Key 胶囊
+    {
+        TrackCardModule prio (hub, /*isPluginHost=*/false);
+        prio.setSize (440, 152);
+        prio.setVisible (true);
+        prio.setMusicAnalysisOverrideForTest (true, 118.0f, "Am", -12.0f);
+
+        // 1) 无手动、无 DAW、autoDetect=false -> BPM & Key 均干净隐藏（绝不乱弹自动估算值）
+        check (! prio.isAutoDetectBpmKeyEnabled()
+               && prio.resolveDisplayBpmTextForTest().isEmpty()
+               && prio.resolveDisplayKeyTextForTest().isEmpty(),
+               "T3.4 Manual-first default: BPM & Key stay cleanly hidden when empty & autoDetect=false");
+
+        // 2) 开启 opt-in autoDetect=true -> 显示 AnalyserHub 估算值
+        prio.setAutoDetectBpmKeyEnabled (true);
+        check (prio.resolveDisplayBpmTextForTest() == "118 BPM"
+               && prio.resolveDisplayKeyTextForTest() == "Am",
+               "T3.5 Opt-in autoDetectBpmKey=true reveals live AnalyserHub BPM & Key");
+
+        // 3) DAW Host BPM 覆盖 AnalyserHub BPM；用户手动 BPM / Key 覆盖一切！
+        HostPlayheadSnapshot dawPh;
+        dawPh.valid = true; dawPh.isPlaying = true; dawPh.bpm = 136.0;
+        prio.setPlayheadOverrideForTest (true, dawPh);
+        check (prio.resolveDisplayBpmTextForTest() == "136 BPM",
+               "T3.6 DAW Host BPM takes priority over auto-detect BPM");
+
+        prio.setCustomBpm ("142");
+        prio.setCustomKey ("F#m");
+        check (prio.resolveDisplayBpmTextForTest() == "142 BPM"
+               && prio.resolveDisplayKeyTextForTest() == "F#m",
+               "T3.7 Manual customBpm & customKey override DAW Host & AnalyserHub");
+
+        // 4) 绘制后命中 BPM / Key 胶囊并双击进入内联编辑
+        {
+            juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            prio.paintEntireComponent (g, true);
+        }
+        const auto bpmRc = prio.getBpmHitBounds();
+        const auto keyRc = prio.getKeyHitBounds();
+        bool bpmDblOk = false, keyDblOk = false;
+        if (! bpmRc.isEmpty())
+        {
+            const juce::Point<float> bp ((float) bpmRc.getCentreX(), (float) bpmRc.getCentreY());
+            juce::MouseEvent ev (ms, bp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &prio, &prio, juce::Time::getCurrentTime(), bp, juce::Time::getCurrentTime(), 2, false);
+            static_cast<juce::Component&> (prio).mouseDoubleClick (ev);
+            bpmDblOk = prio.isInlineEditingActive();
+            prio.setVisible (false);
+            prio.setVisible (true);
+        }
+        if (! keyRc.isEmpty())
+        {
+            const juce::Point<float> kp ((float) keyRc.getCentreX(), (float) keyRc.getCentreY());
+            juce::MouseEvent ev (ms, kp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &prio, &prio, juce::Time::getCurrentTime(), kp, juce::Time::getCurrentTime(), 2, false);
+            static_cast<juce::Component&> (prio).mouseDoubleClick (ev);
+            keyDblOk = prio.isInlineEditingActive();
+            prio.setVisible (false);
+        }
+        check (! bpmRc.isEmpty() && ! keyRc.isEmpty() && bpmDblOk && keyDblOk,
+               "T3.8 Double-clicking BPM & Key pills enters inline TextEditor cleanly");
+    }
 }
 
 // ==========================================================
@@ -396,6 +467,9 @@ void testPersistenceSmtcAndPresetSanitization()
     TrackCardModule card (hub, /*isPluginHost=*/false);
     card.setTrackTitle ("MIDNIGHT BREAKBEAT");
     card.setProducerCredit ("PROD. BY @Y2K");
+    card.setCustomBpm ("142");
+    card.setCustomKey ("F#m");
+    card.setAutoDetectBpmKeyEnabled (false);
     card.setCustomWorkshopId ("3852817930");
     card.setCustomCoverImage (makeProducerCoverArt());
 
@@ -407,9 +481,12 @@ void testPersistenceSmtcAndPresetSanitization()
     restored.restoreModuleSpecificState (saved);
     check (restored.getTrackTitle() == "MIDNIGHT BREAKBEAT"
            && restored.getProducerCredit() == "PROD. BY @Y2K"
+           && restored.getCustomBpm() == "142"
+           && restored.getCustomKey() == "F#m"
+           && ! restored.isAutoDetectBpmKeyEnabled()
            && restored.getCustomWorkshopId() == "3852817930"
            && restored.hasCustomCoverImage(),
-           "T4.2 TrackCard local state restores title, producer, Workshop ID & cover art cleanly");
+           "T4.2 TrackCard local state restores title, producer, customBpm, customKey, Workshop ID & cover art cleanly");
 
     // Standalone Follow System Playing 订阅 refcount 精准增减
     auto& svc = y2k::media::SystemMediaService::getInstance();
@@ -440,9 +517,11 @@ void testPersistenceSmtcAndPresetSanitization()
     dirty.setProperty ("followSystem", false, nullptr);
     const auto cleanManual = y2k::preset::sanitizeModuleStateForShare ("track_card", dirty);
     check (cleanManual.getProperty ("trackTitle").toString() == "MIDNIGHT BREAKBEAT"
+           && cleanManual.getProperty ("customBpm").toString() == "142"
+           && cleanManual.getProperty ("customKey").toString() == "F#m"
            && cleanManual.getProperty ("customWorkshopId").toString() == "3852817930"
            && ! cleanManual.hasProperty ("coverArtPngB64"),
-           "T5.2 Manual TrackCard share keeps bounded title/Workshop ID while still stripping cover blob & paths");
+           "T5.2 Manual TrackCard share keeps bounded title/BPM/Key/Workshop ID while still stripping cover blob & paths");
 
     svc.setMockSnapshotOverride (false);
 }

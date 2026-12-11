@@ -16,6 +16,8 @@ inline constexpr int kEqWidth    = 275;
 inline constexpr int kEqHeight   = 116;
 inline constexpr int kPlWidth    = 275;
 inline constexpr int kPlMinHeight = 116;
+inline constexpr int kCoverWidth  = 116;
+inline constexpr int kCoverHeight = 116;
 
 // Decodes Windows BMP / OS2 BMP (1/4/8-bit palette, RLE4, RLE8, 16/24/32-bit, bitfields,
 // top-down & bottom-up) directly into a SoftwareImageType ARGB juce::Image.

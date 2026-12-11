@@ -86,6 +86,12 @@ Name: "standalone"; Description: "Standalone Application (EXE)"; Types: full com
 Name: "vst3";       Description: "VST3 Plugin";                   Types: full custom
 
 ; -----------------------------------------------------------------------
+; 可选任务：开机自动启动（默认勾选，用户可随时取消，与软件内 AutostartHelper 同步）
+; -----------------------------------------------------------------------
+[Tasks]
+Name: "autostart"; Description: "Start Y2Kmeter automatically when Windows starts"; GroupDescription: "Additional options:"; Components: standalone
+
+; -----------------------------------------------------------------------
 ; 安装前先删除旧文件，强制覆盖安装（解决"升级后仍是旧版本"问题）
 ; -----------------------------------------------------------------------
 [InstallDelete]
@@ -238,6 +244,12 @@ Filename: "{app}\{#MyAppExeName}"; \
     Description: "启动 {#MyAppName}"; \
     Flags: nowait postinstall skipifsilent; \
     Components: standalone
+
+; -----------------------------------------------------------------------
+; 开机自启注册表项（与 AutostartHelper 键名与参数完全一致，卸载自动清理）
+; -----------------------------------------------------------------------
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Y2Kmeter"; ValueData: """{app}\{#MyAppExeName}"" --autostart"; Tasks: autostart; Components: standalone; Flags: uninsdeletevalue
 
 ; -----------------------------------------------------------------------
 ; 代码：

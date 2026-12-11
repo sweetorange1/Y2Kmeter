@@ -3,6 +3,7 @@
 
 #include <JuceHeader.h>
 #include <unordered_map>
+#include "source/ui/PresetAccordionPopup.h"
 
 // ============================================================
 // 为绕过 MSVC 同进程多文件编译时 include guard 串扰问题，
@@ -81,14 +82,11 @@ enum class ModuleType
     harmonicRoll,   // 27: Musical pitch piano roll / Circle of Fifths chroma wheel / tuner
     visualStage,    // 28: Unified multi-scene visual playground (Polar / Deck / Beat / Glyph)
 
-    // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
+    // Classic Winamp 2.x local music player with .wsz online skin store + magnetic Cover/ART deck (Standalone only)
     winampPlayer,   // 29
 
-    // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
-    nowPlaying,     // 30
-
     // P05: Producer / DAW Screen-Recording Track Card nameplate (Standalone + VST3/AU)
-    trackCard       // 31
+    trackCard       // 30
 };
 
 juce::String getModuleDisplayName(ModuleType t);
@@ -1269,10 +1267,15 @@ public:
     // 5 秒首启场景 4 选 1 快速向导回调（仅 Standalone 预设下拉可见）
     std::function<void()> onOnboardingWizardClicked;
 
-    // P06: OBS 透明挂件模式切换 & 3 步 OBS 采集指南回调（仅 Standalone 预设下拉可见）
-    std::function<void()> onToggleObsOverlayModeClicked;
+    // P06: Plain-language OBS Capture Help dialog callback (Standalone preset popup)
     std::function<void()> onOpenObsGuideClicked;
-    std::function<bool()> isObsOverlayModeActive;
+
+    // Single-Expand Accordion Preset Popup state builder & trigger (exposed for tests & UI)
+    y2k::ui::PresetAccordionState buildPresetAccordionState() const;
+    void                          openPresetAccordionPopup();
+    void                          closePresetAccordionPopup();
+    void                          handlePresetAccordionAction (int id);
+    juce::Rectangle<int>          getPresetTriggerBounds() const noexcept { return layoutPresetBox.getBounds(); }
 
     // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
     enum class OnboardingSpotlightTarget
@@ -1749,7 +1752,32 @@ private:
     //   · 内置布局选中后通过 onLayoutPresetChanged 通知 Editor 执行布局变更；
     //     本地保存/载入弹 FileChooser；工坊两项分别触发 onWorkshopPublishClicked /
     //     onWorkshopClicked。
-    juce::ComboBox   layoutPresetBox;
+    // 统一预设按钮（保持既有 PinkXP ComboBox 外观与工具栏占位，点击时弹出单展开手风琴菜单）
+    class AccordionTriggerBox final : public juce::ComboBox
+    {
+    public:
+        std::function<void()> onShowAccordionPopup;
+        void showPopup() override
+        {
+            if (onShowAccordionPopup)
+            {
+                onShowAccordionPopup();
+                return;
+            }
+            juce::ComboBox::showPopup();
+        }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isLeftButtonDown() && isEnabled() && onShowAccordionPopup)
+            {
+                onShowAccordionPopup();
+                return;
+            }
+            juce::ComboBox::mouseDown (e);
+        }
+    };
+    AccordionTriggerBox                           layoutPresetBox;
+    std::unique_ptr<y2k::ui::PresetAccordionPopup> presetAccordionPopup_;
 
     // 预设下拉动作项 ID（与 LayoutPreset 枚举 1..35 严格隔离）
     static constexpr int kPresetActionBase             = 1000;
@@ -1758,7 +1786,6 @@ private:
     static constexpr int kPresetActionWorkshopPublish  = 1003;
     static constexpr int kPresetActionWorkshopDownload = 1004;
     static constexpr int kPresetActionOnboardingWizard = 1005;
-    static constexpr int kPresetActionObsOverlayMode   = 1006;
     static constexpr int kPresetActionObsGuide         = 1007;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）

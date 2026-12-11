@@ -1091,6 +1091,7 @@ WinampModule::WinampModule()
         {
             if (engine_.getCurrentIndex() >= 0)
                 selectedTrackIdx_ = engine_.getCurrentIndex();
+            refreshLocalArtworkCacheForCurrentTrack();
             if (playlistHub_ != nullptr)
                 playlistHub_->refreshLiveQueueView();
             updateTimerCadence();
@@ -1328,7 +1329,7 @@ void WinampModule::setSkinMaskEnabled (bool /*enabled*/, bool /*notifyUser*/)
 
 bool WinampModule::areAllVisibleDecksShaded() const noexcept
 {
-    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist })
+    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist, DeckId::cover })
         if (dockLayout_.isDeckVisible (id) && ! dockLayout_.isDeckShaded (id))
             return false;
     return true;
@@ -1341,7 +1342,7 @@ void WinampModule::toggleAllDecksShadeWithUndo()
 
     beginUndoGesture();
     bool anyChanged = false;
-    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist })
+    for (DeckId id : { DeckId::main, DeckId::eq, DeckId::playlist, DeckId::cover })
     {
         if (dockLayout_.isDeckVisible (id) && dockLayout_.isDeckShaded (id) != targetShaded)
         {
@@ -1382,6 +1383,7 @@ bool WinampModule::isDeckUsingBuiltInVector (DeckId deck) const noexcept
         case DeckId::main:     return ! skin_->hasCustomMain;
         case DeckId::eq:       return ! skin_->hasCustomEq;
         case DeckId::playlist: return ! skin_->hasCustomPlaylist;
+        case DeckId::cover:    return true; // Cover deck uses vector renderer with .wsz auto-tinting
         default:               return true;
     }
 }
@@ -1430,6 +1432,17 @@ void WinampModule::updateTimerCadence()
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const bool hasTransient = (now < transientMarqueeUntilSec_);
     const bool hasToast     = isStatusToastActive (now);
+    const bool followSys    = isActivelyFollowingSystemMedia();
+    bool sysPlaying         = false;
+    if (followSys)
+    {
+        const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        sysPlaying = snap.active && snap.playing;
+    }
+    const bool coverVisible = dockLayout_.isDeckVisible (DeckId::cover) && ! dockLayout_.isDeckShaded (DeckId::cover);
+    const bool coverVinylSpinning = coverVisible
+                                 && coverArtMode_ == y2k::winamp::CoverArtMode::spinningVinyl
+                                 && (playing || radioActive || sysPlaying);
 
     if (isUsingWmpFreeformSkin())
     {
@@ -1446,6 +1459,18 @@ void WinampModule::updateTimerCadence()
     {
         if (! isTimerRunning() || getTimerInterval() > 40)
             startTimerHz (30);
+    }
+    else if (coverVinylSpinning)
+    {
+        // P03 20Hz repaint gate for Spinning Vinyl while system media plays
+        if (! isTimerRunning() || std::abs (getTimerInterval() - 50) > 10)
+            startTimerHz (20);
+    }
+    else if (followSys)
+    {
+        // P03 1Hz low-power poll while following system media (Pixel Cover or paused SMTC)
+        if (! isTimerRunning() || std::abs (getTimerInterval() - 1000) > 150)
+            startTimerHz (1);
     }
     else
     {
@@ -2027,6 +2052,10 @@ void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId 
                 &clampedScroll);
             plScrollRow_ = clampedScroll;
         }
+        else if (deck == DeckId::cover)
+        {
+            y2k::winamp::WinampVectorRenderer::paintCoverDeck (g, renderState, ox, oy, ds.shaded);
+        }
     }
     else if (skin_ != nullptr)
     {
@@ -2051,7 +2080,7 @@ void WinampModule::paintSingleDeckAndSeamsForOverlay (juce::Graphics& g, DeckId 
     const auto accent  = PinkXP::sel;
     const auto core    = PinkXP::selInk;
 
-    for (DeckId otherId : { DeckId::main, DeckId::eq, DeckId::playlist })
+    for (DeckId otherId : { DeckId::main, DeckId::eq, DeckId::playlist, DeckId::cover })
     {
         if (otherId == deck || ! dockLayout_.isDeckVisible (otherId))
             continue;
@@ -2570,6 +2599,11 @@ void WinampModule::resetAllSettingsAndPlaylist()
     prevShowEq_        = true;
     prevShowPl_        = true;
     compactSavedLayout_ = {};
+    coverArtMode_      = y2k::winamp::CoverArtMode::pixelCover;
+    coverVinylAngleRad_ = 0.0f;
+    cachedLocalArtworkPath_.clear();
+    cachedLocalArtwork_ = {};
+    setFollowSystemPlaying (false);
     engine_.setRadioBufferSeconds (4.0f);
 
     wmpRuntime_.reset();
@@ -2701,6 +2735,10 @@ WinampModule::ClusterHit WinampModule::hitTestCluster (juce::Point<int> localPos
             }
         }
     }
+    else if (deck == DeckId::cover)
+    {
+        out.zone = y2k::winamp::WinampVectorRenderer::hitTestCoverLocal (dp, ds.shaded);
+    }
 
     return out;
 }
@@ -2737,6 +2775,8 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("skinPath",      activeSkinPath_, nullptr);
     state.setProperty ("showEq",        dockLayout_.isDeckVisible (DeckId::eq), nullptr);
     state.setProperty ("showPl",        dockLayout_.isDeckVisible (DeckId::playlist), nullptr);
+    state.setProperty ("showCover",     dockLayout_.isDeckVisible (DeckId::cover), nullptr);
+    state.setProperty ("coverArtMode",  (int) coverArtMode_, nullptr);
     state.setProperty ("showRemaining", showRemaining_, nullptr);
     state.setProperty ("skinMask",      skinMaskEnabled_, nullptr);
     state.setProperty ("visMode",       (int) visMode_, nullptr);
@@ -2814,6 +2854,10 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("prevShowPl"))    prevShowPl_      = (bool) state.getProperty ("prevShowPl");
     if (state.hasProperty ("radioBufferSec"))
         engine_.setRadioBufferSeconds ((float) (double) state.getProperty ("radioBufferSec"));
+    if (state.hasProperty ("coverArtMode"))
+        coverArtMode_ = ((int) state.getProperty ("coverArtMode") == 1)
+                            ? y2k::winamp::CoverArtMode::spinningVinyl
+                            : y2k::winamp::CoverArtMode::pixelCover;
     if (state.hasProperty ("followSystem"))
         setFollowSystemPlaying ((bool) state.getProperty ("followSystem"));
 
@@ -3067,6 +3111,17 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
             return { y2k::help::make ("Equalizer Toggle", "Show or hide the 10-band classic EQ deck."), false };
         case HitZone::mainPlToggle:
             return { y2k::help::make ("Playlist Toggle", "Show or hide the classic playlist editor."), false };
+        case HitZone::mainArtToggle:
+            return { y2k::help::make ("Album Art Deck (ART)", "Show or hide the magnetic square album cover & spinning vinyl deck."), false };
+        case HitZone::coverTitleBar:
+            return { y2k::help::make ("Album Cover Deck", "Drag to magnetically dock around Main, EQ, or Playlist. Double-click to toggle 14px Shade Mode."), false };
+        case HitZone::coverShade:
+            return { y2k::help::make ("Window Shade Mode", "Collapse or expand the Album Cover deck to a compact 14px bar."), false };
+        case HitZone::coverClose:
+            return { y2k::help::make ("Hide Album Cover", "Hide the Album Cover deck. Click ART on Main or right-click to re-open anytime."), false };
+        case HitZone::coverModeToggle:
+        case HitZone::coverArtArea:
+            return { y2k::help::make ("Cover Style (Pixel / Vinyl)", "Click to switch between crisp Pixel Cover and Spinning Pixel Vinyl."), false };
         case HitZone::mainSeek:
             return { y2k::help::make ("Seek Bar", "Drag or click to scrub track position (disabled on live radio streams)."), false };
         case HitZone::clutterO:
@@ -3184,7 +3239,13 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
 
     st.showEq             = dockLayout_.isDeckVisible (DeckId::eq);
     st.showPl             = dockLayout_.isDeckVisible (DeckId::playlist);
+    st.showCover          = dockLayout_.isDeckVisible (DeckId::cover);
     st.activeFocus        = true;
+    st.coverArtMode       = coverArtMode_;
+    st.coverVinylAngleRad = coverVinylAngleRad_;
+    st.coverUseWszTint    = (! isUsingBuiltInSkin() && skin_ != nullptr);
+    if (st.coverUseWszTint)
+        st.coverWszColors = skin_->pleditColors;
 
     st.currentTrackIndex  = engine_.getCurrentIndex();
     st.currentTrack       = engine_.getCurrentTrack();
@@ -3211,7 +3272,8 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
         st.transientMarquee = transientMarquee_;
     st.marqueeScrollPx    = marqueeScrollPx_;
 
-    // P03：系统「正在播放」跟随模式（本地与电台均未播放时接管滚屏歌名、时长与播放状态）
+    // P03：系统「正在播放」跟随模式（本地与电台均未播放时接管滚屏歌名、时长、封面与播放状态）
+    bool populatedCoverFromSystem = false;
     if (isActivelyFollowingSystemMedia())
     {
         const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
@@ -3223,6 +3285,31 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
                                              : y2k::winamp::PlayState::paused;
             st.durationSec = sysSnap.durationSec;
             st.positionSec = y2k::media::computeInterpolatedPositionSec (sysSnap, now);
+
+            st.coverArtwork     = sysSnap.artwork;
+            st.coverTitle       = sysSnap.title;
+            st.coverArtist      = sysSnap.artist;
+            st.coverSourceBadge = resolveSourceBadge (sysSnap.sourceAppName, false);
+            st.coverPlaying     = sysSnap.playing;
+            populatedCoverFromSystem = true;
+        }
+    }
+
+    if (! populatedCoverFromSystem)
+    {
+        if (st.currentTrack != nullptr)
+        {
+            st.coverArtwork     = cachedLocalArtwork_;
+            st.coverTitle       = st.currentTrack->isStream() && st.radioLiveTitle.isNotEmpty()
+                                      ? st.radioLiveTitle
+                                      : st.currentTrack->displayTitle;
+            st.coverSourceBadge = resolveSourceBadge ({}, st.currentTrack->isStream());
+            st.coverPlaying     = (st.playState == y2k::winamp::PlayState::playing);
+        }
+        else
+        {
+            st.coverSourceBadge = "LOCAL";
+            st.coverPlaying     = false;
         }
     }
 
@@ -3273,7 +3360,7 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
         : juce::Point<float> { 0.0f, 0.0f };
 
     // Draw order: stationary visible decks first, actively dragged sub-deck on top
-    std::array<DeckId, 3> order { DeckId::main, DeckId::eq, DeckId::playlist };
+    std::array<DeckId, 4> order { DeckId::main, DeckId::eq, DeckId::playlist, DeckId::cover };
     if (dragId != DeckId::none)
     {
         std::stable_partition (order.begin(), order.end(),
@@ -3326,6 +3413,10 @@ void WinampModule::paintContent (juce::Graphics& g, juce::Rectangle<int> content
                     ds.shaded,
                     &clampedScroll);
                 plScrollRow_ = clampedScroll;
+            }
+            else if (id == DeckId::cover)
+            {
+                y2k::winamp::WinampVectorRenderer::paintCoverDeck (g, renderState, ox, oy, ds.shaded);
             }
         }
         else if (skin_ != nullptr)
@@ -3399,7 +3490,7 @@ void WinampModule::paintMagneticSnapSeams (juce::Graphics& g)
     const auto accent  = PinkXP::sel;
     const auto core    = PinkXP::selInk;
 
-    for (DeckId otherId : { DeckId::main, DeckId::eq, DeckId::playlist })
+    for (DeckId otherId : { DeckId::main, DeckId::eq, DeckId::playlist, DeckId::cover })
     {
         if (otherId == dragId || ! dockLayout_.isDeckVisible (otherId))
             continue;
@@ -3521,6 +3612,18 @@ void WinampModule::paintWszMainDeck (juce::Graphics& g, bool shaded)
         WinampSkin::blitSprite (g, skin_->titlebarBmp, { 9, 18, 9, 9 }, { 254, 3, 9, 9 });
     if (pressedZone_ == HitZone::mainClose)
         WinampSkin::blitSprite (g, skin_->titlebarBmp, { 18, 9, 9, 9 }, { 264, 3, 9, 9 });
+
+    // Crisp .wsz-tinted ART toggle pill in titlebar (216, 2, 26x10) so Cover deck is 1-click on classic skins too
+    {
+        const bool coverOn = dockLayout_.isDeckVisible (DeckId::cover);
+        const auto artBg = coverOn ? skin_->pleditColors.selectedBg : skin_->pleditColors.normalBg;
+        const auto artFg = coverOn ? skin_->pleditColors.current    : skin_->pleditColors.normal;
+        g.setColour (artBg);
+        g.fillRect (216, 2, 26, 10);
+        g.setColour (artFg);
+        g.drawRect (216, 2, 26, 10, 1);
+        skin_->drawBitmapText (g, "ART", 221, 4, 3);
+    }
 
     // Clutterbar (10, 22, 8x43) with classic pressed O/A/I/D/V states from titlebar.bmp (y=44)
     if (skin_->titlebarBmp.getWidth() >= 312)
@@ -4227,11 +4330,48 @@ void WinampModule::timerCallback()
 
     const auto ps = engine_.getPlayState();
     const auto rs = engine_.getRadioStatus();
+    const bool followSys = isActivelyFollowingSystemMedia();
+    bool sysPlaying = false;
+    bool sysChanged = false;
+    if (followSys)
+    {
+        const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        sysPlaying = sysSnap.active && sysSnap.playing;
+        const int sysSec = (int) std::floor (y2k::media::computeInterpolatedPositionSec (sysSnap, now));
+        const uint64_t sig = ((uint64_t) (sysSnap.active ? 1u : 0u)
+                           | ((uint64_t) (sysSnap.playing ? 1u : 0u) << 1)
+                           | ((uint64_t) sysSnap.artworkGen << 2)
+                           | ((uint64_t) (uint32_t) sysSec << 32))
+                           ^ sysSnap.artworkHash
+                           ^ (uint64_t) sysSnap.title.hashCode64()
+                           ^ ((uint64_t) sysSnap.artist.hashCode64() * 11400714819323198485ull);
+        if (sig != lastSysMediaSig_)
+        {
+            lastSysMediaSig_ = sig;
+            sysChanged = true;
+        }
+    }
+
     const bool playingOrBuffering = (ps == y2k::winamp::PlayState::playing
                                      || rs == y2k::winamp::RadioStreamStatus::connecting
                                      || rs == y2k::winamp::RadioStreamStatus::buffering);
-    if (playingOrBuffering)
+    const bool anyPlaying = playingOrBuffering || sysPlaying;
+    if (anyPlaying)
         marqueeScrollPx_ += 22.0f * dt;
+
+    bool coverNeedsRepaint = sysChanged;
+    const bool coverVisible = dockLayout_.isDeckVisible (DeckId::cover)
+                           && ! (subDeckProxyActive_ && subDeckProxyDeck_ == DeckId::cover);
+    if (coverVisible && ! dockLayout_.isDeckShaded (DeckId::cover)
+        && coverArtMode_ == y2k::winamp::CoverArtMode::spinningVinyl && anyPlaying)
+    {
+        coverVinylAngleRad_ = std::fmod (coverVinylAngleRad_ + dt * 1.65f, juce::MathConstants<float>::twoPi);
+        if (now - coverLastRepaintSec_ >= 0.048) // 20Hz repaint gate
+        {
+            coverLastRepaintSec_ = now;
+            coverNeedsRepaint = true;
+        }
+    }
 
     bool toastNeedsRepaint = false;
     const bool toastActiveNow = isStatusToastActive (now);
@@ -4320,6 +4460,12 @@ void WinampModule::timerCallback()
             }
         }
 
+        if (coverVisible && coverNeedsRepaint)
+        {
+            const auto& covDs = dockLayout_.getDeck (DeckId::cover);
+            repaint (y2k::winamp::WinampDockLayout::toScaledPixelRect (covDs.rect, sc).expanded (1));
+        }
+
         if (toastNeedsRepaint)
             repaint();
     }
@@ -4345,7 +4491,8 @@ void WinampModule::updateCursorForHit (const ClusterHit& hit)
         return;
     }
 
-    if (hit.zone == HitZone::mainTitleBar || hit.zone == HitZone::eqTitleBar || hit.zone == HitZone::plTitleBar)
+    if (hit.zone == HitZone::mainTitleBar || hit.zone == HitZone::eqTitleBar
+        || hit.zone == HitZone::plTitleBar || hit.zone == HitZone::coverTitleBar)
     {
         setMouseCursor (juce::MouseCursor::NormalCursor);
         return;
@@ -4980,6 +5127,22 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
             case HitZone::plShade:
                 toggleDeckShadeWithUndo (DeckId::playlist);
                 break;
+            case HitZone::coverShade:
+                toggleDeckShadeWithUndo (DeckId::cover);
+                break;
+            case HitZone::coverClose:
+                setDeckVisibleWithUndo (DeckId::cover, false);
+                break;
+            case HitZone::mainArtToggle:
+                setDeckVisibleWithUndo (DeckId::cover, ! dockLayout_.isDeckVisible (DeckId::cover));
+                break;
+            case HitZone::coverModeToggle:
+            case HitZone::coverArtArea:
+                setCoverArtMode (coverArtMode_ == y2k::winamp::CoverArtMode::pixelCover
+                                     ? y2k::winamp::CoverArtMode::spinningVinyl
+                                     : y2k::winamp::CoverArtMode::pixelCover);
+                notifyUserStateChanged();
+                break;
             case HitZone::clutterA:
                 if (auto* top = getTopLevelComponent())
                 {
@@ -5159,7 +5322,8 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
         return;
 
     // Double-clicking any sub-deck titlebar toggles that sub-deck's 14px Shade Mode
-    if (hit.zone == HitZone::mainTitleBar || hit.zone == HitZone::eqTitleBar || hit.zone == HitZone::plTitleBar)
+    if (hit.zone == HitZone::mainTitleBar || hit.zone == HitZone::eqTitleBar
+        || hit.zone == HitZone::plTitleBar || hit.zone == HitZone::coverTitleBar)
     {
         // Cancel drag started by the second click's mouseDown
         if (dockLayout_.isDraggingDeck())
@@ -6110,6 +6274,10 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
     {
         menu.addItem (20, y2k::tr ("Show Equalizer"),    true, dockLayout_.isDeckVisible (DeckId::eq));
         menu.addItem (21, y2k::tr ("Show Playlist"),     true, dockLayout_.isDeckVisible (DeckId::playlist));
+        menu.addItem (22, y2k::tr ("Show Album Art"),    true, dockLayout_.isDeckVisible (DeckId::cover));
+        menu.addItem (24, y2k::tr ("Cover Style: Spinning Vinyl"),
+                      dockLayout_.isDeckVisible (DeckId::cover),
+                      coverArtMode_ == y2k::winamp::CoverArtMode::spinningVinyl);
         menu.addItem (23, y2k::tr ("Shade All Windows"), true, areAllVisibleDecksShaded());
     }
 
@@ -6177,6 +6345,13 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
 
                                 case 20: self->setDeckVisibleWithUndo (DeckId::eq,       ! self->dockLayout_.isDeckVisible (DeckId::eq)); break;
                                 case 21: self->setDeckVisibleWithUndo (DeckId::playlist, ! self->dockLayout_.isDeckVisible (DeckId::playlist)); break;
+                                case 22: self->setDeckVisibleWithUndo (DeckId::cover,    ! self->dockLayout_.isDeckVisible (DeckId::cover)); break;
+                                case 24:
+                                    self->setCoverArtMode (self->coverArtMode_ == y2k::winamp::CoverArtMode::pixelCover
+                                                               ? y2k::winamp::CoverArtMode::spinningVinyl
+                                                               : y2k::winamp::CoverArtMode::pixelCover);
+                                    self->notifyUserStateChanged();
+                                    break;
                                 case 23: self->toggleAllDecksShadeWithUndo(); break;
                                 default: break;
                             }
@@ -6640,6 +6815,10 @@ void WinampModule::setFollowSystemPlaying (bool enabled)
     {
         if (systemMediaSub_ == nullptr)
             systemMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
+        // Default ON for magnetic Album Cover deck when user enables Follow System Playing
+        if (! restoringState_ && ! dockLayout_.isDeckVisible (DeckId::cover))
+            setShowCoverDeck (true, false);
+
         // 若系统当前已有正在播放的曲目，直接让滚屏立即展示歌名，不被临时 toast 遮住 2 秒
         if (buildFollowSystemMarqueeText().isNotEmpty())
         {
@@ -6656,7 +6835,192 @@ void WinampModule::setFollowSystemPlaying (bool enabled)
         systemMediaSub_.reset();
         setMarqueeStatus ("FOLLOW SYSTEM: OFF", 2.0);
     }
+    updateTimerCadence();
     repaintFrameContent();
+}
+
+void WinampModule::setShowCoverDeck (bool visible, bool recordUndo)
+{
+    if (dockLayout_.isDeckVisible (DeckId::cover) == visible)
+        return;
+
+    if (recordUndo)
+    {
+        setDeckVisibleWithUndo (DeckId::cover, visible);
+        return;
+    }
+
+    const auto change = dockLayout_.setDeckVisible (DeckId::cover, visible);
+    if (change.changed)
+        syncBoundsToDockLayout (change, false);
+    updateTimerCadence();
+    repaint();
+}
+
+void WinampModule::setCoverArtMode (y2k::winamp::CoverArtMode mode)
+{
+    if (coverArtMode_ == mode)
+        return;
+    coverArtMode_ = mode;
+    setMarqueeStatus (coverArtMode_ == y2k::winamp::CoverArtMode::spinningVinyl
+                          ? "COVER: SPINNING VINYL"
+                          : "COVER: PIXEL ART",
+                      1.8);
+    updateTimerCadence();
+    repaintFrameContent();
+}
+
+juce::String WinampModule::resolveSourceBadge (const juce::String& rawSourceApp, bool isLocalStream)
+{
+    const auto low = rawSourceApp.trim().toLowerCase();
+    if (low.isNotEmpty())
+    {
+        if (low.contains ("netease") || low.contains ("cloudmusic") || rawSourceApp.contains (juce::String::fromUTF8 ("\xe7\xbd\x91\xe6\x98\x93")))
+            return "NETEASE";
+        if (low.contains ("spotify"))
+            return "SPOTIFY";
+        if (low.contains ("qqmusic") || low.contains ("qq"))
+            return "QQ";
+        if (low.contains ("apple") || low.contains ("itunes") || low.contains ("music.app"))
+            return "APPLE";
+        if (low.contains ("foobar"))
+            return "FOOBAR";
+        if (low.contains ("youtube"))
+            return "YT";
+        if (low.contains ("edge") || low.contains ("chrome") || low.contains ("firefox") || low.contains ("safari"))
+            return "WEB";
+        if (low.contains ("kugou"))
+            return "KUGOU";
+        if (low.contains ("kuwo"))
+            return "KUWO";
+        if (low.contains ("vlc"))
+            return "VLC";
+        return rawSourceApp.trim().toUpperCase().substring (0, 7);
+    }
+    return isLocalStream ? "RADIO" : "LOCAL";
+}
+
+juce::Image WinampModule::extractEmbeddedCoverFromAudioBytes (const void* data, size_t sizeBytes)
+{
+    if (data == nullptr || sizeBytes < 32)
+        return {};
+
+    const auto* b = static_cast<const uint8_t*> (data);
+
+    // Lightweight ID3v2.3 / ID3v2.4 APIC parser (strict bounds checking, zero disk I/O)
+    if (sizeBytes >= 10 && b[0] == 'I' && b[1] == 'D' && b[2] == '3')
+    {
+        const uint8_t verMajor = b[3];
+        const size_t tagSize = (size_t) (((b[6] & 0x7Fu) << 21) | ((b[7] & 0x7Fu) << 14)
+                                       | ((b[8] & 0x7Fu) << 7)  |  (b[9] & 0x7Fu));
+        const size_t tagEnd = juce::jmin (sizeBytes, (size_t) 10 + tagSize);
+        size_t pos = 10;
+
+        while (pos + 10 <= tagEnd)
+        {
+            if (b[pos] == 0)
+                break;
+            size_t frameSize = 0;
+            if (verMajor == 4)
+            {
+                frameSize = (size_t) (((b[pos + 4] & 0x7Fu) << 21) | ((b[pos + 5] & 0x7Fu) << 14)
+                                    | ((b[pos + 6] & 0x7Fu) << 7)  |  (b[pos + 7] & 0x7Fu));
+            }
+            else
+            {
+                frameSize = (size_t) ((b[pos + 4] << 24) | (b[pos + 5] << 16)
+                                    | (b[pos + 6] << 8)  |  b[pos + 7]);
+            }
+            const size_t bodyStart = pos + 10;
+            if (frameSize == 0 || bodyStart + frameSize > tagEnd)
+                break;
+
+            if (b[pos] == 'A' && b[pos + 1] == 'P' && b[pos + 2] == 'I' && b[pos + 3] == 'C')
+            {
+                const uint8_t encoding = b[bodyStart];
+                size_t cur = bodyStart + 1;
+                while (cur < bodyStart + frameSize && b[cur] != 0)
+                    ++cur;
+                if (cur + 2 < bodyStart + frameSize)
+                {
+                    cur += 2;
+                    if (encoding == 1 || encoding == 2)
+                    {
+                        while (cur + 1 < bodyStart + frameSize && ! (b[cur] == 0 && b[cur + 1] == 0))
+                            cur += 2;
+                        cur += 2;
+                    }
+                    else
+                    {
+                        while (cur < bodyStart + frameSize && b[cur] != 0)
+                            ++cur;
+                        cur += 1;
+                    }
+                    if (cur < bodyStart + frameSize)
+                    {
+                        const size_t imgLen = (bodyStart + frameSize) - cur;
+                        auto img = y2k::winamp::decodeSkinImageData (b + cur, imgLen);
+                        if (img.isValid())
+                            return img;
+                    }
+                }
+                break;
+            }
+            pos = bodyStart + frameSize;
+        }
+    }
+
+    return {};
+}
+
+void WinampModule::refreshLocalArtworkCacheForCurrentTrack()
+{
+    const auto* tr = engine_.getCurrentTrack();
+    if (tr == nullptr || tr->isStream() || ! tr->file.existsAsFile())
+    {
+        cachedLocalArtworkPath_.clear();
+        cachedLocalArtwork_ = {};
+        return;
+    }
+
+    const auto path = tr->file.getFullPathName();
+    if (path == cachedLocalArtworkPath_)
+        return;
+
+    cachedLocalArtworkPath_ = path;
+    cachedLocalArtwork_ = {};
+
+    if (auto stream = tr->file.createInputStream())
+    {
+        const auto toRead = (size_t) juce::jmin<int64_t> (stream->getTotalLength(), 512 * 1024);
+        if (toRead >= 32)
+        {
+            juce::MemoryBlock mb (toRead);
+            const int got = stream->read (mb.getData(), (int) toRead);
+            if (got >= 32)
+                cachedLocalArtwork_ = extractEmbeddedCoverFromAudioBytes (mb.getData(), (size_t) got);
+        }
+    }
+
+    if (! cachedLocalArtwork_.isValid())
+    {
+        const auto dir = tr->file.getParentDirectory();
+        static const char* kCoverNames[] = { "cover.jpg", "cover.png", "folder.jpg", "folder.png", "album.jpg" };
+        for (const char* name : kCoverNames)
+        {
+            const auto candidate = dir.getChildFile (name);
+            if (candidate.existsAsFile() && candidate.getSize() > 32 && candidate.getSize() <= 4 * 1024 * 1024)
+            {
+                juce::MemoryBlock mb;
+                if (candidate.loadFileAsData (mb) && mb.getSize() >= 32)
+                {
+                    cachedLocalArtwork_ = y2k::winamp::decodeSkinImageData (mb.getData(), mb.getSize());
+                    if (cachedLocalArtwork_.isValid())
+                        break;
+                }
+            }
+        }
+    }
 }
 
 bool WinampModule::isActivelyFollowingSystemMedia() const noexcept

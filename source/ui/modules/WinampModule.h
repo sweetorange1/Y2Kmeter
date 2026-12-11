@@ -131,7 +131,9 @@ public:
         if (zone == y2k::winamp::HitZone::mainTitleBar)
             return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::moveEntireCluster;
 
-        if (zone == y2k::winamp::HitZone::eqTitleBar || zone == y2k::winamp::HitZone::plTitleBar)
+        if (zone == y2k::winamp::HitZone::eqTitleBar
+            || zone == y2k::winamp::HitZone::plTitleBar
+            || zone == y2k::winamp::HitZone::coverTitleBar)
             return layoutLocked ? ClassicDragTarget::none : ClassicDragTarget::redockSubDeck;
 
         if (zone == y2k::winamp::HitZone::plResizeGrip)
@@ -220,11 +222,18 @@ public:
                                                   bool eqEnabled) noexcept;
 
     // P03：系统「正在播放」跟随联动（开启且本地/电台未播放时，字幕同步系统 SMTC 歌名且按钮反控系统播放器）
+    // + 磁吸第 4 副窗 Cover / ART 专辑封面与旋转黑胶面板
     void         setFollowSystemPlaying (bool enabled);
     bool         isFollowSystemPlaying() const noexcept { return followSystemPlaying_; }
     bool         isActivelyFollowingSystemMedia() const noexcept;
     juce::String buildFollowSystemMarqueeText() const;
     bool         dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zone);
+    void         setShowCoverDeck (bool visible, bool recordUndo = false);
+    bool         isCoverDeckVisible() const noexcept { return dockLayout_.isDeckVisible (y2k::winamp::DeckId::cover); }
+    void         setCoverArtMode (y2k::winamp::CoverArtMode mode);
+    y2k::winamp::CoverArtMode getCoverArtMode() const noexcept { return coverArtMode_; }
+    static juce::String resolveSourceBadge (const juce::String& rawSourceApp, bool isLocalStream);
+    static juce::Image  extractEmbeddedCoverFromAudioBytes (const void* data, size_t sizeBytes);
 
     // Pure live-radio play-action guard & status toast helpers (unit-testable without timers/peers)
     static constexpr double kDefaultStatusToastDurationSec = 2.6;
@@ -491,6 +500,7 @@ private:
     void handleSliderDrag (HitZone zone, DeckId deck, juce::Point<float> deckLocal);
     void ensurePlaylistSelectionVisible (int visibleRows);
     int  currentPlaylistVisibleRows() const noexcept;
+    void refreshLocalArtworkCacheForCurrentTrack();
     void updateCursorForHit (const ClusterHit& hit);
     void updateTimerCadence();
     void syncBackdropMode();
@@ -599,6 +609,12 @@ private:
     bool              hadActiveToast_      = false;
     bool              previewOnly_         = false;
     bool              followSystemPlaying_ = false;
+    y2k::winamp::CoverArtMode coverArtMode_ = y2k::winamp::CoverArtMode::pixelCover;
+    float             coverVinylAngleRad_  = 0.0f;
+    double            coverLastRepaintSec_ = 0.0;
+    uint64_t          lastSysMediaSig_     = 0;
+    juce::String      cachedLocalArtworkPath_;
+    juce::Image       cachedLocalArtwork_;
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> systemMediaSub_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)

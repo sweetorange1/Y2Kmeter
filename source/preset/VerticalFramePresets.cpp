@@ -250,6 +250,9 @@ PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id)
         {
             state.setProperty ("trackTitle",        buildDefaultTrackTitleForPreset (id), nullptr);
             state.setProperty ("producerCredit",    "PROD. BY @Y2K",                      nullptr);
+            state.setProperty ("customBpm",         "140",                                nullptr);
+            state.setProperty ("customKey",         "F#m",                                nullptr);
+            state.setProperty ("autoDetectBpmKey",  false,                                nullptr);
             state.setProperty ("showBpmKey",        true,                                 nullptr);
             state.setProperty ("showTransportBar",  true,                                 nullptr);
             state.setProperty ("showCoverSlot",     true,                                 nullptr);
@@ -578,9 +581,9 @@ juce::Image renderVerticalFrameWorkshopPreview (VerticalFramePresetId id,
         g.setColour (ink.withAlpha (0.85f));
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
         static constexpr const char* kRightBullets[4] = {
+            "- 9:16 TRANSPARENT FRAME",
+            "- ZERO CROP READY",
             "- TIKTOK / REELS / SHORTS",
-            "- ZERO OVERLAP k/16 GRID",
-            "- OBS LOCK: CTRL+SHIFT+O",
             "- SCHEMA V1 PORTABLE"
         };
         for (const char* line : kRightBullets)

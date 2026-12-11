@@ -136,7 +136,7 @@ namespace
             "tempo_key", "recorder", "system_monitor", "utility",
             "woven_scope", "harmonic_roll",
             "visual_stage", "polar_radar", "retro_deck", "beat_matrix", "glyph_matrix",
-            "winamp_player", "winamp", "now_playing", "track_card"
+            "winamp_player", "winamp", "track_card"
         };
         return kAllowed.find (typeStr.toStdString()) != kAllowed.end();
     }
@@ -759,12 +759,19 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         }
     }
 
-    // 2) Winamp module: strip local skin path, local tracks/URLs, and per-track EQ auto keys;
-    //    preserve only validated workshopSkinRelPath or supporterDlcSkin markers.
+    // 2) Winamp module: strip local skin path, local tracks/URLs, live SMTC/cover metadata, and per-track EQ auto keys;
+    //    preserve showCover / coverArtMode / followSystem & validated workshopSkinRelPath / supporterDlcSkin markers.
     if (isWinampModuleType (moduleType))
     {
         copy.removeProperty ("skinPath", nullptr);
         copy.removeProperty ("currentIndex", nullptr);
+        static const char* const kPrivateWinampCoverKeys[] = {
+            "title", "artist", "album", "artwork", "cover", "coverBase64",
+            "artworkBase64", "coverArtPngB64", "coverTitle", "coverArtist",
+            "liveTitle", "liveArtist", "sourceApp", "sourceAppId", "sourceAppName"
+        };
+        for (const char* k : kPrivateWinampCoverKeys)
+            copy.removeProperty (k, nullptr);
 
         if (copy.hasProperty ("workshopSkinRelPath"))
         {
@@ -817,20 +824,7 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
             copy.removeProperty ("presetIndex", nullptr);
     }
 
-    // 3.5) P03 Now Playing module: strictly strip any accidental private track metadata or artwork;
-    //      preserve ONLY visual style and toggle preferences (style/pixelFilter/showArtwork/showControls/showSource/autoWake).
-    if (moduleType == "now_playing" || moduleType == "nowplaying")
-    {
-        static const char* const kPrivateKeys[] = {
-            "title", "artist", "album", "artwork", "cover", "coverBase64",
-            "artworkBase64", "sourceApp", "sourceAppId", "sourceAppName",
-            "track", "trackTitle", "positionSec", "durationSec"
-        };
-        for (const char* k : kPrivateKeys)
-            copy.removeProperty (k, nullptr);
-    }
-
-    // 3.6) P05 Track Card module: preserve visual toggles and bounded user-authored display fields;
+    // 3.5) P05 Track Card module: preserve visual toggles and bounded user-authored display fields;
     //      strip absolute local file paths, local base64 cover blobs, and live SMTC private fields.
     if (moduleType == "track_card" || moduleType == "trackcard")
     {
@@ -855,6 +849,11 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
             if (copy.hasProperty ("producerCredit"))
                 copy.setProperty ("producerCredit", copy.getProperty ("producerCredit").toString().substring (0, 60), nullptr);
         }
+
+        if (copy.hasProperty ("customBpm"))
+            copy.setProperty ("customBpm", copy.getProperty ("customBpm").toString().trim().substring (0, 16), nullptr);
+        if (copy.hasProperty ("customKey"))
+            copy.setProperty ("customKey", copy.getProperty ("customKey").toString().trim().substring (0, 16), nullptr);
 
         if (copy.hasProperty ("customWorkshopId"))
         {

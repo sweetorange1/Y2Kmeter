@@ -30,7 +30,7 @@ namespace y2k::ui { class SteamResidentHandoffDialog; }
 namespace y2k::winutil { class DesktopBottomPinGuard; }
 namespace y2k::standalone { enum class PowerThrottleMode : int; }
 namespace y2k::preset { enum class VerticalFramePresetId : int; }
-namespace y2k::obs { enum class ObsResolutionPreset : int; struct ObsOverlayConfig; struct ObsGuideState; class ObsOverlaySession; class ObsGuideDialog; }
+namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace PinkXP { enum class BackdropMode : int; }
 
 // ==========================================================
@@ -243,8 +243,7 @@ public:
     std::function<void(bool)> onSteamReviewBannerAction;
     std::function<void(bool)> onPinToDesktopChanged;
     std::function<void()>    onRelaunchViaSteamRequested;
-    std::function<bool()>    isAutoWakeOnMusicEnabled;
-    std::function<void(bool)> onAutoWakeOnMusicChanged;
+    std::function<void(bool)> onWindowSizeLockedChanged;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
@@ -258,38 +257,22 @@ public:
     void openOnboardingWizard();
     void applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario scenario);
     bool isOnboardingActive() const noexcept;
-    // Steam 老用户温和邀评非模态底条（仅 Steam Standalone 由 Y2KStandaloneApp 按资格显示）
-    void showSteamReviewBanner();
+    // Steam 老用户温和邀评非模态底条（previewMode=true 时仅预览，关闭/点击绝不写 steam.reviewPromptShown）
+    void showSteamReviewBanner (bool previewMode = false);
     void hideSteamReviewBanner();
     bool isSteamReviewBannerVisible() const noexcept;
+    bool isSteamReviewBannerPreviewMode() const noexcept { return steamReviewBannerPreviewMode_; }
     juce::Rectangle<int> getSteamReviewBannerBounds() const noexcept;
 
-    // P06: 9:16 竖屏工程录屏套框 + OBS 透明挂件模式与 3 步指南（仅 Standalone 生效，不污染 VST3/AU）
+    // P06: 精简版 9:16 竖屏录屏套框 + 窗口锁尺寸 + 白话 OBS 采集帮助弹窗（仅 Standalone 生效，不污染 VST3/AU）
     void applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id, bool applyRecommendedTheme = false);
     void applyLayoutPresetById (int presetId) { applyLayoutPreset (presetId); }
-    void enterObsOverlayMode (const y2k::obs::ObsOverlayConfig& cfg);
-    void enterObsOverlayModeDefault();
-    void exitObsOverlayMode();
-    void toggleObsOverlayMode();
-    bool isObsOverlayModeActive() const noexcept;
-    void setObsPreferredBackdrop (PinkXP::BackdropMode mode);
-    void setObsPreferredResolution (y2k::obs::ObsResolutionPreset preset);
+    void setWindowSizeLocked (bool locked);
+    bool isWindowSizeLocked() const noexcept { return windowSizeLocked_; }
     void openObsGuideDialog();
     void closeObsGuideDialog();
     bool isObsGuideDialogOpen() const noexcept;
     juce::String getActivePresetDisplayName() const noexcept { return activePresetDisplayName_; }
-    bool fillTrackCardInfoForObs (juce::String& outTitle,
-                                  juce::String& outArtist,
-                                  juce::String& outBar,
-                                  double& outBpm,
-                                  juce::String& outKey) const;
-
-    std::function<void (bool)>                    onObsOverlayModeChanged;
-    std::function<void (PinkXP::BackdropMode, y2k::obs::ObsResolutionPreset)> onObsPreferencesChanged;
-    std::function<y2k::obs::ObsGuideState()>      queryObsIntegrationState;
-    std::function<void (bool)>                    onObsLocalExportToggled;
-    std::function<void ()>                        onObsOpenExportFolder;
-    std::function<void (bool)>                    onObsWebSocketToggled;
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
@@ -377,9 +360,6 @@ public:
     // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
     y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
-    // P03 Auto-Wake 静音隐身期间：停 FrameDispatcher 降 0% GPU/CPU，同时收起脱离态 NowPlaying 浮窗（不卸载 GL）
-    void setAutoWakeOverlayPaused (bool paused);
-    bool isAutoWakeOverlayPaused() const noexcept { return autoWakeOverlayPaused_; }
     double getLastUiInteractionTimeSec() const noexcept;
     void markUiInteractionNow() noexcept;
     bool isMouseInsideWindow() const noexcept { return mouseInsideEditor || isMouseOver (true); }
@@ -761,7 +741,7 @@ private:
     //   · preTrayMilkdropPresetIndex_ : 进托盘前记录嵌入态 Milkdrop 预设索引，防止 GL 卸载后丢失
     bool mainWindowHiddenInTray_     = false;
     bool trayFullStandbyActive_      = false;
-    bool autoWakeOverlayPaused_      = false;
+    bool windowSizeLocked_           = false;
     int  preTrayMilkdropPresetIndex_ = -1;
     void notifyFloatingWindowsChanged();
 
@@ -1231,7 +1211,6 @@ private:
     bool                                               closingWinampFromTray_ = false;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
-    std::vector<juce::Component::SafePointer<FloatingModuleWindow>> autoWakeHiddenNowPlayingWindows_;
     std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;
 
     // 将当前所有浮动窗口的真实屏幕 bounds 同步到 ModuleWorkspace 的持久化状态。
@@ -1258,8 +1237,11 @@ private:
     std::unique_ptr<y2k::onboarding::OnboardingChooserDialog> onboardingChooser_;
     std::unique_ptr<y2k::onboarding::OnboardingCoachOverlay>  tutorialOverlay;
     std::unique_ptr<y2k::review::SteamReviewBanner>           steamReviewBanner_;
+    bool                                                      steamReviewBannerPreviewMode_ = false;
 
     // 新手引导流程控制
+    void resizeStandaloneHostToStandardCanvas (int targetW, int targetH);
+    void refreshOnboardingCoachDescriptor();
     void applyPixelPetCompanionLayout();
     void applyDawRecordingLayout();
     void positionVirtuPetInOpenPlayground (ModulePanel& petPanel);
@@ -1448,8 +1430,6 @@ private:
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
-    std::unique_ptr<y2k::obs::ObsOverlaySession>             obsOverlaySession_;
-    std::unique_ptr<y2k::obs::ObsOverlayConfig>              obsPreferredConfig_;
     std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
     juce::String                                             activePresetDisplayName_ { "Default Workspace" };
 public:

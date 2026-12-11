@@ -80,8 +80,7 @@ public:
         std::function<bool()>                                isSteamBuild;
         std::function<y2k::standalone::SteamAutostartMode()>  getSteamAutostartMode;
         std::function<bool()>                                isAutoPowerSaveEnabled;
-        std::function<bool()>                                isAutoWakeOnMusicEnabled;
-        std::function<bool()>                                isObsOverlayModeActive;
+        std::function<bool()>                                isWindowSizeLocked;
         std::function<CloseButtonAction()>                   getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
@@ -94,7 +93,7 @@ public:
         std::function<void()>                                        onCloseWinamp;
         std::function<void()>                                        onOpenWorkshop;
         std::function<void()>                                        onOpenOnboardingWizard;
-        std::function<void()>                                        onToggleObsOverlayMode;
+        std::function<void()>                                        onToggleWindowSizeLocked;
         std::function<void()>                                        onOpenObsGuide;
         std::function<void()>                                        onToggleAlwaysOnTop;
         std::function<void()>                                        onTogglePinToDesktop;
@@ -105,10 +104,17 @@ public:
         std::function<void(y2k::standalone::AutostartLaunchMode)>    onSelectAutostartLaunchMode;
         std::function<void(y2k::standalone::SteamAutostartMode)>     onSelectSteamAutostartMode;
         std::function<void()>                                        onToggleAutoPowerSave;
-        std::function<void()>                                        onToggleAutoWakeOnMusic;
         std::function<void(CloseButtonAction)>                       onSelectCloseButtonAction;
+        std::function<void()>                                        onPreviewSteamReviewBanner;
         std::function<void()>                                        onQuitRequested;
     };
+
+    static constexpr bool shouldShowReviewBannerTestItem (bool hasCallback,
+                                                          bool shiftHeld,
+                                                          bool isDebugOrDiagBuild) noexcept
+    {
+        return hasCallback && (shiftHeld || isDebugOrDiagBuild);
+    }
 
     explicit Y2KTrayController (Callbacks callbacks)
         : callbacks_ (std::move (callbacks))
@@ -164,22 +170,19 @@ public:
             y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
-    // 根据穿底态 / 托盘隐藏态 / Auto-Wake 待机 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
+    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
     void updateStatusTooltip (bool clickThroughActive,
                               bool mainWindowHidden,
                               bool winampActive,
                               bool pinToDesktop = false,
                               y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
-                              bool autoWakeStandby = false,
-                              bool obsOverlayActive = false)
+                              bool windowSizeLocked = false)
     {
         juce::String tip ("Y2Kmeter");
         if (clickThroughActive && ! mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)");
-        else if (obsOverlayActive && ! mainWindowHidden)
-            tip = y2k::tr ("Y2Kmeter (OBS Overlay Locked - Ctrl+Shift+O to exit)");
-        else if (autoWakeStandby)
-            tip = y2k::tr ("Y2Kmeter (Auto-Wake Standby)");
+        else if (windowSizeLocked && ! mainWindowHidden)
+            tip = y2k::tr ("Y2Kmeter (Window Size Locked)");
         else if (mainWindowHidden && winampActive)
             tip = y2k::tr ("Y2Kmeter - Winamp running (Click to show main window)");
         else if (mainWindowHidden)
@@ -207,7 +210,9 @@ public:
     {
         if (e.mods.isPopupMenu())
         {
-            showContextMenu();
+            const bool shiftHeld = e.mods.isShiftDown()
+                                || juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown();
+            showContextMenu (shiftHeld);
             return;
         }
 
@@ -274,9 +279,9 @@ private:
         kMenuToggleAutostart         = 12,
         kMenuPinToDesktop            = 13,
         kMenuToggleAutoPowerSave     = 14,
-        kMenuToggleAutoWake          = 15,
-        kMenuToggleObsOverlay        = 16,
+        kMenuToggleWindowSizeLocked  = 16,
         kMenuOpenObsGuide            = 17,
+        kMenuPreviewReviewBanner     = 18,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -291,7 +296,7 @@ private:
         kMenuSteamAutostartClient    = 221
     };
 
-    void showContextMenu()
+    void showContextMenu (bool shiftHeld = false)
     {
         const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
@@ -305,9 +310,7 @@ private:
         const auto steamMode      = callbacks_.getSteamAutostartMode   ? callbacks_.getSteamAutostartMode()
                                                                        : y2k::standalone::SteamAutostartMode::resident;
         const bool hasAutoPower   = (bool) callbacks_.onToggleAutoPowerSave;
-        const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled   ? callbacks_.isAutoPowerSaveEnabled()   : true;
-        const bool hasAutoWake    = (bool) callbacks_.onToggleAutoWakeOnMusic;
-        const bool autoWakeOn     = callbacks_.isAutoWakeOnMusicEnabled ? callbacks_.isAutoWakeOnMusicEnabled() : false;
+        const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled  ? callbacks_.isAutoPowerSaveEnabled()  : true;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
@@ -319,9 +322,16 @@ private:
                                                     : (bool) callbacks_.onLaunchWinamp;
         const bool hasWorkshopEntry = (bool) callbacks_.onOpenWorkshop;
         const bool hasWizardEntry   = (bool) callbacks_.onOpenOnboardingWizard;
-        const bool hasObsOverlay    = (bool) callbacks_.onToggleObsOverlayMode;
-        const bool obsOverlayOn     = callbacks_.isObsOverlayModeActive ? callbacks_.isObsOverlayModeActive() : false;
+        const bool hasSizeLock      = (bool) callbacks_.onToggleWindowSizeLocked;
+        const bool sizeLockOn       = callbacks_.isWindowSizeLocked ? callbacks_.isWindowSizeLocked() : false;
         const bool hasObsGuide      = (bool) callbacks_.onOpenObsGuide;
+       #if ! defined (NDEBUG) || defined (Y2K_DIAG_BUILD)
+        constexpr bool kIsDebugOrDiag = true;
+       #else
+        constexpr bool kIsDebugOrDiag = false;
+       #endif
+        const bool showReviewPreview = shouldShowReviewBannerTestItem (
+            (bool) callbacks_.onPreviewSteamReviewBanner, shiftHeld, kIsDebugOrDiag);
 
         const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
         const juce::String showMainLabel             = y2k::tr ("Show Main Window");
@@ -331,13 +341,13 @@ private:
         const juce::String winampMenuLabel           = closeWinampNow ? closeWinampLabel : launchWinampLabel;
         const juce::String workshopMenuLabel         = y2k::tr ("Steam Workshop");
         const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
-        const juce::String obsOverlayMenuLabel       = y2k::tr ("OBS Transparent Overlay Mode") + " (Ctrl+Shift+O)";
-        const juce::String obsGuideMenuLabel         = y2k::tr ("OBS 3-Step Capture Guide...");
+        const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
+        const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String pinToDesktopLabel         = y2k::tr ("Pin to Desktop");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
-        const juce::String backdropGreenLabel        = y2k::tr ("Green Screen");
+        const juce::String backdropGreenLabel        = y2k::tr ("Green Screen (#00FF00)");
         const juce::String backdropTransLabel        = y2k::tr ("Transparent Overlay");
         const juce::String backdropPassLabel         = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
         const juce::String minimizeToTrayLabel       = y2k::tr ("Minimize to Tray");
@@ -348,11 +358,11 @@ private:
         const juce::String steamResidentLabel        = y2k::tr ("Steam: Silent Resident (Recommended)");
         const juce::String steamClientLabel          = y2k::tr ("Steam: Launch via Steam (Track Playtime & Achievements)");
         const juce::String autoPowerSaveLabel        = y2k::tr ("Smart Power Save (Game Freeze / Eco)");
-        const juce::String autoWakeLabel             = y2k::tr ("Auto-Wake on Music (Hide When Silent)");
         const juce::String closeButtonMenuLabel      = y2k::tr ("Close Button");
         const juce::String closeAskLabel             = y2k::tr ("Ask Every Time");
         const juce::String closeTrayLabel            = y2k::tr ("Hide to System Tray");
         const juce::String closeQuitLabel            = y2k::tr ("Quit Completely");
+        const juce::String reviewPreviewLabel        = y2k::tr ("[Test: Preview Review Banner]");
         const juce::String quitLabel                 = y2k::tr (menuState.useExitAllQuitLabel
                                                                     ? "Quit Y2Kmeter (Exit All)"
                                                                     : "Quit Y2Kmeter");
@@ -428,14 +438,14 @@ private:
             });
             menu.addItem (std::move (item));
         }
-        if (hasObsOverlay)
+        if (hasSizeLock)
         {
-            juce::PopupMenu::Item item (obsOverlayMenuLabel);
-            item.setTicked (obsOverlayOn);
+            juce::PopupMenu::Item item (lockSizeMenuLabel);
+            item.setTicked (sizeLockOn);
             item.setAction ([safeThis]()
             {
                 if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onToggleObsOverlayMode)
+                    if (auto fn = self->callbacks_.onToggleWindowSizeLocked)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -475,8 +485,9 @@ private:
             menu.addItem (std::move (item));
         }
         menu.addSeparator();
+        // Direct top-level 4-Backdrop section (1-click switching, zero nested submenu hunting!)
         {
-            juce::PopupMenu backdropSub;
+            menu.addSectionHeader (backdropMenuLabel);
             auto addModeItem = [&] (const juce::String& label, PinkXP::BackdropMode mode)
             {
                 juce::PopupMenu::Item item (label);
@@ -487,14 +498,13 @@ private:
                         if (auto fn = self->callbacks_.onSelectBackdropMode)
                             fn (mode);
                 });
-                backdropSub.addItem (std::move (item));
+                menu.addItem (std::move (item));
             };
             addModeItem (backdropNormalLabel, PinkXP::BackdropMode::normal);
             addModeItem (backdropGreenLabel,  PinkXP::BackdropMode::greenScreen);
             addModeItem (backdropTransLabel,  PinkXP::BackdropMode::transparent);
             addModeItem (backdropPassLabel,   PinkXP::BackdropMode::transparentClickThrough);
 
-            backdropSub.addSeparator();
             // macOS 原生 NSMenu 不支持 PopupMenu::CustomComponent 滑条，提供精细透明度预设档位
             juce::PopupMenu opacitySub;
             static constexpr int kOpacityPresets[] = { 100, 85, 70, 55, 40, 25, 15 };
@@ -520,11 +530,7 @@ private:
                 });
                 opacitySub.addItem (std::move (item));
             }
-            backdropSub.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
-
-            menu.addSubMenu (backdropMenuLabel, backdropSub, true,
-                             std::unique_ptr<juce::Drawable>(),
-                             curBackdrop != PinkXP::BackdropMode::normal);
+            menu.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
         }
         menu.addSeparator();
         {
@@ -616,15 +622,15 @@ private:
             });
             menu.addItem (std::move (item));
         }
-        if (hasAutoWake)
+        if (showReviewPreview)
         {
-            juce::PopupMenu::Item item (autoWakeLabel);
-            item.setTicked (autoWakeOn);
+            menu.addSeparator();
+            juce::PopupMenu::Item item (reviewPreviewLabel);
             item.setAction ([safeThis]()
             {
                 if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onToggleAutoWakeOnMusic)
-                        fn();
+                    if (auto fn = self->callbacks_.onPreviewSteamReviewBanner)
+                        juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
         }
@@ -666,33 +672,27 @@ private:
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
             menu.addItem (kMenuOpenOnboardingWizard, wizardMenuLabel);
-        if (hasObsOverlay)
-            menu.addItem (kMenuToggleObsOverlay, obsOverlayMenuLabel, true, obsOverlayOn);
+        if (hasSizeLock)
+            menu.addItem (kMenuToggleWindowSizeLocked, lockSizeMenuLabel, true, sizeLockOn);
         if (hasObsGuide)
             menu.addItem (kMenuOpenObsGuide, obsGuideMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         if (callbacks_.onTogglePinToDesktop)
             menu.addItem (kMenuPinToDesktop, pinToDesktopLabel,   true, pinToDesktop);
         menu.addSeparator();
-        {
-            juce::PopupMenu backdropSub;
-            backdropSub.setLookAndFeel (&getPinkXPLookAndFeel());
-            backdropSub.addItem (kMenuBackdropNormal,       backdropNormalLabel, true, curBackdrop == PinkXP::BackdropMode::normal);
-            backdropSub.addItem (kMenuBackdropGreenScreen,  backdropGreenLabel,  true, curBackdrop == PinkXP::BackdropMode::greenScreen);
-            backdropSub.addItem (kMenuBackdropTransparent,  backdropTransLabel,  true, curBackdrop == PinkXP::BackdropMode::transparent);
-            backdropSub.addItem (kMenuBackdropClickThrough, backdropPassLabel,   true, curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-            backdropSub.addSeparator();
-            y2k::ui::addBackdropOpacitySliderItem (backdropSub, kMenuBackdropOpacitySlider,
-                                                   [safeThis] (float v)
-                                                   {
-                                                       if (auto* self = safeThis.getComponent())
-                                                           if (auto fn = self->callbacks_.onOpacityChanged)
-                                                               fn (v);
-                                                   });
-            menu.addSubMenu (backdropMenuLabel, backdropSub, true,
-                             std::unique_ptr<juce::Drawable>(),
-                             curBackdrop != PinkXP::BackdropMode::normal);
-        }
+        // Direct top-level 4-Backdrop section + Opacity slider right beneath (1-click access!)
+        menu.addSectionHeader (backdropMenuLabel);
+        menu.addItem (kMenuBackdropNormal,       backdropNormalLabel, true, curBackdrop == PinkXP::BackdropMode::normal);
+        menu.addItem (kMenuBackdropGreenScreen,  backdropGreenLabel,  true, curBackdrop == PinkXP::BackdropMode::greenScreen);
+        menu.addItem (kMenuBackdropTransparent,  backdropTransLabel,  true, curBackdrop == PinkXP::BackdropMode::transparent);
+        menu.addItem (kMenuBackdropClickThrough, backdropPassLabel,   true, curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+        y2k::ui::addBackdropOpacitySliderItem (menu, kMenuBackdropOpacitySlider,
+                                               [safeThis] (float v)
+                                               {
+                                                   if (auto* self = safeThis.getComponent())
+                                                       if (auto fn = self->callbacks_.onOpacityChanged)
+                                                           fn (v);
+                                               });
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
         if (hasAutostart)
@@ -718,8 +718,6 @@ private:
         }
         if (hasAutoPower)
             menu.addItem (kMenuToggleAutoPowerSave, autoPowerSaveLabel, true, autoPowerOn);
-        if (hasAutoWake)
-            menu.addItem (kMenuToggleAutoWake, autoWakeLabel, true, autoWakeOn);
         {
             juce::PopupMenu closeSub;
             closeSub.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -727,6 +725,11 @@ private:
             closeSub.addItem (kMenuCloseActionTray, closeTrayLabel, true, closeAction == CloseButtonAction::minimizeToTray);
             closeSub.addItem (kMenuCloseActionQuit, closeQuitLabel, true, closeAction == CloseButtonAction::quit);
             menu.addSubMenu (closeButtonMenuLabel, closeSub);
+        }
+        if (showReviewPreview)
+        {
+            menu.addSeparator();
+            menu.addItem (kMenuPreviewReviewBanner, reviewPreviewLabel);
         }
         menu.addSeparator();
         menu.addItem (kMenuQuit,             quitLabel);
@@ -788,13 +791,18 @@ private:
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
-                case kMenuToggleObsOverlay:
-                    if (auto fn = self->callbacks_.onToggleObsOverlayMode)
+                case kMenuToggleWindowSizeLocked:
+                    if (auto fn = self->callbacks_.onToggleWindowSizeLocked)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
                 case kMenuOpenObsGuide:
                     if (auto fn = self->callbacks_.onOpenObsGuide)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuPreviewReviewBanner:
+                    if (auto fn = self->callbacks_.onPreviewSteamReviewBanner)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
@@ -860,11 +868,6 @@ private:
 
                 case kMenuToggleAutoPowerSave:
                     if (auto fn = self->callbacks_.onToggleAutoPowerSave)
-                        fn();
-                    break;
-
-                case kMenuToggleAutoWake:
-                    if (auto fn = self->callbacks_.onToggleAutoWakeOnMusic)
                         fn();
                     break;
 

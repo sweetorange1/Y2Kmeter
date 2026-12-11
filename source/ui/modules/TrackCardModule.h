@@ -82,9 +82,18 @@ public:
     juce::String getProducerCredit() const noexcept { return producerCredit_; }
     void setProducerCredit (const juce::String& credit);
 
-    // P06 OBS 外联实时调性 / BPM 读取（优先测试覆盖值，其次 AnalyserHub 实时结果）
-    juce::String getLiveKeyTextForObs() const noexcept { return musicOverrideOn_ ? musicOverrideKey_ : liveKeyText_; }
-    double       getLiveBpmForObs()     const noexcept { return musicOverrideOn_ ? (double) musicOverrideBpm_ : (liveBpmValid_ ? (double) liveBpm_ : 0.0); }
+    // P05 Manual-First BPM & Key（优先用户手填 > DAW 宿主 BPM > 可选自动检测，默认关闭自动检测防误判）
+    juce::String getCustomBpm() const noexcept { return customBpm_; }
+    void setCustomBpm (const juce::String& bpmText);
+
+    juce::String getCustomKey() const noexcept { return customKey_; }
+    void setCustomKey (const juce::String& keyText);
+
+    bool isAutoDetectBpmKeyEnabled() const noexcept { return autoDetectBpmKey_; }
+    void setAutoDetectBpmKeyEnabled (bool enabled);
+
+    juce::String resolveDisplayBpmTextForTest() const;
+    juce::String resolveDisplayKeyTextForTest() const;
 
     bool isHardwareBadgeShown() const noexcept { return showHardwareBadge_; }
     void setHardwareBadgeShown (bool shown);
@@ -124,6 +133,8 @@ public:
     // 命中区域查询（供单测核验零重叠与双击编辑）
     juce::Rectangle<int> getTitleHitBounds()            const noexcept { return titleHitRc_; }
     juce::Rectangle<int> getProducerHitBounds()         const noexcept { return producerHitRc_; }
+    juce::Rectangle<int> getBpmHitBounds()              const noexcept { return bpmHitRc_; }
+    juce::Rectangle<int> getKeyHitBounds()              const noexcept { return keyHitRc_; }
     juce::Rectangle<int> getHardwareBadgeBounds()       const noexcept { return hwBadgeRc_; }
     juce::Rectangle<int> getWorkshopBadgeBounds()       const noexcept { return wsBadgeRc_; }
     juce::Rectangle<int> getTransportTagBounds()        const noexcept { return transportTagRc_; }
@@ -144,10 +155,12 @@ protected:
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent& e) override;
+    void mouseExit  (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
 
 private:
-    enum class InlineEditField : int { none = 0, title = 1, producer = 2 };
+    enum class InlineEditField : int { none = 0, title = 1, producer = 2, bpm = 3, key = 4 };
 
     void onFrame (const AnalyserHub::FrameSnapshot& frame) override;
     void timerCallback() override;
@@ -206,6 +219,9 @@ private:
     Style        style_             = Style::studioPlate;
     juce::String trackTitle_        { "UNTITLED PROJECT" };
     juce::String producerCredit_    { "PROD. BY @Y2K" };
+    juce::String customBpm_;
+    juce::String customKey_;
+    bool         autoDetectBpmKey_  = false;
     juce::String customWorkshopId_;
     bool         showBpmKey_        = true;
     bool         showTransportBar_  = true;
@@ -269,10 +285,13 @@ private:
     // 绘制期记录的命中与丝印矩形
     juce::Rectangle<int> titleHitRc_;
     juce::Rectangle<int> producerHitRc_;
+    juce::Rectangle<int> bpmHitRc_;
+    juce::Rectangle<int> keyHitRc_;
     juce::Rectangle<int> hwBadgeRc_;
     juce::Rectangle<int> wsBadgeRc_;
     juce::Rectangle<int> transportTagRc_;
     juce::String         lastHwBadgeText_;
+    bool                 cardHovered_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackCardModule)
 };

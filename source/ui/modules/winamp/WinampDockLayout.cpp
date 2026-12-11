@@ -132,7 +132,7 @@ namespace
                             bool horizontalEdge,
                             const AnchorInfo* anchors,
                             int anchorCount,
-                            std::array<int, 12>& outDetents) noexcept
+                            std::array<int, 20>& outDetents) noexcept
     {
         int count = 0;
         auto pushUnique = [&] (int v) noexcept
@@ -179,7 +179,7 @@ namespace
         const int desiredFree = horizontalEdge ? desiredPos.x : desiredPos.y;
         const int desiredFix  = horizontalEdge ? desiredPos.y : desiredPos.x;
 
-        std::array<int, 12> detents {};
+        std::array<int, 20> detents {};
         const int detentCount = collectFreeDetents (deckFreeLen, horizontalEdge, anchors, anchorCount, detents);
 
         auto makeRect = [&] (int freeCoord) noexcept -> juce::Rectangle<int>
@@ -256,7 +256,7 @@ namespace
 
         // Auto-reattach / invariant-repair mode: strongly prefer clean flush edge alignment
         // over tiny 28px corner hangs, picking minimum travel distance among flush candidates.
-        std::array<int, 16> candidates {};
+        std::array<int, 24> candidates {};
         int candCount = 0;
         auto addCand = [&] (int v) noexcept
         {
@@ -303,8 +303,27 @@ namespace
         }
     }
 
-    // Enumerate all 4 edges of each anchor in [0, anchorCount), subtract overlaps from the
-    // other anchor (if any), and return the best valid docked position for a deck of size deckSize.
+    // Subtract open interval (openLo, openHi) from a list of closed segments (stack-allocated, zero heap).
+    int subtractOpenIntervalFromList (std::array<IntInterval, 8>& segs,
+                                      int segCount,
+                                      int openLo,
+                                      int openHi) noexcept
+    {
+        std::array<IntInterval, 8> next {};
+        int nextCount = 0;
+        for (int s = 0; s < segCount; ++s)
+        {
+            std::array<IntInterval, 2> split {};
+            const int sc = subtractOpenInterval (segs[(size_t) s], openLo, openHi, split);
+            for (int k = 0; k < sc && nextCount < (int) next.size(); ++k)
+                next[(size_t) nextCount++] = split[(size_t) k];
+        }
+        segs = next;
+        return nextCount;
+    }
+
+    // Enumerate all 4 edges of each anchor in [0, anchorCount), subtract overlaps from all
+    // other anchors, and return the best valid docked position for a deck of size deckSize.
     ProjectionResult projectOntoAnchors (juce::Point<int> deckSize,
                                          juce::Point<int> desiredPos,
                                          const AnchorInfo* anchors,
@@ -318,8 +337,6 @@ namespace
         for (int i = 0; i < anchorCount; ++i)
         {
             const auto& a = anchors[i].rect;
-            const bool hasOther = (anchorCount == 2);
-            const auto otherRect = hasOther ? anchors[1 - i].rect : juce::Rectangle<int>();
 
             const int minOvX = WinampDockLayout::effectiveMinEdgeOverlap (deckSize.x, a.getWidth());
             const int minOvY = WinampDockLayout::effectiveMinEdgeOverlap (deckSize.y, a.getHeight());
@@ -331,20 +348,24 @@ namespace
 
             for (int e = 0; e < 2; ++e)
             {
-                std::array<IntInterval, 2> segs {};
-                int segCount = 0;
-                if (hasOther && overlap1D (hFixed[e], hFixed[e] + deckSize.y,
-                                           otherRect.getY(), otherRect.getBottom()) > 0)
+                if (hBase.empty())
+                    continue;
+                std::array<IntInterval, 8> segs {};
+                segs[0] = hBase;
+                int segCount = 1;
+
+                for (int j = 0; j < anchorCount && segCount > 0; ++j)
                 {
-                    segCount = subtractOpenInterval (hBase,
-                                                     otherRect.getX() - deckSize.x,
-                                                     otherRect.getRight(),
-                                                     segs);
-                }
-                else if (! hBase.empty())
-                {
-                    segs[0] = hBase;
-                    segCount = 1;
+                    if (j == i)
+                        continue;
+                    const auto& otherRect = anchors[j].rect;
+                    if (overlap1D (hFixed[e], hFixed[e] + deckSize.y,
+                                   otherRect.getY(), otherRect.getBottom()) > 0)
+                    {
+                        segCount = subtractOpenIntervalFromList (segs, segCount,
+                                                                 otherRect.getX() - deckSize.x,
+                                                                 otherRect.getRight());
+                    }
                 }
 
                 for (int s = 0; s < segCount; ++s)
@@ -362,20 +383,24 @@ namespace
 
             for (int e = 0; e < 2; ++e)
             {
-                std::array<IntInterval, 2> segs {};
-                int segCount = 0;
-                if (hasOther && overlap1D (vFixed[e], vFixed[e] + deckSize.x,
-                                           otherRect.getX(), otherRect.getRight()) > 0)
+                if (vBase.empty())
+                    continue;
+                std::array<IntInterval, 8> segs {};
+                segs[0] = vBase;
+                int segCount = 1;
+
+                for (int j = 0; j < anchorCount && segCount > 0; ++j)
                 {
-                    segCount = subtractOpenInterval (vBase,
-                                                     otherRect.getY() - deckSize.y,
-                                                     otherRect.getBottom(),
-                                                     segs);
-                }
-                else if (! vBase.empty())
-                {
-                    segs[0] = vBase;
-                    segCount = 1;
+                    if (j == i)
+                        continue;
+                    const auto& otherRect = anchors[j].rect;
+                    if (overlap1D (vFixed[e], vFixed[e] + deckSize.x,
+                                   otherRect.getX(), otherRect.getRight()) > 0)
+                    {
+                        segCount = subtractOpenIntervalFromList (segs, segCount,
+                                                                 otherRect.getY() - deckSize.y,
+                                                                 otherRect.getBottom());
+                    }
                 }
 
                 for (int s = 0; s < segCount; ++s)
@@ -634,13 +659,15 @@ LayoutChange WinampDockLayout::resetToDefaultLayout() noexcept
     playlistNormalHeight_ = kPlMinHeight;
 
     std::array<DeckState, kDeckCount> next {};
-    next[0] = { DeckId::main,     true, false, { 0, 0,                             kMainWidth, kMainHeight } };
-    next[1] = { DeckId::eq,       true, false, { 0, kMainHeight,                   kEqWidth,   kEqHeight } };
-    next[2] = { DeckId::playlist, true, false, { 0, kMainHeight + kEqHeight,       kPlMinWidth, kPlMinHeight } };
+    next[0] = { DeckId::main,     true,  false, { 0, 0,                             kMainWidth,  kMainHeight } };
+    next[1] = { DeckId::eq,       true,  false, { 0, kMainHeight,                   kEqWidth,    kEqHeight } };
+    next[2] = { DeckId::playlist, true,  false, { 0, kMainHeight + kEqHeight,       kPlMinWidth, kPlMinHeight } };
+    next[3] = { DeckId::cover,    false, false, { kMainWidth, 0,                    kCoverWidth, kCoverHeight } };
 
     preferred_[0] = {};
     preferred_[1] = { true, { 0, kMainHeight },             DockSide::bottom };
     preferred_[2] = { true, { 0, kMainHeight + kEqHeight }, DockSide::bottom };
+    preferred_[3] = { true, { kMainWidth, 0 },              DockSide::right };
 
     const bool changed = ! statesEqual (decks_, next);
     decks_ = next;
@@ -782,24 +809,57 @@ LayoutChange WinampDockLayout::updateDeckDrag (juce::Point<int> totalLogicalDelt
         return out;
     }
 
-    // Case 2: Dragging EQ or Playlist around the remaining visible deck(s).
+    // Case 2: Dragging EQ, Playlist, or Cover around the remaining visible deck(s).
     clearAutoCollapseRecords();
 
     const auto& startDragDeck = sessionStartDecks_[(size_t) dragIdx];
     const juce::Point<int> deckSize   { startDragDeck.rect.getWidth(), startDragDeck.rect.getHeight() };
     const juce::Point<int> desiredPos = startDragDeck.rect.getPosition() + totalLogicalDelta;
 
-    const int otherIdx = (draggingDeck_ == DeckId::eq) ? deckIndex (DeckId::playlist)
-                                                       : deckIndex (DeckId::eq);
-    const bool otherVisible = sessionStartDecks_[(size_t) otherIdx].visible;
+    // Partition remaining visible decks via BFS from Main (index 0)
+    std::array<bool, kDeckCount> inMainComp {};
+    inMainComp[0] = true;
+    bool progressed = true;
+    while (progressed)
+    {
+        progressed = false;
+        for (int i = 0; i < kDeckCount; ++i)
+        {
+            if (i == dragIdx || ! sessionStartDecks_[(size_t) i].visible || inMainComp[(size_t) i])
+                continue;
+            for (int j = 0; j < kDeckCount; ++j)
+            {
+                if (inMainComp[(size_t) j]
+                    && rectsShareEdge (sessionStartDecks_[(size_t) i].rect, sessionStartDecks_[(size_t) j].rect))
+                {
+                    inMainComp[(size_t) i] = true;
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    AnchorInfo mainAnchors[kDeckCount];
+    int mainAnchorCount = 0;
+    int orphanIndices[kDeckCount];
+    int orphanCount = 0;
+    for (int i = 0; i < kDeckCount; ++i)
+    {
+        if (i == dragIdx || ! sessionStartDecks_[(size_t) i].visible)
+            continue;
+        if (inMainComp[(size_t) i])
+            mainAnchors[mainAnchorCount++] = { sessionStartDecks_[(size_t) i].id, sessionStartDecks_[(size_t) i].rect };
+        else
+            orphanIndices[orphanCount++] = i;
+    }
 
     auto next = sessionStartDecks_;
 
-    if (! otherVisible)
+    if (orphanCount == 0)
     {
-        // Only Main + dragged deck visible
-        const AnchorInfo anchors[1] = { { DeckId::main, sessionStartDecks_[0].rect } };
-        const auto proj = projectOntoAnchors (deckSize, desiredPos, anchors, 1, false,
+        // Remaining subgraph is already a single connected component anchored to Main — orbit its perimeter!
+        const auto proj = projectOntoAnchors (deckSize, desiredPos, mainAnchors, mainAnchorCount, false,
                                               lastSnapAnchor_, lastSnapSide_);
         if (proj.found)
         {
@@ -810,84 +870,92 @@ LayoutChange WinampDockLayout::updateDeckDrag (juce::Point<int> totalLogicalDelt
     }
     else
     {
-        const auto mainRect  = sessionStartDecks_[0].rect;
-        const auto otherRect = sessionStartDecks_[(size_t) otherIdx].rect;
-        const bool otherTouchesMain = rectsShareEdge (mainRect, otherRect);
-
-        if (otherTouchesMain)
+        // Bridge-peel case: dragged deck was bridging Main's component and orphan deck(s).
+        // 1) If exactly 1 orphan, evaluate keeping the bridge stationary against any mainAnchor.
+        ProjectionResult keepBridge;
+        if (orphanCount == 1)
         {
-            // Remaining subgraph { Main, Other } is already connected — orbit its outer perimeter!
-            const AnchorInfo anchors[2] = {
-                { DeckId::main, mainRect },
-                { sessionStartDecks_[(size_t) otherIdx].id, otherRect }
-            };
-            const auto proj = projectOntoAnchors (deckSize, desiredPos, anchors, 2, false,
-                                                  lastSnapAnchor_, lastSnapSide_);
-            if (proj.found)
+            const int oi = orphanIndices[0];
+            AnchorInfo allOthers[kDeckCount];
+            int allOtherCount = 0;
+            for (int m = 0; m < mainAnchorCount; ++m)
+                allOthers[allOtherCount++] = mainAnchors[m];
+            allOthers[allOtherCount++] = { sessionStartDecks_[(size_t) oi].id, sessionStartDecks_[(size_t) oi].rect };
+
+            for (int m = 0; m < mainAnchorCount; ++m)
             {
-                next[(size_t) dragIdx].rect.setPosition (proj.pos);
-                lastSnapAnchor_ = proj.anchor;
-                lastSnapSide_   = proj.side;
+                const AnchorInfo pair[2] = { mainAnchors[m], allOthers[allOtherCount - 1] };
+                const auto cand = projectBridgeOntoTwoAnchors (deckSize, desiredPos, pair,
+                                                               lastSnapAnchor_, lastSnapSide_);
+                if (cand.found)
+                {
+                    const juce::Rectangle<int> candRect (cand.pos.x, cand.pos.y, deckSize.x, deckSize.y);
+                    if (! overlapsAny (candRect, allOthers, allOtherCount)
+                        && (! keepBridge.found || cand.score < keepBridge.score))
+                    {
+                        keepBridge = cand;
+                    }
+                }
             }
         }
-        else
+
+        // 2) Collapse orphan deck(s) magnetically onto Main's component (nearest first), then orbit all anchors.
+        auto collapsedState = next;
+        AnchorInfo collapsedAnchors[kDeckCount];
+        int collapsedCount = 0;
+        for (int m = 0; m < mainAnchorCount; ++m)
+            collapsedAnchors[collapsedCount++] = mainAnchors[m];
+
+        const auto mainCentre = sessionStartDecks_[0].rect.getCentre();
+        std::sort (orphanIndices, orphanIndices + orphanCount, [&] (int a, int b)
         {
-            // Bridge-peel case: dragged deck was bridging Main and Other (e.g. Main / EQ / Playlist).
-            // Evaluate BOTH keeping Other stationary (dragged deck stays bridging both) AND
-            // collapsing Other magnetically onto Main so dragged deck can orbit { Main, Other_closed }.
-            const AnchorInfo bridgeAnchors[2] = {
-                { DeckId::main, mainRect },
-                { sessionStartDecks_[(size_t) otherIdx].id, otherRect }
-            };
-            const auto keepBridge = projectBridgeOntoTwoAnchors (deckSize, desiredPos,
-                                                                 bridgeAnchors,
-                                                                 lastSnapAnchor_, lastSnapSide_);
+            return sessionStartDecks_[(size_t) a].rect.getCentre().getDistanceSquaredFrom (mainCentre)
+                 < sessionStartDecks_[(size_t) b].rect.getCentre().getDistanceSquaredFrom (mainCentre);
+        });
 
-            // Collapse Other magnetically into flush contact with Main
-            const AnchorInfo mainOnly[1] = { { DeckId::main, mainRect } };
-            const auto otherCollapsed = projectOntoAnchors ({ otherRect.getWidth(), otherRect.getHeight() },
-                                                            otherRect.getPosition(),
-                                                            mainOnly, 1, true);
+        for (int k = 0; k < orphanCount; ++k)
+        {
+            const int oi = orphanIndices[k];
+            const auto oRect = sessionStartDecks_[(size_t) oi].rect;
+            const auto re = projectOntoAnchors ({ oRect.getWidth(), oRect.getHeight() },
+                                                oRect.getPosition(),
+                                                collapsedAnchors, collapsedCount, true);
+            auto nextORect = oRect;
+            if (re.found)
+                nextORect.setPosition (re.pos);
+            collapsedState[(size_t) oi].rect = nextORect;
+            collapsedAnchors[collapsedCount++] = { sessionStartDecks_[(size_t) oi].id, nextORect };
+        }
 
-            auto collapsedOtherRect = otherRect;
-            if (otherCollapsed.found)
-                collapsedOtherRect.setPosition (otherCollapsed.pos);
+        const auto afterCollapse = projectOntoAnchors (deckSize, desiredPos,
+                                                       collapsedAnchors, collapsedCount, false,
+                                                       lastSnapAnchor_, lastSnapSide_);
 
-            const AnchorInfo collapsedAnchors[2] = {
-                { DeckId::main, mainRect },
-                { sessionStartDecks_[(size_t) otherIdx].id, collapsedOtherRect }
-            };
-            const auto afterCollapse = projectOntoAnchors (deckSize, desiredPos,
-                                                           collapsedAnchors, 2, false,
-                                                           lastSnapAnchor_, lastSnapSide_);
+        constexpr double kBridgeBreakawaySq = (double) (kMagneticDetent * kMagneticDetent);
+        const bool useKeepBridge = keepBridge.found
+                                && (! afterCollapse.found
+                                    || keepBridge.rawDistSq <= afterCollapse.rawDistSq + kBridgeBreakawaySq);
 
-            // 15px breakaway hysteresis prevents accidental bridge collapse on tiny jiggles
-            constexpr double kBridgeBreakawaySq = (double) (kMagneticDetent * kMagneticDetent);
-            const bool useKeepBridge = keepBridge.found
-                                    && (! afterCollapse.found
-                                        || keepBridge.rawDistSq <= afterCollapse.rawDistSq + kBridgeBreakawaySq);
-
-            if (useKeepBridge)
-            {
-                next[(size_t) dragIdx].rect.setPosition (keepBridge.pos);
-                lastSnapAnchor_ = keepBridge.anchor;
-                lastSnapSide_   = keepBridge.side;
-            }
-            else if (afterCollapse.found)
-            {
-                next[(size_t) otherIdx].rect = collapsedOtherRect;
-                next[(size_t) dragIdx].rect.setPosition (afterCollapse.pos);
-                lastSnapAnchor_ = afterCollapse.anchor;
-                lastSnapSide_   = afterCollapse.side;
-            }
+        if (useKeepBridge)
+        {
+            next[(size_t) dragIdx].rect.setPosition (keepBridge.pos);
+            lastSnapAnchor_ = keepBridge.anchor;
+            lastSnapSide_   = keepBridge.side;
+        }
+        else if (afterCollapse.found)
+        {
+            next = collapsedState;
+            next[(size_t) dragIdx].rect.setPosition (afterCollapse.pos);
+            lastSnapAnchor_ = afterCollapse.anchor;
+            lastSnapSide_   = afterCollapse.side;
         }
     }
 
     enforceInvariantOn (next, DeckId::main);
     auto change = commitState (next, true);
-    recordPreferredPlacement (draggingDeck_);
-    if (otherVisible)
-        recordPreferredPlacement (decks_[(size_t) otherIdx].id);
+    for (int i = 1; i < kDeckCount; ++i)
+        if (decks_[(size_t) i].visible)
+            recordPreferredPlacement (static_cast<DeckId> (i));
     return change;
 }
 
@@ -950,8 +1018,9 @@ LayoutChange WinampDockLayout::updatePlaylistResize (juce::Point<int> totalLogic
     applyPlaylistResizeFrom (sessionStartDecks_, targetW, targetH, false, next);
 
     auto change = commitState (next, true);
-    recordPreferredPlacement (DeckId::eq);
-    recordPreferredPlacement (DeckId::playlist);
+    for (int i = 1; i < kDeckCount; ++i)
+        if (decks_[(size_t) i].visible)
+            recordPreferredPlacement (static_cast<DeckId> (i));
     return change;
 }
 
@@ -994,8 +1063,9 @@ LayoutChange WinampDockLayout::setPlaylistSize (int desiredWidth,
     auto change = commitState (next, false);
     if (dimsChanged)
         change.changed = true;
-    recordPreferredPlacement (DeckId::eq);
-    recordPreferredPlacement (DeckId::playlist);
+    for (int i = 1; i < kDeckCount; ++i)
+        if (decks_[(size_t) i].visible)
+            recordPreferredPlacement (static_cast<DeckId> (i));
     return change;
 }
 
@@ -1149,9 +1219,6 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
     draggingDeck_     = DeckId::none;
     resizingPlaylist_ = false;
 
-    const int otherIdx = (deck == DeckId::eq) ? deckIndex (DeckId::playlist)
-                                              : deckIndex (DeckId::eq);
-
     auto next = decks_;
 
     if (! visible)
@@ -1160,58 +1227,114 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
         recordPreferredPlacement (deck);
         const auto mainRect   = decks_[0].rect;
         const auto closedRect = decks_[(size_t) idx].rect;
-        const auto otherRect  = decks_[(size_t) otherIdx].rect;
 
         autoCollapsedBy_[(size_t) idx] = {};
         next[(size_t) idx].visible = false;
 
-        // If hiding this bridge deck leaves the other deck disconnected from Main,
-        // magnetically slide the orphaned deck into flush contact with Main.
-        if (next[(size_t) otherIdx].visible && ! rectsShareEdge (mainRect, otherRect))
+        // BFS from Main over remaining visible decks to detect any orphaned decks
+        std::array<bool, kDeckCount> reached {};
+        reached[0] = true;
+        bool prog = true;
+        while (prog)
         {
-            const AnchorInfo mainOnly[1] = { { DeckId::main, mainRect } };
-            const auto reattach = projectOntoAnchors ({ otherRect.getWidth(), otherRect.getHeight() },
-                                                      otherRect.getPosition(),
-                                                      mainOnly, 1, true);
-            if (reattach.found)
+            prog = false;
+            for (int i = 0; i < kDeckCount; ++i)
             {
-                next[(size_t) otherIdx].rect.setPosition (reattach.pos);
-
-                AutoCollapseRecord rec;
-                rec.active                 = true;
-                rec.collapsedDeck          = next[(size_t) otherIdx].id;
-                rec.collapsedPrevRelToMain = otherRect.getPosition() - mainRect.getPosition();
-                rec.closedRelToMain        = closedRect.getPosition() - mainRect.getPosition();
-                autoCollapsedBy_[(size_t) idx] = rec;
+                if (! next[(size_t) i].visible || reached[(size_t) i])
+                    continue;
+                for (int j = 0; j < kDeckCount; ++j)
+                {
+                    if (reached[(size_t) j] && rectsShareEdge (next[(size_t) i].rect, next[(size_t) j].rect))
+                    {
+                        reached[(size_t) i] = true;
+                        prog = true;
+                        break;
+                    }
+                }
             }
+        }
+
+        AnchorInfo anchors[kDeckCount];
+        int anchorCount = 0;
+        int orphans[kDeckCount];
+        int orphanCount = 0;
+        for (int i = 0; i < kDeckCount; ++i)
+        {
+            if (! next[(size_t) i].visible)
+                continue;
+            if (reached[(size_t) i])
+                anchors[anchorCount++] = { next[(size_t) i].id, next[(size_t) i].rect };
+            else
+                orphans[orphanCount++] = i;
+        }
+
+        if (orphanCount > 0)
+        {
+            const auto mainCentre = mainRect.getCentre();
+            std::sort (orphans, orphans + orphanCount, [&] (int a, int b)
+            {
+                return next[(size_t) a].rect.getCentre().getDistanceSquaredFrom (mainCentre)
+                     < next[(size_t) b].rect.getCentre().getDistanceSquaredFrom (mainCentre);
+            });
+
+            AutoCollapseRecord rec;
+            rec.closedRelToMain = closedRect.getPosition() - mainRect.getPosition();
+
+            for (int k = 0; k < orphanCount; ++k)
+            {
+                const int oi = orphans[k];
+                const auto oRect = next[(size_t) oi].rect;
+                const auto reattach = projectOntoAnchors ({ oRect.getWidth(), oRect.getHeight() },
+                                                          oRect.getPosition(),
+                                                          anchors, anchorCount, true);
+                if (reattach.found)
+                {
+                    next[(size_t) oi].rect.setPosition (reattach.pos);
+                    anchors[anchorCount++] = { next[(size_t) oi].id, next[(size_t) oi].rect };
+                    rec.active = true;
+                    rec.collapsed[(size_t) rec.count++] = {
+                        next[(size_t) oi].id,
+                        oRect.getPosition() - mainRect.getPosition()
+                    };
+                }
+            }
+            if (rec.active)
+                autoCollapsedBy_[(size_t) idx] = rec;
         }
 
         enforceInvariantOn (next, DeckId::main);
         return commitState (next, false);
     }
 
-    // Re-opening hidden deck (EQ or Playlist)
+    // Re-opening hidden deck (EQ, Playlist, or Cover)
     next[(size_t) idx].visible = true;
     next[(size_t) idx].rect.setSize (deckCurrentWidth (deck), deckCurrentHeight (deck));
 
     const auto mainRect = next[0].rect;
-    const bool otherVis = next[(size_t) otherIdx].visible;
-    const auto otherRect = next[(size_t) otherIdx].rect;
     const int w = next[(size_t) idx].rect.getWidth();
     const int h = next[(size_t) idx].rect.getHeight();
 
     bool placed = false;
 
-    // 1. If closing this deck previously auto-collapsed the other deck (e.g. closing EQ in
-    //    Main / EQ / Playlist slid Playlist up under Main) and nothing was dragged since,
-    //    restore the exact pre-close bridged layout seamlessly!
+    // 1. If closing this deck previously auto-collapsed orphaned deck(s) and nothing was dragged
+    //    since, restore the exact pre-close bridged layout seamlessly!
     const auto& collapseRec = autoCollapsedBy_[(size_t) idx];
-    if (collapseRec.active && otherVis && collapseRec.collapsedDeck == next[(size_t) otherIdx].id)
+    if (collapseRec.active && collapseRec.count > 0)
     {
+        bool allStillVisible = true;
         auto candidate = next;
         candidate[(size_t) idx].rect.setPosition (mainRect.getPosition() + collapseRec.closedRelToMain);
-        candidate[(size_t) otherIdx].rect.setPosition (mainRect.getPosition() + collapseRec.collapsedPrevRelToMain);
-        if (isClusterValid (candidate))
+        for (int k = 0; k < collapseRec.count; ++k)
+        {
+            const int ci = deckIndex (collapseRec.collapsed[(size_t) k].deck);
+            if (ci < 0 || ! candidate[(size_t) ci].visible)
+            {
+                allStillVisible = false;
+                break;
+            }
+            candidate[(size_t) ci].rect.setPosition (mainRect.getPosition() + collapseRec.collapsed[(size_t) k].prevRelToMain);
+        }
+        if (allStillVisible && isClusterValid (candidate))
         {
             next = candidate;
             placed = true;
@@ -1222,12 +1345,16 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
     auto tryPlaceAt = [&] (juce::Point<int> pos) noexcept -> bool
     {
         const juce::Rectangle<int> cand (pos.x, pos.y, w, h);
-        if (rectsOverlap (cand, mainRect))
-            return false;
-        if (otherVis && rectsOverlap (cand, otherRect))
-            return false;
-        const bool touches = rectsShareEdge (cand, mainRect)
-                          || (otherVis && rectsShareEdge (cand, otherRect));
+        bool touches = false;
+        for (int i = 0; i < kDeckCount; ++i)
+        {
+            if (i == idx || ! next[(size_t) i].visible)
+                continue;
+            if (rectsOverlap (cand, next[(size_t) i].rect))
+                return false;
+            if (rectsShareEdge (cand, next[(size_t) i].rect))
+                touches = true;
+        }
         if (! touches)
             return false;
         next[(size_t) idx].rect = cand;
@@ -1239,17 +1366,22 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
         placed = tryPlaceAt (mainRect.getPosition() + preferred_[(size_t) idx].relToMain);
 
     // 3. Special classic UX for re-opening EQ when Playlist sits directly beneath Main:
-    //    insert EQ cleanly between Main and Playlist (pushing Playlist down by EQ height)
+    //    insert EQ cleanly between Main and Playlist (pushing Playlist + downstream below down by EQ height)
     //    if EQ had no other preferred side (or preferred bottom of Main).
-    if (! placed && deck == DeckId::eq && otherVis)
+    if (! placed && deck == DeckId::eq && next[2].visible)
     {
         const bool wantsUnderMain = (! preferred_[(size_t) idx].valid
                                      || preferred_[(size_t) idx].side == DockSide::bottom);
-        if (wantsUnderMain && classifySideRelativeTo (otherRect, mainRect) == DockSide::bottom)
+        if (wantsUnderMain && classifySideRelativeTo (next[2].rect, mainRect) == DockSide::bottom)
         {
             auto candidate = next;
+            std::array<bool, kDeckCount> belowPl {};
+            collectEdgeDownstream (next, 2, DockSide::bottom, belowPl);
             candidate[(size_t) idx].rect = { mainRect.getX(), mainRect.getBottom(), w, h };
-            candidate[(size_t) otherIdx].rect.translate (0, h);
+            candidate[2].rect.translate (0, h);
+            for (int i = 0; i < kDeckCount; ++i)
+                if (i != idx && i != 2 && belowPl[(size_t) i])
+                    candidate[(size_t) i].rect.translate (0, h);
             if (isClusterValid (candidate))
             {
                 next = candidate;
@@ -1258,11 +1390,10 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
         }
     }
 
-    // 4. Cleanest flush docked fallback order:
-    //    vertical stack below -> right of Main -> left of Main -> above Main -> perimeter of other deck
+    // 4. Cleanest flush docked fallback order
     if (! placed)
     {
-        std::array<juce::Point<int>, 12> slots {};
+        std::array<juce::Point<int>, 24> slots {};
         int slotCount = 0;
         auto pushSlot = [&] (int x, int y) noexcept
         {
@@ -1270,25 +1401,49 @@ LayoutChange WinampDockLayout::setDeckVisible (DeckId deck, bool visible) noexce
                 slots[(size_t) slotCount++] = { x, y };
         };
 
-        // Below Main directly
-        pushSlot (mainRect.getX(), mainRect.getBottom());
-
-        // Below bottom-most deck in Main's column (classic vertical stack below)
-        if (otherVis && classifySideRelativeTo (otherRect, mainRect) == DockSide::bottom)
-            pushSlot (mainRect.getX(), otherRect.getBottom());
-
-        // Right, Left, Above Main
-        pushSlot (mainRect.getRight(), mainRect.getY());
-        pushSlot (mainRect.getX() - w, mainRect.getY());
-        pushSlot (mainRect.getX(),     mainRect.getY() - h);
-
-        // Clean flush slots around the other visible deck as final fallback
-        if (otherVis)
+        if (deck == DeckId::cover)
         {
-            pushSlot (otherRect.getX(),     otherRect.getBottom());
-            pushSlot (otherRect.getRight(), otherRect.getY());
-            pushSlot (otherRect.getX() - w, otherRect.getY());
-            pushSlot (otherRect.getX(),     otherRect.getY() - h);
+            // Cover (116x116) matches Main's 116px height: prefer Right -> Left -> Below -> Above Main
+            pushSlot (mainRect.getRight(), mainRect.getY());
+            pushSlot (mainRect.getX() - w, mainRect.getY());
+            pushSlot (mainRect.getX(),     mainRect.getBottom());
+            pushSlot (mainRect.getX(),     mainRect.getY() - h);
+        }
+        else
+        {
+            // Below Main directly
+            pushSlot (mainRect.getX(), mainRect.getBottom());
+
+            // Below bottom-most visible deck in Main's column (classic vertical stack below)
+            int maxMainColBottom = mainRect.getBottom();
+            for (int i = 1; i < kDeckCount; ++i)
+            {
+                if (i != idx && next[(size_t) i].visible
+                    && overlap1D (next[(size_t) i].rect.getX(), next[(size_t) i].rect.getRight(),
+                                  mainRect.getX(), mainRect.getRight()) >= effectiveMinEdgeOverlap (w, mainRect.getWidth()))
+                {
+                    maxMainColBottom = juce::jmax (maxMainColBottom, next[(size_t) i].rect.getBottom());
+                }
+            }
+            if (maxMainColBottom > mainRect.getBottom())
+                pushSlot (mainRect.getX(), maxMainColBottom);
+
+            // Right, Left, Above Main
+            pushSlot (mainRect.getRight(), mainRect.getY());
+            pushSlot (mainRect.getX() - w, mainRect.getY());
+            pushSlot (mainRect.getX(),     mainRect.getY() - h);
+        }
+
+        // Clean flush slots around all other visible decks as final fallback
+        for (int i = 1; i < kDeckCount; ++i)
+        {
+            if (i == idx || ! next[(size_t) i].visible)
+                continue;
+            const auto& oRect = next[(size_t) i].rect;
+            pushSlot (oRect.getRight(), oRect.getY());
+            pushSlot (oRect.getX() - w, oRect.getY());
+            pushSlot (oRect.getX(),     oRect.getBottom());
+            pushSlot (oRect.getX(),     oRect.getY() - h);
         }
 
         for (int s = 0; s < slotCount; ++s)
@@ -1523,8 +1678,9 @@ LayoutChange WinampDockLayout::setDeckShaded (DeckId deck, bool shaded) noexcept
 
     enforceInvariantOn (next, deck);
     auto change = commitState (next, false);
-    recordPreferredPlacement (DeckId::eq);
-    recordPreferredPlacement (DeckId::playlist);
+    for (int i = 1; i < kDeckCount; ++i)
+        if (decks_[(size_t) i].visible)
+            recordPreferredPlacement (static_cast<DeckId> (i));
     return change;
 }
 
@@ -1586,6 +1742,17 @@ juce::ValueTree WinampDockLayout::saveToValueTree() const
         tree.setProperty ("plPrefSide", (int) preferred_[2].side, nullptr);
     }
 
+    tree.setProperty ("coverVisible", decks_[3].visible, nullptr);
+    tree.setProperty ("coverShaded",  decks_[3].shaded, nullptr);
+    tree.setProperty ("coverX",       decks_[3].rect.getX(), nullptr);
+    tree.setProperty ("coverY",       decks_[3].rect.getY(), nullptr);
+    if (preferred_[3].valid)
+    {
+        tree.setProperty ("coverPrefDx",   preferred_[3].relToMain.x, nullptr);
+        tree.setProperty ("coverPrefDy",   preferred_[3].relToMain.y, nullptr);
+        tree.setProperty ("coverPrefSide", (int) preferred_[3].side, nullptr);
+    }
+
     return tree;
 }
 
@@ -1619,11 +1786,13 @@ LayoutChange WinampDockLayout::restoreFromValueTree (const juce::ValueTree& stat
         }
         else
         {
-            // Legacy flat state fallback (only showEq / showPl present)
+            // Legacy flat state fallback (only showEq / showPl / showCover present)
             if (state.hasProperty ("showEq"))
                 decks_[1].visible = (bool) state.getProperty ("showEq");
             if (state.hasProperty ("showPl"))
                 decks_[2].visible = (bool) state.getProperty ("showPl");
+            if (state.hasProperty ("showCover"))
+                decks_[3].visible = (bool) state.getProperty ("showCover");
 
             auto next = decks_;
             enforceInvariantOn (next, DeckId::main);
@@ -1649,26 +1818,31 @@ LayoutChange WinampDockLayout::restoreFromValueTree (const juce::ValueTree& stat
         playlistNormalHeight_ = quantizePlaylistHeight (kPlMinHeight + juce::jmax (0, (int) tree.getProperty ("plRows")) * kPlHeightStep, true);
 
     decks_[0].visible = true;
-    if (tree.hasProperty ("mainShaded")) decks_[0].shaded  = (bool) tree.getProperty ("mainShaded");
-    if (tree.hasProperty ("eqVisible"))  decks_[1].visible = (bool) tree.getProperty ("eqVisible");
-    if (tree.hasProperty ("eqShaded"))   decks_[1].shaded  = (bool) tree.getProperty ("eqShaded");
-    if (tree.hasProperty ("plVisible"))  decks_[2].visible = (bool) tree.getProperty ("plVisible");
-    if (tree.hasProperty ("plShaded"))   decks_[2].shaded  = (bool) tree.getProperty ("plShaded");
+    if (tree.hasProperty ("mainShaded"))   decks_[0].shaded  = (bool) tree.getProperty ("mainShaded");
+    if (tree.hasProperty ("eqVisible"))    decks_[1].visible = (bool) tree.getProperty ("eqVisible");
+    if (tree.hasProperty ("eqShaded"))     decks_[1].shaded  = (bool) tree.getProperty ("eqShaded");
+    if (tree.hasProperty ("plVisible"))    decks_[2].visible = (bool) tree.getProperty ("plVisible");
+    if (tree.hasProperty ("plShaded"))     decks_[2].shaded  = (bool) tree.getProperty ("plShaded");
+    if (tree.hasProperty ("coverVisible")) decks_[3].visible = (bool) tree.getProperty ("coverVisible");
+    if (tree.hasProperty ("coverShaded"))  decks_[3].shaded  = (bool) tree.getProperty ("coverShaded");
 
     refreshDeckSizes();
 
-    const bool hasCoords = tree.hasProperty ("mainX") || tree.hasProperty ("mainY")
-                        || tree.hasProperty ("eqX")   || tree.hasProperty ("eqY")
-                        || tree.hasProperty ("plX")   || tree.hasProperty ("plY");
+    const bool hasCoords = tree.hasProperty ("mainX")  || tree.hasProperty ("mainY")
+                        || tree.hasProperty ("eqX")    || tree.hasProperty ("eqY")
+                        || tree.hasProperty ("plX")    || tree.hasProperty ("plY")
+                        || tree.hasProperty ("coverX") || tree.hasProperty ("coverY");
 
     if (hasCoords)
     {
-        if (tree.hasProperty ("mainX")) decks_[0].rect.setX ((int) tree.getProperty ("mainX"));
-        if (tree.hasProperty ("mainY")) decks_[0].rect.setY ((int) tree.getProperty ("mainY"));
-        if (tree.hasProperty ("eqX"))   decks_[1].rect.setX ((int) tree.getProperty ("eqX"));
-        if (tree.hasProperty ("eqY"))   decks_[1].rect.setY ((int) tree.getProperty ("eqY"));
-        if (tree.hasProperty ("plX"))   decks_[2].rect.setX ((int) tree.getProperty ("plX"));
-        if (tree.hasProperty ("plY"))   decks_[2].rect.setY ((int) tree.getProperty ("plY"));
+        if (tree.hasProperty ("mainX"))  decks_[0].rect.setX ((int) tree.getProperty ("mainX"));
+        if (tree.hasProperty ("mainY"))  decks_[0].rect.setY ((int) tree.getProperty ("mainY"));
+        if (tree.hasProperty ("eqX"))    decks_[1].rect.setX ((int) tree.getProperty ("eqX"));
+        if (tree.hasProperty ("eqY"))    decks_[1].rect.setY ((int) tree.getProperty ("eqY"));
+        if (tree.hasProperty ("plX"))    decks_[2].rect.setX ((int) tree.getProperty ("plX"));
+        if (tree.hasProperty ("plY"))    decks_[2].rect.setY ((int) tree.getProperty ("plY"));
+        if (tree.hasProperty ("coverX")) decks_[3].rect.setX ((int) tree.getProperty ("coverX"));
+        if (tree.hasProperty ("coverY")) decks_[3].rect.setY ((int) tree.getProperty ("coverY"));
     }
     else
     {
@@ -1682,6 +1856,7 @@ LayoutChange WinampDockLayout::restoreFromValueTree (const juce::ValueTree& stat
             y += decks_[1].rect.getHeight();
         }
         decks_[2].rect.setPosition (0, y);
+        decks_[3].rect.setPosition (decks_[0].rect.getRight(), decks_[0].rect.getY());
     }
 
     auto readPref = [&] (int i, const char* dxKey, const char* dyKey, const char* sideKey)
@@ -1697,14 +1872,16 @@ LayoutChange WinampDockLayout::restoreFromValueTree (const juce::ValueTree& stat
                                                : DockSide::none;
         }
     };
-    readPref (1, "eqPrefDx", "eqPrefDy", "eqPrefSide");
-    readPref (2, "plPrefDx", "plPrefDy", "plPrefSide");
+    readPref (1, "eqPrefDx",    "eqPrefDy",    "eqPrefSide");
+    readPref (2, "plPrefDx",    "plPrefDy",    "plPrefSide");
+    readPref (3, "coverPrefDx", "coverPrefDy", "coverPrefSide");
 
     enforceInvariantOn (decks_, DeckId::main);
     normalizeState (decks_, unionSize_);
 
-    if (decks_[1].visible) recordPreferredPlacement (DeckId::eq);
-    if (decks_[2].visible) recordPreferredPlacement (DeckId::playlist);
+    for (int i = 1; i < kDeckCount; ++i)
+        if (decks_[(size_t) i].visible)
+            recordPreferredPlacement (static_cast<DeckId> (i));
 
     LayoutChange out;
     out.changed   = ! statesEqual (prevDecks, decks_);
@@ -1798,6 +1975,7 @@ int WinampDockLayout::deckNormalWidth (DeckId id) const noexcept
         case DeckId::main:     return kMainWidth;
         case DeckId::eq:       return kEqWidth;
         case DeckId::playlist: return playlistNormalWidth_;
+        case DeckId::cover:    return kCoverWidth;
         case DeckId::none:
         default:               return 0;
     }
@@ -1810,6 +1988,7 @@ int WinampDockLayout::deckNormalHeight (DeckId id) const noexcept
         case DeckId::main:     return kMainHeight;
         case DeckId::eq:       return kEqHeight;
         case DeckId::playlist: return playlistNormalHeight_;
+        case DeckId::cover:    return kCoverHeight;
         case DeckId::none:
         default:               return 0;
     }
@@ -1929,46 +2108,49 @@ void WinampDockLayout::enforceInvariantOn (std::array<DeckState, kDeckCount>& st
     placed[placedCount++] = { state[(size_t) anchorIdx].id, state[(size_t) anchorIdx].rect };
 
     // Gather remaining visible deck indices
-    int rem[2] = { -1, -1 };
+    int rem[kDeckCount];
+    bool remDone[kDeckCount] {};
     int remCount = 0;
     for (int i = 0; i < kDeckCount; ++i)
         if (i != anchorIdx && state[(size_t) i].visible)
             rem[remCount++] = i;
 
-    // Order remaining decks: prefer placing a deck that is ALREADY validly docked to anchor first
-    if (remCount == 2)
-    {
-        const auto aRect = placed[0].rect;
-        const bool r0Valid = rectsShareEdge (state[(size_t) rem[0]].rect, aRect)
-                          && ! rectsOverlap (state[(size_t) rem[0]].rect, aRect);
-        const bool r1Valid = rectsShareEdge (state[(size_t) rem[1]].rect, aRect)
-                          && ! rectsOverlap (state[(size_t) rem[1]].rect, aRect);
+    const auto aCentre = placed[0].rect.getCentre();
 
-        if (! r0Valid && r1Valid)
-        {
-            std::swap (rem[0], rem[1]);
-        }
-        else if (! r0Valid && ! r1Valid)
-        {
-            // Prefer Main first if anchor wasn't Main, else closer deck to anchor
-            if (rem[1] == 0)
-            {
-                std::swap (rem[0], rem[1]);
-            }
-            else if (rem[0] != 0)
-            {
-                const auto cA = aRect.getCentre();
-                const auto d0 = state[(size_t) rem[0]].rect.getCentre().getDistanceSquaredFrom (cA);
-                const auto d1 = state[(size_t) rem[1]].rect.getCentre().getDistanceSquaredFrom (cA);
-                if (d1 < d0)
-                    std::swap (rem[0], rem[1]);
-            }
-        }
-    }
-
-    for (int r = 0; r < remCount; ++r)
+    for (int step = 0; step < remCount; ++step)
     {
-        const int di = rem[r];
+        // Pick next unplaced deck:
+        //   1) already validly touching placed cluster without overlap (prefer Main first)
+        //   2) else Main if unplaced
+        //   3) else closest unplaced deck to primary anchor
+        int bestPos = -1;
+        int bestTier = 3;
+        int bestDistSq = std::numeric_limits<int>::max();
+
+        for (int r = 0; r < remCount; ++r)
+        {
+            if (remDone[r])
+                continue;
+            const int di = rem[r];
+            const auto& dRect = state[(size_t) di].rect;
+            const bool validNow = ! overlapsAny (dRect, placed, placedCount)
+                               && touchesAny (dRect, placed, placedCount);
+            const int tier = validNow ? (di == 0 ? 0 : 1) : (di == 0 ? 2 : 3);
+            const int distSq = dRect.getCentre().getDistanceSquaredFrom (aCentre);
+
+            if (bestPos < 0 || tier < bestTier || (tier == bestTier && distSq < bestDistSq))
+            {
+                bestPos    = r;
+                bestTier   = tier;
+                bestDistSq = distSq;
+            }
+        }
+
+        if (bestPos < 0)
+            break;
+
+        remDone[bestPos] = true;
+        const int di = rem[bestPos];
         auto& dRect = state[(size_t) di].rect;
 
         if (! overlapsAny (dRect, placed, placedCount) && touchesAny (dRect, placed, placedCount))
@@ -1986,8 +2168,6 @@ void WinampDockLayout::enforceInvariantOn (std::array<DeckState, kDeckCount>& st
         }
         else
         {
-            // Mathematically unreachable for 1-2 rects, but keep an absolute fail-safe:
-            // stack directly beneath the bottom-most placed deck.
             int maxBottom = placed[0].rect.getBottom();
             int bottomX   = placed[0].rect.getX();
             for (int p = 1; p < placedCount; ++p)

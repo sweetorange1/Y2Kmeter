@@ -20,6 +20,7 @@
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/SteamReviewBanner.h"
 
 #include <cmath>
@@ -154,24 +155,42 @@ void testStateMachineAndDescriptors()
     check (dSteam.action == ActionKind::openWorkshop, "musicDesk step 2 steam has Workshop action");
     check (dNonSteam.action == ActionKind::none,      "musicDesk step 2 non-steam hides Workshop action");
 
-    // 验证 VirtuPet Step 1 右键菜单打开态切换文案，且 Step 3 绝不诱导脱离模块
+    // 验证 VirtuPet Step 1 右键菜单打开态切换文案，且 Step 3 改为手动动手引导（绝不自动强切透明！）
     const auto dPetClosed = getStepDescriptor (Scenario::pixelPet, 0, false, false);
     const auto dPetOpen   = getStepDescriptor (Scenario::pixelPet, 0, false, true);
     check (dPetClosed.allowCanvasRightClickForPet, "pixelPet step 0 allows canvas right-click");
     check (juce::String (dPetClosed.bodyKey) != juce::String (dPetOpen.bodyKey), "pixelPet menu open changes body");
     const auto dPetStep3Normal = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::normal);
     const auto dPetStep3Trans  = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::transparent);
-    check (dPetStep3Normal.action == ActionKind::togglePetTransparent, "pixelPet step 3 toggles transparent (no pop-out)");
-    check (juce::String (dPetStep3Normal.actionButtonKey) != juce::String (dPetStep3Trans.actionButtonKey),
-           "pixelPet step 3 flips label between Normal and Transparent");
+    check (dPetStep3Normal.action == ActionKind::none && dPetStep3Normal.spotlight == SpotlightKind::themeAndSkin,
+           "pixelPet step 3 hands-on guide spotlights SKIN without auto-switching");
+    check (juce::String (dPetStep3Normal.bodyKey) != juce::String (dPetStep3Trans.bodyKey),
+           "pixelPet step 3 dynamically celebrates when user manually enables Transparent");
 
-    // 验证 OBS 赛道 4 步：Step 1 开启绿幕，Step 2 绿幕下显示关闭绿幕按钮、正常背景下隐藏按钮
-    const auto dStream0    = getStepDescriptor (Scenario::streamOverlay, 0, false, false, PinkXP::BackdropMode::normal);
-    const auto dStream1On  = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::greenScreen);
-    const auto dStream1Off = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::normal);
-    check (dStream0.action == ActionKind::enableGreenScreen,     "stream step 0 enables green screen");
-    check (dStream1On.action == ActionKind::disableGreenScreen,  "stream step 1 disables green screen when active");
-    check (dStream1Off.action == ActionKind::none,               "stream step 1 hides disable button when already normal");
+    // 验证 OBS 赛道 4 步：Step 1/2/4 全部为动手引导（无 auto-switch），手动切背景/隐藏边框时动态庆祝反馈
+    const auto dStream0Off  = getStepDescriptor (Scenario::streamOverlay, 0, false, false, PinkXP::BackdropMode::normal);
+    const auto dStream0On   = getStepDescriptor (Scenario::streamOverlay, 0, false, false, PinkXP::BackdropMode::greenScreen);
+    const auto dStream1On   = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::greenScreen);
+    const auto dStream1Off  = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::normal);
+    const auto dStream3Vis  = getStepDescriptor (Scenario::streamOverlay, 3, false, false, PinkXP::BackdropMode::normal, false, false);
+    const auto dStream3Hid  = getStepDescriptor (Scenario::streamOverlay, 3, false, false, PinkXP::BackdropMode::normal, false, true);
+    check (dStream0Off.action == ActionKind::none && dStream0Off.spotlight == SpotlightKind::themeAndSkin,
+           "stream step 0 hands-on spotlights SKIN (no auto green screen)");
+    check (juce::String (dStream0Off.bodyKey) != juce::String (dStream0On.bodyKey),
+           "stream step 0 updates copy when user toggles backdrop");
+    check (dStream1On.action == ActionKind::none && dStream1Off.action == ActionKind::none
+           && juce::String (dStream1On.bodyKey) != juce::String (dStream1Off.bodyKey),
+           "stream step 1 teaches SKIN/Tray/Taskbar revert cleanly");
+    check (dStream3Vis.action == ActionKind::none && dStream3Vis.spotlight == SpotlightKind::hideChrome
+           && juce::String (dStream3Vis.bodyKey) != juce::String (dStream3Hid.bodyKey),
+           "stream step 3 spotlights Hide and dynamically celebrates when chrome is hidden");
+
+    // 验证 DAW Screen-Rec Step 3 同样不自动切透明，手动切换后动态反馈
+    const auto dDaw2Norm  = getStepDescriptor (Scenario::dawRecording, 2, false, false, PinkXP::BackdropMode::normal, false, false);
+    const auto dDaw2Trans = getStepDescriptor (Scenario::dawRecording, 2, false, false, PinkXP::BackdropMode::transparent, false, false);
+    check (dDaw2Norm.action == ActionKind::none && dDaw2Norm.spotlight == SpotlightKind::themeAndSkin
+           && juce::String (dDaw2Norm.bodyKey) != juce::String (dDaw2Trans.bodyKey),
+           "dawRecording step 3 hands-on spotlights SKIN and dynamically reacts to manual Transparent");
 
     // 验证专业混音赛道 Windows 下第 3 步 Stick 贴边模式引导与开/关文案切换
     if (isStickModeSupportedOnPlatform())
@@ -444,9 +463,11 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
     if (auto* ov = findOverlay())
     {
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1 (auto-adds pet)
-        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (transparent guide)
-        check (ov->getCurrentDescriptor().action == ActionKind::togglePetTransparent,
-               "pixelPet step 3 live descriptor uses togglePetTransparent");
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (hands-on transparent guide)
+        check (ov->getCurrentDescriptor().action == ActionKind::none
+               && ov->getCurrentDescriptor().spotlight == SpotlightKind::themeAndSkin
+               && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal,
+               "pixelPet step 3 hands-on guide keeps Normal backdrop and spotlights SKIN");
         const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
         savePngIfRequested (dumpDir, "track2_pet_step3_zh.png", img);
     }
@@ -515,35 +536,38 @@ void testProcessorAndEditorIntegration (const juce::File& dumpDir)
         savePngIfRequested (dumpDir, "track4_obs_step1_normal_zh.png", img);
     }
 
-    // 模拟用户点击 Step 1「开启绿幕模式」→ 进入绿幕 + 自动推进至 Step 2（引导关闭绿幕）
+    // 模拟用户自己手动在 SKIN 中切到绿幕 → CoachOverlay 自动刷新为庆祝文案；再切回 Normal → 恢复默认文案
     if (auto* ov = findOverlay())
     {
-        if (ov->onActionRequested)
-            ov->onActionRequested (ActionKind::enableGreenScreen);
-        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "enableGreenScreen activates greenScreen");
+        const auto bodyBefore = juce::String (ov->getCurrentDescriptor().bodyKey);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "manual greenScreen switch activates greenScreen");
         check (PinkXP::isChromaRevealed (*ed), "Editor chrome stays revealed during OBS greenScreen step");
-        check (ov->getCurrentDescriptor().stepIndex == 1, "enableGreenScreen advances to step 2 (disable guide)");
+        check (juce::String (ov->getCurrentDescriptor().bodyKey) != bodyBefore,
+               "CoachOverlay dynamically celebrates when user manually enables Green Screen");
         {
             const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
             savePngIfRequested (dumpDir, "track4_obs_step2_green_zh.png", img);
         }
 
-        // 模拟用户点击 Step 2「关闭绿幕模式」→ 恢复正常背景
-        if (ov->onActionRequested)
-            ov->onActionRequested (ActionKind::disableGreenScreen);
-        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal, "disableGreenScreen restores normal backdrop");
-        check (ov->getCurrentDescriptor().action == ActionKind::none, "step 2 hides disable button once back to normal");
+        // 用户手动切回正常背景 → 文案同步更新
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal, "manual revert restores normal backdrop");
+        check (juce::String (ov->getCurrentDescriptor().bodyKey) == bodyBefore,
+               "CoachOverlay returns to prompt copy when reverted to Normal");
         {
             const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
             savePngIfRequested (dumpDir, "track4_obs_step2_off_zh.png", img);
         }
 
-        // 走完 Step 3 & Step 4（先临时开回绿幕验证结束时自动解除 chroma 固定）
+        // 走完 Step 2/3/4（先临时开回绿幕验证结束时自动解除 chroma 固定）
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1 (2/4)
+        check (ed->isOnboardingActive(), "step 2/4 active");
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (3/4)
-        check (ed->isOnboardingActive(), "step 3/4 still active");
+        check (ed->isOnboardingActive(), "step 3/4 active");
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 2 -> 3 (4/4)
-        check (ed->isOnboardingActive(), "step 4/4 still active");
+        check (ed->isOnboardingActive(), "step 4/4 active");
         ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 3 -> Done! (completeTutorial)
     }
     check (! ed->isOnboardingActive(), "completing step 4/4 deactivates onboarding");
@@ -1232,6 +1256,97 @@ void dumpP04FullWindowScreenshots (const juce::File& outDir)
     PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
 }
 
+void testRefinementAccordionDawRecAndReviewPreview()
+{
+    using namespace y2k::onboarding;
+    using namespace y2k::ui;
+
+    // 1) PresetAccordionState strict single-expand invariant
+    {
+        PresetAccordionState st;
+        st.utilityItems.push_back ({ 1001, "Quick Setup Wizard...", false, true });
+        st.utilityItems.push_back ({ 1002, "OBS Capture Help...",   false, true });
+        st.groups.push_back ({ "Everyday & Desktop", { { 1, "Default", false, true }, { 2, "Mini Bar", false, true } } });
+        st.groups.push_back ({ "Mixing & Audio",     { { 3, "Mixing",  false, true }, { 4, "Mastering", false, true } } });
+        st.groups.push_back ({ "9:16 Vertical",      { { 5, "9:16 Cyber", false, true } } });
+
+        check (st.expandedGroupIndex == -1, "PresetAccordion starts with ALL groups collapsed");
+        check (st.getOpenGroupCount() == 0, "PresetAccordion getOpenGroupCount == 0 initially");
+        check ((int) st.buildVisibleRows().size() == 2 + 3, "Collapsed visible row count = utilities + group headers");
+
+        st.toggleGroup (0);
+        check (st.expandedGroupIndex == 0 && st.getOpenGroupCount() == 1, "Expanding group 0 opens only group 0");
+        check ((int) st.buildVisibleRows().size() == 2 + 3 + 2, "Group 0 items visible");
+
+        st.toggleGroup (2);
+        check (st.expandedGroupIndex == 2 && st.getOpenGroupCount() == 1, "Expanding group 2 auto-collapses group 0");
+        check ((int) st.buildVisibleRows().size() == 2 + 3 + 1, "Only group 2 items visible");
+
+        st.toggleGroup (2);
+        check (st.expandedGroupIndex == -1 && st.getOpenGroupCount() == 0, "Clicking open group collapses all");
+    }
+
+    // 2) [5] DAW Screen-Rec & [2] Pixel Pet zero-clipping regression (even from narrow 1200x280 bar)
+    {
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+        Y2KmeterAudioProcessor proc;
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        check (ed != nullptr, "Created Standalone editor for DAW Screen-Rec clipping regression");
+        if (ed != nullptr)
+        {
+            // Simulate starting from narrow 1200x280 OBS strip before applying [5] DAW Screen-Rec
+            ed->setSize (1200, 280);
+            ed->resized();
+            ed->applyOnboardingScenarioAndStartGuide (Scenario::dawRecording);
+            ed->resized();
+
+            check (ed->getHeight() >= 560, "DAW Screen-Rec expands narrow 1200x280 editor to standard canvas height");
+            if (auto* ws = ed->getWorkspace())
+            {
+                const auto canvas = ws->getCanvasArea();
+                int visibleMods = 0;
+                int clippedMods = 0;
+                for (int i = 0; i < ws->getNumModules(); ++i)
+                {
+                    if (auto* m = ws->getModule (i))
+                    {
+                        if (! m->isVisible()) continue;
+                        ++visibleMods;
+                        const auto mb = m->getBounds();
+                        if (mb.getX() < canvas.getX() || mb.getY() < canvas.getY()
+                            || mb.getRight() > canvas.getRight() || mb.getBottom() > canvas.getBottom())
+                            ++clippedMods;
+                    }
+                }
+                check (visibleMods == 5 && clippedMods == 0,
+                       "DAW Screen-Rec fits all 5 modules 100% inside canvas with ZERO clipping");
+
+                // Also verify PresetAccordionState built by ModuleWorkspace starts all-collapsed
+                const auto accState = ws->buildPresetAccordionState();
+                check (accState.expandedGroupIndex == -1 && accState.groups.size() >= 3
+                       && accState.utilityItems.size() >= 2,
+                       "ModuleWorkspace builds all-collapsed single-expand PresetAccordionState");
+            }
+
+            // 3) Steam Review Banner preview mode never invokes onSteamReviewBannerAction
+            int persistedActionCalls = 0;
+            ed->onSteamReviewBannerAction = [&] (bool) { ++persistedActionCalls; };
+            ed->showSteamReviewBanner (true);
+            check (ed->isSteamReviewBannerVisible() && ed->isSteamReviewBannerPreviewMode(),
+                   "showSteamReviewBanner(true) displays banner in preview mode");
+            ed->hideSteamReviewBanner();
+            check (! ed->isSteamReviewBannerVisible() && ! ed->isSteamReviewBannerPreviewMode()
+                   && persistedActionCalls == 0,
+                   "Review banner preview never triggers onSteamReviewBannerAction or mutates settings");
+
+            ed.reset();
+        }
+    }
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -1260,6 +1375,7 @@ int main (int argc, char** argv)
     testProcessorAndEditorIntegration (dumpDir);
     testAutostartAndSteamWorkshopChooser();
     testSteamReviewBannerLogicAndUi();
+    testRefinementAccordionDawRecAndReviewPreview();
     if (p04ShotDir.isDirectory())
         dumpP04FullWindowScreenshots (p04ShotDir);
 

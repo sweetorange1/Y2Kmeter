@@ -28,6 +28,12 @@ enum class VisMode
     off          = 2
 };
 
+enum class CoverArtMode
+{
+    pixelCover    = 0,
+    spinningVinyl = 1
+};
+
 enum class HitZone
 {
     none = 0,
@@ -45,6 +51,7 @@ enum class HitZone
     mainBalance,
     mainEqToggle,
     mainPlToggle,
+    mainArtToggle,
     mainSeek,
     btnPrev,
     btnPlay,
@@ -93,7 +100,14 @@ enum class HitZone
     plSel,
     plMisc,
     plListMenu,
-    plResizeGrip
+    plResizeGrip,
+
+    // Album Cover / ART magnetic 4th deck (116x116 normal & 116x14 shade)
+    coverTitleBar,
+    coverShade,
+    coverClose,
+    coverArtArea,
+    coverModeToggle
 };
 
 // ============================================================================
@@ -118,7 +132,19 @@ struct RenderState
     // Deck states & focus
     bool      showEq               = true;
     bool      showPl               = true;
+    bool      showCover            = false;
     bool      activeFocus          = true;
+
+    // Cover / ART 4th deck snapshot (works for both local Winamp tracks & SMTC/macOS follow)
+    CoverArtMode   coverArtMode       = CoverArtMode::pixelCover;
+    juce::Image    coverArtwork;
+    juce::String   coverTitle;
+    juce::String   coverArtist;
+    juce::String   coverSourceBadge;
+    float          coverVinylAngleRad = 0.0f;
+    bool           coverPlaying       = false;
+    bool           coverUseWszTint    = false;
+    PlaylistColors coverWszColors     {};
 
     // Current track & playlist snapshot
     int                            currentTrackIndex  = -1;
@@ -199,6 +225,13 @@ public:
                                    bool shaded = false,
                                    int* outClampedScrollRow = nullptr);
 
+    // Paint Cover / ART 4th magnetic mini-deck at exact unrounded component-space pixel origin (ox, oy).
+    // Logical size: 116x116 (normal) or 116x14 (shaded). Works across all 6 skins & .wsz tinting.
+    static void paintCoverDeck (juce::Graphics& g,
+                                const RenderState& state,
+                                float ox, float oy,
+                                bool shaded = false);
+
     // Paint outer shadow / neon bloom for one sub-deck rect (call for all decks
     // before painting deck bodies so docked neighbors seamlessly cover shared seams).
     // Automatically no-op in Green Screen / Transparent backdrop modes.
@@ -219,6 +252,7 @@ public:
     static HitZone hitTestPlaylistLocal (juce::Point<float> localPt,
                                          int logicalW, int logicalH,
                                          bool shaded) noexcept;
+    static HitZone hitTestCoverLocal    (juce::Point<float> localPt, bool shaded) noexcept;
 
     // Logical slider conversion helpers (shared by normal decks & EQ/Main shade bars)
     static int    eqThumbYFromDb        (float db) noexcept;

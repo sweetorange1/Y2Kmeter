@@ -720,6 +720,8 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleControlDrawer.cpp
   source/ui/ModuleWorkspace.h
   source/ui/ModuleWorkspace.cpp
+  source/ui/PresetAccordionPopup.h
+  source/ui/PresetAccordionPopup.cpp
   source/ui/PerlerBeadRaster.h
   source/ui/ModuleZOrder.h
   source/ui/VBlankPacer.h
@@ -790,14 +792,11 @@ set(Y2KM_PLUGIN_SOURCES
   # === 便携预设包（脱敏/校验/跨分辨率热应用/16:9 预览卡，零 Steam 依赖）===
   source/preset/Y2KPresetPackage.h
   source/preset/Y2KPresetPackage.cpp
-  # P06: 9:16 竖屏工程录屏套框 + OBS 透明挂件模式 & 3 步指南 & 本地原子文本/只读 WebSocket
+  # P06: 9:16 竖屏工程录屏套框 + 极简 OBS 采集帮助弹窗
   source/preset/VerticalFramePresets.h
   source/preset/VerticalFramePresets.cpp
-  source/ui/ObsOverlayController.h
   source/ui/ObsGuideDialog.h
   source/ui/ObsGuideDialog.cpp
-  source/standalone/ObsIntegrationService.h
-  source/standalone/ObsIntegrationService.cpp
 
   # === 分析模块 ===
   source/ui/modules/LoudnessModule.h
@@ -852,13 +851,10 @@ source/ui/modules/OscilloscopeModule.cpp
   source/system/SystemStatsMac.cpp
   source/ui/modules/SystemMonitorModule.h
   source/ui/modules/SystemMonitorModule.cpp
-  # P03：系统「正在播放」歌名/封面联动（Windows SMTC / macOS NowPlaying）与有声自动浮现
+  # P03：系统「正在播放」歌名/封面联动（Windows SMTC / macOS NowPlaying，融合进 Winamp 4th 磁吸专辑封面仓）
   source/system/SystemMediaInfo.h
   source/system/SystemMediaInfo.cpp
   source/system/SystemMediaInfo_win.cpp
-  source/ui/modules/NowPlayingModule.h
-  source/ui/modules/NowPlayingModule.cpp
-  source/standalone/AutoWakeController.h
   # P05：录屏美学「歌曲信息铭牌 / Track Card」（Standalone + VST3/AU 双端）
   source/ui/modules/TrackCardModule.h
   source/ui/modules/TrackCardModule.cpp
@@ -905,6 +901,8 @@ source/ui/modules/OscilloscopeModule.cpp
 
   source/standalone/Y2KStandaloneApp.cpp
   source/standalone/Y2KTrayController.h
+  source/standalone/TaskbarBackdropIntegration.h
+  source/standalone/TaskbarBackdropIntegration.cpp
   source/standalone/ClickThroughNoticeDialog.h
   source/standalone/CloseActionDialog.h
   source/standalone/GlobalClickThroughHotkey.h
@@ -1013,9 +1011,9 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_milkdrop PRIVATE ole32 uuid avrt mmdevapi version)
   # v3.3 电脑状态模块：PDH 性能计数器 / DXGI 显卡枚举 / WMI（读取用户自行运行的
   #   LibreHardwareMonitor 温度）。源文件里也有 #pragma comment，这里显式列出便于审阅。
-  # P01 遥测插件异步请求：winhttp；P06 本地只读 WebSocket：ws2_32
-  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp ws2_32)
-  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp ws2_32)
+  # P01 遥测插件异步请求：winhttp
+  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
+  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
 endif()
 
 # ==========================================================
@@ -1922,18 +1920,18 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_desktop_resident_p02_test COMMAND Y2Kmeter_desktop_resident_p02_test)
 
-# P03 系统「正在播放」歌名联动（SMTC / NowPlayingModule / Winamp 跟随 / Auto-Wake / 隐私脱敏与离屏截图）
-add_executable(Y2Kmeter_now_playing_p03_test tests/now_playing_p03_test.cpp)
-target_compile_features(Y2Kmeter_now_playing_p03_test PRIVATE cxx_std_17)
-target_include_directories(Y2Kmeter_now_playing_p03_test PRIVATE
+# P03 Winamp 融合专辑封面仓 + 系统「正在播放」SMTC 联动（4th 磁吸仓 / 旋转黑胶 / ID3 封面 / 隐私脱敏 / 旧 XML 兼容）
+add_executable(Y2Kmeter_winamp_smtc_p03_test tests/winamp_smtc_p03_test.cpp)
+target_compile_features(Y2Kmeter_winamp_smtc_p03_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_winamp_smtc_p03_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
 )
-target_link_libraries(Y2Kmeter_now_playing_p03_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+target_link_libraries(Y2Kmeter_winamp_smtc_p03_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
 if (MSVC)
-  target_compile_options(Y2Kmeter_now_playing_p03_test PRIVATE /utf-8)
+  target_compile_options(Y2Kmeter_winamp_smtc_p03_test PRIVATE /utf-8)
 endif()
-add_test(NAME Y2Kmeter_now_playing_p03_test COMMAND Y2Kmeter_now_playing_p03_test)
+add_test(NAME Y2Kmeter_winamp_smtc_p03_test COMMAND Y2Kmeter_winamp_smtc_p03_test)
 
 # P05 录屏美学「歌曲信息铭牌 / Track Card」与 5 场景首启向导测试与离屏截图
 add_executable(Y2Kmeter_track_card_p05_test tests/track_card_p05_test.cpp)
@@ -1948,7 +1946,7 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_track_card_p05_test COMMAND Y2Kmeter_track_card_p05_test)
 
-# P06 9:16 竖屏工程录屏套框 + OBS 透明挂件模式 + 3 步指南 + 原子文本/本地只读 WebSocket 测试与离屏截图
+# P06 9:16 竖屏工程录屏套框 + 极简 OBS 采集帮助弹窗 + Round 1 精细化截屏验收套件
 add_executable(Y2Kmeter_obs_overlay_p06_test tests/obs_overlay_p06_test.cpp)
 target_compile_features(Y2Kmeter_obs_overlay_p06_test PRIVATE cxx_std_17)
 target_include_directories(Y2Kmeter_obs_overlay_p06_test PRIVATE
@@ -1956,9 +1954,6 @@ target_include_directories(Y2Kmeter_obs_overlay_p06_test PRIVATE
   $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
 )
 target_link_libraries(Y2Kmeter_obs_overlay_p06_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
-if (WIN32)
-  target_link_libraries(Y2Kmeter_obs_overlay_p06_test PRIVATE ws2_32)
-endif()
 if (MSVC)
   target_compile_options(Y2Kmeter_obs_overlay_p06_test PRIVATE /utf-8)
 endif()

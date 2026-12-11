@@ -61,13 +61,9 @@ enum class ActionKind : int
     openPalette          = 2,
     openWorkshop         = 3,
     adoptVirtuPet        = 4,
-    togglePetTransparent = 5,
-    openModuleGear       = 6,
-    switchToTranscriber  = 7,
-    enableGreenScreen    = 8,
-    disableGreenScreen   = 9,
-    hideChromeNow        = 10,
-    toggleStickMode      = 11
+    openModuleGear       = 5,
+    switchToTranscriber  = 6,
+    toggleStickMode      = 7
 };
 
 struct StepDescriptor
@@ -109,7 +105,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                                   bool isSteamBuild,
                                   bool petMenuOpen = false,
                                   PinkXP::BackdropMode activeBackdrop = PinkXP::BackdropMode::normal,
-                                  bool stickActive = false) noexcept;
+                                  bool stickActive = false,
+                                  bool chromeHidden = false) noexcept;
 
 // 计算引导气泡落位：保证永不遮挡目标（条件允许时）且永不溢出 editorBounds。
 juce::Rectangle<int> computeCoachBubbleBounds (juce::Rectangle<int> editorBounds,

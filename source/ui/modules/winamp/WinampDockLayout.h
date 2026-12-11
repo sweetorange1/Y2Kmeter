@@ -29,14 +29,15 @@ enum class DeckId : int
     none     = -1,
     main     = 0,
     eq       = 1,
-    playlist = 2
+    playlist = 2,
+    cover    = 3
 };
 
-inline constexpr int kDeckCount = 3;
+inline constexpr int kDeckCount = 4;
 
 constexpr int deckIndex (DeckId id) noexcept
 {
-    return (id == DeckId::main || id == DeckId::eq || id == DeckId::playlist)
+    return (id == DeckId::main || id == DeckId::eq || id == DeckId::playlist || id == DeckId::cover)
                ? static_cast<int> (id)
                : -1;
 }
@@ -186,12 +187,18 @@ private:
         DockSide         side      = DockSide::none;
     };
 
+    struct AutoCollapseEntry
+    {
+        DeckId           deck          = DeckId::none;
+        juce::Point<int> prevRelToMain { 0, 0 };
+    };
+
     struct AutoCollapseRecord
     {
-        bool             active                 = false;
-        DeckId           collapsedDeck          = DeckId::none;
-        juce::Point<int> collapsedPrevRelToMain { 0, 0 };
-        juce::Point<int> closedRelToMain        { 0, 0 };
+        bool                                         active          = false;
+        int                                          count           = 0;
+        std::array<AutoCollapseEntry, kDeckCount>    collapsed       {};
+        juce::Point<int>                             closedRelToMain { 0, 0 };
     };
 
     int deckNormalWidth   (DeckId id) const noexcept;

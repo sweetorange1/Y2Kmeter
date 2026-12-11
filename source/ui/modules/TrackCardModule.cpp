@@ -461,7 +461,7 @@ void TrackCardModule::updateSubscriptions()
         frameListenerAttached_ = false;
     }
 
-    const bool wantMusic = active && showBpmKey_;
+    const bool wantMusic = active && showBpmKey_ && autoDetectBpmKey_;
     if (wantMusic && ! musicAnalysisRetained_)
     {
         hub_.retain (AnalyserHub::Kind::MusicAnalysis);
@@ -648,6 +648,52 @@ void TrackCardModule::setProducerCredit (const juce::String& credit)
     repaint();
 }
 
+void TrackCardModule::setCustomBpm (const juce::String& bpmText)
+{
+    const auto clean = bpmText.trim().substring (0, 16);
+    if (customBpm_ == clean) return;
+    customBpm_ = clean;
+    repaint();
+}
+
+void TrackCardModule::setCustomKey (const juce::String& keyText)
+{
+    const auto clean = keyText.trim().substring (0, 16);
+    if (customKey_ == clean) return;
+    customKey_ = clean;
+    repaint();
+}
+
+void TrackCardModule::setAutoDetectBpmKeyEnabled (bool enabled)
+{
+    if (autoDetectBpmKey_ == enabled) return;
+    autoDetectBpmKey_ = enabled;
+    updateSubscriptions();
+    repaint();
+}
+
+juce::String TrackCardModule::resolveDisplayBpmTextForTest() const
+{
+    const auto ph = playheadOverrideOn_ ? playheadOverride_
+                                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    juce::String t, p, bpm, key, tr;
+    float prog = 0.0f;
+    bool act = false;
+    resolveLiveDisplayStrings (ph, latestMediaSnap_, t, p, bpm, key, tr, prog, act);
+    return bpm;
+}
+
+juce::String TrackCardModule::resolveDisplayKeyTextForTest() const
+{
+    const auto ph = playheadOverrideOn_ ? playheadOverride_
+                                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    juce::String t, p, bpm, key, tr;
+    float prog = 0.0f;
+    bool act = false;
+    resolveLiveDisplayStrings (ph, latestMediaSnap_, t, p, bpm, key, tr, prog, act);
+    return key;
+}
+
 void TrackCardModule::setHardwareBadgeShown (bool shown)
 {
     if (showHardwareBadge_ == shown) return;
@@ -793,6 +839,9 @@ juce::ValueTree TrackCardModule::saveModuleSpecificState() const
     t.setProperty ("style",             (int) style_,       nullptr);
     t.setProperty ("trackTitle",        trackTitle_,        nullptr);
     t.setProperty ("producerCredit",    producerCredit_,    nullptr);
+    t.setProperty ("customBpm",         customBpm_,         nullptr);
+    t.setProperty ("customKey",         customKey_,         nullptr);
+    t.setProperty ("autoDetectBpmKey",  autoDetectBpmKey_,  nullptr);
     t.setProperty ("customWorkshopId",  customWorkshopId_,  nullptr);
     t.setProperty ("showBpmKey",        showBpmKey_,        nullptr);
     t.setProperty ("showTransportBar",  showTransportBar_,  nullptr);
@@ -816,6 +865,9 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     style_             = static_cast<Style> (rawStyle);
     trackTitle_        = state.getProperty ("trackTitle",       "UNTITLED PROJECT").toString().substring (0, 80);
     producerCredit_    = state.getProperty ("producerCredit",   "PROD. BY @Y2K").toString().substring (0, 60);
+    customBpm_         = state.getProperty ("customBpm",        "").toString().trim().substring (0, 16);
+    customKey_         = state.getProperty ("customKey",        "").toString().trim().substring (0, 16);
+    autoDetectBpmKey_  = (bool) state.getProperty ("autoDetectBpmKey", false);
     customWorkshopId_  = sanitizeWorkshopDigits (state.getProperty ("customWorkshopId", "").toString());
     showBpmKey_        = (bool) state.getProperty ("showBpmKey",        true);
     showTransportBar_  = (bool) state.getProperty ("showTransportBar",  true);
@@ -858,6 +910,17 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
     out.push_back (ParamDef::text ("producerCredit", "Producer Credit",
                                    "PROD. BY @YOURNAME", 60,
                                    "Artist or producer credit line shown beneath the title.")
+                       .in ("Card"));
+    out.push_back (ParamDef::text ("customBpm", "BPM",
+                                   "e.g. 142 (empty = DAW)", 16,
+                                   "Manual BPM displayed on the card (overrides DAW / auto-detect; double-click BPM pill to edit inline).")
+                       .in ("Card"));
+    out.push_back (ParamDef::text ("customKey", "Key",
+                                   "e.g. C#m / F# Minor", 16,
+                                   "Manual musical key displayed on the card (leave empty to hide unless Auto-Detect is enabled).")
+                       .in ("Card"));
+    out.push_back (ParamDef::toggle ("autoDetectBpmKey", "Auto-Detect BPM/Key",
+                                     "Automatically estimate BPM and musical key from live audio when manual BPM/Key fields are empty (OFF by default).")
                        .in ("Card"));
     if (! isPluginHost_)
     {
@@ -912,6 +975,7 @@ double TrackCardModule::getParamValue (const juce::String& id) const
     if (id == "showHardwareBadge") return showHardwareBadge_ ? 1.0 : 0.0;
     if (id == "showWorkshopBadge") return showWorkshopBadge_ ? 1.0 : 0.0;
     if (id == "followSystem")      return followSystem_      ? 1.0 : 0.0;
+    if (id == "autoDetectBpmKey")  return autoDetectBpmKey_  ? 1.0 : 0.0;
     return 0.0;
 }
 
@@ -935,12 +999,16 @@ void TrackCardModule::setParamValue (const juce::String& id, double v)
         setWorkshopBadgeShown (v >= 0.5);
     else if (id == "followSystem")
         setFollowSystemEnabled (v >= 0.5);
+    else if (id == "autoDetectBpmKey")
+        setAutoDetectBpmKeyEnabled (v >= 0.5);
 }
 
 juce::String TrackCardModule::getParamText (const juce::String& id) const
 {
     if (id == "trackTitle")       return trackTitle_;
     if (id == "producerCredit")   return producerCredit_;
+    if (id == "customBpm")        return customBpm_;
+    if (id == "customKey")        return customKey_;
     if (id == "customWorkshopId") return customWorkshopId_;
     return {};
 }
@@ -951,12 +1019,22 @@ void TrackCardModule::setParamText (const juce::String& id, const juce::String& 
         setTrackTitle (text);
     else if (id == "producerCredit")
         setProducerCredit (text);
+    else if (id == "customBpm")
+        setCustomBpm (text);
+    else if (id == "customKey")
+        setCustomKey (text);
     else if (id == "customWorkshopId")
         setCustomWorkshopId (text);
 }
 
 ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos) const
 {
+    if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (localPos))
+        return { y2k::help::make (y2k::tr ("BPM"),
+                                  y2k::tr ("Double-click to type BPM manually (Enter to save, Esc to cancel, empty to follow DAW).")), false };
+    if (! keyHitRc_.isEmpty() && keyHitRc_.contains (localPos))
+        return { y2k::help::make (y2k::tr ("Key"),
+                                  y2k::tr ("Double-click to type musical key manually (e.g. C#m; leave empty to hide).")), false };
     if (! titleHitRc_.isEmpty() && titleHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("Track / Project"),
                                   y2k::tr ("Double-click to edit the track or project title inline (Enter to save, Esc to cancel).")), false };
@@ -966,12 +1044,43 @@ ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos)
     return ModulePanel::getHoverHelp (localPos);
 }
 
+void TrackCardModule::mouseEnter (const juce::MouseEvent& e)
+{
+    ModulePanel::mouseEnter (e);
+    if (! cardHovered_)
+    {
+        cardHovered_ = true;
+        repaint();
+    }
+}
+
+void TrackCardModule::mouseExit (const juce::MouseEvent& e)
+{
+    ModulePanel::mouseExit (e);
+    if (cardHovered_)
+    {
+        cardHovered_ = false;
+        repaint();
+    }
+}
+
 // ==========================================================
 // 双击内联编辑（严控焦点释放，绝不劫持 DAW 空格走带）
 // ==========================================================
 void TrackCardModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const auto pos = e.getPosition();
+    if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (pos))
+    {
+        beginInlineEdit (InlineEditField::bpm, bpmHitRc_);
+        return;
+    }
+    if (! keyHitRc_.isEmpty() && keyHitRc_.contains (pos))
+    {
+        beginInlineEdit (InlineEditField::key, keyHitRc_);
+        return;
+    }
+
     const bool hitTitle    = ! titleHitRc_.isEmpty() && titleHitRc_.contains (pos);
     const bool hitProducer = ! producerHitRc_.isEmpty() && producerHitRc_.contains (pos);
     if (hitTitle || hitProducer)
@@ -1001,30 +1110,51 @@ void TrackCardModule::mouseDoubleClick (const juce::MouseEvent& e)
 void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<int> bounds)
 {
     commitInlineEdit (true);
-    if (field == InlineEditField::none || bounds.getWidth() < 40 || bounds.getHeight() < 14)
+    if (field == InlineEditField::none || bounds.getWidth() < 20 || bounds.getHeight() < 12)
         return;
 
+    const bool isTagField = (field == InlineEditField::bpm || field == InlineEditField::key);
     inlineField_  = field;
     inlineEditor_ = std::make_unique<juce::TextEditor>();
     inlineEditor_->setMultiLine (false);
     inlineEditor_->setReturnKeyStartsNewLine (false);
-    inlineEditor_->setInputRestrictions (field == InlineEditField::title ? 80 : 60);
-    inlineEditor_->setFont (PinkXP::getNoteFont (field == InlineEditField::title ? 13.0f : 10.5f,
-                                                 field == InlineEditField::title ? juce::Font::bold : juce::Font::plain));
+    inlineEditor_->setInputRestrictions (isTagField ? 16 : (field == InlineEditField::title ? 80 : 60));
+    inlineEditor_->setFont (PinkXP::getNoteFont (isTagField ? 9.5f : (field == InlineEditField::title ? 13.0f : 10.5f),
+                                                 (field == InlineEditField::title || isTagField) ? juce::Font::bold : juce::Font::plain));
     inlineEditor_->setColour (juce::TextEditor::backgroundColourId,     PinkXP::content);
     inlineEditor_->setColour (juce::TextEditor::textColourId,           PinkXP::ink);
     inlineEditor_->setColour (juce::TextEditor::outlineColourId,        PinkXP::sel);
     inlineEditor_->setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
     inlineEditor_->setColour (juce::CaretComponent::caretColourId,      PinkXP::sel);
-    inlineEditor_->setText (field == InlineEditField::title ? trackTitle_ : producerCredit_, false);
+
+    juce::String initText;
+    if (field == InlineEditField::title)         initText = trackTitle_;
+    else if (field == InlineEditField::producer) initText = producerCredit_;
+    else if (field == InlineEditField::bpm)      initText = customBpm_;
+    else if (field == InlineEditField::key)      initText = customKey_;
+    inlineEditor_->setText (initText, false);
     inlineEditor_->selectAll();
 
     inlineEditor_->onReturnKey = [this] { commitInlineEdit (true); };
     inlineEditor_->onEscapeKey = [this] { commitInlineEdit (false); };
     inlineEditor_->onFocusLost = [this] { commitInlineEdit (true); };
 
+    auto editBounds = bounds.expanded (2, 1);
+    if (isTagField)
+    {
+        const int minW = PinkXP::ui (64);
+        const int minH = PinkXP::ui (18);
+        if (editBounds.getWidth() < minW)
+            editBounds.setWidth (minW);
+        if (editBounds.getHeight() < minH)
+            editBounds = editBounds.withSizeKeepingCentre (editBounds.getWidth(), minH);
+        const auto lim = getLocalBounds().reduced (4);
+        if (editBounds.getRight() > lim.getRight())
+            editBounds.setX (juce::jmax (lim.getX(), lim.getRight() - editBounds.getWidth()));
+    }
+
     addAndMakeVisible (*inlineEditor_);
-    inlineEditor_->setBounds (bounds.expanded (2, 1));
+    inlineEditor_->setBounds (editBounds);
     inlineEditor_->grabKeyboardFocus();
 }
 
@@ -1054,6 +1184,10 @@ void TrackCardModule::commitInlineEdit (bool saveChanges)
             setTrackTitle (nextVal.isNotEmpty() ? nextVal : "UNTITLED PROJECT");
         else if (field == InlineEditField::producer)
             setProducerCredit (nextVal);
+        else if (field == InlineEditField::bpm)
+            setCustomBpm (nextVal);
+        else if (field == InlineEditField::key)
+            setCustomKey (nextVal);
 
         refreshControlPanel();
         if (onParamChangedByUser)
@@ -1136,26 +1270,49 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
         outProducer = producerCredit_;
     }
 
-    // BPM 优先级：DAW 宿主 Playhead > 测试覆写 > AnalyserHub 实时估算
-    double effectiveBpm = 0.0;
-    if (ph.valid && ph.bpm > 10.0 && ph.bpm < 400.0)
-        effectiveBpm = ph.bpm;
-    else if (musicOverrideOn_ && musicOverrideBpm_ > 10.0f)
-        effectiveBpm = musicOverrideBpm_;
-    else if (liveBpmValid_ && liveBpm_ > 10.0f)
-        effectiveBpm = liveBpm_;
+    // Manual-First BPM 优先级：
+    //   1) 用户手填 customBpm_ (非空)
+    //   2) DAW 宿主 Playhead BPM (VST3/AU 有效时)
+    //   3) AnalyserHub 自动检测 (仅在 autoDetectBpmKey_ == true 时启用)
+    //   4) 留空不显示乱跳猜测值（悬停或内联编辑时展示轻量占位便于双击填写）
+    const auto manualBpm = customBpm_.trim();
+    if (manualBpm.isNotEmpty())
+    {
+        outBpmText = manualBpm.endsWithIgnoreCase ("bpm")
+                         ? manualBpm.toUpperCase()
+                         : (manualBpm + " BPM");
+    }
+    else if (ph.valid && ph.bpm > 10.0 && ph.bpm < 400.0)
+    {
+        outBpmText = juce::String ((int) std::lround (ph.bpm)) + " BPM";
+    }
+    else if (autoDetectBpmKey_)
+    {
+        double detectedBpm = 0.0;
+        if (musicOverrideOn_ && musicOverrideBpm_ > 10.0f)
+            detectedBpm = musicOverrideBpm_;
+        else if (liveBpmValid_ && liveBpm_ > 10.0f)
+            detectedBpm = liveBpm_;
+        if (detectedBpm > 0.0)
+            outBpmText = juce::String ((int) std::lround (detectedBpm)) + " BPM";
+    }
 
-    outBpmText = (effectiveBpm > 0.0)
-                     ? (juce::String ((int) std::lround (effectiveBpm)) + " BPM")
-                     : "--- BPM";
-
-    // Key 优先级：测试覆写 > AnalyserHub 实时估算
-    if (musicOverrideOn_ && musicOverrideKey_.isNotEmpty())
-        outKeyText = musicOverrideKey_;
-    else if (liveKeyText_.isNotEmpty())
-        outKeyText = liveKeyText_;
-    else
-        outKeyText = "KEY --";
+    // Manual-First Key 优先级：
+    //   1) 用户手填 customKey_ (非空)
+    //   2) AnalyserHub 自动检测 (仅在 autoDetectBpmKey_ == true 时启用)
+    //   3) 留空不显示乱跳猜测值
+    const auto manualKey = customKey_.trim();
+    if (manualKey.isNotEmpty())
+    {
+        outKeyText = manualKey;
+    }
+    else if (autoDetectBpmKey_)
+    {
+        if (musicOverrideOn_ && musicOverrideKey_.isNotEmpty())
+            outKeyText = musicOverrideKey_;
+        else if (liveKeyText_.isNotEmpty())
+            outKeyText = liveKeyText_;
+    }
 
     // 走带/进度：DAW Playhead -> BAR 017.2；Standalone SMTC -> mm:ss / mm:ss；否则静音/待机条
     outProgress01      = 0.0f;
@@ -1203,6 +1360,8 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
 
     titleHitRc_     = {};
     producerHitRc_  = {};
+    bpmHitRc_       = {};
+    keyHitRc_       = {};
     hwBadgeRc_      = {};
     wsBadgeRc_      = {};
     transportTagRc_ = {};
@@ -1459,27 +1618,32 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
         }
 
-        auto addTag = [&] (const juce::String& txt, bool accent, bool isTransport)
+        auto addTag = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHitRc)
         {
             if (txt.isEmpty()) return;
             const int w = measureTagPillWidth (txt, tagFont);
             if (topRow.getWidth() < w) return;
             const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, PinkXP::ui (16));
-            if (isTransport)
-                transportTagRc_ = rc;
+            if (outHitRc != nullptr)
+                *outHitRc = rc;
+            const auto fgCol = accent ? PinkXP::selInk : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto bdCol = accent ? PinkXP::dark   : (dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
             drawTagPill (g, rc, txt, tagFont,
-                         accent ? PinkXP::sel    : pillBg,
-                         accent ? PinkXP::dark   : pillBdr,
-                         accent ? PinkXP::selInk : pillFg);
+                         accent ? PinkXP::sel : pillBg,
+                         bdCol, fgCol);
             topRow.removeFromLeft (PinkXP::ui (4));
         };
 
         if (showTransportBar_)
-            addTag (transportText, ph.valid && ph.isPlaying, true);
+            addTag (transportText, ph.valid && ph.isPlaying, false, &transportTagRc_);
         if (showBpmKey_)
         {
-            addTag (bpmText, false, false);
-            addTag (keyText, false, false);
+            const bool showBpmPlaceholder = bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+            const bool showKeyPlaceholder = keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+            if (bpmText.isNotEmpty() || showBpmPlaceholder)
+                addTag (bpmText.isNotEmpty() ? bpmText : juce::String ("-- BPM"), false, showBpmPlaceholder, &bpmHitRc_);
+            if (keyText.isNotEmpty() || showKeyPlaceholder)
+                addTag (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPlaceholder, &keyHitRc_);
         }
     }
 
@@ -1556,28 +1720,33 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const auto pillFg    = overlayMode ? juce::Colours::white      : PinkXP::ink;
 
     // 窄卡优先级：BAR（最高）-> BPM -> KEY，选定后保持与 Studio Plate 一致的 BAR | BPM | KEY 顺序
-    struct PendingTag { juce::String text; int width = 0; bool accent = false; bool isTransport = false; };
+    enum class CompactTagKind { transport = 0, bpm = 1, key = 2 };
+    struct PendingTag { juce::String text; int width = 0; bool accent = false; bool dimmed = false; CompactTagKind kind = CompactTagKind::transport; };
     std::vector<PendingTag> selectedTags;
     selectedTags.reserve (3);
     const int minTitleReserve = PinkXP::ui (72);
     const int tagGap          = PinkXP::ui (4);
     int budget = work.getWidth() - minTitleReserve;
-    auto trySelectTag = [&] (const juce::String& txt, bool accent, bool isTransport)
+    auto trySelectTag = [&] (const juce::String& txt, bool accent, bool dimmed, CompactTagKind kind)
     {
         if (txt.isEmpty()) return;
         const int w = measureTagPillWidth (txt, tagFont, PinkXP::ui (8));
         const int need = w + (selectedTags.empty() ? PinkXP::ui (6) : tagGap);
         if (budget < need) return;
         budget -= need;
-        selectedTags.push_back ({ txt, w, accent, isTransport });
+        selectedTags.push_back ({ txt, w, accent, dimmed, kind });
     };
 
     if (showTransportBar_)
-        trySelectTag (transportText, ph.valid && ph.isPlaying, true);
+        trySelectTag (transportText, ph.valid && ph.isPlaying, false, CompactTagKind::transport);
     if (showBpmKey_)
     {
-        trySelectTag (bpmText, false, false);
-        trySelectTag (keyText, false, false);
+        const bool showBpmPlaceholder = bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
+        const bool showKeyPlaceholder = keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
+        if (bpmText.isNotEmpty() || showBpmPlaceholder)
+            trySelectTag (bpmText.isNotEmpty() ? bpmText : juce::String ("-- BPM"), false, showBpmPlaceholder, CompactTagKind::bpm);
+        if (keyText.isNotEmpty() || showKeyPlaceholder)
+            trySelectTag (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPlaceholder, CompactTagKind::key);
     }
 
     if (! selectedTags.empty())
@@ -1592,12 +1761,17 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         {
             const auto& t = selectedTags[i];
             const auto rc = tagsZone.removeFromLeft (t.width).withSizeKeepingCentre (t.width, PinkXP::ui (15));
-            if (t.isTransport)
+            if (t.kind == CompactTagKind::transport)
                 transportTagRc_ = rc;
+            else if (t.kind == CompactTagKind::bpm)
+                bpmHitRc_ = rc;
+            else if (t.kind == CompactTagKind::key)
+                keyHitRc_ = rc;
+            const auto fgCol = t.accent ? PinkXP::selInk : (t.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
+            const auto bdCol = t.accent ? PinkXP::dark   : (t.dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
             drawTagPill (g, rc, t.text, tagFont,
-                         t.accent ? PinkXP::sel    : pillBg,
-                         t.accent ? PinkXP::dark   : pillBdr,
-                         t.accent ? PinkXP::selInk : pillFg);
+                         t.accent ? PinkXP::sel : pillBg,
+                         bdCol, fgCol);
             if (i + 1 < selectedTags.size())
                 tagsZone.removeFromLeft (tagGap);
         }
@@ -1607,7 +1781,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const juce::String line = prodText.isNotEmpty()
                                   ? (titleText + juce::String::fromUTF8 (" — ") + prodText)
                                   : titleText;
-    if (! isInlineEditingActive())
+    if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
     {
         g.setFont (titleFont);
         g.setColour (overlayMode ? juce::Colours::white : PinkXP::ink);

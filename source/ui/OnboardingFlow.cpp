@@ -225,7 +225,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                                   bool isSteamBuild,
                                   bool petMenuOpen,
                                   PinkXP::BackdropMode activeBackdrop,
-                                  bool stickActive) noexcept
+                                  bool stickActive,
+                                  bool chromeHidden) noexcept
 {
     StepDescriptor d;
     d.scenario   = s;
@@ -294,12 +295,12 @@ StepDescriptor getStepDescriptor (Scenario s,
             else
             {
                 d.spotlight       = SpotlightKind::themeAndSkin;
-                d.action          = ActionKind::togglePetTransparent;
+                d.action          = ActionKind::none;
                 d.titleKey        = "PIXEL PET (3/3)";
                 d.bodyKey         = isTransparent
-                    ? "Transparent mode is ON! Press Ctrl+P anytime for desktop click-through, or click below to return to Normal backdrop."
-                    : "Want your pet right over your desktop? Try Transparent mode below (or SKIN -> Transparent), then press Ctrl+P for click-through!";
-                d.actionButtonKey = isTransparent ? "Back to Normal" : "Try Transparent";
+                    ? "Awesome - Transparent backdrop is ON! Press Ctrl+P anytime for click-through. To return to Normal anytime, click Normal in SKIN or right-click the Tray / Taskbar icon!"
+                    : "Want your pet floating right over your desktop? Click the highlighted SKIN button yourself and pick Transparent! Anytime you want to revert, pick Normal in SKIN or right-click the Tray / Taskbar icon.";
+                d.actionButtonKey = "";
             }
             break;
 
@@ -348,20 +349,22 @@ StepDescriptor getStepDescriptor (Scenario s,
             if (d.stepIndex == 0)
             {
                 d.spotlight       = SpotlightKind::themeAndSkin;
-                d.action          = ActionKind::enableGreenScreen;
+                d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (1/4)";
-                d.bodyKey         = "Your stream bar (VU + Spectrum + Waveform + Polar Radar) is ready! Click below (or SKIN) to turn on #00FF00 Green Screen for OBS.";
-                d.actionButtonKey = "Enable Green Screen";
+                d.bodyKey         = isKeyed
+                    ? "Nice! Your OBS backdrop is active! Switch back to Normal anytime via SKIN or by right-clicking the Tray / Taskbar icon."
+                    : "Your stream bar is ready! Click the highlighted SKIN button yourself to try Green Screen (#00FF00) or Transparent for OBS. To revert anytime, pick Normal in SKIN or right-click the Tray / Taskbar icon.";
+                d.actionButtonKey = "";
             }
             else if (d.stepIndex == 1)
             {
                 d.spotlight       = SpotlightKind::themeAndSkin;
-                d.action          = isKeyed ? ActionKind::disableGreenScreen : ActionKind::none;
+                d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (2/4)";
                 d.bodyKey         = isKeyed
-                    ? "Green Screen is ON for OBS Chroma Key! Prefer keeping the bar sitting normally on screen? Click below (or SKIN -> Normal) to turn it off."
-                    : "Green Screen is OFF (Normal backdrop) - ready to sit right on screen! Reopen SKIN anytime for Green Screen or Transparent.";
-                d.actionButtonKey = isKeyed ? "Turn Off Green Screen" : "";
+                    ? "Want to practice switching back? Click SKIN -> Normal, or right-click the Tray / Taskbar icon to jump between all 4 backdrop modes in 1 click!"
+                    : "You are on Normal backdrop! Remember: SKIN and right-clicking the Tray or Taskbar icon always give you 1-click access to Normal, Green Screen, Transparent & Click-Through.";
+                d.actionButtonKey = "";
             }
             else if (d.stepIndex == 2)
             {
@@ -374,10 +377,12 @@ StepDescriptor getStepDescriptor (Scenario s,
             else
             {
                 d.spotlight       = SpotlightKind::hideChrome;
-                d.action          = ActionKind::hideChromeNow;
+                d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (4/4)";
-                d.bodyKey         = "Click Hide to strip all borders & toolbars for clean OBS capture (hover reveals them). Press Ctrl+P to lock click-through.";
-                d.actionButtonKey = "Hide Chrome Now";
+                d.bodyKey         = chromeHidden
+                    ? "Great! Borders & toolbar are hidden for crisp OBS capture! Move your cursor near the bottom edge (or right-click Tray / Taskbar) anytime to restore."
+                    : "Try clicking the highlighted Hide button yourself to strip borders & toolbars for clean OBS capture (hover reveals them anytime; right-click Tray / Taskbar to restore Normal).";
+                d.actionButtonKey = "";
             }
             break;
 
@@ -388,7 +393,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action                = ActionKind::openModuleGear;
                 d.preferSideOfSpotlight = true;
                 d.titleKey              = "DAW RECORDING (1/3)";
-                d.bodyKey               = "Your Track Card nameplate is live! Double-click its title or producer credit to edit inline, drop a cover PNG, or open Gear to toggle BPM/BAR & hardware stamp.";
+                d.bodyKey               = "Your Track Card nameplate is live! Double-click its title, producer, BPM or Key to edit inline, drop a cover PNG, or open Gear to toggle hardware badges.";
                 d.actionButtonKey       = "Open Gear Panel";
             }
             else if (d.stepIndex == 1)
@@ -401,11 +406,13 @@ StepDescriptor getStepDescriptor (Scenario s,
             }
             else
             {
-                d.spotlight       = SpotlightKind::hideChrome;
-                d.action          = ActionKind::hideChromeNow;
+                d.spotlight       = SpotlightKind::themeAndSkin;
+                d.action          = ActionKind::none;
                 d.titleKey        = "DAW RECORDING (3/3)";
-                d.bodyKey         = "Click Hide (or SKIN -> Transparent) to float your Track Card + meters seamlessly over your DAW piano roll with zero frame clutter!";
-                d.actionButtonKey = "Hide Chrome Now";
+                d.bodyKey         = (isTransparent || chromeHidden)
+                    ? "Awesome - your clean DAW capture look is live! To return to Normal anytime, click Normal in SKIN or right-click the Tray / Taskbar icon!"
+                    : "Click the highlighted SKIN button yourself to pick Transparent (or use Hide for zero borders) when recording over your DAW! Revert anytime via Normal in SKIN or right-clicking the Tray / Taskbar icon.";
+                d.actionButtonKey = "";
             }
             break;
 

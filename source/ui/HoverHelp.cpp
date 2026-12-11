@@ -261,21 +261,15 @@ namespace y2k::help
 
             case ModuleType::winampPlayer:
                 return make (name,
-                    "Classic Winamp 2.x audio player (Standalone only) with 10-band EQ, playlist editor and .wsz skin engine.\n"
-                    "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or roll a random skin.\n"
-                    "- Drag and drop MP3 / FLAC / WAV / OGG / M4A files, folders, .m3u/.pls playlists, or .wsz skins directly onto the player.");
-
-            case ModuleType::nowPlaying:
-                return make (name,
-                    "Live system media Now Playing card (Windows SMTC / macOS NowPlaying).\n"
-                    "- Reads track title, artist, album art and progress from Spotify, Apple Music, NetEase Cloud Music, QQ Music, Bilibili and browsers.\n"
-                    "- Switch Classic Card / Compact Strip / Retro Vinyl, pixel cover filter and Auto-Wake on Music behind the gear button.");
+                    "Classic Winamp 2.x audio player (Standalone only) with 10-band EQ, playlist editor, magnetic Album Cover / Spinning Vinyl deck (ART), Follow System Playing (SMTC / macOS), and .wsz skin engine.\n"
+                    "- Click ART on the titlebar (or right-click) to toggle the magnetic square album cover & spinning pixel vinyl deck.\n"
+                    "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or drag-and-drop audio / playlists / .wsz skins directly onto the player.");
 
             case ModuleType::trackCard:
                 return make (name,
                     "Producer & DAW screen-recording Track Card nameplate (Standalone & VST3/AU).\n"
-                    "- Double-click title or producer credit to edit inline; drop any PNG/JPG onto the cover slot.\n"
-                    "- Syncs live DAW BPM + BAR counter (or real-time AnalyserHub BPM/Key + Peak LED) and optional Y2K METER // FREE hardware stamp & Workshop ID.");
+                    "- Double-click title, producer credit, BPM, or Key directly on the card to edit inline; drop any PNG/JPG onto the cover slot.\n"
+                    "- Manual-first BPM & Key (auto-detect is OFF by default), plus live DAW BAR counter and optional Y2K METER // FREE hardware stamp & Workshop ID.");
 
             default:
                 break;

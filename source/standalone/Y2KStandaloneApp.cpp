@@ -79,9 +79,7 @@
 #include "StandaloneClosePolicy.h"
 #include "AutostartHelper.h"
 #include "PowerThrottleController.h"
-#include "AutoWakeController.h"
-#include "ObsIntegrationService.h"
-#include "../ui/ObsOverlayController.h"
+#include "TaskbarBackdropIntegration.h"
 #include "../ui/ObsGuideDialog.h"
 #include "../system/SystemMediaInfo.h"
 #include "../ui/DesktopBottomPin.h"
@@ -544,20 +542,42 @@ public:
         return false;
     }
 
-    void anotherInstanceStarted (const juce::String&) override
+    void anotherInstanceStarted (const juce::String& commandLine) override
     {
         if (shuttingDown_ || bootAborted || mainWindow == nullptr)
             return;
 
         recordDailyUserInteraction();
 
+        if (const auto cliBackdrop = y2k::standalone::parseBackdropCliArg (commandLine))
+        {
+            if (hiddenInTray_ || mainWindow->isMinimised())
+                restoreMainWindowFromTray();
+            PinkXP::applyBackdropMode (*cliBackdrop);
+            systemBackdropMenuGuard_.syncCheckedMode (*cliBackdrop);
+            if (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
+                cachedEditor->reassertPinToDesktopAfterPeerChange();
+            else
+                bringMainWindowToForeground();
+            refreshTrayTooltip();
+            return;
+        }
+
+        if (y2k::standalone::hasTestReviewBannerCliArg (commandLine))
+        {
+            if (hiddenInTray_ || mainWindow->isMinimised())
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->showSteamReviewBanner (true);
+            bringMainWindowToForeground();
+            return;
+        }
+
         if (hiddenInTray_)
         {
             restoreMainWindowFromTray();
             return;
         }
-        if (autoWakeOverlayHidden_)
-            wakeOverlayFromAutoWake();
 
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
@@ -593,6 +613,8 @@ public:
         //         后静默退出当前引导进程（零窗口闪烁、零 CMD 黑框、零设置污染）。
         launchedViaAutostart_      = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
         launchedViaAutostartSteam_ = y2k::standalone::hasAutostartSteamCommandLineFlag (commandLine);
+        const auto startupCliBackdrop    = y2k::standalone::parseBackdropCliArg (commandLine);
+        const bool startupTestReviewBanner = y2k::standalone::hasTestReviewBannerCliArg (commandLine);
 
         if (launchedViaAutostartSteam_ && y2k::steam::backendLinked())
         {
@@ -718,33 +740,25 @@ public:
                 s.getValue (y2k::standalone::kKeyAutostartLaunchMode, "desktop"));
             steamAutostartMode_ = y2k::standalone::steamAutostartModeFromString (
                 s.getValue (y2k::standalone::kKeySteamAutostartMode, "resident"));
-            pinToDesktop_    = s.getBoolValue ("ui.pinToDesktop", false);
-            autoPowerSave_   = s.getBoolValue ("ui.autoPowerSave", true);
-            autoWakeOnMusic_ = s.getBoolValue ("ui.autoWakeOnMusic", false);
-            autoWakeTimeoutSec_ = juce::jlimit (3.0, 60.0, s.getDoubleValue ("ui.autoWakeTimeoutSec",
-                                                                             y2k::standalone::kDefaultAutoWakeTimeoutSec));
-            syncAutoWakeMediaSubscription();
+            pinToDesktop_     = s.getBoolValue ("ui.pinToDesktop", false);
+            autoPowerSave_    = s.getBoolValue ("ui.autoPowerSave", true);
+            windowSizeLocked_ = s.getBoolValue ("ui.windowSizeLocked", false);
 
-            // P06 OBS 外部输出默认全部关闭（opt-in），关闭时零磁盘写/零套接字/零后台线程
-            // 严禁把瞬时锁定态 ui.obsOverlayMode 跨冷重启固化：清理遗留键，只恢复用户的背景/分辨率偏好
-            if (s.containsKey ("ui.obsOverlayMode"))
+            // 清理已退役的旧键（Auto-Wake / 重型 OBS 扩展），防止老配置残留
+            bool cleanedRetired = false;
+            for (const char* retiredKey : { "ui.autoWakeOnMusic", "ui.autoWakeTimeoutSec",
+                                            "ui.obsOverlayMode", "ui.obsPreferredBackdrop",
+                                            "ui.obsPreferredResolution", "ui.obsLocalExportEnabled",
+                                            "ui.obsWebSocketEnabled", "ui.obsWebSocketPort" })
             {
-                s.removeValue ("ui.obsOverlayMode");
-                s.saveIfNeeded();
+                if (s.containsKey (retiredKey))
+                {
+                    s.removeValue (retiredKey);
+                    cleanedRetired = true;
+                }
             }
-            obsPreferredBackdrop_ = (s.getIntValue ("ui.obsPreferredBackdrop", 0) == 1)
-                                        ? PinkXP::BackdropMode::greenScreen
-                                        : PinkXP::BackdropMode::transparent;
-            const int prefResRaw = s.getIntValue ("ui.obsPreferredResolution", 0);
-            obsPreferredResolution_ = (prefResRaw == 1) ? y2k::obs::ObsResolutionPreset::vertical9x16
-                                    : (prefResRaw == 2) ? y2k::obs::ObsResolutionPreset::overlay1280x720
-                                                        : y2k::obs::ObsResolutionPreset::streamerBar1920x300;
-            obsLocalExportEnabled_ = s.getBoolValue ("ui.obsLocalExportEnabled", false);
-            obsWebSocketEnabled_   = s.getBoolValue ("ui.obsWebSocketEnabled", false);
-            obsWebSocketPort_      = y2k::obs::clampObsWebSocketPort (
-                s.getIntValue ("ui.obsWebSocketPort", y2k::obs::kDefaultObsWebSocketPort), false);
-            if (obsLocalExportEnabled_ || obsWebSocketEnabled_)
-                syncObsIntegrationService();
+            if (cleanedRetired)
+                s.saveIfNeeded();
 
             if (y2k::standalone::isAutostartPlatformSupported())
             {
@@ -897,6 +911,8 @@ public:
                 s.saveIfNeeded();
             }
             Y2K_LOG ("[boot] 1.15 theme restore done");
+            if (startupCliBackdrop.has_value())
+                PinkXP::applyBackdropMode (*startupCliBackdrop);
         }
 
         // 1.2) 关键：在 createEditor 之前把上一次保存的 plugin state 恢复到 Processor。
@@ -1061,84 +1077,24 @@ public:
                             y2k::standalone::launchViaSteamClientUri();
                         requestRealQuit();
                     };
-                    y2kEditor->isAutoWakeOnMusicEnabled = [this]()
-                    {
-                        return autoWakeOnMusic_;
-                    };
-                    y2kEditor->onAutoWakeOnMusicChanged = [this] (bool enabled)
-                    {
-                        setAutoWakeOnMusicPreference (enabled);
-                    };
-                    y2kEditor->setObsPreferredBackdrop (obsPreferredBackdrop_);
-                    y2kEditor->setObsPreferredResolution (obsPreferredResolution_);
-                    y2kEditor->onObsPreferencesChanged = [this] (PinkXP::BackdropMode mode, y2k::obs::ObsResolutionPreset res)
+                    y2kEditor->setWindowSizeLocked (windowSizeLocked_);
+                    y2kEditor->onWindowSizeLockedChanged = [this] (bool locked)
                     {
                         if (shuttingDown_)
                             return;
-                        obsPreferredBackdrop_   = y2k::obs::sanitizeObsBackdropMode (mode);
-                        obsPreferredResolution_ = res;
+                        windowSizeLocked_ = locked;
                         auto& s = getUserSettings();
-                        s.setValue ("ui.obsPreferredBackdrop",
-                                    obsPreferredBackdrop_ == PinkXP::BackdropMode::greenScreen ? 1 : 0);
-                        const int resInt = (res == y2k::obs::ObsResolutionPreset::vertical9x16) ? 1
-                                         : (res == y2k::obs::ObsResolutionPreset::overlay1280x720) ? 2 : 0;
-                        s.setValue ("ui.obsPreferredResolution", resInt);
+                        s.setValue ("ui.windowSizeLocked", windowSizeLocked_);
                         s.saveIfNeeded();
-                    };
-                    y2kEditor->onObsOverlayModeChanged = [this] (bool active)
-                    {
-                        if (shuttingDown_)
-                            return;
-                        obsOverlayModeActive_ = active;
-                        if (active)
+                        if (windowSizeLocked_)
                         {
-                            // P06 直播保护：进入 OBS 挂件直采态立刻解除一切 P02 冻结/降帧与 P03 静音隐身，防止黑屏/断采
+                            // OBS 采集锁定时立刻解除节能冻结/降帧，防止采集黑屏或掉帧
                             powerThrottleController_.reset();
                             if (cachedEditor != nullptr)
                                 cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal,
                                                                     y2k::standalone::kPowerDefaultEcoFps);
-                            wakeOverlayFromAutoWake();
-                        }
-                        else
-                        {
-                            // 退出 OBS 模式时刷新 Auto-Wake 宽限计时，平滑恢复常规 P02/P03 行为
-                            autoWakeController_.forceWake (juce::Time::getMillisecondCounterHiRes() * 0.001);
                         }
                         refreshTrayTooltip();
-                        tickObsIntegrationIfEnabled();
-                    };
-                    y2kEditor->queryObsIntegrationState = [this]() -> y2k::obs::ObsGuideState
-                    {
-                        y2k::obs::ObsGuideState st;
-                        st.localExportEnabled    = obsLocalExportEnabled_;
-                        st.exportFolderPath      = (obsService_ != nullptr
-                                                        ? obsService_->getExportDirectory()
-                                                        : y2k::obs::getDefaultObsExportDirectory()).getFullPathName();
-                        st.webSocketEnabled      = obsWebSocketEnabled_;
-                        st.webSocketRunning      = (obsService_ != nullptr && obsService_->isWebSocketRunning());
-                        st.webSocketPortFallback = (obsService_ != nullptr && obsService_->isPortFallbackActive());
-                        st.webSocketError        = st.webSocketRunning ? juce::String() : obsLastWsError_;
-                        st.webSocketUrl          = (obsService_ != nullptr)
-                                                       ? obsService_->getWebSocketUrl()
-                                                       : ("ws://127.0.0.1:" + juce::String (obsWebSocketPort_));
-                        st.webSocketClients      = (obsService_ != nullptr) ? obsService_->getConnectedClientCount() : 0;
-                        return st;
-                    };
-                    y2kEditor->onObsLocalExportToggled = [this] (bool enabled)
-                    {
-                        setObsLocalExportPreference (enabled);
-                    };
-                    y2kEditor->onObsOpenExportFolder = [this]()
-                    {
-                        const auto dir = (obsService_ != nullptr)
-                                             ? obsService_->getExportDirectory()
-                                             : y2k::obs::getDefaultObsExportDirectory();
-                        dir.createDirectory();
-                        dir.revealToUser();
-                    };
-                    y2kEditor->onObsWebSocketToggled = [this] (bool enabled)
-                    {
-                        setObsWebSocketPreference (enabled);
                     };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
@@ -1413,6 +1369,32 @@ public:
 
             ensureTrayControllerCreated();
             refreshTrayTooltip();
+            attachSystemBackdropMenu();
+           #if JUCE_WINDOWS
+            if (! y2k::standalone::detail::isAutostartDryRunMode()
+                && mainWindow != nullptr && mainWindow->isOnDesktop())
+            {
+                y2k::standalone::registerWindowsTaskbarJumpList (
+                    juce::File::getSpecialLocation (juce::File::currentExecutableFile),
+                    /*allowOsShellMutation=*/true);
+            }
+           #endif
+            langSubToken_ = y2k::i18n::subscribe ([this]()
+            {
+                if (shuttingDown_)
+                    return;
+                systemBackdropMenuGuard_.refreshLabels();
+               #if JUCE_WINDOWS
+                if (! y2k::standalone::detail::isAutostartDryRunMode()
+                    && mainWindow != nullptr && mainWindow->isOnDesktop())
+                {
+                    y2k::standalone::registerWindowsTaskbarJumpList (
+                        juce::File::getSpecialLocation (juce::File::currentExecutableFile),
+                        /*allowOsShellMutation=*/true);
+                }
+               #endif
+                refreshTrayTooltip();
+            });
         }
 
         // 运行时监听背景模式切换（Normal / GreenScreen / Transparent / TransparentClickThrough）：
@@ -1423,6 +1405,7 @@ public:
         {
             if (shuttingDown_ || mainWindow == nullptr)
                 return;
+            systemBackdropMenuGuard_.syncCheckedMode (PinkXP::getBackdropMode());
             if (PinkXP::isTransparentBackdrop() == lastAppliedTransparentBackdrop_
                 && PinkXP::isClickThroughBackdrop() == lastAppliedClickThrough_)
                 return;
@@ -1465,7 +1448,7 @@ public:
         {
             juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEditor (cachedEditor);
             auto alive = aliveFlag_;
-            juce::MessageManager::callAsync([this, alive, safeEditor]() {
+            juce::MessageManager::callAsync([this, alive, safeEditor, startupTestReviewBanner]() {
                 if (! alive->load (std::memory_order_acquire)
                     || shuttingDown_ || safeEditor == nullptr || cachedEditor == nullptr)
                     return;
@@ -1525,11 +1508,14 @@ public:
                 // 窗口 / 伪全屏 / chrome 几何已全部到达最终态：解除启动恢复保护并跑一次最终 resized()。
                 cachedEditor->endStartupWindowRestore();
 
-                // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 4 选 1」向导
+                // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 5 选 1」向导
                 if (! hiddenInTray_ && ! firstRunCompleted_)
                     cachedEditor->startFirstRunOnboardingIfNeeded();
 
-                evaluateSteamReviewBannerEligibility();
+                if (startupTestReviewBanner && ! hiddenInTray_)
+                    cachedEditor->showSteamReviewBanner (true);
+                else
+                    evaluateSteamReviewBannerEligibility();
             });
         }
 
@@ -1630,12 +1616,7 @@ public:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
-        if (obsService_ != nullptr)
-        {
-            obsService_->stop();
-            obsService_.reset();
-        }
-        obsMediaSub_.reset();
+        systemBackdropMenuGuard_.uninstall();
         trayController_.reset();
 
        #if JUCE_MAC
@@ -1647,6 +1628,11 @@ public:
         }
        #endif
 
+        if (langSubToken_ >= 0)
+        {
+            y2k::i18n::unsubscribe (langSubToken_);
+            langSubToken_ = -1;
+        }
         if (backdropThemeSubToken_ >= 0)
         {
             PinkXP::unsubscribeThemeChanged (backdropThemeSubToken_);
@@ -1654,7 +1640,6 @@ public:
         }
 
         // -3) 停掉心跳与系统媒体监听（确保退程前安全回收 MTA 线程，零静默残留）
-        autoWakeMediaSub_.reset();
         y2k::media::SystemMediaService::getInstance().Shutdown();
         dailyTelemetryTimer_.stopTimer();
         stopTimer();
@@ -1891,16 +1876,20 @@ private:
         if (shuttingDown_ || bootAborted || ! initialised_ || hiddenInTray_ || cachedEditor == nullptr)
             return;
 
+        // OBS 采集保护：窗口尺寸锁定或绿幕采集态期间不触发 0 FPS 冻结或静音降帧；
+        // 普通桌面透明陪伴态仍保留 P02 智能节能（勾选「锁定窗口尺寸」即可在透明 OBS 采集下显式防冻结）。
+        const bool captureProtected = windowSizeLocked_ || PinkXP::isGreenScreenBackdrop();
+
         y2k::standalone::PowerThrottleInput in;
         in.autoPowerSaveEnabled   = autoPowerSave_;
-        in.obsOverlayActive       = obsOverlayModeActive_;
+        in.captureProtected       = captureProtected;
         in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
         in.nowSeconds             = juce::Time::getMillisecondCounterHiRes() * 0.001;
         in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
         in.userRequestedFps       = cachedEditor->GetUserRequestedFpsLimit();
         in.ecoFps                 = y2k::standalone::kPowerDefaultEcoFps;
 
-        if (autoPowerSave_ && ! obsOverlayModeActive_)
+        if (autoPowerSave_ && ! captureProtected)
         {
             const auto probe = y2k::standalone::probeOsPowerOcclusion (
                 mainWindow != nullptr ? mainWindow->getWindowHandle() : nullptr);
@@ -1914,243 +1903,14 @@ private:
             cachedEditor->setPowerThrottleMode (dec.mode, in.ecoFps);
             refreshTrayTooltip();
         }
-
-        handleAutoWakeTick (in.latestAudioRmsDb, in.nowSeconds, in.lastInteractionSeconds);
-        tickObsIntegrationIfEnabled();
-    }
-
-    void syncObsIntegrationService()
-    {
-        if (shuttingDown_ || bootAborted)
-            return;
-
-        if (! obsLocalExportEnabled_ && ! obsWebSocketEnabled_)
-        {
-            if (obsService_ != nullptr)
-            {
-                obsService_->stop();
-                obsService_.reset();
-            }
-            obsMediaSub_.reset();
-            return;
-        }
-
-        if (obsService_ == nullptr)
-            obsService_ = std::make_unique<y2k::obs::ObsIntegrationService>();
-        if (obsMediaSub_ == nullptr)
-            obsMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
-
-        obsService_->setLocalExportEnabled (obsLocalExportEnabled_);
-        if (obsWebSocketEnabled_)
-        {
-            if (obsService_->setWebSocketEnabled (true, obsWebSocketPort_, false))
-            {
-                obsLastWsError_.clear();
-            }
-            else
-            {
-                obsLastWsError_      = obsService_->getLastWebSocketError();
-                obsWebSocketEnabled_ = false;
-                auto& s = getUserSettings();
-                s.setValue ("ui.obsWebSocketEnabled", false);
-                s.saveIfNeeded();
-            }
-        }
-        else
-        {
-            obsLastWsError_.clear();
-            obsService_->setWebSocketEnabled (false, obsWebSocketPort_, false);
-        }
-        tickObsIntegrationIfEnabled();
-    }
-
-    void setObsLocalExportPreference (bool enabled)
-    {
-        if (shuttingDown_)
-            return;
-        obsLocalExportEnabled_ = enabled;
-        auto& s = getUserSettings();
-        s.setValue ("ui.obsLocalExportEnabled", obsLocalExportEnabled_);
-        s.saveIfNeeded();
-        syncObsIntegrationService();
-    }
-
-    void setObsWebSocketPreference (bool enabled)
-    {
-        if (shuttingDown_)
-            return;
-        obsWebSocketEnabled_ = enabled;
-        auto& s = getUserSettings();
-        s.setValue ("ui.obsWebSocketEnabled", obsWebSocketEnabled_);
-        s.setValue ("ui.obsWebSocketPort",    obsWebSocketPort_);
-        s.saveIfNeeded();
-        syncObsIntegrationService();
-    }
-
-    void tickObsIntegrationIfEnabled()
-    {
-        if (obsService_ == nullptr || ! obsService_->isAnyFeatureEnabled() || shuttingDown_)
-            return;
-
-        y2k::obs::ObsBroadcastSnapshot snap;
-        snap.timestampMs = juce::Time::currentTimeMillis();
-        snap.obsMode     = (cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive());
-
-        const auto smtc = y2k::media::SystemMediaService::getInstance().getSnapshot();
-        if (smtc.active && smtc.title.isNotEmpty())
-        {
-            snap.playing   = smtc.playing;
-            snap.title     = smtc.title;
-            snap.artist    = smtc.artist;
-            snap.sourceApp = smtc.sourceAppName;
-        }
-
-        if (cachedEditor != nullptr)
-        {
-            juce::String tcTitle, tcArtist, tcBar, tcKey;
-            double tcBpm = 0.0;
-            if (cachedEditor->fillTrackCardInfoForObs (tcTitle, tcArtist, tcBar, tcBpm, tcKey))
-            {
-                if (snap.title.isEmpty())
-                {
-                    snap.title  = tcTitle;
-                    snap.artist = tcArtist;
-                }
-                snap.bar = tcBar;
-                snap.bpm = tcBpm;
-                snap.key = tcKey;
-            }
-            snap.presetName = cachedEditor->getActivePresetDisplayName();
-            snap.workshopId = cachedEditor->getActiveWorkshopItemId();
-        }
-
-        obsService_->updateSnapshot (snap);
-    }
-
-    void syncAutoWakeMediaSubscription()
-    {
-        if (autoWakeOnMusic_ && ! shuttingDown_ && ! bootAborted)
-        {
-            if (autoWakeMediaSub_ == nullptr)
-                autoWakeMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
-        }
-        else
-        {
-            autoWakeMediaSub_.reset();
-        }
-    }
-
-    void setAutoWakeOverlayHidden (bool shouldHide)
-    {
-        if (shuttingDown_ || mainWindow == nullptr || hiddenInTray_)
-            return;
-        if (autoWakeOverlayHidden_ == shouldHide)
-            return;
-
-        autoWakeOverlayHidden_ = shouldHide;
-        if (shouldHide)
-        {
-            if (cachedEditor != nullptr)
-                cachedEditor->setAutoWakeOverlayPaused (true);
-            mainWindow->setVisible (false);
-            refreshTrayTooltip();
-        }
-        else
-        {
-            // 无论是否开启底层贴墙，Auto-Wake 恢复显示一律采用无抢焦路径，绝不打断用户当前浏览器/聊天/IDE 焦点
-           #if JUCE_WINDOWS
-            HWND h = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
-            LONG_PTR prevEx = 0;
-            const bool guardNoAct = (h != nullptr && ::IsWindow (h));
-            if (guardNoAct)
-            {
-                prevEx = ::GetWindowLongPtrW (h, GWL_EXSTYLE);
-                ::SetWindowLongPtrW (h, GWL_EXSTYLE, prevEx | (LONG_PTR) WS_EX_NOACTIVATE);
-            }
-            mainWindow->setVisible (true);
-            if (guardNoAct)
-            {
-                y2k::winutil::showWindowNoActivate (h);
-                ::SetWindowLongPtrW (h, GWL_EXSTYLE, prevEx);
-            }
-           #elif JUCE_MAC
-            mainWindow->setVisible (true);
-            y2k::maclifecycle::orderWindowFrontNoActivate (mainWindow->getWindowHandle());
-           #else
-            mainWindow->setVisible (true);
-           #endif
-            if (cachedEditor != nullptr)
-            {
-                cachedEditor->setAutoWakeOverlayPaused (false);
-                if (cachedEditor->isPinToDesktopActive())
-                    cachedEditor->reassertPinToDesktopAfterPeerChange();
-                cachedEditor->RequestGlFrame();
-                cachedEditor->repaint();
-            }
-            refreshTrayTooltip();
-        }
-    }
-
-    void wakeOverlayFromAutoWake()
-    {
-        autoWakeController_.forceWake (juce::Time::getMillisecondCounterHiRes() * 0.001);
-        setAutoWakeOverlayHidden (false);
-    }
-
-    void handleAutoWakeTick (float rmsDb, double nowSec, double lastInteractionSec)
-    {
-        if (shuttingDown_ || bootAborted || ! initialised_ || cachedEditor == nullptr)
-            return;
-
-        y2k::standalone::AutoWakeInput aw;
-        aw.enabled                = autoWakeOnMusic_;
-        aw.obsOverlayActive       = obsOverlayModeActive_;
-        aw.timeoutSec             = autoWakeTimeoutSec_;
-        aw.latestAudioRmsDb       = rmsDb;
-        aw.powerFrozen            = (powerThrottleController_.currentMode() == y2k::standalone::PowerThrottleMode::frozen);
-        aw.hiddenInTray           = hiddenInTray_;
-        aw.isHoveringWindow       = (! autoWakeOverlayHidden_) && cachedEditor->isMouseInsideWindow();
-        aw.nowSeconds             = nowSec;
-        aw.lastInteractionSeconds = lastInteractionSec;
-
-        if (autoWakeOnMusic_)
-        {
-            const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
-            aw.mediaPlaying = snap.active && snap.playing;
-        }
-
-        const auto dec = autoWakeController_.evaluate (aw);
-        if (dec.changed)
-            setAutoWakeOverlayHidden (dec.overlayHidden);
-    }
-
-    void setAutoWakeOnMusicPreference (bool enabled)
-    {
-        if (shuttingDown_)
-            return;
-        autoWakeOnMusic_ = enabled;
-        auto& s = getUserSettings();
-        s.setValue ("ui.autoWakeOnMusic", autoWakeOnMusic_);
-        s.setValue ("ui.autoWakeTimeoutSec", autoWakeTimeoutSec_);
-        s.saveIfNeeded();
-        syncAutoWakeMediaSubscription();
-
-        if (! autoWakeOnMusic_)
-            wakeOverlayFromAutoWake();
-    }
-
-    void toggleAutoWakeOnMusicPreference()
-    {
-        setAutoWakeOnMusicPreference (! autoWakeOnMusic_);
     }
 
     void timerCallback() override
     {
         y2k::steam::tick();
 
-        // 非正常态（frozen / silenceEco / autoWake 隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
-        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal)
-                                || autoWakeOverlayHidden_;
+        // 非正常态（frozen / silenceEco）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
+        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal);
         if (fastPowerPoll)
             handlePowerThrottleTick();
 
@@ -2605,6 +2365,16 @@ private:
         s.removeValue ("telemetry.lastPingChannel");
         s.removeValue ("telemetry.lastPluginPingUtcDay");
 
+        // 已退役的旧功能键：静默清理
+        s.removeValue ("ui.autoWakeOnMusic");
+        s.removeValue ("ui.autoWakeTimeoutSec");
+        s.removeValue ("ui.obsOverlayMode");
+        s.removeValue ("ui.obsPreferredBackdrop");
+        s.removeValue ("ui.obsPreferredResolution");
+        s.removeValue ("ui.obsLocalExportEnabled");
+        s.removeValue ("ui.obsWebSocketEnabled");
+        s.removeValue ("ui.obsWebSocketPort");
+
        #if JUCE_MAC
         // macOS 的 Close-to-Tray 改用独立键 ui.macCloseToTray（默认 false，× 即退出）；
         //   清掉旧版写入的 ui.closeToTray（其默认 true 会让 × 只把窗口藏进菜单栏）。
@@ -2626,8 +2396,7 @@ private:
             "ui.alwaysOnTop",
             "ui.pinToDesktop",
             "ui.autoPowerSave",
-            "ui.autoWakeOnMusic",
-            "ui.autoWakeTimeoutSec",
+            "ui.windowSizeLocked",
             "ui.minimizeToTray",
             kCloseToTrayKey,
             "ui.closePromptMuted",
@@ -2848,12 +2617,7 @@ private:
         steamHandoffTimer_.stopTimer();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
-        if (obsService_ != nullptr)
-        {
-            obsService_->stop();
-            obsService_.reset();
-        }
-        obsMediaSub_.reset();
+        systemBackdropMenuGuard_.uninstall();
         trayController_.reset();
         if (mainWindow != nullptr)
         {
@@ -2933,17 +2697,7 @@ private:
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
         s.setValue ("ui.autoPowerSave",          autoPowerSave_);
-        s.removeValue ("ui.obsOverlayMode");
-        s.setValue ("ui.obsPreferredBackdrop",
-                    obsPreferredBackdrop_ == PinkXP::BackdropMode::greenScreen ? 1 : 0);
-        s.setValue ("ui.obsPreferredResolution",
-                    obsPreferredResolution_ == y2k::obs::ObsResolutionPreset::vertical9x16 ? 1
-                    : (obsPreferredResolution_ == y2k::obs::ObsResolutionPreset::overlay1280x720 ? 2 : 0));
-        s.setValue ("ui.obsLocalExportEnabled",  obsLocalExportEnabled_);
-        s.setValue ("ui.obsWebSocketEnabled",    obsWebSocketEnabled_);
-        s.setValue ("ui.obsWebSocketPort",       obsWebSocketPort_);
-        s.setValue ("ui.autoWakeOnMusic",        autoWakeOnMusic_);
-        s.setValue ("ui.autoWakeTimeoutSec",     autoWakeTimeoutSec_);
+        s.setValue ("ui.windowSizeLocked",       windowSizeLocked_);
         s.setValue ("ui.minimizeToTray",         minimizeToTray_);
         s.setValue (kCloseToTrayKey,             closeToTray_);
         s.setValue ("ui.closePromptMuted",       closePromptMuted_);
@@ -3960,14 +3714,26 @@ private:
 
     bool isMainWindowHiddenOrMinimised() const noexcept
     {
-        if (autoWakeOverlayHidden_)
-            return true;
         bool pendingMacHide = false;
        #if JUCE_MAC
         pendingMacHide = pendingHideAfterFullScreenExit_;
        #endif
         const bool minimised = (mainWindow != nullptr && mainWindow->isMinimised());
         return y2k::standalone::shouldRestoreMainWindowOnTrayActivate (hiddenInTray_, pendingMacHide, minimised);
+    }
+
+    void attachSystemBackdropMenu()
+    {
+        if (shuttingDown_ || bootAborted || mainWindow == nullptr)
+            return;
+        auto alive = aliveFlag_;
+        systemBackdropMenuGuard_.attach (mainWindow.get(), [this, alive] (PinkXP::BackdropMode mode)
+        {
+            if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                return;
+            recordDailyUserInteraction();
+            selectBackdropModeFromTray (mode);
+        });
     }
 
     void ensureTrayControllerCreated()
@@ -3982,8 +3748,7 @@ private:
         trayCb.isPinToDesktop            = [this]() { return cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_; };
         trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
         trayCb.isAutoPowerSaveEnabled    = [this]() { return autoPowerSave_; };
-        trayCb.isAutoWakeOnMusicEnabled  = [this]() { return autoWakeOnMusic_; };
-        trayCb.isObsOverlayModeActive    = [this]() { return cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive(); };
+        trayCb.isWindowSizeLocked        = [this]() { return windowSizeLocked_; };
         trayCb.getCloseButtonAction      = [this]()
         {
             if (! closePromptMuted_)
@@ -4002,13 +3767,11 @@ private:
         if (y2k::steam::workshop::backendLinked())
             trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
         trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
-        trayCb.onToggleObsOverlayMode    = [this]()
+        trayCb.onToggleWindowSizeLocked  = [this]()
         {
             recordDailyUserInteraction();
-            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
-                restoreMainWindowFromTray();
             if (cachedEditor != nullptr)
-                cachedEditor->toggleObsOverlayMode();
+                cachedEditor->setWindowSizeLocked (! windowSizeLocked_);
         };
         trayCb.onOpenObsGuide            = [this]()
         {
@@ -4063,15 +3826,19 @@ private:
             recordDailyUserInteraction();
             toggleAutoPowerSavePreference();
         };
-        trayCb.onToggleAutoWakeOnMusic = [this]()
-        {
-            recordDailyUserInteraction();
-            toggleAutoWakeOnMusicPreference();
-        };
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {
             recordDailyUserInteraction();
             setCloseButtonActionPreference (action);
+        };
+        trayCb.onPreviewSteamReviewBanner = [this]()
+        {
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->showSteamReviewBanner (true);
+            bringMainWindowToForeground();
         };
         trayCb.onQuitRequested           = [this]() { requestRealQuit(); };
         trayController_ = std::make_unique<Y2KTrayController> (std::move (trayCb));
@@ -4087,8 +3854,7 @@ private:
                                               isWinampModuleLoaded(),
                                               pinnedNow,
                                               powerThrottleController_.currentMode(),
-                                              autoWakeOverlayHidden_,
-                                              cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive());
+                                              windowSizeLocked_);
     }
 
     void bringMainWindowToForeground()
@@ -4713,8 +4479,6 @@ private:
 
         if (! hiddenInTray_)
         {
-            if (autoWakeOverlayHidden_)
-                wakeOverlayFromAutoWake();
             if (mainWindow->isMinimised())
                 mainWindow->setMinimised (false);
             mainWindow->setVisible (true);
@@ -5550,12 +5314,7 @@ private:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
-        if (obsService_ != nullptr)
-        {
-            obsService_->stop();
-            obsService_.reset();
-        }
-        obsMediaSub_.reset();
+        systemBackdropMenuGuard_.uninstall();
         trayController_.reset();
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
@@ -5903,12 +5662,8 @@ private:
     y2k::standalone::SteamAutostartMode             steamAutostartMode_       = y2k::standalone::SteamAutostartMode::resident;
     bool                                            pinToDesktop_             = false;
     bool                                            autoPowerSave_            = true;
-    bool                                            autoWakeOnMusic_          = false;
-    double                                          autoWakeTimeoutSec_       = y2k::standalone::kDefaultAutoWakeTimeoutSec;
-    bool                                            autoWakeOverlayHidden_    = false;
+    bool                                            windowSizeLocked_         = false;
     y2k::standalone::PowerThrottleController        powerThrottleController_;
-    y2k::standalone::AutoWakeController             autoWakeController_;
-    std::unique_ptr<y2k::media::SystemMediaService::Subscription> autoWakeMediaSub_;
 
     class SteamHandoffTimer final : public juce::Timer
     {
@@ -5980,15 +5735,8 @@ private:
    #endif
 
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
-    bool                                            obsOverlayModeActive_   = false;
-    PinkXP::BackdropMode                            obsPreferredBackdrop_   = PinkXP::BackdropMode::transparent;
-    y2k::obs::ObsResolutionPreset                   obsPreferredResolution_ = y2k::obs::ObsResolutionPreset::streamerBar1920x300;
-    bool                                            obsLocalExportEnabled_  = false;
-    bool                                            obsWebSocketEnabled_    = false;
-    int                                             obsWebSocketPort_       = y2k::obs::kDefaultObsWebSocketPort;
-    juce::String                                    obsLastWsError_;
-    std::unique_ptr<y2k::obs::ObsIntegrationService> obsService_;
-    std::unique_ptr<y2k::media::SystemMediaService::Subscription> obsMediaSub_;
+    int                                             langSubToken_ = -1;
+    y2k::standalone::WindowSystemBackdropMenuGuard  systemBackdropMenuGuard_;
     std::unique_ptr<Y2KTrayController>              trayController_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KStandaloneApp)

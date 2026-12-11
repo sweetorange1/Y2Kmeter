@@ -330,7 +330,6 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::harmonicRoll:      return "harmonic_roll";
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
-        case ModuleType::nowPlaying:        return "now_playing";
         case ModuleType::trackCard:         return "track_card";
     }
 
@@ -380,8 +379,6 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "glyph_matrix",      ModuleType::visualStage },
         { "winamp_player",     ModuleType::winampPlayer },
         { "winamp",            ModuleType::winampPlayer },
-        { "now_playing",       ModuleType::nowPlaying },
-        { "nowplaying",        ModuleType::nowPlaying },
         { "track_card",        ModuleType::trackCard },
         { "trackcard",         ModuleType::trackCard },
     };
@@ -870,75 +867,20 @@ ModuleWorkspace::ModuleWorkspace()
     };
     addAndMakeVisible (gridBtn);
 
-    // 统一预设下拉框（位于语言切换按钮左侧）
-    //   · 样式与音频源下拉完全一致：显式挂 PinkXP LookAndFeel，ComboBox 箭头 + 条目
-    //     颜色跟随主题；nothing-selected 文本作为占位（"preset" 或 stick 预设名），
-    //     选中后触发对应动作并立即清回 nothing-selected 以便下次重复点击同一项。
+    // 统一预设按钮（点击弹出单展开手风琴预设菜单 PresetAccordionPopup，零长列表溢出）
     layoutPresetBox.setTextWhenNothingSelected ("preset");
     layoutPresetBox.setLookAndFeel (&getPinkXPLookAndFeel());
+    layoutPresetBox.onShowAccordionPopup = [this]()
+    {
+        openPresetAccordionPopup();
+    };
     rebuildLayoutPresetItems();
     layoutPresetBox.onChange = [this]()
     {
         const int id = layoutPresetBox.getSelectedId();
         if (id <= 0) return;
-
-        // 1) 顶部动作条目：本地预设保存/载入 & Steam 创意工坊分享/下载
-        if (id >= kPresetActionBase)
-        {
-            juce::Component::SafePointer<ModuleWorkspace> safe (this);
-            juce::MessageManager::callAsync ([safe, id]()
-            {
-                if (safe == nullptr) return;
-                safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
-
-                switch (id)
-                {
-                    case kPresetActionSaveLocal:
-                        safe->launchSavePresetChooser();
-                        break;
-                    case kPresetActionLoadLocal:
-                        safe->launchLoadPresetChooser();
-                        break;
-                    case kPresetActionWorkshopPublish:
-                        if (safe->onWorkshopPublishClicked)
-                            safe->onWorkshopPublishClicked();
-                        break;
-                    case kPresetActionWorkshopDownload:
-                        if (safe->onWorkshopClicked)
-                            safe->onWorkshopClicked();
-                        break;
-                    case kPresetActionOnboardingWizard:
-                        if (safe->onOnboardingWizardClicked)
-                            safe->onOnboardingWizardClicked();
-                        break;
-                    case kPresetActionObsOverlayMode:
-                        if (safe->onToggleObsOverlayModeClicked)
-                            safe->onToggleObsOverlayModeClicked();
-                        break;
-                    case kPresetActionObsGuide:
-                        if (safe->onOpenObsGuideClicked)
-                            safe->onOpenObsGuideClicked();
-                        break;
-                    default:
-                        break;
-                }
-            });
-            return;
-        }
-
-        // 2) 内置一键布局（stick 驻留态或常规窗口态）
-        // 选中后立刻清回 "nothing selected"，这样下一次点同一个预设也能
-        // 触发 onChange（ComboBox 默认的"已选中同一项不再回调"语义会让 Preset 1
-        // 变成一次性按钮，用户重新点无响应）。用 dontSendNotification 避免递归。
-        const auto preset = (LayoutPreset) id;
-        juce::Component::SafePointer<ModuleWorkspace> safe (this);
-        juce::MessageManager::callAsync ([safe, preset]()
-        {
-            if (safe == nullptr) return;
-            if (safe->onLayoutPresetChanged)
-                safe->onLayoutPresetChanged (preset);
-            safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
-        });
+        layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+        handlePresetAccordionAction (id);
     };
     addAndMakeVisible (layoutPresetBox);
     layoutPresetBox.addMouseListener (&layoutPresetProbe, true);
@@ -1196,6 +1138,9 @@ ModuleWorkspace::~ModuleWorkspace()
     // （先析构 Component 再释放 LookAndFeel）不解绑也行，但显式解绑
     // 能消除 JUCE 在 assertAllComponentsMustReleaseLF 的兼容性隐患。
     audioSourceBox.setLookAndFeel (nullptr);
+
+    // 关闭可能打开的手风琴预设弹窗
+    closePresetAccordionPopup();
 
     // layoutPresetBox / stickToggleBtn 同 audioSourceBox 一样挂了 PinkXP LookAndFeel 单例，这里显式解绑
     layoutPresetBox.setLookAndFeel (nullptr);
@@ -3052,7 +2997,6 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::harmonicRoll:     sz = { 600, 300 }; break;
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
-        case ModuleType::nowPlaying:       sz = { 360, 128 }; break;
         case ModuleType::trackCard:        sz = { 420, 146 }; break;
         default:                           sz = { 320, 220 }; break;
     }
@@ -5348,127 +5292,233 @@ void ModuleWorkspace::launchLoadPresetChooser()
     });
 }
 
-void ModuleWorkspace::rebuildLayoutPresetItems()
+void ModuleWorkspace::handlePresetAccordionAction (int id)
 {
-    layoutPresetBox.clear (juce::dontSendNotification);
+    if (id <= 0)
+        return;
+
+    if (id >= kPresetActionBase)
+    {
+        juce::Component::SafePointer<ModuleWorkspace> safe (this);
+        juce::MessageManager::callAsync ([safe, id]()
+        {
+            if (safe == nullptr) return;
+            safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+
+            switch (id)
+            {
+                case kPresetActionSaveLocal:
+                    safe->launchSavePresetChooser();
+                    break;
+                case kPresetActionLoadLocal:
+                    safe->launchLoadPresetChooser();
+                    break;
+                case kPresetActionWorkshopPublish:
+                    if (safe->onWorkshopPublishClicked)
+                        safe->onWorkshopPublishClicked();
+                    break;
+                case kPresetActionWorkshopDownload:
+                    if (safe->onWorkshopClicked)
+                        safe->onWorkshopClicked();
+                    break;
+                case kPresetActionOnboardingWizard:
+                    if (safe->onOnboardingWizardClicked)
+                        safe->onOnboardingWizardClicked();
+                    break;
+                case kPresetActionObsGuide:
+                    if (safe->onOpenObsGuideClicked)
+                        safe->onOpenObsGuideClicked();
+                    break;
+                default:
+                    break;
+            }
+        });
+        return;
+    }
+
+    const auto preset = (LayoutPreset) id;
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    juce::MessageManager::callAsync ([safe, preset]()
+    {
+        if (safe == nullptr) return;
+        if (safe->onLayoutPresetChanged)
+            safe->onLayoutPresetChanged (preset);
+        safe->layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
+    });
+}
+
+y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
+{
+    y2k::ui::PresetAccordionState st;
+    st.expandedGroupIndex = -1; // ALL groups collapsed (▸) by default
 
     const bool hasLocal    = saveLoadUiVisible;
     const bool hasWorkshop = workshopUiVisible;
     const bool hasWizard   = layoutPresetUiVisible;
-    const bool hasActions  = hasLocal || hasWorkshop || hasWizard;
 
-    // 1) 顶部预设操作区：本地保存/载入 + Steam 创意工坊分享/下载 + 5 秒场景向导
-    if (hasActions)
+    if (hasWizard)
     {
-        if (layoutPresetUiVisible)
-            layoutPresetBox.addSectionHeading (hasWorkshop ? "Presets & Workshop" : "Local Presets");
-
-        if (hasWizard)
-        {
-            layoutPresetBox.addItem ("Quick Setup Wizard...",      kPresetActionOnboardingWizard);
-            layoutPresetBox.addItem ("OBS Transparent Overlay Mode", kPresetActionObsOverlayMode);
-            layoutPresetBox.addItem ("OBS 3-Step Capture Guide...",  kPresetActionObsGuide);
-        }
-
-        if (hasLocal)
-        {
-            layoutPresetBox.addItem ("Save Preset Locally", kPresetActionSaveLocal);
-            layoutPresetBox.addItem ("Load Local Preset",   kPresetActionLoadLocal);
-        }
-        if (hasWorkshop)
-        {
-            layoutPresetBox.addItem ("Share to Workshop",      kPresetActionWorkshopPublish);
-            layoutPresetBox.addItem ("Download from Workshop", kPresetActionWorkshopDownload);
-        }
+        st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true });
+        st.utilityItems.push_back ({ kPresetActionObsGuide,         y2k::tr ("OBS Capture Help..."),   false, true });
+    }
+    if (hasLocal)
+    {
+        st.utilityItems.push_back ({ kPresetActionSaveLocal, y2k::tr ("Save Preset Locally"), false, true });
+        st.utilityItems.push_back ({ kPresetActionLoadLocal, y2k::tr ("Load Local Preset"),   false, true });
+    }
+    if (hasWorkshop)
+    {
+        st.utilityItems.push_back ({ kPresetActionWorkshopPublish,  y2k::tr ("Share to Workshop"),      false, true });
+        st.utilityItems.push_back ({ kPresetActionWorkshopDownload, y2k::tr ("Download from Workshop"), false, true });
     }
 
-    // 2) 下方内置一键布局区（插件模式下 layoutPresetUiVisible=false，仅保留上方本地预设项）
-    if (layoutPresetUiVisible)
+    if (! layoutPresetUiVisible)
+        return st;
+
+    if (stickActive)
     {
-        if (hasActions)
-            layoutPresetBox.addSeparator();
-
-        // 驻留态（Windows AppBar）：按水平边（顶/底）或垂直边（左/右）分别提供专属条状预设
-        if (stickActive)
+        y2k::ui::PresetAccordionGroup stickGrp;
+        stickGrp.title = y2k::tr ("Stick Layouts");
+        if (stickEdge == 2 || stickEdge == 3)
         {
-            layoutPresetBox.setTextWhenNothingSelected (stickPresetLabel);
-            if (hasActions)
-                layoutPresetBox.addSectionHeading ("Stick Layouts");
-
-            if (stickEdge == 2 || stickEdge == 3)
-            {
-                const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
-                                                       : (int) LayoutPreset::verticalLeft;
-                layoutPresetBox.addItem ("Side: Classic",        classicId);
-                layoutPresetBox.addItem ("Side: Transcriber",    (int) LayoutPreset::stickSideTranscriber);
-                layoutPresetBox.addItem ("Side: Polar Stage",    (int) LayoutPreset::stickSidePolar);
-                layoutPresetBox.addItem ("Side: Mixing",         (int) LayoutPreset::stickSideMixing);
-                layoutPresetBox.addItem ("Side: Desk Companion", (int) LayoutPreset::stickSideDesk);
-            }
-            else
-            {
-                const int classicId = (stickEdge == 1) ? (int) LayoutPreset::horizontalBottom
-                                                       : (int) LayoutPreset::horizontalFull;
-                layoutPresetBox.addItem ("Bar: Classic",        classicId);
-                layoutPresetBox.addItem ("Bar: Transcriber",    (int) LayoutPreset::stickBarTranscriber);
-                layoutPresetBox.addItem ("Bar: Polar Stage",    (int) LayoutPreset::stickBarPolar);
-                layoutPresetBox.addItem ("Bar: Mixing",         (int) LayoutPreset::stickBarMixing);
-                layoutPresetBox.addItem ("Bar: Visuals",        (int) LayoutPreset::stickBarVisuals);
-                layoutPresetBox.addItem ("Bar: Desk Companion", (int) LayoutPreset::stickBarDesk);
-            }
+            const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
+                                                   : (int) LayoutPreset::verticalLeft;
+            stickGrp.items.push_back ({ classicId,                              y2k::tr ("Side: Classic"),        false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideTranscriber, y2k::tr ("Side: Transcriber"),    false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSidePolar,       y2k::tr ("Side: Polar Stage"),    false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideMixing,      y2k::tr ("Side: Mixing"),         false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideDesk,        y2k::tr ("Side: Desk Companion"), false, true });
         }
         else
         {
-            layoutPresetBox.setTextWhenNothingSelected ("preset");
-
-            layoutPresetBox.addSectionHeading ("Everyday & Desktop");
-            layoutPresetBox.addItem ("Default Workspace",     (int) LayoutPreset::defaultGrid);
-            layoutPresetBox.addItem ("Compact Mini Bar",      (int) LayoutPreset::compactMiniBar);
-            layoutPresetBox.addItem ("Desktop Companion",     (int) LayoutPreset::desktopCompanion);
-            layoutPresetBox.addItem ("Top Dock Bar",          (int) LayoutPreset::horizontalFull);
-            layoutPresetBox.addItem ("Bottom Dock Bar",       (int) LayoutPreset::horizontalBottom);
-            layoutPresetBox.addItem ("Left Dock Sidebar",     (int) LayoutPreset::verticalLeft);
-            layoutPresetBox.addItem ("Right Dock Sidebar",    (int) LayoutPreset::verticalRight);
-
-            layoutPresetBox.addSeparator();
-            layoutPresetBox.addSectionHeading ("Mixing & Audio Analysis");
-            layoutPresetBox.addItem ("Mixing Console",        (int) LayoutPreset::mixingConsole);
-            layoutPresetBox.addItem ("Mastering & Broadcast", (int) LayoutPreset::masteringBroadcast);
-            layoutPresetBox.addItem ("Vocal & Podcast",       (int) LayoutPreset::vocalPodcast);
-            layoutPresetBox.addItem ("DJ & Beat Analysis",    (int) LayoutPreset::djBeatLive);
-            layoutPresetBox.addItem ("Transcriber Studio",    (int) LayoutPreset::transcriberStudio);
-            layoutPresetBox.addItem ("Beat & Pitch Lab",      (int) LayoutPreset::beatPitchLab);
-
-            layoutPresetBox.addSeparator();
-            layoutPresetBox.addSectionHeading ("9:16 Vertical Recording");
-            layoutPresetBox.addItem ("9:16 Cyber Beat Vertical Frame",      (int) LayoutPreset::verticalCyberBeat);
-            layoutPresetBox.addItem ("9:16 CRT Underground Vertical Frame", (int) LayoutPreset::verticalCrtUnderground);
-            layoutPresetBox.addItem ("9:16 Minimal Vocal Mix Vertical Frame", (int) LayoutPreset::verticalMinimalVocal);
-
-            layoutPresetBox.addSeparator();
-            layoutPresetBox.addSectionHeading ("Visuals & Streaming");
-            layoutPresetBox.addItem ("Stream / OBS Overlay",      (int) LayoutPreset::streamOverlay);
-            layoutPresetBox.addItem ("Stream: Polar & Pitch",     (int) LayoutPreset::streamPolarPitch);
-            layoutPresetBox.addItem ("Music Visualizer (MV)",     (int) LayoutPreset::musicVisualizerMv);
-            layoutPresetBox.addItem ("Polar Stage & Transcriber", (int) LayoutPreset::labShowcase);
-            layoutPresetBox.addItem ("Polar Radar Stage",         (int) LayoutPreset::polarRadarStage);
-            layoutPresetBox.addItem ("Pure MilkDrop",             (int) LayoutPreset::onlyMilkdrop);
-
-            layoutPresetBox.addSeparator();
-            layoutPresetBox.addSectionHeading ("Full Screen");
-            layoutPresetBox.addItem ("Full: Deep Analysis",       (int) LayoutPreset::fullDeepAnalysis);
-            layoutPresetBox.addItem ("Full: All-in-One",          (int) LayoutPreset::fullAllInOne);
-            layoutPresetBox.addItem ("Full: Transcriber & Polar", (int) LayoutPreset::fullTranscriberPolar);
-            layoutPresetBox.addItem ("Full: Center Stage",        (int) LayoutPreset::fullCenterStage);
-            layoutPresetBox.addItem ("Full: Studio Master Wall",  (int) LayoutPreset::fullStudioMasterWall);
-            layoutPresetBox.addItem ("Full: Cyber Cockpit",       (int) LayoutPreset::fullCyberCockpit);
-            layoutPresetBox.addItem ("Full: Producer Desk Wall",  (int) LayoutPreset::fullProducerDeskWall);
+            const int classicId = (stickEdge == 1) ? (int) LayoutPreset::horizontalBottom
+                                                   : (int) LayoutPreset::horizontalFull;
+            stickGrp.items.push_back ({ classicId,                             y2k::tr ("Bar: Classic"),        false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarTranscriber, y2k::tr ("Bar: Transcriber"),    false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarPolar,       y2k::tr ("Bar: Polar Stage"),    false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarMixing,      y2k::tr ("Bar: Mixing"),         false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarVisuals,     y2k::tr ("Bar: Visuals"),        false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarDesk,        y2k::tr ("Bar: Desk Companion"), false, true });
         }
+        st.groups.push_back (std::move (stickGrp));
+        return st;
     }
-    else
+
     {
-        layoutPresetBox.setTextWhenNothingSelected ("preset");
+        y2k::ui::PresetAccordionGroup grp;
+        grp.title = y2k::tr ("Everyday & Desktop");
+        grp.items = {
+            { (int) LayoutPreset::defaultGrid,      y2k::tr ("Default Workspace"),  false, true },
+            { (int) LayoutPreset::compactMiniBar,   y2k::tr ("Compact Mini Bar"),   false, true },
+            { (int) LayoutPreset::desktopCompanion, y2k::tr ("Desktop Companion"),  false, true },
+            { (int) LayoutPreset::horizontalFull,   y2k::tr ("Top Dock Bar"),       false, true },
+            { (int) LayoutPreset::horizontalBottom, y2k::tr ("Bottom Dock Bar"),    false, true },
+            { (int) LayoutPreset::verticalLeft,     y2k::tr ("Left Dock Sidebar"),  false, true },
+            { (int) LayoutPreset::verticalRight,    y2k::tr ("Right Dock Sidebar"), false, true }
+        };
+        st.groups.push_back (std::move (grp));
     }
+    {
+        y2k::ui::PresetAccordionGroup grp;
+        grp.title = y2k::tr ("Mixing & Audio Analysis");
+        grp.items = {
+            { (int) LayoutPreset::mixingConsole,      y2k::tr ("Mixing Console"),        false, true },
+            { (int) LayoutPreset::masteringBroadcast, y2k::tr ("Mastering & Broadcast"), false, true },
+            { (int) LayoutPreset::vocalPodcast,       y2k::tr ("Vocal & Podcast"),       false, true },
+            { (int) LayoutPreset::djBeatLive,         y2k::tr ("DJ & Beat Analysis"),    false, true },
+            { (int) LayoutPreset::transcriberStudio,  y2k::tr ("Transcriber Studio"),    false, true },
+            { (int) LayoutPreset::beatPitchLab,       y2k::tr ("Beat & Pitch Lab"),      false, true }
+        };
+        st.groups.push_back (std::move (grp));
+    }
+    {
+        y2k::ui::PresetAccordionGroup grp;
+        grp.title = y2k::tr ("9:16 Vertical Recording");
+        grp.items = {
+            { (int) LayoutPreset::verticalCyberBeat,      y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
+            { (int) LayoutPreset::verticalCrtUnderground, y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
+            { (int) LayoutPreset::verticalMinimalVocal,   y2k::tr ("9:16 Minimal Vocal Mix Vertical Frame"), false, true }
+        };
+        st.groups.push_back (std::move (grp));
+    }
+    {
+        y2k::ui::PresetAccordionGroup grp;
+        grp.title = y2k::tr ("Visuals & Streaming");
+        grp.items = {
+            { (int) LayoutPreset::streamOverlay,     y2k::tr ("Stream / OBS Overlay"),      false, true },
+            { (int) LayoutPreset::streamPolarPitch,  y2k::tr ("Stream: Polar & Pitch"),     false, true },
+            { (int) LayoutPreset::musicVisualizerMv, y2k::tr ("Music Visualizer (MV)"),     false, true },
+            { (int) LayoutPreset::labShowcase,       y2k::tr ("Polar Stage & Transcriber"), false, true },
+            { (int) LayoutPreset::polarRadarStage,   y2k::tr ("Polar Radar Stage"),         false, true },
+            { (int) LayoutPreset::onlyMilkdrop,      y2k::tr ("Pure MilkDrop"),             false, true }
+        };
+        st.groups.push_back (std::move (grp));
+    }
+    {
+        y2k::ui::PresetAccordionGroup grp;
+        grp.title = y2k::tr ("Full Screen");
+        grp.items = {
+            { (int) LayoutPreset::fullDeepAnalysis,     y2k::tr ("Full: Deep Analysis"),       false, true },
+            { (int) LayoutPreset::fullAllInOne,         y2k::tr ("Full: All-in-One"),          false, true },
+            { (int) LayoutPreset::fullTranscriberPolar, y2k::tr ("Full: Transcriber & Polar"), false, true },
+            { (int) LayoutPreset::fullCenterStage,      y2k::tr ("Full: Center Stage"),        false, true },
+            { (int) LayoutPreset::fullStudioMasterWall, y2k::tr ("Full: Studio Master Wall"),  false, true },
+            { (int) LayoutPreset::fullCyberCockpit,     y2k::tr ("Full: Cyber Cockpit"),       false, true },
+            { (int) LayoutPreset::fullProducerDeskWall, y2k::tr ("Full: Producer Desk Wall"),  false, true }
+        };
+        st.groups.push_back (std::move (grp));
+    }
+
+    return st;
+}
+
+void ModuleWorkspace::openPresetAccordionPopup()
+{
+    if (presetAccordionPopup_ != nullptr)
+    {
+        closePresetAccordionPopup();
+        return;
+    }
+
+    auto state = buildPresetAccordionState();
+    juce::Component::SafePointer<ModuleWorkspace> safe (this);
+    presetAccordionPopup_ = std::make_unique<y2k::ui::PresetAccordionPopup> (
+        std::move (state),
+        [safe] (int actionId)
+        {
+            if (auto* self = safe.getComponent())
+                self->handlePresetAccordionAction (actionId);
+        },
+        [safe]
+        {
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (auto* self = safe.getComponent())
+                    self->presetAccordionPopup_.reset();
+            });
+        });
+
+    presetAccordionPopup_->showAtScreenAnchor (layoutPresetBox.getScreenBounds(), this);
+}
+
+void ModuleWorkspace::closePresetAccordionPopup()
+{
+    if (presetAccordionPopup_ != nullptr)
+    {
+        auto p = std::move (presetAccordionPopup_);
+        p->dismiss();
+    }
+}
+
+void ModuleWorkspace::rebuildLayoutPresetItems()
+{
+    layoutPresetBox.clear (juce::dontSendNotification);
+
+    // Keep ComboBox trigger text & tooltip synchronized; actual dropdown uses PresetAccordionPopup
+    if (layoutPresetUiVisible && stickActive)
+        layoutPresetBox.setTextWhenNothingSelected (stickPresetLabel);
+    else
+        layoutPresetBox.setTextWhenNothingSelected ("preset");
 
     layoutPresetBox.setSelectedId (0, juce::dontSendNotification);
     updatePresetBoxTooltip();

@@ -33,10 +33,8 @@
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
-#include "source/ui/modules/NowPlayingModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/preset/VerticalFramePresets.h"
-#include "source/ui/ObsOverlayController.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/ProjectMApi.h"
@@ -3763,11 +3761,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         // v3.3：小工具（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
         ModuleType::utility,
 
-        // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
+        // Classic Winamp 2.x local music player with magnetic Cover/ART deck + SMTC follow (Standalone only)
         ModuleType::winampPlayer,
 
-        // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
-        ModuleType::nowPlaying,
         // P05: Producer / DAW Screen-Recording Track Card (Standalone + VST3/AU)
         ModuleType::trackCard
     });
@@ -4359,17 +4355,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         openOnboardingWizard();
     };
-    workspace->onToggleObsOverlayModeClicked = [this]()
-    {
-        toggleObsOverlayMode();
-    };
     workspace->onOpenObsGuideClicked = [this]()
     {
         openObsGuideDialog();
-    };
-    workspace->isObsOverlayModeActive = [this]()
-    {
-        return isObsOverlayModeActive();
     };
 
 #if JUCE_WINDOWS
@@ -4389,6 +4377,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     workspace->onChromeVisibleChanged = [this](bool visible)
     {
         setAutoHideMode (! visible);
+        refreshOnboardingCoachDescriptor();
     };
 
     // v2.8.2：旧版 workspace 悬停回调（onMouseEntered/Moved/Exited）不再使用 ——
@@ -4569,16 +4558,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             obsGuideDialog_->refreshState();
         if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
         {
-            if ((onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay && onboardingStepIndex_ <= 1)
-                || (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet && onboardingStepIndex_ == 2))
-            {
-                const auto desc = y2k::onboarding::getStepDescriptor (
-                    onboardingScenario_, onboardingStepIndex_,
-                    y2k::steam::workshop::backendLinked(),
-                    onboardingPetMenuOpen_,
-                    PinkXP::getBackdropMode());
-                tutorialOverlay->updateDescriptor (desc);
-            }
+            refreshOnboardingCoachDescriptor();
             tutorialOverlay->refreshLanguageAndTheme();
         }
 
@@ -5722,12 +5702,79 @@ void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
         y2k::steam::workshop::backendLinked(),
         onboardingPetMenuOpen_,
         PinkXP::getBackdropMode(),
-        isStickModeActive());
+        isStickModeActive(),
+        ! isChromeVisible());
 
     tutorialOverlay->setBounds (getLocalBounds());
     tutorialOverlay->showStep (desc, resolveOnboardingSpotlightArea());
     updateOnboardingSpotlightGeometry();
     tutorialOverlay->toFront (false);
+}
+
+void Y2KmeterAudioProcessorEditor::refreshOnboardingCoachDescriptor()
+{
+    if (tutorialOverlay == nullptr || ! tutorialOverlay->isVisible())
+        return;
+
+    const auto desc = y2k::onboarding::getStepDescriptor (
+        onboardingScenario_,
+        onboardingStepIndex_,
+        y2k::steam::workshop::backendLinked(),
+        onboardingPetMenuOpen_,
+        PinkXP::getBackdropMode(),
+        isStickModeActive(),
+        ! isChromeVisible());
+    tutorialOverlay->updateDescriptor (desc);
+    updateOnboardingSpotlightGeometry();
+}
+
+void Y2KmeterAudioProcessorEditor::resizeStandaloneHostToStandardCanvas (int targetW, int targetH)
+{
+    if (isPluginHost || isStickModeActive())
+        return;
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+        top = this;
+
+    const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (
+        top->isShowing() ? top->getScreenBounds().getCentre() : juce::Point<int> (0, 0));
+    if (disp == nullptr)
+        disp = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+
+    int desiredW = juce::jmax (kStandaloneMinW, targetW);
+    int desiredH = juce::jmax (kStandaloneMinH, targetH);
+    juce::Rectangle<int> workArea;
+    if (disp != nullptr && ! disp->userArea.isEmpty())
+    {
+        workArea = resolveDisplayArea (disp->userArea);
+        desiredW = juce::jmin (desiredW, juce::jmax (kStandaloneMinW, workArea.getWidth()  - 24));
+        desiredH = juce::jmin (desiredH, juce::jmax (kStandaloneMinH, workArea.getHeight() - 24));
+    }
+
+    const bool wasLocked = windowSizeLocked_;
+    windowSizeLocked_ = false;
+    relaxWindowResizeLimits();
+
+    if (top == this)
+    {
+        setSize (desiredW, desiredH);
+    }
+    else
+    {
+        auto b = top->getBounds().withSizeKeepingCentre (desiredW, desiredH);
+        if (! workArea.isEmpty())
+        {
+            const int x = juce::jlimit (workArea.getX(), juce::jmax (workArea.getX(), workArea.getRight()  - b.getWidth()),  b.getX());
+            const int y = juce::jlimit (workArea.getY(), juce::jmax (workArea.getY(), workArea.getBottom() - b.getHeight()), b.getY());
+            b.setPosition (x, y);
+        }
+        top->setBounds (b);
+    }
+
+    resized();
+    windowSizeLocked_ = wasLocked;
+    syncWindowResizeLimits();
 }
 
 void Y2KmeterAudioProcessorEditor::advanceOnboardingStep()
@@ -5780,28 +5827,36 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
 
     workspace->clearAllModules();
 
+    // Ensure Standalone host returns to a generous standard canvas (e.g. if coming from a short 1200x280 bar)
+    resizeStandaloneHostToStandardCanvas (1120, 680);
+
     auto canvas = workspace->getCanvasArea();
-    if (canvas.getWidth() < 320 || canvas.getHeight() < 240)
-        canvas = { 0, 0, juce::jmax (640, getWidth()), juce::jmax (420, getHeight() - PinkXP::ui (62)) };
+    if (canvas.getWidth() < 160 || canvas.getHeight() < 140)
+        canvas = { 0, 0, juce::jmax (320, getWidth()), juce::jmax (180, getHeight() - PinkXP::ui (62)) };
 
     constexpr int kGrid = 8;
     const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
     const int xR = (canvas.getRight()  / kGrid) * kGrid;
+    const int yT = ((canvas.getY() + kGrid - 1) / kGrid) * kGrid;
     const int yB = (canvas.getBottom() / kGrid) * kGrid;
     const int usableW = juce::jmax (kGrid * 8, xR - xL);
-    const int stripH  = juce::jlimit (120, juce::jmax (120, canvas.getHeight() / 3),
-                                      ((int) std::round (canvas.getHeight() * 0.28) / kGrid) * kGrid);
-    const int stripY  = juce::jmax (canvas.getY() + kGrid * 2, yB - stripH);
+    const int usableH = juce::jmax (kGrid * 8, yB - yT);
+    const int maxStripH = juce::jmax (64, (usableH * 45) / 100);
+    const int stripH  = juce::jlimit (juce::jmin (120, maxStripH), maxStripH,
+                                      ((int) std::round (usableH * 0.28) / kGrid) * kGrid);
+    const int stripY  = juce::jmax (yT, yB - stripH);
     const int splitX  = xL + (((usableW * 64) / 100) / kGrid) * kGrid;
 
     if (auto spec = createModule (ModuleType::spectrum))
     {
-        spec->setBounds (xL, stripY, juce::jmax (spec->getMinWidth(), splitX - xL), yB - stripY);
+        const int w = juce::jlimit (1, juce::jmax (1, xR - xL), splitX - xL);
+        spec->setBounds (xL, stripY, w, juce::jmax (1, yB - stripY));
         workspace->addModule (std::move (spec), /*autoPosition=*/false);
     }
     if (auto wave = createModule (ModuleType::waveform))
     {
-        wave->setBounds (splitX, stripY, juce::jmax (wave->getMinWidth(), xR - splitX), yB - stripY);
+        const int w = juce::jmax (1, xR - splitX);
+        wave->setBounds (splitX, stripY, w, juce::jmax (1, yB - stripY));
         workspace->addModule (std::move (wave), /*autoPosition=*/false);
     }
 
@@ -5829,26 +5884,33 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
     //   零重叠、对齐 8px 网格，开箱即用即可直接录屏或切透明浮在 DAW 上方！
     workspace->clearAllModules();
 
-    auto canvas = workspace->getCanvasArea();
-    if (canvas.getWidth() < 320 || canvas.getHeight() < 240)
-        canvas = { 0, 0, juce::jmax (640, getWidth()), juce::jmax (420, getHeight() - PinkXP::ui (62)) };
+    // Fix clipping bug when entering DAW Screen-Rec from a short window (e.g. 1200x280 Stream Overlay):
+    // resize Standalone host cleanly to 1120x680 (clamped to display workArea) and recompute real canvas.
+    resizeStandaloneHostToStandardCanvas (1120, 680);
+
+    const auto canvas = workspace->getCanvasArea();
+    if (canvas.getWidth() < 160 || canvas.getHeight() < 120)
+        return;
 
     constexpr int kGrid = 8;
     const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
     const int xR = (canvas.getRight()  / kGrid) * kGrid;
     const int yT = ((canvas.getY() + kGrid - 1) / kGrid) * kGrid;
     const int yB = (canvas.getBottom() / kGrid) * kGrid;
-    const int usableW = juce::jmax (kGrid * 12, xR - xL);
-    const int usableH = juce::jmax (kGrid * 12, yB - yT);
+    const int usableW = juce::jmax (kGrid * 6, xR - xL);
+    const int usableH = juce::jmax (kGrid * 6, yB - yT);
 
-    const int topH = juce::jlimit (152, juce::jmax (152, usableH / 2),
-                                   ((int) std::round (usableH * 0.44) / kGrid) * kGrid);
-    const int botY = yT + topH;
-    const int botH = juce::jmax (120, yB - botY);
+    // Strictly guarantee topH + botH <= usableH so ALL 5 modules stay 100% inside canvas with zero clipping!
+    const int desiredTopH = ((int) std::round (usableH * 0.44) / kGrid) * kGrid;
+    const int maxTopH     = juce::jmax (kGrid * 3, usableH - juce::jmax (kGrid * 3, (usableH * 42) / 100));
+    const int topH        = juce::jlimit (juce::jmin (152, maxTopH), maxTopH, desiredTopH);
+    const int botY        = yT + topH;
+    const int botH        = juce::jmax (kGrid * 3, yB - botY);
 
-    const int tcW  = juce::jmax (320, ((usableW * 48) / 100 / kGrid) * kGrid);
+    const int tcW  = juce::jlimit (kGrid * 3, juce::jmax (kGrid * 3, usableW - kGrid * 3),
+                                   ((usableW * 48) / 100 / kGrid) * kGrid);
     const int spX  = xL + tcW;
-    const int spW  = juce::jmax (200, xR - spX);
+    const int spW  = juce::jmax (kGrid * 3, xR - spX);
 
     if (auto tc = createModule (ModuleType::trackCard))
     {
@@ -5861,23 +5923,25 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
         workspace->addModule (std::move (spec), /*autoPosition=*/false);
     }
 
-    const int w1 = ((usableW * 38) / 100 / kGrid) * kGrid;
-    const int w2 = ((usableW * 34) / 100 / kGrid) * kGrid;
-    const int w3 = juce::jmax (160, xR - (xL + w1 + w2));
+    const int w1 = juce::jmax (kGrid * 2, ((usableW * 38) / 100 / kGrid) * kGrid);
+    const int w2 = juce::jmax (kGrid * 2, ((usableW * 34) / 100 / kGrid) * kGrid);
+    const int w3 = juce::jmax (kGrid * 2, xR - (xL + w1 + w2));
 
     if (auto osc = createModule (ModuleType::oscilloscope))
     {
-        osc->setBounds (xL, botY, w1, botH);
+        osc->setBounds (xL, botY, juce::jmin (w1, xR - xL), botH);
         workspace->addModule (std::move (osc), /*autoPosition=*/false);
     }
     if (auto loud = createModule (ModuleType::loudness))
     {
-        loud->setBounds (xL + w1, botY, w2, botH);
+        const int lx = xL + w1;
+        loud->setBounds (lx, botY, juce::jmin (w2, juce::jmax (1, xR - lx)), botH);
         workspace->addModule (std::move (loud), /*autoPosition=*/false);
     }
     if (auto tk = createModule (ModuleType::tempoKey))
     {
-        tk->setBounds (xL + w1 + w2, botY, w3, botH);
+        const int tx = xL + w1 + w2;
+        tk->setBounds (tx, botY, juce::jmin (w3, juce::jmax (1, xR - tx)), botH);
         workspace->addModule (std::move (tk), /*autoPosition=*/false);
     }
 
@@ -6000,25 +6064,6 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
             break;
         }
 
-        case AK::togglePetTransparent:
-        {
-            const auto nextMode = PinkXP::isTransparentBackdrop()
-                                      ? PinkXP::BackdropMode::normal
-                                      : PinkXP::BackdropMode::transparent;
-            PinkXP::applyBackdropMode (nextMode);
-            if (tutorialOverlay != nullptr)
-            {
-                const auto desc = y2k::onboarding::getStepDescriptor (
-                    onboardingScenario_, onboardingStepIndex_,
-                    y2k::steam::workshop::backendLinked(),
-                    onboardingPetMenuOpen_,
-                    PinkXP::getBackdropMode());
-                tutorialOverlay->updateDescriptor (desc);
-                updateOnboardingSpotlightGeometry();
-            }
-            break;
-        }
-
         case AK::openModuleGear:
         {
             // ★ 关键修复：ModulePanel::setControlPanelOpen(true) 会同步挂载顶层 DrawerDismissListener；
@@ -6099,41 +6144,6 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
             }
             break;
 
-        case AK::enableGreenScreen:
-            PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
-            if (onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay && onboardingStepIndex_ == 0)
-                showOnboardingStep (1);
-            else if (tutorialOverlay != nullptr)
-            {
-                const auto desc = y2k::onboarding::getStepDescriptor (
-                    onboardingScenario_, onboardingStepIndex_,
-                    y2k::steam::workshop::backendLinked(),
-                    onboardingPetMenuOpen_,
-                    PinkXP::getBackdropMode());
-                tutorialOverlay->updateDescriptor (desc);
-                updateOnboardingSpotlightGeometry();
-            }
-            break;
-
-        case AK::disableGreenScreen:
-            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
-            if (tutorialOverlay != nullptr)
-            {
-                const auto desc = y2k::onboarding::getStepDescriptor (
-                    onboardingScenario_, onboardingStepIndex_,
-                    y2k::steam::workshop::backendLinked(),
-                    onboardingPetMenuOpen_,
-                    PinkXP::getBackdropMode());
-                tutorialOverlay->updateDescriptor (desc);
-                updateOnboardingSpotlightGeometry();
-            }
-            break;
-
-        case AK::hideChromeNow:
-            completeTutorial();
-            workspace->setChromeVisible (false);
-            break;
-
         case AK::none:
         default:
             break;
@@ -6169,10 +6179,12 @@ void Y2KmeterAudioProcessorEditor::skipTutorial()
         cb();
 }
 
-void Y2KmeterAudioProcessorEditor::showSteamReviewBanner()
+void Y2KmeterAudioProcessorEditor::showSteamReviewBanner (bool previewMode)
 {
     if (isPluginHost || editorBeingDestructed || workspace == nullptr)
         return;
+
+    steamReviewBannerPreviewMode_ = previewMode;
 
     if (steamReviewBanner_ == nullptr)
     {
@@ -6186,7 +6198,14 @@ void Y2KmeterAudioProcessorEditor::showSteamReviewBanner()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
+                    const bool isPreview = ed->steamReviewBannerPreviewMode_;
                     ed->hideSteamReviewBanner();
+                    if (isPreview)
+                    {
+                        if (ed->workspace != nullptr)
+                            ed->workspace->showStatusToast (y2k::tr ("Review banner preview closed (settings unchanged)"));
+                        return;
+                    }
                     if (auto cb = ed->onSteamReviewBannerAction)
                         cb (true);
                 }
@@ -6198,7 +6217,14 @@ void Y2KmeterAudioProcessorEditor::showSteamReviewBanner()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
+                    const bool isPreview = ed->steamReviewBannerPreviewMode_;
                     ed->hideSteamReviewBanner();
+                    if (isPreview)
+                    {
+                        if (ed->workspace != nullptr)
+                            ed->workspace->showStatusToast (y2k::tr ("Review banner preview closed (settings unchanged)"));
+                        return;
+                    }
                     if (auto cb = ed->onSteamReviewBannerAction)
                         cb (false);
                 }
@@ -6217,6 +6243,7 @@ void Y2KmeterAudioProcessorEditor::showSteamReviewBanner()
 
 void Y2KmeterAudioProcessorEditor::hideSteamReviewBanner()
 {
+    steamReviewBannerPreviewMode_ = false;
     if (steamReviewBanner_ != nullptr)
     {
         steamReviewBanner_->setVisible (false);
@@ -7325,26 +7352,6 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
                 return std::make_unique<WinampModule>();
             }
             return std::make_unique<WinampModule>();
-
-        case ModuleType::nowPlaying:
-        {
-            auto mod = std::make_unique<NowPlayingModule>();
-            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
-            mod->isAutoWakeEnabled = [safeEd]() -> bool
-            {
-                if (auto* ed = safeEd.getComponent())
-                    if (ed->isAutoWakeOnMusicEnabled)
-                        return ed->isAutoWakeOnMusicEnabled();
-                return false;
-            };
-            mod->onAutoWakeSettingChanged = [safeEd] (bool enabled)
-            {
-                if (auto* ed = safeEd.getComponent())
-                    if (ed->onAutoWakeOnMusicChanged)
-                        ed->onAutoWakeOnMusicChanged (enabled);
-            };
-            return mod;
-        }
 
         case ModuleType::trackCard:
         {
@@ -8964,6 +8971,9 @@ void Y2KmeterAudioProcessorEditor::setPinToDesktopActive (bool shouldPinToDeskto
     if (changed && onPinToDesktopChanged)
         onPinToDesktopChanged (pinToDesktopActive_);
 
+    if (changed && pinToDesktopActive_ && workspace != nullptr && ! mainWindowHiddenInTray_)
+        workspace->showStatusToast (y2k::tr ("Pinned behind desktop icons - right-click Tray icon to unpin"));
+
     if (! mainWindowHiddenInTray_)
     {
         enforceAlwaysFloatingAboveMain();
@@ -9026,7 +9036,7 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         }
     }
 
-    if (! editorBeingDestructed && ! mainWindowHiddenInTray_ && ! trayFullStandbyActive_ && ! autoWakeOverlayPaused_)
+    if (! editorBeingDestructed && ! mainWindowHiddenInTray_ && ! trayFullStandbyActive_)
     {
         auto& hub = processor.getAnalyserHub();
         if (mode == y2k::standalone::PowerThrottleMode::frozen)
@@ -9069,90 +9079,6 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
     }
 
     repaint (getTitleBarBounds());
-}
-
-void Y2KmeterAudioProcessorEditor::setAutoWakeOverlayPaused (bool paused)
-{
-    if (editorBeingDestructed || autoWakeOverlayPaused_ == paused)
-        return;
-
-    autoWakeOverlayPaused_ = paused;
-    auto& hub = processor.getAnalyserHub();
-
-    if (paused)
-    {
-        // 仅暂停渲染泵与回退定时器（保留 OpenGL 上下文不拆建，且保持音频 RMS 监测可瞬时唤醒）
-        hub.stopFrameDispatcher();
-        if (framePacingFallback != nullptr && framePacingFallback->isTimerRunning())
-            framePacingFallback->stopTimer();
-        activeFallbackTimerMs_ = 0;
-        y2k::diag::setChannelActive (y2k::diag::Channel::GlFrame, false);
-
-        autoWakeHiddenNowPlayingWindows_.clear();
-        for (auto& wnd : floatingWindows_)
-        {
-            if (wnd == nullptr)
-                continue;
-            if (const auto* hosted = wnd->getHostedModule();
-                hosted != nullptr && hosted->getModuleType() == ModuleType::nowPlaying)
-            {
-                wnd->setPowerFrozen (true);
-                if (wnd->isVisible())
-                {
-                    wnd->setVisible (false);
-                    autoWakeHiddenNowPlayingWindows_.emplace_back (wnd.get());
-                }
-            }
-        }
-    }
-    else
-    {
-        const bool isPowerFrozen = (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen);
-        for (auto& safeWnd : autoWakeHiddenNowPlayingWindows_)
-        {
-            if (auto* wnd = safeWnd.getComponent())
-            {
-               #if JUCE_WINDOWS
-                HWND fh = reinterpret_cast<HWND> (wnd->getWindowHandle());
-                LONG_PTR prevEx = 0;
-                const bool guardNoAct = (fh != nullptr && ::IsWindow (fh));
-                if (guardNoAct)
-                {
-                    prevEx = ::GetWindowLongPtrW (fh, GWL_EXSTYLE);
-                    ::SetWindowLongPtrW (fh, GWL_EXSTYLE, prevEx | (LONG_PTR) WS_EX_NOACTIVATE);
-                }
-                wnd->setVisible (true);
-                if (guardNoAct)
-                {
-                    ::ShowWindow (fh, SW_SHOWNOACTIVATE);
-                    ::SetWindowLongPtrW (fh, GWL_EXSTYLE, prevEx);
-                }
-               #elif JUCE_MAC
-                wnd->setVisible (true);
-                y2k::maclifecycle::orderWindowFrontNoActivate (wnd->getWindowHandle());
-               #else
-                wnd->setVisible (true);
-               #endif
-                wnd->setPowerFrozen (isPowerFrozen);
-            }
-        }
-        autoWakeHiddenNowPlayingWindows_.clear();
-
-        if (! mainWindowHiddenInTray_ && ! trayFullStandbyActive_ && ! isPowerFrozen)
-        {
-            const int effCap   = effectiveRequestedFpsLimit();
-            const int targetHz = (effCap <= 0) ? 120 : effCap;
-            activeDispatchHz   = targetHz;
-            hub.startFrameDispatcher (activeDispatchHz);
-            vblankLastWallMs = juce::Time::getMillisecondCounterHiRes();
-            vblankLastSec    = 0.0;
-            vblankPacer_.reset (false);
-            syncToyExpectedFps();
-            updateFramePacingFallbackTimer();
-            RequestGlFrame();
-            repaint();
-        }
-    }
 }
 
 double Y2KmeterAudioProcessorEditor::getLastUiInteractionTimeSec() const noexcept
@@ -11720,7 +11646,7 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 
 bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   markUiInteractionNow();
-  // Standalone 聚焦快捷切换：Ctrl+P 透明穿底；Ctrl+Shift+O / Esc 开关或退出 OBS 挂件模式
+  // Standalone 聚焦快捷切换：Ctrl+P 透明穿底
   if (! isPluginHost)
   {
       const auto mods = key.getModifiers();
@@ -11733,17 +11659,6 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
               onCtrlPShortcutPressed();
               return true;
           }
-      }
-      if ((mods.isCtrlDown() || mods.isCommandDown()) && mods.isShiftDown() && ! mods.isAltDown()
-          && (code == 'O' || code == 'o'))
-      {
-          toggleObsOverlayMode();
-          return true;
-      }
-      if (key == juce::KeyPress::escapeKey && isObsOverlayModeActive())
-      {
-          exitObsOverlayMode();
-          return true;
       }
   }
 
@@ -12133,6 +12048,16 @@ void Y2KmeterAudioProcessorEditor::syncWindowResizeLimits()
     // 保护：仅当当前窗口已有有效尺寸且小于常规底限时才向下兼容，避免把用户现有小窗强行撑大
     const int curEdW = getWidth();
     const int curEdH = getHeight();
+
+    if (windowSizeLocked_ && curEdW >= 64 && curEdH >= 32)
+    {
+        setResizeLimits (curEdW, curEdH, curEdW, curEdH);
+        if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+            if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top))
+                rw->setResizeLimits (rw->getWidth(), rw->getHeight(), rw->getWidth(), rw->getHeight());
+        return;
+    }
+
     const int edMinW = (curEdW >= 64) ? juce::jmin (baseMinW, curEdW) : baseMinW;
     const int edMinH = (curEdH >= 32) ? juce::jmin (baseMinH, curEdH) : baseMinH;
 
@@ -16704,7 +16629,11 @@ void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::Vertic
                   : (id == y2k::preset::VerticalFramePresetId::minimalVocal)
                         ? ModuleWorkspace::LayoutPreset::verticalMinimalVocal
                         : ModuleWorkspace::LayoutPreset::verticalCyberBeat;
+    const bool wasLocked = windowSizeLocked_;
+    windowSizeLocked_ = false;
     applyLayoutPreset ((int) lp);
+    windowSizeLocked_ = wasLocked;
+    syncWindowResizeLimits();
 
     if (applyRecommendedTheme && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
@@ -16712,9 +16641,19 @@ void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::Vertic
         obsGuideDialog_->refreshState();
 }
 
-bool Y2KmeterAudioProcessorEditor::isObsOverlayModeActive() const noexcept
+void Y2KmeterAudioProcessorEditor::setWindowSizeLocked (bool locked)
 {
-    return obsOverlaySession_ != nullptr && obsOverlaySession_->isActive();
+    if (isPluginHost || windowSizeLocked_ == locked)
+        return;
+
+    windowSizeLocked_ = locked;
+    syncWindowResizeLimits();
+    if (auto cb = onWindowSizeLockedChanged)
+        cb (windowSizeLocked_);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+    if (workspace != nullptr)
+        workspace->showStatusToast (y2k::tr (windowSizeLocked_ ? "Window size locked" : "Window size unlocked"));
 }
 
 bool Y2KmeterAudioProcessorEditor::isObsGuideDialogOpen() const noexcept
@@ -16722,151 +16661,10 @@ bool Y2KmeterAudioProcessorEditor::isObsGuideDialogOpen() const noexcept
     return obsGuideDialog_ != nullptr;
 }
 
-void Y2KmeterAudioProcessorEditor::setObsPreferredBackdrop (PinkXP::BackdropMode mode)
-{
-    if (obsPreferredConfig_ == nullptr)
-        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
-    obsPreferredConfig_->backdrop = y2k::obs::sanitizeObsBackdropMode (mode);
-    if (isObsOverlayModeActive())
-        PinkXP::applyBackdropMode (obsPreferredConfig_->backdrop);
-    if (auto cb = onObsPreferencesChanged)
-        cb (obsPreferredConfig_->backdrop, obsPreferredConfig_->resolution);
-    if (obsGuideDialog_ != nullptr)
-        obsGuideDialog_->refreshState();
-}
-
-void Y2KmeterAudioProcessorEditor::setObsPreferredResolution (y2k::obs::ObsResolutionPreset preset)
-{
-    if (obsPreferredConfig_ == nullptr)
-        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
-    obsPreferredConfig_->resolution = preset;
-    if (isObsOverlayModeActive())
-        enterObsOverlayMode (*obsPreferredConfig_);
-    if (auto cb = onObsPreferencesChanged)
-        cb (obsPreferredConfig_->backdrop, obsPreferredConfig_->resolution);
-    if (obsGuideDialog_ != nullptr)
-        obsGuideDialog_->refreshState();
-}
-
-void Y2KmeterAudioProcessorEditor::enterObsOverlayModeDefault()
-{
-    if (obsPreferredConfig_ == nullptr)
-        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
-    enterObsOverlayMode (*obsPreferredConfig_);
-}
-
-void Y2KmeterAudioProcessorEditor::enterObsOverlayMode (const y2k::obs::ObsOverlayConfig& cfg)
-{
-    if (isPluginHost || workspace == nullptr)
-        return;
-
-    if (obsOverlaySession_ == nullptr)
-        obsOverlaySession_ = std::make_unique<y2k::obs::ObsOverlaySession>();
-    if (obsPreferredConfig_ == nullptr)
-        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
-
-    auto* top = getTopLevelComponent();
-    if (top == nullptr) top = this;
-
-    y2k::obs::ObsOverlayStateSnapshot cur;
-    cur.valid         = true;
-    cur.windowBounds  = (top == this) ? getBounds() : top->getBounds();
-    cur.backdropMode  = PinkXP::getBackdropMode();
-    cur.chromeVisible = isChromeVisible();
-    cur.layoutLocked  = isLayoutLocked();
-    cur.alwaysOnTop   = isAlwaysOnTopActive();
-    cur.pinToDesktop  = isPinToDesktopActive();
-
-    obsOverlaySession_->beginOrUpdate (cur, cfg);
-    *obsPreferredConfig_ = obsOverlaySession_->getConfig();
-
-    PinkXP::applyBackdropMode (obsPreferredConfig_->backdrop);
-
-    if (obsPreferredConfig_->hideChrome && isChromeVisible())
-        setChromeVisible (false);
-
-    if (obsPreferredConfig_->resolution != y2k::obs::ObsResolutionPreset::keepCurrent)
-    {
-        const auto display  = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (top->getScreenBounds().getCentre());
-        const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
-                                                                       : juce::Rectangle<int> (1920, 1040));
-        const int chromeH = isChromeVisible() ? getChromeHeightPx() : 0;
-        const auto target = y2k::obs::computeObsTargetWindowBounds (
-            obsPreferredConfig_->resolution, userArea, cur.windowBounds, chromeH);
-
-        relaxWindowResizeLimits();
-        if (top == this)
-            setSize (target.getWidth(), target.getHeight());
-        else
-            top->setBounds (target);
-        resized();
-        syncWindowResizeLimits();
-    }
-
-    if (obsPreferredConfig_->lockDimensions)
-        applyLayoutLocked (true, false);
-
-    if (auto cb = onObsOverlayModeChanged)
-        cb (true);
-    if (obsGuideDialog_ != nullptr)
-        obsGuideDialog_->refreshState();
-    repaint();
-}
-
-void Y2KmeterAudioProcessorEditor::exitObsOverlayMode()
-{
-    if (obsOverlaySession_ == nullptr)
-        return;
-    const auto snap = obsOverlaySession_->endAndTakeSnapshot();
-    if (! snap.valid)
-        return;
-
-    applyLayoutLocked (snap.layoutLocked, false);
-    PinkXP::applyBackdropMode (snap.backdropMode);
-
-    if (workspace != nullptr && isChromeVisible() != snap.chromeVisible)
-        setChromeVisible (snap.chromeVisible);
-
-    if (! snap.windowBounds.isEmpty())
-    {
-        auto* top = getTopLevelComponent();
-        if (top == nullptr) top = this;
-        relaxWindowResizeLimits();
-        if (top == this)
-            setBounds (snap.windowBounds);
-        else
-            top->setBounds (snap.windowBounds);
-        resized();
-        syncWindowResizeLimits();
-    }
-
-    if (snap.pinToDesktop)
-        setPinToDesktopActive (true);
-    else
-        setAlwaysOnTopActive (snap.alwaysOnTop);
-
-    if (auto cb = onObsOverlayModeChanged)
-        cb (false);
-    if (obsGuideDialog_ != nullptr)
-        obsGuideDialog_->refreshState();
-    repaint();
-}
-
-void Y2KmeterAudioProcessorEditor::toggleObsOverlayMode()
-{
-    if (isObsOverlayModeActive())
-        exitObsOverlayMode();
-    else
-        enterObsOverlayModeDefault();
-}
-
 void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
 {
     if (isPluginHost)
         return;
-
-    if (obsPreferredConfig_ == nullptr)
-        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
 
     if (obsGuideDialog_ != nullptr)
     {
@@ -16883,59 +16681,29 @@ void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
         y2k::obs::ObsGuideState st;
         if (auto* ed = safeEd.getComponent())
         {
-            if (ed->queryObsIntegrationState)
-                st = ed->queryObsIntegrationState();
-            st.obsModeActive = ed->isObsOverlayModeActive();
-            if (ed->obsPreferredConfig_ != nullptr)
-            {
-                st.obsBackdrop   = ed->obsPreferredConfig_->backdrop;
-                st.obsResolution = ed->obsPreferredConfig_->resolution;
-            }
+            st.activeBackdrop   = PinkXP::getBackdropMode();
+            st.windowSizeLocked = ed->isWindowSizeLocked();
         }
         return st;
     };
-    cbs.onSelectObsBackdrop = [safeEd] (PinkXP::BackdropMode mode)
+    cbs.onSelectBackdrop = [safeEd] (PinkXP::BackdropMode mode)
     {
         if (auto* ed = safeEd.getComponent())
-            ed->setObsPreferredBackdrop (mode);
+        {
+            PinkXP::applyBackdropMode (mode);
+            if (ed->obsGuideDialog_ != nullptr)
+                ed->obsGuideDialog_->refreshState();
+        }
     };
-    cbs.onSelectObsResolution = [safeEd] (y2k::obs::ObsResolutionPreset res)
+    cbs.onToggleWindowSizeLock = [safeEd] (bool locked)
     {
         if (auto* ed = safeEd.getComponent())
-            ed->setObsPreferredResolution (res);
+            ed->setWindowSizeLocked (locked);
     };
     cbs.onApplyVerticalPreset = [safeEd] (y2k::preset::VerticalFramePresetId id)
     {
         if (auto* ed = safeEd.getComponent())
             ed->applyVerticalFramePreset (id, /*applyRecommendedTheme=*/true);
-    };
-    cbs.onToggleObsOverlayMode = [safeEd] (y2k::obs::ObsOverlayConfig cfg)
-    {
-        if (auto* ed = safeEd.getComponent())
-        {
-            if (ed->isObsOverlayModeActive())
-                ed->exitObsOverlayMode();
-            else
-                ed->enterObsOverlayMode (cfg);
-        }
-    };
-    cbs.onToggleLocalExport = [safeEd] (bool enabled)
-    {
-        if (auto* ed = safeEd.getComponent())
-            if (auto cb = ed->onObsLocalExportToggled)
-                cb (enabled);
-    };
-    cbs.onOpenExportFolder = [safeEd]()
-    {
-        if (auto* ed = safeEd.getComponent())
-            if (auto cb = ed->onObsOpenExportFolder)
-                cb();
-    };
-    cbs.onToggleWebSocket = [safeEd] (bool enabled)
-    {
-        if (auto* ed = safeEd.getComponent())
-            if (auto cb = ed->onObsWebSocketToggled)
-                cb (enabled);
     };
     cbs.onLanguageCycled = [safeEd]()
     {
@@ -16958,87 +16726,6 @@ void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
 void Y2KmeterAudioProcessorEditor::closeObsGuideDialog()
 {
     obsGuideDialog_.reset();
-}
-
-bool Y2KmeterAudioProcessorEditor::fillTrackCardInfoForObs (juce::String& outTitle,
-                                                            juce::String& outArtist,
-                                                            juce::String& outBar,
-                                                            double& outBpm,
-                                                            juce::String& outKey) const
-{
-    bool populated = false;
-
-    const auto ph = processor.getHostPlayheadSnapshot();
-    if (ph.valid)
-    {
-        if (ph.bpm > 0.0)
-            outBpm = ph.bpm;
-        outBar = TrackCardModule::formatBarBeatText (ph);
-        populated = true;
-    }
-
-    auto inspectPanel = [&] (ModulePanel* m) -> bool
-    {
-        if (auto* tc = dynamic_cast<TrackCardModule*> (m))
-        {
-            outTitle  = tc->getTrackTitle();
-            outArtist = tc->getProducerCredit();
-            const auto tcKey = tc->getLiveKeyTextForObs();
-            if (tcKey.isNotEmpty())
-                outKey = tcKey;
-            if (outBpm <= 0.0)
-            {
-                const double tcBpm = tc->getLiveBpmForObs();
-                if (tcBpm > 0.0)
-                    outBpm = tcBpm;
-            }
-            return true;
-        }
-        return false;
-    };
-
-    bool foundCard = false;
-    if (workspace != nullptr)
-    {
-        for (int i = 0; i < workspace->getNumModules(); ++i)
-            if (inspectPanel (workspace->getModule (i)))
-            {
-                foundCard = true;
-                break;
-            }
-    }
-    if (! foundCard)
-    {
-        for (const auto& wnd : floatingWindows_)
-        {
-            if (wnd != nullptr && inspectPanel (&wnd->getModulePanel()))
-            {
-                foundCard = true;
-                break;
-            }
-        }
-    }
-    if (foundCard)
-        populated = true;
-
-    // 兜底：无论画布上是否摆放 TrackCardModule，均同步实时 AnalyserHub 音乐调性与 BPM，杜绝 WebSocket "key" 恒空
-    const auto ma = processor.getAnalyserHub().getMusicAnalysisResult();
-    if (outKey.isEmpty())
-    {
-        const auto detectedKey = TrackCardModule::formatMusicKeyText (ma);
-        if (detectedKey.isNotEmpty())
-        {
-            outKey = detectedKey;
-            populated = true;
-        }
-    }
-    if (outBpm <= 0.0 && ma.bpmValid && ma.bpm > 0.0f)
-    {
-        outBpm = (double) ma.bpm;
-        populated = true;
-    }
-
-    return populated;
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

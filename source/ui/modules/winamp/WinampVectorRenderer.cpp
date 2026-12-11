@@ -2030,10 +2030,11 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
     uint64_t staticKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
     staticKey = hashMix64 (staticKey, (uint64_t) deckRect.getWidth() | ((uint64_t) deckRect.getHeight() << 16));
     staticKey = hashMix64 (staticKey, (uint64_t) state.playState
-                                    | ((uint64_t) (state.showEq ? 1u : 0u) << 4)
-                                    | ((uint64_t) (state.showPl ? 1u : 0u) << 5)
-                                    | ((uint64_t) (state.shuffle ? 1u : 0u) << 6)
-                                    | ((uint64_t) (state.repeat ? 1u : 0u) << 7));
+                                    | ((uint64_t) (state.showEq    ? 1u : 0u) << 4)
+                                    | ((uint64_t) (state.showPl    ? 1u : 0u) << 5)
+                                    | ((uint64_t) (state.shuffle   ? 1u : 0u) << 6)
+                                    | ((uint64_t) (state.repeat    ? 1u : 0u) << 7)
+                                    | ((uint64_t) (state.showCover ? 1u : 0u) << 8));
     staticKey = hashMix64 (staticKey, hashFloatBits (state.volume));
     staticKey = hashMix64 (staticKey, hashFloatBits (state.balance));
     staticKey = hashMix64 (staticKey, (uint64_t) (kbps & 0xFFFF) | ((uint64_t) (khz & 0xFF) << 16) | ((uint64_t) (numCh & 0xFF) << 24));
@@ -2072,7 +2073,7 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
 
             {
                 const auto ls = lrm.rect (20.0f,  0.0f, 74.0f, 14.0f);
-                const auto rs = lrm.rect (181.0f, 0.0f, 58.0f, 14.0f);
+                const auto rs = lrm.rect (181.0f, 0.0f, 33.0f, 14.0f);
                 const auto hd = lrm.rect (96.0f,  0.0f, 83.0f, 14.0f);
                 const int stripeY = lTbRect.getY() + juce::jmax (1, lTbRect.getHeight() / 6);
                 const int stripeH = juce::jmax (4, lTbRect.getHeight() - juce::jmax (1, lTbRect.getHeight() / 6) * 2);
@@ -2087,6 +2088,12 @@ void WinampVectorRenderer::paintMainDeck (juce::Graphics& g,
             drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 6.0f,   9.0f), 'O',
                                  state.pressedZone == HitZone::mainMenu,
                                  state.hoveredZone == HitZone::mainMenu, false, p, sc);
+            {
+                const auto artRc = clampVerticallyToTitleBar (lrm.rect (216.0f, 2.0f, 26.0f, 10.0f), lTbRect);
+                drawLedToggleButton (cg, artRc, "ART", state.showCover,
+                                     state.pressedZone == HitZone::mainArtToggle,
+                                     state.hoveredZone == HitZone::mainArtToggle, p, sc, 6.2f);
+            }
             drawTitleMiniButton (cg, makeTitleMiniBtnRect (lrm, lTbRect, 244.0f, 9.0f), '_',
                                  state.pressedZone == HitZone::mainMin,
                                  state.hoveredZone == HitZone::mainMin, false, p, sc);
@@ -2990,6 +2997,432 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
 }
 
 // ============================================================================
+// Cover / ART Magnetic 4th Deck (116x116 normal & 116x14 shade)
+//   - Zero-alloc 48x48 pixel Spinning Vinyl LUT + crisp 1:1 Pixel Cover
+//   - Works natively across all 6 built-in skins AND auto-tints for .wsz skins
+// ============================================================================
+namespace
+{
+    struct CoverVinylLutCell
+    {
+        uint8_t region      = 0; // 0=bg, 1=rim, 2=groove, 3=label, 4=spindle
+        uint8_t grooveShade = 0;
+        float   nx          = 0.0f;
+        float   ny          = 0.0f;
+    };
+
+    inline constexpr int kVinylGridN = 48;
+
+    const std::array<CoverVinylLutCell, kVinylGridN * kVinylGridN>& getCoverVinylLut() noexcept
+    {
+        static const auto lut = []()
+        {
+            std::array<CoverVinylLutCell, kVinylGridN * kVinylGridN> table {};
+            const float c = ((float) kVinylGridN - 1.0f) * 0.5f;
+            const float invR = 1.0f / (c - 1.0f);
+            for (int y = 0; y < kVinylGridN; ++y)
+            {
+                for (int x = 0; x < kVinylGridN; ++x)
+                {
+                    const float dx = ((float) x - c) * invR;
+                    const float dy = ((float) y - c) * invR;
+                    const float r  = std::sqrt (dx * dx + dy * dy);
+                    auto& cell = table[(size_t) (y * kVinylGridN + x)];
+                    cell.nx = dx;
+                    cell.ny = dy;
+                    if (r > 0.99f)
+                    {
+                        cell.region = 0;
+                    }
+                    else if (r > 0.91f)
+                    {
+                        cell.region = 1;
+                    }
+                    else if (r > 0.42f)
+                    {
+                        cell.region = 2;
+                        const int ring = (int) std::floor (r * 24.0f);
+                        const float sheen = (dx * dy < -0.02f) ? 1.0f : 0.0f;
+                        cell.grooveShade = (uint8_t) ((ring & 1) ? (sheen > 0.5f ? 3 : 1)
+                                                                 : (sheen > 0.5f ? 2 : 0));
+                    }
+                    else if (r > 0.11f)
+                    {
+                        cell.region = 3;
+                    }
+                    else
+                    {
+                        cell.region = 4;
+                    }
+                }
+            }
+            return table;
+        }();
+        return lut;
+    }
+
+    DeckPalette makeCoverDeckPalette (const RenderState& state) noexcept
+    {
+        auto p = makeDeckPalette (state.activeFocus);
+        if (! state.coverUseWszTint)
+            return p;
+
+        // Auto-tint Cover deck from active .wsz pledit.txt palette with crisp pixelBevel frame
+        const auto& pc = state.coverWszColors;
+        p.style    = PinkXP::FrameStyle::pixelBevel;
+        p.lcdBg    = pc.normalBg.withAlpha (1.0f);
+        p.body     = pc.normalBg.interpolatedWith (pc.selectedBg, 0.24f).brighter (0.14f);
+        p.isDark   = (p.body.getPerceivedBrightness() < 0.48f);
+        p.bodyDark = p.body.darker (0.28f);
+        p.accent   = pc.selectedBg.getPerceivedBrightness() > 0.25f ? pc.selectedBg : pc.normal;
+        p.titleBg  = pc.selectedBg.withAlpha (1.0f);
+        p.titleInk = PinkXP::readableInkOn (p.titleBg);
+        p.bodyInk  = PinkXP::readableInkOn (p.body);
+        p.btnBg    = p.body.brighter (0.16f);
+        p.btnHover = p.btnBg.interpolatedWith (p.accent, 0.25f);
+        p.btnDown  = p.body.darker (0.20f);
+        p.btnInk   = PinkXP::readableInkOn (p.btnBg);
+        p.bevelHi  = p.body.brighter (0.45f);
+        p.bevelLo  = p.body.darker (0.65f);
+        p.bevelShdw = p.body.darker (0.45f);
+        p.lcdPrimary = liftOnDarkLcd (pc.normal, p.lcdBg);
+        p.lcdText    = liftOnDarkLcd (pc.current, p.lcdBg);
+        p.lcdHot     = liftOnDarkLcd (p.accent, p.lcdBg);
+        p.lcdGrid    = p.lcdBg.brighter (0.14f);
+        return p;
+    }
+
+    void drawCoverFallbackEmblem (juce::Graphics& g,
+                                  juce::Rectangle<int> area,
+                                  const DeckPalette& p,
+                                  float sc)
+    {
+        if (area.isEmpty())
+            return;
+
+        g.setColour (p.lcdBg);
+        g.fillRect (area);
+
+        // Subtle pixel dot matrix background
+        const int step = juce::jmax (4, (int) std::round (4.0f * sc));
+        g.setColour (p.lcdGrid.withAlpha (0.85f));
+        for (int y = area.getY() + 2; y < area.getBottom() - 2; y += step)
+            for (int x = area.getX() + 2; x < area.getRight() - 2; x += step)
+                g.fillRect (x, y, 1, 1);
+
+        // Retro pixel cassette / disc icon centered inside well
+        const int s = juce::jmin (area.getWidth(), area.getHeight());
+        const int cw = juce::jmax (16, (s * 7) / 10);
+        const int ch = juce::jmax (12, (s * 5) / 10);
+        const juce::Rectangle<int> cass (area.getCentreX() - cw / 2, area.getCentreY() - ch / 2, cw, ch);
+
+        g.setColour (p.bodyDark);
+        g.fillRect (cass);
+        g.setColour (p.lcdPrimary);
+        g.drawRect (cass, juce::jmax (1, (int) std::round (sc)));
+
+        // Label stripe & twin pixel reels
+        const int labelH = juce::jmax (4, ch / 3);
+        g.setColour (p.accent.withAlpha (0.85f));
+        g.fillRect (cass.getX() + 3, cass.getY() + 3, juce::jmax (4, cw - 6), labelH);
+
+        const int reelSz = juce::jmax (4, ch / 4);
+        const int reelY  = cass.getY() + labelH + juce::jmax (4, (ch - labelH - reelSz) / 2);
+        const int r1x    = cass.getX() + cw / 4 - reelSz / 2;
+        const int r2x    = cass.getRight() - cw / 4 - reelSz / 2;
+        g.setColour (p.lcdBg);
+        g.fillRect (r1x, reelY, reelSz, reelSz);
+        g.fillRect (r2x, reelY, reelSz, reelSz);
+        g.setColour (p.lcdText);
+        g.drawRect (r1x, reelY, reelSz, reelSz, 1);
+        g.drawRect (r2x, reelY, reelSz, reelSz, 1);
+    }
+
+    void drawCoverPixelVinyl (juce::Graphics& g,
+                              juce::Rectangle<int> area,
+                              const RenderState& state,
+                              const DeckPalette& p,
+                              float sc)
+    {
+        if (area.isEmpty())
+            return;
+
+        g.setColour (p.lcdBg);
+        g.fillRect (area);
+
+        // Reusable thread-local 48x48 SoftwareImageType buffer (zero per-frame heap allocation)
+        thread_local juce::Image vinylBuf;
+        if (! vinylBuf.isValid() || vinylBuf.getWidth() != kVinylGridN || vinylBuf.getHeight() != kVinylGridN)
+            vinylBuf = juce::Image (juce::Image::ARGB, kVinylGridN, kVinylGridN, true, juce::SoftwareImageType());
+
+        const auto& lut = getCoverVinylLut();
+        const float ca = std::cos (-state.coverVinylAngleRad);
+        const float sa = std::sin (-state.coverVinylAngleRad);
+
+        const bool hasArt = state.coverArtwork.isValid()
+                         && state.coverArtwork.getWidth() > 0
+                         && state.coverArtwork.getHeight() > 0;
+        const int artW = hasArt ? state.coverArtwork.getWidth()  : 0;
+        const int artH = hasArt ? state.coverArtwork.getHeight() : 0;
+        const int artSq = juce::jmin (artW, artH);
+        const int artOx = (artW - artSq) / 2;
+        const int artOy = (artH - artSq) / 2;
+
+        const juce::Colour bgCol    = p.lcdBg;
+        const juce::Colour rimCol   = p.bevelHi.interpolatedWith (p.lcdPrimary, 0.25f);
+        const juce::Colour gCols[4] = {
+            juce::Colour (0xFF101118),
+            juce::Colour (0xFF1A1C26),
+            juce::Colour (0xFF282B3A),
+            juce::Colour (0xFF3A3E52)
+        };
+        const juce::Colour defLabel = p.accent;
+        const juce::Colour spindle  = p.lcdText;
+
+        {
+            juce::Image::BitmapData dst (vinylBuf, juce::Image::BitmapData::writeOnly);
+            if (hasArt)
+            {
+                juce::Image::BitmapData src (state.coverArtwork, juce::Image::BitmapData::readOnly);
+                for (int y = 0; y < kVinylGridN; ++y)
+                {
+                    for (int x = 0; x < kVinylGridN; ++x)
+                    {
+                        const auto& cell = lut[(size_t) (y * kVinylGridN + x)];
+                        juce::Colour outCol = bgCol;
+                        if (cell.region == 1)
+                            outCol = rimCol;
+                        else if (cell.region == 2)
+                            outCol = gCols[cell.grooveShade & 3u];
+                        else if (cell.region == 3)
+                        {
+                            // Rotate center album art label by coverVinylAngleRad
+                            const float rx = cell.nx * ca - cell.ny * sa;
+                            const float ry = cell.nx * sa + cell.ny * ca;
+                            const float u = juce::jlimit (0.0f, 0.999f, rx * (1.0f / 0.84f) + 0.5f);
+                            const float v = juce::jlimit (0.0f, 0.999f, ry * (1.0f / 0.84f) + 0.5f);
+                            const int sx = artOx + juce::jlimit (0, juce::jmax (0, artSq - 1), (int) (u * (float) artSq));
+                            const int sy = artOy + juce::jlimit (0, juce::jmax (0, artSq - 1), (int) (v * (float) artSq));
+                            outCol = src.getPixelColour (sx, sy).withAlpha (1.0f);
+                        }
+                        else if (cell.region == 4)
+                            outCol = spindle;
+
+                        dst.setPixelColour (x, y, outCol);
+                    }
+                }
+            }
+            else
+            {
+                for (int y = 0; y < kVinylGridN; ++y)
+                {
+                    for (int x = 0; x < kVinylGridN; ++x)
+                    {
+                        const auto& cell = lut[(size_t) (y * kVinylGridN + x)];
+                        juce::Colour outCol = bgCol;
+                        if (cell.region == 1)
+                            outCol = rimCol;
+                        else if (cell.region == 2)
+                            outCol = gCols[cell.grooveShade & 3u];
+                        else if (cell.region == 3)
+                        {
+                            const float rx = cell.nx * ca - cell.ny * sa;
+                            const float ry = cell.nx * sa + cell.ny * ca;
+                            outCol = (rx > 0.0f && ry > 0.0f) ? p.lcdPrimary : defLabel;
+                        }
+                        else if (cell.region == 4)
+                            outCol = spindle;
+
+                        dst.setPixelColour (x, y, outCol);
+                    }
+                }
+            }
+        }
+
+        const int pad = juce::jmax (1, (int) std::round (2.0f * sc));
+        const int sz  = juce::jmax (8, juce::jmin (area.getWidth(), area.getHeight()) - pad * 2);
+        const juce::Rectangle<int> discRect (area.getCentreX() - sz / 2, area.getCentreY() - sz / 2, sz, sz);
+
+        juce::Graphics::ScopedSaveState ss (g);
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.drawImage (vinylBuf,
+                     discRect.getX(), discRect.getY(), discRect.getWidth(), discRect.getHeight(),
+                     0, 0, kVinylGridN, kVinylGridN);
+
+        // Minimal crisp pixel tonearm in top-right corner
+        const float px1 = (float) area.getRight() - 4.0f * sc;
+        const float py1 = (float) area.getY()     + 4.0f * sc;
+        const float px2 = state.coverPlaying
+                              ? ((float) discRect.getRight() - (float) sz * 0.22f)
+                              : ((float) area.getRight() - 4.5f * sc);
+        const float py2 = state.coverPlaying
+                              ? ((float) discRect.getCentreY() + (float) sz * 0.14f)
+                              : ((float) discRect.getCentreY() + (float) sz * 0.08f);
+        g.setColour (p.bevelHi);
+        g.drawLine (px1, py1, px2, py2, juce::jmax (1.5f, 1.4f * sc));
+        const int headSz = juce::jmax (3, (int) std::round (3.0f * sc));
+        g.setColour (p.accent);
+        g.fillRect ((int) std::lround (px1) - headSz / 2, (int) std::lround (py1) - headSz / 2, headSz, headSz);
+        g.setColour (p.lcdText);
+        g.fillRect ((int) std::lround (px2) - 1, (int) std::lround (py2) - 1, juce::jmax (2, headSz - 1), juce::jmax (2, headSz - 1));
+    }
+} // namespace
+
+void WinampVectorRenderer::paintCoverDeck (juce::Graphics& g,
+                                           const RenderState& state,
+                                           float ox, float oy,
+                                           bool shaded)
+{
+    const float sc = juce::jmax (0.25f, state.scale);
+    const RectMapper rm { ox, oy, sc };
+    const auto p = makeCoverDeckPalette (state);
+    const int bw = juce::jlimit (1, 2, (int) std::lround (sc));
+
+    if (shaded)
+    {
+        const auto barRect = rm.rect (0.0f, 0.0f, (float) kCoverWidth, (float) kShadeHeight);
+        const auto tbRect  = barRect.reduced (kOuterFramePx);
+        drawDeckChassis (g, barRect, p, sc, barRect.getHeight());
+        drawDeckTitleBar (g, tbRect, p, sc, false);
+
+        const juce::String heading = state.coverSourceBadge.isNotEmpty()
+                                         ? state.coverSourceBadge.substring (0, 6)
+                                         : juce::String ("ART");
+        const auto hd = rm.rect (4.0f, 0.0f, 58.0f, 14.0f);
+        drawTitleHeadingText (g, heading,
+                              { hd.getX(), tbRect.getY() + 1, hd.getWidth(), juce::jmax (6, tbRect.getHeight() - 2) },
+                              p, 7.2f, sc, juce::Justification::centredLeft);
+
+        const auto modeRc = clampVerticallyToTitleBar (rm.rect (66.0f, 2.0f, 26.0f, 10.0f), tbRect);
+        const char* modeLbl = (state.coverArtMode == CoverArtMode::spinningVinyl) ? "LP" : "PX";
+        drawLedToggleButton (g, modeRc, modeLbl, state.coverArtMode == CoverArtMode::spinningVinyl,
+                             state.pressedZone == HitZone::coverModeToggle,
+                             state.hoveredZone == HitZone::coverModeToggle, p, sc, 6.0f);
+
+        drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 95.0f,  9.0f), '=',
+                             state.pressedZone == HitZone::coverShade,
+                             state.hoveredZone == HitZone::coverShade, true, p, sc);
+        drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 105.0f, 9.0f), 'X',
+                             state.pressedZone == HitZone::coverClose,
+                             state.hoveredZone == HitZone::coverClose, false, p, sc);
+        return;
+    }
+
+    const auto deckRect = rm.rect (0.0f, 0.0f, (float) kCoverWidth, (float) kCoverHeight);
+    const auto tbSpan   = rm.rect (0.0f, 0.0f, (float) kCoverWidth, 14.0f);
+    const auto tbRect   = makeInsetTitleBarRect (deckRect, tbSpan.getBottom());
+
+    // 1) Outer 2px hard chassis
+    drawDeckChassis (g, deckRect, p, sc, tbRect.getBottom() - deckRect.getY());
+
+    // 2) Titlebar: "ART" + PX/LP mode toggle + shade (=) + close (X)
+    {
+        const auto rs = rm.rect (34.0f, 0.0f, 30.0f, 14.0f);
+        const int stripeY = tbRect.getY() + juce::jmax (1, tbRect.getHeight() / 6);
+        const int stripeH = juce::jmax (4, tbRect.getHeight() - juce::jmax (1, tbRect.getHeight() / 6) * 2);
+        drawDeckTitleBar (g, tbRect, p, sc, true, {}, { rs.getX(), stripeY, rs.getWidth(), stripeH });
+
+        const auto hd = rm.rect (5.0f, 0.0f, 28.0f, 14.0f);
+        drawTitleHeadingText (g, "ART",
+                              { hd.getX(), tbRect.getY() + 1, hd.getWidth(), juce::jmax (6, tbRect.getHeight() - 2) },
+                              p, 7.6f, sc, juce::Justification::centredLeft);
+    }
+
+    {
+        const auto modeRc = clampVerticallyToTitleBar (rm.rect (66.0f, 2.0f, 26.0f, 10.0f), tbRect);
+        const char* modeLbl = (state.coverArtMode == CoverArtMode::spinningVinyl) ? "LP" : "PX";
+        drawLedToggleButton (g, modeRc, modeLbl, state.coverArtMode == CoverArtMode::spinningVinyl,
+                             state.pressedZone == HitZone::coverModeToggle,
+                             state.hoveredZone == HitZone::coverModeToggle, p, sc, 6.0f);
+    }
+
+    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 95.0f,  9.0f), '=',
+                         state.pressedZone == HitZone::coverShade,
+                         state.hoveredZone == HitZone::coverShade, false, p, sc);
+    drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 105.0f, 9.0f), 'X',
+                         state.pressedZone == HitZone::coverClose,
+                         state.hoveredZone == HitZone::coverClose, false, p, sc);
+
+    // 3) Square 1:1 Cover Well (20, 17, 76x76)
+    {
+        const auto wellRc = rm.rect (20.0f, 17.0f, 76.0f, 76.0f);
+        drawDeckWell (g, wellRc, p.lcdBg, p, sc, true, bw);
+        const auto inner = wellRc.reduced (juce::jmax (1, bw));
+
+        if (! inner.isEmpty())
+        {
+            if (state.coverArtMode == CoverArtMode::spinningVinyl)
+            {
+                drawCoverPixelVinyl (g, inner, state, p, sc);
+            }
+            else if (state.coverArtwork.isValid()
+                     && state.coverArtwork.getWidth() > 0
+                     && state.coverArtwork.getHeight() > 0)
+            {
+                const int aw = state.coverArtwork.getWidth();
+                const int ah = state.coverArtwork.getHeight();
+                const int sq = juce::jmin (aw, ah);
+                const int sx = (aw - sq) / 2;
+                const int sy = (ah - sq) / 2;
+                juce::Graphics::ScopedSaveState ss (g);
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                g.drawImage (state.coverArtwork,
+                             inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
+                             sx, sy, sq, sq);
+            }
+            else
+            {
+                drawCoverFallbackEmblem (g, inner, p, sc);
+            }
+
+            if (state.hoveredZone == HitZone::coverArtArea)
+            {
+                g.setColour (p.accent.withAlpha (0.85f));
+                g.drawRect (inner, juce::jmax (1, bw));
+            }
+        }
+    }
+
+    // 4) Bottom LCD Caption Strip (6, 96, 104x16): [SOURCE] badge + track/artist caption
+    {
+        const auto capWell = rm.rect (6.0f, 96.0f, 104.0f, 16.0f);
+        drawDeckWell (g, capWell, p.lcdBg, p, sc, true, 1);
+        auto inner = capWell.reduced (juce::jmax (2, bw), 1);
+
+        if (! inner.isEmpty())
+        {
+            if (state.coverSourceBadge.isNotEmpty())
+            {
+                const auto badgeFont = makeCompactFont (6.0f, sc, true);
+                const auto badgeText = state.coverSourceBadge.toUpperCase();
+                const int badgeW = juce::jlimit (
+                    juce::jmax (22, (int) std::round (24.0f * sc)),
+                    juce::jmax (26, inner.getWidth() / 2),
+                    (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, badgeText))
+                        + juce::jmax (4, (int) std::round (4.0f * sc)));
+                const auto badgeRc = inner.removeFromLeft (badgeW).reduced (0, 1);
+                g.setColour (p.accent);
+                g.fillRect (badgeRc);
+                g.setColour (PinkXP::readableInkOn (p.accent));
+                g.setFont (badgeFont);
+                g.drawText (badgeText, badgeRc, juce::Justification::centred, false);
+                inner.removeFromLeft (juce::jmax (2, (int) std::round (2.5f * sc)));
+            }
+
+            juce::String caption = state.coverTitle;
+            if (caption.isEmpty())
+                caption = state.coverArtist;
+            if (caption.isEmpty())
+                caption = y2k::tr ("No Track");
+
+            g.setColour (p.lcdText);
+            g.setFont (makeLocalizedBodyFont (7.6f, sc, true));
+            g.drawText (caption, inner, juce::Justification::centredLeft, true);
+        }
+    }
+}
+
+// ============================================================================
 // Shared Logical Hit-Test & Geometry Helpers (1:1 with painted coordinates)
 // ============================================================================
 HitZone WinampVectorRenderer::hitTestMainLocal (juce::Point<float> pt, bool shaded) noexcept
@@ -3027,10 +3460,11 @@ HitZone WinampVectorRenderer::hitTestMainLocal (juce::Point<float> pt, bool shad
     // Normal Main (275x116)
     if (y < 14.0f)
     {
-        if (inRect (6.0f,   2.0f, 9.0f, 11.0f)) return HitZone::mainMenu;
-        if (inRect (244.0f, 2.0f, 9.0f, 11.0f)) return HitZone::mainMin;
-        if (inRect (254.0f, 2.0f, 9.0f, 11.0f)) return HitZone::mainShade;
-        if (inRect (264.0f, 2.0f, 9.0f, 11.0f)) return HitZone::mainClose;
+        if (inRect (6.0f,   2.0f,  9.0f, 11.0f)) return HitZone::mainMenu;
+        if (inRect (216.0f, 2.0f, 26.0f, 11.0f)) return HitZone::mainArtToggle;
+        if (inRect (244.0f, 2.0f,  9.0f, 11.0f)) return HitZone::mainMin;
+        if (inRect (254.0f, 2.0f,  9.0f, 11.0f)) return HitZone::mainShade;
+        if (inRect (264.0f, 2.0f,  9.0f, 11.0f)) return HitZone::mainClose;
         return HitZone::mainTitleBar;
     }
 
@@ -3176,6 +3610,28 @@ HitZone WinampVectorRenderer::hitTestPlaylistLocal (juce::Point<float> pt,
         return HitZone::mainTime;
     if (x >= rx + 224.0f && x < rx + 258.0f)
         return HitZone::plListMenu;
+
+    return HitZone::none;
+}
+
+HitZone WinampVectorRenderer::hitTestCoverLocal (juce::Point<float> pt, bool shaded) noexcept
+{
+    const float x = pt.x;
+    const float y = pt.y;
+    const float h = shaded ? (float) kShadeHeight : (float) kCoverHeight;
+    if (x < 0.0f || x >= (float) kCoverWidth || y < 0.0f || y >= h)
+        return HitZone::none;
+
+    if (y < 14.0f)
+    {
+        if (x >= 66.0f  && x < 92.0f  && y >= 2.0f && y < 13.0f) return HitZone::coverModeToggle;
+        if (x >= 95.0f  && x < 104.0f && y >= 2.0f && y < 13.0f) return HitZone::coverShade;
+        if (x >= 105.0f && x < 114.0f && y >= 2.0f && y < 13.0f) return HitZone::coverClose;
+        return HitZone::coverTitleBar;
+    }
+
+    if (x >= 20.0f && x < 96.0f && y >= 17.0f && y < 93.0f)
+        return HitZone::coverArtArea;
 
     return HitZone::none;
 }

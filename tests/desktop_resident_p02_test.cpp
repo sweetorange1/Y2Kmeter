@@ -27,6 +27,8 @@
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/AutostartHelper.h"
 #include "source/standalone/PowerThrottleController.h"
+#include "source/standalone/TaskbarBackdropIntegration.h"
+#include "source/standalone/Y2KTrayController.h"
 #include "source/network/TelemetryClient.h"
 
 #include <cmath>
@@ -230,6 +232,17 @@ void testPowerThrottleStateMachine()
     d = ctrl.evaluate (in);
     check (d.mode == PowerThrottleMode::normal && d.changed && ! d.glRenderPaused && ! d.analysisPaused,
            "T1.14 Disabling autoPowerSave forces immediate normal recovery");
+
+    // captureProtected（窗口尺寸锁定 / 绿幕 OBS 采集保护）：即使全屏遮挡或静音也永不冻结或降帧
+    in.autoPowerSaveEnabled = true;
+    in.captureProtected     = true;
+    in.fullscreenOccluded   = true;
+    in.screenLockedOrAsleep = false;
+    in.latestAudioRmsDb     = -90.0f;
+    in.nowSeconds           = 70.0;
+    d = ctrl.evaluate (in);
+    check (d.mode == PowerThrottleMode::normal && ! d.glRenderPaused && ! d.analysisPaused,
+           "T1.15 captureProtected blocks fullscreen freeze & silenceEco for OBS capture");
 }
 
 void testFullscreenOccluderWhitelist()
@@ -402,6 +415,57 @@ void testWindowLayerMutualExclusionAndEditorWiring()
     check (computeBottomPinZOrderPolicy (true, true, false) == BottomPinZOrderPolicy::passthrough
            && computeBottomPinZOrderPolicy (true, false, true) == BottomPinZOrderPolicy::passthrough,
            "T3.15 DesktopBottomPin passthrough on self-Z-order and SWP_NOZORDER (zero AlwaysAboveMainGuard fight)");
+
+    // Refinement Group 2: True Wallpaper-Layer Host Resolver (Win10 WorkerW + Win11 24H2+ RaisedDesktop + safe fallback)
+    {
+        WallpaperShellProbe pWin10;
+        pWin10.progmanHwnd                 = 0x100u;
+        pWin10.defViewHwnd                 = 0x200u;
+        pWin10.defViewParentHwnd           = 0x250u;
+        pWin10.siblingWorkerWBehindDefView = 0x300u;
+        const auto win10 = resolveWallpaperHostTarget (pWin10);
+        check (win10.strategy == WallpaperHostStrategy::win10SiblingWorkerW && win10.parentHwnd == 0x300u,
+               "T3.18 Win10 wallpaper host resolves sibling WorkerW behind SHELLDLL_DefView");
+
+        WallpaperShellProbe pWin11;
+        pWin11.progmanHwnd              = 0x100u;
+        pWin11.defViewHwnd              = 0x200u;
+        pWin11.defViewParentHwnd        = 0x100u;
+        pWin11.childWorkerWUnderProgman = 0x400u;
+        pWin11.isWin11RaisedDesktop     = true;
+        const auto win11 = resolveWallpaperHostTarget (pWin11);
+        check (win11.strategy == WallpaperHostStrategy::win11RaisedDesktop
+               && win11.parentHwnd == 0x100u && win11.insertAfterHwnd == 0x200u,
+               "T3.19 Win11 24H2+ RaisedDesktop resolves Progman parent behind SHELLDLL_DefView");
+
+        WallpaperShellProbe pEmpty;
+        pEmpty.progmanHwnd = 0x100u;
+        const auto fallback = resolveWallpaperHostTarget (pEmpty);
+        check (fallback.strategy == WallpaperHostStrategy::fallbackAboveDesktopShell,
+               "T3.20 Missing SHELLDLL_DefView cleanly falls back to aboveDesktopShell");
+    }
+
+    // Refinement Group 1: Taskbar Backdrop CLI parser + Hermetic Jump List guard + Tray Review Test visibility
+    {
+        using namespace y2k::standalone;
+        check (parseBackdropCliArg ("--backdrop=normal") == PinkXP::BackdropMode::normal
+               && parseBackdropCliArg ("--backdrop=green") == PinkXP::BackdropMode::greenScreen
+               && parseBackdropCliArg ("--backdrop=transparent") == PinkXP::BackdropMode::transparent
+               && parseBackdropCliArg ("--backdrop=clickthrough") == PinkXP::BackdropMode::transparentClickThrough
+               && ! parseBackdropCliArg ("--autostart").has_value(),
+               "T3.21 parseBackdropCliArg parses all 4 backdrop modes cleanly");
+        check (hasTestReviewBannerCliArg ("--test-review-banner")
+               && ! hasTestReviewBannerCliArg ("--backdrop=normal"),
+               "T3.22 hasTestReviewBannerCliArg detects --test-review-banner flag");
+        check (! registerWindowsTaskbarJumpList (juce::File::getSpecialLocation (juce::File::currentExecutableFile),
+                                                 /*allowOsShellMutation=*/false),
+               "T3.23 registerWindowsTaskbarJumpList strictly respects allowOsShellMutation=false (hermetic)");
+        check (! y2k::Y2KTrayController::shouldShowReviewBannerTestItem (true, false, false)
+               && y2k::Y2KTrayController::shouldShowReviewBannerTestItem (true, true, false)
+               && y2k::Y2KTrayController::shouldShowReviewBannerTestItem (true, false, true)
+               && ! y2k::Y2KTrayController::shouldShowReviewBannerTestItem (false, true, true),
+               "T3.24 Tray review banner test trigger shows only on Shift-click or Debug/Diag with callback");
+    }
 
     // Round 2 Challenge 3: 验证干净桌面网格布局无模块重叠且音频暖机后呈现实时 LUFS
     applyCleanResidentGridLayout (*ed, 1120, 680);
@@ -680,6 +744,11 @@ void testInstallerUninstallCleanup()
            && text.contains ("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
            && text.contains ("'Y2Kmeter'"),
            "T8.1 Y2Kmeter_installer.iss cleans HKCU Run Y2Kmeter entry on uninstall");
+    check (text.contains ("Name: \"autostart\"")
+           && text.contains ("Tasks: autostart")
+           && text.contains ("--autostart")
+           && text.contains ("uninsdeletevalue"),
+           "T8.2 Y2Kmeter_installer.iss provides optional autostart task writing HKCU Run --autostart with uninsdeletevalue");
 }
 
 // ==========================================================
