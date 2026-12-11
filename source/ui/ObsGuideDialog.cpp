@@ -193,16 +193,16 @@ void ObsGuideContent::rebuildLayout()
         inner.removeFromTop (PinkXP::ui (26)); // header
 
         const int rowH = PinkXP::ui (24);
-        const int lblW = PinkXP::ui (78);
+        const int lblW = PinkXP::ui (72);
         const int bgap = PinkXP::ui (6);
 
-        // Row 1: Backdrop + Resolution
+        // Row 1: Backdrop + Size separator label + Resolution chips
         auto r1 = inner.removeFromTop (rowH);
         inner.removeFromTop (PinkXP::ui (6));
         r1.removeFromLeft (lblW);
 
-        const int transW = PinkXP::ui (126);
-        const int greenW = PinkXP::ui (136);
+        const int transW = PinkXP::ui (112);
+        const int greenW = PinkXP::ui (126);
         buttons_.push_back ({
             "backdrop_transparent", y2k::tr ("True Transparent"),
             r1.removeFromLeft (transW),
@@ -214,10 +214,12 @@ void ObsGuideContent::rebuildLayout()
             r1.removeFromLeft (greenW),
             state_.obsBackdrop == PinkXP::BackdropMode::greenScreen, false
         });
-        r1.removeFromLeft (PinkXP::ui (14));
+        r1.removeFromLeft (PinkXP::ui (10));
+        sizeLblRc_ = r1.removeFromLeft (PinkXP::ui (32));
+        r1.removeFromLeft (PinkXP::ui (4));
 
         // 3 resolution chips right side of Row 1
-        const int resW = juce::jmax (PinkXP::ui (76), (r1.getWidth() - bgap * 2) / 3);
+        const int resW = juce::jmax (PinkXP::ui (68), (r1.getWidth() - bgap * 2) / 3);
         buttons_.push_back ({
             "res_bar", "1920x300",
             r1.removeFromLeft (resW),
@@ -360,12 +362,14 @@ void ObsGuideContent::paint (juce::Graphics& g)
         inner.removeFromTop (PinkXP::ui (26));
         const auto lblFont  = PinkXP::getNoteFont (9.0f, juce::Font::bold);
         const auto hintFont = PinkXP::getNoteFont (8.5f, juce::Font::plain);
-        const int  lblW     = PinkXP::ui (74);
+        const int  lblW     = PinkXP::ui (72);
 
         auto r1 = inner.removeFromTop (PinkXP::ui (24));
         g.setFont (lblFont);
         g.setColour (PinkXP::ink);
         g.drawText (y2k::tr ("Backdrop"), r1.withWidth (lblW), juce::Justification::centredLeft, true);
+        if (! sizeLblRc_.isEmpty())
+            g.drawText (y2k::tr ("Size"), sizeLblRc_, juce::Justification::centredRight, true);
 
         inner.removeFromTop (PinkXP::ui (6));
         auto r2 = inner.removeFromTop (PinkXP::ui (24));
@@ -476,17 +480,41 @@ void ObsGuideContent::paint (juce::Graphics& g)
         g.drawText (y2k::tr ("Read-Only Local WebSocket (127.0.0.1)"),
                     r2, juce::Justification::centredLeft, true);
 
-        // WebSocket live status badge
-        const bool wsLive = state_.webSocketEnabled && state_.webSocketRunning;
-        g.setColour (wsLive ? juce::Colour (0xff102618) : PinkXP::face);
+        // WebSocket live status badge (normal / fallback port / bind error / OFF)
+        const bool wsLive     = state_.webSocketEnabled && state_.webSocketRunning;
+        const bool wsFallback = wsLive && state_.webSocketPortFallback;
+        const bool wsErr      = (! wsLive) && state_.webSocketError.isNotEmpty();
+
+        const juce::Colour badgeBg = wsErr      ? juce::Colour (0xff2b1014)
+                                   : wsFallback ? juce::Colour (0xff28200c)
+                                   : wsLive     ? juce::Colour (0xff102618)
+                                                : PinkXP::face;
+        const juce::Colour badgeFg = wsErr      ? PinkXP::danger
+                                   : wsFallback ? PinkXP::warn
+                                   : wsLive     ? PinkXP::ok
+                                                : PinkXP::ink.withAlpha (0.72f);
+        const juce::Colour badgeBd = wsErr      ? PinkXP::danger
+                                   : wsFallback ? PinkXP::warn
+                                   : wsLive     ? PinkXP::ok
+                                                : PinkXP::shdw;
+
+        g.setColour (badgeBg);
         g.fillRect (wsStatusBadgeRc_);
-        g.setColour (wsLive ? PinkXP::ok : PinkXP::shdw);
+        g.setColour (badgeBd);
         g.drawRect (wsStatusBadgeRc_, 1);
-        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
-        g.setColour (wsLive ? PinkXP::ok : PinkXP::ink.withAlpha (0.72f));
-        const juce::String wsTxt = wsLive
-                                       ? (state_.webSocketUrl + " (" + juce::String (state_.webSocketClients) + ")")
-                                       : (state_.webSocketUrl + " [" + y2k::tr ("OFF") + "]");
+        g.setFont (PinkXP::getNoteFont (8.3f, juce::Font::bold));
+        g.setColour (badgeFg);
+
+        juce::String wsTxt;
+        if (wsErr)
+            wsTxt = state_.webSocketError;
+        else if (wsFallback)
+            wsTxt = state_.webSocketUrl + " [" + y2k::tr ("fallback") + "] (" + juce::String (state_.webSocketClients) + ")";
+        else if (wsLive)
+            wsTxt = state_.webSocketUrl + " (" + juce::String (state_.webSocketClients) + ")";
+        else
+            wsTxt = state_.webSocketUrl + " [" + y2k::tr ("OFF") + "]";
+
         g.drawText (wsTxt, wsStatusBadgeRc_.reduced (PinkXP::ui (5), 0),
                     juce::Justification::centred, true);
     }
@@ -502,10 +530,14 @@ void ObsGuideContent::paint (juce::Graphics& g)
     {
         auto msgRc = footerRc_.withTrimmedRight (PinkXP::ui (102));
         g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::plain));
-        g.setColour (statusNote_.isNotEmpty() ? PinkXP::sel : PinkXP::ink.withAlpha (0.75f));
+        const bool showWsErr = statusNote_.isEmpty() && state_.webSocketError.isNotEmpty()
+                            && ! (state_.webSocketEnabled && state_.webSocketRunning);
+        g.setColour (showWsErr ? PinkXP::danger
+                               : (statusNote_.isNotEmpty() ? PinkXP::sel : PinkXP::ink.withAlpha (0.75f)));
         const juce::String foot = statusNote_.isNotEmpty()
                                       ? statusNote_
-                                      : y2k::tr ("All OBS export features stay OFF until enabled (zero background CPU/disk/network).");
+                                      : (showWsErr ? state_.webSocketError
+                                                   : y2k::tr ("All OBS export features stay OFF until enabled (zero background CPU/disk/network)."));
         g.drawText (foot, msgRc, juce::Justification::centredLeft, true);
     }
 }

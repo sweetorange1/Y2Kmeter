@@ -72,6 +72,13 @@ juce::Rectangle<int> computeAdaptive9x16WindowBounds (juce::Rectangle<int> workA
 // 构建单套官方 9:16 竖屏便携式 Schema v1 Y2KPresetPackage（已通过全部隐私脱敏与安全校验）
 PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id);
 
+// 渲染 800x450（16:9 创意工坊封面）高保真竖屏套框示意图：
+//   居中按精确 9:16 比例（234x416）叠加在暗色 DAW 钢琴卷帘画布上，清晰展示开放透明中窗与模块排布
+juce::Image renderVerticalFrameWorkshopPreview (VerticalFramePresetId id,
+                                                const PresetPackage& pkg,
+                                                int width = 800,
+                                                int height = 450);
+
 // 将全部 3 套官方 9:16 竖屏套框落盘为独立 Schema v1 包目录（含 manifest.json + payload.xml + preview.png）
 bool exportAllOfficialVerticalPresetPackages (const juce::File& outputRootDir,
                                               juce::String& outError);

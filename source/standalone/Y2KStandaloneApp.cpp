@@ -726,6 +726,19 @@ public:
             syncAutoWakeMediaSubscription();
 
             // P06 OBS 外部输出默认全部关闭（opt-in），关闭时零磁盘写/零套接字/零后台线程
+            // 严禁把瞬时锁定态 ui.obsOverlayMode 跨冷重启固化：清理遗留键，只恢复用户的背景/分辨率偏好
+            if (s.containsKey ("ui.obsOverlayMode"))
+            {
+                s.removeValue ("ui.obsOverlayMode");
+                s.saveIfNeeded();
+            }
+            obsPreferredBackdrop_ = (s.getIntValue ("ui.obsPreferredBackdrop", 0) == 1)
+                                        ? PinkXP::BackdropMode::greenScreen
+                                        : PinkXP::BackdropMode::transparent;
+            const int prefResRaw = s.getIntValue ("ui.obsPreferredResolution", 0);
+            obsPreferredResolution_ = (prefResRaw == 1) ? y2k::obs::ObsResolutionPreset::vertical9x16
+                                    : (prefResRaw == 2) ? y2k::obs::ObsResolutionPreset::overlay1280x720
+                                                        : y2k::obs::ObsResolutionPreset::streamerBar1920x300;
             obsLocalExportEnabled_ = s.getBoolValue ("ui.obsLocalExportEnabled", false);
             obsWebSocketEnabled_   = s.getBoolValue ("ui.obsWebSocketEnabled", false);
             obsWebSocketPort_      = y2k::obs::clampObsWebSocketPort (
@@ -1056,30 +1069,59 @@ public:
                     {
                         setAutoWakeOnMusicPreference (enabled);
                     };
+                    y2kEditor->setObsPreferredBackdrop (obsPreferredBackdrop_);
+                    y2kEditor->setObsPreferredResolution (obsPreferredResolution_);
+                    y2kEditor->onObsPreferencesChanged = [this] (PinkXP::BackdropMode mode, y2k::obs::ObsResolutionPreset res)
+                    {
+                        if (shuttingDown_)
+                            return;
+                        obsPreferredBackdrop_   = y2k::obs::sanitizeObsBackdropMode (mode);
+                        obsPreferredResolution_ = res;
+                        auto& s = getUserSettings();
+                        s.setValue ("ui.obsPreferredBackdrop",
+                                    obsPreferredBackdrop_ == PinkXP::BackdropMode::greenScreen ? 1 : 0);
+                        const int resInt = (res == y2k::obs::ObsResolutionPreset::vertical9x16) ? 1
+                                         : (res == y2k::obs::ObsResolutionPreset::overlay1280x720) ? 2 : 0;
+                        s.setValue ("ui.obsPreferredResolution", resInt);
+                        s.saveIfNeeded();
+                    };
                     y2kEditor->onObsOverlayModeChanged = [this] (bool active)
                     {
                         if (shuttingDown_)
                             return;
                         obsOverlayModeActive_ = active;
-                        auto& s = getUserSettings();
-                        s.setValue ("ui.obsOverlayMode", active);
-                        s.saveIfNeeded();
+                        if (active)
+                        {
+                            // P06 直播保护：进入 OBS 挂件直采态立刻解除一切 P02 冻结/降帧与 P03 静音隐身，防止黑屏/断采
+                            powerThrottleController_.reset();
+                            if (cachedEditor != nullptr)
+                                cachedEditor->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal,
+                                                                    y2k::standalone::kPowerDefaultEcoFps);
+                            wakeOverlayFromAutoWake();
+                        }
+                        else
+                        {
+                            // 退出 OBS 模式时刷新 Auto-Wake 宽限计时，平滑恢复常规 P02/P03 行为
+                            autoWakeController_.forceWake (juce::Time::getMillisecondCounterHiRes() * 0.001);
+                        }
                         refreshTrayTooltip();
                         tickObsIntegrationIfEnabled();
                     };
                     y2kEditor->queryObsIntegrationState = [this]() -> y2k::obs::ObsGuideState
                     {
                         y2k::obs::ObsGuideState st;
-                        st.localExportEnabled = obsLocalExportEnabled_;
-                        st.exportFolderPath   = (obsService_ != nullptr
-                                                     ? obsService_->getExportDirectory()
-                                                     : y2k::obs::getDefaultObsExportDirectory()).getFullPathName();
-                        st.webSocketEnabled   = obsWebSocketEnabled_;
-                        st.webSocketRunning   = (obsService_ != nullptr && obsService_->isWebSocketRunning());
-                        st.webSocketUrl       = (obsService_ != nullptr)
-                                                    ? obsService_->getWebSocketUrl()
-                                                    : ("ws://127.0.0.1:" + juce::String (obsWebSocketPort_));
-                        st.webSocketClients   = (obsService_ != nullptr) ? obsService_->getConnectedClientCount() : 0;
+                        st.localExportEnabled    = obsLocalExportEnabled_;
+                        st.exportFolderPath      = (obsService_ != nullptr
+                                                        ? obsService_->getExportDirectory()
+                                                        : y2k::obs::getDefaultObsExportDirectory()).getFullPathName();
+                        st.webSocketEnabled      = obsWebSocketEnabled_;
+                        st.webSocketRunning      = (obsService_ != nullptr && obsService_->isWebSocketRunning());
+                        st.webSocketPortFallback = (obsService_ != nullptr && obsService_->isPortFallbackActive());
+                        st.webSocketError        = st.webSocketRunning ? juce::String() : obsLastWsError_;
+                        st.webSocketUrl          = (obsService_ != nullptr)
+                                                       ? obsService_->getWebSocketUrl()
+                                                       : ("ws://127.0.0.1:" + juce::String (obsWebSocketPort_));
+                        st.webSocketClients      = (obsService_ != nullptr) ? obsService_->getConnectedClientCount() : 0;
                         return st;
                     };
                     y2kEditor->onObsLocalExportToggled = [this] (bool enabled)
@@ -1851,13 +1893,14 @@ private:
 
         y2k::standalone::PowerThrottleInput in;
         in.autoPowerSaveEnabled   = autoPowerSave_;
+        in.obsOverlayActive       = obsOverlayModeActive_;
         in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
         in.nowSeconds             = juce::Time::getMillisecondCounterHiRes() * 0.001;
         in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
         in.userRequestedFps       = cachedEditor->GetUserRequestedFpsLimit();
         in.ecoFps                 = y2k::standalone::kPowerDefaultEcoFps;
 
-        if (autoPowerSave_)
+        if (autoPowerSave_ && ! obsOverlayModeActive_)
         {
             const auto probe = y2k::standalone::probeOsPowerOcclusion (
                 mainWindow != nullptr ? mainWindow->getWindowHandle() : nullptr);
@@ -1900,11 +1943,22 @@ private:
         obsService_->setLocalExportEnabled (obsLocalExportEnabled_);
         if (obsWebSocketEnabled_)
         {
-            if (! obsService_->setWebSocketEnabled (true, obsWebSocketPort_, false))
+            if (obsService_->setWebSocketEnabled (true, obsWebSocketPort_, false))
+            {
+                obsLastWsError_.clear();
+            }
+            else
+            {
+                obsLastWsError_      = obsService_->getLastWebSocketError();
                 obsWebSocketEnabled_ = false;
+                auto& s = getUserSettings();
+                s.setValue ("ui.obsWebSocketEnabled", false);
+                s.saveIfNeeded();
+            }
         }
         else
         {
+            obsLastWsError_.clear();
             obsService_->setWebSocketEnabled (false, obsWebSocketPort_, false);
         }
         tickObsIntegrationIfEnabled();
@@ -2050,6 +2104,7 @@ private:
 
         y2k::standalone::AutoWakeInput aw;
         aw.enabled                = autoWakeOnMusic_;
+        aw.obsOverlayActive       = obsOverlayModeActive_;
         aw.timeoutSec             = autoWakeTimeoutSec_;
         aw.latestAudioRmsDb       = rmsDb;
         aw.powerFrozen            = (powerThrottleController_.currentMode() == y2k::standalone::PowerThrottleMode::frozen);
@@ -2878,7 +2933,12 @@ private:
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
         s.setValue ("ui.autoPowerSave",          autoPowerSave_);
-        s.setValue ("ui.obsOverlayMode",         obsOverlayModeActive_);
+        s.removeValue ("ui.obsOverlayMode");
+        s.setValue ("ui.obsPreferredBackdrop",
+                    obsPreferredBackdrop_ == PinkXP::BackdropMode::greenScreen ? 1 : 0);
+        s.setValue ("ui.obsPreferredResolution",
+                    obsPreferredResolution_ == y2k::obs::ObsResolutionPreset::vertical9x16 ? 1
+                    : (obsPreferredResolution_ == y2k::obs::ObsResolutionPreset::overlay1280x720 ? 2 : 0));
         s.setValue ("ui.obsLocalExportEnabled",  obsLocalExportEnabled_);
         s.setValue ("ui.obsWebSocketEnabled",    obsWebSocketEnabled_);
         s.setValue ("ui.obsWebSocketPort",       obsWebSocketPort_);
@@ -5920,10 +5980,13 @@ private:
    #endif
 
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
-    bool                                            obsOverlayModeActive_  = false;
-    bool                                            obsLocalExportEnabled_ = false;
-    bool                                            obsWebSocketEnabled_   = false;
-    int                                             obsWebSocketPort_      = y2k::obs::kDefaultObsWebSocketPort;
+    bool                                            obsOverlayModeActive_   = false;
+    PinkXP::BackdropMode                            obsPreferredBackdrop_   = PinkXP::BackdropMode::transparent;
+    y2k::obs::ObsResolutionPreset                   obsPreferredResolution_ = y2k::obs::ObsResolutionPreset::streamerBar1920x300;
+    bool                                            obsLocalExportEnabled_  = false;
+    bool                                            obsWebSocketEnabled_    = false;
+    int                                             obsWebSocketPort_       = y2k::obs::kDefaultObsWebSocketPort;
+    juce::String                                    obsLastWsError_;
     std::unique_ptr<y2k::obs::ObsIntegrationService> obsService_;
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> obsMediaSub_;
     std::unique_ptr<Y2KTrayController>              trayController_;

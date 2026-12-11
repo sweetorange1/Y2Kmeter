@@ -217,7 +217,7 @@ PowerThrottleDecision PowerThrottleController::evaluate (const PowerThrottleInpu
         return d;
     };
 
-    if (! in.autoPowerSaveEnabled)
+    if (! in.autoPowerSaveEnabled || in.obsOverlayActive)
     {
         silenceStartSeconds_ = -1.0;
         return makeDecision (PowerThrottleMode::normal);

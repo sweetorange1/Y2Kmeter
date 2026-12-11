@@ -18,6 +18,7 @@
 #include <JuceHeader.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -27,8 +28,11 @@
 namespace y2k::obs
 {
 
-inline constexpr int kDefaultObsWebSocketPort = 17820;
-inline constexpr int kMaxObsWebSocketClients  = 8;
+inline constexpr int    kDefaultObsWebSocketPort      = 17820;
+inline constexpr int    kObsWebSocketPortFallbackSpan = 10; // 17820..17829
+inline constexpr int    kMaxObsWebSocketClients       = 8;
+inline constexpr size_t kMaxObsClientTxBufferBytes    = 65536u;
+inline constexpr int64_t kMaxObsClientStallMs         = 2000;
 
 struct ObsBroadcastSnapshot
 {
@@ -75,6 +79,11 @@ juce::String buildSnapshotJson (const ObsBroadcastSnapshot& snap);
 // RFC 6455 Sec-WebSocket-Accept = Base64(SHA-1(clientKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 juce::String computeWebSocketAcceptKey (const juce::String& clientKey);
 
+// 严格 Origin 防跨站 WebSocket 劫持（CSWSH）校验：
+//   仅允许无 Origin 头（本地工具/插件）、null（OBS file:// 浏览器源）、file://、obs://、app://、
+//   以及 http(s)://(localhost|127.0.0.1|[::1])(:port)?；严拒一切远程网站 Origin。
+bool isAllowedObsWebSocketOrigin (const juce::String& originHeader) noexcept;
+
 // 端口合法性夹紧（0 表示测试专用临时端口，否则 1024..65535）
 int clampObsWebSocketPort (int port, bool allowEphemeralZero = false) noexcept;
 
@@ -90,15 +99,18 @@ public:
     juce::File getNowPlayingFile() const;
     juce::File getCurrentPresetFile() const;
 
-    // 1) 本地文本导出开关（默认 false）
+    // 1) 本地文本导出开关（默认 false；开启后仅在独立后台合并写盘线程执行原子写，UI 线程零磁盘 IO）
     void setLocalExportEnabled (bool enabled);
     bool isLocalExportEnabled() const noexcept { return localExportEnabled_.load (std::memory_order_acquire); }
+    bool waitForLocalExportFlush (int timeoutMs = 1500);
 
-    // 2) 本地只读 WebSocket 开关与端口（默认 false / 17820；port=0 允许测试绑定随机空闲端口）
+    // 2) 本地只读 WebSocket 开关与端口（默认 false / 17820，被占用时自动回退尝试 17820..17829）
     bool setWebSocketEnabled (bool enabled, int port = kDefaultObsWebSocketPort, bool allowEphemeralZero = false);
     bool isWebSocketRunning() const noexcept { return wsRunning_.load (std::memory_order_acquire); }
     int  getConfiguredPort() const noexcept  { return configuredPort_.load (std::memory_order_acquire); }
     int  getBoundPort() const noexcept       { return boundPort_.load (std::memory_order_acquire); }
+    bool isPortFallbackActive() const noexcept { return portFallbackUsed_.load (std::memory_order_acquire); }
+    juce::String getLastWebSocketError() const;
     int  getConnectedClientCount() const noexcept { return connectedClients_.load (std::memory_order_acquire); }
     juce::String getWebSocketUrl() const;
 
@@ -107,13 +119,16 @@ public:
         return isLocalExportEnabled() || isWebSocketRunning();
     }
 
-    // 推送最新状态快照（内容无变化时跳过磁盘写入与广播）
+    // 推送最新状态快照（零 UI 线程磁盘 IO；内容无变化时跳过落盘与广播）
     void updateSnapshot (const ObsBroadcastSnapshot& snap);
 
     // 确定性停止全部线程与套接字（可重复安全调用，供 shutdown() 显式调用）
     void stop();
 
 private:
+    void startFileWriterThreadLocked();
+    void stopFileWriterThread();
+    void fileWriterLoop();
     void writeLocalFilesIfChanged (const ObsBroadcastSnapshot& snap, bool forceWrite);
     void wsServerLoop (intptr_t listenSocketRaw);
 
@@ -128,13 +143,24 @@ private:
     juce::String       lastPresetTxt_;
     bool               hasWrittenNowPlaying_ = false;
     bool               hasWrittenPreset_     = false;
+    juce::String       lastWsError_;
 
     std::atomic<bool> localExportEnabled_ { false };
     std::atomic<bool> wsRunning_          { false };
     std::atomic<bool> wsStopRequested_    { false };
     std::atomic<int>  configuredPort_     { kDefaultObsWebSocketPort };
     std::atomic<int>  boundPort_          { 0 };
+    std::atomic<bool> portFallbackUsed_   { false };
     std::atomic<int>  connectedClients_   { 0 };
+
+    std::mutex              fileWakeMutex_;
+    std::condition_variable fileWakeCv_;
+    bool                    fileStopRequested_ = false;
+    bool                    fileDirty_         = false;
+    bool                    fileForceWrite_    = false;
+    uint64_t                fileRequestedGen_  = 0;
+    uint64_t                fileCompletedGen_  = 0;
+    std::thread             fileThread_;
 
     std::thread       wsThread_;
 

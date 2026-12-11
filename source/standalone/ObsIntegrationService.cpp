@@ -200,44 +200,105 @@ namespace
         return frame;
     }
 
-    bool sendAllNonBlockingBounded (NativeSocket s, const uint8_t* data, size_t len) noexcept
+    struct WsClientState
     {
-        size_t sent = 0;
-        int retries = 0;
-        while (sent < len)
+        NativeSocket         sock            = kInvalidSock;
+        bool                 upgraded        = false;
+        bool                 closeAfterTx    = false;
+        uint64_t             lastSentVersion = 0;
+        int64_t              connectedAtMs   = 0;
+        int64_t              stallStartMs    = 0;
+        std::vector<uint8_t> rxBuf;
+        std::vector<uint8_t> txBuf;
+        size_t               txOffset        = 0;
+
+        size_t pendingTxBytes() const noexcept
         {
-            const int chunk = static_cast<int> (juce::jmin<size_t> (len - sent, 16384u));
+            return (txOffset < txBuf.size()) ? (txBuf.size() - txOffset) : 0u;
+        }
+    };
+
+    // 纯非阻塞发送队列冲刷（零 sleep_for，绝不阻塞单线程 select 循环中的其他客户端）
+    bool flushClientTx (WsClientState& cli, int64_t nowMs) noexcept
+    {
+        while (cli.txOffset < cli.txBuf.size())
+        {
+            const size_t remaining = cli.txBuf.size() - cli.txOffset;
+            const int chunk = static_cast<int> (juce::jmin<size_t> (remaining, 16384u));
            #if JUCE_WINDOWS
-            const int n = ::send (s, reinterpret_cast<const char*> (data + sent), chunk, 0);
+            const int n = ::send (cli.sock, reinterpret_cast<const char*> (cli.txBuf.data() + cli.txOffset), chunk, 0);
            #else
-            const ssize_t n = ::send (s, data + sent, (size_t) chunk, MSG_NOSIGNAL);
+            const ssize_t n = ::send (cli.sock, cli.txBuf.data() + cli.txOffset, (size_t) chunk, MSG_NOSIGNAL);
            #endif
             if (n > 0)
             {
-                sent += static_cast<size_t> (n);
-                retries = 0;
+                cli.txOffset += static_cast<size_t> (n);
+                cli.stallStartMs = 0;
             }
-            else if (n < 0 && isWouldBlockError() && retries < 8)
+            else if (n < 0 && isWouldBlockError())
             {
-                ++retries;
-                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                if (cli.stallStartMs == 0)
+                    cli.stallStartMs = nowMs;
+                else if ((nowMs - cli.stallStartMs) > kMaxObsClientStallMs)
+                    return false; // 慢客户端阻塞超 2 秒，果断断连防拖垮全局
+                break;
             }
             else
             {
                 return false;
             }
         }
+
+        if (cli.txOffset >= cli.txBuf.size())
+        {
+            cli.txBuf.clear();
+            cli.txOffset     = 0;
+            cli.stallStartMs = 0;
+        }
+        else if (cli.txOffset >= 4096u)
+        {
+            cli.txBuf.erase (cli.txBuf.begin(), cli.txBuf.begin() + (ptrdiff_t) cli.txOffset);
+            cli.txOffset = 0;
+        }
         return true;
     }
 
-    struct WsClientState
+    bool queueClientBytes (WsClientState& cli, const uint8_t* data, size_t len, int64_t nowMs)
     {
-        NativeSocket         sock = kInvalidSock;
-        bool                 upgraded = false;
-        uint64_t             lastSentVersion = 0;
-        int64_t              connectedAtMs = 0;
-        std::vector<uint8_t> rxBuf;
-    };
+        if (len == 0u || data == nullptr)
+            return true;
+        if (cli.pendingTxBytes() + len > kMaxObsClientTxBufferBytes)
+            return false; // 超过 64 KB 有界发送队列上限 -> 丢弃慢客户端
+        cli.txBuf.insert (cli.txBuf.end(), data, data + len);
+        return flushClientTx (cli, nowMs);
+    }
+
+    // 最佳努力单次非阻塞写入（仅用于 503 满载拒绝或停服 Close 帧，零等待）
+    void trySendOnceNonBlocking (NativeSocket s, const uint8_t* data, size_t len) noexcept
+    {
+        if (s == kInvalidSock || data == nullptr || len == 0u)
+            return;
+       #if JUCE_WINDOWS
+        ::send (s, reinterpret_cast<const char*> (data), (int) len, 0);
+       #else
+        ::send (s, data, len, MSG_NOSIGNAL);
+       #endif
+    }
+
+    bool isValidPortDigits (const juce::String& portStr) noexcept
+    {
+        if (portStr.isEmpty() || portStr.length() > 5)
+            return false;
+        int val = 0;
+        for (int i = 0; i < portStr.length(); ++i)
+        {
+            const auto ch = portStr[i];
+            if (ch < '0' || ch > '9')
+                return false;
+            val = val * 10 + (int) (ch - '0');
+        }
+        return val >= 1 && val <= 65535;
+    }
 
     bool tryExtractHttpHeader (const std::string& req, const char* headerNameLower, std::string& outVal)
     {
@@ -365,6 +426,53 @@ juce::String computeWebSocketAcceptKey (const juce::String& clientKey)
     return juce::Base64::toBase64 (digest.data(), digest.size());
 }
 
+bool isAllowedObsWebSocketOrigin (const juce::String& originHeader) noexcept
+{
+    const auto trimmed = originHeader.trim();
+    if (trimmed.isEmpty())
+        return true; // 无 Origin（非浏览器本地脚本/OBS 原生插件）
+
+    const auto lower = trimmed.toLowerCase();
+    if (lower == "null")
+        return true; // OBS Studio 本地 file:// 浏览器源
+
+    if (lower.startsWith ("file://") || lower.startsWith ("obs://") || lower.startsWith ("app://"))
+        return true;
+
+    juce::String rest;
+    if (lower.startsWith ("http://"))
+        rest = lower.substring (7);
+    else if (lower.startsWith ("https://"))
+        rest = lower.substring (8);
+    else
+        return false;
+
+    const int slashPos = rest.indexOfChar ('/');
+    const auto auth = (slashPos >= 0) ? rest.substring (0, slashPos) : rest;
+    if (auth.isEmpty()
+        || auth.containsChar ('@')
+        || auth.containsChar (' ')
+        || auth.containsChar ('\t')
+        || auth.containsChar ('?')
+        || auth.containsChar ('#'))
+    {
+        return false;
+    }
+
+    auto matchHostWithOptionalPort = [&] (const juce::String& host) noexcept -> bool
+    {
+        if (auth == host)
+            return true;
+        if (auth.startsWith (host + ":"))
+            return isValidPortDigits (auth.substring (host.length() + 1));
+        return false;
+    };
+
+    return matchHostWithOptionalPort ("localhost")
+        || matchHostWithOptionalPort ("127.0.0.1")
+        || matchHostWithOptionalPort ("[::1]");
+}
+
 int clampObsWebSocketPort (int port, bool allowEphemeralZero) noexcept
 {
     if (allowEphemeralZero && port == 0)
@@ -408,18 +516,97 @@ juce::File ObsIntegrationService::getCurrentPresetFile() const
     return getExportDirectory().getChildFile ("current_preset.txt");
 }
 
+void ObsIntegrationService::startFileWriterThreadLocked()
+{
+    if (fileThread_.joinable())
+        return;
+    fileStopRequested_ = false;
+    fileThread_ = std::thread ([this]() { fileWriterLoop(); });
+}
+
+void ObsIntegrationService::stopFileWriterThread()
+{
+    {
+        std::lock_guard<std::mutex> lk (fileWakeMutex_);
+        fileStopRequested_ = true;
+    }
+    fileWakeCv_.notify_all();
+    if (fileThread_.joinable())
+        fileThread_.join();
+}
+
+void ObsIntegrationService::fileWriterLoop()
+{
+    for (;;)
+    {
+        uint64_t targetGen = 0;
+        bool force = false;
+        {
+            std::unique_lock<std::mutex> lk (fileWakeMutex_);
+            fileWakeCv_.wait (lk, [this]() { return fileStopRequested_ || fileDirty_; });
+            if (fileStopRequested_ && ! fileDirty_)
+                break;
+            targetGen       = fileRequestedGen_;
+            force           = fileForceWrite_;
+            fileDirty_      = false;
+            fileForceWrite_ = false;
+        }
+
+        if (localExportEnabled_.load (std::memory_order_acquire))
+        {
+            ObsBroadcastSnapshot snapCopy;
+            {
+                std::lock_guard<std::mutex> lk (stateMutex_);
+                snapCopy = latestSnap_;
+            }
+            writeLocalFilesIfChanged (snapCopy, force);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk (fileWakeMutex_);
+            if (targetGen > fileCompletedGen_)
+                fileCompletedGen_ = targetGen;
+        }
+        fileWakeCv_.notify_all();
+    }
+}
+
+bool ObsIntegrationService::waitForLocalExportFlush (int timeoutMs)
+{
+    std::unique_lock<std::mutex> lk (fileWakeMutex_);
+    const uint64_t want = fileRequestedGen_;
+    if (fileCompletedGen_ >= want)
+        return true;
+    return fileWakeCv_.wait_for (lk,
+                                 std::chrono::milliseconds (juce::jmax (10, timeoutMs)),
+                                 [this, want]() { return fileCompletedGen_ >= want || ! fileThread_.joinable(); });
+}
+
 void ObsIntegrationService::setLocalExportEnabled (bool enabled)
 {
     const bool prev = localExportEnabled_.exchange (enabled, std::memory_order_acq_rel);
-    if (enabled && ! prev)
+    if (enabled)
     {
-        ObsBroadcastSnapshot snapCopy;
+        std::lock_guard<std::mutex> lk (fileWakeMutex_);
+        startFileWriterThreadLocked();
+        if (! prev)
         {
-            std::lock_guard<std::mutex> lk (stateMutex_);
-            snapCopy = latestSnap_;
+            fileDirty_      = true;
+            fileForceWrite_ = true;
+            ++fileRequestedGen_;
+            fileWakeCv_.notify_one();
         }
-        writeLocalFilesIfChanged (snapCopy, /*forceWrite=*/true);
     }
+    else
+    {
+        stopFileWriterThread();
+    }
+}
+
+juce::String ObsIntegrationService::getLastWebSocketError() const
+{
+    std::lock_guard<std::mutex> lk (stateMutex_);
+    return lastWsError_;
 }
 
 juce::String ObsIntegrationService::getWebSocketUrl() const
@@ -441,13 +628,20 @@ bool ObsIntegrationService::setWebSocketEnabled (bool enabled, int port, bool al
             wsThread_.join();
         wsRunning_.store (false, std::memory_order_release);
         boundPort_.store (0, std::memory_order_release);
+        portFallbackUsed_.store (false, std::memory_order_release);
         connectedClients_.store (0, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk (stateMutex_);
+            lastWsError_.clear();
+        }
         return true;
     }
 
     if (wsRunning_.load (std::memory_order_acquire))
     {
-        if (clampedPort != 0 && boundPort_.load (std::memory_order_acquire) == clampedPort)
+        const int curBound = boundPort_.load (std::memory_order_acquire);
+        if (clampedPort != 0 && curBound >= clampedPort
+            && curBound < clampedPort + kObsWebSocketPortFallbackSpan)
             return true;
         // 端口变化：平滑重启监听套接字
         wsStopRequested_.store (true, std::memory_order_release);
@@ -461,32 +655,61 @@ bool ObsIntegrationService::setWebSocketEnabled (bool enabled, int port, bool al
     {
         WSADATA wd {};
         if (::WSAStartup (MAKEWORD (2, 2), &wd) != 0)
+        {
+            std::lock_guard<std::mutex> lk (stateMutex_);
+            lastWsError_ = "WSAStartup failed";
             return false;
+        }
         wsaStarted_ = true;
     }
    #endif
 
-    NativeSocket listenSock = ::socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listenSock == kInvalidSock)
-        return false;
+    // 有界端口回退：默认从 clampedPort 起依次尝试最多 10 个端口（如 17820..17829）；port=0 仅试一次随机空闲端口
+    const int maxAttempts = (clampedPort == 0) ? 1 : kObsWebSocketPortFallbackSpan;
+    NativeSocket listenSock = kInvalidSock;
+    int lastTriedPort = clampedPort;
 
-   #if ! JUCE_WINDOWS
-    int reuse = 1;
-    ::setsockopt (listenSock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof (reuse));
-   #else
-    int excl = 1;
-    ::setsockopt (listenSock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*> (&excl), sizeof (excl));
-   #endif
-
-    sockaddr_in addr {};
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK); // 铁律：严格仅绑定 127.0.0.1，绝不暴露 0.0.0.0
-    addr.sin_port        = htons (static_cast<uint16_t> (clampedPort));
-
-    if (::bind (listenSock, reinterpret_cast<const sockaddr*> (&addr), sizeof (addr)) != 0
-        || ::listen (listenSock, 8) != 0)
+    for (int offset = 0; offset < maxAttempts; ++offset)
     {
-        closeNativeSocket (listenSock);
+        const int candidatePort = (clampedPort == 0) ? 0 : (clampedPort + offset);
+        if (candidatePort > 65535)
+            break;
+        lastTriedPort = candidatePort;
+
+        NativeSocket s = ::socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == kInvalidSock)
+            continue;
+
+       #if ! JUCE_WINDOWS
+        int reuse = 1;
+        ::setsockopt (s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof (reuse));
+       #else
+        int excl = 1;
+        ::setsockopt (s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*> (&excl), sizeof (excl));
+       #endif
+
+        sockaddr_in addr {};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK); // 铁律：严格仅绑定 127.0.0.1，绝不暴露 0.0.0.0
+        addr.sin_port        = htons (static_cast<uint16_t> (candidatePort));
+
+        if (::bind (s, reinterpret_cast<const sockaddr*> (&addr), sizeof (addr)) == 0
+            && ::listen (s, 8) == 0)
+        {
+            listenSock = s;
+            break;
+        }
+        closeNativeSocket (s);
+    }
+
+    if (listenSock == kInvalidSock)
+    {
+        boundPort_.store (0, std::memory_order_release);
+        portFallbackUsed_.store (false, std::memory_order_release);
+        std::lock_guard<std::mutex> lk (stateMutex_);
+        lastWsError_ = (clampedPort == 0)
+                           ? "Loopback bind failed"
+                           : ("Ports " + juce::String (clampedPort) + "-" + juce::String (lastTriedPort) + " busy");
         return false;
     }
 
@@ -502,10 +725,16 @@ bool ObsIntegrationService::setWebSocketEnabled (bool enabled, int port, bool al
 
     setSocketNonBlocking (listenSock);
 
+    const bool usedFallback = (clampedPort != 0 && actualPort != clampedPort);
     wsStopRequested_.store (false, std::memory_order_release);
     boundPort_.store (actualPort, std::memory_order_release);
+    portFallbackUsed_.store (usedFallback, std::memory_order_release);
     connectedClients_.store (0, std::memory_order_release);
     wsRunning_.store (true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk (stateMutex_);
+        lastWsError_.clear();
+    }
 
     const intptr_t sockRaw = static_cast<intptr_t> (listenSock);
     wsThread_ = std::thread ([this, sockRaw]() { wsServerLoop (sockRaw); });
@@ -528,8 +757,16 @@ void ObsIntegrationService::updateSnapshot (const ObsBroadcastSnapshot& snap)
         }
     }
 
+    // 严禁在 UI/定时器线程直接落盘：仅置脏标记并唤醒后台合并写盘线程
     if (changed && localExportEnabled_.load (std::memory_order_acquire))
-        writeLocalFilesIfChanged (snap, /*forceWrite=*/false);
+    {
+        {
+            std::lock_guard<std::mutex> lk (fileWakeMutex_);
+            fileDirty_ = true;
+            ++fileRequestedGen_;
+        }
+        fileWakeCv_.notify_one();
+    }
 }
 
 void ObsIntegrationService::writeLocalFilesIfChanged (const ObsBroadcastSnapshot& snap, bool forceWrite)
@@ -567,11 +804,15 @@ void ObsIntegrationService::writeLocalFilesIfChanged (const ObsBroadcastSnapshot
 
 void ObsIntegrationService::stop()
 {
+    localExportEnabled_.store (false, std::memory_order_release);
+    stopFileWriterThread();
+
     wsStopRequested_.store (true, std::memory_order_release);
     if (wsThread_.joinable())
         wsThread_.join();
     wsRunning_.store (false, std::memory_order_release);
     boundPort_.store (0, std::memory_order_release);
+    portFallbackUsed_.store (false, std::memory_order_release);
     connectedClients_.store (0, std::memory_order_release);
    #if JUCE_WINDOWS
     if (wsaStarted_)
@@ -592,7 +833,7 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
     {
         int upgradedCount = 0;
         for (const auto& c : clients)
-            if (c.upgraded)
+            if (c.upgraded && ! c.closeAfterTx)
                 ++upgradedCount;
         connectedClients_.store (upgradedCount, std::memory_order_release);
     };
@@ -607,14 +848,23 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
     while (! wsStopRequested_.load (std::memory_order_acquire))
     {
         fd_set readSet;
+        fd_set writeSet;
         FD_ZERO (&readSet);
+        FD_ZERO (&writeSet);
         FD_SET (listenSock, &readSet);
+        bool anyWritePending = false;
        #if ! JUCE_WINDOWS
         int maxFd = listenSock;
        #endif
         for (const auto& c : clients)
         {
-            FD_SET (c.sock, &readSet);
+            if (! c.closeAfterTx)
+                FD_SET (c.sock, &readSet);
+            if (c.pendingTxBytes() > 0u)
+            {
+                FD_SET (c.sock, &writeSet);
+                anyWritePending = true;
+            }
            #if ! JUCE_WINDOWS
             if (c.sock > maxFd) maxFd = c.sock;
            #endif
@@ -625,13 +875,43 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
         tv.tv_usec = 25000; // 25ms 轮询上限，保证 stop()/join() < 50ms 退出
 
        #if JUCE_WINDOWS
-        const int ready = ::select (0, &readSet, nullptr, nullptr, &tv);
+        const int ready = ::select (0, &readSet, anyWritePending ? &writeSet : nullptr, nullptr, &tv);
        #else
-        const int ready = ::select (maxFd + 1, &readSet, nullptr, nullptr, &tv);
+        const int ready = ::select (maxFd + 1, &readSet, anyWritePending ? &writeSet : nullptr, nullptr, &tv);
        #endif
 
         if (wsStopRequested_.load (std::memory_order_acquire))
             break;
+
+        const int64_t nowMs = juce::Time::currentTimeMillis();
+
+        // 0) 先非阻塞冲刷所有待发送写队列（select writeSet 驱动，慢客户端超 2s 直接清理，绝不阻塞其余客户端）
+        for (size_t i = clients.size(); i > 0; --i)
+        {
+            const size_t idx = i - 1u;
+            auto& cli = clients[idx];
+            if (cli.pendingTxBytes() > 0u)
+            {
+                if (ready > 0 && FD_ISSET (cli.sock, &writeSet))
+                {
+                    if (! flushClientTx (cli, nowMs))
+                    {
+                        removeClientAt (idx);
+                        continue;
+                    }
+                }
+                else if (cli.stallStartMs > 0 && (nowMs - cli.stallStartMs) > kMaxObsClientStallMs)
+                {
+                    removeClientAt (idx);
+                    continue;
+                }
+            }
+            if (cli.closeAfterTx && cli.pendingTxBytes() == 0u)
+            {
+                removeClientAt (idx);
+                continue;
+            }
+        }
 
         // 1) 接受新连接（严格客户端上限 <= kMaxObsWebSocketClients）
         if (ready > 0 && FD_ISSET (listenSock, &readSet))
@@ -652,9 +932,9 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                 const uint32_t peerIpHost = ntohl (peerAddr.sin_addr.s_addr);
                 if (peerIpHost != INADDR_LOOPBACK || (int) clients.size() >= kMaxObsWebSocketClients)
                 {
-                    static constexpr char k503[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+                    static constexpr char k503[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
                     setSocketNonBlocking (cli);
-                    sendAllNonBlockingBounded (cli, reinterpret_cast<const uint8_t*> (k503), sizeof (k503) - 1u);
+                    trySendOnceNonBlocking (cli, reinterpret_cast<const uint8_t*> (k503), sizeof (k503) - 1u);
                     closeNativeSocket (cli);
                     continue;
                 }
@@ -662,7 +942,7 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                 setSocketNonBlocking (cli);
                 WsClientState st;
                 st.sock          = cli;
-                st.connectedAtMs = juce::Time::currentTimeMillis();
+                st.connectedAtMs = nowMs;
                 clients.push_back (std::move (st));
             }
         }
@@ -676,13 +956,13 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
             curVersion  = jsonVersion_;
         }
 
-        const int64_t nowMs = juce::Time::currentTimeMillis();
-
-        // 2) 处理已有客户端读事件（握手、Ping/Pong、Close；严格只读忽略客户端业务数据）
+        // 2) 处理已有客户端读事件（握手 + Origin 校验、Ping/Pong、Close；严格只读忽略客户端业务数据）
         for (size_t i = clients.size(); i > 0; --i)
         {
             const size_t idx = i - 1u;
             auto& cli = clients[idx];
+            if (cli.closeAfterTx)
+                continue;
 
             if (! cli.upgraded && (nowMs - cli.connectedAtMs) > 2500)
             {
@@ -720,17 +1000,44 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                 const size_t hdrEnd = req.find ("\r\n\r\n");
                 if (hdrEnd != std::string::npos)
                 {
+                    const std::string hdrBlock = req.substr (0, hdrEnd + 2u);
+
+                    // CSWSH 安全防线：先严格校验 Origin 头，拒绝任何远程网页静默偷窥本地歌单/BPM
+                    std::string originHdr;
+                    const bool hasOrigin = tryExtractHttpHeader (hdrBlock, "origin", originHdr);
+                    if (hasOrigin && ! isAllowedObsWebSocketOrigin (juce::String (originHdr)))
+                    {
+                        static constexpr char k403[] = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                        if (! queueClientBytes (cli, reinterpret_cast<const uint8_t*> (k403), sizeof (k403) - 1u, nowMs)
+                            || cli.pendingTxBytes() == 0u)
+                        {
+                            removeClientAt (idx);
+                        }
+                        else
+                        {
+                            cli.closeAfterTx = true;
+                        }
+                        continue;
+                    }
+
                     std::string wsKey;
                     std::string upgradeHdr;
                     const bool validUpgrade = req.rfind ("GET ", 0) == 0
-                                           && tryExtractHttpHeader (req.substr (0, hdrEnd + 2u), "sec-websocket-key", wsKey)
-                                           && tryExtractHttpHeader (req.substr (0, hdrEnd + 2u), "upgrade", upgradeHdr)
+                                           && tryExtractHttpHeader (hdrBlock, "sec-websocket-key", wsKey)
+                                           && tryExtractHttpHeader (hdrBlock, "upgrade", upgradeHdr)
                                            && juce::String (upgradeHdr).equalsIgnoreCase ("websocket");
                     if (! validUpgrade)
                     {
-                        static constexpr char k400[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
-                        sendAllNonBlockingBounded (cli.sock, reinterpret_cast<const uint8_t*> (k400), sizeof (k400) - 1u);
-                        removeClientAt (idx);
+                        static constexpr char k400[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                        if (! queueClientBytes (cli, reinterpret_cast<const uint8_t*> (k400), sizeof (k400) - 1u, nowMs)
+                            || cli.pendingTxBytes() == 0u)
+                        {
+                            removeClientAt (idx);
+                        }
+                        else
+                        {
+                            cli.closeAfterTx = true;
+                        }
                         continue;
                     }
 
@@ -741,7 +1048,7 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                         "Connection: Upgrade\r\n"
                         "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
 
-                    if (! sendAllNonBlockingBounded (cli.sock, reinterpret_cast<const uint8_t*> (resp.data()), resp.size()))
+                    if (! queueClientBytes (cli, reinterpret_cast<const uint8_t*> (resp.data()), resp.size(), nowMs))
                     {
                         removeClientAt (idx);
                         continue;
@@ -751,9 +1058,9 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                     cli.upgraded = true;
                     syncClientCount();
 
-                    // 握手完成后立即推送初始 JSON 快照帧
+                    // 握手完成后立即排入初始 JSON 快照帧（纯非阻塞）
                     const auto frame = encodeWsServerFrame (0x01u, curJsonUtf8.data(), curJsonUtf8.size());
-                    if (! sendAllNonBlockingBounded (cli.sock, frame.data(), frame.size()))
+                    if (! queueClientBytes (cli, frame.data(), frame.size(), nowMs))
                     {
                         removeClientAt (idx);
                         continue;
@@ -782,7 +1089,6 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                     }
                     else if (plen == 127u)
                     {
-                        // 仅支持只读轻量控制帧，拒绝超大帧防止 DoS
                         closed = true;
                         break;
                     }
@@ -805,20 +1111,19 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                     if (opcode == 0x08u) // Close
                     {
                         const auto closeFrame = encodeWsServerFrame (0x08u, nullptr, 0);
-                        sendAllNonBlockingBounded (cli.sock, closeFrame.data(), closeFrame.size());
+                        queueClientBytes (cli, closeFrame.data(), closeFrame.size(), nowMs);
                         closed = true;
                         break;
                     }
                     if (opcode == 0x09u && payload.size() <= 125u) // Ping -> Pong
                     {
                         const auto pongFrame = encodeWsServerFrame (0x0Au, payload.data(), payload.size());
-                        if (! sendAllNonBlockingBounded (cli.sock, pongFrame.data(), pongFrame.size()))
+                        if (! queueClientBytes (cli, pongFrame.data(), pongFrame.size(), nowMs))
                         {
                             closed = true;
                             break;
                         }
                     }
-                    // opcode 0x01 / 0x02 / 0x0A 等：严格只读，安全丢弃
                 }
                 if (closed)
                 {
@@ -826,11 +1131,11 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
                     continue;
                 }
 
-                // 3) 若状态版本已递增，向已握手客户端推送最新 JSON 帧
+                // 3) 若状态版本已递增，向已握手客户端排入最新 JSON 帧（纯非阻塞）
                 if (cli.lastSentVersion != curVersion)
                 {
                     const auto frame = encodeWsServerFrame (0x01u, curJsonUtf8.data(), curJsonUtf8.size());
-                    if (! sendAllNonBlockingBounded (cli.sock, frame.data(), frame.size()))
+                    if (! queueClientBytes (cli, frame.data(), frame.size(), nowMs))
                     {
                         removeClientAt (idx);
                         continue;
@@ -845,8 +1150,8 @@ void ObsIntegrationService::wsServerLoop (intptr_t listenSocketRaw)
     const auto closeFrame = encodeWsServerFrame (0x08u, nullptr, 0);
     for (auto& cli : clients)
     {
-        if (cli.upgraded)
-            sendAllNonBlockingBounded (cli.sock, closeFrame.data(), closeFrame.size());
+        if (cli.upgraded && ! cli.closeAfterTx)
+            trySendOnceNonBlocking (cli.sock, closeFrame.data(), closeFrame.size());
         closeNativeSocket (cli.sock);
     }
     clients.clear();

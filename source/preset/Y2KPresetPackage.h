@@ -118,6 +118,9 @@ struct ThemeSnippet
     bool         decorActive        = false;
     int          presetPattern      = -1;
     int          presetIcon         = -1;
+    // 可选背景模式提示（空/keep = 保持用户当前背景，完全向后兼容旧版工坊包；
+    // "transparent" = 9:16 竖屏套框等透明穿底预设自动打开真透明；"green_screen" = 绿幕）
+    juce::String backdropHint;
 };
 
 struct MilkdropSnippet

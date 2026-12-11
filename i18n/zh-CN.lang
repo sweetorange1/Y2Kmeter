@@ -3334,3 +3334,5 @@
 "Applied 9:16 Minimal Vocal vertical frame!" = "已套用 9:16 极简人声混音竖屏框！"
 "Copied OBS export folder path to clipboard!" = "已复制 OBS 文本导出目录路径！"
 "Copied localhost WebSocket URL to clipboard!" = "已复制本地 WebSocket 地址！"
+"Size" = "尺寸"
+"fallback" = "备选"

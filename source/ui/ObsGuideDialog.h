@@ -30,10 +30,12 @@ struct ObsGuideState
     ObsResolutionPreset  obsResolution       = ObsResolutionPreset::streamerBar1920x300;
     bool                 localExportEnabled  = false;
     juce::String         exportFolderPath;
-    bool                 webSocketEnabled    = false;
-    bool                 webSocketRunning    = false;
-    juce::String         webSocketUrl        { "ws://127.0.0.1:17820" };
-    int                  webSocketClients    = 0;
+    bool                 webSocketEnabled       = false;
+    bool                 webSocketRunning       = false;
+    bool                 webSocketPortFallback  = false;
+    juce::String         webSocketError;
+    juce::String         webSocketUrl           { "ws://127.0.0.1:17820" };
+    int                  webSocketClients       = 0;
 };
 
 struct ObsGuideCallbacks
@@ -98,6 +100,7 @@ private:
     juce::Rectangle<int> langBtnRc_;
     juce::Rectangle<int> closeBtnRc_;
     juce::Rectangle<int> step1CardRc_;
+    juce::Rectangle<int> sizeLblRc_;
     juce::Rectangle<int> step2CardRc_;
     juce::Rectangle<int> step3CardRc_;
     juce::Rectangle<int> exportPathBoxRc_;

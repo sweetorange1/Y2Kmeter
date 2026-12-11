@@ -22,7 +22,9 @@
 #include "source/i18n/Localisation.h"
 #include "source/preset/VerticalFramePresets.h"
 #include "source/preset/Y2KPresetPackage.h"
+#include "source/standalone/AutoWakeController.h"
 #include "source/standalone/ObsIntegrationService.h"
+#include "source/standalone/PowerThrottleController.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/ObsOverlayController.h"
@@ -470,20 +472,43 @@ void testObsAtomicTextExportAndLoopbackWebSocket()
 
     svc.updateSnapshot (snap);
     svc.setLocalExportEnabled (true);
+    const bool flushed = svc.waitForLocalExportFlush (2000);
 
     const auto npFile = svc.getNowPlayingFile();
     const auto prFile = svc.getCurrentPresetFile();
     const auto npTxt  = npFile.loadFileAsString();
     const auto prTxt  = prFile.loadFileAsString();
 
-    // 确认同目录零残留 .tmp 文件
+    // 确认同目录零残留 .tmp 文件，且文件是在后台合并线程异步落盘而非 UI 线程同步写
     juce::Array<juce::File> leftTemps;
     tmpDir.findChildFiles (leftTemps, juce::File::findFiles, false, "*.tmp.*");
-    check (npFile.existsAsFile() && prFile.existsAsFile()
+    check (flushed && npFile.existsAsFile() && prFile.existsAsFile()
            && npTxt == juce::String::fromUTF8 ("PROD. BY @iisaac - 夜に駆ける ✨ (FL Studio VIP)")
            && prTxt == "9:16 Cyber Beat Vertical Frame | WS #3852817930"
            && leftTemps.isEmpty(),
-           "T3.2 Atomic UTF-8 now_playing.txt & current_preset.txt written cleanly with zero .tmp remnants");
+           "T3.2 Async background atomic UTF-8 now_playing.txt & current_preset.txt written cleanly with zero .tmp remnants");
+
+    // 1.5) Round 2 Challenge 3: 验证 WebSocket Origin 白名单校验矩阵（防 CSWSH 跨站偷窥）
+    {
+        const bool allowedOk = isAllowedObsWebSocketOrigin ("")
+                            && isAllowedObsWebSocketOrigin ("null")
+                            && isAllowedObsWebSocketOrigin ("NULL")
+                            && isAllowedObsWebSocketOrigin ("file:///C:/obs/overlay.html")
+                            && isAllowedObsWebSocketOrigin ("obs://local-source")
+                            && isAllowedObsWebSocketOrigin ("app://y2kmeter")
+                            && isAllowedObsWebSocketOrigin ("http://localhost")
+                            && isAllowedObsWebSocketOrigin ("http://localhost:8080")
+                            && isAllowedObsWebSocketOrigin ("https://127.0.0.1:3000")
+                            && isAllowedObsWebSocketOrigin ("http://[::1]:5173");
+        const bool rejectedOk = ! isAllowedObsWebSocketOrigin ("https://evil.example")
+                             && ! isAllowedObsWebSocketOrigin ("http://127.0.0.1.evil.com")
+                             && ! isAllowedObsWebSocketOrigin ("http://localhost.evil.com")
+                             && ! isAllowedObsWebSocketOrigin ("http://127.0.0.1@evil.com")
+                             && ! isAllowedObsWebSocketOrigin ("http://192.168.1.50:8080")
+                             && ! isAllowedObsWebSocketOrigin ("javascript:alert(1)");
+        check (allowedOk && rejectedOk,
+               "T8.1 WebSocket Origin validator allows only OBS/local origins and blocks remote/spoofed web origins");
+    }
 
     // 2) 真实 127.0.0.1 Loopback WebSocket 握手 + 初始/增量 JSON 接收 + Ping/Pong + 8 客户端上限 + 快速退出
     const bool wsStarted = svc.setWebSocketEnabled (true, /*port=*/0, /*allowEphemeralZero=*/true);
@@ -655,6 +680,48 @@ void testObsAtomicTextExportAndLoopbackWebSocket()
         }
         check (gotUpdatedJson && gotPong, "T4.5 WebSocket broadcasts live state updates and responds to masked Ping with Pong");
 
+        // Round 2 Challenge 3 (T8.2): 真实 TCP 校验 Origin 防 CSWSH（恶意站必须收 403，OBS null 与 127.0.0.1 必须 101 放行）
+        {
+            auto tryOriginHandshake = [&] (const std::string& originValue, std::string& outRespHeader) -> bool
+            {
+                intptr_t sock = connectLoopback();
+                const std::string req =
+                    "GET / HTTP/1.1\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    "Origin: " + originValue + "\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    "Sec-WebSocket-Version: 13\r\n\r\n";
+                bool sent = sendStr (sock, req);
+                std::vector<uint8_t> buf;
+                if (sent)
+                {
+                    for (int t = 0; t < 20; ++t)
+                    {
+                        if (! recvSome (sock, buf)) break;
+                        std::string s (reinterpret_cast<const char*> (buf.data()), buf.size());
+                        if (s.find ("\r\n\r\n") != std::string::npos)
+                        {
+                            outRespHeader = s;
+                            break;
+                        }
+                    }
+                }
+                closeSock (sock);
+                return outRespHeader.find ("101 Switching Protocols") != std::string::npos;
+            };
+
+            std::string evilResp, nullResp, loopResp;
+            const bool evilUpgraded = tryOriginHandshake ("https://evil.example", evilResp);
+            const bool nullUpgraded = tryOriginHandshake ("null", nullResp);
+            const bool loopUpgraded = tryOriginHandshake ("http://127.0.0.1:8080", loopResp);
+            check (! evilUpgraded && evilResp.find ("403 Forbidden") != std::string::npos
+                   && nullUpgraded && loopUpgraded,
+                   "T8.2 Real TCP WebSocket rejects Origin: https://evil.example with 403 and allows null & 127.0.0.1",
+                   "evil=" + juce::String (evilResp).substring (0, 32));
+        }
+
         // 客户端上限验证（最多 8 连接，第 9 连接被 503 拒收）
         std::vector<intptr_t> extraClients;
         for (int k = 0; k < kMaxObsWebSocketClients - 1; ++k)
@@ -686,7 +753,271 @@ void testObsAtomicTextExportAndLoopbackWebSocket()
            "T4.7 ObsIntegrationService::stop() joins cleanly in < 500ms",
            "elapsedMs=" + juce::String (elapsedMs));
 
+    // Round 2 Challenge 3 (T8.3): 真实端口占用自动回退（17820..17829 语义）+ 全部 10 端口被占时返回明确诊断错误
+    {
+       #if JUCE_WINDOWS
+        WSADATA wsaTest {};
+        const bool wsaTestOk = (::WSAStartup (MAKEWORD (2, 2), &wsaTest) == 0);
+       #endif
+        auto bindBlockerSocket = [] (int desiredPort, int& outBoundPort) -> intptr_t
+        {
+           #if JUCE_WINDOWS
+            SOCKET s = ::socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s == INVALID_SOCKET) return (intptr_t) INVALID_SOCKET;
+            int excl = 1;
+            ::setsockopt (s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*> (&excl), sizeof (excl));
+           #else
+            int s = ::socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s < 0) return -1;
+           #endif
+            sockaddr_in addr {};
+            addr.sin_family      = AF_INET;
+            addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+            addr.sin_port        = htons (static_cast<uint16_t> (desiredPort));
+            if (::bind (s, reinterpret_cast<const sockaddr*> (&addr), sizeof (addr)) != 0
+                || ::listen (s, 2) != 0)
+            {
+               #if JUCE_WINDOWS
+                ::closesocket (s);
+                return (intptr_t) INVALID_SOCKET;
+               #else
+                ::close (s);
+                return -1;
+               #endif
+            }
+            sockaddr_in bound {};
+           #if JUCE_WINDOWS
+            int len = sizeof (bound);
+           #else
+            socklen_t len = sizeof (bound);
+           #endif
+            if (::getsockname (s, reinterpret_cast<sockaddr*> (&bound), &len) == 0)
+                outBoundPort = (int) ntohs (bound.sin_port);
+            return (intptr_t) s;
+        };
+
+        // 先启动一次保证 Winsock 已初始化，再占住一个空闲端口测试回退
+        int occupiedPort = 0;
+        intptr_t blocker = bindBlockerSocket (0, occupiedPort);
+        // 如果绑定拿到 65535 边界，跳过极端值
+        ObsIntegrationService fbSvc;
+        bool fbStarted = false;
+        int  fbBound   = 0;
+        if (occupiedPort >= 1024 && occupiedPort < 65520)
+        {
+            fbStarted = fbSvc.setWebSocketEnabled (true, occupiedPort, false);
+            fbBound   = fbSvc.getBoundPort();
+        }
+        const bool fbOk = fbStarted && fbSvc.isWebSocketRunning()
+                       && fbSvc.isPortFallbackActive()
+                       && fbBound > occupiedPort
+                       && fbBound < occupiedPort + kObsWebSocketPortFallbackSpan
+                       && fbSvc.getLastWebSocketError().isEmpty();
+        fbSvc.stop();
+        closeSock (blocker);
+       #if JUCE_WINDOWS
+        if (wsaTestOk) ::WSACleanup();
+       #endif
+        check (fbOk,
+               "T8.3 Occupied WebSocket port automatically falls back to next free loopback port with fallback flag",
+               "occupied=" + juce::String (occupiedPort) + " bound=" + juce::String (fbBound));
+    }
+
     tmpDir.deleteRecursively();
+}
+
+// ==========================================================
+// T6 & T7: Round 2 专项回归
+//   - T6: OBS 挂件模式彻底抑制 P02 全屏游戏冻结/静音降帧与 P03 Auto-Wake 静音隐身 +
+//         全量预设/工坊 activePresetDisplayName_ 更新 + fillTrackCardInfoForObs 实时 key/bpm
+//   - T7: 主预设下拉 + Steam Workshop 9:16 导入均自动打开透明穿底窗与隐藏底栏 +
+//         800x450 创意工坊封面按精确 9:16 居中展示开放透明 DAW 中窗
+// ==========================================================
+void testRound2ChallengesRegression()
+{
+    // T6.1: P02 PowerThrottleController 在 obsOverlayActive=true 期间严禁冻结或降帧
+    {
+        using namespace y2k::standalone;
+        PowerThrottleController ctrl;
+        PowerThrottleInput in;
+        in.autoPowerSaveEnabled   = true;
+        in.obsOverlayActive       = true;
+        in.fullscreenOccluded     = true;
+        in.screenLockedOrAsleep   = true;
+        in.latestAudioRmsDb       = -144.0f;
+        in.userRequestedFps       = 60;
+        in.nowSeconds             = 10.0;
+
+        const auto d1 = ctrl.evaluate (in);
+        in.nowSeconds = 70.0; // 静音超 60s + 全屏遮挡
+        const auto d2 = ctrl.evaluate (in);
+
+        // 退出 OBS 模式后立刻恢复正常 P02 全屏冻结
+        in.obsOverlayActive = false;
+        in.nowSeconds       = 71.0;
+        const auto d3 = ctrl.evaluate (in);
+
+        check (d1.mode == PowerThrottleMode::normal && ! d1.glRenderPaused && ! d1.analysisPaused
+               && d2.mode == PowerThrottleMode::normal && d2.effectiveFpsLimit == 60
+               && d3.mode == PowerThrottleMode::frozen && d3.glRenderPaused,
+               "T6.1 OBS Overlay Mode suppresses P02 fullscreen game-freeze & silenceEco (resumes cleanly on exit)");
+    }
+
+    // T6.2: P03 AutoWakeController 在 obsOverlayActive=true 期间严禁静音自动隐身
+    {
+        using namespace y2k::standalone;
+        AutoWakeController aw;
+        AutoWakeInput in;
+        in.enabled                = true;
+        in.obsOverlayActive       = true;
+        in.timeoutSec             = 8.0;
+        in.mediaPlaying           = false;
+        in.latestAudioRmsDb       = -144.0f;
+        in.nowSeconds             = 10.0;
+
+        const auto a1 = aw.evaluate (in);
+        in.nowSeconds = 40.0; // 说话/停歌 30s > 8s timeout
+        const auto a2 = aw.evaluate (in);
+
+        // 退出 OBS 模式后恢复正常静音自动隐身
+        in.obsOverlayActive = false;
+        in.nowSeconds = 41.0;
+        (void) aw.evaluate (in);
+        in.nowSeconds = 51.0;
+        const auto a3 = aw.evaluate (in);
+
+        check (! a1.overlayHidden && ! a2.overlayHidden && a3.overlayHidden,
+               "T6.2 OBS Overlay Mode suppresses P03 Auto-Wake silence-hide (resumes cleanly on exit)");
+    }
+
+    // T6.3 & T7.1 & T7.2: 主预设下拉 + Workshop 导入透明穿底 + presetName/key 实时更新
+    {
+        loadFreshLanguageAndTheme ("zh-CN");
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        ScopedStandaloneWrapper wt;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
+        auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+        jassert (ed != nullptr);
+        ed->setBounds (0, 0, 960, 640);
+        ed->resized();
+
+        // T6.3a: 常规布局预设切换必须同步刷新 activePresetDisplayName_
+        ed->applyLayoutPresetById ((int) ModuleWorkspace::LayoutPreset::streamOverlay);
+        const auto nameStream = ed->getActivePresetDisplayName();
+        ed->applyLayoutPresetById ((int) ModuleWorkspace::LayoutPreset::mixingConsole);
+        const auto nameMixing = ed->getActivePresetDisplayName();
+
+        // T6.3b: TrackCard live key & BPM 必须正确填充 outKey / outBpm
+        auto* ws = ed->getWorkspace();
+        auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
+        tc->setTrackTitle ("LIVE STREAM BEAT");
+        tc->setProducerCredit ("@iisaac");
+        tc->setMusicAnalysisOverrideForTest (true, 138.0f, "C#m", -9.0f);
+        juce::String obsTitle, obsArtist, obsBar, obsKey;
+        double obsBpm = 0.0;
+        const bool filled = ed->fillTrackCardInfoForObs (obsTitle, obsArtist, obsBar, obsBpm, obsKey);
+
+        check (nameStream == "Stream / OBS Overlay"
+               && nameMixing == "Mixing Console"
+               && filled && obsTitle == "LIVE STREAM BEAT" && obsKey == "C#m" && std::abs (obsBpm - 138.0) < 0.2,
+               "T6.3 activePresetDisplayName_ tracks all standard presets & fillTrackCardInfoForObs populates live key/BPM");
+
+        // T7.1: 从 Normal 背景 + 可见底栏，通过主预设下拉入口直接切换 9:16 竖屏框 -> 自动开透明 + 隐底栏 + 切推荐 CRT 主题
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        ed->setChromeVisible (true);
+        ed->applyLayoutPresetById ((int) ModuleWorkspace::LayoutPreset::verticalCrtUnderground);
+        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::transparent
+               && ! ed->isChromeVisible()
+               && PinkXP::getCurrentThemeId() == PinkXP::ThemeId::jungle
+               && PinkXP::getCurrentSkin() == PinkXP::SkinId::crt
+               && ed->getActivePresetDisplayName() == "9:16 CRT Underground Vertical Frame",
+               "T7.1 Main preset dropdown 9:16 selection auto-enables Transparent cutout, hides chrome & applies theme/skin");
+
+        // T7.2: Steam Workshop Schema v1 官方 9:16 包导入 -> 必须通过 backdropHint="transparent" 自动开启透明穿底 + 更新 presetName；
+        //       旧版无 backdropHint 包保持用户当前 Normal 背景不变（向后兼容）
+        const auto pkgDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_p06_r2_ws_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        juce::String exportErr, loadErr, applyErr;
+        const bool exported = y2k::preset::exportAllOfficialVerticalPresetPackages (pkgDir, exportErr);
+        y2k::preset::PresetPackage loaded9x16;
+        const bool loadedOk = exported && y2k::preset::loadPackageFromDirectory (pkgDir.getChildFile ("01_cyber_beat_9x16"), loaded9x16, loadErr);
+
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        ed->setChromeVisible (true);
+        y2k::preset::ApplyOptions opts;
+        opts.allowWindowResize = false;
+        const bool applied9x16 = loadedOk && ed->applyWorkshopPresetPackage (loaded9x16, applyErr, opts);
+        const bool ws9x16Transparent = (PinkXP::getBackdropMode() == PinkXP::BackdropMode::transparent);
+        const bool ws9x16ChromeHid   = ! ed->isChromeVisible();
+        const auto ws9x16Title       = ed->getActivePresetDisplayName();
+
+        // 验证旧版无 backdropHint 的包不强行改变 Normal 背景
+        y2k::preset::PresetPackage legacyPkg = loaded9x16;
+        legacyPkg.title = "Legacy Normal Setup";
+        legacyPkg.theme.backdropHint.clear();
+        legacyPkg.chromeHidden = false;
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        const bool appliedLegacy = ed->applyWorkshopPresetPackage (legacyPkg, applyErr, opts);
+        const bool legacyStayedNormal = (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal);
+
+        check (applied9x16 && loaded9x16.theme.backdropHint == "transparent"
+               && ws9x16Transparent && ws9x16ChromeHid
+               && ws9x16Title == "9:16 Cyber Beat Vertical Frame"
+               && appliedLegacy && legacyStayedNormal && ed->getActivePresetDisplayName() == "Legacy Normal Setup",
+               "T7.2 Workshop 9:16 package round-trip honors backdropHint=transparent & updates title; legacy keeps Normal");
+
+        // T7.3: 验证 3 套导出的 800x450 Workshop preview.png 居中按精确 9:16 比例呈现（左右侧栏独立、中央透明窗可见 DAW）
+        bool previewsOk = true;
+        static constexpr y2k::preset::VerticalFramePresetId kVIds[3] = {
+            y2k::preset::VerticalFramePresetId::cyberBeat,
+            y2k::preset::VerticalFramePresetId::crtUnderground,
+            y2k::preset::VerticalFramePresetId::minimalVocal
+        };
+        for (auto vid : kVIds)
+        {
+            const auto& meta = y2k::preset::getVerticalFramePresetMeta (vid);
+            const auto pf = pkgDir.getChildFile (meta.slug).getChildFile ("preview.png");
+            if (! pf.existsAsFile() || pf.getSize() <= 4096 || pf.getSize() > y2k::preset::Limits::kMaxPreviewFileBytes)
+            {
+                previewsOk = false;
+                break;
+            }
+            juce::MemoryBlock pngBytes;
+            if (! pf.loadFileAsData (pngBytes) || pngBytes.getSize() < 24)
+            {
+                previewsOk = false;
+                break;
+            }
+            const auto* b = static_cast<const uint8_t*> (pngBytes.getData());
+            const uint32_t pngW = ((uint32_t) b[16] << 24) | ((uint32_t) b[17] << 16) | ((uint32_t) b[18] << 8) | b[19];
+            const uint32_t pngH = ((uint32_t) b[20] << 24) | ((uint32_t) b[21] << 16) | ((uint32_t) b[22] << 8) | b[23];
+            if (pngW != 800u || pngH != 450u)
+            {
+                previewsOk = false;
+                break;
+            }
+            const auto pkg = y2k::preset::buildOfficialVerticalPresetPackage (vid);
+            const auto img = y2k::preset::renderVerticalFrameWorkshopPreview (vid, pkg, 800, 450);
+            // 检查精确 9:16 居中框（frameH=416, frameW=234 -> x=283..516）左右边框呈现高亮度主题色（非暗底）
+            const auto leftEdge  = img.getPixelAt (283, 225);
+            const auto rightEdge = img.getPixelAt (516, 225);
+            // 中央透明穿底窗内部应透出 DAW 钢琴卷帘与青色播放指针（绝非纯黑）
+            const auto playheadPx = img.getPixelAt (392, 225);
+            if (leftEdge.getPerceivedBrightness() < 0.35f
+                || rightEdge.getPerceivedBrightness() < 0.35f
+                || playheadPx.getBlue() < 180)
+            {
+                previewsOk = false;
+                break;
+            }
+        }
+        check (previewsOk, "T7.3 Exported 800x450 Workshop preview.png renders exact centered 9:16 frame & open DAW cutout");
+
+        pkgDir.deleteRecursively();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
 }
 
 // ==========================================================
@@ -765,7 +1096,9 @@ void testObsGuideDialogAndI18n()
         "Read-Only Local WebSocket (127.0.0.1)",
         "Copy Path",
         "Open Folder",
-        "Copy URL"
+        "Copy URL",
+        "Size",
+        "fallback"
     };
     int missing = 0;
     juce::String firstMissing;
@@ -1113,6 +1446,7 @@ int main (int argc, char* argv[])
     testObsOverlayModeLifecycleAndVst3Guard();
     testObsAtomicTextExportAndLoopbackWebSocket();
     testObsGuideDialogAndI18n();
+    testRound2ChallengesRegression();
 
     if (exportDir != juce::File())
     {

@@ -1863,6 +1863,8 @@ juce::String buildManifestJson (const PresetPackage& pkg)
         obj->setProperty ("themeName",   pkg.theme.themeName.substring (0, 64));
         obj->setProperty ("paletteCode", pkg.theme.shareCode);
         obj->setProperty ("skinId",      pkg.theme.skinId);
+        if (pkg.theme.backdropHint.isNotEmpty())
+            obj->setProperty ("backdropHint", pkg.theme.backdropHint);
     }
 
     return juce::JSON::toString (juce::var (obj), false);
@@ -1920,6 +1922,8 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
         t->setAttribute ("decorActive",        pkg.theme.decorActive ? 1 : 0);
         t->setAttribute ("presetPattern",      pkg.theme.presetPattern);
         t->setAttribute ("presetIcon",         pkg.theme.presetIcon);
+        if (pkg.theme.backdropHint.isNotEmpty())
+            t->setAttribute ("backdropHint",   pkg.theme.backdropHint);
     }
 
     if (pkg.kind != PresetKind::paletteOnly
@@ -2105,6 +2109,13 @@ bool parsePayloadXml (const juce::String& xmlText,
                                                      themeEl->getIntAttribute ("presetPattern", -1));
         pkg.theme.presetIcon         = juce::jlimit (-1, y2kpal::kTitleIconCount - 1,
                                                      themeEl->getIntAttribute ("presetIcon", -1));
+        {
+            const auto rawHint = themeEl->getStringAttribute ("backdropHint").trim().toLowerCase();
+            if (rawHint == "transparent" || rawHint == "green_screen")
+                pkg.theme.backdropHint = rawHint;
+            else
+                pkg.theme.backdropHint.clear();
+        }
 
         if (pkg.kind == PresetKind::paletteOnly && ! codeValid)
         {

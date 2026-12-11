@@ -266,6 +266,7 @@ public:
 
     // P06: 9:16 竖屏工程录屏套框 + OBS 透明挂件模式与 3 步指南（仅 Standalone 生效，不污染 VST3/AU）
     void applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id, bool applyRecommendedTheme = false);
+    void applyLayoutPresetById (int presetId) { applyLayoutPreset (presetId); }
     void enterObsOverlayMode (const y2k::obs::ObsOverlayConfig& cfg);
     void enterObsOverlayModeDefault();
     void exitObsOverlayMode();
@@ -284,6 +285,7 @@ public:
                                   juce::String& outKey) const;
 
     std::function<void (bool)>                    onObsOverlayModeChanged;
+    std::function<void (PinkXP::BackdropMode, y2k::obs::ObsResolutionPreset)> onObsPreferencesChanged;
     std::function<y2k::obs::ObsGuideState()>      queryObsIntegrationState;
     std::function<void (bool)>                    onObsLocalExportToggled;
     std::function<void ()>                        onObsOpenExportFolder;

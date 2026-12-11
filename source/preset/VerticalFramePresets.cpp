@@ -42,6 +42,7 @@ namespace
         ts.skinId             = (int) skinId;
         ts.includeSkin        = true;
         ts.transparentOpacity = 1.0f;
+        ts.backdropHint       = "transparent";
 
         const auto& allThemes = PinkXP::getAllThemes();
         for (const auto& t : allThemes)
@@ -275,6 +276,332 @@ PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id)
     return pkg;
 }
 
+juce::Image renderVerticalFrameWorkshopPreview (VerticalFramePresetId id,
+                                                const PresetPackage& pkg,
+                                                int width,
+                                                int height)
+{
+    width  = juce::jlimit (320, 1600, width);
+    height = juce::jlimit (180, 900, height);
+
+    const auto& meta = getVerticalFramePresetMeta (id);
+
+    juce::Colour accent   = juce::Colour (0xffff4fb5);
+    juce::Colour accent2  = juce::Colour (0xff00f0ff);
+    juce::Colour modFill  = juce::Colour (0xff140914);
+    juce::Colour ink      = juce::Colour (0xfff6f2f8);
+    juce::String subtitle = "CYBER BEAT // PINK XP";
+    if (id == VerticalFramePresetId::crtUnderground)
+    {
+        accent   = juce::Colour (0xff2bff66);
+        accent2  = juce::Colour (0xffff4fb5);
+        modFill  = juce::Colour (0xff08140b);
+        ink      = juce::Colour (0xffd8ffe0);
+        subtitle = "CRT PHOSPHOR // UNDERGROUND";
+    }
+    else if (id == VerticalFramePresetId::minimalVocal)
+    {
+        accent   = juce::Colour (0xffe8eaf2);
+        accent2  = juce::Colour (0xffff5aa5);
+        modFill  = juce::Colour (0xff121318);
+        ink      = juce::Colour (0xfff2f4fa);
+        subtitle = "VOID GREY // MINIMAL VOCAL";
+    }
+
+    juce::Image img (juce::Image::ARGB, width, height, true, juce::SoftwareImageType {});
+    juce::Graphics g (img);
+
+    // 1) 全画幅暗色 DAW 钢琴卷帘 / 工程轨道画布（无渐变、硬直角网格）
+    g.fillAll (juce::Colour (0xff0c0f17));
+    g.setColour (juce::Colour (0xff181e2c));
+    for (int gx = 0; gx < width; gx += 32)
+        g.fillRect (gx, 0, 1, height);
+    for (int gy = 0; gy < height; gy += 24)
+        g.fillRect (0, gy, width, 1);
+
+    // 工程节拍小节竖线
+    g.setColour (juce::Colour (0xff252e44));
+    for (int bx = 64; bx < width; bx += 128)
+        g.fillRect (bx, 0, 2, height);
+
+    // 多轨 DAW MIDI 片段（横穿中央 9:16 透明窗，直观呈现“透出下方 DAW 工程”效果）
+    struct ClipBar { float x0, y0, x1; uint32_t col; };
+    static constexpr ClipBar kClips[] = {
+        { 0.06f, 0.34f, 0.28f, 0xff2b7a69 },
+        { 0.33f, 0.36f, 0.62f, 0xff5a76d4 },
+        { 0.66f, 0.35f, 0.92f, 0xff2b7a69 },
+        { 0.14f, 0.43f, 0.47f, 0xff36a88a },
+        { 0.52f, 0.43f, 0.84f, 0xff465ea8 },
+        { 0.24f, 0.50f, 0.68f, 0xffc45a98 },
+        { 0.72f, 0.50f, 0.94f, 0xff803a62 },
+        { 0.10f, 0.57f, 0.41f, 0xff803a62 },
+        { 0.44f, 0.57f, 0.74f, 0xff36a88a },
+        { 0.26f, 0.64f, 0.58f, 0xff5a76d4 }
+    };
+    const int clipH = juce::jmax (10, height / 34);
+    for (const auto& c : kClips)
+    {
+        const int rx = (int) std::round (c.x0 * width);
+        const int ry = (int) std::round (c.y0 * height);
+        const int rw = juce::jmax (24, (int) std::round ((c.x1 - c.x0) * width));
+        g.setColour (juce::Colour (c.col));
+        g.fillRect (rx, ry, rw, clipH);
+        g.setColour (juce::Colour (c.col).brighter (0.35f));
+        g.fillRect (rx, ry, rw, 2);
+        g.setColour (juce::Colour (0xff07090e));
+        g.drawRect (rx, ry, rw, clipH, 1);
+    }
+
+    // DAW 垂直青色播放指针（贯穿整个 9:16 透明中窗）
+    const int playheadX = width / 2 - 8;
+    g.setColour (juce::Colour (0xff00f0ff));
+    g.fillRect (playheadX, 0, 2, height);
+
+    // 2) 居中精确 9:16 竖屏套框（416px 高 -> 234px 宽，精确 234/416 = 9/16）
+    const int frameH = juce::jmin (height - 28, (int) std::round (height * 0.924));
+    const int frameW = juce::jmax (120, (int) std::round ((double) frameH * 9.0 / 16.0));
+    const int frameX = (width  - frameW) / 2;
+    const int frameY = (height - frameH) / 2;
+    const juce::Rectangle<int> frameRc (frameX, frameY, frameW, frameH);
+
+    // 绘制套框内部各个模块（完全按 k/16 真实归一化坐标落位，中央 [cutoutY0..cutoutY1] 绝对透明留白！）
+    for (const auto& t : meta.tiles)
+    {
+        const int tx0 = frameRc.getX() + (int) std::round (t.x0 * (float) frameRc.getWidth());
+        const int ty0 = frameRc.getY() + (int) std::round (t.y0 * (float) frameRc.getHeight());
+        const int tx1 = frameRc.getX() + (int) std::round (t.x1 * (float) frameRc.getWidth());
+        const int ty1 = frameRc.getY() + (int) std::round (t.y1 * (float) frameRc.getHeight());
+        const juce::Rectangle<int> mr (tx0 + 2, ty0 + 2,
+                                       juce::jmax (12, tx1 - tx0 - 4),
+                                       juce::jmax (12, ty1 - ty0 - 4));
+
+        g.setColour (modFill);
+        g.fillRect (mr);
+        g.setColour (accent);
+        g.drawRect (mr, 1);
+
+        auto inner = mr.reduced (4, 3);
+        const auto typeStr = moduleTypeToString (t.type);
+        if (t.type == ModuleType::trackCard)
+        {
+            // 迷你封面像素方格 + 标题条 + 底部勋章
+            const int covSz = juce::jlimit (14, 34, inner.getHeight() - 2);
+            const auto cov = inner.removeFromLeft (covSz).withHeight (covSz);
+            g.setColour (juce::Colour (0xff261238));
+            g.fillRect (cov);
+            g.setColour (accent);
+            g.fillRect (cov.reduced (4, covSz / 3));
+            g.setColour (accent2);
+            g.fillRect (cov.getX() + 2, cov.getBottom() - 6, cov.getWidth() - 4, 4);
+            g.drawRect (cov, 1);
+
+            inner.removeFromLeft (6);
+            g.setColour (ink);
+            g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
+            g.drawText (buildDefaultTrackTitleForPreset (id), inner.removeFromTop (14),
+                        juce::Justification::centredLeft, true);
+            g.setColour (accent);
+            g.fillRect (inner.getX(), inner.getBottom() - 6, inner.getWidth() * 65 / 100, 4);
+            g.setColour (accent.withAlpha (0.35f));
+            g.drawRect (inner.getX(), inner.getBottom() - 6, inner.getWidth(), 4, 1);
+        }
+        else if (t.type == ModuleType::spectrum)
+        {
+            static constexpr float kSpecBars[16] = {
+                0.28f, 0.55f, 0.88f, 0.72f, 0.45f, 0.92f, 0.64f, 0.38f,
+                0.76f, 0.52f, 0.84f, 0.42f, 0.30f, 0.48f, 0.24f, 0.16f
+            };
+            const int barGap = 2;
+            const int bw = juce::jmax (3, (inner.getWidth() - barGap * 15) / 16);
+            for (int bi = 0; bi < 16; ++bi)
+            {
+                const int bh = juce::jmax (3, (int) std::round (inner.getHeight() * kSpecBars[bi]));
+                const int bx = inner.getX() + bi * (bw + barGap);
+                g.setColour (accent.withAlpha (0.85f));
+                g.fillRect (bx, inner.getBottom() - bh, bw, bh);
+                g.setColour (ink);
+                g.fillRect (bx, inner.getBottom() - bh - 2, bw, 2);
+            }
+        }
+        else if (t.type == ModuleType::loudness)
+        {
+            g.setColour (ink);
+            g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+            const juce::String lufsSample ("LUFS -12.1");
+            g.drawText (lufsSample, inner.removeFromTop (12), juce::Justification::centredLeft, false);
+            const int segs = 18;
+            const int sw = juce::jmax (3, (inner.getWidth() - (segs - 1) * 2) / segs);
+            for (int si = 0; si < segs; ++si)
+            {
+                g.setColour (si < 13 ? accent : accent.withAlpha (0.22f));
+                g.fillRect (inner.getX() + si * (sw + 2), inner.getCentreY() - 3, sw, 6);
+            }
+        }
+        else if (t.type == ModuleType::oscilloscope || t.type == ModuleType::wovenScope || t.type == ModuleType::waveform)
+        {
+            const int cy = inner.getCentreY();
+            g.setColour (accent.withAlpha (0.30f));
+            g.fillRect (inner.getX(), cy, inner.getWidth(), 1);
+            g.setColour (accent);
+            const int steps = juce::jmax (16, inner.getWidth() / 4);
+            for (int si = 0; si < steps; ++si)
+            {
+                const float ph = (float) si * 0.55f;
+                const int amp  = (int) std::round (std::sin (ph) * std::cos (ph * 0.37f) * (float) (inner.getHeight() / 2 - 3));
+                const int px   = inner.getX() + si * inner.getWidth() / steps;
+                g.fillRect (px, cy - std::abs (amp), 3, juce::jmax (2, std::abs (amp) * 2));
+            }
+        }
+        else if (t.type == ModuleType::visualStage)
+        {
+            // 极光像素雷达同心方框
+            const int side = juce::jmin (inner.getWidth(), inner.getHeight()) - 4;
+            const auto sq = inner.withSizeKeepingCentre (side, side);
+            g.setColour (accent.withAlpha (0.35f));
+            g.drawRect (sq, 1);
+            g.setColour (accent);
+            g.drawRect (sq.reduced (side / 5), 2);
+            g.setColour (ink);
+            g.fillRect (sq.withSizeKeepingCentre (6, 6));
+        }
+        else if (t.type == ModuleType::virtuPet)
+        {
+            // 像素桌宠轮廓剪影
+            const auto p = inner.withSizeKeepingCentre (24, 24);
+            g.setColour (ink);
+            g.fillRect (p.getX() + 4, p.getY() + 6, 16, 14);
+            g.fillRect (p.getX() + 4, p.getY() + 2, 4, 4);
+            g.fillRect (p.getRight() - 8, p.getY() + 2, 4, 4);
+            g.setColour (accent);
+            g.fillRect (p.getX() + 7, p.getY() + 10, 3, 3);
+            g.fillRect (p.getRight() - 10, p.getY() + 10, 3, 3);
+        }
+        else
+        {
+            g.setColour (accent);
+            g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
+            g.drawText (typeStr.toUpperCase(), inner, juce::Justification::centred, true);
+        }
+    }
+
+    // 开放 16:9 透明中窗标注角标（仅角落 L 线框 + 右上角紧凑标签，绝不遮挡中心 DAW 透底效果）
+    const int cutY0 = frameRc.getY() + (int) std::round (meta.cutoutY0 * (float) frameRc.getHeight());
+    const int cutY1 = frameRc.getY() + (int) std::round (meta.cutoutY1 * (float) frameRc.getHeight());
+    const juce::Rectangle<int> cutRc (frameRc.getX() + 4, cutY0 + 3, frameRc.getWidth() - 8, juce::jmax (16, cutY1 - cutY0 - 6));
+    g.setColour (accent2);
+    const int brk = 10;
+    g.fillRect (cutRc.getX(), cutRc.getY(), brk, 2);
+    g.fillRect (cutRc.getX(), cutRc.getY(), 2, brk);
+    g.fillRect (cutRc.getRight() - brk, cutRc.getY(), brk, 2);
+    g.fillRect (cutRc.getRight() - 2, cutRc.getY(), 2, brk);
+    g.fillRect (cutRc.getX(), cutRc.getBottom() - 2, brk, 2);
+    g.fillRect (cutRc.getX(), cutRc.getBottom() - brk, 2, brk);
+    g.fillRect (cutRc.getRight() - brk, cutRc.getBottom() - 2, brk, 2);
+    g.fillRect (cutRc.getRight() - 2, cutRc.getBottom() - brk, 2, brk);
+
+    auto drawSchematicLabel = [&g] (const juce::String& label, juce::Rectangle<int> rc, juce::Justification just, bool ellipsis = true)
+    {
+        g.drawText (label, rc, just, ellipsis);
+    };
+
+    const juce::Rectangle<int> cutTag (cutRc.getX() + 6, cutRc.getY() + 5, juce::jmin (144, cutRc.getWidth() - 12), 16);
+    g.setColour (juce::Colour (0xdd0b0d14));
+    g.fillRect (cutTag);
+    g.setColour (accent2);
+    g.drawRect (cutTag, 1);
+    g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+    drawSchematicLabel ("OPEN DAW CUTOUT", cutTag.reduced (4, 0), juce::Justification::centred, false);
+
+    // 外层 2px 硬直角 9:16 主框
+    g.setColour (accent);
+    g.drawRect (frameRc, 2);
+
+    // 3) 左侧与右侧 Y2K 规格铭牌（硬 2px 边框、0px 直角、绝不压住居中 9:16 主框）
+    auto drawSideCard = [&] (juce::Rectangle<int> rc, const juce::String& hdr)
+    {
+        g.setColour (juce::Colour (0xe610121c));
+        g.fillRect (rc);
+        g.setColour (accent);
+        g.drawRect (rc, 2);
+        auto bar = rc.reduced (2).removeFromTop (22);
+        g.fillRect (bar);
+        g.setColour (juce::Colour (0xff0b0d14));
+        g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
+        drawSchematicLabel (hdr, bar.reduced (6, 0), juce::Justification::centredLeft, true);
+    };
+
+    const juce::Rectangle<int> leftCard (18, 26, frameRc.getX() - 34, 244);
+    if (leftCard.getWidth() >= 140)
+    {
+        drawSideCard (leftCard, "9:16 VERTICAL FRAME");
+        auto b = leftCard.reduced (10, 8).withTrimmedTop (24);
+        g.setColour (ink);
+        g.setFont (PinkXP::getNoteFont (12.0f, juce::Font::bold));
+        g.drawFittedText (meta.titleEn, b.removeFromTop (34), juce::Justification::topLeft, 2);
+
+        g.setColour (accent);
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
+        drawSchematicLabel (subtitle, b.removeFromTop (18), juce::Justification::centredLeft, true);
+
+        b.removeFromTop (6);
+        g.setColour (ink.withAlpha (0.85f));
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
+        static constexpr const char* kLeftSpecs[3] = {
+            "REF: 1080x1920 (ADAPTIVE)",
+            "WINDOW: VERTICAL 9:16",
+            "BACKDROP: TRANSPARENT"
+        };
+        for (const char* line : kLeftSpecs)
+            drawSchematicLabel (line, b.removeFromTop (17), juce::Justification::centredLeft, true);
+
+        b.removeFromTop (6);
+        g.setColour (accent2);
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
+        drawSchematicLabel ("MODULES (" + juce::String ((int) meta.tiles.size()) + "):",
+                            b.removeFromTop (16), juce::Justification::centredLeft, true);
+
+        g.setColour (ink.withAlpha (0.82f));
+        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::plain));
+        for (const auto& mType : pkg.moduleTypes)
+            drawSchematicLabel ("- " + mType.toUpperCase(), b.removeFromTop (14), juce::Justification::centredLeft, true);
+    }
+
+    const juce::Rectangle<int> rightCard (frameRc.getRight() + 16, height - 210,
+                                          width - (frameRc.getRight() + 34), 184);
+    if (rightCard.getWidth() >= 140)
+    {
+        drawSideCard (rightCard, "WORKSHOP 1-CLICK");
+        auto b = rightCard.reduced (10, 8).withTrimmedTop (24);
+        g.setColour (ink);
+        g.setFont (PinkXP::getNoteFont (9.5f, juce::Font::bold));
+        drawSchematicLabel ("TRANSPARENT DAW CUTOUT", b.removeFromTop (20), juce::Justification::centredLeft, true);
+        g.setColour (ink.withAlpha (0.85f));
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
+        static constexpr const char* kRightBullets[4] = {
+            "- TIKTOK / REELS / SHORTS",
+            "- ZERO OVERLAP k/16 GRID",
+            "- OBS LOCK: CTRL+SHIFT+O",
+            "- SCHEMA V1 PORTABLE"
+        };
+        for (const char* line : kRightBullets)
+            drawSchematicLabel (line, b.removeFromTop (18), juce::Justification::centredLeft, true);
+
+        auto badge = b.removeFromBottom (24);
+        g.setColour (modFill);
+        g.fillRect (badge);
+        g.setColour (accent);
+        g.drawRect (badge, 2);
+        g.setColour (ink);
+        g.setFont (PinkXP::getNoteFont (9.5f, juce::Font::bold));
+        drawSchematicLabel ("Y2K METER // FREE", badge, juce::Justification::centred, false);
+    }
+
+    // 外围整体 2px 硬黑框
+    g.setColour (juce::Colour (0xff05060a));
+    g.drawRect (img.getBounds(), 2);
+    return img;
+}
+
 bool exportAllOfficialVerticalPresetPackages (const juce::File& outputRootDir,
                                               juce::String& outError)
 {
@@ -303,8 +630,8 @@ bool exportAllOfficialVerticalPresetPackages (const juce::File& outputRootDir,
             return false;
         }
 
-        // 生成 800x450 16:9 创意工坊示意图预览（< 1 MB Valve 合规，纯 SoftwareImageType）
-        const auto previewImg = renderLayoutSchematicPreview (pkg, 800, 450);
+        // 生成 800x450 16:9 创意工坊封面预览（精确居中 9:16 竖屏套框 + 暗色 DAW 透明穿底窗，< 1 MB Valve 合规）
+        const auto previewImg = renderVerticalFrameWorkshopPreview (id, pkg, 800, 450);
         juce::File actualPreview;
         if (! savePreviewImageUnderLimit (previewImg, dir.getChildFile ("preview.png"), actualPreview, err))
         {

@@ -6403,9 +6403,57 @@ void Y2KmeterAudioProcessorEditor::seedDefaultModules()
 //   · presetId = 14/15/16           → 全屏磁贴预设（存档布局 + 模块默认设置），
 //                                      详见 applyFullScreenTilePreset()
 // ----------------------------------------------------------
+static juce::String layoutPresetDisplayName (int presetId)
+{
+    using LP = ModuleWorkspace::LayoutPreset;
+    switch (static_cast<LP> (presetId))
+    {
+        case LP::defaultGrid:            return "Default Workspace";
+        case LP::horizontalFull:         return "Top Dock Bar";
+        case LP::horizontalBottom:       return "Bottom Dock Bar";
+        case LP::compactMiniBar:         return "Compact Mini Bar";
+        case LP::desktopCompanion:       return "Desktop Companion";
+        case LP::mixingConsole:          return "Mixing Console";
+        case LP::masteringBroadcast:     return "Mastering & Broadcast";
+        case LP::vocalPodcast:           return "Vocal & Podcast";
+        case LP::djBeatLive:             return "DJ & Beat Analysis";
+        case LP::streamOverlay:          return "Stream / OBS Overlay";
+        case LP::musicVisualizerMv:      return "Music Visualizer (MV)";
+        case LP::onlyMilkdrop:           return "Pure MilkDrop";
+        case LP::fullDeepAnalysis:       return "Full: Deep Analysis";
+        case LP::fullAllInOne:           return "Full: All-in-One Studio";
+        case LP::stickBarMixing:         return "Bar: Mixing";
+        case LP::stickBarVisuals:        return "Bar: Visuals";
+        case LP::stickBarDesk:           return "Bar: Desk Companion";
+        case LP::fullCenterStage:        return "Full: Center Stage";
+        case LP::fullStudioMasterWall:   return "Full: Studio Master Wall";
+        case LP::fullCyberCockpit:       return "Full: Cyber Cockpit";
+        case LP::fullProducerDeskWall:   return "Full: Producer Desk Wall";
+        case LP::labShowcase:            return "Lab Showcase";
+        case LP::verticalLeft:           return "Left Vertical Bar";
+        case LP::verticalRight:          return "Right Vertical Bar";
+        case LP::stickBarTranscriber:    return "Bar: Transcriber";
+        case LP::stickBarPolar:          return "Bar: Polar Radar";
+        case LP::stickSideTranscriber:   return "Side: Transcriber";
+        case LP::stickSidePolar:         return "Side: Polar Radar";
+        case LP::stickSideMixing:        return "Side: Mixing";
+        case LP::stickSideDesk:          return "Side: Desk Companion";
+        case LP::transcriberStudio:      return "Transcriber Studio";
+        case LP::beatPitchLab:           return "Beat & Pitch Lab";
+        case LP::streamPolarPitch:       return "Stream: Polar & Pitch";
+        case LP::polarRadarStage:        return "Polar Radar Stage";
+        case LP::fullTranscriberPolar:   return "Full: Transcriber & Polar";
+        case LP::verticalCyberBeat:      return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::cyberBeat).titleEn;
+        case LP::verticalCrtUnderground: return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::crtUnderground).titleEn;
+        case LP::verticalMinimalVocal:   return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::minimalVocal).titleEn;
+        default:                         return "Custom Layout";
+    }
+}
+
 void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 {
     if (workspace == nullptr) return;
+    activePresetDisplayName_ = layoutPresetDisplayName (presetId);
    #if JUCE_MAC
     if (onWindowGeometryChangeRequested)
         onWindowGeometryChangeRequested();
@@ -6715,6 +6763,21 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
                              : y2k::preset::VerticalFramePresetId::cyberBeat;
         const auto& meta = y2k::preset::getVerticalFramePresetMeta (vId);
         activePresetDisplayName_ = meta.titleEn;
+
+        // 无论从主工具栏预设下拉还是 OBS 指南触发，9:16 竖屏录屏框都必须自动开启透明穿底中窗并收起底栏，
+        // 并同步推荐主题/皮肤，绝不把用户留在实心不透明黑底上把 DAW 钢琴卷帘遮死！
+        if (! isPluginHost)
+        {
+            PinkXP::applyTheme (meta.themeId);
+            PinkXP::applySkin  (meta.skinId);
+            if (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
+                PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+            if (isChromeVisible())
+            {
+                setChromeVisible (false);
+                revealArmed = true;
+            }
+        }
 
         auto* top = getTopLevelComponent();
         if (top == nullptr) top = this;
@@ -15601,6 +15664,20 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
 
     PinkXP::setTransparentOpacity (juce::jlimit (PinkXP::kMinTransparentOpacity, 1.0f, theme.transparentOpacity));
 
+    // P06: 便携工坊包可选背景提示（旧包为空 = 保持不变；9:16 官方包为 "transparent" -> 自动透出下方 DAW）
+    if (! isPluginHost && theme.backdropHint.isNotEmpty())
+    {
+        if (theme.backdropHint.equalsIgnoreCase ("transparent")
+            && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
+        {
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+        }
+        else if (theme.backdropHint.equalsIgnoreCase ("green_screen"))
+        {
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        }
+    }
+
     if (PinkXP::activeTypefaceStale())
     {
         // 完整走与切皮肤/切语言一致的字体重载 + 广播 + sendLookAndFeelChange + 浮窗/工坊刷新路径，
@@ -16271,6 +16348,9 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
     if (pkg.kind != y2k::preset::PresetKind::layoutOnly && pkg.theme.present)
         applyThemeSnippet (pkg.theme);
 
+    if (pkg.title.trim().isNotEmpty())
+        activePresetDisplayName_ = pkg.title.trim();
+
     juce::String toastMsg = y2k::tr ("Workshop preset applied");
 
     // 2) Hot-apply adaptive window mode/size (or keep current window if opted out) +
@@ -16649,6 +16729,8 @@ void Y2KmeterAudioProcessorEditor::setObsPreferredBackdrop (PinkXP::BackdropMode
     obsPreferredConfig_->backdrop = y2k::obs::sanitizeObsBackdropMode (mode);
     if (isObsOverlayModeActive())
         PinkXP::applyBackdropMode (obsPreferredConfig_->backdrop);
+    if (auto cb = onObsPreferencesChanged)
+        cb (obsPreferredConfig_->backdrop, obsPreferredConfig_->resolution);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
 }
@@ -16660,6 +16742,8 @@ void Y2KmeterAudioProcessorEditor::setObsPreferredResolution (y2k::obs::ObsResol
     obsPreferredConfig_->resolution = preset;
     if (isObsOverlayModeActive())
         enterObsOverlayMode (*obsPreferredConfig_);
+    if (auto cb = onObsPreferencesChanged)
+        cb (obsPreferredConfig_->backdrop, obsPreferredConfig_->resolution);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
 }
@@ -16882,11 +16966,15 @@ bool Y2KmeterAudioProcessorEditor::fillTrackCardInfoForObs (juce::String& outTit
                                                             double& outBpm,
                                                             juce::String& outKey) const
 {
+    bool populated = false;
+
     const auto ph = processor.getHostPlayheadSnapshot();
     if (ph.valid)
     {
-        outBpm = ph.bpm;
+        if (ph.bpm > 0.0)
+            outBpm = ph.bpm;
         outBar = TrackCardModule::formatBarBeatText (ph);
+        populated = true;
     }
 
     auto inspectPanel = [&] (ModulePanel* m) -> bool
@@ -16895,23 +16983,62 @@ bool Y2KmeterAudioProcessorEditor::fillTrackCardInfoForObs (juce::String& outTit
         {
             outTitle  = tc->getTrackTitle();
             outArtist = tc->getProducerCredit();
+            const auto tcKey = tc->getLiveKeyTextForObs();
+            if (tcKey.isNotEmpty())
+                outKey = tcKey;
+            if (outBpm <= 0.0)
+            {
+                const double tcBpm = tc->getLiveBpmForObs();
+                if (tcBpm > 0.0)
+                    outBpm = tcBpm;
+            }
             return true;
         }
         return false;
     };
 
+    bool foundCard = false;
     if (workspace != nullptr)
     {
         for (int i = 0; i < workspace->getNumModules(); ++i)
             if (inspectPanel (workspace->getModule (i)))
-                return true;
+            {
+                foundCard = true;
+                break;
+            }
     }
-    for (const auto& wnd : floatingWindows_)
+    if (! foundCard)
     {
-        if (wnd != nullptr && inspectPanel (&wnd->getModulePanel()))
-            return true;
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd != nullptr && inspectPanel (&wnd->getModulePanel()))
+            {
+                foundCard = true;
+                break;
+            }
+        }
     }
-    return false;
+    if (foundCard)
+        populated = true;
+
+    // 兜底：无论画布上是否摆放 TrackCardModule，均同步实时 AnalyserHub 音乐调性与 BPM，杜绝 WebSocket "key" 恒空
+    const auto ma = processor.getAnalyserHub().getMusicAnalysisResult();
+    if (outKey.isEmpty())
+    {
+        const auto detectedKey = TrackCardModule::formatMusicKeyText (ma);
+        if (detectedKey.isNotEmpty())
+        {
+            outKey = detectedKey;
+            populated = true;
+        }
+    }
+    if (outBpm <= 0.0 && ma.bpmValid && ma.bpm > 0.0f)
+    {
+        outBpm = (double) ma.bpm;
+        populated = true;
+    }
+
+    return populated;
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

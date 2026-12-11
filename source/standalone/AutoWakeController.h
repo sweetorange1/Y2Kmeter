@@ -27,6 +27,7 @@ inline constexpr double kAutoWakeInteractionGraceSec = 2.0;
 struct AutoWakeInput
 {
     bool   enabled                = false;
+    bool   obsOverlayActive       = false; // P06: OBS 挂件直采期间严禁静音自动隐身（防止直播中断采）
     double timeoutSec             = kDefaultAutoWakeTimeoutSec;
     bool   mediaPlaying           = false;
     float  latestAudioRmsDb       = -144.0f;
@@ -72,7 +73,7 @@ public:
             return { nextHidden, nextHidden != prevHidden };
         };
 
-        if (! in.enabled || in.hiddenInTray)
+        if (! in.enabled || in.hiddenInTray || in.obsOverlayActive)
         {
             quietStartSeconds_ = -1.0;
             return finish (false);

@@ -82,6 +82,10 @@ public:
     juce::String getProducerCredit() const noexcept { return producerCredit_; }
     void setProducerCredit (const juce::String& credit);
 
+    // P06 OBS 外联实时调性 / BPM 读取（优先测试覆盖值，其次 AnalyserHub 实时结果）
+    juce::String getLiveKeyTextForObs() const noexcept { return musicOverrideOn_ ? musicOverrideKey_ : liveKeyText_; }
+    double       getLiveBpmForObs()     const noexcept { return musicOverrideOn_ ? (double) musicOverrideBpm_ : (liveBpmValid_ ? (double) liveBpm_ : 0.0); }
+
     bool isHardwareBadgeShown() const noexcept { return showHardwareBadge_; }
     void setHardwareBadgeShown (bool shown);
 
