@@ -92,7 +92,7 @@ public:
     juce::Rectangle<int> getFpsButtonBoundsForTest (int fps) const;
     juce::Rectangle<int> getExportButtonBoundsForTest() const noexcept     { return exportBtnRc_; }
     juce::Rectangle<int> getOpenFolderButtonBoundsForTest() const noexcept { return openFolderBtnRc_; }
-    void setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec);
+    void setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder = true);
 
 private:
     enum class DragHandle { none, start, end };
@@ -106,6 +106,7 @@ private:
     void openAudioFileChooser();
     void openExportSaveChooser();
     void openOutputFolder();
+    juce::String computeFramingTipText() const;
     double xToSeconds (int x) const noexcept;
     int    secondsToX (double sec) const noexcept;
     static juce::String formatTimestamp (double sec);
@@ -130,6 +131,7 @@ private:
     int                  overrideCurFrame_       = 0;
     int                  overrideTotalFrames_    = 300;
     double               overrideEtaSec_         = 0.0;
+    bool                 overrideHwEncoder_      = true;
 
     // Layout rects
     juce::Rectangle<int> titleBarRc_;

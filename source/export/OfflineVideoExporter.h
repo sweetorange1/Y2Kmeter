@@ -44,8 +44,9 @@ struct LoadedExportAudio
 {
     juce::String            displayName;
     juce::File              sourceFile;
-    bool                    isBuiltInDemo   = false;
-    int                     sampleRate      = kExportTargetSampleRate;
+    bool                    isBuiltInDemo              = false;
+    bool                    wasTruncatedToMaxDuration  = false;
+    int                     sampleRate                 = kExportTargetSampleRate;
     int                     originalRate    = kExportTargetSampleRate;
     int                     originalChannels = 2;
     int64_t                 numSamples      = 0;
@@ -102,6 +103,7 @@ struct OfflineExportSpec
 struct OfflineExportProgress
 {
     bool         running             = false;
+    bool         finalizing          = false;
     bool         completed           = false;
     bool         cancelled           = false;
     bool         failed              = false;
@@ -131,6 +133,7 @@ public:
 
     OfflineExportProgress getProgress() const;
     bool                  isRunning() const noexcept;
+    std::thread::id       getEncoderWorkerThreadIdForTest() const noexcept { return encoderWorkerThreadId_; }
 
 private:
     struct QueuedFrame
@@ -142,6 +145,7 @@ private:
     };
 
     bool initializeOfflineWorkspace (const OfflineExportSpec& spec, juce::String& errorOut);
+    void runTrimPreRollWarmup();
     void renderNextFrameAndEnqueue();
     void renderSingleFrameInto (juce::Image& dst);
     void encoderWorkerLoop();
@@ -149,6 +153,7 @@ private:
     void teardownOfflineWorkspace();
 
     OfflineExportSpec                        spec_;
+    Mp4EncoderConfig                         pendingEncCfg_;
     int                                      outW_             = 1920;
     int                                      outH_             = 1080;
     int64_t                                  trimStartSample_  = 0;
@@ -156,6 +161,7 @@ private:
     int                                      totalFrames_      = 0;
     int                                      producedFrames_   = 0;
     double                                   simTimeSec_       = 0.0;
+    double                                   simTimeOffsetSec_ = 0.0;
     double                                   startWallSec_     = 0.0;
 
     // Pre-computed static showcase mat background (painted once per export for maximum speed!)
@@ -173,6 +179,11 @@ private:
 
     Mp4VideoEncoder                          encoder_;
     std::thread                              encoderThread_;
+    std::thread::id                          encoderWorkerThreadId_ {};
+    std::mutex                               openMutex_;
+    std::condition_variable                  openCv_;
+    bool                                     openReady_        = false;
+    bool                                     openSucceeded_    = false;
     std::mutex                               queueMutex_;
     std::condition_variable                  queueCv_;
     std::deque<QueuedFrame>                  pendingQueue_;
@@ -180,6 +191,7 @@ private:
     std::atomic<bool>                        cancelRequested_  { false };
     std::atomic<bool>                        workerFailed_     { false };
     std::atomic<bool>                        running_          { false };
+    std::atomic<bool>                        finalizing_       { false };
     std::atomic<bool>                        completed_        { false };
     std::atomic<bool>                        cancelled_        { false };
     std::atomic<int>                         encodedFrames_    { 0 };

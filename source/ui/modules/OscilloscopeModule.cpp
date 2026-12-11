@@ -2149,7 +2149,7 @@ void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int>
         if (canvas.getWidth() >= 140)
         {
             PinkXP::drawCachedText (g, getWaveModeTag(),
-                                    juce::Rectangle<int> (canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12),
+                                    juce::Rectangle<int> (canvas.getRight() - 110, canvas.getBottom() - 14, 104, 12),
                                     juce::Justification::centredRight, 8.5f, juce::Font::plain,
                                     PinkXP::ink.withAlpha (0.60f), true);
         }
@@ -2384,7 +2384,7 @@ void OscilloscopeModule::drawWaveform(juce::Graphics& g, juce::Rectangle<int> ca
         g.setColour (PinkXP::ink.withAlpha (0.60f));
         g.setFont   (PinkXP::getAxisFont (8.5f, juce::Font::plain));
         g.drawText  (getWaveModeTag(),
-                     canvas.getRight() - 108, canvas.getBottom() - 14, 104, 12,
+                     canvas.getRight() - 110, canvas.getBottom() - 14, 104, 12,
                      juce::Justification::centredRight, false);
     }
 }

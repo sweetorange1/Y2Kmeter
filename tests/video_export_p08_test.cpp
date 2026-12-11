@@ -343,6 +343,61 @@ void testAudioLoaderResamplerAndRationalStepper (const juce::File& tempDir)
            && ts == 0.0 && std::abs (te - 5.0) < 0.01
            && invE > invS && invE <= demo.durationSeconds,
            "T2.4 Built-in 5s Demo Track & trim range clamping behave deterministically");
+
+    // T2.5 Anti-aliased 96kHz -> 48kHz downsampler: 38kHz ultrasonic tone attenuated < -24 dB, 1kHz tone preserved
+    {
+        auto writeFreqWav = [&] (const juce::File& f, double sr, double freqHz, float amp, double sec) -> bool
+        {
+            if (f.existsAsFile()) f.deleteFile();
+            auto out = std::make_unique<juce::FileOutputStream> (f);
+            if (! out->openedOk()) return false;
+            std::unique_ptr<juce::AudioFormatWriter> w (wavFmt.createWriterFor (out.get(), sr, 2u, 16, {}, 0));
+            if (w == nullptr) return false;
+            out.release();
+            const int n = juce::roundToInt (sr * sec);
+            juce::AudioBuffer<float> buf (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const float v = amp * std::sin (juce::MathConstants<float>::twoPi * (float) freqHz * (float) i / (float) sr);
+                buf.setSample (0, i, v);
+                buf.setSample (1, i, v);
+            }
+            return w->writeFromAudioSampleBuffer (buf, 0, n);
+        };
+
+        auto measureMiddleRms = [] (const juce::AudioBuffer<float>& b) -> double
+        {
+            const int n = b.getNumSamples();
+            const int s0 = n / 5;
+            const int s1 = (n * 4) / 5;
+            if (s1 <= s0) return 0.0;
+            const float* p = b.getReadPointer (0);
+            double sumSq = 0.0;
+            for (int i = s0; i < s1; ++i)
+                sumSq += (double) p[i] * (double) p[i];
+            return std::sqrt (sumSq / (double) (s1 - s0));
+        };
+
+        const auto ultraWav = tempDir.getChildFile ("test_96k_38khz_ultrasonic.wav");
+        const auto passWav  = tempDir.getChildFile ("test_96k_1khz_passband.wav");
+        const bool w1 = writeFreqWav (ultraWav, 96000.0, 38000.0, 0.8f, 0.5);
+        const bool w2 = writeFreqWav (passWav,  96000.0,  1000.0, 0.8f, 0.5);
+
+        juce::String e1, e2;
+        const auto ultraLoaded = loadAudioFileForExport (ultraWav, e1);
+        const auto passLoaded  = loadAudioFileForExport (passWav,  e2);
+
+        const double refRms   = 0.8 / std::sqrt (2.0);
+        const double ultraRms = measureMiddleRms (ultraLoaded.stereoPcm);
+        const double passRms  = measureMiddleRms (passLoaded.stereoPcm);
+        const double ultraDb  = 20.0 * std::log10 (juce::jmax (1e-9, ultraRms / refRms));
+        const double passDb   = 20.0 * std::log10 (juce::jmax (1e-9, passRms  / refRms));
+
+        check (w1 && w2 && ultraLoaded.isValid() && passLoaded.isValid()
+               && ultraDb < -24.0 && std::abs (passDb) < 1.0,
+               "T2.5 Anti-aliased 96kHz->48kHz downsampler attenuates 38kHz ultrasonic < -24 dB & keeps 1kHz flat",
+               "ultraDb=" + juce::String (ultraDb, 1) + "dB passDb=" + juce::String (passDb, 2) + "dB");
+    }
 }
 
 // ============================================================================
@@ -447,6 +502,85 @@ void testEndToEndMp4Exports (const juce::File& tempDir)
         check (gsOk && trOk,
                "T3.4 Green Screen preserves #00FF00 chroma key & Transparent composites cleanly onto opaque Y2K mat",
                "gsCorner=" + cornerGs.toDisplayString (false) + " trCorner=" + cornerTr.toDisplayString (false));
+    }
+
+    // T3.5 Single-MTA COM worker thread isolation on BOTH success and open-failure
+    {
+        const auto callerTid = std::this_thread::get_id();
+
+        OfflineExportSpec okSpec;
+        okSpec.layoutXml        = xml16x9;
+        okSpec.sourceCanvasSize = { 1108, 610 };
+        okSpec.format           = VideoExportFormat::landscape16x9;
+        okSpec.fps              = 30;
+        okSpec.trimStartSec     = 0.0;
+        okSpec.trimEndSec       = 0.25;
+        okSpec.outputFile       = tempDir.getChildFile ("p08_mta_ok.mp4");
+        okSpec.audio            = demoShort;
+
+        OfflineVideoExporter expOk;
+        const auto progOk = expOk.runBlocking (okSpec);
+        const auto okTid  = expOk.getEncoderWorkerThreadIdForTest();
+        const bool okThreadDistinct = progOk.completed
+                                   && okTid != std::thread::id {}
+                                   && okTid != callerTid;
+
+        // Pre-create a non-empty directory at the exact .y2kpart path so open() fails cleanly on encoderThread_
+        const auto failMp4     = tempDir.getChildFile ("p08_mta_fail.mp4");
+        const auto failPartDir = juce::File (failMp4.getFullPathName() + ".y2kpart");
+        failPartDir.createDirectory();
+        failPartDir.getChildFile ("lock.txt").replaceWithText ("non_empty");
+        OfflineExportSpec failSpec = okSpec;
+        failSpec.outputFile        = failMp4;
+
+        OfflineVideoExporter expFail;
+        const bool startedFail = expFail.start (failSpec);
+        const auto failTid     = expFail.getEncoderWorkerThreadIdForTest();
+        const bool failThreadDistinct = (! startedFail)
+                                     && ! expFail.isRunning()
+                                     && expFail.getProgress().failed
+                                     && failTid != std::thread::id {}
+                                     && failTid != callerTid;
+
+        check (okThreadDistinct && failThreadDistinct,
+               "T3.5 Single-MTA encoder thread owns open/write/finish/abort on both success & open-failure",
+               "ok=" + juce::String ((int) okThreadDistinct) + " failStarted=" + juce::String ((int) startedFail));
+    }
+
+    // T3.6 Trimmed-clip (trimStart = 1.5s) Frame-0 DSP pre-roll warmup produces live non-silent Frame 0
+    {
+        const auto demo2s = generateBuiltInDemoTrack (2.2);
+        LoadedExportAudio silentAudio = demo2s;
+        silentAudio.stereoPcm.clear();
+
+        OfflineExportSpec coldSpec;
+        coldSpec.layoutXml        = xml16x9;
+        coldSpec.sourceCanvasSize = { 1108, 610 };
+        coldSpec.format           = VideoExportFormat::landscape16x9;
+        coldSpec.fps              = 30;
+        coldSpec.trimStartSec     = 0.0;
+        coldSpec.trimEndSec       = 0.25;
+        coldSpec.outputFile       = tempDir.getChildFile ("p08_preroll_cold.mp4");
+        coldSpec.audio            = silentAudio;
+
+        OfflineExportSpec trimSpec = coldSpec;
+        trimSpec.trimStartSec      = 1.5;
+        trimSpec.trimEndSec        = 1.75;
+        trimSpec.outputFile        = tempDir.getChildFile ("p08_preroll_trimmed.mp4");
+        trimSpec.audio             = demo2s;
+
+        OfflineVideoExporter expCold, expTrim;
+        const auto pCold = expCold.runBlocking (coldSpec);
+        const auto pTrim = expTrim.runBlocking (trimSpec);
+
+        const auto probeCold = probeAndDecodeMp4File (coldSpec.outputFile, 0.1);
+        const auto probeTrim = probeAndDecodeMp4File (trimSpec.outputFile, 0.1);
+        const int frame0Diff = countChangedPixels (probeCold.firstFrame, probeTrim.firstFrame);
+
+        check (pCold.completed && pTrim.completed && probeCold.valid && probeTrim.valid
+               && frame0Diff > 80,
+               "T3.6 Trimmed-clip (trimStart=1.5s) DSP pre-roll warmup delivers live energetic Frame 0",
+               "frame0Diff=" + juce::String (frame0Diff));
     }
 }
 
@@ -632,7 +766,15 @@ void testDialogEditorWiringAndI18n()
             "Exported Beat Visual MV MP4!",
             "Export failed - check disk space and folder permissions.",
             "Select Audio Track (WAV / MP3 / FLAC)",
-            "Save Beat Visual MV MP4"
+            "Save Beat Visual MV MP4",
+            "Audio loaded (capped to 12 min max)! Drag trim handles or click Export MP4.",
+            "Rendering & encoding BT.709 MP4 (Hardware MFT)...",
+            "Rendering & encoding BT.709 MP4 (Software MFT)...",
+            "Finalizing MP4...",
+            "Finalizing MP4 container & audio/video index...",
+            "Full-bleed fit | Native OS encoder",
+            "Framed fit - tip: pick a 9:16 preset for full vertical",
+            "Framed Y2K fit - preserves exact module aspect"
         };
         int missing = 0;
         juce::String firstMissing;
@@ -744,13 +886,20 @@ void dumpP08DemosAndScreenshots (const juce::File& mp4OutDir, const juce::File& 
             ed->paintEntireComponent (g, true);
         }
 
-        ExportVideoContent dlg;
+        ExportVideoCallbacks dlgCbs;
+        dlgCbs.queryWorkspaceSnapshot = []() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot snap;
+            snap.canvasSize = { 1108, 610 };
+            return snap;
+        };
+        ExportVideoContent dlg (std::move (dlgCbs));
         dlg.loadDemoTrack (5.0);
         dlg.setTrimRange (0.5, 4.5);
         dlg.setFormat (showProgress ? VideoExportFormat::portrait9x16 : VideoExportFormat::landscape16x9);
         dlg.setFps (60);
         if (showProgress)
-            dlg.setVisualProgressOverrideForTest (true, 192, 300, 2.4);
+            dlg.setVisualProgressOverrideForTest (true, 192, 300, 2.4, true);
 
         const auto dsz = dlg.computeRequiredSize();
         dlg.setBounds (0, 0, dsz.x, dsz.y);

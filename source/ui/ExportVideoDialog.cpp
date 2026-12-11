@@ -203,7 +203,9 @@ bool ExportVideoContent::loadAudioFile (const juce::File& file)
 
     statusIsSuccess_ = false;
     statusIsError_   = false;
-    statusNote_      = y2k::tr ("Audio loaded! Drag trim handles or click Export MP4.");
+    statusNote_      = audio_.wasTruncatedToMaxDuration
+                           ? y2k::tr ("Audio loaded (capped to 12 min max)! Drag trim handles or click Export MP4.")
+                           : y2k::tr ("Audio loaded! Drag trim handles or click Export MP4.");
     repaint();
     return true;
 }
@@ -306,6 +308,11 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
         return;
     }
 
+    const auto startProg = exporter_.getProgress();
+    statusNote_ = startProg.usedHardwareEncoder
+                      ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
+                      : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
+
     startTimer (8);
     repaint();
 }
@@ -334,7 +341,17 @@ void ExportVideoContent::timerCallback()
 
     const bool stillRunning = exporter_.pumpInteractiveSlice (14.0);
     const auto prog = exporter_.getProgress();
-    if (! stillRunning)
+    if (stillRunning)
+    {
+        statusIsSuccess_ = false;
+        statusIsError_   = false;
+        statusNote_      = prog.finalizing
+                               ? y2k::tr ("Finalizing MP4 container & audio/video index...")
+                               : (prog.usedHardwareEncoder
+                                      ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
+                                      : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)..."));
+    }
+    else
     {
         stopTimer();
         if (prog.completed)
@@ -364,13 +381,44 @@ void ExportVideoContent::timerCallback()
     repaint();
 }
 
-void ExportVideoContent::setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec)
+void ExportVideoContent::setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder)
 {
     visualProgressOverride_ = active;
     overrideCurFrame_       = curFrame;
     overrideTotalFrames_    = juce::jmax (1, totalFrames);
     overrideEtaSec_         = etaSec;
+    overrideHwEncoder_      = hwEncoder;
+    if (active)
+    {
+        statusIsSuccess_ = false;
+        statusIsError_   = false;
+        statusNote_      = hwEncoder
+                               ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
+                               : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
+    }
     repaint();
+}
+
+juce::String ExportVideoContent::computeFramingTipText() const
+{
+    juce::Point<int> srcSz { 1108, 610 };
+    if (callbacks_.queryWorkspaceSnapshot)
+    {
+        const auto snap = callbacks_.queryWorkspaceSnapshot();
+        if (snap.canvasSize.x > 0 && snap.canvasSize.y > 0)
+            srcSz = snap.canvasSize;
+    }
+
+    const auto dstRes = getFormatResolution (format_);
+    const double srcAspect  = (double) srcSz.x / (double) juce::jmax (1, srcSz.y);
+    const double dstAspect  = (double) dstRes.x / (double) juce::jmax (1, dstRes.y);
+    const double aspectDiff = std::abs (srcAspect - dstAspect) / juce::jmax (0.01, dstAspect);
+
+    if (aspectDiff <= 0.14)
+        return y2k::tr ("Full-bleed fit | Native OS encoder");
+    if (format_ == VideoExportFormat::portrait9x16 && srcAspect > 1.05)
+        return y2k::tr ("Framed fit - tip: pick a 9:16 preset for full vertical");
+    return y2k::tr ("Framed Y2K fit - preserves exact module aspect");
 }
 
 void ExportVideoContent::rebuildLayout()
@@ -657,8 +705,8 @@ void ExportVideoContent::paint (juce::Graphics& g)
                                            juce::jmax (40, step2CardRc_.getRight() - PinkXP::ui (12) - noteX),
                                            fpsBtns_.front().bounds.getHeight());
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
-        g.setColour (PinkXP::ink.withAlpha (0.80f));
-        g.drawText (y2k::tr ("Zero dropped frames | Native OS hardware encoder"),
+        g.setColour (PinkXP::ink.withAlpha (0.86f));
+        g.drawText (computeFramingTipText(),
                     noteRc, juce::Justification::centredRight, true);
     }
 
@@ -668,11 +716,13 @@ void ExportVideoContent::paint (juce::Graphics& g)
         OfflineExportProgress prog = exporter_.getProgress();
         if (visualProgressOverride_)
         {
-            prog.running      = true;
-            prog.currentFrame = overrideCurFrame_;
-            prog.totalFrames  = overrideTotalFrames_;
-            prog.fraction     = (double) overrideCurFrame_ / (double) juce::jmax (1, overrideTotalFrames_);
-            prog.etaSeconds   = overrideEtaSec_;
+            prog.running             = true;
+            prog.finalizing          = false;
+            prog.currentFrame        = overrideCurFrame_;
+            prog.totalFrames         = overrideTotalFrames_;
+            prog.fraction            = juce::jmin (0.99, (double) overrideCurFrame_ / (double) juce::jmax (1, overrideTotalFrames_));
+            prog.etaSeconds          = overrideEtaSec_;
+            prog.usedHardwareEncoder = overrideHwEncoder_;
         }
 
         // Crisp segmented hard-pixel progress bar
@@ -688,10 +738,17 @@ void ExportVideoContent::paint (juce::Graphics& g)
         juce::String progText;
         if (prog.running)
         {
-            const int pct = juce::jlimit (0, 100, juce::roundToInt (prog.fraction * 100.0));
-            progText = juce::String (pct) + "%  ("
-                     + juce::String (prog.currentFrame) + " / " + juce::String (prog.totalFrames) + ")  |  "
-                     + y2k::tr ("ETA") + " " + juce::String (juce::jmax (0.1, prog.etaSeconds), 1) + "s";
+            if (prog.finalizing)
+            {
+                progText = "99%  |  " + y2k::tr ("Finalizing MP4...");
+            }
+            else
+            {
+                const int pct = juce::jlimit (0, 99, juce::roundToInt (prog.fraction * 100.0));
+                progText = juce::String (pct) + "%  ("
+                         + juce::String (prog.currentFrame) + " / " + juce::String (prog.totalFrames) + ")  |  "
+                         + y2k::tr ("ETA") + " " + juce::String (juce::jmax (0.1, prog.etaSeconds), 1) + "s";
+            }
         }
         else if (prog.completed)
         {
@@ -708,6 +765,13 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.drawText (progText, pInner.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
 
         // Inline status banner
+        const juce::String displayStatus = prog.running
+            ? (prog.finalizing
+                   ? y2k::tr ("Finalizing MP4 container & audio/video index...")
+                   : (prog.usedHardwareEncoder
+                          ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
+                          : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...")))
+            : statusNote_;
         const juce::Colour stBg = statusIsError_   ? PinkXP::danger.withAlpha (0.16f)
                                 : statusIsSuccess_ ? PinkXP::ok.withAlpha (0.16f)
                                                    : PinkXP::face;
@@ -718,7 +782,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         g.setFont (PinkXP::getNoteFont (9.5f, (statusIsSuccess_ || statusIsError_) ? juce::Font::bold : juce::Font::plain));
         g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::ink);
-        g.drawText (statusNote_, statusStripRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
+        g.drawText (displayStatus, statusStripRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
 
         // Footer buttons: [Export MP4] / [Cancel] + [Open Folder]
         if (busy)
@@ -1075,10 +1139,13 @@ void ExportVideoDialog::closeButtonPressed()
 
 void ExportVideoDialog::recenterInAnchorDisplay (juce::Rectangle<int> anchor)
 {
-    const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (anchor);
-    const auto userArea = (disp != nullptr)
-                              ? disp->userArea
-                              : juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* disp     = displays.getDisplayForRect (anchor);
+    if (disp == nullptr)
+        disp = displays.getPrimaryDisplay();
+    const juce::Rectangle<int> userArea = (disp != nullptr)
+                                              ? disp->userArea
+                                              : juce::Rectangle<int> { 0, 0, 1280, 720 };
 
     const int w = getWidth();
     const int h = getHeight();

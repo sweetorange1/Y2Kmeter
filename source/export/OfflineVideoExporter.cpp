@@ -214,33 +214,31 @@ LoadedExportAudio loadAudioFileForExport (const juce::File& file, juce::String& 
 
     // Cap single export source cleanly to 12 minutes to prevent multi-GB RAM spikes on corrupt headers
     const int64_t maxSrcSamples = static_cast<int64_t> (srcRate * 720.0);
+    const bool    truncated     = (srcLen > maxSrcSamples);
     const int64_t readSamples   = juce::jmin (srcLen, maxSrcSamples);
 
-    juce::AudioBuffer<float> rawBuf (juce::jmax (2, srcCh), (int) readSamples);
-    rawBuf.clear();
-    if (! reader->read (&rawBuf, 0, (int) readSamples, 0, true, true))
-    {
-        errorOut = "Failed to decode PCM samples from audio file.";
-        return out;
-    }
+    constexpr int kReadChunk = 16384;
+    juce::AudioBuffer<float> chunkBuf (juce::jmax (2, srcCh), kReadChunk);
+    const bool needResample  = (std::abs (srcRate - (double) kExportTargetSampleRate) >= 0.5);
+    const bool needAntiAlias = (srcRate > 48500.0);
 
-    // Fold mono / multi-channel cleanly into stereo
-    juce::AudioBuffer<float> stereoSrc (2, (int) readSamples);
-    if (srcCh == 1)
+    if (! needResample)
     {
-        stereoSrc.copyFrom (0, 0, rawBuf, 0, 0, (int) readSamples);
-        stereoSrc.copyFrom (1, 0, rawBuf, 0, 0, (int) readSamples);
-    }
-    else
-    {
-        stereoSrc.copyFrom (0, 0, rawBuf, 0, 0, (int) readSamples);
-        stereoSrc.copyFrom (1, 0, rawBuf, 1, 0, (int) readSamples);
-    }
-
-    // Resample cleanly to 48000 Hz stereo if needed
-    if (std::abs (srcRate - (double) kExportTargetSampleRate) < 0.5)
-    {
-        out.stereoPcm = std::move (stereoSrc);
+        out.stereoPcm.setSize (2, (int) readSamples, false, true, false);
+        int64_t pos = 0;
+        while (pos < readSamples)
+        {
+            const int todo = (int) juce::jmin<int64_t> (kReadChunk, readSamples - pos);
+            chunkBuf.clear (0, todo);
+            if (! reader->read (&chunkBuf, 0, todo, pos, true, true))
+            {
+                errorOut = "Failed to decode PCM samples from audio file.";
+                return out;
+            }
+            out.stereoPcm.copyFrom (0, (int) pos, chunkBuf, 0, 0, todo);
+            out.stereoPcm.copyFrom (1, (int) pos, chunkBuf, srcCh > 1 ? 1 : 0, 0, todo);
+            pos += todo;
+        }
     }
     else
     {
@@ -248,22 +246,118 @@ LoadedExportAudio loadAudioFileForExport (const juce::File& file, juce::String& 
         const int dstSamples = juce::jmax (1, static_cast<int> (std::llround ((double) readSamples / speedRatio)));
         out.stereoPcm.setSize (2, dstSamples, false, true, false);
 
-        for (int ch = 0; ch < 2; ++ch)
+        // 8th-order Butterworth anti-aliasing low-pass (~20.5 kHz) when downsampling from >48 kHz
+        // (eliminates ultrasonic foldback aliasing to < -40 dB at 38 kHz while keeping 20Hz-19kHz flat)
+        static constexpr double kButterworth8Q[4] = {
+            0.5097955791041592,
+            0.6013448869350453,
+            0.8999762231364156,
+            2.5629154477415061
+        };
+        juce::IIRFilter aaFilter[2][4];
+        if (needAntiAlias)
         {
-            juce::LagrangeInterpolator interp;
-            interp.reset();
-            interp.process (speedRatio, stereoSrc.getReadPointer (ch), out.stereoPcm.getWritePointer (ch), dstSamples);
+            const double cutoffHz = juce::jmin (20500.0, srcRate * 0.45);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                for (int st = 0; st < 4; ++st)
+                {
+                    aaFilter[ch][st].setCoefficients (
+                        juce::IIRCoefficients::makeLowPass (srcRate, cutoffHz, kButterworth8Q[st]));
+                    aaFilter[ch][st].reset();
+                }
+            }
+        }
+
+        juce::LagrangeInterpolator interp[2];
+        interp[0].reset();
+        interp[1].reset();
+
+        std::vector<float> inRing[2];
+        inRing[0].reserve ((size_t) kReadChunk * 2u);
+        inRing[1].reserve ((size_t) kReadChunk * 2u);
+
+        int64_t srcPos = 0;
+        int     dstPos = 0;
+        int     avail  = 0;
+
+        while (dstPos < dstSamples)
+        {
+            if (srcPos < readSamples && avail < kReadChunk)
+            {
+                const int toRead = (int) juce::jmin<int64_t> (kReadChunk, readSamples - srcPos);
+                chunkBuf.clear (0, toRead);
+                if (! reader->read (&chunkBuf, 0, toRead, srcPos, true, true))
+                {
+                    errorOut = "Failed to decode PCM samples from audio file.";
+                    return out;
+                }
+
+                const float* src0 = chunkBuf.getReadPointer (0);
+                const float* src1 = chunkBuf.getReadPointer (srcCh > 1 ? 1 : 0);
+                const int prevAvail = avail;
+                inRing[0].resize ((size_t) (prevAvail + toRead));
+                inRing[1].resize ((size_t) (prevAvail + toRead));
+                std::memcpy (inRing[0].data() + prevAvail, src0, (size_t) toRead * sizeof (float));
+                std::memcpy (inRing[1].data() + prevAvail, src1, (size_t) toRead * sizeof (float));
+
+                if (needAntiAlias)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int st = 0; st < 4; ++st)
+                            aaFilter[ch][st].processSamples (inRing[ch].data() + prevAvail, toRead);
+                }
+
+                avail  += toRead;
+                srcPos += toRead;
+            }
+
+            const bool atEof = (srcPos >= readSamples);
+            int outCount = 0;
+            if (! atEof)
+            {
+                const int usableIn = juce::jmax (0, avail - 64);
+                outCount = juce::jmin (dstSamples - dstPos,
+                                       static_cast<int> (std::floor ((double) usableIn / speedRatio)));
+                if (outCount <= 0)
+                    continue;
+            }
+            else
+            {
+                outCount = dstSamples - dstPos;
+                if (outCount <= 0)
+                    break;
+            }
+
+            const int usedL = interp[0].process (speedRatio, inRing[0].data(),
+                                                 out.stereoPcm.getWritePointer (0) + dstPos,
+                                                 outCount, avail, 0);
+            const int usedR = interp[1].process (speedRatio, inRing[1].data(),
+                                                 out.stereoPcm.getWritePointer (1) + dstPos,
+                                                 outCount, avail, 0);
+            const int used = juce::jlimit (0, avail, juce::jmax (usedL, usedR));
+            const int rem  = avail - used;
+            if (rem > 0 && used > 0)
+            {
+                std::memmove (inRing[0].data(), inRing[0].data() + used, (size_t) rem * sizeof (float));
+                std::memmove (inRing[1].data(), inRing[1].data() + used, (size_t) rem * sizeof (float));
+            }
+            avail = rem;
+            inRing[0].resize ((size_t) avail);
+            inRing[1].resize ((size_t) avail);
+            dstPos += outCount;
         }
     }
 
-    out.displayName      = file.getFileName();
-    out.sourceFile       = file;
-    out.isBuiltInDemo    = false;
-    out.sampleRate       = kExportTargetSampleRate;
-    out.originalRate     = juce::roundToInt (srcRate);
-    out.originalChannels = srcCh;
-    out.numSamples       = out.stereoPcm.getNumSamples();
-    out.durationSeconds  = (double) out.numSamples / (double) kExportTargetSampleRate;
+    out.displayName               = file.getFileName();
+    out.sourceFile                = file;
+    out.isBuiltInDemo             = false;
+    out.wasTruncatedToMaxDuration = truncated;
+    out.sampleRate                = kExportTargetSampleRate;
+    out.originalRate              = juce::roundToInt (srcRate);
+    out.originalChannels          = srcCh;
+    out.numSamples                = out.stereoPcm.getNumSamples();
+    out.durationSeconds           = (double) out.numSamples / (double) kExportTargetSampleRate;
     computeWaveformPeaks (out.stereoPcm, out.waveformPeaks);
     return out;
 }
@@ -453,7 +547,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     offlineProc_->getAnalyserHub().setExternalFrameClock (true);
 
     offlineWorkspace_ = std::make_unique<ModuleWorkspace>();
-    offlineWorkspace_->setMinimalMode (true);
+    offlineWorkspace_->setChromeVisible (false);
     Y2KmeterAudioProcessor* procPtr = offlineProc_.get();
     const bool pluginHost = spec.isPluginHost;
     offlineWorkspace_->setModuleFactory ([procPtr, pluginHost] (ModuleType t) -> std::unique_ptr<ModulePanel>
@@ -564,6 +658,10 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
 
             if (drawFrameBezel_)
             {
+                // Crisp outer 2px Y2K frame around the showcase mat (hard edges, 0px corner radius)
+                bg.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.35f) : PinkXP::sel.withAlpha (0.40f));
+                bg.drawRect (juce::Rectangle<int> (0, 0, outW_, outH_).reduced (10), 2);
+
                 const juce::Colour crossCol = isLightTheme ? PinkXP::dark.withAlpha (0.50f) : PinkXP::sel.withAlpha (0.55f);
                 drawCornerTick (bg, 22, 22, 6, crossCol);
                 drawCornerTick (bg, outW_ - 22, 22, 6, crossCol);
@@ -631,18 +729,21 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
                                               static_cast<int64_t> (std::llround (spec_.trimEndSec * (double) kExportTargetSampleRate)));
 
     const double clipDurSec = static_cast<double> (trimEndSample_ - trimStartSample_) / (double) kExportTargetSampleRate;
-    totalFrames_ = juce::jmax (1, static_cast<int> (std::llround (clipDurSec * (double) spec_.fps)));
-    producedFrames_ = 0;
-    simTimeSec_     = 0.0;
-    startWallSec_   = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    totalFrames_      = juce::jmax (1, static_cast<int> (std::llround (clipDurSec * (double) spec_.fps)));
+    producedFrames_   = 0;
+    simTimeSec_       = 0.0;
+    simTimeOffsetSec_ = 0.0;
+    startWallSec_     = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     cancelRequested_.store (false, std::memory_order_release);
     workerFailed_.store (false, std::memory_order_release);
+    finalizing_.store (false, std::memory_order_release);
     completed_.store (false, std::memory_order_release);
     cancelled_.store (false, std::memory_order_release);
     encodedFrames_.store (0, std::memory_order_release);
     usedHwEncoder_.store (false, std::memory_order_release);
-    producerFinished_ = false;
+    encoderWorkerThreadId_ = {};
+    producerFinished_      = false;
     pendingQueue_.clear();
     {
         std::lock_guard<std::mutex> lk (errorMutex_);
@@ -658,32 +759,95 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         return false;
     }
 
-    Mp4EncoderConfig encCfg;
-    encCfg.outputFile      = spec_.outputFile;
-    encCfg.width           = outW_;
-    encCfg.height          = outH_;
-    encCfg.fps             = spec_.fps;
-    encCfg.sampleRate      = kExportTargetSampleRate;
-    encCfg.numChannels     = 2;
-    encCfg.videoBitrateBps = (spec_.fps >= 60) ? 14000000u : 9000000u;
-    encCfg.audioBitrateBps = 192000u;
+    // Deterministic DSP pre-roll warmup when starting mid-track (trimStart > 0) so Frame 0
+    // already reflects live spectrum / loudness / oscilloscope energy instead of a cold start.
+    runTrimPreRollWarmup();
 
-    if (! encoder_.open (encCfg))
+    pendingEncCfg_ = {};
+    pendingEncCfg_.outputFile      = spec_.outputFile;
+    pendingEncCfg_.width           = outW_;
+    pendingEncCfg_.height          = outH_;
+    pendingEncCfg_.fps             = spec_.fps;
+    pendingEncCfg_.sampleRate      = kExportTargetSampleRate;
+    pendingEncCfg_.numChannels     = 2;
+    pendingEncCfg_.videoBitrateBps = (spec_.fps >= 60) ? 14000000u : 9000000u;
+    pendingEncCfg_.audioBitrateBps = 192000u;
+
     {
-        {
-            std::lock_guard<std::mutex> lk (errorMutex_);
-            lastError_ = encoder_.getLastError();
-        }
+        std::lock_guard<std::mutex> lk (openMutex_);
+        openReady_     = false;
+        openSucceeded_ = false;
+    }
+
+    // Spawn dedicated MTA worker thread that owns the ENTIRE COM / Media Foundation lifecycle
+    // (CoInitializeEx(COINIT_MULTITHREADED) -> open -> WriteSample -> finish/abort -> CoUninitialize).
+    encoderThread_ = std::thread ([this]() { encoderWorkerLoop(); });
+
+    bool openedOk = false;
+    {
+        std::unique_lock<std::mutex> lk (openMutex_);
+        openCv_.wait (lk, [this]() { return openReady_; });
+        openedOk = openSucceeded_;
+    }
+
+    if (! openedOk)
+    {
+        if (encoderThread_.joinable())
+            encoderThread_.join();
         teardownOfflineWorkspace();
         workerFailed_.store (true, std::memory_order_release);
         return false;
     }
 
-    usedHwEncoder_.store (encoder_.usedHardwareEncoder(), std::memory_order_release);
     running_.store (true, std::memory_order_release);
-
-    encoderThread_ = std::thread ([this]() { encoderWorkerLoop(); });
     return true;
+}
+
+void OfflineVideoExporter::runTrimPreRollWarmup()
+{
+    simTimeOffsetSec_ = 0.0;
+    if (trimStartSample_ <= 0 || offlineProc_ == nullptr || ! spec_.audio.isValid())
+        return;
+
+    const int64_t warmStart   = juce::jmax<int64_t> (0, trimStartSample_ - (int64_t) kExportTargetSampleRate);
+    const int64_t warmSamples = trimStartSample_ - warmStart;
+    if (warmSamples <= 0)
+        return;
+
+    const int warmFrames = juce::jmax (1, static_cast<int> (std::llround (
+        ((double) warmSamples / (double) kExportTargetSampleRate) * (double) spec_.fps)));
+
+    const float* srcL = spec_.audio.stereoPcm.getReadPointer (0);
+    const float* srcR = spec_.audio.stereoPcm.getReadPointer (1);
+
+    for (int wf = 0; wf < warmFrames; ++wf)
+    {
+        const int64_t w0 = (static_cast<int64_t> (wf) * warmSamples) / warmFrames;
+        const int64_t w1 = (static_cast<int64_t> (wf + 1) * warmSamples) / warmFrames;
+        const int wCount = static_cast<int> (juce::jmax<int64_t> (0, w1 - w0));
+
+        int offset = 0;
+        while (offset < wCount)
+        {
+            const int chunk = juce::jmin (512, wCount - offset);
+            scratchAudioBuf_.setSize (2, chunk, false, false, true);
+            float* dstL = scratchAudioBuf_.getWritePointer (0);
+            float* dstR = scratchAudioBuf_.getWritePointer (1);
+            for (int i = 0; i < chunk; ++i)
+            {
+                const int64_t srcPos = warmStart + w0 + offset + i;
+                dstL[i] = (srcPos >= 0 && srcPos < spec_.audio.numSamples) ? srcL[srcPos] : 0.0f;
+                dstR[i] = (srcPos >= 0 && srcPos < spec_.audio.numSamples) ? srcR[srcPos] : 0.0f;
+            }
+            offlineProc_->processBlock (scratchAudioBuf_, emptyMidi_);
+            offset += chunk;
+        }
+
+        const double wt = static_cast<double> (wf + 1) / static_cast<double> (spec_.fps);
+        offlineProc_->getAnalyserHub().dispatchFrameNow (wt);
+    }
+
+    simTimeOffsetSec_ = static_cast<double> (warmFrames) / static_cast<double> (spec_.fps);
 }
 
 void OfflineVideoExporter::renderSingleFrameInto (juce::Image& dst)
@@ -744,8 +908,8 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
         offset += chunk;
     }
 
-    // 2) Deterministic visual clock advance (exact dt = 1.0 / fps, ZERO wall-clock drift)
-    simTimeSec_ = static_cast<double> (fIdx + 1) / static_cast<double> (spec_.fps);
+    // 2) Deterministic visual clock advance (exact dt = 1.0 / fps, continuous after any pre-roll)
+    simTimeSec_ = simTimeOffsetSec_ + static_cast<double> (fIdx + 1) / static_cast<double> (spec_.fps);
     offlineProc_->getAnalyserHub().dispatchFrameNow (simTimeSec_);
 
     // 3) Render crisp 1080p frame into pure SoftwareImageType
@@ -821,11 +985,12 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double maxWallMs)
         }
     }
 
-    if (encodedFrames_.load (std::memory_order_acquire) >= totalFrames_
-        || completed_.load (std::memory_order_acquire)
-        || workerFailed_.load (std::memory_order_acquire))
+    if (completed_.load (std::memory_order_acquire)
+        || workerFailed_.load (std::memory_order_acquire)
+        || cancelRequested_.load (std::memory_order_acquire))
     {
-        stopAndJoinWorker (workerFailed_.load (std::memory_order_acquire));
+        stopAndJoinWorker (workerFailed_.load (std::memory_order_acquire)
+                           || cancelRequested_.load (std::memory_order_acquire));
         return false;
     }
 
@@ -834,6 +999,31 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double maxWallMs)
 
 void OfflineVideoExporter::encoderWorkerLoop()
 {
+    encoderWorkerThreadId_ = std::this_thread::get_id();
+
+    if (! encoder_.open (pendingEncCfg_))
+    {
+        {
+            std::lock_guard<std::mutex> lk (errorMutex_);
+            lastError_ = encoder_.getLastError();
+        }
+        {
+            std::lock_guard<std::mutex> lk (openMutex_);
+            openSucceeded_ = false;
+            openReady_     = true;
+        }
+        openCv_.notify_all();
+        return;
+    }
+
+    usedHwEncoder_.store (encoder_.usedHardwareEncoder(), std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk (openMutex_);
+        openSucceeded_ = true;
+        openReady_     = true;
+    }
+    openCv_.notify_all();
+
     std::vector<uint8_t> nv12Buf;
     bool ok = true;
 
@@ -903,7 +1093,10 @@ void OfflineVideoExporter::encoderWorkerLoop()
 
     if (ok && ! cancelRequested_.load (std::memory_order_acquire) && ! workerFailed_.load (std::memory_order_acquire))
     {
-        if (encoder_.finish())
+        finalizing_.store (true, std::memory_order_release);
+        const bool finOk = encoder_.finish();
+        finalizing_.store (false, std::memory_order_release);
+        if (finOk)
         {
             completed_.store (true, std::memory_order_release);
         }
@@ -917,6 +1110,7 @@ void OfflineVideoExporter::encoderWorkerLoop()
     }
     else
     {
+        finalizing_.store (false, std::memory_order_release);
         encoder_.abort();
     }
 }
@@ -932,11 +1126,9 @@ void OfflineVideoExporter::stopAndJoinWorker (bool abortEncoder)
     }
     queueCv_.notify_all();
 
+    // encoderThread_ owns open/write/finish/abort exclusively on ONE MTA COM apartment.
     if (encoderThread_.joinable())
         encoderThread_.join();
-
-    if (abortEncoder && encoder_.isOpen())
-        encoder_.abort();
 
     {
         std::lock_guard<std::mutex> lk (queueMutex_);
@@ -944,6 +1136,7 @@ void OfflineVideoExporter::stopAndJoinWorker (bool abortEncoder)
     }
 
     teardownOfflineWorkspace();
+    finalizing_.store (false, std::memory_order_release);
     running_.store (false, std::memory_order_release);
 }
 
@@ -990,16 +1183,27 @@ OfflineExportProgress OfflineVideoExporter::getProgress() const
 {
     OfflineExportProgress p;
     p.running             = running_.load (std::memory_order_acquire);
+    p.finalizing          = finalizing_.load (std::memory_order_acquire);
     p.completed           = completed_.load (std::memory_order_acquire);
     p.cancelled           = cancelled_.load (std::memory_order_acquire);
     p.failed              = workerFailed_.load (std::memory_order_acquire);
     p.totalFrames         = totalFrames_;
-    p.currentFrame        = juce::jmin (totalFrames_, juce::jmax (encodedFrames_.load (std::memory_order_acquire), producedFrames_));
-    p.fraction            = (totalFrames_ > 0) ? juce::jlimit (0.0, 1.0, (double) p.currentFrame / (double) totalFrames_) : 0.0;
+    // Honest progress: driven strictly by frames actually encoded (never ahead-of-encoder producedFrames_)
+    p.currentFrame        = juce::jmin (totalFrames_, encodedFrames_.load (std::memory_order_acquire));
+    if (p.completed)
+    {
+        p.fraction = 1.0;
+    }
+    else if (totalFrames_ > 0)
+    {
+        const double rawFrac = static_cast<double> (p.currentFrame) / static_cast<double> (totalFrames_);
+        p.fraction = p.running ? juce::jmin (0.99, juce::jmax (0.0, rawFrac))
+                               : juce::jlimit (0.0, 1.0, rawFrac);
+    }
     p.outputFile          = spec_.outputFile;
     p.usedHardwareEncoder = usedHwEncoder_.load (std::memory_order_acquire);
 
-    if (p.running && p.currentFrame > 2 && p.currentFrame < totalFrames_)
+    if (p.running && ! p.finalizing && p.currentFrame > 2 && p.currentFrame < totalFrames_)
     {
         const double elapsed = juce::jmax (0.01, juce::Time::getMillisecondCounterHiRes() * 0.001 - startWallSec_);
         const double rate    = (double) p.currentFrame / elapsed;

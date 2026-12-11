@@ -3588,14 +3588,21 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
         lastDrawnX = x;
         if (img.isValid())
         {
+            const int iw = img.getWidth();
+            const int drawX = juce::jlimit (canvas.getX(),
+                                            juce::jmax (canvas.getX(), canvas.getRight() - iw),
+                                            x - iw / 2);
             g.setOpacity (1.0f);
-            img.drawAt (g, (float) (x - img.getWidth() / 2), (float) hzLabelTop);
+            img.drawAt (g, (float) drawX, (float) hzLabelTop);
         }
         else
         {
+            const int drawX = juce::jlimit (canvas.getX(),
+                                            juce::jmax (canvas.getX(), canvas.getRight() - 36),
+                                            x - 18);
             g.setFont(PinkXP::getAxisFont(axisPt, juce::Font::plain));
             g.setColour(labelColour);
-            g.drawText(y2k::tr (text), x - 18, hzLabelTop, 36, 12,
+            g.drawText(y2k::tr (text), drawX, hzLabelTop, 36, 12,
                        juce::Justification::centred, false);
         }
     }

@@ -275,14 +275,19 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
         impl_->lastError = "MP4 AAC sample rate must be 44100 or 48000 Hz.";
         return false;
     }
-    if (config.outputFile == juce::File {})
+    if (config.outputFile == juce::File {} || config.outputFile.isDirectory())
     {
-        impl_->lastError = "Output file path is empty.";
+        impl_->lastError = "Output file path is empty or is a directory.";
         return false;
     }
 
     config.outputFile.getParentDirectory().createDirectory();
     impl_->partFile = juce::File (config.outputFile.getFullPathName() + ".y2kpart");
+    if (impl_->partFile.isDirectory())
+    {
+        impl_->lastError = "Temporary export path is blocked by an existing directory.";
+        return false;
+    }
     if (impl_->partFile.existsAsFile())
         impl_->partFile.deleteFile();
 
