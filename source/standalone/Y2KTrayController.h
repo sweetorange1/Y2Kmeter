@@ -81,6 +81,7 @@ public:
         std::function<y2k::standalone::SteamAutostartMode()>  getSteamAutostartMode;
         std::function<bool()>                                isAutoPowerSaveEnabled;
         std::function<bool()>                                isAutoWakeOnMusicEnabled;
+        std::function<bool()>                                isObsOverlayModeActive;
         std::function<CloseButtonAction()>                   getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
@@ -93,6 +94,8 @@ public:
         std::function<void()>                                        onCloseWinamp;
         std::function<void()>                                        onOpenWorkshop;
         std::function<void()>                                        onOpenOnboardingWizard;
+        std::function<void()>                                        onToggleObsOverlayMode;
+        std::function<void()>                                        onOpenObsGuide;
         std::function<void()>                                        onToggleAlwaysOnTop;
         std::function<void()>                                        onTogglePinToDesktop;
         std::function<void(PinkXP::BackdropMode)>                    onSelectBackdropMode;
@@ -167,11 +170,14 @@ public:
                               bool winampActive,
                               bool pinToDesktop = false,
                               y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
-                              bool autoWakeStandby = false)
+                              bool autoWakeStandby = false,
+                              bool obsOverlayActive = false)
     {
         juce::String tip ("Y2Kmeter");
         if (clickThroughActive && ! mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)");
+        else if (obsOverlayActive && ! mainWindowHidden)
+            tip = y2k::tr ("Y2Kmeter (OBS Overlay Locked - Ctrl+Shift+O to exit)");
         else if (autoWakeStandby)
             tip = y2k::tr ("Y2Kmeter (Auto-Wake Standby)");
         else if (mainWindowHidden && winampActive)
@@ -269,6 +275,8 @@ private:
         kMenuPinToDesktop            = 13,
         kMenuToggleAutoPowerSave     = 14,
         kMenuToggleAutoWake          = 15,
+        kMenuToggleObsOverlay        = 16,
+        kMenuOpenObsGuide            = 17,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -311,6 +319,9 @@ private:
                                                     : (bool) callbacks_.onLaunchWinamp;
         const bool hasWorkshopEntry = (bool) callbacks_.onOpenWorkshop;
         const bool hasWizardEntry   = (bool) callbacks_.onOpenOnboardingWizard;
+        const bool hasObsOverlay    = (bool) callbacks_.onToggleObsOverlayMode;
+        const bool obsOverlayOn     = callbacks_.isObsOverlayModeActive ? callbacks_.isObsOverlayModeActive() : false;
+        const bool hasObsGuide      = (bool) callbacks_.onOpenObsGuide;
 
         const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
         const juce::String showMainLabel             = y2k::tr ("Show Main Window");
@@ -320,6 +331,8 @@ private:
         const juce::String winampMenuLabel           = closeWinampNow ? closeWinampLabel : launchWinampLabel;
         const juce::String workshopMenuLabel         = y2k::tr ("Steam Workshop");
         const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
+        const juce::String obsOverlayMenuLabel       = y2k::tr ("OBS Transparent Overlay Mode") + " (Ctrl+Shift+O)";
+        const juce::String obsGuideMenuLabel         = y2k::tr ("OBS 3-Step Capture Guide...");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String pinToDesktopLabel         = y2k::tr ("Pin to Desktop");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
@@ -411,6 +424,29 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onOpenOnboardingWizard)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasObsOverlay)
+        {
+            juce::PopupMenu::Item item (obsOverlayMenuLabel);
+            item.setTicked (obsOverlayOn);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleObsOverlayMode)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasObsGuide)
+        {
+            juce::PopupMenu::Item item (obsGuideMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onOpenObsGuide)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -630,6 +666,10 @@ private:
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
             menu.addItem (kMenuOpenOnboardingWizard, wizardMenuLabel);
+        if (hasObsOverlay)
+            menu.addItem (kMenuToggleObsOverlay, obsOverlayMenuLabel, true, obsOverlayOn);
+        if (hasObsGuide)
+            menu.addItem (kMenuOpenObsGuide, obsGuideMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         if (callbacks_.onTogglePinToDesktop)
             menu.addItem (kMenuPinToDesktop, pinToDesktopLabel,   true, pinToDesktop);
@@ -745,6 +785,16 @@ private:
 
                 case kMenuOpenOnboardingWizard:
                     if (auto fn = self->callbacks_.onOpenOnboardingWizard)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuToggleObsOverlay:
+                    if (auto fn = self->callbacks_.onToggleObsOverlayMode)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuOpenObsGuide:
+                    if (auto fn = self->callbacks_.onOpenObsGuide)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 

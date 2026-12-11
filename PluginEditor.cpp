@@ -35,6 +35,9 @@
 #include "source/ui/modules/WinampModule.h"
 #include "source/ui/modules/NowPlayingModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/preset/VerticalFramePresets.h"
+#include "source/ui/ObsOverlayController.h"
+#include "source/ui/ObsGuideDialog.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/ProjectMApi.h"
 #include "source/analysis/AnalyserHub.h"
@@ -4356,6 +4359,18 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         openOnboardingWizard();
     };
+    workspace->onToggleObsOverlayModeClicked = [this]()
+    {
+        toggleObsOverlayMode();
+    };
+    workspace->onOpenObsGuideClicked = [this]()
+    {
+        openObsGuideDialog();
+    };
+    workspace->isObsOverlayModeActive = [this]()
+    {
+        return isObsOverlayModeActive();
+    };
 
 #if JUCE_WINDOWS
     // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / 四边菜单选择
@@ -4550,6 +4565,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             steamReviewBanner_->refreshLanguageAndTheme();
         if (steamResidentHandoffDialog_ != nullptr)
             steamResidentHandoffDialog_->refreshLanguageAndTheme();
+        if (obsGuideDialog_ != nullptr)
+            obsGuideDialog_->refreshState();
         if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
         {
             if ((onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay && onboardingStepIndex_ <= 1)
@@ -5028,6 +5045,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     dismissTutorialOverlay();
     hideSteamReviewBanner();
     steamResidentHandoffDialog_.reset();
+    obsGuideDialog_.reset();
     {
         workshopCapturePending_.store (false, std::memory_order_release);
         std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
@@ -6685,6 +6703,33 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 
         if (stickActive)
             workspace->setStickPresetLabel (stripPresetLabel (presetId));
+    }
+    else if (presetId == (int) ModuleWorkspace::LayoutPreset::verticalCyberBeat
+          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalCrtUnderground
+          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalMinimalVocal)
+    {
+        const auto vId = (presetId == (int) ModuleWorkspace::LayoutPreset::verticalCrtUnderground)
+                             ? y2k::preset::VerticalFramePresetId::crtUnderground
+                       : (presetId == (int) ModuleWorkspace::LayoutPreset::verticalMinimalVocal)
+                             ? y2k::preset::VerticalFramePresetId::minimalVocal
+                             : y2k::preset::VerticalFramePresetId::cyberBeat;
+        const auto& meta = y2k::preset::getVerticalFramePresetMeta (vId);
+        activePresetDisplayName_ = meta.titleEn;
+
+        auto* top = getTopLevelComponent();
+        if (top == nullptr) top = this;
+        const auto display  = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (top->getScreenBounds().getCentre());
+        const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
+                                                                       : juce::Rectangle<int> (1920, 1040));
+        const int chromeH = isChromeVisible() ? getChromeHeightPx() : 0;
+        const auto targetWin = y2k::preset::computeAdaptive9x16WindowBounds (userArea, chromeH, 1920);
+        const auto canvas = resizeToTargetCanvas (targetWin.getWidth(), targetWin.getHeight());
+
+        std::vector<PresetTile> tiles;
+        tiles.reserve (meta.tiles.size());
+        for (const auto& vt : meta.tiles)
+            tiles.push_back ({ vt.type, vt.x0, vt.y0, vt.x1, vt.y1, vt.k1, vt.v1, vt.k2, vt.v2, vt.k3, vt.v3, vt.k4, vt.v4 });
+        placeNormalizedTiles (canvas, tiles.data(), (int) tiles.size());
     }
     else if (isFullScreenTilePreset (presetId))
     {
@@ -11612,7 +11657,7 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 
 bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   markUiInteractionNow();
-  // Standalone 聚焦快捷切换：Ctrl+P 在「透明穿底模式 <-> 非绿幕模式」之间往返切换
+  // Standalone 聚焦快捷切换：Ctrl+P 透明穿底；Ctrl+Shift+O / Esc 开关或退出 OBS 挂件模式
   if (! isPluginHost)
   {
       const auto mods = key.getModifiers();
@@ -11625,6 +11670,17 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
               onCtrlPShortcutPressed();
               return true;
           }
+      }
+      if ((mods.isCtrlDown() || mods.isCommandDown()) && mods.isShiftDown() && ! mods.isAltDown()
+          && (code == 'O' || code == 'o'))
+      {
+          toggleObsOverlayMode();
+          return true;
+      }
+      if (key == juce::KeyPress::escapeKey && isObsOverlayModeActive())
+      {
+          exitObsOverlayMode();
+          return true;
       }
   }
 
@@ -16551,6 +16607,311 @@ void Y2KmeterAudioProcessorEditor::setActiveWorkshopItemId (const juce::String& 
 juce::String Y2KmeterAudioProcessorEditor::getActiveWorkshopItemId() const
 {
     return processor.getActiveWorkshopItemId();
+}
+
+void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id,
+                                                             bool applyRecommendedTheme)
+{
+    const auto& meta = y2k::preset::getVerticalFramePresetMeta (id);
+    if (applyRecommendedTheme)
+    {
+        PinkXP::applyTheme (meta.themeId);
+        PinkXP::applySkin  (meta.skinId);
+    }
+
+    const auto lp = (id == y2k::preset::VerticalFramePresetId::crtUnderground)
+                        ? ModuleWorkspace::LayoutPreset::verticalCrtUnderground
+                  : (id == y2k::preset::VerticalFramePresetId::minimalVocal)
+                        ? ModuleWorkspace::LayoutPreset::verticalMinimalVocal
+                        : ModuleWorkspace::LayoutPreset::verticalCyberBeat;
+    applyLayoutPreset ((int) lp);
+
+    if (applyRecommendedTheme && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+}
+
+bool Y2KmeterAudioProcessorEditor::isObsOverlayModeActive() const noexcept
+{
+    return obsOverlaySession_ != nullptr && obsOverlaySession_->isActive();
+}
+
+bool Y2KmeterAudioProcessorEditor::isObsGuideDialogOpen() const noexcept
+{
+    return obsGuideDialog_ != nullptr;
+}
+
+void Y2KmeterAudioProcessorEditor::setObsPreferredBackdrop (PinkXP::BackdropMode mode)
+{
+    if (obsPreferredConfig_ == nullptr)
+        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
+    obsPreferredConfig_->backdrop = y2k::obs::sanitizeObsBackdropMode (mode);
+    if (isObsOverlayModeActive())
+        PinkXP::applyBackdropMode (obsPreferredConfig_->backdrop);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+}
+
+void Y2KmeterAudioProcessorEditor::setObsPreferredResolution (y2k::obs::ObsResolutionPreset preset)
+{
+    if (obsPreferredConfig_ == nullptr)
+        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
+    obsPreferredConfig_->resolution = preset;
+    if (isObsOverlayModeActive())
+        enterObsOverlayMode (*obsPreferredConfig_);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+}
+
+void Y2KmeterAudioProcessorEditor::enterObsOverlayModeDefault()
+{
+    if (obsPreferredConfig_ == nullptr)
+        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
+    enterObsOverlayMode (*obsPreferredConfig_);
+}
+
+void Y2KmeterAudioProcessorEditor::enterObsOverlayMode (const y2k::obs::ObsOverlayConfig& cfg)
+{
+    if (isPluginHost || workspace == nullptr)
+        return;
+
+    if (obsOverlaySession_ == nullptr)
+        obsOverlaySession_ = std::make_unique<y2k::obs::ObsOverlaySession>();
+    if (obsPreferredConfig_ == nullptr)
+        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr) top = this;
+
+    y2k::obs::ObsOverlayStateSnapshot cur;
+    cur.valid         = true;
+    cur.windowBounds  = (top == this) ? getBounds() : top->getBounds();
+    cur.backdropMode  = PinkXP::getBackdropMode();
+    cur.chromeVisible = isChromeVisible();
+    cur.layoutLocked  = isLayoutLocked();
+    cur.alwaysOnTop   = isAlwaysOnTopActive();
+    cur.pinToDesktop  = isPinToDesktopActive();
+
+    obsOverlaySession_->beginOrUpdate (cur, cfg);
+    *obsPreferredConfig_ = obsOverlaySession_->getConfig();
+
+    PinkXP::applyBackdropMode (obsPreferredConfig_->backdrop);
+
+    if (obsPreferredConfig_->hideChrome && isChromeVisible())
+        setChromeVisible (false);
+
+    if (obsPreferredConfig_->resolution != y2k::obs::ObsResolutionPreset::keepCurrent)
+    {
+        const auto display  = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (top->getScreenBounds().getCentre());
+        const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
+                                                                       : juce::Rectangle<int> (1920, 1040));
+        const int chromeH = isChromeVisible() ? getChromeHeightPx() : 0;
+        const auto target = y2k::obs::computeObsTargetWindowBounds (
+            obsPreferredConfig_->resolution, userArea, cur.windowBounds, chromeH);
+
+        relaxWindowResizeLimits();
+        if (top == this)
+            setSize (target.getWidth(), target.getHeight());
+        else
+            top->setBounds (target);
+        resized();
+        syncWindowResizeLimits();
+    }
+
+    if (obsPreferredConfig_->lockDimensions)
+        applyLayoutLocked (true, false);
+
+    if (auto cb = onObsOverlayModeChanged)
+        cb (true);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+    repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::exitObsOverlayMode()
+{
+    if (obsOverlaySession_ == nullptr)
+        return;
+    const auto snap = obsOverlaySession_->endAndTakeSnapshot();
+    if (! snap.valid)
+        return;
+
+    applyLayoutLocked (snap.layoutLocked, false);
+    PinkXP::applyBackdropMode (snap.backdropMode);
+
+    if (workspace != nullptr && isChromeVisible() != snap.chromeVisible)
+        setChromeVisible (snap.chromeVisible);
+
+    if (! snap.windowBounds.isEmpty())
+    {
+        auto* top = getTopLevelComponent();
+        if (top == nullptr) top = this;
+        relaxWindowResizeLimits();
+        if (top == this)
+            setBounds (snap.windowBounds);
+        else
+            top->setBounds (snap.windowBounds);
+        resized();
+        syncWindowResizeLimits();
+    }
+
+    if (snap.pinToDesktop)
+        setPinToDesktopActive (true);
+    else
+        setAlwaysOnTopActive (snap.alwaysOnTop);
+
+    if (auto cb = onObsOverlayModeChanged)
+        cb (false);
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshState();
+    repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::toggleObsOverlayMode()
+{
+    if (isObsOverlayModeActive())
+        exitObsOverlayMode();
+    else
+        enterObsOverlayModeDefault();
+}
+
+void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
+{
+    if (isPluginHost)
+        return;
+
+    if (obsPreferredConfig_ == nullptr)
+        obsPreferredConfig_ = std::make_unique<y2k::obs::ObsOverlayConfig>();
+
+    if (obsGuideDialog_ != nullptr)
+    {
+        obsGuideDialog_->refreshState();
+        obsGuideDialog_->setVisible (true);
+        obsGuideDialog_->toFront (true);
+        return;
+    }
+
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+    y2k::obs::ObsGuideCallbacks cbs;
+    cbs.queryState = [safeEd]() -> y2k::obs::ObsGuideState
+    {
+        y2k::obs::ObsGuideState st;
+        if (auto* ed = safeEd.getComponent())
+        {
+            if (ed->queryObsIntegrationState)
+                st = ed->queryObsIntegrationState();
+            st.obsModeActive = ed->isObsOverlayModeActive();
+            if (ed->obsPreferredConfig_ != nullptr)
+            {
+                st.obsBackdrop   = ed->obsPreferredConfig_->backdrop;
+                st.obsResolution = ed->obsPreferredConfig_->resolution;
+            }
+        }
+        return st;
+    };
+    cbs.onSelectObsBackdrop = [safeEd] (PinkXP::BackdropMode mode)
+    {
+        if (auto* ed = safeEd.getComponent())
+            ed->setObsPreferredBackdrop (mode);
+    };
+    cbs.onSelectObsResolution = [safeEd] (y2k::obs::ObsResolutionPreset res)
+    {
+        if (auto* ed = safeEd.getComponent())
+            ed->setObsPreferredResolution (res);
+    };
+    cbs.onApplyVerticalPreset = [safeEd] (y2k::preset::VerticalFramePresetId id)
+    {
+        if (auto* ed = safeEd.getComponent())
+            ed->applyVerticalFramePreset (id, /*applyRecommendedTheme=*/true);
+    };
+    cbs.onToggleObsOverlayMode = [safeEd] (y2k::obs::ObsOverlayConfig cfg)
+    {
+        if (auto* ed = safeEd.getComponent())
+        {
+            if (ed->isObsOverlayModeActive())
+                ed->exitObsOverlayMode();
+            else
+                ed->enterObsOverlayMode (cfg);
+        }
+    };
+    cbs.onToggleLocalExport = [safeEd] (bool enabled)
+    {
+        if (auto* ed = safeEd.getComponent())
+            if (auto cb = ed->onObsLocalExportToggled)
+                cb (enabled);
+    };
+    cbs.onOpenExportFolder = [safeEd]()
+    {
+        if (auto* ed = safeEd.getComponent())
+            if (auto cb = ed->onObsOpenExportFolder)
+                cb();
+    };
+    cbs.onToggleWebSocket = [safeEd] (bool enabled)
+    {
+        if (auto* ed = safeEd.getComponent())
+            if (auto cb = ed->onObsWebSocketToggled)
+                cb (enabled);
+    };
+    cbs.onLanguageCycled = [safeEd]()
+    {
+        if (auto* ed = safeEd.getComponent())
+            ed->repaint();
+    };
+    cbs.onCloseRequested = [safeEd]()
+    {
+        juce::MessageManager::callAsync ([safeEd]()
+        {
+            if (auto* ed = safeEd.getComponent())
+                ed->closeObsGuideDialog();
+        });
+    };
+
+    const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
+    obsGuideDialog_ = std::make_unique<y2k::obs::ObsGuideDialog> (anchor, std::move (cbs));
+}
+
+void Y2KmeterAudioProcessorEditor::closeObsGuideDialog()
+{
+    obsGuideDialog_.reset();
+}
+
+bool Y2KmeterAudioProcessorEditor::fillTrackCardInfoForObs (juce::String& outTitle,
+                                                            juce::String& outArtist,
+                                                            juce::String& outBar,
+                                                            double& outBpm,
+                                                            juce::String& outKey) const
+{
+    const auto ph = processor.getHostPlayheadSnapshot();
+    if (ph.valid)
+    {
+        outBpm = ph.bpm;
+        outBar = TrackCardModule::formatBarBeatText (ph);
+    }
+
+    auto inspectPanel = [&] (ModulePanel* m) -> bool
+    {
+        if (auto* tc = dynamic_cast<TrackCardModule*> (m))
+        {
+            outTitle  = tc->getTrackTitle();
+            outArtist = tc->getProducerCredit();
+            return true;
+        }
+        return false;
+    };
+
+    if (workspace != nullptr)
+    {
+        for (int i = 0; i < workspace->getNumModules(); ++i)
+            if (inspectPanel (workspace->getModule (i)))
+                return true;
+    }
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd != nullptr && inspectPanel (&wnd->getModulePanel()))
+            return true;
+    }
+    return false;
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

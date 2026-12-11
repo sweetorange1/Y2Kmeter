@@ -29,6 +29,9 @@ namespace y2k::network { class PluginTelemetrySession; }
 namespace y2k::ui { class SteamResidentHandoffDialog; }
 namespace y2k::winutil { class DesktopBottomPinGuard; }
 namespace y2k::standalone { enum class PowerThrottleMode : int; }
+namespace y2k::preset { enum class VerticalFramePresetId : int; }
+namespace y2k::obs { enum class ObsResolutionPreset : int; struct ObsOverlayConfig; struct ObsGuideState; class ObsOverlaySession; class ObsGuideDialog; }
+namespace PinkXP { enum class BackdropMode : int; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -260,6 +263,31 @@ public:
     void hideSteamReviewBanner();
     bool isSteamReviewBannerVisible() const noexcept;
     juce::Rectangle<int> getSteamReviewBannerBounds() const noexcept;
+
+    // P06: 9:16 竖屏工程录屏套框 + OBS 透明挂件模式与 3 步指南（仅 Standalone 生效，不污染 VST3/AU）
+    void applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id, bool applyRecommendedTheme = false);
+    void enterObsOverlayMode (const y2k::obs::ObsOverlayConfig& cfg);
+    void enterObsOverlayModeDefault();
+    void exitObsOverlayMode();
+    void toggleObsOverlayMode();
+    bool isObsOverlayModeActive() const noexcept;
+    void setObsPreferredBackdrop (PinkXP::BackdropMode mode);
+    void setObsPreferredResolution (y2k::obs::ObsResolutionPreset preset);
+    void openObsGuideDialog();
+    void closeObsGuideDialog();
+    bool isObsGuideDialogOpen() const noexcept;
+    juce::String getActivePresetDisplayName() const noexcept { return activePresetDisplayName_; }
+    bool fillTrackCardInfoForObs (juce::String& outTitle,
+                                  juce::String& outArtist,
+                                  juce::String& outBar,
+                                  double& outBpm,
+                                  juce::String& outKey) const;
+
+    std::function<void (bool)>                    onObsOverlayModeChanged;
+    std::function<y2k::obs::ObsGuideState()>      queryObsIntegrationState;
+    std::function<void (bool)>                    onObsLocalExportToggled;
+    std::function<void ()>                        onObsOpenExportFolder;
+    std::function<void (bool)>                    onObsWebSocketToggled;
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
@@ -399,6 +427,11 @@ public:
 
     // 转发 Processor 的宿主播放位置快照（供 Milkdrop BPM 同步模式读取）。
     HostPlayheadSnapshot getHostPlayheadSnapshot() const noexcept;
+
+    // 将 layoutLocked 同步到 workspace / 顶层窗口的 setResizable / Processor 持久化。
+    //   · initial 为 true 时代表从持久化引入初值，不回写 Processor（避免未变同步）。
+    void applyLayoutLocked (bool locked, bool initial = false);
+    bool isLayoutLocked() const noexcept { return layoutLocked; }
 
 private:
     // 初始化字体、LookAndFeel、ModuleWorkspace
@@ -555,12 +588,6 @@ private:
     void toggleFakeFullScreen();
     // 伪全屏几何本体（进入：铺满 userArea 并放宽 limits；退出：还原 bounds 与 limits）
     void togglePseudoFullScreenGeometry();
-
-    // 将 layoutLocked 同步到 workspace / 顶层窗口的 setResizable / Processor 持久化。
-    //   · shouldRepaintButton 为 true 时刷新 lock 按钮局部（仅在用户交互时需要）；
-    //   · initial 为 true 时代表从持久化引入初值，不回写 Processor（避免未变同步）。
-    void applyLayoutLocked (bool locked, bool initial = false);
-    bool isLayoutLocked() const noexcept { return layoutLocked; }
 
     // chrome 隐藏态下同步 workspace 的 hit-test 挖洞矩形
     //   · 在"浮动关闭按钮 + 标题文字"位置告诉 workspace"此区域事件别吃"，
@@ -1419,6 +1446,10 @@ private:
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
+    std::unique_ptr<y2k::obs::ObsOverlaySession>             obsOverlaySession_;
+    std::unique_ptr<y2k::obs::ObsOverlayConfig>              obsPreferredConfig_;
+    std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
+    juce::String                                             activePresetDisplayName_ { "Default Workspace" };
 public:
     void         setActiveWorkshopItemId (const juce::String& id);
     juce::String getActiveWorkshopItemId() const;

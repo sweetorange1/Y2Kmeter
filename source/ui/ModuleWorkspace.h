@@ -1231,7 +1231,12 @@ public:
         beatPitchLab         = 32, // 律动扒谱实验室（1400×780：扒谱 + 极光雷达 + 频谱 + 调性 + VU）
         streamPolarPitch     = 33, // 直播：极光与扒谱（1280×300：极光雷达 + 扒谱 + 频谱 + VU，适配绿幕/透明）
         polarRadarStage      = 34, // 极光雷达沉浸舞台（全屏：中央大极光 + 四侧雷达 + 底部扒谱仪表条）
-        fullTranscriberPolar = 35  // 全屏：扒谱极光全能墙（大扒谱 + 双极光雷达 + 编织示波 + 完整分析 + MilkDrop）
+        fullTranscriberPolar = 35, // 全屏：扒谱极光全能墙（大扒谱 + 双极光雷达 + 编织示波 + 完整分析 + MilkDrop）
+
+        // ---- P06: 9:16 竖屏工程录屏套框（中央留 16:9 透明穿底窗，零剪辑直出竖屏录屏）----
+        verticalCyberBeat      = 36, // 9:16 赛博竖屏 Beat 套框
+        verticalCrtUnderground = 37, // 9:16 CRT 地下复古录屏框
+        verticalMinimalVocal   = 38  // 9:16 极简人声混音竖屏框
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
 
@@ -1263,6 +1268,11 @@ public:
 
     // 5 秒首启场景 4 选 1 快速向导回调（仅 Standalone 预设下拉可见）
     std::function<void()> onOnboardingWizardClicked;
+
+    // P06: OBS 透明挂件模式切换 & 3 步 OBS 采集指南回调（仅 Standalone 预设下拉可见）
+    std::function<void()> onToggleObsOverlayModeClicked;
+    std::function<void()> onOpenObsGuideClicked;
+    std::function<bool()> isObsOverlayModeActive;
 
     // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
     enum class OnboardingSpotlightTarget
@@ -1748,6 +1758,8 @@ private:
     static constexpr int kPresetActionWorkshopPublish  = 1003;
     static constexpr int kPresetActionWorkshopDownload = 1004;
     static constexpr int kPresetActionOnboardingWizard = 1005;
+    static constexpr int kPresetActionObsOverlayMode   = 1006;
+    static constexpr int kPresetActionObsGuide         = 1007;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };

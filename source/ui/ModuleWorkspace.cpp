@@ -911,6 +911,14 @@ ModuleWorkspace::ModuleWorkspace()
                         if (safe->onOnboardingWizardClicked)
                             safe->onOnboardingWizardClicked();
                         break;
+                    case kPresetActionObsOverlayMode:
+                        if (safe->onToggleObsOverlayModeClicked)
+                            safe->onToggleObsOverlayModeClicked();
+                        break;
+                    case kPresetActionObsGuide:
+                        if (safe->onOpenObsGuideClicked)
+                            safe->onOpenObsGuideClicked();
+                        break;
                     default:
                         break;
                 }
@@ -5356,7 +5364,11 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
             layoutPresetBox.addSectionHeading (hasWorkshop ? "Presets & Workshop" : "Local Presets");
 
         if (hasWizard)
-            layoutPresetBox.addItem ("Quick Setup Wizard...", kPresetActionOnboardingWizard);
+        {
+            layoutPresetBox.addItem ("Quick Setup Wizard...",      kPresetActionOnboardingWizard);
+            layoutPresetBox.addItem ("OBS Transparent Overlay Mode", kPresetActionObsOverlayMode);
+            layoutPresetBox.addItem ("OBS 3-Step Capture Guide...",  kPresetActionObsGuide);
+        }
 
         if (hasLocal)
         {
@@ -5426,6 +5438,12 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
             layoutPresetBox.addItem ("DJ & Beat Analysis",    (int) LayoutPreset::djBeatLive);
             layoutPresetBox.addItem ("Transcriber Studio",    (int) LayoutPreset::transcriberStudio);
             layoutPresetBox.addItem ("Beat & Pitch Lab",      (int) LayoutPreset::beatPitchLab);
+
+            layoutPresetBox.addSeparator();
+            layoutPresetBox.addSectionHeading ("9:16 Vertical Recording");
+            layoutPresetBox.addItem ("9:16 Cyber Beat Vertical Frame",      (int) LayoutPreset::verticalCyberBeat);
+            layoutPresetBox.addItem ("9:16 CRT Underground Vertical Frame", (int) LayoutPreset::verticalCrtUnderground);
+            layoutPresetBox.addItem ("9:16 Minimal Vocal Mix Vertical Frame", (int) LayoutPreset::verticalMinimalVocal);
 
             layoutPresetBox.addSeparator();
             layoutPresetBox.addSectionHeading ("Visuals & Streaming");

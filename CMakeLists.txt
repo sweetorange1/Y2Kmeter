@@ -790,6 +790,14 @@ set(Y2KM_PLUGIN_SOURCES
   # === 便携预设包（脱敏/校验/跨分辨率热应用/16:9 预览卡，零 Steam 依赖）===
   source/preset/Y2KPresetPackage.h
   source/preset/Y2KPresetPackage.cpp
+  # P06: 9:16 竖屏工程录屏套框 + OBS 透明挂件模式 & 3 步指南 & 本地原子文本/只读 WebSocket
+  source/preset/VerticalFramePresets.h
+  source/preset/VerticalFramePresets.cpp
+  source/ui/ObsOverlayController.h
+  source/ui/ObsGuideDialog.h
+  source/ui/ObsGuideDialog.cpp
+  source/standalone/ObsIntegrationService.h
+  source/standalone/ObsIntegrationService.cpp
 
   # === 分析模块 ===
   source/ui/modules/LoudnessModule.h
@@ -1005,9 +1013,9 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_milkdrop PRIVATE ole32 uuid avrt mmdevapi version)
   # v3.3 电脑状态模块：PDH 性能计数器 / DXGI 显卡枚举 / WMI（读取用户自行运行的
   #   LibreHardwareMonitor 温度）。源文件里也有 #pragma comment，这里显式列出便于审阅。
-  # P01 遥测插件异步请求：winhttp（系统自带 DLL，短超时可取消，避免 WinINet Loader-Lock）。
-  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
-  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
+  # P01 遥测插件异步请求：winhttp；P06 本地只读 WebSocket：ws2_32
+  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp ws2_32)
+  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp ws2_32)
 endif()
 
 # ==========================================================
@@ -1939,6 +1947,22 @@ if (MSVC)
   target_compile_options(Y2Kmeter_track_card_p05_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_track_card_p05_test COMMAND Y2Kmeter_track_card_p05_test)
+
+# P06 9:16 竖屏工程录屏套框 + OBS 透明挂件模式 + 3 步指南 + 原子文本/本地只读 WebSocket 测试与离屏截图
+add_executable(Y2Kmeter_obs_overlay_p06_test tests/obs_overlay_p06_test.cpp)
+target_compile_features(Y2Kmeter_obs_overlay_p06_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_obs_overlay_p06_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_obs_overlay_p06_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_obs_overlay_p06_test PRIVATE ws2_32)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_obs_overlay_p06_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_obs_overlay_p06_test COMMAND Y2Kmeter_obs_overlay_p06_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

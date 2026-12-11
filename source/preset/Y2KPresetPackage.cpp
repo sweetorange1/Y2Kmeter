@@ -1083,6 +1083,7 @@ std::pair<int, int> getMinModuleSizeForType (const juce::String& typeStr) noexce
     if (typeStr == "spectrogram" || typeStr == "stereo_map"
         || typeStr == "vu_meter")                                       return { 96,  80  };
     if (typeStr == "system_monitor")                                    return { 96,  64  };
+    if (typeStr == "track_card")                                        return { 260, 70  };
     return { 64, 64 };
 }
 

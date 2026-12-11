@@ -80,6 +80,9 @@
 #include "AutostartHelper.h"
 #include "PowerThrottleController.h"
 #include "AutoWakeController.h"
+#include "ObsIntegrationService.h"
+#include "../ui/ObsOverlayController.h"
+#include "../ui/ObsGuideDialog.h"
 #include "../system/SystemMediaInfo.h"
 #include "../ui/DesktopBottomPin.h"
 #include "../ui/OnboardingFlow.h"
@@ -722,6 +725,14 @@ public:
                                                                              y2k::standalone::kDefaultAutoWakeTimeoutSec));
             syncAutoWakeMediaSubscription();
 
+            // P06 OBS 外部输出默认全部关闭（opt-in），关闭时零磁盘写/零套接字/零后台线程
+            obsLocalExportEnabled_ = s.getBoolValue ("ui.obsLocalExportEnabled", false);
+            obsWebSocketEnabled_   = s.getBoolValue ("ui.obsWebSocketEnabled", false);
+            obsWebSocketPort_      = y2k::obs::clampObsWebSocketPort (
+                s.getIntValue ("ui.obsWebSocketPort", y2k::obs::kDefaultObsWebSocketPort), false);
+            if (obsLocalExportEnabled_ || obsWebSocketEnabled_)
+                syncObsIntegrationService();
+
             if (y2k::standalone::isAutostartPlatformSupported())
             {
                 autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
@@ -1044,6 +1055,48 @@ public:
                     y2kEditor->onAutoWakeOnMusicChanged = [this] (bool enabled)
                     {
                         setAutoWakeOnMusicPreference (enabled);
+                    };
+                    y2kEditor->onObsOverlayModeChanged = [this] (bool active)
+                    {
+                        if (shuttingDown_)
+                            return;
+                        obsOverlayModeActive_ = active;
+                        auto& s = getUserSettings();
+                        s.setValue ("ui.obsOverlayMode", active);
+                        s.saveIfNeeded();
+                        refreshTrayTooltip();
+                        tickObsIntegrationIfEnabled();
+                    };
+                    y2kEditor->queryObsIntegrationState = [this]() -> y2k::obs::ObsGuideState
+                    {
+                        y2k::obs::ObsGuideState st;
+                        st.localExportEnabled = obsLocalExportEnabled_;
+                        st.exportFolderPath   = (obsService_ != nullptr
+                                                     ? obsService_->getExportDirectory()
+                                                     : y2k::obs::getDefaultObsExportDirectory()).getFullPathName();
+                        st.webSocketEnabled   = obsWebSocketEnabled_;
+                        st.webSocketRunning   = (obsService_ != nullptr && obsService_->isWebSocketRunning());
+                        st.webSocketUrl       = (obsService_ != nullptr)
+                                                    ? obsService_->getWebSocketUrl()
+                                                    : ("ws://127.0.0.1:" + juce::String (obsWebSocketPort_));
+                        st.webSocketClients   = (obsService_ != nullptr) ? obsService_->getConnectedClientCount() : 0;
+                        return st;
+                    };
+                    y2kEditor->onObsLocalExportToggled = [this] (bool enabled)
+                    {
+                        setObsLocalExportPreference (enabled);
+                    };
+                    y2kEditor->onObsOpenExportFolder = [this]()
+                    {
+                        const auto dir = (obsService_ != nullptr)
+                                             ? obsService_->getExportDirectory()
+                                             : y2k::obs::getDefaultObsExportDirectory();
+                        dir.createDirectory();
+                        dir.revealToUser();
+                    };
+                    y2kEditor->onObsWebSocketToggled = [this] (bool enabled)
+                    {
+                        setObsWebSocketPreference (enabled);
                     };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
@@ -1535,6 +1588,12 @@ public:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+        if (obsService_ != nullptr)
+        {
+            obsService_->stop();
+            obsService_.reset();
+        }
+        obsMediaSub_.reset();
         trayController_.reset();
 
        #if JUCE_MAC
@@ -1814,6 +1873,104 @@ private:
         }
 
         handleAutoWakeTick (in.latestAudioRmsDb, in.nowSeconds, in.lastInteractionSeconds);
+        tickObsIntegrationIfEnabled();
+    }
+
+    void syncObsIntegrationService()
+    {
+        if (shuttingDown_ || bootAborted)
+            return;
+
+        if (! obsLocalExportEnabled_ && ! obsWebSocketEnabled_)
+        {
+            if (obsService_ != nullptr)
+            {
+                obsService_->stop();
+                obsService_.reset();
+            }
+            obsMediaSub_.reset();
+            return;
+        }
+
+        if (obsService_ == nullptr)
+            obsService_ = std::make_unique<y2k::obs::ObsIntegrationService>();
+        if (obsMediaSub_ == nullptr)
+            obsMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
+
+        obsService_->setLocalExportEnabled (obsLocalExportEnabled_);
+        if (obsWebSocketEnabled_)
+        {
+            if (! obsService_->setWebSocketEnabled (true, obsWebSocketPort_, false))
+                obsWebSocketEnabled_ = false;
+        }
+        else
+        {
+            obsService_->setWebSocketEnabled (false, obsWebSocketPort_, false);
+        }
+        tickObsIntegrationIfEnabled();
+    }
+
+    void setObsLocalExportPreference (bool enabled)
+    {
+        if (shuttingDown_)
+            return;
+        obsLocalExportEnabled_ = enabled;
+        auto& s = getUserSettings();
+        s.setValue ("ui.obsLocalExportEnabled", obsLocalExportEnabled_);
+        s.saveIfNeeded();
+        syncObsIntegrationService();
+    }
+
+    void setObsWebSocketPreference (bool enabled)
+    {
+        if (shuttingDown_)
+            return;
+        obsWebSocketEnabled_ = enabled;
+        auto& s = getUserSettings();
+        s.setValue ("ui.obsWebSocketEnabled", obsWebSocketEnabled_);
+        s.setValue ("ui.obsWebSocketPort",    obsWebSocketPort_);
+        s.saveIfNeeded();
+        syncObsIntegrationService();
+    }
+
+    void tickObsIntegrationIfEnabled()
+    {
+        if (obsService_ == nullptr || ! obsService_->isAnyFeatureEnabled() || shuttingDown_)
+            return;
+
+        y2k::obs::ObsBroadcastSnapshot snap;
+        snap.timestampMs = juce::Time::currentTimeMillis();
+        snap.obsMode     = (cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive());
+
+        const auto smtc = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        if (smtc.active && smtc.title.isNotEmpty())
+        {
+            snap.playing   = smtc.playing;
+            snap.title     = smtc.title;
+            snap.artist    = smtc.artist;
+            snap.sourceApp = smtc.sourceAppName;
+        }
+
+        if (cachedEditor != nullptr)
+        {
+            juce::String tcTitle, tcArtist, tcBar, tcKey;
+            double tcBpm = 0.0;
+            if (cachedEditor->fillTrackCardInfoForObs (tcTitle, tcArtist, tcBar, tcBpm, tcKey))
+            {
+                if (snap.title.isEmpty())
+                {
+                    snap.title  = tcTitle;
+                    snap.artist = tcArtist;
+                }
+                snap.bar = tcBar;
+                snap.bpm = tcBpm;
+                snap.key = tcKey;
+            }
+            snap.presetName = cachedEditor->getActivePresetDisplayName();
+            snap.workshopId = cachedEditor->getActiveWorkshopItemId();
+        }
+
+        obsService_->updateSnapshot (snap);
     }
 
     void syncAutoWakeMediaSubscription()
@@ -2636,6 +2793,12 @@ private:
         steamHandoffTimer_.stopTimer();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+        if (obsService_ != nullptr)
+        {
+            obsService_->stop();
+            obsService_.reset();
+        }
+        obsMediaSub_.reset();
         trayController_.reset();
         if (mainWindow != nullptr)
         {
@@ -2715,6 +2878,10 @@ private:
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
         s.setValue ("ui.autoPowerSave",          autoPowerSave_);
+        s.setValue ("ui.obsOverlayMode",         obsOverlayModeActive_);
+        s.setValue ("ui.obsLocalExportEnabled",  obsLocalExportEnabled_);
+        s.setValue ("ui.obsWebSocketEnabled",    obsWebSocketEnabled_);
+        s.setValue ("ui.obsWebSocketPort",       obsWebSocketPort_);
         s.setValue ("ui.autoWakeOnMusic",        autoWakeOnMusic_);
         s.setValue ("ui.autoWakeTimeoutSec",     autoWakeTimeoutSec_);
         s.setValue ("ui.minimizeToTray",         minimizeToTray_);
@@ -3756,6 +3923,7 @@ private:
         trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
         trayCb.isAutoPowerSaveEnabled    = [this]() { return autoPowerSave_; };
         trayCb.isAutoWakeOnMusicEnabled  = [this]() { return autoWakeOnMusic_; };
+        trayCb.isObsOverlayModeActive    = [this]() { return cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive(); };
         trayCb.getCloseButtonAction      = [this]()
         {
             if (! closePromptMuted_)
@@ -3774,6 +3942,22 @@ private:
         if (y2k::steam::workshop::backendLinked())
             trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
         trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
+        trayCb.onToggleObsOverlayMode    = [this]()
+        {
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->toggleObsOverlayMode();
+        };
+        trayCb.onOpenObsGuide            = [this]()
+        {
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->openObsGuideDialog();
+        };
         trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
         trayCb.onTogglePinToDesktop      = [this]() { recordDailyUserInteraction(); togglePinToDesktopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };
@@ -3843,7 +4027,8 @@ private:
                                               isWinampModuleLoaded(),
                                               pinnedNow,
                                               powerThrottleController_.currentMode(),
-                                              autoWakeOverlayHidden_);
+                                              autoWakeOverlayHidden_,
+                                              cachedEditor != nullptr && cachedEditor->isObsOverlayModeActive());
     }
 
     void bringMainWindowToForeground()
@@ -5305,6 +5490,12 @@ private:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+        if (obsService_ != nullptr)
+        {
+            obsService_->stop();
+            obsService_.reset();
+        }
+        obsMediaSub_.reset();
         trayController_.reset();
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
@@ -5729,6 +5920,12 @@ private:
    #endif
 
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
+    bool                                            obsOverlayModeActive_  = false;
+    bool                                            obsLocalExportEnabled_ = false;
+    bool                                            obsWebSocketEnabled_   = false;
+    int                                             obsWebSocketPort_      = y2k::obs::kDefaultObsWebSocketPort;
+    std::unique_ptr<y2k::obs::ObsIntegrationService> obsService_;
+    std::unique_ptr<y2k::media::SystemMediaService::Subscription> obsMediaSub_;
     std::unique_ptr<Y2KTrayController>              trayController_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KStandaloneApp)
