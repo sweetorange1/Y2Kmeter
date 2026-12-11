@@ -877,6 +877,13 @@ void testInstallerUninstallCleanup()
            && text.contains ("'Y2Kmeter'"),
            "T8.4 .iss lint: single CurUninstallStepChanged declaration cleans Run entry cleanly",
            "decls=" + juce::String (curUninstallProcDecls));
+
+    check (text.contains ("RegGetSubkeyNames(HKEY_USERS, ''")
+           && text.contains ("RegQueryStringValue(HKEY_USERS,")
+           && text.contains ("RegDeleteValue(HKEY_USERS,")
+           && text.contains ("ExpandConstant('{app}')")
+           && text.contains ("Pos(AppDir, Lowercase(ValData))"),
+           "T8.5 .iss lint: uninstall sweeps HKEY_USERS with {app} path guard (over-the-shoulder safe)");
 }
 
 // ==========================================================
@@ -1101,6 +1108,22 @@ void testRealHwndWallpaperLifecycleAndSubclassComposition()
                && guard->isEmbeddedInWallpaperLayer(),
                "T9.7 Switching back to Normal backdrop smoothly re-embeds into fresh wallpaper host");
 
+        // Challenge 1c (D1): 已嵌入 Normal 壁纸层 -> 切换 Transparent 必先退出 WS_CHILD 再以顶层 HWND 重推 DWM！
+        const uint64_t dwmBeforeSwitch = ed->getDwmReapplyCountAfterUnembedForTest();
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+        ed->reassertPinToDesktopAfterPeerChange();
+        HWND afterSwitchHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+        const uint64_t dwmAfterSwitch = ed->getDwmReapplyCountAfterUnembedForTest();
+        check (afterSwitchHwnd != nullptr
+               && ::GetParent (afterSwitchHwnd) == nullptr
+               && ! guard->isEmbeddedInWallpaperLayer()
+               && dwmAfterSwitch > dwmBeforeSwitch
+               && ed->wasLastDwmReapplyTopLevelForTest(),
+               "T9.9 Embedded Normal -> Transparent unembeds first and pushes DWM transparency while top-level (zero black box)",
+               "dwmDelta=" + juce::String ((juce::int64) (dwmAfterSwitch - dwmBeforeSwitch))
+               + " wasTopLevel=" + juce::String (ed->wasLastDwmReapplyTopLevelForTest() ? 1 : 0));
+
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         ed->setPinToDesktopActive (false);
         topWin.clearContentComponent();
         topWin.removeFromDesktop();

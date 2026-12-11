@@ -219,6 +219,9 @@ public:
     std::function<void()> onUnexpectedWallpaperDestroy;
     // Explorer 重启就绪广播 TaskbarCreated 时触发的重新贴墙回调
     std::function<void()> onTaskbarCreated;
+    // 从壁纸层 WS_CHILD 退出恢复顶层 HWND（修改 GWL_STYLE / GWL_EXSTYLE）后触发的回调，
+    // 供宿主立刻在顶层 HWND 上重推 DWM 透明 / 穿底状态（消除 Normal->Transparent 黑底）
+    std::function<void (void*)> onUnembeddedToTopLevel;
 
     bool isAttached() const noexcept { return attached_; }
     bool isEmbeddedInWallpaperLayer() const noexcept
@@ -564,6 +567,12 @@ public:
             // 仅在真正退出壁纸层时异步失效旧父窗，避免同步 RDW_UPDATENOW 阻塞 UI 线程
             if (wasEmbedded && prevParent != nullptr && ::IsWindow (prevParent))
                 ::InvalidateRect (prevParent, nullptr, TRUE);
+
+            if (wasEmbedded)
+            {
+                if (auto cb = onUnembeddedToTopLevel)
+                    cb (hwnd);
+            }
         }
 
         intentionalDetach_ = false;
@@ -687,6 +696,9 @@ private:
         }
         if (prevParent != nullptr && ::IsWindow (prevParent))
             ::InvalidateRect (prevParent, nullptr, TRUE);
+
+        if (auto cb = onUnembeddedToTopLevel)
+            cb (hwnd);
     }
 
     static WallpaperShellProbe probeWindowsWallpaperShell() noexcept

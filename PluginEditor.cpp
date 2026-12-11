@@ -3896,6 +3896,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                     ed->handleTaskbarCreatedWhilePinned();
             });
         };
+        desktopBottomPinGuard_->onUnembeddedToTopLevel = [safeEd] (void* rawHwnd)
+        {
+            if (auto* ed = safeEd.getComponent())
+                ed->reapplyDwmTransparencyAfterUnembed (rawHwnd);
+        };
     }
     markUiInteractionNow();
     addMouseListener (&uiInteractionListener_, /*wantsEventsForAllNestedChildComponents=*/true);
@@ -8993,7 +8998,24 @@ void Y2KmeterAudioProcessorEditor::setPinToDesktopActive (bool shouldPinToDeskto
         onPinToDesktopChanged (pinToDesktopActive_);
 
     if (changed && pinToDesktopActive_ && workspace != nullptr && ! mainWindowHiddenInTray_)
-        workspace->showStatusToast (y2k::tr ("Pinned behind desktop icons - right-click Tray icon to unpin"));
+    {
+        if (PinkXP::isTransparentBackdrop())
+        {
+            workspace->showStatusToast (
+                y2k::tr ("Pinned to desktop (above icons in Transparent mode) - right-click Tray icon to unpin"));
+        }
+        else if (desktopBottomPinGuard_ != nullptr && desktopBottomPinGuard_->isAttached()
+                 && ! desktopBottomPinGuard_->isEmbeddedInWallpaperLayer())
+        {
+            workspace->showStatusToast (
+                y2k::tr ("Pinned to desktop layer - right-click Tray icon to unpin"));
+        }
+        else
+        {
+            workspace->showStatusToast (
+                y2k::tr ("Pinned behind desktop icons - right-click Tray icon to unpin"));
+        }
+    }
 
     if (! mainWindowHiddenInTray_)
     {
@@ -9092,6 +9114,29 @@ void Y2KmeterAudioProcessorEditor::handleTaskbarCreatedWhilePinned()
     if (desktopBottomPinGuard_ != nullptr)
         desktopBottomPinGuard_->invalidateShellProbeCache();
     reassertPinToDesktopAfterPeerChange();
+}
+
+void Y2KmeterAudioProcessorEditor::reapplyDwmTransparencyAfterUnembed (void* rawHwnd)
+{
+   #if JUCE_WINDOWS
+    HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
+    if (hwnd == nullptr || ! ::IsWindow (hwnd))
+        return;
+
+    const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+    const bool wantClickThrough = wantTransparent && PinkXP::isClickThroughBackdrop();
+    if (wantTransparent)
+    {
+        if (wantClickThrough)
+            y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
+        else
+            y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
+        lastDwmReapplyWasTopLevel_ = (::GetParent (hwnd) == nullptr);
+        ++dwmReapplyAfterUnembedCount_;
+    }
+   #else
+    juce::ignoreUnused (rawHwnd);
+   #endif
 }
 
 void Y2KmeterAudioProcessorEditor::ensurePinToDesktopSurvivesShowDesktop() noexcept

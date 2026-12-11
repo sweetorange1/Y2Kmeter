@@ -5502,6 +5502,11 @@ private:
         if (cachedEditor != nullptr)
             cachedEditor->setTransparentGlComposition (wantTransparent);
 
+        // Challenge 1c: 切入真透明/穿底时若当前正嵌入壁纸层 (WS_CHILD)，必须先退出壁纸层恢复顶层 HWND，
+        // 再施加 DwmEnableBlurBehindWindow / WS_EX_TRANSPARENT（DWM 透明对 WS_CHILD 无效，否则黑底！）
+        if (wantTransparent && cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
+            cachedEditor->reassertPinToDesktopAfterPeerChange();
+
         auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
         if (wantTransparent && juce::SystemStats::getEnvironmentVariable ("Y2KM_SIMULATE_SCREEN", {}).isEmpty())
             y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);

@@ -570,6 +570,8 @@ void testRefinementI18nCoverage()
         "Transparent Backdrop",
         "[Test: Preview Review Banner]",
         "Pinned behind desktop icons - right-click Tray icon to unpin",
+        "Pinned to desktop (above icons in Transparent mode) - right-click Tray icon to unpin",
+        "Pinned to desktop layer - right-click Tray icon to unpin",
         "Review banner preview closed (settings unchanged)",
         "Switched to True Transparent - check Allow Transparency in OBS.",
         "Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.",

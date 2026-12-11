@@ -3359,6 +3359,8 @@
 "[Test: Preview Review Banner]" = "[测试：预览好评引导条]"
 "Review banner preview closed (settings unchanged)" = "好评引导条预览已关闭（未改动任何设置）"
 "Pinned behind desktop icons - right-click Tray icon to unpin" = "已固定在桌面图标底层 — 右键系统托盘图标可取消固定"
+"Pinned to desktop (above icons in Transparent mode) - right-click Tray icon to unpin" = "已贴附桌面（透明模式下位于图标上方）— 右键托盘图标可取消固定"
+"Pinned to desktop layer - right-click Tray icon to unpin" = "已贴附桌面层 — 右键托盘图标可取消固定"
 "OBS Capture Help..." = "OBS 采集帮助..."
 "Y2K METER // OBS CAPTURE HELP" = "Y2K METER // OBS 采集帮助"
 "Quick Setup" = "快捷设置"

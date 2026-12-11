@@ -417,16 +417,41 @@ begin
   end;
 end;
 
-// 卸载前自动关闭运行中的 Y2Kmeter.exe（防止报文件占用），并清理当前会话的 Run 自启项（零残留）
+// 卸载时遍历 HKEY_USERS 下全部已加载用户 hive（兼容标准用户提权输入管理员密码的场景），
+// 且仅当 Run\Y2Kmeter 的值数据指向本次卸载目录 {app} 时才删除，避免误伤其他安装路径（如 Steam/便携版）。
+procedure RemoveAutostartRunForAllLoadedUsers;
+var
+  Subkeys: TArrayOfString;
+  I: Integer;
+  RunKey, ValData, AppDir: String;
+begin
+  AppDir := Lowercase(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  if RegGetSubkeyNames(HKEY_USERS, '', Subkeys) then
+  begin
+    for I := 0 to GetArrayLength(Subkeys) - 1 do
+    begin
+      RunKey := Subkeys[I] + '\Software\Microsoft\Windows\CurrentVersion\Run';
+      if RegQueryStringValue(HKEY_USERS, RunKey, 'Y2Kmeter', ValData) then
+      begin
+        if (AppDir <> '') and (Pos(AppDir, Lowercase(ValData)) > 0) then
+          RegDeleteValue(HKEY_USERS, RunKey, 'Y2Kmeter');
+      end;
+    end;
+  end;
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Y2Kmeter', ValData) then
+  begin
+    if (AppDir <> '') and (Pos(AppDir, Lowercase(ValData)) > 0) then
+      RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Y2Kmeter');
+  end;
+end;
+
+// 卸载前自动关闭运行中的 Y2Kmeter.exe（防止报文件占用），并清理全部已加载用户 hive 中指向 {app} 的 Run 自启项
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
     CloseRunningStandalone('uninstall');
-    RegDeleteValue(
-      HKEY_CURRENT_USER,
-      'Software\Microsoft\Windows\CurrentVersion\Run',
-      'Y2Kmeter');
+    RemoveAutostartRunForAllLoadedUsers;
   end;
 end;
 
