@@ -66,6 +66,8 @@ public:
     // 自动化测试查询辅助
     int                  getInteractiveButtonCountForTest() const noexcept { return (int) buttons_.size(); }
     juce::Rectangle<int> getButtonBoundsByIdForTest (const juce::String& id) const;
+    juce::String         getButtonLabelByIdForTest (const juce::String& id) const;
+    juce::String         getLockCheckboxLabelForTest() const;
     juce::Rectangle<int> getLockCheckboxBoundsForTest() const noexcept { return lockRowRc_; }
     const ObsGuideState& getDisplayedStateForTest() const noexcept { return state_; }
 

@@ -356,6 +356,10 @@ public:
     void setPinToDesktopActive (bool shouldPinToDesktop);
     void reassertPinToDesktopAfterPeerChange();
     void ensurePinToDesktopSurvivesShowDesktop() noexcept;
+    void recoverFromWallpaperParentDestroy();
+    void handleTaskbarCreatedWhilePinned();
+    std::function<void()> onMainWindowPeerRecreatedAfterExplorerRestart;
+    y2k::winutil::DesktopBottomPinGuard* getDesktopBottomPinGuardForTest() noexcept { return desktopBottomPinGuard_.get(); }
 
     // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
@@ -705,6 +709,9 @@ private:
     bool layoutLocked         = false; // v1.8.3：布局锁定态（抱锁后不可拖动/resize）
 
     std::unique_ptr<y2k::winutil::DesktopBottomPinGuard> desktopBottomPinGuard_;
+    juce::Rectangle<int> lastPinnedTopBounds_;
+    bool pendingWallpaperReembed_ = false;
+    bool recoveringWallpaperDestroy_ = false;
     std::unique_ptr<y2k::ui::SteamResidentHandoffDialog> steamResidentHandoffDialog_;
     y2k::standalone::PowerThrottleMode powerThrottleMode_ = static_cast<y2k::standalone::PowerThrottleMode> (0);
     int powerEcoFps_ = 15;

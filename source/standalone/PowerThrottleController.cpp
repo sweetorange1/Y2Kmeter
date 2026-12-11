@@ -9,6 +9,7 @@
  #endif
  #include <windows.h>
  #include <shellapi.h>
+ #include <tlhelp32.h>
 #endif
 
 namespace y2k::standalone
@@ -36,6 +37,102 @@ namespace
         return false;
     }
 } // namespace
+
+bool isKnownBroadcasterProcessName (const juce::String& exeNameOrPath) noexcept
+{
+    auto name = exeNameOrPath.trim();
+    if (name.isEmpty())
+        return false;
+
+    const int slash = juce::jmax (name.lastIndexOfChar ('/'), name.lastIndexOfChar ('\\'));
+    if (slash >= 0)
+        name = name.substring (slash + 1);
+
+    if (name.endsWithIgnoreCase (".exe"))
+        name = name.dropLastCharacters (4);
+    name = name.trim();
+    if (name.isEmpty())
+        return false;
+
+    const auto lower = name.toLowerCase();
+
+    // 1) OBS Studio
+    if (lower == "obs64" || lower == "obs32" || lower == "obs")
+        return true;
+
+    // 2) Streamlabs OBS / Streamlabs Desktop
+    if (lower == "streamlabs obs" || lower == "streamlabs desktop" || lower == "streamlabs")
+        return true;
+
+    // 3) XSplit Broadcaster / Gamecaster
+    if (lower == "xsplit" || lower.startsWith ("xsplit.") || lower.startsWith ("xsplit "))
+        return true;
+
+    // 4) PRISM Live Studio
+    if (lower == "prismlivestudio" || lower == "prismlivestudio64" || lower == "prism live studio")
+        return true;
+
+    // 5) Twitch Studio
+    if (lower == "twitchstudio" || lower == "twitchstudioagent" || lower == "twitch studio")
+        return true;
+
+    // 6) B站直播姬
+    if (lower == "livehime" || lower == "bilibili livehime" || lower.startsWith ("livehime"))
+        return true;
+
+    // 7) 抖音直播伴侣（中文进程名 "直播伴侣" UTF-8 + 常见组件名）
+    static const juce::String kDouyinMateZh = juce::String::fromUTF8 ("\xe7\x9b\xb4\xe6\x92\xad\xe4\xbc\xb4\xe4\xbe\xa3");
+    if (name == kDouyinMateZh
+        || name.contains (kDouyinMateZh)
+        || lower == "douyinlivestudio"
+        || lower == "webcastmate"
+        || lower == "mediasdk_server"
+        || lower == "awemelive")
+        return true;
+
+    return false;
+}
+
+bool BroadcasterProcessMonitor::isBroadcasterRunning (double nowSeconds) noexcept
+{
+    if (testOverrideActive_)
+        return testOverrideRunning_;
+
+    if (lastProbeSeconds_ > -1.0e8
+        && nowSeconds >= lastProbeSeconds_
+        && (nowSeconds - lastProbeSeconds_) < kBroadcasterProbeIntervalSeconds)
+    {
+        return cachedRunning_;
+    }
+
+    lastProbeSeconds_ = nowSeconds;
+    bool found = false;
+
+   #if JUCE_WINDOWS
+    HANDLE snap = ::CreateToolhelp32Snapshot (TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        PROCESSENTRY32W pe {};
+        pe.dwSize = sizeof (pe);
+        if (::Process32FirstW (snap, &pe) != FALSE)
+        {
+            do
+            {
+                if (isKnownBroadcasterProcessName (juce::String (pe.szExeFile)))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            while (::Process32NextW (snap, &pe) != FALSE);
+        }
+        ::CloseHandle (snap);
+    }
+   #endif
+
+    cachedRunning_ = found;
+    return cachedRunning_;
+}
 
 bool isExternalFullscreenOccluder (int rectLeft, int rectTop, int rectRight, int rectBottom,
                                    int monLeft,  int monTop,  int monRight,  int monBottom,

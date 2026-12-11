@@ -217,7 +217,8 @@ void testVerticalFramePresetsAndPackages()
     }
     check (adaptiveOk, "T1.1 Adaptive 9:16 window fits 720p/1080p/2K/4K with exact 9:16 canvas ratio");
 
-    // 2) 3 套官方预设包：透明中窗零遮挡、模块零重叠、Schema v1 序列化往返、preview.png 清晰有效
+    // 2) 3 套官方预设包：逐包断言透明中窗零遮挡、模块零重叠、backdropHint/chromeHidden、零 CTRL+SHIFT+O、
+    //    16:9 800x450 preview.png (<1MB) 以及 Schema v1 序列化往返
     const VerticalFramePresetId ids[3] = {
         VerticalFramePresetId::cyberBeat,
         VerticalFramePresetId::crtUnderground,
@@ -228,54 +229,79 @@ void testVerticalFramePresetsAndPackages()
                              .getChildFile ("y2k_p06_refinement_test_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)));
     tmpRoot.createDirectory();
 
-    bool allPkgsOk = true;
-    juce::String detail;
+    int idx = 0;
     for (auto id : ids)
     {
+        ++idx;
         const auto& meta = getVerticalFramePresetMeta (id);
         const auto pkg   = buildOfficialVerticalPresetPackage (id);
+        const juce::String tag = "T1." + juce::String (idx + 1) + " [" + juce::String (meta.slug) + "] ";
 
-        // 中央 16:9 透明切窗严禁被任何模块重叠
-        for (const auto& t : meta.tiles)
+        // (a) 中央 16:9 透明切窗严禁被任何模块重叠，且模块间零重叠
+        bool cutoutClean = true;
+        bool tilesDisjoint = true;
+        for (size_t i = 0; i < meta.tiles.size(); ++i)
         {
-            const bool touchesCutout = (t.y1 > meta.cutoutY0 + 0.001f) && (t.y0 < meta.cutoutY1 - 0.001f);
-            if (touchesCutout)
+            const auto& t = meta.tiles[i];
+            if ((t.y1 > meta.cutoutY0 + 0.001f) && (t.y0 < meta.cutoutY1 - 0.001f))
+                cutoutClean = false;
+            for (size_t j = i + 1; j < meta.tiles.size(); ++j)
             {
-                allPkgsOk = false;
-                detail = juce::String (meta.slug) + " tile overlaps open center cutout";
+                const auto& u = meta.tiles[j];
+                const bool ovX = (t.x0 < u.x1 - 0.001f) && (t.x1 > u.x0 + 0.001f);
+                const bool ovY = (t.y0 < u.y1 - 0.001f) && (t.y1 > u.y0 + 0.001f);
+                if (ovX && ovY)
+                    tilesDisjoint = false;
             }
         }
+        check (cutoutClean && tilesDisjoint && meta.tiles.size() >= 3,
+               tag + "Open 16:9 transparent cutout untouched & modules disjoint");
 
+        // (b) 元数据属性校验（theme.backdropHint=transparent、chromeHidden=true、零 CTRL+SHIFT+O 术语）
+        const bool noObsoleteTerm = ! pkg.title.containsIgnoreCase ("ctrl+shift+o")
+                                 && ! pkg.theme.themeName.containsIgnoreCase ("ctrl+shift+o");
+        check (pkg.theme.backdropHint.equalsIgnoreCase ("transparent")
+               && pkg.chromeHidden
+               && noObsoleteTerm
+               && pkg.layoutTree.isValid(),
+               tag + "Metadata enforces transparent backdropHint, hidden chrome & zero CTRL+SHIFT+O");
+
+        // (c) 16:9 800x450 preview.png 生成、体积 < 1MB 且可无损解码
         const auto pkgDir = tmpRoot.getChildFile (meta.slug);
         juce::String err;
         const auto preview = renderVerticalFrameWorkshopPreview (id, pkg, 800, 450);
-        if (! preview.isValid() || preview.getWidth() != 800 || preview.getHeight() != 450)
-        {
-            allPkgsOk = false;
-            detail = juce::String (meta.slug) + " invalid preview image";
-        }
         juce::File actualPreview;
-        if (! writePackageToDirectory (pkg, pkgDir, err)
-            || ! savePreviewImageUnderLimit (preview, pkgDir.getChildFile ("preview.png"), actualPreview, err))
-        {
-            allPkgsOk = false;
-            detail = juce::String (meta.slug) + " write failed: " + err;
-        }
-        else
-        {
-            PresetPackage loaded;
-            if (! loadPackageFromDirectory (pkgDir, loaded, err)
-                || loaded.title != pkg.title
-                || ! loaded.layoutTree.isValid())
-            {
-                allPkgsOk = false;
-                detail = juce::String (meta.slug) + " round-trip failed: " + err;
-            }
-        }
+        const bool wrotePkg  = writePackageToDirectory (pkg, pkgDir, err);
+        const bool wrotePrev = wrotePkg && savePreviewImageUnderLimit (preview, pkgDir.getChildFile ("preview.png"), actualPreview, err);
+        const auto previewBytes = actualPreview.existsAsFile() ? actualPreview.getSize() : (juce::int64) 0;
+        const auto decodedPreview = actualPreview.existsAsFile() ? juce::ImageFileFormat::loadFrom (actualPreview) : juce::Image{};
+        const float aspect = (decodedPreview.getHeight() > 0)
+                                 ? ((float) decodedPreview.getWidth() / (float) decodedPreview.getHeight())
+                                 : 0.0f;
+        check (wrotePrev
+               && previewBytes > 1024 && previewBytes <= 1048576
+               && decodedPreview.getWidth() == 800 && decodedPreview.getHeight() == 450
+               && std::abs (aspect - (16.0f / 9.0f)) < 0.01f,
+               tag + "preview.png is exact 800x450 (16:9) & <1MB",
+               "bytes=" + juce::String (previewBytes));
+
+        // (d) Schema v1 目录往返校验（含磁盘 manifest.json & payload.xml 零 CTRL+SHIFT+O 核查）
+        PresetPackage loaded;
+        const bool loadedOk = wrotePkg && loadPackageFromDirectory (pkgDir, loaded, err);
+        const auto diskManifestText = pkgDir.getChildFile ("manifest.json").loadFileAsString();
+        const auto diskPayloadText  = pkgDir.getChildFile ("payload.xml").loadFileAsString();
+        check (loadedOk
+               && loaded.title == pkg.title
+               && loaded.theme.backdropHint == pkg.theme.backdropHint
+               && loaded.chromeHidden == pkg.chromeHidden
+               && loaded.layoutTree.isValid()
+               && ! diskManifestText.containsIgnoreCase ("ctrl+shift+o")
+               && ! diskPayloadText.containsIgnoreCase ("ctrl+shift+o"),
+               tag + "Schema v1 package round-trip preserves layout, backdropHint & chromeHidden",
+               err);
     }
 
     tmpRoot.deleteRecursively();
-    check (allPkgsOk, "T1.2 All 3 official 9:16 vertical packages pass cutout, preview & Schema v1 round-trip", detail);
 }
 
 // ==========================================================
@@ -283,15 +309,15 @@ void testVerticalFramePresetsAndPackages()
 // ==========================================================
 void testSimpleObsGuideAndWindowLock()
 {
-    // 1) 中英双语 × 100%/150% DPI 布局无重叠、按键齐全
+    // 1) 中英双语 × 100%/150% DPI 逐项校验布局零重叠、按钮文案准确（「正常」&「采集中不降帧」）
     const float scales[2] = { 1.0f, 1.5f };
-    bool layoutOk = true;
-    juce::String failDetail;
+    int caseIdx = 0;
     for (float sc : scales)
     {
         PinkXP::setUiScale (sc);
         for (const char* lang : { "zh-CN", "en" })
         {
+            ++caseIdx;
             loadFreshLanguageAndTypeface (lang);
 
             y2k::obs::ObsGuideState st;
@@ -306,6 +332,8 @@ void testSimpleObsGuideAndWindowLock()
             content.setBounds (0, 0, sz.x, sz.y);
             content.resized();
 
+            bool layoutOk = true;
+            juce::String failDetail;
             const char* const ids[] = {
                 "backdrop_normal", "backdrop_transparent", "backdrop_green",
                 "preset_cyber", "preset_crt", "preset_vocal", "close"
@@ -317,7 +345,7 @@ void testSimpleObsGuideAndWindowLock()
                 if (r.isEmpty() || ! content.getLocalBounds().contains (r))
                 {
                     layoutOk = false;
-                    failDetail = juce::String (lang) + " scale=" + juce::String (sc, 1) + " missing/OOB btn=" + bid;
+                    failDetail = "missing/OOB btn=" + juce::String (bid);
                 }
                 rects.push_back (r);
             }
@@ -326,7 +354,7 @@ void testSimpleObsGuideAndWindowLock()
                     if (rects[i].intersects (rects[j]))
                     {
                         layoutOk = false;
-                        failDetail = juce::String (lang) + " scale=" + juce::String (sc, 1) + " overlapping buttons";
+                        failDetail = "overlapping buttons";
                     }
 
             if (content.getLockCheckboxBoundsForTest().isEmpty()
@@ -336,15 +364,32 @@ void testSimpleObsGuideAndWindowLock()
                 failDetail = "lock checkbox invalid";
             }
 
+            // 文案精修验证：中文正常按钮必为「正常」（绝非「非绿幕模式」），锁定行必含「采集中不降帧」
+            const auto normalLbl = content.getButtonLabelByIdForTest ("backdrop_normal");
+            const auto lockLbl   = content.getLockCheckboxLabelForTest();
+            const bool copyOk = (juce::String (lang) == "zh-CN")
+                                    ? (normalLbl == juce::String::fromUTF8 ("\xe6\xad\xa3\xe5\xb8\xb8")
+                                       && lockLbl.contains (juce::String::fromUTF8 ("\xe9\x87\x87\xe9\x9b\x86\xe4\xb8\xad\xe4\xb8\x8d\xe9\x99\x8d\xe5\xb8\xa7")))
+                                    : (normalLbl == "Normal" && lockLbl.containsIgnoreCase ("Keep Full FPS"));
+            if (! copyOk)
+            {
+                layoutOk = false;
+                failDetail = "copy mismatch normal=" + normalLbl + " lock=" + lockLbl;
+            }
+
             // 确认纯软件渲染无崩溃
             juce::Image img (juce::Image::ARGB, sz.x, sz.y, true, juce::SoftwareImageType {});
             juce::Graphics g (img);
             content.paintEntireComponent (g, true);
+
+            check (layoutOk,
+                   "T2.1." + juce::String (caseIdx) + " ObsGuideContent [" + juce::String (lang)
+                       + " @" + juce::String (juce::roundToInt (sc * 100.0f)) + "% DPI] zero overlap & exact copy",
+                   failDetail);
         }
     }
     PinkXP::setUiScale (1.0f);
     loadFreshLanguageAndTypeface ("zh-CN");
-    check (layoutOk, "T2.1 Simplified ObsGuideContent renders cleanly with zero overlaps in ZH/EN at 100%/150% DPI", failDetail);
 
     // 2) Standalone Editor windowSizeLocked 开关与回调、以及 VST3 严格禁开 ObsGuideDialog
     {
@@ -390,10 +435,90 @@ void testPowerThrottleCaptureProtection()
 {
     using namespace y2k::standalone;
 
+    // 1) Challenge 2: 完整 16 组合 captureProtected 真值表矩阵
+    //    captureProtected == locked || green || (transparent && broadcasterRunning)
+    int matrixPassed = 0;
+    for (int mask = 0; mask < 16; ++mask)
+    {
+        const bool locked      = (mask & 1) != 0;
+        const bool green       = (mask & 2) != 0;
+        const bool transparent = (mask & 4) != 0;
+        const bool broadcaster = (mask & 8) != 0;
+        const bool expected    = locked || green || (transparent && broadcaster);
+        const bool actual      = computeCaptureProtected (locked, green, transparent, broadcaster);
+        if (actual == expected)
+            ++matrixPassed;
+    }
+    check (matrixPassed == 16,
+           "T3.1 Full 16-case computeCaptureProtected(locked,green,transparent,broadcaster) truth table passes",
+           "passed=" + juce::String (matrixPassed) + "/16");
+
+    // 显式核查核心回归场景：透明背景 + 未勾选锁尺寸 + OBS 运行中 => 自动保护（绝不全屏冻结或空谈降帧！）
+    check (computeCaptureProtected (false, false, true, true),
+           "T3.2 Transparent + Unlocked + Broadcaster running => captureProtected=true (zero OBS freeze!)");
+    // 显式核查普通桌面节能：透明背景 + 未勾选锁尺寸 + 无直播软件 => 允许 P02 节能
+    check (! computeCaptureProtected (false, false, true, false),
+           "T3.3 Transparent + Unlocked + No broadcaster => captureProtected=false (P02 power save preserved)");
+
+    // 2) 全部 7 大主流直播/录屏软件进程名识别（含路径剥离、大小写无关、中文「直播伴侣.exe」）
+    const juce::String knownBroadcasters[] = {
+        "obs64.exe",
+        "OBS32.EXE",
+        "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe",
+        "Streamlabs OBS.exe",
+        "Streamlabs Desktop.exe",
+        "XSplit.Broadcaster.exe",
+        "XSplit.Core.exe",
+        "PRISMLiveStudio.exe",
+        "TwitchStudio.exe",
+        "livehime.exe",
+        juce::String::fromUTF8 ("\xe7\x9b\xb4\xe6\x92\xad\xe4\xbc\xb4\xe4\xbe\xa3.exe"),
+        "DouyinLiveStudio.exe",
+        "WebcastMate.exe",
+        "MediaSDK_Server.exe"
+    };
+    bool allBroadcastersMatched = true;
+    juce::String missedProc;
+    for (const auto& procName : knownBroadcasters)
+    {
+        if (! isKnownBroadcasterProcessName (procName))
+        {
+            allBroadcastersMatched = false;
+            missedProc = procName;
+            break;
+        }
+    }
+    check (allBroadcastersMatched,
+           "T3.4 isKnownBroadcasterProcessName matches all 7 broadcasters (OBS/Streamlabs/XSplit/PRISM/Twitch/livehime/Douyin)",
+           missedProc);
+
+    const char* const nonBroadcasters[] = {
+        "", "notepad.exe", "chrome.exe", "Y2Kmeter.exe", "explorer.exe", "obs_notes.txt", "my_stream_tool.exe"
+    };
+    bool zeroFalsePositives = true;
+    juce::String falseProc;
+    for (const char* procName : nonBroadcasters)
+    {
+        if (isKnownBroadcasterProcessName (procName))
+        {
+            zeroFalsePositives = false;
+            falseProc = procName;
+            break;
+        }
+    }
+    check (zeroFalsePositives,
+           "T3.5 isKnownBroadcasterProcessName has zero false positives on normal desktop processes",
+           falseProc);
+
+    // 3) BroadcasterProcessMonitor 覆盖注入 + PowerThrottleController 端到端防冻结与防空谈 15fps 降帧
+    BroadcasterProcessMonitor monitor;
+    monitor.setOverrideForTest (true, true);
+    const bool protWithObs = computeCaptureProtected (false, false, true, monitor.isBroadcasterRunning (10.0));
+
     PowerThrottleController ctrl;
     PowerThrottleInput in;
     in.autoPowerSaveEnabled   = true;
-    in.captureProtected       = true;
+    in.captureProtected       = protWithObs;
     in.fullscreenOccluded     = true;
     in.latestAudioRmsDb       = -96.0f;
     in.nowSeconds             = 120.0;
@@ -401,14 +526,24 @@ void testPowerThrottleCaptureProtection()
     in.userRequestedFps       = 120;
     in.ecoFps                 = 15;
 
-    const auto dProt = ctrl.evaluate (in);
-    check (dProt.mode == PowerThrottleMode::normal && ! dProt.glRenderPaused && ! dProt.analysisPaused,
-           "T3.1 PowerThrottleController keeps 120fps normal when captureProtected=true (windowSizeLocked / Green Screen)");
+    const auto dProtFullscreen = ctrl.evaluate (in);
+    check (dProtFullscreen.mode == PowerThrottleMode::normal
+           && dProtFullscreen.effectiveFpsLimit == 120
+           && ! dProtFullscreen.glRenderPaused && ! dProtFullscreen.analysisPaused,
+           "T3.6 Transparent + OBS running blocks 0fps fullscreen freeze mid-stream");
 
-    in.captureProtected = false;
+    in.fullscreenOccluded = false;
+    in.nowSeconds         = 130.0; // 静音超过 5s 空谈期
+    const auto dProtSilence = ctrl.evaluate (in);
+    check (dProtSilence.mode == PowerThrottleMode::normal && dProtSilence.effectiveFpsLimit == 120,
+           "T3.7 Transparent + OBS running blocks 15fps silenceEco during talking breaks");
+
+    monitor.setOverrideForTest (true, false);
+    in.captureProtected   = computeCaptureProtected (false, false, true, monitor.isBroadcasterRunning (136.0));
+    in.fullscreenOccluded = true;
     const auto dUnprot = ctrl.evaluate (in);
     check (dUnprot.mode == PowerThrottleMode::frozen && dUnprot.glRenderPaused && dUnprot.analysisPaused,
-           "T3.2 PowerThrottleController resumes smart fullscreen freeze when captureProtected=false");
+           "T3.8 Transparent without broadcaster resumes smart P02 fullscreen freeze cleanly");
 }
 
 // ==========================================================
@@ -423,6 +558,8 @@ void testRefinementI18nCoverage()
         "Quick Setup",
         "Lock Window Size",
         "Lock Window Size (Prevent Accidental Resize)",
+        "Lock Window Size (Prevent Resize & Keep Full FPS)",
+        "Normal",
         "OBS 3-Step Plain-Language Guide",
         "Show Album Art",
         "Cover Style: Spinning Vinyl",
@@ -540,7 +677,7 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                         tc->setTrackTitle (juce::String::fromUTF8 ("星际回响 (FL Studio VIP)"));
                         tc->setProducerCredit ("PROD. BY @ISAAC");
                         tc->setCustomBpm ("142");
-                        tc->setCustomKey ("F#m");
+                        tc->setCustomKey ("C#m");
                         tc->setCustomCoverImage (makeVividCoverArt());
                         tc->activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
                         HostPlayheadSnapshot ph;
@@ -551,9 +688,9 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                 }
             }
 
-            // 构造真实 PresetAccordionPopup（单展开：仅展开第 3 组「9:16 竖屏录屏」，前 2 组折叠）
+            // 构造真实 PresetAccordionPopup（单展开：展开第 0 组「日常与桌面」，其余组折叠）
             auto accState = ed->getWorkspace()->buildPresetAccordionState();
-            accState.toggleGroup (2);
+            accState.expandedGroupIndex = 0;
             y2k::ui::PresetAccordionPopup popup (std::move (accState), [](int) {});
             const auto popSz = popup.computeIdealSize();
             popup.setBounds (0, 0, popSz.x, popSz.y);
@@ -670,7 +807,7 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                         tc->setTrackTitle (juce::String::fromUTF8 ("赛博午夜 / Midnight Tape"));
                         tc->setProducerCredit ("PROD. BY @ISAAC");
                         tc->setCustomBpm ("142");
-                        tc->setCustomKey ("F#m");
+                        tc->setCustomKey ("C#m");
                         tc->setAutoDetectBpmKeyEnabled (false);
                         tc->setCustomCoverImage (makeVividCoverArt());
                         tc->activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
@@ -772,8 +909,9 @@ void dumpRefinementScreenshots (const juce::File& outDir)
     }
 
     // ----------------------------------------------------------
-    // Shot 6: 06_steam_review_banner_test_preview_zh.png
-    //   Steam 好评引导条测试预览模式（showSteamReviewBanner(true)，绝不写 reviewPromptShown）
+    // Shot 6: 06_transparent_pin_desktop_and_review_banner_zh.png
+    //   Transparent + Pin-to-Desktop（自动回退顶层 aboveDesktopShell 保留真透明穿底，零 WS_CHILD 黑底）
+    //   + Steam 好评引导条测试预览模式（showSteamReviewBanner(true)，绝不写 reviewPromptShown）
     // ----------------------------------------------------------
     {
         loadFreshLanguageAndTypeface ("zh-CN");
@@ -787,11 +925,54 @@ void dumpRefinementScreenshots (const juce::File& outDir)
             if (auto* ws = ed->getWorkspace())
                 if (ws->onLayoutPresetChanged)
                     ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+            ed->setPinToDesktopActive (true);
             ed->showSteamReviewBanner (true);
             ed->resized();
 
-            const auto img = captureEditorLive (proc, *ed, kW, kH);
-            savePng (img, outDir.getChildFile ("06_steam_review_banner_test_preview_zh.png"));
+            // 1) 真实离屏软件渲染透明 Editor（保留每像素 Alpha 通道，验证无黑底实块）
+            const auto edImg = captureEditorLive (proc, *ed, kW, kH);
+
+            // 2) 将透明 Editor 真实 Alpha 合成到经典 Y2K 桌面壁纸 + 桌面图标上（直证 Transparent+Pin 桌面穿底效果）
+            juce::Image desk (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (desk);
+                // 经典深靛青像素网格桌面壁纸（硬色块 + 网格线，零渐变、零柔化）
+                g.fillAll (juce::Colour (0xff122436));
+                g.setColour (juce::Colour (0xff1c3752));
+                for (int gx = 0; gx < kW; gx += 32)
+                    g.fillRect (gx, 0, 1, kH);
+                for (int gy = 0; gy < kH; gy += 32)
+                    g.fillRect (0, gy, kW, 1);
+
+                // 左侧模拟桌面图标（直证桌面壁纸与图标透过透明背景清晰可见）
+                const juce::String deskIcons[3] = {
+                    juce::String::fromUTF8 ("我的电脑"),
+                    juce::String::fromUTF8 ("工程素材"),
+                    "DAW Studio"
+                };
+                for (int i = 0; i < 3; ++i)
+                {
+                    const int ix = 22;
+                    const int iy = 24 + i * 86;
+                    g.setColour (juce::Colour (0xff2b5478));
+                    g.fillRect (ix + 10, iy, 36, 32);
+                    g.setColour (juce::Colour (0xff88e8ff));
+                    g.drawRect (ix + 10, iy, 36, 32, 2);
+                    g.fillRect (ix + 16, iy + 8, 24, 14);
+                    g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+                    g.setColour (juce::Colours::white);
+                    g.drawText (deskIcons[i], ix - 6, iy + 36, 68, 18, juce::Justification::centred, true);
+                }
+
+                // 将透明态 + WALL 激活态 + 好评预览条 Editor 按原生 Alpha 合成在壁纸之上
+                g.setOpacity (1.0f);
+                g.drawImageAt (edImg, 0, 0);
+            }
+
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            savePng (desk, outDir.getChildFile ("06_transparent_pin_desktop_and_review_banner_zh.png"));
             ed.reset();
         }
     }

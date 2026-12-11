@@ -33,8 +33,24 @@
 namespace y2k::standalone
 {
 
-bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
-                                     bool allowOsShellMutation)
+#if JUCE_WINDOWS
+namespace
+{
+    juce::String resolveSystemRundll32Path()
+    {
+        wchar_t sysDir[MAX_PATH] {};
+        const UINT len = ::GetSystemDirectoryW (sysDir, MAX_PATH);
+        if (len > 0 && len < MAX_PATH)
+            return juce::String (sysDir) + "\\rundll32.exe";
+        return "rundll32.exe";
+    }
+} // namespace
+#endif
+
+bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
+                                               const JumpListLabels& labels,
+                                               bool allowOsShellMutation,
+                                               bool isSteamBuild)
 {
     if (! allowOsShellMutation || ! exeFile.existsAsFile())
         return false;
@@ -58,34 +74,37 @@ bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
             if (SUCCEEDED (::CoCreateInstance (CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER,
                                                IID_PPV_ARGS (&poc))) && poc != nullptr)
             {
-                const auto exeWide = exeFile.getFullPathName().toWideCharPointer();
+                const juce::String rundllPath = isSteamBuild ? resolveSystemRundll32Path() : juce::String{};
 
-                struct TaskSpec
+                struct TaskEntry
                 {
                     PinkXP::BackdropMode mode;
-                    const char*          labelKey;
-                    const char*          arg;
+                    const juce::String*  title;
                 };
-                static constexpr TaskSpec kTasks[4] = {
-                    { PinkXP::BackdropMode::normal,                  "Normal Backdrop",           "--backdrop=normal" },
-                    { PinkXP::BackdropMode::greenScreen,             "Green Screen (#00FF00)",    "--backdrop=green" },
-                    { PinkXP::BackdropMode::transparent,             "Transparent Backdrop",      "--backdrop=transparent" },
-                    { PinkXP::BackdropMode::transparentClickThrough, "Transparent Click-Through", "--backdrop=clickthrough" }
+                const TaskEntry entries[4] = {
+                    { PinkXP::BackdropMode::normal,                  &labels.normalTitle },
+                    { PinkXP::BackdropMode::greenScreen,             &labels.greenTitle },
+                    { PinkXP::BackdropMode::transparent,             &labels.transparentTitle },
+                    { PinkXP::BackdropMode::transparentClickThrough, &labels.clickThroughTitle }
                 };
 
                 int added = 0;
-                for (const auto& spec : kTasks)
+                for (const auto& entry : entries)
                 {
                     IShellLinkW* psl = nullptr;
                     if (SUCCEEDED (::CoCreateInstance (CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                                        IID_PPV_ARGS (&psl))) && psl != nullptr)
                     {
-                        psl->SetPath (exeWide);
-                        const juce::String argStr (spec.arg);
-                        psl->SetArguments (argStr.toWideCharPointer());
-                        psl->SetIconLocation (exeWide, 0);
+                        const auto launch = buildJumpListTaskLaunchSpec (exeFile, entry.mode, isSteamBuild);
+                        const juce::String resolvedTarget = (isSteamBuild && launch.targetPath.equalsIgnoreCase ("rundll32.exe"))
+                                                                ? rundllPath
+                                                                : launch.targetPath;
 
-                        const juce::String title = y2k::tr (spec.labelKey);
+                        psl->SetPath (resolvedTarget.toWideCharPointer());
+                        psl->SetArguments (launch.arguments.toWideCharPointer());
+                        psl->SetIconLocation (launch.iconPath.toWideCharPointer(), 0);
+
+                        const juce::String& title = *entry.title;
                         psl->SetDescription (title.toWideCharPointer());
 
                         IPropertyStore* pps = nullptr;
@@ -118,8 +137,7 @@ bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
                     IObjectArray* poa = nullptr;
                     if (SUCCEEDED (poc->QueryInterface (IID_PPV_ARGS (&poa))) && poa != nullptr)
                     {
-                        const juce::String catName = y2k::tr ("Backdrop Mode");
-                        const HRESULT hrCat = pcdl->AppendCategory (catName.toWideCharPointer(), poa);
+                        const HRESULT hrCat = pcdl->AppendCategory (labels.categoryTitle.toWideCharPointer(), poa);
                         if (SUCCEEDED (hrCat) && SUCCEEDED (pcdl->CommitList()))
                             ok = true;
                         else if (SUCCEEDED (pcdl->AddUserTasks (poa)) && SUCCEEDED (pcdl->CommitList()))
@@ -140,7 +158,48 @@ bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
         ::CoUninitialize();
     return ok;
    #else
-    juce::ignoreUnused (exeFile, allowOsShellMutation);
+    juce::ignoreUnused (exeFile, labels, allowOsShellMutation, isSteamBuild);
+    return false;
+   #endif
+}
+
+bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
+                                     bool allowOsShellMutation,
+                                     bool isSteamBuild)
+{
+    if (! allowOsShellMutation || ! exeFile.existsAsFile())
+        return false;
+    return registerWindowsTaskbarJumpListWithLabels (
+        exeFile,
+        snapshotJumpListLabelsOnMessageThread(),
+        allowOsShellMutation,
+        isSteamBuild);
+}
+
+bool clearWindowsTaskbarJumpList (bool allowOsShellMutation)
+{
+    if (! allowOsShellMutation)
+        return false;
+
+   #if JUCE_WINDOWS
+    const HRESULT hrInit = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
+    const bool didInitCom = SUCCEEDED (hrInit);
+    if (FAILED (hrInit) && hrInit != RPC_E_CHANGED_MODE)
+        return false;
+
+    bool ok = false;
+    ICustomDestinationList* pcdl = nullptr;
+    if (SUCCEEDED (::CoCreateInstance (CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS (&pcdl))) && pcdl != nullptr)
+    {
+        ok = SUCCEEDED (pcdl->DeleteList (nullptr));
+        pcdl->Release();
+    }
+
+    if (didInitCom)
+        ::CoUninitialize();
+    return ok;
+   #else
     return false;
    #endif
 }

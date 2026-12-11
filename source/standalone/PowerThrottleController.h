@@ -29,10 +29,57 @@ enum class PowerThrottleMode : int
     frozen     = 2
 };
 
-inline constexpr float  kPowerSilenceThresholdDb       = -60.0f;
-inline constexpr double kPowerSilenceHoldSeconds       = 5.0;
-inline constexpr double kPowerInteractionGraceSeconds  = 2.0;
-inline constexpr int    kPowerDefaultEcoFps            = 15;
+inline constexpr float  kPowerSilenceThresholdDb         = -60.0f;
+inline constexpr double kPowerSilenceHoldSeconds         = 5.0;
+inline constexpr double kPowerInteractionGraceSeconds    = 2.0;
+inline constexpr int    kPowerDefaultEcoFps              = 15;
+inline constexpr double kBroadcasterProbeIntervalSeconds = 5.0;
+
+// OBS / 直播采集自动保护策略（纯函数，全路径单测覆盖）：
+//   · 用户锁定窗口尺寸 -> 保护（防误拖变形且采集中不降帧）
+//   · 绿幕 #00FF00 背景 -> 保护
+//   · 真透明 / 透明穿底背景 且 检测到主流直播/录屏软件运行 -> 自动保护（防全屏游戏 0fps 冻结与空谈 15fps 降帧）
+//   · 普通桌面无推流软件透明陪伴态 -> 保留 P02 智能节能
+inline constexpr bool computeCaptureProtected (bool windowSizeLocked,
+                                               bool isGreenScreenBackdrop,
+                                               bool isTransparentBackdrop,
+                                               bool broadcasterRunning) noexcept
+{
+    return windowSizeLocked
+        || isGreenScreenBackdrop
+        || (isTransparentBackdrop && broadcasterRunning);
+}
+
+// 纯函数：匹配主流直播/录屏进程名（大小写不敏感、自动剥离路径与 .exe）：
+//   OBS (obs64/obs32/obs)、Streamlabs OBS/Desktop、XSplit、PRISM Live Studio、
+//   Twitch Studio、B站直播姬 (livehime)、抖音直播伴侣 (直播伴侣 / DouyinLiveStudio / WebcastMate / MediaSDK_Server)
+bool isKnownBroadcasterProcessName (const juce::String& exeNameOrPath) noexcept;
+
+// 5 秒节流直播进程探测器（Windows 使用 CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)）：
+//   仅在透明背景且未手动锁定时由消息线程按 5s 节流查询，非透明/已锁定时 0 开销。
+class BroadcasterProcessMonitor final
+{
+public:
+    bool isBroadcasterRunning (double nowSeconds) noexcept;
+
+    void reset() noexcept
+    {
+        lastProbeSeconds_ = -1.0e9;
+        cachedRunning_    = false;
+    }
+
+    void setOverrideForTest (bool enabled, bool simulatedRunning) noexcept
+    {
+        testOverrideActive_  = enabled;
+        testOverrideRunning_ = simulatedRunning;
+    }
+
+private:
+    double lastProbeSeconds_    = -1.0e9;
+    bool   cachedRunning_       = false;
+    bool   testOverrideActive_  = false;
+    bool   testOverrideRunning_ = false;
+};
 
 struct PowerThrottleInput
 {

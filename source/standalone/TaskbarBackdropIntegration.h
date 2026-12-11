@@ -3,32 +3,41 @@
 // ==========================================================
 // source/standalone/TaskbarBackdropIntegration.h
 //   Windows Taskbar Icon Right-Click 4-Backdrop Integration +
-//   Cross-platform CLI Arg Parsers (--backdrop= & --test-review-banner)
+//   Cross-platform CLI Arg Parsers (--backdrop=, --test-review-banner, --clear-jumplist)
 //
-//   1) Pure C++ CLI parsers (100% hermetic unit-testable, zero OS side effects):
+//   1) Pure C++ CLI parsers & builders (100% hermetic unit-testable, zero OS side effects):
 //      - parseBackdropCliArg(commandLine):
-//          --backdrop=normal | green | transparent | clickthrough
-//      - hasTestReviewBannerCliArg(commandLine):
-//          --test-review-banner
+//          --backdrop=normal | green | transparent | clickthrough (handles optional trailing '/')
+//      - hasTestReviewBannerCliArg(commandLine) / hasClearJumpListCliArg(commandLine)
+//      - buildSteamJumpListBackdropUri(mode) -> "steam://run/4972120//--backdrop=<mode>/"
+//      - buildJumpListTaskLaunchSpec(exeFile, mode, isSteamBuild)
+//      - computeJumpListSignature(exePath, langCode, isSteamBuild)
 //   2) Windows Taskbar Jump List (ICustomDestinationList / IShellLinkW / IPropertyStore):
-//      - Adds category "Backdrop Mode / 背景模式" with 4 direct 1-click tasks
-//        invoking Y2Kmeter.exe --backdrop=<mode> (forwarded cleanly to the running
-//        instance via Y2KStandaloneApp::anotherInstanceStarted() with zero duplicates).
-//      - Strictly gated by allowOsShellMutation so headless/CTest runs NEVER touch
-//        the real Windows Shell Jump List!
-//   3) Windows Window System Menu (GetSystemMenu + WM_SYSCOMMAND):
-//      - Adds the 4 backdrop modes directly to the native window/taskbar system menu
-//        with live checkmark sync & ZH/EN label refresh, using zero extra link libs.
+//      - Deferred off-UI-thread via single joinable TaskbarJumpListWorker (ZERO .detach()!),
+//        skipped completely when computeJumpListSignature matches persisted ui.jumpListSignature.
+//      - Cleared on uninstall via Y2Kmeter.exe --clear-jumplist -> DeleteList(nullptr).
+//      - Steam builds target steam://run/4972120//--backdrop=<mode>/ via rundll32 url.dll
+//        so cold launches from the Jump List pass --backdrop= cleanly through Steam.
+//      - Strictly gated by allowOsShellMutation so headless/CTest runs NEVER touch Shell!
+//   3) Windows Window System Menu (GetSystemMenu + WM_SYSCOMMAND) Guard:
+//      - Uses comctl32.dll SetWindowSubclass / DefSubclassProc / RemoveWindowSubclass
+//        (dynamic GetProcAddress, zero extra link libs, subclass ID 0x59324B4D 'Y2KM')
+//        so out-of-order uninstall alongside DesktopBottomPinGuard / AlwaysAboveMainGuard
+//        NEVER breaks the WndProc chain or bypasses JUCE's WndProc!
 // ==========================================================
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../i18n/I18nTranslate.h"
 #include "../ui/PinkXPStyle.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cwchar>
 #include <functional>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
@@ -39,6 +48,9 @@
 
 namespace y2k::standalone
 {
+
+inline constexpr const char* kKeyJumpListSignature = "ui.jumpListSignature";
+inline constexpr const char* kClearJumpListFlag    = "--clear-jumplist";
 
 inline juce::String backdropModeToCliValue (PinkXP::BackdropMode mode) noexcept
 {
@@ -63,11 +75,11 @@ inline std::optional<PinkXP::BackdropMode> parseBackdropCliArg (const juce::Stri
         juce::String val;
         if (tok.startsWithIgnoreCase ("--backdrop="))
         {
-            val = tok.substring (11).unquoted().trim().toLowerCase();
+            val = tok.substring (11).unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
         }
         else if (tok.equalsIgnoreCase ("--backdrop") && i + 1 < tokens.size())
         {
-            val = tokens[i + 1].unquoted().trim().toLowerCase();
+            val = tokens[i + 1].unquoted().trim().trimCharactersAtEnd ("/").toLowerCase();
         }
         else
         {
@@ -101,19 +113,222 @@ inline bool hasTestReviewBannerCliArg (const juce::String& commandLine)
     return false;
 }
 
+inline bool hasClearJumpListCliArg (const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+    for (const auto& raw : tokens)
+    {
+        if (raw.unquoted().trim().equalsIgnoreCase (kClearJumpListFlag))
+            return true;
+    }
+    return false;
+}
+
+// Steam 构建专用 Jump List URI：绕开冷启动直拉 exe 触发 steam::restartRequested() 丢参问题，
+// 经由 steam://run/4972120//--backdrop=<mode>/ 将模式参数完整透传给目标实例。
+inline juce::String buildSteamJumpListBackdropUri (PinkXP::BackdropMode mode)
+{
+    return "steam://run/4972120//--backdrop=" + backdropModeToCliValue (mode) + "/";
+}
+
+struct JumpListTaskLaunchSpec
+{
+    juce::String targetPath;
+    juce::String arguments;
+    juce::String iconPath;
+};
+
+inline JumpListTaskLaunchSpec buildJumpListTaskLaunchSpec (const juce::File& exeFile,
+                                                           PinkXP::BackdropMode mode,
+                                                           bool isSteamBuild)
+{
+    JumpListTaskLaunchSpec spec;
+    spec.iconPath = exeFile.getFullPathName();
+    if (isSteamBuild)
+    {
+        spec.targetPath = "rundll32.exe";
+        spec.arguments  = "url.dll,FileProtocolHandler " + buildSteamJumpListBackdropUri (mode);
+    }
+    else
+    {
+        spec.targetPath = exeFile.getFullPathName();
+        spec.arguments  = "--backdrop=" + backdropModeToCliValue (mode);
+    }
+    return spec;
+}
+
+// 基于 exe 路径 + 语言代码 + 构建通道计算确定性 FNV-1a 64-bit 摘要；
+// 与持久化 ui.jumpListSignature 一致时完全跳过 Jump List COM 写入。
+inline juce::String computeJumpListSignature (const juce::String& exePath,
+                                              const juce::String& languageCode,
+                                              bool isSteamBuild)
+{
+    const juce::String payload = "jl_v2|"
+                               + exePath.trim().toLowerCase() + "|"
+                               + languageCode.trim().toLowerCase() + "|"
+                               + (isSteamBuild ? "steam" : "web");
+    uint64_t h = 14695981039346656037ull;
+    const auto utf8 = payload.toRawUTF8();
+    for (size_t i = 0; utf8[i] != '\0'; ++i)
+    {
+        h ^= static_cast<uint64_t> (static_cast<unsigned char> (utf8[i]));
+        h *= 1099511628211ull;
+    }
+    return juce::String::toHexString (static_cast<juce::int64> (h)).paddedLeft ('0', 16);
+}
+
+inline bool shouldSkipJumpListRegistration (const juce::String& persistedSignature,
+                                            const juce::String& desiredSignature) noexcept
+{
+    return persistedSignature.isNotEmpty()
+        && desiredSignature.isNotEmpty()
+        && persistedSignature == desiredSignature;
+}
+
+struct JumpListLabels
+{
+    juce::String categoryTitle;
+    juce::String normalTitle;
+    juce::String greenTitle;
+    juce::String transparentTitle;
+    juce::String clickThroughTitle;
+};
+
+// 必须在消息线程快照本地化文案，再交付后台线程执行 COM Shell IPC，杜绝跨线程读 i18n 映射表。
+inline JumpListLabels snapshotJumpListLabelsOnMessageThread()
+{
+    JumpListLabels labels;
+    labels.categoryTitle     = y2k::tr ("Backdrop Mode");
+    labels.normalTitle       = y2k::tr ("Normal Backdrop");
+    labels.greenTitle        = y2k::tr ("Green Screen (#00FF00)");
+    labels.transparentTitle  = y2k::tr ("Transparent Backdrop");
+    labels.clickThroughTitle = y2k::tr ("Transparent Click-Through");
+    return labels;
+}
+
 // ==========================================================
-// Windows Taskbar Jump List Registrar (strictly opt-in OS write)
+// Windows Taskbar Jump List Registrar & Cleaner (strictly opt-in OS write)
 //   Implemented in TaskbarBackdropIntegration.cpp so Win7+ COM Shell
 //   headers (ICustomDestinationList / PKEY_Title) compile cleanly
 //   without colliding with JUCE's _WIN32_WINNT=0x0600 macro.
 // ==========================================================
+bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
+                                               const JumpListLabels& labels,
+                                               bool allowOsShellMutation,
+                                               bool isSteamBuild = false);
+
 bool registerWindowsTaskbarJumpList (const juce::File& exeFile,
-                                     bool allowOsShellMutation);
+                                     bool allowOsShellMutation,
+                                     bool isSteamBuild = false);
+
+bool clearWindowsTaskbarJumpList (bool allowOsShellMutation);
+
+// ==========================================================
+// Off-UI-Thread Joinable Jump List Worker (ZERO .detach()!)
+//   · 将 ICustomDestinationList COM IPC 移出 UI 线程，消除冷启动 / 切语言主线程卡顿；
+//   · 连续快速切语言时自动合并仅保留最新一次任务；
+//   · shutdown() 与析构严格唤醒并 join()，符合 L0-02A / L0-02B 零分离线程规范。
+// ==========================================================
+class TaskbarJumpListWorker final
+{
+public:
+    TaskbarJumpListWorker() = default;
+    ~TaskbarJumpListWorker() { shutdown(); }
+
+    void enqueueUpdate (const juce::File& exeFile,
+                        JumpListLabels labels,
+                        bool allowOsShellMutation,
+                        bool isSteamBuild,
+                        juce::String signature,
+                        std::function<void (const juce::String&)> onCommitted)
+    {
+        if (! allowOsShellMutation)
+            return;
+
+        std::lock_guard<std::mutex> lock (mutex_);
+        if (stop_)
+            return;
+
+        pendingJob_ = Job {
+            exeFile,
+            std::move (labels),
+            allowOsShellMutation,
+            isSteamBuild,
+            std::move (signature),
+            std::move (onCommitted)
+        };
+
+        if (! worker_.joinable())
+            worker_ = std::thread ([this] { runLoop(); });
+
+        cv_.notify_one();
+    }
+
+    void shutdown() noexcept
+    {
+        {
+            std::lock_guard<std::mutex> lock (mutex_);
+            stop_ = true;
+            pendingJob_.reset();
+        }
+        cv_.notify_all();
+        if (worker_.joinable())
+            worker_.join();
+    }
+
+private:
+    struct Job
+    {
+        juce::File                                exeFile;
+        JumpListLabels                            labels;
+        bool                                      allowOsShellMutation = false;
+        bool                                      isSteamBuild         = false;
+        juce::String                              signature;
+        std::function<void (const juce::String&)> onCommitted;
+    };
+
+    void runLoop()
+    {
+        for (;;)
+        {
+            Job job;
+            {
+                std::unique_lock<std::mutex> lock (mutex_);
+                cv_.wait (lock, [this] { return stop_ || pendingJob_.has_value(); });
+                if (stop_)
+                    break;
+                job = std::move (*pendingJob_);
+                pendingJob_.reset();
+            }
+
+            const bool ok = registerWindowsTaskbarJumpListWithLabels (
+                job.exeFile, job.labels, job.allowOsShellMutation, job.isSteamBuild);
+
+            bool stoppingNow = false;
+            {
+                std::lock_guard<std::mutex> lock (mutex_);
+                stoppingNow = stop_;
+            }
+            if (ok && ! stoppingNow && job.onCommitted)
+                job.onCommitted (job.signature);
+        }
+    }
+
+    std::mutex              mutex_;
+    std::condition_variable cv_;
+    std::optional<Job>      pendingJob_;
+    bool                    stop_ = false;
+    std::thread             worker_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TaskbarJumpListWorker)
+};
 
 // ==========================================================
 // Windows Window System Menu (GetSystemMenu + WM_SYSCOMMAND) Guard
-//   Adds the 4 Backdrop Mode commands directly to the native system menu
-//   (right-click taskbar preview / Alt+Space) with zero extra linker libs.
+//   Uses comctl32.dll SetWindowSubclass / DefSubclassProc / RemoveWindowSubclass
+//   (dynamic lookup, zero extra link libs) so it composes cleanly with
+//   DesktopBottomPinGuard & AlwaysAboveMainGuard regardless of attach/uninstall order!
 // ==========================================================
 class WindowSystemBackdropMenuGuard
 {
@@ -139,11 +354,28 @@ public:
         auto* peer = topLevelWindow->getPeer();
         if (peer == nullptr)
             return;
-        HWND hwnd = static_cast<HWND> (peer->getNativeHandle());
-        if (hwnd == nullptr || ! ::IsWindow (hwnd))
-            return;
+        attachToRawHwnd (peer->getNativeHandle(), std::move (onSelect_));
+       #else
+        juce::ignoreUnused (topLevelWindow);
+       #endif
+    }
 
-        hwnd_ = reinterpret_cast<uintptr_t> (hwnd);
+    // 直接对原生 HWND 挂载（供生产与实机 HWND 组合单测复用）
+    bool attachToRawHwnd (void* rawHwnd,
+                          std::function<void (PinkXP::BackdropMode)> onSelectBackdrop)
+    {
+        uninstall();
+        onSelect_ = std::move (onSelectBackdrop);
+
+       #if JUCE_WINDOWS
+        HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
+        if (hwnd == nullptr || ! ::IsWindow (hwnd))
+            return false;
+
+        const auto& fns = subclassFns();
+        if (! fns.valid())
+            return false;
+
         addedSysMenuStyle_ = false;
         const LONG_PTR curStyle = ::GetWindowLongPtrW (hwnd, GWL_STYLE);
         if ((curStyle & WS_SYSMENU) == 0)
@@ -156,13 +388,19 @@ public:
         }
         installMenuItems (hwnd);
 
-        ::SetPropW (hwnd, kPropSelf, static_cast<HANDLE> (this));
-        const LONG_PTR prev = ::SetWindowLongPtrW (hwnd, GWLP_WNDPROC,
-                                                   reinterpret_cast<LONG_PTR> (&WindowSystemBackdropMenuGuard::wndProcThunk));
-        prevWndProc_ = static_cast<uintptr_t> (prev);
+        if (fns.setSubclass (hwnd, &WindowSystemBackdropMenuGuard::subclassProc,
+                             kSubclassId, reinterpret_cast<DWORD_PTR> (this)) == FALSE)
+        {
+            cleanupMenuAndStyle (hwnd);
+            return false;
+        }
+
+        hwnd_ = reinterpret_cast<uintptr_t> (hwnd);
         syncCheckedMode (PinkXP::getBackdropMode());
+        return true;
        #else
-        juce::ignoreUnused (topLevelWindow);
+        juce::ignoreUnused (rawHwnd);
+        return false;
        #endif
     }
 
@@ -172,44 +410,15 @@ public:
         if (hwnd_ != 0)
         {
             HWND hwnd = reinterpret_cast<HWND> (hwnd_);
+            const auto& fns = subclassFns();
             if (::IsWindow (hwnd))
             {
-                if (prevWndProc_ != 0
-                    && ::GetWindowLongPtrW (hwnd, GWLP_WNDPROC)
-                           == reinterpret_cast<LONG_PTR> (&WindowSystemBackdropMenuGuard::wndProcThunk))
-                {
-                    ::SetWindowLongPtrW (hwnd, GWLP_WNDPROC, static_cast<LONG_PTR> (prevWndProc_));
-                }
-                ::RemovePropW (hwnd, kPropSelf);
-                if (HMENU sysMenu = ::GetSystemMenu (hwnd, FALSE))
-                {
-                    ::DeleteMenu (sysMenu, kCmdNormal,       MF_BYCOMMAND);
-                    ::DeleteMenu (sysMenu, kCmdGreenScreen,  MF_BYCOMMAND);
-                    ::DeleteMenu (sysMenu, kCmdTransparent,  MF_BYCOMMAND);
-                    ::DeleteMenu (sysMenu, kCmdClickThrough, MF_BYCOMMAND);
-                    if (sepInserted_)
-                    {
-                        const int cnt = ::GetMenuItemCount (sysMenu);
-                        if (cnt > 0)
-                        {
-                            MENUITEMINFOW mii {};
-                            mii.cbSize = sizeof (mii);
-                            mii.fMask  = MIIM_FTYPE;
-                            if (::GetMenuItemInfoW (sysMenu, (UINT) (cnt - 1), TRUE, &mii)
-                                && (mii.fType & MFT_SEPARATOR) != 0)
-                                ::DeleteMenu (sysMenu, (UINT) (cnt - 1), MF_BYPOSITION);
-                        }
-                    }
-                }
-                if (addedSysMenuStyle_)
-                {
-                    const LONG_PTR curStyle = ::GetWindowLongPtrW (hwnd, GWL_STYLE);
-                    ::SetWindowLongPtrW (hwnd, GWL_STYLE, curStyle & ~((LONG_PTR) WS_SYSMENU));
-                }
+                if (fns.removeSubclass != nullptr)
+                    fns.removeSubclass (hwnd, &WindowSystemBackdropMenuGuard::subclassProc, kSubclassId);
+                cleanupMenuAndStyle (hwnd);
             }
         }
         hwnd_              = 0;
-        prevWndProc_       = 0;
         sepInserted_       = false;
         addedSysMenuStyle_ = false;
        #endif
@@ -268,7 +477,43 @@ public:
 
 private:
    #if JUCE_WINDOWS
-    static constexpr const wchar_t* kPropSelf = L"Y2K_SysBackdropMenuGuard_Self";
+    static constexpr UINT_PTR kSubclassId = 0x59324B4Du; // "Y2KM" (distinct from Y2KA & Y2KP)
+
+    using SubclassProcFn   = LRESULT (CALLBACK*) (HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    using SetSubclassFn    = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR, DWORD_PTR);
+    using RemoveSubclassFn = BOOL    (WINAPI*)   (HWND, SubclassProcFn, UINT_PTR);
+    using DefSubclassFn    = LRESULT (WINAPI*)   (HWND, UINT, WPARAM, LPARAM);
+
+    struct SubclassFns
+    {
+        SetSubclassFn    setSubclass    = nullptr;
+        RemoveSubclassFn removeSubclass = nullptr;
+        DefSubclassFn    defSubclass    = nullptr;
+
+        bool valid() const noexcept
+        {
+            return setSubclass != nullptr && removeSubclass != nullptr && defSubclass != nullptr;
+        }
+    };
+
+    static const SubclassFns& subclassFns() noexcept
+    {
+        static const SubclassFns fns = []()
+        {
+            SubclassFns out;
+            HMODULE mod = ::GetModuleHandleW (L"comctl32.dll");
+            if (mod == nullptr)
+                mod = ::LoadLibraryW (L"comctl32.dll");
+            if (mod != nullptr)
+            {
+                out.setSubclass    = reinterpret_cast<SetSubclassFn>    (::GetProcAddress (mod, "SetWindowSubclass"));
+                out.removeSubclass = reinterpret_cast<RemoveSubclassFn> (::GetProcAddress (mod, "RemoveWindowSubclass"));
+                out.defSubclass    = reinterpret_cast<DefSubclassFn>    (::GetProcAddress (mod, "DefSubclassProc"));
+            }
+            return out;
+        }();
+        return fns;
+    }
 
     void installMenuItems (HWND hwnd) noexcept
     {
@@ -292,15 +537,44 @@ private:
         ::AppendMenuW (sysMenu, MF_STRING, kCmdClickThrough, y2k::tr ("Transparent Click-Through").toWideCharPointer());
     }
 
-    static LRESULT CALLBACK wndProcThunk (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+    void cleanupMenuAndStyle (HWND hwnd) noexcept
     {
-        auto* self = static_cast<WindowSystemBackdropMenuGuard*> (::GetPropW (hwnd, kPropSelf));
-        if (self == nullptr)
-            return ::DefWindowProcW (hwnd, msg, wParam, lParam);
+        if (HMENU sysMenu = ::GetSystemMenu (hwnd, FALSE))
+        {
+            ::DeleteMenu (sysMenu, kCmdNormal,       MF_BYCOMMAND);
+            ::DeleteMenu (sysMenu, kCmdGreenScreen,  MF_BYCOMMAND);
+            ::DeleteMenu (sysMenu, kCmdTransparent,  MF_BYCOMMAND);
+            ::DeleteMenu (sysMenu, kCmdClickThrough, MF_BYCOMMAND);
+            if (sepInserted_)
+            {
+                const int cnt = ::GetMenuItemCount (sysMenu);
+                if (cnt > 0)
+                {
+                    MENUITEMINFOW mii {};
+                    mii.cbSize = sizeof (mii);
+                    mii.fMask  = MIIM_FTYPE;
+                    if (::GetMenuItemInfoW (sysMenu, (UINT) (cnt - 1), TRUE, &mii)
+                        && (mii.fType & MFT_SEPARATOR) != 0)
+                        ::DeleteMenu (sysMenu, (UINT) (cnt - 1), MF_BYPOSITION);
+                }
+            }
+        }
+        if (addedSysMenuStyle_)
+        {
+            const LONG_PTR curStyle = ::GetWindowLongPtrW (hwnd, GWL_STYLE);
+            ::SetWindowLongPtrW (hwnd, GWL_STYLE, curStyle & ~((LONG_PTR) WS_SYSMENU));
+        }
+        sepInserted_       = false;
+        addedSysMenuStyle_ = false;
+    }
 
-        WNDPROC orig = reinterpret_cast<WNDPROC> (self->prevWndProc_);
+    static LRESULT CALLBACK subclassProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR subclassId, DWORD_PTR refData)
+    {
+        auto* self = reinterpret_cast<WindowSystemBackdropMenuGuard*> (refData);
+        const auto& fns = subclassFns();
 
-        if (msg == WM_SYSCOMMAND)
+        if (self != nullptr && msg == WM_SYSCOMMAND)
         {
             const UINT cmd = static_cast<UINT> (wParam & 0xFFF0u);
             if (cmd == SC_MAXIMIZE)
@@ -323,27 +597,26 @@ private:
         }
         else if (msg == WM_NCDESTROY)
         {
-            if (orig != nullptr)
-                ::SetWindowLongPtrW (hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR> (orig));
-            ::RemovePropW (hwnd, kPropSelf);
-            self->hwnd_              = 0;
-            self->prevWndProc_       = 0;
-            self->sepInserted_       = false;
-            self->addedSysMenuStyle_ = false;
-            return orig != nullptr ? ::CallWindowProcW (orig, hwnd, msg, wParam, lParam)
-                                   : ::DefWindowProcW (hwnd, msg, wParam, lParam);
+            if (fns.removeSubclass != nullptr)
+                fns.removeSubclass (hwnd, &WindowSystemBackdropMenuGuard::subclassProc, subclassId);
+            if (self != nullptr)
+            {
+                self->hwnd_              = 0;
+                self->sepInserted_       = false;
+                self->addedSysMenuStyle_ = false;
+            }
         }
 
-        return orig != nullptr ? ::CallWindowProcW (orig, hwnd, msg, wParam, lParam)
-                               : ::DefWindowProcW (hwnd, msg, wParam, lParam);
+        return (fns.defSubclass != nullptr)
+                   ? fns.defSubclass (hwnd, msg, wParam, lParam)
+                   : ::DefWindowProcW (hwnd, msg, wParam, lParam);
     }
 
     bool sepInserted_       = false;
     bool addedSysMenuStyle_ = false;
    #endif
 
-    uintptr_t hwnd_        = 0;
-    uintptr_t prevWndProc_ = 0;
+    uintptr_t hwnd_ = 0;
     std::function<void (PinkXP::BackdropMode)> onSelect_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WindowSystemBackdropMenuGuard)

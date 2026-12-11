@@ -606,6 +606,19 @@ public:
         y2k::diag::setPhase ("App::initialise");
         Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::initialise begin");
 
+        // 0.03) 卸载清理模式（--clear-jumplist）：清理 Windows 任务栏 Jump List 后静默退出
+        //       不创建窗口、不触碰 settings、不初始化 Steam（由 Inno [UninstallRun] 调用）。
+        if (y2k::standalone::hasClearJumpListCliArg (commandLine))
+        {
+            Y2K_DIAGC ("BOOT", "--clear-jumplist requested (uninstall cleanup)");
+            bootAborted = true;
+            y2k::standalone::clearWindowsTaskbarJumpList (
+                ! y2k::standalone::detail::isAutostartDryRunMode());
+            setApplicationReturnValue (0);
+            quit();
+            return;
+        }
+
         // 0.04) 识别开机自启参数（--autostart / --autostart-steam）：
         //       · --autostart：无感独立常驻（默认推荐），跳过 SteamAPI，绝不强拉 Steam 客户端、
         //         不霸占好友「正在游戏」状态也不锁死家庭共享；
@@ -740,6 +753,9 @@ public:
                 s.getValue (y2k::standalone::kKeyAutostartLaunchMode, "desktop"));
             steamAutostartMode_ = y2k::standalone::steamAutostartModeFromString (
                 s.getValue (y2k::standalone::kKeySteamAutostartMode, "resident"));
+            autostartUserOptOut_       = s.getBoolValue (y2k::standalone::kKeyAutostartUserOptOut, false);
+            autostartInstallerApplied_ = s.getBoolValue (y2k::standalone::kKeyAutostartInstallerApplied, false);
+            jumpListSignature_         = s.getValue (y2k::standalone::kKeyJumpListSignature, {});
             pinToDesktop_     = s.getBoolValue ("ui.pinToDesktop", false);
             autoPowerSave_    = s.getBoolValue ("ui.autoPowerSave", true);
             windowSizeLocked_ = s.getBoolValue ("ui.windowSizeLocked", false);
@@ -762,13 +778,34 @@ public:
 
             if (y2k::standalone::isAutostartPlatformSupported())
             {
-                autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
-                if (autostartEnabled_ && ! y2k::standalone::detail::isAutostartDryRunMode())
+                const bool currentOsEnabled   = y2k::standalone::isLaunchAtLoginEnabled();
+                const bool installerRequested = y2k::standalone::readInstallerAutostartDefaultFromMachineRegistry();
+                const auto effectiveSteamMode = y2k::steam::backendLinked()
+                                                    ? steamAutostartMode_
+                                                    : y2k::standalone::SteamAutostartMode::resident;
+                const auto action = y2k::standalone::resolveStartupAutostartAction (
+                    installerRequested, autostartUserOptOut_, autostartInstallerApplied_, currentOsEnabled);
+
+                if (action == y2k::standalone::StartupAutostartAction::enableForUser)
                 {
-                    const auto effectiveSteamMode = y2k::steam::backendLinked()
-                                                        ? steamAutostartMode_
-                                                        : y2k::standalone::SteamAutostartMode::resident;
-                    y2k::standalone::setLaunchAtLoginEnabled (true, effectiveSteamMode);
+                    autostartEnabled_ = y2k::standalone::setLaunchAtLoginEnabled (true, effectiveSteamMode);
+                    autostartInstallerApplied_ = true;
+                    s.setValue (y2k::standalone::kKeyAutostartInstallerApplied, true);
+                    s.setValue ("ui.autostartEnabled", autostartEnabled_);
+                    s.saveIfNeeded();
+                }
+                else if (action == y2k::standalone::StartupAutostartAction::disableForUser)
+                {
+                    y2k::standalone::setLaunchAtLoginEnabled (false, effectiveSteamMode);
+                    autostartEnabled_ = false;
+                    s.setValue ("ui.autostartEnabled", false);
+                    s.saveIfNeeded();
+                }
+                else
+                {
+                    autostartEnabled_ = currentOsEnabled;
+                    if (autostartEnabled_ && ! y2k::standalone::detail::isAutostartDryRunMode())
+                        y2k::standalone::setLaunchAtLoginEnabled (true, effectiveSteamMode);
                 }
             }
             else
@@ -1063,6 +1100,24 @@ public:
                         if (pinToDesktop_)
                             s.setValue ("ui.alwaysOnTop", false);
                         s.saveIfNeeded();
+                        refreshTrayTooltip();
+                    };
+                    y2kEditor->onMainWindowPeerRecreatedAfterExplorerRestart = [this]()
+                    {
+                        if (shuttingDown_ || mainWindow == nullptr)
+                            return;
+                        attachSystemBackdropMenu();
+                       #if JUCE_WINDOWS
+                        if (auto* hwnd = reinterpret_cast<HWND> (mainWindow->getWindowHandle()))
+                        {
+                            const bool wantTransparent  = PinkXP::isTransparentBackdrop();
+                            const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
+                            if (wantTransparent && wantClickThrough)
+                                y2k::winutil::applyWindowsClickThrough (hwnd, true, true);
+                            else if (wantTransparent)
+                                y2k::winutil::applyWindowsDwmTransparency (hwnd, true);
+                        }
+                       #endif
                         refreshTrayTooltip();
                     };
                     y2kEditor->onRelaunchViaSteamRequested = [this]()
@@ -1370,29 +1425,13 @@ public:
             ensureTrayControllerCreated();
             refreshTrayTooltip();
             attachSystemBackdropMenu();
-           #if JUCE_WINDOWS
-            if (! y2k::standalone::detail::isAutostartDryRunMode()
-                && mainWindow != nullptr && mainWindow->isOnDesktop())
-            {
-                y2k::standalone::registerWindowsTaskbarJumpList (
-                    juce::File::getSpecialLocation (juce::File::currentExecutableFile),
-                    /*allowOsShellMutation=*/true);
-            }
-           #endif
+            scheduleTaskbarJumpListSyncIfNeeded (/*deferred=*/true);
             langSubToken_ = y2k::i18n::subscribe ([this]()
             {
                 if (shuttingDown_)
                     return;
                 systemBackdropMenuGuard_.refreshLabels();
-               #if JUCE_WINDOWS
-                if (! y2k::standalone::detail::isAutostartDryRunMode()
-                    && mainWindow != nullptr && mainWindow->isOnDesktop())
-                {
-                    y2k::standalone::registerWindowsTaskbarJumpList (
-                        juce::File::getSpecialLocation (juce::File::currentExecutableFile),
-                        /*allowOsShellMutation=*/true);
-                }
-               #endif
+                scheduleTaskbarJumpListSyncIfNeeded (/*deferred=*/false);
                 refreshTrayTooltip();
             });
         }
@@ -1617,6 +1656,7 @@ public:
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
         systemBackdropMenuGuard_.uninstall();
+        jumpListWorker_.shutdown();
         trayController_.reset();
 
        #if JUCE_MAC
@@ -1876,15 +1916,23 @@ private:
         if (shuttingDown_ || bootAborted || ! initialised_ || hiddenInTray_ || cachedEditor == nullptr)
             return;
 
-        // OBS 采集保护：窗口尺寸锁定或绿幕采集态期间不触发 0 FPS 冻结或静音降帧；
-        // 普通桌面透明陪伴态仍保留 P02 智能节能（勾选「锁定窗口尺寸」即可在透明 OBS 采集下显式防冻结）。
-        const bool captureProtected = windowSizeLocked_ || PinkXP::isGreenScreenBackdrop();
+        // OBS / 直播采集自动保护（Challenge 2）：
+        //   · 窗口尺寸锁定 / 绿幕 #00FF00 / （真透明 且 检测到主流直播软件 5s 节流运行中）-> 自动保护防冻结/防降帧；
+        //   · 普通桌面无推流软件透明陪伴态仍保留 P02 智能节能。
+        const double nowSec      = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const bool isGreen       = PinkXP::isGreenScreenBackdrop();
+        const bool isTransparent = PinkXP::isTransparentBackdrop();
+        const bool broadcasterRunning = (! windowSizeLocked_ && ! isGreen && isTransparent)
+                                            ? broadcasterMonitor_.isBroadcasterRunning (nowSec)
+                                            : false;
+        const bool captureProtected = y2k::standalone::computeCaptureProtected (
+            windowSizeLocked_, isGreen, isTransparent, broadcasterRunning);
 
         y2k::standalone::PowerThrottleInput in;
         in.autoPowerSaveEnabled   = autoPowerSave_;
         in.captureProtected       = captureProtected;
         in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
-        in.nowSeconds             = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        in.nowSeconds             = nowSec;
         in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
         in.userRequestedFps       = cachedEditor->GetUserRequestedFpsLimit();
         in.ecoFps                 = y2k::standalone::kPowerDefaultEcoFps;
@@ -2404,6 +2452,9 @@ private:
             "ui.winampTrayHintShown",
             "ui.firstRunCompleted",
             "ui.autostartEnabled",
+            y2k::standalone::kKeyAutostartUserOptOut,
+            y2k::standalone::kKeyAutostartInstallerApplied,
+            y2k::standalone::kKeyJumpListSignature,
             y2k::standalone::kKeyAutostartLaunchMode,
             y2k::standalone::kKeySteamAutostartMode,
             "ui.fpsLimit",
@@ -2618,6 +2669,7 @@ private:
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
         systemBackdropMenuGuard_.uninstall();
+        jumpListWorker_.shutdown();
         trayController_.reset();
         if (mainWindow != nullptr)
         {
@@ -2705,6 +2757,10 @@ private:
         s.setValue ("ui.winampTrayHintShown",    winampTrayHintShown_);
         s.setValue ("ui.firstRunCompleted",      firstRunCompleted_);
         s.setValue ("ui.autostartEnabled",       autostartEnabled_);
+        s.setValue (y2k::standalone::kKeyAutostartUserOptOut,       autostartUserOptOut_);
+        s.setValue (y2k::standalone::kKeyAutostartInstallerApplied, autostartInstallerApplied_);
+        if (jumpListSignature_.isNotEmpty())
+            s.setValue (y2k::standalone::kKeyJumpListSignature, jumpListSignature_);
         s.setValue (y2k::standalone::kKeyAutostartLaunchMode,
                     y2k::standalone::autostartLaunchModeToString (autostartLaunchMode_));
         s.setValue (y2k::standalone::kKeySteamAutostartMode,
@@ -3734,6 +3790,58 @@ private:
             recordDailyUserInteraction();
             selectBackdropModeFromTray (mode);
         });
+    }
+
+    void scheduleTaskbarJumpListSyncIfNeeded (bool deferred)
+    {
+       #if JUCE_WINDOWS
+        if (shuttingDown_ || bootAborted || y2k::standalone::detail::isAutostartDryRunMode())
+            return;
+        if (mainWindow == nullptr || ! mainWindow->isOnDesktop())
+            return;
+
+        const auto exeFile      = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        const auto langCode     = y2k::i18n::getCurrentLanguage().code;
+        const bool isSteamBuild = y2k::steam::backendLinked();
+        const auto desiredSig   = y2k::standalone::computeJumpListSignature (
+            exeFile.getFullPathName(), langCode, isSteamBuild);
+
+        if (y2k::standalone::shouldSkipJumpListRegistration (jumpListSignature_, desiredSig))
+            return;
+
+        auto labels = y2k::standalone::snapshotJumpListLabelsOnMessageThread();
+        auto alive  = aliveFlag_;
+        auto submit = [this, alive, exeFile, labels = std::move (labels), isSteamBuild, desiredSig]() mutable
+        {
+            if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                return;
+            jumpListWorker_.enqueueUpdate (
+                exeFile,
+                std::move (labels),
+                /*allowOsShellMutation=*/true,
+                isSteamBuild,
+                desiredSig,
+                [this, alive] (const juce::String& committedSig)
+                {
+                    juce::MessageManager::callAsync ([this, alive, committedSig]()
+                    {
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                            return;
+                        jumpListSignature_ = committedSig;
+                        auto& s = getUserSettings();
+                        s.setValue (y2k::standalone::kKeyJumpListSignature, jumpListSignature_);
+                        s.saveIfNeeded();
+                    });
+                });
+        };
+
+        if (deferred)
+            juce::Timer::callAfterDelay (2500, std::move (submit));
+        else
+            submit();
+       #else
+        juce::ignoreUnused (deferred);
+       #endif
     }
 
     void ensureTrayControllerCreated()
@@ -4957,8 +5065,14 @@ private:
         else
             autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
 
+        // 显式记录用户意愿：手动关闭后持久化 ui.autostartUserOptOut=true，升级重装永不静默复开
+        autostartUserOptOut_       = ! autostartEnabled_;
+        autostartInstallerApplied_ = true;
+
         auto& s = getUserSettings();
         s.setValue ("ui.autostartEnabled", autostartEnabled_);
+        s.setValue (y2k::standalone::kKeyAutostartUserOptOut,       autostartUserOptOut_);
+        s.setValue (y2k::standalone::kKeyAutostartInstallerApplied, autostartInstallerApplied_);
         s.saveIfNeeded();
     }
 
@@ -5315,6 +5429,7 @@ private:
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
         systemBackdropMenuGuard_.uninstall();
+        jumpListWorker_.shutdown();
         trayController_.reset();
 
         // 3) 立刻隐藏主窗口 / 移出 alwaysOnTop，感官 0 延迟
@@ -5655,15 +5770,19 @@ private:
     bool                                            trayHintShown_       = false;
     bool                                            winampTrayHintShown_ = false;
     bool                                            firstRunCompleted_   = false;
-    bool                                            autostartEnabled_         = false;
-    bool                                            launchedViaAutostart_     = false;
+    bool                                            autostartEnabled_          = false;
+    bool                                            autostartUserOptOut_       = false;
+    bool                                            autostartInstallerApplied_ = false;
+    juce::String                                    jumpListSignature_;
+    bool                                            launchedViaAutostart_      = false;
     bool                                            launchedViaAutostartSteam_ = false;
-    y2k::standalone::AutostartLaunchMode            autostartLaunchMode_      = y2k::standalone::AutostartLaunchMode::desktop;
-    y2k::standalone::SteamAutostartMode             steamAutostartMode_       = y2k::standalone::SteamAutostartMode::resident;
-    bool                                            pinToDesktop_             = false;
-    bool                                            autoPowerSave_            = true;
-    bool                                            windowSizeLocked_         = false;
+    y2k::standalone::AutostartLaunchMode            autostartLaunchMode_       = y2k::standalone::AutostartLaunchMode::desktop;
+    y2k::standalone::SteamAutostartMode             steamAutostartMode_        = y2k::standalone::SteamAutostartMode::resident;
+    bool                                            pinToDesktop_              = false;
+    bool                                            autoPowerSave_             = true;
+    bool                                            windowSizeLocked_          = false;
     y2k::standalone::PowerThrottleController        powerThrottleController_;
+    y2k::standalone::BroadcasterProcessMonitor      broadcasterMonitor_;
 
     class SteamHandoffTimer final : public juce::Timer
     {
@@ -5737,6 +5856,7 @@ private:
     // 声明在末尾（反向析构最先销毁，与 shutdown() 开头显式 reset 形成双保险，绝无幽灵图标）
     int                                             langSubToken_ = -1;
     y2k::standalone::WindowSystemBackdropMenuGuard  systemBackdropMenuGuard_;
+    y2k::standalone::TaskbarJumpListWorker          jumpListWorker_;
     std::unique_ptr<Y2KTrayController>              trayController_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y2KStandaloneApp)

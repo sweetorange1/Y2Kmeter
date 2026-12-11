@@ -55,10 +55,39 @@ inline constexpr const char* kAutostartFlag          = "--autostart";
 inline constexpr const char* kAutostartSteamFlag     = "--autostart-steam";
 inline constexpr const char* kWaitLockReleaseFlag    = "--wait-lock-release";
 inline constexpr const char* kSteamRunGameIdUri      = "steam://rungameid/4972120";
-inline constexpr const char* kKeyAutostartLaunchMode = "ui.autostartLaunchMode";
-inline constexpr const char* kKeySteamAutostartMode  = "ui.steamAutostartMode";
+inline constexpr const char* kKeyAutostartLaunchMode       = "ui.autostartLaunchMode";
+inline constexpr const char* kKeySteamAutostartMode        = "ui.steamAutostartMode";
+inline constexpr const char* kKeyAutostartUserOptOut       = "ui.autostartUserOptOut";
+inline constexpr const char* kKeyAutostartInstallerApplied = "ui.autostartInstallerApplied";
 inline constexpr int         kSteamColdBootWaitTimeoutMs    = 60000;
 inline constexpr int         kSteamLockReleaseWaitTimeoutMs = 15000;
+
+enum class StartupAutostartAction : int
+{
+    keepCurrent    = 0, // 保持当前 OS 注册表状态不变
+    enableForUser  = 1, // 在真实用户上下文首次应用安装包默认开启
+    disableForUser = 2  // 用户已显式关闭（ui.autostartUserOptOut=true），清理残留项
+};
+
+// 纯状态判定（Challenge 3）：
+//   · ui.autostartUserOptOut == true 永远最高优先级（重装/升级绝不静默重新打开自启）；
+//   · 未 opt-out 且尚未应用过安装包默认且 HKLM\...\InstallAutostart==1 -> 在真实用户上下文一次性写入 HKCU Run；
+//   · 其他情况一律 keepCurrent。
+inline StartupAutostartAction resolveStartupAutostartAction (
+    bool installerRequested,
+    bool userOptOut,
+    bool installerAlreadyApplied,
+    bool currentOsEnabled) noexcept
+{
+    if (userOptOut)
+        return currentOsEnabled ? StartupAutostartAction::disableForUser
+                                : StartupAutostartAction::keepCurrent;
+
+    if (installerRequested && ! installerAlreadyApplied && ! currentOsEnabled)
+        return StartupAutostartAction::enableForUser;
+
+    return StartupAutostartAction::keepCurrent;
+}
 
 inline juce::String autostartLaunchModeToString (AutostartLaunchMode mode)
 {
@@ -227,6 +256,39 @@ namespace detail
 inline SteamAutostartMode getDryRunSteamAutostartMode() noexcept
 {
     return static_cast<SteamAutostartMode> (detail::dryRunSteamMode().load (std::memory_order_acquire));
+}
+
+// 只读查询安装器写入的每机器默认自启意图（HKLM\Software\iisaacbeats.cn\Y2Kmeter\InstallAutostart）。
+//   · 测试/Dry-Run 模式下恒返回 false（绝不触碰或依赖本机真实 HKLM）。
+//   · 仅用于真实用户首次启动一次性同步，受 ui.autostartUserOptOut 严格压制。
+inline bool readInstallerAutostartDefaultFromMachineRegistry() noexcept
+{
+    if (detail::isAutostartDryRunMode())
+        return false;
+
+   #if JUCE_WINDOWS
+    HKEY hKey = nullptr;
+    const LONG res = ::RegOpenKeyExW (
+        HKEY_LOCAL_MACHINE,
+        L"Software\\iisaacbeats.cn\\Y2Kmeter",
+        0,
+        KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+        &hKey);
+    if (res != ERROR_SUCCESS || hKey == nullptr)
+        return false;
+
+    DWORD val = 0;
+    DWORD size = sizeof (val);
+    DWORD type = 0;
+    const bool ok = (::RegQueryValueExW (hKey, L"InstallAutostart", nullptr, &type,
+                                         reinterpret_cast<BYTE*> (&val), &size) == ERROR_SUCCESS)
+                 && (type == REG_DWORD)
+                 && (val != 0);
+    ::RegCloseKey (hKey);
+    return ok;
+   #else
+    return false;
+   #endif
 }
 
 inline bool isLaunchAtLoginEnabled()

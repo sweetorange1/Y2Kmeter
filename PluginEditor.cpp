@@ -3878,6 +3878,25 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     // 4.0) 永久脱离态窗口 Z 序守卫（确保 Winamp 无论主窗口是否开启置顶按钮都始终盖住主窗口）
     alwaysAboveMainGuard_ = std::make_unique<y2k::winutil::AlwaysAboveMainZOrderGuard>();
     desktopBottomPinGuard_ = std::make_unique<y2k::winutil::DesktopBottomPinGuard>();
+    {
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        desktopBottomPinGuard_->onUnexpectedWallpaperDestroy = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                    ed->recoverFromWallpaperParentDestroy();
+            });
+        };
+        desktopBottomPinGuard_->onTaskbarCreated = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                    ed->handleTaskbarCreatedWhilePinned();
+            });
+        };
+    }
     markUiInteractionNow();
     addMouseListener (&uiInteractionListener_, /*wantsEventsForAllNestedChildComponents=*/true);
     alwaysAboveMainGuard_->setAlwaysAboveProvider ([this]() -> std::vector<void*>
@@ -8953,17 +8972,19 @@ void Y2KmeterAudioProcessorEditor::setPinToDesktopActive (bool shouldPinToDeskto
         {
             if (auto* top = getTopLevelComponent())
             {
-                if (top != this)
+                if (top->isOnDesktop())
                 {
+                    lastPinnedTopBounds_ = top->getScreenBounds();
                     top->setAlwaysOnTop (false);
                     if (desktopBottomPinGuard_ != nullptr)
-                        desktopBottomPinGuard_->attach (top->getWindowHandle());
+                        desktopBottomPinGuard_->attach (top->getWindowHandle(), PinkXP::isTransparentBackdrop());
                 }
             }
         }
     }
     else
     {
+        pendingWallpaperReembed_ = false;
         if (desktopBottomPinGuard_ != nullptr)
             desktopBottomPinGuard_->detach();
     }
@@ -8988,11 +9009,14 @@ void Y2KmeterAudioProcessorEditor::reassertPinToDesktopAfterPeerChange()
 
     if (pinToDesktopActive_)
     {
-        if (auto* top = getTopLevelComponent(); top != nullptr && top != this)
+        if (auto* top = getTopLevelComponent(); top != nullptr && top->isOnDesktop())
         {
+            const auto sb = top->getScreenBounds();
+            if (! sb.isEmpty())
+                lastPinnedTopBounds_ = sb;
             top->setAlwaysOnTop (false);
             if (desktopBottomPinGuard_ != nullptr)
-                desktopBottomPinGuard_->attach (top->getWindowHandle());
+                desktopBottomPinGuard_->attach (top->getWindowHandle(), PinkXP::isTransparentBackdrop());
         }
         enforceAlwaysFloatingAboveMain();
         repaint (getTitleBarBounds());
@@ -9001,6 +9025,73 @@ void Y2KmeterAudioProcessorEditor::reassertPinToDesktopAfterPeerChange()
     {
         desktopBottomPinGuard_->detach();
     }
+}
+
+void Y2KmeterAudioProcessorEditor::recoverFromWallpaperParentDestroy()
+{
+    if (editorBeingDestructed || isPluginHost || ! pinToDesktopActive_ || mainWindowHiddenInTray_
+        || recoveringWallpaperDestroy_)
+        return;
+
+    recoveringWallpaperDestroy_ = true;
+    struct ScopeReset
+    {
+        bool& flag;
+        ~ScopeReset() { flag = false; }
+    } reset { recoveringWallpaperDestroy_ };
+    juce::ignoreUnused (reset);
+
+    auto* top = getTopLevelComponent();
+    if (top == nullptr)
+        return;
+
+    const auto restoreBounds = ! lastPinnedTopBounds_.isEmpty()
+                                   ? lastPinnedTopBounds_
+                                   : top->getBounds();
+
+    // Explorer 崩溃/重启销毁了 WS_CHILD：重建顶层 peer 并安全降级至 aboveDesktopShell，绝不变僵尸窗！
+    const int prevPeerFlags = (top->getPeer() != nullptr) ? top->getPeer()->getStyleFlags() : 0;
+    top->removeFromDesktop();
+    if (auto* tlw = dynamic_cast<juce::TopLevelWindow*> (top))
+        tlw->addToDesktop();
+    else
+        top->addToDesktop (prevPeerFlags);
+   #if JUCE_WINDOWS
+    if (auto* peer = top->getPeer())
+        if (peer->getAvailableRenderingEngines().size() > 1)
+            peer->setCurrentRenderingEngine (0); // L0-01C Software renderer
+   #endif
+    if (! restoreBounds.isEmpty())
+        top->setBounds (restoreBounds);
+    top->setVisible (true);
+    top->setAlwaysOnTop (false);
+
+    pendingWallpaperReembed_ = true;
+    if (desktopBottomPinGuard_ != nullptr)
+    {
+        desktopBottomPinGuard_->invalidateShellProbeCache();
+        desktopBottomPinGuard_->attach (top->getWindowHandle(),
+                                        PinkXP::isTransparentBackdrop(),
+                                        /*forceFallbackAboveShell=*/true);
+    }
+
+    if (onMainWindowPeerRecreatedAfterExplorerRestart)
+        onMainWindowPeerRecreatedAfterExplorerRestart();
+
+    enforceAlwaysFloatingAboveMain();
+    repaint();
+    RequestGlFrame();
+}
+
+void Y2KmeterAudioProcessorEditor::handleTaskbarCreatedWhilePinned()
+{
+    if (editorBeingDestructed || isPluginHost || ! pinToDesktopActive_ || mainWindowHiddenInTray_)
+        return;
+
+    pendingWallpaperReembed_ = false;
+    if (desktopBottomPinGuard_ != nullptr)
+        desktopBottomPinGuard_->invalidateShellProbeCache();
+    reassertPinToDesktopAfterPeerChange();
 }
 
 void Y2KmeterAudioProcessorEditor::ensurePinToDesktopSurvivesShowDesktop() noexcept

@@ -246,10 +246,19 @@ Filename: "{app}\{#MyAppExeName}"; \
     Components: standalone
 
 ; -----------------------------------------------------------------------
-; 开机自启注册表项（与 AutostartHelper 键名与参数完全一致，卸载自动清理）
+; 卸载前清理 Windows 任务栏 Jump List（避免卸载后残留指向已删除 exe 的快捷任务）
+; -----------------------------------------------------------------------
+[UninstallRun]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--clear-jumplist"; Flags: runhidden; RunOnceId: "ClearY2KJumpList"; Components: standalone
+
+; -----------------------------------------------------------------------
+; 仅在 HKLM 记录安装向导中的开机自启默认勾选态（PrivilegesRequired=admin 严禁在 [Registry] 写 HKCU，
+; 避免标准用户提权时把 Run 写进管理员账户 hive）；真实用户的 HKCU\...\Run 由应用首次在真实用户上下文
+; 通过 AutostartHelper 一次性同步，且 ui.autostartUserOptOut 永远优先（升级重装绝不静默复开）。
 ; -----------------------------------------------------------------------
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Y2Kmeter"; ValueData: """{app}\{#MyAppExeName}"" --autostart"; Tasks: autostart; Components: standalone; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\{#MyAppPublisher}\{#MyAppName}"; ValueType: dword; ValueName: "InstallAutostart"; ValueData: 1; Tasks: autostart; Components: standalone; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\{#MyAppPublisher}\{#MyAppName}"; ValueType: dword; ValueName: "InstallAutostart"; ValueData: 0; Tasks: not autostart; Components: standalone; Flags: uninsdeletevalue
 
 ; -----------------------------------------------------------------------
 ; 代码：
@@ -408,11 +417,17 @@ begin
   end;
 end;
 
-// 卸载前同样自动关闭运行中的 Y2Kmeter.exe，防止卸载报文件占用错误
+// 卸载前自动关闭运行中的 Y2Kmeter.exe（防止报文件占用），并清理当前会话的 Run 自启项（零残留）
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     CloseRunningStandalone('uninstall');
+    RegDeleteValue(
+      HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run',
+      'Y2Kmeter');
+  end;
 end;
 
 // ============================================================
@@ -546,17 +561,5 @@ begin
       DestPath := ExpandConstant('{userappdata}') + '\Y2Kmeter';
       ExtractZip(ZipPath, DestPath);
     end;
-  end;
-end;
-
-// 卸载清理：移除开机自动启动注册表项（HKCU\...\Run\Y2Kmeter），零残留
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usUninstall then
-  begin
-    RegDeleteValue(
-      HKEY_CURRENT_USER,
-      'Software\Microsoft\Windows\CurrentVersion\Run',
-      'Y2Kmeter');
   end;
 end;

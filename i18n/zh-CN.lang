@@ -3354,6 +3354,7 @@
 "Transparent Backdrop" = "真透明背景"
 "Lock Window Size" = "锁定窗口尺寸"
 "Lock Window Size (Prevent Accidental Resize)" = "锁定窗口尺寸（防录屏/采集误拖变形）"
+"Lock Window Size (Prevent Resize & Keep Full FPS)" = "锁定窗口尺寸（防误拖变形且采集中不降帧）"
 "Y2Kmeter (Window Size Locked)" = "Y2Kmeter（窗口尺寸已锁定）"
 "[Test: Preview Review Banner]" = "[测试：预览好评引导条]"
 "Review banner preview closed (settings unchanged)" = "好评引导条预览已关闭（未改动任何设置）"

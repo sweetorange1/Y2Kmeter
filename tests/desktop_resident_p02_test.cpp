@@ -416,7 +416,7 @@ void testWindowLayerMutualExclusionAndEditorWiring()
            && computeBottomPinZOrderPolicy (true, false, true) == BottomPinZOrderPolicy::passthrough,
            "T3.15 DesktopBottomPin passthrough on self-Z-order and SWP_NOZORDER (zero AlwaysAboveMainGuard fight)");
 
-    // Refinement Group 2: True Wallpaper-Layer Host Resolver (Win10 WorkerW + Win11 24H2+ RaisedDesktop + safe fallback)
+    // Refinement Group 2: True Wallpaper-Layer Host Resolver (Win10 WorkerW + Win11 24H2+ RaisedDesktop + Transparent fallback + Negative-origin translation)
     {
         WallpaperShellProbe pWin10;
         pWin10.progmanHwnd                 = 0x100u;
@@ -443,17 +443,32 @@ void testWindowLayerMutualExclusionAndEditorWiring()
         const auto fallback = resolveWallpaperHostTarget (pEmpty);
         check (fallback.strategy == WallpaperHostStrategy::fallbackAboveDesktopShell,
                "T3.20 Missing SHELLDLL_DefView cleanly falls back to aboveDesktopShell");
+
+        // Challenge 1: Transparent/Click-Through + Pin auto-falls back to top-level aboveDesktopShell (zero DWM black box)
+        WallpaperShellProbe pTrans = pWin11;
+        pTrans.transparentBackdrop = true;
+        const auto transFallback = resolveWallpaperHostTarget (pTrans);
+        check (transFallback.strategy == WallpaperHostStrategy::fallbackAboveDesktopShell
+               && transFallback.parentHwnd == 0,
+               "T3.20b Transparent+Pin auto-falls back to top-level aboveDesktopShell (DWM alpha safe)");
+
+        // Challenge 1: Negative-origin multi-monitor screen -> parent-client translation
+        const auto negPt = translateScreenToParentClient (-1800, -120, -1920, -300);
+        check (negPt.x == 120 && negPt.y == 180,
+               "T3.20c translateScreenToParentClient maps negative-origin secondary monitor accurately",
+               "pt=" + juce::String (negPt.x) + "," + juce::String (negPt.y));
     }
 
-    // Refinement Group 1: Taskbar Backdrop CLI parser + Hermetic Jump List guard + Tray Review Test visibility
+    // Refinement Group 1 + Challenge 3: Taskbar Backdrop CLI parser + Steam URI + Signature Skip + Hermetic Jump List & Clear
     {
         using namespace y2k::standalone;
         check (parseBackdropCliArg ("--backdrop=normal") == PinkXP::BackdropMode::normal
                && parseBackdropCliArg ("--backdrop=green") == PinkXP::BackdropMode::greenScreen
                && parseBackdropCliArg ("--backdrop=transparent") == PinkXP::BackdropMode::transparent
+               && parseBackdropCliArg ("--backdrop=transparent/") == PinkXP::BackdropMode::transparent
                && parseBackdropCliArg ("--backdrop=clickthrough") == PinkXP::BackdropMode::transparentClickThrough
                && ! parseBackdropCliArg ("--autostart").has_value(),
-               "T3.21 parseBackdropCliArg parses all 4 backdrop modes cleanly");
+               "T3.21 parseBackdropCliArg parses all 4 backdrop modes cleanly (including Steam trailing '/')");
         check (hasTestReviewBannerCliArg ("--test-review-banner")
                && ! hasTestReviewBannerCliArg ("--backdrop=normal"),
                "T3.22 hasTestReviewBannerCliArg detects --test-review-banner flag");
@@ -465,6 +480,38 @@ void testWindowLayerMutualExclusionAndEditorWiring()
                && y2k::Y2KTrayController::shouldShowReviewBannerTestItem (true, false, true)
                && ! y2k::Y2KTrayController::shouldShowReviewBannerTestItem (false, true, true),
                "T3.24 Tray review banner test trigger shows only on Shift-click or Debug/Diag with callback");
+
+        // Challenge 3: Steam Jump List URI builder & non-Steam launch spec
+        check (buildSteamJumpListBackdropUri (PinkXP::BackdropMode::normal) == "steam://run/4972120//--backdrop=normal/"
+               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::greenScreen) == "steam://run/4972120//--backdrop=green/"
+               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::transparent) == "steam://run/4972120//--backdrop=transparent/"
+               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::transparentClickThrough) == "steam://run/4972120//--backdrop=clickthrough/",
+               "T3.25 buildSteamJumpListBackdropUri builds exact steam://run/4972120//--backdrop=<mode>/ URIs");
+
+        const juce::File fakeExe ("C:\\Program Files\\Y2Kmeter\\Y2Kmeter.exe");
+        const auto steamSpec = buildJumpListTaskLaunchSpec (fakeExe, PinkXP::BackdropMode::transparent, true);
+        const auto webSpec   = buildJumpListTaskLaunchSpec (fakeExe, PinkXP::BackdropMode::transparent, false);
+        check (steamSpec.targetPath.equalsIgnoreCase ("rundll32.exe")
+               && steamSpec.arguments.contains ("steam://run/4972120//--backdrop=transparent/")
+               && steamSpec.iconPath == fakeExe.getFullPathName()
+               && webSpec.targetPath == fakeExe.getFullPathName()
+               && webSpec.arguments == "--backdrop=transparent",
+               "T3.26 buildJumpListTaskLaunchSpec targets Steam URI for Steam builds and direct exe for Web builds");
+
+        const auto sigZhWeb   = computeJumpListSignature (fakeExe.getFullPathName(), "zh-CN", false);
+        const auto sigEnWeb   = computeJumpListSignature (fakeExe.getFullPathName(), "en", false);
+        const auto sigZhSteam = computeJumpListSignature (fakeExe.getFullPathName(), "zh-CN", true);
+        check (sigZhWeb.length() == 16
+               && shouldSkipJumpListRegistration (sigZhWeb, sigZhWeb)
+               && ! shouldSkipJumpListRegistration ("", sigZhWeb)
+               && ! shouldSkipJumpListRegistration (sigZhWeb, sigEnWeb)
+               && ! shouldSkipJumpListRegistration (sigZhWeb, sigZhSteam),
+               "T3.27 computeJumpListSignature skips redundant Shell writes when exe+lang+channel unchanged");
+
+        check (hasClearJumpListCliArg ("--clear-jumplist")
+               && ! hasClearJumpListCliArg ("--backdrop=normal")
+               && ! clearWindowsTaskbarJumpList (false),
+               "T3.28 --clear-jumplist CLI parser & hermetic allowOsShellMutation=false guard");
     }
 
     // Round 2 Challenge 3: 验证干净桌面网格布局无模块重叠且音频暖机后呈现实时 LUFS
@@ -598,6 +645,28 @@ void testAutostartDualTrackAndDryRun()
            && hasWaitLockReleaseCommandLineFlag (spawnedArgs),
            "T4.23 Detached Steam handoff helper passes exact --autostart-steam --wait-lock-release flags",
            spawnedArgs);
+
+    // Round 2 Challenge 3: Opt-out survives reinstall/upgrade (userOptOut ALWAYS wins!)
+    check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/false, /*applied=*/false, /*osOn=*/false)
+               == StartupAutostartAction::enableForUser,
+           "T4.24 First launch in real user context applies installer HKLM InstallAutostart=1 once");
+    check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/true, /*applied=*/true, /*osOn=*/false)
+               == StartupAutostartAction::keepCurrent,
+           "T4.25 User opt-out survives upgrade/reinstall with installer task checked (never silently re-enabled)");
+    check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/true, /*applied=*/false, /*osOn=*/false)
+               == StartupAutostartAction::keepCurrent,
+           "T4.26 User opt-out wins even if installerAlreadyApplied is false");
+    check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/true, /*applied=*/true, /*osOn=*/true)
+               == StartupAutostartAction::disableForUser,
+           "T4.27 User opt-out cleans up any stale OS Run entry automatically");
+    check (resolveStartupAutostartAction (/*installerReq=*/true, /*optOut=*/false, /*applied=*/true, /*osOn=*/false)
+               == StartupAutostartAction::keepCurrent,
+           "T4.28 Already-applied installer default does not re-enable after manual OS removal");
+    check (resolveStartupAutostartAction (/*installerReq=*/false, /*optOut=*/false, /*applied=*/false, /*osOn=*/false)
+               == StartupAutostartAction::keepCurrent,
+           "T4.29 Unchecked installer / portable / Steam build keeps autostart OFF");
+    check (! readInstallerAutostartDefaultFromMachineRegistry(),
+           "T4.30 readInstallerAutostartDefaultFromMachineRegistry is strictly dry-run isolated");
 }
 
 void testP01TelemetryChannelAlignment()
@@ -738,17 +807,348 @@ void testInstallerUninstallCleanup()
     }
 
     const auto text = iss.loadFileAsString();
-    check (text.contains ("CurUninstallStepChanged")
-           && text.contains ("usUninstall")
+    juce::StringArray lines;
+    lines.addLines (text);
+
+    bool inSetup        = false;
+    bool inRegistry     = false;
+    bool inUninstallRun = false;
+    bool hasAdminPriv   = false;
+    int  registryHkcuWrites = 0;
+    bool hasHklmInstallAutostartOn  = false;
+    bool hasHklmInstallAutostartOff = false;
+    bool hasClearJumpListUninstall  = false;
+    int  curUninstallProcDecls      = 0;
+
+    for (const auto& rawLine : lines)
+    {
+        const auto line = rawLine.trim();
+        if (line.isEmpty() || line.startsWith (";") || line.startsWith ("//"))
+            continue;
+
+        if (line.startsWith ("[") && line.endsWith ("]"))
+        {
+            inSetup        = line.equalsIgnoreCase ("[Setup]");
+            inRegistry     = line.equalsIgnoreCase ("[Registry]");
+            inUninstallRun = line.equalsIgnoreCase ("[UninstallRun]");
+            continue;
+        }
+
+        if (inSetup && line.containsIgnoreCase ("PrivilegesRequired=admin"))
+            hasAdminPriv = true;
+
+        if (inRegistry)
+        {
+            if (line.containsIgnoreCase ("Root: HKCU") || line.containsIgnoreCase ("Root:HKCU"))
+                ++registryHkcuWrites;
+            if (line.containsIgnoreCase ("Root: HKLM")
+                && line.contains ("InstallAutostart")
+                && line.contains ("Tasks: autostart")
+                && line.contains ("ValueData: 1")
+                && line.contains ("uninsdeletevalue"))
+                hasHklmInstallAutostartOn = true;
+            if (line.containsIgnoreCase ("Root: HKLM")
+                && line.contains ("InstallAutostart")
+                && line.contains ("Tasks: not autostart")
+                && line.contains ("ValueData: 0")
+                && line.contains ("uninsdeletevalue"))
+                hasHklmInstallAutostartOff = true;
+        }
+
+        if (inUninstallRun
+            && line.contains ("--clear-jumplist")
+            && line.containsIgnoreCase ("runhidden"))
+            hasClearJumpListUninstall = true;
+
+        if (line.startsWithIgnoreCase ("procedure CurUninstallStepChanged"))
+            ++curUninstallProcDecls;
+    }
+
+    check (hasAdminPriv && registryHkcuWrites == 0,
+           "T8.1 .iss lint: PrivilegesRequired=admin has ZERO Root: HKCU entries in [Registry]",
+           "hkcuCount=" + juce::String (registryHkcuWrites));
+    check (hasHklmInstallAutostartOn && hasHklmInstallAutostartOff,
+           "T8.2 .iss lint: [Registry] records per-machine HKLM InstallAutostart (1/0) with uninsdeletevalue");
+    check (hasClearJumpListUninstall,
+           "T8.3 .iss lint: [UninstallRun] clears Windows Taskbar Jump List via --clear-jumplist");
+    check (curUninstallProcDecls == 1
            && text.contains ("RegDeleteValue")
            && text.contains ("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
            && text.contains ("'Y2Kmeter'"),
-           "T8.1 Y2Kmeter_installer.iss cleans HKCU Run Y2Kmeter entry on uninstall");
-    check (text.contains ("Name: \"autostart\"")
-           && text.contains ("Tasks: autostart")
-           && text.contains ("--autostart")
-           && text.contains ("uninsdeletevalue"),
-           "T8.2 Y2Kmeter_installer.iss provides optional autostart task writing HKCU Run --autostart with uninsdeletevalue");
+           "T8.4 .iss lint: single CurUninstallStepChanged declaration cleans Run entry cleanly",
+           "decls=" + juce::String (curUninstallProcDecls));
+}
+
+// ==========================================================
+// T9: Challenge 1 & Challenge 3 真实 Win32 HWND 离屏集成测试（零触碰真实 Explorer / 注册表）
+//   1) 进程内假父窗 (负坐标副屏 -2400,-300) + 假 DefView：
+//      · 验证 GetParent == fakeParent 与 Z 序严格在 fakeDefView 之后；
+//      · 验证负坐标多屏定位 & setTopLeftPosition WM_WINDOWPOSCHANGING 精确转换；
+//      · 验证连续 20 次 reassert 产生 0 次额外 SetParent 且命中缓存 0 次额外探测；
+//      · 验证 DestroyWindow(fakeParent) 模拟 Explorer 重启后 <= 2 拍自愈为可见顶层窗；
+//      · 验证 Transparent + Pin 自动回退顶层 aboveDesktopShell (GetParent == nullptr)。
+//   2) WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合：
+//      · 先装 A 再装 B，先卸 A 再发自定义消息，验证原 WndProc 绝不被旁路！
+// ==========================================================
+#if JUCE_WINDOWS
+namespace
+{
+    constexpr UINT kTestSentinelMsg = WM_APP + 0x42u;
+    int gSentinelHitCount = 0;
+
+    LRESULT CALLBACK testOriginWndProc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+    {
+        if (msg == kTestSentinelMsg)
+        {
+            ++gSentinelHitCount;
+            return 0x1337;
+        }
+        return ::DefWindowProcW (hwnd, msg, wParam, lParam);
+    }
+} // namespace
+#endif
+
+void testRealHwndWallpaperLifecycleAndSubclassComposition()
+{
+   #if JUCE_WINDOWS
+    using namespace y2k::winutil;
+    using namespace y2k::standalone;
+
+    loadFreshLanguageAndTypeface ("en");
+    ScopedStandaloneWrapper sa;
+
+    // 1) 进程内负坐标假壁纸父窗 + 假 SHELLDLL_DefView（绝不触碰真实 Explorer！）
+    constexpr int kParentX = -2400;
+    constexpr int kParentY = -300;
+    HWND fakeParent = ::CreateWindowExW (
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"STATIC", L"Y2KTestFakeWallpaperHost",
+        WS_POPUP | WS_CLIPCHILDREN,
+        kParentX, kParentY, 2200, 1200,
+        nullptr, nullptr, ::GetModuleHandleW (nullptr), nullptr);
+    HWND fakeDefView = ::CreateWindowExW (
+        0,
+        L"STATIC", L"Y2KTestFakeDefView",
+        WS_CHILD | WS_CLIPSIBLINGS,
+        0, 0, 2200, 1200,
+        fakeParent, nullptr, ::GetModuleHandleW (nullptr), nullptr);
+    check (fakeParent != nullptr && fakeDefView != nullptr,
+           "T9.1 Created in-process fake wallpaper parent (-2400,-300) and fake DefView");
+
+    if (fakeParent != nullptr && fakeDefView != nullptr)
+    {
+        struct HostDocWin final : public juce::DocumentWindow
+        {
+            HostDocWin() : juce::DocumentWindow ("Y2KPinTest", juce::Colours::black, 0)
+            {
+                setUsingNativeTitleBar (false);
+                setTitleBarHeight (0);
+                setDropShadowEnabled (false);
+                setOpaque (true);
+            }
+            juce::BorderSize<int> getBorderThickness() const override { return {}; }
+        };
+
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        HostDocWin topWin;
+        topWin.setContentNonOwned (ed.get(), false);
+        topWin.setBounds (-2100, -180, 640, 380);
+        topWin.addToDesktop();
+        if (auto* p = topWin.getPeer())
+            if (p->getAvailableRenderingEngines().size() > 1)
+                p->setCurrentRenderingEngine (0);
+        topWin.setVisible (true);
+
+        int peerRecreatedCount = 0;
+        ed->onMainWindowPeerRecreatedAfterExplorerRestart = [&]() { ++peerRecreatedCount; };
+
+        auto* guard = ed->getDesktopBottomPinGuardForTest();
+        check (guard != nullptr, "T9.1b Editor exposes DesktopBottomPinGuard for real-HWND test");
+        if (guard == nullptr)
+        {
+            topWin.clearContentComponent();
+            topWin.removeFromDesktop();
+            ed.reset();
+            ::DestroyWindow (fakeParent);
+            return;
+        }
+        HWND activeFakeParent  = fakeParent;
+        HWND activeFakeDefView = fakeDefView;
+        guard->setCustomShellProbeForTest ([&]() -> WallpaperShellProbe
+        {
+            WallpaperShellProbe pr;
+            if (activeFakeParent != nullptr && ::IsWindow (activeFakeParent)
+                && activeFakeDefView != nullptr && ::IsWindow (activeFakeDefView))
+            {
+                pr.progmanHwnd          = reinterpret_cast<uintptr_t> (activeFakeParent);
+                pr.defViewHwnd          = reinterpret_cast<uintptr_t> (activeFakeDefView);
+                pr.defViewParentHwnd    = reinterpret_cast<uintptr_t> (activeFakeParent);
+                pr.isWin11RaisedDesktop = true;
+            }
+            return pr;
+        });
+
+        ed->setPinToDesktopActive (true);
+        HWND edHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+
+        const bool parentMatches = (edHwnd != nullptr && ::GetParent (edHwnd) == fakeParent
+                                    && guard->isEmbeddedInWallpaperLayer());
+        bool behindDefView = false;
+        if (parentMatches)
+        {
+            for (HWND walk = ::GetWindow (fakeDefView, GW_HWNDNEXT); walk != nullptr; walk = ::GetWindow (walk, GW_HWNDNEXT))
+            {
+                if (walk == edHwnd)
+                {
+                    behindDefView = true;
+                    break;
+                }
+            }
+        }
+        check (parentMatches && behindDefView,
+               "T9.2 Real HWND embeds into fake wallpaper parent strictly behind fake DefView",
+               "parentMatch=" + juce::String (parentMatches ? 1 : 0) + " behind=" + juce::String (behindDefView ? 1 : 0));
+
+        // 负坐标多屏定位校验（首次嵌入 + 后续 setTopLeftPosition 经 WM_WINDOWPOSCHANGING 转换）
+        RECT wrInit {};
+        ::GetWindowRect (edHwnd, &wrInit);
+        const bool initCoordOk = (std::abs ((int) wrInit.left - (-2100)) <= 4
+                                  && std::abs ((int) wrInit.top - (-180)) <= 4);
+
+        topWin.setTopLeftPosition (-1950, -120);
+        RECT wrMoved {};
+        ::GetWindowRect (edHwnd, &wrMoved);
+        const bool movedCoordOk = (std::abs ((int) wrMoved.left - (-1950)) <= 4
+                                   && std::abs ((int) wrMoved.top - (-120)) <= 4);
+        check (initCoordOk && movedCoordOk,
+               "T9.3 Negative-origin multi-monitor embed & WM_WINDOWPOSCHANGING move land at exact screen coords",
+               "init=" + juce::String ((int) wrInit.left) + "," + juce::String ((int) wrInit.top)
+               + " moved=" + juce::String ((int) wrMoved.left) + "," + juce::String ((int) wrMoved.top));
+
+        // 严格幂等性校验：连续 20 次 reassert 必须 0 次额外 SetParent & 0 次额外探测！
+        const uint64_t setParentBefore = guard->getSetParentCallCountForTest();
+        const uint64_t probeBefore     = guard->getShellProbeCallCountForTest();
+        for (int i = 0; i < 20; ++i)
+            ed->reassertPinToDesktopAfterPeerChange();
+        const uint64_t extraSetParent = guard->getSetParentCallCountForTest() - setParentBefore;
+        const uint64_t extraProbes    = guard->getShellProbeCallCountForTest() - probeBefore;
+        check (extraSetParent == 0 && extraProbes == 0,
+               "T9.4 20 consecutive reasserts trigger 0 additional SetParent calls and 0 redundant shell probes",
+               "extraSetParent=" + juce::String ((juce::int64) extraSetParent)
+               + " extraProbes=" + juce::String ((juce::int64) extraProbes));
+
+        // Explorer 重启灾难演练：DestroyWindow(fakeParent) 销毁父窗 -> 2 拍消息循环内自愈为可见顶层窗！
+        ::DestroyWindow (fakeParent);
+        fakeParent        = nullptr;
+        fakeDefView       = nullptr;
+        activeFakeParent  = nullptr;
+        activeFakeDefView = nullptr;
+
+        for (int tick = 0; tick < 2; ++tick)
+        {
+            MSG msg {};
+            while (::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+            {
+                ::TranslateMessage (&msg);
+                ::DispatchMessageW (&msg);
+            }
+            juce::Thread::sleep (15);
+        }
+
+        HWND recoveredHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+        const bool recoveredVisible = topWin.isVisible() && topWin.isOnDesktop()
+                                   && recoveredHwnd != nullptr && ::IsWindow (recoveredHwnd)
+                                   && ::GetParent (recoveredHwnd) == nullptr
+                                   && ed->isPinToDesktopActive()
+                                   && ! guard->isEmbeddedInWallpaperLayer()
+                                   && peerRecreatedCount >= 1;
+        check (recoveredVisible,
+               "T9.5 DestroyWindow(fakeParent) recovers editor visible & pinned as top-level aboveDesktopShell within 2 ticks",
+               "visible=" + juce::String (topWin.isVisible() ? 1 : 0)
+               + " onDesktop=" + juce::String (topWin.isOnDesktop() ? 1 : 0)
+               + " recreated=" + juce::String (peerRecreatedCount));
+
+        // Transparent + Pin 自动回退顶层校验（哪怕新假父窗可用，透明背景也绝不 SetParent 进壁纸层导致黑底）
+        HWND fakeParent2 = ::CreateWindowExW (
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            L"STATIC", L"Y2KTestFakeWallpaperHost2",
+            WS_POPUP | WS_CLIPCHILDREN,
+            -2400, -300, 2200, 1200,
+            nullptr, nullptr, ::GetModuleHandleW (nullptr), nullptr);
+        HWND fakeDefView2 = ::CreateWindowExW (
+            0, L"STATIC", L"Y2KTestFakeDefView2",
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0, 0, 2200, 1200,
+            fakeParent2, nullptr, ::GetModuleHandleW (nullptr), nullptr);
+        activeFakeParent  = fakeParent2;
+        activeFakeDefView = fakeDefView2;
+        guard->invalidateShellProbeCache();
+
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
+        ed->reassertPinToDesktopAfterPeerChange();
+        HWND transHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+        check (transHwnd != nullptr && ::GetParent (transHwnd) == nullptr
+               && ! guard->isEmbeddedInWallpaperLayer() && ed->isPinToDesktopActive(),
+               "T9.6 Transparent+Pin automatically falls back to top-level aboveDesktopShell (zero WS_CHILD DWM black box)");
+
+        // 退出透明回到 Normal，再验证可平滑重嵌到新假父窗
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        ed->reassertPinToDesktopAfterPeerChange();
+        HWND reEmbedHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
+        check (reEmbedHwnd != nullptr && ::GetParent (reEmbedHwnd) == fakeParent2
+               && guard->isEmbeddedInWallpaperLayer(),
+               "T9.7 Switching back to Normal backdrop smoothly re-embeds into fresh wallpaper host");
+
+        ed->setPinToDesktopActive (false);
+        topWin.clearContentComponent();
+        topWin.removeFromDesktop();
+        ed.reset();
+        if (fakeParent2 != nullptr) ::DestroyWindow (fakeParent2);
+    }
+
+    // 2) Challenge 3: WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合测试
+    {
+        WNDCLASSW wc {};
+        wc.lpfnWndProc   = &testOriginWndProc;
+        wc.hInstance     = ::GetModuleHandleW (nullptr);
+        wc.lpszClassName = L"Y2KTestSubclassOrderClass";
+        ::RegisterClassW (&wc);
+
+        HWND testHwnd = ::CreateWindowExW (
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            wc.lpszClassName, L"Y2KSubclassOrder",
+            WS_POPUP, -20000, -20000, 200, 120,
+            nullptr, nullptr, wc.hInstance, nullptr);
+        if (testHwnd != nullptr)
+        {
+            WindowSystemBackdropMenuGuard menuGuard;
+            DesktopBottomPinGuard         pinGuard;
+            pinGuard.setCustomShellProbeForTest ([]() { return WallpaperShellProbe{}; });
+
+            const bool menuOk = menuGuard.attachToRawHwnd (testHwnd, [](PinkXP::BackdropMode) {});
+            pinGuard.attach (testHwnd, /*transparent=*/true, /*forceFallback=*/true);
+
+            // 刻意乱序：先卸载先挂载的 menuGuard，pinGuard 仍挂载中 -> 原 WndProc 必须完整收到消息！
+            menuGuard.uninstall();
+            gSentinelHitCount = 0;
+            const LRESULT r1 = ::SendMessageW (testHwnd, kTestSentinelMsg, 0, 0);
+
+            pinGuard.detach();
+            const LRESULT r2 = ::SendMessageW (testHwnd, kTestSentinelMsg, 0, 0);
+
+            check (menuOk && r1 == 0x1337 && r2 == 0x1337 && gSentinelHitCount == 2,
+                   "T9.8 Out-of-order SetWindowSubclass uninstall (menuGuard before pinGuard) preserves original WndProc chain",
+                   "r1=" + juce::String ((juce::int64) r1) + " r2=" + juce::String ((juce::int64) r2));
+
+            ::DestroyWindow (testHwnd);
+        }
+        ::UnregisterClassW (wc.lpszClassName, wc.hInstance);
+    }
+   #else
+    check (true, "T9.1 Non-Windows platform real-HWND Win32 test skipped cleanly");
+   #endif
 }
 
 // ==========================================================
@@ -1071,6 +1471,7 @@ int main (int argc, char** argv)
     testSteamResidentHandoffContent();
     testI18nCoverage();
     testInstallerUninstallCleanup();
+    testRealHwndWallpaperLifecycleAndSubclassComposition();
 
     if (screenshotDir.isNotEmpty())
         dumpP02Screenshots (juce::File (screenshotDir));

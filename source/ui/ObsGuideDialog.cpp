@@ -106,6 +106,19 @@ juce::Rectangle<int> ObsGuideContent::getButtonBoundsByIdForTest (const juce::St
     return {};
 }
 
+juce::String ObsGuideContent::getButtonLabelByIdForTest (const juce::String& id) const
+{
+    for (const auto& b : buttons_)
+        if (b.id == id)
+            return b.label;
+    return {};
+}
+
+juce::String ObsGuideContent::getLockCheckboxLabelForTest() const
+{
+    return y2k::tr ("Lock Window Size (Prevent Resize & Keep Full FPS)");
+}
+
 void ObsGuideContent::resized()
 {
     rebuildLayout();
@@ -169,7 +182,7 @@ void ObsGuideContent::rebuildLayout()
         const bool isGreen  = (state_.activeBackdrop == PinkXP::BackdropMode::greenScreen);
 
         buttons_.push_back ({
-            "backdrop_normal", y2k::tr ("Normal (Opaque)"),
+            "backdrop_normal", y2k::tr ("Normal"),
             r1.removeFromLeft (bBtnW), isNormal, false
         });
         r1.removeFromLeft (bgap);
@@ -276,7 +289,7 @@ void ObsGuideContent::paint (juce::Graphics& g)
         const auto cbTextRc = lockRowRc_.withLeft (lockBoxRc_.getRight() + PinkXP::ui (8));
         g.setFont (PinkXP::getNoteFont (9.0f, state_.windowSizeLocked ? juce::Font::bold : juce::Font::plain));
         g.setColour (state_.windowSizeLocked ? PinkXP::sel : PinkXP::ink);
-        g.drawText (y2k::tr ("Lock Window Size (Prevent Accidental Resize)"),
+        g.drawText (y2k::tr ("Lock Window Size (Prevent Resize & Keep Full FPS)"),
                     cbTextRc, juce::Justification::centredLeft, true);
 
         inner.removeFromTop (PinkXP::ui (8));
