@@ -1148,15 +1148,17 @@ public:
         //      非 Steam 构建里是空实现，定时器本身成本可忽略。
         startTimer (200);
 
-        // 6.6) P01：初始化跨 UTC 日真实活跃遥测调度器并启动 60s 低频心跳定时器
-        //      · 严禁刷假活跃：跨日后仅当窗口可见、或收到 >=3s >-60 dBFS 有效音频、
-        //        或用户操作托盘/快捷键后，在 [0, 3600]s 随机抖动窗口到达时补发 1 次。
+        // 6.6) P01 Round 2：统一使用独立非云端 Y2Kmeter.telemetry（与 VST3/AU 共享同一 UUID，
+        //      绝不写入受 Steam Auto-Cloud 同步的 Y2Kmeter.settings；首次升级一次性无损迁移旧 UUID）
         {
-            auto& settings = getUserSettings();
-            const auto clientId = y2k::network::TelemetryClient::GetOrCreateClientId (&settings);
-            const auto persistedDay = y2k::network::TelemetryClient::GetLastPingUtcDay (&settings, false);
+            auto telProps = y2k::network::TelemetryClient::OpenTelemetryPropertiesFile();
+            y2k::network::TelemetryClient::MigrateLegacyTelemetryFromSettings (telProps.get(), &getUserSettings());
+            const auto clientId = y2k::network::TelemetryClient::GetOrCreateClientId (telProps.get());
+            const auto persistedDay = y2k::network::TelemetryClient::GetLastPingUtcDay (telProps.get(), false);
+            const auto persistedChannel = y2k::network::TelemetryClient::GetLastPingChannel (telProps.get());
             const auto sessionSalt = static_cast<uint64_t> (juce::Random::getSystemRandom().nextInt64());
-            dailyActivityScheduler_.initialize (clientId, persistedDay, juce::Time::currentTimeMillis(), sessionSalt);
+            dailyActivityScheduler_.initialize (
+                clientId, persistedDay, juce::Time::currentTimeMillis(), sessionSalt, persistedChannel);
             dailyTelemetryTimer_.startTimer (60 * 1000);
         }
 
@@ -1241,12 +1243,27 @@ public:
                 const bool isPlugin = false;
                 const auto channel = resolveStandaloneChannel();
 
-                // 1) 启动心跳（若未授权或当日已上报则内部跳过；携带精确渠道标签）
-                y2k::network::TelemetryClient::GetInstance()
-                    .SendStartupPing (&settings, isPlugin, channel);
-                const auto sentDay = y2k::network::TelemetryClient::GetLastPingUtcDay (&settings, false);
-                if (sentDay.isNotEmpty())
-                    dailyActivityScheduler_.markPingSentForDay (sentDay);
+                // 1) 启动心跳：严格遵守真实活跃门禁（静默托盘无声启动不抢发，交由 60s 定时器等待真实活跃）；
+                //    仅在 HTTP 2xx 成功后由回调更新调度器并落盘 Y2Kmeter.telemetry（不触碰 Y2Kmeter.settings）。
+                const bool mainVisible = (mainWindow != nullptr
+                                          && mainWindow->isVisible()
+                                          && ! mainWindow->isMinimised()
+                                          && ! hiddenInTray_);
+                const bool floatingVisible = (cachedEditor != nullptr && cachedEditor->hasFloatingWindows());
+                const bool hasStartupActivity = mainVisible || floatingVisible
+                                                || dailyActivityScheduler_.hadRealActivityToday();
+                if (hasStartupActivity)
+                {
+                    auto telProps = y2k::network::TelemetryClient::OpenTelemetryPropertiesFile();
+                    y2k::network::TelemetryClient::GetInstance()
+                        .SendStartupPing (telProps.get(), isPlugin, channel,
+                            [this, alive] (const juce::String& day, const juce::String& ch)
+                            {
+                                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                                    return;
+                                dailyActivityScheduler_.markPingSentForDay (day, ch);
+                            });
+                }
 
                 // 2) 异步检查更新
 #if JUCE_WINDOWS
@@ -1466,18 +1483,21 @@ private:
         const bool floatingVisible = (cachedEditor != nullptr && cachedEditor->hasFloatingWindows());
         const bool isWindowVisible = mainVisible || floatingVisible;
         const bool hadSustainedAudio = pollSustainedAudioActivityFromHub();
+        const auto channel = resolveStandaloneChannel();
 
-        if (! dailyActivityScheduler_.evaluateTick (nowMs, isWindowVisible, hadSustainedAudio))
+        if (! dailyActivityScheduler_.evaluateTick (nowMs, isWindowVisible, hadSustainedAudio, channel))
             return;
 
-        auto& settings = getUserSettings();
-        const auto channel = resolveStandaloneChannel();
-        if (y2k::network::TelemetryClient::GetInstance()
-                .SendDailyActivePing (&settings, /*isPlugin=*/false, channel))
-        {
-            dailyActivityScheduler_.markPingSentForDay (
-                y2k::network::TelemetryClient::FormatUtcDay (nowMs));
-        }
+        auto telProps = y2k::network::TelemetryClient::OpenTelemetryPropertiesFile();
+        auto alive = aliveFlag_;
+        y2k::network::TelemetryClient::GetInstance()
+            .SendDailyActivePing (telProps.get(), /*isPlugin=*/false, channel,
+                [this, alive] (const juce::String& day, const juce::String& ch)
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                        return;
+                    dailyActivityScheduler_.markPingSentForDay (day, ch);
+                });
     }
 
     // ----------------------------------------------------
@@ -1899,6 +1919,13 @@ private:
         //   把老存档里残留的累计键清掉（幂等；不存在时是 no-op，
         //   不影响「长跑选手 / 深潜」仍在使用的 runtimeSeconds / presetCount）。
         s.removeValue ("steam.topmostSeconds");
+
+        // P01 Round 2：遥测标识已统一迁移至独立非云端 Y2Kmeter.telemetry（不入 Steam Auto-Cloud，
+        //   也不随 handleExportSettings() 导出克隆）；清理老版 Y2Kmeter.settings 中残留的 telemetry.* 键。
+        s.removeValue ("telemetry.clientId");
+        s.removeValue ("telemetry.lastPingUtcDay");
+        s.removeValue ("telemetry.lastPingChannel");
+        s.removeValue ("telemetry.lastPluginPingUtcDay");
 
        #if JUCE_MAC
         // macOS 的 Close-to-Tray 改用独立键 ui.macCloseToTray（默认 false，× 即退出）；

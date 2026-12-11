@@ -473,8 +473,15 @@ void testUtcMidnightRolloverGating() {
     sched.recordUserInteraction(afterMidnight);
     CHECK(sched.getCurrentUtcDay() == "2026-12-12");
     CHECK(sched.hadRealActivityToday());
-    // 超过 3600s 抖动窗口后应精确触发 1 次
-    CHECK(sched.evaluateTick(day2Start + 65 * kMinMs, false, false));
+    // 模拟 60s 定时心跳逐步推进至超过 3600s 抖动窗口：交互标记完整保留并精确触发 1 次
+    int pings = 0;
+    for (int minute = 6; minute <= 65; ++minute) {
+      if (sched.evaluateTick(day2Start + static_cast<juce::int64>(minute) * kMinMs, false, false)) {
+        ++pings;
+        sched.markPingSentForDay(sched.getCurrentUtcDay());
+      }
+    }
+    CHECK(pings == 1);
   }
 
   std::cout << "[PASS] Test 2: UTC midnight rollover gating & AnalyserHub RMS activity\n";
@@ -692,10 +699,15 @@ void testPluginTelemetryEndToEndAnd50xStress() {
 
       CHECK(session.isFinished());
       CHECK_MSG(session.didSucceed(), "WinHTTP/WebInputStream POST to local 200 server failed");
-      if (session.didSucceed())
-        TelemetryClient::PersistLastPingUtcDay(&pluginProps, /*isPlugin=*/true, session.getTargetUtcDay());
     }
     CHECK(pluginFile.existsAsFile());
+
+    // Round 2：确认后台线程在 HTTP 200 后已自动落盘 lastPluginPingUtcDay（无需 ~Editor 重复写盘）
+    {
+      juce::PropertiesFile checkDiskProps(pluginFile, opts);
+      CHECK(TelemetryClient::GetLastPingUtcDay(&checkDiskProps, /*isPlugin=*/true)
+            == TelemetryClient::FormatUtcDay(juce::Time::currentTimeMillis()));
+    }
 
     {
       std::lock_guard<std::mutex> lock(okServer.captureMutex);
@@ -774,6 +786,341 @@ void testPluginTelemetryEndToEndAnd50xStress() {
   PluginTelemetrySession::ResetProcessDailyAttemptCapForTesting();
 }
 
+// ==========================================================
+// Test 6 (Round 2): Standalone <-> VST3 共享 .telemetry UUID + 旧 .settings 一次性无损迁移
+// ==========================================================
+void testUnifiedTelemetryFileAndLegacyMigration() {
+  using y2k::network::PluginTelemetrySession;
+  using y2k::network::TelemetryClient;
+  namespace ch = y2k::network::channels;
+
+  const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("y2k_r2_mig_" + juce::Uuid().toString());
+  tempDir.createDirectory();
+
+  juce::PropertiesFile::Options settingsOpts;
+  settingsOpts.applicationName = "Y2Kmeter";
+  settingsOpts.filenameSuffix  = ".settings";
+  settingsOpts.storageFormat   = juce::PropertiesFile::storeAsXML;
+
+  const auto legacySettingsFile = tempDir.getChildFile("Y2Kmeter.settings");
+  const auto telemetryFile      = tempDir.getChildFile("Y2Kmeter.telemetry");
+  const juce::String legacyUuid = "112233445566778899aabbccddeeff00";
+
+  {
+    juce::PropertiesFile legacyProps(legacySettingsFile, settingsOpts);
+    legacyProps.setValue("telemetry.clientId", legacyUuid);
+    legacyProps.setValue("telemetry.lastPingUtcDay", "2026-12-10");
+    legacyProps.setValue("ui.themeId", 3);
+    legacyProps.saveIfNeeded();
+  }
+
+  // 1) 一次性无损迁移旧 UUID 到独立非云端 .telemetry
+  {
+    juce::PropertiesFile legacyProps(legacySettingsFile, settingsOpts);
+    juce::PropertiesFile telProps(telemetryFile, TelemetryClient::MakeTelemetryFileOptions());
+
+    CHECK(TelemetryClient::MigrateLegacyTelemetryFromSettings(&telProps, &legacyProps));
+    CHECK(TelemetryClient::GetOrCreateClientId(&telProps) == legacyUuid);
+    CHECK(TelemetryClient::GetLastPingUtcDay(&telProps, false) == "2026-12-10");
+
+    // 幂等：再次迁移不覆写已有 .telemetry UUID
+    legacyProps.setValue("telemetry.clientId", "ffffffffffffffffffffffffffffffff");
+    CHECK(!TelemetryClient::MigrateLegacyTelemetryFromSettings(&telProps, &legacyProps));
+    CHECK(TelemetryClient::GetOrCreateClientId(&telProps) == legacyUuid);
+  }
+
+  // 2) Standalone 与 VST3/AU 共享同一 .telemetry UUID（零同机双计）且绝不写回 .settings
+  auto& tc = TelemetryClient::GetInstance();
+  tc.ResetInMemoryDedupForTesting();
+  tc.SetEnabledForTesting(true);
+  const auto dayMs = makeUtcEpochMs(2026, 12, 12, 12, 0, 0);
+  tc.SetClockForTesting([dayMs]() { return dayMs; });
+
+  std::vector<juce::String> seenClientIds;
+  std::mutex seenMtx;
+  tc.SetTransportHookForTesting([&](const juce::String&, const juce::String& body) {
+    const auto parsed = juce::JSON::parse(body);
+    if (auto* obj = parsed.getDynamicObject()) {
+      std::lock_guard<std::mutex> lk(seenMtx);
+      seenClientIds.push_back(obj->getProperty("client_id").toString());
+    }
+    return true;
+  });
+  PluginTelemetrySession::ResetProcessDailyAttemptCapForTesting();
+
+  {
+    juce::PropertiesFile telProps(telemetryFile, TelemetryClient::MakeTelemetryFileOptions());
+    CHECK(tc.SendDailyActivePing(&telProps, false, ch::kWebStandalone));
+
+    PluginTelemetrySession pluginSession;
+    CHECK(pluginSession.startIfDue(&telProps, ch::kWebPlugin));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!pluginSession.isFinished() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(pluginSession.didSucceed());
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(seenMtx);
+    CHECK(seenClientIds.size() == 2);
+    CHECK(seenClientIds[0] == legacyUuid);
+    CHECK(seenClientIds[1] == legacyUuid);
+  }
+
+  tc.SetTransportHookForTesting({});
+  tc.SetClockForTesting({});
+  tc.ResetInMemoryDedupForTesting();
+  tc.SetEnabledForTesting(false);
+  PluginTelemetrySession::ResetProcessDailyAttemptCapForTesting();
+  tempDir.deleteRecursively();
+
+  std::cout << "[PASS] Test 6: Unified .telemetry UUID (Standalone<->VST3) & lossless legacy migration\n";
+}
+
+// ==========================================================
+// Test 7 (Round 2): Windows 纯 Steam 新用户无注册表键默认启用 + 显式 opt-out 关闭
+// ==========================================================
+void testWindowsSteamTelemetryOptOutPolicy() {
+  using y2k::network::TelemetryClient;
+
+  // 注册表键存在：严格遵循 0/1
+  CHECK(TelemetryClient::ResolveWindowsTelemetryEnabled(true, true, false, 0));
+  CHECK(TelemetryClient::ResolveWindowsTelemetryEnabled(true, true, true, 0));
+  CHECK(!TelemetryClient::ResolveWindowsTelemetryEnabled(true, false, true, 1));
+  CHECK(!TelemetryClient::ResolveWindowsTelemetryEnabled(true, false, false, -1));
+
+  // 注册表键缺失 + Steam 构建：未显式关闭时默认启用，uiPrefs=0 时关闭
+  CHECK(TelemetryClient::ResolveWindowsTelemetryEnabled(false, false, true, -1));
+  CHECK(TelemetryClient::ResolveWindowsTelemetryEnabled(false, false, true, 1));
+  CHECK(!TelemetryClient::ResolveWindowsTelemetryEnabled(false, false, true, 0));
+
+  // 注册表键缺失 + 非 Steam 构建：默认关闭
+  CHECK(!TelemetryClient::ResolveWindowsTelemetryEnabled(false, false, false, -1));
+  CHECK(!TelemetryClient::ResolveWindowsTelemetryEnabled(false, false, false, 1));
+
+  // 真实 Y2Kmeter.uiPrefs.xml 解析测试
+  const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("y2k_r2_prefs_" + juce::Uuid().toString());
+  tempDir.createDirectory();
+  const auto prefsFile = tempDir.getChildFile("Y2Kmeter.uiPrefs.xml");
+
+  CHECK(TelemetryClient::ReadUiPrefsTelemetryOpt(prefsFile) == -1);
+  prefsFile.replaceWithText("<Y2KUiPrefs language=\"en\"/>");
+  CHECK(TelemetryClient::ReadUiPrefsTelemetryOpt(prefsFile) == -1);
+  prefsFile.replaceWithText("<Y2KUiPrefs telemetryEnabled=\"0\"/>");
+  CHECK(TelemetryClient::ReadUiPrefsTelemetryOpt(prefsFile) == 0);
+  prefsFile.replaceWithText("<Y2KUiPrefs telemetryEnabled=\"1\"/>");
+  CHECK(TelemetryClient::ReadUiPrefsTelemetryOpt(prefsFile) == 1);
+  prefsFile.replaceWithText("<Y2KUiPrefs TelemetryEnabled=\"false\"/>");
+  CHECK(TelemetryClient::ReadUiPrefsTelemetryOpt(prefsFile) == 0);
+
+  tempDir.deleteRecursively();
+  std::cout << "[PASS] Test 7: Windows Steam missing-registry default opt-out & uiPrefs XML parsing\n";
+}
+
+// ==========================================================
+// Test 8 (Round 2): HTTP 2xx 成功后落盘 + 有界退避重试 (<=3/天, >=5min) + 渠道单调晋升
+// ==========================================================
+void testStandaloneSuccessOnlyPersistenceBackoffAndChannelUpgrade() {
+  using y2k::network::TelemetryClient;
+  namespace ch = y2k::network::channels;
+
+  const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("y2k_r2_retry_" + juce::Uuid().toString());
+  tempDir.createDirectory();
+  const auto telFile = tempDir.getChildFile("Y2Kmeter.telemetry");
+
+  auto& tc = TelemetryClient::GetInstance();
+  tc.ResetInMemoryDedupForTesting();
+  tc.SetEnabledForTesting(true);
+
+  std::atomic<juce::int64> fakeNow{makeUtcEpochMs(2026, 12, 12, 9, 0, 0)};
+  std::atomic<bool> nextHttpOk{false};
+  int hookCalls = 0;
+  std::vector<juce::String> sentChannels;
+
+  tc.SetClockForTesting([&fakeNow]() { return fakeNow.load(std::memory_order_acquire); });
+  tc.SetTransportHookForTesting([&](const juce::String&, const juce::String& body) {
+    ++hookCalls;
+    const auto parsed = juce::JSON::parse(body);
+    if (auto* obj = parsed.getDynamicObject())
+      sentChannels.push_back(obj->getProperty("channel").toString());
+    return nextHttpOk.load(std::memory_order_acquire);
+  });
+
+  {
+    juce::PropertiesFile telProps(telFile, TelemetryClient::MakeTelemetryFileOptions());
+
+    // 1) 首包离线失败：不得锁死 lastPingUtcDay！
+    nextHttpOk.store(false);
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamResident));
+    CHECK(hookCalls == 1);
+    CHECK(TelemetryClient::GetLastPingUtcDay(&telProps, false).isEmpty());
+
+    // 2) 1 分钟后重试被 5 分钟退避拦截
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 9, 1, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamResident));
+    CHECK(hookCalls == 1);
+
+    // 3) 5 分钟后第 2 次重试仍失败：依然不写盘
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 9, 5, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamResident));
+    CHECK(hookCalls == 2);
+    CHECK(TelemetryClient::GetLastPingUtcDay(&telProps, false).isEmpty());
+
+    // 4) 再过 5 分钟恢复联网，第 3 次成功 -> 写盘 lastPingUtcDay + lastPingChannel
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 9, 10, 0));
+    nextHttpOk.store(true);
+    int cbCount = 0;
+    CHECK(tc.SendDailyActivePing(&telProps, false, ch::kSteamResident,
+                                 [&](const juce::String& d, const juce::String& c) {
+                                   ++cbCount;
+                                   CHECK(d == "2026-12-12");
+                                   CHECK(c == ch::kSteamResident);
+                                 }));
+    CHECK(hookCalls == 3);
+    CHECK(cbCount == 1);
+    CHECK(TelemetryClient::GetLastPingUtcDay(&telProps, false) == "2026-12-12");
+    CHECK(TelemetryClient::GetLastPingChannel(&telProps) == ch::kSteamResident);
+
+    // 5) 同日重复 steam_resident 被去重
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamResident));
+    CHECK(hookCalls == 3);
+
+    // 6) 同日 20:00 从 Steam 客户端启动（steam_resident -> steam_active）：
+    //    先测一次失败遵循 5min 退避，再测成功升级 1 次！
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 20, 0, 0));
+    nextHttpOk.store(false);
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    CHECK(hookCalls == 4);
+    CHECK(TelemetryClient::GetLastPingChannel(&telProps) == ch::kSteamResident);
+
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 20, 2, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive)); // 退避拦截
+    CHECK(hookCalls == 4);
+
+    fakeNow.store(makeUtcEpochMs(2026, 12, 12, 20, 5, 0));
+    nextHttpOk.store(true);
+    CHECK(tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    CHECK(hookCalls == 5);
+    CHECK(TelemetryClient::GetLastPingChannel(&telProps) == ch::kSteamActive);
+
+    // 7) 升级为 steam_active 后禁止降级回 steam_resident，也禁止同日重发 steam_active
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamResident));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    CHECK(hookCalls == 5);
+
+    // 8) NTP 时钟回拨 1 天到 2026-12-11：绝不补报
+    fakeNow.store(makeUtcEpochMs(2026, 12, 11, 15, 0, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    CHECK(hookCalls == 5);
+
+    // 9) 次日（2026-12-13）连续失败 3 次达到上限后停止重试
+    nextHttpOk.store(false);
+    fakeNow.store(makeUtcEpochMs(2026, 12, 13, 1, 0, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    fakeNow.store(makeUtcEpochMs(2026, 12, 13, 1, 5, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    fakeNow.store(makeUtcEpochMs(2026, 12, 13, 1, 10, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive));
+    CHECK(hookCalls == 8); // 5 + 3 = 8
+    fakeNow.store(makeUtcEpochMs(2026, 12, 13, 2, 0, 0));
+    CHECK(!tc.SendDailyActivePing(&telProps, false, ch::kSteamActive)); // 已达每日 3 次上限
+    CHECK(hookCalls == 8);
+  }
+
+  tc.SetTransportHookForTesting({});
+  tc.SetClockForTesting({});
+  tc.ResetInMemoryDedupForTesting();
+  tc.SetEnabledForTesting(false);
+  tempDir.deleteRecursively();
+
+  std::cout << "[PASS] Test 8: HTTP 2xx-only persistence, 5min/3x backoff, channel upgrade & NTP guard\n";
+}
+
+// ==========================================================
+// Test 9 (Round 2): DailyActivityScheduler NTP 回拨守卫 + 1,000 台休眠唤醒二次抖动散列
+// ==========================================================
+void testNtpRollbackAndSleepResumeSecondaryJitter() {
+  using y2k::network::DailyActivityScheduler;
+  namespace ch = y2k::network::channels;
+
+  // 9A) NTP 时钟回拨 + 同日 steam_resident -> steam_active 调度升级
+  {
+    DailyActivityScheduler sched;
+    const auto d2 = makeUtcEpochMs(2026, 12, 12, 10, 0, 0);
+    sched.initialize("0123456789abcdef0123456789abcdef", "2026-12-12", d2, 123ULL, ch::kSteamResident);
+
+    // 同日 steam_resident 不再触发
+    CHECK(!sched.evaluateTick(d2 + kMinMs, true, true, ch::kSteamResident));
+    // 同日 steam_active 允许单调晋升 1 次
+    CHECK(sched.evaluateTick(d2 + 2 * kMinMs, true, false, ch::kSteamActive));
+    sched.markPingSentForDay("2026-12-12", ch::kSteamActive);
+    // 升级完成后不再重复，也不允许降级
+    CHECK(!sched.evaluateTick(d2 + 3 * kMinMs, true, true, ch::kSteamActive));
+    CHECK(!sched.evaluateTick(d2 + 4 * kMinMs, true, true, ch::kSteamResident));
+
+    // NTP 时钟回拨 1 天到 2026-12-11：绝不误触发
+    const auto rolledBack = makeUtcEpochMs(2026, 12, 11, 14, 0, 0);
+    CHECK(!sched.evaluateTick(rolledBack, true, true, ch::kSteamActive));
+  }
+
+  // 9B) 1,000 台跨夜休眠设备在 08:00 UTC 同时唤醒：验证 [0, 300]s 二次抖动消除唤醒齐射
+  {
+    constexpr int kDevices = 1000;
+    const auto sleepStart = makeUtcEpochMs(2026, 12, 11, 22, 0, 0);
+    const auto wakeTime   = makeUtcEpochMs(2026, 12, 12, 8, 0, 0);
+
+    int firedOnFirstTick = 0;
+    int firedWithin5Min  = 0;
+    int minDelaySec      = 999999;
+    int maxDelaySec      = -1;
+    std::array<int, 10> buckets30s{}; // 10 个 30 秒桶覆盖 [0, 300]s
+
+    for (int i = 0; i < kDevices; ++i) {
+      char idBuf[40]{};
+      std::snprintf(idBuf, sizeof(idBuf), "feedfacecafebeef%016x", static_cast<unsigned>(i));
+      DailyActivityScheduler sched;
+      sched.initialize(juce::String(idBuf), "2026-12-11", sleepStart, static_cast<uint64_t>(i + 1));
+
+      if (sched.evaluateTick(wakeTime, /*windowVisible=*/true, false, ch::kWebStandalone)) {
+        ++firedOnFirstTick;
+        ++firedWithin5Min;
+        minDelaySec = std::min(minDelaySec, 0);
+        maxDelaySec = std::max(maxDelaySec, 0);
+        ++buckets30s[0];
+        continue;
+      }
+
+      const auto earliestMs = sched.getResumeEarliestSendMs();
+      const int delaySec    = static_cast<int>((earliestMs - wakeTime) / 1000LL);
+      CHECK(delaySec >= 0 && delaySec <= 300);
+      minDelaySec = std::min(minDelaySec, delaySec);
+      maxDelaySec = std::max(maxDelaySec, delaySec);
+      const int b = std::min(9, std::max(0, delaySec / 30));
+      ++buckets30s[static_cast<size_t>(b)];
+
+      // 在 earliestMs 之前 1 秒绝不触发，到达 earliestMs 精确触发
+      if (delaySec > 0)
+        CHECK(!sched.evaluateTick(earliestMs - 1000LL, true, false, ch::kWebStandalone));
+      if (sched.evaluateTick(earliestMs, true, false, ch::kWebStandalone))
+        ++firedWithin5Min;
+    }
+
+    const int maxBucket = *std::max_element(buckets30s.begin(), buckets30s.end());
+    CHECK_MSG(firedOnFirstTick < 25,
+              "too many waking devices fired on first tick: " + std::to_string(firedOnFirstTick));
+    CHECK(firedWithin5Min == kDevices);
+    CHECK(minDelaySec <= 3 && maxDelaySec >= 295);
+    CHECK_MSG(maxBucket <= 145, "resume 30s bucket too hot: " + std::to_string(maxBucket));
+
+    std::cout << "[PASS] Test 9: NTP rollback guard + 1,000-device sleep-resume [0,300]s jitter "
+              << "(firstTick=" << firedOnFirstTick << "/1000, range=" << minDelaySec
+              << ".." << maxDelaySec << "s, max30sBucket=" << maxBucket << "/1000)\n";
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -782,6 +1129,10 @@ int main() {
   testTenThousandClientJitterSpread();
   testChannelTaggingAndPayloadContract();
   testPluginTelemetryEndToEndAnd50xStress();
+  testUnifiedTelemetryFileAndLegacyMigration();
+  testWindowsSteamTelemetryOptOutPolicy();
+  testStandaloneSuccessOnlyPersistenceBackoffAndChannelUpgrade();
+  testNtpRollbackAndSleepResumeSecondaryJitter();
 
   if (gFailures == 0) {
     std::cout << "ALL_TELEMETRY_P01_TESTS_PASS\n";

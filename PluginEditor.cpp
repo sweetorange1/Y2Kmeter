@@ -5409,18 +5409,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
     // P01：安全恢复插件（VST3/AU）遥测 —— 绝不在 AudioProcessor 构造期（DAW 扫描）触发，
     //   仅当用户实际打开插件界面时按 .telemetry 的 lastPluginPingUtcDay 每日最多上报 1 次；
-    //   Windows 走 WinHTTP 异步短超时 + 析构前确定性取消并 join，macOS 走可取消 WebInputStream。
+    //   UI 线程仅拍轻量快照，SystemStats/JSON/WinHTTP 异步 POST 与 2xx 后落盘全部在后台完成。
     if (isPluginHost)
     {
         auto& tc = y2k::network::TelemetryClient::GetInstance();
         tc.LoadFromRegistry();
         if (tc.IsEnabled())
         {
-            juce::PropertiesFile telemetryProps (
-                y2k::network::TelemetryClient::MakePluginTelemetryFileOptions());
+            auto telemetryProps = y2k::network::TelemetryClient::OpenTelemetryPropertiesFile();
             pluginTelemetrySession_ = std::make_unique<y2k::network::PluginTelemetrySession>();
             if (! pluginTelemetrySession_->startIfDue (
-                    &telemetryProps, y2k::network::channels::kWebPlugin))
+                    telemetryProps.get(), y2k::network::channels::kWebPlugin))
             {
                 pluginTelemetrySession_.reset();
             }
@@ -5435,13 +5434,10 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
     editorBeingDestructed.store (true, std::memory_order_release);
 
-    // P01：最先取消并安全回收插件异步遥测会话（确保在 FreeLibrary / DllMain 前零残留线程）
+    // P01：最先取消并安全回收插件异步遥测会话（2xx 落盘已在工作线程收口，零重复读盘、零残留线程）
     if (pluginTelemetrySession_ != nullptr)
     {
         pluginTelemetrySession_->cancelAndJoin();
-        if (pluginTelemetrySession_->didSucceed())
-            y2k::network::TelemetryClient::PersistPluginPingUtcDay (
-                pluginTelemetrySession_->getTargetUtcDay());
         pluginTelemetrySession_.reset();
     }
 

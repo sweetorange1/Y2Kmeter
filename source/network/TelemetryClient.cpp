@@ -1,22 +1,12 @@
 // ==========================================================
 // source/network/TelemetryClient.cpp
-//   匿名遥测客户端实现（含 P01 跨 UTC 日去重、万级抖动与安全插件遥测）。
-//
-//   关键实现细节：
-//     · client_id 在首次运行时由 juce::Uuid() 生成（32 位小写十六进制），
-//       存储到 PropertiesFile 的 "telemetry.clientId" key。
-//     · 系统信息采集严格限定为无个人身份信息的元数据：
-//       操作系统名/版本、CPU 型号/核心数、宿主名称、版本号、
-//       构建类型、屏幕数量、安装来源标记与 channel 渠道标记。
-//     · 绝不收集：用户名、主机名、IP、MAC、硬盘序列号、音频路径或内容。
-//     · Standalone 后台发送走常驻 workerThread_（退出时由 Shutdown() 安全回收）；
-//     · VST3/AU 插件上报走 Editor 作用域独占的 PluginTelemetrySession：
-//       Windows 采用 WinHTTP WINHTTP_FLAG_ASYNC（1.5s 超时 + CancelEvent 即刻中断
-//       + 等待 HANDLE_CLOSING 回调收口后确定性 join），macOS 采用可取消 WebInputStream，
-//       全程零 .detach()、零静态析构 join()，杜绝 FreeLibrary LdrpLoaderLock 死锁。
+//   匿名遥测客户端实现（P01 Round 2：统一 .telemetry / Steam 无键 opt-out /
+//   HTTP 2xx 后落盘 + 有界退避重试 / 渠道单调晋升 / NTP 回拨 + 休眠二次抖动 /
+//   插件后台组装与 WinHTTP 异步零死锁）。
 // ==========================================================
 
 #include "TelemetryClient.h"
+#include "../steam/Y2KSteam.h"
 
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
@@ -47,9 +37,16 @@ namespace {
 
 constexpr const char* kClientIdKey           = "telemetry.clientId";
 constexpr const char* kLastPingUtcDayKey     = "telemetry.lastPingUtcDay";
+constexpr const char* kLastPingChannelKey    = "telemetry.lastPingChannel";
 constexpr const char* kLastPluginPingDayKey  = "telemetry.lastPluginPingUtcDay";
 constexpr juce::int64 kMillisPerDay          = 86400000LL;
 constexpr int         kMaxPluginAttemptsDay  = 3;
+
+// 串行化 .telemetry 文件的后台持久化写入，避免 Standalone 与 Plugin 并发写同一 XML
+std::mutex& getTelemetryFileIoMutex() {
+  static std::mutex mtx;
+  return mtx;
+}
 
 // 校验 32 位连续 hex 或 36 位带连字符 UUID（与服务端 telemetry-contract.mjs UUID 正则一致）
 bool isValidUuidString(const juce::String& s) noexcept {
@@ -130,6 +127,14 @@ bool tryReservePluginAttemptForDay(const juce::String& utcDay) {
     return false;
   ++tracker.attempts;
   return true;
+}
+
+juce::File getUiPrefsFile() {
+  auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+#if JUCE_MAC
+  dir = dir.getChildFile("Application Support");
+#endif
+  return dir.getChildFile("Y2Kmeter.uiPrefs.xml");
 }
 
 #if JUCE_WINDOWS
@@ -298,10 +303,12 @@ bool executeWinHttpAsyncPost(const juce::String& urlStr,
                                bodyPtr,
                                bodyLen,
                                bodyLen,
-                               reinterpret_cast<DWORD_PTR>(&ctx))) {
+                               reinterpret_cast<DWORD_PTR>(&ctx))
+            || GetLastError() == ERROR_IO_PENDING) {
           if (waitStep(kTimeoutMs + 500)) {
             ResetEvent(ctx.hStepEvent);
-            if (WinHttpReceiveResponse(hRequest, nullptr)) {
+            if (WinHttpReceiveResponse(hRequest, nullptr)
+                || GetLastError() == ERROR_IO_PENDING) {
               if (waitStep(kTimeoutMs + 500)) {
                 DWORD statusCode = 0;
                 DWORD statusSize = sizeof(statusCode);
@@ -346,10 +353,14 @@ bool executeWinHttpAsyncPost(const juce::String& urlStr,
 void DailyActivityScheduler::initialize(const juce::String& clientId,
                                         const juce::String& persistedLastPingUtcDay,
                                         juce::int64 nowEpochMs,
-                                        uint64_t sessionRandomSalt) {
-  clientId_          = clientId;
-  lastPingUtcDay_    = persistedLastPingUtcDay.trim();
-  sessionRandomSalt_ = sessionRandomSalt;
+                                        uint64_t sessionRandomSalt,
+                                        const juce::String& persistedLastPingChannel) {
+  clientId_             = clientId;
+  lastPingUtcDay_       = persistedLastPingUtcDay.trim();
+  lastPingChannel_      = TelemetryClient::SanitizeChannel(persistedLastPingChannel);
+  sessionRandomSalt_    = sessionRandomSalt;
+  lastTickEpochMs_      = nowEpochMs;
+  resumeEarliestSendMs_ = 0;
   currentUtcDay_.clear();
   accumulatedAudioSec_ = 0.0;
   hadRealActivityToday_.store(false, std::memory_order_release);
@@ -398,25 +409,70 @@ void DailyActivityScheduler::observeAudioRms(float rmsDb,
 
 bool DailyActivityScheduler::evaluateTick(juce::int64 nowEpochMs,
                                           bool windowVisible,
-                                          bool sustainedAudioActivity) {
+                                          bool sustainedAudioActivity,
+                                          const juce::String& currentChannel) {
+  // 1) 休眠唤醒大跳变检测：相邻 tick 间隔 >10 分钟时追加 [0, 300]s 二次散列抖动，
+  //    避免跨夜休眠的数千台设备在次日唤醒首个 tick 齐射打满 3Mbps 官网带宽。
+  if (lastTickEpochMs_ > 0
+      && nowEpochMs > lastTickEpochMs_
+      && (nowEpochMs - lastTickEpochMs_) > kSleepResumeGapThresholdMs) {
+    const auto wakeDay = TelemetryClient::FormatUtcDay(nowEpochMs);
+    const int resumeJitterSec = TelemetryClient::computeDailyJitterSeconds(
+        clientId_,
+        wakeDay + ":resume:" + juce::String(nowEpochMs / 60000LL),
+        sessionRandomSalt_,
+        kMaxResumeJitterSeconds);
+    const juce::int64 candidateEarliest =
+        nowEpochMs + static_cast<juce::int64>(resumeJitterSec) * 1000LL;
+    if (candidateEarliest > resumeEarliestSendMs_)
+      resumeEarliestSendMs_ = candidateEarliest;
+  }
+  lastTickEpochMs_ = nowEpochMs;
+
+  // 2) UTC 日期切换与活跃标记
   syncUtcDay(nowEpochMs);
 
   if (windowVisible || sustainedAudioActivity)
     hadRealActivityToday_.store(true, std::memory_order_release);
 
-  if (lastPingUtcDay_ == currentUtcDay_)
+  // 3) NTP 时钟回拨守卫：若系统时钟被回拨到 lastPingUtcDay_ 之前，绝不重复补报
+  if (lastPingUtcDay_.isNotEmpty() && currentUtcDay_ < lastPingUtcDay_)
     return false;
+
+  // 4) 同日去重 + 单调渠道升级（允许 steam_resident -> steam_active 补报 1 次）
+  if (lastPingUtcDay_ == currentUtcDay_) {
+    if (!TelemetryClient::CanUpgradeChannel(lastPingChannel_, currentChannel))
+      return false;
+  }
 
   if (!hadRealActivityToday_.load(std::memory_order_acquire))
     return false;
 
+  // 5) 午夜 [0, 3600]s 主抖动门禁 + 休眠唤醒 [0, 300]s 二次抖动门禁均须满足
   const juce::int64 elapsedSinceMidnightSec =
       (nowEpochMs - dayStartEpochMs_) / 1000LL;
-  return elapsedSinceMidnightSec >= static_cast<juce::int64>(todayJitterSeconds_);
+  if (elapsedSinceMidnightSec < static_cast<juce::int64>(todayJitterSeconds_))
+    return false;
+
+  if (nowEpochMs < resumeEarliestSendMs_)
+    return false;
+
+  return true;
 }
 
-void DailyActivityScheduler::markPingSentForDay(const juce::String& utcDay) {
-  lastPingUtcDay_ = utcDay.trim();
+void DailyActivityScheduler::markPingSentForDay(const juce::String& utcDay,
+                                                const juce::String& channel) {
+  const auto trimmedDay = utcDay.trim();
+  if (trimmedDay.isEmpty())
+    return;
+  if (lastPingUtcDay_.isEmpty() || trimmedDay >= lastPingUtcDay_) {
+    if (trimmedDay != lastPingUtcDay_)
+      lastPingChannel_.clear();
+    lastPingUtcDay_ = trimmedDay;
+    const auto cleanChannel = TelemetryClient::SanitizeChannel(channel);
+    if (cleanChannel.isNotEmpty())
+      lastPingChannel_ = cleanChannel;
+  }
 }
 
 // ==========================================================
@@ -428,7 +484,6 @@ struct PluginTelemetrySession::Impl {
   std::atomic<bool>                  cancelRequested{false};
   std::atomic<bool>                  succeeded{false};
   std::atomic<bool>                  finished{true};
-  std::shared_ptr<std::atomic<bool>> aliveFlag{std::make_shared<std::atomic<bool>>(true)};
   juce::String                       targetUtcDay;
 
 #if JUCE_WINDOWS
@@ -454,9 +509,6 @@ struct PluginTelemetrySession::Impl {
   }
 
   void cancelAndJoin() noexcept {
-    if (aliveFlag != nullptr)
-      aliveFlag->store(false, std::memory_order_release);
-
     cancelRequested.store(true, std::memory_order_release);
 
     std::thread toJoin;
@@ -478,10 +530,11 @@ struct PluginTelemetrySession::Impl {
     finished.store(true, std::memory_order_release);
   }
 
-  bool startRequest(const juce::String& urlStr,
-                    const juce::String& jsonBody,
-                    const juce::String& utcDay,
-                    bool persistOnAsyncSuccess) {
+  bool startRequestWithBodyBuilder(const juce::String& urlStr,
+                                   std::function<std::string()> bodyBuilder,
+                                   const juce::String& utcDay,
+                                   const juce::File& targetTelemetryFile,
+                                   bool persistOnSuccess) {
     cancelAndJoin();
 
     {
@@ -489,7 +542,6 @@ struct PluginTelemetrySession::Impl {
       cancelRequested.store(false, std::memory_order_release);
       succeeded.store(false, std::memory_order_release);
       finished.store(false, std::memory_order_release);
-      aliveFlag    = std::make_shared<std::atomic<bool>>(true);
       targetUtcDay = utcDay;
 #if JUCE_WINDOWS
       if (hCancelEvent != nullptr)
@@ -497,76 +549,80 @@ struct PluginTelemetrySession::Impl {
 #endif
     }
 
-    auto aliveCopy = aliveFlag;
-    const std::string utf8Body = jsonBody.toStdString();
-
     std::lock_guard<std::mutex> lock(mutex);
-    worker = std::thread([this, urlStr, utf8Body, utcDay, persistOnAsyncSuccess, aliveCopy]() {
+    worker = std::thread([this,
+                          urlStr,
+                          bodyBuilder = std::move(bodyBuilder),
+                          utcDay,
+                          targetTelemetryFile,
+                          persistOnSuccess]() {
       bool ok = false;
 
-      // 优先检查测试注入传输钩子（仅用于单测，生产始终为 nullptr）
-      TelemetryClient::TransportHook hook;
-      {
-        auto& tc = TelemetryClient::GetInstance();
-        std::lock_guard<std::mutex> hlock(tc.testHookMutex_);
-        hook = tc.testTransportHook_;
-      }
+      if (!cancelRequested.load(std::memory_order_acquire)) {
+        // 全部 SystemStats 查询与 JSON 序列化均在后台线程执行，零阻塞 DAW UI 线程
+        const std::string utf8Body = bodyBuilder ? bodyBuilder() : std::string{};
 
-      if (hook) {
-        if (!cancelRequested.load(std::memory_order_acquire))
-          ok = hook(urlStr, juce::String::fromUTF8(utf8Body.data(), static_cast<int>(utf8Body.size())));
-      } else {
-#if JUCE_WINDOWS
-        ok = executeWinHttpAsyncPost(urlStr, utf8Body, hCancelEvent, cancelRequested);
-#else
-        if (!cancelRequested.load(std::memory_order_acquire)) {
-          const auto postUrl = juce::URL(urlStr).withPOSTData(
-              juce::String::fromUTF8(utf8Body.data(), static_cast<int>(utf8Body.size())));
-          auto stream = std::make_unique<juce::WebInputStream>(postUrl, true);
-          stream->withConnectionTimeout(3000)
-                .withExtraHeaders(
-                    "Content-Type: application/json\r\n"
-                    "Accept: application/json\r\n")
-                .withCustomRequestCommand("POST");
-
-          {
-            std::lock_guard<std::mutex> slock(mutex);
-            if (!cancelRequested.load(std::memory_order_acquire))
-              activeStream = stream.get();
-          }
-
-          struct ClearGuard {
-            Impl* self;
-            juce::WebInputStream* raw;
-            ~ClearGuard() {
-              std::lock_guard<std::mutex> slock(self->mutex);
-              if (self->activeStream == raw)
-                self->activeStream = nullptr;
-            }
-          } clearGuard{this, stream.get()};
-
-          if (!cancelRequested.load(std::memory_order_acquire)
-              && stream->connect(nullptr)
-              && !stream->isError()
-              && !cancelRequested.load(std::memory_order_acquire)) {
-            const int statusCode = stream->getStatusCode();
-            stream->readEntireStreamAsString();
-            ok = (statusCode >= 200 && statusCode < 300);
-          }
+        TelemetryClient::TransportHook hook;
+        {
+          auto& tc = TelemetryClient::GetInstance();
+          std::lock_guard<std::mutex> hlock(tc.testHookMutex_);
+          hook = tc.testTransportHook_;
         }
+
+        if (hook) {
+          if (!cancelRequested.load(std::memory_order_acquire)) {
+            ok = hook(urlStr,
+                      juce::String::fromUTF8(utf8Body.data(),
+                                             static_cast<int>(utf8Body.size())));
+          }
+        } else {
+#if JUCE_WINDOWS
+          ok = executeWinHttpAsyncPost(urlStr, utf8Body, hCancelEvent, cancelRequested);
+#else
+          if (!cancelRequested.load(std::memory_order_acquire)) {
+            const auto postUrl = juce::URL(urlStr).withPOSTData(
+                juce::String::fromUTF8(utf8Body.data(), static_cast<int>(utf8Body.size())));
+            auto stream = std::make_unique<juce::WebInputStream>(postUrl, true);
+            stream->withConnectionTimeout(3000)
+                  .withExtraHeaders(
+                      "Content-Type: application/json\r\n"
+                      "Accept: application/json\r\n")
+                  .withCustomRequestCommand("POST");
+
+            {
+              std::lock_guard<std::mutex> slock(mutex);
+              if (!cancelRequested.load(std::memory_order_acquire))
+                activeStream = stream.get();
+            }
+
+            struct ClearGuard {
+              Impl* self;
+              juce::WebInputStream* raw;
+              ~ClearGuard() {
+                std::lock_guard<std::mutex> slock(self->mutex);
+                if (self->activeStream == raw)
+                  self->activeStream = nullptr;
+              }
+            } clearGuard{this, stream.get()};
+
+            if (!cancelRequested.load(std::memory_order_acquire)
+                && stream->connect(nullptr)
+                && !stream->isError()
+                && !cancelRequested.load(std::memory_order_acquire)) {
+              const int statusCode = stream->getStatusCode();
+              stream->readEntireStreamAsString();
+              ok = (statusCode >= 200 && statusCode < 300);
+            }
+          }
 #endif
+        }
       }
 
       if (ok && !cancelRequested.load(std::memory_order_acquire)) {
-        succeeded.store(true, std::memory_order_release);
-        if (persistOnAsyncSuccess && utcDay.isNotEmpty()
-            && juce::MessageManager::getInstanceWithoutCreating() != nullptr) {
-          juce::MessageManager::callAsync([aliveCopy, utcDay]() {
-            if (aliveCopy == nullptr || !aliveCopy->load(std::memory_order_acquire))
-              return;
-            TelemetryClient::PersistPluginPingUtcDay(utcDay);
-          });
+        if (persistOnSuccess && utcDay.isNotEmpty()) {
+          TelemetryClient::PersistPluginPingUtcDay(utcDay, targetTelemetryFile);
         }
+        succeeded.store(true, std::memory_order_release);
       }
       finished.store(true, std::memory_order_release);
     });
@@ -589,7 +645,9 @@ bool PluginTelemetrySession::startIfDue(juce::PropertiesFile* telemetrySettings,
     return false;
 
   const auto todayUtc = TelemetryClient::FormatUtcDay(tc.GetCurrentEpochMs());
-  if (TelemetryClient::GetLastPingUtcDay(telemetrySettings, /*isPlugin=*/true) == todayUtc)
+  const auto lastDay  = TelemetryClient::GetLastPingUtcDay(telemetrySettings, /*isPlugin=*/true);
+  // 同日去重 + NTP 时钟回拨守卫
+  if (lastDay.isNotEmpty() && todayUtc <= lastDay)
     return false;
 
   if (!tryReservePluginAttemptForDay(todayUtc))
@@ -598,21 +656,36 @@ bool PluginTelemetrySession::startIfDue(juce::PropertiesFile* telemetrySettings,
   const auto effectiveChannel = channel.isNotEmpty()
                                     ? TelemetryClient::SanitizeChannel(channel)
                                     : juce::String(channels::kWebPlugin);
-  const auto snap    = TelemetryClient::CaptureUiSnapshot(telemetrySettings,
-                                                          /*isPlugin=*/true,
-                                                          effectiveChannel);
-  const auto payload = TelemetryClient::BuildSystemInfoPayload(snap);
-  const auto body    = juce::JSON::toString(payload, false);
-  const auto url     = endpointUrlOverride.isNotEmpty()
-                           ? endpointUrlOverride
-                           : juce::String(TelemetryClient::kEndpointUrl);
+  // UI 线程仅拍轻量快照 + 按值记录目标 .telemetry 文件路径（零 SystemStats 调用、零原始指针跨线程）
+  const auto snap = TelemetryClient::CaptureUiSnapshot(telemetrySettings,
+                                                       /*isPlugin=*/true,
+                                                       effectiveChannel);
+  const juce::File targetFile =
+      (telemetrySettings != nullptr) ? telemetrySettings->getFile() : juce::File{};
+  const auto url = endpointUrlOverride.isNotEmpty()
+                       ? endpointUrlOverride
+                       : juce::String(TelemetryClient::kEndpointUrl);
 
-  return impl_->startRequest(url, body, todayUtc, /*persistOnAsyncSuccess=*/true);
+  return impl_->startRequestWithBodyBuilder(
+      url,
+      [snap]() {
+        const auto payload = TelemetryClient::BuildSystemInfoPayload(snap);
+        return juce::JSON::toString(payload, false).toStdString();
+      },
+      todayUtc,
+      targetFile,
+      /*persistOnSuccess=*/true);
 }
 
 bool PluginTelemetrySession::startDirectRequestForTesting(const juce::String& url,
                                                           const juce::String& jsonBody) {
-  return impl_->startRequest(url, jsonBody, {}, /*persistOnAsyncSuccess=*/false);
+  const std::string bodyCopy = jsonBody.toStdString();
+  return impl_->startRequestWithBodyBuilder(
+      url,
+      [bodyCopy]() { return bodyCopy; },
+      {},
+      juce::File{},
+      /*persistOnSuccess=*/false);
 }
 
 void PluginTelemetrySession::cancelAndJoin() noexcept {
@@ -683,9 +756,42 @@ void TelemetryClient::Shutdown() noexcept {
     workerThread_.join();
 }
 
+int TelemetryClient::ReadUiPrefsTelemetryOpt(const juce::File& prefsFile) {
+  if (!prefsFile.existsAsFile())
+    return -1;
+  if (auto xml = juce::parseXML(prefsFile)) {
+    if (xml->hasTagName("Y2KUiPrefs")) {
+      if (xml->hasAttribute("telemetryEnabled"))
+        return xml->getBoolAttribute("telemetryEnabled", true) ? 1 : 0;
+      if (xml->hasAttribute("TelemetryEnabled"))
+        return xml->getBoolAttribute("TelemetryEnabled", true) ? 1 : 0;
+    }
+  }
+  return -1;
+}
+
+bool TelemetryClient::ResolveWindowsTelemetryEnabled(bool hasRegistryKey,
+                                                     bool registryValue,
+                                                     bool steamBackendLinked,
+                                                     int uiPrefsOptInState) noexcept {
+  // 1) Inno Setup 写入的注册表键存在时，严格尊重安装向导勾选值（0/1）
+  if (hasRegistryKey)
+    return registryValue;
+
+  // 2) 纯 Steam Windows 新用户不走 Inno 安装包：无注册表键且未在 uiPrefs.xml 显式关闭时默认启用
+  //    （与 macOS opt-out 策略一致；UpdateChecker 仍严格以 backendLinked() 屏蔽外部更新弹窗）
+  if (steamBackendLinked)
+    return uiPrefsOptInState != 0;
+
+  // 3) 非 Steam Windows 便携/未安装版本：保持默认关闭
+  return false;
+}
+
 void TelemetryClient::LoadFromRegistry() {
 #if JUCE_WINDOWS
-  HKEY hKey = nullptr;
+  bool hasRegKey = false;
+  bool regValue  = false;
+  HKEY hKey      = nullptr;
   if (RegOpenKeyExA(HKEY_CURRENT_USER,
         "Software\\iisaacbeats\\Y2Kmeter", 0, KEY_READ, &hKey)
       == ERROR_SUCCESS) {
@@ -693,33 +799,19 @@ void TelemetryClient::LoadFromRegistry() {
     DWORD size  = sizeof(value);
     if (RegQueryValueExA(hKey, "TelemetryEnabled", nullptr, nullptr,
           reinterpret_cast<LPBYTE>(&value), &size) == ERROR_SUCCESS) {
-      SetEnabled(value != 0);
-    } else {
-      SetEnabled(false);
+      hasRegKey = true;
+      regValue  = (value != 0);
     }
     RegCloseKey(hKey);
-  } else {
-    SetEnabled(false);
   }
+  const int uiPrefsOpt = ReadUiPrefsTelemetryOpt(getUiPrefsFile());
+  SetEnabled(ResolveWindowsTelemetryEnabled(
+      hasRegKey, regValue, y2k::steam::backendLinked(), uiPrefsOpt));
 #else
   // macOS / 非 Windows 平台：从 Y2Kmeter.uiPrefs.xml 读取偏好（未显式关闭时默认 true，
-  // 与 Windows 安装包默认写入 TelemetryEnabled=1 的 opt-out 行为一致，确保 macOS 更新检查与遥测正常工作）。
-  auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
- #if JUCE_MAC
-  dir = dir.getChildFile("Application Support");
- #endif
-  const auto prefsFile = dir.getChildFile("Y2Kmeter.uiPrefs.xml");
-  bool enabledPref = true;
-  if (prefsFile.existsAsFile()) {
-    if (auto xml = juce::parseXML(prefsFile)) {
-      if (xml->hasTagName("Y2KUiPrefs")) {
-        if (xml->hasAttribute("telemetryEnabled"))
-          enabledPref = xml->getBoolAttribute("telemetryEnabled", true);
-        else if (xml->hasAttribute("TelemetryEnabled"))
-          enabledPref = xml->getBoolAttribute("TelemetryEnabled", true);
-      }
-    }
-  }
+  // 与 Windows 安装包/Steam opt-out 策略一致，确保 macOS 更新检查与遥测正常工作）。
+  const int uiPrefsOpt = ReadUiPrefsTelemetryOpt(getUiPrefsFile());
+  const bool enabledPref = (uiPrefsOpt != 0);
   SetEnabled(enabledPref);
 #endif
 }
@@ -744,7 +836,13 @@ void TelemetryClient::SetTransportHookForTesting(TransportHook hook) {
 
 void TelemetryClient::ResetInMemoryDedupForTesting() noexcept {
   std::lock_guard<std::mutex> lock(dedupMutex_);
-  inMemoryLastStandaloneDay_.clear();
+  succeededDay_.clear();
+  succeededChannel_.clear();
+  inFlight_            = false;
+  attemptDay_.clear();
+  attemptChannel_.clear();
+  failedAttemptsToday_ = 0;
+  lastAttemptEpochMs_  = 0;
 }
 
 juce::int64 TelemetryClient::GetCurrentEpochMs() const {
@@ -792,7 +890,7 @@ juce::String TelemetryClient::FormatUtcDay(juce::int64 epochMs) {
 }
 
 // --------------------------------------------------
-// 万级 DAU UTC 00:00 防雪崩抖动：clientId + utcDay 确定性哈希 + 会话盐 → [0, 3600] 秒
+// 万级 DAU 防雪崩抖动：clientId + utcDay 确定性哈希 + 会话盐 → [0, maxJitterSeconds] 秒
 // --------------------------------------------------
 int TelemetryClient::computeDailyJitterSeconds(const juce::String& clientId,
                                                const juce::String& utcDay,
@@ -801,7 +899,6 @@ int TelemetryClient::computeDailyJitterSeconds(const juce::String& clientId,
   if (maxJitterSeconds <= 0)
     return 0;
 
-  // FNV-1a 64-bit over (clientId + "|" + utcDay)
   uint64_t h = 14695981039346656037ULL;
   auto feedString = [&h](const juce::String& s) noexcept {
     const auto* p = s.toRawUTF8();
@@ -826,7 +923,7 @@ int TelemetryClient::computeDailyJitterSeconds(const juce::String& clientId,
 }
 
 // --------------------------------------------------
-// channel 严格白名单清洗（与服务端 telemetry-contract.mjs 完全对齐）
+// channel 严格白名单与单调晋升规则（与服务端 telemetry-contract.mjs 完全对齐）
 // --------------------------------------------------
 juce::String TelemetryClient::SanitizeChannel(const juce::String& channel) {
   const auto trimmed = channel.trim();
@@ -840,6 +937,77 @@ juce::String TelemetryClient::SanitizeChannel(const juce::String& channel) {
     return trimmed;
   }
   return channels::kUnknown;
+}
+
+bool TelemetryClient::CanUpgradeChannel(const juce::String& previousChannel,
+                                        const juce::String& nextChannel) noexcept {
+  const auto prev = SanitizeChannel(previousChannel);
+  const auto next = SanitizeChannel(nextChannel);
+  if (prev == next)
+    return false;
+  if (prev.isEmpty() && next.isNotEmpty())
+    return true;
+  if (prev == channels::kUnknown && next.isNotEmpty() && next != channels::kUnknown)
+    return true;
+  if (prev == channels::kSteamResident && next == channels::kSteamActive)
+    return true;
+  return false;
+}
+
+// --------------------------------------------------
+// 统一非云端 Y2Kmeter.telemetry 存储与旧 .settings 一次性无损迁移
+// --------------------------------------------------
+juce::PropertiesFile::Options TelemetryClient::MakeTelemetryFileOptions() {
+  juce::PropertiesFile::Options opts;
+  opts.applicationName     = "Y2Kmeter";
+  opts.filenameSuffix      = ".telemetry";
+  opts.folderName          = "";
+  opts.osxLibrarySubFolder = "Application Support";
+  opts.storageFormat       = juce::PropertiesFile::storeAsXML;
+  return opts;
+}
+
+juce::PropertiesFile::Options TelemetryClient::MakePluginTelemetryFileOptions() {
+  return MakeTelemetryFileOptions();
+}
+
+std::unique_ptr<juce::PropertiesFile> TelemetryClient::OpenTelemetryPropertiesFile() {
+  std::lock_guard<std::mutex> ioLock(getTelemetryFileIoMutex());
+  return std::make_unique<juce::PropertiesFile>(MakeTelemetryFileOptions());
+}
+
+bool TelemetryClient::MigrateLegacyTelemetryFromSettings(
+    juce::PropertiesFile* telemetryProps,
+    juce::PropertiesFile* legacySettings) {
+  if (telemetryProps == nullptr || legacySettings == nullptr)
+    return false;
+
+  bool migrated = false;
+
+  // 1) 仅当 .telemetry 尚无合法 clientId 且旧 .settings 存在合法 UUID 时执行一次性无损迁移
+  const auto existingTelemetryId = telemetryProps->getValue(kClientIdKey).trim();
+  if (!isValidUuidString(existingTelemetryId)) {
+    const auto legacyId = legacySettings->getValue(kClientIdKey).trim();
+    if (isValidUuidString(legacyId)) {
+      telemetryProps->setValue(kClientIdKey, legacyId);
+      migrated = true;
+    }
+  }
+
+  // 2) 若 .telemetry 尚无 lastPingUtcDay，顺带继承旧 .settings 中的当日去重记录
+  if (telemetryProps->getValue(kLastPingUtcDayKey).trim().isEmpty()) {
+    const auto legacyDay = legacySettings->getValue(kLastPingUtcDayKey).trim();
+    if (legacyDay.isNotEmpty()) {
+      telemetryProps->setValue(kLastPingUtcDayKey, legacyDay);
+      migrated = true;
+    }
+  }
+
+  if (migrated)
+    telemetryProps->saveIfNeeded();
+
+  // 绝不向 legacySettings 写入任何 telemetry.* 键；历史遗留键将在 sanitizeLegacySettings() 中自然清理
+  return migrated;
 }
 
 // --------------------------------------------------
@@ -868,6 +1036,12 @@ juce::String TelemetryClient::GetLastPingUtcDay(juce::PropertiesFile* settings,
   return settings->getValue(key).trim();
 }
 
+juce::String TelemetryClient::GetLastPingChannel(juce::PropertiesFile* settings) {
+  if (settings == nullptr)
+    return {};
+  return SanitizeChannel(settings->getValue(kLastPingChannelKey));
+}
+
 void TelemetryClient::PersistLastPingUtcDay(juce::PropertiesFile* settings,
                                             bool isPlugin,
                                             const juce::String& utcDay) {
@@ -880,21 +1054,44 @@ void TelemetryClient::PersistLastPingUtcDay(juce::PropertiesFile* settings,
   settings->saveIfNeeded();
 }
 
-juce::PropertiesFile::Options TelemetryClient::MakePluginTelemetryFileOptions() {
-  juce::PropertiesFile::Options opts;
-  opts.applicationName     = "Y2Kmeter";
-  opts.filenameSuffix      = ".telemetry";
-  opts.folderName          = "";
-  opts.osxLibrarySubFolder = "Application Support";
-  opts.storageFormat       = juce::PropertiesFile::storeAsXML;
-  return opts;
-}
-
-void TelemetryClient::PersistPluginPingUtcDay(const juce::String& utcDay) {
+void TelemetryClient::PersistStandalonePingSuccess(const juce::File& targetFile,
+                                                   const juce::String& utcDay,
+                                                   const juce::String& channel) {
   if (utcDay.isEmpty())
     return;
-  juce::PropertiesFile props(MakePluginTelemetryFileOptions());
-  PersistLastPingUtcDay(&props, /*isPlugin=*/true, utcDay);
+  std::lock_guard<std::mutex> ioLock(getTelemetryFileIoMutex());
+  const auto opts = MakeTelemetryFileOptions();
+  auto props = (targetFile != juce::File{})
+                   ? std::make_unique<juce::PropertiesFile>(targetFile, opts)
+                   : std::make_unique<juce::PropertiesFile>(opts);
+  bool changed = false;
+  const auto prevDay = props->getValue(kLastPingUtcDayKey).trim();
+  if (prevDay.isEmpty() || utcDay >= prevDay) {
+    if (prevDay != utcDay) {
+      props->setValue(kLastPingUtcDayKey, utcDay);
+      changed = true;
+    }
+    const auto cleanChannel = SanitizeChannel(channel);
+    const auto prevChannel  = SanitizeChannel(props->getValue(kLastPingChannelKey));
+    if (prevDay != utcDay || CanUpgradeChannel(prevChannel, cleanChannel)) {
+      props->setValue(kLastPingChannelKey, cleanChannel);
+      changed = true;
+    }
+  }
+  if (changed)
+    props->saveIfNeeded();
+}
+
+void TelemetryClient::PersistPluginPingUtcDay(const juce::String& utcDay,
+                                              const juce::File& targetFile) {
+  if (utcDay.isEmpty())
+    return;
+  std::lock_guard<std::mutex> ioLock(getTelemetryFileIoMutex());
+  const auto opts = MakeTelemetryFileOptions();
+  auto props = (targetFile != juce::File{})
+                   ? std::make_unique<juce::PropertiesFile>(targetFile, opts)
+                   : std::make_unique<juce::PropertiesFile>(opts);
+  PersistLastPingUtcDay(props.get(), /*isPlugin=*/true, utcDay);
 }
 
 // --------------------------------------------------
@@ -927,16 +1124,13 @@ juce::var TelemetryClient::BuildSystemInfoPayload(const UiSnapshot& snap) {
 
   juce::DynamicObject::Ptr obj = new juce::DynamicObject();
 
-  // 匿名 client_id
   const auto validClientId =
       isValidUuidString(snap.clientId) ? snap.clientId : juce::Uuid().toString();
   obj->setProperty("client_id", validClientId);
 
-  // 软件版本
   obj->setProperty("version",
                    sanitizeProtocolText(juce::String(JucePlugin_VersionString), 64, "0.0.0"));
 
-  // 构建类型
 #if defined(CMAKE_BUILD_TYPE)
   obj->setProperty("build_type",
                    sanitizeProtocolText(juce::String(CMAKE_BUILD_TYPE).toLowerCase(), 64, "release"));
@@ -948,7 +1142,6 @@ juce::var TelemetryClient::BuildSystemInfoPayload(const UiSnapshot& snap) {
  #endif
 #endif
 
-  // 平台
 #if JUCE_WINDOWS
   obj->setProperty("platform", "win-x64");
 #elif JUCE_MAC
@@ -959,11 +1152,9 @@ juce::var TelemetryClient::BuildSystemInfoPayload(const UiSnapshot& snap) {
   obj->setProperty("platform", "unknown");
 #endif
 
-  // 操作系统
   obj->setProperty("os",
                    sanitizeProtocolText(SystemStats::getOperatingSystemName(), 128, "Unknown OS"));
 
-  // CPU 信息
   {
     const auto vendor = SystemStats::getCpuVendor();
     const auto model  = SystemStats::getCpuModel();
@@ -977,38 +1168,28 @@ juce::var TelemetryClient::BuildSystemInfoPayload(const UiSnapshot& snap) {
     obj->setProperty("cpu_desc", sanitizeProtocolText(cpuDesc, 256));
   }
   obj->setProperty("cpu_cores", SystemStats::getNumCpus());
-
-  // 物理内存 (MB)
   obj->setProperty("ram_mb",
                    static_cast<int>(SystemStats::getMemorySizeInMegabytes()));
 
-  // 运行模式与宿主名称
   obj->setProperty("plugin_mode", snap.isPlugin ? "plugin" : "standalone");
   obj->setProperty("host_name", sanitizeProtocolText(snap.hostName, 128));
 
-  // 可选渠道标记（P01 契约白名单；非空时显式写入，为空时省略以保持旧版兼容）
   const auto cleanChannel = SanitizeChannel(snap.channel);
   if (cleanChannel.isNotEmpty())
     obj->setProperty("channel", cleanChannel);
 
-  // 显示器数量与主屏分辨率
   obj->setProperty("display_count", snap.displayCount);
   if (snap.primaryDisplayW > 0 && snap.primaryDisplayH > 0) {
     obj->setProperty("primary_display_w", snap.primaryDisplayW);
     obj->setProperty("primary_display_h", snap.primaryDisplayH);
   }
 
-  // 安装来源标记
   obj->setProperty("source_tag",
                    sanitizeProtocolText(juce::String(JucePlugin_Manufacturer), 256));
-
-  // 语言/地区
   obj->setProperty("system_locale",
                    sanitizeProtocolText(
                        SystemStats::getUserLanguage() + "_" + SystemStats::getUserRegion(),
                        64));
-
-  // 时区偏移（分钟）
   obj->setProperty("timezone_offset_min",
                    juce::Time::getCurrentTime().getUTCOffsetSeconds() / 60);
 
@@ -1078,14 +1259,14 @@ bool TelemetryClient::SendSerializedPost(const std::shared_ptr<WorkerState>& sta
   return false;
 }
 
-void TelemetryClient::EnqueueTask(
+bool TelemetryClient::EnqueueTask(
     std::function<void(const std::shared_ptr<WorkerState>&)> fn) {
   if (state_ == nullptr)
-    return;
+    return false;
 
   std::lock_guard<std::mutex> lock(state_->mutex);
   if (state_->stop.load(std::memory_order_acquire))
-    return;
+    return false;
 
   if (!state_->started) {
     state_->started = true;
@@ -1096,6 +1277,7 @@ void TelemetryClient::EnqueueTask(
   auto st = state_;
   state_->tasks.emplace_back([st, fn = std::move(fn)]() { fn(st); });
   state_->cv.notify_one();
+  return true;
 }
 
 void TelemetryClient::PostJsonAsync(const juce::URL& url,
@@ -1127,13 +1309,15 @@ void TelemetryClient::WorkerLoop(std::shared_ptr<WorkerState> state) {
 
 void TelemetryClient::SendStartupPing(juce::PropertiesFile* settings,
                                       bool isPlugin,
-                                      const juce::String& channel) {
-  SendDailyActivePing(settings, isPlugin, channel);
+                                      const juce::String& channel,
+                                      PingSuccessCallback onSuccess) {
+  SendDailyActivePing(settings, isPlugin, channel, std::move(onSuccess));
 }
 
 bool TelemetryClient::SendDailyActivePing(juce::PropertiesFile* settings,
                                           bool isPlugin,
-                                          const juce::String& channel) {
+                                          const juce::String& channel,
+                                          PingSuccessCallback onSuccess) {
   if (!IsEnabled())
     return false;
 
@@ -1142,40 +1326,134 @@ bool TelemetryClient::SendDailyActivePing(juce::PropertiesFile* settings,
   if (isPlugin)
     return false;
 
-  const auto todayUtc = FormatUtcDay(GetCurrentEpochMs());
+  const auto nowMs        = GetCurrentEpochMs();
+  const auto todayUtc     = FormatUtcDay(nowMs);
+  const auto cleanChannel = SanitizeChannel(channel);
 
-  // UTC 自然日去重（持久化 + 内存双层防抖，避免频繁重启或定时器竞态重复发送）
-  if (GetLastPingUtcDay(settings, /*isPlugin=*/false) == todayUtc)
+  const auto persistedDay     = GetLastPingUtcDay(settings, /*isPlugin=*/false);
+  const auto persistedChannel = GetLastPingChannel(settings);
+
+  // 1) 磁盘级 NTP 时钟回拨守卫 & 同日去重（允许 steam_resident -> steam_active 单调晋升）
+  if (persistedDay.isNotEmpty() && todayUtc < persistedDay)
+    return false;
+  if (persistedDay == todayUtc && !CanUpgradeChannel(persistedChannel, cleanChannel))
     return false;
 
+  // 2) 内存级在途互斥 + NTP 回拨守卫 + 有界退避重试（每日 <=3 次，间隔 >=5 min）
   {
     std::lock_guard<std::mutex> dlock(dedupMutex_);
-    if (inMemoryLastStandaloneDay_ == todayUtc)
+    if (inFlight_)
       return false;
-    inMemoryLastStandaloneDay_ = todayUtc;
+
+    if (succeededDay_.isNotEmpty() && todayUtc < succeededDay_)
+      return false;
+
+    if (succeededDay_ == todayUtc) {
+      if (!CanUpgradeChannel(succeededChannel_, cleanChannel))
+        return false;
+    }
+
+    if (attemptDay_ != todayUtc || attemptChannel_ != cleanChannel) {
+      attemptDay_          = todayUtc;
+      attemptChannel_      = cleanChannel;
+      failedAttemptsToday_ = 0;
+      lastAttemptEpochMs_  = 0;
+    }
+
+    if (failedAttemptsToday_ >= kMaxStandaloneAttemptsPerDay)
+      return false;
+
+    if (failedAttemptsToday_ > 0 && (nowMs - lastAttemptEpochMs_) < kRetryBackoffMs)
+      return false;
+
+    inFlight_           = true;
+    lastAttemptEpochMs_ = nowMs;
   }
 
-  const auto snap = CaptureUiSnapshot(settings, /*isPlugin=*/false, channel);
-  PersistLastPingUtcDay(settings, /*isPlugin=*/false, todayUtc);
+  // UI 线程仅拍轻量快照 + 按值记录目标 .telemetry 文件路径（零原始指针跨线程）
+  const auto snap = CaptureUiSnapshot(settings, /*isPlugin=*/false, cleanChannel);
+  const juce::File targetFile =
+      (settings != nullptr) ? settings->getFile() : juce::File{};
 
   TransportHook hook;
   {
     std::lock_guard<std::mutex> hlock(testHookMutex_);
     hook = testTransportHook_;
   }
+
+  // 测试钩子路径：同步执行并按真实返回值决定是否落盘或计入退避重试
   if (hook) {
     const auto payload = BuildSystemInfoPayload(snap);
     const auto body    = juce::JSON::toString(payload, false);
-    hook(juce::String(kEndpointUrl), body);
-    return true;
+    const bool ok      = hook(juce::String(kEndpointUrl), body);
+    {
+      std::lock_guard<std::mutex> dlock(dedupMutex_);
+      inFlight_ = false;
+      if (ok) {
+        succeededDay_        = todayUtc;
+        succeededChannel_    = cleanChannel;
+        failedAttemptsToday_ = 0;
+      } else {
+        ++failedAttemptsToday_;
+      }
+    }
+    if (ok) {
+      if (settings != nullptr) {
+        settings->setValue(kLastPingUtcDayKey, todayUtc);
+        settings->setValue(kLastPingChannelKey, cleanChannel);
+        settings->saveIfNeeded();
+      } else {
+        PersistStandalonePingSuccess(targetFile, todayUtc, cleanChannel);
+      }
+      if (onSuccess)
+        onSuccess(todayUtc, cleanChannel);
+    }
+    return ok;
   }
 
+  // 生产异步路径：仅在 HTTP 2xx 成功后落盘 lastPingUtcDay + lastPingChannel；失败自动退避等待重试
   const auto url = juce::URL(kEndpointUrl);
-  EnqueueTask([url, snap = std::move(snap)](const std::shared_ptr<WorkerState>& st) {
+  const bool enqueued = EnqueueTask([this,
+               url,
+               snap = std::move(snap),
+               todayUtc,
+               cleanChannel,
+               targetFile,
+               onSuccess = std::move(onSuccess)](const std::shared_ptr<WorkerState>& st) {
     const auto payload = BuildSystemInfoPayload(snap);
     const auto body    = juce::JSON::toString(payload, false);
-    SendSerializedPost(st, url, body);
+    const bool ok      = SendSerializedPost(st, url, body);
+
+    {
+      std::lock_guard<std::mutex> dlock(dedupMutex_);
+      inFlight_ = false;
+      if (ok) {
+        succeededDay_        = todayUtc;
+        succeededChannel_    = cleanChannel;
+        failedAttemptsToday_ = 0;
+      } else {
+        ++failedAttemptsToday_;
+      }
+    }
+
+    if (ok) {
+      PersistStandalonePingSuccess(targetFile, todayUtc, cleanChannel);
+      if (onSuccess) {
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) {
+          juce::MessageManager::callAsync([onSuccess, todayUtc, cleanChannel]() {
+            onSuccess(todayUtc, cleanChannel);
+          });
+        } else {
+          onSuccess(todayUtc, cleanChannel);
+        }
+      }
+    }
   });
+  if (!enqueued) {
+    std::lock_guard<std::mutex> dlock(dedupMutex_);
+    inFlight_ = false;
+    return false;
+  }
   return true;
 }
 
