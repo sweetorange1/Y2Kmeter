@@ -347,6 +347,9 @@ public:
     // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
     y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
+    // P03 Auto-Wake 静音隐身期间：停 FrameDispatcher 降 0% GPU/CPU，同时收起脱离态 NowPlaying 浮窗（不卸载 GL）
+    void setAutoWakeOverlayPaused (bool paused);
+    bool isAutoWakeOverlayPaused() const noexcept { return autoWakeOverlayPaused_; }
     double getLastUiInteractionTimeSec() const noexcept;
     void markUiInteractionNow() noexcept;
     bool isMouseInsideWindow() const noexcept { return mouseInsideEditor || isMouseOver (true); }
@@ -729,6 +732,7 @@ private:
     //   · preTrayMilkdropPresetIndex_ : 进托盘前记录嵌入态 Milkdrop 预设索引，防止 GL 卸载后丢失
     bool mainWindowHiddenInTray_     = false;
     bool trayFullStandbyActive_      = false;
+    bool autoWakeOverlayPaused_      = false;
     int  preTrayMilkdropPresetIndex_ = -1;
     void notifyFloatingWindowsChanged();
 
@@ -1198,6 +1202,7 @@ private:
     bool                                               closingWinampFromTray_ = false;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
+    std::vector<juce::Component::SafePointer<FloatingModuleWindow>> autoWakeHiddenNowPlayingWindows_;
     std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;
 
     // 将当前所有浮动窗口的真实屏幕 bounds 同步到 ModuleWorkspace 的持久化状态。

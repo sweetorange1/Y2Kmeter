@@ -537,6 +537,15 @@ bool isMacScreenLockedOrCaptured (void* nativeViewHandle)
     }
 }
 
+void orderWindowFrontNoActivate (void* nativeViewHandle)
+{
+    @autoreleasepool
+    {
+        if (NSWindow* win = resolveNSWindow (nativeViewHandle))
+            [win orderFrontRegardless];
+    }
+}
+
 } // namespace y2k::maclifecycle
 
 #endif // defined(__APPLE__)

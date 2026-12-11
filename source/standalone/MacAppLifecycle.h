@@ -38,6 +38,7 @@ bool isSteamClientRunning();
 void installPowerSleepObservers();
 void uninstallPowerSleepObservers();
 bool isMacScreenLockedOrCaptured (void* nativeViewHandle = nullptr);
+void orderWindowFrontNoActivate (void* nativeViewHandle);
 #else
 inline void installDockReopenHandler (std::function<void()>) {}
 inline void uninstallDockReopenHandler() {}
@@ -55,6 +56,7 @@ inline bool isSteamClientRunning() { return false; }
 inline void installPowerSleepObservers() {}
 inline void uninstallPowerSleepObservers() {}
 inline bool isMacScreenLockedOrCaptured (void* = nullptr) { return false; }
+inline void orderWindowFrontNoActivate (void*) {}
 #endif
 
 } // namespace y2k::maclifecycle

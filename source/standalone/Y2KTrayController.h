@@ -161,16 +161,19 @@ public:
             y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
-    // 根据穿底态 / 托盘隐藏态 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
+    // 根据穿底态 / 托盘隐藏态 / Auto-Wake 待机 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
     void updateStatusTooltip (bool clickThroughActive,
                               bool mainWindowHidden,
                               bool winampActive,
                               bool pinToDesktop = false,
-                              y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal)
+                              y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
+                              bool autoWakeStandby = false)
     {
         juce::String tip ("Y2Kmeter");
         if (clickThroughActive && ! mainWindowHidden)
             tip = y2k::tr ("Y2Kmeter (Click-Through - Ctrl+P to exit)");
+        else if (autoWakeStandby)
+            tip = y2k::tr ("Y2Kmeter (Auto-Wake Standby)");
         else if (mainWindowHidden && winampActive)
             tip = y2k::tr ("Y2Kmeter - Winamp running (Click to show main window)");
         else if (mainWindowHidden)

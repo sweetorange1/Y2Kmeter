@@ -127,6 +127,113 @@ juce::Image pixelateAlbumCoverSoftware (const juce::Image& src, int pixelGrid, i
     return tiny;
 }
 
+bool isSelfY2KMeterApp (const juce::String& rawAppId) noexcept
+{
+    const auto lower = rawAppId.toLowerCase();
+    return lower.contains ("y2kmeter") || lower.contains ("iisaacbeats");
+}
+
+bool isDedicatedMusicApp (const juce::String& rawAppId) noexcept
+{
+    const auto lower = rawAppId.toLowerCase();
+    return lower.contains ("spotify")
+        || lower.contains ("cloudmusic")
+        || lower.contains ("netease")
+        || lower.contains ("qqmusic")
+        || lower.contains ("kugou")
+        || lower.contains ("kuwo")
+        || lower.contains ("soda")
+        || lower.contains ("qishui")
+        || lower.contains ("applemusic")
+        || lower.contains ("com.apple.music")
+        || lower.contains ("itunes")
+        || lower.contains ("foobar")
+        || lower.contains ("musicbee")
+        || lower.contains ("aimp")
+        || lower.contains ("tidal")
+        || lower.contains ("deezer")
+        || lower.contains ("soundcloud")
+        || lower.contains ("vlc")
+        || lower.contains ("potplayer")
+        || lower.contains ("winamp");
+}
+
+int selectBestMediaSession (const std::vector<SessionCandidate>& candidates) noexcept
+{
+    int bestIndex = -1;
+    int bestScore = -1;
+
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const auto& c = candidates[i];
+        if (isSelfY2KMeterApp (c.sourceAppId))
+            continue;
+        if (! c.playing && ! c.paused)
+            continue;
+
+        int score = c.playing ? 1000 : 100;
+        if (isDedicatedMusicApp (c.sourceAppId))
+            score += 50;
+        if (c.hasTitle)
+            score += 20;
+        if (c.isCurrentSession)
+            score += 10;
+
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestIndex = static_cast<int> (i);
+        }
+    }
+
+    return bestIndex;
+}
+
+double computeAnchoredPositionFromFileTime (double reportedPosSec,
+                                            int64_t lastUpdatedFileTime100ns,
+                                            int64_t nowFileTime100ns,
+                                            bool playing,
+                                            double durationSec) noexcept
+{
+    double pos = juce::jmax (0.0, reportedPosSec);
+    if (playing && lastUpdatedFileTime100ns > 0 && nowFileTime100ns > lastUpdatedFileTime100ns)
+    {
+        const double elapsedSec = static_cast<double> (nowFileTime100ns - lastUpdatedFileTime100ns) / 10000000.0;
+        if (elapsedSec > 0.0 && elapsedSec <= 86400.0)
+            pos += elapsedSec;
+    }
+
+    if (durationSec > 0.0)
+        pos = juce::jlimit (0.0, durationSec, pos);
+
+    return pos;
+}
+
+bool snapshotContentEquals (const SystemMediaSnapshot& a,
+                            const SystemMediaSnapshot& b) noexcept
+{
+    if (a.active != b.active
+        || a.playing != b.playing
+        || a.title != b.title
+        || a.artist != b.artist
+        || a.album != b.album
+        || a.sourceAppId != b.sourceAppId
+        || a.sourceAppName != b.sourceAppName
+        || a.artworkHash != b.artworkHash)
+        return false;
+
+    if (std::abs (a.durationSec - b.durationSec) > 0.25)
+        return false;
+
+    if (! a.active)
+        return true;
+
+    const double refWall = juce::jmax (a.snapshotWallSec, b.snapshotWallSec);
+    const double posA = computeInterpolatedPositionSec (a, refWall);
+    const double posB = computeInterpolatedPositionSec (b, refWall);
+    return std::abs (posA - posB) <= 0.35;
+}
+
 double computeInterpolatedPositionSec (const SystemMediaSnapshot& snap, double nowWallSec) noexcept
 {
     if (! snap.active)
@@ -135,7 +242,7 @@ double computeInterpolatedPositionSec (const SystemMediaSnapshot& snap, double n
     double pos = juce::jmax (0.0, snap.positionSec);
     if (snap.playing && snap.snapshotWallSec > 0.0 && nowWallSec > snap.snapshotWallSec)
     {
-        const double dt = juce::jmin (30.0, nowWallSec - snap.snapshotWallSec);
+        const double dt = juce::jmin (86400.0, nowWallSec - snap.snapshotWallSec);
         pos += dt;
     }
 
@@ -290,6 +397,9 @@ void SystemMediaService::handleBackendSnapshot (SystemMediaSnapshot incoming)
     {
         incoming.artworkGen = artworkGen_;
     }
+
+    if (liveSnapshot_.serial != 0 && snapshotContentEquals (liveSnapshot_, incoming))
+        return;
 
     incoming.serial = ++serialCounter_;
     liveSnapshot_   = std::move (incoming);

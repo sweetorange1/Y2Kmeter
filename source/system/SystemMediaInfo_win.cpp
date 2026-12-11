@@ -266,16 +266,54 @@ namespace
     {
         std::mutex                   mutex;
         std::condition_variable      cv;
-        bool                         dirty = true;
+        bool                         sessionsDirty = true;
+        bool                         mediaDirty    = true;
+        bool                         playbackDirty = true;
+        bool                         timelineDirty = true;
         std::deque<TransportCommand> cmdQueue;
 
-        void signalDirty()
+        void markSessionsDirty()
         {
             {
                 std::lock_guard<std::mutex> lk (mutex);
-                dirty = true;
+                sessionsDirty = true;
+                playbackDirty = true;
+                timelineDirty = true;
             }
             cv.notify_one();
+        }
+
+        void markMediaDirty()
+        {
+            {
+                std::lock_guard<std::mutex> lk (mutex);
+                mediaDirty = true;
+            }
+            cv.notify_one();
+        }
+
+        void markPlaybackDirty()
+        {
+            {
+                std::lock_guard<std::mutex> lk (mutex);
+                playbackDirty = true;
+                timelineDirty = true;
+            }
+            cv.notify_one();
+        }
+
+        void markTimelineDirty()
+        {
+            {
+                std::lock_guard<std::mutex> lk (mutex);
+                timelineDirty = true;
+            }
+            cv.notify_one();
+        }
+
+        bool hasPendingWork() const noexcept
+        {
+            return sessionsDirty || mediaDirty || playbackDirty || timelineDirty || ! cmdQueue.empty();
         }
     };
 
@@ -305,7 +343,7 @@ namespace
             {
                 {
                     std::lock_guard<std::mutex> lk (wake_->mutex);
-                    wake_->dirty = true;
+                    wake_->sessionsDirty = true;
                 }
                 wake_->cv.notify_all();
             }
@@ -329,7 +367,8 @@ namespace
             {
                 std::lock_guard<std::mutex> lk (wake_->mutex);
                 wake_->cmdQueue.push_back (cmd);
-                wake_->dirty = true;
+                wake_->playbackDirty = true;
+                wake_->timelineDirty = true;
             }
             wake_->cv.notify_one();
             return true;
@@ -381,6 +420,7 @@ namespace
                 }
 
                 EventRegistrationToken mgrToken {};
+                EventRegistrationToken sessionsToken {};
                 if (manager != nullptr)
                 {
                     auto onCurChanged = Callback<WF::ITypedEventHandler<
@@ -389,11 +429,23 @@ namespace
                         [wake] (WMC::IGlobalSystemMediaTransportControlsSessionManager*,
                                 WMC::ICurrentSessionChangedEventArgs*) -> HRESULT
                         {
-                            wake->signalDirty();
+                            wake->markSessionsDirty();
                             return S_OK;
                         });
                     if (onCurChanged != nullptr)
                         manager->add_CurrentSessionChanged (onCurChanged.Get(), &mgrToken);
+
+                    auto onSessionsChanged = Callback<WF::ITypedEventHandler<
+                        WMC::GlobalSystemMediaTransportControlsSessionManager*,
+                        WMC::SessionsChangedEventArgs*>> (
+                        [wake] (WMC::IGlobalSystemMediaTransportControlsSessionManager*,
+                                WMC::ISessionsChangedEventArgs*) -> HRESULT
+                        {
+                            wake->markSessionsDirty();
+                            return S_OK;
+                        });
+                    if (onSessionsChanged != nullptr)
+                        manager->add_SessionsChanged (onSessionsChanged.Get(), &sessionsToken);
                 }
 
                 ComPtr<WMC::IGlobalSystemMediaTransportControlsSession> boundSession;
@@ -401,66 +453,183 @@ namespace
                 EventRegistrationToken playbackTok {};
                 EventRegistrationToken timelineTok {};
 
-                uint64_t cachedArtHash = 0;
-                juce::Image cachedArtImg;
+                // 会话级缓存：仅在 MediaPropertiesChanged 或会话切换时重新拉取曲目与封面（消灭 1Hz 4MB IPC 风暴）
+                juce::String cachedAppId;
+                juce::String cachedAppName;
+                juce::String cachedTitle;
+                juce::String cachedArtist;
+                juce::String cachedAlbum;
+                uint64_t     cachedArtHash = 0;
+                juce::Image  cachedArtImg;
+                bool         hasPublishedOnce = false;
+                SystemMediaSnapshot lastPublishedSnap;
+
+                auto chooseSession = [&] () -> ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>
+                {
+                    ComPtr<WMC::IGlobalSystemMediaTransportControlsSession> curSession;
+                    manager->GetCurrentSession (&curSession);
+
+                    ComPtr<WF::Collections::IVectorView<WMC::GlobalSystemMediaTransportControlsSession*>> vec;
+                    if (SUCCEEDED (manager->GetSessions (&vec)) && vec != nullptr)
+                    {
+                        unsigned int count = 0;
+                        if (SUCCEEDED (vec->get_Size (&count)) && count > 0)
+                        {
+                            std::vector<ComPtr<WMC::IGlobalSystemMediaTransportControlsSession>> liveSessions;
+                            std::vector<SessionCandidate> candidates;
+                            liveSessions.reserve (count);
+                            candidates.reserve (count);
+
+                            for (unsigned int i = 0; i < count; ++i)
+                            {
+                                ComPtr<WMC::IGlobalSystemMediaTransportControlsSession> s;
+                                if (FAILED (vec->GetAt (i, &s)) || s == nullptr)
+                                    continue;
+
+                                SessionCandidate cand;
+                                HSTRING hsId = nullptr;
+                                if (SUCCEEDED (s->get_SourceAppUserModelId (&hsId)) && hsId != nullptr)
+                                {
+                                    cand.sourceAppId = hstringToJuce (api, hsId);
+                                    api.deleteStr (hsId);
+                                }
+                                ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> pi;
+                                if (SUCCEEDED (s->GetPlaybackInfo (&pi)) && pi != nullptr)
+                                {
+                                    WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus st =
+                                        WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Closed;
+                                    if (SUCCEEDED (pi->get_PlaybackStatus (&st)))
+                                    {
+                                        cand.playing = (st == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing);
+                                        cand.paused  = (st == WMC::GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused);
+                                    }
+                                }
+                                cand.isCurrentSession = (curSession != nullptr && s.Get() == curSession.Get());
+                                cand.hasTitle = (boundSession != nullptr && s.Get() == boundSession.Get() && cachedTitle.isNotEmpty());
+
+                                liveSessions.push_back (s);
+                                candidates.push_back (std::move (cand));
+                            }
+
+                            const int bestIdx = selectBestMediaSession (candidates);
+                            if (bestIdx >= 0 && (size_t) bestIdx < liveSessions.size())
+                                return liveSessions[(size_t) bestIdx];
+                        }
+                    }
+
+                    if (curSession != nullptr)
+                    {
+                        HSTRING hsId = nullptr;
+                        juce::String appId;
+                        if (SUCCEEDED (curSession->get_SourceAppUserModelId (&hsId)) && hsId != nullptr)
+                        {
+                            appId = hstringToJuce (api, hsId);
+                            api.deleteStr (hsId);
+                        }
+                        if (! isSelfY2KMeterApp (appId))
+                            return curSession;
+                    }
+                    return nullptr;
+                };
 
                 while (! stopRequested_.load (std::memory_order_acquire))
                 {
+                    bool doSessions = false;
+                    bool doMedia    = false;
+                    bool doPlayback = false;
+                    bool doTimeline = false;
                     std::deque<TransportCommand> cmds;
                     {
                         std::unique_lock<std::mutex> lk (wake->mutex);
-                        wake->dirty = false;
+                        doSessions = wake->sessionsDirty;
+                        doMedia    = wake->mediaDirty;
+                        doPlayback = wake->playbackDirty;
+                        doTimeline = wake->timelineDirty;
+                        wake->sessionsDirty = false;
+                        wake->mediaDirty    = false;
+                        wake->playbackDirty = false;
+                        wake->timelineDirty = false;
                         cmds.swap (wake->cmdQueue);
+                    }
+
+                    // 10 秒慢速兜底唤醒：仅重检会话列表与播放/时间轴状态，绝不重拉 4MB 封面缩略图
+                    if (! doSessions && ! doMedia && ! doPlayback && ! doTimeline && cmds.empty())
+                    {
+                        doSessions = true;
+                        doPlayback = true;
+                        doTimeline = true;
                     }
 
                     if (manager != nullptr)
                     {
-                        ComPtr<WMC::IGlobalSystemMediaTransportControlsSession> curSession;
-                        manager->GetCurrentSession (&curSession);
-
-                        if (curSession.Get() != boundSession.Get())
+                        bool sessionChanged = false;
+                        if (doSessions || boundSession == nullptr)
                         {
-                            detachSessionEvents (boundSession, mediaTok, playbackTok, timelineTok);
-                            boundSession = curSession;
-
-                            if (boundSession != nullptr)
+                            auto chosen = chooseSession();
+                            if (chosen.Get() != boundSession.Get())
                             {
-                                auto onMedia = Callback<WF::ITypedEventHandler<
-                                    WMC::GlobalSystemMediaTransportControlsSession*,
-                                    WMC::MediaPropertiesChangedEventArgs*>> (
-                                    [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
-                                            WMC::IMediaPropertiesChangedEventArgs*) -> HRESULT
-                                    {
-                                        wake->signalDirty();
-                                        return S_OK;
-                                    });
-                                auto onPlay = Callback<WF::ITypedEventHandler<
-                                    WMC::GlobalSystemMediaTransportControlsSession*,
-                                    WMC::PlaybackInfoChangedEventArgs*>> (
-                                    [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
-                                            WMC::IPlaybackInfoChangedEventArgs*) -> HRESULT
-                                    {
-                                        wake->signalDirty();
-                                        return S_OK;
-                                    });
-                                auto onTime = Callback<WF::ITypedEventHandler<
-                                    WMC::GlobalSystemMediaTransportControlsSession*,
-                                    WMC::TimelinePropertiesChangedEventArgs*>> (
-                                    [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
-                                            WMC::ITimelinePropertiesChangedEventArgs*) -> HRESULT
-                                    {
-                                        wake->signalDirty();
-                                        return S_OK;
-                                    });
+                                detachSessionEvents (boundSession, mediaTok, playbackTok, timelineTok);
+                                boundSession   = chosen;
+                                sessionChanged = true;
+                                doMedia        = true;
+                                doPlayback     = true;
+                                doTimeline     = true;
 
-                                if (onMedia != nullptr) boundSession->add_MediaPropertiesChanged (onMedia.Get(), &mediaTok);
-                                if (onPlay  != nullptr) boundSession->add_PlaybackInfoChanged    (onPlay.Get(),  &playbackTok);
-                                if (onTime  != nullptr) boundSession->add_TimelinePropertiesChanged (onTime.Get(), &timelineTok);
+                                cachedAppId.clear();
+                                cachedAppName.clear();
+                                cachedTitle.clear();
+                                cachedArtist.clear();
+                                cachedAlbum.clear();
+                                cachedArtHash = 0;
+                                cachedArtImg  = {};
+
+                                if (boundSession != nullptr)
+                                {
+                                    HSTRING hsAppId = nullptr;
+                                    if (SUCCEEDED (boundSession->get_SourceAppUserModelId (&hsAppId)) && hsAppId != nullptr)
+                                    {
+                                        cachedAppId   = hstringToJuce (api, hsAppId);
+                                        cachedAppName = friendlyMediaAppName (cachedAppId);
+                                        api.deleteStr (hsAppId);
+                                    }
+
+                                    auto onMedia = Callback<WF::ITypedEventHandler<
+                                        WMC::GlobalSystemMediaTransportControlsSession*,
+                                        WMC::MediaPropertiesChangedEventArgs*>> (
+                                        [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
+                                                WMC::IMediaPropertiesChangedEventArgs*) -> HRESULT
+                                        {
+                                            wake->markMediaDirty();
+                                            return S_OK;
+                                        });
+                                    auto onPlay = Callback<WF::ITypedEventHandler<
+                                        WMC::GlobalSystemMediaTransportControlsSession*,
+                                        WMC::PlaybackInfoChangedEventArgs*>> (
+                                        [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
+                                                WMC::IPlaybackInfoChangedEventArgs*) -> HRESULT
+                                        {
+                                            wake->markPlaybackDirty();
+                                            return S_OK;
+                                        });
+                                    auto onTime = Callback<WF::ITypedEventHandler<
+                                        WMC::GlobalSystemMediaTransportControlsSession*,
+                                        WMC::TimelinePropertiesChangedEventArgs*>> (
+                                        [wake] (WMC::IGlobalSystemMediaTransportControlsSession*,
+                                                WMC::ITimelinePropertiesChangedEventArgs*) -> HRESULT
+                                        {
+                                            wake->markTimelineDirty();
+                                            return S_OK;
+                                        });
+
+                                    if (onMedia != nullptr) boundSession->add_MediaPropertiesChanged (onMedia.Get(), &mediaTok);
+                                    if (onPlay  != nullptr) boundSession->add_PlaybackInfoChanged    (onPlay.Get(),  &playbackTok);
+                                    if (onTime  != nullptr) boundSession->add_TimelinePropertiesChanged (onTime.Get(), &timelineTok);
+                                }
                             }
                         }
 
                         // 先执行外部媒体控制指令
-                        if (boundSession != nullptr)
+                        if (boundSession != nullptr && ! cmds.empty())
                         {
                             for (const auto cmd : cmds)
                             {
@@ -478,21 +647,18 @@ namespace
                                     awaitAsyncOp (op.Get(), stopEvent_, 600, &ok);
                                 }
                             }
+                            doPlayback = true;
+                            doTimeline = true;
                         }
 
-                        // 采集最新媒体快照
+                        // 采集快照（事件驱动：仅在 mediaDirty / 会话切换 / 正在播放但歌名为空时拉取曲目与封面）
                         SystemMediaSnapshot snap;
                         snap.snapshotWallSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
                         if (boundSession != nullptr && ! stopRequested_.load (std::memory_order_acquire))
                         {
-                            HSTRING hsAppId = nullptr;
-                            if (SUCCEEDED (boundSession->get_SourceAppUserModelId (&hsAppId)) && hsAppId != nullptr)
-                            {
-                                snap.sourceAppId   = hstringToJuce (api, hsAppId);
-                                snap.sourceAppName = friendlyMediaAppName (snap.sourceAppId);
-                                api.deleteStr (hsAppId);
-                            }
+                            snap.sourceAppId   = cachedAppId;
+                            snap.sourceAppName = cachedAppName;
 
                             ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionPlaybackInfo> playInfo;
                             if (SUCCEEDED (boundSession->GetPlaybackInfo (&playInfo)) && playInfo != nullptr)
@@ -511,79 +677,117 @@ namespace
                             if (SUCCEEDED (boundSession->GetTimelineProperties (&timeline)) && timeline != nullptr)
                             {
                                 WF::TimeSpan posTs {}, endTs {};
+                                WF::DateTime lastUpd {};
+                                double rawPosSec = 0.0;
                                 if (SUCCEEDED (timeline->get_Position (&posTs)))
-                                    snap.positionSec = juce::jmax (0.0, (double) posTs.Duration / 10000000.0);
+                                    rawPosSec = juce::jmax (0.0, (double) posTs.Duration / 10000000.0);
                                 if (SUCCEEDED (timeline->get_EndTime (&endTs)))
                                     snap.durationSec = juce::jmax (0.0, (double) endTs.Duration / 10000000.0);
+
+                                int64_t lastUpd100ns = 0;
+                                if (SUCCEEDED (timeline->get_LastUpdatedTime (&lastUpd)))
+                                    lastUpd100ns = lastUpd.UniversalTime;
+
+                                FILETIME ftNow {};
+                                ::GetSystemTimeAsFileTime (&ftNow);
+                                ULARGE_INTEGER uliNow {};
+                                uliNow.LowPart  = ftNow.dwLowDateTime;
+                                uliNow.HighPart = ftNow.dwHighDateTime;
+                                const int64_t now100ns = static_cast<int64_t> (uliNow.QuadPart);
+
+                                snap.positionSec = computeAnchoredPositionFromFileTime (
+                                    rawPosSec, lastUpd100ns, now100ns, snap.playing, snap.durationSec);
+                                snap.snapshotWallSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
                             }
 
-                            ComPtr<WF::IAsyncOperation<WMC::GlobalSystemMediaTransportControlsSessionMediaProperties*>> propsOp;
-                            if (SUCCEEDED (boundSession->TryGetMediaPropertiesAsync (&propsOp)) && propsOp != nullptr)
+                            const bool needMediaFetch = doMedia || sessionChanged || (snap.playing && cachedTitle.isEmpty());
+                            if (needMediaFetch && ! stopRequested_.load (std::memory_order_acquire))
                             {
-                                ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties> props;
-                                if (awaitAsyncOp (propsOp.Get(), stopEvent_, 1200, props.GetAddressOf()) && props != nullptr)
+                                ComPtr<WF::IAsyncOperation<WMC::GlobalSystemMediaTransportControlsSessionMediaProperties*>> propsOp;
+                                if (SUCCEEDED (boundSession->TryGetMediaPropertiesAsync (&propsOp)) && propsOp != nullptr)
                                 {
-                                    auto readHStr = [&] (HRESULT (STDMETHODCALLTYPE WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::*getter) (HSTRING*)) -> juce::String
+                                    ComPtr<WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties> props;
+                                    if (awaitAsyncOp (propsOp.Get(), stopEvent_, 1200, props.GetAddressOf()) && props != nullptr)
                                     {
-                                        HSTRING hs = nullptr;
-                                        if (SUCCEEDED ((props.Get()->*getter) (&hs)) && hs != nullptr)
+                                        auto readHStr = [&] (HRESULT (STDMETHODCALLTYPE WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::*getter) (HSTRING*)) -> juce::String
                                         {
-                                            auto s = hstringToJuce (api, hs);
-                                            api.deleteStr (hs);
-                                            return s.trim();
-                                        }
-                                        return {};
-                                    };
-
-                                    snap.title  = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_Title);
-                                    snap.artist = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_Artist);
-                                    snap.album  = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_AlbumTitle);
-
-                                    if (snap.title.isNotEmpty())
-                                        snap.active = true;
-
-                                    ComPtr<WSS::IRandomAccessStreamReference> thumbRef;
-                                    if (SUCCEEDED (props->get_Thumbnail (&thumbRef)) && thumbRef != nullptr)
-                                    {
-                                        const auto rawBytes = readThumbnailBytes (api, thumbRef.Get(), stopEvent_);
-                                        if (! rawBytes.empty())
-                                        {
-                                            const uint64_t h = computeArtworkBytesHash (rawBytes.data(), rawBytes.size());
-                                            snap.artworkHash = h;
-                                            if (h == cachedArtHash && cachedArtImg.isValid())
+                                            HSTRING hs = nullptr;
+                                            if (SUCCEEDED ((props.Get()->*getter) (&hs)) && hs != nullptr)
                                             {
-                                                snap.artwork = cachedArtImg;
+                                                auto s = hstringToJuce (api, hs);
+                                                api.deleteStr (hs);
+                                                return s.trim();
+                                            }
+                                            return {};
+                                        };
+
+                                        cachedTitle  = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_Title);
+                                        cachedArtist = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_Artist);
+                                        cachedAlbum  = readHStr (&WMC::IGlobalSystemMediaTransportControlsSessionMediaProperties::get_AlbumTitle);
+
+                                        ComPtr<WSS::IRandomAccessStreamReference> thumbRef;
+                                        if (SUCCEEDED (props->get_Thumbnail (&thumbRef)) && thumbRef != nullptr)
+                                        {
+                                            const auto rawBytes = readThumbnailBytes (api, thumbRef.Get(), stopEvent_);
+                                            if (! rawBytes.empty())
+                                            {
+                                                const uint64_t h = computeArtworkBytesHash (rawBytes.data(), rawBytes.size());
+                                                if (h != cachedArtHash || ! cachedArtImg.isValid())
+                                                {
+                                                    auto decoded = y2k::winwic::decodeMemorySafe (rawBytes.data(), rawBytes.size(), 256);
+                                                    if (decoded.isValid())
+                                                    {
+                                                        cachedArtHash = h;
+                                                        cachedArtImg  = decoded;
+                                                    }
+                                                }
                                             }
                                             else
                                             {
-                                                auto decoded = y2k::winwic::decodeMemorySafe (rawBytes.data(), rawBytes.size(), 256);
-                                                if (decoded.isValid())
-                                                {
-                                                    cachedArtHash = h;
-                                                    cachedArtImg  = decoded;
-                                                    snap.artwork  = decoded;
-                                                }
+                                                cachedArtHash = 0;
+                                                cachedArtImg  = {};
                                             }
+                                        }
+                                        else
+                                        {
+                                            cachedArtHash = 0;
+                                            cachedArtImg  = {};
                                         }
                                     }
                                 }
                             }
+
+                            snap.title       = cachedTitle;
+                            snap.artist      = cachedArtist;
+                            snap.album       = cachedAlbum;
+                            snap.artworkHash = cachedArtHash;
+                            snap.artwork     = cachedArtImg;
+                            if (snap.title.isNotEmpty())
+                                snap.active = true;
                         }
 
-                        if (! stopRequested_.load (std::memory_order_acquire) && onUpdate_)
+                        const bool changed = ! hasPublishedOnce || ! snapshotContentEquals (lastPublishedSnap, snap);
+                        if (changed && ! stopRequested_.load (std::memory_order_acquire) && onUpdate_)
+                        {
+                            lastPublishedSnap = snap;
+                            hasPublishedOnce  = true;
                             onUpdate_ (std::move (snap));
+                        }
                     }
 
                     std::unique_lock<std::mutex> lk (wake->mutex);
-                    wake->cv.wait_for (lk, std::chrono::milliseconds (1000), [this, &wake]()
+                    wake->cv.wait_for (lk, std::chrono::milliseconds (10000), [this, &wake]()
                     {
-                        return stopRequested_.load (std::memory_order_acquire) || wake->dirty || ! wake->cmdQueue.empty();
+                        return stopRequested_.load (std::memory_order_acquire) || wake->hasPendingWork();
                     });
                 }
 
                 detachSessionEvents (boundSession, mediaTok, playbackTok, timelineTok);
-                if (manager != nullptr && mgrToken.value != 0)
-                    manager->remove_CurrentSessionChanged (mgrToken);
+                if (manager != nullptr)
+                {
+                    if (mgrToken.value != 0)      manager->remove_CurrentSessionChanged (mgrToken);
+                    if (sessionsToken.value != 0) manager->remove_SessionsChanged (sessionsToken);
+                }
             }
 
             if (shouldUninit)

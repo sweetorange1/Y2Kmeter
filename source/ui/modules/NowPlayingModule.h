@@ -59,10 +59,15 @@ public:
     bool  isPixelFilterEnabled() const noexcept { return pixelFilter_; }
     void  setPixelFilterEnabled (bool enabled);
 
-    // 测试命中区域查询
+    // 测试命中区域与性能门控查询
     juce::Rectangle<int> getPrevButtonBounds()      const noexcept { return prevBtnRc_; }
     juce::Rectangle<int> getPlayPauseButtonBounds() const noexcept { return playBtnRc_; }
     juce::Rectangle<int> getNextButtonBounds()      const noexcept { return nextBtnRc_; }
+    int  measureCompactBadgeWidthForTest (const juce::String& sourceName) const;
+    bool didLastPaintOverflowText() const noexcept { return lastPaintedTextOverflow_; }
+    int  getRepaintTriggerCountForTest() const noexcept { return repaintTriggerCountForTest_; }
+    void resetRepaintTriggerCountForTest() noexcept { repaintTriggerCountForTest_ = 0; }
+    bool evaluateTimerTickForTest (double dtSec, double nowWallSec);
 
 protected:
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
@@ -87,14 +92,14 @@ private:
     void paintRetroVinyl   (juce::Graphics& g, juce::Rectangle<int> area, const y2k::media::SystemMediaSnapshot& snap);
 
     void drawAlbumArtBox (juce::Graphics& g, juce::Rectangle<int> box, const y2k::media::SystemMediaSnapshot& snap);
-    void drawPixelVinylDisc (juce::Graphics& g, juce::Rectangle<int> box, const y2k::media::SystemMediaSnapshot& snap);
+    void drawPixelVinylDisc (juce::Graphics& g, juce::Rectangle<int> box, const y2k::media::SystemMediaSnapshot& snap, bool overlayMode);
     void drawMarqueeText (juce::Graphics& g,
                           juce::Rectangle<int> area,
                           const juce::String& text,
                           const juce::Font& font,
                           juce::Colour colour,
-                          float scrollPx,
-                          bool outlineForOverlay) const;
+                          float scrollPx) const;
+    int  measureSourceBadgeWidth (const juce::String& sourceName) const;
     void drawProgressBar (juce::Graphics& g,
                           juce::Rectangle<int> area,
                           double posSec,
@@ -122,16 +127,22 @@ private:
     bool  showSource_    = true;
     bool  autoWakeCache_ = false;
 
-    // 运行期媒体订阅与动画状态
+    static constexpr int kVinylGrid = 48;
+
+    // 运行期媒体订阅与动画状态（预分配 48x48 软件黑胶离屏缓冲，绘制期零堆分配）
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> subscription_;
     y2k::media::SystemMediaSnapshot latestSnap_;
     uint32_t    cachedCoverGen_      = 0;
     bool        cachedCoverPixel_    = true;
     juce::Image cachedDisplayCover_; // 严格 SoftwareImageType
+    juce::Image vinylScratch_;       // 预分配 48x48 SoftwareImageType，零逐帧堆分配
 
-    float  marqueeScrollPx_ = 0.0f;
-    float  vinylAngleRad_   = 0.0f;
-    double lastTickSec_     = 0.0;
+    float        marqueeScrollPx_           = 0.0f;
+    float        vinylAngleRad_             = 0.0f;
+    double       lastTickSec_               = 0.0;
+    int          lastPaintedWholeSec_       = -1;
+    mutable bool lastPaintedTextOverflow_   = false;
+    int          repaintTriggerCountForTest_ = 0;
 
     // 传输按钮几何与交互态（局部坐标，paintContent 每次同步更新）
     juce::Rectangle<int> prevBtnRc_;

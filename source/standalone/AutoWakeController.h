@@ -72,10 +72,18 @@ public:
             return { nextHidden, nextHidden != prevHidden };
         };
 
-        if (! in.enabled || in.hiddenInTray || in.powerFrozen)
+        if (! in.enabled || in.hiddenInTray)
         {
             quietStartSeconds_ = -1.0;
             return finish (false);
+        }
+
+        // P02 全屏游戏冻结期间绝不将已隐身的窗口强行 un-hide 弹到 3A 游戏前面！
+        // 保持当前 overlayHidden_ 不变（changed=false），并暂停静音超时累计直到全屏结束。
+        if (in.powerFrozen)
+        {
+            quietStartSeconds_ = -1.0;
+            return finish (prevHidden);
         }
 
         const bool audioActive = (in.latestAudioRmsDb > kAutoWakeSilenceThresholdDb);

@@ -8817,7 +8817,7 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         }
     }
 
-    if (! editorBeingDestructed && ! mainWindowHiddenInTray_ && ! trayFullStandbyActive_)
+    if (! editorBeingDestructed && ! mainWindowHiddenInTray_ && ! trayFullStandbyActive_ && ! autoWakeOverlayPaused_)
     {
         auto& hub = processor.getAnalyserHub();
         if (mode == y2k::standalone::PowerThrottleMode::frozen)
@@ -8860,6 +8860,90 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
     }
 
     repaint (getTitleBarBounds());
+}
+
+void Y2KmeterAudioProcessorEditor::setAutoWakeOverlayPaused (bool paused)
+{
+    if (editorBeingDestructed || autoWakeOverlayPaused_ == paused)
+        return;
+
+    autoWakeOverlayPaused_ = paused;
+    auto& hub = processor.getAnalyserHub();
+
+    if (paused)
+    {
+        // 仅暂停渲染泵与回退定时器（保留 OpenGL 上下文不拆建，且保持音频 RMS 监测可瞬时唤醒）
+        hub.stopFrameDispatcher();
+        if (framePacingFallback != nullptr && framePacingFallback->isTimerRunning())
+            framePacingFallback->stopTimer();
+        activeFallbackTimerMs_ = 0;
+        y2k::diag::setChannelActive (y2k::diag::Channel::GlFrame, false);
+
+        autoWakeHiddenNowPlayingWindows_.clear();
+        for (auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr)
+                continue;
+            if (const auto* hosted = wnd->getHostedModule();
+                hosted != nullptr && hosted->getModuleType() == ModuleType::nowPlaying)
+            {
+                wnd->setPowerFrozen (true);
+                if (wnd->isVisible())
+                {
+                    wnd->setVisible (false);
+                    autoWakeHiddenNowPlayingWindows_.emplace_back (wnd.get());
+                }
+            }
+        }
+    }
+    else
+    {
+        const bool isPowerFrozen = (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen);
+        for (auto& safeWnd : autoWakeHiddenNowPlayingWindows_)
+        {
+            if (auto* wnd = safeWnd.getComponent())
+            {
+               #if JUCE_WINDOWS
+                HWND fh = reinterpret_cast<HWND> (wnd->getWindowHandle());
+                LONG_PTR prevEx = 0;
+                const bool guardNoAct = (fh != nullptr && ::IsWindow (fh));
+                if (guardNoAct)
+                {
+                    prevEx = ::GetWindowLongPtrW (fh, GWL_EXSTYLE);
+                    ::SetWindowLongPtrW (fh, GWL_EXSTYLE, prevEx | (LONG_PTR) WS_EX_NOACTIVATE);
+                }
+                wnd->setVisible (true);
+                if (guardNoAct)
+                {
+                    ::ShowWindow (fh, SW_SHOWNOACTIVATE);
+                    ::SetWindowLongPtrW (fh, GWL_EXSTYLE, prevEx);
+                }
+               #elif JUCE_MAC
+                wnd->setVisible (true);
+                y2k::maclifecycle::orderWindowFrontNoActivate (wnd->getWindowHandle());
+               #else
+                wnd->setVisible (true);
+               #endif
+                wnd->setPowerFrozen (isPowerFrozen);
+            }
+        }
+        autoWakeHiddenNowPlayingWindows_.clear();
+
+        if (! mainWindowHiddenInTray_ && ! trayFullStandbyActive_ && ! isPowerFrozen)
+        {
+            const int effCap   = effectiveRequestedFpsLimit();
+            const int targetHz = (effCap <= 0) ? 120 : effCap;
+            activeDispatchHz   = targetHz;
+            hub.startFrameDispatcher (activeDispatchHz);
+            vblankLastWallMs = juce::Time::getMillisecondCounterHiRes();
+            vblankLastSec    = 0.0;
+            vblankPacer_.reset (false);
+            syncToyExpectedFps();
+            updateFramePacingFallbackTimer();
+            RequestGlFrame();
+            repaint();
+        }
+    }
 }
 
 double Y2KmeterAudioProcessorEditor::getLastUiInteractionTimeSec() const noexcept

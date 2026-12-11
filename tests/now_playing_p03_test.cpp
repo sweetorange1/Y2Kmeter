@@ -258,13 +258,13 @@ void testSystemMediaServiceCore()
            "T1.9 Artwork FNV-1a hash deterministic and distinct");
 
     SystemMediaSnapshot s;
-    s.active = true; s.playing = true; s.positionSec = 50.0; s.durationSec = 100.0; s.snapshotWallSec = 1000.0;
-    check (std::abs (computeInterpolatedPositionSec (s, 1005.5) - 55.5) < 0.01,
+    s.active = true; s.playing = true; s.positionSec = 10.0; s.durationSec = 240.0; s.snapshotWallSec = 1000.0;
+    check (std::abs (computeInterpolatedPositionSec (s, 1005.5) - 15.5) < 0.01,
            "T1.10 Playing timeline extrapolates smoothly");
-    check (std::abs (computeInterpolatedPositionSec (s, 1080.0) - 80.0) < 0.01,
-           "T1.11 Timeline extrapolation caps runaway drift at +30s");
-    s.positionSec = 95.0;
-    check (std::abs (computeInterpolatedPositionSec (s, 1020.0) - 100.0) < 0.01,
+    check (std::abs (computeInterpolatedPositionSec (s, 1150.0) - 160.0) < 0.01,
+           "T1.11 Timeline extrapolates cleanly across full 4-min track without 30s freeze");
+    s.positionSec = 225.0;
+    check (std::abs (computeInterpolatedPositionSec (s, 1040.0) - 240.0) < 0.01,
            "T1.12 Timeline clamps cleanly to durationSec");
     s.playing = false; s.positionSec = 42.0;
     check (std::abs (computeInterpolatedPositionSec (s, 1020.0) - 42.0) < 0.01,
@@ -284,6 +284,53 @@ void testSystemMediaServiceCore()
         check (svc.getActiveConsumerCount() == 1, "T1.17 Releasing sub2 decrements refcount to 1");
     }
     check (svc.getActiveConsumerCount() == 0, "T1.18 Releasing last subscription drops refcount to 0");
+
+    // Round 2 Challenge 1: LastUpdatedTime 真实进度锚定（模拟 Spotify/网易云 冻结 Position=0 + 95秒前 LastUpdatedTime）
+    constexpr int64_t kBaseFt = 133800000000000000LL;
+    const int64_t nowFt95 = kBaseFt + 95LL * 10000000LL;
+    check (std::abs (computeAnchoredPositionFromFileTime (12.0, kBaseFt, nowFt95, true, 261.0) - 107.0) < 0.01
+           && std::abs (computeAnchoredPositionFromFileTime (12.0, kBaseFt, nowFt95, false, 261.0) - 12.0) < 0.01
+           && std::abs (computeAnchoredPositionFromFileTime (200.0, kBaseFt, nowFt95, true, 261.0) - 261.0) < 0.01,
+           "T1.19 LastUpdatedTime anchors frozen SMTC Position across full track without snap-back");
+
+    // Round 2 Challenge 1: 多会话仲裁（Playing > Paused；专用音乐软件 > 浏览器；排除 Y2K Meter 自身）
+    {
+        std::vector<SessionCandidate> c1 {
+            { "chrome.exe",     false, true,  true, true  }, // 暂停的浏览器标签页，即使 OS 报 isCurrentSession
+            { "cloudmusic.exe", true,  false, true, false }  // 后台正在播放的网易云
+        };
+        std::vector<SessionCandidate> c2 {
+            { "msedge.exe",                                  false, true, true, true  },
+            { "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", false, true, true, false }
+        };
+        std::vector<SessionCandidate> c3 {
+            { "Y2Kmeter.exe",                                 true,  false, true, true  }, // 排除自身
+            { "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", true,  false, true, false }
+        };
+        check (selectBestMediaSession (c1) == 1
+               && selectBestMediaSession (c2) == 1
+               && selectBestMediaSession (c3) == 1,
+               "T1.20 Session arbitrator prevents browser pause hijack & excludes Y2K Meter itself");
+    }
+
+    // Round 2 Challenge 1: snapshotContentEquals 抑制无变更 serial 抖动
+    {
+        SystemMediaSnapshot a = makeRichMockTrackZh();
+        a.snapshotWallSec = 500.0;
+        a.positionSec     = 90.0;
+        SystemMediaSnapshot b = a;
+        b.snapshotWallSec = 510.0;
+        b.positionSec     = 100.0; // 自然推进 10s -> 语义等价
+        SystemMediaSnapshot c = a;
+        c.playing = false;
+        SystemMediaSnapshot d = a;
+        d.snapshotWallSec = 510.0;
+        d.positionSec     = 140.0; // 发生用户拖拽 Seek -> 不等价
+        check (snapshotContentEquals (a, b)
+               && ! snapshotContentEquals (a, c)
+               && ! snapshotContentEquals (a, d),
+               "T1.21 snapshotContentEquals suppresses idle/steady duplicate updates while catching play/seek changes");
+    }
 }
 
 void testNowPlayingStylesSkinsAndTransport()
@@ -358,6 +405,100 @@ void testNowPlayingStylesSkinsAndTransport()
            && cmds[1] == y2k::media::TransportCommand::playPause
            && cmds[2] == y2k::media::TransportCommand::nextTrack,
            "T2.3 Clicking Prev / Play-Pause / Next forwards exact TransportCommand sequence");
+
+    // Round 2 Challenge 3: 精细重绘门控（暂停 0Hz / 静态播放 1Hz / 黑胶播放 20Hz）
+    {
+        auto pausedSnap = makeRichMockTrackZh();
+        pausedSnap.playing = false;
+        pausedSnap.title   = "Very Long Paused Track Name That Exceeds 14 Chars Easily (2001 Mix)";
+        pausedSnap.snapshotWallSec = 2000.0;
+        pausedSnap.positionSec     = 45.0;
+        svc.setMockSnapshotOverride (true, pausedSnap);
+
+        NowPlayingModule gateMod;
+        gateMod.setSize (440, 140);
+        gateMod.setStyle (NowPlayingModule::Style::classicCard);
+        {
+            juce::Image tmp (juce::Image::ARGB, 440, 140, true, juce::SoftwareImageType {});
+            juce::Graphics tg (tmp);
+            gateMod.paintEntireComponent (tg, true);
+        }
+        // 首 tick 同步 serial，之后连续 20 次暂停 tick 必须 0 次重绘！
+        gateMod.evaluateTimerTickForTest (0.05, 2000.05);
+        gateMod.resetRepaintTriggerCountForTest();
+        for (int i = 1; i <= 20; ++i)
+            gateMod.evaluateTimerTickForTest (0.05, 2000.05 + i * 0.05);
+        const int pausedRepaints = gateMod.getRepaintTriggerCountForTest();
+
+        // 播放短歌名（无溢出，Classic Card）：20 个 50ms tick（横跨 1 秒）仅触发 1~2 次整秒刷新，绝非 20Hz！
+        auto shortPlay = makeRichMockTrackEn();
+        shortPlay.title           = "Short Song";
+        shortPlay.artist          = "Daft Punk";
+        shortPlay.album           = "";
+        shortPlay.playing         = true;
+        shortPlay.snapshotWallSec = 3000.0;
+        shortPlay.positionSec     = 10.0;
+        svc.setMockSnapshotOverride (true, shortPlay);
+        {
+            juce::Image tmp (juce::Image::ARGB, 440, 140, true, juce::SoftwareImageType {});
+            juce::Graphics tg (tmp);
+            gateMod.paintEntireComponent (tg, true);
+        }
+        gateMod.evaluateTimerTickForTest (0.05, 3000.05);
+        gateMod.resetRepaintTriggerCountForTest();
+        for (int i = 1; i <= 20; ++i)
+            gateMod.evaluateTimerTickForTest (0.05, 3000.05 + i * 0.05);
+        const int staticPlayRepaints = gateMod.getRepaintTriggerCountForTest();
+
+        // 切至黑胶旋转模式：20 个 tick 必须 20/20 顺滑出帧
+        gateMod.setStyle (NowPlayingModule::Style::retroVinyl);
+        gateMod.resetRepaintTriggerCountForTest();
+        for (int i = 1; i <= 20; ++i)
+            gateMod.evaluateTimerTickForTest (0.05, 3001.05 + i * 0.05);
+        const int vinylPlayRepaints = gateMod.getRepaintTriggerCountForTest();
+
+        check (pausedRepaints == 0 && staticPlayRepaints >= 1 && staticPlayRepaints <= 2 && vinylPlayRepaints == 20,
+               "T2.4 Repaint gate enforces 0Hz when paused, 1Hz static play, 20Hz spinning vinyl",
+               "paused=" + juce::String (pausedRepaints) + " staticPlay=" + juce::String (staticPlayRepaints)
+               + " vinyl=" + juce::String (vinylPlayRepaints));
+    }
+
+    // Round 2 Challenge 3: Compact Strip 来源徽章动态测宽（不写死 74px，长名称完整容纳）
+    {
+        const int neteaseW = mod.measureCompactBadgeWidthForTest ("NetEase Cloud");
+        const int qqW      = mod.measureCompactBadgeWidthForTest ("QQ Music");
+        check (neteaseW > 74 && neteaseW > qqW,
+               "T2.5 Compact Strip source badge scales dynamically by measured text width (no 74px clip)",
+               "neteaseW=" + juce::String (neteaseW) + " qqW=" + juce::String (qqW));
+    }
+
+    // Round 2 Challenge 3: 透明覆层模式下黑胶中心孔保持真透明 (alpha == 0)
+    {
+        struct ScopedTransparent
+        {
+            PinkXP::BackdropMode prev = PinkXP::getBackdropMode();
+            ScopedTransparent()  { PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent); }
+            ~ScopedTransparent() { PinkXP::applyBackdropMode (prev); }
+        } st;
+
+        NowPlayingModule vinylMod;
+        vinylMod.setSize (380, 160);
+        vinylMod.setStyle (NowPlayingModule::Style::retroVinyl);
+        juce::Image img (juce::Image::ARGB, 380, 160, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (img);
+            vinylMod.paintEntireComponent (g, true);
+        }
+        const auto cb = vinylMod.getContentBounds().reduced (juce::jmax (4, PinkXP::ui (6)));
+        const int maxSide  = juce::jmin (PinkXP::ui (208), juce::jmin (cb.getHeight(), cb.getWidth() / 3 + 22));
+        const int discSide = juce::jlimit (52, juce::jmax (52, maxSide), cb.getHeight());
+        const int cx = cb.getX() + discSide / 2;
+        const int cy = cb.getCentreY();
+        const auto centerPx = img.getPixelAt (cx, cy);
+        check (centerPx.getAlpha() == 0,
+               "T2.6 Transparent overlay Retro Vinyl spindle hole stays genuinely transparent (alpha=0)",
+               "alpha=" + juce::String ((int) centerPx.getAlpha()));
+    }
 }
 
 void testPresetPackagePrivacyStripping()
@@ -485,7 +626,7 @@ void testAutoWakeControllerAndP02Coexistence()
     d = aw.evaluate (in);
     check (! d.overlayHidden && d.changed, "T5.6 Non-silent audio > -60 dBFS immediately wakes overlay");
 
-    // P02 协同：全屏游戏冻结（powerFrozen=true）时 AutoWake 让位不介入、不卡死隐身
+    // Round 2 Challenge 2: P02 全屏游戏冻结（powerFrozen=true）期间，已隐身窗口绝不能被 un-hide 弹到游戏前面！
     in.latestAudioRmsDb = -90.0f;
     in.nowSeconds       = 60.0; aw.evaluate (in);
     in.nowSeconds       = 70.0; aw.evaluate (in);
@@ -493,7 +634,8 @@ void testAutoWakeControllerAndP02Coexistence()
     in.powerFrozen = true;
     in.nowSeconds  = 70.2;
     d = aw.evaluate (in);
-    check (! d.overlayHidden && d.changed, "T5.8 P02 fullscreen freeze cleanly disengages AutoWake hidden state");
+    check (d.overlayHidden && ! d.changed,
+           "T5.8 P02 fullscreen freeze preserves AutoWake hidden state (never un-hides over 3A game)");
 
     // 托盘/用户强制唤醒（forceWake）与开关关闭
     in.powerFrozen = false;
@@ -501,6 +643,32 @@ void testAutoWakeControllerAndP02Coexistence()
     in.nowSeconds  = 90.0; aw.evaluate (in);
     aw.forceWake (90.5);
     check (! aw.isOverlayHidden(), "T5.9 forceWake (tray/hotkey) immediately restores overlay");
+
+    // Round 2 Challenge 2: Editor::setAutoWakeOverlayPaused(true/false) 同步暂停与隐藏/恢复脱离态 NowPlaying 浮窗
+    {
+        ScopedStandaloneWrapper wt;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
+        auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+        check (ed != nullptr, "T5.10a Editor constructed for AutoWake floating pause test");
+        if (ed != nullptr)
+        {
+            ed->setBounds (0, 0, 960, 600);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            auto* np = ws->addModuleByType (ModuleType::nowPlaying);
+            np->setBounds (20, 20, 340, 140);
+            if (np->onPopOutClicked)
+                np->onPopOutClicked (*np);
+            const bool hadFloating = ed->hasFloatingWindows();
+            ed->setAutoWakeOverlayPaused (true);
+            const bool pausedFlag = ed->isAutoWakeOverlayPaused();
+            ed->setAutoWakeOverlayPaused (false);
+            const bool resumedFlag = ! ed->isAutoWakeOverlayPaused();
+            check (hadFloating && pausedFlag && resumedFlag,
+                   "T5.10b Editor::setAutoWakeOverlayPaused hides/pauses and cleanly restores popped-out NowPlaying windows");
+        }
+    }
 }
 
 void testI18nCoverage()
@@ -526,7 +694,8 @@ void testI18nCoverage()
         "Play music in Spotify, NetEase, QQ Music, or browser",
         "Drop a track or play system audio",
         "33 RPM // System SMTC Sync",
-        "Follow System Playing"
+        "Follow System Playing",
+        "Y2Kmeter (Auto-Wake Standby)"
     };
 
     int missing = 0;

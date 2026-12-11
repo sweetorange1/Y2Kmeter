@@ -1839,12 +1839,16 @@ private:
         autoWakeOverlayHidden_ = shouldHide;
         if (shouldHide)
         {
+            if (cachedEditor != nullptr)
+                cachedEditor->setAutoWakeOverlayPaused (true);
             mainWindow->setVisible (false);
+            refreshTrayTooltip();
         }
         else
         {
+            // 无论是否开启底层贴墙，Auto-Wake 恢复显示一律采用无抢焦路径，绝不打断用户当前浏览器/聊天/IDE 焦点
            #if JUCE_WINDOWS
-            HWND h = pinToDesktop_ ? reinterpret_cast<HWND> (mainWindow->getWindowHandle()) : nullptr;
+            HWND h = reinterpret_cast<HWND> (mainWindow->getWindowHandle());
             LONG_PTR prevEx = 0;
             const bool guardNoAct = (h != nullptr && ::IsWindow (h));
             if (guardNoAct)
@@ -1858,16 +1862,21 @@ private:
                 y2k::winutil::showWindowNoActivate (h);
                 ::SetWindowLongPtrW (h, GWL_EXSTYLE, prevEx);
             }
+           #elif JUCE_MAC
+            mainWindow->setVisible (true);
+            y2k::maclifecycle::orderWindowFrontNoActivate (mainWindow->getWindowHandle());
            #else
             mainWindow->setVisible (true);
            #endif
             if (cachedEditor != nullptr)
             {
+                cachedEditor->setAutoWakeOverlayPaused (false);
                 if (cachedEditor->isPinToDesktopActive())
                     cachedEditor->reassertPinToDesktopAfterPeerChange();
                 cachedEditor->RequestGlFrame();
                 cachedEditor->repaint();
             }
+            refreshTrayTooltip();
         }
     }
 
@@ -3724,6 +3733,8 @@ private:
 
     bool isMainWindowHiddenOrMinimised() const noexcept
     {
+        if (autoWakeOverlayHidden_)
+            return true;
         bool pendingMacHide = false;
        #if JUCE_MAC
         pendingMacHide = pendingHideAfterFullScreenExit_;
@@ -3831,7 +3842,8 @@ private:
                                               isMainWindowHiddenOrMinimised(),
                                               isWinampModuleLoaded(),
                                               pinnedNow,
-                                              powerThrottleController_.currentMode());
+                                              powerThrottleController_.currentMode(),
+                                              autoWakeOverlayHidden_);
     }
 
     void bringMainWindowToForeground()

@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace y2k::media
 {
@@ -50,12 +51,42 @@ struct SystemMediaSnapshot
 // 将 Windows AUMID / macOS BundleID / 可执行名归一为友好的来源软件展示名
 juce::String friendlyMediaAppName (const juce::String& rawAppId);
 
+// 识别是否为 Y2K Meter 自身（防止自身播放器会话抢占系统媒体焦点）
+bool isSelfY2KMeterApp (const juce::String& rawAppId) noexcept;
+
+// 识别是否为专用音乐/媒体播放器（在并列状态下优先于浏览器标签页）
+bool isDedicatedMusicApp (const juce::String& rawAppId) noexcept;
+
+// 多会话优先级仲裁候选（用于从 SMTC GetSessions() 选出最应展示的播放器）
+struct SessionCandidate
+{
+    juce::String sourceAppId;
+    bool         playing          = false;
+    bool         paused           = false;
+    bool         hasTitle         = false;
+    bool         isCurrentSession = false;
+};
+
+// 从全部系统媒体会话中选择最佳目标（Playing > Paused；同态下专用音乐软件 > 浏览器；排除 Y2K Meter 自身）
+int selectBestMediaSession (const std::vector<SessionCandidate>& candidates) noexcept;
+
+// 基于 Windows SMTC DateTime (100ns ticks since 1601-01-01) 将冻结的 Position 锚定到当前真实播放进度
+double computeAnchoredPositionFromFileTime (double reportedPosSec,
+                                            int64_t lastUpdatedFileTime100ns,
+                                            int64_t nowFileTime100ns,
+                                            bool playing,
+                                            double durationSec) noexcept;
+
+// 判断两份快照的语义状态与进度锚点是否等价（避免静止/暂停时无效递增 serial 触发重绘）
+bool snapshotContentEquals (const SystemMediaSnapshot& a,
+                            const SystemMediaSnapshot& b) noexcept;
+
 // 纯 CPU 像素复古专辑封面滤镜（最近邻降采样至 pixelGrid x pixelGrid + 色彩量化，零 Direct2D、零柔化模糊）
 juce::Image pixelateAlbumCoverSoftware (const juce::Image& src,
                                         int pixelGrid = 28,
                                         int colorLevels = 12);
 
-// 基于采集时刻墙钟对正在播放曲目进行平滑进度插值（绝不超过 durationSec）
+// 基于采集时刻墙钟对正在播放曲目进行平滑进度插值（绝不超过 durationSec，无 30s 人为上限）
 double computeInterpolatedPositionSec (const SystemMediaSnapshot& snap,
                                        double nowWallSec) noexcept;
 

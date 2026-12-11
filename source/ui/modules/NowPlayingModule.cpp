@@ -17,24 +17,97 @@ namespace
         return juce::String (mins) + ":" + (secs < 10 ? "0" : "") + juce::String (secs);
     }
 
-    void drawOutlinedText (juce::Graphics& g,
-                           const juce::String& text,
-                           juce::Rectangle<int> area,
-                           const juce::Font& font,
-                           juce::Colour fg,
-                           juce::Justification just,
-                           bool outline)
+    // 透明/抠像覆层模式下的硬朗千禧暗底托板（2px 硬边、0px 直角、零模糊），
+    // 让歌名/Color Emoji 单遍清晰绘制且彻底消灭 4 遍描边造成的彩色 Emoji 糊团。
+    void drawOverlayBackingPlaque (juce::Graphics& g, juce::Rectangle<int> bounds)
     {
-        g.setFont (font);
-        if (outline)
+        if (bounds.getWidth() < 8 || bounds.getHeight() < 8)
+            return;
+        g.setColour (juce::Colour (0xdc100810));
+        g.fillRect (bounds);
+        g.setColour (PinkXP::dark);
+        g.drawRect (bounds, 2);
+        const auto inner = bounds.reduced (2);
+        if (! inner.isEmpty())
         {
-            g.setColour (juce::Colour (0xff0e050a));
-            g.drawText (text, area.translated (1, 1), just, true);
-            g.drawText (text, area.translated (-1, 0), just, true);
-            g.drawText (text, area.translated (0, -1), just, true);
+            g.setColour (PinkXP::sel.withAlpha (0.45f));
+            g.drawRect (inner, 1);
         }
-        g.setColour (fg);
-        g.drawText (text, area, just, true);
+    }
+
+    // 48x48 黑胶像素网格静态几何查找表（预计算 r / baseAngle / 区域，paint 期零 sqrt / 零 atan2）
+    struct VinylLutCell
+    {
+        uint8_t zone      = 0; // 0=外空, 1=中心孔, 2=内贴标, 3=贴标黑边, 4=外黑边, 5=纹路盘面
+        uint8_t onGroove  = 0;
+        float   dx        = 0.0f;
+        float   dy        = 0.0f;
+        float   baseAngle = 0.0f;
+    };
+
+    struct VinylLut
+    {
+        static constexpr int kGrid = 48;
+        static constexpr float kLabelR = (float) kGrid * 0.21f;
+        VinylLutCell cells[kGrid * kGrid];
+
+        VinylLut() noexcept
+        {
+            const float half   = (float) kGrid * 0.5f - 0.5f;
+            const float outerR = (float) kGrid * 0.48f;
+            const float holeR  = (float) kGrid * 0.055f;
+
+            for (int y = 0; y < kGrid; ++y)
+            {
+                for (int x = 0; x < kGrid; ++x)
+                {
+                    auto& c = cells[y * kGrid + x];
+                    const float dx = (float) x - half;
+                    const float dy = (float) y - half;
+                    const float r  = std::sqrt (dx * dx + dy * dy);
+                    c.dx = dx;
+                    c.dy = dy;
+                    c.baseAngle = std::atan2 (dy, dx);
+
+                    if (r > outerR)
+                    {
+                        c.zone = 0;
+                    }
+                    else if (r <= holeR)
+                    {
+                        c.zone = 1;
+                    }
+                    else if (r <= kLabelR)
+                    {
+                        c.zone = (r >= kLabelR - 1.3f) ? 3 : 2;
+                    }
+                    else if (r >= outerR - 1.6f)
+                    {
+                        c.zone = 4;
+                    }
+                    else
+                    {
+                        c.zone = 5;
+                        c.onGroove = ((((int) std::floor (r)) % 3) == 0) ? 1 : 0;
+                    }
+                }
+            }
+        }
+    };
+
+    const VinylLut& getVinylLut() noexcept
+    {
+        static const VinylLut lut;
+        return lut;
+    }
+
+    inline float wrapAnglePi (float a) noexcept
+    {
+        constexpr float kPi    = juce::MathConstants<float>::pi;
+        constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+        while (a >  kPi) a -= kTwoPi;
+        while (a < -kPi) a += kTwoPi;
+        return a;
     }
 
     // 像素块播放/暂停/切歌图标（100% 硬边缘像素块，零系统 Emoji/字体回退差异）
@@ -124,7 +197,8 @@ namespace
 } // namespace
 
 NowPlayingModule::NowPlayingModule()
-    : ModulePanel (ModuleType::nowPlaying)
+    : ModulePanel (ModuleType::nowPlaying),
+      vinylScratch_ (juce::Image::ARGB, kVinylGrid, kVinylGrid, true, juce::SoftwareImageType {})
 {
     setControlPanelEnabled (true);
     setDefaultSize (360, 128);
@@ -212,6 +286,61 @@ void NowPlayingModule::refreshCachedCoverIfNeeded (const y2k::media::SystemMedia
         cachedDisplayCover_ = snap.artwork;
 }
 
+bool NowPlayingModule::evaluateTimerTickForTest (double dtSec, double nowWallSec)
+{
+    const double dt = juce::jlimit (0.0, 0.25, dtSec);
+    const auto nextSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    const bool serialChanged = (nextSnap.serial != latestSnap_.serial);
+    const bool trackChanged  = (nextSnap.title != latestSnap_.title || nextSnap.artist != latestSnap_.artist);
+
+    latestSnap_ = nextSnap;
+    if (trackChanged)
+    {
+        marqueeScrollPx_     = 0.0f;
+        lastPaintedWholeSec_ = -1;
+    }
+
+    refreshCachedCoverIfNeeded (latestSnap_);
+
+    const bool playing = latestSnap_.active && latestSnap_.playing;
+    const bool needVinylSpin = playing && (style_ == Style::retroVinyl);
+    const bool needMarquee   = playing && lastPaintedTextOverflow_;
+
+    if (needMarquee)
+    {
+        marqueeScrollPx_ += (float) (28.0 * dt);
+        if (marqueeScrollPx_ > 100000.0f)
+            marqueeScrollPx_ = 0.0f;
+    }
+
+    if (needVinylSpin)
+    {
+        // 33⅓ RPM 黑胶旋转角速度
+        constexpr double kVinylRadPerSec = 2.0 * juce::MathConstants<double>::pi * (33.333 / 60.0);
+        vinylAngleRad_ = (float) std::fmod ((double) vinylAngleRad_ + kVinylRadPerSec * dt,
+                                            2.0 * juce::MathConstants<double>::pi);
+    }
+
+    // 精细重绘门控：
+    //   · 暂停/空闲且 serial 未变 -> 0Hz 重绘（零 CPU/GPU 浪费）；
+    //   · 播放中且无黑胶旋转/无溢出滚屏 -> 仅当进度整秒变化时 1Hz 轻刷；
+    //   · 播放中且黑胶旋转或实测歌名宽度溢出 -> 20Hz 流畅动画。
+    bool needRepaint = serialChanged || needVinylSpin || needMarquee;
+    if (! needRepaint && playing)
+    {
+        const int curWholeSec = (int) std::floor (y2k::media::computeInterpolatedPositionSec (latestSnap_, nowWallSec));
+        if (curWholeSec != lastPaintedWholeSec_)
+        {
+            lastPaintedWholeSec_ = curWholeSec;
+            needRepaint = true;
+        }
+    }
+
+    if (needRepaint)
+        ++repaintTriggerCountForTest_;
+    return needRepaint;
+}
+
 void NowPlayingModule::timerCallback()
 {
     if (! isShowing() || ! isVisuallyActiveInWorkspace())
@@ -224,34 +353,7 @@ void NowPlayingModule::timerCallback()
     const double dt     = juce::jlimit (0.0, 0.25, nowSec - lastTickSec_);
     lastTickSec_        = nowSec;
 
-    const auto nextSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
-    const bool trackChanged = (nextSnap.title != latestSnap_.title || nextSnap.artist != latestSnap_.artist);
-    const bool visualDirty  = (nextSnap.serial != latestSnap_.serial)
-                           || nextSnap.playing
-                           || (nextSnap.active && nextSnap.title.length() > 14);
-
-    latestSnap_ = nextSnap;
-    if (trackChanged)
-        marqueeScrollPx_ = 0.0f;
-
-    refreshCachedCoverIfNeeded (latestSnap_);
-
-    if (latestSnap_.active)
-    {
-        marqueeScrollPx_ += (float) (28.0 * dt);
-        if (marqueeScrollPx_ > 100000.0f)
-            marqueeScrollPx_ = 0.0f;
-    }
-
-    if (latestSnap_.active && latestSnap_.playing)
-    {
-        // 33⅓ RPM 黑胶旋转角速度
-        constexpr double kVinylRadPerSec = 2.0 * juce::MathConstants<double>::pi * (33.333 / 60.0);
-        vinylAngleRad_ = (float) std::fmod ((double) vinylAngleRad_ + kVinylRadPerSec * dt,
-                                            2.0 * juce::MathConstants<double>::pi);
-    }
-
-    if (visualDirty)
+    if (evaluateTimerTickForTest (dt, nowSec))
         repaint (getContentBounds());
 }
 
@@ -458,6 +560,7 @@ void NowPlayingModule::paintContent (juce::Graphics& g, juce::Rectangle<int> con
     prevBtnRc_ = {};
     playBtnRc_ = {};
     nextBtnRc_ = {};
+    lastPaintedTextOverflow_ = false;
 
     const bool overlayMode = PinkXP::isTransparentBackdrop() || PinkXP::isChromaKeySkin();
     if (! overlayMode)
@@ -517,7 +620,8 @@ void NowPlayingModule::drawAlbumArtBox (juce::Graphics& g,
 
 void NowPlayingModule::drawPixelVinylDisc (juce::Graphics& g,
                                            juce::Rectangle<int> box,
-                                           const y2k::media::SystemMediaSnapshot& snap)
+                                           const y2k::media::SystemMediaSnapshot& snap,
+                                           bool overlayMode)
 {
     const int side = juce::jmin (box.getWidth(), box.getHeight());
     if (side < 24)
@@ -525,15 +629,12 @@ void NowPlayingModule::drawPixelVinylDisc (juce::Graphics& g,
 
     const juce::Rectangle<int> sq (box.getCentreX() - side / 2, box.getCentreY() - side / 2, side, side);
 
-    // 48x48 硬边缘像素网格离线光栅（严格 SoftwareImageType，零模糊、零抗锯齿、0 渐变）
-    constexpr int kGrid = 48;
-    juce::Image disc (juce::Image::ARGB, kGrid, kGrid, true, juce::SoftwareImageType {});
+    if (! vinylScratch_.isValid() || vinylScratch_.getWidth() != kVinylGrid || vinylScratch_.getHeight() != kVinylGrid)
+        vinylScratch_ = juce::Image (juce::Image::ARGB, kVinylGrid, kVinylGrid, true, juce::SoftwareImageType {});
+
+    const auto& lut = getVinylLut();
     {
-        juce::Image::BitmapData bd (disc, juce::Image::BitmapData::writeOnly);
-        const float half   = (float) kGrid * 0.5f - 0.5f;
-        const float outerR = (float) kGrid * 0.48f;
-        const float labelR = (float) kGrid * 0.21f;
-        const float holeR  = (float) kGrid * 0.055f;
+        juce::Image::BitmapData bd (vinylScratch_, juce::Image::BitmapData::writeOnly);
 
         const float cosA = std::cos (-vinylAngleRad_);
         const float sinA = std::sin (-vinylAngleRad_);
@@ -542,44 +643,47 @@ void NowPlayingModule::drawPixelVinylDisc (juce::Graphics& g,
         const int  cw = hasCover ? cachedDisplayCover_.getWidth()  : 0;
         const int  ch = hasCover ? cachedDisplayCover_.getHeight() : 0;
 
+        const juce::Colour colClear  (0x00000000);
+        const juce::Colour colHole   = overlayMode ? colClear : PinkXP::content;
         const juce::Colour colRim    = PinkXP::dark;
         const juce::Colour colVinyl  = juce::Colour (0xff161218);
         const juce::Colour colGroove = juce::Colour (0xff2b222c);
         const juce::Colour colSpec   = PinkXP::pink300;
         const juce::Colour colLabel  = PinkXP::sel;
 
-        for (int y = 0; y < kGrid; ++y)
-        {
-            for (int x = 0; x < kGrid; ++x)
-            {
-                const float dx = (float) x - half;
-                const float dy = (float) y - half;
-                const float r  = std::sqrt (dx * dx + dy * dy);
-                if (r > outerR)
-                    continue;
+        constexpr float kInvLabelR = 1.0f / VinylLut::kLabelR;
 
-                if (r <= holeR)
+        for (int y = 0; y < kVinylGrid; ++y)
+        {
+            const int rowOff = y * kVinylGrid;
+            for (int x = 0; x < kVinylGrid; ++x)
+            {
+                const auto& cell = lut.cells[rowOff + x];
+                if (cell.zone == 0)
                 {
-                    bd.setPixelColour (x, y, PinkXP::content);
+                    bd.setPixelColour (x, y, colClear);
                     continue;
                 }
-
-                // 旋转坐标用于封面贴标与高光缺口
-                const float rx = dx * cosA - dy * sinA;
-                const float ry = dx * sinA + dy * cosA;
-
-                if (r <= labelR)
+                if (cell.zone == 1)
                 {
-                    if (r >= labelR - 1.3f)
+                    bd.setPixelColour (x, y, colHole);
+                    continue;
+                }
+                if (cell.zone == 3 || cell.zone == 4)
+                {
+                    bd.setPixelColour (x, y, colRim);
+                    continue;
+                }
+                if (cell.zone == 2)
+                {
+                    if (hasCover)
                     {
-                        bd.setPixelColour (x, y, colRim);
-                    }
-                    else if (hasCover)
-                    {
-                        const float u = (rx / labelR) * 0.5f + 0.5f;
-                        const float v = (ry / labelR) * 0.5f + 0.5f;
-                        const int sx  = juce::jlimit (0, cw - 1, (int) std::floor (u * (float) cw));
-                        const int sy  = juce::jlimit (0, ch - 1, (int) std::floor (v * (float) ch));
+                        const float rx = cell.dx * cosA - cell.dy * sinA;
+                        const float ry = cell.dx * sinA + cell.dy * cosA;
+                        const float u  = (rx * kInvLabelR) * 0.5f + 0.5f;
+                        const float v  = (ry * kInvLabelR) * 0.5f + 0.5f;
+                        const int sx   = juce::jlimit (0, cw - 1, (int) std::floor (u * (float) cw));
+                        const int sy   = juce::jlimit (0, ch - 1, (int) std::floor (v * (float) ch));
                         bd.setPixelColour (x, y, cachedDisplayCover_.getPixelAt (sx, sy));
                     }
                     else
@@ -589,24 +693,16 @@ void NowPlayingModule::drawPixelVinylDisc (juce::Graphics& g,
                     continue;
                 }
 
-                if (r >= outerR - 1.6f)
-                {
-                    bd.setPixelColour (x, y, colRim);
-                    continue;
-                }
-
-                // 像素高光斜纹（随黑胶旋转，视觉上立刻可见转动感）
-                const float ang = std::atan2 (ry, rx);
-                const bool onSpecular = (std::abs (ang - 0.7f) < 0.22f || std::abs (ang + 2.44f) < 0.22f)
-                                     && (r > labelR + 3.0f && r < outerR - 3.0f);
-                const bool onGroove = (((int) std::floor (r)) % 3 == 0);
-                bd.setPixelColour (x, y, onSpecular ? colSpec : (onGroove ? colGroove : colVinyl));
+                // zone == 5: 盘面纹路与像素高光斜纹（纯标量角度差分，零 sqrt / 零 atan2）
+                const float ang = wrapAnglePi (cell.baseAngle - vinylAngleRad_);
+                const bool onSpecular = (std::abs (ang - 0.7f) < 0.22f || std::abs (ang + 2.44f) < 0.22f);
+                bd.setPixelColour (x, y, onSpecular ? colSpec : (cell.onGroove ? colGroove : colVinyl));
             }
         }
     }
 
     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-    g.drawImage (disc, sq.getX(), sq.getY(), sq.getWidth(), sq.getHeight(), 0, 0, kGrid, kGrid);
+    g.drawImage (vinylScratch_, sq.getX(), sq.getY(), sq.getWidth(), sq.getHeight(), 0, 0, kVinylGrid, kVinylGrid);
 
     // 右上角极简像素唱臂（硬直折线，播放时贴近碟面，暂停时收起）
     if (side >= 48)
@@ -632,21 +728,24 @@ void NowPlayingModule::drawMarqueeText (juce::Graphics& g,
                                         const juce::String& text,
                                         const juce::Font& font,
                                         juce::Colour colour,
-                                        float scrollPx,
-                                        bool outlineForOverlay) const
+                                        float scrollPx) const
 {
     if (area.isEmpty() || text.isEmpty())
         return;
 
     juce::Graphics::ScopedSaveState ss (g);
     g.reduceClipRegion (area);
+    g.setFont (font);
+    g.setColour (colour);
 
     const int textW = juce::jmax (1, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text)));
     if (textW <= area.getWidth())
     {
-        drawOutlinedText (g, text, area, font, colour, juce::Justification::centredLeft, outlineForOverlay);
+        g.drawText (text, area, juce::Justification::centredLeft, true);
         return;
     }
+
+    lastPaintedTextOverflow_ = true;
 
     const juce::String loopStr = text + "   ///   ";
     const int loopW = juce::jmax (1, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, loopStr)));
@@ -654,8 +753,26 @@ void NowPlayingModule::drawMarqueeText (juce::Graphics& g,
 
     const juce::Rectangle<int> r1 (area.getX() - off,         area.getY(), loopW + 16, area.getHeight());
     const juce::Rectangle<int> r2 (area.getX() - off + loopW, area.getY(), loopW + 16, area.getHeight());
-    drawOutlinedText (g, loopStr, r1, font, colour, juce::Justification::centredLeft, outlineForOverlay);
-    drawOutlinedText (g, loopStr, r2, font, colour, juce::Justification::centredLeft, outlineForOverlay);
+    g.drawText (loopStr, r1, juce::Justification::centredLeft, false);
+    g.drawText (loopStr, r2, juce::Justification::centredLeft, false);
+}
+
+int NowPlayingModule::measureSourceBadgeWidth (const juce::String& sourceName) const
+{
+    const juce::String label = sourceName.isNotEmpty()
+                                   ? sourceName.toUpperCase()
+                                   : y2k::tr ("SYSTEM MEDIA").toUpperCase();
+    const auto font = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+    const int textW = juce::jmax (PinkXP::ui (24),
+                                  (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, label)));
+    const int dotW  = PinkXP::ui (8);
+    const int padW  = PinkXP::ui (12);
+    return dotW + textW + padW;
+}
+
+int NowPlayingModule::measureCompactBadgeWidthForTest (const juce::String& sourceName) const
+{
+    return measureSourceBadgeWidth (sourceName);
 }
 
 void NowPlayingModule::drawSourceBadge (juce::Graphics& g,
@@ -664,28 +781,28 @@ void NowPlayingModule::drawSourceBadge (juce::Graphics& g,
                                         bool playing,
                                         bool overlayMode) const
 {
-    if (area.getWidth() < 36 || area.getHeight() < 12)
+    if (area.getWidth() < PinkXP::ui (36) || area.getHeight() < PinkXP::ui (12))
         return;
 
     const juce::String label = sourceName.isNotEmpty()
                                    ? sourceName.toUpperCase()
                                    : y2k::tr ("SYSTEM MEDIA").toUpperCase();
-    const auto font = PinkXP::getNoteFont (9.0f, juce::Font::bold);
-    const int textW = juce::jmax (24, (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, label)));
-    const int dotW  = 8;
-    const int bw    = juce::jmin (area.getWidth(), dotW + textW + 10);
-    const juce::Rectangle<int> pill (area.getX(), area.getY(), bw, juce::jmin (area.getHeight(), 16));
+    const auto font  = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+    const int  bw    = juce::jmin (area.getWidth(), measureSourceBadgeWidth (sourceName));
+    const int  bh    = juce::jmin (area.getHeight(), PinkXP::ui (16));
+    const juce::Rectangle<int> pill (area.getX(), area.getCentreY() - bh / 2, bw, bh);
 
-    g.setColour (overlayMode ? juce::Colour (0xd8180c14) : PinkXP::face);
+    g.setColour (overlayMode ? juce::Colour (0xe61c0d18) : PinkXP::face);
     g.fillRect (pill);
     g.setColour (PinkXP::dark);
     g.drawRect (pill, 1);
 
     // 播放状态像素指示点
+    const int dotSz = juce::jmax (4, PinkXP::ui (4));
     g.setColour (playing ? PinkXP::ok : PinkXP::shdw);
-    g.fillRect (pill.getX() + 4, pill.getCentreY() - 2, 4, 4);
+    g.fillRect (pill.getX() + PinkXP::ui (4), pill.getCentreY() - dotSz / 2, dotSz, dotSz);
 
-    const auto textRc = pill.withTrimmedLeft (11).withTrimmedRight (3);
+    const auto textRc = pill.withTrimmedLeft (PinkXP::ui (11)).withTrimmedRight (PinkXP::ui (3));
     g.setFont (font);
     g.setColour (overlayMode ? juce::Colours::white : PinkXP::ink);
     g.drawText (label, textRc, juce::Justification::centredLeft, true);
@@ -716,9 +833,9 @@ void NowPlayingModule::drawProgressBar (juce::Graphics& g,
                                       (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, timeStr)) + 6);
         const auto timeRc = barRc.removeFromRight (tw);
         barRc.removeFromRight (6);
-        drawOutlinedText (g, timeStr, timeRc, font,
-                          overlayMode ? juce::Colours::white : PinkXP::ink,
-                          juce::Justification::centredRight, overlayMode);
+        g.setFont (font);
+        g.setColour (overlayMode ? juce::Colour (0xfff4e6f2) : PinkXP::ink);
+        g.drawText (timeStr, timeRc, juce::Justification::centredRight, true);
     }
 
     const int trackH = juce::jlimit (6, 10, barRc.getHeight());
@@ -799,13 +916,21 @@ void NowPlayingModule::paintClassicCard (juce::Graphics& g,
     if (work.getHeight() > compactStackH + PinkXP::ui (16))
         work = work.withSizeKeepingCentre (work.getWidth(), compactStackH);
 
+    // 透明覆层模式下在信息栈背后绘制硬边暗色半透明托板，确保单遍渲染文字与 Color Emoji 100% 锐利可读
+    if (overlayMode && work.getWidth() >= 48 && work.getHeight() >= 48)
+    {
+        drawOverlayBackingPlaque (g, work);
+        work = work.reduced (PinkXP::ui (8), PinkXP::ui (6));
+    }
+
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const double posSec = y2k::media::computeInterpolatedPositionSec (snap, nowSec);
+    lastPaintedWholeSec_ = (int) std::floor (posSec);
 
     // 顶部：来源软件徽章（可选）
     if (showSource_ && work.getHeight() >= PinkXP::ui (72))
     {
-        auto topRow = work.removeFromTop (18);
+        auto topRow = work.removeFromTop (PinkXP::ui (18));
         drawSourceBadge (g, topRow, snap.active ? snap.sourceAppName : y2k::tr ("IDLE"), snap.playing, overlayMode);
         work.removeFromTop (3);
     }
@@ -848,9 +973,9 @@ void NowPlayingModule::paintClassicCard (juce::Graphics& g,
     const auto titleCol  = overlayMode ? juce::Colours::white       : PinkXP::ink;
     const auto subCol    = overlayMode ? juce::Colour (0xffeae0ec)  : PinkXP::ink.withAlpha (0.76f);
 
-    drawMarqueeText (g, titleRc, titleText, titleFont, titleCol, marqueeScrollPx_, overlayMode);
+    drawMarqueeText (g, titleRc, titleText, titleFont, titleCol, marqueeScrollPx_);
     if (! subRc.isEmpty())
-        drawMarqueeText (g, subRc, subText, subFont, subCol, marqueeScrollPx_ * 0.75f, overlayMode);
+        drawMarqueeText (g, subRc, subText, subFont, subCol, marqueeScrollPx_ * 0.75f);
 
     drawProgressBar (g, progRc, posSec, snap.durationSec, true, overlayMode);
     if (! ctrlRc.isEmpty())
@@ -863,38 +988,47 @@ void NowPlayingModule::paintCompactStrip (juce::Graphics& g,
 {
     const bool overlayMode = PinkXP::isTransparentBackdrop() || PinkXP::isChromaKeySkin();
     auto work = area;
+    if (overlayMode && work.getWidth() >= 48 && work.getHeight() >= 24)
+    {
+        drawOverlayBackingPlaque (g, work);
+        work = work.reduced (PinkXP::ui (6), PinkXP::ui (4));
+    }
 
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const double posSec = y2k::media::computeInterpolatedPositionSec (snap, nowSec);
+    lastPaintedWholeSec_ = (int) std::floor (posSec);
 
     // 底部 6px 极简进度条
     const auto progRc = work.removeFromBottom (6);
     work.removeFromBottom (3);
 
     // 左侧小封面
-    if (showArtwork_ && work.getWidth() >= 150)
+    if (showArtwork_ && work.getWidth() >= PinkXP::ui (150))
     {
-        const int side = juce::jlimit (22, 40, work.getHeight());
+        const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (40), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         drawAlbumArtBox (g, artRc, snap);
-        work.removeFromLeft (6);
+        work.removeFromLeft (PinkXP::ui (6));
     }
 
     // 右侧紧凑控制按钮
-    if (showControls_ && work.getWidth() >= 120)
+    if (showControls_ && work.getWidth() >= PinkXP::ui (120))
     {
         const int ctrlW = PinkXP::ui (22) * 3 + PinkXP::ui (4) * 2 + 2;
         const auto ctrlRc = work.removeFromRight (ctrlW);
         drawTransportRow (g, ctrlRc, snap.playing, true);
-        work.removeFromRight (6);
+        work.removeFromRight (PinkXP::ui (6));
     }
 
-    // 右侧可选来源徽章
-    if (showSource_ && work.getWidth() >= 150)
+    // 右侧可选来源徽章（动态测宽 + DPI 缩放，绝不在 150%/200% DPI 下裁切）
+    if (showSource_ && work.getWidth() >= PinkXP::ui (140))
     {
-        const auto badgeRc = work.removeFromRight (74).withSizeKeepingCentre (74, 16);
-        drawSourceBadge (g, badgeRc, snap.active ? snap.sourceAppName : y2k::tr ("IDLE"), snap.playing, overlayMode);
-        work.removeFromRight (6);
+        const juce::String badgeText = snap.active ? snap.sourceAppName : y2k::tr ("IDLE");
+        const int badgeW = juce::jmin (work.getWidth() * 35 / 100, measureSourceBadgeWidth (badgeText));
+        const int badgeH = PinkXP::ui (16);
+        const auto badgeRc = work.removeFromRight (badgeW).withSizeKeepingCentre (badgeW, badgeH);
+        drawSourceBadge (g, badgeRc, badgeText, snap.playing, overlayMode);
+        work.removeFromRight (PinkXP::ui (6));
     }
 
     juce::String line;
@@ -906,7 +1040,7 @@ void NowPlayingModule::paintCompactStrip (juce::Graphics& g,
     const auto font = PinkXP::getNoteFont (12.0f, juce::Font::bold);
     drawMarqueeText (g, work, line, font,
                      overlayMode ? juce::Colours::white : PinkXP::ink,
-                     marqueeScrollPx_, overlayMode);
+                     marqueeScrollPx_);
 
     drawProgressBar (g, progRc, posSec, snap.durationSec, false, overlayMode);
 }
@@ -923,7 +1057,7 @@ void NowPlayingModule::paintRetroVinyl (juce::Graphics& g,
         const int maxSide  = juce::jmin (PinkXP::ui (208), juce::jmin (work.getHeight(), work.getWidth() / 3 + 22));
         const int discSide = juce::jlimit (52, juce::jmax (52, maxSide), work.getHeight());
         const auto discRc  = work.removeFromLeft (discSide).withSizeKeepingCentre (discSide, discSide);
-        drawPixelVinylDisc (g, discRc, snap);
+        drawPixelVinylDisc (g, discRc, snap, overlayMode);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
@@ -931,12 +1065,19 @@ void NowPlayingModule::paintRetroVinyl (juce::Graphics& g,
     if (work.getHeight() > compactStackH + PinkXP::ui (16))
         work = work.withSizeKeepingCentre (work.getWidth(), compactStackH);
 
+    if (overlayMode && work.getWidth() >= 48 && work.getHeight() >= 48)
+    {
+        drawOverlayBackingPlaque (g, work);
+        work = work.reduced (PinkXP::ui (8), PinkXP::ui (6));
+    }
+
     const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const double posSec = y2k::media::computeInterpolatedPositionSec (snap, nowSec);
+    lastPaintedWholeSec_ = (int) std::floor (posSec);
 
     if (showSource_ && work.getHeight() >= PinkXP::ui (72))
     {
-        auto topRow = work.removeFromTop (18);
+        auto topRow = work.removeFromTop (PinkXP::ui (18));
         drawSourceBadge (g, topRow, snap.active ? snap.sourceAppName : y2k::tr ("VINYL IDLE"), snap.playing, overlayMode);
         work.removeFromTop (3);
     }
@@ -967,9 +1108,9 @@ void NowPlayingModule::paintRetroVinyl (juce::Graphics& g,
     const auto titleCol  = overlayMode ? juce::Colours::white       : PinkXP::ink;
     const auto subCol    = overlayMode ? juce::Colour (0xffeae0ec)  : PinkXP::ink.withAlpha (0.76f);
 
-    drawMarqueeText (g, titleRc, titleText, titleFont, titleCol, marqueeScrollPx_, overlayMode);
+    drawMarqueeText (g, titleRc, titleText, titleFont, titleCol, marqueeScrollPx_);
     if (! subRc.isEmpty())
-        drawMarqueeText (g, subRc, subText, subFont, subCol, marqueeScrollPx_ * 0.75f, overlayMode);
+        drawMarqueeText (g, subRc, subText, subFont, subCol, marqueeScrollPx_ * 0.75f);
 
     drawProgressBar (g, progRc, posSec, snap.durationSec, true, overlayMode);
     if (! ctrlRc.isEmpty())

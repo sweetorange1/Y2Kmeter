@@ -41,7 +41,7 @@ namespace
         return [(NSNumber*) obj doubleValue];
     }
 
-    bool runOsascriptCommand (const juce::String& script)
+    bool runOsascriptCommand (const juce::String& script, juce::String* outStdout = nullptr)
     {
         if (script.isEmpty())
             return false;
@@ -52,8 +52,66 @@ namespace
         args.add (script);
         if (! proc.start (args))
             return false;
-        proc.waitForProcessToFinish (1200);
+        if (outStdout != nullptr)
+        {
+            *outStdout = proc.readAllProcessOutput().trim();
+            proc.waitForProcessToFinish (1200);
+        }
+        else
+        {
+            proc.waitForProcessToFinish (1200);
+        }
         return proc.getExitCode() == 0;
+    }
+
+    bool queryRunningPlayerSnapshot (const char* appName,
+                                     const char* bundleId,
+                                     const char* displayName,
+                                     bool durationInMs,
+                                     SystemMediaSnapshot& outSnap)
+    {
+        // 单条受保护查询脚本：由调用方先验 NSRunningApplication 确认已运行，绝不拉起未开播放器
+        const juce::String script =
+            "tell application \"" + juce::String (appName) + "\"\n"
+            "  set st to (player state as string)\n"
+            "  if st is \"playing\" or st is \"paused\" then\n"
+            "    set tName to (name of current track as string)\n"
+            "    set tArt to (artist of current track as string)\n"
+            "    set tAlb to (album of current track as string)\n"
+            "    set tDur to (duration of current track as string)\n"
+            "    set tPos to (player position as string)\n"
+            "    return st & tab & tName & tab & tArt & tab & tAlb & tab & tDur & tab & tPos\n"
+            "  end if\n"
+            "end tell\n"
+            "return \"\"";
+
+        juce::String output;
+        if (! runOsascriptCommand (script, &output) || output.isEmpty())
+            return false;
+
+        juce::StringArray parts;
+        parts.addTokens (output, "\t", {});
+        if (parts.size() < 6)
+            return false;
+
+        const auto stLower = parts[0].trim().toLowerCase();
+        if (stLower != "playing" && stLower != "paused")
+            return false;
+
+        outSnap = {};
+        outSnap.sourceAppId     = bundleId;
+        outSnap.sourceAppName   = displayName;
+        outSnap.snapshotWallSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        outSnap.title           = parts[1].trim();
+        outSnap.artist          = parts[2].trim();
+        outSnap.album           = parts[3].trim();
+        outSnap.playing         = (stLower == "playing");
+        outSnap.active          = outSnap.title.isNotEmpty();
+
+        const double durRaw = parts[4].trim().getDoubleValue();
+        outSnap.durationSec = (durationInMs && durRaw > 1000.0) ? (durRaw * 0.001) : juce::jmax (0.0, durRaw);
+        outSnap.positionSec = juce::jmax (0.0, parts[5].trim().getDoubleValue());
+        return outSnap.active;
     }
 
     class MacMediaBackend final : public IPlatformMediaBackend
@@ -160,8 +218,38 @@ namespace
                 onUpdate_ (std::move (snap));
         }
 
+        void queryInitialStateIfAlreadyRunning()
+        {
+            if (stopRequested_.load (std::memory_order_acquire))
+                return;
+
+            SystemMediaSnapshot initial;
+            bool found = false;
+            if (isBundleRunning (@"com.spotify.client"))
+                found = queryRunningPlayerSnapshot ("Spotify", "com.spotify.client", "Spotify", true, initial);
+
+            if (! found && ! stopRequested_.load (std::memory_order_acquire)
+                && isBundleRunning (@"com.apple.Music"))
+            {
+                found = queryRunningPlayerSnapshot ("Music", "com.apple.Music", "Apple Music", false, initial);
+            }
+
+            if (found && ! stopRequested_.load (std::memory_order_acquire))
+            {
+                {
+                    std::lock_guard<std::mutex> lk (cmdMutex_);
+                    lastActiveAppId_ = initial.sourceAppId;
+                }
+                if (onUpdate_)
+                    onUpdate_ (std::move (initial));
+            }
+        }
+
         void runCommandWorker()
         {
+            // 冷启动一次性快照同步：仅向已在运行的 Spotify / Apple Music 查询当前曲目，绝不拉起未运行应用
+            queryInitialStateIfAlreadyRunning();
+
             while (! stopRequested_.load (std::memory_order_acquire))
             {
                 TransportCommand cmd = TransportCommand::playPause;
