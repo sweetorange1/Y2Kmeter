@@ -95,6 +95,7 @@ public:
         std::function<void()>                                        onToggleWindowSizeLocked;
         std::function<void()>                                        onOpenObsGuide;
         std::function<void()>                                        onOpenShareCard;
+        std::function<void()>                                        onOpenExportVideo;
         std::function<void()>                                        onToggleAlwaysOnTop;
         std::function<void(PinkXP::BackdropMode)>                    onSelectBackdropMode;
         std::function<void(float)>                                   onOpacityChanged;
@@ -278,6 +279,7 @@ private:
         kMenuOpenObsGuide            = 17,
         kMenuPreviewReviewBanner     = 18,
         kMenuOpenShareCard           = 19,
+        kMenuOpenExportVideo         = 20,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -321,6 +323,7 @@ private:
         const bool sizeLockOn       = callbacks_.isWindowSizeLocked ? callbacks_.isWindowSizeLocked() : false;
         const bool hasObsGuide      = (bool) callbacks_.onOpenObsGuide;
         const bool hasShareCard     = (bool) callbacks_.onOpenShareCard;
+        const bool hasExportVideo   = (bool) callbacks_.onOpenExportVideo;
        #if ! defined (NDEBUG) || defined (Y2K_DIAG_BUILD)
         constexpr bool kIsDebugOrDiag = true;
        #else
@@ -340,6 +343,7 @@ private:
         const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
         const juce::String shareCardMenuLabel        = y2k::tr ("Desk Share Card");
+        const juce::String exportVideoMenuLabel      = y2k::tr ("Export Video (MP4)...");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
@@ -464,6 +468,17 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onOpenShareCard)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasExportVideo)
+        {
+            juce::PopupMenu::Item item (exportVideoMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onOpenExportVideo)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -673,6 +688,8 @@ private:
             menu.addItem (kMenuOpenObsGuide, obsGuideMenuLabel);
         if (hasShareCard)
             menu.addItem (kMenuOpenShareCard, shareCardMenuLabel);
+        if (hasExportVideo)
+            menu.addItem (kMenuOpenExportVideo, exportVideoMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
         // Direct top-level 4-Backdrop section + Opacity slider right beneath (1-click access!)
@@ -798,6 +815,11 @@ private:
 
                 case kMenuOpenShareCard:
                     if (auto fn = self->callbacks_.onOpenShareCard)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuOpenExportVideo:
+                    if (auto fn = self->callbacks_.onOpenExportVideo)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 

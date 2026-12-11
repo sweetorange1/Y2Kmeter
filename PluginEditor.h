@@ -31,6 +31,7 @@ namespace y2k::standalone { enum class PowerThrottleMode : int; }
 namespace y2k::preset { enum class VerticalFramePresetId : int; }
 namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace y2k::sharecard { class ShareCardDialog; }
+namespace y2k::video_export { class ExportVideoDialog; }
 namespace PinkXP { enum class BackdropMode : int; }
 
 // ==========================================================
@@ -278,6 +279,10 @@ public:
     juce::Image          captureShareCardWorkspaceCpu();
     void requestShareCardWorkspaceCapture (std::function<void (juce::Image)> onCaptured);
     y2k::sharecard::ShareCardDialog* getShareCardDialogForTest() const noexcept { return shareCardDialog_.get(); }
+    void openExportVideoDialog();
+    void closeExportVideoDialog();
+    bool isExportVideoDialogOpen() const noexcept;
+    y2k::video_export::ExportVideoDialog* getExportVideoDialogForTest() const noexcept { return exportVideoDialog_.get(); }
     juce::String getActivePresetDisplayName() const noexcept { return activePresetDisplayName_; }
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
@@ -1427,6 +1432,7 @@ private:
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
     std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
     std::unique_ptr<y2k::sharecard::ShareCardDialog>         shareCardDialog_;
+    std::unique_ptr<y2k::video_export::ExportVideoDialog>    exportVideoDialog_;
     juce::String                                             activePresetDisplayName_ { "Default Workspace" };
 public:
     void         setActiveWorkshopItemId (const juce::String& id);

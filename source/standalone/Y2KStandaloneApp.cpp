@@ -69,6 +69,7 @@
 #include "../steam/Y2KSteam.h"
 #include "../steam/Y2KAchievements.h"
 #include "../steam/Y2KWorkshop.h"
+#include "../export/OfflineVideoExporter.h"
 
 // WASAPI Loopback 采集器（捕捉系统混音输出 / 定向程序输出）
 #include "WasapiLoopbackCapture.h"
@@ -564,6 +565,17 @@ public:
             return;
         }
 
+        if (y2k::standalone::hasTestExportVideoCliArg (commandLine))
+        {
+            const bool neededRestore = hiddenInTray_ || mainWindow->isMinimised();
+            if (neededRestore)
+                restoreMainWindowFromTray();
+            bringMainWindowToForeground();
+            if (cachedEditor != nullptr)
+                cachedEditor->openExportVideoDialog();
+            return;
+        }
+
         if (y2k::standalone::hasTestShareCardCliArg (commandLine))
         {
             const bool neededRestore = hiddenInTray_ || mainWindow->isMinimised();
@@ -637,6 +649,29 @@ public:
         const auto startupCliBackdrop      = y2k::standalone::parseBackdropCliArg (commandLine);
         const bool startupTestReviewBanner = y2k::standalone::hasTestReviewBannerCliArg (commandLine);
         const bool startupTestShareCard    = y2k::standalone::hasTestShareCardCliArg (commandLine);
+        const bool startupTestExportVideo  = y2k::standalone::hasTestExportVideoCliArg (commandLine);
+        const auto startupExportVideoOut   = y2k::standalone::extractTestExportVideoOutDirCliArg (commandLine);
+
+        // P08 Zero-Pollution Headless CLI Self-Test (--test-export-video-out=<dir>):
+        // exports a deterministic 2s 60fps 16:9 demo MP4 without touching real %APPDATA% settings.
+        if (startupExportVideoOut.isNotEmpty())
+        {
+            bootAborted = true;
+            juce::File outDir (startupExportVideoOut);
+            outDir.createDirectory();
+            y2k::video_export::OfflineExportSpec spec;
+            spec.format       = y2k::video_export::VideoExportFormat::landscape16x9;
+            spec.fps          = 60;
+            spec.audio        = y2k::video_export::generateBuiltInDemoTrack (2.0);
+            spec.trimStartSec = 0.0;
+            spec.trimEndSec   = 2.0;
+            spec.outputFile   = outDir.getChildFile ("Y2Kmeter_CLI_SelfTest_16x9_60fps.mp4");
+            y2k::video_export::OfflineVideoExporter exporter;
+            const auto prog = exporter.runBlocking (spec);
+            setApplicationReturnValue (prog.completed ? 0 : 1);
+            quit();
+            return;
+        }
 
         if (launchedViaAutostartSteam_ && y2k::steam::backendLinked())
         {
@@ -1491,7 +1526,7 @@ public:
         {
             juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEditor (cachedEditor);
             auto alive = aliveFlag_;
-            juce::MessageManager::callAsync([this, alive, safeEditor, startupTestReviewBanner, startupTestShareCard]() {
+            juce::MessageManager::callAsync([this, alive, safeEditor, startupTestReviewBanner, startupTestShareCard, startupTestExportVideo]() {
                 if (! alive->load (std::memory_order_acquire)
                     || shuttingDown_ || safeEditor == nullptr || cachedEditor == nullptr)
                     return;
@@ -1567,6 +1602,15 @@ public:
                         if (! alive->load (std::memory_order_acquire) || shuttingDown_ || safeEditor == nullptr)
                             return;
                         safeEditor->openShareCardDialog();
+                    });
+                }
+                else if (startupTestExportVideo && ! hiddenInTray_)
+                {
+                    juce::Timer::callAfterDelay (450, [this, alive, safeEditor]()
+                    {
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_ || safeEditor == nullptr)
+                            return;
+                        safeEditor->openExportVideoDialog();
                     });
                 }
             });
@@ -3915,6 +3959,14 @@ private:
             {
                 cachedEditor->openShareCardDialog();
             }
+        };
+        trayCb.onOpenExportVideo         = [this]()
+        {
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->openExportVideoDialog();
         };
         trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };

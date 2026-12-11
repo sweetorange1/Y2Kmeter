@@ -1272,11 +1272,16 @@ public:
 
     // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenShareCardClicked;
+    // P08: WYSIWYG Beat Visual MV Exporter dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
+    std::function<void()> onOpenExportVideoClicked;
     juce::StringArray     getActiveModuleDisplayNames() const;
     bool                  isOverflowShareCardButtonVisibleForTest() const noexcept { return shareCardBtn.isVisible(); }
     juce::Rectangle<int>  getOverflowShareCardButtonBoundsForTest() const noexcept { return shareCardBtn.getBounds(); }
+    bool                  isOverflowExportVideoButtonVisibleForTest() const noexcept { return exportVideoBtn.isVisible(); }
+    juce::Rectangle<int>  getOverflowExportVideoButtonBoundsForTest() const noexcept { return exportVideoBtn.getBounds(); }
     void                  setToolbarOverflowExpandedForTest (bool expanded) { setToolbarOverflowExpanded (expanded); }
     void                  clickOverflowShareCardButtonForTest() { if (shareCardBtn.onClick) shareCardBtn.onClick(); }
+    void                  clickOverflowExportVideoButtonForTest() { if (exportVideoBtn.onClick) exportVideoBtn.onClick(); }
 
     // Single-Expand Accordion Preset Popup state builder & trigger (exposed for tests & UI)
     y2k::ui::PresetAccordionState buildPresetAccordionState() const;
@@ -1559,6 +1564,7 @@ private:
     HideChromeButton hideBtn;
     juce::TextButton toolbarOverflowBtn; // 工具栏宽度不足时显示"More"，展开二级控制区
     juce::TextButton shareCardBtn;       // P09：展开 More 二级控制区时直达 3 秒桌搭分享卡
+    juce::TextButton exportVideoBtn;     // P08：展开 More 二级控制区时直达所见即所得导出音乐视频 MP4
     bool             chromeVisible = true;
 
     // 布局锁定态（v1.8.3）：true = 一切拖动/resize 交互均早退。由 Editor 在
@@ -1801,6 +1807,7 @@ private:
     static constexpr int kPresetActionOnboardingWizard = 1005;
     static constexpr int kPresetActionObsGuide         = 1007;
     static constexpr int kPresetActionShareCard        = 1008;
+    static constexpr int kPresetActionExportVideo      = 1009;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };

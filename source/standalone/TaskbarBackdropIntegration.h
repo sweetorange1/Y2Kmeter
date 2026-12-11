@@ -131,6 +131,34 @@ inline bool hasTestShareCardCliArg (const juce::String& commandLine)
     return false;
 }
 
+inline bool hasTestExportVideoCliArg (const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+    for (const auto& raw : tokens)
+    {
+        const auto tok = raw.unquoted().trim();
+        if (tok.equalsIgnoreCase ("--test-export-video")
+            || tok.equalsIgnoreCase ("--preview-export-video"))
+            return true;
+    }
+    return false;
+}
+
+inline juce::String extractTestExportVideoOutDirCliArg (const juce::String& commandLine)
+{
+    static constexpr const char* kPrefix = "--test-export-video-out=";
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+    for (const auto& raw : tokens)
+    {
+        const auto tok = raw.unquoted().trim();
+        if (tok.startsWithIgnoreCase (kPrefix))
+            return tok.substring ((int) std::strlen (kPrefix)).unquoted().trim();
+    }
+    return {};
+}
+
 inline bool hasClearJumpListCliArg (const juce::String& commandLine)
 {
     juce::StringArray tokens;

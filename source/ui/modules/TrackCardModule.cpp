@@ -767,7 +767,7 @@ void TrackCardModule::setPeakDbOverrideForTest (bool enabled, float peakDb)
 
 juce::ValueTree TrackCardModule::saveModuleSpecificState() const
 {
-    juce::ValueTree t ("TrackCardState");
+    juce::ValueTree t ("state");
     t.setProperty ("style",             (int) style_,       nullptr);
     t.setProperty ("trackTitle",        trackTitle_,        nullptr);
     t.setProperty ("producerCredit",    producerCredit_,    nullptr);

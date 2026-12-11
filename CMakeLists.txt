@@ -804,6 +804,13 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ShareCardDialog.h
   source/ui/ShareCardDialog.cpp
 
+  # P08: 所见即所得「一键导出 Beat 视觉 MV」（离线步进渲染 + 原生硬件 MP4 编码，零 FFmpeg / 零 Steam 依赖）
+  source/export/Mp4VideoEncoder.h
+  source/export/OfflineVideoExporter.h
+  source/export/OfflineVideoExporter.cpp
+  source/ui/ExportVideoDialog.h
+  source/ui/ExportVideoDialog.cpp
+
   # === 分析模块 ===
   source/ui/modules/LoudnessModule.h
   source/ui/modules/LoudnessModule.cpp
@@ -963,6 +970,7 @@ if (APPLE)
     source/standalone/MacAppLifecycle_mac.mm
     source/system/SystemMediaInfo_mac.mm
     source/ui/ClipboardImage_mac.mm
+    source/export/Mp4VideoEncoder_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
     source/ui/modules/MilkdropModule_mac.h
@@ -1014,13 +1022,20 @@ target_link_libraries(Y2Kmeter_milkdrop PRIVATE ${Y2KM_COMMON_LINK_LIBS})
 #                      见 source/standalone/AppAudioTargets.cpp）
 #   两者都是系统自带 DLL（Win8+ / 全版本），不引入新的分发依赖。
 if (WIN32)
+  set(Y2KM_PLUGIN_SOURCES_WIN
+    source/export/Mp4VideoEncoder_win.cpp
+  )
+  target_sources(Y2Kmeter PRIVATE ${Y2KM_PLUGIN_SOURCES_WIN})
+  target_sources(Y2Kmeter_milkdrop PRIVATE ${Y2KM_PLUGIN_SOURCES_WIN})
+
   target_link_libraries(Y2Kmeter PRIVATE ole32 uuid avrt mmdevapi version)
   target_link_libraries(Y2Kmeter_milkdrop PRIVATE ole32 uuid avrt mmdevapi version)
   # v3.3 电脑状态模块：PDH 性能计数器 / DXGI 显卡枚举 / WMI（读取用户自行运行的
   #   LibreHardwareMonitor 温度）。源文件里也有 #pragma comment，这里显式列出便于审阅。
   # P01 遥测插件异步请求：winhttp
-  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
-  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp)
+  # P08 原生 Windows Media Foundation H.264 + AAC 硬件 MP4 编码：mfplat / mfreadwrite / mfuuid / mf
+  target_link_libraries(Y2Kmeter PRIVATE pdh dxgi wbemuuid oleaut32 winhttp mfplat mfreadwrite mfuuid mf)
+  target_link_libraries(Y2Kmeter_milkdrop PRIVATE pdh dxgi wbemuuid oleaut32 winhttp mfplat mfreadwrite mfuuid mf)
 endif()
 
 # ==========================================================
@@ -1036,6 +1051,7 @@ if (APPLE)
     "-framework ScreenCaptureKit"
     "-framework AVFoundation"
     "-framework CoreMedia"
+    "-framework CoreVideo"
     "-framework Foundation"
     "-framework Carbon"
   )
@@ -1043,6 +1059,7 @@ if (APPLE)
     "-framework ScreenCaptureKit"
     "-framework AVFoundation"
     "-framework CoreMedia"
+    "-framework CoreVideo"
     "-framework Foundation"
     "-framework Carbon"
   )
@@ -1979,6 +1996,22 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_share_card_p09_test COMMAND Y2Kmeter_share_card_p09_test)
 
+# P08 所见即所得「一键导出 Beat 视觉 MV」离线渲染 + BT.709 NV12 + 原生 Media Foundation MP4 编码验收套件
+add_executable(Y2Kmeter_video_export_p08_test tests/video_export_p08_test.cpp)
+target_compile_features(Y2Kmeter_video_export_p08_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_video_export_p08_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_video_export_p08_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_video_export_p08_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_video_export_p08_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_video_export_p08_test COMMAND Y2Kmeter_video_export_p08_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================
@@ -2006,7 +2039,7 @@ if (WIN32)
   target_link_libraries(Y2Kmeter_perf_audit_bench PRIVATE
     Y2Kmeter
     ${Y2KM_COMMON_LINK_LIBS}
-    ole32 uuid avrt mmdevapi version pdh dxgi wbemuuid oleaut32 winhttp
+    ole32 uuid avrt mmdevapi version pdh dxgi wbemuuid oleaut32 winhttp mfplat mfreadwrite mfuuid mf
   )
   if (MSVC)
     target_compile_options(Y2Kmeter_perf_audit_bench PRIVATE /utf-8)

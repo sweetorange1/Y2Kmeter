@@ -691,6 +691,19 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible (shareCardBtn);
     shareCardBtn.setVisible (false);
 
+    // P08：工具栏 More 溢出二级控制区内的「导出音乐视频」快捷按钮（不影响主工具栏宽度与 360px 吸附条）
+    exportVideoBtn.setButtonText ("Export Video");
+    exportVideoBtn.setTooltip (y2k::help::make ("Export Video",
+        "Export a zero-dropped-frame 1080p Beat Visual MV MP4 directly from your current workspace layout."));
+    exportVideoBtn.onClick = [this]()
+    {
+        setToolbarOverflowExpanded (false);
+        if (onOpenExportVideoClicked)
+            onOpenExportVideoClicked();
+    };
+    addAndMakeVisible (exportVideoBtn);
+    exportVideoBtn.setVisible (false);
+
     // 左下角：FPS 限制按钮 + 实时 FPS 标签
     //   · 按钮文案循环："30FPS" → "60FPS" → "120FPS" → "no limit"（中文：不限制）
     fpsBtn.setButtonText ("120FPS");
@@ -2776,10 +2789,14 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         maxItemW = juce::jmax (maxItemW, iw);
     }
 
-    // 悬停提示总开关 + 3 秒桌搭分享卡入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
-    static constexpr int kShareCardMenuItemId = 9998;
+    // 悬停提示总开关 + 3 秒桌搭分享卡 / 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
+    static constexpr int kShareCardMenuItemId   = 9998;
+    static constexpr int kExportVideoMenuItemId = 9997;
     if (enabledOnlyTypes.isEmpty())
     {
+        if (onOpenShareCardClicked || onOpenExportVideoClicked)
+            m.addSeparator();
+
         if (onOpenShareCardClicked)
         {
            #if JUCE_MAC
@@ -2787,13 +2804,24 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
            #else
             const juce::String shareText = y2k::tr ("Desk Share Card (Ctrl+Shift+S)");
            #endif
-            m.addSeparator();
             juce::PopupMenu::Item shareItem (shareText);
             shareItem.itemID = kShareCardMenuItemId;
             m.addItem (std::move (shareItem));
 
             int iw = 180, ih = 22;
             lfRef.getIdealPopupMenuItemSize (shareText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+
+        if (onOpenExportVideoClicked)
+        {
+            const juce::String exportText = y2k::tr ("Export Video (MP4)...");
+            juce::PopupMenu::Item exportItem (exportText);
+            exportItem.itemID = kExportVideoMenuItemId;
+            m.addItem (std::move (exportItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (exportText, false, 22, iw, ih);
             maxItemW = juce::jmax (maxItemW, iw);
         }
 
@@ -2894,6 +2922,13 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         {
             if (self->onOpenShareCardClicked)
                 self->onOpenShareCardClicked();
+            return;
+        }
+
+        if (result == kExportVideoMenuItemId)
+        {
+            if (self->onOpenExportVideoClicked)
+                self->onOpenExportVideoClicked();
             return;
         }
 
@@ -3602,6 +3637,7 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     stickExitBtn.toFront (false);
     stickToggleBtn.toFront (false);
     shareCardBtn.toFront (false);
+    exportVideoBtn.toFront (false);
 }
 
 void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
@@ -3644,7 +3680,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
         &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
         &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
-        &toolbarOverflowBtn, &shareCardBtn, &gainBtn, &hideBtn
+        &toolbarOverflowBtn, &shareCardBtn, &exportVideoBtn, &gainBtn, &hideBtn
     };
 
     const bool hasPopupOrOverlay = toolbarOverflowExpanded
@@ -4301,6 +4337,12 @@ void ModuleWorkspace::resized()
             const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Share Card"));
             return juce::jmax (PinkXP::ui (68), (int) std::ceil (tw) + PinkXP::ui (16));
         }();
+        const int exportVideoBtnW = [&]()
+        {
+            const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+            const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Export Video"));
+            return juce::jmax (PinkXP::ui (78), (int) std::ceil (tw) + PinkXP::ui (16));
+        }();
         const int minThemeW      = PinkXP::ui (verticalStick ? 28 : 220);
 
        #if JUCE_WINDOWS
@@ -4332,7 +4374,7 @@ void ModuleWorkspace::resized()
                                          bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hasRightNeighbour, bool includeLeftBoundaryDiv,
-                                         bool sShareCard = false) -> int
+                                         bool sShareCard = false, bool sExportVideo = false) -> int
         {
             int total = 0;
             bool hasPrevOnRight = hasRightNeighbour;
@@ -4352,6 +4394,7 @@ void ModuleWorkspace::resized()
             if (sGain)                           addSec (btnW);
             if (sFft)                            addSec (fftLabelW + fftLblGap + fftBtnW);
             if (sShareCard)                      addSec (shareCardBtnW);
+            if (sExportVideo)                    addSec (exportVideoBtnW);
 
             if (includeLeftBoundaryDiv && hasPrevOnRight)
                 total += divW;
@@ -4443,7 +4486,8 @@ void ModuleWorkspace::resized()
                                          bool sLayout, bool sStick,
                                          bool sGrid, bool sFps, bool sGain, bool sFft,
                                          bool hideExcluded,
-                                         bool sShareCard = false)
+                                         bool sShareCard = false,
+                                         bool sExportVideo = false)
         {
             bool hasPrevOnRight = hasRightNeighbour;
             auto beginSection = [&]()
@@ -4628,6 +4672,19 @@ void ModuleWorkspace::resized()
             {
                 shareCardBtn.setVisible (false);
             }
+
+            // ---- 9. P08 导出音乐视频按钮（仅在 More 溢出二级控制区显示，不影响主栏宽度）----
+            if (sExportVideo)
+            {
+                beginSection();
+                auto expArea = area.removeFromRight (exportVideoBtnW);
+                exportVideoBtn.setBounds (expArea.withSizeKeepingCentre (exportVideoBtnW, btnH));
+                exportVideoBtn.setVisible (true);
+            }
+            else if (hideExcluded)
+            {
+                exportVideoBtn.setVisible (false);
+            }
         };
 
         // 3) 放置主工具栏右侧可见控制区
@@ -4652,6 +4709,7 @@ void ModuleWorkspace::resized()
             if (! toolbarOverflowExpanded)
             {
                 shareCardBtn.setVisible (false);
+                exportVideoBtn.setVisible (false);
                 if (toolbarOverflowBackdrop != nullptr)
                     toolbarOverflowBackdrop->setVisible (false);
                 toolbarOverflowPanelBounds = {};
@@ -4664,16 +4722,19 @@ void ModuleWorkspace::resized()
                     addChildComponent (*toolbarOverflowBackdrop);
                 }
 
-                const bool showOverflowShare = (onOpenShareCardClicked != nullptr);
+                const bool showOverflowShare  = (onOpenShareCardClicked != nullptr);
+                const bool showOverflowExport = (onOpenExportVideoClicked != nullptr);
                 if (! showOverflowShare)
                     shareCardBtn.setVisible (false);
+                if (! showOverflowExport)
+                    exportVideoBtn.setVisible (false);
 
                 const int hiddenNeed = measureSectionsWidth (hideSource, hideLang,
                                                              hideLayout, hideStick,
                                                              hideGrid, hideFps, hideGain, hideFft,
                                                              false /*no right neighbour*/,
                                                              false /*no left boundary div*/,
-                                                             showOverflowShare);
+                                                             showOverflowShare, showOverflowExport);
                 const auto bar       = getToolbarArea();
                 const int panelNeed  = hiddenNeed + PinkXP::ui (16);
                 const int panelWCap  = juce::jmax (PinkXP::ui (140), bar.getWidth() - 8);
@@ -4695,7 +4756,7 @@ void ModuleWorkspace::resized()
                                           hideLayout, hideStick,
                                           hideGrid, hideFps, hideGain, hideFft,
                                           false /*do not hide main-bar controls*/,
-                                          showOverflowShare);
+                                          showOverflowShare, showOverflowExport);
                 }
                 else
                 {
@@ -4703,10 +4764,12 @@ void ModuleWorkspace::resized()
                     struct OverflowRow
                     {
                         bool src = false, lang = false, layout = false, stick = false;
-                        bool grid = false, fps = false, gain = false, fft = false, shareCard = false;
+                        bool grid = false, fps = false, gain = false, fft = false;
+                        bool shareCard = false, exportVideo = false;
                         bool any() const noexcept
                         {
-                            return src || lang || layout || stick || grid || fps || gain || fft || shareCard;
+                            return src || lang || layout || stick || grid || fps || gain || fft
+                                || shareCard || exportVideo;
                         }
                     };
                     const int innerCap = juce::jmax (PinkXP::ui (120), panelWCap - 12);
@@ -4721,7 +4784,7 @@ void ModuleWorkspace::resized()
                         const int w = measureSectionsWidth (cand.src, cand.lang,
                                                             cand.layout, cand.stick,
                                                             cand.grid, cand.fps, cand.gain, cand.fft,
-                                                            false, false, cand.shareCard);
+                                                            false, false, cand.shareCard, cand.exportVideo);
                         if (rows.back().any() && w > innerCap)
                         {
                             rows.emplace_back();
@@ -4733,15 +4796,16 @@ void ModuleWorkspace::resized()
                         }
                     };
 
-                    tryAddToRow (hideSource,        [] (OverflowRow& r, bool v) { r.src       = v; });
-                    tryAddToRow (hideLang,          [] (OverflowRow& r, bool v) { r.lang      = v; });
-                    tryAddToRow (hideLayout,        [] (OverflowRow& r, bool v) { r.layout    = v; });
-                    tryAddToRow (hideStick,         [] (OverflowRow& r, bool v) { r.stick     = v; });
-                    tryAddToRow (hideGrid,          [] (OverflowRow& r, bool v) { r.grid      = v; });
-                    tryAddToRow (hideFps,           [] (OverflowRow& r, bool v) { r.fps       = v; });
-                    tryAddToRow (hideGain,          [] (OverflowRow& r, bool v) { r.gain      = v; });
-                    tryAddToRow (hideFft,           [] (OverflowRow& r, bool v) { r.fft       = v; });
-                    tryAddToRow (showOverflowShare, [] (OverflowRow& r, bool v) { r.shareCard = v; });
+                    tryAddToRow (hideSource,         [] (OverflowRow& r, bool v) { r.src         = v; });
+                    tryAddToRow (hideLang,           [] (OverflowRow& r, bool v) { r.lang        = v; });
+                    tryAddToRow (hideLayout,         [] (OverflowRow& r, bool v) { r.layout      = v; });
+                    tryAddToRow (hideStick,          [] (OverflowRow& r, bool v) { r.stick       = v; });
+                    tryAddToRow (hideGrid,           [] (OverflowRow& r, bool v) { r.grid        = v; });
+                    tryAddToRow (hideFps,            [] (OverflowRow& r, bool v) { r.fps         = v; });
+                    tryAddToRow (hideGain,           [] (OverflowRow& r, bool v) { r.gain        = v; });
+                    tryAddToRow (hideFft,            [] (OverflowRow& r, bool v) { r.fft         = v; });
+                    tryAddToRow (showOverflowShare,  [] (OverflowRow& r, bool v) { r.shareCard   = v; });
+                    tryAddToRow (showOverflowExport, [] (OverflowRow& r, bool v) { r.exportVideo = v; });
 
                     const int numRows = juce::jmax (1, (int) rows.size());
                     const int panelW  = panelWCap;
@@ -4761,7 +4825,7 @@ void ModuleWorkspace::resized()
                         placeControlSections (rowRect, dummyDivs, false,
                                               r.src, r.lang, r.layout, r.stick,
                                               r.grid, r.fps, r.gain, r.fft,
-                                              false, r.shareCard);
+                                              false, r.shareCard, r.exportVideo);
                     }
                 }
             }
@@ -4770,6 +4834,7 @@ void ModuleWorkspace::resized()
         {
             toolbarOverflowBtn.setVisible (false);
             shareCardBtn.setVisible (false);
+            exportVideoBtn.setVisible (false);
             if (toolbarOverflowBackdrop != nullptr)
                 toolbarOverflowBackdrop->setVisible (false);
             toolbarOverflowPanelBounds = {};
@@ -4834,6 +4899,7 @@ void ModuleWorkspace::resized()
         langBtn.setVisible  (false);
         toolbarOverflowBtn.setVisible (false);
         shareCardBtn.setVisible (false);
+        exportVideoBtn.setVisible (false);
         toolbarOverflowCollapsed = false;
         toolbarOverflowExpanded  = false;
         if (toolbarOverflowBackdrop != nullptr)
@@ -5404,6 +5470,10 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
                     if (safe->onOpenShareCardClicked)
                         safe->onOpenShareCardClicked();
                     break;
+                case kPresetActionExportVideo:
+                    if (safe->onOpenExportVideoClicked)
+                        safe->onOpenExportVideoClicked();
+                    break;
                 default:
                     break;
             }
@@ -5438,6 +5508,10 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
        #else
         st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Ctrl+Shift+S)"), false, true });
        #endif
+    }
+    if (onOpenExportVideoClicked)
+    {
+        st.utilityItems.push_back ({ kPresetActionExportVideo, y2k::tr ("Export Video (MP4)..."), false, true });
     }
     if (hasWizard)
     {

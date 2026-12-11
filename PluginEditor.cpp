@@ -57,6 +57,7 @@
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/WorkshopBrowserWindow.h"
 #include "source/ui/ShareCardDialog.h"
+#include "source/ui/ExportVideoDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/SteamReviewBanner.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
@@ -3900,6 +3901,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (void* h = shareCardDialog_->getWindowHandle())
                 out.push_back (h);
         }
+        if (exportVideoDialog_ != nullptr && exportVideoDialog_->isVisible())
+        {
+            if (void* h = exportVideoDialog_->getWindowHandle())
+                out.push_back (h);
+        }
         return out;
     });
 
@@ -4368,6 +4374,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     workspace->onOpenShareCardClicked = [this]()
     {
         openShareCardDialog();
+    };
+    workspace->onOpenExportVideoClicked = [this]()
+    {
+        openExportVideoDialog();
     };
 
 #if JUCE_WINDOWS
@@ -5037,6 +5047,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     steamResidentHandoffDialog_.reset();
     obsGuideDialog_.reset();
     shareCardDialog_.reset();
+    exportVideoDialog_.reset();
     {
         workshopCapturePending_.store (false, std::memory_order_release);
         std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
@@ -16841,6 +16852,68 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
 void Y2KmeterAudioProcessorEditor::closeShareCardDialog()
 {
     shareCardDialog_.reset();
+}
+
+bool Y2KmeterAudioProcessorEditor::isExportVideoDialogOpen() const noexcept
+{
+    return exportVideoDialog_ != nullptr;
+}
+
+void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
+{
+    if (editorBeingDestructed)
+        return;
+
+    if (exportVideoDialog_ != nullptr)
+    {
+        exportVideoDialog_->setVisible (true);
+        exportVideoDialog_->toFront (true);
+        enforceAlwaysFloatingAboveMain();
+        return;
+    }
+
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+    y2k::video_export::ExportVideoCallbacks cbs;
+    cbs.queryWorkspaceSnapshot = [safeEd]() -> y2k::video_export::ExportVideoWorkspaceSnapshot
+    {
+        y2k::video_export::ExportVideoWorkspaceSnapshot snap;
+        if (auto* self = safeEd.getComponent())
+        {
+            snap.backdropMode = PinkXP::getBackdropMode();
+            snap.isPluginHost = self->isPluginHost;
+            if (self->workspace != nullptr)
+            {
+                snap.layoutXml  = self->workspace->saveLayoutAsXml();
+                const auto ca   = self->workspace->getCanvasArea();
+                if (ca.getWidth() >= 64 && ca.getHeight() >= 64)
+                    snap.canvasSize = { ca.getWidth(), ca.getHeight() };
+            }
+        }
+        return snap;
+    };
+    cbs.onCloseRequested = [safeEd]()
+    {
+        juce::MessageManager::callAsync ([safeEd]()
+        {
+            if (auto* self = safeEd.getComponent())
+                self->closeExportVideoDialog();
+        });
+    };
+    cbs.onStatusFeedback = [safeEd] (const juce::String& msg)
+    {
+        if (auto* self = safeEd.getComponent())
+            if (self->workspace != nullptr && msg.isNotEmpty())
+                self->workspace->showStatusToast (msg);
+    };
+
+    const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
+    exportVideoDialog_ = std::make_unique<y2k::video_export::ExportVideoDialog> (anchor, std::move (cbs));
+    enforceAlwaysFloatingAboveMain();
+}
+
+void Y2KmeterAudioProcessorEditor::closeExportVideoDialog()
+{
+    exportVideoDialog_.reset();
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)
