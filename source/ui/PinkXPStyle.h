@@ -797,6 +797,8 @@ namespace PinkXP
     //   工作区空白缝隙保持 100% 透明与点击穿透；传空函数可清除谓词）
     void markChromaChromeOnlyArea (juce::Component& root,
                                    std::function<bool(juce::Point<int> localPos)> isChromeHit);
+    // 临时固定某个 chroma 区域保持显露（用于绿幕/透明模式下的新手引导，保证高亮的底部工具栏按钮清晰可见；退出引导时置 false 恢复自动隐身）
+    void setChromaRegionPinned (juce::Component& root, bool pinned);
     // c 所属的区域当前是否处于"悬停显示"状态；非抠像/透明模式恒为 true
     bool isChromaRevealed (const juce::Component& c);
     // 订阅悬停显露区域变化（离开抠像/透明模式时也会以 (prev, nullptr) 通知）

@@ -727,6 +727,12 @@ set(Y2KM_PLUGIN_SOURCES
   # 悬停提示（HoverHelp）：按钮 / 仪表模块详细说明 + Pink XP 风格提示窗口
   source/ui/HoverHelp.h
   source/ui/HoverHelp.cpp
+  # 5 秒首启场景 4 选 1 向导 + 四赛道定制新手引导
+  source/ui/OnboardingFlow.h
+  source/ui/OnboardingFlow.cpp
+  # Steam 老用户温和邀评非模态底条（运行期经 y2k::steam 隔离，非 Steam / VST3 零符号）
+  source/ui/SteamReviewBanner.h
+  source/ui/SteamReviewBanner.cpp
   # 进程级 UI 偏好（悬停提示开关 / 界面语言），独立于布局与预设
   source/ui/UiPrefs.h
   source/ui/UiPrefs.cpp
@@ -1846,6 +1852,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_osc_harmonic_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_osc_harmonic_test COMMAND Y2Kmeter_osc_harmonic_test)
+
+# 5 秒首启场景 4 选 1 向导 + 四赛道新手引导状态机、布局避让与双语离屏渲染单测
+add_executable(Y2Kmeter_onboarding_test tests/onboarding_test.cpp)
+target_compile_features(Y2Kmeter_onboarding_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_onboarding_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_onboarding_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_onboarding_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_onboarding_test COMMAND Y2Kmeter_onboarding_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

@@ -901,6 +901,10 @@ ModuleWorkspace::ModuleWorkspace()
                         if (safe->onWorkshopClicked)
                             safe->onWorkshopClicked();
                         break;
+                    case kPresetActionOnboardingWizard:
+                        if (safe->onOnboardingWizardClicked)
+                            safe->onOnboardingWizardClicked();
+                        break;
                     default:
                         break;
                 }
@@ -5135,6 +5139,98 @@ void ModuleWorkspace::setLayoutPresetUiVisible (bool shouldBeVisible)
     repaint();
 }
 
+void ModuleWorkspace::openPaletteForOnboarding()
+{
+    ensurePalettePanel();
+    if (palettePanel == nullptr)
+        return;
+    palettePanel->show();
+    updatePalettePanelPlacement();
+}
+
+void ModuleWorkspace::closePaletteForOnboarding()
+{
+    if (palettePanel != nullptr && palettePanel->isShowing())
+        palettePanel->dismiss();
+}
+
+juce::Rectangle<int> ModuleWorkspace::getOpenPaletteBounds() const
+{
+    if (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
+        return palettePanel->getBounds();
+    return {};
+}
+
+juce::Rectangle<int> ModuleWorkspace::getOnboardingSpotlightBounds (OnboardingSpotlightTarget target) const
+{
+    const auto canvas  = getCanvasArea();
+    const auto toolbar = getToolbarArea();
+
+    auto expandSafely = [this] (juce::Rectangle<int> r) -> juce::Rectangle<int>
+    {
+        if (r.isEmpty())
+            return {};
+        return r.expanded (4, 3).getIntersection (getLocalBounds());
+    };
+
+    switch (target)
+    {
+        case OnboardingSpotlightTarget::themeAndSkin:
+            if (themeBar.isVisible() && ! themeBar.getBounds().isEmpty())
+                return expandSafely (themeBar.getBounds());
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+
+        case OnboardingSpotlightTarget::audioSource:
+            if (audioSourceBox.isVisible() && ! audioSourceBox.getBounds().isEmpty())
+            {
+                auto r = audioSourceBox.getBounds();
+                if (audioSourceLabel.isVisible() && ! audioSourceLabel.getBounds().isEmpty())
+                    r = r.getUnion (audioSourceLabel.getBounds());
+                return expandSafely (r);
+            }
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+
+        case OnboardingSpotlightTarget::presetsAndStick:
+        {
+            juce::Rectangle<int> r;
+            if (layoutPresetBox.isVisible() && ! layoutPresetBox.getBounds().isEmpty())
+                r = layoutPresetBox.getBounds();
+            if (stickBtn.isVisible() && ! stickBtn.getBounds().isEmpty())
+                r = r.isEmpty() ? stickBtn.getBounds() : r.getUnion (stickBtn.getBounds());
+            if (stickToggleBtn.isVisible() && ! stickToggleBtn.getBounds().isEmpty())
+                r = r.isEmpty() ? stickToggleBtn.getBounds() : r.getUnion (stickToggleBtn.getBounds());
+            if (! r.isEmpty())
+                return expandSafely (r);
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+        }
+
+        case OnboardingSpotlightTarget::stickControl:
+        {
+            juce::Rectangle<int> r;
+           #if JUCE_WINDOWS
+            if (stickBtn.isVisible() && ! stickBtn.getBounds().isEmpty())
+                r = stickBtn.getBounds();
+            if (stickExitBtn.isVisible() && ! stickExitBtn.getBounds().isEmpty())
+                r = r.isEmpty() ? stickExitBtn.getBounds() : r.getUnion (stickExitBtn.getBounds());
+            if (stickToggleBtn.isVisible() && ! stickToggleBtn.getBounds().isEmpty())
+                r = r.isEmpty() ? stickToggleBtn.getBounds() : r.getUnion (stickToggleBtn.getBounds());
+           #endif
+            if (! r.isEmpty())
+                return expandSafely (r);
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+        }
+
+        case OnboardingSpotlightTarget::hideChrome:
+            if (hideBtn.isVisible() && ! hideBtn.getBounds().isEmpty())
+                return expandSafely (hideBtn.getBounds());
+            return ! toolbar.isEmpty() ? toolbar : canvas;
+
+        case OnboardingSpotlightTarget::canvas:
+        default:
+            return canvas;
+    }
+}
+
 void ModuleWorkspace::setStickActive (bool active, int edge)
 {
     const int clampedEdge = active ? juce::jlimit (0, 3, edge) : 0;
@@ -5242,13 +5338,17 @@ void ModuleWorkspace::rebuildLayoutPresetItems()
 
     const bool hasLocal    = saveLoadUiVisible;
     const bool hasWorkshop = workshopUiVisible;
-    const bool hasActions  = hasLocal || hasWorkshop;
+    const bool hasWizard   = layoutPresetUiVisible;
+    const bool hasActions  = hasLocal || hasWorkshop || hasWizard;
 
-    // 1) 顶部预设操作区：本地保存/载入 + Steam 创意工坊分享/下载
+    // 1) 顶部预设操作区：本地保存/载入 + Steam 创意工坊分享/下载 + 5 秒场景向导
     if (hasActions)
     {
         if (layoutPresetUiVisible)
             layoutPresetBox.addSectionHeading (hasWorkshop ? "Presets & Workshop" : "Local Presets");
+
+        if (hasWizard)
+            layoutPresetBox.addItem ("Quick Setup Wizard...", kPresetActionOnboardingWizard);
 
         if (hasLocal)
         {

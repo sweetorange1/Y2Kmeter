@@ -1,0 +1,1269 @@
+// ==========================================================
+// tests/onboarding_test.cpp
+//   5 秒首启场景 4 选 1 向导 + 四赛道新手引导自动化测试。
+//
+//   覆盖：
+//     1) 4 场景 × 3 步骤 × Steam/非 Steam × 菜单/透明态 纯状态机校验
+//     2) 气泡落位几何避让（含 1200×280 矮条、360×900 侧栏、模块侧避让）
+//     3) OnboardingChooserContent 鼠标/快捷键交互与 6 皮肤 × EN/ZH 尺寸自检
+//     4) OnboardingCoachOverlay 自毁回调安全（UAF 防护）与右键聚光灯事件
+//     5) PluginProcessor 持久化往返（含旧存档兼容）与 PluginEditor 4 赛道实机集成
+//     6) 可选 --dump-png <dir> 导出离线 SoftwareImageType 像素验收截图
+// ==========================================================
+
+#include <JuceHeader.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "source/i18n/Localisation.h"
+#include "source/standalone/AutostartHelper.h"
+#include "source/steam/Y2KSteam.h"
+#include "source/ui/ModuleWorkspace.h"
+#include "source/ui/OnboardingFlow.h"
+#include "source/ui/PinkXPStyle.h"
+#include "source/ui/SteamReviewBanner.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+#if JUCE_WINDOWS
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
+
+namespace
+{
+
+int gFailures = 0;
+
+void check (bool cond, const char* msg)
+{
+    if (! cond)
+    {
+        ++gFailures;
+        std::fprintf (stderr, "[FAIL] %s\n", msg);
+    }
+}
+
+void pumpPendingMessages (int waitMs)
+{
+   #if JUCE_WINDOWS
+    const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) juce::jmax (1, waitMs);
+    do
+    {
+        MSG msg {};
+        while (::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            ::TranslateMessage (&msg);
+            ::DispatchMessageW (&msg);
+        }
+        if (juce::Time::getMillisecondCounter() < deadline)
+            juce::Thread::sleep (5);
+    } while (juce::Time::getMillisecondCounter() < deadline);
+   #else
+    juce::Thread::sleep (juce::jmax (1, waitMs));
+   #endif
+}
+
+juce::Image renderComponentSoftware (juce::Component& comp, int w, int h)
+{
+    comp.setBounds (0, 0, w, h);
+    juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+    juce::Graphics g (img);
+    comp.paintEntireComponent (g, true);
+    return img;
+}
+
+void savePngIfRequested (const juce::File& dumpDir, const juce::String& name, const juce::Image& img)
+{
+    if (! dumpDir.isDirectory())
+        return;
+    juce::PNGImageFormat png;
+    auto outFile = dumpDir.getChildFile (name);
+    if (auto stream = outFile.createOutputStream())
+    {
+        stream->setPosition (0);
+        stream->truncate();
+        png.writeImageToStream (img, *stream);
+    }
+}
+
+void testStateMachineAndDescriptors()
+{
+    using namespace y2k::onboarding;
+
+    check (scenarioFromInt (0) == Scenario::none,          "scenarioFromInt(0)");
+    check (scenarioFromInt (1) == Scenario::musicDesk,     "scenarioFromInt(1)");
+    check (scenarioFromInt (2) == Scenario::pixelPet,      "scenarioFromInt(2)");
+    check (scenarioFromInt (3) == Scenario::proAudio,      "scenarioFromInt(3)");
+    check (scenarioFromInt (4) == Scenario::streamOverlay, "scenarioFromInt(4)");
+    check (scenarioFromInt (99) == Scenario::none,         "scenarioFromInt(99) clamps to none");
+    check (getStepCount (Scenario::none) == 0,             "none has 0 steps");
+
+    const Scenario all[4] = {
+        Scenario::musicDesk, Scenario::pixelPet, Scenario::proAudio, Scenario::streamOverlay
+    };
+
+    for (Scenario s : all)
+    {
+        const int expectedSteps = (s == Scenario::streamOverlay)
+                                      ? 4
+                                      : (s == Scenario::proAudio && isStickModeSupportedOnPlatform() ? 4 : 3);
+        check (getStepCount (s) == expectedSteps, "scenario step count matches design");
+        check (juce::String (scenarioTitleKey (s)).isNotEmpty(),    "scenario title non-empty");
+        check (juce::String (scenarioSubtitleKey (s)).isNotEmpty(), "scenario subtitle non-empty");
+        for (bool steam : { false, true })
+        {
+            const auto tags = scenarioTagKeys (s, steam);
+            for (const char* t : tags)
+                check (juce::String (t).isNotEmpty(), "scenario tag non-empty");
+
+            for (int step = 0; step < expectedSteps; ++step)
+            {
+                const auto d = getStepDescriptor (s, step, steam, false, PinkXP::BackdropMode::normal);
+                check (d.scenario == s, "descriptor scenario matches");
+                check (d.stepIndex == step, "descriptor stepIndex matches");
+                check (d.totalSteps == expectedSteps, "descriptor totalSteps matches");
+                check (juce::String (d.titleKey).isNotEmpty(), "step title non-empty");
+                check (juce::String (d.bodyKey).isNotEmpty(),  "step body non-empty");
+                if (d.action != ActionKind::none)
+                    check (juce::String (d.actionButtonKey).isNotEmpty(), "action has label");
+            }
+        }
+    }
+
+    // 验证赛道 1 Step 1 动作与中文译文（“打开复古音乐播放器并收听电台”）
+    {
+        const auto dMusic0 = getStepDescriptor (Scenario::musicDesk, 0, false);
+        check (dMusic0.action == ActionKind::openRetroPlayer, "musicDesk step 0 opens retro player on demand");
+        check (juce::String (dMusic0.actionButtonKey) == "Open Retro Player & Radio", "musicDesk step 0 button key");
+    }
+
+    // 验证 Steam vs 非 Steam 赛道 1 Step 3 差异
+    const auto dSteam    = getStepDescriptor (Scenario::musicDesk, 2, true);
+    const auto dNonSteam = getStepDescriptor (Scenario::musicDesk, 2, false);
+    check (dSteam.action == ActionKind::openWorkshop, "musicDesk step 2 steam has Workshop action");
+    check (dNonSteam.action == ActionKind::none,      "musicDesk step 2 non-steam hides Workshop action");
+
+    // 验证 VirtuPet Step 1 右键菜单打开态切换文案，且 Step 3 绝不诱导脱离模块
+    const auto dPetClosed = getStepDescriptor (Scenario::pixelPet, 0, false, false);
+    const auto dPetOpen   = getStepDescriptor (Scenario::pixelPet, 0, false, true);
+    check (dPetClosed.allowCanvasRightClickForPet, "pixelPet step 0 allows canvas right-click");
+    check (juce::String (dPetClosed.bodyKey) != juce::String (dPetOpen.bodyKey), "pixelPet menu open changes body");
+    const auto dPetStep3Normal = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::normal);
+    const auto dPetStep3Trans  = getStepDescriptor (Scenario::pixelPet, 2, false, false, PinkXP::BackdropMode::transparent);
+    check (dPetStep3Normal.action == ActionKind::togglePetTransparent, "pixelPet step 3 toggles transparent (no pop-out)");
+    check (juce::String (dPetStep3Normal.actionButtonKey) != juce::String (dPetStep3Trans.actionButtonKey),
+           "pixelPet step 3 flips label between Normal and Transparent");
+
+    // 验证 OBS 赛道 4 步：Step 1 开启绿幕，Step 2 绿幕下显示关闭绿幕按钮、正常背景下隐藏按钮
+    const auto dStream0    = getStepDescriptor (Scenario::streamOverlay, 0, false, false, PinkXP::BackdropMode::normal);
+    const auto dStream1On  = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::greenScreen);
+    const auto dStream1Off = getStepDescriptor (Scenario::streamOverlay, 1, false, false, PinkXP::BackdropMode::normal);
+    check (dStream0.action == ActionKind::enableGreenScreen,     "stream step 0 enables green screen");
+    check (dStream1On.action == ActionKind::disableGreenScreen,  "stream step 1 disables green screen when active");
+    check (dStream1Off.action == ActionKind::none,               "stream step 1 hides disable button when already normal");
+
+    // 验证专业混音赛道 Windows 下第 3 步 Stick 贴边模式引导与开/关文案切换
+    if (isStickModeSupportedOnPlatform())
+    {
+        const auto dStickOff = getStepDescriptor (Scenario::proAudio, 2, false, false, PinkXP::BackdropMode::normal, false);
+        const auto dStickOn  = getStepDescriptor (Scenario::proAudio, 2, false, false, PinkXP::BackdropMode::normal, true);
+        check (dStickOff.spotlight == SpotlightKind::stickControl, "proAudio step 3 spotlights stickControl");
+        check (dStickOff.action == ActionKind::toggleStickMode,    "proAudio step 3 toggles stick mode");
+        check (juce::String (dStickOff.actionButtonKey) != juce::String (dStickOn.actionButtonKey),
+               "proAudio step 3 flips label between Enable and Exit Stick Mode");
+        const auto dProLast = getStepDescriptor (Scenario::proAudio, 3, false, false, PinkXP::BackdropMode::normal, false);
+        check (dProLast.action == ActionKind::switchToTranscriber, "proAudio step 4 offers Try Transcriber");
+    }
+}
+
+void testBubblePlacementGeometry()
+{
+    using namespace y2k::onboarding;
+
+    struct Case
+    {
+        const char*          name;
+        juce::Rectangle<int> editor;
+        juce::Rectangle<int> spotlight;
+        int                  bw;
+        int                  bh;
+        bool                 preferSide;
+        bool                 expectNoOverlap;
+    };
+
+    const Case cases[] = {
+        { "OBS 1200x280 bottom-left SKIN",   { 0, 0, 1200, 280 }, { 8, 240, 320, 36 },   380, 134, false, true },
+        { "OBS 1200x280 bottom-right Hide",  { 0, 0, 1200, 280 }, { 1120, 240, 72, 36 }, 380, 134, false, true },
+        { "OBS 1200x280 bottom Source",      { 0, 0, 1200, 280 }, { 860, 240, 180, 36 }, 380, 134, false, true },
+        { "Pet right-side module",           { 0, 0, 1120, 680 }, { 820, 380, 260, 220 }, 380, 140, true,  true },
+        { "ProAudio top-left module",        { 0, 0, 1440, 800 }, { 8, 30, 620, 360 },   390, 146, true,  true },
+        { "VirtuPet full canvas",            { 0, 0, 1120, 680 }, { 4, 28, 1112, 610 },  390, 146, false, false },
+        { "Narrow 360x900 sidebar",          { 0, 0, 360, 900 },  { 8, 860, 344, 34 },   340, 148, false, true }
+    };
+
+    for (const auto& c : cases)
+    {
+        const auto b = computeCoachBubbleBounds (c.editor, c.spotlight, c.bw, c.bh, c.preferSide);
+        check (! b.isEmpty(), c.name);
+        check (c.editor.contains (b), c.name);
+        if (c.expectNoOverlap)
+            check (! b.intersects (c.spotlight), c.name);
+    }
+}
+
+void testChooserAndOverlayInteractions (const juce::File& dumpDir)
+{
+    using namespace y2k::onboarding;
+
+    const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+    struct LangGuard
+    {
+        juce::String saved;
+        ~LangGuard() { if (saved.isNotEmpty()) y2k::i18n::setLanguage (saved); }
+    } langGuard { prevLang };
+    juce::ignoreUnused (langGuard);
+
+    // 1) 6 皮肤 × 2 语言尺寸校验 + 离屏渲染
+    const PinkXP::SkinId skins[] = {
+        PinkXP::SkinId::pinkXP,
+        PinkXP::SkinId::chrome,
+        PinkXP::SkinId::modern,
+        PinkXP::SkinId::glass,
+        PinkXP::SkinId::neon,
+        PinkXP::SkinId::crt
+    };
+
+    for (const char* lang : { "en", "zh-CN" })
+    {
+        y2k::i18n::setLanguage (lang);
+        for (auto skin : skins)
+        {
+            PinkXP::applySkin (skin);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+            OnboardingChooserContent chooser (true);
+            const auto req = chooser.computeRequiredSize();
+            check (req.x >= 680 && req.x <= 960, "chooser required width reasonable");
+            check (req.y >= 420 && req.y <= 640, "chooser required height reasonable");
+
+            const auto img = renderComponentSoftware (chooser, req.x, req.y);
+            check (img.isValid() && img.getWidth() == req.x && img.getHeight() == req.y, "chooser rendered");
+
+            if (skin == PinkXP::SkinId::pinkXP)
+                savePngIfRequested (dumpDir, juce::String ("chooser_pixel_") + lang + ".png", img);
+            else if (skin == PinkXP::SkinId::crt && juce::String (lang) == "zh-CN")
+                savePngIfRequested (dumpDir, "chooser_crt_zh.png", img);
+            else if (skin == PinkXP::SkinId::neon && juce::String (lang) == "en")
+                savePngIfRequested (dumpDir, "chooser_neon_en.png", img);
+        }
+    }
+
+    // 恢复默认皮肤与英文做按键与回调测试
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    y2k::i18n::setLanguage ("en");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    // 2) Chooser 键盘 1-4 & Esc 回调
+    {
+        Scenario picked = Scenario::none;
+        bool skipped = false;
+        OnboardingChooserContent chooser (false);
+        chooser.setBounds (0, 0, 760, 460);
+        chooser.onScenarioChosen = [&] (Scenario s) { picked = s; };
+        chooser.onSkipChosen     = [&]() { skipped = true; };
+
+        check (chooser.keyPressed (juce::KeyPress ('1', juce::ModifierKeys(), '1')), "key 1 handled");
+        check (picked == Scenario::musicDesk, "key 1 picks musicDesk");
+        check (chooser.keyPressed (juce::KeyPress ('2', juce::ModifierKeys(), '2')), "key 2 handled");
+        check (picked == Scenario::pixelPet, "key 2 picks pixelPet");
+        check (chooser.keyPressed (juce::KeyPress ('3', juce::ModifierKeys(), '3')), "key 3 handled");
+        check (picked == Scenario::proAudio, "key 3 picks proAudio");
+        check (chooser.keyPressed (juce::KeyPress ('4', juce::ModifierKeys(), '4')), "key 4 handled");
+        check (picked == Scenario::streamOverlay, "key 4 picks streamOverlay");
+        check (chooser.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)), "Esc handled");
+        check (skipped, "Esc triggers skip");
+    }
+
+    // 3) CoachOverlay 自毁回调安全性（回调内立即 reset overlay，不可崩溃）
+    {
+        auto overlay = std::make_unique<OnboardingCoachOverlay>();
+        bool nextCalled = false;
+        bool skipCalled = false;
+        overlay->onNextRequested = [&]()
+        {
+            nextCalled = true;
+            overlay.reset();
+        };
+        overlay->onSkipRequested = [&]()
+        {
+            skipCalled = true;
+            overlay.reset();
+        };
+        overlay->setBounds (0, 0, 1200, 280);
+        overlay->showStep (getStepDescriptor (Scenario::streamOverlay, 0, false), { 8, 240, 300, 36 });
+        check (overlay->isStepActive(), "overlay active");
+        check (overlay->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)), "Enter triggers next safely");
+        check (nextCalled && overlay == nullptr, "self-destroying next callback completed safely");
+
+        overlay = std::make_unique<OnboardingCoachOverlay>();
+        overlay->onSkipRequested = [&]()
+        {
+            skipCalled = true;
+            overlay.reset();
+        };
+        overlay->setBounds (0, 0, 1120, 680);
+        overlay->showStep (getStepDescriptor (Scenario::pixelPet, 0, false), { 8, 30, 1100, 600 });
+        overlay->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)); // open confirm
+        overlay->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // confirm skip -> self-destroy
+        check (skipCalled && overlay == nullptr, "self-destroying skip callback completed safely");
+    }
+}
+
+void testProcessorAndEditorIntegration (const juce::File& dumpDir)
+{
+    using namespace y2k::onboarding;
+
+    // 1) 持久化往返（含 onboardingScenario 与旧存档缺键兼容）
+    {
+        Y2KmeterAudioProcessor p1;
+        check (! p1.isTutorialCompleted(), "fresh processor tutorialCompleted == false");
+        check (p1.getOnboardingScenario() == 0, "fresh processor onboardingScenario == 0");
+
+        p1.setTutorialCompleted (true);
+        p1.setOnboardingScenario (static_cast<int> (Scenario::streamOverlay));
+        juce::MemoryBlock blob;
+        p1.getStateInformation (blob);
+
+        Y2KmeterAudioProcessor p2;
+        p2.setStateInformation (blob.getData(), (int) blob.getSize());
+        check (p2.isTutorialCompleted(), "restored tutorialCompleted == true");
+        check (p2.getOnboardingScenario() == static_cast<int> (Scenario::streamOverlay), "restored onboardingScenario == 4");
+    }
+
+    struct ScopedWrapperType
+    {
+        explicit ScopedWrapperType (juce::AudioProcessor::WrapperType wt)
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (wt);
+        }
+        ~ScopedWrapperType()
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        }
+    };
+
+    // 2) Editor 插件宿主屏蔽校验（VST3 下必须彻底禁用引导）
+    {
+        ScopedWrapperType wtGuard (juce::AudioProcessor::wrapperType_VST3);
+        juce::ignoreUnused (wtGuard);
+        Y2KmeterAudioProcessor vstProc;
+        check (vstProc.wrapperType == juce::AudioProcessor::wrapperType_VST3, "vstProc has wrapperType_VST3");
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> vstEd (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (vstProc.createEditor()));
+        check (vstEd != nullptr, "created VST3 editor");
+        if (vstEd != nullptr)
+        {
+            vstEd->applyOnboardingScenarioAndStartGuide (Scenario::pixelPet);
+            check (! vstEd->isOnboardingActive(), "VST3 host strictly ignores onboarding");
+            vstEd->showSteamReviewBanner();
+            check (! vstEd->isSteamReviewBannerVisible(), "VST3 host strictly ignores SteamReviewBanner");
+        }
+        vstEd.reset();
+    }
+
+    // 3) Standalone Editor 4 赛道实机集成 + 离屏截图验收
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+    ScopedWrapperType standaloneGuard (juce::AudioProcessor::wrapperType_Standalone);
+    juce::ignoreUnused (standaloneGuard);
+    Y2KmeterAudioProcessor proc;
+    check (proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone, "proc has wrapperType_Standalone");
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    check (ed != nullptr, "created Standalone Y2KmeterAudioProcessorEditor");
+    if (ed == nullptr)
+        return;
+
+    // 构造期不应在未上屏时自动弹顶层窗口或占住 overlay
+    check (! ed->isOnboardingActive(), "headless editor ctor does not eagerly launch onboarding");
+
+    // 赛道 2（电子宠物）中文离屏快照
+    const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+    struct LangGuard
+    {
+        juce::String saved;
+        ~LangGuard() { if (saved.isNotEmpty()) y2k::i18n::setLanguage (saved); }
+    } langGuard { prevLang };
+    juce::ignoreUnused (langGuard);
+
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    auto findOverlay = [&]() -> y2k::onboarding::OnboardingCoachOverlay*
+    {
+        for (int i = 0; i < ed->getNumChildComponents(); ++i)
+            if (auto* ov = dynamic_cast<y2k::onboarding::OnboardingCoachOverlay*> (ed->getChildComponent (i)))
+                return ov;
+        return nullptr;
+    };
+
+    // 赛道 1（听歌桌搭）中文离屏快照：验证进入后绝不自动打开 Winamp，须等用户点击按钮
+    ed->applyOnboardingScenarioAndStartGuide (Scenario::musicDesk);
+    pumpPendingMessages (30);
+    check (ed->isOnboardingActive(), "musicDesk guide active");
+    check (! ed->hasActiveWinampModule(), "musicDesk does NOT auto-open Winamp before user clicks button");
+    check (proc.getOnboardingScenario() == static_cast<int> (Scenario::musicDesk), "processor records musicDesk");
+    {
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track1_music_step1_zh.png", img);
+    }
+
+    // 赛道 2（电子宠物）Step 1 与 Step 3（无脱离，改透明穿底引导）中文离屏快照
+    ed->applyOnboardingScenarioAndStartGuide (Scenario::pixelPet);
+    check (ed->isOnboardingActive(), "pixelPet guide active");
+    check (proc.getOnboardingScenario() == static_cast<int> (Scenario::pixelPet), "processor records pixelPet");
+    {
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track2_pet_step1_zh.png", img);
+    }
+    if (auto* ov = findOverlay())
+    {
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1 (auto-adds pet)
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (transparent guide)
+        check (ov->getCurrentDescriptor().action == ActionKind::togglePetTransparent,
+               "pixelPet step 3 live descriptor uses togglePetTransparent");
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track2_pet_step3_zh.png", img);
+    }
+
+    // 赛道 3（专业混音）：验证点击“展开齿轮设置”后抽屉真正保持打开，且覆盖层放行抽屉内点击
+    ed->applyOnboardingScenarioAndStartGuide (Scenario::proAudio);
+    check (ed->isOnboardingActive(), "proAudio guide active");
+    check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal, "proAudio uses normal backdrop");
+    {
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track3_pro_step1_zh.png", img);
+    }
+    if (auto* ov = findOverlay())
+    {
+        if (ov->onActionRequested)
+            ov->onActionRequested (ActionKind::openModuleGear);
+        pumpPendingMessages (40);
+        const auto drawerBounds = ModulePanel::getOpenInWindowDrawerBoundsIn (*ed);
+        #if JUCE_WINDOWS
+        check (! drawerBounds.isEmpty(), "proAudio openModuleGear keeps control drawer open after async dispatch");
+        #endif
+        if (! drawerBounds.isEmpty())
+        {
+            const auto pt = drawerBounds.getCentre();
+            if (! ov->getBubbleBounds().contains (pt))
+                check (! ov->hitTest (pt.x, pt.y), "coach overlay passes mouse hitTest through to open gear drawer");
+        }
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track3_pro_step1_drawer_zh.png", img);
+
+        // 推进至 Step 3/4（Stick 贴边模式引导）：验证聚光灯框住底栏「吸附」按钮并导出验收截图
+        if (isStickModeSupportedOnPlatform())
+        {
+            ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 0 -> 1
+            ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (Stick)
+            check (ov->getCurrentDescriptor().action == ActionKind::toggleStickMode,
+                   "proAudio live step 3 uses toggleStickMode");
+            check (! ov->getHighlightArea().isEmpty(), "proAudio Stick step has valid spotlight");
+            const auto stickImg = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+            savePngIfRequested (dumpDir, "track3_pro_step3_stick_zh.png", stickImg);
+        }
+    }
+
+    // 赛道 4（OBS 直播挂件，1200×280）：验证默认正常背景 + 右侧极坐标声环 + 绿幕开/关 4 步闭环
+    ed->applyOnboardingScenarioAndStartGuide (Scenario::streamOverlay);
+    check (ed->isOnboardingActive(), "streamOverlay guide active");
+    check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal, "streamOverlay starts in normal backdrop");
+    {
+        bool hasVisualStage = false;
+        bool hasTempoKey    = false;
+        if (auto* ws = ed->getWorkspace())
+        {
+            for (int i = 0; i < ws->getNumModules(); ++i)
+            {
+                if (auto* m = ws->getModule (i))
+                {
+                    if (m->getModuleType() == ModuleType::visualStage) hasVisualStage = true;
+                    if (m->getModuleType() == ModuleType::tempoKey)    hasTempoKey    = true;
+                }
+            }
+        }
+        check (hasVisualStage && ! hasTempoKey, "streamOverlay preset replaces Tempo/Key with Polar Radar (visualStage)");
+    }
+    {
+        const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+        savePngIfRequested (dumpDir, "track4_obs_step1_normal_zh.png", img);
+    }
+
+    // 模拟用户点击 Step 1「开启绿幕模式」→ 进入绿幕 + 自动推进至 Step 2（引导关闭绿幕）
+    if (auto* ov = findOverlay())
+    {
+        if (ov->onActionRequested)
+            ov->onActionRequested (ActionKind::enableGreenScreen);
+        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::greenScreen, "enableGreenScreen activates greenScreen");
+        check (PinkXP::isChromaRevealed (*ed), "Editor chrome stays revealed during OBS greenScreen step");
+        check (ov->getCurrentDescriptor().stepIndex == 1, "enableGreenScreen advances to step 2 (disable guide)");
+        {
+            const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+            savePngIfRequested (dumpDir, "track4_obs_step2_green_zh.png", img);
+        }
+
+        // 模拟用户点击 Step 2「关闭绿幕模式」→ 恢复正常背景
+        if (ov->onActionRequested)
+            ov->onActionRequested (ActionKind::disableGreenScreen);
+        check (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal, "disableGreenScreen restores normal backdrop");
+        check (ov->getCurrentDescriptor().action == ActionKind::none, "step 2 hides disable button once back to normal");
+        {
+            const auto img = renderComponentSoftware (*ed, ed->getWidth(), ed->getHeight());
+            savePngIfRequested (dumpDir, "track4_obs_step2_off_zh.png", img);
+        }
+
+        // 走完 Step 3 & Step 4（先临时开回绿幕验证结束时自动解除 chroma 固定）
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 1 -> 2 (3/4)
+        check (ed->isOnboardingActive(), "step 3/4 still active");
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 2 -> 3 (4/4)
+        check (ed->isOnboardingActive(), "step 4/4 still active");
+        ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // step 3 -> Done! (completeTutorial)
+    }
+    check (! ed->isOnboardingActive(), "completing step 4/4 deactivates onboarding");
+    check (proc.isTutorialCompleted(), "completing marks processor tutorialCompleted == true");
+    check (! PinkXP::isChromaRevealed (*ed), "chroma reveal unpinned after completing onboarding");
+
+    // 清理：切回正常背景以免污染后续测试状态
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    ed.reset();
+}
+
+void testAutostartAndSteamWorkshopChooser()
+{
+    using namespace y2k::onboarding;
+
+    // 1) 场景默认自启动策略：桌面伴侣类（1/2）默认勾选，专业/直播工具类（3/4）默认不勾选
+    check (defaultAutostartForScenario (Scenario::musicDesk),     "defaultAutostart(musicDesk) == true");
+    check (defaultAutostartForScenario (Scenario::pixelPet),      "defaultAutostart(pixelPet) == true");
+    check (! defaultAutostartForScenario (Scenario::proAudio),    "defaultAutostart(proAudio) == false");
+    check (! defaultAutostartForScenario (Scenario::streamOverlay), "defaultAutostart(streamOverlay) == false");
+    check (! defaultAutostartForScenario (Scenario::none),        "defaultAutostart(none) == false");
+
+    // 2) 非 Steam 构建：绝对不展示 Steam 创意工坊按钮
+    {
+        OnboardingChooserContent nonSteam (false, true);
+        const auto sz = nonSteam.computeRequiredSize();
+        nonSteam.setBounds (0, 0, sz.x, sz.y);
+        check (nonSteam.getWorkshopButtonBounds().isEmpty(),
+               "non-Steam chooser hides Steam Workshop secondary button");
+        check (! nonSteam.getAutostartRowBounds().isEmpty(),
+               "chooser shows autostart row when enabled");
+        check (nonSteam.isAutostartChecked(),
+               "chooser initially checks autostart for card 0 (musicDesk)");
+
+        // 键盘切到 Card 2 (proAudio) -> 自启动随场景取消勾选；切回 Card 1 (pixelPet) -> 重新勾选
+        nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::downKey)); // 0 -> 2 (proAudio)
+        check (! nonSteam.isAutostartChecked(),
+               "moving focus to proAudio auto-unchecks autostart");
+        nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::upKey));   // 2 -> 0 (musicDesk)
+        nonSteam.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)); // 0 -> 1 (pixelPet)
+        check (nonSteam.isAutostartChecked(),
+               "moving focus to pixelPet auto-checks autostart");
+
+        // 直接按数字键 3 选择 proAudio（未手动覆写）-> 回调拿到 autostart == false
+        Scenario picked = Scenario::none;
+        bool pickedAuto = true;
+        nonSteam.onScenarioChosenWithAutostart = [&] (Scenario s, bool autoOn)
+        {
+            picked = s;
+            pickedAuto = autoOn;
+        };
+        nonSteam.keyPressed (juce::KeyPress ('3'));
+        check (picked == Scenario::proAudio && ! pickedAuto,
+               "key '3' passes autostart=false when not manually overridden");
+
+        // 用户手动覆写复选框后，按 '3' 仍保留用户明确勾选态
+        nonSteam.setInitialAutostartState (true, true);
+        picked = Scenario::none;
+        pickedAuto = false;
+        nonSteam.keyPressed (juce::KeyPress ('3'));
+        check (picked == Scenario::proAudio && pickedAuto,
+               "manual autostart override is preserved across scenario choice");
+    }
+
+    // 3) Steam 构建：展示创意工坊按钮且不与 Skip 按钮重叠（EN / ZH 双语校验）
+    for (const char* lang : { "en", "zh-CN" })
+    {
+        y2k::i18n::setLanguage (lang);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        OnboardingChooserContent steamChooser (true, true);
+        const auto sz = steamChooser.computeRequiredSize();
+        steamChooser.setBounds (0, 0, sz.x, sz.y);
+
+        const auto wsBtn   = steamChooser.getWorkshopButtonBounds();
+        const auto skipBtn = steamChooser.getSkipButtonBounds();
+        const auto optRow  = steamChooser.getAutostartRowBounds();
+        check (! wsBtn.isEmpty(), "Steam chooser displays Workshop secondary button");
+        check (steamChooser.getLocalBounds().contains (wsBtn), "Workshop button inside chooser bounds");
+        check (! wsBtn.intersects (skipBtn), "Workshop button does not overlap Skip button");
+        check (! optRow.intersects (wsBtn), "Autostart row does not overlap Workshop button");
+        check (! optRow.intersects (skipBtn), "Autostart row does not overlap Skip button");
+
+        bool wsClicked = false;
+        steamChooser.onWorkshopChosen = [&]() { wsClicked = true; };
+        const auto img = renderComponentSoftware (steamChooser, sz.x, sz.y);
+        check (img.isValid(), "Steam chooser software render succeeds");
+
+        // 直接模拟点击 Workshop 按钮中心（通过 mouseDown）
+        const auto fakeMouse = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::MouseEvent clickEv (
+            fakeMouse, wsBtn.getCentre().toFloat(),
+            juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+            &steamChooser, &steamChooser,
+            juce::Time::getCurrentTime(),
+            wsBtn.getCentre().toFloat(),
+            juce::Time::getCurrentTime(), 1, false);
+        steamChooser.mouseDown (clickEv);
+        check (wsClicked, "clicking Steam Workshop button invokes onWorkshopChosen");
+    }
+    y2k::i18n::setLanguage ("en");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    // 4) AutostartHelper --autostart 参数拼装/解析 + 干跑模式安全校验（绝不触碰真实 HKCU Run）
+    {
+        const auto winCmd = y2k::standalone::buildWindowsAutostartCommand ("C:\\Program Files\\Y2Kmeter\\Y2Kmeter.exe");
+        check (winCmd == "\"C:\\Program Files\\Y2Kmeter\\Y2Kmeter.exe\" --autostart",
+               "buildWindowsAutostartCommand quotes exePath and appends --autostart");
+        check (! y2k::standalone::hasAutostartCommandLineFlag (""), "empty cmdline has no --autostart");
+        check (y2k::standalone::hasAutostartCommandLineFlag ("--autostart"), "bare --autostart detected");
+        check (y2k::standalone::hasAutostartCommandLineFlag ("\"--autostart\""), "quoted --autostart detected");
+        check (y2k::standalone::hasAutostartCommandLineFlag ("--foo --AUTOSTART --bar"), "case-insensitive --autostart detected");
+        check (! y2k::standalone::hasAutostartCommandLineFlag ("--autostart-extra"), "partial prefix --autostart-extra rejected");
+    }
+
+    // 5) Steam --autostart 静默常驻绕过（跳过 SteamAPI_RestartAppIfNecessary，零强拉弹窗/不霸占正在游戏）
+    {
+        static int sNormalInitCalls = 0;
+        static int sExCalls         = 0;
+        static bool sLastSkipFlag   = false;
+        sNormalInitCalls = 0;
+        sExCalls = 0;
+        sLastSkipFlag = false;
+
+        y2k::steam::Backend mock {};
+        mock.initialise = []() -> bool { ++sNormalInitCalls; return true; };
+        mock.initialiseEx = [] (bool skip) -> bool
+        {
+            ++sExCalls;
+            sLastSkipFlag = skip;
+            if (skip)
+                return false;
+            ++sNormalInitCalls;
+            return true;
+        };
+        mock.restartRequested = []() -> bool { return false; };
+
+        const auto* prevBackend = y2k::steam::detail::backend();
+        struct SteamBackendGuard
+        {
+            const y2k::steam::Backend* saved = nullptr;
+            ~SteamBackendGuard() { y2k::steam::detail::installBackend (saved); }
+        } guard { prevBackend };
+        juce::ignoreUnused (guard);
+
+        y2k::steam::detail::installBackend (&mock);
+        check (! y2k::steam::initialise (true), "y2k::steam::initialise(true) returns false in --autostart silent bypass");
+        check (sExCalls == 1 && sLastSkipFlag && sNormalInitCalls == 0,
+               "--autostart skips SteamAPI_RestartAppIfNecessary and normal SteamAPI_Init");
+        check (! y2k::steam::restartRequested(), "--autostart never sets restartRequested");
+        check (y2k::steam::initialise (false), "manual launch y2k::steam::initialise(false) invokes normal Steam init");
+        check (sExCalls == 2 && ! sLastSkipFlag && sNormalInitCalls == 1,
+               "manual launch calls normal SteamAPI_Init exactly once");
+    }
+
+    // 6) 老用户升级零误弹判定（resolveFirstRunCompleted 全真值表）
+    {
+        check (resolveFirstRunCompleted (false, false, true, false),
+               "upgrading veteran with existing settings but no ui.firstRunCompleted key is NEVER interrupted");
+        check (! resolveFirstRunCompleted (false, false, false, false),
+               "brand-new fresh install triggers first-run wizard");
+        check (resolveFirstRunCompleted (false, false, false, true),
+               "fresh settings with processor tutorialCompleted=true does not re-trigger");
+        check (! resolveFirstRunCompleted (true, false, true, true),
+               "explicit ui.firstRunCompleted=false respects incomplete first run");
+        check (resolveFirstRunCompleted (true, true, false, false),
+               "explicit ui.firstRunCompleted=true permanently suppresses auto-popup");
+    }
+
+    // 7) 150% DPI (uiScale=1.5f) @ 1280x720 视口约束下 4 卡 + 自启行 + Steam 工坊 + Skip 零越界零重叠
+    {
+        const float prevScale = PinkXP::uiScale();
+        struct ScaleGuard { float saved; ~ScaleGuard() { PinkXP::setUiScale (saved); } } scaleGuard { prevScale };
+        juce::ignoreUnused (scaleGuard);
+
+        PinkXP::setUiScale (1.5f);
+        for (const char* lang : { "en", "zh-CN" })
+        {
+            y2k::i18n::setLanguage (lang);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            OnboardingChooserContent chooser (true, true);
+            const auto req = chooser.computeRequiredSize();
+            const int w = juce::jmin (req.x, 1280 - 32);
+            const int h = juce::jmin (req.y, 720 - 32);
+            chooser.setBounds (0, 0, w, h);
+
+            const auto b       = chooser.getLocalBounds();
+            const auto optRow  = chooser.getAutostartRowBounds();
+            const auto wsBtn   = chooser.getWorkshopButtonBounds();
+            const auto skipBtn = chooser.getSkipButtonBounds();
+            check (b.contains (optRow) && b.contains (wsBtn) && b.contains (skipBtn),
+                   "150% DPI @ 1280x720: autostart/workshop/skip strictly inside dialog bounds");
+            check (! wsBtn.intersects (skipBtn), "150% DPI @ 1280x720: workshop and skip do not overlap");
+            check (! optRow.intersects (wsBtn) && ! optRow.intersects (skipBtn),
+                   "150% DPI @ 1280x720: autostart row does not overlap footer buttons");
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto card = chooser.getCardBounds (i);
+                check (b.contains (card) && card.getWidth() >= 220 && card.getHeight() >= 140,
+                       "150% DPI @ 1280x720: all 4 cards inside bounds with readable height");
+                check (! card.intersects (optRow), "150% DPI @ 1280x720: card does not overlap autostart row");
+            }
+            const auto img = renderComponentSoftware (chooser, w, h);
+            check (img.isValid(), "150% DPI @ 1280x720 chooser software render succeeds");
+        }
+        y2k::i18n::setLanguage ("en");
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    }
+
+   #if JUCE_WINDOWS
+    ::SetEnvironmentVariableW (L"Y2KM_TEST_MODE", L"1");
+   #else
+    ::setenv ("Y2KM_TEST_MODE", "1", 1);
+   #endif
+    check (y2k::standalone::setLaunchAtLoginEnabled (true), "Autostart dry-run enable returns true");
+    check (y2k::standalone::isLaunchAtLoginEnabled(),       "Autostart dry-run reports enabled");
+    check (y2k::standalone::setLaunchAtLoginEnabled (false), "Autostart dry-run disable returns true");
+    check (! y2k::standalone::isLaunchAtLoginEnabled(),      "Autostart dry-run reports disabled");
+}
+
+void testSteamReviewBannerLogicAndUi()
+{
+    using namespace y2k::review;
+
+    // 1) 老用户资格真值表完整校验（含 380px 最小高度与 60s 会话预热缓冲）
+    ReviewPromptEligibility base;
+    base.steamBackendLinked    = true;
+    base.isPluginHost          = false;
+    base.reviewPromptShown     = false;
+    base.runtimeSeconds        = kVeteranMinRuntimeSeconds; // 10800s (3h)
+    base.distinctActiveDays    = 1;
+    base.editorHeight          = 680;
+    base.sessionVisibleSeconds = kMinSessionWarmupSeconds;  // 60s
+    check (shouldShowReviewBanner (base), "veteran by 3h runtime eligible on Steam Standalone after 60s warmup");
+
+    // 启动 0ms / <60s 预热期内不抢眼弹窗
+    {
+        auto e = base;
+        e.sessionVisibleSeconds = 0.0;
+        check (! shouldShowReviewBanner (e), "suppressed at cold startup t=0ms");
+        e.sessionVisibleSeconds = kMinSessionWarmupSeconds - 0.5;
+        check (! shouldShowReviewBanner (e), "suppressed below 60s warmup");
+    }
+    // Stick 250px / Compact 248px 矮窗避让
+    {
+        auto e = base;
+        e.editorHeight = 250;
+        check (! shouldShowReviewBanner (e), "suppressed on 250px Stick / Compact short window");
+        e.editorHeight = kMinEditorHeightPx - 1;
+        check (! shouldShowReviewBanner (e), "suppressed below 380px editor height");
+        e.editorHeight = kMinEditorHeightPx;
+        check (shouldShowReviewBanner (e), "eligible at >= 380px editor height");
+    }
+
+    // 阈值边界：10799s + 2天 仍不满足
+    {
+        auto e = base;
+        e.runtimeSeconds = kVeteranMinRuntimeSeconds - 1.0;
+        e.distinctActiveDays = kVeteranMinDistinctDays - 1;
+        check (! shouldShowReviewBanner (e), "below both 3h and 3 days is NOT eligible");
+    }
+    // 独立启动 >= 3 天即可满足（即使时长 < 3h）
+    {
+        auto e = base;
+        e.runtimeSeconds = 120.0;
+        e.distinctActiveDays = kVeteranMinDistinctDays;
+        check (shouldShowReviewBanner (e), "veteran by 3 distinct launch days eligible");
+    }
+    // 非 Steam 绝不展示
+    {
+        auto e = base;
+        e.steamBackendLinked = false;
+        e.runtimeSeconds = 999999.0;
+        e.distinctActiveDays = 100;
+        check (! shouldShowReviewBanner (e), "non-Steam build NEVER shows Steam review banner");
+    }
+    // 插件宿主（VST3/AU）绝不展示
+    {
+        auto e = base;
+        e.isPluginHost = true;
+        check (! shouldShowReviewBanner (e), "plugin host NEVER shows Steam review banner");
+    }
+    // 一次性抑制：已点击/关闭过终身不再展示
+    {
+        auto e = base;
+        e.reviewPromptShown = true;
+        check (! shouldShowReviewBanner (e), "reviewPromptShown=true permanently suppresses banner");
+    }
+    // 敏感态顺延抑制
+    {
+        auto e = base; e.onboardingActive = true;
+        check (! shouldShowReviewBanner (e), "suppressed during onboarding");
+    }
+    {
+        auto e = base; e.isFullscreen = true;
+        check (! shouldShowReviewBanner (e), "suppressed during fullscreen");
+    }
+    {
+        auto e = base; e.isClickThrough = true;
+        check (! shouldShowReviewBanner (e), "suppressed during click-through");
+    }
+    {
+        auto e = base; e.isHiddenInTray = true;
+        check (! shouldShowReviewBanner (e), "suppressed while hidden in tray");
+    }
+    {
+        auto e = base; e.isMinimised = true;
+        check (! shouldShowReviewBanner (e), "suppressed while minimised");
+    }
+    {
+        auto e = base; e.isChromeHidden = true;
+        check (! shouldShowReviewBanner (e), "suppressed while chrome hidden (OBS clean capture)");
+    }
+
+    // 2) 独立启动自然日去重计数 + 持久化（严格隔离于临时文件，绝不触碰真实 %APPDATA%）
+    {
+        const auto dayStr = formatLocalCalendarDay (juce::Time::getCurrentTime());
+        check (dayStr.length() == 10 && dayStr[4] == '-' && dayStr[7] == '-',
+               "formatLocalCalendarDay returns YYYY-MM-DD");
+
+        const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("y2k_p04_review_days_test.settings");
+        tempFile.deleteFile();
+        {
+            juce::PropertiesFile::Options opts;
+            opts.storageFormat = juce::PropertiesFile::storeAsXML;
+            juce::PropertiesFile pf (tempFile, opts);
+
+            check (recordStandaloneLaunchCalendarDay (pf, "2026-12-01") == 1, "day 1 -> count 1");
+            check (recordStandaloneLaunchCalendarDay (pf, "2026-12-01") == 1, "same day dedup -> still 1");
+            check (recordStandaloneLaunchCalendarDay (pf, "2026-12-02") == 2, "day 2 -> count 2");
+            check (recordStandaloneLaunchCalendarDay (pf, "2026-12-03") == 3, "day 3 -> count 3");
+            pf.save();
+        }
+        {
+            juce::PropertiesFile::Options opts;
+            opts.storageFormat = juce::PropertiesFile::storeAsXML;
+            juce::PropertiesFile pf (tempFile, opts);
+            check (pf.getIntValue (kKeyActiveDayCount, 0) == 3, "activeDayCount persists across reload");
+            check (pf.getValue (kKeyLastActiveDay, {}) == "2026-12-03", "lastActiveDay persists across reload");
+        }
+        tempFile.deleteFile();
+    }
+
+    // 3) openSteamReviewUrl 路由：优先 Steam Overlay，失败回退 https:// 校验默认浏览器，拦截非 https URL
+    {
+        int overlayCalls = 0, browserCalls = 0;
+        juce::String lastBrowserUrl;
+        auto okOverlay = [&] (const char*) { ++overlayCalls; return true; };
+        auto failOverlay = [&] (const char*) { ++overlayCalls; return false; };
+        auto mockBrowser = [&] (const juce::String& u) { ++browserCalls; lastBrowserUrl = u; return true; };
+
+        check (! openSteamReviewUrl ("http://store.steampowered.com/recommended/recommendgame/4972120",
+                                     okOverlay, mockBrowser),
+               "non-https URL rejected");
+        check (overlayCalls == 0 && browserCalls == 0, "rejected URL invokes zero openers");
+
+        check (openSteamReviewUrl (kSteamReviewPageUrl, okOverlay, mockBrowser),
+               "overlay opener success short-circuits browser fallback");
+        check (overlayCalls == 1 && browserCalls == 0, "browser not called when overlay succeeds");
+
+        check (openSteamReviewUrl (kSteamReviewPageUrl, failOverlay, mockBrowser),
+               "browser fallback succeeds when overlay unavailable");
+        check (overlayCalls == 2 && browserCalls == 1 && lastBrowserUrl == kSteamReviewPageUrl,
+               "browser fallback receives exact Steam review URL");
+    }
+
+    // 4) SteamReviewBanner 组件双语布局 + 宽/窄双尺寸无重叠 + 自毁回调安全
+    for (const char* lang : { "en", "zh-CN" })
+    {
+        y2k::i18n::setLanguage (lang);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        for (int w : { 1120, 640 })
+        {
+            auto banner = std::make_unique<SteamReviewBanner>();
+            const int cardH = banner->computeRequiredHeight (w);
+            const int totalW = w + SteamReviewBanner::kShadowMargin;
+            const int totalH = cardH + SteamReviewBanner::kShadowMargin;
+            check (cardH >= 36 && cardH <= 110, "SteamReviewBanner height in clean non-modal range");
+            banner->setBounds (0, 0, totalW, totalH);
+
+            const auto cardB = banner->getCardBounds();
+            const auto msgB  = banner->getMessageBounds();
+            const auto revB  = banner->getReviewButtonBounds();
+            const auto disB  = banner->getDismissButtonBounds();
+            check (cardB.contains (revB), "Review button inside banner card bounds");
+            check (cardB.contains (disB), "Dismiss button inside banner card bounds");
+            check (! revB.intersects (disB), "Review and Dismiss buttons do not overlap");
+            check (! msgB.intersects (revB) && ! msgB.intersects (disB), "Message does not overlap buttons");
+            check (! banner->hitTest (totalW - 1, totalH - 1), "4px shadow corner passes mouse clicks through");
+
+            const auto img = renderComponentSoftware (*banner, totalW, totalH);
+            check (img.isValid(), "SteamReviewBanner software render valid");
+
+            // 验证自毁回调安全（回调内销毁 banner 自身）
+            bool fired = false;
+            banner->onDismissClicked = [&]()
+            {
+                fired = true;
+                banner.reset();
+            };
+            const auto fakeMouse = juce::Desktop::getInstance().getMainMouseSource();
+            const juce::MouseEvent downEv (
+                fakeMouse, disB.getCentre().toFloat(),
+                juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                banner.get(), banner.get(),
+                juce::Time::getCurrentTime(),
+                disB.getCentre().toFloat(),
+                juce::Time::getCurrentTime(), 1, false);
+            const juce::MouseEvent upEv (
+                fakeMouse, disB.getCentre().toFloat(),
+                juce::ModifierKeys(),
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                banner.get(), banner.get(),
+                juce::Time::getCurrentTime(),
+                disB.getCentre().toFloat(),
+                juce::Time::getCurrentTime(), 1, false);
+            banner->mouseDown (downEv);
+            banner->mouseUp (upEv);
+            check (fired && banner == nullptr, "SteamReviewBanner self-destroying callback is UAF-safe");
+        }
+    }
+
+    // 5) 验证所有新增中文字条均已在 zh-CN.lang 中完整翻译（不回退为英文原文）
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+    const char* const p04ZhKeys[] = {
+        "Start at Login",
+        "Start Y2K Meter at login (can disable anytime in System Tray)",
+        "Or browse Steam Workshop presets ->",
+        "Enjoying Y2K Meter? It's 100% free & open-source - an honest review on Steam really helps an indie dev!",
+        "Leave a Review on Steam",
+        "Don't Ask Again"
+    };
+    for (const char* k : p04ZhKeys)
+    {
+        const auto translated = y2k::tr (k);
+        check (translated.isNotEmpty() && translated != juce::String (k),
+               "P04 zh-CN translation exists and differs from English key");
+    }
+
+    // 6) 真实 PluginEditor 零裁切悬浮几何不变量 + Pixel Pet 清爽无重叠布局不变量
+    {
+        struct ScopedStandaloneWt
+        {
+            ScopedStandaloneWt()  { juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone); }
+            ~ScopedStandaloneWt() { juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined); }
+        } wtGuard;
+        juce::ignoreUnused (wtGuard);
+
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        check (ed != nullptr, "created editor for floating banner & pixelPet geometry invariants");
+        if (ed != nullptr && ed->getWorkspace() != nullptr)
+        {
+            ed->setBounds (0, 0, 1120, 680);
+            if (ed->getWorkspace()->onLayoutPresetChanged)
+                ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+            ed->setBounds (0, 0, 1120, 680);
+
+            const auto wsBefore = ed->getWorkspace()->getBounds();
+            ed->showSteamReviewBanner();
+            const auto wsAfterShow = ed->getWorkspace()->getBounds();
+            const auto bannerB     = ed->getSteamReviewBannerBounds();
+            const auto tbInEd      = ed->getWorkspace()->getToolbarArea().translated (
+                ed->getWorkspace()->getX(), ed->getWorkspace()->getY());
+
+            check (wsAfterShow == wsBefore, "showSteamReviewBanner leaves workspace bounds 100% IDENTICAL (zero clip)");
+            check (! bannerB.isEmpty() && ed->getLocalBounds().contains (bannerB),
+                   "floating SteamReviewBanner lies strictly within editor bounds");
+            check (! bannerB.intersects (tbInEd) && bannerB.getBottom() <= tbInEd.getY(),
+                   "floating SteamReviewBanner sits strictly above bottom toolbar with zero overlap");
+
+            ed->hideSteamReviewBanner();
+            check (ed->getWorkspace()->getBounds() == wsBefore,
+                   "hideSteamReviewBanner preserves exact workspace bounds");
+
+            // 清爽 Pixel Pet 伴侣开局布局（仅底条 2 表 + 上方开放陪伴场 + 领养后宠物零重叠）
+            ed->applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario::pixelPet);
+            check (ed->getWorkspace()->getNumModules() == 2,
+                   "pixelPet starter layout uses clean 2-module bottom strip instead of 7-meter wall");
+            for (int i = 0; i < ed->getNumChildComponents(); ++i)
+            {
+                if (auto* ov = dynamic_cast<y2k::onboarding::OnboardingCoachOverlay*> (ed->getChildComponent (i)))
+                {
+                    if (ov->onActionRequested)
+                        ov->onActionRequested (y2k::onboarding::ActionKind::adoptVirtuPet);
+                    break;
+                }
+            }
+            ModulePanel* petMod = nullptr;
+            for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+                if (auto* m = ed->getWorkspace()->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+                { petMod = m; break; }
+            check (petMod != nullptr, "pixelPet adoptVirtuPet spawns VirtuPetModule");
+            if (petMod != nullptr)
+            {
+                bool anyOverlap = false;
+                for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+                {
+                    auto* other = ed->getWorkspace()->getModule (i);
+                    if (other != nullptr && other != petMod && petMod->getBounds().intersects (other->getBounds()))
+                        anyOverlap = true;
+                }
+                check (! anyOverlap, "adopted VirtuPet and HUD have ZERO overlap with any module or titlebar");
+            }
+        }
+        ed.reset();
+    }
+
+    y2k::i18n::setLanguage ("en");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+}
+
+void feedSyntheticAudio (Y2KmeterAudioProcessor& proc)
+{
+    constexpr double sr = 48000.0;
+    constexpr int blockSize = 512;
+    proc.prepareToPlay (sr, blockSize);
+    juce::AudioBuffer<float> buf (2, blockSize);
+    juce::MidiBuffer midi;
+    double phase1 = 0.0, phase2 = 0.0, phase3 = 0.0, phase4 = 0.0;
+
+    for (int blk = 0; blk < 48; ++blk)
+    {
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const double t = (double) (blk * blockSize + i) / sr;
+            const float env = 0.65f + 0.30f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 2.2 * t);
+            const float sL = env * (0.34f * (float) std::sin (phase1)
+                                  + 0.22f * (float) std::sin (phase2)
+                                  + 0.16f * (float) std::sin (phase3)
+                                  + 0.10f * (float) std::sin (phase4));
+            const float sR = env * (0.32f * (float) std::sin (phase1 + 0.45)
+                                  + 0.24f * (float) std::sin (phase2 - 0.35)
+                                  + 0.14f * (float) std::sin (phase3 + 0.8)
+                                  + 0.11f * (float) std::sin (phase4 - 0.5));
+            buf.setSample (0, i, sL);
+            buf.setSample (1, i, sR);
+            phase1 += 2.0 * juce::MathConstants<double>::pi * 110.0  / sr;
+            phase2 += 2.0 * juce::MathConstants<double>::pi * 440.0  / sr;
+            phase3 += 2.0 * juce::MathConstants<double>::pi * 1760.0 / sr;
+            phase4 += 2.0 * juce::MathConstants<double>::pi * 5280.0 / sr;
+        }
+        proc.processBlock (buf, midi);
+    }
+}
+
+void dumpP04FullWindowScreenshots (const juce::File& outDir)
+{
+    if (! outDir.isDirectory())
+        return;
+
+    using namespace y2k::onboarding;
+    constexpr int kWinW = 1120;
+    constexpr int kWinH = 680;
+
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::setUiScale (1.0f);
+
+    struct ScopedStandaloneWrapper
+    {
+        ScopedStandaloneWrapper()  { juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone); }
+        ~ScopedStandaloneWrapper() { juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined); }
+    } wtGuard;
+    juce::ignoreUnused (wtGuard);
+
+    Y2KmeterAudioProcessor proc;
+    feedSyntheticAudio (proc);
+
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (ed == nullptr)
+        return;
+
+    // Clean 1120x680 defaultGrid workspace (7 crisp CPU-rendered meters, ZERO VirtuPet residue)
+    ed->setBounds (0, 0, kWinW, kWinH);
+    if (ed->getWorkspace() != nullptr && ed->getWorkspace()->onLayoutPresetChanged)
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+    ed->setBounds (0, 0, kWinW, kWinH);
+    feedSyntheticAudio (proc);
+    pumpPendingMessages (80);
+
+    // Helper: composite centered 4-in-1 OnboardingChooserContent over live full-window editor
+    auto captureWizardOverWindow = [&] (const char* langCode, const char* fileName)
+    {
+        y2k::i18n::setLanguage (langCode);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        ed->setBounds (0, 0, kWinW, kWinH);
+        feedSyntheticAudio (proc);
+        pumpPendingMessages (60);
+
+        juce::Image frame = renderComponentSoftware (*ed, kWinW, kWinH);
+        juce::Graphics g (frame);
+        // Subtle modal scrim behind the floating top-level chooser window
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRect (0, 0, kWinW, kWinH);
+
+        OnboardingChooserContent chooser (/*isSteamBuild=*/true, /*showAutostartOption=*/true);
+        const auto req = chooser.computeRequiredSize();
+        const int cw = juce::jmin (req.x, kWinW - 40);
+        const int ch = juce::jmin (req.y, kWinH - 40);
+        const int cx = (kWinW - cw) / 2;
+        const int cy = (kWinH - ch) / 2;
+        g.setOpacity (1.0f);
+        PinkXP::drawHardShadow (g, { cx, cy, cw, ch }, 6);
+
+        const auto chooserImg = renderComponentSoftware (chooser, cw, ch);
+        g.setOpacity (1.0f);
+        g.drawImageAt (chooserImg, cx, cy);
+        savePngIfRequested (outDir, fileName, frame);
+    };
+
+    // 1) Onboarding 4-in-1 Wizard — Chinese (ZH)
+    captureWizardOverWindow ("zh-CN", "01_p04_onboarding_wizard_zh.png");
+
+    // 2) Onboarding 4-in-1 Wizard — English (EN)
+    captureWizardOverWindow ("en", "02_p04_onboarding_wizard_en.png");
+
+    // 4) Steam Veteran Review Banner — Chinese (ZH) floating above bottom toolbar (ZERO clipping, ZERO VirtuPet)
+    {
+        y2k::i18n::setLanguage ("zh-CN");
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        ed->setBounds (0, 0, kWinW, kWinH);
+        ed->showSteamReviewBanner();
+        ed->setBounds (0, 0, kWinW, kWinH);
+        feedSyntheticAudio (proc);
+        pumpPendingMessages (80);
+        const auto img = renderComponentSoftware (*ed, kWinW, kWinH);
+        savePngIfRequested (outDir, "04_p04_steam_review_banner_zh.png", img);
+    }
+
+    // 5) Steam Veteran Review Banner — English (EN) floating above bottom toolbar (ZERO clipping, ZERO VirtuPet)
+    {
+        y2k::i18n::setLanguage ("en");
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        ed->setBounds (0, 0, kWinW, kWinH);
+        ed->showSteamReviewBanner();
+        ed->setBounds (0, 0, kWinW, kWinH);
+        feedSyntheticAudio (proc);
+        pumpPendingMessages (80);
+        const auto img = renderComponentSoftware (*ed, kWinW, kWinH);
+        savePngIfRequested (outDir, "05_p04_steam_review_banner_en.png", img);
+    }
+
+    ed->hideSteamReviewBanner();
+    ed.reset();
+
+    // 3) Dedicated clean Pixel Pet Companion workspace after applying Scenario::pixelPet + adopting VirtuPet
+    {
+        Y2KmeterAudioProcessor petProc;
+        feedSyntheticAudio (petProc);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> petEd (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (petProc.createEditor()));
+        if (petEd != nullptr)
+        {
+            y2k::i18n::setLanguage ("zh-CN");
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            petEd->setBounds (0, 0, kWinW, kWinH);
+            petEd->applyOnboardingScenarioAndStartGuide (Scenario::pixelPet);
+            for (int i = 0; i < petEd->getNumChildComponents(); ++i)
+            {
+                if (auto* ov = dynamic_cast<OnboardingCoachOverlay*> (petEd->getChildComponent (i)))
+                {
+                    if (ov->onActionRequested)
+                        ov->onActionRequested (ActionKind::adoptVirtuPet);
+                    ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // 1 -> 2
+                    ov->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)); // 2 -> complete
+                    break;
+                }
+            }
+            petEd->setBounds (0, 0, kWinW, kWinH);
+            feedSyntheticAudio (petProc);
+            pumpPendingMessages (80);
+            const auto img = renderComponentSoftware (*petEd, kWinW, kWinH);
+            savePngIfRequested (outDir, "03_p04_workspace_scene_applied.png", img);
+            petEd.reset();
+        }
+    }
+
+    y2k::i18n::setLanguage ("en");
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+}
+
+} // namespace
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    juce::File dumpDir;
+    juce::File p04ShotDir;
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::string (argv[i]) == "--dump-png")
+        {
+            dumpDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            dumpDir.createDirectory();
+        }
+        else if (std::string (argv[i]) == "--dump-p04-screenshots")
+        {
+            p04ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            p04ShotDir.createDirectory();
+        }
+    }
+
+    testStateMachineAndDescriptors();
+    testBubblePlacementGeometry();
+    testChooserAndOverlayInteractions (dumpDir);
+    testProcessorAndEditorIntegration (dumpDir);
+    testAutostartAndSteamWorkshopChooser();
+    testSteamReviewBannerLogicAndUi();
+    if (p04ShotDir.isDirectory())
+        dumpP04FullWindowScreenshots (p04ShotDir);
+
+    if (gFailures == 0)
+    {
+        std::printf ("ONBOARDING_TEST_ALL_OK\n");
+        return 0;
+    }
+    std::fprintf (stderr, "ONBOARDING_TEST_FAILED (%d failure(s))\n", gFailures);
+    return 1;
+}

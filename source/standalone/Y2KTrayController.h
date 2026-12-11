@@ -72,6 +72,7 @@ public:
         std::function<bool()>                   isMainWindowHidden;
         std::function<bool()>                   isAlwaysOnTop;
         std::function<bool()>                   isMinimizeToTrayEnabled;
+        std::function<bool()>                   isAutostartEnabled;
         std::function<CloseButtonAction()>      getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>   getBackdropMode;
         std::function<bool()>                   isWinampActive;
@@ -83,10 +84,12 @@ public:
         std::function<void()>                     onLaunchWinamp;
         std::function<void()>                     onCloseWinamp;
         std::function<void()>                     onOpenWorkshop;
+        std::function<void()>                     onOpenOnboardingWizard;
         std::function<void()>                     onToggleAlwaysOnTop;
         std::function<void(PinkXP::BackdropMode)> onSelectBackdropMode;
         std::function<void(float)>                onOpacityChanged;
         std::function<void()>                     onToggleMinimizeToTray;
+        std::function<void()>                     onToggleAutostart;
         std::function<void(CloseButtonAction)>    onSelectCloseButtonAction;
         std::function<void()>                     onQuitRequested;
     };
@@ -235,6 +238,8 @@ private:
         kMenuLaunchWinamp            = 8,
         kMenuCloseWinamp             = 9,
         kMenuOpenWorkshop            = 10,
+        kMenuOpenOnboardingWizard    = 11,
+        kMenuToggleAutostart         = 12,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -250,6 +255,8 @@ private:
         const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
+        const bool hasAutostart   = (bool) callbacks_.onToggleAutostart;
+        const bool autostartOn    = callbacks_.isAutostartEnabled ? callbacks_.isAutostartEnabled() : false;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
@@ -260,6 +267,7 @@ private:
         const bool winampItemReady = closeWinampNow ? (bool) callbacks_.onCloseWinamp
                                                     : (bool) callbacks_.onLaunchWinamp;
         const bool hasWorkshopEntry = (bool) callbacks_.onOpenWorkshop;
+        const bool hasWizardEntry   = (bool) callbacks_.onOpenOnboardingWizard;
 
         const juce::String exitClickThroughLabel = y2k::tr ("Exit Click-Through (Ctrl+P)");
         const juce::String showMainLabel         = y2k::tr ("Show Main Window");
@@ -268,6 +276,7 @@ private:
         const juce::String closeWinampLabel      = y2k::tr ("Close Winamp");
         const juce::String winampMenuLabel       = closeWinampNow ? closeWinampLabel : launchWinampLabel;
         const juce::String workshopMenuLabel     = y2k::tr ("Steam Workshop");
+        const juce::String wizardMenuLabel       = y2k::tr ("Quick Setup Wizard...");
         const juce::String alwaysOnTopLabel      = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel     = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel   = y2k::tr ("Normal (Opaque)");
@@ -275,6 +284,7 @@ private:
         const juce::String backdropTransLabel    = y2k::tr ("Transparent Overlay");
         const juce::String backdropPassLabel     = y2k::tr ("Transparent Click-Through") + " (Ctrl+P)";
         const juce::String minimizeToTrayLabel   = y2k::tr ("Minimize to Tray");
+        const juce::String autostartLabel        = y2k::tr ("Start at Login");
         const juce::String closeButtonMenuLabel  = y2k::tr ("Close Button");
         const juce::String closeAskLabel         = y2k::tr ("Ask Every Time");
         const juce::String closeTrayLabel        = y2k::tr ("Hide to System Tray");
@@ -339,6 +349,17 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onOpenWorkshop)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasWizardEntry)
+        {
+            juce::PopupMenu::Item item (wizardMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onOpenOnboardingWizard)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -418,6 +439,18 @@ private:
             });
             menu.addItem (std::move (item));
         }
+        if (hasAutostart)
+        {
+            juce::PopupMenu::Item item (autostartLabel);
+            item.setTicked (autostartOn);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleAutostart)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
         // macOS：[×] 固定为直接关闭，不提供「Close Button」行为子菜单
         juce::ignoreUnused (closeAction, closeButtonMenuLabel, closeAskLabel, closeTrayLabel, closeQuitLabel);
         menu.addSeparator();
@@ -454,6 +487,8 @@ private:
                       winampMenuLabel, winampItemReady, false);
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
+        if (hasWizardEntry)
+            menu.addItem (kMenuOpenOnboardingWizard, wizardMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
         {
@@ -477,6 +512,8 @@ private:
         }
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
+        if (hasAutostart)
+            menu.addItem (kMenuToggleAutostart, autostartLabel, true, autostartOn);
         {
             juce::PopupMenu closeSub;
             closeSub.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -540,6 +577,11 @@ private:
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 
+                case kMenuOpenOnboardingWizard:
+                    if (auto fn = self->callbacks_.onOpenOnboardingWizard)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
                 case kMenuAlwaysOnTop:
                     if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
                         fn();
@@ -567,6 +609,11 @@ private:
 
                 case kMenuMinimizeToTray:
                     if (auto fn = self->callbacks_.onToggleMinimizeToTray)
+                        fn();
+                    break;
+
+                case kMenuToggleAutostart:
+                    if (auto fn = self->callbacks_.onToggleAutostart)
                         fn();
                     break;
 

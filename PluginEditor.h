@@ -23,6 +23,8 @@ namespace y2ktoy { class GlToyRenderer; }
 namespace y2k::ui { class GlOpacityPass; }  // Direct OpenGL 批渲染 ToyBox（source/ui/toys/GlToyRenderer.h）
 namespace y2k::winutil { class AlwaysAboveMainZOrderGuard; }  // 永久脱离态模块（Winamp）始终盖住主窗口守卫
 namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab : int; }
+namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
+namespace y2k::review { class SteamReviewBanner; }
 
 // ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架版
@@ -229,6 +231,9 @@ public:
     std::function<void()>    onMinimiseToDockRequested;
     std::function<void(int)> onFloatingWindowsChanged;
     std::function<void()>    onCtrlPShortcutPressed;
+    std::function<void(bool)> onAutostartPreferenceChanged;
+    std::function<void()>    onOnboardingCompletedOrSkipped;
+    std::function<void(bool)> onSteamReviewBannerAction;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
@@ -237,6 +242,16 @@ public:
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
     void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
+    // 5 秒首启场景 4 选 1 向导与四赛道新手引导（仅 Standalone 生效）
+    void startFirstRunOnboardingIfNeeded();
+    void openOnboardingWizard();
+    void applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario scenario);
+    bool isOnboardingActive() const noexcept;
+    // Steam 老用户温和邀评非模态底条（仅 Steam Standalone 由 Y2KStandaloneApp 按资格显示）
+    void showSteamReviewBanner();
+    void hideSteamReviewBanner();
+    bool isSteamReviewBannerVisible() const noexcept;
+    juce::Rectangle<int> getSteamReviewBannerBounds() const noexcept;
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
     bool isMainWindowHiddenInTray() const noexcept { return mainWindowHiddenInTray_; }
     bool isTrayFullStandbyActive() const noexcept  { return trayFullStandbyActive_; }
@@ -251,6 +266,14 @@ public:
     void setChromeVisible (bool shouldBeVisible);
     bool hasAutoHideAnchorBottom() const noexcept { return hideAnchorKnown; }
     bool isAutoHideAnchorBottom() const noexcept { return hideAnchorBottom; }
+    bool isStickModeActive() const noexcept
+    {
+       #if JUCE_WINDOWS
+        return stickActive;
+       #else
+        return false;
+       #endif
+    }
     bool isVerticalStickActive() const noexcept
     {
        #if JUCE_WINDOWS
@@ -1131,28 +1154,32 @@ private:
     void reloadFloatingModuleRecordsFromProcessor();
 
     // ================================================================
-    // v1.9.x：新手引导（仅 Standalone 模式生效，插件宿主模式忽略）
-    //   · step_hidden:      不显示引导
-    //   · step1_rightClick: 右键点击画布添加电子宠物
-    //   · step2_playAudio:  播放音频孵化宠物蛋
-    //   · tutorialWasSkipped: 用户在引导期间切换了非 default 预设 → 跳过
+    // v3.7：5 秒首启场景 4 选 1 向导 + 四赛道定制新手引导（仅 Standalone）
+    //   · onboardingChooser_: 顶层居中 4 选 1 场景选择窗口（按需创建/销毁）
+    //   · tutorialOverlay:    Editor 内聚光灯引导覆盖层（按需创建/销毁，零常驻干扰）
     // ================================================================
-    enum class TutorialStep { hidden, step1_rightClick, step1_menuOpened, step2_playAudio };
-    TutorialStep tutorialStep = TutorialStep::hidden;
-    bool tutorialWasSkipped = false;  // 切换预设导致跳过，切回 default 时重新触发
+    y2k::onboarding::Scenario onboardingScenario_      = static_cast<y2k::onboarding::Scenario> (0);
+    int                       onboardingStepIndex_     = -1;
+    bool                      onboardingPetMenuOpen_   = false;
+    bool                      applyingOnboardingSetup_ = false;
 
-    // 新手引导覆盖层（全屏半透明 + 聚光灯 + Y2K 气泡提示）
-    //   完整定义在 PluginEditor.cpp 中（与 ChromeHiddenOverlay 同理）
-    class TutorialOverlay;
-    std::unique_ptr<TutorialOverlay> tutorialOverlay;
+    std::unique_ptr<y2k::onboarding::OnboardingChooserDialog> onboardingChooser_;
+    std::unique_ptr<y2k::onboarding::OnboardingCoachOverlay>  tutorialOverlay;
+    std::unique_ptr<y2k::review::SteamReviewBanner>           steamReviewBanner_;
 
     // 新手引导流程控制
-    void startTutorial();                           // 启动引导 STEP 1
-    void advanceTutorialStep2();                    // STEP 1 → STEP 2
-    void completeTutorial();                        // STEP 2 完成，标记 tutorialCompleted
-    void skipTutorial();                            // 用户切换预设时跳过引导
-    void dismissTutorialOverlay();                  // 只隐藏覆盖层，不改变完成状态
-    void checkTutorialStep2Condition();             // timer 中轮询：蛋是否孵化
+    void applyPixelPetCompanionLayout();
+    void positionVirtuPetInOpenPlayground (ModulePanel& petPanel);
+    void showOnboardingStep (int stepIndex);
+    void advanceOnboardingStep();
+    void handleOnboardingAction (int actionKindInt);
+    juce::Rectangle<int> resolveOnboardingSpotlightArea() const;
+    void updateOnboardingSpotlightGeometry();
+    void completeTutorial();                        // 完成引导，标记 tutorialCompleted
+    void skipTutorial();                            // 跳过引导，标记 tutorialCompleted
+    void dismissOnboardingChooser();                // 仅销毁 4 选 1 窗口
+    void dismissTutorialOverlay();                  // 仅隐藏并销毁聚光灯覆盖层
+    void checkOnboardingProgress();                 // 10Hz timer 轮询：动态追踪与自动推进
 
     // ==============================================================
     // projectM 状态（由 Editor GL 上下文持有）

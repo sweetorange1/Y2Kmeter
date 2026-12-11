@@ -1239,6 +1239,26 @@ public:
     std::function<void()> onWorkshopPublishClicked;
     std::function<void()> onPaletteWorkshopClicked;
 
+    // 5 秒首启场景 4 选 1 快速向导回调（仅 Standalone 预设下拉可见）
+    std::function<void()> onOnboardingWizardClicked;
+
+    // 新手引导聚光灯目标查询（返回 ModuleWorkspace 本地坐标，自动兜底非空矩形）
+    enum class OnboardingSpotlightTarget
+    {
+        canvas = 0,
+        themeAndSkin,
+        audioSource,
+        presetsAndStick,
+        stickControl,
+        hideChrome
+    };
+    juce::Rectangle<int> getOnboardingSpotlightBounds (OnboardingSpotlightTarget target) const;
+
+    // 供新手引导一键展开/收起调色工作室，并查询其工作区坐标以扩大聚光灯高亮
+    void                 openPaletteForOnboarding();
+    void                 closePaletteForOnboarding();
+    juce::Rectangle<int> getOpenPaletteBounds() const;
+
     // stick 模式回调（Windows 专属）：STICK 按钮进入 / X 退出 / 4 边菜单选择（0=顶 1=底 2=左 3=右）
     std::function<void()>    onStickClicked;
     std::function<void()>    onStickExitClicked;
@@ -1704,6 +1724,7 @@ private:
     static constexpr int kPresetActionLoadLocal        = 1002;
     static constexpr int kPresetActionWorkshopPublish  = 1003;
     static constexpr int kPresetActionWorkshopDownload = 1004;
+    static constexpr int kPresetActionOnboardingWizard = 1005;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };

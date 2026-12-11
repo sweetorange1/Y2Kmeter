@@ -50,6 +50,8 @@ namespace y2k::steam
         bool (*restartRequested)()                                    = nullptr;
         bool (*isDlcInstalled)  (unsigned int dlcAppId)               = nullptr;
         int  (*getAppInstallDir)(unsigned int appId, char* outUtf8, int outBufBytes) = nullptr;
+        bool (*activateOverlayToWebPage)(const char* url)             = nullptr;
+        bool (*initialiseEx)    (bool skipRestartIfNecessary)         = nullptr;
     };
 
     namespace detail
@@ -67,9 +69,12 @@ namespace y2k::steam
 
     /** 启动时调用一次（幂等）。返回 true 表示 Steam 可用。
         返回 false 时程序必须继续以"无 Steam"模式正常工作。
+        若 skipRestartIfNecessary == true（例如开机 --autostart 静默常驻路径），
+        跳过 SteamAPI_RestartAppIfNecessary 与 SteamAPI_Init，绝不强拉 Steam 窗口、
+        不霸占好友「正在游戏」也不锁死家庭共享。
         若 restartRequested() 为 true，说明 Steam 请求通过客户端重启本进程，
         调用方应尽快退出。 */
-    bool initialise();
+    bool initialise (bool skipRestartIfNecessary = false);
 
     /** 退出时调用一次。未初始化时安全。 */
     void shutdown();
@@ -117,5 +122,8 @@ namespace y2k::steam
 
     /** 读取指定 AppID 的 Steam 安装目录（UTF-8）。失败或不可用时返回 0。 */
     int getAppInstallDir (unsigned int appId, char* outUtf8, int outBufBytes);
+
+    /** 在 Steam Overlay 内打开指定 HTTPS 页面。Overlay 未启用、Steam 未初始化或非 Steam 构建时返回 false。 */
+    bool activateOverlayToWebPage (const char* url);
 
 } // namespace y2k::steam

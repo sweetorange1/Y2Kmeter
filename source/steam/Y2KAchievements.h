@@ -53,6 +53,9 @@ namespace y2k::ach
     /** 是否处于"Steam 版 Standalone 会话"中。 */
     bool isActive();
 
+    /** 返回跨会话累计运行时长（秒，复用 steam.runtimeSeconds）。未 attach 时返回 0。 */
+    double getCumulativeRuntimeSeconds() noexcept;
+
     // ------------------------------------------------------
     // 触发点
     // ------------------------------------------------------

@@ -117,6 +117,11 @@ bool isActive()
     return gSettings != nullptr;
 }
 
+double getCumulativeRuntimeSeconds() noexcept
+{
+    return gRuntimeSeconds;
+}
+
 // ----------------------------------------------------------
 // #1 初次启动
 // ----------------------------------------------------------

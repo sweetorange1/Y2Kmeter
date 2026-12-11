@@ -229,9 +229,11 @@ public:
     bool getLayoutLocked() const noexcept { return savedLayoutLocked; }
     void setLayoutLocked (bool locked) noexcept { savedLayoutLocked = locked; }
 
-    // 新手引导完成状态
+    // 新手引导完成状态与选定场景（0=未选 1=听歌桌搭 2=电子宠物 3=专业混音 4=直播挂件）
     bool isTutorialCompleted() const noexcept { return tutorialCompleted; }
     void setTutorialCompleted (bool completed) noexcept { tutorialCompleted = completed; }
+    int  getOnboardingScenario() const noexcept { return onboardingScenario; }
+    void setOnboardingScenario (int scenario) noexcept { onboardingScenario = scenario; }
 
     // ---- 插件 Editor 窗口尺寸持久化 ----
     //   · 由 Editor::resized() 实时写回，保存到 host 的 state 中；
@@ -368,10 +370,11 @@ private:
     bool savedLayoutLocked = false;
 
     // 新手引导完成状态（持久化到 host state / settings 文件中）
-    //   · true = 用户已完成新手引导（STEP1→STEP2→complete），后续启动不再触发
+    //   · true = 用户已完成新手引导（或主动跳过），后续启动不再触发
     //   · false = 尚未完成；仅在 Standalone 下生效，插件模式忽略
-    //   · 序列化为 <PBEQ_State tutorialCompleted="1|0" ...>
+    //   · 序列化为 <PBEQ_State tutorialCompleted="1|0" onboardingScenario="0..4" ...>
     bool tutorialCompleted = false;
+    int  onboardingScenario = 0;
 
     // 插件 Editor 最近一次窗口尺寸（0 = 未保存）
     int savedEditorWidth  = 0;

@@ -43,10 +43,16 @@ namespace detail
     }
 }
 
-bool initialise()
+bool initialise (bool skipRestartIfNecessary)
 {
     const auto* b = activeBackend();
-    if (b == nullptr || b->initialise == nullptr)
+    if (b == nullptr)
+        return false;
+
+    if (b->initialiseEx != nullptr)
+        return b->initialiseEx (skipRestartIfNecessary);
+
+    if (skipRestartIfNecessary || b->initialise == nullptr)
         return false;
 
     return b->initialise();
@@ -140,6 +146,18 @@ int getAppInstallDir (unsigned int appId, char* outUtf8, int outBufBytes)
         return 0;
 
     return b->getAppInstallDir (appId, outUtf8, outBufBytes);
+}
+
+bool activateOverlayToWebPage (const char* url)
+{
+    if (url == nullptr || url[0] == '\0')
+        return false;
+
+    const auto* b = activeBackend();
+    if (b == nullptr || b->activateOverlayToWebPage == nullptr)
+        return false;
+
+    return b->activateOverlayToWebPage (url);
 }
 
 } // namespace y2k::steam

@@ -2287,6 +2287,12 @@ namespace PinkXP
             return id;
         }
 
+        const juce::Identifier& chromaPinnedProp()
+        {
+            static const juce::Identifier id ("y2kChromaPinned");
+            return id;
+        }
+
         juce::Component* findChromaRegion (const juce::Component* c)
         {
             for (; c != nullptr; c = c->getParentComponent())
@@ -2484,6 +2490,20 @@ namespace PinkXP
             list.push_back ({ &root, std::move (isChromeHit) });
     }
 
+    void setChromaRegionPinned (juce::Component& root, bool pinned)
+    {
+        const bool wasPinned = (bool) root.getProperties().getWithDefault (chromaPinnedProp(), false);
+        if (wasPinned == pinned)
+            return;
+        if (pinned)
+            root.getProperties().set (chromaPinnedProp(), true);
+        else
+            root.getProperties().remove (chromaPinnedProp());
+
+        root.repaint();
+        notifyChromaRevealSubscribers (pinned ? nullptr : &root, pinned ? &root : nullptr);
+    }
+
     bool isChromaRevealed (const juce::Component& c)
     {
         if (! isChromaKeySkin())
@@ -2493,10 +2513,13 @@ namespace PinkXP
         if (isClickThroughBackdrop())
             return false;
 
+        auto* region = findChromaRegion (&c);
+        if (region != nullptr && (bool) region->getProperties().getWithDefault (chromaPinnedProp(), false))
+            return true;
+
         if (gChromaTracker == nullptr && juce::MessageManager::getInstanceWithoutCreating() != nullptr)
             gChromaTracker = std::make_unique<ChromaHoverTracker>();
 
-        auto* region = findChromaRegion (&c);
         return region != nullptr && gChromaTracker != nullptr && gChromaTracker->region.getComponent() == region;
     }
 

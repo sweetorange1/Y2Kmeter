@@ -77,6 +77,9 @@
 // Standalone 专属系统托盘控制器与纯策略判定（头文件实现，不污染 VST3/AU）
 #include "Y2KTrayController.h"
 #include "StandaloneClosePolicy.h"
+#include "AutostartHelper.h"
+#include "../ui/OnboardingFlow.h"
+#include "../ui/SteamReviewBanner.h"
 // 透明穿底模式独立提示对话框、关闭确认对话框与全局 Ctrl+P 快捷键
 #include "ClickThroughNoticeDialog.h"
 #include "CloseActionDialog.h"
@@ -549,7 +552,7 @@ public:
     // --------------------------------------------------
     // 启动
     // --------------------------------------------------
-    void initialise (const juce::String&) override
+    void initialise (const juce::String& commandLine) override
     {
         // 0) 运行时诊断日志：必须放在所有东西之前 —— 现场"一打开就卡死"
         //    时，只有在此之前创建的日志文件才能留下证据。
@@ -559,6 +562,11 @@ public:
         y2k::diag::setPhase ("App::initialise");
         Y2K_DIAGC ("BOOT", "Y2KStandaloneApp::initialise begin");
 
+        // 0.04) 识别开机自启参数（--autostart）：
+        //       静默常驻启动时跳过 SteamAPI_RestartAppIfNecessary / SteamAPI_Init，
+        //       绝不强拉 Steam 客户端弹窗、不霸占好友「正在游戏」状态也不锁死家庭共享。
+        launchedViaAutostart_ = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
+
         // 0.05) Steam 初始化（仅 Steam 版 exe 里有后端）
         //   · 默认构建 / VST3：backendLinked() == false → initialise() 立刻返回
         //     false，不产生任何 Steam 调用，也没有任何 Steam DLL 依赖（C1）。
@@ -567,7 +575,7 @@ public:
         //   · restartRequested()：从 steamapps 目录直接双击 exe 时，Steam 要求
         //     经由客户端重启本进程；这里立刻退出，避免和 Steam 拉起的新实例
         //     抢同一份 settings / 回环音频设备。
-        const bool steamReady = y2k::steam::initialise();
+        const bool steamReady = y2k::steam::initialise (launchedViaAutostart_);
         if (! steamReady && y2k::steam::restartRequested())
         {
             Y2K_DIAGC ("BOOT", "Steam requested restart via client -> quit this process");
@@ -648,6 +656,45 @@ public:
         //       并补一次"初次启动"成就（unlock 幂等，离线没记上的会在下次补上）。
         y2k::ach::attach (getUserSettings());
         y2k::ach::reportFirstBoot();
+
+        // 1.07) 检测首启状态、系统自启动真实态与 Steam 独立启动日（老用户温和邀评资格，非 Steam 静默跳过）
+        {
+            auto& s = getUserSettings();
+            const bool hasFirstRunKey = s.containsKey ("ui.firstRunCompleted");
+            const bool firstRunKeyVal = s.getBoolValue ("ui.firstRunCompleted", false);
+            const bool hadExistingUserSettings = s.containsKey ("filterState")
+                                              || s.containsKey ("ui.themeId")
+                                              || s.containsKey ("window.w")
+                                              || s.containsKey ("settings.schemaVersion");
+            firstRunCompleted_ = y2k::onboarding::resolveFirstRunCompleted (
+                hasFirstRunKey, firstRunKeyVal, hadExistingUserSettings, false);
+            if (! hasFirstRunKey && firstRunCompleted_)
+            {
+                // 存量老用户升级迁移：立刻落盘 ui.firstRunCompleted=true，永不被首启向导误弹打扰
+                s.setValue ("ui.firstRunCompleted", true);
+                s.saveIfNeeded();
+            }
+
+            if (y2k::standalone::isAutostartPlatformSupported())
+            {
+                autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
+                if (autostartEnabled_ && ! y2k::standalone::detail::isAutostartDryRunMode())
+                    y2k::standalone::setLaunchAtLoginEnabled (true); // 升级既有 Run/plist 条目补齐 --autostart
+            }
+            else
+            {
+                autostartEnabled_ = false;
+            }
+
+            if (y2k::steam::backendLinked())
+            {
+                const auto today = y2k::review::formatLocalCalendarDay (juce::Time::getCurrentTime());
+                steamDistinctActiveDays_ = y2k::review::recordStandaloneLaunchCalendarDay (s, today);
+                lastRecordedSteamDay_    = today;
+                steamReviewPromptShown_  = s.getBoolValue (y2k::review::kKeyReviewPromptShown, false);
+                s.saveIfNeeded();
+            }
+        }
 
         // 1.1) 防止 processor 的输出回路造成反馈：Holder 默认把 processor 的输出直接送回
         //      默认扬声器。我们用 muteInput=true 让 Holder 静音"送进 processor 的输入"，
@@ -892,6 +939,27 @@ public:
                     y2kEditor->onCtrlPShortcutPressed = [this]()
                     {
                         handleCtrlPToggleClickThrough (false);
+                    };
+                    if (y2k::standalone::isAutostartPlatformSupported())
+                    {
+                        y2kEditor->onAutostartPreferenceChanged = [this] (bool enabled)
+                        {
+                            setAutostartPreference (enabled);
+                        };
+                    }
+                    y2kEditor->onOnboardingCompletedOrSkipped = [this]()
+                    {
+                        if (shuttingDown_)
+                            return;
+                        firstRunCompleted_ = true;
+                        auto& s = getUserSettings();
+                        s.setValue ("ui.firstRunCompleted", true);
+                        s.saveIfNeeded();
+                        evaluateSteamReviewBannerEligibility();
+                    };
+                    y2kEditor->onSteamReviewBannerAction = [this] (bool clickedReview)
+                    {
+                        handleSteamReviewBannerAction (clickedReview);
                     };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
@@ -1208,6 +1276,12 @@ public:
 
                 // 窗口 / 伪全屏 / chrome 几何已全部到达最终态：解除启动恢复保护并跑一次最终 resized()。
                 cachedEditor->endStartupWindowRestore();
+
+                // 首次启动 Standalone（未完成引导）：弹出「5 秒首启场景 4 选 1」向导
+                if (! hiddenInTray_ && ! firstRunCompleted_)
+                    cachedEditor->startFirstRunOnboardingIfNeeded();
+
+                evaluateSteamReviewBannerEligibility();
             });
         }
 
@@ -1414,6 +1488,29 @@ private:
     void timerCallback() override
     {
         y2k::steam::tick();
+        if (y2k::steam::backendLinked() && (++reviewCheckTickCounter_ >= 5))
+        {
+            reviewCheckTickCounter_ = 0;
+            const bool windowVisibleNow = ! hiddenInTray_
+                                       && mainWindow != nullptr
+                                       && mainWindow->isVisible()
+                                       && ! mainWindow->isMinimised();
+            if (windowVisibleNow)
+            {
+                reviewSessionVisibleSeconds_ = juce::jmin (3600.0, reviewSessionVisibleSeconds_ + 1.0);
+                // 跨本地自然日同步推进独立活跃天数（避免常驻不关机用户天数停在 1）
+                const auto today = y2k::review::formatLocalCalendarDay (juce::Time::getCurrentTime());
+                if (today.isNotEmpty() && today != lastRecordedSteamDay_)
+                {
+                    auto& s = getUserSettings();
+                    steamDistinctActiveDays_ = y2k::review::recordStandaloneLaunchCalendarDay (s, today);
+                    lastRecordedSteamDay_    = today;
+                    s.saveIfNeeded();
+                }
+            }
+            if (! steamReviewPromptShown_)
+                evaluateSteamReviewBannerEligibility();
+        }
        #if JUCE_MAC
         guardTransparentBackdropAgainstNativeFullScreen();
        #endif
@@ -1842,6 +1939,8 @@ private:
             "ui.closePromptMuted",
             "ui.trayHintShown",
             "ui.winampTrayHintShown",
+            "ui.firstRunCompleted",
+            "ui.autostartEnabled",
             "ui.fpsLimit",
             "ui.fftSize",
             "ui.toyLevel",
@@ -2132,6 +2231,8 @@ private:
         s.setValue ("ui.closePromptMuted",      closePromptMuted_);
         s.setValue ("ui.trayHintShown",         trayHintShown_);
         s.setValue ("ui.winampTrayHintShown",   winampTrayHintShown_);
+        s.setValue ("ui.firstRunCompleted",     firstRunCompleted_);
+        s.setValue ("ui.autostartEnabled",      autostartEnabled_);
         s.setValue ("ui.clickThroughHintMuted", clickThroughDialogMuted_);
         s.setValue ("ui.clickThroughHintDue",   clickThroughHintDue_);
         lastActiveTimestampMs_ = juce::Time::currentTimeMillis();
@@ -3172,6 +3273,7 @@ private:
         trayCb.onCloseWinamp             = [this]() { closeWinampFromTray(); };
         if (y2k::steam::workshop::backendLinked())
             trayCb.onOpenWorkshop        = [this]() { openWorkshopFromTray(); };
+        trayCb.onOpenOnboardingWizard    = [this]() { openOnboardingWizardFromTray(); };
         trayCb.onToggleAlwaysOnTop       = [this]() { toggleAlwaysOnTopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { selectBackdropModeFromTray (mode); };
         trayCb.onOpacityChanged          = [this] (float v)
@@ -3192,6 +3294,11 @@ private:
             }
         };
         trayCb.onToggleMinimizeToTray    = [this]() { toggleMinimizeToTrayPreference(); };
+        if (y2k::standalone::isAutostartPlatformSupported())
+        {
+            trayCb.isAutostartEnabled    = [this]() { return autostartEnabled_; };
+            trayCb.onToggleAutostart     = [this]() { toggleAutostartPreference(); };
+        }
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {
             setCloseButtonActionPreference (action);
@@ -4057,6 +4164,17 @@ private:
         cachedEditor->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
     }
 
+    void openOnboardingWizardFromTray()
+    {
+        if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
+            return;
+
+        if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+            restoreMainWindowFromTray();
+
+        cachedEditor->openOnboardingWizard();
+    }
+
     void toggleAlwaysOnTopFromTray()
     {
         if (shuttingDown_ || cachedEditor == nullptr)
@@ -4245,6 +4363,73 @@ private:
         auto& s = getUserSettings();
         s.setValue ("ui.minimizeToTray", minimizeToTray_);
         s.saveIfNeeded();
+    }
+
+    void setAutostartPreference (bool enabled)
+    {
+        if (shuttingDown_ || ! y2k::standalone::isAutostartPlatformSupported())
+            return;
+
+        if (y2k::standalone::setLaunchAtLoginEnabled (enabled))
+            autostartEnabled_ = enabled;
+        else
+            autostartEnabled_ = y2k::standalone::isLaunchAtLoginEnabled();
+
+        auto& s = getUserSettings();
+        s.setValue ("ui.autostartEnabled", autostartEnabled_);
+        s.saveIfNeeded();
+    }
+
+    void toggleAutostartPreference()
+    {
+        setAutostartPreference (! autostartEnabled_);
+    }
+
+    void evaluateSteamReviewBannerEligibility()
+    {
+        if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
+            return;
+
+        y2k::review::ReviewPromptEligibility elig;
+        elig.steamBackendLinked    = y2k::steam::backendLinked();
+        elig.isPluginHost          = false;
+        elig.reviewPromptShown     = steamReviewPromptShown_;
+        elig.runtimeSeconds        = y2k::ach::getCumulativeRuntimeSeconds();
+        elig.distinctActiveDays    = steamDistinctActiveDays_;
+        elig.editorHeight          = cachedEditor->getHeight();
+        elig.sessionVisibleSeconds = reviewSessionVisibleSeconds_;
+        elig.onboardingActive      = cachedEditor->isOnboardingActive();
+        elig.isFullscreen          = cachedEditor->isPseudoFullScreen()
+                                  || (mainWindow != nullptr && mainWindow->isFullScreen());
+        elig.isClickThrough        = PinkXP::isClickThroughBackdrop();
+        elig.isHiddenInTray        = hiddenInTray_;
+        elig.isMinimised           = (mainWindow != nullptr && mainWindow->isMinimised());
+        elig.isChromeHidden        = ! cachedEditor->isChromeVisible();
+
+        if (y2k::review::shouldShowReviewBanner (elig))
+        {
+            if (! cachedEditor->isSteamReviewBannerVisible())
+                cachedEditor->showSteamReviewBanner();
+        }
+        else if (cachedEditor->isSteamReviewBannerVisible())
+        {
+            // 临时避让敏感状态（全屏/穿底/引导/隐藏边框等），不置 reviewPromptShown
+            cachedEditor->hideSteamReviewBanner();
+        }
+    }
+
+    void handleSteamReviewBannerAction (bool clickedReview)
+    {
+        if (shuttingDown_)
+            return;
+
+        steamReviewPromptShown_ = true;
+        auto& s = getUserSettings();
+        s.setValue (y2k::review::kKeyReviewPromptShown, true);
+        s.saveIfNeeded();
+
+        if (clickedReview && y2k::steam::backendLinked())
+            y2k::review::openSteamReviewUrl (y2k::review::kSteamReviewPageUrl);
     }
 
     void setCloseButtonActionPreference (Y2KTrayController::CloseButtonAction action)
@@ -4820,6 +5005,14 @@ private:
     bool                                            closePromptMuted_ = false;
     bool                                            trayHintShown_       = false;
     bool                                            winampTrayHintShown_ = false;
+    bool                                            firstRunCompleted_   = false;
+    bool                                            autostartEnabled_    = false;
+    bool                                            launchedViaAutostart_ = false;
+    bool                                            steamReviewPromptShown_ = false;
+    int                                             steamDistinctActiveDays_ = 0;
+    juce::String                                    lastRecordedSteamDay_;
+    double                                          reviewSessionVisibleSeconds_ = 0.0;
+    int                                             reviewCheckTickCounter_  = 0;
     bool                                            preTrayBoundsValid_ = false;
     juce::Rectangle<int>                            preTrayMainWindowBounds_;
 

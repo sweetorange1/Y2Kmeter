@@ -52,6 +52,8 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/ui/OnboardingFlow.h"
+#include "source/ui/SteamReviewBanner.h"
 #include "source/Y2KLogging.h"
 
 #if JUCE_WINDOWS
@@ -852,13 +854,13 @@ static const PresetTile kPresetDjBeatLive[] =
     { ModuleType::spectrogram3d, 0.70f, 0.48f, 1.00f, 1.00f }
 };
 
-// 8) Stream / OBS Overlay（1200×280）：极简直播挂件条（适配绿幕 / 透明覆层）
+// 8) Stream / OBS Overlay（1200×280）：极简直播挂件条（VU + 频谱 + 波形 + 极坐标声环，适配绿幕 / 透明覆层）
 static const PresetTile kPresetStreamOverlay[] =
 {
-    { ModuleType::vuMeter,  0.00f, 0.00f, 0.22f, 1.00f, "channels", 1.0 },
-    { ModuleType::spectrum, 0.22f, 0.00f, 0.56f, 1.00f },
-    { ModuleType::waveform, 0.56f, 0.00f, 0.80f, 1.00f },
-    { ModuleType::tempoKey, 0.80f, 0.00f, 1.00f, 1.00f }
+    { ModuleType::vuMeter,     0.00f, 0.00f, 0.22f, 1.00f, "channels", 1.0 },
+    { ModuleType::spectrum,    0.22f, 0.00f, 0.56f, 1.00f },
+    { ModuleType::waveform,    0.56f, 0.00f, 0.80f, 1.00f },
+    { ModuleType::visualStage, 0.80f, 0.00f, 1.00f, 1.00f, "polar_mode", 0.0, "polar_color", 0.0 }
 };
 
 // Polar Stage & Transcriber: Transcriber + 4 Polar Radar modes side-by-side (1440x820)
@@ -3510,471 +3512,6 @@ private:
 };
 
 // ==========================================================
-// TutorialOverlay —— 新手引导全屏覆盖层
-//
-// 职责：
-//   · 半透明遮罩 + "聚光灯"镂空区域（高亮引导目标）
-//   · Y2K 风格气泡对话框提示（右上角带 × 关闭按钮）
-//   · STEP 1：右键画布添加 VirtuPet
-//   · STEP 2：播放音频孵化宠物蛋
-//   · 点击 × 按钮 → 弹出二次确认对话框（"跳过引导不可撤销"）
-//
-// 关键设计：
-//   · 覆盖整个 Editor，z-order 最高（在 workspace 之上）
-//   · setInterceptsMouseClicks (true, true)：拦截点击
-//   · 仅右键点击聚光灯区域触发回调；左键/其他区域忽略
-//   · 视觉风格参考 VirtuPetConfirmOverlay（PinkXP 凸起边框对话框）
-// ==========================================================
-class Y2KmeterAudioProcessorEditor::TutorialOverlay : public juce::Component
-{
-public:
-    TutorialOverlay()
-    {
-        setOpaque (false);
-        // Toybox：新手引导期间整层静默（§6.1）
-        getProperties().set ("toy.optOut", true);
-    }
-
-    void showStep1 (const juce::Rectangle<int>& canvasAreaInEditor)
-    {
-        currentStep = Step::step1;
-        highlightArea = canvasAreaInEditor;
-        confirmSkipVisible = false;
-        menuIsOpen = false;
-        setAlwaysOnTop (true);
-        setInterceptsMouseClicks (true, true);
-        setVisible (true);
-        repaint();
-    }
-
-    // 右键菜单已弹出：保持遮罩和聚光灯不变，只更换气泡引导文案
-    void showStep1MenuOpened()
-    {
-        jassert (currentStep == Step::step1); // 仅 STEP 1 有效
-        menuIsOpen = true;
-        repaint();
-    }
-
-    void showStep2 (const juce::Rectangle<int>& petAreaInEditor)
-    {
-        currentStep = Step::step2;
-        highlightArea = petAreaInEditor.expanded (12);
-        confirmSkipVisible = false;
-        menuIsOpen = false;
-        setAlwaysOnTop (true);
-        setInterceptsMouseClicks (true, true);
-        setVisible (true);
-        repaint();
-    }
-
-    void hide()
-    {
-        currentStep = Step::hidden;
-        highlightArea = {};
-        bubbleHovered = false;
-        closeBtnHovered = false;
-        closeBtnPressed = false;
-        confirmSkipVisible = false;
-        confirmBtnHovered = false;
-        menuIsOpen = false;
-        setVisible (false);
-        setAlwaysOnTop (false);
-        setInterceptsMouseClicks (false, false);
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        if (currentStep == Step::hidden) return;
-
-        drawSpotlight (g);
-        drawSpeechBubble (g);
-
-        // 二次确认弹窗（在气泡之上）
-        if (confirmSkipVisible)
-            drawConfirmSkipDialog (g);
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        if (currentStep == Step::hidden) return;
-        const auto pos = e.getPosition();
-
-        // 二次确认弹窗可见 → 只处理确认/取消
-        if (confirmSkipVisible)
-        {
-            if (e.mods.isLeftButtonDown())
-            {
-                const auto dlg = getConfirmDialogBounds();
-                if (! dlg.contains (pos)) { confirmSkipVisible = false; repaint(); return; }
-                if (getConfirmBtnBounds (1).contains (pos)) // Skip 按钮
-                {
-                    confirmSkipVisible = false;
-                    hide();
-                    if (onSkipRequested) onSkipRequested();
-                    return;
-                }
-                // Cancel 按钮或 dialog 内非按钮区 → 关闭弹窗
-                confirmSkipVisible = false;
-                repaint();
-                return;
-            }
-        }
-
-        // 左键点击气泡 × 关闭按钮
-        if (e.mods.isLeftButtonDown())
-        {
-            // 语言切换按钮：新手引导期间也允许切换界面语言（点击循环切换）
-            const auto langBtn = getLangButtonBounds();
-            if (langBtn.contains (pos))
-            {
-                y2k::i18n::cycleToNextLanguage();
-                repaint();
-                return;
-            }
-
-            const auto closeBtn = getCloseButtonBounds();
-            if (closeBtn.contains (pos))
-            {
-                confirmSkipVisible = true;
-                confirmBtnHovered = false;
-                repaint();
-                return;
-            }
-        }
-
-        // STEP 1：右键聚光灯区域 → 触发添加
-        if (currentStep == Step::step1 && e.mods.isRightButtonDown())
-        {
-            if (highlightArea.contains (pos) && onRightClickHighlight)
-                onRightClickHighlight (pos);
-        }
-    }
-
-    void mouseMove (const juce::MouseEvent& e) override
-    {
-        if (currentStep == Step::hidden) return;
-        const auto pos = e.getPosition();
-
-        if (confirmSkipVisible)
-        {
-            const auto dlg = getConfirmDialogBounds();
-            const bool btnHover = getConfirmBtnBounds (1).contains (pos)
-                               || getConfirmBtnBounds (0).contains (pos);
-            const bool dlgHover = dlg.contains (pos);
-            if (btnHover != confirmBtnHovered || dlgHover != bubbleHovered)
-            {
-                confirmBtnHovered = btnHover;
-                bubbleHovered = dlgHover;
-                repaint (dlg);
-            }
-            return;
-        }
-
-        // 关闭按钮 hover
-        const auto closeBtn = getCloseButtonBounds();
-        const bool cbHover = closeBtn.contains (pos);
-        if (cbHover != closeBtnHovered)
-        {
-            closeBtnHovered = cbHover;
-            repaint (closeBtn.expanded (2));
-        }
-
-        // 气泡整体 hover
-        const auto bubble = getBubbleBounds();
-        const bool hover = bubble.contains (pos);
-        if (hover != bubbleHovered)
-        {
-            bubbleHovered = hover;
-            repaint (bubble);
-        }
-    }
-
-    // 用户右键点击了高亮区域 → 回调（参数：相对本组件的点击位置）
-    std::function<void(juce::Point<int> clickPos)> onRightClickHighlight;
-    // 用户确认跳过新手引导 → 回调
-    std::function<void()> onSkipRequested;
-
-    // 返回当前聚光灯区域（Editor 坐标系），供外部恢复 STEP1 时复用
-    juce::Rectangle<int> getHighlightArea() const { return highlightArea; }
-
-private:
-    enum class Step { hidden, step1, step2 };
-    Step currentStep = Step::hidden;
-    juce::Rectangle<int> highlightArea;
-    bool bubbleHovered = false;
-    bool closeBtnHovered = false;
-    bool closeBtnPressed = false;
-    bool confirmSkipVisible = false;
-    bool confirmBtnHovered = false;
-    bool menuIsOpen = false;     // STEP 1 右键菜单已弹出，此时切换气泡文案
-
-    // 气泡右上角 × 按钮（相对本组件坐标，基于 getBubbleBounds 偏移）
-    juce::Rectangle<int> getCloseButtonBounds() const
-    {
-        const auto bubble = getBubbleBounds();
-        constexpr int btnSize = 18;
-        constexpr int margin  = 4;
-        return { bubble.getRight() - margin - btnSize,
-                 bubble.getY() + margin,
-                 btnSize, btnSize };
-    }
-
-    // 气泡标题行右侧、× 左边的语言切换按钮（新手引导期间允许切换界面语言）
-    juce::Rectangle<int> getLangButtonBounds() const
-    {
-        const auto cb = getCloseButtonBounds();
-        constexpr int btnW = 42;
-        return { cb.getX() - 4 - btnW, cb.getY(), btnW, 18 };
-    }
-
-    // 二次确认弹窗区域（居中于 Editor）
-    juce::Rectangle<int> getConfirmDialogBounds() const
-    {
-        constexpr int dlgW = 260;
-        constexpr int dlgH = 100;
-        const int cx = getWidth()  / 2;
-        const int cy = getHeight() / 2;
-        return { cx - dlgW / 2, cy - dlgH / 2, dlgW, dlgH };
-    }
-
-    // 二次确认弹窗按钮（idx: 0=Cancel, 1=Skip）
-    juce::Rectangle<int> getConfirmBtnBounds (int idx) const
-    {
-        const auto dlg = getConfirmDialogBounds();
-        auto inner = dlg.reduced (6);
-        // 跳过标题行 18 + 分隔线(1) 后的正文区
-        inner.removeFromTop (juce::jmin (18, inner.getHeight() - 30));
-
-        const int btnH = 20;
-        auto btnRow = juce::Rectangle<int> (inner.getX(), inner.getBottom() - btnH,
-                                             inner.getWidth(), btnH);
-        const int btnW = juce::jmin (70, (btnRow.getWidth() - 12) / 2);
-        const int gap = 8;
-
-        if (idx == 0) // Cancel（左）
-            return { btnRow.getCentreX() - btnW - gap / 2, btnRow.getY(), btnW, btnH };
-        else          // Skip（右）
-            return { btnRow.getCentreX() + gap / 2, btnRow.getY(), btnW, btnH };
-    }
-
-    void drawConfirmSkipDialog (juce::Graphics& g)
-    {
-        const auto dlg = getConfirmDialogBounds();
-
-        // 半透明底衬
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.fillRect (getLocalBounds());
-
-        // 对话框外壳
-        PinkXP::drawRaised (g, dlg, PinkXP::btnFace);
-
-        auto inner = dlg.reduced (6);
-        if (inner.getHeight() < 50) return;
-
-        // 标题行
-        auto titleRow = inner.removeFromTop (juce::jmin (18, inner.getHeight() - 30));
-        g.setColour (PinkXP::sel);
-        g.fillRect (titleRow);
-        g.setColour (PinkXP::dark);
-        g.fillRect (titleRow.getX(), titleRow.getBottom(), titleRow.getWidth(), 1);
-        g.setColour (PinkXP::selInk);
-        g.setFont (PinkXP::getFont (10.0f, juce::Font::bold));
-        g.drawText (y2k::tr ("SKIP TUTORIAL?"), titleRow.reduced (3, 1), juce::Justification::centredLeft, false);
-
-        // 正文
-        auto body = inner.reduced (2, 2);
-        auto textArea = body.removeFromTop (body.getHeight() - 24);
-        g.setColour (PinkXP::ink);
-        g.setFont (PinkXP::getFont (9.0f));
-        g.drawFittedText (y2k::tr ("U will miss the fun :(\nthis can't be undone~"),
-                          textArea, juce::Justification::centred, 2);
-
-        // Cancel 按钮（始终平面，不单独高亮）
-        auto cancelBounds = getConfirmBtnBounds (0);
-        PinkXP::drawRaised (g, cancelBounds, PinkXP::btnFace);
-        g.setColour (PinkXP::ink);
-        g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-        g.drawText (y2k::tr ("Cancel"), cancelBounds, juce::Justification::centred, false);
-
-        // Skip 按钮（粉红突出，始终醒目）
-        auto skipBounds = getConfirmBtnBounds (1);
-        PinkXP::drawRaised (g, skipBounds, PinkXP::pink200);
-        g.setColour (PinkXP::pink700);
-        g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-        g.drawText (y2k::tr ("Skip"), skipBounds, juce::Justification::centred, false);
-    }
-
-    void drawSpotlight (juce::Graphics& g)
-    {
-        const auto fullArea = getLocalBounds();
-
-        // 半透明黑色遮罩 —— 镂空聚光灯区域（VirtuPet 模块保持可见）
-        {
-            juce::Graphics::ScopedSaveState save (g);
-            g.excludeClipRegion (highlightArea);
-            g.setColour (juce::Colours::black.withAlpha (0.65f));
-            g.fillRect (fullArea);
-        }
-
-        // 聚光灯边框：虚线闪烁效果（粉色，暗示交互区域）
-        {
-            g.setColour (PinkXP::pink600.withAlpha (0.8f));
-            const float dash[] = { 4.0f, 4.0f };
-            g.drawDashedLine (juce::Line<float> (highlightArea.getTopLeft().toFloat(),
-                              highlightArea.getTopRight().toFloat()), dash, 2);
-            g.drawDashedLine (juce::Line<float> (highlightArea.getTopRight().toFloat(),
-                              highlightArea.getBottomRight().toFloat()), dash, 2);
-            g.drawDashedLine (juce::Line<float> (highlightArea.getBottomRight().toFloat(),
-                              highlightArea.getBottomLeft().toFloat()), dash, 2);
-            g.drawDashedLine (juce::Line<float> (highlightArea.getBottomLeft().toFloat(),
-                              highlightArea.getTopLeft().toFloat()), dash, 2);
-        }
-    }
-
-    // 气泡位置：
-    //   STEP 1：优先聚光灯上方 → 下方 → 居中（canvas 占满整个区域）
-    //   STEP 2：放在 VirtuPet 模块的左侧或右侧（取决于模块在 Editor 中的位置），
-    //           绝不覆盖模块本身
-    juce::Rectangle<int> getBubbleBounds() const
-    {
-        constexpr int bubbleW = 280;
-        constexpr int bubbleH = 76;
-
-        if (currentStep == Step::step2)
-        {
-            const int editorW = getWidth();
-
-            // 模块中心 X > Editor 中心 → 模块偏右 → 气泡放在模块左侧
-            // 模块中心 X < Editor 中心 → 模块偏左 → 气泡放在模块右侧
-            const bool petOnRight = highlightArea.getCentreX() > editorW / 2;
-
-            int bubbleX;
-            if (petOnRight)
-                bubbleX = highlightArea.getX() - bubbleW - 12;  // 气泡右缘贴模块左缘
-            else
-                bubbleX = highlightArea.getRight() + 12;         // 气泡左缘贴模块右缘
-
-            // 垂直居中于模块
-            int bubbleY = highlightArea.getCentreY() - bubbleH / 2;
-
-            // 夹紧到 Editor 可见范围
-            bubbleX = juce::jlimit (8, juce::jmax (8, editorW - bubbleW - 8), bubbleX);
-            bubbleY = juce::jlimit (4, juce::jmax (4, getHeight() - bubbleH - 4), bubbleY);
-
-            return { bubbleX, bubbleY, bubbleW, bubbleH };
-        }
-
-        // --- STEP 1: 原有上下避让逻辑 ---
-        const int cx = highlightArea.getCentreX();
-        int bubbleX = cx - bubbleW / 2;
-
-        // 尝试上方
-        int bubbleY = highlightArea.getY() - bubbleH - 14;
-
-        // 上方不够 → 尝试下方
-        if (bubbleY < 10)
-            bubbleY = highlightArea.getBottom() + 14;
-
-        // 下方也超出 Editor → 直接居中放
-        if (bubbleY + bubbleH > getHeight() - 8)
-            bubbleY = (getHeight() - bubbleH) / 2;
-
-        // 保底不超出顶部
-        bubbleY = juce::jmax (4, bubbleY);
-
-        // 不超出左右边界
-        const int rightLimit = getWidth() - 16;
-        bubbleX = juce::jlimit (8, juce::jmax (8, rightLimit - bubbleW), bubbleX);
-
-        return { bubbleX, bubbleY, bubbleW, bubbleH };
-    }
-
-    void drawSpeechBubble (juce::Graphics& g)
-    {
-        if (currentStep == Step::hidden) return;
-
-        auto bubble = getBubbleBounds();
-
-        // 外壳
-        PinkXP::drawRaised (g, bubble, bubbleHovered ? PinkXP::pink200 : PinkXP::btnFace);
-
-        auto inner = bubble.reduced (6);
-        if (inner.getHeight() < 40) return;
-
-        // 标题行
-        auto titleRow = inner.removeFromTop (juce::jmin (18, inner.getHeight() - 24));
-        g.setColour (PinkXP::sel);
-        g.fillRect (titleRow);
-        g.setColour (PinkXP::dark);
-        g.fillRect (titleRow.getX(), titleRow.getBottom(), titleRow.getWidth(), 1);
-
-        // 标题
-        g.setColour (PinkXP::selInk);
-        g.setFont (PinkXP::getFont (10.0f, juce::Font::bold));
-        const juce::String title = (currentStep == Step::step1)
-            ? (menuIsOpen ? "NOW CHOOSE IT!" : "WELCOME 2 Y2KMETER!")
-            : "ALMOST THERE!";
-        g.drawText (y2k::tr (title), titleRow.reduced (3, 1), juce::Justification::centredLeft, false);
-
-        // 正文
-        auto body = inner.reduced (2, 2);
-        g.setColour (PinkXP::ink);
-        g.setFont (PinkXP::getFont (9.0f));
-        const juce::String text = (currentStep == Step::step1)
-            ? (menuIsOpen
-                ? "Click 'VirtuPet' in\nthe menu to add ur pet! <3"
-                : "Right-click the canvas to\nadd ur VirtuPet pet! <3")
-            : "Play some audio to\nhatch the egg! :3";
-        g.drawFittedText (y2k::tr (text), body, juce::Justification::centred, 2);
-
-        // 语言切换按钮（× 左边）：显示"目标语言"标签，点击循环切换。
-        //   新手引导期间工具栏被遮罩挡住，这里是唯一的语言切换入口。
-        {
-            auto lb = getLangButtonBounds();
-            PinkXP::drawRaised (g, lb, PinkXP::btnFace);
-
-            const auto currentCode = y2k::i18n::getCurrentLanguageCode();
-            juce::String targetLabel;
-            for (int i = 0; i < y2k::i18n::getNumLanguages(); ++i)
-                if (y2k::i18n::getLanguage (i).code != currentCode)
-                {
-                    targetLabel = y2k::i18n::getLanguage (i).buttonLabel;
-                    break;
-                }
-
-            if (targetLabel.isNotEmpty())
-            {
-                g.setColour (PinkXP::ink);
-                // 目标语言标签可能是 CJK（"中"）：必须用当前语言字体，
-                //   不能走"纯符号 → 英文字体"分支（Silkscreen 无 CJK 字形）。
-                PinkXP::SymbolGlyphs::drawText (g, targetLabel, lb,
-                                                juce::Justification::centred,
-                                                PinkXP::getFont (8.0f, juce::Font::bold));
-            }
-        }
-
-        // 右上角 × 关闭按钮（参考 ChromeHiddenOverlay 的浮动关闭按钮样式）
-        {
-            auto cb = getCloseButtonBounds();
-            juce::Graphics::ScopedSaveState save (g);
-            g.setOpacity (closeBtnHovered ? 1.0f : 0.55f);
-
-            if (closeBtnPressed)
-                PinkXP::drawPressed (g, cb, PinkXP::pink100);
-            else
-                PinkXP::drawRaised  (g, cb, closeBtnHovered ? PinkXP::pink200 : PinkXP::btnFace);
-
-            g.setColour (PinkXP::ink);
-            g.setFont   (PinkXP::SymbolGlyphs::iconFont (11.0f, juce::Font::bold));
-            auto cbText = cb;
-            cbText.translate (-1, -1);
-            if (closeBtnPressed) cbText.translate (1, 1);
-            g.drawText (y2k::tr ("x"), cbText, juce::Justification::centred, false);
-        }
-    }
-};
-
-// ==========================================================
 // Y2KmeterAudioProcessorEditor —— 多模块框架外壳
 // 窗口：960 × 640（Pink XP 桌面 + 凸起主窗口 + 粉色标题栏）
 // 中部放置 ModuleWorkspace，所有分析模块都作为子模块存在
@@ -4736,18 +4273,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (workspace != nullptr && ! workspace->isChromeVisible())
             workspace->setChromeVisible (true);
 
-        // v1.9.x：新手引导期间的预设切换处理
-        //   · 切换到非 default 预设 → 跳过引导
-        //   · 切换回 default 时若之前被跳过 → 重新触发
-        if (tutorialStep != TutorialStep::hidden && preset != ModuleWorkspace::LayoutPreset::defaultGrid)
-        {
-            skipTutorial();
-        }
-        else if (tutorialStep == TutorialStep::hidden && tutorialWasSkipped
-                 && preset == ModuleWorkspace::LayoutPreset::defaultGrid)
-        {
-            startTutorial();
-        }
+        // v3.7：若用户在引导期间手动从下拉切换了其他布局预设，尊重其意图并正常收尾引导
+        if (! applyingOnboardingSetup_ && isOnboardingActive())
+            completeTutorial();
 
         if (workspace != nullptr)
         {
@@ -4792,6 +4320,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         openWorkshopWindow (3 /*Publish*/, 2 /*Palette*/);
     };
     workspace->setWorkshopUiVisible (! isPluginHost && y2k::steam::workshop::backendLinked());
+    workspace->onOnboardingWizardClicked = [this]()
+    {
+        openOnboardingWizard();
+    };
 
 #if JUCE_WINDOWS
     // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / 四边菜单选择
@@ -4979,6 +4511,25 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         for (auto& wnd : floatingWindows_)
             if (wnd != nullptr)
                 wnd->refreshThemeColours();
+
+        if (onboardingChooser_ != nullptr)
+            onboardingChooser_->refreshLanguageAndTheme();
+        if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
+            steamReviewBanner_->refreshLanguageAndTheme();
+        if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
+        {
+            if ((onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay && onboardingStepIndex_ <= 1)
+                || (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet && onboardingStepIndex_ == 2))
+            {
+                const auto desc = y2k::onboarding::getStepDescriptor (
+                    onboardingScenario_, onboardingStepIndex_,
+                    y2k::steam::workshop::backendLinked(),
+                    onboardingPetMenuOpen_,
+                    PinkXP::getBackdropMode());
+                tutorialOverlay->updateDescriptor (desc);
+            }
+            tutorialOverlay->refreshLanguageAndTheme();
+        }
 
         // 视觉风格切换后字体也要换（像素 / 矢量 / 等宽终端字体）：广播期间不能
         //   再嵌套广播，异步走与切语言相同的"换字体 + 刷新布局"流程。
@@ -5395,16 +4946,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     tooltipWindow = std::make_unique<Y2KTooltipWindow> (this);
 
     // ==================================================================
-    // v1.9.x：新手引导覆盖层 —— 按需创建/销毁，不提前驻留在 child list 中
-    //   · startTutorial() 时创建 + addChildComponent
-    //   · dismissTutorialOverlay() 时 removeChildComponent + reset
-    //   · 关键：引导不活动时 Editor 子组件列表中完全不存在此组件，
-    //     从根本上杜绝 JUCE 子组件遍历 / OpenGL 渲染合成层的任何干扰
+    // v3.7：5 秒首启场景 4 选 1 向导 + 四赛道引导覆盖层 —— 按需创建/销毁
+    //   · 独立版由 Y2KStandaloneApp 在窗口可见与启动恢复落地后调用
+    //     startFirstRunOnboardingIfNeeded()，避免构造期未上屏时弹窗或干扰无头探测。
+    //   · 引导不活动时 Editor 子组件列表中完全不存在覆盖层，零事件路由干扰。
     // ==================================================================
-
-    // 首次启动检测：非插件模式且 processor 未记录完成 → 启动引导
-    if (! isPluginHost && ! processor.isTutorialCompleted())
-        startTutorial();
 }
 
 Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
@@ -5418,7 +4964,10 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     milkdrop_scan_shutdown_.store (true, std::memory_order_release);
     stopMilkdropPresetScanThread();
 
-    // 悬停提示窗口与 Steam Workshop 浮窗最先拆：避免析构中途回调到悬垂 Editor。
+    // 悬停提示窗口、场景引导窗口、老用户邀评条与 Steam Workshop 浮窗最先拆：避免析构中途回调到悬垂 Editor。
+    onboardingChooser_.reset();
+    dismissTutorialOverlay();
+    hideSteamReviewBanner();
     {
         workshopCapturePending_.store (false, std::memory_order_release);
         std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
@@ -5682,212 +5231,960 @@ void Y2KmeterAudioProcessorEditor::loadInitialModules()
 }
 
 // ----------------------------------------------------------
-// v1.9.x：新手引导流程控制（仅 Standalone 模式）
-//   · startTutorial()       —— 启动 STEP 1：右键添加 VirtuPet
-//   · advanceTutorialStep2()—— 用户添加了 VirtuPet → 推进到 STEP 2
-//   · completeTutorial()    —— 宠物孵化完成 → 标记完成并持久化
-//   · skipTutorial()        —— 用户切换预设时跳过引导
-//   · dismissTutorialOverlay—— 隐藏覆盖层，清空 step 状态
-//   · checkTutorialStep2Condition —— timer 中轮询：蛋是否孵化
+// v3.7：5 秒首启场景 4 选 1 向导 + 四赛道定制新手引导（仅 Standalone）
+//   · startFirstRunOnboardingIfNeeded() —— 首次启动未完成时弹出 4 选 1 场景窗口
+//   · openOnboardingWizard()            —— 随时从「预设 / 托盘」重新唤起 4 选 1
+//   · applyOnboardingScenarioAndStartGuide(scenario)
+//                                       —— 按所选赛道切换开局预设并启动定制 3 步引导
+//   · showOnboardingStep / advanceOnboardingStep / handleOnboardingAction
+//   · checkOnboardingProgress()         —— 10Hz 轮询：动态追踪与自动推进
 // ----------------------------------------------------------
 
-void Y2KmeterAudioProcessorEditor::startTutorial()
+bool Y2KmeterAudioProcessorEditor::isOnboardingActive() const noexcept
 {
-    // 仅 Standalone 生效；插件模式与已完成状态直接跳过
-    if (isPluginHost || processor.isTutorialCompleted()) return;
-    if (workspace == nullptr) return;
+    return (onboardingChooser_ != nullptr)
+        || (tutorialOverlay != nullptr && tutorialOverlay->isStepActive());
+}
 
-    // 按需创建覆盖层（不提前创建，避免干扰子组件事件路由）
+void Y2KmeterAudioProcessorEditor::startFirstRunOnboardingIfNeeded()
+{
+    if (isPluginHost || editorBeingDestructed || processor.isTutorialCompleted())
+        return;
+    openOnboardingWizard();
+}
+
+void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr)
+        return;
+
+    // 切回选择窗口前先收起既有聚光灯与临时面板
+    dismissTutorialOverlay();
+    workspace->closePaletteForOnboarding();
+    ModulePanel::closeOpenControlDrawers (nullptr, {});
+
+    if (onboardingChooser_ != nullptr)
+    {
+        onboardingChooser_->toFront (true);
+        return;
+    }
+
+    auto anchorBounds = getScreenBounds();
+    if (auto* top = getTopLevelComponent())
+        if (! top->getScreenBounds().isEmpty())
+            anchorBounds = top->getScreenBounds();
+
+    const bool isSteamBuild = y2k::steam::workshop::backendLinked();
+    const bool showAutostart = (bool) onAutostartPreferenceChanged;
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+
+    onboardingChooser_ = std::make_unique<y2k::onboarding::OnboardingChooserDialog> (
+        anchorBounds,
+        isSteamBuild,
+        [safeEd] (y2k::onboarding::Scenario picked)
+        {
+            juce::MessageManager::callAsync ([safeEd, picked]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                {
+                    ed->dismissOnboardingChooser();
+                    ed->applyOnboardingScenarioAndStartGuide (picked);
+                }
+            });
+        },
+        [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                {
+                    ed->dismissOnboardingChooser();
+                    ed->skipTutorial();
+                }
+            });
+        },
+        [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                {
+                    ed->dismissOnboardingChooser();
+                    ed->completeTutorial();
+                    if (y2k::steam::workshop::backendLinked())
+                        ed->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
+                }
+            });
+        },
+        [safeEd] (bool autostartEnabled)
+        {
+            if (auto* ed = safeEd.getComponent())
+                if (auto cb = ed->onAutostartPreferenceChanged)
+                    cb (autostartEnabled);
+        },
+        showAutostart);
+}
+
+void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario scenario)
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr)
+        return;
+
+    if (scenario == y2k::onboarding::Scenario::none)
+    {
+        skipTutorial();
+        return;
+    }
+
+    dismissOnboardingChooser();
+    dismissTutorialOverlay();
+    workspace->closePaletteForOnboarding();
+    ModulePanel::closeOpenControlDrawers (nullptr, {});
+
+    struct ScopeApplying
+    {
+        bool& flag;
+        ~ScopeApplying() { flag = false; }
+    };
+    applyingOnboardingSetup_ = true;
+    ScopeApplying guard { applyingOnboardingSetup_ };
+    juce::ignoreUnused (guard);
+
+    onboardingScenario_    = scenario;
+    onboardingStepIndex_   = 0;
+    onboardingPetMenuOpen_ = false;
+    processor.setOnboardingScenario (static_cast<int> (scenario));
+
+    // 先确保工具栏可见、不在 Stick 锁死态（让每种赛道开局比例最完整）
+    if (! workspace->isChromeVisible())
+        workspace->setChromeVisible (true);
+   #if JUCE_WINDOWS
+    if (stickActive)
+        exitStickMode();
+   #endif
+
+    // 按赛道应用最贴合的初始布局与背景模式
+    switch (scenario)
+    {
+        case y2k::onboarding::Scenario::musicDesk:
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::desktopCompanion);
+            break;
+
+        case y2k::onboarding::Scenario::pixelPet:
+            if (hasActiveWinampModule())
+                closeWinampFromTray();
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            applyPixelPetCompanionLayout();
+            break;
+
+        case y2k::onboarding::Scenario::proAudio:
+            if (hasActiveWinampModule())
+                closeWinampFromTray();
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::mixingConsole);
+            break;
+
+        case y2k::onboarding::Scenario::streamOverlay:
+            if (hasActiveWinampModule())
+                closeWinampFromTray();
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::streamOverlay);
+            break;
+
+        case y2k::onboarding::Scenario::none:
+        default:
+            break;
+    }
+
+    showOnboardingStep (0);
+}
+
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightArea() const
+{
+    if (workspace == nullptr)
+        return getLocalBounds();
+
+    const auto wsPos = workspace->getPosition();
+    const auto desc  = y2k::onboarding::getStepDescriptor (
+        onboardingScenario_,
+        juce::jmax (0, onboardingStepIndex_),
+        y2k::steam::workshop::backendLinked(),
+        onboardingPetMenuOpen_,
+        PinkXP::getBackdropMode(),
+        isStickModeActive());
+
+    switch (desc.spotlight)
+    {
+        case y2k::onboarding::SpotlightKind::themeAndSkin:
+        {
+            auto r = workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::themeAndSkin).translated (wsPos.x, wsPos.y);
+            const auto pal = workspace->getOpenPaletteBounds();
+            if (! pal.isEmpty())
+                r = r.getUnion (pal.translated (wsPos.x, wsPos.y));
+            return r;
+        }
+
+        case y2k::onboarding::SpotlightKind::audioSource:
+            return workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::audioSource).translated (wsPos.x, wsPos.y);
+
+        case y2k::onboarding::SpotlightKind::presetsAndStick:
+            return workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::presetsAndStick).translated (wsPos.x, wsPos.y);
+
+        case y2k::onboarding::SpotlightKind::stickControl:
+            return workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::stickControl).translated (wsPos.x, wsPos.y);
+
+        case y2k::onboarding::SpotlightKind::hideChrome:
+            return workspace->getOnboardingSpotlightBounds (
+                ModuleWorkspace::OnboardingSpotlightTarget::hideChrome).translated (wsPos.x, wsPos.y);
+
+        case y2k::onboarding::SpotlightKind::moduleBounds:
+        {
+            ModulePanel* targetMod = nullptr;
+            if (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet)
+            {
+                for (int i = 0; i < workspace->getNumModules(); ++i)
+                    if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+                    { targetMod = m; break; }
+            }
+            else if (onboardingScenario_ == y2k::onboarding::Scenario::musicDesk)
+            {
+                for (int i = 0; i < workspace->getNumModules(); ++i)
+                    if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::milkdrop)
+                    { targetMod = m; break; }
+            }
+            else if (onboardingScenario_ == y2k::onboarding::Scenario::proAudio)
+            {
+                for (int i = 0; i < workspace->getNumModules(); ++i)
+                    if (auto* m = workspace->getModule (i); m != nullptr && m->hasControlPanel())
+                    { targetMod = m; break; }
+            }
+
+            if (targetMod != nullptr)
+            {
+                auto r = targetMod->getBounds().translated (wsPos.x, wsPos.y).expanded (4);
+                const auto drawer = ModulePanel::getOpenInWindowDrawerBoundsIn (*this);
+                if (! drawer.isEmpty())
+                    r = r.getUnion (drawer.expanded (4));
+                return r.getIntersection (getLocalBounds());
+            }
+            return workspace->getCanvasArea().translated (wsPos.x, wsPos.y);
+        }
+
+        case y2k::onboarding::SpotlightKind::fullCanvas:
+        default:
+            return workspace->getCanvasArea().translated (wsPos.x, wsPos.y);
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::updateOnboardingSpotlightGeometry()
+{
+    if (tutorialOverlay == nullptr || ! tutorialOverlay->isVisible() || workspace == nullptr)
+        return;
+
+    const auto spotlight = resolveOnboardingSpotlightArea();
+    tutorialOverlay->updateSpotlight (spotlight);
+
+    // 计算允许穿透点击的交互区：
+    //   · VirtuPet 第 1 步（fullCanvas 右键领养）不穿透，确保右键走定制添加菜单；
+    //   · 其余步骤放行展开中的齿轮设置抽屉、调色台、电子宠物本身与高亮工具栏控件，让用户可直接交互。
+    const auto desc = tutorialOverlay->getCurrentDescriptor();
+    juce::Rectangle<int> passThrough;
+    if (! desc.allowCanvasRightClickForPet)
+    {
+        const auto wsPos  = workspace->getPosition();
+        const auto drawer = ModulePanel::getOpenInWindowDrawerBoundsIn (*this);
+        if (! drawer.isEmpty())
+            passThrough = drawer;
+
+        const auto pal = workspace->getOpenPaletteBounds();
+        if (! pal.isEmpty())
+        {
+            const auto palInEd = pal.translated (wsPos.x, wsPos.y);
+            passThrough = passThrough.isEmpty() ? palInEd : passThrough.getUnion (palInEd);
+        }
+
+        if (desc.spotlight == y2k::onboarding::SpotlightKind::themeAndSkin
+            || desc.spotlight == y2k::onboarding::SpotlightKind::audioSource
+            || desc.spotlight == y2k::onboarding::SpotlightKind::presetsAndStick
+            || desc.spotlight == y2k::onboarding::SpotlightKind::stickControl
+            || desc.spotlight == y2k::onboarding::SpotlightKind::hideChrome
+            || (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet && onboardingStepIndex_ == 1)
+            || (onboardingScenario_ == y2k::onboarding::Scenario::proAudio && onboardingStepIndex_ == 0))
+        {
+            passThrough = passThrough.isEmpty() ? spotlight : passThrough.getUnion (spotlight);
+        }
+    }
+    tutorialOverlay->setPassThroughArea (passThrough);
+}
+
+void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr)
+        return;
+
+    const int totalSteps = y2k::onboarding::getStepCount (onboardingScenario_);
+    if (totalSteps <= 0)
+        return;
+
+    if (stepIndex >= totalSteps)
+    {
+        completeTutorial();
+        return;
+    }
+
+    onboardingStepIndex_   = juce::jlimit (0, totalSteps - 1, stepIndex);
+    onboardingPetMenuOpen_ = false;
+
+    // 推进步骤时顺手收起上一步打开的调色板或参数抽屉，保持目标清晰
+    workspace->closePaletteForOnboarding();
+    ModulePanel::closeOpenControlDrawers (nullptr, {});
+
     if (tutorialOverlay == nullptr)
     {
-        tutorialOverlay = std::make_unique<TutorialOverlay>();
+        // 绿幕 / 透明模式下临时显露 Editor 标题栏与底部工具栏，避免高亮的 SKIN / Source / Hide 按钮被绿幕盖住；
+        //   各 ModulePanel 有独立 chroma 区域，仍保持实时绿幕/透明预览。
+        PinkXP::setChromaRegionPinned (*this, true);
+
+        tutorialOverlay = std::make_unique<y2k::onboarding::OnboardingCoachOverlay>();
         addChildComponent (*tutorialOverlay);
 
-        // 订阅 "右键点击聚光灯区域" → 打开模块选择菜单
-        tutorialOverlay->onRightClickHighlight = [this](juce::Point<int> clickPos)
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+
+        tutorialOverlay->onRightClickHighlight = [safeEd] (juce::Point<int> clickPos)
         {
-            if (tutorialStep == TutorialStep::step1_rightClick && workspace != nullptr)
-            {
-                const auto screenPos = tutorialOverlay->localPointToGlobal (clickPos);
-                const auto wsPos = workspace->getPosition();
-                const auto canvasPos = clickPos - wsPos;
+            auto* ed = safeEd.getComponent();
+            if (ed == nullptr || ed->workspace == nullptr || ed->tutorialOverlay == nullptr)
+                return;
+            if (ed->onboardingScenario_ != y2k::onboarding::Scenario::pixelPet || ed->onboardingStepIndex_ != 0)
+                return;
 
-                // 不销毁 overlay！切换文案引导用户点击菜单中的 VirtuPet
-                tutorialOverlay->showStep1MenuOpened();
-                tutorialStep = TutorialStep::step1_menuOpened;
+            const auto screenPos = ed->tutorialOverlay->localPointToGlobal (clickPos);
+            const auto wsPos     = ed->workspace->getPosition();
+            const auto canvasPos = clickPos - wsPos;
 
-                // 弹出受限菜单：仅 VirtuPet 可选，关闭时恢复 STEP1 文案
-                juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
-                workspace->showAddMenu (screenPos, canvasPos,
-                    { ModuleType::virtuPet },
-                    [safeEd]()
+            ed->onboardingPetMenuOpen_ = true;
+            const auto openedDesc = y2k::onboarding::getStepDescriptor (
+                ed->onboardingScenario_, 0, y2k::steam::workshop::backendLinked(), true, PinkXP::getBackdropMode());
+            ed->tutorialOverlay->updateDescriptor (openedDesc);
+
+            ed->workspace->showAddMenu (screenPos, canvasPos,
+                { ModuleType::virtuPet },
+                [safeEd]()
+                {
+                    auto* inner = safeEd.getComponent();
+                    if (inner == nullptr || inner->tutorialOverlay == nullptr)
+                        return;
+                    if (inner->onboardingScenario_ == y2k::onboarding::Scenario::pixelPet
+                        && inner->onboardingStepIndex_ == 0
+                        && inner->onboardingPetMenuOpen_)
                     {
-                        auto* ed = safeEd.getComponent();
-                        if (ed == nullptr)
-                            return;
-                        // 用户关闭了菜单但没有选择 → 恢复文案，回到 STEP1
-                        if (ed->tutorialOverlay != nullptr && ed->tutorialStep == TutorialStep::step1_menuOpened)
-                        {
-                            ed->tutorialOverlay->showStep1 (
-                                ed->tutorialOverlay->getHighlightArea());
-                            ed->tutorialStep = TutorialStep::step1_rightClick;
-                        }
-                    });
-            }
+                        inner->onboardingPetMenuOpen_ = false;
+                        const auto restored = y2k::onboarding::getStepDescriptor (
+                            inner->onboardingScenario_, 0, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+                        inner->tutorialOverlay->updateDescriptor (restored);
+                    }
+                });
         };
 
-        // 订阅 "点击气泡 × 按钮 → 确认跳过" → 跳过新手引导
-        tutorialOverlay->onSkipRequested = [this]()
+        tutorialOverlay->onActionRequested = [safeEd] (y2k::onboarding::ActionKind act)
         {
-            skipTutorial();
+            if (auto* ed = safeEd.getComponent())
+                ed->handleOnboardingAction (static_cast<int> (act));
+        };
+
+        tutorialOverlay->onNextRequested = [safeEd]()
+        {
+            if (auto* ed = safeEd.getComponent())
+                ed->advanceOnboardingStep();
+        };
+
+        tutorialOverlay->onChangeModeRequested = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                    ed->openOnboardingWizard();
+            });
+        };
+
+        tutorialOverlay->onSkipRequested = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                    ed->skipTutorial();
+            });
         };
     }
 
-    // 获取 canvas 区域（相对 Editor 坐标 = workspace 坐标 + workspace 的 Y 偏移）
-    const auto canvas = workspace->getCanvasArea();
-    const auto wsPos  = workspace->getPosition();
-    const auto canvasInEditor = canvas.translated (wsPos.x, wsPos.y);
-
-    tutorialStep = TutorialStep::step1_rightClick;
-    tutorialWasSkipped = false;
+    const auto desc = y2k::onboarding::getStepDescriptor (
+        onboardingScenario_,
+        onboardingStepIndex_,
+        y2k::steam::workshop::backendLinked(),
+        onboardingPetMenuOpen_,
+        PinkXP::getBackdropMode(),
+        isStickModeActive());
 
     tutorialOverlay->setBounds (getLocalBounds());
-    tutorialOverlay->showStep1 (canvasInEditor);
+    tutorialOverlay->showStep (desc, resolveOnboardingSpotlightArea());
+    updateOnboardingSpotlightGeometry();
     tutorialOverlay->toFront (false);
 }
 
-void Y2KmeterAudioProcessorEditor::advanceTutorialStep2()
+void Y2KmeterAudioProcessorEditor::advanceOnboardingStep()
 {
-    if (tutorialStep != TutorialStep::step1_rightClick
-        && tutorialStep != TutorialStep::step1_menuOpened) return;
+    if (! isOnboardingActive())
+        return;
 
-    // overlay 一直存活（STEP1 右键后未销毁），直接切换到 STEP2
-    jassert (tutorialOverlay != nullptr);
-
-    // 查找刚添加的 VirtuPet 模块所在位置
-    juce::Rectangle<int> petAreaInEditor;
-    if (workspace != nullptr)
+    const int totalSteps = y2k::onboarding::getStepCount (onboardingScenario_);
+    if (onboardingStepIndex_ + 1 >= totalSteps)
     {
-        const auto wsPos = workspace->getPosition();
+        completeTutorial();
+        return;
+    }
+
+    // 电子宠物赛道若在 Step 0 直接点 Next 且尚未添加宠物，帮用户自动召唤一颗蛋以便体验 Step 1
+    if (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet
+        && onboardingStepIndex_ == 0
+        && workspace != nullptr)
+    {
+        ModulePanel* pet = nullptr;
         for (int i = 0; i < workspace->getNumModules(); ++i)
+            if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+            { pet = m; break; }
+        if (pet == nullptr)
+            pet = workspace->addModuleByType (ModuleType::virtuPet);
+        if (pet != nullptr)
+            positionVirtuPetInOpenPlayground (*pet);
+    }
+
+    showOnboardingStep (onboardingStepIndex_ + 1);
+}
+
+void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
+{
+    if (workspace == nullptr)
+        return;
+
+    // 清爽「电子宠物 / 桌宠伴侣」开局布局：
+    //   · 保留上方 ~70% 干净开放桌面作为像素宠物的陪伴活动场（告别满屏 7 个专业表头的压迫感）
+    //   · 底部 30% 放置 2 个精致音频互动条（频谱 + 波形），边听歌边看宠物随音乐蹦迪孵化
+    //   · 保留已有 VirtuPet 并居中安放到上方开放空区，彻底杜绝 HUD 与任何模块标题栏重叠
+    struct VirtuPetState { juce::String roleName; float hunger; float health; };
+    juce::Array<VirtuPetState> savedPets;
+    for (int i = 0; i < workspace->getNumModules(); ++i)
+    {
+        if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+            if (auto* t = dynamic_cast<VirtuPetModule*> (m))
+                savedPets.add ({ t->getRoleName(), t->getHunger(), t->getHealth() });
+    }
+
+    workspace->clearAllModules();
+
+    auto canvas = workspace->getCanvasArea();
+    if (canvas.getWidth() < 320 || canvas.getHeight() < 240)
+        canvas = { 0, 0, juce::jmax (640, getWidth()), juce::jmax (420, getHeight() - PinkXP::ui (62)) };
+
+    constexpr int kGrid = 8;
+    const int xL = ((canvas.getX() + kGrid - 1) / kGrid) * kGrid;
+    const int xR = (canvas.getRight()  / kGrid) * kGrid;
+    const int yB = (canvas.getBottom() / kGrid) * kGrid;
+    const int usableW = juce::jmax (kGrid * 8, xR - xL);
+    const int stripH  = juce::jlimit (120, juce::jmax (120, canvas.getHeight() / 3),
+                                      ((int) std::round (canvas.getHeight() * 0.28) / kGrid) * kGrid);
+    const int stripY  = juce::jmax (canvas.getY() + kGrid * 2, yB - stripH);
+    const int splitX  = xL + (((usableW * 64) / 100) / kGrid) * kGrid;
+
+    if (auto spec = createModule (ModuleType::spectrum))
+    {
+        spec->setBounds (xL, stripY, juce::jmax (spec->getMinWidth(), splitX - xL), yB - stripY);
+        workspace->addModule (std::move (spec), /*autoPosition=*/false);
+    }
+    if (auto wave = createModule (ModuleType::waveform))
+    {
+        wave->setBounds (splitX, stripY, juce::jmax (wave->getMinWidth(), xR - splitX), yB - stripY);
+        workspace->addModule (std::move (wave), /*autoPosition=*/false);
+    }
+
+    for (const auto& st : savedPets)
+    {
+        if (auto* restored = workspace->addModuleByType (ModuleType::virtuPet))
         {
-            if (auto* m = workspace->getModule (i))
-            {
-                if (m->getModuleType() == ModuleType::virtuPet)
-                {
-                    const auto modBounds = m->getBounds();
-                    petAreaInEditor = modBounds.translated (wsPos.x, wsPos.y);
-                    break;
-                }
-            }
+            if (auto* vp = dynamic_cast<VirtuPetModule*> (restored))
+                vp->restorePersistentState (st.roleName, st.hunger, st.health);
+            positionVirtuPetInOpenPlayground (*restored);
         }
     }
 
-    tutorialStep = TutorialStep::step2_playAudio;
+    workspace->repaint();
+}
 
-    tutorialOverlay->setBounds (getLocalBounds());
-    tutorialOverlay->showStep2 (petAreaInEditor);
-    tutorialOverlay->toFront (false);
+void Y2KmeterAudioProcessorEditor::positionVirtuPetInOpenPlayground (ModulePanel& petPanel)
+{
+    if (workspace == nullptr)
+        return;
+
+    const auto canvas = workspace->getCanvasArea();
+    if (canvas.isEmpty())
+        return;
+
+    // 计算非宠物模块的最高顶边，确保宠物与顶部「饥饿/体力」HUD 完全落在干净开放区内、零撞车重叠
+    int playgroundBottom = canvas.getBottom() - 12;
+    for (int i = 0; i < workspace->getNumModules(); ++i)
+    {
+        auto* m = workspace->getModule (i);
+        if (m == nullptr || m == &petPanel || m->getModuleType() == ModuleType::virtuPet)
+            continue;
+        if (m->getY() > canvas.getY() + canvas.getHeight() / 2)
+            playgroundBottom = juce::jmin (playgroundBottom, m->getY() - 12);
+    }
+
+    const int marginX = 16;
+    const int marginT = 16;
+    const juce::Rectangle<int> playground (
+        canvas.getX() + marginX,
+        canvas.getY() + marginT,
+        juce::jmax (160, canvas.getWidth() - marginX * 2),
+        juce::jmax (140, playgroundBottom - (canvas.getY() + marginT)));
+
+    const int petW = juce::jlimit (petPanel.getMinWidth(),
+                                   juce::jmax (petPanel.getMinWidth(), juce::jmin (360, playground.getWidth())),
+                                   juce::jmax (288, petPanel.getDefaultWidth()));
+    const int petH = juce::jlimit (petPanel.getMinHeight(),
+                                   juce::jmax (petPanel.getMinHeight(), juce::jmin (264, playground.getHeight())),
+                                   juce::jmax (224, petPanel.getDefaultHeight()));
+
+    constexpr int kGrid = 8;
+    const int cx = ((playground.getCentreX() - petW / 2) / kGrid) * kGrid;
+    const int cy = ((playground.getCentreY() - petH / 2) / kGrid) * kGrid;
+    const int clampedX = juce::jlimit (playground.getX(), juce::jmax (playground.getX(), playground.getRight() - petW), cx);
+    const int clampedY = juce::jlimit (playground.getY(), juce::jmax (playground.getY(), playground.getBottom() - petH), cy);
+
+    petPanel.setBounds (clampedX, clampedY, petW, petH);
+    petPanel.toFront (false);
+}
+
+void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
+{
+    using AK = y2k::onboarding::ActionKind;
+    const auto act = static_cast<AK> (actionKindInt);
+    if (workspace == nullptr || editorBeingDestructed)
+        return;
+
+    switch (act)
+    {
+        case AK::openRetroPlayer:
+            if (! hasActiveWinampModule())
+            {
+                launchWinampFromTray (/*preferActiveDisplayCenter=*/true);
+            }
+            else
+            {
+                for (auto& wnd : floatingWindows_)
+                {
+                    if (wnd != nullptr && wnd->getHostedModule() != nullptr
+                        && wnd->getHostedModule()->getModuleType() == ModuleType::winampPlayer)
+                    {
+                        if (wnd->isMinimised())
+                            wnd->setMinimised (false);
+                        wnd->setVisible (true);
+                        wnd->toFront (true);
+                        break;
+                    }
+                }
+                enforceAlwaysFloatingAboveMain();
+            }
+            break;
+
+        case AK::openPalette:
+        {
+            // 异步展开调色台，避免同一次 mouseDown 冒泡触发外部点击关闭监听
+            const bool wasOpen = ! workspace->getOpenPaletteBounds().isEmpty();
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+            juce::MessageManager::callAsync ([safeEd, wasOpen]()
+            {
+                auto* ed = safeEd.getComponent();
+                if (ed == nullptr || ed->editorBeingDestructed || ed->workspace == nullptr)
+                    return;
+                if (wasOpen)
+                    ed->workspace->closePaletteForOnboarding();
+                else
+                    ed->workspace->openPaletteForOnboarding();
+                ed->updateOnboardingSpotlightGeometry();
+            });
+            break;
+        }
+
+        case AK::openWorkshop:
+            completeTutorial();
+            if (y2k::steam::workshop::backendLinked())
+                openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
+            break;
+
+        case AK::adoptVirtuPet:
+        {
+            ModulePanel* pet = nullptr;
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+                if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+                { pet = m; break; }
+            if (pet == nullptr)
+                pet = workspace->addModuleByType (ModuleType::virtuPet);
+            if (pet != nullptr)
+                positionVirtuPetInOpenPlayground (*pet);
+            showOnboardingStep (1);
+            break;
+        }
+
+        case AK::togglePetTransparent:
+        {
+            const auto nextMode = PinkXP::isTransparentBackdrop()
+                                      ? PinkXP::BackdropMode::normal
+                                      : PinkXP::BackdropMode::transparent;
+            PinkXP::applyBackdropMode (nextMode);
+            if (tutorialOverlay != nullptr)
+            {
+                const auto desc = y2k::onboarding::getStepDescriptor (
+                    onboardingScenario_, onboardingStepIndex_,
+                    y2k::steam::workshop::backendLinked(),
+                    onboardingPetMenuOpen_,
+                    PinkXP::getBackdropMode());
+                tutorialOverlay->updateDescriptor (desc);
+                updateOnboardingSpotlightGeometry();
+            }
+            break;
+        }
+
+        case AK::openModuleGear:
+        {
+            // ★ 关键修复：ModulePanel::setControlPanelOpen(true) 会同步挂载顶层 DrawerDismissListener；
+            //   若在 OnboardingCoachOverlay::mouseDown 内同步调用，同一次 mouseDown 继续向上冒泡会立刻
+            //   被 DrawerDismissListener 判定为“点击抽屉外部”而瞬间关闭！改为 callAsync 在本轮点击结束后开合。
+            ModulePanel* targetMod = nullptr;
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+            {
+                if (auto* m = workspace->getModule (i); m != nullptr && m->hasControlPanel())
+                {
+                    targetMod = m;
+                    break;
+                }
+            }
+            if (targetMod != nullptr)
+            {
+                const bool wantOpen = ! targetMod->isControlPanelOpen();
+                juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+                juce::Component::SafePointer<ModulePanel> safeMod (targetMod);
+                juce::MessageManager::callAsync ([safeEd, safeMod, wantOpen]()
+                {
+                    auto* ed  = safeEd.getComponent();
+                    auto* mod = safeMod.getComponent();
+                    if (ed == nullptr || ed->editorBeingDestructed || mod == nullptr)
+                        return;
+                    mod->setControlPanelOpen (wantOpen);
+                    ed->updateOnboardingSpotlightGeometry();
+                });
+            }
+            break;
+        }
+
+        case AK::toggleStickMode:
+        {
+           #if JUCE_WINDOWS
+            const bool wantStick = ! stickActive;
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+            juce::MessageManager::callAsync ([safeEd, wantStick]()
+            {
+                auto* ed = safeEd.getComponent();
+                if (ed == nullptr || ed->editorBeingDestructed)
+                    return;
+                if (wantStick)
+                    ed->enterStickMode();
+                else
+                    ed->exitStickMode();
+
+                if (ed->tutorialOverlay != nullptr && ed->tutorialOverlay->isVisible())
+                {
+                    const auto desc = y2k::onboarding::getStepDescriptor (
+                        ed->onboardingScenario_, ed->onboardingStepIndex_,
+                        y2k::steam::workshop::backendLinked(),
+                        ed->onboardingPetMenuOpen_,
+                        PinkXP::getBackdropMode(),
+                        ed->isStickModeActive());
+                    ed->tutorialOverlay->updateDescriptor (desc);
+                    ed->tutorialOverlay->setBounds (ed->getLocalBounds());
+                    ed->updateOnboardingSpotlightGeometry();
+                    ed->tutorialOverlay->toFront (false);
+                }
+            });
+           #endif
+            break;
+        }
+
+        case AK::switchToTranscriber:
+            completeTutorial();
+            if (isStickModeActive())
+            {
+                const auto preset = isVerticalStickActive()
+                                        ? ModuleWorkspace::LayoutPreset::stickSideTranscriber
+                                        : ModuleWorkspace::LayoutPreset::stickBarTranscriber;
+                applyLayoutPreset ((int) preset);
+            }
+            else
+            {
+                applyLayoutPreset ((int) ModuleWorkspace::LayoutPreset::transcriberStudio);
+            }
+            break;
+
+        case AK::enableGreenScreen:
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+            if (onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay && onboardingStepIndex_ == 0)
+                showOnboardingStep (1);
+            else if (tutorialOverlay != nullptr)
+            {
+                const auto desc = y2k::onboarding::getStepDescriptor (
+                    onboardingScenario_, onboardingStepIndex_,
+                    y2k::steam::workshop::backendLinked(),
+                    onboardingPetMenuOpen_,
+                    PinkXP::getBackdropMode());
+                tutorialOverlay->updateDescriptor (desc);
+                updateOnboardingSpotlightGeometry();
+            }
+            break;
+
+        case AK::disableGreenScreen:
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            if (tutorialOverlay != nullptr)
+            {
+                const auto desc = y2k::onboarding::getStepDescriptor (
+                    onboardingScenario_, onboardingStepIndex_,
+                    y2k::steam::workshop::backendLinked(),
+                    onboardingPetMenuOpen_,
+                    PinkXP::getBackdropMode());
+                tutorialOverlay->updateDescriptor (desc);
+                updateOnboardingSpotlightGeometry();
+            }
+            break;
+
+        case AK::hideChromeNow:
+            completeTutorial();
+            workspace->setChromeVisible (false);
+            break;
+
+        case AK::none:
+        default:
+            break;
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::completeTutorial()
 {
-    tutorialStep = TutorialStep::hidden;
-    tutorialWasSkipped = false;
+    onboardingStepIndex_   = -1;
+    onboardingPetMenuOpen_ = false;
+    dismissOnboardingChooser();
     dismissTutorialOverlay();
+    if (workspace != nullptr)
+        workspace->closePaletteForOnboarding();
 
-    // 持久化完成状态
     processor.setTutorialCompleted (true);
-
-    // 清理 VirtuPet 信号保留（由正常的 tick 逻辑接管）
+    if (auto cb = onOnboardingCompletedOrSkipped)
+        cb();
 }
 
 void Y2KmeterAudioProcessorEditor::skipTutorial()
 {
-    tutorialStep = TutorialStep::hidden;
-    tutorialWasSkipped = true;
+    onboardingStepIndex_   = -1;
+    onboardingPetMenuOpen_ = false;
+    dismissOnboardingChooser();
     dismissTutorialOverlay();
+    if (workspace != nullptr)
+        workspace->closePaletteForOnboarding();
 
-    // 持久化跳过状态：用户主动跳过引导后，下次启动不再触发。
-    // （v2.1.5 之前不标记 tutorialCompleted，导致每次重启都重新出现）
+    // 持久化跳过状态：用户主动跳过引导后，下次启动不再触发；随时可从「预设 / 托盘」重开
     processor.setTutorialCompleted (true);
+    if (auto cb = onOnboardingCompletedOrSkipped)
+        cb();
+}
+
+void Y2KmeterAudioProcessorEditor::showSteamReviewBanner()
+{
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr)
+        return;
+
+    if (steamReviewBanner_ == nullptr)
+    {
+        steamReviewBanner_ = std::make_unique<y2k::review::SteamReviewBanner>();
+        addAndMakeVisible (*steamReviewBanner_);
+
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        steamReviewBanner_->onReviewClicked = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                {
+                    ed->hideSteamReviewBanner();
+                    if (auto cb = ed->onSteamReviewBannerAction)
+                        cb (true);
+                }
+            });
+        };
+        steamReviewBanner_->onDismissClicked = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                {
+                    ed->hideSteamReviewBanner();
+                    if (auto cb = ed->onSteamReviewBannerAction)
+                        cb (false);
+                }
+            });
+        };
+    }
+    else
+    {
+        steamReviewBanner_->setVisible (true);
+    }
+
+    steamReviewBanner_->refreshLanguageAndTheme();
+    resized();
+    repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::hideSteamReviewBanner()
+{
+    if (steamReviewBanner_ != nullptr)
+    {
+        steamReviewBanner_->setVisible (false);
+        removeChildComponent (steamReviewBanner_.get());
+        steamReviewBanner_.reset();
+        if (! editorBeingDestructed && workspace != nullptr)
+        {
+            resized();
+            repaint();
+        }
+    }
+}
+
+bool Y2KmeterAudioProcessorEditor::isSteamReviewBannerVisible() const noexcept
+{
+    return steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible();
+}
+
+juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getSteamReviewBannerBounds() const noexcept
+{
+    if (steamReviewBanner_ == nullptr || ! steamReviewBanner_->isVisible())
+        return {};
+    return steamReviewBanner_->getBounds();
+}
+
+void Y2KmeterAudioProcessorEditor::dismissOnboardingChooser()
+{
+    onboardingChooser_.reset();
 }
 
 void Y2KmeterAudioProcessorEditor::dismissTutorialOverlay()
 {
+    PinkXP::setChromaRegionPinned (*this, false);
     if (tutorialOverlay != nullptr)
     {
-        // 先隐藏（内部清理状态），再移出 child list，最后销毁
         tutorialOverlay->hide();
         removeChildComponent (tutorialOverlay.get());
         tutorialOverlay.reset();
     }
 }
 
-void Y2KmeterAudioProcessorEditor::checkTutorialStep2Condition()
+void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
 {
-    if (workspace == nullptr || isPluginHost) return;
+    if (workspace == nullptr || isPluginHost || tutorialOverlay == nullptr || ! tutorialOverlay->isStepActive())
+        return;
 
-    // ------ STEP 1: 等待用户从右键菜单中选中 VirtuPet -------
-    if (tutorialStep == TutorialStep::step1_menuOpened)
+    // 电子宠物赛道自动推进：添加宠物 → Step 1；蛋孵化完成 → Step 2
+    if (onboardingScenario_ == y2k::onboarding::Scenario::pixelPet)
     {
+        VirtuPetModule* pet = nullptr;
         for (int i = 0; i < workspace->getNumModules(); ++i)
         {
-            if (auto* m = workspace->getModule (i))
+            if (auto* m = workspace->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
             {
-                if (m->getModuleType() == ModuleType::virtuPet)
-                {
-                    // 用户已添加 VirtuPet → 推进到 STEP 2
-                    advanceTutorialStep2();
-                    return;
-                }
+                pet = dynamic_cast<VirtuPetModule*> (m);
+                break;
             }
+        }
+
+        if (onboardingStepIndex_ == 0 && pet != nullptr)
+        {
+            showOnboardingStep (1);
+            return;
+        }
+
+        if (onboardingStepIndex_ == 1)
+        {
+            if (pet != nullptr && ! pet->isInEggPhase())
+            {
+                showOnboardingStep (2);
+                return;
+            }
+            if (pet != nullptr)
+                updateOnboardingSpotlightGeometry();
+        }
+        else if (onboardingStepIndex_ == 2)
+        {
+            const auto latest = y2k::onboarding::getStepDescriptor (
+                onboardingScenario_, 2, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+            if (tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
+                tutorialOverlay->updateDescriptor (latest);
+            updateOnboardingSpotlightGeometry();
         }
         return;
     }
 
-    // ------ STEP 2: 等待蛋孵化 -------
-    if (tutorialStep != TutorialStep::step2_playAudio) return;
-
-    // 遍历寻找 VirtuPet 模块：检查是否已从蛋阶段孵化
-    for (int i = 0; i < workspace->getNumModules(); ++i)
+    // 直播挂件赛道：用户通过底部「风格」菜单手动开启/关闭绿幕时同步推进或刷新引导文案
+    if (onboardingScenario_ == y2k::onboarding::Scenario::streamOverlay)
     {
-        if (auto* m = workspace->getModule (i))
+        if (onboardingStepIndex_ == 0 && PinkXP::isGreenScreenBackdrop())
         {
-            if (m->getModuleType() == ModuleType::virtuPet)
-            {
-                if (auto* virtuPet = dynamic_cast<VirtuPetModule*> (m))
-                {
-                    // 宠物已不再处于蛋/孵化阶段 → 孵化完成
-                    if (! virtuPet->isInEggPhase())
-                    {
-                        completeTutorial();
-                        return;
-                    }
-                }
-            }
+            showOnboardingStep (1);
+            return;
         }
+        if (onboardingStepIndex_ == 1)
+        {
+            const auto latest = y2k::onboarding::getStepDescriptor (
+                onboardingScenario_, 1, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+            if (tutorialOverlay->getCurrentDescriptor().bodyKey != latest.bodyKey)
+                tutorialOverlay->updateDescriptor (latest);
+        }
+        updateOnboardingSpotlightGeometry();
+        return;
     }
 
-    // 如果没有找到 VirtuPet（被用户删除了），则重试 STEP 1
-    bool hasVirtuPet = false;
-    for (int i = 0; i < workspace->getNumModules(); ++i)
+    // 专业混音赛道：Step 0 同步齿轮抽屉边界；Step 2 同步 Stick 贴边模式实时开关状态
+    if (onboardingScenario_ == y2k::onboarding::Scenario::proAudio)
     {
-        if (auto* m = workspace->getModule (i))
+        if (onboardingStepIndex_ == 2 && y2k::onboarding::isStickModeSupportedOnPlatform())
         {
-            if (m->getModuleType() == ModuleType::virtuPet)
-            {
-                hasVirtuPet = true;
-                break;
-            }
+            const auto latest = y2k::onboarding::getStepDescriptor (
+                onboardingScenario_, 2, y2k::steam::workshop::backendLinked(), false,
+                PinkXP::getBackdropMode(), isStickModeActive());
+            if (tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
+                tutorialOverlay->updateDescriptor (latest);
+            updateOnboardingSpotlightGeometry();
         }
+        else if (onboardingStepIndex_ == 0)
+        {
+            updateOnboardingSpotlightGeometry();
+        }
+        return;
     }
 
-    if (! hasVirtuPet)
+    // 听歌桌搭：持续同步调色板展开后的聚光灯与点击穿透边界
+    if (onboardingScenario_ == y2k::onboarding::Scenario::musicDesk && onboardingStepIndex_ == 1)
     {
-        // 用户删除了 VirtuPet，重新回到 STEP 1
-        dismissTutorialOverlay();
-        startTutorial();
+        updateOnboardingSpotlightGeometry();
     }
 }
 
@@ -7367,15 +7664,36 @@ void Y2KmeterAudioProcessorEditor::resized()
     if (! chromeDim)
         r.removeFromTop (PinkXP::ui(titleBarHeight));
 #endif
+    // workspace 始终保持 100% 原始尺寸：Steam 老用户邀评横条采用零裁切悬浮底条，
+    // 绝不从 workspace 扣减高度，杜绝压住底排仪表读数或污染用户布局。
     workspace->setBounds (r);
+
+    // Steam 老用户温和邀评非模态悬浮底条：内缩 10px，停靠在底部工具栏正上方 6px 处 + 4px 硬偏移阴影
+    if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
+    {
+        const auto wsPos  = workspace->getPosition();
+        const auto canvas = workspace->getCanvasArea().translated (wsPos.x, wsPos.y);
+        const int shadow  = y2k::review::SteamReviewBanner::kShadowMargin;
+        const int marginX = PinkXP::ui (10);
+        const int marginB = PinkXP::ui (6);
+        const int cardW   = juce::jmax (240, canvas.getWidth() - marginX * 2 - shadow);
+        const int cardH   = steamReviewBanner_->computeRequiredHeight (cardW);
+        const int bx      = canvas.getX() + marginX;
+        const int by      = juce::jmax (canvas.getY() + 4, canvas.getBottom() - marginB - cardH - shadow);
+        steamReviewBanner_->setBounds (bx, by, cardW + shadow, cardH + shadow);
+        steamReviewBanner_->toFront (false);
+    }
 
     // 浮层固定在顶部，与 TitleBar 同尺寸（Editor 同宽 × titleBarHeight）。
     if (chromeHiddenOverlay != nullptr)
         chromeHiddenOverlay->setBounds (0, 0, getWidth(), PinkXP::ui(titleBarHeight));
 
-    // 教程覆盖层始终铺满整个 Editor
+    // 教程覆盖层始终铺满整个 Editor，并同步聚光灯目标坐标
     if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
+    {
         tutorialOverlay->setBounds (getLocalBounds());
+        updateOnboardingSpotlightGeometry();
+    }
 
     // Toybox 叠加层：缩放窗口后同步 bounds，否则新增区域内 emoji 不显示（FIX-4 / B-04）
     if (toyDirector != nullptr && toyDirector->overlay != nullptr &&
@@ -8037,6 +8355,13 @@ void Y2KmeterAudioProcessorEditor::updateUiScaleForCurrentDisplay()
         return;
 
     PinkXP::setUiScale (target);
+    if (onboardingChooser_ != nullptr)
+        onboardingChooser_->refreshLanguageAndTheme();
+    if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
+        tutorialOverlay->refreshLanguageAndTheme();
+    if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
+        steamReviewBanner_->refreshLanguageAndTheme();
+
     resized();
     repaint();
 }
@@ -10125,6 +10450,13 @@ void Y2KmeterAudioProcessorEditor::applyLanguageChange()
     }
    #endif
 
+    if (onboardingChooser_ != nullptr)
+        onboardingChooser_->refreshLanguageAndTheme();
+    if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
+        tutorialOverlay->refreshLanguageAndTheme();
+    if (steamReviewBanner_ != nullptr && steamReviewBanner_->isVisible())
+        steamReviewBanner_->refreshLanguageAndTheme();
+
     resized();
     repaint();
 }
@@ -11336,9 +11668,9 @@ void Y2KmeterAudioProcessorEditor::timerCallback()
     }
 #endif
 
-    // v1.9.x：新手引导 STEP 2 条件检查（孵化完成检测）
+    // v3.7：四赛道新手引导进度轮询与聚光灯动态追踪
     if (! isPluginHost)
-        checkTutorialStep2Condition();
+        checkOnboardingProgress();
 
     // 仅当存在 VirtuPet 模块（停靠态或独立浮窗脱离态）时，才保活/计算对应的音频信号（L4-06）。
     const int n = workspace->getNumModules();

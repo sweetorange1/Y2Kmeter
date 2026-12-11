@@ -604,8 +604,10 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     if (savedLayoutLocked)
         root.setProperty ("layoutLocked", true, nullptr);
 
-    // 新手引导完成状态：始终写入，区分"未完成"与"旧存档中缺失"
+    // 新手引导完成状态与已选场景：始终写入 tutorialCompleted，区分"未完成"与"旧存档中缺失"
     root.setProperty ("tutorialCompleted", tutorialCompleted, nullptr);
+    if (onboardingScenario > 0)
+        root.setProperty ("onboardingScenario", onboardingScenario, nullptr);
 
     // Milkdrop 整体染色 + 效果（全局状态）
     root.setProperty ("milkdropTintR",  (double) savedMilkdropVisualState_.tint_r,  nullptr);
@@ -847,6 +849,7 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
         tutorialCompleted = (bool) root.getProperty ("tutorialCompleted");
     else
         tutorialCompleted = true;   // old settings file → user already has experience
+    onboardingScenario = (int) root.getProperty ("onboardingScenario", 0);
 
     // 调色板重构（R19）：VST3 宿主工程恢复主题（主题库 + 当前主题）。
     //   Standalone 的主题由 Y2KStandaloneApp 的 ui.* 键管理，且其恢复顺序

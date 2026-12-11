@@ -157,6 +157,32 @@ namespace
         return (int) written;
     }
 
+    bool steamActivateOverlayToWebPage (const char* url)
+    {
+        if (url == nullptr || url[0] == '\0' || ! g_ready.load (std::memory_order_acquire))
+            return false;
+
+        auto* utils   = SteamUtils();
+        auto* friends = SteamFriends();
+        if (utils == nullptr || friends == nullptr || ! utils->IsOverlayEnabled())
+            return false;
+
+        friends->ActivateGameOverlayToWebPage (url);
+        return true;
+    }
+
+    bool steamInitialiseEx (bool skipRestartIfNecessary)
+    {
+        if (skipRestartIfNecessary)
+        {
+            // --autostart 静默常驻路径：跳过 SteamAPI_RestartAppIfNecessary 与 SteamAPI_Init，
+            // 避免开机自动启动时强拉 Steam 客户端弹窗、霸占好友「正在游戏」或锁死家庭共享。
+            g_restartRequest.store (false, std::memory_order_release);
+            return false;
+        }
+        return steamInitialise();
+    }
+
     const Backend g_backend
     {
         &steamInitialise,
@@ -168,7 +194,9 @@ namespace
         &steamIsUnlocked,
         &steamRestartRequested,
         &steamIsDlcInstalled,
-        &steamGetAppInstallDir
+        &steamGetAppInstallDir,
+        &steamActivateOverlayToWebPage,
+        &steamInitialiseEx
     };
 
     // 静态注册：保证 main() 之前后端就已就位（早于 JUCEApplication::initialise）。
