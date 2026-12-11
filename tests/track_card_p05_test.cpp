@@ -27,15 +27,18 @@
 #include "source/i18n/Localisation.h"
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/system/SystemMediaInfo.h"
+#include "source/ui/ModuleControlDrawer.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/TrackCardModule.h"
 
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -512,6 +515,7 @@ void testFifthOnboardingSceneAndI18n()
         "Show BPM / Key / Peak",
         "Show BAR / Progress",
         "Show cover / logo",
+        "Reset Cover Art",
         "Show Hardware Badge",
         "Show Workshop ID",
         "Workshop ID",
@@ -535,6 +539,388 @@ void testFifthOnboardingSceneAndI18n()
     }
     check (missing == 0, "T7.1 All P05 & 5th-scene zh-CN.lang translations present",
            missing > 0 ? ("first missing: " + firstMissing) : juce::String());
+}
+
+// ==========================================================
+// T8: Round 2 Challenge 1 —— 持久化 activeWorkshopItemId + Clear Cover + 720p 丝印字号
+// ==========================================================
+void testRound2ViralPersistenceClearCoverAndStamps()
+{
+    loadFreshLanguageAndTypeface ("zh-CN");
+    ScopedStandaloneWrapper wt;
+
+    // 1) activeWorkshopItemId 随 Processor state 跨重启完整持久化 + 清空往返
+    juce::MemoryBlock savedState;
+    {
+        Y2KmeterAudioProcessor proc1;
+        std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc1.createEditor());
+        auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+        jassert (ed != nullptr);
+        ed->setActiveWorkshopItemId ("WS #3852817930");
+        check (ed->getActiveWorkshopItemId() == "3852817930"
+               && proc1.getActiveWorkshopItemId() == "3852817930",
+               "T8.1 Editor::setActiveWorkshopItemId sanitizes and syncs to Processor");
+        proc1.getStateInformation (savedState);
+    }
+    {
+        Y2KmeterAudioProcessor proc2;
+        proc2.setStateInformation (savedState.getData(), (int) savedState.getSize());
+        std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc2.createEditor());
+        auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
+        jassert (ed != nullptr);
+        auto* tc = dynamic_cast<TrackCardModule*> (ed->getWorkspace()->addModuleByType (ModuleType::trackCard));
+        check (proc2.getActiveWorkshopItemId() == "3852817930"
+               && ed->getActiveWorkshopItemId() == "3852817930"
+               && tc != nullptr && tc->resolveDisplayWorkshopId() == "3852817930",
+               "T8.2 activeWorkshopItemId survives restart & auto-populates TrackCard WS #ID");
+
+        // 清空 ID（如 Workshop Revert 回未套用状态）也能完整持久化
+        ed->setActiveWorkshopItemId ({});
+        juce::MemoryBlock clearedState;
+        proc2.getStateInformation (clearedState);
+        Y2KmeterAudioProcessor proc3;
+        proc3.setActiveWorkshopItemId ("9999999");
+        proc3.setStateInformation (clearedState.getData(), (int) clearedState.getSize());
+        check (proc3.getActiveWorkshopItemId().isEmpty(),
+               "T8.3 Cleared activeWorkshopItemId persists cleanly across state reload");
+    }
+
+    // 2) Clear Cover UI 条件显示与一键清除 + 720p 丝印高度验证
+    AnalyserHub hub;
+    TrackCardModule card (hub, /*isPluginHost=*/true);
+    card.setSize (440, 158);
+    card.activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
+    auto hasVisibleClearCover = [&]() -> bool
+    {
+        std::vector<ParamDef> defs;
+        card.buildParamDefs (defs);
+        for (const auto& d : defs)
+            if (d.id == "clearCover")
+                return ! d.visibleIf || d.visibleIf();
+        return false;
+    };
+    check (! hasVisibleClearCover(), "T8.4 clearCover hidden when no custom cover is loaded");
+    card.setCustomCoverImage (makeProducerCoverArt());
+    check (hasVisibleClearCover(), "T8.5 clearCover visible in Display drawer when custom cover is present");
+    card.setParamValue ("clearCover", 0.0);
+    check (! card.hasCustomCoverImage() && ! hasVisibleClearCover(),
+           "T8.6 Invoking clearCover resets custom cover and hides clearCover cleanly");
+
+    {
+        juce::Image img (juce::Image::ARGB, 440, 158, true, juce::SoftwareImageType {});
+        juce::Graphics g (img);
+        card.paintEntireComponent (g, true);
+    }
+    const int studioBadgeH = card.getHardwareBadgeBounds().getHeight();
+    card.setStyle (TrackCardModule::Style::compactBar);
+    card.setSize (440, 76);
+    {
+        juce::Image img (juce::Image::ARGB, 440, 76, true, juce::SoftwareImageType {});
+        juce::Graphics g (img);
+        card.paintEntireComponent (g, true);
+    }
+    const int compactBadgeH = card.getHardwareBadgeBounds().getHeight();
+    check (studioBadgeH >= 18 && compactBadgeH >= 16,
+           "T8.7 Viral stamps upgraded for 720p mobile compression legibility",
+           "studioH=" + juce::String (studioBadgeH) + " compactH=" + juce::String (compactBadgeH));
+}
+
+// ==========================================================
+// T9: Round 2 Challenge 2 —— Seqlock 并发无撕裂 + 停止态回拖/BPM + Drawer Text 提交 + followSystem 双击
+// ==========================================================
+void testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick()
+{
+    // 1) 200,000 次多线程并发 Seqlock 压测：交替发布两种完整不同的小节/拍号/BPM 状态，断言 0 次撕裂读
+    {
+        Y2KmeterAudioProcessor proc;
+        HostPlayheadSnapshot stateA;
+        stateA.valid = true; stateA.isPlaying = true; stateA.bpm = 140.0;
+        stateA.timeSigNumerator = 4; stateA.timeSigDenominator = 4;
+        stateA.barCount = 16; stateA.ppqPositionOfLastBarStart = 64.0; stateA.ppqPosition = 65.25;
+
+        HostPlayheadSnapshot stateB;
+        stateB.valid = true; stateB.isPlaying = false; stateB.bpm = 128.0;
+        stateB.timeSigNumerator = 3; stateB.timeSigDenominator = 4;
+        stateB.barCount = 32; stateB.ppqPositionOfLastBarStart = 96.0; stateB.ppqPosition = 97.5;
+
+        proc.updateHostPlayheadSnapshotForTest (stateA);
+        std::atomic<bool> stopWriter { false };
+        std::thread writer ([&]()
+        {
+            for (int iter = 0; ! stopWriter.load (std::memory_order_relaxed); ++iter)
+                proc.updateHostPlayheadSnapshotForTest ((iter & 1) == 0 ? stateA : stateB);
+        });
+
+        int tornCount = 0;
+        constexpr int kReads = 200000;
+        for (int i = 0; i < kReads; ++i)
+        {
+            const auto s = proc.getHostPlayheadSnapshot();
+            const bool isA = s.valid && s.isPlaying && s.bpm == 140.0
+                          && s.timeSigNumerator == 4 && s.timeSigDenominator == 4
+                          && s.barCount == 16 && s.ppqPositionOfLastBarStart == 64.0 && s.ppqPosition == 65.25;
+            const bool isB = s.valid && ! s.isPlaying && s.bpm == 128.0
+                          && s.timeSigNumerator == 3 && s.timeSigDenominator == 4
+                          && s.barCount == 32 && s.ppqPositionOfLastBarStart == 96.0 && s.ppqPosition == 97.5;
+            if (! isA && ! isB)
+                ++tornCount;
+        }
+        stopWriter.store (true, std::memory_order_relaxed);
+        writer.join();
+        check (tornCount == 0, "T9.1 Seqlock playhead 200k concurrent read/write stress test: 0 torn reads",
+               "tornCount=" + juce::String (tornCount));
+    }
+
+    // 2) 停止态回拖时间线（BAR 017.2 -> BAR 033.1）与停止态修改 BPM（128 -> 140）实时触发脏标记刷新
+    {
+        AnalyserHub hub;
+        TrackCardModule card (hub, /*isPluginHost=*/true);
+        HostPlayheadSnapshot ph;
+        ph.valid = true; ph.isPlaying = false; ph.bpm = 128.0;
+        ph.timeSigNumerator = 4; ph.timeSigDenominator = 4; ph.ppqPosition = 65.25;
+        card.setPlayheadOverrideForTest (true, ph);
+        card.pollPlayheadChangeForTest(); // prime baseline
+        const bool steady1 = card.pollPlayheadChangeForTest();
+
+        ph.ppqPosition = 128.0; // BAR 033.1 while still stopped!
+        card.setPlayheadOverrideForTest (true, ph);
+        const bool scrubDirty = card.pollPlayheadChangeForTest();
+        const bool steady2    = card.pollPlayheadChangeForTest();
+
+        ph.bpm = 140.0; // BPM edit while still stopped!
+        card.setPlayheadOverrideForTest (true, ph);
+        const bool bpmDirty = card.pollPlayheadChangeForTest();
+        const bool steady3  = card.pollPlayheadChangeForTest();
+
+        check (! steady1 && scrubDirty && ! steady2 && bpmDirty && ! steady3,
+               "T9.2 Stopped DAW timeline scrub & BPM edit repaint immediately while steady frames skip");
+    }
+
+    // 3) ModuleControlDrawer ParamDef::Kind::text 逐字预览不刷撤销栈，Enter 单次提交，Esc 干净回退
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        AnalyserHub hub;
+        TrackCardModule card (hub, /*isPluginHost=*/true);
+        int userCommits = 0;
+        card.onParamChangedByUser = [&] (ModulePanel&) { ++userCommits; };
+
+        ModuleControlDrawer drawer (card);
+        drawer.setBounds (0, 0, drawer.getPreferredOuterWidth(), drawer.getPreferredTotalHeight (drawer.getPreferredOuterWidth()));
+        auto* te = drawer.getTextEditorForParamForTest ("trackTitle");
+        check (te != nullptr, "T9.3a Drawer exposes TextEditor for trackTitle");
+        if (te != nullptr)
+        {
+            auto typeLive = [&] (const juce::String& s)
+            {
+                te->setText (s, false);
+                if (te->onTextChange)
+                    te->onTextChange();
+            };
+
+            typeLive ("N");
+            typeLive ("NE");
+            typeLive ("NEON VIP");
+            const bool previewOnly = (card.getTrackTitle() == "NEON VIP" && userCommits == 0);
+            if (te->onReturnKey) te->onReturnKey();
+            const bool committedOnce = (card.getTrackTitle() == "NEON VIP" && userCommits == 1);
+            if (te->onFocusLost) te->onFocusLost();
+            const bool noDupCommit = (userCommits == 1);
+
+            typeLive ("IME_TYPO");
+            const bool typoPreviewed = (card.getTrackTitle() == "IME_TYPO" && userCommits == 1);
+            if (te->onEscapeKey) te->onEscapeKey();
+            const bool escapedClean = (card.getTrackTitle() == "NEON VIP" && te->getText() == "NEON VIP" && userCommits == 1);
+
+            drawer.setVisible (true);
+            typeLive ("SAVED_ON_HIDE");
+            drawer.setVisible (false);
+            const bool committedOnHide = (card.getTrackTitle() == "SAVED_ON_HIDE" && userCommits == 2
+                                          && ! te->hasKeyboardFocus (true));
+
+            check (previewOnly && committedOnce && noDupCommit && typoPreviewed && escapedClean && committedOnHide,
+                   "T9.3b Drawer Kind::text previews live with 0 undo flood, commits once on Enter/hide, reverts on Esc");
+        }
+    }
+
+    // 4) Standalone followSystem=true 时双击标题自动预填实时曲目并切回手动模式
+    {
+        AnalyserHub hub;
+        TrackCardModule card (hub, /*isPluginHost=*/false);
+        card.setSize (440, 158);
+        card.setVisible (true);
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        y2k::media::SystemMediaSnapshot mock;
+        mock.active = true; mock.playing = true;
+        mock.title = "NIGHTCALL 1984"; mock.artist = "KAVINSKY";
+        svc.setMockSnapshotOverride (true, mock);
+        card.setFollowSystemEnabled (true);
+        {
+            juce::Image img (juce::Image::ARGB, 440, 158, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            card.paintEntireComponent (g, true);
+        }
+        const auto titlePt = card.getTitleHitBounds().getCentre();
+        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> fp ((float) titlePt.x, (float) titlePt.y);
+        juce::MouseEvent dbl (ms, fp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                              &card, &card, juce::Time::getCurrentTime(), fp, juce::Time::getCurrentTime(), 2, false);
+        static_cast<juce::Component&> (card).mouseDoubleClick (dbl);
+        const bool ok = ! card.isFollowSystemEnabled()
+                     && card.getTrackTitle() == "NIGHTCALL 1984"
+                     && card.getProducerCredit() == "KAVINSKY"
+                     && card.isInlineEditingActive();
+        card.setVisible (false);
+        svc.setMockSnapshotOverride (false);
+        check (ok, "T9.4 Double-clicking TrackCard while followSystem=true prefills live song & switches to manual edit");
+    }
+}
+
+// ==========================================================
+// T10: Round 2 Challenge 3 —— 窄卡保留 WS #ID/BAR + O(1) 图像炸弹拦截 + 5 场景双语/150%DPI 标签与对称导航
+// ==========================================================
+void testRound2NarrowCardImageBombAndOnboardingPolish()
+{
+    loadFreshLanguageAndTypeface ("en");
+    AnalyserHub hub;
+    TrackCardModule card (hub, /*isPluginHost=*/true);
+    card.setTrackTitle ("VERTICAL REELS BEAT");
+    card.setProducerCredit ("PROD. BY @Y2K");
+    card.activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
+    HostPlayheadSnapshot ph;
+    ph.valid = true; ph.isPlaying = true; ph.bpm = 140.0;
+    ph.timeSigNumerator = 4; ph.timeSigDenominator = 4; ph.ppqPosition = 65.25;
+    card.setPlayheadOverrideForTest (true, ph);
+    card.setMusicAnalysisOverrideForTest (true, 140.0f, "F#m", -9.0f);
+
+    // 1) 280px 窄卡（9:16 竖屏 / DAW 侧边栏）：Studio Plate 与 Compact Bar 均完整保留 WS #ID、Y2K // FREE 与 BAR 017.2
+    card.setStyle (TrackCardModule::Style::studioPlate);
+    card.setSize (280, 158);
+    {
+        juce::Image img (juce::Image::ARGB, 280, 158, true, juce::SoftwareImageType {});
+        juce::Graphics g (img);
+        card.paintEntireComponent (g, true);
+    }
+    const bool narrowStudioOk = ! card.getHardwareBadgeBounds().isEmpty()
+                             && ! card.getWorkshopBadgeBounds().isEmpty()
+                             && ! card.getHardwareBadgeBounds().intersects (card.getWorkshopBadgeBounds())
+                             && ! card.getTransportTagBounds().isEmpty()
+                             && card.getLastHardwareBadgeTextForTest() == "Y2K // FREE";
+
+    card.setStyle (TrackCardModule::Style::compactBar);
+    card.setSize (280, 76);
+    {
+        juce::Image img (juce::Image::ARGB, 280, 76, true, juce::SoftwareImageType {});
+        juce::Graphics g (img);
+        card.paintEntireComponent (g, true);
+    }
+    const bool narrowCompactOk = ! card.getHardwareBadgeBounds().isEmpty()
+                              && ! card.getWorkshopBadgeBounds().isEmpty()
+                              && ! card.getHardwareBadgeBounds().intersects (card.getWorkshopBadgeBounds())
+                              && ! card.getTransportTagBounds().isEmpty();
+    check (narrowStudioOk && narrowCompactOk,
+           "T10.1 Narrow 280px TrackCard compacts stamp to Y2K // FREE, preserves WS #ID and BAR 017.2");
+
+    // 2) 跨平台 O(1) 图像炸弹头拦截（16384x16384 PNG / 8192x8192 JPEG / 正常 PNG / 垃圾字节）
+    {
+        // 合法 64x64 PNG 字节
+        juce::MemoryOutputStream validPng;
+        juce::PNGImageFormat pngFmt;
+        pngFmt.writeImageToStream (makeProducerCoverArt(), validPng);
+        const bool okValid = TrackCardModule::validateCoverImageHeaderBytes (validPng.getData(), validPng.getDataSize());
+
+        // 伪造 16384x16384 PNG IHDR 图像炸弹（仅 32 字节即可 O(1) 拒收，零内存解码分配）
+        const uint8_t pngBomb[32] = {
+            0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+            0x00, 0x00, 0x40, 0x00, // width  = 16384
+            0x00, 0x00, 0x40, 0x00, // height = 16384
+            8, 6, 0, 0, 0, 0, 0, 0
+        };
+        const bool rejectPngBomb = ! TrackCardModule::validateCoverImageHeaderBytes (pngBomb, sizeof (pngBomb));
+
+        // 伪造 8192x8192 JPEG SOF0 图像炸弹
+        const uint8_t jpegBomb[19] = {
+            0xFF, 0xD8,
+            0xFF, 0xC0, 0x00, 0x11, 0x08,
+            0x20, 0x00, // height = 8192
+            0x20, 0x00, // width  = 8192
+            0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03
+        };
+        const bool rejectJpegBomb = ! TrackCardModule::validateCoverImageHeaderBytes (jpegBomb, sizeof (jpegBomb));
+
+        const uint8_t garbage[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        const bool rejectGarbage = ! TrackCardModule::validateCoverImageHeaderBytes (garbage, sizeof (garbage));
+
+        check (okValid && rejectPngBomb && rejectJpegBomb && rejectGarbage,
+               "T10.2 O(1) cover image header guard accepts valid PNG and rejects 16384x16384 PNG/JPEG bombs");
+    }
+
+    // 3) 5 场景首启向导在中/英 × 100%/150% DPI 下全部 5 卡均完整展示 3/3 特性标签，且 100% DPI 宽 <= 960
+    {
+        bool allTagsOk = true;
+        juce::String failDetail;
+        const float scales[2] = { 1.0f, 1.5f };
+        for (float sc : scales)
+        {
+            PinkXP::setUiScale (sc);
+            for (const char* lang : { "zh-CN", "en" })
+            {
+                loadFreshLanguageAndTypeface (lang);
+                y2k::onboarding::OnboardingChooserContent chooser (true, true);
+                const auto req = chooser.computeRequiredSize();
+                if (sc < 1.05f && req.x > 960)
+                {
+                    allTagsOk = false;
+                    failDetail = juce::String (lang) + " 100% req.x=" + juce::String (req.x) + " > 960";
+                }
+                const int w = (sc > 1.2f) ? juce::jmin (req.x, 1280 - 32) : req.x;
+                const int h = (sc > 1.2f) ? juce::jmin (req.y, 720 - 32)  : req.y;
+                chooser.setBounds (0, 0, w, h);
+                for (int i = 0; i < 5; ++i)
+                {
+                    const int cnt = chooser.countVisibleTagsOnCardForTest (i);
+                    if (cnt != 3)
+                    {
+                        allTagsOk = false;
+                        failDetail = juce::String (lang) + " scale=" + juce::String (sc, 1)
+                                   + " card=" + juce::String (i) + " visibleTags=" + juce::String (cnt);
+                    }
+                }
+            }
+        }
+        PinkXP::setUiScale (1.0f);
+        loadFreshLanguageAndTypeface ("zh-CN");
+        check (allTagsOk, "T10.3 5-scene Onboarding renders 3/3 tags cleanly on all 5 cards in ZH & EN at 100% & 150% DPI",
+               failDetail);
+    }
+
+    // 4) 上 3 下 2 卡片对称方向键导航（1 -> Down -> 3 -> Up -> 1; 0 -> Down -> 3 -> Up -> 0; 2 -> Down -> 4 -> Up -> 2）
+    {
+        y2k::onboarding::OnboardingChooserContent chooser (true, true);
+        const auto req = chooser.computeRequiredSize();
+        chooser.setBounds (0, 0, req.x, req.y);
+
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::downKey)); // 0 -> 3
+        const int a1 = chooser.getFocusedCardIndexForTest();
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::upKey));   // 3 -> 0
+        const int a2 = chooser.getFocusedCardIndexForTest();
+
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)); // 0 -> 1
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::downKey));  // 1 -> 3
+        const int b1 = chooser.getFocusedCardIndexForTest();
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::upKey));    // 3 -> 1
+        const int b2 = chooser.getFocusedCardIndexForTest();
+
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)); // 1 -> 2
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::downKey));  // 2 -> 4
+        const int c1 = chooser.getFocusedCardIndexForTest();
+        chooser.keyPressed (juce::KeyPress (juce::KeyPress::upKey));    // 4 -> 2
+        const int c2 = chooser.getFocusedCardIndexForTest();
+
+        check (a1 == 3 && a2 == 0 && b1 == 3 && b2 == 1 && c1 == 4 && c2 == 2,
+               "T10.4 5-scene Onboarding Up/Down keyboard navigation is symmetric across all columns");
+    }
 }
 
 // ==========================================================
@@ -763,7 +1149,7 @@ void dumpP05Screenshots (const juce::File& outDir)
     }
 
     // ------------------------------------------------------
-    // 05: 升级版 5 场景首启向导（突出新增 [5] 制作工程录屏，中文）
+    // 05: 升级版 5 场景首启向导（整洁无重叠 4 仪表活体背景 + 突出新增 [5] 制作工程录屏，中文）
     // ------------------------------------------------------
     {
         loadFreshLanguageAndTypeface ("zh-CN");
@@ -774,6 +1160,24 @@ void dumpP05Screenshots (const juce::File& outDir)
         jassert (ed != nullptr);
         ed->setBounds (0, 0, kW, kH);
         ed->resized();
+
+        // 排布规整无重叠的 2x2 默认工作区背景（频谱 + 示波器 / 波形 + 响度），杜绝弹窗背后模块互压
+        auto* ws = ed->getWorkspace();
+        clearAllModules (*ws);
+        const int bgW = ws->getWidth();
+        const int bgH = ws->getHeight() - 36;
+        const int pad = 6;
+        const int gap = 6;
+        const int halfW = (bgW - pad * 2 - gap) / 2;
+        const int halfH = (bgH - pad * 2 - gap) / 2;
+        auto* spec = ws->addModuleByType (ModuleType::spectrum);
+        auto* osc  = ws->addModuleByType (ModuleType::oscilloscope);
+        auto* wave = ws->addModuleByType (ModuleType::waveform);
+        auto* loud = ws->addModuleByType (ModuleType::loudness);
+        spec->setBounds (pad, pad, halfW, halfH);
+        osc->setBounds  (pad + halfW + gap, pad, bgW - pad * 2 - halfW - gap, halfH);
+        wave->setBounds (pad, pad + halfH + gap, halfW, bgH - pad * 2 - halfH - gap);
+        loud->setBounds (pad + halfW + gap, pad + halfH + gap, bgW - pad * 2 - halfW - gap, bgH - pad * 2 - halfH - gap);
 
         juce::Image frame = captureEditorLive (proc, *ed, kW, kH);
 
@@ -830,6 +1234,9 @@ int main (int argc, char* argv[])
     testInlineEditAndDrawerTextParams();
     testPersistenceSmtcAndPresetSanitization();
     testFifthOnboardingSceneAndI18n();
+    testRound2ViralPersistenceClearCoverAndStamps();
+    testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick();
+    testRound2NarrowCardImageBombAndOnboardingPolish();
 
     if (dumpDir != juce::File())
         dumpP05Screenshots (dumpDir);

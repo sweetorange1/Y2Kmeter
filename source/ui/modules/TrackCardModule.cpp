@@ -10,6 +10,8 @@
 #endif
 
 #include <cmath>
+#include <cstring>
+#include <limits>
 
 namespace
 {
@@ -75,6 +77,9 @@ namespace
 
         juce::MemoryOutputStream decoded;
         if (! juce::Base64::convertFromBase64 (decoded, b64) || decoded.getDataSize() < 16)
+            return {};
+
+        if (! TrackCardModule::validateCoverImageHeaderBytes (decoded.getData(), decoded.getDataSize(), 4096, 2u * 1024u * 1024u))
             return {};
 
        #if JUCE_WINDOWS
@@ -145,10 +150,11 @@ namespace
         }
     }
 
-    int measureTagPillWidth (const juce::String& text, const juce::Font& font)
+    int measureTagPillWidth (const juce::String& text, const juce::Font& font, int padPx = -1)
     {
-        const int tw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text));
-        return juce::jmax (PinkXP::ui (32), tw + PinkXP::ui (10));
+        const int pad = (padPx >= 0) ? padPx : PinkXP::ui (10);
+        const int tw  = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text));
+        return juce::jmax (PinkXP::ui (28), tw + pad);
     }
 
     void drawTagPill (juce::Graphics& g,
@@ -239,6 +245,153 @@ juce::String TrackCardModule::sanitizeWorkshopDigits (const juce::String& raw)
     return raw.retainCharacters ("0123456789").substring (0, 16);
 }
 
+bool TrackCardModule::validateCoverImageHeaderBytes (const void* data,
+                                                     size_t sizeBytes,
+                                                     int maxDimension,
+                                                     size_t maxFileBytes) noexcept
+{
+    if (data == nullptr || sizeBytes < 12 || sizeBytes > maxFileBytes || maxDimension <= 0)
+        return false;
+
+    const auto* b = static_cast<const uint8_t*> (data);
+    const auto rdBE16 = [b] (size_t o) noexcept -> uint16_t
+    {
+        return (uint16_t) (((uint16_t) b[o] << 8) | (uint16_t) b[o + 1]);
+    };
+    const auto rdBE32 = [b] (size_t o) noexcept -> uint32_t
+    {
+        return ((uint32_t) b[o] << 24) | ((uint32_t) b[o + 1] << 16)
+             | ((uint32_t) b[o + 2] << 8) | (uint32_t) b[o + 3];
+    };
+    const auto rdLE16 = [b] (size_t o) noexcept -> uint16_t
+    {
+        return (uint16_t) ((uint16_t) b[o] | ((uint16_t) b[o + 1] << 8));
+    };
+    const auto rdLE32 = [b] (size_t o) noexcept -> uint32_t
+    {
+        return (uint32_t) b[o] | ((uint32_t) b[o + 1] << 8)
+             | ((uint32_t) b[o + 2] << 16) | ((uint32_t) b[o + 3] << 24);
+    };
+    const auto dimsOk = [maxDimension] (uint32_t w, uint32_t h) noexcept -> bool
+    {
+        return w >= 1u && h >= 1u
+            && w <= (uint32_t) maxDimension
+            && h <= (uint32_t) maxDimension;
+    };
+
+    // 1) PNG: 8-byte signature + IHDR width/height
+    static constexpr uint8_t kPngSig[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    if (sizeBytes >= 24 && std::memcmp (b, kPngSig, 8) == 0
+        && b[12] == 'I' && b[13] == 'H' && b[14] == 'D' && b[15] == 'R')
+    {
+        return dimsOk (rdBE32 (16), rdBE32 (20));
+    }
+
+    // 2) GIF87a / GIF89a
+    if (sizeBytes >= 10 && std::memcmp (b, "GIF8", 4) == 0 && (b[4] == '7' || b[4] == '9') && b[5] == 'a')
+        return dimsOk (rdLE16 (6), rdLE16 (8));
+
+    // 3) BMP
+    if (sizeBytes >= 26 && b[0] == 'B' && b[1] == 'M')
+    {
+        const uint32_t dibSize = rdLE32 (14);
+        if (dibSize == 12u)
+            return dimsOk (rdLE16 (18), rdLE16 (20));
+        if (dibSize >= 40u)
+        {
+            const int32_t sw = static_cast<int32_t> (rdLE32 (18));
+            const int32_t sh = static_cast<int32_t> (rdLE32 (22));
+            if (sw <= 0 || sh == 0 || sh == std::numeric_limits<int32_t>::min())
+                return false;
+            return dimsOk (static_cast<uint32_t> (sw), static_cast<uint32_t> (sh < 0 ? -sh : sh));
+        }
+        return false;
+    }
+
+    // 4) JPEG: scan SOF segments bounded to 256 markers (O(1) memory, zero decompression)
+    if (b[0] == 0xFFu && b[1] == 0xD8u)
+    {
+        size_t pos = 2;
+        for (int seg = 0; seg < 256 && pos + 2 <= sizeBytes; ++seg)
+        {
+            while (pos < sizeBytes && b[pos] != 0xFFu)
+                ++pos;
+            while (pos < sizeBytes && b[pos] == 0xFFu)
+                ++pos;
+            if (pos >= sizeBytes)
+                return false;
+
+            const uint8_t marker = b[pos++];
+            if (marker == 0xD9u || marker == 0xDAu)
+                break;
+            if (marker == 0x01u || (marker >= 0xD0u && marker <= 0xD7u))
+                continue;
+
+            if (pos + 2 > sizeBytes)
+                return false;
+            const uint16_t segLen = rdBE16 (pos);
+            if (segLen < 2u || pos + segLen > sizeBytes)
+                return false;
+
+            const bool isSof = (marker >= 0xC0u && marker <= 0xC3u)
+                            || (marker >= 0xC5u && marker <= 0xC7u)
+                            || (marker >= 0xC9u && marker <= 0xCBu)
+                            || (marker >= 0xCDu && marker <= 0xCFu);
+            if (isSof)
+            {
+                if (segLen < 7u)
+                    return false;
+                const uint32_t h = rdBE16 (pos + 3);
+                const uint32_t w = rdBE16 (pos + 5);
+                return dimsOk (w, h);
+            }
+            pos += segLen;
+        }
+        return false;
+    }
+
+    // 5) WebP (VP8X / VP8L / VP8 )
+    if (sizeBytes >= 30 && std::memcmp (b, "RIFF", 4) == 0 && std::memcmp (b + 8, "WEBP", 4) == 0)
+    {
+        if (std::memcmp (b + 12, "VP8X", 4) == 0)
+        {
+            const uint32_t w = 1u + ((uint32_t) b[24] | ((uint32_t) b[25] << 8) | ((uint32_t) b[26] << 16));
+            const uint32_t h = 1u + ((uint32_t) b[27] | ((uint32_t) b[28] << 8) | ((uint32_t) b[29] << 16));
+            return dimsOk (w, h);
+        }
+        if (std::memcmp (b + 12, "VP8L", 4) == 0 && b[20] == 0x2Fu)
+        {
+            const uint32_t bits = rdLE32 (21);
+            const uint32_t w = (bits & 0x3FFFu) + 1u;
+            const uint32_t h = ((bits >> 14) & 0x3FFFu) + 1u;
+            return dimsOk (w, h);
+        }
+        if (std::memcmp (b + 12, "VP8 ", 4) == 0 && b[23] == 0x9Du && b[24] == 0x01u && b[25] == 0x2Au)
+        {
+            return dimsOk (rdLE16 (26) & 0x3FFFu, rdLE16 (28) & 0x3FFFu);
+        }
+        return false;
+    }
+
+    return false;
+}
+
+TrackCardModule::PlayheadVisualKey TrackCardModule::computePlayheadVisualKey (const HostPlayheadSnapshot& ph)
+{
+    PlayheadVisualKey key;
+    key.valid     = ph.valid;
+    key.isPlaying = ph.isPlaying;
+    if (ph.valid)
+    {
+        if (ph.bpm > 10.0 && ph.bpm < 400.0)
+            key.roundedBpm = (int) std::lround (ph.bpm);
+        float prog = 0.0f;
+        key.barText      = formatBarBeatText (ph, &prog);
+        key.progressStep = juce::roundToInt (prog * 100.0f);
+    }
+    return key;
+}
+
 // ==========================================================
 // 构造 / 析构与生命周期
 // ==========================================================
@@ -249,8 +402,8 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
 {
     setControlPanelEnabled (true);
     setWantsKeyboardFocus (false);
-    setDefaultSize (420, 146);
-    setMinSize (260, 66);
+    setDefaultSize (420, 152);
+    setMinSize (260, 70);
     updateSubscriptions();
 }
 
@@ -320,7 +473,8 @@ void TrackCardModule::updateSubscriptions()
         musicAnalysisRetained_ = false;
     }
 
-    const bool wantMedia = active && ! isPluginHost_ && followSystem_;
+    const bool wantMedia       = active && ! isPluginHost_ && followSystem_;
+    const bool wantPluginTimer = active && (isPluginHost_ || playheadOverrideOn_) && (showTransportBar_ || showBpmKey_);
     if (wantMedia)
     {
         if (mediaSub_ == nullptr)
@@ -328,12 +482,12 @@ void TrackCardModule::updateSubscriptions()
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
         rebuildCachedCoversIfNeeded (latestMediaSnap_);
         if (! isTimerRunning())
-            startTimerHz (10);
+            startTimerHz (wantPluginTimer ? 15 : 10);
     }
     else
     {
         mediaSub_.reset();
-        if (active && isPluginHost_ && showTransportBar_)
+        if (wantPluginTimer)
         {
             if (! isTimerRunning())
                 startTimerHz (15);
@@ -392,6 +546,19 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
     }
 }
 
+bool TrackCardModule::pollPlayheadChangeForTest()
+{
+    const auto ph = playheadOverrideOn_ ? playheadOverride_
+                                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    const auto key = computePlayheadVisualKey (ph);
+    if (key != lastPaintedPlayheadKey_)
+    {
+        lastPaintedPlayheadKey_ = key;
+        return true;
+    }
+    return false;
+}
+
 void TrackCardModule::timerCallback()
 {
     if (! isShowing() || ! isVisuallyActiveInWorkspace())
@@ -412,11 +579,10 @@ void TrackCardModule::timerCallback()
         }
     }
 
-    if (isPluginHost_ && showTransportBar_)
+    // 同时捕获播放推进、停止态回拖时间线（BAR 跳转）与停止态改 BPM，稳定不变时跳过多余重绘
+    if ((isPluginHost_ || playheadOverrideOn_) && (showTransportBar_ || showBpmKey_))
     {
-        const auto ph = playheadOverrideOn_ ? playheadOverride_
-                                            : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
-        if (ph.valid && ph.isPlaying)
+        if (pollPlayheadChangeForTest())
             dirty = true;
     }
 
@@ -564,6 +730,8 @@ bool TrackCardModule::setCustomCoverImage (const juce::Image& image)
     customCoverPixelFlag_ = ! pixelCoverFilter_;
     cachedCoverPngB64_    = encodeCoverToCompactBase64 (customCoverSrc_);
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
+    if (isControlPanelOpen())
+        refreshControlPanel();
     repaint();
     return customCoverSrc_.isValid();
 }
@@ -573,10 +741,19 @@ bool TrackCardModule::loadCustomCoverFromFile (const juce::File& file)
     if (! file.existsAsFile())
         return false;
 
+    const auto fileSize = file.getSize();
+    if (fileSize <= 0 || fileSize > (juce::int64) (8u * 1024u * 1024u))
+        return false;
+
    #if JUCE_WINDOWS
     auto img = y2k::winwic::decodeFileSafe (file, 256);
    #else
-    auto raw = juce::ImageFileFormat::loadFrom (file);
+    juce::MemoryBlock mb;
+    if (! file.loadFileAsData (mb))
+        return false;
+    if (! validateCoverImageHeaderBytes (mb.getData(), mb.getSize(), 4096, 8u * 1024u * 1024u))
+        return false;
+    auto raw = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
     auto img = raw.isValid() ? makeSquareSoftwareCover (raw, 128) : juce::Image();
    #endif
     if (! img.isValid())
@@ -589,6 +766,8 @@ void TrackCardModule::clearCustomCoverImage()
     customCoverSrc_     = {};
     customCoverDisplay_ = {};
     cachedCoverPngB64_.clear();
+    if (isControlPanelOpen())
+        refreshControlPanel();
     repaint();
 }
 
@@ -715,6 +894,11 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
                                      "Quantize dropped or synced cover art into crisp retro pixel art.")
                        .in ("Display")
                        .when ([this] { return showCoverSlot_; }));
+    out.push_back (ParamDef::choice ("clearCover", "Reset Cover Art",
+                                     { "Reset" },
+                                     "Clear custom dropped cover art and restore the built-in retro synth logo.")
+                       .in ("Display")
+                       .when ([this] { return showCoverSlot_ && hasCustomCoverImage(); }));
 }
 
 double TrackCardModule::getParamValue (const juce::String& id) const
@@ -724,6 +908,7 @@ double TrackCardModule::getParamValue (const juce::String& id) const
     if (id == "showTransportBar")  return showTransportBar_  ? 1.0 : 0.0;
     if (id == "showCoverSlot")     return showCoverSlot_     ? 1.0 : 0.0;
     if (id == "pixelCoverFilter")  return pixelCoverFilter_  ? 1.0 : 0.0;
+    if (id == "clearCover")        return -1.0;
     if (id == "showHardwareBadge") return showHardwareBadge_ ? 1.0 : 0.0;
     if (id == "showWorkshopBadge") return showWorkshopBadge_ ? 1.0 : 0.0;
     if (id == "followSystem")      return followSystem_      ? 1.0 : 0.0;
@@ -742,6 +927,8 @@ void TrackCardModule::setParamValue (const juce::String& id, double v)
         setShowCoverSlotEnabled (v >= 0.5);
     else if (id == "pixelCoverFilter")
         setPixelCoverFilterEnabled (v >= 0.5);
+    else if (id == "clearCover")
+        clearCustomCoverImage();
     else if (id == "showHardwareBadge")
         setHardwareBadgeShown (v >= 0.5);
     else if (id == "showWorkshopBadge")
@@ -785,14 +972,27 @@ ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos)
 void TrackCardModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const auto pos = e.getPosition();
-    if (! titleHitRc_.isEmpty() && titleHitRc_.contains (pos))
+    const bool hitTitle    = ! titleHitRc_.isEmpty() && titleHitRc_.contains (pos);
+    const bool hitProducer = ! producerHitRc_.isEmpty() && producerHitRc_.contains (pos);
+    if (hitTitle || hitProducer)
     {
-        beginInlineEdit (InlineEditField::title, titleHitRc_);
-        return;
-    }
-    if (! producerHitRc_.isEmpty() && producerHitRc_.contains (pos))
-    {
-        beginInlineEdit (InlineEditField::producer, producerHitRc_);
+        // Standalone 下若正处于「跟随系统正在播放」，双击进入手动编辑时：
+        // 自动预填当前正在显示的实时歌名/歌手并切回手动模式，避免改完看不见生效。
+        if (! isPluginHost_ && followSystem_)
+        {
+            latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
+            if (latestMediaSnap_.active && latestMediaSnap_.title.isNotEmpty())
+            {
+                trackTitle_ = latestMediaSnap_.title.substring (0, 80);
+                if (latestMediaSnap_.artist.isNotEmpty())
+                    producerCredit_ = latestMediaSnap_.artist.substring (0, 60);
+            }
+            setFollowSystemEnabled (false);
+            refreshControlPanel();
+        }
+
+        beginInlineEdit (hitTitle ? InlineEditField::title : InlineEditField::producer,
+                         hitTitle ? titleHitRc_ : producerHitRc_);
         return;
     }
     ModulePanel::mouseDoubleClick (e);
@@ -995,15 +1195,18 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     const auto ph = playheadOverrideOn_
                         ? playheadOverride_
                         : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    lastPaintedPlayheadKey_ = computePlayheadVisualKey (ph);
 
     if (! isPluginHost_ && followSystem_)
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
 
-    titleHitRc_    = {};
-    producerHitRc_ = {};
-    hwBadgeRc_     = {};
-    wsBadgeRc_     = {};
+    titleHitRc_     = {};
+    producerHitRc_  = {};
+    hwBadgeRc_      = {};
+    wsBadgeRc_      = {};
+    transportTagRc_ = {};
+    lastHwBadgeText_.clear();
 
     const bool isTransparent = PinkXP::isTransparentBackdrop();
     const bool isGreenScreen = PinkXP::isGreenScreenBackdrop();
@@ -1109,42 +1312,68 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
         return;
 
     auto work = row;
-    const auto badgeFont = PinkXP::getNoteFont (compact ? 8.5f : 9.0f, juce::Font::bold);
-    const int badgeH     = juce::jmin (work.getHeight(), PinkXP::ui (16));
+    // 720p 手机端视频压缩抗糊字号：Studio Plate 10.0f bold (19px 铭牌)、Compact Bar 9.5f bold (17px 铭牌)
+    float badgePt = compact ? 9.5f : 10.0f;
+    int   pillPad = PinkXP::ui (10);
+    int   pillGap = PinkXP::ui (5);
+    auto  badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
+    const int badgeH = juce::jmin (work.getHeight(), PinkXP::ui (compact ? 17 : 19));
 
-    // 1) 右下角日式合成器硬件丝印：Y2K METER // FREE（默认开启，可自由关闭）
-    if (showHardwareBadge_)
+    const auto wsId = showWorkshopBadge_ ? resolveDisplayWorkshopId() : juce::String();
+    const juce::String wsText = wsId.isNotEmpty() ? ("WS #" + wsId) : juce::String();
+    juce::String hwText = showHardwareBadge_ ? juce::String ("Y2K METER // FREE") : juce::String();
+
+    // 窄卡（<320px / 9:16 竖屏录屏）自适应：优先精简品牌丝印为 "Y2K // FREE"，保住 WS #ID 抄作业码可见！
+    if (hwText.isNotEmpty() && wsText.isNotEmpty())
     {
-        const juce::String hwText ("Y2K METER // FREE");
-        const int hwW = measureTagPillWidth (hwText, badgeFont);
-        if (work.getWidth() >= hwW + 8)
+        const int fullNeed = measureTagPillWidth (hwText, badgeFont, pillPad)
+                           + measureTagPillWidth (wsText, badgeFont, pillPad)
+                           + pillGap + 4;
+        if (fullNeed > work.getWidth())
+            hwText = "Y2K // FREE";
+
+        const int compactNeed = measureTagPillWidth (hwText, badgeFont, pillPad)
+                              + measureTagPillWidth (wsText, badgeFont, pillPad)
+                              + pillGap + 2;
+        if (compactNeed > work.getWidth())
         {
-            hwBadgeRc_ = work.removeFromRight (hwW).withSizeKeepingCentre (hwW, badgeH);
-            const auto bg  = overlayMode ? juce::Colour (0xff1a0a16) : PinkXP::dark;
-            const auto bdr = PinkXP::sel;
-            const auto fg  = juce::Colours::white;
-            drawTagPill (g, hwBadgeRc_, hwText, badgeFont, bg, bdr, fg);
-            work.removeFromRight (PinkXP::ui (5));
+            badgePt   = 8.5f;
+            pillPad   = PinkXP::ui (6);
+            pillGap   = PinkXP::ui (3);
+            badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
         }
     }
 
-    // 2) 可选 Steam 创意工坊抄作业码：WS #3852817930
-    if (showWorkshopBadge_)
+    // 1) 右下角日式合成器硬件丝印：Y2K METER // FREE（窄卡自动精简为 Y2K // FREE；可自由关闭）
+    if (hwText.isNotEmpty())
     {
-        const auto wsId = resolveDisplayWorkshopId();
-        if (wsId.isNotEmpty())
+        const int hwW = measureTagPillWidth (hwText, badgeFont, pillPad);
+        if (work.getWidth() >= hwW)
         {
-            const juce::String wsText = "WS #" + wsId;
-            const int wsW = measureTagPillWidth (wsText, badgeFont);
-            if (work.getWidth() >= wsW + 8)
-            {
-                wsBadgeRc_ = work.removeFromRight (wsW).withSizeKeepingCentre (wsW, badgeH);
-                const auto bg  = overlayMode ? juce::Colour (0xff261028) : PinkXP::face;
-                const auto bdr = overlayMode ? juce::Colour (0xffff7eb8) : PinkXP::dark;
-                const auto fg  = overlayMode ? juce::Colour (0xffffc8e8) : PinkXP::ink;
-                drawTagPill (g, wsBadgeRc_, wsText, badgeFont, bg, bdr, fg);
-                work.removeFromRight (PinkXP::ui (6));
-            }
+            hwBadgeRc_       = work.removeFromRight (hwW).withSizeKeepingCentre (hwW, badgeH);
+            lastHwBadgeText_ = hwText;
+            const auto bg    = overlayMode ? juce::Colour (0xff160814) : PinkXP::dark;
+            const auto bdr   = PinkXP::sel;
+            const auto fg    = juce::Colours::white;
+            drawTagPill (g, hwBadgeRc_, hwText, badgeFont, bg, bdr, fg);
+            if (work.getWidth() > pillGap)
+                work.removeFromRight (pillGap);
+        }
+    }
+
+    // 2) 可选 Steam 创意工坊抄作业码：WS #3852817930（窄卡亦优先保留）
+    if (wsText.isNotEmpty())
+    {
+        const int wsW = measureTagPillWidth (wsText, badgeFont, pillPad);
+        if (work.getWidth() >= wsW)
+        {
+            wsBadgeRc_ = work.removeFromRight (wsW).withSizeKeepingCentre (wsW, badgeH);
+            const auto bg  = overlayMode ? juce::Colour (0xff261028) : PinkXP::face;
+            const auto bdr = overlayMode ? juce::Colour (0xffff7eb8) : PinkXP::dark;
+            const auto fg  = overlayMode ? juce::Colour (0xffffd6ee) : PinkXP::ink;
+            drawTagPill (g, wsBadgeRc_, wsText, badgeFont, bg, bdr, fg);
+            if (work.getWidth() > pillGap)
+                work.removeFromRight (pillGap);
         }
     }
 
@@ -1179,7 +1408,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     auto work = area;
 
     // 当卡片被拉高时保持紧凑居中，维持工作室铭牌比例
-    const int naturalH = PinkXP::ui (152);
+    const int naturalH = PinkXP::ui (158);
     if (work.getHeight() > naturalH + PinkXP::ui (18))
         work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
 
@@ -1230,12 +1459,14 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
         }
 
-        auto addTag = [&] (const juce::String& txt, bool accent)
+        auto addTag = [&] (const juce::String& txt, bool accent, bool isTransport)
         {
             if (txt.isEmpty()) return;
             const int w = measureTagPillWidth (txt, tagFont);
             if (topRow.getWidth() < w) return;
             const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, PinkXP::ui (16));
+            if (isTransport)
+                transportTagRc_ = rc;
             drawTagPill (g, rc, txt, tagFont,
                          accent ? PinkXP::sel    : pillBg,
                          accent ? PinkXP::dark   : pillBdr,
@@ -1244,16 +1475,16 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         };
 
         if (showTransportBar_)
-            addTag (transportText, ph.valid && ph.isPlaying);
+            addTag (transportText, ph.valid && ph.isPlaying, true);
         if (showBpmKey_)
         {
-            addTag (bpmText, false);
-            addTag (keyText, false);
+            addTag (bpmText, false, false);
+            addTag (keyText, false, false);
         }
     }
 
-    // 底部行：进度条 + WS #ID + Y2K METER // FREE 硬件丝印
-    const auto footerRc = work.removeFromBottom (PinkXP::ui (20));
+    // 底部行：进度条 + WS #ID + Y2K METER // FREE 硬件丝印（22px 保证 10pt bold 抗 720p 压缩清晰）
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (22));
     work.removeFromBottom (PinkXP::ui (4));
 
     // 中部：歌曲名 / 工程名 + 制作人署名（单遍渲染，零 Emoji 糊团）
@@ -1306,8 +1537,8 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 底部 16px 紧凑丝印 + 进度条
-    const auto footerRc = work.removeFromBottom (PinkXP::ui (16));
+    // 底部 19px 紧凑丝印 + 进度条（9.5pt bold 抗 720p 视频压缩清晰）
+    const auto footerRc = work.removeFromBottom (PinkXP::ui (19));
     work.removeFromBottom (PinkXP::ui (2));
 
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (180))
@@ -1324,27 +1555,53 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     const auto pillBdr   = overlayMode ? PinkXP::pink400           : PinkXP::dark;
     const auto pillFg    = overlayMode ? juce::Colours::white      : PinkXP::ink;
 
-    // 右侧放紧凑 BAR / BPM / KEY 标签
-    auto addRightTag = [&] (const juce::String& txt, bool accent)
+    // 窄卡优先级：BAR（最高）-> BPM -> KEY，选定后保持与 Studio Plate 一致的 BAR | BPM | KEY 顺序
+    struct PendingTag { juce::String text; int width = 0; bool accent = false; bool isTransport = false; };
+    std::vector<PendingTag> selectedTags;
+    selectedTags.reserve (3);
+    const int minTitleReserve = PinkXP::ui (72);
+    const int tagGap          = PinkXP::ui (4);
+    int budget = work.getWidth() - minTitleReserve;
+    auto trySelectTag = [&] (const juce::String& txt, bool accent, bool isTransport)
     {
         if (txt.isEmpty()) return;
-        const int w = measureTagPillWidth (txt, tagFont);
-        if (work.getWidth() < w + PinkXP::ui (80)) return;
-        const auto rc = work.removeFromRight (w).withSizeKeepingCentre (w, PinkXP::ui (15));
-        drawTagPill (g, rc, txt, tagFont,
-                     accent ? PinkXP::sel    : pillBg,
-                     accent ? PinkXP::dark   : pillBdr,
-                     accent ? PinkXP::selInk : pillFg);
-        work.removeFromRight (PinkXP::ui (4));
+        const int w = measureTagPillWidth (txt, tagFont, PinkXP::ui (8));
+        const int need = w + (selectedTags.empty() ? PinkXP::ui (6) : tagGap);
+        if (budget < need) return;
+        budget -= need;
+        selectedTags.push_back ({ txt, w, accent, isTransport });
     };
 
+    if (showTransportBar_)
+        trySelectTag (transportText, ph.valid && ph.isPlaying, true);
     if (showBpmKey_)
     {
-        addRightTag (keyText, false);
-        addRightTag (bpmText, false);
+        trySelectTag (bpmText, false, false);
+        trySelectTag (keyText, false, false);
     }
-    if (showTransportBar_)
-        addRightTag (transportText, ph.valid && ph.isPlaying);
+
+    if (! selectedTags.empty())
+    {
+        int totalTagsW = 0;
+        for (size_t i = 0; i < selectedTags.size(); ++i)
+            totalTagsW += selectedTags[i].width + (i > 0 ? tagGap : 0);
+        auto tagsZone = work.removeFromRight (totalTagsW);
+        work.removeFromRight (PinkXP::ui (6));
+
+        for (size_t i = 0; i < selectedTags.size(); ++i)
+        {
+            const auto& t = selectedTags[i];
+            const auto rc = tagsZone.removeFromLeft (t.width).withSizeKeepingCentre (t.width, PinkXP::ui (15));
+            if (t.isTransport)
+                transportTagRc_ = rc;
+            drawTagPill (g, rc, t.text, tagFont,
+                         t.accent ? PinkXP::sel    : pillBg,
+                         t.accent ? PinkXP::dark   : pillBdr,
+                         t.accent ? PinkXP::selInk : pillFg);
+            if (i + 1 < selectedTags.size())
+                tagsZone.removeFromLeft (tagGap);
+        }
+    }
 
     titleHitRc_ = work;
     const juce::String line = prodText.isNotEmpty()

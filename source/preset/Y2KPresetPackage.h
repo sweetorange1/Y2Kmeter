@@ -172,6 +172,7 @@ struct WorkspaceUndoSnapshot
     int             stickEdge      = 0;
     int             stickThickness = 0;
     bool            chromeHidden   = false;
+    juce::String    activeWorkshopItemId;
     juce::ValueTree hostWindowState; // Captured HostWindowState for exact 1:1 Revert of window bounds & fullscreen
 };
 

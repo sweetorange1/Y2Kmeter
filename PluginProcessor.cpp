@@ -5,6 +5,7 @@
 #include "source/perf/PerformanceCounterSystem.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/palette/ThemeLibrary.h"
+#include <thread>
 
 // macOS Standalone 专属：音频转储调试器（Windows 构建下此头文件不被编译，
 // 且 CMakeLists 中 AudioDumpRecorder.cpp 仅在 APPLE 分支加入 target_sources）
@@ -127,90 +128,72 @@ void Y2KmeterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     juce::ScopedNoDenormals noDenormals;
 
     // ------------------------------------------------------------------
-    // 宿主播放位置缓存（供 Milkdrop BPM 同步自动切换模式读取）。
-    //   · 必须在音频线程（processBlock）里调用 getPlayHead()，其它线程调用
-    //     undefined behaviour；
-    //   · Standalone 形态 getPlayHead() 返回 nullptr → valid 保持 false；
-    //   · 位置信息缺失（如宿主不报告 BPM / ppq）时对应字段置 0，切换逻辑
-    //     会据此跳过。
+    // 宿主播放位置无锁顺序锁快照（供 Milkdrop BPM 同步与 TrackCard 精准小节号读取）。
+    //   · 必须在音频线程（processBlock）里调用 getPlayHead()，其它线程调用 UB；
+    //   · 8 个字段通过单次 Seqlock 事务原子发布，UI 线程绝不会在小节切换或变拍瞬间
+    //     读到“新 barCount + 旧 ppqPosition”的撕裂快照；
+    //   · Standalone 形态 getPlayHead() 返回 nullptr → 仅当之前为 valid 时发一次 invalid。
     // ------------------------------------------------------------------
     {
+        HostPlayheadSnapshot nextPh;
         if (auto* ph = getPlayHead())
         {
             if (const auto pos = ph->getPosition())
             {
-                hostPlayheadValid.store (true, std::memory_order_relaxed);
-                hostPlayheadPlaying.store (pos->getIsPlaying(), std::memory_order_relaxed);
+                nextPh.valid     = true;
+                nextPh.isPlaying = pos->getIsPlaying();
 
-                if (const auto bpm = pos->getBpm())
-                    hostPlayheadBpm.store (*bpm, std::memory_order_relaxed);
-                else
-                    hostPlayheadBpm.store (0.0, std::memory_order_relaxed);
+                if (const auto bpm = pos->getBpm(); bpm.hasValue() && std::isfinite (*bpm))
+                    nextPh.bpm = *bpm;
 
                 if (const auto ts = pos->getTimeSignature())
                 {
-                    hostPlayheadTsNum.store (ts->numerator > 0 ? ts->numerator : 4, std::memory_order_relaxed);
-                    hostPlayheadTsDen.store (ts->denominator > 0 ? ts->denominator : 4, std::memory_order_relaxed);
-                }
-                else
-                {
-                    hostPlayheadTsNum.store (4, std::memory_order_relaxed);
-                    hostPlayheadTsDen.store (4, std::memory_order_relaxed);
+                    nextPh.timeSigNumerator   = ts->numerator   > 0 ? ts->numerator   : 4;
+                    nextPh.timeSigDenominator = ts->denominator > 0 ? ts->denominator : 4;
                 }
 
                 if (const auto lastBar = pos->getPpqPositionOfLastBarStart(); lastBar.hasValue() && std::isfinite (*lastBar))
-                    hostPlayheadLastBarPpq.store (*lastBar, std::memory_order_relaxed);
-                else
-                    hostPlayheadLastBarPpq.store (-1.0, std::memory_order_relaxed);
+                    nextPh.ppqPositionOfLastBarStart = *lastBar;
 
                 if (const auto bar = pos->getBarCount(); bar.hasValue() && *bar >= 0)
-                    hostPlayheadBarCount.store (*bar, std::memory_order_relaxed);
-                else
-                    hostPlayheadBarCount.store (-1, std::memory_order_relaxed);
+                    nextPh.barCount = *bar;
 
-                if (const auto ppq = pos->getPpqPosition())
+                if (const auto ppq = pos->getPpqPosition(); ppq.hasValue() && std::isfinite (*ppq))
                 {
                     // 宿主"重置播放"跟随：
                     //   1) 播放中 ppq 显著回退（transport 跳回开头 / 循环折返）；
                     //   2) 「停止 → 在停止态回拖时间线 → <2s 内重新播放」：停止期间宿主会持续上报新的小 ppq，
                     //      因此单独维护 hostPlayheadLastPlayingPpq 对比上次播放位置，并在停止态向后跳跃时同步置位。
-                    const double p         = *ppq;
-                    const bool   isPlaying = pos->getIsPlaying();
-                    const double prevPpq   = hostPlayheadPpq.load (std::memory_order_relaxed);
-
-                    if (std::isfinite (p))
+                    const double p = *ppq;
+                    if (nextPh.isPlaying)
                     {
-                        if (isPlaying)
-                        {
-                            if (hostPlayheadLastPlayingPpqInit && p < hostPlayheadLastPlayingPpq - 1.0)
-                                pendingLoudnessReset.store (true, std::memory_order_relaxed);
-
-                            hostPlayheadLastPlayingPpq     = p;
-                            hostPlayheadLastPlayingPpqInit = true;
-                        }
-                        else if (hostPlayheadPpqInitialized && p < prevPpq - 1.0)
-                        {
+                        if (hostPlayheadLastPlayingPpqInit && p < hostPlayheadLastPlayingPpq - 1.0)
                             pendingLoudnessReset.store (true, std::memory_order_relaxed);
-                        }
 
-                        hostPlayheadPpq.store (p, std::memory_order_relaxed);
-                        hostPlayheadPpqInitialized = true;
+                        hostPlayheadLastPlayingPpq     = p;
+                        hostPlayheadLastPlayingPpqInit = true;
                     }
+                    else if (hostPlayheadPpqInitialized && p < hostPlayheadPrevPpq_ - 1.0)
+                    {
+                        pendingLoudnessReset.store (true, std::memory_order_relaxed);
+                    }
+
+                    nextPh.ppqPosition         = p;
+                    hostPlayheadPrevPpq_       = p;
+                    hostPlayheadPpqInitialized = true;
                 }
                 else
                 {
-                    hostPlayheadPpq.store (0.0, std::memory_order_relaxed);
+                    hostPlayheadPrevPpq_       = 0.0;
                     hostPlayheadPpqInitialized = false;
                 }
             }
-            else
-            {
-                hostPlayheadValid.store (false, std::memory_order_relaxed);
-            }
         }
-        else
+
+        if (nextPh.valid || hostPlayheadLastPublishedValid_)
         {
-            hostPlayheadValid.store (false, std::memory_order_relaxed);
+            publishHostPlayheadSnapshot (nextPh);
+            hostPlayheadLastPublishedValid_ = nextPh.valid;
         }
     }
 
@@ -363,18 +346,72 @@ AnalyserHub& Y2KmeterAudioProcessor::getAnalyserHub() noexcept
     return *analyserHub;
 }
 
+void Y2KmeterAudioProcessor::publishHostPlayheadSnapshot (const HostPlayheadSnapshot& snap) noexcept
+{
+    const uint32_t s = hostPlayheadSeq_.load (std::memory_order_relaxed);
+    hostPlayheadSeq_.store (s + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_release);
+
+    hostPlayheadValid_.store      (snap.valid,                     std::memory_order_relaxed);
+    hostPlayheadPlaying_.store    (snap.isPlaying,                 std::memory_order_relaxed);
+    hostPlayheadBpm_.store        (snap.bpm,                       std::memory_order_relaxed);
+    hostPlayheadPpq_.store        (snap.ppqPosition,               std::memory_order_relaxed);
+    hostPlayheadTsNum_.store      (snap.timeSigNumerator,          std::memory_order_relaxed);
+    hostPlayheadTsDen_.store      (snap.timeSigDenominator,        std::memory_order_relaxed);
+    hostPlayheadLastBarPpq_.store (snap.ppqPositionOfLastBarStart, std::memory_order_relaxed);
+    hostPlayheadBarCount_.store   (snap.barCount,                  std::memory_order_relaxed);
+
+    hostPlayheadSeq_.store (s + 2u, std::memory_order_release);
+}
+
+void Y2KmeterAudioProcessor::updateHostPlayheadSnapshotForTest (const HostPlayheadSnapshot& snap) noexcept
+{
+    publishHostPlayheadSnapshot (snap);
+}
+
 HostPlayheadSnapshot Y2KmeterAudioProcessor::getHostPlayheadSnapshot() const noexcept
 {
     HostPlayheadSnapshot s;
-    s.valid                     = hostPlayheadValid.load (std::memory_order_relaxed);
-    s.isPlaying                 = hostPlayheadPlaying.load (std::memory_order_relaxed);
-    s.bpm                       = hostPlayheadBpm.load (std::memory_order_relaxed);
-    s.ppqPosition               = hostPlayheadPpq.load (std::memory_order_relaxed);
-    s.timeSigNumerator          = hostPlayheadTsNum.load (std::memory_order_relaxed);
-    s.timeSigDenominator        = hostPlayheadTsDen.load (std::memory_order_relaxed);
-    s.ppqPositionOfLastBarStart = hostPlayheadLastBarPpq.load (std::memory_order_relaxed);
-    s.barCount                  = hostPlayheadBarCount.load (std::memory_order_relaxed);
-    return s;
+    for (int attempt = 0; ; ++attempt)
+    {
+        const uint32_t seq1 = hostPlayheadSeq_.load (std::memory_order_acquire);
+        if ((seq1 & 1u) != 0u)
+        {
+            if (attempt >= 32)
+                std::this_thread::yield();
+            continue;
+        }
+
+        s.valid                     = hostPlayheadValid_.load      (std::memory_order_relaxed);
+        s.isPlaying                 = hostPlayheadPlaying_.load    (std::memory_order_relaxed);
+        s.bpm                       = hostPlayheadBpm_.load        (std::memory_order_relaxed);
+        s.ppqPosition               = hostPlayheadPpq_.load        (std::memory_order_relaxed);
+        s.timeSigNumerator          = hostPlayheadTsNum_.load      (std::memory_order_relaxed);
+        s.timeSigDenominator        = hostPlayheadTsDen_.load      (std::memory_order_relaxed);
+        s.ppqPositionOfLastBarStart = hostPlayheadLastBarPpq_.load (std::memory_order_relaxed);
+        s.barCount                  = hostPlayheadBarCount_.load   (std::memory_order_relaxed);
+
+        std::atomic_thread_fence (std::memory_order_acquire);
+        const uint32_t seq2 = hostPlayheadSeq_.load (std::memory_order_relaxed);
+        if (seq1 == seq2)
+            return s;
+
+        if (attempt >= 32)
+            std::this_thread::yield();
+    }
+}
+
+juce::String Y2KmeterAudioProcessor::getActiveWorkshopItemId() const
+{
+    const juce::ScopedLock sl (savedStateXmlLock_);
+    return savedActiveWorkshopItemId_;
+}
+
+void Y2KmeterAudioProcessor::setActiveWorkshopItemId (const juce::String& id)
+{
+    const auto clean = id.retainCharacters ("0123456789").substring (0, 16);
+    const juce::ScopedLock sl (savedStateXmlLock_);
+    savedActiveWorkshopItemId_ = clean;
 }
 
 void Y2KmeterAudioProcessor::setAnalysisActive(bool shouldBeActive) noexcept
@@ -665,7 +702,7 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
         }
     };
 
-    juce::String layoutNormal, layoutTop, layoutBottom, layoutLeft, layoutRight, floatingXml;
+    juce::String layoutNormal, layoutTop, layoutBottom, layoutLeft, layoutRight, floatingXml, activeWsId;
     {
         const juce::ScopedLock sl (savedStateXmlLock_);
         layoutNormal = savedLayoutXml;
@@ -674,7 +711,10 @@ void Y2KmeterAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
         layoutLeft   = savedLayoutXmlStickLeft;
         layoutRight  = savedLayoutXmlStickRight;
         floatingXml  = savedFloatingModulesXml;
+        activeWsId   = savedActiveWorkshopItemId_;
     }
+
+    root.setProperty ("activeWorkshopItemId", activeWsId, nullptr);
 
     appendLayoutSlot ("PBEQ_Layout",            layoutNormal);
     appendLayoutSlot ("PBEQ_LayoutStickTop",    layoutTop);
@@ -1093,6 +1133,9 @@ void Y2KmeterAudioProcessor::setStateInformation(const void* data, int sizeInByt
         if (hasNextFloating)
             savedFloatingModulesXml = nextFloating;
     }
+
+    if (root.hasProperty ("activeWorkshopItemId"))
+        setActiveWorkshopItemId (root.getProperty ("activeWorkshopItemId").toString());
 
     // stick 会话状态：只在文档显式带有该属性时更新（旧存档缺失 → 保持现状，
     //   由导入路径的 syncStickSessionFlagToProcessor 校正为实际状态）

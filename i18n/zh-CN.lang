@@ -3262,6 +3262,8 @@
 "Show BPM / Key / Peak" = "显示 BPM / 调性 / 电平灯"
 "Show BAR / Progress" = "显示小节号 / 进度条"
 "Show cover / logo" = "显示封面 / Logo"
+"Reset Cover Art" = "恢复默认封面"
+"Clear custom dropped cover art and restore the built-in retro synth logo." = "清除自定义拖入封面并恢复内置复古合成器图标。"
 "Show Hardware Badge" = "显示机身丝印"
 "Show Workshop ID" = "显示工坊编号"
 "Workshop ID" = "工坊编号"

@@ -54,6 +54,11 @@ public:
                                            float* outBarProgress01 = nullptr);
     static juce::String formatMusicKeyText (const y2k::music::Result& res);
     static juce::String sanitizeWorkshopDigits (const juce::String& raw);
+    // 跨平台 O(1) 图片头校验（PNG / JPEG / GIF / BMP / WebP）：防 16384x16384 图像炸弹与超大文件 OOM
+    static bool validateCoverImageHeaderBytes (const void* data,
+                                               size_t sizeBytes,
+                                               int maxDimension = 4096,
+                                               size_t maxFileBytes = 8u * 1024u * 1024u) noexcept;
 
     // ---- 持久化与齿轮参数抽屉 ----
     juce::ValueTree saveModuleSpecificState() const override;
@@ -113,11 +118,14 @@ public:
     void setMusicAnalysisOverrideForTest (bool enabled, float bpm = 0.0f, const juce::String& keyText = {}, float peakDb = -144.0f);
 
     // 命中区域查询（供单测核验零重叠与双击编辑）
-    juce::Rectangle<int> getTitleHitBounds()         const noexcept { return titleHitRc_; }
-    juce::Rectangle<int> getProducerHitBounds()      const noexcept { return producerHitRc_; }
-    juce::Rectangle<int> getHardwareBadgeBounds()    const noexcept { return hwBadgeRc_; }
-    juce::Rectangle<int> getWorkshopBadgeBounds()    const noexcept { return wsBadgeRc_; }
-    bool                 isInlineEditingActive()     const noexcept { return inlineEditor_ != nullptr && inlineEditor_->isVisible(); }
+    juce::Rectangle<int> getTitleHitBounds()            const noexcept { return titleHitRc_; }
+    juce::Rectangle<int> getProducerHitBounds()         const noexcept { return producerHitRc_; }
+    juce::Rectangle<int> getHardwareBadgeBounds()       const noexcept { return hwBadgeRc_; }
+    juce::Rectangle<int> getWorkshopBadgeBounds()       const noexcept { return wsBadgeRc_; }
+    juce::Rectangle<int> getTransportTagBounds()        const noexcept { return transportTagRc_; }
+    juce::String         getLastHardwareBadgeTextForTest() const noexcept { return lastHwBadgeText_; }
+    bool                 pollPlayheadChangeForTest();
+    bool                 isInlineEditingActive()        const noexcept { return inlineEditor_ != nullptr && inlineEditor_->isVisible(); }
 
     // FileDragAndDropTarget（拖入 PNG/JPG 封面）
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -232,6 +240,24 @@ private:
     juce::String         musicOverrideKey_;
     float                musicOverridePeakDb_ = -144.0f;
 
+    struct PlayheadVisualKey
+    {
+        bool         valid        = false;
+        bool         isPlaying    = false;
+        int          roundedBpm   = 0;
+        int          progressStep = -1;
+        juce::String barText;
+
+        bool operator!= (const PlayheadVisualKey& o) const noexcept
+        {
+            return valid != o.valid || isPlaying != o.isPlaying
+                || roundedBpm != o.roundedBpm || progressStep != o.progressStep
+                || barText != o.barText;
+        }
+    };
+    static PlayheadVisualKey computePlayheadVisualKey (const HostPlayheadSnapshot& ph);
+    PlayheadVisualKey        lastPaintedPlayheadKey_;
+
     // 内联双击编辑器（懒创建，关闭时释放焦点绝不劫持 DAW 空格键）
     std::unique_ptr<juce::TextEditor> inlineEditor_;
     InlineEditField                   inlineField_ = InlineEditField::none;
@@ -241,6 +267,8 @@ private:
     juce::Rectangle<int> producerHitRc_;
     juce::Rectangle<int> hwBadgeRc_;
     juce::Rectangle<int> wsBadgeRc_;
+    juce::Rectangle<int> transportTagRc_;
+    juce::String         lastHwBadgeText_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackCardModule)
 };

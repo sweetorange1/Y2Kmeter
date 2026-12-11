@@ -310,10 +310,13 @@ public:
         return savedMilkdropUseLikeLibrary_.load();
     }
 
-    // ---- 宿主播放位置快照（供 Milkdrop BPM 同步模式读取）----
-    //   · 返回 processBlock 最近一次从 AudioPlayHead 缓存的播放信息；
-    //   · UI 线程调用，读原子字段，无锁安全。
+    // ---- 宿主播放位置快照（无锁顺序锁 Seqlock：音频线程单写者，UI 线程无锁读，零堆分配零撕裂）----
     HostPlayheadSnapshot getHostPlayheadSnapshot() const noexcept;
+    void                 updateHostPlayheadSnapshotForTest (const HostPlayheadSnapshot& snap) noexcept;
+
+    // ---- 当前激活的 Steam 创意工坊预设 ID（持久化随工程/settings 存档，供 TrackCard WS #ID 丝印跨重启保留）----
+    juce::String getActiveWorkshopItemId() const;
+    void         setActiveWorkshopItemId (const juce::String& id);
 
     // ---- 兼容旧接口（内部转发到 AnalyserHub）----
     double getCurrentSampleRate() const noexcept;
@@ -353,6 +356,9 @@ private:
 
     // 脱离态模块独立存档（根节点 PBEQ_FloatingModules；不隶属于任何布局槽）
     juce::String savedFloatingModulesXml;
+
+    // 当前应用 / 发布的 Steam 创意工坊预设纯数字 ID（受 savedStateXmlLock_ 保护，跨重启/工程持久化）
+    juce::String savedActiveWorkshopItemId_;
 
     // stick 会话状态（v2.8.5 / v3.5.6）：重启后据此自动恢复驻留态与四边方向
     bool      savedStickActive = false;
@@ -398,24 +404,30 @@ private:
     // 用 atomic 消除 GL 线程（删空回退）与 UI/host 线程之间的读写竞争。
     std::atomic<bool> savedMilkdropUseLikeLibrary_ { false };
 
-    // ---- 宿主播放位置缓存（音频线程写，UI 线程读，原子无锁）----
-    //   · processBlock 每个音频块开头从 AudioPlayHead 读取并缓存；
-    //   · Standalone 形态无 playhead，valid 恒为 false。
-    std::atomic<bool>    hostPlayheadValid      { false };
-    std::atomic<bool>    hostPlayheadPlaying    { false };
-    std::atomic<double>  hostPlayheadBpm        { 0.0 };
-    std::atomic<double>  hostPlayheadPpq        { 0.0 };
-    std::atomic<int>     hostPlayheadTsNum      { 4 };
-    std::atomic<int>     hostPlayheadTsDen      { 4 };
-    std::atomic<double>  hostPlayheadLastBarPpq { -1.0 };
-    std::atomic<int64_t> hostPlayheadBarCount   { -1 };
+    // ---- 宿主播放位置无锁顺序锁缓存（音频线程单写者，UI 线程无锁读，数学无撕裂）----
+    //   · 写前 hostPlayheadSeq_ 置奇数 + release fence -> relaxed 写全部 8 字段 -> release 置偶数；
+    //   · 读端 acquire 校验前后偶数 seq 一致，杜绝跨小节/变拍瞬间读到新 barCount 配旧 ppq 的撕裂；
+    //   · 全部共享字段均使用 std::atomic relaxed 存取，满足 C++ 内存模型零未定义行为与 L5-01b 零堆分配。
+    void publishHostPlayheadSnapshot (const HostPlayheadSnapshot& snap) noexcept;
 
-    // 上一块缓存的 ppq 是否有效（仅音频线程读写，非原子）。
+    std::atomic<uint32_t> hostPlayheadSeq_        { 0u };
+    std::atomic<bool>     hostPlayheadValid_      { false };
+    std::atomic<bool>     hostPlayheadPlaying_    { false };
+    std::atomic<double>   hostPlayheadBpm_        { 0.0 };
+    std::atomic<double>   hostPlayheadPpq_        { 0.0 };
+    std::atomic<int>      hostPlayheadTsNum_      { 4 };
+    std::atomic<int>      hostPlayheadTsDen_      { 4 };
+    std::atomic<double>   hostPlayheadLastBarPpq_ { -1.0 };
+    std::atomic<int64_t>  hostPlayheadBarCount_   { -1 };
+
+    // 上一块缓存的 ppq 状态（仅音频线程读写，非原子）。
     //   用于检测宿主"重置播放"（transport 跳回开头 / 循环折返 / 停止后回拖时间线再播放）：
     //   同时记录最近一次处于播放态（isPlaying）的 ppq，防止停止态下宿主提前上报回退后的 ppq 吞掉重置。
-    bool   hostPlayheadPpqInitialized     { false };
-    bool   hostPlayheadLastPlayingPpqInit { false };
-    double hostPlayheadLastPlayingPpq     { 0.0 };
+    bool   hostPlayheadLastPublishedValid_ { false };
+    double hostPlayheadPrevPpq_            { 0.0 };
+    bool   hostPlayheadPpqInitialized      { false };
+    bool   hostPlayheadLastPlayingPpqInit  { false };
+    double hostPlayheadLastPlayingPpq      { 0.0 };
 
     // processBlock 时间占比测量器（JUCE 内置，读写原子，实时线程友好）
     juce::AudioProcessLoadMeasurer loadMeasurer;

@@ -1419,10 +1419,9 @@ private:
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
-    juce::String                                             activeWorkshopItemId_;
 public:
-    void setActiveWorkshopItemId (const juce::String& id) { activeWorkshopItemId_ = id.retainCharacters ("0123456789").substring (0, 16); }
-    juce::String getActiveWorkshopItemId() const noexcept { return activeWorkshopItemId_; }
+    void         setActiveWorkshopItemId (const juce::String& id);
+    juce::String getActiveWorkshopItemId() const;
 private:
     std::atomic<bool>                                        workshopCapturePending_ { false };
     std::mutex                                               workshopCaptureMutex_;

@@ -72,6 +72,7 @@ public:
     bool openColourEditorForParam (const juce::String& paramId);
     void closeColourEditor();
     bool isColourEditorOpen() const noexcept { return activeColourRow_ >= 0; }
+    juce::TextEditor* getTextEditorForParamForTest (const juce::String& paramId) const noexcept;
 
     // 确保当前内部控件布局与当前尺寸 / 字体 / 缩放 / 可见性 / 当前标签页完全一致
     // （当 setBounds 因外框尺寸未变而未触发 resized() 时由宿主调用）
@@ -114,6 +115,7 @@ private:
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<ColourSwatchButton> colourBtn;          // colour：色块 + #RRGGBB 触发按钮
         std::unique_ptr<juce::TextEditor> textEditor;           // text：单行文本输入框（如 TrackCard 歌名/署名/工坊 ID）
+        juce::String committedText;                             // text：最近一次已提交快照（防逐字写撤销栈与 IME 中间态提交）
     };
 
     struct GroupBucket
@@ -227,7 +229,10 @@ private:
     void applyLayout();
     bool syncFromModuleInternal();
     void onParamChanged (size_t rowIndex, double value);
-    void onParamTextChanged (size_t rowIndex, const juce::String& text);
+    void onParamTextPreview (size_t rowIndex, const juce::String& text);
+    void commitParamTextEdit (size_t rowIndex, const juce::String& text);
+    void revertParamTextEdit (size_t rowIndex);
+    void commitAndReleaseTextEditors();
     void setActiveColourRow (int rowIndex);
     void finishActiveSliderDrag (bool commitIfChanged);
     void detachSliderCallbacks();

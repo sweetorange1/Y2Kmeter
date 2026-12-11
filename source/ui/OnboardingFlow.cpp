@@ -1093,6 +1093,68 @@ void OnboardingChooserContent::syncContextAutostartForIndex (int cardIndex)
     autostartChecked_ = defaultAutostartForScenario (kOrderedScenarios[(size_t) cardIndex]);
 }
 
+namespace
+{
+struct CardTagRowLayout
+{
+    juce::Font font;
+    int        visibleCount = 0;
+    std::array<juce::Rectangle<int>, 3> rects {};
+    std::array<juce::String, 3>         labels {};
+};
+
+CardTagRowLayout computeCardTagRowLayout (Scenario scenario,
+                                          bool isSteamBuild,
+                                          juce::Rectangle<int> tagsRow)
+{
+    CardTagRowLayout best;
+    const auto tagKeys = scenarioTagKeys (scenario, isSteamBuild);
+    std::array<juce::String, 3> trLabels {};
+    int nonEmptyCount = 0;
+    for (size_t i = 0; i < 3; ++i)
+    {
+        trLabels[i] = y2k::tr (tagKeys[i]);
+        if (trLabels[i].isNotEmpty())
+            ++nonEmptyCount;
+    }
+
+    struct Tier { float fontPt; int padPx; int gapPx; };
+    const Tier tiers[4] = {
+        { 8.0f, PinkXP::ui (10), PinkXP::ui (5) },
+        { 8.0f, PinkXP::ui (6),  PinkXP::ui (3) },
+        { 7.4f, PinkXP::ui (4),  PinkXP::ui (2) },
+        { 6.8f, PinkXP::ui (3),  PinkXP::ui (2) }
+    };
+
+    const int tagH = tagsRow.getHeight();
+    for (const auto& t : tiers)
+    {
+        CardTagRowLayout cur;
+        cur.font = PinkXP::getFont (t.fontPt, juce::Font::bold);
+        int tx = tagsRow.getX();
+        int shown = 0;
+        for (size_t i = 0; i < 3; ++i)
+        {
+            if (trLabels[i].isEmpty())
+                continue;
+            const int tw = measureSingleLineWidth (trLabels[i], cur.font) + t.padPx;
+            if (tx + tw > tagsRow.getRight())
+                break;
+            cur.rects[(size_t) shown]  = { tx, tagsRow.getY() + 1, tw, juce::jmax (10, tagH - 2) };
+            cur.labels[(size_t) shown] = trLabels[i];
+            ++shown;
+            tx += tw + t.gapPx;
+        }
+        cur.visibleCount = shown;
+        if (shown >= nonEmptyCount)
+            return cur;
+        if (shown > best.visibleCount)
+            best = cur;
+    }
+    return best;
+}
+} // namespace
+
 juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 {
     const int pad       = PinkXP::ui (14);
@@ -1105,15 +1167,28 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 
     const auto titleFont = PinkXP::getFont (10.0f, juce::Font::bold);
     const auto subFont   = PinkXP::getFont (8.5f,  juce::Font::plain);
+    const auto tagFont   = PinkXP::getFont (8.0f,  juce::Font::bold);
+    const int  goW       = juce::jmax (PinkXP::ui (42),
+                                       measureSingleLineWidth (y2k::tr ("GO >"), tagFont) + PinkXP::ui (12));
 
+    // 同时核验上排 3 卡的标题宽与「3 特性标签 + GO >」总宽，确保中英双语零碰撞、总宽仍 <= 960（100% DPI）
     int topCardW = PinkXP::ui (272);
     for (int i = 0; i < 3; ++i)
     {
         const auto s = kOrderedScenarios[(size_t) i];
         const int titleW = PinkXP::ui (36) + measureSingleLineWidth (y2k::tr (scenarioTitleKey (s)), titleFont) + PinkXP::ui (42);
-        topCardW = juce::jmax (topCardW, titleW);
+        int tagsRowW = PinkXP::ui (20) + goW + PinkXP::ui (4);
+        int tagIdx = 0;
+        for (const char* tagKey : scenarioTagKeys (s, isSteamBuild_))
+        {
+            const auto lbl = y2k::tr (tagKey);
+            if (lbl.isEmpty()) continue;
+            tagsRowW += measureSingleLineWidth (lbl, tagFont) + PinkXP::ui (8) + (tagIdx > 0 ? PinkXP::ui (4) : 0);
+            ++tagIdx;
+        }
+        topCardW = juce::jmax (topCardW, juce::jmax (titleW, tagsRowW));
     }
-    topCardW = juce::jlimit (PinkXP::ui (264), PinkXP::ui (296), topCardW);
+    topCardW = juce::jlimit (PinkXP::ui (264), PinkXP::ui (304), topCardW);
 
     const int gridWFor3 = topCardW * 3 + gridGap * 2;
     const int botCardW  = (gridWFor3 - gridGap) / 2;
@@ -1157,6 +1232,20 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 void OnboardingChooserContent::refreshLanguageAndTheme()
 {
     repaint();
+}
+
+int OnboardingChooserContent::countVisibleTagsOnCardForTest (int index) const
+{
+    if (index < 0 || index >= kScenarioCount)
+        return 0;
+    const auto card  = getCardBounds (index);
+    auto inner       = card.reduced (PinkXP::ui (10), PinkXP::ui (9));
+    auto tagsRow     = inner.removeFromBottom (PinkXP::ui (22));
+    const auto tagFont = PinkXP::getFont (8.0f, juce::Font::bold);
+    const auto goText  = y2k::tr ("GO >");
+    const int  goW     = juce::jmax (PinkXP::ui (42), measureSingleLineWidth (goText, tagFont) + PinkXP::ui (12));
+    tagsRow.removeFromRight (goW + PinkXP::ui (4));
+    return computeCardTagRowLayout (kOrderedScenarios[(size_t) index], isSteamBuild_, tagsRow).visibleCount;
 }
 
 juce::Rectangle<int> OnboardingChooserContent::getTitleBarBounds() const
@@ -1432,25 +1521,18 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
         g.setColour (active ? PinkXP::selInk : PinkXP::ink);
         PinkXP::SymbolGlyphs::drawText (g, goText, goBox, juce::Justification::centred, tagFont);
 
-        // 左侧 3 个硬边框特性标签
-        int tx = tagsRow.getX();
-        const int tagH = tagsRow.getHeight();
-        for (const char* tagKey : scenarioTagKeys (scenario, isSteamBuild_))
+        // 左侧 3 个硬边框特性标签（根据卡片实测余宽自适配间距，杜绝英/中文 150% DPI 裁切或挤碰 GO >）
+        const auto tagLayout = computeCardTagRowLayout (scenario, isSteamBuild_, tagsRow);
+        for (int ti = 0; ti < tagLayout.visibleCount; ++ti)
         {
-            const auto label = y2k::tr (tagKey);
-            if (label.isEmpty())
-                continue;
-            const int tw = measureSingleLineWidth (label, tagFont) + PinkXP::ui (10);
-            if (tx + tw > tagsRow.getRight())
-                break;
-            const juce::Rectangle<int> chip (tx, tagsRow.getY() + 1, tw, tagH - 2);
+            const auto& chip  = tagLayout.rects[(size_t) ti];
+            const auto& label = tagLayout.labels[(size_t) ti];
             g.setColour (active ? PinkXP::face : PinkXP::pink50);
             g.fillRect (chip);
             g.setColour (PinkXP::shdw);
             g.drawRect (chip, 1);
             g.setColour (PinkXP::ink);
-            PinkXP::SymbolGlyphs::drawText (g, label, chip, juce::Justification::centred, tagFont);
-            tx += tw + PinkXP::ui (5);
+            PinkXP::SymbolGlyphs::drawText (g, label, chip, juce::Justification::centred, tagLayout.font);
         }
     }
 
@@ -1581,6 +1663,8 @@ void OnboardingChooserContent::mouseMove (const juce::MouseEvent& e)
         if (newCard >= 0)
         {
             focusedCard_ = newCard;
+            if (newCard < 3)
+                lastTopRowCol_ = newCard;
             syncContextAutostartForIndex (newCard);
         }
         autostartHovered_ = newAuto;
@@ -1649,6 +1733,8 @@ void OnboardingChooserContent::mouseDown (const juce::MouseEvent& e)
         {
             pressedCard_ = i;
             focusedCard_ = i;
+            if (i < 3)
+                lastTopRowCol_ = i;
             syncContextAutostartForIndex (i);
             repaint();
             return;
@@ -1720,9 +1806,15 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::leftKey)
     {
         if (focusedCard_ < 3)
-            focusedCard_ = (focusedCard_ + 2) % 3;
+        {
+            focusedCard_   = (focusedCard_ + 2) % 3;
+            lastTopRowCol_ = focusedCard_;
+        }
         else
-            focusedCard_ = (focusedCard_ == 3) ? 4 : 3;
+        {
+            focusedCard_   = (focusedCard_ == 3) ? 4 : 3;
+            lastTopRowCol_ = (focusedCard_ == 3) ? 0 : 2;
+        }
         hoveredCard_ = -1;
         syncContextAutostartForIndex (focusedCard_);
         repaint();
@@ -1731,9 +1823,15 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::rightKey)
     {
         if (focusedCard_ < 3)
-            focusedCard_ = (focusedCard_ + 1) % 3;
+        {
+            focusedCard_   = (focusedCard_ + 1) % 3;
+            lastTopRowCol_ = focusedCard_;
+        }
         else
-            focusedCard_ = (focusedCard_ == 3) ? 4 : 3;
+        {
+            focusedCard_   = (focusedCard_ == 3) ? 4 : 3;
+            lastTopRowCol_ = (focusedCard_ == 3) ? 0 : 2;
+        }
         hoveredCard_ = -1;
         syncContextAutostartForIndex (focusedCard_);
         repaint();
@@ -1742,9 +1840,18 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
     {
         if (focusedCard_ < 3)
-            focusedCard_ = (focusedCard_ <= 1) ? 3 : 4;
+        {
+            lastTopRowCol_ = focusedCard_;
+            focusedCard_   = (focusedCard_ <= 1) ? 3 : 4;
+        }
+        else if (focusedCard_ == 3)
+        {
+            focusedCard_ = (lastTopRowCol_ == 1) ? 1 : 0;
+        }
         else
-            focusedCard_ = (focusedCard_ == 3) ? 0 : 2;
+        {
+            focusedCard_ = (lastTopRowCol_ == 1) ? 1 : 2;
+        }
         hoveredCard_ = -1;
         syncContextAutostartForIndex (focusedCard_);
         repaint();

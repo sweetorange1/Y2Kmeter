@@ -15965,6 +15965,7 @@ void Y2KmeterAudioProcessorEditor::capturePreApplySnapshotIfEmpty()
     workshopPreApplySnapshot_.milkdrop.presetFileName = getBuiltInMilkdropPresetFileNameIfApplicable();
     workshopPreApplySnapshot_.isStickLayout           = isStickActive();
     workshopPreApplySnapshot_.chromeHidden            = ! isChromeVisible();
+    workshopPreApplySnapshot_.activeWorkshopItemId    = getActiveWorkshopItemId();
     workshopPreApplySnapshot_.hostWindowState         = captureHostWindowState (false);
    #if JUCE_WINDOWS
     workshopPreApplySnapshot_.stickEdge               = (int) stickEdge;
@@ -16487,6 +16488,7 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
+    setActiveWorkshopItemId (snap.activeWorkshopItemId);
     persistCurrentLayoutToProcessor();
 
     if (alwaysOnTopActive)
@@ -16525,6 +16527,30 @@ void Y2KmeterAudioProcessorEditor::requestWorkshopWorkspacePreview (std::functio
         paintEntireComponent (sg, true);
     }
     onCaptured (snap);
+}
+
+void Y2KmeterAudioProcessorEditor::setActiveWorkshopItemId (const juce::String& id)
+{
+    processor.setActiveWorkshopItemId (id);
+
+    if (workspace != nullptr)
+    {
+        for (int i = 0; i < workspace->getNumModules(); ++i)
+            if (auto* tc = dynamic_cast<TrackCardModule*> (workspace->getModule (i)))
+                tc->repaint();
+    }
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr)
+            continue;
+        if (auto* tc = dynamic_cast<TrackCardModule*> (&wnd->getModulePanel()))
+            tc->repaint();
+    }
+}
+
+juce::String Y2KmeterAudioProcessorEditor::getActiveWorkshopItemId() const
+{
+    return processor.getActiveWorkshopItemId();
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

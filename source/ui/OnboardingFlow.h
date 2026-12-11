@@ -170,6 +170,8 @@ public:
 
     // 测试/自动化辅助：获取各卡片与按钮矩形
     int                  getCardCount() const noexcept { return kScenarioCount; }
+    int                  getFocusedCardIndexForTest() const noexcept { return focusedCard_; }
+    int                  countVisibleTagsOnCardForTest (int index) const;
     juce::Rectangle<int> getCardBounds (int index) const;
     juce::Rectangle<int> getAutostartRowBounds() const;
     juce::Rectangle<int> getAutostartHitBounds() const;
@@ -185,6 +187,7 @@ private:
     bool autostartUserOverridden_  = false;
     int  hoveredCard_              = -1;   // 0..4
     int  focusedCard_              = 0;    // 键盘焦点 0..4
+    int  lastTopRowCol_            = 0;    // 记忆上排 0..2 列位，保证 Up/Down 导航对称（1 -> 3 -> 1）
     int  pressedCard_              = -1;
     bool autostartHovered_         = false;
     bool workshopHovered_          = false;

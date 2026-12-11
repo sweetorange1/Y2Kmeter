@@ -1363,6 +1363,16 @@ ModuleControlDrawer::ModuleControlDrawer (ModulePanel& ownerPanel)
 ModuleControlDrawer::~ModuleControlDrawer()
 {
     stopTimer();
+    for (auto& r : rows)
+    {
+        if (r != nullptr && r->textEditor != nullptr)
+        {
+            r->textEditor->onTextChange = nullptr;
+            r->textEditor->onReturnKey  = nullptr;
+            r->textEditor->onEscapeKey  = nullptr;
+            r->textEditor->onFocusLost  = nullptr;
+        }
+    }
     detachSliderCallbacks();
     if (activeDragRow_ >= 0)
     {
@@ -1389,6 +1399,15 @@ void ModuleControlDrawer::refreshThemeColours()
             r->slider->setColour (juce::Slider::textBoxTextColourId, textInk);
         if (r->colourBtn != nullptr)
             r->colourBtn->repaint();
+        if (r->textEditor != nullptr)
+        {
+            r->textEditor->setColour (juce::TextEditor::backgroundColourId,     PinkXP::content);
+            r->textEditor->setColour (juce::TextEditor::textColourId,           PinkXP::ink);
+            r->textEditor->setColour (juce::TextEditor::outlineColourId,        PinkXP::dark);
+            r->textEditor->setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
+            r->textEditor->setColour (juce::CaretComponent::caretColourId,      PinkXP::sel);
+            r->textEditor->repaint();
+        }
     }
     if (colourEditor_ != nullptr)
         colourEditor_->applyThemeColours();
@@ -1609,6 +1628,9 @@ void ModuleControlDrawer::visibilityChanged()
 {
     if (! isVisible())
     {
+        commitAndReleaseTextEditors();
+        if (hasKeyboardFocus (true))
+            giveAwayKeyboardFocus();
         if (activeDragRow_ >= 0)
             finishActiveSliderDrag (true);
         if (activeColourRow_ >= 0)
@@ -1759,10 +1781,18 @@ void ModuleControlDrawer::rebuild()
                 te->setColour (juce::CaretComponent::caretColourId,  PinkXP::sel);
                 if (row->def.placeholder.isNotEmpty())
                     te->setTextToShowWhenEmpty (y2k::tr (row->def.placeholder), PinkXP::ink.withAlpha (0.45f));
-                te->onTextChange = [this, idx, tp = te.get()] { onParamTextChanged (idx, tp->getText()); };
-                te->onReturnKey  = [tp = te.get()] { tp->giveAwayKeyboardFocus(); };
-                te->onEscapeKey  = [tp = te.get()] { tp->giveAwayKeyboardFocus(); };
-                te->onFocusLost  = [this, idx, tp = te.get()] { onParamTextChanged (idx, tp->getText()); };
+                te->onTextChange = [this, idx, tp = te.get()] { onParamTextPreview (idx, tp->getText()); };
+                te->onReturnKey  = [this, idx, tp = te.get()]
+                {
+                    commitParamTextEdit (idx, tp->getText());
+                    tp->giveAwayKeyboardFocus();
+                };
+                te->onEscapeKey  = [this, idx, tp = te.get()]
+                {
+                    revertParamTextEdit (idx);
+                    tp->giveAwayKeyboardFocus();
+                };
+                te->onFocusLost  = [this, idx, tp = te.get()] { commitParamTextEdit (idx, tp->getText()); };
                 tip (*te);
                 markNoToy (*te);
                 inner.addAndMakeVisible (*te);
@@ -1920,6 +1950,14 @@ void ModuleControlDrawer::closeColourEditor()
     setActiveColourRow (-1);
 }
 
+juce::TextEditor* ModuleControlDrawer::getTextEditorForParamForTest (const juce::String& paramId) const noexcept
+{
+    for (const auto& r : rows)
+        if (r != nullptr && r->def.id == paramId && r->textEditor != nullptr)
+            return r->textEditor.get();
+    return nullptr;
+}
+
 void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
 {
     if (syncing || rowIndex >= rows.size())
@@ -1956,18 +1994,67 @@ void ModuleControlDrawer::onParamChanged (size_t rowIndex, double value)
     owner.setLastChangedParamFocusHint ({});
 }
 
-void ModuleControlDrawer::onParamTextChanged (size_t rowIndex, const juce::String& text)
+void ModuleControlDrawer::onParamTextPreview (size_t rowIndex, const juce::String& text)
 {
-    if (syncing || rowIndex >= rows.size())
+    if (syncing || rowIndex >= rows.size() || rows[rowIndex] == nullptr)
         return;
 
+    // 实时预览仅刷新模块显示，不写入撤销栈/设置文件（杜绝逐字洪泛与中文/日文 IME 拼写半成品落盘）
     owner.setFullParamText (rows[rowIndex]->def.id, text);
-    owner.setLastChangedParamCoalesceKey ("param:" + owner.getModuleId() + ":" + rows[rowIndex]->def.id);
-    owner.setLastChangedParamFocusHint ("drawer:" + rows[rowIndex]->def.id);
+}
+
+void ModuleControlDrawer::commitParamTextEdit (size_t rowIndex, const juce::String& text)
+{
+    if (syncing || rowIndex >= rows.size() || rows[rowIndex] == nullptr)
+        return;
+
+    auto& row = *rows[rowIndex];
+    owner.setFullParamText (row.def.id, text);
+    const auto normalized = owner.getFullParamText (row.def.id);
+    if (row.textEditor != nullptr && row.textEditor->getText() != normalized)
+    {
+        const juce::ScopedValueSetter<bool> guard (syncing, true);
+        row.textEditor->setText (normalized, juce::dontSendNotification);
+    }
+
+    if (normalized == row.committedText)
+        return;
+
+    row.committedText = normalized;
+    owner.setLastChangedParamCoalesceKey ("param:" + owner.getModuleId() + ":" + row.def.id);
+    owner.setLastChangedParamFocusHint ("drawer:" + row.def.id);
     if (owner.onParamChangedByUser)
         owner.onParamChangedByUser (owner);
     owner.setLastChangedParamCoalesceKey ({});
     owner.setLastChangedParamFocusHint ({});
+}
+
+void ModuleControlDrawer::revertParamTextEdit (size_t rowIndex)
+{
+    if (syncing || rowIndex >= rows.size() || rows[rowIndex] == nullptr)
+        return;
+
+    auto& row = *rows[rowIndex];
+    owner.setFullParamText (row.def.id, row.committedText);
+    if (row.textEditor != nullptr)
+    {
+        const juce::ScopedValueSetter<bool> guard (syncing, true);
+        row.textEditor->setText (row.committedText, juce::dontSendNotification);
+    }
+}
+
+void ModuleControlDrawer::commitAndReleaseTextEditors()
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        auto& r = rows[i];
+        if (r == nullptr || r->textEditor == nullptr)
+            continue;
+        if (r->textEditor->getText() != r->committedText)
+            commitParamTextEdit (i, r->textEditor->getText());
+        if (r->textEditor->hasKeyboardFocus (true))
+            r->textEditor->giveAwayKeyboardFocus();
+    }
 }
 
 bool ModuleControlDrawer::rebuildGroups()
@@ -2108,6 +2195,7 @@ bool ModuleControlDrawer::syncFromModuleInternal()
                 if (r->textEditor != nullptr && ! r->textEditor->hasKeyboardFocus (true))
                 {
                     const auto curText = owner.getFullParamText (r->def.id);
+                    r->committedText = curText;
                     if (r->textEditor->getText() != curText)
                         r->textEditor->setText (curText, juce::dontSendNotification);
                 }
@@ -2179,6 +2267,7 @@ void ModuleControlDrawer::selectTab (int index)
     if (clamped == activeTabIndex_ && ! layoutDirty_)
         return;
 
+    commitAndReleaseTextEditors();
     finishActiveSliderDrag (true);
     if (activeColourRow_ >= 0)
     {
@@ -3510,6 +3599,7 @@ void ModuleControlDrawer::mouseUp (const juce::MouseEvent& e)
         repaint (getHeaderBarBounds());
         if (stillOn)
         {
+            commitAndReleaseTextEditors();
             finishActiveSliderDrag (true);
             owner.setControlPanelOpen (false);
         }
@@ -3534,6 +3624,7 @@ bool ModuleControlDrawer::keyPressed (const juce::KeyPress& key)
             setActiveColourRow (-1);
             return true;
         }
+        commitAndReleaseTextEditors();
         finishActiveSliderDrag (true);
         owner.setControlPanelOpen (false);
         return true;
