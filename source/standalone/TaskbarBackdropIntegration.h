@@ -117,6 +117,20 @@ inline bool hasTestReviewBannerCliArg (const juce::String& commandLine)
     return false;
 }
 
+inline bool hasTestShareCardCliArg (const juce::String& commandLine)
+{
+    juce::StringArray tokens;
+    tokens.addTokens (commandLine, true);
+    for (const auto& raw : tokens)
+    {
+        const auto tok = raw.unquoted().trim();
+        if (tok.equalsIgnoreCase ("--test-share-card")
+            || tok.equalsIgnoreCase ("--preview-share-card"))
+            return true;
+    }
+    return false;
+}
+
 inline bool hasClearJumpListCliArg (const juce::String& commandLine)
 {
     juce::StringArray tokens;

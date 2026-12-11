@@ -564,6 +564,29 @@ public:
             return;
         }
 
+        if (y2k::standalone::hasTestShareCardCliArg (commandLine))
+        {
+            const bool neededRestore = hiddenInTray_ || mainWindow->isMinimised();
+            if (neededRestore)
+                restoreMainWindowFromTray();
+            bringMainWindowToForeground();
+            if (neededRestore)
+            {
+                auto alive = aliveFlag_;
+                juce::Timer::callAfterDelay (150, [this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_ || cachedEditor == nullptr)
+                        return;
+                    cachedEditor->openShareCardDialog();
+                });
+            }
+            else if (cachedEditor != nullptr)
+            {
+                cachedEditor->openShareCardDialog();
+            }
+            return;
+        }
+
         if (hiddenInTray_)
         {
             restoreMainWindowFromTray();
@@ -611,8 +634,9 @@ public:
         //         后静默退出当前引导进程（零窗口闪烁、零 CMD 黑框、零设置污染）。
         launchedViaAutostart_      = y2k::standalone::hasAutostartCommandLineFlag (commandLine);
         launchedViaAutostartSteam_ = y2k::standalone::hasAutostartSteamCommandLineFlag (commandLine);
-        const auto startupCliBackdrop    = y2k::standalone::parseBackdropCliArg (commandLine);
+        const auto startupCliBackdrop      = y2k::standalone::parseBackdropCliArg (commandLine);
         const bool startupTestReviewBanner = y2k::standalone::hasTestReviewBannerCliArg (commandLine);
+        const bool startupTestShareCard    = y2k::standalone::hasTestShareCardCliArg (commandLine);
 
         if (launchedViaAutostartSteam_ && y2k::steam::backendLinked())
         {
@@ -1467,7 +1491,7 @@ public:
         {
             juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEditor (cachedEditor);
             auto alive = aliveFlag_;
-            juce::MessageManager::callAsync([this, alive, safeEditor, startupTestReviewBanner]() {
+            juce::MessageManager::callAsync([this, alive, safeEditor, startupTestReviewBanner, startupTestShareCard]() {
                 if (! alive->load (std::memory_order_acquire)
                     || shuttingDown_ || safeEditor == nullptr || cachedEditor == nullptr)
                     return;
@@ -1535,6 +1559,16 @@ public:
                     cachedEditor->showSteamReviewBanner (true);
                 else
                     evaluateSteamReviewBannerEligibility();
+
+                if (startupTestShareCard && ! hiddenInTray_)
+                {
+                    juce::Timer::callAfterDelay (450, [this, alive, safeEditor]()
+                    {
+                        if (! alive->load (std::memory_order_acquire) || shuttingDown_ || safeEditor == nullptr)
+                            return;
+                        safeEditor->openShareCardDialog();
+                    });
+                }
             });
         }
 
@@ -3861,6 +3895,26 @@ private:
                 restoreMainWindowFromTray();
             if (cachedEditor != nullptr)
                 cachedEditor->openObsGuideDialog();
+        };
+        trayCb.onOpenShareCard           = [this]()
+        {
+            recordDailyUserInteraction();
+            const bool neededRestore = hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised());
+            if (neededRestore)
+            {
+                restoreMainWindowFromTray();
+                auto alive = aliveFlag_;
+                juce::Timer::callAfterDelay (150, [this, alive]()
+                {
+                    if (! alive->load (std::memory_order_acquire) || shuttingDown_ || cachedEditor == nullptr)
+                        return;
+                    cachedEditor->openShareCardDialog();
+                });
+            }
+            else if (cachedEditor != nullptr)
+            {
+                cachedEditor->openShareCardDialog();
+            }
         };
         trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };

@@ -1270,6 +1270,9 @@ public:
     // P06: Plain-language OBS Capture Help dialog callback (Standalone preset popup)
     std::function<void()> onOpenObsGuideClicked;
 
+    // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu)
+    std::function<void()> onOpenShareCardClicked;
+
     // Single-Expand Accordion Preset Popup state builder & trigger (exposed for tests & UI)
     y2k::ui::PresetAccordionState buildPresetAccordionState() const;
     void                          openPresetAccordionPopup();
@@ -1791,6 +1794,7 @@ private:
     static constexpr int kPresetActionWorkshopDownload = 1004;
     static constexpr int kPresetActionOnboardingWizard = 1005;
     static constexpr int kPresetActionObsGuide         = 1007;
+    static constexpr int kPresetActionShareCard        = 1008;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };

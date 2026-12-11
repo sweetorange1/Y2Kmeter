@@ -94,6 +94,7 @@ public:
         std::function<void()>                                        onOpenOnboardingWizard;
         std::function<void()>                                        onToggleWindowSizeLocked;
         std::function<void()>                                        onOpenObsGuide;
+        std::function<void()>                                        onOpenShareCard;
         std::function<void()>                                        onToggleAlwaysOnTop;
         std::function<void(PinkXP::BackdropMode)>                    onSelectBackdropMode;
         std::function<void(float)>                                   onOpacityChanged;
@@ -276,6 +277,7 @@ private:
         kMenuToggleWindowSizeLocked  = 16,
         kMenuOpenObsGuide            = 17,
         kMenuPreviewReviewBanner     = 18,
+        kMenuOpenShareCard           = 19,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -318,6 +320,7 @@ private:
         const bool hasSizeLock      = (bool) callbacks_.onToggleWindowSizeLocked;
         const bool sizeLockOn       = callbacks_.isWindowSizeLocked ? callbacks_.isWindowSizeLocked() : false;
         const bool hasObsGuide      = (bool) callbacks_.onOpenObsGuide;
+        const bool hasShareCard     = (bool) callbacks_.onOpenShareCard;
        #if ! defined (NDEBUG) || defined (Y2K_DIAG_BUILD)
         constexpr bool kIsDebugOrDiag = true;
        #else
@@ -336,6 +339,7 @@ private:
         const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
         const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
+        const juce::String shareCardMenuLabel        = y2k::tr ("Desk Share Card");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
@@ -449,6 +453,17 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onOpenObsGuide)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
+        if (hasShareCard)
+        {
+            juce::PopupMenu::Item item (shareCardMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onOpenShareCard)
                         juce::MessageManager::callAsync (std::move (fn));
             });
             menu.addItem (std::move (item));
@@ -656,6 +671,8 @@ private:
             menu.addItem (kMenuToggleWindowSizeLocked, lockSizeMenuLabel, true, sizeLockOn);
         if (hasObsGuide)
             menu.addItem (kMenuOpenObsGuide, obsGuideMenuLabel);
+        if (hasShareCard)
+            menu.addItem (kMenuOpenShareCard, shareCardMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
         menu.addSeparator();
         // Direct top-level 4-Backdrop section + Opacity slider right beneath (1-click access!)
@@ -776,6 +793,11 @@ private:
 
                 case kMenuOpenObsGuide:
                     if (auto fn = self->callbacks_.onOpenObsGuide)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
+                case kMenuOpenShareCard:
+                    if (auto fn = self->callbacks_.onOpenShareCard)
                         juce::MessageManager::callAsync (std::move (fn));
                     break;
 

@@ -56,6 +56,7 @@
 #include "source/steam/Y2KAchievements.h"
 #include "source/steam/Y2KWorkshop.h"
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/ui/ShareCardDialog.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/SteamReviewBanner.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
@@ -3894,6 +3895,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 }
             }
         }
+        if (shareCardDialog_ != nullptr && shareCardDialog_->isVisible())
+        {
+            if (void* h = shareCardDialog_->getWindowHandle())
+                out.push_back (h);
+        }
         return out;
     });
 
@@ -4358,6 +4364,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     workspace->onOpenObsGuideClicked = [this]()
     {
         openObsGuideDialog();
+    };
+    workspace->onOpenShareCardClicked = [this]()
+    {
+        openShareCardDialog();
     };
 
 #if JUCE_WINDOWS
@@ -5026,10 +5036,16 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     hideSteamReviewBanner();
     steamResidentHandoffDialog_.reset();
     obsGuideDialog_.reset();
+    shareCardDialog_.reset();
     {
         workshopCapturePending_.store (false, std::memory_order_release);
         std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
         workshopCaptureCallback_ = nullptr;
+    }
+    {
+        shareCardCapturePending_.store (false, std::memory_order_release);
+        std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
+        shareCardCaptureCallback_ = nullptr;
     }
     workshopWindow_.reset();
     tooltipWindow.reset();
@@ -8087,8 +8103,27 @@ void Y2KmeterAudioProcessorEditor::parentHierarchyChanged()
 bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
     const juce::KeyPress& key, juce::Component* originatingComponent)
 {
-    if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr)
+    if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr
+        || dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
+
+    {
+        const auto mods = key.getModifiers();
+        const int  code = key.getKeyCode();
+       #if JUCE_MAC
+        const bool isShareCombo = mods.isCommandDown() && mods.isShiftDown() && ! mods.isCtrlDown() && ! mods.isAltDown()
+                               && (code == 'S' || code == 's');
+       #else
+        const bool isShareCombo = mods.isCtrlDown() && mods.isShiftDown() && ! mods.isAltDown()
+                               && (code == 'S' || code == 's');
+       #endif
+        if (isShareCombo)
+        {
+            editor_.openShareCardDialog();
+            return true;
+        }
+    }
+
     if (! editor_.isPluginHost)
     {
         const auto mods = key.getModifiers();
@@ -11453,6 +11488,25 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 
 bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   markUiInteractionNow();
+  // P09: Ctrl+Shift+S (macOS Cmd+Shift+S) -> 3 秒桌搭分享卡（TextEditor 编辑期间严格让行，绝不干扰 DAW 空格键）
+  if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+  {
+      const auto mods = key.getModifiers();
+      const int  code = key.getKeyCode();
+     #if JUCE_MAC
+      const bool isShareCombo = mods.isCommandDown() && mods.isShiftDown() && ! mods.isCtrlDown() && ! mods.isAltDown()
+                             && (code == 'S' || code == 's');
+     #else
+      const bool isShareCombo = mods.isCtrlDown() && mods.isShiftDown() && ! mods.isAltDown()
+                             && (code == 'S' || code == 's');
+     #endif
+      if (isShareCombo)
+      {
+          openShareCardDialog();
+          return true;
+      }
+  }
+
   // Standalone 聚焦快捷切换：Ctrl+P 透明穿底
   if (! isPluginHost)
   {
@@ -14022,6 +14076,75 @@ void Y2KmeterAudioProcessorEditor::renderOpenGLPostComponentBuffer()
       });
     }
   }
+
+  // P09: One-shot Desk Share Card live workspace GL readback (zero overhead when idle;
+  //      preserves un-premultiplied alpha in Transparent mode so ShareCardRenderer composites
+  //      cleanly onto a theme-matched showcase canvas with zero black-alpha glitches).
+  if (shareCardCapturePending_.exchange (false, std::memory_order_acq_rel))
+  {
+    using namespace juce::gl;
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, openGLContext.getFrameBufferID());
+    GLint vp[4] { 0, 0, 0, 0 };
+    glGetIntegerv (GL_VIEWPORT, vp);
+    const int fbW = vp[2];
+    const int fbH = vp[3];
+    const bool preserveAlpha = PinkXP::isTransparentBackdrop();
+    juce::Image captured;
+    if (fbW >= 64 && fbH >= 64 && fbW <= 8192 && fbH <= 4320)
+    {
+      std::vector<uint8_t> rgba ((size_t) fbW * (size_t) fbH * 4u);
+      glPixelStorei (GL_PACK_ALIGNMENT, 1);
+      glReadPixels (vp[0], vp[1], fbW, fbH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+      captured = juce::Image (juce::Image::ARGB, fbW, fbH, true, juce::SoftwareImageType());
+      {
+        juce::Image::BitmapData bd (captured, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < fbH; ++y)
+        {
+          const uint8_t* srcRow = rgba.data() + (size_t) (fbH - 1 - y) * (size_t) fbW * 4u;
+          for (int x = 0; x < fbW; ++x)
+          {
+            const uint8_t r = srcRow[x * 4 + 0];
+            const uint8_t g = srcRow[x * 4 + 1];
+            const uint8_t b = srcRow[x * 4 + 2];
+            const uint8_t a = srcRow[x * 4 + 3];
+            if (! preserveAlpha)
+            {
+              bd.setPixelColour (x, y, juce::Colour::fromRGB (r, g, b));
+            }
+            else if (a == 0u)
+            {
+              bd.setPixelColour (x, y, juce::Colour (0x00000000u));
+            }
+            else if (a == 255u)
+            {
+              bd.setPixelColour (x, y, juce::Colour::fromRGB (r, g, b));
+            }
+            else
+            {
+              const uint8_t ur = (uint8_t) juce::jmin (255u, ((uint32_t) r * 255u + a / 2u) / a);
+              const uint8_t ug = (uint8_t) juce::jmin (255u, ((uint32_t) g * 255u + a / 2u) / a);
+              const uint8_t ub = (uint8_t) juce::jmin (255u, ((uint32_t) b * 255u + a / 2u) / a);
+              bd.setPixelColour (x, y, juce::Colour::fromRGBA (ur, ug, ub, a));
+            }
+          }
+        }
+      }
+    }
+
+    std::function<void (juce::Image)> cb;
+    {
+      std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
+      cb = std::move (shareCardCaptureCallback_);
+    }
+    if (cb)
+    {
+      juce::MessageManager::callAsync ([cb = std::move (cb), captured]() mutable
+      {
+        cb (captured);
+      });
+    }
+  }
 }
 
 void Y2KmeterAudioProcessorEditor::renderOpenGL() {
@@ -16525,6 +16648,99 @@ void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
 void Y2KmeterAudioProcessorEditor::closeObsGuideDialog()
 {
     obsGuideDialog_.reset();
+}
+
+bool Y2KmeterAudioProcessorEditor::isShareCardDialogOpen() const noexcept
+{
+    return shareCardDialog_ != nullptr;
+}
+
+void Y2KmeterAudioProcessorEditor::requestShareCardWorkspaceCapture (std::function<void (juce::Image)> onCaptured)
+{
+    if (! onCaptured)
+        return;
+
+    if (openGLContext.isAttached() && getWidth() >= 64 && getHeight() >= 64)
+    {
+        {
+            std::lock_guard<std::mutex> lk (shareCardCaptureMutex_);
+            shareCardCaptureCallback_ = std::move (onCaptured);
+        }
+        shareCardCapturePending_.store (true, std::memory_order_release);
+        openGLContext.triggerRepaint();
+        repaint();
+        return;
+    }
+
+    // Pure-CPU SoftwareImageType fallback (headless tests / non-GL environments; zero Direct2D)
+    const int sw = juce::jmax (1, getWidth());
+    const int sh = juce::jmax (1, getHeight());
+    juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics sg (snap);
+        paintEntireComponent (sg, true);
+    }
+    onCaptured (snap);
+}
+
+void Y2KmeterAudioProcessorEditor::openShareCardDialog()
+{
+    if (editorBeingDestructed)
+        return;
+
+    const auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+
+    requestShareCardWorkspaceCapture ([safeEd, meta] (juce::Image captured) mutable
+    {
+        auto* ed = safeEd.getComponent();
+        if (ed == nullptr || ed->editorBeingDestructed)
+            return;
+
+        if (! captured.isValid())
+        {
+            const int sw = juce::jmax (64, ed->getWidth());
+            const int sh = juce::jmax (64, ed->getHeight());
+            captured = juce::Image (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType {});
+            juce::Graphics sg (captured);
+            ed->paintEntireComponent (sg, true);
+        }
+
+        if (ed->shareCardDialog_ != nullptr)
+        {
+            ed->shareCardDialog_->updateCapturedWorkspace (std::move (captured), meta);
+            ed->shareCardDialog_->setVisible (true);
+            ed->shareCardDialog_->toFront (true);
+            ed->enforceAlwaysFloatingAboveMain();
+            return;
+        }
+
+        y2k::sharecard::ShareCardCallbacks cbs;
+        cbs.onCloseRequested = [safeEd]()
+        {
+            juce::MessageManager::callAsync ([safeEd]()
+            {
+                if (auto* self = safeEd.getComponent())
+                    self->closeShareCardDialog();
+            });
+        };
+        cbs.onStatusFeedback = [safeEd] (const juce::String& msg)
+        {
+            if (auto* self = safeEd.getComponent())
+                if (self->workspace != nullptr && msg.isNotEmpty())
+                    self->workspace->showStatusToast (msg);
+        };
+
+        const auto anchor = ed->isShowing() ? ed->getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
+        ed->shareCardDialog_ = std::make_unique<y2k::sharecard::ShareCardDialog> (
+            anchor, std::move (captured), meta, std::move (cbs));
+        ed->enforceAlwaysFloatingAboveMain();
+    });
+}
+
+void Y2KmeterAudioProcessorEditor::closeShareCardDialog()
+{
+    shareCardDialog_.reset();
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

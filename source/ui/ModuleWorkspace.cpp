@@ -2763,9 +2763,27 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         maxItemW = juce::jmax (maxItemW, iw);
     }
 
-    // 悬停提示总开关（新手引导的白名单菜单里不出现，避免干扰引导步骤）
+    // 悬停提示总开关 + 3 秒桌搭分享卡入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
+    static constexpr int kShareCardMenuItemId = 9998;
     if (enabledOnlyTypes.isEmpty())
     {
+        if (onOpenShareCardClicked)
+        {
+           #if JUCE_MAC
+            const juce::String shareText = y2k::tr ("Desk Share Card (Cmd+Shift+S)");
+           #else
+            const juce::String shareText = y2k::tr ("Desk Share Card (Ctrl+Shift+S)");
+           #endif
+            m.addSeparator();
+            juce::PopupMenu::Item shareItem (shareText);
+            shareItem.itemID = kShareCardMenuItemId;
+            m.addItem (std::move (shareItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (shareText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+
         const juce::String tipsText ("Show Hover Tips");
         m.addSeparator();
         juce::PopupMenu::Item tipsItem (tipsText);
@@ -2856,6 +2874,13 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         if (result <= 0)
         {
             if (onMenuClosed) onMenuClosed();
+            return;
+        }
+
+        if (result == kShareCardMenuItemId)
+        {
+            if (self->onOpenShareCardClicked)
+                self->onOpenShareCardClicked();
             return;
         }
 
@@ -5329,6 +5354,10 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
                     if (safe->onOpenObsGuideClicked)
                         safe->onOpenObsGuideClicked();
                     break;
+                case kPresetActionShareCard:
+                    if (safe->onOpenShareCardClicked)
+                        safe->onOpenShareCardClicked();
+                    break;
                 default:
                     break;
             }
@@ -5356,6 +5385,14 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     const bool hasWorkshop = workshopUiVisible;
     const bool hasWizard   = layoutPresetUiVisible;
 
+    if (onOpenShareCardClicked)
+    {
+       #if JUCE_MAC
+        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Cmd+Shift+S)"), false, true });
+       #else
+        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Ctrl+Shift+S)"), false, true });
+       #endif
+    }
     if (hasWizard)
     {
         st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true });

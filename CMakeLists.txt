@@ -796,6 +796,13 @@ set(Y2KM_PLUGIN_SOURCES
   source/preset/VerticalFramePresets.cpp
   source/ui/ObsGuideDialog.h
   source/ui/ObsGuideDialog.cpp
+  # P09: 3 秒极速桌搭分享卡（纯 CPU 合成器 + 跨平台原生位图剪贴板 + 预览导出弹窗，零 Steam 依赖）
+  source/ui/ClipboardImage.h
+  source/ui/ClipboardImage.cpp
+  source/ui/ShareCardRenderer.h
+  source/ui/ShareCardRenderer.cpp
+  source/ui/ShareCardDialog.h
+  source/ui/ShareCardDialog.cpp
 
   # === 分析模块 ===
   source/ui/modules/LoudnessModule.h
@@ -955,6 +962,7 @@ if (APPLE)
     source/standalone/MacDesktopAudioCapture.mm
     source/standalone/MacAppLifecycle_mac.mm
     source/system/SystemMediaInfo_mac.mm
+    source/ui/ClipboardImage_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
     source/ui/modules/MilkdropModule_mac.h
@@ -1957,6 +1965,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_obs_overlay_p06_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_obs_overlay_p06_test COMMAND Y2Kmeter_obs_overlay_p06_test)
+
+# P09 3 秒极速「桌搭分享卡」纯 CPU 合成器 + 原生剪贴板编码 + 弹窗布局与截图验收套件
+add_executable(Y2Kmeter_share_card_p09_test tests/share_card_p09_test.cpp)
+target_compile_features(Y2Kmeter_share_card_p09_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_share_card_p09_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_share_card_p09_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_share_card_p09_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_share_card_p09_test COMMAND Y2Kmeter_share_card_p09_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
