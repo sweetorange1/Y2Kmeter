@@ -63,12 +63,42 @@ bool isExternalFullscreenOccluder (int rectLeft, int rectTop, int rectRight, int
         && (rectBottom >= monBottom - kTolPx);
 }
 
+OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuery& q) noexcept
+{
+    OsOcclusionProbeResult out;
+    out.screenLockedOrAsleep = q.screenLockedOrAsleep;
+
+    if (q.qunsD3dFullscreen && ! q.fgIsOwnProcess)
+    {
+        out.fullscreenOccluded = true;
+        return out;
+    }
+
+    // 无边框全屏：仅当外部前台窗口与 Y2K Meter 处于同一显示器且完全覆盖本显示器时才冻结；
+    // 副屏桌搭（游戏/全屏视频在主屏、Y2K Meter 在副屏）绝不误冻结！
+    if (q.fgSameMonitorAsApp
+        && isExternalFullscreenOccluder (
+            q.fgLeft, q.fgTop, q.fgRight, q.fgBottom,
+            q.ownMonLeft, q.ownMonTop, q.ownMonRight, q.ownMonBottom,
+            q.fgIsOwnProcess,
+            q.fgIsMinimised,
+            q.fgIsVisible,
+            q.fgIsTransparent,
+            q.fgWindowClassUtf8))
+    {
+        out.fullscreenOccluded = true;
+    }
+
+    return out;
+}
+
 OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcept
 {
     OsOcclusionProbeResult out;
-    juce::ignoreUnused (ownMainWindowHandle);
 
    #if JUCE_WINDOWS
+    MonitorOcclusionQuery q;
+
     // 1) 系统锁屏 / 安全桌面探测：锁屏或 UAC 桌面时 OpenInputDesktop 返回 nullptr
     if (HDESK hInput = ::OpenInputDesktop (0, FALSE, DESKTOP_READOBJECTS))
     {
@@ -77,9 +107,8 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
     else
     {
         const DWORD err = ::GetLastError();
-        // ACCESS_DENIED / INVALID_FUNCTION 等发生在锁屏或 Winlogon 安全桌面
         if (err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_FUNCTION || err == ERROR_GEN_FAILURE)
-            out.screenLockedOrAsleep = true;
+            q.screenLockedOrAsleep = true;
     }
 
     // 2) Windows 官方全屏/离开状态查询（极低开销，无进程枚举）
@@ -88,50 +117,68 @@ OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle) noexcep
     DWORD fgPid = 0;
     if (fg != nullptr)
         ::GetWindowThreadProcessId (fg, &fgPid);
-    const bool fgIsOwnProcess = (fg != nullptr && fgPid == ownPid);
+    q.fgIsOwnProcess = (fg != nullptr && fgPid == ownPid);
 
     QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
     if (SUCCEEDED (::SHQueryUserNotificationState (&quns)))
     {
         if (quns == QUNS_NOT_PRESENT)
-            out.screenLockedOrAsleep = true;
-        else if (quns == QUNS_RUNNING_D3D_FULL_SCREEN && ! fgIsOwnProcess)
-            out.fullscreenOccluded = true;
+            q.screenLockedOrAsleep = true;
+        else if (quns == QUNS_RUNNING_D3D_FULL_SCREEN && ! q.fgIsOwnProcess)
+            q.qunsD3dFullscreen = true;
     }
 
-    // 3) 无边框全屏游戏/视频遮挡检测（排除自身进程、桌面外壳与点击穿透覆层）
-    if (! out.fullscreenOccluded && fg != nullptr
+    // 3) 仅针对 Y2K Meter 实际所在显示器（ownMainWindowHandle -> HMONITOR）检测无边框全屏遮挡
+    char clsUtf8[256] {};
+    if (! q.qunsD3dFullscreen && fg != nullptr
         && fg != ::GetDesktopWindow() && fg != ::GetShellWindow())
     {
+        HWND ownHwnd = reinterpret_cast<HWND> (ownMainWindowHandle);
+        HMONITOR ownMon = (ownHwnd != nullptr && ::IsWindow (ownHwnd))
+                              ? ::MonitorFromWindow (ownHwnd, MONITOR_DEFAULTTONEAREST)
+                              : nullptr;
+        HMONITOR fgMon  = ::MonitorFromWindow (fg, MONITOR_DEFAULTTONEAREST);
+        HMONITOR targetMon = (ownMon != nullptr) ? ownMon : fgMon;
+
         RECT wr {};
-        HMONITOR mon = ::MonitorFromWindow (fg, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi {};
-        mi.cbSize = sizeof (mi);
-        if (mon != nullptr && ::GetWindowRect (fg, &wr) && ::GetMonitorInfoW (mon, &mi))
+        MONITORINFO targetMi {};
+        targetMi.cbSize = sizeof (targetMi);
+        if (targetMon != nullptr && ::GetWindowRect (fg, &wr) && ::GetMonitorInfoW (targetMon, &targetMi))
         {
             wchar_t clsW[128] {};
             ::GetClassNameW (fg, clsW, 127);
-            char clsUtf8[256] {};
             ::WideCharToMultiByte (CP_UTF8, 0, clsW, -1, clsUtf8, sizeof (clsUtf8) - 1, nullptr, nullptr);
 
             const LONG_PTR ex = ::GetWindowLongPtrW (fg, GWL_EXSTYLE);
-            const bool isTransparentOverlay = ((ex & WS_EX_TRANSPARENT) != 0);
-
-            if (isExternalFullscreenOccluder (
-                    wr.left, wr.top, wr.right, wr.bottom,
-                    mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom,
-                    fgIsOwnProcess,
-                    ::IsIconic (fg) != FALSE,
-                    ::IsWindowVisible (fg) != FALSE,
-                    isTransparentOverlay,
-                    clsUtf8))
-            {
-                out.fullscreenOccluded = true;
-            }
+            q.fgSameMonitorAsApp = (ownMon == nullptr) || (fgMon == ownMon);
+            q.fgLeft             = wr.left;
+            q.fgTop              = wr.top;
+            q.fgRight            = wr.right;
+            q.fgBottom           = wr.bottom;
+            q.ownMonLeft         = targetMi.rcMonitor.left;
+            q.ownMonTop          = targetMi.rcMonitor.top;
+            q.ownMonRight        = targetMi.rcMonitor.right;
+            q.ownMonBottom       = targetMi.rcMonitor.bottom;
+            q.fgIsMinimised      = (::IsIconic (fg) != FALSE);
+            q.fgIsVisible        = (::IsWindowVisible (fg) != FALSE);
+            q.fgIsTransparent    = ((ex & WS_EX_TRANSPARENT) != 0);
+            q.fgWindowClassUtf8  = clsUtf8;
+        }
+        else
+        {
+            q.fgSameMonitorAsApp = false;
         }
     }
+    else
+    {
+        q.fgSameMonitorAsApp = false;
+    }
+
+    out = evaluateMonitorOcclusionQuery (q);
    #elif JUCE_MAC
-    out.screenLockedOrAsleep = y2k::maclifecycle::isMacScreenLockedOrCaptured();
+    out.screenLockedOrAsleep = y2k::maclifecycle::isMacScreenLockedOrCaptured (ownMainWindowHandle);
+   #else
+    juce::ignoreUnused (ownMainWindowHandle);
    #endif
 
     return out;

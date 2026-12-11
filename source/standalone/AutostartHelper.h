@@ -51,11 +51,14 @@ enum class SteamAutostartMode : int
     steamClient = 1  // 随 Steam 启动（--autostart-steam：等待/拉起 steam://rungameid/4972120 累计时长与成就）
 };
 
-inline constexpr const char* kAutostartFlag         = "--autostart";
-inline constexpr const char* kAutostartSteamFlag    = "--autostart-steam";
-inline constexpr const char* kSteamRunGameIdUri     = "steam://rungameid/4972120";
+inline constexpr const char* kAutostartFlag          = "--autostart";
+inline constexpr const char* kAutostartSteamFlag     = "--autostart-steam";
+inline constexpr const char* kWaitLockReleaseFlag    = "--wait-lock-release";
+inline constexpr const char* kSteamRunGameIdUri      = "steam://rungameid/4972120";
 inline constexpr const char* kKeyAutostartLaunchMode = "ui.autostartLaunchMode";
 inline constexpr const char* kKeySteamAutostartMode  = "ui.steamAutostartMode";
+inline constexpr int         kSteamColdBootWaitTimeoutMs    = 60000;
+inline constexpr int         kSteamLockReleaseWaitTimeoutMs = 15000;
 
 inline juce::String autostartLaunchModeToString (AutostartLaunchMode mode)
 {
@@ -118,6 +121,58 @@ inline bool hasAutostartCommandLineFlag (const juce::String& commandLine)
 inline bool hasAutostartSteamCommandLineFlag (const juce::String& commandLine)
 {
     return hasCommandLineFlagExact (commandLine, kAutostartSteamFlag);
+}
+
+inline bool hasWaitLockReleaseCommandLineFlag (const juce::String& commandLine)
+{
+    return hasCommandLineFlagExact (commandLine, kWaitLockReleaseFlag);
+}
+
+inline juce::String buildSteamHandoffHelperArguments (bool waitLockRelease)
+{
+    return waitLockRelease
+               ? (juce::String (kAutostartSteamFlag) + " " + kWaitLockReleaseFlag)
+               : juce::String (kAutostartSteamFlag);
+}
+
+inline bool isWindowsSteamActiveProcessReady (std::uint32_t pid,
+                                              bool pidAlive,
+                                              std::uint32_t activeUser) noexcept
+{
+    return pid != 0u && pidAlive && activeUser != 0u;
+}
+
+struct SteamHandoffStepResult
+{
+    bool readyToLaunch = false;
+    bool shouldAbort   = false;
+};
+
+// 纯状态机步进（无阻塞）：
+//   1) 若需等待旧实例释放单实例锁（[Relaunch via Steam]），锁未释放前严禁触发 steam://，
+//      避免新实例撞锁静默退出（15s 兜底放弃避免孤儿助手常驻）；
+//   2) 锁释放后（或冷启动 --autostart-steam），等待 Steam 客户端登录就绪（ActiveUser!=0），
+//      冷启动宽容窗口 60s（兼容 Steam 更新与登录），超时后降级发起 URI 交棒。
+inline SteamHandoffStepResult evaluateSteamHandoffStep (
+    bool waitLockRelease,
+    bool singleInstanceLockFree,
+    bool steamClientReady,
+    int  elapsedMs,
+    int  maxWaitLockMs  = kSteamLockReleaseWaitTimeoutMs,
+    int  maxWaitSteamMs = kSteamColdBootWaitTimeoutMs) noexcept
+{
+    SteamHandoffStepResult out;
+    if (waitLockRelease && ! singleInstanceLockFree)
+    {
+        if (elapsedMs >= maxWaitLockMs)
+            out.shouldAbort = true;
+        return out;
+    }
+
+    if (steamClientReady || elapsedMs >= maxWaitSteamMs)
+        out.readyToLaunch = true;
+
+    return out;
 }
 
 inline bool isAutostartPlatformSupported() noexcept
@@ -292,7 +347,9 @@ inline bool setLaunchAtLoginEnabled (bool enable, SteamAutostartMode mode = Stea
    #endif
 }
 
-// 轻量探测 Steam 客户端是否已就绪（零快照、零阻塞）
+// 轻量探测 Steam 客户端是否已完全登录就绪（零快照、零阻塞）：
+//   Windows 同时要求 ActiveProcess\pid 存活且 ActiveProcess\ActiveUser != 0，
+//   避免在 Steam 自更新或登录弹窗阶段提前交棒导致重启超时/失败。
 inline bool isSteamClientRunningNow() noexcept
 {
    #if JUCE_WINDOWS
@@ -303,12 +360,21 @@ inline bool isSteamClientRunningNow() noexcept
 
     DWORD pid = 0;
     DWORD pidSize = sizeof (pid);
-    DWORD type = 0;
-    const bool ok = (::RegQueryValueExW (hKey, L"pid", nullptr, &type, reinterpret_cast<BYTE*> (&pid), &pidSize) == ERROR_SUCCESS)
-                 && (type == REG_DWORD)
-                 && (pid != 0);
+    DWORD pidType = 0;
+    const bool hasPid = (::RegQueryValueExW (hKey, L"pid", nullptr, &pidType,
+                                             reinterpret_cast<BYTE*> (&pid), &pidSize) == ERROR_SUCCESS)
+                     && (pidType == REG_DWORD)
+                     && (pid != 0);
+
+    DWORD activeUser = 0;
+    DWORD userSize = sizeof (activeUser);
+    DWORD userType = 0;
+    const bool hasUser = (::RegQueryValueExW (hKey, L"ActiveUser", nullptr, &userType,
+                                              reinterpret_cast<BYTE*> (&activeUser), &userSize) == ERROR_SUCCESS)
+                      && (userType == REG_DWORD);
     ::RegCloseKey (hKey);
-    if (! ok)
+
+    if (! hasPid || ! hasUser || activeUser == 0)
         return false;
 
     HANDLE proc = ::OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -317,11 +383,65 @@ inline bool isSteamClientRunningNow() noexcept
     DWORD exitCode = 0;
     const bool alive = (::GetExitCodeProcess (proc, &exitCode) != FALSE) && (exitCode == STILL_ACTIVE);
     ::CloseHandle (proc);
-    return alive;
+    return isWindowsSteamActiveProcessReady ((std::uint32_t) pid, alive, (std::uint32_t) activeUser);
    #elif JUCE_MAC
     return y2k::maclifecycle::isSteamClientRunning();
    #else
     return false;
+   #endif
+}
+
+// 启动独立无锁交棒助手进程（不占用 juceAppLock_Y2Kmeter，待旧实例完全退出释放锁后再拉起 steam://rungameid/4972120）
+inline bool spawnDetachedSteamHandoffHelper (
+    const juce::String& exePath,
+    bool waitLockRelease = true,
+    std::function<bool (const juce::String&, const juce::String&)> spawner = {})
+{
+    const auto trimmed = exePath.trim();
+    if (trimmed.isEmpty())
+        return false;
+
+    const auto args = buildSteamHandoffHelperArguments (waitLockRelease);
+    if (spawner)
+        return spawner (trimmed, args);
+
+    if (detail::isAutostartDryRunMode())
+        return true;
+
+   #if JUCE_WINDOWS
+    const juce::String fullCmd = "\"" + trimmed + "\" " + args;
+    std::wstring cmdBuf (fullCmd.toWideCharPointer());
+    std::wstring exeBuf (trimmed.toWideCharPointer());
+
+    STARTUPINFOW si {};
+    si.cb = sizeof (si);
+    PROCESS_INFORMATION pi {};
+    const BOOL ok = ::CreateProcessW (
+        exeBuf.c_str(),
+        cmdBuf.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        DETACHED_PROCESS | CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+    if (ok != FALSE)
+    {
+        if (pi.hThread  != nullptr) ::CloseHandle (pi.hThread);
+        if (pi.hProcess != nullptr) ::CloseHandle (pi.hProcess);
+        return true;
+    }
+    return false;
+   #else
+    juce::StringArray argv;
+    argv.add (trimmed);
+    argv.add (kAutostartSteamFlag);
+    if (waitLockRelease)
+        argv.add (kWaitLockReleaseFlag);
+    juce::ChildProcess proc;
+    return proc.start (argv);
    #endif
 }
 

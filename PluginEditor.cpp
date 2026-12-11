@@ -2173,6 +2173,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::detachGlContext (bool t
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::requestGlFrame()
 {
+    if (powerFrozen_.load (std::memory_order_acquire))
+        return;
+
     if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
     {
         // 首帧尚未落屏（Windows DWMWA_CLOAK 遮罩等待首帧揭幕）时直接唤醒渲染，避免延迟揭幕
@@ -2180,6 +2183,17 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::requestGlFrame()
             glContext_.triggerRepaint();
         else
             glContext_.triggerRepaintPacedToDisplay();
+    }
+}
+
+void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setPowerFrozen (bool frozen) noexcept
+{
+    const bool wasFrozen = powerFrozen_.exchange (frozen, std::memory_order_acq_rel);
+    if (wasFrozen && ! frozen && ! glClosing_.load (std::memory_order_acquire))
+    {
+        if (glContext_.isAttached())
+            glContext_.triggerRepaint();
+        repaint();
     }
 }
 
@@ -2194,6 +2208,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setExternalFramePacing 
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::flushPacedRepaint()
 {
+    if (powerFrozen_.load (std::memory_order_acquire))
+        return;
+
     if (! glClosing_.load (std::memory_order_acquire) && glContext_.isAttached())
         glContext_.flushPacedRepaint();
 }
@@ -3856,6 +3873,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     alwaysAboveMainGuard_ = std::make_unique<y2k::winutil::AlwaysAboveMainZOrderGuard>();
     desktopBottomPinGuard_ = std::make_unique<y2k::winutil::DesktopBottomPinGuard>();
     markUiInteractionNow();
+    addMouseListener (&uiInteractionListener_, /*wantsEventsForAllNestedChildComponents=*/true);
     alwaysAboveMainGuard_->setAlwaysAboveProvider ([this]() -> std::vector<void*>
     {
         std::vector<void*> out;
@@ -5029,7 +5047,8 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     // 停止可能正在进行的拖出无缝续拖定时器，避免析构中途访问浮窗
     stopFloatingDragContinuation (false);
 
-    // 尽早解绑主窗口 Z 序子类化守卫，避免析构清理浮窗期间回调到悬垂状态
+    // 尽早解绑全子树鼠标监听与主窗口 Z 序子类化守卫，避免析构清理期间回调到悬垂状态
+    removeMouseListener (&uiInteractionListener_);
     if (desktopBottomPinGuard_ != nullptr)
         desktopBottomPinGuard_->detach();
     if (alwaysAboveMainGuard_ != nullptr)
@@ -8741,6 +8760,14 @@ void Y2KmeterAudioProcessorEditor::reassertPinToDesktopAfterPeerChange()
     }
 }
 
+void Y2KmeterAudioProcessorEditor::ensurePinToDesktopSurvivesShowDesktop() noexcept
+{
+    if (editorBeingDestructed || isPluginHost || mainWindowHiddenInTray_ || ! pinToDesktopActive_)
+        return;
+    if (desktopBottomPinGuard_ != nullptr)
+        desktopBottomPinGuard_->ensureAboveDesktopShellIfOccluded();
+}
+
 void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps)
 {
     powerEcoFps_ = juce::jlimit (5, 60, ecoFps);
@@ -8771,11 +8798,12 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         auto& hub = processor.getAnalyserHub();
         if (mode == y2k::standalone::PowerThrottleMode::frozen)
         {
-            if (! hasFloatingWindows())
-            {
-                hub.stopFrameDispatcher();
-                processor.setAnalysisActive (false);
-            }
+            // 全面冻结：停 FrameDispatcher、暂停主分析 FFT、同步挂起主窗与全部脱离态浮窗（Winamp/MilkDrop 等）GL 出帧
+            hub.stopFrameDispatcher();
+            processor.setAnalysisActive (false);
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr)
+                    wnd->setPowerFrozen (true);
             if (framePacingFallback != nullptr && framePacingFallback->isTimerRunning())
                 framePacingFallback->stopTimer();
             activeFallbackTimerMs_ = 0;
@@ -8783,6 +8811,9 @@ void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerT
         }
         else
         {
+            for (auto& wnd : floatingWindows_)
+                if (wnd != nullptr)
+                    wnd->setPowerFrozen (false);
             processor.setAnalysisActive (true);
             const int effCap   = effectiveRequestedFpsLimit();
             const int targetHz = (effCap <= 0) ? 120 : effCap;
@@ -9371,6 +9402,9 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
     trayFullStandbyActive_  = false;
     powerThrottleMode_      = y2k::standalone::PowerThrottleMode::normal;
     markUiInteractionNow();
+    for (auto& wnd : floatingWindows_)
+        if (wnd != nullptr)
+            wnd->setPowerFrozen (false);
     if (workspace != nullptr)
         workspace->setPowerStatusOverride ({});
     processor.setAnalysisActive (true);
@@ -12157,7 +12191,7 @@ void Y2KmeterAudioProcessorEditor::applyAdaptiveFrameRate (float /*measuredFps*/
 {
     auto& hub = processor.getAnalyserHub();
 
-    if (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen && ! hasFloatingWindows())
+    if (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen)
     {
         hub.stopFrameDispatcher();
         if (framePacingFallback != nullptr && framePacingFallback->isTimerRunning())
@@ -14589,7 +14623,10 @@ void Y2KmeterAudioProcessorEditor::ResumeMilkdropEditorRendererAfterFloating() {
 // ----------------------------------------------------------
 void Y2KmeterAudioProcessorEditor::RequestGlFrame()
 {
-  if (editorBeingDestructed || mainWindowHiddenInTray_ || !openGLContext.isAttached())
+  if (editorBeingDestructed
+      || mainWindowHiddenInTray_
+      || powerThrottleMode_ == y2k::standalone::PowerThrottleMode::frozen
+      || !openGLContext.isAttached())
     return;
 
   // 全平台（macOS 补丁 0005/0008 + 非 macOS 补丁 0010）：与组件重绘合并到下一次

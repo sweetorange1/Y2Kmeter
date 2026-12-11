@@ -340,12 +340,14 @@ public:
     bool isPinToDesktopActive() const noexcept { return pinToDesktopActive_; }
     void setPinToDesktopActive (bool shouldPinToDesktop);
     void reassertPinToDesktopAfterPeerChange();
+    void ensurePinToDesktopSurvivesShowDesktop() noexcept;
 
     // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
     y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
     double getLastUiInteractionTimeSec() const noexcept;
     void markUiInteractionNow() noexcept;
+    juce::MouseListener& getUiInteractionListenerForTest() noexcept { return uiInteractionListener_; }
 
     // P02 Steam 无感独立常驻模式下点击创意工坊时的友好交棒弹窗
     void showSteamResidentHandoffDialog();
@@ -693,6 +695,26 @@ private:
     int powerEcoFps_ = 15;
     std::atomic<double> lastUiInteractionSec_ { 0.0 };
 
+    // P02 Round 2：全子树鼠标监听，任意子模块（ModuleWorkspace / 控件）悬停/点击/拖拽/滚轮
+    // 均立即刷新 lastUiInteractionSec_，确保静音节能不会在用户鼠标下方突然掉帧。
+    class UiInteractionMouseListener final : public juce::MouseListener
+    {
+    public:
+        explicit UiInteractionMouseListener (Y2KmeterAudioProcessorEditor& owner) : owner_ (owner) {}
+        void mouseMove      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseEnter     (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseDown      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseDrag      (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseUp        (const juce::MouseEvent&) override { owner_.markUiInteractionNow(); }
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override
+        {
+            owner_.markUiInteractionNow();
+        }
+    private:
+        Y2KmeterAudioProcessorEditor& owner_;
+    };
+    UiInteractionMouseListener uiInteractionListener_ { *this };
+
     void handleDesktopWallClicked();
 
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，供 paint 判断隐藏按钮）
@@ -1012,6 +1034,8 @@ private:
         void requestGlFrame();
         void setExternalFramePacing (bool shouldPace);
         void flushPacedRepaint();
+        void setPowerFrozen (bool frozen) noexcept;
+        bool isPowerFrozen() const noexcept { return powerFrozen_.load (std::memory_order_acquire); }
         void syncBackdropTransparency (bool syncGl = true);
         void syncTransparentOpacity();
         void setOpenGlEnabledForBackdrop (bool enabled);
@@ -1132,6 +1156,7 @@ private:
         bool                              syncingBackdropPeer_   = false;
         std::atomic<bool>                 glClosing_ { false };
         std::atomic<bool>                 glPreserveActiveOnClose_ { false };
+        std::atomic<bool>                 powerFrozen_ { false };
         std::atomic<bool>                 firstGlFrameRendered_ { false };
         std::atomic<juce::int64>          glFrameCounter_ { 0 };
         juce::OpenGLContext               glContext_;

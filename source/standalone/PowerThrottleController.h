@@ -70,8 +70,25 @@ bool isExternalFullscreenOccluder (int rectLeft, int rectTop, int rectRight, int
                                    bool isTransparentOverlay,
                                    const char* windowClassUtf8) noexcept;
 
-// 轻量 OS 探测（Windows: OpenInputDesktop + SHQueryUserNotificationState + 前台全屏矩形；
-//               macOS: CGDisplayIsCaptured + 息屏/会话离席通知）。仅消息线程 1Hz 调用。
+// 多显示器感知的边界判定（用于验证副屏桌搭不因主屏无边框全屏而被误冻结）
+struct MonitorOcclusionQuery
+{
+    bool        fgSameMonitorAsApp   = true;
+    int         fgLeft = 0, fgTop = 0, fgRight = 0, fgBottom = 0;
+    int         ownMonLeft = 0, ownMonTop = 0, ownMonRight = 0, ownMonBottom = 0;
+    bool        fgIsOwnProcess       = false;
+    bool        fgIsMinimised        = false;
+    bool        fgIsVisible          = true;
+    bool        fgIsTransparent      = false;
+    const char* fgWindowClassUtf8    = "";
+    bool        qunsD3dFullscreen    = false;
+    bool        screenLockedOrAsleep = false;
+};
+
+OsOcclusionProbeResult evaluateMonitorOcclusionQuery (const MonitorOcclusionQuery& q) noexcept;
+
+// 轻量 OS 探测（Windows: OpenInputDesktop + SHQueryUserNotificationState + 仅检测本窗所在显示器的前台全屏遮挡；
+//               macOS: 所在显示器 CGDisplayIsCaptured + 息屏/会话离席通知）。仅消息线程调用。
 OsOcclusionProbeResult probeOsPowerOcclusion (void* ownMainWindowHandle = nullptr) noexcept;
 
 class PowerThrottleController final

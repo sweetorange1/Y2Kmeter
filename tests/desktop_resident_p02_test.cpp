@@ -85,27 +85,49 @@ void pushSyntheticMusicalAudio (Y2KmeterAudioProcessor& proc)
     constexpr int kBlock = 512;
     proc.prepareToPlay (kSr, kBlock);
 
+    // 推送 72 块 (~768ms >= 600ms，远超 ITU-R BS.1770-4 400ms Momentary 窗长)，
+    // 并穿插分发 36 帧让频谱/波形历史/VU 表/响度/声场/语谱图全部呈现鲜活实时数据！
     juce::AudioBuffer<float> buf (2, kBlock);
     juce::MidiBuffer midi;
-    double phase1 = 0.0, phase2 = 0.0, phase3 = 0.0;
-    for (int blk = 0; blk < 28; ++blk)
+    double phase1 = 0.0, phase2 = 0.0, phase3 = 0.0, phase4 = 0.0;
+    double simSec = 0.0;
+    for (int blk = 0; blk < 72; ++blk)
     {
         auto* l = buf.getWritePointer (0);
         auto* r = buf.getWritePointer (1);
+        const float env = 0.65f + 0.35f * std::sin ((float) blk * 0.25f);
         for (int i = 0; i < kBlock; ++i)
         {
-            const float s1 = 0.28f * std::sin ((float) phase1);
-            const float s2 = 0.16f * std::sin ((float) phase2);
-            const float s3 = 0.10f * std::sin ((float) phase3);
-            l[i] = s1 + s2 + s3;
-            r[i] = s1 * 0.92f - s2 * 0.65f + s3 * 1.1f;
-            phase1 += 2.0 * juce::MathConstants<double>::pi * 220.0 / kSr;
-            phase2 += 2.0 * juce::MathConstants<double>::pi * 440.0 / kSr;
+            const float s1 = env * 0.34f * std::sin ((float) phase1);
+            const float s2 = env * 0.20f * std::sin ((float) phase2);
+            const float s3 = env * 0.14f * std::sin ((float) phase3);
+            const float s4 = env * 0.08f * std::sin ((float) phase4);
+            l[i] = s1 + s2 + s3 + s4;
+            r[i] = s1 * 0.90f - s2 * 0.55f + s3 * 1.05f - s4 * 0.80f;
+            phase1 += 2.0 * juce::MathConstants<double>::pi * 165.0  / kSr;
+            phase2 += 2.0 * juce::MathConstants<double>::pi * 440.0  / kSr;
             phase3 += 2.0 * juce::MathConstants<double>::pi * 1320.0 / kSr;
+            phase4 += 2.0 * juce::MathConstants<double>::pi * 3520.0 / kSr;
         }
         proc.processBlock (buf, midi);
+        simSec += (double) kBlock / kSr;
+        if ((blk % 2) == 1)
+            proc.getAnalyserHub().dispatchFrameNow (simSec);
     }
-    proc.getAnalyserHub().dispatchFrameNow (1.0);
+    proc.getAnalyserHub().dispatchFrameNow (simSec + 0.02);
+}
+
+void applyCleanResidentGridLayout (Y2KmeterAudioProcessorEditor& editor, int w, int h)
+{
+    editor.setVisible (true);
+    editor.setBounds (0, 0, w, h);
+    if (auto* ws = editor.getWorkspace())
+    {
+        if (ws->onLayoutPresetChanged)
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+    }
+    editor.setBounds (0, 0, w, h);
+    editor.resized();
 }
 
 void testPowerThrottleStateMachine()
@@ -249,6 +271,38 @@ void testFullscreenOccluderWhitelist()
     check (! isExternalFullscreenOccluder (1920, 0, 3840, 1080, 0, 0, 1920, 1080,
                                            false, false, true, false, "UnrealWindow"),
            "T2.9 Fullscreen game on secondary monitor does not occlude primary monitor");
+
+    // Round 2 Challenge 1: 多显示器副屏桌搭不误冻结 + D3D/锁屏全局冻结
+    using y2k::standalone::MonitorOcclusionQuery;
+    using y2k::standalone::evaluateMonitorOcclusionQuery;
+
+    MonitorOcclusionQuery dualMon;
+    dualMon.fgSameMonitorAsApp = false; // 游戏在主屏 1，Y2K Meter 在副屏 2
+    dualMon.fgLeft = 0; dualMon.fgTop = 0; dualMon.fgRight = 1920; dualMon.fgBottom = 1080;
+    dualMon.ownMonLeft = 1920; dualMon.ownMonTop = 0; dualMon.ownMonRight = 3840; dualMon.ownMonBottom = 1080;
+    dualMon.fgWindowClassUtf8 = "UnrealWindow";
+    auto resDual = evaluateMonitorOcclusionQuery (dualMon);
+    check (! resDual.fullscreenOccluded && ! resDual.screenLockedOrAsleep,
+           "T2.10 Dual-monitor borderless game on Monitor 1 does NOT falsely freeze Y2K Meter on Monitor 2");
+
+    MonitorOcclusionQuery sameMon = dualMon;
+    sameMon.fgSameMonitorAsApp = true;
+    sameMon.ownMonLeft = 0; sameMon.ownMonRight = 1920;
+    auto resSame = evaluateMonitorOcclusionQuery (sameMon);
+    check (resSame.fullscreenOccluded,
+           "T2.11 Same-monitor borderless fullscreen game DOES freeze Y2K Meter");
+
+    MonitorOcclusionQuery d3dExcl = dualMon;
+    d3dExcl.qunsD3dFullscreen = true;
+    auto resD3d = evaluateMonitorOcclusionQuery (d3dExcl);
+    check (resD3d.fullscreenOccluded,
+           "T2.12 Exclusive D3D fullscreen (QUNS_RUNNING_D3D_FULL_SCREEN) freezes globally");
+
+    MonitorOcclusionQuery locked = dualMon;
+    locked.screenLockedOrAsleep = true;
+    auto resLock = evaluateMonitorOcclusionQuery (locked);
+    check (resLock.screenLockedOrAsleep,
+           "T2.13 Screen lock / display sleep freezes globally");
 }
 
 void testWindowLayerMutualExclusionAndEditorWiring()
@@ -303,18 +357,79 @@ void testWindowLayerMutualExclusionAndEditorWiring()
 
     ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::frozen, 15);
     check (ed->getPowerThrottleMode() == y2k::standalone::PowerThrottleMode::frozen
-           && ed->effectiveRequestedFpsLimit() != 0,
-           "T3.9 Editor frozen mode never returns 0 (unlimited) to VBlankPacer");
+           && ed->effectiveRequestedFpsLimit() != 0
+           && ! proc.isAnalysisActive(),
+           "T3.9 Editor frozen mode pauses analysis and never returns 0 (unlimited) to VBlankPacer");
 
     ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::normal, 15);
     check (ed->getPowerThrottleMode() == y2k::standalone::PowerThrottleMode::normal
-           && ed->effectiveRequestedFpsLimit() == 120,
-           "T3.10 Editor restores user FPS limit on return to normal");
+           && ed->effectiveRequestedFpsLimit() == 120
+           && proc.isAnalysisActive(),
+           "T3.10 Editor restores user FPS limit and analysis on return to normal");
 
     const double t0 = ed->getLastUiInteractionTimeSec();
+    juce::Thread::sleep (5);
     ed->markUiInteractionNow();
     const double t1 = ed->getLastUiInteractionTimeSec();
-    check (t1 >= t0 && t1 > 0.0, "T3.11 Editor markUiInteractionNow records monotonic timestamp");
+    check (t1 > t0 && t1 > 0.0, "T3.11 Editor markUiInteractionNow records strictly advancing timestamp");
+
+    // Round 2 Challenge 1: 嵌套子组件（ModuleWorkspace）鼠标事件穿透触发 uiInteractionListener_
+    if (auto* ws = ed->getWorkspace())
+    {
+        const double beforeChildMove = ed->getLastUiInteractionTimeSec();
+        juce::Thread::sleep (8);
+        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        juce::MouseEvent childMove (ms, { 40.0f, 40.0f }, juce::ModifierKeys(),
+                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                    ws, ws, juce::Time::getCurrentTime(),
+                                    { 40.0f, 40.0f }, juce::Time::getCurrentTime(), 1, false);
+        ed->getUiInteractionListenerForTest().mouseMove (childMove);
+        const double afterChildMove = ed->getLastUiInteractionTimeSec();
+        juce::Thread::sleep (8);
+        juce::MouseWheelDetails wheel {};
+        wheel.deltaY = 1.0f;
+        ed->getUiInteractionListenerForTest().mouseWheelMove (childMove, wheel);
+        const double afterChildWheel = ed->getLastUiInteractionTimeSec();
+        check (afterChildMove > beforeChildMove && afterChildWheel > afterChildMove,
+               "T3.12 Nested workspace MouseListener (move + wheel) refreshes lastUiInteractionSec_");
+    }
+
+    // Round 2 Challenge 3: DesktopBottomPin Z 序策略（抗 Win+D & 避让自身重排/无 Z 变动）
+    check (computeBottomPinZOrderPolicy (true, false, false) == BottomPinZOrderPolicy::aboveDesktopShell,
+           "T3.13 DesktopBottomPin places window above desktop shell (Win+D safe)");
+    check (computeBottomPinZOrderPolicy (false, false, false) == BottomPinZOrderPolicy::hwndBottom,
+           "T3.14 DesktopBottomPin falls back to HWND_BOTTOM when shell unavailable");
+    check (computeBottomPinZOrderPolicy (true, true, false) == BottomPinZOrderPolicy::passthrough
+           && computeBottomPinZOrderPolicy (true, false, true) == BottomPinZOrderPolicy::passthrough,
+           "T3.15 DesktopBottomPin passthrough on self-Z-order and SWP_NOZORDER (zero AlwaysAboveMainGuard fight)");
+
+    // Round 2 Challenge 3: 验证干净桌面网格布局无模块重叠且音频暖机后呈现实时 LUFS
+    applyCleanResidentGridLayout (*ed, 1120, 680);
+    pushSyntheticMusicalAudio (proc);
+    int overlapPairs = 0;
+    if (auto* ws = ed->getWorkspace())
+    {
+        const int n = ws->getNumModules();
+        for (int i = 0; i < n; ++i)
+        {
+            auto* a = ws->getModule (i);
+            if (a == nullptr || ! a->isVisible()) continue;
+            for (int j = i + 1; j < n; ++j)
+            {
+                auto* b = ws->getModule (j);
+                if (b == nullptr || ! b->isVisible()) continue;
+                const auto inter = a->getBounds().getIntersection (b->getBounds());
+                if (inter.getWidth() > 2 && inter.getHeight() > 2)
+                    ++overlapPairs;
+            }
+        }
+        check (n >= 5 && overlapPairs == 0, "T3.16 Clean defaultGrid layout has zero overlapping modules",
+               "modules=" + juce::String (n) + " overlaps=" + juce::String (overlapPairs));
+    }
+    const auto loudSnap = proc.getAnalyserHub().getLoudnessSnapshot();
+    check (loudSnap.lufsM > -40.0f && loudSnap.lufsM < 0.0f,
+           "T3.17 >=600ms audio warm-up yields live non-silent LUFS-M",
+           "lufsM=" + juce::String (loudSnap.lufsM, 2));
 }
 
 void testAutostartDualTrackAndDryRun()
@@ -375,6 +490,50 @@ void testAutostartDualTrackAndDryRun()
            "T4.13 launchViaSteamClientUri rejects non-steam:// URI");
     check (! launchViaSteamClientUri ("", fakeOpener) && openedUri.isEmpty(),
            "T4.14 launchViaSteamClientUri rejects empty URI");
+
+    // Round 2 Challenge 2: ActiveUser!=0 就绪检查 + 单实例锁释放顺序状态机 + 60s 冷启宽容窗
+    check (! isWindowsSteamActiveProcessReady (1234u, true, 0u),
+           "T4.15 Steam updater/login splash (ActiveUser==0) NOT treated as logged-in ready");
+    check (! isWindowsSteamActiveProcessReady (1234u, false, 99999u),
+           "T4.16 Dead Steam PID NOT treated as ready");
+    check (isWindowsSteamActiveProcessReady (1234u, true, 99999u),
+           "T4.17 Alive Steam PID + ActiveUser!=0 treated as ready");
+
+    // [Relaunch via Steam]：旧实例未释放锁前严禁触发 steam://（消除单实例自杀竞态）
+    auto sLocked = evaluateSteamHandoffStep (/*waitLock=*/true, /*lockFree=*/false, /*steamReady=*/true, 500);
+    check (! sLocked.readyToLaunch && ! sLocked.shouldAbort,
+           "T4.18 Relaunch helper holds back while single-instance lock is still held");
+    auto sLockTimeout = evaluateSteamHandoffStep (true, false, true, kSteamLockReleaseWaitTimeoutMs);
+    check (! sLockTimeout.readyToLaunch && sLockTimeout.shouldAbort,
+           "T4.19 Relaunch helper aborts cleanly if old instance never releases lock within 15s");
+    auto sLockFreed = evaluateSteamHandoffStep (true, true, true, 650);
+    check (sLockFreed.readyToLaunch && ! sLockFreed.shouldAbort,
+           "T4.20 Relaunch helper launches steam:// immediately once single-instance lock frees");
+
+    // 冷启动 --autostart-steam：30s 内仍在耐心等 Steam 更新登录，60s 兜底交棒
+    auto sCold30 = evaluateSteamHandoffStep (false, true, false, 30000);
+    check (! sCold30.readyToLaunch && ! sCold30.shouldAbort,
+           "T4.21 Cold-boot Steam wait continues patiently past 30s (60s cold-boot budget)");
+    auto sCold60 = evaluateSteamHandoffStep (false, true, false, kSteamColdBootWaitTimeoutMs);
+    check (sCold60.readyToLaunch && ! sCold60.shouldAbort,
+           "T4.22 Cold-boot Steam wait triggers URI fallback at 60s budget");
+
+    // 无锁交棒助手启动参数验证
+    juce::String spawnedExe, spawnedArgs;
+    const bool spawnOk = spawnDetachedSteamHandoffHelper (
+        "C:\\Program Files\\Y2Kmeter\\Y2Kmeter.exe", true,
+        [&] (const juce::String& exe, const juce::String& args)
+        {
+            spawnedExe  = exe;
+            spawnedArgs = args;
+            return true;
+        });
+    check (spawnOk
+           && spawnedArgs == "--autostart-steam --wait-lock-release"
+           && hasAutostartSteamCommandLineFlag (spawnedArgs)
+           && hasWaitLockReleaseCommandLineFlag (spawnedArgs),
+           "T4.23 Detached Steam handoff helper passes exact --autostart-steam --wait-lock-release flags",
+           spawnedArgs);
 }
 
 void testP01TelemetryChannelAlignment()
@@ -635,14 +794,26 @@ int drawPinkXpMenuBox (juce::Graphics& g,
 
 juce::Image renderLiveEditor (Y2KmeterAudioProcessor& proc, Y2KmeterAudioProcessorEditor& editor, int w, int h)
 {
-    editor.setVisible (true);
-    editor.setBounds (0, 0, w, h);
-    editor.resized();
+    applyCleanResidentGridLayout (editor, w, h);
+
+    // 挂载离屏临时 peer（坐标置于可视屏幕外 -20000,-20000 + 软件引擎 0），
+    // 使所有分析模块 isShowing()==true，从而真实接收 AnalyserHub 实时帧并绘制活体频谱/波形/VU/响度！
+    editor.setTopLeftPosition (-20000, -20000);
+    editor.addToDesktop (juce::ComponentPeer::windowIsTemporary);
+   #if JUCE_WINDOWS
+    if (auto* peer = editor.getPeer())
+        if (peer->getAvailableRenderingEngines().size() > 1)
+            peer->setCurrentRenderingEngine (0);
+   #endif
+
     pushSyntheticMusicalAudio (proc);
 
     juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
     juce::Graphics g (img);
     editor.paintEntireComponent (g, true);
+
+    editor.removeFromDesktop();
+    editor.setTopLeftPosition (0, 0);
     return img;
 }
 

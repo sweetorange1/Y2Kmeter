@@ -516,11 +516,25 @@ void uninstallPowerSleepObservers()
     }
 }
 
-bool isMacScreenLockedOrCaptured()
+bool isMacScreenLockedOrCaptured (void* nativeViewHandle)
 {
     if (gMacScreenAsleepOrResigned.load (std::memory_order_acquire))
         return true;
-    return CGDisplayIsCaptured (CGMainDisplayID()) != 0;
+
+    @autoreleasepool
+    {
+        CGDirectDisplayID displayId = CGMainDisplayID();
+        if (NSWindow* win = resolveNSWindow (nativeViewHandle))
+        {
+            if (NSScreen* scr = [win screen])
+            {
+                NSNumber* num = [[scr deviceDescription] objectForKey: @"NSScreenNumber"];
+                if (num != nil)
+                    displayId = (CGDirectDisplayID) [num unsignedIntValue];
+            }
+        }
+        return CGDisplayIsCaptured (displayId) != 0;
+    }
 }
 
 } // namespace y2k::maclifecycle

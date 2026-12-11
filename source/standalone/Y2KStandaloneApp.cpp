@@ -514,9 +514,16 @@ public:
 
     bool moreThanOneInstanceAllowed() override
     {
+        const auto params = getCommandLineParameterArray();
+
+        // P02 Round 2：--autostart-steam 仅作为轻量无锁交棒助手（不碰音频/GL/存档），
+        // 严禁抢占全局 juceAppLock_Y2Kmeter，彻底杜绝 Steam 重启/冷启自杀竞态！
+        if (params.contains (y2k::standalone::kAutostartSteamFlag))
+            return true;
+
         // 导入预设触发的「自重启」会带 --y2k-restart-wait 启动新实例并立刻退出旧实例：
         // 在 JUCE 抢占单实例锁之前短暂等待旧实例完成 shutdown() 释放锁，避免新实例误判退出。
-        if (getCommandLineParameterArray().contains ("--y2k-restart-wait"))
+        if (params.contains ("--y2k-restart-wait"))
         {
             juce::InterProcessLock probeLock ("juceAppLock_" + getApplicationName());
             for (int attempt = 0; attempt < 100; ++attempt) // 最多等待 5 秒
@@ -548,6 +555,12 @@ public:
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
         mainWindow->setVisible (true);
+        if (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
+        {
+            // 桌面底层贴墙态：保持底层贴墙 Z 序与无抢焦，不与 DesktopBottomPinGuard 打架
+            cachedEditor->reassertPinToDesktopAfterPeerChange();
+            return;
+        }
         if (cachedEditor != nullptr)
             cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
         bringMainWindowToForeground();
@@ -576,17 +589,13 @@ public:
 
         if (launchedViaAutostartSteam_ && y2k::steam::backendLinked())
         {
-            Y2K_DIAGC ("BOOT", "Autostart-Steam handoff requested -> wait/launch steam://rungameid/4972120");
+            Y2K_DIAGC ("BOOT", "Autostart-Steam lock-free handoff helper started");
             bootAborted = true;
-            if (y2k::standalone::isSteamClientRunningNow())
-            {
-                y2k::standalone::launchViaSteamClientUri();
-                setApplicationReturnValue (0);
-                quit();
-                return;
-            }
-            steamHandoffElapsedSec_ = 0;
-            steamHandoffTimer_.startTimer (1000);
+            steamHandoffWaitLockRelease_ = y2k::standalone::hasWaitLockReleaseCommandLineFlag (commandLine);
+            steamHandoffElapsedMs_       = 0;
+            handleSteamAutostartHandoffTick();
+            if (! shuttingDown_)
+                steamHandoffTimer_.startTimer (150);
             return;
         }
 
@@ -1012,7 +1021,12 @@ public:
                     {
                         if (shuttingDown_)
                             return;
-                        y2k::standalone::launchViaSteamClientUri();
+                        // 先启动无锁交棒助手（等待本进程完全退出释放 juceAppLock_Y2Kmeter 后再触发 steam://），
+                        // 彻底消灭单实例锁自杀竞态！
+                        const auto exePath = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                                                 .getFullPathName();
+                        if (! y2k::standalone::spawnDetachedSteamHandoffHelper (exePath, /*waitLockRelease=*/true))
+                            y2k::standalone::launchViaSteamClientUri();
                         requestRealQuit();
                     };
                     mainWindow->onCloseButtonPressed = [this]()
@@ -1226,7 +1240,27 @@ public:
         }
         else
         {
+            // --autostart 静默桌面自启：绝不抢占用户开机前台焦点（短暂套用 WS_EX_NOACTIVATE 后即还原）
+           #if JUCE_WINDOWS
+            HWND bootHwnd = launchedViaAutostart_
+                                ? reinterpret_cast<HWND> (mainWindow->getWindowHandle())
+                                : nullptr;
+            LONG_PTR prevBootEx = 0;
+            const bool guardNoActivateBoot = (bootHwnd != nullptr && ::IsWindow (bootHwnd));
+            if (guardNoActivateBoot)
+            {
+                prevBootEx = ::GetWindowLongPtrW (bootHwnd, GWL_EXSTYLE);
+                ::SetWindowLongPtrW (bootHwnd, GWL_EXSTYLE, prevBootEx | (LONG_PTR) WS_EX_NOACTIVATE);
+            }
             mainWindow->setVisible (true);
+            if (guardNoActivateBoot)
+            {
+                y2k::winutil::showWindowNoActivate (bootHwnd);
+                ::SetWindowLongPtrW (bootHwnd, GWL_EXSTYLE, prevBootEx);
+            }
+           #else
+            mainWindow->setVisible (true);
+           #endif
             if (cachedEditor != nullptr)
             {
                 if (pinToDesktop_)
@@ -1678,14 +1712,50 @@ private:
             return;
         }
 
-        ++steamHandoffElapsedSec_;
-        if (y2k::standalone::isSteamClientRunningNow() || steamHandoffElapsedSec_ >= 15)
+        bool singleInstanceLockFree = true;
+        if (steamHandoffWaitLockRelease_)
+        {
+            juce::InterProcessLock probeLock ("juceAppLock_" + getApplicationName());
+            if (probeLock.enter (0))
+            {
+                singleInstanceLockFree = true;
+                probeLock.exit();
+            }
+            else
+            {
+                singleInstanceLockFree = false;
+            }
+        }
+
+        const bool steamReady = singleInstanceLockFree && y2k::standalone::isSteamClientRunningNow();
+        const auto step = y2k::standalone::evaluateSteamHandoffStep (
+            steamHandoffWaitLockRelease_,
+            singleInstanceLockFree,
+            steamReady,
+            steamHandoffElapsedMs_,
+            y2k::standalone::kSteamLockReleaseWaitTimeoutMs,
+            y2k::standalone::kSteamColdBootWaitTimeoutMs);
+
+        if (step.readyToLaunch)
         {
             steamHandoffTimer_.stopTimer();
             y2k::standalone::launchViaSteamClientUri();
             setApplicationReturnValue (0);
+            shuttingDown_ = true;
             quit();
+            return;
         }
+
+        if (step.shouldAbort)
+        {
+            steamHandoffTimer_.stopTimer();
+            setApplicationReturnValue (0);
+            shuttingDown_ = true;
+            quit();
+            return;
+        }
+
+        steamHandoffElapsedMs_ += 150;
     }
 
     float readLatestInputRmsDbLockFree() const noexcept
@@ -1741,6 +1811,12 @@ private:
             if (! fastPowerPoll)
                 handlePowerThrottleTick();
 
+            if (! shuttingDown_ && ! bootAborted && ! hiddenInTray_
+                && cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
+            {
+                cachedEditor->ensurePinToDesktopSurvivesShowDesktop();
+            }
+
             if (! shuttingDown_ && ! bootAborted && pollSustainedAudioActivityFromHub())
                 dailyActivityScheduler_.recordSustainedAudioActivity (juce::Time::currentTimeMillis());
 
@@ -1749,7 +1825,9 @@ private:
                 const bool windowVisibleNow = ! hiddenInTray_
                                            && mainWindow != nullptr
                                            && mainWindow->isVisible()
-                                           && ! mainWindow->isMinimised();
+                                           && ! mainWindow->isMinimised()
+                                           && (powerThrottleController_.currentMode()
+                                               != y2k::standalone::PowerThrottleMode::frozen);
                 if (windowVisibleNow)
                 {
                     reviewSessionVisibleSeconds_ = juce::jmin (3600.0, reviewSessionVisibleSeconds_ + 1.0);
@@ -4274,11 +4352,30 @@ private:
         resumeAudioCaptureFromTray();
 
         // 2) 显示主窗口（Windows 始终保持 setOpaque(true) 与硬件 OpenGL DirectComposition 透明，绝不走慢速 UpdateLayeredWindow）
+        const bool pinnedRestore = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
        #if JUCE_WINDOWS
         if (! mainWindow->isOpaque())
             mainWindow->setOpaque (true);
-       #endif
+        HWND restoreHwnd = pinnedRestore
+                               ? reinterpret_cast<HWND> (mainWindow->getWindowHandle())
+                               : nullptr;
+        LONG_PTR prevRestoreEx = 0;
+        const bool guardNoActivateRestore = (restoreHwnd != nullptr && ::IsWindow (restoreHwnd));
+        if (guardNoActivateRestore)
+        {
+            prevRestoreEx = ::GetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE);
+            ::SetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE, prevRestoreEx | (LONG_PTR) WS_EX_NOACTIVATE);
+        }
         mainWindow->setVisible (true);
+        if (guardNoActivateRestore)
+        {
+            y2k::winutil::showWindowNoActivate (restoreHwnd);
+            ::SetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE, prevRestoreEx);
+        }
+       #else
+        juce::ignoreUnused (pinnedRestore);
+        mainWindow->setVisible (true);
+       #endif
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
 
@@ -5414,7 +5511,8 @@ private:
         Y2KStandaloneApp& owner_;
     };
     SteamHandoffTimer                               steamHandoffTimer_ { *this };
-    int                                             steamHandoffElapsedSec_   = 0;
+    bool                                            steamHandoffWaitLockRelease_ = false;
+    int                                             steamHandoffElapsedMs_       = 0;
     bool                                            steamReviewPromptShown_ = false;
     int                                             steamDistinctActiveDays_ = 0;
     juce::String                                    lastRecordedSteamDay_;

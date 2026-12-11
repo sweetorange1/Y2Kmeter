@@ -10,11 +10,14 @@
 //          · 与透明 / 透明穿底（Ctrl+P）完全正交组合；
 //          · 进入 Pin to Desktop 时退出 Stick AppBar 吸附。
 //     2) Windows 实现（DesktopBottomPinGuard）：
-//          · 附加 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 并剥离 WS_EX_APPWINDOW（退出任务栏与 Alt+Tab、不抢焦）；
-//          · 动态加载 comctl32.dll 的 SetWindowSubclass/DefSubclassProc/RemoveWindowSubclass
-//            拦截 WM_WINDOWPOSCHANGING（强制 hwndInsertAfter = HWND_BOTTOM）与 WM_MOUSEACTIVATE（MA_NOACTIVATE），
-//            确保永不上浮盖住普通窗口或全屏游戏；
-//          · 退出或析构 / WM_NCDESTROY 时完整移除子类化并精准还原原始扩展样式位，零残留。
+//          · 附加 WS_EX_TOOLWINDOW 并剥离 WS_EX_APPWINDOW（退出 Alt+Tab）+ COM ITaskbarList::DeleteTab
+//            （零闪烁、零 GL 重建，实时移除任务栏图标；退出时 AddTab 瞬时恢复）；
+//          · 不强加永久 WS_EX_NOACTIVATE / MA_NOACTIVATE，保留正常点击、Ctrl+Z/Ctrl+P 快捷键、
+//            文本框输入与 PopupMenu 正常交互；
+//          · 动态加载 comctl32.dll 的 SetWindowSubclass 拦截 WM_WINDOWPOSCHANGING，将窗口精准插在
+//            SHELLDLL_DefView 桌面外壳（Progman/WorkerW）正上方且严格低于所有普通窗口与浮窗 ——
+//            既永不盖住普通窗口或游戏、与 AlwaysAboveMainGuard 零冲突，又能在 Win+D 显示桌面时保持可见；
+//          · 退出或析构 / WM_NCDESTROY 时完整移除子类化、精准还原样式位并恢复任务栏按钮，零残留。
 //     3) macOS 实现：
 //          · 转发至 y2k::maclifecycle::setWindowPinnedToDesktop（kCGDesktopWindowLevel + 1
 //            + NSWindowCollectionBehaviorCanJoinAllSpaces | Stationary）。
@@ -29,6 +32,8 @@
   #define NOMINMAX
  #endif
  #include <windows.h>
+ #include <objbase.h>
+ #include <shobjidl.h>
 #endif
 
 namespace y2k::winutil
@@ -65,6 +70,38 @@ inline WindowLayerTransition resolveLayerTransition (WindowLayerMode current,
     return out;
 }
 
+enum class BottomPinZOrderPolicy : int
+{
+    passthrough       = 0, // 正在执行自身 Z 序调整或无 Z 序变动 -> 不打扰
+    aboveDesktopShell = 1, // 插在桌面外壳（Progman/WorkerW）正上方、全部普通窗与浮窗之下（抗 Win+D）
+    hwndBottom        = 2  // 找不到桌面外壳时的兜底：HWND_BOTTOM
+};
+
+inline BottomPinZOrderPolicy computeBottomPinZOrderPolicy (bool hasDesktopShell,
+                                                           bool isApplyingSelfZOrder,
+                                                           bool hasNoZOrderFlag) noexcept
+{
+    if (isApplyingSelfZOrder || hasNoZOrderFlag)
+        return BottomPinZOrderPolicy::passthrough;
+    return hasDesktopShell
+               ? BottomPinZOrderPolicy::aboveDesktopShell
+               : BottomPinZOrderPolicy::hwndBottom;
+}
+
+// 无抢焦显示窗口辅助（供 --autostart 静默桌面启动与贴墙托盘恢复使用）
+inline void showWindowNoActivate (void* nativeWindowHandle) noexcept
+{
+   #if JUCE_WINDOWS
+    if (nativeWindowHandle == nullptr)
+        return;
+    HWND hwnd = reinterpret_cast<HWND> (nativeWindowHandle);
+    if (::IsWindow (hwnd))
+        ::ShowWindow (hwnd, SW_SHOWNOACTIVATE);
+   #else
+    juce::ignoreUnused (nativeWindowHandle);
+   #endif
+}
+
 class DesktopBottomPinGuard final
 {
 public:
@@ -99,10 +136,13 @@ public:
         savedExBits_ = prevEx & kManagedExMask;
         hasSavedEx_  = true;
 
-        const LONG_PTR nextEx = (prevEx | (LONG_PTR) (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
+        const LONG_PTR nextEx = (prevEx | (LONG_PTR) WS_EX_TOOLWINDOW)
                               & ~(LONG_PTR) WS_EX_APPWINDOW;
         if (nextEx != prevEx)
             ::SetWindowLongPtrW (hwnd, GWL_EXSTYLE, nextEx);
+
+        // 实时从 Explorer 任务栏移除按钮（零闪烁、不重建 HWND/GL 上下文）
+        updateWindowsTaskbarTab (hwnd, false);
 
         if (fns.setSubclass != nullptr)
         {
@@ -133,11 +173,28 @@ public:
        #if JUCE_WINDOWS
         if (! attached_ || attachedHwnd_ == nullptr || ! ::IsWindow (attachedHwnd_))
             return;
-        ::SetWindowPos (attachedHwnd_, HWND_BOTTOM, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (applyingZOrder_)
+            return;
+        applyingZOrder_ = true;
+        const HWND insertAfter = resolveDesktopPinInsertAfter (attachedHwnd_);
+        ::SetWindowPos (attachedHwnd_, insertAfter, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        applyingZOrder_ = false;
        #elif JUCE_MAC
         if (attached_ && attachedHandle_ != nullptr)
             y2k::maclifecycle::setWindowPinnedToDesktop (attachedHandle_, true);
+       #endif
+    }
+
+    // Win+D 显示桌面抗隐藏校验（由 1Hz 定时器轻量调用）：仅当桌面外壳被系统抬到本窗上方时才重排
+    void ensureAboveDesktopShellIfOccluded() noexcept
+    {
+       #if JUCE_WINDOWS
+        if (! attached_ || attachedHwnd_ == nullptr || ! ::IsWindow (attachedHwnd_))
+            return;
+        HWND desktopShell = findDesktopShellWindow();
+        if (desktopShell != nullptr && ::IsWindow (desktopShell) && isWindowAbove (desktopShell, attachedHwnd_))
+            enforceBottomNow();
        #endif
     }
 
@@ -175,6 +232,9 @@ public:
                     ::SetWindowLongPtrW (hwnd, GWL_EXSTYLE, nextEx);
             }
 
+            // 实时恢复 Explorer 任务栏图标
+            updateWindowsTaskbarTab (hwnd, true);
+
             ::SetWindowPos (hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
@@ -194,7 +254,95 @@ private:
 
    #if JUCE_WINDOWS
     static constexpr UINT_PTR kSubclassId    = 0x59324B50u; // "Y2KP"
-    static constexpr LONG_PTR kManagedExMask = (LONG_PTR) (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_NOACTIVATE);
+    static constexpr LONG_PTR kManagedExMask = (LONG_PTR) (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW);
+
+    static void updateWindowsTaskbarTab (HWND hwnd, bool showInTaskbar) noexcept
+    {
+        if (hwnd == nullptr || ! ::IsWindow (hwnd))
+            return;
+
+        const HRESULT hrInit = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED);
+        const bool shouldUninit = (hrInit == S_OK || hrInit == S_FALSE);
+
+        ITaskbarList* taskbar = nullptr;
+        const HRESULT hrCreate = ::CoCreateInstance (CLSID_TaskbarList,
+                                                     nullptr,
+                                                     CLSCTX_INPROC_SERVER,
+                                                     IID_ITaskbarList,
+                                                     reinterpret_cast<void**> (&taskbar));
+        if (SUCCEEDED (hrCreate) && taskbar != nullptr)
+        {
+            if (SUCCEEDED (taskbar->HrInit()))
+            {
+                if (showInTaskbar)
+                    taskbar->AddTab (hwnd);
+                else
+                    taskbar->DeleteTab (hwnd);
+            }
+            taskbar->Release();
+        }
+
+        if (shouldUninit)
+            ::CoUninitialize();
+    }
+
+    // 查找承载桌面图标与壁纸（SHELLDLL_DefView）的顶层外壳窗口（Progman 或 WorkerW），
+    // 不做易碎的 SetParent WorkerW 注入，仅将其作为 Z 序参照点以兼容 Win+D 显示桌面。
+    static HWND findDesktopShellWindow() noexcept
+    {
+        HWND progman = ::FindWindowW (L"Progman", nullptr);
+        if (progman != nullptr && ::FindWindowExW (progman, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr)
+            return progman;
+
+        HWND found = nullptr;
+        ::EnumWindows ([] (HWND top, LPARAM lp) -> BOOL
+        {
+            if (::FindWindowExW (top, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr)
+            {
+                *reinterpret_cast<HWND*> (lp) = top;
+                return FALSE;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM> (&found));
+
+        return (found != nullptr) ? found : progman;
+    }
+
+    static HWND resolveDesktopPinInsertAfter (HWND ownHwnd) noexcept
+    {
+        HWND desktopShell = findDesktopShellWindow();
+        if (desktopShell == nullptr || ! ::IsWindow (desktopShell))
+            return HWND_BOTTOM;
+
+        // 跳过自身、隐藏窗口与 TOPMOST 窗口，精准停在最底层可见普通窗口之下、桌面外壳之上
+        HWND prev = ::GetWindow (desktopShell, GW_HWNDPREV);
+        while (prev != nullptr)
+        {
+            if (prev != ownHwnd && ::IsWindowVisible (prev)
+                && ((::GetWindowLongPtrW (prev, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0))
+            {
+                return prev;
+            }
+            prev = ::GetWindow (prev, GW_HWNDPREV);
+        }
+
+        // 桌面上方无其他可见普通窗口（如纯桌面或 Win+D）：停在非置顶层顶（桌面外壳之上、全部 TOPMOST 浮窗/菜单之下）
+        return HWND_NOTOPMOST;
+    }
+
+    static bool isWindowAbove (HWND a, HWND b) noexcept
+    {
+        if (a == nullptr || b == nullptr || a == b)
+            return false;
+        HWND cur = ::GetWindow (b, GW_HWNDPREV);
+        for (int steps = 0; cur != nullptr && steps < 4096; ++steps)
+        {
+            if (cur == a)
+                return true;
+            cur = ::GetWindow (cur, GW_HWNDPREV);
+        }
+        return false;
+    }
 
     using SubclassProcT      = LRESULT (CALLBACK*) (HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     using FnSetWindowSub     = BOOL    (WINAPI*)   (HWND, SubclassProcT, UINT_PTR, DWORD_PTR);
@@ -239,14 +387,22 @@ private:
         if (msg == WM_WINDOWPOSCHANGING && lParam != 0 && self != nullptr && self->attached_)
         {
             auto* wp = reinterpret_cast<WINDOWPOS*> (lParam);
-            // 始终锁定在所有普通窗口与全屏游戏之下、绝不抢占激活焦点
-            wp->hwndInsertAfter = HWND_BOTTOM;
-            wp->flags &= ~SWP_NOZORDER;
-            wp->flags |= SWP_NOACTIVATE;
-        }
-        else if (msg == WM_MOUSEACTIVATE && self != nullptr && self->attached_)
-        {
-            return MA_NOACTIVATE;
+            const HWND desktopShell = findDesktopShellWindow();
+            const auto policy = computeBottomPinZOrderPolicy (
+                desktopShell != nullptr && ::IsWindow (desktopShell),
+                self->applyingZOrder_,
+                (wp->flags & SWP_NOZORDER) != 0);
+
+            if (policy == BottomPinZOrderPolicy::aboveDesktopShell)
+            {
+                wp->hwndInsertAfter = resolveDesktopPinInsertAfter (hwnd);
+                wp->flags &= ~SWP_NOZORDER;
+            }
+            else if (policy == BottomPinZOrderPolicy::hwndBottom)
+            {
+                wp->hwndInsertAfter = HWND_BOTTOM;
+                wp->flags &= ~SWP_NOZORDER;
+            }
         }
         else if (msg == WM_NCDESTROY)
         {
@@ -256,6 +412,7 @@ private:
                 self->attachedHwnd_      = nullptr;
                 self->subclassInstalled_ = false;
                 self->hasSavedEx_        = false;
+                self->applyingZOrder_    = false;
             }
             const auto& fns = subclassFns();
             if (fns.removeSubclass != nullptr)
@@ -271,6 +428,7 @@ private:
     HWND     attachedHwnd_      = nullptr;
     bool     subclassInstalled_ = false;
     bool     hasSavedEx_        = false;
+    bool     applyingZOrder_    = false;
     LONG_PTR savedExBits_       = 0;
    #else
     void*    attachedHandle_    = nullptr;
