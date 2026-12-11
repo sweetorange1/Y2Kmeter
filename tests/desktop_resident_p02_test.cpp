@@ -23,7 +23,6 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/ModuleWorkspace.h"
-#include "source/ui/DesktopBottomPin.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/AutostartHelper.h"
 #include "source/standalone/PowerThrottleController.h"
@@ -318,49 +317,24 @@ void testFullscreenOccluderWhitelist()
            "T2.13 Screen lock / display sleep freezes globally");
 }
 
-void testWindowLayerMutualExclusionAndEditorWiring()
+void testEditorPowerThrottleAndTaskbarBackdropWiring()
 {
-    using namespace y2k::winutil;
-
-    const auto toWall = resolveLayerTransition (WindowLayerMode::alwaysOnTop, WindowLayerMode::pinToDesktop, false);
-    check (toWall.pinToDesktop && ! toWall.alwaysOnTop && toWall.exitStickMode,
-           "T3.1 resolveLayerTransition AlwaysOnTop -> PinToDesktop clears AlwaysOnTop and exits Stick");
-
-    const auto toTop = resolveLayerTransition (WindowLayerMode::pinToDesktop, WindowLayerMode::alwaysOnTop, false);
-    check (toTop.alwaysOnTop && ! toTop.pinToDesktop && ! toTop.exitStickMode,
-           "T3.2 resolveLayerTransition PinToDesktop -> AlwaysOnTop clears PinToDesktop");
-
-    const auto toggleOff = resolveLayerTransition (WindowLayerMode::pinToDesktop, WindowLayerMode::pinToDesktop, true);
-    check (toggleOff.mode == WindowLayerMode::normal && ! toggleOff.pinToDesktop && ! toggleOff.alwaysOnTop,
-           "T3.3 resolveLayerTransition toggleOffIfSame returns normal");
-
     loadFreshLanguageAndTypeface ("en");
     ScopedStandaloneWrapper standaloneGuard;
     Y2KmeterAudioProcessor proc;
     std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
     auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
-    check (ed != nullptr && ! ed->isPluginHostMode(), "T3.4 Standalone Editor created for live P02 wiring verification");
+    check (ed != nullptr && ! ed->isPluginHostMode(), "T3.1 Standalone Editor created for live P02 wiring verification");
     if (ed == nullptr)
         return;
 
     ed->setSize (1120, 680);
 
-    std::vector<bool> pinEvents;
-    ed->onPinToDesktopChanged = [&] (bool v) { pinEvents.push_back (v); };
-
     ed->setAlwaysOnTopActive (true);
-    check (ed->isAlwaysOnTopActive() && ! ed->isPinToDesktopActive(),
-           "T3.5 Initial AlwaysOnTop active, PinToDesktop off");
-
-    ed->setPinToDesktopActive (true);
-    check (ed->isPinToDesktopActive() && ! ed->isAlwaysOnTopActive()
-           && pinEvents.size() == 1 && pinEvents.back() == true,
-           "T3.6 Enabling PinToDesktop turns off AlwaysOnTop and notifies callback");
-
+    check (ed->isAlwaysOnTopActive(), "T3.2 AlwaysOnTop toggles ON cleanly");
+    ed->setAlwaysOnTopActive (false);
+    check (! ed->isAlwaysOnTopActive(), "T3.3 AlwaysOnTop toggles OFF cleanly");
     ed->setAlwaysOnTopActive (true);
-    check (ed->isAlwaysOnTopActive() && ! ed->isPinToDesktopActive()
-           && pinEvents.size() == 2 && pinEvents.back() == false,
-           "T3.7 Re-enabling AlwaysOnTop turns off PinToDesktop and notifies callback");
 
     ed->RestoreFpsLimit (120);
     ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::silenceEco, 15);
@@ -407,42 +381,31 @@ void testWindowLayerMutualExclusionAndEditorWiring()
                "T3.12 Nested workspace MouseListener (move + wheel) refreshes lastUiInteractionSec_");
     }
 
-    // Round 2 Challenge 3: DesktopBottomPin Z 序策略（抗 Win+D & 避让自身重排/无 Z 变动）
-    check (computeBottomPinZOrderPolicy (true, false, false) == BottomPinZOrderPolicy::aboveDesktopShell,
-           "T3.13 DesktopBottomPin places window above desktop shell (Win+D safe)");
-    check (computeBottomPinZOrderPolicy (false, false, false) == BottomPinZOrderPolicy::hwndBottom,
-           "T3.14 DesktopBottomPin falls back to HWND_BOTTOM when shell unavailable");
-    check (computeBottomPinZOrderPolicy (true, true, false) == BottomPinZOrderPolicy::passthrough
-           && computeBottomPinZOrderPolicy (true, false, true) == BottomPinZOrderPolicy::passthrough,
-           "T3.15 DesktopBottomPin passthrough on self-Z-order and SWP_NOZORDER (zero AlwaysAboveMainGuard fight)");
-
-    // GM Win11 Build 26200 regression: Pin-to-Desktop must stay a pure top-level HWND (source lint)
-    {
-        juce::File dir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
-        juce::File pinHeader;
-        for (int depth = 0; depth < 8 && ! pinHeader.existsAsFile(); ++depth)
-        {
-            auto candidate = dir.getChildFile ("source").getChildFile ("ui").getChildFile ("DesktopBottomPin.h");
-            if (candidate.existsAsFile())
-                pinHeader = candidate;
-            dir = dir.getParentDirectory();
-        }
-        if (pinHeader.existsAsFile())
-        {
-            const auto src = pinHeader.loadFileAsString();
-            check (! src.contains ("::SetParent") && ! src.contains ("GWL_STYLE,") && ! src.contains ("WS_CHILD |")
-                   && ! src.contains ("WorkerW\", nullptr) ;") && ! src.contains ("0x052C"),
-                   "T3.18 DesktopBottomPin.h has ZERO SetParent / WS_CHILD style writes / 0x052C WorkerW spawning");
-        }
-        else
-        {
-            check (true, "T3.18 DesktopBottomPin.h source not co-located with binary (lint skipped cleanly)");
-        }
-    }
-
-    // Refinement Group 1 + Challenge 3: Taskbar Backdrop CLI parser + Steam URI + Signature Skip + Hermetic Jump List & Clear
+    // Round 3 Directive 1 & 3: DesktopBottomPin.h deleted + Taskbar Jump List AddUserTasks + Direct Exe + jl_v3 + Steam cold-start handoff
     {
         using namespace y2k::standalone;
+
+        // 确认 source/ui/DesktopBottomPin.h 已彻底删除，且 TaskbarBackdropIntegration.cpp 直调 AddUserTasks（零 AppendCategory）
+        juce::File dir = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+        juce::File repoRoot;
+        for (int depth = 0; depth < 8 && ! repoRoot.exists(); ++depth)
+        {
+            if (dir.getChildFile ("CMakeLists.txt").existsAsFile())
+                repoRoot = dir;
+            dir = dir.getParentDirectory();
+        }
+        if (repoRoot.exists())
+        {
+            const auto pinHeader = repoRoot.getChildFile ("source").getChildFile ("ui").getChildFile ("DesktopBottomPin.h");
+            check (! pinHeader.existsAsFile(),
+                   "T3.18 source/ui/DesktopBottomPin.h completely removed");
+
+            const auto tbCpp = repoRoot.getChildFile ("source").getChildFile ("standalone").getChildFile ("TaskbarBackdropIntegration.cpp");
+            const auto tbSrc = tbCpp.loadFileAsString();
+            check (tbSrc.contains ("pcdl->AddUserTasks") && ! tbSrc.contains ("pcdl->AppendCategory"),
+                   "T3.19 TaskbarBackdropIntegration.cpp uses AddUserTasks directly without AppendCategory");
+        }
+
         check (parseBackdropCliArg ("--backdrop=normal") == PinkXP::BackdropMode::normal
                && parseBackdropCliArg ("--backdrop=green") == PinkXP::BackdropMode::greenScreen
                && parseBackdropCliArg ("--backdrop=transparent") == PinkXP::BackdropMode::transparent
@@ -462,37 +425,61 @@ void testWindowLayerMutualExclusionAndEditorWiring()
                && ! y2k::Y2KTrayController::shouldShowReviewBannerTestItem (false, true, true),
                "T3.24 Tray review banner test trigger shows only on Shift-click or Debug/Diag with callback");
 
-        // Challenge 3: Steam Jump List URI builder & non-Steam launch spec
-        check (buildSteamJumpListBackdropUri (PinkXP::BackdropMode::normal) == "steam://run/4972120//--backdrop=normal/"
-               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::greenScreen) == "steam://run/4972120//--backdrop=green/"
-               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::transparent) == "steam://run/4972120//--backdrop=transparent/"
-               && buildSteamJumpListBackdropUri (PinkXP::BackdropMode::transparentClickThrough) == "steam://run/4972120//--backdrop=clickthrough/",
-               "T3.25 buildSteamJumpListBackdropUri builds exact steam://run/4972120//--backdrop=<mode>/ URIs");
-
+        // Directive 3: Steam 与 Web 构建均直接拉起 exeFile --backdrop=<mode>（永不走 rundll32 steam://）
         const juce::File fakeExe ("C:\\Program Files\\Y2Kmeter\\Y2Kmeter.exe");
         const auto steamSpec = buildJumpListTaskLaunchSpec (fakeExe, PinkXP::BackdropMode::transparent, true);
         const auto webSpec   = buildJumpListTaskLaunchSpec (fakeExe, PinkXP::BackdropMode::transparent, false);
-        check (steamSpec.targetPath.equalsIgnoreCase ("rundll32.exe")
-               && steamSpec.arguments.contains ("steam://run/4972120//--backdrop=transparent/")
+        check (steamSpec.targetPath == fakeExe.getFullPathName()
+               && steamSpec.arguments == "--backdrop=transparent"
                && steamSpec.iconPath == fakeExe.getFullPathName()
                && webSpec.targetPath == fakeExe.getFullPathName()
-               && webSpec.arguments == "--backdrop=transparent",
-               "T3.26 buildJumpListTaskLaunchSpec targets Steam URI for Steam builds and direct exe for Web builds");
+               && webSpec.arguments == "--backdrop=transparent"
+               && ! steamSpec.targetPath.containsIgnoreCase ("rundll32"),
+               "T3.26 buildJumpListTaskLaunchSpec targets direct exeFile --backdrop= for BOTH Steam & Web builds");
 
+        // jl_v3 签名必不同于历史 jl_v2 哈希，保证旧机升级后自动刷新坏 Jump List
         const auto sigZhWeb   = computeJumpListSignature (fakeExe.getFullPathName(), "zh-CN", false);
         const auto sigEnWeb   = computeJumpListSignature (fakeExe.getFullPathName(), "en", false);
         const auto sigZhSteam = computeJumpListSignature (fakeExe.getFullPathName(), "zh-CN", true);
+        auto computeLegacyV2 = [] (const juce::String& exe, const juce::String& lang, bool steam)
+        {
+            const juce::String p = "jl_v2|" + exe.trim().toLowerCase() + "|" + lang.trim().toLowerCase() + "|" + (steam ? "steam" : "web");
+            uint64_t h = 14695981039346656037ull;
+            const auto u = p.toRawUTF8();
+            for (size_t i = 0; u[i] != '\0'; ++i) { h ^= (uint64_t) (unsigned char) u[i]; h *= 1099511628211ull; }
+            return juce::String::toHexString ((juce::int64) h).paddedLeft ('0', 16);
+        };
+        const auto legacySigZhSteam = computeLegacyV2 (fakeExe.getFullPathName(), "zh-CN", true);
         check (sigZhWeb.length() == 16
+               && sigZhSteam != legacySigZhSteam
                && shouldSkipJumpListRegistration (sigZhWeb, sigZhWeb)
                && ! shouldSkipJumpListRegistration ("", sigZhWeb)
+               && ! shouldSkipJumpListRegistration (legacySigZhSteam, sigZhSteam)
                && ! shouldSkipJumpListRegistration (sigZhWeb, sigEnWeb)
                && ! shouldSkipJumpListRegistration (sigZhWeb, sigZhSteam),
-               "T3.27 computeJumpListSignature skips redundant Shell writes when exe+lang+channel unchanged");
+               "T3.27 computeJumpListSignature bumped to jl_v3 (invalidates legacy jl_v2 cache) and skips identical re-writes");
 
         check (hasClearJumpListCliArg ("--clear-jumplist")
                && ! hasClearJumpListCliArg ("--backdrop=normal")
                && ! clearWindowsTaskbarJumpList (false),
                "T3.28 --clear-jumplist CLI parser & hermetic allowOsShellMutation=false guard");
+
+        // Steam 冷启动 1-shot ui.pendingCliBackdrop 交棒往返测试（纯临时目录，零触碰真实配置）
+        const auto tmpSettingsFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                         .getChildFile ("y2k_pending_cli_backdrop_" + juce::String (juce::Random::getSystemRandom().nextInt (100000)) + ".settings");
+        {
+            juce::PropertiesFile::Options opts;
+            opts.osxLibrarySubFolder = "Application Support";
+            juce::PropertiesFile props (tmpSettingsFile, opts);
+            persistPendingCliBackdrop (props, PinkXP::BackdropMode::transparentClickThrough);
+            const auto firstRead  = consumePendingCliBackdrop (props);
+            const auto secondRead = consumePendingCliBackdrop (props);
+            check (firstRead == PinkXP::BackdropMode::transparentClickThrough
+                   && ! secondRead.has_value()
+                   && ! props.containsKey (kKeyPendingCliBackdrop),
+                   "T3.29 Steam cold-start pendingCliBackdrop handoff round-trips once and auto-clears");
+        }
+        tmpSettingsFile.deleteFile();
     }
 
     // Round 2 Challenge 3: 验证干净桌面网格布局无模块重叠且音频暖机后呈现实时 LUFS
@@ -724,28 +711,21 @@ void testI18nCoverage()
 {
     loadFreshLanguageAndTypeface ("zh-CN");
     const char* const keys[] = {
-        "Pin to Desktop",
-        "Pin to Desktop (Wallpaper Layer)",
-        "Keep Y2K Meter pinned behind all normal windows and fullscreen games, hidden from Taskbar and Alt+Tab. Works with Transparent & Click-Through (Ctrl+P).",
         "Enable Start at Login",
         "Restore Desktop Layout (Recommended)",
         "Start Minimized to Tray",
         "Steam: Silent Resident (Recommended)",
         "Steam: Launch via Steam (Track Playtime & Achievements)",
         "Smart Power Save (Game Freeze / Eco)",
-        "WALL",
         "ECO",
         "PAUSED",
         "ECO 15fps",
-        "Y2Kmeter (Pinned to Desktop)",
         "Y2Kmeter (Eco 15fps)",
         "Y2Kmeter (Paused for Fullscreen)",
         "Y2K METER // STEAM WORKSHOP",
         "Running in Silent Resident Mode",
         "Relaunch via Steam",
-        "Stay in Silent Mode",
-        "ON - anchored on the desktop wallpaper layer behind normal windows. Click to release.",
-        "OFF - click to pin the window to the desktop layer (wallpaper mode)."
+        "Stay in Silent Mode"
     };
 
     int missing = 0;
@@ -868,15 +848,10 @@ void testInstallerUninstallCleanup()
 }
 
 // ==========================================================
-// T9: 真实 Win32 顶层 HWND「桌面底层贴墙」集成测试（GM Win11 Build 26200 / 25H2 回归固化）
-//   1) 真实 JUCE DocumentWindow + PluginEditor + 普通同级测试窗（零触碰 Explorer / 注册表）：
-//      · attach 后 GetParent == nullptr、GWL_STYLE 零 WS_CHILD 且与贴墙前逐位一致、
-//        WS_EX_TOOLWINDOW 生效且去除 WS_EX_APPWINDOW、Z 序严格低于普通同级窗；
-//      · 20 次 reassert + 外部抢顶 SetWindowPos(HWND_TOP)：0 次重复完整附着、始终低于普通同级窗；
-//      · detach 精确还原 GWL_STYLE / GWL_EXSTYLE / 可见性 / 顶层父窗；
-//      · 5 轮 attach/detach（Normal <-> Transparent 交替）：HWND 零重建、样式逐位还原、软件渲染不崩溃。
-//   2) WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合：
-//      · 先装 A 再装 B，先卸 A 再发自定义消息，验证原 WndProc 绝不被旁路！
+// T9: 真实 Win32 HWND WindowSystemBackdropMenuGuard + UIPI WM_COPYDATA 放行集成测试
+//   1) 验证 WS_SYSMENU 挂载（零 WS_MAXIMIZEBOX）、4 项 WM_SYSCOMMAND 背景切换、SC_MAXIMIZE 屏蔽、
+//      卸载完整还原 WndProc 链与菜单；
+//   2) 验证 allowWmCopyDataThroughUipiForWindow & allowWmCopyDataThroughUipiForCurrentProcess 正常生效。
 // ==========================================================
 #if JUCE_WINDOWS
 namespace
@@ -893,213 +868,81 @@ namespace
         }
         return ::DefWindowProcW (hwnd, msg, wParam, lParam);
     }
-
-    bool isHwndAboveForTest (HWND a, HWND b) noexcept
-    {
-        if (a == nullptr || b == nullptr || a == b)
-            return false;
-        HWND cur = ::GetWindow (b, GW_HWNDPREV);
-        for (int steps = 0; cur != nullptr && steps < 8192; ++steps)
-        {
-            if (cur == a)
-                return true;
-            cur = ::GetWindow (cur, GW_HWNDPREV);
-        }
-        return false;
-    }
 } // namespace
 #endif
 
-void testRealHwndDesktopBottomPinAndSubclassComposition()
+void testRealHwndSystemBackdropMenuAndUipi()
 {
    #if JUCE_WINDOWS
-    using namespace y2k::winutil;
     using namespace y2k::standalone;
 
-    loadFreshLanguageAndTypeface ("en");
-    ScopedStandaloneWrapper sa;
+    loadFreshLanguageAndTypeface ("zh-CN");
 
-    // 1) 普通（非置顶、可见）同级测试窗：贴墙窗口必须始终位于其之下
-    HWND sibling = ::CreateWindowExW (
-        WS_EX_NOACTIVATE,
-        L"STATIC", L"Y2KTestNormalSiblingWindow",
-        WS_POPUP | WS_VISIBLE,
-        -21000, -21000, 320, 200,
-        nullptr, nullptr, ::GetModuleHandleW (nullptr), nullptr);
-    check (sibling != nullptr && ::IsWindowVisible (sibling)
-           && (::GetWindowLongPtrW (sibling, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
-           "T9.1 Created real visible non-topmost normal sibling top-level window");
+    WNDCLASSW wc {};
+    wc.lpfnWndProc   = &testOriginWndProc;
+    wc.hInstance     = ::GetModuleHandleW (nullptr);
+    wc.lpszClassName = L"Y2KTestSysBackdropMenuClass";
+    ::RegisterClassW (&wc);
 
-    if (sibling != nullptr)
+    HWND testHwnd = ::CreateWindowExW (
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"Y2KSysBackdropMenu",
+        WS_POPUP, -20000, -20000, 200, 120,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    if (testHwnd != nullptr)
     {
-        struct HostDocWin final : public juce::DocumentWindow
+        std::vector<PinkXP::BackdropMode> picked;
+        WindowSystemBackdropMenuGuard menuGuard;
+
+        const bool attached = menuGuard.attachToRawHwnd (testHwnd, [&] (PinkXP::BackdropMode m) { picked.push_back (m); });
+        const LONG_PTR attachedStyle = ::GetWindowLongPtrW (testHwnd, GWL_STYLE);
+        HMENU sysMenu = ::GetSystemMenu (testHwnd, FALSE);
+        const bool hasSysItems = (sysMenu != nullptr)
+                              && (::GetMenuState (sysMenu, WindowSystemBackdropMenuGuard::kCmdNormal,       MF_BYCOMMAND) != (UINT) -1)
+                              && (::GetMenuState (sysMenu, WindowSystemBackdropMenuGuard::kCmdGreenScreen,  MF_BYCOMMAND) != (UINT) -1)
+                              && (::GetMenuState (sysMenu, WindowSystemBackdropMenuGuard::kCmdTransparent,  MF_BYCOMMAND) != (UINT) -1)
+                              && (::GetMenuState (sysMenu, WindowSystemBackdropMenuGuard::kCmdClickThrough, MF_BYCOMMAND) != (UINT) -1);
+        check (attached
+               && (attachedStyle & WS_SYSMENU) != 0
+               && (attachedStyle & WS_MAXIMIZEBOX) == 0
+               && hasSysItems,
+               "T9.1 WindowSystemBackdropMenuGuard adds WS_SYSMENU (no maximize) & all 4 taskbar system menu items");
+
+        // 触发 WM_SYSCOMMAND kCmdTransparent + 派发 callAsync
+        ::SendMessageW (testHwnd, WM_SYSCOMMAND, WindowSystemBackdropMenuGuard::kCmdTransparent, 0);
+        for (int r = 0; r < 5; ++r)
         {
-            HostDocWin() : juce::DocumentWindow ("Y2KPinTest", juce::Colours::black, 0)
+            MSG msg {};
+            while (::PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
             {
-                setUsingNativeTitleBar (false);
-                setTitleBarHeight (0);
-                setDropShadowEnabled (false);
-                setOpaque (true);
+                ::TranslateMessage (&msg);
+                ::DispatchMessageW (&msg);
             }
-            juce::BorderSize<int> getBorderThickness() const override { return {}; }
-        };
-
-        Y2KmeterAudioProcessor proc;
-        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
-            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
-        HostDocWin topWin;
-        topWin.setContentNonOwned (ed.get(), false);
-        topWin.setBounds (-20000, -20000, 640, 380);
-        topWin.addToDesktop();
-        if (auto* p = topWin.getPeer())
-            if (p->getAvailableRenderingEngines().size() > 1)
-                p->setCurrentRenderingEngine (0);
-        topWin.setVisible (true);
-
-        auto* guard = ed->getDesktopBottomPinGuardForTest();
-        HWND edHwnd = reinterpret_cast<HWND> (topWin.getWindowHandle());
-        constexpr LONG_PTR kManagedEx = (LONG_PTR) (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW);
-
-        if (guard != nullptr && edHwnd != nullptr)
-        {
-            // 窗口创建后把普通同级窗抬到最顶非置顶层，构造确定性 Z 序基线
-            ::SetWindowPos (sibling, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-            const LONG_PTR styleBefore = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
-            const LONG_PTR exBefore    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
-
-            ed->setPinToDesktopActive (true);
-            const LONG_PTR stylePinned = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
-            const LONG_PTR exPinned    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
-            const bool pinnedOk = guard->isAttached()
-                               && ::GetParent (edHwnd) == nullptr
-                               && (stylePinned & WS_CHILD) == 0
-                               && stylePinned == styleBefore
-                               && (exPinned & WS_EX_TOOLWINDOW) != 0
-                               && (exPinned & WS_EX_APPWINDOW) == 0
-                               && ::IsWindowVisible (edHwnd)
-                               && isHwndAboveForTest (sibling, edHwnd);
-            check (pinnedOk,
-                   "T9.2 attach keeps genuine top-level HWND (GetParent==nullptr, zero WS_CHILD, identical GWL_STYLE, WS_EX_TOOLWINDOW) strictly below normal sibling",
-                   "parentNull=" + juce::String (::GetParent (edHwnd) == nullptr ? 1 : 0)
-                   + " child=" + juce::String ((stylePinned & WS_CHILD) != 0 ? 1 : 0)
-                   + " styleSame=" + juce::String (stylePinned == styleBefore ? 1 : 0)
-                   + " below=" + juce::String (isHwndAboveForTest (sibling, edHwnd) ? 1 : 0));
-
-            // 20 次 reassert + 外部抢顶：0 次重复完整附着，Z 序始终低于普通同级窗
-            const uint64_t fullAttachBefore = guard->getFullAttachCountForTest();
-            bool alwaysBelow = true;
-            for (int i = 0; i < 20; ++i)
-            {
-                ed->reassertPinToDesktopAfterPeerChange();
-                if (i == 10)
-                    ::SetWindowPos (edHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                if (! isHwndAboveForTest (sibling, edHwnd) || ::GetParent (edHwnd) != nullptr
-                    || (::GetWindowLongPtrW (edHwnd, GWL_STYLE) & WS_CHILD) != 0)
-                    alwaysBelow = false;
-            }
-            const uint64_t extraFullAttach = guard->getFullAttachCountForTest() - fullAttachBefore;
-            check (alwaysBelow && extraFullAttach == 0,
-                   "T9.3 20 idempotent reasserts + external HWND_TOP raise keep window below normal sibling with 0 re-attaches",
-                   "extraFullAttach=" + juce::String ((juce::int64) extraFullAttach));
-
-            ed->setPinToDesktopActive (false);
-            const LONG_PTR styleAfter = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
-            const LONG_PTR exAfter    = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
-            check (! guard->isAttached()
-                   && styleAfter == styleBefore
-                   && (exAfter & kManagedEx) == (exBefore & kManagedEx)
-                   && ::IsWindowVisible (edHwnd)
-                   && ::GetParent (edHwnd) == nullptr
-                   && reinterpret_cast<HWND> (topWin.getWindowHandle()) == edHwnd,
-                   "T9.4 detach restores exact GWL_STYLE, GWL_EXSTYLE managed bits, visibility & top-level parent on the SAME HWND");
-
-            // 5 轮 attach / detach（Normal <-> Transparent 交替）：HWND 零重建、样式逐位还原、软件渲染不崩溃
-            bool cyclesOk = true;
-            juce::String cycleDetail;
-            for (int cycle = 0; cycle < 5; ++cycle)
-            {
-                PinkXP::applyBackdropMode ((cycle % 2) == 0 ? PinkXP::BackdropMode::transparent
-                                                            : PinkXP::BackdropMode::normal);
-                ed->setPinToDesktopActive (true);
-                const LONG_PTR sP = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
-                const LONG_PTR eP = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
-                if (! guard->isAttached() || ::GetParent (edHwnd) != nullptr || (sP & WS_CHILD) != 0
-                    || sP != styleBefore || (eP & WS_EX_TOOLWINDOW) == 0)
-                {
-                    cyclesOk = false;
-                    cycleDetail = "pinned-state mismatch at cycle " + juce::String (cycle);
-                }
-
-                ed->setPinToDesktopActive (false);
-                const LONG_PTR sU = ::GetWindowLongPtrW (edHwnd, GWL_STYLE);
-                const LONG_PTR eU = ::GetWindowLongPtrW (edHwnd, GWL_EXSTYLE);
-                if (guard->isAttached() || sU != styleBefore || (eU & kManagedEx) != (exBefore & kManagedEx)
-                    || ! ::IsWindowVisible (edHwnd) || ::GetParent (edHwnd) != nullptr
-                    || reinterpret_cast<HWND> (topWin.getWindowHandle()) != edHwnd)
-                {
-                    cyclesOk = false;
-                    cycleDetail = "restore mismatch at cycle " + juce::String (cycle);
-                }
-
-                juce::Image probe (juce::Image::ARGB, 160, 100, true, juce::SoftwareImageType {});
-                juce::Graphics pg (probe);
-                ed->paintEntireComponent (pg, true);
-            }
-            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
-            check (cyclesOk,
-                   "T9.5 5 attach/detach cycles across Normal <-> Transparent keep the same live HWND, zero WS_CHILD and exact style restore",
-                   cycleDetail);
+            juce::Thread::sleep (10);
         }
-        else
-        {
-            check (false, "T9.2 Editor exposes DesktopBottomPinGuard and a live desktop HWND");
-        }
+        check (picked.size() == 1 && picked.back() == PinkXP::BackdropMode::transparent,
+               "T9.2 Sending WM_SYSCOMMAND kCmdTransparent invokes backdrop callback asynchronously");
 
-        ed->setPinToDesktopActive (false);
-        topWin.clearContentComponent();
-        topWin.removeFromDesktop();
-        ed.reset();
-        ::DestroyWindow (sibling);
+        // UIPI WM_COPYDATA 放行测试（确保 Explorer Jump List 二次拉起必达 JUCE MultipleInstanceHandler）
+        const bool uipiWinOk = allowWmCopyDataThroughUipiForWindow (testHwnd);
+        allowWmCopyDataThroughUipiForCurrentProcess();
+        check (uipiWinOk, "T9.3 allowWmCopyDataThroughUipiForWindow & ForCurrentProcess succeed cleanly on live HWND");
+
+        // 卸载后原 WndProc 链完好无损
+        menuGuard.uninstall();
+        gSentinelHitCount = 0;
+        const LRESULT r1 = ::SendMessageW (testHwnd, kTestSentinelMsg, 0, 0);
+        const LONG_PTR restoredStyle = ::GetWindowLongPtrW (testHwnd, GWL_STYLE);
+        check (r1 == 0x1337 && gSentinelHitCount == 1 && (restoredStyle & WS_SYSMENU) == 0,
+               "T9.4 uninstall cleanly restores original WndProc chain and WS_SYSMENU bit");
+
+        ::DestroyWindow (testHwnd);
     }
-
-    // 2) Challenge 3: WindowSystemBackdropMenuGuard + DesktopBottomPinGuard 乱序 SetWindowSubclass 组合测试
+    else
     {
-        WNDCLASSW wc {};
-        wc.lpfnWndProc   = &testOriginWndProc;
-        wc.hInstance     = ::GetModuleHandleW (nullptr);
-        wc.lpszClassName = L"Y2KTestSubclassOrderClass";
-        ::RegisterClassW (&wc);
-
-        HWND testHwnd = ::CreateWindowExW (
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            wc.lpszClassName, L"Y2KSubclassOrder",
-            WS_POPUP, -20000, -20000, 200, 120,
-            nullptr, nullptr, wc.hInstance, nullptr);
-        if (testHwnd != nullptr)
-        {
-            WindowSystemBackdropMenuGuard menuGuard;
-            DesktopBottomPinGuard         pinGuard;
-
-            const bool menuOk = menuGuard.attachToRawHwnd (testHwnd, [](PinkXP::BackdropMode) {});
-            pinGuard.attach (testHwnd);
-
-            // 刻意乱序：先卸载先挂载的 menuGuard，pinGuard 仍挂载中 -> 原 WndProc 必须完整收到消息！
-            menuGuard.uninstall();
-            gSentinelHitCount = 0;
-            const LRESULT r1 = ::SendMessageW (testHwnd, kTestSentinelMsg, 0, 0);
-
-            pinGuard.detach();
-            const LRESULT r2 = ::SendMessageW (testHwnd, kTestSentinelMsg, 0, 0);
-
-            check (menuOk && r1 == 0x1337 && r2 == 0x1337 && gSentinelHitCount == 2,
-                   "T9.8 Out-of-order SetWindowSubclass uninstall (menuGuard before pinGuard) preserves original WndProc chain",
-                   "r1=" + juce::String ((juce::int64) r1) + " r2=" + juce::String ((juce::int64) r2));
-
-            ::DestroyWindow (testHwnd);
-        }
-        ::UnregisterClassW (wc.lpszClassName, wc.hInstance);
+        check (false, "T9.1 Created live Win32 HWND for system menu guard test");
     }
+    ::UnregisterClassW (wc.lpszClassName, wc.hInstance);
    #else
     check (true, "T9.1 Non-Windows platform real-HWND Win32 test skipped cleanly");
    #endif
@@ -1269,7 +1112,6 @@ void dumpP02Screenshots (const juce::File& outDir)
         std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
         auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
         jassert (ed != nullptr);
-        ed->setPinToDesktopActive (true);
 
         juce::Image frame = renderLiveEditor (proc, *ed, kW, kH);
         juce::Graphics g (frame);
@@ -1288,8 +1130,7 @@ void dumpP02Screenshots (const juce::File& outDir)
             { y2k::tr ("Launch Winamp"),                         false, false, false, false },
             { y2k::tr ("Steam Workshop"),                        false, false, false, false },
             { y2k::tr ("Quick Setup Wizard..."),                 false, false, false, false },
-            { y2k::tr ("Always on Top"),                         false, false, false, false },
-            { y2k::tr ("Pin to Desktop"),                        true,  false, false, false },
+            { y2k::tr ("Always on Top"),                         true,  false, false, false },
             { {},                                                false, false, false, true  },
             { y2k::tr ("Backdrop Mode"),                         false, true,  false, false },
             { {},                                                false, false, false, true  },
@@ -1347,7 +1188,6 @@ void dumpP02Screenshots (const juce::File& outDir)
         auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
         jassert (ed != nullptr);
 
-        ed->setPinToDesktopActive (true);
         ed->setPowerThrottleMode (y2k::standalone::PowerThrottleMode::silenceEco, 15);
         juce::Image frame = renderLiveEditor (proc, *ed, kW, kH);
 
@@ -1366,7 +1206,6 @@ void dumpP02Screenshots (const juce::File& outDir)
         std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc.createEditor());
         auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
         jassert (ed != nullptr);
-        ed->setPinToDesktopActive (true);
 
         juce::Image frame = renderLiveEditor (proc, *ed, kW, kH);
         juce::Graphics g (frame);
@@ -1419,13 +1258,13 @@ int main (int argc, char** argv)
 
     testPowerThrottleStateMachine();
     testFullscreenOccluderWhitelist();
-    testWindowLayerMutualExclusionAndEditorWiring();
+    testEditorPowerThrottleAndTaskbarBackdropWiring();
     testAutostartDualTrackAndDryRun();
     testP01TelemetryChannelAlignment();
     testSteamResidentHandoffContent();
     testI18nCoverage();
     testInstallerUninstallCleanup();
-    testRealHwndDesktopBottomPinAndSubclassComposition();
+    testRealHwndSystemBackdropMenuAndUipi();
 
     if (screenshotDir.isNotEmpty())
         dumpP02Screenshots (juce::File (screenshotDir));

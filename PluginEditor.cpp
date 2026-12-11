@@ -58,7 +58,6 @@
 #include "source/ui/WorkshopBrowserWindow.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/SteamReviewBanner.h"
-#include "source/ui/DesktopBottomPin.h"
 #include "source/ui/SteamResidentHandoffDialog.h"
 #include "source/standalone/PowerThrottleController.h"
 #include "source/network/TelemetryClient.h"
@@ -3877,8 +3876,6 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
 
     // 4.0) 永久脱离态窗口 Z 序守卫（确保 Winamp 无论主窗口是否开启置顶按钮都始终盖住主窗口）
     alwaysAboveMainGuard_ = std::make_unique<y2k::winutil::AlwaysAboveMainZOrderGuard>();
-    // 桌面底层贴墙：纯顶层 HWND 实现（零 SetParent / 零 WS_CHILD，绝不损坏 OpenGLContext）
-    desktopBottomPinGuard_ = std::make_unique<y2k::winutil::DesktopBottomPinGuard>();
     markUiInteractionNow();
     addMouseListener (&uiInteractionListener_, /*wantsEventsForAllNestedChildComponents=*/true);
     alwaysAboveMainGuard_->setAlwaysAboveProvider ([this]() -> std::vector<void*>
@@ -4298,11 +4295,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 dockFloatingModule (item.first, item.second);
         }
 
-        // ★ 预设切换前：先退出 Hide（窗口展开回常驻态）。
-        //   applyLayoutPreset 通过 getCanvasArea() 反推 overheadH 时依赖 chromeVisible；
-        //   Hide 态 canvas 满铺会让 overheadH 少算工具栏高度。
-        //   v2.8.2：L 只是交互闸门、不再改 resizeLimits，因此预设切换无需解锁 L。
-        if (workspace != nullptr && ! workspace->isChromeVisible())
+        // ★ 预设切换前：若处于 Hide 态，先临时展开以保证 applyLayoutPreset 反推 overheadH 精确，
+        //   预设落位完毕后原样还原用户的 Hide 状态（严格遵守「预设只改布局、不改 Hide/外观」）。
+        const bool restoreHiddenChromeAfterPreset = (workspace != nullptr && ! workspace->isChromeVisible());
+        if (restoreHiddenChromeAfterPreset)
             workspace->setChromeVisible (true);
 
         // v3.7：若用户在引导期间手动从下拉切换了其他布局预设，尊重其意图并正常收尾引导
@@ -4319,6 +4315,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         {
             applyLayoutPreset ((int) preset);
         }
+
+        if (restoreHiddenChromeAfterPreset && workspace != nullptr && workspace->isChromeVisible())
+            workspace->setChromeVisible (false);
     };
 
     // 4.05b) 预设 Save/Load —— 仅做透传：workspace 已经弹完 FileChooser，
@@ -5055,8 +5054,6 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 
     // 尽早解绑全子树鼠标监听与主窗口 Z 序子类化守卫，避免析构清理期间回调到悬垂状态
     removeMouseListener (&uiInteractionListener_);
-    if (desktopBottomPinGuard_ != nullptr)
-        desktopBottomPinGuard_->detach();
     if (alwaysAboveMainGuard_ != nullptr)
         alwaysAboveMainGuard_->detach();
 
@@ -6792,21 +6789,8 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         const auto& meta = y2k::preset::getVerticalFramePresetMeta (vId);
         activePresetDisplayName_ = meta.titleEn;
 
-        // 无论从主工具栏预设下拉还是 OBS 指南触发，9:16 竖屏录屏框都必须自动开启透明穿底中窗并收起底栏，
-        // 并同步推荐主题/皮肤，绝不把用户留在实心不透明黑底上把 DAW 钢琴卷帘遮死！
-        if (! isPluginHost)
-        {
-            PinkXP::applyTheme (meta.themeId);
-            PinkXP::applySkin  (meta.skinId);
-            if (PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
-                PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
-            if (isChromeVisible())
-            {
-                setChromeVisible (false);
-                revealArmed = true;
-            }
-        }
-
+        // 9:16 竖屏录屏框同样严格遵守「预设只改布局」原则：
+        //   只调整窗口尺寸与模块瓦片排布，绝不擅自改动用户当前主题色、皮肤、背景模式或底栏显示状态！
         auto* top = getTopLevelComponent();
         if (top == nullptr) top = this;
         const auto display  = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (top->getScreenBounds().getCentre());
@@ -7364,12 +7348,6 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
                     return ed->processor.getHostPlayheadSnapshot();
                 return {};
             };
-            mod->activeWorkshopIdProvider = [safeEd]() -> juce::String
-            {
-                if (auto* ed = safeEd.getComponent())
-                    return ed->getActiveWorkshopItemId();
-                return {};
-            };
             return mod;
         }
 
@@ -7826,9 +7804,6 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                 badgeX += bw + PinkXP::ui (4);
             };
 
-            if (pinToDesktopActive_)
-                drawStatusBadge (y2k::tr ("WALL"), PinkXP::pink100, PinkXP::ink);
-
             if (powerThrottleMode_ == y2k::standalone::PowerThrottleMode::silenceEco)
             {
                 const auto ecoFg = (PinkXP::warn.getPerceivedBrightness() > 0.52f)
@@ -7844,7 +7819,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
-        // 3) 右上角按钮组（从右到左：关闭 × / 固定置顶 ★ / 底层贴墙 ⤓ / 最小化 _ / 锁定 L ）
+        // 3) 右上角按钮组（从右到左：关闭 × / 固定置顶 ★ / 最小化 _ / 锁定 L ）
         //    · 插件宿主模式（VST3 等）：完全不画按钮 —— 宿主自带系统级
         //      最小化/关闭按钮，我们只保留"软件名 + 版本号 + 官网"文字抬头。
         //    样式完全参考 XP：drawRaised + hover 粉色 + pressed 凹陷
@@ -7857,7 +7832,7 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                                      int glyphDxWhenIdle,
                                      int glyphDyWhenIdle)
             {
-                // Pin / Wall / Lock 激活时呈现"凹陷锁定"视觉
+                // Pin / Lock 激活时呈现"凹陷锁定"视觉
                 if (pressed || activeLatched)
                     PinkXP::drawPressed (g, rc, activeLatched ? PinkXP::pink300 : PinkXP::pink100);
                 else
@@ -7869,42 +7844,18 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
                                                      glyphDxWhenIdle, glyphDyWhenIdle);
             };
 
-            auto drawDesktopWallBtn = [&] (juce::Rectangle<int> rc)
-            {
-                const bool active = wallButtonPressed_ || pinToDesktopActive_;
-                if (active)
-                    PinkXP::drawPressed (g, rc, pinToDesktopActive_ ? PinkXP::pink300 : PinkXP::pink100);
-                else
-                    PinkXP::drawRaised  (g, rc, wallButtonHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-
-                // 像素风「贴到底层桌面」图标：向下箭头 + 实心桌面底墙线（0 渐变、0 模糊、全像素对齐）
-                const int cx = rc.getCentreX() + (active ? 1 : 0);
-                const int cy = rc.getCentreY() + (active ? 1 : 0);
-                g.setColour (PinkXP::ink);
-                // 竖杆 (2x4)
-                g.fillRect (cx - 1, cy - 5, 2, 4);
-                // 箭头尖 (6x1 -> 4x1 -> 2x1)
-                g.fillRect (cx - 3, cy - 1, 6, 1);
-                g.fillRect (cx - 2, cy,     4, 1);
-                g.fillRect (cx - 1, cy + 1, 2, 1);
-                // 桌面底墙横条 (10x2)
-                g.fillRect (cx - 5, cy + 3, 10, 2);
-            };
-
             // 3a-lock) 布局锁定按钮（v1.8.3 新增）："L" 作为 Lock 的助记符号
             drawTitleBtn (getLockButtonBounds(),
                           lockButtonHovered, lockButtonPressed, layoutLocked,
                           "L", 12.0f, -1, -2);
 
-            // 3a) 最小化按钮 + 3a-wall) 桌面底层贴墙 + 3b) 固定（置顶）按钮
+            // 3a) 最小化按钮 + 3b) 固定（置顶）按钮
             //   stick 模式（AppBar 驻留）下隐藏。
             if (! stickActive)
             {
                 drawTitleBtn (getMinimiseButtonBounds(),
                               minButtonHovered, minButtonPressed, false,
                               "_", 12.0f, -1, -3);
-
-                drawDesktopWallBtn (getDesktopWallButtonBounds());
 
                 drawTitleBtn (getPinButtonBounds(),
                               pinButtonHovered, pinButtonPressed, alwaysOnTopActive,
@@ -8553,10 +8504,7 @@ void Y2KmeterAudioProcessorEditor::visibilityChanged()
         {
             if (top != this)
             {
-                if (pinToDesktopActive_)
-                    setPinToDesktopActive (true);
-                else
-                    setAlwaysOnTopActive (alwaysOnTopActive);
+                setAlwaysOnTopActive (alwaysOnTopActive);
                 syncWindowResizeLimits();
             }
         }
@@ -8610,26 +8558,16 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getPinButtonBounds() const
     return { cb.getX() - gap - s, cb.getY(), s, s };
 }
 
-juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getDesktopWallButtonBounds() const
-{
-    if (stickActive) return {};
-
-    auto pb = getPinButtonBounds();
-    const int s = PinkXP::ui (closeButtonSize);
-    const int gap = PinkXP::ui (titleButtonGap);
-    return { pb.getX() - gap - s, pb.getY(), s, s };
-}
-
 juce::Rectangle<int> Y2KmeterAudioProcessorEditor::getMinimiseButtonBounds() const
 {
     // stick 驻留态：最小化按钮隐藏，不占位
     if (stickActive) return {};
 
-    // 桌面贴墙按钮左侧：最小化按钮
-    auto wb = getDesktopWallButtonBounds();
+    // 固定（置顶）按钮左侧：最小化按钮
+    auto pb = getPinButtonBounds();
     const int s = PinkXP::ui(closeButtonSize);
     const int gap = PinkXP::ui(titleButtonGap);
-    return { wb.getX() - gap - s, wb.getY(), s, s };
+    return { pb.getX() - gap - s, pb.getY(), s, s };
 }
 
 // 最小化按钮左侧（最左那一个）：布局锁定按钮（v1.8.3 新增）
@@ -8880,28 +8818,11 @@ void Y2KmeterAudioProcessorEditor::handlePinClicked()
     setAlwaysOnTopActive (! alwaysOnTopActive);
 }
 
-void Y2KmeterAudioProcessorEditor::handleDesktopWallClicked()
-{
-    setPinToDesktopActive (! pinToDesktopActive_);
-}
-
 // 直接设置"固定置顶"状态（供 handlePinClicked 与 StandaloneApp 恢复使用）
-//   与「桌面底层贴墙」严格互斥：开启置顶时自动解绑底层贴墙。
 void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
 {
-    const bool pinWasActive = pinToDesktopActive_;
-    if (shouldBeOnTop && pinToDesktopActive_)
-    {
-        pinToDesktopActive_ = false;
-        if (desktopBottomPinGuard_ != nullptr)
-            desktopBottomPinGuard_->detach();
-    }
-
     alwaysOnTopActive = shouldBeOnTop;
     initialAlwaysOnTopApplied = true;
-
-    if (shouldBeOnTop && pinWasActive && onPinToDesktopChanged)
-        onPinToDesktopChanged (false);
 
     // 主窗口藏入托盘期间仅更新状态位，避免对隐藏 HWND 发多余 SetWindowPos/repaint；
     // 从托盘恢复主窗口时会统一强推一次真实 HWND_TOPMOST。
@@ -8924,106 +8845,6 @@ void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
 
     enforceAlwaysFloatingAboveMain();
     repaint (getTitleBarBounds());
-}
-
-void Y2KmeterAudioProcessorEditor::setPinToDesktopActive (bool shouldPinToDesktop)
-{
-    const auto curMode = pinToDesktopActive_
-                             ? y2k::winutil::WindowLayerMode::pinToDesktop
-                             : (alwaysOnTopActive ? y2k::winutil::WindowLayerMode::alwaysOnTop
-                                                  : y2k::winutil::WindowLayerMode::normal);
-    const auto reqMode = shouldPinToDesktop
-                             ? y2k::winutil::WindowLayerMode::pinToDesktop
-                             : y2k::winutil::WindowLayerMode::normal;
-    const auto tr = y2k::winutil::resolveLayerTransition (curMode, reqMode, false);
-
-    const bool changed = (pinToDesktopActive_ != tr.pinToDesktop);
-    pinToDesktopActive_ = tr.pinToDesktop;
-    initialAlwaysOnTopApplied = true;
-
-    if (tr.pinToDesktop)
-    {
-        alwaysOnTopActive = false;
-
-       #if JUCE_WINDOWS
-        if (tr.exitStickMode && stickActive)
-            exitStickMode();
-       #endif
-
-        if (! mainWindowHiddenInTray_)
-        {
-            if (auto* top = getTopLevelComponent())
-            {
-                if (top->isOnDesktop())
-                {
-                    lastPinnedTopBounds_ = top->getScreenBounds();
-                    top->setAlwaysOnTop (false);
-                    if (desktopBottomPinGuard_ != nullptr)
-                        desktopBottomPinGuard_->attach (top->getWindowHandle());
-                }
-            }
-        }
-    }
-    else
-    {
-        const bool wasAttached = (desktopBottomPinGuard_ != nullptr && desktopBottomPinGuard_->isAttached());
-        if (desktopBottomPinGuard_ != nullptr)
-            desktopBottomPinGuard_->detach();
-        if (wasAttached && ! mainWindowHiddenInTray_)
-        {
-            // 取消贴墙：立刻重绘并请求一帧 GL，保证 UI 连续可交互且清晰
-            repaint();
-            RequestGlFrame();
-        }
-    }
-
-    if (changed && onPinToDesktopChanged)
-        onPinToDesktopChanged (pinToDesktopActive_);
-
-    if (changed && pinToDesktopActive_ && workspace != nullptr && ! mainWindowHiddenInTray_)
-        workspace->showStatusToast (
-            y2k::tr ("Pinned to desktop bottom layer (below all apps) - right-click Tray to unpin; use Ctrl+P click-through to access desktop icons"));
-
-    if (! mainWindowHiddenInTray_)
-    {
-        enforceAlwaysFloatingAboveMain();
-        repaint (getTitleBarBounds());
-    }
-}
-
-void Y2KmeterAudioProcessorEditor::reassertPinToDesktopAfterPeerChange()
-{
-    if (editorBeingDestructed || isPluginHost || mainWindowHiddenInTray_)
-        return;
-
-    if (pinToDesktopActive_)
-    {
-        if (auto* top = getTopLevelComponent(); top != nullptr && top->isOnDesktop())
-        {
-            const auto sb = top->getScreenBounds();
-            if (! sb.isEmpty())
-                lastPinnedTopBounds_ = sb;
-            top->setAlwaysOnTop (false);
-            if (desktopBottomPinGuard_ != nullptr)
-                desktopBottomPinGuard_->attach (top->getWindowHandle());
-        }
-        enforceAlwaysFloatingAboveMain();
-        repaint (getTitleBarBounds());
-    }
-    else if (desktopBottomPinGuard_ != nullptr && desktopBottomPinGuard_->isAttached())
-    {
-        desktopBottomPinGuard_->detach();
-        repaint();
-        RequestGlFrame();
-    }
-}
-
-void Y2KmeterAudioProcessorEditor::ensurePinToDesktopSurvivesShowDesktop() noexcept
-{
-    if (editorBeingDestructed || isPluginHost || mainWindowHiddenInTray_ || ! pinToDesktopActive_)
-        return;
-    if (desktopBottomPinGuard_ != nullptr)
-        desktopBottomPinGuard_->ensureAboveDesktopShellIfOccluded();
 }
 
 void Y2KmeterAudioProcessorEditor::setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps)
@@ -9591,13 +9412,9 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
 
             closeButtonHovered = closeButtonPressed = false;
             pinButtonHovered   = pinButtonPressed   = false;
-            wallButtonHovered_ = wallButtonPressed_ = false;
             minButtonHovered   = minButtonPressed   = false;
             lockButtonHovered  = lockButtonPressed  = false;
             titleTextHovered   = false;
-
-            if (desktopBottomPinGuard_ != nullptr)
-                desktopBottomPinGuard_->detach();
 
             chromeRevealPoller.stopTimer();
             if (chromeRevealed)
@@ -10023,8 +9840,6 @@ void Y2KmeterAudioProcessorEditor::redockStickAfterGeometryChange()
 void Y2KmeterAudioProcessorEditor::enterStickMode()
 {
     if (stickActive || workspace == nullptr) return;
-    if (pinToDesktopActive_)
-        setPinToDesktopActive (false);
 
     // Hide 态下进入：先在当前几何（含伪全屏）下展开 chrome → 进入 stick → 再收起。
     //   注意：必须在展开并完成普通/全屏态备份之后再清除 pseudoFullScreen，
@@ -11120,11 +10935,6 @@ juce::String Y2KmeterAudioProcessorEditor::getTooltip()
                      alwaysOnTopActive ? juce::String ("ON - the window floats above other apps. Click to release it.")
                                        : juce::String ("OFF - click to keep the window above other apps."));
 
-    if (wallButtonHovered_)
-        return make ("Pin to Desktop",
-                     pinToDesktopActive_ ? juce::String ("ON - anchored on the desktop wallpaper layer behind normal windows. Click to release.")
-                                         : juce::String ("OFF - click to pin the window to the desktop layer (wallpaper mode)."));
-
     if (minButtonHovered)
     {
         if (onMinimizeRequested && isMinimizeToTrayEnabled && isMinimizeToTrayEnabled())
@@ -11215,19 +11025,17 @@ void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
                                      : juce::MouseCursor::NormalCursor);
         }
 
-        // 隐藏态下不再有 pin/wall/minimise 按钮；强制清零以免切换回显示态时有残留 hover 视觉
+        // 隐藏态下不再有 pin/minimise 按钮；强制清零以免切换回显示态时有残留 hover 视觉
         if (pinButtonHovered)   pinButtonHovered   = false;
-        if (wallButtonHovered_) wallButtonHovered_ = false;
         if (minButtonHovered)   minButtonHovered   = false;
     }
     else
     {
         updateHover (closeButtonHovered, getCloseButtonBounds());
-        // stick 模式：pin/wall/minimise 已隐藏，跳过 hover 检测（避免 cursor 变化）
+        // stick 模式：pin/minimise 已隐藏，跳过 hover 检测（避免 cursor 变化）
         if (! stickActive)
         {
             updateHover (pinButtonHovered,   getPinButtonBounds());
-            updateHover (wallButtonHovered_, getDesktopWallButtonBounds());
             updateHover (minButtonHovered,   getMinimiseButtonBounds());
         }
         updateHover (lockButtonHovered,  getLockButtonBounds());
@@ -11275,7 +11083,6 @@ void Y2KmeterAudioProcessorEditor::mouseExit(const juce::MouseEvent& e)
     // 统一清理（两套 rect 都 repaint 一下开销可忽略）
     clearHover (closeButtonHovered, getCloseButtonBounds());
     clearHover (pinButtonHovered,   getPinButtonBounds());
-    clearHover (wallButtonHovered_, getDesktopWallButtonBounds());
     clearHover (minButtonHovered,   getMinimiseButtonBounds());
     clearHover (lockButtonHovered,  getLockButtonBounds());
 
@@ -11367,12 +11174,6 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
     {
         pinButtonPressed = true;
         repaint (getPinButtonBounds());
-        return;
-    }
-    if (! stickActive && getDesktopWallButtonBounds().contains (e.getPosition()))
-    {
-        wallButtonPressed_ = true;
-        repaint (getDesktopWallButtonBounds());
         return;
     }
     if (! stickActive && getMinimiseButtonBounds().contains (e.getPosition()))
@@ -11577,14 +11378,6 @@ void Y2KmeterAudioProcessorEditor::mouseUp(const juce::MouseEvent& e)
         if (stillOn) handlePinClicked();
         return;
     }
-    if (wallButtonPressed_)
-    {
-        wallButtonPressed_ = false;
-        const bool stillOn = getDesktopWallButtonBounds().contains (e.getPosition());
-        repaint (getDesktopWallButtonBounds());
-        if (stillOn) handleDesktopWallClicked();
-        return;
-    }
     if (minButtonPressed)
     {
         minButtonPressed = false;
@@ -11638,10 +11431,9 @@ void Y2KmeterAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
     const auto pos = e.getPosition();
     if (! getTitleBarBounds().contains (pos)) return;
 
-    if (getCloseButtonBounds()      .contains (pos)) return;
-    if (getPinButtonBounds()        .contains (pos)) return;
-    if (getDesktopWallButtonBounds().contains (pos)) return;
-    if (getMinimiseButtonBounds()   .contains (pos)) return;
+    if (getCloseButtonBounds()   .contains (pos)) return;
+    if (getPinButtonBounds()     .contains (pos)) return;
+    if (getMinimiseButtonBounds().contains (pos)) return;
     if (getLockButtonBounds()       .contains (pos)) return;
 
     {
@@ -16629,16 +16421,10 @@ juce::String Y2KmeterAudioProcessorEditor::getActiveWorkshopItemId() const
     return processor.getActiveWorkshopItemId();
 }
 
-void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id,
-                                                             bool applyRecommendedTheme)
+void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id)
 {
-    const auto& meta = y2k::preset::getVerticalFramePresetMeta (id);
-    if (applyRecommendedTheme)
-    {
-        PinkXP::applyTheme (meta.themeId);
-        PinkXP::applySkin  (meta.skinId);
-    }
-
+    // 严格遵守「预设只改布局」原则：仅切换 9:16 竖屏窗口尺寸与瓦片排布，
+    // 绝不改动用户当前主题色、皮肤、背景模式或底栏状态！
     const auto lp = (id == y2k::preset::VerticalFramePresetId::crtUnderground)
                         ? ModuleWorkspace::LayoutPreset::verticalCrtUnderground
                   : (id == y2k::preset::VerticalFramePresetId::minimalVocal)
@@ -16650,8 +16436,6 @@ void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::Vertic
     windowSizeLocked_ = wasLocked;
     syncWindowResizeLimits();
 
-    if (applyRecommendedTheme && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
-        PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
 }
@@ -16718,7 +16502,7 @@ void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
     cbs.onApplyVerticalPreset = [safeEd] (y2k::preset::VerticalFramePresetId id)
     {
         if (auto* ed = safeEd.getComponent())
-            ed->applyVerticalFramePreset (id, /*applyRecommendedTheme=*/true);
+            ed->applyVerticalFramePreset (id);
     };
     cbs.onLanguageCycled = [safeEd]()
     {

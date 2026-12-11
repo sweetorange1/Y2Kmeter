@@ -100,7 +100,7 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         // 全部垂直分割点均取 k/16（在 1920px 与 1024px 下均为 8px 网格精确整数倍，杜绝缩放错位）：
         // 上区 [0..5/16]：TrackCard + 频谱；中区 [5/16..11/16]：16:9 完整透明穿底窗；下区 [11/16..1]：极光雷达 + 蹦迪桌宠 + 示波器
         m.tiles = {
-            { ModuleType::trackCard,    0.00f, 0.0000f, 1.00f, 0.1875f, "style", 0.0, "showHardwareBadge", 1.0, "showWorkshopBadge", 1.0 },
+            { ModuleType::trackCard,    0.00f, 0.0000f, 1.00f, 0.1875f, "style", 0.0 },
             { ModuleType::spectrum,     0.00f, 0.1875f, 1.00f, 0.3125f, "fillStyle", 4.0, "peakHold", 1.0 },
             { ModuleType::visualStage,  0.00f, 0.6875f, 0.50f, 0.8750f, "polar_mode", 0.0, "polar_color", 0.0 },
             { ModuleType::virtuPet,     0.50f, 0.6875f, 1.00f, 0.8750f },
@@ -123,7 +123,7 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY1    = 0.6875f;
         // 上区 [0..5/16]：CRT 铭牌 + 编织示波器；中区 [5/16..11/16]：16:9 透明窗；下区 [11/16..1]：实时扒谱 + 荧光频谱
         m.tiles = {
-            { ModuleType::trackCard,    0.00f, 0.0000f, 1.00f, 0.1875f, "style", 0.0, "showHardwareBadge", 1.0, "showWorkshopBadge", 1.0 },
+            { ModuleType::trackCard,    0.00f, 0.0000f, 1.00f, 0.1875f, "style", 0.0 },
             { ModuleType::wovenScope,   0.00f, 0.1875f, 1.00f, 0.3125f },
             { ModuleType::harmonicRoll, 0.00f, 0.6875f, 1.00f, 0.8750f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 1.0 },
             { ModuleType::spectrum,     0.00f, 0.8750f, 1.00f, 1.0000f, "fillStyle", 3.0, "peakHold", 1.0 }
@@ -145,7 +145,7 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY1    = 0.7500f;
         // 上区 [0..4/16]：Compact Bar 铭牌 + 响度表；中区 [4/16..12/16]：超大极净透明窗；下区 [12/16..1]：齿音高亮波形 + 频谱
         m.tiles = {
-            { ModuleType::trackCard, 0.00f, 0.0000f, 1.00f, 0.1250f, "style", 1.0, "showHardwareBadge", 1.0, "showWorkshopBadge", 1.0 },
+            { ModuleType::trackCard, 0.00f, 0.0000f, 1.00f, 0.1250f, "style", 1.0 },
             { ModuleType::loudness,  0.00f, 0.1250f, 1.00f, 0.2500f, "style", 1.0 },
             { ModuleType::waveform,  0.00f, 0.7500f, 1.00f, 0.8750f, "colorSource", 2.0 },
             { ModuleType::spectrum,  0.00f, 0.8750f, 1.00f, 1.0000f }
@@ -252,13 +252,10 @@ PresetPackage buildOfficialVerticalPresetPackage (VerticalFramePresetId id)
             state.setProperty ("producerCredit",    "PROD. BY @Y2K",                      nullptr);
             state.setProperty ("customBpm",         "140",                                nullptr);
             state.setProperty ("customKey",         "F#m",                                nullptr);
-            state.setProperty ("autoDetectBpmKey",  false,                                nullptr);
             state.setProperty ("showBpmKey",        true,                                 nullptr);
             state.setProperty ("showTransportBar",  true,                                 nullptr);
             state.setProperty ("showCoverSlot",     true,                                 nullptr);
-            state.setProperty ("pixelCoverFilter",  true,                                 nullptr);
-            state.setProperty ("showHardwareBadge", true,                                 nullptr);
-            state.setProperty ("showWorkshopBadge", true,                                 nullptr);
+            state.setProperty ("pixelCoverFilter",  false,                                nullptr);
             state.setProperty ("followSystem",      false,                                nullptr);
         }
         if (t.k1 != nullptr) state.setProperty (t.k1, t.v1, nullptr);

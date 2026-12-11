@@ -736,7 +736,6 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/SteamReviewBanner.h
   source/ui/SteamReviewBanner.cpp
   # P02 桌面常驻三件套 + Steam 双轨自启（零插件污染、零 Steam 头泄漏）
-  source/ui/DesktopBottomPin.h
   source/ui/SteamResidentHandoffDialog.h
   source/ui/SteamResidentHandoffDialog.cpp
   source/standalone/AutostartHelper.h

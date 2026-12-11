@@ -15,14 +15,6 @@
 
 namespace
 {
-    juce::String formatTimeMinSec (double seconds)
-    {
-        const int total = juce::jmax (0, (int) std::floor (seconds));
-        const int mins  = total / 60;
-        const int secs  = total % 60;
-        return juce::String (mins) + ":" + (secs < 10 ? "0" : "") + juce::String (secs);
-    }
-
     // 强制转换为 SoftwareImageType 并等比中心裁切缩放到 maxSide x maxSide（零 Direct2D、零 Image::rescaled）
     juce::Image makeSquareSoftwareCover (const juce::Image& src, int targetSide)
     {
@@ -113,40 +105,70 @@ namespace
         }
     }
 
-    void drawFallbackSynthLogoArt (juce::Graphics& g, juce::Rectangle<int> inner)
+    void drawDropLogoPlaceholder (juce::Graphics& g,
+                                  juce::Rectangle<int> inner,
+                                  bool overlayMode,
+                                  bool dropHighlight)
     {
-        g.setColour (juce::Colour (0xff180a16));
-        g.fillRect (inner);
-
-        // 复古合成器像素波形槽（纯直角像素格）
-        g.setColour (PinkXP::pink600.withAlpha (0.45f));
-        const int grid = juce::jmax (5, inner.getWidth() / 6);
-        for (int y = inner.getY() + grid; y < inner.getBottom(); y += grid)
-            g.fillRect (inner.getX(), y, inner.getWidth(), 1);
-        for (int x = inner.getX() + grid; x < inner.getRight(); x += grid)
-            g.fillRect (x, inner.getY(), 1, inner.getHeight());
-
-        // 9 列对称像素均衡条（硬朗千禧合成器标志）
-        static constexpr int kHeights[9] = { 2, 5, 8, 6, 10, 7, 9, 4, 3 };
-        const int barGap = juce::jmax (1, inner.getWidth() / 28);
-        const int pad    = juce::jmax (4, inner.getWidth() / 9);
-        const auto zone  = inner.reduced (pad);
-        if (zone.getWidth() < 12 || zone.getHeight() < 12)
+        if (inner.getWidth() < 10 || inner.getHeight() < 10)
             return;
 
-        const int barW = juce::jmax (2, (zone.getWidth() - barGap * 8) / 9);
-        const int totalW = barW * 9 + barGap * 8;
-        const int x0 = zone.getCentreX() - totalW / 2;
+        // 1) 硬朗无渐变底板（深/浅色主题与透明/绿幕覆层均保持高对比）
+        const juce::Colour bgCol = overlayMode
+                                       ? juce::Colour (0xff150a14)
+                                       : PinkXP::content.interpolatedWith (PinkXP::face, 0.35f);
+        g.setColour (bgCol);
+        g.fillRect (inner);
 
-        for (int i = 0; i < 9; ++i)
+        const juce::Colour frameCol = dropHighlight
+                                          ? PinkXP::sel
+                                          : (overlayMode ? PinkXP::sel.withAlpha (0.72f)
+                                                         : PinkXP::ink.withAlpha (0.42f));
+        const juce::Colour fgCol    = dropHighlight
+                                          ? PinkXP::sel
+                                          : (overlayMode ? juce::Colour (0xffe8dce8)
+                                                         : PinkXP::ink.withAlpha (0.78f));
+
+        // 2) 内圈硬像素虚线框（4px 实 / 3px 空，纯直角零圆角）
+        const auto dashRc = inner.reduced (juce::jlimit (3, 6, inner.getWidth() / 16));
+        if (dashRc.getWidth() >= 10 && dashRc.getHeight() >= 10)
         {
-            const int h = juce::jmax (3, (zone.getHeight() * kHeights[i]) / 11);
-            const int x = x0 + i * (barW + barGap);
-            const int y = zone.getBottom() - h;
-            g.setColour ((i == 4 || i == 2 || i == 6) ? PinkXP::sel : PinkXP::pink300);
-            g.fillRect (x, y, barW, h);
-            g.setColour (PinkXP::hl);
-            g.fillRect (x, y, barW, juce::jmin (2, h));
+            g.setColour (frameCol);
+            constexpr int kDash = 4;
+            constexpr int kStep = 7;
+            for (int x = dashRc.getX(); x < dashRc.getRight(); x += kStep)
+            {
+                const int w = juce::jmin (kDash, dashRc.getRight() - x);
+                g.fillRect (x, dashRc.getY(), w, 1);
+                g.fillRect (x, dashRc.getBottom() - 1, w, 1);
+            }
+            for (int y = dashRc.getY(); y < dashRc.getBottom(); y += kStep)
+            {
+                const int h = juce::jmin (kDash, dashRc.getBottom() - y);
+                g.fillRect (dashRc.getX(), y, 1, h);
+                g.fillRect (dashRc.getRight() - 1, y, 1, h);
+            }
+        }
+
+        // 3) 极简对称像素 "+" 图标 + 居中引导文案（拖入封面 / DROP LOGO）
+        const bool showLabel = (inner.getWidth() >= 52 && inner.getHeight() >= 52);
+        const int plusArm    = showLabel ? juce::jlimit (5, 8, inner.getWidth() / 14)
+                                         : juce::jlimit (3, 5, inner.getWidth() / 6);
+        const int cx = inner.getCentreX();
+        const int cy = showLabel ? (inner.getY() + inner.getHeight() * 38 / 100) : inner.getCentreY();
+
+        g.setColour (fgCol);
+        g.fillRect (cx - plusArm, cy - 1, plusArm * 2, 2);
+        g.fillRect (cx - 1, cy - plusArm, 2, plusArm * 2);
+
+        if (showLabel)
+        {
+            const juce::Rectangle<int> lblRc (dashRc.getX() + 2, cy + plusArm + 5,
+                                              juce::jmax (16, dashRc.getWidth() - 4),
+                                              juce::jmax (14, dashRc.getBottom() - (cy + plusArm + 7)));
+            g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+            g.setColour (fgCol);
+            g.drawText (y2k::tr ("DROP LOGO"), lblRc, juce::Justification::centred, true);
         }
     }
 
@@ -228,21 +250,6 @@ juce::String TrackCardModule::formatBarBeatText (const HostPlayheadSnapshot& sna
         barDigits = "0" + barDigits;
 
     return "BAR " + barDigits + "." + juce::String (beat1Based);
-}
-
-juce::String TrackCardModule::formatMusicKeyText (const y2k::music::Result& res)
-{
-    if (! res.keyValid || res.keyRoot < 0 || res.keyRoot > 11)
-        return {};
-    const auto sp = y2k::music::keySpelling (res.keyRoot, res.keyMode);
-    if (sp.name == nullptr)
-        return {};
-    return juce::String (sp.name) + (y2k::music::isMinorMode (res.keyMode) ? "m" : "");
-}
-
-juce::String TrackCardModule::sanitizeWorkshopDigits (const juce::String& raw)
-{
-    return raw.retainCharacters ("0123456789").substring (0, 16);
 }
 
 bool TrackCardModule::validateCoverImageHeaderBytes (const void* data,
@@ -416,11 +423,6 @@ TrackCardModule::~TrackCardModule()
         hub_.removeFrameListener (this);
         frameListenerAttached_ = false;
     }
-    if (musicAnalysisRetained_)
-    {
-        hub_.release (AnalyserHub::Kind::MusicAnalysis);
-        musicAnalysisRetained_ = false;
-    }
     mediaSub_.reset();
 }
 
@@ -449,7 +451,7 @@ void TrackCardModule::updateSubscriptions()
 {
     const bool active = isShowing() && isVisuallyActiveInWorkspace();
 
-    const bool wantFrame = active && (showBpmKey_ || showTransportBar_);
+    const bool wantFrame = active && showBpmKey_;
     if (wantFrame && ! frameListenerAttached_)
     {
         hub_.addFrameListener (this);
@@ -461,20 +463,8 @@ void TrackCardModule::updateSubscriptions()
         frameListenerAttached_ = false;
     }
 
-    const bool wantMusic = active && showBpmKey_ && autoDetectBpmKey_;
-    if (wantMusic && ! musicAnalysisRetained_)
-    {
-        hub_.retain (AnalyserHub::Kind::MusicAnalysis);
-        musicAnalysisRetained_ = true;
-    }
-    else if (! wantMusic && musicAnalysisRetained_)
-    {
-        hub_.release (AnalyserHub::Kind::MusicAnalysis);
-        musicAnalysisRetained_ = false;
-    }
-
     const bool wantMedia       = active && ! isPluginHost_ && followSystem_;
-    const bool wantPluginTimer = active && (isPluginHost_ || playheadOverrideOn_) && (showTransportBar_ || showBpmKey_);
+    const bool wantPluginTimer = active && isPluginHost_ && (showTransportBar_ || showBpmKey_);
     if (wantMedia)
     {
         if (mediaSub_ == nullptr)
@@ -482,7 +472,7 @@ void TrackCardModule::updateSubscriptions()
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
         rebuildCachedCoversIfNeeded (latestMediaSnap_);
         if (! isTimerRunning())
-            startTimerHz (wantPluginTimer ? 15 : 10);
+            startTimerHz (10);
     }
     else
     {
@@ -502,29 +492,6 @@ void TrackCardModule::updateSubscriptions()
 void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 {
     bool dirty = false;
-
-    if (frame.has (AnalyserHub::Kind::MusicAnalysis))
-    {
-        const auto& ma = frame.musicAnalysis;
-        if (ma.bpmValid && std::abs (ma.bpm - liveBpm_) >= 0.25f)
-        {
-            liveBpm_      = ma.bpm;
-            liveBpmValid_ = true;
-            dirty = true;
-        }
-        else if (! ma.bpmValid && liveBpmValid_)
-        {
-            liveBpmValid_ = false;
-            dirty = true;
-        }
-
-        const auto nextKey = formatMusicKeyText (ma);
-        if (nextKey != liveKeyText_)
-        {
-            liveKeyText_ = nextKey;
-            dirty = true;
-        }
-    }
 
     float nextPeak = hub_.getLatestInputRmsDb();
     if (frame.has (AnalyserHub::Kind::Loudness))
@@ -548,6 +515,8 @@ void TrackCardModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
 bool TrackCardModule::pollPlayheadChangeForTest()
 {
+    if (! isPluginHost_)
+        return false;
     const auto ph = playheadOverrideOn_ ? playheadOverride_
                                         : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
     const auto key = computePlayheadVisualKey (ph);
@@ -571,7 +540,7 @@ void TrackCardModule::timerCallback()
     if (! isPluginHost_ && followSystem_)
     {
         const auto next = y2k::media::SystemMediaService::getInstance().getSnapshot();
-        if (next.serial != latestMediaSnap_.serial || (next.active && next.playing))
+        if (next.serial != latestMediaSnap_.serial)
         {
             latestMediaSnap_ = next;
             rebuildCachedCoversIfNeeded (latestMediaSnap_);
@@ -579,8 +548,8 @@ void TrackCardModule::timerCallback()
         }
     }
 
-    // 同时捕获播放推进、停止态回拖时间线（BAR 跳转）与停止态改 BPM，稳定不变时跳过多余重绘
-    if ((isPluginHost_ || playheadOverrideOn_) && (showTransportBar_ || showBpmKey_))
+    // VST3/AU：同时捕获播放推进、停止态回拖时间线（BAR 跳转）与停止态改 BPM，稳定不变时跳过多余重绘
+    if (isPluginHost_ && (showTransportBar_ || showBpmKey_))
     {
         if (pollPlayheadChangeForTest())
             dirty = true;
@@ -664,18 +633,12 @@ void TrackCardModule::setCustomKey (const juce::String& keyText)
     repaint();
 }
 
-void TrackCardModule::setAutoDetectBpmKeyEnabled (bool enabled)
-{
-    if (autoDetectBpmKey_ == enabled) return;
-    autoDetectBpmKey_ = enabled;
-    updateSubscriptions();
-    repaint();
-}
-
 juce::String TrackCardModule::resolveDisplayBpmTextForTest() const
 {
-    const auto ph = playheadOverrideOn_ ? playheadOverride_
-                                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    const auto ph = isPluginHost_
+                        ? (playheadOverrideOn_ ? playheadOverride_
+                                               : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {}))
+                        : HostPlayheadSnapshot {};
     juce::String t, p, bpm, key, tr;
     float prog = 0.0f;
     bool act = false;
@@ -685,44 +648,15 @@ juce::String TrackCardModule::resolveDisplayBpmTextForTest() const
 
 juce::String TrackCardModule::resolveDisplayKeyTextForTest() const
 {
-    const auto ph = playheadOverrideOn_ ? playheadOverride_
-                                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
+    const auto ph = isPluginHost_
+                        ? (playheadOverrideOn_ ? playheadOverride_
+                                               : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {}))
+                        : HostPlayheadSnapshot {};
     juce::String t, p, bpm, key, tr;
     float prog = 0.0f;
     bool act = false;
     resolveLiveDisplayStrings (ph, latestMediaSnap_, t, p, bpm, key, tr, prog, act);
     return key;
-}
-
-void TrackCardModule::setHardwareBadgeShown (bool shown)
-{
-    if (showHardwareBadge_ == shown) return;
-    showHardwareBadge_ = shown;
-    repaint();
-}
-
-void TrackCardModule::setWorkshopBadgeShown (bool shown)
-{
-    if (showWorkshopBadge_ == shown) return;
-    showWorkshopBadge_ = shown;
-    repaint();
-}
-
-void TrackCardModule::setCustomWorkshopId (const juce::String& idText)
-{
-    const auto clean = sanitizeWorkshopDigits (idText);
-    if (customWorkshopId_ == clean) return;
-    customWorkshopId_ = clean;
-    repaint();
-}
-
-juce::String TrackCardModule::resolveDisplayWorkshopId() const
-{
-    if (customWorkshopId_.isNotEmpty())
-        return customWorkshopId_;
-    if (activeWorkshopIdProvider)
-        return sanitizeWorkshopDigits (activeWorkshopIdProvider());
-    return {};
 }
 
 void TrackCardModule::setFollowSystemEnabled (bool enabled)
@@ -824,12 +758,10 @@ void TrackCardModule::setPlayheadOverrideForTest (bool enabled, const HostPlayhe
     repaint();
 }
 
-void TrackCardModule::setMusicAnalysisOverrideForTest (bool enabled, float bpm, const juce::String& keyText, float peakDb)
+void TrackCardModule::setPeakDbOverrideForTest (bool enabled, float peakDb)
 {
-    musicOverrideOn_     = enabled;
-    musicOverrideBpm_    = bpm;
-    musicOverrideKey_    = keyText;
-    musicOverridePeakDb_ = peakDb;
+    peakOverrideOn_ = enabled;
+    peakOverrideDb_ = peakDb;
     repaint();
 }
 
@@ -841,14 +773,10 @@ juce::ValueTree TrackCardModule::saveModuleSpecificState() const
     t.setProperty ("producerCredit",    producerCredit_,    nullptr);
     t.setProperty ("customBpm",         customBpm_,         nullptr);
     t.setProperty ("customKey",         customKey_,         nullptr);
-    t.setProperty ("autoDetectBpmKey",  autoDetectBpmKey_,  nullptr);
-    t.setProperty ("customWorkshopId",  customWorkshopId_,  nullptr);
     t.setProperty ("showBpmKey",        showBpmKey_,        nullptr);
     t.setProperty ("showTransportBar",  showTransportBar_,  nullptr);
     t.setProperty ("showCoverSlot",     showCoverSlot_,     nullptr);
     t.setProperty ("pixelCoverFilter",  pixelCoverFilter_,  nullptr);
-    t.setProperty ("showHardwareBadge", showHardwareBadge_, nullptr);
-    t.setProperty ("showWorkshopBadge", showWorkshopBadge_, nullptr);
     t.setProperty ("followSystem",      followSystem_,      nullptr);
     // 仅在本地工程/软件存档保留紧凑 Base64 缩略图；Y2KPresetPackage 分享时自动脱敏剥离
     if (cachedCoverPngB64_.isNotEmpty())
@@ -867,14 +795,10 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     producerCredit_    = state.getProperty ("producerCredit",   "PROD. BY @Y2K").toString().substring (0, 60);
     customBpm_         = state.getProperty ("customBpm",        "").toString().trim().substring (0, 16);
     customKey_         = state.getProperty ("customKey",        "").toString().trim().substring (0, 16);
-    autoDetectBpmKey_  = (bool) state.getProperty ("autoDetectBpmKey", false);
-    customWorkshopId_  = sanitizeWorkshopDigits (state.getProperty ("customWorkshopId", "").toString());
     showBpmKey_        = (bool) state.getProperty ("showBpmKey",        true);
     showTransportBar_  = (bool) state.getProperty ("showTransportBar",  true);
     showCoverSlot_     = (bool) state.getProperty ("showCoverSlot",     true);
-    pixelCoverFilter_  = (bool) state.getProperty ("pixelCoverFilter",  true);
-    showHardwareBadge_ = (bool) state.getProperty ("showHardwareBadge", true);
-    showWorkshopBadge_ = (bool) state.getProperty ("showWorkshopBadge", true);
+    pixelCoverFilter_  = (bool) state.getProperty ("pixelCoverFilter",  false);
     followSystem_      = (! isPluginHost_) && (bool) state.getProperty ("followSystem", false);
 
     const auto b64 = state.getProperty ("coverArtPngB64", "").toString();
@@ -902,7 +826,7 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
 
 void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
 {
-    // 默认首页签「Card / 铭牌」直达编辑字段与丝印/工坊编号开关，减少点击层级
+    // 默认首页签「Card / 铭牌」直达编辑字段（Standalone 零 DAW 冗余提示，VST3/AU 保留 DAW BPM 跟随提示）
     out.push_back (ParamDef::text ("trackTitle", "Track / Project",
                                    "UNTITLED PROJECT", 80,
                                    "Track or DAW project title displayed on the card (double-click card to edit inline).")
@@ -912,44 +836,35 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
                                    "Artist or producer credit line shown beneath the title.")
                        .in ("Card"));
     out.push_back (ParamDef::text ("customBpm", "BPM",
-                                   "e.g. 142 (empty = DAW)", 16,
-                                   "Manual BPM displayed on the card (overrides DAW / auto-detect; double-click BPM pill to edit inline).")
+                                   isPluginHost_ ? "e.g. 142 (empty = DAW)" : "e.g. 128", 16,
+                                   isPluginHost_
+                                       ? "Manual BPM displayed on the card (leave empty to follow DAW host BPM; double-click BPM pill to edit inline)."
+                                       : "Manual BPM displayed on the card (leave empty to hide; double-click BPM pill to edit inline).")
                        .in ("Card"));
     out.push_back (ParamDef::text ("customKey", "Key",
-                                   "e.g. C#m / F# Minor", 16,
-                                   "Manual musical key displayed on the card (leave empty to hide unless Auto-Detect is enabled).")
-                       .in ("Card"));
-    out.push_back (ParamDef::toggle ("autoDetectBpmKey", "Auto-Detect BPM/Key",
-                                     "Automatically estimate BPM and musical key from live audio when manual BPM/Key fields are empty (OFF by default).")
+                                   "e.g. Am", 16,
+                                   "Manual musical key displayed on the card (leave empty to hide; double-click Key pill to edit inline).")
                        .in ("Card"));
     if (! isPluginHost_)
     {
         out.push_back (ParamDef::toggle ("followSystem", "Follow System Playing",
-                                         "Sync title, artist, cover art and progress from active system player / Winamp.")
+                                         "Sync title, artist and cover art from active system player / Winamp.")
                            .in ("Card"));
     }
-    out.push_back (ParamDef::toggle ("showHardwareBadge", "Show Hardware Badge",
-                                     "Show the retro synth silkscreen badge (Y2K METER // FREE) on the bottom-right corner.")
-                       .in ("Card"));
-    out.push_back (ParamDef::toggle ("showWorkshopBadge", "Show Workshop ID",
-                                     "Display your Steam Workshop preset code (WS #...) so viewers can grab your exact desk.")
-                       .in ("Card"));
-    out.push_back (ParamDef::text ("customWorkshopId", "Workshop ID",
-                                   "Auto / e.g. 3852817930", 16,
-                                   "Optional numeric Steam Workshop ID override (leave empty to auto-fill active Workshop preset).")
-                       .in ("Card")
-                       .when ([this] { return showWorkshopBadge_; }));
 
     out.push_back (ParamDef::choice ("style", "Layout style",
                                      { "Studio Plate", "Compact Bar" },
                                      "Choose between full Studio Plate (with cover slot & hardware strip) or slim Compact Bar.")
                        .in ("Display"));
     out.push_back (ParamDef::toggle ("showBpmKey", "Show BPM / Key / Peak",
-                                     "Display live DAW or AnalyserHub BPM, musical key and peak level LEDs.")
+                                     "Display BPM, musical key and peak level LEDs.")
                        .in ("Display"));
-    out.push_back (ParamDef::toggle ("showTransportBar", "Show BAR / Progress",
-                                     "Display DAW BAR counter (e.g. BAR 017.2) or Standalone playback progress.")
-                       .in ("Display"));
+    if (isPluginHost_)
+    {
+        out.push_back (ParamDef::toggle ("showTransportBar", "Show BAR / Progress",
+                                         "Display DAW BAR counter (e.g. BAR 017.2) and bar progress strip.")
+                           .in ("Display"));
+    }
     out.push_back (ParamDef::toggle ("showCoverSlot", "Show cover / logo",
                                      "Show the 1:1 cover / producer logo slot (drop any PNG/JPG onto the card).")
                        .in ("Display"));
@@ -959,7 +874,7 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
                        .when ([this] { return showCoverSlot_; }));
     out.push_back (ParamDef::choice ("clearCover", "Reset Cover Art",
                                      { "Reset" },
-                                     "Clear custom dropped cover art and restore the built-in retro synth logo.")
+                                     "Clear custom dropped cover art and return to the drop-zone placeholder.")
                        .in ("Display")
                        .when ([this] { return showCoverSlot_ && hasCustomCoverImage(); }));
 }
@@ -968,14 +883,11 @@ double TrackCardModule::getParamValue (const juce::String& id) const
 {
     if (id == "style")             return (double) (int) style_;
     if (id == "showBpmKey")        return showBpmKey_        ? 1.0 : 0.0;
-    if (id == "showTransportBar")  return showTransportBar_  ? 1.0 : 0.0;
+    if (id == "showTransportBar")  return (isPluginHost_ && showTransportBar_) ? 1.0 : 0.0;
     if (id == "showCoverSlot")     return showCoverSlot_     ? 1.0 : 0.0;
     if (id == "pixelCoverFilter")  return pixelCoverFilter_  ? 1.0 : 0.0;
     if (id == "clearCover")        return -1.0;
-    if (id == "showHardwareBadge") return showHardwareBadge_ ? 1.0 : 0.0;
-    if (id == "showWorkshopBadge") return showWorkshopBadge_ ? 1.0 : 0.0;
     if (id == "followSystem")      return followSystem_      ? 1.0 : 0.0;
-    if (id == "autoDetectBpmKey")  return autoDetectBpmKey_  ? 1.0 : 0.0;
     return 0.0;
 }
 
@@ -993,14 +905,8 @@ void TrackCardModule::setParamValue (const juce::String& id, double v)
         setPixelCoverFilterEnabled (v >= 0.5);
     else if (id == "clearCover")
         clearCustomCoverImage();
-    else if (id == "showHardwareBadge")
-        setHardwareBadgeShown (v >= 0.5);
-    else if (id == "showWorkshopBadge")
-        setWorkshopBadgeShown (v >= 0.5);
     else if (id == "followSystem")
         setFollowSystemEnabled (v >= 0.5);
-    else if (id == "autoDetectBpmKey")
-        setAutoDetectBpmKeyEnabled (v >= 0.5);
 }
 
 juce::String TrackCardModule::getParamText (const juce::String& id) const
@@ -1009,7 +915,6 @@ juce::String TrackCardModule::getParamText (const juce::String& id) const
     if (id == "producerCredit")   return producerCredit_;
     if (id == "customBpm")        return customBpm_;
     if (id == "customKey")        return customKey_;
-    if (id == "customWorkshopId") return customWorkshopId_;
     return {};
 }
 
@@ -1023,15 +928,15 @@ void TrackCardModule::setParamText (const juce::String& id, const juce::String& 
         setCustomBpm (text);
     else if (id == "customKey")
         setCustomKey (text);
-    else if (id == "customWorkshopId")
-        setCustomWorkshopId (text);
 }
 
 ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos) const
 {
     if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("BPM"),
-                                  y2k::tr ("Double-click to type BPM manually (Enter to save, Esc to cancel, empty to follow DAW).")), false };
+                                  y2k::tr (isPluginHost_
+                                               ? "Double-click to type BPM manually (Enter to save, Esc to cancel, empty to follow DAW)."
+                                               : "Double-click to type BPM manually (Enter to save, Esc to cancel, leave empty to hide).")), false };
     if (! keyHitRc_.isEmpty() && keyHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("Key"),
                                   y2k::tr ("Double-click to type musical key manually (e.g. C#m; leave empty to hide).")), false };
@@ -1272,9 +1177,8 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
 
     // Manual-First BPM 优先级：
     //   1) 用户手填 customBpm_ (非空)
-    //   2) DAW 宿主 Playhead BPM (VST3/AU 有效时)
-    //   3) AnalyserHub 自动检测 (仅在 autoDetectBpmKey_ == true 时启用)
-    //   4) 留空不显示乱跳猜测值（悬停或内联编辑时展示轻量占位便于双击填写）
+    //   2) VST3/AU 模式下，留空则自动回退 DAW 宿主 Playhead BPM
+    //   3) Standalone 模式下留空直接隐藏（绝不跑自动识别）
     const auto manualBpm = customBpm_.trim();
     if (manualBpm.isNotEmpty())
     {
@@ -1282,65 +1186,38 @@ void TrackCardModule::resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
                          ? manualBpm.toUpperCase()
                          : (manualBpm + " BPM");
     }
-    else if (ph.valid && ph.bpm > 10.0 && ph.bpm < 400.0)
+    else if (isPluginHost_ && ph.valid && ph.bpm > 10.0 && ph.bpm < 400.0)
     {
         outBpmText = juce::String ((int) std::lround (ph.bpm)) + " BPM";
     }
-    else if (autoDetectBpmKey_)
-    {
-        double detectedBpm = 0.0;
-        if (musicOverrideOn_ && musicOverrideBpm_ > 10.0f)
-            detectedBpm = musicOverrideBpm_;
-        else if (liveBpmValid_ && liveBpm_ > 10.0f)
-            detectedBpm = liveBpm_;
-        if (detectedBpm > 0.0)
-            outBpmText = juce::String ((int) std::lround (detectedBpm)) + " BPM";
-    }
 
-    // Manual-First Key 优先级：
-    //   1) 用户手填 customKey_ (非空)
-    //   2) AnalyserHub 自动检测 (仅在 autoDetectBpmKey_ == true 时启用)
-    //   3) 留空不显示乱跳猜测值
+    // Key 严格纯手动（留空隐藏，悬停可双击填写）
     const auto manualKey = customKey_.trim();
     if (manualKey.isNotEmpty())
-    {
         outKeyText = manualKey;
-    }
-    else if (autoDetectBpmKey_)
-    {
-        if (musicOverrideOn_ && musicOverrideKey_.isNotEmpty())
-            outKeyText = musicOverrideKey_;
-        else if (liveKeyText_.isNotEmpty())
-            outKeyText = liveKeyText_;
-    }
 
-    // 走带/进度：DAW Playhead -> BAR 017.2；Standalone SMTC -> mm:ss / mm:ss；否则静音/待机条
+    // 走带小节号与进度条：仅 VST3/AU 保留 DAW BAR 017.2 与小节进度；Standalone 彻底移除！
     outProgress01      = 0.0f;
     outActiveTransport = false;
+    outTransportText.clear();
 
-    if (ph.valid)
+    if (isPluginHost_)
     {
-        outTransportText   = formatBarBeatText (ph, &outProgress01);
-        outActiveTransport = ph.isPlaying;
+        if (ph.valid)
+        {
+            outTransportText   = formatBarBeatText (ph, &outProgress01);
+            outActiveTransport = ph.isPlaying;
+        }
+        else
+        {
+            outTransportText   = "STANDBY";
+            outProgress01      = 0.0f;
+            outActiveTransport = false;
+        }
     }
     else if (useMedia)
     {
-        const double nowSec = juce::Time::getMillisecondCounterHiRes() * 0.001;
-        const double posSec = y2k::media::computeInterpolatedPositionSec (mediaSnap, nowSec);
-        outTransportText    = (mediaSnap.durationSec > 0.5)
-                                  ? (formatTimeMinSec (posSec) + " / " + formatTimeMinSec (mediaSnap.durationSec))
-                                  : "LIVE";
-        outProgress01       = (mediaSnap.durationSec > 0.5)
-                                  ? (float) juce::jlimit (0.0, 1.0, posSec / mediaSnap.durationSec)
-                                  : 0.0f;
-        outActiveTransport  = mediaSnap.playing;
-    }
-    else
-    {
-        const float peakDb = musicOverrideOn_ ? musicOverridePeakDb_ : livePeakDb_;
-        outTransportText   = (peakDb > -60.0f) ? "LIVE AUDIO" : "STANDBY";
-        outProgress01      = juce::jlimit (0.0f, 1.0f, (peakDb + 60.0f) / 60.0f);
-        outActiveTransport = (peakDb > -60.0f);
+        outActiveTransport = mediaSnap.playing;
     }
 }
 
@@ -1349,10 +1226,13 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     if (contentBounds.isEmpty())
         return;
 
-    const auto ph = playheadOverrideOn_
-                        ? playheadOverride_
-                        : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {});
-    lastPaintedPlayheadKey_ = computePlayheadVisualKey (ph);
+    const auto ph = isPluginHost_
+                        ? (playheadOverrideOn_
+                               ? playheadOverride_
+                               : (playheadProvider ? playheadProvider() : HostPlayheadSnapshot {}))
+                        : HostPlayheadSnapshot {};
+    if (isPluginHost_)
+        lastPaintedPlayheadKey_ = computePlayheadVisualKey (ph);
 
     if (! isPluginHost_ && followSystem_)
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
@@ -1363,8 +1243,8 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
     bpmHitRc_       = {};
     keyHitRc_       = {};
     hwBadgeRc_      = {};
-    wsBadgeRc_      = {};
     transportTagRc_ = {};
+    progressBarRc_  = {};
     lastHwBadgeText_.clear();
 
     const bool isTransparent = PinkXP::isTransparentBackdrop();
@@ -1392,6 +1272,7 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
                                     juce::Rectangle<int> box,
                                     const juce::Image& coverImg,
                                     bool playingIndicator,
+                                    bool overlayMode,
                                     bool dropHighlight) const
 {
     if (box.getWidth() < 16 || box.getHeight() < 16)
@@ -1412,7 +1293,7 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
     }
     else
     {
-        drawFallbackSynthLogoArt (g, inner);
+        drawDropLogoPlaceholder (g, inner, overlayMode, dropHighlight);
     }
 
     if (playingIndicator && inner.getWidth() >= 28)
@@ -1472,42 +1353,28 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
 
     auto work = row;
     // 720p 手机端视频压缩抗糊字号：Studio Plate 10.0f bold (19px 铭牌)、Compact Bar 9.5f bold (17px 铭牌)
-    float badgePt = compact ? 9.5f : 10.0f;
-    int   pillPad = PinkXP::ui (10);
-    int   pillGap = PinkXP::ui (5);
+    float badgePt   = compact ? 9.5f : 10.0f;
+    int   pillPad   = PinkXP::ui (10);
+    int   pillGap   = PinkXP::ui (5);
     auto  badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
     const int badgeH = juce::jmin (work.getHeight(), PinkXP::ui (compact ? 17 : 19));
 
-    const auto wsId = showWorkshopBadge_ ? resolveDisplayWorkshopId() : juce::String();
-    const juce::String wsText = wsId.isNotEmpty() ? ("WS #" + wsId) : juce::String();
-    juce::String hwText = showHardwareBadge_ ? juce::String ("Y2K METER // FREE") : juce::String();
-
-    // 窄卡（<320px / 9:16 竖屏录屏）自适应：优先精简品牌丝印为 "Y2K // FREE"，保住 WS #ID 抄作业码可见！
-    if (hwText.isNotEmpty() && wsText.isNotEmpty())
+    // 1) 右下角日式合成器硬件丝印：强制常驻显示 Y2K METER // FREE（窄卡 <320px 自动精简为 Y2K // FREE）
+    juce::String hwText = (getWidth() < PinkXP::ui (320))
+                              ? juce::String ("Y2K // FREE")
+                              : juce::String ("Y2K METER // FREE");
+    if (measureTagPillWidth (hwText, badgeFont, pillPad) > work.getWidth())
+        hwText = "Y2K // FREE";
+    if (measureTagPillWidth (hwText, badgeFont, pillPad) > work.getWidth())
     {
-        const int fullNeed = measureTagPillWidth (hwText, badgeFont, pillPad)
-                           + measureTagPillWidth (wsText, badgeFont, pillPad)
-                           + pillGap + 4;
-        if (fullNeed > work.getWidth())
-            hwText = "Y2K // FREE";
-
-        const int compactNeed = measureTagPillWidth (hwText, badgeFont, pillPad)
-                              + measureTagPillWidth (wsText, badgeFont, pillPad)
-                              + pillGap + 2;
-        if (compactNeed > work.getWidth())
-        {
-            badgePt   = 8.5f;
-            pillPad   = PinkXP::ui (6);
-            pillGap   = PinkXP::ui (3);
-            badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
-        }
+        badgePt   = 8.5f;
+        pillPad   = PinkXP::ui (6);
+        badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
     }
 
-    // 1) 右下角日式合成器硬件丝印：Y2K METER // FREE（窄卡自动精简为 Y2K // FREE；可自由关闭）
-    if (hwText.isNotEmpty())
     {
-        const int hwW = measureTagPillWidth (hwText, badgeFont, pillPad);
-        if (work.getWidth() >= hwW)
+        const int hwW = juce::jmin (work.getWidth(), measureTagPillWidth (hwText, badgeFont, pillPad));
+        if (hwW >= 24)
         {
             hwBadgeRc_       = work.removeFromRight (hwW).withSizeKeepingCentre (hwW, badgeH);
             lastHwBadgeText_ = hwText;
@@ -1520,27 +1387,12 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
         }
     }
 
-    // 2) 可选 Steam 创意工坊抄作业码：WS #3852817930（窄卡亦优先保留）
-    if (wsText.isNotEmpty())
-    {
-        const int wsW = measureTagPillWidth (wsText, badgeFont, pillPad);
-        if (work.getWidth() >= wsW)
-        {
-            wsBadgeRc_ = work.removeFromRight (wsW).withSizeKeepingCentre (wsW, badgeH);
-            const auto bg  = overlayMode ? juce::Colour (0xff261028) : PinkXP::face;
-            const auto bdr = overlayMode ? juce::Colour (0xffff7eb8) : PinkXP::dark;
-            const auto fg  = overlayMode ? juce::Colour (0xffffd6ee) : PinkXP::ink;
-            drawTagPill (g, wsBadgeRc_, wsText, badgeFont, bg, bdr, fg);
-            if (work.getWidth() > pillGap)
-                work.removeFromRight (pillGap);
-        }
-    }
-
-    // 3) 左侧剩余空间绘制硬像素分段节拍/进度条
-    if (showTransportBar_ && work.getWidth() >= 32)
+    // 2) 仅 VST3/AU 保留左侧硬像素分段 DAW 小节进度条（Standalone 彻底移除）
+    if (isPluginHost_ && showTransportBar_ && work.getWidth() >= 32)
     {
         const int barH = juce::jlimit (6, 10, work.getHeight() - 4);
         const juce::Rectangle<int> track (work.getX(), work.getCentreY() - barH / 2, work.getWidth(), barH);
+        progressBarRc_ = track;
         PinkXP::drawSunken (g, track, overlayMode ? juce::Colour (0xff140914) : PinkXP::content);
         const auto fill = track.reduced (2);
         const int litW  = juce::roundToInt ((float) fill.getWidth() * juce::jlimit (0.0f, 1.0f, progress01));
@@ -1591,7 +1443,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         const int maxSide = juce::jmin (PinkXP::ui (124), juce::jmin (work.getHeight(), work.getWidth() / 3));
         const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
-        drawCoverBox (g, artRc, displayCover, activeTransport, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
@@ -1599,8 +1451,10 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     const auto titleFont = PinkXP::getNoteFont (14.5f, juce::Font::bold);
     const auto prodFont  = PinkXP::getNoteFont (10.5f, juce::Font::plain);
 
-    // 顶部遥测标签行：BPM | KEY | BAR 017.2 | Peak LED
-    if ((showBpmKey_ || showTransportBar_) && work.getHeight() >= PinkXP::ui (68))
+    const bool showTransportUi = isPluginHost_ && showTransportBar_;
+
+    // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED
+    if ((showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (68))
     {
         auto topRow = work.removeFromTop (PinkXP::ui (18));
         work.removeFromTop (PinkXP::ui (4));
@@ -1614,7 +1468,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         {
             const auto ledRc = topRow.removeFromRight (PinkXP::ui (54));
             topRow.removeFromRight (PinkXP::ui (5));
-            const float peakDb = musicOverrideOn_ ? musicOverridePeakDb_ : livePeakDb_;
+            const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
             drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
         }
 
@@ -1634,7 +1488,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             topRow.removeFromLeft (PinkXP::ui (4));
         };
 
-        if (showTransportBar_)
+        if (showTransportUi)
             addTag (transportText, ph.valid && ph.isPlaying, false, &transportTagRc_);
         if (showBpmKey_)
         {
@@ -1709,7 +1563,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     {
         const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (36), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
-        drawCoverBox (g, artRc, displayCover, activeTransport, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
         work.removeFromLeft (PinkXP::ui (6));
     }
 
@@ -1737,7 +1591,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         selectedTags.push_back ({ txt, w, accent, dimmed, kind });
     };
 
-    if (showTransportBar_)
+    if (isPluginHost_ && showTransportBar_)
         trySelectTag (transportText, ph.valid && ph.isPlaying, false, CompactTagKind::transport);
     if (showBpmKey_)
     {

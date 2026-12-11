@@ -172,6 +172,20 @@ namespace y2k::winutil
     }
 #endif
 
+    // 无抢焦显示窗口辅助（供 --autostart 静默桌面启动使用）
+    inline void showWindowNoActivate (void* nativeWindowHandle) noexcept
+    {
+       #if JUCE_WINDOWS
+        if (nativeWindowHandle == nullptr)
+            return;
+        HWND hwnd = reinterpret_cast<HWND> (nativeWindowHandle);
+        if (::IsWindow (hwnd))
+            ::ShowWindow (hwnd, SW_SHOWNOACTIVATE);
+       #else
+        juce::ignoreUnused (nativeWindowHandle);
+       #endif
+    }
+
     inline void applyNativeClickThrough (void* nativeWindowHandle,
                                          bool enable,
                                          bool keepDwmTransparency) noexcept

@@ -8,13 +8,11 @@
 //     · 歌曲名 / 工程名 + 制作人署名（支持双击卡片内联编辑或齿轮抽屉编辑；
 //       不编辑时绝不抢占键盘焦点，避免劫持 FL Studio / Ableton 空格播放键）；
 //     · Standalone 下可选「跟随系统正在播放 / Winamp」（接入 P03 SystemMediaService）；
-//     · 实时动态音频标签：优先同步 DAW 宿主 BPM 与精确拍号小节号（BAR 017.2，
-//       兼容 4/4、3/4、6/8、5/4、7/8），无宿主时平滑回退 AnalyserHub 实时 BPM + 调性 Key，
-//       附带分段像素峰值电平 LED 灯；
-//     · 可选 1:1 迷你封面 / 制作人 Logo 槽（支持拖放 PNG/JPG，严格 WinWicImageLoader +
-//       SoftwareImageType 零 D2D，支持像素复古滤镜与 VST3 工程本地保存恢复）；
-//     · 右下角日式合成器丝印机标：`Y2K METER // FREE`（默认开启、可自由关闭）与
-//       可选 Steam 创意工坊抄作业码 `WS #3852817930`（自动读当前应用/发布工坊 ID 或手填）；
+//     · 实时动态音频标签：VST3/AU 模式下支持 DAW 宿主 BPM 与精确拍号小节号（BAR 017.2，
+//       兼容 4/4、3/4、6/8、5/4、7/8）及小节进度条；Standalone 保持纯手动 BPM/Key + 像素峰值电平 LED；
+//     · 可选 1:1 迷你封面 / 制作人 Logo 槽（空态为极简硬像素虚线「拖入封面 / DROP LOGO」占位框，
+//       支持拖放 PNG/JPG，严格 WinWicImageLoader + SoftwareImageType 零 D2D，默认关闭像素复古滤镜）；
+//     · 右下角日式合成器丝印机标：`Y2K METER // FREE`（窄卡 `<320px` 自动精简为 `Y2K // FREE`，常驻强制显示）；
 //     · 全 6 套皮肤 + OKLCH + 透明（暗透硬边托板、单遍渲染零 Emoji 糊团）+
 //       绿幕（100% 不透明硬边底板、零绿边锯齿）自适应。
 // ==========================================================
@@ -44,16 +42,12 @@ public:
     explicit TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost = false);
     ~TrackCardModule() override;
 
-    // 宿主播放头读取器（由 PluginEditor 注入，零音频线程锁）
+    // 宿主播放头读取器（由 PluginEditor 注入，零音频线程锁；仅 VST3/AU 使用）
     std::function<HostPlayheadSnapshot()> playheadProvider;
-    // 当前已应用 / 发布的 Steam 创意工坊编号读取器（纯字符串，零 Steamworks 头文件依赖）
-    std::function<juce::String()>         activeWorkshopIdProvider;
 
     // ---- 纯静态工具（离线单测可直接验证全拍号 BAR 格式化与封面安全编解码）----
     static juce::String formatBarBeatText (const HostPlayheadSnapshot& snap,
                                            float* outBarProgress01 = nullptr);
-    static juce::String formatMusicKeyText (const y2k::music::Result& res);
-    static juce::String sanitizeWorkshopDigits (const juce::String& raw);
     // 跨平台 O(1) 图片头校验（PNG / JPEG / GIF / BMP / WebP）：防 16384x16384 图像炸弹与超大文件 OOM
     static bool validateCoverImageHeaderBytes (const void* data,
                                                size_t sizeBytes,
@@ -82,28 +76,17 @@ public:
     juce::String getProducerCredit() const noexcept { return producerCredit_; }
     void setProducerCredit (const juce::String& credit);
 
-    // P05 Manual-First BPM & Key（优先用户手填 > DAW 宿主 BPM > 可选自动检测，默认关闭自动检测防误判）
+    // Manual-First BPM & Key（Standalone 纯手动；VST3/AU 支持手动优先 + 留空回退 DAW 宿主 BPM）
     juce::String getCustomBpm() const noexcept { return customBpm_; }
     void setCustomBpm (const juce::String& bpmText);
 
     juce::String getCustomKey() const noexcept { return customKey_; }
     void setCustomKey (const juce::String& keyText);
 
-    bool isAutoDetectBpmKeyEnabled() const noexcept { return autoDetectBpmKey_; }
-    void setAutoDetectBpmKeyEnabled (bool enabled);
+    bool isPluginHostMode() const noexcept { return isPluginHost_; }
 
     juce::String resolveDisplayBpmTextForTest() const;
     juce::String resolveDisplayKeyTextForTest() const;
-
-    bool isHardwareBadgeShown() const noexcept { return showHardwareBadge_; }
-    void setHardwareBadgeShown (bool shown);
-
-    bool isWorkshopBadgeShown() const noexcept { return showWorkshopBadge_; }
-    void setWorkshopBadgeShown (bool shown);
-
-    juce::String getCustomWorkshopId() const noexcept { return customWorkshopId_; }
-    void setCustomWorkshopId (const juce::String& idText);
-    juce::String resolveDisplayWorkshopId() const;
 
     bool isFollowSystemEnabled() const noexcept { return followSystem_; }
     void setFollowSystemEnabled (bool enabled);
@@ -111,7 +94,7 @@ public:
     bool isShowBpmKeyEnabled() const noexcept { return showBpmKey_; }
     void setShowBpmKeyEnabled (bool enabled);
 
-    bool isShowTransportBarEnabled() const noexcept { return showTransportBar_; }
+    bool isShowTransportBarEnabled() const noexcept { return isPluginHost_ && showTransportBar_; }
     void setShowTransportBarEnabled (bool enabled);
 
     bool isShowCoverSlotEnabled() const noexcept { return showCoverSlot_; }
@@ -126,9 +109,9 @@ public:
     void clearCustomCoverImage();
     bool hasCustomCoverImage() const noexcept { return customCoverSrc_.isValid(); }
 
-    // 确定性单测 / 截图覆盖（模拟 DAW Playhead 与实时 Key/BPM/Peak）
+    // 确定性单测 / 截图覆盖（模拟 DAW Playhead 与实时 Peak LED）
     void setPlayheadOverrideForTest (bool enabled, const HostPlayheadSnapshot& snap = {});
-    void setMusicAnalysisOverrideForTest (bool enabled, float bpm = 0.0f, const juce::String& keyText = {}, float peakDb = -144.0f);
+    void setPeakDbOverrideForTest (bool enabled, float peakDb = -144.0f);
 
     // 命中区域查询（供单测核验零重叠与双击编辑）
     juce::Rectangle<int> getTitleHitBounds()            const noexcept { return titleHitRc_; }
@@ -136,8 +119,8 @@ public:
     juce::Rectangle<int> getBpmHitBounds()              const noexcept { return bpmHitRc_; }
     juce::Rectangle<int> getKeyHitBounds()              const noexcept { return keyHitRc_; }
     juce::Rectangle<int> getHardwareBadgeBounds()       const noexcept { return hwBadgeRc_; }
-    juce::Rectangle<int> getWorkshopBadgeBounds()       const noexcept { return wsBadgeRc_; }
     juce::Rectangle<int> getTransportTagBounds()        const noexcept { return transportTagRc_; }
+    juce::Rectangle<int> getProgressBarBoundsForTest()  const noexcept { return progressBarRc_; }
     juce::String         getLastHardwareBadgeTextForTest() const noexcept { return lastHwBadgeText_; }
     bool                 pollPlayheadChangeForTest();
     bool                 isInlineEditingActive()        const noexcept { return inlineEditor_ != nullptr && inlineEditor_->isVisible(); }
@@ -198,6 +181,7 @@ private:
                        juce::Rectangle<int> box,
                        const juce::Image& coverImg,
                        bool playingIndicator,
+                       bool overlayMode,
                        bool dropHighlight) const;
     void drawPeakLedMeter (juce::Graphics& g,
                            juce::Rectangle<int> area,
@@ -212,7 +196,6 @@ private:
 
     AnalyserHub& hub_;
     const bool   isPluginHost_ = false;
-    bool         musicAnalysisRetained_ = false;
     bool         frameListenerAttached_ = false;
 
     // 持久化配置（可导出脱敏，不含任何路径或 SMTC 私密曲目）
@@ -221,44 +204,35 @@ private:
     juce::String producerCredit_    { "PROD. BY @Y2K" };
     juce::String customBpm_;
     juce::String customKey_;
-    bool         autoDetectBpmKey_  = false;
-    juce::String customWorkshopId_;
     bool         showBpmKey_        = true;
     bool         showTransportBar_  = true;
     bool         showCoverSlot_     = true;
-    bool         pixelCoverFilter_  = true;
-    bool         showHardwareBadge_ = true;
-    bool         showWorkshopBadge_ = true;
+    bool         pixelCoverFilter_  = false;
     bool         followSystem_      = false;
 
     // 封面缓存（严格 SoftwareImageType）
     juce::Image  customCoverSrc_;
     juce::Image  customCoverDisplay_;
-    bool         customCoverPixelFlag_ = true;
+    bool         customCoverPixelFlag_ = false;
     juce::String cachedCoverPngB64_;
 
     // SMTC 订阅与封面缓存（仅 Standalone + followSystem_ 时按需持有）
     std::unique_ptr<y2k::media::SystemMediaService::Subscription> mediaSub_;
     y2k::media::SystemMediaSnapshot latestMediaSnap_;
     uint32_t     cachedMediaArtGen_   = 0;
-    bool         cachedMediaArtPixel_ = true;
+    bool         cachedMediaArtPixel_ = false;
     juce::Image  cachedMediaCover_;
 
-    // 实时音频分析快照缓存（UI 线程 onFrame 写入）
-    float        liveBpm_        = 0.0f;
-    bool         liveBpmValid_   = false;
-    juce::String liveKeyText_;
-    float        livePeakDb_     = -144.0f;
+    // 实时音频电平快照缓存（仅驱动 Peak LED，零 BPM/Key 自动猜测）
+    float        livePeakDb_        = -144.0f;
     double       lastFramePaintSec_ = 0.0;
-    bool         fileDragOver_   = false;
+    bool         fileDragOver_      = false;
 
     // 测试覆写钩子
     bool                 playheadOverrideOn_ = false;
     HostPlayheadSnapshot playheadOverride_;
-    bool                 musicOverrideOn_    = false;
-    float                musicOverrideBpm_   = 0.0f;
-    juce::String         musicOverrideKey_;
-    float                musicOverridePeakDb_ = -144.0f;
+    bool                 peakOverrideOn_     = false;
+    float                peakOverrideDb_     = -144.0f;
 
     struct PlayheadVisualKey
     {
@@ -288,8 +262,8 @@ private:
     juce::Rectangle<int> bpmHitRc_;
     juce::Rectangle<int> keyHitRc_;
     juce::Rectangle<int> hwBadgeRc_;
-    juce::Rectangle<int> wsBadgeRc_;
     juce::Rectangle<int> transportTagRc_;
+    juce::Rectangle<int> progressBarRc_;
     juce::String         lastHwBadgeText_;
     bool                 cardHovered_ = false;
 

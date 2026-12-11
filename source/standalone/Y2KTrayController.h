@@ -73,7 +73,6 @@ public:
     {
         std::function<bool()>                                isMainWindowHidden;
         std::function<bool()>                                isAlwaysOnTop;
-        std::function<bool()>                                isPinToDesktop;
         std::function<bool()>                                isMinimizeToTrayEnabled;
         std::function<bool()>                                isAutostartEnabled;
         std::function<y2k::standalone::AutostartLaunchMode()> getAutostartLaunchMode;
@@ -96,7 +95,6 @@ public:
         std::function<void()>                                        onToggleWindowSizeLocked;
         std::function<void()>                                        onOpenObsGuide;
         std::function<void()>                                        onToggleAlwaysOnTop;
-        std::function<void()>                                        onTogglePinToDesktop;
         std::function<void(PinkXP::BackdropMode)>                    onSelectBackdropMode;
         std::function<void(float)>                                   onOpacityChanged;
         std::function<void()>                                        onToggleMinimizeToTray;
@@ -170,11 +168,10 @@ public:
             y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
-    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 贴墙 / 智能节能态动态更新托盘图标悬停提示
+    // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 智能节能态动态更新托盘图标悬停提示
     void updateStatusTooltip (bool clickThroughActive,
                               bool mainWindowHidden,
                               bool winampActive,
-                              bool pinToDesktop = false,
                               y2k::standalone::PowerThrottleMode powerMode = y2k::standalone::PowerThrottleMode::normal,
                               bool windowSizeLocked = false)
     {
@@ -191,8 +188,6 @@ public:
             tip = y2k::tr ("Y2Kmeter (Paused for Fullscreen)");
         else if (powerMode == y2k::standalone::PowerThrottleMode::silenceEco)
             tip = y2k::tr ("Y2Kmeter (Eco 15fps)");
-        else if (pinToDesktop)
-            tip = y2k::tr ("Y2Kmeter (Pinned to Desktop)");
 
         setIconTooltip (tip);
        #if JUCE_MAC
@@ -277,7 +272,6 @@ private:
         kMenuOpenWorkshop            = 10,
         kMenuOpenOnboardingWizard    = 11,
         kMenuToggleAutostart         = 12,
-        kMenuPinToDesktop            = 13,
         kMenuToggleAutoPowerSave     = 14,
         kMenuToggleWindowSizeLocked  = 16,
         kMenuOpenObsGuide            = 17,
@@ -300,7 +294,6 @@ private:
     {
         const bool isHidden       = callbacks_.isMainWindowHidden      ? callbacks_.isMainWindowHidden()      : false;
         const bool alwaysOnTop    = callbacks_.isAlwaysOnTop           ? callbacks_.isAlwaysOnTop()           : true;
-        const bool pinToDesktop   = callbacks_.isPinToDesktop          ? callbacks_.isPinToDesktop()          : false;
         const bool minimizeToTray = callbacks_.isMinimizeToTrayEnabled ? callbacks_.isMinimizeToTrayEnabled() : false;
         const bool hasAutostart   = (bool) callbacks_.onToggleAutostart;
         const bool autostartOn    = callbacks_.isAutostartEnabled      ? callbacks_.isAutostartEnabled()      : false;
@@ -344,7 +337,6 @@ private:
         const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
-        const juce::String pinToDesktopLabel         = y2k::tr ("Pin to Desktop");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
         const juce::String backdropGreenLabel        = y2k::tr ("Green Screen (#00FF00)");
@@ -468,18 +460,6 @@ private:
             {
                 if (auto* self = safeThis.getComponent())
                     if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
-                        fn();
-            });
-            menu.addItem (std::move (item));
-        }
-        if (callbacks_.onTogglePinToDesktop)
-        {
-            juce::PopupMenu::Item item (pinToDesktopLabel);
-            item.setTicked (pinToDesktop);
-            item.setAction ([safeThis]()
-            {
-                if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onTogglePinToDesktop)
                         fn();
             });
             menu.addItem (std::move (item));
@@ -677,8 +657,6 @@ private:
         if (hasObsGuide)
             menu.addItem (kMenuOpenObsGuide, obsGuideMenuLabel);
         menu.addItem (kMenuAlwaysOnTop,      alwaysOnTopLabel,    true, alwaysOnTop);
-        if (callbacks_.onTogglePinToDesktop)
-            menu.addItem (kMenuPinToDesktop, pinToDesktopLabel,   true, pinToDesktop);
         menu.addSeparator();
         // Direct top-level 4-Backdrop section + Opacity slider right beneath (1-click access!)
         menu.addSectionHeader (backdropMenuLabel);
@@ -808,11 +786,6 @@ private:
 
                 case kMenuAlwaysOnTop:
                     if (auto fn = self->callbacks_.onToggleAlwaysOnTop)
-                        fn();
-                    break;
-
-                case kMenuPinToDesktop:
-                    if (auto fn = self->callbacks_.onTogglePinToDesktop)
                         fn();
                     break;
 

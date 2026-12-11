@@ -831,7 +831,8 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         static const char* const kStripTrackCardKeys[] = {
             "coverPath", "imagePath", "filePath", "coverArtPngB64",
             "artwork", "artworkBase64", "coverBase64",
-            "liveTitle", "liveArtist", "liveAlbum", "sourceApp", "sourceAppId", "sourceAppName"
+            "liveTitle", "liveArtist", "liveAlbum", "sourceApp", "sourceAppId", "sourceAppName",
+            "customWorkshopId", "showWorkshopBadge", "showHardwareBadge", "autoDetectBpmKey"
         };
         for (const char* k : kStripTrackCardKeys)
             copy.removeProperty (k, nullptr);
@@ -854,12 +855,6 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
             copy.setProperty ("customBpm", copy.getProperty ("customBpm").toString().trim().substring (0, 16), nullptr);
         if (copy.hasProperty ("customKey"))
             copy.setProperty ("customKey", copy.getProperty ("customKey").toString().trim().substring (0, 16), nullptr);
-
-        if (copy.hasProperty ("customWorkshopId"))
-        {
-            const auto rawId = copy.getProperty ("customWorkshopId").toString().retainCharacters ("0123456789").substring (0, 16);
-            copy.setProperty ("customWorkshopId", rawId, nullptr);
-        }
     }
 
     // 4) Generic defense-in-depth recursive strip for any accidental path/secret key

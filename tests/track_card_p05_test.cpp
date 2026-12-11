@@ -242,19 +242,10 @@ void testPlayheadBarFormattingAndKeySpelling()
     mixedMeter.ppqPosition = 103.1; // +3.1 -> beat 4 of 5/4
     check (TrackCardModule::formatBarBeatText (mixedMeter) == "BAR 024.4",
            "T1.4 Explicit DAW barCount + ppqPositionOfLastBarStart in 5/4 formats BAR 024.4");
-
-    y2k::music::Result r;
-    r.keyValid = true; r.keyRoot = 6; r.keyMode = y2k::music::Mode::naturalMinor;
-    check (TrackCardModule::formatMusicKeyText (r) == "F#m", "T1.5 Natural minor F# formats as F#m");
-    r.keyRoot = 3; r.keyMode = y2k::music::Mode::major;
-    check (TrackCardModule::formatMusicKeyText (r) == "Eb", "T1.6 Major Eb formats as Eb");
-
-    check (TrackCardModule::sanitizeWorkshopDigits ("WS #3852817930-abc") == "3852817930",
-           "T1.7 sanitizeWorkshopDigits strips non-digits cleanly");
 }
 
 // ==========================================================
-// T2: 全 6 皮肤 × 2 样式 × 透明/绿幕 + 硬件丝印/工坊编号独立开关
+// T2: 全 6 皮肤 × 2 样式 × 透明/绿幕 + 强制常驻硬件丝印 + 默认关闭像素滤镜 + 空封面拖入占位框
 // ==========================================================
 void testTrackCardRenderingSkinsAndBadges()
 {
@@ -264,15 +255,24 @@ void testTrackCardRenderingSkinsAndBadges()
     card.setSize (440, 152);
     card.setTrackTitle (juce::String::fromUTF8 ("夜に駆ける / 晴天 ✨ (FL Studio VIP)"));
     card.setProducerCredit ("PROD. BY @iisaac");
-    card.setCustomCoverImage (makeProducerCoverArt());
-    card.activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
+
+    // 校验像素复古封面滤镜默认关闭（含全新构造与 restoreModuleSpecificState 缺省键回退）
+    check (! card.isPixelCoverFilterEnabled(),
+           "T2.0 pixelCoverFilter defaults OFF on new TrackCardModule");
+    {
+        TrackCardModule emptyRestored (hub, /*isPluginHost=*/false);
+        emptyRestored.setPixelCoverFilterEnabled (true);
+        emptyRestored.restoreModuleSpecificState (juce::ValueTree ("TrackCardState"));
+        check (! emptyRestored.isPixelCoverFilterEnabled(),
+               "T2.0b restoreModuleSpecificState defaults pixelCoverFilter to OFF when property absent");
+    }
 
     HostPlayheadSnapshot ph;
     ph.valid = true; ph.isPlaying = true; ph.bpm = 140.0;
     ph.timeSigNumerator = 4; ph.timeSigDenominator = 4;
     ph.ppqPosition = 65.25;
     card.setPlayheadOverrideForTest (true, ph);
-    card.setMusicAnalysisOverrideForTest (true, 140.0f, "F#m", -8.5f);
+    card.setPeakDbOverrideForTest (true, -8.5f);
 
     const PinkXP::SkinId skins[] = {
         PinkXP::SkinId::pinkXP, PinkXP::SkinId::chrome, PinkXP::SkinId::modern,
@@ -293,9 +293,9 @@ void testTrackCardRenderingSkinsAndBadges()
         }
     }
     PinkXP::applySkin (PinkXP::SkinId::pinkXP);
-    check (okCombos == 12, "T2.1 TrackCard renders non-blank across all 6 skins x 2 styles");
+    check (okCombos == 12, "T2.1 TrackCard renders non-blank across all 6 skins x 2 styles (with empty Drop-Logo placeholder)");
 
-    // 校验 Y2K METER // FREE 与 WS #3852817930 同时可见且互不重叠，并且可自由关闭
+    // 校验 Y2K METER // FREE 常驻强制显示（无法关闭、零 WS #ID 残留）
     card.setStyle (TrackCardModule::Style::studioPlate);
     {
         juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
@@ -303,25 +303,11 @@ void testTrackCardRenderingSkinsAndBadges()
         card.paintEntireComponent (g, true);
     }
     const auto hwRc = card.getHardwareBadgeBounds();
-    const auto wsRc = card.getWorkshopBadgeBounds();
-    check (! hwRc.isEmpty() && ! wsRc.isEmpty() && ! hwRc.intersects (wsRc),
-           "T2.2 Hardware badge (Y2K METER // FREE) and Workshop badge (WS #ID) both visible & non-overlapping");
-    check (card.resolveDisplayWorkshopId() == "3852817930",
-           "T2.3 Workshop ID auto-populates from activeWorkshopIdProvider");
-
-    card.setHardwareBadgeShown (false);
-    card.setWorkshopBadgeShown (false);
-    {
-        juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
-        juce::Graphics g (img);
-        card.paintEntireComponent (g, true);
-    }
-    check (card.getHardwareBadgeBounds().isEmpty() && card.getWorkshopBadgeBounds().isEmpty(),
-           "T2.4 Hardware badge and Workshop badge cleanly hide when toggled OFF");
-    card.setHardwareBadgeShown (true);
-    card.setWorkshopBadgeShown (true);
+    check (! hwRc.isEmpty() && card.getLastHardwareBadgeTextForTest() == "Y2K METER // FREE",
+           "T2.2 Hardware badge (Y2K METER // FREE) is ALWAYS ON at >=320px");
 
     // 绿幕模式下托板为 100% 不透明（alpha == 255，杜绝 OBS 色度键绿边）
+    card.setCustomCoverImage (makeProducerCoverArt());
     {
         struct ScopedGreen
         {
@@ -335,12 +321,12 @@ void testTrackCardRenderingSkinsAndBadges()
             card.paintEntireComponent (g, true);
         }
         const auto px = img.getPixelAt (220, 76);
-        check (px.getAlpha() == 255, "T2.5 Green-screen TrackCard backing plaque is 100% opaque (zero green fringe)");
+        check (px.getAlpha() == 255, "T2.3 Green-screen TrackCard backing plaque is 100% opaque (zero green fringe)");
     }
 }
 
 // ==========================================================
-// T3: 零 DAW 空格键抢焦 + 双击内联编辑 + Drawer ParamDef::Kind::text
+// T3: 零 DAW 空格键抢焦 + 双击内联编辑 + Standalone vs VST3 严格隔离
 // ==========================================================
 void testInlineEditAndDrawerTextParams()
 {
@@ -357,7 +343,7 @@ void testInlineEditAndDrawerTextParams()
         card.paintEntireComponent (g, true);
     }
 
-    // 模拟双击歌名进入内联编辑，再按 Esc 取消 -> 恢复非编辑态
+    // 模拟双击歌名进入内联编辑，再退出 -> 恢复非编辑态
     const auto titlePt = card.getTitleHitBounds().getCentre();
     auto& ms = juce::Desktop::getInstance().getMainMouseSource();
     const juce::Point<float> fp ((float) titlePt.x, (float) titlePt.y);
@@ -370,91 +356,148 @@ void testInlineEditAndDrawerTextParams()
     const bool exitedClean = ! card.isInlineEditingActive();
     check (enteredEdit && exitedClean, "T3.2 Double-click opens inline TextEditor and exits cleanly without trapping focus");
 
-    // 校验 ParamDef::Kind::text 读写闭环（含 Manual-First BPM / Key 字段）+ Auto-Detect 默认关闭
-    std::vector<ParamDef> defs;
-    card.buildParamDefs (defs);
-    int textParamCount = 0;
-    for (const auto& d : defs)
-        if (d.kind == ParamDef::Kind::text)
-            ++textParamCount;
-    card.setFullParamText ("trackTitle", "NEON DRIFT 2001");
-    card.setFullParamText ("producerCredit", "PROD. BY @ISAAC");
-    card.setFullParamText ("customBpm", "142.5");
-    card.setFullParamText ("customKey", "C#m");
-    card.setFullParamText ("customWorkshopId", "WS #123456789");
-    check (textParamCount == 5
-           && ! card.isAutoDetectBpmKeyEnabled()
-           && card.getFullParamText ("trackTitle") == "NEON DRIFT 2001"
-           && card.getFullParamText ("producerCredit") == "PROD. BY @ISAAC"
-           && card.getFullParamText ("customBpm") == "142.5"
-           && card.getFullParamText ("customKey") == "C#m"
-           && card.getFullParamText ("customWorkshopId") == "123456789",
-           "T3.3 ModulePanel ParamDef::Kind::text round-trips Track/Producer/BPM/Key/Workshop ID cleanly & autoDetect defaults OFF");
-
-    // 校验 Manual-First BPM / Key 优先级与双击内联编辑 BPM / Key 胶囊
+    // 校验 VST3 参数抽屉：4 个文本项（无 Workshop ID / 无 Auto-Detect / 无 HardwareBadge 开关）、保留 showTransportBar 与 DAW 占位提示
     {
-        TrackCardModule prio (hub, /*isPluginHost=*/false);
-        prio.setSize (440, 152);
-        prio.setVisible (true);
-        prio.setMusicAnalysisOverrideForTest (true, 118.0f, "Am", -12.0f);
+        std::vector<ParamDef> vstDefs;
+        card.buildParamDefs (vstDefs);
+        int textParamCount = 0;
+        bool hasTransportParam = false;
+        bool hasRemovedParam   = false;
+        bool bpmPlaceholderMentionsDaw = false;
+        for (const auto& d : vstDefs)
+        {
+            if (d.kind == ParamDef::Kind::text)
+                ++textParamCount;
+            if (d.id == "showTransportBar")
+                hasTransportParam = true;
+            if (d.id == "autoDetectBpmKey" || d.id == "showHardwareBadge"
+                || d.id == "showWorkshopBadge" || d.id == "customWorkshopId")
+                hasRemovedParam = true;
+            if (d.id == "customBpm" && d.placeholder.containsIgnoreCase ("DAW"))
+                bpmPlaceholderMentionsDaw = true;
+        }
+        card.setFullParamText ("trackTitle", "NEON DRIFT 2001");
+        card.setFullParamText ("producerCredit", "PROD. BY @ISAAC");
+        card.setFullParamText ("customBpm", "142.5");
+        card.setFullParamText ("customKey", "C#m");
+        check (textParamCount == 4 && hasTransportParam && ! hasRemovedParam && bpmPlaceholderMentionsDaw
+               && card.getFullParamText ("trackTitle") == "NEON DRIFT 2001"
+               && card.getFullParamText ("producerCredit") == "PROD. BY @ISAAC"
+               && card.getFullParamText ("customBpm") == "142.5"
+               && card.getFullParamText ("customKey") == "C#m",
+               "T3.3a VST3 TrackCard drawer keeps BAR/Progress + DAW BPM placeholder and removes Workshop/AutoDetect/Hardware toggles");
+    }
 
-        // 1) 无手动、无 DAW、autoDetect=false -> BPM & Key 均干净隐藏（绝不乱弹自动估算值）
-        check (! prio.isAutoDetectBpmKeyEnabled()
-               && prio.resolveDisplayBpmTextForTest().isEmpty()
-               && prio.resolveDisplayKeyTextForTest().isEmpty(),
-               "T3.4 Manual-first default: BPM & Key stay cleanly hidden when empty & autoDetect=false");
+    // 校验 Standalone 参数抽屉 + 渲染隔离：零 BAR / 零进度条 / 零 DAW 提示 / 纯手动 BPM & Key
+    {
+        TrackCardModule sa (hub, /*isPluginHost=*/false);
+        sa.setSize (440, 152);
+        sa.setVisible (true);
+        sa.setPeakDbOverrideForTest (true, -10.0f);
 
-        // 2) 开启 opt-in autoDetect=true -> 显示 AnalyserHub 估算值
-        prio.setAutoDetectBpmKeyEnabled (true);
-        check (prio.resolveDisplayBpmTextForTest() == "118 BPM"
-               && prio.resolveDisplayKeyTextForTest() == "Am",
-               "T3.5 Opt-in autoDetectBpmKey=true reveals live AnalyserHub BPM & Key");
+        std::vector<ParamDef> saDefs;
+        sa.buildParamDefs (saDefs);
+        int saTextCount = 0;
+        bool saHasTransportParam = false;
+        bool saHasRemovedParam   = false;
+        bool saMentionsDaw       = false;
+        for (const auto& d : saDefs)
+        {
+            if (d.kind == ParamDef::Kind::text)
+                ++saTextCount;
+            if (d.id == "showTransportBar")
+                saHasTransportParam = true;
+            if (d.id == "autoDetectBpmKey" || d.id == "showHardwareBadge"
+                || d.id == "showWorkshopBadge" || d.id == "customWorkshopId")
+                saHasRemovedParam = true;
+            if (d.id == "customBpm" && (d.placeholder.containsIgnoreCase ("DAW") || d.tip.containsIgnoreCase ("DAW")))
+                saMentionsDaw = true;
+        }
+        check (saTextCount == 4 && ! saHasTransportParam && ! saHasRemovedParam && ! saMentionsDaw,
+               "T3.3b Standalone TrackCard drawer omits showTransportBar, Workshop/AutoDetect/Hardware toggles, and any DAW hint");
 
-        // 3) DAW Host BPM 覆盖 AnalyserHub BPM；用户手动 BPM / Key 覆盖一切！
+        // Standalone 下即便注入 playhead，也不显示 DAW BPM、不绘制 BAR 标签、不绘制进度条
         HostPlayheadSnapshot dawPh;
         dawPh.valid = true; dawPh.isPlaying = true; dawPh.bpm = 136.0;
-        prio.setPlayheadOverrideForTest (true, dawPh);
-        check (prio.resolveDisplayBpmTextForTest() == "136 BPM",
-               "T3.6 DAW Host BPM takes priority over auto-detect BPM");
-
-        prio.setCustomBpm ("142");
-        prio.setCustomKey ("F#m");
-        check (prio.resolveDisplayBpmTextForTest() == "142 BPM"
-               && prio.resolveDisplayKeyTextForTest() == "F#m",
-               "T3.7 Manual customBpm & customKey override DAW Host & AnalyserHub");
-
-        // 4) 绘制后命中 BPM / Key 胶囊并双击进入内联编辑
+        dawPh.timeSigNumerator = 4; dawPh.timeSigDenominator = 4; dawPh.ppqPosition = 65.25;
+        sa.setPlayheadOverrideForTest (true, dawPh);
         {
             juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
             juce::Graphics g (img);
-            prio.paintEntireComponent (g, true);
+            sa.paintEntireComponent (g, true);
         }
-        const auto bpmRc = prio.getBpmHitBounds();
-        const auto keyRc = prio.getKeyHitBounds();
+        check (sa.resolveDisplayBpmTextForTest().isEmpty()
+               && sa.resolveDisplayKeyTextForTest().isEmpty()
+               && sa.getTransportTagBounds().isEmpty()
+               && sa.getProgressBarBoundsForTest().isEmpty()
+               && ! sa.getHardwareBadgeBounds().isEmpty(),
+               "T3.4 Standalone TrackCard hides empty BPM/Key, removes BAR & progress bar completely, and forces Y2K METER // FREE");
+
+        sa.setCustomBpm ("128");
+        sa.setCustomKey ("Am");
+        {
+            juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            sa.paintEntireComponent (g, true);
+        }
+        const auto bpmRc = sa.getBpmHitBounds();
+        const auto keyRc = sa.getKeyHitBounds();
+        const auto bpmHelp = sa.getHoverHelp (bpmRc.getCentre()).text;
+        check (sa.resolveDisplayBpmTextForTest() == "128 BPM"
+               && sa.resolveDisplayKeyTextForTest() == "Am"
+               && ! bpmHelp.containsIgnoreCase ("DAW"),
+               "T3.5 Standalone manual BPM & Key render cleanly with zero DAW tooltip text");
+
+        // 双击 BPM / Key 胶囊进入内联编辑
         bool bpmDblOk = false, keyDblOk = false;
         if (! bpmRc.isEmpty())
         {
             const juce::Point<float> bp ((float) bpmRc.getCentreX(), (float) bpmRc.getCentreY());
             juce::MouseEvent ev (ms, bp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
                                  0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                 &prio, &prio, juce::Time::getCurrentTime(), bp, juce::Time::getCurrentTime(), 2, false);
-            static_cast<juce::Component&> (prio).mouseDoubleClick (ev);
-            bpmDblOk = prio.isInlineEditingActive();
-            prio.setVisible (false);
-            prio.setVisible (true);
+                                 &sa, &sa, juce::Time::getCurrentTime(), bp, juce::Time::getCurrentTime(), 2, false);
+            static_cast<juce::Component&> (sa).mouseDoubleClick (ev);
+            bpmDblOk = sa.isInlineEditingActive();
+            sa.setVisible (false);
+            sa.setVisible (true);
         }
         if (! keyRc.isEmpty())
         {
             const juce::Point<float> kp ((float) keyRc.getCentreX(), (float) keyRc.getCentreY());
             juce::MouseEvent ev (ms, kp, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
                                  0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                 &prio, &prio, juce::Time::getCurrentTime(), kp, juce::Time::getCurrentTime(), 2, false);
-            static_cast<juce::Component&> (prio).mouseDoubleClick (ev);
-            keyDblOk = prio.isInlineEditingActive();
-            prio.setVisible (false);
+                                 &sa, &sa, juce::Time::getCurrentTime(), kp, juce::Time::getCurrentTime(), 2, false);
+            static_cast<juce::Component&> (sa).mouseDoubleClick (ev);
+            keyDblOk = sa.isInlineEditingActive();
+            sa.setVisible (false);
         }
         check (! bpmRc.isEmpty() && ! keyRc.isEmpty() && bpmDblOk && keyDblOk,
-               "T3.8 Double-clicking BPM & Key pills enters inline TextEditor cleanly");
+               "T3.6 Double-clicking BPM & Key pills enters inline TextEditor cleanly");
+    }
+
+    // 校验 VST3：空 BPM 时回退 DAW Host BPM + 显示 BAR 017.2 与小节进度条；手填 BPM 覆盖 DAW BPM
+    {
+        TrackCardModule vst (hub, /*isPluginHost=*/true);
+        vst.setSize (440, 152);
+        HostPlayheadSnapshot dawPh;
+        dawPh.valid = true; dawPh.isPlaying = true; dawPh.bpm = 136.0;
+        dawPh.timeSigNumerator = 4; dawPh.timeSigDenominator = 4; dawPh.ppqPosition = 65.25;
+        vst.setPlayheadOverrideForTest (true, dawPh);
+        {
+            juce::Image img (juce::Image::ARGB, 440, 152, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            vst.paintEntireComponent (g, true);
+        }
+        check (vst.resolveDisplayBpmTextForTest() == "136 BPM"
+               && ! vst.getTransportTagBounds().isEmpty()
+               && ! vst.getProgressBarBoundsForTest().isEmpty(),
+               "T3.7 VST3 TrackCard falls back to DAW Host BPM when blank and renders BAR + progress bar");
+
+        vst.setCustomBpm ("142");
+        vst.setCustomKey ("F#m");
+        check (vst.resolveDisplayBpmTextForTest() == "142 BPM"
+               && vst.resolveDisplayKeyTextForTest() == "F#m",
+               "T3.8 VST3 manual customBpm overrides DAW Host BPM");
     }
 }
 
@@ -469,8 +512,7 @@ void testPersistenceSmtcAndPresetSanitization()
     card.setProducerCredit ("PROD. BY @Y2K");
     card.setCustomBpm ("142");
     card.setCustomKey ("F#m");
-    card.setAutoDetectBpmKeyEnabled (false);
-    card.setCustomWorkshopId ("3852817930");
+    card.setPixelCoverFilterEnabled (true);
     card.setCustomCoverImage (makeProducerCoverArt());
 
     const auto saved = card.saveModuleSpecificState();
@@ -483,10 +525,9 @@ void testPersistenceSmtcAndPresetSanitization()
            && restored.getProducerCredit() == "PROD. BY @Y2K"
            && restored.getCustomBpm() == "142"
            && restored.getCustomKey() == "F#m"
-           && ! restored.isAutoDetectBpmKeyEnabled()
-           && restored.getCustomWorkshopId() == "3852817930"
+           && restored.isPixelCoverFilterEnabled()
            && restored.hasCustomCoverImage(),
-           "T4.2 TrackCard local state restores title, producer, customBpm, customKey, Workshop ID & cover art cleanly");
+           "T4.2 TrackCard local state restores title, producer, customBpm, customKey, pixelCoverFilter & cover art cleanly");
 
     // Standalone Follow System Playing 订阅 refcount 精准增减
     auto& svc = y2k::media::SystemMediaService::getInstance();
@@ -498,30 +539,33 @@ void testPersistenceSmtcAndPresetSanitization()
     card.setFollowSystemEnabled (true);
     check (card.isFollowSystemEnabled(), "T4.3 Standalone TrackCard enables Follow System Playing");
 
-    // Y2KPresetPackage 分享脱敏：必须剔除 coverArtPngB64、路径键，且 followSystem=true 时绝不泄露歌名
+    // Y2KPresetPackage 分享脱敏：必须剔除 coverArtPngB64、路径键、已退役键，且 followSystem=true 时绝不泄露歌名
     juce::ValueTree dirty = card.saveModuleSpecificState();
-    dirty.setProperty ("coverPath",   "C:\\Users\\secret\\studio\\cover.png", nullptr);
-    dirty.setProperty ("liveTitle",   "SECRET SMTC TRACK", nullptr);
-    dirty.setProperty ("sourceAppId", "Spotify.exe", nullptr);
+    dirty.setProperty ("coverPath",        "C:\\Users\\secret\\studio\\cover.png", nullptr);
+    dirty.setProperty ("liveTitle",        "SECRET SMTC TRACK", nullptr);
+    dirty.setProperty ("sourceAppId",      "Spotify.exe", nullptr);
+    dirty.setProperty ("customWorkshopId", "3852817930", nullptr);
+    dirty.setProperty ("autoDetectBpmKey", true, nullptr);
 
     const auto cleanFollowOn = y2k::preset::sanitizeModuleStateForShare ("track_card", dirty);
     check (! cleanFollowOn.hasProperty ("coverArtPngB64")
            && ! cleanFollowOn.hasProperty ("coverPath")
            && ! cleanFollowOn.hasProperty ("liveTitle")
            && ! cleanFollowOn.hasProperty ("sourceAppId")
+           && ! cleanFollowOn.hasProperty ("customWorkshopId")
+           && ! cleanFollowOn.hasProperty ("autoDetectBpmKey")
            && ! cleanFollowOn.hasProperty ("trackTitle")
-           && ! cleanFollowOn.hasProperty ("producerCredit")
-           && (bool) cleanFollowOn.getProperty ("showHardwareBadge", false) == true,
-           "T5.1 Y2KPresetPackage strips paths, cover blobs, and SMTC-linked titles while keeping branding toggles");
+           && ! cleanFollowOn.hasProperty ("producerCredit"),
+           "T5.1 Y2KPresetPackage strips paths, cover blobs, retired keys, and SMTC-linked titles");
 
     dirty.setProperty ("followSystem", false, nullptr);
     const auto cleanManual = y2k::preset::sanitizeModuleStateForShare ("track_card", dirty);
     check (cleanManual.getProperty ("trackTitle").toString() == "MIDNIGHT BREAKBEAT"
            && cleanManual.getProperty ("customBpm").toString() == "142"
            && cleanManual.getProperty ("customKey").toString() == "F#m"
-           && cleanManual.getProperty ("customWorkshopId").toString() == "3852817930"
+           && ! cleanManual.hasProperty ("customWorkshopId")
            && ! cleanManual.hasProperty ("coverArtPngB64"),
-           "T5.2 Manual TrackCard share keeps bounded title/BPM/Key/Workshop ID while still stripping cover blob & paths");
+           "T5.2 Manual TrackCard share keeps bounded title/BPM/Key while stripping cover blob, paths & retired Workshop ID");
 
     svc.setMockSnapshotOverride (false);
 }
@@ -587,17 +631,16 @@ void testFifthOnboardingSceneAndI18n()
         "Studio Plate",
         "Compact Bar",
         "Card",
-        "Info",
-        "Branding",
         "Track / Project",
         "Producer Credit",
+        "DROP LOGO",
+        "e.g. 128",
+        "e.g. Am",
+        "e.g. 142 (empty = DAW)",
         "Show BPM / Key / Peak",
         "Show BAR / Progress",
         "Show cover / logo",
         "Reset Cover Art",
-        "Show Hardware Badge",
-        "Show Workshop ID",
-        "Workshop ID",
         "DAW Screen-Rec",
         "BPM / BAR",
         "Zero Crop",
@@ -647,11 +690,9 @@ void testRound2ViralPersistenceClearCoverAndStamps()
         std::unique_ptr<juce::AudioProcessorEditor> baseEd (proc2.createEditor());
         auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (baseEd.get());
         jassert (ed != nullptr);
-        auto* tc = dynamic_cast<TrackCardModule*> (ed->getWorkspace()->addModuleByType (ModuleType::trackCard));
         check (proc2.getActiveWorkshopItemId() == "3852817930"
-               && ed->getActiveWorkshopItemId() == "3852817930"
-               && tc != nullptr && tc->resolveDisplayWorkshopId() == "3852817930",
-               "T8.2 activeWorkshopItemId survives restart & auto-populates TrackCard WS #ID");
+               && ed->getActiveWorkshopItemId() == "3852817930",
+               "T8.2 activeWorkshopItemId survives restart on Processor & Editor cleanly");
 
         // 清空 ID（如 Workshop Revert 回未套用状态）也能完整持久化
         ed->setActiveWorkshopItemId ({});
@@ -668,7 +709,6 @@ void testRound2ViralPersistenceClearCoverAndStamps()
     AnalyserHub hub;
     TrackCardModule card (hub, /*isPluginHost=*/true);
     card.setSize (440, 158);
-    card.activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
     auto hasVisibleClearCover = [&]() -> bool
     {
         std::vector<ParamDef> defs;
@@ -865,14 +905,13 @@ void testRound2NarrowCardImageBombAndOnboardingPolish()
     TrackCardModule card (hub, /*isPluginHost=*/true);
     card.setTrackTitle ("VERTICAL REELS BEAT");
     card.setProducerCredit ("PROD. BY @Y2K");
-    card.activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
     HostPlayheadSnapshot ph;
     ph.valid = true; ph.isPlaying = true; ph.bpm = 140.0;
     ph.timeSigNumerator = 4; ph.timeSigDenominator = 4; ph.ppqPosition = 65.25;
     card.setPlayheadOverrideForTest (true, ph);
-    card.setMusicAnalysisOverrideForTest (true, 140.0f, "F#m", -9.0f);
+    card.setPeakDbOverrideForTest (true, -9.0f);
 
-    // 1) 280px 窄卡（9:16 竖屏 / DAW 侧边栏）：Studio Plate 与 Compact Bar 均完整保留 WS #ID、Y2K // FREE 与 BAR 017.2
+    // 1) 280px 窄卡（<320px / 9:16 竖屏 / DAW 侧边栏）：Studio Plate 与 Compact Bar 均自动精简为 Y2K // FREE 且保留 BAR 017.2
     card.setStyle (TrackCardModule::Style::studioPlate);
     card.setSize (280, 158);
     {
@@ -881,8 +920,6 @@ void testRound2NarrowCardImageBombAndOnboardingPolish()
         card.paintEntireComponent (g, true);
     }
     const bool narrowStudioOk = ! card.getHardwareBadgeBounds().isEmpty()
-                             && ! card.getWorkshopBadgeBounds().isEmpty()
-                             && ! card.getHardwareBadgeBounds().intersects (card.getWorkshopBadgeBounds())
                              && ! card.getTransportTagBounds().isEmpty()
                              && card.getLastHardwareBadgeTextForTest() == "Y2K // FREE";
 
@@ -894,11 +931,10 @@ void testRound2NarrowCardImageBombAndOnboardingPolish()
         card.paintEntireComponent (g, true);
     }
     const bool narrowCompactOk = ! card.getHardwareBadgeBounds().isEmpty()
-                              && ! card.getWorkshopBadgeBounds().isEmpty()
-                              && ! card.getHardwareBadgeBounds().intersects (card.getWorkshopBadgeBounds())
-                              && ! card.getTransportTagBounds().isEmpty();
+                              && ! card.getTransportTagBounds().isEmpty()
+                              && card.getLastHardwareBadgeTextForTest() == "Y2K // FREE";
     check (narrowStudioOk && narrowCompactOk,
-           "T10.1 Narrow 280px TrackCard compacts stamp to Y2K // FREE, preserves WS #ID and BAR 017.2");
+           "T10.1 Narrow 280px (<320px) TrackCard compacts forced stamp to Y2K // FREE & preserves BAR 017.2 in VST3");
 
     // 2) 跨平台 O(1) 图像炸弹头拦截（16384x16384 PNG / 8192x8192 JPEG / 正常 PNG / 垃圾字节）
     {
@@ -1031,11 +1067,11 @@ void dumpP05Screenshots (const juce::File& outDir)
                                ? juce::String::fromUTF8 ("夜に駆ける / 千禧霓虹 ✨ (FL Studio VIP)")
                                : "NEON BREAKBEAT 2001 (Master Bus VIP)");
         tc->setProducerCredit ("PROD. BY @iisaac");
+        tc->setCustomBpm ("140");
+        tc->setCustomKey ("F#m");
         tc->setCustomCoverImage (coverArt);
         tc->setPlayheadOverrideForTest (true, dawPh);
-        tc->setMusicAnalysisOverrideForTest (true, 140.0f, "F#m", -8.2f);
-        tc->setHardwareBadgeShown (true);
-        tc->setWorkshopBadgeShown (true);
+        tc->setPeakDbOverrideForTest (true, -8.2f);
     };
 
     // ------------------------------------------------------
@@ -1124,7 +1160,6 @@ void dumpP05Screenshots (const juce::File& outDir)
         const int leftW = 540;
         auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
         configureTrackCard (tc, true);
-        tc->setCustomWorkshopId ("3852817930");
         tc->setBounds (pad, pad, leftW, ch - pad * 2);
 
         const int rightX = pad + leftW + gap;

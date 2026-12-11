@@ -32,7 +32,6 @@ void setWindowOpacity (void* nativeViewHandle, float opacity);
 void elevateWindowAboveFloating (void* nativeViewHandle);
 bool registerGlobalClickThroughHotkey (std::function<void()> onTriggered);
 void unregisterGlobalClickThroughHotkey();
-void setWindowPinnedToDesktop (void* nativeViewHandle, bool pinned);
 bool openExternalUri (const char* utf8Uri);
 bool isSteamClientRunning();
 void installPowerSleepObservers();
@@ -50,7 +49,6 @@ inline void setWindowOpacity (void*, float) {}
 inline void elevateWindowAboveFloating (void*) {}
 inline bool registerGlobalClickThroughHotkey (std::function<void()>) { return false; }
 inline void unregisterGlobalClickThroughHotkey() {}
-inline void setWindowPinnedToDesktop (void*, bool) {}
 inline bool openExternalUri (const char*) { return false; }
 inline bool isSteamClientRunning() { return false; }
 inline void installPowerSleepObservers() {}

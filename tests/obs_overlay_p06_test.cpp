@@ -759,12 +759,13 @@ void testRefinementI18nCoverage()
         "Show Album Art",
         "Cover Style: Spinning Vinyl",
         "No Track",
-        "Auto-Detect BPM/Key",
+        "DROP LOGO",
+        "e.g. 128",
+        "e.g. Am",
         "Normal Backdrop",
         "Green Screen (#00FF00)",
         "Transparent Backdrop",
         "[Test: Preview Review Banner]",
-        "Pinned to desktop bottom layer (below all apps) - right-click Tray to unpin; use Ctrl+P click-through to access desktop icons",
         "Review banner preview closed (settings unchanged)",
         "Switched to True Transparent - check Allow Transparency in OBS.",
         "Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.",
@@ -784,6 +785,109 @@ void testRefinementI18nCoverage()
     }
     check (missing == 0, "T4.1 All refinement zh-CN.lang translations present",
            missing > 0 ? ("first missing: " + firstMissing) : juce::String());
+}
+
+// ==========================================================
+// T6: Round 3 Directive 4 —— 所有布局预设（含 3 套 9:16 竖屏套框）严格只改布局！
+//     绝不改动用户当前的主题色、视觉皮肤、背景模式或底栏隐藏状态！
+// ==========================================================
+void testAllLayoutPresetsPreserveThemeSkinBackdropAndChrome()
+{
+    loadFreshLanguageAndTypeface ("zh-CN");
+    ScopedStandaloneWrapper sa;
+    Y2KmeterAudioProcessor proc;
+    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+    if (ed == nullptr || ed->getWorkspace() == nullptr)
+    {
+        check (false, "T6.0 Standalone Editor available for layout-only preset regression");
+        return;
+    }
+    ed->setSize (1120, 680);
+    ed->resized();
+
+    auto* ws = ed->getWorkspace();
+
+    // Case A: 自定义非默认主题 (starlight) + 非默认皮肤 (crt) + normal 背景 + 底栏可见
+    PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+    PinkXP::applySkin (PinkXP::SkinId::crt);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    ed->setChromeVisible (true);
+
+    const ModuleWorkspace::LayoutPreset allPresets[] = {
+        ModuleWorkspace::LayoutPreset::verticalCyberBeat,
+        ModuleWorkspace::LayoutPreset::verticalCrtUnderground,
+        ModuleWorkspace::LayoutPreset::verticalMinimalVocal,
+        ModuleWorkspace::LayoutPreset::defaultGrid,
+        ModuleWorkspace::LayoutPreset::mixingConsole,
+        ModuleWorkspace::LayoutPreset::vocalPodcast
+    };
+    bool caseAOk = true;
+    juce::String caseADetail;
+    for (auto lp : allPresets)
+    {
+        if (ws->onLayoutPresetChanged)
+            ws->onLayoutPresetChanged (lp);
+        if (PinkXP::getCurrentThemeId() != PinkXP::ThemeId::starlight
+            || PinkXP::getCurrentSkin() != PinkXP::SkinId::crt
+            || PinkXP::getBackdropMode() != PinkXP::BackdropMode::normal
+            || ! ed->isChromeVisible())
+        {
+            caseAOk = false;
+            caseADetail = "mutated on LayoutPreset=" + juce::String ((int) lp);
+            break;
+        }
+    }
+    for (auto vid : { y2k::preset::VerticalFramePresetId::cyberBeat,
+                      y2k::preset::VerticalFramePresetId::crtUnderground,
+                      y2k::preset::VerticalFramePresetId::minimalVocal })
+    {
+        ed->applyVerticalFramePreset (vid);
+        if (PinkXP::getCurrentThemeId() != PinkXP::ThemeId::starlight
+            || PinkXP::getCurrentSkin() != PinkXP::SkinId::crt
+            || PinkXP::getBackdropMode() != PinkXP::BackdropMode::normal
+            || ! ed->isChromeVisible())
+        {
+            caseAOk = false;
+            caseADetail = "mutated on applyVerticalFramePreset=" + juce::String ((int) vid);
+            break;
+        }
+    }
+    check (caseAOk,
+           "T6.1 All 9:16 & standard presets preserve user Theme (starlight), Skin (crt), Backdrop (normal) & visible Chrome",
+           caseADetail);
+
+    // Case B: 自定义非默认主题 (voidGrey) + 皮肤 (neon) + 绿幕背景 + 底栏隐藏 -> 套用 3 套 9:16 同样纹丝不动！
+    PinkXP::applyTheme (PinkXP::ThemeId::voidGrey);
+    PinkXP::applySkin (PinkXP::SkinId::neon);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+    ed->setChromeVisible (false);
+
+    bool caseBOk = true;
+    for (auto lp : { ModuleWorkspace::LayoutPreset::verticalCyberBeat,
+                     ModuleWorkspace::LayoutPreset::verticalCrtUnderground,
+                     ModuleWorkspace::LayoutPreset::verticalMinimalVocal })
+    {
+        if (ws->onLayoutPresetChanged)
+            ws->onLayoutPresetChanged (lp);
+        if (PinkXP::getCurrentThemeId() != PinkXP::ThemeId::voidGrey
+            || PinkXP::getCurrentSkin() != PinkXP::SkinId::neon
+            || PinkXP::getBackdropMode() != PinkXP::BackdropMode::greenScreen
+            || ed->isChromeVisible())
+        {
+            caseBOk = false;
+            break;
+        }
+    }
+    check (caseBOk,
+           "T6.2 All 3 9:16 presets preserve user Theme (voidGrey), Skin (neon), Backdrop (greenScreen) & hidden Chrome");
+
+    // 还原全局样式以免影响后续测试
+    ed->setChromeVisible (true);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    ed.reset();
 }
 
 // ==========================================================
@@ -874,7 +978,6 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                         tc->setCustomBpm ("142");
                         tc->setCustomKey ("C#m");
                         tc->setCustomCoverImage (makeVividCoverArt());
-                        tc->activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
                         HostPlayheadSnapshot ph;
                         ph.valid = true; ph.isPlaying = true; ph.bpm = 142.0;
                         ph.timeSigNumerator = 4; ph.timeSigDenominator = 4; ph.ppqPosition = 65.25;
@@ -1011,9 +1114,7 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                         tc->setProducerCredit ("PROD. BY @ISAAC");
                         tc->setCustomBpm ("142");
                         tc->setCustomKey ("C#m");
-                        tc->setAutoDetectBpmKeyEnabled (false);
                         tc->setCustomCoverImage (makeVividCoverArt());
-                        tc->activeWorkshopIdProvider = []() { return juce::String ("3852817930"); };
                         HostPlayheadSnapshot ph;
                         ph.valid = true; ph.isPlaying = true; ph.bpm = 128.0;
                         ph.timeSigNumerator = 4; ph.timeSigDenominator = 4; ph.ppqPosition = 49.0;
@@ -1130,7 +1231,6 @@ void dumpRefinementScreenshots (const juce::File& outDir)
                     ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
 
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
-            ed->setPinToDesktopActive (true);
             ed->showSteamReviewBanner (true);
             ed->resized();
 
@@ -1181,6 +1281,206 @@ void dumpRefinementScreenshots (const juce::File& outDir)
     }
 }
 
+// ==========================================================
+// Round 3 GM 4 条指令 3 张核心视觉验收截屏器（--dump-round3-screenshots <dir>）
+//   01_track_card_standalone_clean_zh.png
+//   02_track_card_vst3_mode_zh.png
+//   03_9x16_preset_preserves_user_theme_backdrop_zh.png
+// ==========================================================
+void dumpRound3Screenshots (const juce::File& outDir)
+{
+    outDir.createDirectory();
+    constexpr int kW = 1120;
+    constexpr int kH = 680;
+
+    auto clearAllModules = [] (ModuleWorkspace& ws)
+    {
+        while (ws.getNumModules() > 0)
+            if (auto* m = ws.getModule (0))
+                ws.removeModule (*m);
+    };
+
+    // ----------------------------------------------------------
+    // Shot 1: 01_track_card_standalone_clean_zh.png
+    //   Standalone TrackCardModule + 铭牌抽屉：
+    //   · 强制 Y2K METER // FREE、零 WS #ID、零 BAR/进度条、零自动识别开关、零「留空跟随 DAW」提示；
+    //   · 空封面展示极简硬像素虚线「+ / 拖入封面」占位框；像素滤镜默认 OFF。
+    // ----------------------------------------------------------
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        if (ed != nullptr)
+        {
+            ed->setSize (kW, kH);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            clearAllModules (*ws);
+
+            const int cw  = ws->getWidth();
+            const int ch  = ws->getHeight() - 36;
+            const int pad = 6;
+            const int gap = 6;
+
+            // 左侧：Standalone TrackCard（留空 customBpm 展示「如 128」纯手动占位符，留空封面展示「+ 拖入封面」）
+            const int tcW = 540;
+            const int tcH = 192;
+            auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
+            tc->setStyle (TrackCardModule::Style::studioPlate);
+            tc->setTrackTitle (juce::String::fromUTF8 ("午夜黑胶 / MIDNIGHT TAPE"));
+            tc->setProducerCredit ("PROD. BY @ISAAC");
+            tc->setCustomBpm ("");
+            tc->setCustomKey ("Am");
+            tc->setPeakDbOverrideForTest (true, -9.0f);
+            tc->setBounds (pad, pad, tcW, tcH);
+
+            // 右上：频谱；下排：示波器 + 响度表（给抽屉右侧下方留出整洁的活体仪表背景）
+            const int rightX = pad + tcW + gap;
+            const int rightW = cw - rightX - pad;
+            auto* spec = ws->addModuleByType (ModuleType::spectrum);
+            spec->setBounds (rightX, pad, rightW, tcH);
+
+            const int r2Y = pad + tcH + gap;
+            const int r2H = ch - r2Y - pad;
+            const int halfW = (cw - pad * 2 - gap) / 2;
+            auto* osc  = ws->addModuleByType (ModuleType::oscilloscope);
+            auto* loud = ws->addModuleByType (ModuleType::loudness);
+            osc->setBounds  (pad, r2Y, halfW, r2H);
+            loud->setBounds (pad + halfW + gap, r2Y, cw - pad * 2 - halfW - gap, r2H);
+
+            const auto img = captureEditorLive (proc, *ed, kW, kH, [&]()
+            {
+                tc->setControlPanelOpen (true);
+                tc->refreshControlPanel();
+            });
+            savePng (img, outDir.getChildFile ("01_track_card_standalone_clean_zh.png"));
+            std::cout << "[ROUND3 SHOT 1] saved 01_track_card_standalone_clean_zh.png\n";
+            ed.reset();
+        }
+    }
+
+    // ----------------------------------------------------------
+    // Shot 2: 02_track_card_vst3_mode_zh.png
+    //   VST3 Plugin 模式 TrackCardModule + 铭牌抽屉：
+    //   · 保留 DAW BAR 017.2 + 底部小节进度条 + 留空自动跟随 DAW 宿主 140 BPM；
+    //   · 铭牌抽屉显示「如 142（留空跟随 DAW）」提示（并含显示小节号/进度条），无 WS #ID、无自动识别；
+    //   · 强制 Y2K METER // FREE；pixelCoverFilter 默认 OFF（原画清晰封面）。
+    // ----------------------------------------------------------
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedVst3Wrapper vst;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        if (ed != nullptr)
+        {
+            ed->setSize (kW, kH);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            clearAllModules (*ws);
+
+            const int cw  = ws->getWidth();
+            const int ch  = ws->getHeight() - 36;
+            const int pad = 6;
+            const int gap = 6;
+
+            HostPlayheadSnapshot dawPh;
+            dawPh.valid = true; dawPh.isPlaying = true; dawPh.bpm = 140.0;
+            dawPh.timeSigNumerator = 4; dawPh.timeSigDenominator = 4; dawPh.ppqPosition = 65.25; // BAR 017.2
+
+            const int tcW = 540;
+            const int tcH = 192;
+            auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
+            tc->setStyle (TrackCardModule::Style::studioPlate);
+            tc->setTrackTitle (juce::String::fromUTF8 ("星际回响 (FL Studio VIP)"));
+            tc->setProducerCredit ("PROD. BY @ISAAC");
+            tc->setCustomBpm ("");       // 留空自动跟随 DAW 140 BPM，且抽屉清晰展示「如 142（留空跟随 DAW）」
+            tc->setCustomKey ("F#m");
+            tc->setCustomCoverImage (makeVividCoverArt()); // pixelCoverFilter 默认 OFF -> 锐利原画
+            tc->setPlayheadOverrideForTest (true, dawPh);
+            tc->setPeakDbOverrideForTest (true, -8.0f);
+            tc->setBounds (pad, pad, tcW, tcH);
+
+            const int rightX = pad + tcW + gap;
+            const int rightW = cw - rightX - pad;
+            auto* spec = ws->addModuleByType (ModuleType::spectrum);
+            spec->setBounds (rightX, pad, rightW, tcH);
+
+            const int r2Y = pad + tcH + gap;
+            const int r2H = ch - r2Y - pad;
+            const int halfW = (cw - pad * 2 - gap) / 2;
+            auto* wave = ws->addModuleByType (ModuleType::waveform);
+            auto* loud = ws->addModuleByType (ModuleType::loudness);
+            wave->setBounds (pad, r2Y, halfW, r2H);
+            loud->setBounds (pad + halfW + gap, r2Y, cw - pad * 2 - halfW - gap, r2H);
+
+            const auto img = captureEditorLive (proc, *ed, kW, kH, [&]()
+            {
+                tc->setControlPanelOpen (true);
+                tc->refreshControlPanel();
+            });
+            savePng (img, outDir.getChildFile ("02_track_card_vst3_mode_zh.png"));
+            std::cout << "[ROUND3 SHOT 2] saved 02_track_card_vst3_mode_zh.png\n";
+            ed.reset();
+        }
+    }
+
+    // ----------------------------------------------------------
+    // Shot 3: 03_9x16_preset_preserves_user_theme_backdrop_zh.png
+    //   在用户自定义主题（Starlight 深蓝星光）+ Normal 正常不透明背景 + 底部工具栏可见下，
+    //   直接应用「9:16 赛博 Beat」预设 -> 仅重排 9:16 竖屏布局，100% 完整保留用户配色、正常背景与底栏！
+    // ----------------------------------------------------------
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        if (ed != nullptr)
+        {
+            ed->setChromeVisible (true);
+            ed->setSize (1120, 680);
+            ed->resized();
+
+            if (auto* ws = ed->getWorkspace())
+            {
+                if (ws->onLayoutPresetChanged)
+                    ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::verticalCyberBeat);
+                for (int i = 0; i < ws->getNumModules(); ++i)
+                {
+                    if (auto* tc = dynamic_cast<TrackCardModule*> (ws->getModule (i)))
+                    {
+                        tc->setTrackTitle (juce::String::fromUTF8 ("赛博节拍 VIP // 9:16"));
+                        tc->setProducerCredit ("PROD. BY @ISAAC");
+                        tc->setCustomBpm ("140");
+                        tc->setCustomKey ("Am");
+                        tc->setPeakDbOverrideForTest (true, -7.5f);
+                    }
+                }
+            }
+
+            const int actualW = juce::jmax (320, ed->getWidth());
+            const int actualH = juce::jmax (568, ed->getHeight());
+            const auto img = captureEditorLive (proc, *ed, actualW, actualH);
+            savePng (img, outDir.getChildFile ("03_9x16_preset_preserves_user_theme_backdrop_zh.png"));
+            std::cout << "[ROUND3 SHOT 3] saved 03_9x16_preset_preserves_user_theme_backdrop_zh.png"
+                      << " size=" << actualW << "x" << actualH
+                      << " theme=" << (int) PinkXP::getCurrentThemeId()
+                      << " backdrop=" << (int) PinkXP::getBackdropMode()
+                      << " chrome=" << (ed->isChromeVisible() ? 1 : 0) << "\n";
+            ed.reset();
+        }
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+    }
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -1189,12 +1489,15 @@ int main (int argc, char** argv)
 
     juce::File exportDir;
     juce::File refinementShotDir;
+    juce::File round3ShotDir;
     for (int i = 1; i + 1 < argc; ++i)
     {
         if (std::string (argv[i]) == "--export-vertical-presets")
             exportDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
         else if (std::string (argv[i]) == "--dump-refinement-screenshots")
             refinementShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        else if (std::string (argv[i]) == "--dump-round3-screenshots")
+            round3ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
     }
 
     if (exportDir != juce::File{})
@@ -1209,11 +1512,18 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (round3ShotDir != juce::File{})
+    {
+        dumpRound3Screenshots (round3ShotDir);
+        return 0;
+    }
+
     testVerticalFramePresetsAndPackages();
     testSimpleObsGuideAndWindowLock();
     testPowerThrottleCaptureProtection();
     testRefinementI18nCoverage();
     testPresetAccordionRealDesktopPeerClicks();
+    testAllLayoutPresetsPreserveThemeSkinBackdropAndChrome();
 
     if (gFailures == 0)
     {

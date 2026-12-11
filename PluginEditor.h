@@ -27,7 +27,6 @@ namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDi
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
 namespace y2k::ui { class SteamResidentHandoffDialog; }
-namespace y2k::winutil { class DesktopBottomPinGuard; }
 namespace y2k::standalone { enum class PowerThrottleMode : int; }
 namespace y2k::preset { enum class VerticalFramePresetId : int; }
 namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
@@ -241,7 +240,6 @@ public:
     std::function<void(bool)> onAutostartPreferenceChanged;
     std::function<void()>    onOnboardingCompletedOrSkipped;
     std::function<void(bool)> onSteamReviewBannerAction;
-    std::function<void(bool)> onPinToDesktopChanged;
     std::function<void()>    onRelaunchViaSteamRequested;
     std::function<void(bool)> onWindowSizeLockedChanged;
 
@@ -265,7 +263,7 @@ public:
     juce::Rectangle<int> getSteamReviewBannerBounds() const noexcept;
 
     // P06: 精简版 9:16 竖屏录屏套框 + 窗口锁尺寸 + 白话 OBS 采集帮助弹窗（仅 Standalone 生效，不污染 VST3/AU）
-    void applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id, bool applyRecommendedTheme = false);
+    void applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id);
     void applyLayoutPresetById (int presetId) { applyLayoutPreset (presetId); }
     void setWindowSizeLocked (bool locked);
     bool isWindowSizeLocked() const noexcept { return windowSizeLocked_; }
@@ -352,11 +350,6 @@ public:
     //      强制先 false 再 true 推一次，确保系统层级真的切到 TOPMOST）
     //   · 重绘标题栏以刷新按钮按下/抬起外观
     void setAlwaysOnTopActive (bool shouldBeOnTop);
-    bool isPinToDesktopActive() const noexcept { return pinToDesktopActive_; }
-    void setPinToDesktopActive (bool shouldPinToDesktop);
-    void reassertPinToDesktopAfterPeerChange();
-    void ensurePinToDesktopSurvivesShowDesktop() noexcept;
-    y2k::winutil::DesktopBottomPinGuard* getDesktopBottomPinGuardForTest() noexcept { return desktopBottomPinGuard_.get(); }
 
     // P02 智能节能模式（normal / silenceEco / frozen）与最近 UI 交互时间（秒）
     void setPowerThrottleMode (y2k::standalone::PowerThrottleMode mode, int ecoFps = 15);
@@ -519,7 +512,6 @@ private:
     //   样式完全复用 ModulePanel 的 × 按钮（drawRaised + pink200 hover）
     juce::Rectangle<int> getCloseButtonBounds()    const;
     juce::Rectangle<int> getPinButtonBounds()      const; // 固定（置顶）
-    juce::Rectangle<int> getDesktopWallButtonBounds() const; // P02 桌面底层贴墙
     juce::Rectangle<int> getMinimiseButtonBounds() const; // 最小化
     juce::Rectangle<int> getLockButtonBounds()     const; // 布局锁定（v1.8.3 新增）
 
@@ -695,18 +687,13 @@ private:
     bool closeButtonPressed   = false;
     bool pinButtonHovered     = false;
     bool pinButtonPressed     = false;
-    bool wallButtonHovered_   = false;
-    bool wallButtonPressed_   = false;
     bool minButtonHovered     = false;
     bool minButtonPressed     = false;
     bool lockButtonHovered    = false;   // v1.8.3
     bool lockButtonPressed    = false;
     bool alwaysOnTopActive    = true;  // 固定按钮当前状态：默认启用（置顶不被遮挡）
-    bool pinToDesktopActive_  = false; // P02 桌面底层贴墙态（与 alwaysOnTopActive 严格互斥）
     bool layoutLocked         = false; // v1.8.3：布局锁定态（抱锁后不可拖动/resize）
 
-    std::unique_ptr<y2k::winutil::DesktopBottomPinGuard> desktopBottomPinGuard_;
-    juce::Rectangle<int> lastPinnedTopBounds_;
     std::unique_ptr<y2k::ui::SteamResidentHandoffDialog> steamResidentHandoffDialog_;
     y2k::standalone::PowerThrottleMode powerThrottleMode_ = static_cast<y2k::standalone::PowerThrottleMode> (0);
     int powerEcoFps_ = 15;
@@ -731,8 +718,6 @@ private:
         Y2KmeterAudioProcessorEditor& owner_;
     };
     UiInteractionMouseListener uiInteractionListener_ { *this };
-
-    void handleDesktopWallClicked();
 
     // stick 模式是否激活（Windows 专属；非 Windows 恒 false，供 paint 判断隐藏按钮）
     bool stickActive = false;

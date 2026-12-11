@@ -393,7 +393,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action                = ActionKind::openModuleGear;
                 d.preferSideOfSpotlight = true;
                 d.titleKey              = "DAW RECORDING (1/3)";
-                d.bodyKey               = "Your Track Card nameplate is live! Double-click its title, producer, BPM or Key to edit inline, drop a cover PNG, or open Gear to toggle hardware badges.";
+                d.bodyKey               = "Your Track Card nameplate is live! Double-click its title, producer, BPM or Key to edit inline, drop a cover PNG, or open Gear to adjust layout & display.";
                 d.actionButtonKey       = "Open Gear Panel";
             }
             else if (d.stepIndex == 1)

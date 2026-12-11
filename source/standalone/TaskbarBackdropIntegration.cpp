@@ -36,13 +36,51 @@ namespace y2k::standalone
 #if JUCE_WINDOWS
 namespace
 {
-    juce::String resolveSystemRundll32Path()
+    using ChangeWindowMessageFilterExFn = BOOL (WINAPI*) (HWND, UINT, DWORD, void*);
+    using ChangeWindowMessageFilterFn   = BOOL (WINAPI*) (UINT, DWORD);
+
+    constexpr DWORD kMsgfltAllow = 1u; // MSGFLT_ALLOW (Win7+)
+    constexpr DWORD kMsgfltAdd   = 1u; // MSGFLT_ADD   (Vista+)
+
+    struct UipiFns
     {
-        wchar_t sysDir[MAX_PATH] {};
-        const UINT len = ::GetSystemDirectoryW (sysDir, MAX_PATH);
-        if (len > 0 && len < MAX_PATH)
-            return juce::String (sysDir) + "\\rundll32.exe";
-        return "rundll32.exe";
+        ChangeWindowMessageFilterExFn filterEx = nullptr;
+        ChangeWindowMessageFilterFn   filter   = nullptr;
+    };
+
+    const UipiFns& getUipiFns() noexcept
+    {
+        static const UipiFns fns = []()
+        {
+            UipiFns out;
+            if (HMODULE mod = ::GetModuleHandleW (L"user32.dll"))
+            {
+                out.filterEx = reinterpret_cast<ChangeWindowMessageFilterExFn> (
+                    ::GetProcAddress (mod, "ChangeWindowMessageFilterEx"));
+                out.filter   = reinterpret_cast<ChangeWindowMessageFilterFn> (
+                    ::GetProcAddress (mod, "ChangeWindowMessageFilter"));
+            }
+            return out;
+        }();
+        return fns;
+    }
+
+    struct EnumProcessWindowsCtx
+    {
+        DWORD pid = 0;
+    };
+
+    BOOL CALLBACK enumProcessWindowForUipi (HWND hwnd, LPARAM lParam)
+    {
+        const auto* ctx = reinterpret_cast<const EnumProcessWindowsCtx*> (lParam);
+        if (ctx == nullptr || hwnd == nullptr)
+            return TRUE;
+
+        DWORD winPid = 0;
+        ::GetWindowThreadProcessId (hwnd, &winPid);
+        if (winPid == ctx->pid)
+            allowWmCopyDataThroughUipiForWindow (hwnd);
+        return TRUE;
     }
 } // namespace
 #endif
@@ -74,8 +112,6 @@ bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
             if (SUCCEEDED (::CoCreateInstance (CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER,
                                                IID_PPV_ARGS (&poc))) && poc != nullptr)
             {
-                const juce::String rundllPath = isSteamBuild ? resolveSystemRundll32Path() : juce::String{};
-
                 struct TaskEntry
                 {
                     PinkXP::BackdropMode mode;
@@ -96,11 +132,8 @@ bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
                                                        IID_PPV_ARGS (&psl))) && psl != nullptr)
                     {
                         const auto launch = buildJumpListTaskLaunchSpec (exeFile, entry.mode, isSteamBuild);
-                        const juce::String resolvedTarget = (isSteamBuild && launch.targetPath.equalsIgnoreCase ("rundll32.exe"))
-                                                                ? rundllPath
-                                                                : launch.targetPath;
 
-                        psl->SetPath (resolvedTarget.toWideCharPointer());
+                        psl->SetPath (launch.targetPath.toWideCharPointer());
                         psl->SetArguments (launch.arguments.toWideCharPointer());
                         psl->SetIconLocation (launch.iconPath.toWideCharPointer(), 0);
 
@@ -137,10 +170,9 @@ bool registerWindowsTaskbarJumpListWithLabels (const juce::File& exeFile,
                     IObjectArray* poa = nullptr;
                     if (SUCCEEDED (poc->QueryInterface (IID_PPV_ARGS (&poa))) && poa != nullptr)
                     {
-                        const HRESULT hrCat = pcdl->AppendCategory (labels.categoryTitle.toWideCharPointer(), poa);
-                        if (SUCCEEDED (hrCat) && SUCCEEDED (pcdl->CommitList()))
-                            ok = true;
-                        else if (SUCCEEDED (pcdl->AddUserTasks (poa)) && SUCCEEDED (pcdl->CommitList()))
+                        // Win10/11：exe 任务必须走 AddUserTasks（AppendCategory 仅接受已注册文件扩展关联的文档，
+                        // 对 .exe IShellLinkW 会返回 DESTS_E_NO_MATCHING_ASSOC_HANDLER）。
+                        if (SUCCEEDED (pcdl->AddUserTasks (poa)) && SUCCEEDED (pcdl->CommitList()))
                             ok = true;
                         poa->Release();
                     }
@@ -201,6 +233,49 @@ bool clearWindowsTaskbarJumpList (bool allowOsShellMutation)
     return ok;
    #else
     return false;
+   #endif
+}
+
+bool allowWmCopyDataThroughUipiForWindow (void* rawHwnd) noexcept
+{
+   #if JUCE_WINDOWS
+    HWND hwnd = reinterpret_cast<HWND> (rawHwnd);
+    if (hwnd == nullptr || ! ::IsWindow (hwnd))
+        return false;
+
+    const auto& fns = getUipiFns();
+    if (fns.filterEx != nullptr)
+        return fns.filterEx (hwnd, WM_COPYDATA, kMsgfltAllow, nullptr) != FALSE;
+    if (fns.filter != nullptr)
+        return fns.filter (WM_COPYDATA, kMsgfltAdd) != FALSE;
+    return false;
+   #else
+    juce::ignoreUnused (rawHwnd);
+    return false;
+   #endif
+}
+
+void allowWmCopyDataThroughUipiForCurrentProcess() noexcept
+{
+   #if JUCE_WINDOWS
+    const auto& fns = getUipiFns();
+    if (fns.filter != nullptr)
+        fns.filter (WM_COPYDATA, kMsgfltAdd);
+
+    const DWORD currentPid = ::GetCurrentProcessId();
+    EnumProcessWindowsCtx ctx { currentPid };
+    ::EnumWindows (&enumProcessWindowForUipi, reinterpret_cast<LPARAM> (&ctx));
+
+    // JUCE MultipleInstanceHandler 使用隐藏的 HWND_MESSAGE 消息窗口接收 WM_COPYDATA，
+    // EnumWindows 不会遍历 HWND_MESSAGE，必须通过 FindWindowExW 显式遍历当前进程的 message-only 窗口。
+    HWND msgHwnd = nullptr;
+    while ((msgHwnd = ::FindWindowExW (HWND_MESSAGE, msgHwnd, nullptr, nullptr)) != nullptr)
+    {
+        DWORD winPid = 0;
+        ::GetWindowThreadProcessId (msgHwnd, &winPid);
+        if (winPid == currentPid)
+            allowWmCopyDataThroughUipiForWindow (msgHwnd);
+    }
    #endif
 }
 

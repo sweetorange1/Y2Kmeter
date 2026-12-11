@@ -82,7 +82,6 @@
 #include "TaskbarBackdropIntegration.h"
 #include "../ui/ObsGuideDialog.h"
 #include "../system/SystemMediaInfo.h"
-#include "../ui/DesktopBottomPin.h"
 #include "../ui/OnboardingFlow.h"
 #include "../ui/SteamReviewBanner.h"
 // 透明穿底模式独立提示对话框、关闭确认对话框与全局 Ctrl+P 快捷键
@@ -551,15 +550,7 @@ public:
 
         if (const auto cliBackdrop = y2k::standalone::parseBackdropCliArg (commandLine))
         {
-            if (hiddenInTray_ || mainWindow->isMinimised())
-                restoreMainWindowFromTray();
-            PinkXP::applyBackdropMode (*cliBackdrop);
-            systemBackdropMenuGuard_.syncCheckedMode (*cliBackdrop);
-            if (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
-                cachedEditor->reassertPinToDesktopAfterPeerChange();
-            else
-                bringMainWindowToForeground();
-            refreshTrayTooltip();
+            applyBackdropModeFromExternalTrigger (*cliBackdrop);
             return;
         }
 
@@ -582,12 +573,6 @@ public:
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
         mainWindow->setVisible (true);
-        if (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
-        {
-            // 桌面底层贴墙态：保持底层贴墙 Z 序与无抢焦，不与 DesktopBottomPinGuard 打架
-            cachedEditor->reassertPinToDesktopAfterPeerChange();
-            return;
-        }
         if (cachedEditor != nullptr)
             cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
         bringMainWindowToForeground();
@@ -653,6 +638,13 @@ public:
         if (! steamReady && y2k::steam::restartRequested())
         {
             Y2K_DIAGC ("BOOT", "Steam requested restart via client -> quit this process");
+            // 若本次冷启动是由任务栏 Jump List 携带 --backdrop=<mode> 触发，落盘一次性交棒键，
+            // 让 Steam 拉起的真实例在启动时立刻进入对应背景模式。
+            if (startupCliBackdrop.has_value())
+            {
+                if (auto* settings = appProperties.getUserSettings())
+                    y2k::standalone::persistPendingCliBackdrop (*settings, *startupCliBackdrop);
+            }
             // 标记"初始化被中止"：此时窗口 / Editor / processor 都还不存在，
             //   shutdown() 里那条 persistAllSettings() 会访问 cachedEditor，
             //   必须跳过（什么都不该写，本次进程本来就要被新实例取代）。
@@ -756,13 +748,13 @@ public:
             autostartUserOptOut_       = s.getBoolValue (y2k::standalone::kKeyAutostartUserOptOut, false);
             autostartInstallerApplied_ = s.getBoolValue (y2k::standalone::kKeyAutostartInstallerApplied, false);
             jumpListSignature_         = s.getValue (y2k::standalone::kKeyJumpListSignature, {});
-            pinToDesktop_     = s.getBoolValue ("ui.pinToDesktop", false);
             autoPowerSave_    = s.getBoolValue ("ui.autoPowerSave", true);
             windowSizeLocked_ = s.getBoolValue ("ui.windowSizeLocked", false);
 
-            // 清理已退役的旧键（Auto-Wake / 重型 OBS 扩展），防止老配置残留
+            // 清理已退役的旧键（Auto-Wake / 桌面贴底模式 / 重型 OBS 扩展），防止老配置残留
             bool cleanedRetired = false;
-            for (const char* retiredKey : { "ui.autoWakeOnMusic", "ui.autoWakeTimeoutSec",
+            for (const char* retiredKey : { "ui.pinToDesktop",
+                                            "ui.autoWakeOnMusic", "ui.autoWakeTimeoutSec",
                                             "ui.obsOverlayMode", "ui.obsPreferredBackdrop",
                                             "ui.obsPreferredResolution", "ui.obsLocalExportEnabled",
                                             "ui.obsWebSocketEnabled", "ui.obsWebSocketPort" })
@@ -948,8 +940,12 @@ public:
                 s.saveIfNeeded();
             }
             Y2K_LOG ("[boot] 1.15 theme restore done");
-            if (startupCliBackdrop.has_value())
-                PinkXP::applyBackdropMode (*startupCliBackdrop);
+            const auto pendingCliBackdrop = y2k::standalone::consumePendingCliBackdrop (getUserSettings());
+            const auto effectiveStartupBackdrop = startupCliBackdrop.has_value()
+                                                      ? startupCliBackdrop
+                                                      : pendingCliBackdrop;
+            if (effectiveStartupBackdrop.has_value())
+                PinkXP::applyBackdropMode (*effectiveStartupBackdrop);
         }
 
         // 1.2) 关键：在 createEditor 之前把上一次保存的 plugin state 恢复到 Processor。
@@ -1090,18 +1086,6 @@ public:
                     {
                         handleSteamReviewBannerAction (clickedReview);
                     };
-                    y2kEditor->onPinToDesktopChanged = [this] (bool pinned)
-                    {
-                        if (shuttingDown_)
-                            return;
-                        pinToDesktop_ = pinned;
-                        auto& s = getUserSettings();
-                        s.setValue ("ui.pinToDesktop", pinToDesktop_);
-                        if (pinToDesktop_)
-                            s.setValue ("ui.alwaysOnTop", false);
-                        s.saveIfNeeded();
-                        refreshTrayTooltip();
-                    };
                     y2kEditor->onRelaunchViaSteamRequested = [this]()
                     {
                         if (shuttingDown_)
@@ -1153,8 +1137,23 @@ public:
                         refreshTrayTooltip();
                     };
                    #else
-                    mainWindow->onMinimisationChanged = [this] (bool)
+                    mainWindow->onMinimisationChanged = [this] (bool isNowMinimised)
                     {
+                        if (! isNowMinimised && ! shuttingDown_)
+                        {
+                            auto alive = aliveFlag_;
+                            juce::MessageManager::callAsync ([this, alive]()
+                            {
+                                if (! alive->load (std::memory_order_acquire) || shuttingDown_)
+                                    return;
+                                syncBackdropWindowMode (false, /*forceReapply=*/true);
+                                if (cachedEditor != nullptr)
+                                {
+                                    cachedEditor->repaint();
+                                    cachedEditor->RequestGlFrame();
+                                }
+                            });
+                        }
                         refreshTrayTooltip();
                     };
                    #endif
@@ -1210,10 +1209,7 @@ public:
                     //       getTopLevelComponent() 能返回到 Y2KMainWindow。
                     const bool savedAlwaysOnTop = getUserSettings()
                         .getBoolValue ("ui.alwaysOnTop", true);
-                    if (pinToDesktop_)
-                        y2kEditor->setPinToDesktopActive (true);
-                    else
-                        y2kEditor->setAlwaysOnTopActive (savedAlwaysOnTop);
+                    y2kEditor->setAlwaysOnTopActive (savedAlwaysOnTop);
 
                     // 4.4) 恢复 FPS 限制档位（默认 120）
                     const int savedFpsLimit = getUserSettings()
@@ -1301,6 +1297,10 @@ public:
         }
         mainWindow->addToDesktop();
        #if JUCE_WINDOWS
+        // 放行 Explorer → 当前进程（含 JUCE 隐藏 HWND_MESSAGE 窗口与主窗）的 WM_COPYDATA，
+        // 彻底规避 UIPI 拦截 Jump List 二次拉起 --backdrop= 参数的问题。
+        y2k::standalone::allowWmCopyDataThroughUipiForCurrentProcess();
+        y2k::standalone::allowWmCopyDataThroughUipiForWindow (mainWindow->getWindowHandle());
         if (auto* bootPeer = mainWindow->getPeer())
             if (bootPeer->getAvailableRenderingEngines().size() > 1)
                 bootPeer->setCurrentRenderingEngine (0); // 0 = Software Renderer（规避 AMD D2D 死锁）
@@ -1367,8 +1367,6 @@ public:
            #endif
             if (cachedEditor != nullptr)
             {
-                if (pinToDesktop_)
-                    cachedEditor->reassertPinToDesktopAfterPeerChange();
                 cachedEditor->enforceAlwaysFloatingAboveMain();
             }
             Y2K_DIAGC ("BOOT", "mainWindow visible (首帧 GL 渲染即将开始)");
@@ -1950,12 +1948,6 @@ private:
             if (! fastPowerPoll)
                 handlePowerThrottleTick();
 
-            if (! shuttingDown_ && ! bootAborted && ! hiddenInTray_
-                && cachedEditor != nullptr && cachedEditor->isPinToDesktopActive())
-            {
-                cachedEditor->ensurePinToDesktopSurvivesShowDesktop();
-            }
-
             if (! shuttingDown_ && ! bootAborted && pollSustainedAudioActivityFromHub())
                 dailyActivityScheduler_.recordSustainedAudioActivity (juce::Time::currentTimeMillis());
 
@@ -2396,6 +2388,8 @@ private:
         s.removeValue ("telemetry.lastPluginPingUtcDay");
 
         // 已退役的旧功能键：静默清理
+        s.removeValue ("ui.pinToDesktop");
+        s.removeValue (y2k::standalone::kKeyPendingCliBackdrop);
         s.removeValue ("ui.autoWakeOnMusic");
         s.removeValue ("ui.autoWakeTimeoutSec");
         s.removeValue ("ui.obsOverlayMode");
@@ -2424,7 +2418,6 @@ private:
             "settings.schemaVersion",
             "ui.chromeVisible",
             "ui.alwaysOnTop",
-            "ui.pinToDesktop",
             "ui.autoPowerSave",
             "ui.windowSizeLocked",
             "ui.minimizeToTray",
@@ -2726,7 +2719,6 @@ private:
                                           ? alwaysOnTopBeforeClickThrough_
                                           : cachedEditor->isAlwaysOnTopActive();
             s.setValue ("ui.alwaysOnTop",    persistOnTop);
-            s.setValue ("ui.pinToDesktop",   cachedEditor->isPinToDesktopActive());
         }
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
@@ -3770,7 +3762,7 @@ private:
             if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                 return;
             recordDailyUserInteraction();
-            selectBackdropModeFromTray (mode);
+            applyBackdropModeFromExternalTrigger (mode);
         });
     }
 
@@ -3835,7 +3827,6 @@ private:
         // 若主窗口隐藏在托盘或最小化到任务栏，托盘顶项展示 "Show Main Window"，单击/双击直接还原置前
         trayCb.isMainWindowHidden        = [this]() { return isMainWindowHiddenOrMinimised(); };
         trayCb.isAlwaysOnTop             = [this]() { return cachedEditor != nullptr ? cachedEditor->isAlwaysOnTopActive() : true; };
-        trayCb.isPinToDesktop            = [this]() { return cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_; };
         trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
         trayCb.isAutoPowerSaveEnabled    = [this]() { return autoPowerSave_; };
         trayCb.isWindowSizeLocked        = [this]() { return windowSizeLocked_; };
@@ -3872,7 +3863,6 @@ private:
                 cachedEditor->openObsGuideDialog();
         };
         trayCb.onToggleAlwaysOnTop       = [this]() { recordDailyUserInteraction(); toggleAlwaysOnTopFromTray(); };
-        trayCb.onTogglePinToDesktop      = [this]() { recordDailyUserInteraction(); togglePinToDesktopFromTray(); };
         trayCb.onSelectBackdropMode      = [this] (PinkXP::BackdropMode mode) { recordDailyUserInteraction(); selectBackdropModeFromTray (mode); };
         trayCb.onOpacityChanged          = [this] (float v)
         {
@@ -3938,11 +3928,9 @@ private:
     {
         if (trayController_ == nullptr || shuttingDown_)
             return;
-        const bool pinnedNow = cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_;
         trayController_->updateStatusTooltip (PinkXP::isClickThroughBackdrop(),
                                               isMainWindowHiddenOrMinimised(),
                                               isWinampModuleLoaded(),
-                                              pinnedNow,
                                               powerThrottleController_.currentMode(),
                                               windowSizeLocked_);
     }
@@ -4603,28 +4591,11 @@ private:
         resumeAudioCaptureFromTray();
 
         // 2) 显示主窗口（Windows 始终保持 setOpaque(true) 与硬件 OpenGL DirectComposition 透明，绝不走慢速 UpdateLayeredWindow）
-        const bool pinnedRestore = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
        #if JUCE_WINDOWS
         if (! mainWindow->isOpaque())
             mainWindow->setOpaque (true);
-        HWND restoreHwnd = pinnedRestore
-                               ? reinterpret_cast<HWND> (mainWindow->getWindowHandle())
-                               : nullptr;
-        LONG_PTR prevRestoreEx = 0;
-        const bool guardNoActivateRestore = (restoreHwnd != nullptr && ::IsWindow (restoreHwnd));
-        if (guardNoActivateRestore)
-        {
-            prevRestoreEx = ::GetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE);
-            ::SetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE, prevRestoreEx | (LONG_PTR) WS_EX_NOACTIVATE);
-        }
         mainWindow->setVisible (true);
-        if (guardNoActivateRestore)
-        {
-            y2k::winutil::showWindowNoActivate (restoreHwnd);
-            ::SetWindowLongPtrW (restoreHwnd, GWL_EXSTYLE, prevRestoreEx);
-        }
        #else
-        juce::ignoreUnused (pinnedRestore);
         mainWindow->setVisible (true);
        #endif
         if (mainWindow->isMinimised())
@@ -4672,19 +4643,14 @@ private:
 
         // 4) 恢复 Editor 定时器、FrameDispatcher、Stick AppBar、嵌入态 GL 快照与 Milkdrop 预设
         powerThrottleController_.reset();
-        const bool pinnedToDesktop = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
         if (cachedEditor != nullptr)
         {
             cachedEditor->setMainWindowTrayState (false, false);
-            if (pinnedToDesktop)
-                cachedEditor->reassertPinToDesktopAfterPeerChange();
-            else
-                cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
+            cachedEditor->setAlwaysOnTopActive (cachedEditor->isAlwaysOnTopActive());
         }
 
-        // 5) 非底层贴墙态置前并获取前台焦点；贴墙态保持桌面底层不抢焦
-        if (! pinnedToDesktop)
-            bringMainWindowToForeground();
+        // 5) 置前并获取前台焦点
+        bringMainWindowToForeground();
         refreshTrayTooltip();
 
        #if JUCE_MAC
@@ -4840,31 +4806,46 @@ private:
         cachedEditor->setAlwaysOnTopActive (! cachedEditor->isAlwaysOnTopActive());
     }
 
-    void togglePinToDesktopFromTray()
+    // 统一处理外部触发的背景模式切换（任务栏 Jump List / 任务栏右键系统菜单 / 系统托盘菜单）：
+    //   1) 无论切到哪种模式（包括 Normal），只要窗口在托盘隐藏或最小化，先完整还原；
+    //   2) 应用 PinkXP::applyBackdropMode + 同步系统菜单勾选态；
+    //   3) 异步 callAsync 强制补刷 syncBackdropWindowMode(..., /*forceReapply=*/true) + 重绘，
+    //      根治最小化恢复瞬间 SC_RESTORE 尚未完成时 isShowing()==false 导致 DWM 透明被跳过的问题。
+    void applyBackdropModeFromExternalTrigger (PinkXP::BackdropMode mode)
     {
-        if (shuttingDown_ || cachedEditor == nullptr)
+        if (shuttingDown_ || bootAborted || mainWindow == nullptr)
             return;
 
-        autoPinnedForClickThrough_ = false;
-        if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+        if (hiddenInTray_ || mainWindow->isMinimised())
             restoreMainWindowFromTray();
 
-        cachedEditor->setPinToDesktopActive (! cachedEditor->isPinToDesktopActive());
+        PinkXP::applyBackdropMode (mode);
+        systemBackdropMenuGuard_.syncCheckedMode (mode);
+        bringMainWindowToForeground();
+        refreshTrayTooltip();
+
+        auto alive = aliveFlag_;
+        juce::MessageManager::callAsync ([this, alive]()
+        {
+            if (! alive->load (std::memory_order_acquire) || shuttingDown_ || mainWindow == nullptr)
+                return;
+            if (mainWindow->isMinimised())
+                mainWindow->setMinimised (false);
+            if (! mainWindow->isVisible())
+                mainWindow->setVisible (true);
+            syncBackdropWindowMode (false, /*forceReapply=*/true);
+            if (cachedEditor != nullptr)
+            {
+                cachedEditor->repaint();
+                cachedEditor->RequestGlFrame();
+            }
+            refreshTrayTooltip();
+        });
     }
 
     void selectBackdropModeFromTray (PinkXP::BackdropMode mode)
     {
-        if (shuttingDown_)
-            return;
-
-        // 若主窗口正藏在托盘或最小化，用户从托盘切换透明/透明穿底时自动恢复显示以便立即看到效果
-        if (mode != PinkXP::BackdropMode::normal
-            && (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised())))
-        {
-            restoreMainWindowFromTray();
-        }
-
-        PinkXP::applyBackdropMode (mode);
+        applyBackdropModeFromExternalTrigger (mode);
     }
 
     void handleCtrlPToggleClickThrough (bool fromGlobalHotkey)
@@ -4915,12 +4896,11 @@ private:
             const bool suppressDialog = suppressNextClickThroughDialog_;
             suppressNextClickThroughDialog_ = false;
 
-            // 1) 进入透明穿底模式自动开启窗口置顶（防止点击下方程序后立刻被盖住）；
-            //    若当前已处于「桌面底层贴墙」模式，两者严格正交，绝不强制切回置顶！
+            // 1) 进入透明穿底模式自动开启窗口置顶（防止点击下方程序后立刻被盖住）
             if (cachedEditor != nullptr)
             {
                 alwaysOnTopBeforeClickThrough_ = cachedEditor->isAlwaysOnTopActive();
-                if (! alwaysOnTopBeforeClickThrough_ && ! cachedEditor->isPinToDesktopActive())
+                if (! alwaysOnTopBeforeClickThrough_)
                 {
                     autoPinnedForClickThrough_ = true;
                     cachedEditor->setAlwaysOnTopActive (true);
@@ -4975,7 +4955,7 @@ private:
             if (autoPinnedForClickThrough_)
             {
                 autoPinnedForClickThrough_ = false;
-                if (cachedEditor != nullptr && ! cachedEditor->isPinToDesktopActive())
+                if (cachedEditor != nullptr)
                     cachedEditor->setAlwaysOnTopActive (alwaysOnTopBeforeClickThrough_);
             }
         }
@@ -5444,7 +5424,8 @@ private:
     //     透明 ↔ 透明穿底之间零重建原地切换 WS_EX_TRANSPARENT。
     //   · macOS  ：通过 NSWindow non-opaque + transparentBlack 配合 CoreAnimation 透明。
     // ----------------------------------------------------
-    void syncBackdropWindowMode (bool duringFullScreenTransition = false)
+    void syncBackdropWindowMode (bool duringFullScreenTransition = false,
+                                 bool forceReapply = false)
     {
         if (shuttingDown_ || syncingBackdropPeer_ || mainWindow == nullptr || ! mainWindow->isShowing())
             return;
@@ -5459,7 +5440,8 @@ private:
         const bool wantClickThrough = PinkXP::isClickThroughBackdrop();
 
        #if JUCE_WINDOWS
-        if (wantTransparent == lastAppliedTransparentBackdrop_
+        if (! forceReapply
+            && wantTransparent == lastAppliedTransparentBackdrop_
             && (wantTransparent && wantClickThrough) == lastAppliedClickThrough_)
             return;
 
@@ -5489,7 +5471,7 @@ private:
             y2k::winfs::ensureWin32HwndAvoidsTrueFullScreen (hwnd);
 
         const bool effectiveClickThrough = wantTransparent && wantClickThrough;
-        if (effectiveClickThrough != lastAppliedClickThrough_)
+        if (forceReapply || effectiveClickThrough != lastAppliedClickThrough_)
             y2k::winutil::applyWindowsClickThrough (hwnd, effectiveClickThrough, wantTransparent);
         else
             y2k::winutil::applyWindowsDwmTransparency (hwnd, wantTransparent);
@@ -5499,12 +5481,11 @@ private:
         mainWindow->repaint();
         if (cachedEditor != nullptr)
         {
-            if (cachedEditor->isPinToDesktopActive())
-                cachedEditor->reassertPinToDesktopAfterPeerChange();
             cachedEditor->repaint();
             cachedEditor->RequestGlFrame();
         }
        #else
+        juce::ignoreUnused (forceReapply);
         auto* curPeer = mainWindow->getPeer();
         const bool peerIsSemi = (curPeer != nullptr)
                              && ((curPeer->getStyleFlags() & juce::ComponentPeer::windowIsSemiTransparent) != 0);
@@ -5547,7 +5528,6 @@ private:
         juce::ignoreUnused (guard);
 
         const auto savedBounds = mainWindow->getBounds();
-        const bool savedPinToDesktop = (cachedEditor != nullptr && cachedEditor->isPinToDesktopActive());
         const bool savedOnTop  = (cachedEditor != nullptr)
                                      ? cachedEditor->isAlwaysOnTopActive()
                                      : mainWindow->isAlwaysOnTop();
@@ -5569,16 +5549,9 @@ private:
                 mainWindow->setBounds (savedBounds);
                 mainWindow->setVisible (true);
                 if (cachedEditor != nullptr)
-                {
-                    if (savedPinToDesktop)
-                        cachedEditor->reassertPinToDesktopAfterPeerChange();
-                    else
-                        cachedEditor->setAlwaysOnTopActive (savedOnTop);
-                }
+                    cachedEditor->setAlwaysOnTopActive (savedOnTop);
                 else
-                {
                     mainWindow->setAlwaysOnTop (savedOnTop);
-                }
             }
         }
         else
@@ -5595,16 +5568,9 @@ private:
                 mainWindow->setBounds (savedBounds);
                 mainWindow->setVisible (true);
                 if (cachedEditor != nullptr)
-                {
-                    if (savedPinToDesktop)
-                        cachedEditor->reassertPinToDesktopAfterPeerChange();
-                    else
-                        cachedEditor->setAlwaysOnTopActive (savedOnTop);
-                }
+                    cachedEditor->setAlwaysOnTopActive (savedOnTop);
                 else
-                {
                     mainWindow->setAlwaysOnTop (savedOnTop);
-                }
             }
 
             if (cachedEditor != nullptr)
@@ -5760,7 +5726,6 @@ private:
     bool                                            launchedViaAutostartSteam_ = false;
     y2k::standalone::AutostartLaunchMode            autostartLaunchMode_       = y2k::standalone::AutostartLaunchMode::desktop;
     y2k::standalone::SteamAutostartMode             steamAutostartMode_        = y2k::standalone::SteamAutostartMode::resident;
-    bool                                            pinToDesktop_              = false;
     bool                                            autoPowerSave_             = true;
     bool                                            windowSizeLocked_          = false;
     y2k::standalone::PowerThrottleController        powerThrottleController_;

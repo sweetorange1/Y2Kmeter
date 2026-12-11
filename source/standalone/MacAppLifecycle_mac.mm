@@ -40,13 +40,7 @@ namespace
     EventHandlerRef       gHotKeyHandlerRef = nullptr;
     EventHotKeyRef        gHotKeyRef        = nullptr;
 
-    // P02：macOS 桌面底层贴墙原属性快照 + 屏幕休眠/锁屏状态观察者
-    struct SavedDesktopPinProps
-    {
-        NSWindowLevel              level = NSNormalWindowLevel;
-        NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorDefault;
-    };
-    std::unordered_map<const void*, SavedDesktopPinProps> gSavedPinProps;
+    // P02：macOS 屏幕休眠/锁屏状态观察者
     std::atomic<bool> gMacScreenAsleepOrResigned { false };
     bool              gPowerObserversInstalled = false;
     NSMutableArray*   gPowerObserverTokens     = nil;
@@ -405,43 +399,6 @@ void unregisterGlobalClickThroughHotkey()
     }
     std::lock_guard<std::mutex> lock (gHotKeyMutex);
     gHotKeyCallback = {};
-}
-
-void setWindowPinnedToDesktop (void* nativeViewHandle, bool pinned)
-{
-    @autoreleasepool
-    {
-        NSWindow* window = resolveNSWindow (nativeViewHandle);
-        if (window == nil)
-            return;
-
-        const void* key = windowKey (window);
-        if (pinned)
-        {
-            if (gSavedPinProps.find (key) == gSavedPinProps.end())
-                gSavedPinProps[key] = SavedDesktopPinProps { [window level], [window collectionBehavior] };
-
-            [window setLevel: (NSWindowLevel) (kCGDesktopWindowLevel + 1)];
-            [window setCollectionBehavior: NSWindowCollectionBehaviorCanJoinAllSpaces
-                                         | NSWindowCollectionBehaviorStationary
-                                         | NSWindowCollectionBehaviorIgnoresCycle];
-        }
-        else
-        {
-            auto it = gSavedPinProps.find (key);
-            if (it != gSavedPinProps.end())
-            {
-                [window setLevel: it->second.level];
-                [window setCollectionBehavior: it->second.behavior];
-                gSavedPinProps.erase (it);
-            }
-            else
-            {
-                [window setLevel: NSNormalWindowLevel];
-                [window setCollectionBehavior: NSWindowCollectionBehaviorDefault];
-            }
-        }
-    }
 }
 
 bool openExternalUri (const char* utf8Uri)
