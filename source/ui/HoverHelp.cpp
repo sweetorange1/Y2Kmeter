@@ -265,6 +265,12 @@ namespace y2k::help
                     "- Click the bottom-right lightning badge (or right-click) to browse 105,000+ skins online via Winamp Skin Museum or roll a random skin.\n"
                     "- Drag and drop MP3 / FLAC / WAV / OGG / M4A files, folders, .m3u/.pls playlists, or .wsz skins directly onto the player.");
 
+            case ModuleType::nowPlaying:
+                return make (name,
+                    "Live system media Now Playing card (Windows SMTC / macOS NowPlaying).\n"
+                    "- Reads track title, artist, album art and progress from Spotify, Apple Music, NetEase Cloud Music, QQ Music, Bilibili and browsers.\n"
+                    "- Switch Classic Card / Compact Strip / Retro Vinyl, pixel cover filter and Auto-Wake on Music behind the gear button.");
+
             default:
                 break;
         }

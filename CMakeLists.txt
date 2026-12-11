@@ -844,6 +844,13 @@ source/ui/modules/OscilloscopeModule.cpp
   source/system/SystemStatsMac.cpp
   source/ui/modules/SystemMonitorModule.h
   source/ui/modules/SystemMonitorModule.cpp
+  # P03：系统「正在播放」歌名/封面联动（Windows SMTC / macOS NowPlaying）与有声自动浮现
+  source/system/SystemMediaInfo.h
+  source/system/SystemMediaInfo.cpp
+  source/system/SystemMediaInfo_win.cpp
+  source/ui/modules/NowPlayingModule.h
+  source/ui/modules/NowPlayingModule.cpp
+  source/standalone/AutoWakeController.h
   # v3.3：小工具模块（计算器 / 取色器 / 秒表 / 倒计时 / 音频换算 / 时钟 / 便签）
   source/ui/modules/UtilityModule.h
   source/ui/modules/UtilityModule.cpp
@@ -939,6 +946,7 @@ if (APPLE)
     source/standalone/MacDesktopAudioCapture.h
     source/standalone/MacDesktopAudioCapture.mm
     source/standalone/MacAppLifecycle_mac.mm
+    source/system/SystemMediaInfo_mac.mm
     source/standalone/AudioDumpRecorder.h
     source/standalone/AudioDumpRecorder.cpp
     source/ui/modules/MilkdropModule_mac.h
@@ -1902,6 +1910,19 @@ if (MSVC)
   target_compile_options(Y2Kmeter_desktop_resident_p02_test PRIVATE /utf-8)
 endif()
 add_test(NAME Y2Kmeter_desktop_resident_p02_test COMMAND Y2Kmeter_desktop_resident_p02_test)
+
+# P03 系统「正在播放」歌名联动（SMTC / NowPlayingModule / Winamp 跟随 / Auto-Wake / 隐私脱敏与离屏截图）
+add_executable(Y2Kmeter_now_playing_p03_test tests/now_playing_p03_test.cpp)
+target_compile_features(Y2Kmeter_now_playing_p03_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_now_playing_p03_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_now_playing_p03_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (MSVC)
+  target_compile_options(Y2Kmeter_now_playing_p03_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_now_playing_p03_test COMMAND Y2Kmeter_now_playing_p03_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

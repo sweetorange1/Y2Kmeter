@@ -136,7 +136,7 @@ namespace
             "tempo_key", "recorder", "system_monitor", "utility",
             "woven_scope", "harmonic_roll",
             "visual_stage", "polar_radar", "retro_deck", "beat_matrix", "glyph_matrix",
-            "winamp_player", "winamp"
+            "winamp_player", "winamp", "now_playing"
         };
         return kAllowed.find (typeStr.toStdString()) != kAllowed.end();
     }
@@ -815,6 +815,19 @@ juce::ValueTree sanitizeModuleStateForShare (const juce::String& moduleType,
         }
         if (! hasValidBuiltIn)
             copy.removeProperty ("presetIndex", nullptr);
+    }
+
+    // 3.5) P03 Now Playing module: strictly strip any accidental private track metadata or artwork;
+    //      preserve ONLY visual style and toggle preferences (style/pixelFilter/showArtwork/showControls/showSource/autoWake).
+    if (moduleType == "now_playing" || moduleType == "nowplaying")
+    {
+        static const char* const kPrivateKeys[] = {
+            "title", "artist", "album", "artwork", "cover", "coverBase64",
+            "artworkBase64", "sourceApp", "sourceAppId", "sourceAppName",
+            "track", "trackTitle", "positionSec", "durationSec"
+        };
+        for (const char* k : kPrivateKeys)
+            copy.removeProperty (k, nullptr);
     }
 
     // 4) Generic defense-in-depth recursive strip for any accidental path/secret key

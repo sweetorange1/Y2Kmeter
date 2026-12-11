@@ -2758,6 +2758,7 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("prevShowEq",    prevShowEq_, nullptr);
     state.setProperty ("prevShowPl",    prevShowPl_, nullptr);
     state.setProperty ("radioBufferSec", (double) engine_.getRadioBufferSeconds(), nullptr);
+    state.setProperty ("followSystem",  followSystemPlaying_, nullptr);
 
     state.appendChild (dockLayout_.saveToValueTree(), nullptr);
     state.appendChild (engine_.saveStateToValueTree(), nullptr);
@@ -2813,6 +2814,8 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (state.hasProperty ("prevShowPl"))    prevShowPl_      = (bool) state.getProperty ("prevShowPl");
     if (state.hasProperty ("radioBufferSec"))
         engine_.setRadioBufferSeconds ((float) (double) state.getProperty ("radioBufferSec"));
+    if (state.hasProperty ("followSystem"))
+        setFollowSystemPlaying ((bool) state.getProperty ("followSystem"));
 
     const bool hasRenderScale = state.hasProperty ("renderScale");
     const bool hasScaleMode   = state.hasProperty ("scaleMode");
@@ -3207,6 +3210,21 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     if (now < transientMarqueeUntilSec_ && transientMarquee_.isNotEmpty())
         st.transientMarquee = transientMarquee_;
     st.marqueeScrollPx    = marqueeScrollPx_;
+
+    // P03：系统「正在播放」跟随模式（本地与电台均未播放时接管滚屏歌名、时长与播放状态）
+    if (isActivelyFollowingSystemMedia())
+    {
+        const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+        const auto sysLine = buildFollowSystemMarqueeText();
+        if (sysLine.isNotEmpty())
+        {
+            st.externalFollowMarquee = sysLine;
+            st.playState   = sysSnap.playing ? y2k::winamp::PlayState::playing
+                                             : y2k::winamp::PlayState::paused;
+            st.durationSec = sysSnap.durationSec;
+            st.positionSec = y2k::media::computeInterpolatedPositionSec (sysSnap, now);
+        }
+    }
 
     st.eqEnabled          = engine_.isEqEnabled();
     st.eqAuto             = engine_.isEqAuto();
@@ -3700,6 +3718,10 @@ void WinampModule::paintWszMarqueeText (juce::Graphics& g)
     {
         text = transientMarquee_;
         allowScroll = false;
+    }
+    else if (isActivelyFollowingSystemMedia() && buildFollowSystemMarqueeText().isNotEmpty())
+    {
+        text = buildFollowSystemMarqueeText();
     }
     else if (const auto* tr = engine_.getCurrentTrack())
     {
@@ -5007,21 +5029,29 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 setDeckVisibleWithUndo (DeckId::playlist, ! dockLayout_.isDeckVisible (DeckId::playlist));
                 break;
             case HitZone::btnPrev:
+                if (dispatchFollowSystemTransportForTest (HitZone::btnPrev))
+                    break;
                 engine_.prevTrack();
                 break;
             case HitZone::btnPlay:
+                if (dispatchFollowSystemTransportForTest (HitZone::btnPlay))
+                    break;
                 if (engine_.getTrackCount() == 0)
                     openPlaylistHub (0);
                 else if (shouldPlayActionRestartAudio (engine_.isCurrentTrackStream(), engine_.getPlayState()))
                     engine_.play();
                 break;
             case HitZone::btnPause:
+                if (dispatchFollowSystemTransportForTest (HitZone::btnPause))
+                    break;
                 engine_.pause();
                 break;
             case HitZone::btnStop:
                 engine_.stop();
                 break;
             case HitZone::btnNext:
+                if (dispatchFollowSystemTransportForTest (HitZone::btnNext))
+                    break;
                 engine_.nextTrack();
                 break;
             case HitZone::btnEject:
@@ -6091,6 +6121,7 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
     menu.addSeparator();
 
     menu.addItem (15, y2k::tr ("Playlists & Global Radio..."));
+    menu.addItem (16, y2k::tr ("Follow System Playing"), true, followSystemPlaying_);
 
     menu.addSeparator();
 
@@ -6139,6 +6170,10 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                 case 1:  self->openSkinBrowser(); break;
                                 case 4:  self->resetToBuiltInSkin(); break;
                                 case 15: self->openPlaylistHub (0); break;
+                                case 16:
+                                    self->setFollowSystemPlaying (! self->followSystemPlaying_);
+                                    self->notifyUserStateChanged();
+                                    break;
 
                                 case 20: self->setDeckVisibleWithUndo (DeckId::eq,       ! self->dockLayout_.isDeckVisible (DeckId::eq)); break;
                                 case 21: self->setDeckVisibleWithUndo (DeckId::playlist, ! self->dockLayout_.isDeckVisible (DeckId::playlist)); break;
@@ -6590,4 +6625,99 @@ void WinampModule::launchOpenRadioUrlDialog()
                 }
             });
         });
+}
+
+// ============================================================================
+// P03：系统「正在播放」歌名联动与反控（SMTC / macOS NowPlaying）
+// ============================================================================
+void WinampModule::setFollowSystemPlaying (bool enabled)
+{
+    if (followSystemPlaying_ == enabled)
+        return;
+
+    followSystemPlaying_ = enabled;
+    if (followSystemPlaying_ && ! previewOnly_)
+    {
+        if (systemMediaSub_ == nullptr)
+            systemMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
+        // 若系统当前已有正在播放的曲目，直接让滚屏立即展示歌名，不被临时 toast 遮住 2 秒
+        if (buildFollowSystemMarqueeText().isNotEmpty())
+        {
+            transientMarquee_.clear();
+            transientMarqueeUntilSec_ = 0.0;
+        }
+        else
+        {
+            setMarqueeStatus ("FOLLOW SYSTEM: ON", 2.0);
+        }
+    }
+    else
+    {
+        systemMediaSub_.reset();
+        setMarqueeStatus ("FOLLOW SYSTEM: OFF", 2.0);
+    }
+    repaintFrameContent();
+}
+
+bool WinampModule::isActivelyFollowingSystemMedia() const noexcept
+{
+    if (! followSystemPlaying_ || previewOnly_)
+        return false;
+    // 本地音频或网络电台正在播放时优先展示 Winamp 自身曲目；空闲/暂停时无缝接管系统媒体
+    return engine_.getPlayState() != y2k::winamp::PlayState::playing;
+}
+
+juce::String WinampModule::buildFollowSystemMarqueeText() const
+{
+    if (! isActivelyFollowingSystemMedia())
+        return {};
+
+    const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    if (! snap.active || snap.title.isEmpty())
+        return {};
+
+    const juce::String appTag = snap.sourceAppName.isNotEmpty()
+                                    ? ("[SYS / " + snap.sourceAppName + "] ")
+                                    : "[SYS] ";
+    juce::String line = snap.artist.isNotEmpty()
+                            ? (snap.artist + " - " + snap.title)
+                            : snap.title;
+    if (snap.durationSec > 0.5)
+    {
+        const int tot = (int) std::floor (snap.durationSec);
+        line += " (" + juce::String (tot / 60) + ":" + ((tot % 60) < 10 ? "0" : "") + juce::String (tot % 60) + ")";
+    }
+    return appTag + line;
+}
+
+bool WinampModule::dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zone)
+{
+    if (! isActivelyFollowingSystemMedia())
+        return false;
+
+    auto& svc = y2k::media::SystemMediaService::getInstance();
+    const auto snap = svc.getSnapshot();
+    if (! snap.active)
+        return false;
+
+    using y2k::winamp::HitZone;
+    if (zone == HitZone::btnPrev)
+    {
+        svc.previousTrack();
+        setMarqueeStatus ("SYS: PREV TRACK", 1.5);
+        return true;
+    }
+    if (zone == HitZone::btnNext)
+    {
+        svc.nextTrack();
+        setMarqueeStatus ("SYS: NEXT TRACK", 1.5);
+        return true;
+    }
+    if (zone == HitZone::btnPlay || zone == HitZone::btnPause)
+    {
+        svc.playPause();
+        setMarqueeStatus (snap.playing ? "SYS: PAUSE" : "SYS: PLAY", 1.5);
+        return true;
+    }
+    return false;
 }

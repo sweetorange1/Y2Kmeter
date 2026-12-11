@@ -82,7 +82,10 @@ enum class ModuleType
     visualStage,    // 28: Unified multi-scene visual playground (Polar / Deck / Beat / Glyph)
 
     // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
-    winampPlayer    // 29
+    winampPlayer,   // 29
+
+    // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
+    nowPlaying      // 30
 };
 
 juce::String getModuleDisplayName(ModuleType t);

@@ -142,6 +142,7 @@ struct RenderState
 
     // Marquee
     juce::String transientMarquee;            // non-empty while active status text should display
+    juce::String externalFollowMarquee;       // P03: system SMTC follow ticker when Winamp local audio is idle
     float        marqueeScrollPx   = 0.0f;    // logical px scroll offset
 
     // Equalizer snapshot

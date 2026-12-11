@@ -1426,6 +1426,8 @@ namespace
             return state.transientMarquee;
         }
         outIsTransient = false;
+        if (state.externalFollowMarquee.isNotEmpty())
+            return state.externalFollowMarquee;
         if (state.currentTrack != nullptr)
         {
             if (state.currentTrack->isStream())

@@ -240,6 +240,8 @@ public:
     std::function<void(bool)> onSteamReviewBannerAction;
     std::function<void(bool)> onPinToDesktopChanged;
     std::function<void()>    onRelaunchViaSteamRequested;
+    std::function<bool()>    isAutoWakeOnMusicEnabled;
+    std::function<void(bool)> onAutoWakeOnMusicChanged;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
@@ -347,6 +349,7 @@ public:
     y2k::standalone::PowerThrottleMode getPowerThrottleMode() const noexcept { return powerThrottleMode_; }
     double getLastUiInteractionTimeSec() const noexcept;
     void markUiInteractionNow() noexcept;
+    bool isMouseInsideWindow() const noexcept { return mouseInsideEditor || isMouseOver (true); }
     juce::MouseListener& getUiInteractionListenerForTest() noexcept { return uiInteractionListener_; }
 
     // P02 Steam 无感独立常驻模式下点击创意工坊时的友好交棒弹窗

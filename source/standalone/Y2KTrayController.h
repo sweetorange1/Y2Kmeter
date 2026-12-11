@@ -80,6 +80,7 @@ public:
         std::function<bool()>                                isSteamBuild;
         std::function<y2k::standalone::SteamAutostartMode()>  getSteamAutostartMode;
         std::function<bool()>                                isAutoPowerSaveEnabled;
+        std::function<bool()>                                isAutoWakeOnMusicEnabled;
         std::function<CloseButtonAction()>                   getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
@@ -101,6 +102,7 @@ public:
         std::function<void(y2k::standalone::AutostartLaunchMode)>    onSelectAutostartLaunchMode;
         std::function<void(y2k::standalone::SteamAutostartMode)>     onSelectSteamAutostartMode;
         std::function<void()>                                        onToggleAutoPowerSave;
+        std::function<void()>                                        onToggleAutoWakeOnMusic;
         std::function<void(CloseButtonAction)>                       onSelectCloseButtonAction;
         std::function<void()>                                        onQuitRequested;
     };
@@ -263,6 +265,7 @@ private:
         kMenuToggleAutostart         = 12,
         kMenuPinToDesktop            = 13,
         kMenuToggleAutoPowerSave     = 14,
+        kMenuToggleAutoWake          = 15,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -291,7 +294,9 @@ private:
         const auto steamMode      = callbacks_.getSteamAutostartMode   ? callbacks_.getSteamAutostartMode()
                                                                        : y2k::standalone::SteamAutostartMode::resident;
         const bool hasAutoPower   = (bool) callbacks_.onToggleAutoPowerSave;
-        const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled  ? callbacks_.isAutoPowerSaveEnabled()  : true;
+        const bool autoPowerOn    = callbacks_.isAutoPowerSaveEnabled   ? callbacks_.isAutoPowerSaveEnabled()   : true;
+        const bool hasAutoWake    = (bool) callbacks_.onToggleAutoWakeOnMusic;
+        const bool autoWakeOn     = callbacks_.isAutoWakeOnMusicEnabled ? callbacks_.isAutoWakeOnMusicEnabled() : false;
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
@@ -327,6 +332,7 @@ private:
         const juce::String steamResidentLabel        = y2k::tr ("Steam: Silent Resident (Recommended)");
         const juce::String steamClientLabel          = y2k::tr ("Steam: Launch via Steam (Track Playtime & Achievements)");
         const juce::String autoPowerSaveLabel        = y2k::tr ("Smart Power Save (Game Freeze / Eco)");
+        const juce::String autoWakeLabel             = y2k::tr ("Auto-Wake on Music (Hide When Silent)");
         const juce::String closeButtonMenuLabel      = y2k::tr ("Close Button");
         const juce::String closeAskLabel             = y2k::tr ("Ask Every Time");
         const juce::String closeTrayLabel            = y2k::tr ("Hide to System Tray");
@@ -571,6 +577,18 @@ private:
             });
             menu.addItem (std::move (item));
         }
+        if (hasAutoWake)
+        {
+            juce::PopupMenu::Item item (autoWakeLabel);
+            item.setTicked (autoWakeOn);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onToggleAutoWakeOnMusic)
+                        fn();
+            });
+            menu.addItem (std::move (item));
+        }
         // macOS：[×] 固定为直接关闭，不提供「Close Button」行为子菜单
         juce::ignoreUnused (closeAction, closeButtonMenuLabel, closeAskLabel, closeTrayLabel, closeQuitLabel);
         menu.addSeparator();
@@ -657,6 +675,8 @@ private:
         }
         if (hasAutoPower)
             menu.addItem (kMenuToggleAutoPowerSave, autoPowerSaveLabel, true, autoPowerOn);
+        if (hasAutoWake)
+            menu.addItem (kMenuToggleAutoWake, autoWakeLabel, true, autoWakeOn);
         {
             juce::PopupMenu closeSub;
             closeSub.setLookAndFeel (&getPinkXPLookAndFeel());
@@ -787,6 +807,11 @@ private:
 
                 case kMenuToggleAutoPowerSave:
                     if (auto fn = self->callbacks_.onToggleAutoPowerSave)
+                        fn();
+                    break;
+
+                case kMenuToggleAutoWake:
+                    if (auto fn = self->callbacks_.onToggleAutoWakeOnMusic)
                         fn();
                     break;
 

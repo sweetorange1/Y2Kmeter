@@ -33,6 +33,7 @@
 #include "source/ui/modules/SystemMonitorModule.h"
 #include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
+#include "source/ui/modules/NowPlayingModule.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/ProjectMApi.h"
 #include "source/analysis/AnalyserHub.h"
@@ -3759,7 +3760,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         ModuleType::utility,
 
         // Classic Winamp 2.x local music player with .wsz online skin store (Standalone only)
-        ModuleType::winampPlayer
+        ModuleType::winampPlayer,
+
+        // P03: System Now Playing bridge (Windows SMTC / macOS NowPlaying)
+        ModuleType::nowPlaying
     });
 
 #if JUCE_WINDOWS
@@ -7131,6 +7135,26 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
                 return std::make_unique<WinampModule>();
             }
             return std::make_unique<WinampModule>();
+
+        case ModuleType::nowPlaying:
+        {
+            auto mod = std::make_unique<NowPlayingModule>();
+            juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+            mod->isAutoWakeEnabled = [safeEd]() -> bool
+            {
+                if (auto* ed = safeEd.getComponent())
+                    if (ed->isAutoWakeOnMusicEnabled)
+                        return ed->isAutoWakeOnMusicEnabled();
+                return false;
+            };
+            mod->onAutoWakeSettingChanged = [safeEd] (bool enabled)
+            {
+                if (auto* ed = safeEd.getComponent())
+                    if (ed->onAutoWakeOnMusicChanged)
+                        ed->onAutoWakeOnMusicChanged (enabled);
+            };
+            return mod;
+        }
 
         default:
             jassertfalse; // 暂未实现

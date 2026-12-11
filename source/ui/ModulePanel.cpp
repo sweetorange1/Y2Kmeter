@@ -513,6 +513,7 @@ juce::String getModuleDisplayName(ModuleType t)
         case ModuleType::harmonicRoll:      return "Transcriber";
         case ModuleType::visualStage:       return "Polar Radar";
         case ModuleType::winampPlayer:      return "Winamp Player";
+        case ModuleType::nowPlaying:        return "Now Playing";
 
         default:                            return "Module";
 

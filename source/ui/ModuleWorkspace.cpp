@@ -330,6 +330,7 @@ juce::String moduleTypeToString(ModuleType t)
         case ModuleType::harmonicRoll:      return "harmonic_roll";
         case ModuleType::visualStage:       return "visual_stage";
         case ModuleType::winampPlayer:      return "winamp_player";
+        case ModuleType::nowPlaying:        return "now_playing";
     }
 
     return "unknown";
@@ -378,6 +379,8 @@ ModuleType stringToModuleType(const juce::String& s, bool* ok)
         { "glyph_matrix",      ModuleType::visualStage },
         { "winamp_player",     ModuleType::winampPlayer },
         { "winamp",            ModuleType::winampPlayer },
+        { "now_playing",       ModuleType::nowPlaying },
+        { "nowplaying",        ModuleType::nowPlaying },
     };
     for (auto& p : kv)
         if (s == p.k)
@@ -3038,6 +3041,7 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::harmonicRoll:     sz = { 600, 300 }; break;
         case ModuleType::visualStage:      sz = { 420, 320 }; break;
         case ModuleType::winampPlayer:     sz = { 275, 348 }; break;
+        case ModuleType::nowPlaying:       sz = { 360, 128 }; break;
         default:                           sz = { 320, 220 }; break;
     }
 

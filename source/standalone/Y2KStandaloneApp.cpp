@@ -79,6 +79,8 @@
 #include "StandaloneClosePolicy.h"
 #include "AutostartHelper.h"
 #include "PowerThrottleController.h"
+#include "AutoWakeController.h"
+#include "../system/SystemMediaInfo.h"
 #include "../ui/DesktopBottomPin.h"
 #include "../ui/OnboardingFlow.h"
 #include "../ui/SteamReviewBanner.h"
@@ -551,6 +553,8 @@ public:
             restoreMainWindowFromTray();
             return;
         }
+        if (autoWakeOverlayHidden_)
+            wakeOverlayFromAutoWake();
 
         if (mainWindow->isMinimised())
             mainWindow->setMinimised (false);
@@ -711,8 +715,12 @@ public:
                 s.getValue (y2k::standalone::kKeyAutostartLaunchMode, "desktop"));
             steamAutostartMode_ = y2k::standalone::steamAutostartModeFromString (
                 s.getValue (y2k::standalone::kKeySteamAutostartMode, "resident"));
-            pinToDesktop_  = s.getBoolValue ("ui.pinToDesktop", false);
-            autoPowerSave_ = s.getBoolValue ("ui.autoPowerSave", true);
+            pinToDesktop_    = s.getBoolValue ("ui.pinToDesktop", false);
+            autoPowerSave_   = s.getBoolValue ("ui.autoPowerSave", true);
+            autoWakeOnMusic_ = s.getBoolValue ("ui.autoWakeOnMusic", false);
+            autoWakeTimeoutSec_ = juce::jlimit (3.0, 60.0, s.getDoubleValue ("ui.autoWakeTimeoutSec",
+                                                                             y2k::standalone::kDefaultAutoWakeTimeoutSec));
+            syncAutoWakeMediaSubscription();
 
             if (y2k::standalone::isAutostartPlatformSupported())
             {
@@ -1028,6 +1036,14 @@ public:
                         if (! y2k::standalone::spawnDetachedSteamHandoffHelper (exePath, /*waitLockRelease=*/true))
                             y2k::standalone::launchViaSteamClientUri();
                         requestRealQuit();
+                    };
+                    y2kEditor->isAutoWakeOnMusicEnabled = [this]()
+                    {
+                        return autoWakeOnMusic_;
+                    };
+                    y2kEditor->onAutoWakeOnMusicChanged = [this] (bool enabled)
+                    {
+                        setAutoWakeOnMusicPreference (enabled);
                     };
                     mainWindow->onCloseButtonPressed = [this]()
                     {
@@ -1536,7 +1552,9 @@ public:
             backdropThemeSubToken_ = -1;
         }
 
-        // -3) 停掉心跳（Steam 回调在 SteamAPI_Shutdown 之后再泵会崩）
+        // -3) 停掉心跳与系统媒体监听（确保退程前安全回收 MTA 线程，零静默残留）
+        autoWakeMediaSub_.reset();
+        y2k::media::SystemMediaService::getInstance().Shutdown();
         dailyTelemetryTimer_.stopTimer();
         stopTimer();
 
@@ -1794,14 +1812,124 @@ private:
             cachedEditor->setPowerThrottleMode (dec.mode, in.ecoFps);
             refreshTrayTooltip();
         }
+
+        handleAutoWakeTick (in.latestAudioRmsDb, in.nowSeconds, in.lastInteractionSeconds);
+    }
+
+    void syncAutoWakeMediaSubscription()
+    {
+        if (autoWakeOnMusic_ && ! shuttingDown_ && ! bootAborted)
+        {
+            if (autoWakeMediaSub_ == nullptr)
+                autoWakeMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
+        }
+        else
+        {
+            autoWakeMediaSub_.reset();
+        }
+    }
+
+    void setAutoWakeOverlayHidden (bool shouldHide)
+    {
+        if (shuttingDown_ || mainWindow == nullptr || hiddenInTray_)
+            return;
+        if (autoWakeOverlayHidden_ == shouldHide)
+            return;
+
+        autoWakeOverlayHidden_ = shouldHide;
+        if (shouldHide)
+        {
+            mainWindow->setVisible (false);
+        }
+        else
+        {
+           #if JUCE_WINDOWS
+            HWND h = pinToDesktop_ ? reinterpret_cast<HWND> (mainWindow->getWindowHandle()) : nullptr;
+            LONG_PTR prevEx = 0;
+            const bool guardNoAct = (h != nullptr && ::IsWindow (h));
+            if (guardNoAct)
+            {
+                prevEx = ::GetWindowLongPtrW (h, GWL_EXSTYLE);
+                ::SetWindowLongPtrW (h, GWL_EXSTYLE, prevEx | (LONG_PTR) WS_EX_NOACTIVATE);
+            }
+            mainWindow->setVisible (true);
+            if (guardNoAct)
+            {
+                y2k::winutil::showWindowNoActivate (h);
+                ::SetWindowLongPtrW (h, GWL_EXSTYLE, prevEx);
+            }
+           #else
+            mainWindow->setVisible (true);
+           #endif
+            if (cachedEditor != nullptr)
+            {
+                if (cachedEditor->isPinToDesktopActive())
+                    cachedEditor->reassertPinToDesktopAfterPeerChange();
+                cachedEditor->RequestGlFrame();
+                cachedEditor->repaint();
+            }
+        }
+    }
+
+    void wakeOverlayFromAutoWake()
+    {
+        autoWakeController_.forceWake (juce::Time::getMillisecondCounterHiRes() * 0.001);
+        setAutoWakeOverlayHidden (false);
+    }
+
+    void handleAutoWakeTick (float rmsDb, double nowSec, double lastInteractionSec)
+    {
+        if (shuttingDown_ || bootAborted || ! initialised_ || cachedEditor == nullptr)
+            return;
+
+        y2k::standalone::AutoWakeInput aw;
+        aw.enabled                = autoWakeOnMusic_;
+        aw.timeoutSec             = autoWakeTimeoutSec_;
+        aw.latestAudioRmsDb       = rmsDb;
+        aw.powerFrozen            = (powerThrottleController_.currentMode() == y2k::standalone::PowerThrottleMode::frozen);
+        aw.hiddenInTray           = hiddenInTray_;
+        aw.isHoveringWindow       = (! autoWakeOverlayHidden_) && cachedEditor->isMouseInsideWindow();
+        aw.nowSeconds             = nowSec;
+        aw.lastInteractionSeconds = lastInteractionSec;
+
+        if (autoWakeOnMusic_)
+        {
+            const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+            aw.mediaPlaying = snap.active && snap.playing;
+        }
+
+        const auto dec = autoWakeController_.evaluate (aw);
+        if (dec.changed)
+            setAutoWakeOverlayHidden (dec.overlayHidden);
+    }
+
+    void setAutoWakeOnMusicPreference (bool enabled)
+    {
+        if (shuttingDown_)
+            return;
+        autoWakeOnMusic_ = enabled;
+        auto& s = getUserSettings();
+        s.setValue ("ui.autoWakeOnMusic", autoWakeOnMusic_);
+        s.setValue ("ui.autoWakeTimeoutSec", autoWakeTimeoutSec_);
+        s.saveIfNeeded();
+        syncAutoWakeMediaSubscription();
+
+        if (! autoWakeOnMusic_)
+            wakeOverlayFromAutoWake();
+    }
+
+    void toggleAutoWakeOnMusicPreference()
+    {
+        setAutoWakeOnMusicPreference (! autoWakeOnMusic_);
     }
 
     void timerCallback() override
     {
         y2k::steam::tick();
 
-        // 非正常态（frozen / silenceEco）以 5Hz 轮询，保证退出全屏游戏或触碰交互后 <= 200ms 瞬时唤醒
-        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal);
+        // 非正常态（frozen / silenceEco / autoWake 隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
+        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal)
+                                || autoWakeOverlayHidden_;
         if (fastPowerPoll)
             handlePowerThrottleTick();
 
@@ -2277,6 +2405,8 @@ private:
             "ui.alwaysOnTop",
             "ui.pinToDesktop",
             "ui.autoPowerSave",
+            "ui.autoWakeOnMusic",
+            "ui.autoWakeTimeoutSec",
             "ui.minimizeToTray",
             kCloseToTrayKey,
             "ui.closePromptMuted",
@@ -2576,6 +2706,8 @@ private:
 
         // 系统托盘偏好：最小化/关闭行为、关闭提醒、首次托盘气泡提示、穿底提示与最近活跃时间戳
         s.setValue ("ui.autoPowerSave",          autoPowerSave_);
+        s.setValue ("ui.autoWakeOnMusic",        autoWakeOnMusic_);
+        s.setValue ("ui.autoWakeTimeoutSec",     autoWakeTimeoutSec_);
         s.setValue ("ui.minimizeToTray",         minimizeToTray_);
         s.setValue (kCloseToTrayKey,             closeToTray_);
         s.setValue ("ui.closePromptMuted",       closePromptMuted_);
@@ -3612,6 +3744,7 @@ private:
         trayCb.isPinToDesktop            = [this]() { return cachedEditor != nullptr ? cachedEditor->isPinToDesktopActive() : pinToDesktop_; };
         trayCb.isMinimizeToTrayEnabled   = [this]() { return minimizeToTray_; };
         trayCb.isAutoPowerSaveEnabled    = [this]() { return autoPowerSave_; };
+        trayCb.isAutoWakeOnMusicEnabled  = [this]() { return autoWakeOnMusic_; };
         trayCb.getCloseButtonAction      = [this]()
         {
             if (! closePromptMuted_)
@@ -3674,6 +3807,11 @@ private:
         {
             recordDailyUserInteraction();
             toggleAutoPowerSavePreference();
+        };
+        trayCb.onToggleAutoWakeOnMusic = [this]()
+        {
+            recordDailyUserInteraction();
+            toggleAutoWakeOnMusicPreference();
         };
         trayCb.onSelectCloseButtonAction = [this] (Y2KTrayController::CloseButtonAction action)
         {
@@ -4318,6 +4456,8 @@ private:
 
         if (! hiddenInTray_)
         {
+            if (autoWakeOverlayHidden_)
+                wakeOverlayFromAutoWake();
             if (mainWindow->isMinimised())
                 mainWindow->setMinimised (false);
             mainWindow->setVisible (true);
@@ -5500,7 +5640,12 @@ private:
     y2k::standalone::SteamAutostartMode             steamAutostartMode_       = y2k::standalone::SteamAutostartMode::resident;
     bool                                            pinToDesktop_             = false;
     bool                                            autoPowerSave_            = true;
+    bool                                            autoWakeOnMusic_          = false;
+    double                                          autoWakeTimeoutSec_       = y2k::standalone::kDefaultAutoWakeTimeoutSec;
+    bool                                            autoWakeOverlayHidden_    = false;
     y2k::standalone::PowerThrottleController        powerThrottleController_;
+    y2k::standalone::AutoWakeController             autoWakeController_;
+    std::unique_ptr<y2k::media::SystemMediaService::Subscription> autoWakeMediaSub_;
 
     class SteamHandoffTimer final : public juce::Timer
     {

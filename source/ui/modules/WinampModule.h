@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/ModuleWorkspace.h"
+#include "source/system/SystemMediaInfo.h"
 #include "source/ui/modules/winamp/WinampAudioEngine.h"
 #include "source/ui/modules/winamp/WinampDockLayout.h"
 #include "source/ui/modules/winamp/WinampMediaSources.h"
@@ -217,6 +218,13 @@ public:
                                                   const std::array<juce::Colour, 24>& visColors,
                                                   int row0to18,
                                                   bool eqEnabled) noexcept;
+
+    // P03：系统「正在播放」跟随联动（开启且本地/电台未播放时，字幕同步系统 SMTC 歌名且按钮反控系统播放器）
+    void         setFollowSystemPlaying (bool enabled);
+    bool         isFollowSystemPlaying() const noexcept { return followSystemPlaying_; }
+    bool         isActivelyFollowingSystemMedia() const noexcept;
+    juce::String buildFollowSystemMarqueeText() const;
+    bool         dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zone);
 
     // Pure live-radio play-action guard & status toast helpers (unit-testable without timers/peers)
     static constexpr double kDefaultStatusToastDurationSec = 2.6;
@@ -588,8 +596,10 @@ private:
     int               lastPlTimeDispSec_ = -1;
     bool              lastPlTimeNeg_     = false;
     uint32_t          lastPlRadioSig_    = 0;
-    bool              hadActiveToast_    = false;
-    bool              previewOnly_       = false;
+    bool              hadActiveToast_      = false;
+    bool              previewOnly_         = false;
+    bool              followSystemPlaying_ = false;
+    std::unique_ptr<y2k::media::SystemMediaService::Subscription> systemMediaSub_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WinampModule)
 };
