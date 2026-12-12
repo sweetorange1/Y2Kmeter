@@ -1810,13 +1810,26 @@ namespace
                              state.hoveredZone == HitZone::eqShadeBal, p, sc);
         }
 
-        // 4) Interactive EQ ON/OFF status badge (212, 2, 36x10)
-        drawLedToggleButton (g, clampVerticallyToTitleBar (rm.rect (212.0f, 2.0f, 36.0f, 10.0f), tbRect),
-                             state.eqEnabled ? "ON" : "OFF",
-                             state.eqEnabled,
-                             state.pressedZone == HitZone::eqOn,
-                             state.hoveredZone == HitZone::eqOn,
-                             p, sc, 6.2f);
+        // 4) Interactive EQ ON/OFF status badge (212, 2, 36x10) — shows "EQ N/A" when following system audio
+        const auto shadeEqBadgeRc = clampVerticallyToTitleBar (rm.rect (212.0f, 2.0f, 36.0f, 10.0f), tbRect);
+        if (state.eqUnavailableForSystemAudio)
+        {
+            g.setColour (p.lcdBg);
+            g.fillRect (shadeEqBadgeRc);
+            g.setColour (p.lcdHot);
+            g.drawRect (shadeEqBadgeRc, 1);
+            g.setFont (PinkXP::getNoteFont (juce::jmax (6.2f, 6.4f * sc), juce::Font::bold));
+            g.drawFittedText (y2k::tr ("EQ N/A"), shadeEqBadgeRc.reduced (2, 0), juce::Justification::centred, 1, 0.72f);
+        }
+        else
+        {
+            drawLedToggleButton (g, shadeEqBadgeRc,
+                                 state.eqEnabled ? "ON" : "OFF",
+                                 state.eqEnabled,
+                                 state.pressedZone == HitZone::eqOn,
+                                 state.hoveredZone == HitZone::eqOn,
+                                 p, sc, 6.2f);
+        }
 
         // 5) Unshade (=) & Close (X) at identical X (254, 264)
         drawTitleMiniButton (g, makeTitleMiniBtnRect (rm, tbRect, 254.0f, 9.0f), '=',
@@ -2363,7 +2376,11 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
 
     uint64_t eqKey = hashCommonDeckKey (sc, dpi, state.activeFocus, false);
     eqKey = hashMix64 (eqKey, (uint64_t) outerDeckRect.getWidth() | ((uint64_t) outerDeckRect.getHeight() << 16));
-    eqKey = hashMix64 (eqKey, (uint64_t) (state.eqEnabled ? 1u : 0u) | ((uint64_t) (state.eqAuto ? 1u : 0u) << 1));
+    eqKey = hashMix64 (eqKey, (uint64_t) (state.eqEnabled ? 1u : 0u)
+                                  | ((uint64_t) (state.eqAuto ? 1u : 0u) << 1)
+                                  | ((uint64_t) (state.eqUnavailableForSystemAudio ? 1u : 0u) << 2));
+    if (state.eqUnavailableForSystemAudio)
+        eqKey = hashMix64 (eqKey, (uint64_t) y2k::i18n::getCurrentLanguageCode().hashCode64());
     eqKey = hashMix64 (eqKey, hashFloatBits (state.preampDb));
     for (float b : state.eqBandsDb)
         eqKey = hashMix64 (eqKey, hashFloatBits (b));
@@ -2421,11 +2438,13 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
                          state.pressedZone == HitZone::eqClose,
                          state.hoveredZone == HitZone::eqClose, false, p, sc);
 
+    const bool eqEffectiveOn = state.eqEnabled && ! state.eqUnavailableForSystemAudio;
+
     // 3) ON / AUTO / PRESETS buttons
-    drawLedToggleButton (g, rm.rect (14.0f, 18.0f, 25.0f, 12.0f), "ON", state.eqEnabled,
+    drawLedToggleButton (g, rm.rect (14.0f, 18.0f, 25.0f, 12.0f), "ON", eqEffectiveOn,
                          state.pressedZone == HitZone::eqOn,
                          state.hoveredZone == HitZone::eqOn, p, sc, 6.8f);
-    drawLedToggleButton (g, rm.rect (39.0f, 18.0f, 33.0f, 12.0f), "AUTO", state.eqAuto,
+    drawLedToggleButton (g, rm.rect (39.0f, 18.0f, 33.0f, 12.0f), "AUTO", state.eqAuto && ! state.eqUnavailableForSystemAudio,
                          state.pressedZone == HitZone::eqAuto,
                          state.hoveredZone == HitZone::eqAuto, p, sc, 6.8f);
 
@@ -2492,15 +2511,29 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
         fillPath.lineTo ((float) inner.getRight(), zeroY);
         fillPath.closeSubPath();
 
-        if (state.eqEnabled && ! p.isGreenScreen)
+        if (eqEffectiveOn && ! p.isGreenScreen)
         {
             g.setColour (p.lcdPrimary.withAlpha (0.16f * p.tokens.areaFillAlphaScale));
             g.fillPath (fillPath);
         }
 
-        const auto strokeCol = state.eqEnabled ? p.lcdPrimary : p.lcdGrid.brighter (0.35f);
+        const auto strokeCol = eqEffectiveOn
+                                   ? p.lcdPrimary
+                                   : p.lcdGrid.brighter (state.eqUnavailableForSystemAudio ? 0.14f : 0.35f);
         PinkXP::Craft::drawStyledStroke (g, eqPath, strokeCol, juce::jmax (1.35f, 1.25f * sc));
         applyLcdPostFx (g, inner, p);
+
+        if (state.eqUnavailableForSystemAudio)
+        {
+            const auto bannerRc = gr.reduced (1);
+            g.setColour (p.lcdBg.withAlpha (0.90f));
+            g.fillRect (bannerRc);
+            g.setColour (p.lcdHot);
+            g.drawRect (bannerRc, juce::jmax (1, (int) std::lround (1.0f * sc)));
+            g.setFont (PinkXP::getNoteFont (juce::jmax (7.0f, 7.6f * sc), juce::Font::bold));
+            g.drawFittedText (y2k::tr ("SYS AUDIO: EQ N/A"), bannerRc.reduced (3, 1),
+                              juce::Justification::centred, 1, 0.70f);
+        }
     }
 
     // 5) Scale labels (+12 / 0dB / -12) and frequency labels (PRE, 60..16K)
@@ -2531,7 +2564,7 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
         const auto barCol = p.dualAccent
                                 ? PinkXP::Craft::interpolateVivid (p.lcdPrimary, p.lcdHot, intensity)
                                 : p.lcdPrimary.interpolatedWith (p.lcdHot, intensity);
-        g.setColour (state.eqEnabled ? barCol.withAlpha (0.86f) : p.lcdGrid.brighter (0.28f));
+        g.setColour (eqEffectiveOn ? barCol.withAlpha (0.86f) : p.lcdGrid.brighter (state.eqUnavailableForSystemAudio ? 0.14f : 0.28f));
         g.fillRect (fillArea.getX(), fillArea.getBottom() - fillH, fillArea.getWidth(), fillH);
 
         // 0 dB center detent tick
@@ -2548,6 +2581,13 @@ void WinampVectorRenderer::paintEqDeck (juce::Graphics& outerG,
     drawVecEqSlider (21.0f, state.preampDb, HitZone::eqPreamp);
     for (int i = 0; i < kEqBandCount; ++i)
         drawVecEqSlider (78.0f + (float) (i * 18), state.eqBandsDb[(size_t) i], (HitZone) ((int) HitZone::eqBand0 + i));
+
+    if (state.eqUnavailableForSystemAudio)
+    {
+        // Subtly dim the EQ slider bank so the unavailable state is visually unmistakable while preserving saved curve
+        g.setColour (p.lcdBg.withAlpha (0.38f));
+        g.fillRect (rm.rect (18.0f, 36.0f, 244.0f, 67.0f));
+    }
     }
 
     slot.key   = eqKey;

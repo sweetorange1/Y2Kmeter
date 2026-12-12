@@ -3409,10 +3409,10 @@
 "Export a zero-dropped-frame 1080p Beat Visual MV MP4 directly from your current workspace layout." = "直接将当前画布布局离屏 0 掉帧导出 1080p 高清 Beat 视觉 MV（MP4）。"
 "Y2K METER // EXPORT BEAT VISUAL MV (MP4)" = "Y2K METER // 导出 Beat 视觉 MV (MP4)"
 "Audio Track & Clip Trim (WAV / MP3 / FLAC)" = "音源与片段截取 (WAV / MP3 / FLAC)"
-"Drop WAV / MP3 / FLAC here, or click 5s Demo Track ->" = "拖入 WAV / MP3 / FLAC 音频，或点击右侧「5 秒演示曲」→"
+"Drop WAV / MP3 / FLAC here, or click 5s Demo Track ->" = "拖入 WAV / MP3 / FLAC 音频，或点击右侧「5 秒演示曲」"
 "Browse Audio" = "选择音频"
 "5s Demo Track" = "5 秒演示曲"
-"No audio loaded yet — drag a track here or click 5s Demo Track" = "尚未载入音频 — 拖入音频文件或点击「5 秒演示曲」立即试导"
+"No audio loaded yet - drag a track here or click 5s Demo Track" = "尚未载入音频 - 拖入音频文件或点击「5 秒演示曲」立即试导"
 "Full Track" = "全曲"
 "Output Format & Frame Rate (BT.709 H.264 + AAC)" = "画幅比例与帧率 (BT.709 H.264 + AAC)"
 "16:9 Landscape (1920x1080)" = "16:9 横版 (1920×1080)"
@@ -3553,3 +3553,17 @@
 "Click Refresh Preview to render current workspace" = "点击「刷新预览」实时渲染当前画布效果"
 "Re-render a single-frame WYSIWYG preview of your current workspace and selected format." = "立即按当前画布布局与所选画幅比例重绘一帧所见即所得预览画面。"
 "Shows exact 16:9, 9:16, or 1:1 framing before export, and streams live rendered frames during export." = "导出前实时预览 16:9 / 9:16 / 1:1 真实构图；导出中同步直播逐帧渲染画面。"
+
+# === Winamp EQ Unavailable Notice When Following System Audio ===
+"SYS AUDIO: EQ N/A" = "系统音频暂不支持 EQ"
+"EQ N/A" = "EQ 不可用"
+"EQ N/A FOR SYSTEM AUDIO (LOCAL/RADIO ONLY)" = "系统播放暂不支持 EQ（仅本地/电台生效）"
+"Equalizer (Unavailable for System Audio)" = "均衡器（系统音频暂不可用）"
+"External system audio cannot be filtered by Winamp EQ. Play a local file or radio stream in Winamp to use the 10-band EQ." = "Winamp 均衡器无法直接处理外部系统正在播放的音频。请在 Winamp 中播放本地音频文件或网络电台以使用 10 段均衡器。"
+
+# === P08 Resolution Selector (1080p / 2K / 4K) ===
+"9:16 Portrait" = "9:16 竖版"
+"1:1 Square" = "1:1 方形"
+"Export Resolution" = "导出分辨率"
+"Choose 1080p (FHD), 2K (1440p), or native 4K (2160p) vector rendering for maximum sharpness." = "选择 1080p、2K (1440p) 或原生 4K (2160p) 矢量直渲，告别放大模糊，获得极致锐度。"
+"4K supports up to 60 fps (H.264 standard)" = "4K 分辨率最高支持 60 fps（遵循标准 H.264 Level 5.2 规范）。"

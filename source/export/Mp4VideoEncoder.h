@@ -27,20 +27,60 @@ namespace y2k::video_export
 
 enum class VideoExportFormat : int
 {
-    landscape16x9 = 0, // 1920 x 1080 (Bilibili / YouTube / X / Reddit)
-    portrait9x16  = 1, // 1080 x 1920 (Douyin / TikTok / Shorts / Reels)
-    square1x1     = 2  // 1080 x 1080 (NetEase Cloud / Instagram / Beatstars)
+    landscape16x9 = 0, // 16:9 (Bilibili / YouTube / X / Reddit)
+    portrait9x16  = 1, // 9:16 (Douyin / TikTok / Shorts / Reels)
+    square1x1     = 2  // 1:1  (NetEase Cloud / Instagram / Beatstars)
 };
 
-inline juce::Point<int> getFormatResolution (VideoExportFormat fmt) noexcept
+enum class VideoExportResolution : int
 {
+    p1080 = 0, // FHD: 1920x1080 | 1080x1920 | 1080x1080
+    p2k   = 1, // 2K:  2560x1440 | 1440x2560 | 1440x1440
+    p4k   = 2  // 4K:  3840x2160 | 2160x3840 | 2160x2160
+};
+
+inline juce::Point<int> getFormatResolution (VideoExportFormat fmt,
+                                             VideoExportResolution res = VideoExportResolution::p1080) noexcept
+{
+    int shortEdge = 1080;
+    int longEdge  = 1920;
+    if (res == VideoExportResolution::p2k)
+    {
+        shortEdge = 1440;
+        longEdge  = 2560;
+    }
+    else if (res == VideoExportResolution::p4k)
+    {
+        shortEdge = 2160;
+        longEdge  = 3840;
+    }
+
     switch (fmt)
     {
-        case VideoExportFormat::portrait9x16:  return { 1080, 1920 };
-        case VideoExportFormat::square1x1:     return { 1080, 1080 };
+        case VideoExportFormat::portrait9x16:  return { shortEdge, longEdge };
+        case VideoExportFormat::square1x1:     return { shortEdge, shortEdge };
         case VideoExportFormat::landscape16x9:
-        default:                               return { 1920, 1080 };
+        default:                               return { longEdge,  shortEdge };
     }
+}
+
+// H.264 Level 5.2 caps 4K (3840x2160 / 2160x3840) at 60 fps on standard OS MFTs.
+inline int sanitizeExportFpsForResolution (int fps, VideoExportResolution res) noexcept
+{
+    if (res == VideoExportResolution::p4k)
+        return (fps == 30) ? 30 : 60;
+    return (fps == 120) ? 120 : ((fps == 30) ? 30 : 60);
+}
+
+// Generous VBR bitrate scaling so thin Y2K neon traces & pixel fonts stay razor-sharp with zero blockiness.
+inline uint32_t recommendedVideoBitrateBps (VideoExportResolution res, int fps) noexcept
+{
+    const int safeFps = sanitizeExportFpsForResolution (fps, res);
+    if (res == VideoExportResolution::p4k)
+        return (safeFps >= 60) ? 60000000u : 40000000u;
+    if (res == VideoExportResolution::p2k)
+        return (safeFps >= 120) ? 52000000u : ((safeFps >= 60) ? 36000000u : 24000000u);
+    return (safeFps >= 120) ? 36000000u : ((safeFps >= 60) ? 24000000u : 16000000u);
 }
 
 struct Mp4EncoderConfig

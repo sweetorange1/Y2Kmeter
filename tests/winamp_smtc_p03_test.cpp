@@ -581,6 +581,91 @@ void testGmWinampThreeDirectives()
         }
     }
 
+    // T5.4 Fix 2 Regression: Winamp EQ unavailable notice while actively following system audio
+    {
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        y2k::media::SystemMediaSnapshot snap;
+        snap.active        = true;
+        snap.playing       = true;
+        snap.title         = "Plastic Love";
+        snap.artist        = "Mariya Takeuchi";
+        snap.sourceAppName = "cloudmusic.exe";
+        snap.durationSec   = 295.0;
+        snap.positionSec   = 60.0;
+        svc.setMockSnapshotOverride (true, snap);
+        WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+        WinampModule::setExternalAudioActiveOverrideForTest (true);
+
+        WinampModule wa;
+        wa.setRenderScale (1.0f, false);
+        wa.getAudioEngineForTest().setEqEnabled (true);
+        wa.getAudioEngineForTest().setPreampDb (4.5f);
+        wa.getAudioEngineForTest().setEqBandDb (0, 6.0f);
+        wa.getAudioEngineForTest().setEqBandDb (5, -3.5f);
+
+        // 1) Actively following system audio -> eqUnavailableForSystemAudio == true
+        const auto rsSys = wa.buildRenderStateForTest();
+        const bool unavailWhenFollow = rsSys.followSystemActive && rsSys.eqUnavailableForSystemAudio;
+
+        // 2) HoverHelp in ZH & EN reflects EQ unavailable notice on EQ controls & EQ deck
+        const auto eqOnPos   = wa.getDeckLocalPointForTest (y2k::winamp::DeckId::eq, 22.0f, 22.0f);
+        const auto eqBandPos = wa.getDeckLocalPointForTest (y2k::winamp::DeckId::eq, 84.0f, 60.0f);
+
+        y2k::i18n::setLanguage ("en");
+        const auto tipEnOn   = wa.getHoverHelp (eqOnPos).text;
+        const auto tipEnBand = wa.getHoverHelp (eqBandPos).text;
+        const bool tipEnOk   = tipEnOn.contains ("Unavailable for System Audio")
+                            && tipEnBand.contains ("cannot be filtered by Winamp EQ");
+
+        y2k::i18n::setLanguage ("zh-CN");
+        const auto tipZhOn   = wa.getHoverHelp (eqOnPos).text;
+        const auto tipZhBand = wa.getHoverHelp (eqBandPos).text;
+        const bool tipZhOk   = tipZhOn.contains (juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f\xe9\x9f\xb3\xe9\xa2\x91\xe6\x9a\x82\xe4\xb8\x8d\xe5\x8f\xaf\xe7\x94\xa8"))
+                            && tipZhBand.contains (juce::String::fromUTF8 ("\xe6\x97\xa0\xe6\xb3\x95\xe7\x9b\xb4\xe6\x8e\xa5\xe5\xa4\x84\xe7\x90\x86\xe5\xa4\x96\xe9\x83\xa8\xe7\xb3\xbb\xe7\xbb\x9f"));
+
+        // 3) Interacting with EQ ON & EQ band slider while following system audio triggers marquee notice WITHOUT destroying saved EQ values
+        const auto sendMouseClick = [&] (juce::Point<int> pt)
+        {
+            auto ms = juce::Desktop::getInstance().getMainMouseSource();
+            const juce::MouseEvent downEv (ms, pt.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                                           0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &wa, &wa,
+                                           juce::Time::getCurrentTime(), pt.toFloat(),
+                                           juce::Time::getCurrentTime(), 1, false);
+            wa.mouseDown (downEv);
+            wa.mouseUp (downEv);
+        };
+        sendMouseClick (eqOnPos);
+        const auto marqueeAfterOn = wa.getTransientMarqueeForTest();
+        sendMouseClick (eqBandPos);
+        const auto marqueeAfterBand = wa.getTransientMarqueeForTest();
+        const bool marqueeNoticeOk = marqueeAfterOn.contains (juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f\xe6\x92\xad\xe6\x94\xbe\xe6\x9a\x82\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81 EQ"))
+                                  && marqueeAfterBand.contains (juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f\xe6\x92\xad\xe6\x94\xbe\xe6\x9a\x82\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81 EQ"));
+        const bool eqSavedPreserved = wa.getAudioEngineForTest().isEqEnabled()
+                                   && std::abs (wa.getAudioEngineForTest().getPreampDb() - 4.5f) < 0.01f
+                                   && std::abs (wa.getAudioEngineForTest().getEqBandDb (0) - 6.0f) < 0.01f
+                                   && std::abs (wa.getAudioEngineForTest().getEqBandDb (5) - (-3.5f)) < 0.01f;
+
+        // 4) When Follow System is inactive (e.g. [SYS] removed / local mode) -> eqUnavailableForSystemAudio == false
+        const int sysIdx = wa.findSystemFollowPlaylistIndex();
+        if (sysIdx >= 0)
+            wa.removePlaylistTrackAt (sysIdx);
+        const auto rsLocal = wa.buildRenderStateForTest();
+        const bool availWhenLocal = ! rsLocal.followSystemActive && ! rsLocal.eqUnavailableForSystemAudio;
+
+        svc.setMockSnapshotOverride (false);
+        y2k::i18n::setLanguage ("en");
+
+        check (unavailWhenFollow && tipEnOk && tipZhOk && marqueeNoticeOk && eqSavedPreserved && availWhenLocal,
+               "T5.4 Fix 2: Winamp EQ unavailable notice when following system audio (state, ZH/EN tooltips, marquee toast, saved EQ preserved)",
+               "unavail=" + juce::String ((int) unavailWhenFollow)
+                   + " tipEn=" + juce::String ((int) tipEnOk)
+                   + " tipZh=" + juce::String ((int) tipZhOk)
+                   + " marquee=" + juce::String ((int) marqueeNoticeOk)
+                   + " preserved=" + juce::String ((int) eqSavedPreserved)
+                   + " localOk=" + juce::String ((int) availWhenLocal));
+    }
+
     WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
     WinampModule::clearAutoPlayOnLoadOverrideForTest();
     WinampModule::setStickyProfileFileOverride ({});
@@ -723,6 +808,105 @@ void dumpGmWinamp3DirScreenshots (const juce::File& outDir)
     tempDir.deleteRecursively();
 }
 
+void dumpWinampEqUnavailableScreenshot (const juce::File& outFile)
+{
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_winamp_eq_shot_" + juce::String (juce::Time::currentTimeMillis()));
+    tempDir.createDirectory();
+    const auto stickyFile = tempDir.getChildFile ("shot_eq_sticky.settings");
+
+    WinampModule::setStickyProfileFileOverride (stickyFile);
+    WinampModule::setStickyProfileEnabled (true);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+    WinampModule::setSuppressDialogsForTest (true);
+    WinampModule::setExternalAudioActiveOverrideForTest (true);
+
+    auto& svc = y2k::media::SystemMediaService::getInstance();
+    y2k::media::SystemMediaSnapshot snap;
+    snap.active        = true;
+    snap.playing       = true;
+    snap.title         = juce::String::fromUTF8 ("Plastic Love (1984 Remaster)");
+    snap.artist        = juce::String::fromUTF8 ("\xe7\xab\xb9\xe5\x86\x85\xe3\x81\xbe\xe3\x82\x8a\xe3\x82\x84");
+    snap.sourceAppName = "cloudmusic.exe";
+    snap.artwork       = makeSyntheticAlbumCover();
+    snap.artworkGen    = 1u;
+    snap.positionSec   = 64.0;
+    snap.durationSec   = 295.0;
+    svc.setMockSnapshotOverride (true, snap);
+
+    WinampModule wa;
+    wa.setRenderScale (1.5f, false);
+    wa.setShowCoverDeck (true, false);
+    wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+    wa.getAudioEngineForTest().setEqEnabled (true);
+    wa.getAudioEngineForTest().setEqBandDb (0, 6.0f);
+    wa.getAudioEngineForTest().setEqBandDb (2, 3.5f);
+    wa.getAudioEngineForTest().setEqBandDb (7, 4.0f);
+
+    // Click EQ ON button to trigger the localized marquee toast on Y2K AMP!
+    const auto eqOnPos = wa.getDeckLocalPointForTest (y2k::winamp::DeckId::eq, 22.0f, 22.0f);
+    {
+        auto ms = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::MouseEvent ev (ms, eqOnPos.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                                   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &wa, &wa,
+                                   juce::Time::getCurrentTime(), eqOnPos.toFloat(),
+                                   juce::Time::getCurrentTime(), 1, false);
+        wa.mouseDown (ev);
+        wa.mouseUp (ev);
+    }
+
+    const auto tipText = wa.getHoverHelp (eqOnPos).text;
+    const auto waSnap  = wa.captureSoftwareDeckSnapshot();
+
+    const int outW = juce::jmax (860, waSnap.getWidth() + 120);
+    const int outH = juce::jmax (660, waSnap.getHeight() + 120);
+    juce::Image frame (juce::Image::ARGB, outW, outH, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics g (frame);
+        g.fillAll (juce::Colour (0xff100a14));
+        g.setColour (PinkXP::sel.withAlpha (0.14f));
+        for (int x = 0; x < outW; x += 24) g.fillRect (x, 0, 1, outH);
+        for (int y = 0; y < outH; y += 24) g.fillRect (0, y, outW, 1);
+
+        const int wx = (outW - waSnap.getWidth()) / 2;
+        const int wy = (outH - waSnap.getHeight()) / 2 - 20;
+        g.setOpacity (1.0f);
+        g.drawImageAt (waSnap, wx, wy);
+
+        // Render the exact PinkXPLookAndFeel ZH tooltip card right below the EQ deck so GM sees both marquee + badge + tooltip!
+        if (tipText.isNotEmpty())
+        {
+            const auto tipBounds = getPinkXPLookAndFeel().getTooltipBounds (tipText, { wx + 180, wy + 290 }, frame.getBounds());
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setOrigin (tipBounds.getPosition());
+            getPinkXPLookAndFeel().drawTooltip (g, tipText, tipBounds.getWidth(), tipBounds.getHeight());
+        }
+    }
+
+    outFile.getParentDirectory().createDirectory();
+    if (outFile.existsAsFile()) outFile.deleteFile();
+    juce::FileOutputStream os (outFile);
+    bool saved = false;
+    if (os.openedOk())
+    {
+        juce::PNGImageFormat png;
+        saved = png.writeImageToStream (frame, os);
+    }
+    check (saved, "Shot 02 saved: 02_winamp_eq_unavailable_system_audio_zh.png");
+
+    svc.setMockSnapshotOverride (false);
+    WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+    WinampModule::clearAutoPlayOnLoadOverrideForTest();
+    WinampModule::setStickyProfileFileOverride ({});
+    WinampModule::setStickyProfileEnabled (false);
+    tempDir.deleteRecursively();
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -735,6 +919,12 @@ int main (int argc, char** argv)
         {
             const auto outDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
             dumpGmWinamp3DirScreenshots (outDir);
+            return gFailures == 0 ? 0 : 1;
+        }
+        else if (std::string (argv[i]) == "--dump-winamp-eq-unavail-shot")
+        {
+            const auto outFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            dumpWinampEqUnavailableScreenshot (outFile);
             return gFailures == 0 ? 0 : 1;
         }
     }

@@ -3186,8 +3186,8 @@ bool MilkdropModule::GLView::SubmitExportFrameAsync (const float* pcmInterleaved
   {
     std::lock_guard<std::mutex> lk (slot->mtx);
     slot->reqId        = reqId;
-    slot->reqWidth     = juce::jlimit (64, 1920, width);
-    slot->reqHeight    = juce::jlimit (64, 1080, height);
+    slot->reqWidth     = juce::jlimit (64, 3840, width);
+    slot->reqHeight    = juce::jlimit (64, 2160, height);
     slot->reqFps       = juce::jlimit (24, 120, exportFps);
     slot->reqNumFrames = juce::jmax (0, numFrames);
     if (pcmInterleaved != nullptr && numFrames > 0)

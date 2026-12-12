@@ -6492,7 +6492,9 @@ void testWave6UxFormatsStarterAndTrayPolish()
                "Wave6-Item6: locked moduleTitleUsage omits kAltDragModuleTip");
 
         // Verify WMP freeform hover help guides Alt+drag (not "blank area") and EQ Auto help mentions per-track memory
+        // Hermetic against host SMTC playback: disable Follow System while testing local-mode EQ Auto tooltip
         WinampModule mod;
+        mod.setFollowSystemPlaying (false);
         mod.setScalePresetIndex (0, false);
         const auto eqAutoHelp = mod.getHoverHelp ({ 52, 116 + 24 });
         check (eqAutoHelp.text.contains ("EQ Auto (Per-Track)"),

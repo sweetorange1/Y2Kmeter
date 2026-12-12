@@ -797,10 +797,13 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     const bool fullBleedFit  = (aspectDiff <= 0.14);
     drawFrameBezel_          = (! fullBleedFit && ! isGreenScreen);
 
-    const int marginX = fullBleedFit ? 0 : (outW_ >= 1400 ? 44 : 28);
-    const int marginY = fullBleedFit ? 0 : (outH_ >= 1400 ? 48 : 36);
-    const int availW  = juce::jmax (64, outW_ - marginX * 2 - (drawFrameBezel_ ? 8 : 0));
-    const int availH  = juce::jmax (64, outH_ - marginY * 2 - (drawFrameBezel_ ? 8 : 0));
+    // Scale margins, bezel & mat grid proportionally across 1080p / 2K / 4K so framing matches identically
+    const double resScale = static_cast<double> (juce::jmin (outW_, outH_)) / 1080.0;
+    const int bezelPx = juce::jmax (4, juce::roundToInt (4.0 * resScale));
+    const int marginX = fullBleedFit ? 0 : juce::roundToInt (((outW_ >= 1400) ? 44.0 : 28.0) * resScale);
+    const int marginY = fullBleedFit ? 0 : juce::roundToInt (((outH_ >= 1400) ? 48.0 : 36.0) * resScale);
+    const int availW  = juce::jmax (64, outW_ - marginX * 2 - (drawFrameBezel_ ? bezelPx * 2 : 0));
+    const int availH  = juce::jmax (64, outH_ - marginY * 2 - (drawFrameBezel_ ? bezelPx * 2 : 0));
 
     const float scaleX = (float) availW / (float) srcW;
     const float scaleY = (float) availH / (float) srcH;
@@ -809,7 +812,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     const int drawW = juce::jmax (64, juce::roundToInt ((float) srcW * canvasDrawScale_));
     const int drawH = juce::jmax (64, juce::roundToInt ((float) srcH * canvasDrawScale_));
     canvasDrawRc_   = juce::Rectangle<int> (0, 0, outW_, outH_).withSizeKeepingCentre (drawW, drawH);
-    bezelFrameRc_   = canvasDrawRc_.expanded (4);
+    bezelFrameRc_   = canvasDrawRc_.expanded (bezelPx);
 
     // Pre-bake static showcase mat ONCE per export (pure SoftwareImageType, zero gradients)
     staticBackdrop_ = juce::Image (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
@@ -822,41 +825,49 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         }
         else
         {
+            const int matGridStep  = juce::jmax (16, juce::roundToInt (32.0 * resScale));
+            const int wellGridStep = juce::jmax (12, juce::roundToInt (24.0 * resScale));
             const juce::Colour matBg = isLightTheme
                                            ? PinkXP::content.interpolatedWith (juce::Colour (0xfff6f4f8), 0.40f)
                                            : PinkXP::desktop.interpolatedWith (juce::Colour (0xff0b0810), 0.78f);
             const juce::Colour matGrid = isLightTheme
                                              ? PinkXP::dark.withAlpha (0.10f)
                                              : PinkXP::sel.withAlpha (0.13f);
-            drawHardPixelGridMat (bg, { 0, 0, outW_, outH_ }, matBg, matGrid, 32);
+            drawHardPixelGridMat (bg, { 0, 0, outW_, outH_ }, matBg, matGrid, matGridStep);
 
             if (drawFrameBezel_)
             {
-                // Crisp outer 2px Y2K frame around the showcase mat (hard edges, 0px corner radius)
+                const int outerPad = juce::jmax (10, juce::roundToInt (10.0 * resScale));
+                const int outerStroke = juce::jmax (2, juce::roundToInt (2.0 * resScale));
+                const int tickOff  = juce::jmax (22, juce::roundToInt (22.0 * resScale));
+                const int tickArm  = juce::jmax (6,  juce::roundToInt (6.0 * resScale));
+                const int shadOff  = juce::jmax (8,  juce::roundToInt (8.0 * resScale));
+
+                // Crisp outer Y2K frame around the showcase mat (hard edges, 0px corner radius)
                 bg.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.35f) : PinkXP::sel.withAlpha (0.40f));
-                bg.drawRect (juce::Rectangle<int> (0, 0, outW_, outH_).reduced (10), 2);
+                bg.drawRect (juce::Rectangle<int> (0, 0, outW_, outH_).reduced (outerPad), outerStroke);
 
                 const juce::Colour crossCol = isLightTheme ? PinkXP::dark.withAlpha (0.50f) : PinkXP::sel.withAlpha (0.55f);
-                drawCornerTick (bg, 22, 22, 6, crossCol);
-                drawCornerTick (bg, outW_ - 22, 22, 6, crossCol);
-                drawCornerTick (bg, 22, outH_ - 22, 6, crossCol);
-                drawCornerTick (bg, outW_ - 22, outH_ - 22, 6, crossCol);
+                drawCornerTick (bg, tickOff, tickOff, tickArm, crossCol);
+                drawCornerTick (bg, outW_ - tickOff, tickOff, tickArm, crossCol);
+                drawCornerTick (bg, tickOff, outH_ - tickOff, tickArm, crossCol);
+                drawCornerTick (bg, outW_ - tickOff, outH_ - tickOff, tickArm, crossCol);
 
                 // Hard pixel offset shadow behind the framed live workspace (0px blur!)
                 bg.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.85f) : juce::Colour (0xff050308));
-                bg.fillRect (bezelFrameRc_.translated (8, 8));
+                bg.fillRect (bezelFrameRc_.translated (shadOff, shadOff));
 
                 // Clean opaque well behind workspace (handles Transparent mode with zero black-alpha corruption!)
                 const juce::Colour wellBg   = isLightTheme ? PinkXP::content : juce::Colour (0xff0f0a14);
                 const juce::Colour wellGrid = isLightTheme ? PinkXP::dark.withAlpha (0.08f) : PinkXP::sel.withAlpha (0.14f);
-                drawHardPixelGridMat (bg, canvasDrawRc_, wellBg, wellGrid, 24);
+                drawHardPixelGridMat (bg, canvasDrawRc_, wellBg, wellGrid, wellGridStep);
             }
             else
             {
                 // Full-bleed opaque backing inside canvas area (handles Transparent backdrop cleanly)
                 const juce::Colour wellBg   = isLightTheme ? PinkXP::content : juce::Colour (0xff0f0a14);
                 const juce::Colour wellGrid = isLightTheme ? PinkXP::dark.withAlpha (0.08f) : PinkXP::sel.withAlpha (0.12f);
-                drawHardPixelGridMat (bg, canvasDrawRc_, wellBg, wellGrid, 24);
+                drawHardPixelGridMat (bg, canvasDrawRc_, wellBg, wellGrid, wellGridStep);
             }
         }
     }
@@ -907,7 +918,9 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
 
     OfflineVideoExporter probe;
     probe.spec_ = previewSpec;
-    const auto res = getFormatResolution (previewSpec.format);
+    // For instant (<10ms) idle UI preview thumbnails (<=640px), cap preview rasterization at 1080p aspect-exact dims
+    // while real video exports ALWAYS rasterize natively at full 1080p / 2K / 4K!
+    const auto res = getFormatResolution (previewSpec.format, VideoExportResolution::p1080);
     probe.outW_ = res.x;
     probe.outH_ = res.y;
 
@@ -1011,7 +1024,7 @@ bool OfflineVideoExporter::verifyOfflineLookAndFeelForTest (const OfflineExportS
 
     OfflineVideoExporter probe;
     probe.spec_ = spec;
-    const auto res = getFormatResolution (spec.format);
+    const auto res = getFormatResolution (spec.format, spec.resolution);
     probe.outW_ = res.x;
     probe.outH_ = res.y;
     juce::String err;
@@ -1066,10 +1079,10 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     teardownOfflineWorkspace (false);
 
     spec_ = spec;
-    const auto res = getFormatResolution (spec_.format);
+    const auto res = getFormatResolution (spec_.format, spec_.resolution);
     outW_ = res.x;
     outH_ = res.y;
-    spec_.fps = (spec_.fps == 120) ? 120 : ((spec_.fps == 30) ? 30 : 60);
+    spec_.fps = sanitizeExportFpsForResolution (spec_.fps, spec_.resolution);
 
     if (! spec_.audio.isValid())
     {
@@ -1131,8 +1144,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     pendingEncCfg_.fps             = spec_.fps;
     pendingEncCfg_.sampleRate      = kExportTargetSampleRate;
     pendingEncCfg_.numChannels     = 2;
-    pendingEncCfg_.videoBitrateBps = (spec_.fps >= 120) ? 24000000u
-                                   : ((spec_.fps >= 60) ? 14000000u : 10000000u);
+    pendingEncCfg_.videoBitrateBps = recommendedVideoBitrateBps (spec_.resolution, spec_.fps);
     pendingEncCfg_.audioBitrateBps = 192000u;
 
     {
@@ -1231,8 +1243,15 @@ bool OfflineVideoExporter::stepTrimPreRollWarmup (int maxSteps)
 
 void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
 {
-    dst = juce::Image (juce::Image::ARGB, srcW_, srcH_, true, juce::SoftwareImageType {});
+    // Upgrade 3 (P0 Video Quality): Rasterize offlineWorkspace_ DIRECTLY at exact target pixel resolution
+    // (canvasDrawRc_ -> up to native 3840x2160 4K!) via AffineTransform::scale — ZERO bilinear upscale blur!
+    const int dstW = juce::jmax (64, canvasDrawRc_.getWidth());
+    const int dstH = juce::jmax (64, canvasDrawRc_.getHeight());
+    dst = juce::Image (juce::Image::ARGB, dstW, dstH, true, juce::SoftwareImageType {});
     juce::Graphics g (dst);
+    const float sx = static_cast<float> (dstW) / static_cast<float> (juce::jmax (1, srcW_));
+    const float sy = static_cast<float> (dstH) / static_cast<float> (juce::jmax (1, srcH_));
+    g.addTransform (juce::AffineTransform::scale (sx, sy));
     offlineWorkspace_->paintEntireComponent (g, true);
 }
 
@@ -1253,12 +1272,63 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
 
     const bool alphaBlend = (spec_.sourceBackdrop == PinkXP::BackdropMode::transparent
                              || spec_.sourceBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-    y2k::sharecard::blitImageSoftwareCrisp (outFullFrame, canvasDrawRc_, srcCanvas, alphaBlend, isGreenScreenMat_);
+
+    // Exact 1:1 direct pixel fast path when srcCanvas is already rasterized natively at canvasDrawRc_ (zero interpolation blur!)
+    if (srcCanvas.isValid()
+        && srcCanvas.getWidth()  == canvasDrawRc_.getWidth()
+        && srcCanvas.getHeight() == canvasDrawRc_.getHeight()
+        && outFullFrame.getBounds().contains (canvasDrawRc_))
+    {
+        const juce::Image::BitmapData srcBd (srcCanvas, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData dstBd (outFullFrame, juce::Image::BitmapData::writeOnly);
+        const int cw = canvasDrawRc_.getWidth();
+        const int ch = canvasDrawRc_.getHeight();
+        const int ox = canvasDrawRc_.getX();
+        const int oy = canvasDrawRc_.getY();
+
+        if (! alphaBlend && ! isGreenScreenMat_ && srcBd.pixelFormat == dstBd.pixelFormat)
+        {
+            const size_t rowBytes = static_cast<size_t> (cw) * static_cast<size_t> (dstBd.pixelStride);
+            for (int y = 0; y < ch; ++y)
+                std::memcpy (dstBd.getPixelPointer (ox, oy + y), srcBd.getLinePointer (y), rowBytes);
+        }
+        else
+        {
+            for (int y = 0; y < ch; ++y)
+            {
+                for (int x = 0; x < cw; ++x)
+                {
+                    const auto sc = srcBd.getPixelColour (x, y);
+                    if (isGreenScreenMat_ && sc.getGreen() >= 245 && sc.getRed() <= 12 && sc.getBlue() <= 12)
+                        continue;
+                    if (! alphaBlend || sc.getAlpha() == 255)
+                    {
+                        dstBd.setPixelColour (ox + x, oy + y, sc.withAlpha ((uint8_t) 255));
+                    }
+                    else if (sc.getAlpha() > 0)
+                    {
+                        const auto dc = dstBd.getPixelColour (ox + x, oy + y);
+                        const uint32_t a   = sc.getAlpha();
+                        const uint32_t inv = 255u - a;
+                        const uint8_t r = (uint8_t) ((sc.getRed()   * a + dc.getRed()   * inv + 127u) / 255u);
+                        const uint8_t g = (uint8_t) ((sc.getGreen() * a + dc.getGreen() * inv + 127u) / 255u);
+                        const uint8_t b = (uint8_t) ((sc.getBlue()  * a + dc.getBlue()  * inv + 127u) / 255u);
+                        dstBd.setPixelColour (ox + x, oy + y, juce::Colour::fromRGB (r, g, b));
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        y2k::sharecard::blitImageSoftwareCrisp (outFullFrame, canvasDrawRc_, srcCanvas, alphaBlend, isGreenScreenMat_);
+    }
 
     if (drawFrameBezel_)
     {
-        drawHardRectSoftware (outFullFrame, bezelFrameRc_.reduced (2), 2, bezelInnerCol_);
-        drawHardRectSoftware (outFullFrame, bezelFrameRc_, 2, bezelOuterCol_);
+        const int strokeW = juce::jmax (2, juce::roundToInt (2.0 * (static_cast<double> (juce::jmin (outW_, outH_)) / 1080.0)));
+        drawHardRectSoftware (outFullFrame, bezelFrameRc_.reduced (strokeW), strokeW, bezelInnerCol_);
+        drawHardRectSoftware (outFullFrame, bezelFrameRc_, strokeW, bezelOuterCol_);
     }
 }
 
@@ -1329,8 +1399,10 @@ void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameConte
         if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
         {
             const auto cb = md->getContentBounds();
-            ctx.mdWidth  = juce::jmax (ctx.mdWidth,  juce::jmax (64, cb.getWidth()));
-            ctx.mdHeight = juce::jmax (ctx.mdHeight, juce::jmax (64, cb.getHeight()));
+            const int scaledW = juce::jlimit (64, 3840, juce::roundToInt ((float) juce::jmax (64, cb.getWidth())  * canvasDrawScale_));
+            const int scaledH = juce::jlimit (64, 2160, juce::roundToInt ((float) juce::jmax (64, cb.getHeight()) * canvasDrawScale_));
+            ctx.mdWidth  = juce::jmax (ctx.mdWidth,  scaledW);
+            ctx.mdHeight = juce::jmax (ctx.mdHeight, scaledH);
         }
     }
 }
@@ -1342,8 +1414,8 @@ void OfflineVideoExporter::finishAndEnqueueFrame (PendingFrameContext& ctx, cons
         if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
         {
             const auto cb = md->getContentBounds();
-            const int mw  = juce::jmax (64, cb.getWidth());
-            const int mh  = juce::jmax (64, cb.getHeight());
+            const int mw  = juce::jlimit (64, 1920, juce::roundToInt ((float) juce::jmax (64, cb.getWidth())  * canvasDrawScale_));
+            const int mh  = juce::jlimit (64, 1080, juce::roundToInt ((float) juce::jmax (64, cb.getHeight()) * canvasDrawScale_));
             if (milkdropImg.isValid())
                 md->setRenderedFrame (milkdropImg);
             else

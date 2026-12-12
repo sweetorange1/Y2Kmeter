@@ -10,6 +10,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <strmif.h>
 #include <codecapi.h>
 
 #pragma comment(lib, "mfplat.lib")
@@ -94,7 +95,15 @@ bool configureSinkWriter (const juce::File& partFile,
             outType->SetUINT32 (MF_MT_AVG_BITRATE, cfg.videoBitrateBps);
             outType->SetUINT32 (MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
             outType->SetUINT32 (MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
-            outType->SetUINT32 (MF_MT_MPEG2_LEVEL, (UINT32) (cfg.fps > 60 ? 52u : 42u)); // Level 5.2 for 1080p@120fps, 4.2 for <=60fps
+            // H.264 Level selection: 4.2 (<=1080p@60), 5.1 (1080p@120 / 2K@30-60 / 4K@30), 5.2 (2K@120 & 4K@60)
+            const int64_t pixelsPerFrame = static_cast<int64_t> (cfg.width) * static_cast<int64_t> (cfg.height);
+            const int64_t pixelsPerSec   = pixelsPerFrame * static_cast<int64_t> (cfg.fps);
+            UINT32 h264Level = 42u;
+            if (pixelsPerFrame > 2228224LL && cfg.fps > 30)
+                h264Level = (pixelsPerSec > 250000000LL) ? 52u : 51u;
+            else if (pixelsPerFrame > 2228224LL || cfg.fps > 60)
+                h264Level = 51u;
+            outType->SetUINT32 (MF_MT_MPEG2_LEVEL, h264Level);
             MFSetAttributeSize (outType, MF_MT_FRAME_SIZE, (UINT32) cfg.width, (UINT32) cfg.height);
             MFSetAttributeRatio (outType, MF_MT_FRAME_RATE, (UINT32) cfg.fps, 1u);
             MFSetAttributeRatio (outType, MF_MT_PIXEL_ASPECT_RATIO, 1u, 1u);
@@ -139,6 +148,29 @@ bool configureSinkWriter (const juce::File& partFile,
             safeRelease (writer);
             return false;
         }
+    }
+
+    // 2b) Best-effort high-sharpness ICodecAPI tuning (quality=90, quality-vs-speed=75; non-fatal fallback)
+    {
+        ICodecAPI* codecApi = nullptr;
+        if (SUCCEEDED (writer->GetServiceForStream (videoIdx, GUID_NULL, IID_PPV_ARGS (&codecApi))) && codecApi != nullptr)
+        {
+            VARIANT vQuality {};
+            vQuality.vt    = VT_UI4;
+            vQuality.ulVal = 90u;
+            codecApi->SetValue (&CODECAPI_AVEncCommonQuality, &vQuality);
+
+            VARIANT vQvs {};
+            vQvs.vt    = VT_UI4;
+            vQvs.ulVal = 75u;
+            codecApi->SetValue (&CODECAPI_AVEncCommonQualityVsSpeed, &vQvs);
+
+            VARIANT vRate {};
+            vRate.vt    = VT_UI4;
+            vRate.ulVal = cfg.videoBitrateBps;
+            codecApi->SetValue (&CODECAPI_AVEncCommonMeanBitRate, &vRate);
+        }
+        safeRelease (codecApi);
     }
 
     // 3) Configure AAC stereo audio output stream (Windows MF AAC accepts 12000/16000/20000/24000 B/s)

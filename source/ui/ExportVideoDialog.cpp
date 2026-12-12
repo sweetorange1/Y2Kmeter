@@ -17,14 +17,27 @@ bool isSupportedAudioExtension (const juce::String& path)
     return ext == ".wav" || ext == ".mp3" || ext == ".flac";
 }
 
-juce::String formatButtonLabel (VideoExportFormat fmt)
+juce::String formatButtonLabel (VideoExportFormat fmt, VideoExportResolution res)
 {
+    const auto d = getFormatResolution (fmt, res);
+    const juce::String dim = " (" + juce::String (d.x) + "x" + juce::String (d.y) + ")";
     switch (fmt)
     {
-        case VideoExportFormat::landscape16x9: return y2k::tr ("16:9 Landscape (1920x1080)");
-        case VideoExportFormat::portrait9x16:  return y2k::tr ("9:16 Portrait (1080x1920)");
-        case VideoExportFormat::square1x1:     return y2k::tr ("1:1 Square (1080x1080)");
-        default:                               return y2k::tr ("16:9 Landscape (1920x1080)");
+        case VideoExportFormat::portrait9x16:  return y2k::tr ("9:16 Portrait")  + dim;
+        case VideoExportFormat::square1x1:     return y2k::tr ("1:1 Square")     + dim;
+        case VideoExportFormat::landscape16x9:
+        default:                               return y2k::tr ("16:9 Landscape") + dim;
+    }
+}
+
+juce::String resolutionButtonLabel (VideoExportResolution res)
+{
+    switch (res)
+    {
+        case VideoExportResolution::p4k:   return "4K";
+        case VideoExportResolution::p2k:   return "2K";
+        case VideoExportResolution::p1080:
+        default:                           return "1080p";
     }
 }
 
@@ -146,6 +159,10 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
     formatBtns_.push_back ({ VideoExportFormat::landscape16x9, {} });
     formatBtns_.push_back ({ VideoExportFormat::portrait9x16,  {} });
     formatBtns_.push_back ({ VideoExportFormat::square1x1,     {} });
+
+    resBtns_.push_back ({ VideoExportResolution::p1080, {} });
+    resBtns_.push_back ({ VideoExportResolution::p2k,   {} });
+    resBtns_.push_back ({ VideoExportResolution::p4k,   {} });
 
     fpsBtns_.push_back ({ 30, {} });
     fpsBtns_.push_back ({ 60, {} });
@@ -294,6 +311,7 @@ void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
     }
 
     spec.format       = format_;
+    spec.resolution   = resolution_;
     spec.fps          = fps_;
     spec.trimStartSec = trimStartSec_;
     spec.trimEndSec   = trimEndSec_;
@@ -410,14 +428,25 @@ void ExportVideoContent::setFormat (VideoExportFormat fmt)
     format_ = fmt;
     visualCompletedOverride_ = false;
     previewCompletedState_   = false;
-    refreshIdlePreview();
+    refreshIdlePreview (false);
+}
+
+void ExportVideoContent::setResolution (VideoExportResolution res)
+{
+    if (exporter_.isRunning())
+        return;
+    resolution_ = res;
+    fps_        = sanitizeExportFpsForResolution (fps_, resolution_);
+    visualCompletedOverride_ = false;
+    previewCompletedState_   = false;
+    repaint();
 }
 
 void ExportVideoContent::setFps (int fps)
 {
     if (exporter_.isRunning())
         return;
-    fps_ = (fps == 120) ? 120 : ((fps == 30) ? 30 : 60);
+    fps_ = sanitizeExportFpsForResolution (fps, resolution_);
     repaint();
 }
 
@@ -473,7 +502,8 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     }
 
     spec.format       = format_;
-    spec.fps          = fps_;
+    spec.resolution   = resolution_;
+    spec.fps          = sanitizeExportFpsForResolution (fps_, resolution_);
     spec.trimStartSec = trimStartSec_;
     spec.trimEndSec   = trimEndSec_;
     spec.outputFile   = destFile;
@@ -669,7 +699,7 @@ juce::String ExportVideoContent::computeFramingTipText() const
             srcSz = snap.canvasSize;
     }
 
-    const auto dstRes = getFormatResolution (format_);
+    const auto dstRes = getFormatResolution (format_, resolution_);
     const double srcAspect  = (double) srcSz.x / (double) juce::jmax (1, srcSz.y);
     const double dstAspect  = (double) dstRes.x / (double) juce::jmax (1, dstRes.y);
     const double aspectDiff = std::abs (srcAspect - dstAspect) / juce::jmax (0.01, dstAspect);
@@ -709,13 +739,13 @@ void ExportVideoContent::rebuildLayout()
     body.removeFromLeft (gapX);
     auto rightCol = body;
 
-    // Step 1: Audio & Trim card (~208px)
-    const int step1H = PinkXP::ui (210);
+    // Step 1: Audio & Trim card (~196px)
+    const int step1H = PinkXP::ui (196);
     step1CardRc_ = leftCol.removeFromTop (step1H);
     leftCol.removeFromTop (gapY);
     {
         auto inner = step1CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
-        audioRowRc_ = inner.removeFromTop (PinkXP::ui (30));
+        audioRowRc_ = inner.removeFromTop (PinkXP::ui (28));
         auto aRow = audioRowRc_;
         const int demoW   = PinkXP::ui (114);
         const int browseW = PinkXP::ui (100);
@@ -723,8 +753,8 @@ void ExportVideoContent::rebuildLayout()
         aRow.removeFromRight (PinkXP::ui (6));
         browseBtnRc_ = aRow.removeFromRight (browseW);
 
-        inner.removeFromTop (PinkXP::ui (8));
-        trimBarRc_ = inner.removeFromBottom (PinkXP::ui (26));
+        inner.removeFromTop (PinkXP::ui (6));
+        trimBarRc_ = inner.removeFromBottom (PinkXP::ui (24));
         inner.removeFromBottom (PinkXP::ui (6));
         waveformRc_ = inner;
 
@@ -739,13 +769,13 @@ void ExportVideoContent::rebuildLayout()
         trimReadoutRc_ = tRow;
     }
 
-    // Step 2: Format & FPS card (~114px)
-    const int step2H = PinkXP::ui (114);
+    // Step 2: Format, Resolution (1080p / 2K / 4K) & FPS card (~134px)
+    const int step2H = PinkXP::ui (134);
     step2CardRc_ = leftCol.removeFromTop (step2H);
     leftCol.removeFromTop (gapY);
     {
         auto inner = step2CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
-        auto fmtRow = inner.removeFromTop (PinkXP::ui (30));
+        auto fmtRow = inner.removeFromTop (PinkXP::ui (28));
         const int fGap = PinkXP::ui (6);
         const int fW = (fmtRow.getWidth() - fGap * 2) / 3;
         for (size_t i = 0; i < formatBtns_.size(); ++i)
@@ -755,14 +785,29 @@ void ExportVideoContent::rebuildLayout()
             formatBtns_[i].bounds = { x, fmtRow.getY(), w, fmtRow.getHeight() };
         }
 
-        inner.removeFromTop (PinkXP::ui (8));
-        auto fpsRow = inner.removeFromTop (PinkXP::ui (26));
-        const int fpsW = PinkXP::ui (66);
+        inner.removeFromTop (PinkXP::ui (7));
+        auto resFpsRow = inner.removeFromTop (PinkXP::ui (26));
+        const int bGap = PinkXP::ui (5);
+        const int sepGap = PinkXP::ui (14);
+        const int avail = resFpsRow.getWidth() - sepGap - bGap * 4;
+        const int cellW = juce::jmax (PinkXP::ui (52), avail / 6);
+        for (size_t i = 0; i < resBtns_.size(); ++i)
+        {
+            resBtns_[i].bounds = resFpsRow.removeFromLeft (cellW);
+            if (i + 1 < resBtns_.size())
+                resFpsRow.removeFromLeft (bGap);
+        }
+        resFpsRow.removeFromLeft (sepGap);
         for (size_t i = 0; i < fpsBtns_.size(); ++i)
         {
-            fpsBtns_[i].bounds = fpsRow.removeFromLeft (fpsW);
-            fpsRow.removeFromLeft (PinkXP::ui (5));
+            const int w = (i + 1 == fpsBtns_.size()) ? juce::jmax (cellW, resFpsRow.getWidth()) : cellW;
+            fpsBtns_[i].bounds = resFpsRow.removeFromLeft (w);
+            if (i + 1 < fpsBtns_.size())
+                resFpsRow.removeFromLeft (bGap);
         }
+
+        inner.removeFromTop (PinkXP::ui (5));
+        framingTipRc_ = inner;
     }
 
     // Step 3: Export & Progress card (occupies remaining left space)
@@ -936,7 +981,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         {
             g.setFont (smallFont);
             g.setColour (juce::Colour (0xff9b8ca8));
-            g.drawText (y2k::tr ("No audio loaded yet — drag a track here or click 5s Demo Track"),
+            g.drawText (y2k::tr ("No audio loaded yet - drag a track here or click 5s Demo Track"),
                         wfInner, juce::Justification::centred, true);
         }
 
@@ -963,17 +1008,34 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.drawText (timeStr, trimReadoutRc_, juce::Justification::centredRight, true);
     }
 
-    // ---- Step 2: Format & FPS ----
+    // ---- Step 2: Format, Resolution (1080p / 2K / 4K) & FPS ----
     drawStepCardHeader (g, step2CardRc_, "2", y2k::tr ("Output Format & Frame Rate (BT.709 H.264 + AAC)"));
     {
-        const auto fmtFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+        const auto fmtFont = PinkXP::getNoteFont (8.8f, juce::Font::bold);
         for (size_t i = 0; i < formatBtns_.size(); ++i)
         {
             const auto& fb = formatBtns_[i];
             const juce::String fid = "fmt_" + juce::String ((int) i);
-            drawPixelBtn (g, fb.bounds, formatButtonLabel (fb.fmt), fmtFont,
+            drawPixelBtn (g, fb.bounds, formatButtonLabel (fb.fmt, resolution_), fmtFont,
                           fb.fmt == format_, false, false, busy,
                           hoveredId_ == fid, pressedId_ == fid);
+        }
+
+        for (size_t i = 0; i < resBtns_.size(); ++i)
+        {
+            const auto& rb = resBtns_[i];
+            const juce::String rid = "res_" + juce::String ((int) rb.res);
+            drawPixelBtn (g, rb.bounds, resolutionButtonLabel (rb.res), btnFont,
+                          rb.res == resolution_, false, false, busy,
+                          hoveredId_ == rid, pressedId_ == rid);
+        }
+
+        // Crisp vertical divider between Resolution (1080p/2K/4K) and FPS (30/60/120)
+        if (! resBtns_.empty() && ! fpsBtns_.empty())
+        {
+            const int divX = (resBtns_.back().bounds.getRight() + fpsBtns_.front().bounds.getX()) / 2;
+            g.setColour (PinkXP::shdw);
+            g.fillRect (divX, resBtns_.front().bounds.getY() + 3, 2, resBtns_.front().bounds.getHeight() - 6);
         }
 
         for (size_t i = 0; i < fpsBtns_.size(); ++i)
@@ -981,19 +1043,16 @@ void ExportVideoContent::paint (juce::Graphics& g)
             const auto& rb = fpsBtns_[i];
             const juce::String rid = "fps_" + juce::String (rb.fps);
             const juce::String lbl = juce::String (rb.fps) + " fps";
+            const bool fpsDisabled = busy || (resolution_ == VideoExportResolution::p4k && rb.fps > 60);
             drawPixelBtn (g, rb.bounds, lbl, btnFont,
-                          rb.fps == fps_, false, false, busy,
+                          rb.fps == fps_ && ! fpsDisabled, false, false, fpsDisabled,
                           hoveredId_ == rid, pressedId_ == rid);
         }
 
-        const int noteX = fpsBtns_.back().bounds.getRight() + PinkXP::ui (10);
-        const juce::Rectangle<int> noteRc (noteX, fpsBtns_.front().bounds.getY(),
-                                           juce::jmax (40, step2CardRc_.getRight() - PinkXP::ui (12) - noteX),
-                                           fpsBtns_.front().bounds.getHeight());
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
         g.setColour (PinkXP::ink.withAlpha (0.86f));
         g.drawText (computeFramingTipText(),
-                    noteRc, juce::Justification::centredRight, true);
+                    framingTipRc_, juce::Justification::centredLeft, true);
     }
 
     // ---- Step 3: Export & Progress ----
@@ -1052,7 +1111,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         }
         else
         {
-            const auto res = getFormatResolution (format_);
+            const auto res = getFormatResolution (format_, resolution_);
             progText = juce::String (res.x) + "x" + juce::String (res.y) + " @ " + juce::String (fps_) + " fps  |  MP4 (H.264 + AAC)";
         }
 
@@ -1178,7 +1237,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         // Bottom monitor metadata strip: exact resolution @ fps + live timecode
         PinkXP::drawSunken (g, previewMetaRc_, PinkXP::face);
-        const auto res = getFormatResolution (format_);
+        const auto res = getFormatResolution (format_, resolution_);
         const juce::String resStr = juce::String (res.x) + "x" + juce::String (res.y) + " @ " + juce::String (fps_) + " fps";
         const double clipTotalSec = audio_.isValid() ? juce::jmax (0.0, trimEndSec_ - trimStartSec_) : 0.0;
         const double curPreviewSec = busy || isComplete ? livePreviewTimeSec_ : 0.0;
@@ -1211,6 +1270,8 @@ void ExportVideoContent::mouseMove (const juce::MouseEvent& e)
             if (clipBtns_[i].bounds.contains (p)) next = "clip_" + juce::String ((int) i);
         for (size_t i = 0; i < formatBtns_.size(); ++i)
             if (formatBtns_[i].bounds.contains (p)) next = "fmt_" + juce::String ((int) i);
+        for (size_t i = 0; i < resBtns_.size(); ++i)
+            if (resBtns_[i].bounds.contains (p)) next = "res_" + juce::String ((int) resBtns_[i].res);
         for (size_t i = 0; i < fpsBtns_.size(); ++i)
             if (fpsBtns_[i].bounds.contains (p)) next = "fps_" + juce::String (fpsBtns_[i].fps);
     }
@@ -1248,6 +1309,8 @@ void ExportVideoContent::mouseDown (const juce::MouseEvent& e)
         if (clipBtns_[i].bounds.contains (p)) { pressedId_ = "clip_" + juce::String ((int) i); repaint(); return; }
     for (size_t i = 0; i < formatBtns_.size(); ++i)
         if (formatBtns_[i].bounds.contains (p)) { pressedId_ = "fmt_" + juce::String ((int) i); repaint(); return; }
+    for (size_t i = 0; i < resBtns_.size(); ++i)
+        if (resBtns_[i].bounds.contains (p)) { pressedId_ = "res_" + juce::String ((int) resBtns_[i].res); repaint(); return; }
     for (size_t i = 0; i < fpsBtns_.size(); ++i)
         if (fpsBtns_[i].bounds.contains (p)) { pressedId_ = "fps_" + juce::String (fpsBtns_[i].fps); repaint(); return; }
 
@@ -1347,9 +1410,17 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
         if (id == ("fmt_" + juce::String ((int) i)) && formatBtns_[i].bounds.contains (p))
             { setFormat (formatBtns_[i].fmt); return; }
 
+    for (size_t i = 0; i < resBtns_.size(); ++i)
+        if (id == ("res_" + juce::String ((int) resBtns_[i].res)) && resBtns_[i].bounds.contains (p))
+            { setResolution (resBtns_[i].res); return; }
+
     for (size_t i = 0; i < fpsBtns_.size(); ++i)
         if (id == ("fps_" + juce::String (fpsBtns_[i].fps)) && fpsBtns_[i].bounds.contains (p))
-            { setFps (fpsBtns_[i].fps); return; }
+        {
+            if (! (resolution_ == VideoExportResolution::p4k && fpsBtns_[i].fps > 60))
+                setFps (fpsBtns_[i].fps);
+            return;
+        }
 }
 
 bool ExportVideoContent::keyPressed (const juce::KeyPress& key)
@@ -1386,6 +1457,10 @@ juce::String ExportVideoContent::getTooltip()
         return y2k::help::make (y2k::tr ("Live Export Preview"), y2k::tr ("Shows exact 16:9, 9:16, or 1:1 framing before export, and streams live rendered frames during export."));
     if (hoveredId_.startsWith ("fmt_"))
         return y2k::help::make (y2k::tr ("Output Format"), y2k::tr ("Choose 16:9 widescreen, 9:16 vertical Shorts/Douyin, or 1:1 square resolution."));
+    if (hoveredId_.startsWith ("res_"))
+        return y2k::help::make (y2k::tr ("Export Resolution"), y2k::tr ("Choose 1080p (FHD), 2K (1440p), or native 4K (2160p) vector rendering for maximum sharpness."));
+    if (hoveredId_ == "fps_120" && resolution_ == VideoExportResolution::p4k)
+        return y2k::help::make (y2k::tr ("Frame Rate"), y2k::tr ("4K supports up to 60 fps (H.264 standard)"));
     if (hoveredId_.startsWith ("fps_"))
         return y2k::help::make (y2k::tr ("Frame Rate"), y2k::tr ("Choose 30 fps (compact), 60 fps (smooth), or 120 fps (ultra-fluid offline stepping)."));
     if (hoveredId_.startsWith ("clip_"))
@@ -1493,6 +1568,14 @@ juce::Rectangle<int> ExportVideoContent::getFormatButtonBoundsForTest (VideoExpo
 {
     for (const auto& b : formatBtns_)
         if (b.fmt == fmt)
+            return b.bounds;
+    return {};
+}
+
+juce::Rectangle<int> ExportVideoContent::getResolutionButtonBoundsForTest (VideoExportResolution res) const
+{
+    for (const auto& b : resBtns_)
+        if (b.res == res)
             return b.bounds;
     return {};
 }

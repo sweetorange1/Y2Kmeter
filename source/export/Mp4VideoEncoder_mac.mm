@@ -99,6 +99,7 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
             AVVideoCompressionPropertiesKey: @{
                 AVVideoAverageBitRateKey: @(config.videoBitrateBps),
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoExpectedSourceFrameRateKey: @(config.fps),
                 AVVideoMaxKeyFrameIntervalKey: @(config.fps * 2)
             },
             AVVideoColorPropertiesKey: @{

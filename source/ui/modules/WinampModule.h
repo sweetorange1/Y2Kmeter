@@ -396,6 +396,8 @@ public:
     bool isRadioUrlDialogOpenForTest() const noexcept;
     void openRadioUrlDialogForTest() { launchOpenRadioUrlDialog(); }
     void closeRadioUrlDialogForTest();
+    juce::String getTransientMarqueeForTest() const { return transientMarquee_; }
+    juce::Point<int> getDeckLocalPointForTest (y2k::winamp::DeckId deck, float localX, float localY) const;
 
 protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
@@ -533,6 +535,7 @@ private:
     int  playlistTrackIndexAtLocalPos (juce::Point<int> localPos, const ClusterHit& hit) const noexcept;
 
     void setMarqueeStatus (const juce::String& text, double holdSec = 2.0);
+    bool showEqUnavailableForSystemAudioNotice();
     void handleExternalUrlBlocked (const juce::String& url);
     void showStatusToast (const juce::String& text, double durationSec = kDefaultStatusToastDurationSec);
     void dismissStatusToast();

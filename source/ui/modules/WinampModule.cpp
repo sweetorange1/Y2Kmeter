@@ -1855,6 +1855,22 @@ void WinampModule::setMarqueeStatus (const juce::String& text, double holdSec)
     repaintFrameContent();
 }
 
+bool WinampModule::showEqUnavailableForSystemAudioNotice()
+{
+    if (! isActivelyFollowingSystemMedia())
+        return false;
+    setMarqueeStatus (y2k::tr ("EQ N/A FOR SYSTEM AUDIO (LOCAL/RADIO ONLY)"), 2.8);
+    return true;
+}
+
+juce::Point<int> WinampModule::getDeckLocalPointForTest (y2k::winamp::DeckId deck, float localX, float localY) const
+{
+    const auto r = dockLayout_.getDeckBounds (deck);
+    const float sc = getRenderScale();
+    return { juce::roundToInt (((float) r.getX() + localX) * sc),
+             juce::roundToInt (((float) r.getY() + localY) * sc) };
+}
+
 juce::Colour WinampModule::sampleEqGraphSplineColor (const juce::Image& eqmainBmp,
                                                      const std::array<juce::Colour, 24>& visColors,
                                                      int row0to18,
@@ -3525,14 +3541,9 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
 
         // ---- Equalizer Controls ----
         case HitZone::eqOn:
-            return { y2k::help::make ("Equalizer Power (ON)", "Enable or bypass the 10-band classic Winamp equalizer."), false };
         case HitZone::eqAuto:
-            return { y2k::help::make ("EQ Auto (Per-Track)",
-                                      "Automatically remembers a separate EQ curve for each song or radio station and switches when tracks change."), false };
         case HitZone::eqPresets:
-            return { y2k::help::make ("EQ Presets", "Choose from 14 classic Winamp equalizer presets or reset flat."), false };
         case HitZone::eqPreamp:
-            return { y2k::help::make ("EQ Preamp", "Drag to adjust master equalizer preamp gain (-12 dB to +12 dB)."), false };
         case HitZone::eqBand0:
         case HitZone::eqBand1:
         case HitZone::eqBand2:
@@ -3544,6 +3555,22 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::eqBand8:
         case HitZone::eqBand9:
         {
+            if (isActivelyFollowingSystemMedia())
+            {
+                return { y2k::help::make (
+                             y2k::tr ("Equalizer (Unavailable for System Audio)"),
+                             y2k::tr ("External system audio cannot be filtered by Winamp EQ. Play a local file or radio stream in Winamp to use the 10-band EQ.")),
+                         false };
+            }
+            if (hit.zone == HitZone::eqOn)
+                return { y2k::help::make ("Equalizer Power (ON)", "Enable or bypass the 10-band classic Winamp equalizer."), false };
+            if (hit.zone == HitZone::eqAuto)
+                return { y2k::help::make ("EQ Auto (Per-Track)",
+                                          "Automatically remembers a separate EQ curve for each song or radio station and switches when tracks change."), false };
+            if (hit.zone == HitZone::eqPresets)
+                return { y2k::help::make ("EQ Presets", "Choose from 14 classic Winamp equalizer presets or reset flat."), false };
+            if (hit.zone == HitZone::eqPreamp)
+                return { y2k::help::make ("EQ Preamp", "Drag to adjust master equalizer preamp gain (-12 dB to +12 dB)."), false };
             const int b = (int) hit.zone - (int) HitZone::eqBand0;
             const juce::String freq = (b >= 0 && b < y2k::winamp::kEqBandCount)
                                           ? (juce::String (y2k::winamp::kEqBandLabels[(size_t) b]) + " Hz")
@@ -3575,6 +3602,13 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
             return { y2k::help::make ("Playlist Scrollbar", "Drag or use the mouse wheel to scroll through playlist tracks."), false };
 
         default:
+            if (hit.deck == DeckId::eq && isActivelyFollowingSystemMedia())
+            {
+                return { y2k::help::make (
+                             y2k::tr ("Equalizer (Unavailable for System Audio)"),
+                             y2k::tr ("External system audio cannot be filtered by Winamp EQ. Play a local file or radio stream in Winamp to use the 10-band EQ.")),
+                         false };
+            }
             break;
     }
 
@@ -3642,9 +3676,10 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     if (now < transientMarqueeUntilSec_ && transientMarquee_.isNotEmpty())
         st.transientMarquee = transientMarquee_;
-    st.marqueeScrollPx      = marqueeScrollPx_;
-    st.followSystemActive   = isActivelyFollowingSystemMedia();
-    st.systemFollowRowLabel = buildSystemFollowPlaylistRowText();
+    st.marqueeScrollPx             = marqueeScrollPx_;
+    st.followSystemActive          = isActivelyFollowingSystemMedia();
+    st.eqUnavailableForSystemAudio = st.followSystemActive;
+    st.systemFollowRowLabel        = buildSystemFollowPlaylistRowText();
 
     if (offlineExportStepping_)
     {
@@ -3658,10 +3693,11 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
         st.coverTitle            = offlineExportTrackTitle_;
         st.coverArtist           = offlineExportCoverArtist_;
         st.coverSourceBadge      = offlineExportSourceBadge_.isNotEmpty() ? offlineExportSourceBadge_ : juce::String ("LOCAL");
-        st.coverPlaying          = true;
-        st.eqEnabled             = engine_.isEqEnabled();
-        st.eqAuto                = engine_.isEqAuto();
-        st.preampDb              = engine_.getPreampDb();
+        st.coverPlaying                = true;
+        st.eqEnabled                   = engine_.isEqEnabled();
+        st.eqAuto                      = engine_.isEqAuto();
+        st.eqUnavailableForSystemAudio = false;
+        st.preampDb                    = engine_.getPreampDb();
         st.eqBandsDb             = engine_.getAllEqBandsDb();
         st.pressedZone           = pressedZone_;
         st.hoveredZone           = hoveredZone_;
@@ -4384,12 +4420,24 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
         g.setColour (pressedZone_ == HitZone::eqShadeBal ? pkCol : juce::Colours::white);
         g.fillRect (balThumbX, 4, 4, 7);
 
-        // Compact EQ ON badge (212, 3, 36x8)
+        // Compact EQ ON badge (212, 3, 36x8) — show localized "EQ N/A" when following system audio
+        const bool eqUnavailShade = isActivelyFollowingSystemMedia();
         g.setColour (wellBg);
         g.fillRect (212, 3, 36, 8);
-        g.setColour (engine_.isEqEnabled() ? hiCol : skin_->visColors[1].brighter (0.35f));
-        g.fillRect (214, 5, 4, 4);
-        skin_->drawBitmapText (g, engine_.isEqEnabled() ? "ON" : "OFF", 221, 4, 3);
+        if (eqUnavailShade)
+        {
+            g.setColour (pkCol);
+            g.drawRect (212, 3, 36, 8, 1);
+            g.setFont (PinkXP::getNoteFont (6.6f, juce::Font::bold));
+            g.drawFittedText (y2k::tr ("EQ N/A"), juce::Rectangle<int> (213, 3, 34, 8),
+                              juce::Justification::centred, 1, 0.70f);
+        }
+        else
+        {
+            g.setColour (engine_.isEqEnabled() ? hiCol : skin_->visColors[1].brighter (0.35f));
+            g.fillRect (214, 5, 4, 4);
+            skin_->drawBitmapText (g, engine_.isEqEnabled() ? "ON" : "OFF", 221, 4, 3);
+        }
 
         if (pressedZone_ == HitZone::eqClose)
             WinampSkin::blitSprite (g, skin_->eqmainBmp, { 0, 125, 9, 9 }, { 264, 3, 9, 9 });
@@ -4479,6 +4527,22 @@ void WinampModule::paintWszEqDeck (juce::Graphics& g, bool shaded)
     drawEqSlider (21, engine_.getPreampDb(), HitZone::eqPreamp);
     for (int i = 0; i < y2k::winamp::kEqBandCount; ++i)
         drawEqSlider (78 + i * 18, engine_.getEqBandDb (i), (HitZone) ((int) HitZone::eqBand0 + i));
+
+    if (isActivelyFollowingSystemMedia())
+    {
+        // Dim EQ sliders subtly and show crisp hard-bordered "SYS AUDIO: EQ N/A" banner over the EQ graph
+        g.setColour (juce::Colours::black.withAlpha (0.44f));
+        g.fillRect (18, 36, 244, 67);
+
+        const juce::Rectangle<int> bannerRc (86, 17, 113, 19);
+        g.setColour (skin_->visColors[0].withAlpha (0.92f));
+        g.fillRect (bannerRc);
+        g.setColour (skin_->visColors[23]);
+        g.drawRect (bannerRc, 1);
+        g.setFont (PinkXP::getNoteFont (7.4f, juce::Font::bold));
+        g.drawFittedText (y2k::tr ("SYS AUDIO: EQ N/A"), bannerRc.reduced (2, 1),
+                          juce::Justification::centred, 1, 0.70f);
+    }
 }
 
 void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int logicalH, bool shaded)
@@ -5044,12 +5108,16 @@ void WinampModule::handleSliderDrag (HitZone zone, DeckId deck, juce::Point<floa
     }
     else if (zone == HitZone::eqPreamp)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         const float db = y2k::winamp::WinampVectorRenderer::eqDbFromLocalY (dp.y);
         engine_.setPreampDb (db);
         setMarqueeStatus ("EQ PREAMP: " + juce::String (db, 1) + " dB", 1.5);
     }
     else if ((int) zone >= (int) HitZone::eqBand0 && (int) zone <= (int) HitZone::eqBand9)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         const int b = (int) zone - (int) HitZone::eqBand0;
         const float db = y2k::winamp::WinampVectorRenderer::eqDbFromLocalY (dp.y);
         engine_.setEqBandDb (b, db);
@@ -5679,16 +5747,22 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 openSkinBrowser();
                 break;
             case HitZone::eqOn:
+                if (showEqUnavailableForSystemAudioNotice())
+                    break;
                 engine_.setEqEnabled (! engine_.isEqEnabled());
                 setMarqueeStatus (engine_.isEqEnabled() ? "EQUALIZER: ON" : "EQUALIZER: OFF");
                 notifyUserStateChanged();
                 break;
             case HitZone::eqAuto:
+                if (showEqUnavailableForSystemAudioNotice())
+                    break;
                 engine_.setEqAuto (! engine_.isEqAuto());
                 setMarqueeStatus (engine_.isEqAuto() ? "EQ AUTO: ON" : "EQ AUTO: OFF");
                 notifyUserStateChanged();
                 break;
             case HitZone::eqPresets:
+                if (showEqUnavailableForSystemAudioNotice())
+                    break;
                 showEqPresetsMenu (screenRectForDeckLocal (DeckId::eq, 217.0f, 18.0f, 44.0f, 12.0f));
                 break;
             case HitZone::eqClose:
@@ -5802,12 +5876,16 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
     }
     else if (hit.zone == HitZone::eqPreamp)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         engine_.setPreampDb (0.0f);
         setMarqueeStatus ("EQ PREAMP: 0.0 dB");
         notifyUserStateChanged();
     }
     else if ((int) hit.zone >= (int) HitZone::eqBand0 && (int) hit.zone <= (int) HitZone::eqBand9)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         const int b = (int) hit.zone - (int) HitZone::eqBand0;
         engine_.setEqBandDb (b, 0.0f);
         setMarqueeStatus ("EQ " + juce::String (y2k::winamp::kEqBandLabels[(size_t) b]) + "Hz: 0.0 dB");
@@ -5869,6 +5947,8 @@ void WinampModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
     else if (hit.zone == HitZone::eqPreamp)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         const float next = juce::jlimit (-12.0f, 12.0f, engine_.getPreampDb() + (float) dir);
         engine_.setPreampDb (next);
         setMarqueeStatus ("EQ PREAMP: " + juce::String (next, 1) + " dB", 1.2);
@@ -5876,6 +5956,8 @@ void WinampModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
     else if ((int) hit.zone >= (int) HitZone::eqBand0 && (int) hit.zone <= (int) HitZone::eqBand9)
     {
+        if (showEqUnavailableForSystemAudioNotice())
+            return;
         const int b = (int) hit.zone - (int) HitZone::eqBand0;
         const float next = juce::jlimit (-12.0f, 12.0f, engine_.getEqBandDb (b) + (float) dir);
         engine_.setEqBandDb (b, next);

@@ -174,9 +174,10 @@ struct RenderState
     float        marqueeScrollPx   = 0.0f;    // logical px scroll offset
 
     // Equalizer snapshot
-    bool                            eqEnabled = false;
-    bool                            eqAuto    = false;
-    float                           preampDb  = 0.0f;
+    bool                            eqEnabled                   = false;
+    bool                            eqAuto                      = false;
+    bool                            eqUnavailableForSystemAudio = false;
+    float                           preampDb                    = 0.0f;
     std::array<float, kEqBandCount> eqBandsDb {};
 
     // Interaction feedback

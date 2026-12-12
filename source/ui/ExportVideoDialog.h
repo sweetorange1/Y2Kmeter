@@ -66,6 +66,7 @@ public:
     bool loadAudioFile (const juce::File& file);
     void loadDemoTrack (double durationSec = 5.0);
     void setFormat (VideoExportFormat fmt);
+    void setResolution (VideoExportResolution res);
     void setFps (int fps);
     void setTrimRange (double startSec, double endSec);
     void applyQuickClipDuration (double secondsOrZeroForFull);
@@ -104,7 +105,10 @@ public:
     juce::Rectangle<int> getDemoButtonBoundsForTest() const noexcept       { return demoBtnRc_; }
     juce::Rectangle<int> getWaveformBoundsForTest() const noexcept         { return waveformRc_; }
     juce::Rectangle<int> getFormatButtonBoundsForTest (VideoExportFormat fmt) const;
+    juce::Rectangle<int> getResolutionButtonBoundsForTest (VideoExportResolution res) const;
     juce::Rectangle<int> getFpsButtonBoundsForTest (int fps) const;
+    VideoExportResolution getResolutionForTest() const noexcept                { return resolution_; }
+    int                   getFpsForTest() const noexcept                       { return fps_; }
     juce::Rectangle<int> getExportButtonBoundsForTest() const noexcept         { return exportBtnRc_; }
     juce::Rectangle<int> getOpenFolderButtonBoundsForTest() const noexcept     { return openFolderBtnRc_; }
     juce::Rectangle<int> getPreviewWellBoundsForTest() const noexcept          { return previewWellRc_; }
@@ -146,9 +150,10 @@ private:
         bool        dirty   = false;
     };
 
-    struct FormatBtn { VideoExportFormat fmt; juce::Rectangle<int> bounds; };
-    struct FpsBtn    { int fps;               juce::Rectangle<int> bounds; };
-    struct ClipBtn   { double sec;            juce::Rectangle<int> bounds; };
+    struct FormatBtn { VideoExportFormat fmt;     juce::Rectangle<int> bounds; };
+    struct ResBtn    { VideoExportResolution res; juce::Rectangle<int> bounds; };
+    struct FpsBtn    { int fps;                   juce::Rectangle<int> bounds; };
+    struct ClipBtn   { double sec;                juce::Rectangle<int> bounds; };
 
     void timerCallback() override;
     void rebuildLayout();
@@ -168,10 +173,11 @@ private:
     std::shared_ptr<LivePreviewMailbox> livePreviewMailbox_ { std::make_shared<LivePreviewMailbox>() };
 
     LoadedExportAudio    audio_;
-    double               trimStartSec_ = 0.0;
-    double               trimEndSec_   = 0.0;
-    VideoExportFormat    format_       = VideoExportFormat::landscape16x9;
-    int                  fps_          = 60;
+    double                trimStartSec_ = 0.0;
+    double                trimEndSec_   = 0.0;
+    VideoExportFormat     format_       = VideoExportFormat::landscape16x9;
+    VideoExportResolution resolution_   = VideoExportResolution::p1080;
+    int                   fps_          = 60;
     juce::File           lastExportedFile_;
 
     StatusKind           statusKind_      = StatusKind::wysiwygHint;
@@ -209,6 +215,7 @@ private:
     juce::Rectangle<int> trimBarRc_;
     juce::Rectangle<int> trimReadoutRc_;
     juce::Rectangle<int> step2CardRc_;
+    juce::Rectangle<int> framingTipRc_;
     juce::Rectangle<int> step3CardRc_;
     juce::Rectangle<int> progressBarRc_;
     juce::Rectangle<int> statusStripRc_;
@@ -223,6 +230,7 @@ private:
 
     std::vector<ClipBtn>   clipBtns_;
     std::vector<FormatBtn> formatBtns_;
+    std::vector<ResBtn>    resBtns_;
     std::vector<FpsBtn>    fpsBtns_;
 
     double               lastDialogInteractionSec_ = -100.0;

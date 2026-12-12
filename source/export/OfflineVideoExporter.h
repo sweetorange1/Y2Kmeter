@@ -147,7 +147,8 @@ struct OfflineExportSpec
     int                                 previewMaxEdge   = 540;
 
     VideoExportFormat                   format           = VideoExportFormat::landscape16x9;
-    int                                 fps              = 60; // 30, 60, or 120
+    VideoExportResolution               resolution       = VideoExportResolution::p1080;
+    int                                 fps              = 60; // 30, 60, or 120 (4K capped to 60)
     double                              trimStartSec     = 0.0;
     double                              trimEndSec       = 5.0;
 

@@ -17493,8 +17493,8 @@ bool Y2KmeterAudioProcessorEditor::computeMilkdropExportRenderSizeForTest (bool 
                                                                            int& outW,
                                                                            int& outH) noexcept
 {
-    const int cw = juce::jlimit (64, 1920, reqW);
-    const int ch = juce::jlimit (64, 1080, reqH);
+    const int cw = juce::jlimit (64, 3840, reqW);
+    const int ch = juce::jlimit (64, 2160, reqH);
     if (hasFboApi)
     {
         outW = cw;
@@ -17525,8 +17525,8 @@ bool Y2KmeterAudioProcessorEditor::submitMilkdropExportFrameAsync (const float* 
         return false;
     }
 
-    const int w   = juce::jlimit (64, 1920, width);
-    const int h   = juce::jlimit (64, 1080, height);
+    const int w   = juce::jlimit (64, 3840, width);
+    const int h   = juce::jlimit (64, 2160, height);
     const int fps = juce::jlimit (24, 120, exportFps);
     milkdrop_export_active_.store (true, std::memory_order_release);
     milkdrop_preview_capture_pending_.store (false, std::memory_order_release);

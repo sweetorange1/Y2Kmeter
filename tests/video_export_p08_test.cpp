@@ -658,6 +658,9 @@ void testDialogEditorWiringAndI18n()
             const auto f0      = content.getFormatButtonBoundsForTest (VideoExportFormat::landscape16x9);
             const auto f1      = content.getFormatButtonBoundsForTest (VideoExportFormat::portrait9x16);
             const auto f2      = content.getFormatButtonBoundsForTest (VideoExportFormat::square1x1);
+            const auto res1080 = content.getResolutionButtonBoundsForTest (VideoExportResolution::p1080);
+            const auto res2k   = content.getResolutionButtonBoundsForTest (VideoExportResolution::p2k);
+            const auto res4k   = content.getResolutionButtonBoundsForTest (VideoExportResolution::p4k);
             const auto r30     = content.getFpsButtonBoundsForTest (30);
             const auto r60     = content.getFpsButtonBoundsForTest (60);
             const auto r120    = content.getFpsButtonBoundsForTest (120);
@@ -668,12 +671,15 @@ void testDialogEditorWiringAndI18n()
 
             const bool ok = ! bBrowse.isEmpty() && ! bDemo.isEmpty() && ! bWf.isEmpty()
                          && ! f0.isEmpty() && ! f1.isEmpty() && ! f2.isEmpty()
+                         && ! res1080.isEmpty() && ! res2k.isEmpty() && ! res4k.isEmpty()
                          && ! r30.isEmpty() && ! r60.isEmpty() && ! r120.isEmpty()
                          && ! bExp.isEmpty() && ! bOpen.isEmpty()
                          && ! bPrevW.isEmpty() && ! bRefr.isEmpty()
                          && content.getDisplayedPreviewImageForTest().isValid()
                          && ! bBrowse.intersects (bDemo)
                          && ! f0.intersects (f1) && ! f1.intersects (f2)
+                         && ! res1080.intersects (res2k) && ! res2k.intersects (res4k)
+                         && ! res4k.intersects (r30)
                          && ! r30.intersects (r60) && ! r60.intersects (r120)
                          && ! bExp.intersects (bOpen)
                          && ! bExp.intersects (bPrevW)
@@ -681,6 +687,7 @@ void testDialogEditorWiringAndI18n()
                          && ! bRefr.intersects (bPrevW)
                          && content.getLocalBounds().contains (bDemo)
                          && content.getLocalBounds().contains (f2)
+                         && content.getLocalBounds().contains (res4k)
                          && content.getLocalBounds().contains (r120)
                          && content.getLocalBounds().contains (bOpen)
                          && content.getLocalBounds().contains (bPrevW)
@@ -761,7 +768,7 @@ void testDialogEditorWiringAndI18n()
             "Drop WAV / MP3 / FLAC here, or click 5s Demo Track ->",
             "Browse Audio",
             "5s Demo Track",
-            "No audio loaded yet — drag a track here or click 5s Demo Track",
+            "No audio loaded yet - drag a track here or click 5s Demo Track",
             "Full Track",
             "Output Format & Frame Rate (BT.709 H.264 + AAC)",
             "16:9 Landscape (1920x1080)",
@@ -1606,6 +1613,119 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                    + " rRefresh=" + juce::String (reqAfterExplicitRefresh)
                    + " idleTimer=" + juce::String ((int) ! noIdleTimer));
     }
+
+    // T6.14 Fix 1 Regression: Empty-audio prompts use pure 7-bit ASCII keys and translate cleanly to ZH (zero mojibake!)
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        const juce::String kEmptyWfEn   = "No audio loaded yet - drag a track here or click 5s Demo Track";
+        const juce::String kEmptyDropEn = "Drop WAV / MP3 / FLAC here, or click 5s Demo Track ->";
+        const juce::String wfZh         = y2k::tr (kEmptyWfEn);
+        const juce::String dropZh       = y2k::tr (kEmptyDropEn);
+        const bool wfOk   = wfZh.isNotEmpty()   && wfZh   != kEmptyWfEn   && wfZh.contains   (juce::String::fromUTF8 ("\xe5\xb0\x9a\xe6\x9c\xaa\xe8\xbd\xbd\xe5\x85\xa5\xe9\x9f\xb3\xe9\xa2\x91"));
+        const bool dropOk = dropZh.isNotEmpty() && dropZh != kEmptyDropEn && dropZh.contains (juce::String::fromUTF8 ("\xe6\x8b\x96\xe5\x85\xa5"))
+                         && ! dropZh.contains (juce::String::fromUTF8 ("\xe2\x86\x92"));
+        check (wfOk && dropOk,
+               "T6.14 Fix 1: ExportVideoDialog empty-audio prompts translate cleanly to ZH with zero mojibake or missing glyph arrows",
+               "wfZh=" + wfZh + " | dropZh=" + dropZh);
+        loadFreshLanguageAndTypeface ("en");
+    }
+
+    // T6.15 Upgrade 3 (P0 Video Quality): 9-cell 1080p/2K/4K resolution matrix, 4K 60fps H.264 L5.2 cap,
+    //       and real end-to-end native 4K (3840x2160 @ 60fps) BT.709 MP4 export with crisp pixel-edge sharpness!
+    {
+        // 1) Exact 9-cell Resolution x Aspect Ratio matrix
+        const bool matrixOk =
+            getFormatResolution (VideoExportFormat::landscape16x9, VideoExportResolution::p1080) == juce::Point<int> (1920, 1080)
+         && getFormatResolution (VideoExportFormat::portrait9x16,  VideoExportResolution::p1080) == juce::Point<int> (1080, 1920)
+         && getFormatResolution (VideoExportFormat::square1x1,     VideoExportResolution::p1080) == juce::Point<int> (1080, 1080)
+         && getFormatResolution (VideoExportFormat::landscape16x9, VideoExportResolution::p2k)   == juce::Point<int> (2560, 1440)
+         && getFormatResolution (VideoExportFormat::portrait9x16,  VideoExportResolution::p2k)   == juce::Point<int> (1440, 2560)
+         && getFormatResolution (VideoExportFormat::square1x1,     VideoExportResolution::p2k)   == juce::Point<int> (1440, 1440)
+         && getFormatResolution (VideoExportFormat::landscape16x9, VideoExportResolution::p4k)   == juce::Point<int> (3840, 2160)
+         && getFormatResolution (VideoExportFormat::portrait9x16,  VideoExportResolution::p4k)   == juce::Point<int> (2160, 3840)
+         && getFormatResolution (VideoExportFormat::square1x1,     VideoExportResolution::p4k)   == juce::Point<int> (2160, 2160);
+
+        // 2) Dialog 4K caps 120fps -> 60fps cleanly + generous bitrate scaling
+        ExportVideoContent dlg;
+        dlg.setFps (120);
+        dlg.setResolution (VideoExportResolution::p4k);
+        const bool capOk = (dlg.getResolutionForTest() == VideoExportResolution::p4k)
+                        && (dlg.getFpsForTest() == 60)
+                        && (recommendedVideoBitrateBps (VideoExportResolution::p4k, 60) == 60000000u)
+                        && (recommendedVideoBitrateBps (VideoExportResolution::p2k, 60) == 36000000u)
+                        && (recommendedVideoBitrateBps (VideoExportResolution::p1080, 60) == 24000000u);
+
+        // 3) Real end-to-end 4K (3840x2160 @ 60fps) BT.709 H.264+AAC MP4 export + edge sharpness verification
+        loadFreshLanguageAndTypeface ("zh-CN");
+        const auto mp4_4k = tempDir.getChildFile ("p08_native_4k_3840x2160_60fps.mp4");
+        OfflineExportSpec spec;
+        spec.layoutXml        = buildShowcaseLayoutXml (1108, 610, "zh-CN");
+        spec.sourceCanvasSize = { 1108, 610 };
+        spec.format           = VideoExportFormat::landscape16x9;
+        spec.resolution       = VideoExportResolution::p4k;
+        spec.fps              = 60;
+        spec.trimStartSec     = 0.0;
+        spec.trimEndSec       = 0.25; // 15 frames @ 60fps — fast real 4K H.264 L5.2 end-to-end verify!
+        spec.outputFile       = mp4_4k;
+        spec.audio            = generateBuiltInDemoTrack (0.5);
+
+        OfflineVideoExporter exp;
+        const auto prog   = exp.runBlocking (spec);
+        const auto probed = probeAndDecodeMp4File (mp4_4k, 0.12);
+
+        // Measure crisp high-frequency horizontal/vertical edge gradient energy in the decoded 4K frame
+        // (comparing native 4K vs a 1x->4K bilinearly down/up-blurred version of the exact same frame)
+        auto measureEdgeSharpness = [] (const juce::Image& img) -> double
+        {
+            if (! img.isValid() || img.getWidth() < 64 || img.getHeight() < 64)
+                return 0.0;
+            const juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+            double sum = 0.0;
+            int64_t count = 0;
+            for (int y = 40; y < img.getHeight() - 40; y += 2)
+            {
+                for (int x = 40; x < img.getWidth() - 40; x += 2)
+                {
+                    const auto c  = bd.getPixelColour (x, y);
+                    const auto cx = bd.getPixelColour (x + 1, y);
+                    const auto cy = bd.getPixelColour (x, y + 1);
+                    const int dx = std::abs ((int) c.getRed() - (int) cx.getRed())
+                                 + std::abs ((int) c.getGreen() - (int) cx.getGreen())
+                                 + std::abs ((int) c.getBlue() - (int) cx.getBlue());
+                    const int dy = std::abs ((int) c.getRed() - (int) cy.getRed())
+                                 + std::abs ((int) c.getGreen() - (int) cy.getGreen())
+                                 + std::abs ((int) c.getBlue() - (int) cy.getBlue());
+                    const int g = dx + dy;
+                    if (g > 48)
+                        sum += (double) g;
+                    ++count;
+                }
+            }
+            return count > 0 ? (sum / (double) count) : 0.0;
+        };
+
+        double native4kSharp = 0.0;
+        double blurredUpscaleSharp = 0.0;
+        if (probed.valid && probed.midFrame.isValid())
+        {
+            native4kSharp = measureEdgeSharpness (probed.midFrame);
+            juce::Image small1x (juce::Image::ARGB, 1108, 610, true, juce::SoftwareImageType {});
+            y2k::sharecard::blitImageSoftwareCrisp (small1x, small1x.getBounds(), probed.midFrame, false, false);
+            juce::Image upscaled (juce::Image::ARGB, probed.midFrame.getWidth(), probed.midFrame.getHeight(), true, juce::SoftwareImageType {});
+            y2k::sharecard::blitImageSoftwareCrisp (upscaled, upscaled.getBounds(), small1x, false, false);
+            blurredUpscaleSharp = measureEdgeSharpness (upscaled);
+        }
+
+        const bool sharpOk = (native4kSharp > 1.2 && native4kSharp > blurredUpscaleSharp * 1.35);
+        check (matrixOk && capOk && prog.completed && probed.valid
+               && probed.width == 3840 && probed.height == 2160 && sharpOk,
+               "T6.15 Upgrade 3: 1080p/2K/4K matrix, 4K 60fps cap, real 3840x2160@60fps BT.709 MP4 & crisp native vector sharpness",
+               "w=" + juce::String (probed.width) + " h=" + juce::String (probed.height)
+                   + " nativeSharp=" + juce::String (native4kSharp, 2)
+                   + " upscaledSharp=" + juce::String (blurredUpscaleSharp, 2)
+                   + " err=" + prog.errorMessage);
+        loadFreshLanguageAndTypeface ("en");
+    }
 }
 
 // ============================================================================
@@ -2172,12 +2292,21 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir;
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir, emptyAudioShotFile, demo4kMp4File, demo4kShotFile;
     for (int i = 1; i + 1 < argc; ++i)
     {
         if (std::string (argv[i]) == "--dump-p08-pinkxp-shot")
         {
             pinkXpShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-p08-empty-audio-shot")
+        {
+            emptyAudioShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-p08-4k-demo-and-shot" && i + 2 < argc)
+        {
+            demo4kMp4File  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            demo4kShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
         }
         else if (std::string (argv[i]) == "--dump-p08-preview-fix-shots")
         {
@@ -2194,6 +2323,177 @@ int main (int argc, char** argv)
             gmShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
             gmPkgDir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 3]);
         }
+    }
+
+    if (demo4kMp4File != juce::File {} && demo4kShotFile != juce::File {})
+    {
+        using namespace y2k::video_export;
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::setUiScale (1.0f);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        demo4kMp4File.getParentDirectory().createDirectory();
+        demo4kShotFile.getParentDirectory().createDirectory();
+
+        const auto layoutXml = buildShowcaseLayoutXml (1108, 610, "zh-CN");
+        const auto demo3s    = generateBuiltInDemoTrack (3.0);
+
+        OfflineExportSpec spec;
+        spec.layoutXml        = layoutXml;
+        spec.sourceCanvasSize = { 1108, 610 };
+        spec.sourceBackdrop   = PinkXP::BackdropMode::normal;
+        spec.format           = VideoExportFormat::landscape16x9;
+        spec.resolution       = VideoExportResolution::p4k;
+        spec.fps              = 60;
+        spec.trimStartSec     = 0.0;
+        spec.trimEndSec       = 3.0;
+        spec.outputFile       = demo4kMp4File;
+        spec.audio            = demo3s;
+
+        OfflineVideoExporter exp;
+        const auto prog   = exp.runBlocking (spec);
+        const auto probed = probeAndDecodeMp4File (demo4kMp4File, 1.5);
+        check (prog.completed && probed.valid && probed.width == 3840 && probed.height == 2160 && probed.midFrame.isValid(),
+               "Exported & decoded 3s 4K (3840x2160 @ 60fps) BT.709 MP4 demo",
+               "w=" + juce::String (probed.width) + " h=" + juce::String (probed.height) + " err=" + prog.errorMessage);
+
+        // Compose visual proof screenshot: Left = 1:1 native pixel crop from decoded 3840x2160 4K MP4 (zero scaling!),
+        // Right = upgraded ZH ExportVideoDialog showing [1080p | 2K | 4K] selector active on 4K (3840x2160 @ 60 fps)!
+        ExportVideoCallbacks dlgCbs;
+        dlgCbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot s;
+            s.layoutXml    = layoutXml;
+            s.canvasSize   = { 1108, 610 };
+            s.backdropMode = PinkXP::BackdropMode::normal;
+            return s;
+        };
+        ExportVideoContent dlg (std::move (dlgCbs));
+        dlg.loadDemoTrack (3.0);
+        dlg.setFormat (VideoExportFormat::landscape16x9);
+        dlg.setResolution (VideoExportResolution::p4k);
+        dlg.setFps (60);
+        const auto dsz = dlg.computeRequiredSize();
+        dlg.setBounds (0, 0, dsz.x, dsz.y);
+        dlg.resized();
+
+        juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics dg (dlgImg);
+            dlg.paintEntireComponent (dg, true);
+        }
+
+        constexpr int kCanvasW = 1680;
+        constexpr int kCanvasH = 660;
+        juce::Image shot (juce::Image::ARGB, kCanvasW, kCanvasH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (shot);
+            g.fillAll (juce::Colour (0xff0c0910));
+            g.setColour (PinkXP::sel.withAlpha (0.12f));
+            for (int x = 0; x < kCanvasW; x += 24) g.fillRect (x, 0, 1, kCanvasH);
+            for (int y = 0; y < kCanvasH; y += 24) g.fillRect (0, y, kCanvasW, 1);
+
+            // Left panel: 1:1 pixel-native crop (660x560) straight from decoded 3840x2160 4K MP4 (TrackCard + Spectrum + Titlebar)
+            const juce::Rectangle<int> cropBox (24, 50, 660, 560);
+            g.setColour (PinkXP::sel);
+            g.fillRect (cropBox.getX(), 18, cropBox.getWidth(), 26);
+            g.setColour (PinkXP::dark);
+            g.drawRect (cropBox.getX(), 18, cropBox.getWidth(), 26, 2);
+            g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::bold));
+            g.setColour (PinkXP::selInk);
+            const juce::String cropTitle = juce::String::fromUTF8 ("1:1 \xe5\x8e\x9f\xe7\x94\x9f\xe5\x83\x8f\xe7\xb4\xa0\xe8\xa3\x81\xe5\x88\x87 // 4K (3840x2160 @ 60fps) MP4 \xe8\xa7\xa3\xe7\xa0\x81\xe5\xae\x9e\xe6\x8b\x8d");
+            g.drawText (cropTitle, cropBox.getX() + 10, 18, cropBox.getWidth() - 20, 26, juce::Justification::centredLeft, true);
+
+            if (probed.midFrame.isValid())
+            {
+                const int srcX = juce::jlimit (0, juce::jmax (0, probed.midFrame.getWidth()  - cropBox.getWidth()),  20);
+                const int srcY = juce::jlimit (0, juce::jmax (0, probed.midFrame.getHeight() - cropBox.getHeight()), 20);
+                const juce::Image nativeCrop = probed.midFrame.getClippedImage ({ srcX, srcY, cropBox.getWidth(), cropBox.getHeight() });
+                g.setOpacity (1.0f);
+                g.drawImageAt (nativeCrop, cropBox.getX(), cropBox.getY());
+            }
+            g.setColour (PinkXP::sel);
+            g.drawRect (cropBox, 2);
+
+            // Right panel: ExportVideoDialog showing 1080p | 2K | 4K selector active on 4K
+            const int dx = cropBox.getRight() + 24;
+            const int dy = (kCanvasH - dsz.y) / 2;
+            PinkXP::drawHardShadow (g, { dx, dy, dsz.x, dsz.y }, 6);
+            g.setOpacity (1.0f);
+            g.drawImageAt (dlgImg, dx, dy);
+        }
+
+        check (savePng (shot, demo4kShotFile), "Saved 03_decoded_4k_3840x2160_crop_and_dialog.png");
+        return gFailures == 0 ? 0 : 1;
+    }
+
+    if (emptyAudioShotFile != juce::File {})
+    {
+        using namespace y2k::video_export;
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::setUiScale (1.0f);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        constexpr int kW = 1280;
+        constexpr int kH = 720;
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setBounds (-24000, -24000, kW, kH);
+        ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+        ed->setVisible (true);
+        ed->resized();
+        const auto layoutXml = ed->getWorkspace()->saveLayoutAsXml();
+        const auto ca = ed->getWorkspace()->getCanvasArea();
+
+        ExportVideoCallbacks dlgCbs;
+        dlgCbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot snap;
+            snap.layoutXml    = layoutXml;
+            snap.canvasSize   = { ca.getWidth(), ca.getHeight() };
+            snap.backdropMode = PinkXP::BackdropMode::normal;
+            return snap;
+        };
+
+        // Do NOT load any audio — verify clean ZH empty-audio prompts with zero mojibake!
+        ExportVideoContent dlg (std::move (dlgCbs));
+        const auto dsz = dlg.computeRequiredSize();
+        dlg.setBounds (0, 0, dsz.x, dsz.y);
+        dlg.resized();
+
+        juce::Image bgImg (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (bgImg);
+            ed->paintEntireComponent (g, true);
+        }
+        juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics dg (dlgImg);
+            dlg.paintEntireComponent (dg, true);
+        }
+        juce::Image frame (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.setOpacity (1.0f);
+            g.drawImageAt (bgImg, 0, 0);
+            g.setColour (juce::Colours::black.withAlpha (0.42f));
+            g.fillRect (0, 0, kW, kH);
+            const int ox = (kW - dsz.x) / 2;
+            const int oy = (kH - dsz.y) / 2;
+            PinkXP::drawHardShadow (g, { ox, oy, dsz.x, dsz.y }, 6);
+            g.setOpacity (1.0f);
+            g.drawImageAt (dlgImg, ox, oy);
+        }
+        check (savePng (frame, emptyAudioShotFile), "Saved 01_export_dialog_empty_audio_zh_clean.png");
+        ed->removeFromDesktop();
+        ed.reset();
+        return gFailures == 0 ? 0 : 1;
     }
 
     if (previewFixShotDir != juce::File {})
