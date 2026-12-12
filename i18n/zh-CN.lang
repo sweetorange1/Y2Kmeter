@@ -3567,3 +3567,9 @@
 "Export Resolution" = "导出分辨率"
 "Choose 1080p (FHD), 2K (1440p), or native 4K (2160p) vector rendering for maximum sharpness." = "选择 1080p、2K (1440p) 或原生 4K (2160p) 矢量直渲，告别放大模糊，获得极致锐度。"
 "4K supports up to 60 fps (H.264 standard)" = "4K 分辨率最高支持 60 fps（遵循标准 H.264 Level 5.2 规范）。"
+
+# === MilkDrop Export Busy Lockout ===
+"EXPORT LOCK" = "导出占用锁定"
+"MilkDrop busy exporting video" = "MilkDrop 导出视频占用中"
+"Preset locked & auto-cycle paused until export finishes" = "已暂停自动轮播并锁定当前预设，导出完成后自动恢复"
+"Preset switching and auto-cycle are locked while video export is running. Controls resume automatically when export finishes." = "视频导出期间已锁定当前预设并暂停自动轮播，导出完成后所有控制将自动恢复。"

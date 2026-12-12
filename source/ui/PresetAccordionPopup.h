@@ -22,18 +22,39 @@
 namespace y2k::ui
 {
 
+enum class PresetAccordionIcon : int
+{
+    none = 0,
+    shareCard,
+    exportVideo,
+    quickWizard,
+    obsGuide,
+    saveLocal,
+    loadLocal,
+    workshopShare,
+    workshopDownload,
+    grpEveryday,
+    grpMixing,
+    grpVertical,
+    grpVisuals,
+    grpFullscreen,
+    grpStick
+};
+
 struct PresetAccordionItem
 {
-    int          id      = 0;
-    juce::String label;
-    bool         active  = false;
-    bool         enabled = true;
+    int                 id      = 0;
+    juce::String        label;
+    bool                active  = false;
+    bool                enabled = true;
+    PresetAccordionIcon icon    = PresetAccordionIcon::none;
 };
 
 struct PresetAccordionGroup
 {
     juce::String                     title;
     std::vector<PresetAccordionItem> items;
+    PresetAccordionIcon              icon = PresetAccordionIcon::none;
 };
 
 struct PresetAccordionVisibleRow
@@ -45,15 +66,16 @@ struct PresetAccordionVisibleRow
         presetItem
     };
 
-    Kind         kind        = Kind::utilityItem;
-    int          groupIndex  = -1;
-    int          itemIndex   = -1;
-    int          actionId    = 0;
-    juce::String label;
-    int          childCount  = 0;
-    bool         expanded    = false;
-    bool         active      = false;
-    bool         enabled     = true;
+    Kind                kind        = Kind::utilityItem;
+    int                 groupIndex  = -1;
+    int                 itemIndex   = -1;
+    int                 actionId    = 0;
+    juce::String        label;
+    int                 childCount  = 0;
+    bool                expanded    = false;
+    bool                active      = false;
+    bool                enabled     = true;
+    PresetAccordionIcon icon        = PresetAccordionIcon::none;
 };
 
 // ==========================================================
@@ -108,6 +130,7 @@ struct PresetAccordionState
             r.label     = u.label;
             r.active    = u.active;
             r.enabled   = u.enabled;
+            r.icon      = u.icon;
             rows.push_back (std::move (r));
         }
 
@@ -123,6 +146,7 @@ struct PresetAccordionState
             hdr.childCount = (int) grp.items.size();
             hdr.expanded   = open;
             hdr.enabled    = ! grp.items.empty();
+            hdr.icon       = grp.icon;
             rows.push_back (std::move (hdr));
 
             if (open)
@@ -138,6 +162,7 @@ struct PresetAccordionState
                     pr.label      = it.label;
                     pr.active     = it.active;
                     pr.enabled    = it.enabled;
+                    pr.icon       = it.icon;
                     rows.push_back (std::move (pr));
                 }
             }

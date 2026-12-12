@@ -722,6 +722,8 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/ModuleWorkspace.cpp
   source/ui/PresetAccordionPopup.h
   source/ui/PresetAccordionPopup.cpp
+  source/ui/ModuleStickyBackup.h
+  source/ui/ModuleStickyBackup.cpp
   source/ui/PerlerBeadRaster.h
   source/ui/ModuleZOrder.h
   source/ui/VBlankPacer.h

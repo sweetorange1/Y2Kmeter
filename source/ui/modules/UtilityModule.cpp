@@ -1,5 +1,6 @@
 #include "source/ui/modules/UtilityModule.h"
 
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 
@@ -57,6 +58,15 @@ UtilityModule::UtilityModule()
 
 UtilityModule::~UtilityModule()
 {
+    if (tool == ToolKind::notes && view != nullptr && view->consumePendingUserEdit())
+        saveStickyNotesIfPrimary();
+
+    if (notesRegistered_)
+    {
+        y2k::ui::ModuleStickyBackup::unregisterNotes (this);
+        notesRegistered_ = false;
+    }
+
     if (chromaRevealToken >= 0)
     {
         PinkXP::unsubscribeChromaRevealChanged (chromaRevealToken);
@@ -69,6 +79,54 @@ UtilityModule::~UtilityModule()
     if (view != nullptr)
         view->onStateChanged = nullptr;
     view.reset();
+}
+
+void UtilityModule::saveStickyNotesIfPrimary() const
+{
+    if (tool != ToolKind::notes
+        || view == nullptr
+        || ! notesRegistered_
+        || suppressStickySave_
+        || y2k::ui::ModuleStickyBackup::isSuppressed()
+        || y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
+        || ! y2k::ui::ModuleStickyBackup::isPrimaryNotes (this))
+    {
+        return;
+    }
+
+    juce::ValueTree snap ("notes");
+    view->save (snap);
+
+    y2k::ui::ModuleStickyBackup::NotesData nd;
+    nd.valid    = true;
+    nd.text     = snap.getProperty ("text", "").toString();
+    nd.noteSize = juce::jlimit (10.0f, 32.0f, (float) (double) snap.getProperty ("noteSize", 15.0));
+    y2k::ui::ModuleStickyBackup::saveNotes (nd);
+}
+
+void UtilityModule::setNotesTextByUserForTest (const juce::String& text)
+{
+    if (tool != ToolKind::notes || view == nullptr)
+        return;
+    view->setUserTextForTest (text);
+}
+
+juce::String UtilityModule::getNotesTextForTest() const
+{
+    if (tool != ToolKind::notes || view == nullptr)
+        return {};
+    juce::ValueTree snap ("notes");
+    view->save (snap);
+    return snap.getProperty ("text", "").toString();
+}
+
+float UtilityModule::getNotesFontSizeForTest() const
+{
+    if (tool != ToolKind::notes || view == nullptr)
+        return 15.0f;
+    juce::ValueTree snap ("notes");
+    view->save (snap);
+    return (float) (double) snap.getProperty ("noteSize", 15.0);
 }
 
 void UtilityModule::syncBackdropMode()
@@ -113,28 +171,76 @@ void UtilityModule::captureCurrentToolState() const
     toolStates.appendChild (fresh, nullptr);
 }
 
-void UtilityModule::setTool (ToolKind kind, bool force)
+void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
 {
     if (! force && kind == tool && view != nullptr)
         return;
 
     if (view != nullptr)
     {
+        if (! fromStateRestore && tool == ToolKind::notes && view->consumePendingUserEdit())
+            saveStickyNotesIfPrimary();
         captureCurrentToolState();
         view->onStateChanged = nullptr;
         removeChildComponent (view.get());
         view.reset();
     }
 
+    // Leaving Notes -> unregister from Notes primary registry WITHOUT overwriting backup
+    if (kind != ToolKind::notes && notesRegistered_)
+    {
+        y2k::ui::ModuleStickyBackup::unregisterNotes (this);
+        notesRegistered_ = false;
+    }
+
     tool = kind;
     view = y2k::util::createToolView (kind);
 
+    const bool prevSuppress = suppressStickySave_;
+    suppressStickySave_ = true;
+
+    bool isPrimaryNotesNow = false;
+    if (kind == ToolKind::notes && ! y2k::ui::ModuleStickyBackup::isSuppressed())
+    {
+        if (! notesRegistered_)
+        {
+            notesRegistered_  = true;
+            isPrimaryNotesNow = y2k::ui::ModuleStickyBackup::registerNotes (this);
+        }
+        else
+        {
+            isPrimaryNotesNow = y2k::ui::ModuleStickyBackup::isPrimaryNotes (this);
+        }
+    }
+
     const auto state = toolStates.getChildWithName (y2k::util::toolStateName (kind));
     if (state.isValid())
+    {
         view->restore (state);
+    }
+    else if (kind == ToolKind::notes
+             && isPrimaryNotesNow
+             && ! fromStateRestore
+             && ! y2k::ui::ModuleStickyBackup::isWorkshopApplyActive())
+    {
+        y2k::ui::ModuleStickyBackup::NotesData nd;
+        if (y2k::ui::ModuleStickyBackup::loadNotes (nd) && nd.valid)
+        {
+            juce::ValueTree restored ("notes");
+            restored.setProperty ("text", nd.text, nullptr);
+            restored.setProperty ("noteSize", nd.noteSize, nullptr);
+            view->restore (restored);
+            toolStates.appendChild (restored, nullptr);
+        }
+    }
+
+    suppressStickySave_ = prevSuppress;
 
     view->onStateChanged = [this]
     {
+        if (tool == ToolKind::notes)
+            saveStickyNotesIfPrimary();
+
         setLastChangedParamCoalesceKey ("utility:inline:" + getModuleId());
         setLastChangedParamFocusHint ("inline");
         if (onParamChangedByUser)
@@ -264,12 +370,15 @@ void UtilityModule::setParamValue (const juce::String& id, double v)
 {
     if (id == kToolParam)
     {
-        setTool ((ToolKind) juce::jlimit (0, y2k::util::kNumTools - 1, juce::roundToInt (v)));
+        setTool ((ToolKind) juce::jlimit (0, y2k::util::kNumTools - 1, juce::roundToInt (v)), false, false);
         return;
     }
 
-    if (view != nullptr)
-        view->setParam (id, v);
+    if (view != nullptr && view->setParam (id, v))
+    {
+        if (tool == ToolKind::notes)
+            saveStickyNotesIfPrimary();
+    }
 }
 
 // ----------------------------------------------------------
@@ -288,9 +397,14 @@ juce::ValueTree UtilityModule::saveModuleSpecificState() const
 
 void UtilityModule::restoreModuleSpecificState (const juce::ValueTree& state)
 {
+    const bool prevSuppress = suppressStickySave_;
+    suppressStickySave_ = true;
+
     const auto tools = state.getChildWithName ("tools");
     if (tools.isValid())
         toolStates = tools.createCopy();
+    else
+        toolStates = juce::ValueTree ("tools");
 
     auto kind = tool;
     if (state.hasProperty (kToolParam))
@@ -306,6 +420,7 @@ void UtilityModule::restoreModuleSpecificState (const juce::ValueTree& state)
             syncBackdropMode();
             repaint();
             refreshControlPanel();
+            suppressStickySave_ = prevSuppress;
             return;
         }
     }
@@ -317,7 +432,8 @@ void UtilityModule::restoreModuleSpecificState (const juce::ValueTree& state)
         removeChildComponent (view.get());
         view.reset();
     }
-    setTool (kind, true);
+    setTool (kind, true, true);
 
+    suppressStickySave_ = prevSuppress;
     refreshControlPanel();
 }

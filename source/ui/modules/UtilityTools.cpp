@@ -2918,7 +2918,11 @@ public:
         editor.setReturnKeyStartsNewLine (true);
         editor.setScrollbarsShown (true);
         editor.setTabKeyUsedAsCharacter (false);
-        editor.onTextChange = [this] { startTimer (700); };   // 停止输入 0.7 s 后再存档
+        editor.onTextChange = [this]
+        {
+            pendingUserEdit = true;
+            startTimer (700); // 停止输入 0.7 s 后再存档
+        };
         addAndMakeVisible (editor);
         themeChanged();
     }
@@ -2928,6 +2932,22 @@ public:
         // 不在这里通知存档：模块切换 / 存档时会直接读取当前文本（save），
         //   析构期间再回调模块反而可能访问到正在销毁的视图。
         stopTimer();
+    }
+
+    bool consumePendingUserEdit() override
+    {
+        const bool had = pendingUserEdit;
+        pendingUserEdit = false;
+        stopTimer();
+        return had;
+    }
+
+    void setUserTextForTest (const juce::String& txt) override
+    {
+        editor.setText (txt, juce::dontSendNotification);
+        pendingUserEdit = false;
+        stopTimer();
+        notifyChanged();
     }
 
     bool getParam (const juce::String& id, double& out) const override
@@ -2952,8 +2972,13 @@ public:
 
     void restore (const juce::ValueTree& s) override
     {
-        if (s.hasProperty (kNoteSize)) fontSize = juce::jlimit (10.0f, 32.0f, (float) (double) s.getProperty (kNoteSize));
-        if (s.hasProperty ("text"))    editor.setText (s.getProperty ("text").toString(), juce::dontSendNotification);
+        stopTimer();
+        pendingUserEdit = false;
+        fontSize = s.hasProperty (kNoteSize)
+                       ? juce::jlimit (10.0f, 32.0f, (float) (double) s.getProperty (kNoteSize))
+                       : 15.0f;
+        editor.setText (s.hasProperty ("text") ? s.getProperty ("text").toString() : juce::String(),
+                        juce::dontSendNotification);
         themeChanged();
     }
 
@@ -2990,6 +3015,7 @@ private:
     void timerCallback() override
     {
         stopTimer();
+        pendingUserEdit = false;
         notifyChanged();
     }
 
@@ -3008,6 +3034,7 @@ private:
 
     CtrlWheelPassThroughTextEditor editor;
     float fontSize = 15.0f;
+    bool  pendingUserEdit = false;
 };
 
 // ==========================================================

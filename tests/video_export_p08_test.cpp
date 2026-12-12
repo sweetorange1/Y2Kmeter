@@ -34,13 +34,16 @@
 #include "source/standalone/TaskbarBackdropIntegration.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ObsGuideDialog.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/ShareCardDialog.h"
 #include "source/ui/ShareCardRenderer.h"
+#include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/UtilityModule.h"
 #include "source/ui/modules/WinampModule.h"
 
 #include <cmath>
@@ -435,6 +438,7 @@ void testEndToEndMp4Exports (const juce::File& tempDir)
         spec.sourceCanvasSize = fc.canvasSz;
         spec.sourceBackdrop   = PinkXP::BackdropMode::normal;
         spec.format           = fc.fmt;
+        spec.resolution       = VideoExportResolution::p1080;
         spec.fps              = 30;
         spec.trimStartSec     = 0.0;
         spec.trimEndSec       = 0.6;
@@ -932,6 +936,7 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
         spec.layoutXml        = layoutXml;
         spec.sourceCanvasSize = { 1108, 610 };
         spec.format           = VideoExportFormat::landscape16x9;
+        spec.resolution       = VideoExportResolution::p1080;
         spec.fps              = 120;
         spec.trimStartSec     = 0.0;
         spec.trimEndSec       = 0.4;
@@ -1726,6 +1731,392 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                    + " err=" + prog.errorMessage);
         loadFreshLanguageAndTypeface ("en");
     }
+
+    // T6.16 GM 3-Directive Polish:
+    //   1) Default Video Export = 2K (2560x1440) + 60 fps
+    //   2) Live MilkDrop Export Busy Lockout & Auto-Cycle Freeze / Clean Resume
+    //   3) PresetAccordionPopup Larger Fonts + Crisp Y2K Pixel Icons (all utility & group rows)
+    {
+        // (1) Default 2K + 60fps in BOTH OfflineExportSpec and ExportVideoContent
+        OfflineExportSpec defaultSpec;
+        ExportVideoContent defaultDlg;
+        const bool default2k60Ok = (defaultSpec.resolution == VideoExportResolution::p2k)
+                                && (defaultSpec.fps == 60)
+                                && (defaultDlg.getResolutionForTest() == VideoExportResolution::p2k)
+                                && (defaultDlg.getFpsForTest() == 60);
+        check (default2k60Ok,
+               "T6.16a Directive 2: Default Video Export resolution is 2K (2560x1440) @ 60 fps",
+               "specRes=" + juce::String ((int) defaultSpec.resolution)
+                   + " dlgRes=" + juce::String ((int) defaultDlg.getResolutionForTest())
+                   + " fps=" + juce::String (defaultDlg.getFpsForTest()));
+
+        // (2) Live MilkDrop Export Busy Lockout & Auto-Cycle Freeze + Clean Resume
+        Y2KmeterAudioProcessor proc;
+        proc.prepareToPlay (48000.0, 512);
+        auto ed = std::make_unique<Y2KmeterAudioProcessorEditor> (proc);
+        ed->setBounds (0, 0, 1108, 660);
+
+        MilkdropModule md (&proc.getAnalyserHub(), ed.get());
+        md.setBounds (0, 0, 520, 340);
+        md.resized();
+        md.setFocusVisual (true);
+        md.setAutoModeStateForTest (true, false, 1.0f);
+        // Set lastAutoSwitchTime_ to 10 seconds ago (overdue!)
+        const juce::uint32 overdueMs = juce::Time::getMillisecondCounter() - 10000u;
+        md.setAutoSwitchTimeForTest (overdueMs);
+
+        // Engage busy lockout (as OfflineVideoExporter::start() -> onMilkdropExportStarted does)
+        md.setExportBusyOverrideForTest (true);
+        const bool busyEngaged    = md.isExportBusy();
+        const bool panelsCleared  = (! md.isFocused()) && (! md.isAutoRowExpanded()) && (! md.isColorPanelOpen());
+
+        // Attempt user / auto actions while locked -> ALL must be blocked!
+        md.setFocusVisual (true);
+        const bool focusBlocked   = ! md.isFocused();
+        md.toggleAutoMode();
+        const bool toggleBlocked  = md.isAutoModeActive(); // still true (blocked from toggling off)
+        md.setAutoModeEnabled (false);
+        const bool setAutoBlocked = md.isAutoModeActive(); // still true
+        md.checkAutoMode();
+        const bool autoFrozen     = (md.getAutoSwitchTimeForTest() == overdueMs);
+
+        // HoverHelp in EN & ZH while busy
+        loadFreshLanguageAndTypeface ("en");
+        const auto enTip = md.getHoverHelp (md.getContentBounds().getCentre()).text;
+        loadFreshLanguageAndTypeface ("zh-CN");
+        const auto zhTip = md.getHoverHelp (md.getContentBounds().getCentre()).text;
+        const bool tipOk = enTip.containsIgnoreCase ("MilkDrop busy exporting video")
+                        && zhTip.contains (juce::String::fromUTF8 ("MilkDrop \xe5\xaf\xbc\xe5\x87\xba\xe8\xa7\x86\xe9\xa2\x91\xe5\x8d\xa0\xe7\x94\xa8\xe4\xb8\xad"));
+
+        // Paint busy overlay into software image -> verify non-blank crisp overlay
+        juce::Image busyImg (juce::Image::ARGB, 520, 340, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (busyImg);
+            md.paintEntireComponent (g, true);
+        }
+        const int busyDistinct = countDistinctPixels (busyImg);
+
+        // End export session -> busy clears immediately & lastAutoSwitchTime_ resets to ~now (no overdue jump!)
+        const juce::uint32 beforeEndMs = juce::Time::getMillisecondCounter();
+        md.setExportBusyOverrideForTest (false);
+        const bool busyCleared    = ! md.isExportBusy();
+        const juce::uint32 resetMs = md.getAutoSwitchTimeForTest();
+        const bool autoResetClean = (resetMs >= beforeEndMs) && (resetMs - beforeEndMs < 2000u);
+        md.setAutoModeEnabled (false);
+        const bool controlsResumed = ! md.isAutoModeActive();
+
+        check (busyEngaged && panelsCleared && focusBlocked && toggleBlocked && setAutoBlocked
+               && autoFrozen && tipOk && busyDistinct >= 4 && busyCleared && autoResetClean && controlsResumed,
+               "T6.16b Directive 2: MilkDrop export busy lockout freezes auto-cycle, blocks controls, paints overlay & resumes cleanly",
+               "engaged=" + juce::String ((int) busyEngaged)
+                   + " panels=" + juce::String ((int) panelsCleared)
+                   + " focusBlk=" + juce::String ((int) focusBlocked)
+                   + " autoFrozen=" + juce::String ((int) autoFrozen)
+                   + " tip=" + juce::String ((int) tipOk)
+                   + " distinct=" + juce::String (busyDistinct)
+                   + " reset=" + juce::String ((int) autoResetClean)
+                   + " resumed=" + juce::String ((int) controlsResumed));
+
+        // (3) PresetAccordionPopup Larger Fonts + Crisp Y2K Pixel Icons
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ModuleWorkspace ws;
+        ws.onOpenShareCardClicked   = [] {};
+        ws.onOpenExportVideoClicked = [] {};
+        ws.setSaveLoadUiVisible (true);
+        ws.setWorkshopUiVisible (true);
+        ws.setLayoutPresetUiVisible (true);
+        auto st = ws.buildPresetAccordionState();
+        bool allUtilHaveIcons  = ! st.utilityItems.empty();
+        for (const auto& u : st.utilityItems)
+            if (u.icon == y2k::ui::PresetAccordionIcon::none)
+                allUtilHaveIcons = false;
+        bool allGroupsHaveIcons = ! st.groups.empty();
+        for (const auto& g : st.groups)
+            if (g.icon == y2k::ui::PresetAccordionIcon::none)
+                allGroupsHaveIcons = false;
+
+        y2k::ui::PresetAccordionPopup popup (st, [] (int) {}, [] {});
+        popup.toggleGroupAt (0);
+        const auto idealSz = popup.computeIdealSize();
+        popup.setSize (idealSz.x, idealSz.y);
+        const auto hdrRc  = popup.getGroupHeaderBoundsForTest (0);
+        const auto itemRc = popup.getPresetItemBoundsForTest (0, 0);
+
+        juce::Image popImg (juce::Image::ARGB, idealSz.x, idealSz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (popImg);
+            popup.paintEntireComponent (g, true);
+        }
+        const int popDistinct = countDistinctPixels (popImg);
+        const bool popOk = allUtilHaveIcons && allGroupsHaveIcons
+                        && idealSz.x >= 310 && idealSz.x <= 430
+                        && hdrRc.getHeight() >= 30 && itemRc.getHeight() >= 26
+                        && popDistinct >= 6;
+        check (popOk,
+               "T6.16c Directive 1: PresetAccordionPopup larger fonts + crisp Y2K pixel icons on all utility & group rows",
+               "utilIcons=" + juce::String ((int) allUtilHaveIcons)
+                   + " grpIcons=" + juce::String ((int) allGroupsHaveIcons)
+                   + " sz=" + juce::String (idealSz.x) + "x" + juce::String (idealSz.y)
+                   + " hdrH=" + juce::String (hdrRc.getHeight())
+                   + " itemH=" + juce::String (itemRc.getHeight()));
+
+        ed.reset();
+        loadFreshLanguageAndTypeface ("en");
+    }
+}
+
+// ============================================================================
+// Dump GM 3-Directive Polish Screenshots (ZH)
+//   1. 01_preset_accordion_large_font_icons_zh.png
+//   2. 02_export_2k60_default_and_milkdrop_busy_overlay_zh.png
+//   3. 03_trackcard_and_notes_sticky_restored_zh.png
+// ============================================================================
+void dumpGm3DirectivesScreenshots (const juce::File& outDir)
+{
+    using namespace y2k::video_export;
+    outDir.createDirectory();
+    loadFreshLanguageAndTypeface ("zh-CN");
+    PinkXP::setUiScale (1.0f);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    // 1) 01_preset_accordion_large_font_icons_zh.png
+    {
+        ModuleWorkspace ws;
+        ws.setLookAndFeel (&getPinkXPLookAndFeel());
+        ws.onOpenShareCardClicked   = [] {};
+        ws.onOpenExportVideoClicked = [] {};
+        ws.setSaveLoadUiVisible (true);
+        ws.setWorkshopUiVisible (true);
+        ws.setLayoutPresetUiVisible (true);
+        auto st = ws.buildPresetAccordionState();
+
+        // Mark first preset active inside expanded group 0 so active pixel glyph is visible too
+        if (! st.groups.empty() && ! st.groups[0].items.empty())
+            st.groups[0].items[0].active = true;
+
+        y2k::ui::PresetAccordionPopup popup (st, [] (int) {}, [] {});
+        popup.toggleGroupAt (0);
+        const auto pSz = popup.computeIdealSize();
+        popup.setSize (pSz.x, pSz.y);
+
+        // Also create a second popup collapsed beside it so GM sees both collapsed utility+groups AND expanded group
+        y2k::ui::PresetAccordionPopup popupCollapsed (st, [] (int) {}, [] {});
+        const auto cSz = popupCollapsed.computeIdealSize();
+        popupCollapsed.setSize (cSz.x, cSz.y);
+
+        const int pad = 28;
+        const int headerH = 44;
+        const int imgW = juce::jmax (960, cSz.x + pSz.x + pad * 3);
+        const int imgH = juce::jmax (680, juce::jmax (cSz.y, pSz.y) + headerH + pad * 2);
+
+        juce::Image frame (juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff120c18));
+
+            // Top title strip
+            g.setColour (PinkXP::face);
+            g.fillRect (0, 0, imgW, headerH);
+            g.setColour (PinkXP::dark);
+            g.fillRect (0, headerH - 2, imgW, 2);
+            g.setColour (PinkXP::ink);
+            g.setFont (PinkXP::getNoteFont (14.0f, juce::Font::bold));
+            const juce::String hdrTitle = juce::String::fromUTF8 ("Y2Kmeter  //  \xe9\xa2\x84\xe8\xae\xbe\xe4\xb8\x8b\xe6\x8b\x89\xe8\x8f\x9c\xe5\x8d\x95\xe5\xa4\xa7\xe5\xad\x97\xe5\x8f\xb7 + Y2K \xe5\x83\x8f\xe7\xb4\xa0\xe5\x9b\xbe\xe6\xa0\x87\xe5\xae\x9e\xe6\x9c\xba\xe9\xaa\x8c\xe6\x94\xb6");
+            g.drawText (hdrTitle, juce::Rectangle<int> (16, 0, imgW - 32, headerH), juce::Justification::centredLeft, true);
+
+            const int colGap = (imgW - cSz.x - pSz.x) / 3;
+            const int x1 = colGap;
+            const int x2 = colGap * 2 + cSz.x;
+            const int y0 = headerH + pad;
+
+            juce::Image img1 (juce::Image::ARGB, cSz.x, cSz.y, true, juce::SoftwareImageType {});
+            { juce::Graphics g1 (img1); popupCollapsed.paintEntireComponent (g1, true); }
+            PinkXP::drawHardShadow (g, { x1, y0, cSz.x, cSz.y }, 5);
+            g.drawImageAt (img1, x1, y0);
+
+            juce::Image img2 (juce::Image::ARGB, pSz.x, pSz.y, true, juce::SoftwareImageType {});
+            { juce::Graphics g2 (img2); popup.paintEntireComponent (g2, true); }
+            PinkXP::drawHardShadow (g, { x2, y0, pSz.x, pSz.y }, 5);
+            g.drawImageAt (img2, x2, y0);
+        }
+        ws.setLookAndFeel (nullptr);
+        check (savePng (frame, outDir.getChildFile ("01_preset_accordion_large_font_icons_zh.png")),
+               "GM 3-Dir Screenshot 1 saved: 01_preset_accordion_large_font_icons_zh.png");
+    }
+
+    // 2) 02_export_2k60_default_and_milkdrop_busy_overlay_zh.png
+    {
+        Y2KmeterAudioProcessor proc;
+        proc.prepareToPlay (48000.0, 512);
+        auto ed = std::make_unique<Y2KmeterAudioProcessorEditor> (proc);
+        ed->setBounds (0, 0, 1108, 660);
+
+        // Real MilkdropModule with export busy overlay engaged!
+        MilkdropModule md (&proc.getAnalyserHub(), ed.get());
+        md.setLookAndFeel (&getPinkXPLookAndFeel());
+        md.setBounds (0, 0, 500, 440);
+        md.resized();
+        md.setExportBusyOverrideForTest (true);
+
+        // Real ExportVideoContent untouched default (verifies 2K + 60fps default!)
+        const auto layoutXml = buildShowcaseLayoutXml (1108, 610, "zh-CN");
+        ExportVideoCallbacks cbs;
+        cbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot s;
+            s.layoutXml    = layoutXml;
+            s.canvasSize   = { 1108, 610 };
+            s.backdropMode = PinkXP::BackdropMode::normal;
+            return s;
+        };
+        ExportVideoContent dlg (std::move (cbs));
+        dlg.setLookAndFeel (&getPinkXPLookAndFeel());
+        dlg.loadDemoTrack (5.0);
+        const auto dsz = dlg.computeRequiredSize();
+        dlg.setBounds (0, 0, dsz.x, dsz.y);
+        dlg.resized();
+
+        juce::Image mdImg (juce::Image::ARGB, 500, 440, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics mg (mdImg);
+            md.paintEntireComponent (mg, true);
+        }
+        juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics dg (dlgImg);
+            dlg.paintEntireComponent (dg, true);
+        }
+
+        const int pad = 20;
+        const int headerH = 44;
+        const int imgW = 500 + dsz.x + pad * 3;
+        const int imgH = juce::jmax (440, dsz.y) + headerH + pad * 2;
+        juce::Image frame (juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff120c18));
+
+            g.setColour (PinkXP::face);
+            g.fillRect (0, 0, imgW, headerH);
+            g.setColour (PinkXP::dark);
+            g.fillRect (0, headerH - 2, imgW, 2);
+            g.setColour (PinkXP::ink);
+            g.setFont (PinkXP::getNoteFont (13.5f, juce::Font::bold));
+            const juce::String hdrTitle = juce::String::fromUTF8 ("Y2Kmeter  //  \xe9\xbb\x98\xe8\xae\xa4 2K @ 60fps \xe5\xaf\xbc\xe5\x87\xba\xe5\xbc\xb9\xe7\xaa\x97 + MilkDrop \xe5\xaf\xbc\xe5\x87\xba\xe5\x8d\xa0\xe7\x94\xa8\xe9\x94\x81\xe5\xae\x9a\xe8\xa6\x86\xe5\xb1\x82");
+            g.drawText (hdrTitle, juce::Rectangle<int> (16, 0, imgW - 32, headerH), juce::Justification::centredLeft, true);
+
+            const int yMd = headerH + pad + juce::jmax (0, (dsz.y - 440) / 2);
+            PinkXP::drawHardShadow (g, { pad, yMd, 500, 440 }, 5);
+            g.drawImageAt (mdImg, pad, yMd);
+
+            const int xDlg = pad * 2 + 500;
+            const int yDlg = headerH + pad;
+            PinkXP::drawHardShadow (g, { xDlg, yDlg, dsz.x, dsz.y }, 5);
+            g.drawImageAt (dlgImg, xDlg, yDlg);
+        }
+
+        dlg.setLookAndFeel (nullptr);
+        md.setLookAndFeel (nullptr);
+        ed.reset();
+        check (savePng (frame, outDir.getChildFile ("02_export_2k60_default_and_milkdrop_busy_overlay_zh.png")),
+               "GM 3-Dir Screenshot 2 saved: 02_export_2k60_default_and_milkdrop_busy_overlay_zh.png");
+    }
+
+    // 3) 03_trackcard_and_notes_sticky_restored_zh.png
+    {
+        const auto tmpSticky = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("y2k_gm3dir_shot_sticky.settings");
+        tmpSticky.deleteFile();
+        y2k::ui::ModuleStickyBackup::setFileOverride (tmpSticky);
+        y2k::ui::ModuleStickyBackup::setEnabled (true);
+
+        Y2KmeterAudioProcessor proc;
+        proc.prepareToPlay (48000.0, 512);
+
+        // Step 1: Create primary TrackCard & Notes, edit them, then DELETE both!
+        {
+            TrackCardModule tc1 (proc.getAnalyserHub(), false);
+            tc1.setTrackTitle (juce::String::fromUTF8 ("\xe5\x8d\x83\xe7\xa6\xa7\xe5\x8d\x88\xe5\xa4\x9c\xe7\x94\xb5\xe5\x8f\xb0 // Y2K NIGHT RADIO"));
+            tc1.setProducerCredit ("PROD. BY @ISAAC_DEPT");
+            tc1.setCustomBpm ("132");
+            tc1.setCustomKey ("F#m");
+            tc1.setPixelCoverFilterEnabled (true);
+            juce::Image art (juce::Image::ARGB, 96, 96, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics ag (art);
+                ag.fillAll (juce::Colour (0xff12081c));
+                ag.setColour (juce::Colour (0xffff4fb5));
+                ag.fillRect (14, 14, 68, 68);
+                ag.setColour (juce::Colour (0xff00f0ff));
+                ag.fillRect (28, 28, 40, 40);
+                ag.setColour (juce::Colour (0xff12081c));
+                ag.fillRect (40, 40, 16, 16);
+            }
+            tc1.setCustomCoverImage (art);
+
+            UtilityModule ut1;
+            ut1.selectTool (y2k::util::ToolKind::notes);
+            ut1.setParamValue ("noteSize", 16.0);
+            ut1.setNotesTextByUserForTest (juce::String::fromUTF8 (
+                "[\xe5\xb7\xb2\xe8\x87\xaa\xe5\x8a\xa8\xe6\x81\xa2\xe5\xa4\x8d\xe7\xb2\x98\xe6\x80\xa7\xe5\xa4\x87\xe4\xbb\xbd]\n"
+                "1. Kick \xe4\xbe\xa7\xe9\x93\xbe\xe5\x8e\x8b\xe7\xbc\xa9 -3.0 dB\n"
+                "2. \xe4\xba\xba\xe5\xa3\xb0 8kHz \xe5\x8a\xa0\xe7\xa9\xba\xe6\xb0\x94\xe6\x84\x9f +1.5 dB\n"
+                "3. \xe5\x88\xa0\xe9\x99\xa4/\xe9\x87\x8d\xe5\x90\xaf\xe5\x90\x8e\xe5\x86\x8d\xe6\xb7\xbb\xe5\x8a\xa0\xef\xbc\x8c\xe5\x86\x85\xe5\xae\xb9\xe9\x9b\xb6\xe4\xb8\xa2\xe5\xa4\xb1\xef\xbc\x81"));
+        } // Both tc1 & ut1 DESTROYED!
+
+        // Step 2: Re-add brand-new TrackCard & Notes -> auto-restored from sticky backup!
+        TrackCardModule tcRestored (proc.getAnalyserHub(), false);
+        tcRestored.setLookAndFeel (&getPinkXPLookAndFeel());
+        tcRestored.setBounds (0, 0, 520, 184);
+
+        UtilityModule utRestored;
+        utRestored.setLookAndFeel (&getPinkXPLookAndFeel());
+        utRestored.selectTool (y2k::util::ToolKind::notes);
+        utRestored.setBounds (0, 0, 380, 260);
+        utRestored.resized();
+
+        juce::Image tcImg (juce::Image::ARGB, 520, 184, true, juce::SoftwareImageType {});
+        { juce::Graphics g1 (tcImg); tcRestored.paintEntireComponent (g1, true); }
+        juce::Image utImg (juce::Image::ARGB, 380, 260, true, juce::SoftwareImageType {});
+        { juce::Graphics g2 (utImg); utRestored.paintEntireComponent (g2, true); }
+
+        const int pad = 28;
+        const int headerH = 44;
+        const int imgW = 520 + 380 + pad * 3;
+        const int imgH = 260 + headerH + pad * 2 + 32;
+        juce::Image frame (juce::Image::ARGB, imgW, imgH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff120c18));
+
+            g.setColour (PinkXP::face);
+            g.fillRect (0, 0, imgW, headerH);
+            g.setColour (PinkXP::dark);
+            g.fillRect (0, headerH - 2, imgW, 2);
+            g.setColour (PinkXP::ink);
+            g.setFont (PinkXP::getNoteFont (13.5f, juce::Font::bold));
+            const juce::String hdrTitle = juce::String::fromUTF8 ("Y2Kmeter  //  \xe6\xad\x8c\xe6\x9b\xb2\xe9\x93\xad\xe7\x89\x8c + \xe4\xbe\xbf\xe7\xad\xbe\xe7\xb2\x98\xe6\x80\xa7\xe5\x86\x85\xe5\xae\xb9\xe4\xbf\x9d\xe6\x8a\xa4\xef\xbc\x88\xe5\x88\xa0\xe9\x99\xa4\xe5\x90\x8e\xe9\x87\x8d\xe6\x96\xb0\xe6\xb7\xbb\xe5\x8a\xa0\xe8\x87\xaa\xe5\x8a\xa8\xe6\x81\xa2\xe5\xa4\x8d\xef\xbc\x89");
+            g.drawText (hdrTitle, juce::Rectangle<int> (16, 0, imgW - 32, headerH), juce::Justification::centredLeft, true);
+
+            const int yCard = headerH + pad + 26;
+            PinkXP::drawHardShadow (g, { pad, yCard, 520, 184 }, 5);
+            g.drawImageAt (tcImg, pad, yCard);
+
+            const int xNote = pad * 2 + 520;
+            const int yNote = headerH + pad;
+            PinkXP::drawHardShadow (g, { xNote, yNote, 380, 260 }, 5);
+            g.drawImageAt (utImg, xNote, yNote);
+        }
+
+        tcRestored.setLookAndFeel (nullptr);
+        utRestored.setLookAndFeel (nullptr);
+        y2k::ui::ModuleStickyBackup::setFileOverride ({});
+        tmpSticky.deleteFile();
+        check (savePng (frame, outDir.getChildFile ("03_trackcard_and_notes_sticky_restored_zh.png")),
+               "GM 3-Dir Screenshot 3 saved: 03_trackcard_and_notes_sticky_restored_zh.png");
+    }
 }
 
 // ============================================================================
@@ -2292,10 +2683,14 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir, emptyAudioShotFile, demo4kMp4File, demo4kShotFile;
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir, emptyAudioShotFile, demo4kMp4File, demo4kShotFile, gm3DirShotDir;
     for (int i = 1; i + 1 < argc; ++i)
     {
-        if (std::string (argv[i]) == "--dump-p08-pinkxp-shot")
+        if (std::string (argv[i]) == "--dump-gm-3dir-shots")
+        {
+            gm3DirShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-p08-pinkxp-shot")
         {
             pinkXpShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
         }
@@ -2323,6 +2718,18 @@ int main (int argc, char** argv)
             gmShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
             gmPkgDir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 3]);
         }
+    }
+
+    if (gm3DirShotDir != juce::File {})
+    {
+        dumpGm3DirectivesScreenshots (gm3DirShotDir);
+        if (gFailures > 0)
+        {
+            std::cerr << "\nGM_3DIR_SHOTS_FAILED (" << gFailures << " failures)\n";
+            return 1;
+        }
+        std::cout << "\nGM_3DIR_SHOTS_OK\n";
+        return 0;
     }
 
     if (demo4kMp4File != juce::File {} && demo4kShotFile != juce::File {})

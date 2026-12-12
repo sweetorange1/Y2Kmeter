@@ -40,6 +40,7 @@ struct ExportVideoWorkspaceSnapshot
     WinampModule::OfflineExportState    winampSnapshot;
     MilkdropFrameProvider               milkdropFrameProvider;
     MilkdropAsyncProvider               milkdropAsyncProvider;
+    std::function<void()>               onMilkdropExportStarted;
     std::function<void()>               onMilkdropExportFinished;
     juce::Image                         liveMilkdropSnapshot;
 };
@@ -176,7 +177,7 @@ private:
     double                trimStartSec_ = 0.0;
     double                trimEndSec_   = 0.0;
     VideoExportFormat     format_       = VideoExportFormat::landscape16x9;
-    VideoExportResolution resolution_   = VideoExportResolution::p1080;
+    VideoExportResolution resolution_   = VideoExportResolution::p2k;
     int                   fps_          = 60;
     juce::File           lastExportedFile_;
 

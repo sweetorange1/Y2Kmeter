@@ -2270,6 +2270,12 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     g.setColour(juce::Colours::black);
     g.fillRect(content);
 
+    if (isExportBusy())
+    {
+      paintExportBusyOverlay(g, content);
+      return;
+    }
+
     g.setColour(juce::Colours::grey.withAlpha(0.55f));
     g.setFont(PinkXP::getFont(11.0f, juce::Font::bold));
     g.drawText(y2k::tr ("MILKDROP"), content, juce::Justification::centred, false);
@@ -2359,6 +2365,12 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
   if (! transparentHidden && glView != nullptr && glView->IsRenderReady())
     PaintLoadingIndicator(g, content);
 
+  if (! isFloating() && isExportBusy())
+  {
+    paintExportBusyOverlay (g, content);
+    return;
+  }
+
   // 控制栏（overlay control bar）以 CPU paint 叠加方式绘制在 GL 帧之上。
   //   嵌入态（Editor GL 合成）：Editor 先把 projectM 帧 blit 到合成用的
   //     CachedImage，再由此处 CPU 绘制覆盖 —— 与 Windows 完全同路径。
@@ -2435,7 +2447,7 @@ void MilkdropModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 
 void MilkdropModule::nextPreset()
 {
-    if (glView == nullptr) return;
+    if (glView == nullptr || isExportBusy()) return;
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
     {
@@ -2456,7 +2468,7 @@ void MilkdropModule::nextPreset()
 
 void MilkdropModule::prevPreset()
 {
-    if (glView == nullptr) return;
+    if (glView == nullptr || isExportBusy()) return;
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
     {
@@ -2477,7 +2489,7 @@ void MilkdropModule::prevPreset()
 
 void MilkdropModule::randomPreset()
 {
-    if (glView == nullptr) return;
+    if (glView == nullptr || isExportBusy()) return;
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
     {
@@ -2509,7 +2521,7 @@ void MilkdropModule::randomPreset()
 
 void MilkdropModule::jumpToPresetIndex(int index)
 {
-    if (glView == nullptr) return;
+    if (glView == nullptr || isExportBusy()) return;
     const int total = glView->GetTotalPresetCount();
     if (total > 0)
         index = juce::jlimit (0, total - 1, index);
@@ -2533,6 +2545,7 @@ struct DockedMilkdropRepaintState
 {
   bool    ready              = false;
   bool    focused            = false;
+  bool    exportBusy         = false;
   bool    loadingActive      = false;
   bool    transparentHidden  = false;
   bool    inLikeLib          = false;
@@ -2593,14 +2606,26 @@ void MilkdropModule::GLView::resized() {
 
 void MilkdropModule::GLView::paint(juce::Graphics& g) {
 #if ! JUCE_MAC
-  // Windows 脱离态：控制栏必须绘制在 GLView 自己的 paint 层上。
+  // Windows 脱离态：控制栏与导出占用覆层必须绘制在 GLView 自己的 paint 层上。
   // 由于 GLView 开启了 setComponentPaintingEnabled(true)，该 paint 会被
-  // 合成到 projectM GL 帧之上；若仍绘制在 owner 的 paintContent 中，
-  // 则会被 GLView 的原生 GL surface 遮挡（这也是此前需要挤压 GLView 的原因）。
-  // 这里通过平移 Graphics 到 owner 坐标系，复用 paintOverlayControlBar /
-  // paintAutoControlRow，保证 cachedNameArea_ / cachedAutoTimeLabel_ 的
-  // 命中测试坐标仍与 owner 坐标一致。
-  if (!owner_.isFloating() || !owner_.focused_)
+  // 合成到 projectM GL 帧之上。
+  if (!owner_.isFloating())
+    return;
+
+  if (owner_.isExportBusy())
+  {
+    auto content = owner_.getContentBounds();
+    const auto offset = getPosition();
+    g.saveState();
+    g.addTransform(juce::AffineTransform::translation(
+        -static_cast<float>(offset.getX()),
+        -static_cast<float>(offset.getY())));
+    owner_.paintExportBusyOverlay(g, content);
+    g.restoreState();
+    return;
+  }
+
+  if (!owner_.focused_)
     return;
   if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner_))
     return;
@@ -3171,6 +3196,15 @@ void MilkdropModule::GLView::DestroyExportFbosOnGl()
   export_last_blit_fbo_ = 0;
 }
 
+void MilkdropModule::GLView::BeginExportSession()
+{
+  export_active_.store (true, std::memory_order_release);
+  owner_.onExportSessionStarted();
+  if (attached_)
+    open_gl_context_.triggerRepaint();
+  repaint();
+}
+
 bool MilkdropModule::GLView::SubmitExportFrameAsync (const float* pcmInterleaved,
                                                      int numFrames,
                                                      int width,
@@ -3258,7 +3292,8 @@ void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surfac
   {
     if (! export_preset_locked_)
     {
-      api.setPresetDuration (local_pm_handle_, 999999.0);
+      api.setPresetLocked   (local_pm_handle_, true);
+      api.setPresetDuration (local_pm_handle_, 1e9);
       api.setHardCutEnabled (local_pm_handle_, false);
       export_preset_locked_ = true;
     }
@@ -3411,29 +3446,183 @@ void MilkdropModule::GLView::EndExportSession()
 {
   CancelExportFrameAsync();
   const bool wasActive = export_active_.exchange (false, std::memory_order_acq_rel);
-  if (! wasActive || ! attached_)
+  if (wasActive && attached_)
+  {
+    open_gl_context_.executeOnGLThread ([this] (juce::OpenGLContext&)
+    {
+      DestroyExportFbosOnGl();
+      if (local_pm_handle_ != nullptr)
+      {
+        auto& api = projectm_api::Api::instance();
+        if (api.isAvailable())
+        {
+          const float dpi = static_cast<float> (open_gl_context_.getRenderingScale());
+          const int sw = juce::jmax (64, static_cast<int> (getWidth() * dpi));
+          const int sh = juce::jmax (64, static_cast<int> (getHeight() * dpi));
+          api.setWindowSize (local_pm_handle_, (size_t) sw, (size_t) sh);
+          api.setFps (local_pm_handle_, kTargetFps);
+          api.setPresetLocked (local_pm_handle_, false);
+          api.setPresetDuration (local_pm_handle_, kPresetDuration);
+          api.setHardCutEnabled (local_pm_handle_, false);
+        }
+      }
+    }, /*blockUntilFinished=*/ false);
+    open_gl_context_.triggerRepaint();
+  }
+  if (wasActive)
+  {
+    owner_.onExportSessionEnded();
+    repaint();
+  }
+}
+
+void MilkdropModule::beginExportSession()
+{
+  if (glView != nullptr)
+    glView->BeginExportSession();
+  else
+    onExportSessionStarted();
+}
+
+bool MilkdropModule::isExportBusy() const noexcept
+{
+  if (exportBusyOverrideForTest_)
+    return true;
+  if (glView != nullptr && glView->IsExportActive())
+    return true;
+  if (editor_ != nullptr && editor_->isMilkdropExportBusy())
+    return true;
+  return false;
+}
+
+void MilkdropModule::setExportBusyOverrideForTest (bool busy) noexcept
+{
+  if (exportBusyOverrideForTest_ == busy)
+    return;
+  exportBusyOverrideForTest_ = busy;
+  if (busy)
+    onExportSessionStarted();
+  else
+    onExportSessionEnded();
+}
+
+void MilkdropModule::dismissInteractivePanelsForExport()
+{
+  isDraggingSlider_        = false;
+  draggingTintRow_         = -1;
+  draggingWaveRow_         = -1;
+  draggingTweakRow_        = -1;
+  draggingTweakIntRow_     = -1;
+  waveModeStepperPressed_  = -1;
+  hoveredOverlayBtn_       = OverlayButton::kNone;
+  pressedOverlayBtn_       = OverlayButton::kNone;
+  isAutoRowExpanded_       = false;
+  isColorPanelOpen_        = false;
+  isEffectsPanelOpen_      = false;
+  isWavePanelOpen_         = false;
+  isTweakPanelOpen_        = false;
+  setFocusVisual (false);
+}
+
+void MilkdropModule::onExportSessionStarted()
+{
+  dismissInteractivePanelsForExport();
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  UpdateOverlayViewPlacement();
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+}
+
+void MilkdropModule::onExportSessionEnded()
+{
+  // Resume auto-cycle cleanly from "now" without firing an immediate overdue jump
+  lastAutoSwitchTime_    = juce::Time::getMillisecondCounter();
+  beatBucketInitialized_ = false;
+  repaint();
+  if (glView != nullptr)
+    glView->repaint();
+ #if JUCE_MAC
+  UpdateOverlayViewPlacement();
+  if (overlayView_ != nullptr && overlayView_->isOnDesktop())
+    overlayView_->repaint();
+ #endif
+}
+
+void MilkdropModule::paintExportBusyOverlay (juce::Graphics& g, juce::Rectangle<int> content) const
+{
+  if (content.isEmpty())
     return;
 
-  open_gl_context_.executeOnGLThread ([this] (juce::OpenGLContext&)
+  // 1) High-contrast dark translucent scrim over live MilkDrop surface
+  g.setColour (juce::Colour (0xc80d0914));
+  g.fillRect (content);
+
+  // 2) Centered hard-edged Y2K placard (2px PinkXP::dark border, 0px corners, zero blur/gradient)
+  const int margin = PinkXP::ui (10);
+  const int availW = juce::jmax (80, content.getWidth()  - margin * 2);
+  const int availH = juce::jmax (46, content.getHeight() - margin * 2);
+  const int cardW  = juce::jmin (availW, PinkXP::ui (360));
+  const int compact = (availH < PinkXP::ui (88) || availW < PinkXP::ui (210));
+  const int cardH  = juce::jmin (availH, compact ? PinkXP::ui (62) : PinkXP::ui (104));
+  const auto card  = content.withSizeKeepingCentre (cardW, cardH);
+
+  // Hard 2px pixel drop shadow (no Gaussian blur)
+  g.setColour (juce::Colour (0xd0000000));
+  g.fillRect (card.translated (3, 3));
+
+  g.setColour (PinkXP::face);
+  g.fillRect (card);
+  g.setColour (PinkXP::dark);
+  g.drawRect (card, 2);
+
+  auto inner = card.reduced (2);
+
+  // Accent header strip with crisp pixel lock + film icon
+  const int hdrH = compact ? PinkXP::ui (18) : PinkXP::ui (22);
+  auto hdrRc = inner.removeFromTop (hdrH);
+  g.setColour (PinkXP::sel);
+  g.fillRect (hdrRc);
+  g.setColour (PinkXP::dark);
+  g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+
+  // Crisp 10x10 pixel padlock icon inside header strip
+  const int icX = hdrRc.getX() + PinkXP::ui (6);
+  const int icY = hdrRc.getCentreY() - 5;
+  g.setColour (PinkXP::selInk);
+  g.fillRect (icX + 2, icY,     6, 2); // shackle top
+  g.fillRect (icX + 2, icY + 2, 2, 2); // shackle left
+  g.fillRect (icX + 6, icY + 2, 2, 2); // shackle right
+  g.fillRect (icX,     icY + 4, 10, 6); // lock body
+  g.setColour (PinkXP::sel);
+  g.fillRect (icX + 4, icY + 6, 2, 2); // keyhole
+
+  const juce::String hdrLabel = y2k::tr ("EXPORT LOCK");
+  g.setColour (PinkXP::selInk);
+  g.setFont (PinkXP::getNoteFont (compact ? 9.5f : 10.5f, juce::Font::bold));
+  g.drawText (hdrLabel, hdrRc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6)),
+              juce::Justification::centredLeft, true);
+
+  // Body text (Title + Subtitle)
+  auto body = inner.reduced (PinkXP::ui (8), compact ? PinkXP::ui (3) : PinkXP::ui (6));
+  const juce::String titleText = y2k::tr ("MilkDrop busy exporting video");
+  const juce::String subText   = y2k::tr ("Preset locked & auto-cycle paused until export finishes");
+
+  const int titleH = compact ? body.getHeight() : juce::jmax (PinkXP::ui (20), body.getHeight() * 48 / 100);
+  const auto titleRc = body.removeFromTop (titleH);
+  g.setColour (PinkXP::ink);
+  g.setFont (PinkXP::getNoteFont (compact ? 11.0f : 13.0f, juce::Font::bold));
+  g.drawText (titleText, titleRc, juce::Justification::centred, true);
+
+  if (! compact && body.getHeight() >= PinkXP::ui (16))
   {
-    DestroyExportFbosOnGl();
-    if (local_pm_handle_ != nullptr)
-    {
-      auto& api = projectm_api::Api::instance();
-      if (api.isAvailable())
-      {
-        const float dpi = static_cast<float> (open_gl_context_.getRenderingScale());
-        const int sw = juce::jmax (64, static_cast<int> (getWidth() * dpi));
-        const int sh = juce::jmax (64, static_cast<int> (getHeight() * dpi));
-        api.setWindowSize (local_pm_handle_, (size_t) sw, (size_t) sh);
-        api.setFps (local_pm_handle_, kTargetFps);
-        api.setPresetDuration (local_pm_handle_, kPresetDuration);
-        api.setHardCutEnabled (local_pm_handle_, false);
-      }
-    }
-  }, /*blockUntilFinished=*/ false);
-  open_gl_context_.triggerRepaint();
-  repaint();
+    g.setColour (PinkXP::ink.withAlpha (0.82f));
+    g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::plain));
+    g.drawFittedText (subText, body, juce::Justification::centred, 2, 0.90f);
+  }
 }
 
 bool MilkdropModule::submitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps)
@@ -3892,7 +4081,7 @@ void MilkdropModule::GLView::timerCallback() {
   }
 
   // ---- 首次自动激活焦点（仅一次）----
-  if (!first_focus_done_) {
+  if (!first_focus_done_ && !owner_.isExportBusy()) {
     first_focus_done_ = true;
     if (!owner_.focused_) {
       owner_.setFocusVisual(true);
@@ -3910,7 +4099,8 @@ void MilkdropModule::GLView::timerCallback() {
   //   才需要 CPU 重绘。跳过无变化的 30Hz 盲目 repaint()，消除每 5 秒 ~150 次无效组件标脏。
   if (! owner_.isFloating() && ! attached_) {
     auto& st = dockedMilkdropRepaintStates()[this];
-    const bool curFocused = owner_.focused_;
+    const bool curFocused    = owner_.focused_;
+    const bool curExportBusy = owner_.isExportBusy();
     const bool curTransparentHidden = PinkXP::isTransparentBackdrop()
                                       && ! PinkXP::isChromaRevealed (owner_);
     const bool curInLikeLib = (owner_.editor_ != nullptr)
@@ -3927,6 +4117,7 @@ void MilkdropModule::GLView::timerCallback() {
 
     const bool needRepaint = (! st.ready)
                           || (curFocused != st.focused)
+                          || (curExportBusy != st.exportBusy)
                           || (curTransparentHidden != st.transparentHidden)
                           || (curInLikeLib != st.inLikeLib)
                           || (curLastSwitch != st.lastSwitchMs)
@@ -3937,6 +4128,7 @@ void MilkdropModule::GLView::timerCallback() {
 
     st.ready             = true;
     st.focused           = curFocused;
+    st.exportBusy        = curExportBusy;
     st.loadingActive     = curLoading;
     st.transparentHidden = curTransparentHidden;
     st.inLikeLib         = curInLikeLib;
@@ -3969,16 +4161,19 @@ void MilkdropModule::GLView::timerCallback() {
 // ---- GLView mouse forwarding ----
 
 void MilkdropModule::GLView::mouseDown(const juce::MouseEvent& e) {
+  if (owner_.isExportBusy()) return;
   if (auto* parent = getParentComponent())
     parent->mouseDown(e.getEventRelativeTo(parent));
 }
 
 void MilkdropModule::GLView::mouseUp(const juce::MouseEvent& e) {
+  if (owner_.isExportBusy()) return;
   if (auto* parent = getParentComponent())
     parent->mouseUp(e.getEventRelativeTo(parent));
 }
 
 void MilkdropModule::GLView::mouseMove(const juce::MouseEvent& e) {
+  if (owner_.isExportBusy()) return;
   if (auto* parent = getParentComponent())
     parent->mouseMove(e.getEventRelativeTo(parent));
 }
@@ -3989,6 +4184,7 @@ void MilkdropModule::GLView::mouseExit(const juce::MouseEvent& e) {
 }
 
 void MilkdropModule::GLView::mouseDrag(const juce::MouseEvent& e) {
+  if (owner_.isExportBusy()) return;
   if (auto* parent = getParentComponent())
     parent->mouseDrag(e.getEventRelativeTo(parent));
 }
@@ -3999,6 +4195,9 @@ void MilkdropModule::GLView::mouseDrag(const juce::MouseEvent& e) {
 // ==========================================================
 void MilkdropModule::setFocusVisual(bool shouldFocus)
 {
+    if (shouldFocus && isExportBusy())
+        return;
+
     if (focused_ == shouldFocus)
         return;
 
@@ -4048,6 +4247,14 @@ void MilkdropModule::checkOverlayAutoHide()
 
 void MilkdropModule::mouseDown(const juce::MouseEvent& e)
 {
+    if (isExportBusy())
+    {
+        if (getContentBounds().contains (e.getPosition()))
+            return;
+        ModulePanel::mouseDown (e);
+        return;
+    }
+
     // 右键 → 仅嵌入态允许冒泡给 workspace 弹出"添加模块"菜单。
     // 浮动窗口内禁用添加菜单，避免脱离后右键误触发主窗口菜单。
     if (e.mods.isPopupMenu())
@@ -4389,6 +4596,14 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
 
 void MilkdropModule::mouseUp(const juce::MouseEvent& e)
 {
+    if (isExportBusy())
+    {
+        if (getContentBounds().contains (e.getPosition()))
+            return;
+        ModulePanel::mouseUp (e);
+        return;
+    }
+
     // slider 拖动结束
     if (isDraggingSlider_)
     {
@@ -4486,6 +4701,14 @@ void MilkdropModule::mouseUp(const juce::MouseEvent& e)
 
 void MilkdropModule::mouseMove(const juce::MouseEvent& e)
 {
+    if (isExportBusy())
+    {
+        if (getContentBounds().contains (e.getPosition()))
+            return;
+        ModulePanel::mouseMove (e);
+        return;
+    }
+
     // slider 拖动中
     if (isDraggingSlider_)
     {
@@ -4748,6 +4971,12 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
         return ModulePanel::getHoverHelp (pos);
 
     const auto content = getContentBounds();
+    if (isExportBusy() && content.contains (pos))
+    {
+        return tip (make (y2k::tr ("MilkDrop busy exporting video"),
+                          y2k::tr ("Preset switching and auto-cycle are locked while video export is running. Controls resume automatically when export finishes.")));
+    }
+
     const auto topBar  = content.withHeight (26);
 
     // ---- 顶部控制栏 + 右下角收藏 / 切换库 ----
@@ -4936,6 +5165,14 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
 
 void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
 {
+    if (isExportBusy())
+    {
+        if (getContentBounds().contains (e.getPosition()))
+            return;
+        ModulePanel::mouseDrag (e);
+        return;
+    }
+
     // slider 拖动中（mouseDrag 是 JUCE 专为拖拽设计的回调，比 mouseMove 更可靠
     // 地接收按下鼠标后的移动事件，尤其当组件树中存在原生 HWND 子窗口时）
     if (isDraggingSlider_)
@@ -5242,6 +5479,9 @@ bool MilkdropModule::hasAnyUserVisualOverrides() const
 
 void MilkdropModule::resetAllUserEffects()
 {
+    if (isExportBusy())
+        return;
+
     syncVisualFromEditor();
     syncWaveFromEditor();
 
@@ -6835,7 +7075,21 @@ void MilkdropModule::showAutoIntervalDialog()
 
 void MilkdropModule::OverlayView::paint(juce::Graphics& g)
 {
-    if (!owner_.focused_ || owner_.glView == nullptr)
+    if (owner_.glView == nullptr)
+        return;
+    if (owner_.isExportBusy())
+    {
+        auto content = owner_.getContentBounds();
+        if (content.isEmpty())
+            return;
+        juce::Graphics::ScopedSaveState save(g);
+        g.addTransform(juce::AffineTransform::translation(
+            static_cast<float>(-content.getX()),
+            static_cast<float>(-content.getY())));
+        owner_.paintExportBusyOverlay(g, content);
+        return;
+    }
+    if (!owner_.focused_)
         return;
     if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner_))
         return;
@@ -6965,8 +7219,8 @@ void MilkdropModule::UpdateOverlayViewPlacement()
     if (overlayView_ == nullptr)
         return;
 
-    // 判定条件：模块聚焦 + MilkdropModule 已在屏（showing）+ 内容区非空
-    const bool wants_visible = focused_ && isShowing() && glView != nullptr;
+    // 判定条件：模块聚焦（或导出占用锁定中）+ MilkdropModule 已在屏（showing）+ 内容区非空
+    const bool wants_visible = (focused_ || isExportBusy()) && isShowing() && glView != nullptr;
 
     if (!wants_visible)
     {
@@ -7063,6 +7317,9 @@ void MilkdropModule::UpdateOverlayViewPlacement()
 
 void MilkdropModule::toggleAutoMode()
 {
+  if (isExportBusy())
+    return;
+
   notifyBeforeUserEdit();
   if (!isAutoMode_)
   {
@@ -7107,6 +7364,9 @@ void MilkdropModule::toggleAutoMode()
 
 void MilkdropModule::setAutoModeEnabled(bool enabled)
 {
+  if (isExportBusy())
+    return;
+
   if (enabled)
   {
     // 开启 auto：进入自动轮播 + 展开时间控制条，收起其它面板。
@@ -7139,7 +7399,7 @@ void MilkdropModule::setAutoModeEnabled(bool enabled)
 
 void MilkdropModule::checkAutoMode()
 {
-  if (!isAutoMode_)
+  if (!isAutoMode_ || isExportBusy())
     return;
 
   if (autoModeIsBeat_)
@@ -7942,7 +8202,7 @@ void MilkdropModule::updateWaveFromSlider(int row, float proportion)
 
 void MilkdropModule::reloadCurrentPresetForWave()
 {
-  if (glView == nullptr)
+  if (glView == nullptr || isExportBusy())
     return;
 
   // 嵌入态由 Editor 全局 projectM 渲染；浮动态由 GLView 本地 projectM 渲染。

@@ -10,6 +10,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/HoverHelp.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/palette/ThemeLibrary.h"
@@ -2468,7 +2469,7 @@ bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::keyPressed(
   // 键盘事件必须直接路由到本窗口的模块，调用其公开 API 以操作本地渲染器。
   // 不能转发给 Editor::keyPressed，否则会误操作 workspace 中其它嵌入态 Milkdrop。
   if (auto* milk = dynamic_cast<MilkdropModule*>(&module_)) {
-    if (! milk->isKeyboardControlEnabled())
+    if (! milk->isKeyboardControlEnabled() || milk->isExportBusy())
       return false;
     if (key == juce::KeyPress::leftKey)  { milk->prevPreset();   return true; }
     if (key == juce::KeyPress::rightKey) { milk->nextPreset();   return true; }
@@ -11891,6 +11892,9 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   if (milk == nullptr || ! milk->isKeyboardControlEnabled())
     return false;
 
+  if (milk->isExportBusy())
+    return false;
+
   if (key == juce::KeyPress::leftKey)  { milk->prevPreset();   return true; }
   if (key == juce::KeyPress::rightKey) { milk->nextPreset();   return true; }
   if (key == juce::KeyPress::spaceKey) { milk->randomPreset(); return true; }
@@ -15427,16 +15431,19 @@ void Y2KmeterAudioProcessorEditor::PushMilkdropPcm(
 }
 
 void Y2KmeterAudioProcessorEditor::RequestMilkdropPresetDelta(int delta) {
+  if (isMilkdropExportBusy()) return;
   milkdrop_requested_preset_delta_.fetch_add(delta);
   RequestGlFrame();
 }
 
 void Y2KmeterAudioProcessorEditor::RequestMilkdropPresetJump(int index) {
+  if (isMilkdropExportBusy()) return;
   milkdrop_requested_preset_jump_.store(index);
   RequestGlFrame();
 }
 
 bool Y2KmeterAudioProcessorEditor::RequestMilkdropPresetByFileName(const juce::String& fileName) {
+  if (isMilkdropExportBusy()) return false;
   const auto clean = fileName.trim();
   if (! y2k::preset::isSafeMilkdropPresetFileName (clean))
     return false;
@@ -15460,6 +15467,7 @@ bool Y2KmeterAudioProcessorEditor::RequestMilkdropPresetByFileName(const juce::S
 }
 
 void Y2KmeterAudioProcessorEditor::RequestMilkdropPresetRandom() {
+  if (isMilkdropExportBusy()) return;
   milkdrop_requested_preset_random_.store(true);
   RequestGlFrame();
 }
@@ -15705,6 +15713,8 @@ void Y2KmeterAudioProcessorEditor::pullMilkdropAutomationParams()
 {
     if (! isPluginHost)
         return;   // Standalone 无宿主参数，无需同步。
+    if (isMilkdropExportBusy())
+        return;   // 视频导出锁定期间，阻止宿主自动化切换预设或修改轮播状态。
 
     pullingParams_ = true;   // 抑制 pull 过程中 SetMilkdrop*State 内部触发的 push
     auto& apvts = processor.getApvts();
@@ -16649,6 +16659,10 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
                                   || (pkg.floatingTree.isValid() && pkg.floatingTree.getNumChildren() > 0);
     if (pkg.kind != y2k::preset::PresetKind::paletteOnly && hasLayoutOrFloating)
     {
+        // Steam Workshop direct-apply isolation: newly created TrackCard / Notes modules apply
+        // Workshop XML verbatim without restoring or overwriting user's local sticky backup.
+        y2k::ui::ModuleStickyBackup::ScopedWorkshopApply workshopStickyGuard;
+
         // Pre-validate layout tree type before opening the undo transaction or closing floating windows
         if (pkg.layoutTree.isValid() && ! pkg.layoutTree.hasType ("PBEQ_Layout"))
         {
@@ -17441,6 +17455,13 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                 if (auto* ed = safeEd.getComponent())
                     ed->cancelMilkdropExportFrameAsync();
             };
+            snap.onMilkdropExportStarted = [safeEd, floatingMd]()
+            {
+                if (auto* fmd = floatingMd.getComponent())
+                    fmd->beginExportSession();
+                if (auto* ed = safeEd.getComponent())
+                    ed->beginMilkdropExportSession();
+            };
             snap.onMilkdropExportFinished = [safeEd, floatingMd]()
             {
                 if (auto* fmd = floatingMd.getComponent())
@@ -17635,7 +17656,8 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
         // Lock user's exact active preset for the entire export session (zero random auto-cuts!)
         if (! milkdrop_export_preset_locked_)
         {
-            api.setPresetDuration (milkdrop_pm_handle_, 999999.0);
+            api.setPresetLocked   (milkdrop_pm_handle_, true);
+            api.setPresetDuration (milkdrop_pm_handle_, 1e9);
             api.setHardCutEnabled (milkdrop_pm_handle_, false);
             milkdrop_export_preset_locked_ = true;
         }
@@ -17788,6 +17810,40 @@ void Y2KmeterAudioProcessorEditor::cancelMilkdropExportFrameAsync()
     }
 }
 
+void Y2KmeterAudioProcessorEditor::notifyMilkdropExportStateChanged()
+{
+    const bool busy = isMilkdropExportBusy();
+    auto applyTo = [busy] (MilkdropModule* md)
+    {
+        if (md == nullptr)
+            return;
+        if (busy)
+            md->onExportSessionStarted();
+        else
+            md->onExportSessionEnded();
+    };
+
+    if (workspace != nullptr)
+    {
+        for (int i = 0; i < workspace->getNumModules(); ++i)
+            applyTo (dynamic_cast<MilkdropModule*> (workspace->getModule (i)));
+    }
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd != nullptr)
+            applyTo (dynamic_cast<MilkdropModule*> (wnd->getHostedModule()));
+    }
+    repaint();
+}
+
+void Y2KmeterAudioProcessorEditor::beginMilkdropExportSession()
+{
+    milkdrop_export_active_.store (true, std::memory_order_release);
+    milkdrop_preview_capture_pending_.store (false, std::memory_order_release);
+    milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
+    notifyMilkdropExportStateChanged();
+}
+
 void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
 {
     cancelMilkdropExportFrameAsync();
@@ -17842,14 +17898,17 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
                     if (milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
                         api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
                     api.setFps (milkdrop_pm_handle_, kMilkdropTargetFps);
+                    api.setPresetLocked (milkdrop_pm_handle_, false);
                     api.setPresetDuration (milkdrop_pm_handle_, kMilkdropPresetDuration);
                     api.setHardCutEnabled (milkdrop_pm_handle_, false);
                 }
             }
         }, /*blockUntilFinished=*/ false);
         RequestGlFrame();
-        repaint();
     }
+
+    if (! editorBeingDestructed.load (std::memory_order_acquire))
+        notifyMilkdropExportStateChanged();
 }
 
 juce::Image Y2KmeterAudioProcessorEditor::getCachedLiveMilkdropSnapshot()

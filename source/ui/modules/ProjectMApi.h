@@ -187,6 +187,7 @@ public:
     void setPresetDuration     (projectm_handle instance, double seconds) const;
     void setSoftCutDuration    (projectm_handle instance, double seconds) const;
     void setHardCutEnabled     (projectm_handle instance, bool enabled) const;
+    void setPresetLocked       (projectm_handle instance, bool locked) const;
     void loadPresetFile        (projectm_handle instance,
                                 const std::string& filename,
                                 bool smoothTransition) const;
@@ -236,6 +237,7 @@ private:
     using Fn_projectm_set_preset_duration  = void (*)(projectm_handle, double);
     using Fn_projectm_set_soft_cut_duration= void (*)(projectm_handle, double);
     using Fn_projectm_set_hard_cut_enabled = void (*)(projectm_handle, bool);
+    using Fn_projectm_set_preset_locked    = void (*)(projectm_handle, bool);
     using Fn_projectm_load_preset_file     = void (*)(projectm_handle, const char*, bool);
     using Fn_projectm_load_preset_data     = void (*)(projectm_handle, const char*, bool);
     using Fn_projectm_pcm_add_float        = void (*)(projectm_handle, const float*, unsigned int, projectm_channels);
@@ -251,6 +253,7 @@ private:
     Fn_projectm_set_preset_duration  fn_setPresetDuration  = nullptr;
     Fn_projectm_set_soft_cut_duration fn_setSoftCutDuration = nullptr;
     Fn_projectm_set_hard_cut_enabled fn_setHardCutEnabled  = nullptr;
+    Fn_projectm_set_preset_locked    fn_setPresetLocked    = nullptr;
     Fn_projectm_load_preset_file     fn_loadPresetFile     = nullptr;
     Fn_projectm_load_preset_data     fn_loadPresetData     = nullptr;
     Fn_projectm_pcm_add_float        fn_pcmAddFloat        = nullptr;

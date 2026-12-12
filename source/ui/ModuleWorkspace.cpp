@@ -5501,32 +5501,34 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     const bool hasWorkshop = workshopUiVisible;
     const bool hasWizard   = layoutPresetUiVisible;
 
+    using Icon = y2k::ui::PresetAccordionIcon;
+
     if (onOpenShareCardClicked)
     {
        #if JUCE_MAC
-        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Cmd+Shift+S)"), false, true });
+        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Cmd+Shift+S)"), false, true, Icon::shareCard });
        #else
-        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Ctrl+Shift+S)"), false, true });
+        st.utilityItems.push_back ({ kPresetActionShareCard, y2k::tr ("Desk Share Card (Ctrl+Shift+S)"), false, true, Icon::shareCard });
        #endif
     }
     if (onOpenExportVideoClicked)
     {
-        st.utilityItems.push_back ({ kPresetActionExportVideo, y2k::tr ("Export Video (MP4)..."), false, true });
+        st.utilityItems.push_back ({ kPresetActionExportVideo, y2k::tr ("Export Video (MP4)..."), false, true, Icon::exportVideo });
     }
     if (hasWizard)
     {
-        st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true });
-        st.utilityItems.push_back ({ kPresetActionObsGuide,         y2k::tr ("OBS Capture Help..."),   false, true });
+        st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true, Icon::quickWizard });
+        st.utilityItems.push_back ({ kPresetActionObsGuide,         y2k::tr ("OBS Capture Help..."),   false, true, Icon::obsGuide });
     }
     if (hasLocal)
     {
-        st.utilityItems.push_back ({ kPresetActionSaveLocal, y2k::tr ("Save Preset Locally"), false, true });
-        st.utilityItems.push_back ({ kPresetActionLoadLocal, y2k::tr ("Load Local Preset"),   false, true });
+        st.utilityItems.push_back ({ kPresetActionSaveLocal, y2k::tr ("Save Preset Locally"), false, true, Icon::saveLocal });
+        st.utilityItems.push_back ({ kPresetActionLoadLocal, y2k::tr ("Load Local Preset"),   false, true, Icon::loadLocal });
     }
     if (hasWorkshop)
     {
-        st.utilityItems.push_back ({ kPresetActionWorkshopPublish,  y2k::tr ("Share to Workshop"),      false, true });
-        st.utilityItems.push_back ({ kPresetActionWorkshopDownload, y2k::tr ("Download from Workshop"), false, true });
+        st.utilityItems.push_back ({ kPresetActionWorkshopPublish,  y2k::tr ("Share to Workshop"),      false, true, Icon::workshopShare });
+        st.utilityItems.push_back ({ kPresetActionWorkshopDownload, y2k::tr ("Download from Workshop"), false, true, Icon::workshopDownload });
     }
 
     if (! layoutPresetUiVisible)
@@ -5536,6 +5538,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup stickGrp;
         stickGrp.title = y2k::tr ("Stick Layouts");
+        stickGrp.icon  = Icon::grpStick;
         if (stickEdge == 2 || stickEdge == 3)
         {
             const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
@@ -5565,6 +5568,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Everyday & Desktop");
+        grp.icon  = Icon::grpEveryday;
         grp.items = {
             { (int) LayoutPreset::defaultGrid,       y2k::tr ("Default Workspace"),  false, true },
             { (int) LayoutPreset::organicMusicDesk,  y2k::tr ("Organic Music Desk"), false, true },
@@ -5582,6 +5586,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Mixing & Audio Analysis");
+        grp.icon  = Icon::grpMixing;
         grp.items = {
             { (int) LayoutPreset::mixingConsole,         y2k::tr ("Mixing Console"),          false, true },
             { (int) LayoutPreset::dawAbletonClassic,     y2k::tr ("DAW: Ableton Classic"),    false, true },
@@ -5598,6 +5603,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("9:16 Vertical Recording");
+        grp.icon  = Icon::grpVertical;
         grp.items = {
             { (int) LayoutPreset::verticalCyberBeat,       y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
             { (int) LayoutPreset::verticalCrtUnderground,  y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
@@ -5610,6 +5616,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Visuals & Streaming");
+        grp.icon  = Icon::grpVisuals;
         grp.items = {
             { (int) LayoutPreset::cybergothVisualWall, y2k::tr ("Cybergoth Visual Wall"),     false, true },
             { (int) LayoutPreset::crtPhosphorTerminal, y2k::tr ("CRT Phosphor Terminal"),     false, true },
@@ -5626,6 +5633,7 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     {
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Full Screen");
+        grp.icon  = Icon::grpFullscreen;
         grp.items = {
             { (int) LayoutPreset::fullRetroOsCommandDeck, y2k::tr ("Full: Retro OS Command Deck"), false, true },
             { (int) LayoutPreset::fullDeepAnalysis,       y2k::tr ("Full: Deep Analysis"),         false, true },

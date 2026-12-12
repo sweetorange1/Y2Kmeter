@@ -204,10 +204,23 @@ public:
     juce::Rectangle<int> GetContentLocalBounds() const;
 
     // === Bug 5: P08 Non-blocking floating GPU MilkDrop export (FBO + Windows FBO-0 + tint_pass) ===
+    void beginExportSession();
     bool submitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
     int  pollExportFrameAsync (juce::Image& outImage);
     void cancelExportFrameAsync();
     void endExportSession();
+    void onExportSessionStarted();
+    void onExportSessionEnded();
+    bool isExportBusy() const noexcept;
+    void setExportBusyOverrideForTest (bool busy) noexcept;
+    void setAutoSwitchTimeForTest (juce::uint32 ms) noexcept { lastAutoSwitchTime_ = ms; }
+    juce::uint32 getAutoSwitchTimeForTest() const noexcept   { return lastAutoSwitchTime_; }
+    void setAutoModeStateForTest (bool enabled, bool beatMode, float intervalSec) noexcept
+    {
+        isAutoMode_ = enabled;
+        autoModeIsBeat_ = beatMode;
+        autoIntervalSeconds_ = intervalSec;
+    }
 
     // === 预设索引持久化 ===
     juce::ValueTree saveModuleSpecificState() const override;
@@ -449,6 +462,8 @@ private:
         void DestroyExportFbosOnGl();
 
     public:
+        void BeginExportSession();
+        bool IsExportActive() const noexcept { return export_active_.load (std::memory_order_acquire); }
         bool SubmitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
         int  PollExportFrameAsync (juce::Image& outImage);
         void CancelExportFrameAsync();
@@ -687,6 +702,9 @@ private:
     void applyWaveToEditor();                                           ///< 写回 Editor 全局 wave 状态
     void updateWaveFromSlider(int row, float proportion);               ///< 0=X,1=Y,2=R,3=G,4=B,5=A,6=Mystery
 
+    void paintExportBusyOverlay(juce::Graphics& g, juce::Rectangle<int> content) const;
+    void dismissInteractivePanelsForExport();
+
     // ---- 全局变换偏移控制（tweak 按钮 + 双向偏移滑块，后处理 uv 实时生效）----
     void toggleTweakPanel();                                            ///< 展开/收起全局变换偏移控制器
     void paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> topBar);
@@ -707,6 +725,9 @@ private:
 
     // ---- 键盘控制开关 ----
     bool keyboardControlEnabled_ { false }; ///< false(默认未按下) = 不受键盘控制；true(按下态) = 启用 Left/Right/Space 预设快捷键
+
+    // ---- 导出占用锁定（测试覆盖开关）----
+    bool exportBusyOverrideForTest_ { false };
 
     // ---- 自动轮播模式 ----
     bool isAutoMode_ { false };          ///< 自动轮播开关（控制 checkAutoMode 是否工作）

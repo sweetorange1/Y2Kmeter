@@ -28,10 +28,12 @@
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/system/SystemMediaInfo.h"
 #include "source/ui/ModuleControlDrawer.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/UtilityModule.h"
 
 #include <atomic>
 #include <cmath>
@@ -1330,6 +1332,220 @@ void dumpP05Screenshots (const juce::File& outDir)
     }
 }
 
+void testDirective3StickyBackupForTrackCardAndNotes()
+{
+    using y2k::ui::ModuleStickyBackup;
+    std::cout << "\n=== T9: Directive 3 Sticky Content Protection (TrackCard & Notes) ===\n";
+
+    // 1) Verify test-mode / no-override protection never touches real %APPDATA%
+    ModuleStickyBackup::setFileOverride ({});
+    ModuleStickyBackup::setEnabled (true);
+    check (! ModuleStickyBackup::isEffectiveDiskIoAllowed(),
+           "Default %APPDATA% sticky disk I/O is auto-disabled in *_test executables without override");
+
+    const auto tempFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("y2k_p05_sticky_test_" + juce::String (juce::Time::getHighResolutionTicks()) + ".settings");
+    tempFile.deleteFile();
+    ModuleStickyBackup::setFileOverride (tempFile);
+    check (ModuleStickyBackup::isEffectiveDiskIoAllowed(),
+           "Explicit temp file override enables hermetic sticky backup I/O");
+
+    AnalyserHub hub;
+    hub.prepare (48000.0, 512);
+
+    // Helper: create deterministic test cover image (SoftwareImageType)
+    juce::Image coverImg (juce::Image::ARGB, 64, 64, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics g (coverImg);
+        g.fillAll (juce::Colour (0xff180820));
+        g.setColour (juce::Colour (0xffff4fb5));
+        g.fillRect (12, 12, 40, 40);
+    }
+
+    // 2) TrackCard Primary save -> Delete -> Re-Add auto-restore (including cover art)
+    {
+        TrackCardModule tc1 (hub, false);
+        tc1.setTrackTitle ("MIDNIGHT ACID");
+        tc1.setProducerCredit ("PROD. BY @ISAAC");
+        tc1.setCustomBpm ("138");
+        tc1.setCustomKey ("F#m");
+        tc1.setStyle (TrackCardModule::Style::compactBar);
+        tc1.setPixelCoverFilterEnabled (true);
+        tc1.setCustomCoverImage (coverImg);
+        check (tempFile.existsAsFile() && tempFile.getSize() > 32,
+               "Primary TrackCard edits save atomically to sticky backup file");
+    } // tc1 deleted -> backup MUST survive!
+
+    check (ModuleStickyBackup::getLiveTrackCardCountForTest() == 0,
+           "TrackCard registry returns to 0 after deletion");
+    {
+        ModuleStickyBackup::TrackCardData probe;
+        check (ModuleStickyBackup::loadTrackCard (probe) && probe.valid
+               && probe.trackTitle == "MIDNIGHT ACID" && probe.coverArtPngB64.isNotEmpty(),
+               "Deleting TrackCard #1 preserves sticky backup intact");
+    }
+
+    // 3) Re-add #1b (auto-restores) + Concurrent #2 (Secondary: starts fresh & NEVER overwrites!)
+    {
+        auto tc1b = std::make_unique<TrackCardModule> (hub, false);
+        check (tc1b->getTrackTitle() == "MIDNIGHT ACID"
+               && tc1b->getProducerCredit() == "PROD. BY @ISAAC"
+               && tc1b->getCustomBpm() == "138"
+               && tc1b->getCustomKey() == "F#m"
+               && tc1b->getStyle() == TrackCardModule::Style::compactBar
+               && tc1b->isPixelCoverFilterEnabled()
+               && tc1b->hasCustomCoverImage(),
+               "Freshly re-added TrackCard #1b auto-restores all fields + cover art from sticky backup");
+
+        auto tc2 = std::make_unique<TrackCardModule> (hub, false);
+        check (tc2->getTrackTitle() == "UNTITLED PROJECT" && ! tc2->hasCustomCoverImage(),
+               "Concurrent 2nd TrackCard #2 starts fresh (does NOT inherit Primary backup)");
+
+        tc2->setTrackTitle ("SECONDARY SCRATCH");
+        tc2->setProducerCredit ("PROD. BY @NOBODY");
+        {
+            ModuleStickyBackup::TrackCardData probe;
+            check (ModuleStickyBackup::loadTrackCard (probe) && probe.trackTitle == "MIDNIGHT ACID",
+                   "Editing Secondary TrackCard #2 NEVER overwrites Primary sticky backup");
+        }
+
+        // Delete #1b while #2 stays alive -> #1b's backup stays intact; #2 passively becomes Primary without saving!
+        tc1b.reset();
+        {
+            ModuleStickyBackup::TrackCardData probe;
+            check (ModuleStickyBackup::loadTrackCard (probe) && probe.trackTitle == "MIDNIGHT ACID",
+                   "Deleting Primary #1b while #2 exists preserves #1b backup without overwriting from #2");
+        }
+
+        // Now user actively edits promoted Primary #2 -> updates sticky backup!
+        tc2->setTrackTitle ("PROMOTED PRIMARY");
+        {
+            ModuleStickyBackup::TrackCardData probe;
+            check (ModuleStickyBackup::loadTrackCard (probe) && probe.trackTitle == "PROMOTED PRIMARY",
+                   "Active edit on promoted Primary #2 updates sticky backup");
+        }
+    }
+
+    // 4) Notes (UtilityModule ToolKind::notes) Primary save + TrackCard sibling preservation + Multi-Instance
+    {
+        UtilityModule ut1;
+        ut1.selectTool (y2k::util::ToolKind::notes);
+        ut1.setParamValue ("noteSize", 19.0);
+        ut1.setNotesTextByUserForTest ("Kick -3dB\nSnare +1dB");
+        // Switch away to calculator -> MUST NOT erase backup
+        ut1.selectTool (y2k::util::ToolKind::calculator);
+    }
+    check (ModuleStickyBackup::getLiveNotesCountForTest() == 0,
+           "Notes registry returns to 0 after switch/destruction");
+    {
+        ModuleStickyBackup::TrackCardData tcProbe;
+        ModuleStickyBackup::NotesData ntProbe;
+        check (ModuleStickyBackup::loadTrackCard (tcProbe) && tcProbe.trackTitle == "PROMOTED PRIMARY"
+               && ModuleStickyBackup::loadNotes (ntProbe) && ntProbe.valid
+               && ntProbe.text == "Kick -3dB\nSnare +1dB" && std::abs (ntProbe.noteSize - 19.0f) < 0.01f,
+               "Notes save preserves TrackCard sibling section & survives tool switch + delete");
+    }
+
+    {
+        auto ut1b = std::make_unique<UtilityModule>();
+        ut1b->selectTool (y2k::util::ToolKind::notes);
+        check (ut1b->getNotesTextForTest() == "Kick -3dB\nSnare +1dB"
+               && std::abs (ut1b->getNotesFontSizeForTest() - 19.0f) < 0.01f,
+               "Re-added Notes #1b auto-restores text + font size from sticky backup");
+
+        auto ut2 = std::make_unique<UtilityModule>();
+        ut2->selectTool (y2k::util::ToolKind::notes);
+        check (ut2->getNotesTextForTest().isEmpty() && std::abs (ut2->getNotesFontSizeForTest() - 15.0f) < 0.01f,
+               "Concurrent 2nd Notes #2 starts empty (First Instance Only rule)");
+
+        ut2->setNotesTextByUserForTest ("TEMP SECONDARY NOTE");
+        {
+            ModuleStickyBackup::NotesData ntProbe;
+            check (ModuleStickyBackup::loadNotes (ntProbe) && ntProbe.text == "Kick -3dB\nSnare +1dB",
+                   "Editing Secondary Notes #2 NEVER overwrites Primary Notes sticky backup");
+        }
+
+        // Delete #1b -> #1b's backup untouched
+        ut1b.reset();
+        {
+            ModuleStickyBackup::NotesData ntProbe;
+            check (ModuleStickyBackup::loadNotes (ntProbe) && ntProbe.text == "Kick -3dB\nSnare +1dB",
+                   "Deleting Primary Notes #1b while #2 exists preserves Primary backup");
+        }
+    }
+
+    // 5) Steam Workshop Preset Direct-Apply Rule:
+    //    - Applies Workshop TrackCard & Notes verbatim (ZERO local bleed!)
+    //    - NEVER overwrites user's personal sticky backup!
+    {
+        // Author a Workshop TrackCard & Notes state and pass through real sanitizeModuleStateForShare
+        juce::ValueTree wsTcRaw ("state");
+        wsTcRaw.setProperty ("trackTitle", "WORKSHOP DEMO TRACK", nullptr);
+        wsTcRaw.setProperty ("producerCredit", "BY @WS_AUTHOR", nullptr);
+        wsTcRaw.setProperty ("customBpm", "124", nullptr);
+        wsTcRaw.setProperty ("customKey", "Cm", nullptr);
+        wsTcRaw.setProperty ("style", 0, nullptr);
+        const auto wsTcClean = y2k::preset::sanitizeModuleStateForShare ("track_card", wsTcRaw);
+
+        juce::ValueTree wsUtRaw ("state");
+        wsUtRaw.setProperty ("tool", (int) y2k::util::ToolKind::notes, nullptr);
+        juce::ValueTree wsTools ("tools");
+        juce::ValueTree wsNotes ("notes");
+        wsNotes.setProperty ("text", "Workshop author checklist", nullptr);
+        wsNotes.setProperty ("noteSize", 14.0, nullptr);
+        wsTools.appendChild (wsNotes, nullptr);
+        wsUtRaw.appendChild (wsTools, nullptr);
+        const auto wsUtClean = y2k::preset::sanitizeModuleStateForShare ("utility", wsUtRaw);
+
+        {
+            ModuleStickyBackup::ScopedWorkshopApply wsGuard;
+            TrackCardModule wsTc (hub, false);
+            wsTc.restoreModuleSpecificState (wsTcClean);
+            UtilityModule wsUt;
+            wsUt.restoreModuleSpecificState (wsUtClean);
+
+            check (wsTc.getTrackTitle() == "WORKSHOP DEMO TRACK"
+                   && ! wsTc.hasCustomCoverImage()
+                   && wsUt.getCurrentTool() == y2k::util::ToolKind::notes
+                   && wsUt.getNotesTextForTest() == "Workshop author checklist"
+                   && std::abs (wsUt.getNotesFontSizeForTest() - 14.0f) < 0.01f,
+                   "Workshop direct-apply loads Workshop TrackCard & Notes verbatim with zero stale local cover/text bleed");
+        }
+
+        // Personal sticky backup MUST remain 100% untouched after Workshop apply!
+        TrackCardModule afterTc (hub, false);
+        UtilityModule afterUt;
+        afterUt.selectTool (y2k::util::ToolKind::notes);
+        check (afterTc.getTrackTitle() == "PROMOTED PRIMARY"
+               && afterUt.getNotesTextForTest() == "Kick -3dB\nSnare +1dB"
+               && std::abs (afterUt.getNotesFontSizeForTest() - 19.0f) < 0.01f,
+               "User personal sticky backup survives Steam Workshop preset apply completely untouched");
+    }
+
+    // 6) OfflineVideoExporter ScopedSuppress isolation
+    {
+        ModuleStickyBackup::ScopedSuppress sup;
+        TrackCardModule offTc (hub, false);
+        offTc.setTrackTitle ("OFFLINE EXPORT TEMP");
+        UtilityModule offUt;
+        offUt.selectTool (y2k::util::ToolKind::notes);
+        offUt.setNotesTextByUserForTest ("OFFLINE NOTE TEMP");
+        check (ModuleStickyBackup::getLiveTrackCardCountForTest() == 0
+               && ModuleStickyBackup::getLiveNotesCountForTest() == 0,
+               "ScopedSuppress prevents offline modules from joining live sticky registries");
+    }
+    {
+        ModuleStickyBackup::TrackCardData tcProbe;
+        ModuleStickyBackup::NotesData ntProbe;
+        check (ModuleStickyBackup::loadTrackCard (tcProbe) && tcProbe.trackTitle == "PROMOTED PRIMARY"
+               && ModuleStickyBackup::loadNotes (ntProbe) && ntProbe.text == "Kick -3dB\nSnare +1dB",
+               "ScopedSuppress prevents offline modules from mutating sticky backup file");
+    }
+
+    ModuleStickyBackup::setFileOverride ({});
+    tempFile.deleteFile();
+}
+
 } // namespace
 
 int main (int argc, char* argv[])
@@ -1351,6 +1567,7 @@ int main (int argc, char* argv[])
     testRound2ViralPersistenceClearCoverAndStamps();
     testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick();
     testRound2NarrowCardImageBombAndOnboardingPolish();
+    testDirective3StickyBackupForTrackCardAndNotes();
 
     if (dumpDir != juce::File())
         dumpP05Screenshots (dumpDir);

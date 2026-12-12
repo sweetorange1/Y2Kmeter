@@ -301,6 +301,7 @@ void Api::resetSymbols()
     fn_setPresetDuration     = nullptr;
     fn_setSoftCutDuration    = nullptr;
     fn_setHardCutEnabled     = nullptr;
+    fn_setPresetLocked       = nullptr;
     fn_loadPresetFile        = nullptr;
     fn_loadPresetData        = nullptr;
     fn_pcmAddFloat           = nullptr;
@@ -519,6 +520,7 @@ void Api::resolveSymbols()
     fn_setPresetDuration   = (Fn_projectm_set_preset_duration)  resolveRequired ("projectm_set_preset_duration");
     fn_setSoftCutDuration  = (Fn_projectm_set_soft_cut_duration)resolveRequired ("projectm_set_soft_cut_duration");
     fn_setHardCutEnabled   = (Fn_projectm_set_hard_cut_enabled) resolveRequired ("projectm_set_hard_cut_enabled");
+    fn_setPresetLocked     = (Fn_projectm_set_preset_locked)    resolveOptional ("projectm_set_preset_locked");
     fn_loadPresetFile      = (Fn_projectm_load_preset_file)     resolveRequired ("projectm_load_preset_file");
     fn_loadPresetData      = (Fn_projectm_load_preset_data)     resolveOptional ("projectm_load_preset_data");
     fn_pcmAddFloat         = (Fn_projectm_pcm_add_float)        resolveRequired ("projectm_pcm_add_float");
@@ -639,6 +641,12 @@ void Api::setSoftCutDuration (projectm_handle h, double seconds) const
 void Api::setHardCutEnabled (projectm_handle h, bool enabled) const
 {
     if (available && h != nullptr) fn_setHardCutEnabled (h, enabled);
+}
+
+void Api::setPresetLocked (projectm_handle h, bool locked) const
+{
+    if (available && h != nullptr && fn_setPresetLocked != nullptr)
+        fn_setPresetLocked (h, locked);
 }
 
 void Api::loadPresetFile (projectm_handle h,

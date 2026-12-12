@@ -139,6 +139,7 @@ struct OfflineExportSpec
     WinampModule::OfflineExportState    winampSnapshot;
     MilkdropFrameProvider               milkdropFrameProvider;
     MilkdropAsyncProvider               milkdropAsyncProvider;
+    std::function<void()>               onMilkdropExportStarted;
     std::function<void()>               onMilkdropExportFinished;
     juce::Image                         liveMilkdropSnapshot; // Optional read-only live MilkDrop frame for idle WYSIWYG preview
 
@@ -147,7 +148,7 @@ struct OfflineExportSpec
     int                                 previewMaxEdge   = 540;
 
     VideoExportFormat                   format           = VideoExportFormat::landscape16x9;
-    VideoExportResolution               resolution       = VideoExportResolution::p1080;
+    VideoExportResolution               resolution       = VideoExportResolution::p2k;
     int                                 fps              = 60; // 30, 60, or 120 (4K capped to 60)
     double                              trimStartSec     = 0.0;
     double                              trimEndSec       = 5.0;

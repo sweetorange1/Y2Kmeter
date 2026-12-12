@@ -154,6 +154,9 @@ private:
     void beginInlineEdit (InlineEditField field, juce::Rectangle<int> bounds);
     void commitInlineEdit (bool saveChanges);
 
+    void tryRestoreStickyBackup();
+    void saveStickyBackupIfPrimary() const;
+
     void resolveLiveDisplayStrings (const HostPlayheadSnapshot& ph,
                                     const y2k::media::SystemMediaSnapshot& mediaSnap,
                                     juce::String& outTitle,
@@ -197,6 +200,8 @@ private:
     AnalyserHub& hub_;
     const bool   isPluginHost_ = false;
     bool         frameListenerAttached_ = false;
+    bool         stickyRegistered_      = false;
+    bool         suppressStickySave_    = false;
 
     // 持久化配置（可导出脱敏，不含任何路径或 SMTC 私密曲目）
     Style        style_             = Style::studioPlate;

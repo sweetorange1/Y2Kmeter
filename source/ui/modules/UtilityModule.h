@@ -32,14 +32,22 @@ public:
     void   setParamValue  (const juce::String& id, double v) override;
     void   lookAndFeelChanged() override;
 
+    // 便签工具读写辅助（测试与外部脚本用，遵循 Primary 粘性备份规则）
+    y2k::util::ToolKind getCurrentTool() const noexcept { return tool; }
+    void         selectTool (y2k::util::ToolKind kind)  { setTool (kind, false, false); }
+    void         setNotesTextByUserForTest (const juce::String& text);
+    juce::String getNotesTextForTest() const;
+    float        getNotesFontSizeForTest() const;
+
 protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override;
 
 private:
-    void setTool (y2k::util::ToolKind kind, bool force = false);
+    void setTool (y2k::util::ToolKind kind, bool force = false, bool fromStateRestore = false);
     void captureCurrentToolState() const;
+    void saveStickyNotesIfPrimary() const;
     void updateTitle();
     void syncBackdropMode();
 
@@ -49,8 +57,10 @@ private:
     // 所有工具的状态（子节点名 = toolStateName）；save() 是 const，故 mutable
     mutable juce::ValueTree toolStates { "tools" };
 
-    int themeToken        = -1;
-    int chromaRevealToken = -1;
+    bool notesRegistered_    = false;
+    bool suppressStickySave_ = false;
+    int  themeToken          = -1;
+    int  chromaRevealToken   = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UtilityModule)
 };

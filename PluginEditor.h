@@ -1370,8 +1370,11 @@ private:
     int          pollMilkdropExportFrameAsync (juce::Image& outImage);
     void         cancelMilkdropExportFrameAsync();
     void         processPendingMilkdropExportOnGl();
+    void         beginMilkdropExportSession();
     void         endMilkdropExportSession();
+    void         notifyMilkdropExportStateChanged();
 public:
+    bool         isMilkdropExportBusy() const noexcept { return milkdrop_export_active_.load (std::memory_order_acquire); }
     static bool  computeMilkdropExportRenderSizeForTest (bool hasFboApi, int reqW, int reqH, int physW, int physH, int& outW, int& outH) noexcept;
 private:
     std::shared_ptr<MilkdropAsyncExportSlot> milkdrop_export_slot_ { std::make_shared<MilkdropAsyncExportSlot>() };

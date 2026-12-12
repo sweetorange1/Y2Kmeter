@@ -53,6 +53,11 @@ namespace y2k::util
         virtual void   save (juce::ValueTree& state) const          { juce::ignoreUnused (state); }
         virtual void   restore (const juce::ValueTree& state)       { juce::ignoreUnused (state); }
 
+        // 返回并清除尚未落盘的用户主动编辑标记（如便签 700ms 防抖期内的实时输入）
+        virtual bool   consumePendingUserEdit()                     { return false; }
+        // 测试/API 辅助：模拟用户主动修改文本（走真实编辑回调，非 restore）
+        virtual void   setUserTextForTest (const juce::String& txt) { juce::ignoreUnused (txt); }
+
         // 主题 / 语言切换后调用（TextEditor 等缓存了颜色 / 字体的子控件需要刷新）
         virtual void   themeChanged() { repaint(); }
 

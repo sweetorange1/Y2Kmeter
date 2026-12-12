@@ -2,6 +2,7 @@
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 
@@ -411,6 +412,15 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
     setWantsKeyboardFocus (false);
     setDefaultSize (420, 152);
     setMinSize (260, 70);
+
+    if (! y2k::ui::ModuleStickyBackup::isSuppressed())
+    {
+        stickyRegistered_ = true;
+        const bool isPrimary = y2k::ui::ModuleStickyBackup::registerTrackCard (this);
+        if (isPrimary && ! y2k::ui::ModuleStickyBackup::isWorkshopApplyActive())
+            tryRestoreStickyBackup();
+    }
+
     updateSubscriptions();
 }
 
@@ -418,12 +428,82 @@ TrackCardModule::~TrackCardModule()
 {
     stopTimer();
     commitInlineEdit (false);
+    if (stickyRegistered_)
+    {
+        y2k::ui::ModuleStickyBackup::unregisterTrackCard (this);
+        stickyRegistered_ = false;
+    }
     if (frameListenerAttached_)
     {
         hub_.removeFrameListener (this);
         frameListenerAttached_ = false;
     }
     mediaSub_.reset();
+}
+
+void TrackCardModule::tryRestoreStickyBackup()
+{
+    y2k::ui::ModuleStickyBackup::TrackCardData data;
+    if (! y2k::ui::ModuleStickyBackup::loadTrackCard (data) || ! data.valid)
+        return;
+
+    const bool prevSuppress = suppressStickySave_;
+    suppressStickySave_ = true;
+
+    style_            = static_cast<Style> (juce::jlimit (0, 1, data.style));
+    trackTitle_       = data.trackTitle.substring (0, 80);
+    producerCredit_   = data.producerCredit.substring (0, 60);
+    customBpm_        = data.customBpm.trim().substring (0, 16);
+    customKey_        = data.customKey.trim().substring (0, 16);
+    showBpmKey_       = data.showBpmKey;
+    showTransportBar_ = data.showTransportBar;
+    showCoverSlot_    = data.showCoverSlot;
+    pixelCoverFilter_ = data.pixelCoverFilter;
+    followSystem_     = (! isPluginHost_) && data.followSystem;
+
+    customCoverSrc_     = {};
+    customCoverDisplay_ = {};
+    cachedCoverPngB64_.clear();
+    if (data.coverArtPngB64.isNotEmpty())
+    {
+        auto decoded = decodeCoverFromBase64 (data.coverArtPngB64);
+        if (decoded.isValid())
+        {
+            customCoverSrc_       = makeSquareSoftwareCover (decoded, 128);
+            customCoverPixelFlag_ = ! pixelCoverFilter_;
+            cachedCoverPngB64_    = data.coverArtPngB64;
+            rebuildCachedCoversIfNeeded (latestMediaSnap_);
+        }
+    }
+
+    suppressStickySave_ = prevSuppress;
+}
+
+void TrackCardModule::saveStickyBackupIfPrimary() const
+{
+    if (! stickyRegistered_
+        || suppressStickySave_
+        || y2k::ui::ModuleStickyBackup::isSuppressed()
+        || y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
+        || ! y2k::ui::ModuleStickyBackup::isPrimaryTrackCard (this))
+    {
+        return;
+    }
+
+    y2k::ui::ModuleStickyBackup::TrackCardData data;
+    data.valid            = true;
+    data.trackTitle       = trackTitle_;
+    data.producerCredit   = producerCredit_;
+    data.customBpm        = customBpm_;
+    data.customKey        = customKey_;
+    data.style            = (int) style_;
+    data.showBpmKey       = showBpmKey_;
+    data.showTransportBar = showTransportBar_;
+    data.showCoverSlot    = showCoverSlot_;
+    data.pixelCoverFilter = pixelCoverFilter_;
+    data.followSystem     = followSystem_;
+    data.coverArtPngB64   = cachedCoverPngB64_;
+    y2k::ui::ModuleStickyBackup::saveTrackCard (data);
 }
 
 void TrackCardModule::visibilityChanged()
@@ -598,6 +678,7 @@ void TrackCardModule::setStyle (Style s)
 {
     if (style_ == s) return;
     style_ = s;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -606,6 +687,7 @@ void TrackCardModule::setTrackTitle (const juce::String& title)
     const auto trimmed = title.substring (0, 80);
     if (trackTitle_ == trimmed) return;
     trackTitle_ = trimmed;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -614,6 +696,7 @@ void TrackCardModule::setProducerCredit (const juce::String& credit)
     const auto trimmed = credit.substring (0, 60);
     if (producerCredit_ == trimmed) return;
     producerCredit_ = trimmed;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -622,6 +705,7 @@ void TrackCardModule::setCustomBpm (const juce::String& bpmText)
     const auto clean = bpmText.trim().substring (0, 16);
     if (customBpm_ == clean) return;
     customBpm_ = clean;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -630,6 +714,7 @@ void TrackCardModule::setCustomKey (const juce::String& keyText)
     const auto clean = keyText.trim().substring (0, 16);
     if (customKey_ == clean) return;
     customKey_ = clean;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -665,6 +750,7 @@ void TrackCardModule::setFollowSystemEnabled (bool enabled)
     if (followSystem_ == eff) return;
     followSystem_ = eff;
     updateSubscriptions();
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -673,6 +759,7 @@ void TrackCardModule::setShowBpmKeyEnabled (bool enabled)
     if (showBpmKey_ == enabled) return;
     showBpmKey_ = enabled;
     updateSubscriptions();
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -681,6 +768,7 @@ void TrackCardModule::setShowTransportBarEnabled (bool enabled)
     if (showTransportBar_ == enabled) return;
     showTransportBar_ = enabled;
     updateSubscriptions();
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -688,6 +776,7 @@ void TrackCardModule::setShowCoverSlotEnabled (bool enabled)
 {
     if (showCoverSlot_ == enabled) return;
     showCoverSlot_ = enabled;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -697,6 +786,7 @@ void TrackCardModule::setPixelCoverFilterEnabled (bool enabled)
     pixelCoverFilter_ = enabled;
     customCoverPixelFlag_ = ! enabled;
     cachedMediaArtGen_    = 0;
+    saveStickyBackupIfPrimary();
     repaint();
 }
 
@@ -710,6 +800,7 @@ bool TrackCardModule::setCustomCoverImage (const juce::Image& image)
     customCoverPixelFlag_ = ! pixelCoverFilter_;
     cachedCoverPngB64_    = encodeCoverToCompactBase64 (customCoverSrc_);
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
+    saveStickyBackupIfPrimary();
     if (isControlPanelOpen())
         refreshControlPanel();
     repaint();
@@ -746,6 +837,7 @@ void TrackCardModule::clearCustomCoverImage()
     customCoverSrc_     = {};
     customCoverDisplay_ = {};
     cachedCoverPngB64_.clear();
+    saveStickyBackupIfPrimary();
     if (isControlPanelOpen())
         refreshControlPanel();
     repaint();
@@ -789,6 +881,9 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (! state.isValid())
         return;
 
+    const bool prevSuppress = suppressStickySave_;
+    suppressStickySave_ = true;
+
     const int rawStyle = juce::jlimit (0, 1, (int) state.getProperty ("style", (int) Style::studioPlate));
     style_             = static_cast<Style> (rawStyle);
     trackTitle_        = state.getProperty ("trackTitle",       "UNTITLED PROJECT").toString().substring (0, 80);
@@ -801,6 +896,9 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
     pixelCoverFilter_  = (bool) state.getProperty ("pixelCoverFilter",  false);
     followSystem_      = (! isPluginHost_) && (bool) state.getProperty ("followSystem", false);
 
+    customCoverSrc_     = {};
+    customCoverDisplay_ = {};
+    cachedCoverPngB64_.clear();
     const auto b64 = state.getProperty ("coverArtPngB64", "").toString();
     if (b64.isNotEmpty())
     {
@@ -808,18 +906,13 @@ void TrackCardModule::restoreModuleSpecificState (const juce::ValueTree& state)
         if (decoded.isValid())
         {
             customCoverSrc_       = makeSquareSoftwareCover (decoded, 128);
-            customCoverDisplay_   = {};
             customCoverPixelFlag_ = ! pixelCoverFilter_;
             cachedCoverPngB64_    = b64;
+            rebuildCachedCoversIfNeeded (latestMediaSnap_);
         }
     }
-    else
-    {
-        customCoverSrc_     = {};
-        customCoverDisplay_ = {};
-        cachedCoverPngB64_.clear();
-    }
 
+    suppressStickySave_ = prevSuppress;
     updateSubscriptions();
     repaint();
 }

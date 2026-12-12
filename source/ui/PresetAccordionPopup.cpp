@@ -8,14 +8,195 @@ namespace y2k::ui
 namespace
 {
     constexpr int kBorderPx        = 2;
-    constexpr int kPadPx           = 5;
-    constexpr int kUtilRowH        = 24;
-    constexpr int kGroupRowH       = 26;
-    constexpr int kPresetRowH      = 23;
-    constexpr int kSepBandH        = 8;
-    constexpr int kMinPopupW       = 270;
-    constexpr int kMaxPopupW       = 336;
-    constexpr int kMaxPopupH       = 560;
+    constexpr int kPadPx           = 6;
+    constexpr int kUtilRowH        = 30;
+    constexpr int kGroupRowH       = 32;
+    constexpr int kPresetRowH      = 28;
+    constexpr int kSepBandH        = 10;
+    constexpr int kMinPopupW       = 310;
+    constexpr int kMaxPopupW       = 430;
+    constexpr int kMaxPopupH       = 620;
+
+    // Crisp 14x14 pixel-snapped hard-edge Y2K icon drawer (pure integer geometry, 0px corners, zero gradients/tofu)
+    void drawY2KPixelIcon (juce::Graphics& g,
+                           juce::Rectangle<int> slot,
+                           PresetAccordionIcon icon,
+                           juce::Colour fg,
+                           juce::Colour accent,
+                           bool isHot)
+    {
+        if (icon == PresetAccordionIcon::none)
+            return;
+
+        const int s  = juce::jmax (12, PinkXP::ui (14));
+        const int ox = slot.getCentreX() - s / 2;
+        const int oy = slot.getCentreY() - s / 2;
+        const auto px = [ox, oy, s] (int x, int y, int w, int h) -> juce::Rectangle<int>
+        {
+            const int x0 = ox + (x * s) / 14;
+            const int y0 = oy + (y * s) / 14;
+            const int x1 = ox + ((x + w) * s) / 14;
+            const int y1 = oy + ((y + h) * s) / 14;
+            return { x0, y0, juce::jmax (1, x1 - x0), juce::jmax (1, y1 - y0) };
+        };
+        const auto fill = [&] (int x, int y, int w, int h, juce::Colour col)
+        {
+            g.setColour (col);
+            g.fillRect (px (x, y, w, h));
+        };
+        const juce::Colour hi = isHot ? fg : accent;
+
+        switch (icon)
+        {
+            case PresetAccordionIcon::shareCard:
+                // Retro pixel camera / snapshot card
+                fill (4, 1, 5, 2, fg);       // top viewfinder bump
+                fill (1, 3, 12, 9, fg);      // outer body
+                fill (2, 4, 10, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (5, 5, 4, 5, fg);       // lens frame
+                fill (6, 6, 2, 3, hi);       // lens core
+                fill (10, 5, 1, 1, hi);      // flash dot
+                break;
+
+            case PresetAccordionIcon::exportVideo:
+                // Film clapperboard + play pixel
+                fill (1, 2, 12, 3, fg);      // clapper top bar
+                fill (3, 2, 2, 2, hi);       // stripe 1
+                fill (7, 2, 2, 2, hi);       // stripe 2
+                fill (11, 2, 1, 2, hi);      // stripe 3
+                fill (1, 5, 12, 8, fg);      // frame body
+                fill (2, 6, 10, 6, isHot ? PinkXP::dark : PinkXP::content);
+                fill (5, 7, 1, 4, hi);       // pixel play triangle
+                fill (6, 7, 1, 4, hi);
+                fill (7, 8, 2, 2, hi);
+                fill (9, 9, 1, 1, hi);
+                break;
+
+            case PresetAccordionIcon::quickWizard:
+                // Y2K 4-point pixel sparkle star + twin twinkle
+                fill (6, 1, 2, 12, hi);      // vertical beam
+                fill (1, 6, 12, 2, hi);      // horizontal beam
+                fill (4, 4, 6, 6, fg);       // inner diamond core
+                fill (6, 6, 2, 2, hi);       // center glint
+                fill (11, 2, 2, 2, fg);      // corner twinkle
+                fill (1, 11, 2, 2, fg);
+                break;
+
+            case PresetAccordionIcon::obsGuide:
+                // Retro CRT broadcast signal monitor with V-antennas
+                fill (3, 1, 2, 2, hi);       // left antenna tip
+                fill (5, 2, 1, 2, fg);
+                fill (9, 1, 2, 2, hi);       // right antenna tip
+                fill (8, 2, 1, 2, fg);
+                fill (1, 4, 12, 8, fg);      // CRT body
+                fill (2, 5, 8, 6, isHot ? PinkXP::dark : PinkXP::content);
+                fill (4, 7, 4, 2, hi);       // broadcast wave
+                fill (11, 6, 1, 1, hi);      // dial 1
+                fill (11, 9, 1, 1, hi);      // dial 2
+                fill (3, 12, 8, 1, fg);      // base
+                break;
+
+            case PresetAccordionIcon::saveLocal:
+                // Classic 3.5" floppy disk
+                fill (1, 1, 11, 12, fg);     // outer shell
+                fill (12, 2, 1, 11, fg);     // bevel corner
+                fill (4, 1, 6, 4, hi);       // top metal shutter
+                fill (8, 2, 1, 2, fg);       // shutter slot
+                fill (3, 7, 8, 5, isHot ? PinkXP::dark : PinkXP::content);
+                fill (4, 9, 6, 1, fg);       // label line 1
+                fill (4, 11, 4, 1, hi);      // label line 2
+                break;
+
+            case PresetAccordionIcon::loadLocal:
+                // Open pixel folder
+                fill (1, 2, 5, 2, hi);       // folder tab
+                fill (1, 4, 11, 8, fg);      // back folder
+                fill (2, 5, 9, 2, isHot ? PinkXP::dark : PinkXP::content);
+                fill (2, 6, 11, 6, fg);      // front open flap
+                fill (3, 7, 9, 4, hi);       // inner highlight flap
+                break;
+
+            case PresetAccordionIcon::workshopShare:
+                // Upload crate arrow
+                fill (6, 1, 2, 8, hi);       // arrow shaft
+                fill (4, 3, 6, 2, hi);       // arrow head mid
+                fill (5, 2, 4, 1, hi);       // arrow head tip
+                fill (1, 8, 2, 5, fg);       // crate left wall
+                fill (11, 8, 2, 5, fg);      // crate right wall
+                fill (1, 11, 12, 2, fg);     // crate base
+                break;
+
+            case PresetAccordionIcon::workshopDownload:
+                // Download crate arrow
+                fill (6, 1, 2, 7, hi);       // arrow shaft
+                fill (4, 5, 6, 2, hi);       // arrow head mid
+                fill (5, 7, 4, 1, hi);       // arrow head tip
+                fill (1, 8, 2, 5, fg);       // crate left wall
+                fill (11, 8, 2, 5, fg);      // crate right wall
+                fill (1, 11, 12, 2, fg);     // crate base
+                break;
+
+            case PresetAccordionIcon::grpEveryday:
+                // CRT desktop monitor + stand
+                fill (1, 1, 12, 9, fg);      // monitor bezel
+                fill (2, 2, 10, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (3, 4, 4, 3, hi);       // mini meter tile 1
+                fill (8, 3, 3, 5, fg);       // mini meter tile 2
+                fill (5, 10, 4, 2, fg);      // neck
+                fill (3, 12, 8, 1, fg);      // base
+                break;
+
+            case PresetAccordionIcon::grpMixing:
+                // 3-fader pixel mixer
+                fill (2, 1, 2, 12, fg);      // track 1
+                fill (6, 1, 2, 12, fg);      // track 2
+                fill (10, 1, 2, 12, fg);     // track 3
+                fill (1, 3, 4, 3, hi);       // fader cap 1
+                fill (5, 8, 4, 3, hi);       // fader cap 2
+                fill (9, 5, 4, 3, hi);       // fader cap 3
+                break;
+
+            case PresetAccordionIcon::grpVertical:
+                // 9:16 vertical phone frame
+                fill (3, 0, 8, 14, fg);      // phone body
+                fill (4, 2, 6, 9, isHot ? PinkXP::dark : PinkXP::content);
+                fill (5, 4, 4, 4, hi);       // 9:16 stage visual
+                fill (6, 12, 2, 1, hi);      // home bar
+                break;
+
+            case PresetAccordionIcon::grpVisuals:
+                // Pixel stage eye / cyber prism
+                fill (3, 2, 8, 2, fg);       // top lid
+                fill (1, 4, 2, 6, fg);       // left corner
+                fill (11, 4, 2, 6, fg);      // right corner
+                fill (3, 10, 8, 2, fg);      // bottom lid
+                fill (3, 4, 8, 6, isHot ? PinkXP::dark : PinkXP::content);
+                fill (5, 5, 4, 4, hi);       // glowing pupil
+                fill (6, 6, 2, 2, fg);       // center iris
+                break;
+
+            case PresetAccordionIcon::grpFullscreen:
+                // 4-corner fullscreen brackets + center dot
+                fill (1, 1, 4, 2, fg);  fill (1, 1, 2, 4, fg);    // TL
+                fill (9, 1, 4, 2, fg);  fill (11, 1, 2, 4, fg);   // TR
+                fill (1, 11, 4, 2, fg); fill (1, 9, 2, 4, fg);    // BL
+                fill (9, 11, 4, 2, fg); fill (11, 9, 2, 4, fg);   // BR
+                fill (5, 5, 4, 4, hi);                             // center stage
+                break;
+
+            case PresetAccordionIcon::grpStick:
+                // Edge dock bar
+                fill (1, 1, 12, 12, fg);
+                fill (2, 2, 10, 10, isHot ? PinkXP::dark : PinkXP::content);
+                fill (2, 2, 10, 4, hi);      // docked top strip
+                fill (3, 3, 3, 2, fg);       // strip meter block
+                fill (7, 3, 4, 2, fg);
+                break;
+
+            case PresetAccordionIcon::none:
+                break;
+        }
+    }
 }
 
 PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
@@ -45,23 +226,24 @@ PresetAccordionPopup::~PresetAccordionPopup()
 
 juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
 {
-    const auto font    = PinkXP::getNoteFont (10.5f, juce::Font::bold);
-    const auto subFont = PinkXP::getNoteFont (10.0f, juce::Font::plain);
+    const auto utilFont   = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+    const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+    const auto subFont    = PinkXP::getNoteFont (12.0f, juce::Font::plain);
 
-    int maxTextW = PinkXP::ui (210);
+    int maxTextW = PinkXP::ui (250);
     for (const auto& u : state_.utilityItems)
     {
-        const int w = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, font)) + PinkXP::ui (42);
+        const int w = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (u.label, utilFont)) + PinkXP::ui (52);
         maxTextW = juce::jmax (maxTextW, w);
     }
     for (const auto& g : state_.groups)
     {
         const juce::String hdr = g.title + " (" + juce::String ((int) g.items.size()) + ")";
-        const int gw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hdr, font)) + PinkXP::ui (48);
+        const int gw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (hdr, groupFont)) + PinkXP::ui (84);
         maxTextW = juce::jmax (maxTextW, gw);
         for (const auto& it : g.items)
         {
-            const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (it.label, subFont)) + PinkXP::ui (54);
+            const int iw = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (it.label, subFont)) + PinkXP::ui (68);
             maxTextW = juce::jmax (maxTextW, iw);
         }
     }
@@ -315,10 +497,10 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState clip (g);
     g.reduceClipRegion (inner.reduced (1));
 
-    const auto utilFont   = PinkXP::getNoteFont (10.5f, juce::Font::plain);
-    const auto groupFont  = PinkXP::getNoteFont (10.5f, juce::Font::bold);
-    const auto countFont  = PinkXP::getNoteFont (9.0f,  juce::Font::bold);
-    const auto presetFont = PinkXP::getNoteFont (10.0f, juce::Font::plain);
+    const auto utilFont   = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+    const auto groupFont  = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+    const auto countFont  = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+    const auto presetFont = PinkXP::getNoteFont (12.0f, juce::Font::plain);
 
     // 2) Separator between utility strip and preset groups
     if (separatorY_ >= 0)
@@ -351,6 +533,13 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             const auto textCol = ! rl.row.enabled ? PinkXP::ink.withAlpha (0.42f)
                                                   : (isHot ? PinkXP::selInk : PinkXP::ink);
             auto textRc = rc.reduced (PinkXP::ui (8), 0);
+            if (rl.row.icon != PresetAccordionIcon::none)
+            {
+                const auto iconSlot = textRc.removeFromLeft (PinkXP::ui (18));
+                textRc.removeFromLeft (PinkXP::ui (6));
+                drawY2KPixelIcon (g, iconSlot, rl.row.icon, textCol,
+                                  rl.row.enabled ? PinkXP::sel : PinkXP::ink.withAlpha (0.35f), isHot);
+            }
             g.setColour (textCol);
             PinkXP::SymbolGlyphs::drawText (g, rl.row.label, textRc, juce::Justification::centredLeft, utilFont);
         }
@@ -368,7 +557,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
 
             // Hard pixel disclosure triangle (▸ collapsed / ▾ expanded) — zero glyph tofu!
-            const int triSize = juce::jmax (5, PinkXP::ui (6));
+            const int triSize = juce::jmax (6, PinkXP::ui (7));
             const int triX    = rc.getX() + PinkXP::ui (8);
             const int triCy   = rc.getCentreY();
             juce::Path tri;
@@ -388,11 +577,11 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             g.fillPath (tri);
 
             // Count badge on right: "(7)"
-            auto work = rc.withTrimmedLeft (PinkXP::ui (20)).withTrimmedRight (PinkXP::ui (6));
+            auto work = rc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6));
             const juce::String countStr = "(" + juce::String (rl.row.childCount) + ")";
-            const int countW = juce::jmax (PinkXP::ui (26),
-                                           (int) std::ceil (juce::GlyphArrangement::getStringWidth (countFont, countStr)) + PinkXP::ui (8));
-            const auto badgeRc = work.removeFromRight (countW).reduced (0, PinkXP::ui (4));
+            const int countW = juce::jmax (PinkXP::ui (30),
+                                           (int) std::ceil (juce::GlyphArrangement::getStringWidth (countFont, countStr)) + PinkXP::ui (10));
+            const auto badgeRc = work.removeFromRight (countW).reduced (0, PinkXP::ui (5));
             g.setColour (isHot ? PinkXP::dark : PinkXP::content);
             g.fillRect (badgeRc);
             g.setColour (PinkXP::dark);
@@ -401,13 +590,19 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
             g.setFont (countFont);
             g.drawText (countStr, badgeRc, juce::Justification::centred, false);
 
-            work.removeFromRight (PinkXP::ui (4));
+            work.removeFromRight (PinkXP::ui (5));
+            if (rl.row.icon != PresetAccordionIcon::none)
+            {
+                const auto iconSlot = work.removeFromLeft (PinkXP::ui (18));
+                work.removeFromLeft (PinkXP::ui (5));
+                drawY2KPixelIcon (g, iconSlot, rl.row.icon, fg, PinkXP::sel, isHot);
+            }
             g.setColour (fg);
             PinkXP::SymbolGlyphs::drawText (g, rl.row.label, work, juce::Justification::centredLeft, groupFont);
         }
         else // presetItem (indented inside expanded group)
         {
-            const auto itemRc = rc.withTrimmedLeft (PinkXP::ui (10));
+            const auto itemRc = rc.withTrimmedLeft (PinkXP::ui (12));
             const auto bg = isHot
                                 ? PinkXP::sel
                                 : (rl.row.active ? PinkXP::content.interpolatedWith (PinkXP::sel, 0.16f)
@@ -417,7 +612,7 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
 
             // Left hard vertical tree guide rail
             g.setColour (PinkXP::sel);
-            g.fillRect (rc.getX() + PinkXP::ui (5), rc.getY(), 2, rc.getHeight());
+            g.fillRect (rc.getX() + PinkXP::ui (6), rc.getY(), 2, rc.getHeight());
 
             if (isHot || rl.row.active)
             {
@@ -425,17 +620,27 @@ void PresetAccordionPopup::paint (juce::Graphics& g)
                 g.drawRect (itemRc, 1);
             }
 
-            auto textRc = itemRc.reduced (PinkXP::ui (6), 0);
+            auto textRc = itemRc.reduced (PinkXP::ui (7), 0);
             const auto fg = isHot ? PinkXP::selInk : PinkXP::readableInkOn (bg);
 
-            // Active checkmark indicator square
-            const int dotSlot = PinkXP::ui (12);
-            const auto dotRc = textRc.removeFromLeft (dotSlot);
+            // Crisp mini layout-grid pixel glyph (accent-filled when active, clean pixel mini-grid when inactive)
+            const auto dotRc = textRc.removeFromLeft (PinkXP::ui (14));
+            textRc.removeFromLeft (PinkXP::ui (4));
+            const int gSz = juce::jmax (8, PinkXP::ui (9));
+            const juce::Rectangle<int> gridRc (dotRc.getCentreX() - gSz / 2, dotRc.getCentreY() - gSz / 2, gSz, gSz);
             if (rl.row.active)
             {
-                const int sq = juce::jmax (5, PinkXP::ui (5));
                 g.setColour (isHot ? PinkXP::selInk : PinkXP::sel);
-                g.fillRect (dotRc.getCentreX() - sq / 2, dotRc.getCentreY() - sq / 2, sq, sq);
+                g.fillRect (gridRc);
+                g.setColour (PinkXP::dark);
+                g.drawRect (gridRc, 1);
+            }
+            else
+            {
+                g.setColour (fg.withAlpha (isHot ? 0.90f : 0.52f));
+                g.drawRect (gridRc, 1);
+                g.fillRect (gridRc.getX() + gSz / 2, gridRc.getY(), 1, gSz);
+                g.fillRect (gridRc.getX(), gridRc.getY() + gSz / 2, gSz, 1);
             }
 
             g.setColour (fg);

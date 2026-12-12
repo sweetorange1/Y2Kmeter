@@ -1,4 +1,5 @@
 #include "source/export/OfflineVideoExporter.h"
+#include "source/ui/ModuleStickyBackup.h"
 
 #include "PluginProcessor.h"
 #include "source/analysis/AnalyserHub.h"
@@ -666,6 +667,9 @@ OfflineVideoExporter::~OfflineVideoExporter()
 
 bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& spec, juce::String& errorOut)
 {
+    // Offline export workspaces must NEVER register as sticky Primary or touch user's module_sticky_backup.settings
+    y2k::ui::ModuleStickyBackup::ScopedSuppress stickySuppress;
+
     // Item 1 P0 fix: clean up any leftover offline workspace objects ONLY — NEVER invoke/clear
     // the NEW spec_.onMilkdropExportFinished before Frame 0 is even rendered!
     teardownOfflineWorkspace (false);
@@ -899,6 +903,7 @@ void OfflineVideoExporter::teardownOfflineWorkspace (bool invokeExportFinishedCa
     staticBackdrop_ = {};
     if (invokeExportFinishedCallback)
     {
+        spec_.onMilkdropExportStarted = nullptr;
         if (auto cb = std::move (spec_.onMilkdropExportFinished))
         {
             spec_.onMilkdropExportFinished = nullptr;
@@ -913,9 +918,11 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
     // Strictly read-only idle preview: NEVER touch live MilkDrop export session or callbacks!
     previewSpec.milkdropAsyncProvider    = {};
     previewSpec.milkdropFrameProvider    = {};
+    previewSpec.onMilkdropExportStarted  = nullptr;
     previewSpec.onMilkdropExportFinished = nullptr;
     previewSpec.onPreviewFrame           = nullptr;
 
+    y2k::ui::ModuleStickyBackup::ScopedSuppress stickySuppress;
     OfflineVideoExporter probe;
     probe.spec_ = previewSpec;
     // For instant (<10ms) idle UI preview thumbnails (<=640px), cap preview rasterization at 1080p aspect-exact dims
@@ -1022,6 +1029,7 @@ bool OfflineVideoExporter::verifyOfflineLookAndFeelForTest (const OfflineExportS
     outCheckedControls = 0;
     outPinkXpControls  = 0;
 
+    y2k::ui::ModuleStickyBackup::ScopedSuppress stickySuppress;
     OfflineVideoExporter probe;
     probe.spec_ = spec;
     const auto res = getFormatResolution (spec.format, spec.resolution);
@@ -1172,6 +1180,9 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         workerFailed_.store (true, std::memory_order_release);
         return false;
     }
+
+    if (spec_.onMilkdropExportStarted)
+        spec_.onMilkdropExportStarted();
 
     running_.store (true, std::memory_order_release);
     return true;
