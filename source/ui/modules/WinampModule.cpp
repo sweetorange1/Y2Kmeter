@@ -213,11 +213,13 @@ namespace
     // Process-wide sticky profile & auto-play / dialog test configuration
     struct StickyProfileConfig
     {
-        juce::SpinLock lock;
-        bool           enabled           = true;
-        juce::File     overrideFile;
-        int            autoPlayOverride  = -1; // -1 = auto (standalone only), 0 = off, 1 = on
-        bool           suppressDialogs   = false;
+        juce::SpinLock        lock;
+        bool                  enabled               = true;
+        juce::File            overrideFile;
+        int                   autoPlayOverride      = -1; // -1 = auto (standalone only), 0 = off, 1 = on
+        bool                  suppressDialogs       = false;
+        int                   externalAudioOverride = -1; // -1 = live probe + SMTC, 0 = forced silent, 1 = forced active
+        std::function<bool()> externalAudioProbe;
     };
 
     StickyProfileConfig& stickyProfileConfig()
@@ -890,6 +892,44 @@ bool WinampModule::isAutoPlayOnLoadEffective() noexcept
     return juce::JUCEApplicationBase::isStandaloneApp();
 }
 
+void WinampModule::setExternalAudioActiveProbe (std::function<bool()> probe)
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    cfg.externalAudioProbe = std::move (probe);
+}
+
+void WinampModule::setExternalAudioActiveOverrideForTest (std::optional<bool> activeOverride) noexcept
+{
+    auto& cfg = stickyProfileConfig();
+    const juce::SpinLock::ScopedLockType sl (cfg.lock);
+    if (activeOverride.has_value())
+        cfg.externalAudioOverride = (*activeOverride) ? 1 : 0;
+    else
+        cfg.externalAudioOverride = -1;
+}
+
+bool WinampModule::isExternalAudioCurrentlyPlaying()
+{
+    std::function<bool()> probeCopy;
+    {
+        auto& cfg = stickyProfileConfig();
+        const juce::SpinLock::ScopedLockType sl (cfg.lock);
+        if (cfg.externalAudioOverride >= 0)
+            return cfg.externalAudioOverride != 0;
+        probeCopy = cfg.externalAudioProbe;
+    }
+
+    if (probeCopy && probeCopy())
+        return true;
+
+    const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    if (snap.active && snap.playing)
+        return true;
+
+    return false;
+}
+
 void WinampModule::setSuppressDialogsForTest (bool suppress) noexcept
 {
     auto& cfg = stickyProfileConfig();
@@ -947,11 +987,13 @@ bool WinampModule::addSystemFollowEntryToPlaylist()
     if (existingIdx >= 0)
     {
         selectedTrackIdx_ = existingIdx;
+        syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/true, /*showStatusMarquee=*/true);
         repaintFrameContent();
         return false;
     }
     const int inserted = engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
     selectedTrackIdx_ = inserted;
+    syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/true, /*showStatusMarquee=*/true);
     notifyUserStateChanged();
     repaintFrameContent();
     return true;
@@ -966,8 +1008,7 @@ void WinampModule::activatePlaylistTrack (int idx)
     if (tr != nullptr && tr->isSystemFollow())
     {
         engine_.selectAndPlay (idx); // sets currentIndex_ = idx, stops local/radio playback, triggers onSystemFollowActivated
-        setFollowSystemPlaying (true);
-        setMarqueeStatus (y2k::tr ("FOLLOW SYSTEM PLAYING: ON"), 2.0);
+        setFollowSystemPlayingInternal (true, /*allowAutoOpenCover=*/true, /*showStatusMarquee=*/true);
         notifyUserStateChanged();
         repaintFrameContent();
         return;
@@ -982,16 +1023,19 @@ bool WinampModule::removePlaylistTrackAt (int idx)
     const auto* tr = engine_.getTrack (idx);
     const bool removingSys = (tr != nullptr && tr->isSystemFollow());
     if (removingSys)
-    {
         userRemovedSystemFollowEntry_ = true;
-        if (followSystemPlaying_)
-            setFollowSystemPlaying (false);
-    }
     engine_.removeTrack (idx);
     selectedTrackIdx_ = juce::jlimit (-1, engine_.getTrackCount() - 1, idx);
+    syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/removingSys);
     notifyUserStateChanged();
     repaintFrameContent();
     return true;
+}
+
+void WinampModule::syncFollowSystemWithPlaylistEntry (bool allowAutoOpenCover, bool showStatusMarquee)
+{
+    const bool hasSys = hasSystemFollowPlaylistEntry();
+    setFollowSystemPlayingInternal (hasSys, allowAutoOpenCover, showStatusMarquee);
 }
 
 WinampModule::OfflineExportState WinampModule::captureOfflineExportState() const
@@ -1227,6 +1271,20 @@ void WinampModule::scheduleAutoPlayOnLoad()
                                     self->externalSeedReceived_))
             return;
 
+        // Directive 3: If external audio is currently playing (AnalyserHub RMS > -52 dBFS or playing SMTC),
+        // DO NOT auto-play the bundled demo track — stay on [SYS] Follow System Playing with zero audio clash!
+        if (self->skipInitialAutoPlayForExternalAudio_ || isExternalAudioCurrentlyPlaying())
+        {
+            const int sysIdx = self->findSystemFollowPlaylistIndex();
+            if (sysIdx >= 0)
+            {
+                self->selectedTrackIdx_ = sysIdx;
+                self->engine_.selectAndPlay (sysIdx);
+                self->syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
+            }
+            return;
+        }
+
         int startIdx = (self->selectedTrackIdx_ >= 0 && self->selectedTrackIdx_ < self->engine_.getTrackCount())
                            ? self->selectedTrackIdx_
                            : 0;
@@ -1313,11 +1371,29 @@ WinampModule::WinampModule()
         {
             engine_.populateDefaultStarterPlaylist();
             engine_.setEqEnabled (true);
-            // Issue 6: seed dedicated deletable/re-addable [SYS] Follow System Playing entry by default
+            // Issue 6 + Directive 2: seed [SYS] Follow System Playing entry by default & sync follow state from playlist
             if (! userRemovedSystemFollowEntry_ && ! hasSystemFollowPlaylistEntry())
                 engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
-            const int firstPlayable = engine_.findFirstPlayableTrackIndex();
-            selectedTrackIdx_ = (firstPlayable >= 0) ? firstPlayable : ((engine_.getTrackCount() > 0) ? 0 : -1);
+            syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
+
+            // Directive 3: If external audio is already playing on first add, skip demo auto-play and follow system!
+            if (isExternalAudioCurrentlyPlaying() && hasSystemFollowPlaylistEntry())
+            {
+                skipInitialAutoPlayForExternalAudio_ = true;
+                const int sysIdx = findSystemFollowPlaylistIndex();
+                selectedTrackIdx_ = sysIdx;
+                engine_.selectAndPlay (sysIdx);
+            }
+            else
+            {
+                skipInitialAutoPlayForExternalAudio_ = false;
+                const int firstPlayable = engine_.findFirstPlayableTrackIndex();
+                selectedTrackIdx_ = (firstPlayable >= 0) ? firstPlayable : ((engine_.getTrackCount() > 0) ? 0 : -1);
+            }
+        }
+        else
+        {
+            syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
         }
     }
 
@@ -1331,6 +1407,8 @@ WinampModule::WinampModule()
         {
             if (engine_.getCurrentIndex() >= 0)
                 selectedTrackIdx_ = engine_.getCurrentIndex();
+            if (! restoringState_)
+                syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
             refreshLocalArtworkCacheForCurrentTrack();
             if (playlistHub_ != nullptr)
                 playlistHub_->refreshLiveQueueView();
@@ -2845,7 +2923,6 @@ void WinampModule::resetAllSettingsAndPlaylist()
     coverVinylAngleRad_ = 0.0f;
     cachedLocalArtworkPath_.clear();
     cachedLocalArtwork_ = {};
-    setFollowSystemPlaying (false);
     engine_.setRadioBufferSeconds (4.0f);
 
     wmpRuntime_.reset();
@@ -2861,14 +2938,30 @@ void WinampModule::resetAllSettingsAndPlaylist()
 
     stickySaveTimer_.stopTimer();
     deleteStickyProfile();
-    if (isAutoPlayOnLoadEffective() && engine_.getTrackCount() > 0)
-    {
-        const int playIdx = (engine_.getTrackCount() > 1 && engine_.getTrack (0) != nullptr && engine_.getTrack (0)->isSystemFollow())
-                                ? 1 : 0;
-        engine_.selectAndPlay (playIdx);
-    }
 
-    setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
+    // Directive 2: [SYS] is present in the starter playlist -> followSystemPlaying_ automatically becomes true
+    syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
+
+    // Directive 3: If external audio is currently playing on Reset All, DO NOT play bundled demo track!
+    // Select [SYS] (row 0) and follow system playing while preserving both bundled starter tracks (rows 1 & 2).
+    const bool extAudioActive = isExternalAudioCurrentlyPlaying();
+    if (extAudioActive && hasSystemFollowPlaylistEntry())
+    {
+        skipInitialAutoPlayForExternalAudio_ = true;
+        const int sysIdx = findSystemFollowPlaylistIndex();
+        selectedTrackIdx_ = sysIdx;
+        engine_.selectAndPlay (sysIdx); // stops playback & points currentIndex_ to [SYS]
+        setMarqueeStatus ("FOLLOW SYSTEM PLAYING", 2.2);
+    }
+    else
+    {
+        skipInitialAutoPlayForExternalAudio_ = false;
+        const int firstPlayable = engine_.findFirstPlayableTrackIndex();
+        selectedTrackIdx_ = (firstPlayable >= 0) ? firstPlayable : ((engine_.getTrackCount() > 0) ? 0 : -1);
+        if (isAutoPlayOnLoadEffective() && firstPlayable >= 0)
+            engine_.selectAndPlay (firstPlayable);
+        setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
+    }
     repaint();
 }
 
@@ -3273,6 +3366,9 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                                               restoredIdx >= 0 ? restoredIdx : savedCur);
         }
     }
+
+    // Directive 2: Playlist [SYS] presence is the single source of truth for followSystemPlaying_
+    syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
 
     // Apply exact cluster pixel (w, h) while preserving saved (x, y) without firing user callbacks
     const auto sz = computeClusterPixelSize();
@@ -6357,6 +6453,40 @@ void WinampModule::resetToBuiltInSkin()
     notifyUserStateChanged();
 }
 
+void WinampModule::resetToBuiltInDefaultSkinForLayoutPreset (juce::Rectangle<int> targetTileBounds)
+{
+    // Directive 1: Switching to any layout preset containing Winamp automatically resets Winamp
+    // to its original built-in default vector skin (preventing shaped .wsz/.wmz skin clipping),
+    // WITHOUT deleting the user's playlist and WITHOUT modifying global app theme/skin/backdrop!
+    uncloakHostAndDismissOverlay();
+    wmpRuntime_.reset();
+    wmpDraggingControl_ = false;
+    skin_.reset();
+    activeSkinPath_.clear();
+    compactSavedLayout_ = {};
+    dockLayout_.resetToDefaultLayout();
+
+    // Fit scale cleanly into targetTileBounds if provided so Main + EQ + PL render with zero clipping
+    if (! targetTileBounds.isEmpty() && targetTileBounds.getWidth() > 0 && targetTileBounds.getHeight() > 0)
+    {
+        const float baseW = (float) y2k::winamp::kMainWidth;
+        const float baseH = (float) (y2k::winamp::kMainHeight + y2k::winamp::kEqHeight + 116);
+        const float fitX  = (float) targetTileBounds.getWidth()  / juce::jmax (1.0f, baseW);
+        const float fitY  = (float) targetTileBounds.getHeight() / juce::jmax (1.0f, baseH);
+        const float fit   = juce::jlimit (0.50f, 1.50f, juce::jmin (fitX, fitY));
+        renderScale_      = quantizeRenderScale (fit);
+        wheelTargetScale_ = renderScale_;
+        cancelWheelScaleAnimation();
+        wheelScaleGestureActive_ = false;
+    }
+
+    syncBoundsToCurrentLayout (false);
+    setMarqueeStatus ("SKIN: IISAAC Y2K HD", 2.0);
+    updateTimerCadence();
+    repaint();
+    notifyUserStateChanged();
+}
+
 // ============================================================================
 // Right-click PopupMenu Free-Scale Slider (PinkXP 2px hard-border pixel style)
 // ============================================================================
@@ -6591,29 +6721,10 @@ private:
     float dragStartScale_ = 1.0f;
 };
 
-void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, bool includeDeleteSelectedTrack)
+void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp, bool locked) const
 {
-    juce::PopupMenu menu;
-    menu.setLookAndFeel (&getPinkXPLookAndFeel());
-
-    const bool locked = isLayoutLockedInHost();
-    const bool isWmp  = isUsingWmpFreeformSkin();
-
-    if (! isWmp && includeDeleteSelectedTrack)
-    {
-        const bool canDelete = (selectedTrackIdx_ >= 0 && selectedTrackIdx_ < engine_.getTrackCount());
-        menu.addItem (110, y2k::tr ("Delete Selected Track"), canDelete);
-        menu.addSeparator();
-    }
-
-    if (! isWmp)
-        menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
-    menu.addItem (103, y2k::tr ("Reset All Options & Playlist"), ! locked);
-
-    menu.addSeparator();
-
     // Free Window Scale slider (50% - 300%, live drag, double-click for 100%, wheel supported)
-    menu.addCustomItem (30, std::make_unique<ScaleSliderMenuItem> (*this, ! locked));
+    menu.addCustomItem (30, std::make_unique<ScaleSliderMenuItem> (const_cast<WinampModule&> (*this), ! locked));
     menu.addSeparator();
 
     if (! isWmp)
@@ -6635,13 +6746,43 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
     menu.addSeparator();
 
     menu.addItem (15, y2k::tr ("Playlists & Global Radio..."));
-    menu.addItem (16, y2k::tr ("Follow System Playing"), true, followSystemPlaying_);
-    if (! isWmp && ! hasSystemFollowPlaylistEntry())
+    // Directive 2: Right-click Follow System toggle (item 16) removed completely;
+    // playlist [SYS] entry is the single automatic source of truth (item 17 re-adds it whenever absent).
+    if (! hasSystemFollowPlaylistEntry())
         menu.addItem (17, y2k::tr ("Add \"Follow System Playing\" to Playlist"));
 
     menu.addSeparator();
 
     menu.addItem (109, y2k::tr ("Close Winamp Player"), ! locked);
+}
+
+void WinampModule::populateMainPopupMenuForTest (juce::PopupMenu& menu) const
+{
+    populateMainPopupMenuItems (menu, isUsingWmpFreeformSkin(), isLayoutLockedInHost());
+}
+
+void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, bool includeDeleteSelectedTrack)
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+
+    const bool locked = isLayoutLockedInHost();
+    const bool isWmp  = isUsingWmpFreeformSkin();
+
+    if (! isWmp && includeDeleteSelectedTrack)
+    {
+        const bool canDelete = (selectedTrackIdx_ >= 0 && selectedTrackIdx_ < engine_.getTrackCount());
+        menu.addItem (110, y2k::tr ("Delete Selected Track"), canDelete);
+        menu.addSeparator();
+    }
+
+    if (! isWmp)
+        menu.addItem (102, y2k::tr ("Reset Magnetic Stack Layout"), ! locked);
+    menu.addItem (103, y2k::tr ("Reset All Options & Playlist"), ! locked);
+
+    menu.addSeparator();
+
+    populateMainPopupMenuItems (menu, isWmp, locked);
 
     juce::Component::SafePointer<WinampModule> safe (this);
     menu.showMenuAsync (PinkXP::withFullScreenMenuArea (
@@ -6679,10 +6820,6 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                 case 1:  self->openSkinBrowser(); break;
                                 case 4:  self->resetToBuiltInSkin(); break;
                                 case 15: self->openPlaylistHub (0); break;
-                                case 16:
-                                    self->setFollowSystemPlaying (! self->followSystemPlaying_);
-                                    self->notifyUserStateChanged();
-                                    break;
                                 case 17:
                                     self->addSystemFollowEntryToPlaylist();
                                     break;
@@ -6798,15 +6935,16 @@ void WinampModule::showPlRemMenu (juce::Rectangle<int> anchorScreenRect)
                             if (self == nullptr) return;
                             if (r == 1)
                             {
-                                self->engine_.removeTrack (self->selectedTrackIdx_);
-                                self->selectedTrackIdx_ = juce::jlimit (-1, self->engine_.getTrackCount() - 1, self->selectedTrackIdx_);
-                                self->notifyUserStateChanged();
+                                self->removePlaylistTrackAt (self->selectedTrackIdx_);
                             }
                             else if (r == 2)
                             {
+                                if (self->hasSystemFollowPlaylistEntry())
+                                    self->userRemovedSystemFollowEntry_ = true;
                                 self->engine_.clearPlaylist();
                                 self->selectedTrackIdx_ = -1;
                                 self->plScrollRow_ = 0;
+                                self->syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/true);
                                 self->notifyUserStateChanged();
                             }
                         });
@@ -7151,36 +7289,45 @@ void WinampModule::launchOpenRadioUrlDialog()
 // ============================================================================
 void WinampModule::setFollowSystemPlaying (bool enabled)
 {
-    if (followSystemPlaying_ == enabled)
-        return;
+    setFollowSystemPlayingInternal (enabled, /*allowAutoOpenCover=*/true, /*showStatusMarquee=*/true);
+}
 
+void WinampModule::setFollowSystemPlayingInternal (bool enabled, bool allowAutoOpenCover, bool showStatusMarquee)
+{
+    const bool stateChanged = (followSystemPlaying_ != enabled);
     followSystemPlaying_ = enabled;
     if (followSystemPlaying_ && ! previewOnly_)
     {
         if (systemMediaSub_ == nullptr)
             systemMediaSub_ = std::make_unique<y2k::media::SystemMediaService::Subscription>();
-        // Default ON for magnetic Album Cover deck when user enables Follow System Playing
-        if (! restoringState_ && ! dockLayout_.isDeckVisible (DeckId::cover))
+        // Default ON for magnetic Album Cover deck when explicitly activated by user (not silently on fresh ctor/restore)
+        if (allowAutoOpenCover && ! restoringState_ && ! dockLayout_.isDeckVisible (DeckId::cover))
             setShowCoverDeck (true, false);
 
-        // 若系统当前已有正在播放的曲目，直接让滚屏立即展示歌名，不被临时 toast 遮住 2 秒
-        if (buildFollowSystemMarqueeText().isNotEmpty())
+        if (stateChanged && showStatusMarquee)
         {
-            transientMarquee_.clear();
-            transientMarqueeUntilSec_ = 0.0;
-        }
-        else
-        {
-            setMarqueeStatus ("FOLLOW SYSTEM: ON", 2.0);
+            if (buildFollowSystemMarqueeText().isNotEmpty())
+            {
+                transientMarquee_.clear();
+                transientMarqueeUntilSec_ = 0.0;
+            }
+            else
+            {
+                setMarqueeStatus ("FOLLOW SYSTEM: ON", 2.0);
+            }
         }
     }
     else
     {
         systemMediaSub_.reset();
-        setMarqueeStatus ("FOLLOW SYSTEM: OFF", 2.0);
+        if (stateChanged && showStatusMarquee)
+            setMarqueeStatus ("FOLLOW SYSTEM: OFF", 2.0);
     }
-    updateTimerCadence();
-    repaintFrameContent();
+    if (stateChanged || allowAutoOpenCover)
+    {
+        updateTimerCadence();
+        repaintFrameContent();
+    }
 }
 
 void WinampModule::setShowCoverDeck (bool visible, bool recordUndo)

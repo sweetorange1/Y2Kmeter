@@ -3748,6 +3748,19 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     gActivePluginEditors.fetch_add (1, std::memory_order_acq_rel);
     Y2K_LOG ("[boot] PluginEditor ctor begin");
 
+    // Directive 3: Register live external-audio probe BEFORE any WinampModule is created/restored
+    // so first-add and Reset All detect playing audio (> -52 dBFS) and follow system instead of clashing with demo MP3.
+    if (! isPluginHost)
+    {
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeProbeEd (this);
+        WinampModule::setExternalAudioActiveProbe ([safeProbeEd]() -> bool
+        {
+            if (auto* ed = safeProbeEd.getComponent())
+                return ed->processor.getAnalyserHub().getLatestInputRmsDb() > -52.0f;
+            return false;
+        });
+    }
+
     // 0) 运行时诊断日志（现场排查用）：插件形态下也必须尽早初始化，
     //    否则"打开界面就卡死"的场景连日志文件都来不及创建。
     y2k::diag::ensureInitialised();
@@ -5210,6 +5223,8 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     //   嵌入子窗口时塞给我们的 ~175×85 极小中间态）都不应被 resized() 回写到
     //   Processor.savedEditorSize，否则下次打开窗口会恢复成异常小尺寸。
     editorBeingDestructed.store (true, std::memory_order_release);
+    if (! isPluginHost && gActivePluginEditors.load (std::memory_order_acquire) <= 1)
+        WinampModule::setExternalAudioActiveProbe (nullptr);
 
     // P01：最先取消并安全回收插件异步遥测会话（2xx 落盘已在工作线程收口，零重复读盘、零残留线程）
     if (pluginTelemetrySession_ != nullptr)
@@ -6792,11 +6807,28 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         {
             const auto& t = tiles[i];
             auto resolvedType = t.type;
-            if (resolvedType == ModuleType::winampPlayer
-                && (isPluginHost || hasActiveWinampModule()))
+            if (resolvedType == ModuleType::winampPlayer && isPluginHost)
             {
                 resolvedType = ModuleType::tempoKey;
             }
+            else if (resolvedType == ModuleType::winampPlayer && hasFloatingWinampWindow())
+            {
+                // Directive 1: If user already had a floating Winamp (possibly with a shaped .wsz/.wmz skin),
+                // close the floating host (persisting its playlist!) so the layout preset instantiates it cleanly
+                // inside the preset tile and resets it to the unclipped built-in default vector skin!
+                std::vector<ModulePanel*> existingFloatingWinamps;
+                for (const auto& wnd : floatingWindows_)
+                    if (wnd != nullptr)
+                        if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::winampPlayer)
+                            existingFloatingWinamps.push_back (hosted);
+                for (auto* wMod : existingFloatingWinamps)
+                    closeFloatingModule (wMod);
+            }
+            else if (resolvedType == ModuleType::winampPlayer && hasActiveWinampModule())
+            {
+                resolvedType = ModuleType::tempoKey;
+            }
+
             auto panel = createModule (resolvedType);
             if (panel == nullptr) continue;
 
@@ -6810,6 +6842,12 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
             const int maxH = juce::jmax (kGrid, canvas.getBottom() - y0);
             const int w  = juce::jmin (maxW, juce::jmax (panel->getMinWidth(),  x1 - x0));
             const int h  = juce::jmin (maxH, juce::jmax (panel->getMinHeight(), y1 - y0));
+
+            // Directive 1: Automatically reset Winamp to original built-in default vector skin
+            // when applying ANY layout preset containing Winamp (prevents shaped skin clipping, preserves playlist!)
+            if (auto* wa = dynamic_cast<WinampModule*> (panel.get()))
+                wa->resetToBuiltInDefaultSkinForLayoutPreset ({ x0, y0, w, h });
+
             panel->setBounds (x0, y0, w, h);
             workspace->addModule (std::move (panel), /*autoPosition*/ false);
         }
@@ -14438,6 +14476,11 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   y2k::diag::setPhase ("Editor::renderOpenGL");
   y2k::diag::heartbeat (y2k::diag::Channel::GlFrame);
 
+  // Bug 5: Consume any pending P08 MilkDrop GPU export request at the TOP of renderOpenGL()
+  // (BEFORE JUCE paints UI components onto FBO 0, so Windows FBO-0 + glCopyTexSubImage2D never flickers
+  //  the live Editor window and applies the user's exact active preset + milkdrop_tint_pass_!)
+  processPendingMilkdropExportOnGl();
+
   const bool diagOn = y2k::diag::isEnabled();
   const double diagFrameStartMs = diagOn ? juce::Time::getMillisecondCounterHiRes() : 0.0;
   double diagMilkdropMs = 0.0, diagDirectMs = 0.0;
@@ -17254,27 +17297,55 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                 snap.floatingModules.push_back (std::move (fm));
             }
 
-            // Wire strictly NON-BLOCKING async GPU projectM-4.dll frame provider (ZERO executeOnGLThread(..., true)!)
-            snap.milkdropAsyncProvider.submit = [safeEd] (const y2k::video_export::MilkdropFrameRequest& req) -> bool
+            // Wire strictly NON-BLOCKING async GPU projectM-4.dll frame provider (docked Editor OR floating MilkdropModule!)
+            juce::Component::SafePointer<MilkdropModule> floatingMd;
+            if (self->floating_milkdrop_count_ > 0)
             {
+                for (const auto& wnd : self->floatingWindows_)
+                {
+                    if (wnd == nullptr || ! wnd->isVisible())
+                        continue;
+                    if (auto* md = dynamic_cast<MilkdropModule*> (wnd->getHostedModule()))
+                    {
+                        floatingMd = md;
+                        break;
+                    }
+                }
+            }
+
+            snap.milkdropAsyncProvider.submit = [safeEd, floatingMd] (const y2k::video_export::MilkdropFrameRequest& req) -> bool
+            {
+                if (auto* fmd = floatingMd.getComponent())
+                    if (fmd->submitExportFrameAsync (req.pcmInterleaved, req.numFrames, req.width, req.height, req.exportFps))
+                        return true;
                 if (auto* ed = safeEd.getComponent())
                     return ed->submitMilkdropExportFrameAsync (req.pcmInterleaved, req.numFrames,
                                                                req.width, req.height, req.exportFps);
                 return false;
             };
-            snap.milkdropAsyncProvider.poll = [safeEd] (juce::Image& outImg) -> y2k::video_export::MilkdropPollResult
+            snap.milkdropAsyncProvider.poll = [safeEd, floatingMd] (juce::Image& outImg) -> y2k::video_export::MilkdropPollResult
             {
+                if (auto* fmd = floatingMd.getComponent())
+                {
+                    const int st = fmd->pollExportFrameAsync (outImg);
+                    if (st != 2)
+                        return static_cast<y2k::video_export::MilkdropPollResult> (st);
+                }
                 if (auto* ed = safeEd.getComponent())
                     return static_cast<y2k::video_export::MilkdropPollResult> (ed->pollMilkdropExportFrameAsync (outImg));
                 return y2k::video_export::MilkdropPollResult::unavailable;
             };
-            snap.milkdropAsyncProvider.cancelPending = [safeEd]()
+            snap.milkdropAsyncProvider.cancelPending = [safeEd, floatingMd]()
             {
+                if (auto* fmd = floatingMd.getComponent())
+                    fmd->cancelExportFrameAsync();
                 if (auto* ed = safeEd.getComponent())
                     ed->cancelMilkdropExportFrameAsync();
             };
-            snap.onMilkdropExportFinished = [safeEd]()
+            snap.onMilkdropExportFinished = [safeEd, floatingMd]()
             {
+                if (auto* fmd = floatingMd.getComponent())
+                    fmd->endExportSession();
                 if (auto* ed = safeEd.getComponent())
                     ed->endMilkdropExportSession();
             };
@@ -17307,6 +17378,31 @@ void Y2KmeterAudioProcessorEditor::closeExportVideoDialog()
     endMilkdropExportSession();
 }
 
+bool Y2KmeterAudioProcessorEditor::computeMilkdropExportRenderSizeForTest (bool hasFboApi,
+                                                                           int reqW,
+                                                                           int reqH,
+                                                                           int physW,
+                                                                           int physH,
+                                                                           int& outW,
+                                                                           int& outH) noexcept
+{
+    const int cw = juce::jlimit (64, 1920, reqW);
+    const int ch = juce::jlimit (64, 1080, reqH);
+    if (hasFboApi)
+    {
+        outW = cw;
+        outH = ch;
+        return true;
+    }
+    // Windows projectM-4.dll lacks projectm_opengl_render_frame_fbo -> renders to FBO 0 + glCopyTexSubImage2D!
+    // Clamp strictly to live physical backbuffer dimensions so glCopyTexSubImage2D never reads black out-of-bounds strips.
+    if (physW < 32 || physH < 32)
+        return false;
+    outW = juce::jlimit (32, physW, cw);
+    outH = juce::jlimit (32, physH, ch);
+    return true;
+}
+
 bool Y2KmeterAudioProcessorEditor::submitMilkdropExportFrameAsync (const float* pcmInterleaved,
                                                                    int numFrames,
                                                                    int width,
@@ -17327,106 +17423,210 @@ bool Y2KmeterAudioProcessorEditor::submitMilkdropExportFrameAsync (const float* 
     const int fps = juce::jlimit (24, 120, exportFps);
     milkdrop_export_active_.store (true, std::memory_order_release);
 
-    std::vector<float> pcmCopy;
-    if (pcmInterleaved != nullptr && numFrames > 0)
-        pcmCopy.assign (pcmInterleaved, pcmInterleaved + static_cast<size_t> (numFrames) * 2u);
-
     auto slot = milkdrop_export_slot_;
     const uint64_t reqId = slot->activeReqId.fetch_add (1, std::memory_order_acq_rel) + 1;
+    {
+        std::lock_guard<std::mutex> lk (slot->mtx);
+        slot->reqId        = reqId;
+        slot->reqWidth     = w;
+        slot->reqHeight    = h;
+        slot->reqFps       = fps;
+        slot->reqNumFrames = juce::jmax (0, numFrames);
+        if (pcmInterleaved != nullptr && numFrames > 0)
+            slot->reqPcm.assign (pcmInterleaved, pcmInterleaved + static_cast<size_t> (numFrames) * 2u);
+        else
+            slot->reqPcm.clear();
+    }
     slot->state.store (1 /*pending*/, std::memory_order_release);
 
-    // Strictly NON-BLOCKING dispatch onto GL thread (blockUntilFinished = false -> zero MessageManager deadlock!)
-    openGLContext.executeOnGLThread ([this, slot, reqId, pcm = std::move (pcmCopy), numFrames, w, h, fps] (juce::OpenGLContext&)
-    {
-        if (editorBeingDestructed.load (std::memory_order_acquire)
-            || slot->activeReqId.load (std::memory_order_acquire) != reqId
-            || milkdrop_pm_handle_ == nullptr)
-        {
-            if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
-                slot->state.store (3 /*failed*/, std::memory_order_release);
-            return;
-        }
-
-        using namespace juce::gl;
-        auto& api = projectm_api::Api::instance();
-        if (! api.isAvailable() || ! api.hasOpenglRenderFrameFbo())
-        {
-            if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
-                slot->state.store (3 /*failed*/, std::memory_order_release);
-            return;
-        }
-
-        GLint prevFbo = 0;
-        glGetIntegerv (GL_FRAMEBUFFER_BINDING, &prevFbo);
-        GLint prevVp[4] { 0, 0, 0, 0 };
-        glGetIntegerv (GL_VIEWPORT, prevVp);
-
-        if (milkdrop_export_fbo_ == 0)
-            glGenFramebuffers (1, &milkdrop_export_fbo_);
-        if (milkdrop_export_tex_ == 0)
-            glGenTextures (1, &milkdrop_export_tex_);
-
-        if (milkdrop_export_w_ != w || milkdrop_export_h_ != h)
-        {
-            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
-            glBindTexture (GL_TEXTURE_2D, milkdrop_export_tex_);
-            glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, milkdrop_export_tex_, 0);
-            milkdrop_export_w_ = w;
-            milkdrop_export_h_ = h;
-        }
-
-        bool ok = false;
-        std::vector<uint8_t> pixels;
-        if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
-        {
-            // Match exact export FPS (30/60/120 fps) so projectM never runs 2x fast-motion at 120 fps!
-            if (milkdrop_export_fps_ != fps)
-            {
-                api.setFps (milkdrop_pm_handle_, (size_t) fps);
-                milkdrop_export_fps_ = fps;
-            }
-            api.setWindowSize (milkdrop_pm_handle_, (size_t) w, (size_t) h);
-            if (! pcm.empty() && numFrames > 0)
-                api.addPcmFloat (milkdrop_pm_handle_, pcm.data(), (unsigned int) numFrames, true);
-
-            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
-            glViewport (0, 0, w, h);
-            api.openglRenderFrameFbo (milkdrop_pm_handle_, milkdrop_export_fbo_);
-
-            pixels.resize (static_cast<size_t> (w) * static_cast<size_t> (h) * 4u, 0);
-            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
-            glPixelStorei (GL_PACK_ALIGNMENT, 1);
-            glReadPixels (0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-            ok = true;
-        }
-
-        glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
-        glViewport (prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
-
-        if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
-        {
-            if (ok)
-            {
-                std::lock_guard<std::mutex> lk (slot->mtx);
-                slot->rgbaPixels = std::move (pixels);
-                slot->width      = w;
-                slot->height     = h;
-                slot->state.store (2 /*ready*/, std::memory_order_release);
-            }
-            else
-            {
-                slot->state.store (3 /*failed*/, std::memory_order_release);
-            }
-        }
-    }, /*blockUntilFinished=*/ false);
-
+    // Strictly NON-BLOCKING: wake renderOpenGL() on the GL thread where processPendingMilkdropExportOnGl()
+    // runs BEFORE JUCE component paint (supports BOTH openglRenderFrameFbo AND Windows FBO-0 + glCopyTexSubImage2D + milkdrop_tint_pass_!)
     RequestGlFrame();
     return true;
+}
+
+void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
+{
+    auto slot = milkdrop_export_slot_;
+    if (slot == nullptr || slot->state.load (std::memory_order_acquire) != 1)
+        return;
+
+    if (editorBeingDestructed.load (std::memory_order_acquire) || milkdrop_pm_handle_ == nullptr)
+    {
+        slot->state.store (3 /*failed*/, std::memory_order_release);
+        return;
+    }
+
+    uint64_t reqId = 0;
+    int reqW = 0, reqH = 0, fps = 60, numFrames = 0;
+    std::vector<float> pcm;
+    {
+        std::lock_guard<std::mutex> lk (slot->mtx);
+        reqId     = slot->reqId;
+        reqW      = slot->reqWidth;
+        reqH      = slot->reqHeight;
+        fps       = slot->reqFps;
+        numFrames = slot->reqNumFrames;
+        pcm       = std::move (slot->reqPcm);
+    }
+
+    if (slot->activeReqId.load (std::memory_order_acquire) != reqId)
+        return;
+
+    using namespace juce::gl;
+    auto& api = projectm_api::Api::instance();
+    if (! api.isAvailable())
+    {
+        if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
+            slot->state.store (3 /*failed*/, std::memory_order_release);
+        return;
+    }
+
+    const float dpiScale = static_cast<float> (openGLContext.getRenderingScale());
+    const int physW = juce::jmax (1, juce::roundToInt ((float) getWidth()  * dpiScale));
+    const int physH = juce::jmax (1, juce::roundToInt ((float) getHeight() * dpiScale));
+    const bool useFboApi = api.hasOpenglRenderFrameFbo();
+
+    int renderW = 0, renderH = 0;
+    if (! computeMilkdropExportRenderSizeForTest (useFboApi, reqW, reqH, physW, physH, renderW, renderH))
+    {
+        if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
+            slot->state.store (3 /*failed*/, std::memory_order_release);
+        return;
+    }
+
+    GLint prevFbo = 0;
+    glGetIntegerv (GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevVp[4] { 0, 0, 0, 0 };
+    glGetIntegerv (GL_VIEWPORT, prevVp);
+
+    if (milkdrop_export_fbo_ == 0)
+        glGenFramebuffers (1, &milkdrop_export_fbo_);
+    if (milkdrop_export_tex_ == 0)
+        glGenTextures (1, &milkdrop_export_tex_);
+
+    if (milkdrop_export_w_ != renderW || milkdrop_export_h_ != renderH)
+    {
+        glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
+        glBindTexture (GL_TEXTURE_2D, milkdrop_export_tex_);
+        glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, milkdrop_export_tex_, 0);
+        milkdrop_export_w_ = renderW;
+        milkdrop_export_h_ = renderH;
+    }
+
+    bool ok = false;
+    std::vector<uint8_t> pixels;
+    if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+    {
+        // Lock user's exact active preset for the entire export session (zero random auto-cuts!)
+        if (! milkdrop_export_preset_locked_)
+        {
+            api.setPresetDuration (milkdrop_pm_handle_, 999999.0);
+            api.setHardCutEnabled (milkdrop_pm_handle_, false);
+            milkdrop_export_preset_locked_ = true;
+        }
+        if (milkdrop_export_fps_ != fps)
+        {
+            api.setFps (milkdrop_pm_handle_, fps);
+            milkdrop_export_fps_ = fps;
+        }
+        api.setWindowSize (milkdrop_pm_handle_, (size_t) renderW, (size_t) renderH);
+        if (! pcm.empty() && numFrames > 0)
+            api.addPcmFloat (milkdrop_pm_handle_, pcm.data(), (unsigned int) numFrames, true);
+
+        if (useFboApi)
+        {
+            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
+            glViewport (0, 0, renderW, renderH);
+            glScissor (0, 0, renderW, renderH);
+            glEnable (GL_SCISSOR_TEST);
+            glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+            glClear (GL_COLOR_BUFFER_BIT);
+            api.openglRenderFrameFbo (milkdrop_pm_handle_, milkdrop_export_fbo_);
+            glDisable (GL_SCISSOR_TEST);
+        }
+        else
+        {
+            // Windows projectM-4.dll path: render to FBO 0 (before JUCE UI paint) -> glCopyTexSubImage2D into milkdrop_export_tex_
+            const GLuint defaultFbo = 0;
+            glBindFramebuffer (GL_FRAMEBUFFER, defaultFbo);
+            glViewport (0, 0, renderW, renderH);
+            glScissor (0, 0, renderW, renderH);
+            glEnable (GL_SCISSOR_TEST);
+            glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+            glClear (GL_COLOR_BUFFER_BIT);
+            api.openglRenderFrame (milkdrop_pm_handle_);
+            glDisable (GL_SCISSOR_TEST);
+
+            glBindFramebuffer (GL_READ_FRAMEBUFFER, defaultFbo);
+            glBindFramebuffer (GL_DRAW_FRAMEBUFFER, milkdrop_export_fbo_);
+            glBindTexture (GL_TEXTURE_2D, milkdrop_export_tex_);
+            glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, 0, 0, renderW, renderH);
+            glBindTexture (GL_TEXTURE_2D, 0);
+        }
+
+        // Apply user's EXACT live milkdrop_tint_pass_ (Color / Effects / CRT / VHS / Glow / Pixelate / Kaleido!)
+        const auto visual_state = GetMilkdropVisualState();
+        GLuint readFbo = milkdrop_export_fbo_;
+        if (! visual_state.isNeutral() && milkdrop_tint_pass_ != nullptr && milkdrop_tint_pass_->isReady())
+        {
+            if (milkdrop_export_post_fbo_ == 0)
+            {
+                glGenFramebuffers (1, &milkdrop_export_post_fbo_);
+                glGenTextures (1, &milkdrop_export_post_tex_);
+            }
+            if (milkdrop_export_post_w_ != renderW || milkdrop_export_post_h_ != renderH)
+            {
+                glBindTexture (GL_TEXTURE_2D, milkdrop_export_post_tex_);
+                glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glBindTexture (GL_TEXTURE_2D, 0);
+                glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_post_fbo_);
+                glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, milkdrop_export_post_tex_, 0);
+                milkdrop_export_post_w_ = renderW;
+                milkdrop_export_post_h_ = renderH;
+            }
+            if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+            {
+                glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_post_fbo_);
+                glViewport (0, 0, renderW, renderH);
+                for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
+                if (milkdrop_tint_pass_->apply (milkdrop_export_tex_, visual_state))
+                    readFbo = milkdrop_export_post_fbo_;
+            }
+        }
+
+        pixels.resize (static_cast<size_t> (renderW) * static_cast<size_t> (renderH) * 4u, 0);
+        glBindFramebuffer (GL_FRAMEBUFFER, readFbo);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        glReadPixels (0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        ok = true;
+    }
+
+    glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
+    glViewport (prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+
+    if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
+    {
+        if (ok)
+        {
+            std::lock_guard<std::mutex> lk (slot->mtx);
+            slot->rgbaPixels = std::move (pixels);
+            slot->width      = renderW;
+            slot->height     = renderH;
+            slot->state.store (2 /*ready*/, std::memory_order_release);
+        }
+        else
+        {
+            slot->state.store (3 /*failed*/, std::memory_order_release);
+        }
+    }
 }
 
 int Y2KmeterAudioProcessorEditor::pollMilkdropExportFrameAsync (juce::Image& outImage)
@@ -17502,17 +17702,33 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
                 glDeleteTextures (1, &milkdrop_export_tex_);
                 milkdrop_export_tex_ = 0;
             }
-            milkdrop_export_w_   = 0;
-            milkdrop_export_h_   = 0;
-            milkdrop_export_fps_ = 0;
+            if (milkdrop_export_post_fbo_ != 0)
+            {
+                glDeleteFramebuffers (1, &milkdrop_export_post_fbo_);
+                milkdrop_export_post_fbo_ = 0;
+            }
+            if (milkdrop_export_post_tex_ != 0)
+            {
+                glDeleteTextures (1, &milkdrop_export_post_tex_);
+                milkdrop_export_post_tex_ = 0;
+            }
+            milkdrop_export_w_             = 0;
+            milkdrop_export_h_             = 0;
+            milkdrop_export_post_w_        = 0;
+            milkdrop_export_post_h_        = 0;
+            milkdrop_export_fps_           = 0;
+            milkdrop_export_preset_locked_ = false;
 
-            if (milkdrop_pm_handle_ != nullptr && milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
+            if (milkdrop_pm_handle_ != nullptr)
             {
                 auto& api = projectm_api::Api::instance();
                 if (api.isAvailable())
                 {
-                    api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
+                    if (milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
+                        api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
                     api.setFps (milkdrop_pm_handle_, kMilkdropTargetFps);
+                    api.setPresetDuration (milkdrop_pm_handle_, 30.0);
+                    api.setHardCutEnabled (milkdrop_pm_handle_, false);
                 }
             }
         }, /*blockUntilFinished=*/ false);

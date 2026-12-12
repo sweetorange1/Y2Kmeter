@@ -377,16 +377,373 @@ void testPrivacySanitizationAndLegacyXmlMigration()
     }
 }
 
+// ==========================================================
+// T5: GM 3-Directive Winamp Refinement (Layout Preset Default Skin +
+//     Menu Item 16 Removal / Playlist Sole Truth + External Audio Skip Demo Auto-Play)
+// ==========================================================
+juce::File writeSyntheticShapedWszForTest (const juce::File& dir)
+{
+    dir.createDirectory();
+    const auto wszFile = dir.getChildFile ("shaped_test_skin.wsz");
+    if (wszFile.existsAsFile()) wszFile.deleteFile();
+
+    // Build a valid minimal 275x116 BMP for main.bmp + region.txt (shaped window!)
+    juce::Image mainBmp (juce::Image::RGB, 275, 116, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics g (mainBmp);
+        g.fillAll (juce::Colour (0xff204060));
+    }
+    const auto tmpMain = dir.getChildFile ("main.bmp");
+    {
+        juce::FileOutputStream fos (tmpMain);
+        juce::MemoryOutputStream mos;
+        // Write standard 24-bit BMP header + pixels (no external deps)
+        const int w = 275, h = 116;
+        const int rowStride = ((w * 3 + 3) & ~3);
+        const uint32_t imgSize = (uint32_t) (rowStride * h);
+        const uint32_t fileSize = 54u + imgSize;
+        uint8_t hdr[54] {};
+        hdr[0] = 'B'; hdr[1] = 'M';
+        std::memcpy (hdr + 2,  &fileSize, 4);
+        const uint32_t offBits = 54; std::memcpy (hdr + 10, &offBits, 4);
+        const uint32_t dibSz   = 40; std::memcpy (hdr + 14, &dibSz,   4);
+        std::memcpy (hdr + 18, &w, 4);
+        std::memcpy (hdr + 22, &h, 4);
+        const uint16_t planes = 1;  std::memcpy (hdr + 26, &planes, 2);
+        const uint16_t bpp    = 24; std::memcpy (hdr + 28, &bpp,    2);
+        std::memcpy (hdr + 34, &imgSize, 4);
+        fos.write (hdr, 54);
+        std::vector<uint8_t> row ((size_t) rowStride, 0x44);
+        for (int y = 0; y < h; ++y)
+            fos.write (row.data(), (size_t) rowStride);
+    }
+    const auto tmpRegion = dir.getChildFile ("region.txt");
+    tmpRegion.replaceWithText ("[Normal]\nNumPoints=4\nPointList=0,0,220,0,220,90,0,90\n");
+
+    juce::ZipFile::Builder zb;
+    zb.addFile (tmpMain,   0, "main.bmp");
+    zb.addFile (tmpRegion, 0, "region.txt");
+    {
+        juce::FileOutputStream out (wszFile);
+        zb.writeToStream (out, nullptr);
+    }
+    tmpMain.deleteFile();
+    tmpRegion.deleteFile();
+    return wszFile;
+}
+
+bool popupMenuContainsItemId (const juce::PopupMenu& menu, int targetId)
+{
+    juce::PopupMenu::MenuItemIterator it (menu, true);
+    while (it.next())
+        if (it.getItem().itemID == targetId)
+            return true;
+    return false;
+}
+
+void testGmWinampThreeDirectives()
+{
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_winamp_3dir_" + juce::String (juce::Time::currentTimeMillis()));
+    tempDir.createDirectory();
+    const auto stickyFile = tempDir.getChildFile ("winamp_3dir_sticky.settings");
+    const auto shapedWsz  = writeSyntheticShapedWszForTest (tempDir);
+
+    WinampModule::setStickyProfileFileOverride (stickyFile);
+    WinampModule::setStickyProfileEnabled (true);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+    WinampModule::setSuppressDialogsForTest (true);
+    WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+
+    // T5.1 Directive 1: Applying Winamp Retro Deck resets shaped skin to built-in default, preserves playlist & app theme/skin/backdrop
+    {
+        // Seed sticky profile with a shaped .wsz skin + custom user playlist entry
+        bool loadedShapedBefore = false;
+        {
+            WinampModule pre;
+            loadedShapedBefore = pre.applySkinFileForTest (shapedWsz, "Shaped Test Skin")
+                              && ! pre.isDeckUsingBuiltInVectorForTest (y2k::winamp::DeckId::main);
+            pre.getAudioEngineForTest().addStreamUrl ("https://ice4.somafm.com/groovesalad-128-mp3", "SomaFM: Groove Salad");
+            // dtor persists sticky profile with shaped skin + custom stream
+        }
+
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        PinkXP::applySkin  (PinkXP::SkinId::crt);
+
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+        Y2KmeterAudioProcessor proc;
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1360, 760);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::winampRetroDeck);
+        ed->resized();
+
+        WinampModule* waInPreset = nullptr;
+        for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+            if (auto* w = dynamic_cast<WinampModule*> (ed->getWorkspace()->getModule (i)))
+                waInPreset = w;
+
+        bool playlistPreserved = false;
+        if (waInPreset != nullptr)
+        {
+            for (const auto& t : waInPreset->getAudioEngineForTest().getTracks())
+                if (t.streamUrl == "https://ice4.somafm.com/groovesalad-128-mp3")
+                    playlistPreserved = true;
+        }
+        const bool appStyleUntouched = (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight)
+                                    && (PinkXP::getCurrentSkin() == PinkXP::SkinId::crt);
+        const bool skinResetOk = (waInPreset != nullptr)
+                              && waInPreset->isDeckUsingBuiltInVectorForTest (y2k::winamp::DeckId::main)
+                              && ! waInPreset->isUsingWmpFreeformSkin();
+
+        check (loadedShapedBefore && skinResetOk && playlistPreserved && appStyleUntouched,
+               "T5.1 Directive 1: Winamp Retro Deck auto-resets shaped skin to built-in default, keeps playlist & app theme/skin",
+               "shapedBefore=" + juce::String ((int) loadedShapedBefore)
+                   + " resetOk=" + juce::String ((int) skinResetOk)
+                   + " plKept=" + juce::String ((int) playlistPreserved)
+                   + " styleOk=" + juce::String ((int) appStyleUntouched));
+        ed.reset();
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+    }
+
+    // T5.2 Directive 2: Item 16 removed from Winamp right-click menu; playlist [SYS] entry is the sole source of truth
+    {
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        WinampModule wa;
+        juce::PopupMenu menuWithSys;
+        wa.populateMainPopupMenuForTest (menuWithSys);
+
+        const bool noItem16Initially = ! popupMenuContainsItemId (menuWithSys, 16);
+        const bool noItem17WhenPresent = ! popupMenuContainsItemId (menuWithSys, 17);
+        const bool autoFollowOn = wa.hasSystemFollowPlaylistEntry() && wa.isFollowSystemPlaying();
+
+        const int sysIdx = wa.findSystemFollowPlaylistIndex();
+        const bool removedOk = wa.removePlaylistTrackAt (sysIdx);
+        const bool autoFollowOff = ! wa.hasSystemFollowPlaylistEntry() && ! wa.isFollowSystemPlaying();
+
+        juce::PopupMenu menuWithoutSys;
+        wa.populateMainPopupMenuForTest (menuWithoutSys);
+        const bool noItem16AfterRemove = ! popupMenuContainsItemId (menuWithoutSys, 16);
+        const bool hasItem17WhenAbsent = popupMenuContainsItemId (menuWithoutSys, 17);
+
+        const bool reAddedOk = wa.addSystemFollowEntryToPlaylist();
+        const bool autoFollowBackOn = wa.hasSystemFollowPlaylistEntry() && wa.isFollowSystemPlaying();
+
+        check (noItem16Initially && noItem17WhenPresent && autoFollowOn
+               && removedOk && autoFollowOff && noItem16AfterRemove && hasItem17WhenAbsent
+               && reAddedOk && autoFollowBackOn,
+               "T5.2 Directive 2: Right-click item 16 removed; playlist [SYS] presence auto-controls followSystemPlaying_",
+               "no16=" + juce::String ((int) noItem16Initially)
+                   + " on=" + juce::String ((int) autoFollowOn)
+                   + " off=" + juce::String ((int) autoFollowOff)
+                   + " has17=" + juce::String ((int) hasItem17WhenAbsent)
+                   + " backOn=" + juce::String ((int) autoFollowBackOn));
+    }
+
+    // T5.3 Directive 3: Skip bundled demo auto-play when external audio is playing (first-add + Reset All), preserve 3 rows
+    {
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        const int expectedStarterTotal = (y2k::winamp::WinampAudioEngine::findBundledDemoMp3().existsAsFile() ? 2 : 1) + 1;
+
+        // Case A: External audio active on FIRST ADD -> demo NOT auto-played, [SYS] selected, follow ON, all 3 rows kept
+        WinampModule::setAutoPlayOnLoadOverrideForTest (true);
+        WinampModule::setExternalAudioActiveOverrideForTest (true);
+        {
+            WinampModule waFirst;
+            const bool firstStopped = (waFirst.getAudioEngineForTest().getPlayState() == y2k::winamp::PlayState::stopped);
+            const bool firstRowsOk  = (waFirst.getAudioEngineForTest().getTrackCount() == expectedStarterTotal);
+            const bool firstSysSel  = (waFirst.getSelectedTrackIndexForTest() == 0 && waFirst.isFollowSystemPlaying());
+
+            // Case B: External audio active on RESET ALL -> demo NOT played, [SYS] selected, follow ON, all 3 rows kept
+            waFirst.resetAllSettingsAndPlaylist();
+            const bool resetStopped = (waFirst.getAudioEngineForTest().getPlayState() == y2k::winamp::PlayState::stopped);
+            const bool resetRowsOk  = (waFirst.getAudioEngineForTest().getTrackCount() == expectedStarterTotal);
+            const bool resetSysSel  = (waFirst.getSelectedTrackIndexForTest() == 0 && waFirst.isFollowSystemPlaying());
+
+            // Case C: External audio SILENT on RESET ALL -> selects playable row 1 & keeps all 3 rows (auto-play path)
+            WinampModule::setExternalAudioActiveOverrideForTest (false);
+            WinampModule::setAutoPlayOnLoadOverrideForTest (false); // verify selection without touching host audio hardware
+            waFirst.resetAllSettingsAndPlaylist();
+            const bool silentSelectsPlayable = (waFirst.getSelectedTrackIndexForTest() == 1
+                                                && waFirst.getAudioEngineForTest().getTrackCount() == expectedStarterTotal
+                                                && waFirst.isFollowSystemPlaying());
+
+            check (firstStopped && firstRowsOk && firstSysSel
+                   && resetStopped && resetRowsOk && resetSysSel
+                   && silentSelectsPlayable,
+                   "T5.3 Directive 3: First-add & Reset All skip demo auto-play when external audio active, preserve all starter rows",
+                   "first=" + juce::String ((int) (firstStopped && firstRowsOk && firstSysSel))
+                       + " reset=" + juce::String ((int) (resetStopped && resetRowsOk && resetSysSel))
+                       + " silent=" + juce::String ((int) silentSelectsPlayable));
+        }
+    }
+
+    WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+    WinampModule::clearAutoPlayOnLoadOverrideForTest();
+    WinampModule::setStickyProfileFileOverride ({});
+    WinampModule::setStickyProfileEnabled (false);
+    tempDir.deleteRecursively();
+}
+
+void dumpGmWinamp3DirScreenshots (const juce::File& outDir)
+{
+    outDir.createDirectory();
+    y2k::i18n::setLanguage ("zh-CN");
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+    PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_winamp_3dir_shots_" + juce::String (juce::Time::currentTimeMillis()));
+    tempDir.createDirectory();
+    const auto stickyFile = tempDir.getChildFile ("shot_sticky.settings");
+    const auto shapedWsz  = writeSyntheticShapedWszForTest (tempDir);
+
+    WinampModule::setStickyProfileFileOverride (stickyFile);
+    WinampModule::setStickyProfileEnabled (true);
+    WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+    WinampModule::setSuppressDialogsForTest (true);
+
+    auto savePng = [] (const juce::Image& img, const juce::File& f) -> bool
+    {
+        if (! img.isValid()) return false;
+        f.getParentDirectory().createDirectory();
+        if (f.existsAsFile()) f.deleteFile();
+        juce::FileOutputStream os (f);
+        if (! os.openedOk()) return false;
+        juce::PNGImageFormat png;
+        return png.writeImageToStream (img, os);
+    };
+
+    // Shot 01: Winamp Retro Deck layout preset after shaped .wsz -> cleanly reset to unclipped built-in default skin
+    {
+        {
+            WinampModule pre;
+            pre.applySkinFileForTest (shapedWsz, "Shaped Skin");
+            pre.getAudioEngineForTest().addStreamUrl ("https://ice4.somafm.com/groovesalad-128-mp3", "SomaFM: Groove Salad");
+        }
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+        Y2KmeterAudioProcessor proc;
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setBounds (-24000, -24000, 1360, 760);
+        ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+        ed->setVisible (true);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::winampRetroDeck);
+        ed->resized();
+
+        // Feed live synthetic beat so all meters around Winamp glow vibrantly
+        proc.prepareToPlay (48000.0, 512);
+        proc.getAnalyserHub().setExternalFrameClock (true);
+        juce::AudioBuffer<float> blk (2, 512);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 60; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const double t = (double) (b * 512 + i) / 48000.0;
+                const float s = 0.35f * std::sin (2.0 * juce::MathConstants<double>::pi * 110.0 * t)
+                              + 0.18f * std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * t)
+                              + 0.10f * std::sin (2.0 * juce::MathConstants<double>::pi * 2200.0 * t);
+                blk.setSample (0, i, s);
+                blk.setSample (1, i, s * 0.9f);
+            }
+            proc.processBlock (blk, midi);
+            if ((b & 1) == 1)
+                proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
+        }
+
+        const int w = juce::jmax (640, ed->getWidth());
+        const int h = juce::jmax (400, ed->getHeight());
+        juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+        }
+        ed->setVisible (false);
+        ed->removeFromDesktop();
+        check (savePng (img, outDir.getChildFile ("01_winamp_retro_deck_default_skin_zh.png")),
+               "Shot 01 saved: 01_winamp_retro_deck_default_skin_zh.png");
+        ed.reset();
+    }
+
+    // Shot 02: First-add / Reset Winamp while external audio is playing -> [SYS] selected & following SMTC, 2 bundled tracks kept, demo stopped
+    {
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        auto& svc = y2k::media::SystemMediaService::getInstance();
+        y2k::media::SystemMediaSnapshot snap;
+        snap.active        = true;
+        snap.playing       = true;
+        snap.title         = juce::String::fromUTF8 ("Plastic Love (1984 Remaster)");
+        snap.artist        = juce::String::fromUTF8 ("\xe7\xab\xb9\xe5\x86\x85\xe3\x81\xbe\xe3\x82\x8a\xe3\x82\x84");
+        snap.sourceAppName = "cloudmusic.exe";
+        snap.artwork       = makeSyntheticAlbumCover();
+        snap.artworkGen    = 1u;
+        snap.positionSec   = 64.0;
+        snap.durationSec   = 295.0;
+        svc.setMockSnapshotOverride (true, snap);
+        WinampModule::setExternalAudioActiveOverrideForTest (true);
+
+        WinampModule wa;
+        wa.setRenderScale (1.5f, false);
+        wa.setShowCoverDeck (true, false);
+        wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        const auto waSnap = wa.captureSoftwareDeckSnapshot();
+
+        const int outW = juce::jmax (760, waSnap.getWidth() + 96);
+        const int outH = juce::jmax (620, waSnap.getHeight() + 96);
+        juce::Image frame (juce::Image::ARGB, outW, outH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff100a14));
+            g.setColour (PinkXP::sel.withAlpha (0.14f));
+            for (int x = 0; x < outW; x += 24) g.fillRect (x, 0, 1, outH);
+            for (int y = 0; y < outH; y += 24) g.fillRect (0, y, outW, 1);
+
+            const int wx = (outW - waSnap.getWidth()) / 2;
+            const int wy = (outH - waSnap.getHeight()) / 2;
+            g.setOpacity (1.0f);
+            g.drawImageAt (waSnap, wx, wy);
+        }
+        check (savePng (frame, outDir.getChildFile ("02_winamp_first_add_follow_system_audio_active_zh.png")),
+               "Shot 02 saved: 02_winamp_first_add_follow_system_audio_active_zh.png");
+
+        svc.setMockSnapshotOverride (false);
+        WinampModule::setExternalAudioActiveOverrideForTest (std::nullopt);
+    }
+
+    WinampModule::clearAutoPlayOnLoadOverrideForTest();
+    WinampModule::setStickyProfileFileOverride ({});
+    WinampModule::setStickyProfileEnabled (false);
+    tempDir.deleteRecursively();
+}
+
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::string (argv[i]) == "--dump-gm-winamp-3dir-shots")
+        {
+            const auto outDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            dumpGmWinamp3DirScreenshots (outDir);
+            return gFailures == 0 ? 0 : 1;
+        }
+    }
 
     testWinampFourDeckDockLayout();
     testVectorRendererCoverDeckAndHitZones();
     testWinampSmtcFusionAndId3Cover();
     testPrivacySanitizationAndLegacyXmlMigration();
+    testGmWinampThreeDirectives();
 
     if (gFailures == 0)
     {

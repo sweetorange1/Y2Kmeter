@@ -1353,24 +1353,39 @@ private:
     bool         hasEmbeddedMilkdropModule() const;
     struct MilkdropAsyncExportSlot
     {
-        std::mutex           mtx;
-        std::atomic<int>     state     { 0 }; // 0=idle, 1=pending, 2=ready, 3=failed
+        std::mutex            mtx;
+        std::atomic<int>      state       { 0 }; // 0=idle, 1=pending, 2=ready, 3=failed
         std::atomic<uint64_t> activeReqId { 0 };
-        std::vector<uint8_t> rgbaPixels;
-        int                  width     { 0 };
-        int                  height    { 0 };
+        uint64_t              reqId       { 0 };
+        std::vector<float>    reqPcm;
+        int                   reqNumFrames { 0 };
+        int                   reqWidth    { 0 };
+        int                   reqHeight   { 0 };
+        int                   reqFps      { 60 };
+        std::vector<uint8_t>  rgbaPixels;
+        int                   width       { 0 };
+        int                   height      { 0 };
     };
     bool         submitMilkdropExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
     int          pollMilkdropExportFrameAsync (juce::Image& outImage);
     void         cancelMilkdropExportFrameAsync();
+    void         processPendingMilkdropExportOnGl();
     void         endMilkdropExportSession();
+public:
+    static bool  computeMilkdropExportRenderSizeForTest (bool hasFboApi, int reqW, int reqH, int physW, int physH, int& outW, int& outH) noexcept;
+private:
     std::shared_ptr<MilkdropAsyncExportSlot> milkdrop_export_slot_ { std::make_shared<MilkdropAsyncExportSlot>() };
     std::atomic<bool>      milkdrop_export_active_{ false };
-    unsigned int           milkdrop_export_fbo_ = 0;
-    unsigned int           milkdrop_export_tex_ = 0;
-    int                    milkdrop_export_w_   = 0;
-    int                    milkdrop_export_h_   = 0;
-    int                    milkdrop_export_fps_ = 0;
+    unsigned int           milkdrop_export_fbo_      = 0;
+    unsigned int           milkdrop_export_tex_      = 0;
+    int                    milkdrop_export_w_        = 0;
+    int                    milkdrop_export_h_        = 0;
+    unsigned int           milkdrop_export_post_fbo_ = 0;
+    unsigned int           milkdrop_export_post_tex_ = 0;
+    int                    milkdrop_export_post_w_   = 0;
+    int                    milkdrop_export_post_h_   = 0;
+    int                    milkdrop_export_fps_      = 0;
+    bool                   milkdrop_export_preset_locked_ = false;
     void         startMilkdropPresetScanAsync (bool useLike, bool forceRestart = false);
     void         stopMilkdropPresetScanThread();
     void         initMilkdropEditorResources();

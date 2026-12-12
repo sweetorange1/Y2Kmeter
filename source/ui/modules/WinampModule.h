@@ -221,7 +221,8 @@ public:
                                                   int row0to18,
                                                   bool eqEnabled) noexcept;
 
-    // P03 / Issue 6：系统「正在播放」跟随联动 + 播放列表专属可删可加条目 + 磁吸第 4 副窗 Cover / ART
+    // P03 / Issue 6 / 3-Directive Refinement:
+    //   Playlist [SYS] entry is the SINGLE automatic source of truth for Follow System Playing.
     void         setFollowSystemPlaying (bool enabled);
     bool         isFollowSystemPlaying() const noexcept { return followSystemPlaying_; }
     bool         isActivelyFollowingSystemMedia() const noexcept;
@@ -232,8 +233,20 @@ public:
     bool         addSystemFollowEntryToPlaylist();
     void         activatePlaylistTrack (int idx);
     bool         removePlaylistTrackAt (int idx);
+    void         syncFollowSystemWithPlaylistEntry (bool allowAutoOpenCover = false, bool showStatusMarquee = false);
+    void         populateMainPopupMenuForTest (juce::PopupMenu& menu) const;
     bool         hasUserRemovedSystemFollowEntryForTest() const noexcept { return userRemovedSystemFollowEntry_; }
     bool         dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zone);
+
+    // Directive 1: Reset Winamp to original built-in default vector skin when switching to a layout preset
+    // containing Winamp (prevents shaped .wsz/.wmz skin clipping without deleting playlist or changing app theme)
+    void         resetToBuiltInDefaultSkinForLayoutPreset (juce::Rectangle<int> targetTileBounds = {});
+
+    // Directive 3: External audio active probe (AnalyserHub RMS > -52 dBFS OR active playing SMTC session)
+    // Used on first-add & Reset All to skip bundled demo auto-play and follow system playback instead.
+    static void  setExternalAudioActiveProbe (std::function<bool()> probe);
+    static void  setExternalAudioActiveOverrideForTest (std::optional<bool> activeOverride) noexcept;
+    static bool  isExternalAudioCurrentlyPlaying();
 
     // Issue 3 & Issue 4: P08 Offline Video Export state clone/step + P09 ShareCard Winamp snapshot
     struct OfflineExportState
@@ -535,6 +548,8 @@ private:
     void updateTimerCadence();
     void syncBackdropMode();
 
+    void setFollowSystemPlayingInternal (bool enabled, bool allowAutoOpenCover, bool showStatusMarquee);
+    void populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp, bool locked) const;
     void timerCallback() override;
 
     // Engine, magnetic layout & skin state
@@ -638,8 +653,9 @@ private:
     uint32_t          lastPlRadioSig_    = 0;
     bool              hadActiveToast_      = false;
     bool              previewOnly_                   = false;
-    bool              followSystemPlaying_           = false;
-    bool              userRemovedSystemFollowEntry_  = false;
+    bool              followSystemPlaying_                 = false;
+    bool              userRemovedSystemFollowEntry_        = false;
+    bool              skipInitialAutoPlayForExternalAudio_ = false;
     bool              offlineExportStepping_         = false;
     double            offlineExportElapsedSec_       = 0.0;
     double            offlineExportDurationSec_      = 0.0;

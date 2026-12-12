@@ -203,6 +203,12 @@ public:
     // 供 Editor::renderOpenGL 通过 getLocalArea 转换为 Editor-local 坐标设置 viewport。
     juce::Rectangle<int> GetContentLocalBounds() const;
 
+    // === Bug 5: P08 Non-blocking floating GPU MilkDrop export (FBO + Windows FBO-0 + tint_pass) ===
+    bool submitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
+    int  pollExportFrameAsync (juce::Image& outImage);
+    void cancelExportFrameAsync();
+    void endExportSession();
+
     // === 预设索引持久化 ===
     juce::ValueTree saveModuleSpecificState() const override;
     void restoreModuleSpecificState(const juce::ValueTree& state) override;
@@ -409,6 +415,45 @@ private:
         void EnsureScaleFbo(int render_w, int render_h);
         /// 销毁离屏 FBO 及纹理，必须在 GL 线程调用。
         void DestroyScaleFbo();
+
+        // Bug 5: Floating MilkDrop non-blocking P08 export slot (FBO + Windows FBO-0 + tint_pass)
+        struct ExportSlot
+        {
+            std::mutex            mtx;
+            std::atomic<int>      state        { 0 }; // 0=idle, 1=pending, 2=ready, 3=failed
+            std::atomic<uint64_t> activeReqId  { 0 };
+            uint64_t              reqId        { 0 };
+            std::vector<float>    reqPcm;
+            int                   reqNumFrames { 0 };
+            int                   reqWidth     { 0 };
+            int                   reqHeight    { 0 };
+            int                   reqFps       { 60 };
+            std::vector<uint8_t>  rgbaPixels;
+            int                   width        { 0 };
+            int                   height       { 0 };
+        };
+        std::shared_ptr<ExportSlot> export_slot_ { std::make_shared<ExportSlot>() };
+        std::atomic<bool>           export_active_ { false };
+        GLuint                      export_fbo_      = 0;
+        GLuint                      export_tex_      = 0;
+        int                         export_w_        = 0;
+        int                         export_h_        = 0;
+        GLuint                      export_post_fbo_ = 0;
+        GLuint                      export_post_tex_ = 0;
+        int                         export_post_w_   = 0;
+        int                         export_post_h_   = 0;
+        int                         export_fps_      = 0;
+        bool                        export_preset_locked_ = false;
+        void ProcessPendingExportOnGl (int surface_w, int surface_h);
+        void DestroyExportFbosOnGl();
+
+    public:
+        bool SubmitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
+        int  PollExportFrameAsync (juce::Image& outImage);
+        void CancelExportFrameAsync();
+        void EndExportSession();
+
+    private:
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GLView)
     };

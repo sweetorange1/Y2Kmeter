@@ -673,6 +673,9 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     offlineProc_->getAnalyserHub().setExternalFrameClock (true);
 
     offlineWorkspace_ = std::make_unique<ModuleWorkspace>();
+    // Bug 4: Attach PinkXPLookAndFeel immediately so EVERY button/combo/slider in TempoKey, Utility, Recorder, etc.
+    // renders in authentic Y2K PinkXP styling instead of default JUCE LookAndFeel_V4!
+    offlineWorkspace_->setLookAndFeel (&getPinkXPLookAndFeel());
     offlineWorkspace_->setChromeVisible (false);
     Y2KmeterAudioProcessor* procPtr = offlineProc_.get();
     const bool pluginHost = spec.isPluginHost;
@@ -757,13 +760,15 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         }
     }
 
-    // Ensure every cloned module paints cleanly on pure SoftwareImageType & index Winamp / MilkDrop panels
+    // Ensure every cloned module inherits PinkXPLookAndFeel, paints cleanly on pure SoftwareImageType,
+    // and index Winamp / MilkDrop panels
     offlineWinampPanels_.clear();
     offlineMilkdropPanels_.clear();
     for (int i = 0; i < offlineWorkspace_->getNumModules(); ++i)
     {
         if (auto* m = offlineWorkspace_->getModule (i))
         {
+            m->setLookAndFeel (&getPinkXPLookAndFeel());
             m->setSoftwarePaintTarget (true);
             if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (m))
                 gmod->setGlHostAvailable (false);
@@ -773,6 +778,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
                 offlineMilkdropPanels_.push_back (m);
         }
     }
+    offlineWorkspace_->sendLookAndFeelChange();
 
     // Compute exact aspect-preserving framing onto target resolution (NEVER stretches or squishes!)
     const double srcAspect = (double) srcW / (double) juce::jmax (1, srcH);
@@ -867,6 +873,11 @@ void OfflineVideoExporter::teardownOfflineWorkspace()
     offlineMilkdropPanels_.clear();
     if (offlineWorkspace_ != nullptr)
     {
+        // Bug 4 L&F lifetime hygiene: clear LookAndFeel on every module & workspace BEFORE destruction
+        for (int i = 0; i < offlineWorkspace_->getNumModules(); ++i)
+            if (auto* m = offlineWorkspace_->getModule (i))
+                m->setLookAndFeel (nullptr);
+        offlineWorkspace_->setLookAndFeel (nullptr);
         offlineWorkspace_->setVisible (false);
         offlineWorkspace_->removeFromDesktop();
     }
@@ -878,6 +889,41 @@ void OfflineVideoExporter::teardownOfflineWorkspace()
         spec_.onMilkdropExportFinished = nullptr;
         cb();
     }
+}
+
+bool OfflineVideoExporter::verifyOfflineLookAndFeelForTest (const OfflineExportSpec& spec,
+                                                            int& outCheckedControls,
+                                                            int& outPinkXpControls)
+{
+    outCheckedControls = 0;
+    outPinkXpControls  = 0;
+
+    OfflineVideoExporter probe;
+    probe.spec_ = spec;
+    const auto res = getFormatResolution (spec.format);
+    probe.outW_ = res.x;
+    probe.outH_ = res.y;
+    juce::String err;
+    if (! probe.initializeOfflineWorkspace (spec, err) || probe.offlineWorkspace_ == nullptr)
+        return false;
+
+    std::function<void (juce::Component*)> walk = [&] (juce::Component* comp)
+    {
+        if (comp == nullptr) return;
+        if (dynamic_cast<juce::Button*> (comp) != nullptr
+            || dynamic_cast<juce::ComboBox*> (comp) != nullptr
+            || dynamic_cast<juce::Slider*> (comp) != nullptr)
+        {
+            ++outCheckedControls;
+            if (dynamic_cast<PinkXPLookAndFeel*> (&comp->getLookAndFeel()) != nullptr)
+                ++outPinkXpControls;
+        }
+        for (int i = 0; i < comp->getNumChildComponents(); ++i)
+            walk (comp->getChildComponent (i));
+    };
+    walk (probe.offlineWorkspace_.get());
+    probe.teardownOfflineWorkspace();
+    return (outCheckedControls > 0 && outCheckedControls == outPinkXpControls);
 }
 
 namespace
@@ -1241,7 +1287,7 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
                     const auto res = spec_.milkdropAsyncProvider.poll (mdImg);
                     if (res == MilkdropPollResult::ready || res == MilkdropPollResult::unavailable)
                         break;
-                    if (juce::Time::getMillisecondCounterHiRes() - tStart >= 250.0)
+                    if (juce::Time::getMillisecondCounterHiRes() - tStart >= 2000.0)
                     {
                         if (spec_.milkdropAsyncProvider.cancelPending)
                             spec_.milkdropAsyncProvider.cancelPending();
@@ -1351,7 +1397,7 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
                 const auto res = spec_.milkdropAsyncProvider.poll (polledImg);
                 if (res == MilkdropPollResult::pending)
                 {
-                    if ((t0 - mdPendingSinceMs_) < 250.0)
+                    if ((t0 - mdPendingSinceMs_) < 2000.0)
                     {
                         lastInteractivePaintMs_ = 0.0;
                         return true;

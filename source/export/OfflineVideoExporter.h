@@ -186,6 +186,11 @@ public:
     static void setPendingInputOverrideForTest (int mode) noexcept;
     static constexpr int kMaxConsecutiveInputYields = 3;
 
+    // Bug 4 test hook: verify offline workspace & cloned floating panels attach PinkXPLookAndFeel
+    static bool verifyOfflineLookAndFeelForTest (const OfflineExportSpec& spec,
+                                                 int& outCheckedControls,
+                                                 int& outPinkXpControls);
+
     // Last interactive UI-thread paint duration in milliseconds (for adaptive breathing-gap timer pacing).
     double getLastInteractivePaintMs() const noexcept { return lastInteractivePaintMs_; }
     int    getProducedFramesForTest() const noexcept  { return producedFrames_; }

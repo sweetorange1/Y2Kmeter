@@ -2876,6 +2876,7 @@ void MilkdropModule::GLView::openGLContextClosing() {
   }
   // 销毁离屏 FBO（必须在 GL 上下文关闭前，此时 GL context 仍有效）
   DestroyScaleFbo();
+  DestroyExportFbosOnGl();
   if (local_pm_handle_ != nullptr) {
     auto& api = projectm_api::Api::instance();
     api.destroy(local_pm_handle_);
@@ -3159,6 +3160,295 @@ void MilkdropModule::GLView::DestroyScaleFbo() {
   scale_fbo_h_ = 0;
 }
 
+void MilkdropModule::GLView::DestroyExportFbosOnGl()
+{
+  if (export_fbo_ != 0) { juce::gl::glDeleteFramebuffers (1, &export_fbo_); export_fbo_ = 0; }
+  if (export_tex_ != 0) { juce::gl::glDeleteTextures     (1, &export_tex_); export_tex_ = 0; }
+  if (export_post_fbo_ != 0) { juce::gl::glDeleteFramebuffers (1, &export_post_fbo_); export_post_fbo_ = 0; }
+  if (export_post_tex_ != 0) { juce::gl::glDeleteTextures     (1, &export_post_tex_); export_post_tex_ = 0; }
+  export_w_ = export_h_ = export_post_w_ = export_post_h_ = export_fps_ = 0;
+  export_preset_locked_ = false;
+}
+
+bool MilkdropModule::GLView::SubmitExportFrameAsync (const float* pcmInterleaved,
+                                                     int numFrames,
+                                                     int width,
+                                                     int height,
+                                                     int exportFps)
+{
+  if (! attached_ || ! local_render_ready_ || export_slot_ == nullptr)
+    return false;
+
+  export_active_.store (true, std::memory_order_release);
+  auto slot = export_slot_;
+  const uint64_t reqId = slot->activeReqId.fetch_add (1, std::memory_order_acq_rel) + 1;
+  {
+    std::lock_guard<std::mutex> lk (slot->mtx);
+    slot->reqId        = reqId;
+    slot->reqWidth     = juce::jlimit (64, 1920, width);
+    slot->reqHeight    = juce::jlimit (64, 1080, height);
+    slot->reqFps       = juce::jlimit (24, 120, exportFps);
+    slot->reqNumFrames = juce::jmax (0, numFrames);
+    if (pcmInterleaved != nullptr && numFrames > 0)
+      slot->reqPcm.assign (pcmInterleaved, pcmInterleaved + static_cast<size_t> (numFrames) * 2u);
+    else
+      slot->reqPcm.clear();
+  }
+  slot->state.store (1 /*pending*/, std::memory_order_release);
+  open_gl_context_.triggerRepaint();
+  return true;
+}
+
+void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surface_h)
+{
+  auto slot = export_slot_;
+  if (slot == nullptr || slot->state.load (std::memory_order_acquire) != 1)
+    return;
+
+  if (! local_render_ready_ || local_pm_handle_ == nullptr)
+  {
+    slot->state.store (3 /*failed*/, std::memory_order_release);
+    return;
+  }
+
+  uint64_t reqId = 0;
+  int reqW = 0, reqH = 0, fps = 60, numFrames = 0;
+  std::vector<float> pcm;
+  {
+    std::lock_guard<std::mutex> lk (slot->mtx);
+    reqId     = slot->reqId;
+    reqW      = slot->reqWidth;
+    reqH      = slot->reqHeight;
+    fps       = slot->reqFps;
+    numFrames = slot->reqNumFrames;
+    pcm       = std::move (slot->reqPcm);
+  }
+  if (slot->activeReqId.load (std::memory_order_acquire) != reqId)
+    return;
+
+  using namespace juce::gl;
+  auto& api = projectm_api::Api::instance();
+  const bool useFboApi = api.hasOpenglRenderFrameFbo();
+  const int renderW = useFboApi ? reqW : juce::jlimit (32, juce::jmax (32, surface_w), reqW);
+  const int renderH = useFboApi ? reqH : juce::jlimit (32, juce::jmax (32, surface_h), reqH);
+
+  GLint prevFbo = 0;
+  glGetIntegerv (GL_FRAMEBUFFER_BINDING, &prevFbo);
+  GLint prevVp[4] { 0, 0, 0, 0 };
+  glGetIntegerv (GL_VIEWPORT, prevVp);
+
+  if (export_fbo_ == 0) glGenFramebuffers (1, &export_fbo_);
+  if (export_tex_ == 0) glGenTextures     (1, &export_tex_);
+  if (export_w_ != renderW || export_h_ != renderH)
+  {
+    glBindFramebuffer (GL_FRAMEBUFFER, export_fbo_);
+    glBindTexture (GL_TEXTURE_2D, export_tex_);
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, export_tex_, 0);
+    export_w_ = renderW;
+    export_h_ = renderH;
+  }
+
+  bool ok = false;
+  std::vector<uint8_t> pixels;
+  if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+  {
+    if (! export_preset_locked_)
+    {
+      api.setPresetDuration (local_pm_handle_, 999999.0);
+      api.setHardCutEnabled (local_pm_handle_, false);
+      export_preset_locked_ = true;
+    }
+    if (export_fps_ != fps)
+    {
+      api.setFps (local_pm_handle_, fps);
+      export_fps_ = fps;
+    }
+    api.setWindowSize (local_pm_handle_, (size_t) renderW, (size_t) renderH);
+    if (! pcm.empty() && numFrames > 0)
+      api.addPcmFloat (local_pm_handle_, pcm.data(), (unsigned int) numFrames, true);
+
+    if (useFboApi)
+    {
+      glBindFramebuffer (GL_FRAMEBUFFER, export_fbo_);
+      glViewport (0, 0, renderW, renderH);
+      glScissor (0, 0, renderW, renderH);
+      glEnable (GL_SCISSOR_TEST);
+      glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+      glClear (GL_COLOR_BUFFER_BIT);
+      api.openglRenderFrameFbo (local_pm_handle_, export_fbo_);
+      glDisable (GL_SCISSOR_TEST);
+    }
+    else
+    {
+      const GLuint defaultFbo = 0;
+      glBindFramebuffer (GL_FRAMEBUFFER, defaultFbo);
+      glViewport (0, 0, renderW, renderH);
+      glScissor (0, 0, renderW, renderH);
+      glEnable (GL_SCISSOR_TEST);
+      glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+      glClear (GL_COLOR_BUFFER_BIT);
+      api.openglRenderFrame (local_pm_handle_);
+      glDisable (GL_SCISSOR_TEST);
+
+      glBindFramebuffer (GL_READ_FRAMEBUFFER, defaultFbo);
+      glBindFramebuffer (GL_DRAW_FRAMEBUFFER, export_fbo_);
+      glBindTexture (GL_TEXTURE_2D, export_tex_);
+      glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, 0, 0, renderW, renderH);
+      glBindTexture (GL_TEXTURE_2D, 0);
+    }
+
+    MilkdropVisualState visual_state;
+    if (owner_.editor_ != nullptr)
+      visual_state = owner_.editor_->GetMilkdropVisualState();
+    GLuint readFbo = export_fbo_;
+    if (! visual_state.isNeutral())
+    {
+      if (tint_pass_ == nullptr)
+        tint_pass_.reset (new MilkdropTintPass (open_gl_context_));
+      if (! tint_pass_->isReady())
+        tint_pass_->init();
+      if (tint_pass_->isReady())
+      {
+        if (export_post_fbo_ == 0) { glGenFramebuffers (1, &export_post_fbo_); glGenTextures (1, &export_post_tex_); }
+        if (export_post_w_ != renderW || export_post_h_ != renderH)
+        {
+          glBindTexture (GL_TEXTURE_2D, export_post_tex_);
+          glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, renderW, renderH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+          glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+          glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+          glBindTexture (GL_TEXTURE_2D, 0);
+          glBindFramebuffer (GL_FRAMEBUFFER, export_post_fbo_);
+          glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, export_post_tex_, 0);
+          export_post_w_ = renderW;
+          export_post_h_ = renderH;
+        }
+        if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        {
+          glBindFramebuffer (GL_FRAMEBUFFER, export_post_fbo_);
+          glViewport (0, 0, renderW, renderH);
+          for (int ei = 0; ei < 64 && glGetError() != GL_NO_ERROR; ++ei) {}
+          if (tint_pass_->apply (export_tex_, visual_state))
+            readFbo = export_post_fbo_;
+        }
+      }
+    }
+
+    pixels.resize (static_cast<size_t> (renderW) * static_cast<size_t> (renderH) * 4u, 0);
+    glBindFramebuffer (GL_FRAMEBUFFER, readFbo);
+    glPixelStorei (GL_PACK_ALIGNMENT, 1);
+    glReadPixels (0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    ok = true;
+  }
+
+  glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
+  glViewport (prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+
+  if (slot->activeReqId.load (std::memory_order_acquire) == reqId)
+  {
+    if (ok)
+    {
+      std::lock_guard<std::mutex> lk (slot->mtx);
+      slot->rgbaPixels = std::move (pixels);
+      slot->width      = renderW;
+      slot->height     = renderH;
+      slot->state.store (2 /*ready*/, std::memory_order_release);
+    }
+    else
+    {
+      slot->state.store (3 /*failed*/, std::memory_order_release);
+    }
+  }
+}
+
+int MilkdropModule::GLView::PollExportFrameAsync (juce::Image& outImage)
+{
+  if (export_slot_ == nullptr) return 2;
+  const int st = export_slot_->state.load (std::memory_order_acquire);
+  if (st == 1) return 1;
+  if (st != 2) return 2;
+
+  std::vector<uint8_t> rgba;
+  int w = 0, h = 0;
+  {
+    std::lock_guard<std::mutex> lk (export_slot_->mtx);
+    rgba = std::move (export_slot_->rgbaPixels);
+    w    = export_slot_->width;
+    h    = export_slot_->height;
+  }
+  export_slot_->state.store (0 /*idle*/, std::memory_order_release);
+  if (w <= 0 || h <= 0 || rgba.size() < static_cast<size_t> (w) * static_cast<size_t> (h) * 4u)
+    return 2;
+
+  outImage = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+  juce::Image::BitmapData dstBd (outImage, juce::Image::BitmapData::writeOnly);
+  for (int y = 0; y < h; ++y)
+  {
+    const uint8_t* srcRow = rgba.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
+    for (int x = 0; x < w; ++x)
+    {
+      const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+      dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+    }
+  }
+  return 0;
+}
+
+void MilkdropModule::GLView::CancelExportFrameAsync()
+{
+  if (export_slot_ != nullptr)
+  {
+    export_slot_->activeReqId.fetch_add (1, std::memory_order_acq_rel);
+    export_slot_->state.store (0 /*idle*/, std::memory_order_release);
+  }
+}
+
+void MilkdropModule::GLView::EndExportSession()
+{
+  CancelExportFrameAsync();
+  const bool wasActive = export_active_.exchange (false, std::memory_order_acq_rel);
+  if (! wasActive || ! attached_)
+    return;
+
+  open_gl_context_.executeOnGLThread ([this] (juce::OpenGLContext&)
+  {
+    DestroyExportFbosOnGl();
+    if (local_pm_handle_ != nullptr)
+    {
+      auto& api = projectm_api::Api::instance();
+      if (api.isAvailable())
+      {
+        api.setFps (local_pm_handle_, 60);
+        api.setPresetDuration (local_pm_handle_, 30.0);
+        api.setHardCutEnabled (local_pm_handle_, false);
+      }
+    }
+  }, /*blockUntilFinished=*/ false);
+  open_gl_context_.triggerRepaint();
+}
+
+bool MilkdropModule::submitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps)
+{
+  return (glView != nullptr) && glView->SubmitExportFrameAsync (pcmInterleaved, numFrames, width, height, exportFps);
+}
+
+int MilkdropModule::pollExportFrameAsync (juce::Image& outImage)
+{
+  return (glView != nullptr) ? glView->PollExportFrameAsync (outImage) : 2;
+}
+
+void MilkdropModule::cancelExportFrameAsync()
+{
+  if (glView != nullptr) glView->CancelExportFrameAsync();
+}
+
+void MilkdropModule::endExportSession()
+{
+  if (glView != nullptr) glView->EndExportSession();
+}
+
 void MilkdropModule::GLView::renderOpenGL() {
   // 诊断：浮动态（脱离到独立窗口）时 projectM 由 GLView 自己的上下文渲染，
   //   但用的是同一条 JUCE GL 线程 —— 这里卡住会让整个程序的 GL 全部停摆，
@@ -3179,6 +3469,11 @@ void MilkdropModule::GLView::renderOpenGL() {
   auto dpi_scale = static_cast<float>(open_gl_context_.getRenderingScale());
   int surface_w = juce::jmax(1, static_cast<int>(getWidth()  * dpi_scale));
   int surface_h = juce::jmax(1, static_cast<int>(getHeight() * dpi_scale));
+
+  // Bug 5: Consume any pending floating-MilkDrop P08 export frame BEFORE live paint
+  ProcessPendingExportOnGl (surface_w, surface_h);
+  if (export_active_.load (std::memory_order_acquire))
+    return;
 
   // 读取全局视觉状态（master output colors + bright/invert/shadows 效果）。
   // isNeutral() 为 true 时保持原零拷贝/直接渲染路径，零额外开销。

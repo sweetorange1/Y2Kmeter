@@ -1323,6 +1323,56 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                "minDist=" + juce::String (std::sqrt ((double) minDistSq), 1)
                    + " ldRatio=" + juce::String (loudnessRatio * 100.0, 1) + "%");
     }
+
+    // T6.9 Bug 4: OfflineVideoExporter attaches PinkXPLookAndFeel to TempoKey & Utility (Audio Calc) buttons (zero default JUCE L&F!)
+    {
+        OfflineExportSpec lfSpec;
+        {
+            ScopedStandaloneWrapper sa;
+            Y2KmeterAudioProcessor proc;
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            ed->setSize (1120, 680);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            auto* tk = ws->addModuleByType (ModuleType::tempoKey);
+            auto* ut = ws->addModuleByType (ModuleType::utility);
+            auto* md = ws->addModuleByType (ModuleType::milkdrop);
+            if (tk != nullptr) tk->setBounds (8, 8, 360, 290);
+            if (ut != nullptr)
+            {
+                juce::ValueTree utSt ("UtilityState");
+                utSt.setProperty ("activeTool", 3, nullptr); // Audio Calc (BPM/Delay/Note/Freq buttons!)
+                ut->restoreModuleSpecificState (utSt);
+                ut->setBounds (8, 306, 360, 296);
+            }
+            if (md != nullptr) md->setBounds (376, 8, 724, 594);
+            lfSpec.layoutXml = ws->saveLayoutAsXml();
+            ed.reset();
+        }
+        lfSpec.sourceCanvasSize = { 1108, 610 };
+        lfSpec.format           = VideoExportFormat::landscape16x9;
+        int checkedCtrl = 0, pinkXpCtrl = 0;
+        const bool allPinkXp = OfflineVideoExporter::verifyOfflineLookAndFeelForTest (lfSpec, checkedCtrl, pinkXpCtrl);
+        check (allPinkXp && checkedCtrl >= 4 && pinkXpCtrl == checkedCtrl,
+               "T6.9 Bug 4: OfflineVideoExporter TempoKey & Utility (Audio Calc) buttons 100% use PinkXPLookAndFeel",
+               "pinkXp=" + juce::String (pinkXpCtrl) + "/" + juce::String (checkedCtrl));
+    }
+
+    // T6.10 Bug 5: MilkDrop GPU export sizing supports BOTH openglRenderFrameFbo AND Windows FBO-0 + glCopyTexSubImage2D clamp
+    {
+        int w1 = 0, h1 = 0, w2 = 0, h2 = 0, w3 = 0, h3 = 0;
+        const bool okFbo  = Y2KmeterAudioProcessorEditor::computeMilkdropExportRenderSizeForTest (true,  1280, 720, 800, 600, w1, h1);
+        const bool okWin0 = Y2KmeterAudioProcessorEditor::computeMilkdropExportRenderSizeForTest (false, 1280, 720, 800, 600, w2, h2);
+        const bool badMin = ! Y2KmeterAudioProcessorEditor::computeMilkdropExportRenderSizeForTest (false, 1280, 720, 16, 16, w3, h3);
+        check (okFbo && w1 == 1280 && h1 == 720
+               && okWin0 && w2 == 800 && h2 == 600
+               && badMin,
+               "T6.10 Bug 5: MilkDrop GPU export supports both FBO API and Windows FBO-0 physical backbuffer clamping");
+    }
 }
 
 // ============================================================================
@@ -1889,10 +1939,14 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir;
-    for (int i = 1; i + 2 < argc; ++i)
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile;
+    for (int i = 1; i + 1 < argc; ++i)
     {
-        if (std::string (argv[i]) == "--dump-p08-demo-and-screenshots")
+        if (std::string (argv[i]) == "--dump-p08-pinkxp-shot")
+        {
+            pinkXpShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-p08-demo-and-screenshots" && i + 2 < argc)
         {
             mp4Dir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
             shotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
@@ -1903,6 +1957,69 @@ int main (int argc, char** argv)
             gmShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
             gmPkgDir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 3]);
         }
+    }
+
+    if (pinkXpShotFile != juce::File {})
+    {
+        using namespace y2k::video_export;
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+
+        juce::String layoutXml;
+        {
+            ScopedStandaloneWrapper sa;
+            Y2KmeterAudioProcessor proc;
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            ed->setSize (1120, 680);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            auto* tk = ws->addModuleByType (ModuleType::tempoKey);
+            auto* ut = ws->addModuleByType (ModuleType::utility);
+            auto* md = ws->addModuleByType (ModuleType::milkdrop);
+            if (tk != nullptr) tk->setBounds (6, 6, 380, 290);
+            if (ut != nullptr)
+            {
+                juce::ValueTree utSt ("UtilityState");
+                utSt.setProperty ("activeTool", 3, nullptr); // Audio Calc (BPM/ms/Hz buttons!)
+                ut->restoreModuleSpecificState (utSt);
+                ut->setBounds (6, 302, 380, 302);
+            }
+            if (md != nullptr) md->setBounds (392, 6, 710, 598);
+            layoutXml = ws->saveLayoutAsXml();
+            ed.reset();
+        }
+
+        const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_pinkxp_mp4_" + juce::String (juce::Time::currentTimeMillis()));
+        tmpDir.createDirectory();
+        const auto mp4File = tmpDir.getChildFile ("pinkxp_buttons_milkdrop.mp4");
+
+        OfflineExportSpec spec;
+        spec.layoutXml        = layoutXml;
+        spec.sourceCanvasSize = { 1108, 610 };
+        spec.sourceBackdrop   = PinkXP::BackdropMode::normal;
+        spec.format           = VideoExportFormat::landscape16x9;
+        spec.fps              = 60;
+        spec.trimStartSec     = 0.0;
+        spec.trimEndSec       = 1.2;
+        spec.outputFile       = mp4File;
+        spec.audio            = generateBuiltInDemoTrack (2.0);
+
+        OfflineVideoExporter exp;
+        const auto prog   = exp.runBlocking (spec);
+        const auto probed = probeAndDecodeMp4File (mp4File, 0.6);
+        check (prog.completed && probed.valid && probed.midFrame.isValid(),
+               "Decoded MP4 frame for PinkXP buttons + MilkDrop ready");
+        if (probed.midFrame.isValid())
+            check (savePng (probed.midFrame, pinkXpShotFile),
+                   "Saved 03_export_mp4_pinkxp_buttons_and_live_milkdrop.png");
+        tmpDir.deleteRecursively();
+        return gFailures == 0 ? 0 : 1;
     }
 
     if (gmMp4Dir != juce::File {} && gmShotDir != juce::File {} && gmPkgDir != juce::File {})
