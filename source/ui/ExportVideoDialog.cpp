@@ -152,7 +152,19 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
     fpsBtns_.push_back ({ 120, {} });
 
     statusKind_ = StatusKind::wysiwygHint;
-    refreshIdlePreview();
+    refreshIdlePreview (false);
+
+    // P0 hotfix: request 1-shot fresh live MilkDrop snapshot asynchronously AFTER dialog opens (<5ms instant open, zero recursion!)
+    if (callbacks_.requestLiveMilkdropSnapshot)
+    {
+        juce::Component::SafePointer<ExportVideoContent> safe (this);
+        juce::MessageManager::callAsync ([safe]()
+        {
+            if (auto* self = safe.getComponent())
+                if (! self->exporter_.isRunning() && self->callbacks_.requestLiveMilkdropSnapshot)
+                    self->callbacks_.requestLiveMilkdropSnapshot();
+        });
+    }
 }
 
 ExportVideoContent::~ExportVideoContent()
@@ -242,7 +254,7 @@ void ExportVideoContent::refreshLanguageAndTheme()
     if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_
         && key != lastPreviewStyleLangKey_)
     {
-        refreshIdlePreview();
+        refreshIdlePreview (false);
     }
     repaint();
 }
@@ -253,10 +265,10 @@ void ExportVideoContent::updateLiveMilkdropSnapshot (juce::Image snapshot)
         return;
     latestLiveMilkdropSnapshot_ = std::move (snapshot);
     if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_)
-        refreshIdlePreview();
+        refreshIdlePreview (false); // STRICTLY false: NEVER request another snapshot -> mathematically impossible to recurse!
 }
 
-void ExportVideoContent::refreshIdlePreview()
+void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
 {
     if (exporter_.isRunning())
         return;
@@ -272,9 +284,9 @@ void ExportVideoContent::refreshIdlePreview()
         spec.floatingModules      = std::move (snap.floatingModules);
         spec.hasWinampSnapshot    = snap.hasWinampSnapshot;
         spec.winampSnapshot       = std::move (snap.winampSnapshot);
-        spec.liveMilkdropSnapshot = snap.liveMilkdropSnapshot.isValid()
-                                        ? snap.liveMilkdropSnapshot
-                                        : latestLiveMilkdropSnapshot_;
+        spec.liveMilkdropSnapshot = latestLiveMilkdropSnapshot_.isValid()
+                                        ? latestLiveMilkdropSnapshot_
+                                        : snap.liveMilkdropSnapshot;
     }
     else
     {
@@ -296,6 +308,9 @@ void ExportVideoContent::refreshIdlePreview()
     lastPreviewStyleLangKey_ = computeStyleLanguageKey();
     rebuildPreviewScaleCache();
     repaint();
+
+    if (requestFreshMilkdrop && callbacks_.requestLiveMilkdropSnapshot)
+        callbacks_.requestLiveMilkdropSnapshot();
 }
 
 void ExportVideoContent::rebuildPreviewScaleCache()
@@ -1320,7 +1335,7 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
     if (id == "refresh_preview" && refreshPreviewBtnRc_.contains (p) && ! exporter_.isRunning())
     {
         visualCompletedOverride_ = false;
-        refreshIdlePreview();
+        refreshIdlePreview (true);
         return;
     }
 

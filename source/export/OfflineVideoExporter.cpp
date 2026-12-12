@@ -919,13 +919,9 @@ juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportS
     }
 
     // Feed a short vivid audio snippet so meters, spectrum, oscilloscope, loudness & Winamp EQ are alive
-    LoadedExportAudio fallbackAudio;
-    const LoadedExportAudio* audioSrc = previewSpec.audio.isValid() ? &previewSpec.audio : nullptr;
-    if (audioSrc == nullptr)
-    {
-        fallbackAudio = generateBuiltInDemoTrack (0.6);
-        audioSrc = &fallbackAudio;
-    }
+    // P0 hotfix: cache the 0.6s fallback demo track ONCE so idle preview refreshes never re-synthesize PCM!
+    static const LoadedExportAudio kCachedPreviewDemo = generateBuiltInDemoTrack (0.6);
+    const LoadedExportAudio* audioSrc = previewSpec.audio.isValid() ? &previewSpec.audio : &kCachedPreviewDemo;
 
     const int64_t startSample = previewSpec.audio.isValid()
         ? juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, audioSrc->numSamples - 512),

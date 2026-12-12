@@ -14633,42 +14633,51 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     milkdrop_pre_w_ = fbo_w;
     milkdrop_pre_h_ = fbo_h;
 
-    // Item 2: Non-intrusive one-shot live MilkDrop snapshot for ExportVideoDialog idle preview
-    if (milkdrop_preview_capture_pending_.exchange (false, std::memory_order_acq_rel)
-        && blit_source_fbo != 0 && fbo_w >= 32 && fbo_h >= 32 && fbo_w <= 4096 && fbo_h <= 4096)
+    // Item 2 + P0 hotfix: Non-intrusive 1-shot live MilkDrop snapshot for ExportVideoDialog idle preview
+    if (milkdrop_preview_capture_pending_.exchange (false, std::memory_order_acq_rel))
     {
-      GLint prevReadFbo = 0;
-      glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
-      glBindFramebuffer (GL_READ_FRAMEBUFFER, blit_source_fbo);
-      std::vector<uint8_t> rgba ((size_t) fbo_w * (size_t) fbo_h * 4u, 0);
-      glPixelStorei (GL_PACK_ALIGNMENT, 1);
-      glReadPixels (0, 0, fbo_w, fbo_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-      glBindFramebuffer (GL_READ_FRAMEBUFFER, static_cast<GLuint> (prevReadFbo));
-
-      juce::Image snapImg (juce::Image::ARGB, fbo_w, fbo_h, true, juce::SoftwareImageType {});
+      if (blit_source_fbo != 0 && fbo_w >= 32 && fbo_h >= 32 && fbo_w <= 4096 && fbo_h <= 4096)
       {
-        juce::Image::BitmapData bd (snapImg, juce::Image::BitmapData::writeOnly);
-        for (int y = 0; y < fbo_h; ++y)
+        GLint prevReadFbo = 0;
+        glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, blit_source_fbo);
+        std::vector<uint8_t> rgba ((size_t) fbo_w * (size_t) fbo_h * 4u, 0);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        glReadPixels (0, 0, fbo_w, fbo_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        glBindFramebuffer (GL_READ_FRAMEBUFFER, static_cast<GLuint> (prevReadFbo));
+
+        juce::Image snapImg (juce::Image::ARGB, fbo_w, fbo_h, true, juce::SoftwareImageType {});
         {
-          const uint8_t* srcRow = rgba.data() + static_cast<size_t> (fbo_h - 1 - y) * static_cast<size_t> (fbo_w) * 4u;
-          for (int x = 0; x < fbo_w; ++x)
+          juce::Image::BitmapData bd (snapImg, juce::Image::BitmapData::writeOnly);
+          for (int y = 0; y < fbo_h; ++y)
           {
-            const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
-            bd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+            const uint8_t* srcRow = rgba.data() + static_cast<size_t> (fbo_h - 1 - y) * static_cast<size_t> (fbo_w) * 4u;
+            for (int x = 0; x < fbo_w; ++x)
+            {
+              const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+              bd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+            }
           }
         }
+        {
+          std::lock_guard<std::mutex> lk (milkdrop_preview_snapshot_mutex_);
+          milkdrop_live_preview_snapshot_ = snapImg;
+        }
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        juce::MessageManager::callAsync ([safeEd, snapImg]() mutable
+        {
+          if (auto* ed = safeEd.getComponent())
+          {
+            ed->milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
+            if (ed->exportVideoDialog_ != nullptr && ! ed->editorBeingDestructed.load (std::memory_order_acquire))
+              ed->exportVideoDialog_->updateLiveMilkdropSnapshot (std::move (snapImg));
+          }
+        });
       }
+      else
       {
-        std::lock_guard<std::mutex> lk (milkdrop_preview_snapshot_mutex_);
-        milkdrop_live_preview_snapshot_ = snapImg;
+        milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
       }
-      juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
-      juce::MessageManager::callAsync ([safeEd, snapImg]() mutable
-      {
-        if (auto* ed = safeEd.getComponent())
-          if (ed->exportVideoDialog_ != nullptr && ! ed->editorBeingDestructed.load (std::memory_order_acquire))
-            ed->exportVideoDialog_->updateLiveMilkdropSnapshot (std::move (snapImg));
-      });
     }
   }
 
@@ -15108,6 +15117,8 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
   milkdrop_export_preset_locked_ = false;
   milkdrop_export_last_blit_fbo_ = 0;
   milkdrop_export_active_.store (false, std::memory_order_release);
+  milkdrop_preview_capture_pending_.store (false, std::memory_order_release);
+  milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
   if (milkdrop_render_fbo_ != 0) {
     juce::gl::glDeleteFramebuffers(1, &milkdrop_render_fbo_);
     milkdrop_render_fbo_ = 0;
@@ -17437,11 +17448,16 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                 if (auto* ed = safeEd.getComponent())
                     ed->endMilkdropExportSession();
             };
+            // P0 hotfix: queryWorkspaceSnapshot MUST be 100% pure & side-effect-free (NEVER request a GL snapshot here!)
             snap.liveMilkdropSnapshot = self->getCachedLiveMilkdropSnapshot();
-            if (! self->milkdrop_export_active_.load (std::memory_order_acquire))
-                self->requestLiveMilkdropPreviewSnapshot();
         }
         return snap;
+    };
+    cbs.requestLiveMilkdropSnapshot = [safeEd]()
+    {
+        if (auto* self = safeEd.getComponent())
+            if (! self->milkdrop_export_active_.load (std::memory_order_acquire))
+                self->requestLiveMilkdropPreviewSnapshot();
     };
     cbs.onCloseRequested = [safeEd]()
     {
@@ -17513,6 +17529,8 @@ bool Y2KmeterAudioProcessorEditor::submitMilkdropExportFrameAsync (const float* 
     const int h   = juce::jlimit (64, 1080, height);
     const int fps = juce::jlimit (24, 120, exportFps);
     milkdrop_export_active_.store (true, std::memory_order_release);
+    milkdrop_preview_capture_pending_.store (false, std::memory_order_release);
+    milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
 
     auto slot = milkdrop_export_slot_;
     const uint64_t reqId = slot->activeReqId.fetch_add (1, std::memory_order_acq_rel) + 1;
@@ -17856,6 +17874,10 @@ void Y2KmeterAudioProcessorEditor::requestLiveMilkdropPreviewSnapshot()
         || milkdrop_export_active_.load (std::memory_order_acquire)
         || ! openGLContext.isAttached()
         || ! milkdrop_render_ready_.load (std::memory_order_acquire))
+        return;
+
+    // P0 hotfix: atomic in-flight guard guarantees duplicate GL preview requests can never stack
+    if (milkdrop_preview_capture_in_flight_.exchange (true, std::memory_order_acq_rel))
         return;
 
     milkdrop_preview_capture_pending_.store (true, std::memory_order_release);

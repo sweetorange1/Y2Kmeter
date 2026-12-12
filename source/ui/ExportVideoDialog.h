@@ -47,6 +47,7 @@ struct ExportVideoWorkspaceSnapshot
 struct ExportVideoCallbacks
 {
     std::function<ExportVideoWorkspaceSnapshot()> queryWorkspaceSnapshot;
+    std::function<void()>                         requestLiveMilkdropSnapshot;
     std::function<void()>                         onCloseRequested;
     std::function<void (const juce::String&)>     onStatusFeedback;
 };
@@ -70,11 +71,12 @@ public:
     void applyQuickClipDuration (double secondsOrZeroForFull);
     void startExportToFile (const juce::File& destFile);
     void cancelExport();
-    void refreshIdlePreview();
+    void refreshIdlePreview (bool requestFreshMilkdrop = false);
     void updateLiveMilkdropSnapshot (juce::Image snapshot);
     void refreshLanguageAndTheme();
 
-    bool isExportRunning() const noexcept { return exporter_.isRunning(); }
+    bool isExportRunning() const noexcept        { return exporter_.isRunning(); }
+    bool isIdleTimerRunningForTest() const noexcept { return isTimerRunning(); }
 
     // Top-level window drag hooks
     std::function<void (const juce::MouseEvent&)> onTitleDragStart;

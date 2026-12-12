@@ -1540,6 +1540,72 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                    + " backEn=" + juce::String ((int) backEnOk)
                    + " prev916=" + juce::String ((int) prev916Ok));
     }
+
+    // T6.13 P0 Hotfix Regression: Zero infinite ping-pong loop between updateLiveMilkdropSnapshot()
+    //       and requestLiveMilkdropSnapshot() + zero idle timer running when not exporting!
+    {
+        loadFreshLanguageAndTypeface ("en");
+        int queryCount   = 0;
+        int requestCount = 0;
+
+        ExportVideoCallbacks cbs;
+        cbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+        {
+            ++queryCount;
+            ExportVideoWorkspaceSnapshot s;
+            s.canvasSize = { 1108, 610 };
+            return s;
+        };
+        cbs.requestLiveMilkdropSnapshot = [&]()
+        {
+            ++requestCount;
+        };
+
+        ExportVideoContent dlg (std::move (cbs));
+        const int reqAfterCtor    = requestCount;
+        const int queryAfterCtor  = queryCount;
+
+        juce::Image fakeMd (juce::Image::ARGB, 128, 96, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (fakeMd);
+            g.fillAll (juce::Colour (0xffff3aa8));
+        }
+
+        // Simulate 3 asynchronous GL live MilkDrop snapshot deliveries: requestCount MUST NEVER increase!
+        dlg.updateLiveMilkdropSnapshot (fakeMd);
+        dlg.updateLiveMilkdropSnapshot (fakeMd);
+        dlg.updateLiveMilkdropSnapshot (fakeMd);
+        const int reqAfter3Deliveries = requestCount;
+
+        // Switching format / refreshing language MUST also NEVER request a GL snapshot!
+        dlg.setFormat (VideoExportFormat::portrait9x16);
+        loadFreshLanguageAndTypeface ("zh-CN");
+        dlg.refreshLanguageAndTheme();
+        const int reqAfterFormatAndLang = requestCount;
+
+        // Explicit Refresh Preview (requestFreshMilkdrop = true) increments requestCount by EXACTLY 1
+        dlg.refreshIdlePreview (true);
+        const int reqAfterExplicitRefresh = requestCount;
+
+        const bool noIdleTimer = ! dlg.isIdleTimerRunningForTest();
+        const bool noExporting = ! dlg.isExportRunning();
+        const bool previewValid = dlg.getDisplayedPreviewImageForTest().isValid();
+
+        loadFreshLanguageAndTypeface ("en");
+        check (queryAfterCtor == 1
+               && reqAfterCtor == 0
+               && reqAfter3Deliveries == 0
+               && reqAfterFormatAndLang == 0
+               && reqAfterExplicitRefresh == 1
+               && noIdleTimer && noExporting && previewValid,
+               "T6.13 P0 Hotfix: Zero MilkDrop snapshot recursion on updateLiveMilkdropSnapshot(x3), explicit refresh=1x, zero idle timer",
+               "qCtor=" + juce::String (queryAfterCtor)
+                   + " rCtor=" + juce::String (reqAfterCtor)
+                   + " r3Del=" + juce::String (reqAfter3Deliveries)
+                   + " rFmtLang=" + juce::String (reqAfterFormatAndLang)
+                   + " rRefresh=" + juce::String (reqAfterExplicitRefresh)
+                   + " idleTimer=" + juce::String ((int) ! noIdleTimer));
+    }
 }
 
 // ============================================================================

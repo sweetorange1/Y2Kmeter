@@ -1389,7 +1389,8 @@ private:
     unsigned int           milkdrop_export_last_blit_fbo_ = 0;
     // Item 2: Non-intrusive one-shot live MilkDrop snapshot for ExportVideoDialog idle WYSIWYG preview
     // (reads from live blit_source_fbo without locking or freezing live MilkDrop!)
-    std::atomic<bool>      milkdrop_preview_capture_pending_ { false };
+    std::atomic<bool>      milkdrop_preview_capture_pending_   { false };
+    std::atomic<bool>      milkdrop_preview_capture_in_flight_ { false };
     mutable std::mutex     milkdrop_preview_snapshot_mutex_;
     juce::Image            milkdrop_live_preview_snapshot_;
     juce::Image            getCachedLiveMilkdropSnapshot();
