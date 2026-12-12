@@ -965,7 +965,7 @@ void WinampModule::activatePlaylistTrack (int idx)
     const auto* tr = engine_.getTrack (idx);
     if (tr != nullptr && tr->isSystemFollow())
     {
-        engine_.stop();
+        engine_.selectAndPlay (idx); // sets currentIndex_ = idx, stops local/radio playback, triggers onSystemFollowActivated
         setFollowSystemPlaying (true);
         setMarqueeStatus (y2k::tr ("FOLLOW SYSTEM PLAYING: ON"), 2.0);
         notifyUserStateChanged();
@@ -1301,6 +1301,13 @@ WinampModule::WinampModule()
     // with EQ enabled by default. Preview-only snapshots skip all disk I/O & audio init.
     if (! previewOnly_)
     {
+        engine_.onSystemFollowActivated = [this]()
+        {
+            if (! followSystemPlaying_)
+                setFollowSystemPlaying (true);
+            repaintFrameContent();
+        };
+
         const bool loadedSticky = loadStickyProfileIfPresent();
         if (! loadedSticky)
         {
@@ -1309,7 +1316,8 @@ WinampModule::WinampModule()
             // Issue 6: seed dedicated deletable/re-addable [SYS] Follow System Playing entry by default
             if (! userRemovedSystemFollowEntry_ && ! hasSystemFollowPlaylistEntry())
                 engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
-            selectedTrackIdx_ = (engine_.getTrackCount() > 0) ? 0 : -1;
+            const int firstPlayable = engine_.findFirstPlayableTrackIndex();
+            selectedTrackIdx_ = (firstPlayable >= 0) ? firstPlayable : ((engine_.getTrackCount() > 0) ? 0 : -1);
         }
     }
 
@@ -3104,8 +3112,11 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                             : y2k::winamp::CoverArtMode::pixelCover;
     if (state.hasProperty ("followSystem"))
         setFollowSystemPlaying ((bool) state.getProperty ("followSystem"));
-    if (state.hasProperty ("userRemovedSystemFollowEntry"))
+    const bool hasSysRemovedFlag = state.hasProperty ("userRemovedSystemFollowEntry");
+    if (hasSysRemovedFlag)
         userRemovedSystemFollowEntry_ = (bool) state.getProperty ("userRemovedSystemFollowEntry");
+    else
+        userRemovedSystemFollowEntry_ = false;
 
     const bool hasRenderScale = state.hasProperty ("renderScale");
     const bool hasScaleMode   = state.hasProperty ("scaleMode");
@@ -3251,8 +3262,16 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         }
         const int savedCur = (int) state.getProperty ("currentIndex", 0);
         engine_.restoreSavedPlaylistBatch (restored, savedCur);
+        // Round 2 Challenge 2: Auto-migrate existing users upgrading from pre-Issue-6 profiles
+        // (legacy winamp_profile.settings has NO "userRemovedSystemFollowEntry" attribute)
+        if (! hasSysRemovedFlag && ! userRemovedSystemFollowEntry_ && ! hasSystemFollowPlaylistEntry())
+            engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
         if (engine_.getTrackCount() > 0)
-            selectedTrackIdx_ = juce::jlimit (0, engine_.getTrackCount() - 1, savedCur);
+        {
+            const int restoredIdx = engine_.getCurrentIndex();
+            selectedTrackIdx_ = juce::jlimit (0, engine_.getTrackCount() - 1,
+                                              restoredIdx >= 0 ? restoredIdx : savedCur);
+        }
     }
 
     // Apply exact cluster pixel (w, h) while preserving saved (x, y) without firing user callbacks
@@ -3579,7 +3598,48 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
 
     if (! populatedCoverFromSystem)
     {
-        if (st.currentTrack != nullptr)
+        // Round 2 Challenge 2: NEVER label the [SYS] Follow System Playing sentinel as "LOCAL"!
+        if (followSystemPlaying_ && engine_.getPlayState() != y2k::winamp::PlayState::playing)
+        {
+            st.coverArtwork     = {};
+            st.coverTitle       = buildSystemFollowPlaylistRowText();
+            st.coverSourceBadge = "SYS";
+            st.coverPlaying     = false;
+        }
+        else if (st.currentTrack != nullptr && st.currentTrack->isSystemFollow())
+        {
+            if (followSystemPlaying_)
+            {
+                st.coverArtwork     = {};
+                st.coverTitle       = buildSystemFollowPlaylistRowText();
+                st.coverSourceBadge = "SYS";
+                st.coverPlaying     = false;
+            }
+            else
+            {
+                const y2k::winamp::TrackEntry* fallbackTrack = nullptr;
+                if (const auto* sel = engine_.getTrack (selectedTrackIdx_); sel != nullptr && ! sel->isSystemFollow())
+                    fallbackTrack = sel;
+                else if (const int playableIdx = engine_.findFirstPlayableTrackIndex(); playableIdx >= 0)
+                    fallbackTrack = engine_.getTrack (playableIdx);
+
+                if (fallbackTrack != nullptr)
+                {
+                    st.coverArtwork     = cachedLocalArtwork_;
+                    st.coverTitle       = fallbackTrack->displayTitle;
+                    st.coverSourceBadge = resolveSourceBadge ({}, fallbackTrack->isStream());
+                    st.coverPlaying     = false;
+                }
+                else
+                {
+                    st.coverArtwork     = {};
+                    st.coverTitle       = buildSystemFollowPlaylistRowText();
+                    st.coverSourceBadge = "SYS";
+                    st.coverPlaying     = false;
+                }
+            }
+        }
+        else if (st.currentTrack != nullptr)
         {
             st.coverArtwork     = cachedLocalArtwork_;
             st.coverTitle       = st.currentTrack->isStream() && st.radioLiveTitle.isNotEmpty()
@@ -3590,7 +3650,7 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
         }
         else
         {
-            st.coverSourceBadge = "LOCAL";
+            st.coverSourceBadge = followSystemPlaying_ ? "SYS" : "LOCAL";
             st.coverPlaying     = false;
         }
     }

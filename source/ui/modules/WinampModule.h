@@ -249,8 +249,9 @@ public:
         bool             hasArtDeck  = false;
         juce::Point<int> logicalClusterSize;
     };
-    OfflineExportState captureOfflineExportState() const;
-    juce::Image        captureSoftwareDeckSnapshot() const;
+    OfflineExportState       captureOfflineExportState() const;
+    juce::Image              captureSoftwareDeckSnapshot() const;
+    y2k::winamp::RenderState buildRenderStateForTest() const { return buildRenderState(); }
     void               applyOfflineExportState (const OfflineExportState& st);
     void               stepOfflineExportFrame (double dtSec,
                                                const float* pcmL,

@@ -860,6 +860,9 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
 
 void OfflineVideoExporter::teardownOfflineWorkspace()
 {
+    if (mdAsyncPending_ && spec_.milkdropAsyncProvider.cancelPending)
+        spec_.milkdropAsyncProvider.cancelPending();
+    mdAsyncPending_ = false;
     offlineWinampPanels_.clear();
     offlineMilkdropPanels_.clear();
     if (offlineWorkspace_ != nullptr)
@@ -877,10 +880,24 @@ void OfflineVideoExporter::teardownOfflineWorkspace()
     }
 }
 
+namespace
+{
+    std::atomic<int> gPendingInputOverrideForTest { -1 };
+}
+
+void OfflineVideoExporter::setPendingInputOverrideForTest (int mode) noexcept
+{
+    gPendingInputOverrideForTest.store (mode, std::memory_order_release);
+}
+
 bool OfflineVideoExporter::hasPendingOsUserInput() noexcept
 {
+    const int ov = gPendingInputOverrideForTest.load (std::memory_order_acquire);
+    if (ov >= 0)
+        return (ov != 0);
    #if JUCE_WINDOWS
-    return (::GetQueueStatus (QS_MOUSE | QS_KEY) != 0);
+    // Check ONLY HIWORD (currently queued unread messages) for clicks/keys — NEVER QS_MOUSEMOVE!
+    return (HIWORD (::GetQueueStatus (QS_MOUSEBUTTON | QS_KEY)) != 0);
    #else
     return false;
    #endif
@@ -911,11 +928,14 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
                                               static_cast<int64_t> (std::llround (spec_.trimEndSec * (double) kExportTargetSampleRate)));
 
     const double clipDurSec = static_cast<double> (trimEndSample_ - trimStartSample_) / (double) kExportTargetSampleRate;
-    totalFrames_      = juce::jmax (1, static_cast<int> (std::llround (clipDurSec * (double) spec_.fps)));
-    producedFrames_   = 0;
-    simTimeSec_       = 0.0;
-    simTimeOffsetSec_ = 0.0;
-    startWallSec_     = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    totalFrames_            = juce::jmax (1, static_cast<int> (std::llround (clipDurSec * (double) spec_.fps)));
+    producedFrames_         = 0;
+    simTimeSec_             = 0.0;
+    simTimeOffsetSec_       = 0.0;
+    consecutiveInputYields_ = 0;
+    mdAsyncPending_         = false;
+    mdPendingSinceMs_       = 0.0;
+    startWallSec_           = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     cancelRequested_.store (false, std::memory_order_release);
     workerFailed_.store (false, std::memory_order_release);
@@ -941,9 +961,8 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         return false;
     }
 
-    // Deterministic DSP pre-roll warmup when starting mid-track (trimStart > 0) so Frame 0
-    // already reflects live spectrum / loudness / oscilloscope energy instead of a cold start.
-    runTrimPreRollWarmup();
+    // Prepare stepped trim pre-roll warmup (stepped incrementally in pumpInteractiveSlice so start() never stalls UI!)
+    prepareTrimPreRollWarmup();
 
     pendingEncCfg_ = {};
     pendingEncCfg_.outputFile      = spec_.outputFile;
@@ -986,27 +1005,38 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     return true;
 }
 
-void OfflineVideoExporter::runTrimPreRollWarmup()
+void OfflineVideoExporter::prepareTrimPreRollWarmup()
 {
     simTimeOffsetSec_ = 0.0;
+    warmStartSample_  = 0;
+    warmTotalSamples_ = 0;
+    warmTotalFrames_  = 0;
+    warmFramesDone_   = 0;
     if (trimStartSample_ <= 0 || offlineProc_ == nullptr || ! spec_.audio.isValid())
         return;
 
-    const int64_t warmStart   = juce::jmax<int64_t> (0, trimStartSample_ - (int64_t) kExportTargetSampleRate);
-    const int64_t warmSamples = trimStartSample_ - warmStart;
-    if (warmSamples <= 0)
+    warmStartSample_  = juce::jmax<int64_t> (0, trimStartSample_ - (int64_t) kExportTargetSampleRate);
+    warmTotalSamples_ = trimStartSample_ - warmStartSample_;
+    if (warmTotalSamples_ <= 0)
         return;
 
-    const int warmFrames = juce::jmax (1, static_cast<int> (std::llround (
-        ((double) warmSamples / (double) kExportTargetSampleRate) * (double) spec_.fps)));
+    warmTotalFrames_ = juce::jmax (1, static_cast<int> (std::llround (
+        ((double) warmTotalSamples_ / (double) kExportTargetSampleRate) * (double) spec_.fps)));
+}
+
+bool OfflineVideoExporter::stepTrimPreRollWarmup (int maxSteps)
+{
+    if (warmFramesDone_ >= warmTotalFrames_ || offlineProc_ == nullptr || ! spec_.audio.isValid())
+        return true;
 
     const float* srcL = spec_.audio.stereoPcm.getReadPointer (0);
     const float* srcR = spec_.audio.stereoPcm.getReadPointer (1);
+    const int limit = (maxSteps <= 0) ? warmTotalFrames_ : juce::jmin (warmTotalFrames_, warmFramesDone_ + maxSteps);
 
-    for (int wf = 0; wf < warmFrames; ++wf)
+    for (int wf = warmFramesDone_; wf < limit; ++wf)
     {
-        const int64_t w0 = (static_cast<int64_t> (wf) * warmSamples) / warmFrames;
-        const int64_t w1 = (static_cast<int64_t> (wf + 1) * warmSamples) / warmFrames;
+        const int64_t w0 = (static_cast<int64_t> (wf) * warmTotalSamples_) / warmTotalFrames_;
+        const int64_t w1 = (static_cast<int64_t> (wf + 1) * warmTotalSamples_) / warmTotalFrames_;
         const int wCount = static_cast<int> (juce::jmax<int64_t> (0, w1 - w0));
 
         int offset = 0;
@@ -1018,7 +1048,7 @@ void OfflineVideoExporter::runTrimPreRollWarmup()
             float* dstR = scratchAudioBuf_.getWritePointer (1);
             for (int i = 0; i < chunk; ++i)
             {
-                const int64_t srcPos = warmStart + w0 + offset + i;
+                const int64_t srcPos = warmStartSample_ + w0 + offset + i;
                 dstL[i] = (srcPos >= 0 && srcPos < spec_.audio.numSamples) ? srcL[srcPos] : 0.0f;
                 dstR[i] = (srcPos >= 0 && srcPos < spec_.audio.numSamples) ? srcR[srcPos] : 0.0f;
             }
@@ -1030,7 +1060,13 @@ void OfflineVideoExporter::runTrimPreRollWarmup()
         offlineProc_->getAnalyserHub().dispatchFrameNow (wt);
     }
 
-    simTimeOffsetSec_ = static_cast<double> (warmFrames) / static_cast<double> (spec_.fps);
+    warmFramesDone_ = limit;
+    if (warmFramesDone_ >= warmTotalFrames_)
+    {
+        simTimeOffsetSec_ = static_cast<double> (warmTotalFrames_) / static_cast<double> (spec_.fps);
+        return true;
+    }
+    return false;
 }
 
 void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
@@ -1066,9 +1102,8 @@ void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& sr
     }
 }
 
-void OfflineVideoExporter::renderNextFrameAndEnqueue()
+void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameContext& ctx)
 {
-    const int fIdx = producedFrames_;
     const int64_t relStart = frameStartSample (fIdx, kExportTargetSampleRate, spec_.fps);
     const int64_t relEnd   = frameStartSample (fIdx + 1, kExportTargetSampleRate, spec_.fps);
     const int frameSamps   = static_cast<int> (juce::jmax<int64_t> (0, relEnd - relStart));
@@ -1076,13 +1111,15 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     const float* srcL = spec_.audio.stereoPcm.getReadPointer (0);
     const float* srcR = spec_.audio.stereoPcm.getReadPointer (1);
 
-    // 1) Feed exact PCM slice for this frame into offline Y2KmeterAudioProcessor in <= 512-sample chunks
-    std::vector<int16_t> pcm16 ((size_t) frameSamps * 2u, 0);
-    std::vector<float>   frameL ((size_t) frameSamps, 0.0f);
-    std::vector<float>   frameR ((size_t) frameSamps, 0.0f);
-    std::vector<float>   pcmInterleaved;
+    ctx.frameIndex       = fIdx;
+    ctx.audioStartSample = relStart;
+    ctx.frameSamps       = frameSamps;
+    ctx.pcm16Stereo.assign ((size_t) frameSamps * 2u, 0);
+    ctx.frameL.assign ((size_t) frameSamps, 0.0f);
+    ctx.frameR.assign ((size_t) frameSamps, 0.0f);
+    ctx.pcmInterleaved.clear();
     if (! offlineMilkdropPanels_.empty())
-        pcmInterleaved.resize ((size_t) frameSamps * 2u, 0.0f);
+        ctx.pcmInterleaved.assign ((size_t) frameSamps * 2u, 0.0f);
 
     int offset = 0;
     while (offset < frameSamps)
@@ -1099,15 +1136,15 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
             const float sr = (srcPos >= 0 && srcPos < trimEndSample_) ? srcR[srcPos] : 0.0f;
             dstL[i] = sl;
             dstR[i] = sr;
-            frameL[(size_t) (offset + i)] = sl;
-            frameR[(size_t) (offset + i)] = sr;
+            ctx.frameL[(size_t) (offset + i)] = sl;
+            ctx.frameR[(size_t) (offset + i)] = sr;
             const size_t outIdx = static_cast<size_t> (offset + i) * 2u;
-            pcm16[outIdx + 0] = floatSampleToInt16 (sl);
-            pcm16[outIdx + 1] = floatSampleToInt16 (sr);
-            if (! pcmInterleaved.empty())
+            ctx.pcm16Stereo[outIdx + 0] = floatSampleToInt16 (sl);
+            ctx.pcm16Stereo[outIdx + 1] = floatSampleToInt16 (sr);
+            if (! ctx.pcmInterleaved.empty())
             {
-                pcmInterleaved[outIdx + 0] = sl;
-                pcmInterleaved[outIdx + 1] = sr;
+                ctx.pcmInterleaved[outIdx + 0] = sl;
+                ctx.pcmInterleaved[outIdx + 1] = sr;
             }
         }
 
@@ -1115,18 +1152,31 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
         offset += chunk;
     }
 
-    // 2) Deterministic visual clock advance (exact dt = 1.0 / fps, continuous after any pre-roll)
     const double dtSec      = 1.0 / static_cast<double> (spec_.fps);
     const double elapsedSec = static_cast<double> (fIdx) * dtSec;
     simTimeSec_ = simTimeOffsetSec_ + static_cast<double> (fIdx + 1) * dtSec;
+    ctx.simTimeSec = simTimeSec_;
     offlineProc_->getAnalyserHub().dispatchFrameNow (simTimeSec_);
 
-    // 2b) Step offline Winamp decks deterministically (spectrum, scope, marquee, spinning vinyl)
     for (auto* wa : offlineWinampPanels_)
         if (wa != nullptr)
-            wa->stepOfflineExportFrame (dtSec, frameL.data(), frameR.data(), frameSamps, elapsedSec);
+            wa->stepOfflineExportFrame (dtSec, ctx.frameL.data(), ctx.frameR.data(), frameSamps, elapsedSec);
 
-    // 2c) Render offline MilkDrop frame(s) via live GPU projectM-4 provider or beat-reactive software fallback
+    ctx.mdWidth  = 0;
+    ctx.mdHeight = 0;
+    for (auto* mdBase : offlineMilkdropPanels_)
+    {
+        if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
+        {
+            const auto cb = md->getContentBounds();
+            ctx.mdWidth  = juce::jmax (ctx.mdWidth,  juce::jmax (64, cb.getWidth()));
+            ctx.mdHeight = juce::jmax (ctx.mdHeight, juce::jmax (64, cb.getHeight()));
+        }
+    }
+}
+
+void OfflineVideoExporter::finishAndEnqueueFrame (PendingFrameContext& ctx, const juce::Image& milkdropImg)
+{
     for (auto* mdBase : offlineMilkdropPanels_)
     {
         if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
@@ -1134,23 +1184,20 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
             const auto cb = md->getContentBounds();
             const int mw  = juce::jmax (64, cb.getWidth());
             const int mh  = juce::jmax (64, cb.getHeight());
-            juce::Image mdImg;
-            if (spec_.milkdropFrameProvider)
-                mdImg = spec_.milkdropFrameProvider (pcmInterleaved.data(), frameSamps, mw, mh, simTimeSec_);
-            if (! mdImg.isValid())
-                mdImg = renderBeatReactiveMilkdropFallback (frameL.data(), frameR.data(), frameSamps, mw, mh, simTimeSec_);
-            md->setRenderedFrame (std::move (mdImg));
+            if (milkdropImg.isValid())
+                md->setRenderedFrame (milkdropImg);
+            else
+                md->setRenderedFrame (renderBeatReactiveMilkdropFallback (
+                    ctx.frameL.data(), ctx.frameR.data(), ctx.frameSamps, mw, mh, ctx.simTimeSec));
         }
     }
 
-    // 3) Render lightweight source-canvas frame into pure SoftwareImageType (1080p scaling runs off UI thread!)
     QueuedFrame qf;
-    qf.frameIndex       = fIdx;
-    qf.audioStartSample = relStart;
-    qf.pcm16Stereo      = std::move (pcm16);
+    qf.frameIndex       = ctx.frameIndex;
+    qf.audioStartSample = ctx.audioStartSample;
+    qf.pcm16Stereo      = std::move (ctx.pcm16Stereo);
     renderSourceCanvasFrameInto (qf.srcCanvasFrame);
 
-    // 4) Enqueue to bounded encoder worker (respecting cancelRequested_ immediately)
     {
         std::unique_lock<std::mutex> lk (queueMutex_);
         queueCv_.wait (lk, [this]()
@@ -1166,6 +1213,54 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     ++producedFrames_;
 }
 
+void OfflineVideoExporter::renderNextFrameAndEnqueue()
+{
+    // Finish any remaining trim pre-roll warmup before frame 0 (blocking path)
+    stepTrimPreRollWarmup (0);
+
+    PendingFrameContext ctx;
+    prepareFrameDspAndWinamp (producedFrames_, ctx);
+
+    juce::Image mdImg;
+    if (! offlineMilkdropPanels_.empty())
+    {
+        if (spec_.milkdropAsyncProvider.isValid() && ctx.mdWidth > 0 && ctx.mdHeight > 0)
+        {
+            MilkdropFrameRequest req;
+            req.pcmInterleaved = ctx.pcmInterleaved.data();
+            req.numFrames      = ctx.frameSamps;
+            req.width          = ctx.mdWidth;
+            req.height         = ctx.mdHeight;
+            req.exportFps      = spec_.fps;
+            req.simTimeSec     = ctx.simTimeSec;
+            if (spec_.milkdropAsyncProvider.submit (req))
+            {
+                const double tStart = juce::Time::getMillisecondCounterHiRes();
+                while (! cancelRequested_.load (std::memory_order_acquire))
+                {
+                    const auto res = spec_.milkdropAsyncProvider.poll (mdImg);
+                    if (res == MilkdropPollResult::ready || res == MilkdropPollResult::unavailable)
+                        break;
+                    if (juce::Time::getMillisecondCounterHiRes() - tStart >= 250.0)
+                    {
+                        if (spec_.milkdropAsyncProvider.cancelPending)
+                            spec_.milkdropAsyncProvider.cancelPending();
+                        break;
+                    }
+                    juce::Thread::sleep (1);
+                }
+            }
+        }
+        else if (spec_.milkdropFrameProvider && ctx.mdWidth > 0 && ctx.mdHeight > 0)
+        {
+            mdImg = spec_.milkdropFrameProvider (ctx.pcmInterleaved.data(), ctx.frameSamps,
+                                                 ctx.mdWidth, ctx.mdHeight, ctx.simTimeSec);
+        }
+    }
+
+    finishAndEnqueueFrame (ctx, mdImg);
+}
+
 bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
 {
     if (! running_.load (std::memory_order_acquire))
@@ -1178,11 +1273,22 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
         return false;
     }
 
-    // Issue 7: Strict input-first yielding — if OS mouse/keyboard input is waiting,
-    // do 0ms of work and immediately hand the message thread back to user interaction!
-    if (hasPendingOsUserInput())
+    // Issue 7 + Round 2 Challenge 1: Input-first yielding on real clicks/keys (HIWORD only, never QS_MOUSEMOVE)
+    // with a bounded consecutive yield cap (<= 3) so continuous input can never starve export indefinitely!
+    if (hasPendingOsUserInput() && consecutiveInputYields_ < kMaxConsecutiveInputYields)
     {
+        ++consecutiveInputYields_;
         lastInteractivePaintMs_ = 0.0;
+        return true;
+    }
+    consecutiveInputYields_ = 0;
+
+    // Step trim pre-roll incrementally (<= 8 DSP frames per slice -> < 2ms, zero UI freeze on start!)
+    if (warmFramesDone_ < warmTotalFrames_)
+    {
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        stepTrimPreRollWarmup (8);
+        lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
         return true;
     }
 
@@ -1198,8 +1304,74 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
             }
         }
 
-        // Paint STRICTLY AT MOST 1 lightweight source-canvas frame per timer tick
         const double t0 = juce::Time::getMillisecondCounterHiRes();
+
+        // Strictly non-blocking async GPU MilkDrop pipeline (ZERO blocking executeOnGLThread on UI thread!)
+        if (! offlineMilkdropPanels_.empty() && spec_.milkdropAsyncProvider.isValid())
+        {
+            if (! mdAsyncPending_)
+            {
+                prepareFrameDspAndWinamp (producedFrames_, pendingFrameCtx_);
+                MilkdropFrameRequest req;
+                req.pcmInterleaved = pendingFrameCtx_.pcmInterleaved.data();
+                req.numFrames      = pendingFrameCtx_.frameSamps;
+                req.width          = pendingFrameCtx_.mdWidth;
+                req.height         = pendingFrameCtx_.mdHeight;
+                req.exportFps      = spec_.fps;
+                req.simTimeSec     = pendingFrameCtx_.simTimeSec;
+
+                if (req.width > 0 && req.height > 0 && spec_.milkdropAsyncProvider.submit (req))
+                {
+                    mdAsyncPending_   = true;
+                    mdPendingSinceMs_ = t0;
+                    // Check once non-blockingly in case provider completed immediately, otherwise return immediately
+                    juce::Image fastImg;
+                    const auto fastRes = spec_.milkdropAsyncProvider.poll (fastImg);
+                    if (fastRes == MilkdropPollResult::pending)
+                    {
+                        lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+                        return true;
+                    }
+                    mdAsyncPending_ = false;
+                    finishAndEnqueueFrame (pendingFrameCtx_, fastRes == MilkdropPollResult::ready ? fastImg : juce::Image {});
+                    lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+                    return true;
+                }
+                else
+                {
+                    // Async GPU provider unavailable -> clean software fallback
+                    finishAndEnqueueFrame (pendingFrameCtx_, {});
+                    lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+                    return true;
+                }
+            }
+            else
+            {
+                juce::Image polledImg;
+                const auto res = spec_.milkdropAsyncProvider.poll (polledImg);
+                if (res == MilkdropPollResult::pending)
+                {
+                    if ((t0 - mdPendingSinceMs_) < 250.0)
+                    {
+                        lastInteractivePaintMs_ = 0.0;
+                        return true;
+                    }
+                    // Bounded fallback timeout prevents stall if GL context paused/minimised
+                    if (spec_.milkdropAsyncProvider.cancelPending)
+                        spec_.milkdropAsyncProvider.cancelPending();
+                    mdAsyncPending_ = false;
+                    finishAndEnqueueFrame (pendingFrameCtx_, {});
+                    lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+                    return true;
+                }
+                mdAsyncPending_ = false;
+                finishAndEnqueueFrame (pendingFrameCtx_, res == MilkdropPollResult::ready ? polledImg : juce::Image {});
+                lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+                return true;
+            }
+        }
+
+        // Paint STRICTLY AT MOST 1 lightweight source-canvas frame per timer tick
         renderNextFrameAndEnqueue();
         lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
         return true;

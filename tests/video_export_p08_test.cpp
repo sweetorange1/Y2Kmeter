@@ -1109,6 +1109,220 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
         check (initHasSys && activatedFollow && deletedOk && persistedDeleted && reAddedOk,
                "T6.5 Winamp [SYS] Follow System Playing playlist entry add/activate/delete/persist/re-add lifecycle");
     }
+
+    // T6.6 Round 2 Challenge 1: Async non-blocking MilkDrop provider (pending->ready + exportFps=120) + input-yield starvation cap + stepped pre-roll
+    {
+        int submitCount = 0;
+        int pollCount   = 0;
+        int seenFps     = 0;
+        int pendingPollsForCurrent = 0;
+        bool hasActiveJob = false;
+
+        OfflineExportSpec spec;
+        {
+            ScopedStandaloneWrapper sa;
+            Y2KmeterAudioProcessor proc;
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            ed->setSize (1120, 680);
+            ed->resized();
+            auto* ws = ed->getWorkspace();
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            auto* md = ws->addModuleByType (ModuleType::milkdrop);
+            if (md != nullptr) md->setBounds (12, 12, 640, 480);
+            spec.layoutXml = ws->saveLayoutAsXml();
+            ed.reset();
+        }
+
+        const auto mp4File = tempDir.getChildFile ("r2_async_md_120fps.mp4");
+        spec.sourceCanvasSize = { 1108, 610 };
+        spec.sourceBackdrop   = PinkXP::BackdropMode::normal;
+        spec.format           = VideoExportFormat::landscape16x9;
+        spec.fps              = 120;
+        spec.trimStartSec     = 0.5; // exercises stepped trim pre-roll warmup
+        spec.trimEndSec       = 0.6; // 12 frames @ 120fps (fast & deterministic!)
+        spec.outputFile       = mp4File;
+        spec.audio            = generateBuiltInDemoTrack (2.0);
+        spec.milkdropAsyncProvider.submit = [&] (const MilkdropFrameRequest& req) -> bool
+        {
+            ++submitCount;
+            seenFps = req.exportFps;
+            hasActiveJob = true;
+            pendingPollsForCurrent = 0;
+            return true;
+        };
+        spec.milkdropAsyncProvider.poll = [&] (juce::Image& outImg) -> MilkdropPollResult
+        {
+            ++pollCount;
+            if (! hasActiveJob)
+                return MilkdropPollResult::unavailable;
+            if (pendingPollsForCurrent == 0)
+            {
+                ++pendingPollsForCurrent;
+                return MilkdropPollResult::pending; // simulates GL thread still rendering (zero UI block!)
+            }
+            hasActiveJob = false;
+            outImg = juce::Image (juce::Image::ARGB, 64, 64, true, juce::SoftwareImageType {});
+            juce::Graphics g (outImg);
+            g.fillAll (juce::Colour (0xffff4fb5));
+            return MilkdropPollResult::ready;
+        };
+        spec.milkdropAsyncProvider.cancelPending = [&]() { hasActiveJob = false; };
+
+        OfflineVideoExporter exp;
+        const bool started = exp.start (spec);
+        // 1) Verify input-yield starvation protection: forced pending input yields <= kMaxConsecutiveInputYields (3) times, then MUST advance!
+        OfflineVideoExporter::setPendingInputOverrideForTest (1);
+        for (int i = 0; i < OfflineVideoExporter::kMaxConsecutiveInputYields; ++i)
+            exp.pumpInteractiveSlice (14.0);
+        const int yieldsAtCap = exp.getConsecutiveInputYieldsForTest();
+        // Next slice MUST override yield cap and advance (warmup/frame), resetting consecutiveInputYields_ to 0
+        exp.pumpInteractiveSlice (14.0);
+        const int yieldsAfterCap = exp.getConsecutiveInputYieldsForTest();
+        OfflineVideoExporter::setPendingInputOverrideForTest (-1);
+
+        // 2) Pump remaining slices interactively until complete (verifying pending->ready non-blocking transitions)
+        bool sawPendingState = false;
+        int guardSlices = 0;
+        while (exp.pumpInteractiveSlice (14.0) && guardSlices < 20000)
+        {
+            if (exp.isWaitingForAsyncMilkdropForTest())
+                sawPendingState = true;
+            ++guardSlices;
+            if (! exp.isWaitingForAsyncMilkdropForTest())
+                juce::Thread::sleep (1);
+        }
+        const auto prog = exp.getProgress();
+        check (started && prog.completed && mp4File.existsAsFile() && mp4File.getSize() > 2048
+               && seenFps == 120 && submitCount >= 12 && pollCount >= 24 && sawPendingState
+               && yieldsAtCap == OfflineVideoExporter::kMaxConsecutiveInputYields && yieldsAfterCap == 0,
+               "T6.6 Async non-blocking MilkDrop (pending->ready, exportFps=120), yield-starvation cap & stepped pre-roll",
+               "fps=" + juce::String (seenFps) + " sub=" + juce::String (submitCount)
+                   + " poll=" + juce::String (pollCount) + " sawPend=" + juce::String ((int) sawPendingState)
+                   + " cap=" + juce::String (yieldsAtCap) + "->" + juce::String (yieldsAfterCap));
+    }
+
+    // T6.7 Round 2 Challenge 2: Winamp [SYS] skipped by Play/Next/Prev/Shuffle + legacy profile auto-migration + ART badge never LOCAL
+    {
+        const auto stickyFile = tempDir.getChildFile ("winamp_r2_c2_sticky.settings");
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        WinampModule::setStickyProfileFileOverride (stickyFile);
+        WinampModule::setStickyProfileEnabled (true);
+        WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+
+        bool transportSkipsSys = false;
+        bool shuffleSkipsSys   = false;
+        bool artBadgeClean     = false;
+        {
+            WinampModule wa;
+            auto& eng = wa.getAudioEngineForTest();
+            // Ensure at least 2 playable tracks alongside [SYS] at index 0
+            eng.addStreamUrl ("https://ice4.somafm.com/groovesalad-128-mp3", "SomaFM Test");
+            const int sysIdx = wa.findSystemFollowPlaylistIndex();
+            const int firstPlayable = eng.findFirstPlayableTrackIndex();
+
+            // Sequential Next/Prev wrap must NEVER land on [SYS]
+            bool seqOk = (sysIdx == 0 && firstPlayable > 0);
+            for (int step = 0; step < 8 && seqOk; ++step)
+            {
+                const int nxt = eng.chooseNextIndex (true, true);
+                const int prv = eng.choosePrevIndex();
+                if (nxt == sysIdx || prv == sysIdx || nxt < 0 || prv < 0)
+                    seqOk = false;
+            }
+            transportSkipsSys = seqOk;
+
+            // Shuffle mode must NEVER include [SYS]
+            eng.setShuffle (true);
+            bool shufOk = true;
+            for (int step = 0; step < 12 && shufOk; ++step)
+            {
+                const int nxt = eng.chooseNextIndex (true, true);
+                const int prv = eng.choosePrevIndex();
+                if (nxt == sysIdx || prv == sysIdx || nxt < 0 || prv < 0)
+                    shufOk = false;
+            }
+            shuffleSkipsSys = shufOk;
+            eng.setShuffle (false);
+
+            // ART deck badge must NEVER be "LOCAL" when [SYS] is selected & Follow System is active
+            wa.activatePlaylistTrack (sysIdx);
+            const auto rsFollowOn = wa.buildRenderStateForTest();
+            wa.setFollowSystemPlaying (false);
+            const auto rsFollowOff = wa.buildRenderStateForTest();
+            artBadgeClean = (rsFollowOn.coverSourceBadge == "SYS")
+                         && (! rsFollowOff.coverTitle.containsIgnoreCase ("Follow System")
+                             || rsFollowOff.coverSourceBadge == "SYS");
+        }
+
+        // Legacy profile (NO "userRemovedSystemFollowEntry" attribute) MUST auto-migrate [SYS] at index 0
+        bool legacyMigratedOk = false;
+        {
+            WinampModule waLegacy;
+            juce::ValueTree legacyTree ("winampState");
+            legacyTree.setProperty ("volume", 0.75, nullptr);
+            juce::ValueTree tracks ("tracks");
+            juce::ValueTree t1 ("t");
+            t1.setProperty ("url", "https://vaporwave.stream.laut.fm/vaporwave", nullptr);
+            t1.setProperty ("title", "Laut.fm Vaporwave", nullptr);
+            tracks.appendChild (t1, nullptr);
+            legacyTree.appendChild (tracks, nullptr);
+            // Deliberately omit "userRemovedSystemFollowEntry" to simulate an existing v3.6.5 user upgrading!
+            waLegacy.restoreModuleSpecificState (legacyTree);
+            legacyMigratedOk = (waLegacy.findSystemFollowPlaylistIndex() == 0)
+                            && (waLegacy.getAudioEngineForTest().getTrackCount() == 2);
+        }
+
+        WinampModule::setStickyProfileFileOverride ({});
+        WinampModule::clearAutoPlayOnLoadOverrideForTest();
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+
+        check (transportSkipsSys && shuffleSkipsSys && artBadgeClean && legacyMigratedOk,
+               "T6.7 Winamp [SYS] skipped by Next/Prev/Shuffle, legacy profile auto-migrated, ART badge never LOCAL",
+               "seq=" + juce::String ((int) transportSkipsSys) + " shuf=" + juce::String ((int) shuffleSkipsSys)
+                   + " art=" + juce::String ((int) artBadgeClean) + " mig=" + juce::String ((int) legacyMigratedOk));
+    }
+
+    // T6.8 Round 2 Challenge 3: ShareCard 5 visually distinct theme swatches + widened Organic Music Desk Loudness
+    {
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        const auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+        int minDistSq = 999999;
+        for (int i = 0; i < 5; ++i)
+        {
+            for (int j = i + 1; j < 5; ++j)
+            {
+                const int dr = (int) meta.paletteSwatches[(size_t) i].getRed()   - (int) meta.paletteSwatches[(size_t) j].getRed();
+                const int dg = (int) meta.paletteSwatches[(size_t) i].getGreen() - (int) meta.paletteSwatches[(size_t) j].getGreen();
+                const int db = (int) meta.paletteSwatches[(size_t) i].getBlue()  - (int) meta.paletteSwatches[(size_t) j].getBlue();
+                minDistSq = juce::jmin (minDistSq, dr * dr + dg * dg + db * db);
+            }
+        }
+
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1280, 740);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
+        ed->resized();
+        int loudnessW = 0;
+        const int canvasW = juce::jmax (1, ed->getWorkspace()->getCanvasArea().getWidth());
+        for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+            if (auto* m = ed->getWorkspace()->getModule (i))
+                if (m->getModuleType() == ModuleType::loudness)
+                    loudnessW = m->getWidth();
+        const double loudnessRatio = (double) loudnessW / (double) canvasW;
+        ed.reset();
+
+        check (minDistSq >= 68 * 68 && loudnessRatio >= 0.125,
+               "T6.8 ShareCard 5 swatches perceptually distinct & Organic Music Desk Loudness >= 12.5% width",
+               "minDist=" + juce::String (std::sqrt ((double) minDistSq), 1)
+                   + " ldRatio=" + juce::String (loudnessRatio * 100.0, 1) + "%");
+    }
 }
 
 // ============================================================================
@@ -1302,34 +1516,43 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         ed.reset();
     }
 
-    // 3) Screenshots 03 & 04: Upgraded 16:9 & 3:4 Desk Share Cards spotlighting Winamp + 5 swatches + Free on Steam CTA
+    // 3) Screenshots 03 & 04: Upgraded 16:9 & 3:4 Desk Share Cards spotlighting Winamp + 5 distinct swatches + single Steam CTA
     {
         loadFreshLanguageAndTypeface ("en");
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         ScopedStandaloneWrapper sa;
         Y2KmeterAudioProcessor proc;
         std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
             dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
-        ed->setSize (1120, 680);
+        ed->setBounds (-24000, -24000, 1120, 680);
+        ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+        ed->setVisible (true);
         ed->resized();
         ed->getWorkspace()->loadLayoutFromXml (buildShowcaseLayoutXml (1108, 610, "en"), true);
         proc.prepareToPlay (48000.0, 512);
+        proc.getAnalyserHub().setExternalFrameClock (true);
         juce::AudioBuffer<float> blk (2, 512);
         juce::MidiBuffer midi;
-        for (int b = 0; b < 45; ++b)
+        for (int b = 0; b < 90; ++b)
         {
-            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, b * 512, 512);
-            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, b * 512, 512);
+            const int srcPos = (b * 512) % juce::jmax (512, demo5s.stereoPcm.getNumSamples() - 512);
+            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, srcPos, 512);
+            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, srcPos, 512);
             proc.processBlock (blk, midi);
             if ((b & 1) == 1)
                 proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
         }
         const auto wsImg = ed->captureShareCardWorkspaceCpu();
+        ed->setVisible (false);
+        ed->removeFromDesktop();
 
         WinampModule::ScopedPreviewMode previewGuard;
         WinampModule wa;
         wa.setRenderScale (1.0f, false);
         wa.setShowCoverDeck (true, false);
         wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        wa.getAudioEngineForTest().populateDefaultStarterPlaylist();
+        wa.addSystemFollowEntryToPlaylist();
         auto wst = wa.captureOfflineExportState();
         wst.activeTrackTitle = "TOSHIKI KADOMATSU - MIDNIGHT DRIVE (VIP)";
         wst.coverArtwork     = coverArt;
@@ -1357,20 +1580,23 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         ed.reset();
     }
 
-    // 4) Screenshot 05: Redesigned 9:16 Cyber Beat layout (zero VirtuPet, zero sibilance)
+    // 4) Screenshot 05: Redesigned 9:16 Cyber Beat layout (zero VirtuPet, zero sibilance, live meters!)
     {
         loadFreshLanguageAndTypeface ("zh-CN");
         ScopedStandaloneWrapper sa;
         Y2KmeterAudioProcessor proc;
         std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
             dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
-        ed->setSize (576, 1024);
+        ed->setBounds (-24000, -24000, 576, 1024);
+        ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+        ed->setVisible (true);
         ed->resized();
         ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::verticalCyberBeat);
         ed->resized();
         const int capW = juce::jmax (320, ed->getWidth());
         const int capH = juce::jmax (480, ed->getHeight());
         proc.prepareToPlay (48000.0, 512);
+        proc.getAnalyserHub().setExternalFrameClock (true);
         juce::AudioBuffer<float> blk (2, 512);
         juce::MidiBuffer midi;
         for (int b = 0; b < 90; ++b)
@@ -1387,30 +1613,40 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
             juce::Graphics g (frame);
             ed->paintEntireComponent (g, true);
         }
+        ed->setVisible (false);
+        ed->removeFromDesktop();
         check (savePng (frame, shotOutDir.getChildFile ("05_redesigned_9x16_cyber_beat.png")),
                "GM-7Issues: Saved 05_redesigned_9x16_cyber_beat.png");
         ed.reset();
     }
 
-    // 5) Screenshot 06: Expanded Preset Accordion (ZH) + Organic Music Desk layout
+    // 5) Screenshot 06: Expanded Preset Accordion (ZH) + widened Organic Music Desk layout (live meters!)
     {
         loadFreshLanguageAndTypeface ("zh-CN");
         ScopedStandaloneWrapper sa;
         Y2KmeterAudioProcessor proc;
         std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
             dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
-        ed->setSize (1280, 740);
+        ed->setBounds (-24000, -24000, 1280, 740);
+        ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+        ed->setVisible (true);
         ed->resized();
         ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
-        ed->setSize (1280, 740);
+        ed->setBounds (-24000, -24000, 1280, 740);
         ed->resized();
+        // Re-apply tiles cleanly at 1280x740 so screenshot shows exact widened Loudness at 1280 width
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
+        const int capW = juce::jmax (640, ed->getWidth());
+        const int capH = juce::jmax (400, ed->getHeight());
         proc.prepareToPlay (48000.0, 512);
+        proc.getAnalyserHub().setExternalFrameClock (true);
         juce::AudioBuffer<float> blk (2, 512);
         juce::MidiBuffer midi;
-        for (int b = 0; b < 40; ++b)
+        for (int b = 0; b < 80; ++b)
         {
-            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, b * 512, 512);
-            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, b * 512, 512);
+            const int srcPos = (b * 512) % juce::jmax (512, demo5s.stereoPcm.getNumSamples() - 512);
+            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, srcPos, 512);
+            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, srcPos, 512);
             proc.processBlock (blk, midi);
             if ((b & 1) == 1)
                 proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
@@ -1423,23 +1659,25 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         popup.setBounds (0, 0, psz.x, psz.y);
         popup.resized();
 
-        juce::Image frame (juce::Image::ARGB, 1280, 740, true, juce::SoftwareImageType {});
+        juce::Image frame (juce::Image::ARGB, capW, capH, true, juce::SoftwareImageType {});
         {
             juce::Graphics g (frame);
             ed->paintEntireComponent (g, true);
-            const int px = 1280 - psz.x - 42;
-            const int py = 740 - psz.y - 52;
+            const int px = capW - psz.x - 240; // place left of Loudness column so widened Loudness stays 100% visible!
+            const int py = capH - psz.y - 52;
             PinkXP::drawHardShadow (g, { px, py, psz.x, psz.y }, 6);
             juce::Graphics::ScopedSaveState ss (g);
             g.setOrigin (px, py);
             popup.paintEntireComponent (g, true);
         }
+        ed->setVisible (false);
+        ed->removeFromDesktop();
         check (savePng (frame, shotOutDir.getChildFile ("06_accordion_new_workshop_presets_zh.png")),
                "GM-7Issues: Saved 06_accordion_new_workshop_presets_zh.png");
         ed.reset();
     }
 
-    // 6) Screenshot 07: Winamp PL with [系统] 跟随系统正在播放 + Updated ExportVideoDialog (30 | 60 | 120 fps)
+    // 6) Screenshot 07: Winamp PL with [系统] 跟随系统正在播放 (SYS ART badge!) + Updated ExportVideoDialog (30 | 60 | 120 fps)
     {
         loadFreshLanguageAndTypeface ("zh-CN");
         WinampModule::ScopedPreviewMode previewGuard;
@@ -1449,9 +1687,10 @@ void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
         wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
         wa.getAudioEngineForTest().populateDefaultStarterPlaylist();
         wa.addSystemFollowEntryToPlaylist();
-        wa.setFollowSystemPlaying (true);
+        wa.activatePlaylistTrack (0);
         auto wst = wa.captureOfflineExportState();
         wst.activeTrackTitle = juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe");
+        wst.coverSourceBadge = "SYS";
         wst.coverArtwork     = coverArt;
         wa.applyOfflineExportState (wst);
         wa.stepOfflineExportFrame (1.0 / 60.0, demo5s.stereoPcm.getReadPointer (0) + 24000,

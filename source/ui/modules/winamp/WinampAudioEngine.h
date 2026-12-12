@@ -226,7 +226,13 @@ public:
 
     // Notifications (invoked on message thread)
     std::function<void()> onStateChanged;
+    std::function<void()> onSystemFollowActivated;
     std::function<void (const juce::String& fileNameOrTitle)> onUnsupportedFile;
+
+    // Helpers for playable-only transport/shuffle traversal (skips [SYS] Follow System Playing sentinel)
+    int findFirstPlayableTrackIndex() const noexcept;
+    int chooseNextIndex (bool manualAdvance, bool wrapIfRepeat);
+    int choosePrevIndex();
 
 private:
     class ProcessingSource;
@@ -236,8 +242,6 @@ private:
     bool loadTrackAtIndex (int index);
     void handleRadioMetadataChanged();
     void rebuildShuffleOrder (int anchorIndex);
-    int  chooseNextIndex (bool manualAdvance, bool wrapIfRepeat);
-    int  choosePrevIndex();
     void timerCallback() override;
     void notifyChanged();
 

@@ -39,6 +39,7 @@ struct ExportVideoWorkspaceSnapshot
     bool                                hasWinampSnapshot = false;
     WinampModule::OfflineExportState    winampSnapshot;
     MilkdropFrameProvider               milkdropFrameProvider;
+    MilkdropAsyncProvider               milkdropAsyncProvider;
     std::function<void()>               onMilkdropExportFinished;
 };
 

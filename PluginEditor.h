@@ -1351,13 +1351,26 @@ private:
     int                    milkdrop_startup_jump_fallback_ = -1;
 
     bool         hasEmbeddedMilkdropModule() const;
-    juce::Image  renderMilkdropExportFrameOnGl (const float* pcmInterleaved, int numFrames, int width, int height);
+    struct MilkdropAsyncExportSlot
+    {
+        std::mutex           mtx;
+        std::atomic<int>     state     { 0 }; // 0=idle, 1=pending, 2=ready, 3=failed
+        std::atomic<uint64_t> activeReqId { 0 };
+        std::vector<uint8_t> rgbaPixels;
+        int                  width     { 0 };
+        int                  height    { 0 };
+    };
+    bool         submitMilkdropExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps);
+    int          pollMilkdropExportFrameAsync (juce::Image& outImage);
+    void         cancelMilkdropExportFrameAsync();
     void         endMilkdropExportSession();
+    std::shared_ptr<MilkdropAsyncExportSlot> milkdrop_export_slot_ { std::make_shared<MilkdropAsyncExportSlot>() };
     std::atomic<bool>      milkdrop_export_active_{ false };
     unsigned int           milkdrop_export_fbo_ = 0;
     unsigned int           milkdrop_export_tex_ = 0;
     int                    milkdrop_export_w_   = 0;
     int                    milkdrop_export_h_   = 0;
+    int                    milkdrop_export_fps_ = 0;
     void         startMilkdropPresetScanAsync (bool useLike, bool forceRestart = false);
     void         stopMilkdropPresetScanThread();
     void         initMilkdropEditorResources();

@@ -117,9 +117,55 @@ ShareCardMetadata ShareCardMetadata::fromCurrentStyle()
         meta.themeDisplayName = PinkXP::getCurrentTheme().displayName;
     }
 
-    meta.paletteSwatches = {
-        PinkXP::sel, PinkXP::chartAnchor, PinkXP::accent2, PinkXP::face, PinkXP::desktop
+    // Round 2 Challenge 3: Pick 5 visually distinct signature colors from active theme
+    // (minimum perceptual RGB distance >= 68 so no 2 swatches look identical in Black Pink or any theme!)
+    auto colorDistSq = [] (juce::Colour a, juce::Colour b) noexcept -> int
+    {
+        const int dr = (int) a.getRed()   - (int) b.getRed();
+        const int dg = (int) a.getGreen() - (int) b.getGreen();
+        const int db = (int) a.getBlue()  - (int) b.getBlue();
+        return dr * dr + dg * dg + db * db;
     };
+    const float baseHue = PinkXP::sel.getHue();
+    const juce::Colour compAccent   = juce::Colour::fromHSV (std::fmod (baseHue + 0.50f, 1.0f), 0.78f, 0.94f, 1.0f);
+    const juce::Colour triadAccent  = juce::Colour::fromHSV (std::fmod (baseHue + 0.30f, 1.0f), 0.72f, 0.92f, 1.0f);
+    const juce::Colour candidates[] = {
+        PinkXP::sel,
+        PinkXP::accent2,
+        PinkXP::chartAnchor,
+        compAccent,
+        triadAccent,
+        PinkXP::pink200,
+        PinkXP::ink,
+        PinkXP::face,
+        PinkXP::desktop,
+        juce::Colour (0xff00f0ff),
+        juce::Colour (0xffffdd33),
+        juce::Colour (0xfff6f2f8),
+        juce::Colour (0xff140c1a)
+    };
+    std::array<juce::Colour, 5> picked {};
+    int pickedCount = 0;
+    for (const auto& c : candidates)
+    {
+        if (pickedCount >= 5)
+            break;
+        bool distinct = true;
+        for (int j = 0; j < pickedCount; ++j)
+        {
+            if (colorDistSq (picked[(size_t) j], c) < 68 * 68)
+            {
+                distinct = false;
+                break;
+            }
+        }
+        if (distinct)
+            picked[(size_t) pickedCount++] = c;
+    }
+    while (pickedCount < 5)
+        picked[(size_t) pickedCount++] = candidates[(size_t) pickedCount % 13];
+
+    meta.paletteSwatches          = picked;
     meta.hasCustomPaletteSwatches = true;
     return meta;
 }
@@ -371,10 +417,10 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
 
     const bool showWinampSpotlight = meta.winamp.present;
     const int  winampBandH = showWinampSpotlight
-                                 ? (ratio == AspectRatio::portrait3x4 ? 148
-                                    : (ratio == AspectRatio::landscape16x9 ? 130 : juce::jlimit (96, 124, outH / 6)))
+                                 ? (ratio == AspectRatio::portrait3x4 ? 164
+                                    : (ratio == AspectRatio::landscape16x9 ? 148 : juce::jlimit (108, 136, outH / 5)))
                                  : 0;
-    const int  winampBandGap = showWinampSpotlight ? 20 : 0;
+    const int  winampBandGap = showWinampSpotlight ? 18 : 0;
 
     // 3) Available stage area above bottom spec bar
     const int marginX = (ratio == AspectRatio::portrait3x4) ? 36
@@ -626,17 +672,18 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
                                            : meta.winamp.albumArt;
         if (visualRef.isValid())
         {
-            const int maxThumbW = juce::jmin (inner.getWidth() / 3, (outW >= 1400) ? 280 : 190);
+            // Give the Winamp deck a bold, legible showcase footprint inside the spotlight band
+            const int maxThumbW = juce::jmin (inner.getWidth() * 38 / 100, (outW >= 1400) ? 380 : 250);
             const int maxThumbH = inner.getHeight();
             const double imgAsp = (double) visualRef.getWidth() / (double) juce::jmax (1, visualRef.getHeight());
-            int tw = maxThumbW;
-            int th = juce::roundToInt ((double) tw / imgAsp);
-            if (th > maxThumbH)
+            int th = maxThumbH;
+            int tw = juce::roundToInt ((double) th * imgAsp);
+            if (tw > maxThumbW)
             {
-                th = maxThumbH;
-                tw = juce::jmin (maxThumbW, juce::roundToInt ((double) th * imgAsp));
+                tw = maxThumbW;
+                th = juce::jmin (maxThumbH, juce::roundToInt ((double) tw / imgAsp));
             }
-            const auto thumbRc = inner.removeFromLeft (juce::jmax (48, tw)).withSizeKeepingCentre (juce::jmax (48, tw), juce::jmax (36, th));
+            const auto thumbRc = inner.removeFromLeft (juce::jmax (96, tw)).withSizeKeepingCentre (juce::jmax (96, tw), juce::jmax (56, th));
             g.setColour (wellBg);
             g.fillRect (thumbRc);
             blitImageSoftwareCrisp (result.image, thumbRc.reduced (2), visualRef, true, false);
@@ -646,9 +693,9 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         }
 
         // Optional square album cover alongside deck snapshot if BOTH exist and space permits
-        if (meta.winamp.deckSnapshot.isValid() && meta.winamp.albumArt.isValid() && inner.getWidth() > 420)
+        if (meta.winamp.deckSnapshot.isValid() && meta.winamp.albumArt.isValid() && inner.getWidth() > 380)
         {
-            const int artSide = juce::jmin (inner.getHeight(), 96);
+            const int artSide = juce::jmin (inner.getHeight(), 112);
             const auto artRc  = inner.removeFromLeft (artSide).withSizeKeepingCentre (artSide, artSide);
             g.setColour (wellBg);
             g.fillRect (artRc);
@@ -834,16 +881,24 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         result.leftSpecText  = "Y2K METER // FREE & OPEN-SOURCE";
         result.rightSpecText = buildRightSpecLabel (meta);
 
-        // Right side first: drawn pixel STEAM badge + Skin/Theme label
-        if (meta.includeSteamBadge)
+        // Right side first: crisp IISAACBEATS.CN site pill + Skin/Theme label (zero duplicate "STEAM"!)
         {
-            const int badgeH = juce::jlimit (28, 42, work.getHeight() - 22);
-            const int textW  = (int) std::ceil (juce::GlyphArrangement::getStringWidth (rightFont, "STEAM"));
-            const int badgeW = textW + badgeH + 18;
-            result.steamBadgeBounds = work.removeFromRight (badgeW).withSizeKeepingCentre (badgeW, badgeH);
-            drawPixelSteamBadge (g, result.steamBadgeBounds, rightFont,
-                                 steamBg, steamOut, PinkXP::sel, specFg);
-            work.removeFromRight (16);
+            const juce::String siteText ("IISAACBEATS.CN");
+            const auto siteFont = PinkXP::getNoteFont ((outW >= 1400) ? 13.5f : 10.5f, juce::Font::bold);
+            const int siteW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (siteFont, siteText)) + 20;
+            const int siteH = juce::jlimit (26, 38, work.getHeight() - 24);
+            if (work.getWidth() > siteW + 260)
+            {
+                const auto siteRc = work.removeFromRight (siteW).withSizeKeepingCentre (siteW, siteH);
+                g.setColour (steamBg);
+                g.fillRect (siteRc);
+                g.setColour (steamOut);
+                g.drawRect (siteRc, 2);
+                g.setFont (siteFont);
+                g.setColour (specFg);
+                g.drawText (siteText, siteRc, juce::Justification::centred, false);
+                work.removeFromRight (16);
+            }
         }
 
         const int rightTextW = juce::jmin (work.getWidth() / 2,
@@ -857,7 +912,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             work.removeFromRight (16);
         }
 
-        // Left side: crisp accent square + fixed "Y2K METER // FREE & OPEN-SOURCE" + "FREE ON STEAM | WIN & MAC" pill
+        // Left side: crisp accent square + fixed "Y2K METER // FREE & OPEN-SOURCE" + single unified FREE ON STEAM CTA pill
         const int sq = (outW >= 1400) ? 12 : 9;
         const auto sqRc = work.removeFromLeft (sq).withSizeKeepingCentre (sq, sq);
         g.setColour (PinkXP::sel);
@@ -875,22 +930,39 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         g.setColour (specFg);
         g.drawText (result.leftSpecText, leftTextRc, juce::Justification::centredLeft, true);
 
-        // High-converting FREE ON STEAM | WIN & MAC CTA pill (pure drawn pixels, zero Steamworks symbols!)
-        const juce::String ctaText ("FREE ON STEAM | WIN & MAC");
-        const auto ctaFont = PinkXP::getNoteFont ((outW >= 1400) ? 13.5f : 10.5f, juce::Font::bold);
-        const int ctaW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (ctaFont, ctaText)) + 20;
-        if (work.getWidth() >= ctaW + 18)
+        // Single unified FREE ON STEAM | WIN & MAC CTA pill (pure drawn pixels, zero Steamworks symbols, zero duplicate STEAM!)
+        if (meta.includeSteamBadge)
         {
-            work.removeFromLeft (14);
-            const int ctaH = juce::jlimit (24, 34, work.getHeight() - 26);
-            const auto ctaRc = work.removeFromLeft (ctaW).withSizeKeepingCentre (ctaW, ctaH);
-            g.setColour (PinkXP::sel);
-            g.fillRect (ctaRc);
-            g.setColour (isLightTheme ? PinkXP::dark : juce::Colour (0xff050308));
-            g.drawRect (ctaRc, 2);
-            g.setFont (ctaFont);
-            g.setColour (PinkXP::selInk);
-            g.drawText (ctaText, ctaRc, juce::Justification::centred, false);
+            const juce::String ctaText ("FREE ON STEAM | WIN & MAC");
+            const auto ctaFont = PinkXP::getNoteFont ((outW >= 1400) ? 13.5f : 10.5f, juce::Font::bold);
+            const int badgeH = juce::jlimit (26, 38, work.getHeight() - 24);
+            const int ctaW   = (int) std::ceil (juce::GlyphArrangement::getStringWidth (ctaFont, ctaText)) + badgeH + 14;
+            if (work.getWidth() >= ctaW + 14)
+            {
+                work.removeFromLeft (14);
+                result.steamBadgeBounds = work.removeFromLeft (ctaW).withSizeKeepingCentre (ctaW, badgeH);
+                g.setColour (PinkXP::sel);
+                g.fillRect (result.steamBadgeBounds);
+                g.setColour (isLightTheme ? PinkXP::dark : juce::Colour (0xff050308));
+                g.drawRect (result.steamBadgeBounds, 2);
+
+                auto inner = result.steamBadgeBounds.reduced (6, 2);
+                const int iconS = juce::jlimit (10, 16, inner.getHeight() - 6);
+                const auto iconRc = inner.removeFromLeft (iconS).withSizeKeepingCentre (iconS, iconS);
+                inner.removeFromLeft (6);
+                g.setColour (PinkXP::selInk);
+                g.drawRect (iconRc, 2);
+                g.fillRect (iconRc.getCentreX() - 1, iconRc.getCentreY() - 1, 3, 3);
+                g.setFont (ctaFont);
+                g.setColour (PinkXP::selInk);
+                g.drawText (ctaText, inner, juce::Justification::centredLeft, false);
+            }
+            else if (work.getWidth() >= 76)
+            {
+                work.removeFromLeft (10);
+                result.steamBadgeBounds = work.removeFromLeft (juce::jmin (work.getWidth(), 96)).withSizeKeepingCentre (juce::jmin (work.getWidth(), 96), badgeH);
+                drawPixelSteamBadge (g, result.steamBadgeBounds, ctaFont, steamBg, steamOut, PinkXP::sel, specFg);
+            }
         }
     }
 

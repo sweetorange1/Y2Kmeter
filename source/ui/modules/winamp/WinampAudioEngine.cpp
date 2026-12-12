@@ -2765,6 +2765,8 @@ bool WinampAudioEngine::selectAndPlay (int index)
         stop();
         currentIndex_ = index;
         notifyChanged();
+        if (onSystemFollowActivated)
+            onSystemFollowActivated();
         return true;
     }
 
@@ -2865,7 +2867,14 @@ bool WinampAudioEngine::play()
         return true;
     }
 
-    const int idx = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size()) ? currentIndex_ : 0;
+    int idx = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size()) ? currentIndex_ : 0;
+    // Play (>) skips [SYS] sentinel when playable tracks exist; only activates [SYS] if it is the sole item
+    if (playlist_[(size_t) idx].isSystemFollow())
+    {
+        const int playableIdx = findFirstPlayableTrackIndex();
+        if (playableIdx >= 0)
+            idx = playableIdx;
+    }
     return selectAndPlay (idx);
 }
 
@@ -2927,20 +2936,32 @@ void WinampAudioEngine::stop()
     notifyChanged();
 }
 
+int WinampAudioEngine::findFirstPlayableTrackIndex() const noexcept
+{
+    for (int i = 0; i < (int) playlist_.size(); ++i)
+        if (! playlist_[(size_t) i].isSystemFollow())
+            return i;
+    return -1;
+}
+
 void WinampAudioEngine::rebuildShuffleOrder (int anchorIndex)
 {
     const int n = (int) playlist_.size();
-    shuffleOrder_.resize ((size_t) n);
+    shuffleOrder_.clear();
+    shuffleOrder_.reserve ((size_t) n);
+    // Only include playable tracks (local files & radio streams) in shuffle order — NEVER [SYS] sentinel!
     for (int i = 0; i < n; ++i)
-        shuffleOrder_[(size_t) i] = i;
+        if (! playlist_[(size_t) i].isSystemFollow())
+            shuffleOrder_.push_back (i);
 
-    if (n > 1)
+    const int m = (int) shuffleOrder_.size();
+    if (m > 1)
     {
         std::random_device rd;
         std::mt19937 rng (rd());
         std::shuffle (shuffleOrder_.begin(), shuffleOrder_.end(), rng);
 
-        if (anchorIndex >= 0 && anchorIndex < n)
+        if (anchorIndex >= 0 && anchorIndex < n && ! playlist_[(size_t) anchorIndex].isSystemFollow())
         {
             auto it = std::find (shuffleOrder_.begin(), shuffleOrder_.end(), anchorIndex);
             if (it != shuffleOrder_.end())
@@ -2954,7 +2975,7 @@ void WinampAudioEngine::rebuildShuffleOrder (int anchorIndex)
     }
     else
     {
-        shuffleCursor_ = (n == 1 ? 0 : -1);
+        shuffleCursor_ = (m == 1 ? 0 : -1);
     }
 }
 
@@ -2964,13 +2985,22 @@ int WinampAudioEngine::chooseNextIndex (bool manualAdvance, bool wrapIfRepeat)
     if (n <= 0)
         return -1;
 
+    if (findFirstPlayableTrackIndex() < 0)
+        return -1;
+
     if (shuffle_)
     {
-        if ((int) shuffleOrder_.size() != n)
+        int playableCount = 0;
+        for (const auto& t : playlist_)
+            if (! t.isSystemFollow())
+                ++playableCount;
+        if ((int) shuffleOrder_.size() != playableCount)
             rebuildShuffleOrder (currentIndex_);
+        if (shuffleOrder_.empty())
+            return -1;
 
         const int nextCur = shuffleCursor_ + 1;
-        if (nextCur < n)
+        if (nextCur < (int) shuffleOrder_.size())
         {
             shuffleCursor_ = nextCur;
             return shuffleOrder_[(size_t) shuffleCursor_];
@@ -2984,11 +3014,17 @@ int WinampAudioEngine::chooseNextIndex (bool manualAdvance, bool wrapIfRepeat)
         return -1;
     }
 
-    const int next = currentIndex_ + 1;
-    if (next < n)
-        return next;
+    const int start = (currentIndex_ >= 0 && currentIndex_ < n) ? currentIndex_ : -1;
+    for (int i = start + 1; i < n; ++i)
+        if (! playlist_[(size_t) i].isSystemFollow())
+            return i;
+
     if (manualAdvance || (wrapIfRepeat && repeat_))
-        return 0;
+    {
+        for (int i = 0; i <= start && i < n; ++i)
+            if (! playlist_[(size_t) i].isSystemFollow())
+                return i;
+    }
     return -1;
 }
 
@@ -2998,17 +3034,32 @@ int WinampAudioEngine::choosePrevIndex()
     if (n <= 0)
         return -1;
 
+    if (findFirstPlayableTrackIndex() < 0)
+        return -1;
+
     if (shuffle_)
     {
-        if ((int) shuffleOrder_.size() != n)
+        int playableCount = 0;
+        for (const auto& t : playlist_)
+            if (! t.isSystemFollow())
+                ++playableCount;
+        if ((int) shuffleOrder_.size() != playableCount)
             rebuildShuffleOrder (currentIndex_);
-        shuffleCursor_ = (shuffleCursor_ > 0) ? (shuffleCursor_ - 1) : (n - 1);
+        if (shuffleOrder_.empty())
+            return -1;
+        const int m = (int) shuffleOrder_.size();
+        shuffleCursor_ = (shuffleCursor_ > 0) ? (shuffleCursor_ - 1) : (m - 1);
         return shuffleOrder_[(size_t) shuffleCursor_];
     }
 
-    if (currentIndex_ > 0)
-        return currentIndex_ - 1;
-    return n - 1;
+    const int start = (currentIndex_ >= 0 && currentIndex_ < n) ? currentIndex_ : n;
+    for (int i = start - 1; i >= 0; --i)
+        if (! playlist_[(size_t) i].isSystemFollow())
+            return i;
+    for (int i = n - 1; i >= start && i >= 0; --i)
+        if (! playlist_[(size_t) i].isSystemFollow())
+            return i;
+    return -1;
 }
 
 bool WinampAudioEngine::nextTrack (bool wrapIfRepeat)

@@ -101,6 +101,33 @@ using MilkdropFrameProvider = std::function<juce::Image (const float* pcmInterle
                                                          int height,
                                                          double simTimeSec)>;
 
+enum class MilkdropPollResult : int
+{
+    ready = 0,
+    pending = 1,
+    unavailable = 2
+};
+
+struct MilkdropFrameRequest
+{
+    const float* pcmInterleaved = nullptr;
+    int          numFrames      = 0;
+    int          width          = 0;
+    int          height         = 0;
+    int          exportFps      = 60;
+    double       simTimeSec     = 0.0;
+};
+
+// Strictly non-blocking async GPU MilkDrop frame provider (zero blocking executeOnGLThread on Message Thread).
+struct MilkdropAsyncProvider
+{
+    std::function<bool (const MilkdropFrameRequest&)>          submit;
+    std::function<MilkdropPollResult (juce::Image& outImage)> poll;
+    std::function<void()>                                     cancelPending;
+
+    bool isValid() const noexcept { return static_cast<bool> (submit) && static_cast<bool> (poll); }
+};
+
 struct OfflineExportSpec
 {
     juce::String                        layoutXml;
@@ -111,6 +138,7 @@ struct OfflineExportSpec
     bool                                hasWinampSnapshot = false;
     WinampModule::OfflineExportState    winampSnapshot;
     MilkdropFrameProvider               milkdropFrameProvider;
+    MilkdropAsyncProvider               milkdropAsyncProvider;
     std::function<void()>               onMilkdropExportFinished;
 
     VideoExportFormat                   format           = VideoExportFormat::landscape16x9;
@@ -151,12 +179,18 @@ public:
     bool pumpInteractiveSlice (double maxWallMs = 14.0);
     void cancel();
 
-    // Returns true if the OS currently has unread mouse/keyboard input queued (Windows GetQueueStatus).
+    // Returns true if the OS currently has unread mouse-button/keyboard input queued (HIWORD(GetQueueStatus)).
     static bool hasPendingOsUserInput() noexcept;
+
+    // Hermetic test override for input-yield starvation testing (-1 = real OS, 0 = false, 1 = forced pending).
+    static void setPendingInputOverrideForTest (int mode) noexcept;
+    static constexpr int kMaxConsecutiveInputYields = 3;
 
     // Last interactive UI-thread paint duration in milliseconds (for adaptive breathing-gap timer pacing).
     double getLastInteractivePaintMs() const noexcept { return lastInteractivePaintMs_; }
     int    getProducedFramesForTest() const noexcept  { return producedFrames_; }
+    int    getConsecutiveInputYieldsForTest() const noexcept { return consecutiveInputYields_; }
+    bool   isWaitingForAsyncMilkdropForTest() const noexcept { return mdAsyncPending_; }
 
     // Blocking headless lifecycle (used by CTest & --test-export-video-out CLI).
     OfflineExportProgress runBlocking (const OfflineExportSpec& spec,
@@ -175,8 +209,25 @@ private:
         std::vector<int16_t> pcm16Stereo;
     };
 
+    struct PendingFrameContext
+    {
+        int                  frameIndex       = 0;
+        int64_t              audioStartSample = 0;
+        double               simTimeSec       = 0.0;
+        std::vector<int16_t> pcm16Stereo;
+        std::vector<float>   frameL;
+        std::vector<float>   frameR;
+        std::vector<float>   pcmInterleaved;
+        int                  frameSamps       = 0;
+        int                  mdWidth          = 0;
+        int                  mdHeight         = 0;
+    };
+
     bool initializeOfflineWorkspace (const OfflineExportSpec& spec, juce::String& errorOut);
-    void runTrimPreRollWarmup();
+    void prepareTrimPreRollWarmup();
+    bool stepTrimPreRollWarmup (int maxSteps);
+    void prepareFrameDspAndWinamp (int fIdx, PendingFrameContext& ctx);
+    void finishAndEnqueueFrame (PendingFrameContext& ctx, const juce::Image& milkdropImg);
     void renderNextFrameAndEnqueue();
     void renderSourceCanvasFrameInto (juce::Image& dst);
     void compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const;
@@ -192,12 +243,20 @@ private:
     int                                      outH_             = 1080;
     int64_t                                  trimStartSample_  = 0;
     int64_t                                  trimEndSample_    = 0;
+    int64_t                                  warmStartSample_  = 0;
+    int64_t                                  warmTotalSamples_ = 0;
+    int                                      warmTotalFrames_  = 0;
+    int                                      warmFramesDone_   = 0;
     int                                      totalFrames_      = 0;
     int                                      producedFrames_   = 0;
     double                                   simTimeSec_       = 0.0;
     double                                   simTimeOffsetSec_ = 0.0;
     double                                   startWallSec_     = 0.0;
     double                                   lastInteractivePaintMs_ = 0.0;
+    int                                      consecutiveInputYields_ = 0;
+    bool                                     mdAsyncPending_   = false;
+    double                                   mdPendingSinceMs_ = 0.0;
+    PendingFrameContext                      pendingFrameCtx_;
 
     // Pre-computed static showcase mat background (painted once per export for maximum speed!)
     juce::Image                              staticBackdrop_;

@@ -288,6 +288,7 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
         spec.hasWinampSnapshot        = snap.hasWinampSnapshot;
         spec.winampSnapshot           = std::move (snap.winampSnapshot);
         spec.milkdropFrameProvider    = std::move (snap.milkdropFrameProvider);
+        spec.milkdropAsyncProvider    = std::move (snap.milkdropAsyncProvider);
         spec.onMilkdropExportFinished = std::move (snap.onMilkdropExportFinished);
     }
 
