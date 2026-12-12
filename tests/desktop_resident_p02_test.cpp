@@ -242,6 +242,57 @@ void testPowerThrottleStateMachine()
     d = ctrl.evaluate (in);
     check (d.mode == PowerThrottleMode::normal && ! d.glRenderPaused && ! d.analysisPaused,
            "T1.15 captureProtected blocks fullscreen freeze & silenceEco for OBS capture");
+
+    // MilkDrop 在场：静音 60s 仍维持 normal 满帧率（绝不进入 silenceEco 15fps），但全屏遮挡仍正常 frozen 并恢复
+    {
+        PowerThrottleController mdCtrl;
+        PowerThrottleInput mdIn;
+        mdIn.autoPowerSaveEnabled   = true;
+        mdIn.captureProtected       = false;
+        mdIn.hasActiveMilkdrop      = false;
+        mdIn.latestAudioRmsDb       = -96.0f;
+        mdIn.userRequestedFps       = 120;
+        mdIn.ecoFps                 = 15;
+        mdIn.lastInteractionSeconds = 0.0;
+
+        mdIn.nowSeconds = 10.0;
+        (void) mdCtrl.evaluate (mdIn);
+        mdIn.nowSeconds = 20.0;
+        auto mdDec = mdCtrl.evaluate (mdIn);
+        check (mdDec.mode == PowerThrottleMode::silenceEco && mdDec.effectiveFpsLimit == 15,
+               "T1.16 Without MilkDrop, long silence still enters silenceEco (15fps)");
+
+        // 用户在 ECO 15fps 下添加 MilkDrop：立刻无感恢复 normal 满帧率
+        mdIn.hasActiveMilkdrop = true;
+        mdIn.nowSeconds        = 20.2;
+        mdDec = mdCtrl.evaluate (mdIn);
+        check (mdDec.mode == PowerThrottleMode::normal && mdDec.changed && mdDec.effectiveFpsLimit == 120,
+               "T1.17 Adding MilkDrop while in silenceEco immediately restores full FPS");
+
+        // 静音持续 60s（t=20..80s）：只要 MilkDrop 在场，始终保持 normal 满帧率
+        bool stayedFullFps = true;
+        for (double t = 25.0; t <= 80.0; t += 5.0)
+        {
+            mdIn.nowSeconds = t;
+            mdDec = mdCtrl.evaluate (mdIn);
+            if (mdDec.mode != PowerThrottleMode::normal || mdDec.effectiveFpsLimit != 120)
+                stayedFullFps = false;
+        }
+        check (stayedFullFps,
+               "T1.18 With MilkDrop active, 60s silence never drops into silenceEco (stays 120fps)");
+
+        // 全屏游戏遮挡时仍正常 frozen，退全屏后立刻恢复 normal 满帧率
+        mdIn.fullscreenOccluded = true;
+        mdIn.nowSeconds         = 85.0;
+        mdDec = mdCtrl.evaluate (mdIn);
+        const bool frozeOk = (mdDec.mode == PowerThrottleMode::frozen && mdDec.glRenderPaused && mdDec.analysisPaused);
+        mdIn.fullscreenOccluded = false;
+        mdIn.nowSeconds         = 85.2;
+        mdDec = mdCtrl.evaluate (mdIn);
+        const bool resumedOk = (mdDec.mode == PowerThrottleMode::normal && mdDec.effectiveFpsLimit == 120 && ! mdDec.glRenderPaused);
+        check (frozeOk && resumedOk,
+               "T1.19 With MilkDrop active, fullscreen occlusion still freezes and cleanly resumes full FPS");
+    }
 }
 
 void testFullscreenOccluderWhitelist()

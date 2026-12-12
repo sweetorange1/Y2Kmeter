@@ -710,6 +710,7 @@ bool isVerticalStripPreset (int presetId)
     return presetId == (int) ModuleWorkspace::LayoutPreset::verticalLeft
         || presetId == (int) ModuleWorkspace::LayoutPreset::verticalRight
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideTranscriber
+        || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideFocusedTranscriber
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickSidePolar
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideMixing
         || presetId == (int) ModuleWorkspace::LayoutPreset::stickSideDesk;
@@ -721,18 +722,19 @@ juce::String stripPresetLabel (int presetId)
     using LP = ModuleWorkspace::LayoutPreset;
     switch ((LP) presetId)
     {
-        case LP::stickBarTranscriber:  return "Bar: Transcriber";
-        case LP::stickBarPolar:        return "Bar: Polar Stage";
-        case LP::stickBarMixing:       return "Bar: Mixing";
-        case LP::stickBarVisuals:      return "Bar: Visuals";
-        case LP::stickBarDesk:         return "Bar: Desk Companion";
+        case LP::stickBarTranscriber:         return "Bar: Transcriber";
+        case LP::stickBarPolar:               return "Bar: Polar Stage";
+        case LP::stickBarMixing:              return "Bar: Mixing";
+        case LP::stickBarVisuals:             return "Bar: Visuals";
+        case LP::stickBarDesk:                return "Bar: Desk Companion";
         case LP::verticalLeft:
-        case LP::verticalRight:        return "Side: Classic";
-        case LP::stickSideTranscriber: return "Side: Transcriber";
-        case LP::stickSidePolar:       return "Side: Polar Stage";
-        case LP::stickSideMixing:      return "Side: Mixing";
-        case LP::stickSideDesk:        return "Side: Desk Companion";
-        default:                       return "Bar: Classic";
+        case LP::verticalRight:               return "Side: Classic";
+        case LP::stickSideTranscriber:        return "Side: Transcriber";
+        case LP::stickSideFocusedTranscriber: return "Side: Focused Transcriber";
+        case LP::stickSidePolar:              return "Side: Polar Stage";
+        case LP::stickSideMixing:             return "Side: Mixing";
+        case LP::stickSideDesk:               return "Side: Desk Companion";
+        default:                              return "Bar: Classic";
     }
 }
 
@@ -840,10 +842,10 @@ static const PresetTile kPresetMasteringBroadcast[] =
     { ModuleType::waveform,  0.82f, 0.48f, 1.00f, 1.00f, "colorSource", 1.0 }
 };
 
-// 6) Vocal & Podcast（1280×680）：人声齿音检测 + 32-bit 录音 + 响度/复古表 + 秒表
+// 6) Vocal & Podcast（1280×680）：响度着色波形 + 频谱 + 32-bit 录音 + 响度/复古表 + 调性 + 秒表（禁用齿音模式）
 static const PresetTile kPresetVocalPodcast[] =
 {
-    { ModuleType::waveform, 0.00f, 0.00f, 0.48f, 0.52f, "colorSource", 2.0 }, // Sibilance
+    { ModuleType::waveform, 0.00f, 0.00f, 0.48f, 0.52f, "colorSource", 1.0 }, // Loudness colour (no sibilance)
     { ModuleType::spectrum, 0.48f, 0.00f, 0.82f, 0.52f },
     { ModuleType::recorder, 0.82f, 0.00f, 1.00f, 0.52f },
     { ModuleType::loudness, 0.00f, 0.52f, 0.30f, 1.00f },
@@ -1236,6 +1238,161 @@ static const PresetTile kPresetFullTranscriberPolar[] =
     { ModuleType::milkdrop,     0.72f, 0.74f, 1.00f, 1.00f }
 };
 
+// ============================================================================
+// Curated Community / Steam Workshop-Inspired Layout Presets (Layout-ONLY!)
+//   Every tile normalized cleanly to [0..1] x [0..1] (zero VirtuPet, zero Sibilance)
+// ============================================================================
+
+// 22) Organic Music Desk (1440x820, inspired by WS 3852838872)
+static const PresetTile kPresetOrganicMusicDesk[] =
+{
+    { ModuleType::harmonicRoll, 0.000f, 0.000f, 0.568f, 0.591f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::visualStage,  0.568f, 0.000f, 0.904f, 0.591f, "polar_mode", 4.0, "polar_mirror", 2.0, "polar_folds", 1.0, "polar_bars", 2.0 },
+    { ModuleType::loudness,     0.904f, 0.000f, 1.000f, 1.000f, "style", 0.0 },
+    { ModuleType::spectrum,     0.000f, 0.591f, 0.320f, 1.000f, "fillStyle", 4.0, "peakHold", 0.0 },
+    { ModuleType::oscilloscope, 0.320f, 0.591f, 0.568f, 1.000f, "displayMode", 1.0, "gradientColour", 1.0 },
+    { ModuleType::stereoField,  0.568f, 0.591f, 0.744f, 0.803f, "gradientColour", 1.0 },
+    { ModuleType::stereoMap,    0.744f, 0.591f, 0.904f, 0.803f, "mode", 0.0 },
+    { ModuleType::waveform,     0.568f, 0.803f, 0.904f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
+};
+
+// 23) Cyber Radio Cockpit (1440x820, inspired by WS 3852817930)
+static const PresetTile kPresetCyberRadioCockpit[] =
+{
+    { ModuleType::visualStage,   0.000f, 0.000f, 0.233f, 0.357f, "polar_mode", 5.0, "polar_folds", 1.0 },
+    { ModuleType::visualStage,   0.000f, 0.357f, 0.233f, 0.714f, "polar_mode", 2.0, "polar_folds", 2.0 },
+    { ModuleType::visualStage,   0.233f, 0.000f, 0.767f, 0.714f, "polar_mode", 6.0, "polar_bars", 3.0 },
+    { ModuleType::visualStage,   0.767f, 0.000f, 1.000f, 0.357f, "polar_mode", 7.0, "polar_folds", 1.0 },
+    { ModuleType::systemMonitor, 0.767f, 0.357f, 1.000f, 0.714f, "style", 0.0 },
+    { ModuleType::stereoField,   0.000f, 0.714f, 0.188f, 1.000f, "gradientColour", 1.0 },
+    { ModuleType::spectrum,      0.188f, 0.714f, 0.479f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram3d, 0.479f, 0.714f, 0.767f, 1.000f },
+    { ModuleType::waveform,      0.767f, 0.714f, 1.000f, 1.000f, "colorSource", 1.0 }
+};
+
+// 24) Winamp Retro Deck (1360x760; substitutes TempoKey for Winamp in VST3/AU plugin host)
+static const PresetTile kPresetWinampRetroDeck[] =
+{
+    { ModuleType::trackCard,    0.000f, 0.000f, 0.460f, 0.360f, "style", 0.0 },
+    { ModuleType::spectrum,     0.460f, 0.000f, 1.000f, 0.360f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::visualStage,  0.000f, 0.360f, 0.340f, 1.000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::oscilloscope, 0.340f, 0.360f, 0.680f, 0.680f, "displayMode", 0.0 },
+    { ModuleType::vuMeter,      0.340f, 0.680f, 0.680f, 1.000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+    { ModuleType::winampPlayer, 0.680f, 0.360f, 1.000f, 1.000f }
+};
+
+// 25) DAW: Ableton Classic (1480x440, inspired by WS 3852876131 #1 top-rated)
+static const PresetTile kPresetDawAbletonClassic[] =
+{
+    { ModuleType::spectrum,     0.000f, 0.000f, 0.116f, 0.500f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::harmonicRoll, 0.116f, 0.000f, 0.248f, 0.619f, "itemRoll", 1.0, "itemWheel", 1.0, "itemTuner", 1.0 },
+    { ModuleType::oscilloscope, 0.248f, 0.000f, 0.379f, 0.500f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
+    { ModuleType::phase,        0.379f, 0.000f, 0.499f, 0.500f },
+    { ModuleType::spectrogram,  0.499f, 0.000f, 0.643f, 0.500f },
+    { ModuleType::loudness,     0.643f, 0.000f, 0.743f, 0.500f, "style", 1.0 },
+    { ModuleType::wovenScope,   0.743f, 0.000f, 0.906f, 0.500f },
+    { ModuleType::visualStage,  0.906f, 0.000f, 1.000f, 0.500f, "polar_mode", 2.0, "polar_color", 1.0 },
+    { ModuleType::stereoMap,    0.000f, 0.500f, 0.116f, 1.000f, "mode", 0.0 },
+    { ModuleType::vuMeter,      0.116f, 0.619f, 0.248f, 1.000f, "meterType", 1.0, "channels", 1.0 },
+    { ModuleType::dynamics,     0.248f, 0.500f, 0.455f, 1.000f, "style", 0.0 },
+    { ModuleType::stereoField,  0.455f, 0.500f, 0.549f, 1.000f },
+    { ModuleType::spectrum,     0.549f, 0.500f, 1.000f, 1.000f, "fillStyle", 5.0, "peakHold", 1.0 }
+};
+
+// 26) DAW: FL Studio Strip (1480x240, inspired by WS 3853055271 #2 top-rated)
+static const PresetTile kPresetDawFlStudioStrip[] =
+{
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.131f, 1.000f },
+    { ModuleType::loudness,      0.131f, 0.000f, 0.231f, 1.000f, "style", 1.0 },
+    { ModuleType::vuMeter,       0.231f, 0.000f, 0.350f, 1.000f, "meterType", 0.0, "channels", 1.0 },
+    { ModuleType::stereoField,   0.350f, 0.000f, 0.469f, 1.000f, "gradientColour", 1.0 },
+    { ModuleType::spectrum,      0.469f, 0.000f, 0.681f, 1.000f, "fillStyle", 0.0 },
+    { ModuleType::oscilloscope,  0.681f, 0.000f, 0.800f, 1.000f, "displayMode", 0.0, "waveChannel", 2.0 },
+    { ModuleType::waveform,      0.800f, 0.000f, 1.000f, 1.000f, "colorSource", 1.0, "dual", 0.0 }
+};
+
+// 27) Liquid Chrome Mastering (1440x820, inspired by WS 3852818084)
+static const PresetTile kPresetLiquidChromeMastering[] =
+{
+    { ModuleType::loudness,      0.000f, 0.000f, 0.200f, 0.540f, "style", 0.0 },
+    { ModuleType::dynamics,      0.000f, 0.540f, 0.200f, 1.000f },
+    { ModuleType::spectrum,      0.200f, 0.000f, 0.750f, 0.476f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram3d, 0.200f, 0.476f, 0.475f, 1.000f },
+    { ModuleType::waveform,      0.475f, 0.476f, 0.750f, 1.000f, "colorSource", 1.0, "dual", 0.0 },
+    { ModuleType::stereoField,   0.750f, 0.000f, 1.000f, 0.317f },
+    { ModuleType::phase,         0.750f, 0.317f, 1.000f, 0.540f },
+    { ModuleType::vuMeter,       0.750f, 0.540f, 1.000f, 0.801f, "channels", 1.0 },
+    { ModuleType::tempoKey,      0.750f, 0.801f, 1.000f, 1.000f }
+};
+
+// 28) Cybergoth Visual Wall (1440x820, inspired by WS 3852818157)
+static const PresetTile kPresetCybergothVisualWall[] =
+{
+    { ModuleType::visualStage, 0.000f, 0.000f, 0.233f, 0.349f, "polar_mode", 2.0, "polar_color", 3.0 },
+    { ModuleType::visualStage, 0.000f, 0.349f, 0.233f, 0.699f, "polar_mode", 3.0, "polar_color", 4.0 },
+    { ModuleType::milkdrop,    0.233f, 0.000f, 0.767f, 0.699f },
+    { ModuleType::visualStage, 0.767f, 0.000f, 1.000f, 0.349f, "polar_mode", 5.0, "polar_color", 5.0 },
+    { ModuleType::visualStage, 0.767f, 0.349f, 1.000f, 0.699f, "polar_mode", 7.0, "polar_folds", 2.0 },
+    { ModuleType::spectrum,    0.000f, 0.699f, 0.354f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::wovenScope,  0.354f, 0.699f, 0.771f, 1.000f },
+    { ModuleType::stereoField, 0.771f, 0.699f, 1.000f, 1.000f, "gradientColour", 1.0 }
+};
+
+// 29) CRT Phosphor Terminal (1440x820, inspired by WS 3852817990)
+static const PresetTile kPresetCrtPhosphorTerminal[] =
+{
+    { ModuleType::visualStage,   0.000f, 0.000f, 0.317f, 0.556f, "polar_mode", 1.0 },
+    { ModuleType::wovenScope,    0.317f, 0.000f, 0.733f, 0.556f },
+    { ModuleType::systemMonitor, 0.733f, 0.000f, 1.000f, 0.341f, "style", 0.0 },
+    { ModuleType::utility,       0.733f, 0.341f, 1.000f, 0.556f, "tool", 5.0 },
+    { ModuleType::spectrum,      0.000f, 0.556f, 0.317f, 1.000f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::spectrogram,   0.317f, 0.556f, 0.567f, 1.000f },
+    { ModuleType::stereoField,   0.567f, 0.556f, 0.767f, 1.000f },
+    { ModuleType::oscilloscope,  0.767f, 0.556f, 1.000f, 1.000f }
+};
+
+// 30) DAW Screen-Rec Studio (1280x720: TrackCard + Spectrum over Oscilloscope + VisualStage + Loudness)
+static const PresetTile kPresetDawScreenRecStudio[] =
+{
+    { ModuleType::trackCard,    0.000f, 0.000f, 0.460f, 0.360f, "style", 0.0 },
+    { ModuleType::spectrum,     0.460f, 0.000f, 1.000f, 0.360f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::oscilloscope, 0.000f, 0.360f, 0.380f, 1.000f, "displayMode", 0.0 },
+    { ModuleType::visualStage,  0.380f, 0.360f, 0.720f, 1.000f, "polar_mode", 0.0, "polar_color", 0.0 },
+    { ModuleType::loudness,     0.720f, 0.360f, 1.000f, 1.000f, "style", 0.0 }
+};
+
+// 31) Full: Retro OS Command Deck (Full Screen, inspired by WS 3852865680 / 3852870244)
+static const PresetTile kPresetFullRetroOsCommandDeck[] =
+{
+    { ModuleType::spectrogram3d, 0.000f, 0.000f, 0.132f, 0.317f },
+    { ModuleType::vuMeter,       0.132f, 0.000f, 0.238f, 0.317f, "meterType", 0.0, "needleDialStyle", 1.0, "channels", 1.0 },
+    { ModuleType::vuMeter,       0.238f, 0.000f, 0.370f, 0.317f, "meterType", 1.0, "channels", 1.0 },
+    { ModuleType::spectrum,      0.370f, 0.000f, 0.486f, 0.317f, "fillStyle", 4.0, "channel", 2.0, "peakHold", 1.0 },
+    { ModuleType::spectrum,      0.486f, 0.000f, 0.680f, 0.317f, "fillStyle", 4.0, "peakHold", 1.0 },
+    { ModuleType::stereoMap,     0.680f, 0.000f, 0.850f, 0.317f, "mode", 0.0 },
+    { ModuleType::spectrogram3d, 0.850f, 0.000f, 1.000f, 0.317f },
+    { ModuleType::milkdrop,      0.000f, 0.317f, 0.310f, 1.000f },
+    { ModuleType::oscilloscope,  0.310f, 0.317f, 0.442f, 0.659f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
+    { ModuleType::phase,         0.442f, 0.317f, 0.561f, 0.659f, "gradientColour", 1.0 },
+    { ModuleType::oscilloscope,  0.561f, 0.317f, 0.652f, 0.659f, "displayMode", 0.0, "waveChannel", 2.0, "bandColour", 1.0 },
+    { ModuleType::stereoField,   0.652f, 0.317f, 0.774f, 0.659f, "gradientColour", 1.0 },
+    { ModuleType::spectrogram,   0.774f, 0.317f, 0.872f, 0.659f },
+    { ModuleType::utility,       0.872f, 0.317f, 1.000f, 0.659f, "tool", 4.0 },
+    { ModuleType::dynamics,      0.310f, 0.659f, 0.517f, 1.000f, "style", 0.0 },
+    { ModuleType::systemMonitor, 0.517f, 0.659f, 0.668f, 1.000f, "style", 0.0 },
+    { ModuleType::loudness,      0.668f, 0.659f, 0.787f, 1.000f, "style", 1.0 },
+    { ModuleType::tempoKey,      0.787f, 0.659f, 0.915f, 1.000f },
+    { ModuleType::utility,       0.915f, 0.659f, 1.000f, 0.817f, "tool", 5.0 },
+    { ModuleType::utility,       0.915f, 0.817f, 1.000f, 1.000f, "tool", 3.0 }
+};
+
+// 32) Side: Focused Transcriber (Side Stick 360xH, inspired by WS 3852334990)
+static const PresetTile kSideFocusedTranscriber[] =
+{
+    { ModuleType::tempoKey,     0.000f, 0.000f, 1.000f, 0.160f },
+    { ModuleType::harmonicRoll, 0.000f, 0.160f, 1.000f, 1.000f, "itemRoll", 1.0, "itemWheel", 0.0, "itemTuner", 0.0 }
+};
+
 bool isFullScreenTilePreset (int presetId)
 {
     return presetId == (int) ModuleWorkspace::LayoutPreset::musicVisualizerMv
@@ -1247,7 +1404,8 @@ bool isFullScreenTilePreset (int presetId)
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullCenterStage
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullStudioMasterWall
         || presetId == (int) ModuleWorkspace::LayoutPreset::fullCyberCockpit
-        || presetId == (int) ModuleWorkspace::LayoutPreset::fullProducerDeskWall;
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullProducerDeskWall
+        || presetId == (int) ModuleWorkspace::LayoutPreset::fullRetroOsCommandDeck;
 }
 
 PresetLayoutSpec resolvePresetSpec (int presetId)
@@ -1320,6 +1478,28 @@ PresetLayoutSpec resolvePresetSpec (int presetId)
             return { kSideMixing, (int) std::size (kSideMixing), 360, 0 };
         case LP::stickSideDesk:
             return { kSideDeskCompanion, (int) std::size (kSideDeskCompanion), 360, 0 };
+        case LP::stickSideFocusedTranscriber:
+            return { kSideFocusedTranscriber, (int) std::size (kSideFocusedTranscriber), 360, 0 };
+        case LP::organicMusicDesk:
+            return { kPresetOrganicMusicDesk, (int) std::size (kPresetOrganicMusicDesk), 1440, 820 };
+        case LP::cyberRadioCockpit:
+            return { kPresetCyberRadioCockpit, (int) std::size (kPresetCyberRadioCockpit), 1440, 820 };
+        case LP::winampRetroDeck:
+            return { kPresetWinampRetroDeck, (int) std::size (kPresetWinampRetroDeck), 1360, 760 };
+        case LP::dawAbletonClassic:
+            return { kPresetDawAbletonClassic, (int) std::size (kPresetDawAbletonClassic), 1480, 440 };
+        case LP::dawFlStudioStrip:
+            return { kPresetDawFlStudioStrip, (int) std::size (kPresetDawFlStudioStrip), 1480, 240 };
+        case LP::liquidChromeMastering:
+            return { kPresetLiquidChromeMastering, (int) std::size (kPresetLiquidChromeMastering), 1440, 820 };
+        case LP::cybergothVisualWall:
+            return { kPresetCybergothVisualWall, (int) std::size (kPresetCybergothVisualWall), 1440, 820 };
+        case LP::crtPhosphorTerminal:
+            return { kPresetCrtPhosphorTerminal, (int) std::size (kPresetCrtPhosphorTerminal), 1440, 820 };
+        case LP::dawScreenRecStudio:
+            return { kPresetDawScreenRecStudio, (int) std::size (kPresetDawScreenRecStudio), 1280, 720 };
+        case LP::fullRetroOsCommandDeck:
+            return { kPresetFullRetroOsCommandDeck, (int) std::size (kPresetFullRetroOsCommandDeck), 0, 0 };
         case LP::horizontalFull:
         case LP::horizontalBottom:
         default:
@@ -3847,6 +4027,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     workspace->onLayoutChanged = [this]()
     {
         persistCurrentLayoutToProcessor();
+        if (! editorBeingDestructed && onMilkdropPresenceChanged)
+            onMilkdropPresenceChanged();
     };
     if (! isPluginHost)
     {
@@ -6496,10 +6678,23 @@ static juce::String layoutPresetDisplayName (int presetId)
         case LP::streamPolarPitch:       return "Stream: Polar & Pitch";
         case LP::polarRadarStage:        return "Polar Radar Stage";
         case LP::fullTranscriberPolar:   return "Full: Transcriber & Polar";
-        case LP::verticalCyberBeat:      return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::cyberBeat).titleEn;
-        case LP::verticalCrtUnderground: return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::crtUnderground).titleEn;
-        case LP::verticalMinimalVocal:   return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::minimalVocal).titleEn;
-        default:                         return "Custom Layout";
+        case LP::verticalCyberBeat:           return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::cyberBeat).titleEn;
+        case LP::verticalCrtUnderground:      return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::crtUnderground).titleEn;
+        case LP::verticalMinimalVocal:        return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::minimalVocal).titleEn;
+        case LP::verticalFullBleedBeatMv:     return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::fullBleedBeatMv).titleEn;
+        case LP::verticalMilkdropShorts:      return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::milkdropShortsStage).titleEn;
+        case LP::organicMusicDesk:            return "Organic Music Desk";
+        case LP::cyberRadioCockpit:           return "Cyber Radio Cockpit";
+        case LP::winampRetroDeck:             return "Winamp Retro Deck";
+        case LP::dawAbletonClassic:           return "DAW: Ableton Classic";
+        case LP::dawFlStudioStrip:            return "DAW: FL Studio Strip";
+        case LP::liquidChromeMastering:       return "Liquid Chrome Mastering";
+        case LP::cybergothVisualWall:         return "Cybergoth Visual Wall";
+        case LP::crtPhosphorTerminal:         return "CRT Phosphor Terminal";
+        case LP::dawScreenRecStudio:          return "DAW Screen-Rec Studio";
+        case LP::fullRetroOsCommandDeck:      return "Full: Retro OS Command Deck";
+        case LP::stickSideFocusedTranscriber: return "Side: Focused Transcriber";
+        default:                              return "Custom Layout";
     }
 }
 
@@ -6596,7 +6791,13 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
         for (int i = 0; i < tileCount; ++i)
         {
             const auto& t = tiles[i];
-            auto panel = createModule (t.type);
+            auto resolvedType = t.type;
+            if (resolvedType == ModuleType::winampPlayer
+                && (isPluginHost || hasActiveWinampModule()))
+            {
+                resolvedType = ModuleType::tempoKey;
+            }
+            auto panel = createModule (resolvedType);
             if (panel == nullptr) continue;
 
             applyPresetTileParams (*panel, t);
@@ -6807,12 +7008,18 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     }
     else if (presetId == (int) ModuleWorkspace::LayoutPreset::verticalCyberBeat
           || presetId == (int) ModuleWorkspace::LayoutPreset::verticalCrtUnderground
-          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalMinimalVocal)
+          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalMinimalVocal
+          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalFullBleedBeatMv
+          || presetId == (int) ModuleWorkspace::LayoutPreset::verticalMilkdropShorts)
     {
         const auto vId = (presetId == (int) ModuleWorkspace::LayoutPreset::verticalCrtUnderground)
                              ? y2k::preset::VerticalFramePresetId::crtUnderground
                        : (presetId == (int) ModuleWorkspace::LayoutPreset::verticalMinimalVocal)
                              ? y2k::preset::VerticalFramePresetId::minimalVocal
+                       : (presetId == (int) ModuleWorkspace::LayoutPreset::verticalFullBleedBeatMv)
+                             ? y2k::preset::VerticalFramePresetId::fullBleedBeatMv
+                       : (presetId == (int) ModuleWorkspace::LayoutPreset::verticalMilkdropShorts)
+                             ? y2k::preset::VerticalFramePresetId::milkdropShortsStage
                              : y2k::preset::VerticalFramePresetId::cyberBeat;
         const auto& meta = y2k::preset::getVerticalFramePresetMeta (vId);
         activePresetDisplayName_ = meta.titleEn;
@@ -9169,6 +9376,36 @@ void Y2KmeterAudioProcessorEditor::notifyFloatingWindowsChanged()
 {
     if (! editorBeingDestructed && onFloatingWindowsChanged)
         onFloatingWindowsChanged ((int) floatingWindows_.size());
+    if (! editorBeingDestructed && onMilkdropPresenceChanged)
+        onMilkdropPresenceChanged();
+}
+
+bool Y2KmeterAudioProcessorEditor::hasActiveMilkdropModule() const noexcept
+{
+    if (editorBeingDestructed)
+        return false;
+
+    if (workspace != nullptr)
+    {
+        const int n = workspace->getNumModules();
+        for (int i = 0; i < n; ++i)
+        {
+            if (const auto* m = workspace->getModule (i))
+                if (m->getModuleType() == ModuleType::milkdrop && m->isVisible())
+                    return true;
+        }
+    }
+
+    for (const auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr || ! wnd->isVisible())
+            continue;
+        if (const auto* hosted = wnd->getHostedModule())
+            if (hosted->getModuleType() == ModuleType::milkdrop && hosted->isVisible())
+                return true;
+    }
+
+    return false;
 }
 
 bool Y2KmeterAudioProcessorEditor::hasFloatingWinampWindow() const noexcept
@@ -13245,6 +13482,9 @@ void Y2KmeterAudioProcessorEditor::newOpenGLContextCreated() {
 // ================================================================
 unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, int fbo_h, bool forceRender)
 {
+  if (milkdrop_export_active_.load (std::memory_order_acquire))
+    return 0;
+
   using namespace juce::gl;
   auto& api = projectm_api::Api::instance();
 
@@ -14726,6 +14966,17 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
   }
   milkdrop_post_w_ = 0;
   milkdrop_post_h_ = 0;
+  if (milkdrop_export_fbo_ != 0) {
+    juce::gl::glDeleteFramebuffers(1, &milkdrop_export_fbo_);
+    milkdrop_export_fbo_ = 0;
+  }
+  if (milkdrop_export_tex_ != 0) {
+    juce::gl::glDeleteTextures(1, &milkdrop_export_tex_);
+    milkdrop_export_tex_ = 0;
+  }
+  milkdrop_export_w_ = 0;
+  milkdrop_export_h_ = 0;
+  milkdrop_export_active_.store (false, std::memory_order_release);
   if (milkdrop_render_fbo_ != 0) {
     juce::gl::glDeleteFramebuffers(1, &milkdrop_render_fbo_);
     milkdrop_render_fbo_ = 0;
@@ -16593,6 +16844,10 @@ void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::Vertic
                         ? ModuleWorkspace::LayoutPreset::verticalCrtUnderground
                   : (id == y2k::preset::VerticalFramePresetId::minimalVocal)
                         ? ModuleWorkspace::LayoutPreset::verticalMinimalVocal
+                  : (id == y2k::preset::VerticalFramePresetId::fullBleedBeatMv)
+                        ? ModuleWorkspace::LayoutPreset::verticalFullBleedBeatMv
+                  : (id == y2k::preset::VerticalFramePresetId::milkdropShortsStage)
+                        ? ModuleWorkspace::LayoutPreset::verticalMilkdropShorts
                         : ModuleWorkspace::LayoutPreset::verticalCyberBeat;
     const bool wasLocked = windowSizeLocked_;
     windowSizeLocked_ = false;
@@ -16782,6 +17037,40 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
         auto m = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
         if (workspace != nullptr)
             m.activeModuleNames = workspace->getActiveModuleDisplayNames();
+
+        const WinampModule* activeWinamp = nullptr;
+        if (workspace != nullptr)
+        {
+            for (int i = 0; i < workspace->getNumModules(); ++i)
+                if (auto* wa = dynamic_cast<const WinampModule*> (workspace->getModule (i)))
+                    { activeWinamp = wa; break; }
+        }
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr || ! wnd->isVisible())
+                continue;
+            if (auto* hosted = wnd->getHostedModule())
+            {
+                const auto disp = getModuleDisplayName (hosted->getModuleType());
+                if (disp.isNotEmpty() && ! m.activeModuleNames.contains (disp))
+                    m.activeModuleNames.add (disp);
+                if (activeWinamp == nullptr)
+                    if (auto* wa = dynamic_cast<const WinampModule*> (hosted))
+                        activeWinamp = wa;
+            }
+        }
+        if (activeWinamp != nullptr)
+        {
+            const auto wst = activeWinamp->captureOfflineExportState();
+            m.winamp.present      = true;
+            m.winamp.skinName     = wst.activeSkinDisplayName;
+            m.winamp.trackTitle   = wst.activeTrackTitle;
+            m.winamp.albumArt     = wst.coverArtwork;
+            m.winamp.deckSnapshot = activeWinamp->captureSoftwareDeckSnapshot();
+            m.winamp.hasEq        = wst.hasEq;
+            m.winamp.hasPlaylist  = wst.hasPlaylist;
+            m.winamp.hasArtDeck   = wst.hasArtDeck;
+        }
         return m;
     };
 
@@ -16824,6 +17113,36 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
             auto freshMeta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
             if (self->workspace != nullptr)
                 freshMeta.activeModuleNames = self->workspace->getActiveModuleDisplayNames();
+            const WinampModule* activeWa = nullptr;
+            if (self->workspace != nullptr)
+                for (int i = 0; i < self->workspace->getNumModules(); ++i)
+                    if (auto* wa = dynamic_cast<const WinampModule*> (self->workspace->getModule (i)))
+                        { activeWa = wa; break; }
+            for (const auto& wnd : self->floatingWindows_)
+            {
+                if (wnd == nullptr || ! wnd->isVisible()) continue;
+                if (auto* hosted = wnd->getHostedModule())
+                {
+                    const auto disp = getModuleDisplayName (hosted->getModuleType());
+                    if (disp.isNotEmpty() && ! freshMeta.activeModuleNames.contains (disp))
+                        freshMeta.activeModuleNames.add (disp);
+                    if (activeWa == nullptr)
+                        if (auto* wa = dynamic_cast<const WinampModule*> (hosted))
+                            activeWa = wa;
+                }
+            }
+            if (activeWa != nullptr)
+            {
+                const auto wst = activeWa->captureOfflineExportState();
+                freshMeta.winamp.present      = true;
+                freshMeta.winamp.skinName     = wst.activeSkinDisplayName;
+                freshMeta.winamp.trackTitle   = wst.activeTrackTitle;
+                freshMeta.winamp.albumArt     = wst.coverArtwork;
+                freshMeta.winamp.deckSnapshot = activeWa->captureSoftwareDeckSnapshot();
+                freshMeta.winamp.hasEq        = wst.hasEq;
+                freshMeta.winamp.hasPlaylist  = wst.hasPlaylist;
+                freshMeta.winamp.hasArtDeck   = wst.hasArtDeck;
+            }
 
             self->requestShareCardWorkspaceCapture ([safeEd, freshMeta] (juce::Image freshImg) mutable
             {
@@ -16881,13 +17200,76 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
         {
             snap.backdropMode = PinkXP::getBackdropMode();
             snap.isPluginHost = self->isPluginHost;
+            juce::Rectangle<int> canvasScreenRc;
             if (self->workspace != nullptr)
             {
-                snap.layoutXml  = self->workspace->saveLayoutAsXml();
-                const auto ca   = self->workspace->getCanvasArea();
+                snap.layoutXml = self->workspace->saveLayoutAsXml();
+                const auto ca  = self->workspace->getCanvasArea();
                 if (ca.getWidth() >= 64 && ca.getHeight() >= 64)
                     snap.canvasSize = { ca.getWidth(), ca.getHeight() };
+                canvasScreenRc = self->workspace->localAreaToGlobal (ca);
+
+                for (int i = 0; i < self->workspace->getNumModules(); ++i)
+                {
+                    if (auto* wa = dynamic_cast<WinampModule*> (self->workspace->getModule (i)))
+                    {
+                        snap.hasWinampSnapshot = true;
+                        snap.winampSnapshot    = wa->captureOfflineExportState();
+                        break;
+                    }
+                }
             }
+
+            // Capture ALL visible floating modules (e.g. always-floating Winamp, detached MilkDrop / meters)
+            // mapped into workspace canvas coordinates so floating windows composite cleanly into the MP4!
+            for (const auto& wnd : self->floatingWindows_)
+            {
+                if (wnd == nullptr || ! wnd->isVisible())
+                    continue;
+                auto* hosted = wnd->getHostedModule();
+                if (hosted == nullptr || ! hosted->isVisible())
+                    continue;
+
+                y2k::video_export::FloatingModuleSnapshot fm;
+                fm.type        = hosted->getModuleType();
+                fm.moduleState = hosted->saveModuleSpecificState();
+
+                const auto wScreen = wnd->getScreenBounds();
+                if (! canvasScreenRc.isEmpty() && wScreen.getWidth() > 0 && wScreen.getHeight() > 0)
+                {
+                    const int relX = wScreen.getX() - canvasScreenRc.getX();
+                    const int relY = wScreen.getY() - canvasScreenRc.getY();
+                    fm.boundsInCanvas = { relX, relY, wScreen.getWidth(), wScreen.getHeight() };
+                }
+                else
+                {
+                    fm.boundsInCanvas = { 24, 24, juce::jmax (120, hosted->getWidth()), juce::jmax (80, hosted->getHeight()) };
+                }
+
+                if (auto* wa = dynamic_cast<WinampModule*> (hosted))
+                {
+                    snap.hasWinampSnapshot = true;
+                    snap.winampSnapshot    = wa->captureOfflineExportState();
+                }
+                snap.floatingModules.push_back (std::move (fm));
+            }
+
+            // Wire live GPU projectM-4.dll frame provider when Editor OpenGL context has MilkDrop active
+            snap.milkdropFrameProvider = [safeEd] (const float* pcmInterleaved,
+                                                   int numFrames,
+                                                   int width,
+                                                   int height,
+                                                   double /*simTimeSec*/) -> juce::Image
+            {
+                if (auto* ed = safeEd.getComponent())
+                    return ed->renderMilkdropExportFrameOnGl (pcmInterleaved, numFrames, width, height);
+                return {};
+            };
+            snap.onMilkdropExportFinished = [safeEd]()
+            {
+                if (auto* ed = safeEd.getComponent())
+                    ed->endMilkdropExportSession();
+            };
         }
         return snap;
     };
@@ -16914,6 +17296,139 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
 void Y2KmeterAudioProcessorEditor::closeExportVideoDialog()
 {
     exportVideoDialog_.reset();
+    endMilkdropExportSession();
+}
+
+juce::Image Y2KmeterAudioProcessorEditor::renderMilkdropExportFrameOnGl (const float* pcmInterleaved,
+                                                                         int numFrames,
+                                                                         int width,
+                                                                         int height)
+{
+    if (editorBeingDestructed.load (std::memory_order_acquire)
+        || ! openGLContext.isAttached()
+        || ! milkdrop_gl_context_ready_.load (std::memory_order_acquire)
+        || ! milkdrop_render_ready_.load (std::memory_order_acquire))
+    {
+        return {};
+    }
+
+    const int w = juce::jlimit (64, 1920, width);
+    const int h = juce::jlimit (64, 1080, height);
+    milkdrop_export_active_.store (true, std::memory_order_release);
+
+    std::vector<uint8_t> rgbaPixels ((size_t) w * (size_t) h * 4u, 0);
+    bool renderedOk = false;
+
+    openGLContext.executeOnGLThread ([this, pcmInterleaved, numFrames, w, h, &rgbaPixels, &renderedOk] (juce::OpenGLContext&)
+    {
+        if (milkdrop_pm_handle_ == nullptr)
+            return;
+
+        using namespace juce::gl;
+        auto& api = projectm_api::Api::instance();
+        if (! api.isAvailable() || ! api.hasOpenglRenderFrameFbo())
+            return;
+
+        GLint prevFbo = 0;
+        glGetIntegerv (GL_FRAMEBUFFER_BINDING, &prevFbo);
+        GLint prevVp[4] { 0, 0, 0, 0 };
+        glGetIntegerv (GL_VIEWPORT, prevVp);
+
+        if (milkdrop_export_fbo_ == 0)
+            glGenFramebuffers (1, &milkdrop_export_fbo_);
+        if (milkdrop_export_tex_ == 0)
+            glGenTextures (1, &milkdrop_export_tex_);
+
+        if (milkdrop_export_w_ != w || milkdrop_export_h_ != h)
+        {
+            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
+            glBindTexture (GL_TEXTURE_2D, milkdrop_export_tex_);
+            glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, milkdrop_export_tex_, 0);
+            milkdrop_export_w_ = w;
+            milkdrop_export_h_ = h;
+        }
+
+        if (glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        {
+            api.setWindowSize (milkdrop_pm_handle_, (size_t) w, (size_t) h);
+            if (pcmInterleaved != nullptr && numFrames > 0)
+                api.addPcmFloat (milkdrop_pm_handle_, pcmInterleaved, (unsigned int) numFrames, true);
+
+            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
+            glViewport (0, 0, w, h);
+            api.openglRenderFrameFbo (milkdrop_pm_handle_, milkdrop_export_fbo_);
+
+            glBindFramebuffer (GL_FRAMEBUFFER, milkdrop_export_fbo_);
+            glPixelStorei (GL_PACK_ALIGNMENT, 1);
+            glReadPixels (0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgbaPixels.data());
+            renderedOk = true;
+        }
+
+        glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
+        glViewport (prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+    }, /*blockUntilFinished=*/ true);
+
+    if (! renderedOk)
+        return {};
+
+    // Vertically flip GL bottom-up RGBA buffer into pure SoftwareImageType juce::Image
+    juce::Image outImg (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+    juce::Image::BitmapData dstBd (outImg, juce::Image::BitmapData::writeOnly);
+    for (int y = 0; y < h; ++y)
+    {
+        const uint8_t* srcRow = rgbaPixels.data() + static_cast<size_t> (h - 1 - y) * static_cast<size_t> (w) * 4u;
+        for (int x = 0; x < w; ++x)
+        {
+            const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+            dstBd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+        }
+    }
+    return outImg;
+}
+
+void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
+{
+    const bool wasActive = milkdrop_export_active_.exchange (false, std::memory_order_acq_rel);
+    if (! wasActive)
+        return;
+
+    if (! editorBeingDestructed.load (std::memory_order_acquire)
+        && openGLContext.isAttached()
+        && milkdrop_gl_context_ready_.load (std::memory_order_acquire))
+    {
+        openGLContext.executeOnGLThread ([this] (juce::OpenGLContext&)
+        {
+            using namespace juce::gl;
+            if (milkdrop_export_fbo_ != 0)
+            {
+                glDeleteFramebuffers (1, &milkdrop_export_fbo_);
+                milkdrop_export_fbo_ = 0;
+            }
+            if (milkdrop_export_tex_ != 0)
+            {
+                glDeleteTextures (1, &milkdrop_export_tex_);
+                milkdrop_export_tex_ = 0;
+            }
+            milkdrop_export_w_ = 0;
+            milkdrop_export_h_ = 0;
+
+            if (milkdrop_pm_handle_ != nullptr && milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
+            {
+                auto& api = projectm_api::Api::instance();
+                if (api.isAvailable())
+                {
+                    api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
+                    api.setFps (milkdrop_pm_handle_, kMilkdropTargetFps);
+                }
+            }
+        }, /*blockUntilFinished=*/ false);
+        RequestGlFrame();
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

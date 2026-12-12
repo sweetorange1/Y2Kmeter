@@ -221,13 +221,42 @@ public:
                                                   int row0to18,
                                                   bool eqEnabled) noexcept;
 
-    // P03：系统「正在播放」跟随联动（开启且本地/电台未播放时，字幕同步系统 SMTC 歌名且按钮反控系统播放器）
-    // + 磁吸第 4 副窗 Cover / ART 专辑封面与旋转黑胶面板
+    // P03 / Issue 6：系统「正在播放」跟随联动 + 播放列表专属可删可加条目 + 磁吸第 4 副窗 Cover / ART
     void         setFollowSystemPlaying (bool enabled);
     bool         isFollowSystemPlaying() const noexcept { return followSystemPlaying_; }
     bool         isActivelyFollowingSystemMedia() const noexcept;
     juce::String buildFollowSystemMarqueeText() const;
+    juce::String buildSystemFollowPlaylistRowText() const;
+    int          findSystemFollowPlaylistIndex() const noexcept;
+    bool         hasSystemFollowPlaylistEntry() const noexcept { return findSystemFollowPlaylistIndex() >= 0; }
+    bool         addSystemFollowEntryToPlaylist();
+    void         activatePlaylistTrack (int idx);
+    bool         removePlaylistTrackAt (int idx);
+    bool         hasUserRemovedSystemFollowEntryForTest() const noexcept { return userRemovedSystemFollowEntry_; }
     bool         dispatchFollowSystemTransportForTest (y2k::winamp::HitZone zone);
+
+    // Issue 3 & Issue 4: P08 Offline Video Export state clone/step + P09 ShareCard Winamp snapshot
+    struct OfflineExportState
+    {
+        juce::ValueTree  moduleState;
+        juce::String     activeSkinDisplayName;
+        juce::String     activeTrackTitle;
+        juce::String     coverArtist;
+        juce::String     coverSourceBadge;
+        juce::Image      coverArtwork;
+        bool             hasEq       = true;
+        bool             hasPlaylist = true;
+        bool             hasArtDeck  = false;
+        juce::Point<int> logicalClusterSize;
+    };
+    OfflineExportState captureOfflineExportState() const;
+    juce::Image        captureSoftwareDeckSnapshot() const;
+    void               applyOfflineExportState (const OfflineExportState& st);
+    void               stepOfflineExportFrame (double dtSec,
+                                               const float* pcmL,
+                                               const float* pcmR,
+                                               int numSamples,
+                                               double elapsedSec);
     void         setShowCoverDeck (bool visible, bool recordUndo = false);
     bool         isCoverDeckVisible() const noexcept { return dockLayout_.isDeckVisible (y2k::winamp::DeckId::cover); }
     void         setCoverArtMode (y2k::winamp::CoverArtMode mode);
@@ -607,8 +636,16 @@ private:
     bool              lastPlTimeNeg_     = false;
     uint32_t          lastPlRadioSig_    = 0;
     bool              hadActiveToast_      = false;
-    bool              previewOnly_         = false;
-    bool              followSystemPlaying_ = false;
+    bool              previewOnly_                   = false;
+    bool              followSystemPlaying_           = false;
+    bool              userRemovedSystemFollowEntry_  = false;
+    bool              offlineExportStepping_         = false;
+    double            offlineExportElapsedSec_       = 0.0;
+    double            offlineExportDurationSec_      = 0.0;
+    juce::String      offlineExportTrackTitle_;
+    juce::String      offlineExportCoverArtist_;
+    juce::String      offlineExportSourceBadge_;
+    juce::Image       offlineExportCoverArtwork_;
     y2k::winamp::CoverArtMode coverArtMode_ = y2k::winamp::CoverArtMode::pixelCover;
     float             coverVinylAngleRad_  = 0.0f;
     double            coverLastRepaintSec_ = 0.0;

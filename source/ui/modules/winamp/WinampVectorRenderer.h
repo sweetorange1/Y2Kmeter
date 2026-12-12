@@ -169,6 +169,8 @@ struct RenderState
     // Marquee
     juce::String transientMarquee;            // non-empty while active status text should display
     juce::String externalFollowMarquee;       // P03: system SMTC follow ticker when Winamp local audio is idle
+    juce::String systemFollowRowLabel;        // Issue 6: dynamic label for dedicated [SYS] playlist entry
+    bool         followSystemActive = false;  // Issue 6: true when Follow System Playing is active
     float        marqueeScrollPx   = 0.0f;    // logical px scroll offset
 
     // Equalizer snapshot

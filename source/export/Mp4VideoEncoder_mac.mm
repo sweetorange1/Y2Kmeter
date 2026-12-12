@@ -66,6 +66,11 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
             impl_->lastError = "Video dimensions must be positive even integers.";
             return false;
         }
+        if (config.fps != 30 && config.fps != 60 && config.fps != 120)
+        {
+            impl_->lastError = "FPS must be 30, 60, or 120.";
+            return false;
+        }
 
         config.outputFile.getParentDirectory().createDirectory();
         impl_->partFile = juce::File (config.outputFile.getFullPathName() + ".y2kpart");

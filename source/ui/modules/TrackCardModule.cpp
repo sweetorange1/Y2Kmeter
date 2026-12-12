@@ -932,6 +932,9 @@ void TrackCardModule::setParamText (const juce::String& id, const juce::String& 
 
 ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos) const
 {
+    if (! coverHitRc_.isEmpty() && coverHitRc_.contains (localPos))
+        return { y2k::help::make (y2k::tr ("Album Cover / Logo Slot"),
+                                  y2k::tr ("Drag and drop any PNG / JPG image here to set your custom cover or producer logo (clear anytime in the gear drawer).")), false };
     if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("BPM"),
                                   y2k::tr (isPluginHost_
@@ -1238,6 +1241,7 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
         latestMediaSnap_ = y2k::media::SystemMediaService::getInstance().getSnapshot();
     rebuildCachedCoversIfNeeded (latestMediaSnap_);
 
+    coverHitRc_     = {};
     titleHitRc_     = {};
     producerHitRc_  = {};
     bpmHitRc_       = {};
@@ -1443,6 +1447,7 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         const int maxSide = juce::jmin (PinkXP::ui (124), juce::jmin (work.getHeight(), work.getWidth() / 3));
         const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
+        coverHitRc_       = artRc;
         drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
         work.removeFromLeft (PinkXP::ui (10));
     }
@@ -1563,6 +1568,7 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
     {
         const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (36), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
+        coverHitRc_      = artRc;
         drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
         work.removeFromLeft (PinkXP::ui (6));
     }

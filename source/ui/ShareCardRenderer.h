@@ -24,6 +24,8 @@
 
 #include "source/ui/PinkXPStyle.h"
 
+#include <array>
+
 namespace y2k::sharecard
 {
 
@@ -34,15 +36,30 @@ enum class AspectRatio : int
     portrait3x4   = 2
 };
 
+struct ShareCardWinampInfo
+{
+    bool         present = false;
+    juce::String skinName;
+    juce::String trackTitle;
+    juce::Image  albumArt;
+    juce::Image  deckSnapshot;
+    bool         hasEq       = false;
+    bool         hasPlaylist = false;
+    bool         hasArtDeck  = false;
+};
+
 struct ShareCardMetadata
 {
-    juce::String         skinDisplayName  { "Pink XP" };
-    juce::String         themeDisplayName { "Black Pink" };
-    PinkXP::BackdropMode sourceBackdrop   = PinkXP::BackdropMode::normal;
-    bool                 includeSteamBadge = true;
-    juce::StringArray    activeModuleNames;
+    juce::String                 skinDisplayName  { "Pink XP" };
+    juce::String                 themeDisplayName { "Black Pink" };
+    PinkXP::BackdropMode         sourceBackdrop   = PinkXP::BackdropMode::normal;
+    bool                         includeSteamBadge = true;
+    juce::StringArray            activeModuleNames;
+    std::array<juce::Colour, 5>  paletteSwatches {};
+    bool                         hasCustomPaletteSwatches = false;
+    ShareCardWinampInfo          winamp;
 
-    // Captures current style names & backdrop mode read-only (zero global mutation).
+    // Captures current style names, 5 signature palette swatches & backdrop mode read-only (zero global mutation).
     static ShareCardMetadata fromCurrentStyle();
 };
 
@@ -53,6 +70,7 @@ struct ShareCardRenderResult
     juce::Rectangle<int> specBarBounds;
     juce::Rectangle<int> steamBadgeBounds;
     juce::Rectangle<int> moduleRosterBounds;
+    juce::Rectangle<int> winampSpotlightBounds;
     juce::String         leftSpecText;
     juce::String         rightSpecText;
     bool                 usedLightMat = false;

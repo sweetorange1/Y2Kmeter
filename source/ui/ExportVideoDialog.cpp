@@ -148,6 +148,7 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
 
     fpsBtns_.push_back ({ 30, {} });
     fpsBtns_.push_back ({ 60, {} });
+    fpsBtns_.push_back ({ 120, {} });
 
     statusNote_ = y2k::tr ("WYSIWYG: renders your current workspace layout as-is with zero extra watermarks.");
 }
@@ -236,7 +237,7 @@ void ExportVideoContent::setFps (int fps)
 {
     if (exporter_.isRunning())
         return;
-    fps_ = (fps == 30) ? 30 : 60;
+    fps_ = (fps == 120) ? 120 : ((fps == 30) ? 30 : 60);
     repaint();
 }
 
@@ -278,11 +279,16 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     OfflineExportSpec spec;
     if (callbacks_.queryWorkspaceSnapshot)
     {
-        const auto snap = callbacks_.queryWorkspaceSnapshot();
-        spec.layoutXml        = snap.layoutXml;
-        spec.sourceCanvasSize = snap.canvasSize;
-        spec.sourceBackdrop   = snap.backdropMode;
-        spec.isPluginHost     = snap.isPluginHost;
+        auto snap = callbacks_.queryWorkspaceSnapshot();
+        spec.layoutXml                = std::move (snap.layoutXml);
+        spec.sourceCanvasSize         = snap.canvasSize;
+        spec.sourceBackdrop           = snap.backdropMode;
+        spec.isPluginHost             = snap.isPluginHost;
+        spec.floatingModules          = std::move (snap.floatingModules);
+        spec.hasWinampSnapshot        = snap.hasWinampSnapshot;
+        spec.winampSnapshot           = std::move (snap.winampSnapshot);
+        spec.milkdropFrameProvider    = std::move (snap.milkdropFrameProvider);
+        spec.onMilkdropExportFinished = std::move (snap.onMilkdropExportFinished);
     }
 
     spec.format       = format_;
@@ -313,7 +319,8 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
                       ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
                       : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
 
-    startTimer (8);
+    // Adaptive non-blocking timer: gives the OS input loop guaranteed breathing room between single-frame steps
+    startTimer (14);
     repaint();
 }
 
@@ -350,6 +357,13 @@ void ExportVideoContent::timerCallback()
                                : (prog.usedHardwareEncoder
                                       ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
                                       : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)..."));
+
+        // Issue 7: Adaptive breathing gap — keep message loop 100% responsive for main-window dragging & clicks
+        const double nowSec   = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double paintMs  = exporter_.getLastInteractivePaintMs();
+        const bool recentUi   = (nowSec - lastDialogInteractionSec_) < 0.40;
+        const int nextDelayMs = juce::jlimit (recentUi ? 22 : 12, 34, juce::roundToInt (paintMs * 0.65) + 10);
+        startTimer (nextDelayMs);
     }
     else
     {
@@ -487,11 +501,11 @@ void ExportVideoContent::rebuildLayout()
 
         inner.removeFromTop (PinkXP::ui (8));
         auto fpsRow = inner.removeFromTop (PinkXP::ui (26));
-        const int fpsW = PinkXP::ui (88);
+        const int fpsW = PinkXP::ui (72);
         for (size_t i = 0; i < fpsBtns_.size(); ++i)
         {
             fpsBtns_[i].bounds = fpsRow.removeFromLeft (fpsW);
-            fpsRow.removeFromLeft (PinkXP::ui (6));
+            fpsRow.removeFromLeft (PinkXP::ui (5));
         }
     }
 
@@ -806,6 +820,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
 void ExportVideoContent::mouseMove (const juce::MouseEvent& e)
 {
+    lastDialogInteractionSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const auto p = e.getPosition();
     juce::String next;
     if (closeBtnRc_.contains (p))           next = "close";
@@ -968,6 +983,27 @@ bool ExportVideoContent::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+juce::String ExportVideoContent::getTooltip()
+{
+    if (hoveredId_ == "browse")
+        return y2k::help::make ("Browse Audio", "Pick a local WAV, MP3, or FLAC track to drive the offline Beat Visual MV.");
+    if (hoveredId_ == "demo")
+        return y2k::help::make ("5s Demo Track", "Load the built-in 128 BPM 5-second breakbeat demo to test exporting in 1 click.");
+    if (hoveredId_ == "export")
+        return exporter_.isRunning()
+                   ? y2k::help::make ("Cancel Export", "Stop exporting immediately and clean up the temporary .y2kpart file.")
+                   : y2k::help::make ("Export MP4", "Render your current workspace frame-by-frame to a BT.709 H.264 + AAC MP4.");
+    if (hoveredId_ == "open_folder")
+        return y2k::help::make ("Open Output Folder", "Reveal the exported MP4 video in your system file explorer.");
+    if (hoveredId_.startsWith ("fmt_"))
+        return y2k::help::make ("Output Format", "Choose 16:9 widescreen, 9:16 vertical Shorts/Douyin, or 1:1 square resolution.");
+    if (hoveredId_.startsWith ("fps_"))
+        return y2k::help::make ("Frame Rate", "Choose 30 fps (compact), 60 fps (smooth), or 120 fps (ultra-fluid offline stepping).");
+    if (hoveredId_.startsWith ("clip_"))
+        return y2k::help::make ("Clip Length", "Quickly set the trim span to Full Track, 15s, 30s, or 60s.");
+    return {};
+}
+
 bool ExportVideoContent::isInterestedInFileDrag (const juce::StringArray& files)
 {
     if (exporter_.isRunning())
@@ -1096,7 +1132,7 @@ ExportVideoDialog::ExportVideoDialog (juce::Rectangle<int> anchorScreenBounds,
     setTitleBarHeight (0);
     setResizable (false, false);
     setDropShadowEnabled (false);
-    setAlwaysOnTop (true);
+    setAlwaysOnTop (false);
 
     auto content = std::make_unique<ExportVideoContent> (std::move (callbacks));
     content_ = content.get();
@@ -1118,11 +1154,15 @@ ExportVideoDialog::ExportVideoDialog (juce::Rectangle<int> anchorScreenBounds,
     setVisible (true);
     toFront (true);
     if (content_ != nullptr)
+    {
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (content_);
         content_->grabKeyboardFocus();
+    }
 }
 
 ExportVideoDialog::~ExportVideoDialog()
 {
+    tooltipWindow_.reset();
     if (content_ != nullptr)
         content_->cancelExport();
     setVisible (false);

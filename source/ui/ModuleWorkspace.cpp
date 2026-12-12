@@ -5541,8 +5541,9 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             const int classicId = (stickEdge == 3) ? (int) LayoutPreset::verticalRight
                                                    : (int) LayoutPreset::verticalLeft;
             stickGrp.items.push_back ({ classicId,                              y2k::tr ("Side: Classic"),        false, true });
-            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideTranscriber, y2k::tr ("Side: Transcriber"),    false, true });
-            stickGrp.items.push_back ({ (int) LayoutPreset::stickSidePolar,       y2k::tr ("Side: Polar Stage"),    false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideTranscriber,        y2k::tr ("Side: Transcriber"),         false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideFocusedTranscriber, y2k::tr ("Side: Focused Transcriber"), false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSidePolar,              y2k::tr ("Side: Polar Stage"),         false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickSideMixing,      y2k::tr ("Side: Mixing"),         false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickSideDesk,        y2k::tr ("Side: Desk Companion"), false, true });
         }
@@ -5565,13 +5566,16 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Everyday & Desktop");
         grp.items = {
-            { (int) LayoutPreset::defaultGrid,      y2k::tr ("Default Workspace"),  false, true },
-            { (int) LayoutPreset::compactMiniBar,   y2k::tr ("Compact Mini Bar"),   false, true },
-            { (int) LayoutPreset::desktopCompanion, y2k::tr ("Desktop Companion"),  false, true },
-            { (int) LayoutPreset::horizontalFull,   y2k::tr ("Top Dock Bar"),       false, true },
-            { (int) LayoutPreset::horizontalBottom, y2k::tr ("Bottom Dock Bar"),    false, true },
-            { (int) LayoutPreset::verticalLeft,     y2k::tr ("Left Dock Sidebar"),  false, true },
-            { (int) LayoutPreset::verticalRight,    y2k::tr ("Right Dock Sidebar"), false, true }
+            { (int) LayoutPreset::defaultGrid,       y2k::tr ("Default Workspace"),  false, true },
+            { (int) LayoutPreset::organicMusicDesk,  y2k::tr ("Organic Music Desk"), false, true },
+            { (int) LayoutPreset::cyberRadioCockpit, y2k::tr ("Cyber Radio Cockpit"),false, true },
+            { (int) LayoutPreset::winampRetroDeck,   y2k::tr ("Winamp Retro Deck"),  false, true },
+            { (int) LayoutPreset::compactMiniBar,    y2k::tr ("Compact Mini Bar"),   false, true },
+            { (int) LayoutPreset::desktopCompanion,  y2k::tr ("Desktop Companion"),  false, true },
+            { (int) LayoutPreset::horizontalFull,    y2k::tr ("Top Dock Bar"),       false, true },
+            { (int) LayoutPreset::horizontalBottom,  y2k::tr ("Bottom Dock Bar"),    false, true },
+            { (int) LayoutPreset::verticalLeft,      y2k::tr ("Left Dock Sidebar"),  false, true },
+            { (int) LayoutPreset::verticalRight,     y2k::tr ("Right Dock Sidebar"), false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5579,12 +5583,15 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Mixing & Audio Analysis");
         grp.items = {
-            { (int) LayoutPreset::mixingConsole,      y2k::tr ("Mixing Console"),        false, true },
-            { (int) LayoutPreset::masteringBroadcast, y2k::tr ("Mastering & Broadcast"), false, true },
-            { (int) LayoutPreset::vocalPodcast,       y2k::tr ("Vocal & Podcast"),       false, true },
-            { (int) LayoutPreset::djBeatLive,         y2k::tr ("DJ & Beat Analysis"),    false, true },
-            { (int) LayoutPreset::transcriberStudio,  y2k::tr ("Transcriber Studio"),    false, true },
-            { (int) LayoutPreset::beatPitchLab,       y2k::tr ("Beat & Pitch Lab"),      false, true }
+            { (int) LayoutPreset::mixingConsole,         y2k::tr ("Mixing Console"),          false, true },
+            { (int) LayoutPreset::dawAbletonClassic,     y2k::tr ("DAW: Ableton Classic"),    false, true },
+            { (int) LayoutPreset::dawFlStudioStrip,      y2k::tr ("DAW: FL Studio Strip"),    false, true },
+            { (int) LayoutPreset::liquidChromeMastering, y2k::tr ("Liquid Chrome Mastering"), false, true },
+            { (int) LayoutPreset::masteringBroadcast,    y2k::tr ("Mastering & Broadcast"),   false, true },
+            { (int) LayoutPreset::vocalPodcast,          y2k::tr ("Vocal & Podcast"),         false, true },
+            { (int) LayoutPreset::djBeatLive,            y2k::tr ("DJ & Beat Analysis"),      false, true },
+            { (int) LayoutPreset::transcriberStudio,     y2k::tr ("Transcriber Studio"),      false, true },
+            { (int) LayoutPreset::beatPitchLab,          y2k::tr ("Beat & Pitch Lab"),        false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5592,9 +5599,11 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("9:16 Vertical Recording");
         grp.items = {
-            { (int) LayoutPreset::verticalCyberBeat,      y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
-            { (int) LayoutPreset::verticalCrtUnderground, y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
-            { (int) LayoutPreset::verticalMinimalVocal,   y2k::tr ("9:16 Minimal Vocal Mix Vertical Frame"), false, true }
+            { (int) LayoutPreset::verticalCyberBeat,       y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
+            { (int) LayoutPreset::verticalCrtUnderground,  y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
+            { (int) LayoutPreset::verticalMinimalVocal,    y2k::tr ("9:16 Minimal Vocal Mix Vertical Frame"), false, true },
+            { (int) LayoutPreset::verticalFullBleedBeatMv, y2k::tr ("9:16 Full-Bleed Beat MV"),             false, true },
+            { (int) LayoutPreset::verticalMilkdropShorts,  y2k::tr ("9:16 MilkDrop Shorts Stage"),          false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5602,12 +5611,15 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Visuals & Streaming");
         grp.items = {
-            { (int) LayoutPreset::streamOverlay,     y2k::tr ("Stream / OBS Overlay"),      false, true },
-            { (int) LayoutPreset::streamPolarPitch,  y2k::tr ("Stream: Polar & Pitch"),     false, true },
-            { (int) LayoutPreset::musicVisualizerMv, y2k::tr ("Music Visualizer (MV)"),     false, true },
-            { (int) LayoutPreset::labShowcase,       y2k::tr ("Polar Stage & Transcriber"), false, true },
-            { (int) LayoutPreset::polarRadarStage,   y2k::tr ("Polar Radar Stage"),         false, true },
-            { (int) LayoutPreset::onlyMilkdrop,      y2k::tr ("Pure MilkDrop"),             false, true }
+            { (int) LayoutPreset::cybergothVisualWall, y2k::tr ("Cybergoth Visual Wall"),     false, true },
+            { (int) LayoutPreset::crtPhosphorTerminal, y2k::tr ("CRT Phosphor Terminal"),     false, true },
+            { (int) LayoutPreset::dawScreenRecStudio,  y2k::tr ("DAW Screen-Rec Studio"),     false, true },
+            { (int) LayoutPreset::streamOverlay,       y2k::tr ("Stream / OBS Overlay"),      false, true },
+            { (int) LayoutPreset::streamPolarPitch,    y2k::tr ("Stream: Polar & Pitch"),     false, true },
+            { (int) LayoutPreset::musicVisualizerMv,   y2k::tr ("Music Visualizer (MV)"),     false, true },
+            { (int) LayoutPreset::labShowcase,         y2k::tr ("Polar Stage & Transcriber"), false, true },
+            { (int) LayoutPreset::polarRadarStage,     y2k::tr ("Polar Radar Stage"),         false, true },
+            { (int) LayoutPreset::onlyMilkdrop,        y2k::tr ("Pure MilkDrop"),             false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5615,13 +5627,14 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         y2k::ui::PresetAccordionGroup grp;
         grp.title = y2k::tr ("Full Screen");
         grp.items = {
-            { (int) LayoutPreset::fullDeepAnalysis,     y2k::tr ("Full: Deep Analysis"),       false, true },
-            { (int) LayoutPreset::fullAllInOne,         y2k::tr ("Full: All-in-One"),          false, true },
-            { (int) LayoutPreset::fullTranscriberPolar, y2k::tr ("Full: Transcriber & Polar"), false, true },
-            { (int) LayoutPreset::fullCenterStage,      y2k::tr ("Full: Center Stage"),        false, true },
-            { (int) LayoutPreset::fullStudioMasterWall, y2k::tr ("Full: Studio Master Wall"),  false, true },
-            { (int) LayoutPreset::fullCyberCockpit,     y2k::tr ("Full: Cyber Cockpit"),       false, true },
-            { (int) LayoutPreset::fullProducerDeskWall, y2k::tr ("Full: Producer Desk Wall"),  false, true }
+            { (int) LayoutPreset::fullRetroOsCommandDeck, y2k::tr ("Full: Retro OS Command Deck"), false, true },
+            { (int) LayoutPreset::fullDeepAnalysis,       y2k::tr ("Full: Deep Analysis"),         false, true },
+            { (int) LayoutPreset::fullAllInOne,           y2k::tr ("Full: All-in-One"),            false, true },
+            { (int) LayoutPreset::fullTranscriberPolar,   y2k::tr ("Full: Transcriber & Polar"),   false, true },
+            { (int) LayoutPreset::fullCenterStage,        y2k::tr ("Full: Center Stage"),          false, true },
+            { (int) LayoutPreset::fullStudioMasterWall,   y2k::tr ("Full: Studio Master Wall"),    false, true },
+            { (int) LayoutPreset::fullCyberCockpit,       y2k::tr ("Full: Cyber Cockpit"),         false, true },
+            { (int) LayoutPreset::fullProducerDeskWall,   y2k::tr ("Full: Producer Desk Wall"),    false, true }
         };
         st.groups.push_back (std::move (grp));
     }

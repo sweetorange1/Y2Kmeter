@@ -94,6 +94,7 @@ bool configureSinkWriter (const juce::File& partFile,
             outType->SetUINT32 (MF_MT_AVG_BITRATE, cfg.videoBitrateBps);
             outType->SetUINT32 (MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
             outType->SetUINT32 (MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+            outType->SetUINT32 (MF_MT_MPEG2_LEVEL, (UINT32) (cfg.fps > 60 ? 52u : 42u)); // Level 5.2 for 1080p@120fps, 4.2 for <=60fps
             MFSetAttributeSize (outType, MF_MT_FRAME_SIZE, (UINT32) cfg.width, (UINT32) cfg.height);
             MFSetAttributeRatio (outType, MF_MT_FRAME_RATE, (UINT32) cfg.fps, 1u);
             MFSetAttributeRatio (outType, MF_MT_PIXEL_ASPECT_RATIO, 1u, 1u);
@@ -265,9 +266,9 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
         impl_->lastError = "Video dimensions must be positive even integers.";
         return false;
     }
-    if (config.fps != 30 && config.fps != 60)
+    if (config.fps != 30 && config.fps != 60 && config.fps != 120)
     {
-        impl_->lastError = "FPS must be 30 or 60.";
+        impl_->lastError = "FPS must be 30, 60, or 120.";
         return false;
     }
     if (config.sampleRate != 44100 && config.sampleRate != 48000)

@@ -1774,9 +1774,9 @@ namespace
             check (std::abs ((double) saved3.getProperty ("volume") - 0.85) < 0.02, "After Reset All: volume back to 0.85");
             check ((bool) saved3.getProperty ("eqEnabled"), "After Reset All: EQ enabled by default");
             auto tracks3 = saved3.getChildWithName ("tracks");
-            const int expectedStarterCount = y2k::winamp::WinampAudioEngine::findBundledDemoMp3().existsAsFile() ? 2 : 1;
+            const int expectedStarterCount = (y2k::winamp::WinampAudioEngine::findBundledDemoMp3().existsAsFile() ? 2 : 1) + 1; // +1 for default [SYS] Follow System Playing entry (Issue 6)
             check (tracks3.isValid() && tracks3.getNumChildren() == expectedStarterCount,
-                   "After Reset All: restores starter playlist ([Demo MP3, Laut.fm Vaporwave])");
+                   "After Reset All: restores starter playlist ([SYS, Demo MP3, Laut.fm Vaporwave])");
             if (tracks3.isValid() && tracks3.getNumChildren() > 0)
             {
                 check (tracks3.getChild (tracks3.getNumChildren() - 1).getProperty ("url").toString()
@@ -6458,9 +6458,10 @@ void testWave6UxFormatsStarterAndTrayPolish()
         mod.resetAllSettingsAndPlaylist();
         check (mod.getAudioEngineForTest().isEqEnabled(),
                "Wave6-Item4: resetAllSettingsAndPlaylist restores eqEnabled == true");
-        check (mod.getAudioEngineForTest().getTrackCount() == expectedCount
+        check (mod.getAudioEngineForTest().getTrackCount() == expectedCount + 1
+               && mod.hasSystemFollowPlaylistEntry()
                && mod.getAudioEngineForTest().getSavedEqTrackPresetCount() == 0,
-               "Wave6-Item4: resetAllSettingsAndPlaylist restores starter playlist and clears per-track EQ presets");
+               "Wave6-Item4: resetAllSettingsAndPlaylist restores starter playlist + [SYS] Follow System Playing and clears per-track EQ presets");
     }
 
     // ------------------------------------------------------------------------

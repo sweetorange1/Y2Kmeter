@@ -19,6 +19,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <functional>
@@ -72,7 +73,8 @@ bool openSteamReviewUrl (const juce::String& url = kSteamReviewPageUrl,
 // ==========================================================
 // SteamReviewBanner —— 非模态 PinkXP 底部温和邀评横条
 // ==========================================================
-class SteamReviewBanner final : public juce::Component
+class SteamReviewBanner final : public juce::Component,
+                                public juce::TooltipClient
 {
 public:
     SteamReviewBanner();
@@ -94,6 +96,7 @@ public:
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
+    juce::String getTooltip() override;
 
     // 自动化与布局测试辅助
     juce::Rectangle<int> getCardBounds() const;

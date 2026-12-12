@@ -505,6 +505,23 @@ bool ObsGuideContent::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+juce::String ObsGuideContent::getTooltip()
+{
+    if (lockHovered_)
+        return y2k::help::make ("Lock Window Size", "Prevent accidental resizing during OBS capture and keep full FPS without eco throttling.");
+    if (langHovered_)
+        return y2k::help::make ("Language", "Switch the interface language (English / Chinese).");
+    if (hoveredId_ == "bg_normal")
+        return y2k::help::make ("Normal Backdrop", "Standard opaque Y2K window background.");
+    if (hoveredId_ == "bg_transparent")
+        return y2k::help::make ("True Transparent", "Per-pixel transparent background for OBS Window Capture (check Allow Transparency in OBS).");
+    if (hoveredId_ == "bg_green")
+        return y2k::help::make ("Green Screen #00FF00", "Solid #00FF00 chroma-key backdrop for OBS Chroma Key filter.");
+    if (hoveredId_.startsWith ("preset_"))
+        return y2k::help::make ("9:16 Vertical Frame", "Apply this 9:16 vertical recording layout without changing your theme or skin.");
+    return {};
+}
+
 void ObsGuideContent::handleButtonClick (const juce::String& id)
 {
     if (id == "close")
@@ -600,9 +617,14 @@ ObsGuideDialog::ObsGuideDialog (juce::Rectangle<int> anchorScreenBounds,
    #endif
 
     toFront (true);
+    if (content_ != nullptr)
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (content_);
 }
 
-ObsGuideDialog::~ObsGuideDialog() = default;
+ObsGuideDialog::~ObsGuideDialog()
+{
+    tooltipWindow_.reset();
+}
 
 void ObsGuideDialog::refreshState()
 {

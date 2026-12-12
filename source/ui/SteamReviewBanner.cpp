@@ -421,4 +421,13 @@ void SteamReviewBanner::mouseUp (const juce::MouseEvent& e)
     }
 }
 
+juce::String SteamReviewBanner::getTooltip()
+{
+    if (reviewHovered_)
+        return y2k::help::make ("Write a Steam Review", "Open the Steam store page to share your honest feedback on Y2K Meter.");
+    if (dismissHovered_)
+        return y2k::help::make ("Don't Show Again", "Dismiss this reminder permanently; it will never appear again.");
+    return {};
+}
+
 } // namespace y2k::review

@@ -23,6 +23,7 @@
 // ==========================================================
 
 #include <JuceHeader.h>
+#include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <array>
@@ -131,7 +132,8 @@ void drawScenarioMiniPreview (juce::Graphics& g,
 // OnboardingChooserContent —— 4 选 1 场景卡片主视图组件
 //   可嵌入顶层 OnboardingChooserDialog，也可在离线单测中直接离屏快照渲染。
 // ==========================================================
-class OnboardingChooserContent final : public juce::Component
+class OnboardingChooserContent final : public juce::Component,
+                                       public juce::TooltipClient
 {
 public:
     explicit OnboardingChooserContent (bool isSteamBuild, bool showAutostartOption = true);
@@ -164,6 +166,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    juce::String getTooltip() override;
 
     // 测试/自动化辅助：获取各卡片与按钮矩形
     int                  getCardCount() const noexcept { return kScenarioCount; }
@@ -232,6 +235,7 @@ private:
     void recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds);
 
     OnboardingChooserContent*      content_ = nullptr;
+    std::unique_ptr<Y2KTooltipWindow> tooltipWindow_;
     juce::Rectangle<int>           anchorScreenBounds_;
     juce::ComponentDragger         dragger_;
     std::function<void (Scenario)> onScenarioChosen_;

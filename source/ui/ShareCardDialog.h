@@ -18,6 +18,7 @@
 
 #include <JuceHeader.h>
 
+#include "source/ui/HoverHelp.h"
 #include "source/ui/ShareCardRenderer.h"
 
 #include <functional>
@@ -35,7 +36,8 @@ struct ShareCardCallbacks
     bool                                     allowOsClipboardMutation = true;
 };
 
-class ShareCardContent final : public juce::Component
+class ShareCardContent final : public juce::Component,
+                               public juce::TooltipClient
 {
 public:
     ShareCardContent (juce::Image capturedWorkspace,
@@ -62,6 +64,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    juce::String getTooltip() override;
 
     // Automated verification helpers
     juce::Rectangle<int> getRatioButtonBoundsForTest (AspectRatio ratio) const;
@@ -142,6 +145,7 @@ private:
     void recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds);
 
     ShareCardContent*      content_ = nullptr;
+    std::unique_ptr<Y2KTooltipWindow> tooltipWindow_;
     juce::Rectangle<int>   anchorScreenBounds_;
     juce::ComponentDragger dragger_;
     std::function<void()>  onCloseRequested_;

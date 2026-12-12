@@ -269,7 +269,7 @@ namespace y2k::help
                 return make (name,
                     "Producer & DAW screen-recording Track Card nameplate (Standalone & VST3/AU).\n"
                     "- Double-click title, producer credit, BPM, or Key directly on the card to edit inline; drop any PNG/JPG onto the cover slot.\n"
-                    "- Manual-first BPM & Key (auto-detect is OFF by default), plus live DAW BAR counter and optional Y2K METER // FREE hardware stamp & Workshop ID.");
+                    "- Features fixed Y2K METER // FREE silkscreen, manual BPM & Key entry, drag-and-drop cover art, and live DAW BAR sync in VST3/AU.");
 
             default:
                 break;

@@ -32,10 +32,13 @@ struct EqPreset
 
 const std::vector<EqPreset>& getBuiltInEqPresets();
 
+// Dedicated sentinel URI for the deletable/re-addable "Follow System Playing" playlist entry (Issue 6)
+inline constexpr const char* kSystemFollowPlaylistUri = "y2k://follow-system-playing";
+
 struct TrackEntry
 {
     juce::File   file;
-    juce::String streamUrl;       // non-empty for HTTP/HTTPS internet radio streams
+    juce::String streamUrl;       // non-empty for HTTP/HTTPS internet radio streams OR kSystemFollowPlaylistUri
     juce::String displayTitle;    // e.g. "Artist - Title", station name, or clean file stem
     juce::String liveStreamTitle; // live ICY StreamTitle='...' updated while streaming
     double       durationSec   = 0.0;
@@ -43,7 +46,8 @@ struct TrackEntry
     int          bitrateKbps   = 0;
     int          numChannels   = 2;
 
-    bool isStream() const noexcept { return streamUrl.isNotEmpty(); }
+    bool isSystemFollow() const noexcept { return streamUrl.equalsIgnoreCase (kSystemFollowPlaylistUri); }
+    bool isStream() const noexcept       { return streamUrl.isNotEmpty() && ! isSystemFollow(); }
 };
 
 struct AddFilesResult
@@ -107,6 +111,7 @@ public:
     // Default starter demo MP3 & radio helpers (Wave 6 Item 4)
     static juce::File findBundledDemoMp3();
     static TrackEntry makeDefaultRadioEntry();
+    static TrackEntry makeSystemFollowEntry();
     void populateDefaultStarterPlaylist (const juce::Array<juce::File>& prependAudioFiles = {},
                                          AddFilesResult* outPrependResult = nullptr);
 
@@ -121,6 +126,7 @@ public:
     AddFilesResult addFilesChecked (const juce::Array<juce::File>& filesOrDirs);
     int  addStreamUrl (const juce::String& url, const juce::String& title = {});
     int  addTracks (const std::vector<TrackEntry>& entries);
+    int  insertTrackAt (int index, const TrackEntry& entry);
     void replacePlaylist (const std::vector<TrackEntry>& entries);
     void restoreSavedPlaylistBatch (const std::vector<TrackEntry>& entries, int savedCurrentIndex);
     void removeTrack (int index);

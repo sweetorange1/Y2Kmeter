@@ -28,9 +28,11 @@ namespace y2k::preset
 
 enum class VerticalFramePresetId : int
 {
-    cyberBeat      = 0,
-    crtUnderground = 1,
-    minimalVocal   = 2
+    cyberBeat           = 0,
+    crtUnderground      = 1,
+    minimalVocal        = 2,
+    fullBleedBeatMv     = 3,
+    milkdropShortsStage = 4
 };
 
 struct VerticalFrameTileSpec

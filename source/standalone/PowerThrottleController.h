@@ -85,6 +85,7 @@ struct PowerThrottleInput
 {
     bool   autoPowerSaveEnabled   = true;
     bool   captureProtected       = false; // 窗口尺寸锁定 / 绿幕等 OBS 采集态期间严禁触发 0 FPS 冻结或静音降帧
+    bool   hasActiveMilkdrop      = false; // 画布或浮窗中存在可见 MilkDrop 时严禁进入 silenceEco 15fps 降帧（锁屏/全屏遮挡 frozen 仍生效）
     bool   fullscreenOccluded     = false;
     bool   screenLockedOrAsleep   = false;
     float  latestAudioRmsDb       = -144.0f;

@@ -2610,6 +2610,8 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
     plKey = hashMix64 (plKey, (uint64_t) state.pressedZone | ((uint64_t) state.hoveredZone << 16));
     plKey = hashMix64 (plKey, (uint64_t) miniTimeStrPre.hashCode64());
     plKey = hashMix64 (plKey, (uint64_t) y2k::i18n::getCurrentLanguageCode().hashCode64());
+    plKey = hashMix64 (plKey, (uint64_t) (state.followSystemActive ? 1u : 0u));
+    plKey = hashMix64 (plKey, (uint64_t) state.systemFollowRowLabel.hashCode64());
     if (state.currentTrack != nullptr && state.currentTrack->isStream())
     {
         plKey = hashMix64 (plKey, (uint64_t) juce::roundToInt (state.radioDownloadSpeedKBps * 10.0f));
@@ -2779,8 +2781,9 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                                                     listInner.getY() + r * rowH,
                                                     listInner.getWidth(),
                                                     rowH);
+                const bool isSys = tr.isSystemFollow();
                 const bool isSel = (idx == state.selectedTrackIndex);
-                const bool isCur = (idx == curIdx);
+                const bool isCur = (idx == curIdx) || (isSys && state.followSystemActive);
 
                 if (isSel)
                 {
@@ -2791,15 +2794,22 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                         g.fillRect (rowRect);
                 }
 
-                g.setColour (isSel ? p.listSelInk : (isCur ? p.listCurInk : p.listInk));
-                g.setFont ((! isZh && isCur) ? rowBoldFont : rowFont);
+                g.setColour (isSel ? p.listSelInk : (isCur ? p.listCurInk : (isSys ? PinkXP::sel : p.listInk)));
+                g.setFont ((! isZh && (isCur || isSys)) ? rowBoldFont : rowFont);
 
-                const juce::String durStr = tr.isStream()
-                                                ? juce::String ("LIVE")
-                                                : ((tr.durationSec > 0.0) ? formatDurationMinSec (tr.durationSec) : juce::String());
+                const juce::String durStr = isSys
+                                                ? juce::String (isZh ? juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f") : juce::String ("SYS"))
+                                                : (tr.isStream()
+                                                       ? juce::String ("LIVE")
+                                                       : ((tr.durationSec > 0.0) ? formatDurationMinSec (tr.durationSec) : juce::String()));
                 const int durW = durStr.isNotEmpty() ? durWRef : 0;
 
-                const juce::String label = juce::String (idx + 1) + ". " + tr.displayTitle;
+                const juce::String label = isSys
+                    ? (state.systemFollowRowLabel.isNotEmpty()
+                           ? state.systemFollowRowLabel
+                           : (isZh ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe")
+                                   : juce::String ("[SYS] Follow System Playing")))
+                    : (juce::String (idx + 1) + ". " + tr.displayTitle);
                 g.drawText (label, rowRect.getX() + 4, rowRect.getY(),
                             juce::jmax (1, rowRect.getWidth() - durW - 8), rowRect.getHeight(),
                             juce::Justification::centredLeft, true);

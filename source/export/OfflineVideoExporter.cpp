@@ -4,6 +4,7 @@
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/GlDirectModule.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ShareCardRenderer.h"
 #include "source/ui/modules/DynamicsModule.h"
 #include "source/ui/modules/FineSplitModules.h"
 #include "source/ui/modules/HarmonicRollModule.h"
@@ -79,15 +80,137 @@ void computeWaveformPeaks (const juce::AudioBuffer<float>& stereo, std::vector<f
         v = juce::jlimit (0.0f, 1.0f, v * inv);
 }
 
+// Offline MilkDrop placeholder panel: keeps exact native Y2K titlebar & 2px frame while
+// blitting either real GPU projectM-4 frames (from PluginEditor) or a beat-reactive software fallback.
+class OfflineMilkdropPanel final : public ModulePanel
+{
+public:
+    OfflineMilkdropPanel() : ModulePanel (ModuleType::milkdrop)
+    {
+        setSoftwarePaintTarget (true);
+        setPopOutEnabled (false);
+    }
+
+    void setRenderedFrame (juce::Image img) noexcept { frameImg_ = std::move (img); }
+
+    void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override
+    {
+        if (contentBounds.isEmpty())
+            return;
+        g.setColour (juce::Colour (0xff0b0612));
+        g.fillRect (contentBounds);
+        if (frameImg_.isValid())
+        {
+            g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+            g.drawImage (frameImg_, contentBounds.toFloat(), juce::RectanglePlacement::stretchToFit);
+        }
+    }
+
+private:
+    juce::Image frameImg_;
+};
+
+// Beat-reactive software MilkDrop fallback for headless/CLI/CTest runs when no GPU GL context is active.
+// Produces vivid, genuinely audio-reactive kaleidoscopic plasma & neon rings (pure SoftwareImageType).
+juce::Image renderBeatReactiveMilkdropFallback (const float* pcmL,
+                                                const float* pcmR,
+                                                int numSamples,
+                                                int targetW,
+                                                int targetH,
+                                                double t)
+{
+    const int w = juce::jlimit (64, 480, targetW / 2);
+    const int h = juce::jlimit (64, 360, targetH / 2);
+    juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+
+    float bass = 0.0f, mid = 0.0f, treb = 0.0f;
+    if (pcmL != nullptr && numSamples > 4)
+    {
+        const float* rPtr = (pcmR != nullptr) ? pcmR : pcmL;
+        float prev = 0.0f;
+        float lowAcc = 0.0f, midAcc = 0.0f, hiAcc = 0.0f;
+        float lp = 0.0f;
+        const int evalN = juce::jmin (numSamples, 512);
+        for (int i = 0; i < evalN; ++i)
+        {
+            const float x = 0.5f * (pcmL[i] + rPtr[i]);
+            lp = lp * 0.92f + x * 0.08f;
+            const float diff = x - prev;
+            prev = x;
+            lowAcc += lp * lp;
+            midAcc += (x - lp) * (x - lp);
+            hiAcc  += diff * diff;
+        }
+        bass = juce::jlimit (0.0f, 1.5f, std::sqrt (lowAcc / (float) evalN) * 4.5f);
+        mid  = juce::jlimit (0.0f, 1.5f, std::sqrt (midAcc / (float) evalN) * 3.8f);
+        treb = juce::jlimit (0.0f, 1.5f, std::sqrt (hiAcc  / (float) evalN) * 5.0f);
+    }
+
+    const float cx = (float) w * 0.5f;
+    const float cy = (float) h * 0.5f;
+    const float invR = 1.0f / juce::jmax (1.0f, std::min (cx, cy));
+    const float tf = (float) t;
+    const float ringSpeed = 4.2f + bass * 3.0f;
+    const float swirlAmt  = 1.4f + mid * 2.2f;
+
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+    for (int y = 0; y < h; ++y)
+    {
+        const float dy = ((float) y - cy) * invR;
+        for (int x = 0; x < w; ++x)
+        {
+            const float dx = ((float) x - cx) * invR;
+            const float r  = std::sqrt (dx * dx + dy * dy);
+            const float a  = std::atan2 (dy, dx);
+            const float foldA = std::abs (std::fmod (a + 3.14159265f + tf * 0.45f, 1.04719755f) - 0.52359878f);
+
+            const float w1 = std::sin (r * (9.0f + bass * 4.0f) - tf * ringSpeed);
+            const float w2 = std::cos (foldA * 12.0f + r * swirlAmt - tf * 2.3f);
+            const float w3 = std::sin ((dx * std::cos (tf * 0.7f) - dy * std::sin (tf * 0.7f)) * 7.5f + tf * 3.1f);
+            const float v  = 0.5f + 0.5f * std::tanh ((w1 * 0.55f + w2 * 0.35f + w3 * 0.25f) * (1.2f + bass * 0.8f));
+
+            const float pulse = std::exp (-std::abs (r - (0.35f + 0.28f * bass)) * 9.0f) * (0.65f + treb * 0.6f);
+            const float rr = juce::jlimit (0.0f, 1.0f, 0.14f + 0.86f * v * (0.75f + 0.25f * std::sin (tf + r * 3.0f)) + pulse * 0.6f);
+            const float gg = juce::jlimit (0.0f, 1.0f, 0.06f + 0.52f * std::pow (v, 1.8f) + pulse * 0.9f);
+            const float bb = juce::jlimit (0.0f, 1.0f, 0.24f + 0.74f * (1.0f - v * 0.45f) * (0.6f + 0.4f * mid) + pulse * 0.8f);
+
+            bd.setPixelColour (x, y, juce::Colour::fromFloatRGBA (rr, gg, bb, 1.0f));
+        }
+    }
+    return img;
+}
+
+void fillSolidRectSoftware (juce::Image& img, juce::Rectangle<int> rc, juce::Colour col) noexcept
+{
+    const auto clipped = rc.getIntersection (img.getBounds());
+    if (clipped.isEmpty())
+        return;
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+    for (int y = clipped.getY(); y < clipped.getBottom(); ++y)
+        for (int x = clipped.getX(); x < clipped.getRight(); ++x)
+            bd.setPixelColour (x, y, col);
+}
+
+void drawHardRectSoftware (juce::Image& img, juce::Rectangle<int> rc, int thickness, juce::Colour col) noexcept
+{
+    if (thickness <= 0 || rc.isEmpty())
+        return;
+    fillSolidRectSoftware (img, { rc.getX(), rc.getY(), rc.getWidth(), thickness }, col);
+    fillSolidRectSoftware (img, { rc.getX(), rc.getBottom() - thickness, rc.getWidth(), thickness }, col);
+    fillSolidRectSoftware (img, { rc.getX(), rc.getY(), thickness, rc.getHeight() }, col);
+    fillSolidRectSoftware (img, { rc.getRight() - thickness, rc.getY(), thickness, rc.getHeight() }, col);
+}
+
 std::unique_ptr<ModulePanel> createOfflineModuleForExport (Y2KmeterAudioProcessor& proc,
                                                            ModuleType type,
-                                                           bool isPluginHost)
+                                                           bool isPluginHost,
+                                                           const OfflineExportSpec& spec)
 {
     if (isRetiredModuleType (type))
     {
         juce::ValueTree seed;
         const auto survivor = resolveRetiredModuleType (type, seed);
-        auto panel = createOfflineModuleForExport (proc, survivor, isPluginHost);
+        auto panel = createOfflineModuleForExport (proc, survivor, isPluginHost, spec);
         if (panel != nullptr && seed.isValid())
             panel->restoreModuleSpecificState (seed);
         return panel;
@@ -130,18 +253,21 @@ std::unique_ptr<ModulePanel> createOfflineModuleForExport (Y2KmeterAudioProcesso
         {
             if (isPluginHost)
                 return nullptr;
-            // ScopedPreviewMode guarantees zero live audio device opening or interference with live Winamp
+            // ScopedPreviewMode guarantees zero live audio device opening or winamp_profile.settings writes
             WinampModule::ScopedPreviewMode previewGuard;
-            return configureSoftwareOffline (std::make_unique<WinampModule>());
+            auto mod = std::make_unique<WinampModule>();
+            if (spec.hasWinampSnapshot)
+                mod->applyOfflineExportState (spec.winampSnapshot);
+            return configureSoftwareOffline (std::move (mod));
         }
+        case ModuleType::milkdrop:
+            // Dedicated offline MilkDrop frame panel (driven by live GPU projectM-4 provider or beat-reactive software fallback)
+            return std::make_unique<OfflineMilkdropPanel>();
         case ModuleType::trackCard:
         {
             auto mod = std::make_unique<TrackCardModule> (hub, isPluginHost);
             return configureSoftwareOffline (std::move (mod));
         }
-        case ModuleType::milkdrop:
-            // libprojectM is global single-instance on live GL context; never disrupt live MilkDrop
-            return nullptr;
         default:
             return nullptr;
     }
@@ -550,13 +676,15 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     offlineWorkspace_->setChromeVisible (false);
     Y2KmeterAudioProcessor* procPtr = offlineProc_.get();
     const bool pluginHost = spec.isPluginHost;
-    offlineWorkspace_->setModuleFactory ([procPtr, pluginHost] (ModuleType t) -> std::unique_ptr<ModulePanel>
+    offlineWorkspace_->setModuleFactory ([procPtr, pluginHost, &spec] (ModuleType t) -> std::unique_ptr<ModulePanel>
     {
-        return createOfflineModuleForExport (*procPtr, t, pluginHost);
+        return createOfflineModuleForExport (*procPtr, t, pluginHost, spec);
     });
 
     const int srcW = juce::jlimit (320, 2560, spec.sourceCanvasSize.x > 0 ? spec.sourceCanvasSize.x : 1108);
     const int srcH = juce::jlimit (240, 2560, spec.sourceCanvasSize.y > 0 ? spec.sourceCanvasSize.y : 610);
+    srcW_ = srcW;
+    srcH_ = srcH;
     // Attach to an offscreen, non-interactive, DWM-cloaked temporary desktop peer so JUCE
     // isShowing() == true for every module (Spectrum / Oscilloscope / AnalyserHub listeners)
     // with ZERO visible flash, ZERO taskbar icon, ZERO Direct2D, and ZERO OpenGL contention!
@@ -600,7 +728,38 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         if (ld != nullptr) ld->setBounds (pad + osW + gap, botY, srcW - pad * 2 - osW - gap, botH);
     }
 
-    // Ensure every cloned module paints cleanly on pure SoftwareImageType
+    // Composite any visible floating modules (e.g. always-floating Winamp, detached MilkDrop / meters)
+    // directly into the offline workspace at their canvas-mapped bounds (on top of docked tiles!)
+    for (const auto& fm : spec.floatingModules)
+    {
+        auto panel = createOfflineModuleForExport (*offlineProc_, fm.type, spec.isPluginHost, spec);
+        if (panel == nullptr)
+            continue;
+        if (fm.type != ModuleType::winampPlayer && fm.moduleState.isValid())
+            panel->restoreModuleSpecificState (fm.moduleState);
+        else if (fm.type == ModuleType::winampPlayer && ! spec.hasWinampSnapshot && fm.moduleState.isValid())
+        {
+            WinampModule::ScopedPreviewMode previewGuard;
+            panel->restoreModuleSpecificState (fm.moduleState);
+        }
+
+        const int fw = juce::jlimit (48, srcW, fm.boundsInCanvas.getWidth()  > 0 ? fm.boundsInCanvas.getWidth()  : panel->getWidth());
+        const int fh = juce::jlimit (32, srcH, fm.boundsInCanvas.getHeight() > 0 ? fm.boundsInCanvas.getHeight() : panel->getHeight());
+        const int fx = juce::jlimit (0, juce::jmax (0, srcW - fw), fm.boundsInCanvas.getX());
+        const int fy = juce::jlimit (0, juce::jmax (0, srcH - fh), fm.boundsInCanvas.getY());
+        panel->setBounds (fx, fy, fw, fh);
+        auto* raw = panel.get();
+        offlineWorkspace_->addModule (std::move (panel), /*autoPosition*/ false);
+        if (raw != nullptr)
+        {
+            raw->setBounds (fx, fy, fw, fh);
+            raw->toFront (false);
+        }
+    }
+
+    // Ensure every cloned module paints cleanly on pure SoftwareImageType & index Winamp / MilkDrop panels
+    offlineWinampPanels_.clear();
+    offlineMilkdropPanels_.clear();
     for (int i = 0; i < offlineWorkspace_->getNumModules(); ++i)
     {
         if (auto* m = offlineWorkspace_->getModule (i))
@@ -608,6 +767,10 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
             m->setSoftwarePaintTarget (true);
             if (auto* gmod = dynamic_cast<GlDirectModuleBase*> (m))
                 gmod->setGlHostAvailable (false);
+            if (auto* wa = dynamic_cast<WinampModule*> (m))
+                offlineWinampPanels_.push_back (wa);
+            else if (m->getModuleType() == ModuleType::milkdrop)
+                offlineMilkdropPanels_.push_back (m);
         }
     }
 
@@ -619,6 +782,9 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     const bool isGreenScreen = (spec.sourceBackdrop == PinkXP::BackdropMode::greenScreen);
     const bool isLightTheme  = (PinkXP::face.getPerceivedBrightness() >= 0.45f);
     usedLightMat_            = isLightTheme;
+    isGreenScreenMat_        = isGreenScreen;
+    bezelInnerCol_           = PinkXP::sel;
+    bezelOuterCol_           = PinkXP::dark;
 
     const bool fullBleedFit  = (aspectDiff <= 0.14);
     drawFrameBezel_          = (! fullBleedFit && ! isGreenScreen);
@@ -694,6 +860,8 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
 
 void OfflineVideoExporter::teardownOfflineWorkspace()
 {
+    offlineWinampPanels_.clear();
+    offlineMilkdropPanels_.clear();
     if (offlineWorkspace_ != nullptr)
     {
         offlineWorkspace_->setVisible (false);
@@ -702,6 +870,20 @@ void OfflineVideoExporter::teardownOfflineWorkspace()
     offlineWorkspace_.reset();
     offlineProc_.reset();
     staticBackdrop_ = {};
+    if (auto cb = std::move (spec_.onMilkdropExportFinished))
+    {
+        spec_.onMilkdropExportFinished = nullptr;
+        cb();
+    }
+}
+
+bool OfflineVideoExporter::hasPendingOsUserInput() noexcept
+{
+   #if JUCE_WINDOWS
+    return (::GetQueueStatus (QS_MOUSE | QS_KEY) != 0);
+   #else
+    return false;
+   #endif
 }
 
 bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
@@ -712,7 +894,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     const auto res = getFormatResolution (spec_.format);
     outW_ = res.x;
     outH_ = res.y;
-    spec_.fps = (spec_.fps == 30) ? 30 : 60;
+    spec_.fps = (spec_.fps == 120) ? 120 : ((spec_.fps == 30) ? 30 : 60);
 
     if (! spec_.audio.isValid())
     {
@@ -770,7 +952,8 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     pendingEncCfg_.fps             = spec_.fps;
     pendingEncCfg_.sampleRate      = kExportTargetSampleRate;
     pendingEncCfg_.numChannels     = 2;
-    pendingEncCfg_.videoBitrateBps = (spec_.fps >= 60) ? 14000000u : 9000000u;
+    pendingEncCfg_.videoBitrateBps = (spec_.fps >= 120) ? 24000000u
+                                   : ((spec_.fps >= 60) ? 14000000u : 10000000u);
     pendingEncCfg_.audioBitrateBps = 192000u;
 
     {
@@ -850,25 +1033,36 @@ void OfflineVideoExporter::runTrimPreRollWarmup()
     simTimeOffsetSec_ = static_cast<double> (warmFrames) / static_cast<double> (spec_.fps);
 }
 
-void OfflineVideoExporter::renderSingleFrameInto (juce::Image& dst)
+void OfflineVideoExporter::renderSourceCanvasFrameInto (juce::Image& dst)
 {
-    dst = juce::Image (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
+    dst = juce::Image (juce::Image::ARGB, srcW_, srcH_, true, juce::SoftwareImageType {});
     juce::Graphics g (dst);
-    g.drawImageAt (staticBackdrop_, 0, 0);
+    offlineWorkspace_->paintEntireComponent (g, true);
+}
+
+void OfflineVideoExporter::compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const
+{
+    if (! outFullFrame.isValid() || outFullFrame.getWidth() != outW_ || outFullFrame.getHeight() != outH_)
+        outFullFrame = juce::Image (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
+
+    // Pure CPU memcpy of pre-baked static showcase mat (zero JUCE Graphics lock on worker thread!)
+    if (staticBackdrop_.isValid() && staticBackdrop_.getWidth() == outW_ && staticBackdrop_.getHeight() == outH_)
     {
-        juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (canvasDrawRc_);
-        g.addTransform (juce::AffineTransform::scale (canvasDrawScale_)
-                            .translated ((float) canvasDrawRc_.getX(), (float) canvasDrawRc_.getY()));
-        offlineWorkspace_->paintEntireComponent (g, true);
+        const juce::Image::BitmapData srcBd (staticBackdrop_, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData dstBd (outFullFrame, juce::Image::BitmapData::writeOnly);
+        const size_t rowBytes = (size_t) outW_ * (size_t) dstBd.pixelStride;
+        for (int y = 0; y < outH_; ++y)
+            std::memcpy (dstBd.getLinePointer (y), srcBd.getLinePointer (y), rowBytes);
     }
+
+    const bool alphaBlend = (spec_.sourceBackdrop == PinkXP::BackdropMode::transparent
+                             || spec_.sourceBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+    y2k::sharecard::blitImageSoftwareCrisp (outFullFrame, canvasDrawRc_, srcCanvas, alphaBlend, isGreenScreenMat_);
 
     if (drawFrameBezel_)
     {
-        g.setColour (PinkXP::sel);
-        g.drawRect (bezelFrameRc_.reduced (2), 2);
-        g.setColour (PinkXP::dark);
-        g.drawRect (bezelFrameRc_, 2);
+        drawHardRectSoftware (outFullFrame, bezelFrameRc_.reduced (2), 2, bezelInnerCol_);
+        drawHardRectSoftware (outFullFrame, bezelFrameRc_, 2, bezelOuterCol_);
     }
 }
 
@@ -884,6 +1078,12 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
 
     // 1) Feed exact PCM slice for this frame into offline Y2KmeterAudioProcessor in <= 512-sample chunks
     std::vector<int16_t> pcm16 ((size_t) frameSamps * 2u, 0);
+    std::vector<float>   frameL ((size_t) frameSamps, 0.0f);
+    std::vector<float>   frameR ((size_t) frameSamps, 0.0f);
+    std::vector<float>   pcmInterleaved;
+    if (! offlineMilkdropPanels_.empty())
+        pcmInterleaved.resize ((size_t) frameSamps * 2u, 0.0f);
+
     int offset = 0;
     while (offset < frameSamps)
     {
@@ -899,9 +1099,16 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
             const float sr = (srcPos >= 0 && srcPos < trimEndSample_) ? srcR[srcPos] : 0.0f;
             dstL[i] = sl;
             dstR[i] = sr;
+            frameL[(size_t) (offset + i)] = sl;
+            frameR[(size_t) (offset + i)] = sr;
             const size_t outIdx = static_cast<size_t> (offset + i) * 2u;
             pcm16[outIdx + 0] = floatSampleToInt16 (sl);
             pcm16[outIdx + 1] = floatSampleToInt16 (sr);
+            if (! pcmInterleaved.empty())
+            {
+                pcmInterleaved[outIdx + 0] = sl;
+                pcmInterleaved[outIdx + 1] = sr;
+            }
         }
 
         offlineProc_->processBlock (scratchAudioBuf_, emptyMidi_);
@@ -909,15 +1116,39 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     }
 
     // 2) Deterministic visual clock advance (exact dt = 1.0 / fps, continuous after any pre-roll)
-    simTimeSec_ = simTimeOffsetSec_ + static_cast<double> (fIdx + 1) / static_cast<double> (spec_.fps);
+    const double dtSec      = 1.0 / static_cast<double> (spec_.fps);
+    const double elapsedSec = static_cast<double> (fIdx) * dtSec;
+    simTimeSec_ = simTimeOffsetSec_ + static_cast<double> (fIdx + 1) * dtSec;
     offlineProc_->getAnalyserHub().dispatchFrameNow (simTimeSec_);
 
-    // 3) Render crisp 1080p frame into pure SoftwareImageType
+    // 2b) Step offline Winamp decks deterministically (spectrum, scope, marquee, spinning vinyl)
+    for (auto* wa : offlineWinampPanels_)
+        if (wa != nullptr)
+            wa->stepOfflineExportFrame (dtSec, frameL.data(), frameR.data(), frameSamps, elapsedSec);
+
+    // 2c) Render offline MilkDrop frame(s) via live GPU projectM-4 provider or beat-reactive software fallback
+    for (auto* mdBase : offlineMilkdropPanels_)
+    {
+        if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
+        {
+            const auto cb = md->getContentBounds();
+            const int mw  = juce::jmax (64, cb.getWidth());
+            const int mh  = juce::jmax (64, cb.getHeight());
+            juce::Image mdImg;
+            if (spec_.milkdropFrameProvider)
+                mdImg = spec_.milkdropFrameProvider (pcmInterleaved.data(), frameSamps, mw, mh, simTimeSec_);
+            if (! mdImg.isValid())
+                mdImg = renderBeatReactiveMilkdropFallback (frameL.data(), frameR.data(), frameSamps, mw, mh, simTimeSec_);
+            md->setRenderedFrame (std::move (mdImg));
+        }
+    }
+
+    // 3) Render lightweight source-canvas frame into pure SoftwareImageType (1080p scaling runs off UI thread!)
     QueuedFrame qf;
     qf.frameIndex       = fIdx;
     qf.audioStartSample = relStart;
     qf.pcm16Stereo      = std::move (pcm16);
-    renderSingleFrameInto (qf.rgbFrame);
+    renderSourceCanvasFrameInto (qf.srcCanvasFrame);
 
     // 4) Enqueue to bounded encoder worker (respecting cancelRequested_ immediately)
     {
@@ -935,44 +1166,43 @@ void OfflineVideoExporter::renderNextFrameAndEnqueue()
     ++producedFrames_;
 }
 
-bool OfflineVideoExporter::pumpInteractiveSlice (double maxWallMs)
+bool OfflineVideoExporter::pumpInteractiveSlice (double /*maxWallMs*/)
 {
     if (! running_.load (std::memory_order_acquire))
         return false;
 
-    if (cancelRequested_.load (std::memory_order_acquire))
+    if (cancelRequested_.load (std::memory_order_acquire)
+        || workerFailed_.load (std::memory_order_acquire))
     {
         stopAndJoinWorker (true);
         return false;
     }
 
-    if (workerFailed_.load (std::memory_order_acquire))
+    // Issue 7: Strict input-first yielding — if OS mouse/keyboard input is waiting,
+    // do 0ms of work and immediately hand the message thread back to user interaction!
+    if (hasPendingOsUserInput())
     {
-        stopAndJoinWorker (true);
-        return false;
+        lastInteractivePaintMs_ = 0.0;
+        return true;
     }
 
-    const double sliceStart = juce::Time::getMillisecondCounterHiRes();
-
-    while (producedFrames_ < totalFrames_)
+    if (producedFrames_ < totalFrames_)
     {
-        if (cancelRequested_.load (std::memory_order_acquire) || workerFailed_.load (std::memory_order_acquire))
-        {
-            stopAndJoinWorker (true);
-            return false;
-        }
-
-        // Do not stall UI thread if encoder queue is currently full; yield back to UI loop cleanly
+        // Do not stall UI thread if encoder queue is currently full; yield cleanly
         {
             std::lock_guard<std::mutex> lk (queueMutex_);
             if (pendingQueue_.size() >= kMaxQueuedFrames)
+            {
+                lastInteractivePaintMs_ = 0.0;
                 return true;
+            }
         }
 
+        // Paint STRICTLY AT MOST 1 lightweight source-canvas frame per timer tick
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
         renderNextFrameAndEnqueue();
-
-        if ((juce::Time::getMillisecondCounterHiRes() - sliceStart) >= maxWallMs)
-            return true;
+        lastInteractivePaintMs_ = juce::jmax (0.0, juce::Time::getMillisecondCounterHiRes() - t0);
+        return true;
     }
 
     // All frames produced -> signal EOF to worker once, wait non-blockingly until worker finalizes
@@ -994,6 +1224,7 @@ bool OfflineVideoExporter::pumpInteractiveSlice (double maxWallMs)
         return false;
     }
 
+    lastInteractivePaintMs_ = 0.0;
     return true;
 }
 
@@ -1025,6 +1256,7 @@ void OfflineVideoExporter::encoderWorkerLoop()
     openCv_.notify_all();
 
     std::vector<uint8_t> nv12Buf;
+    juce::Image fullFrame (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
     bool ok = true;
 
     for (;;)
@@ -1057,7 +1289,10 @@ void OfflineVideoExporter::encoderWorkerLoop()
         }
         queueCv_.notify_all();
 
-        if (! convertSoftwareImageToNv12Bt709 (item.rgbFrame, nv12Buf))
+        // Off-UI-thread 1080p scaling, showcase matting & hard bezel compositing
+        compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame);
+
+        if (! convertSoftwareImageToNv12Bt709 (fullFrame, nv12Buf))
         {
             std::lock_guard<std::mutex> lk (errorMutex_);
             lastError_ = "BT.709 RGB -> NV12 conversion failed.";

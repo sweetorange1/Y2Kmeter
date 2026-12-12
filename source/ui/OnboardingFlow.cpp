@@ -1873,6 +1873,24 @@ bool OnboardingChooserContent::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+juce::String OnboardingChooserContent::getTooltip()
+{
+    if (langHovered_)
+        return y2k::help::make ("Language", "Switch the interface language (English / Chinese).");
+    if (autostartHovered_)
+        return y2k::help::make ("Start with System", "Launch Y2K Meter automatically at login so your music desk is always ready.");
+    if (workshopHovered_)
+        return y2k::help::make ("Browse Workshop", "Explore community layouts and custom palettes on Steam Workshop.");
+    if (skipHovered_)
+        return y2k::help::make ("Skip Setup", "Close this chooser and start directly with the default workspace.");
+    if (hoveredCard_ >= 0 && hoveredCard_ < kScenarioCount)
+    {
+        const auto sc = kOrderedScenarios[(size_t) hoveredCard_];
+        return y2k::help::make (scenarioTitleKey (sc), scenarioSubtitleKey (sc));
+    }
+    return {};
+}
+
 void OnboardingChooserContent::invokeChoose (Scenario s)
 {
     const bool finalAutostart = autostartUserOverridden_
@@ -1994,11 +2012,15 @@ OnboardingChooserDialog::OnboardingChooserDialog (juce::Rectangle<int> anchorScr
     setVisible (true);
     toFront (true);
     if (content_ != nullptr)
+    {
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (content_);
         content_->grabKeyboardFocus();
+    }
 }
 
 OnboardingChooserDialog::~OnboardingChooserDialog()
 {
+    tooltipWindow_.reset();
     setLookAndFeel (nullptr);
 }
 

@@ -17,6 +17,7 @@
 #include <JuceHeader.h>
 
 #include "source/preset/VerticalFramePresets.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <functional>
@@ -41,7 +42,8 @@ struct ObsGuideCallbacks
     std::function<void ()>                                   onCloseRequested;
 };
 
-class ObsGuideContent final : public juce::Component
+class ObsGuideContent final : public juce::Component,
+                              public juce::TooltipClient
 {
 public:
     explicit ObsGuideContent (ObsGuideCallbacks callbacks = {});
@@ -62,6 +64,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    juce::String getTooltip() override;
 
     // 自动化测试查询辅助
     int                  getInteractiveButtonCountForTest() const noexcept { return (int) buttons_.size(); }
@@ -123,6 +126,7 @@ private:
     void recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds);
 
     ObsGuideContent*       content_ = nullptr;
+    std::unique_ptr<Y2KTooltipWindow> tooltipWindow_;
     juce::Rectangle<int>   anchorScreenBounds_;
     juce::ComponentDragger dragger_;
     std::function<void()>  onCloseRequested_;

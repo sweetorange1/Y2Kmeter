@@ -1231,10 +1231,25 @@ public:
         polarRadarStage      = 34, // 极光雷达沉浸舞台（全屏：中央大极光 + 四侧雷达 + 底部扒谱仪表条）
         fullTranscriberPolar = 35, // 全屏：扒谱极光全能墙（大扒谱 + 双极光雷达 + 编织示波 + 完整分析 + MilkDrop）
 
-        // ---- P06: 9:16 竖屏工程录屏套框（中央留 16:9 透明穿底窗，零剪辑直出竖屏录屏）----
-        verticalCyberBeat      = 36, // 9:16 赛博竖屏 Beat 套框
-        verticalCrtUnderground = 37, // 9:16 CRT 地下复古录屏框
-        verticalMinimalVocal   = 38  // 9:16 极简人声混音竖屏框
+        // ---- P06: 9:16 竖屏工程录屏套框 & 满屏竖屏舞台（零桌宠、零齿音）----
+        verticalCyberBeat           = 36, // 9:16 赛博竖屏 Beat 套框
+        verticalCrtUnderground      = 37, // 9:16 CRT 地下复古录屏框
+        verticalMinimalVocal        = 38, // 9:16 极简人声混音竖屏框
+        verticalFullBleedBeatMv     = 39, // 9:16 满屏 Beat MV 舞台
+        verticalMilkdropShorts      = 40, // 9:16 MilkDrop 竖屏舞台
+
+        // ---- 社区精选 & Steam Workshop 灵感布局预设（严格仅改布局，绝不改动配色/皮肤）----
+        organicMusicDesk            = 41, // 有机音乐美学桌搭
+        cyberRadioCockpit           = 42, // 赛博电台驾驶舱
+        winampRetroDeck             = 43, // Winamp 复古听歌台
+        dawAbletonClassic           = 44, // DAW：Ableton 经典双排
+        dawFlStudioStrip            = 45, // DAW：FL 极简监测条
+        liquidChromeMastering       = 46, // 液态铬母带控制台
+        cybergothVisualWall         = 47, // 暗黑赛博视觉墙
+        crtPhosphorTerminal         = 48, // CRT 磷光终端台
+        dawScreenRecStudio          = 49, // 工程录屏制作台
+        fullRetroOsCommandDeck      = 50, // 全屏：Win98 复古控制台
+        stickSideFocusedTranscriber = 51  // 侧栏：极简扒谱
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
 

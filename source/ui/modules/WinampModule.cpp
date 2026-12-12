@@ -909,13 +909,230 @@ void WinampModule::closeRadioUrlDialogForTest()
 
 bool WinampModule::deleteSelectedTrackForTest()
 {
-    if (selectedTrackIdx_ < 0 || selectedTrackIdx_ >= engine_.getTrackCount())
+    return removePlaylistTrackAt (selectedTrackIdx_);
+}
+
+int WinampModule::findSystemFollowPlaylistIndex() const noexcept
+{
+    const auto& tracks = engine_.getTracks();
+    for (int i = 0; i < (int) tracks.size(); ++i)
+        if (tracks[(size_t) i].isSystemFollow())
+            return i;
+    return -1;
+}
+
+juce::String WinampModule::buildSystemFollowPlaylistRowText() const
+{
+    const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
+    const juce::String prefix = isZh ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] ") : juce::String ("[SYS] ");
+    const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+    if (sysSnap.active && sysSnap.title.isNotEmpty())
+    {
+        juce::String line = sysSnap.artist.isNotEmpty()
+                                ? (sysSnap.artist + " - " + sysSnap.title)
+                                : sysSnap.title;
+        if (sysSnap.sourceAppName.isNotEmpty())
+            line += " (" + sysSnap.sourceAppName + ")";
+        return prefix + line;
+    }
+    return isZh
+               ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe")
+               : juce::String ("[SYS] Follow System Playing");
+}
+
+bool WinampModule::addSystemFollowEntryToPlaylist()
+{
+    userRemovedSystemFollowEntry_ = false;
+    const int existingIdx = findSystemFollowPlaylistIndex();
+    if (existingIdx >= 0)
+    {
+        selectedTrackIdx_ = existingIdx;
+        repaintFrameContent();
         return false;
-    engine_.removeTrack (selectedTrackIdx_);
-    selectedTrackIdx_ = juce::jlimit (-1, engine_.getTrackCount() - 1, selectedTrackIdx_);
+    }
+    const int inserted = engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+    selectedTrackIdx_ = inserted;
     notifyUserStateChanged();
     repaintFrameContent();
     return true;
+}
+
+void WinampModule::activatePlaylistTrack (int idx)
+{
+    if (idx < 0 || idx >= engine_.getTrackCount())
+        return;
+    selectedTrackIdx_ = idx;
+    const auto* tr = engine_.getTrack (idx);
+    if (tr != nullptr && tr->isSystemFollow())
+    {
+        engine_.stop();
+        setFollowSystemPlaying (true);
+        setMarqueeStatus (y2k::tr ("FOLLOW SYSTEM PLAYING: ON"), 2.0);
+        notifyUserStateChanged();
+        repaintFrameContent();
+        return;
+    }
+    engine_.selectAndPlay (idx);
+}
+
+bool WinampModule::removePlaylistTrackAt (int idx)
+{
+    if (idx < 0 || idx >= engine_.getTrackCount())
+        return false;
+    const auto* tr = engine_.getTrack (idx);
+    const bool removingSys = (tr != nullptr && tr->isSystemFollow());
+    if (removingSys)
+    {
+        userRemovedSystemFollowEntry_ = true;
+        if (followSystemPlaying_)
+            setFollowSystemPlaying (false);
+    }
+    engine_.removeTrack (idx);
+    selectedTrackIdx_ = juce::jlimit (-1, engine_.getTrackCount() - 1, idx);
+    notifyUserStateChanged();
+    repaintFrameContent();
+    return true;
+}
+
+WinampModule::OfflineExportState WinampModule::captureOfflineExportState() const
+{
+    OfflineExportState st;
+    st.moduleState        = saveModuleSpecificState();
+    st.hasEq              = dockLayout_.isDeckVisible (DeckId::eq);
+    st.hasPlaylist        = dockLayout_.isDeckVisible (DeckId::playlist);
+    st.hasArtDeck         = dockLayout_.isDeckVisible (DeckId::cover);
+    st.logicalClusterSize = computeClusterPixelSize();
+
+    if (isUsingWmpFreeformSkin() && wmpRuntime_ != nullptr)
+        st.activeSkinDisplayName = wmpRuntime_->getSkin().title.isNotEmpty()
+                                       ? wmpRuntime_->getSkin().title
+                                       : juce::File (activeSkinPath_).getFileNameWithoutExtension();
+    else if (! isUsingBuiltInSkin() && activeSkinPath_.isNotEmpty())
+        st.activeSkinDisplayName = juce::File (activeSkinPath_).getFileNameWithoutExtension();
+    else
+        st.activeSkinDisplayName = "Y2K Vector Skin";
+
+    const auto rs = buildRenderState();
+    if (rs.coverArtwork.isValid())
+    {
+        st.coverArtwork = juce::Image (juce::Image::ARGB,
+                                       rs.coverArtwork.getWidth(),
+                                       rs.coverArtwork.getHeight(),
+                                       true,
+                                       juce::SoftwareImageType {});
+        juce::Graphics cg (st.coverArtwork);
+        cg.drawImageAt (rs.coverArtwork, 0, 0);
+    }
+    st.coverArtist      = rs.coverArtist;
+    st.coverSourceBadge = rs.coverSourceBadge.isNotEmpty() ? rs.coverSourceBadge : juce::String ("LOCAL");
+    if (rs.externalFollowMarquee.isNotEmpty())
+        st.activeTrackTitle = rs.externalFollowMarquee;
+    else if (rs.coverTitle.isNotEmpty())
+        st.activeTrackTitle = rs.coverTitle;
+    else if (const auto* cur = engine_.getCurrentTrack())
+        st.activeTrackTitle = cur->displayTitle;
+    else
+        st.activeTrackTitle = "Y2K Meter Winamp 2.x";
+
+    return st;
+}
+
+juce::Image WinampModule::captureSoftwareDeckSnapshot() const
+{
+    const auto sz = getLocalBounds().isEmpty() ? computeClusterPixelSize() : getLocalBounds().getBottomRight();
+    const int w = juce::jmax (16, sz.x);
+    const int h = juce::jmax (16, sz.y);
+    juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+    {
+        juce::Graphics g (img);
+        const_cast<WinampModule*> (this)->paintEntireComponent (g, true);
+    }
+    return img;
+}
+
+void WinampModule::applyOfflineExportState (const OfflineExportState& st)
+{
+    if (st.moduleState.isValid())
+        restoreModuleSpecificState (st.moduleState);
+
+    offlineExportStepping_     = true;
+    offlineExportElapsedSec_   = 0.0;
+    offlineExportDurationSec_  = 0.0;
+    offlineExportTrackTitle_   = st.activeTrackTitle;
+    offlineExportCoverArtist_  = st.coverArtist;
+    offlineExportSourceBadge_  = st.coverSourceBadge.isNotEmpty() ? st.coverSourceBadge : juce::String ("LOCAL");
+    if (st.coverArtwork.isValid())
+    {
+        // Copy into pure SoftwareImageType so offline export never touches D2D
+        offlineExportCoverArtwork_ = juce::Image (juce::Image::ARGB,
+                                                  st.coverArtwork.getWidth(),
+                                                  st.coverArtwork.getHeight(),
+                                                  true,
+                                                  juce::SoftwareImageType {});
+        juce::Graphics cg (offlineExportCoverArtwork_);
+        cg.drawImageAt (st.coverArtwork, 0, 0);
+    }
+    else
+    {
+        offlineExportCoverArtwork_ = {};
+    }
+}
+
+void WinampModule::stepOfflineExportFrame (double dtSec,
+                                           const float* pcmL,
+                                           const float* pcmR,
+                                           int numSamples,
+                                           double elapsedSec)
+{
+    offlineExportStepping_   = true;
+    offlineExportElapsedSec_ = juce::jmax (0.0, elapsedSec);
+
+    const float dt = (float) juce::jlimit (0.001, 0.25, dtSec);
+    marqueeScrollPx_ += dt * 22.0f;
+    if (marqueeScrollPx_ > 20000.0f)
+        marqueeScrollPx_ = 0.0f;
+
+    if (coverArtMode_ == y2k::winamp::CoverArtMode::spinningVinyl)
+        coverVinylAngleRad_ = std::fmod (coverVinylAngleRad_ + dt * 1.65f, juce::MathConstants<float>::twoPi);
+
+    // Deterministic 76-point oscilloscope + 19-band spectrum driven directly from offline stereo PCM
+    if (pcmL != nullptr && numSamples > 0)
+    {
+        const float* rPtr = (pcmR != nullptr) ? pcmR : pcmL;
+        for (int i = 0; i < 76; ++i)
+        {
+            const int sIdx = juce::jlimit (0, numSamples - 1, (i * numSamples) / 76);
+            visScope_[(size_t) i] = juce::jlimit (-1.0f, 1.0f, 0.5f * (pcmL[sIdx] + rPtr[sIdx]));
+        }
+
+        // Goertzel-like multi-band energy across 19 classic Winamp log-spaced bands (60Hz..14kHz)
+        static constexpr float kBandHz[19] = {
+            60.0f, 95.0f, 145.0f, 220.0f, 320.0f, 460.0f, 650.0f, 920.0f, 1280.0f, 1750.0f,
+            2350.0f, 3100.0f, 4050.0f, 5200.0f, 6600.0f, 8200.0f, 10000.0f, 12000.0f, 14500.0f
+        };
+        const int evalN = juce::jmin (numSamples, 512);
+        const float twoPiOverSr = juce::MathConstants<float>::twoPi / 48000.0f;
+        for (int b = 0; b < 19; ++b)
+        {
+            const float w = twoPiOverSr * kBandHz[b];
+            const float coeff = 2.0f * std::cos (w);
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+            for (int n = 0; n < evalN; ++n)
+            {
+                const float x = 0.5f * (pcmL[n] + rPtr[n]);
+                s0 = x + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            const float power = juce::jmax (0.0f, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+            const float mag   = std::sqrt (power) / (float) juce::jmax (1, evalN);
+            const float level = juce::jlimit (0.0f, 1.0f, std::pow (mag * (5.5f + (float) b * 0.45f), 0.58f));
+            const float decay = juce::jmax (0.0f, visBars_[(size_t) b] - dt * 2.4f);
+            visBars_[(size_t) b] = juce::jmax (level, decay);
+            const float pkDecay = juce::jmax (0.0f, visPeaks_[(size_t) b] - dt * 0.9f);
+            visPeaks_[(size_t) b] = juce::jmax (visBars_[(size_t) b], pkDecay);
+        }
+    }
 }
 
 void WinampModule::scheduleStickyProfileSave()
@@ -1010,11 +1227,23 @@ void WinampModule::scheduleAutoPlayOnLoad()
                                     self->externalSeedReceived_))
             return;
 
-        const int startIdx = (self->selectedTrackIdx_ >= 0 && self->selectedTrackIdx_ < self->engine_.getTrackCount())
-                                 ? self->selectedTrackIdx_
-                                 : 0;
+        int startIdx = (self->selectedTrackIdx_ >= 0 && self->selectedTrackIdx_ < self->engine_.getTrackCount())
+                           ? self->selectedTrackIdx_
+                           : 0;
+        if (const auto* tr = self->engine_.getTrack (startIdx); tr != nullptr && tr->isSystemFollow())
+        {
+            for (int i = 0; i < self->engine_.getTrackCount(); ++i)
+            {
+                if (const auto* cand = self->engine_.getTrack (i); cand != nullptr && ! cand->isSystemFollow())
+                {
+                    startIdx = i;
+                    break;
+                }
+            }
+        }
         self->selectedTrackIdx_ = startIdx;
-        self->engine_.selectAndPlay (startIdx);
+        if (const auto* chosen = self->engine_.getTrack (startIdx); chosen != nullptr && ! chosen->isSystemFollow())
+            self->engine_.selectAndPlay (startIdx);
     });
 }
 
@@ -1077,6 +1306,9 @@ WinampModule::WinampModule()
         {
             engine_.populateDefaultStarterPlaylist();
             engine_.setEqEnabled (true);
+            // Issue 6: seed dedicated deletable/re-addable [SYS] Follow System Playing entry by default
+            if (! userRemovedSystemFollowEntry_ && ! hasSystemFollowPlaylistEntry())
+                engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
             selectedTrackIdx_ = (engine_.getTrackCount() > 0) ? 0 : -1;
         }
     }
@@ -2586,8 +2818,10 @@ void WinampModule::resetAllSettingsAndPlaylist()
     engine_.resetEqFlat();
     engine_.populateDefaultStarterPlaylist();
     engine_.setEqEnabled (true);
+    userRemovedSystemFollowEntry_ = false;
+    engine_.insertTrackAt (0, y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
 
-    selectedTrackIdx_  = (engine_.getTrackCount() > 0) ? 0 : -1;
+    selectedTrackIdx_  = (engine_.getTrackCount() > 1) ? 1 : 0;
     plScrollRow_       = 0;
     showRemaining_     = false;
     skinMaskEnabled_   = true;
@@ -2620,7 +2854,11 @@ void WinampModule::resetAllSettingsAndPlaylist()
     stickySaveTimer_.stopTimer();
     deleteStickyProfile();
     if (isAutoPlayOnLoadEffective() && engine_.getTrackCount() > 0)
-        engine_.selectAndPlay (0);
+    {
+        const int playIdx = (engine_.getTrackCount() > 1 && engine_.getTrack (0) != nullptr && engine_.getTrack (0)->isSystemFollow())
+                                ? 1 : 0;
+        engine_.selectAndPlay (playIdx);
+    }
 
     setMarqueeStatus ("ALL SETTINGS RESET", 2.2);
     repaint();
@@ -2799,6 +3037,7 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     state.setProperty ("prevShowPl",    prevShowPl_, nullptr);
     state.setProperty ("radioBufferSec", (double) engine_.getRadioBufferSeconds(), nullptr);
     state.setProperty ("followSystem",  followSystemPlaying_, nullptr);
+    state.setProperty ("userRemovedSystemFollowEntry", userRemovedSystemFollowEntry_, nullptr);
 
     state.appendChild (dockLayout_.saveToValueTree(), nullptr);
     state.appendChild (engine_.saveStateToValueTree(), nullptr);
@@ -2813,7 +3052,12 @@ juce::ValueTree WinampModule::saveModuleSpecificState() const
     for (const auto& t : engine_.getTracks())
     {
         juce::ValueTree tn ("t");
-        if (t.isStream())
+        if (t.isSystemFollow())
+        {
+            tn.setProperty ("url",   y2k::winamp::kSystemFollowPlaylistUri, nullptr);
+            tn.setProperty ("title", t.displayTitle, nullptr);
+        }
+        else if (t.isStream())
         {
             tn.setProperty ("url",   t.streamUrl, nullptr);
             tn.setProperty ("title", t.displayTitle, nullptr);
@@ -2860,6 +3104,8 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
                             : y2k::winamp::CoverArtMode::pixelCover;
     if (state.hasProperty ("followSystem"))
         setFollowSystemPlaying ((bool) state.getProperty ("followSystem"));
+    if (state.hasProperty ("userRemovedSystemFollowEntry"))
+        userRemovedSystemFollowEntry_ = (bool) state.getProperty ("userRemovedSystemFollowEntry");
 
     const bool hasRenderScale = state.hasProperty ("renderScale");
     const bool hasScaleMode   = state.hasProperty ("scaleMode");
@@ -2971,6 +3217,11 @@ void WinampModule::restoreModuleSpecificState (const juce::ValueTree& state)
         {
             const auto tn = tracksNode.getChild (i);
             const auto url = tn.getProperty ("url").toString().trim();
+            if (url.equalsIgnoreCase (y2k::winamp::kSystemFollowPlaylistUri))
+            {
+                restored.push_back (y2k::winamp::WinampAudioEngine::makeSystemFollowEntry());
+                continue;
+            }
             if (y2k::winamp::isHttpStreamUrl (url))
             {
                 y2k::winamp::TrackEntry e;
@@ -3198,7 +3449,13 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::plListMenu:
             return { y2k::help::make ("Playlist File (LST)", "Load (.m3u / .pls, including internet radio streams) or save (.m3u) a playlist."), false };
         case HitZone::plListArea:
+        {
+            const int hovIdx = playlistTrackIndexAtLocalPos (localPos, hit);
+            if (const auto* hovTr = engine_.getTrack (hovIdx); hovTr != nullptr && hovTr->isSystemFollow())
+                return { y2k::help::make ("Follow System Playing (Playlist Entry)",
+                                          "Double-click to mirror system media (Spotify / NetEase / QQ Music / Browser). Right-click -> Delete to remove, or re-add anytime from the Winamp menu."), false };
             return { y2k::help::make ("Playlist Tracks", "Click to select, double-click to play, Delete to remove, or drag-and-drop audio / .m3u / .pls / .wsz files here."), false };
+        }
         case HitZone::plScrollbar:
             return { y2k::help::make ("Playlist Scrollbar", "Drag or use the mouse wheel to scroll through playlist tracks."), false };
 
@@ -3270,7 +3527,32 @@ y2k::winamp::RenderState WinampModule::buildRenderState() const
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     if (now < transientMarqueeUntilSec_ && transientMarquee_.isNotEmpty())
         st.transientMarquee = transientMarquee_;
-    st.marqueeScrollPx    = marqueeScrollPx_;
+    st.marqueeScrollPx      = marqueeScrollPx_;
+    st.followSystemActive   = isActivelyFollowingSystemMedia();
+    st.systemFollowRowLabel = buildSystemFollowPlaylistRowText();
+
+    if (offlineExportStepping_)
+    {
+        st.playState             = y2k::winamp::PlayState::playing;
+        st.positionSec           = offlineExportElapsedSec_;
+        st.durationSec           = offlineExportDurationSec_;
+        st.externalFollowMarquee = offlineExportTrackTitle_.isNotEmpty()
+                                       ? offlineExportTrackTitle_
+                                       : juce::String ("Y2K Meter // Offline Beat MV");
+        st.coverArtwork          = offlineExportCoverArtwork_;
+        st.coverTitle            = offlineExportTrackTitle_;
+        st.coverArtist           = offlineExportCoverArtist_;
+        st.coverSourceBadge      = offlineExportSourceBadge_.isNotEmpty() ? offlineExportSourceBadge_ : juce::String ("LOCAL");
+        st.coverPlaying          = true;
+        st.eqEnabled             = engine_.isEqEnabled();
+        st.eqAuto                = engine_.isEqAuto();
+        st.preampDb              = engine_.getPreampDb();
+        st.eqBandsDb             = engine_.getAllEqBandsDb();
+        st.pressedZone           = pressedZone_;
+        st.hoveredZone           = hoveredZone_;
+        st.scale                 = getRenderScale();
+        return st;
+    }
 
     // P03：系统「正在播放」跟随模式（本地与电台均未播放时接管滚屏歌名、时长、封面与播放状态）
     bool populatedCoverFromSystem = false;
@@ -4234,13 +4516,20 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
                     g.fillRect (rowRect);
                 }
 
-                g.setColour (idx == curIdx ? skin_->pleditColors.current : skin_->pleditColors.normal);
-                const juce::String durStr = tr->isStream()
-                                                ? juce::String ("LIVE")
-                                                : ((tr->durationSec > 0.0) ? formatDurationMinSec (tr->durationSec) : juce::String());
+                const bool isSys = tr->isSystemFollow();
+                g.setColour ((idx == curIdx || (isSys && isActivelyFollowingSystemMedia()))
+                                 ? skin_->pleditColors.current
+                                 : skin_->pleditColors.normal);
+                const juce::String durStr = isSys
+                                                ? juce::String (isZh ? juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f") : juce::String ("SYS"))
+                                                : (tr->isStream()
+                                                       ? juce::String ("LIVE")
+                                                       : ((tr->durationSec > 0.0) ? formatDurationMinSec (tr->durationSec) : juce::String()));
                 const int durW = durStr.isNotEmpty() ? 32 : 0;
 
-                const juce::String label = juce::String (idx + 1) + ". " + tr->displayTitle;
+                const juce::String label = isSys
+                                               ? buildSystemFollowPlaylistRowText()
+                                               : (juce::String (idx + 1) + ". " + tr->displayTitle);
                 g.drawText (label, rowRect.getX() + 3, rowRect.getY(),
                             rowRect.getWidth() - durW - 6, rowRect.getHeight(),
                             juce::Justification::centredLeft, true);
@@ -5342,8 +5631,7 @@ void WinampModule::mouseDoubleClick (const juce::MouseEvent& e)
         const int idx = playlistTrackIndexAtLocalPos (e.getPosition(), hit);
         if (idx >= 0)
         {
-            selectedTrackIdx_ = idx;
-            engine_.selectAndPlay (idx);
+            activatePlaylistTrack (idx);
         }
         else if (engine_.getTrackCount() == 0)
         {
@@ -5505,15 +5793,13 @@ bool WinampModule::keyPressed (const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::returnKey && selectedTrackIdx_ >= 0 && selectedTrackIdx_ < engine_.getTrackCount())
     {
-        engine_.selectAndPlay (selectedTrackIdx_);
+        activatePlaylistTrack (selectedTrackIdx_);
         return true;
     }
     if ((key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
         && selectedTrackIdx_ >= 0 && selectedTrackIdx_ < engine_.getTrackCount())
     {
-        engine_.removeTrack (selectedTrackIdx_);
-        selectedTrackIdx_ = juce::jlimit (-1, engine_.getTrackCount() - 1, selectedTrackIdx_);
-        notifyUserStateChanged();
+        removePlaylistTrackAt (selectedTrackIdx_);
         return true;
     }
 
@@ -6290,6 +6576,8 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
 
     menu.addItem (15, y2k::tr ("Playlists & Global Radio..."));
     menu.addItem (16, y2k::tr ("Follow System Playing"), true, followSystemPlaying_);
+    if (! isWmp && ! hasSystemFollowPlaylistEntry())
+        menu.addItem (17, y2k::tr ("Add \"Follow System Playing\" to Playlist"));
 
     menu.addSeparator();
 
@@ -6309,14 +6597,7 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                             switch (r)
                             {
                                 case 110:
-                                    if (self->selectedTrackIdx_ >= 0
-                                        && self->selectedTrackIdx_ < self->engine_.getTrackCount())
-                                    {
-                                        self->engine_.removeTrack (self->selectedTrackIdx_);
-                                        self->selectedTrackIdx_ = juce::jlimit (-1, self->engine_.getTrackCount() - 1, self->selectedTrackIdx_);
-                                        self->notifyUserStateChanged();
-                                        self->repaintFrameContent();
-                                    }
+                                    self->removePlaylistTrackAt (self->selectedTrackIdx_);
                                     break;
                                 case 102:
                                     if (! self->isLayoutLockedInHost())
@@ -6341,6 +6622,9 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                 case 16:
                                     self->setFollowSystemPlaying (! self->followSystemPlaying_);
                                     self->notifyUserStateChanged();
+                                    break;
+                                case 17:
+                                    self->addSystemFollowEntryToPlaylist();
                                     break;
 
                                 case 20: self->setDeckVisibleWithUndo (DeckId::eq,       ! self->dockLayout_.isDeckVisible (DeckId::eq)); break;

@@ -30,11 +30,16 @@
 #include "source/export/Mp4VideoEncoder.h"
 #include "source/export/OfflineVideoExporter.h"
 #include "source/i18n/Localisation.h"
+#include "source/preset/VerticalFramePresets.h"
 #include "source/standalone/TaskbarBackdropIntegration.h"
 #include "source/ui/ExportVideoDialog.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PresetAccordionPopup.h"
+#include "source/ui/ShareCardRenderer.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/WinampModule.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -653,19 +658,21 @@ void testDialogEditorWiringAndI18n()
             const auto f2      = content.getFormatButtonBoundsForTest (VideoExportFormat::square1x1);
             const auto r30     = content.getFpsButtonBoundsForTest (30);
             const auto r60     = content.getFpsButtonBoundsForTest (60);
+            const auto r120    = content.getFpsButtonBoundsForTest (120);
             const auto bExp    = content.getExportButtonBoundsForTest();
             const auto bOpen   = content.getOpenFolderButtonBoundsForTest();
 
             const bool ok = ! bBrowse.isEmpty() && ! bDemo.isEmpty() && ! bWf.isEmpty()
                          && ! f0.isEmpty() && ! f1.isEmpty() && ! f2.isEmpty()
-                         && ! r30.isEmpty() && ! r60.isEmpty()
+                         && ! r30.isEmpty() && ! r60.isEmpty() && ! r120.isEmpty()
                          && ! bExp.isEmpty() && ! bOpen.isEmpty()
                          && ! bBrowse.intersects (bDemo)
                          && ! f0.intersects (f1) && ! f1.intersects (f2)
-                         && ! r30.intersects (r60)
+                         && ! r30.intersects (r60) && ! r60.intersects (r120)
                          && ! bExp.intersects (bOpen)
                          && content.getLocalBounds().contains (bDemo)
                          && content.getLocalBounds().contains (f2)
+                         && content.getLocalBounds().contains (r120)
                          && content.getLocalBounds().contains (bOpen);
 
             juce::Image probe (juce::Image::ARGB, req.x, req.y, true, juce::SoftwareImageType {});
@@ -789,6 +796,712 @@ void testDialogEditorWiringAndI18n()
         }
         check (missing == 0, "T5.6 All P08 zh-CN.lang translations present",
                missing > 0 ? ("first missing: " + firstMissing) : juce::String());
+    }
+}
+
+// ============================================================================
+// T6: GM 7-Issue Upgrade Verification Suite (Issues 1, 3, 4, 5, 6, 7)
+// ============================================================================
+void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
+{
+    using namespace y2k::video_export;
+
+    // T6.1 Issue 1: 100% ZH HoverHelp coverage across EVERY active ModuleType + new tooltips
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        const ModuleType allActive[] = {
+            ModuleType::loudness, ModuleType::oscilloscope, ModuleType::spectrum, ModuleType::phase,
+            ModuleType::dynamics, ModuleType::waveform, ModuleType::wovenScope, ModuleType::harmonicRoll,
+            ModuleType::visualStage, ModuleType::vuMeter, ModuleType::spectrogram, ModuleType::spectrogram3d,
+            ModuleType::stereoField, ModuleType::stereoMap, ModuleType::virtuPet, ModuleType::milkdrop,
+            ModuleType::tempoKey, ModuleType::recorder, ModuleType::systemMonitor, ModuleType::utility,
+            ModuleType::winampPlayer, ModuleType::trackCard
+        };
+        int missingLines = 0;
+        juce::String firstMiss;
+        for (auto mt : allActive)
+        {
+            const auto help = y2k::help::moduleHelp (mt);
+            juce::StringArray lines;
+            lines.addLines (help);
+            // Line 0 is module display name; verify every non-empty body line resolves under zh-CN
+            for (int i = 1; i < lines.size(); ++i)
+            {
+                const auto ln = lines[i].trim();
+                if (ln.isEmpty()) continue;
+                if (y2k::tr (ln) == ln)
+                {
+                    ++missingLines;
+                    if (firstMiss.isEmpty()) firstMiss = ln;
+                }
+            }
+        }
+        const char* const extraTips[] = {
+            "Album Cover / Logo Slot",
+            "Album Art Deck (ART)",
+            "Album Cover Deck",
+            "Hide Album Cover",
+            "Cover Style (Pixel / Vinyl)",
+            "Shows octave lanes, fifths spokes, and tuner reference lines.",
+            "Add \"Follow System Playing\" to Playlist",
+            "Follow System Playing (Playlist Entry)",
+            "9:16 Full-Bleed Beat MV",
+            "9:16 MilkDrop Shorts Stage",
+            "Organic Music Desk",
+            "DAW: Ableton Classic",
+            "DAW: FL Studio Strip",
+            "Cybergoth Visual Wall",
+            "Full: Retro OS Command Deck",
+            "Side: Focused Transcriber"
+        };
+        for (const char* k : extraTips)
+        {
+            const auto s = juce::String::fromUTF8 (k);
+            if (y2k::tr (s) == s)
+            {
+                ++missingLines;
+                if (firstMiss.isEmpty()) firstMiss = s;
+            }
+        }
+        check (missingLines == 0,
+               "T6.1 Every active ModuleType HoverHelp line & P01-P09/Issue 1-7 tooltips localized in zh-CN",
+               missingLines > 0 ? ("first missing: " + firstMiss) : juce::String());
+    }
+
+    // T6.2 Issue 3 + Issue 7: Real 120fps MP4 with BOTH MilkDrop AND floating Winamp (+ART deck) + single-frame pacing
+    {
+        // Zero-drift rational stepping at 120fps across 44.1k/48k/96kHz
+        bool driftOk = true;
+        for (int sr : { 44100, 48000, 96000 })
+        {
+            int64_t sum = 0;
+            for (int f = 0; f < 120 * 5; ++f)
+                sum += frameSampleCount (f, sr, 120);
+            if (sum != (int64_t) sr * 5LL)
+                driftOk = false;
+        }
+
+        // Build layout containing MilkDrop + Spectrum + TrackCard, plus floating Winamp with ART deck!
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1120, 680);
+        ed->resized();
+        auto* ws = ed->getWorkspace();
+        while (ws->getNumModules() > 0)
+            if (auto* m = ws->getModule (0))
+                ws->removeModule (*m);
+        const auto ca = ws->getCanvasArea();
+        auto* md = ws->addModuleByType (ModuleType::milkdrop);
+        auto* sp = ws->addModuleByType (ModuleType::spectrum);
+        if (md != nullptr) md->setBounds (6, 6, ca.getWidth() * 60 / 100, ca.getHeight() - 12);
+        if (sp != nullptr) sp->setBounds (ca.getWidth() * 60 / 100 + 12, 6, ca.getWidth() - ca.getWidth() * 60 / 100 - 18, ca.getHeight() * 44 / 100);
+        const auto layoutXml = ws->saveLayoutAsXml();
+        ed.reset();
+
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule waProto;
+        waProto.setShowCoverDeck (true, false);
+        waProto.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        auto waState = waProto.captureOfflineExportState();
+        waState.activeTrackTitle = "TOSHIKI KADOMATSU - MIDNIGHT DRIVE 1984";
+        waState.coverArtist      = "Y2K METER RETRO DECK";
+        waState.coverSourceBadge = "LOCAL";
+
+        OfflineExportSpec spec;
+        spec.layoutXml        = layoutXml;
+        spec.sourceCanvasSize = { 1108, 610 };
+        spec.format           = VideoExportFormat::landscape16x9;
+        spec.fps              = 120;
+        spec.trimStartSec     = 0.0;
+        spec.trimEndSec       = 0.4;
+        spec.outputFile       = tempDir.getChildFile ("p08_milkdrop_winamp_120fps.mp4");
+        spec.audio            = generateBuiltInDemoTrack (0.5);
+        spec.hasWinampSnapshot = true;
+        spec.winampSnapshot    = waState;
+
+        FloatingModuleSnapshot fWa;
+        fWa.type           = ModuleType::winampPlayer;
+        fWa.boundsInCanvas = { 680, 290, 418, 310 };
+        fWa.moduleState    = waState.moduleState;
+        spec.floatingModules.push_back (std::move (fWa));
+
+        // Verify strict single-frame interactive pacing on start() -> pumpInteractiveSlice()
+        OfflineVideoExporter exp;
+        const bool started = exp.start (spec);
+        bool singleFrameOk = started;
+        if (started)
+        {
+            const int before = exp.getProducedFramesForTest();
+            exp.pumpInteractiveSlice (14.0);
+            const int after = exp.getProducedFramesForTest();
+            singleFrameOk = ((after - before) <= 1);
+            // Finish cleanly via slices
+            int guard = 0;
+            while (exp.pumpInteractiveSlice (14.0) && ++guard < 4000)
+                juce::Thread::sleep (1);
+        }
+        const auto prog   = exp.getProgress();
+        const auto probed = probeAndDecodeMp4File (spec.outputFile, 0.2);
+
+        // Verify BOTH MilkDrop left region AND floating Winamp bottom-right region are vivid & animated
+        auto subChanged = [] (const juce::Image& a, const juce::Image& b, juce::Rectangle<int> rc) -> int
+        {
+            const auto cl = rc.getIntersection (a.getBounds()).getIntersection (b.getBounds());
+            int chg = 0;
+            for (int y = cl.getY(); y < cl.getBottom(); y += 6)
+                for (int x = cl.getX(); x < cl.getRight(); x += 6)
+                {
+                    const auto ca = a.getPixelAt (x, y);
+                    const auto cb = b.getPixelAt (x, y);
+                    if (std::abs ((int) ca.getRed() - (int) cb.getRed())
+                        + std::abs ((int) ca.getGreen() - (int) cb.getGreen())
+                        + std::abs ((int) ca.getBlue() - (int) cb.getBlue()) > 16)
+                        ++chg;
+                }
+            return chg;
+        };
+        const int mdDiff = (probed.valid && probed.firstFrame.isValid() && probed.midFrame.isValid())
+                               ? subChanged (probed.firstFrame, probed.midFrame, { 60, 80, 1000, 920 }) : 0;
+        const int waDiff = (probed.valid && probed.firstFrame.isValid() && probed.midFrame.isValid())
+                               ? subChanged (probed.firstFrame, probed.midFrame, { 1160, 500, 720, 540 }) : 0;
+
+        check (driftOk && singleFrameOk && prog.completed && probed.valid
+               && probed.width == 1920 && probed.height == 1080
+               && mdDiff > 80 && waDiff > 10,
+               "T6.2 120fps MP4 renders animated MilkDrop + floating Winamp(+ART) with single-frame interactive pacing",
+               "drift=" + juce::String ((int) driftOk)
+                   + " single=" + juce::String ((int) singleFrameOk)
+                   + " completed=" + juce::String ((int) prog.completed)
+                   + " mdDiff=" + juce::String (mdDiff)
+                   + " waDiff=" + juce::String (waDiff));
+    }
+
+    // T6.3 Issue 4: Upgraded Share Card spotlights Winamp + 5 swatches without overlap
+    {
+        loadFreshLanguageAndTypeface ("en");
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule wa;
+        wa.setShowCoverDeck (true, false);
+        auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+        meta.activeModuleNames = { "Track Card", "Spectrum", "Polar Radar", "Winamp Player" };
+        meta.winamp.present      = true;
+        meta.winamp.skinName     = "Y2K Vector Skin";
+        meta.winamp.trackTitle   = "MIDNIGHT TAPE 2001 (VIP)";
+        meta.winamp.deckSnapshot = wa.captureSoftwareDeckSnapshot();
+        meta.winamp.hasEq        = true;
+        meta.winamp.hasPlaylist  = true;
+        meta.winamp.hasArtDeck   = true;
+
+        juce::Image wsImg (juce::Image::ARGB, 1108, 610, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (wsImg);
+            g.fillAll (juce::Colour (0xff140a18));
+            g.setColour (PinkXP::sel);
+            g.drawRect (0, 0, 1108, 610, 4);
+        }
+        const auto c16 = y2k::sharecard::renderShareCard (wsImg, y2k::sharecard::AspectRatio::landscape16x9, meta);
+        const auto c34 = y2k::sharecard::renderShareCard (wsImg, y2k::sharecard::AspectRatio::portrait3x4,   meta);
+        const bool ok16 = c16.image.isValid() && c16.image.getWidth() == 1920 && c16.image.getHeight() == 1080
+                       && ! c16.winampSpotlightBounds.isEmpty()
+                       && ! c16.winampSpotlightBounds.intersects (c16.frameBounds)
+                       && ! c16.winampSpotlightBounds.intersects (c16.specBarBounds);
+        const bool ok34 = c34.image.isValid() && c34.image.getWidth() == 1440 && c34.image.getHeight() == 1920
+                       && ! c34.winampSpotlightBounds.isEmpty()
+                       && ! c34.winampSpotlightBounds.intersects (c34.frameBounds)
+                       && ! c34.winampSpotlightBounds.intersects (c34.moduleRosterBounds);
+        check (ok16 && ok34, "T6.3 Upgraded P09 Share Card (16:9 & 3:4) renders non-overlapping Winamp spotlight + palette chips");
+    }
+
+    // T6.4 Issue 5: ALL 5 9:16 presets + new presets have ZERO VirtuPet, ZERO Sibilance & preserve Theme/Skin/Backdrop
+    {
+        bool noPetOrSib = true;
+        for (auto id : { y2k::preset::VerticalFramePresetId::cyberBeat,
+                         y2k::preset::VerticalFramePresetId::crtUnderground,
+                         y2k::preset::VerticalFramePresetId::minimalVocal,
+                         y2k::preset::VerticalFramePresetId::fullBleedBeatMv,
+                         y2k::preset::VerticalFramePresetId::milkdropShortsStage })
+        {
+            const auto& meta = y2k::preset::getVerticalFramePresetMeta (id);
+            for (const auto& t : meta.tiles)
+            {
+                if (t.type == ModuleType::virtuPet) noPetOrSib = false;
+                if (t.type == ModuleType::waveform && t.k1 != nullptr && std::string (t.k1) == "colorSource" && t.v1 >= 1.9)
+                    noPetOrSib = false;
+            }
+        }
+
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1120, 680);
+        ed->resized();
+        PinkXP::applyTheme (PinkXP::ThemeId::starlight);
+        PinkXP::applySkin (PinkXP::SkinId::crt);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
+
+        bool layoutOnlyOk = true;
+        for (auto lp : { ModuleWorkspace::LayoutPreset::verticalCyberBeat,
+                         ModuleWorkspace::LayoutPreset::verticalFullBleedBeatMv,
+                         ModuleWorkspace::LayoutPreset::organicMusicDesk,
+                         ModuleWorkspace::LayoutPreset::dawAbletonClassic,
+                         ModuleWorkspace::LayoutPreset::dawFlStudioStrip,
+                         ModuleWorkspace::LayoutPreset::vocalPodcast })
+        {
+            ed->getWorkspace()->onLayoutPresetChanged (lp);
+            if (PinkXP::getCurrentThemeId() != PinkXP::ThemeId::starlight
+                || PinkXP::getCurrentSkin() != PinkXP::SkinId::crt
+                || PinkXP::getBackdropMode() != PinkXP::BackdropMode::greenScreen)
+                layoutOnlyOk = false;
+            for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+                if (auto* m = ed->getWorkspace()->getModule (i))
+                    if (m->getModuleType() == ModuleType::virtuPet)
+                        noPetOrSib = false;
+        }
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        ed.reset();
+
+        check (noPetOrSib && layoutOnlyOk,
+               "T6.4 All 9:16 & community presets have ZERO VirtuPet, ZERO sibilance, and obey Rule 1 (layout-only)");
+    }
+
+    // T6.5 Issue 6: Winamp playlist [SYS] Follow System Playing add/select/delete/persist-deleted/re-add lifecycle
+    {
+        const auto stickyFile = tempDir.getChildFile ("winamp_issue6_sticky.settings");
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+        WinampModule::setStickyProfileFileOverride (stickyFile);
+        WinampModule::setStickyProfileEnabled (true);
+        WinampModule::setAutoPlayOnLoadOverrideForTest (false);
+
+        bool initHasSys = false, activatedFollow = false, deletedOk = false;
+        {
+            WinampModule wa;
+            const int sysIdx = wa.findSystemFollowPlaylistIndex();
+            initHasSys = (sysIdx >= 0);
+            if (initHasSys)
+            {
+                wa.activatePlaylistTrack (sysIdx);
+                activatedFollow = wa.isFollowSystemPlaying();
+                deletedOk = wa.removePlaylistTrackAt (sysIdx)
+                         && ! wa.hasSystemFollowPlaylistEntry()
+                         && wa.hasUserRemovedSystemFollowEntryForTest()
+                         && ! wa.isFollowSystemPlaying();
+            }
+        }
+        bool persistedDeleted = false, reAddedOk = false;
+        {
+            WinampModule wa2;
+            persistedDeleted = (! wa2.hasSystemFollowPlaylistEntry() && wa2.hasUserRemovedSystemFollowEntryForTest());
+            reAddedOk        = wa2.addSystemFollowEntryToPlaylist()
+                            && wa2.hasSystemFollowPlaylistEntry()
+                            && ! wa2.hasUserRemovedSystemFollowEntryForTest();
+        }
+
+        WinampModule::setStickyProfileFileOverride ({});
+        WinampModule::clearAutoPlayOnLoadOverrideForTest();
+        if (stickyFile.existsAsFile()) stickyFile.deleteFile();
+
+        check (initHasSys && activatedFollow && deletedOk && persistedDeleted && reAddedOk,
+               "T6.5 Winamp [SYS] Follow System Playing playlist entry add/activate/delete/persist/re-add lifecycle");
+    }
+}
+
+// ============================================================================
+// Dump GM 7-Issue Round 1 Assets:
+//   - 5s@120fps BT.709 MP4 with BOTH MilkDrop + Winamp (+ART deck)
+//   - Regenerated official 9:16 Workshop preset packages (zero VirtuPet, zero sibilance)
+//   - 7 crisp Round 1 screenshots
+// ============================================================================
+void dumpGm7IssuesRound1Assets (const juce::File& mp4OutDir,
+                                const juce::File& shotOutDir,
+                                const juce::File& presetPkgOutDir)
+{
+    using namespace y2k::video_export;
+
+    mp4OutDir.createDirectory();
+    shotOutDir.createDirectory();
+    presetPkgOutDir.createDirectory();
+
+    // 0) Regenerate all 5 official 9:16 preset packages (VirtuPet-free, sibilance-free)
+    {
+        juce::String pkgErr;
+        const bool ok = y2k::preset::exportAllOfficialVerticalPresetPackages (presetPkgOutDir, pkgErr);
+        check (ok, "GM-7Issues: Exported 5 official 9:16 preset packages (zero VirtuPet, zero sibilance)", pkgErr);
+    }
+
+    const auto demo5s = generateBuiltInDemoTrack (5.0);
+
+    // Helper: create synthetic vivid album cover (pure SoftwareImageType)
+    auto makeCoverArt = [] () -> juce::Image
+    {
+        juce::Image art (juce::Image::ARGB, 160, 160, true, juce::SoftwareImageType {});
+        juce::Graphics g (art);
+        g.fillAll (juce::Colour (0xff12081c));
+        g.setColour (juce::Colour (0xff2b1440));
+        for (int y = 0; y < 160; y += 16) g.fillRect (0, y, 160, 1);
+        for (int x = 0; x < 160; x += 16) g.fillRect (x, 0, 1, 160);
+        g.setColour (juce::Colour (0xffff4fb5));
+        g.fillRect (24, 24, 112, 64);
+        g.setColour (juce::Colour (0xff00f0ff));
+        g.fillRect (36, 98, 88, 22);
+        g.setColour (juce::Colour (0xff12081c));
+        g.setFont (PinkXP::getNoteFont (16.0f, juce::Font::bold));
+        g.drawText ("2001", 24, 24, 112, 64, juce::Justification::centred, false);
+        g.setColour (juce::Colours::white);
+        g.drawRect (0, 0, 160, 160, 2);
+        return art;
+    };
+    const auto coverArt = makeCoverArt();
+
+    // 1) Export 5s@120fps BT.709 MP4 featuring BOTH MilkDrop + floating Winamp (+ART deck!)
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1120, 680);
+        ed->resized();
+        auto* ws = ed->getWorkspace();
+        while (ws->getNumModules() > 0)
+            if (auto* m = ws->getModule (0))
+                ws->removeModule (*m);
+        const auto ca = ws->getCanvasArea();
+        const int leftW = ca.getWidth() * 58 / 100;
+        auto* md = ws->addModuleByType (ModuleType::milkdrop);
+        auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
+        auto* sp = ws->addModuleByType (ModuleType::spectrum);
+        if (md != nullptr) md->setBounds (6, 6, leftW - 6, ca.getHeight() - 12);
+        if (tc != nullptr)
+        {
+            tc->setStyle (TrackCardModule::Style::studioPlate);
+            tc->setTrackTitle (juce::String::fromUTF8 ("\xe5\x8d\x88\xe5\xa4\x9c\xe9\x9c\x93\xe8\x99\xb9 // MILKDROP + WINAMP 120FPS"));
+            tc->setProducerCredit ("PROD. BY @ISAAC");
+            tc->setCustomBpm ("128");
+            tc->setCustomKey ("F#m");
+            tc->setBounds (leftW + 6, 6, ca.getWidth() - leftW - 12, 152);
+        }
+        if (sp != nullptr)
+            sp->setBounds (leftW + 6, 164, ca.getWidth() - leftW - 12, 122);
+        const auto layoutXml = ws->saveLayoutAsXml();
+        ed.reset();
+
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule waProto;
+        waProto.setRenderScale (0.85f, false);
+        waProto.setShowCoverDeck (true, false);
+        waProto.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        waProto.getAudioEngineForTest().populateDefaultStarterPlaylist();
+        waProto.addSystemFollowEntryToPlaylist();
+        auto waState = waProto.captureOfflineExportState();
+        waState.activeTrackTitle = "TOSHIKI KADOMATSU - MIDNIGHT TAPE 2001";
+        waState.coverArtist      = "PROD. BY @ISAAC";
+        waState.coverSourceBadge = "LOCAL";
+        waState.coverArtwork     = coverArt;
+
+        const auto mp4File = mp4OutDir.getChildFile ("Y2Kmeter_P08_Demo_Milkdrop_Winamp_16x9_120fps.mp4");
+        OfflineExportSpec spec;
+        spec.layoutXml         = layoutXml;
+        spec.sourceCanvasSize  = { 1108, 610 };
+        spec.sourceBackdrop    = PinkXP::BackdropMode::normal;
+        spec.format            = VideoExportFormat::landscape16x9;
+        spec.fps               = 120;
+        spec.trimStartSec      = 0.0;
+        spec.trimEndSec        = 5.0;
+        spec.outputFile        = mp4File;
+        spec.audio             = demo5s;
+        spec.hasWinampSnapshot = true;
+        spec.winampSnapshot    = waState;
+
+        FloatingModuleSnapshot fWa;
+        fWa.type           = ModuleType::winampPlayer;
+        fWa.boundsInCanvas = { leftW + 10, 294, 430, 310 };
+        fWa.moduleState    = waState.moduleState;
+        spec.floatingModules.push_back (std::move (fWa));
+
+        OfflineVideoExporter exp;
+        const auto prog   = exp.runBlocking (spec);
+        const auto probed = probeAndDecodeMp4File (mp4File, 2.5);
+        check (prog.completed && probed.valid && probed.midFrame.isValid(),
+               "GM-7Issues: Exported 5s@120fps MilkDrop+Winamp MP4",
+               "size=" + juce::String (mp4File.getSize()) + " dim=" + juce::String (probed.width) + "x" + juce::String (probed.height));
+        if (probed.midFrame.isValid())
+            check (savePng (probed.midFrame, shotOutDir.getChildFile ("02_export_mp4_milkdrop_winamp_frame.png")),
+                   "GM-7Issues: Saved 02_export_mp4_milkdrop_winamp_frame.png");
+    }
+
+    // 2) Screenshot 01: Chinese HoverHelp tooltip on TrackCard + Winamp ART deck
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1120, 680);
+        ed->resized();
+        auto* ws = ed->getWorkspace();
+        while (ws->getNumModules() > 0)
+            if (auto* m = ws->getModule (0))
+                ws->removeModule (*m);
+        auto* tc = dynamic_cast<TrackCardModule*> (ws->addModuleByType (ModuleType::trackCard));
+        tc->setStyle (TrackCardModule::Style::studioPlate);
+        tc->setTrackTitle (juce::String::fromUTF8 ("\xe5\x8d\x88\xe5\xa4\x9c\xe9\x9c\x93\xe8\x99\xb9 / MIDNIGHT TAPE 2001"));
+        tc->setProducerCredit ("PROD. BY @ISAAC");
+        tc->setCustomBpm ("128");
+        tc->setCustomKey ("F#m");
+        tc->setBounds (12, 12, 520, 190);
+
+        auto* sp = ws->addModuleByType (ModuleType::spectrum);
+        sp->setBounds (12, 210, 520, 390);
+
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule wa;
+        wa.setRenderScale (1.15f, false);
+        wa.setShowCoverDeck (true, false);
+        wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        wa.addSystemFollowEntryToPlaylist();
+        auto wst = wa.captureOfflineExportState();
+        wst.activeTrackTitle = juce::String::fromUTF8 ("\xe6\x98\x9f\xe5\xb1\x91\xe5\xa4\x9c\xe8\x88\xaa // CYBER DESK");
+        wst.coverArtwork     = coverArt;
+        wa.applyOfflineExportState (wst);
+        wa.stepOfflineExportFrame (1.0 / 60.0, demo5s.stereoPcm.getReadPointer (0) + 48000,
+                                   demo5s.stereoPcm.getReadPointer (1) + 48000, 800, 1.0);
+        const auto waSnap = wa.captureSoftwareDeckSnapshot();
+
+        juce::Image frame (juce::Image::ARGB, 1120, 680, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            ed->paintEntireComponent (g, true);
+            g.drawImageAt (waSnap, 560, 48);
+
+            // Render authentic PinkXPLookAndFeel ZH HoverHelp tooltips for TrackCard + Winamp ART deck
+            auto& lf = getPinkXPLookAndFeel();
+            const juce::String tip1 = y2k::help::moduleHelp (ModuleType::trackCard);
+            const juce::String tip2 = y2k::help::make ("Album Art Deck (ART)",
+                                                       "Show or hide the magnetic square album cover & spinning vinyl deck.");
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                const auto b1 = lf.getTooltipBounds (tip1, { 180, 215 }, { 0, 0, 1120, 680 });
+                g.setOrigin (b1.getPosition());
+                lf.drawTooltip (g, tip1, b1.getWidth(), b1.getHeight());
+            }
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                const auto b2 = lf.getTooltipBounds (tip2, { 760, 470 }, { 0, 0, 1120, 680 });
+                g.setOrigin (b2.getPosition());
+                lf.drawTooltip (g, tip2, b2.getWidth(), b2.getHeight());
+            }
+        }
+        check (savePng (frame, shotOutDir.getChildFile ("01_hoverhelp_trackcard_zh.png")),
+               "GM-7Issues: Saved 01_hoverhelp_trackcard_zh.png");
+        ed.reset();
+    }
+
+    // 3) Screenshots 03 & 04: Upgraded 16:9 & 3:4 Desk Share Cards spotlighting Winamp + 5 swatches + Free on Steam CTA
+    {
+        loadFreshLanguageAndTypeface ("en");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1120, 680);
+        ed->resized();
+        ed->getWorkspace()->loadLayoutFromXml (buildShowcaseLayoutXml (1108, 610, "en"), true);
+        proc.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> blk (2, 512);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 45; ++b)
+        {
+            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, b * 512, 512);
+            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, b * 512, 512);
+            proc.processBlock (blk, midi);
+            if ((b & 1) == 1)
+                proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
+        }
+        const auto wsImg = ed->captureShareCardWorkspaceCpu();
+
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule wa;
+        wa.setRenderScale (1.0f, false);
+        wa.setShowCoverDeck (true, false);
+        wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        auto wst = wa.captureOfflineExportState();
+        wst.activeTrackTitle = "TOSHIKI KADOMATSU - MIDNIGHT DRIVE (VIP)";
+        wst.coverArtwork     = coverArt;
+        wa.applyOfflineExportState (wst);
+        wa.stepOfflineExportFrame (1.0 / 60.0, demo5s.stereoPcm.getReadPointer (0) + 48000,
+                                   demo5s.stereoPcm.getReadPointer (1) + 48000, 800, 1.2);
+
+        auto meta = y2k::sharecard::ShareCardMetadata::fromCurrentStyle();
+        meta.activeModuleNames   = { "Track Card", "Spectrum", "Oscilloscope", "Polar Radar", "Loudness", "Winamp Player" };
+        meta.winamp.present      = true;
+        meta.winamp.skinName     = "Y2K Vector Skin";
+        meta.winamp.trackTitle   = "TOSHIKI KADOMATSU - MIDNIGHT DRIVE (VIP)";
+        meta.winamp.albumArt     = coverArt;
+        meta.winamp.deckSnapshot = wa.captureSoftwareDeckSnapshot();
+        meta.winamp.hasEq        = true;
+        meta.winamp.hasPlaylist  = true;
+        meta.winamp.hasArtDeck   = true;
+
+        const auto r16 = y2k::sharecard::renderShareCard (wsImg, y2k::sharecard::AspectRatio::landscape16x9, meta);
+        const auto r34 = y2k::sharecard::renderShareCard (wsImg, y2k::sharecard::AspectRatio::portrait3x4,   meta);
+        check (savePng (r16.image, shotOutDir.getChildFile ("03_sharecard_winamp_16x9.png")),
+               "GM-7Issues: Saved 03_sharecard_winamp_16x9.png");
+        check (savePng (r34.image, shotOutDir.getChildFile ("04_sharecard_winamp_3x4.png")),
+               "GM-7Issues: Saved 04_sharecard_winamp_3x4.png");
+        ed.reset();
+    }
+
+    // 4) Screenshot 05: Redesigned 9:16 Cyber Beat layout (zero VirtuPet, zero sibilance)
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (576, 1024);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::verticalCyberBeat);
+        ed->resized();
+        const int capW = juce::jmax (320, ed->getWidth());
+        const int capH = juce::jmax (480, ed->getHeight());
+        proc.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> blk (2, 512);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 90; ++b)
+        {
+            const int srcPos = (b * 512) % juce::jmax (512, demo5s.stereoPcm.getNumSamples() - 512);
+            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, srcPos, 512);
+            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, srcPos, 512);
+            proc.processBlock (blk, midi);
+            if ((b & 1) == 1)
+                proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
+        }
+        juce::Image frame (juce::Image::ARGB, capW, capH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            ed->paintEntireComponent (g, true);
+        }
+        check (savePng (frame, shotOutDir.getChildFile ("05_redesigned_9x16_cyber_beat.png")),
+               "GM-7Issues: Saved 05_redesigned_9x16_cyber_beat.png");
+        ed.reset();
+    }
+
+    // 5) Screenshot 06: Expanded Preset Accordion (ZH) + Organic Music Desk layout
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setSize (1280, 740);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::organicMusicDesk);
+        ed->setSize (1280, 740);
+        ed->resized();
+        proc.prepareToPlay (48000.0, 512);
+        juce::AudioBuffer<float> blk (2, 512);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 40; ++b)
+        {
+            blk.copyFrom (0, 0, demo5s.stereoPcm, 0, b * 512, 512);
+            blk.copyFrom (1, 0, demo5s.stereoPcm, 1, b * 512, 512);
+            proc.processBlock (blk, midi);
+            if ((b & 1) == 1)
+                proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
+        }
+
+        auto accState = ed->getWorkspace()->buildPresetAccordionState();
+        accState.expandedGroupIndex = 0; // Expand Everyday & Desktop (shows Organic Music Desk, Cyber Radio Cockpit, Winamp Retro Deck!)
+        y2k::ui::PresetAccordionPopup popup (accState, nullptr, nullptr);
+        const auto psz = popup.computeIdealSize();
+        popup.setBounds (0, 0, psz.x, psz.y);
+        popup.resized();
+
+        juce::Image frame (juce::Image::ARGB, 1280, 740, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            ed->paintEntireComponent (g, true);
+            const int px = 1280 - psz.x - 42;
+            const int py = 740 - psz.y - 52;
+            PinkXP::drawHardShadow (g, { px, py, psz.x, psz.y }, 6);
+            juce::Graphics::ScopedSaveState ss (g);
+            g.setOrigin (px, py);
+            popup.paintEntireComponent (g, true);
+        }
+        check (savePng (frame, shotOutDir.getChildFile ("06_accordion_new_workshop_presets_zh.png")),
+               "GM-7Issues: Saved 06_accordion_new_workshop_presets_zh.png");
+        ed.reset();
+    }
+
+    // 6) Screenshot 07: Winamp PL with [系统] 跟随系统正在播放 + Updated ExportVideoDialog (30 | 60 | 120 fps)
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        WinampModule::ScopedPreviewMode previewGuard;
+        WinampModule wa;
+        wa.setRenderScale (1.25f, false);
+        wa.setShowCoverDeck (true, false);
+        wa.setCoverArtMode (y2k::winamp::CoverArtMode::spinningVinyl);
+        wa.getAudioEngineForTest().populateDefaultStarterPlaylist();
+        wa.addSystemFollowEntryToPlaylist();
+        wa.setFollowSystemPlaying (true);
+        auto wst = wa.captureOfflineExportState();
+        wst.activeTrackTitle = juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe");
+        wst.coverArtwork     = coverArt;
+        wa.applyOfflineExportState (wst);
+        wa.stepOfflineExportFrame (1.0 / 60.0, demo5s.stereoPcm.getReadPointer (0) + 24000,
+                                   demo5s.stereoPcm.getReadPointer (1) + 24000, 800, 0.5);
+        const auto waSnap = wa.captureSoftwareDeckSnapshot();
+
+        ExportVideoCallbacks dlgCbs;
+        dlgCbs.queryWorkspaceSnapshot = []() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot s;
+            s.canvasSize = { 1108, 610 };
+            return s;
+        };
+        ExportVideoContent dlg (std::move (dlgCbs));
+        dlg.loadDemoTrack (5.0);
+        dlg.setTrimRange (0.5, 4.5);
+        dlg.setFormat (VideoExportFormat::landscape16x9);
+        dlg.setFps (120);
+        const auto dsz = dlg.computeRequiredSize();
+        dlg.setBounds (0, 0, dsz.x, dsz.y);
+        dlg.resized();
+        juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics dg (dlgImg);
+            dlg.paintEntireComponent (dg, true);
+        }
+
+        const int totalW = 1320;
+        const int totalH = 680;
+        juce::Image frame (juce::Image::ARGB, totalW, totalH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (frame);
+            g.fillAll (juce::Colour (0xff100a14));
+            g.setColour (PinkXP::sel.withAlpha (0.14f));
+            for (int x = 0; x < totalW; x += 24) g.fillRect (x, 0, 1, totalH);
+            for (int y = 0; y < totalH; y += 24) g.fillRect (0, y, totalW, 1);
+
+            const int wx = 28;
+            const int wy = (totalH - waSnap.getHeight()) / 2;
+            g.setOpacity (1.0f);
+            g.drawImageAt (waSnap, wx, wy);
+
+            const int dx = totalW - dsz.x - 28;
+            const int dy = (totalH - dsz.y) / 2;
+            PinkXP::drawHardShadow (g, { dx, dy, dsz.x, dsz.y }, 6);
+            g.setOpacity (1.0f);
+            g.drawImageAt (dlgImg, dx, dy);
+        }
+        check (savePng (frame, shotOutDir.getChildFile ("07_winamp_playlist_follow_system_zh.png")),
+               "GM-7Issues: Saved 07_winamp_playlist_follow_system_zh.png");
     }
 }
 
@@ -937,7 +1650,7 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir;
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir;
     for (int i = 1; i + 2 < argc; ++i)
     {
         if (std::string (argv[i]) == "--dump-p08-demo-and-screenshots")
@@ -945,6 +1658,18 @@ int main (int argc, char** argv)
             mp4Dir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
             shotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
         }
+        else if (std::string (argv[i]) == "--dump-gm-7issues-assets" && i + 3 < argc)
+        {
+            gmMp4Dir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+            gmShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
+            gmPkgDir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 3]);
+        }
+    }
+
+    if (gmMp4Dir != juce::File {} && gmShotDir != juce::File {} && gmPkgDir != juce::File {})
+    {
+        dumpGm7IssuesRound1Assets (gmMp4Dir, gmShotDir, gmPkgDir);
+        return gFailures == 0 ? 0 : 1;
     }
 
     if (mp4Dir != juce::File {} && shotDir != juce::File {})
@@ -962,6 +1687,7 @@ int main (int argc, char** argv)
     testEndToEndMp4Exports (tempDir);
     testMidExportCancelCleanup (tempDir);
     testDialogEditorWiringAndI18n();
+    testGm7IssuesUpgradeSuite (tempDir);
 
     tempDir.deleteRecursively();
 

@@ -244,11 +244,13 @@ public:
     std::function<void(bool)> onSteamReviewBannerAction;
     std::function<void()>    onRelaunchViaSteamRequested;
     std::function<void(bool)> onWindowSizeLockedChanged;
+    std::function<void()>    onMilkdropPresenceChanged;
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
     bool hasActiveWinampModule() const noexcept;
     bool hasFloatingWinampWindow() const noexcept;
+    bool hasActiveMilkdropModule() const noexcept;
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
     void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
@@ -1349,6 +1351,13 @@ private:
     int                    milkdrop_startup_jump_fallback_ = -1;
 
     bool         hasEmbeddedMilkdropModule() const;
+    juce::Image  renderMilkdropExportFrameOnGl (const float* pcmInterleaved, int numFrames, int width, int height);
+    void         endMilkdropExportSession();
+    std::atomic<bool>      milkdrop_export_active_{ false };
+    unsigned int           milkdrop_export_fbo_ = 0;
+    unsigned int           milkdrop_export_tex_ = 0;
+    int                    milkdrop_export_w_   = 0;
+    int                    milkdrop_export_h_   = 0;
     void         startMilkdropPresetScanAsync (bool useLike, bool forceRestart = false);
     void         stopMilkdropPresetScanThread();
     void         initMilkdropEditorResources();

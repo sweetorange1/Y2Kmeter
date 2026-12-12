@@ -496,6 +496,30 @@ bool ShareCardContent::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+juce::String ShareCardContent::getTooltip()
+{
+    if (recaptureHovered_)
+        return y2k::help::make ("Recapture", "Re-snapshot your live workspace layout and meters right now.");
+    if (copyHovered_)
+        return y2k::help::make ("Copy to Clipboard", "Copy the rendered Share Card directly to your clipboard (Ctrl+C / Cmd+C).");
+    if (saveHovered_)
+        return y2k::help::make ("Save PNG", "Save the full-resolution Share Card as a crisp PNG file (Ctrl+S / Cmd+S).");
+    if (hoveredRatioIdx_ >= 0 && hoveredRatioIdx_ < (int) ratioBtns_.size())
+    {
+        switch (ratioBtns_[(size_t) hoveredRatioIdx_].ratio)
+        {
+            case AspectRatio::landscape16x9:
+                return y2k::help::make ("16:9 Landscape", "Export at 1920x1080 widescreen (ideal for Bilibili, Reddit, and X).");
+            case AspectRatio::portrait3x4:
+                return y2k::help::make ("3:4 Portrait", "Export at 1440x1920 editorial poster (ideal for Xiaohongshu and Douyin).");
+            case AspectRatio::current:
+            default:
+                return y2k::help::make ("Current", "Keep your workspace's exact current aspect ratio with crisp Y2K framing.");
+        }
+    }
+    return {};
+}
+
 bool ShareCardContent::triggerRecaptureAction()
 {
     if (auto cb = callbacks_.onRecaptureRequested)
@@ -662,10 +686,16 @@ ShareCardDialog::ShareCardDialog (juce::Rectangle<int> anchorScreenBounds,
 
     toFront (true);
     if (content_ != nullptr)
+    {
+        tooltipWindow_ = std::make_unique<Y2KTooltipWindow> (content_);
         content_->grabKeyboardFocus();
+    }
 }
 
-ShareCardDialog::~ShareCardDialog() = default;
+ShareCardDialog::~ShareCardDialog()
+{
+    tooltipWindow_.reset();
+}
 
 void ShareCardDialog::updateCapturedWorkspace (juce::Image capturedWorkspace, ShareCardMetadata meta)
 {

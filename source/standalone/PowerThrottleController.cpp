@@ -333,6 +333,14 @@ PowerThrottleDecision PowerThrottleController::evaluate (const PowerThrottleInpu
         return makeDecision (PowerThrottleMode::normal);
     }
 
+    // MilkDrop 在场（嵌入画布或独立浮窗可见）：节能模式下绝不触发 15fps 静音降帧，
+    // 始终保持用户请求的完整帧率让 MilkDrop 丝滑渲染（全屏遮挡/锁屏 frozen 仍正常生效）。
+    if (in.hasActiveMilkdrop)
+    {
+        silenceStartSeconds_ = -1.0;
+        return makeDecision (PowerThrottleMode::normal);
+    }
+
     const bool audioActive = (in.latestAudioRmsDb > kPowerSilenceThresholdDb);
     if (audioActive)
     {

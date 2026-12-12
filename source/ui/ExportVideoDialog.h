@@ -20,6 +20,7 @@
 #include <JuceHeader.h>
 
 #include "source/export/OfflineVideoExporter.h"
+#include "source/ui/HoverHelp.h"
 
 #include <functional>
 #include <memory>
@@ -30,10 +31,15 @@ namespace y2k::video_export
 
 struct ExportVideoWorkspaceSnapshot
 {
-    juce::String         layoutXml;
-    juce::Point<int>     canvasSize     { 1108, 610 };
-    PinkXP::BackdropMode backdropMode   = PinkXP::BackdropMode::normal;
-    bool                 isPluginHost   = false;
+    juce::String                        layoutXml;
+    juce::Point<int>                    canvasSize        { 1108, 610 };
+    PinkXP::BackdropMode                backdropMode      = PinkXP::BackdropMode::normal;
+    bool                                isPluginHost      = false;
+    std::vector<FloatingModuleSnapshot> floatingModules;
+    bool                                hasWinampSnapshot = false;
+    WinampModule::OfflineExportState    winampSnapshot;
+    MilkdropFrameProvider               milkdropFrameProvider;
+    std::function<void()>               onMilkdropExportFinished;
 };
 
 struct ExportVideoCallbacks
@@ -45,6 +51,7 @@ struct ExportVideoCallbacks
 
 class ExportVideoContent final : public juce::Component,
                                  public juce::FileDragAndDropTarget,
+                                 public juce::TooltipClient,
                                  private juce::Timer
 {
 public:
@@ -77,6 +84,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
+    juce::String getTooltip() override;
 
     // juce::FileDragAndDropTarget
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -155,6 +163,7 @@ private:
     std::vector<FormatBtn> formatBtns_;
     std::vector<FpsBtn>    fpsBtns_;
 
+    double               lastDialogInteractionSec_ = -100.0;
     juce::String         hoveredId_;
     juce::String         pressedId_;
     DragHandle           activeTrimDrag_   = DragHandle::none;
@@ -181,6 +190,7 @@ private:
     void recenterInAnchorDisplay (juce::Rectangle<int> anchorScreenBounds);
 
     ExportVideoContent*    content_ = nullptr;
+    std::unique_ptr<Y2KTooltipWindow> tooltipWindow_;
     juce::Rectangle<int>   anchorScreenBounds_;
     juce::ComponentDragger dragger_;
     std::function<void()>  onCloseRequested_;

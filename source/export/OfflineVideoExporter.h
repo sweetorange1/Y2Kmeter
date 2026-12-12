@@ -20,7 +20,9 @@
 #include <JuceHeader.h>
 
 #include "source/export/Mp4VideoEncoder.h"
+#include "source/ui/ModuleWorkspace.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/modules/WinampModule.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -84,20 +86,40 @@ inline int64_t frameSampleCount (int64_t frameIndex, int sampleRate, int fps) no
 // Default timestamped MP4 filename: Y2Kmeter_BeatMV_YYYYMMDD_HHMMSS.mp4
 juce::String makeDefaultExportVideoFilename (juce::Time now = juce::Time::getCurrentTime());
 
+struct FloatingModuleSnapshot
+{
+    ModuleType           type = ModuleType::spectrum;
+    juce::Rectangle<int> boundsInCanvas;
+    juce::ValueTree      moduleState;
+};
+
+// Called once per exported video frame when MilkDrop is present in the layout.
+// Returns a SoftwareImageType juce::Image of size (width, height), or an invalid Image to use the beat-reactive software fallback.
+using MilkdropFrameProvider = std::function<juce::Image (const float* pcmInterleaved,
+                                                         int numFrames,
+                                                         int width,
+                                                         int height,
+                                                         double simTimeSec)>;
+
 struct OfflineExportSpec
 {
-    juce::String         layoutXml;
-    juce::Point<int>     sourceCanvasSize { 1108, 610 };
-    PinkXP::BackdropMode sourceBackdrop   = PinkXP::BackdropMode::normal;
-    bool                 isPluginHost     = false;
+    juce::String                        layoutXml;
+    juce::Point<int>                    sourceCanvasSize { 1108, 610 };
+    PinkXP::BackdropMode                sourceBackdrop   = PinkXP::BackdropMode::normal;
+    bool                                isPluginHost     = false;
+    std::vector<FloatingModuleSnapshot> floatingModules;
+    bool                                hasWinampSnapshot = false;
+    WinampModule::OfflineExportState    winampSnapshot;
+    MilkdropFrameProvider               milkdropFrameProvider;
+    std::function<void()>               onMilkdropExportFinished;
 
-    VideoExportFormat    format           = VideoExportFormat::landscape16x9;
-    int                  fps              = 60;
-    double               trimStartSec     = 0.0;
-    double               trimEndSec       = 5.0;
+    VideoExportFormat                   format           = VideoExportFormat::landscape16x9;
+    int                                 fps              = 60; // 30, 60, or 120
+    double                              trimStartSec     = 0.0;
+    double                              trimEndSec       = 5.0;
 
-    juce::File           outputFile;
-    LoadedExportAudio    audio;
+    juce::File                          outputFile;
+    LoadedExportAudio                   audio;
 };
 
 struct OfflineExportProgress
@@ -123,9 +145,18 @@ public:
     ~OfflineVideoExporter();
 
     // Non-blocking interactive lifecycle (call start(), then pumpInteractiveSlice() from a UI timer).
+    // Strictly yields immediately when OS user mouse/keyboard input is pending and paints at most
+    // 1 lightweight source-canvas frame per slice; all 1080p scaling, matting, NV12 & H.264/AAC run on worker thread.
     bool start (const OfflineExportSpec& spec);
     bool pumpInteractiveSlice (double maxWallMs = 14.0);
     void cancel();
+
+    // Returns true if the OS currently has unread mouse/keyboard input queued (Windows GetQueueStatus).
+    static bool hasPendingOsUserInput() noexcept;
+
+    // Last interactive UI-thread paint duration in milliseconds (for adaptive breathing-gap timer pacing).
+    double getLastInteractivePaintMs() const noexcept { return lastInteractivePaintMs_; }
+    int    getProducedFramesForTest() const noexcept  { return producedFrames_; }
 
     // Blocking headless lifecycle (used by CTest & --test-export-video-out CLI).
     OfflineExportProgress runBlocking (const OfflineExportSpec& spec,
@@ -140,20 +171,23 @@ private:
     {
         int64_t              frameIndex       = 0;
         int64_t              audioStartSample = 0;
-        juce::Image          rgbFrame;
+        juce::Image          srcCanvasFrame;   // Lightweight source-canvas software image; composited to 1080p on encoderThread_!
         std::vector<int16_t> pcm16Stereo;
     };
 
     bool initializeOfflineWorkspace (const OfflineExportSpec& spec, juce::String& errorOut);
     void runTrimPreRollWarmup();
     void renderNextFrameAndEnqueue();
-    void renderSingleFrameInto (juce::Image& dst);
+    void renderSourceCanvasFrameInto (juce::Image& dst);
+    void compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const;
     void encoderWorkerLoop();
     void stopAndJoinWorker (bool abortEncoder);
     void teardownOfflineWorkspace();
 
     OfflineExportSpec                        spec_;
     Mp4EncoderConfig                         pendingEncCfg_;
+    int                                      srcW_             = 1108;
+    int                                      srcH_             = 610;
     int                                      outW_             = 1920;
     int                                      outH_             = 1080;
     int64_t                                  trimStartSample_  = 0;
@@ -163,6 +197,7 @@ private:
     double                                   simTimeSec_       = 0.0;
     double                                   simTimeOffsetSec_ = 0.0;
     double                                   startWallSec_     = 0.0;
+    double                                   lastInteractivePaintMs_ = 0.0;
 
     // Pre-computed static showcase mat background (painted once per export for maximum speed!)
     juce::Image                              staticBackdrop_;
@@ -170,10 +205,15 @@ private:
     float                                    canvasDrawScale_  = 1.0f;
     bool                                     drawFrameBezel_   = false;
     bool                                     usedLightMat_     = false;
+    bool                                     isGreenScreenMat_ = false;
+    juce::Colour                             bezelInnerCol_    { 0xffff4fb5 };
+    juce::Colour                             bezelOuterCol_    { 0xff1a0c16 };
     juce::Rectangle<int>                     bezelFrameRc_;
 
     std::unique_ptr<Y2KmeterAudioProcessor>  offlineProc_;
     std::unique_ptr<ModuleWorkspace>         offlineWorkspace_;
+    std::vector<WinampModule*>               offlineWinampPanels_;
+    std::vector<ModulePanel*>                offlineMilkdropPanels_;
     juce::AudioBuffer<float>                 scratchAudioBuf_;
     juce::MidiBuffer                         emptyMidi_;
 

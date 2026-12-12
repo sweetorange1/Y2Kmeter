@@ -677,8 +677,8 @@ void testPresetAccordionRealDesktopPeerClicks()
         const bool c0 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (0).getCentre());
         pumpWin32MessagesForTest();
         check (c0 && popup.getState().expandedGroupIndex == 0 && ! popup.isDismissed() && ! dismissed
-               && ! popup.getPresetItemBoundsForTest (0, 0).isEmpty() && group0Items == 7,
-               "T5.3 Real desktop-peer click on group 0 (7 items) STAYS expanded and popup remains visible",
+               && ! popup.getPresetItemBoundsForTest (0, 0).isEmpty() && group0Items == 10,
+               "T5.3 Real desktop-peer click on group 0 (10 items) STAYS expanded and popup remains visible",
                "expanded=" + juce::String (popup.getState().expandedGroupIndex)
                + " dismissed=" + juce::String (popup.isDismissed() ? 1 : 0)
                + " items=" + juce::String (group0Items));

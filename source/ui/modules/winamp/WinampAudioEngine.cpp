@@ -1652,6 +1652,29 @@ TrackEntry WinampAudioEngine::makeDefaultRadioEntry()
     return e;
 }
 
+TrackEntry WinampAudioEngine::makeSystemFollowEntry()
+{
+    TrackEntry e;
+    e.streamUrl    = kSystemFollowPlaylistUri;
+    e.displayTitle = "Follow System Playing";
+    e.durationSec  = 0.0;
+    e.sampleRateHz = 48000;
+    e.bitrateKbps  = 0;
+    e.numChannels  = 2;
+    return e;
+}
+
+int WinampAudioEngine::insertTrackAt (int index, const TrackEntry& entry)
+{
+    const int clamped = juce::jlimit (0, (int) playlist_.size(), index);
+    playlist_.insert (playlist_.begin() + clamped, entry);
+    if (currentIndex_ >= clamped)
+        ++currentIndex_;
+    rebuildShuffleOrder (currentIndex_);
+    notifyChanged();
+    return clamped;
+}
+
 void WinampAudioEngine::populateDefaultStarterPlaylist (const juce::Array<juce::File>& prependAudioFiles,
                                                         AddFilesResult* outPrependResult)
 {
@@ -2109,7 +2132,12 @@ int WinampAudioEngine::addTracks (const std::vector<TrackEntry>& entries)
     int added = 0;
     for (const auto& entry : entries)
     {
-        if (entry.isStream())
+        if (entry.isSystemFollow())
+        {
+            playlist_.push_back (entry);
+            ++added;
+        }
+        else if (entry.isStream())
         {
             if (! isHttpStreamUrl (entry.streamUrl))
                 continue;
@@ -2160,7 +2188,11 @@ void WinampAudioEngine::replacePlaylist (const std::vector<TrackEntry>& entries)
 
     for (const auto& entry : entries)
     {
-        if (entry.isStream())
+        if (entry.isSystemFollow())
+        {
+            playlist_.push_back (entry);
+        }
+        else if (entry.isStream())
         {
             if (isHttpStreamUrl (entry.streamUrl))
                 playlist_.push_back (entry);
@@ -2195,7 +2227,11 @@ void WinampAudioEngine::restoreSavedPlaylistBatch (const std::vector<TrackEntry>
     playlist_.reserve (entries.size());
     for (const auto& entry : entries)
     {
-        if (entry.isStream())
+        if (entry.isSystemFollow())
+        {
+            playlist_.push_back (entry);
+        }
+        else if (entry.isStream())
         {
             if (isHttpStreamUrl (entry.streamUrl))
                 playlist_.push_back (entry);
@@ -2488,7 +2524,7 @@ int WinampAudioEngine::removeMissingLocalFiles()
 
     const bool hadCurrent = (currentIndex_ >= 0 && currentIndex_ < (int) playlist_.size());
     const TrackEntry savedCurrent = hadCurrent ? playlist_[(size_t) currentIndex_] : TrackEntry {};
-    const bool currentMissing = hadCurrent && ! savedCurrent.isStream() && ! savedCurrent.file.existsAsFile();
+    const bool currentMissing = hadCurrent && ! savedCurrent.isStream() && ! savedCurrent.isSystemFollow() && ! savedCurrent.file.existsAsFile();
 
     if (currentMissing)
         stop();
@@ -2499,7 +2535,7 @@ int WinampAudioEngine::removeMissingLocalFiles()
 
     for (const auto& item : playlist_)
     {
-        if (! item.isStream() && ! item.file.existsAsFile())
+        if (! item.isStream() && ! item.isSystemFollow() && ! item.file.existsAsFile())
             ++removed;
         else
             kept.push_back (item);
@@ -2723,6 +2759,14 @@ bool WinampAudioEngine::selectAndPlay (int index)
 {
     if (index < 0 || index >= (int) playlist_.size())
         return false;
+
+    if (playlist_[(size_t) index].isSystemFollow())
+    {
+        stop();
+        currentIndex_ = index;
+        notifyChanged();
+        return true;
+    }
 
     const bool isLocalTrack = ! playlist_[(size_t) index].isStream();
     if (isLocalTrack)

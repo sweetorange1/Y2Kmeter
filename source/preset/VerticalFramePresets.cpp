@@ -26,10 +26,12 @@ namespace
     {
         switch (id)
         {
-            case VerticalFramePresetId::crtUnderground: return "UNDERGROUND TAPE 1999";
-            case VerticalFramePresetId::minimalVocal:   return "VOCAL SESSION // MASTER";
+            case VerticalFramePresetId::crtUnderground:      return "UNDERGROUND TAPE 1999";
+            case VerticalFramePresetId::minimalVocal:        return "VOCAL SESSION // MASTER";
+            case VerticalFramePresetId::fullBleedBeatMv:     return "BEAT VISUAL MV // 128BPM";
+            case VerticalFramePresetId::milkdropShortsStage: return "MILKDROP SHORTS // 60FPS";
             case VerticalFramePresetId::cyberBeat:
-            default:                                    return "CYBER BEAT VIP // 140BPM";
+            default:                                         return "CYBER BEAT VIP // 140BPM";
         }
     }
 
@@ -98,13 +100,15 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.cutoutY0    = 0.3125f;
         m.cutoutY1    = 0.6875f;
         // 全部垂直分割点均取 k/16（在 1920px 与 1024px 下均为 8px 网格精确整数倍，杜绝缩放错位）：
-        // 上区 [0..5/16]：TrackCard + 频谱；中区 [5/16..11/16]：16:9 完整透明穿底窗；下区 [11/16..1]：极光雷达 + 蹦迪桌宠 + 示波器
+        // 上区 [0..5/16]：TrackCard + 频谱；中区 [5/16..11/16]：16:9 完整透明穿底窗；
+        // 下区 [11/16..1]：极光雷达 + 双针 VU 表 + 示波器 + 响度表（零桌宠、零齿音、对称视觉张力）
         m.tiles = {
-            { ModuleType::trackCard,    0.00f, 0.0000f, 1.00f, 0.1875f, "style", 0.0 },
-            { ModuleType::spectrum,     0.00f, 0.1875f, 1.00f, 0.3125f, "fillStyle", 4.0, "peakHold", 1.0 },
-            { ModuleType::visualStage,  0.00f, 0.6875f, 0.50f, 0.8750f, "polar_mode", 0.0, "polar_color", 0.0 },
-            { ModuleType::virtuPet,     0.50f, 0.6875f, 1.00f, 0.8750f },
-            { ModuleType::oscilloscope, 0.00f, 0.8750f, 1.00f, 1.0000f, "displayMode", 0.0 }
+            { ModuleType::trackCard,    0.000f, 0.0000f, 1.000f, 0.1875f, "style", 0.0 },
+            { ModuleType::spectrum,     0.000f, 0.1875f, 1.000f, 0.3125f, "fillStyle", 4.0, "peakHold", 1.0 },
+            { ModuleType::visualStage,  0.000f, 0.6875f, 0.500f, 0.8750f, "polar_mode", 0.0, "polar_color", 0.0 },
+            { ModuleType::vuMeter,      0.500f, 0.6875f, 1.000f, 0.8750f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 },
+            { ModuleType::oscilloscope, 0.000f, 0.8750f, 0.625f, 1.0000f, "displayMode", 0.0 },
+            { ModuleType::loudness,     0.625f, 0.8750f, 1.000f, 1.0000f, "style", 0.0 }
         };
         return m;
     }();
@@ -143,22 +147,70 @@ const VerticalFramePresetMeta& getVerticalFramePresetMeta (VerticalFramePresetId
         m.skinId      = PinkXP::SkinId::pinkXP;
         m.cutoutY0    = 0.2500f;
         m.cutoutY1    = 0.7500f;
-        // 上区 [0..4/16]：Compact Bar 铭牌 + 响度表；中区 [4/16..12/16]：超大极净透明窗；下区 [12/16..1]：齿音高亮波形 + 频谱
+        // 上区 [0..4/16]：Compact Bar 铭牌 + 响度表；中区 [4/16..12/16]：超大极净透明窗；下区 [12/16..1]：响度着色波形 + 频谱（禁用齿音）
         m.tiles = {
             { ModuleType::trackCard, 0.00f, 0.0000f, 1.00f, 0.1250f, "style", 1.0 },
             { ModuleType::loudness,  0.00f, 0.1250f, 1.00f, 0.2500f, "style", 1.0 },
-            { ModuleType::waveform,  0.00f, 0.7500f, 1.00f, 0.8750f, "colorSource", 2.0 },
+            { ModuleType::waveform,  0.00f, 0.7500f, 1.00f, 0.8750f, "colorSource", 1.0 },
             { ModuleType::spectrum,  0.00f, 0.8750f, 1.00f, 1.0000f }
+        };
+        return m;
+    }();
+
+    static const VerticalFramePresetMeta kFullBleedBeatMv = []
+    {
+        VerticalFramePresetMeta m;
+        m.id          = VerticalFramePresetId::fullBleedBeatMv;
+        m.slug        = "04_full_bleed_beat_mv_9x16";
+        m.titleEn     = "9:16 Full-Bleed Beat MV";
+        m.titleZh     = "9:16 满屏 Beat MV 舞台";
+        m.shortTagKey = "9:16 Full-Bleed Beat MV";
+        m.themeId     = PinkXP::ThemeId::blackPink;
+        m.skinId      = PinkXP::SkinId::pinkXP;
+        m.cutoutY0    = 0.0f;
+        m.cutoutY1    = 0.0f;
+        // 满画幅竖屏 MV 舞台（零中空，适配 P08 9:16 Beat MV 导出与抖音/Shorts 满屏可视化）
+        m.tiles = {
+            { ModuleType::trackCard,    0.000f, 0.0000f, 1.000f, 0.1875f, "style", 0.0 },
+            { ModuleType::visualStage,  0.000f, 0.1875f, 1.000f, 0.5000f, "polar_mode", 0.0, "polar_color", 0.0 },
+            { ModuleType::spectrum,     0.000f, 0.5000f, 1.000f, 0.6875f, "fillStyle", 4.0, "peakHold", 1.0 },
+            { ModuleType::waveform,     0.000f, 0.6875f, 1.000f, 0.8125f, "colorSource", 1.0 },
+            { ModuleType::oscilloscope, 0.000f, 0.8125f, 0.625f, 1.0000f, "displayMode", 0.0 },
+            { ModuleType::loudness,     0.625f, 0.8125f, 1.000f, 1.0000f, "style", 0.0 }
+        };
+        return m;
+    }();
+
+    static const VerticalFramePresetMeta kMilkdropShortsStage = []
+    {
+        VerticalFramePresetMeta m;
+        m.id          = VerticalFramePresetId::milkdropShortsStage;
+        m.slug        = "05_milkdrop_shorts_stage_9x16";
+        m.titleEn     = "9:16 MilkDrop Shorts Stage";
+        m.titleZh     = "9:16 MilkDrop 竖屏舞台";
+        m.shortTagKey = "9:16 MilkDrop Shorts";
+        m.themeId     = PinkXP::ThemeId::blackPink;
+        m.skinId      = PinkXP::SkinId::pinkXP;
+        m.cutoutY0    = 0.0f;
+        m.cutoutY1    = 0.0f;
+        // 满画幅竖屏 MilkDrop 巨幕 + 歌曲铭牌 + 频谱 + 双针 VU
+        m.tiles = {
+            { ModuleType::trackCard, 0.000f, 0.0000f, 1.000f, 0.1875f, "style", 0.0 },
+            { ModuleType::milkdrop,  0.000f, 0.1875f, 1.000f, 0.7500f },
+            { ModuleType::spectrum,  0.000f, 0.7500f, 0.625f, 1.0000f, "fillStyle", 4.0, "peakHold", 1.0 },
+            { ModuleType::vuMeter,   0.625f, 0.7500f, 1.000f, 1.0000f, "meterType", 0.0, "needleDialStyle", 2.0, "channels", 1.0 }
         };
         return m;
     }();
 
     switch (id)
     {
-        case VerticalFramePresetId::crtUnderground: return kCrtUnderground;
-        case VerticalFramePresetId::minimalVocal:   return kMinimalVocal;
+        case VerticalFramePresetId::crtUnderground:      return kCrtUnderground;
+        case VerticalFramePresetId::minimalVocal:        return kMinimalVocal;
+        case VerticalFramePresetId::fullBleedBeatMv:     return kFullBleedBeatMv;
+        case VerticalFramePresetId::milkdropShortsStage: return kMilkdropShortsStage;
         case VerticalFramePresetId::cyberBeat:
-        default:                                    return kCyberBeat;
+        default:                                         return kCyberBeat;
     }
 }
 
@@ -484,33 +536,36 @@ juce::Image renderVerticalFrameWorkshopPreview (VerticalFramePresetId id,
         }
     }
 
-    // 开放 16:9 透明中窗标注角标（仅角落 L 线框 + 右上角紧凑标签，绝不遮挡中心 DAW 透底效果）
-    const int cutY0 = frameRc.getY() + (int) std::round (meta.cutoutY0 * (float) frameRc.getHeight());
-    const int cutY1 = frameRc.getY() + (int) std::round (meta.cutoutY1 * (float) frameRc.getHeight());
-    const juce::Rectangle<int> cutRc (frameRc.getX() + 4, cutY0 + 3, frameRc.getWidth() - 8, juce::jmax (16, cutY1 - cutY0 - 6));
-    g.setColour (accent2);
-    const int brk = 10;
-    g.fillRect (cutRc.getX(), cutRc.getY(), brk, 2);
-    g.fillRect (cutRc.getX(), cutRc.getY(), 2, brk);
-    g.fillRect (cutRc.getRight() - brk, cutRc.getY(), brk, 2);
-    g.fillRect (cutRc.getRight() - 2, cutRc.getY(), 2, brk);
-    g.fillRect (cutRc.getX(), cutRc.getBottom() - 2, brk, 2);
-    g.fillRect (cutRc.getX(), cutRc.getBottom() - brk, 2, brk);
-    g.fillRect (cutRc.getRight() - brk, cutRc.getBottom() - 2, brk, 2);
-    g.fillRect (cutRc.getRight() - 2, cutRc.getBottom() - brk, 2, brk);
-
     auto drawSchematicLabel = [&g] (const juce::String& label, juce::Rectangle<int> rc, juce::Justification just, bool ellipsis = true)
     {
         g.drawText (label, rc, just, ellipsis);
     };
 
-    const juce::Rectangle<int> cutTag (cutRc.getX() + 6, cutRc.getY() + 5, juce::jmin (144, cutRc.getWidth() - 12), 16);
-    g.setColour (juce::Colour (0xdd0b0d14));
-    g.fillRect (cutTag);
-    g.setColour (accent2);
-    g.drawRect (cutTag, 1);
-    g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
-    drawSchematicLabel ("OPEN DAW CUTOUT", cutTag.reduced (4, 0), juce::Justification::centred, false);
+    // 开放 16:9 透明中窗标注角标（仅开放中空套框绘制；满屏 Beat MV / MilkDrop 舞台跳过）
+    if (meta.cutoutY1 > meta.cutoutY0 + 0.01f)
+    {
+        const int cutY0 = frameRc.getY() + (int) std::round (meta.cutoutY0 * (float) frameRc.getHeight());
+        const int cutY1 = frameRc.getY() + (int) std::round (meta.cutoutY1 * (float) frameRc.getHeight());
+        const juce::Rectangle<int> cutRc (frameRc.getX() + 4, cutY0 + 3, frameRc.getWidth() - 8, juce::jmax (16, cutY1 - cutY0 - 6));
+        g.setColour (accent2);
+        const int brk = 10;
+        g.fillRect (cutRc.getX(), cutRc.getY(), brk, 2);
+        g.fillRect (cutRc.getX(), cutRc.getY(), 2, brk);
+        g.fillRect (cutRc.getRight() - brk, cutRc.getY(), brk, 2);
+        g.fillRect (cutRc.getRight() - 2, cutRc.getY(), 2, brk);
+        g.fillRect (cutRc.getX(), cutRc.getBottom() - 2, brk, 2);
+        g.fillRect (cutRc.getX(), cutRc.getBottom() - brk, 2, brk);
+        g.fillRect (cutRc.getRight() - brk, cutRc.getBottom() - 2, brk, 2);
+        g.fillRect (cutRc.getRight() - 2, cutRc.getBottom() - brk, 2, brk);
+
+        const juce::Rectangle<int> cutTag (cutRc.getX() + 6, cutRc.getY() + 5, juce::jmin (144, cutRc.getWidth() - 12), 16);
+        g.setColour (juce::Colour (0xdd0b0d14));
+        g.fillRect (cutTag);
+        g.setColour (accent2);
+        g.drawRect (cutTag, 1);
+        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+        drawSchematicLabel ("OPEN DAW CUTOUT", cutTag.reduced (4, 0), juce::Justification::centred, false);
+    }
 
     // 外层 2px 硬直角 9:16 主框
     g.setColour (accent);
@@ -611,10 +666,12 @@ bool exportAllOfficialVerticalPresetPackages (const juce::File& outputRootDir,
         return false;
     }
 
-    static constexpr VerticalFramePresetId kAll[3] = {
+    static constexpr VerticalFramePresetId kAll[5] = {
         VerticalFramePresetId::cyberBeat,
         VerticalFramePresetId::crtUnderground,
-        VerticalFramePresetId::minimalVocal
+        VerticalFramePresetId::minimalVocal,
+        VerticalFramePresetId::fullBleedBeatMv,
+        VerticalFramePresetId::milkdropShortsStage
     };
 
     for (auto id : kAll)

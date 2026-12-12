@@ -257,6 +257,7 @@ private:
     InlineEditField                   inlineField_ = InlineEditField::none;
 
     // 绘制期记录的命中与丝印矩形
+    juce::Rectangle<int> coverHitRc_;
     juce::Rectangle<int> titleHitRc_;
     juce::Rectangle<int> producerHitRc_;
     juce::Rectangle<int> bpmHitRc_;

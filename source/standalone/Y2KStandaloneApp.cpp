@@ -1120,6 +1120,10 @@ public:
                     {
                         handleFloatingWindowsChanged (count);
                     };
+                    y2kEditor->onMilkdropPresenceChanged = [this]()
+                    {
+                        handlePowerThrottleTick();
+                    };
                     y2kEditor->onCtrlPShortcutPressed = [this]()
                     {
                         handleCtrlPToggleClickThrough (false);
@@ -1989,6 +1993,7 @@ private:
         y2k::standalone::PowerThrottleInput in;
         in.autoPowerSaveEnabled   = autoPowerSave_;
         in.captureProtected       = captureProtected;
+        in.hasActiveMilkdrop      = cachedEditor->hasActiveMilkdropModule();
         in.latestAudioRmsDb       = readLatestInputRmsDbLockFree();
         in.nowSeconds             = nowSec;
         in.lastInteractionSeconds = cachedEditor->getLastUiInteractionTimeSec();
