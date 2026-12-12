@@ -1416,6 +1416,7 @@ public:
     // 清空所有拼豆贴画（外部可调用；目前未提供 UI 按钮，保留给未来使用）
     void clearPerlerImages();
     int  getNumPerlerImages() const noexcept;
+    const juce::Image& getHoverPreviewImageForTest (ModuleType t) { return getHoverPreviewImage (t); }
     // 导出当前画布拼豆贴画的 (sourcePath, quantizedPixelImage) 供创意工坊安全打包（不含本地路径落盘）
     std::vector<std::pair<juce::String, juce::Image>> exportPerlerSnapshots() const;
 

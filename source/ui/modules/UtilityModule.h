@@ -58,6 +58,7 @@ private:
     mutable juce::ValueTree toolStates { "tools" };
 
     bool notesRegistered_    = false;
+    bool fromWorkshopApply_  = false;
     bool suppressStickySave_ = false;
     int  themeToken          = -1;
     int  chromaRevealToken   = -1;

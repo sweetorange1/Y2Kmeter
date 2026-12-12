@@ -1,4 +1,5 @@
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleZOrder.h"
 #include "source/ui/PerlerBeadRaster.h"
 #include "source/ui/WinWicImageLoader.h"
@@ -8,6 +9,7 @@
 #include "source/ui/toys/ToyKit.h"
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/MilkdropModule.h"
+#include "source/ui/modules/TrackCardModule.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/ui/palette/PaletteGenerator.h"
 #include "source/ui/palette/PalettePanel.h"
@@ -3111,8 +3113,10 @@ const juce::Image& ModuleWorkspace::getHoverPreviewImage (ModuleType t)
     if (mm == nullptr || ! mm->isThisTheMessageThread())
         return emptyImg;
 
-    // 懒构造（带 buildingHoverPreview_ 守卫，跳过 Milkdrop 全局置位与 Winamp 磁盘配置/自动播）
+    // 懒构造（带 buildingHoverPreview_ 与 ScopedSuppress 守卫，跳过 Milkdrop 全局置位、
+    // Winamp 磁盘配置/自动播、以及 TrackCard/Notes 粘性备份主实例注册与读写）
     const juce::ScopedValueSetter<bool> previewGuard (buildingHoverPreview_, true);
+    y2k::ui::ModuleStickyBackup::ScopedSuppress stickyPreviewSuppress;
     auto panel = factory (t);
     if (panel == nullptr) return emptyImg;
 
@@ -8235,10 +8239,41 @@ void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y
             continue;
         }
 
+        const auto ext = file.getFileExtension().toLowerCase();
+        const bool isImgExt = (ext == ".png" || ext == ".jpg" || ext == ".jpeg"
+                               || ext == ".bmp" || ext == ".gif" || ext == ".webp");
+
+        // Route image drops landing inside any visible TrackCardModule straight to its cover slot
+        // instead of creating an accidental Perler sticker behind/over it.
+        if (isImgExt)
+        {
+            TrackCardModule* hitCard = nullptr;
+            for (int mi = modules.size() - 1; mi >= 0; --mi)
+            {
+                if (auto* tc = dynamic_cast<TrackCardModule*> (modules[mi]))
+                {
+                    if (tc->isVisible() && tc->getBounds().contains (dropPos))
+                    {
+                        hitCard = tc;
+                        break;
+                    }
+                }
+            }
+            if (hitCard != nullptr)
+            {
+                if (hitCard->loadCustomCoverFromFile (file))
+                {
+                    if (hitCard->onParamChangedByUser)
+                        hitCard->onParamChangedByUser (*hitCard);
+                    repaint();
+                }
+                continue;
+            }
+        }
+
         if (layoutLocked)
             continue;
 
-        const auto ext = file.getFileExtension().toLowerCase();
         if (ext != ".png" && ext != ".jpg" && ext != ".jpeg"
             && ext != ".bmp" && ext != ".gif")
             continue;

@@ -124,6 +124,11 @@ public:
     juce::String         getLastHardwareBadgeTextForTest() const noexcept { return lastHwBadgeText_; }
     bool                 pollPlayheadChangeForTest();
     bool                 isInlineEditingActive()        const noexcept { return inlineEditor_ != nullptr && inlineEditor_->isVisible(); }
+    void                 beginInlineEditForTest (int fieldIndex);
+    void                 typeInlineTextForTest (const juce::String& txt);
+    void                 pressEscapeInlineForTest();
+    const juce::Image&   getCustomCoverDisplayForTest() const noexcept { return customCoverDisplay_; }
+    const juce::String&  getCachedCoverBase64ForTest()  const noexcept { return cachedCoverPngB64_; }
 
     // FileDragAndDropTarget（拖入 PNG/JPG 封面）
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -140,6 +145,7 @@ protected:
     void resized() override;
     void mouseEnter (const juce::MouseEvent& e) override;
     void mouseExit  (const juce::MouseEvent& e) override;
+    void mouseDown  (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
 
 private:
@@ -152,8 +158,10 @@ private:
     void rebuildCachedCoversIfNeeded (const y2k::media::SystemMediaSnapshot& snap);
 
     void beginInlineEdit (InlineEditField field, juce::Rectangle<int> bounds);
-    void commitInlineEdit (bool saveChanges);
+    void commitInlineEdit (bool saveChanges, bool fromDestructor = false);
+    void applyInlineFieldValue (InlineEditField field, const juce::String& val, bool isFinalCommit);
 
+    bool hasNonDefaultContentForStickySeed() const noexcept;
     void tryRestoreStickyBackup();
     void saveStickyBackupIfPrimary() const;
 
@@ -201,7 +209,9 @@ private:
     const bool   isPluginHost_ = false;
     bool         frameListenerAttached_ = false;
     bool         stickyRegistered_      = false;
+    bool         fromWorkshopApply_     = false;
     bool         suppressStickySave_    = false;
+    juce::String inlineOriginalText_;
 
     // 持久化配置（可导出脱敏，不含任何路径或 SMTC 私密曲目）
     Style        style_             = Style::studioPlate;

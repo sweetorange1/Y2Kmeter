@@ -759,6 +759,9 @@ struct PresetTile
 
 void applyPresetTileParams (ModulePanel& panel, const PresetTile& t)
 {
+    // Built-in layout presets allow sticky restore on creation, but preset default tile params
+    // (such as TrackCard style=0) must NEVER overwrite the user's saved sticky preferences!
+    y2k::ui::ModuleStickyBackup::ScopedWriteSuppress stickyWriteGuard;
     bool touched = false;
     auto apply = [&] (const char* k, double v)
     {

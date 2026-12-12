@@ -25,6 +25,7 @@ namespace
     }
 
     thread_local int gSuppressDepth      = 0;
+    thread_local int gWriteSuppressDepth = 0;
     thread_local int gWorkshopApplyDepth = 0;
 
     bool isTestOrBenchExecutable()
@@ -91,6 +92,22 @@ ModuleStickyBackup::ScopedSuppress::~ScopedSuppress() noexcept
 bool ModuleStickyBackup::isSuppressed() noexcept
 {
     return gSuppressDepth > 0;
+}
+
+ModuleStickyBackup::ScopedWriteSuppress::ScopedWriteSuppress() noexcept
+{
+    ++gWriteSuppressDepth;
+}
+
+ModuleStickyBackup::ScopedWriteSuppress::~ScopedWriteSuppress() noexcept
+{
+    if (gWriteSuppressDepth > 0)
+        --gWriteSuppressDepth;
+}
+
+bool ModuleStickyBackup::isWriteSuppressed() noexcept
+{
+    return gWriteSuppressDepth > 0;
 }
 
 ModuleStickyBackup::ScopedWorkshopApply::ScopedWorkshopApply() noexcept
@@ -165,6 +182,18 @@ bool ModuleStickyBackup::isEffectiveDiskIoAllowed() noexcept
     return true;
 }
 
+bool ModuleStickyBackup::hasSavedTrackCard()
+{
+    if (! isEffectiveDiskIoAllowed())
+        return false;
+
+    auto& c = config();
+    std::lock_guard<std::mutex> lk (c.mtx);
+    const auto file = (c.overrideFile != juce::File()) ? c.overrideFile : resolveDefaultBackupFile();
+    const auto root = readRootTreeUnlocked (file);
+    return root.getChildWithName ("TrackCard").isValid();
+}
+
 bool ModuleStickyBackup::loadTrackCard (TrackCardData& out)
 {
     out = TrackCardData {};
@@ -196,7 +225,7 @@ bool ModuleStickyBackup::loadTrackCard (TrackCardData& out)
 
 void ModuleStickyBackup::saveTrackCard (const TrackCardData& data)
 {
-    if (! isEffectiveDiskIoAllowed() || isWorkshopApplyActive())
+    if (! isEffectiveDiskIoAllowed() || isWriteSuppressed() || isWorkshopApplyActive())
         return;
 
     auto& c = config();
@@ -219,11 +248,23 @@ void ModuleStickyBackup::saveTrackCard (const TrackCardData& data)
     tc.setProperty ("showCoverSlot",    data.showCoverSlot,                       nullptr);
     tc.setProperty ("pixelCoverFilter", data.pixelCoverFilter,                    nullptr);
     tc.setProperty ("followSystem",     data.followSystem,                        nullptr);
-    if (data.coverArtPngB64.isNotEmpty() && data.coverArtPngB64.length() <= 65536)
+    if (data.coverArtPngB64.isNotEmpty() && data.coverArtPngB64.length() <= 163840)
         tc.setProperty ("coverArtPngB64", data.coverArtPngB64, nullptr);
     root.appendChild (tc, nullptr);
 
     writeRootTreeAtomicUnlocked (file, root);
+}
+
+bool ModuleStickyBackup::hasSavedNotes()
+{
+    if (! isEffectiveDiskIoAllowed())
+        return false;
+
+    auto& c = config();
+    std::lock_guard<std::mutex> lk (c.mtx);
+    const auto file = (c.overrideFile != juce::File()) ? c.overrideFile : resolveDefaultBackupFile();
+    const auto root = readRootTreeUnlocked (file);
+    return root.getChildWithName ("Notes").isValid();
 }
 
 bool ModuleStickyBackup::loadNotes (NotesData& out)
@@ -248,7 +289,7 @@ bool ModuleStickyBackup::loadNotes (NotesData& out)
 
 void ModuleStickyBackup::saveNotes (const NotesData& data)
 {
-    if (! isEffectiveDiskIoAllowed() || isWorkshopApplyActive())
+    if (! isEffectiveDiskIoAllowed() || isWriteSuppressed() || isWorkshopApplyActive())
         return;
 
     auto& c = config();

@@ -58,8 +58,29 @@ UtilityModule::UtilityModule()
 
 UtilityModule::~UtilityModule()
 {
-    if (tool == ToolKind::notes && view != nullptr && view->consumePendingUserEdit())
-        saveStickyNotesIfPrimary();
+    if (tool == ToolKind::notes && view != nullptr)
+    {
+        const bool hadPendingEdit = view->consumePendingUserEdit();
+        if (hadPendingEdit)
+        {
+            saveStickyNotesIfPrimary();
+        }
+        else if (notesRegistered_
+                 && ! fromWorkshopApply_
+                 && ! y2k::ui::ModuleStickyBackup::isSuppressed()
+                 && ! y2k::ui::ModuleStickyBackup::isWriteSuppressed()
+                 && ! y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
+                 && y2k::ui::ModuleStickyBackup::isPrimaryNotes (this)
+                 && ! y2k::ui::ModuleStickyBackup::hasSavedNotes())
+        {
+            juce::ValueTree snap ("notes");
+            view->save (snap);
+            const auto txt = snap.getProperty ("text", "").toString();
+            const float sz = (float) (double) snap.getProperty ("noteSize", 15.0);
+            if (txt.isNotEmpty() || std::abs (sz - 15.0f) > 0.01f)
+                saveStickyNotesIfPrimary();
+        }
+    }
 
     if (notesRegistered_)
     {
@@ -88,6 +109,7 @@ void UtilityModule::saveStickyNotesIfPrimary() const
         || ! notesRegistered_
         || suppressStickySave_
         || y2k::ui::ModuleStickyBackup::isSuppressed()
+        || y2k::ui::ModuleStickyBackup::isWriteSuppressed()
         || y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
         || ! y2k::ui::ModuleStickyBackup::isPrimaryNotes (this))
     {
@@ -202,6 +224,8 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
     bool isPrimaryNotesNow = false;
     if (kind == ToolKind::notes && ! y2k::ui::ModuleStickyBackup::isSuppressed())
     {
+        if (y2k::ui::ModuleStickyBackup::isWorkshopApplyActive())
+            fromWorkshopApply_ = true;
         if (! notesRegistered_)
         {
             notesRegistered_  = true;

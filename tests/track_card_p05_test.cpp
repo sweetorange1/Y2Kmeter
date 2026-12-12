@@ -1546,6 +1546,267 @@ void testDirective3StickyBackupForTrackCardAndNotes()
     tempFile.deleteFile();
 }
 
+void testDirective3SixBugFixesHardening()
+{
+    using y2k::ui::ModuleStickyBackup;
+    std::cout << "\n=== T10: #146 TrackCard & Notes Sticky Backup 6-Bug Hardening ===\n";
+
+    const auto tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_p05_6fix_" + juce::String (juce::Time::getHighResolutionTicks()));
+    tempDir.createDirectory();
+    const auto tempFile = tempDir.getChildFile ("module_sticky_backup.settings");
+    ModuleStickyBackup::setFileOverride (tempFile);
+    ModuleStickyBackup::setEnabled (true);
+
+    AnalyserHub hub;
+    hub.prepare (48000.0, 512);
+
+    // Fix 1A: Inline edit on Title, Producer, BPM, Key -> delete WITHOUT pressing Enter -> re-add restores ALL 4!
+    {
+        TrackCardModule tc (hub, false);
+        tc.setBounds (0, 0, 460, 160);
+
+        tc.beginInlineEditForTest (1); // title
+        tc.typeInlineTextForTest ("CYBER DRIFT 2000");
+        // Switching directly to producer commits title automatically, then type producer without Enter
+        tc.beginInlineEditForTest (2); // producer
+        tc.typeInlineTextForTest ("PROD. BY @NEON");
+        tc.beginInlineEditForTest (3); // bpm
+        tc.typeInlineTextForTest ("144");
+        tc.beginInlineEditForTest (4); // key
+        tc.typeInlineTextForTest ("D#m");
+        // Destroy tc directly WITHOUT pressing Enter while key editor is still active!
+    }
+    {
+        TrackCardModule tcAfter (hub, false);
+        check (tcAfter.getTrackTitle() == "CYBER DRIFT 2000"
+               && tcAfter.getProducerCredit() == "PROD. BY @NEON"
+               && tcAfter.getCustomBpm() == "144"
+               && tcAfter.getCustomKey() == "D#m",
+               "Fix 1A: Inline edits on Title/Producer/BPM/Key persist & restore even if deleted without Enter");
+
+        // Fix 1B: Inline edit Escape reverts BOTH live UI AND sticky backup cleanly!
+        tcAfter.beginInlineEditForTest (3); // bpm
+        tcAfter.typeInlineTextForTest ("999");
+        tcAfter.pressEscapeInlineForTest();
+        ModuleStickyBackup::TrackCardData probe;
+        check (tcAfter.getCustomBpm() == "144"
+               && ModuleStickyBackup::loadTrackCard (probe) && probe.customBpm == "144",
+               "Fix 1B: Inline edit Escape cleanly reverts both live UI and sticky backup");
+
+        // Fix 1C: Clicking outside inlineEditor onto TrackCard commits inline edit cleanly
+        tcAfter.beginInlineEditForTest (4); // key
+        tcAfter.typeInlineTextForTest ("Gm");
+        auto& ms = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> outsidePt (440.0f, 148.0f);
+        juce::MouseEvent clickOutside (ms, outsidePt, juce::ModifierKeys::leftButtonModifier,
+                                       0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                       &tcAfter, &tcAfter, juce::Time::getCurrentTime(),
+                                       outsidePt, juce::Time::getCurrentTime(), 1, false);
+        static_cast<juce::Component*> (&tcAfter)->mouseDown (clickOutside);
+        check (! tcAfter.isInlineEditingActive() && tcAfter.getCustomKey() == "Gm",
+               "Fix 1C: mouseDown outside inlineEditor commits inline edit");
+    }
+
+    // Fix 2A: Real 1024x1024 PNG & 1024x1024 JPEG cover loadCustomCoverFromFile -> guaranteed non-empty Base64 -> full restore!
+    {
+        juce::Image hiRes (juce::Image::ARGB, 1024, 1024, true, juce::SoftwareImageType {});
+        {
+            juce::Image::BitmapData bd (hiRes, juce::Image::BitmapData::writeOnly);
+            // High-entropy noise pattern to stress-test PNG size cascade into JPEG fallback if needed
+            uint32_t rng = 0x12345678u;
+            for (int y = 0; y < 1024; ++y)
+            {
+                for (int x = 0; x < 1024; ++x)
+                {
+                    rng = rng * 1664525u + 1013904223u;
+                    const uint8_t r = (uint8_t) ((rng >> 16) & 0xffu);
+                    const uint8_t g = (uint8_t) (((x * 3 + y * 5) ^ (rng >> 8)) & 0xffu);
+                    const uint8_t b = (uint8_t) ((rng >> 24) & 0xffu);
+                    bd.setPixelColour (x, y, juce::Colour::fromRGB (r, g, b));
+                }
+            }
+        }
+
+        const auto pngFile = tempDir.getChildFile ("cover_1024.png");
+        {
+            juce::FileOutputStream fos (pngFile);
+            juce::PNGImageFormat png;
+            png.writeImageToStream (hiRes, fos);
+        }
+        const auto jpgFile = tempDir.getChildFile ("cover_1024.jpg");
+        {
+            juce::FileOutputStream fos (jpgFile);
+            juce::JPEGImageFormat jpg;
+            jpg.setQuality (0.92f);
+            jpg.writeImageToStream (hiRes, fos);
+        }
+
+        {
+            TrackCardModule tc (hub, false);
+            const bool pngOk = tc.loadCustomCoverFromFile (pngFile);
+            const bool pngB64Ok = tc.getCachedCoverBase64ForTest().isNotEmpty();
+            check (pngOk && pngB64Ok && tc.hasCustomCoverImage(),
+                   "Fix 2A-PNG: 1024x1024 high-entropy PNG decodes & encodes guaranteed non-empty Base64",
+                   "b64Len=" + juce::String (tc.getCachedCoverBase64ForTest().length()));
+
+            const bool jpgOk = tc.loadCustomCoverFromFile (jpgFile);
+            const bool jpgB64Ok = tc.getCachedCoverBase64ForTest().isNotEmpty();
+            tc.setStyle (TrackCardModule::Style::compactBar);
+            tc.setShowBpmKeyEnabled (true);
+            tc.setShowCoverSlotEnabled (true);
+            tc.setPixelCoverFilterEnabled (true);
+            check (jpgOk && jpgB64Ok && tc.hasCustomCoverImage(),
+                   "Fix 2A-JPG: 1024x1024 JPEG decodes & encodes guaranteed non-empty Base64",
+                   "b64Len=" + juce::String (tc.getCachedCoverBase64ForTest().length()));
+        }
+
+        // Recreate fresh TrackCard -> verify ALL fields + customCoverSrc_ + customCoverDisplay_ + Drawer params!
+        {
+            TrackCardModule tcRecreated (hub, false);
+            check (tcRecreated.getTrackTitle() == "CYBER DRIFT 2000"
+                   && tcRecreated.getProducerCredit() == "PROD. BY @NEON"
+                   && tcRecreated.getCustomBpm() == "144"
+                   && tcRecreated.getCustomKey() == "Gm"
+                   && tcRecreated.getStyle() == TrackCardModule::Style::compactBar
+                   && tcRecreated.isShowBpmKeyEnabled()
+                   && tcRecreated.isShowCoverSlotEnabled()
+                   && tcRecreated.isPixelCoverFilterEnabled()
+                   && tcRecreated.hasCustomCoverImage()
+                   && tcRecreated.getCustomCoverDisplayForTest().isValid()
+                   && tcRecreated.getParamText ("trackTitle") == "CYBER DRIFT 2000"
+                   && tcRecreated.getParamText ("producerCredit") == "PROD. BY @NEON"
+                   && tcRecreated.getParamText ("customBpm") == "144"
+                   && tcRecreated.getParamText ("customKey") == "Gm"
+                   && tcRecreated.getParamValue ("style") > 0.5
+                   && tcRecreated.getParamValue ("pixelCoverFilter") > 0.5,
+                   "Fix 2A-Restore: Recreated TrackCard restores all fields, cover src+display & drawer params");
+        }
+
+        // Fix 2B: ModuleWorkspace::filesDropped onto visible TrackCardModule routes to cover slot (NOT Perler sticker!)
+        {
+            ModuleWorkspace ws;
+            ws.setBounds (0, 0, 800, 600);
+            auto tc = std::make_unique<TrackCardModule> (hub, false);
+            tc->clearCustomCoverImage();
+            tc->setBounds (40, 40, 420, 152);
+            auto* tcPtr = tc.get();
+            ws.addModule (std::move (tc), false);
+            tcPtr->setBounds (40, 40, 420, 152);
+
+            ws.filesDropped ({ pngFile.getFullPathName() }, 120, 100);
+            check (tcPtr->hasCustomCoverImage() && ws.getNumPerlerImages() == 0,
+                   "Fix 2B: ModuleWorkspace::filesDropped over TrackCard routes to cover slot (0 accidental Perler stickers)");
+        }
+    }
+
+    // Fix 3: Hover preview (ScopedSuppress inside ModuleWorkspace::getHoverPreviewImage) never disturbs registry or backup!
+    {
+        ModuleWorkspace ws;
+        ws.setBounds (0, 0, 800, 600);
+        ws.setModuleFactory ([&hub] (ModuleType t) -> std::unique_ptr<ModulePanel>
+        {
+            if (t == ModuleType::trackCard)
+                return std::make_unique<TrackCardModule> (hub, false);
+            if (t == ModuleType::utility)
+                return std::make_unique<UtilityModule>();
+            return nullptr;
+        });
+
+        const auto& previewImg = ws.getHoverPreviewImageForTest (ModuleType::trackCard);
+        check (previewImg.isValid() && ModuleStickyBackup::getLiveTrackCardCountForTest() == 0,
+               "Fix 3: Hover preview thumbnail renders cleanly without disturbing sticky registry");
+    }
+
+    // Fix 4: Built-in layout preset (ScopedWriteSuppress) restores user sticky TrackCard WITHOUT clobbering saved style!
+    {
+        ModuleStickyBackup::TrackCardData before;
+        ModuleStickyBackup::loadTrackCard (before);
+        check (before.style == (int) TrackCardModule::Style::compactBar,
+               "Fix 4 precheck: sticky backup holds style=CompactBar (1)");
+
+        {
+            ModuleStickyBackup::ScopedWriteSuppress writeGuard;
+            TrackCardModule presetCard (hub, false);
+            const bool restoredInsideGuard = (presetCard.getTrackTitle() == "CYBER DRIFT 2000"
+                                              && presetCard.getCustomBpm() == "144"
+                                              && presetCard.hasCustomCoverImage());
+            // Built-in preset forces tile param style=0 on this tile
+            presetCard.setParamValue ("style", 0.0);
+            check (restoredInsideGuard && presetCard.getStyle() == TrackCardModule::Style::studioPlate,
+                   "Fix 4A: ScopedWriteSuppress still allows sticky restore while applying preset tile style");
+        }
+
+        ModuleStickyBackup::TrackCardData after;
+        ModuleStickyBackup::loadTrackCard (after);
+        check (after.style == (int) TrackCardModule::Style::compactBar
+               && after.trackTitle == "CYBER DRIFT 2000" && after.customBpm == "144",
+               "Fix 4B: Built-in preset tile style=0 does NOT clobber user sticky style=1 in backup");
+    }
+
+    // Fix 5: Pre-existing Primary TrackCard & Notes loaded from settings (no prior backup) seed backup on delete;
+    //        Workshop cards NEVER seed backup on delete!
+    {
+        tempFile.deleteFile();
+        check (! ModuleStickyBackup::hasSavedTrackCard() && ! ModuleStickyBackup::hasSavedNotes(),
+               "Fix 5 precheck: fresh backup file absent");
+
+        // Workshop card deleted -> MUST NOT seed backup!
+        {
+            ModuleStickyBackup::ScopedWorkshopApply wsGuard;
+            TrackCardModule wsCard (hub, false);
+            juce::ValueTree st ("state");
+            st.setProperty ("trackTitle", "WORKSHOP ONLY", nullptr);
+            wsCard.restoreModuleSpecificState (st);
+        }
+        check (! ModuleStickyBackup::hasSavedTrackCard(),
+               "Fix 5A: Deleting a Workshop-applied TrackCard NEVER seeds personal sticky backup");
+
+        // Pre-existing user card loaded via restoreModuleSpecificState (e.g. Y2Kmeter.settings) -> deleted -> seeds once!
+        {
+            TrackCardModule legacyCard (hub, false);
+            juce::ValueTree st ("state");
+            st.setProperty ("trackTitle", "FROM LEGACY SETTINGS", nullptr);
+            st.setProperty ("producerCredit", "PROD. BY @LEGACY", nullptr);
+            st.setProperty ("customBpm", "126", nullptr);
+            st.setProperty ("customKey", "Em", nullptr);
+            legacyCard.restoreModuleSpecificState (st);
+        }
+        {
+            TrackCardModule readded (hub, false);
+            check (readded.getTrackTitle() == "FROM LEGACY SETTINGS"
+                   && readded.getProducerCredit() == "PROD. BY @LEGACY"
+                   && readded.getCustomBpm() == "126"
+                   && readded.getCustomKey() == "Em",
+                   "Fix 5B: Pre-existing primary TrackCard seeds sticky backup on delete when no prior backup existed");
+        }
+
+        // Pre-existing primary Notes loaded via restoreModuleSpecificState -> deleted -> seeds once!
+        {
+            UtilityModule legacyNotes;
+            juce::ValueTree st ("state");
+            st.setProperty ("tool", (int) y2k::util::ToolKind::notes, nullptr);
+            juce::ValueTree tools ("tools");
+            juce::ValueTree nt ("notes");
+            nt.setProperty ("text", "Legacy mixing note", nullptr);
+            nt.setProperty ("noteSize", 18.0, nullptr);
+            tools.appendChild (nt, nullptr);
+            st.appendChild (tools, nullptr);
+            legacyNotes.restoreModuleSpecificState (st);
+        }
+        {
+            UtilityModule readdedNotes;
+            readdedNotes.selectTool (y2k::util::ToolKind::notes);
+            check (readdedNotes.getNotesTextForTest() == "Legacy mixing note"
+                   && std::abs (readdedNotes.getNotesFontSizeForTest() - 18.0f) < 0.01f,
+                   "Fix 5C: Pre-existing primary Notes seeds sticky backup on delete when no prior backup existed");
+        }
+    }
+
+    ModuleStickyBackup::setFileOverride ({});
+    tempDir.deleteRecursively();
+}
+
 } // namespace
 
 int main (int argc, char* argv[])
@@ -1568,6 +1829,7 @@ int main (int argc, char* argv[])
     testRound2SeqlockStoppedScrubDrawerAndFollowDoubleClick();
     testRound2NarrowCardImageBombAndOnboardingPolish();
     testDirective3StickyBackupForTrackCardAndNotes();
+    testDirective3SixBugFixesHardening();
 
     if (dumpDir != juce::File())
         dumpP05Screenshots (dumpDir);

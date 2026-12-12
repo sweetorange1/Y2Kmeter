@@ -69,6 +69,16 @@ public:
     };
     static bool isSuppressed() noexcept;
 
+    // Allows sticky restore on module creation, suppresses sticky overwrite (e.g. built-in layout presets)
+    struct ScopedWriteSuppress
+    {
+        ScopedWriteSuppress() noexcept;
+        ~ScopedWriteSuppress() noexcept;
+        ScopedWriteSuppress (const ScopedWriteSuppress&) = delete;
+        ScopedWriteSuppress& operator= (const ScopedWriteSuppress&) = delete;
+    };
+    static bool isWriteSuppressed() noexcept;
+
     struct ScopedWorkshopApply
     {
         ScopedWorkshopApply() noexcept;
@@ -78,8 +88,10 @@ public:
     };
     static bool isWorkshopApplyActive() noexcept;
 
+    static bool hasSavedTrackCard();
     static bool loadTrackCard (TrackCardData& out);
     static void saveTrackCard (const TrackCardData& data);
+    static bool hasSavedNotes();
     static bool loadNotes (NotesData& out);
     static void saveNotes (const NotesData& data);
     static void clearFileForTest();

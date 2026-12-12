@@ -50,22 +50,38 @@ namespace
         if (! src.isValid())
             return {};
 
-        const auto thumb = makeSquareSoftwareCover (src, 64);
-        juce::MemoryOutputStream mos;
-        juce::PNGImageFormat png;
-        if (! png.writeImageToStream (thumb, mos))
-            return {};
+        // Cascade PNG 128 -> 96 -> 64 -> 48 -> JPEG 96 -> JPEG 64 so NO valid dropped cover
+        // can ever silently drop to empty Base64 (<= 96 KB raw / <= 128 KB Base64).
+        constexpr size_t kMaxRawBytes = 96u * 1024u;
+        static constexpr int kPngSides[] = { 128, 96, 64, 48 };
+        for (int side : kPngSides)
+        {
+            const auto thumb = makeSquareSoftwareCover (src, side);
+            juce::MemoryOutputStream mos;
+            juce::PNGImageFormat png;
+            if (png.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= kMaxRawBytes)
+                return juce::Base64::toBase64 (mos.getData(), mos.getDataSize());
+        }
 
-        // 防膨胀红线：单张工程本地封面 Base64 严格限制 <= 48 KB
-        if (mos.getDataSize() == 0 || mos.getDataSize() > 36u * 1024u)
-            return {};
-
-        return juce::Base64::toBase64 (mos.getData(), mos.getDataSize());
+        const struct JpegAttempt { int side; float quality; } kJpegAttempts[] = {
+            { 96, 0.88f },
+            { 64, 0.72f }
+        };
+        for (const auto& ja : kJpegAttempts)
+        {
+            const auto thumb = makeSquareSoftwareCover (src, ja.side);
+            juce::MemoryOutputStream mos;
+            juce::JPEGImageFormat jpg;
+            jpg.setQuality (ja.quality);
+            if (jpg.writeImageToStream (thumb, mos) && mos.getDataSize() > 0 && mos.getDataSize() <= kMaxRawBytes)
+                return juce::Base64::toBase64 (mos.getData(), mos.getDataSize());
+        }
+        return {};
     }
 
     juce::Image decodeCoverFromBase64 (const juce::String& b64)
     {
-        if (b64.isEmpty() || b64.length() > 65536)
+        if (b64.isEmpty() || b64.length() > 163840)
             return {};
 
         juce::MemoryOutputStream decoded;
@@ -76,11 +92,11 @@ namespace
             return {};
 
        #if JUCE_WINDOWS
-        return y2k::winwic::decodeMemorySafe (decoded.getData(), decoded.getDataSize(), 128);
+        return y2k::winwic::decodeMemorySafe (decoded.getData(), decoded.getDataSize(), 512);
        #else
         juce::MemoryInputStream mis (decoded.getData(), decoded.getDataSize(), false);
         auto img = juce::ImageFileFormat::loadFrom (mis);
-        return img.isValid() ? makeSquareSoftwareCover (img, 96) : juce::Image();
+        return img.isValid() ? makeSquareSoftwareCover (img, 128) : juce::Image();
        #endif
     }
 
@@ -413,11 +429,12 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
     setDefaultSize (420, 152);
     setMinSize (260, 70);
 
+    fromWorkshopApply_ = y2k::ui::ModuleStickyBackup::isWorkshopApplyActive();
     if (! y2k::ui::ModuleStickyBackup::isSuppressed())
     {
         stickyRegistered_ = true;
         const bool isPrimary = y2k::ui::ModuleStickyBackup::registerTrackCard (this);
-        if (isPrimary && ! y2k::ui::ModuleStickyBackup::isWorkshopApplyActive())
+        if (isPrimary && ! fromWorkshopApply_)
             tryRestoreStickyBackup();
     }
 
@@ -427,7 +444,24 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
 TrackCardModule::~TrackCardModule()
 {
     stopTimer();
-    commitInlineEdit (false);
+    // Commit any active inline edit directly to sticky backup before unregistering (no UI callbacks in dtor!)
+    commitInlineEdit (true, /*fromDestructor=*/true);
+
+    // Pre-existing primary card seed-on-delete safety: if user loaded a card from Y2Kmeter.settings
+    // and deleted it before making a new edit, seed sticky backup once (never overwrite an existing backup
+    // and never save Workshop cards!).
+    if (stickyRegistered_
+        && ! fromWorkshopApply_
+        && ! y2k::ui::ModuleStickyBackup::isSuppressed()
+        && ! y2k::ui::ModuleStickyBackup::isWriteSuppressed()
+        && ! y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
+        && y2k::ui::ModuleStickyBackup::isPrimaryTrackCard (this)
+        && ! y2k::ui::ModuleStickyBackup::hasSavedTrackCard()
+        && hasNonDefaultContentForStickySeed())
+    {
+        saveStickyBackupIfPrimary();
+    }
+
     if (stickyRegistered_)
     {
         y2k::ui::ModuleStickyBackup::unregisterTrackCard (this);
@@ -439,6 +473,21 @@ TrackCardModule::~TrackCardModule()
         frameListenerAttached_ = false;
     }
     mediaSub_.reset();
+}
+
+bool TrackCardModule::hasNonDefaultContentForStickySeed() const noexcept
+{
+    return (trackTitle_ != "UNTITLED PROJECT")
+        || (producerCredit_ != "PROD. BY @Y2K")
+        || customBpm_.isNotEmpty()
+        || customKey_.isNotEmpty()
+        || cachedCoverPngB64_.isNotEmpty()
+        || (style_ != Style::studioPlate)
+        || (! showBpmKey_)
+        || (! showTransportBar_)
+        || (! showCoverSlot_)
+        || pixelCoverFilter_
+        || followSystem_;
 }
 
 void TrackCardModule::tryRestoreStickyBackup()
@@ -484,6 +533,7 @@ void TrackCardModule::saveStickyBackupIfPrimary() const
     if (! stickyRegistered_
         || suppressStickySave_
         || y2k::ui::ModuleStickyBackup::isSuppressed()
+        || y2k::ui::ModuleStickyBackup::isWriteSuppressed()
         || y2k::ui::ModuleStickyBackup::isWorkshopApplyActive()
         || ! y2k::ui::ModuleStickyBackup::isPrimaryTrackCard (this))
     {
@@ -816,14 +866,16 @@ bool TrackCardModule::loadCustomCoverFromFile (const juce::File& file)
     if (fileSize <= 0 || fileSize > (juce::int64) (8u * 1024u * 1024u))
         return false;
 
-   #if JUCE_WINDOWS
-    auto img = y2k::winwic::decodeFileSafe (file, 256);
-   #else
     juce::MemoryBlock mb;
-    if (! file.loadFileAsData (mb))
+    if (! file.loadFileAsData (mb) || mb.getSize() < 12)
         return false;
+
     if (! validateCoverImageHeaderBytes (mb.getData(), mb.getSize(), 4096, 8u * 1024u * 1024u))
         return false;
+
+   #if JUCE_WINDOWS
+    auto img = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
+   #else
     auto raw = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
     auto img = raw.isValid() ? makeSquareSoftwareCover (raw, 128) : juce::Image();
    #endif
@@ -1065,6 +1117,16 @@ void TrackCardModule::mouseExit (const juce::MouseEvent& e)
     }
 }
 
+void TrackCardModule::mouseDown (const juce::MouseEvent& e)
+{
+    if (isInlineEditingActive() && inlineEditor_ != nullptr
+        && ! inlineEditor_->getBounds().contains (e.getPosition()))
+    {
+        commitInlineEdit (true);
+    }
+    ModulePanel::mouseDown (e);
+}
+
 // ==========================================================
 // 双击内联编辑（严控焦点释放，绝不劫持 DAW 空格走带）
 // ==========================================================
@@ -1133,9 +1195,16 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
     else if (field == InlineEditField::producer) initText = producerCredit_;
     else if (field == InlineEditField::bpm)      initText = customBpm_;
     else if (field == InlineEditField::key)      initText = customKey_;
+    inlineOriginalText_ = initText;
     inlineEditor_->setText (initText, false);
     inlineEditor_->selectAll();
 
+    inlineEditor_->onTextChange = [this]
+    {
+        if (inlineEditor_ == nullptr || inlineField_ == InlineEditField::none)
+            return;
+        applyInlineFieldValue (inlineField_, inlineEditor_->getText(), /*isFinalCommit=*/false);
+    };
     inlineEditor_->onReturnKey = [this] { commitInlineEdit (true); };
     inlineEditor_->onEscapeKey = [this] { commitInlineEdit (false); };
     inlineEditor_->onFocusLost = [this] { commitInlineEdit (true); };
@@ -1159,7 +1228,42 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
     inlineEditor_->grabKeyboardFocus();
 }
 
-void TrackCardModule::commitInlineEdit (bool saveChanges)
+void TrackCardModule::applyInlineFieldValue (InlineEditField field, const juce::String& val, bool isFinalCommit)
+{
+    const auto trimmed = val.trim();
+    if (field == InlineEditField::title)
+        setTrackTitle (isFinalCommit ? (trimmed.isNotEmpty() ? trimmed : "UNTITLED PROJECT") : val);
+    else if (field == InlineEditField::producer)
+        setProducerCredit (isFinalCommit ? trimmed : val);
+    else if (field == InlineEditField::bpm)
+        setCustomBpm (trimmed);
+    else if (field == InlineEditField::key)
+        setCustomKey (trimmed);
+}
+
+void TrackCardModule::beginInlineEditForTest (int fieldIndex)
+{
+    const auto field = static_cast<InlineEditField> (juce::jlimit (1, 4, fieldIndex));
+    juce::Rectangle<int> rc (12, 12, 160, 24);
+    if (field == InlineEditField::title && ! titleHitRc_.isEmpty())       rc = titleHitRc_;
+    else if (field == InlineEditField::producer && ! producerHitRc_.isEmpty()) rc = producerHitRc_;
+    else if (field == InlineEditField::bpm && ! bpmHitRc_.isEmpty())      rc = bpmHitRc_;
+    else if (field == InlineEditField::key && ! keyHitRc_.isEmpty())      rc = keyHitRc_;
+    beginInlineEdit (field, rc);
+}
+
+void TrackCardModule::typeInlineTextForTest (const juce::String& txt)
+{
+    if (inlineEditor_ != nullptr)
+        inlineEditor_->setText (txt, true);
+}
+
+void TrackCardModule::pressEscapeInlineForTest()
+{
+    commitInlineEdit (false);
+}
+
+void TrackCardModule::commitInlineEdit (bool saveChanges, bool fromDestructor)
 {
     if (inlineEditor_ == nullptr)
     {
@@ -1168,33 +1272,39 @@ void TrackCardModule::commitInlineEdit (bool saveChanges)
     }
 
     auto ed = std::move (inlineEditor_);
-    const auto field = inlineField_;
-    inlineField_ = InlineEditField::none;
+    const auto field     = inlineField_;
+    const auto origText  = inlineOriginalText_;
+    inlineField_         = InlineEditField::none;
+    inlineOriginalText_.clear();
 
-    ed->onReturnKey = nullptr;
-    ed->onEscapeKey = nullptr;
-    ed->onFocusLost = nullptr;
+    ed->onTextChange = nullptr;
+    ed->onReturnKey  = nullptr;
+    ed->onEscapeKey  = nullptr;
+    ed->onFocusLost  = nullptr;
 
     const juce::String nextVal = ed->getText().trim();
-    ed->giveAwayKeyboardFocus();
+    if (! fromDestructor)
+        ed->giveAwayKeyboardFocus();
     removeChildComponent (ed.get());
 
     if (saveChanges)
     {
-        if (field == InlineEditField::title)
-            setTrackTitle (nextVal.isNotEmpty() ? nextVal : "UNTITLED PROJECT");
-        else if (field == InlineEditField::producer)
-            setProducerCredit (nextVal);
-        else if (field == InlineEditField::bpm)
-            setCustomBpm (nextVal);
-        else if (field == InlineEditField::key)
-            setCustomKey (nextVal);
-
-        refreshControlPanel();
-        if (onParamChangedByUser)
-            onParamChangedByUser (*this);
+        applyInlineFieldValue (field, nextVal, /*isFinalCommit=*/true);
+        if (! fromDestructor)
+        {
+            refreshControlPanel();
+            if (onParamChangedByUser)
+                onParamChangedByUser (*this);
+        }
     }
-    repaint();
+    else
+    {
+        // Escape: revert any live-typed changes back to original value & sticky backup cleanly
+        applyInlineFieldValue (field, origText, /*isFinalCommit=*/false);
+    }
+
+    if (! fromDestructor)
+        repaint();
 }
 
 // ==========================================================
