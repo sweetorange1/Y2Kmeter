@@ -98,6 +98,23 @@ void ObsGuideContent::refreshState()
     repaint();
 }
 
+juce::String ObsGuideContent::resolveStatusNote() const
+{
+    switch (statusKind_)
+    {
+        case StatusKind::locked:              return y2k::tr ("Window size locked - click again anytime to unlock.");
+        case StatusKind::unlocked:            return y2k::tr ("Window size unlocked.");
+        case StatusKind::backdropNormal:      return y2k::tr ("Switched to Normal (Opaque) backdrop.");
+        case StatusKind::backdropTransparent: return y2k::tr ("Switched to True Transparent - check Allow Transparency in OBS.");
+        case StatusKind::backdropGreen:       return y2k::tr ("Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.");
+        case StatusKind::presetCyber:         return y2k::tr ("Applied 9:16 Cyber Beat vertical frame!");
+        case StatusKind::presetCrt:           return y2k::tr ("Applied 9:16 CRT Underground vertical frame!");
+        case StatusKind::presetVocal:         return y2k::tr ("Applied 9:16 Minimal Vocal vertical frame!");
+        case StatusKind::none:
+        default:                              return {};
+    }
+}
+
 juce::Rectangle<int> ObsGuideContent::getButtonBoundsByIdForTest (const juce::String& id) const
 {
     for (const auto& b : buttons_)
@@ -363,10 +380,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
     // 4) Footer Status Note
     {
         auto msgRc = footerRc_.withTrimmedRight (PinkXP::ui (100));
+        const juce::String activeStatus = resolveStatusNote();
         g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::plain));
-        g.setColour (statusNote_.isNotEmpty() ? PinkXP::sel : PinkXP::ink.withAlpha (0.76f));
-        const juce::String foot = statusNote_.isNotEmpty()
-                                      ? statusNote_
+        g.setColour (activeStatus.isNotEmpty() ? PinkXP::sel : PinkXP::ink.withAlpha (0.76f));
+        const juce::String foot = activeStatus.isNotEmpty()
+                                      ? activeStatus
                                       : y2k::tr ("Toolbar stays visible while you set up. Right-click Tray or Taskbar anytime to switch back to Normal.");
         g.drawText (foot, msgRc, juce::Justification::centredLeft, true);
     }
@@ -443,9 +461,7 @@ void ObsGuideContent::mouseDown (const juce::MouseEvent& e)
         state_.windowSizeLocked = nextLocked;
         if (auto cb = callbacks_.onToggleWindowSizeLock)
             cb (nextLocked);
-        statusNote_ = nextLocked
-                          ? y2k::tr ("Window size locked - click again anytime to unlock.")
-                          : y2k::tr ("Window size unlocked.");
+        statusKind_ = nextLocked ? StatusKind::locked : StatusKind::unlocked;
         refreshState();
         return;
     }
@@ -508,17 +524,17 @@ bool ObsGuideContent::keyPressed (const juce::KeyPress& key)
 juce::String ObsGuideContent::getTooltip()
 {
     if (lockHovered_)
-        return y2k::help::make ("Lock Window Size", "Prevent accidental resizing during OBS capture and keep full FPS without eco throttling.");
+        return y2k::help::make (y2k::tr ("Lock Window Size"), y2k::tr ("Prevent accidental resizing during OBS capture and keep full FPS without eco throttling."));
     if (langHovered_)
-        return y2k::help::make ("Language", "Switch the interface language (English / Chinese).");
-    if (hoveredId_ == "bg_normal")
-        return y2k::help::make ("Normal Backdrop", "Standard opaque Y2K window background.");
-    if (hoveredId_ == "bg_transparent")
-        return y2k::help::make ("True Transparent", "Per-pixel transparent background for OBS Window Capture (check Allow Transparency in OBS).");
-    if (hoveredId_ == "bg_green")
-        return y2k::help::make ("Green Screen #00FF00", "Solid #00FF00 chroma-key backdrop for OBS Chroma Key filter.");
+        return y2k::help::make (y2k::tr ("Language"), y2k::tr ("Switch the interface language (English / Chinese)."));
+    if (hoveredId_ == "bg_normal" || hoveredId_ == "backdrop_normal")
+        return y2k::help::make (y2k::tr ("Normal Backdrop"), y2k::tr ("Standard opaque Y2K window background."));
+    if (hoveredId_ == "bg_transparent" || hoveredId_ == "backdrop_transparent")
+        return y2k::help::make (y2k::tr ("True Transparent"), y2k::tr ("Per-pixel transparent background for OBS Window Capture (check Allow Transparency in OBS)."));
+    if (hoveredId_ == "bg_green" || hoveredId_ == "backdrop_green")
+        return y2k::help::make (y2k::tr ("Green Screen #00FF00"), y2k::tr ("Solid #00FF00 chroma-key backdrop for OBS Chroma Key filter."));
     if (hoveredId_.startsWith ("preset_"))
-        return y2k::help::make ("9:16 Vertical Frame", "Apply this 9:16 vertical recording layout without changing your theme or skin.");
+        return y2k::help::make (y2k::tr ("9:16 Vertical Frame"), y2k::tr ("Apply this 9:16 vertical recording layout without changing your theme or skin."));
     return {};
 }
 
@@ -536,39 +552,39 @@ void ObsGuideContent::handleButtonClick (const juce::String& id)
         state_.activeBackdrop = PinkXP::BackdropMode::normal;
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::normal);
-        statusNote_ = y2k::tr ("Switched to Normal (Opaque) backdrop.");
+        statusKind_ = StatusKind::backdropNormal;
     }
     else if (id == "backdrop_transparent")
     {
         state_.activeBackdrop = PinkXP::BackdropMode::transparent;
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::transparent);
-        statusNote_ = y2k::tr ("Switched to True Transparent - check Allow Transparency in OBS.");
+        statusKind_ = StatusKind::backdropTransparent;
     }
     else if (id == "backdrop_green")
     {
         state_.activeBackdrop = PinkXP::BackdropMode::greenScreen;
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::greenScreen);
-        statusNote_ = y2k::tr ("Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.");
+        statusKind_ = StatusKind::backdropGreen;
     }
     else if (id == "preset_cyber")
     {
         if (auto cb = callbacks_.onApplyVerticalPreset)
             cb (y2k::preset::VerticalFramePresetId::cyberBeat);
-        statusNote_ = y2k::tr ("Applied 9:16 Cyber Beat vertical frame!");
+        statusKind_ = StatusKind::presetCyber;
     }
     else if (id == "preset_crt")
     {
         if (auto cb = callbacks_.onApplyVerticalPreset)
             cb (y2k::preset::VerticalFramePresetId::crtUnderground);
-        statusNote_ = y2k::tr ("Applied 9:16 CRT Underground vertical frame!");
+        statusKind_ = StatusKind::presetCrt;
     }
     else if (id == "preset_vocal")
     {
         if (auto cb = callbacks_.onApplyVerticalPreset)
             cb (y2k::preset::VerticalFramePresetId::minimalVocal);
-        statusNote_ = y2k::tr ("Applied 9:16 Minimal Vocal vertical frame!");
+        statusKind_ = StatusKind::presetVocal;
     }
 
     refreshState();
@@ -630,6 +646,15 @@ void ObsGuideDialog::refreshState()
 {
     if (content_ != nullptr)
         content_->refreshState();
+}
+
+void ObsGuideDialog::refreshLanguageAndTheme()
+{
+    setName (y2k::tr ("Y2K METER // OBS CAPTURE HELP"));
+    setBackgroundColour (PinkXP::face);
+    if (content_ != nullptr)
+        content_->refreshLanguageAndTheme();
+    repaint();
 }
 
 void ObsGuideDialog::closeButtonPressed()

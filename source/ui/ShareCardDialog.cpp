@@ -79,13 +79,64 @@ ShareCardContent::ShareCardContent (juce::Image capturedWorkspace,
     ratioBtns_.push_back ({ AspectRatio::landscape16x9, {} });
     ratioBtns_.push_back ({ AspectRatio::portrait3x4,   {} });
 
-    statusNote_ = y2k::tr ("Workspace only - zero desktop wallpaper captured. 1 click to copy or save PNG.");
+    statusKind_ = StatusKind::defaultHint;
     regenerateCard();
 }
 
 ShareCardContent::~ShareCardContent()
 {
     fileChooser_.reset();
+}
+
+juce::String ShareCardContent::resolveStatusNote() const
+{
+    switch (statusKind_)
+    {
+        case StatusKind::recapturing:
+            return y2k::tr ("Recapturing live workspace frame...");
+        case StatusKind::copiedOk:
+           #if JUCE_MAC
+            return y2k::tr ("Copied to clipboard! Press Cmd+V in WeChat / QQ / Discord / Xiaohongshu.");
+           #else
+            return y2k::tr ("Copied to clipboard! Press Ctrl+V in WeChat / QQ / Discord / Xiaohongshu.");
+           #endif
+        case StatusKind::copyError:
+            return y2k::tr ("Could not write to clipboard - try Save PNG instead.");
+        case StatusKind::savedOk:
+            return y2k::tr ("Saved PNG:") + (statusSavedFile_.isNotEmpty() ? (" " + statusSavedFile_) : juce::String {});
+        case StatusKind::saveError:
+            return y2k::tr ("Failed to save PNG file - check folder permissions.");
+        case StatusKind::defaultHint:
+        default:
+            return y2k::tr ("Workspace only - zero desktop wallpaper captured. 1 click to copy or save PNG.");
+    }
+}
+
+juce::String ShareCardContent::getStatusNoteForTest() const
+{
+    return resolveStatusNote();
+}
+
+juce::String ShareCardContent::getWindowTitleTextForTest() const
+{
+    return y2k::tr ("Y2K METER // DESK SHARE CARD");
+}
+
+juce::String ShareCardContent::getCopyButtonTextForTest() const
+{
+    return y2k::tr ("Copy to Clipboard");
+}
+
+void ShareCardContent::refreshLanguageAndTheme()
+{
+    auto fresh = ShareCardMetadata::fromCurrentStyle();
+    fresh.activeModuleNames = meta_.activeModuleNames;
+    fresh.winamp            = meta_.winamp;
+    fresh.includeSteamBadge = meta_.includeSteamBadge;
+    meta_ = std::move (fresh);
+    regenerateCard();
+    rebuildLayout();
+    repaint();
 }
 
 juce::Point<int> ShareCardContent::computeRequiredSize() const
@@ -101,7 +152,8 @@ void ShareCardContent::setCapturedWorkspace (juce::Image capturedWorkspace, Shar
     meta_              = std::move (meta);
     statusIsSuccess_   = false;
     statusIsError_     = false;
-    statusNote_        = y2k::tr ("Workspace only - zero desktop wallpaper captured. 1 click to copy or save PNG.");
+    statusKind_        = StatusKind::defaultHint;
+    statusSavedFile_.clear();
     regenerateCard();
     rebuildPreviewCache();
     repaint();
@@ -309,7 +361,7 @@ void ShareCardContent::paint (juce::Graphics& g)
     g.drawRect (statusStripRc_, 1);
     g.setFont (PinkXP::getNoteFont (9.5f, statusIsSuccess_ || statusIsError_ ? juce::Font::bold : juce::Font::plain));
     g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::ink);
-    g.drawText (statusNote_, statusStripRc_.reduced (8, 0), juce::Justification::centredLeft, true);
+    g.drawText (resolveStatusNote(), statusStripRc_.reduced (8, 0), juce::Justification::centredLeft, true);
 
     // 5) Bottom 2 action buttons: [Copy to Clipboard] | [Save PNG]
     const auto actionFont = PinkXP::getNoteFont (11.5f, juce::Font::bold);
@@ -499,22 +551,22 @@ bool ShareCardContent::keyPressed (const juce::KeyPress& key)
 juce::String ShareCardContent::getTooltip()
 {
     if (recaptureHovered_)
-        return y2k::help::make ("Recapture", "Re-snapshot your live workspace layout and meters right now.");
+        return y2k::help::make (y2k::tr ("Recapture"), y2k::tr ("Re-snapshot your live workspace layout and meters right now."));
     if (copyHovered_)
-        return y2k::help::make ("Copy to Clipboard", "Copy the rendered Share Card directly to your clipboard (Ctrl+C / Cmd+C).");
+        return y2k::help::make (y2k::tr ("Copy to Clipboard"), y2k::tr ("Copy the rendered Share Card directly to your clipboard (Ctrl+C / Cmd+C)."));
     if (saveHovered_)
-        return y2k::help::make ("Save PNG", "Save the full-resolution Share Card as a crisp PNG file (Ctrl+S / Cmd+S).");
+        return y2k::help::make (y2k::tr ("Save PNG"), y2k::tr ("Save the full-resolution Share Card as a crisp PNG file (Ctrl+S / Cmd+S)."));
     if (hoveredRatioIdx_ >= 0 && hoveredRatioIdx_ < (int) ratioBtns_.size())
     {
         switch (ratioBtns_[(size_t) hoveredRatioIdx_].ratio)
         {
             case AspectRatio::landscape16x9:
-                return y2k::help::make ("16:9 Landscape", "Export at 1920x1080 widescreen (ideal for Bilibili, Reddit, and X).");
+                return y2k::help::make (y2k::tr ("16:9 Landscape"), y2k::tr ("Export at 1920x1080 widescreen (ideal for Bilibili, Reddit, and X)."));
             case AspectRatio::portrait3x4:
-                return y2k::help::make ("3:4 Portrait", "Export at 1440x1920 editorial poster (ideal for Xiaohongshu and Douyin).");
+                return y2k::help::make (y2k::tr ("3:4 Portrait"), y2k::tr ("Export at 1440x1920 editorial poster (ideal for Xiaohongshu and Douyin)."));
             case AspectRatio::current:
             default:
-                return y2k::help::make ("Current", "Keep your workspace's exact current aspect ratio with crisp Y2K framing.");
+                return y2k::help::make (y2k::tr ("Current"), y2k::tr ("Keep your workspace's exact current aspect ratio with crisp Y2K framing."));
         }
     }
     return {};
@@ -526,7 +578,7 @@ bool ShareCardContent::triggerRecaptureAction()
     {
         statusIsSuccess_ = false;
         statusIsError_   = false;
-        statusNote_      = y2k::tr ("Recapturing live workspace frame...");
+        statusKind_      = StatusKind::recapturing;
         repaint();
         cb();
         return true;
@@ -549,11 +601,7 @@ bool ShareCardContent::triggerCopyAction()
     {
         statusIsSuccess_ = true;
         statusIsError_   = false;
-       #if JUCE_MAC
-        statusNote_      = y2k::tr ("Copied to clipboard! Press Cmd+V in WeChat / QQ / Discord / Xiaohongshu.");
-       #else
-        statusNote_      = y2k::tr ("Copied to clipboard! Press Ctrl+V in WeChat / QQ / Discord / Xiaohongshu.");
-       #endif
+        statusKind_      = StatusKind::copiedOk;
         if (auto cb = callbacks_.onStatusFeedback)
             cb (y2k::tr ("Share card copied to clipboard!"));
     }
@@ -561,7 +609,7 @@ bool ShareCardContent::triggerCopyAction()
     {
         statusIsSuccess_ = false;
         statusIsError_   = true;
-        statusNote_      = y2k::tr ("Could not write to clipboard - try Save PNG instead.");
+        statusKind_      = StatusKind::copyError;
     }
     repaint();
     return ok;
@@ -617,7 +665,8 @@ void ShareCardContent::triggerSavePngDialog()
         {
             self->statusIsSuccess_ = true;
             self->statusIsError_   = false;
-            self->statusNote_      = y2k::tr ("Saved PNG:") + " " + dest.getFileName();
+            self->statusKind_      = StatusKind::savedOk;
+            self->statusSavedFile_ = dest.getFileName();
             if (auto cb = self->callbacks_.onStatusFeedback)
                 cb (y2k::tr ("Saved Desk Share Card PNG!"));
         }
@@ -625,7 +674,8 @@ void ShareCardContent::triggerSavePngDialog()
         {
             self->statusIsSuccess_ = false;
             self->statusIsError_   = true;
-            self->statusNote_      = y2k::tr ("Failed to save PNG file - check folder permissions.");
+            self->statusKind_      = StatusKind::saveError;
+            self->statusSavedFile_.clear();
         }
         self->repaint();
     });
@@ -701,6 +751,15 @@ void ShareCardDialog::updateCapturedWorkspace (juce::Image capturedWorkspace, Sh
 {
     if (content_ != nullptr)
         content_->setCapturedWorkspace (std::move (capturedWorkspace), std::move (meta));
+}
+
+void ShareCardDialog::refreshLanguageAndTheme()
+{
+    setName (y2k::tr ("Y2K METER // DESK SHARE CARD"));
+    setBackgroundColour (PinkXP::face);
+    if (content_ != nullptr)
+        content_->refreshLanguageAndTheme();
+    repaint();
 }
 
 void ShareCardDialog::closeButtonPressed()

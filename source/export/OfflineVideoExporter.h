@@ -140,6 +140,11 @@ struct OfflineExportSpec
     MilkdropFrameProvider               milkdropFrameProvider;
     MilkdropAsyncProvider               milkdropAsyncProvider;
     std::function<void()>               onMilkdropExportFinished;
+    juce::Image                         liveMilkdropSnapshot; // Optional read-only live MilkDrop frame for idle WYSIWYG preview
+
+    // Optional live preview frame callback during active export (throttled ~13fps, called on encoder worker thread)
+    std::function<void (juce::Image previewFrame, int currentFrame, int totalFrames, double currentTimeSec)> onPreviewFrame;
+    int                                 previewMaxEdge   = 540;
 
     VideoExportFormat                   format           = VideoExportFormat::landscape16x9;
     int                                 fps              = 60; // 30, 60, or 120
@@ -191,6 +196,11 @@ public:
                                                  int& outCheckedControls,
                                                  int& outPinkXpControls);
 
+    // Item 2: Fast, isolated single-frame WYSIWYG preview framed in the exact selected output format
+    // (16:9 / 9:16 / 1:1) — NEVER starts an encoder and NEVER locks live MilkDrop!
+    static juce::Image renderSinglePreviewFrame (const OfflineExportSpec& spec,
+                                                 int maxPreviewEdge = 640);
+
     // Last interactive UI-thread paint duration in milliseconds (for adaptive breathing-gap timer pacing).
     double getLastInteractivePaintMs() const noexcept { return lastInteractivePaintMs_; }
     int    getProducedFramesForTest() const noexcept  { return producedFrames_; }
@@ -238,7 +248,7 @@ private:
     void compositeSourceOntoOutputFrame (const juce::Image& srcCanvas, juce::Image& outFullFrame) const;
     void encoderWorkerLoop();
     void stopAndJoinWorker (bool abortEncoder);
-    void teardownOfflineWorkspace();
+    void teardownOfflineWorkspace (bool invokeExportFinishedCallback = true);
 
     OfflineExportSpec                        spec_;
     Mp4EncoderConfig                         pendingEncCfg_;

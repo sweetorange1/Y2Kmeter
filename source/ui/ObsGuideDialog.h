@@ -51,6 +51,7 @@ public:
 
     juce::Point<int> computeRequiredSize() const;
     void refreshState();
+    void refreshLanguageAndTheme() { refreshState(); }
 
     // 顶层窗口拖拽挂钩
     std::function<void (const juce::MouseEvent&)> onTitleDragStart;
@@ -84,12 +85,26 @@ private:
         bool                 primary = false;
     };
 
+    enum class StatusKind
+    {
+        none,
+        locked,
+        unlocked,
+        backdropNormal,
+        backdropTransparent,
+        backdropGreen,
+        presetCyber,
+        presetCrt,
+        presetVocal
+    };
+
     void rebuildLayout();
     void handleButtonClick (const juce::String& id);
+    juce::String resolveStatusNote() const;
 
     ObsGuideCallbacks callbacks_;
     ObsGuideState     state_;
-    juce::String      statusNote_;
+    StatusKind        statusKind_ = StatusKind::none;
 
     juce::Rectangle<int> titleBarRc_;
     juce::Rectangle<int> langBtnRc_;
@@ -119,6 +134,7 @@ public:
     ~ObsGuideDialog() override;
 
     void refreshState();
+    void refreshLanguageAndTheme();
     void closeButtonPressed() override;
     juce::BorderSize<int> getBorderThickness() const override { return {}; }
 

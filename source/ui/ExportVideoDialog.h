@@ -41,6 +41,7 @@ struct ExportVideoWorkspaceSnapshot
     MilkdropFrameProvider               milkdropFrameProvider;
     MilkdropAsyncProvider               milkdropAsyncProvider;
     std::function<void()>               onMilkdropExportFinished;
+    juce::Image                         liveMilkdropSnapshot;
 };
 
 struct ExportVideoCallbacks
@@ -69,6 +70,9 @@ public:
     void applyQuickClipDuration (double secondsOrZeroForFull);
     void startExportToFile (const juce::File& destFile);
     void cancelExport();
+    void refreshIdlePreview();
+    void updateLiveMilkdropSnapshot (juce::Image snapshot);
+    void refreshLanguageAndTheme();
 
     bool isExportRunning() const noexcept { return exporter_.isRunning(); }
 
@@ -99,12 +103,46 @@ public:
     juce::Rectangle<int> getWaveformBoundsForTest() const noexcept         { return waveformRc_; }
     juce::Rectangle<int> getFormatButtonBoundsForTest (VideoExportFormat fmt) const;
     juce::Rectangle<int> getFpsButtonBoundsForTest (int fps) const;
-    juce::Rectangle<int> getExportButtonBoundsForTest() const noexcept     { return exportBtnRc_; }
-    juce::Rectangle<int> getOpenFolderButtonBoundsForTest() const noexcept { return openFolderBtnRc_; }
+    juce::Rectangle<int> getExportButtonBoundsForTest() const noexcept         { return exportBtnRc_; }
+    juce::Rectangle<int> getOpenFolderButtonBoundsForTest() const noexcept     { return openFolderBtnRc_; }
+    juce::Rectangle<int> getPreviewWellBoundsForTest() const noexcept          { return previewWellRc_; }
+    juce::Rectangle<int> getRefreshPreviewButtonBoundsForTest() const noexcept { return refreshPreviewBtnRc_; }
+    const juce::Image&   getDisplayedPreviewImageForTest() const noexcept      { return displayedPreview_; }
+    juce::String         getWindowTitleTextForTest() const;
+    juce::String         getStatusTextForTest() const;
+    juce::String         getExportButtonTextForTest() const;
+    juce::String         getRefreshPreviewButtonTextForTest() const;
+    void                 setHoveredIdForTest (const juce::String& id)          { hoveredId_ = id; }
     void setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder = true);
+    void setVisualCompletedOverrideForTest (const juce::String& fileName, int totalFrames);
 
 private:
     enum class DragHandle { none, start, end };
+
+    enum class StatusKind
+    {
+        wysiwygHint,
+        audioLoadError,
+        audioLoaded,
+        audioLoadedTruncated,
+        demoLoaded,
+        exportStarting,
+        exportStartError,
+        exportRunningHw,
+        exportRunningSw,
+        exportFinalizing,
+        exportComplete,
+        exportCancelled,
+        exportFailed
+    };
+
+    struct LivePreviewMailbox
+    {
+        std::mutex  mtx;
+        juce::Image frame;
+        double      timeSec = 0.0;
+        bool        dirty   = false;
+    };
 
     struct FormatBtn { VideoExportFormat fmt; juce::Rectangle<int> bounds; };
     struct FpsBtn    { int fps;               juce::Rectangle<int> bounds; };
@@ -112,6 +150,9 @@ private:
 
     void timerCallback() override;
     void rebuildLayout();
+    void rebuildPreviewScaleCache();
+    juce::String resolveStatusNote() const;
+    juce::String computeStyleLanguageKey() const;
     void openAudioFileChooser();
     void openExportSaveChooser();
     void openOutputFolder();
@@ -122,6 +163,7 @@ private:
 
     ExportVideoCallbacks callbacks_;
     OfflineVideoExporter exporter_;
+    std::shared_ptr<LivePreviewMailbox> livePreviewMailbox_ { std::make_shared<LivePreviewMailbox>() };
 
     LoadedExportAudio    audio_;
     double               trimStartSec_ = 0.0;
@@ -130,17 +172,29 @@ private:
     int                  fps_          = 60;
     juce::File           lastExportedFile_;
 
-    juce::String         statusNote_;
+    StatusKind           statusKind_      = StatusKind::wysiwygHint;
+    juce::String         statusDetail_;
     bool                 statusIsSuccess_ = false;
     bool                 statusIsError_   = false;
     bool                 fileDragHover_   = false;
 
-    // Test-only visual progress override (renders active progress/ETA/Cancel state cleanly in screenshots)
-    bool                 visualProgressOverride_ = false;
-    int                  overrideCurFrame_       = 0;
-    int                  overrideTotalFrames_    = 300;
-    double               overrideEtaSec_         = 0.0;
-    bool                 overrideHwEncoder_      = true;
+    // Live / Idle WYSIWYG preview state
+    juce::Image          latestLiveMilkdropSnapshot_;
+    juce::Image          displayedPreview_;
+    juce::Image          previewScaledCache_;
+    juce::Rectangle<int> previewDrawRc_;
+    double               livePreviewTimeSec_     = 0.0;
+    bool                 previewCompletedState_  = false;
+    juce::String         lastPreviewStyleLangKey_;
+
+    // Test-only visual progress / completed overrides (for deterministic screenshots)
+    bool                 visualProgressOverride_  = false;
+    bool                 visualCompletedOverride_ = false;
+    int                  overrideCurFrame_        = 0;
+    int                  overrideTotalFrames_     = 300;
+    double               overrideEtaSec_          = 0.0;
+    bool                 overrideHwEncoder_       = true;
+    juce::String         overrideCompletedFile_;
 
     // Layout rects
     juce::Rectangle<int> titleBarRc_;
@@ -159,6 +213,11 @@ private:
     juce::Rectangle<int> footerRc_;
     juce::Rectangle<int> exportBtnRc_;
     juce::Rectangle<int> openFolderBtnRc_;
+    juce::Rectangle<int> previewCardRc_;
+    juce::Rectangle<int> previewHeaderRc_;
+    juce::Rectangle<int> refreshPreviewBtnRc_;
+    juce::Rectangle<int> previewWellRc_;
+    juce::Rectangle<int> previewMetaRc_;
 
     std::vector<ClipBtn>   clipBtns_;
     std::vector<FormatBtn> formatBtns_;
@@ -183,6 +242,8 @@ public:
     ~ExportVideoDialog() override;
 
     ExportVideoContent* getExportVideoContent() const noexcept { return content_; }
+    void refreshLanguageAndTheme();
+    void updateLiveMilkdropSnapshot (juce::Image snapshot);
 
     void closeButtonPressed() override;
     juce::BorderSize<int> getBorderThickness() const override { return {}; }

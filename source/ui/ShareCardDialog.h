@@ -49,6 +49,7 @@ public:
 
     void setCapturedWorkspace (juce::Image capturedWorkspace, ShareCardMetadata meta);
     void setAspectRatio (AspectRatio ratio);
+    void refreshLanguageAndTheme();
     AspectRatio getActiveAspectRatio() const noexcept { return activeRatio_; }
     const ShareCardRenderResult& getRenderedResult() const noexcept { return rendered_; }
 
@@ -72,7 +73,10 @@ public:
     juce::Rectangle<int> getCopyButtonBoundsForTest() const noexcept { return copyBtnRc_; }
     juce::Rectangle<int> getSaveButtonBoundsForTest() const noexcept { return saveBtnRc_; }
     juce::Rectangle<int> getPreviewWellBoundsForTest() const noexcept { return previewWellRc_; }
-    juce::String         getStatusNoteForTest() const noexcept { return statusNote_; }
+    juce::String         getStatusNoteForTest() const;
+    juce::String         getWindowTitleTextForTest() const;
+    juce::String         getCopyButtonTextForTest() const;
+    void                 setCopyHoveredForTest (bool hovered) noexcept { copyHovered_ = hovered; }
     bool                 triggerCopyAction();
     void                 triggerSavePngDialog();
     bool                 triggerRecaptureAction();
@@ -84,9 +88,20 @@ private:
         juce::Rectangle<int> bounds;
     };
 
+    enum class StatusKind
+    {
+        defaultHint,
+        recapturing,
+        copiedOk,
+        copyError,
+        savedOk,
+        saveError
+    };
+
     void rebuildLayout();
     void regenerateCard();
     void rebuildPreviewCache();
+    juce::String resolveStatusNote() const;
 
     juce::Image           capturedWorkspace_;
     ShareCardMetadata     meta_;
@@ -109,7 +124,8 @@ private:
     juce::Rectangle<int>  saveBtnRc_;
     std::vector<RatioBtn> ratioBtns_;
 
-    juce::String          statusNote_;
+    StatusKind            statusKind_       = StatusKind::defaultHint;
+    juce::String          statusSavedFile_;
     bool                  statusIsSuccess_  = false;
     bool                  statusIsError_    = false;
 
@@ -136,6 +152,7 @@ public:
     ~ShareCardDialog() override;
 
     void updateCapturedWorkspace (juce::Image capturedWorkspace, ShareCardMetadata meta);
+    void refreshLanguageAndTheme();
     ShareCardContent* getShareCardContent() const noexcept { return content_; }
 
     void closeButtonPressed() override;

@@ -35,8 +35,10 @@
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/ObsGuideDialog.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
+#include "source/ui/ShareCardDialog.h"
 #include "source/ui/ShareCardRenderer.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/WinampModule.h"
@@ -661,19 +663,28 @@ void testDialogEditorWiringAndI18n()
             const auto r120    = content.getFpsButtonBoundsForTest (120);
             const auto bExp    = content.getExportButtonBoundsForTest();
             const auto bOpen   = content.getOpenFolderButtonBoundsForTest();
+            const auto bPrevW  = content.getPreviewWellBoundsForTest();
+            const auto bRefr   = content.getRefreshPreviewButtonBoundsForTest();
 
             const bool ok = ! bBrowse.isEmpty() && ! bDemo.isEmpty() && ! bWf.isEmpty()
                          && ! f0.isEmpty() && ! f1.isEmpty() && ! f2.isEmpty()
                          && ! r30.isEmpty() && ! r60.isEmpty() && ! r120.isEmpty()
                          && ! bExp.isEmpty() && ! bOpen.isEmpty()
+                         && ! bPrevW.isEmpty() && ! bRefr.isEmpty()
+                         && content.getDisplayedPreviewImageForTest().isValid()
                          && ! bBrowse.intersects (bDemo)
                          && ! f0.intersects (f1) && ! f1.intersects (f2)
                          && ! r30.intersects (r60) && ! r60.intersects (r120)
                          && ! bExp.intersects (bOpen)
+                         && ! bExp.intersects (bPrevW)
+                         && ! bOpen.intersects (bPrevW)
+                         && ! bRefr.intersects (bPrevW)
                          && content.getLocalBounds().contains (bDemo)
                          && content.getLocalBounds().contains (f2)
                          && content.getLocalBounds().contains (r120)
-                         && content.getLocalBounds().contains (bOpen);
+                         && content.getLocalBounds().contains (bOpen)
+                         && content.getLocalBounds().contains (bPrevW)
+                         && content.getLocalBounds().contains (bRefr);
 
             juce::Image probe (juce::Image::ARGB, req.x, req.y, true, juce::SoftwareImageType {});
             {
@@ -1373,6 +1384,162 @@ void testGm7IssuesUpgradeSuite (const juce::File& tempDir)
                && badMin,
                "T6.10 Bug 5: MilkDrop GPU export supports both FBO API and Windows FBO-0 physical backbuffer clamping");
     }
+
+    // T6.11 Item 1 P0 Regression: onMilkdropExportFinished MUST be called 0 times during start()
+    //       and EXACTLY 1 time immediately when pumpInteractiveSlice() returns false on completion (and on cancel()),
+    //       BEFORE OfflineVideoExporter is destroyed — plus live onPreviewFrame callback emits valid frames!
+    {
+        int finishCountComplete = 0;
+        int previewFramesEmitted = 0;
+        bool previewAspectOk = true;
+        {
+            OfflineExportSpec spec;
+            spec.layoutXml        = buildShowcaseLayoutXml (1108, 610, "en");
+            spec.sourceCanvasSize = { 1108, 610 };
+            spec.format           = VideoExportFormat::landscape16x9;
+            spec.fps              = 30;
+            spec.trimStartSec     = 0.0;
+            spec.trimEndSec       = 0.25;
+            spec.outputFile       = tempDir.getChildFile ("t611_finish_lifecycle_complete.mp4");
+            spec.audio            = generateBuiltInDemoTrack (0.5);
+            spec.onMilkdropExportFinished = [&]() { ++finishCountComplete; };
+            spec.onPreviewFrame = [&] (juce::Image img, int /*cur*/, int /*tot*/, double /*sec*/)
+            {
+                if (img.isValid() && img.getWidth() > img.getHeight())
+                    ++previewFramesEmitted;
+                else
+                    previewAspectOk = false;
+            };
+
+            OfflineVideoExporter exp;
+            const bool started = exp.start (spec);
+            const int afterStart = finishCountComplete;
+            int guard = 0;
+            while (exp.pumpInteractiveSlice (14.0) && ++guard < 8000)
+                juce::Thread::sleep (1);
+            // Assert IMMEDIATELY after pumpInteractiveSlice() returns false, BEFORE exp goes out of scope!
+            const int afterCompleteBeforeDtor = finishCountComplete;
+            const bool done = exp.getProgress().completed;
+            check (started && done && afterStart == 0 && afterCompleteBeforeDtor == 1
+                   && previewFramesEmitted >= 1 && previewAspectOk,
+                   "T6.11a Item 1: onMilkdropExportFinished fires 0x on start(), exactly 1x immediately on completion before dtor (+ live preview stream)",
+                   "afterStart=" + juce::String (afterStart)
+                       + " afterComplete=" + juce::String (afterCompleteBeforeDtor)
+                       + " previewFrames=" + juce::String (previewFramesEmitted));
+        }
+        // Dtor MUST NOT double-invoke onMilkdropExportFinished
+        check (finishCountComplete == 1,
+               "T6.11b Item 1: OfflineVideoExporter dtor does not double-invoke onMilkdropExportFinished",
+               "finalCount=" + juce::String (finishCountComplete));
+
+        int finishCountCancel = 0;
+        {
+            OfflineExportSpec spec;
+            spec.layoutXml        = buildShowcaseLayoutXml (1108, 610, "en");
+            spec.sourceCanvasSize = { 1108, 610 };
+            spec.format           = VideoExportFormat::portrait9x16;
+            spec.fps              = 30;
+            spec.trimStartSec     = 0.0;
+            spec.trimEndSec       = 2.0;
+            spec.outputFile       = tempDir.getChildFile ("t611_finish_lifecycle_cancel.mp4");
+            spec.audio            = generateBuiltInDemoTrack (2.0);
+            spec.onMilkdropExportFinished = [&]() { ++finishCountCancel; };
+
+            OfflineVideoExporter exp;
+            const bool started = exp.start (spec);
+            const int afterStart = finishCountCancel;
+            exp.pumpInteractiveSlice (14.0);
+            exp.cancel();
+            const int afterCancelBeforeDtor = finishCountCancel;
+            check (started && afterStart == 0 && afterCancelBeforeDtor == 1,
+                   "T6.11c Item 1: onMilkdropExportFinished fires 0x on start(), exactly 1x immediately on cancel() before dtor",
+                   "afterStart=" + juce::String (afterStart) + " afterCancel=" + juce::String (afterCancelBeforeDtor));
+        }
+        check (finishCountCancel == 1,
+               "T6.11d Item 1: Cancel path dtor does not double-invoke onMilkdropExportFinished");
+    }
+
+    // T6.12 Item 3 Regression: Instant synchronous 0ms language switch (en -> zh-CN -> en) on open ExportVideoDialog & ShareCardDialog
+    {
+        loadFreshLanguageAndTypeface ("en");
+
+        ExportVideoCallbacks eCbs;
+        eCbs.queryWorkspaceSnapshot = []() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot s;
+            s.canvasSize = { 1108, 610 };
+            return s;
+        };
+        ExportVideoContent expDlg (std::move (eCbs));
+        expDlg.loadDemoTrack (5.0);
+        const auto reqE = expDlg.computeRequiredSize();
+        expDlg.setBounds (0, 0, reqE.x, reqE.y);
+        expDlg.resized();
+        expDlg.setHoveredIdForTest ("refresh_preview");
+
+        juce::Image dummyWs (juce::Image::ARGB, 320, 200, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (dummyWs);
+            g.fillAll (juce::Colour (0xff140a18));
+        }
+        y2k::sharecard::ShareCardContent scDlg (dummyWs, y2k::sharecard::ShareCardMetadata::fromCurrentStyle(), {});
+        scDlg.setCopyHoveredForTest (true);
+
+        const auto eTitleEn  = expDlg.getWindowTitleTextForTest();
+        const auto eBtnEn    = expDlg.getExportButtonTextForTest();
+        const auto eRefrEn   = expDlg.getRefreshPreviewButtonTextForTest();
+        const auto eStatusEn = expDlg.getStatusTextForTest();
+        const auto eTipEn    = expDlg.getTooltip();
+        const auto sTitleEn  = scDlg.getWindowTitleTextForTest();
+        const auto sBtnEn    = scDlg.getCopyButtonTextForTest();
+        const auto sStatusEn = scDlg.getStatusNoteForTest();
+        const auto sTipEn    = scDlg.getTooltip();
+
+        // Switch en -> zh-CN synchronously (0ms!)
+        loadFreshLanguageAndTypeface ("zh-CN");
+        expDlg.refreshLanguageAndTheme();
+        scDlg.refreshLanguageAndTheme();
+
+        const auto eTitleZh  = expDlg.getWindowTitleTextForTest();
+        const auto eBtnZh    = expDlg.getExportButtonTextForTest();
+        const auto eRefrZh   = expDlg.getRefreshPreviewButtonTextForTest();
+        const auto eStatusZh = expDlg.getStatusTextForTest();
+        const auto eTipZh    = expDlg.getTooltip();
+        const auto sTitleZh  = scDlg.getWindowTitleTextForTest();
+        const auto sBtnZh    = scDlg.getCopyButtonTextForTest();
+        const auto sStatusZh = scDlg.getStatusNoteForTest();
+        const auto sTipZh    = scDlg.getTooltip();
+
+        // Switch zh-CN -> en synchronously (0ms!)
+        loadFreshLanguageAndTypeface ("en");
+        expDlg.refreshLanguageAndTheme();
+        scDlg.refreshLanguageAndTheme();
+
+        const bool toZhOk = (eTitleZh != eTitleEn) && (eBtnZh != eBtnEn) && (eRefrZh != eRefrEn)
+                         && (eStatusZh != eStatusEn) && (eTipZh != eTipEn)
+                         && (sTitleZh != sTitleEn) && (sBtnZh != sBtnEn)
+                         && (sStatusZh != sStatusEn) && (sTipZh != sTipEn);
+        const bool backEnOk = (expDlg.getWindowTitleTextForTest() == eTitleEn)
+                           && (expDlg.getExportButtonTextForTest() == eBtnEn)
+                           && (expDlg.getRefreshPreviewButtonTextForTest() == eRefrEn)
+                           && (expDlg.getStatusTextForTest() == eStatusEn)
+                           && (expDlg.getTooltip() == eTipEn)
+                           && (scDlg.getWindowTitleTextForTest() == sTitleEn)
+                           && (scDlg.getCopyButtonTextForTest() == sBtnEn)
+                           && (scDlg.getStatusNoteForTest() == sStatusEn)
+                           && (scDlg.getTooltip() == sTipEn);
+
+        // Also verify ExportVideoContent 9:16 preview image updates aspect immediately on format switch
+        expDlg.setFormat (VideoExportFormat::portrait9x16);
+        const auto prev916 = expDlg.getDisplayedPreviewImageForTest();
+        const bool prev916Ok = prev916.isValid() && prev916.getHeight() > prev916.getWidth();
+
+        check (toZhOk && backEnOk && prev916Ok,
+               "T6.12 Item 3 & Item 2: Instant 0ms language switch (en->zh-CN->en) refreshes ExportVideoDialog & ShareCardDialog + 9:16 live preview",
+               "toZh=" + juce::String ((int) toZhOk)
+                   + " backEn=" + juce::String ((int) backEnOk)
+                   + " prev916=" + juce::String ((int) prev916Ok));
+    }
 }
 
 // ============================================================================
@@ -1939,12 +2106,16 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile;
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir;
     for (int i = 1; i + 1 < argc; ++i)
     {
         if (std::string (argv[i]) == "--dump-p08-pinkxp-shot")
         {
             pinkXpShotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-p08-preview-fix-shots")
+        {
+            previewFixShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
         }
         else if (std::string (argv[i]) == "--dump-p08-demo-and-screenshots" && i + 2 < argc)
         {
@@ -1957,6 +2128,183 @@ int main (int argc, char** argv)
             gmShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 2]);
             gmPkgDir  = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 3]);
         }
+    }
+
+    if (previewFixShotDir != juce::File {})
+    {
+        using namespace y2k::video_export;
+        previewFixShotDir.createDirectory();
+        PinkXP::setUiScale (1.0f);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+        PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+        constexpr int kW = 1280;
+        constexpr int kH = 720;
+        const auto demo5s = generateBuiltInDemoTrack (5.0);
+
+        auto buildVividMilkdropSnapshot = [] (int w, int h, double phase) -> juce::Image
+        {
+            juce::Image img (juce::Image::ARGB, w, h, true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            g.fillAll (juce::Colour (0xff0b0614));
+            const float cx = (float) w * 0.5f;
+            const float cy = (float) h * 0.5f;
+            const juce::Colour cols[4] = {
+                juce::Colour (0xffff3aa8), juce::Colour (0xff00f0ff),
+                juce::Colour (0xffa855ff), juce::Colour (0xffffd000)
+            };
+            for (int ring = 14; ring >= 1; --ring)
+            {
+                const float r = (float) ring * (float) juce::jmin (w, h) * 0.036f;
+                const float ox = std::cos ((float) phase + (float) ring * 0.45f) * 18.0f;
+                const float oy = std::sin ((float) phase * 1.3f + (float) ring * 0.35f) * 14.0f;
+                g.setColour (cols[ring % 4].withAlpha (0.85f));
+                g.drawRect (juce::roundToInt (cx + ox - r), juce::roundToInt (cy + oy - r * 0.72f),
+                            juce::roundToInt (r * 2.0f), juce::roundToInt (r * 1.44f), 2);
+            }
+            // Crisp oscilloscope ribbon across center
+            g.setColour (juce::Colour (0xff00f0ff));
+            for (int x = 16; x < w - 16; x += 6)
+            {
+                const float t = (float) x / (float) w;
+                const float y = cy + std::sin (t * 18.0f + (float) phase * 2.5f) * (float) h * 0.18f
+                                   + std::cos (t * 37.0f - (float) phase) * (float) h * 0.06f;
+                g.fillRect (x, juce::roundToInt (y) - 2, 5, 4);
+            }
+            return img;
+        };
+
+        auto buildWorkspaceAndRenderShot = [&] (const char* initialLang,
+                                                const char* switchToLang,
+                                                VideoExportFormat fmt,
+                                                int fps,
+                                                int mode /*0=idle, 1=exporting, 2=complete*/,
+                                                const juce::String& fileName)
+        {
+            loadFreshLanguageAndTypeface (initialLang);
+            ScopedStandaloneWrapper sa;
+            Y2KmeterAudioProcessor proc;
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            ed->setBounds (-24000, -24000, kW, kH);
+            ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+            ed->setVisible (true);
+            ed->resized();
+
+            auto* ws = ed->getWorkspace();
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            const auto ca = ws->getCanvasArea();
+            auto* md = ws->addModuleByType (ModuleType::milkdrop);
+            auto* sp = ws->addModuleByType (ModuleType::spectrum);
+            auto* os = ws->addModuleByType (ModuleType::oscilloscope);
+            auto* tk = ws->addModuleByType (ModuleType::tempoKey);
+            const int leftW = ca.getWidth() * 56 / 100;
+            if (md != nullptr) md->setBounds (6, 6, leftW - 6, ca.getHeight() - 12);
+            if (sp != nullptr) sp->setBounds (leftW + 6, 6, ca.getWidth() - leftW - 12, ca.getHeight() * 34 / 100);
+            if (os != nullptr) os->setBounds (leftW + 6, ca.getHeight() * 34 / 100 + 12, ca.getWidth() - leftW - 12, ca.getHeight() * 30 / 100);
+            if (tk != nullptr) tk->setBounds (leftW + 6, ca.getHeight() * 64 / 100 + 18, ca.getWidth() - leftW - 12, ca.getHeight() - (ca.getHeight() * 64 / 100 + 24));
+            const auto layoutXml = ws->saveLayoutAsXml();
+
+            proc.prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> blk (2, 512);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < 32; ++b)
+            {
+                blk.copyFrom (0, 0, demo5s.stereoPcm, 0, b * 512, 512);
+                blk.copyFrom (1, 0, demo5s.stereoPcm, 1, b * 512, 512);
+                proc.processBlock (blk, midi);
+                if ((b & 1) == 1)
+                    proc.getAnalyserHub().dispatchFrameNow ((double) ((b + 1) * 512) / 48000.0);
+            }
+
+            const auto mdSnap = buildVividMilkdropSnapshot (640, 480, mode == 2 ? 2.4 : (mode == 1 ? 1.2 : 0.4));
+
+            ExportVideoCallbacks dlgCbs;
+            dlgCbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+            {
+                ExportVideoWorkspaceSnapshot snap;
+                snap.layoutXml            = layoutXml;
+                snap.canvasSize           = { ca.getWidth(), ca.getHeight() };
+                snap.backdropMode         = PinkXP::BackdropMode::normal;
+                snap.liveMilkdropSnapshot = mdSnap;
+                return snap;
+            };
+
+            ExportVideoContent dlg (std::move (dlgCbs));
+            dlg.loadDemoTrack (5.0);
+            dlg.setTrimRange (0.4, 4.4);
+            dlg.setFormat (fmt);
+            dlg.setFps (fps);
+
+            if (switchToLang != nullptr && std::string (switchToLang) != std::string (initialLang))
+            {
+                loadFreshLanguageAndTypeface (switchToLang);
+                ed->getWorkspace()->refreshLanguageUi();
+                ed->repaint();
+                dlg.refreshLanguageAndTheme();
+            }
+
+            if (mode == 1)
+                dlg.setVisualProgressOverrideForTest (true, 168, 240, 1.8, true);
+            else if (mode == 2)
+                dlg.setVisualCompletedOverrideForTest ("Y2Kmeter_BeatMV_20261212_140000.mp4", 240);
+
+            const auto dsz = dlg.computeRequiredSize();
+            dlg.setBounds (0, 0, dsz.x, dsz.y);
+            dlg.resized();
+
+            juce::Image bgImg (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (bgImg);
+                ed->paintEntireComponent (g, true);
+                // Composite live MilkDrop visual into the background MilkDrop tile so live background looks authentic
+                if (md != nullptr)
+                {
+                    const auto mdPos = ed->getLocalPoint (md, md->getContentBounds().getPosition());
+                    const juce::Rectangle<int> mdRc (mdPos.x, mdPos.y,
+                                                     md->getContentBounds().getWidth(),
+                                                     md->getContentBounds().getHeight());
+                    y2k::sharecard::blitImageSoftwareCrisp (bgImg, mdRc, mdSnap, false, false);
+                }
+            }
+
+            juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics dg (dlgImg);
+                dlg.paintEntireComponent (dg, true);
+            }
+
+            juce::Image frame (juce::Image::ARGB, kW, kH, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (frame);
+                g.setOpacity (1.0f);
+                g.drawImageAt (bgImg, 0, 0);
+                g.setColour (juce::Colours::black.withAlpha (0.40f));
+                g.fillRect (0, 0, kW, kH);
+                const int ox = (kW - dsz.x) / 2;
+                const int oy = (kH - dsz.y) / 2;
+                PinkXP::drawHardShadow (g, { ox, oy, dsz.x, dsz.y }, 6);
+                g.setOpacity (1.0f);
+                g.drawImageAt (dlgImg, ox, oy);
+            }
+
+            check (savePng (frame, previewFixShotDir.getChildFile (fileName)),
+                   "Saved screenshot: " + fileName);
+            ed->removeFromDesktop();
+            ed.reset();
+        };
+
+        buildWorkspaceAndRenderShot ("zh-CN", nullptr, VideoExportFormat::landscape16x9, 60,  0,
+                                     "01_export_dialog_live_preview_16x9_zh.png");
+        buildWorkspaceAndRenderShot ("zh-CN", "en",    VideoExportFormat::portrait9x16,  120, 1,
+                                     "02_export_dialog_live_preview_9x16_en.png");
+        buildWorkspaceAndRenderShot ("zh-CN", nullptr, VideoExportFormat::landscape16x9, 60,  2,
+                                     "03_export_dialog_complete_milkdrop_alive_zh.png");
+
+        return gFailures == 0 ? 0 : 1;
     }
 
     if (pinkXpShotFile != juce::File {})

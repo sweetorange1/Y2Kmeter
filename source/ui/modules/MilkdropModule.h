@@ -444,6 +444,7 @@ private:
         int                         export_post_h_   = 0;
         int                         export_fps_      = 0;
         bool                        export_preset_locked_ = false;
+        GLuint                      export_last_blit_fbo_ = 0;
         void ProcessPendingExportOnGl (int surface_w, int surface_h);
         void DestroyExportFbosOnGl();
 

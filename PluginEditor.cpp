@@ -4770,7 +4770,11 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (steamResidentHandoffDialog_ != nullptr)
             steamResidentHandoffDialog_->refreshLanguageAndTheme();
         if (obsGuideDialog_ != nullptr)
-            obsGuideDialog_->refreshState();
+            obsGuideDialog_->refreshLanguageAndTheme();
+        if (exportVideoDialog_ != nullptr)
+            exportVideoDialog_->refreshLanguageAndTheme();
+        if (shareCardDialog_ != nullptr)
+            shareCardDialog_->refreshLanguageAndTheme();
         if (tutorialOverlay != nullptr && tutorialOverlay->isVisible())
         {
             refreshOnboardingCoachDescriptor();
@@ -8958,6 +8962,12 @@ void Y2KmeterAudioProcessorEditor::updateUiScaleForCurrentDisplay()
         steamReviewBanner_->refreshLanguageAndTheme();
     if (steamResidentHandoffDialog_ != nullptr)
         steamResidentHandoffDialog_->refreshLanguageAndTheme();
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshLanguageAndTheme();
+    if (exportVideoDialog_ != nullptr)
+        exportVideoDialog_->refreshLanguageAndTheme();
+    if (shareCardDialog_ != nullptr)
+        shareCardDialog_->refreshLanguageAndTheme();
 
     resized();
     repaint();
@@ -11210,6 +11220,12 @@ void Y2KmeterAudioProcessorEditor::applyLanguageChange()
         steamReviewBanner_->refreshLanguageAndTheme();
     if (steamResidentHandoffDialog_ != nullptr)
         steamResidentHandoffDialog_->refreshLanguageAndTheme();
+    if (obsGuideDialog_ != nullptr)
+        obsGuideDialog_->refreshLanguageAndTheme();
+    if (exportVideoDialog_ != nullptr)
+        exportVideoDialog_->refreshLanguageAndTheme();
+    if (shareCardDialog_ != nullptr)
+        shareCardDialog_->refreshLanguageAndTheme();
     if (powerThrottleMode_ != y2k::standalone::PowerThrottleMode::normal)
         setPowerThrottleMode (powerThrottleMode_, powerEcoFps_);
 
@@ -13521,7 +13537,11 @@ void Y2KmeterAudioProcessorEditor::newOpenGLContextCreated() {
 unsigned int Y2KmeterAudioProcessorEditor::renderMilkdropFrameCore (int fbo_w, int fbo_h, bool forceRender)
 {
   if (milkdrop_export_active_.load (std::memory_order_acquire))
-    return 0;
+  {
+    if (milkdrop_export_last_blit_fbo_ != 0 && milkdrop_export_w_ > 0 && milkdrop_export_h_ > 0)
+      return milkdrop_export_last_blit_fbo_;
+    return milkdrop_post_valid_ ? milkdrop_post_fbo_ : milkdrop_render_fbo_;
+  }
 
   using namespace juce::gl;
   auto& api = projectm_api::Api::instance();
@@ -14592,6 +14612,16 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
   //   首帧 / FBO 尺寸变化 / 非 Windows 平台则在这里同步渲染。
   //   预渲染过但尺寸变了时必须强制渲染（否则 60fps 节流会让新 FBO 空一帧）。
   GLuint blit_source_fbo = 0;
+  if (milkdrop_export_active_.load (std::memory_order_acquire))
+  {
+    // Item 1: Keep live MilkDrop visibly animated during export by blitting the latest valid export FBO!
+    if (milkdrop_export_last_blit_fbo_ != 0 && milkdrop_export_w_ > 0 && milkdrop_export_h_ > 0)
+      blit_source_fbo = milkdrop_export_last_blit_fbo_;
+    else
+      blit_source_fbo = milkdrop_post_valid_ ? milkdrop_post_fbo_ : milkdrop_render_fbo_;
+    milkdrop_pre_done_ = false;
+  }
+  else
   {
     const bool reusePre = milkdrop_pre_done_
                           && fbo_w == milkdrop_pre_w_ && fbo_h == milkdrop_pre_h_;
@@ -14602,6 +14632,44 @@ void Y2KmeterAudioProcessorEditor::renderOpenGL() {
     milkdrop_pre_done_ = false;
     milkdrop_pre_w_ = fbo_w;
     milkdrop_pre_h_ = fbo_h;
+
+    // Item 2: Non-intrusive one-shot live MilkDrop snapshot for ExportVideoDialog idle preview
+    if (milkdrop_preview_capture_pending_.exchange (false, std::memory_order_acq_rel)
+        && blit_source_fbo != 0 && fbo_w >= 32 && fbo_h >= 32 && fbo_w <= 4096 && fbo_h <= 4096)
+    {
+      GLint prevReadFbo = 0;
+      glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+      glBindFramebuffer (GL_READ_FRAMEBUFFER, blit_source_fbo);
+      std::vector<uint8_t> rgba ((size_t) fbo_w * (size_t) fbo_h * 4u, 0);
+      glPixelStorei (GL_PACK_ALIGNMENT, 1);
+      glReadPixels (0, 0, fbo_w, fbo_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      glBindFramebuffer (GL_READ_FRAMEBUFFER, static_cast<GLuint> (prevReadFbo));
+
+      juce::Image snapImg (juce::Image::ARGB, fbo_w, fbo_h, true, juce::SoftwareImageType {});
+      {
+        juce::Image::BitmapData bd (snapImg, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < fbo_h; ++y)
+        {
+          const uint8_t* srcRow = rgba.data() + static_cast<size_t> (fbo_h - 1 - y) * static_cast<size_t> (fbo_w) * 4u;
+          for (int x = 0; x < fbo_w; ++x)
+          {
+            const uint8_t* px = srcRow + static_cast<size_t> (x) * 4u;
+            bd.setPixelColour (x, y, juce::Colour::fromRGB (px[0], px[1], px[2]));
+          }
+        }
+      }
+      {
+        std::lock_guard<std::mutex> lk (milkdrop_preview_snapshot_mutex_);
+        milkdrop_live_preview_snapshot_ = snapImg;
+      }
+      juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+      juce::MessageManager::callAsync ([safeEd, snapImg]() mutable
+      {
+        if (auto* ed = safeEd.getComponent())
+          if (ed->exportVideoDialog_ != nullptr && ! ed->editorBeingDestructed.load (std::memory_order_acquire))
+            ed->exportVideoDialog_->updateLiveMilkdropSnapshot (std::move (snapImg));
+      });
+    }
   }
 
 
@@ -14889,6 +14957,13 @@ void Y2KmeterAudioProcessorEditor::renderGlDirectModulesZOrdered (float dpiScale
 
             int sw = std::max (gw / milkdrop_render_scale_, 1);
             int sh = std::max (gh / milkdrop_render_scale_, 1);
+            if (milkdropBlitSourceFbo != 0
+                && (milkdropBlitSourceFbo == milkdrop_export_fbo_ || milkdropBlitSourceFbo == milkdrop_export_post_fbo_)
+                && milkdrop_export_w_ > 0 && milkdrop_export_h_ > 0)
+            {
+              sw = milkdrop_export_w_;
+              sh = milkdrop_export_h_;
+            }
 
             Y2K_DIAG_PHASE ("gl:BlitFramebuffer (milkdrop -> screen)");
             glBindFramebuffer (GL_READ_FRAMEBUFFER, milkdropBlitSourceFbo);
@@ -15017,8 +15092,21 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
     juce::gl::glDeleteTextures(1, &milkdrop_export_tex_);
     milkdrop_export_tex_ = 0;
   }
+  if (milkdrop_export_post_fbo_ != 0) {
+    juce::gl::glDeleteFramebuffers(1, &milkdrop_export_post_fbo_);
+    milkdrop_export_post_fbo_ = 0;
+  }
+  if (milkdrop_export_post_tex_ != 0) {
+    juce::gl::glDeleteTextures(1, &milkdrop_export_post_tex_);
+    milkdrop_export_post_tex_ = 0;
+  }
   milkdrop_export_w_ = 0;
   milkdrop_export_h_ = 0;
+  milkdrop_export_post_w_ = 0;
+  milkdrop_export_post_h_ = 0;
+  milkdrop_export_fps_ = 0;
+  milkdrop_export_preset_locked_ = false;
+  milkdrop_export_last_blit_fbo_ = 0;
   milkdrop_export_active_.store (false, std::memory_order_release);
   if (milkdrop_render_fbo_ != 0) {
     juce::gl::glDeleteFramebuffers(1, &milkdrop_render_fbo_);
@@ -17349,6 +17437,9 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
                 if (auto* ed = safeEd.getComponent())
                     ed->endMilkdropExportSession();
             };
+            snap.liveMilkdropSnapshot = self->getCachedLiveMilkdropSnapshot();
+            if (! self->milkdrop_export_active_.load (std::memory_order_acquire))
+                self->requestLiveMilkdropPreviewSnapshot();
         }
         return snap;
     };
@@ -17606,6 +17697,7 @@ void Y2KmeterAudioProcessorEditor::processPendingMilkdropExportOnGl()
         glBindFramebuffer (GL_FRAMEBUFFER, readFbo);
         glPixelStorei (GL_PACK_ALIGNMENT, 1);
         glReadPixels (0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        milkdrop_export_last_blit_fbo_ = readFbo;
         ok = true;
     }
 
@@ -17718,6 +17810,11 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
             milkdrop_export_post_h_        = 0;
             milkdrop_export_fps_           = 0;
             milkdrop_export_preset_locked_ = false;
+            milkdrop_export_last_blit_fbo_ = 0;
+            // Item 1: Reset frame throttle & post-tint validity so live real-time audio MilkDrop resumes in <16ms!
+            milkdrop_next_render_sec_      = 0.0;
+            milkdrop_post_valid_           = false;
+            milkdrop_pre_done_             = false;
 
             if (milkdrop_pm_handle_ != nullptr)
             {
@@ -17727,13 +17824,42 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
                     if (milkdrop_last_fbo_w_ > 0 && milkdrop_last_fbo_h_ > 0)
                         api.setWindowSize (milkdrop_pm_handle_, (size_t) milkdrop_last_fbo_w_, (size_t) milkdrop_last_fbo_h_);
                     api.setFps (milkdrop_pm_handle_, kMilkdropTargetFps);
-                    api.setPresetDuration (milkdrop_pm_handle_, 30.0);
+                    api.setPresetDuration (milkdrop_pm_handle_, kMilkdropPresetDuration);
                     api.setHardCutEnabled (milkdrop_pm_handle_, false);
                 }
             }
         }, /*blockUntilFinished=*/ false);
         RequestGlFrame();
+        repaint();
     }
+}
+
+juce::Image Y2KmeterAudioProcessorEditor::getCachedLiveMilkdropSnapshot()
+{
+    {
+        std::lock_guard<std::mutex> lk (milkdrop_preview_snapshot_mutex_);
+        if (milkdrop_live_preview_snapshot_.isValid())
+            return milkdrop_live_preview_snapshot_;
+    }
+    if (floating_milkdrop_count_ > 0)
+    {
+        std::lock_guard<std::mutex> lk (milkdrop_shared_frame_mutex_);
+        if (milkdrop_shared_frame_.isValid())
+            return milkdrop_shared_frame_;
+    }
+    return {};
+}
+
+void Y2KmeterAudioProcessorEditor::requestLiveMilkdropPreviewSnapshot()
+{
+    if (editorBeingDestructed.load (std::memory_order_acquire)
+        || milkdrop_export_active_.load (std::memory_order_acquire)
+        || ! openGLContext.isAttached()
+        || ! milkdrop_render_ready_.load (std::memory_order_acquire))
+        return;
+
+    milkdrop_preview_capture_pending_.store (true, std::memory_order_release);
+    RequestGlFrame();
 }
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)

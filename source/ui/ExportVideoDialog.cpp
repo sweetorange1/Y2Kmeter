@@ -2,6 +2,7 @@
 
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/ShareCardRenderer.h"
 
 #include <cmath>
 
@@ -150,7 +151,8 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
     fpsBtns_.push_back ({ 60, {} });
     fpsBtns_.push_back ({ 120, {} });
 
-    statusNote_ = y2k::tr ("WYSIWYG: renders your current workspace layout as-is with zero extra watermarks.");
+    statusKind_ = StatusKind::wysiwygHint;
+    refreshIdlePreview();
 }
 
 ExportVideoContent::~ExportVideoContent()
@@ -162,9 +164,165 @@ ExportVideoContent::~ExportVideoContent()
 
 juce::Point<int> ExportVideoContent::computeRequiredSize() const
 {
-    const int w = juce::jlimit (640, 1080, PinkXP::ui (720));
+    const int w = juce::jlimit (840, 1440, PinkXP::ui (960));
     const int h = juce::jlimit (500, 860,  PinkXP::ui (560));
     return { w, h };
+}
+
+juce::String ExportVideoContent::computeStyleLanguageKey() const
+{
+    return y2k::i18n::getCurrentLanguageCode()
+         + "|" + juce::String ((int) PinkXP::getCurrentThemeId())
+         + "|" + juce::String ((int) PinkXP::getCurrentSkin())
+         + "|" + juce::String ((int) PinkXP::getBackdropMode())
+         + "|" + juce::String (PinkXP::uiScale(), 2);
+}
+
+juce::String ExportVideoContent::resolveStatusNote() const
+{
+    switch (statusKind_)
+    {
+        case StatusKind::audioLoadError:
+            return statusDetail_.isNotEmpty() ? statusDetail_ : y2k::tr ("Could not load audio file (WAV / MP3 / FLAC).");
+        case StatusKind::audioLoaded:
+            return y2k::tr ("Audio loaded! Drag trim handles or click Export MP4.");
+        case StatusKind::audioLoadedTruncated:
+            return y2k::tr ("Audio loaded (capped to 12 min max)! Drag trim handles or click Export MP4.");
+        case StatusKind::demoLoaded:
+            return y2k::tr ("Built-in 5s Demo Track loaded! Click Export MP4 to test immediately.");
+        case StatusKind::exportStarting:
+            return y2k::tr ("Rendering lossless frames & encoding BT.709 MP4...");
+        case StatusKind::exportStartError:
+            return statusDetail_.isNotEmpty() ? statusDetail_ : y2k::tr ("Failed to start MP4 export.");
+        case StatusKind::exportRunningHw:
+            return y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...");
+        case StatusKind::exportRunningSw:
+            return y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
+        case StatusKind::exportFinalizing:
+            return y2k::tr ("Finalizing MP4 container & audio/video index...");
+        case StatusKind::exportComplete:
+        {
+            const juce::String fn = visualCompletedOverride_ ? overrideCompletedFile_ : lastExportedFile_.getFileName();
+            return y2k::tr ("Export complete:") + (fn.isNotEmpty() ? (" " + fn) : juce::String {});
+        }
+        case StatusKind::exportCancelled:
+            return y2k::tr ("Export cancelled and temporary file cleaned up.");
+        case StatusKind::exportFailed:
+            return statusDetail_.isNotEmpty() ? statusDetail_ : y2k::tr ("Export failed - check disk space and folder permissions.");
+        case StatusKind::wysiwygHint:
+        default:
+            return y2k::tr ("WYSIWYG: renders your current workspace layout as-is with zero extra watermarks.");
+    }
+}
+
+juce::String ExportVideoContent::getWindowTitleTextForTest() const
+{
+    return y2k::tr ("Y2K METER // EXPORT BEAT VISUAL MV (MP4)");
+}
+
+juce::String ExportVideoContent::getStatusTextForTest() const
+{
+    return resolveStatusNote();
+}
+
+juce::String ExportVideoContent::getExportButtonTextForTest() const
+{
+    return (exporter_.isRunning() || visualProgressOverride_) ? y2k::tr ("Cancel Export") : y2k::tr ("Export MP4");
+}
+
+juce::String ExportVideoContent::getRefreshPreviewButtonTextForTest() const
+{
+    return y2k::tr ("Refresh Preview");
+}
+
+void ExportVideoContent::refreshLanguageAndTheme()
+{
+    rebuildLayout();
+    const auto key = computeStyleLanguageKey();
+    if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_
+        && key != lastPreviewStyleLangKey_)
+    {
+        refreshIdlePreview();
+    }
+    repaint();
+}
+
+void ExportVideoContent::updateLiveMilkdropSnapshot (juce::Image snapshot)
+{
+    if (! snapshot.isValid())
+        return;
+    latestLiveMilkdropSnapshot_ = std::move (snapshot);
+    if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_)
+        refreshIdlePreview();
+}
+
+void ExportVideoContent::refreshIdlePreview()
+{
+    if (exporter_.isRunning())
+        return;
+
+    OfflineExportSpec spec;
+    if (callbacks_.queryWorkspaceSnapshot)
+    {
+        auto snap = callbacks_.queryWorkspaceSnapshot();
+        spec.layoutXml            = std::move (snap.layoutXml);
+        spec.sourceCanvasSize     = snap.canvasSize;
+        spec.sourceBackdrop       = snap.backdropMode;
+        spec.isPluginHost         = snap.isPluginHost;
+        spec.floatingModules      = std::move (snap.floatingModules);
+        spec.hasWinampSnapshot    = snap.hasWinampSnapshot;
+        spec.winampSnapshot       = std::move (snap.winampSnapshot);
+        spec.liveMilkdropSnapshot = snap.liveMilkdropSnapshot.isValid()
+                                        ? snap.liveMilkdropSnapshot
+                                        : latestLiveMilkdropSnapshot_;
+    }
+    else
+    {
+        spec.liveMilkdropSnapshot = latestLiveMilkdropSnapshot_;
+    }
+
+    spec.format       = format_;
+    spec.fps          = fps_;
+    spec.trimStartSec = trimStartSec_;
+    spec.trimEndSec   = trimEndSec_;
+    if (audio_.isValid())
+        spec.audio = audio_;
+
+    auto rendered = OfflineVideoExporter::renderSinglePreviewFrame (spec, 640);
+    if (rendered.isValid())
+        displayedPreview_ = std::move (rendered);
+    previewCompletedState_   = false;
+    livePreviewTimeSec_      = 0.0;
+    lastPreviewStyleLangKey_ = computeStyleLanguageKey();
+    rebuildPreviewScaleCache();
+    repaint();
+}
+
+void ExportVideoContent::rebuildPreviewScaleCache()
+{
+    previewScaledCache_ = {};
+    previewDrawRc_      = {};
+
+    if (! displayedPreview_.isValid() || previewWellRc_.getWidth() < 32 || previewWellRc_.getHeight() < 32)
+        return;
+
+    const auto inner = previewWellRc_.reduced (PinkXP::ui (10));
+    if (inner.getWidth() < 16 || inner.getHeight() < 16)
+        return;
+
+    const double imgAspect  = (double) displayedPreview_.getWidth() / (double) juce::jmax (1, displayedPreview_.getHeight());
+    const double wellAspect = (double) inner.getWidth() / (double) juce::jmax (1, inner.getHeight());
+
+    int tw = inner.getWidth();
+    int th = inner.getHeight();
+    if (imgAspect > wellAspect)
+        th = juce::jmax (16, juce::roundToInt ((double) tw / imgAspect));
+    else
+        tw = juce::jmax (16, juce::roundToInt ((double) th * imgAspect));
+
+    previewDrawRc_      = inner.withSizeKeepingCentre (tw, th);
+    previewScaledCache_ = juce::Image (juce::Image::ARGB, tw, th, true, juce::SoftwareImageType {});
+    y2k::sharecard::blitImageSoftwareCrisp (previewScaledCache_, previewScaledCache_.getBounds(), displayedPreview_, false, false);
 }
 
 juce::String ExportVideoContent::formatTimestamp (double sec)
@@ -190,7 +348,8 @@ bool ExportVideoContent::loadAudioFile (const juce::File& file)
     {
         statusIsSuccess_ = false;
         statusIsError_   = true;
-        statusNote_      = err.isNotEmpty() ? err : y2k::tr ("Could not load audio file (WAV / MP3 / FLAC).");
+        statusKind_      = StatusKind::audioLoadError;
+        statusDetail_    = err;
         repaint();
         return false;
     }
@@ -202,12 +361,13 @@ bool ExportVideoContent::loadAudioFile (const juce::File& file)
         trimEndSec_ = audio_.durationSeconds;
     clampTrimRange (audio_.durationSeconds, trimStartSec_, trimEndSec_);
 
+    visualCompletedOverride_ = false;
+    previewCompletedState_   = false;
     statusIsSuccess_ = false;
     statusIsError_   = false;
-    statusNote_      = audio_.wasTruncatedToMaxDuration
-                           ? y2k::tr ("Audio loaded (capped to 12 min max)! Drag trim handles or click Export MP4.")
-                           : y2k::tr ("Audio loaded! Drag trim handles or click Export MP4.");
-    repaint();
+    statusKind_      = audio_.wasTruncatedToMaxDuration ? StatusKind::audioLoadedTruncated : StatusKind::audioLoaded;
+    statusDetail_.clear();
+    refreshIdlePreview();
     return true;
 }
 
@@ -219,10 +379,13 @@ void ExportVideoContent::loadDemoTrack (double durationSec)
     audio_        = generateBuiltInDemoTrack (durationSec);
     trimStartSec_ = 0.0;
     trimEndSec_   = audio_.durationSeconds;
+    visualCompletedOverride_ = false;
+    previewCompletedState_   = false;
     statusIsSuccess_ = false;
     statusIsError_   = false;
-    statusNote_      = y2k::tr ("Built-in 5s Demo Track loaded! Click Export MP4 to test immediately.");
-    repaint();
+    statusKind_      = StatusKind::demoLoaded;
+    statusDetail_.clear();
+    refreshIdlePreview();
 }
 
 void ExportVideoContent::setFormat (VideoExportFormat fmt)
@@ -230,7 +393,9 @@ void ExportVideoContent::setFormat (VideoExportFormat fmt)
     if (exporter_.isRunning())
         return;
     format_ = fmt;
-    repaint();
+    visualCompletedOverride_ = false;
+    previewCompletedState_   = false;
+    refreshIdlePreview();
 }
 
 void ExportVideoContent::setFps (int fps)
@@ -298,27 +463,45 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     spec.trimEndSec   = trimEndSec_;
     spec.outputFile   = destFile;
     spec.audio        = audio_;
+    spec.previewMaxEdge = 540;
 
-    visualProgressOverride_ = false;
-    statusIsSuccess_        = false;
-    statusIsError_          = false;
-    statusNote_             = y2k::tr ("Rendering lossless frames & encoding BT.709 MP4...");
+    {
+        std::lock_guard<std::mutex> lk (livePreviewMailbox_->mtx);
+        livePreviewMailbox_->dirty   = false;
+        livePreviewMailbox_->timeSec = 0.0;
+    }
+    auto mailbox = livePreviewMailbox_;
+    spec.onPreviewFrame = [mailbox] (juce::Image frame, int /*curFrame*/, int /*totalFrames*/, double curSec)
+    {
+        if (mailbox == nullptr || ! frame.isValid())
+            return;
+        std::lock_guard<std::mutex> lk (mailbox->mtx);
+        mailbox->frame   = std::move (frame);
+        mailbox->timeSec = curSec;
+        mailbox->dirty   = true;
+    };
+
+    visualProgressOverride_  = false;
+    visualCompletedOverride_ = false;
+    previewCompletedState_   = false;
+    livePreviewTimeSec_      = 0.0;
+    statusIsSuccess_         = false;
+    statusIsError_           = false;
+    statusKind_              = StatusKind::exportStarting;
+    statusDetail_.clear();
 
     if (! exporter_.start (spec))
     {
         const auto prog = exporter_.getProgress();
         statusIsError_ = true;
-        statusNote_    = prog.errorMessage.isNotEmpty()
-                             ? prog.errorMessage
-                             : y2k::tr ("Failed to start MP4 export.");
+        statusKind_    = StatusKind::exportStartError;
+        statusDetail_  = prog.errorMessage;
         repaint();
         return;
     }
 
     const auto startProg = exporter_.getProgress();
-    statusNote_ = startProg.usedHardwareEncoder
-                      ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
-                      : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
+    statusKind_ = startProg.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw;
 
     // Adaptive non-blocking timer: gives the OS input loop guaranteed breathing room between single-frame steps
     startTimer (14);
@@ -333,7 +516,9 @@ void ExportVideoContent::cancelExport()
         exporter_.cancel();
         statusIsSuccess_ = false;
         statusIsError_   = false;
-        statusNote_      = y2k::tr ("Export cancelled and temporary file cleaned up.");
+        statusKind_      = StatusKind::exportCancelled;
+        statusDetail_.clear();
+        previewCompletedState_ = false;
         repaint();
     }
 }
@@ -348,16 +533,38 @@ void ExportVideoContent::timerCallback()
     }
 
     const bool stillRunning = exporter_.pumpInteractiveSlice (14.0);
+
+    // Drain any throttled live preview frame produced on the encoder worker thread
+    {
+        juce::Image freshPreview;
+        double freshTimeSec = livePreviewTimeSec_;
+        bool gotFresh = false;
+        {
+            std::lock_guard<std::mutex> lk (livePreviewMailbox_->mtx);
+            if (livePreviewMailbox_->dirty && livePreviewMailbox_->frame.isValid())
+            {
+                freshPreview = std::move (livePreviewMailbox_->frame);
+                freshTimeSec = livePreviewMailbox_->timeSec;
+                livePreviewMailbox_->dirty = false;
+                gotFresh = true;
+            }
+        }
+        if (gotFresh)
+        {
+            displayedPreview_   = std::move (freshPreview);
+            livePreviewTimeSec_ = freshTimeSec;
+            rebuildPreviewScaleCache();
+        }
+    }
+
     const auto prog = exporter_.getProgress();
     if (stillRunning)
     {
         statusIsSuccess_ = false;
         statusIsError_   = false;
-        statusNote_      = prog.finalizing
-                               ? y2k::tr ("Finalizing MP4 container & audio/video index...")
-                               : (prog.usedHardwareEncoder
-                                      ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
-                                      : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)..."));
+        statusKind_      = prog.finalizing
+                               ? StatusKind::exportFinalizing
+                               : (prog.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw);
 
         // Issue 7: Adaptive breathing gap — keep message loop 100% responsive for main-window dragging & clicks
         const double nowSec   = juce::Time::getMillisecondCounterHiRes() * 0.001;
@@ -371,26 +578,32 @@ void ExportVideoContent::timerCallback()
         stopTimer();
         if (prog.completed)
         {
-            lastExportedFile_ = prog.outputFile;
-            statusIsSuccess_  = true;
-            statusIsError_    = false;
-            statusNote_       = y2k::tr ("Export complete:") + " " + lastExportedFile_.getFileName();
+            lastExportedFile_      = prog.outputFile;
+            statusIsSuccess_       = true;
+            statusIsError_         = false;
+            statusKind_            = StatusKind::exportComplete;
+            statusDetail_.clear();
+            previewCompletedState_ = true;
+            if (audio_.isValid())
+                livePreviewTimeSec_ = juce::jmax (0.0, trimEndSec_ - trimStartSec_);
             if (auto cb = callbacks_.onStatusFeedback)
                 cb (y2k::tr ("Exported Beat Visual MV MP4!"));
         }
         else if (prog.cancelled)
         {
-            statusIsSuccess_ = false;
-            statusIsError_   = false;
-            statusNote_      = y2k::tr ("Export cancelled and temporary file cleaned up.");
+            statusIsSuccess_       = false;
+            statusIsError_         = false;
+            statusKind_            = StatusKind::exportCancelled;
+            statusDetail_.clear();
+            previewCompletedState_ = false;
         }
         else
         {
-            statusIsSuccess_ = false;
-            statusIsError_   = true;
-            statusNote_      = prog.errorMessage.isNotEmpty()
-                                   ? prog.errorMessage
-                                   : y2k::tr ("Export failed - check disk space and folder permissions.");
+            statusIsSuccess_       = false;
+            statusIsError_         = true;
+            statusKind_            = StatusKind::exportFailed;
+            statusDetail_          = prog.errorMessage;
+            previewCompletedState_ = false;
         }
     }
     repaint();
@@ -398,19 +611,36 @@ void ExportVideoContent::timerCallback()
 
 void ExportVideoContent::setVisualProgressOverrideForTest (bool active, int curFrame, int totalFrames, double etaSec, bool hwEncoder)
 {
-    visualProgressOverride_ = active;
-    overrideCurFrame_       = curFrame;
-    overrideTotalFrames_    = juce::jmax (1, totalFrames);
-    overrideEtaSec_         = etaSec;
-    overrideHwEncoder_      = hwEncoder;
+    visualProgressOverride_  = active;
+    visualCompletedOverride_ = false;
+    overrideCurFrame_        = curFrame;
+    overrideTotalFrames_     = juce::jmax (1, totalFrames);
+    overrideEtaSec_          = etaSec;
+    overrideHwEncoder_       = hwEncoder;
     if (active)
     {
-        statusIsSuccess_ = false;
-        statusIsError_   = false;
-        statusNote_      = hwEncoder
-                               ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
-                               : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...");
+        statusIsSuccess_       = false;
+        statusIsError_         = false;
+        statusKind_            = hwEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw;
+        previewCompletedState_ = false;
+        livePreviewTimeSec_    = static_cast<double> (curFrame) / static_cast<double> (juce::jmax (1, fps_));
     }
+    repaint();
+}
+
+void ExportVideoContent::setVisualCompletedOverrideForTest (const juce::String& fileName, int totalFrames)
+{
+    visualProgressOverride_  = false;
+    visualCompletedOverride_ = true;
+    overrideCompletedFile_   = fileName;
+    overrideTotalFrames_     = juce::jmax (1, totalFrames);
+    overrideCurFrame_        = overrideTotalFrames_;
+    statusIsSuccess_         = true;
+    statusIsError_           = false;
+    statusKind_              = StatusKind::exportComplete;
+    previewCompletedState_   = true;
+    livePreviewTimeSec_      = audio_.isValid() ? juce::jmax (0.0, trimEndSec_ - trimStartSec_)
+                                                : (static_cast<double> (totalFrames) / static_cast<double> (juce::jmax (1, fps_)));
     repaint();
 }
 
@@ -451,19 +681,29 @@ void ExportVideoContent::rebuildLayout()
 
     const int padX = PinkXP::ui (12);
     const int padY = PinkXP::ui (10);
+    const int gapX = PinkXP::ui (10);
     const int gapY = PinkXP::ui (10);
     auto body = area.reduced (padX, padY);
 
+    // 2-Column Y2K Studio Export Console:
+    //   Left (~57%): 3-Step Export Controls
+    //   Right (~43%): Live Export Preview Monitor
+    const int leftW = juce::jlimit (PinkXP::ui (460), juce::jmax (PinkXP::ui (460), body.getWidth() - PinkXP::ui (300) - gapX),
+                                    (body.getWidth() - gapX) * 57 / 100);
+    auto leftCol  = body.removeFromLeft (leftW);
+    body.removeFromLeft (gapX);
+    auto rightCol = body;
+
     // Step 1: Audio & Trim card (~208px)
     const int step1H = PinkXP::ui (210);
-    step1CardRc_ = body.removeFromTop (step1H);
-    body.removeFromTop (gapY);
+    step1CardRc_ = leftCol.removeFromTop (step1H);
+    leftCol.removeFromTop (gapY);
     {
         auto inner = step1CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
         audioRowRc_ = inner.removeFromTop (PinkXP::ui (30));
         auto aRow = audioRowRc_;
-        const int demoW   = PinkXP::ui (126);
-        const int browseW = PinkXP::ui (112);
+        const int demoW   = PinkXP::ui (114);
+        const int browseW = PinkXP::ui (100);
         demoBtnRc_ = aRow.removeFromRight (demoW);
         aRow.removeFromRight (PinkXP::ui (6));
         browseBtnRc_ = aRow.removeFromRight (browseW);
@@ -477,17 +717,17 @@ void ExportVideoContent::rebuildLayout()
         const int cGap = PinkXP::ui (5);
         for (size_t i = 0; i < clipBtns_.size(); ++i)
         {
-            const int w = (i == 0) ? PinkXP::ui (76) : PinkXP::ui (46);
+            const int w = (i == 0) ? PinkXP::ui (68) : PinkXP::ui (42);
             clipBtns_[i].bounds = tRow.removeFromLeft (w);
             tRow.removeFromLeft (cGap);
         }
         trimReadoutRc_ = tRow;
     }
 
-    // Step 2: Format & FPS card (~116px)
+    // Step 2: Format & FPS card (~114px)
     const int step2H = PinkXP::ui (114);
-    step2CardRc_ = body.removeFromTop (step2H);
-    body.removeFromTop (gapY);
+    step2CardRc_ = leftCol.removeFromTop (step2H);
+    leftCol.removeFromTop (gapY);
     {
         auto inner = step2CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
         auto fmtRow = inner.removeFromTop (PinkXP::ui (30));
@@ -502,7 +742,7 @@ void ExportVideoContent::rebuildLayout()
 
         inner.removeFromTop (PinkXP::ui (8));
         auto fpsRow = inner.removeFromTop (PinkXP::ui (26));
-        const int fpsW = PinkXP::ui (72);
+        const int fpsW = PinkXP::ui (66);
         for (size_t i = 0; i < fpsBtns_.size(); ++i)
         {
             fpsBtns_[i].bounds = fpsRow.removeFromLeft (fpsW);
@@ -510,15 +750,15 @@ void ExportVideoContent::rebuildLayout()
         }
     }
 
-    // Step 3: Export & Progress card (occupies remaining space)
-    step3CardRc_ = body;
+    // Step 3: Export & Progress card (occupies remaining left space)
+    step3CardRc_ = leftCol;
     {
         auto inner = step3CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (8));
         const int footerH = PinkXP::ui (36);
         footerRc_ = inner.removeFromBottom (footerH);
         inner.removeFromBottom (PinkXP::ui (8));
 
-        const int openW = PinkXP::ui (176);
+        const int openW = PinkXP::ui (156);
         openFolderBtnRc_ = footerRc_.removeFromRight (openW);
         footerRc_.removeFromRight (PinkXP::ui (8));
         exportBtnRc_ = footerRc_;
@@ -527,6 +767,21 @@ void ExportVideoContent::rebuildLayout()
         inner.removeFromTop (PinkXP::ui (6));
         statusStripRc_ = inner;
     }
+
+    // Right Column: Live Export Preview Monitor Card
+    previewCardRc_ = rightCol;
+    {
+        auto inner = previewCardRc_.reduced (PinkXP::ui (10), PinkXP::ui (8));
+        previewHeaderRc_ = inner.removeFromTop (PinkXP::ui (26));
+        const int refW = PinkXP::ui (102);
+        refreshPreviewBtnRc_ = previewHeaderRc_.removeFromRight (refW);
+        inner.removeFromTop (PinkXP::ui (8));
+
+        previewMetaRc_ = inner.removeFromBottom (PinkXP::ui (26));
+        inner.removeFromBottom (PinkXP::ui (8));
+        previewWellRc_ = inner;
+    }
+    rebuildPreviewScaleCache();
 }
 
 void ExportVideoContent::resized()
@@ -696,11 +951,12 @@ void ExportVideoContent::paint (juce::Graphics& g)
     // ---- Step 2: Format & FPS ----
     drawStepCardHeader (g, step2CardRc_, "2", y2k::tr ("Output Format & Frame Rate (BT.709 H.264 + AAC)"));
     {
+        const auto fmtFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
         for (size_t i = 0; i < formatBtns_.size(); ++i)
         {
             const auto& fb = formatBtns_[i];
             const juce::String fid = "fmt_" + juce::String ((int) i);
-            drawPixelBtn (g, fb.bounds, formatButtonLabel (fb.fmt), btnFont,
+            drawPixelBtn (g, fb.bounds, formatButtonLabel (fb.fmt), fmtFont,
                           fb.fmt == format_, false, false, busy,
                           hoveredId_ == fid, pressedId_ == fid);
         }
@@ -733,11 +989,21 @@ void ExportVideoContent::paint (juce::Graphics& g)
         {
             prog.running             = true;
             prog.finalizing          = false;
+            prog.completed           = false;
             prog.currentFrame        = overrideCurFrame_;
             prog.totalFrames         = overrideTotalFrames_;
             prog.fraction            = juce::jmin (0.99, (double) overrideCurFrame_ / (double) juce::jmax (1, overrideTotalFrames_));
             prog.etaSeconds          = overrideEtaSec_;
             prog.usedHardwareEncoder = overrideHwEncoder_;
+        }
+        else if (visualCompletedOverride_)
+        {
+            prog.running             = false;
+            prog.finalizing          = false;
+            prog.completed           = true;
+            prog.currentFrame        = overrideTotalFrames_;
+            prog.totalFrames         = overrideTotalFrames_;
+            prog.fraction            = 1.0;
         }
 
         // Crisp segmented hard-pixel progress bar
@@ -779,14 +1045,14 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setColour (PinkXP::ink);
         g.drawText (progText, pInner.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
 
-        // Inline status banner
+        // Inline status banner (always re-translated dynamically on language switch!)
         const juce::String displayStatus = prog.running
             ? (prog.finalizing
                    ? y2k::tr ("Finalizing MP4 container & audio/video index...")
                    : (prog.usedHardwareEncoder
                           ? y2k::tr ("Rendering & encoding BT.709 MP4 (Hardware MFT)...")
                           : y2k::tr ("Rendering & encoding BT.709 MP4 (Software MFT)...")))
-            : statusNote_;
+            : resolveStatusNote();
         const juce::Colour stBg = statusIsError_   ? PinkXP::danger.withAlpha (0.16f)
                                 : statusIsSuccess_ ? PinkXP::ok.withAlpha (0.16f)
                                                    : PinkXP::face;
@@ -812,10 +1078,103 @@ void ExportVideoContent::paint (juce::Graphics& g)
                           hoveredId_ == "export", pressedId_ == "export");
         }
 
-        const bool canOpenFolder = ! busy && lastExportedFile_.existsAsFile();
+        const bool canOpenFolder = ! busy && (lastExportedFile_.existsAsFile() || visualCompletedOverride_);
         drawPixelBtn (g, openFolderBtnRc_, y2k::tr ("Open Output Folder"), bigFont,
                       false, false, false, ! canOpenFolder,
                       hoveredId_ == "open_folder", pressedId_ == "open_folder");
+    }
+
+    // ---- Right Column: Real-Time Export Video Preview Pane ----
+    if (! previewCardRc_.isEmpty())
+    {
+        g.setColour (PinkXP::content);
+        g.fillRect (previewCardRc_);
+        g.setColour (PinkXP::dark);
+        g.drawRect (previewCardRc_, 2);
+
+        // Header: Mode badge + Title + [Refresh Preview]
+        const bool isComplete = ! busy && (previewCompletedState_ || visualCompletedOverride_);
+        const juce::Colour badgeBg = busy       ? PinkXP::danger
+                                   : isComplete ? PinkXP::ok
+                                                : PinkXP::sel;
+        const juce::Colour badgeFg = busy ? juce::Colours::white : PinkXP::selInk;
+        const juce::String badgeText = busy
+            ? y2k::tr ("LIVE RENDER")
+            : (isComplete ? y2k::tr ("COMPLETE") : y2k::tr ("LIVE PREVIEW"));
+
+        auto hdrLeft = previewHeaderRc_.withTrimmedRight (PinkXP::ui (6));
+        const int pillW = juce::jlimit (PinkXP::ui (78), PinkXP::ui (114),
+                                        juce::jmin (hdrLeft.getWidth() / 2, PinkXP::ui (98)));
+        const juce::Rectangle<int> pillRc (hdrLeft.getX(), hdrLeft.getY() + PinkXP::ui (3),
+                                           pillW, hdrLeft.getHeight() - PinkXP::ui (6));
+        g.setColour (badgeBg);
+        g.fillRect (pillRc);
+        g.setColour (PinkXP::dark);
+        g.drawRect (pillRc, 1);
+
+        // Crisp 4x4 hard pixel indicator dot inside pill
+        const int dotSz = PinkXP::ui (5);
+        g.setColour (badgeFg);
+        g.fillRect (pillRc.getX() + PinkXP::ui (5), pillRc.getCentreY() - dotSz / 2, dotSz, dotSz);
+
+        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
+        g.drawText (badgeText, pillRc.withTrimmedLeft (PinkXP::ui (14)).withTrimmedRight (PinkXP::ui (4)),
+                    juce::Justification::centredLeft, true);
+
+        const juce::Rectangle<int> pTitleRc (pillRc.getRight() + PinkXP::ui (8), hdrLeft.getY(),
+                                             juce::jmax (24, hdrLeft.getRight() - (pillRc.getRight() + PinkXP::ui (8))),
+                                             hdrLeft.getHeight());
+        g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
+        g.setColour (PinkXP::ink);
+        g.drawText (y2k::tr ("Live Export Preview"), pTitleRc, juce::Justification::centredLeft, true);
+
+        drawPixelBtn (g, refreshPreviewBtnRc_, y2k::tr ("Refresh Preview"),
+                      PinkXP::getNoteFont (9.0f, juce::Font::bold),
+                      false, false, false, busy,
+                      hoveredId_ == "refresh_preview", pressedId_ == "refresh_preview");
+
+        // Monitor well: hard dark pixel-grid well with exact aspect-preserved preview frame
+        PinkXP::drawSunken (g, previewWellRc_, juce::Colour (0xff0c0910));
+        {
+            const auto wellInner = previewWellRc_.reduced (2);
+            g.setColour (juce::Colour (0xff1a1424));
+            for (int gx = wellInner.getX() + 16; gx < wellInner.getRight(); gx += 16)
+                g.fillRect (gx, wellInner.getY(), 1, wellInner.getHeight());
+            for (int gy = wellInner.getY() + 16; gy < wellInner.getBottom(); gy += 16)
+                g.fillRect (wellInner.getX(), gy, wellInner.getWidth(), 1);
+        }
+
+        if (previewScaledCache_.isValid() && ! previewDrawRc_.isEmpty())
+        {
+            g.setColour (juce::Colour (0xff040206));
+            g.fillRect (previewDrawRc_.translated (4, 4));
+            g.setOpacity (1.0f);
+            g.drawImageAt (previewScaledCache_, previewDrawRc_.getX(), previewDrawRc_.getY());
+            g.setColour (busy ? PinkXP::danger : (isComplete ? PinkXP::ok : PinkXP::sel));
+            g.drawRect (previewDrawRc_.expanded (1), 1);
+        }
+        else
+        {
+            g.setFont (smallFont);
+            g.setColour (juce::Colour (0xff9b8ca8));
+            g.drawText (y2k::tr ("Click Refresh Preview to render current workspace"),
+                        previewWellRc_.reduced (PinkXP::ui (8)), juce::Justification::centred, true);
+        }
+
+        // Bottom monitor metadata strip: exact resolution @ fps + live timecode
+        PinkXP::drawSunken (g, previewMetaRc_, PinkXP::face);
+        const auto res = getFormatResolution (format_);
+        const juce::String resStr = juce::String (res.x) + "x" + juce::String (res.y) + " @ " + juce::String (fps_) + " fps";
+        const double clipTotalSec = audio_.isValid() ? juce::jmax (0.0, trimEndSec_ - trimStartSec_) : 0.0;
+        const double curPreviewSec = busy || isComplete ? livePreviewTimeSec_ : 0.0;
+        const juce::String tcStr = formatTimestamp (curPreviewSec) + " / " + formatTimestamp (clipTotalSec);
+
+        const auto metaInner = previewMetaRc_.reduced (PinkXP::ui (8), 0);
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
+        g.setColour (PinkXP::ink);
+        g.drawText (resStr, metaInner, juce::Justification::centredLeft, true);
+        g.setColour (busy ? PinkXP::danger : (isComplete ? PinkXP::ok : PinkXP::sel));
+        g.drawText (tcStr, metaInner, juce::Justification::centredRight, true);
     }
 }
 
@@ -824,11 +1183,13 @@ void ExportVideoContent::mouseMove (const juce::MouseEvent& e)
     lastDialogInteractionSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const auto p = e.getPosition();
     juce::String next;
-    if (closeBtnRc_.contains (p))           next = "close";
-    else if (browseBtnRc_.contains (p))     next = "browse";
-    else if (demoBtnRc_.contains (p))       next = "demo";
-    else if (exportBtnRc_.contains (p))     next = "export";
-    else if (openFolderBtnRc_.contains (p)) next = "open_folder";
+    if (closeBtnRc_.contains (p))                next = "close";
+    else if (browseBtnRc_.contains (p))          next = "browse";
+    else if (demoBtnRc_.contains (p))            next = "demo";
+    else if (exportBtnRc_.contains (p))          next = "export";
+    else if (openFolderBtnRc_.contains (p))      next = "open_folder";
+    else if (refreshPreviewBtnRc_.contains (p))  next = "refresh_preview";
+    else if (previewWellRc_.contains (p))        next = "preview_well";
     else
     {
         for (size_t i = 0; i < clipBtns_.size(); ++i)
@@ -864,8 +1225,9 @@ void ExportVideoContent::mouseDown (const juce::MouseEvent& e)
     if (closeBtnRc_.contains (p))      { pressedId_ = "close";       repaint(); return; }
     if (browseBtnRc_.contains (p))     { pressedId_ = "browse";      repaint(); return; }
     if (demoBtnRc_.contains (p))       { pressedId_ = "demo";        repaint(); return; }
-    if (exportBtnRc_.contains (p))     { pressedId_ = "export";      repaint(); return; }
-    if (openFolderBtnRc_.contains (p)) { pressedId_ = "open_folder"; repaint(); return; }
+    if (exportBtnRc_.contains (p))         { pressedId_ = "export";          repaint(); return; }
+    if (openFolderBtnRc_.contains (p))     { pressedId_ = "open_folder";     repaint(); return; }
+    if (refreshPreviewBtnRc_.contains (p)) { pressedId_ = "refresh_preview"; repaint(); return; }
 
     for (size_t i = 0; i < clipBtns_.size(); ++i)
         if (clipBtns_[i].bounds.contains (p)) { pressedId_ = "clip_" + juce::String ((int) i); repaint(); return; }
@@ -955,6 +1317,13 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
+    if (id == "refresh_preview" && refreshPreviewBtnRc_.contains (p) && ! exporter_.isRunning())
+    {
+        visualCompletedOverride_ = false;
+        refreshIdlePreview();
+        return;
+    }
+
     for (size_t i = 0; i < clipBtns_.size(); ++i)
         if (id == ("clip_" + juce::String ((int) i)) && clipBtns_[i].bounds.contains (p))
             { applyQuickClipDuration (clipBtns_[i].sec); return; }
@@ -987,21 +1356,25 @@ bool ExportVideoContent::keyPressed (const juce::KeyPress& key)
 juce::String ExportVideoContent::getTooltip()
 {
     if (hoveredId_ == "browse")
-        return y2k::help::make ("Browse Audio", "Pick a local WAV, MP3, or FLAC track to drive the offline Beat Visual MV.");
+        return y2k::help::make (y2k::tr ("Browse Audio"), y2k::tr ("Pick a local WAV, MP3, or FLAC track to drive the offline Beat Visual MV."));
     if (hoveredId_ == "demo")
-        return y2k::help::make ("5s Demo Track", "Load the built-in 128 BPM 5-second breakbeat demo to test exporting in 1 click.");
+        return y2k::help::make (y2k::tr ("5s Demo Track"), y2k::tr ("Load the built-in 128 BPM 5-second breakbeat demo to test exporting in 1 click."));
     if (hoveredId_ == "export")
         return exporter_.isRunning()
-                   ? y2k::help::make ("Cancel Export", "Stop exporting immediately and clean up the temporary .y2kpart file.")
-                   : y2k::help::make ("Export MP4", "Render your current workspace frame-by-frame to a BT.709 H.264 + AAC MP4.");
+                   ? y2k::help::make (y2k::tr ("Cancel Export"), y2k::tr ("Stop exporting immediately and clean up the temporary .y2kpart file."))
+                   : y2k::help::make (y2k::tr ("Export MP4"), y2k::tr ("Render your current workspace frame-by-frame to a BT.709 H.264 + AAC MP4."));
     if (hoveredId_ == "open_folder")
-        return y2k::help::make ("Open Output Folder", "Reveal the exported MP4 video in your system file explorer.");
+        return y2k::help::make (y2k::tr ("Open Output Folder"), y2k::tr ("Reveal the exported MP4 video in your system file explorer."));
+    if (hoveredId_ == "refresh_preview")
+        return y2k::help::make (y2k::tr ("Refresh Preview"), y2k::tr ("Re-render a single-frame WYSIWYG preview of your current workspace and selected format."));
+    if (hoveredId_ == "preview_well")
+        return y2k::help::make (y2k::tr ("Live Export Preview"), y2k::tr ("Shows exact 16:9, 9:16, or 1:1 framing before export, and streams live rendered frames during export."));
     if (hoveredId_.startsWith ("fmt_"))
-        return y2k::help::make ("Output Format", "Choose 16:9 widescreen, 9:16 vertical Shorts/Douyin, or 1:1 square resolution.");
+        return y2k::help::make (y2k::tr ("Output Format"), y2k::tr ("Choose 16:9 widescreen, 9:16 vertical Shorts/Douyin, or 1:1 square resolution."));
     if (hoveredId_.startsWith ("fps_"))
-        return y2k::help::make ("Frame Rate", "Choose 30 fps (compact), 60 fps (smooth), or 120 fps (ultra-fluid offline stepping).");
+        return y2k::help::make (y2k::tr ("Frame Rate"), y2k::tr ("Choose 30 fps (compact), 60 fps (smooth), or 120 fps (ultra-fluid offline stepping)."));
     if (hoveredId_.startsWith ("clip_"))
-        return y2k::help::make ("Clip Length", "Quickly set the trim span to Full Track, 15s, 30s, or 60s.");
+        return y2k::help::make (y2k::tr ("Clip Length"), y2k::tr ("Quickly set the trim span to Full Track, 15s, 30s, or 60s."));
     return {};
 }
 
@@ -1170,6 +1543,21 @@ ExportVideoDialog::~ExportVideoDialog()
     removeFromDesktop();
 }
 
+void ExportVideoDialog::refreshLanguageAndTheme()
+{
+    setName (y2k::tr ("Export Video"));
+    setBackgroundColour (PinkXP::face);
+    if (content_ != nullptr)
+        content_->refreshLanguageAndTheme();
+    repaint();
+}
+
+void ExportVideoDialog::updateLiveMilkdropSnapshot (juce::Image snapshot)
+{
+    if (content_ != nullptr)
+        content_->updateLiveMilkdropSnapshot (std::move (snapshot));
+}
+
 void ExportVideoDialog::closeButtonPressed()
 {
     if (content_ != nullptr)
@@ -1184,12 +1572,17 @@ void ExportVideoDialog::recenterInAnchorDisplay (juce::Rectangle<int> anchor)
     const auto* disp     = displays.getDisplayForRect (anchor);
     if (disp == nullptr)
         disp = displays.getPrimaryDisplay();
-    const juce::Rectangle<int> userArea = (disp != nullptr)
+    const juce::Rectangle<int> userArea = (disp != nullptr && ! disp->userArea.isEmpty())
                                               ? disp->userArea
                                               : juce::Rectangle<int> { 0, 0, 1280, 720 };
 
-    const int w = getWidth();
-    const int h = getHeight();
+    const int maxW = juce::jmax (640, userArea.getWidth()  - 24);
+    const int maxH = juce::jmax (460, userArea.getHeight() - 24);
+    const int w = juce::jmin (getWidth(),  maxW);
+    const int h = juce::jmin (getHeight(), maxH);
+    if (w != getWidth() || h != getHeight())
+        setSize (w, h);
+
     int cx = anchor.isEmpty() ? userArea.getCentreX() : anchor.getCentreX();
     int cy = anchor.isEmpty() ? userArea.getCentreY() : anchor.getCentreY();
 

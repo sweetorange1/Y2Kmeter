@@ -3543,3 +3543,13 @@
 "FOLLOW SYSTEM PLAYING: ON" = "跟随系统正在播放：已开启"
 "Follow System Playing (Playlist Entry)" = "跟随系统正在播放（播放列表专属项）"
 "Double-click to mirror system media (Spotify / NetEase / QQ Music / Browser). Right-click -> Delete to remove, or re-add anytime from the Winamp menu." = "双击即可镜像当前系统播放的音乐（Spotify / 网易云 / QQ 音乐 / 浏览器）；右键删除后可随时在 Winamp 右键菜单重新加回。"
+
+# === P08 Live Export Video Preview & Instant Dialog Refresh ===
+"Live Export Preview" = "实时导出预览"
+"LIVE PREVIEW" = "实时预览"
+"LIVE RENDER" = "正在渲染"
+"COMPLETE" = "导出完成"
+"Refresh Preview" = "刷新预览"
+"Click Refresh Preview to render current workspace" = "点击「刷新预览」实时渲染当前画布效果"
+"Re-render a single-frame WYSIWYG preview of your current workspace and selected format." = "立即按当前画布布局与所选画幅比例重绘一帧所见即所得预览画面。"
+"Shows exact 16:9, 9:16, or 1:1 framing before export, and streams live rendered frames during export." = "导出前实时预览 16:9 / 9:16 / 1:1 真实构图；导出中同步直播逐帧渲染画面。"

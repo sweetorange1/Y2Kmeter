@@ -666,7 +666,9 @@ OfflineVideoExporter::~OfflineVideoExporter()
 
 bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& spec, juce::String& errorOut)
 {
-    teardownOfflineWorkspace();
+    // Item 1 P0 fix: clean up any leftover offline workspace objects ONLY — NEVER invoke/clear
+    // the NEW spec_.onMilkdropExportFinished before Frame 0 is even rendered!
+    teardownOfflineWorkspace (false);
 
     offlineProc_ = std::make_unique<Y2KmeterAudioProcessor>();
     offlineProc_->prepareToPlay ((double) kExportTargetSampleRate, 512);
@@ -864,7 +866,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     return true;
 }
 
-void OfflineVideoExporter::teardownOfflineWorkspace()
+void OfflineVideoExporter::teardownOfflineWorkspace (bool invokeExportFinishedCallback)
 {
     if (mdAsyncPending_ && spec_.milkdropAsyncProvider.cancelPending)
         spec_.milkdropAsyncProvider.cancelPending();
@@ -884,11 +886,124 @@ void OfflineVideoExporter::teardownOfflineWorkspace()
     offlineWorkspace_.reset();
     offlineProc_.reset();
     staticBackdrop_ = {};
-    if (auto cb = std::move (spec_.onMilkdropExportFinished))
+    if (invokeExportFinishedCallback)
     {
-        spec_.onMilkdropExportFinished = nullptr;
-        cb();
+        if (auto cb = std::move (spec_.onMilkdropExportFinished))
+        {
+            spec_.onMilkdropExportFinished = nullptr;
+            cb();
+        }
     }
+}
+
+juce::Image OfflineVideoExporter::renderSinglePreviewFrame (const OfflineExportSpec& spec, int maxPreviewEdge)
+{
+    OfflineExportSpec previewSpec = spec;
+    // Strictly read-only idle preview: NEVER touch live MilkDrop export session or callbacks!
+    previewSpec.milkdropAsyncProvider    = {};
+    previewSpec.milkdropFrameProvider    = {};
+    previewSpec.onMilkdropExportFinished = nullptr;
+    previewSpec.onPreviewFrame           = nullptr;
+
+    OfflineVideoExporter probe;
+    probe.spec_ = previewSpec;
+    const auto res = getFormatResolution (previewSpec.format);
+    probe.outW_ = res.x;
+    probe.outH_ = res.y;
+
+    juce::String err;
+    if (! probe.initializeOfflineWorkspace (previewSpec, err) || probe.offlineWorkspace_ == nullptr)
+    {
+        probe.teardownOfflineWorkspace (false);
+        return {};
+    }
+
+    // Feed a short vivid audio snippet so meters, spectrum, oscilloscope, loudness & Winamp EQ are alive
+    LoadedExportAudio fallbackAudio;
+    const LoadedExportAudio* audioSrc = previewSpec.audio.isValid() ? &previewSpec.audio : nullptr;
+    if (audioSrc == nullptr)
+    {
+        fallbackAudio = generateBuiltInDemoTrack (0.6);
+        audioSrc = &fallbackAudio;
+    }
+
+    const int64_t startSample = previewSpec.audio.isValid()
+        ? juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, audioSrc->numSamples - 512),
+                                 static_cast<int64_t> (std::llround (juce::jmax (0.0, previewSpec.trimStartSec) * (double) kExportTargetSampleRate)))
+        : 0;
+
+    std::vector<float> lastL (512, 0.0f), lastR (512, 0.0f);
+    if (probe.offlineProc_ != nullptr && audioSrc->isValid())
+    {
+        const float* srcL = audioSrc->stereoPcm.getReadPointer (0);
+        const float* srcR = audioSrc->stereoPcm.getReadPointer (1);
+        constexpr int kWarmBlocks = 14;
+        for (int b = 0; b < kWarmBlocks; ++b)
+        {
+            probe.scratchAudioBuf_.setSize (2, 512, false, false, true);
+            float* dstL = probe.scratchAudioBuf_.getWritePointer (0);
+            float* dstR = probe.scratchAudioBuf_.getWritePointer (1);
+            for (int i = 0; i < 512; ++i)
+            {
+                const int64_t idx = startSample + (int64_t) b * 512 + i;
+                const float sl = (idx >= 0 && idx < audioSrc->numSamples) ? srcL[idx] : 0.0f;
+                const float sr = (idx >= 0 && idx < audioSrc->numSamples) ? srcR[idx] : 0.0f;
+                dstL[i] = sl;
+                dstR[i] = sr;
+                if (b + 1 == kWarmBlocks)
+                {
+                    lastL[(size_t) i] = sl;
+                    lastR[(size_t) i] = sr;
+                }
+            }
+            probe.offlineProc_->processBlock (probe.scratchAudioBuf_, probe.emptyMidi_);
+            const double t = static_cast<double> ((b + 1) * 512) / static_cast<double> (kExportTargetSampleRate);
+            probe.offlineProc_->getAnalyserHub().dispatchFrameNow (t);
+            for (auto* wa : probe.offlineWinampPanels_)
+                if (wa != nullptr)
+                    wa->stepOfflineExportFrame (512.0 / (double) kExportTargetSampleRate, dstL, dstR, 512, t);
+        }
+    }
+
+    for (auto* mdBase : probe.offlineMilkdropPanels_)
+    {
+        if (auto* md = dynamic_cast<OfflineMilkdropPanel*> (mdBase))
+        {
+            const auto cb = md->getContentBounds();
+            const int mw  = juce::jmax (64, cb.getWidth());
+            const int mh  = juce::jmax (64, cb.getHeight());
+            if (previewSpec.liveMilkdropSnapshot.isValid())
+                md->setRenderedFrame (previewSpec.liveMilkdropSnapshot);
+            else
+                md->setRenderedFrame (renderBeatReactiveMilkdropFallback (lastL.data(), lastR.data(), 512, mw, mh, 0.42));
+        }
+    }
+
+    juce::Image srcCanvas;
+    probe.renderSourceCanvasFrameInto (srcCanvas);
+
+    juce::Image fullFrame (juce::Image::ARGB, probe.outW_, probe.outH_, true, juce::SoftwareImageType {});
+    probe.compositeSourceOntoOutputFrame (srcCanvas, fullFrame);
+
+    const int maxEdge = juce::jlimit (120, 1280, maxPreviewEdge);
+    int pw = probe.outW_;
+    int ph = probe.outH_;
+    if (pw >= ph && pw > maxEdge)
+    {
+        ph = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) probe.outH_ / (double) probe.outW_));
+        pw = maxEdge;
+    }
+    else if (ph > pw && ph > maxEdge)
+    {
+        pw = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) probe.outW_ / (double) probe.outH_));
+        ph = maxEdge;
+    }
+
+    juce::Image previewImg (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType {});
+    y2k::sharecard::blitImageSoftwareCrisp (previewImg, previewImg.getBounds(), fullFrame, false, false);
+
+    probe.teardownOfflineWorkspace (false);
+    return previewImg;
 }
 
 bool OfflineVideoExporter::verifyOfflineLookAndFeelForTest (const OfflineExportSpec& spec,
@@ -922,7 +1037,7 @@ bool OfflineVideoExporter::verifyOfflineLookAndFeelForTest (const OfflineExportS
             walk (comp->getChildComponent (i));
     };
     walk (probe.offlineWorkspace_.get());
-    probe.teardownOfflineWorkspace();
+    probe.teardownOfflineWorkspace (false);
     return (outCheckedControls > 0 && outCheckedControls == outPinkXpControls);
 }
 
@@ -952,6 +1067,7 @@ bool OfflineVideoExporter::hasPendingOsUserInput() noexcept
 bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
 {
     cancel();
+    teardownOfflineWorkspace (false);
 
     spec_ = spec;
     const auto res = getFormatResolution (spec_.format);
@@ -964,6 +1080,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         std::lock_guard<std::mutex> lk (errorMutex_);
         lastError_ = "No valid audio loaded for export.";
         workerFailed_.store (true, std::memory_order_release);
+        teardownOfflineWorkspace (true);
         return false;
     }
 
@@ -1004,6 +1121,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         std::lock_guard<std::mutex> lk (errorMutex_);
         lastError_ = initErr.isNotEmpty() ? initErr : "Failed to initialize offline render workspace.";
         workerFailed_.store (true, std::memory_order_release);
+        teardownOfflineWorkspace (true);
         return false;
     }
 
@@ -1042,7 +1160,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     {
         if (encoderThread_.joinable())
             encoderThread_.join();
-        teardownOfflineWorkspace();
+        teardownOfflineWorkspace (true);
         workerFailed_.store (true, std::memory_order_release);
         return false;
     }
@@ -1475,6 +1593,7 @@ void OfflineVideoExporter::encoderWorkerLoop()
 
     std::vector<uint8_t> nv12Buf;
     juce::Image fullFrame (juce::Image::ARGB, outW_, outH_, true, juce::SoftwareImageType {});
+    double lastPreviewEmitMs = 0.0;
     bool ok = true;
 
     for (;;)
@@ -1509,6 +1628,35 @@ void OfflineVideoExporter::encoderWorkerLoop()
 
         // Off-UI-thread 1080p scaling, showcase matting & hard bezel compositing
         compositeSourceOntoOutputFrame (item.srcCanvasFrame, fullFrame);
+
+        // Item 2: Stream throttled (~13fps) pure-CPU preview frames to ExportVideoDialog during export
+        // (runs on encoder worker thread — zero UI stall, zero encoding slowdown)
+        if (spec_.onPreviewFrame)
+        {
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const bool isBoundaryFrame = (item.frameIndex == 0 || (item.frameIndex + 1) >= totalFrames_);
+            if (isBoundaryFrame || (nowMs - lastPreviewEmitMs) >= 75.0)
+            {
+                lastPreviewEmitMs = nowMs;
+                const int maxEdge = juce::jlimit (120, 960, spec_.previewMaxEdge);
+                int pw = outW_;
+                int ph = outH_;
+                if (pw >= ph && pw > maxEdge)
+                {
+                    ph = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outH_ / (double) outW_));
+                    pw = maxEdge;
+                }
+                else if (ph > pw && ph > maxEdge)
+                {
+                    pw = juce::jmax (64, juce::roundToInt ((double) maxEdge * (double) outW_ / (double) outH_));
+                    ph = maxEdge;
+                }
+                juce::Image prevImg (juce::Image::ARGB, pw, ph, true, juce::SoftwareImageType {});
+                y2k::sharecard::blitImageSoftwareCrisp (prevImg, prevImg.getBounds(), fullFrame, false, false);
+                const double curSec = static_cast<double> (item.frameIndex + 1) / static_cast<double> (juce::jmax (1, spec_.fps));
+                spec_.onPreviewFrame (std::move (prevImg), static_cast<int> (item.frameIndex + 1), totalFrames_, curSec);
+            }
+        }
 
         if (! convertSoftwareImageToNv12Bt709 (fullFrame, nv12Buf))
         {
@@ -1588,7 +1736,7 @@ void OfflineVideoExporter::stopAndJoinWorker (bool abortEncoder)
         pendingQueue_.clear();
     }
 
-    teardownOfflineWorkspace();
+    teardownOfflineWorkspace (true);
     finalizing_.store (false, std::memory_order_release);
     running_.store (false, std::memory_order_release);
 }

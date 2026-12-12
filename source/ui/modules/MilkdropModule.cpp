@@ -3168,6 +3168,7 @@ void MilkdropModule::GLView::DestroyExportFbosOnGl()
   if (export_post_tex_ != 0) { juce::gl::glDeleteTextures     (1, &export_post_tex_); export_post_tex_ = 0; }
   export_w_ = export_h_ = export_post_w_ = export_post_h_ = export_fps_ = 0;
   export_preset_locked_ = false;
+  export_last_blit_fbo_ = 0;
 }
 
 bool MilkdropModule::GLView::SubmitExportFrameAsync (const float* pcmInterleaved,
@@ -3340,6 +3341,7 @@ void MilkdropModule::GLView::ProcessPendingExportOnGl (int surface_w, int surfac
     glBindFramebuffer (GL_FRAMEBUFFER, readFbo);
     glPixelStorei (GL_PACK_ALIGNMENT, 1);
     glReadPixels (0, 0, renderW, renderH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    export_last_blit_fbo_ = readFbo;
     ok = true;
   }
 
@@ -3420,13 +3422,18 @@ void MilkdropModule::GLView::EndExportSession()
       auto& api = projectm_api::Api::instance();
       if (api.isAvailable())
       {
-        api.setFps (local_pm_handle_, 60);
-        api.setPresetDuration (local_pm_handle_, 30.0);
+        const float dpi = static_cast<float> (open_gl_context_.getRenderingScale());
+        const int sw = juce::jmax (64, static_cast<int> (getWidth() * dpi));
+        const int sh = juce::jmax (64, static_cast<int> (getHeight() * dpi));
+        api.setWindowSize (local_pm_handle_, (size_t) sw, (size_t) sh);
+        api.setFps (local_pm_handle_, kTargetFps);
+        api.setPresetDuration (local_pm_handle_, kPresetDuration);
         api.setHardCutEnabled (local_pm_handle_, false);
       }
     }
   }, /*blockUntilFinished=*/ false);
   open_gl_context_.triggerRepaint();
+  repaint();
 }
 
 bool MilkdropModule::submitExportFrameAsync (const float* pcmInterleaved, int numFrames, int width, int height, int exportFps)
@@ -3470,10 +3477,30 @@ void MilkdropModule::GLView::renderOpenGL() {
   int surface_w = juce::jmax(1, static_cast<int>(getWidth()  * dpi_scale));
   int surface_h = juce::jmax(1, static_cast<int>(getHeight() * dpi_scale));
 
-  // Bug 5: Consume any pending floating-MilkDrop P08 export frame BEFORE live paint
+  // Bug 5 + Item 1: Consume any pending floating-MilkDrop P08 export frame BEFORE live paint;
+  // while export is active, blit the latest valid export FBO onto the live window so floating MilkDrop
+  // stays visibly animated throughout export instead of freezing!
   ProcessPendingExportOnGl (surface_w, surface_h);
   if (export_active_.load (std::memory_order_acquire))
+  {
+    const GLuint srcFbo = (export_last_blit_fbo_ != 0 && export_w_ > 0 && export_h_ > 0)
+                              ? export_last_blit_fbo_
+                              : ((scale_fbo_ != 0 && scale_fbo_w_ > 0 && scale_fbo_h_ > 0) ? scale_fbo_ : 0);
+    if (srcFbo != 0)
+    {
+      const int srcW = (srcFbo == export_last_blit_fbo_) ? export_w_ : scale_fbo_w_;
+      const int srcH = (srcFbo == export_last_blit_fbo_) ? export_h_ : scale_fbo_h_;
+      const GLuint defaultFbo = 0;
+      GLint prevFbo = 0;
+      juce::gl::glGetIntegerv (juce::gl::GL_FRAMEBUFFER_BINDING, &prevFbo);
+      juce::gl::glBindFramebuffer (juce::gl::GL_READ_FRAMEBUFFER, srcFbo);
+      juce::gl::glBindFramebuffer (juce::gl::GL_DRAW_FRAMEBUFFER, defaultFbo);
+      juce::gl::glBlitFramebuffer (0, 0, srcW, srcH, 0, 0, surface_w, surface_h,
+                                   juce::gl::GL_COLOR_BUFFER_BIT, juce::gl::GL_NEAREST);
+      juce::gl::glBindFramebuffer (juce::gl::GL_FRAMEBUFFER, static_cast<GLuint> (prevFbo));
+    }
     return;
+  }
 
   // 读取全局视觉状态（master output colors + bright/invert/shadows 效果）。
   // isNeutral() 为 true 时保持原零拷贝/直接渲染路径，零额外开销。
