@@ -12,6 +12,21 @@ namespace
         return a >= 240u && g >= 242u && r <= 16u && b <= 16u;
     }
 
+    // Strip astral emoji / variation selectors so SoftwareImageType pixel fonts never draw tofu boxes
+    juce::String sanitizeHeaderThemeLabel (const juce::String& raw)
+    {
+        juce::String out;
+        for (auto ptr = raw.getCharPointer(); ! ptr.isEmpty(); ++ptr)
+        {
+            const juce::juce_wchar cp = *ptr;
+            if (cp >= 0x1F000u || (cp >= 0xFE00u && cp <= 0xFE0Fu) || (cp >= 0x2600u && cp <= 0x27BFu))
+                continue;
+            out += juce::String::charToString (cp);
+        }
+        out = out.trim();
+        return out.isNotEmpty() ? out.toUpperCase() : juce::String ("BLACK PINK");
+    }
+
     // Draw hard-edged pixel grid background (0 gradients, 0 blur)
     void drawShowcasePixelGrid (juce::Graphics& g,
                                 juce::Rectangle<int> area,
@@ -75,18 +90,18 @@ namespace
 
     juce::String buildRightSpecLabel (const ShareCardMetadata& meta)
     {
-        const auto skin  = meta.skinDisplayName.trim();
-        const auto theme = meta.themeDisplayName.trim();
+        const auto skin  = sanitizeHeaderThemeLabel (meta.skinDisplayName);
+        const auto theme = sanitizeHeaderThemeLabel (meta.themeDisplayName);
         if (skin.isNotEmpty() && theme.isNotEmpty())
         {
             if (skin.equalsIgnoreCase (theme))
-                return skin.toUpperCase();
-            return (skin + " // " + theme).toUpperCase();
+                return skin;
+            return skin + " // " + theme;
         }
         if (theme.isNotEmpty())
-            return theme.toUpperCase();
+            return theme;
         if (skin.isNotEmpty())
-            return skin.toUpperCase();
+            return skin;
         return "PINK XP";
     }
 } // namespace
@@ -117,7 +132,7 @@ ShareCardMetadata ShareCardMetadata::fromCurrentStyle()
         meta.themeDisplayName = PinkXP::getCurrentTheme().displayName;
     }
 
-    // Round 2 Challenge 3: Pick 5 visually distinct signature colors from active theme
+    // Pick 5 visually distinct signature colors from active theme
     // (minimum perceptual RGB distance >= 68 so no 2 swatches look identical in Black Pink or any theme!)
     auto colorDistSq = [] (juce::Colour a, juce::Colour b) noexcept -> int
     {
@@ -127,8 +142,8 @@ ShareCardMetadata ShareCardMetadata::fromCurrentStyle()
         return dr * dr + dg * dg + db * db;
     };
     const float baseHue = PinkXP::sel.getHue();
-    const juce::Colour compAccent   = juce::Colour::fromHSV (std::fmod (baseHue + 0.50f, 1.0f), 0.78f, 0.94f, 1.0f);
-    const juce::Colour triadAccent  = juce::Colour::fromHSV (std::fmod (baseHue + 0.30f, 1.0f), 0.72f, 0.92f, 1.0f);
+    const juce::Colour compAccent  = juce::Colour::fromHSV (std::fmod (baseHue + 0.50f, 1.0f), 0.78f, 0.94f, 1.0f);
+    const juce::Colour triadAccent = juce::Colour::fromHSV (std::fmod (baseHue + 0.30f, 1.0f), 0.72f, 0.92f, 1.0f);
     const juce::Colour candidates[] = {
         PinkXP::sel,
         PinkXP::accent2,
@@ -215,7 +230,6 @@ void blitImageSoftwareCrisp (juce::Image& dst,
                 const int boxX1 = juce::jlimit (boxX0 + 1, sw, static_cast<int> (std::ceil ((x - dstBounds.getX() + 1) * scaleX)));
 
                 uint32_t accR = 0, accG = 0, accB = 0, accA = 0, totalSamples = 0, solidSamples = 0;
-                // Bound inner tap count to keep even 4K->thumbnail blits instant (<10ms)
                 const int stepX = juce::jmax (1, (boxX1 - boxX0) / 3);
                 const int stepY = juce::jmax (1, (boxY1 - boxY0) / 3);
                 for (int sy = boxY0; sy < boxY1; sy += stepY)
@@ -316,28 +330,29 @@ juce::Point<int> computeOutputDimensions (juce::Point<int> sourceSize,
     if (ratio == AspectRatio::portrait3x4)
         return { 1440, 1920 };
 
-    // AspectRatio::current — crisp framed fit around source workspace (zero distortion)
+    // AspectRatio::current — crisp framed fit around source workspace + compact top editorial brand strip (zero crop!)
     const int srcW = juce::jmax (320, sourceSize.x);
     const int srcH = juce::jmax (200, sourceSize.y);
 
-    // Keep source crisp (scale up gently only if tiny, cap comfortably at 1920x1920)
     double scale = 1.0;
     if (srcW < 960 && srcH < 640)
         scale = juce::jmin (960.0 / (double) srcW, 1.5);
     const double maxDim = (double) juce::jmax (srcW, srcH) * scale;
-    if (maxDim > 1760.0)
-        scale *= 1760.0 / maxDim;
+    if (maxDim > 1680.0)
+        scale *= 1680.0 / maxDim;
 
-    const int frameW = juce::jmax (320, juce::roundToInt ((double) srcW * scale));
-    const int frameH = juce::jmax (200, juce::roundToInt ((double) srcH * scale));
-    const int padX   = juce::jlimit (28, 56, frameW / 24);
-    const int padTop = juce::jlimit (28, 52, frameH / 20);
-    const int padBot = juce::jlimit (24, 44, frameH / 22);
-    const int specH  = juce::jlimit (56, 76, frameW / 18);
+    const int frameW   = juce::jmax (320, juce::roundToInt ((double) srcW * scale));
+    const int frameH   = juce::jmax (200, juce::roundToInt ((double) srcH * scale));
+    const int padX     = juce::jlimit (28, 56, frameW / 24);
+    const int hdrTop   = 18;
+    const int hdrH     = juce::jlimit (48, 58, frameW / 19);
+    const int hdrGap   = 16;
+    const int padBot   = juce::jlimit (24, 44, frameH / 22);
+    const int specH    = juce::jlimit (56, 76, frameW / 18);
 
     // Align to even pixel dimensions (clean for video/social upload pipelines)
     const int outW = ((frameW + padX * 2) + 1) & ~1;
-    const int outH = ((frameH + padTop + padBot + specH) + 1) & ~1;
+    const int outH = ((frameH + hdrTop + hdrH + hdrGap + padBot + specH) + 1) & ~1;
     return { juce::jlimit (640, 1920, outW), juce::jlimit (420, 1920, outH) };
 }
 
@@ -406,7 +421,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
     drawShowcasePixelGrid (g, { 0, 0, outW, outH }, matBg, matGrid, gridStep);
 
     // 2) Bottom minimal spec bar geometry
-    const int specBarH = (ratio == AspectRatio::portrait3x4) ? 94
+    const int specBarH = (ratio == AspectRatio::portrait3x4)   ? 94
                        : (ratio == AspectRatio::landscape16x9) ? 80
                        : juce::jlimit (58, 76, outW / 18);
     result.specBarBounds = { 0, outH - specBarH, outW, specBarH };
@@ -423,7 +438,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
     const int  winampBandGap = showWinampSpotlight ? 18 : 0;
 
     // 3) Available stage area above bottom spec bar
-    const int marginX = (ratio == AspectRatio::portrait3x4) ? 36
+    const int marginX = (ratio == AspectRatio::portrait3x4)   ? 36
                       : (ratio == AspectRatio::landscape16x9) ? 48
                       : juce::jlimit (28, 44, outW / 26);
 
@@ -441,16 +456,19 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             portraitChips.add ("LIVE WORKSPACE");
     }
 
-    const int topStripTop = (ratio == AspectRatio::portrait3x4) ? 30 : 20;
-    const int topStripH   = (ratio == AspectRatio::portrait3x4) ? 144
-                          : (ratio == AspectRatio::landscape16x9) ? 62 : 0;
-    const int portraitChipRows = (portraitChips.size() > 5) ? 2 : 1;
-    const int portraitRosterH = (portraitChipRows == 1) ? 146 : 214;
+    const int topStripTop = (ratio == AspectRatio::portrait3x4)   ? 30
+                          : (ratio == AspectRatio::landscape16x9) ? 20
+                          : 18;
+    const int topStripH   = (ratio == AspectRatio::portrait3x4)   ? 144
+                          : (ratio == AspectRatio::landscape16x9) ? 62
+                          : juce::jlimit (48, 58, outW / 19);
+    const int portraitChipRows        = (portraitChips.size() > 5) ? 2 : 1;
+    const int portraitRosterH         = (portraitChipRows == 1) ? 146 : 214;
     const int portraitRosterBottomPad = 24;
 
-    const int marginTop = (ratio == AspectRatio::portrait3x4) ? (topStripTop + topStripH + 24)
+    const int marginTop = (ratio == AspectRatio::portrait3x4)   ? (topStripTop + topStripH + 24)
                         : (ratio == AspectRatio::landscape16x9) ? (topStripTop + topStripH + 20)
-                        : juce::jlimit (24, 40, outH / 22);
+                        : (topStripTop + topStripH + 16);
     const int marginBot = (ratio == AspectRatio::portrait3x4)
                               ? (portraitRosterH + portraitRosterBottomPad + winampBandH + winampBandGap + 24)
                         : (ratio == AspectRatio::landscape16x9)
@@ -463,45 +481,38 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         juce::jmax (120, outW - marginX * 2),
         juce::jmax (120, result.specBarBounds.getY() - marginTop - marginBot));
 
-    // Top Editorial Strip: full masthead on 3:4, compact crisp header strip on 16:9
-    if (ratio == AspectRatio::landscape16x9)
+    // Optimization #05: Top Editorial Brand Header Strip on BOTH Current (default tab) and 16:9 Landscape
+    if (ratio == AspectRatio::current || ratio == AspectRatio::landscape16x9)
     {
         const juce::Rectangle<int> hdrStrip (marginX, topStripTop, outW - marginX * 2, topStripH);
+        result.headerStripBounds = hdrStrip;
+
+        const int hdrShadow = (ratio == AspectRatio::landscape16x9) ? 5 : 4;
         g.setColour (shadowCol);
-        g.fillRect (hdrStrip.translated (5, 5));
+        g.fillRect (hdrStrip.translated (hdrShadow, hdrShadow));
         g.setColour (panelBg);
         g.fillRect (hdrStrip);
         g.setColour (borderAccent);
         g.drawRect (hdrStrip, 2);
 
+        const int railW = (outW >= 1200) ? 10 : 8;
+        const int railPadY = juce::jmax (8, topStripH / 5);
         g.setColour (PinkXP::sel);
-        g.fillRect (hdrStrip.getX() + 14, hdrStrip.getY() + 12, 10, hdrStrip.getHeight() - 24);
+        g.fillRect (hdrStrip.getX() + 12, hdrStrip.getY() + railPadY, railW, hdrStrip.getHeight() - railPadY * 2);
 
-        const juce::String kHdrTitle ("Y2K METER // DESK SETUP");
-        const juce::String kHdrSub   ("01 // REAL-TIME VISUALIZER CANVAS");
-        const auto hdrFont = PinkXP::getNoteFont (22.0f, juce::Font::bold);
-        const auto subFont = PinkXP::getNoteFont (12.0f, juce::Font::bold);
-        g.setFont (hdrFont);
-        g.setColour (specFg);
-        g.drawText (kHdrTitle, hdrStrip.getX() + 36, hdrStrip.getY(), 460, hdrStrip.getHeight(),
-                    juce::Justification::centredLeft, true);
-
-        g.setFont (subFont);
-        g.setColour (specSub);
-        g.drawText (kHdrSub, hdrStrip.getX() + 504, hdrStrip.getY(), 420, hdrStrip.getHeight(),
-                    juce::Justification::centredLeft, true);
-
-        // Right: 5 real theme palette swatches + mini 8-bar pixel EQ motif
-        constexpr int eqBars = 8;
-        constexpr int eqBarW = 8;
-        constexpr int eqGap  = 4;
-        const int eqTotalW   = eqBars * eqBarW + (eqBars - 1) * eqGap;
-        const int eqX        = hdrStrip.getRight() - 18 - eqTotalW;
-        const int eqBaseY    = hdrStrip.getBottom() - 12;
-        const int eqHeights[8] = { 12, 24, 34, 18, 30, 38, 22, 14 };
+        // Right: mini 8-bar pixel EQ motif + 5 active theme palette color swatches
+        const bool compactHdr = (outW < 920);
+        const int eqBars      = 8;
+        const int eqBarW      = compactHdr ? 5 : 8;
+        const int eqGap       = compactHdr ? 3 : 4;
+        const int eqTotalW    = eqBars * eqBarW + (eqBars - 1) * eqGap;
+        const int eqX         = hdrStrip.getRight() - (compactHdr ? 12 : 18) - eqTotalW;
+        const int eqMaxH      = juce::jmax (16, topStripH - 18);
+        const int eqBaseY     = hdrStrip.getBottom() - 9;
+        static constexpr float kEqNorm[8] = { 0.34f, 0.64f, 0.90f, 0.48f, 0.80f, 1.00f, 0.58f, 0.38f };
         for (int b = 0; b < eqBars; ++b)
         {
-            const int bh = eqHeights[b];
+            const int bh = juce::jmax (6, juce::roundToInt ((float) eqMaxH * kEqNorm[b]));
             const int bx = eqX + b * (eqBarW + eqGap);
             g.setColour (b % 2 == 0 ? PinkXP::sel : PinkXP::chartAnchor);
             g.fillRect (bx, eqBaseY - bh, eqBarW, bh);
@@ -509,11 +520,11 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             g.drawRect (bx, eqBaseY - bh, eqBarW, bh, 1);
         }
 
-        constexpr int chipSz  = 26;
-        constexpr int chipGap = 8;
+        const int chipSz      = juce::jlimit (18, 26, topStripH - 24);
+        const int chipGap     = compactHdr ? 5 : 8;
         const int totalChipsW = 5 * chipSz + 4 * chipGap;
-        int cx = eqX - 24 - totalChipsW;
-        const int cy = hdrStrip.getCentreY() - chipSz / 2;
+        int cx                = eqX - (compactHdr ? 14 : 24) - totalChipsW;
+        const int cy          = hdrStrip.getCentreY() - chipSz / 2;
         for (int i = 0; i < 5; ++i)
         {
             const juce::Rectangle<int> chipRc (cx, cy, chipSz, chipSz);
@@ -523,12 +534,64 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             g.drawRect (chipRc, 2);
             cx += chipSz + chipGap;
         }
+
+        const int textLeft  = hdrStrip.getX() + 12 + railW + 12;
+        const int textRight = eqX - (compactHdr ? 14 : 24) - totalChipsW - 14;
+        const int availTextW = juce::jmax (80, textRight - textLeft);
+        const juce::String themeLabel = sanitizeHeaderThemeLabel (meta.themeDisplayName);
+
+        if (ratio == AspectRatio::landscape16x9)
+        {
+            const juce::String kHdrTitle ("Y2K METER // DESK SETUP");
+            const juce::String kHdrSub = "01 // " + themeLabel;
+            const auto hdrFont = PinkXP::getNoteFont (22.0f, juce::Font::bold);
+            const auto subFont = PinkXP::getNoteFont (12.5f, juce::Font::bold);
+            g.setFont (hdrFont);
+            g.setColour (specFg);
+            g.drawText (kHdrTitle, textLeft, hdrStrip.getY(), juce::jmin (460, availTextW), hdrStrip.getHeight(),
+                        juce::Justification::centredLeft, true);
+
+            if (availTextW > 480)
+            {
+                g.setFont (subFont);
+                g.setColour (specSub);
+                g.drawText (kHdrSub, textLeft + 468, hdrStrip.getY(), availTextW - 468, hdrStrip.getHeight(),
+                            juce::Justification::centredLeft, true);
+            }
+        }
+        else
+        {
+            // AspectRatio::current compact editorial brand strip: Y2K METER + active theme pill/tag
+            const float titlePt = juce::jlimit (14.0f, 20.0f, (float) outW / 54.0f);
+            const float themePt = juce::jlimit (10.5f, 13.5f, (float) outW / 78.0f);
+            const auto hdrFont   = PinkXP::getNoteFont (titlePt, juce::Font::bold);
+            const auto themeFont = PinkXP::getNoteFont (themePt, juce::Font::bold);
+
+            const juce::String brandText ("Y2K METER");
+            const int brandW = juce::jmin (availTextW,
+                                           (int) std::ceil (juce::GlyphArrangement::getStringWidth (hdrFont, brandText)) + 10);
+            g.setFont (hdrFont);
+            g.setColour (specFg);
+            g.drawText (brandText, textLeft, hdrStrip.getY(), brandW, hdrStrip.getHeight(),
+                        juce::Justification::centredLeft, false);
+
+            const int remW = availTextW - brandW - 12;
+            if (remW >= 56)
+            {
+                const juce::String tagText = "// " + themeLabel;
+                g.setFont (themeFont);
+                g.setColour (isLightTheme ? PinkXP::dark : (PinkXP::sel.getPerceivedBrightness() > 0.32f ? PinkXP::sel : specSub));
+                g.drawText (tagText, textLeft + brandW + 10, hdrStrip.getY(), remW, hdrStrip.getHeight(),
+                            juce::Justification::centredLeft, true);
+            }
+        }
     }
 
     // Portrait 3:4 editorial masthead card (balanced Xiaohongshu / Douyin poster framing, zero duplicate skin text)
     if (ratio == AspectRatio::portrait3x4)
     {
         const juce::Rectangle<int> hdrCard (marginX, topStripTop, outW - marginX * 2, topStripH);
+        result.headerStripBounds = hdrCard;
 
         // Hard offset shadow behind masthead card
         g.setColour (shadowCol);
@@ -599,7 +662,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         }
     }
 
-    // 4) Fit captured workspace inside stageArea preserving exact aspect ratio (zero stretch)
+    // 4) Fit captured workspace inside stageArea preserving exact aspect ratio (zero stretch, zero crop)
     const double srcAspect = (double) srcSize.x / (double) juce::jmax (1, srcSize.y);
     const double stgAspect = (double) stageArea.getWidth() / (double) juce::jmax (1, stageArea.getHeight());
     int innerW = stageArea.getWidth() - 8;
@@ -644,7 +707,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
     g.setColour (bezelOut);
     g.drawRect (result.frameBounds, 2);
 
-    // 7b) Dedicated "NOW SPINNING // WINAMP 2.x" Spotlight Band (Issue 4 — whenever Winamp is active!)
+    // 7b) Dedicated "NOW SPINNING // WINAMP 2.x" Spotlight Band (whenever Winamp is active!)
     if (showWinampSpotlight)
     {
         const int spotY = (ratio == AspectRatio::portrait3x4)
@@ -666,13 +729,11 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
 
         auto inner = spotRc.reduced (14, 10).withTrimmedLeft (14);
 
-        // 1) Crisp Winamp live deck snapshot (or album cover) in a hard-2px showcase well
         const juce::Image& visualRef = meta.winamp.deckSnapshot.isValid()
                                            ? meta.winamp.deckSnapshot
                                            : meta.winamp.albumArt;
         if (visualRef.isValid())
         {
-            // Give the Winamp deck a bold, legible showcase footprint inside the spotlight band
             const int maxThumbW = juce::jmin (inner.getWidth() * 38 / 100, (outW >= 1400) ? 380 : 250);
             const int maxThumbH = inner.getHeight();
             const double imgAsp = (double) visualRef.getWidth() / (double) juce::jmax (1, visualRef.getHeight());
@@ -692,7 +753,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             inner.removeFromLeft (18);
         }
 
-        // Optional square album cover alongside deck snapshot if BOTH exist and space permits
         if (meta.winamp.deckSnapshot.isValid() && meta.winamp.albumArt.isValid() && inner.getWidth() > 380)
         {
             const int artSide = juce::jmin (inner.getHeight(), 112);
@@ -705,7 +765,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             inner.removeFromLeft (16);
         }
 
-        // 2) Right-side EQ / PL / ART crisp LED status chips
         const int ledChipW = (outW >= 1400) ? 68 : 50;
         const int ledChipH = (outW >= 1400) ? 32 : 24;
         const int ledGap   = 8;
@@ -735,7 +794,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             lx += ledChipW + ledGap;
         }
 
-        // 3) Center editorial text: NOW SPINNING // WINAMP 2.x + Track Title + Active Skin pill
         const auto tagFont   = PinkXP::getNoteFont ((outW >= 1400) ? 13.0f : 10.5f, juce::Font::bold);
         const auto titleFont = PinkXP::getNoteFont ((outW >= 1400) ? 24.0f : 16.5f, juce::Font::bold);
         const auto skinFont  = PinkXP::getNoteFont ((outW >= 1400) ? 13.0f : 10.5f, juce::Font::bold);
@@ -779,7 +837,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         const juce::Rectangle<int> rosterPanel (marginX, rosterY, outW - marginX * 2, portraitRosterH);
         result.moduleRosterBounds = rosterPanel;
 
-        // Hard pixel offset shadow
         g.setColour (shadowCol);
         g.fillRect (rosterPanel.translated (6, 6));
 
@@ -788,7 +845,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         g.setColour (borderAccent);
         g.drawRect (rosterPanel, 2);
 
-        // Panel header bar inside roster box
         const auto headerBar = rosterPanel.withHeight (46);
         g.setColour (isLightTheme ? PinkXP::face : juce::Colour (0xff1d1426));
         g.fillRect (headerBar);
@@ -797,7 +853,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
 
         const auto hdrFont  = PinkXP::getNoteFont (16.0f, juce::Font::bold);
         const auto chipFont = PinkXP::getNoteFont (19.0f, juce::Font::bold);
-
         const auto& chipsToDraw = portraitChips;
 
         const juce::String rosterTitle ("02 // ACTIVE MODULE RACK");
@@ -811,7 +866,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         g.drawText (rosterCount, headerBar.reduced (20, 0).withTrimmedLeft (headerBar.getWidth() - 280),
                     juce::Justification::centredRight, true);
 
-        // Lay out crisp hard-2px module chips in neat wrapped rows
         const auto chipArea = rosterPanel.withTrimmedTop (46).reduced (22, 22);
         const int chipH = 56;
         const int gapX  = 16;
@@ -835,7 +889,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
                 break;
 
             const juce::Rectangle<int> cRc (curX, curY, chipW, chipH);
-            // Hard offset shadow per chip
             g.setColour (shadowCol);
             g.fillRect (cRc.translated (3, 3));
 
@@ -844,7 +897,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             g.setColour (borderAccent);
             g.drawRect (cRc, 2);
 
-            // Left crisp accent square marker
             const juce::Rectangle<int> dot (cRc.getX() + 14, cRc.getCentreY() - 6, 12, 12);
             g.setColour (i % 2 == 0 ? PinkXP::sel : PinkXP::chartAnchor);
             g.fillRect (dot);
@@ -866,7 +918,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         g.setColour (specBg);
         g.fillRect (bar);
 
-        // Crisp 2px top accent border separating showcase mat from spec bar
         g.setColour (isLightTheme ? PinkXP::dark : PinkXP::sel);
         g.fillRect (bar.getX(), bar.getY(), bar.getWidth(), 2);
 
@@ -881,7 +932,7 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         result.leftSpecText  = "Y2K METER // FREE & OPEN-SOURCE";
         result.rightSpecText = buildRightSpecLabel (meta);
 
-        // Right side first: crisp IISAACBEATS.CN site pill + Skin/Theme label (zero duplicate "STEAM"!)
+        // Right side first: crisp IISAACBEATS.CN site pill + Skin/Theme label
         {
             const juce::String siteText ("IISAACBEATS.CN");
             const auto siteFont = PinkXP::getNoteFont ((outW >= 1400) ? 13.5f : 10.5f, juce::Font::bold);
@@ -912,7 +963,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
             work.removeFromRight (16);
         }
 
-        // Left side: crisp accent square + fixed "Y2K METER // FREE & OPEN-SOURCE" + single unified FREE ON STEAM CTA pill
         const int sq = (outW >= 1400) ? 12 : 9;
         const auto sqRc = work.removeFromLeft (sq).withSizeKeepingCentre (sq, sq);
         g.setColour (PinkXP::sel);
@@ -930,7 +980,6 @@ ShareCardRenderResult renderShareCard (const juce::Image& capturedWorkspace,
         g.setColour (specFg);
         g.drawText (result.leftSpecText, leftTextRc, juce::Justification::centredLeft, true);
 
-        // Single unified FREE ON STEAM | WIN & MAC CTA pill (pure drawn pixels, zero Steamworks symbols, zero duplicate STEAM!)
         if (meta.includeSteamBadge)
         {
             const juce::String ctaText ("FREE ON STEAM | WIN & MAC");

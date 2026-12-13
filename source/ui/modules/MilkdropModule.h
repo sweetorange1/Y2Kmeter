@@ -8,6 +8,7 @@
 #include <vector>
 #include "projectM-4/types.h"
 #include "source/ui/ModuleWorkspace.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/modules/MilkdropVisualState.h"
 #include "source/ui/modules/MilkdropEffect.h"
@@ -492,7 +493,7 @@ private:
 
         MilkdropModule& owner_;
         std::function<void(float)> onResult_;
-        juce::TextEditor editor_;
+        PinkXP::SafeTextEditor editor_;
         bool dismissed_ { false };
     };
 
@@ -516,7 +517,7 @@ private:
         MilkdropModule& owner_;
         int total_;
         std::function<void(int)> onResult_;
-        juce::TextEditor editor_;
+        PinkXP::SafeTextEditor editor_;
         bool dismissed_ { false };
     };
 

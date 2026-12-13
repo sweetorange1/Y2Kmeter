@@ -284,6 +284,7 @@ public:
     void openExportVideoDialog();
     void closeExportVideoDialog();
     bool isExportVideoDialogOpen() const noexcept;
+    void openExportVideoDialogWithAudio (const juce::File& audioFile);
     y2k::video_export::ExportVideoDialog* getExportVideoDialogForTest() const noexcept { return exportVideoDialog_.get(); }
     juce::String getActivePresetDisplayName() const noexcept { return activePresetDisplayName_; }
     void handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles);
@@ -1089,6 +1090,7 @@ private:
 
         // 取消 resize/move 触发的 pending async update（关闭窗口前调用）
         void cancelAsyncUpdates() { cancelPendingUpdate(); }
+        void setExportBusyLocked (bool locked);
 
     private:
         // 子级 GL 宿主容器（与 Y2KMainWindow → Editor 同构）：
@@ -1154,9 +1156,11 @@ private:
         GlHostComponent      glHost_ { *this };
         bool                 moduleAttached_ = false;
 
-        // 浮动窗口是独立的顶层 peer，Editor 的提示窗口管不到这里 —— 每个浮动窗口
+        // 浮窗是独立的顶层 peer，Editor 的提示窗口管不到这里 —— 每个浮动窗口
         //   自带一个（挂在 glHost_ 内，随浮窗 OpenGL 管线一并合成，不被子 GL HWND 遮挡）。
         std::unique_ptr<Y2KTooltipWindow> tooltip_;
+        std::unique_ptr<juce::Component>  exportLockShield_;
+        bool                              exportBusyLocked_ = false;
 
         // Windows DWM 首帧遮罩：在首帧 GL SwapBuffers + 子 GL HWND 可见前隐身，消除弹出瞬间闪屏
         CloakRevealTimer     cloakRevealTimer_ { *this };
@@ -1482,10 +1486,48 @@ private:
     std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
     std::unique_ptr<y2k::sharecard::ShareCardDialog>         shareCardDialog_;
     std::unique_ptr<y2k::video_export::ExportVideoDialog>    exportVideoDialog_;
+    std::unique_ptr<juce::Component>                         videoExportBusyShield_;
+    bool                                                     exportClickThroughSuspended_       = false;
+    bool                                                     exportSuspendedFromBackdrop_       = false;
+    bool                                                     exportSuspendedRawHwndTransparent_ = false;
+    bool                                                     exportSuspendedRawHwndWasLayered_  = false;
+    void                                                     setVideoExportBusyLockVisual (bool locked);
+public:
+    bool isVideoExportBusyLockedForTest() const noexcept
+    {
+        return videoExportBusyShield_ != nullptr && videoExportBusyShield_->isVisible();
+    }
+    bool isExportClickThroughSuspendedForTest() const noexcept
+    {
+        return exportClickThroughSuspended_;
+    }
+    void setVideoExportBusySessionForTest (bool active)
+    {
+        if (active) beginMilkdropExportSession();
+        else        endMilkdropExportSession();
+    }
+private:
     juce::String                                             activePresetDisplayName_ { "Default Workspace" };
+    juce::String                                             activeVerticalPresetSlug_;
+    y2k::preset::WorkspaceUndoSnapshot                       prePresetUserSnapshot_;
+    int                                                      prePresetActivePresetId_ = -1;
+    juce::String                                             prePresetDisplayName_;
+    juce::String                                             prePresetVerticalSlug_;
+    juce::String                                             workshopPreApplyVerticalSlug_;
+    bool                                                     inPresetBrowseChain_     = false;
+    int                                                      activeLayoutPresetId_    = -1;
+    bool                                                     initialLayoutLoadActive_ = false;
 public:
     void         setActiveWorkshopItemId (const juce::String& id);
     juce::String getActiveWorkshopItemId() const;
+    void         capturePrePresetSnapshotBeforeSwitch();
+    bool         hasPrePresetLayoutSnapshot() const noexcept { return prePresetUserSnapshot_.valid; }
+    bool         restorePrePresetLayout();
+    int          getActiveLayoutPresetId() const noexcept { return activeLayoutPresetId_; }
+    juce::String getActiveLayoutPresetSlug() const noexcept { return activeVerticalPresetSlug_; }
+    bool         hotLoadLocalArchiveFile (const juce::File& src, juce::String& outError);
+    bool         exportLocalSettingsFileFromEditor (const juce::File& dest, juce::String& outError);
+    juce::Rectangle<int> getLockButtonBoundsForTest() const { return getLockButtonBounds(); }
 private:
     std::atomic<bool>                                        workshopCapturePending_ { false };
     std::mutex                                               workshopCaptureMutex_;

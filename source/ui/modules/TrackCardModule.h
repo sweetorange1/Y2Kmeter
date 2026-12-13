@@ -109,6 +109,11 @@ public:
     void clearCustomCoverImage();
     bool hasCustomCoverImage() const noexcept { return customCoverSrc_.isValid(); }
 
+    // 音频文件元数据导入（ID3v2 TIT2/TPE1/APIC、FLAC VORBIS_COMMENT/PICTURE、MP4/M4A ©nam/©ART/covr，#11/#12）
+    bool importMetadataFromAudioFile (const juce::File& audioFile);
+    void launchChooseCoverDialog();
+    void launchImportAudioMetadataDialog();
+
     // 确定性单测 / 截图覆盖（模拟 DAW Playhead 与实时 Peak LED）
     void setPlayheadOverrideForTest (bool enabled, const HostPlayheadSnapshot& snap = {});
     void setPeakDbOverrideForTest (bool enabled, float peakDb = -144.0f);
@@ -268,8 +273,9 @@ private:
     PlayheadVisualKey        lastPaintedPlayheadKey_;
 
     // 内联双击编辑器（懒创建，关闭时释放焦点绝不劫持 DAW 空格键）
-    std::unique_ptr<juce::TextEditor> inlineEditor_;
-    InlineEditField                   inlineField_ = InlineEditField::none;
+    std::unique_ptr<juce::TextEditor>  inlineEditor_;
+    InlineEditField                    inlineField_ = InlineEditField::none;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
 
     // 绘制期记录的命中与丝印矩形
     juce::Rectangle<int> coverHitRc_;

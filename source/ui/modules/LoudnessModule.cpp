@@ -542,6 +542,19 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     }
 
     const int marks[] = { 0, -6, -12, -18, -24, -36, -48, -60, -72 };
+    int lowestMarkDb = 0;
+    for (int m : marks)
+        if ((float) m >= floorDb - 0.5f)
+            lowestMarkDb = m;
+
+    const float lowestNorm = juce::jmap ((float) lowestMarkDb, floorDb, 0.0f, 0.0f, 1.0f);
+    const int   lowestTickY = juce::jlimit (scaleArea.getY(),
+                                            juce::jmax (scaleArea.getY(), scaleArea.getBottom() - 1),
+                                            juce::roundToInt (bottom - lowestNorm * height));
+    const int   lowestLabelY = juce::jlimit (minLabelY, maxLabelY, lowestTickY - 5);
+    const bool  canFitBottomEndpoint = (scaleArea.getHeight() >= 22) && (lowestMarkDb < 0);
+    int         lastLabelBottomY = minLabelY - 100;
+
     for (int db : marks)
     {
         if ((float) db < floorDb - 0.5f) continue;
@@ -549,7 +562,9 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
         const int   tickY = juce::jlimit (scaleArea.getY(),
                                           juce::jmax (scaleArea.getY(), scaleArea.getBottom() - 1),
                                           juce::roundToInt (bottom - norm * height));
-        const bool major = (db == 0 || db == -12 || db == -24 || db == -36 || db == -48 || db == -60);
+        const bool major = (db == 0 || db == -12 || db == -24 || db == -36 || db == -48 || db == -60 || db == lowestMarkDb);
+        if (! major && height < 44.0f)
+            continue;
 
         if (modernScale)
         {
@@ -590,8 +605,32 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
             g.fillRect (scaleArea.getX(), tickY, tickPx, 1);
         }
 
-        g.setColour(scaleInk.withAlpha(labelAlpha));
+        if (scaleArea.getHeight() < 10)
+            continue;
+        if (! major && height < 78.0f)
+            continue;
+
         const int labelY = juce::jlimit (minLabelY, maxLabelY, tickY - 5);
+        bool shouldDrawLabel = false;
+        if (db == 0)
+        {
+            shouldDrawLabel = true;
+        }
+        else if (db == lowestMarkDb)
+        {
+            shouldDrawLabel = canFitBottomEndpoint && (labelY >= lastLabelBottomY);
+        }
+        else
+        {
+            shouldDrawLabel = (labelY >= lastLabelBottomY)
+                           && (! canFitBottomEndpoint || (labelY + 10 <= lowestLabelY));
+        }
+
+        if (! shouldDrawLabel)
+            continue;
+
+        lastLabelBottomY = labelY + 10;
+        g.setColour(scaleInk.withAlpha(labelAlpha));
         juce::String label = (db == 0) ? "0" : juce::String(db);
         PinkXP::drawCachedText(g, label,
                                juce::Rectangle<int>(scaleArea.getX() + 5, labelY,

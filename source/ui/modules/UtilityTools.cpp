@@ -3,6 +3,7 @@
 #include "source/ui/modules/ScreenColourSampler.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/palette/ModulePalette.h"
 #include "source/ui/HoverHelp.h"
@@ -253,6 +254,22 @@ const char* toolDisplayName (ToolKind k) noexcept
         case ToolKind::numTools:     break;
     }
     return "Calculator";
+}
+
+const char* toolShortTabName (ToolKind k) noexcept
+{
+    switch (k)
+    {
+        case ToolKind::calculator:   return "Calc";
+        case ToolKind::colourPicker: return "Pick";
+        case ToolKind::stopwatch:    return "Watch";
+        case ToolKind::timer:        return "Timer";
+        case ToolKind::converter:    return "Hz/dB";
+        case ToolKind::clock:        return "Clock";
+        case ToolKind::notes:        return "Notes";
+        case ToolKind::numTools:     break;
+    }
+    return "Calc";
 }
 
 void buildToolParams (ToolKind k, std::vector<ParamDef>& out)
@@ -1935,7 +1952,7 @@ public:
 
     void themeChanged() override
     {
-        styleEditor (input, PinkXP::getAxisFont (13.0f, juce::Font::bold));
+        styleEditor (input, PinkXP::getNoteFont (13.0f, juce::Font::bold));
         repaint();
     }
 
@@ -2252,7 +2269,7 @@ private:
     }
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
-    juce::TextEditor input;
+    PinkXP::SafeTextEditor input;
     juce::TextButton tapBtn { "TAP" };
     juce::Rectangle<int> inputLabelRect, resultRect;
 
@@ -3019,7 +3036,7 @@ private:
         notifyChanged();
     }
 
-    struct CtrlWheelPassThroughTextEditor final : public juce::TextEditor
+    struct CtrlWheelPassThroughTextEditor final : public PinkXP::SafeTextEditor
     {
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {

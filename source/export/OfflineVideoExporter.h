@@ -10,7 +10,10 @@
 //       (ZERO live playback interference, ZERO main-window GL contention,
 //        ZERO RT audio-thread mallocs, ZERO mutation of user theme/skin/layout);
 //     · Exact rational Bresenham sample stepping per video frame
-//       (0 sample drift across 30/60fps & 44.1k/48k/96kHz; A/V sync <= 1ms);
+//       (0 sample drift across 30/60/120fps & 44.1k/48k/96kHz; A/V sync <= 1ms);
+//     · Supports long-form tracks (> 12:00 up to 2 hours / 7200s) via <1ms
+//       synchronous header probing, cancellable async waveform peak scanning,
+//       and worker-thread windowed [trimStartSec, trimEndSec] decoding;
 //     · Pure juce::SoftwareImageType rendering (zero Direct2D, zero Image::rescaled);
 //     · Dedicated joinable encoder worker thread (ZERO .detach(), instant Cancel < 500ms);
 //     · Zero extra full-screen watermarks (strictly WYSIWYG — reuses user's canvas);
@@ -36,34 +39,68 @@
 
 class Y2KmeterAudioProcessor;
 class ModuleWorkspace;
+class VirtuPetModule;
 
 namespace y2k::video_export
 {
 
-constexpr int kExportTargetSampleRate = 48000;
+constexpr int    kExportTargetSampleRate     = 48000;
+constexpr double kMaxExportTrackDurationSec  = 7200.0; // Up to 2 hours (7200s)
+constexpr int    kExportWaveformBins         = 160;
 
 struct LoadedExportAudio
 {
-    juce::String            displayName;
-    juce::File              sourceFile;
-    bool                    isBuiltInDemo              = false;
-    bool                    wasTruncatedToMaxDuration  = false;
-    int                     sampleRate                 = kExportTargetSampleRate;
-    int                     originalRate    = kExportTargetSampleRate;
-    int                     originalChannels = 2;
-    int64_t                 numSamples      = 0;
-    double                  durationSeconds = 0.0;
-    juce::AudioBuffer<float> stereoPcm;      // Always stereo (2 ch) at kExportTargetSampleRate (48000 Hz)
-    std::vector<float>      waveformPeaks;   // 160 normalized [0..1] peaks for interactive trim bar
+    juce::String             displayName;
+    juce::File               sourceFile;
+    bool                     isBuiltInDemo             = false;
+    bool                     wasTruncatedToMaxDuration = false;
+    bool                     hasDeferredFileSource     = false; // Header-probed; worker decodes selected [trimStart, trimEnd]
+    int                      sampleRate                = kExportTargetSampleRate;
+    int                      originalRate              = kExportTargetSampleRate;
+    int                      originalChannels          = 2;
+    int64_t                  numSamples                = 0;
+    double                   durationSeconds           = 0.0;
+    int64_t                  pcmWindowOffsetSamples    = 0; // Offset in 48kHz timeline where stereoPcm[0] starts
+    juce::AudioBuffer<float> stereoPcm;                     // Always stereo (2 ch) at kExportTargetSampleRate (48000 Hz)
+    std::vector<float>       waveformPeaks;                 // 160 normalized [0..1] peaks for interactive trim bar
+
+    bool hasDecodedPcm() const noexcept
+    {
+        return stereoPcm.getNumChannels() == 2 && stereoPcm.getNumSamples() > 0;
+    }
 
     bool isValid() const noexcept
     {
-        return numSamples > 0 && stereoPcm.getNumChannels() == 2 && stereoPcm.getNumSamples() == (int) numSamples;
+        if (numSamples <= 0 || durationSeconds <= 0.0)
+            return false;
+        if (hasDecodedPcm())
+            return true;
+        return hasDeferredFileSource && sourceFile.existsAsFile();
     }
 };
 
-// Load WAV / MP3 / FLAC and resample cleanly to 48000 Hz stereo PCM for universal MP4 AAC compatibility.
+// Load WAV / MP3 / FLAC / M4A / OGG / etc. and resample cleanly to 48000 Hz stereo PCM (supports up to 2 hours / 7200s).
 LoadedExportAudio loadAudioFileForExport (const juce::File& file, juce::String& errorOut);
+
+// Fast (<1ms) synchronous header/container metadata probe (duration, sample rate, channels) with ZERO full-file PCM decode.
+bool probeAudioFileMetadataForExport (const juce::File& file,
+                                      LoadedExportAudio& outMeta,
+                                      juce::String& errorOut);
+
+// Cancellable background full-track 160-bin waveform peak scanner (supports tracks up to 2 hours with live 0..1 progress).
+bool scanAudioWaveformPeaks (const juce::File& file,
+                             double maxDurationSec,
+                             std::vector<float>& outPeaks,
+                             const std::atomic<bool>& cancelFlag,
+                             std::function<void (float progress01)> onProgress = {});
+
+// Decode & resample ONLY the requested [windowStartSec, windowEndSec] window to 48000 Hz stereo PCM (worker-thread safe).
+bool decodeAudioWindowForExport (const juce::File& file,
+                                 double windowStartSec,
+                                 double windowEndSec,
+                                 LoadedExportAudio& ioAudio,
+                                 const std::atomic<bool>* cancelFlag,
+                                 juce::String& errorOut);
 
 // Synthesize a vivid, multi-band 128 BPM electronic Y2K breakbeat demo track (kick, snare, hats, chords, arp)
 // so users & automated tests can verify 1-click MP4 export without needing external files.
@@ -85,6 +122,12 @@ inline int64_t frameSampleCount (int64_t frameIndex, int sampleRate, int fps) no
 
 // Default timestamped MP4 filename: Y2Kmeter_BeatMV_YYYYMMDD_HHMMSS.mp4
 juce::String makeDefaultExportVideoFilename (juce::Time now = juce::Time::getCurrentTime());
+
+// Sanitized track-based MP4 filename: <TrackName>_Y2K_<ratio>_<res><fps>.mp4
+juce::String makeDefaultExportVideoFilenameForTrack (const juce::String& rawTrackName,
+                                                     VideoExportFormat fmt,
+                                                     VideoExportResolution res,
+                                                     int fps);
 
 struct FloatingModuleSnapshot
 {
@@ -134,6 +177,8 @@ struct OfflineExportSpec
     juce::Point<int>                    sourceCanvasSize { 1108, 610 };
     PinkXP::BackdropMode                sourceBackdrop   = PinkXP::BackdropMode::normal;
     bool                                isPluginHost     = false;
+    float                               inputGainDb      = 0.0f;
+    int                                 fftSize          = 0;
     std::vector<FloatingModuleSnapshot> floatingModules;
     bool                                hasWinampSnapshot = false;
     WinampModule::OfflineExportState    winampSnapshot;
@@ -181,7 +226,7 @@ public:
 
     // Non-blocking interactive lifecycle (call start(), then pumpInteractiveSlice() from a UI timer).
     // Strictly yields immediately when OS user mouse/keyboard input is pending and paints at most
-    // 1 lightweight source-canvas frame per slice; all 1080p scaling, matting, NV12 & H.264/AAC run on worker thread.
+    // 1 lightweight source-canvas frame per slice; all 1080p/2K/4K scaling, matting, NV12 & H.264/AAC run on worker thread.
     bool start (const OfflineExportSpec& spec);
     bool pumpInteractiveSlice (double maxWallMs = 14.0);
     void cancel();
@@ -222,7 +267,7 @@ private:
     {
         int64_t              frameIndex       = 0;
         int64_t              audioStartSample = 0;
-        juce::Image          srcCanvasFrame;   // Lightweight source-canvas software image; composited to 1080p on encoderThread_!
+        juce::Image          srcCanvasFrame;
         std::vector<int16_t> pcm16Stereo;
     };
 
@@ -264,6 +309,7 @@ private:
     int64_t                                  warmTotalSamples_ = 0;
     int                                      warmTotalFrames_  = 0;
     int                                      warmFramesDone_   = 0;
+    bool                                     warmupPrepared_   = false;
     int                                      totalFrames_      = 0;
     int                                      producedFrames_   = 0;
     double                                   simTimeSec_       = 0.0;
@@ -274,6 +320,12 @@ private:
     bool                                     mdAsyncPending_   = false;
     double                                   mdPendingSinceMs_ = 0.0;
     PendingFrameContext                      pendingFrameCtx_;
+
+    // Deferred worker-thread windowed audio decode state (#08: tracks > 12:00 up to 2 hours)
+    double                                   pendingDecodeStartSec_ = 0.0;
+    double                                   pendingDecodeEndSec_   = 0.0;
+    std::atomic<bool>                        audioDecodeReady_      { true };
+    LoadedExportAudio                        workerDecodedAudio_;
 
     // Pre-computed static showcase mat background (painted once per export for maximum speed!)
     juce::Image                              staticBackdrop_;
@@ -290,6 +342,7 @@ private:
     std::unique_ptr<ModuleWorkspace>         offlineWorkspace_;
     std::vector<WinampModule*>               offlineWinampPanels_;
     std::vector<ModulePanel*>                offlineMilkdropPanels_;
+    std::vector<VirtuPetModule*>             offlineVirtuPetPanels_;
     juce::AudioBuffer<float>                 scratchAudioBuf_;
     juce::MidiBuffer                         emptyMidi_;
 

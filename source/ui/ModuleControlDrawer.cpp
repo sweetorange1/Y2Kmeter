@@ -1,4 +1,5 @@
 #include "source/ui/ModuleControlDrawer.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -649,7 +650,7 @@ public:
     {
         const bool dark = (PinkXP::content.getPerceivedBrightness() < 0.50f);
         const auto fg   = dark ? juce::Colours::white : juce::Colours::black;
-        const auto font = PinkXP::getFont (10.0f, juce::Font::bold);
+        const auto font = PinkXP::getNoteFont (10.0f, juce::Font::bold);
 
         hexEditor_.setFont (font);
         hexEditor_.setColour (juce::TextEditor::backgroundColourId, PinkXP::content);
@@ -659,7 +660,7 @@ public:
         hexEditor_.setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
         hexEditor_.setColour (juce::TextEditor::highlightColourId, PinkXP::sel);
         hexEditor_.setColour (juce::TextEditor::highlightedTextColourId, PinkXP::selInk);
-        hexEditor_.applyFontToAllText (font);
+        hexEditor_.applyFontToAllText (font, true);
         hexEditor_.applyColourToAllText (fg, true);
         repaint();
     }
@@ -951,7 +952,7 @@ private:
     juce::Rectangle<int> svRect_;
     juce::Rectangle<int> hueRect_;
     juce::Rectangle<int> previewRect_;
-    juce::TextEditor     hexEditor_;
+    PinkXP::SafeTextEditor hexEditor_;
     juce::TextButton     defaultBtn_;
     juce::TextButton     doneBtn_;
     juce::uint32         currentRgb_  = 0xE60045u;
@@ -1769,16 +1770,11 @@ void ModuleControlDrawer::rebuild()
             }
             case ParamDef::Kind::text:
             {
-                auto te = std::make_unique<juce::TextEditor>();
+                auto te = std::make_unique<PinkXP::SafeTextEditor>();
                 te->setMultiLine (false);
                 te->setReturnKeyStartsNewLine (false);
                 te->setInputRestrictions (row->def.maxLength);
-                te->setFont (PinkXP::getNoteFont (10.0f, juce::Font::plain));
-                te->setColour (juce::TextEditor::backgroundColourId, PinkXP::content);
-                te->setColour (juce::TextEditor::textColourId,       PinkXP::ink);
-                te->setColour (juce::TextEditor::outlineColourId,    PinkXP::dark);
-                te->setColour (juce::TextEditor::focusedOutlineColourId, PinkXP::sel);
-                te->setColour (juce::CaretComponent::caretColourId,  PinkXP::sel);
+                PinkXP::styleSafeTextEditor (*te, 10.5f, juce::Font::plain, true);
                 if (row->def.placeholder.isNotEmpty())
                     te->setTextToShowWhenEmpty (y2k::tr (row->def.placeholder), PinkXP::ink.withAlpha (0.45f));
                 te->onTextChange = [this, idx, tp = te.get()] { onParamTextPreview (idx, tp->getText()); };

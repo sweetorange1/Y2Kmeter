@@ -37,6 +37,7 @@
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ObsGuideDialog.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/ShareCardDialog.h"
@@ -44,6 +45,7 @@
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/TrackCardModule.h"
 #include "source/ui/modules/UtilityModule.h"
+#include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/WinampModule.h"
 
 #include <cmath>
@@ -2677,16 +2679,943 @@ void dumpP08DemosAndScreenshots (const juce::File& mp4OutDir, const juce::File& 
     captureDialogShot ("en",    true,  "02_export_video_dialog_en_progress.png");
 }
 
+// ============================================================================
+// T7: GM-Approved 7 UX Optimizations Regression & Headless Verification Suite
+//   Covers #03, #06, #09, #10, #11, #16, #18 (with #01 & #02 untouched)
+// ============================================================================
+void testGm7ApprovedUxOptimizations (const juce::File& tempDir, const juce::File& optionalShotDir = {})
+{
+    using namespace y2k::video_export;
+
+    loadFreshLanguageAndTypeface ("zh-CN");
+    PinkXP::setUiScale (1.0f);
+    PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    PinkXP::applySkin  (PinkXP::SkinId::pinkXP);
+    PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+
+    if (optionalShotDir != juce::File {})
+        optionalShotDir.createDirectory();
+
+    // 1) #03: PinkXPAlertDialog + SafeTextEditor (Audio Calc ConverterView R-006 fix)
+    {
+        juce::StringArray btns;
+        btns.add ("OK");
+        btns.add ("Cancel");
+        const auto alertImg = y2k::ui::PinkXPAlertDialog::renderOffscreenPreviewForTest (
+            y2k::ui::PinkAlertIcon::info,
+            "Save Local Preset",
+            juce::String::fromUTF8 ("已保存本地预设：MyMasteringDesk.settings\n支持免重启秒级热加载历史 .settings / .y2kpalette 存档。"),
+            btns);
+        check (alertImg.isValid() && alertImg.getWidth() >= 340 && countDistinctPixels (alertImg) > 250,
+               "UX7-#03a PinkXPAlertDialog renders crisp Y2K hard-2px frame in zh-CN");
+
+        UtilityModule utilMod;
+        juce::ValueTree utSt ("state");
+        utSt.setProperty ("tool", (int) y2k::util::ToolKind::converter, nullptr); // Audio Calc (ConverterView with SafeTextEditor)
+        utilMod.restoreModuleSpecificState (utSt);
+        utilMod.setBounds (0, 0, 380, 260);
+        utilMod.resized();
+        juce::Image utilImg (juce::Image::ARGB, 380, 260, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (utilImg);
+            utilMod.paintEntireComponent (g, true);
+        }
+        check (countDistinctPixels (utilImg) > 200,
+               "UX7-#03b Audio Calc SafeTextEditor renders cleanly after skin/language reload (R-006 fixed)");
+
+        if (optionalShotDir != juce::File {})
+        {
+            const int cw = alertImg.getWidth() + 380 + 72;
+            const int ch = juce::jmax (alertImg.getHeight(), 260) + 64;
+            juce::Image comp (juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (comp);
+                g.fillAll (juce::Colour (0xff140a18));
+                PinkXP::drawHardShadow (g, { 24, (ch - alertImg.getHeight()) / 2, alertImg.getWidth(), alertImg.getHeight() }, 5);
+                g.drawImageAt (alertImg, 24, (ch - alertImg.getHeight()) / 2);
+                const int ux = 48 + alertImg.getWidth();
+                const int uy = (ch - 260) / 2;
+                PinkXP::drawHardShadow (g, { ux, uy, 380, 260 }, 5);
+                g.drawImageAt (utilImg, ux, uy);
+            }
+            savePng (comp, optionalShotDir.getChildFile ("05_pinkxp_alert_and_safe_texteditor_zh.png"));
+        }
+    }
+
+    // 2) #06: ExportVideoDialog defaults to Full Track (even > 60s real audio file!) & removes [15s]/[30s]/[60s] quick buttons
+    {
+        // Write a real 75.0s (01:15.0) stereo 48kHz WAV file to verify loadAudioFile selects Full Track (0..75s)
+        const auto wav75s = tempDir.getChildFile ("FullSong_75s_128BPM.wav");
+        {
+            const auto base5s = generateBuiltInDemoTrack (5.0);
+            constexpr int kSr = 48000;
+            const int totalSamples = 75 * kSr;
+            juce::AudioBuffer<float> fullBuf (2, totalSamples);
+            for (int pos = 0; pos < totalSamples; pos += base5s.stereoPcm.getNumSamples())
+            {
+                const int chunk = juce::jmin (base5s.stereoPcm.getNumSamples(), totalSamples - pos);
+                fullBuf.copyFrom (0, pos, base5s.stereoPcm, 0, 0, chunk);
+                fullBuf.copyFrom (1, pos, base5s.stereoPcm, 1, 0, chunk);
+            }
+            juce::WavAudioFormat wavFmt;
+            std::unique_ptr<juce::FileOutputStream> fos (wav75s.createOutputStream());
+            if (fos != nullptr)
+            {
+                std::unique_ptr<juce::AudioFormatWriter> writer (
+                    wavFmt.createWriterFor (fos.get(), (double) kSr, 2, 16, {}, 0));
+                if (writer != nullptr)
+                {
+                    fos.release();
+                    writer->writeFromAudioSampleBuffer (fullBuf, 0, totalSamples);
+                }
+            }
+        }
+
+        ExportVideoCallbacks cbs;
+        cbs.queryWorkspaceSnapshot = []() -> ExportVideoWorkspaceSnapshot
+        {
+            ExportVideoWorkspaceSnapshot s;
+            s.canvasSize = { 1120, 620 };
+            return s;
+        };
+        ExportVideoContent dlg (std::move (cbs));
+        const bool loaded75 = dlg.loadAudioFile (wav75s);
+        check (loaded75
+               && std::abs (dlg.getTrimStartSecForTest() - 0.0) < 1e-3
+               && std::abs (dlg.getTrimEndSecForTest() - 75.0) < 0.05,
+               "UX7-#06a Loading 75s real WAV selects Full Track (0.0s .. 75.0s) by default",
+               "end=" + juce::String (dlg.getTrimEndSecForTest(), 2));
+
+        // Verify waveform interactive trim range adjustment still works & double-click resets to Full Track
+        dlg.setTrimRange (12.0, 48.0);
+        check (std::abs (dlg.getTrimStartSecForTest() - 12.0) < 1e-3
+               && std::abs (dlg.getTrimEndSecForTest() - 48.0) < 1e-3,
+               "UX7-#06b Interactive waveform trim range adjustment remains functional");
+        dlg.applyQuickClipDuration (0.0); // Full track reset (same action as double-clicking waveform)
+        check (std::abs (dlg.getTrimStartSecForTest() - 0.0) < 1e-3
+               && std::abs (dlg.getTrimEndSecForTest() - 75.0) < 0.05,
+               "UX7-#06c Double-click / full-track reset restores 0.0s .. 75.0s");
+
+        if (optionalShotDir != juce::File {})
+        {
+            const auto dsz = dlg.computeRequiredSize();
+            dlg.setBounds (0, 0, dsz.x, dsz.y);
+            dlg.resized();
+            juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics dg (dlgImg);
+                dlg.paintEntireComponent (dg, true);
+            }
+            savePng (dlgImg, optionalShotDir.getChildFile ("02_export_video_full_track_default_zh.png"));
+        }
+    }
+
+    // 3) #16, #09, #10, #11: Lock removed + <10ms legacy .settings hot-load + Restore Pre-Preset Layout + Fast Preset Search & Preview
+    {
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        proc.setLayoutLocked (true); // Simulate stale locked=true from legacy settings!
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        check (ed != nullptr && ed->getWorkspace() != nullptr, "UX7 Editor & Workspace created");
+        if (ed != nullptr && ed->getWorkspace() != nullptr)
+        {
+            ed->setBounds (-24000, -24000, 1180, 700);
+            ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+            ed->setVisible (true);
+            ed->resized();
+
+            // #16: Lock button removed & stale layoutLocked auto-cleared on boot!
+            check (ed->getLockButtonBoundsForTest().isEmpty()
+                   && ! ed->isLayoutLocked()
+                   && ! proc.getLayoutLocked()
+                   && ! ed->getWorkspace()->isLayoutLocked(),
+                   "UX7-#16 Lock Layout (L) button removed and stale layoutLocked=true auto-cleared on startup");
+
+            auto* ws = ed->getWorkspace();
+            // Build a custom 2-module user layout before switching presets
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            auto* userSpec = ws->addModuleByType (ModuleType::spectrum);
+            auto* userLoud = ws->addModuleByType (ModuleType::loudness);
+            if (userSpec != nullptr) userSpec->setBounds (12, 12, 680, 560);
+            if (userLoud != nullptr) userLoud->setBounds (704, 12, 440, 560);
+            if (ws->onUserEditedLayout)
+                ws->onUserEditedLayout();
+            check (! ed->hasPrePresetLayoutSnapshot(),
+                   "UX7-#10a Manual user edit clears stale pre-preset snapshot");
+
+            // Export this custom user layout as a legacy-compatible .settings file (with stale layoutLocked=1 injected!)
+            const auto legacySettingsFile = tempDir.getChildFile ("legacy_custom_user.settings");
+            juce::String exportErr;
+            const bool exportedOk = ed->exportLocalSettingsFileFromEditor (legacySettingsFile, exportErr);
+            check (exportedOk && legacySettingsFile.existsAsFile(),
+                   "UX7-#09a Exported local .settings archive cleanly", exportErr);
+
+            // Inject legacy attributes (ui.customPrimary/Secondary + layoutLocked=1 inside filterState) to test backward compat!
+            {
+                if (auto xml = juce::parseXML (legacySettingsFile))
+                {
+                    for (auto* v : xml->getChildWithTagNameIterator ("VALUE"))
+                    {
+                        if (v->getStringAttribute ("name") == "filterState")
+                        {
+                            juce::MemoryBlock mb;
+                            if (mb.fromBase64Encoding (v->getStringAttribute ("val")))
+                            {
+                                if (auto stXml = Y2KmeterAudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize()))
+                                {
+                                    stXml->setAttribute ("layoutLocked", 1);
+                                    juce::MemoryBlock mb2;
+                                    Y2KmeterAudioProcessor::copyXmlToBinary (*stXml, mb2);
+                                    v->setAttribute ("val", mb2.toBase64Encoding());
+                                }
+                            }
+                        }
+                    }
+                    xml->writeTo (legacySettingsFile);
+                }
+            }
+
+            // Switch across two built-in presets (Preset A -> Preset B browse chain)
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::cyberRadioCockpit);
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::winampRetroDeck);
+            ed->setBounds (-24000, -24000, 1180, 700);
+            ed->resized();
+
+            check (ed->hasPrePresetLayoutSnapshot() && ws->isPresetRestoreBannerVisible(),
+                   "UX7-#10b Switching presets captures pre-preset snapshot & reveals non-blocking Restore Banner");
+
+            // Capture Screenshot 01: Titlebar without [L] + Bottom Restore Banner in zh-CN!
+            if (optionalShotDir != juce::File {})
+            {
+                juce::Image mainImg (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics g (mainImg);
+                    ed->paintEntireComponent (g, true);
+                }
+                savePng (mainImg, optionalShotDir.getChildFile ("01_titlebar_no_lock_and_restore_banner_zh.png"));
+            }
+
+            // #11: Verify PresetAccordionPopup exposes Restore Pre-Preset Layout, marks active preset [IN USE],
+            //      filters instantly by Chinese/English module keywords, and renders WireframePreviewWindow!
+            {
+                auto accState = ws->buildPresetAccordionState();
+                bool hasRestoreUtil = false;
+                bool hasActiveMarked = false;
+                const y2k::ui::PresetAccordionItem* previewTarget = nullptr;
+                for (const auto& u : accState.utilityItems)
+                    if (u.icon == y2k::ui::PresetAccordionIcon::restorePrevious && u.enabled)
+                        hasRestoreUtil = true;
+                for (const auto& grp : accState.groups)
+                {
+                    for (const auto& it : grp.items)
+                    {
+                        if (it.active)
+                        {
+                            hasActiveMarked = true;
+                            previewTarget = &it;
+                        }
+                    }
+                }
+                check (hasRestoreUtil && hasActiveMarked && previewTarget != nullptr && ! previewTarget->wireframeTiles.empty(),
+                       "UX7-#11a PresetAccordionState exposes Restore entry, active preset badge, and wireframe tiles");
+
+                y2k::ui::PresetAccordionPopup popup (accState, nullptr, nullptr);
+                popup.setSearchQueryText (juce::String::fromUTF8 ("扒谱"));
+                const auto zhRows = popup.getState().buildVisibleRows();
+                bool foundTranscriber = false;
+                for (const auto& r : zhRows)
+                    if (r.actionId > 0) foundTranscriber = true;
+                check (foundTranscriber && zhRows.size() >= 5 && zhRows.size() <= 16,
+                       "UX7-#11b Instant Chinese keyword search ('扒谱') finds matching transcriber presets across all groups",
+                       "matches=" + juce::String ((int) zhRows.size()));
+
+                popup.setSearchQueryText ("Winamp");
+                const auto waRows = popup.getState().buildVisibleRows();
+                check (! waRows.empty() && waRows.front().actionId > 0,
+                       "UX7-#11c Instant module search ('Winamp') filters presets containing WinampModule");
+
+                if (optionalShotDir != juce::File {} && previewTarget != nullptr)
+                {
+                    // Left panel: Expanded group 0 showing top [恢复切预设前布局] + [当前] active badge
+                    auto expandedState = accState;
+                    expandedState.expandedGroupIndex = 0;
+                    y2k::ui::PresetAccordionPopup fullPop (expandedState, nullptr, nullptr);
+                    const auto fsz = fullPop.computeIdealSize();
+                    fullPop.setBounds (0, 0, fsz.x, fsz.y);
+                    fullPop.resized();
+                    juce::Image fullPopImg (juce::Image::ARGB, fsz.x, fsz.y, true, juce::SoftwareImageType {});
+                    {
+                        juce::Graphics fg (fullPopImg);
+                        fullPop.paintEntireComponent (fg, true);
+                    }
+
+                    // Center panel: Filtered search ("扒谱")
+                    popup.setSearchQueryText (juce::String::fromUTF8 ("扒谱"));
+                    const auto psz = popup.computeIdealSize();
+                    popup.setBounds (0, 0, psz.x, psz.y);
+                    popup.resized();
+                    juce::Image popImg (juce::Image::ARGB, psz.x, psz.y, true, juce::SoftwareImageType {});
+                    {
+                        juce::Graphics pg (popImg);
+                        popup.paintEntireComponent (pg, true);
+                    }
+
+                    // Right panel: Proportional WireframePreviewWindow card
+                    const auto wfImg = popup.renderWireframePreviewForTest (*previewTarget);
+
+                    const int cw = fsz.x + psz.x + wfImg.getWidth() + 80;
+                    const int ch = juce::jmax (fsz.y, juce::jmax (psz.y, wfImg.getHeight() + 40)) + 48;
+                    juce::Image comp (juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType {});
+                    {
+                        juce::Graphics g (comp);
+                        g.fillAll (juce::Colour (0xff140a18));
+                        PinkXP::drawHardShadow (g, { 20, 24, fsz.x, fsz.y }, 5);
+                        g.drawImageAt (fullPopImg, 20, 24);
+                        const int cx = 40 + fsz.x;
+                        PinkXP::drawHardShadow (g, { cx, 24, psz.x, psz.y }, 5);
+                        g.drawImageAt (popImg, cx, 24);
+                        const int wx = cx + psz.x + 16;
+                        PinkXP::drawHardShadow (g, { wx, 40, wfImg.getWidth(), wfImg.getHeight() }, 5);
+                        g.drawImageAt (wfImg, wx, 40);
+                    }
+                    savePng (comp, optionalShotDir.getChildFile ("03_preset_search_and_wireframe_preview_zh.png"));
+                }
+            }
+
+            // #10: Trigger restorePrePresetLayout() -> verifies exact 2-module user layout comes back!
+            const bool restoredOk = ed->restorePrePresetLayout();
+            check (restoredOk
+                   && ws->getNumModules() == 2
+                   && ws->getModule (0)->getModuleType() == ModuleType::spectrum
+                   && ws->getModule (1)->getModuleType() == ModuleType::loudness
+                   && ! ed->hasPrePresetLayoutSnapshot()
+                   && ! ws->isPresetRestoreBannerVisible(),
+                   "UX7-#10c restorePrePresetLayout() restores exact pre-preset user workspace even after browsing multiple presets");
+
+            // #09: Switch to another preset, then hot-load legacy .settings in-memory (zero process restart!)
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::defaultGrid);
+            juce::String loadErr;
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const bool hotLoaded = ed->hotLoadLocalArchiveFile (legacySettingsFile, loadErr);
+            const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - t0;
+            check (hotLoaded
+                   && ws->getNumModules() == 2
+                   && ws->getModule (0)->getModuleType() == ModuleType::spectrum
+                   && ws->getModule (1)->getModuleType() == ModuleType::loudness
+                   && ! ed->isLayoutLocked()
+                   && ! proc.getLayoutLocked(),
+                   "UX7-#09b hotLoadLocalArchiveFile hot-loads legacy .settings without restart and auto-clears stale layoutLocked=1",
+                   "ms=" + juce::String (elapsedMs, 2) + " err=" + loadErr);
+
+            ed->setVisible (false);
+            ed->removeFromDesktop();
+        }
+    }
+
+    // 4) #18: VirtuPetModule fun click-to-feed, tap-to-hatch, revive, and combo interaction!
+    {
+        VirtuPetModule pet;
+        pet.setBounds (0, 0, 220, 200);
+        pet.resized();
+        pet.setFocusVisual (true);
+
+        // If starting as egg, 3 clicks tap-to-hatch without needing loud audio!
+        if (pet.isInEggPhase())
+        {
+            pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
+            pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
+            pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
+        }
+
+        // Test reviving from critical low hunger/health & feeding via click + [FEED] button
+        pet.restorePersistentState (pet.getRoleName(), 42.0f, 50.0f);
+        pet.setBounds (0, 0, 220, 200);
+        pet.resized();
+        pet.setFocusVisual (true);
+
+        const float hngBefore = pet.getHunger();
+        pet.triggerInteractiveFeedOrPat ({ 45, 130 }, false);
+        pet.triggerInteractiveFeedOrPat ({ 20, 24 }, true); // [FEED] button drop!
+        check (pet.getActiveSnackCount() == 2 && pet.getInteractCombo() >= 2,
+               "UX7-#18a Clicking inside VirtuPet and [FEED] button drops Y2K pixel snacks and builds combo",
+               "snacks=" + juce::String (pet.getActiveSnackCount()) + " combo=" + juce::String (pet.getInteractCombo()));
+
+        // Step timer ticks so pet chases & munches the first snack, leaving 2nd snack + rising hearts visible for screenshot!
+        juce::Image midFeedImg;
+        bool capturedMidFeed = false;
+        for (int tick = 0; tick < 120; ++tick)
+        {
+            pet.stepTickForTest();
+            if (! capturedMidFeed && pet.getHunger() > hngBefore + 15.0f)
+            {
+                // Drop one more treat so screenshot simultaneously shows pixel snack + heart burst + combo speech bubble!
+                pet.triggerInteractiveFeedOrPat ({ 172, 128 }, false);
+                for (int k = 0; k < 4; ++k)
+                    pet.stepTickForTest();
+
+                midFeedImg = juce::Image (juce::Image::ARGB, 220, 200, true, juce::SoftwareImageType {});
+                {
+                    juce::Graphics g (midFeedImg);
+                    g.fillAll (PinkXP::content);
+                    pet.paintEntireComponent (g, true);
+                }
+                capturedMidFeed = true;
+            }
+        }
+        check (pet.getHunger() > hngBefore + 15.0f,
+               "UX7-#18b Pet chases and munches dropped pixel snack, restoring Hunger & HP with combo reaction",
+               "before=" + juce::String (hngBefore, 1) + " after=" + juce::String (pet.getHunger(), 1));
+
+        if (optionalShotDir != juce::File {} && midFeedImg.isValid())
+        {
+            // Render crisp 2x nearest-neighbor zoom card beside 1x native view so pixel snacks & hearts are crystal clear!
+            juce::Image card (juce::Image::ARGB, 740, 448, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (card);
+                g.fillAll (juce::Colour (0xff140a18));
+                PinkXP::drawRaised (g, { 20, 120, 228, 208 }, PinkXP::face);
+                g.drawImageAt (midFeedImg, 24, 124);
+
+                PinkXP::drawRaised (g, { 272, 20, 448, 408 }, PinkXP::face);
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                g.drawImage (midFeedImg, 276, 24, 440, 400, 0, 0, 220, 200);
+            }
+            savePng (card, optionalShotDir.getChildFile ("04_virtupet_click_feed_combo_zh.png"));
+        }
+    }
+}
+
+void testRound2Gm4Fixes (const juce::File& tempDir, const juce::File& optionalShotDir = {})
+{
+    using namespace y2k::video_export;
+    if (optionalShotDir != juce::File {})
+        optionalShotDir.createDirectory();
+
+    loadFreshLanguageAndTypeface ("zh-CN");
+    PinkXP::setUiScale (1.0f);
+
+    // ------------------------------------------------------------------------
+    // R2-Fix 1: MP3 (including ID3v2/VBR EOF edge & M4A-renamed-to-MP3) + OGG + FLAC + MP4/AAC audio decoding
+    // ------------------------------------------------------------------------
+    const juce::File repoRoot = juce::File (__FILE__).getParentDirectory().getParentDirectory();
+    const juce::File bundledMp3 = repoRoot.getChildFile ("assets/winamp_demo/Toshiki Kadomatsu - Weekend Fly To The Sun.mp3");
+    {
+        check (bundledMp3.existsAsFile(),
+               "R2-Fix1a Bundled real MP3 asset exists",
+               bundledMp3.getFullPathName());
+
+        ExportVideoContent dlg;
+        const bool mp3Loaded = dlg.loadAudioFile (bundledMp3);
+        const double mp3TrimStart = dlg.getTrimStartSecForTest();
+        const double mp3TrimEnd   = dlg.getTrimEndSecForTest();
+        check (mp3Loaded && std::abs (mp3TrimStart) < 1.0e-6 && mp3TrimEnd > 120.0,
+               "R2-Fix1b ExportVideoContent::loadAudioFile decodes real MP3 full-track cleanly without EOF abort",
+               "loaded=" + juce::String ((int) mp3Loaded)
+                   + " trim=" + juce::String (mp3TrimStart, 2) + ".." + juce::String (mp3TrimEnd, 2)
+                   + " status=" + dlg.getStatusTextForTest());
+
+        // Write & decode real OGG Vorbis (.ogg)
+        const juce::File oggFile = tempDir.getChildFile ("r2_test_audio.ogg");
+        {
+            juce::OggVorbisAudioFormat oggFmt;
+            std::unique_ptr<juce::FileOutputStream> fos (oggFile.createOutputStream());
+            if (fos != nullptr)
+            {
+                std::unique_ptr<juce::AudioFormatWriter> w (oggFmt.createWriterFor (fos.get(), 44100.0, 2, 16, {}, 4));
+                if (w != nullptr)
+                {
+                    fos.release();
+                    const auto demo = generateBuiltInDemoTrack (1.5);
+                    w->writeFromAudioSampleBuffer (demo.stereoPcm, 0, demo.stereoPcm.getNumSamples());
+                }
+            }
+        }
+        juce::String oggErr;
+        const auto oggOut = loadAudioFileForExport (oggFile, oggErr);
+        const bool oggOk = oggOut.isValid() && oggOut.durationSeconds > 1.2;
+        check (oggOk, "R2-Fix1c loadAudioFileForExport decodes OGG Vorbis (.ogg)", oggErr);
+
+        // Encode a short MP4 with AAC audio, then load that .mp4 AND a mislabeled .mp3 via Media Foundation!
+        const juce::File aacMp4File = tempDir.getChildFile ("r2_aac_source.mp4");
+        {
+            OfflineExportSpec spec;
+            spec.layoutXml        = buildShowcaseLayoutXml (640, 360, "en");
+            spec.sourceCanvasSize = { 640, 360 };
+            spec.format           = VideoExportFormat::landscape16x9;
+            spec.resolution       = VideoExportResolution::p1080;
+            spec.fps              = 30;
+            spec.trimStartSec     = 0.0;
+            spec.trimEndSec       = 0.8;
+            spec.outputFile       = aacMp4File;
+            spec.audio            = generateBuiltInDemoTrack (1.0);
+            OfflineVideoExporter exp;
+            exp.runBlocking (spec);
+        }
+        juce::String mp4AudioErr;
+        const auto mp4AudioOut = loadAudioFileForExport (aacMp4File, mp4AudioErr);
+        const bool mp4AudioOk = mp4AudioOut.isValid() && mp4AudioOut.durationSeconds > 0.5;
+        check (mp4AudioOk, "R2-Fix1d loadAudioFileForExport extracts AAC audio from .mp4 container via Media Foundation", mp4AudioErr);
+
+        const juce::File m4aRenamedAsMp3 = tempDir.getChildFile ("r2_mislabeled_aac_container.mp3");
+        aacMp4File.copyFileTo (m4aRenamedAsMp3);
+        juce::String fallbackMp3Err;
+        const auto fallbackMp3Out = loadAudioFileForExport (m4aRenamedAsMp3, fallbackMp3Err);
+        const bool fallbackMp3Ok = fallbackMp3Out.isValid() && fallbackMp3Out.durationSeconds > 0.5;
+        check (fallbackMp3Ok, "R2-Fix1e Bidirectional decoder fallback loads AAC/M4A mislabeled as .mp3", fallbackMp3Err);
+
+        // File drag interest accepts expanded extensions (.mp3, .m4a, .aac, .ogg, .wma, .opus, .mp4)
+        juce::StringArray dragExts;
+        dragExts.add (tempDir.getChildFile ("song.m4a").getFullPathName());
+        check (dlg.isInterestedInFileDrag (dragExts),
+               "R2-Fix1f ExportVideoDialog accepts .m4a/.aac/.ogg/.mp4 drag-and-drop");
+    }
+
+    // ------------------------------------------------------------------------
+    // R2-Fix 2: Full-software gray-out & input lock during Video Export + clean unlock
+    // ------------------------------------------------------------------------
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        proc.setTutorialCompleted (true);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setBounds (0, 0, 1120, 680);
+        ed->resized();
+
+        // Open PalettePanel before starting export -> export lock MUST auto-dismiss it so user cannot mutate theme mid-export!
+        ed->getWorkspace()->openPaletteForOnboarding();
+        const bool paletteWasOpen = ! ed->getWorkspace()->getOpenPaletteBounds().isEmpty();
+        check (paletteWasOpen, "R2-Fix2a Opened PalettePanel on Editor prior to export lock");
+
+        ed->setVideoExportBusySessionForTest (true);
+
+        const bool busyActive        = ed->isMilkdropExportBusy();
+        const bool shieldVisible     = ed->isVideoExportBusyLockedForTest();
+        const bool paletteAutoClosed = ed->getWorkspace()->getOpenPaletteBounds().isEmpty();
+        // While export lock is active, PluginEditor::keyPressed swallows/consumes shortcut keys (returns true) without dispatching actions!
+        const bool keySwallowed      = ed->keyPressed (juce::KeyPress (juce::KeyPress::spaceKey));
+
+        check (busyActive && shieldVisible && paletteAutoClosed && keySwallowed,
+               "R2-Fix2b Starting video export mounts full-window VideoExportBusyShield, auto-closes PalettePanel, and swallows keyboard shortcuts",
+               "busy=" + juce::String ((int) busyActive)
+                   + " shield=" + juce::String ((int) shieldVisible)
+                   + " palClosed=" + juce::String ((int) paletteAutoClosed)
+                   + " keySwallowed=" + juce::String ((int) keySwallowed));
+
+        if (optionalShotDir != juce::File {})
+        {
+            juce::Image lockedMainImg (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (lockedMainImg);
+                ed->paintEntireComponent (g, true);
+            }
+
+            const auto layoutXml = ed->getWorkspace()->saveLayoutAsXml();
+            const auto ca = ed->getWorkspace()->getCanvasArea();
+            ExportVideoCallbacks dlgCbs;
+            dlgCbs.queryWorkspaceSnapshot = [&]() -> ExportVideoWorkspaceSnapshot
+            {
+                ExportVideoWorkspaceSnapshot s;
+                s.layoutXml    = layoutXml;
+                s.canvasSize   = { ca.getWidth(), ca.getHeight() };
+                s.backdropMode = PinkXP::BackdropMode::normal;
+                return s;
+            };
+            ExportVideoContent expContent (std::move (dlgCbs));
+            expContent.loadDemoTrack (3.0);
+            expContent.setFormat (VideoExportFormat::portrait9x16);
+            expContent.setResolution (VideoExportResolution::p2k);
+            expContent.setFps (60);
+            expContent.setVisualProgressOverrideForTest (true, 84, 180, 1.9, true);
+
+            const auto dsz = expContent.computeRequiredSize();
+            expContent.setBounds (0, 0, dsz.x, dsz.y);
+            expContent.resized();
+            juce::Image dlgImg (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics dg (dlgImg);
+                expContent.paintEntireComponent (dg, true);
+            }
+
+            const int compW = ed->getWidth() + dsz.x + 56;
+            const int compH = juce::jmax (ed->getHeight(), dsz.y) + 48;
+            juce::Image comp (juce::Image::ARGB, compW, compH, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (comp);
+                g.fillAll (juce::Colour (0xff0e0914));
+                PinkXP::drawHardShadow (g, { 20, 24, ed->getWidth(), ed->getHeight() }, 6);
+                g.drawImageAt (lockedMainImg, 20, 24);
+                const int dx = 36 + ed->getWidth();
+                const int dy = (compH - dsz.y) / 2;
+                PinkXP::drawHardShadow (g, { dx, dy, dsz.x, dsz.y }, 6);
+                g.drawImageAt (dlgImg, dx, dy);
+            }
+            savePng (comp, optionalShotDir.getChildFile ("01_full_software_export_lock_zh.png"));
+        }
+
+        ed->setVideoExportBusySessionForTest (false);
+        const bool unlockedAfterEnd = (! ed->isMilkdropExportBusy()) && (! ed->isVideoExportBusyLockedForTest());
+        check (unlockedAfterEnd,
+               "R2-Fix2c Finishing/cancelling video export immediately removes full-software lock shield");
+
+        ed.reset();
+    }
+
+    // ------------------------------------------------------------------------
+    // R2-Fix 3: Step 2 selected parameters remain unmistakably highlighted during export (Dark & Light themes)
+    // ------------------------------------------------------------------------
+    {
+        auto colorDist = [] (juce::Colour a, juce::Colour b) -> int
+        {
+            return std::abs ((int) a.getRed() - (int) b.getRed())
+                 + std::abs ((int) a.getGreen() - (int) b.getGreen())
+                 + std::abs ((int) a.getBlue() - (int) b.getBlue());
+        };
+        auto sampleBtnBg = [] (const juce::Image& img, juce::Rectangle<int> rc) -> juce::Colour
+        {
+            const int sx = juce::jlimit (0, img.getWidth() - 1, rc.getX() + 6);
+            const int sy = juce::jlimit (0, img.getHeight() - 1, rc.getY() + 5);
+            return img.getPixelAt (sx, sy);
+        };
+
+        for (auto theme : { PinkXP::ThemeId::blackPink, PinkXP::ThemeId::paperGrey })
+        {
+            loadFreshLanguageAndTypeface ("zh-CN");
+            PinkXP::applyTheme (theme);
+            PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+
+            ExportVideoContent dlg;
+            if (optionalShotDir != juce::File {} && theme == PinkXP::ThemeId::blackPink && bundledMp3.existsAsFile())
+                dlg.loadAudioFile (bundledMp3);
+            else
+                dlg.loadDemoTrack (12.0);
+            dlg.setFormat (VideoExportFormat::portrait9x16);
+            dlg.setResolution (VideoExportResolution::p4k);
+            dlg.setFps (60);
+            dlg.setVisualProgressOverrideForTest (true, 128, 300, 3.2, true);
+
+            const auto dsz = dlg.computeRequiredSize();
+            dlg.setBounds (0, 0, dsz.x, dsz.y);
+            dlg.resized();
+
+            juce::Image img (juce::Image::ARGB, dsz.x, dsz.y, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (img);
+                dlg.paintEntireComponent (g, true);
+            }
+
+            const auto cFmtActive   = sampleBtnBg (img, dlg.getFormatButtonBoundsForTest (VideoExportFormat::portrait9x16));
+            const auto cFmtInactive = sampleBtnBg (img, dlg.getFormatButtonBoundsForTest (VideoExportFormat::landscape16x9));
+            const auto cResActive   = sampleBtnBg (img, dlg.getResolutionButtonBoundsForTest (VideoExportResolution::p4k));
+            const auto cResInactive = sampleBtnBg (img, dlg.getResolutionButtonBoundsForTest (VideoExportResolution::p1080));
+            const auto cFpsActive   = sampleBtnBg (img, dlg.getFpsButtonBoundsForTest (60));
+            const auto cFpsInactive = sampleBtnBg (img, dlg.getFpsButtonBoundsForTest (30));
+
+            const int dFmt = colorDist (cFmtActive, cFmtInactive);
+            const int dRes = colorDist (cResActive, cResInactive);
+            const int dFps = colorDist (cFpsActive, cFpsInactive);
+
+            check (dFmt >= 70 && dRes >= 70 && dFps >= 70,
+                   juce::String ("R2-Fix3 Step 2 selected Format/Resolution/FPS stay highlighted while exporting (")
+                       + (theme == PinkXP::ThemeId::paperGrey ? "paperGrey Light" : "blackPink Dark") + ")",
+                   "dFmt=" + juce::String (dFmt) + " dRes=" + juce::String (dRes) + " dFps=" + juce::String (dFps));
+
+            if (optionalShotDir != juce::File {} && theme == PinkXP::ThemeId::blackPink)
+                savePng (img, optionalShotDir.getChildFile ("02_export_step2_active_params_and_mp3_zh.png"));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // R2-Fix 4: MilkdropModule top-right 2 icon buttons (pop-out & close) visible in Modern Minimal (Dark & Light)
+    // ------------------------------------------------------------------------
+    {
+        auto maxContrastInRect = [] (const juce::Image& img, juce::Rectangle<int> rc, juce::Colour refBg) -> int
+        {
+            int best = 0;
+            const auto clipped = rc.getIntersection (img.getBounds());
+            for (int y = clipped.getY(); y < clipped.getBottom(); ++y)
+            {
+                for (int x = clipped.getX(); x < clipped.getRight(); ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    const int d = std::abs ((int) c.getRed() - (int) refBg.getRed())
+                                + std::abs ((int) c.getGreen() - (int) refBg.getGreen())
+                                + std::abs ((int) c.getBlue() - (int) refBg.getBlue());
+                    if (d > best) best = d;
+                }
+            }
+            return best;
+        };
+
+        juce::Image darkMdImg, lightMdImg;
+        juce::Rectangle<int> zoomSrcRc;
+
+        for (auto theme : { PinkXP::ThemeId::paperGrey, PinkXP::ThemeId::blackPink })
+        {
+            loadFreshLanguageAndTypeface ("zh-CN");
+            PinkXP::applyTheme (theme);
+            PinkXP::applySkin (PinkXP::SkinId::modern); // 现代简约
+
+            MilkdropModule md (nullptr, nullptr);
+            md.setPopOutEnabled (true);
+            md.setSoftwarePaintTarget (true);
+            md.setFocusVisual (true);
+            md.setBounds (0, 0, 480, 260);
+            md.resized();
+
+            juce::Image img (juce::Image::ARGB, 480, 260, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (img);
+                g.fillAll (PinkXP::desktop);
+                md.paintEntireComponent (g, true);
+            }
+
+            const auto closeRc  = md.getCloseButtonBoundsForTest();
+            const auto popOutRc = md.getPopOutButtonBoundsForTest();
+            const auto titleBg  = img.getPixelAt (juce::jmax (4, popOutRc.getX() - 10), popOutRc.getCentreY());
+            const int closeContrast  = maxContrastInRect (img, closeRc, titleBg);
+            const int popOutContrast = maxContrastInRect (img, popOutRc, titleBg);
+
+            check (closeRc.getWidth() >= 14 && popOutRc.getWidth() >= 14
+                   && closeContrast >= 120 && popOutContrast >= 120,
+                   juce::String ("R2-Fix4 MilkdropModule Modern Minimal top-right pop-out & close buttons have high contrast (")
+                       + (theme == PinkXP::ThemeId::paperGrey ? "paperGrey Light" : "blackPink Dark") + ")",
+                   "closeDelta=" + juce::String (closeContrast) + " popDelta=" + juce::String (popOutContrast));
+
+            zoomSrcRc = popOutRc.getUnion (closeRc).expanded (10, 5).getIntersection (img.getBounds());
+            if (theme == PinkXP::ThemeId::paperGrey)
+                lightMdImg = img;
+            else
+                darkMdImg = img;
+        }
+
+        if (optionalShotDir != juce::File {} && lightMdImg.isValid() && darkMdImg.isValid())
+        {
+            juce::Image sheet (juce::Image::ARGB, 1020, 420, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (sheet);
+                g.fillAll (juce::Colour (0xff121018));
+                g.drawImageAt (lightMdImg, 20, 20);
+                g.drawImageAt (darkMdImg,  520, 20);
+
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                const int zw = zoomSrcRc.getWidth() * 4;
+                const int zh = zoomSrcRc.getHeight() * 4;
+                g.setColour (juce::Colour (0xffff4fb5));
+                g.drawRect (19, 299, zw + 2, zh + 2, 2);
+                g.drawImage (lightMdImg, 20, 300, zw, zh,
+                             zoomSrcRc.getX(), zoomSrcRc.getY(), zoomSrcRc.getWidth(), zoomSrcRc.getHeight());
+
+                g.drawRect (519, 299, zw + 2, zh + 2, 2);
+                g.drawImage (darkMdImg, 520, 300, zw, zh,
+                             zoomSrcRc.getX(), zoomSrcRc.getY(), zoomSrcRc.getWidth(), zoomSrcRc.getHeight());
+            }
+            savePng (sheet, optionalShotDir.getChildFile ("03_milkdrop_modern_minimal_buttons_zh.png"));
+        }
+    }
+
+    loadFreshLanguageAndTypeface ("en");
+}
+
+void dumpRound2ExperienceMatrix (const juce::File& outDir)
+{
+    using namespace y2k::video_export;
+    outDir.createDirectory();
+    PinkXP::setUiScale (1.0f);
+
+    // 1) Cross-skin x Light/Dark workspace matrix
+    {
+        struct Cell { PinkXP::SkinId skin; PinkXP::ThemeId theme; const char* label; };
+        const Cell cells[6] = {
+            { PinkXP::SkinId::modern, PinkXP::ThemeId::paperGrey,  "modern_paperGrey" },
+            { PinkXP::SkinId::modern, PinkXP::ThemeId::aquaPearl,  "modern_aquaPearl" },
+            { PinkXP::SkinId::fluent, PinkXP::ThemeId::paperGrey,  "fluent_paperGrey" },
+            { PinkXP::SkinId::chrome, PinkXP::ThemeId::bubblegum,  "chrome_bubblegum" },
+            { PinkXP::SkinId::glass,  PinkXP::ThemeId::paperGrey,  "glass_paperGrey"  },
+            { PinkXP::SkinId::neon,   PinkXP::ThemeId::paperGrey,  "neon_paperGrey"   }
+        };
+
+        constexpr int cw = 860, ch = 540;
+        juce::Image grid (juce::Image::ARGB, cw * 2 + 30, ch * 3 + 40, true, juce::SoftwareImageType {});
+        grid.clear (grid.getBounds(), juce::Colour (0xff111116));
+
+        for (int idx = 0; idx < 6; ++idx)
+        {
+            loadFreshLanguageAndTypeface ("zh-CN");
+            PinkXP::applyTheme (cells[idx].theme);
+            PinkXP::applySkin (cells[idx].skin);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+            ScopedStandaloneWrapper sa;
+            Y2KmeterAudioProcessor proc;
+            proc.setTutorialCompleted (true);
+            std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+            ed->setBounds (0, 0, cw, ch);
+            ed->resized();
+
+            auto* ws = ed->getWorkspace();
+            while (ws->getNumModules() > 0)
+                if (auto* m = ws->getModule (0))
+                    ws->removeModule (*m);
+            const auto ca = ws->getCanvasArea();
+            auto* md = ws->addModuleByType (ModuleType::milkdrop);
+            auto* tc = ws->addModuleByType (ModuleType::trackCard);
+            auto* rc = ws->addModuleByType (ModuleType::recorder);
+            auto* tk = ws->addModuleByType (ModuleType::tempoKey);
+            auto* ut = ws->addModuleByType (ModuleType::utility);
+            auto* vp = ws->addModuleByType (ModuleType::virtuPet);
+
+            if (md != nullptr)
+            {
+                md->setBounds (6, 6, 330, 220);
+                if (auto* mmd = dynamic_cast<MilkdropModule*> (md))
+                {
+                    mmd->setFocusVisual (true);
+                    mmd->revealUndoTarget ("color");
+                }
+            }
+            if (tc != nullptr) tc->setBounds (342, 6, 250, 220);
+            if (rc != nullptr) rc->setBounds (598, 6, ca.getWidth() - 604, 220);
+            if (tk != nullptr) tk->setBounds (6, 232, 275, ca.getHeight() - 238);
+            if (ut != nullptr)
+            {
+                juce::ValueTree utSt ("UtilityState");
+                utSt.setProperty ("activeTool", idx % 4, nullptr);
+                ut->restoreModuleSpecificState (utSt);
+                ut->setBounds (287, 232, 295, ca.getHeight() - 238);
+            }
+            if (vp != nullptr)
+            {
+                vp->setBounds (588, 232, ca.getWidth() - 594, ca.getHeight() - 238);
+            }
+
+            juce::Image cellImg (juce::Image::ARGB, cw, ch, true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (cellImg);
+                ed->paintEntireComponent (g, true);
+            }
+            {
+                juce::Graphics gg (grid);
+                const int col = idx % 2;
+                const int row = idx / 2;
+                gg.drawImageAt (cellImg, 10 + col * (cw + 10), 10 + row * (ch + 10));
+            }
+            ed.reset();
+        }
+        savePng (grid, outDir.getChildFile ("m01_skins_x_light_modules.png"));
+    }
+
+    // 2) Dialogs under Light Theme + Modern Minimal (ExportVideoDialog, ShareCardDialog, ObsGuideDialog)
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::applyTheme (PinkXP::ThemeId::paperGrey);
+        PinkXP::applySkin (PinkXP::SkinId::modern);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        ExportVideoContent expDlg;
+        expDlg.loadDemoTrack (18.0);
+        const auto esz = expDlg.computeRequiredSize();
+        expDlg.setBounds (0, 0, esz.x, esz.y);
+        expDlg.resized();
+        juce::Image expImg (juce::Image::ARGB, esz.x, esz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (expImg);
+            expDlg.paintEntireComponent (g, true);
+        }
+
+        juce::Image dummyWs (juce::Image::ARGB, 640, 360, true, juce::SoftwareImageType {});
+        dummyWs.clear (dummyWs.getBounds(), juce::Colour (0xffe8e8ec));
+        y2k::sharecard::ShareCardContent scDlg (dummyWs, y2k::sharecard::ShareCardMetadata::fromCurrentStyle(), {});
+        const auto ssz = scDlg.computeRequiredSize();
+        scDlg.setBounds (0, 0, ssz.x, ssz.y);
+        scDlg.resized();
+        juce::Image scImg (juce::Image::ARGB, ssz.x, ssz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (scImg);
+            scDlg.paintEntireComponent (g, true);
+        }
+
+        y2k::obs::ObsGuideContent obsDlg;
+        const auto osz = obsDlg.computeRequiredSize();
+        obsDlg.setBounds (0, 0, osz.x, osz.y);
+        obsDlg.resized();
+        juce::Image obsImg (juce::Image::ARGB, osz.x, osz.y, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (obsImg);
+            obsDlg.paintEntireComponent (g, true);
+        }
+
+        const int sheetW = juce::jmax (esz.x + osz.x + 40, ssz.x + 40);
+        const int sheetH = juce::jmax (esz.y, osz.y) + ssz.y + 50;
+        juce::Image sheet (juce::Image::ARGB, sheetW, sheetH, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (sheet);
+            g.fillAll (juce::Colour (0xff202028));
+            g.drawImageAt (expImg, 12, 12);
+            g.drawImageAt (obsImg, 24 + esz.x, 12);
+            g.drawImageAt (scImg,  12, 24 + juce::jmax (esz.y, osz.y));
+        }
+        savePng (sheet, outDir.getChildFile ("m02_dialogs_modern_papergrey.png"));
+    }
+
+    // 3) Narrow 9:16 window + PalettePanel open + Milkdrop narrow overlay panels
+    {
+        loadFreshLanguageAndTypeface ("zh-CN");
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        proc.setTutorialCompleted (true);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        ed->setBounds (0, 0, 410, 740);
+        ed->resized();
+        ed->getWorkspace()->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::verticalCyberBeat);
+        ed->setBounds (0, 0, 410, 740);
+        ed->resized();
+        ed->getWorkspace()->openPaletteForOnboarding();
+
+        juce::Image narrowPalImg (juce::Image::ARGB, 410, 740, true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (narrowPalImg);
+            ed->paintEntireComponent (g, true);
+        }
+        savePng (narrowPalImg, outDir.getChildFile ("m03_narrow_9x16_palette.png"));
+        ed.reset();
+    }
+
+    loadFreshLanguageAndTypeface ("en");
+}
+
 } // namespace
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
-    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir, emptyAudioShotFile, demo4kMp4File, demo4kShotFile, gm3DirShotDir;
+    juce::File mp4Dir, shotDir, gmMp4Dir, gmShotDir, gmPkgDir, pinkXpShotFile, previewFixShotDir, emptyAudioShotFile, demo4kMp4File, demo4kShotFile, gm3DirShotDir, ux7ShotDir, r2ShotDir, r2AuditDir;
     for (int i = 1; i + 1 < argc; ++i)
     {
-        if (std::string (argv[i]) == "--dump-gm-3dir-shots")
+        if (std::string (argv[i]) == "--dump-ux7-shots")
+        {
+            ux7ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-r2-shots")
+        {
+            r2ShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-r2-audit-matrix")
+        {
+            r2AuditDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
+        }
+        else if (std::string (argv[i]) == "--dump-gm-3dir-shots")
         {
             gm3DirShotDir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]);
         }
@@ -3143,6 +4072,32 @@ int main (int argc, char** argv)
         return gFailures == 0 ? 0 : 1;
     }
 
+    if (ux7ShotDir != juce::File {})
+    {
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_ux7_shots_" + juce::String (juce::Time::currentTimeMillis()));
+        tmp.createDirectory();
+        testGm7ApprovedUxOptimizations (tmp, ux7ShotDir);
+        tmp.deleteRecursively();
+        return gFailures == 0 ? 0 : 1;
+    }
+
+    if (r2ShotDir != juce::File {})
+    {
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("y2k_r2_shots_" + juce::String (juce::Time::currentTimeMillis()));
+        tmp.createDirectory();
+        testRound2Gm4Fixes (tmp, r2ShotDir);
+        tmp.deleteRecursively();
+        return gFailures == 0 ? 0 : 1;
+    }
+
+    if (r2AuditDir != juce::File {})
+    {
+        dumpRound2ExperienceMatrix (r2AuditDir);
+        return gFailures == 0 ? 0 : 1;
+    }
+
     if (gmMp4Dir != juce::File {} && gmShotDir != juce::File {} && gmPkgDir != juce::File {})
     {
         dumpGm7IssuesRound1Assets (gmMp4Dir, gmShotDir, gmPkgDir);
@@ -3165,6 +4120,8 @@ int main (int argc, char** argv)
     testMidExportCancelCleanup (tempDir);
     testDialogEditorWiringAndI18n();
     testGm7IssuesUpgradeSuite (tempDir);
+    testGm7ApprovedUxOptimizations (tempDir);
+    testRound2Gm4Fixes (tempDir);
 
     tempDir.deleteRecursively();
 

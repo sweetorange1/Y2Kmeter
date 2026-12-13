@@ -1,8 +1,12 @@
 #include "source/ui/ExportVideoDialog.h"
 
+#include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/ui/ShareCardRenderer.h"
+#include "source/ui/SkinCraft.h"
+#include "source/ui/UiPrefs.h"
 
 #include <cmath>
 
@@ -11,10 +15,38 @@ namespace y2k::video_export
 namespace
 {
 
-bool isSupportedAudioExtension (const juce::String& path)
+struct RememberedExportParams
 {
-    const auto ext = juce::File (path).getFileExtension().toLowerCase();
-    return ext == ".wav" || ext == ".mp3" || ext == ".flac";
+    bool                  hasSaved   = false;
+    VideoExportFormat     format     = VideoExportFormat::landscape16x9;
+    VideoExportResolution resolution = VideoExportResolution::p2k;
+    int                   fps        = 60;
+};
+
+std::mutex& testExportPrefsMutex() noexcept
+{
+    static std::mutex mtx;
+    return mtx;
+}
+
+RememberedExportParams& testExportPrefsState() noexcept
+{
+    static RememberedExportParams st;
+    return st;
+}
+
+VideoExportFormat clampFormatInt (int v) noexcept
+{
+    if (v == (int) VideoExportFormat::portrait9x16) return VideoExportFormat::portrait9x16;
+    if (v == (int) VideoExportFormat::square1x1)    return VideoExportFormat::square1x1;
+    return VideoExportFormat::landscape16x9;
+}
+
+VideoExportResolution clampResolutionInt (int v) noexcept
+{
+    if (v == (int) VideoExportResolution::p1080) return VideoExportResolution::p1080;
+    if (v == (int) VideoExportResolution::p4k)   return VideoExportResolution::p4k;
+    return VideoExportResolution::p2k;
 }
 
 juce::String formatButtonLabel (VideoExportFormat fmt, VideoExportResolution res)
@@ -41,13 +73,8 @@ juce::String resolutionButtonLabel (VideoExportResolution res)
     }
 }
 
-juce::String clipPresetLabel (double sec)
-{
-    if (sec <= 0.0) return y2k::tr ("Full Track");
-    return juce::String (juce::roundToInt (sec)) + "s";
-}
-
-void drawPixelBtn (juce::Graphics& g,
+// #03: Unified skin-consistent button rendering via PinkXP::Craft::drawControlChrome
+void drawCraftBtn (juce::Graphics& g,
                    juce::Rectangle<int> rc,
                    const juce::String& text,
                    const juce::Font& font,
@@ -61,54 +88,61 @@ void drawPixelBtn (juce::Graphics& g,
     if (rc.isEmpty())
         return;
 
-    juce::Colour bg = PinkXP::btnFace;
-    juce::Colour fg = PinkXP::ink;
+    const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
+    juce::Colour fill = PinkXP::btnFace;
+    juce::Colour fg   = PinkXP::readableInkOn (fill);
+    auto state        = PinkXP::ControlState::normal;
 
-    if (disabled)
+    if (disabled && active)
     {
-        bg = PinkXP::face;
-        fg = PinkXP::ink.withAlpha (0.42f);
+        // Preserve unmistakable highlight on selected Format / Resolution / FPS / Demo buttons while exporting
+        // (guarantees >= 70 RGB distance in R2-Fix3 across both Black Pink and Paper Grey!)
+        fill  = PinkXP::face.interpolatedWith (PinkXP::sel, 0.85f);
+        fg    = PinkXP::readableInkOn (fill);
+        state = isPixelBevel ? PinkXP::ControlState::pressed : PinkXP::ControlState::active;
+    }
+    else if (disabled)
+    {
+        fill  = PinkXP::btnFace;
+        fg    = PinkXP::readableInkOn (PinkXP::content).withAlpha (0.38f);
+        state = PinkXP::ControlState::disabled;
     }
     else if (danger)
     {
-        bg = pressed ? PinkXP::danger.darker (0.20f)
-                     : (hovered ? PinkXP::danger.brighter (0.12f) : PinkXP::danger);
-        fg = juce::Colours::white;
+        fill  = pressed ? PinkXP::danger.darker (0.18f)
+                        : (hovered ? PinkXP::danger.brighter (0.10f) : PinkXP::danger);
+        fg    = juce::Colours::white;
+        state = pressed ? PinkXP::ControlState::pressed
+              : hovered ? PinkXP::ControlState::hover
+                        : PinkXP::ControlState::normal;
     }
     else if (active || primary)
     {
-        bg = pressed ? PinkXP::sel.darker (0.18f)
-                     : (hovered ? PinkXP::sel.brighter (0.12f) : PinkXP::sel);
-        fg = PinkXP::selInk;
+        fill  = pressed ? PinkXP::sel.darker (0.16f)
+                        : (hovered ? PinkXP::sel.brighter (0.10f) : PinkXP::sel);
+        fg    = PinkXP::readableInkOn (fill);
+        state = pressed      ? PinkXP::ControlState::pressed
+              : isPixelBevel ? (active ? PinkXP::ControlState::pressed : PinkXP::ControlState::normal)
+                             : PinkXP::ControlState::active;
     }
     else
     {
-        bg = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
-        fg = PinkXP::ink;
+        fill  = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
+        fg    = PinkXP::readableInkOn (fill);
+        state = pressed ? PinkXP::ControlState::pressed
+              : hovered ? PinkXP::ControlState::hover
+                        : PinkXP::ControlState::normal;
     }
 
-    if (pressed && ! disabled)
-    {
-        g.setColour (bg);
-        g.fillRect (rc);
-        g.setColour (PinkXP::dark);
-        g.drawRect (rc, 2);
-    }
-    else if (active || primary || danger)
-    {
-        g.setColour (bg);
-        g.fillRect (rc);
-        g.setColour (PinkXP::dark);
-        g.drawRect (rc, 2);
-    }
-    else
-    {
-        PinkXP::drawRaised (g, rc, bg);
-    }
+    PinkXP::Craft::drawControlChrome (g, rc, fill, state);
 
+    const int nudge = juce::roundToInt (PinkXP::opticalNudge (font));
+    const auto textRc = rc.reduced (PinkXP::ui (5), 0)
+                          .translated ((pressed && ! disabled) ? 1 : 0,
+                                       nudge + ((pressed && ! disabled) ? 1 : 0));
     g.setFont (font);
     g.setColour (fg);
-    g.drawText (text, rc.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
+    g.drawText (text, textRc, juce::Justification::centred, true);
 }
 
 void drawStepCardHeader (juce::Graphics& g,
@@ -130,7 +164,7 @@ void drawStepCardHeader (juce::Graphics& g,
     g.drawRect (badge, 1);
 
     g.setFont (PinkXP::getNoteFont (9.5f, juce::Font::bold));
-    g.setColour (PinkXP::selInk);
+    g.setColour (PinkXP::readableInkOn (PinkXP::sel));
     g.drawText (badgeNum, badge, juce::Justification::centred, false);
 
     const juce::Rectangle<int> titleRc (badge.getRight() + PinkXP::ui (8), badge.getY(),
@@ -138,6 +172,14 @@ void drawStepCardHeader (juce::Graphics& g,
     g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::bold));
     g.setColour (PinkXP::ink);
     g.drawText (titleText, titleRc, juce::Justification::centredLeft, true);
+}
+
+juce::String formatDynamicDemoDuration (double sec)
+{
+    const double s = juce::jmax (0.1, sec);
+    if (std::abs (s - std::round (s)) < 0.05)
+        return juce::String (juce::roundToInt (s));
+    return juce::String (s, 1);
 }
 
 } // namespace
@@ -151,11 +193,6 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
     setWantsKeyboardFocus (true);
     setOpaque (true);
 
-    clipBtns_.push_back ({ 0.0,  {} });
-    clipBtns_.push_back ({ 15.0, {} });
-    clipBtns_.push_back ({ 30.0, {} });
-    clipBtns_.push_back ({ 60.0, {} });
-
     formatBtns_.push_back ({ VideoExportFormat::landscape16x9, {} });
     formatBtns_.push_back ({ VideoExportFormat::portrait9x16,  {} });
     formatBtns_.push_back ({ VideoExportFormat::square1x1,     {} });
@@ -168,10 +205,11 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
     fpsBtns_.push_back ({ 60, {} });
     fpsBtns_.push_back ({ 120, {} });
 
+    loadPersistedExportSettings();
+
     statusKind_ = StatusKind::wysiwygHint;
     refreshIdlePreview (false);
 
-    // P0 hotfix: request 1-shot fresh live MilkDrop snapshot asynchronously AFTER dialog opens (<5ms instant open, zero recursion!)
     if (callbacks_.requestLiveMilkdropSnapshot)
     {
         juce::Component::SafePointer<ExportVideoContent> safe (this);
@@ -187,8 +225,74 @@ ExportVideoContent::ExportVideoContent (ExportVideoCallbacks callbacks)
 ExportVideoContent::~ExportVideoContent()
 {
     stopTimer();
+    cancelAsyncWaveformScan();
     fileChooser_.reset();
     exporter_.cancel();
+}
+
+void ExportVideoContent::loadPersistedExportSettings()
+{
+    if (PinkXP::RememberedFolder::detail::isTestModeActive())
+    {
+        std::lock_guard<std::mutex> lk (testExportPrefsMutex());
+        const auto& st = testExportPrefsState();
+        if (st.hasSaved)
+        {
+            format_     = st.format;
+            resolution_ = st.resolution;
+            fps_        = sanitizeExportFpsForResolution (st.fps, resolution_);
+        }
+        return;
+    }
+
+    const auto fmtStr = y2k::prefs::getString ("exportVideo_format", {}).trim();
+    const auto resStr = y2k::prefs::getString ("exportVideo_resolution", {}).trim();
+    const auto fpsStr = y2k::prefs::getString ("exportVideo_fps", {}).trim();
+    if (fmtStr.isNotEmpty())
+        format_ = clampFormatInt (fmtStr.getIntValue());
+    if (resStr.isNotEmpty())
+        resolution_ = clampResolutionInt (resStr.getIntValue());
+    if (fpsStr.isNotEmpty())
+        fps_ = sanitizeExportFpsForResolution (fpsStr.getIntValue(), resolution_);
+    else
+        fps_ = sanitizeExportFpsForResolution (fps_, resolution_);
+}
+
+void ExportVideoContent::persistLastUsedExportSettings() const
+{
+    if (PinkXP::RememberedFolder::detail::isTestModeActive())
+    {
+        std::lock_guard<std::mutex> lk (testExportPrefsMutex());
+        auto& st      = testExportPrefsState();
+        st.hasSaved   = true;
+        st.format     = format_;
+        st.resolution = resolution_;
+        st.fps        = sanitizeExportFpsForResolution (fps_, resolution_);
+        return;
+    }
+
+    y2k::prefs::setString ("exportVideo_format",     juce::String ((int) format_));
+    y2k::prefs::setString ("exportVideo_resolution", juce::String ((int) resolution_));
+    y2k::prefs::setString ("exportVideo_fps",        juce::String (sanitizeExportFpsForResolution (fps_, resolution_)));
+}
+
+void ExportVideoContent::clearPersistedExportSettingsForTest()
+{
+    std::lock_guard<std::mutex> lk (testExportPrefsMutex());
+    testExportPrefsState() = {};
+}
+
+juce::String ExportVideoContent::buildSuggestedExportFilename() const
+{
+    if (audio_.isValid())
+    {
+        const juce::String baseName = (audio_.sourceFile != juce::File {})
+                                          ? audio_.sourceFile.getFileNameWithoutExtension()
+                                          : audio_.displayName;
+        if (baseName.trim().isNotEmpty())
+            return makeDefaultExportVideoFilenameForTrack (baseName, format_, resolution_, fps_);
+    }
+    return makeDefaultExportVideoFilename();
 }
 
 juce::Point<int> ExportVideoContent::computeRequiredSize() const
@@ -198,12 +302,20 @@ juce::Point<int> ExportVideoContent::computeRequiredSize() const
     return { w, h };
 }
 
+bool ExportVideoContent::isSourceBackdropTransparent() const noexcept
+{
+    const auto mode = hasCachedSourceBackdrop_ ? cachedSourceBackdrop_ : PinkXP::getBackdropMode();
+    return mode == PinkXP::BackdropMode::transparent
+        || mode == PinkXP::BackdropMode::transparentClickThrough;
+}
+
 juce::String ExportVideoContent::computeStyleLanguageKey() const
 {
+    const auto bdMode = hasCachedSourceBackdrop_ ? cachedSourceBackdrop_ : PinkXP::getBackdropMode();
     return y2k::i18n::getCurrentLanguageCode()
          + "|" + juce::String ((int) PinkXP::getCurrentThemeId())
          + "|" + juce::String ((int) PinkXP::getCurrentSkin())
-         + "|" + juce::String ((int) PinkXP::getBackdropMode())
+         + "|" + juce::String ((int) bdMode)
          + "|" + juce::String (PinkXP::uiScale(), 2);
 }
 
@@ -216,9 +328,13 @@ juce::String ExportVideoContent::resolveStatusNote() const
         case StatusKind::audioLoaded:
             return y2k::tr ("Audio loaded! Drag trim handles or click Export MP4.");
         case StatusKind::audioLoadedTruncated:
-            return y2k::tr ("Audio loaded (capped to 12 min max)! Drag trim handles or click Export MP4.");
+            return y2k::tr ("Audio loaded (capped to 2 hours max)! Drag trim handles or click Export MP4.");
         case StatusKind::demoLoaded:
-            return y2k::tr ("Built-in 5s Demo Track loaded! Click Export MP4 to test immediately.");
+        {
+            const double dur = audio_.isValid() ? audio_.durationSeconds : 5.0;
+            return y2k::tr ("Built-in {0}s Demo Track loaded! Click Export MP4 to test immediately.")
+                .replace ("{0}", formatDynamicDemoDuration (dur));
+        }
         case StatusKind::exportStarting:
             return y2k::tr ("Rendering lossless frames & encoding BT.709 MP4...");
         case StatusKind::exportStartError:
@@ -266,6 +382,11 @@ juce::String ExportVideoContent::getRefreshPreviewButtonTextForTest() const
 
 void ExportVideoContent::refreshLanguageAndTheme()
 {
+    if (! exporter_.isRunning() && callbacks_.queryWorkspaceSnapshot)
+    {
+        cachedSourceBackdrop_    = callbacks_.queryWorkspaceSnapshot().backdropMode;
+        hasCachedSourceBackdrop_ = true;
+    }
     rebuildLayout();
     const auto key = computeStyleLanguageKey();
     if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_
@@ -282,7 +403,7 @@ void ExportVideoContent::updateLiveMilkdropSnapshot (juce::Image snapshot)
         return;
     latestLiveMilkdropSnapshot_ = std::move (snapshot);
     if (! exporter_.isRunning() && ! visualProgressOverride_ && ! visualCompletedOverride_)
-        refreshIdlePreview (false); // STRICTLY false: NEVER request another snapshot -> mathematically impossible to recurse!
+        refreshIdlePreview (false);
 }
 
 void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
@@ -294,10 +415,14 @@ void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
     if (callbacks_.queryWorkspaceSnapshot)
     {
         auto snap = callbacks_.queryWorkspaceSnapshot();
+        cachedSourceBackdrop_     = snap.backdropMode;
+        hasCachedSourceBackdrop_  = true;
         spec.layoutXml            = std::move (snap.layoutXml);
         spec.sourceCanvasSize     = snap.canvasSize;
         spec.sourceBackdrop       = snap.backdropMode;
         spec.isPluginHost         = snap.isPluginHost;
+        spec.inputGainDb          = snap.inputGainDb;
+        spec.fftSize              = snap.fftSize;
         spec.floatingModules      = std::move (snap.floatingModules);
         spec.hasWinampSnapshot    = snap.hasWinampSnapshot;
         spec.winampSnapshot       = std::move (snap.winampSnapshot);
@@ -307,6 +432,9 @@ void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
     }
     else
     {
+        cachedSourceBackdrop_     = PinkXP::getBackdropMode();
+        hasCachedSourceBackdrop_  = true;
+        spec.sourceBackdrop       = cachedSourceBackdrop_;
         spec.liveMilkdropSnapshot = latestLiveMilkdropSnapshot_;
     }
 
@@ -339,7 +467,7 @@ void ExportVideoContent::rebuildPreviewScaleCache()
     if (! displayedPreview_.isValid() || previewWellRc_.getWidth() < 32 || previewWellRc_.getHeight() < 32)
         return;
 
-    const auto inner = previewWellRc_.reduced (PinkXP::ui (10));
+    const auto inner = previewWellRc_.reduced (PinkXP::ui (8));
     if (inner.getWidth() < 16 || inner.getHeight() < 16)
         return;
 
@@ -370,14 +498,126 @@ juce::String ExportVideoContent::formatTimestamp (double sec)
          + juce::String (tenths);
 }
 
+void ExportVideoContent::cancelAsyncWaveformScan()
+{
+    waveformScanCancel_.store (true, std::memory_order_release);
+    if (waveformScanThread_.joinable())
+        waveformScanThread_.join();
+    waveformScanRunning_ = false;
+    waveformScanPercent_ = 0;
+    waveformScanThreadDone_.store (true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk (waveformResultMutex_);
+        waveformPendingPeaks_.clear();
+    }
+}
+
+void ExportVideoContent::startAsyncWaveformScan (const juce::File& file, double maxDurationSec)
+{
+    cancelAsyncWaveformScan();
+
+    ++waveformScanGen_;
+    const uint64_t myGen = waveformScanGen_;
+    waveformScanCancel_.store (false, std::memory_order_release);
+    waveformScanThreadDone_.store (false, std::memory_order_release);
+    waveformScanRunning_ = true;
+    waveformScanPercent_ = 0;
+
+    juce::Component::SafePointer<ExportVideoContent> safe (this);
+    waveformScanThread_ = std::thread ([this, safe, file, maxDurationSec, myGen]()
+    {
+        std::vector<float> peaks;
+        const bool ok = scanAudioWaveformPeaks (file, maxDurationSec, peaks, waveformScanCancel_,
+            [safe, myGen] (float p01)
+            {
+                const int pct = juce::jlimit (0, 99, juce::roundToInt (p01 * 100.0f));
+                juce::MessageManager::callAsync ([safe, myGen, pct]()
+                {
+                    if (auto* self = safe.getComponent())
+                    {
+                        if (self->waveformScanGen_ == myGen && self->waveformScanRunning_)
+                        {
+                            self->waveformScanPercent_ = juce::jmax (self->waveformScanPercent_, pct);
+                            self->repaint (self->waveformRc_);
+                        }
+                    }
+                });
+            });
+
+        if (ok && ! waveformScanCancel_.load (std::memory_order_acquire) && ! peaks.empty())
+        {
+            {
+                std::lock_guard<std::mutex> lk (waveformResultMutex_);
+                waveformPendingPeaks_ = peaks;
+            }
+            waveformScanThreadDone_.store (true, std::memory_order_release);
+
+            juce::MessageManager::callAsync ([safe, myGen, movedPeaks = std::move (peaks)]() mutable
+            {
+                if (auto* self = safe.getComponent())
+                {
+                    if (self->waveformScanGen_ == myGen)
+                    {
+                        self->audio_.waveformPeaks = std::move (movedPeaks);
+                        self->waveformScanRunning_ = false;
+                        self->waveformScanPercent_ = 100;
+                        self->repaint (self->waveformRc_);
+                    }
+                }
+            });
+        }
+        else
+        {
+            waveformScanThreadDone_.store (true, std::memory_order_release);
+            juce::MessageManager::callAsync ([safe, myGen]()
+            {
+                if (auto* self = safe.getComponent())
+                {
+                    if (self->waveformScanGen_ == myGen)
+                    {
+                        self->waveformScanRunning_ = false;
+                        self->repaint (self->waveformRc_);
+                    }
+                }
+            });
+        }
+    });
+}
+
+bool ExportVideoContent::waitForWaveformScanForTest (int timeoutMs)
+{
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    while (! waveformScanThreadDone_.load (std::memory_order_acquire))
+    {
+        if (juce::Time::getMillisecondCounterHiRes() - t0 >= (double) juce::jmax (10, timeoutMs))
+            return false;
+        juce::Thread::sleep (2);
+    }
+
+    if (waveformScanThread_.joinable())
+        waveformScanThread_.join();
+
+    {
+        std::lock_guard<std::mutex> lk (waveformResultMutex_);
+        if (! waveformPendingPeaks_.empty() && audio_.waveformPeaks.empty())
+            audio_.waveformPeaks = waveformPendingPeaks_;
+    }
+    waveformScanRunning_ = false;
+    waveformScanPercent_ = 100;
+    repaint (waveformRc_);
+    return ! audio_.waveformPeaks.empty();
+}
+
 bool ExportVideoContent::loadAudioFile (const juce::File& file)
 {
     if (exporter_.isRunning())
         return false;
 
+    cancelAsyncWaveformScan();
+
     juce::String err;
-    auto loaded = loadAudioFileForExport (file, err);
-    if (! loaded.isValid())
+    LoadedExportAudio probed;
+    if (! probeAudioFileMetadataForExport (file, probed, err) || ! probed.isValid())
     {
         statusIsSuccess_ = false;
         statusIsError_   = true;
@@ -387,20 +627,24 @@ bool ExportVideoContent::loadAudioFile (const juce::File& file)
         return false;
     }
 
-    audio_        = std::move (loaded);
+    PinkXP::RememberedFolder::set ("audio", file);
+
+    audio_        = std::move (probed);
     trimStartSec_ = 0.0;
-    trimEndSec_   = juce::jmin (audio_.durationSeconds, 60.0);
-    if (audio_.durationSeconds <= 60.0)
-        trimEndSec_ = audio_.durationSeconds;
+    trimEndSec_   = audio_.durationSeconds;
     clampTrimRange (audio_.durationSeconds, trimStartSec_, trimEndSec_);
 
     visualCompletedOverride_ = false;
     previewCompletedState_   = false;
-    statusIsSuccess_ = false;
-    statusIsError_   = false;
-    statusKind_      = audio_.wasTruncatedToMaxDuration ? StatusKind::audioLoadedTruncated : StatusKind::audioLoaded;
+    statusIsSuccess_         = false;
+    statusIsError_           = false;
+    statusKind_              = audio_.wasTruncatedToMaxDuration ? StatusKind::audioLoadedTruncated : StatusKind::audioLoaded;
     statusDetail_.clear();
-    refreshIdlePreview();
+
+    // Launch cancellable background waveform peak scan (zero UI thread freeze on large MP3/FLAC!)
+    startAsyncWaveformScan (file, audio_.durationSeconds);
+
+    refreshIdlePreview (false);
     return true;
 }
 
@@ -409,16 +653,18 @@ void ExportVideoContent::loadDemoTrack (double durationSec)
     if (exporter_.isRunning())
         return;
 
+    cancelAsyncWaveformScan();
+
     audio_        = generateBuiltInDemoTrack (durationSec);
     trimStartSec_ = 0.0;
     trimEndSec_   = audio_.durationSeconds;
     visualCompletedOverride_ = false;
     previewCompletedState_   = false;
-    statusIsSuccess_ = false;
-    statusIsError_   = false;
-    statusKind_      = StatusKind::demoLoaded;
+    statusIsSuccess_         = false;
+    statusIsError_           = false;
+    statusKind_              = StatusKind::demoLoaded;
     statusDetail_.clear();
-    refreshIdlePreview();
+    refreshIdlePreview (false);
 }
 
 void ExportVideoContent::setFormat (VideoExportFormat fmt)
@@ -485,14 +731,21 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     if (! audio_.isValid() || exporter_.isRunning() || destFile == juce::File {})
         return;
 
+    PinkXP::RememberedFolder::set ("video", destFile);
+    persistLastUsedExportSettings();
+
     OfflineExportSpec spec;
     if (callbacks_.queryWorkspaceSnapshot)
     {
         auto snap = callbacks_.queryWorkspaceSnapshot();
+        cachedSourceBackdrop_         = snap.backdropMode;
+        hasCachedSourceBackdrop_      = true;
         spec.layoutXml                = std::move (snap.layoutXml);
         spec.sourceCanvasSize         = snap.canvasSize;
         spec.sourceBackdrop           = snap.backdropMode;
         spec.isPluginHost             = snap.isPluginHost;
+        spec.inputGainDb              = snap.inputGainDb;
+        spec.fftSize                  = snap.fftSize;
         spec.floatingModules          = std::move (snap.floatingModules);
         spec.hasWinampSnapshot        = snap.hasWinampSnapshot;
         spec.winampSnapshot           = std::move (snap.winampSnapshot);
@@ -501,14 +754,18 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
         spec.onMilkdropExportStarted  = std::move (snap.onMilkdropExportStarted);
         spec.onMilkdropExportFinished = std::move (snap.onMilkdropExportFinished);
     }
+    else
+    {
+        spec.sourceBackdrop = PinkXP::getBackdropMode();
+    }
 
-    spec.format       = format_;
-    spec.resolution   = resolution_;
-    spec.fps          = sanitizeExportFpsForResolution (fps_, resolution_);
-    spec.trimStartSec = trimStartSec_;
-    spec.trimEndSec   = trimEndSec_;
-    spec.outputFile   = destFile;
-    spec.audio        = audio_;
+    spec.format         = format_;
+    spec.resolution     = resolution_;
+    spec.fps            = sanitizeExportFpsForResolution (fps_, resolution_);
+    spec.trimStartSec   = trimStartSec_;
+    spec.trimEndSec     = trimEndSec_;
+    spec.outputFile     = destFile;
+    spec.audio          = audio_;
     spec.previewMaxEdge = 540;
 
     {
@@ -527,6 +784,8 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
         mailbox->dirty   = true;
     };
 
+    abortConfirmVisible_     = false;
+    closeDialogAfterAbort_   = false;
     visualProgressOverride_  = false;
     visualCompletedOverride_ = false;
     previewCompletedState_   = false;
@@ -549,30 +808,75 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
     const auto startProg = exporter_.getProgress();
     statusKind_ = startProg.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw;
 
-    // Adaptive non-blocking timer: gives the OS input loop guaranteed breathing room between single-frame steps
     startTimer (14);
     repaint();
 }
 
 void ExportVideoContent::cancelExport()
 {
+    abortConfirmVisible_   = false;
+    closeDialogAfterAbort_ = false;
     stopTimer();
     if (exporter_.isRunning())
     {
         exporter_.cancel();
-        statusIsSuccess_ = false;
-        statusIsError_   = false;
-        statusKind_      = StatusKind::exportCancelled;
+        statusIsSuccess_       = false;
+        statusIsError_         = false;
+        statusKind_            = StatusKind::exportCancelled;
         statusDetail_.clear();
         previewCompletedState_ = false;
         repaint();
     }
+    else if (visualProgressOverride_)
+    {
+        visualProgressOverride_ = false;
+        statusIsSuccess_        = false;
+        statusIsError_          = false;
+        statusKind_             = StatusKind::exportCancelled;
+        repaint();
+    }
+}
+
+void ExportVideoContent::requestAbortExportConfirmation (bool closeDialogAfterAbort)
+{
+    if (! exporter_.isRunning() && ! visualProgressOverride_)
+        return;
+
+    abortConfirmVisible_   = true;
+    closeDialogAfterAbort_ = closeDialogAfterAbort_ || closeDialogAfterAbort;
+    rebuildAbortOverlayLayout();
+    repaint();
+}
+
+void ExportVideoContent::confirmAbortExportForTest()
+{
+    const bool closeAfter = closeDialogAfterAbort_;
+    abortConfirmVisible_   = false;
+    closeDialogAfterAbort_ = false;
+    cancelExport();
+    repaint();
+    if (closeAfter)
+    {
+        if (auto cb = callbacks_.onCloseRequested)
+            cb();
+    }
+}
+
+void ExportVideoContent::dismissAbortConfirmForTest()
+{
+    if (! abortConfirmVisible_)
+        return;
+    abortConfirmVisible_   = false;
+    closeDialogAfterAbort_ = false;
+    repaint();
 }
 
 void ExportVideoContent::timerCallback()
 {
     if (! exporter_.isRunning())
     {
+        abortConfirmVisible_   = false;
+        closeDialogAfterAbort_ = false;
         stopTimer();
         repaint();
         return;
@@ -580,7 +884,6 @@ void ExportVideoContent::timerCallback()
 
     const bool stillRunning = exporter_.pumpInteractiveSlice (14.0);
 
-    // Drain any throttled live preview frame produced on the encoder worker thread
     {
         juce::Image freshPreview;
         double freshTimeSec = livePreviewTimeSec_;
@@ -612,7 +915,6 @@ void ExportVideoContent::timerCallback()
                                ? StatusKind::exportFinalizing
                                : (prog.usedHardwareEncoder ? StatusKind::exportRunningHw : StatusKind::exportRunningSw);
 
-        // Issue 7: Adaptive breathing gap — keep message loop 100% responsive for main-window dragging & clicks
         const double nowSec   = juce::Time::getMillisecondCounterHiRes() * 0.001;
         const double paintMs  = exporter_.getLastInteractivePaintMs();
         const bool recentUi   = (nowSec - lastDialogInteractionSec_) < 0.40;
@@ -621,6 +923,8 @@ void ExportVideoContent::timerCallback()
     }
     else
     {
+        abortConfirmVisible_   = false;
+        closeDialogAfterAbort_ = false;
         stopTimer();
         if (prog.completed)
         {
@@ -671,11 +975,18 @@ void ExportVideoContent::setVisualProgressOverrideForTest (bool active, int curF
         previewCompletedState_ = false;
         livePreviewTimeSec_    = static_cast<double> (curFrame) / static_cast<double> (juce::jmax (1, fps_));
     }
+    else
+    {
+        abortConfirmVisible_   = false;
+        closeDialogAfterAbort_ = false;
+    }
     repaint();
 }
 
 void ExportVideoContent::setVisualCompletedOverrideForTest (const juce::String& fileName, int totalFrames)
 {
+    abortConfirmVisible_     = false;
+    closeDialogAfterAbort_   = false;
     visualProgressOverride_  = false;
     visualCompletedOverride_ = true;
     overrideCompletedFile_   = fileName;
@@ -692,6 +1003,10 @@ void ExportVideoContent::setVisualCompletedOverrideForTest (const juce::String& 
 
 juce::String ExportVideoContent::computeFramingTipText() const
 {
+    // #10-dialog: Explicit notice when workspace is in Transparent backdrop mode
+    if (isSourceBackdropTransparent())
+        return y2k::tr ("Transparent backdrop: MP4 has no alpha; composited on dark matte.");
+
     juce::Point<int> srcSz { 1108, 610 };
     if (callbacks_.queryWorkspaceSnapshot)
     {
@@ -712,6 +1027,21 @@ juce::String ExportVideoContent::computeFramingTipText() const
     return y2k::tr ("Framed Y2K fit - preserves exact module aspect");
 }
 
+void ExportVideoContent::rebuildAbortOverlayLayout()
+{
+    const auto bounds = getLocalBounds().reduced (PinkXP::ui (16));
+    const int cardW = juce::jmin (bounds.getWidth(),  PinkXP::ui (420));
+    const int cardH = juce::jmin (bounds.getHeight(), PinkXP::ui (164));
+    abortCardRc_ = getLocalBounds().withSizeKeepingCentre (juce::jmax (220, cardW), juce::jmax (120, cardH));
+
+    auto inner = abortCardRc_.reduced (PinkXP::ui (14), PinkXP::ui (12));
+    auto btnRow = inner.removeFromBottom (PinkXP::ui (32));
+    const int gap = PinkXP::ui (10);
+    const int halfW = (btnRow.getWidth() - gap) / 2;
+    abortContinueBtnRc_ = { btnRow.getX(), btnRow.getY(), halfW, btnRow.getHeight() };
+    abortConfirmBtnRc_  = { btnRow.getX() + halfW + gap, btnRow.getY(), btnRow.getWidth() - halfW - gap, btnRow.getHeight() };
+}
+
 void ExportVideoContent::rebuildLayout()
 {
     auto area = getLocalBounds().reduced (2);
@@ -728,55 +1058,37 @@ void ExportVideoContent::rebuildLayout()
     const int padX = PinkXP::ui (12);
     const int padY = PinkXP::ui (10);
     const int gapX = PinkXP::ui (10);
-    const int gapY = PinkXP::ui (10);
     auto body = area.reduced (padX, padY);
 
-    // 2-Column Y2K Studio Export Console:
-    //   Left (~57%): 3-Step Export Controls
-    //   Right (~43%): Live Export Preview Monitor
-    const int leftW = juce::jlimit (PinkXP::ui (460), juce::jmax (PinkXP::ui (460), body.getWidth() - PinkXP::ui (300) - gapX),
-                                    (body.getWidth() - gapX) * 57 / 100);
-    auto leftCol  = body.removeFromLeft (leftW);
-    body.removeFromLeft (gapX);
-    auto rightCol = body;
+    const bool stackedCompact = (body.getWidth() < PinkXP::ui (720));
 
-    // Step 1: Audio & Trim card (~196px)
-    const int step1H = PinkXP::ui (196);
-    step1CardRc_ = leftCol.removeFromTop (step1H);
-    leftCol.removeFromTop (gapY);
+    auto layoutStep1Inner = [this] (juce::Rectangle<int> cardRc, bool compact)
     {
-        auto inner = step1CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
-        audioRowRc_ = inner.removeFromTop (PinkXP::ui (28));
+        auto inner = cardRc.withTrimmedTop (PinkXP::ui (compact ? 30 : 32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
+        audioRowRc_ = inner.removeFromTop (PinkXP::ui (compact ? 26 : 28));
         auto aRow = audioRowRc_;
-        const int demoW   = PinkXP::ui (114);
-        const int browseW = PinkXP::ui (100);
+        const int demoW   = PinkXP::ui (compact ? 106 : 114);
+        const int browseW = PinkXP::ui (compact ? 94  : 100);
         demoBtnRc_ = aRow.removeFromRight (demoW);
         aRow.removeFromRight (PinkXP::ui (6));
         browseBtnRc_ = aRow.removeFromRight (browseW);
 
         inner.removeFromTop (PinkXP::ui (6));
-        trimBarRc_ = inner.removeFromBottom (PinkXP::ui (24));
-        inner.removeFromBottom (PinkXP::ui (6));
+        trimBarRc_ = inner.removeFromBottom (PinkXP::ui (compact ? 22 : 24));
+        inner.removeFromBottom (PinkXP::ui (5));
         waveformRc_ = inner;
 
         auto tRow = trimBarRc_;
-        const int cGap = PinkXP::ui (5);
-        for (size_t i = 0; i < clipBtns_.size(); ++i)
-        {
-            const int w = (i == 0) ? PinkXP::ui (68) : PinkXP::ui (42);
-            clipBtns_[i].bounds = tRow.removeFromLeft (w);
-            tRow.removeFromLeft (cGap);
-        }
-        trimReadoutRc_ = tRow;
-    }
+        const int readoutW = PinkXP::ui (186);
+        trimReadoutRc_ = tRow.removeFromRight (juce::jmin (readoutW, tRow.getWidth() / 2));
+        tRow.removeFromRight (PinkXP::ui (6));
+        trimHintRc_ = tRow;
+    };
 
-    // Step 2: Format, Resolution (1080p / 2K / 4K) & FPS card (~134px)
-    const int step2H = PinkXP::ui (134);
-    step2CardRc_ = leftCol.removeFromTop (step2H);
-    leftCol.removeFromTop (gapY);
+    auto layoutStep2Inner = [this] (juce::Rectangle<int> cardRc, bool compact)
     {
-        auto inner = step2CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
-        auto fmtRow = inner.removeFromTop (PinkXP::ui (28));
+        auto inner = cardRc.withTrimmedTop (PinkXP::ui (compact ? 30 : 32)).reduced (PinkXP::ui (10), PinkXP::ui (6));
+        auto fmtRow = inner.removeFromTop (PinkXP::ui (compact ? 26 : 28));
         const int fGap = PinkXP::ui (6);
         const int fW = (fmtRow.getWidth() - fGap * 2) / 3;
         for (size_t i = 0; i < formatBtns_.size(); ++i)
@@ -786,12 +1098,12 @@ void ExportVideoContent::rebuildLayout()
             formatBtns_[i].bounds = { x, fmtRow.getY(), w, fmtRow.getHeight() };
         }
 
-        inner.removeFromTop (PinkXP::ui (7));
+        inner.removeFromTop (PinkXP::ui (compact ? 6 : 7));
         auto resFpsRow = inner.removeFromTop (PinkXP::ui (26));
         const int bGap = PinkXP::ui (5);
         const int sepGap = PinkXP::ui (14);
         const int avail = resFpsRow.getWidth() - sepGap - bGap * 4;
-        const int cellW = juce::jmax (PinkXP::ui (52), avail / 6);
+        const int cellW = juce::jmax (PinkXP::ui (46), avail / 6);
         for (size_t i = 0; i < resBtns_.size(); ++i)
         {
             resBtns_[i].bounds = resFpsRow.removeFromLeft (cellW);
@@ -807,41 +1119,86 @@ void ExportVideoContent::rebuildLayout()
                 resFpsRow.removeFromLeft (bGap);
         }
 
-        inner.removeFromTop (PinkXP::ui (5));
+        inner.removeFromTop (PinkXP::ui (4));
         framingTipRc_ = inner;
-    }
+    };
 
-    // Step 3: Export & Progress card (occupies remaining left space)
-    step3CardRc_ = leftCol;
+    auto layoutStep3Inner = [this] (juce::Rectangle<int> cardRc, bool compact)
     {
-        auto inner = step3CardRc_.withTrimmedTop (PinkXP::ui (32)).reduced (PinkXP::ui (10), PinkXP::ui (8));
-        const int footerH = PinkXP::ui (36);
+        auto inner = cardRc.withTrimmedTop (PinkXP::ui (compact ? 30 : 32)).reduced (PinkXP::ui (10), PinkXP::ui (compact ? 6 : 8));
+        const int footerH = PinkXP::ui (compact ? 32 : 36);
         footerRc_ = inner.removeFromBottom (footerH);
-        inner.removeFromBottom (PinkXP::ui (8));
+        inner.removeFromBottom (PinkXP::ui (compact ? 6 : 8));
 
         const int openW = PinkXP::ui (156);
-        openFolderBtnRc_ = footerRc_.removeFromRight (openW);
+        openFolderBtnRc_ = footerRc_.removeFromRight (juce::jmin (openW, footerRc_.getWidth() * 42 / 100));
         footerRc_.removeFromRight (PinkXP::ui (8));
         exportBtnRc_ = footerRc_;
 
-        progressBarRc_ = inner.removeFromTop (PinkXP::ui (24));
-        inner.removeFromTop (PinkXP::ui (6));
+        progressBarRc_ = inner.removeFromTop (PinkXP::ui (compact ? 22 : 24));
+        inner.removeFromTop (PinkXP::ui (compact ? 5 : 6));
         statusStripRc_ = inner;
-    }
+    };
 
-    // Right Column: Live Export Preview Monitor Card
-    previewCardRc_ = rightCol;
+    auto layoutPreviewInner = [this] (juce::Rectangle<int> cardRc, bool compact)
     {
-        auto inner = previewCardRc_.reduced (PinkXP::ui (10), PinkXP::ui (8));
-        previewHeaderRc_ = inner.removeFromTop (PinkXP::ui (26));
+        auto inner = cardRc.reduced (PinkXP::ui (10), PinkXP::ui (compact ? 6 : 8));
+        previewHeaderRc_ = inner.removeFromTop (PinkXP::ui (compact ? 24 : 26));
         const int refW = PinkXP::ui (102);
         refreshPreviewBtnRc_ = previewHeaderRc_.removeFromRight (refW);
-        inner.removeFromTop (PinkXP::ui (8));
+        inner.removeFromTop (PinkXP::ui (compact ? 6 : 8));
 
-        previewMetaRc_ = inner.removeFromBottom (PinkXP::ui (26));
-        inner.removeFromBottom (PinkXP::ui (8));
+        previewMetaRc_ = inner.removeFromBottom (PinkXP::ui (compact ? 22 : 26));
+        inner.removeFromBottom (PinkXP::ui (compact ? 6 : 8));
         previewWellRc_ = inner;
+    };
+
+    if (stackedCompact)
+    {
+        // Responsive single-column stacked layout for narrower portrait renders (e.g. 560x660)
+        const int gapY = PinkXP::ui (8);
+        const int s1H  = PinkXP::ui (172);
+        const int s2H  = PinkXP::ui (126);
+        const int s3H  = PinkXP::ui (130);
+
+        step1CardRc_ = body.removeFromTop (s1H);
+        body.removeFromTop (gapY);
+        step2CardRc_ = body.removeFromTop (s2H);
+        body.removeFromTop (gapY);
+        step3CardRc_ = body.removeFromBottom (s3H);
+        body.removeFromBottom (gapY);
+        previewCardRc_ = body;
+
+        layoutStep1Inner   (step1CardRc_,   true);
+        layoutStep2Inner   (step2CardRc_,   true);
+        layoutPreviewInner (previewCardRc_, true);
+        layoutStep3Inner   (step3CardRc_,   true);
     }
+    else
+    {
+        // Standard 2-Column Y2K Studio Export Console (960x560 @ 100% DPI / 1440x840 @ 150% DPI)
+        const int gapY  = PinkXP::ui (10);
+        const int leftW = juce::jlimit (PinkXP::ui (460),
+                                        juce::jmax (PinkXP::ui (460), body.getWidth() - PinkXP::ui (300) - gapX),
+                                        (body.getWidth() - gapX) * 57 / 100);
+        auto leftCol  = body.removeFromLeft (leftW);
+        body.removeFromLeft (gapX);
+        auto rightCol = body;
+
+        step1CardRc_ = leftCol.removeFromTop (PinkXP::ui (196));
+        leftCol.removeFromTop (gapY);
+        step2CardRc_ = leftCol.removeFromTop (PinkXP::ui (134));
+        leftCol.removeFromTop (gapY);
+        step3CardRc_ = leftCol;
+        previewCardRc_ = rightCol;
+
+        layoutStep1Inner   (step1CardRc_,   false);
+        layoutStep2Inner   (step2CardRc_,   false);
+        layoutStep3Inner   (step3CardRc_,   false);
+        layoutPreviewInner (previewCardRc_, false);
+    }
+
+    rebuildAbortOverlayLayout();
     rebuildPreviewScaleCache();
 }
 
@@ -868,6 +1225,16 @@ int ExportVideoContent::secondsToX (double sec) const noexcept
 
 void ExportVideoContent::paint (juce::Graphics& g)
 {
+    // Adopt any finished background waveform peaks if message loop hasn't pumped callAsync yet
+    if (waveformScanRunning_ && waveformScanThreadDone_.load (std::memory_order_acquire))
+    {
+        std::lock_guard<std::mutex> lk (waveformResultMutex_);
+        if (! waveformPendingPeaks_.empty() && audio_.waveformPeaks.empty())
+            audio_.waveformPeaks = waveformPendingPeaks_;
+        waveformScanRunning_ = false;
+        waveformScanPercent_ = 100;
+    }
+
     const auto bounds = getLocalBounds();
     g.setColour (PinkXP::face);
     g.fillRect (bounds);
@@ -875,38 +1242,28 @@ void ExportVideoContent::paint (juce::Graphics& g)
     g.drawRect (bounds, 2);
 
     // Title bar
-    g.setColour (PinkXP::sel);
-    g.fillRect (titleBarRc_);
-    g.setColour (PinkXP::dark);
-    g.fillRect (titleBarRc_.getX(), titleBarRc_.getBottom() - 2, titleBarRc_.getWidth(), 2);
+    PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Y2K METER // EXPORT BEAT VISUAL MV (MP4)"), 10.5f);
+    g.setColour (PinkXP::titleBarDividerColour());
+    g.fillRect (bounds.getX() + 2, titleBarRc_.getBottom(), bounds.getWidth() - 4, 1);
 
-    g.setFont (PinkXP::getNoteFont (11.5f, juce::Font::bold));
-    g.setColour (PinkXP::selInk);
-    g.drawText (y2k::tr ("Y2K METER // EXPORT BEAT VISUAL MV (MP4)"),
-                titleBarRc_.withTrimmedLeft (PinkXP::ui (10)).withTrimmedRight (closeBtnRc_.getWidth() + PinkXP::ui (12)),
-                juce::Justification::centredLeft, true);
-
-    // Close [X]
-    if (pressedId_ == "close")
-        PinkXP::drawPressed (g, closeBtnRc_, PinkXP::btnFace);
-    else
-        PinkXP::drawRaised (g, closeBtnRc_, hoveredId_ == "close" ? PinkXP::pink100 : PinkXP::btnFace);
-    g.setColour (PinkXP::ink);
-    const int cx = closeBtnRc_.getCentreX();
-    const int cy = closeBtnRc_.getCentreY();
-    for (int d = -3; d <= 3; ++d)
+    // #03: Close [X] via Craft::drawControlChrome + SymbolGlyphs::drawIconGlyph (matching ObsGuide & ShareCard)
     {
-        g.fillRect (cx + d, cy + d, 2, 2);
-        g.fillRect (cx + d, cy - d, 2, 2);
+        const auto closeFill  = (hoveredId_ == "close") ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
+        const auto closeState = (pressedId_ == "close") ? PinkXP::ControlState::pressed
+                              : (hoveredId_ == "close") ? PinkXP::ControlState::hover
+                                                        : PinkXP::ControlState::normal;
+        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
     }
 
-    const bool busy = exporter_.isRunning() || visualProgressOverride_;
-    const auto btnFont   = PinkXP::getNoteFont (10.0f, juce::Font::bold);
-    const auto smallFont = PinkXP::getNoteFont (9.5f,  juce::Font::bold);
-    const auto bigFont   = PinkXP::getNoteFont (11.5f, juce::Font::bold);
+    const bool busy        = exporter_.isRunning() || visualProgressOverride_;
+    const bool isLight     = (PinkXP::content.getPerceivedBrightness() >= 0.50f);
+    const auto btnFont     = PinkXP::getNoteFont (10.0f, juce::Font::bold);
+    const auto smallFont   = PinkXP::getNoteFont (9.5f,  juce::Font::bold);
+    const auto bigFont     = PinkXP::getNoteFont (11.5f, juce::Font::bold);
 
     // ---- Step 1: Audio & Trim ----
-    drawStepCardHeader (g, step1CardRc_, "1", y2k::tr ("Audio Track & Clip Trim (WAV / MP3 / FLAC)"));
+    drawStepCardHeader (g, step1CardRc_, "1", y2k::tr ("Audio Track & Clip Trim (MP3 / WAV / FLAC / M4A / OGG)"));
     {
         const juce::Rectangle<int> dropBox (audioRowRc_.getX(), audioRowRc_.getY(),
                                             juce::jmax (60, browseBtnRc_.getX() - audioRowRc_.getX() - PinkXP::ui (8)),
@@ -920,40 +1277,53 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         const juce::String audioLabel = audio_.isValid()
             ? (audio_.displayName + "  (" + formatTimestamp (audio_.durationSeconds) + ")")
-            : y2k::tr ("Drop WAV / MP3 / FLAC here, or click 5s Demo Track ->");
+            : y2k::tr ("Drop MP3 / WAV / FLAC / M4A / OGG here, or click 5s Demo ->");
         g.setFont (smallFont);
-        g.setColour (PinkXP::ink);
+        g.setColour (PinkXP::readableInkOn (PinkXP::face));
         g.drawText (audioLabel, dropBox.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
 
-        drawPixelBtn (g, browseBtnRc_, y2k::tr ("Browse Audio"), btnFont,
+        drawCraftBtn (g, browseBtnRc_, y2k::tr ("Browse Audio"), btnFont,
                       false, false, false, busy, hoveredId_ == "browse", pressedId_ == "browse");
-        drawPixelBtn (g, demoBtnRc_, y2k::tr ("5s Demo Track"), btnFont,
+        drawCraftBtn (g, demoBtnRc_, y2k::tr ("5s Demo Track"), btnFont,
                       audio_.isValid() && audio_.isBuiltInDemo, false, false, busy,
                       hoveredId_ == "demo", pressedId_ == "demo");
 
-        // Waveform preview + interactive Start/End trim handles
-        PinkXP::drawSunken (g, waveformRc_, juce::Colour (0xff0f0a14));
+        // #02: Theme-adaptive high-contrast (>= 4.5:1) waveform well, unselected ghost bars, and vivid selected trim bars!
+        const juce::Colour wfBg = isLight
+                                      ? PinkXP::content.interpolatedWith (juce::Colours::white, 0.38f)
+                                      : PinkXP::face.interpolatedWith (juce::Colour (0xff0c0912), 0.78f);
+        const juce::Colour selBarCol = PinkXP::Craft::readableAccentOn (PinkXP::sel, wfBg, 5.2f);
+        const juce::Colour dimBarCol = isLight
+                                           ? wfBg.interpolatedWith (PinkXP::ink, 0.22f)
+                                           : wfBg.interpolatedWith (juce::Colours::white, 0.20f);
+        const juce::Colour centerLineCol = isLight
+                                               ? PinkXP::ink.withAlpha (0.14f)
+                                               : juce::Colours::white.withAlpha (0.12f);
+
+        PinkXP::drawSunken (g, waveformRc_, wfBg);
         const auto wfInner = waveformRc_.reduced (3);
+
         if (audio_.isValid() && ! audio_.waveformPeaks.empty())
         {
             const int xStart = secondsToX (trimStartSec_);
             const int xEnd   = secondsToX (trimEndSec_);
 
-            // Highlight selected trim span
-            const juce::Rectangle<int> selSpan (juce::jmax (wfInner.getX(), xStart), wfInner.getY(),
-                                                juce::jmax (2, juce::jmin (wfInner.getRight(), xEnd) - juce::jmax (wfInner.getX(), xStart)),
-                                                wfInner.getHeight());
-            g.setColour (PinkXP::sel.withAlpha (0.16f));
+            const int spanL = juce::jmax (wfInner.getX(), xStart);
+            const int spanR = juce::jmin (wfInner.getRight(), xEnd);
+            const juce::Rectangle<int> selSpan (spanL, wfInner.getY(), juce::jmax (2, spanR - spanL), wfInner.getHeight());
+            g.setColour (selBarCol.withAlpha (isLight ? 0.10f : 0.16f));
             g.fillRect (selSpan);
+            g.setColour (selBarCol.withAlpha (0.45f));
+            g.fillRect (selSpan.getX(), selSpan.getY(), selSpan.getWidth(), 1);
+            g.fillRect (selSpan.getX(), selSpan.getBottom() - 1, selSpan.getWidth(), 1);
 
-            // Subtle centerline
-            g.setColour (juce::Colour (0xff2b2034));
+            g.setColour (centerLineCol);
             g.fillRect (wfInner.getX(), wfInner.getCentreY(), wfInner.getWidth(), 1);
 
             const int numBins = (int) audio_.waveformPeaks.size();
-            const float binW = (float) wfInner.getWidth() / (float) numBins;
-            const int midY   = wfInner.getCentreY();
-            const int halfH  = juce::jmax (4, wfInner.getHeight() / 2 - 4);
+            const float binW  = (float) wfInner.getWidth() / (float) numBins;
+            const int midY    = wfInner.getCentreY();
+            const int halfH   = juce::jmax (4, wfInner.getHeight() / 2 - 4);
 
             for (int b = 0; b < numBins; ++b)
             {
@@ -961,44 +1331,73 @@ void ExportVideoContent::paint (juce::Graphics& g)
                 const int bw = juce::jmax (1, juce::roundToInt (binW) - 1);
                 const int bh = juce::jmax (2, juce::roundToInt (audio_.waveformPeaks[(size_t) b] * (float) halfH));
                 const bool inTrim = (bx >= xStart && bx <= xEnd);
-                g.setColour (inTrim ? PinkXP::sel : juce::Colour (0xff564866));
+                g.setColour (inTrim ? selBarCol : dimBarCol);
                 g.fillRect (bx, midY - bh, bw, bh * 2);
             }
 
-            // Crisp Start & End drag handle bars (hard 0px pixel bars)
+            // Crisp Start & End drag handle bars (high contrast on both light & dark wells)
             const int hW = PinkXP::ui (6);
             const juce::Rectangle<int> leftHandle  (juce::jlimit (wfInner.getX(), wfInner.getRight() - hW, xStart - hW / 2),
                                                     wfInner.getY(), hW, wfInner.getHeight());
             const juce::Rectangle<int> rightHandle (juce::jlimit (wfInner.getX(), wfInner.getRight() - hW, xEnd - hW / 2),
                                                     wfInner.getY(), hW, wfInner.getHeight());
-            g.setColour (juce::Colours::white);
+            const juce::Colour handleFill   = isLight ? selBarCol : juce::Colours::white;
+            const juce::Colour handleBorder = isLight ? juce::Colours::white : PinkXP::dark;
+            const juce::Colour handleGrip   = isLight ? juce::Colours::white : selBarCol;
+
+            g.setColour (handleFill);
             g.fillRect (leftHandle);
             g.fillRect (rightHandle);
-            g.setColour (PinkXP::dark);
+            g.setColour (handleBorder);
             g.drawRect (leftHandle, 1);
             g.drawRect (rightHandle, 1);
+            if (leftHandle.getHeight() >= 14)
+            {
+                g.setColour (handleGrip);
+                g.fillRect (leftHandle.getCentreX(),  leftHandle.getY() + 4,  1, leftHandle.getHeight() - 8);
+                g.fillRect (rightHandle.getCentreX(), rightHandle.getY() + 4, 1, rightHandle.getHeight() - 8);
+            }
+        }
+        else if (audio_.isValid() && waveformScanRunning_)
+        {
+            // #08: Inline background waveform decoding progress indicator inside waveformRc_
+            g.setColour (centerLineCol);
+            g.fillRect (wfInner.getX(), wfInner.getCentreY(), wfInner.getWidth(), 1);
+
+            const int barW = juce::jmin (wfInner.getWidth() - PinkXP::ui (24), PinkXP::ui (240));
+            const int barH = PinkXP::ui (8);
+            const auto barRc = juce::Rectangle<int> (wfInner.getCentreX() - barW / 2,
+                                                     wfInner.getCentreY() + PinkXP::ui (6),
+                                                     juce::jmax (40, barW), barH);
+            g.setColour (dimBarCol.withAlpha (0.45f));
+            g.fillRect (barRc);
+            const int fillW = juce::roundToInt ((float) barRc.getWidth() * ((float) juce::jlimit (4, 100, waveformScanPercent_) * 0.01f));
+            g.setColour (selBarCol);
+            g.fillRect (barRc.withWidth (fillW));
+            g.setColour (PinkXP::dark);
+            g.drawRect (barRc, 1);
+
+            const juce::String scanMsg = y2k::tr ("Decoding waveform... {0}%")
+                                             .replace ("{0}", juce::String (juce::jlimit (0, 99, waveformScanPercent_)));
+            g.setFont (smallFont);
+            g.setColour (PinkXP::readableInkOn (wfBg));
+            g.drawText (scanMsg,
+                        wfInner.withBottom (barRc.getY() - PinkXP::ui (2)),
+                        juce::Justification::centredBottom, true);
         }
         else
         {
             g.setFont (smallFont);
-            g.setColour (juce::Colour (0xff9b8ca8));
+            g.setColour (PinkXP::readableInkOn (wfBg).withAlpha (0.70f));
             g.drawText (y2k::tr ("No audio loaded yet - drag a track here or click 5s Demo Track"),
                         wfInner, juce::Justification::centred, true);
         }
 
-        // Quick clip preset buttons + time readout
         const double clipLen = audio_.isValid() ? juce::jmax (0.0, trimEndSec_ - trimStartSec_) : 0.0;
-        for (size_t i = 0; i < clipBtns_.size(); ++i)
-        {
-            const auto& cb = clipBtns_[i];
-            const bool isActive = audio_.isValid()
-                               && ((cb.sec <= 0.0 && std::abs (clipLen - audio_.durationSeconds) < 0.2)
-                                   || (cb.sec > 0.0 && std::abs (clipLen - cb.sec) < 0.2));
-            const juce::String cid = "clip_" + juce::String ((int) i);
-            drawPixelBtn (g, cb.bounds, clipPresetLabel (cb.sec), smallFont,
-                          isActive, false, false, busy || ! audio_.isValid(),
-                          hoveredId_ == cid, pressedId_ == cid);
-        }
+        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
+        g.setColour (PinkXP::ink.withAlpha (0.82f));
+        g.drawText (y2k::tr ("Drag waveform handles to trim range (double-click for Full Track)"),
+                    trimHintRc_, juce::Justification::centredLeft, true);
 
         const juce::String timeStr = audio_.isValid()
             ? (formatTimestamp (trimStartSec_) + " - " + formatTimestamp (trimEndSec_)
@@ -1017,7 +1416,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
         {
             const auto& fb = formatBtns_[i];
             const juce::String fid = "fmt_" + juce::String ((int) i);
-            drawPixelBtn (g, fb.bounds, formatButtonLabel (fb.fmt, resolution_), fmtFont,
+            drawCraftBtn (g, fb.bounds, formatButtonLabel (fb.fmt, resolution_), fmtFont,
                           fb.fmt == format_, false, false, busy,
                           hoveredId_ == fid, pressedId_ == fid);
         }
@@ -1026,12 +1425,11 @@ void ExportVideoContent::paint (juce::Graphics& g)
         {
             const auto& rb = resBtns_[i];
             const juce::String rid = "res_" + juce::String ((int) rb.res);
-            drawPixelBtn (g, rb.bounds, resolutionButtonLabel (rb.res), btnFont,
+            drawCraftBtn (g, rb.bounds, resolutionButtonLabel (rb.res), btnFont,
                           rb.res == resolution_, false, false, busy,
                           hoveredId_ == rid, pressedId_ == rid);
         }
 
-        // Crisp vertical divider between Resolution (1080p/2K/4K) and FPS (30/60/120)
         if (! resBtns_.empty() && ! fpsBtns_.empty())
         {
             const int divX = (resBtns_.back().bounds.getRight() + fpsBtns_.front().bounds.getX()) / 2;
@@ -1044,16 +1442,34 @@ void ExportVideoContent::paint (juce::Graphics& g)
             const auto& rb = fpsBtns_[i];
             const juce::String rid = "fps_" + juce::String (rb.fps);
             const juce::String lbl = juce::String (rb.fps) + " fps";
-            const bool fpsDisabled = busy || (resolution_ == VideoExportResolution::p4k && rb.fps > 60);
-            drawPixelBtn (g, rb.bounds, lbl, btnFont,
-                          rb.fps == fps_ && ! fpsDisabled, false, false, fpsDisabled,
+            const bool incompatible4k = (resolution_ == VideoExportResolution::p4k && rb.fps > 60);
+            const bool fpsDisabled = busy || incompatible4k;
+            drawCraftBtn (g, rb.bounds, lbl, btnFont,
+                          rb.fps == fps_ && ! incompatible4k, false, false, fpsDisabled,
                           hoveredId_ == rid, pressedId_ == rid);
         }
 
-        g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
-        g.setColour (PinkXP::ink.withAlpha (0.86f));
-        g.drawText (computeFramingTipText(),
-                    framingTipRc_, juce::Justification::centredLeft, true);
+        // #10-dialog: Highlighted notice badge when workspace backdrop is Transparent
+        const bool transparentNotice = isSourceBackdropTransparent();
+        if (transparentNotice && ! framingTipRc_.isEmpty())
+        {
+            const juce::Colour badgeBg = PinkXP::warn.withAlpha (isLight ? 0.22f : 0.18f);
+            g.setColour (badgeBg);
+            g.fillRect (framingTipRc_);
+            g.setColour (PinkXP::warn);
+            g.drawRect (framingTipRc_, 1);
+            g.setFont (PinkXP::getNoteFont (8.8f, juce::Font::bold));
+            g.setColour (PinkXP::ink);
+            g.drawText (computeFramingTipText(),
+                        framingTipRc_.reduced (PinkXP::ui (6), 0), juce::Justification::centredLeft, true);
+        }
+        else
+        {
+            g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::plain));
+            g.setColour (PinkXP::ink.withAlpha (0.86f));
+            g.drawText (computeFramingTipText(),
+                        framingTipRc_, juce::Justification::centredLeft, true);
+        }
     }
 
     // ---- Step 3: Export & Progress ----
@@ -1081,7 +1497,6 @@ void ExportVideoContent::paint (juce::Graphics& g)
             prog.fraction            = 1.0;
         }
 
-        // Crisp segmented hard-pixel progress bar
         PinkXP::drawSunken (g, progressBarRc_, PinkXP::face);
         const auto pInner = progressBarRc_.reduced (2);
         const int fillW = juce::roundToInt (prog.fraction * (double) pInner.getWidth());
@@ -1117,10 +1532,9 @@ void ExportVideoContent::paint (juce::Graphics& g)
         }
 
         g.setFont (smallFont);
-        g.setColour (PinkXP::ink);
+        g.setColour (PinkXP::readableInkOn (fillW > pInner.getWidth() / 2 ? (prog.completed ? PinkXP::ok : PinkXP::sel) : PinkXP::face));
         g.drawText (progText, pInner.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
 
-        // Inline status banner (always re-translated dynamically on language switch!)
         const juce::String displayStatus = prog.running
             ? (prog.finalizing
                    ? y2k::tr ("Finalizing MP4 container & audio/video index...")
@@ -1137,29 +1551,28 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.drawRect (statusStripRc_, 1);
 
         g.setFont (PinkXP::getNoteFont (9.5f, (statusIsSuccess_ || statusIsError_) ? juce::Font::bold : juce::Font::plain));
-        g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::ink);
+        g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::readableInkOn (PinkXP::face));
         g.drawText (displayStatus, statusStripRc_.reduced (PinkXP::ui (8), 0), juce::Justification::centredLeft, true);
 
-        // Footer buttons: [Export MP4] / [Cancel] + [Open Folder]
         if (busy)
         {
-            drawPixelBtn (g, exportBtnRc_, y2k::tr ("Cancel Export"), bigFont,
+            drawCraftBtn (g, exportBtnRc_, y2k::tr ("Cancel Export"), bigFont,
                           false, false, true, false, hoveredId_ == "export", pressedId_ == "export");
         }
         else
         {
-            drawPixelBtn (g, exportBtnRc_, y2k::tr ("Export MP4"), bigFont,
+            drawCraftBtn (g, exportBtnRc_, y2k::tr ("Export MP4"), bigFont,
                           false, true, false, ! audio_.isValid(),
                           hoveredId_ == "export", pressedId_ == "export");
         }
 
         const bool canOpenFolder = ! busy && (lastExportedFile_.existsAsFile() || visualCompletedOverride_);
-        drawPixelBtn (g, openFolderBtnRc_, y2k::tr ("Open Output Folder"), bigFont,
+        drawCraftBtn (g, openFolderBtnRc_, y2k::tr ("Open Output Folder"), bigFont,
                       false, false, false, ! canOpenFolder,
                       hoveredId_ == "open_folder", pressedId_ == "open_folder");
     }
 
-    // ---- Right Column: Real-Time Export Video Preview Pane ----
+    // ---- Right Column (or middle stacked card): Real-Time Export Video Preview Pane ----
     if (! previewCardRc_.isEmpty())
     {
         g.setColour (PinkXP::content);
@@ -1167,12 +1580,11 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setColour (PinkXP::dark);
         g.drawRect (previewCardRc_, 2);
 
-        // Header: Mode badge + Title + [Refresh Preview]
         const bool isComplete = ! busy && (previewCompletedState_ || visualCompletedOverride_);
         const juce::Colour badgeBg = busy       ? PinkXP::danger
                                    : isComplete ? PinkXP::ok
                                                 : PinkXP::sel;
-        const juce::Colour badgeFg = busy ? juce::Colours::white : PinkXP::selInk;
+        const juce::Colour badgeFg = busy ? juce::Colours::white : PinkXP::readableInkOn (badgeBg);
         const juce::String badgeText = busy
             ? y2k::tr ("LIVE RENDER")
             : (isComplete ? y2k::tr ("COMPLETE") : y2k::tr ("LIVE PREVIEW"));
@@ -1187,7 +1599,6 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setColour (PinkXP::dark);
         g.drawRect (pillRc, 1);
 
-        // Crisp 4x4 hard pixel indicator dot inside pill
         const int dotSz = PinkXP::ui (5);
         g.setColour (badgeFg);
         g.fillRect (pillRc.getX() + PinkXP::ui (5), pillRc.getCentreY() - dotSz / 2, dotSz, dotSz);
@@ -1203,16 +1614,19 @@ void ExportVideoContent::paint (juce::Graphics& g)
         g.setColour (PinkXP::ink);
         g.drawText (y2k::tr ("Live Export Preview"), pTitleRc, juce::Justification::centredLeft, true);
 
-        drawPixelBtn (g, refreshPreviewBtnRc_, y2k::tr ("Refresh Preview"),
+        drawCraftBtn (g, refreshPreviewBtnRc_, y2k::tr ("Refresh Preview"),
                       PinkXP::getNoteFont (9.0f, juce::Font::bold),
                       false, false, false, busy,
                       hoveredId_ == "refresh_preview", pressedId_ == "refresh_preview");
 
-        // Monitor well: hard dark pixel-grid well with exact aspect-preserved preview frame
-        PinkXP::drawSunken (g, previewWellRc_, juce::Colour (0xff0c0910));
+        const juce::Colour monBg   = isLight ? PinkXP::content.interpolatedWith (juce::Colour (0xffe4e4ec), 0.45f)
+                                             : juce::Colour (0xff0c0910);
+        const juce::Colour monGrid = isLight ? PinkXP::dark.withAlpha (0.09f)
+                                             : juce::Colour (0xff1a1424);
+        PinkXP::drawSunken (g, previewWellRc_, monBg);
         {
             const auto wellInner = previewWellRc_.reduced (2);
-            g.setColour (juce::Colour (0xff1a1424));
+            g.setColour (monGrid);
             for (int gx = wellInner.getX() + 16; gx < wellInner.getRight(); gx += 16)
                 g.fillRect (gx, wellInner.getY(), 1, wellInner.getHeight());
             for (int gy = wellInner.getY() + 16; gy < wellInner.getBottom(); gy += 16)
@@ -1221,7 +1635,7 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         if (previewScaledCache_.isValid() && ! previewDrawRc_.isEmpty())
         {
-            g.setColour (juce::Colour (0xff040206));
+            g.setColour (isLight ? PinkXP::dark.withAlpha (0.32f) : juce::Colour (0xff040206));
             g.fillRect (previewDrawRc_.translated (4, 4));
             g.setOpacity (1.0f);
             g.drawImageAt (previewScaledCache_, previewDrawRc_.getX(), previewDrawRc_.getY());
@@ -1231,12 +1645,11 @@ void ExportVideoContent::paint (juce::Graphics& g)
         else
         {
             g.setFont (smallFont);
-            g.setColour (juce::Colour (0xff9b8ca8));
+            g.setColour (PinkXP::readableInkOn (monBg).withAlpha (0.72f));
             g.drawText (y2k::tr ("Click Refresh Preview to render current workspace"),
                         previewWellRc_.reduced (PinkXP::ui (8)), juce::Justification::centred, true);
         }
 
-        // Bottom monitor metadata strip: exact resolution @ fps + live timecode
         PinkXP::drawSunken (g, previewMetaRc_, PinkXP::face);
         const auto res = getFormatResolution (format_, resolution_);
         const juce::String resStr = juce::String (res.x) + "x" + juce::String (res.y) + " @ " + juce::String (fps_) + " fps";
@@ -1246,10 +1659,52 @@ void ExportVideoContent::paint (juce::Graphics& g)
 
         const auto metaInner = previewMetaRc_.reduced (PinkXP::ui (8), 0);
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
-        g.setColour (PinkXP::ink);
+        g.setColour (PinkXP::readableInkOn (PinkXP::face));
         g.drawText (resStr, metaInner, juce::Justification::centredLeft, true);
-        g.setColour (busy ? PinkXP::danger : (isComplete ? PinkXP::ok : PinkXP::sel));
+        g.setColour (busy ? PinkXP::danger
+                          : (isComplete ? PinkXP::ok : PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f)));
         g.drawText (tcStr, metaInner, juce::Justification::centredRight, true);
+    }
+
+    // ---- #07: Inline Themed Abort Export Confirmation Overlay (exporter keeps running in background!) ----
+    if (abortConfirmVisible_)
+    {
+        g.setColour (juce::Colour (0xb408060c));
+        g.fillRect (bounds.reduced (2));
+
+        g.setColour (juce::Colour (0xd0000000));
+        g.fillRect (abortCardRc_.translated (4, 4));
+
+        g.setColour (PinkXP::face);
+        g.fillRect (abortCardRc_);
+        g.setColour (PinkXP::dark);
+        g.drawRect (abortCardRc_, 2);
+
+        auto cardInner = abortCardRc_.reduced (2);
+        auto hdrRc = cardInner.removeFromTop (PinkXP::ui (24));
+        g.setColour (PinkXP::danger);
+        g.fillRect (hdrRc);
+        g.setColour (PinkXP::dark);
+        g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+
+        g.setFont (PinkXP::getNoteFont (10.0f, juce::Font::bold));
+        g.setColour (juce::Colours::white);
+        g.drawText (y2k::tr ("ABORT VIDEO EXPORT?"),
+                    hdrRc.reduced (PinkXP::ui (10), 0), juce::Justification::centredLeft, true);
+
+        const auto msgArea = cardInner.withBottom (abortContinueBtnRc_.getY() - PinkXP::ui (8))
+                                      .reduced (PinkXP::ui (12), PinkXP::ui (6));
+        g.setFont (PinkXP::getNoteFont (9.8f, juce::Font::bold));
+        g.setColour (PinkXP::readableInkOn (PinkXP::face));
+        g.drawFittedText (y2k::tr ("Export is still running in the background. Abort now and discard the partial MP4?"),
+                          msgArea, juce::Justification::centred, 3, 0.92f);
+
+        drawCraftBtn (g, abortContinueBtnRc_, y2k::tr ("Continue Export"), btnFont,
+                      false, true, false, false,
+                      hoveredId_ == "abort_continue", pressedId_ == "abort_continue");
+        drawCraftBtn (g, abortConfirmBtnRc_, y2k::tr ("Abort Export"), btnFont,
+                      false, false, true, false,
+                      hoveredId_ == "abort_confirm", pressedId_ == "abort_confirm");
     }
 }
 
@@ -1258,7 +1713,13 @@ void ExportVideoContent::mouseMove (const juce::MouseEvent& e)
     lastDialogInteractionSec_ = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const auto p = e.getPosition();
     juce::String next;
-    if (closeBtnRc_.contains (p))                next = "close";
+
+    if (abortConfirmVisible_)
+    {
+        if (abortContinueBtnRc_.contains (p))     next = "abort_continue";
+        else if (abortConfirmBtnRc_.contains (p)) next = "abort_confirm";
+    }
+    else if (closeBtnRc_.contains (p))           next = "close";
     else if (browseBtnRc_.contains (p))          next = "browse";
     else if (demoBtnRc_.contains (p))            next = "demo";
     else if (exportBtnRc_.contains (p))          next = "export";
@@ -1299,28 +1760,71 @@ void ExportVideoContent::mouseDown (const juce::MouseEvent& e)
         return;
 
     const auto p = e.getPosition();
-    if (closeBtnRc_.contains (p))      { pressedId_ = "close";       repaint(); return; }
-    if (browseBtnRc_.contains (p))     { pressedId_ = "browse";      repaint(); return; }
-    if (demoBtnRc_.contains (p))       { pressedId_ = "demo";        repaint(); return; }
-    if (exportBtnRc_.contains (p))         { pressedId_ = "export";          repaint(); return; }
-    if (openFolderBtnRc_.contains (p))     { pressedId_ = "open_folder";     repaint(); return; }
-    if (refreshPreviewBtnRc_.contains (p)) { pressedId_ = "refresh_preview"; repaint(); return; }
+    if (abortConfirmVisible_)
+    {
+        if (abortContinueBtnRc_.contains (p)) { pressedId_ = "abort_continue"; repaint(); return; }
+        if (abortConfirmBtnRc_.contains (p))  { pressedId_ = "abort_confirm";  repaint(); return; }
+        if (titleBarRc_.contains (p) && ! closeBtnRc_.contains (p))
+        {
+            draggingTitleBar_ = true;
+            if (onTitleDragStart)
+                onTitleDragStart (e);
+        }
+        return;
+    }
 
-    for (size_t i = 0; i < clipBtns_.size(); ++i)
-        if (clipBtns_[i].bounds.contains (p)) { pressedId_ = "clip_" + juce::String ((int) i); repaint(); return; }
-    for (size_t i = 0; i < formatBtns_.size(); ++i)
-        if (formatBtns_[i].bounds.contains (p)) { pressedId_ = "fmt_" + juce::String ((int) i); repaint(); return; }
-    for (size_t i = 0; i < resBtns_.size(); ++i)
-        if (resBtns_[i].bounds.contains (p)) { pressedId_ = "res_" + juce::String ((int) resBtns_[i].res); repaint(); return; }
-    for (size_t i = 0; i < fpsBtns_.size(); ++i)
-        if (fpsBtns_[i].bounds.contains (p)) { pressedId_ = "fps_" + juce::String (fpsBtns_[i].fps); repaint(); return; }
+    const bool busy = exporter_.isRunning() || visualProgressOverride_;
+    if (closeBtnRc_.contains (p))  { pressedId_ = "close";  repaint(); return; }
+    if (exportBtnRc_.contains (p)) { pressedId_ = "export"; repaint(); return; }
+
+    if (! busy)
+    {
+        if (browseBtnRc_.contains (p))         { pressedId_ = "browse";          repaint(); return; }
+        if (demoBtnRc_.contains (p))           { pressedId_ = "demo";            repaint(); return; }
+        if (openFolderBtnRc_.contains (p)
+            && (lastExportedFile_.existsAsFile() || visualCompletedOverride_))
+        {
+            pressedId_ = "open_folder";
+            repaint();
+            return;
+        }
+        if (refreshPreviewBtnRc_.contains (p)) { pressedId_ = "refresh_preview"; repaint(); return; }
+
+        for (size_t i = 0; i < clipBtns_.size(); ++i)
+            if (clipBtns_[i].bounds.contains (p)) { pressedId_ = "clip_" + juce::String ((int) i); repaint(); return; }
+        for (size_t i = 0; i < formatBtns_.size(); ++i)
+            if (formatBtns_[i].bounds.contains (p)) { pressedId_ = "fmt_" + juce::String ((int) i); repaint(); return; }
+        for (size_t i = 0; i < resBtns_.size(); ++i)
+            if (resBtns_[i].bounds.contains (p)) { pressedId_ = "res_" + juce::String ((int) resBtns_[i].res); repaint(); return; }
+        for (size_t i = 0; i < fpsBtns_.size(); ++i)
+            if (! (resolution_ == VideoExportResolution::p4k && fpsBtns_[i].fps > 60)
+                && fpsBtns_[i].bounds.contains (p))
+            {
+                pressedId_ = "fps_" + juce::String (fpsBtns_[i].fps);
+                repaint();
+                return;
+            }
+    }
 
     if (waveformRc_.contains (p) && audio_.isValid() && ! exporter_.isRunning())
     {
         const int xS = secondsToX (trimStartSec_);
         const int xE = secondsToX (trimEndSec_);
-        activeTrimDrag_ = (std::abs (p.x - xS) <= std::abs (p.x - xE)) ? DragHandle::start : DragHandle::end;
-        mouseDrag (e);
+        const int grabTol = PinkXP::ui (10);
+        const double curSpan = trimEndSec_ - trimStartSec_;
+        if (curSpan < audio_.durationSeconds - 0.05
+            && p.x > xS + grabTol && p.x < xE - grabTol)
+        {
+            activeTrimDrag_    = DragHandle::span;
+            spanDragAnchorSec_ = xToSeconds (p.x);
+            spanDragInitStart_ = trimStartSec_;
+            spanDragInitLen_   = curSpan;
+        }
+        else
+        {
+            activeTrimDrag_ = (std::abs (p.x - xS) <= std::abs (p.x - xE)) ? DragHandle::start : DragHandle::end;
+            mouseDrag (e);
+        }
         return;
     }
 
@@ -1338,15 +1842,34 @@ void ExportVideoContent::mouseDrag (const juce::MouseEvent& e)
     {
         const double t = xToSeconds (e.getPosition().x);
         if (activeTrimDrag_ == DragHandle::start)
+        {
             trimStartSec_ = juce::jlimit (0.0, juce::jmax (0.0, trimEndSec_ - 0.5), t);
-        else
+        }
+        else if (activeTrimDrag_ == DragHandle::end)
+        {
             trimEndSec_   = juce::jlimit (juce::jmin (audio_.durationSeconds, trimStartSec_ + 0.5), audio_.durationSeconds, t);
+        }
+        else if (activeTrimDrag_ == DragHandle::span)
+        {
+            const double delta = t - spanDragAnchorSec_;
+            const double maxStart = juce::jmax (0.0, audio_.durationSeconds - spanDragInitLen_);
+            trimStartSec_ = juce::jlimit (0.0, maxStart, spanDragInitStart_ + delta);
+            trimEndSec_   = juce::jmin (audio_.durationSeconds, trimStartSec_ + spanDragInitLen_);
+        }
         repaint();
         return;
     }
 
     if (draggingTitleBar_ && onTitleDragMove)
         onTitleDragMove (e);
+}
+
+void ExportVideoContent::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! abortConfirmVisible_ && waveformRc_.contains (e.getPosition()) && audio_.isValid() && ! exporter_.isRunning())
+    {
+        applyQuickClipDuration (0.0);
+    }
 }
 
 void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
@@ -1361,8 +1884,22 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
     repaint();
 
     const auto p = e.getPosition();
+    if (abortConfirmVisible_)
+    {
+        if (id == "abort_continue" && abortContinueBtnRc_.contains (p))
+            dismissAbortConfirmForTest();
+        else if (id == "abort_confirm" && abortConfirmBtnRc_.contains (p))
+            confirmAbortExportForTest();
+        return;
+    }
+
     if (id == "close" && closeBtnRc_.contains (p))
     {
+        if (exporter_.isRunning() || visualProgressOverride_)
+        {
+            requestAbortExportConfirmation (true);
+            return;
+        }
         cancelExport();
         if (auto cb = callbacks_.onCloseRequested)
             cb();
@@ -1383,8 +1920,8 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
 
     if (id == "export" && exportBtnRc_.contains (p))
     {
-        if (exporter_.isRunning())
-            cancelExport();
+        if (exporter_.isRunning() || visualProgressOverride_)
+            requestAbortExportConfirmation (false);
         else if (audio_.isValid())
             openExportSaveChooser();
         return;
@@ -1408,29 +1945,51 @@ void ExportVideoContent::mouseUp (const juce::MouseEvent& e)
             { applyQuickClipDuration (clipBtns_[i].sec); return; }
 
     for (size_t i = 0; i < formatBtns_.size(); ++i)
+    {
         if (id == ("fmt_" + juce::String ((int) i)) && formatBtns_[i].bounds.contains (p))
-            { setFormat (formatBtns_[i].fmt); return; }
+        {
+            setFormat (formatBtns_[i].fmt);
+            persistLastUsedExportSettings();
+            return;
+        }
+    }
 
     for (size_t i = 0; i < resBtns_.size(); ++i)
+    {
         if (id == ("res_" + juce::String ((int) resBtns_[i].res)) && resBtns_[i].bounds.contains (p))
-            { setResolution (resBtns_[i].res); return; }
+        {
+            setResolution (resBtns_[i].res);
+            persistLastUsedExportSettings();
+            return;
+        }
+    }
 
     for (size_t i = 0; i < fpsBtns_.size(); ++i)
+    {
         if (id == ("fps_" + juce::String (fpsBtns_[i].fps)) && fpsBtns_[i].bounds.contains (p))
         {
             if (! (resolution_ == VideoExportResolution::p4k && fpsBtns_[i].fps > 60))
+            {
                 setFps (fpsBtns_[i].fps);
+                persistLastUsedExportSettings();
+            }
             return;
         }
+    }
 }
 
 bool ExportVideoContent::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::escapeKey)
     {
-        if (exporter_.isRunning())
+        if (abortConfirmVisible_)
         {
-            cancelExport();
+            dismissAbortConfirmForTest();
+            return true;
+        }
+        if (exporter_.isRunning() || visualProgressOverride_)
+        {
+            requestAbortExportConfirmation (false);
             return true;
         }
         if (auto cb = callbacks_.onCloseRequested)
@@ -1442,8 +2001,12 @@ bool ExportVideoContent::keyPressed (const juce::KeyPress& key)
 
 juce::String ExportVideoContent::getTooltip()
 {
+    if (hoveredId_ == "abort_continue")
+        return y2k::help::make (y2k::tr ("Continue Export"), y2k::tr ("Dismiss this prompt and keep rendering your MP4 video in the background."));
+    if (hoveredId_ == "abort_confirm")
+        return y2k::help::make (y2k::tr ("Abort Export"), y2k::tr ("Stop exporting immediately and clean up the temporary .y2kpart file."));
     if (hoveredId_ == "browse")
-        return y2k::help::make (y2k::tr ("Browse Audio"), y2k::tr ("Pick a local WAV, MP3, or FLAC track to drive the offline Beat Visual MV."));
+        return y2k::help::make (y2k::tr ("Browse Audio"), y2k::tr ("Pick a local MP3, WAV, FLAC, M4A, OGG, AAC, WMA, AIFF, or OPUS audio file to drive the video export."));
     if (hoveredId_ == "demo")
         return y2k::help::make (y2k::tr ("5s Demo Track"), y2k::tr ("Load the built-in 128 BPM 5-second breakbeat demo to test exporting in 1 click."));
     if (hoveredId_ == "export")
@@ -1474,7 +2037,7 @@ bool ExportVideoContent::isInterestedInFileDrag (const juce::StringArray& files)
     if (exporter_.isRunning())
         return false;
     for (const auto& f : files)
-        if (isSupportedAudioExtension (f))
+        if (y2k::audio_formats::isSupportedAudioPath (f))
             return true;
     return false;
 }
@@ -1496,7 +2059,7 @@ void ExportVideoContent::filesDropped (const juce::StringArray& files, int, int)
     fileDragHover_ = false;
     for (const auto& f : files)
     {
-        if (isSupportedAudioExtension (f))
+        if (y2k::audio_formats::isSupportedAudioPath (f))
         {
             loadAudioFile (juce::File (f));
             break;
@@ -1507,14 +2070,16 @@ void ExportVideoContent::filesDropped (const juce::StringArray& files, int, int)
 
 void ExportVideoContent::openAudioFileChooser()
 {
-    auto startDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
-    if (! startDir.isDirectory())
-        startDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+    auto fallbackDir = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    if (! fallbackDir.isDirectory())
+        fallbackDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+
+    const auto startDir = PinkXP::RememberedFolder::get ("audio", fallbackDir);
 
     fileChooser_ = std::make_unique<juce::FileChooser> (
-        y2k::tr ("Select Audio Track (WAV / MP3 / FLAC)"),
+        y2k::tr ("Select Audio Track (MP3 / WAV / FLAC / M4A / OGG / AAC / WMA / OPUS)"),
         startDir,
-        "*.wav;*.mp3;*.flac");
+        y2k::audio_formats::getAudioFileWildcard());
 
     juce::Component::SafePointer<ExportVideoContent> safe (this);
     const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
@@ -1525,17 +2090,22 @@ void ExportVideoContent::openAudioFileChooser()
             return;
         const auto res = chooser.getResult();
         if (res.existsAsFile())
+        {
+            PinkXP::RememberedFolder::set ("audio", res);
             self->loadAudioFile (res);
+        }
     });
 }
 
 void ExportVideoContent::openExportSaveChooser()
 {
-    auto startDir = juce::File::getSpecialLocation (juce::File::userMoviesDirectory);
-    if (! startDir.isDirectory())
-        startDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+    auto fallbackDir = juce::File::getSpecialLocation (juce::File::userMoviesDirectory);
+    if (! fallbackDir.isDirectory())
+        fallbackDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
 
-    const auto defaultFile = startDir.getChildFile (makeDefaultExportVideoFilename());
+    const auto startDir    = PinkXP::RememberedFolder::get ("video", fallbackDir);
+    const auto defaultFile = startDir.getChildFile (buildSuggestedExportFilename());
+
     fileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Save Beat Visual MV MP4"),
         defaultFile,
@@ -1555,6 +2125,7 @@ void ExportVideoContent::openExportSaveChooser()
             return;
         if (! dest.hasFileExtension (".mp4"))
             dest = dest.withFileExtension (".mp4");
+        PinkXP::RememberedFolder::set ("video", dest);
         self->startExportToFile (dest);
     });
 }
@@ -1605,7 +2176,7 @@ ExportVideoDialog::ExportVideoDialog (juce::Rectangle<int> anchorScreenBounds,
     setTitleBarHeight (0);
     setResizable (false, false);
     setDropShadowEnabled (false);
-    setAlwaysOnTop (false);
+    setAlwaysOnTop (true);
 
     auto content = std::make_unique<ExportVideoContent> (std::move (callbacks));
     content_ = content.get();
@@ -1659,6 +2230,13 @@ void ExportVideoDialog::updateLiveMilkdropSnapshot (juce::Image snapshot)
 
 void ExportVideoDialog::closeButtonPressed()
 {
+    // #07: Intercept OS / window close while export is actively running — show inline confirmation overlay!
+    if (content_ != nullptr && content_->isExportRunning())
+    {
+        content_->requestAbortExportConfirmation (true);
+        return;
+    }
+
     if (content_ != nullptr)
         content_->cancelExport();
     if (auto cb = onCloseRequested_)
@@ -1689,5 +2267,97 @@ void ExportVideoDialog::recenterInAnchorDisplay (juce::Rectangle<int> anchor)
     int y = juce::jlimit (userArea.getY() + 12, juce::jmax (userArea.getY() + 12, userArea.getBottom() - h - 12), cy - h / 2);
     setTopLeftPosition (x, y);
 }
+
+// ============================================================================
+// VideoExportBusyShield (Full-window gray-out & input-lock overlay during export)
+// ============================================================================
+VideoExportBusyShield::VideoExportBusyShield (std::function<void()> onClickedBringDialogToFront)
+    : onClicked_ (std::move (onClickedBringDialogToFront))
+{
+    setOpaque (false);
+    setInterceptsMouseClicks (true, true);
+    setWantsKeyboardFocus (false);
+    getProperties().set ("toy.optOut", true);
+}
+
+void VideoExportBusyShield::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds();
+    if (bounds.isEmpty())
+        return;
+
+    g.setColour (juce::Colour (0xb808060c));
+    g.fillRect (bounds);
+
+    const int availW = bounds.getWidth()  - PinkXP::ui (24);
+    const int availH = bounds.getHeight() - PinkXP::ui (16);
+    if (availW < 110 || availH < 40)
+        return;
+
+    const bool compact = (availH < PinkXP::ui (96) || availW < PinkXP::ui (280));
+    const int cardW    = juce::jmin (availW, compact ? PinkXP::ui (260) : PinkXP::ui (388));
+    const int cardH    = juce::jmin (availH, compact ? PinkXP::ui (58)  : PinkXP::ui (108));
+    const auto card    = bounds.withSizeKeepingCentre (cardW, cardH);
+
+    g.setColour (juce::Colour (0xd0000000));
+    g.fillRect (card.translated (3, 3));
+
+    g.setColour (PinkXP::face);
+    g.fillRect (card);
+    g.setColour (PinkXP::dark);
+    g.drawRect (card, 2);
+
+    auto inner = card.reduced (2);
+
+    const int hdrH = compact ? PinkXP::ui (18) : PinkXP::ui (22);
+    auto hdrRc = inner.removeFromTop (hdrH);
+    g.setColour (PinkXP::sel);
+    g.fillRect (hdrRc);
+    g.setColour (PinkXP::dark);
+    g.fillRect (hdrRc.getX(), hdrRc.getBottom() - 1, hdrRc.getWidth(), 1);
+
+    const int icX = hdrRc.getX() + PinkXP::ui (6);
+    const int icY = hdrRc.getCentreY() - 5;
+    g.setColour (PinkXP::readableInkOn (PinkXP::sel));
+    g.fillRect (icX + 2, icY,     6, 2);
+    g.fillRect (icX + 2, icY + 2, 2, 2);
+    g.fillRect (icX + 6, icY + 2, 2, 2);
+    g.fillRect (icX,     icY + 4, 10, 6);
+    g.setColour (PinkXP::sel);
+    g.fillRect (icX + 4, icY + 6, 2, 2);
+
+    g.setColour (PinkXP::readableInkOn (PinkXP::sel));
+    g.setFont (PinkXP::getNoteFont (compact ? 9.5f : 10.5f, juce::Font::bold));
+    g.drawText (y2k::tr ("EXPORT LOCK"),
+                hdrRc.withTrimmedLeft (PinkXP::ui (22)).withTrimmedRight (PinkXP::ui (6)),
+                juce::Justification::centredLeft, true);
+
+    auto body = inner.reduced (PinkXP::ui (10), compact ? PinkXP::ui (3) : PinkXP::ui (6));
+    const int titleH = compact ? body.getHeight() : juce::jmax (PinkXP::ui (22), body.getHeight() * 46 / 100);
+    const auto titleRc = body.removeFromTop (titleH);
+
+    g.setColour (PinkXP::readableInkOn (PinkXP::face));
+    g.setFont (PinkXP::getNoteFont (compact ? 11.0f : 13.0f, juce::Font::bold));
+    g.drawText (y2k::tr ("Exporting video... Workspace locked"),
+                titleRc, juce::Justification::centred, true);
+
+    if (! compact && body.getHeight() >= PinkXP::ui (16))
+    {
+        g.setColour (PinkXP::readableInkOn (PinkXP::face).withAlpha (0.84f));
+        g.setFont (PinkXP::getNoteFont (10.2f, juce::Font::plain));
+        g.drawFittedText (y2k::tr ("View progress or cancel in the Export Video window (click to focus)"),
+                          body, juce::Justification::centred, 2, 0.90f);
+    }
+}
+
+void VideoExportBusyShield::mouseDown (const juce::MouseEvent&)
+{
+    if (onClicked_)
+        onClicked_();
+}
+
+void VideoExportBusyShield::mouseUp (const juce::MouseEvent&) {}
+void VideoExportBusyShield::mouseDrag (const juce::MouseEvent&) {}
+void VideoExportBusyShield::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) {}
 
 } // namespace y2k::video_export

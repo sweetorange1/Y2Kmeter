@@ -629,6 +629,11 @@ protected:
     //   覆写返回自己的画布，并在画布内自行把背景画成纯绿、跳过网格 / 刻度 / 图例。
     virtual juce::Rectangle<int> getChromaKeyCanvas() { return {}; }
 
+public:
+    juce::Rectangle<int> getCloseButtonBoundsForTest() const  { return getCloseButtonBounds(); }
+    juce::Rectangle<int> getPopOutButtonBoundsForTest() const { return getPopOutButtonBounds(); }
+
+protected:
     juce::Rectangle<int> getCloseButtonBounds() const;
     juce::Rectangle<int> getPopOutButtonBounds() const;  // 弹出/停靠按钮边界
     virtual juce::Rectangle<int> getControlButtonBounds() const; // 控制面板（齿轮）按钮边界
@@ -953,6 +958,7 @@ public:
     void clearAllModules();
 
     void autoLayout();
+    void resolveCanvasRowOverlaps (bool forceAllRows = false);
 
     // ======================================================
     // Phase E —— 布局持久化 + 吸附指示 + 外部订阅
@@ -1252,6 +1258,17 @@ public:
         stickSideFocusedTranscriber = 51  // 侧栏：极简扒谱
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
+    void setActiveLayoutPresetId (int presetId) noexcept { activeLayoutPresetId_ = presetId; }
+    int  getActiveLayoutPresetId() const noexcept        { return activeLayoutPresetId_; }
+
+    // #10: Pre-preset layout restore callbacks & actionable floating restore banner
+    std::function<bool()> onCanRestorePrePresetLayout;
+    std::function<void()> onRestorePrePresetLayoutClicked;
+    std::function<void()> onUserEditedLayout;
+    void showPresetRestoreBanner (const juce::String& switchedToName);
+    void hidePresetRestoreBanner();
+    bool isPresetRestoreBannerVisible() const noexcept;
+    void setHideRestoreBannerForCapture (bool hide) noexcept;
 
     // stick 驻留态：把"当前条状预设"的名字回写到下拉 placeholder。
     //   · 只在 stick 态生效（非驻留态下拉本来就显示完整预设列表）；
@@ -1824,6 +1841,10 @@ private:
     static constexpr int kPresetActionObsGuide         = 1007;
     static constexpr int kPresetActionShareCard        = 1008;
     static constexpr int kPresetActionExportVideo      = 1009;
+    static constexpr int kPresetActionRestorePrePreset = 1010;
+
+    int              activeLayoutPresetId_ = -1;
+    juce::File       lastPresetDirectory_;
 
     // stick 驻留态下拉的 placeholder 文本（= 当前条状预设名，由 Editor 回写）
     juce::String     stickPresetLabel { "Bar: Classic" };
@@ -2079,6 +2100,23 @@ private:
     };
     ToastTimer toastTimer_ { *this };
     void drawStatusToast (juce::Graphics& g);
+
+    class PresetRestoreBanner;
+    std::unique_ptr<PresetRestoreBanner> presetRestoreBanner_;
+    struct PresetRestoreBannerTimer final : public juce::Timer
+    {
+        explicit PresetRestoreBannerTimer (ModuleWorkspace& o) noexcept : owner (o) {}
+        void timerCallback() override
+        {
+            stopTimer();
+            owner.hidePresetRestoreBanner();
+        }
+        ModuleWorkspace& owner;
+    };
+    PresetRestoreBannerTimer presetRestoreBannerTimer_ { *this };
+    bool hideRestoreBannerForCapture_ = false;
+    bool committingTransaction_       = false;
+    void layoutPresetRestoreBanner();
     // Editor 在 chrome 隐藏态下指定的 hit-test 挖洞矩形（workspace 坐标系）
     //   · 落在这些矩形内的鼠标事件会被忽略（本组件 hitTest 返回 false），
     //     从而冒泡到父组件（Editor）去处理"浮动关闭按钮/标题文字点击"等顶部交互。

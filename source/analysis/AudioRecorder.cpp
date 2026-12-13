@@ -20,6 +20,64 @@ namespace
 {
 constexpr double kFallbackSampleRate = 44100.0;
 
+juce::File getRecorderPrefsFile()
+{
+    auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #if JUCE_MAC
+    const auto macDir = appData.getChildFile ("Application Support").getChildFile ("Y2Kmeter");
+    if (macDir.isDirectory() || ! appData.getChildFile ("Y2Kmeter").isDirectory())
+        return macDir.getChildFile ("recorder_prefs.xml");
+   #endif
+    return appData.getChildFile ("Y2Kmeter").getChildFile ("recorder_prefs.xml");
+}
+
+AudioRecorder::OutputFormat clampOutputFormat (int raw) noexcept
+{
+    if (raw == (int) AudioRecorder::OutputFormat::wav16Bit)
+        return AudioRecorder::OutputFormat::wav16Bit;
+    if (raw == (int) AudioRecorder::OutputFormat::flac24Bit)
+        return AudioRecorder::OutputFormat::flac24Bit;
+    return AudioRecorder::OutputFormat::wav32Float;
+}
+
+std::unique_ptr<juce::AudioFormatWriter> createRecorderFormatWriter (
+    std::unique_ptr<juce::OutputStream>& stream,
+    double sampleRate,
+    AudioRecorder::OutputFormat fmt)
+{
+    if (stream == nullptr)
+        return nullptr;
+
+    if (fmt == AudioRecorder::OutputFormat::flac24Bit)
+    {
+        juce::FlacAudioFormat flacFormat;
+        const auto options = juce::AudioFormatWriterOptions{}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (2)
+                                 .withBitsPerSample (24)
+                                 .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::integral);
+        return flacFormat.createWriterFor (stream, options);
+    }
+
+    juce::WavAudioFormat wavFormat;
+    if (fmt == AudioRecorder::OutputFormat::wav16Bit)
+    {
+        const auto options = juce::AudioFormatWriterOptions{}
+                                 .withSampleRate (sampleRate)
+                                 .withNumChannels (2)
+                                 .withBitsPerSample (16)
+                                 .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::integral);
+        return wavFormat.createWriterFor (stream, options);
+    }
+
+    const auto options = juce::AudioFormatWriterOptions{}
+                             .withSampleRate (sampleRate)
+                             .withNumChannels (2)
+                             .withBitsPerSample (32)
+                             .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+    return wavFormat.createWriterFor (stream, options);
+}
+
 #if JUCE_WINDOWS
 // 调用 COM 前确保当前线程已初始化（已初始化过也不报错）
 struct ScopedComForCaller
@@ -168,6 +226,24 @@ AudioRecorder::AudioRecorder()
     fifoData.resize ((size_t) fifoCapacityPerChannel * 2u);
     std::fill (fifoData.begin(), fifoData.end(), 0.0f);
 
+    if (! isTestModeActive())
+    {
+        const auto prefsFile = getRecorderPrefsFile();
+        if (prefsFile.existsAsFile())
+        {
+            if (auto xml = juce::XmlDocument::parse (prefsFile))
+            {
+                if (xml->hasTagName ("RECORDER_PREFS"))
+                {
+                    const int savedFmt = xml->getIntAttribute ("outputFormat",
+                                                               (int) OutputFormat::wav32Float);
+                    outputFormat.store ((int) clampOutputFormat (savedFmt),
+                                        std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
     // 软件一启动（插件实例一创建）就开始滚动采集，不等 Recorder 模块被加载：
     //   · 采集线程只负责把 FIFO 搬进滚动历史，滚动缓冲仍是懒分配；
     //   · Recorder 模块只负责展示 / 手动录制 / 导出，不再控制采集开关。
@@ -196,8 +272,48 @@ juce::File AudioRecorder::getRecordingsDirectory()
                .getChildFile (folderName);
 }
 
+const char* AudioRecorder::getExtensionForFormat (OutputFormat fmt) noexcept
+{
+    return (fmt == OutputFormat::flac24Bit) ? ".flac" : ".wav";
+}
+
+bool AudioRecorder::isTestModeActive() noexcept
+{
+    const auto env = juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", "").trim();
+    if (env.isNotEmpty() && env != "0")
+        return true;
+
+    const auto exeStem = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                             .getFileNameWithoutExtension()
+                             .toLowerCase();
+    return exeStem.endsWith ("_test") || exeStem.endsWith ("_bench");
+}
+
+AudioRecorder::OutputFormat AudioRecorder::getOutputFormat() const noexcept
+{
+    return clampOutputFormat (outputFormat.load (std::memory_order_acquire));
+}
+
+void AudioRecorder::setOutputFormat (OutputFormat fmt, bool persistChoice)
+{
+    const auto clean = clampOutputFormat ((int) fmt);
+    outputFormat.store ((int) clean, std::memory_order_release);
+
+    if (persistChoice && ! isTestModeActive())
+    {
+        const auto prefsFile = getRecorderPrefsFile();
+        prefsFile.getParentDirectory().createDirectory();
+        juce::XmlElement root ("RECORDER_PREFS");
+        root.setAttribute ("outputFormat", (int) clean);
+        root.writeTo (prefsFile);
+    }
+}
+
 void AudioRecorder::openDirectory (const juce::File& folder)
 {
+    if (isTestModeActive())
+        return;
+
     if (folder == juce::File())
         return;
 
@@ -243,8 +359,10 @@ void AudioRecorder::startCapture()
     takeAwaitingFirstBlock = false;
     {
         const juce::ScopedLock sl (takeLock);
-        pendingTakeFile = juce::File {};
-        activeTakeFile  = juce::File {};
+        pendingTakeFile   = juce::File {};
+        activeTakeFile    = juce::File {};
+        pendingTakeFormat = getOutputFormat();
+        activeTakeFormat  = pendingTakeFormat;
     }
     setStatus ("CAPTURING");
 
@@ -344,7 +462,8 @@ void AudioRecorder::run()
 
         {
             const juce::ScopedLock sl (takeLock);
-            activeTakeFile = pendingTakeFile;
+            activeTakeFile   = pendingTakeFile;
+            activeTakeFormat = pendingTakeFormat;
         }
         takeAwaitingFirstBlock = true;
     };
@@ -518,19 +637,22 @@ bool AudioRecorder::startTake()
         return false;
     }
 
+    const auto fmt      = getOutputFormat();
+    const char* ext     = getExtensionForFormat (fmt);
     const auto stamp    = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
     const auto baseName = juce::String (takePrefix) + stamp;
 
     {
         const juce::ScopedLock sl (takeLock);
-        auto file = dir.getChildFile (baseName + ".wav");
+        auto file = dir.getChildFile (baseName + ext);
         for (int suffix = 1;
              file.existsAsFile() || file == pendingTakeFile || file == activeTakeFile;
              ++suffix)
         {
-            file = dir.getChildFile (baseName + " (" + juce::String (suffix) + ").wav");
+            file = dir.getChildFile (baseName + " (" + juce::String (suffix) + ")" + ext);
         }
-        pendingTakeFile = file;
+        pendingTakeFile   = file;
+        pendingTakeFormat = fmt;
     }
 
     takeSamples.store (0, std::memory_order_relaxed);
@@ -570,11 +692,16 @@ juce::File AudioRecorder::getTakeFile() const
 void AudioRecorder::openTakeWriter (double sampleRate)
 {
     juce::File file;
+    OutputFormat fmt = OutputFormat::wav32Float;
     {
         const juce::ScopedLock sl (takeLock);
         if (activeTakeFile == juce::File())
-            activeTakeFile = pendingTakeFile;
+        {
+            activeTakeFile   = pendingTakeFile;
+            activeTakeFormat = pendingTakeFormat;
+        }
         file = activeTakeFile;
+        fmt  = activeTakeFormat;
     }
 
     if (file == juce::File())
@@ -598,18 +725,11 @@ void AudioRecorder::openTakeWriter (double sampleRate)
         return;
     }
 
-    juce::WavAudioFormat wavFormat;
-    const auto options = juce::AudioFormatWriterOptions{}
-                             .withSampleRate (sampleRate)
-                             .withNumChannels (2)
-                             .withBitsPerSample (32)
-                             .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
-
     std::unique_ptr<juce::OutputStream> stream (fileStream.release());
-    auto writer = wavFormat.createWriterFor (stream, options);
+    auto writer = createRecorderFormatWriter (stream, sampleRate, fmt);
     if (writer == nullptr)
     {
-        setStatus ("ERROR: cannot create WAV writer");
+        setStatus ("ERROR: cannot create audio writer");
         takeActive.store (false, std::memory_order_release);
         return;
     }
@@ -807,11 +927,13 @@ bool AudioRecorder::exportLastSeconds (double seconds)
 
     const int clipSeconds = juce::jmax (1, (int) std::lround (seconds));
     const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
+    const auto fmt   = getOutputFormat();
+    const char* ext  = getExtensionForFormat (fmt);
 
-    // Y2Kmeter_clip_<N秒>_<时间>.wav
+    // Y2Kmeter_clip_<N秒>_<时间>.<wav|flac>
     auto file = dir.getChildFile (juce::String (clipPrefix)
                                   + juce::String (clipSeconds) + "_"
-                                  + stamp + ".wav");
+                                  + stamp + ext);
     if (file.existsAsFile())
         file = file.getNonexistentSibling (false);
 
@@ -822,18 +944,11 @@ bool AudioRecorder::exportLastSeconds (double seconds)
         return false;
     }
 
-    juce::WavAudioFormat wavFormat;
-    const auto options = juce::AudioFormatWriterOptions{}
-                             .withSampleRate (sampleRate)
-                             .withNumChannels (2)
-                             .withBitsPerSample (32)
-                             .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
-
     std::unique_ptr<juce::OutputStream> stream (fileStream.release());
-    auto writer = wavFormat.createWriterFor (stream, options);
+    auto writer = createRecorderFormatWriter (stream, sampleRate, fmt);
     if (writer == nullptr)
     {
-        setStatus ("ERROR: cannot create WAV writer");
+        setStatus ("ERROR: cannot create audio writer");
         return false;
     }
 

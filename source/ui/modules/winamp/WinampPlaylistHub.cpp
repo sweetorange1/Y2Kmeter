@@ -4,6 +4,7 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
 
 #include <algorithm>
@@ -2480,9 +2481,11 @@ private:
     void launchAddAudioFilesDialog()
     {
         owner_.setAlwaysOnTop (false);
+        const auto startDir = PinkXP::RememberedFolder::get (
+            "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
         fileChooser_ = std::make_unique<juce::FileChooser> (
             y2k::tr ("Add Audio Files or Playlists"),
-            juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+            startDir,
             WinampAudioEngine::getAudioWildcardPattern() + ";*.m3u;*.m3u8;*.pls");
 
         juce::Component::SafePointer<HubContent> safe (this);
@@ -2496,6 +2499,8 @@ private:
                                        self->owner_.setAlwaysOnTop (false);
                                        self->owner_.setAlwaysOnTop (true);
                                        const auto files = fc.getResults();
+                                       if (! files.isEmpty())
+                                           PinkXP::RememberedFolder::set ("audio", files.getFirst());
                                        self->addAudioFilesToActiveList (files, false);
                                    });
     }
@@ -2503,9 +2508,11 @@ private:
     void launchAddFolderDialog()
     {
         owner_.setAlwaysOnTop (false);
+        const auto startDir = PinkXP::RememberedFolder::get (
+            "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
         fileChooser_ = std::make_unique<juce::FileChooser> (
             y2k::tr ("Add Music Folder"),
-            juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+            startDir);
 
         juce::Component::SafePointer<HubContent> safe (this);
         fileChooser_->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
@@ -2517,6 +2524,7 @@ private:
                                        self->owner_.setAlwaysOnTop (true);
                                        const auto dir = fc.getResult();
                                        if (! dir.isDirectory()) return;
+                                       PinkXP::RememberedFolder::set ("audio", dir);
 
                                        juce::Array<juce::File> one;
                                        one.add (dir);
@@ -2527,9 +2535,11 @@ private:
     void launchImportPlaylistDialog()
     {
         owner_.setAlwaysOnTop (false);
+        const auto startDir = PinkXP::RememberedFolder::get (
+            "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
         fileChooser_ = std::make_unique<juce::FileChooser> (
             y2k::tr ("Import Playlist (.m3u / .m3u8 / .pls)"),
-            juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+            startDir,
             "*.m3u;*.m3u8;*.pls");
 
         juce::Component::SafePointer<HubContent> safe (this);
@@ -2542,6 +2552,7 @@ private:
                                        self->owner_.setAlwaysOnTop (true);
                                        const auto f = fc.getResult();
                                        if (! f.existsAsFile()) return;
+                                       PinkXP::RememberedFolder::set ("audio", f);
 
                                        juce::Array<juce::File> arr;
                                        arr.add (f);
@@ -2588,9 +2599,11 @@ private:
         }
 
         owner_.setAlwaysOnTop (false);
+        const auto startDir = PinkXP::RememberedFolder::get (
+            "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
         fileChooser_ = std::make_unique<juce::FileChooser> (
             y2k::tr ("Export Playlist (.m3u)"),
-            juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile (defaultName),
+            startDir.getChildFile (defaultName),
             "*.m3u");
 
         juce::Component::SafePointer<HubContent> safe (this);
@@ -2605,6 +2618,7 @@ private:
                                        if (dest == juce::File()) return;
                                        if (! dest.hasFileExtension (".m3u"))
                                            dest = dest.withFileExtension (".m3u");
+                                       PinkXP::RememberedFolder::set ("audio", dest);
                                        if (dest.replaceWithText (formatM3uPlaylistText (tracks)))
                                            self->setStatus (y2k::trf ("Exported playlist to: {0}", dest.getFileName()));
                                    });

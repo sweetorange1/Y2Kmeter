@@ -9,7 +9,8 @@
 //     · Strictly 0px corners, hard 2px borders, hard pixel offset shadows,
 //       zero smooth gradients, zero Gaussian blur, PinkXP::getNoteFont();
 //     · 3 aspect ratios:
-//         - current       : framed exact-aspect fit of the captured workspace
+//         - current       : framed exact-aspect fit + compact top editorial
+//                           brand header strip (zero cropping of workspace!)
 //         - landscape16x9 : exact 1920x1080 (Bilibili / Reddit / X)
 //         - portrait3x4   : exact 1440x1920 (Xiaohongshu / Douyin photo post)
 //     · Minimal bottom spec bar:
@@ -71,6 +72,7 @@ struct ShareCardRenderResult
     juce::Rectangle<int> steamBadgeBounds;
     juce::Rectangle<int> moduleRosterBounds;
     juce::Rectangle<int> winampSpotlightBounds;
+    juce::Rectangle<int> headerStripBounds;
     juce::String         leftSpecText;
     juce::String         rightSpecText;
     bool                 usedLightMat = false;

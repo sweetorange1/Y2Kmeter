@@ -8,10 +8,11 @@
 //     · 上半区「快速准备」：
 //         1) 直接切换 3 种背景模式（正常 / 真透明 / 绿幕 #00FF00），工具栏始终可见；
 //         2) 独立勾选「锁定当前窗口大小（防录屏误拖变形）」（随时一键解锁，绝不隐藏工具栏）；
-//         3) 3 套官方「9:16 竖屏工程录屏套框」一键直达。
+//         3) 全部 5 套官方「9:16 竖屏工程录屏套框」一键直达 + 当前激活预设高亮。
 //     · 下半区「OBS 3 步照做就行」：
 //         3 句大白话步骤 + 2 条防黑屏提醒，中英双语零豆腐块实时切换。
-//     · 严格 0px 直角、硬 2px 边框、零渐变、PinkXP::getNoteFont()、Windows Software 渲染。
+//     · 按钮统一经由 PinkXP::Craft::drawControlChrome（Pixel XP 严格 0px 直角，
+//       现代简约/玻璃等风格同排激活/非激活圆角完全一致）、Windows Software 渲染。
 // ============================================================================
 
 #include <JuceHeader.h>
@@ -28,8 +29,9 @@ namespace y2k::obs
 
 struct ObsGuideState
 {
-    PinkXP::BackdropMode activeBackdrop   = PinkXP::BackdropMode::normal;
-    bool                 windowSizeLocked = false;
+    PinkXP::BackdropMode activeBackdrop          = PinkXP::BackdropMode::normal;
+    bool                 windowSizeLocked        = false;
+    juce::String         activeLayoutPresetSlug;
 };
 
 struct ObsGuideCallbacks
@@ -71,9 +73,11 @@ public:
     int                  getInteractiveButtonCountForTest() const noexcept { return (int) buttons_.size(); }
     juce::Rectangle<int> getButtonBoundsByIdForTest (const juce::String& id) const;
     juce::String         getButtonLabelByIdForTest (const juce::String& id) const;
+    bool                 isButtonActiveByIdForTest (const juce::String& id) const;
     juce::String         getLockCheckboxLabelForTest() const;
     juce::Rectangle<int> getLockCheckboxBoundsForTest() const noexcept { return lockRowRc_; }
     const ObsGuideState& getDisplayedStateForTest() const noexcept { return state_; }
+    juce::String         getStatusNoteForTest() const { return resolveStatusNote(); }
 
 private:
     struct ActionBtn
@@ -95,7 +99,9 @@ private:
         backdropGreen,
         presetCyber,
         presetCrt,
-        presetVocal
+        presetVocal,
+        presetFullBleedMv,
+        presetMilkdropShorts
     };
 
     void rebuildLayout();
@@ -121,6 +127,8 @@ private:
     bool         lockHovered_      = false;
     bool         langHovered_      = false;
     bool         closeHovered_     = false;
+    bool         langPressed_      = false;
+    bool         closePressed_     = false;
     bool         draggingTitleBar_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ObsGuideContent)
@@ -133,6 +141,7 @@ public:
                     ObsGuideCallbacks callbacks);
     ~ObsGuideDialog() override;
 
+    ObsGuideContent* getObsGuideContent() const noexcept { return content_; }
     void refreshState();
     void refreshLanguageAndTheme();
     void closeButtonPressed() override;

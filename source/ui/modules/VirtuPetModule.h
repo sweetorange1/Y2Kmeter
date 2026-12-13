@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <initializer_list>
+#include <vector>
 #include "source/ui/ModuleWorkspace.h"
 
 // ==========================================================
@@ -79,14 +80,44 @@ public:
     juce::String getRoleName() const noexcept;
     float getHunger() const noexcept;
     float getHealth() const noexcept;
+    using ModulePanel::restorePersistentState;
     void restorePersistentState (const juce::String& savedRoleName,
                                  float savedHunger,
                                  float savedHealth);
+    juce::ValueTree saveModuleSpecificState() const override;
+    void restoreModuleSpecificState (const juce::ValueTree& state) override;
+
+    // ---- 离线视频导出确定性时钟（OfflineVideoExporter 契约）----
+    void setOfflineDeterministicClock (bool enabled);
+    void advanceOfflineTimeTo (double simTimeSeconds);
+
+    // ---- 好感等级、专属台词与羁绊动作 ----
+    int          getIntimacyLevel() const noexcept;
+    int          getIntimacyTier() const noexcept;
+    int          getIntimacyPoints() const noexcept { return intimacyPoints_; }
+    void         setIntimacyPointsForTest (int points) noexcept;
+    int          getFavoriteSnackIndex() const noexcept;
+    bool         wasLastFeedFavoriteCrit() const noexcept { return lastFeedWasFavoriteCrit_; }
+    juce::String getIntimacyTierTitle() const;
+    juce::String pickExclusiveIdleLineForCurrentLevel() const;
+    juce::String pickExclusivePatLineForCurrentLevel() const;
+    bool         triggerBondSignatureAction (bool showLine = true);
+    int          getActivePatrolActionIndexForTest() const noexcept { return (int) currentPatrolAction; }
+    juce::String getCurrentSpeechTextForTest() const
+    {
+        return interactiveBubbleTicks > 0 ? interactiveBubbleText : currentSpeechText;
+    }
 
     // ---- Toybox（v3.0.0）联动：仅触发动画，不改饥饿/健康/运动状态（决策 6）----
     //   animId 使用 PetAnim 数值：startled=33 / yell=31 / angry=8。
     //   动画不存在则静默忽略（内部先 hasAnimation 判断）。
     void playToyReaction (int animId);
+
+    // ---- 点击投喂 / 抚摸互动（#18）----
+    void triggerInteractiveFeedOrPat (juce::Point<int> localPos, bool fromFeedButton = false);
+    int getActiveSnackCount() const noexcept { return (int) activeSnacks.size(); }
+    int getInteractCombo() const noexcept { return interactCombo; }
+    void stepTickForTest() { timerCallback(); }
 
 private:
 
@@ -158,10 +189,19 @@ private:
         moveLeftFast,
         moveRightFast,
         talk,
-        jumpFight
+        jumpFight,
+        beatBounce,        // Lv.3+ 解锁：节拍三连跳步
+        affectionDash,     // Lv.5+ 解锁：爱心冲刺撒娇
+        starEncore,        // Lv.7+ 解锁：像素星光双跃
+        soulmateSerenade   // Lv.9  解锁：满级心心大巡演
     };
 
     void timerCallback() override;
+    void stepSimulationTick();
+
+    int getPetSpriteScale() const noexcept;
+    juce::Point<int> getScaledFrameSize (const juce::Image& frame) const noexcept;
+    float getStageFloorYForHeight (int drawnFrameHeight) const noexcept;
 
     bool loadRandomRoleAnimations();
 
@@ -183,6 +223,10 @@ private:
     void beginPatrolAction (PatrolAction action);
     void stepPatrolAction();
     void stepJumpFight();
+    void stepBondSignatureAction();
+    static bool isBondSignatureAction (PatrolAction action) noexcept;
+    PatrolAction getHighestUnlockedBondAction() const noexcept;
+    juce::String getMilestoneUnlockBubbleText (int newLevel) const;
     void drawPixelBar (juce::Graphics& g,
                        juce::Rectangle<int> area,
                        float value01,
@@ -207,9 +251,75 @@ private:
     void flushVisualRepaintQueue (bool forceNow);
 
     juce::Rectangle<int> getDeleteButtonBounds() const;
+    juce::Rectangle<int> getFeedButtonBounds() const;
+    juce::Rectangle<int> getIntimacyBadgeBounds() const;
     juce::Rectangle<int> getFocusBounds() const;
+    void showContextPopupMenu (juce::Point<int> localPos);
+    void triggerEggHatchHintBubble();
     Edge detectEdge (juce::Point<int> pos) const;
     void updateCursorFor (Edge e);
+
+    // ---- 点击投喂 / 抚摸互动状态机 ----
+    enum class SnackKind : int
+    {
+        onigiri = 0,
+        cyberBurger = 1,
+        berryCake = 2,
+        pixelSoda = 3,
+        starCookie = 4
+    };
+
+    enum class FeedPhase
+    {
+        none,
+        chasing,
+        munching,
+        happyBounce
+    };
+
+    enum class ParticleKind : int
+    {
+        heart = 0,
+        star = 1,
+        crumb = 2,
+        plus = 3
+    };
+
+    struct DroppedSnack
+    {
+        SnackKind kind = SnackKind::onigiri;
+        float x = 0.0f;   // 像素零食中心 X
+        float y = 0.0f;   // 像素零食左上 Y
+        float vy = 0.0f;
+        bool bounced = false;
+        bool landed = false;
+        int idleTick = 0;
+    };
+
+    struct FeedParticle
+    {
+        ParticleKind kind = ParticleKind::heart;
+        float x = 0.0f;
+        float y = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        int ticksLeft = 0;
+        int maxTicks = 1;
+        juce::Colour colour;
+    };
+
+    bool hasActiveFeedInteraction() const noexcept;
+    void stepInteractiveFeeding();
+    void spawnFeedParticles (float centerX, float topY, int count, bool includeCrumbs, bool includeHealPlus);
+    void spawnFavoriteHeartCritBurst (float centerX, float topY);
+    void showInteractiveBubble (const juce::String& displayText, int durationTicks = 46);
+    juce::Rectangle<int> getInteractiveOverlayVisualBounds() const;
+    SnackKind getFavoriteSnackKind() const noexcept;
+    juce::String getFavoriteSnackName() const;
+    static int computeIntimacyLevelFromPoints (int points) noexcept;
+    bool addIntimacyPoints (int delta) noexcept;
+    static void drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY);
+    static void drawFeedParticle (juce::Graphics& g, const FeedParticle& p);
 
     // ---- non-opaque 正确重绘辅助 ----
     //
@@ -322,11 +432,44 @@ private:
     // 顶部像素风 HUD 区域高度（饥饿/血量条）
     static constexpr int hudHeight = 64;
 
+    // 羁绊专属动作状态（Lv.3+ 解锁）
+    int   bondActionTick = 0;
+    int   bondActionTotalTicks = 0;
+    float bondActionBaseY = 0.0f;
+    float bondActionDashDir = 1.0f;
+    int   lv9AuraCooldownTicks = 90;
+
     // 聚焦/删除按钮
     bool focused = false;
 
     bool deleteBtnHovered = false;
     bool deleteBtnPressed = false;
+    bool feedBtnHovered = false;
+    bool feedBtnPressed = false;
+    bool eggHintShownOnHover_ = false;
+    int  intimacyPoints_ = 0;
+    bool lastFeedWasFavoriteCrit_ = false;
+
+    bool   offlineDeterministicClock_ = false;
+    bool   offlineClockInitialized_   = false;
+    double offlineLastSimTimeSec_     = 0.0;
+    double offlineTickAccumSec_       = 0.0;
+
+    std::vector<DroppedSnack> activeSnacks;
+    std::vector<FeedParticle> activeParticles;
+    FeedPhase feedPhase = FeedPhase::none;
+    int feedPhaseTicksRemaining = 0;
+    int feedHappyTotalTicks = 18;
+    float feedHappyBaseY = 0.0f;
+    bool feedMirrorX = false;
+    int nextSnackKindIdx = 0;
+    int interactCombo = 0;
+    juce::int64 lastInteractMs = 0;
+    int interactiveBubbleTicks = 0;
+    juce::String interactiveBubbleText;
+    int eggTapCount = 0;
+    int eggWobbleTicks = 0;
+    juce::Rectangle<int> lastInteractiveDirtyBounds;
 
     // 删除二次确认覆盖层（workspace 层级，不受模块边界裁剪）
     std::unique_ptr<juce::Component> confirmOverlay;
@@ -338,6 +481,7 @@ private:
     Edge resizeEdge = Edge::none;
     juce::Point<int> dragStartMouse;
     juce::Rectangle<int> dragStartBounds;
+    bool dragMovedBeyondThreshold = false;
 
     static constexpr int edgeHotSize = 8;
     static constexpr int deleteButtonSize = 18;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <functional>
 
 #include "source/analysis/AnalyserHub.h"
 #include "source/ui/ModuleWorkspace.h"
@@ -44,6 +45,21 @@ public:
     explicit RecorderModule (AnalyserHub& hub);
     ~RecorderModule() override;
 
+    static void setGlobalExportMvHandler (
+        std::function<void (juce::Component* sourceModule, const juce::File& savedAudioFile)> handler);
+
+    juce::File getLastSavedAudioFileForTest() const noexcept;
+    void       setLastSavedAudioFileForTest (const juce::File& f);
+
+    AudioRecorder::OutputFormat getOutputFormat() const noexcept { return recorder.getOutputFormat(); }
+    void                        setOutputFormat (AudioRecorder::OutputFormat fmt);
+
+    juce::ValueTree saveModuleSpecificState() const override;
+    void            restoreModuleSpecificState (const juce::ValueTree& state) override;
+    void            buildParamDefs (std::vector<ParamDef>& out) const override;
+    double          getParamValue  (const juce::String& id) const override;
+    void            setParamValue  (const juce::String& id, double v) override;
+
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
 
     void mouseDown (const juce::MouseEvent& e) override;
@@ -62,7 +78,7 @@ private:
     // 所有行切片的唯一来源（paint / layout / 命中测试共用，避免位置漂移）
     struct Rects
     {
-        juce::Rectangle<int> header, footer, button, slider, dot, time, value;
+        juce::Rectangle<int> header, formatChip, footer, savedCaption, openFolderBtn, exportMvBtn, button, slider, dot, time, value;
     };
 
     Rects computeRects (juce::Rectangle<int> contentBounds) const;
@@ -76,6 +92,12 @@ private:
     void toggleTake();
     void updateButtonText();
     void syncChildChromeVisibility();
+    bool hasSavedAudioActions() const noexcept;
+    bool syncSavedFileFromRecorder();
+    void syncFooterActionButtons();
+    void openSavedAudioFolder();
+    void triggerExportMv();
+    void showFormatPopupMenu (juce::Rectangle<int> anchorLocal);
 
     // 纯像素圆点（没有底座），三种状态全靠圆点自身表达：
     //   · 未录制     ：发光（像素阶梯光晕）、正常亮度、不下沉
@@ -101,6 +123,13 @@ private:
 
     CtrlWheelPassThroughSlider durationSlider;
     juce::TextButton saveButton;
+    juce::TextButton openFolderButton;
+    juce::TextButton exportMvButton;
+
+    juce::File   lastSavedAudioFile_;
+    juce::File   lastObservedRecorderFile_;
+    bool         hasTestSavedFileOverride_ = false;
+    bool         formatChipHovered_        = false;
 
     double       selectedSeconds = 10.0;
     double       lastTakeSeconds = -1.0;

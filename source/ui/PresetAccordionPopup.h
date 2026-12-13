@@ -25,6 +25,7 @@ namespace y2k::ui
 enum class PresetAccordionIcon : int
 {
     none = 0,
+    restorePrevious,
     shareCard,
     exportVideo,
     quickWizard,
@@ -41,14 +42,31 @@ enum class PresetAccordionIcon : int
     grpStick
 };
 
+struct PresetWireframeTile
+{
+    float        x0 = 0.0f;
+    float        y0 = 0.0f;
+    float        x1 = 1.0f;
+    float        y1 = 1.0f;
+    juce::String shortTag;
+    bool         isPrimary = false;
+};
+
 struct PresetAccordionItem
 {
-    int                 id      = 0;
-    juce::String        label;
-    bool                active  = false;
-    bool                enabled = true;
-    PresetAccordionIcon icon    = PresetAccordionIcon::none;
+    int                              id            = 0;
+    juce::String                     label;
+    bool                             active        = false;
+    bool                             enabled       = true;
+    PresetAccordionIcon              icon          = PresetAccordionIcon::none;
+    juce::String                     searchKeywords;
+    juce::String                     moduleSummary;
+    juce::String                     formFactorTag;
+    float                            previewAspect = 1.65f;
+    std::vector<PresetWireframeTile> wireframeTiles;
 };
+
+void populateBuiltInPresetAccordionMetadata (int presetId, PresetAccordionItem& outItem);
 
 struct PresetAccordionGroup
 {
@@ -66,16 +84,18 @@ struct PresetAccordionVisibleRow
         presetItem
     };
 
-    Kind                kind        = Kind::utilityItem;
-    int                 groupIndex  = -1;
-    int                 itemIndex   = -1;
-    int                 actionId    = 0;
+    Kind                kind           = Kind::utilityItem;
+    int                 groupIndex     = -1;
+    int                 itemIndex      = -1;
+    int                 actionId       = 0;
     juce::String        label;
-    int                 childCount  = 0;
-    bool                expanded    = false;
-    bool                active      = false;
-    bool                enabled     = true;
-    PresetAccordionIcon icon        = PresetAccordionIcon::none;
+    juce::String        badgeTag;
+    int                 childCount     = 0;
+    bool                expanded       = false;
+    bool                active         = false;
+    bool                hasActiveChild = false;
+    bool                enabled        = true;
+    PresetAccordionIcon icon           = PresetAccordionIcon::none;
 };
 
 // ==========================================================
@@ -87,6 +107,49 @@ struct PresetAccordionState
     std::vector<PresetAccordionGroup> groups;
     int                               expandedGroupIndex = -1; // -1 == all collapsed (default)
     int                               focusedRowIndex    = -1;
+    juce::String                      searchQuery;
+
+    void setSearchQuery (const juce::String& q)
+    {
+        const auto trimmed = q.trim();
+        if (searchQuery == trimmed)
+            return;
+        searchQuery = trimmed;
+        if (searchQuery.isNotEmpty())
+        {
+            focusedRowIndex = -1;
+            const auto rows = buildVisibleRows();
+            for (int i = 0; i < (int) rows.size(); ++i)
+            {
+                if (rows[(size_t) i].enabled && rows[(size_t) i].actionId > 0)
+                {
+                    focusedRowIndex = i;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            focusedRowIndex = -1;
+        }
+    }
+
+    static bool itemMatchesQueryTokens (const PresetAccordionItem& it,
+                                        const juce::String& groupTitle,
+                                        const juce::StringArray& tokens)
+    {
+        if (tokens.isEmpty())
+            return true;
+        const juce::String haystack = (it.label + " " + groupTitle + " "
+                                       + it.searchKeywords + " " + it.moduleSummary + " "
+                                       + it.formFactorTag).toLowerCase();
+        for (const auto& tok : tokens)
+        {
+            if (tok.isNotEmpty() && ! haystack.contains (tok))
+                return false;
+        }
+        return true;
+    }
 
     // Strict Single-Expand invariant: at most 1 group open at any time.
     void toggleGroup (int groupIndex) noexcept
@@ -118,6 +181,48 @@ struct PresetAccordionState
     std::vector<PresetAccordionVisibleRow> buildVisibleRows() const
     {
         std::vector<PresetAccordionVisibleRow> rows;
+        const auto trimmedQuery = searchQuery.trim();
+        if (trimmedQuery.isNotEmpty())
+        {
+            juce::StringArray tokens;
+            tokens.addTokens (trimmedQuery.toLowerCase(), " \t,+/", "");
+            tokens.removeEmptyStrings (true);
+
+            for (int g = 0; g < (int) groups.size(); ++g)
+            {
+                const auto& grp = groups[(size_t) g];
+                for (int i = 0; i < (int) grp.items.size(); ++i)
+                {
+                    const auto& it = grp.items[(size_t) i];
+                    if (! itemMatchesQueryTokens (it, grp.title, tokens))
+                        continue;
+
+                    PresetAccordionVisibleRow pr;
+                    pr.kind       = PresetAccordionVisibleRow::Kind::presetItem;
+                    pr.groupIndex = g;
+                    pr.itemIndex  = i;
+                    pr.actionId   = it.id;
+                    pr.label      = it.label;
+                    pr.badgeTag   = it.formFactorTag;
+                    pr.active     = it.active;
+                    pr.enabled    = it.enabled;
+                    pr.icon       = (it.icon != PresetAccordionIcon::none) ? it.icon : grp.icon;
+                    rows.push_back (std::move (pr));
+                }
+            }
+
+            if (rows.empty())
+            {
+                PresetAccordionVisibleRow emptyRow;
+                emptyRow.kind     = PresetAccordionVisibleRow::Kind::presetItem;
+                emptyRow.actionId = 0;
+                emptyRow.label    = ""; // filled with localized hint by popup painter
+                emptyRow.enabled  = false;
+                rows.push_back (std::move (emptyRow));
+            }
+            return rows;
+        }
+
         rows.reserve (utilityItems.size() + groups.size() + 8);
 
         for (int i = 0; i < (int) utilityItems.size(); ++i)
@@ -138,15 +243,25 @@ struct PresetAccordionState
         {
             const auto& grp = groups[(size_t) g];
             const bool open = (g == expandedGroupIndex);
+            bool anyActiveChild = false;
+            for (const auto& it : grp.items)
+            {
+                if (it.active)
+                {
+                    anyActiveChild = true;
+                    break;
+                }
+            }
 
             PresetAccordionVisibleRow hdr;
-            hdr.kind       = PresetAccordionVisibleRow::Kind::groupHeader;
-            hdr.groupIndex = g;
-            hdr.label      = grp.title;
-            hdr.childCount = (int) grp.items.size();
-            hdr.expanded   = open;
-            hdr.enabled    = ! grp.items.empty();
-            hdr.icon       = grp.icon;
+            hdr.kind           = PresetAccordionVisibleRow::Kind::groupHeader;
+            hdr.groupIndex     = g;
+            hdr.label          = grp.title;
+            hdr.childCount     = (int) grp.items.size();
+            hdr.expanded       = open;
+            hdr.hasActiveChild = anyActiveChild;
+            hdr.enabled        = ! grp.items.empty();
+            hdr.icon           = grp.icon;
             rows.push_back (std::move (hdr));
 
             if (open)
@@ -160,6 +275,7 @@ struct PresetAccordionState
                     pr.itemIndex  = i;
                     pr.actionId   = it.id;
                     pr.label      = it.label;
+                    pr.badgeTag   = it.formFactorTag;
                     pr.active     = it.active;
                     pr.enabled    = it.enabled;
                     pr.icon       = it.icon;
@@ -253,12 +369,17 @@ public:
     PresetAccordionState&       getState() noexcept       { return state_; }
     const PresetAccordionState& getState() const noexcept { return state_; }
     void                        toggleGroupAt (int groupIndex);
+    void                        setSearchQueryText (const juce::String& query);
+    juce::Rectangle<int>        getSearchBoxBoundsForTest() const noexcept { return searchBarBounds_; }
     juce::Point<int>            computeIdealSize() const noexcept;
 
     // Test seams: local row bounds (scroll-adjusted) + the dedicated outside-click Desktop listener
     juce::Rectangle<int> getGroupHeaderBoundsForTest (int groupIndex) const noexcept;
     juce::Rectangle<int> getPresetItemBoundsForTest (int groupIndex, int itemIndex) const noexcept;
+    juce::Image          renderWireframePreviewForTest (const PresetAccordionItem& item) const;
     juce::MouseListener& getOutsideClickListenerForTest() noexcept { return outsideClickListener_; }
+    bool                 hasSearchEditorFocusForTest() const noexcept;
+    juce::String         getSearchEditorTextForTest() const;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -274,6 +395,15 @@ private:
     {
         PresetAccordionVisibleRow row;
         juce::Rectangle<int>      bounds;
+        bool                      inStickyHeader = false;
+    };
+
+    struct HeaderUtilCell
+    {
+        PresetAccordionItem  item;
+        int                  utilIndex = -1;
+        juce::Rectangle<int> bounds;
+        bool                 paired    = false;
     };
 
     // Dedicated Desktop-wide outside-click listener.
@@ -293,22 +423,45 @@ private:
 
     void rebuildRowLayouts();
     void updatePopupDesktopBounds();
+    void updateHoverWireframePreview();
+    void hideHoverWireframePreview();
+    const PresetAccordionItem* resolvePresetItemForRow (int rowIdx) const noexcept;
+    juce::Rectangle<int> popupLocalRowBounds (int rowIdx) const noexcept;
+    int  currentScrollY() const noexcept;
+    void ensureRowVisible (int rowIdx);
     int  rowIndexAt (juce::Point<int> pt) const noexcept;
+    int  headerUtilIndexAt (juce::Point<int> pt) const noexcept;
+    void handlePointerMove (juce::Point<int> popupPt);
+    void handlePointerExit();
+    void handlePointerUp   (juce::Point<int> popupPt);
+    void paintListRows (juce::Graphics& g, juce::Rectangle<int> clipArea);
     void triggerActionAndDismiss (int actionId);
     bool isPointerInteractingInside() const noexcept;
+
+    class SearchInputEditor;
+    class WireframePreviewWindow;
+    class PresetListContent;
 
     PresetAccordionState                state_;
     std::function<void (int)>           onActionSelected_;
     std::function<void()>               onDismissed_;
+    std::unique_ptr<SearchInputEditor>  searchEditor_;
+    std::unique_ptr<juce::Viewport>     listViewport_;
+    std::unique_ptr<PresetListContent>  listContent_;
+    std::unique_ptr<WireframePreviewWindow> previewWindow_;
+    juce::Rectangle<int>                searchBarBounds_;
+    juce::Rectangle<int>                searchClearBtnBounds_;
+    std::vector<HeaderUtilCell>         utilCells_;
     std::vector<RowLayout>              rowLayouts_;
-    int                                 separatorY_      = -1;
-    int                                 contentHeight_   = 0;
-    int                                 scrollOffsetY_   = 0;
-    int                                 hoveredRow_      = -1;
-    bool                                desktopPopup_    = false;
-    bool                                dismissed_       = false;
-    bool                                updatingBounds_  = false;
-    bool                                globalListenerAdded_ = false;
+    int                                 separatorY_           = -1;
+    int                                 stickyHeaderBottomY_  = 0;
+    int                                 contentHeight_        = 0;
+    int                                 hoveredRow_           = -1;
+    int                                 hoveredHeaderUtilIdx_ = -1;
+    bool                                desktopPopup_         = false;
+    bool                                dismissed_            = false;
+    bool                                updatingBounds_       = false;
+    bool                                globalListenerAdded_  = false;
     juce::Rectangle<int>                anchorScreenRc_;
     juce::Rectangle<int>                displayAreaRc_;
     OutsideClickDismissListener         outsideClickListener_ { *this };

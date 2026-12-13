@@ -1719,7 +1719,7 @@ ModulePanel::HoverHelp ModulePanel::getHoverHelp (juce::Point<int> pos) const
         if (getCloseButtonBounds().contains (pos))
         {
             h.text = y2k::help::make ("Close module",
-                locked ? juce::String ("Layout is locked (L in the title bar) - unlock it to remove modules.")
+                locked ? juce::String ("Layout is locked - unlock it to remove modules.")
                        : juce::String ("Remove this module. Add it back any time with a right-click "
                                        "or double-click on the empty desktop."));
             return h;

@@ -38,6 +38,9 @@ namespace y2k::util
     // 工具显示名（翻译键）
     const char* toolDisplayName (ToolKind k) noexcept;
 
+    // 顶部表面工具切换栏紧凑短标签（翻译键，#20.2）
+    const char* toolShortTabName (ToolKind k) noexcept;
+
     // 某个工具在控制面板里的参数（与当前选中的工具无关，供模块一次性列出全部参数，
     //   再用 ParamDef::when 只显示当前工具的那几项 —— 抽屉的参数表因此保持稳定）
     void buildToolParams (ToolKind k, std::vector<ParamDef>& out);

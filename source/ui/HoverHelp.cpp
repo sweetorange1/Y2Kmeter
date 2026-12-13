@@ -281,7 +281,7 @@ namespace y2k::help
     juce::String moduleTitleUsage (bool isFloating, bool layoutLocked)
     {
         if (layoutLocked)
-            return "Layout locked (L): moving, resizing and closing are disabled.";
+            return "Layout locked: moving, resizing and closing are disabled.";
 
         if (isFloating)
             return juce::String ("Drag title: move window. Double-click title: full screen.\n")

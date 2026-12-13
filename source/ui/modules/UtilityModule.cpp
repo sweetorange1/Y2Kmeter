@@ -1,5 +1,7 @@
 #include "source/ui/modules/UtilityModule.h"
 
+#include "source/i18n/Localisation.h"
+#include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -40,6 +42,7 @@ UtilityModule::UtilityModule()
         if (prev == this || next == this || next == nullptr)
         {
             syncBackdropMode();
+            layoutContent (getContentBounds());
             if (auto* cache = getCachedComponentImage())
                 cache->invalidateAll();
             repaint();
@@ -275,10 +278,143 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
 
     // z 序放在最底层：控制面板抽屉 / 其它子组件始终盖在工具上面
     addAndMakeVisible (*view, 0);
+    ensureActiveTabVisible();
     layoutContent (getContentBounds());
     updateTitle();
     syncBackdropMode();
+    refreshControlPanel();
+    invalidateSurfaceCacheAndRepaint();
+}
+
+void UtilityModule::invalidateSurfaceCacheAndRepaint()
+{
+    if (auto* cache = getCachedComponentImage())
+        cache->invalidateAll();
     repaint();
+}
+
+bool UtilityModule::isSurfaceTabBarVisible (juce::Rectangle<int> contentBounds) const noexcept
+{
+    if (contentBounds.getWidth() < 76 || contentBounds.getHeight() < 56)
+        return false;
+    if (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this))
+        return false;
+    return true;
+}
+
+juce::Rectangle<int> UtilityModule::computeTabBarBounds (juce::Rectangle<int> contentBounds) const noexcept
+{
+    if (! isSurfaceTabBarVisible (contentBounds))
+        return {};
+
+    const int padX = juce::jmin (4, juce::jmax (1, contentBounds.getWidth() / 24));
+    const int padTop = 3;
+    const int barH = PinkXP::ui (contentBounds.getHeight() >= 140 ? 19 : 16);
+    return { contentBounds.getX() + padX,
+             contentBounds.getY() + padTop,
+             juce::jmax (1, contentBounds.getWidth() - padX * 2),
+             barH };
+}
+
+juce::Rectangle<int> UtilityModule::computeSingleTabBounds (juce::Rectangle<int> barBounds,
+                                                            int idx,
+                                                            int* outTotalContentW) const noexcept
+{
+    if (barBounds.isEmpty() || idx < 0 || idx >= y2k::util::kNumTools)
+    {
+        if (outTotalContentW != nullptr)
+            *outTotalContentW = 0;
+        return {};
+    }
+
+    constexpr int n = y2k::util::kNumTools;
+    constexpr int gap = 2;
+    const int totalGaps = (n - 1) * gap;
+    const int minSingleW = PinkXP::ui (26);
+    const int minPackedW = n * minSingleW + totalGaps;
+
+    if (barBounds.getWidth() >= minPackedW)
+    {
+        if (outTotalContentW != nullptr)
+            *outTotalContentW = barBounds.getWidth();
+
+        const int avail = barBounds.getWidth() - totalGaps;
+        const int baseW = avail / n;
+        const int rem   = avail % n;
+        int x = barBounds.getX();
+        for (int i = 0; i < n; ++i)
+        {
+            const int w = baseW + (i < rem ? 1 : 0);
+            if (i == idx)
+                return { x, barBounds.getY(), w, barBounds.getHeight() };
+            x += w + gap;
+        }
+        return {};
+    }
+
+    // 超窄宽度（< ~194px）下启用水平平滑滚动，保持每颗标签最小可点宽度
+    const int totalW = minPackedW;
+    if (outTotalContentW != nullptr)
+        *outTotalContentW = totalW;
+
+    const int maxScroll = juce::jmax (0, totalW - barBounds.getWidth());
+    const int clampedScroll = juce::jlimit (0, maxScroll, tabScrollX_);
+    const int x = barBounds.getX() - clampedScroll + idx * (minSingleW + gap);
+    return { x, barBounds.getY(), minSingleW, barBounds.getHeight() };
+}
+
+juce::Rectangle<int> UtilityModule::getToolTabBarBounds() const
+{
+    return computeTabBarBounds (getContentBounds());
+}
+
+juce::Rectangle<int> UtilityModule::getToolTabBounds (ToolKind kind) const
+{
+    const auto bar = getToolTabBarBounds();
+    if (bar.isEmpty())
+        return {};
+    return computeSingleTabBounds (bar, (int) kind).getIntersection (bar);
+}
+
+int UtilityModule::hitTestToolTab (juce::Point<int> localPos) const noexcept
+{
+    const auto bar = computeTabBarBounds (getContentBounds());
+    if (bar.isEmpty() || ! bar.contains (localPos))
+        return -1;
+
+    for (int i = 0; i < y2k::util::kNumTools; ++i)
+    {
+        const auto rc = computeSingleTabBounds (bar, i).getIntersection (bar);
+        if (! rc.isEmpty() && rc.contains (localPos))
+            return i;
+    }
+    return -1;
+}
+
+void UtilityModule::ensureActiveTabVisible() noexcept
+{
+    const auto bar = computeTabBarBounds (getContentBounds());
+    if (bar.isEmpty())
+    {
+        tabScrollX_ = 0;
+        return;
+    }
+
+    int totalW = 0;
+    const auto rawRc = computeSingleTabBounds (bar, (int) tool, &totalW);
+    const int maxScroll = juce::jmax (0, totalW - bar.getWidth());
+    if (maxScroll <= 0)
+    {
+        tabScrollX_ = 0;
+        return;
+    }
+
+    if (rawRc.getX() < bar.getX())
+        tabScrollX_ = juce::jlimit (0, maxScroll, tabScrollX_ - (bar.getX() - rawRc.getX()));
+    else if (rawRc.getRight() > bar.getRight())
+        tabScrollX_ = juce::jlimit (0, maxScroll, tabScrollX_ + (rawRc.getRight() - bar.getRight()));
+    else
+        tabScrollX_ = juce::jlimit (0, maxScroll, tabScrollX_);
 }
 
 // ----------------------------------------------------------
@@ -286,8 +422,24 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
 // ----------------------------------------------------------
 void UtilityModule::layoutContent (juce::Rectangle<int> contentBounds)
 {
-    if (view != nullptr)
-        view->setBounds (contentBounds.reduced (6));
+    ensureActiveTabVisible();
+    if (view == nullptr)
+        return;
+
+    const auto tabBar = computeTabBarBounds (contentBounds);
+    if (! tabBar.isEmpty())
+    {
+        auto body = contentBounds.withTop (tabBar.getBottom() + 2);
+        const int padX = juce::jmin (6, juce::jmax (0, body.getWidth() / 16));
+        const int padBottom = juce::jmin (6, juce::jmax (0, body.getHeight() / 16));
+        view->setBounds (body.withTrimmedLeft (padX).withTrimmedRight (padX).withTrimmedBottom (padBottom));
+    }
+    else
+    {
+        const int padX = juce::jmin (6, juce::jmax (0, contentBounds.getWidth() / 4));
+        const int padY = juce::jmin (6, juce::jmax (0, contentBounds.getHeight() / 4));
+        view->setBounds (contentBounds.reduced (padX, padY));
+    }
 }
 
 void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
@@ -338,6 +490,161 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
             g.fillRect (contentBounds);
         }
     }
+
+    // ---- 顶部表面工具一键切换标签栏 (#20.2) ----
+    const auto tabBar = computeTabBarBounds (contentBounds);
+    if (! tabBar.isEmpty())
+    {
+        juce::Graphics::ScopedSaveState clipState (g);
+        g.reduceClipRegion (tabBar);
+
+        const float fontPt = (tabBar.getWidth() >= PinkXP::ui (248)) ? 8.0f : 7.4f;
+        for (int i = 0; i < y2k::util::kNumTools; ++i)
+        {
+            const auto tabRc = computeSingleTabBounds (tabBar, i);
+            if (! tabRc.intersects (tabBar))
+                continue;
+
+            const bool isActive  = ((int) tool == i);
+            const bool isPressed = (pressedTabIdx_ == i);
+            const bool isHovered = (hoveredTabIdx_ == i);
+
+            const auto state = isPressed ? PinkXP::ControlState::pressed
+                             : isActive  ? PinkXP::ControlState::active
+                             : isHovered ? PinkXP::ControlState::hover
+                                         : PinkXP::ControlState::normal;
+            const auto fill = isActive
+                                ? ((tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                                       ? PinkXP::btnFace
+                                       : PinkXP::sel)
+                                : (isHovered ? PinkXP::pink200 : PinkXP::btnFace);
+
+            PinkXP::Craft::drawControlChrome (g, tabRc, fill, state);
+
+            // Pixel XP 激活态填充纯正高对比选中色（消除浅抖动点对紧凑小字号的干扰）
+            if (isActive && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel
+                && tabRc.getWidth() >= 6 && tabRc.getHeight() >= 6)
+            {
+                g.setColour (PinkXP::sel);
+                g.fillRect (tabRc.reduced (2));
+            }
+
+            const juce::String label = y2k::tr (y2k::util::toolShortTabName ((ToolKind) i));
+            const auto tabFont = PinkXP::fitFontToHeight (
+                PinkXP::SymbolGlyphs::buttonFont (label, fontPt, juce::Font::bold),
+                (float) juce::jmax (6, tabRc.getHeight() - 3));
+            const auto textCol = PinkXP::readableInkOn (fill);
+
+            auto textRc = tabRc.reduced (1, 0);
+            if (isPressed)
+                textRc.translate (1, 1);
+
+            g.setColour (textCol);
+            g.setFont (tabFont);
+            if (juce::GlyphArrangement::getStringWidth (tabFont, label) <= (float) textRc.getWidth())
+                PinkXP::SymbolGlyphs::drawText (g, label, textRc, juce::Justification::centred, tabFont);
+            else
+                g.drawFittedText (label, textRc, juce::Justification::centred, 1, 0.68f);
+        }
+    }
+}
+
+void UtilityModule::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+    {
+        const int hit = hitTestToolTab (e.getPosition());
+        if (hit >= 0)
+        {
+            pressedTabIdx_ = hit;
+            if ((int) tool != hit)
+            {
+                setTool ((ToolKind) hit, false, false);
+                if (onParamChangedByUser)
+                    onParamChangedByUser (*this);
+            }
+            else
+            {
+                invalidateSurfaceCacheAndRepaint();
+            }
+            return;
+        }
+    }
+    ModulePanel::mouseDown (e);
+}
+
+void UtilityModule::mouseUp (const juce::MouseEvent& e)
+{
+    if (pressedTabIdx_ >= 0)
+    {
+        pressedTabIdx_ = -1;
+        invalidateSurfaceCacheAndRepaint();
+        return;
+    }
+    ModulePanel::mouseUp (e);
+}
+
+void UtilityModule::mouseMove (const juce::MouseEvent& e)
+{
+    const int hit = hitTestToolTab (e.getPosition());
+    if (hit != hoveredTabIdx_)
+    {
+        hoveredTabIdx_ = hit;
+        invalidateSurfaceCacheAndRepaint();
+    }
+    if (hit >= 0)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        return;
+    }
+    ModulePanel::mouseMove (e);
+}
+
+void UtilityModule::mouseExit (const juce::MouseEvent& e)
+{
+    if (hoveredTabIdx_ >= 0)
+    {
+        hoveredTabIdx_ = -1;
+        invalidateSurfaceCacheAndRepaint();
+    }
+    ModulePanel::mouseExit (e);
+}
+
+void UtilityModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const auto bar = computeTabBarBounds (getContentBounds());
+    if (! bar.isEmpty() && bar.contains (e.getPosition()) && ! ModulePanel::isCtrlWheelModifierDown (e.mods))
+    {
+        int totalW = 0;
+        (void) computeSingleTabBounds (bar, 0, &totalW);
+        const int maxScroll = juce::jmax (0, totalW - bar.getWidth());
+        if (maxScroll > 0)
+        {
+            const float delta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY)) ? wheel.deltaX : wheel.deltaY;
+            const int nextScroll = juce::jlimit (0, maxScroll, tabScrollX_ - juce::roundToInt (delta * 72.0f));
+            if (nextScroll != tabScrollX_)
+            {
+                tabScrollX_ = nextScroll;
+                invalidateSurfaceCacheAndRepaint();
+            }
+            return;
+        }
+    }
+    ModulePanel::mouseWheelMove (e, wheel);
+}
+
+ModulePanel::HoverHelp UtilityModule::getHoverHelp (juce::Point<int> localPos) const
+{
+    const int hit = hitTestToolTab (localPos);
+    if (hit >= 0 && hit < y2k::util::kNumTools)
+    {
+        HoverHelp h;
+        h.text = y2k::help::make (
+            y2k::tr (y2k::util::toolDisplayName ((ToolKind) hit)),
+            y2k::tr ("Click to switch tool. Every tool keeps its own contents when you switch away and back."));
+        return h;
+    }
+    return ModulePanel::getHoverHelp (localPos);
 }
 
 juce::Rectangle<int> UtilityModule::getChromaKeyCanvas()

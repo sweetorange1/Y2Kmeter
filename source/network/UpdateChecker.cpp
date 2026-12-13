@@ -16,6 +16,7 @@
 #include "TelemetryClient.h"
 #include "source/steam/Y2KSteam.h"
 #include "source/ui/UpdateDialog.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/i18n/Localisation.h"
 #include "source/Y2KLogging.h"
 
@@ -154,22 +155,17 @@ void ShowUpdateDialog(const UpdateInfo& info,
 
   message << y2k::tr("Would you like to download it?");
 
-  juce::NativeMessageBox::showAsync(
-    juce::MessageBoxOptions()
-      .withIconType(info.force_update
-                      ? juce::MessageBoxIconType::WarningIcon
-                      : juce::MessageBoxIconType::QuestionIcon)
-      .withTitle(y2k::tr("Update Available"))
-      .withMessage(message)
-      .withButton(y2k::tr("Download"))
-      .withButton(y2k::tr("Remind Me Later")),
+  y2k::ui::PinkXPAlertDialog::showAsync(
+    info.force_update ? y2k::ui::PinkAlertIcon::warning
+                      : y2k::ui::PinkAlertIcon::question,
+    y2k::tr("Update Available"),
+    message,
+    { y2k::tr("Download"), y2k::tr("Remind Me Later") },
     [info](int result) {
-      Y2K_LOG("[UpdateCheck] NativeMessageBox result=" + juce::String(result));
-      // JUCE NativeMessageBox::showAsync 使用 plainIndex 模式（0-based）：
-      //   0 = 第一个按钮 (Download)，也可能表示关闭对话框
-      //   1 = 第二个按钮 (Remind Me Later)
-      if (result == 0) {
-        Y2K_LOG("[UpdateCheck] Download button pressed (or dialog closed), opening URL");
+      Y2K_LOG("[UpdateCheck] PinkXPAlertDialog result=" + juce::String(result));
+      // PinkXPAlertDialog result is 1-based (1 = Download, 2 = Remind Me Later, 0 = closed)
+      if (result == 1) {
+        Y2K_LOG("[UpdateCheck] Download button pressed, opening URL");
         const auto dlUrl = info.download_url.trim();
         const bool validHttps = dlUrl.startsWithIgnoreCase("https://");
         if (validHttps)

@@ -3,6 +3,21 @@
 #include "source/i18n/Localisation.h"
 #include "source/ui/ClipboardImage.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/RememberedFolder.h"
+#include "source/ui/SkinCraft.h"
+
+#include <array>
+#include <cstring>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <objbase.h>
+ #include <wincodec.h>
+ #pragma comment(lib, "windowscodecs.lib")
+#endif
 
 namespace y2k::sharecard
 {
@@ -19,48 +34,440 @@ namespace
         }
     }
 
-    void drawFlatPixelButton (juce::Graphics& g,
-                              juce::Rectangle<int> rc,
-                              const juce::String& label,
-                              const juce::Font& font,
-                              bool active,
-                              bool primary,
-                              bool hovered,
-                              bool pressed)
+    const char* formatChipLabel (ShareCardImageFormat fmt) noexcept
+    {
+        switch (fmt)
+        {
+            case ShareCardImageFormat::jpg:  return "JPG";
+            case ShareCardImageFormat::webp: return "WEBP";
+            case ShareCardImageFormat::png:
+            default:                         return "PNG";
+        }
+    }
+
+    const char* formatExtension (ShareCardImageFormat fmt) noexcept
+    {
+        switch (fmt)
+        {
+            case ShareCardImageFormat::jpg:  return ".jpg";
+            case ShareCardImageFormat::webp: return ".webp";
+            case ShareCardImageFormat::png:
+            default:                         return ".png";
+        }
+    }
+
+    const char* formatWildcard (ShareCardImageFormat fmt) noexcept
+    {
+        switch (fmt)
+        {
+            case ShareCardImageFormat::jpg:  return "*.jpg;*.jpeg";
+            case ShareCardImageFormat::webp: return "*.webp";
+            case ShareCardImageFormat::png:
+            default:                         return "*.png";
+        }
+    }
+
+    ShareCardImageFormat inferFormatFromExtension (const juce::File& file, ShareCardImageFormat fallback)
+    {
+        const auto ext = file.getFileExtension().toLowerCase();
+        if (ext == ".jpg" || ext == ".jpeg") return ShareCardImageFormat::jpg;
+        if (ext == ".webp")                  return ShareCardImageFormat::webp;
+        if (ext == ".png")                   return ShareCardImageFormat::png;
+        return fallback;
+    }
+
+    void drawCraftButton (juce::Graphics& g,
+                          juce::Rectangle<int> rc,
+                          const juce::String& label,
+                          const juce::Font& font,
+                          bool active,
+                          bool primary,
+                          bool disabled,
+                          bool hovered,
+                          bool pressed)
     {
         if (rc.isEmpty())
             return;
 
+        const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
         juce::Colour fill = PinkXP::btnFace;
-        juce::Colour fg   = PinkXP::ink;
-        if (primary || active)
-        {
-            fill = hovered ? PinkXP::sel.brighter (0.10f) : PinkXP::sel;
-            fg   = PinkXP::selInk;
-        }
-        else if (hovered)
-        {
-            fill = PinkXP::pink100;
-        }
+        juce::Colour fg   = PinkXP::readableInkOn (fill);
+        auto state        = PinkXP::ControlState::normal;
 
-        if (pressed)
-            PinkXP::drawPressed (g, rc, fill);
+        if (disabled)
+        {
+            fill  = PinkXP::btnFace;
+            fg    = PinkXP::readableInkOn (PinkXP::face).withAlpha (0.40f);
+            state = PinkXP::ControlState::disabled;
+        }
+        else if (primary || active)
+        {
+            fill  = pressed ? PinkXP::sel.darker (0.14f)
+                            : (hovered ? PinkXP::sel.brighter (0.10f) : PinkXP::sel);
+            fg    = PinkXP::readableInkOn (fill);
+            state = pressed      ? PinkXP::ControlState::pressed
+                  : isPixelBevel ? (active ? PinkXP::ControlState::pressed : PinkXP::ControlState::normal)
+                                 : PinkXP::ControlState::active;
+        }
         else
-            PinkXP::drawRaised (g, rc, fill);
-
-        if (primary || active)
         {
-            g.setColour (PinkXP::dark);
-            g.drawRect (rc, 2);
+            fill  = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.14f) : PinkXP::btnFace;
+            fg    = PinkXP::readableInkOn (fill);
+            state = pressed ? PinkXP::ControlState::pressed
+                  : hovered ? PinkXP::ControlState::hover
+                            : PinkXP::ControlState::normal;
         }
+
+        PinkXP::Craft::drawControlChrome (g, rc, fill, state);
 
         const int nudge = juce::roundToInt (PinkXP::opticalNudge (font));
-        auto textRc = rc.reduced (6, 0).translated (0, nudge + (pressed ? 1 : 0));
+        auto textRc = rc.reduced (5, 0).translated ((pressed && ! disabled) ? 1 : 0,
+                                                    nudge + ((pressed && ! disabled) ? 1 : 0));
         g.setFont (font);
         g.setColour (fg);
         g.drawText (label, textRc, juce::Justification::centred, true);
     }
+
+    // ========================================================================
+    // Self-contained RFC 9649 Lossless RIFF/WEBPVP8L Bitstream Writer
+    // ========================================================================
+    class Vp8lBitWriter
+    {
+    public:
+        void reserve (size_t cap) { bytes_.reserve (cap); }
+
+        void writeBits (uint32_t val, int nbits) noexcept
+        {
+            const uint64_t mask = (nbits >= 32) ? 0xFFFFFFFFull : ((1ull << nbits) - 1ull);
+            acc_  |= (static_cast<uint64_t> (val) & mask) << bits_;
+            bits_ += nbits;
+            while (bits_ >= 8)
+            {
+                bytes_.push_back (static_cast<uint8_t> (acc_ & 0xFFu));
+                acc_  >>= 8;
+                bits_ -= 8;
+            }
+        }
+
+        std::vector<uint8_t> finish()
+        {
+            if (bits_ > 0)
+            {
+                bytes_.push_back (static_cast<uint8_t> (acc_ & 0xFFu));
+                acc_  = 0;
+                bits_ = 0;
+            }
+            return std::move (bytes_);
+        }
+
+    private:
+        std::vector<uint8_t> bytes_;
+        uint64_t             acc_  = 0;
+        int                  bits_ = 0;
+    };
+
+    uint8_t reverse8Bits (uint8_t v) noexcept
+    {
+        v = static_cast<uint8_t> (((v & 0xF0u) >> 4) | ((v & 0x0Fu) << 4));
+        v = static_cast<uint8_t> (((v & 0xCCu) >> 2) | ((v & 0x33u) << 2));
+        v = static_cast<uint8_t> (((v & 0xAAu) >> 1) | ((v & 0x55u) << 1));
+        return v;
+    }
+
+    void writeFlat256Vp8lPrefixCode (Vp8lBitWriter& bw, int alphabetSize) noexcept
+    {
+        // Normal prefix code where code-length symbols 0 (len 1 -> code 0) and 8 (len 1 -> code 1)
+        // form a complete binary Huffman tree (Kraft sum = 0.5 + 0.5 = 1.0), assigning length 8 to
+        // symbols 0..255 (Kraft sum = 256 / 256 = 1.0) and length 0 to symbols 256..alphabetSize-1.
+        bw.writeBits (0u, 1);         // simple_code = 0
+        bw.writeBits (12u - 4u, 4);   // num_code_lengths = 12 (covers kCodeLengthCodeOrder[0..11], where [2]=0, [11]=8)
+        static constexpr int kOrder12[12] = { 17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8 };
+        for (int sym : kOrder12)
+            bw.writeBits ((sym == 0 || sym == 8) ? 1u : 0u, 3);
+        bw.writeBits (0u, 1);         // use_max_symbol = 0 -> reads alphabetSize code lengths
+        for (int i = 0; i < 256; ++i)
+            bw.writeBits (1u, 1);     // symbol i has code length 8
+        for (int i = 256; i < alphabetSize; ++i)
+            bw.writeBits (0u, 1);     // symbol i has code length 0
+    }
+
+   #if JUCE_WINDOWS
+    bool tryEncodeWebpViaWindowsWic (const juce::Image& image, std::vector<uint8_t>& outBytes)
+    {
+        outBytes.clear();
+        const int w = image.getWidth();
+        const int h = image.getHeight();
+        if (! image.isValid() || w <= 0 || h <= 0)
+            return false;
+
+        // CLSID_WICWebpEncoder = {E094B0E2-67F2-45B3-B0EA-115337CA7CF3}
+        static const GUID kClsidWicWebpEncoder =
+            { 0xe094b0e2, 0x67f2, 0x45b3, { 0xb0, 0xea, 0x11, 0x53, 0x37, 0xca, 0x7c, 0xf3 } };
+
+        const HRESULT hrCo = ::CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const bool uninitCo = (hrCo == S_OK || hrCo == S_FALSE);
+        struct CoGuard { bool active; ~CoGuard() { if (active) ::CoUninitialize(); } } coGuard { uninitCo };
+
+        auto releaseCom = [] (auto*& p) noexcept { if (p != nullptr) { p->Release(); p = nullptr; } };
+
+        IWICImagingFactory* factory = nullptr;
+        if (FAILED (::CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS (&factory))) || factory == nullptr)
+            return false;
+
+        IWICBitmapEncoder* encoder = nullptr;
+        if (FAILED (factory->CreateEncoder (kClsidWicWebpEncoder, nullptr, &encoder)) || encoder == nullptr)
+        {
+            releaseCom (factory);
+            return false;
+        }
+
+        IStream* memStream = nullptr;
+        if (FAILED (::CreateStreamOnHGlobal (nullptr, TRUE, &memStream)) || memStream == nullptr)
+        {
+            releaseCom (encoder);
+            releaseCom (factory);
+            return false;
+        }
+
+        bool ok = false;
+        IWICBitmapFrameEncode* frame = nullptr;
+        IPropertyBag2* props = nullptr;
+        if (SUCCEEDED (encoder->Initialize (memStream, WICBitmapEncoderNoCache))
+            && SUCCEEDED (encoder->CreateNewFrame (&frame, &props))
+            && frame != nullptr)
+        {
+            if (SUCCEEDED (frame->Initialize (props))
+                && SUCCEEDED (frame->SetSize ((UINT) w, (UINT) h)))
+            {
+                WICPixelFormatGUID pixFmt = GUID_WICPixelFormat32bppBGRA;
+                if (SUCCEEDED (frame->SetPixelFormat (&pixFmt))
+                    && (IsEqualGUID (pixFmt, GUID_WICPixelFormat32bppBGRA)
+                        || IsEqualGUID (pixFmt, GUID_WICPixelFormat32bppBGR)))
+                {
+                    const UINT stride = (UINT) w * 4u;
+                    std::vector<uint8_t> bgra ((size_t) stride * (size_t) h);
+                    const juce::Image::BitmapData bd (image, juce::Image::BitmapData::readOnly);
+                    for (int y = 0; y < h; ++y)
+                    {
+                        uint8_t* dstRow = bgra.data() + (size_t) y * (size_t) stride;
+                        for (int x = 0; x < w; ++x)
+                        {
+                            const auto c = bd.getPixelColour (x, y);
+                            dstRow[x * 4 + 0] = c.getBlue();
+                            dstRow[x * 4 + 1] = c.getGreen();
+                            dstRow[x * 4 + 2] = c.getRed();
+                            dstRow[x * 4 + 3] = c.getAlpha();
+                        }
+                    }
+
+                    if (SUCCEEDED (frame->WritePixels ((UINT) h, stride, (UINT) bgra.size(), bgra.data()))
+                        && SUCCEEDED (frame->Commit())
+                        && SUCCEEDED (encoder->Commit()))
+                    {
+                        STATSTG st {};
+                        if (SUCCEEDED (memStream->Stat (&st, STATFLAG_NONAME)) && st.cbSize.QuadPart >= 20)
+                        {
+                            LARGE_INTEGER zero {};
+                            if (SUCCEEDED (memStream->Seek (zero, STREAM_SEEK_SET, nullptr)))
+                            {
+                                outBytes.resize ((size_t) st.cbSize.QuadPart);
+                                ULONG readBytes = 0;
+                                if (SUCCEEDED (memStream->Read (outBytes.data(), (ULONG) outBytes.size(), &readBytes))
+                                    && readBytes == outBytes.size()
+                                    && std::memcmp (outBytes.data(), "RIFF", 4) == 0
+                                    && std::memcmp (outBytes.data() + 8, "WEBP", 4) == 0)
+                                {
+                                    ok = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        releaseCom (props);
+        releaseCom (frame);
+        releaseCom (memStream);
+        releaseCom (encoder);
+        releaseCom (factory);
+        if (! ok)
+            outBytes.clear();
+        return ok;
+    }
+   #endif
 } // namespace
+
+bool encodeLosslessWebpVp8lBytes (const juce::Image& image, std::vector<uint8_t>& outBytes)
+{
+    outBytes.clear();
+    if (! image.isValid())
+        return false;
+
+    const int w = image.getWidth();
+    const int h = image.getHeight();
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384)
+        return false;
+
+    const juce::Image::BitmapData bd (image, juce::Image::BitmapData::readOnly);
+    bool hasAlpha = false;
+    if (image.hasAlphaChannel())
+    {
+        for (int y = 0; y < h && ! hasAlpha; ++y)
+            for (int x = 0; x < w; ++x)
+                if (bd.getPixelColour (x, y).getAlpha() < 255u)
+                    { hasAlpha = true; break; }
+    }
+
+    static const std::array<uint8_t, 256> kRev8 = []()
+    {
+        std::array<uint8_t, 256> lut {};
+        for (int i = 0; i < 256; ++i)
+            lut[(size_t) i] = reverse8Bits (static_cast<uint8_t> (i));
+        return lut;
+    }();
+
+    Vp8lBitWriter bw;
+    bw.reserve ((size_t) w * (size_t) h * (hasAlpha ? 4u : 3u) + 256u);
+
+    // 5-byte VP8L header (RFC 9649 Section 5.1)
+    bw.writeBits (0x2Fu, 8);                       // VP8L signature
+    bw.writeBits (static_cast<uint32_t> (w - 1), 14);
+    bw.writeBits (static_cast<uint32_t> (h - 1), 14);
+    bw.writeBits (hasAlpha ? 1u : 0u, 1);
+    bw.writeBits (0u, 3);                          // version_number = 0
+
+    // No transforms, no color cache, single global prefix-code group
+    bw.writeBits (0u, 1);
+    bw.writeBits (0u, 1);
+    bw.writeBits (0u, 1);
+
+    // 5 prefix codes: Green (280), Red (256), Blue (256), Alpha (256), Distance (40)
+    writeFlat256Vp8lPrefixCode (bw, 280);
+    writeFlat256Vp8lPrefixCode (bw, 256);
+    writeFlat256Vp8lPrefixCode (bw, 256);
+    if (hasAlpha)
+    {
+        writeFlat256Vp8lPrefixCode (bw, 256);
+    }
+    else
+    {
+        // Simple 1-symbol prefix code for constant alpha = 255 (0 bits per pixel)
+        bw.writeBits (1u, 1);
+        bw.writeBits (0u, 1);
+        bw.writeBits (1u, 1);
+        bw.writeBits (255u, 8);
+    }
+
+    // Simple 1-symbol prefix code for unused Distance alphabet
+    bw.writeBits (1u, 1);
+    bw.writeBits (0u, 1);
+    bw.writeBits (0u, 1);
+    bw.writeBits (0u, 1);
+
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            const auto c = bd.getPixelColour (x, y);
+            bw.writeBits (kRev8[c.getGreen()], 8);
+            bw.writeBits (kRev8[c.getRed()],   8);
+            bw.writeBits (kRev8[c.getBlue()],  8);
+            if (hasAlpha)
+                bw.writeBits (kRev8[c.getAlpha()], 8);
+        }
+    }
+
+    const auto vp8lPayload = bw.finish();
+    const uint32_t vp8lLen = static_cast<uint32_t> (vp8lPayload.size());
+    const uint32_t padByte = (vp8lLen & 1u);
+    const uint32_t riffLen = 4u + 8u + vp8lLen + padByte;
+
+    outBytes.resize (20u + vp8lLen + padByte);
+    auto writeLe32 = [] (uint8_t* dst, uint32_t v) noexcept
+    {
+        dst[0] = static_cast<uint8_t> (v & 0xFFu);
+        dst[1] = static_cast<uint8_t> ((v >> 8) & 0xFFu);
+        dst[2] = static_cast<uint8_t> ((v >> 16) & 0xFFu);
+        dst[3] = static_cast<uint8_t> ((v >> 24) & 0xFFu);
+    };
+
+    std::memcpy (outBytes.data() + 0,  "RIFF", 4);
+    writeLe32   (outBytes.data() + 4,  riffLen);
+    std::memcpy (outBytes.data() + 8,  "WEBP", 4);
+    std::memcpy (outBytes.data() + 12, "VP8L", 4);
+    writeLe32   (outBytes.data() + 16, vp8lLen);
+    std::memcpy (outBytes.data() + 20, vp8lPayload.data(), vp8lLen);
+    if (padByte != 0u)
+        outBytes[20u + vp8lLen] = 0u;
+
+    return true;
+}
+
+bool writeShareCardImageToFile (const juce::Image& image,
+                                const juce::File& destFile,
+                                ShareCardImageFormat format)
+{
+    if (! image.isValid() || destFile == juce::File {})
+        return false;
+
+    const auto parent = destFile.getParentDirectory();
+    if (parent != juce::File {} && ! parent.isDirectory())
+        parent.createDirectory();
+
+    if (destFile.existsAsFile())
+        destFile.deleteFile();
+
+    if (format == ShareCardImageFormat::png)
+    {
+        juce::FileOutputStream out (destFile);
+        if (! out.openedOk())
+            return false;
+        juce::PNGImageFormat png;
+        const bool ok = png.writeImageToStream (image, out);
+        out.flush();
+        return ok && destFile.existsAsFile() && destFile.getSize() > 32;
+    }
+
+    if (format == ShareCardImageFormat::jpg)
+    {
+        // Composite onto opaque RGB software surface so JPEGImageFormat never sees alpha artifacts
+        juce::Image opaqueImg (juce::Image::RGB, image.getWidth(), image.getHeight(), true, juce::SoftwareImageType {});
+        {
+            juce::Graphics g (opaqueImg);
+            g.fillAll (juce::Colours::black);
+            g.drawImageAt (image, 0, 0);
+        }
+        juce::FileOutputStream out (destFile);
+        if (! out.openedOk())
+            return false;
+        juce::JPEGImageFormat jpg;
+        jpg.setQuality (0.94f);
+        const bool ok = jpg.writeImageToStream (opaqueImg, out);
+        out.flush();
+        return ok && destFile.existsAsFile() && destFile.getSize() > 32;
+    }
+
+    // ShareCardImageFormat::webp: try Windows WIC CLSID_WICWebpEncoder first, fall back to lossless RIFF/WEBPVP8L
+    std::vector<uint8_t> webpBytes;
+   #if JUCE_WINDOWS
+    if (! tryEncodeWebpViaWindowsWic (image, webpBytes))
+        encodeLosslessWebpVp8lBytes (image, webpBytes);
+   #else
+    encodeLosslessWebpVp8lBytes (image, webpBytes);
+   #endif
+
+    if (webpBytes.size() < 20)
+        return false;
+
+    juce::FileOutputStream out (destFile);
+    if (! out.openedOk())
+        return false;
+    const bool wrote = out.write (webpBytes.data(), webpBytes.size());
+    out.flush();
+    return wrote && destFile.existsAsFile() && destFile.getSize() >= 20;
+}
 
 // ============================================================================
 // ShareCardContent
@@ -78,6 +485,10 @@ ShareCardContent::ShareCardContent (juce::Image capturedWorkspace,
     ratioBtns_.push_back ({ AspectRatio::current,       {} });
     ratioBtns_.push_back ({ AspectRatio::landscape16x9, {} });
     ratioBtns_.push_back ({ AspectRatio::portrait3x4,   {} });
+
+    formatChips_.push_back ({ ShareCardImageFormat::png,  {} });
+    formatChips_.push_back ({ ShareCardImageFormat::jpg,  {} });
+    formatChips_.push_back ({ ShareCardImageFormat::webp, {} });
 
     statusKind_ = StatusKind::defaultHint;
     regenerateCard();
@@ -103,9 +514,16 @@ juce::String ShareCardContent::resolveStatusNote() const
         case StatusKind::copyError:
             return y2k::tr ("Could not write to clipboard - try Save PNG instead.");
         case StatusKind::savedOk:
-            return y2k::tr ("Saved PNG:") + (statusSavedFile_.isNotEmpty() ? (" " + statusSavedFile_) : juce::String {});
+        {
+            const juce::String prefix = (lastSavedFormat_ == ShareCardImageFormat::jpg)  ? y2k::tr ("Saved JPG:")
+                                      : (lastSavedFormat_ == ShareCardImageFormat::webp) ? y2k::tr ("Saved WEBP:")
+                                                                                         : y2k::tr ("Saved PNG:");
+            return prefix + (statusSavedFile_.isNotEmpty() ? (" " + statusSavedFile_) : juce::String {});
+        }
         case StatusKind::saveError:
-            return y2k::tr ("Failed to save PNG file - check folder permissions.");
+            return (activeFormat_ == ShareCardImageFormat::png)
+                       ? y2k::tr ("Failed to save PNG file - check folder permissions.")
+                       : y2k::tr ("Failed to save image file - check folder permissions.");
         case StatusKind::defaultHint:
         default:
             return y2k::tr ("Workspace only - zero desktop wallpaper captured. 1 click to copy or save PNG.");
@@ -127,6 +545,17 @@ juce::String ShareCardContent::getCopyButtonTextForTest() const
     return y2k::tr ("Copy to Clipboard");
 }
 
+juce::String ShareCardContent::getSaveButtonTextForTest() const
+{
+    switch (activeFormat_)
+    {
+        case ShareCardImageFormat::jpg:  return y2k::tr ("Save JPG");
+        case ShareCardImageFormat::webp: return y2k::tr ("Save WEBP");
+        case ShareCardImageFormat::png:
+        default:                         return y2k::tr ("Save PNG");
+    }
+}
+
 void ShareCardContent::refreshLanguageAndTheme()
 {
     auto fresh = ShareCardMetadata::fromCurrentStyle();
@@ -141,8 +570,8 @@ void ShareCardContent::refreshLanguageAndTheme()
 
 juce::Point<int> ShareCardContent::computeRequiredSize() const
 {
-    const int w = juce::jlimit (640, 1080, PinkXP::ui (740));
-    const int h = juce::jlimit (500, 860,  PinkXP::ui (580));
+    const int w = juce::jlimit (640, 1140, PinkXP::ui (750));
+    const int h = juce::jlimit (500, 880,  PinkXP::ui (584));
     return { w, h };
 }
 
@@ -166,6 +595,14 @@ void ShareCardContent::setAspectRatio (AspectRatio ratio)
     activeRatio_ = ratio;
     regenerateCard();
     rebuildPreviewCache();
+    repaint();
+}
+
+void ShareCardContent::setImageFormat (ShareCardImageFormat format)
+{
+    if (activeFormat_ == format)
+        return;
+    activeFormat_ = format;
     repaint();
 }
 
@@ -224,37 +661,56 @@ void ShareCardContent::rebuildLayout()
     body.removeFromTop (PinkXP::ui (8));
 
     auto rWork = ratioBarRc_;
-    const int dimW = PinkXP::ui (102);
+    const int dimW = PinkXP::ui (98);
     dimBadgeRc_ = rWork.removeFromRight (dimW);
     rWork.removeFromRight (PinkXP::ui (6));
 
-    const int recapW = PinkXP::ui (98);
+    const int recapW = PinkXP::ui (94);
     recaptureBtnRc_ = rWork.removeFromRight (recapW);
-    rWork.removeFromRight (PinkXP::ui (8));
+    rWork.removeFromRight (PinkXP::ui (6));
 
-    const int rGap = PinkXP::ui (6);
-    const int rBtnW = juce::jmax (PinkXP::ui (72), (rWork.getWidth() - rGap * 2) / 3);
+    const int rGap = PinkXP::ui (5);
+    const int rBtnW = juce::jmax (PinkXP::ui (64), (rWork.getWidth() - rGap * 2) / 3);
     for (size_t i = 0; i < ratioBtns_.size(); ++i)
     {
         const int x = rWork.getX() + (int) i * (rBtnW + rGap);
-        const int w = (i + 1 == ratioBtns_.size()) ? juce::jmax (rBtnW, rWork.getRight() - x) : rBtnW;
+        const int w = (i + 1 == ratioBtns_.size()) ? juce::jmax (PinkXP::ui (60), rWork.getRight() - x) : rBtnW;
         ratioBtns_[i].bounds = { x, rWork.getY(), w, ratioH };
     }
 
-    // 2) Bottom 2 prominent action buttons ONLY ([Copy to Clipboard] | [Save PNG])
+    // 2) Bottom footer row: [Copy to Clipboard] | [Save PNG/JPG/WEBP] | [Open Folder]
     const int footerH = PinkXP::ui (36);
     footerRc_ = body.removeFromBottom (footerH);
     body.removeFromBottom (PinkXP::ui (6));
 
-    const int fGap = PinkXP::ui (10);
-    const int halfW = (footerRc_.getWidth() - fGap) / 2;
-    copyBtnRc_ = { footerRc_.getX(), footerRc_.getY(), halfW, footerH };
-    saveBtnRc_ = { footerRc_.getX() + halfW + fGap, footerRc_.getY(), footerRc_.getWidth() - halfW - fGap, footerH };
+    auto fWork = footerRc_;
+    const int fGap  = PinkXP::ui (8);
+    const int openW = juce::jmin (PinkXP::ui (126), juce::jmax (PinkXP::ui (96), fWork.getWidth() * 23 / 100));
+    openFolderBtnRc_ = fWork.removeFromRight (openW);
+    fWork.removeFromRight (fGap);
 
-    // 3) Subtle status strip right above buttons
-    const int statusH = PinkXP::ui (22);
-    statusStripRc_ = body.removeFromBottom (statusH);
+    const int halfW = (fWork.getWidth() - fGap) / 2;
+    copyBtnRc_ = { fWork.getX(), fWork.getY(), halfW, footerH };
+    saveBtnRc_ = { fWork.getX() + halfW + fGap, fWork.getY(), fWork.getWidth() - halfW - fGap, footerH };
+
+    // 3) Status strip + [PNG] [JPG] [WEBP] format selector chips right above footer
+    const int statusH = PinkXP::ui (24);
+    auto statusRow = body.removeFromBottom (statusH);
     body.removeFromBottom (PinkXP::ui (8));
+
+    const int chipGap = PinkXP::ui (4);
+    const int chipW   = PinkXP::ui (48);
+    const int chipsTotalW = (int) formatChips_.size() * chipW + ((int) formatChips_.size() - 1) * chipGap;
+    auto chipArea = statusRow.removeFromRight (chipsTotalW);
+    statusRow.removeFromRight (PinkXP::ui (8));
+    statusStripRc_ = statusRow;
+
+    for (size_t i = 0; i < formatChips_.size(); ++i)
+    {
+        const int cx = chipArea.getX() + (int) i * (chipW + chipGap);
+        const int cw = (i + 1 == formatChips_.size()) ? (chipArea.getRight() - cx) : chipW;
+        formatChips_[i].bounds = { cx, chipArea.getY(), cw, statusH };
+    }
 
     // 4) Center live preview well occupies all remaining space
     previewWellRc_ = body;
@@ -277,46 +733,33 @@ void ShareCardContent::paint (juce::Graphics& g)
     g.drawRect (bounds, 2);
 
     // 1) Custom title bar
-    g.setColour (PinkXP::sel);
-    g.fillRect (titleBarRc_);
-    g.setColour (PinkXP::dark);
-    g.fillRect (titleBarRc_.getX(), titleBarRc_.getBottom() - 2, titleBarRc_.getWidth(), 2);
+    PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Y2K METER // DESK SHARE CARD"), 10.5f);
+    g.setColour (PinkXP::titleBarDividerColour());
+    g.fillRect (bounds.getX() + 2, titleBarRc_.getBottom(), bounds.getWidth() - 4, 1);
 
-    const auto titleFont = PinkXP::getNoteFont (11.5f, juce::Font::bold);
-    g.setFont (titleFont);
-    g.setColour (PinkXP::selInk);
-    g.drawText (y2k::tr ("Y2K METER // DESK SHARE CARD"),
-                titleBarRc_.withTrimmedLeft (PinkXP::ui (10)).withTrimmedRight (closeBtnRc_.getWidth() + PinkXP::ui (12)),
-                juce::Justification::centredLeft, true);
-
-    // Close [X] button
-    if (pressedId_ == "close")
-        PinkXP::drawPressed (g, closeBtnRc_, PinkXP::btnFace);
-    else
-        PinkXP::drawRaised (g, closeBtnRc_, closeHovered_ ? PinkXP::pink100 : PinkXP::btnFace);
-    g.setColour (PinkXP::ink);
-    const int cx = closeBtnRc_.getCentreX();
-    const int cy = closeBtnRc_.getCentreY();
-    for (int d = -3; d <= 3; ++d)
+    // Close [X] button (unified via Craft::drawControlChrome + SymbolGlyphs::drawIconGlyph)
     {
-        g.fillRect (cx + d, cy + d, 2, 2);
-        g.fillRect (cx + d, cy - d, 2, 2);
+        const auto closeFill  = closeHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
+        const auto closeState = (pressedId_ == "close") ? PinkXP::ControlState::pressed
+                              : closeHovered_           ? PinkXP::ControlState::hover
+                                                        : PinkXP::ControlState::normal;
+        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
     }
 
-    // 2) Top 3 aspect-ratio toggle buttons + dimension readout
-    const auto ratioFont = PinkXP::getNoteFont (10.5f, juce::Font::bold);
+    // 2) Top 3 aspect-ratio toggle buttons + Recapture + dimension readout
+    const auto ratioFont = PinkXP::getNoteFont (10.0f, juce::Font::bold);
     for (size_t i = 0; i < ratioBtns_.size(); ++i)
     {
         const auto& rb = ratioBtns_[i];
         const juce::String pid = "ratio_" + juce::String ((int) i);
-        drawFlatPixelButton (g, rb.bounds, ratioButtonLabel (rb.ratio), ratioFont,
-                             rb.ratio == activeRatio_, false,
-                             hoveredRatioIdx_ == (int) i, pressedId_ == pid);
+        drawCraftButton (g, rb.bounds, ratioButtonLabel (rb.ratio), ratioFont,
+                         rb.ratio == activeRatio_, false, false,
+                         hoveredRatioIdx_ == (int) i, pressedId_ == pid);
     }
 
-    // Compact 1-click Recapture button (keeps bottom footer strictly 2 buttons ONLY)
-    drawFlatPixelButton (g, recaptureBtnRc_, y2k::tr ("Recapture"), ratioFont,
-                         false, false, recaptureHovered_, pressedId_ == "recapture");
+    drawCraftButton (g, recaptureBtnRc_, y2k::tr ("Recapture"), ratioFont,
+                     false, false, false, recaptureHovered_, pressedId_ == "recapture");
 
     // Pixel dimensions pill
     PinkXP::drawSunken (g, dimBadgeRc_, PinkXP::content);
@@ -328,10 +771,15 @@ void ShareCardContent::paint (juce::Graphics& g)
     g.drawText (dimText, dimBadgeRc_.reduced (4, 0), juce::Justification::centred, false);
 
     // 3) Center sunken preview well
-    PinkXP::drawSunken (g, previewWellRc_, juce::Colour (0xff0c0910));
+    const bool isLightTheme = (PinkXP::content.getPerceivedBrightness() >= 0.50f);
+    const juce::Colour wellBg   = isLightTheme ? PinkXP::content.interpolatedWith (juce::Colour (0xffe4e4ec), 0.45f)
+                                               : juce::Colour (0xff0c0910);
+    const juce::Colour wellGrid = isLightTheme ? PinkXP::dark.withAlpha (0.09f)
+                                               : juce::Colour (0xff1a1424);
+    PinkXP::drawSunken (g, previewWellRc_, wellBg);
     {
         const auto wellInner = previewWellRc_.reduced (2);
-        g.setColour (juce::Colour (0xff1a1424));
+        g.setColour (wellGrid);
         for (int gx = wellInner.getX() + 16; gx < wellInner.getRight(); gx += 16)
             g.fillRect (gx, wellInner.getY(), 1, wellInner.getHeight());
         for (int gy = wellInner.getY() + 16; gy < wellInner.getBottom(); gy += 16)
@@ -340,15 +788,15 @@ void ShareCardContent::paint (juce::Graphics& g)
 
     if (previewThumb_.isValid() && ! previewDrawRc_.isEmpty())
     {
-        g.setColour (juce::Colour (0xff040206));
+        g.setColour (isLightTheme ? PinkXP::dark.withAlpha (0.35f) : juce::Colour (0xff040206));
         g.fillRect (previewDrawRc_.translated (4, 4));
         g.setOpacity (1.0f);
         g.drawImageAt (previewThumb_, previewDrawRc_.getX(), previewDrawRc_.getY());
-        g.setColour (PinkXP::sel.withAlpha (0.75f));
+        g.setColour (PinkXP::sel.withAlpha (0.80f));
         g.drawRect (previewDrawRc_.expanded (1), 1);
     }
 
-    // 4) Inline feedback banner
+    // 4) Inline feedback banner + [PNG] [JPG] [WEBP] format selector chips
     const juce::Colour stBg = statusIsError_   ? PinkXP::danger.withAlpha (0.18f)
                             : statusIsSuccess_ ? PinkXP::ok.withAlpha (0.18f)
                                                : PinkXP::content;
@@ -359,16 +807,30 @@ void ShareCardContent::paint (juce::Graphics& g)
     g.fillRect (statusStripRc_);
     g.setColour (stBd);
     g.drawRect (statusStripRc_, 1);
-    g.setFont (PinkXP::getNoteFont (9.5f, statusIsSuccess_ || statusIsError_ ? juce::Font::bold : juce::Font::plain));
+    g.setFont (PinkXP::getNoteFont (9.2f, statusIsSuccess_ || statusIsError_ ? juce::Font::bold : juce::Font::plain));
     g.setColour (statusIsError_ ? PinkXP::danger : PinkXP::ink);
     g.drawText (resolveStatusNote(), statusStripRc_.reduced (8, 0), juce::Justification::centredLeft, true);
 
-    // 5) Bottom 2 action buttons: [Copy to Clipboard] | [Save PNG]
-    const auto actionFont = PinkXP::getNoteFont (11.5f, juce::Font::bold);
-    drawFlatPixelButton (g, copyBtnRc_, y2k::tr ("Copy to Clipboard"), actionFont,
-                         false, true, copyHovered_, pressedId_ == "copy");
-    drawFlatPixelButton (g, saveBtnRc_, y2k::tr ("Save PNG"), actionFont,
-                         false, false, saveHovered_, pressedId_ == "save");
+    const auto chipFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+    for (size_t i = 0; i < formatChips_.size(); ++i)
+    {
+        const auto& fc = formatChips_[i];
+        const juce::String fid = "fmt_" + juce::String ((int) i);
+        drawCraftButton (g, fc.bounds, formatChipLabel (fc.format), chipFont,
+                         fc.format == activeFormat_, false, false,
+                         hoveredFormatIdx_ == (int) i, pressedId_ == fid);
+    }
+
+    // 5) Bottom action buttons: [Copy to Clipboard] | [Save PNG/JPG/WEBP] | [Open Folder]
+    const auto actionFont = PinkXP::getNoteFont (11.0f, juce::Font::bold);
+    const auto folderFont = PinkXP::getNoteFont (9.8f,  juce::Font::bold);
+    const bool canOpenFolder = lastSavedFile_.existsAsFile();
+    drawCraftButton (g, copyBtnRc_, y2k::tr ("Copy to Clipboard"), actionFont,
+                     false, true, false, copyHovered_, pressedId_ == "copy");
+    drawCraftButton (g, saveBtnRc_, getSaveButtonTextForTest(), actionFont,
+                     false, false, false, saveHovered_, pressedId_ == "save");
+    drawCraftButton (g, openFolderBtnRc_, y2k::tr ("Open Folder"), folderFont,
+                     false, false, ! canOpenFolder, openFolderHovered_, pressedId_ == "open_folder");
 }
 
 void ShareCardContent::mouseMove (const juce::MouseEvent& e)
@@ -379,33 +841,46 @@ void ShareCardContent::mouseMove (const juce::MouseEvent& e)
         if (ratioBtns_[i].bounds.contains (p))
             nextRatio = (int) i;
 
-    const bool nextClose     = closeBtnRc_.contains (p);
-    const bool nextRecapture = recaptureBtnRc_.contains (p);
-    const bool nextCopy      = copyBtnRc_.contains (p);
-    const bool nextSave      = saveBtnRc_.contains (p);
+    int nextFmt = -1;
+    for (size_t i = 0; i < formatChips_.size(); ++i)
+        if (formatChips_[i].bounds.contains (p))
+            nextFmt = (int) i;
 
-    if (nextRatio != hoveredRatioIdx_ || nextClose != closeHovered_
-        || nextRecapture != recaptureHovered_
-        || nextCopy != copyHovered_ || nextSave != saveHovered_)
+    const bool nextClose      = closeBtnRc_.contains (p);
+    const bool nextRecapture  = recaptureBtnRc_.contains (p);
+    const bool nextCopy       = copyBtnRc_.contains (p);
+    const bool nextSave       = saveBtnRc_.contains (p);
+    const bool nextOpenFolder = openFolderBtnRc_.contains (p) && lastSavedFile_.existsAsFile();
+
+    if (nextRatio != hoveredRatioIdx_ || nextFmt != hoveredFormatIdx_
+        || nextClose != closeHovered_ || nextRecapture != recaptureHovered_
+        || nextCopy != copyHovered_ || nextSave != saveHovered_
+        || nextOpenFolder != openFolderHovered_)
     {
-        hoveredRatioIdx_  = nextRatio;
-        closeHovered_     = nextClose;
-        recaptureHovered_ = nextRecapture;
-        copyHovered_      = nextCopy;
-        saveHovered_      = nextSave;
+        hoveredRatioIdx_   = nextRatio;
+        hoveredFormatIdx_  = nextFmt;
+        closeHovered_      = nextClose;
+        recaptureHovered_  = nextRecapture;
+        copyHovered_       = nextCopy;
+        saveHovered_       = nextSave;
+        openFolderHovered_ = nextOpenFolder;
         repaint();
     }
 }
 
 void ShareCardContent::mouseExit (const juce::MouseEvent&)
 {
-    if (hoveredRatioIdx_ != -1 || closeHovered_ || recaptureHovered_ || copyHovered_ || saveHovered_)
+    if (hoveredRatioIdx_ != -1 || hoveredFormatIdx_ != -1
+        || closeHovered_ || recaptureHovered_
+        || copyHovered_ || saveHovered_ || openFolderHovered_)
     {
-        hoveredRatioIdx_  = -1;
-        closeHovered_     = false;
-        recaptureHovered_ = false;
-        copyHovered_      = false;
-        saveHovered_      = false;
+        hoveredRatioIdx_   = -1;
+        hoveredFormatIdx_  = -1;
+        closeHovered_      = false;
+        recaptureHovered_  = false;
+        copyHovered_       = false;
+        saveHovered_       = false;
+        openFolderHovered_ = false;
         repaint();
     }
 }
@@ -433,6 +908,16 @@ void ShareCardContent::mouseDown (const juce::MouseEvent& e)
         }
     }
 
+    for (size_t i = 0; i < formatChips_.size(); ++i)
+    {
+        if (formatChips_[i].bounds.contains (p))
+        {
+            pressedId_ = "fmt_" + juce::String ((int) i);
+            repaint();
+            return;
+        }
+    }
+
     if (recaptureBtnRc_.contains (p))
     {
         pressedId_ = "recapture";
@@ -450,6 +935,13 @@ void ShareCardContent::mouseDown (const juce::MouseEvent& e)
     if (saveBtnRc_.contains (p))
     {
         pressedId_ = "save";
+        repaint();
+        return;
+    }
+
+    if (openFolderBtnRc_.contains (p) && lastSavedFile_.existsAsFile())
+    {
+        pressedId_ = "open_folder";
         repaint();
         return;
     }
@@ -495,6 +987,15 @@ void ShareCardContent::mouseUp (const juce::MouseEvent& e)
         }
     }
 
+    for (size_t i = 0; i < formatChips_.size(); ++i)
+    {
+        if (id == ("fmt_" + juce::String ((int) i)) && formatChips_[i].bounds.contains (p))
+        {
+            setImageFormat (formatChips_[i].format);
+            return;
+        }
+    }
+
     if (id == "recapture" && recaptureBtnRc_.contains (p))
     {
         triggerRecaptureAction();
@@ -509,7 +1010,13 @@ void ShareCardContent::mouseUp (const juce::MouseEvent& e)
 
     if (id == "save" && saveBtnRc_.contains (p))
     {
-        triggerSavePngDialog();
+        triggerSaveImageDialog();
+        return;
+    }
+
+    if (id == "open_folder" && openFolderBtnRc_.contains (p) && lastSavedFile_.existsAsFile())
+    {
+        openSavedFolder();
         return;
     }
 }
@@ -537,7 +1044,7 @@ bool ShareCardContent::keyPressed (const juce::KeyPress& key)
     }
     if (primaryMod && ! mods.isShiftDown() && (code == 'S' || code == 's'))
     {
-        triggerSavePngDialog();
+        triggerSaveImageDialog();
         return true;
     }
     const bool noMods = ! mods.isCtrlDown() && ! mods.isCommandDown() && ! mods.isAltDown();
@@ -555,7 +1062,11 @@ juce::String ShareCardContent::getTooltip()
     if (copyHovered_)
         return y2k::help::make (y2k::tr ("Copy to Clipboard"), y2k::tr ("Copy the rendered Share Card directly to your clipboard (Ctrl+C / Cmd+C)."));
     if (saveHovered_)
-        return y2k::help::make (y2k::tr ("Save PNG"), y2k::tr ("Save the full-resolution Share Card as a crisp PNG file (Ctrl+S / Cmd+S)."));
+        return y2k::help::make (getSaveButtonTextForTest(), y2k::tr ("Save the full-resolution Share Card in the selected image format (Ctrl+S / Cmd+S)."));
+    if (openFolderHovered_)
+        return y2k::help::make (y2k::tr ("Open Folder"), y2k::tr ("Reveal the saved Share Card image in your system file explorer."));
+    if (hoveredFormatIdx_ >= 0 && hoveredFormatIdx_ < (int) formatChips_.size())
+        return y2k::help::make (y2k::tr ("Image Format"), y2k::tr ("Choose lossless PNG, compact high-quality JPG (94%), or WebP image output."));
     if (hoveredRatioIdx_ >= 0 && hoveredRatioIdx_ < (int) ratioBtns_.size())
     {
         switch (ratioBtns_[(size_t) hoveredRatioIdx_].ratio)
@@ -615,28 +1126,93 @@ bool ShareCardContent::triggerCopyAction()
     return ok;
 }
 
+bool ShareCardContent::saveCardToFile (const juce::File& rawDestFile)
+{
+    if (rawDestFile == juce::File {})
+        return false;
+
+    if (! rendered_.image.isValid())
+        regenerateCard();
+
+    const auto fmt = inferFormatFromExtension (rawDestFile, activeFormat_);
+    juce::File dest = rawDestFile;
+    if (fmt == ShareCardImageFormat::png && ! dest.hasFileExtension (".png"))
+        dest = dest.withFileExtension (".png");
+    else if (fmt == ShareCardImageFormat::jpg && ! (dest.hasFileExtension (".jpg") || dest.hasFileExtension (".jpeg")))
+        dest = dest.withFileExtension (".jpg");
+    else if (fmt == ShareCardImageFormat::webp && ! dest.hasFileExtension (".webp"))
+        dest = dest.withFileExtension (".webp");
+
+    const bool saved = writeShareCardImageToFile (rendered_.image, dest, fmt);
+    if (saved)
+    {
+        PinkXP::RememberedFolder::set ("image", dest);
+        lastSavedFile_   = dest;
+        lastSavedFormat_ = fmt;
+        statusIsSuccess_ = true;
+        statusIsError_   = false;
+        statusKind_      = StatusKind::savedOk;
+        statusSavedFile_ = dest.getFileName();
+        if (auto cb = callbacks_.onStatusFeedback)
+        {
+            const juce::String msg = (fmt == ShareCardImageFormat::jpg)  ? y2k::tr ("Saved Desk Share Card JPG!")
+                                   : (fmt == ShareCardImageFormat::webp) ? y2k::tr ("Saved Desk Share Card WEBP!")
+                                                                         : y2k::tr ("Saved Desk Share Card PNG!");
+            cb (msg);
+        }
+    }
+    else
+    {
+        statusIsSuccess_ = false;
+        statusIsError_   = true;
+        statusKind_      = StatusKind::saveError;
+        statusSavedFile_.clear();
+    }
+    repaint();
+    return saved;
+}
+
+void ShareCardContent::openSavedFolder()
+{
+    if (lastSavedFile_.existsAsFile())
+        lastSavedFile_.revealToUser();
+}
+
 void ShareCardContent::triggerSavePngDialog()
+{
+    triggerSaveImageDialog();
+}
+
+void ShareCardContent::triggerSaveImageDialog()
 {
     if (! rendered_.image.isValid())
         regenerateCard();
 
-    auto baseDir = juce::File::getSpecialLocation (juce::File::userPicturesDirectory);
-    if (! baseDir.isDirectory())
-        baseDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
+    auto fallbackDir = juce::File::getSpecialLocation (juce::File::userPicturesDirectory);
+    if (! fallbackDir.isDirectory())
+        fallbackDir = juce::File::getSpecialLocation (juce::File::userDesktopDirectory);
 
-    const auto defaultFile = baseDir.getChildFile (makeDefaultShareCardFilename());
+    const auto baseDir = PinkXP::RememberedFolder::get ("image", fallbackDir);
+    const auto basePngName = makeDefaultShareCardFilename();
+    const auto stem = basePngName.upToLastOccurrenceOf (".", false, false);
+    const auto defaultFile = baseDir.getChildFile (stem + formatExtension (activeFormat_));
+
+    const juce::String dlgTitle = (activeFormat_ == ShareCardImageFormat::jpg)  ? y2k::tr ("Save Desk Share Card JPG")
+                                : (activeFormat_ == ShareCardImageFormat::webp) ? y2k::tr ("Save Desk Share Card WEBP")
+                                                                                : y2k::tr ("Save Desk Share Card PNG");
+
     fileChooser_ = std::make_unique<juce::FileChooser> (
-        y2k::tr ("Save Desk Share Card PNG"),
+        dlgTitle,
         defaultFile,
-        "*.png");
+        formatWildcard (activeFormat_));
 
     juce::Component::SafePointer<ShareCardContent> safe (this);
-    const juce::Image imageToSave = rendered_.image;
+    const ShareCardImageFormat chosenFmt = activeFormat_;
     const int flags = juce::FileBrowserComponent::saveMode
                     | juce::FileBrowserComponent::canSelectFiles
                     | juce::FileBrowserComponent::warnAboutOverwriting;
 
-    fileChooser_->launchAsync (flags, [safe, imageToSave] (const juce::FileChooser& chooser)
+    fileChooser_->launchAsync (flags, [safe, chosenFmt] (const juce::FileChooser& chooser)
     {
         auto* self = safe.getComponent();
         if (self == nullptr)
@@ -646,38 +1222,10 @@ void ShareCardContent::triggerSavePngDialog()
         if (dest == juce::File {})
             return;
 
-        if (! dest.hasFileExtension (".png"))
-            dest = dest.withFileExtension (".png");
+        if (dest.getFileExtension().isEmpty())
+            dest = dest.withFileExtension (formatExtension (chosenFmt));
 
-        bool saved = false;
-        if (dest.existsAsFile())
-            dest.deleteFile();
-        {
-            juce::FileOutputStream out (dest);
-            if (out.openedOk())
-            {
-                juce::PNGImageFormat png;
-                saved = png.writeImageToStream (imageToSave, out);
-            }
-        }
-
-        if (saved)
-        {
-            self->statusIsSuccess_ = true;
-            self->statusIsError_   = false;
-            self->statusKind_      = StatusKind::savedOk;
-            self->statusSavedFile_ = dest.getFileName();
-            if (auto cb = self->callbacks_.onStatusFeedback)
-                cb (y2k::tr ("Saved Desk Share Card PNG!"));
-        }
-        else
-        {
-            self->statusIsSuccess_ = false;
-            self->statusIsError_   = true;
-            self->statusKind_      = StatusKind::saveError;
-            self->statusSavedFile_.clear();
-        }
-        self->repaint();
+        self->saveCardToFile (dest);
     });
 }
 
@@ -686,6 +1234,14 @@ juce::Rectangle<int> ShareCardContent::getRatioButtonBoundsForTest (AspectRatio 
     for (const auto& rb : ratioBtns_)
         if (rb.ratio == ratio)
             return rb.bounds;
+    return {};
+}
+
+juce::Rectangle<int> ShareCardContent::getFormatChipBoundsForTest (ShareCardImageFormat fmt) const
+{
+    for (const auto& fc : formatChips_)
+        if (fc.format == fmt)
+            return fc.bounds;
     return {};
 }
 

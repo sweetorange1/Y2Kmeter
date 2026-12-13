@@ -17,6 +17,29 @@ constexpr float kDotRadius = 5.2f;   // 外圈描边半径（格）
 constexpr float kDotRim = 4.05f;     // 内部填充半径（格）
 constexpr int kDotSpan = 14;         // 含光晕的总直径（格）：11 + 左右各 1.5 格光晕
 
+juce::CriticalSection& getExportMvHandlerLock()
+{
+    static juce::CriticalSection lock;
+    return lock;
+}
+
+std::function<void (juce::Component*, const juce::File&)>& getGlobalExportMvHandlerRef()
+{
+    static std::function<void (juce::Component*, const juce::File&)> handler;
+    return handler;
+}
+
+const char* formatBadgeText (AudioRecorder::OutputFormat fmt) noexcept
+{
+    switch (fmt)
+    {
+        case AudioRecorder::OutputFormat::wav16Bit:   return "16B WAV";
+        case AudioRecorder::OutputFormat::flac24Bit:  return "24B FLAC";
+        case AudioRecorder::OutputFormat::wav32Float: return "32F WAV";
+    }
+    return "32F WAV";
+}
+
 // HH:MM:SS
 juce::String formatElapsed (double seconds)
 {
@@ -28,6 +51,39 @@ juce::String formatElapsed (double seconds)
     return juce::String::formatted ("%02d:%02d:%02d", h, m, s);
 }
 } // namespace
+
+void RecorderModule::setGlobalExportMvHandler (
+    std::function<void (juce::Component* sourceModule, const juce::File& savedAudioFile)> handler)
+{
+    const juce::ScopedLock sl (getExportMvHandlerLock());
+    getGlobalExportMvHandlerRef() = std::move (handler);
+}
+
+juce::File RecorderModule::getLastSavedAudioFileForTest() const noexcept
+{
+    return lastSavedAudioFile_;
+}
+
+void RecorderModule::setLastSavedAudioFileForTest (const juce::File& f)
+{
+    lastSavedAudioFile_       = f;
+    hasTestSavedFileOverride_ = (f != juce::File());
+    syncFooterActionButtons();
+    layoutContent (getContentBounds());
+    repaint();
+}
+
+void RecorderModule::setOutputFormat (AudioRecorder::OutputFormat fmt)
+{
+    if (recorder.getOutputFormat() == fmt)
+        return;
+
+    recorder.setOutputFormat (fmt, true);
+    refreshControlPanel();
+    if (onParamChangedByUser)
+        onParamChangedByUser (*this);
+    repaint();
+}
 
 // ==========================================================
 // 构造 / 析构
@@ -67,9 +123,31 @@ RecorderModule::RecorderModule (AnalyserHub& hub)
     saveButton.setButtonText ("SAVE LAST 10 s");
     saveButton.setTooltip (y2k::help::make ("Save last N seconds",
         "Missed a great moment? Y2Kmeter always keeps the last 60 s of input in memory. "
-        "Click to write the last N seconds to a WAV file (32-bit float, before gain)."));
+        "Click to write the last N seconds to an audio file (before gain)."));
     saveButton.onClick = [this] { saveNow(); };
     addAndMakeVisible (saveButton);
+
+    // ---- 保存后快捷操作按钮：打开文件夹 / 导出 MV (#13) ----
+    openFolderButton.setButtonText ("Open Folder");
+    openFolderButton.setWantsKeyboardFocus (false);
+    openFolderButton.setMouseClickGrabsKeyboardFocus (false);
+    openFolderButton.setTooltip (y2k::help::make ("Open Folder",
+        "Reveal the most recently saved audio recording in your file manager."));
+    openFolderButton.onClick = [this] { openSavedAudioFolder(); };
+    addChildComponent (openFolderButton);
+
+    exportMvButton.setButtonText ("Export MV");
+    exportMvButton.setWantsKeyboardFocus (false);
+    exportMvButton.setMouseClickGrabsKeyboardFocus (false);
+    exportMvButton.setTooltip (y2k::help::make ("Export MV",
+        "Open Export Video with the most recently saved recording preloaded."));
+    exportMvButton.onClick = [this] { triggerExportMv(); };
+    addChildComponent (exportMvButton);
+
+    lastObservedRecorderFile_ = recorder.getLastSavedFile();
+    if (lastObservedRecorderFile_.existsAsFile())
+        lastSavedAudioFile_ = lastObservedRecorderFile_;
+    syncFooterActionButtons();
 
     startTimerHz (kTimerHz);
     syncChildChromeVisibility();
@@ -123,6 +201,154 @@ void RecorderModule::syncChildChromeVisibility()
         durationSlider.setAlpha (alpha);
     if (std::abs (saveButton.getAlpha() - alpha) > 0.001f)
         saveButton.setAlpha (alpha);
+    if (std::abs (openFolderButton.getAlpha() - alpha) > 0.001f)
+        openFolderButton.setAlpha (alpha);
+    if (std::abs (exportMvButton.getAlpha() - alpha) > 0.001f)
+        exportMvButton.setAlpha (alpha);
+}
+
+bool RecorderModule::hasSavedAudioActions() const noexcept
+{
+    if (hasTestSavedFileOverride_)
+        return lastSavedAudioFile_ != juce::File();
+    return lastSavedAudioFile_.existsAsFile();
+}
+
+bool RecorderModule::syncSavedFileFromRecorder()
+{
+    if (hasTestSavedFileOverride_)
+        return false;
+
+    const auto recSaved = recorder.getLastSavedFile();
+    if (recSaved == lastObservedRecorderFile_)
+        return false;
+
+    lastObservedRecorderFile_ = recSaved;
+    if (recSaved.existsAsFile())
+    {
+        lastSavedAudioFile_ = recSaved;
+        syncFooterActionButtons();
+        layoutContent (getContentBounds());
+        return true;
+    }
+    return false;
+}
+
+void RecorderModule::syncFooterActionButtons()
+{
+    const bool showActions = hasSavedAudioActions();
+    if (openFolderButton.isVisible() != showActions)
+        openFolderButton.setVisible (showActions);
+    if (exportMvButton.isVisible() != showActions)
+        exportMvButton.setVisible (showActions);
+
+    if (showActions && lastSavedAudioFile_ != juce::File())
+    {
+        const auto fn = lastSavedAudioFile_.getFileName();
+        openFolderButton.setTooltip (y2k::help::make ("Open Folder",
+            y2k::trf ("SAVED: {0}", fn)));
+        exportMvButton.setTooltip (y2k::help::make ("Export MV",
+            y2k::trf ("SAVED: {0}", fn)));
+    }
+}
+
+void RecorderModule::openSavedAudioFolder()
+{
+    if (! hasSavedAudioActions() || AudioRecorder::isTestModeActive())
+        return;
+
+    if (lastSavedAudioFile_.existsAsFile())
+        lastSavedAudioFile_.revealToUser();
+    else if (lastSavedAudioFile_.getParentDirectory().exists())
+        AudioRecorder::openDirectory (lastSavedAudioFile_.getParentDirectory());
+}
+
+void RecorderModule::triggerExportMv()
+{
+    if (! hasSavedAudioActions())
+        return;
+
+    std::function<void (juce::Component*, const juce::File&)> handlerCopy;
+    {
+        const juce::ScopedLock sl (getExportMvHandlerLock());
+        handlerCopy = getGlobalExportMvHandlerRef();
+    }
+    if (handlerCopy)
+        handlerCopy (this, lastSavedAudioFile_);
+}
+
+void RecorderModule::showFormatPopupMenu (juce::Rectangle<int> anchorLocal)
+{
+    juce::PopupMenu menu;
+    const auto cur = recorder.getOutputFormat();
+    menu.addSectionHeader (y2k::tr ("Recording Format"));
+    menu.addItem (1, y2k::tr ("16-bit WAV"),       true, cur == AudioRecorder::OutputFormat::wav16Bit);
+    menu.addItem (2, y2k::tr ("24-bit FLAC"),      true, cur == AudioRecorder::OutputFormat::flac24Bit);
+    menu.addItem (3, y2k::tr ("32-bit Float WAV"), true, cur == AudioRecorder::OutputFormat::wav32Float);
+
+    auto opts = juce::PopupMenu::Options().withTargetComponent (this);
+    if (! anchorLocal.isEmpty())
+        opts = opts.withTargetScreenArea (localAreaToGlobal (anchorLocal));
+    opts = PinkXP::withFullScreenMenuArea (opts, *this);
+
+    juce::Component::SafePointer<RecorderModule> safeThis (this);
+    menu.showMenuAsync (opts, [safeThis] (int result)
+    {
+        auto* self = safeThis.getComponent();
+        if (self == nullptr || result <= 0)
+            return;
+
+        if (result == 1)      self->setOutputFormat (AudioRecorder::OutputFormat::wav16Bit);
+        else if (result == 2) self->setOutputFormat (AudioRecorder::OutputFormat::flac24Bit);
+        else if (result == 3) self->setOutputFormat (AudioRecorder::OutputFormat::wav32Float);
+    });
+}
+
+juce::ValueTree RecorderModule::saveModuleSpecificState() const
+{
+    const auto fmt = recorder.getOutputFormat();
+    if (fmt == AudioRecorder::OutputFormat::wav32Float)
+        return {};
+
+    juce::ValueTree s ("state");
+    s.setProperty ("outputFormat", (int) fmt, nullptr);
+    return s;
+}
+
+void RecorderModule::restoreModuleSpecificState (const juce::ValueTree& state)
+{
+    if (state.isValid() && state.hasProperty ("outputFormat"))
+    {
+        const int raw = (int) state.getProperty ("outputFormat",
+                                                 (int) AudioRecorder::OutputFormat::wav32Float);
+        recorder.setOutputFormat ((AudioRecorder::OutputFormat) raw, false);
+    }
+    refreshControlPanel();
+    repaint();
+}
+
+void RecorderModule::buildParamDefs (std::vector<ParamDef>& out) const
+{
+    out.push_back (ParamDef::choice ("outputFormat", "Recording Format",
+        { "16-bit WAV", "24-bit FLAC", "32-bit Float WAV" },
+        "Choose the audio file format for both manual REC takes and SAVE LAST clips.")
+        .in ("Recording"));
+}
+
+double RecorderModule::getParamValue (const juce::String& id) const
+{
+    if (id == "outputFormat")
+        return (double) (int) recorder.getOutputFormat();
+    return 0.0;
+}
+
+void RecorderModule::setParamValue (const juce::String& id, double v)
+{
+    if (id == "outputFormat")
+    {
+        const int idx = juce::jlimit (0, 2, juce::roundToInt (v));
+        setOutputFormat ((AudioRecorder::OutputFormat) idx);
+    }
 }
 
 // ==========================================================
@@ -137,7 +363,47 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
         return r;
 
     r.header = area.removeFromTop (PinkXP::ui (14));
-    r.footer = area.removeFromBottom (PinkXP::ui (12));
+
+    const bool showActions = hasSavedAudioActions();
+    if (showActions)
+    {
+        const int actionH = PinkXP::ui (area.getHeight() >= PinkXP::ui (168) ? 20 : 18);
+        r.footer = area.removeFromBottom (actionH);
+        const int btnGap = PinkXP::ui (4);
+        const int leftW  = juce::jmax (0, (r.footer.getWidth() - btnGap) / 2);
+        r.openFolderBtn  = r.footer.withWidth (leftW);
+        r.exportMvBtn    = r.footer.withTrimmedLeft (leftW + btnGap);
+        area.removeFromBottom (PinkXP::ui (3));
+
+        if (area.getHeight() >= PinkXP::ui (154))
+        {
+            r.savedCaption = area.removeFromBottom (PinkXP::ui (11));
+            area.removeFromBottom (PinkXP::ui (2));
+        }
+    }
+    else
+    {
+        r.footer = area.removeFromBottom (PinkXP::ui (12));
+    }
+
+    if (r.header.getWidth() >= PinkXP::ui (132))
+    {
+        const float headerFont = juce::jlimit (5.5f, 9.0f, (float) r.header.getHeight() * 0.64f);
+        const int chipH = juce::jmax (10, r.header.getHeight());
+        const auto chipFont = PinkXP::fitFontToHeight (
+            PinkXP::getFont (juce::jmax (5.5f, headerFont * 0.88f), juce::Font::bold),
+            (float) juce::jmax (5, chipH - 2));
+        const int badgeTextW = (int) std::ceil (
+            PinkXP::SymbolGlyphs::getTextWidth (formatBadgeText (recorder.getOutputFormat()), chipFont));
+        const int chipW = juce::jmax (PinkXP::ui (58), badgeTextW + PinkXP::ui (10));
+
+        const auto recTitleFont = PinkXP::fitFontToHeight (PinkXP::getFont (headerFont, juce::Font::bold),
+                                                           (float) juce::jmax (6, r.header.getHeight()));
+        const int recTitleW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("RECORDER"), recTitleFont));
+        const int chipX = r.header.getX() + juce::jmax (PinkXP::ui (48), recTitleW + PinkXP::ui (6));
+        if (chipX + chipW + PinkXP::ui (42) <= r.header.getRight())
+            r.formatChip = { chipX, r.header.getY(), chipW, chipH };
+    }
 
     int buttonH = PinkXP::ui (26);
     int gapH    = PinkXP::ui (6);
@@ -224,6 +490,8 @@ void RecorderModule::layoutContent (juce::Rectangle<int> contentBounds)
 
     durationSlider.setBounds (r.slider);
     saveButton.setBounds (r.button);
+    openFolderButton.setBounds (r.openFolderBtn);
+    exportMvButton.setBounds (r.exportMvBtn);
 }
 
 juce::Rectangle<int> RecorderModule::getChromaKeyCanvas()
@@ -315,6 +583,19 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                                         (float) juce::jmax (6, header.getHeight())));
     g.setColour (PinkXP::ink.withAlpha (0.75f));
     g.drawText (y2k::tr ("RECORDER"), header, juce::Justification::centredLeft, false);
+
+    if (! hideControls && ! r.formatChip.isEmpty())
+    {
+        const auto chipState = formatChipHovered_ ? PinkXP::ControlState::hover : PinkXP::ControlState::normal;
+        const auto chipFill  = formatChipHovered_ ? PinkXP::pink200 : PinkXP::btnFace;
+        PinkXP::Craft::drawControlChrome (g, r.formatChip, chipFill, chipState);
+        const auto chipFont = PinkXP::fitFontToHeight (
+            PinkXP::getFont (juce::jmax (5.5f, headerFont * 0.88f), juce::Font::bold),
+            (float) juce::jmax (5, r.formatChip.getHeight() - 2));
+        g.setColour (PinkXP::readableInkOn (chipFill));
+        PinkXP::SymbolGlyphs::drawText (g, formatBadgeText (recorder.getOutputFormat()),
+                                        r.formatChip.reduced (2, 0), juce::Justification::centred, chipFont);
+    }
 
     // 状态灯：录制中 → 亮红 + 500 ms 闪烁；未录制 → 暗灰
     juce::String stateLabel  = "IDLE";
@@ -462,16 +743,31 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         g.drawText (y2k::tr (juce::String ((int) selectedSeconds) + " s"),
                     r.value, juce::Justification::centredRight, false);
 
-        juce::String fileLabel;
-        if (const auto saved = recorder.getLastSavedFile(); saved != juce::File())
-            fileLabel = y2k::trf ("SAVED: {0}", saved.getFileName());
+        if (hasSavedAudioActions())
+        {
+            if (! r.savedCaption.isEmpty())
+            {
+                const juce::String caption = y2k::trf ("SAVED: {0}", lastSavedAudioFile_.getFileName());
+                const float capFont = juce::jlimit (5.0f, 8.0f, (float) r.savedCaption.getHeight() * 0.68f);
+                g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (capFont),
+                                                    (float) juce::jmax (5, r.savedCaption.getHeight())));
+                g.setColour (PinkXP::ink.withAlpha (0.55f));
+                g.drawText (caption, r.savedCaption, juce::Justification::centred, true);
+            }
+        }
         else
-            fileLabel = "AUTO-CAPTURE: INPUT SIGNAL";
+        {
+            juce::String fileLabel;
+            if (const auto saved = recorder.getLastSavedFile(); saved != juce::File())
+                fileLabel = y2k::trf ("SAVED: {0}", saved.getFileName());
+            else
+                fileLabel = "AUTO-CAPTURE: INPUT SIGNAL";
 
-        g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (footerFont),
-                                            (float) juce::jmax (5, r.footer.getHeight())));
-        g.setColour (PinkXP::ink.withAlpha (0.5f));
-        g.drawText (y2k::tr (fileLabel), r.footer, juce::Justification::centred, true);
+            g.setFont (PinkXP::fitFontToHeight (PinkXP::getFont (footerFont),
+                                                (float) juce::jmax (5, r.footer.getHeight())));
+            g.setColour (PinkXP::ink.withAlpha (0.5f));
+            g.drawText (y2k::tr (fileLabel), r.footer, juce::Justification::centred, true);
+        }
     }
 
     // ---- 像素角标（仅 Pixel XP 等开启 pixelCornerAccents 的风格）----
@@ -944,6 +1240,13 @@ void RecorderModule::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
         return;
 
+    const auto rects = computeRects (getContentBounds());
+    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition()))
+    {
+        showFormatPopupMenu (rects.formatChip);
+        return;
+    }
+
     const auto hit = getDotHitBounds();
     if (! hit.isEmpty() && hit.contains (e.getPosition()))
     {
@@ -972,18 +1275,40 @@ void RecorderModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
 
+    const auto rects = computeRects (getContentBounds());
+    const bool hoverChip = ! rects.formatChip.isEmpty() && rects.formatChip.contains (e.getPosition());
+    if (hoverChip != formatChipHovered_)
+    {
+        formatChipHovered_ = hoverChip;
+        repaint (rects.formatChip.expanded (2));
+    }
+
     const auto hit = getDotHitBounds();
-    if (! hit.isEmpty() && hit.contains (e.getPosition()))
+    if (hoverChip || (! hit.isEmpty() && hit.contains (e.getPosition())))
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
 void RecorderModule::mouseExit (const juce::MouseEvent& e)
 {
+    if (formatChipHovered_)
+    {
+        formatChipHovered_ = false;
+        repaint();
+    }
     ModulePanel::mouseExit (e);   // 三种视觉状态完全由「未录制 / 按下 / 录制中」决定
 }
 
 ModulePanel::HoverHelp RecorderModule::getHoverHelp (juce::Point<int> localPos) const
 {
+    const auto rects = computeRects (getContentBounds());
+    if (! rects.formatChip.isEmpty() && rects.formatChip.contains (localPos))
+    {
+        HoverHelp h;
+        h.text = y2k::help::make ("Recording Format",
+                                  "Click to switch between 16-bit WAV, 24-bit FLAC, and 32-bit Float WAV.");
+        return h;
+    }
+
     const auto hit = getDotHitBounds();
     if (! hit.isEmpty() && hit.contains (localPos))
     {
@@ -1011,7 +1336,8 @@ void RecorderModule::updateButtonText()
 
 void RecorderModule::saveNow()
 {
-    recorder.exportLastSeconds (selectedSeconds);
+    if (recorder.exportLastSeconds (selectedSeconds))
+        syncSavedFileFromRecorder();
 
     lastStatus.clear();
     repaint();
@@ -1034,6 +1360,8 @@ void RecorderModule::toggleTake()
 // ==========================================================
 void RecorderModule::timerCallback()
 {
+    const bool fileChanged = syncSavedFileFromRecorder();
+
     if (! isVisuallyActiveInWorkspace())
         return;
 
@@ -1041,7 +1369,8 @@ void RecorderModule::timerCallback()
     const auto   status   = recorder.getStatusText();
     const bool   taking   = recorder.isTaking();
 
-    if (std::abs (takeSecs - lastTakeSeconds) > 0.05
+    if (fileChanged
+        || std::abs (takeSecs - lastTakeSeconds) > 0.05
         || status != lastStatus
         || taking != lastTaking)
     {

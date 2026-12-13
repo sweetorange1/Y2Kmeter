@@ -5,6 +5,7 @@
 #include "source/ui/palette/ThemeLibrary.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/i18n/Localisation.h"
 #include <cstdio>
 
@@ -63,6 +64,100 @@ namespace
     const char* kHarmonyNames[]  = { "Mono", "Analogous", "Complementary", "Split", "Triad" };
 
     juce::Colour toJuce(y2kpal::Rgb8 c) { return juce::Colour(c.r, c.g, c.b); }
+
+    struct GlobalPaletteUndoEntry
+    {
+        bool              wasCustom    = false;
+        int               themeId      = 0;
+        y2kpal::ThemeSpec spec;
+        juce::String      customName;
+        bool              decorActive  = false;
+        int               decorThemeId = 0;
+        y2kpal::Pattern   decorPattern = y2kpal::Pattern::Checker;
+        int               decorIcon    = -1;
+    };
+
+    constexpr size_t kMaxGlobalPaletteUndo = 24;
+    std::vector<GlobalPaletteUndoEntry> gPaletteUndoStack;
+    bool gApplyingPaletteUndo = false;
+
+    GlobalPaletteUndoEntry captureCurrentGlobalPaletteEntry()
+    {
+        GlobalPaletteUndoEntry e;
+        e.wasCustom  = PinkXP::isCustomThemeActive();
+        e.themeId    = (int) PinkXP::getCurrentThemeId();
+        e.spec       = PinkXP::getCurrentThemeSpec();
+        e.customName = e.wasCustom ? PinkXP::getCustomThemeName() : juce::String();
+        const auto decor = PinkXP::getPresetDecor();
+        e.decorActive  = decor.active;
+        e.decorThemeId = (int) decor.id;
+        e.decorPattern = decor.pattern;
+        e.decorIcon    = decor.titleIconIndex;
+        return e;
+    }
+
+    bool sameGlobalPaletteEntry (const GlobalPaletteUndoEntry& a, const GlobalPaletteUndoEntry& b)
+    {
+        if (a.wasCustom != b.wasCustom)
+            return false;
+        if (a.wasCustom)
+            return a.customName == b.customName && a.spec.canonicalEquals (b.spec);
+        return a.themeId == b.themeId
+            && a.decorActive == b.decorActive
+            && (! a.decorActive || (a.decorThemeId == b.decorThemeId
+                                    && a.decorPattern == b.decorPattern
+                                    && a.decorIcon == b.decorIcon));
+    }
+}
+
+void PalettePanel::capturePreviousPaletteSnapshot()
+{
+    if (gApplyingPaletteUndo)
+        return;
+    const auto cur = captureCurrentGlobalPaletteEntry();
+    if (! gPaletteUndoStack.empty() && sameGlobalPaletteEntry (gPaletteUndoStack.back(), cur))
+        return;
+    gPaletteUndoStack.push_back (cur);
+    if (gPaletteUndoStack.size() > kMaxGlobalPaletteUndo)
+        gPaletteUndoStack.erase (gPaletteUndoStack.begin());
+}
+
+bool PalettePanel::canUndoPreviousPalette() noexcept
+{
+    return ! gPaletteUndoStack.empty();
+}
+
+void PalettePanel::clearPreviousPaletteSnapshotForTest() noexcept
+{
+    gPaletteUndoStack.clear();
+}
+
+bool PalettePanel::undoPreviousPalette()
+{
+    if (gPaletteUndoStack.empty())
+        return false;
+
+    const GlobalPaletteUndoEntry prev = gPaletteUndoStack.back();
+    gPaletteUndoStack.pop_back();
+
+    const juce::ScopedValueSetter<bool> guard (gApplyingPaletteUndo, true);
+    if (prev.wasCustom)
+    {
+        PinkXP::applyThemeFromSpec (prev.spec,
+                                    prev.customName.trim().isNotEmpty() ? prev.customName.trim()
+                                                                        : juce::String ("Custom"));
+    }
+    else
+    {
+        PinkXP::PresetDecor d;
+        d.active         = prev.decorActive;
+        d.id             = (PinkXP::ThemeId) prev.decorThemeId;
+        d.pattern        = prev.decorPattern;
+        d.titleIconIndex = prev.decorIcon;
+        PinkXP::setPresetDecor (d);
+        PinkXP::applyTheme ((PinkXP::ThemeId) prev.themeId);
+    }
+    return true;
 }
 
 // ==========================================================
@@ -495,7 +590,9 @@ RoleRow::RoleRow()
     //   glyph 索引会和新字体对不上 —— 表现就是字形错乱（数字变空白、字母变
     //   带音标的怪字符）。这也解释了为什么 Label（走 Graphics::drawText，
     //   不经过 TextStorage）用同一字体永远正常。
-    hexEditor_.setFont(hexFieldFont());
+    const auto hexFont = PinkXP::getNoteFont(10.5f, juce::Font::bold);
+    hexEditor_.setFont(hexFont);
+    hexEditor_.applyFontToAllText(hexFont, true);
     hexEditor_.setInputRestrictions(7, "0123456789abcdefABCDEF# ");
     // PinkXP 样式（浅底 + 深边）；文字黑白由 applyRowColours 按主题明暗决定
     applyRowColours(false);
@@ -1077,6 +1174,20 @@ PalettePanel::PalettePanel()
     saveBtn_.onClick = [this] { saveCurrentAsUserTheme(); };
     addAndMakeVisible(saveBtn_);
 
+    undoPaletteBtn_.setButtonText("Undo Palette");
+    undoPaletteBtn_.setTooltip(y2k::help::make("Undo Palette",
+        "Restore the previous colour palette before your last swatch, library, or Random change."));
+    undoPaletteBtn_.onClick = [this]
+    {
+        if (undoPreviousPalette())
+        {
+            syncFromGlobalThemeIfExternal();
+            showToast("Restored previous palette");
+        }
+    };
+    undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
+    addAndMakeVisible(undoPaletteBtn_);
+
     // 标题栏 × 已改为 paint 自绘（复刻 ModulePanel 样式），不再使用 TextButton。
 
     // ---- 预览卡 / 徽章 / 提示 ----
@@ -1227,23 +1338,37 @@ PalettePanel::PalettePanel()
     {
         auto& lib = PinkXP::ThemeLibrary::instance();
         if (i < 0 || i >= lib.size()) return;
+        capturePreviousPaletteSnapshot();
         const auto item = lib.themes()[(size_t) i];
         spec_ = item.spec;
+        activeCustomName_ = item.name.trim().isNotEmpty() ? item.name.trim() : juce::String("Custom");
         loadSpecIntoUi(spec_);
         // 先切换全局 PinkXP 配色再刷新徽章与提示字颜色，避免浅→深切换时取到旧浅底色
-        PinkXP::applyUserTheme(spec_, item.name);
+        {
+            const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+            PinkXP::applyUserTheme(spec_, item.name);
+        }
+        refreshUndoButtonState();
         patternCombo_.lookAndFeelChanged();
         patternTintCombo_.lookAndFeelChanged();
         regenerateAndRefresh();
+        repaint();
     };
     myThemesList_.onRename = [this](int i)
     {
         auto& lib = PinkXP::ThemeLibrary::instance();
         if (i < 0 || i >= lib.size()) return;
-        promptForName(lib.themes()[(size_t) i].name,
-                      [this, &lib, i](const juce::String& newName)
+        const juce::String oldName = lib.themes()[(size_t) i].name;
+        promptForName(oldName,
+                      [this, &lib, i, oldName](const juce::String& newName)
         {
             lib.renameTheme(i, newName);
+            if (PinkXP::isCustomThemeActive() && PinkXP::getCustomThemeName() == oldName)
+            {
+                activeCustomName_ = newName;
+                const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+                PinkXP::applyUserTheme(spec_, newName);
+            }
         });
     };
     myThemesList_.onDelete = [this](int i)
@@ -1336,8 +1461,10 @@ PalettePanel::PalettePanel()
     //   仅在面板可见且非本面板自触发刷新时执行，避免面板隐藏或拖动提交时双倍刷新。
     themeSubToken_ = PinkXP::subscribeThemeChanged([this]
     {
+        refreshUndoButtonState();
         if (! visible_ || suppressThemeSubRefresh_)
             return;
+        syncFromGlobalThemeIfExternal();
         refreshRoleRows();
         refreshBadge();
         patternCombo_.lookAndFeelChanged();
@@ -1400,7 +1527,9 @@ void PalettePanel::flushLiveApply()
 
     {
         const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
-        PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
+        PinkXP::applyThemeFromSpec(spec_,
+                                   activeCustomName_.isNotEmpty() ? activeCustomName_ : juce::String("Custom"),
+                                   &lastGen_);
     }
 
     if (advancedOpen_)
@@ -1472,7 +1601,10 @@ void PalettePanel::applySpecImmediately()
 {
     if (compareHeld_) return;
     lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
-    PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
+    const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+    PinkXP::applyThemeFromSpec(spec_,
+                               activeCustomName_.isNotEmpty() ? activeCustomName_ : juce::String("Custom"),
+                               &lastGen_);
 }
 
 void PalettePanel::specChanged()
@@ -1484,7 +1616,9 @@ void PalettePanel::specChanged()
     lastLiveApplyMs_ = juce::Time::getMillisecondCounter();
     {
         const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
-        PinkXP::applyThemeFromSpec(spec_, "Custom", &lastGen_);
+        PinkXP::applyThemeFromSpec(spec_,
+                                   activeCustomName_.isNotEmpty() ? activeCustomName_ : juce::String("Custom"),
+                                   &lastGen_);
     }
 
     if (advancedOpen_)
@@ -1581,11 +1715,31 @@ void PalettePanel::refreshBadge()
                        juce::dontSendNotification);
 }
 
+void PalettePanel::refreshUndoButtonState()
+{
+    undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
+}
+
+void PalettePanel::syncFromGlobalThemeIfExternal()
+{
+    spec_ = PinkXP::getCurrentThemeSpec();
+    activeCustomName_ = (PinkXP::isCustomThemeActive() && PinkXP::getCustomThemeName().trim().isNotEmpty())
+                            ? PinkXP::getCustomThemeName().trim()
+                            : juce::String("Custom");
+    loadSpecIntoUi(spec_);
+    regenerateAndRefresh();
+    refreshUndoButtonState();
+    repaint();
+}
+
 // ==================================================
 // 随机（新版高荧光 / 亚文化精选库）
 // ==================================================
 void PalettePanel::randomize()
 {
+    capturePreviousPaletteSnapshot();
+    activeCustomName_ = "Custom";
+
     const auto& recipes = y2kpal::getCuratedRecipes();
     const auto& r = recipes[(size_t) (std::rand() % (int) recipes.size())];
 
@@ -1603,6 +1757,7 @@ void PalettePanel::randomize()
 
     loadSpecIntoUi(spec_);
     specChanged();
+    refreshUndoButtonState();
 }
 
 // ==================================================
@@ -1621,8 +1776,10 @@ void PalettePanel::enterCompare()
 {
     if (compareHeld_) return;
     compareHeld_ = true;
+    const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
     if (snapshot_.wasCustom)
-        PinkXP::applyThemeFromSpec(snapshot_.spec, PinkXP::getCustomThemeName());
+        PinkXP::applyThemeFromSpec(snapshot_.spec,
+                                   snapshot_.customName.isNotEmpty() ? snapshot_.customName : juce::String("Custom"));
     else
         restoreSnapshotPreset();
 }
@@ -1650,11 +1807,18 @@ void PalettePanel::restoreSnapshotPreset()
 // ==================================================
 void PalettePanel::revertToSnapshot()
 {
-    if (snapshot_.wasCustom)
-        PinkXP::applyThemeFromSpec(snapshot_.spec, PinkXP::getCustomThemeName());
-    else
-        restoreSnapshotPreset();
+    {
+        const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+        if (snapshot_.wasCustom)
+            PinkXP::applyThemeFromSpec(snapshot_.spec,
+                                       snapshot_.customName.isNotEmpty() ? snapshot_.customName : juce::String("Custom"));
+        else
+            restoreSnapshotPreset();
+    }
 
+    activeCustomName_ = (snapshot_.wasCustom && snapshot_.customName.isNotEmpty())
+                            ? snapshot_.customName
+                            : juce::String("Custom");
     spec_ = snapshot_.spec;
     loadSpecIntoUi(spec_);
     regenerateAndRefresh();
@@ -1721,10 +1885,14 @@ void PalettePanel::saveCurrentAsUserTheme()
     if (lib.saveTheme(name, savedSpec))
     {
         // 应用为命名主题（SSOT 量化保存，逐像素零漂移）。
-        spec_           = savedSpec;
-        hueAnchorSpec_  = savedSpec;
-        toneAnchorSpec_ = savedSpec;
-        PinkXP::applyUserTheme(savedSpec, name);
+        spec_             = savedSpec;
+        hueAnchorSpec_    = savedSpec;
+        toneAnchorSpec_   = savedSpec;
+        activeCustomName_ = name;
+        {
+            const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+            PinkXP::applyUserTheme(savedSpec, name);
+        }
         myThemesList_.refreshLayout();
         myThemesList_.repaint();
         showToast(y2k::trf("Saved: {0}", name));
@@ -1799,9 +1967,15 @@ void PalettePanel::pasteShareCode()
     }
 
     // 应用为当前预览（要放弃可 Revert；先提交全局色再刷徽章/提示字）
-    spec_ = spec;
+    capturePreviousPaletteSnapshot();
+    spec_             = spec;
+    activeCustomName_ = name;
     loadSpecIntoUi(spec_);
-    PinkXP::applyUserTheme(spec_, name);
+    {
+        const juce::ScopedValueSetter<bool> guard(suppressThemeSubRefresh_, true);
+        PinkXP::applyUserTheme(spec_, name);
+    }
+    refreshUndoButtonState();
     patternCombo_.lookAndFeelChanged();
     patternTintCombo_.lookAndFeelChanged();
     regenerateAndRefresh();
@@ -1813,10 +1987,11 @@ void PalettePanel::exportCurrentToFile()
 {
     // 插件模式下 JUCE_MODAL_LOOPS_PERMITTED=0，必须用 launchAsync（与工具栏
     //   Save/Load 预设一致的异步非模态写法）
+    const auto fallbackDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    const auto startDir    = PinkXP::RememberedFolder::get("palette", fallbackDir);
     auto chooser = std::make_shared<juce::FileChooser>(
         y2k::tr("Export palette..."),
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-            .getChildFile("my-palette.y2kpalette"),
+        startDir.getChildFile("my-palette.y2kpalette"),
         "*.y2kpalette");
 
     const auto flags = juce::FileBrowserComponent::saveMode
@@ -1832,6 +2007,8 @@ void PalettePanel::exportCurrentToFile()
         if (f.getFileExtension().isEmpty())
             f = f.withFileExtension("y2kpalette");
 
+        PinkXP::RememberedFolder::set("palette", f);
+
         juce::XmlElement root("Y2KPALETTE");
         root.setAttribute("name", PinkXP::getCustomThemeName());
         root.setAttribute("spec", juce::String(safe->spec_.shareCode()));
@@ -1841,9 +2018,11 @@ void PalettePanel::exportCurrentToFile()
 
 void PalettePanel::importFromFile()
 {
+    const auto fallbackDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    const auto startDir    = PinkXP::RememberedFolder::get("palette", fallbackDir);
     auto chooser = std::make_shared<juce::FileChooser>(
         y2k::tr("Import palette..."),
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+        startDir,
         "*.y2kpalette");
 
     const auto flags = juce::FileBrowserComponent::openMode
@@ -1856,6 +2035,8 @@ void PalettePanel::importFromFile()
         const juce::File result = fc.getResult();
         if (result == juce::File{} || !result.existsAsFile()) return;
 
+        PinkXP::RememberedFolder::set("palette", result);
+
         juce::String name;
         y2kpal::ThemeSpec spec;
         if (!PinkXP::ThemeLibrary::instance().importFromFile(result, name, spec))
@@ -1864,10 +2045,13 @@ void PalettePanel::importFromFile()
             return;
         }
 
+        capturePreviousPaletteSnapshot();
+        safe->activeCustomName_ = name.trim().isNotEmpty() ? name.trim() : juce::String("Custom");
         safe->spec_ = spec;
         safe->loadSpecIntoUi(spec);
         safe->applyCurrentSpec();
         safe->regenerateAndRefresh();
+        safe->refreshUndoButtonState();
     });
 }
 
@@ -1877,9 +2061,13 @@ void PalettePanel::importFromFile()
 void PalettePanel::show()
 {
     // 快照当前主题（还原点）
-    snapshot_.wasCustom = PinkXP::isCustomThemeActive();
-    snapshot_.themeId = (int) PinkXP::getCurrentThemeId();
-    snapshot_.spec = PinkXP::getCurrentThemeSpec();
+    snapshot_.wasCustom  = PinkXP::isCustomThemeActive();
+    snapshot_.themeId    = (int) PinkXP::getCurrentThemeId();
+    snapshot_.spec       = PinkXP::getCurrentThemeSpec();
+    snapshot_.customName = snapshot_.wasCustom ? PinkXP::getCustomThemeName() : juce::String();
+    activeCustomName_    = (snapshot_.wasCustom && snapshot_.customName.trim().isNotEmpty())
+                               ? snapshot_.customName.trim()
+                               : juce::String("Custom");
     {
         const auto decor = PinkXP::getPresetDecor();
         snapshot_.decorActive  = decor.active;
@@ -1902,6 +2090,7 @@ void PalettePanel::show()
 
     loadSpecIntoUi(spec_);
     regenerateAndRefresh();
+    refreshUndoButtonState();
     updatePanelHeight();
 
     visible_ = true;
@@ -2252,7 +2441,18 @@ void PalettePanel::resized()
 {
     auto area = getLocalBounds().reduced(4, 4);
 
-    // 标题栏（高度与 ModulePanel 一致；× 按钮为自绘，无需在此布局）
+    // 标题栏（高度与 ModulePanel 一致；× 按钮为自绘，右侧紧邻 1-click [Undo Palette] 按钮）
+    {
+        const auto hdrBar  = getLocalBounds().reduced(3).removeFromTop(PinkXP::ui(22));
+        const auto closeRc = getCloseButtonBounds();
+        const auto uFont   = PinkXP::getNoteFont(10.0f, juce::Font::bold);
+        const int  uW      = juce::jlimit(PinkXP::ui(78), PinkXP::ui(156),
+                                          juce::GlyphArrangement::getStringWidthInt(uFont, y2k::tr("Undo Palette")) + PinkXP::ui(16));
+        const int  uH      = PinkXP::ui(16);
+        const int  uY      = hdrBar.getY() + (hdrBar.getHeight() - uH) / 2;
+        undoPaletteBtn_.setBounds(closeRc.getX() - PinkXP::ui(6) - uW, uY, uW, uH);
+        undoPaletteBtn_.setEnabled(canUndoPreviousPalette());
+    }
     area.removeFromTop(PinkXP::ui(22));
 
     // ---- 主体区 ----

@@ -4,6 +4,7 @@
 #include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/RememberedFolder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -3469,7 +3470,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
         case HitZone::mainClose:
             return { y2k::help::make ("Close Winamp Player",
                                       isLayoutLockedInHost()
-                                          ? juce::String ("Layout is locked (L in the title bar) - unlock it to remove modules.")
+                                          ? juce::String ("Layout is locked - unlock it to remove modules.")
                                           : juce::String ("Remove Winamp Player from the workspace (your playlist and settings stay saved for next insert).")), false };
         case HitZone::eqClose:
         case HitZone::plClose:
@@ -7149,9 +7150,11 @@ void WinampModule::showPlListMenu (juce::Rectangle<int> anchorScreenRect)
 void WinampModule::launchAddAudioFilesDialog()
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
     fileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Add Audio Files or Playlists"),
-        juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+        startDir,
         y2k::winamp::WinampAudioEngine::getAudioWildcardPattern());
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -7165,6 +7168,7 @@ void WinampModule::launchAddAudioFilesDialog()
                                    if (self == nullptr) return;
                                    const auto results = fc.getResults();
                                    if (results.isEmpty()) return;
+                                   PinkXP::RememberedFolder::set ("audio", results.getFirst());
 
                                    const bool wasEmpty = (self->engine_.getTrackCount() == 0);
                                    const auto res = self->engine_.addFilesChecked (results);
@@ -7189,9 +7193,11 @@ void WinampModule::launchAddAudioFilesDialog()
 void WinampModule::launchAddFolderDialog()
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
     fileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Add Music Folder"),
-        juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+        startDir);
 
     juce::Component::SafePointer<WinampModule> safe (this);
     fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
@@ -7203,6 +7209,7 @@ void WinampModule::launchAddFolderDialog()
                                    if (self == nullptr) return;
                                    const auto dir = fc.getResult();
                                    if (! dir.isDirectory()) return;
+                                   PinkXP::RememberedFolder::set ("audio", dir);
 
                                    const bool wasEmpty = (self->engine_.getTrackCount() == 0);
                                    juce::Array<juce::File> arr;
@@ -7229,9 +7236,11 @@ void WinampModule::launchAddFolderDialog()
 void WinampModule::launchLoadPlaylistDialog()
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
     fileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Load Playlist (.m3u / .pls)"),
-        juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+        startDir,
         "*.m3u;*.m3u8;*.pls");
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -7244,6 +7253,7 @@ void WinampModule::launchLoadPlaylistDialog()
                                    if (self == nullptr) return;
                                    const auto f = fc.getResult();
                                    if (! f.existsAsFile()) return;
+                                   PinkXP::RememberedFolder::set ("audio", f);
                                    if (self->engine_.loadPlaylistFile (f))
                                    {
                                        self->setMarqueeStatus ("PLAYLIST LOADED", 2.0);
@@ -7257,9 +7267,11 @@ void WinampModule::launchLoadPlaylistDialog()
 void WinampModule::launchSavePlaylistDialog()
 {
     auto aot = std::make_shared<ScopedAlwaysOnTopRestore> (this);
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
     fileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Save Playlist (.m3u)"),
-        juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("playlist.m3u"),
+        startDir.getChildFile ("playlist.m3u"),
         "*.m3u");
 
     juce::Component::SafePointer<WinampModule> safe (this);
@@ -7275,6 +7287,7 @@ void WinampModule::launchSavePlaylistDialog()
                                    if (f == juce::File()) return;
                                    if (! f.hasFileExtension (".m3u;.m3u8"))
                                        f = f.withFileExtension (".m3u");
+                                   PinkXP::RememberedFolder::set ("audio", f);
                                    if (self->engine_.savePlaylistM3u (f))
                                        self->setMarqueeStatus ("PLAYLIST SAVED", 2.0);
                                });
@@ -7578,7 +7591,10 @@ void WinampModule::refreshLocalArtworkCacheForCurrentTrack()
     if (! cachedLocalArtwork_.isValid())
     {
         const auto dir = tr->file.getParentDirectory();
-        static const char* kCoverNames[] = { "cover.jpg", "cover.png", "folder.jpg", "folder.png", "album.jpg" };
+        static const char* kCoverNames[] = {
+            "cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.bmp", "cover.gif",
+            "folder.jpg", "folder.png", "folder.webp", "album.jpg", "album.png", "album.webp"
+        };
         for (const char* name : kCoverNames)
         {
             const auto candidate = dir.getChildFile (name);

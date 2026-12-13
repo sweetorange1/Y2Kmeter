@@ -16,6 +16,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/palette/ThemeSpec.h"
 #include "source/ui/palette/PaletteGenerator.h"
 #include <memory>
@@ -163,7 +164,7 @@ private:
     int  role_ = 0;
     juce::Label nameLabel_;
     juce::TextButton swatchBtn_;      // 色块 + ▶（点击弹取色器）
-    juce::TextEditor hexEditor_;
+    PinkXP::SafeTextEditor hexEditor_;
     juce::TextButton autoToggle_;     // Auto 开关（按下=自动，弹起=手动锁定）
 
     std::function<void(int, y2kpal::Rgb8)> onManualSet_;
@@ -252,6 +253,13 @@ public:
     void dismiss();
     bool isShowing() const noexcept { return visible_; }
 
+    // ---- 全局调色历史快照（供 ThemeSwatchBar / My Themes / Random 一键恢复上一次配色，#16）----
+    static void capturePreviousPaletteSnapshot();
+    static bool canUndoPreviousPalette() noexcept;
+    static bool undoPreviousPalette();
+    static void clearPreviousPaletteSnapshotForTest() noexcept;
+    juce::Button& getUndoPaletteButtonForTest() noexcept { return undoPaletteBtn_; }
+
     // ---- 悬浮（独立桌面窗口）----
     //   主窗口被用户拉小后，面板高度可能超过窗口可用高度。此时由
     //   ModuleWorkspace 把面板提升为独立的临时桌面窗口（addToDesktop），
@@ -274,6 +282,7 @@ private:
         bool wasCustom = false;
         int  themeId = 0;
         y2kpal::ThemeSpec spec;
+        juce::String customName;
 
         // 打开时的官方预设装饰覆盖（PinkXP::PresetDecor 的展开，避免头文件依赖 PinkXPStyle）
         bool            decorActive  = false;
@@ -290,7 +299,7 @@ private:
     juce::TextButton harmonyBtns_[5];
     juce::ComboBox patternCombo_, patternTintCombo_;
     juce::TextButton iconBtns_[y2kpal::kTitleIconCount];
-    juce::TextButton randomBtn_, compareBtn_, revertBtn_, saveBtn_;
+    juce::TextButton randomBtn_, compareBtn_, revertBtn_, saveBtn_, undoPaletteBtn_;
     MiniPreviewCard previewCard_;
     juce::TextButton advancedToggle_, myThemesToggle_;
     std::unique_ptr<RoleRow> roleRows_[y2kpal::kRoleCount];
@@ -323,6 +332,7 @@ private:
     y2kpal::ThemeSpec toneAnchorSpec_;  // Vibe/Neon/Tint 滑条锚点（支持经 Vibe=0 归灰再拉回无损复原原色相）
     y2kpal::GeneratedTheme lastGen_;
     Snapshot snapshot_;
+    juce::String activeCustomName_ { "Custom" };
     bool visible_ = false;
     bool compareHeld_ = false;
     bool advancedOpen_ = false;
@@ -384,6 +394,8 @@ private:
     void regenerateAndRefresh();                 // 重新生成 + 刷新角色行/徽章/预览
     void refreshRoleRows();
     void refreshBadge();
+    void refreshUndoButtonState();
+    void syncFromGlobalThemeIfExternal();
     void updatePanelHeight();
     void randomize();
     void enterCompare();

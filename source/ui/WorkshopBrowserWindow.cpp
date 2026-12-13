@@ -3,6 +3,8 @@
 //   Implementation of Y2K Meter's 4-tab Steam Workshop Browser & Publisher UI.
 // ============================================================================
 #include "source/ui/WorkshopBrowserWindow.h"
+#include "source/audio/SupportedAudioFormats.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/ui/WinWicImageLoader.h"
 
 #include "source/i18n/Localisation.h"
@@ -2842,10 +2844,12 @@ private:
     {
         // Temporarily release AlwaysOnTop so the OS file picker is never hidden behind this popup
         owner_.setAlwaysOnTop (false);
+        const auto fallbackDir = juce::File::getSpecialLocation (juce::File::userPicturesDirectory);
+        const auto startDir    = PinkXP::RememberedFolder::get ("image", fallbackDir);
         auto chooser = std::make_shared<juce::FileChooser> (
             y2k::tr ("Select Workshop preview image (16:9 recommended)"),
-            juce::File::getSpecialLocation (juce::File::userPicturesDirectory),
-            "*.png;*.jpg;*.jpeg;*.bmp");
+            startDir,
+            y2k::audio_formats::getImageFileWildcard());
 
         juce::Component::SafePointer<Content> safe (this);
         chooser->launchAsync (juce::FileBrowserComponent::openMode
@@ -2858,6 +2862,7 @@ private:
             const auto f = fc.getResult();
             if (! f.existsAsFile())
                 return;
+            PinkXP::RememberedFolder::set ("image", f);
             const auto img = y2k::winwic::decodeFileSafe (f, 8192);
             if (! img.isValid())
             {

@@ -15,6 +15,7 @@
 #include "MilkdropModule_mac.h"
 #endif
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/PinkXPAlertDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
 #include "source/diag/Y2KDiagLog.h"
@@ -2201,40 +2202,20 @@ void MilkdropModule::paint(juce::Graphics& g) {
   g.setColour(PinkXP::titleBarDividerColour());
   g.fillRect(tb.getX(), tb.getBottom(), tb.getWidth(), 2);
 
-  // 3. 关闭按钮（×）与 3.5 弹出/停靠按钮 —— 随 SkinTokens 统一工艺
-  const auto& chromeTokens = PinkXP::getSkinTokens();
-  const bool modernTitleBtns = (chromeTokens.frameStyle == PinkXP::FrameStyle::modernStudio);
+  // 3. 关闭按钮（×）与 3.5 弹出/停靠按钮 —— 全风格（含现代简约 Modern Minimal）统一走 Craft::drawControlChrome，
+  //    杜绝旧版 modernTitleBtns 分支漏画常态按钮底框且用 selInk 导致在现代简约风格下右上角两颗按钮不可见的问题。
   auto drawTitleGlyphBtn = [&](juce::Rectangle<int> r, const char* glyph, bool hovered, bool pressed)
   {
-    if (modernTitleBtns)
-    {
-      const auto rf = r.toFloat();
-      const float rad = juce::jmin(3.5f, rf.getHeight() * 0.35f);
-      if (pressed || hovered)
-      {
-        g.setColour(PinkXP::selInk.withAlpha(pressed ? 0.24f : 0.15f));
-        g.fillRoundedRectangle(rf, rad);
-        g.setColour(PinkXP::selInk.withAlpha(0.28f));
-        g.drawRoundedRectangle(rf.reduced(0.5f), rad, 1.0f);
-      }
-      auto tr = r;
-      if (pressed) tr.translate(0, 1);
-      PinkXP::SymbolGlyphs::drawIconGlyph(g, glyph, tr, 11.0f,
-                                          PinkXP::selInk.withAlpha(hovered || pressed ? 1.0f : 0.88f), 0, -1);
-    }
-    else
-    {
-      const auto state = pressed ? PinkXP::ControlState::pressed
-                       : hovered ? PinkXP::ControlState::hover
-                                 : PinkXP::ControlState::normal;
-      const auto fill  = pressed ? PinkXP::pink100
-                       : hovered ? PinkXP::pink200
-                                 : PinkXP::btnFace;
-      PinkXP::Craft::drawControlChrome(g, r, fill, state);
-      auto tr = r;
-      if (pressed) tr.translate(1, 1);
-      PinkXP::SymbolGlyphs::drawIconGlyph(g, glyph, tr, 11.0f, PinkXP::readableInkOn(fill), 0, -1);
-    }
+    const auto state = pressed ? PinkXP::ControlState::pressed
+                     : hovered ? PinkXP::ControlState::hover
+                               : PinkXP::ControlState::normal;
+    const auto fill  = pressed ? PinkXP::pink100
+                     : hovered ? PinkXP::pink200
+                               : PinkXP::btnFace;
+    PinkXP::Craft::drawControlChrome(g, r, fill, state);
+    auto tr = r;
+    if (pressed) tr.translate(1, 1);
+    PinkXP::SymbolGlyphs::drawIconGlyph(g, glyph, tr, 11.0f, PinkXP::readableInkOn(fill), 0, -1);
   };
 
   drawTitleGlyphBtn(getCloseButtonBounds(), "x", closeButtonHovered, closeButtonPressed);
@@ -2314,6 +2295,58 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
   const bool transparentBackdrop = PinkXP::isTransparentBackdrop();
   const bool transparentHidden   = transparentBackdrop && ! PinkXP::isChromaRevealed (*this);
 
+  // 计算展开的顶部 HUD / 二级子面板底边，避免 "Milkdrop initializing..." 与展开面板滑块重叠 (#01.2)
+  auto drawStatusAvoidingOverlay = [&] (const juce::String& translatedText)
+  {
+    if (activeModalDialog_ != nullptr)
+      return;
+
+    const bool anySubPanelOpen = focused_
+                                 && (isAutoRowExpanded_ || isColorPanelOpen_
+                                     || isEffectsPanelOpen_ || isWavePanelOpen_
+                                     || isTweakPanelOpen_);
+    if (! anySubPanelOpen)
+    {
+      g.setColour (juce::Colours::grey);
+      g.setFont (PinkXP::getFont (12.0f));
+      g.drawText (translatedText, content, juce::Justification::centred, false);
+      return;
+    }
+
+    const auto topBar = getOverlayBounds (content);
+    int panelBottom = topBar.getBottom();
+    if (isAutoRowExpanded_)
+      panelBottom = juce::jmax (panelBottom, getAutoRowBounds (topBar).getBottom());
+    if (isColorPanelOpen_)
+      panelBottom = juce::jmax (panelBottom, getColorPanelBounds (topBar).getBottom());
+    if (isEffectsPanelOpen_)
+      panelBottom = juce::jmax (panelBottom, getEffectsPanelBounds (topBar).getBottom());
+    if (isWavePanelOpen_)
+      panelBottom = juce::jmax (panelBottom, getWavePanelBounds (topBar).getBottom());
+    if (isTweakPanelOpen_)
+      panelBottom = juce::jmax (panelBottom, getTweakPanelBounds (topBar).getBottom());
+
+    const juce::Rectangle<int> centerTextBand (content.getX(), content.getCentreY() - 14,
+                                               content.getWidth(), 28);
+    if (panelBottom + 4 < centerTextBand.getY())
+    {
+      g.setColour (juce::Colours::grey);
+      g.setFont (PinkXP::getFont (12.0f));
+      g.drawText (translatedText, content, juce::Justification::centred, false);
+      return;
+    }
+
+    const int bottomReserve = focused_ ? (kLibraryBtnSize + 8) : 4;
+    const auto freeStage = content.withTop (panelBottom + 6)
+                                  .withBottom (content.getBottom() - bottomReserve);
+    if (freeStage.getHeight() >= 24)
+    {
+      g.setColour (juce::Colours::grey);
+      g.setFont (PinkXP::getFont (12.0f));
+      g.drawText (translatedText, freeStage, juce::Justification::centred, false);
+    }
+  };
+
   // 浮动态由 GLView 自己的 native OpenGL surface 直接渲染 projectM。
   // 不再绘制 Editor 共享帧，避免画面继续受主窗口 FBO 0 尺寸裁剪。
   if (isFloating())
@@ -2343,11 +2376,9 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
         if (! transparentHidden)
         {
           auto msg = glView->GetError().isEmpty()
-                         ? juce::String("Milkdrop initializing...")
+                         ? y2k::tr ("Milkdrop initializing...")
                          : y2k::trf ("Milkdrop error: {0}", y2k::tr (glView->GetError()));
-          g.setColour(juce::Colours::grey);
-          g.setFont(PinkXP::getFont(12.0f));
-          g.drawText(y2k::tr (msg), content, juce::Justification::centred, false);
+          drawStatusAvoidingOverlay (msg);
         }
       }
     }
@@ -2355,11 +2386,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
     if (! transparentBackdrop)
       g.fillAll(juce::Colours::black);
     if (! transparentHidden)
-    {
-      g.setColour(juce::Colours::grey);
-      g.setFont(PinkXP::getFont(12.0f));
-      g.drawText(y2k::tr ("Milkdrop initializing..."), content, juce::Justification::centred, false);
-    }
+      drawStatusAvoidingOverlay (y2k::tr ("Milkdrop initializing..."));
   }
 
   if (! transparentHidden && glView != nullptr && glView->IsRenderReady())
@@ -2378,7 +2405,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
   //     原生 NSOpenGLView（浮动态）/ 合成层之外的稳定可见性；同时它承载
   //     自己的悬停提示窗口（见 OverlayView::getTooltip）。
   if (focused_ && glView != nullptr && ! transparentHidden) {
-    auto topBar = content.withHeight(26);
+    auto topBar = getOverlayBounds(content);
     paintOverlayControlBar(g, topBar);
     paintLibraryButtons(g, content);
     if (isAutoRowExpanded_)
@@ -2636,18 +2663,19 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
   g.addTransform(juce::AffineTransform::translation(
       -static_cast<float>(offset.getX()),
       -static_cast<float>(offset.getY())));
-  owner_.paintOverlayControlBar(g, content);
+  auto topBar = owner_.getOverlayBounds(content);
+  owner_.paintOverlayControlBar(g, topBar);
   owner_.paintLibraryButtons(g, content);
   if (owner_.isAutoRowExpanded_)
-    owner_.paintAutoControlRow(g, content.withHeight(26));
+    owner_.paintAutoControlRow(g, topBar);
   if (owner_.isColorPanelOpen_)
-    owner_.paintColorPanel(g, content.withHeight(26));
+    owner_.paintColorPanel(g, topBar);
   if (owner_.isEffectsPanelOpen_)
-    owner_.paintEffectsPanel(g, content.withHeight(26));
+    owner_.paintEffectsPanel(g, topBar);
   if (owner_.isWavePanelOpen_)
-    owner_.paintWavePanel(g, content.withHeight(26));
+    owner_.paintWavePanel(g, topBar);
   if (owner_.isTweakPanelOpen_)
-    owner_.paintTweakPanel(g, content.withHeight(26));
+    owner_.paintTweakPanel(g, topBar);
   g.restoreState();
 #else
   juce::ignoreUnused(g);
@@ -3557,6 +3585,12 @@ void MilkdropModule::paintExportBusyOverlay (juce::Graphics& g, juce::Rectangle<
   if (content.isEmpty())
     return;
 
+  // When hosted inside PluginEditor / FloatingModuleWindow during a live video export,
+  // the host window renders the unified full-window VideoExportBusyShield across the entire UI;
+  // skip painting a second nested EXPORT LOCK card underneath it (keep standalone unit-test path intact).
+  if (editor_ != nullptr && ! exportBusyOverrideForTest_ && editor_->isMilkdropExportBusy())
+    return;
+
   // 1) High-contrast dark translucent scrim over live MilkDrop surface
   g.setColour (juce::Colour (0xc80d0914));
   g.fillRect (content);
@@ -4268,7 +4302,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     if (isAutoRowExpanded_ && glView != nullptr && !isDraggingSlider_)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto autoRow = getAutoRowBounds(topBar);
 
         // ---- 模式切换按钮点击（sec ↔ beat，仅插件宿主模式） ----
@@ -4315,7 +4349,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     if (isColorPanelOpen_ && glView != nullptr)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getColorPanelBounds(topBar);
 
         // Reset 按钮点击（重置 RGB + Bright 四行）
@@ -4363,7 +4397,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     if (isEffectsPanelOpen_ && glView != nullptr)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getEffectsPanelBounds(topBar);
 
         // Reset 按钮点击（重置所有已实现效果）
@@ -4407,7 +4441,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     if (isWavePanelOpen_ && glView != nullptr)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getWavePanelBounds(topBar);
 
         // Reset 按钮点击（恢复默认，关闭覆盖）
@@ -4500,7 +4534,7 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
     if (isTweakPanelOpen_ && glView != nullptr)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
 
         // Reset 按钮点击（恢复默认，所有偏移归零，实时生效）
@@ -4713,7 +4747,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     if (isDraggingSlider_)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto autoRow = getAutoRowBounds(topBar);
         auto sliderBounds = getSliderBounds(autoRow);
         float proportion = static_cast<float>(e.getPosition().x - sliderBounds.getX())
@@ -4732,7 +4766,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getColorPanelBounds(topBar);
         auto sb = getTintSliderBounds(panel, draggingTintRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -4748,7 +4782,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getWavePanelBounds(topBar);
         auto sb = getWaveSliderBounds(panel, draggingWaveRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -4764,7 +4798,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
         auto sb = getTweakSliderBounds(panel, draggingTweakRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -4780,7 +4814,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
         auto sb = getTweakIntSliderBounds(panel, draggingTweakIntRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -4795,7 +4829,7 @@ void MilkdropModule::mouseMove(const juce::MouseEvent& e)
     if (focused_ && isWavePanelOpen_ && glView != nullptr)
     {
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getWavePanelBounds(topBar);
         auto stepper = getWaveModeStepperBounds(panel);
         constexpr int kArrowW = 22;
@@ -4977,7 +5011,7 @@ ModulePanel::HoverHelp MilkdropModule::getHoverHelp (juce::Point<int> pos) const
                           y2k::tr ("Preset switching and auto-cycle are locked while video export is running. Controls resume automatically when export finishes.")));
     }
 
-    const auto topBar  = content.withHeight (26);
+    const auto topBar  = getOverlayBounds (content);
 
     // ---- 顶部控制栏 + 右下角收藏 / 切换库 ----
     //   ★ 不按 focused_ 早退：macOS 的控制栏由顶层 overlay 窗口绘制，聚焦状态
@@ -5181,7 +5215,7 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
         // 否则拖满 4 s 会被 checkOverlayAutoHide 判成 idle 而把控制栏藏掉。
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto autoRow = getAutoRowBounds(topBar);
         auto sliderBounds = getSliderBounds(autoRow);
         float proportion = static_cast<float>(e.getPosition().x - sliderBounds.getX())
@@ -5200,7 +5234,7 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getColorPanelBounds(topBar);
         auto sb = getTintSliderBounds(panel, draggingTintRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -5216,7 +5250,7 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getWavePanelBounds(topBar);
         auto sb = getWaveSliderBounds(panel, draggingWaveRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -5232,7 +5266,7 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
         auto sb = getTweakSliderBounds(panel, draggingTweakRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -5248,7 +5282,7 @@ void MilkdropModule::mouseDrag(const juce::MouseEvent& e)
     {
         touchOverlayIdleTimer();
         auto content = getContentBounds();
-        auto topBar = content.withHeight(26);
+        auto topBar = getOverlayBounds(content);
         auto panel = getTweakPanelBounds(topBar);
         auto sb = getTweakIntSliderBounds(panel, draggingTweakIntRow_);
         float proportion = static_cast<float>(e.getPosition().x - sb.getX())
@@ -5322,8 +5356,11 @@ int MilkdropModule::overlayTextBtnWidth()
 
 juce::Rectangle<int> MilkdropModule::getOverlayBounds(juce::Rectangle<int> content) const
 {
-    constexpr int kBarHeight = 26;
-    return content.withHeight(juce::jmin(kBarHeight, content.getHeight()));
+    constexpr int kSingleRowHeight = 26;
+    constexpr int kTwoRowHeight    = 50;
+    const bool useTwoRows = (content.getWidth() < 480 && content.getHeight() >= kTwoRowHeight);
+    const int barH = useTwoRows ? kTwoRowHeight : kSingleRowHeight;
+    return content.withHeight(juce::jmin(barH, content.getHeight()));
 }
 
 MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
@@ -5331,7 +5368,44 @@ MilkdropModule::OverlayBarLayout MilkdropModule::computeOverlayBarLayout(
 {
     constexpr int kBtnSize           = 22;
     constexpr int kNumTextBtns       = 7;   // keys / reset / tweak / wave / effects / color / auto
-    constexpr int kPreferredMinNameW = 32;  // 窄宽度（如默认 400px）下优先给预设名留出空间，且不与 < 重叠
+    constexpr int kPreferredMinNameW = 32;  // 窄宽度下优先给预设名留出空间，且不与 < 重叠
+
+    // 窄宽模式（< 480px）：自动换行为清晰 2 行布局 (#20.1)
+    //   第 1 行：[<] idx/total 完整预设标题 [>] [?]
+    //   第 2 行：[keys][reset][tweak][wave][effects][color][auto]
+    if (overlay.getWidth() < 480 && overlay.getHeight() >= 50)
+    {
+        constexpr int kEdgePad = 4;
+        constexpr int kNavGap  = 2;
+        constexpr int kRow2Gap = 2;
+        const int row1Y = overlay.getY() + 2;
+        const int row2Y = overlay.getY() + 26;
+
+        OverlayBarLayout l;
+        l.prevBtn   = { overlay.getX() + kEdgePad, row1Y, kBtnSize, kBtnSize };
+        l.randomBtn = { overlay.getRight() - kEdgePad - kBtnSize, row1Y, kBtnSize, kBtnSize };
+        l.nextBtn   = { l.randomBtn.getX() - kNavGap - kBtnSize, row1Y, kBtnSize, kBtnSize };
+
+        const int nameW = juce::jmax (0, l.nextBtn.getX() - l.prevBtn.getRight() - 6);
+        l.nameArea = { l.prevBtn.getRight() + 3, overlay.getY(), nameW, 25 };
+
+        const int availRow2 = juce::jmax (kNumTextBtns * 10,
+                                          overlay.getWidth() - 2 * kEdgePad - (kNumTextBtns - 1) * kRow2Gap);
+        const int baseW = availRow2 / kNumTextBtns;
+        const int rem   = availRow2 % kNumTextBtns;
+        juce::Rectangle<int>* row2Btns[kNumTextBtns] = {
+            &l.keyLockBtn, &l.resetAllBtn, &l.tweakBtn, &l.waveBtn,
+            &l.effectsBtn, &l.colorBtn, &l.autoBtn
+        };
+        int curX = overlay.getX() + kEdgePad;
+        for (int i = 0; i < kNumTextBtns; ++i)
+        {
+            const int bw = baseW + (i >= (kNumTextBtns - rem) ? 1 : 0);
+            *row2Btns[i] = { curX, row2Y, bw, kBtnSize };
+            curX += bw + kRow2Gap;
+        }
+        return l;
+    }
 
     const int idealTextBtnW = overlayTextBtnWidth();
     int edgePad  = 4;
@@ -5524,12 +5598,59 @@ void MilkdropModule::resetAllUserEffects()
 
 namespace
 {
+    float milkdropSrgbToLinear (juce::uint8 ch) noexcept
+    {
+        const float x = (float) ch / 255.0f;
+        return (x <= 0.04045f) ? (x / 12.92f) : std::pow ((x + 0.055f) / 1.055f, 2.4f);
+    }
+
+    float milkdropRelativeLuminance (juce::Colour c) noexcept
+    {
+        return 0.2126f * milkdropSrgbToLinear (c.getRed())
+             + 0.7152f * milkdropSrgbToLinear (c.getGreen())
+             + 0.0722f * milkdropSrgbToLinear (c.getBlue());
+    }
+
+    // 亮色主题（如 Paper Grey，PinkXP::sel = #2B2B30）下，MilkDrop 暗色 HUD 叠加层的激活按钮与面板标题
+    //   若直接使用低亮度 sel 会呈现黑底黑块；相对亮度 < 0.35f 时自动提亮为高对比清亮强调色 (#01.1)。
+    juce::Colour milkdropHudAccent() noexcept
+    {
+        const auto base = PinkXP::sel;
+        if (milkdropRelativeLuminance (base) >= 0.35f)
+            return base;
+
+        if (base.getSaturation() < 0.14f)
+            return juce::Colour (0xFFEAEFF8);
+
+        for (float t = 0.35f; t <= 0.85f; t += 0.10f)
+        {
+            const auto candidate = PinkXP::interpolateOkLab (base, juce::Colours::white, t);
+            if (milkdropRelativeLuminance (candidate) >= 0.52f)
+                return candidate;
+        }
+        return base.interpolatedWith (juce::Colours::white, 0.78f);
+    }
+
+    juce::Colour milkdropHudTitleAccent() noexcept
+    {
+        if (milkdropRelativeLuminance (PinkXP::sel) < 0.35f
+            || milkdropRelativeLuminance (PinkXP::pink300) < 0.38f)
+        {
+            if (milkdropRelativeLuminance (PinkXP::pink300) >= 0.50f)
+                return PinkXP::pink300;
+            return milkdropHudAccent();
+        }
+        return PinkXP::pink300;
+    }
+
     void drawMilkdropOverlaySurface (juce::Graphics& g, juce::Rectangle<int> r, bool isTopBar)
     {
         if (r.isEmpty())
             return;
 
         const auto& t = PinkXP::getSkinTokens();
+        const auto hudSel   = milkdropHudAccent();
+        const auto hudTitle = milkdropHudTitleAccent();
         switch (t.frameStyle)
         {
             case PinkXP::FrameStyle::pixelBevel:
@@ -5542,7 +5663,7 @@ namespace
                 g.fillRect (r.getX(), r.getY(), 1, r.getHeight());
                 g.setColour (PinkXP::dark.withAlpha (0.90f));
                 g.fillRect (r.getRight() - 1, r.getY(), 1, r.getHeight());
-                g.setColour (PinkXP::pink300.withAlpha (isTopBar ? 0.78f : 0.56f));
+                g.setColour (hudTitle.withAlpha (isTopBar ? 0.78f : 0.56f));
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
             }
@@ -5567,8 +5688,8 @@ namespace
                 // 底部 2px 机加工金属接缝（1px 暗槽 + 1px 主题金属亮沿）
                 g.setColour (juce::Colours::black.withAlpha (0.78f));
                 g.fillRect (r.getX(), r.getBottom() - 1, r.getWidth(), 1);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.32f)
-                                        .withAlpha (isTopBar ? 0.78f : 0.56f));
+                g.setColour (hudSel.interpolatedWith (juce::Colours::white, 0.32f)
+                                   .withAlpha (isTopBar ? 0.78f : 0.56f));
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
             }
@@ -5591,8 +5712,8 @@ namespace
                 g.setColour (juce::Colours::white.withAlpha (0.12f));
                 g.fillRect (r.getX(), r.getY(), 1, r.getHeight());
                 g.fillRect (r.getRight() - 1, r.getY(), 1, r.getHeight());
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.32f)
-                                        .withAlpha (isTopBar ? 0.72f : 0.52f));
+                g.setColour (hudSel.interpolatedWith (juce::Colours::white, 0.32f)
+                                   .withAlpha (isTopBar ? 0.72f : 0.52f));
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
             }
@@ -5602,16 +5723,16 @@ namespace
                 // Neon Cyber：深黑曜石赛博控制台 + 顶部微激光沿 + 底部双通道发光霓虹底轨
                 g.setColour (juce::Colour (0x07, 0x05, 0x0e).withAlpha (isTopBar ? 0.90f : 0.86f));
                 g.fillRect (r);
-                g.setColour (PinkXP::sel.withAlpha (0.28f));
+                g.setColour (hudSel.withAlpha (0.28f));
                 g.fillRect (r.getX(), r.getY(), r.getWidth(), 1);
-                g.setColour (PinkXP::sel.withAlpha (0.30f));
+                g.setColour (hudSel.withAlpha (0.30f));
                 g.fillRect (r.getX(), r.getY(), 1, r.getHeight());
                 g.fillRect (r.getRight() - 1, r.getY(), 1, r.getHeight());
                 // 双通道发光霓虹底轨（宽柔光晕 + 灼热白芯）
-                g.setColour (PinkXP::sel.withAlpha (isTopBar ? 0.30f : 0.22f));
+                g.setColour (hudSel.withAlpha (isTopBar ? 0.30f : 0.22f));
                 g.fillRect (r.getX(), r.getBottom() - 2, r.getWidth(), 3);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.42f)
-                                        .withAlpha (isTopBar ? 0.95f : 0.74f));
+                g.setColour (hudSel.interpolatedWith (juce::Colours::white, 0.42f)
+                                   .withAlpha (isTopBar ? 0.95f : 0.74f));
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
             }
@@ -5624,7 +5745,7 @@ namespace
                 g.setColour (juce::Colours::black.withAlpha (0.20f));
                 for (int py = r.getY() + 1; py < r.getBottom(); py += 2)
                     g.fillRect (r.getX(), py, r.getWidth(), 1);
-                g.setColour (PinkXP::sel.withAlpha (isTopBar ? 0.82f : 0.64f));
+                g.setColour (hudSel.withAlpha (isTopBar ? 0.82f : 0.64f));
                 g.drawRect (r, 1);
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
@@ -5648,7 +5769,7 @@ namespace
                     g.fillRect (r.getX(), r.getY(), 1, r.getHeight());
                     g.fillRect (r.getRight() - 1, r.getY(), 1, r.getHeight());
                 }
-                g.setColour (PinkXP::sel.withAlpha (isTopBar ? 0.52f : 0.36f));
+                g.setColour (hudSel.withAlpha (isTopBar ? 0.56f : 0.40f));
                 g.fillRect (r.getX(), r.getBottom(), r.getWidth(), 1);
                 return;
             }
@@ -5669,6 +5790,8 @@ namespace
             return juce::Colour (0xEE, 0xEE, 0xEE);
 
         const auto& t = PinkXP::getSkinTokens();
+        const auto hudSel     = milkdropHudAccent();
+        const bool lowLumSel  = (milkdropRelativeLuminance (PinkXP::sel) < 0.35f);
         switch (t.frameStyle)
         {
             case PinkXP::FrameStyle::pixelBevel:
@@ -5676,7 +5799,8 @@ namespace
                 // Pixel XP：全态纯正 0px Win95 硬斜角按钮（绝无圆角，绝无平框混搭）
                 if (pressed || (active && ! translucentActive))
                 {
-                    const auto fill = pressed ? PinkXP::pink200 : PinkXP::pink100;
+                    const auto baseFill = pressed ? PinkXP::pink200 : PinkXP::pink100;
+                    const auto fill     = (milkdropRelativeLuminance (baseFill) < 0.35f) ? hudSel : baseFill;
                     PinkXP::drawPressed (g, r, fill);
                     if (active && r.getWidth() >= 8 && r.getHeight() >= 8)
                     {
@@ -5687,7 +5811,7 @@ namespace
                 }
                 if (active && translucentActive)
                 {
-                    g.setColour (PinkXP::pink300.withAlpha (0.34f));
+                    g.setColour (hudSel.withAlpha (0.36f));
                     g.fillRect (r);
                     g.setColour (PinkXP::dark.withAlpha (0.92f));
                     g.fillRect (r.getX(), r.getY(), r.getWidth(), 1);
@@ -5695,16 +5819,17 @@ namespace
                     g.setColour (PinkXP::hl.withAlpha (0.72f));
                     g.fillRect (r.getX() + 1, r.getBottom() - 1, r.getWidth() - 1, 1);
                     g.fillRect (r.getRight() - 1, r.getY() + 1, 1, r.getHeight() - 1);
-                    return PinkXP::pink200;
+                    return lowLumSel ? hudSel : PinkXP::pink200;
                 }
                 if (hovered)
                 {
-                    PinkXP::drawRaised (g, r, PinkXP::pink200);
-                    return PinkXP::readableInkOn (PinkXP::pink200);
+                    const auto hoverFill = (milkdropRelativeLuminance (PinkXP::pink200) < 0.35f) ? hudSel : PinkXP::pink200;
+                    PinkXP::drawRaised (g, r, hoverFill);
+                    return PinkXP::readableInkOn (hoverFill);
                 }
 
                 // 常规暗底 Win95 凸起斜角按键
-                const auto bg = accentAlert ? PinkXP::pink500.withAlpha (0.58f)
+                const auto bg = accentAlert ? hudSel.withAlpha (0.58f)
                               : muted       ? juce::Colour (0x24, 0x23, 0x2c).withAlpha (0.74f)
                                             : juce::Colour (0x35, 0x33, 0x40).withAlpha (0.86f);
                 g.setColour (bg);
@@ -5722,7 +5847,7 @@ namespace
                     g.fillRect (r.getX() + 1, r.getBottom() - 2, r.getWidth() - 2, 1);
                     g.fillRect (r.getRight() - 2, r.getY() + 1, 1, r.getHeight() - 2);
                 }
-                return accentAlert ? PinkXP::pink50
+                return accentAlert ? PinkXP::readableInkOn (hudSel)
                      : muted       ? juce::Colour (0xDD, 0xDD, 0xDD).withAlpha (0.58f)
                                    : juce::Colour (0xEE, 0xEE, 0xEE);
             }
@@ -5732,16 +5857,17 @@ namespace
                 // Millennium Chrome：阳极枪灰 / 拉丝铝硬件按键（全态 0px 机加工斜角 + 4-stop 折痕高光）
                 if (pressed || (active && ! translucentActive))
                 {
-                    const auto fill = pressed ? PinkXP::pink200 : PinkXP::btnFace;
+                    const auto baseFill = pressed ? PinkXP::pink200 : PinkXP::btnFace;
+                    const auto fill     = (milkdropRelativeLuminance (baseFill) < 0.35f) ? hudSel : baseFill;
                     PinkXP::Craft::drawControlChrome (g, r, fill,
                                                       pressed ? PinkXP::ControlState::pressed : PinkXP::ControlState::active,
                                                       0.0f);
                     return PinkXP::readableInkOn (fill);
                 }
 
-                const auto base = (active && translucentActive) ? PinkXP::sel.interpolatedWith (juce::Colour (0x2c, 0x30, 0x3a), 0.55f).withAlpha (0.86f)
+                const auto base = (active && translucentActive) ? hudSel.interpolatedWith (juce::Colour (0x2c, 0x30, 0x3a), 0.55f).withAlpha (0.86f)
                                 : hovered     ? juce::Colour (0x4c, 0x52, 0x60).withAlpha (0.92f)
-                                : accentAlert ? PinkXP::sel.interpolatedWith (juce::Colour (0x36, 0x22, 0x2a), 0.45f).withAlpha (0.86f)
+                                : accentAlert ? hudSel.interpolatedWith (juce::Colour (0x36, 0x22, 0x2a), 0.45f).withAlpha (0.86f)
                                 : muted       ? juce::Colour (0x24, 0x26, 0x2e).withAlpha (0.76f)
                                               : juce::Colour (0x36, 0x3a, 0x45).withAlpha (0.88f);
                 juce::ColourGradient grad (base.interpolatedWith (juce::Colours::white, hovered ? 0.34f : 0.26f),
@@ -5767,7 +5893,7 @@ namespace
                 if ((active && translucentActive) && r.getWidth() >= 8 && r.getHeight() >= 8)
                 {
                     // 锁定 / 自动开关硬件 LED 指示条
-                    g.setColour (PinkXP::sel);
+                    g.setColour (hudSel);
                     g.fillRect (r.getX() + 2, r.getBottom() - 3, r.getWidth() - 4, 2);
                 }
                 return (active && translucentActive) ? juce::Colours::white.withAlpha (0.96f)
@@ -5783,10 +5909,10 @@ namespace
                 const auto rf   = r.toFloat();
                 const float rad = juce::jmin (5.0f, juce::jmin (t.controlRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.48f));
                 const bool hot  = pressed || active;
-                const auto base = (active && translucentActive) ? PinkXP::sel.withAlpha (0.42f)
-                                : hot         ? PinkXP::sel.withAlpha (pressed ? 0.92f : 0.84f)
+                const auto base = (active && translucentActive) ? hudSel.withAlpha (0.42f)
+                                : hot         ? hudSel.withAlpha (pressed ? 0.94f : 0.88f)
                                 : hovered     ? juce::Colours::white.withAlpha (0.28f)
-                                : accentAlert ? PinkXP::pink400.withAlpha (0.46f)
+                                : accentAlert ? hudSel.withAlpha (0.46f)
                                 : muted       ? juce::Colours::white.withAlpha (0.08f)
                                               : juce::Colours::white.withAlpha (0.17f);
                 g.setColour (base);
@@ -5802,14 +5928,14 @@ namespace
                     g.setGradientFill (dome);
                     g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.5f));
                 }
-                const auto border = (hot || hovered) ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.38f).withAlpha (0.88f)
-                                  : accentAlert      ? PinkXP::pink200.withAlpha (0.92f)
+                const auto border = (hot || hovered) ? hudSel.interpolatedWith (juce::Colours::white, 0.38f).withAlpha (0.92f)
+                                  : accentAlert      ? hudSel.interpolatedWith (juce::Colours::white, 0.25f).withAlpha (0.92f)
                                                      : juce::Colours::white.withAlpha (muted ? 0.18f : 0.34f);
                 g.setColour (border);
                 g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-                return (hot && ! translucentActive) ? PinkXP::readableInkOn (PinkXP::sel)
+                return (hot && ! translucentActive) ? PinkXP::readableInkOn (hudSel)
                      : (active && translucentActive) ? juce::Colours::white.withAlpha (0.96f)
-                     : accentAlert ? PinkXP::pink50
+                     : accentAlert ? PinkXP::readableInkOn (hudSel)
                      : muted       ? juce::Colour (0xDD, 0xDD, 0xDD).withAlpha (0.58f)
                                    : juce::Colours::white.withAlpha (0.95f);
             }
@@ -5820,31 +5946,33 @@ namespace
                 const auto rf   = r.toFloat();
                 const float rad = juce::jmin (2.0f, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.25f);
                 const bool hot  = pressed || active;
-                const auto bg   = (active && translucentActive) ? PinkXP::sel.withAlpha (0.32f)
-                                : hot         ? PinkXP::sel.withAlpha (pressed ? 0.48f : 0.34f)
-                                : hovered     ? PinkXP::sel.withAlpha (0.22f)
-                                : accentAlert ? PinkXP::pink400.withAlpha (0.34f)
+                const auto bg   = (active && translucentActive) ? hudSel.withAlpha (0.32f)
+                                : hot         ? hudSel.withAlpha (pressed ? (lowLumSel ? 0.90f : 0.48f) : (lowLumSel ? 0.84f : 0.34f))
+                                : hovered     ? hudSel.withAlpha (0.22f)
+                                : accentAlert ? hudSel.withAlpha (0.34f)
                                               : juce::Colour (0x0b, 0x07, 0x16).withAlpha (muted ? 0.68f : 0.86f);
                 g.setColour (bg);
                 g.fillRoundedRectangle (rf, rad);
                 if (hot || hovered || accentAlert)
                 {
-                    g.setColour (PinkXP::sel.withAlpha (0.42f));
+                    g.setColour (hudSel.withAlpha (0.48f));
                     g.drawRoundedRectangle (rf.reduced (0.5f), rad, 2.0f);
-                    g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, hot ? 0.54f : 0.34f));
+                    g.setColour (hudSel.interpolatedWith (juce::Colours::white, hot ? 0.54f : 0.34f));
                     g.drawRoundedRectangle (rf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 1.0f);
                     if ((active && translucentActive) && r.getWidth() >= 8 && r.getHeight() >= 8)
                     {
-                        g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.45f));
+                        g.setColour (hudSel.interpolatedWith (juce::Colours::white, 0.45f));
                         g.fillRect (r.getX() + 2, r.getBottom() - 3, r.getWidth() - 4, 2);
                     }
                 }
                 else
                 {
-                    g.setColour (PinkXP::sel.withAlpha (muted ? 0.34f : 0.62f));
+                    g.setColour (hudSel.withAlpha (muted ? 0.34f : 0.62f));
                     g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
                 }
-                return (hot || accentAlert) ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.78f)
+                if (hot && ! translucentActive && lowLumSel)
+                    return PinkXP::readableInkOn (hudSel);
+                return (hot || accentAlert) ? hudSel.interpolatedWith (juce::Colours::white, 0.78f)
                      : muted                ? juce::Colour (0xDD, 0xDD, 0xDD).withAlpha (0.56f)
                                             : juce::Colour (0xF0, 0xEE, 0xF8);
             }
@@ -5855,20 +5983,20 @@ namespace
                 const bool hot = pressed || active;
                 if (hot && ! translucentActive)
                 {
-                    g.setColour (PinkXP::sel);
+                    g.setColour (hudSel);
                     g.fillRect (r);
-                    return PinkXP::readableInkOn (PinkXP::sel);
+                    return PinkXP::readableInkOn (hudSel);
                 }
-                const auto bg = (active && translucentActive) ? PinkXP::sel.withAlpha (0.34f)
-                              : hovered     ? PinkXP::sel.withAlpha (0.24f)
-                              : accentAlert ? PinkXP::sel.withAlpha (0.32f)
+                const auto bg = (active && translucentActive) ? hudSel.withAlpha (0.34f)
+                              : hovered     ? hudSel.withAlpha (0.24f)
+                              : accentAlert ? hudSel.withAlpha (0.32f)
                                             : juce::Colour (0x05, 0x0b, 0x07).withAlpha (0.86f);
                 g.setColour (bg);
                 g.fillRect (r);
-                g.setColour (PinkXP::sel.withAlpha ((hovered || accentAlert || active) ? 0.96f : (muted ? 0.40f : 0.72f)));
+                g.setColour (hudSel.withAlpha ((hovered || accentAlert || active) ? 0.96f : (muted ? 0.40f : 0.72f)));
                 g.drawRect (r, 1);
-                return (hovered || accentAlert || active) ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.30f)
-                     : muted                              ? PinkXP::sel.withAlpha (0.55f)
+                return (hovered || accentAlert || active) ? hudSel.interpolatedWith (juce::Colours::white, 0.30f)
+                     : muted                              ? hudSel.withAlpha (0.55f)
                                                           : juce::Colour (0xEC, 0xF4, 0xEE);
             }
 
@@ -5879,10 +6007,10 @@ namespace
                 const auto rf   = r.toFloat();
                 const float rad = juce::jmin (t.controlRadius, juce::jmin (rf.getWidth(), rf.getHeight()) * 0.48f);
                 const bool hot  = pressed || active;
-                const auto bg   = (active && translucentActive) ? PinkXP::sel.withAlpha (0.36f)
-                                : hot         ? PinkXP::sel.withAlpha (pressed ? 0.94f : 0.86f)
+                const auto bg   = (active && translucentActive) ? hudSel.withAlpha (0.36f)
+                                : hot         ? hudSel.withAlpha (pressed ? 0.96f : (lowLumSel ? 0.94f : 0.86f))
                                 : hovered     ? juce::Colours::white.withAlpha (0.20f)
-                                : accentAlert ? PinkXP::sel.withAlpha (0.28f)
+                                : accentAlert ? hudSel.withAlpha (lowLumSel ? 0.82f : 0.28f)
                                 : muted       ? juce::Colours::white.withAlpha (0.055f)
                                               : juce::Colours::white.withAlpha (0.115f);
                 g.setColour (bg);
@@ -5894,15 +6022,15 @@ namespace
                     g.fillRoundedRectangle (rf.withHeight (rf.getHeight() * 0.45f), rad);
                 }
 
-                const auto border = hot         ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.22f)
-                                  : hovered     ? PinkXP::sel.withAlpha (0.78f)
-                                  : accentAlert ? PinkXP::sel.withAlpha (0.85f)
+                const auto border = hot         ? hudSel.interpolatedWith (juce::Colours::white, 0.25f)
+                                  : hovered     ? hudSel.withAlpha (0.82f)
+                                  : accentAlert ? hudSel.withAlpha (0.88f)
                                                 : juce::Colours::white.withAlpha (muted ? 0.12f : 0.20f);
                 g.setColour (border);
                 g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-                return (hot && ! translucentActive) ? PinkXP::readableInkOn (PinkXP::sel)
-                     : (active && translucentActive) ? PinkXP::sel.interpolatedWith (juce::Colours::white, 0.55f)
-                     : accentAlert ? juce::Colours::white.withAlpha (0.96f)
+                return (hot && ! translucentActive) ? PinkXP::readableInkOn (hudSel)
+                     : (active && translucentActive) ? hudSel.interpolatedWith (juce::Colours::white, 0.55f)
+                     : accentAlert ? (lowLumSel ? PinkXP::readableInkOn (hudSel) : juce::Colours::white.withAlpha (0.96f))
                      : muted       ? juce::Colour (0xDD, 0xDD, 0xDD).withAlpha (0.52f)
                                    : juce::Colour (0xF2, 0xF2, 0xF4);
             }
@@ -6218,16 +6346,22 @@ namespace
 
 void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<int> content)
 {
-    constexpr int kBarHeight = 26;
+    constexpr int kMinBarHeight = 26;
 
-    if (content.getHeight() < kBarHeight)
+    if (content.getHeight() < kMinBarHeight)
         return;
 
-    auto bar = content.withHeight(kBarHeight);
+    auto bar = getOverlayBounds(content);
     const auto& tokens = PinkXP::getSkinTokens();
+    const auto hudTitle = milkdropHudTitleAccent();
 
     // 风格化半透明暗色控制台容器
     drawMilkdropOverlaySurface (g, bar, true);
+    if (bar.getHeight() >= 50)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.fillRect (bar.getX() + 4, bar.getY() + 25, juce::jmax (1, bar.getWidth() - 8), 1);
+    }
 
     // 按钮位置: [<] nameArea [keys] [reset] [tweak] [wave] [effects] [color] [auto] [>] [?]
     const auto layout = computeOverlayBarLayout(bar);
@@ -6268,9 +6402,8 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         auto tr = r;
         if (pressed)
             tr.translate (1, 1);
-        // 图标字符（< / > / ?）：恒用英文 UI 字体，不随语言切换变样
-        g.setFont (PinkXP::SymbolGlyphs::iconFont (9.0f, juce::Font::bold));
-        g.drawText (y2k::tr (text), tr, juce::Justification::centred, false);
+        // 图标字符（< / > / ?）：走 drawIconGlyph 按字形真实墨迹光学居中，在现代简约等矢量字体下亦清晰居中
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, text, tr, 9.5f, fg, 0, 0);
     };
 
     drawBtn(prevBtn,   "<",   OverlayButton::kPrev);
@@ -6328,7 +6461,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     bool namePressed = (pressedOverlayBtn_ == OverlayButton::kPresetName);
     if (namePressed)
     {
-        g.setColour(PinkXP::pink300.withAlpha(0.18f));
+        g.setColour(hudTitle.withAlpha(0.18f));
         if (! tokens.pixelSnapped && tokens.controlRadius > 0.5f)
             g.fillRoundedRectangle(nameArea.toFloat(), juce::jmin(tokens.controlRadius, 4.0f));
         else
@@ -6336,7 +6469,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
     }
     else if (nameHovered)
     {
-        g.setColour(PinkXP::pink300.withAlpha(0.45f));
+        g.setColour(hudTitle.withAlpha(0.45f));
         g.fillRect(nameArea.getX(), nameArea.getBottom() - 1, nameArea.getWidth(), 1);
     }
 
@@ -6347,7 +6480,7 @@ void MilkdropModule::paintOverlayControlBar(juce::Graphics& g, juce::Rectangle<i
         const auto idxRect = nameArea.withWidth(juce::jmin((int)idxW, nameArea.getWidth()));
         nameRect = nameArea.withTrimmedLeft(idxRect.getWidth());
 
-        g.setColour(PinkXP::pink300.withAlpha(namePressed ? 1.0f : 0.95f));
+        g.setColour(hudTitle.withAlpha(namePressed ? 1.0f : 0.95f));
         g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
         g.drawText(idxPart, idxRect, juce::Justification::centredLeft, true);
     }
@@ -6605,25 +6738,27 @@ MilkdropModule::AutoIntervalDialog::AutoIntervalDialog(
     setInterceptsMouseClicks(true, true);
 
     const auto dlgStyle = PinkXP::getSkinTokens().frameStyle;
-    const bool themedDlg = (dlgStyle == PinkXP::FrameStyle::machinedChrome
+    const bool themedDlg = (dlgStyle == PinkXP::FrameStyle::modernStudio
+                            || dlgStyle == PinkXP::FrameStyle::machinedChrome
                             || dlgStyle == PinkXP::FrameStyle::frostedGlass
                             || dlgStyle == PinkXP::FrameStyle::neonTube
                             || dlgStyle == PinkXP::FrameStyle::crtPhosphor);
-    const auto edFont = PinkXP::getFont(11.0f, juce::Font::plain);
-    editor_.setFont(edFont);
-    editor_.setColour(juce::TextEditor::backgroundColourId,
-                      themedDlg ? PinkXP::content : PinkXP::pink50);
-    editor_.setColour(juce::TextEditor::textColourId,
-                      themedDlg ? PinkXP::readableInkOn(PinkXP::content) : PinkXP::ink);
+    PinkXP::styleSafeTextEditor(editor_, 11.5f, juce::Font::plain, true);
+    const auto bgCol = themedDlg ? PinkXP::content : PinkXP::pink50;
+    const auto fgCol = PinkXP::readableInkOn(bgCol);
+    editor_.setColour(juce::TextEditor::backgroundColourId, bgCol);
+    editor_.setColour(juce::TextEditor::textColourId,       fgCol);
     editor_.setColour(juce::TextEditor::outlineColourId,
                       (dlgStyle == PinkXP::FrameStyle::neonTube || dlgStyle == PinkXP::FrameStyle::crtPhosphor)
                           ? PinkXP::sel.withAlpha(0.75f)
-                          : (themedDlg ? PinkXP::dark.withAlpha(0.80f) : PinkXP::pink600.withAlpha(0.6f)));
+                          : (dlgStyle == PinkXP::FrameStyle::modernStudio
+                                 ? PinkXP::skinHairlineOn(bgCol, 0.24f)
+                                 : (themedDlg ? PinkXP::dark.withAlpha(0.80f) : PinkXP::pink600.withAlpha(0.6f))));
     editor_.setColour(juce::TextEditor::focusedOutlineColourId,
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(8, "0123456789.");
     editor_.setText(juce::String(current, 3), juce::dontSendNotification);
-    editor_.applyFontToAllText(edFont, true);
+    editor_.applyColourToAllText(fgCol, true);
     editor_.setSelectAllWhenFocused(true);
     editor_.onReturnKey = [this] { dismiss(true); };
     editor_.onEscapeKey = [this] { dismiss(false); };
@@ -6664,11 +6799,12 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
 
     // 对话框外壳与标题栏跟随当前 Skin
     const auto& dlgTokens  = PinkXP::getSkinTokens();
+    const bool isModernDlg = (dlgTokens.frameStyle == PinkXP::FrameStyle::modernStudio);
     const bool isChromeDlg = (dlgTokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
     const bool isGlassDlg  = (dlgTokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool isNeonDlg   = (dlgTokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrtDlg    = (dlgTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool hasStyledCard = (isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
+    const bool hasStyledCard = (isModernDlg || isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
     PinkXP::drawRaised(g, dlg, PinkXP::face);
     auto titleBar = juce::Rectangle<int>(dlg.getX() + 2, dlg.getY() + 2, dlg.getWidth() - 4, 22);
     PinkXP::drawPinkTitleBar(g, titleBar, y2k::tr ("Set Auto Interval"), 10.0f);
@@ -6678,7 +6814,9 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
     if (hasStyledCard)
     {
         const bool isDarkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        const auto plateFill  = isNeonDlg  ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::black, 0.24f)
+        const auto plateFill  = isModernDlg ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::white, 0.05f)
+                                                          : PinkXP::content)
+                              : isNeonDlg  ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::black, 0.24f)
                                                          : PinkXP::face.interpolatedWith(PinkXP::content, 0.48f))
                               : isCrtDlg   ? PinkXP::content.interpolatedWith(PinkXP::face, 0.25f)
                               : isGlassDlg ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::white, 0.08f)
@@ -6691,12 +6829,12 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
         {
             PinkXP::Craft::drawPanelWell(g, bodyPlate, plateFill, PinkXP::WellKind::card);
         }
-        else if (isGlassDlg)
+        else if (isGlassDlg || isModernDlg)
         {
             const auto rf = bodyPlate.toFloat();
             g.setColour(plateFill);
             g.fillRoundedRectangle(rf, dlgTokens.cardRadius);
-            g.setColour(PinkXP::dark.withAlpha(0.32f));
+            g.setColour(isModernDlg ? PinkXP::skinHairlineOn(plateFill, 0.22f) : PinkXP::dark.withAlpha(0.32f));
             g.drawRoundedRectangle(rf.reduced(0.5f), dlgTokens.cardRadius, 1.0f);
         }
         else if (isNeonDlg || isCrtDlg)
@@ -6717,7 +6855,12 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
         }
 
         const int seamY = dlg.getBottom() - 40;
-        if (isChromeDlg)
+        if (isModernDlg)
+        {
+            g.setColour(PinkXP::skinHairlineOn(PinkXP::face, 0.18f));
+            g.fillRect(dlg.getX() + 8, seamY, dlg.getWidth() - 16, 1);
+        }
+        else if (isChromeDlg)
         {
             g.setColour(PinkXP::dark.withAlpha(isDarkFace ? 0.72f : 0.48f));
             g.fillRect(dlg.getX() + 8, seamY, dlg.getWidth() - 16, 1);
@@ -6749,7 +6892,7 @@ void MilkdropModule::AutoIntervalDialog::paint(juce::Graphics& g)
     // OK 按钮（右侧）
     auto goRect = juce::Rectangle<int>(
         dlg.getRight() - 66, dlg.getBottom() - 34, 54, 22);
-    const auto goFill = isCrtDlg ? PinkXP::sel : PinkXP::btnFace;
+    const auto goFill = (isCrtDlg || isModernDlg) ? PinkXP::sel : PinkXP::btnFace;
     PinkXP::Craft::drawControlChrome(g, goRect, goFill,
                                      hasStyledCard ? PinkXP::ControlState::active : PinkXP::ControlState::normal);
     g.setColour(PinkXP::readableInkOn(goFill));
@@ -6812,25 +6955,27 @@ MilkdropModule::PresetJumpDialog::PresetJumpDialog(
     setInterceptsMouseClicks(true, true);
 
     const auto dlgStyle = PinkXP::getSkinTokens().frameStyle;
-    const bool themedDlg = (dlgStyle == PinkXP::FrameStyle::machinedChrome
+    const bool themedDlg = (dlgStyle == PinkXP::FrameStyle::modernStudio
+                            || dlgStyle == PinkXP::FrameStyle::machinedChrome
                             || dlgStyle == PinkXP::FrameStyle::frostedGlass
                             || dlgStyle == PinkXP::FrameStyle::neonTube
                             || dlgStyle == PinkXP::FrameStyle::crtPhosphor);
-    const auto edFont = PinkXP::getFont(11.0f, juce::Font::plain);
-    editor_.setFont(edFont);
-    editor_.setColour(juce::TextEditor::backgroundColourId,
-                      themedDlg ? PinkXP::content : PinkXP::pink50);
-    editor_.setColour(juce::TextEditor::textColourId,
-                      themedDlg ? PinkXP::readableInkOn(PinkXP::content) : PinkXP::ink);
+    PinkXP::styleSafeTextEditor(editor_, 11.5f, juce::Font::plain, true);
+    const auto bgCol = themedDlg ? PinkXP::content : PinkXP::pink50;
+    const auto fgCol = PinkXP::readableInkOn(bgCol);
+    editor_.setColour(juce::TextEditor::backgroundColourId, bgCol);
+    editor_.setColour(juce::TextEditor::textColourId,       fgCol);
     editor_.setColour(juce::TextEditor::outlineColourId,
                       (dlgStyle == PinkXP::FrameStyle::neonTube || dlgStyle == PinkXP::FrameStyle::crtPhosphor)
                           ? PinkXP::sel.withAlpha(0.75f)
-                          : (themedDlg ? PinkXP::dark.withAlpha(0.80f) : PinkXP::pink600.withAlpha(0.6f)));
+                          : (dlgStyle == PinkXP::FrameStyle::modernStudio
+                                 ? PinkXP::skinHairlineOn(bgCol, 0.24f)
+                                 : (themedDlg ? PinkXP::dark.withAlpha(0.80f) : PinkXP::pink600.withAlpha(0.6f))));
     editor_.setColour(juce::TextEditor::focusedOutlineColourId,
                       themedDlg ? PinkXP::sel : PinkXP::pink500.withAlpha(0.9f));
     editor_.setInputRestrictions(6, "0123456789");
     editor_.setText(juce::String(current + 1), juce::dontSendNotification);
-    editor_.applyFontToAllText(edFont, true);
+    editor_.applyColourToAllText(fgCol, true);
     editor_.setSelectAllWhenFocused(true);
     editor_.onReturnKey = [this] { dismiss(true); };
     editor_.onEscapeKey = [this] { dismiss(false); };
@@ -6872,11 +7017,12 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
 
     // 对话框外壳与标题栏跟随当前 Skin
     const auto& dlgTokens  = PinkXP::getSkinTokens();
+    const bool isModernDlg = (dlgTokens.frameStyle == PinkXP::FrameStyle::modernStudio);
     const bool isChromeDlg = (dlgTokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
     const bool isGlassDlg  = (dlgTokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
     const bool isNeonDlg   = (dlgTokens.frameStyle == PinkXP::FrameStyle::neonTube);
     const bool isCrtDlg    = (dlgTokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool hasStyledCard = (isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
+    const bool hasStyledCard = (isModernDlg || isChromeDlg || isGlassDlg || isNeonDlg || isCrtDlg);
     PinkXP::drawRaised(g, dlg, PinkXP::face);
     auto titleBar = juce::Rectangle<int>(dlg.getX() + 2, dlg.getY() + 2, dlg.getWidth() - 4, 22);
     PinkXP::drawPinkTitleBar(g, titleBar, y2k::tr ("Jump to Preset"), 10.0f);
@@ -6886,7 +7032,9 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
     if (hasStyledCard)
     {
         const bool isDarkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-        const auto plateFill  = isNeonDlg  ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::black, 0.24f)
+        const auto plateFill  = isModernDlg ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::white, 0.05f)
+                                                          : PinkXP::content)
+                              : isNeonDlg  ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::black, 0.24f)
                                                          : PinkXP::face.interpolatedWith(PinkXP::content, 0.48f))
                               : isCrtDlg   ? PinkXP::content.interpolatedWith(PinkXP::face, 0.25f)
                               : isGlassDlg ? (isDarkFace ? PinkXP::face.interpolatedWith(juce::Colours::white, 0.08f)
@@ -6899,12 +7047,12 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
         {
             PinkXP::Craft::drawPanelWell(g, bodyPlate, plateFill, PinkXP::WellKind::card);
         }
-        else if (isGlassDlg)
+        else if (isGlassDlg || isModernDlg)
         {
             const auto rf = bodyPlate.toFloat();
             g.setColour(plateFill);
             g.fillRoundedRectangle(rf, dlgTokens.cardRadius);
-            g.setColour(PinkXP::dark.withAlpha(0.32f));
+            g.setColour(isModernDlg ? PinkXP::skinHairlineOn(plateFill, 0.22f) : PinkXP::dark.withAlpha(0.32f));
             g.drawRoundedRectangle(rf.reduced(0.5f), dlgTokens.cardRadius, 1.0f);
         }
         else if (isNeonDlg || isCrtDlg)
@@ -6925,7 +7073,12 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
         }
 
         const int seamY = dlg.getBottom() - 40;
-        if (isChromeDlg)
+        if (isModernDlg)
+        {
+            g.setColour(PinkXP::skinHairlineOn(PinkXP::face, 0.18f));
+            g.fillRect(dlg.getX() + 8, seamY, dlg.getWidth() - 16, 1);
+        }
+        else if (isChromeDlg)
         {
             g.setColour(PinkXP::dark.withAlpha(isDarkFace ? 0.72f : 0.48f));
             g.fillRect(dlg.getX() + 8, seamY, dlg.getWidth() - 16, 1);
@@ -6957,7 +7110,7 @@ void MilkdropModule::PresetJumpDialog::paint(juce::Graphics& g)
     // Go 按钮（右侧）
     auto goRect = juce::Rectangle<int>(
         dlg.getRight() - 66, dlg.getBottom() - 34, 54, 22);
-    const auto goFill = isCrtDlg ? PinkXP::sel : PinkXP::btnFace;
+    const auto goFill = (isCrtDlg || isModernDlg) ? PinkXP::sel : PinkXP::btnFace;
     PinkXP::Craft::drawControlChrome(g, goRect, goFill,
                                      hasStyledCard ? PinkXP::ControlState::active : PinkXP::ControlState::normal);
     g.setColour(PinkXP::readableInkOn(goFill));
@@ -7108,7 +7261,7 @@ void MilkdropModule::OverlayView::paint(juce::Graphics& g)
     // 解法：先将本地坐标转换回 MilkdropModule 内容区坐标（moduleTopBar），
     // 再对 g 应用相反方向的平移，使得视觉输出仍位于本窗口 (0,0)，
     // 但传给 paintOverlayControlBar 的 content 参数已是正确的模块坐标系。
-    auto moduleTopBar = owner_.getContentBounds().withHeight(26);
+    auto moduleTopBar = owner_.getOverlayBounds(owner_.getContentBounds());
     if (moduleTopBar.isEmpty())
         return;
 
@@ -7242,7 +7395,8 @@ void MilkdropModule::UpdateOverlayViewPlacement()
         return;
     }
 
-    int barH = 26;
+    auto moduleTopBar = getOverlayBounds(contentLocal);
+    int barH = moduleTopBar.getHeight();
     if (isAutoRowExpanded_)
         barH += static_cast<int>(kAutoRowHeight);
 
@@ -7251,7 +7405,6 @@ void MilkdropModule::UpdateOverlayViewPlacement()
     // 会绘制在 overlayView 的 bounds 之外被裁剪（macOS 专属问题）。
     // 这些面板彼此互斥（toggle 时互相关闭），同一时刻至多展开一个；
     // 这里按实际展开状态累加，保持与 OverlayView::paint 的绘制逻辑一致。
-    auto moduleTopBar = contentLocal.withHeight(26);
     if (isColorPanelOpen_)
         barH += getColorPanelBounds(moduleTopBar).getHeight();
     if (isEffectsPanelOpen_)
@@ -7606,6 +7759,7 @@ void MilkdropModule::paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int>
   const auto mousePos = getMouseXYRelative();
 
   // ---- 左侧：模式切换按钮（sec / beat）或 "Auto:" 标签 ----
+  const auto hudTitle = milkdropHudTitleAccent();
   auto modeBtn = getAutoModeBtnBounds(autoRow);
   cachedAutoModeBtnRect_ = modeBtn;  // 供 hit-test（Standalone 下为空矩形）
   if (! modeBtn.isEmpty())
@@ -7620,7 +7774,7 @@ void MilkdropModule::paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int>
   else
   {
     // Standalone（无宿主 playhead）：只保留时间模式标签，隐藏 BPM 入口
-    g.setColour (PinkXP::pink300.withAlpha (0.95f));
+    g.setColour (hudTitle.withAlpha (0.95f));
     g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
     g.drawText (y2k::tr ("Auto:"), autoRow.getX() + 6, autoRow.getY(),
                 38, autoRow.getHeight(), juce::Justification::centredLeft, false);
@@ -7634,7 +7788,7 @@ void MilkdropModule::paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int>
       : static_cast<float> (autoIntervalSeconds_ - kMinAutoInterval)
         / static_cast<float> (kMaxAutoInterval - kMinAutoInterval);
 
-  drawMilkdropOverlaySlider (g, sliderBounds, proportion, PinkXP::pink300, isDraggingSlider_);
+  drawMilkdropOverlaySlider (g, sliderBounds, proportion, hudTitle, isDraggingSlider_);
 
   // ---- 右侧数值标签 ----
   //   时间模式：如 "10.000s" / "1m30.000s"（可点击弹输入框）；
@@ -7675,7 +7829,7 @@ void MilkdropModule::paintAutoControlRow(juce::Graphics& g, juce::Rectangle<int>
       g.fillRect(hoverR);
   }
 
-  g.setColour(PinkXP::pink300.withAlpha(labelHovered ? 1.0f : 0.9f));
+  g.setColour(hudTitle.withAlpha(labelHovered ? 1.0f : 0.92f));
   g.setFont(PinkXP::getFont(8.0f, juce::Font::plain));
   g.drawText(y2k::tr (valueLabel), valueLabelRect, juce::Justification::centredLeft, false);
 }
@@ -7942,7 +8096,7 @@ void MilkdropModule::paintColorPanel(juce::Graphics& g, juce::Rectangle<int> top
   cachedTintResetRect_ = resetRect;
 
   // 标题 "COLOR"
-  g.setColour(PinkXP::pink300.withAlpha(0.95f));
+  g.setColour(milkdropHudTitleAccent().withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("COLOR"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
@@ -8092,7 +8246,7 @@ void MilkdropModule::paintEffectsPanel(juce::Graphics& g, juce::Rectangle<int> t
   cachedEffectsResetRect_ = resetRect;
 
   // 标题 "EFFECTS"
-  g.setColour(PinkXP::pink300.withAlpha(0.95f));
+  g.setColour(milkdropHudTitleAccent().withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("EFFECTS"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
@@ -8234,8 +8388,10 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
   auto resetRect = getWaveResetBounds(panel);
   cachedWaveResetRect_ = resetRect;
 
+  const auto hudTitle = milkdropHudTitleAccent();
+
   // 标题 "WAVE"
-  g.setColour(PinkXP::pink300.withAlpha(0.95f));
+  g.setColour(hudTitle.withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("WAVE"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
@@ -8275,7 +8431,7 @@ void MilkdropModule::paintWavePanel(juce::Graphics& g, juce::Rectangle<int> topB
 
     // 模式名（当前是否启用覆盖用颜色区分）
     const bool override_on = waveState_.enabled;
-    g.setColour(override_on ? PinkXP::pink300 : juce::Colour(0xDD, 0xDD, 0xDD));
+    g.setColour(override_on ? hudTitle : juce::Colour(0xDD, 0xDD, 0xDD));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
     g.drawText(y2k::tr (juce::String(GetWaveModeName(waveState_.mode))),
                nameRect, juce::Justification::centred, false);
@@ -8443,8 +8599,11 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
   auto resetRect = getTweakResetBounds(panel);
   cachedTweakResetRect_ = resetRect;
 
+  const auto hudTitle = milkdropHudTitleAccent();
+  const auto hudFill  = (milkdropRelativeLuminance (PinkXP::pink200) < 0.45f) ? hudTitle : PinkXP::pink200;
+
   // 标题 "TWEAK"
-  g.setColour(PinkXP::pink300.withAlpha(0.95f));
+  g.setColour(hudTitle.withAlpha(0.96f));
   g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
   g.drawFittedText(y2k::tr ("TWEAK"),
                    juce::Rectangle<int>(panel.getX() + 6, panel.getY(),
@@ -8474,16 +8633,16 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
     int labelY = sliderBounds.getY() - 6;
     auto labelRect = juce::Rectangle<int>(panel.getX() + 6, labelY, 30, 20);
 
-    g.setColour(PinkXP::pink300.withAlpha(0.95f));
+    g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
     g.drawText(y2k::tr (params[row].display_name), labelRect, juce::Justification::centredLeft, false);
 
-    drawMilkdropOverlaySlider (g, sliderBounds, proportion, PinkXP::pink200,
+    drawMilkdropOverlaySlider (g, sliderBounds, proportion, hudFill,
                                draggingTweakRow_ == row, neutral);
 
     // 右侧数值（显示偏移量，带正负号）
     auto valueRect = juce::Rectangle<int>(sliderBounds.getRight() + 4, labelY, 44, 20);
-    g.setColour(PinkXP::pink300.withAlpha(0.95f));
+    g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(8.0f, juce::Font::plain));
     g.drawText(y2k::tr (juce::String(value, 2)), valueRect, juce::Justification::centredLeft, false);
   }
@@ -8501,7 +8660,7 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
     auto labelRect = juce::Rectangle<int>(panel.getX() + 6, labelY, 30, 20);
 
     // 名称 label
-    g.setColour(PinkXP::pink300.withAlpha(0.95f));
+    g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(9.0f, juce::Font::bold));
     g.drawText(y2k::tr (intParams[row].display_name), labelRect, juce::Justification::centredLeft, false);
 
@@ -8509,12 +8668,12 @@ void MilkdropModule::paintTweakPanel(juce::Graphics& g, juce::Rectangle<int> top
     float proportion = static_cast<float>(value - min_v) / static_cast<float>(max_v - min_v);
     proportion = juce::jlimit(0.0f, 1.0f, proportion);
 
-    drawMilkdropOverlaySlider (g, sliderBounds, proportion, PinkXP::pink200,
+    drawMilkdropOverlaySlider (g, sliderBounds, proportion, hudFill,
                                draggingTweakIntRow_ == row);
 
     // 右侧数值（整数值）
     auto valueRect = juce::Rectangle<int>(sliderBounds.getRight() + 4, labelY, 44, 20);
-    g.setColour(PinkXP::pink300.withAlpha(0.95f));
+    g.setColour(hudTitle.withAlpha(0.95f));
     g.setFont(PinkXP::getFont(8.0f, juce::Font::plain));
     g.drawText(y2k::tr (juce::String(value)), valueRect, juce::Justification::centredLeft, false);
   }

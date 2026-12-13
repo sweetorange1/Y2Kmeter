@@ -18,6 +18,8 @@
 #include "source/diag/Y2KDiagLog.h"
 #include "source/ui/HoverHelp.h"
 #include "source/i18n/Localisation.h"
+#include "source/audio/SupportedAudioFormats.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/standalone/AppAudioTargets.h"
 #include <cmath>
 #include <functional>
@@ -558,6 +560,223 @@ private:
     PerlerImage*     img = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PerlerImageLayer)
+};
+
+// ==========================================================
+// #10: Non-blocking actionable PinkXP banner after switching layout presets
+// ==========================================================
+class ModuleWorkspace::PresetRestoreBanner final : public juce::Component
+{
+public:
+    explicit PresetRestoreBanner (ModuleWorkspace& owner)
+        : owner_ (owner)
+    {
+        setOpaque (false);
+        setWantsKeyboardFocus (false);
+        getProperties().set ("toy.optOut", true);
+    }
+
+    void setPresetName (const juce::String& name)
+    {
+        presetName_ = name.trim();
+        updateLayoutRects();
+        repaint();
+    }
+
+    int computeIdealWidth (int maxWidth) const
+    {
+        const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
+        const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
+        const juce::String msg = buildMessageText();
+        const juce::String btn = y2k::tr ("Restore Previous Layout");
+        const int msgW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (msg, msgFont));
+        const int btnW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (btn, btnFont)) + PinkXP::ui (18);
+        const int closeW = PinkXP::ui (20);
+        const int desired = PinkXP::ui (14) + msgW + PinkXP::ui (12) + btnW + PinkXP::ui (6) + closeW + PinkXP::ui (8);
+        return juce::jlimit (PinkXP::ui (220), juce::jmax (PinkXP::ui (220), maxWidth), desired);
+    }
+
+    void resized() override
+    {
+        updateLayoutRects();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (owner_.hideRestoreBannerForCapture_)
+            return;
+        if (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (owner_))
+            return;
+
+        const auto b = getLocalBounds();
+        if (b.isEmpty())
+            return;
+
+        PinkXP::drawRaised (g, b, PinkXP::face);
+        g.setColour (PinkXP::dark);
+        g.drawRect (b, 2);
+
+        // Left accent bar
+        g.setColour (PinkXP::sel);
+        g.fillRect (b.getX() + 3, b.getY() + 3, PinkXP::ui (4), juce::jmax (2, b.getHeight() - 6));
+
+        // Text message (cleanly truncated with ellipsis on narrow 9:16 windows so it never collides with button)
+        {
+            const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
+            juce::String msg = buildMessageText();
+            if (textRc_.getWidth() > 8
+                && PinkXP::SymbolGlyphs::getTextWidth (msg, msgFont) > (float) textRc_.getWidth())
+            {
+                while (msg.length() > 1
+                       && PinkXP::SymbolGlyphs::getTextWidth (msg + "...", msgFont) > (float) textRc_.getWidth())
+                {
+                    msg = msg.dropLastCharacters (1);
+                }
+                msg = msg.trimEnd() + "...";
+            }
+            g.setColour (PinkXP::readableInkOn (PinkXP::face));
+            PinkXP::SymbolGlyphs::drawText (g, msg, textRc_,
+                                            juce::Justification::centredLeft,
+                                            msgFont);
+        }
+
+        // [Restore Previous Layout] button
+        {
+            const auto fill = restorePressed_ ? PinkXP::sel.darker (0.12f)
+                            : (restoreHovered_ ? PinkXP::sel : PinkXP::btnFace);
+            if (restorePressed_)
+                PinkXP::drawPressed (g, restoreBtnRc_, fill);
+            else
+                PinkXP::drawRaised (g, restoreBtnRc_, fill);
+
+            const auto fg = restoreHovered_ || restorePressed_
+                                ? PinkXP::selInk
+                                : PinkXP::readableInkOn (fill);
+            g.setColour (fg);
+            auto trc = restoreBtnRc_;
+            if (restorePressed_)
+                trc.translate (1, 1);
+            PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Restore Previous Layout"), trc,
+                                            juce::Justification::centred,
+                                            PinkXP::getNoteFont (11.2f, juce::Font::bold));
+        }
+
+        // [x] dismiss button
+        {
+            const auto fill = closePressed_ ? PinkXP::pink100
+                            : (closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
+            if (closePressed_)
+                PinkXP::drawPressed (g, closeBtnRc_, fill);
+            else
+                PinkXP::drawRaised (g, closeBtnRc_, fill);
+
+            g.setColour (PinkXP::readableInkOn (fill));
+            g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::bold));
+            auto xrc = closeBtnRc_;
+            if (closePressed_)
+                xrc.translate (1, 1);
+            g.drawText ("x", xrc, juce::Justification::centred, false);
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool rh = restoreBtnRc_.contains (e.getPosition());
+        const bool ch = closeBtnRc_.contains (e.getPosition());
+        if (rh != restoreHovered_ || ch != closeHovered_)
+        {
+            restoreHovered_ = rh;
+            closeHovered_   = ch;
+            setMouseCursor ((rh || ch) ? juce::MouseCursor::PointingHandCursor
+                                       : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (restoreHovered_ || closeHovered_)
+        {
+            restoreHovered_ = false;
+            closeHovered_   = false;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isLeftButtonDown())
+            return;
+        restorePressed_ = restoreBtnRc_.contains (e.getPosition());
+        closePressed_   = closeBtnRc_.contains (e.getPosition());
+        if (restorePressed_ || closePressed_)
+            repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const bool triggerRestore = restorePressed_ && restoreBtnRc_.contains (e.getPosition());
+        const bool triggerClose   = closePressed_   && closeBtnRc_.contains (e.getPosition());
+        restorePressed_ = false;
+        closePressed_   = false;
+        repaint();
+
+        if (triggerRestore)
+        {
+            juce::Component::SafePointer<ModuleWorkspace> safe (&owner_);
+            juce::MessageManager::callAsync ([safe]()
+            {
+                if (auto* ws = safe.getComponent())
+                {
+                    ws->hidePresetRestoreBanner();
+                    if (ws->onRestorePrePresetLayoutClicked)
+                        ws->onRestorePrePresetLayoutClicked();
+                }
+            });
+        }
+        else if (triggerClose)
+        {
+            owner_.hidePresetRestoreBanner();
+        }
+    }
+
+private:
+    juce::String buildMessageText() const
+    {
+        if (presetName_.isEmpty())
+            return y2k::tr ("Preset applied");
+        return y2k::trf ("Switched to {0}", y2k::tr (presetName_));
+    }
+
+    void updateLayoutRects()
+    {
+        auto inner = getLocalBounds().reduced (PinkXP::ui (6), PinkXP::ui (4));
+        inner.removeFromLeft (PinkXP::ui (6));
+        const int closeW = juce::jmin (inner.getHeight(), PinkXP::ui (20));
+        closeBtnRc_ = inner.removeFromRight (closeW);
+        inner.removeFromRight (PinkXP::ui (5));
+
+        const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
+        const int btnW = juce::jmin (juce::jmax (PinkXP::ui (88), inner.getWidth() / 2),
+                                     (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("Restore Previous Layout"), btnFont))
+                                         + PinkXP::ui (16));
+        restoreBtnRc_ = inner.removeFromRight (btnW);
+        inner.removeFromRight (PinkXP::ui (8));
+        textRc_ = inner;
+    }
+
+    ModuleWorkspace&     owner_;
+    juce::String         presetName_;
+    juce::Rectangle<int> textRc_;
+    juce::Rectangle<int> restoreBtnRc_;
+    juce::Rectangle<int> closeBtnRc_;
+    bool                 restoreHovered_ = false;
+    bool                 closeHovered_   = false;
+    bool                 restorePressed_ = false;
+    bool                 closePressed_   = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetRestoreBanner)
 };
 
 // ==========================================================
@@ -1147,6 +1366,8 @@ ModuleWorkspace::~ModuleWorkspace()
     wheelResizeUndoTimer_.stopTimer();
     wheelResizeUndoPending_ = false;
     toastTimer_.stopTimer();
+    presetRestoreBannerTimer_.stopTimer();
+    presetRestoreBanner_.reset();
 
     // 如果析构时 gainPopup 仍处打开态（监听器还挂在 topLevel），必须先摘下来，
     // 否则后续 mouseDown 会回调到已销毁的 this → 崩溃。
@@ -1506,6 +1727,7 @@ void ModuleWorkspace::dismissTransientOverlays()
     }
     setToolbarOverflowExpanded (false);
     setGainPopupVisible (false);
+    hidePresetRestoreBanner();
     ModulePanel::closeOpenControlDrawers (this, { -10000, -10000 });
 }
 
@@ -2791,13 +3013,28 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         maxItemW = juce::jmax (maxItemW, iw);
     }
 
-    // 悬停提示总开关 + 3 秒桌搭分享卡 / 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
-    static constexpr int kShareCardMenuItemId   = 9998;
-    static constexpr int kExportVideoMenuItemId = 9997;
+    // 悬停提示总开关 + 恢复原布局 + 3 秒桌搭分享卡 / 导出音乐视频入口（新手引导的白名单菜单里不出现，避免干扰引导步骤）
+    static constexpr int kShareCardMenuItemId        = 9998;
+    static constexpr int kExportVideoMenuItemId      = 9997;
+    static constexpr int kRestorePrePresetMenuItemId = 9995;
     if (enabledOnlyTypes.isEmpty())
     {
-        if (onOpenShareCardClicked || onOpenExportVideoClicked)
+        const bool canRestorePrePreset = (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout()
+                                          && onRestorePrePresetLayoutClicked != nullptr);
+        if (canRestorePrePreset || onOpenShareCardClicked || onOpenExportVideoClicked)
             m.addSeparator();
+
+        if (canRestorePrePreset)
+        {
+            const juce::String restoreText = y2k::tr ("Restore Pre-Preset Layout");
+            juce::PopupMenu::Item restoreItem (restoreText);
+            restoreItem.itemID = kRestorePrePresetMenuItemId;
+            m.addItem (std::move (restoreItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (restoreText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
 
         if (onOpenShareCardClicked)
         {
@@ -2917,6 +3154,13 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
         if (result <= 0)
         {
             if (onMenuClosed) onMenuClosed();
+            return;
+        }
+
+        if (result == kRestorePrePresetMenuItemId)
+        {
+            if (self->onRestorePrePresetLayoutClicked)
+                self->onRestorePrePresetLayoutClicked();
             return;
         }
 
@@ -3689,7 +3933,8 @@ void ModuleWorkspace::raiseToolbarOverlay()
 
     const bool hasPopupOrOverlay = toolbarOverflowExpanded
         || (gainPopupBackdrop != nullptr && gainPopupBackdrop->isVisible())
-        || (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating());
+        || (palettePanel != nullptr && palettePanel->isShowing() && ! palettePanel->isFloating())
+        || (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible());
 
     if (! hasPopupOrOverlay)
     {
@@ -3724,6 +3969,9 @@ void ModuleWorkspace::raiseToolbarOverlay()
                 return;
         }
     }
+
+    if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
+        presetRestoreBanner_->toFront (false);
 
     toolbarBackdrop->toFront (false);
 
@@ -4264,10 +4512,11 @@ void ModuleWorkspace::resized()
         // 底部工具栏从左到右逻辑分区（优先级从低到高，窄窗从左向右依次收进 More）：
         //   [ThemeBar] | [FFT 大小] | [增益] | [FPS] | [网格] | [吸附 预设 v] | [语言] | [音源] | [隐藏]
         auto tb = getToolbarArea().reduced (6, 4);
+        const bool narrowToolbar = (! stickActive && tb.getWidth() < PinkXP::ui (548));
 
         const int gap     = PinkXP::ui (4);  // 同组控件间距
         const int lblGap  = PinkXP::ui (3);  // 标签与紧邻控件间距
-        const int divPad  = PinkXP::ui (5);  // 分隔线两侧对称留白
+        const int divPad  = PinkXP::ui (narrowToolbar ? 3 : 5);  // 分隔线两侧对称留白
         const int divSlot = 2;               // 2px 槽位，保证像素/金属/玻璃/霓虹双线分隔符居中对称
         const int divW    = divPad * 2 + divSlot;
 
@@ -4283,7 +4532,8 @@ void ModuleWorkspace::resized()
 
         // 1) 最右侧常驻：Hide / Show 按钮
         const bool verticalStick = stickActive && (stickEdge == 2 || stickEdge == 3);
-        const int hideBtnW     = verticalStick ? PinkXP::ui (42) : btnW;
+        const int hideBtnW     = verticalStick ? PinkXP::ui (42)
+                                               : (narrowToolbar ? PinkXP::ui (44) : btnW);
         const int stickExitW   = verticalStick ? PinkXP::ui (24) : btnW;
         const int stickToggleW = verticalStick ? PinkXP::ui (62) : PinkXP::ui (72);
 
@@ -4333,8 +4583,10 @@ void ModuleWorkspace::resized()
         const bool presetBoxAvail = isPresetDropdownAvailable();
         const int layoutBoxW     = PinkXP::ui (verticalStick ? 92
                                                              : (stickActive ? 200
-                                                                            : (layoutPresetUiVisible ? 150 : 96)));
-        const int overflowBtnW   = verticalStick ? PinkXP::ui (44) : (btnW + PinkXP::ui (12));
+                                                                            : (narrowToolbar ? (layoutPresetUiVisible ? 74 : 68)
+                                                                                             : (layoutPresetUiVisible ? 150 : 96))));
+        const int overflowBtnW   = verticalStick ? PinkXP::ui (44)
+                                                 : (narrowToolbar ? PinkXP::ui (46) : (btnW + PinkXP::ui (12)));
         const int shareCardBtnW  = [&]()
         {
             const auto f = PinkXP::getNoteFont (10.5f, juce::Font::bold);
@@ -4347,7 +4599,7 @@ void ModuleWorkspace::resized()
             const float tw = juce::GlyphArrangement::getStringWidth (f, y2k::tr ("Export Video"));
             return juce::jmax (PinkXP::ui (78), (int) std::ceil (tw) + PinkXP::ui (16));
         }();
-        const int minThemeW      = PinkXP::ui (verticalStick ? 28 : 220);
+        const int minThemeW      = PinkXP::ui (verticalStick ? 28 : (narrowToolbar ? 126 : 220));
 
        #if JUCE_WINDOWS
         const bool stickAvail = stickUiVisible;
@@ -4423,7 +4675,8 @@ void ModuleWorkspace::resized()
                 || (audioSourceUiVisible && ! showSource);
         };
 
-        auto fitsNow = [&]()
+        const int langThemeMinW = juce::jmax (minThemeW, PinkXP::ui (196));
+        auto fitsWithTheme = [&] (int reqThemeW)
         {
             const bool collapsed = hasHiddenAny();
             const int sectionsW  = measureSectionsWidth (showSource, showLang,
@@ -4432,13 +4685,14 @@ void ModuleWorkspace::resized()
                                                          true /*hideBtn on right*/,
                                                          ! collapsed /*leading divider if no More*/);
             const int moreW = collapsed ? (divW + overflowBtnW + divW) : 0;
-            return tb.getWidth() >= (minThemeW + sectionsW + moreW);
+            return tb.getWidth() >= (reqThemeW + sectionsW + moreW);
         };
+        auto fitsNow = [&]() { return fitsWithTheme (minThemeW); };
 
         // 窄窗口折叠优先级：
-        //   · 常规模式：严格按从左到右依次折叠（FFT / Gain 最低优先，最先收进 More）；
-        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 预设下拉」保在主工具栏，
-        //     避免窄侧栏里连退出/切边都要翻 More。
+        //   · 常规模式：从左到右折叠，优先把 [语言] 收进 [更多] 以给 ThemeSwatchBar 右侧主题名（如 "Sakura VHS"）
+        //     保留 >=196px 展示空间，同时把 [预设 v] 钉在主底栏直至 360px 窄窗；
+        //   · 吸附模式（尤其左/右窄侧栏）：把「退出/切边 Stick 组 + 预设下拉」保在主工具栏。
         if (stickActive)
         {
             if (! fitsNow() && showFft)      showFft      = false;
@@ -4452,14 +4706,14 @@ void ModuleWorkspace::resized()
         }
         else
         {
-            if (! fitsNow() && showFft)      showFft      = false;
-            if (! fitsNow() && showGain)     showGain     = false;
-            if (! fitsNow() && showFps)      showFps      = false;
-            if (! fitsNow() && showGrid)     showGrid     = false;
-            if (! fitsNow() && showStick)    showStick    = false;
-            if (! fitsNow() && showLayout)   showLayout   = false;
-            if (! fitsNow() && showLang)     showLang     = false;
-            if (! fitsNow() && showSource)   showSource   = false;
+            if (! fitsWithTheme (langThemeMinW) && showFft)    showFft    = false;
+            if (! fitsWithTheme (langThemeMinW) && showGain)   showGain   = false;
+            if (! fitsWithTheme (langThemeMinW) && showFps)    showFps    = false;
+            if (! fitsWithTheme (langThemeMinW) && showGrid)   showGrid   = false;
+            if (! fitsWithTheme (langThemeMinW) && showStick)  showStick  = false;
+            if (! fitsWithTheme (langThemeMinW) && showSource) showSource = false;
+            if (! fitsWithTheme (langThemeMinW) && showLang)   showLang   = false;
+            if (! fitsNow() && showLayout)                     showLayout = false;
         }
 
         const bool hideFft      = ! showFft;
@@ -4965,34 +5219,7 @@ void ModuleWorkspace::resized()
     else if (! chromeTransitionActive && ! isLayoutLocked()
              && moduleClampSuppressDepth_ == 0 && ! startupRestorePending_ && ! backdropWindowTransitionPending_)
     {
-        bool anyClamped = false;
-        for (auto* m : modules)
-        {
-            auto b = m->getBounds();
-
-            // 1) 尺寸超 canvas：缩到 canvas 内（自定义无框集群保持精确几何，不失真）
-            if (! m->usesCustomFramelessChrome())
-            {
-                if (b.getWidth()  > canvas.getWidth())  b.setWidth (canvas.getWidth());
-                if (b.getHeight() > canvas.getHeight()) b.setHeight(canvas.getHeight());
-            }
-
-            // 2) 位置：仅在"完全离开 canvas 可视区"时回拉；否则保持用户保存的坐标
-            //    - 左上超出 canvas（负向）   → 拉回到 canvas 左/上边
-            //    - 起点越过 canvas 右/下边缘 → 让起点等于 canvas.right/bottom - size
-            if (b.getX() < canvas.getX())            b.setX (canvas.getX());
-            if (b.getY() < canvas.getY())            b.setY (canvas.getY());
-            if (b.getX() > canvas.getRight()  - 1)   b.setX (juce::jmax (canvas.getX(), canvas.getRight()  - b.getWidth()));
-            if (b.getY() > canvas.getBottom() - 1)   b.setY (juce::jmax (canvas.getY(), canvas.getBottom() - b.getHeight()));
-
-            if (b != m->getBounds())
-            {
-                m->setBounds(b);
-                anyClamped = true;
-            }
-        }
-        if (anyClamped && ! suspendNotifications && ! undoSuspended_)
-            syncUndoBaseline();
+        resolveCanvasRowOverlaps (false);
     }
 
     // ⚠ bug1 三次修复（2026-04-23）：
@@ -5008,8 +5235,11 @@ void ModuleWorkspace::resized()
     //   暂时完全不可见，用户把窗口放大就能重新看到。
 
     // 底部工具栏背景板与全部控件始终保持在所有模块与贴画之上
+    layoutPresetRestoreBanner();
     if (isToolbarShown())
         raiseToolbarOverlay();
+    else if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
+        presetRestoreBanner_->toFront (false);
 
     // P7：窗口尺寸变化 → 画布背景缓存下次 paint 时重建
     canvasBgCacheDirty = true;
@@ -5390,9 +5620,17 @@ void ModuleWorkspace::updatePresetBoxTooltip()
 
 void ModuleWorkspace::launchSavePresetChooser()
 {
+    const auto defaultFile = getDefaultSettingsFile();
+    const auto fallbackDir = lastPresetDirectory_.isDirectory()
+                                 ? lastPresetDirectory_
+                                 : defaultFile.getParentDirectory();
+    const auto startDir = PinkXP::RememberedFolder::get ("preset", fallbackDir);
+    const auto startTarget = startDir.isDirectory()
+                                 ? startDir.getChildFile (defaultFile.getFileName())
+                                 : defaultFile;
     auto chooser = std::make_shared<juce::FileChooser> (
         y2k::tr ("Save current settings as preset"),
-        getDefaultSettingsFile(),
+        startTarget,
         "*.settings");
 
     const auto flags = juce::FileBrowserComponent::saveMode
@@ -5407,6 +5645,8 @@ void ModuleWorkspace::launchSavePresetChooser()
         if (result == juce::File{}) return;                 // 用户取消
         if (result.getFileExtension().isEmpty())
             result = result.withFileExtension ("settings");  // 补全后缀
+        safe->lastPresetDirectory_ = result.getParentDirectory();
+        PinkXP::RememberedFolder::set ("preset", result);
         if (safe->onSavePresetRequested)
             safe->onSavePresetRequested (result);
     });
@@ -5414,10 +5654,14 @@ void ModuleWorkspace::launchSavePresetChooser()
 
 void ModuleWorkspace::launchLoadPresetChooser()
 {
+    const auto fallbackDir = lastPresetDirectory_.isDirectory()
+                                 ? lastPresetDirectory_
+                                 : getDefaultSettingsFile().getParentDirectory();
+    const auto startDir = PinkXP::RememberedFolder::get ("preset", fallbackDir);
     auto chooser = std::make_shared<juce::FileChooser> (
         y2k::tr ("Load preset"),
-        getDefaultSettingsFile().getParentDirectory(),
-        "*.settings");
+        startDir,
+        "*.settings;*.y2kpalette;manifest.json;payload.xml");
 
     const auto flags = juce::FileBrowserComponent::openMode
                      | juce::FileBrowserComponent::canSelectFiles;
@@ -5428,6 +5672,8 @@ void ModuleWorkspace::launchLoadPresetChooser()
         if (safe == nullptr) return;
         const auto result = fc.getResult();
         if (result == juce::File{} || ! result.existsAsFile()) return;   // 用户取消/无效
+        safe->lastPresetDirectory_ = result.getParentDirectory();
+        PinkXP::RememberedFolder::set ("preset", result);
         if (safe->onLoadPresetRequested)
             safe->onLoadPresetRequested (result);
     });
@@ -5478,6 +5724,10 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
                     if (safe->onOpenExportVideoClicked)
                         safe->onOpenExportVideoClicked();
                     break;
+                case kPresetActionRestorePrePreset:
+                    if (safe->onRestorePrePresetLayoutClicked)
+                        safe->onRestorePrePresetLayoutClicked();
+                    break;
                 default:
                     break;
             }
@@ -5507,6 +5757,10 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
 
     using Icon = y2k::ui::PresetAccordionIcon;
 
+    if (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout() && onRestorePrePresetLayoutClicked)
+    {
+        st.utilityItems.push_back ({ kPresetActionRestorePrePreset, y2k::tr ("Restore Pre-Preset Layout"), false, true, Icon::restorePrevious });
+    }
     if (onOpenShareCardClicked)
     {
        #if JUCE_MAC
@@ -5566,6 +5820,14 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             stickGrp.items.push_back ({ (int) LayoutPreset::stickBarDesk,        y2k::tr ("Bar: Desk Companion"), false, true });
         }
         st.groups.push_back (std::move (stickGrp));
+        for (auto& g : st.groups)
+        {
+            for (auto& it : g.items)
+            {
+                it.active = (it.id == activeLayoutPresetId_);
+                y2k::ui::populateBuiltInPresetAccordionMetadata (it.id, it);
+            }
+        }
         return st;
     }
 
@@ -5649,6 +5911,15 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             { (int) LayoutPreset::fullProducerDeskWall,   y2k::tr ("Full: Producer Desk Wall"),    false, true }
         };
         st.groups.push_back (std::move (grp));
+    }
+
+    for (auto& g : st.groups)
+    {
+        for (auto& it : g.items)
+        {
+            it.active = (it.id == activeLayoutPresetId_);
+            y2k::ui::populateBuiltInPresetAccordionMetadata (it.id, it);
+        }
     }
 
     return st;
@@ -6723,6 +6994,17 @@ namespace
         return { newButton.getRight() + PinkXP::ui (6), newButton.getY(),
                  textW + PinkXP::ui (12), newButton.getHeight() };
     }
+
+    juce::String activeThemeDisplayLabel()
+    {
+        if (PinkXP::isCustomThemeActive())
+        {
+            const juce::String customName = PinkXP::getCustomThemeName().trim();
+            if (customName.isNotEmpty() && ! customName.equalsIgnoreCase ("Custom"))
+                return customName;
+        }
+        return y2k::tr (PinkXP::getCurrentTheme().displayName);
+    }
 }
 
 namespace
@@ -6811,10 +7093,23 @@ juce::Rectangle<int> ThemeSwatchBar::getNewButtonBounds() const
 
 int ThemeSwatchBar::reservedTailWidth() const
 {
-    // "+" 按钮 + SKIN 按钮 + SKIN 后的组间距 + 右内边距（都从当前宽度里先扣掉）
-    const int plusW  = PinkXP::ui (kSwatchH);
-    const int skinW  = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }).getWidth();
-    return PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
+    // "+" 按钮 + SKIN 按钮 + 右侧当前主题名保底留宽 + 右内边距（都从当前宽度里先扣掉，窄窗优先把色票折叠进"…"芯片）
+    const int plusW = PinkXP::ui (kSwatchH);
+    const int skinW = skinButtonBoundsAfter ({ 0, 0, plusW, plusW }).getWidth();
+    const int baseTailW = PinkXP::ui (6) + plusW + PinkXP::ui (6) + skinW + PinkXP::ui (kBarRightPad);
+    int nameReserveW = 0;
+    const int barW = getWidth();
+    const int maxKeepOverflowChip = barW - presetStartX() - baseTailW - PinkXP::ui (kSwatchW);
+    if (barW >= PinkXP::ui (152) && maxKeepOverflowChip >= PinkXP::ui (24))
+    {
+        const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
+        const juce::String label = activeThemeDisplayLabel();
+        const int measuredW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (label, nameFont));
+        const int nameGap = PinkXP::ui (barW < PinkXP::ui (240) ? 6 : kGroupGap);
+        const int desired = nameGap + juce::jmin (PinkXP::ui (76), juce::jmax (PinkXP::ui (36), measuredW + PinkXP::ui (4)));
+        nameReserveW = juce::jmin (maxKeepOverflowChip, desired);
+    }
+    return baseTailW + nameReserveW;
 }
 
 int ThemeSwatchBar::presetStartX() const
@@ -7480,19 +7775,30 @@ void ThemeSwatchBar::paint(juce::Graphics& g)
                                         juce::Justification::centred, skinButtonFont());
     }
 
-    // ---- 右侧当前主题名 ----
+    // ---- 右侧当前主题名（自定义主题显示真实命名如 "Sakura VHS"，超长平滑省略号截断）----
     {
-        const auto& th = PinkXP::getCurrentTheme();
-        const int tx = skinBtn.getRight() + PinkXP::ui (kGroupGap);
-        const int tw = juce::jmax (0, getWidth() - tx - PinkXP::ui (kBarRightPad));
+        const int nameGap = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 6 : kGroupGap);
+        const int rightPad = PinkXP::ui (getWidth() < PinkXP::ui (240) ? 4 : kBarRightPad);
+        const int tx = skinBtn.getRight() + nameGap;
+        const int tw = juce::jmax (0, getWidth() - tx - rightPad);
         if (tw > 10 && tx < getWidth())
         {
-            const juce::String shown = y2k::tr (th.displayName);
+            const auto nameFont = PinkXP::getFont (10.0f, juce::Font::bold);
+            juce::String shown = activeThemeDisplayLabel();
+            if (PinkXP::SymbolGlyphs::getTextWidth (shown, nameFont) > (float) tw)
+            {
+                while (shown.length() > 1
+                       && PinkXP::SymbolGlyphs::getTextWidth (shown + "...", nameFont) > (float) tw)
+                {
+                    shown = shown.dropLastCharacters (1);
+                }
+                shown = shown.trimEnd() + "...";
+            }
             g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
             PinkXP::SymbolGlyphs::drawText (g, shown,
                                             { tx, 0, tw, getHeight() },
                                             juce::Justification::centredLeft,
-                                            PinkXP::getFont (10.0f, juce::Font::bold));
+                                            nameFont);
         }
     }
 }
@@ -7553,6 +7859,43 @@ void ThemeSwatchBar::mouseExit(const juce::MouseEvent&)
 
 void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        menu.setLookAndFeel (&getPinkXPLookAndFeel());
+        menu.addItem (1, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
+        menu.addSeparator();
+        menu.addItem (2, y2k::tr ("Open Palette Studio..."), (bool) onPreviewClicked);
+
+        const auto screenPt = localPointToGlobal (e.getPosition());
+        auto options = PinkXP::withFullScreenMenuArea (
+            juce::PopupMenu::Options().withTargetComponent (this)
+                                      .withTargetScreenArea ({ screenPt.x, screenPt.y, 1, 1 }),
+            *this);
+
+        juce::Component::SafePointer<ThemeSwatchBar> safe (this);
+        menu.showMenuAsync (options, [safe] (int result)
+        {
+            if (safe == nullptr || result <= 0)
+                return;
+            if (result == 1)
+            {
+                if (PalettePanel::undoPreviousPalette())
+                {
+                    if (auto* ws = safe->findParentComponentOfClass<ModuleWorkspace>())
+                        ws->showStatusToast (y2k::tr ("Restored previous palette"));
+                    if (auto* top = safe->getTopLevelComponent()) top->repaint();
+                    else                                          safe->repaint();
+                }
+            }
+            else if (result == 2 && safe->onPreviewClicked)
+            {
+                safe->onPreviewClicked();
+            }
+        });
+        return;
+    }
+
     if (! e.mods.isLeftButtonDown())
         return;
 
@@ -7571,6 +7914,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         const auto& themes = PinkXP::getAllThemes();
         if (h.index < 0 || h.index >= (int) themes.size())
             return;
+        PalettePanel::capturePreviousPaletteSnapshot();
         PinkXP::applyTheme(themes[(size_t) h.index].id);
         if (auto* top = getTopLevelComponent()) top->repaint();
         else                                    repaint();
@@ -7579,6 +7923,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
 
     if (h.kind == 3)
     {
+        PalettePanel::capturePreviousPaletteSnapshot();
         PinkXP::ThemeLibrary::instance().applyThemeAt(h.index);
         if (auto* top = getTopLevelComponent()) top->repaint();
         else                                    repaint();
@@ -7656,7 +8001,7 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
     }
 }
 
-// bug3：宽度装不下的官方预设收进"…"菜单 —— 任何窗口宽度下都能选到全部预设。
+// bug3：宽度装不下的官方预设与用户主题收进"…"菜单 —— 任何窗口宽度下都能选到全部配色与一键撤回。
 void ThemeSwatchBar::showPresetOverflowMenu()
 {
     juce::PopupMenu m;
@@ -7664,13 +8009,30 @@ void ThemeSwatchBar::showPresetOverflowMenu()
 
     const auto& themes = PinkXP::getAllThemes();
     const auto current = PinkXP::getCurrentThemeId();
+    const bool isCustom = PinkXP::isCustomThemeActive();
 
     for (int i = 0; i < (int) themes.size(); ++i)
     {
         const auto& th = themes[(size_t) i];
         // 用色票颜色作文字色：一眼能看出是哪种配色
-        m.addColouredItem (i + 1, y2k::tr (th.displayName), th.swatch, true, th.id == current);
+        m.addColouredItem (i + 1, y2k::tr (th.displayName), th.swatch, true, ! isCustom && th.id == current);
     }
+
+    const auto& lib = PinkXP::ThemeLibrary::instance();
+    if (lib.size() > 0)
+    {
+        m.addSeparator();
+        const juce::String curCustomName = PinkXP::getCustomThemeName().trim();
+        for (int i = 0; i < lib.size(); ++i)
+        {
+            const auto& ut = lib.themes()[(size_t) i];
+            const bool ticked = isCustom && curCustomName == ut.name.trim();
+            m.addColouredItem (1000 + i, ut.name, quickSwatchForSpec (ut.spec), true, ticked);
+        }
+    }
+
+    m.addSeparator();
+    m.addItem (2000, y2k::tr ("Undo Palette"), PalettePanel::canUndoPreviousPalette());
 
     const auto area = localAreaToGlobal (overflowButtonBounds());
     auto options = PinkXP::withFullScreenMenuArea (
@@ -7684,12 +8046,30 @@ void ThemeSwatchBar::showPresetOverflowMenu()
         if (result <= 0)
             return;
 
-        const auto& list = PinkXP::getAllThemes();
-        const int index = result - 1;
-        if (index < 0 || index >= (int) list.size())
-            return;
+        if (result == 2000)
+        {
+            PalettePanel::undoPreviousPalette();
+        }
+        else if (result >= 1000)
+        {
+            const int uIdx = result - 1000;
+            if (uIdx >= 0 && uIdx < PinkXP::ThemeLibrary::instance().size())
+            {
+                PalettePanel::capturePreviousPaletteSnapshot();
+                PinkXP::ThemeLibrary::instance().applyThemeAt (uIdx);
+            }
+        }
+        else
+        {
+            const auto& list = PinkXP::getAllThemes();
+            const int index = result - 1;
+            if (index < 0 || index >= (int) list.size())
+                return;
 
-        PinkXP::applyTheme (list[(size_t) index].id);
+            PalettePanel::capturePreviousPaletteSnapshot();
+            PinkXP::applyTheme (list[(size_t) index].id);
+        }
+
         if (safe == nullptr)
             return;
         if (auto* top = safe->getTopLevelComponent()) top->repaint();
@@ -8189,34 +8569,72 @@ bool ModuleWorkspace::isInterestedInFileDrag (const juce::StringArray& files)
         Y2K_DIAG ("DROP", "rejected: " + why);
     };
 
-    // Standalone 主窗口拖入音频/歌单文件：自动唤醒/导入独立浮动 Winamp，不改变主工作区布局，不受 L 锁限制
-    if (onAudioFilesDropped && canHandleDroppedAudioFile)
+    // #09: Drag-and-drop local preset archives (.settings / .y2kpalette / .y2kpreset manifest) directly onto workspace!
+    if (onLoadPresetRequested)
     {
         for (const auto& f : files)
         {
-            if (canHandleDroppedAudioFile (juce::File (f)))
+            const juce::File file (f);
+            const auto ext  = file.getFileExtension().toLowerCase();
+            const auto name = file.getFileName();
+            if (ext == ".settings" || ext == ".y2kpalette"
+                || name.equalsIgnoreCase ("manifest.json")
+                || name.equalsIgnoreCase ("payload.xml")
+                || (file.isDirectory() && file.getChildFile ("manifest.json").existsAsFile()))
+            {
+                return true;
+            }
+        }
+    }
+
+    // TrackCard visible on workspace: accept all 16 supported audio formats & 6 supported image formats
+    bool hasVisibleTrackCard = false;
+    for (auto* m : modules)
+    {
+        if (auto* tc = dynamic_cast<TrackCardModule*> (m))
+        {
+            if (tc->isVisible())
+            {
+                hasVisibleTrackCard = true;
+                break;
+            }
+        }
+    }
+    if (hasVisibleTrackCard)
+    {
+        for (const auto& f : files)
+        {
+            if (y2k::audio_formats::isSupportedAudioPath (f)
+                || y2k::audio_formats::isSupportedImagePath (f))
                 return true;
         }
     }
 
-    // 锁定态：拒绝拖入图片（避免新增拼豆贴画改变布局）
-    //   ⚠ 这是"完全拖不进图片"的头号原因：L 处于按下态且被存档持久化，
-    //     表现就是拖任何图片都没反应，且界面上没有任何提示。
+    // 主窗口/工作区拖入音频或歌单文件：兼容全 16 种音频后缀及宿主歌单后缀，不受布局锁定限制
+    if (onAudioFilesDropped)
+    {
+        for (const auto& f : files)
+        {
+            const juce::File file (f);
+            if (y2k::audio_formats::isSupportedAudioPath (f)
+                || (canHandleDroppedAudioFile && canHandleDroppedAudioFile (file)))
+                return true;
+        }
+    }
+
+    // 锁定态：拒绝拖入画布贴画（避免新增拼豆贴画改变布局）
     if (layoutLocked)
     {
-        diagRejected ("layoutLocked=1 (L 锁定中)");
+        diagRejected ("layoutLocked=1");
         return false;
     }
 
     for (const auto& f : files)
     {
-        const auto ext = juce::File (f).getFileExtension().toLowerCase();
-        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg"
-            || ext == ".bmp" || ext == ".gif")
+        if (y2k::audio_formats::isSupportedImagePath (f))
             return true;
     }
 
-    // 次号原因：扩展名不在白名单（webp / avif / heic / tif … 一律静默拒绝）
     diagRejected ("unsupported ext: " + files.joinIntoString (", "));
     return false;
 }
@@ -8228,55 +8646,68 @@ void ModuleWorkspace::fileDragExit  (const juce::StringArray&)            {}
 void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y)
 {
     const juce::Point<int> dropPos { x, y };
+    juce::File droppedPresetArchive;
     juce::StringArray audioFiles;
     bool anyImage = false;
+
+    auto findTopmostTrackCardAt = [&] (juce::Point<int> pt) -> TrackCardModule*
+    {
+        for (int ci = getNumChildComponents() - 1; ci >= 0; --ci)
+        {
+            if (auto* tc = dynamic_cast<TrackCardModule*> (getChildComponent (ci)))
+                if (tc->isVisible() && tc->getBounds().contains (pt))
+                    return tc;
+        }
+        for (int mi = modules.size() - 1; mi >= 0; --mi)
+        {
+            if (auto* tc = dynamic_cast<TrackCardModule*> (modules[mi]))
+                if (tc->isVisible() && tc->getBounds().contains (pt))
+                    return tc;
+        }
+        return nullptr;
+    };
+
+    TrackCardModule* hitCard = findTopmostTrackCardAt (dropPos);
+
     for (const auto& f : files)
     {
         const juce::File file (f);
-        if (onAudioFilesDropped && canHandleDroppedAudioFile && canHandleDroppedAudioFile (file))
+        if (onLoadPresetRequested && droppedPresetArchive == juce::File{})
+        {
+            const auto extP  = file.getFileExtension().toLowerCase();
+            const auto nameP = file.getFileName();
+            if (extP == ".settings" || extP == ".y2kpalette"
+                || nameP.equalsIgnoreCase ("manifest.json")
+                || nameP.equalsIgnoreCase ("payload.xml")
+                || (file.isDirectory() && file.getChildFile ("manifest.json").existsAsFile()))
+            {
+                droppedPresetArchive = file;
+                continue;
+            }
+        }
+
+        const bool isImgFile   = y2k::audio_formats::isSupportedImageFile (file);
+        const bool isAudioFile = y2k::audio_formats::isSupportedAudioFile (file);
+
+        // Dropping an image or audio file onto a visible TrackCardModule forwards directly to TrackCardModule
+        if (hitCard != nullptr && (isImgFile || isAudioFile))
+        {
+            const auto localPt = dropPos - hitCard->getPosition();
+            hitCard->filesDropped (juce::StringArray { f }, localPt.x, localPt.y);
+            repaint();
+            continue;
+        }
+
+        if (onAudioFilesDropped
+            && (isAudioFile || (canHandleDroppedAudioFile && canHandleDroppedAudioFile (file))))
         {
             audioFiles.add (f);
             continue;
         }
 
-        const auto ext = file.getFileExtension().toLowerCase();
-        const bool isImgExt = (ext == ".png" || ext == ".jpg" || ext == ".jpeg"
-                               || ext == ".bmp" || ext == ".gif" || ext == ".webp");
-
-        // Route image drops landing inside any visible TrackCardModule straight to its cover slot
-        // instead of creating an accidental Perler sticker behind/over it.
-        if (isImgExt)
-        {
-            TrackCardModule* hitCard = nullptr;
-            for (int mi = modules.size() - 1; mi >= 0; --mi)
-            {
-                if (auto* tc = dynamic_cast<TrackCardModule*> (modules[mi]))
-                {
-                    if (tc->isVisible() && tc->getBounds().contains (dropPos))
-                    {
-                        hitCard = tc;
-                        break;
-                    }
-                }
-            }
-            if (hitCard != nullptr)
-            {
-                if (hitCard->loadCustomCoverFromFile (file))
-                {
-                    if (hitCard->onParamChangedByUser)
-                        hitCard->onParamChangedByUser (*hitCard);
-                    repaint();
-                }
-                continue;
-            }
-        }
-
-        if (layoutLocked)
+        if (layoutLocked || ! isImgFile)
             continue;
 
-        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg"
-            && ext != ".bmp" && ext != ".gif")
-            continue;
         if (addPerlerImageFromFile (file, dropPos))
             anyImage = true;
     }
@@ -8284,6 +8715,20 @@ void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y
     {
         repaint();
         commitUndoFromBaseline (y2k::tr ("Add sticker"), {}, true);
+    }
+    if (droppedPresetArchive != juce::File{} && onLoadPresetRequested)
+    {
+        lastPresetDirectory_ = droppedPresetArchive.isDirectory()
+                                   ? droppedPresetArchive
+                                   : droppedPresetArchive.getParentDirectory();
+        PinkXP::RememberedFolder::set ("preset", droppedPresetArchive);
+        juce::Component::SafePointer<ModuleWorkspace> safeSelf (this);
+        juce::MessageManager::callAsync ([safeSelf, droppedPresetArchive]()
+        {
+            if (auto* ws = safeSelf.getComponent())
+                if (auto cb = ws->onLoadPresetRequested)
+                    cb (droppedPresetArchive);
+        });
     }
     if (! audioFiles.isEmpty() && onAudioFilesDropped)
     {
@@ -9445,8 +9890,11 @@ void ModuleWorkspace::endUndoTransaction()
     const auto afterWin = (undoTransactionCaptureWindow_ && onCaptureHostWindowState)
                               ? onCaptureHostWindowState() : juce::ValueTree();
     if (undoTransactionBefore_.isValid())
+    {
+        const juce::ScopedValueSetter<bool> txGuard (committingTransaction_, true);
         recordUndoStep (undoTransactionBefore_, after, undoTransactionDesc_, {},
                         undoTransactionStructural_, undoTransactionBeforeWindow_, afterWin);
+    }
     else
         undoBaselineTree_ = after;
 
@@ -9522,6 +9970,14 @@ void ModuleWorkspace::recordUndoStep (const juce::ValueTree& before,
 
     redoStack_.clear();
     undoBaselineTree_ = after;
+
+    if (! committingTransaction_ && structural)
+    {
+        activeLayoutPresetId_ = -1;
+        hidePresetRestoreBanner();
+        if (onUserEditedLayout)
+            onUserEditedLayout();
+    }
 }
 
 void ModuleWorkspace::flushPendingWheelResizeUndo()
@@ -9832,7 +10288,7 @@ bool ModuleWorkspace::undo()
 
     if (layoutLocked && undoStack_.back().structural)
     {
-        showStatusToast (y2k::tr ("Layout is locked (L) - unlock to undo layout changes."));
+        showStatusToast (y2k::tr ("Layout is locked - unlock to undo layout changes."));
         return false;
     }
 
@@ -9869,7 +10325,7 @@ bool ModuleWorkspace::redo()
 
     if (layoutLocked && redoStack_.back().structural)
     {
-        showStatusToast (y2k::tr ("Layout is locked (L) - unlock to redo layout changes."));
+        showStatusToast (y2k::tr ("Layout is locked - unlock to redo layout changes."));
         return false;
     }
 
@@ -9994,6 +10450,554 @@ void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
     g.setFont (font);
     g.setColour (PinkXP::readableInkOn (PinkXP::face));
     g.drawFittedText (toastText_, textRect, juce::Justification::centred, 1, 0.85f);
+}
+
+void ModuleWorkspace::showPresetRestoreBanner (const juce::String& switchedToName)
+{
+    if (minimalMode_ || ! onRestorePrePresetLayoutClicked
+        || ! onCanRestorePrePresetLayout || ! onCanRestorePrePresetLayout())
+        return;
+
+    if (presetRestoreBanner_ == nullptr)
+    {
+        presetRestoreBanner_ = std::make_unique<PresetRestoreBanner> (*this);
+        addChildComponent (*presetRestoreBanner_);
+    }
+
+    presetRestoreBanner_->setPresetName (switchedToName);
+    presetRestoreBanner_->setVisible (true);
+    layoutPresetRestoreBanner();
+    if (isToolbarShown())
+        raiseToolbarOverlay();
+    else
+        presetRestoreBanner_->toFront (false);
+
+    presetRestoreBannerTimer_.startTimer (8500);
+    repaint (presetRestoreBanner_->getBounds().expanded (4));
+}
+
+void ModuleWorkspace::hidePresetRestoreBanner()
+{
+    presetRestoreBannerTimer_.stopTimer();
+    if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
+    {
+        const auto dirty = presetRestoreBanner_->getBounds();
+        presetRestoreBanner_->setVisible (false);
+        repaint (dirty.expanded (4));
+    }
+}
+
+bool ModuleWorkspace::isPresetRestoreBannerVisible() const noexcept
+{
+    return presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible();
+}
+
+void ModuleWorkspace::setHideRestoreBannerForCapture (bool hide) noexcept
+{
+    hideRestoreBannerForCapture_ = hide;
+}
+
+void ModuleWorkspace::layoutPresetRestoreBanner()
+{
+    if (presetRestoreBanner_ == nullptr || ! presetRestoreBanner_->isVisible())
+        return;
+
+    const auto canvas = getCanvasArea();
+    if (canvas.getWidth() < PinkXP::ui (180) || canvas.getHeight() < PinkXP::ui (64))
+    {
+        presetRestoreBanner_->setBounds ({});
+        return;
+    }
+
+    const int h = PinkXP::ui (26);
+    const int w = presetRestoreBanner_->computeIdealWidth (canvas.getWidth() - PinkXP::ui (16));
+    const int x = canvas.getCentreX() - w / 2;
+
+    // Prefer any unobstructed empty horizontal band across canvas (e.g. 9:16 open center cutout)
+    // so zero module frames/controls are overlapped; otherwise fall back to top-center below titlebar.
+    int y = canvas.getY() + PinkXP::ui (24);
+    const int minBandH = h + PinkXP::ui (8);
+    std::vector<std::pair<int, int>> intervals;
+    intervals.reserve ((size_t) modules.size());
+    for (auto* m : modules)
+    {
+        if (m == nullptr || ! m->isVisible() || m->getModuleType() == ModuleType::virtuPet)
+            continue;
+        const int top    = juce::jmax (canvas.getY(), m->getY());
+        const int bottom = juce::jmin (canvas.getBottom(), m->getBottom());
+        if (bottom > top)
+            intervals.emplace_back (top, bottom);
+    }
+
+    if (! intervals.empty())
+    {
+        std::sort (intervals.begin(), intervals.end());
+        std::vector<std::pair<int, int>> merged;
+        merged.reserve (intervals.size());
+        for (const auto& iv : intervals)
+        {
+            if (merged.empty() || iv.first > merged.back().second)
+                merged.push_back (iv);
+            else
+                merged.back().second = juce::jmax (merged.back().second, iv.second);
+        }
+
+        int foundGapTop = -1;
+        if (merged.front().first - canvas.getY() >= minBandH)
+        {
+            foundGapTop = canvas.getY();
+        }
+        else
+        {
+            for (size_t i = 0; i + 1 < merged.size(); ++i)
+            {
+                const int gapTop    = merged[i].second;
+                const int gapBottom = merged[i + 1].first;
+                if (gapBottom - gapTop >= minBandH)
+                {
+                    foundGapTop = gapTop;
+                    break;
+                }
+            }
+            if (foundGapTop < 0 && canvas.getBottom() - merged.back().second >= minBandH)
+                foundGapTop = merged.back().second;
+        }
+
+        if (foundGapTop >= 0)
+            y = foundGapTop + PinkXP::ui (6);
+    }
+
+    if (y + h > canvas.getBottom() - PinkXP::ui (4))
+        y = juce::jmax (canvas.getY() + PinkXP::ui (4), canvas.getBottom() - h - PinkXP::ui (4));
+    presetRestoreBanner_->setBounds (x, y, w, h);
+}
+
+void ModuleWorkspace::resolveCanvasRowOverlaps (bool forceAllRows)
+{
+    const auto canvas = getCanvasArea();
+    if (minimalMode_ || canvas.getWidth() <= 0 || canvas.getHeight() <= 0)
+        return;
+
+    bool anyChanged = false;
+    std::vector<ModulePanel*> eligible;
+    std::vector<juce::Rectangle<int>> rects;
+    eligible.reserve ((size_t) modules.size());
+    rects.reserve ((size_t) modules.size());
+
+    for (auto* m : modules)
+    {
+        if (m == nullptr)
+            continue;
+
+        if (! m->isVisible() || m->usesCustomFramelessChrome()
+            || m->getModuleType() == ModuleType::virtuPet
+            || isModuleMaximized (*m))
+        {
+            auto b = m->getBounds();
+            if (! m->usesCustomFramelessChrome())
+            {
+                if (b.getWidth()  > canvas.getWidth())  b.setWidth (canvas.getWidth());
+                if (b.getHeight() > canvas.getHeight()) b.setHeight (canvas.getHeight());
+            }
+            if (b.getX() < canvas.getX())          b.setX (canvas.getX());
+            if (b.getY() < canvas.getY())          b.setY (canvas.getY());
+            if (b.getX() > canvas.getRight()  - 1) b.setX (juce::jmax (canvas.getX(), canvas.getRight()  - b.getWidth()));
+            if (b.getY() > canvas.getBottom() - 1) b.setY (juce::jmax (canvas.getY(), canvas.getBottom() - b.getHeight()));
+            if (b != m->getBounds())
+            {
+                m->setBounds (b);
+                anyChanged = true;
+            }
+            continue;
+        }
+
+        auto b = m->getBounds();
+        if (b.getX() < canvas.getX()) b.setX (canvas.getX());
+        if (b.getY() < canvas.getY()) b.setY (canvas.getY());
+        eligible.push_back (m);
+        rects.push_back (b);
+    }
+
+    if (eligible.empty())
+    {
+        if (anyChanged && ! suspendNotifications && ! undoSuspended_)
+            syncUndoBaseline();
+        return;
+    }
+
+    if (canvas.getWidth() < PinkXP::ui (120) || canvas.getHeight() < PinkXP::ui (64))
+    {
+        for (size_t i = 0; i < eligible.size(); ++i)
+        {
+            auto b = rects[i];
+            if (b.getWidth()  > canvas.getWidth())  b.setWidth (canvas.getWidth());
+            if (b.getHeight() > canvas.getHeight()) b.setHeight (canvas.getHeight());
+            if (b.getX() > canvas.getRight()  - 1)  b.setX (juce::jmax (canvas.getX(), canvas.getRight()  - b.getWidth()));
+            if (b.getY() > canvas.getBottom() - 1)  b.setY (juce::jmax (canvas.getY(), canvas.getBottom() - b.getHeight()));
+            if (b != eligible[i]->getBounds())
+            {
+                eligible[i]->setBounds (b);
+                anyChanged = true;
+            }
+        }
+        if (anyChanged && ! suspendNotifications && ! undoSuspended_)
+            syncUndoBaseline();
+        return;
+    }
+
+    // 1) Group eligible modules into horizontal row bands by titlebar Y proximity
+    std::vector<int> order (eligible.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = (int) i;
+
+    std::sort (order.begin(), order.end(), [&] (int a, int b)
+    {
+        if (rects[(size_t) a].getY() != rects[(size_t) b].getY())
+            return rects[(size_t) a].getY() < rects[(size_t) b].getY();
+        if (rects[(size_t) a].getX() != rects[(size_t) b].getX())
+            return rects[(size_t) a].getX() < rects[(size_t) b].getX();
+        return a < b;
+    });
+
+    struct RowBand
+    {
+        int anchorY = 0;
+        std::vector<int> indices;
+    };
+    const int rowBandTol = juce::jmax (12, PinkXP::ui (22));
+    std::vector<RowBand> rows;
+    for (int idx : order)
+    {
+        const int y = rects[(size_t) idx].getY();
+        if (rows.empty() || std::abs (y - rows.back().anchorY) >= rowBandTol)
+            rows.push_back ({ y, { idx } });
+        else
+            rows.back().indices.push_back (idx);
+    }
+
+    auto effMinWidth = [&] (int idx) -> int
+    {
+        // Titlebar [⚙][-][×] buttons (~60px) + readable title require >= 96px minimum width when side-by-side
+        const int rawMin = juce::jmax (PinkXP::ui (96), eligible[(size_t) idx]->getMinWidth());
+        return juce::jmin (canvas.getWidth(), rawMin);
+    };
+
+    auto packSubRowAcrossCanvas = [&] (const std::vector<int>& sub)
+    {
+        if (sub.empty())
+            return;
+        if (sub.size() == 1)
+        {
+            const int idx = sub[0];
+            rects[(size_t) idx].setX (canvas.getX());
+            rects[(size_t) idx].setWidth (canvas.getWidth());
+            return;
+        }
+
+        int sumMin = 0;
+        double sumExtra = 0.0;
+        std::vector<int> minWs (sub.size());
+        std::vector<double> extras (sub.size());
+        for (size_t j = 0; j < sub.size(); ++j)
+        {
+            minWs[j]  = effMinWidth (sub[j]);
+            sumMin   += minWs[j];
+            extras[j] = (double) juce::jmax (0, rects[(size_t) sub[j]].getWidth() - minWs[j]);
+            sumExtra += extras[j];
+        }
+
+        int curX = canvas.getX();
+        int remAvail = canvas.getWidth();
+        int remMin   = sumMin;
+        double remExtra = sumExtra;
+
+        for (size_t j = 0; j < sub.size(); ++j)
+        {
+            const int idx = sub[j];
+            int w = remAvail;
+            if (j + 1 < sub.size())
+            {
+                const int slack = juce::jmax (0, remAvail - remMin);
+                const double frac = (remExtra > 0.5)
+                                        ? (extras[j] / remExtra)
+                                        : (1.0 / (double) (sub.size() - j));
+                const int rawW = minWs[j] + juce::roundToInt ((double) slack * frac);
+                const int snappedW = ((rawW + 4) / 8) * 8;
+                const int maxAllowed = juce::jmax (minWs[j], remAvail - (remMin - minWs[j]));
+                w = juce::jlimit (minWs[j], maxAllowed, snappedW);
+            }
+            rects[(size_t) idx].setX (curX);
+            rects[(size_t) idx].setWidth (w);
+            curX     += w;
+            remAvail -= w;
+            remMin   -= minWs[j];
+            remExtra -= extras[j];
+        }
+    };
+
+    // 2) Resolve horizontal overflow / peer titlebar overlap per row band (shrinking proportionally or wrapping cleanly)
+    for (size_t rIdx = 0; rIdx < rows.size(); ++rIdx)
+    {
+        auto& row = rows[rIdx];
+        std::sort (row.indices.begin(), row.indices.end(), [&] (int a, int b)
+        {
+            if (rects[(size_t) a].getX() != rects[(size_t) b].getX())
+                return rects[(size_t) a].getX() < rects[(size_t) b].getX();
+            if (rects[(size_t) a].getRight() != rects[(size_t) b].getRight())
+                return rects[(size_t) a].getRight() < rects[(size_t) b].getRight();
+            return a < b;
+        });
+
+        bool rowOverflowsX = false;
+        bool rowHasPeerOverlap = false;
+        for (size_t j = 0; j < row.indices.size(); ++j)
+        {
+            const auto& rc = rects[(size_t) row.indices[j]];
+            if (rc.getRight() > canvas.getRight())
+                rowOverflowsX = true;
+            if (j > 0 && rects[(size_t) row.indices[j - 1]].getRight() > rc.getX())
+                rowHasPeerOverlap = true;
+        }
+
+        if (! rowOverflowsX && ! (forceAllRows && rowHasPeerOverlap))
+            continue;
+
+        if (row.indices.size() == 1)
+        {
+            auto& rc = rects[(size_t) row.indices[0]];
+            if (rc.getWidth() > canvas.getWidth())
+            {
+                rc.setX (canvas.getX());
+                rc.setWidth (canvas.getWidth());
+            }
+            else if (rc.getRight() > canvas.getRight())
+            {
+                rc.setX (juce::jmax (canvas.getX(), canvas.getRight() - rc.getWidth()));
+            }
+            continue;
+        }
+
+        int sumMinW = 0;
+        for (int idx : row.indices)
+            sumMinW += effMinWidth (idx);
+
+        if (sumMinW <= canvas.getWidth())
+        {
+            packSubRowAcrossCanvas (row.indices);
+        }
+        else
+        {
+            // Total minimum widths exceed canvas width: pack greedy non-overlapping sub-rows and wrap below!
+            std::vector<std::vector<int>> subRows;
+            int curSum = 0;
+            for (int idx : row.indices)
+            {
+                const int mw = effMinWidth (idx);
+                if (subRows.empty() || curSum + mw > canvas.getWidth())
+                {
+                    subRows.push_back ({ idx });
+                    curSum = mw;
+                }
+                else
+                {
+                    subRows.back().push_back (idx);
+                    curSum += mw;
+                }
+            }
+
+            int origRowTop = rects[(size_t) row.indices[0]].getY();
+            int origRowBottom = rects[(size_t) row.indices[0]].getBottom();
+            for (int idx : row.indices)
+            {
+                origRowTop    = juce::jmin (origRowTop,    rects[(size_t) idx].getY());
+                origRowBottom = juce::jmax (origRowBottom, rects[(size_t) idx].getBottom());
+            }
+
+            int curTopY = origRowTop;
+            for (size_t s = 0; s < subRows.size(); ++s)
+            {
+                packSubRowAcrossCanvas (subRows[s]);
+                int subH = 0;
+                for (int idx : subRows[s])
+                    subH = juce::jmax (subH, juce::jmax (eligible[(size_t) idx]->getMinHeight(),
+                                                         rects[(size_t) idx].getHeight()));
+                for (int idx : subRows[s])
+                {
+                    rects[(size_t) idx].setY (curTopY);
+                    rects[(size_t) idx].setHeight (subH);
+                }
+                curTopY += subH;
+            }
+
+            const int addedH = juce::jmax (0, curTopY - origRowBottom);
+            if (addedH > 0)
+            {
+                for (size_t nextR = rIdx + 1; nextR < rows.size(); ++nextR)
+                {
+                    rows[nextR].anchorY += addedH;
+                    for (int idx : rows[nextR].indices)
+                        rects[(size_t) idx].setY (rects[(size_t) idx].getY() + addedH);
+                }
+            }
+        }
+    }
+
+    // 3) Resolve vertical overflow when maxBottom exceeds canvas.getBottom()
+    //    Scales vertical bands proportionally (preserving any intentional center cutout gap such as 9:16 16:9 cutout)
+    //    and enforces non-overlapping band order so shrinking a tall 9:16 window never slides bottom rows onto middle rows!
+    int maxBottom = canvas.getY();
+    for (const auto& rc : rects)
+        maxBottom = juce::jmax (maxBottom, rc.getBottom());
+
+    if (maxBottom > canvas.getBottom())
+    {
+        std::sort (order.begin(), order.end(), [&] (int a, int b)
+        {
+            if (rects[(size_t) a].getY() != rects[(size_t) b].getY())
+                return rects[(size_t) a].getY() < rects[(size_t) b].getY();
+            return a < b;
+        });
+
+        struct VBand
+        {
+            int origY0 = 0;
+            int origY1 = 0;
+            int minH   = 64;
+            int newY0  = 0;
+            int newY1  = 0;
+            std::vector<int> indices;
+        };
+        const int vTol = juce::jmax (8, PinkXP::ui (12));
+        std::vector<VBand> vBands;
+        for (int idx : order)
+        {
+            const auto& rc = rects[(size_t) idx];
+            const int mh = juce::jmin (canvas.getHeight(), juce::jmax (PinkXP::ui (56), eligible[(size_t) idx]->getMinHeight()));
+            if (vBands.empty() || std::abs (rc.getY() - vBands.back().origY0) >= vTol)
+            {
+                vBands.push_back ({ rc.getY(), rc.getBottom(), mh, 0, 0, { idx } });
+            }
+            else
+            {
+                auto& vb = vBands.back();
+                vb.origY0 = juce::jmin (vb.origY0, rc.getY());
+                vb.origY1 = juce::jmax (vb.origY1, rc.getBottom());
+                vb.minH   = juce::jmax (vb.minH, mh);
+                vb.indices.push_back (idx);
+            }
+        }
+
+        const int totalSpan = juce::jmax (1, maxBottom - canvas.getY());
+        const double scaleY = (double) canvas.getHeight() / (double) totalSpan;
+        auto mapSnapY = [&] (int y, bool isLastBottom) -> int
+        {
+            if (isLastBottom && y >= maxBottom)
+                return canvas.getBottom();
+            if (y <= canvas.getY())
+                return canvas.getY();
+            const int rel = juce::roundToInt ((double) (y - canvas.getY()) * scaleY);
+            const int snapped = ((rel + 4) / 8) * 8;
+            return juce::jlimit (canvas.getY(), canvas.getBottom(), canvas.getY() + snapped);
+        };
+
+        int prevBottom = canvas.getY();
+        for (size_t b = 0; b < vBands.size(); ++b)
+        {
+            auto& vb = vBands[b];
+            const bool isLast = (b + 1 == vBands.size());
+            int y0 = juce::jmax (prevBottom, mapSnapY (vb.origY0, false));
+            int y1 = mapSnapY (vb.origY1, isLast);
+            if (y1 - y0 < vb.minH)
+                y1 = y0 + vb.minH;
+            vb.newY0 = y0;
+            vb.newY1 = y1;
+            prevBottom = y1;
+        }
+
+        // If minH expansion pushed the final band past canvas.getBottom(), squeeze inter-band empty gaps first,
+        // then squeeze band heights above minH if needed, and finally clamp within canvas.
+        int overflowY = vBands.back().newY1 - canvas.getBottom();
+        if (overflowY > 0 && vBands.size() >= 2)
+        {
+            int totalGap = juce::jmax (0, vBands[0].newY0 - canvas.getY());
+            for (size_t b = 1; b < vBands.size(); ++b)
+                totalGap += juce::jmax (0, vBands[b].newY0 - vBands[b - 1].newY1);
+
+            if (totalGap > 0)
+            {
+                const int cutTotal = juce::jmin (overflowY, totalGap);
+                int shifted = 0;
+                const int g0 = juce::jmax (0, vBands[0].newY0 - canvas.getY());
+                if (g0 > 0)
+                    shifted += juce::roundToInt ((double) cutTotal * (double) g0 / (double) totalGap);
+                vBands[0].newY0 -= shifted;
+                vBands[0].newY1 -= shifted;
+
+                int remCut = cutTotal - shifted;
+                int remGap = totalGap - g0;
+                for (size_t b = 1; b < vBands.size(); ++b)
+                {
+                    const int gb = juce::jmax (0, (vBands[b].newY0 - shifted) - vBands[b - 1].newY1);
+                    int take = 0;
+                    if (gb > 0 && remGap > 0)
+                        take = (b + 1 == vBands.size()) ? juce::jmin (gb, remCut)
+                                                        : juce::jmin (gb, juce::roundToInt ((double) remCut * (double) gb / (double) remGap));
+                    shifted += take;
+                    remCut  -= take;
+                    remGap  -= gb;
+                    vBands[b].newY0 -= shifted;
+                    vBands[b].newY1 -= shifted;
+                }
+            }
+            overflowY = vBands.back().newY1 - canvas.getBottom();
+        }
+
+        if (overflowY > 0)
+        {
+            // Squeeze any extra height above minH across bands from bottom to top
+            for (int b = (int) vBands.size() - 1; b >= 0 && overflowY > 0; --b)
+            {
+                auto& vb = vBands[(size_t) b];
+                const int extraH = juce::jmax (0, (vb.newY1 - vb.newY0) - vb.minH);
+                if (extraH > 0)
+                {
+                    const int shrink = juce::jmin (extraH, overflowY);
+                    vb.newY1 -= shrink;
+                    for (size_t nb = (size_t) b + 1; nb < vBands.size(); ++nb)
+                    {
+                        vBands[nb].newY0 -= shrink;
+                        vBands[nb].newY1 -= shrink;
+                    }
+                    overflowY -= shrink;
+                }
+            }
+        }
+
+        for (const auto& vb : vBands)
+        {
+            int y0 = juce::jlimit (canvas.getY(), canvas.getBottom(), vb.newY0);
+            int h  = juce::jmin (canvas.getHeight(), juce::jmax (PinkXP::ui (36), vb.newY1 - vb.newY0));
+            if (y0 + h > canvas.getBottom())
+                y0 = juce::jmax (canvas.getY(), canvas.getBottom() - h);
+            for (int idx : vb.indices)
+            {
+                rects[(size_t) idx].setY (y0);
+                rects[(size_t) idx].setHeight (h);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < eligible.size(); ++i)
+    {
+        if (rects[i] != eligible[i]->getBounds())
+        {
+            eligible[i]->setBounds (rects[i]);
+            anyChanged = true;
+        }
+    }
+
+    if (anyChanged && ! suspendNotifications && ! undoSuspended_)
+        syncUndoBaseline();
 }
 
 juce::StringArray ModuleWorkspace::getActiveModuleDisplayNames() const

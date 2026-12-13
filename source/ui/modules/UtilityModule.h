@@ -32,6 +32,17 @@ public:
     void   setParamValue  (const juce::String& id, double v) override;
     void   lookAndFeelChanged() override;
 
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseUp   (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
+
+    // 顶部工具切换栏几何查询（供交互与自动化测试使用，#20.2）
+    juce::Rectangle<int> getToolTabBarBounds() const;
+    juce::Rectangle<int> getToolTabBounds (y2k::util::ToolKind kind) const;
+
     // 便签工具读写辅助（测试与外部脚本用，遵循 Primary 粘性备份规则）
     y2k::util::ToolKind getCurrentTool() const noexcept { return tool; }
     void         selectTool (y2k::util::ToolKind kind)  { setTool (kind, false, false); }
@@ -50,6 +61,12 @@ private:
     void saveStickyNotesIfPrimary() const;
     void updateTitle();
     void syncBackdropMode();
+    bool isSurfaceTabBarVisible (juce::Rectangle<int> contentBounds) const noexcept;
+    juce::Rectangle<int> computeTabBarBounds (juce::Rectangle<int> contentBounds) const noexcept;
+    juce::Rectangle<int> computeSingleTabBounds (juce::Rectangle<int> barBounds, int idx, int* outTotalContentW = nullptr) const noexcept;
+    int  hitTestToolTab (juce::Point<int> localPos) const noexcept;
+    void ensureActiveTabVisible() noexcept;
+    void invalidateSurfaceCacheAndRepaint();
 
     y2k::util::ToolKind tool = y2k::util::ToolKind::calculator;
     std::unique_ptr<y2k::util::ToolView> view;
@@ -57,6 +74,9 @@ private:
     // 所有工具的状态（子节点名 = toolStateName）；save() 是 const，故 mutable
     mutable juce::ValueTree toolStates { "tools" };
 
+    int  hoveredTabIdx_      = -1;
+    int  pressedTabIdx_      = -1;
+    int  tabScrollX_         = 0;
     bool notesRegistered_    = false;
     bool fromWorkshopApply_  = false;
     bool suppressStickySave_ = false;

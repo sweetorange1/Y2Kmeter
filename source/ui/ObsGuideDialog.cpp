@@ -1,5 +1,7 @@
 #include "source/ui/ObsGuideDialog.h"
+
 #include "source/i18n/Localisation.h"
+#include "source/ui/SkinCraft.h"
 
 namespace y2k::obs
 {
@@ -7,10 +9,45 @@ namespace
 {
     juce::String getNextLangLabel()
     {
-        return y2k::i18n::getCurrentLanguage().code.startsWithIgnoreCase ("zh") ? "EN" : juce::String::fromUTF8 ("中");
+        return y2k::i18n::getCurrentLanguage().code.startsWithIgnoreCase ("zh")
+                   ? "EN"
+                   : juce::String::fromUTF8 ("中");
     }
 
-    void drawPixelButton (juce::Graphics& g,
+    bool matchesVerticalPresetSlug (const juce::String& activeSlug,
+                                    y2k::preset::VerticalFramePresetId id)
+    {
+        const auto clean = activeSlug.trim();
+        if (clean.isEmpty())
+            return false;
+
+        const auto& meta = y2k::preset::getVerticalFramePresetMeta (id);
+        if (clean.equalsIgnoreCase (meta.slug))
+            return true;
+
+        switch (id)
+        {
+            case y2k::preset::VerticalFramePresetId::cyberBeat:
+                return clean.equalsIgnoreCase ("p08_cyber_beat_9x16")
+                    || clean.equalsIgnoreCase ("verticalCyberBeat");
+            case y2k::preset::VerticalFramePresetId::crtUnderground:
+                return clean.equalsIgnoreCase ("p08_crt_underground_9x16")
+                    || clean.equalsIgnoreCase ("verticalCrtUnderground");
+            case y2k::preset::VerticalFramePresetId::minimalVocal:
+                return clean.equalsIgnoreCase ("p08_minimal_vocal_9x16")
+                    || clean.equalsIgnoreCase ("verticalMinimalVocal");
+            case y2k::preset::VerticalFramePresetId::fullBleedBeatMv:
+                return clean.equalsIgnoreCase ("p08_full_bleed_beat_mv_9x16")
+                    || clean.equalsIgnoreCase ("verticalFullBleedBeatMv");
+            case y2k::preset::VerticalFramePresetId::milkdropShortsStage:
+                return clean.equalsIgnoreCase ("p08_milkdrop_shorts_stage_9x16")
+                    || clean.equalsIgnoreCase ("verticalMilkdropShortsStage");
+            default:
+                return false;
+        }
+    }
+
+    void drawCraftButton (juce::Graphics& g,
                           juce::Rectangle<int> rc,
                           const juce::String& label,
                           bool active,
@@ -21,31 +58,37 @@ namespace
         if (rc.isEmpty())
             return;
 
-        juce::Colour bg = PinkXP::btnFace;
-        juce::Colour fg = PinkXP::ink;
+        const bool isPixelBevel = (PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel);
+        juce::Colour fill = PinkXP::btnFace;
+        juce::Colour fg   = PinkXP::readableInkOn (fill);
+        auto state        = PinkXP::ControlState::normal;
 
         if (active || primary)
         {
-            bg = hovered ? PinkXP::sel.brighter (0.14f) : PinkXP::sel;
-            fg = PinkXP::selInk;
+            fill  = pressed ? PinkXP::sel.darker (0.14f)
+                            : (hovered ? PinkXP::sel.brighter (0.10f) : PinkXP::sel);
+            fg    = PinkXP::readableInkOn (fill);
+            state = pressed       ? PinkXP::ControlState::pressed
+                  : isPixelBevel  ? (active ? PinkXP::ControlState::pressed : PinkXP::ControlState::normal)
+                                  : PinkXP::ControlState::active;
         }
-        else if (hovered)
-        {
-            bg = PinkXP::pink200;
-        }
-
-        if (pressed)
-            PinkXP::drawSunken (g, rc, bg.darker (0.08f));
         else
-            PinkXP::drawRaised (g, rc, bg);
+        {
+            fill  = hovered ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.14f) : PinkXP::btnFace;
+            fg    = PinkXP::readableInkOn (fill);
+            state = pressed ? PinkXP::ControlState::pressed
+                  : hovered ? PinkXP::ControlState::hover
+                            : PinkXP::ControlState::normal;
+        }
 
-        g.setColour (active ? PinkXP::dark : PinkXP::shdw);
-        g.drawRect (rc, 1);
+        PinkXP::Craft::drawControlChrome (g, rc, fill, state);
 
-        const auto textRc = pressed ? rc.translated (1, 1) : rc;
-        g.setFont (PinkXP::getNoteFont (9.0f, (active || primary) ? juce::Font::bold : juce::Font::plain));
+        const auto font   = PinkXP::getNoteFont (9.0f, (active || primary) ? juce::Font::bold : juce::Font::plain);
+        const int  nudge  = juce::roundToInt (PinkXP::opticalNudge (font));
+        const auto textRc = rc.reduced (PinkXP::ui (5), 0).translated (pressed ? 1 : 0, nudge + (pressed ? 1 : 0));
+        g.setFont (font);
         g.setColour (fg);
-        g.drawText (label, textRc.reduced (PinkXP::ui (6), 0), juce::Justification::centred, true);
+        g.drawText (label, textRc, juce::Justification::centred, true);
     }
 
     void drawSectionHeader (juce::Graphics& g,
@@ -64,7 +107,7 @@ namespace
         g.drawRect (badge, 1);
 
         g.setFont (PinkXP::getNoteFont (9.0f, juce::Font::bold));
-        g.setColour (PinkXP::selInk);
+        g.setColour (PinkXP::readableInkOn (PinkXP::sel));
         g.drawText (badgeNum, badge, juce::Justification::centred, false);
 
         const juce::Rectangle<int> titleRc (badge.getRight() + PinkXP::ui (8), badge.getY(),
@@ -87,7 +130,7 @@ ObsGuideContent::~ObsGuideContent() = default;
 
 juce::Point<int> ObsGuideContent::computeRequiredSize() const
 {
-    return { PinkXP::ui (656), PinkXP::ui (420) };
+    return { PinkXP::ui (668), PinkXP::ui (468) };
 }
 
 void ObsGuideContent::refreshState()
@@ -102,16 +145,18 @@ juce::String ObsGuideContent::resolveStatusNote() const
 {
     switch (statusKind_)
     {
-        case StatusKind::locked:              return y2k::tr ("Window size locked - click again anytime to unlock.");
-        case StatusKind::unlocked:            return y2k::tr ("Window size unlocked.");
-        case StatusKind::backdropNormal:      return y2k::tr ("Switched to Normal (Opaque) backdrop.");
-        case StatusKind::backdropTransparent: return y2k::tr ("Switched to True Transparent - check Allow Transparency in OBS.");
-        case StatusKind::backdropGreen:       return y2k::tr ("Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.");
-        case StatusKind::presetCyber:         return y2k::tr ("Applied 9:16 Cyber Beat vertical frame!");
-        case StatusKind::presetCrt:           return y2k::tr ("Applied 9:16 CRT Underground vertical frame!");
-        case StatusKind::presetVocal:         return y2k::tr ("Applied 9:16 Minimal Vocal vertical frame!");
+        case StatusKind::locked:               return y2k::tr ("Window size locked - click again anytime to unlock.");
+        case StatusKind::unlocked:             return y2k::tr ("Window size unlocked.");
+        case StatusKind::backdropNormal:       return y2k::tr ("Switched to Normal (Opaque) backdrop.");
+        case StatusKind::backdropTransparent:  return y2k::tr ("Switched to True Transparent - check Allow Transparency in OBS.");
+        case StatusKind::backdropGreen:        return y2k::tr ("Switched to Green Screen #00FF00 - add Chroma Key filter in OBS.");
+        case StatusKind::presetCyber:          return y2k::tr ("Applied 9:16 Cyber Beat vertical frame!");
+        case StatusKind::presetCrt:            return y2k::tr ("Applied 9:16 CRT Underground vertical frame!");
+        case StatusKind::presetVocal:          return y2k::tr ("Applied 9:16 Minimal Vocal vertical frame!");
+        case StatusKind::presetFullBleedMv:    return y2k::tr ("Applied 9:16 Full-Bleed Beat MV vertical frame!");
+        case StatusKind::presetMilkdropShorts: return y2k::tr ("Applied 9:16 MilkDrop Shorts Stage vertical frame!");
         case StatusKind::none:
-        default:                              return {};
+        default:                               return {};
     }
 }
 
@@ -129,6 +174,14 @@ juce::String ObsGuideContent::getButtonLabelByIdForTest (const juce::String& id)
         if (b.id == id)
             return b.label;
     return {};
+}
+
+bool ObsGuideContent::isButtonActiveByIdForTest (const juce::String& id) const
+{
+    for (const auto& b : buttons_)
+        if (b.id == id)
+            return b.active;
+    return false;
 }
 
 juce::String ObsGuideContent::getLockCheckboxLabelForTest() const
@@ -174,25 +227,26 @@ void ObsGuideContent::rebuildLayout()
         false, false
     });
 
-    const int quickH = PinkXP::ui (150);
-    quickCardRc_ = work.removeFromTop (quickH);
+    const int quickH = PinkXP::ui (182);
+    quickCardRc_ = work.removeFromTop (juce::jmin (quickH, juce::jmax (PinkXP::ui (156), work.getHeight() - PinkXP::ui (140))));
     work.removeFromTop (gap);
     guideCardRc_ = work;
 
-    // ---- Card 1: Quick Setup (Backdrop + Lock Window Size + 3x 9:16 Frames) ----
+    // ---- Card 1: Quick Setup (Backdrop + Lock Window Size + All 5 Official 9:16 Vertical Frames) ----
     {
         auto inner = quickCardRc_.reduced (PinkXP::ui (10), PinkXP::ui (8));
         inner.removeFromTop (PinkXP::ui (26)); // header
 
         const int rowH = PinkXP::ui (24);
-        const int lblW = PinkXP::ui (76);
+        const int lblW = PinkXP::ui (72);
         const int bgap = PinkXP::ui (6);
+        const int vgap = PinkXP::ui (7);
 
         // Row 1: Direct Backdrop Buttons (Normal / Transparent / Green Screen)
         auto r1 = inner.removeFromTop (rowH);
-        inner.removeFromTop (PinkXP::ui (8));
+        inner.removeFromTop (vgap);
         r1.removeFromLeft (lblW);
-        const int bBtnW = juce::jmax (PinkXP::ui (110), (r1.getWidth() - bgap * 2) / 3);
+        const int bBtnW = juce::jmax (PinkXP::ui (64), (r1.getWidth() - bgap * 2) / 3);
         const bool isNormal = (state_.activeBackdrop == PinkXP::BackdropMode::normal);
         const bool isTrans  = (state_.activeBackdrop == PinkXP::BackdropMode::transparent
                             || state_.activeBackdrop == PinkXP::BackdropMode::transparentClickThrough);
@@ -214,30 +268,70 @@ void ObsGuideContent::rebuildLayout()
         });
 
         // Row 2: Simple Checkbox — Lock Window Size (never hides toolbar!)
-        lockRowRc_ = inner.removeFromTop (PinkXP::ui (24));
-        inner.removeFromTop (PinkXP::ui (8));
+        lockRowRc_ = inner.removeFromTop (rowH);
+        inner.removeFromTop (vgap);
         const int cbSz = PinkXP::ui (16);
         lockBoxRc_ = { lockRowRc_.getX() + lblW,
                        lockRowRc_.getY() + (lockRowRc_.getHeight() - cbSz) / 2,
                        cbSz, cbSz };
 
-        // Row 3: 3 Official 9:16 Vertical DAW Recording Frames
-        auto r3 = inner.removeFromTop (rowH);
-        r3.removeFromLeft (lblW);
-        const int pBtnW = juce::jmax (PinkXP::ui (110), (r3.getWidth() - bgap * 2) / 3);
+        // Row 3a & 3b: All 5 Official 9:16 Vertical Recording & MV Presets (3 + 2 non-clipping grid)
+        using y2k::preset::VerticalFramePresetId;
+        using y2k::preset::getVerticalFramePresetMeta;
+
+        auto r3a = inner.removeFromTop (rowH);
+        r3a.removeFromLeft (lblW);
+        const int pBtnW3 = juce::jmax (PinkXP::ui (64), (r3a.getWidth() - bgap * 2) / 3);
+
+        const auto& metaCyber   = getVerticalFramePresetMeta (VerticalFramePresetId::cyberBeat);
+        const auto& metaCrt     = getVerticalFramePresetMeta (VerticalFramePresetId::crtUnderground);
+        const auto& metaVocal   = getVerticalFramePresetMeta (VerticalFramePresetId::minimalVocal);
+        const auto& metaBeatMv  = getVerticalFramePresetMeta (VerticalFramePresetId::fullBleedBeatMv);
+        const auto& metaMdStage = getVerticalFramePresetMeta (VerticalFramePresetId::milkdropShortsStage);
+
         buttons_.push_back ({
-            "preset_cyber", y2k::tr ("9:16 Cyber Beat"),
-            r3.removeFromLeft (pBtnW), false, false
+            "preset_cyber",
+            y2k::tr (metaCyber.shortTagKey),
+            r3a.removeFromLeft (pBtnW3),
+            matchesVerticalPresetSlug (state_.activeLayoutPresetSlug, VerticalFramePresetId::cyberBeat),
+            false
         });
-        r3.removeFromLeft (bgap);
+        r3a.removeFromLeft (bgap);
         buttons_.push_back ({
-            "preset_crt", y2k::tr ("9:16 CRT Underground"),
-            r3.removeFromLeft (pBtnW), false, false
+            "preset_crt",
+            y2k::tr (metaCrt.shortTagKey),
+            r3a.removeFromLeft (pBtnW3),
+            matchesVerticalPresetSlug (state_.activeLayoutPresetSlug, VerticalFramePresetId::crtUnderground),
+            false
         });
-        r3.removeFromLeft (bgap);
+        r3a.removeFromLeft (bgap);
         buttons_.push_back ({
-            "preset_vocal", y2k::tr ("9:16 Minimal Vocal"),
-            r3, false, false
+            "preset_vocal",
+            y2k::tr (metaVocal.shortTagKey),
+            r3a,
+            matchesVerticalPresetSlug (state_.activeLayoutPresetSlug, VerticalFramePresetId::minimalVocal),
+            false
+        });
+
+        inner.removeFromTop (PinkXP::ui (6));
+        auto r3b = inner.removeFromTop (rowH);
+        r3b.removeFromLeft (lblW);
+        const int pBtnW2 = juce::jmax (PinkXP::ui (80), (r3b.getWidth() - bgap) / 2);
+
+        buttons_.push_back ({
+            "preset_beat_mv",
+            y2k::tr (metaBeatMv.shortTagKey),
+            r3b.removeFromLeft (pBtnW2),
+            matchesVerticalPresetSlug (state_.activeLayoutPresetSlug, VerticalFramePresetId::fullBleedBeatMv),
+            false
+        });
+        r3b.removeFromLeft (bgap);
+        buttons_.push_back ({
+            "preset_milkdrop_shorts",
+            y2k::tr (metaMdStage.shortTagKey),
+            r3b,
+            matchesVerticalPresetSlug (state_.activeLayoutPresetSlug, VerticalFramePresetId::milkdropShortsStage),
+            false
         });
     }
 }
@@ -254,16 +348,26 @@ void ObsGuideContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, titleBarRc_.getBottom(), b.getWidth() - 4, 1);
 
-    // Language toggle + close buttons
-    PinkXP::drawRaised (g, langBtnRc_, langHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-    g.setColour (PinkXP::ink);
-    PinkXP::SymbolGlyphs::drawText (g, getNextLangLabel(), langBtnRc_,
-                                    juce::Justification::centred, PinkXP::getFont (8.0f, juce::Font::bold));
+    // Language toggle + close buttons (unified via Craft::drawControlChrome)
+    {
+        const auto langFill  = langHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
+        const auto langState = langPressed_ ? PinkXP::ControlState::pressed
+                             : langHovered_ ? PinkXP::ControlState::hover
+                                            : PinkXP::ControlState::normal;
+        PinkXP::Craft::drawControlChrome (g, langBtnRc_, langFill, langState);
+        g.setColour (PinkXP::readableInkOn (langFill));
+        PinkXP::SymbolGlyphs::drawText (g, getNextLangLabel(), langBtnRc_,
+                                        juce::Justification::centred, PinkXP::getFont (8.0f, juce::Font::bold));
 
-    PinkXP::drawRaised (g, closeBtnRc_, closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-    PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::ink, -1, -1);
+        const auto closeFill  = closeHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
+        const auto closeState = closePressed_ ? PinkXP::ControlState::pressed
+                              : closeHovered_ ? PinkXP::ControlState::hover
+                                              : PinkXP::ControlState::normal;
+        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
+        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
+    }
 
-    // 2) Two Clean Cards (0px corners, hard 2px border)
+    // 2) Two Clean Cards
     auto drawCardFrame = [&] (juce::Rectangle<int> rc)
     {
         PinkXP::drawSunken (g, rc, PinkXP::content);
@@ -279,37 +383,43 @@ void ObsGuideContent::paint (juce::Graphics& g)
         auto inner = quickCardRc_.reduced (PinkXP::ui (10), PinkXP::ui (8));
         inner.removeFromTop (PinkXP::ui (26));
         const auto lblFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
-        const int  lblW    = PinkXP::ui (76);
+        const int  lblW    = PinkXP::ui (72);
+        const int  vgap    = PinkXP::ui (7);
 
         auto r1 = inner.removeFromTop (PinkXP::ui (24));
         g.setFont (lblFont);
         g.setColour (PinkXP::ink);
         g.drawText (y2k::tr ("Backdrop"), r1.withWidth (lblW), juce::Justification::centredLeft, true);
 
-        inner.removeFromTop (PinkXP::ui (8));
+        inner.removeFromTop (vgap);
         auto r2 = inner.removeFromTop (PinkXP::ui (24));
         g.drawText (y2k::tr ("Window"), r2.withWidth (lblW), juce::Justification::centredLeft, true);
 
-        // Lock Window Size pixel checkbox
-        PinkXP::drawSunken (g, lockBoxRc_, state_.windowSizeLocked ? PinkXP::sel : (lockHovered_ ? PinkXP::pink100 : PinkXP::btnFace));
-        g.setColour (PinkXP::dark);
-        g.drawRect (lockBoxRc_, 1);
+        // Lock Window Size checkbox (via Craft::drawControlChrome for skin-consistent corners)
+        const auto cbFill  = state_.windowSizeLocked
+                                 ? PinkXP::sel
+                                 : (lockHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace);
+        const auto cbState = state_.windowSizeLocked
+                                 ? PinkXP::ControlState::pressed
+                                 : (lockHovered_ ? PinkXP::ControlState::hover : PinkXP::ControlState::normal);
+        PinkXP::Craft::drawControlChrome (g, lockBoxRc_, cbFill, cbState);
         if (state_.windowSizeLocked)
         {
-            g.setColour (PinkXP::selInk);
+            g.setColour (PinkXP::readableInkOn (cbFill));
             const auto ck = lockBoxRc_.reduced (PinkXP::ui (3));
-            g.fillRect (ck.getX(),     ck.getCentreY(),     PinkXP::ui (3), PinkXP::ui (3));
-            g.fillRect (ck.getX() + PinkXP::ui (3), ck.getBottom() - PinkXP::ui (4), PinkXP::ui (3), PinkXP::ui (3));
-            g.fillRect (ck.getX() + PinkXP::ui (6), ck.getY() + PinkXP::ui (1), PinkXP::ui (3), PinkXP::ui (6));
+            g.fillRect (ck.getX(),                  ck.getCentreY(),                  PinkXP::ui (3), PinkXP::ui (3));
+            g.fillRect (ck.getX() + PinkXP::ui (3), ck.getBottom() - PinkXP::ui (4),  PinkXP::ui (3), PinkXP::ui (3));
+            g.fillRect (ck.getX() + PinkXP::ui (6), ck.getY() + PinkXP::ui (1),       PinkXP::ui (3), PinkXP::ui (6));
         }
 
-        const auto cbTextRc = lockRowRc_.withLeft (lockBoxRc_.getRight() + PinkXP::ui (8));
+        const auto activeAccent = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 4.5f);
+        const auto cbTextRc     = lockRowRc_.withLeft (lockBoxRc_.getRight() + PinkXP::ui (8));
         g.setFont (PinkXP::getNoteFont (9.0f, state_.windowSizeLocked ? juce::Font::bold : juce::Font::plain));
-        g.setColour (state_.windowSizeLocked ? PinkXP::sel : PinkXP::ink);
+        g.setColour (state_.windowSizeLocked ? activeAccent : PinkXP::ink);
         g.drawText (y2k::tr ("Lock Window Size (Prevent Resize & Keep Full FPS)"),
                     cbTextRc, juce::Justification::centredLeft, true);
 
-        inner.removeFromTop (PinkXP::ui (8));
+        inner.removeFromTop (vgap);
         auto r3 = inner.removeFromTop (PinkXP::ui (24));
         g.setFont (lblFont);
         g.setColour (PinkXP::ink);
@@ -328,9 +438,10 @@ void ObsGuideContent::paint (juce::Graphics& g)
         inner.removeFromLeft (gap);
         auto rightCol = inner;
 
-        const auto lineFont = PinkXP::getNoteFont (9.0f, juce::Font::plain);
-        const auto boldFont = PinkXP::getNoteFont (9.0f, juce::Font::bold);
-        const int  lineH    = juce::jmax (PinkXP::ui (28), leftCol.getHeight() / 3);
+        const auto lineFont     = PinkXP::getNoteFont (9.0f, juce::Font::plain);
+        const auto boldFont     = PinkXP::getNoteFont (9.0f, juce::Font::bold);
+        const auto accentOnCard = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::content, 4.5f);
+        const int  lineH        = juce::jmax (PinkXP::ui (26), leftCol.getHeight() / 3);
 
         const juce::String steps[3] = {
             y2k::tr ("1. OBS Sources -> + -> Window Capture -> select Y2Kmeter.exe"),
@@ -343,7 +454,7 @@ void ObsGuideContent::paint (juce::Graphics& g)
         {
             const auto row = leftCol.removeFromTop (lineH);
             g.setFont (i == 1 ? boldFont : lineFont);
-            g.setColour (i == 1 ? PinkXP::sel : PinkXP::ink);
+            g.setColour (i == 1 ? accentOnCard : PinkXP::ink);
             g.drawFittedText (steps[i], row, juce::Justification::centredLeft, 2);
         }
 
@@ -353,8 +464,9 @@ void ObsGuideContent::paint (juce::Graphics& g)
         g.drawRect (rightCol, 1);
 
         auto box = rightCol.reduced (PinkXP::ui (8), PinkXP::ui (6));
+        const auto accentOnFace = PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f);
         g.setFont (boldFont);
-        g.setColour (PinkXP::sel);
+        g.setColour (accentOnFace);
         g.drawText (y2k::tr ("Anti-Black-Screen Checklist"), box.removeFromTop (PinkXP::ui (18)),
                     juce::Justification::centredLeft, true);
 
@@ -363,17 +475,17 @@ void ObsGuideContent::paint (juce::Graphics& g)
             y2k::tr ("- Do NOT minimize to taskbar (leave behind OBS or use Tray)"),
             y2k::tr ("- Put OBS & Y2Kmeter on the same GPU in Windows Graphics")
         };
-        const int tipH = juce::jmax (PinkXP::ui (32), box.getHeight() / 2);
+        const int tipH = juce::jmax (PinkXP::ui (30), box.getHeight() / 2);
         g.setFont (tipFont);
-        g.setColour (PinkXP::ink);
+        g.setColour (PinkXP::readableInkOn (PinkXP::face));
         for (int i = 0; i < 2; ++i)
             g.drawFittedText (tips[i], box.removeFromTop (tipH), juce::Justification::centredLeft, 3);
     }
 
-    // 3) Pixel Action Buttons
+    // 3) Action Buttons (unified via Craft::drawControlChrome)
     for (const auto& btn : buttons_)
     {
-        drawPixelButton (g, btn.bounds, btn.label, btn.active, btn.primary,
+        drawCraftButton (g, btn.bounds, btn.label, btn.active, btn.primary,
                          hoveredId_ == btn.id, pressedId_ == btn.id);
     }
 
@@ -381,8 +493,11 @@ void ObsGuideContent::paint (juce::Graphics& g)
     {
         auto msgRc = footerRc_.withTrimmedRight (PinkXP::ui (100));
         const juce::String activeStatus = resolveStatusNote();
-        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::plain));
-        g.setColour (activeStatus.isNotEmpty() ? PinkXP::sel : PinkXP::ink.withAlpha (0.76f));
+        const auto statusCol = activeStatus.isNotEmpty()
+                                   ? PinkXP::Craft::readableAccentOn (PinkXP::sel, PinkXP::face, 4.5f)
+                                   : PinkXP::readableInkOn (PinkXP::face).withAlpha (0.80f);
+        g.setFont (PinkXP::getNoteFont (8.5f, activeStatus.isNotEmpty() ? juce::Font::bold : juce::Font::plain));
+        g.setColour (statusCol);
         const juce::String foot = activeStatus.isNotEmpty()
                                       ? activeStatus
                                       : y2k::tr ("Toolbar stays visible while you set up. Right-click Tray or Taskbar anytime to switch back to Normal.");
@@ -440,18 +555,15 @@ void ObsGuideContent::mouseDown (const juce::MouseEvent& e)
     const auto p = e.getPosition();
     if (langBtnRc_.contains (p))
     {
-        y2k::i18n::cycleToNextLanguage();
-        if (auto cb = callbacks_.onLanguageCycled)
-            cb();
-        rebuildLayout();
+        langPressed_ = true;
         repaint();
         return;
     }
 
     if (closeBtnRc_.contains (p))
     {
-        if (auto cb = callbacks_.onCloseRequested)
-            cb();
+        closePressed_ = true;
+        repaint();
         return;
     }
 
@@ -493,6 +605,32 @@ void ObsGuideContent::mouseDrag (const juce::MouseEvent& e)
 void ObsGuideContent::mouseUp (const juce::MouseEvent& e)
 {
     draggingTitleBar_ = false;
+    const auto p = e.getPosition();
+
+    if (langPressed_)
+    {
+        langPressed_ = false;
+        if (langBtnRc_.contains (p))
+        {
+            y2k::i18n::cycleToNextLanguage();
+            if (auto cb = callbacks_.onLanguageCycled)
+                cb();
+            rebuildLayout();
+        }
+        repaint();
+        return;
+    }
+
+    if (closePressed_)
+    {
+        closePressed_ = false;
+        repaint();
+        if (closeBtnRc_.contains (p))
+            if (auto cb = callbacks_.onCloseRequested)
+                cb();
+        return;
+    }
+
     if (pressedId_.isEmpty())
         return;
 
@@ -502,7 +640,7 @@ void ObsGuideContent::mouseUp (const juce::MouseEvent& e)
 
     for (const auto& btn : buttons_)
     {
-        if (btn.id == id && btn.bounds.contains (e.getPosition()))
+        if (btn.id == id && btn.bounds.contains (p))
         {
             handleButtonClick (id);
             break;
@@ -547,12 +685,31 @@ void ObsGuideContent::handleButtonClick (const juce::String& id)
         return;
     }
 
+    auto applyVertical = [this] (y2k::preset::VerticalFramePresetId presetId, StatusKind kind)
+    {
+        const auto& meta = y2k::preset::getVerticalFramePresetMeta (presetId);
+        state_.activeLayoutPresetSlug = meta.slug;
+        if (auto cb = callbacks_.onApplyVerticalPreset)
+            cb (presetId);
+        statusKind_ = kind;
+        if (callbacks_.queryState)
+        {
+            auto queried = callbacks_.queryState();
+            if (queried.activeLayoutPresetSlug.isEmpty())
+                queried.activeLayoutPresetSlug = meta.slug;
+            state_ = std::move (queried);
+        }
+        rebuildLayout();
+        repaint();
+    };
+
     if (id == "backdrop_normal")
     {
         state_.activeBackdrop = PinkXP::BackdropMode::normal;
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::normal);
         statusKind_ = StatusKind::backdropNormal;
+        refreshState();
     }
     else if (id == "backdrop_transparent")
     {
@@ -560,6 +717,7 @@ void ObsGuideContent::handleButtonClick (const juce::String& id)
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::transparent);
         statusKind_ = StatusKind::backdropTransparent;
+        refreshState();
     }
     else if (id == "backdrop_green")
     {
@@ -567,27 +725,28 @@ void ObsGuideContent::handleButtonClick (const juce::String& id)
         if (auto cb = callbacks_.onSelectBackdrop)
             cb (PinkXP::BackdropMode::greenScreen);
         statusKind_ = StatusKind::backdropGreen;
+        refreshState();
     }
     else if (id == "preset_cyber")
     {
-        if (auto cb = callbacks_.onApplyVerticalPreset)
-            cb (y2k::preset::VerticalFramePresetId::cyberBeat);
-        statusKind_ = StatusKind::presetCyber;
+        applyVertical (y2k::preset::VerticalFramePresetId::cyberBeat, StatusKind::presetCyber);
     }
     else if (id == "preset_crt")
     {
-        if (auto cb = callbacks_.onApplyVerticalPreset)
-            cb (y2k::preset::VerticalFramePresetId::crtUnderground);
-        statusKind_ = StatusKind::presetCrt;
+        applyVertical (y2k::preset::VerticalFramePresetId::crtUnderground, StatusKind::presetCrt);
     }
     else if (id == "preset_vocal")
     {
-        if (auto cb = callbacks_.onApplyVerticalPreset)
-            cb (y2k::preset::VerticalFramePresetId::minimalVocal);
-        statusKind_ = StatusKind::presetVocal;
+        applyVertical (y2k::preset::VerticalFramePresetId::minimalVocal, StatusKind::presetVocal);
     }
-
-    refreshState();
+    else if (id == "preset_beat_mv")
+    {
+        applyVertical (y2k::preset::VerticalFramePresetId::fullBleedBeatMv, StatusKind::presetFullBleedMv);
+    }
+    else if (id == "preset_milkdrop_shorts")
+    {
+        applyVertical (y2k::preset::VerticalFramePresetId::milkdropShortsStage, StatusKind::presetMilkdropShorts);
+    }
 }
 
 // ============================================================================

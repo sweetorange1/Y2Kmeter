@@ -56,6 +56,7 @@
 
 // 主题持久化：从 settings 读取/写回 PinkXP 全局主题 id
 #include "../ui/PinkXPStyle.h"
+#include "../ui/PinkXPAlertDialog.h"
 #include "../i18n/Localisation.h"
 #include "../ui/palette/ThemeLibrary.h"
 
@@ -132,203 +133,18 @@ static void showSystemFontAlertAsync (juce::AlertWindow::AlertIconType iconType,
                                       const juce::StringArray& buttonTexts,
                                       std::function<void (int)> onResult)
 {
-    // ----------------------------------------------------------
-    // SystemLookAndFeel —— 彻底绕过全局位图字体污染
-    //
-    //   根因：PinkXPLookAndFeel 初始化时调用了
-    //   LookAndFeel::setDefaultSansSerifTypeface(ptr) 将全局
-    //   默认无衬线字体替换为 ASCII-only 位图字体。更致命的是
-    //   PinkXPLookAndFeel::getTypefaceForFont() 无条件返回
-    //   PinkXP::gTypeface（无论请求什么字体名字），导致标题、
-    //   按钮等控件的绘制链路被强制替换为位图字体。
-    //
-    //   SystemLookAndFeel 通过以下手段彻底隔离：
-    //   1) getTypefaceForFont → nullptr：阻断任何 LNF 层字体替换
-    //   2) drawButtonText → 用 getTextButtonFont() 显式设置字体
-    //   3) 字体方法返回显式 typefaceName 的 FontOptions
-    //
-    //   mac 字体选择：不要用 "PingFang SC" —— JUCE 8.0.12 + CoreText 下它的
-    //   CJK 字形描不出来（实测 drawText 输出 0 像素，整段中文空白）。
-    //   "Hiragino Sans GB" 有完整可渲染字形，系统自带、无需打包。
-    // ----------------------------------------------------------
-    struct SystemLookAndFeel : juce::LookAndFeel_V4
-    {
-        // ★ 阻断 LookAndFeel 层对任何字体的替换 —— 让 Font 对象
-        //    自身携带的 typeface 信息原封不动传到 Graphics 层
-        juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override
-        {
-            return nullptr;
-        }
-
-        // 弹窗大标题
-        juce::Font getAlertWindowTitleFont() override
-        {
-           #if JUCE_MAC
-            return juce::Font (juce::FontOptions ("Hiragino Sans GB", 18.0f, juce::Font::bold));
-           #elif JUCE_WINDOWS
-            return juce::Font (juce::FontOptions ("Microsoft YaHei", 18.0f, juce::Font::bold));
-           #elif JUCE_LINUX
-            return juce::Font (juce::FontOptions ("Noto Sans CJK SC", 18.0f, juce::Font::bold));
-           #else
-            return juce::LookAndFeel_V4::getAlertWindowTitleFont();
-           #endif
-        }
-
-        // 按钮文字 —— 同时被 getTextButtonFont 和 drawButtonText 使用
-        juce::Font getTextButtonFont (juce::TextButton& tb, int buttonHeight) override
-        {
-           #if JUCE_MAC
-            (void) tb;
-            return juce::Font (juce::FontOptions ("Hiragino Sans GB",
-                                                  juce::jmin (15.0f, (float) buttonHeight * 0.6f),
-                                                  juce::Font::plain));
-           #elif JUCE_WINDOWS
-            (void) tb;
-            return juce::Font (juce::FontOptions ("Microsoft YaHei",
-                                                  juce::jmin (15.0f, (float) buttonHeight * 0.6f),
-                                                  juce::Font::plain));
-           #elif JUCE_LINUX
-            (void) tb;
-            return juce::Font (juce::FontOptions ("Noto Sans CJK SC",
-                                                  juce::jmin (15.0f, (float) buttonHeight * 0.6f),
-                                                  juce::Font::plain));
-           #else
-            return juce::LookAndFeel_V4::getTextButtonFont (tb, buttonHeight);
-           #endif
-        }
-
-        // ★ 显式设置字体再画按钮文字 —— 这是确保按钮中文正确渲染
-        //    的最后一道防线。基类的 drawButtonText 可能内部走
-        //    Graphics::setFont 时重新解析 typeface，导致绕回全局位图。
-        void drawButtonText (juce::Graphics& g, juce::TextButton& button,
-                             bool /*highlighted*/, bool shouldDrawButtonAsDown) override
-        {
-            g.setColour (button.findColour (juce::TextButton::textColourOffId));
-            g.setFont (getTextButtonFont (button, button.getHeight()));
-
-            auto area = button.getLocalBounds();
-            if (shouldDrawButtonAsDown || button.getToggleState())
-                area.translate (1, 1);
-
-            g.drawText (button.getButtonText(), area,
-                        juce::Justification::centred, false);
-        }
-
-        // AlertWindow 内部其他标签
-        juce::Font getAlertWindowFont() override
-        {
-           #if JUCE_MAC
-            return juce::Font (juce::FontOptions ("Hiragino Sans GB", 12.0f, juce::Font::plain));
-           #elif JUCE_WINDOWS
-            return juce::Font (juce::FontOptions ("Microsoft YaHei", 12.0f, juce::Font::plain));
-           #elif JUCE_LINUX
-            return juce::Font (juce::FontOptions ("Noto Sans CJK SC", 12.0f, juce::Font::plain));
-           #else
-            return juce::LookAndFeel_V4::getAlertWindowFont();
-           #endif
-        }
-    };
-
-    static SystemLookAndFeel sysLnf;
-
-    // ----------------------------------------------------------
-    // 构建可滚动消息体（Viewport + TextEditor）
-    //   标题在 AlertWindow 原生标题栏里会被 JUCE 的 typeface
-    //   解析链路污染为位图字体，若含非 ASCII 字符（中文、◆
-    //   等符号）会显示为方块。这里把标题前置拼入正文 TextEditor,
-    //   TextEditor 走 applyFontToAllText 直设字体的路径，不依赖
-    //   LookAndFeel 的字体方法，能正确渲染任意字符。
-    //
-    //   ★ 前缀不使用任何非 ASCII 符号（避免调用方传入的 title
-    //     即便本身是 ASCII，也不会被前缀污染）。
-    // ----------------------------------------------------------
-    //   界面语言：标题 / 正文 / 按钮在这里统一翻译（系统字体，任意语言字形可用）；
-    //   正文整段未命中时 y2k::tr 会逐行翻译（技术性错误细节行保持原文）。
-    const juce::String fullMessage = (title.isEmpty() ? juce::String()
-            : (y2k::tr (title) + "\n\n")) + y2k::tr (message);
-
-    auto* editor = new juce::TextEditor ("alertMessage");
-    editor->setMultiLine (true);
-    editor->setReadOnly (true);
-    editor->setScrollbarsShown (false);
-    editor->setText (fullMessage, juce::dontSendNotification);
-    editor->setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
-    editor->setColour (juce::TextEditor::outlineColourId,     juce::Colours::transparentBlack);
-    editor->setColour (juce::TextEditor::textColourId,        juce::Colours::white);
-
-    // 显式指定系统 CJK 字体 —— TextEditor 作为 custom component，
-    // 其 LookAndFeel 解析链路可能不与 AlertWindow 一致，必须直接设置。
-    {
-       #if JUCE_MAC
-        editor->applyFontToAllText (juce::Font (juce::FontOptions ("Hiragino Sans GB", 14.0f, juce::Font::plain)));
-       #elif JUCE_WINDOWS
-        editor->applyFontToAllText (juce::Font (juce::FontOptions ("Microsoft YaHei", 14.0f, juce::Font::plain)));
-       #elif JUCE_LINUX
-        editor->applyFontToAllText (juce::Font (juce::FontOptions ("Noto Sans CJK SC", 14.0f, juce::Font::plain)));
-       #endif
-    }
-
-    // 估算内容所需高度，给足空间避免不必要的滚动
-    int numLines = 0;
-    for (auto c : fullMessage) if (c == '\n') ++numLines;
-    numLines = juce::jmax (numLines + 3, 6);
-    editor->setSize (500, numLines * 20);
-
-    // Viewport 拥有 editor 生命周期，可见区域为 520×300
-    auto* viewport = new juce::Viewport ("alertViewport");
-    viewport->setViewedComponent (editor, true /*takeOwnership*/);
-    viewport->setScrollBarsShown (true, false);
-    viewport->setSize (520, 300);
-
-    // AlertWindow 本体：使用纯 ASCII 标题（中文标题已拼入
-    // 上方 fullMessage → TextEditor，绕过 LookAndFeel 字体污染）。
-    // message 传 " " 占位，实际内容由 addCustomComponent 承载。
-    auto* aw = new juce::AlertWindow ("Y2Kmeter", " ", iconType);
-    aw->setLookAndFeel (&sysLnf);
-
-    // ------------------------------------------------------------------
-    // 按钮策略：
-    //   - 若只有 1 个按钮：点击即关闭弹窗（默认行为）
-    //   - 若有多个按钮：只有【最后一个】按钮关闭弹窗，前面的按钮
-    //     仅触发 onResult 回调（例如跳转设置/打开访达），弹窗保持
-    //     打开，方便用户按流程完成多个操作。
-    //
-    //   实现：非最后一个按钮监听 onClick，回调 onResult 但不 exitModal。
-    // ------------------------------------------------------------------
-    if (buttonTexts.isEmpty())
-    {
-        aw->addButton (y2k::tr ("OK"), 1);
-    }
-    else
-    {
-        for (int i = 0; i < buttonTexts.size(); ++i)
-            aw->addButton (y2k::tr (buttonTexts[i]), i + 1);
-
-        // 除最后一个按钮外，其他按钮点击后不关闭弹窗
-        const int lastIdx = buttonTexts.size() - 1;
-        for (int i = 0; i < lastIdx; ++i)
-        {
-            if (auto* btn = aw->getButton (y2k::tr (buttonTexts[i])))
-            {
-                const int resultCode = i + 1;
-                btn->onClick = [onResult, resultCode]()
-                {
-                    if (onResult) onResult (resultCode);
-                    // 不调用 exitModalState —— 保持弹窗打开
-                };
-            }
-        }
-    }
-
-    aw->addCustomComponent (viewport);
-
-    aw->enterModalState (true,
-                         juce::ModalCallbackFunction::create (
-                             [onResult] (int result)
-                             {
-                                 if (onResult) onResult (result);
-                             }),
-                         true /*deleteWhenDismissed*/);
+    const auto pinkIcon = (iconType == juce::AlertWindow::WarningIcon)
+                              ? y2k::ui::PinkAlertIcon::warning
+                              : (iconType == juce::AlertWindow::QuestionIcon
+                                     ? y2k::ui::PinkAlertIcon::question
+                                     : y2k::ui::PinkAlertIcon::info);
+    y2k::ui::PinkXPAlertDialog::showAsync (
+        pinkIcon,
+        title,
+        message,
+        buttonTexts,
+        std::move (onResult),
+        /*keepOpenForNonLastButtons=*/ buttonTexts.size() > 1);
 }
 
 #if JUCE_MAC
@@ -1987,8 +1803,10 @@ private:
         const bool broadcasterRunning = (! windowSizeLocked_ && ! isGreen && isTransparent)
                                             ? broadcasterMonitor_.isBroadcasterRunning (nowSec)
                                             : false;
-        const bool captureProtected = y2k::standalone::computeCaptureProtected (
-            windowSizeLocked_, isGreen, isTransparent, broadcasterRunning);
+        const bool videoExportRunning = cachedEditor->isMilkdropExportBusy();
+        const bool captureProtected = videoExportRunning
+                                   || y2k::standalone::computeCaptureProtected (
+                                          windowSizeLocked_, isGreen, isTransparent, broadcasterRunning);
 
         y2k::standalone::PowerThrottleInput in;
         in.autoPowerSaveEnabled   = autoPowerSave_;
@@ -2607,186 +2425,56 @@ private:
         dest.getParentDirectory().createDirectory();
         const bool ok = src.copyFileTo (dest);
         if (! ok)
-            DBG ("handleExportSettings: copy failed → " + dest.getFullPathName());
+            DBG ("handleExportSettings: copy failed -> " + dest.getFullPathName());
+        else if (cachedEditor != nullptr && cachedEditor->getWorkspace() != nullptr)
+            cachedEditor->getWorkspace()->showStatusToast (y2k::trf ("Saved local preset: {0}", dest.getFileName()));
     }
 
     // ----------------------------------------------------
-    // 预设导入：把用户指定的 .settings 文件覆盖当前 settings 并"自动重启"
-    //   · 完全静默 —— 不弹任何 AlertWindow（用户要求）。
-    //   · 采用"物理覆盖 + 自重启"方案：settings 里涉及的 runtime 状态
-    //     （主题、布局 XML、窗口 bounds、chrome、alwaysOnTop、音频源、
-    //      FPS 等）在 initialise() 里散落着十几条恢复路径，运行时热重载
-    //     复杂且容易遗漏，直接"启动新实例 → quit 旧实例"最可靠 ——
-    //     语义等价于"干净首次打开此 settings"。
-    //   · 自重启实现：juce::Process::openDocument(currentExecutableFile, "")
-    //     在 Windows 下走 ShellExecute，启动的新进程完全独立于当前进程，
-    //     父进程 quit 后新进程照常存活。macOS/Linux 下 openDocument 同样
-    //     是"后台启动、不阻塞、不继承生命周期"，跨平台一致。
-    //   · 为防止 shutdown 里的 flushCurrentStateToDisk 把刚导入的文件
-    //     又用"当前内存运行时状态"覆盖掉，复制完成后立即把
-    //     alreadyPersisted=true，锁死 persistAllSettings 成 no-op。
+    // #09 预设热导入（零进程重启、<10ms 内存级热切换）：
+    //   · 100% 兼容所有历史版本与当前版本的 .settings（含旧版双色自定义主题、旧版 skinId=7、
+    //     退役模块迁移、五槽 Stick、脱离浮窗、贴画、MilkDrop 视觉状态），同时支持 .y2kpalette 与 .y2kpreset；
+    //   · 绝不覆盖本机音频设备（audioSetup / audio.sourceId）、开机自启配置或 Steam 累计统计；
+    //   · 自动接入 #10「恢复原布局」快照与 Ctrl+Z 全局撤回链。
     // ----------------------------------------------------
     void handleImportSettings (juce::File src)
     {
-        if (src == juce::File{} || ! src.existsAsFile())
+        if (src == juce::File{} || (! src.existsAsFile() && ! src.isDirectory()))
         {
             DBG ("handleImportSettings: selected file does not exist");
             return;
         }
 
+        if (cachedEditor == nullptr)
+            return;
+
         auto* props = appProperties.getUserSettings();
-        const juce::File dest = (props != nullptr ? props->getFile() : juce::File{});
-        if (dest == juce::File{})
+        const juce::File currentSettingsFile = (props != nullptr ? props->getFile() : juce::File{});
+        if (currentSettingsFile != juce::File{} && src == currentSettingsFile)
         {
-            DBG ("handleImportSettings: cannot locate settings file on disk");
+            if (auto* ws = cachedEditor->getWorkspace())
+                ws->showStatusToast (y2k::tr ("Already using current active settings"));
             return;
         }
 
-        // 用户选中的就是当前 settings 文件本身 —— 无需任何动作，也不重启
-        if (src == dest)
+        juce::String err;
+        if (cachedEditor->hotLoadLocalArchiveFile (src, err))
         {
-            DBG ("handleImportSettings: selected file is the current settings; nothing to do");
-            return;
+            syncBackdropWindowMode (false, /*forceReapply=*/true);
+            flushCurrentStateToDisk();
+            refreshTrayTooltip();
         }
-
-        // 1) 先把 PropertiesFile 内存中的 pending save 刷一次（此时写入的
-        //    还是"旧"的 key/value 到旧 dest 路径）—— 确保 needsToSave 被清零，
-        //    后续我们要做的物理覆盖不会被 PropertiesFile 的析构 flush 抢跑。
-        props->saveIfNeeded();
-
-        // 1.5) 覆盖前备份当前 settings：万一导入的存档是坏的 / 解析不了，
-        //      用它把磁盘和内存一起还原，避免"存档坏了还照常重启"。
-        //      TemporaryFile 析构时自动删除，不会在用户目录留下垃圾；
-        //      临时名不带 .settings 后缀，也不会被 Steam Auto-Cloud 同步。
-        juce::TemporaryFile backup (dest);
-        const bool hasBackup = dest.copyFileTo (backup.getFile());
-
-        // 2) 物理覆盖 settings 文件
-        const bool ok = src.copyFileTo (dest);
-        if (! ok)
+        else if (err.isNotEmpty())
         {
-            DBG ("handleImportSettings: overwrite failed → " + dest.getFullPathName());
-            return;
+            y2k::ui::PinkXPAlertDialog::showAsync (
+                y2k::ui::PinkAlertIcon::warning,
+                y2k::tr ("Load Local Preset"),
+                err,
+                { y2k::tr ("OK") },
+                {},
+                false,
+                mainWindow != nullptr ? mainWindow->getScreenBounds() : juce::Rectangle<int> {});
         }
-
-        // 2.5) ★ 关键：把内存里的 PropertiesFile 也同步成刚导入的存档。
-        //   只做物理覆盖是不够的 —— 本次退出路径里还有几处会写 settings：
-        //     · StandalonePluginHolder 析构 → shutDownAudioDevices()
-        //       → saveAudioDeviceState() 写 audioSetup / shouldMuteInput；
-        //     · shutdown() 里 y2k::ach::detach() 写成就累计值；
-        //     · 紧随其后的 appProperties.saveIfNeeded()（PropertiesFile 析构
-        //       也会 flush 一次）。
-        //   这些写入都是"把内存中的整份属性表落盘"，而内存里此刻还是**导入前**
-        //   的旧运行时状态 → 刚 copy 进去的存档被原样盖回去，用户重启后看到的
-        //   仍是旧界面（布局 / 主题 / 窗口全部没变）。
-        //   reload() 让内存与刚导入的文件一致（存档里的 key 覆盖内存值），
-        //   之后这些善后写入只会补上 audioSetup 等与本机相关的键。
-        //   ★ 注意 JUCE 的 reload() 是"合并"而不是"替换"（loadAsXml 只 set 不
-        //     clear）：存档里缺失的 key 会保留内存旧值。对完整导出的存档没有
-        //     影响，但不要据此认为内存与文件逐 key 相等。
-        if (! props->reload())
-        {
-            // 存档解析失败：把磁盘还原成导入前的文件，内存仍是导入前的旧表
-            //（reload 失败不会清空内存），随后中止本次导入 —— 不重启、不退出。
-            DBG ("handleImportSettings: settings reload failed; rolling back → "
-                 + dest.getFullPathName());
-
-            bool rolledBack = false;
-            if (hasBackup)
-                rolledBack = backup.getFile().copyFileTo (dest) && props->reload();
-
-            if (! rolledBack)
-            {
-                // 没有可用备份：至少把内存旧表写回，别在磁盘上留一个坏文件。
-                props->setNeedsToBeSaved (true);
-                props->saveIfNeeded();
-            }
-
-            return;
-        }
-
-        // 2.6) 成就累计值同样来自 settings（steam.runtimeSeconds / steam.preset*）。
-        //      y2k::ach 在 initialise() 时只读一次并缓存在内存里，reload() 不会碰
-        //      到它；不重新 attach 的话，退出时 detach() 会把**导入前**的进度写
-        //      回去，把存档里的数值覆盖掉（界面正常但成就进度回退）。
-        y2k::ach::attach (*props);
-
-        // 3) 锁死 persistAllSettings / 任何后续 flushCurrentStateToDisk ——
-        //    不让关闭路径把当前内存运行时状态（尤其是 filterState 布局 XML）
-        //    再写回去覆盖刚导入的文件。
-        alreadyPersisted = true;
-        shuttingDown_    = true;
-        if (aliveFlag_ != nullptr)
-            aliveFlag_->store (false, std::memory_order_release);
-       #if JUCE_MAC
-        y2k::maclifecycle::uninstallDockReopenHandler();
-        y2k::maclifecycle::uninstallPowerSleepObservers();
-       #endif
-
-        steamHandoffTimer_.stopTimer();
-        clickThroughDialog_.reset();
-        closeActionDialog_.reset();
-        systemBackdropMenuGuard_.uninstall();
-        jumpListWorker_.shutdown();
-        trayController_.reset();
-        if (mainWindow != nullptr)
-        {
-            mainWindow->setAlwaysOnTop (false);
-            mainWindow->setVisible (false);
-        }
-
-        // 4) 启动一个新的自己（独立进程），然后 quit 当前进程 ——
-        //    新进程在 initialise() 里走完整的 settings 恢复路径。
-        //    附带 --y2k-restart-wait 让新实例在单实例锁判定前等待旧实例完成退出释放锁。
-        //
-        //    【macOS 特别注意】
-        //    currentExecutableFile 在 macOS 下指向 app bundle 内部的
-        //    Mach-O 可执行文件：.../Y2Kmeter.app/Contents/MacOS/Y2Kmeter
-        //    直接交给 juce::Process::openDocument() → 底层走 NSWorkspace / LaunchServices，
-        //    会因目标是"裸 Mach-O、不是已注册 bundle"而 fallback 到 Terminal.app 里
-        //    跑命令行，界面上会突然弹出一个 Terminal 窗口。
-        //    正确做法是把路径上翻两层到 .app bundle 本体，再交给
-        //    NSWorkspace 启动（命令行等价物：open -n /path/to/Y2Kmeter.app --args --y2k-restart-wait）。
-        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-
-       #if JUCE_MAC
-        // 向上翻找最近的一个 .app 目录（通常就是两级父目录）
-        juce::File appBundle = exe;
-        for (int i = 0; i < 6 && appBundle != juce::File{}; ++i)
-        {
-            if (appBundle.getFileExtension().equalsIgnoreCase (".app"))
-                break;
-            appBundle = appBundle.getParentDirectory();
-        }
-
-        if (appBundle != juce::File{} && appBundle.getFileExtension().equalsIgnoreCase (".app"))
-        {
-            // 用 `open -n` 启动 .app bundle：
-            //   · -n 强制新建实例，避免 LaunchServices 合并到当前未 quit 的进程
-            //   · ChildProcess 派生一个短命 helper 去 exec open(1)，helper 退出后
-            //     .app 已被 launchd 接管，完全脱离我们的生命周期。
-            juce::StringArray args;
-            args.add ("/usr/bin/open");
-            args.add ("-n");
-            args.add (appBundle.getFullPathName());
-            args.add ("--args");
-            args.add ("--y2k-restart-wait");
-            juce::ChildProcess proc;
-            if (! proc.start (args))
-                DBG ("handleImportSettings: /usr/bin/open failed; restart manually");
-        }
-        else
-        {
-            DBG ("handleImportSettings: cannot locate .app bundle; restart manually");
-        }
-       #else
-        if (exe.existsAsFile())
-            juce::Process::openDocument (exe.getFullPathName(), "--y2k-restart-wait");
-        else
-            DBG ("handleImportSettings: cannot locate current executable; restart manually");
-       #endif
-
-        juce::JUCEApplication::quit();
     }
 
     // 关闭前保存 UI（chrome 可见性 + 固定置顶状态）与音频源（上次选择的 sourceId）
@@ -3137,20 +2825,18 @@ private:
                                                                   : y2k::tr ("(unknown)"));
             const bool isAppCapture = appExe.isNotEmpty();
 
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions()
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle (y2k::tr (isAppCapture ? "Application audio capture error"
-                                                      : "System Loopback error"))
-                    .withMessage (isAppCapture
-                                      ? y2k::tr ("Failed to capture audio from this app:") + "\n"
-                                            + appExe + "\n" + errorDetail
-                                            + "\n\n" + y2k::tr ("Falling back to Output.")
-                                      : y2k::tr ("Failed to start system output loopback:") + "\n"
-                                            + errorDetail
-                                            + "\n\n" + y2k::tr ("Falling back to Microphone."))
-                    .withButton (y2k::tr ("OK")),
-                nullptr);
+            y2k::ui::PinkXPAlertDialog::showAsync (
+                y2k::ui::PinkAlertIcon::warning,
+                y2k::tr (isAppCapture ? "Application audio capture error"
+                                      : "System Loopback error"),
+                isAppCapture
+                    ? y2k::tr ("Failed to capture audio from this app:") + "\n"
+                          + appExe + "\n" + errorDetail
+                          + "\n\n" + y2k::tr ("Falling back to Output.")
+                    : y2k::tr ("Failed to start system output loopback:") + "\n"
+                          + errorDetail
+                          + "\n\n" + y2k::tr ("Falling back to Microphone."),
+                { y2k::tr ("OK") });
 
             // 定向程序失败 → 回退到"整机输出"（它再失败会继续回退到麦克风）；
             // 整机输出失败 → 回退到"麦克风输入"
@@ -3249,16 +2935,13 @@ private:
                 return;
             }
 
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions()
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle (y2k::tr ("System Loopback unavailable"))
-                    .withMessage (y2k::tr (
-                        "No virtual loopback input device available.\n\n"
-                        "Please install and configure a loopback tool, then try again.\n\n"
-                        "Falling back to Microphone."))
-                    .withButton (y2k::tr ("OK")),
-                nullptr);
+            y2k::ui::PinkXPAlertDialog::showAsync (
+                y2k::ui::PinkAlertIcon::warning,
+                y2k::tr ("System Loopback unavailable"),
+                y2k::tr ("No virtual loopback input device available.\n\n"
+                         "Please install and configure a loopback tool, then try again.\n\n"
+                         "Falling back to Microphone."),
+                { y2k::tr ("OK") });
 
             enableDefaultInput();
             if (cachedEditor != nullptr)
@@ -3310,15 +2993,13 @@ private:
         if (defaultInputName.isEmpty())
         {
             DBG ("[Y2K] enableDefaultInput: no input device available for current deviceType");
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions()
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle (y2k::tr ("Audio input error"))
-                    .withMessage (y2k::tr ("No input device available.\n"
-                                  "Please connect a microphone / audio interface, "
-                                  "or enable 'Stereo Mix' in Windows Sound settings."))
-                    .withButton (y2k::tr ("OK")),
-                nullptr);
+            y2k::ui::PinkXPAlertDialog::showAsync (
+                y2k::ui::PinkAlertIcon::warning,
+                y2k::tr ("Audio input error"),
+                y2k::tr ("No input device available.\n"
+                         "Please connect a microphone / audio interface, "
+                         "or enable 'Stereo Mix' in Windows Sound settings."),
+                { y2k::tr ("OK") });
             return;
         }
 
@@ -3350,13 +3031,11 @@ private:
         if (err.isNotEmpty())
         {
             DBG (juce::String ("[Y2K] Failed to enable default input: ") + err);
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions()
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle (y2k::tr ("Audio input error"))
-                    .withMessage (y2k::tr ("Failed to open the default input device:") + "\n" + err)
-                    .withButton (y2k::tr ("OK")),
-                nullptr);
+            y2k::ui::PinkXPAlertDialog::showAsync (
+                y2k::ui::PinkAlertIcon::warning,
+                y2k::tr ("Audio input error"),
+                y2k::tr ("Failed to open the default input device:") + "\n" + err,
+                { y2k::tr ("OK") });
             return;
         }
 

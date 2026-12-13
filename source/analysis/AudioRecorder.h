@@ -37,16 +37,30 @@ public:
     AudioRecorder();
     ~AudioRecorder() override;
 
+    // ---- 输出音频格式 (#13) ----
+    enum class OutputFormat : int
+    {
+        wav16Bit   = 0,   // 16-bit PCM WAV (.wav)
+        flac24Bit  = 1,   // 24-bit Lossless FLAC (.flac)
+        wav32Float = 2    // 32-bit Float WAV (.wav，默认 bit-exact)
+    };
+
     // ---- 常量 ----
     static constexpr double maxHistorySeconds = 60.0;
     // 手动录制（红点）单段最长时长：超过后自动收尾保存并停止继续写入
     //   （1 h @48k 32-bit float 立体声 ≈ 1.38 GB，避免无限增长的文件占用磁盘）
     static constexpr double maxTakeSeconds = 3600.0;
     static constexpr const char* folderName = "Y2Kmeter Recordings";
-    // 导出文件名：Y2Kmeter_clip_<N秒>_<yyyy-MM-dd_HH-mm-ss>.wav
+    // 导出文件名：Y2Kmeter_clip_<N秒>_<yyyy-MM-dd_HH-mm-ss>.<wav|flac>
     static constexpr const char* clipPrefix = "Y2Kmeter_clip_";
-    // 手动录制文件名：Y2Kmeter_recording_<yyyy-MM-dd_HH-mm-ss>.wav
+    // 手动录制文件名：Y2Kmeter_recording_<yyyy-MM-dd_HH-mm-ss>.<wav|flac>
     static constexpr const char* takePrefix = "Y2Kmeter_recording_";
+
+    static const char* getExtensionForFormat (OutputFormat fmt) noexcept;
+    static bool        isTestModeActive() noexcept;
+
+    OutputFormat getOutputFormat() const noexcept;
+    void         setOutputFormat (OutputFormat fmt, bool persistChoice = true);
 
     // <用户音乐目录>/Y2Kmeter Recordings（不保证已存在）
     static juce::File getRecordingsDirectory();
@@ -139,8 +153,12 @@ private:
     juce::CriticalSection takeLock;
     juce::File pendingTakeFile;                        // UI 写、采集线程读
     juce::File activeTakeFile;                         // 当前采集线程正在写入/待建头的目标文件
+    OutputFormat pendingTakeFormat = OutputFormat::wav32Float;
+    OutputFormat activeTakeFormat  = OutputFormat::wav32Float;
     std::unique_ptr<juce::AudioFormatWriter> takeWriter; // 采集线程独占
-    bool takeAwaitingFirstBlock = false;               // 采集线程独占：延后到首块真实音频到达时按实际采样率写 WAV 头
+    bool takeAwaitingFirstBlock = false;               // 采集线程独占：延后到首块真实音频到达时按实际采样率写文件头
+
+    std::atomic<int> outputFormat { (int) OutputFormat::wav32Float };
 
     // 展示信息
     mutable juce::SpinLock metaLock;

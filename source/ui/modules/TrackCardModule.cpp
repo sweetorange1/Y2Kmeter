@@ -1,9 +1,11 @@
 #include "source/ui/modules/TrackCardModule.h"
 
+#include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
+#include "source/ui/RememberedFolder.h"
 #include "source/ui/SkinCraft.h"
 
 #if JUCE_WINDOWS
@@ -13,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace
 {
@@ -79,6 +82,22 @@ namespace
         return {};
     }
 
+    juce::Image decodeRawCoverBytes (const void* data, size_t sizeBytes, int maxSide = 4096)
+    {
+        if (! TrackCardModule::validateCoverImageHeaderBytes (data, sizeBytes, maxSide, 8u * 1024u * 1024u))
+            return {};
+
+        // 1) Try JUCE built-in ImageFileFormat first, then Windows WIC (IWICImagingFactory) fallback for .webp / .bmp
+        if (auto raw = juce::ImageFileFormat::loadFrom (data, sizeBytes); raw.isValid())
+            return makeSquareSoftwareCover (raw, 128);
+
+       #if JUCE_WINDOWS
+        if (auto wicImg = y2k::winwic::decodeMemoryToSoftwareArgb (data, sizeBytes, maxSide); wicImg.isValid())
+            return makeSquareSoftwareCover (wicImg, 128);
+       #endif
+        return {};
+    }
+
     juce::Image decodeCoverFromBase64 (const juce::String& b64)
     {
         if (b64.isEmpty() || b64.length() > 163840)
@@ -91,13 +110,881 @@ namespace
         if (! TrackCardModule::validateCoverImageHeaderBytes (decoded.getData(), decoded.getDataSize(), 4096, 2u * 1024u * 1024u))
             return {};
 
-       #if JUCE_WINDOWS
-        return y2k::winwic::decodeMemorySafe (decoded.getData(), decoded.getDataSize(), 512);
-       #else
-        juce::MemoryInputStream mis (decoded.getData(), decoded.getDataSize(), false);
-        auto img = juce::ImageFileFormat::loadFrom (mis);
-        return img.isValid() ? makeSquareSoftwareCover (img, 128) : juce::Image();
-       #endif
+        return decodeRawCoverBytes (decoded.getData(), decoded.getDataSize(), 512);
+    }
+
+    // ------------------------------------------------------------------
+    // 音频标签与内嵌封面解析器（ID3v2.2/2.3/2.4、FLAC、MP4/M4A、WAV RIFF、Ogg/Opus）
+    // ------------------------------------------------------------------
+    struct ParsedAudioMetadata
+    {
+        juce::String title;
+        juce::String artist;
+        juce::Image  coverArt;
+    };
+
+    uint16_t readBE16 (const uint8_t* p) noexcept
+    {
+        return (uint16_t) (((uint16_t) p[0] << 8) | (uint16_t) p[1]);
+    }
+
+    uint32_t readBE24 (const uint8_t* p) noexcept
+    {
+        return ((uint32_t) p[0] << 16) | ((uint32_t) p[1] << 8) | (uint32_t) p[2];
+    }
+
+    uint32_t readBE32 (const uint8_t* p) noexcept
+    {
+        return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16)
+             | ((uint32_t) p[2] << 8)  | (uint32_t) p[3];
+    }
+
+    uint64_t readBE64 (const uint8_t* p) noexcept
+    {
+        return ((uint64_t) readBE32 (p) << 32) | (uint64_t) readBE32 (p + 4);
+    }
+
+    uint32_t readLE32 (const uint8_t* p) noexcept
+    {
+        return (uint32_t) p[0] | ((uint32_t) p[1] << 8)
+             | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+    }
+
+    uint32_t readSyncsafe32 (const uint8_t* p) noexcept
+    {
+        return ((uint32_t) (p[0] & 0x7Fu) << 21)
+             | ((uint32_t) (p[1] & 0x7Fu) << 14)
+             | ((uint32_t) (p[2] & 0x7Fu) << 7)
+             |  (uint32_t) (p[3] & 0x7Fu);
+    }
+
+    juce::String cleanMetadataText (const juce::String& s)
+    {
+        juce::String out;
+        out.preallocateBytes ((size_t) s.getNumBytesAsUTF8() + 4);
+        for (auto it = s.getCharPointer(); ! it.isEmpty(); ++it)
+        {
+            const juce::juce_wchar ch = *it;
+            if (ch == 0)
+                break;
+            if (ch >= 0x20 || ch == '\t')
+                out << juce::String::charToString (ch);
+        }
+        return out.trim();
+    }
+
+    juce::String decodeId3TextPayload (const uint8_t* data, size_t len)
+    {
+        if (data == nullptr || len < 2)
+            return {};
+
+        const uint8_t enc = data[0];
+        const uint8_t* ptr = data + 1;
+        size_t rem = len - 1;
+
+        if (enc == 3) // UTF-8
+        {
+            while (rem > 0 && ptr[rem - 1] == 0)
+                --rem;
+            return cleanMetadataText (juce::String::fromUTF8 ((const char*) ptr, (int) rem));
+        }
+
+        if (enc == 1 || enc == 2) // UTF-16 with BOM (1) or UTF-16BE (2)
+        {
+            bool littleEndian = false;
+            if (enc == 1 && rem >= 2)
+            {
+                if (ptr[0] == 0xFFu && ptr[1] == 0xFEu)
+                {
+                    littleEndian = true;
+                    ptr += 2;
+                    rem -= 2;
+                }
+                else if (ptr[0] == 0xFEu && ptr[1] == 0xFFu)
+                {
+                    littleEndian = false;
+                    ptr += 2;
+                    rem -= 2;
+                }
+            }
+
+            juce::MemoryOutputStream utf8Out;
+            for (size_t i = 0; i + 1 < rem; i += 2)
+            {
+                uint16_t u16 = littleEndian
+                                   ? (uint16_t) ((uint16_t) ptr[i] | ((uint16_t) ptr[i + 1] << 8))
+                                   : (uint16_t) (((uint16_t) ptr[i] << 8) | (uint16_t) ptr[i + 1]);
+                if (u16 == 0)
+                    break;
+
+                uint32_t cp = u16;
+                if (u16 >= 0xD800u && u16 <= 0xDBFFu && i + 3 < rem)
+                {
+                    const uint16_t lo = littleEndian
+                                            ? (uint16_t) ((uint16_t) ptr[i + 2] | ((uint16_t) ptr[i + 3] << 8))
+                                            : (uint16_t) (((uint16_t) ptr[i + 2] << 8) | (uint16_t) ptr[i + 3]);
+                    if (lo >= 0xDC00u && lo <= 0xDFFFu)
+                    {
+                        cp = 0x10000u + (((uint32_t) (u16 - 0xD800u) << 10) | (uint32_t) (lo - 0xDC00u));
+                        i += 2;
+                    }
+                }
+                const auto chStr = juce::String::charToString ((juce::juce_wchar) cp);
+                utf8Out.write (chStr.toRawUTF8(), strlen (chStr.toRawUTF8()));
+            }
+            return cleanMetadataText (juce::String::fromUTF8 ((const char*) utf8Out.getData(), (int) utf8Out.getDataSize()));
+        }
+
+        // enc == 0 (ISO-8859-1; if valid UTF-8, prefer UTF-8)
+        while (rem > 0 && ptr[rem - 1] == 0)
+            --rem;
+        if (juce::CharPointer_UTF8::isValidString ((const char*) ptr, (int) rem))
+            return cleanMetadataText (juce::String::fromUTF8 ((const char*) ptr, (int) rem));
+
+        juce::String latin;
+        for (size_t i = 0; i < rem && ptr[i] != 0; ++i)
+            latin << juce::String::charToString ((juce::juce_wchar) ptr[i]);
+        return cleanMetadataText (latin);
+    }
+
+    std::vector<uint8_t> removeId3Unsync (const uint8_t* src, size_t len)
+    {
+        std::vector<uint8_t> out;
+        out.reserve (len);
+        for (size_t i = 0; i < len; ++i)
+        {
+            out.push_back (src[i]);
+            if (src[i] == 0xFFu && i + 1 < len && src[i + 1] == 0x00u)
+                ++i;
+        }
+        return out;
+    }
+
+    bool looksLikeId3FrameHeaderOrEnd (const uint8_t* buf, size_t totalLen, size_t offset) noexcept
+    {
+        if (offset == totalLen)
+            return true;
+        if (offset > totalLen)
+            return false;
+        if (buf[offset] == 0)
+            return true;
+        if (offset + 10 > totalLen)
+            return false;
+        for (size_t k = 0; k < 4; ++k)
+        {
+            const uint8_t c = buf[offset + k];
+            if (! ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                return false;
+        }
+        return true;
+    }
+
+    void parseId3v2Bytes (const uint8_t* tagBuf, size_t tagTotalLen, ParsedAudioMetadata& out, bool& outHasFrontCover)
+    {
+        if (tagBuf == nullptr || tagTotalLen < 10 || std::memcmp (tagBuf, "ID3", 3) != 0)
+            return;
+
+        const uint8_t verMajor = tagBuf[3];
+        const uint8_t hdrFlags = tagBuf[5];
+        if (verMajor < 2 || verMajor > 4)
+            return;
+
+        const uint32_t declaredSize = readSyncsafe32 (tagBuf + 6);
+        const size_t bodyEnd = juce::jmin (tagTotalLen, (size_t) 10u + (size_t) declaredSize);
+        if (bodyEnd <= 10)
+            return;
+
+        std::vector<uint8_t> globalUnsyncStorage;
+        const uint8_t* body = tagBuf + 10;
+        size_t bodyLen = bodyEnd - 10;
+
+        if ((hdrFlags & 0x80u) != 0 && verMajor <= 3)
+        {
+            globalUnsyncStorage = removeId3Unsync (body, bodyLen);
+            body    = globalUnsyncStorage.data();
+            bodyLen = globalUnsyncStorage.size();
+        }
+
+        size_t pos = 0;
+        if ((hdrFlags & 0x40u) != 0 && bodyLen >= 4)
+        {
+            if (verMajor == 4)
+            {
+                const uint32_t extLen = readSyncsafe32 (body);
+                if (extLen >= 6 && extLen <= bodyLen)
+                    pos = extLen;
+            }
+            else if (verMajor == 3)
+            {
+                const uint32_t extLen = readBE32 (body);
+                if (extLen + 4u <= bodyLen)
+                    pos = (size_t) extLen + 4u;
+            }
+        }
+
+        juce::String albumArtistFallback;
+
+        if (verMajor == 2)
+        {
+            while (pos + 6 <= bodyLen)
+            {
+                if (body[pos] == 0)
+                    break;
+                const char id[4] = { (char) body[pos], (char) body[pos + 1], (char) body[pos + 2], '\0' };
+                const uint32_t frameLen = readBE24 (body + pos + 3);
+                pos += 6;
+                if (frameLen == 0 || pos + frameLen > bodyLen)
+                    break;
+
+                const uint8_t* fp = body + pos;
+                if (std::strcmp (id, "TT2") == 0 && out.title.isEmpty())
+                    out.title = decodeId3TextPayload (fp, frameLen);
+                else if (std::strcmp (id, "TP1") == 0 && out.artist.isEmpty())
+                    out.artist = decodeId3TextPayload (fp, frameLen);
+                else if (std::strcmp (id, "TP2") == 0 && albumArtistFallback.isEmpty())
+                    albumArtistFallback = decodeId3TextPayload (fp, frameLen);
+                else if (std::strcmp (id, "PIC") == 0 && frameLen > 6 && (! out.coverArt.isValid() || ! outHasFrontCover))
+                {
+                    const uint8_t enc = fp[0];
+                    const uint8_t picType = fp[4];
+                    size_t dPos = 5;
+                    if (enc == 1 || enc == 2)
+                    {
+                        while (dPos + 1 < frameLen && ! (fp[dPos] == 0 && fp[dPos + 1] == 0))
+                            dPos += 2;
+                        dPos += 2;
+                    }
+                    else
+                    {
+                        while (dPos < frameLen && fp[dPos] != 0)
+                            ++dPos;
+                        ++dPos;
+                    }
+                    if (dPos < frameLen)
+                    {
+                        auto img = decodeRawCoverBytes (fp + dPos, frameLen - dPos);
+                        if (img.isValid())
+                        {
+                            out.coverArt = img;
+                            if (picType == 3)
+                                outHasFrontCover = true;
+                        }
+                    }
+                }
+                pos += frameLen;
+            }
+        }
+        else
+        {
+            while (pos + 10 <= bodyLen)
+            {
+                if (body[pos] == 0)
+                    break;
+
+                const char id[5] = {
+                    (char) body[pos], (char) body[pos + 1],
+                    (char) body[pos + 2], (char) body[pos + 3], '\0'
+                };
+                const uint8_t* szBytes = body + pos + 4;
+                uint32_t frameLen = 0;
+                if (verMajor == 4)
+                {
+                    const bool hasHighBit = ((szBytes[0] | szBytes[1] | szBytes[2] | szBytes[3]) & 0x80u) != 0;
+                    const uint32_t syncLen = readSyncsafe32 (szBytes);
+                    const uint32_t beLen   = readBE32 (szBytes);
+                    if (hasHighBit && pos + 10u + (size_t) beLen <= bodyLen)
+                    {
+                        frameLen = beLen;
+                    }
+                    else if (! looksLikeId3FrameHeaderOrEnd (body, bodyLen, pos + 10u + (size_t) syncLen)
+                             && pos + 10u + (size_t) beLen <= bodyLen
+                             && looksLikeId3FrameHeaderOrEnd (body, bodyLen, pos + 10u + (size_t) beLen))
+                    {
+                        frameLen = beLen;
+                    }
+                    else
+                    {
+                        frameLen = syncLen;
+                    }
+                }
+                else
+                {
+                    frameLen = readBE32 (szBytes);
+                }
+
+                const uint8_t flag1 = body[pos + 9];
+                pos += 10;
+                if (frameLen == 0 || pos + frameLen > bodyLen)
+                    break;
+
+                const uint8_t* fp = body + pos;
+                size_t fLen = frameLen;
+                std::vector<uint8_t> frameUnsync;
+
+                if (verMajor == 4)
+                {
+                    if ((flag1 & 0x01u) != 0) // Data length indicator
+                    {
+                        if (fLen < 4) { pos += frameLen; continue; }
+                        fp   += 4;
+                        fLen -= 4;
+                    }
+                    if ((flag1 & 0x02u) != 0 || (hdrFlags & 0x80u) != 0)
+                    {
+                        frameUnsync = removeId3Unsync (fp, fLen);
+                        fp   = frameUnsync.data();
+                        fLen = frameUnsync.size();
+                    }
+                }
+
+                if (std::strcmp (id, "TIT2") == 0 && out.title.isEmpty())
+                {
+                    out.title = decodeId3TextPayload (fp, fLen);
+                }
+                else if (std::strcmp (id, "TPE1") == 0 && out.artist.isEmpty())
+                {
+                    out.artist = decodeId3TextPayload (fp, fLen);
+                }
+                else if (std::strcmp (id, "TPE2") == 0 && albumArtistFallback.isEmpty())
+                {
+                    albumArtistFallback = decodeId3TextPayload (fp, fLen);
+                }
+                else if (std::strcmp (id, "APIC") == 0 && fLen > 4 && (! out.coverArt.isValid() || ! outHasFrontCover))
+                {
+                    const uint8_t enc = fp[0];
+                    size_t cursor = 1;
+                    while (cursor < fLen && fp[cursor] != 0)
+                        ++cursor;
+                    const juce::String mime = juce::String::fromUTF8 ((const char*) (fp + 1), (int) (cursor - 1)).trim();
+                    if (cursor < fLen && mime != "-->")
+                    {
+                        ++cursor; // skip mime NUL
+                        if (cursor < fLen)
+                        {
+                            const uint8_t picType = fp[cursor++];
+                            if (enc == 1 || enc == 2)
+                            {
+                                while (cursor + 1 < fLen && ! (fp[cursor] == 0 && fp[cursor + 1] == 0))
+                                    cursor += 2;
+                                cursor += 2;
+                            }
+                            else
+                            {
+                                while (cursor < fLen && fp[cursor] != 0)
+                                    ++cursor;
+                                ++cursor;
+                            }
+
+                            if (cursor < fLen)
+                            {
+                                auto img = decodeRawCoverBytes (fp + cursor, fLen - cursor);
+                                if (img.isValid())
+                                {
+                                    out.coverArt = img;
+                                    if (picType == 3)
+                                        outHasFrontCover = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pos += frameLen;
+            }
+        }
+
+        if (out.artist.isEmpty() && albumArtistFallback.isNotEmpty())
+            out.artist = albumArtistFallback;
+    }
+
+    void parseFlacPictureBlock (const uint8_t* data, size_t len, ParsedAudioMetadata& out, bool& outHasFrontCover)
+    {
+        if (data == nullptr || len < 32)
+            return;
+        if (out.coverArt.isValid() && outHasFrontCover)
+            return;
+
+        size_t pos = 0;
+        const uint32_t picType = readBE32 (data + pos); pos += 4;
+        const uint32_t mimeLen = readBE32 (data + pos); pos += 4;
+        if (mimeLen > len - pos)
+            return;
+        const juce::String mime = juce::String::fromUTF8 ((const char*) (data + pos), (int) mimeLen).trim();
+        pos += mimeLen;
+        if (mime == "-->" || pos + 4 > len)
+            return;
+
+        const uint32_t descLen = readBE32 (data + pos); pos += 4;
+        if (descLen > len - pos)
+            return;
+        pos += descLen;
+        if (pos + 20 > len)
+            return;
+
+        pos += 16; // width, height, color depth, indexed color count
+        const uint32_t imgLen = readBE32 (data + pos); pos += 4;
+        if (imgLen == 0 || imgLen > len - pos)
+            return;
+
+        auto img = decodeRawCoverBytes (data + pos, imgLen);
+        if (img.isValid())
+        {
+            out.coverArt = img;
+            if (picType == 3)
+                outHasFrontCover = true;
+        }
+    }
+
+    void parseVorbisCommentBytes (const uint8_t* data, size_t len, ParsedAudioMetadata& out, bool& outHasFrontCover)
+    {
+        if (data == nullptr || len < 8)
+            return;
+
+        size_t pos = 0;
+        const uint32_t vendorLen = readLE32 (data + pos); pos += 4;
+        if (vendorLen > len - pos)
+            return;
+        pos += vendorLen;
+        if (pos + 4 > len)
+            return;
+
+        const uint32_t count = juce::jmin<uint32_t> (readLE32 (data + pos), 4096u);
+        pos += 4;
+
+        juce::String albumArtistFallback;
+        for (uint32_t i = 0; i < count && pos + 4 <= len; ++i)
+        {
+            const uint32_t cLen = readLE32 (data + pos); pos += 4;
+            if (cLen > len - pos)
+                break;
+
+            const uint8_t* cPtr = data + pos;
+            pos += cLen;
+
+            const void* eqPtr = std::memchr (cPtr, '=', cLen);
+            if (eqPtr == nullptr)
+                continue;
+
+            const size_t keyLen = (size_t) ((const uint8_t*) eqPtr - cPtr);
+            const size_t valLen = cLen - keyLen - 1;
+            const auto key = juce::String::fromUTF8 ((const char*) cPtr, (int) keyLen).trim().toUpperCase();
+
+            if (key == "METADATA_BLOCK_PICTURE" && (! out.coverArt.isValid() || ! outHasFrontCover))
+            {
+                const auto b64 = juce::String::fromUTF8 ((const char*) cPtr + (int) keyLen + 1, (int) valLen).trim();
+                juce::MemoryOutputStream picBytes;
+                if (b64.length() <= 12 * 1024 * 1024 && juce::Base64::convertFromBase64 (picBytes, b64))
+                    parseFlacPictureBlock ((const uint8_t*) picBytes.getData(), picBytes.getDataSize(), out, outHasFrontCover);
+                continue;
+            }
+
+            const auto val = cleanMetadataText (
+                juce::String::fromUTF8 ((const char*) cPtr + (int) keyLen + 1, (int) valLen));
+            if (val.isEmpty())
+                continue;
+
+            if (key == "TITLE" && out.title.isEmpty())
+                out.title = val;
+            else if (key == "ARTIST" && out.artist.isEmpty())
+                out.artist = val;
+            else if ((key == "ALBUMARTIST" || key == "ALBUM ARTIST") && albumArtistFallback.isEmpty())
+                albumArtistFallback = val;
+        }
+
+        if (out.artist.isEmpty() && albumArtistFallback.isNotEmpty())
+            out.artist = albumArtistFallback;
+    }
+
+    void parseFlacStream (juce::FileInputStream& fin, int64_t flacMagicOffset, ParsedAudioMetadata& out, bool& outHasFrontCover)
+    {
+        const int64_t totalLen = fin.getTotalLength();
+        if (flacMagicOffset + 8 > totalLen)
+            return;
+
+        fin.setPosition (flacMagicOffset);
+        uint8_t magic[4] {};
+        if (fin.read (magic, 4) != 4 || std::memcmp (magic, "fLaC", 4) != 0)
+            return;
+
+        for (int blk = 0; blk < 128 && ! fin.isExhausted(); ++blk)
+        {
+            uint8_t hdr[4] {};
+            if (fin.read (hdr, 4) != 4)
+                break;
+
+            const bool isLast     = (hdr[0] & 0x80u) != 0;
+            const uint8_t blkType = (hdr[0] & 0x7Fu);
+            const uint32_t blkLen = readBE24 (hdr + 1);
+            const int64_t blkPos  = fin.getPosition();
+            if (blkPos + (int64_t) blkLen > totalLen)
+                break;
+
+            if ((blkType == 4 || blkType == 6) && blkLen > 0 && blkLen <= 12u * 1024u * 1024u)
+            {
+                std::vector<uint8_t> buf (blkLen);
+                if (fin.read (buf.data(), (int) blkLen) == (int) blkLen)
+                {
+                    if (blkType == 4)
+                        parseVorbisCommentBytes (buf.data(), buf.size(), out, outHasFrontCover);
+                    else
+                        parseFlacPictureBlock (buf.data(), buf.size(), out, outHasFrontCover);
+                }
+            }
+
+            if (isLast)
+                break;
+            fin.setPosition (blkPos + (int64_t) blkLen);
+        }
+    }
+
+    void parseMp4IlstBytes (const uint8_t* data, size_t len, ParsedAudioMetadata& out)
+    {
+        size_t pos = 0;
+        juce::String albumArtistFallback;
+
+        while (pos + 8 <= len)
+        {
+            uint64_t atomSize = readBE32 (data + pos);
+            const uint8_t* type = data + pos + 4;
+            size_t hdrLen = 8;
+            if (atomSize == 1)
+            {
+                if (pos + 16 > len) break;
+                atomSize = readBE64 (data + pos + 8);
+                hdrLen = 16;
+            }
+            else if (atomSize == 0)
+            {
+                atomSize = len - pos;
+            }
+            if (atomSize < hdrLen || pos + atomSize > len)
+                break;
+
+            const bool isNam  = (type[0] == 0xA9u && type[1] == 'n' && type[2] == 'a' && type[3] == 'm');
+            const bool isArt  = (type[0] == 0xA9u && type[1] == 'A' && type[2] == 'R' && type[3] == 'T');
+            const bool isAArt = (std::memcmp (type, "aART", 4) == 0);
+            const bool isCovr = (std::memcmp (type, "covr", 4) == 0);
+
+            if (isNam || isArt || isAArt || isCovr)
+            {
+                size_t inner = pos + hdrLen;
+                const size_t itemEnd = pos + (size_t) atomSize;
+                while (inner + 16 <= itemEnd)
+                {
+                    const uint32_t dSize = readBE32 (data + inner);
+                    if (dSize < 16 || inner + dSize > itemEnd)
+                        break;
+
+                    if (std::memcmp (data + inner + 4, "data", 4) == 0)
+                    {
+                        const uint32_t dataType = readBE32 (data + inner + 8);
+                        const uint8_t* valPtr   = data + inner + 16;
+                        const size_t   valLen   = dSize - 16;
+
+                        if ((isNam || isArt || isAArt) && valLen > 0)
+                        {
+                            juce::String txt;
+                            if (dataType == 2) // UTF-16BE
+                            {
+                                std::vector<uint8_t> tmp (valLen + 1);
+                                tmp[0] = 2; // ID3 UTF-16BE marker
+                                std::memcpy (tmp.data() + 1, valPtr, valLen);
+                                txt = decodeId3TextPayload (tmp.data(), tmp.size());
+                            }
+                            else
+                            {
+                                txt = cleanMetadataText (juce::String::fromUTF8 ((const char*) valPtr, (int) valLen));
+                            }
+
+                            if (isNam && out.title.isEmpty())
+                                out.title = txt;
+                            else if (isArt && out.artist.isEmpty())
+                                out.artist = txt;
+                            else if (isAArt && albumArtistFallback.isEmpty())
+                                albumArtistFallback = txt;
+                        }
+                        else if (isCovr && valLen >= 12 && ! out.coverArt.isValid())
+                        {
+                            auto img = decodeRawCoverBytes (valPtr, valLen);
+                            if (img.isValid())
+                                out.coverArt = img;
+                        }
+                    }
+                    inner += dSize;
+                }
+            }
+
+            pos += (size_t) atomSize;
+        }
+
+        if (out.artist.isEmpty() && albumArtistFallback.isNotEmpty())
+            out.artist = albumArtistFallback;
+    }
+
+    void walkMp4Atoms (juce::FileInputStream& fin, int64_t start, int64_t end, int depth, ParsedAudioMetadata& out)
+    {
+        if (depth > 6 || start >= end)
+            return;
+
+        int64_t pos = start;
+        for (int iter = 0; iter < 256 && pos + 8 <= end; ++iter)
+        {
+            fin.setPosition (pos);
+            uint8_t hdr[16] {};
+            if (fin.read (hdr, 8) != 8)
+                break;
+
+            int64_t boxSize = (int64_t) readBE32 (hdr);
+            int64_t hdrSize = 8;
+            if (boxSize == 1)
+            {
+                if (fin.read (hdr + 8, 8) != 8)
+                    break;
+                const uint64_t ext = readBE64 (hdr + 8);
+                if (ext > (uint64_t) (end - pos))
+                    break;
+                boxSize = (int64_t) ext;
+                hdrSize = 16;
+            }
+            else if (boxSize == 0)
+            {
+                boxSize = end - pos;
+            }
+
+            if (boxSize < hdrSize || pos + boxSize > end)
+                break;
+
+            const char* t = (const char*) (hdr + 4);
+            if (std::memcmp (t, "moov", 4) == 0 || std::memcmp (t, "udta", 4) == 0)
+            {
+                walkMp4Atoms (fin, pos + hdrSize, pos + boxSize, depth + 1, out);
+            }
+            else if (std::memcmp (t, "meta", 4) == 0)
+            {
+                // FullBox meta has 4-byte version/flags unless QuickTime child box starts immediately
+                int64_t childStart = pos + hdrSize + 4;
+                if (pos + hdrSize + 8 <= pos + boxSize)
+                {
+                    fin.setPosition (pos + hdrSize + 4);
+                    uint8_t peek4[4] {};
+                    if (fin.read (peek4, 4) == 4
+                        && (std::memcmp (peek4, "hdlr", 4) == 0 || std::memcmp (peek4, "ilst", 4) == 0))
+                    {
+                        childStart = pos + hdrSize;
+                    }
+                }
+                if (childStart < pos + boxSize)
+                    walkMp4Atoms (fin, childStart, pos + boxSize, depth + 1, out);
+            }
+            else if (std::memcmp (t, "ilst", 4) == 0)
+            {
+                const int64_t payloadLen = boxSize - hdrSize;
+                if (payloadLen > 0 && payloadLen <= 16ll * 1024ll * 1024ll)
+                {
+                    fin.setPosition (pos + hdrSize);
+                    std::vector<uint8_t> ilst ((size_t) payloadLen);
+                    if (fin.read (ilst.data(), (int) payloadLen) == (int) payloadLen)
+                        parseMp4IlstBytes (ilst.data(), ilst.size(), out);
+                }
+                return;
+            }
+
+            pos += boxSize;
+        }
+    }
+
+    void parseRiffWavMetadata (juce::FileInputStream& fin, ParsedAudioMetadata& out, bool& outHasFrontCover)
+    {
+        const int64_t totalLen = fin.getTotalLength();
+        if (totalLen < 12)
+            return;
+
+        fin.setPosition (0);
+        uint8_t riff[12] {};
+        if (fin.read (riff, 12) != 12 || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
+            return;
+
+        int64_t pos = 12;
+        for (int ck = 0; ck < 64 && pos + 8 <= totalLen; ++ck)
+        {
+            fin.setPosition (pos);
+            uint8_t chdr[8] {};
+            if (fin.read (chdr, 8) != 8)
+                break;
+
+            const uint32_t cSize = readLE32 (chdr + 4);
+            const int64_t dataStart = pos + 8;
+            if (dataStart + (int64_t) cSize > totalLen)
+                break;
+
+            if ((std::memcmp (chdr, "ID3 ", 4) == 0 || std::memcmp (chdr, "id3 ", 4) == 0)
+                && cSize >= 10 && cSize <= 16u * 1024u * 1024u)
+            {
+                std::vector<uint8_t> id3Buf (cSize);
+                if (fin.read (id3Buf.data(), (int) cSize) == (int) cSize)
+                    parseId3v2Bytes (id3Buf.data(), id3Buf.size(), out, outHasFrontCover);
+            }
+            else if (std::memcmp (chdr, "LIST", 4) == 0 && cSize >= 4 && cSize <= 256u * 1024u)
+            {
+                std::vector<uint8_t> listBuf (cSize);
+                if (fin.read (listBuf.data(), (int) cSize) == (int) cSize
+                    && std::memcmp (listBuf.data(), "INFO", 4) == 0)
+                {
+                    size_t lp = 4;
+                    while (lp + 8 <= listBuf.size())
+                    {
+                        const uint32_t subLen = readLE32 (listBuf.data() + lp + 4);
+                        if (lp + 8 + subLen > listBuf.size())
+                            break;
+                        const auto val = cleanMetadataText (
+                            juce::String::fromUTF8 ((const char*) (listBuf.data() + lp + 8), (int) subLen));
+                        if (std::memcmp (listBuf.data() + lp, "INAM", 4) == 0 && out.title.isEmpty() && val.isNotEmpty())
+                            out.title = val;
+                        else if (std::memcmp (listBuf.data() + lp, "IART", 4) == 0 && out.artist.isEmpty() && val.isNotEmpty())
+                            out.artist = val;
+                        lp += 8 + subLen + (subLen & 1u);
+                    }
+                }
+            }
+
+            pos = dataStart + (int64_t) cSize + ((int64_t) cSize & 1ll);
+        }
+    }
+
+    ParsedAudioMetadata extractAudioFileMetadata (const juce::File& audioFile)
+    {
+        ParsedAudioMetadata out;
+        juce::FileInputStream fin (audioFile);
+        if (! fin.openedOk())
+            return out;
+
+        const int64_t totalLen = fin.getTotalLength();
+        if (totalLen < 10)
+            return out;
+
+        uint8_t head[12] {};
+        const int headRead = fin.read (head, (int) juce::jmin<int64_t> (12, totalLen));
+        if (headRead < 10)
+            return out;
+
+        bool hasFrontCover = false;
+        int64_t postId3Offset = 0;
+
+        // 1) Leading ID3v2 header (MP3, or ID3-prefixed FLAC/AAC/WAV)
+        if (std::memcmp (head, "ID3", 3) == 0 && head[3] >= 2 && head[3] <= 4
+            && ((head[6] | head[7] | head[8] | head[9]) & 0x80u) == 0)
+        {
+            const uint32_t id3Payload = readSyncsafe32 (head + 6);
+            const int64_t id3Total = 10ll + (int64_t) id3Payload + ((head[5] & 0x10u) ? 10ll : 0ll);
+            const int64_t toRead = juce::jmin<int64_t> (juce::jmin<int64_t> (totalLen, 10ll + (int64_t) id3Payload),
+                                                        16ll * 1024ll * 1024ll);
+            if (toRead >= 10)
+            {
+                fin.setPosition (0);
+                std::vector<uint8_t> id3Buf ((size_t) toRead);
+                if (fin.read (id3Buf.data(), (int) toRead) == (int) toRead)
+                    parseId3v2Bytes (id3Buf.data(), id3Buf.size(), out, hasFrontCover);
+            }
+            if (id3Total < totalLen)
+                postId3Offset = id3Total;
+        }
+
+        // 2) FLAC (at offset 0 or right after an ID3v2 prefix)
+        if (std::memcmp (head, "fLaC", 4) == 0)
+        {
+            parseFlacStream (fin, 0, out, hasFrontCover);
+        }
+        else if (postId3Offset > 0 && postId3Offset + 8 <= totalLen)
+        {
+            fin.setPosition (postId3Offset);
+            uint8_t fMagic[4] {};
+            if (fin.read (fMagic, 4) == 4 && std::memcmp (fMagic, "fLaC", 4) == 0)
+                parseFlacStream (fin, postId3Offset, out, hasFrontCover);
+        }
+
+        // 3) ISO BMFF / MP4 / M4A (ftyp / moov at top level)
+        if (headRead >= 8 && (std::memcmp (head + 4, "ftyp", 4) == 0
+                              || std::memcmp (head + 4, "moov", 4) == 0
+                              || std::memcmp (head + 4, "wide", 4) == 0
+                              || std::memcmp (head + 4, "free", 4) == 0))
+        {
+            walkMp4Atoms (fin, 0, totalLen, 0, out);
+        }
+
+        // 4) RIFF WAVE (ID3 / LIST INFO chunks)
+        if (headRead >= 12 && std::memcmp (head, "RIFF", 4) == 0 && std::memcmp (head + 8, "WAVE", 4) == 0)
+        {
+            parseRiffWavMetadata (fin, out, hasFrontCover);
+        }
+
+        // 5) Ogg Vorbis / Opus (first OggS pages assemble comment packet)
+        if (headRead >= 4 && std::memcmp (head, "OggS", 4) == 0)
+        {
+            fin.setPosition (0);
+            const int64_t oggScan = juce::jmin<int64_t> (totalLen, 512ll * 1024ll);
+            std::vector<uint8_t> oggRaw ((size_t) oggScan);
+            if (fin.read (oggRaw.data(), (int) oggScan) == (int) oggScan)
+            {
+                std::vector<uint8_t> pkt;
+                size_t p = 0;
+                while (p + 27 <= oggRaw.size() && std::memcmp (oggRaw.data() + p, "OggS", 4) == 0)
+                {
+                    const uint8_t segs = oggRaw[p + 26];
+                    if (p + 27 + segs > oggRaw.size()) break;
+                    size_t dataOff = p + 27 + segs;
+                    for (uint8_t s = 0; s < segs; ++s)
+                    {
+                        const uint8_t lace = oggRaw[p + 27 + s];
+                        if (dataOff + lace > oggRaw.size()) { p = oggRaw.size(); break; }
+                        pkt.insert (pkt.end(), oggRaw.data() + dataOff, oggRaw.data() + dataOff + lace);
+                        dataOff += lace;
+                        if (lace < 255)
+                        {
+                            if (pkt.size() > 7 && pkt[0] == 0x03u && std::memcmp (pkt.data() + 1, "vorbis", 6) == 0)
+                            {
+                                parseVorbisCommentBytes (pkt.data() + 7, pkt.size() - 7, out, hasFrontCover);
+                                p = oggRaw.size();
+                                break;
+                            }
+                            if (pkt.size() > 8 && std::memcmp (pkt.data(), "OpusTags", 8) == 0)
+                            {
+                                parseVorbisCommentBytes (pkt.data() + 8, pkt.size() - 8, out, hasFrontCover);
+                                p = oggRaw.size();
+                                break;
+                            }
+                            pkt.clear();
+                        }
+                    }
+                    if (p < oggRaw.size())
+                        p = dataOff;
+                }
+            }
+        }
+
+        // 6) ID3v1 fallback at last 128 bytes if title/artist still empty
+        if ((out.title.isEmpty() || out.artist.isEmpty()) && totalLen >= 128)
+        {
+            fin.setPosition (totalLen - 128);
+            uint8_t v1[128] {};
+            if (fin.read (v1, 128) == 128 && std::memcmp (v1, "TAG", 3) == 0)
+            {
+                auto readV1Field = [] (const uint8_t* ptr) -> juce::String
+                {
+                    size_t n = 0;
+                    while (n < 30 && ptr[n] != 0) ++n;
+                    if (juce::CharPointer_UTF8::isValidString ((const char*) ptr, (int) n))
+                        return cleanMetadataText (juce::String::fromUTF8 ((const char*) ptr, (int) n));
+                    juce::String s;
+                    for (size_t i = 0; i < n; ++i)
+                        s << juce::String::charToString ((juce::juce_wchar) ptr[i]);
+                    return cleanMetadataText (s);
+                };
+                if (out.title.isEmpty())  out.title  = readV1Field (v1 + 3);
+                if (out.artist.isEmpty()) out.artist = readV1Field (v1 + 33);
+            }
+        }
+
+        return out;
     }
 
     // 透明/绿幕覆层托板：
@@ -375,9 +1262,9 @@ bool TrackCardModule::validateCoverImageHeaderBytes (const void* data,
     }
 
     // 5) WebP (VP8X / VP8L / VP8 )
-    if (sizeBytes >= 30 && std::memcmp (b, "RIFF", 4) == 0 && std::memcmp (b + 8, "WEBP", 4) == 0)
+    if (sizeBytes >= 25 && std::memcmp (b, "RIFF", 4) == 0 && std::memcmp (b + 8, "WEBP", 4) == 0)
     {
-        if (std::memcmp (b + 12, "VP8X", 4) == 0)
+        if (sizeBytes >= 30 && std::memcmp (b + 12, "VP8X", 4) == 0)
         {
             const uint32_t w = 1u + ((uint32_t) b[24] | ((uint32_t) b[25] << 8) | ((uint32_t) b[26] << 16));
             const uint32_t h = 1u + ((uint32_t) b[27] | ((uint32_t) b[28] << 8) | ((uint32_t) b[29] << 16));
@@ -390,7 +1277,7 @@ bool TrackCardModule::validateCoverImageHeaderBytes (const void* data,
             const uint32_t h = ((bits >> 14) & 0x3FFFu) + 1u;
             return dimsOk (w, h);
         }
-        if (std::memcmp (b + 12, "VP8 ", 4) == 0 && b[23] == 0x9Du && b[24] == 0x01u && b[25] == 0x2Au)
+        if (sizeBytes >= 30 && std::memcmp (b + 12, "VP8 ", 4) == 0 && b[23] == 0x9Du && b[24] == 0x01u && b[25] == 0x2Au)
         {
             return dimsOk (rdLE16 (26) & 0x3FFFu, rdLE16 (28) & 0x3FFFu);
         }
@@ -859,7 +1746,7 @@ bool TrackCardModule::setCustomCoverImage (const juce::Image& image)
 
 bool TrackCardModule::loadCustomCoverFromFile (const juce::File& file)
 {
-    if (! file.existsAsFile())
+    if (! file.existsAsFile() || ! y2k::audio_formats::isSupportedImageFile (file))
         return false;
 
     const auto fileSize = file.getSize();
@@ -870,18 +1757,100 @@ bool TrackCardModule::loadCustomCoverFromFile (const juce::File& file)
     if (! file.loadFileAsData (mb) || mb.getSize() < 12)
         return false;
 
-    if (! validateCoverImageHeaderBytes (mb.getData(), mb.getSize(), 4096, 8u * 1024u * 1024u))
-        return false;
-
-   #if JUCE_WINDOWS
-    auto img = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
-   #else
-    auto raw = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
-    auto img = raw.isValid() ? makeSquareSoftwareCover (raw, 128) : juce::Image();
-   #endif
+    auto img = decodeRawCoverBytes (mb.getData(), mb.getSize(), 4096);
     if (! img.isValid())
         return false;
+
+    PinkXP::RememberedFolder::set ("image", file);
     return setCustomCoverImage (img);
+}
+
+bool TrackCardModule::importMetadataFromAudioFile (const juce::File& audioFile)
+{
+    if (! audioFile.existsAsFile() || audioFile.getSize() <= 0
+        || ! y2k::audio_formats::isSupportedAudioFile (audioFile))
+    {
+        return false;
+    }
+
+    const auto meta = extractAudioFileMetadata (audioFile);
+    const juce::String resolvedTitle = meta.title.isNotEmpty()
+                                           ? meta.title
+                                           : audioFile.getFileNameWithoutExtension().trim();
+    if (resolvedTitle.isEmpty() && meta.artist.isEmpty() && ! meta.coverArt.isValid())
+        return false;
+
+    if (! isPluginHost_ && followSystem_)
+        setFollowSystemEnabled (false);
+
+    if (resolvedTitle.isNotEmpty())
+        setTrackTitle (resolvedTitle);
+    if (meta.artist.isNotEmpty())
+        setProducerCredit (meta.artist);
+    if (meta.coverArt.isValid())
+    {
+        if (! showCoverSlot_)
+            setShowCoverSlotEnabled (true);
+        setCustomCoverImage (meta.coverArt);
+    }
+
+    PinkXP::RememberedFolder::set ("audio", audioFile);
+    if (isControlPanelOpen())
+        refreshControlPanel();
+    repaint();
+    return true;
+}
+
+void TrackCardModule::launchChooseCoverDialog()
+{
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "image", juce::File::getSpecialLocation (juce::File::userPicturesDirectory));
+    fileChooser_ = std::make_unique<juce::FileChooser> (
+        y2k::tr ("Select Cover Image"),
+        startDir,
+        y2k::audio_formats::getImageFileWildcard());
+
+    juce::Component::SafePointer<TrackCardModule> safeThis (this);
+    fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
+                               | juce::FileBrowserComponent::canSelectFiles,
+                               [safeThis] (const juce::FileChooser& fc)
+                               {
+                                   auto* self = safeThis.getComponent();
+                                   if (self == nullptr)
+                                       return;
+                                   const auto f = fc.getResult();
+                                   if (f.existsAsFile() && self->loadCustomCoverFromFile (f))
+                                   {
+                                       if (self->onParamChangedByUser)
+                                           self->onParamChangedByUser (*self);
+                                   }
+                               });
+}
+
+void TrackCardModule::launchImportAudioMetadataDialog()
+{
+    const auto startDir = PinkXP::RememberedFolder::get (
+        "audio", juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+    fileChooser_ = std::make_unique<juce::FileChooser> (
+        y2k::tr ("Import Track Info from Audio File"),
+        startDir,
+        y2k::audio_formats::getAudioFileWildcard());
+
+    juce::Component::SafePointer<TrackCardModule> safeThis (this);
+    fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
+                               | juce::FileBrowserComponent::canSelectFiles,
+                               [safeThis] (const juce::FileChooser& fc)
+                               {
+                                   auto* self = safeThis.getComponent();
+                                   if (self == nullptr)
+                                       return;
+                                   const auto f = fc.getResult();
+                                   if (f.existsAsFile() && self->importMetadataFromAudioFile (f))
+                                   {
+                                       if (self->onParamChangedByUser)
+                                           self->onParamChangedByUser (*self);
+                                   }
+                               });
 }
 
 void TrackCardModule::clearCustomCoverImage()
@@ -1011,12 +1980,21 @@ void TrackCardModule::buildParamDefs (std::vector<ParamDef>& out) const
                            .in ("Display"));
     }
     out.push_back (ParamDef::toggle ("showCoverSlot", "Show cover / logo",
-                                     "Show the 1:1 cover / producer logo slot (drop any PNG/JPG onto the card).")
+                                     "Show the 1:1 cover / producer logo slot (drop any image or audio file onto the card).")
                        .in ("Display"));
     out.push_back (ParamDef::toggle ("pixelCoverFilter", "Pixel cover filter",
                                      "Quantize dropped or synced cover art into crisp retro pixel art.")
                        .in ("Display")
                        .when ([this] { return showCoverSlot_; }));
+    out.push_back (ParamDef::choice ("chooseCover", "Cover Image",
+                                     { "Choose Image..." },
+                                     "Pick a PNG, JPG, WebP, BMP or GIF image as your cover or producer logo.")
+                       .in ("Display")
+                       .when ([this] { return showCoverSlot_; }));
+    out.push_back (ParamDef::choice ("importAudioMeta", "Import Audio Tags",
+                                     { "From Audio File..." },
+                                     "Import track title, artist and embedded cover art from an MP3, FLAC, M4A, WAV or OGG file.")
+                       .in ("Card"));
     out.push_back (ParamDef::choice ("clearCover", "Reset Cover Art",
                                      { "Reset" },
                                      "Clear custom dropped cover art and return to the drop-zone placeholder.")
@@ -1031,6 +2009,8 @@ double TrackCardModule::getParamValue (const juce::String& id) const
     if (id == "showTransportBar")  return (isPluginHost_ && showTransportBar_) ? 1.0 : 0.0;
     if (id == "showCoverSlot")     return showCoverSlot_     ? 1.0 : 0.0;
     if (id == "pixelCoverFilter")  return pixelCoverFilter_  ? 1.0 : 0.0;
+    if (id == "chooseCover")       return -1.0;
+    if (id == "importAudioMeta")   return -1.0;
     if (id == "clearCover")        return -1.0;
     if (id == "followSystem")      return followSystem_      ? 1.0 : 0.0;
     return 0.0;
@@ -1048,6 +2028,10 @@ void TrackCardModule::setParamValue (const juce::String& id, double v)
         setShowCoverSlotEnabled (v >= 0.5);
     else if (id == "pixelCoverFilter")
         setPixelCoverFilterEnabled (v >= 0.5);
+    else if (id == "chooseCover")
+        launchChooseCoverDialog();
+    else if (id == "importAudioMeta")
+        launchImportAudioMetadataDialog();
     else if (id == "clearCover")
         clearCustomCoverImage();
     else if (id == "followSystem")
@@ -1079,7 +2063,7 @@ ModulePanel::HoverHelp TrackCardModule::getHoverHelp (juce::Point<int> localPos)
 {
     if (! coverHitRc_.isEmpty() && coverHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("Album Cover / Logo Slot"),
-                                  y2k::tr ("Drag and drop any PNG / JPG image here to set your custom cover or producer logo (clear anytime in the gear drawer).")), false };
+                                  y2k::tr ("Drag and drop any PNG / JPG / WebP / BMP / GIF image or audio file (MP3 / FLAC / M4A / WAV / OGG) here to populate cover art and track info.")), false };
     if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (localPos))
         return { y2k::help::make (y2k::tr ("BPM"),
                                   y2k::tr (isPluginHost_
@@ -1308,15 +2292,17 @@ void TrackCardModule::commitInlineEdit (bool saveChanges, bool fromDestructor)
 }
 
 // ==========================================================
-// 拖放图片封面（仅接受常见图片扩展名，WIC 安全解码）
+// 拖放图片封面或音频文件（自动提取 ID3v2 / FLAC / MP4 元数据与内嵌封面，#11/#12）
 // ==========================================================
 bool TrackCardModule::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
     {
-        const auto ext = juce::File (f).getFileExtension().toLowerCase();
-        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".webp")
+        if (y2k::audio_formats::isSupportedImagePath (f)
+            || y2k::audio_formats::isSupportedAudioPath (f))
+        {
             return true;
+        }
     }
     return false;
 }
@@ -1336,15 +2322,36 @@ void TrackCardModule::fileDragExit (const juce::StringArray&)
 void TrackCardModule::filesDropped (const juce::StringArray& files, int, int)
 {
     fileDragOver_ = false;
+    bool appliedAny = false;
+    bool loadedImage = false;
+    bool loadedAudio = false;
+
     for (const auto& f : files)
     {
-        if (loadCustomCoverFromFile (juce::File (f)))
+        const juce::File file (f);
+        if (! loadedImage && y2k::audio_formats::isSupportedImageFile (file))
         {
-            if (onParamChangedByUser)
-                onParamChangedByUser (*this);
-            break;
+            if (loadCustomCoverFromFile (file))
+            {
+                loadedImage = true;
+                appliedAny  = true;
+            }
         }
+        else if (! loadedAudio && y2k::audio_formats::isSupportedAudioFile (file))
+        {
+            if (importMetadataFromAudioFile (file))
+            {
+                loadedAudio = true;
+                appliedAny  = true;
+            }
+        }
+
+        if (loadedImage && loadedAudio)
+            break;
     }
+
+    if (appliedAny && onParamChangedByUser)
+        onParamChangedByUser (*this);
     repaint();
 }
 
