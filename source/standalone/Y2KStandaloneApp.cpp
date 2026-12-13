@@ -1212,11 +1212,11 @@ public:
             if (cachedEditor != nullptr)
             {
                 const bool hasFloating    = cachedEditor->hasFloatingWindows();
-                const bool winampActive   = isWinampModuleLoaded();
+                const bool companionAlive = isWinampModuleLoaded() || isVirtuPetActive();
                 const bool recorderTaking = isAudioRecorderTaking();
-                const bool fullStandby    = ! hasFloating && ! winampActive;
+                const bool fullStandby    = ! hasFloating && ! companionAlive;
                 cachedEditor->setMainWindowTrayState (true, fullStandby);
-                if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, winampActive, recorderTaking))
+                if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, companionAlive, recorderTaking))
                     suspendAudioCaptureForTray();
             }
             Y2K_DIAGC ("BOOT", "Autostart tray mode -> started silently in system tray");
@@ -1832,14 +1832,29 @@ private:
             cachedEditor->setPowerThrottleMode (dec.mode, in.ecoFps);
             refreshTrayTooltip();
         }
+
+        // 桌宠全屏游戏 / 全屏视频 / 锁屏自动隐身（独立按桌宠所在显示器探测，多屏互不干扰；退全屏立刻无缝恢复）
+        if (cachedEditor->hasActiveVirtuPet())
+        {
+            if (cachedEditor->isVirtuPetAutoHideFullscreenEnabled())
+            {
+                const auto petProbe = y2k::standalone::probeOsPowerOcclusion (cachedEditor->getVirtuPetWindowHandle());
+                cachedEditor->setVirtuPetHiddenByFullscreen (petProbe.fullscreenOccluded || petProbe.screenLockedOrAsleep);
+            }
+            else
+            {
+                cachedEditor->setVirtuPetHiddenByFullscreen (false);
+            }
+        }
     }
 
     void timerCallback() override
     {
         y2k::steam::tick();
 
-        // 非正常态（frozen / silenceEco）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
-        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal);
+        // 非正常态（frozen / silenceEco / 桌宠因全屏隐身）以 5Hz 轮询，保证恢复播放/退全屏 <= 200ms 瞬时唤醒
+        const bool fastPowerPoll = (powerThrottleController_.currentMode() != y2k::standalone::PowerThrottleMode::normal)
+                                || (cachedEditor != nullptr && cachedEditor->isVirtuPetHiddenByFullscreen());
         if (fastPowerPoll)
             handlePowerThrottleTick();
 
@@ -3504,6 +3519,11 @@ private:
         return cachedEditor != nullptr && cachedEditor->hasActiveWinampModule();
     }
 
+    bool isVirtuPetActive() const noexcept
+    {
+        return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet();
+    }
+
     bool isMainWindowHiddenOrMinimised() const noexcept
     {
         bool pendingMacHide = false;
@@ -3601,12 +3621,20 @@ private:
         };
         trayCb.getBackdropMode           = []()     { return PinkXP::getBackdropMode(); };
         trayCb.isWinampActive            = [this]() { return isWinampModuleLoaded(); };
+        trayCb.isVirtuPetActive          = [this]() { return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet(); };
+        trayCb.isVirtuPetClickThrough    = [this]() { return cachedEditor != nullptr && cachedEditor->isVirtuPetClickThroughActive(); };
         trayCb.hasFloatingWindows        = [this]() { return cachedEditor != nullptr && cachedEditor->hasFloatingWindows(); };
         trayCb.onShowMainWindow          = [this]() { recordDailyUserInteraction(); restoreMainWindowFromTray(); };
         trayCb.onToggleVisibility        = [this]() { recordDailyUserInteraction(); toggleMainWindowTrayVisibility(); };
         trayCb.onBringToFront            = [this]() { recordDailyUserInteraction(); bringMainWindowToForeground(); };
         trayCb.onLaunchWinamp            = [this]() { recordDailyUserInteraction(); launchWinampFromTray(); };
         trayCb.onCloseWinamp             = [this]() { recordDailyUserInteraction(); closeWinampFromTray(); };
+        trayCb.onRecallVirtuPet          = [this]()
+        {
+            recordDailyUserInteraction();
+            if (cachedEditor != nullptr)
+                cachedEditor->recallVirtuPetToTaskbar();
+        };
         if (y2k::steam::workshop::backendLinked())
             trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
         trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
@@ -4252,23 +4280,25 @@ private:
 
         const bool hasFloating    = cachedEditor->hasFloatingWindows();
         const bool winampActive   = isWinampModuleLoaded();
+        const bool petActive      = isVirtuPetActive();
+        const bool companionAlive = winampActive || petActive;
         const bool recorderTaking = isAudioRecorderTaking();
-        const bool fullStandby    = ! hasFloating && ! winampActive;
+        const bool fullStandby    = ! hasFloating && ! companionAlive;
 
         hiddenInTray_ = true;
 
-        // 1) 挂起主窗口侧状态（释放 Stick AppBar、停 chrome 轮询；无浮窗时停帧泵，有浮窗/Winamp 时切内部泵保活）
+        // 1) 挂起主窗口侧状态（释放 Stick AppBar、停 chrome 轮询；无浮窗时停帧泵，有浮窗/Winamp/桌宠时切内部泵保活）
         cachedEditor->setMainWindowTrayState (true, fullStandby);
 
-        // 2) 智能音频待机：仅在没有任何脱离浮窗、无 Winamp 且未处于手动录音时暂停音频采集线程/设备
-        if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, winampActive, recorderTaking))
+        // 2) 智能音频待机：仅在没有任何脱离浮窗、无 Winamp/桌宠 且未处于手动录音时暂停音频采集线程/设备
+        if (y2k::standalone::shouldSuspendAudioInTray (hasFloating, companionAlive, recorderTaking))
             suspendAudioCaptureForTray();
 
         // 3) 仅隐藏主窗口（JUCE 自动卸载 Editor::openGLContext 归零主窗口 GPU；
         //    所有 floatingWindows_ 均为独立无主顶层 HWND，完全不受影响）
         mainWindow->setVisible (false);
 
-        // 保持 Winamp 等永久脱离态窗口的置顶状态不受主窗口隐藏影响，并刷新托盘提示文案
+        // 保持 Winamp / 桌宠 等永久脱离态窗口的置顶状态不受主窗口隐藏影响，并刷新托盘提示文案
         cachedEditor->enforceAlwaysFloatingAboveMain();
         refreshTrayTooltip();
 
@@ -4283,7 +4313,12 @@ private:
             s.saveIfNeeded();
 
             if (trayController_ != nullptr)
-                trayController_->showWinampKeepAliveHint();
+            {
+                if (winampActive)
+                    trayController_->showWinampKeepAliveHint();
+                else
+                    trayController_->showVirtuPetKeepAliveHint();
+            }
         }
         else if (! trayHintShown_)
         {
@@ -4974,6 +5009,7 @@ private:
         policyIn.isMacOs = false;
        #endif
         policyIn.winampActive     = isWinampModuleLoaded();
+        policyIn.virtuPetActive   = isVirtuPetActive();
         policyIn.closePromptMuted = closePromptMuted_;
         policyIn.closeToTray      = closeToTray_;
 
@@ -5062,7 +5098,7 @@ private:
                     {
                         if (! hiddenInTray_)
                             hideMainWindowToTray();
-                        else if (cachedEditor != nullptr && ! isWinampModuleLoaded() && ! cachedEditor->hasFloatingWindows())
+                        else if (cachedEditor != nullptr && ! isWinampModuleLoaded() && ! isVirtuPetActive() && ! cachedEditor->hasFloatingWindows())
                         {
                             cachedEditor->setMainWindowTrayState (true, true);
                             if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
@@ -5088,12 +5124,12 @@ private:
         if (! hiddenInTray_ || cachedEditor == nullptr)
             return;
 
-        const bool winampActive = isWinampModuleLoaded();
-        const bool hasFloating  = (floatingCount > 0);
+        const bool companionAlive = isWinampModuleLoaded() || isVirtuPetActive();
+        const bool hasFloating    = (floatingCount > 0);
 
-        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗（含 Winamp）→ 立刻切入全待机（0% CPU / 0% GPU），
-        // 同时保持系统托盘图标存活；若此前是因为关闭主窗口而被 Winamp 保活，则补执行对称关闭确认/退出策略。
-        if (! hasFloating && ! winampActive)
+        // 主窗口已在托盘中，用户关闭/停靠了最后一个脱离态浮窗（含 Winamp / 桌宠）→ 立刻切入全待机（0% CPU / 0% GPU），
+        // 同时保持系统托盘图标存活；若此前是因为关闭主窗口而被 Winamp/桌宠保活，则补执行对称关闭确认/退出策略。
+        if (! hasFloating && ! companionAlive)
         {
             cachedEditor->setMainWindowTrayState (true, true);
             if (y2k::standalone::shouldSuspendAudioInTray (false, false, isAudioRecorderTaking()))
@@ -5117,7 +5153,7 @@ private:
                 {
                     if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                         return;
-                    if (! hiddenInTray_ || isWinampModuleLoaded()
+                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetActive()
                         || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
                         return;
                     requestRealQuit();
@@ -5130,7 +5166,7 @@ private:
                 {
                     if (! alive->load (std::memory_order_acquire) || shuttingDown_)
                         return;
-                    if (! hiddenInTray_ || isWinampModuleLoaded()
+                    if (! hiddenInTray_ || isWinampModuleLoaded() || isVirtuPetActive()
                         || (cachedEditor != nullptr && cachedEditor->hasFloatingWindows()))
                         return;
                     showCloseActionDialog (/*restoreMainOnCancel=*/true);

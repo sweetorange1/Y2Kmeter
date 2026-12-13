@@ -1060,19 +1060,19 @@ void testSteamReviewBannerLogicAndUi()
                     break;
                 }
             }
-            ModulePanel* petMod = nullptr;
-            for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
-                if (auto* m = ed->getWorkspace()->getModule (i); m != nullptr && m->getModuleType() == ModuleType::virtuPet)
-                { petMod = m; break; }
+            ModulePanel* petMod = ed->findVirtuPetModuleForTest();
             check (petMod != nullptr, "pixelPet adoptVirtuPet spawns VirtuPetModule");
             if (petMod != nullptr)
             {
                 bool anyOverlap = false;
-                for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+                if (! petMod->isFloating())
                 {
-                    auto* other = ed->getWorkspace()->getModule (i);
-                    if (other != nullptr && other != petMod && petMod->getBounds().intersects (other->getBounds()))
-                        anyOverlap = true;
+                    for (int i = 0; i < ed->getWorkspace()->getNumModules(); ++i)
+                    {
+                        auto* other = ed->getWorkspace()->getModule (i);
+                        if (other != nullptr && other != petMod && petMod->getBounds().intersects (other->getBounds()))
+                            anyOverlap = true;
+                    }
                 }
                 check (! anyOverlap, "adopted VirtuPet and HUD have ZERO overlap with any module or titlebar");
             }

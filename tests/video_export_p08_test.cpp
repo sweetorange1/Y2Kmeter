@@ -3022,12 +3022,14 @@ void testGm7ApprovedUxOptimizations (const juce::File& tempDir, const juce::File
         pet.resized();
         pet.setFocusVisual (true);
 
-        // If starting as egg, 3 clicks tap-to-hatch without needing loud audio!
+        // Egg hatching is strictly audio-driven (clicking an egg never hatches it)
         if (pet.isInEggPhase())
         {
             pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
             pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
             pet.triggerInteractiveFeedOrPat ({ 110, 140 }, false);
+            check (pet.isInEggPhase(),
+                   "UX7-#18-egg Clicking egg never bypasses audio-driven hatching");
         }
 
         // Test reviving from critical low hunger/health & feeding via click + [FEED] button

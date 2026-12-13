@@ -59,6 +59,11 @@ public:
         JUCE_DECLARE_NON_COPYABLE (ScopedDeferInitialRoleLoad)
     };
 
+    // 永久无框逐像素透明脱离模式（同 Winamp，无方形底框、原生透明穿透、直接坐任务栏上沿蹦迪）
+    bool usesCustomFramelessChrome() const noexcept override { return true; }
+    bool requiresAlwaysFloating() const noexcept override    { return true; }
+
+    bool hitTest (int x, int y) override;
     void paint (juce::Graphics& g) override;
     void resized() override;
 
@@ -67,12 +72,103 @@ public:
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp   (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
-    // 悬停提示：右上角自绘删除按钮 + 宠物说明（无标题栏，整块按内容区处理）
+    // 悬停提示：无框悬浮微胶囊 HUD + 音频联动桌宠说明
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
 
+    // ---- 音频仪表深度联动（AnalyserHub 60Hz 快照注入，零音频线程分配）----
+    enum class AudioReactionMode : int
+    {
+        fullBeatDance   = 0, // 全频灵敏蹦迪（默认）
+        gentleListening = 1, // 柔和听歌
+        silentCompanion = 2  // 仅静默陪伴
+    };
+
+    struct AudioTelemetry
+    {
+        float rmsLevel01    = 0.0f;    // 综合 RMS 线性强度 [0..1]
+        float bassEnergy01  = 0.0f;    // 35–120 Hz 低频 Kick 能量 [0..1]
+        float midEnergy01   = 0.0f;    // 300–3000 Hz 人声/旋律能量 [0..1]
+        float highEnergy01  = 0.0f;    // 6000–16000 Hz 踩镲/空气感高频 [0..1]
+        float truePeakDb    = -144.0f; // 4x 过采样真峰值 max(L,R) (dBTP)
+        float stereoBalance = 0.0f;    // 声像偏向 [-1=左, +1=右]
+        float phaseCorr     = 1.0f;    // 相位相关性 [-1..+1]
+        float bpm           = 0.0f;    // 实时 BPM（来自 TempoKey / 宿主或本地鼓点估算，0=未知）
+        bool  hasSpectrum   = false;
+        bool  hasPhase      = false;
+    };
+
+    // ---- #2 听歌口味长期人格画像 ----
+    enum class MusicTastePersona : int
+    {
+        undiscovered = 0, // 听歌口味养成中
+        bassHead     = 1, // 低音重度患者
+        nightLofi    = 2, // 深夜 Lo-Fi 党
+        cyberTreble  = 3, // 高频电子狂魔
+        mixInspector = 4, // 混音室纠错官
+        allRounder   = 5  // 全能杂食乐迷
+    };
+
+    // ---- #8 任务栏像素玩具类型 ----
+    enum class DesktopToyKind : int
+    {
+        none         = 0,
+        bouncyBall   = 1, // 像素弹力球（可顶撞/可拖拽回扔）
+        miniCassette = 2  // 像素迷你磁带（1 FPS 旋转磁带轴，小宠坐旁听歌）
+    };
+
+    // ---- 脱离态可站立平台（任务栏 / 主软件模块抬头 / 软件下方控制区 / 其他浮窗顶沿）----
+    enum class SurfaceKind : int
+    {
+        taskbar       = 0, // 桌面任务栏上沿（兜底地面）
+        moduleHeader  = 1, // 主软件内模块抬头 / 其他浮窗顶沿
+        bottomControl = 2  // 主软件下方控制区顶沿
+    };
+
+    struct LandingSurface
+    {
+        juce::String id;
+        int leftX    = 0;
+        int rightX   = 0;
+        int surfaceY = 0;
+        SurfaceKind kind = SurfaceKind::taskbar;
+    };
+
+    // ---- 脱离态桌面任务栏舞台回调（由 PluginEditor 注入，解耦 OS 窗口操作并支持全离屏单测）----
+    struct DesktopStageCallbacks
+    {
+        std::function<juce::Rectangle<int>()>         getMonitorWorkArea;
+        std::function<juce::Rectangle<int>()>         getWindowScreenBounds;
+        std::function<void (juce::Point<int>)>        moveWindowTopLeft;
+        std::function<void (int, int)>                resizeWindowAnchoredBottomCenter;
+        std::function<void (bool)>                    onClickThroughChanged;
+        std::function<void (bool)>                    onAutoHideFullscreenChanged;
+        std::function<void ()>                        onPersistentStateChanged;
+        std::function<std::vector<LandingSurface>()>  getLandingSurfaces;
+    };
+
+    void setDesktopStageCallbacks (DesktopStageCallbacks callbacks);
     void setFocusVisual (bool shouldFocus);
     void setSignalLevel01 (float level01) noexcept;
+    void setAudioTelemetry (const AudioTelemetry& telemetry) noexcept;
+    void setAudioReactionMode (AudioReactionMode mode) noexcept;
+    AudioReactionMode getAudioReactionMode() const noexcept { return audioReactionMode_; }
+
+    void setDesktopScale (int scale);
+    int  getDesktopScale() const noexcept { return desktopScale_; }
+    static juce::Point<int> computeStageSizeForScale (int scale) noexcept;
+    static int getPhysicalPixelMultiplierForDpi (int logicalScale, float dpiScale) noexcept;
+
+    void setTaskbarClickThroughEnabled (bool enabled);
+    bool isTaskbarClickThroughEnabled() const noexcept { return taskbarClickThrough_; }
+    void setStayPutMode (bool enabled);
+    bool isStayPutMode() const noexcept { return stayPutMode_; }
+    void setAutoHideOnFullscreenEnabled (bool enabled);
+    bool isAutoHideOnFullscreenEnabled() const noexcept { return autoHideOnFullscreen_; }
+    void snapToTaskbarNow();
+    void openPetProfileDialog();
 
     // 查询宠物是否处于蛋/孵化阶段（供新手引导使用）
     bool isInEggPhase() const noexcept;
@@ -91,16 +187,116 @@ public:
     void setOfflineDeterministicClock (bool enabled);
     void advanceOfflineTimeTo (double simTimeSeconds);
 
-    // ---- 好感等级、专属台词与羁绊动作 ----
+    // ---- 好感等级、陪伴时长联动、专属台词与羁绊动作 ----
+    static int   getIntimacyThresholdForLevel (int level) noexcept;
+    static constexpr int kDailyPatBondCap       = 3;
+    static constexpr int kDailyFeedBondCap      = 4;
+    static constexpr int kDailyBeatCatchBondCap = 2;
+    static constexpr double kPatBondCooldownSec = 60.0;
+    static constexpr double kCompanionSecPerBondPoint = 300.0; // 安静陪伴 5 分钟 / 听歌陪伴 2.5 分钟 = +1 好感
+
+    // ---- #1 切歌吐槽 & 单曲循环彩蛋（SMTC / Winamp）----
+    void         setNowPlayingTrack (const juce::String& title,
+                                     const juce::String& artist,
+                                     bool isPlaying,
+                                     bool trackRestarted = false);
+    juce::String getFavoriteTrackTitle() const noexcept { return favoriteTrackTitle_; }
+    int          getFavoriteTrackPlayCount() const noexcept { return favoriteTrackCount_; }
+    int          getConsecutiveTrackRepeatsForTest() const noexcept { return consecutiveSameTrackPlays_; }
+
+    // ---- #2 长期听歌口味画像 ----
+    MusicTastePersona getMusicTastePersona() const noexcept;
+    juce::String      getMusicTastePersonaTitle() const;
+    void              recordMusicTasteSampleForTest (double seconds,
+                                                     float bass01,
+                                                     float high01,
+                                                     float rms01,
+                                                     float truePeakDb,
+                                                     int localHour);
+
+    // ---- #3 削波 / 反相互动急救员 ----
+    int  getAntiPhaseAlertCountForTest() const noexcept { return antiPhaseAlertCount_; }
+    bool isAntiPhaseAlertActiveForTest() const noexcept { return antiPhaseAlertTicks_ > 0; }
+    bool isStudioAlertWaitingSoothe() const noexcept
+    {
+        return clipAlertTicks_ > 0 || antiPhaseAlertTicks_ > 0 || consecutiveClipCount_ >= 3;
+    }
+    bool sootheStudioAlertNow();
+
+    // ---- #4 节拍抛接音符（轻度可忽略迷你互动）----
+    void             spawnBeatCatchItemNow (bool forceForTest = false);
+    bool             isBeatCatchActiveForTest() const noexcept { return beatCatchActive_; }
+    int              getBeatCatchComboForTest() const noexcept { return beatCatchCombo_; }
+    juce::Point<int> getBeatCatchCenterForTest() const noexcept;
+    bool             tryCatchBeatItemAt (juce::Point<int> localPos);
+
+    // ---- #5 经典拉便便水波冲走 + 生病喂胶囊 ----
+    int  getPoopCountForTest() const noexcept { return (int) activePoops_.size(); }
+    bool isFlushWaveActiveForTest() const noexcept { return flushWaveActive_; }
+    void spawnPixelPoopNow();
+    void triggerPoopFlushWave();
+    bool triggerMedicineCapsuleCure();
+    bool needsMedicineCapsule() const noexcept;
+
+    // ---- #6 悬空拿零食逗宠手势（右键一键开启或长按 [FEED] 拖出）----
+    void startSnackBaitTeaseMode();
+    void cancelSnackBaitTeaseMode();
+    void beginSnackBaitAtForTest (juce::Point<int> localPos);
+    void moveSnackBaitToForTest (juce::Point<int> localPos);
+    void releaseSnackBaitForTest();
+    void simulateFeedHoldDragReleaseForTest (juce::Point<int> dragPos, int holdTicksBeforeRelease);
+    bool isSnackBaitActiveForTest() const noexcept { return snackBaitActive_; }
+    bool isHatchOnboardingActiveForTest() const noexcept { return hatchGuideActive_; }
+    bool isHatchOnboardingDoneForTest() const noexcept { return hatchOnboardingDone_; }
+
+    // ---- #7 鼠标快速揉头手势 ----
+    int  getHeadRubTriggerCountForTest() const noexcept { return headRubTriggerCount_; }
+    void simulateHeadRubGestureForTest();
+
+    // ---- #8 任务栏像素玩具（弹力球 / 迷你磁带）----
+    void           spawnDesktopToy (DesktopToyKind kind);
+    void           dismissDesktopToy();
+    bool           confiscateDesktopToy();
+    bool           tryClickToyAtForTest (juce::Point<int> localPos);
+    juce::Point<int> getDesktopToyCenterForTest() const noexcept;
+    DesktopToyKind getActiveToyKindForTest() const noexcept { return activeToyKind_; }
+    bool           isToyActiveForTest() const noexcept { return activeToyKind_ != DesktopToyKind::none; }
+    void           setToyVelocityForTest (float vx, float vy) noexcept { toyVx_ = vx; toyVy_ = vy; }
+    int            getWallHitTicksForTest (int edgeIndex) const noexcept;
+    bool           isPlayZoneFrameVisibleForTest() const noexcept;
+    bool           panDesktopWindowForSnackTeaseForTest (float deltaPx, bool& hitEdgeOut);
+
+    // ---- #9 自主跳上平台 & 边缘坐下晃脚 ----
+    bool tryAutonomousPlatformHopNow (bool forceForTest = false);
+    bool isEdgeSittingForTest() const noexcept { return edgeSittingTicks_ > 0; }
+    void triggerEdgeSitForTest();
+
+    // ---- #10 20 种精灵像素图鉴（纯收藏展示）----
+    void openPixelDexDialog();
+    bool swapToSpeciesFromDex (const juce::String& targetRoleName);
+    void adoptNewFloatingEggFromDex (const juce::String& preferredRoleName = {});
+    void syncCurrentPetToDex();
+    static juce::Image loadSpeciesPortraitForDex (const juce::String& targetRoleName);
+    static int getUnlockedDexCount();
+    static constexpr int kTotalDexSpecies = 20;
+
     int          getIntimacyLevel() const noexcept;
     int          getIntimacyTier() const noexcept;
     int          getIntimacyPoints() const noexcept { return intimacyPoints_; }
+    double       getCompanionSeconds() const noexcept { return companionSeconds_; }
+    double       getMusicCompanionSeconds() const noexcept { return musicCompanionSeconds_; }
+    int          getDailyPatBondEarned() const noexcept { return dailyPatBondEarned_; }
+    int          getDailyFeedBondEarned() const noexcept { return dailyFeedBondEarned_; }
     void         setIntimacyPointsForTest (int points) noexcept;
+    void         advanceCompanionTimeForTest (double seconds, bool withMusic);
+    void         resetDailyBondQuotasForTest (int yyyymmdd) noexcept;
     int          getFavoriteSnackIndex() const noexcept;
     bool         wasLastFeedFavoriteCrit() const noexcept { return lastFeedWasFavoriteCrit_; }
     juce::String getIntimacyTierTitle() const;
     juce::String pickExclusiveIdleLineForCurrentLevel() const;
     juce::String pickExclusivePatLineForCurrentLevel() const;
+    juce::String pickSpeciesBeatLine() const;
+    juce::String getSpeciesSampleIdleLineForTest() const;
     bool         triggerBondSignatureAction (bool showLine = true);
     int          getActivePatrolActionIndexForTest() const noexcept { return (int) currentPatrolAction; }
     juce::String getCurrentSpeechTextForTest() const
@@ -113,11 +309,36 @@ public:
     //   动画不存在则静默忽略（内部先 hasAnimation 判断）。
     void playToyReaction (int animId);
 
-    // ---- 点击投喂 / 抚摸互动（#18）----
+    // ---- 点击投喂 / 抚摸互动（#18）与脱离态/音频联动测试辅助 ----
     void triggerInteractiveFeedOrPat (juce::Point<int> localPos, bool fromFeedButton = false);
-    int getActiveSnackCount() const noexcept { return (int) activeSnacks.size(); }
-    int getInteractCombo() const noexcept { return interactCombo; }
+    int  getActiveSnackCount() const noexcept { return (int) activeSnacks.size(); }
+    int  getInteractCombo() const noexcept { return interactCombo; }
     void stepTickForTest() { timerCallback(); }
+    int  getKickHitCountForTest() const noexcept { return kickHitCount_; }
+    int  getSnareHopCountForTest() const noexcept { return snareHopCount_; }
+    int  getDropBurstCountForTest() const noexcept { return dropBurstCount_; }
+    int  getClipAlertCountForTest() const noexcept { return clipAlertCount_; }
+    int  getGrooveStreakForTest() const noexcept { return grooveBeatStreak_; }
+    bool isGrooveActiveForTest() const noexcept { return grooveActiveTicks_ > 0; }
+    bool isDesktopFallingForTest() const noexcept { return desktopFalling_; }
+    float getBeatBounceOffsetYForTest() const noexcept { return beatBounceOffsetY_; }
+    int  getSnackPixelSizeForTest() const noexcept { return 12 * getPetSpriteScale(); }
+    juce::Rectangle<int> getFloatingHudPillBoundsForTest() const { return getFloatingHudPillBounds(); }
+    juce::Rectangle<int> getHoverHudBridgeBoundsForTest() const { return getHoverHudBridgeBounds(); }
+    juce::Rectangle<int> getTrickButtonBoundsForTest() const { return getTrickButtonBounds(); }
+    juce::Rectangle<int> getScaleButtonBoundsForTest() const { return getScaleButtonBounds(); }
+    juce::String getPerchedSurfaceIdForTest() const { return perchedSurfaceId_; }
+    SurfaceKind  getPerchedSurfaceKindForTest() const noexcept { return perchedSurfaceKind_; }
+    bool isDesktopMovementPausedForTest() const noexcept { return isDesktopMovementPaused(); }
+    int  getFrameVisualTopInsetForTest() const noexcept { return getFrameVisualTopInsetPx (getCurrentFrame()); }
+    juce::Rectangle<int> getPetOpaqueVisualBoundsForTest() const noexcept { return getPetOpaqueVisualBounds(); }
+    juce::Point<float> getFirstActiveSnackPosForTest() const noexcept
+    {
+        return activeSnacks.empty() ? juce::Point<float> { -1.0f, -1.0f }
+                                    : juce::Point<float> { activeSnacks.front().x, activeSnacks.front().y };
+    }
+    int  getCurrentFrameIdxForTest() const noexcept { return currentFrameIdx; }
+    void beginMidAirDropForTest (float vx, float vy);
 
 private:
 
@@ -200,7 +421,18 @@ private:
     void stepSimulationTick();
 
     int getPetSpriteScale() const noexcept;
+    float getActiveDpiScale() const noexcept;
+    int getFootOffsetFromWinTop() const noexcept;
+    int computeWindowYForSurface (const LandingSurface& surf, int winH) const noexcept;
+    std::vector<LandingSurface> getEffectiveLandingSurfaces() const;
+    bool findCurrentPerchedSurface (LandingSurface& outSurf) const;
+    void syncPerchedSurface (bool forceSnap = false);
+    void stepHoverHudGrace();
+    bool isDesktopMovementPaused() const noexcept;
     juce::Point<int> getScaledFrameSize (const juce::Image& frame) const noexcept;
+    int getFrameVisualTopInsetPx (const juce::Image& frame) const noexcept;
+    juce::Rectangle<int> getFrameOpaquePixelRect (const juce::Image& frame) const noexcept;
+    juce::Rectangle<int> getPetOpaqueVisualBounds() const noexcept;
     float getStageFloorYForHeight (int drawnFrameHeight) const noexcept;
 
     bool loadRandomRoleAnimations();
@@ -218,6 +450,7 @@ private:
     MotionMode evaluateAutoMotionMode() const;
     void switchMotionMode (MotionMode newMode);
     void onAnimationFinished();
+    void handleEggHatchedToGround();
     int randomAnimFrom (std::initializer_list<int> ids) const;
     void beginPatrolCycle();
     void beginPatrolAction (PatrolAction action);
@@ -252,10 +485,27 @@ private:
 
     juce::Rectangle<int> getDeleteButtonBounds() const;
     juce::Rectangle<int> getFeedButtonBounds() const;
+    juce::Rectangle<int> getTrickButtonBounds() const;
+    juce::Rectangle<int> getScaleButtonBounds() const;
+    juce::Rectangle<int> getMenuButtonBounds() const;
     juce::Rectangle<int> getIntimacyBadgeBounds() const;
+    juce::Rectangle<int> getFloatingHudPillBounds() const;
+    juce::Rectangle<int> getHoverHudBridgeBounds() const;
+    juce::Rectangle<int> getPetBodyHitBounds() const;
     juce::Rectangle<int> getFocusBounds() const;
     void showContextPopupMenu (juce::Point<int> localPos);
     void triggerEggHatchHintBubble();
+    void stepEggAndHatchOnboarding();
+    void stepAudioReactivity();
+    void stepDesktopAirPhysics();
+    void stepMusicTasteProfile (double dtSec, float bass, float mid, float high, float rms, float truePeakDb);
+    void stepBeatCatchMiniGame();
+    juce::Rectangle<int> getDesktopToyHitBounds() const;
+    void stepPoopAndFlushWave();
+    void stepDesktopToyPhysics();
+    void stepAutonomousLivingBehavior();
+    void triggerHeadRubJoyReaction();
+    bool tryShiftDesktopWindowX (float deltaPx, bool& hitEdgeOut);
     Edge detectEdge (juce::Point<int> pos) const;
     void updateCursorFor (Edge e);
 
@@ -282,7 +532,10 @@ private:
         heart = 0,
         star = 1,
         crumb = 2,
-        plus = 3
+        plus = 3,
+        note = 4,
+        dust = 5,
+        alert = 6
     };
 
     struct DroppedSnack
@@ -308,7 +561,40 @@ private:
         juce::Colour colour;
     };
 
+    struct PixelPoop
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+        int   ageTicks = 0;
+    };
+
+    static void drawPixelPoop (juce::Graphics& g, int cx, int bottomY, int pixelScale, bool steamPhaseB);
+    static void drawPixelCapsule (juce::Graphics& g, int leftX, int topY, int pixelScale);
+    static void drawBeatCatchVinyl (juce::Graphics& g, int cx, int cy, int pixelScale, int animTick, bool isCassette);
+    static void drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick);
+
+    enum class PlayWallEdge : int
+    {
+        left = 0,
+        right = 1,
+        top = 2,
+        bottom = 3
+    };
+
+    struct WallHitFx
+    {
+        int   ticksLeft = 0;
+        float contactCoord = 0.0f;
+    };
+
+    bool hasActiveWallHitFx() const noexcept;
+    void triggerPlayWallHit (PlayWallEdge edge, float contactCoord, bool spawnSparks);
+    void stepPlayWallHitFx();
+    void drawPlayAreaBoundaryOverlay (juce::Graphics& g, int stageBottomY, int spriteScale) const;
+    bool panDesktopWindowForSnackTease (float deltaPx, bool& hitEdgeOut);
+
     bool hasActiveFeedInteraction() const noexcept;
+    void dropSnackAtExactLocalPos (juce::Point<int> localPos, SnackKind kind);
     void stepInteractiveFeeding();
     void spawnFeedParticles (float centerX, float topY, int count, bool includeCrumbs, bool includeHealPlus);
     void spawnFavoriteHeartCritBurst (float centerX, float topY);
@@ -317,9 +603,17 @@ private:
     SnackKind getFavoriteSnackKind() const noexcept;
     juce::String getFavoriteSnackName() const;
     static int computeIntimacyLevelFromPoints (int points) noexcept;
+    static int getCurrentLocalYyyymmdd() noexcept;
+    void ensureDailyBondDayCurrent() noexcept;
     bool addIntimacyPoints (int delta) noexcept;
-    static void drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY);
-    static void drawFeedParticle (juce::Graphics& g, const FeedParticle& p);
+    int  tryGrantPatBondPoint (bool& outHitDailyCap, bool& outOnCooldown) noexcept;
+    int  tryGrantFeedBondPoints (int requestedPoints, bool& outHitDailyCap) noexcept;
+    void stepCompanionBondTime (double dtSec, bool musicActive);
+    static void drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY, int pixelScale = 1, float activeDpi = 1.0f);
+    static void drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale = 1);
+    void spawnBeatSparkParticles (float centerX, float footY, int count, bool includeNotes);
+    void spawnLandingDustParticles (float centerX, float footY, int count, bool includeStars);
+    void spawnClipAlertParticles (float centerX, float topY);
 
     // ---- non-opaque 正确重绘辅助 ----
     //
@@ -446,9 +740,193 @@ private:
     bool deleteBtnPressed = false;
     bool feedBtnHovered = false;
     bool feedBtnPressed = false;
+    bool trickBtnHovered = false;
+    bool trickBtnPressed = false;
+    bool scaleBtnHovered = false;
+    bool scaleBtnPressed = false;
+    bool menuBtnHovered = false;
+    bool menuBtnPressed = false;
+    bool lvBadgeHovered = false;
+    bool lvBadgePressed = false;
+    bool popupMenuOpen_ = false;
     bool eggHintShownOnHover_ = false;
+    bool eggAudioCueShown_ = false;
+    int  eggSilentHintCooldownTicks_ = 360;
+    bool hatchOnboardingDone_ = false;
+    bool hatchGuideActive_ = false;
+    int  hatchGuideStage_ = 0;
+    int  hatchGuideTimerTicks_ = 0;
+    bool stayPutMode_ = false;
+    bool autoHideOnFullscreen_ = true;
+    int  clickThroughHoverTicks_ = 0;
+    int  clickThroughHintCooldownTicks_ = 0;
     int  intimacyPoints_ = 0;
     bool lastFeedWasFavoriteCrit_ = false;
+    double companionSeconds_         = 0.0;
+    double musicCompanionSeconds_    = 0.0;
+    double companionBondProgressSec_ = 0.0;
+    double companionPersistAccumSec_ = 0.0;
+    int    dailyBondDay_             = 0;
+    int    dailyPatBondEarned_       = 0;
+    int    dailyFeedBondEarned_      = 0;
+    double patBondCooldownSec_       = 0.0;
+    bool   patCapHintShownToday_     = false;
+
+    // ---- 永久脱离态桌面任务栏舞台状态 ----
+    DesktopStageCallbacks stageCallbacks_;
+    int  desktopScale_         = 1;     // 默认 1x (40x40)，支持滚轮 / 按钮 / 右键 1x..4x
+    bool desktopScaleExplicit_ = false;
+    bool taskbarClickThrough_  = false;
+    bool desktopFalling_       = false;
+    float desktopAirVx_        = 0.0f;
+    float desktopAirVy_        = 0.0f;
+    float desktopFallStartHeight_ = 0.0f;
+    juce::Point<float> desktopWindowPosF_ { 0.0f, 0.0f };
+    float desktopSubPixelMoveX_ = 0.0f;
+    int  landingSquashTicks_   = 0;
+    mutable float lastPaintDpiScale_ = 1.0f;
+    mutable const void* cachedInsetFramePixels_ = nullptr;
+    mutable int         cachedInsetTopRow_      = 0;
+    mutable juce::Rectangle<int> cachedOpaqueRect_;
+    int  hoverGraceTicks_      = 0;
+
+    // 当前落脚平台追踪（支持停留在模块抬头 / 底部控制区，并随主窗口移动或消失时自然坠落）
+    juce::String perchedSurfaceId_ { "taskbar" };
+    SurfaceKind  perchedSurfaceKind_     = SurfaceKind::taskbar;
+    int          perchedLastSurfaceLeftX_  = 0;
+    int          perchedLastSurfaceRightX_ = 0;
+    int          perchedLastSurfaceY_      = 0;
+    bool         perchedSurfaceTracked_    = false;
+
+    // 拖动拎起与甩抛速度采样
+    juce::Point<int>   dragStartScreenMouse_;
+    juce::Point<int>   dragStartWindowTopLeft_;
+    juce::Point<int>   lastDragScreenMouse_;
+    juce::int64        lastDragSampleMs_ = 0;
+    float              tossVx_ = 0.0f;
+    float              tossVy_ = 0.0f;
+    bool               grabBubbleShownForDrag_ = false;
+
+    // ---- 音频仪表深度联动状态（60Hz 峰值保持 + 20Hz 确定性步进，实时 + P08 离线导出同源）----
+    AudioReactionMode audioReactionMode_ = AudioReactionMode::fullBeatDance;
+    AudioTelemetry    audioTelemetry_;
+    bool  hasPendingAudioPeak_  = false;
+    float pendingPeakRms_       = 0.0f;
+    float pendingPeakBass_      = 0.0f;
+    float pendingPeakMid_       = 0.0f;
+    float pendingPeakHigh_      = 0.0f;
+    float pendingPeakTruePeakDb_ = -144.0f;
+    float bassSlowEma_          = 0.0f;
+    float prevBassTick_         = 0.0f;
+    float midHighSlowEma_       = 0.0f;
+    float totalEnergySlowEma_   = 0.0f;
+    int   kickCooldownTicks_    = 0;
+    int   snareCooldownTicks_   = 0;
+    int   dropCooldownTicks_    = 0;
+    int   clipCooldownTicks_    = 0;
+    int   vocalNoteCooldownTicks_ = 0;
+    int   vocalHopCooldownTicks_  = 0;
+    int   beatLineCooldownTicks_  = 0;
+    int   audioAnimSwapCooldownTicks_ = 0;
+    int   ticksSinceLastKick_   = 999;
+    int   grooveBeatStreak_     = 0;
+    int   grooveActiveTicks_    = 0;
+    float beatBounceOffsetY_    = 0.0f;
+    float beatBounceVy_         = 0.0f;
+    int   beatSquashTicks_      = 0;
+    int   clipAlertTicks_       = 0;
+    float clipShakeOffsetX_     = 0.0f;
+    float vocalSwayPhase_       = 0.0f;
+    bool  interactiveBubbleIsClipAlert_ = false;
+    int   kickHitCount_         = 0;
+    int   snareHopCount_        = 0;
+    int   dropBurstCount_       = 0;
+    int   clipAlertCount_       = 0;
+    int   consecutiveClipCount_ = 0;
+    int   antiPhaseHoldTicks_   = 0;
+    int   antiPhaseAlertTicks_  = 0;
+    int   antiPhaseCooldownTicks_ = 0;
+    int   antiPhaseAlertCount_  = 0;
+    float estimatedLiveBpm_     = 0.0f;
+
+    // ---- #1 SMTC / Winamp 切歌吐槽 & 单曲循环 ----
+    juce::String currentTrackKey_;
+    juce::String currentTrackTitle_;
+    juce::String lastAnnouncedTrackKey_;
+    juce::String favoriteTrackTitle_;
+    int          favoriteTrackCount_         = 0;
+    int          consecutiveSameTrackPlays_  = 0;
+    int          trackBanterCooldownTicks_   = 0;
+    std::map<juce::String, int> trackPlayCounts_;
+
+    // ---- #2 长期听歌口味画像 ----
+    double tasteAccumSec_      = 0.0;
+    double tasteTotalMusicSec_ = 0.0;
+    double tasteBassSec_       = 0.0;
+    double tasteHighSec_       = 0.0;
+    double tasteLateNightSec_  = 0.0;
+    double tasteLoudMixSec_    = 0.0;
+
+    // ---- #4 节拍抛接音符（轻度可忽略迷你互动）----
+    bool  beatCatchActive_         = false;
+    bool  beatCatchIsCassette_     = false;
+    float beatCatchX_              = 0.0f;
+    float beatCatchY_              = 0.0f;
+    float beatCatchVy_             = 0.0f;
+    int   beatCatchTicksLeft_      = 0;
+    int   beatCatchCooldownTicks_  = 140;
+    int   beatCatchCombo_          = 0;
+    int   dailyBeatCatchBondEarned_ = 0;
+
+    // ---- #5 经典拉便便冲水 + 喂胶囊 ----
+    std::vector<PixelPoop> activePoops_;
+    bool  flushWaveActive_         = false;
+    float flushWaveProgress01_     = 0.0f;
+    int   poopVisualTick_          = 0;
+    int   medicineCureFxTicks_     = 0;
+
+    // ---- #6 悬空拿零食逗宠 ----
+    bool              snackBaitActive_           = false;
+    bool              snackBaitCursorFollowMode_ = false;
+    bool              snackBaitWaitRelease_      = false;
+    SnackKind         snackBaitKind_             = SnackKind::onigiri;
+    juce::Point<int>  snackBaitLocalPos_;
+    juce::int64       feedPressStartMs_          = 0;
+    int               snackBaitHopTick_          = 0;
+
+    // ---- #7 鼠标快速揉头手势 ----
+    int         headRubLastX_          = 0;
+    int         headRubLastDir_        = 0;
+    int         headRubReversals_      = 0;
+    juce::int64 headRubLastFlipMs_     = 0;
+    int         headRubCooldownTicks_  = 0;
+    int         headRubTriggerCount_   = 0;
+
+    // ---- #8 任务栏像素玩具 ----
+    DesktopToyKind activeToyKind_      = DesktopToyKind::none;
+    float          toyX_               = 0.0f;
+    float          toyY_               = 0.0f;
+    float          toyVx_              = 0.0f;
+    float          toyVy_              = 0.0f;
+    int            toyIdleTicksLeft_   = 0;
+    int            toyAnimTick_        = 0;
+    int            toyKickCooldownTicks_ = 0;
+    bool           toyDragging_        = false;
+    bool           toyDraggedBeyondThreshold_ = false;
+    juce::Point<int> toyDragStartPos_;
+    juce::Point<int> toyLastDragPos_;
+    std::array<WallHitFx, 4> wallHitFx_ {};
+
+    // ---- #9 自主跳上平台 & 边缘坐下晃脚 ----
+    int  autoHopCooldownTicks_         = 900;  // 约 45 秒后才考虑第一次自主跳上平台
+    int  edgeSittingTicks_             = 0;
+    int  edgeSitCooldownTicks_         = 240;
+    bool edgeSitOnRight_               = false;
+    int  edgeSitAnimTick_              = 0;
+
+    // ---- #10 20 种精灵像素图鉴 & 迷你档案卡弹窗 ----
+    std::unique_ptr<juce::DocumentWindow> pixelDexWindow_;
+    std::unique_ptr<juce::DocumentWindow> profileCardWindow_;
 
     bool   offlineDeterministicClock_ = false;
     bool   offlineClockInitialized_   = false;
@@ -467,7 +945,6 @@ private:
     juce::int64 lastInteractMs = 0;
     int interactiveBubbleTicks = 0;
     juce::String interactiveBubbleText;
-    int eggTapCount = 0;
     int eggWobbleTicks = 0;
     juce::Rectangle<int> lastInteractiveDirtyBounds;
 

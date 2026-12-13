@@ -273,6 +273,20 @@ public:
                                                double elapsedSec);
     void         setShowCoverDeck (bool visible, bool recordUndo = false);
     bool         isCoverDeckVisible() const noexcept { return dockLayout_.isDeckVisible (y2k::winamp::DeckId::cover); }
+    bool         tryGetPlayingLocalTrackForPet (juce::String& titleOut, juce::String& artistOut) const
+    {
+        if (engine_.getPlayState() != y2k::winamp::PlayState::playing)
+            return false;
+        if (const auto* t = engine_.getCurrentTrack())
+        {
+            if (t->isSystemFollow())
+                return false;
+            titleOut = t->liveStreamTitle.isNotEmpty() ? t->liveStreamTitle : t->displayTitle;
+            artistOut.clear();
+            return titleOut.isNotEmpty();
+        }
+        return false;
+    }
     void         setCoverArtMode (y2k::winamp::CoverArtMode mode);
     y2k::winamp::CoverArtMode getCoverArtMode() const noexcept { return coverArtMode_; }
     static juce::String resolveSourceBadge (const juce::String& rawSourceApp, bool isLocalStream);

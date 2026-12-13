@@ -907,6 +907,8 @@ source/ui/modules/OscilloscopeModule.cpp
   source/ui/modules/WinampModule.cpp
   source/ui/modules/VirtuPetModule.h
   source/ui/modules/VirtuPetModule.cpp
+  source/ui/modules/VirtuPetDex.h
+  source/ui/modules/VirtuPetDex.cpp
   source/ui/modules/MilkdropModule.h
   source/ui/modules/MilkdropModule.cpp
   source/ui/modules/ProjectMApi.h

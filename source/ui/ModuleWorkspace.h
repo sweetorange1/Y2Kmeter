@@ -96,7 +96,7 @@ juce::String moduleTypeToString(ModuleType t);
 ModuleType   stringToModuleType(const juce::String& s, bool* ok = nullptr);
 inline bool  moduleTypeRequiresAlwaysFloating (ModuleType t) noexcept
 {
-    return t == ModuleType::winampPlayer;
+    return t == ModuleType::winampPlayer || t == ModuleType::virtuPet;
 }
 
 // ------------------------------------------------------------

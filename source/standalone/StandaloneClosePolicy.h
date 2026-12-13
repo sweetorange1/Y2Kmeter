@@ -32,11 +32,12 @@ struct MainWindowClosePolicyInput
     bool winampActive     = false;
     bool closePromptMuted = false;
     bool closeToTray      = true;
+    bool virtuPetActive   = false;
 };
 
 constexpr MainWindowCloseDecision decideMainWindowCloseAction (MainWindowClosePolicyInput in) noexcept
 {
-    if (in.winampActive)
+    if (in.winampActive || in.virtuPetActive)
         return MainWindowCloseDecision::hideToTrayKeepWinamp;
 
     if (in.isMacOs)

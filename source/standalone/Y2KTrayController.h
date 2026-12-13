@@ -83,6 +83,8 @@ public:
         std::function<CloseButtonAction()>                   getCloseButtonAction;
         std::function<PinkXP::BackdropMode()>                getBackdropMode;
         std::function<bool()>                                isWinampActive;
+        std::function<bool()>                                isVirtuPetActive;
+        std::function<bool()>                                isVirtuPetClickThrough;
         std::function<bool()>                                hasFloatingWindows;
 
         std::function<void()>                                        onShowMainWindow;
@@ -90,6 +92,7 @@ public:
         std::function<void()>                                        onBringToFront;
         std::function<void()>                                        onLaunchWinamp;
         std::function<void()>                                        onCloseWinamp;
+        std::function<void()>                                        onRecallVirtuPet;
         std::function<void()>                                        onOpenWorkshop;
         std::function<void()>                                        onOpenOnboardingWizard;
         std::function<void()>                                        onToggleWindowSizeLocked;
@@ -168,6 +171,14 @@ public:
         showInfoBubble (
             y2k::tr ("Y2Kmeter kept in system tray"),
             y2k::tr ("Winamp stays open while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
+    }
+
+    // 首次因桌面小宠物运行而关闭主窗留驻托盘时展示一次性气泡提示
+    void showVirtuPetKeepAliveHint()
+    {
+        showInfoBubble (
+            y2k::tr ("Y2Kmeter kept in system tray"),
+            y2k::tr ("VirtuPet stays on your desktop while the main window is hidden. Click the tray icon to show the main window, or right-click to quit all."));
     }
 
     // 根据穿底态 / 窗口锁尺寸 / 托盘隐藏态 / Winamp / 智能节能态动态更新托盘图标悬停提示
@@ -280,6 +291,7 @@ private:
         kMenuPreviewReviewBanner     = 18,
         kMenuOpenShareCard           = 19,
         kMenuOpenExportVideo         = 20,
+        kMenuRecallVirtuPet          = 21,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -311,6 +323,9 @@ private:
         const auto closeAction    = callbacks_.getCloseButtonAction    ? callbacks_.getCloseButtonAction()    : CloseButtonAction::ask;
         const auto curBackdrop    = callbacks_.getBackdropMode         ? callbacks_.getBackdropMode()         : PinkXP::getBackdropMode();
         const bool winampActive   = callbacks_.isWinampActive          ? callbacks_.isWinampActive()          : false;
+        const bool petActive      = callbacks_.isVirtuPetActive        ? callbacks_.isVirtuPetActive()        : false;
+        const bool petClickThru   = callbacks_.isVirtuPetClickThrough  ? callbacks_.isVirtuPetClickThrough()  : false;
+        const bool hasRecallPet   = petActive && (bool) callbacks_.onRecallVirtuPet;
         const bool hasFloating    = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
         const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
         const auto menuState       = y2k::standalone::evaluateTrayMenuState (! isHidden, winampActive, hasFloating);
@@ -344,6 +359,9 @@ private:
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
         const juce::String shareCardMenuLabel        = y2k::tr ("Desk Share Card");
         const juce::String exportVideoMenuLabel      = y2k::tr ("Export Video (MP4)...");
+        const juce::String recallPetMenuLabel        = y2k::tr (petClickThru
+                                                                    ? "Recall Taskbar Pet (Exit Click-Through)"
+                                                                    : "Recall Taskbar Pet");
         const juce::String alwaysOnTopLabel          = y2k::tr ("Always on Top");
         const juce::String backdropMenuLabel         = y2k::tr ("Backdrop Mode");
         const juce::String backdropNormalLabel       = y2k::tr ("Normal (Opaque)");
@@ -372,16 +390,30 @@ private:
 
        #if JUCE_MAC
         // macOS 使用原生菜单栏下拉（NSMenu）：必须通过 PopupMenu::Item::setAction 绑定回调
-        if (inClickThrough)
+        if (inClickThrough || (hasRecallPet && petClickThru))
         {
-            juce::PopupMenu::Item item (exitClickThroughLabel);
-            item.setAction ([safeThis]()
+            if (inClickThrough)
             {
-                if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onSelectBackdropMode)
-                        fn (PinkXP::BackdropMode::normal);
-            });
-            menu.addItem (std::move (item));
+                juce::PopupMenu::Item item (exitClickThroughLabel);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onSelectBackdropMode)
+                            fn (PinkXP::BackdropMode::normal);
+                });
+                menu.addItem (std::move (item));
+            }
+            if (hasRecallPet && petClickThru)
+            {
+                juce::PopupMenu::Item item (recallPetMenuLabel);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onRecallVirtuPet)
+                            juce::MessageManager::callAsync (std::move (fn));
+                });
+                menu.addItem (std::move (item));
+            }
             menu.addSeparator();
         }
         {
@@ -667,9 +699,12 @@ private:
         // 收到 nullptr 后返回 nullptr，菜单始终作为独立顶层窗口在鼠标处弹出，
         // 即使主窗口处于隐藏态、透明穿底态或伪全屏态也不会被主窗口吞掉。
         menu.setLookAndFeel (&getPinkXPLookAndFeel());
-        if (inClickThrough)
+        if (inClickThrough || (hasRecallPet && petClickThru))
         {
-            menu.addItem (kMenuExitClickThrough, exitClickThroughLabel);
+            if (inClickThrough)
+                menu.addItem (kMenuExitClickThrough, exitClickThroughLabel);
+            if (hasRecallPet && petClickThru)
+                menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
             menu.addSeparator();
         }
         if (menuState.shouldShowMainWindow)
@@ -678,6 +713,8 @@ private:
             menu.addItem (kMenuToggleVisibility, hideTrayLabel);
         menu.addItem (closeWinampNow ? kMenuCloseWinamp : kMenuLaunchWinamp,
                       winampMenuLabel, winampItemReady, false);
+        if (hasRecallPet && ! petClickThru)
+            menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
@@ -769,6 +806,11 @@ private:
                 case kMenuExitClickThrough:
                     if (auto fn = self->callbacks_.onSelectBackdropMode)
                         fn (PinkXP::BackdropMode::normal);
+                    break;
+
+                case kMenuRecallVirtuPet:
+                    if (auto fn = self->callbacks_.onRecallVirtuPet)
+                        juce::MessageManager::callAsync (std::move (fn));
                     break;
 
                 case kMenuShowMainWindow:

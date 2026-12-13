@@ -3135,7 +3135,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     }
 
     options = options.withDeletionCheck (*this);
-    const auto placePos = placeAtCanvasPos;
+    const auto placePos = hasPlacement ? hoverPreviewPos : placeAtCanvasPos;
     juce::Component::SafePointer<ModuleWorkspace> safeWs (this);
 
     m.showMenuAsync(options, [safeWs, hasPlacement, placePos, onMenuClosed](int result)
@@ -3306,7 +3306,7 @@ juce::Point<int> ModuleWorkspace::getDefaultSizeForType (ModuleType t)
         case ModuleType::spectrogram3d:    sz = { 384, 256 }; break;
         case ModuleType::stereoField:      sz = { 320, 220 }; break;
         case ModuleType::stereoMap:        sz = { 384, 240 }; break;
-        case ModuleType::virtuPet:         sz = { 128, 128 }; break;
+        case ModuleType::virtuPet:         sz = VirtuPetModule::computeStageSizeForScale (1); break;
         case ModuleType::milkdrop:         sz = { 400, 300 }; break;
         case ModuleType::tempoKey:         sz = { 352, 200 }; break;
         case ModuleType::recorder:         sz = { 300, 228 }; break;
@@ -4387,15 +4387,28 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
         // 自动缩小：窗口过小装不下 default 时，把预览夹到 canvas 尺寸，
         //   与 showMenuAsync 插入 lambda 中的"不越过下方控制区"逻辑保持一致，
         //   用户看到的 ghost 与真实放下来的模块大小完全相符。
-        const int w = juce::jmin (sz.x, juce::jmax (1, canvas.getWidth()));
-        const int h = juce::jmin (sz.y, juce::jmax (1, canvas.getHeight()));
+        const bool keepExactStageSize = (hoverPreviewType == ModuleType::virtuPet);
+        const int w = keepExactStageSize ? sz.x : juce::jmin (sz.x, juce::jmax (1, canvas.getWidth()));
+        const int h = keepExactStageSize ? sz.y : juce::jmin (sz.y, juce::jmax (1, canvas.getHeight()));
         int x = hoverPreviewPos.x;
         int y = hoverPreviewPos.y;
         // 以触发位置为左上角，夹紧到 canvas 内
         x = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), x);
         y = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), y);
-        // 与模块添加时一致：snap 到 8px 网格
-        auto box = snapRect ({ x, y, w, h });
+        // 与模块添加时一致：snap 到 8px 网格（桌宠自定义无框舞台保持精确宽高，仅对齐左上角）
+        juce::Rectangle<int> box;
+        if (keepExactStageSize)
+        {
+            const int sx = juce::roundToInt ((double) x / (double) gridSize) * gridSize;
+            const int sy = juce::roundToInt ((double) y / (double) gridSize) * gridSize;
+            const int cx = juce::jlimit (canvas.getX(), juce::jmax (canvas.getX(), canvas.getRight()  - w), sx);
+            const int cy = juce::jlimit (canvas.getY(), juce::jmax (canvas.getY(), canvas.getBottom() - h), sy);
+            box = { cx, cy, w, h };
+        }
+        else
+        {
+            box = snapRect ({ x, y, w, h });
+        }
 
         // 裁剪到 canvas 区域，避免预览覆盖 toolbar
         juce::Graphics::ScopedSaveState save (g);
@@ -6643,6 +6656,24 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
 
         if (! node.hasType(kLayoutModule)) continue;
 
+        // 兼容辅助：v3.4–v3.6 老存档把宠物角色/饥饿/血量写在 <Module> 顶层属性（而非 <state> 子节点）里，
+        // 迁移进 floatingModuleStates_ 时必须完整合并进 moduleState，绝不能把老玩家的养成宠洗白成新蛋！
+        auto hydrateLegacyVirtuPetState = [] (const juce::ValueTree& modNode, juce::ValueTree& stateTree)
+        {
+            if (! stateTree.isValid())
+                stateTree = juce::ValueTree ("state");
+            if (! stateTree.hasProperty ("roleName") && modNode.hasProperty (kPropVirtuPetRoleName))
+            {
+                const auto legacyRole = modNode.getProperty (kPropVirtuPetRoleName).toString();
+                if (legacyRole.isNotEmpty())
+                    stateTree.setProperty ("roleName", legacyRole, nullptr);
+            }
+            if (! stateTree.hasProperty ("hunger") && modNode.hasProperty (kPropVirtuPetHunger))
+                stateTree.setProperty ("hunger", (double) modNode.getProperty (kPropVirtuPetHunger, 75.0), nullptr);
+            if (! stateTree.hasProperty ("health") && modNode.hasProperty (kPropVirtuPetHealth))
+                stateTree.setProperty ("health", (double) modNode.getProperty (kPropVirtuPetHealth, 75.0), nullptr);
+        };
+
         // 脱离态（floating）节点：不属于布局槽。
         //   只在导入旧版"裸布局文件"时迁移进独立记录；槽位加载一律忽略 ——
         //   否则切换 stick 时会按槽里的旧记录重建已删除的浮动模块。
@@ -6673,6 +6704,8 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
                         auto stateChild = node.getChildWithName ("state");
                         if (stateChild.isValid())
                             legacy.moduleState = stateChild.createCopy();
+                        if (type == ModuleType::virtuPet)
+                            hydrateLegacyVirtuPetState (node, legacy.moduleState);
 
                         floatingModuleStates_[idStr] = legacy;
                         maxId = juce::jmax (maxId, idStr.getIntValue());
@@ -6691,9 +6724,13 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
         if (! allowStandaloneOnlyModules && type == ModuleType::winampPlayer)
             continue;
 
-        // 永久脱离态模块（如 Winamp）：旧布局文件若仍以嵌入节点保存，自动迁移为独立置顶浮窗记录，
-        // 绝不再以嵌入态加载进主工作区 canvas。
-        if (moduleTypeRequiresAlwaysFloating (type))
+        // 永久脱离态模块（Winamp / 独立版 VirtuPet）：
+        //   · 独立版下，旧布局文件若仍以嵌入节点保存 <Module type="virtuPet">，自动无损迁移为独立置顶浮窗记录
+        //     （保留原角色、饥饿、血量与好感度等级），绝不再以嵌入态加载进主工作区 canvas；
+        //   · DAW 插件版（VST3/AU）不具备浮窗脱离通道，保留旧工程里嵌入画布的 VirtuPet 避免老工程丢失。
+        const bool shouldMigrateAlwaysFloating = (type == ModuleType::winampPlayer)
+                                                 || (type == ModuleType::virtuPet && allowStandaloneOnlyModules);
+        if (shouldMigrateAlwaysFloating)
         {
             bool alreadyFloating = false;
             for (const auto& [fid, fstate] : floatingModuleStates_)
@@ -6706,21 +6743,33 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
                     idStr = juce::String (juce::jmax (nextIdCounter, maxId + 1));
 
                 FloatingState migrated;
-                migrated.type   = type;
-                migrated.bounds = { (int) node.getProperty (kPropX, 0),
-                                    (int) node.getProperty (kPropY, 0),
-                                    (int) node.getProperty (kPropW, 344),
-                                    (int) node.getProperty (kPropH, 435) };
-                if (node.hasProperty (kPropScreenX) && node.hasProperty (kPropScreenY))
-                {
-                    migrated.screenBounds = { (int) node.getProperty (kPropScreenX, migrated.bounds.getX()),
-                                              (int) node.getProperty (kPropScreenY, migrated.bounds.getY()),
-                                              (int) node.getProperty (kPropScreenW, migrated.bounds.getWidth()),
-                                              (int) node.getProperty (kPropScreenH, migrated.bounds.getHeight()) };
-                }
+                migrated.type = type;
                 auto stateChild = node.getChildWithName ("state");
                 if (stateChild.isValid())
                     migrated.moduleState = stateChild.createCopy();
+
+                if (type == ModuleType::virtuPet)
+                {
+                    hydrateLegacyVirtuPetState (node, migrated.moduleState);
+                    const int savedScale = juce::jlimit (1, 4, (int) migrated.moduleState.getProperty ("desktopScale", 1));
+                    const auto stageSz   = VirtuPetModule::computeStageSizeForScale (savedScale);
+                    migrated.bounds = { 0, 0, stageSz.x, stageSz.y };
+                    // 从旧嵌入态迁移时刻意留空 screenBounds，交由 onModulePopOutRequested 自动稳妥落位任务栏上沿
+                }
+                else
+                {
+                    migrated.bounds = { (int) node.getProperty (kPropX, 0),
+                                        (int) node.getProperty (kPropY, 0),
+                                        (int) node.getProperty (kPropW, 344),
+                                        (int) node.getProperty (kPropH, 435) };
+                    if (node.hasProperty (kPropScreenX) && node.hasProperty (kPropScreenY))
+                    {
+                        migrated.screenBounds = { (int) node.getProperty (kPropScreenX, migrated.bounds.getX()),
+                                                  (int) node.getProperty (kPropScreenY, migrated.bounds.getY()),
+                                                  (int) node.getProperty (kPropScreenW, migrated.bounds.getWidth()),
+                                                  (int) node.getProperty (kPropScreenH, migrated.bounds.getHeight()) };
+                    }
+                }
 
                 floatingModuleStates_[idStr] = migrated;
                 maxId = juce::jmax (maxId, idStr.getIntValue());
@@ -6921,6 +6970,23 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         auto stateChild = node.getChildWithName ("state");
         if (stateChild.isValid())
             state.moduleState = stateChild.createCopy();
+
+        // 兼容老版 PBEQ_FloatingModules 若将宠物角色/饥饿/血量写在 <Module> 顶层属性上的情况
+        if (type == ModuleType::virtuPet)
+        {
+            if (! state.moduleState.isValid())
+                state.moduleState = juce::ValueTree ("state");
+            if (! state.moduleState.hasProperty ("roleName") && node.hasProperty (kPropVirtuPetRoleName))
+            {
+                const auto legacyRole = node.getProperty (kPropVirtuPetRoleName).toString();
+                if (legacyRole.isNotEmpty())
+                    state.moduleState.setProperty ("roleName", legacyRole, nullptr);
+            }
+            if (! state.moduleState.hasProperty ("hunger") && node.hasProperty (kPropVirtuPetHunger))
+                state.moduleState.setProperty ("hunger", (double) node.getProperty (kPropVirtuPetHunger, 75.0), nullptr);
+            if (! state.moduleState.hasProperty ("health") && node.hasProperty (kPropVirtuPetHealth))
+                state.moduleState.setProperty ("health", (double) node.getProperty (kPropVirtuPetHealth, 75.0), nullptr);
+        }
 
         floatingModuleStates_[idStr] = state;
         maxId = juce::jmax (maxId, idStr.getIntValue());

@@ -1,4 +1,5 @@
 #include "source/ui/modules/VirtuPetModule.h"
+#include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
@@ -6,6 +7,7 @@
 #include "source/ui/WinWicImageLoader.h"
 
 #include <cmath>
+#include <limits>
 #include <random>
 
 namespace
@@ -753,7 +755,8 @@ VirtuPetModule::ScopedDeferInitialRoleLoad::~ScopedDeferInitialRoleLoad() noexce
 VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
     : ModulePanel (ModuleType::virtuPet)
 {
-    setDefaultSize (128, 128);
+    const auto initStageSz = computeStageSizeForScale (desktopScale_);
+    setDefaultSize (initStageSz.x, initStageSz.y);
     setMinSize (minW, minH);
 
     // Toybox：整块排除（点击语义已被占用，§6.1）
@@ -797,6 +800,8 @@ VirtuPetModule::VirtuPetModule (bool deferInitialRoleLoad)
 VirtuPetModule::~VirtuPetModule()
 {
     stopTimer();
+    profileCardWindow_.reset();
+    pixelDexWindow_.reset();
 }
 
 void VirtuPetModule::setFocusVisual (bool shouldFocus)
@@ -808,15 +813,25 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
     focused = shouldFocus;
     if (! focused)
     {
+        hoverGraceTicks_ = 0;
         deleteBtnHovered = false;
         deleteBtnPressed = false;
         feedBtnHovered = false;
-        feedBtnPressed = false;
-        dismissConfirmOverlay();
-        if (dragMode == DragMode::none)
+        // 若正在按住 [FEED] 拖出零食，绝不悄悄清零 feedBtnPressed，否则松手后零食会卡在鼠标位置！
+        if (! snackBaitActive_)
+            feedBtnPressed = false;
+        trickBtnHovered = false;
+        trickBtnPressed = false;
+        scaleBtnHovered = false;
+        scaleBtnPressed = false;
+        menuBtnHovered = false;
+        menuBtnPressed = false;
+        lvBadgeHovered = false;
+        lvBadgePressed = false;
+        if (confirmOverlay == nullptr && dragMode == DragMode::none && ! snackBaitActive_)
             setMouseCursor (juce::MouseCursor::NormalCursor);
     }
-    else if (motionMode == MotionMode::egg && eggTapCount == 0 && ! eggHintShownOnHover_)
+    else if (motionMode == MotionMode::egg && ! eggHintShownOnHover_)
     {
         eggHintShownOnHover_ = true;
         if (interactiveBubbleTicks <= 0)
@@ -826,35 +841,434 @@ void VirtuPetModule::setFocusVisual (bool shouldFocus)
     repaintSelfAndParent();
 }
 
+void VirtuPetModule::setDesktopStageCallbacks (DesktopStageCallbacks callbacks)
+{
+    stageCallbacks_ = std::move (callbacks);
+}
+
+juce::Point<int> VirtuPetModule::computeStageSizeForScale (int scale) noexcept
+{
+    const int s = juce::jlimit (1, 4, scale);
+    const int petPx = 40 * s;
+    // 顶部预留足够空间：大跳高度 + 悬停微胶囊（44px）+ 互动气泡（24px）三层互不裁切
+    return { juce::jmax (196, petPx + 128), juce::jmax (204, petPx + 152) };
+}
+
+int VirtuPetModule::getPhysicalPixelMultiplierForDpi (int logicalScale, float dpiScale) noexcept
+{
+    const int s = juce::jlimit (1, 4, logicalScale);
+    const float safeDpi = juce::jmax (1.0f, dpiScale);
+    return juce::jmax (1, (int) std::round ((float) s * safeDpi));
+}
+
+float VirtuPetModule::getActiveDpiScale() const noexcept
+{
+    if (offlineDeterministicClock_)
+        return 1.0f;
+
+    if (lastPaintDpiScale_ > 1.01f)
+        return lastPaintDpiScale_;
+
+    if (isOnDesktop())
+    {
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        if (const auto* disp = displays.getDisplayForRect (getScreenBounds()))
+            if (disp->scale > 1.01)
+                return (float) disp->scale;
+    }
+
+    return 1.0f;
+}
+
+bool VirtuPetModule::isDesktopMovementPaused() const noexcept
+{
+    return focused || popupMenuOpen_ || confirmOverlay != nullptr
+        || hoverGraceTicks_ > 0 || dragMode != DragMode::none;
+}
+
+int VirtuPetModule::getFootOffsetFromWinTop() const noexcept
+{
+    const auto frame = getCurrentFrame();
+    const auto sz = frame.isNull()
+                        ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
+                        : getScaledFrameSize (frame);
+    const float floorY = getStageFloorYForHeight (sz.y);
+    return (int) std::round (floorY) + sz.y;
+}
+
+int VirtuPetModule::computeWindowYForSurface (const LandingSurface& surf, int winH) const noexcept
+{
+    if (surf.kind == SurfaceKind::taskbar)
+        return surf.surfaceY - winH;
+
+    return surf.surfaceY - getFootOffsetFromWinTop();
+}
+
+std::vector<VirtuPetModule::LandingSurface> VirtuPetModule::getEffectiveLandingSurfaces() const
+{
+    std::vector<LandingSurface> surfaces;
+    if (stageCallbacks_.getLandingSurfaces)
+        surfaces = stageCallbacks_.getLandingSurfaces();
+
+    bool hasTaskbar = false;
+    for (const auto& s : surfaces)
+    {
+        if (s.kind == SurfaceKind::taskbar)
+        {
+            hasTaskbar = true;
+            break;
+        }
+    }
+
+    if (! hasTaskbar && stageCallbacks_.getMonitorWorkArea)
+    {
+        const auto work = stageCallbacks_.getMonitorWorkArea();
+        if (! work.isEmpty())
+        {
+            LandingSurface tb;
+            tb.id       = "taskbar";
+            tb.leftX    = work.getX();
+            tb.rightX   = work.getRight();
+            tb.surfaceY = work.getBottom();
+            tb.kind     = SurfaceKind::taskbar;
+            surfaces.push_back (std::move (tb));
+        }
+    }
+    return surfaces;
+}
+
+bool VirtuPetModule::findCurrentPerchedSurface (LandingSurface& outSurf) const
+{
+    const auto surfaces = getEffectiveLandingSurfaces();
+    if (perchedSurfaceId_.isNotEmpty())
+    {
+        for (const auto& s : surfaces)
+        {
+            if (s.id == perchedSurfaceId_)
+            {
+                outSurf = s;
+                return true;
+            }
+        }
+    }
+
+    for (const auto& s : surfaces)
+    {
+        if (s.kind == SurfaceKind::taskbar)
+        {
+            outSurf = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+void VirtuPetModule::syncPerchedSurface (bool forceSnap)
+{
+    // 蛋 / 孵化阶段保持空中悬停，不吸附落回任务栏（等孵化出小宠后再自然重力落到地面）
+    if (desktopFalling_
+        || isInEggPhase()
+        || motionMode == MotionMode::carried
+        || ! stageCallbacks_.moveWindowTopLeft
+        || ! stageCallbacks_.getWindowScreenBounds
+        || ! stageCallbacks_.getMonitorWorkArea)
+    {
+        return;
+    }
+
+    const auto win  = stageCallbacks_.getWindowScreenBounds();
+    const auto work = stageCallbacks_.getMonitorWorkArea();
+    if (win.isEmpty() || work.isEmpty())
+        return;
+
+    if (perchedSurfaceKind_ == SurfaceKind::taskbar && ! forceSnap)
+        return;
+
+    const auto surfaces = getEffectiveLandingSurfaces();
+    const LandingSurface* matched = nullptr;
+    for (const auto& s : surfaces)
+    {
+        if (s.id == perchedSurfaceId_)
+        {
+            matched = &s;
+            break;
+        }
+    }
+
+    if (matched == nullptr)
+    {
+        // 所落模块被删除 / 主软件最小化或隐藏：优雅松脚并受重力下落至下方平台或任务栏
+        perchedSurfaceId_      = "taskbar";
+        perchedSurfaceKind_    = SurfaceKind::taskbar;
+        perchedSurfaceTracked_ = false;
+        desktopFalling_         = true;
+        desktopWindowPosF_      = win.getPosition().toFloat();
+        desktopAirVx_           = 0.0f;
+        desktopAirVy_           = 0.0f;
+        desktopFallStartHeight_ = (float) juce::jmax (0, work.getBottom() - win.getBottom());
+        switchMotionMode (MotionMode::falling);
+        return;
+    }
+
+    const int dx = perchedSurfaceTracked_ ? (matched->leftX - perchedLastSurfaceLeftX_) : 0;
+    const int targetY = computeWindowYForSurface (*matched, win.getHeight());
+    const float anchorX = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+    const auto frame = getCurrentFrame();
+    const int petW = frame.isNull() ? (40 * getPetSpriteScale()) : getScaledFrameSize (frame).x;
+    const int footHalfW = juce::jmax (10, petW / 4);
+    const int minFootX = matched->leftX + footHalfW;
+    const int maxFootX = juce::jmax (minFootX, matched->rightX - footHalfW);
+    const int minWinX  = minFootX - (int) std::round (anchorX);
+    const int maxWinX  = maxFootX - (int) std::round (anchorX);
+
+    int targetX = win.getX() + dx;
+    if (matched->kind == SurfaceKind::taskbar)
+    {
+        targetX = juce::jlimit (work.getX(),
+                                juce::jmax (work.getX(), work.getRight() - win.getWidth()),
+                                targetX);
+    }
+    else
+    {
+        targetX = juce::jlimit (minWinX, maxWinX, targetX);
+    }
+
+    perchedLastSurfaceLeftX_  = matched->leftX;
+    perchedLastSurfaceRightX_ = matched->rightX;
+    perchedLastSurfaceY_      = matched->surfaceY;
+    perchedSurfaceTracked_    = true;
+
+    if (forceSnap || targetX != win.getX() || targetY != win.getY())
+    {
+        stageCallbacks_.moveWindowTopLeft ({ targetX, targetY });
+        desktopWindowPosF_ = { (float) targetX, (float) targetY };
+    }
+}
+
+void VirtuPetModule::stepHoverHudGrace()
+{
+    if (offlineDeterministicClock_ || ! focused)
+        return;
+
+    if (dragMode != DragMode::none || popupMenuOpen_ || confirmOverlay != nullptr
+        || feedBtnPressed || snackBaitActive_ || toyDragging_)
+    {
+        hoverGraceTicks_ = 16;
+        return;
+    }
+
+    if (isShowing())
+    {
+        const auto screenMouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition();
+        const auto localMouse  = getLocalPoint (nullptr, screenMouse.roundToInt());
+        const auto hoverZone   = getPetBodyHitBounds()
+                                     .getUnion (getFloatingHudPillBounds())
+                                     .getUnion (getHoverHudBridgeBounds())
+                                     .expanded (16, 12);
+        if (hoverZone.contains (localMouse))
+        {
+            hoverGraceTicks_ = 16;
+            return;
+        }
+    }
+
+    if (hoverGraceTicks_ > 0)
+    {
+        --hoverGraceTicks_;
+        if (hoverGraceTicks_ <= 0 && (isFloating() || stageCallbacks_.moveWindowTopLeft != nullptr))
+            setFocusVisual (false);
+    }
+}
+
+void VirtuPetModule::setDesktopScale (int scale)
+{
+    const int clamped = juce::jlimit (1, 4, scale);
+    desktopScaleExplicit_ = true;
+    if (desktopScale_ == clamped && ! isFloating())
+        return;
+
+    desktopScale_ = clamped;
+    const auto sz = computeStageSizeForScale (desktopScale_);
+    setDefaultSize (sz.x, sz.y);
+
+    if (stageCallbacks_.resizeWindowAnchoredBottomCenter)
+        stageCallbacks_.resizeWindowAnchoredBottomCenter (sz.x, sz.y);
+
+    hasPetPosition = false;
+    syncPerchedSurface (true);
+
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::setAudioReactionMode (AudioReactionMode mode) noexcept
+{
+    audioReactionMode_ = mode;
+    if (mode == AudioReactionMode::silentCompanion)
+    {
+        grooveBeatStreak_  = 0;
+        grooveActiveTicks_ = 0;
+        beatBounceOffsetY_ = 0.0f;
+        beatBounceVy_      = 0.0f;
+        clipAlertTicks_    = 0;
+        clipShakeOffsetX_  = 0.0f;
+    }
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+}
+
+void VirtuPetModule::setTaskbarClickThroughEnabled (bool enabled)
+{
+    if (taskbarClickThrough_ == enabled)
+        return;
+
+    taskbarClickThrough_ = enabled;
+    if (enabled)
+    {
+        setFocusVisual (false);
+        showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Click-through ON \xe2\x80\x94 recall from Tray")), 72);
+    }
+    if (stageCallbacks_.onClickThroughChanged)
+        stageCallbacks_.onClickThroughChanged (enabled);
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+}
+
+void VirtuPetModule::setStayPutMode (bool enabled)
+{
+    if (stayPutMode_ == enabled)
+        return;
+
+    stayPutMode_ = enabled;
+    if (stayPutMode_)
+    {
+        patrolActionMoveDir = 0.0f;
+        patrolActionSpeedPxPerTick = 0.0f;
+        desktopSubPixelMoveX_ = 0.0f;
+    }
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::setAutoHideOnFullscreenEnabled (bool enabled)
+{
+    if (autoHideOnFullscreen_ == enabled)
+        return;
+
+    autoHideOnFullscreen_ = enabled;
+    if (stageCallbacks_.onAutoHideFullscreenChanged)
+        stageCallbacks_.onAutoHideFullscreenChanged (enabled);
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+}
+
+void VirtuPetModule::snapToTaskbarNow()
+{
+    desktopFalling_        = false;
+    desktopAirVx_          = 0.0f;
+    desktopAirVy_          = 0.0f;
+    perchedSurfaceId_      = "taskbar";
+    perchedSurfaceKind_    = SurfaceKind::taskbar;
+    perchedSurfaceTracked_ = false;
+    if (stageCallbacks_.getMonitorWorkArea && stageCallbacks_.getWindowScreenBounds && stageCallbacks_.moveWindowTopLeft)
+    {
+        const auto work = stageCallbacks_.getMonitorWorkArea();
+        const auto win  = stageCallbacks_.getWindowScreenBounds();
+        if (! work.isEmpty() && ! win.isEmpty())
+        {
+            const int tx = juce::jlimit (work.getX(),
+                                         juce::jmax (work.getX(), work.getRight() - win.getWidth()),
+                                         win.getX());
+            const int ty = work.getBottom() - win.getHeight();
+            stageCallbacks_.moveWindowTopLeft ({ tx, ty });
+            desktopWindowPosF_ = { (float) tx, (float) ty };
+        }
+    }
+    if (motionMode == MotionMode::carried || motionMode == MotionMode::falling)
+        switchMotionMode (MotionMode::patrol);
+    repaintSelfAndParent();
+}
+
+bool VirtuPetModule::hitTest (int x, int y)
+{
+    if (taskbarClickThrough_)
+        return false;
+
+    if (confirmOverlay != nullptr || snackBaitActive_ || toyDragging_)
+        return true;
+
+    const juce::Point<int> pt (x, y);
+    if (getPetBodyHitBounds().contains (pt))
+        return true;
+
+    // #4 空中节拍抛接音符热区
+    if (beatCatchActive_)
+    {
+        const int r = 10 * getPetSpriteScale() + 8;
+        const juce::Rectangle<int> bc ((int) std::round (beatCatchX_) - r,
+                                       (int) std::round (beatCatchY_) - r,
+                                       r * 2, r * 2);
+        if (bc.contains (pt))
+            return true;
+    }
+
+    // #5 经典像素便便点击冲水热区
+    if (! activePoops_.empty())
+    {
+        const int ps = juce::jmax (1, getPetSpriteScale());
+        const int pr = 8 * ps + 6;
+        for (const auto& pp : activePoops_)
+        {
+            const juce::Rectangle<int> rc ((int) std::round (pp.x) - pr,
+                                           (int) std::round (pp.y) - pr * 2,
+                                           pr * 2, pr * 2 + 4);
+            if (rc.contains (pt))
+                return true;
+        }
+    }
+
+    // #8 任务栏像素玩具热区（弹力球 / 复古迷你磁带统一热区，点击即可没收！）
+    if (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pt))
+        return true;
+
+    if (focused)
+    {
+        if (getFloatingHudPillBounds().expanded (4).contains (pt))
+            return true;
+        if (getHoverHudBridgeBounds().contains (pt))
+            return true;
+    }
+
+    const int snackSz = 12 * getPetSpriteScale();
+    for (const auto& s : activeSnacks)
+    {
+        const juce::Rectangle<int> sr ((int) std::floor (s.x - (float) snackSz * 0.5f) - 4,
+                                       (int) std::floor (s.y) - 4,
+                                       snackSz + 8,
+                                       snackSz + 8);
+        if (sr.contains (pt))
+            return true;
+    }
+
+    return false;
+}
+
 void VirtuPetModule::paint (juce::Graphics& g)
 
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
+    const bool hideChromaChrome = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this) && ! isFloating();
     auto bounds = getLocalBounds();
 
-    if (! hideChromaChrome)
-    {
-        auto hud = getHudBounds();
-        auto barRow = hud.removeFromTop (juce::jmin (16, hud.getHeight()));
-        if (focused)
-        {
-            // 聚焦态右侧保留 [×] 删除按钮空间、左侧避开聚焦边框，避免与 HP 条重叠
-            barRow.removeFromLeft (2);
-            barRow.removeFromRight (deleteButtonSize + 4);
-        }
-
-        const int halfHudW = barRow.getWidth() / 2;
-        auto hungerBounds = barRow.withWidth (halfHudW).reduced (2, 2);
-        auto healthBounds = barRow.withTrimmedLeft (halfHudW).reduced (2, 2);
-
-        drawPixelBar (g, hungerBounds, hunger / 100.0f, juce::Colour (0xfff39c3d), "HNG");
-        drawPixelBar (g, healthBounds, health / 100.0f, juce::Colour (0xff5bd48a), "HP");
-    }
-
-    bounds.removeFromTop (juce::jmin (hudHeight, bounds.getHeight()));
-
     const auto frame = getCurrentFrame();
+    const float activeDpi = offlineDeterministicClock_
+                                ? 1.0f
+                                : juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    lastPaintDpiScale_ = activeDpi;
+
     if (frame.isNull())
     {
         g.setColour (PinkXP::ink.withAlpha (0.7f));
@@ -872,31 +1286,47 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const float stageFloorYf = getStageFloorYForHeight (sz.y);
         const int stageBottomY = (int) std::round (stageFloorYf) + sz.y;
 
-        // 反馈修复（外网 #2）：绘制坐标与脏区计算（getPetVisualBoundsFor）统一
-        // 使用 floor 取整，避免 round/floor 混用在动画帧切换时产生 1px 脏区错位，
-        // 旧帧边缘未被清干净而残留成细黑线。
+        // 反馈修复（外网 #2）：绘制坐标与脏区计算统一 floor 取整，叠加踢鼓微弹跳 / 削波抖动（仅重音乐触发，不做泛人声摇摆）
         const int wobbleDx = (eggWobbleTicks > 0) ? (((eggWobbleTicks / 2) % 2 == 0) ? -2 : 2) : 0;
         const int wobbleDy = (eggWobbleTicks > 6) ? -2 : 0;
-        const int x = (int) std::floor (petPos.x) + wobbleDx;
-        const int y = (int) std::floor (petPos.y) + wobbleDy;
+        const int clipDx   = (clipAlertTicks_ > 0) ? (int) std::round (clipShakeOffsetX_) : 0;
+        const int beatDy   = (int) std::round (beatBounceOffsetY_);
+        const int x = (int) std::floor (petPos.x) + wobbleDx + clipDx;
+        const int y = (int) std::floor (petPos.y) + wobbleDy + beatDy;
 
-        // 高框 (>= 180px) 居中舞台地平线与脚底像素落影，消除顶部大片空白悬空感
-        if (getHeight() >= 180 && ! hideChromaChrome && ! PinkXP::isGreenScreenBackdrop())
+        // 脚下像素接地影（悬空蛋 / 拎起 / 下落时不画假地影，落地后自然呈现立体接地感）
+        if (motionMode != MotionMode::carried && ! desktopFalling_ && ! isInEggPhase() && ! PinkXP::isGreenScreenBackdrop())
         {
-            const int lineLeft  = 10;
-            const int lineRight = juce::jmax (lineLeft, getWidth() - 10);
-            g.setColour (PinkXP::ink.withAlpha (0.16f));
-            for (int gx = lineLeft; gx < lineRight; gx += 7)
-                g.fillRect (gx, stageBottomY, juce::jmin (4, lineRight - gx), 1);
+            const float liftPx = juce::jmax (0.0f, stageFloorYf - (float) y);
+            const float shadowFactor = juce::jlimit (0.28f, 1.0f, 1.0f - liftPx / (float) juce::jmax (24, sz.y));
+            const int shadowW = juce::jmax (14, (int) std::round ((float) sz.x * 0.56f * shadowFactor));
+            const int shadowH = juce::jmax (2, spriteScale);
+            const int shadowX = x + sz.x / 2 - shadowW / 2;
+            const int shadowY = juce::jmin (getHeight() - shadowH - 1, stageBottomY - 1);
+            g.setColour (juce::Colours::black.withAlpha (0.24f * shadowFactor));
+            g.fillRect (shadowX + spriteScale, shadowY, juce::jmax (4, shadowW - spriteScale * 2), shadowH);
+            g.fillRect (shadowX, shadowY + juce::jmax (0, shadowH / 2), shadowW, juce::jmax (1, shadowH / 2));
+        }
 
-            if (motionMode != MotionMode::carried)
-            {
-                const int shadowW = juce::jmax (16, (sz.x * 56) / 100);
-                const int shadowX = x + sz.x / 2 - shadowW / 2;
-                g.setColour (juce::Colours::black.withAlpha (0.20f));
-                g.fillRect (shadowX + 2, stageBottomY - 1, juce::jmax (4, shadowW - 4), 2);
-                g.fillRect (shadowX,     stageBottomY,     shadowW, 1);
-            }
+        // 落地 / 踢鼓弹性压扁系数 + 高 DPI 物理整数像素对齐（彻底消除 125%/150%/175% 下 1x/3x 非整数像素失真）
+        const int physMult = getPhysicalPixelMultiplierForDpi (spriteScale, activeDpi);
+        const float snappedLogicalScale = (float) physMult / activeDpi;
+        const float snappedW = (float) frame.getWidth()  * snappedLogicalScale;
+        const float snappedH = (float) frame.getHeight() * snappedLogicalScale;
+        const bool isSquashing = (landingSquashTicks_ > 0 || beatSquashTicks_ > 0);
+
+        int drawW = sz.x;
+        int drawH = sz.y;
+        int drawX = x;
+        int drawY = y;
+        if (isSquashing)
+        {
+            const int squashPx = (landingSquashTicks_ > 0) ? juce::jmax (2, 2 * spriteScale)
+                                                           : juce::jmax (1, spriteScale);
+            drawH = juce::jmax (8, sz.y - squashPx);
+            drawW = sz.x + squashPx;
+            drawX = x - squashPx / 2;
+            drawY = y + (sz.y - drawH);
         }
 
         const bool shouldMirrorPatrol = (motionMode == MotionMode::patrol)
@@ -908,59 +1338,187 @@ void VirtuPetModule::paint (juce::Graphics& g)
         const bool shouldMirrorFeed   = (feedPhase == FeedPhase::chasing || feedPhase == FeedPhase::munching)
                                      && feedMirrorX
                                      && ! hasRightVariantFrames (currentAnimId);
+        const bool mirrorNow = shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed;
         {
             juce::Graphics::ScopedSaveState spriteSs (g);
             g.setOpacity (1.0f);
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
 
-            if (shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed)
+            if (! isSquashing)
             {
-                const auto t = juce::AffineTransform::scale (-(float) spriteScale, (float) spriteScale)
-                                   .translated ((float) (x + sz.x), (float) y);
+                // 脚底对齐 + 物理像素边界精确吸附：确保每个 40x40 像素格严格渲染为 physMult x physMult 整数物理像素块
+                const float rawLeft = (float) drawX + ((float) drawW - snappedW) * 0.5f;
+                const float rawTop  = (float) (drawY + drawH) - snappedH;
+                const float alignedX = std::floor (rawLeft * activeDpi + 0.5f) / activeDpi;
+                const float alignedY = std::floor (rawTop  * activeDpi + 0.5f) / activeDpi;
+
+                // #3 混音室反相警报（phaseCorr < -0.30）：青/品红 1-bit 左右撕裂像素重影提醒制作人检查单声道！
+                if (antiPhaseAlertTicks_ > 0)
+                {
+                    const float splitPx = (float) juce::jmax (2, 2 * spriteScale);
+                    const auto drawGhost = [&] (float dx, juce::Colour tint)
+                    {
+                        const auto gt = mirrorNow
+                                            ? juce::AffineTransform::scale (-snappedLogicalScale, snappedLogicalScale)
+                                                  .translated (alignedX + snappedW + dx, alignedY)
+                                            : juce::AffineTransform::scale (snappedLogicalScale, snappedLogicalScale)
+                                                  .translated (alignedX + dx, alignedY);
+                        g.setColour (tint.withAlpha (0.48f));
+                        g.drawImageTransformed (frame, gt, true);
+                    };
+                    drawGhost (-splitPx, juce::Colour (0xff00f0ff));
+                    drawGhost ( splitPx, juce::Colour (0xffff2e9c));
+                    g.setOpacity (1.0f);
+                }
+
+                const auto t = mirrorNow
+                                   ? juce::AffineTransform::scale (-snappedLogicalScale, snappedLogicalScale)
+                                         .translated (alignedX + snappedW, alignedY)
+                                   : juce::AffineTransform::scale (snappedLogicalScale, snappedLogicalScale)
+                                         .translated (alignedX, alignedY);
                 g.drawImageTransformed (frame, t, false);
             }
-            else if (spriteScale <= 1)
+            else if (mirrorNow)
             {
-                g.drawImageAt (frame, x, y);
+                const float scaleX = -(float) drawW / (float) juce::jmax (1, frame.getWidth());
+                const float scaleY =  (float) drawH / (float) juce::jmax (1, frame.getHeight());
+                const auto t = juce::AffineTransform::scale (scaleX, scaleY)
+                                   .translated ((float) (drawX + drawW), (float) drawY);
+                g.drawImageTransformed (frame, t, false);
             }
             else
             {
-                g.drawImage (frame, x, y, sz.x, sz.y, 0, 0, frame.getWidth(), frame.getHeight());
+                g.drawImage (frame, drawX, drawY, drawW, drawH, 0, 0, frame.getWidth(), frame.getHeight());
             }
         }
 
-        // ---- 绘制掉落的 Y2K 像素零食 ----
+        // ---- #9 屏幕/平台边缘坐下晃脚像素小细节 ----
+        if (edgeSittingTicks_ > 0 && ! isInEggPhase() && motionMode == MotionMode::patrol)
+        {
+            const int ps = juce::jmax (1, spriteScale);
+            const bool swingB = ((edgeSitAnimTick_ / 8) % 2) != 0;
+            const int legBaseY = stageBottomY - ps;
+            const int legCx = drawX + drawW / 2;
+            g.setColour (PinkXP::dark.withAlpha (0.82f));
+            g.fillRect (legCx - 3 * ps + (swingB ? ps : 0), legBaseY, 2 * ps, 2 * ps);
+            g.fillRect (legCx + 1 * ps + (swingB ? 0 : ps), legBaseY, 2 * ps, 2 * ps);
+        }
+
+        // ---- #3 连续 3 次削波：头顶亮起像素红灯 CLIP 警示牌（点宠物可安抚）----
+        if (consecutiveClipCount_ >= 3 && ! isInEggPhase() && ! focused)
+        {
+            const int headTop = drawY + getFrameVisualTopInsetPx (frame);
+            const bool ledOn  = ((poopVisualTick_ / 4) % 2) == 0;
+            const juce::Rectangle<int> signRc (drawX + drawW / 2 - 22, juce::jmax (2, headTop - 16), 44, 13);
+            g.setColour (ledOn ? juce::Colour (0xffcc1133) : juce::Colour (0xff550818));
+            g.fillRect (signRc);
+            g.setColour (juce::Colours::white);
+            g.drawRect (signRc, 1);
+            g.setFont (PinkXP::getAxisFont (8.0f, juce::Font::bold));
+            g.drawText ("CLIP!", signRc, juce::Justification::centred, false);
+        }
+
+        // ---- #5 经典拓麻歌子 1 FPS 冒热气像素便便 ----
+        if (! activePoops_.empty())
+        {
+            const bool steamPhaseB = ((poopVisualTick_ / 20) % 2) != 0;
+            for (const auto& pp : activePoops_)
+                drawPixelPoop (g, (int) std::round (pp.x), (int) std::round (pp.y), spriteScale, steamPhaseB);
+        }
+
+        // ---- #8 任务栏像素玩具（弹力球 / 旋转迷你磁带）----
+        if (activeToyKind_ != DesktopToyKind::none)
+        {
+            drawDesktopToySprite (g, activeToyKind_,
+                                  (int) std::round (toyX_),
+                                  (int) std::round (toyY_),
+                                  spriteScale,
+                                  toyAnimTick_);
+        }
+
+        // ---- #4 重音乐空中飘落节拍黑胶 / 磁带（可点击接住触发烟花）----
+        if (beatCatchActive_)
+        {
+            drawBeatCatchVinyl (g,
+                                (int) std::round (beatCatchX_),
+                                (int) std::round (beatCatchY_),
+                                spriteScale,
+                                poopVisualTick_,
+                                beatCatchIsCassette_);
+        }
+
+        // ---- #6 悬空拿零食逗宠：跟随鼠标指针的像素零食 ----
+        if (snackBaitActive_)
+        {
+            if (snackBaitCursorFollowMode_)
+            {
+                // 铺一层肉眼完全不可见的 alpha=1 透明命中面，防止 Windows WS_EX_LAYERED 把透明像素上的鼠标移动/左键点击直接穿底漏掉
+                g.setColour (juce::Colour::fromRGBA (0, 0, 0, 1));
+                g.fillRect (getLocalBounds());
+            }
+            const int sx = snackBaitLocalPos_.x - (6 * spriteScale);
+            const int sy = snackBaitLocalPos_.y - (6 * spriteScale);
+            drawPixelSnack (g, snackBaitKind_, sx, sy, spriteScale, activeDpi);
+        }
+
+        // ---- #5 拓麻歌子经典横向像素水波冲水过场 ----
+        if (flushWaveActive_)
+        {
+            const int ps = juce::jmax (2, 2 * spriteScale);
+            const int waveX = (int) std::round (flushWaveProgress01_ * (float) (getWidth() + 36)) - 18;
+            const int waveTop = juce::jmax (0, stageBottomY - 26 * spriteScale);
+            const int waveH = juce::jmax (16, getHeight() - waveTop);
+            g.setColour (juce::Colour (0xff38b6ff).withAlpha (0.86f));
+            g.fillRect (waveX - 6 * ps, waveTop, 6 * ps, waveH);
+            g.setColour (juce::Colour (0xffd8f5ff));
+            for (int ry = waveTop; ry < waveTop + waveH; ry += 2 * ps)
+            {
+                const int notch = (((ry / (2 * ps)) % 2) == 0) ? 0 : ps;
+                g.fillRect (waveX + notch, ry, 2 * ps, 2 * ps);
+            }
+        }
+
+        // ---- 绘制掉落的 Y2K 像素零食（随宠物 spriteScale 同步纯整数倍放大）----
         const auto favKind = getFavoriteSnackKind();
+        const int snackPxSize = 12 * spriteScale;
         for (const auto& snack : activeSnacks)
         {
-            const int bobY = snack.landed ? (((snack.idleTick / 6) % 2 == 0) ? 0 : -1) : 0;
-            const int sx = (int) std::floor (snack.x - 6.0f);
+            const int bobY = snack.landed ? (((snack.idleTick / 6) % 2 == 0) ? 0 : -spriteScale) : 0;
+            const int sx = (int) std::floor (snack.x - (float) snackPxSize * 0.5f);
             const int sy = (int) std::floor (snack.y) + bobY;
             if (! PinkXP::isGreenScreenBackdrop())
             {
-                const int floorShadowY = juce::jmin (getHeight() - 3, stageBottomY - 2);
+                const int floorShadowY = juce::jmin (getHeight() - 3, stageBottomY - 1);
                 g.setColour (juce::Colours::black.withAlpha (snack.landed ? 0.24f : 0.14f));
-                g.fillRect (sx + 2, juce::jmin (floorShadowY, sy + 12), 8, 2);
+                g.fillRect (sx + 2 * spriteScale,
+                            juce::jmin (floorShadowY, sy + snackPxSize),
+                            8 * spriteScale,
+                            juce::jmax (2, spriteScale));
             }
-            drawPixelSnack (g, snack.kind, sx, sy);
+            drawPixelSnack (g, snack.kind, sx, sy, spriteScale, activeDpi);
 
-            // 最爱零食微闪金星提示
+            // 最爱零食微闪金星提示（同步缩放）
             if (snack.kind == favKind && ((snack.idleTick / 5) % 2 == 0))
             {
                 g.setColour (juce::Colour (0xffffdf4d));
-                g.fillRect (sx + 11, sy - 1, 1, 3);
-                g.fillRect (sx + 10, sy,     3, 1);
+                g.fillRect (sx + 11 * spriteScale, sy - spriteScale, spriteScale, 3 * spriteScale);
+                g.fillRect (sx + 10 * spriteScale, sy,               3 * spriteScale, spriteScale);
             }
         }
 
-        // ---- 绘制爱心 / 星星 / 饼干碎像素粒子 ----
+        // ---- 绘制爱心 / 星星 / 音符 / 落地尘埃 / 削波警报像素粒子（随 spriteScale 缩放）----
         for (const auto& part : activeParticles)
-            drawFeedParticle (g, part);
+            drawFeedParticle (g, part, spriteScale);
 
+        // ---- 互动区像素角标围栏 + 街机边界碰撞弹射灯条（彻底消除无指引的“空气墙”感）----
+        drawPlayAreaBoundaryOverlay (g, stageBottomY, spriteScale);
+
+        // 悬停菜单展开期间自动静默隐藏闲聊气泡（绝不把正在聊天的气泡挤上去导致跳动或残影）；
+        // 仅保留用户主动触发的即时反馈气泡（投喂/摸头/升级/削波/副歌）并稳妥画在预留安全区。
         const bool hasInteractiveSpeech = (interactiveBubbleTicks > 0
-                                           && interactiveBubbleText.isNotEmpty()
-                                           && motionMode != MotionMode::carried);
-        const bool hasIdleSpeech = (! hasInteractiveSpeech
+                                           && interactiveBubbleText.isNotEmpty());
+        const bool hasIdleSpeech = (! focused
+                                    && ! hasInteractiveSpeech
                                     && motionMode == MotionMode::patrol
                                     && showSpeechBubble
                                     && currentSpeechText.isNotEmpty());
@@ -968,7 +1526,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
         {
             const juce::String shownSpeech = hasInteractiveSpeech ? interactiveBubbleText
                                                                   : y2k::tr (currentSpeechText);
-            const auto bubbleFont = PinkXP::getFont (8.5f, juce::Font::plain);
+            const auto bubbleFont = PinkXP::getFont (8.5f, interactiveBubbleIsClipAlert_ ? juce::Font::bold : juce::Font::plain);
             const int bubblePaddingX = 6;
             const int bubblePaddingY = 3;
             const int bubbleMinW = 36;
@@ -977,8 +1535,12 @@ void VirtuPetModule::paint (juce::Graphics& g)
             const int singleLineW = juce::jmax (16, (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (shownSpeech, bubbleFont)) + 2);
             const int textW = juce::jlimit (16, maxTextW, singleLineW);
 
-            const auto bubbleFill = PinkXP::isGreenScreenBackdrop() ? PinkXP::content : PinkXP::content.withAlpha (0.95f);
-            const auto bubbleInk  = PinkXP::readableInkOn (bubbleFill);
+            const auto bubbleFill = interactiveBubbleIsClipAlert_
+                                        ? juce::Colour (0xff3a0c18).withAlpha (0.96f)
+                                        : (PinkXP::isGreenScreenBackdrop() ? PinkXP::content : PinkXP::content.withAlpha (0.95f));
+            const auto bubbleInk  = interactiveBubbleIsClipAlert_
+                                        ? juce::Colour (0xffff6b8b)
+                                        : PinkXP::readableInkOn (bubbleFill);
 
             juce::AttributedString bubbleText;
             bubbleText.setJustification (juce::Justification::centred);
@@ -992,22 +1554,29 @@ void VirtuPetModule::paint (juce::Graphics& g)
             const int bubbleW = juce::jlimit (bubbleMinW, bubbleMaxW, textW + bubblePaddingX * 2);
             const int bubbleH = juce::jmax (14, textH + bubblePaddingY * 2);
 
-            auto bubble = juce::Rectangle<int> ((int) x + sz.x / 2 - bubbleW / 2,
-                                                (int) y - bubbleH - 4,
+            const auto pillRc = focused ? getFloatingHudPillBounds() : juce::Rectangle<int>{};
+            // 贴合精灵真实头顶像素（跳过 40x40 PNG 顶部大片透明留白，矮精灵也能紧贴脑门说话）
+            const int headInsetPx = getFrameVisualTopInsetPx (frame);
+            const int visualHeadTopY = drawY + headInsetPx;
+            const int stableVisualHeadTopY = (int) std::floor (stageFloorYf) + headInsetPx;
+            const int anchorTopY = (! pillRc.isEmpty())
+                                       ? pillRc.getY()
+                                       : juce::jmin (visualHeadTopY, stableVisualHeadTopY);
+            auto bubble = juce::Rectangle<int> (drawX + drawW / 2 - bubbleW / 2,
+                                                anchorTopY - bubbleH - 4,
                                                 bubbleW,
                                                 bubbleH);
 
-            bubble = bubble.withX (juce::jlimit (0, juce::jmax (0, getWidth() - bubble.getWidth()), bubble.getX()));
-            bubble = bubble.withY (juce::jlimit (0, juce::jmax (0, getHeight() - bubble.getHeight()), bubble.getY()));
+            bubble = bubble.withX (juce::jlimit (2, juce::jmax (2, getWidth() - bubble.getWidth() - 2), bubble.getX()));
+            bubble = bubble.withY (juce::jlimit (2, juce::jmax (2, getHeight() - bubble.getHeight() - 2), bubble.getY()));
 
             const int tailX = juce::jlimit (bubble.getX() + 5,
                                             juce::jmax (bubble.getX() + 5, bubble.getRight() - 6),
-                                            x + sz.x / 2);
-            const bool drawTail = (bubble.getBottom() + 3 <= y) && (bubble.getWidth() >= 18);
+                                            drawX + drawW / 2);
+            const bool drawTail = (bubble.getBottom() + 2 <= visualHeadTopY) && pillRc.isEmpty() && (bubble.getWidth() >= 18);
 
             if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {
-                // Pixel XP：0px 复古像素漫画对话框（2px 硬像素框 + 阶梯像素尾，零圆角）
                 if (! PinkXP::isGreenScreenBackdrop())
                 {
                     g.setColour (PinkXP::dark.withAlpha (0.28f));
@@ -1017,22 +1586,20 @@ void VirtuPetModule::paint (juce::Graphics& g)
                 g.setColour (bubbleFill);
                 g.fillRect (bubble);
 
-                // 2px 硬边框
-                g.setColour (PinkXP::dark);
+                const auto borderCol = interactiveBubbleIsClipAlert_ ? juce::Colour (0xffff3868) : PinkXP::dark;
+                g.setColour (borderCol);
                 g.fillRect (bubble.getX(), bubble.getY(), bubble.getWidth(), 2);
                 g.fillRect (bubble.getX(), bubble.getBottom() - 2, bubble.getWidth(), 2);
                 g.fillRect (bubble.getX(), bubble.getY(), 2, bubble.getHeight());
                 g.fillRect (bubble.getRight() - 2, bubble.getY(), 2, bubble.getHeight());
 
-                // 内层 1px 复古高光
                 if (bubble.getWidth() >= 8 && bubble.getHeight() >= 8)
                 {
-                    g.setColour (PinkXP::hl.withAlpha (0.80f));
+                    g.setColour ((interactiveBubbleIsClipAlert_ ? juce::Colour (0xffff8aa4) : PinkXP::hl).withAlpha (0.80f));
                     g.fillRect (bubble.getX() + 2, bubble.getY() + 2, bubble.getWidth() - 4, 1);
                     g.fillRect (bubble.getX() + 2, bubble.getY() + 2, 1, bubble.getHeight() - 4);
                 }
 
-                // 阶梯像素对话尾
                 if (drawTail)
                 {
                     const int ty = bubble.getBottom() - 2;
@@ -1041,7 +1608,7 @@ void VirtuPetModule::paint (juce::Graphics& g)
                     g.fillRect (tailX - 1, ty + 2, 3, 1);
                     g.fillRect (tailX,     ty + 3, 2, 1);
 
-                    g.setColour (PinkXP::dark);
+                    g.setColour (borderCol);
                     g.fillRect (tailX - 3, ty,     1, 2);
                     g.fillRect (tailX + 2, ty,     1, 2);
                     g.fillRect (tailX - 2, ty + 2, 1, 1);
@@ -1053,7 +1620,6 @@ void VirtuPetModule::paint (juce::Graphics& g)
             }
             else if (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
             {
-                // CRT Terminal：0px 复古荧光终端对话框 + 轻扫描线 + 阶梯像素尾
                 g.setColour (bubbleFill);
                 g.fillRect (bubble);
                 if (! PinkXP::isGreenScreenBackdrop())
@@ -1214,204 +1780,167 @@ void VirtuPetModule::paint (juce::Graphics& g)
     }
 
 
-    if (focused && ! hideChromaChrome)
+    // ---- 全新无框脱离态「头顶悬浮微型胶囊 HUD」（仅鼠标悬停显示，零大黑框、零方形边）----
+    if (focused && ! hideChromaChrome && motionMode != MotionMode::carried && ! desktopFalling_)
     {
-        auto focusBounds = getFocusBounds();
-        switch (tokens.frameStyle)
+        const auto pillRc = getFloatingHudPillBounds();
+        if (! pillRc.isEmpty())
         {
-            case PinkXP::FrameStyle::pixelBevel:
-                g.setColour (PinkXP::pink300.withAlpha (0.95f));
-                g.drawRect (focusBounds, 1);
-                PinkXP::drawPixelCorners (g, focusBounds, PinkXP::sel, 6, 2);
-                break;
-
-            case PinkXP::FrameStyle::machinedChrome:
-                // CNC 金属瞄准聚焦框（暗 milled 外框 + 镜面内框 + 四角 4px 主题精密角标）
-                g.setColour (PinkXP::dark.withAlpha (0.88f));
-                g.drawRect (focusBounds, 1);
-                g.setColour (PinkXP::hl.interpolatedWith (juce::Colours::white, 0.50f).withAlpha (0.72f));
-                g.drawRect (focusBounds.reduced (1), 1);
-                PinkXP::drawPixelCorners (g, focusBounds, PinkXP::sel, 5, 1);
-                break;
-
-            case PinkXP::FrameStyle::frostedGlass:
+            // 隐形 1/255 Alpha 悬停热区桥接：视觉完全透明，但防止 Windows WS_EX_LAYERED 在宠物与胶囊间隙触发 HTTRANSPARENT 导致菜单瞬隐
+            if (! PinkXP::isGreenScreenBackdrop())
             {
-                const auto ff = focusBounds.toFloat();
-                const float rad = juce::jmin (tokens.cardRadius, 6.0f);
-                g.setColour (PinkXP::sel.withAlpha (0.30f));
-                g.drawRoundedRectangle (ff.expanded (0.5f), rad + 0.5f, 2.0f);
-                g.setColour (PinkXP::sel.withAlpha (0.85f));
-                g.drawRoundedRectangle (ff.reduced (0.5f), rad, 1.5f);
-                g.setColour (juce::Colours::white.withAlpha (0.62f));
-                g.drawRoundedRectangle (ff.reduced (1.5f), juce::jmax (1.0f, rad - 1.0f), 1.0f);
-                break;
-            }
-
-            case PinkXP::FrameStyle::neonTube:
-                g.setColour (PinkXP::sel.withAlpha (0.34f));
-                g.drawRect (focusBounds, 2);
-                g.setColour (PinkXP::sel.interpolatedWith (juce::Colours::white, 0.48f));
-                g.drawRect (focusBounds.reduced (1), 1);
-                PinkXP::drawPixelCorners (g, focusBounds,
-                                          PinkXP::sel.interpolatedWith (juce::Colours::white, 0.65f), 6, 1);
-                break;
-
-            case PinkXP::FrameStyle::crtPhosphor:
-                g.setColour (PinkXP::sel.withAlpha (0.88f));
-                g.drawRect (focusBounds, 1);
-                PinkXP::drawPixelCorners (g, focusBounds, PinkXP::sel, 5, 1);
-                break;
-
-            case PinkXP::FrameStyle::modernStudio:
-            default:
-                g.setColour (PinkXP::sel.withAlpha (0.85f));
-                g.drawRoundedRectangle (focusBounds.toFloat().reduced (0.5f),
-                                        juce::jmin (tokens.cardRadius, 5.0f), 1.25f);
-                break;
-        }
-
-        auto del = getDeleteButtonBounds();
-        const bool smoothDel = (! tokens.pixelSnapped && tokens.controlRadius > 0.5f);
-        const bool craftDel  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
-                                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-                                || tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                                || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-        const auto delState = deleteBtnPressed ? PinkXP::ControlState::pressed
-                            : deleteBtnHovered ? PinkXP::ControlState::hover
-                                               : PinkXP::ControlState::normal;
-        const auto delFill  = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (deleteBtnPressed || deleteBtnHovered))
-                                ? PinkXP::sel
-                            : ((tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-                                || tokens.frameStyle == PinkXP::FrameStyle::neonTube) && deleteBtnPressed)
-                                ? PinkXP::sel
-                            : deleteBtnPressed ? PinkXP::pink100
-                            : (deleteBtnHovered && ! smoothDel && ! craftDel) ? PinkXP::pink200
-                                                                              : PinkXP::btnFace;
-        PinkXP::Craft::drawControlChrome (g, del, delFill, delState);
-
-        auto txt = del;
-        if (deleteBtnPressed) txt.translate (1, 1);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", txt, 11.0f,
-                                             PinkXP::readableInkOn (delFill), -1, -1);
-
-        // 聚焦态左侧 [FEED / 投喂] 迷你像素按钮（窄框 <96px 下自动切换为 15x15 树果图标按钮）
-        auto feedRc = getFeedButtonBounds();
-        if (! feedRc.isEmpty())
-        {
-            const auto feedState = feedBtnPressed ? PinkXP::ControlState::pressed
-                                 : feedBtnHovered ? PinkXP::ControlState::hover
-                                                  : PinkXP::ControlState::normal;
-            const auto feedFill  = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (feedBtnPressed || feedBtnHovered))
-                                    ? PinkXP::sel
-                                 : feedBtnPressed ? PinkXP::pink100
-                                 : (feedBtnHovered && ! smoothDel && ! craftDel) ? PinkXP::pink200
-                                                                                 : PinkXP::btnFace;
-            PinkXP::Craft::drawControlChrome (g, feedRc, feedFill, feedState);
-
-            if (feedRc.getWidth() <= 20)
-            {
-                auto berryBox = feedRc;
-                if (feedBtnPressed) berryBox.translate (1, 1);
-                drawCompactBerryIcon (g, berryBox.getCentreX(), berryBox.getCentreY());
-            }
-            else
-            {
-                auto innerFeed = feedRc.reduced (3, 1);
-                if (feedBtnPressed) innerFeed.translate (1, 1);
-
-                const int hx = innerFeed.getX() + 1;
-                const int hy = innerFeed.getCentreY() - 2;
-                const auto heartCol = (feedFill == PinkXP::sel)
-                                        ? PinkXP::readableInkOn (feedFill)
-                                        : juce::Colour (0xffff4d94);
-                drawMiniPixelHeart (g, hx, hy, heartCol);
-
-                auto labelRc = innerFeed.withTrimmedLeft (7);
-                const auto feedFont = PinkXP::fitFontToHeight (PinkXP::getFont (8.0f, juce::Font::bold),
-                                                               (float) juce::jmax (1, labelRc.getHeight()));
-                g.setColour (PinkXP::readableInkOn (feedFill));
-                PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("FEED"), labelRc,
-                                                juce::Justification::centred, feedFont);
-            }
-        }
-
-        // 好感等级徽章 [Lv.1 ♥ .. Lv.9 👑]
-        auto intimacyRc = getIntimacyBadgeBounds();
-        if (! intimacyRc.isEmpty())
-        {
-            const int lv = getIntimacyLevel();
-            const bool isDarkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const auto badgeFill = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
-                                       ? (isDarkFace ? PinkXP::face.interpolatedWith (juce::Colours::white, 0.10f)
-                                                     : PinkXP::content)
-                                       : PinkXP::btnFace;
-            if (tokens.isChromaKey)
-                drawKeyedPetBadge (g, intimacyRc, badgeFill, tokens);
-            else
-                PinkXP::Craft::drawBadgePill (g, intimacyRc, badgeFill);
-
-            auto innerLv = intimacyRc.reduced (3, 1);
-            const auto lvInk = PinkXP::readableInkOn (badgeFill);
-            const int hx = innerLv.getRight() - 6;
-            const int hy = innerLv.getCentreY() - 2;
-            if (lv >= 9)
-            {
-                drawMiniPixelCrown (g, hx, hy, juce::Colour (0xffffcf33));
-            }
-            else
-            {
-                const auto heartCol = (badgeFill == PinkXP::sel) ? lvInk
-                                    : (lv >= 7)                  ? juce::Colour (0xffffb830)
-                                    : (lv >= 5)                  ? juce::Colour (0xffff2e88)
-                                                                 : juce::Colour (0xffff4d94);
-                drawMiniPixelHeart (g, hx, hy, heartCol);
-            }
-
-            auto lvTextRc = innerLv.withTrimmedRight (8);
-            const auto lvFont = PinkXP::fitFontToHeight (PinkXP::getFont (7.8f, juce::Font::bold),
-                                                         (float) juce::jmax (1, lvTextRc.getHeight()));
-            g.setColour (lvInk);
-            PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (lv),
-                                            lvTextRc, juce::Justification::centred, lvFont);
-        }
-
-        // 聚焦时显示宠物名字（自动避开 [FEED]、[Lv.X ♥] 与 [×]）
-        if (roleName.isNotEmpty())
-        {
-            juce::Rectangle<int> nameArea;
-            auto just = juce::Justification::centred;
-
-            if (! intimacyRc.isEmpty() && intimacyRc.getY() >= 34)
-            {
-                const int nameLeft  = focusBounds.getX() + 4;
-                const int nameRight = intimacyRc.getX() - 4;
-                if (nameRight - nameLeft >= 24)
+                const auto bridgeRc = getHoverHudBridgeBounds();
+                if (! bridgeRc.isEmpty())
                 {
-                    nameArea = { nameLeft, intimacyRc.getY(), nameRight - nameLeft, intimacyRc.getHeight() };
-                    just = juce::Justification::centredLeft;
+                    g.setColour (juce::Colour::fromRGBA (0, 0, 0, 1));
+                    g.fillRect (bridgeRc);
                 }
             }
-            else
+
+            const bool smoothCtrl = (! tokens.pixelSnapped && tokens.controlRadius > 0.5f);
+            const bool craftCtrl  = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
+                                     || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
+                                     || tokens.frameStyle == PinkXP::FrameStyle::neonTube
+                                     || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+            const auto cardFill = PinkXP::content.withAlpha (0.94f);
+            if (! PinkXP::isGreenScreenBackdrop() && tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
             {
-                const int nameLeft = ! feedRc.isEmpty() ? (feedRc.getRight() + 4)
-                                                        : (focusBounds.getX() + 4);
-                const int nameRight = ! intimacyRc.isEmpty() ? (intimacyRc.getX() - 4)
-                                                             : (del.getX() - 3);
-                if (nameRight - nameLeft >= 24)
-                    nameArea = { nameLeft, 19, nameRight - nameLeft, 15 };
+                g.setColour (PinkXP::dark.withAlpha (0.30f));
+                g.fillRect (pillRc.translated (2, 2));
+            }
+            drawKeyedPetCard (g, pillRc, cardFill, tokens);
+
+            // 胶囊底缘居中像素小三角指向宠物头顶，形成清晰的视觉与热区锚点
+            {
+                const int cx = pillRc.getCentreX();
+                const int by = pillRc.getBottom();
+                g.setColour (PinkXP::dark.withAlpha (0.85f));
+                g.fillRect (cx - 3, by,     7, 1);
+                g.fillRect (cx - 2, by + 1, 5, 1);
+                g.fillRect (cx - 1, by + 2, 3, 1);
+                g.setColour (cardFill);
+                g.fillRect (cx - 2, by - 1, 5, 2);
+                g.fillRect (cx - 1, by + 1, 3, 1);
             }
 
-            if (! nameArea.isEmpty())
+            auto inner = pillRc.reduced (4, 3);
+            auto topRow = inner.removeFromTop (15);
+            const auto intimacyRc = getIntimacyBadgeBounds();
+            if (! intimacyRc.isEmpty())
             {
-                g.setColour (PinkXP::readableInkOn (PinkXP::content));
-                g.setFont (PinkXP::getFont (9.0f, juce::Font::bold));
-                g.drawFittedText (y2k::tr (roleName), nameArea, just, 1);
+                auto barsArea = topRow.withRight (juce::jmax (topRow.getX(), intimacyRc.getX() - 3));
+                const int halfBarW = barsArea.getWidth() / 2;
+                drawPixelBar (g, barsArea.withWidth (halfBarW).reduced (0, 1),
+                              hunger / 100.0f, juce::Colour (0xfff39c3d), "HNG");
+                drawPixelBar (g, barsArea.withTrimmedLeft (halfBarW + 2).reduced (0, 1),
+                              health / 100.0f, juce::Colour (0xff5bd48a), "HP");
+
+                const int lv = getIntimacyLevel();
+                const bool isDarkFace = PinkXP::face.getPerceivedBrightness() < 0.45f;
+                const auto baseBadgeFill = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
+                                               ? (isDarkFace ? PinkXP::face.interpolatedWith (juce::Colours::white, 0.10f)
+                                                             : PinkXP::content)
+                                               : PinkXP::btnFace;
+                const auto badgeFill = lvBadgePressed ? PinkXP::pink100
+                                     : lvBadgeHovered ? PinkXP::pink200
+                                                      : baseBadgeFill;
+                drawKeyedPetBadge (g, intimacyRc, badgeFill, tokens);
+
+                // Lv.X 徽章底部 2px 硬边像素经验进度条（直观展示好感升级进度，单击打开宠物档案迷你卡）
+                const int lvFloor = getIntimacyThresholdForLevel (lv);
+                const int lvNext  = (lv >= 9) ? lvFloor : getIntimacyThresholdForLevel (lv + 1);
+                const float lvRatio = (lv >= 9)
+                                          ? 1.0f
+                                          : juce::jlimit (0.0f, 1.0f,
+                                                          (float) (intimacyPoints_ - lvFloor)
+                                                              / (float) juce::jmax (1, lvNext - lvFloor));
+                const int xpTrackW = juce::jmax (0, intimacyRc.getWidth() - 4);
+                const int xpFillW  = (int) std::round ((float) xpTrackW * lvRatio);
+                g.setColour (PinkXP::ink.withAlpha (0.20f));
+                g.fillRect (intimacyRc.getX() + 2, intimacyRc.getBottom() - 3, xpTrackW, 2);
+                if (xpFillW > 0)
+                {
+                    g.setColour (lv >= 9 ? juce::Colour (0xffffb830) : PinkXP::pink500);
+                    g.fillRect (intimacyRc.getX() + 2, intimacyRc.getBottom() - 3, xpFillW, 2);
+                }
+
+                auto innerLv = intimacyRc.reduced (3, 1).withTrimmedBottom (2);
+                const auto lvInk = PinkXP::readableInkOn (badgeFill);
+                const int hx = innerLv.getRight() - 6;
+                const int hy = innerLv.getCentreY() - 2;
+                if (lv >= 9)
+                {
+                    drawMiniPixelCrown (g, hx, hy, juce::Colour (0xffffcf33));
+                }
+                else
+                {
+                    const auto heartCol = (badgeFill == PinkXP::sel) ? lvInk
+                                        : (lv >= 7)                  ? juce::Colour (0xffffb830)
+                                        : (lv >= 5)                  ? juce::Colour (0xffff2e88)
+                                                                     : juce::Colour (0xffff4d94);
+                    drawMiniPixelHeart (g, hx, hy, heartCol);
+                }
+
+                auto lvTextRc = innerLv.withTrimmedRight (8);
+                const auto lvFont = PinkXP::fitFontToHeight (PinkXP::getFont (7.6f, juce::Font::bold),
+                                                             (float) juce::jmax (1, lvTextRc.getHeight()));
+                g.setColour (lvInk);
+                PinkXP::SymbolGlyphs::drawText (g, "Lv." + juce::String (lv),
+                                                lvTextRc, juce::Justification::centred, lvFont);
             }
+
+            auto drawMiniBtn = [&] (juce::Rectangle<int> rc, bool hovered, bool pressed,
+                                    const juce::String& label, bool withHeart)
+            {
+                if (rc.isEmpty())
+                    return;
+                const auto st = pressed ? PinkXP::ControlState::pressed
+                              : hovered ? PinkXP::ControlState::hover
+                                        : PinkXP::ControlState::normal;
+                const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (pressed || hovered))
+                                    ? PinkXP::sel
+                                : pressed ? PinkXP::pink100
+                                : (hovered && ! smoothCtrl && ! craftCtrl) ? PinkXP::pink200
+                                                                           : PinkXP::btnFace;
+                PinkXP::Craft::drawControlChrome (g, rc, fill, st);
+
+                auto innerBtn = rc.reduced (3, 1);
+                if (pressed)
+                    innerBtn.translate (1, 1);
+                if (withHeart && rc.getWidth() >= 34)
+                {
+                    const auto heartCol = (fill == PinkXP::sel) ? PinkXP::readableInkOn (fill)
+                                                                : juce::Colour (0xffff4d94);
+                    drawMiniPixelHeart (g, innerBtn.getX() + 1, innerBtn.getCentreY() - 2, heartCol);
+                    innerBtn.removeFromLeft (7);
+                }
+                const auto btnFont = PinkXP::fitFontToHeight (PinkXP::getFont (8.0f, juce::Font::bold),
+                                                              (float) juce::jmax (1, innerBtn.getHeight()));
+                g.setColour (PinkXP::readableInkOn (fill));
+                PinkXP::SymbolGlyphs::drawText (g, label, innerBtn, juce::Justification::centred, btnFont);
+            };
+
+            const bool showMedBtn = needsMedicineCapsule();
+            drawMiniBtn (getFeedButtonBounds(), feedBtnHovered, feedBtnPressed,
+                         showMedBtn ? y2k::tr ("MED") : y2k::tr ("FEED"), ! showMedBtn);
+
+            const auto trickRc = getTrickButtonBounds();
+            if (! trickRc.isEmpty())
+                drawMiniBtn (trickRc, trickBtnHovered, trickBtnPressed,
+                             y2k::tr (juce::String::fromUTF8 ("\xe2\x99\xaa Trick")), false);
+
+            const auto scaleRc = getScaleButtonBounds();
+            if (! scaleRc.isEmpty())
+                drawMiniBtn (scaleRc, scaleBtnHovered, scaleBtnPressed,
+                             juce::String (getPetSpriteScale()) + "x", false);
+
+            const auto menuRc = getMenuButtonBounds();
+            if (! menuRc.isEmpty())
+                drawMiniBtn (menuRc, menuBtnHovered, menuBtnPressed, "...", false);
         }
     }
 
-    // 删除确认对话框已迁移到 VirtuPetConfirmOverlay（workspace 层级渲染，
-    // 不受模块边界裁剪），见 showConfirmOverlay()。
+    // 删除确认对话框已迁移到 VirtuPetConfirmOverlay（workspace/浮窗层级渲染），见 showConfirmOverlay()。
 }
 
 void VirtuPetModule::resized()
@@ -1519,53 +2048,116 @@ void VirtuPetModule::resized()
 
 void VirtuPetModule::mouseMove (const juce::MouseEvent& e)
 {
-    if (motionMode == MotionMode::egg && eggTapCount == 0 && ! eggHintShownOnHover_)
+    if (motionMode == MotionMode::egg && ! eggHintShownOnHover_)
     {
         eggHintShownOnHover_ = true;
         if (interactiveBubbleTicks <= 0)
             triggerEggHatchHintBubble();
     }
 
+    // 永久脱离态：鼠标悬停到宠物本体或悬浮微胶囊上自动展开头顶浮签，并启动 0.8s 防抖宽限期 + 立即停步
+    if (isFloating() || stageCallbacks_.moveWindowTopLeft != nullptr)
+    {
+        hoverGraceTicks_ = 16;
+        if (! focused)
+            setFocusVisual (true);
+    }
+
     if (! focused)
     {
-        updateCursorFor (Edge::none);
+        setMouseCursor (juce::MouseCursor::NormalCursor);
         return;
     }
 
-    // 锁定态：不展示 resize 光标，也不展示删除按钮 hover，但允许投喂按钮 hover。
-    const bool locked = isPanelLayoutLocked (*this);
+    const auto pos = e.getPosition();
+    const bool hoveredFeed  = getFeedButtonBounds().contains (pos);
+    const bool hoveredTrick = getTrickButtonBounds().contains (pos);
+    const bool hoveredScale = getScaleButtonBounds().contains (pos);
+    const bool hoveredMenu  = getMenuButtonBounds().contains (pos);
+    const bool hoveredLv    = getIntimacyBadgeBounds().contains (pos);
 
-    const bool hoveredFeed = getFeedButtonBounds().contains (e.getPosition());
-    if (hoveredFeed != feedBtnHovered)
+    bool changed = false;
+    if (hoveredFeed  != feedBtnHovered)  { feedBtnHovered  = hoveredFeed;  changed = true; }
+    if (hoveredTrick != trickBtnHovered) { trickBtnHovered = hoveredTrick; changed = true; }
+    if (hoveredScale != scaleBtnHovered) { scaleBtnHovered = hoveredScale; changed = true; }
+    if (hoveredMenu  != menuBtnHovered)  { menuBtnHovered  = hoveredMenu;  changed = true; }
+    if (hoveredLv    != lvBadgeHovered)  { lvBadgeHovered  = hoveredLv;    changed = true; }
+    if (changed)
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+    // #6 右键一键开启的「拿零食逗宠」光标跟随模式：无需按住鼠标，晃动鼠标小宠就追着跑，左键丢下，右键/Esc 结束！
+    if (snackBaitActive_ && snackBaitCursorFollowMode_)
     {
-        feedBtnHovered = hoveredFeed;
-        repaintSelfAndParent (getFeedButtonBounds());
+        const int minX = 12;
+        const int maxX = juce::jmax (16, getWidth() - 12);
+        const int minY = 16;
+        const int maxY = juce::jmax (20, getHeight() - 14);
+        if (pos.x <= minX)
+            triggerPlayWallHit (PlayWallEdge::left,   (float) juce::jlimit (minY, maxY, pos.y), false);
+        else if (pos.x >= maxX)
+            triggerPlayWallHit (PlayWallEdge::right,  (float) juce::jlimit (minY, maxY, pos.y), false);
+        if (pos.y <= minY)
+            triggerPlayWallHit (PlayWallEdge::top,    (float) juce::jlimit (minX, maxX, pos.x), false);
+        else if (pos.y >= maxY)
+            triggerPlayWallHit (PlayWallEdge::bottom, (float) juce::jlimit (minX, maxX, pos.x), false);
+
+        snackBaitLocalPos_ = { juce::jlimit (minX, maxX, pos.x),
+                               juce::jlimit (minY, maxY, pos.y) };
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        repaintSelfAndParent();
+        return;
     }
 
-    const bool hoveredDel = (! locked) && getDeleteButtonBounds().contains (e.getPosition());
-    if (hoveredDel != deleteBtnHovered)
-    {
-        deleteBtnHovered = hoveredDel;
-        repaintSelfAndParent (getDeleteButtonBounds());
-    }
-
-    if (hoveredFeed)
+    if (hoveredFeed || hoveredTrick || hoveredScale || hoveredMenu || hoveredLv
+        || (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pos)))
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         return;
     }
 
-    if (locked)
+    // #7 鼠标快速揉头手势：在宠物头顶上半区快速左右轻晃 3 次即触发害羞撒娇！
+    if (! isInEggPhase() && motionMode != MotionMode::dead && dragMode == DragMode::none
+        && ! snackBaitActive_ && ! toyDragging_)
     {
-        setMouseCursor (juce::MouseCursor::NormalCursor);
-        return;
+        const auto bodyRc = getPetBodyHitBounds();
+        const auto headRc = bodyRc.withHeight (juce::jmax (16, (int) std::round ((float) bodyRc.getHeight() * 0.65f)));
+        if (headRc.contains (pos))
+        {
+            const juce::int64 nowMs = juce::Time::currentTimeMillis();
+            if (nowMs - headRubLastFlipMs_ > 500)
+            {
+                headRubReversals_ = 0;
+                headRubLastDir_   = 0;
+                headRubLastX_     = pos.x;
+            }
+            const int dx = pos.x - headRubLastX_;
+            if (std::abs (dx) >= 4)
+            {
+                const int dir = (dx > 0) ? 1 : -1;
+                if (headRubLastDir_ != 0 && dir != headRubLastDir_)
+                {
+                    ++headRubReversals_;
+                    headRubLastFlipMs_ = nowMs;
+                    if (headRubReversals_ >= 3 && headRubCooldownTicks_ == 0)
+                    {
+                        headRubReversals_ = 0;
+                        triggerHeadRubJoyReaction();
+                    }
+                }
+                else
+                {
+                    headRubLastFlipMs_ = nowMs;
+                }
+                headRubLastDir_ = dir;
+                headRubLastX_   = pos.x;
+            }
+        }
     }
 
-    if (! hoveredDel)
-        updateCursorFor (detectEdge (e.getPosition()));
+    if (getPetBodyHitBounds().contains (pos))
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     else
         setMouseCursor (juce::MouseCursor::NormalCursor);
-
 }
 
 void VirtuPetModule::mouseExit (const juce::MouseEvent& e)
@@ -1573,68 +2165,185 @@ void VirtuPetModule::mouseExit (const juce::MouseEvent& e)
     juce::ignoreUnused (e);
     deleteBtnHovered = false;
     feedBtnHovered = false;
-    if (dragMode == DragMode::none)
+    trickBtnHovered = false;
+    scaleBtnHovered = false;
+    menuBtnHovered  = false;
+    lvBadgeHovered  = false;
+    if (dragMode == DragMode::none && ! snackBaitActive_)
         setMouseCursor (juce::MouseCursor::NormalCursor);
-    repaintSelfAndParent (getDeleteButtonBounds().getUnion (getFeedButtonBounds()));
+
+    // 不在 mouseExit 瞬间收起浮签：改由 stepHoverHudGrace() 结合全局鼠标位置做 0.8s 宽限延迟，
+    // 彻底杜绝鼠标从宠物移向头顶按钮时经过透明像素缝隙触发瞬隐导致点不到菜单的问题。
+    if (focused)
+    {
+        if (hoverGraceTicks_ <= 0)
+            hoverGraceTicks_ = 12;
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+    }
+}
+
+void VirtuPetModule::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    // 防误触：仅按住 Ctrl（macOS 为 Cmd/Ctrl）+ 滚轮才缩放小宠体型，普通滚轮留给浏览器/DAW 滚动
+    if (! e.mods.isCtrlDown() && ! e.mods.isCommandDown())
+        return;
+
+    if (std::abs (wheel.deltaY) < 0.02f)
+        return;
+
+    const int nextScale = juce::jlimit (1, 4, desktopScale_ + (wheel.deltaY > 0.0f ? 1 : -1));
+    if (nextScale != desktopScale_)
+        setDesktopScale (nextScale);
+}
+
+bool VirtuPetModule::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::escapeKey && snackBaitActive_)
+    {
+        cancelSnackBaitTeaseMode();
+        return true;
+    }
+    return false;
 }
 
 void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
 {
-    // 右键 → 打开小宠快捷菜单（投喂 / 表演好感绝活 / 工作区菜单 / 移除）
+    // 右键 → 若处于拿零食逗宠模式直接干净结束（不弹菜单）；否则打开 PinkXP 风格小宠菜单
     if (e.mods.isPopupMenu())
     {
+        if (snackBaitActive_)
+        {
+            cancelSnackBaitTeaseMode();
+            return;
+        }
         showContextPopupMenu (e.getPosition());
         return;
     }
 
-    const bool wasAlreadyFocused = focused;
+    // #6 光标逗宠模式下左键任意位置 → 严格在鼠标按下的精确位置生成并丢下当前那枚像素零食！
+    //    按住 Shift + 左键可连续投放多颗零食而不退出逗宠模式。
+    if (snackBaitActive_ && snackBaitCursorFollowMode_)
+    {
+        const auto dropPos = e.getPosition();
+        const auto chosenKind = snackBaitKind_;
+        const bool keepTeasing = e.mods.isShiftDown();
+        dropSnackAtExactLocalPos (dropPos, chosenKind);
+        if (keepTeasing)
+        {
+            snackBaitKind_ = static_cast<SnackKind> (nextSnackKindIdx % 5);
+        }
+        else
+        {
+            snackBaitActive_           = false;
+            snackBaitCursorFollowMode_ = false;
+        }
+        repaintSelfAndParent();
+        return;
+    }
 
-    // ★ carried 闪烁修复：使用 toFront(false) 改变 z-order 但不触发重绘。
-    // 后续 setFocusVisual(true) → repaintSelfAndParent() 统一处理视觉刷新。
     toFront (false);
     if (onBroughtToFront)
         onBroughtToFront (*this);
 
+    hoverGraceTicks_ = 16;
     setFocusVisual (true);
 
     const auto pos = e.getPosition();
 
-    // 仅当聚焦前按钮已可见时才按按钮语义捕获按下（未聚焦首次点击直接走画布互动/拖拽）
-    if (wasAlreadyFocused && getFeedButtonBounds().contains (pos))
+    // #4 优先命中空中节拍抛接音符（不干扰正常拖拽）
+    if (beatCatchActive_ && tryCatchBeatItemAt (pos))
+        return;
+
+    // #5 点击像素便便 → 触发经典水波冲走过场！
+    if (! activePoops_.empty())
     {
-        feedBtnPressed = true;
-        repaintSelfAndParent (getFeedButtonBounds());
+        const int ps = juce::jmax (1, getPetSpriteScale());
+        const int pr = 8 * ps + 6;
+        for (const auto& pp : activePoops_)
+        {
+            const juce::Rectangle<int> rc ((int) std::round (pp.x) - pr,
+                                           (int) std::round (pp.y) - pr * 2,
+                                           pr * 2, pr * 2 + 4);
+            if (rc.contains (pos))
+            {
+                triggerPoopFlushWave();
+                return;
+            }
+        }
+    }
+
+    // #8 点击任务栏像素玩具 → 迷你磁带点击立刻没收；弹力球单击没收（按住拖动 >= 8px 仍可甩球回弹）！
+    if (activeToyKind_ != DesktopToyKind::none && getDesktopToyHitBounds().contains (pos))
+    {
+        if (activeToyKind_ == DesktopToyKind::miniCassette)
+        {
+            confiscateDesktopToy();
+            return;
+        }
+        toyDragging_               = true;
+        toyDraggedBeyondThreshold_ = false;
+        toyDragStartPos_           = pos;
+        toyLastDragPos_            = pos;
+        toyVx_                     = 0.0f;
+        toyVy_                     = 0.0f;
+        toyIdleTicksLeft_          = 360;
+        repaintSelfAndParent();
         return;
     }
 
-    // 布局锁定态：删除 / resize / move 均不启动，但仍支持点击投喂互动。
-    if (isPanelLayoutLocked (*this))
+    if (focused && getFeedButtonBounds().contains (pos))
     {
-        triggerInteractiveFeedOrPat (pos, false);
+        feedBtnPressed    = true;
+        feedPressStartMs_ = juce::Time::currentTimeMillis();
+        snackBaitActive_  = false;
+        snackBaitLocalPos_ = pos;
+        snackBaitKind_    = static_cast<SnackKind> (nextSnackKindIdx % 5);
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
         return;
     }
 
-    if (wasAlreadyFocused && getDeleteButtonBounds().contains (pos))
+    if (focused && getTrickButtonBounds().contains (pos))
     {
-        deleteBtnPressed = true;
-        repaintSelfAndParent (getDeleteButtonBounds());
+        trickBtnPressed = true;
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
         return;
     }
 
-    const auto edge = detectEdge (pos);
-
-    if (edge != Edge::none)
+    if (focused && getScaleButtonBounds().contains (pos))
     {
-        dragMode = DragMode::resize;
-        resizeEdge = edge;
-        dragMovedBeyondThreshold = true;
-        dragStartMouse = e.getEventRelativeTo (getParentComponent()).getPosition();
-        dragStartBounds = getBounds();
+        scaleBtnPressed = true;
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+        return;
+    }
+
+    if (focused && getMenuButtonBounds().contains (pos))
+    {
+        menuBtnPressed = true;
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+        return;
+    }
+
+    if (focused && getIntimacyBadgeBounds().contains (pos))
+    {
+        lvBadgePressed = true;
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
         return;
     }
 
     dragMode = DragMode::move;
     dragMovedBeyondThreshold = false;
+    grabBubbleShownForDrag_  = false;
+    desktopFalling_          = false;
+    perchedSurfaceTracked_   = false;
+    tossVx_                  = 0.0f;
+    tossVy_                  = 0.0f;
+    dragStartScreenMouse_    = e.getScreenPosition();
+    lastDragScreenMouse_     = dragStartScreenMouse_;
+    lastDragSampleMs_        = juce::Time::currentTimeMillis();
+    if (stageCallbacks_.getWindowScreenBounds)
+        dragStartWindowTopLeft_ = stageCallbacks_.getWindowScreenBounds().getPosition();
+    else
+        dragStartWindowTopLeft_ = getScreenPosition();
     dragStartMouse = e.getEventRelativeTo (getParentComponent()).getPosition();
     dragStartBounds = getBounds();
 
@@ -1643,27 +2352,154 @@ void VirtuPetModule::mouseDown (const juce::MouseEvent& e)
 
 void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
 {
+    // #8 拖拽像素弹力球并采样甩出力度（未拖超 8px 视为单击没收；拖超 8px 才进入拎球甩出并亮起围栏）
+    if (toyDragging_)
+    {
+        const auto pos = e.getPosition();
+        if (! toyDraggedBeyondThreshold_)
+        {
+            if (pos.getDistanceFrom (toyDragStartPos_) < 8)
+                return;
+            toyDraggedBeyondThreshold_ = true;
+            toyLastDragPos_ = pos;
+        }
+
+        const float minX = 12.0f;
+        const float maxX = (float) juce::jmax (16, getWidth() - 12);
+        const float minY = 16.0f;
+        const float maxY = (float) juce::jmax (20, getHeight() - 4);
+        if ((float) pos.x <= minX)
+            triggerPlayWallHit (PlayWallEdge::left,   juce::jlimit (minY, maxY, (float) pos.y), false);
+        else if ((float) pos.x >= maxX)
+            triggerPlayWallHit (PlayWallEdge::right,  juce::jlimit (minY, maxY, (float) pos.y), false);
+        if ((float) pos.y <= minY)
+            triggerPlayWallHit (PlayWallEdge::top,    juce::jlimit (minX, maxX, (float) pos.x), false);
+        else if ((float) pos.y >= maxY)
+            triggerPlayWallHit (PlayWallEdge::bottom, juce::jlimit (minX, maxX, (float) pos.x), false);
+
+        toyVx_ = juce::jlimit (-14.0f, 14.0f, (float) (pos.x - toyLastDragPos_.x) * 0.65f);
+        toyVy_ = juce::jlimit (-14.0f, 10.0f, (float) (pos.y - toyLastDragPos_.y) * 0.65f);
+        toyX_  = juce::jlimit (minX, maxX, (float) pos.x);
+        toyY_  = juce::jlimit (minY, maxY, (float) pos.y);
+        toyLastDragPos_   = pos;
+        toyIdleTicksLeft_ = 360;
+        repaintSelfAndParent();
+        return;
+    }
+
+    // #6 长按或从 [FEED] 按钮拖出 → 进入与「拿零食逗宠」完全一致的悬空拖拽逗宠手势（支持全任务栏牵引与松手精准落食！）
+    if (feedBtnPressed && ! isInEggPhase() && ! needsMedicineCapsule())
+    {
+        auto pos = e.getPosition();
+        const int minX = 12;
+        const int maxX = juce::jmax (16, getWidth() - 12);
+        const int minY = 16;
+        const int maxY = juce::jmax (20, getHeight() - 14);
+        const bool draggedOut = ! getFeedButtonBounds().expanded (4).contains (pos);
+        const bool heldLong   = (juce::Time::currentTimeMillis() - feedPressStartMs_) >= 180;
+        if (! snackBaitActive_ && (draggedOut || heldLong))
+        {
+            snackBaitActive_   = true;
+            snackBaitLocalPos_ = { juce::jlimit (minX, maxX, pos.x), juce::jlimit (minY, maxY, pos.y) };
+            edgeSittingTicks_  = 0;
+            interactiveBubbleIsClipAlert_ = false;
+            showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Ooh!! Drop it!! \xe2\x98\x85")), 36);
+        }
+        if (snackBaitActive_)
+        {
+            hoverGraceTicks_ = 16;
+            if (pos.x < minX || pos.x > maxX)
+            {
+                const float overflowX = (pos.x < minX) ? (float) (pos.x - minX) : (float) (pos.x - maxX);
+                bool hitPanEdge = false;
+                const bool panned = panDesktopWindowForSnackTease (juce::jlimit (-6.0f, 6.0f, overflowX * 0.45f), hitPanEdge);
+                if (panned)
+                    pos = getLocalPoint (nullptr, e.getScreenPosition());
+                if (! panned || hitPanEdge || pos.x < minX || pos.x > maxX)
+                {
+                    const auto edge = (overflowX < 0.0f) ? PlayWallEdge::left : PlayWallEdge::right;
+                    triggerPlayWallHit (edge, (float) juce::jlimit (minY, maxY, pos.y), false);
+                }
+            }
+            if (pos.y <= minY)
+                triggerPlayWallHit (PlayWallEdge::top,    (float) juce::jlimit (minX, maxX, pos.x), false);
+            else if (pos.y >= maxY)
+                triggerPlayWallHit (PlayWallEdge::bottom, (float) juce::jlimit (minX, maxX, pos.x), false);
+
+            snackBaitLocalPos_ = { juce::jlimit (minX, maxX, pos.x), juce::jlimit (minY, maxY, pos.y) };
+            repaintSelfAndParent();
+        }
+        return;
+    }
+
     if (dragMode == DragMode::none)
         return;
 
-    const auto mouseInParent = e.getEventRelativeTo (getParentComponent()).getPosition();
-    const auto delta = mouseInParent - dragStartMouse;
+    const auto curScreen = e.getScreenPosition();
+    const auto screenDelta = curScreen - dragStartScreenMouse_;
 
     if (dragMode == DragMode::move)
     {
         constexpr float kCarriedTriggerDistPx = 4.0f;
         if (! dragMovedBeyondThreshold)
         {
-            if (delta.getDistanceFromOrigin() < kCarriedTriggerDistPx)
+            if (screenDelta.getDistanceFromOrigin() < kCarriedTriggerDistPx)
                 return;
 
             dragMovedBeyondThreshold = true;
             feedPhase = FeedPhase::none;
+            beatBounceOffsetY_ = 0.0f;
+            beatBounceVy_      = 0.0f;
             setMouseCursor (juce::MouseCursor::DraggingHandCursor);
         }
 
-        auto newTopLeft = dragStartBounds.getTopLeft() + delta;
+        // 计算平滑甩抛速度（换算到 20Hz 每 tick 像素位移，供松手抛物线落回任务栏）
+        const juce::int64 nowMs = juce::Time::currentTimeMillis();
+        const float dtMs = (float) juce::jmax ((juce::int64) 8, nowMs - lastDragSampleMs_);
+        const auto stepDelta = curScreen - lastDragScreenMouse_;
+        const float instVx = (float) stepDelta.x * (50.0f / dtMs);
+        const float instVy = (float) stepDelta.y * (50.0f / dtMs);
+        tossVx_ = tossVx_ * 0.55f + instVx * 0.45f;
+        tossVy_ = tossVy_ * 0.55f + instVy * 0.45f;
+        lastDragScreenMouse_ = curScreen;
+        lastDragSampleMs_    = nowMs;
 
+        if (motionMode != MotionMode::carried
+            && motionMode != MotionMode::egg
+            && motionMode != MotionMode::hatching)
+        {
+            carriedPetWsX = (float) dragStartBounds.getX() + petPos.x;
+            carriedPetWsY = (float) dragStartBounds.getY() + petPos.y;
+            carriedDragSuppressRepaint = (stageCallbacks_.moveWindowTopLeft == nullptr);
+            switchMotionMode (MotionMode::carried);
+            if (! grabBubbleShownForDrag_)
+            {
+                grabBubbleShownForDrag_ = true;
+                static const char* const kGrabLines[] = {
+                    "Whoa!! Too high!!",
+                    "Hey! Put me down~",
+                    "Weee! Flying pixels!!"
+                };
+                const int idx = juce::Random::getSystemRandom().nextInt (3);
+                interactiveBubbleIsClipAlert_ = false;
+                showInteractiveBubble (y2k::tr (kGrabLines[idx]), 44);
+            }
+        }
+
+        if (stageCallbacks_.moveWindowTopLeft)
+        {
+            // 永久脱离态：直接拎起整个紧凑透明小窗到全屏任意空中位置（支持多屏）
+            const auto newTopLeft = dragStartWindowTopLeft_ + screenDelta;
+            stageCallbacks_.moveWindowTopLeft (newTopLeft);
+            desktopWindowPosF_ = newTopLeft.toFloat();
+            repaintSelfAndParent();
+            return;
+        }
+
+        // 无宿主浮窗（离屏单元测试兜底）：退回组件内拖动
+        const auto mouseInParent = e.getEventRelativeTo (getParentComponent()).getPosition();
+        const auto delta = mouseInParent - dragStartMouse;
+        auto newTopLeft = dragStartBounds.getTopLeft() + delta;
         if (auto* parent = getParentComponent())
         {
             const int maxX = juce::jmax (0, parent->getWidth()  - getWidth());
@@ -1671,64 +2507,7 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
             newTopLeft.x = juce::jlimit (0, maxX, newTopLeft.x);
             newTopLeft.y = juce::jlimit (0, maxY, newTopLeft.y);
         }
-
-        // ------- carried 状态触发与同步（在 setTopLeftPosition 之前完成）-------
-        if (motionMode != MotionMode::carried
-            && motionMode != MotionMode::egg
-            && motionMode != MotionMode::hatching)
-        {
-            carriedPetWsX = (float) dragStartBounds.getX() + petPos.x;
-            carriedPetWsY = (float) dragStartBounds.getY() + petPos.y;
-            carriedDragSuppressRepaint = true;
-            switchMotionMode (MotionMode::carried);
-        }
-
-        if (motionMode == MotionMode::carried)
-        {
-            const auto cf = getCurrentFrame();
-            if (! cf.isNull())
-            {
-                const auto cfSz = getScaledFrameSize (cf);
-                // 用 newTopLeft（将生效的坐标）预计算，而非 getX()/getY()（当前坐标）
-                const float desiredX = carriedPetWsX - (float) newTopLeft.x;
-                const float desiredY = carriedPetWsY - (float) newTopLeft.y;
-
-                const auto area = getLocalBounds();
-                const auto playArea = area.withTrimmedTop (juce::jmin (hudHeight, area.getHeight()));
-                const float cfHalfW = (float) cfSz.x * 0.5f;
-                const float cfFloorY = getStageFloorYForHeight (cfSz.y);
-
-                const float pMinX = 0.0f;
-                const float pMinY = (float) playArea.getY();  // HUD 下边界，宠物不可进入 HUD 区
-                const float pMaxX = (float) juce::jmax (0, playArea.getWidth() - cfSz.x);
-                petPos.x = juce::jlimit (pMinX, pMaxX, desiredX);
-                petPos.y = juce::jlimit (pMinY, cfFloorY, desiredY);
-
-                // 夹持后同步锚点，避免反向拖动时粘滞在边界
-                carriedPetWsX = (float) newTopLeft.x + petPos.x;
-                carriedPetWsY = (float) newTopLeft.y + petPos.y;
-                petGroundAnchorX = petPos.x + cfHalfW;
-            }
-        }
-
-        setTopLeftPosition (newTopLeft);  // petPos 已就绪 → 重绘使用正确坐标
-    }
-    else
-    {
-        auto newBounds = dragStartBounds;
-
-        if (resizeEdge == Edge::right || resizeEdge == Edge::bottomRight)
-            newBounds.setWidth (juce::jmax (minW, dragStartBounds.getWidth() + delta.x));
-        if (resizeEdge == Edge::bottom || resizeEdge == Edge::bottomRight)
-            newBounds.setHeight (juce::jmax (minH, dragStartBounds.getHeight() + delta.y));
-
-        if (auto* parent = getParentComponent())
-        {
-            newBounds.setWidth  (juce::jmin (newBounds.getWidth(),  parent->getWidth()  - newBounds.getX()));
-            newBounds.setHeight (juce::jmin (newBounds.getHeight(), parent->getHeight() - newBounds.getY()));
-        }
-
-        setBounds (newBounds);
+        setTopLeftPosition (newTopLeft);
     }
 
     if (onBoundsDragging)
@@ -1737,48 +2516,197 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
 
 void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
 {
-    if (feedBtnPressed)
+    // #8 松开像素弹力球 → 单击直接没收并触发小宠吐槽；按住拖动甩出则飞向宠物互动！
+    if (toyDragging_)
     {
-        feedBtnPressed = false;
-        const bool stillOnFeed = getFeedButtonBounds().contains (e.getPosition());
-        repaintSelfAndParent (getFeedButtonBounds());
-
-        if (stillOnFeed)
-            triggerInteractiveFeedOrPat (e.getPosition(), true);
+        const bool wasClickConfiscate = ! toyDraggedBeyondThreshold_;
+        toyDragging_               = false;
+        toyDraggedBeyondThreshold_ = false;
+        if (wasClickConfiscate)
+        {
+            confiscateDesktopToy();
+            return;
+        }
+        if (std::abs (toyVx_) < 0.8f && std::abs (toyVy_) < 0.8f)
+            toyVy_ = -5.0f;
+        toyIdleTicksLeft_ = 360;
+        repaintSelfAndParent();
         return;
     }
 
-    if (deleteBtnPressed)
+    if (feedBtnPressed || (snackBaitActive_ && ! snackBaitCursorFollowMode_))
     {
-        deleteBtnPressed = false;
-        const bool stillOnDel = getDeleteButtonBounds().contains (e.getPosition());
-        repaintSelfAndParent (getDeleteButtonBounds());
-
-        if (stillOnDel && onCloseClicked)
+        feedBtnPressed = false;
+        const auto pos = e.getPosition();
+        if (snackBaitActive_)
         {
-            showConfirmOverlay();
+            const auto chosenKind = snackBaitKind_;
+            const auto dropPos    = snackBaitLocalPos_;
+            snackBaitActive_           = false;
+            snackBaitCursorFollowMode_ = false;
+            dropSnackAtExactLocalPos (dropPos, chosenKind);
+            repaintSelfAndParent();
+            return;
         }
+
+        const bool stillOnFeed = getFeedButtonBounds().contains (pos);
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+        if (stillOnFeed)
+        {
+            if (needsMedicineCapsule())
+                triggerMedicineCapsuleCure();
+            else
+                triggerInteractiveFeedOrPat (pos, true);
+        }
+        return;
+    }
+
+    if (trickBtnPressed)
+    {
+        trickBtnPressed = false;
+        const bool stillOnTrick = getTrickButtonBounds().contains (e.getPosition());
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+        if (stillOnTrick)
+            triggerBondSignatureAction (true);
+        return;
+    }
+
+    if (scaleBtnPressed)
+    {
+        scaleBtnPressed = false;
+        const bool stillOnScale = getScaleButtonBounds().contains (e.getPosition());
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+        if (stillOnScale)
+            setDesktopScale ((desktopScale_ % 4) + 1);
+        return;
+    }
+
+    if (menuBtnPressed)
+    {
+        menuBtnPressed = false;
+        const auto pos = e.getPosition();
+        const bool stillOnMenu = getMenuButtonBounds().contains (pos);
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+        if (stillOnMenu)
+            showContextPopupMenu ({ getMenuButtonBounds().getCentreX(), getMenuButtonBounds().getBottom() + 2 });
+        return;
+    }
+
+    if (lvBadgePressed)
+    {
+        lvBadgePressed = false;
+        const bool stillOnLv = getIntimacyBadgeBounds().contains (e.getPosition());
+        repaintSelfAndParent (getFloatingHudPillBounds().expanded (2));
+
+        if (stillOnLv)
+            openPetProfileDialog();
         return;
     }
 
     if (dragMode != DragMode::none)
     {
         const bool wasClickWithoutDrag = (dragMode == DragMode::move && ! dragMovedBeyondThreshold);
-        const bool didTransformBounds  = (dragMode == DragMode::resize || dragMovedBeyondThreshold);
+        const bool didTransformBounds  = dragMovedBeyondThreshold;
 
-        // 拖动松手：若正处于 carried 状态 → 宠物触发物理跌落
-        if (motionMode == MotionMode::carried)
+        // 拎起松手：蛋阶段松手后继续原地悬空；已孵化小宠则触发全屏高空自由落体 + 轻抛抛物线落回平台/任务栏！
+        if (isInEggPhase() && didTransformBounds && stageCallbacks_.moveWindowTopLeft != nullptr)
+        {
+            if (stageCallbacks_.onPersistentStateChanged)
+                stageCallbacks_.onPersistentStateChanged();
+        }
+        else if (motionMode == MotionMode::carried || (didTransformBounds && stageCallbacks_.moveWindowTopLeft != nullptr))
         {
             carriedDragSuppressRepaint = false;
 
-            const auto frozenPos = petPos;
-            fallVelocityPxPerTick = 0.0f;
-            switchMotionMode (MotionMode::falling);
-            petPos = frozenPos;
-            petGroundAnchorX = petPos.x + (float) getScaledFrameSize (getCurrentFrame()).x * 0.5f;
+            if (stageCallbacks_.moveWindowTopLeft && stageCallbacks_.getWindowScreenBounds && stageCallbacks_.getMonitorWorkArea)
+            {
+                const auto win  = stageCallbacks_.getWindowScreenBounds();
+                const auto work = stageCallbacks_.getMonitorWorkArea();
+                const auto surfaces = getEffectiveLandingSurfaces();
+                const int footOffset = getFootOffsetFromWinTop();
+                const int footY      = win.getY() + footOffset;
+                const float anchorX  = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+                const int footX      = win.getX() + (int) std::round (anchorX);
 
-            hasQueuedPetDirty = false;   // 丢弃 switchMotionMode 积累的 dirty bounds
-            repaintSelfAndParent();      // 全量重绘，确保 petPos 正确
+                // 1) 若用户轻手把宠物直接放到某个模块抬头 / 软件底栏 / 任务栏附近（±18px），直接稳妥停落
+                const LandingSurface* nearSurface = nullptr;
+                int bestDist = 19;
+                if (std::abs (tossVx_) <= 2.4f && tossVy_ >= -2.5f)
+                {
+                    for (const auto& s : surfaces)
+                    {
+                        if (footX >= s.leftX - 10 && footX <= s.rightX + 10)
+                        {
+                            const int targetFootY = (s.kind == SurfaceKind::taskbar)
+                                                        ? (s.surfaceY - win.getHeight() + footOffset)
+                                                        : s.surfaceY;
+                            const int dist = std::abs (footY - targetFootY);
+                            if (dist < bestDist)
+                            {
+                                bestDist = dist;
+                                nearSurface = &s;
+                            }
+                        }
+                    }
+                }
+
+                if (nearSurface != nullptr)
+                {
+                    perchedSurfaceId_         = nearSurface->id;
+                    perchedSurfaceKind_       = nearSurface->kind;
+                    perchedLastSurfaceLeftX_  = nearSurface->leftX;
+                    perchedLastSurfaceRightX_ = nearSurface->rightX;
+                    perchedLastSurfaceY_      = nearSurface->surfaceY;
+                    perchedSurfaceTracked_    = true;
+                    desktopFalling_           = false;
+                    desktopAirVx_             = 0.0f;
+                    desktopAirVy_             = 0.0f;
+                    landingSquashTicks_       = 4;
+                    syncPerchedSurface (true);
+
+                    const auto sz = getScaledFrameSize (getCurrentFrame());
+                    spawnLandingDustParticles (petGroundAnchorX, getStageFloorYForHeight (sz.y) + (float) sz.y - 2.0f, 3, false);
+                    switchMotionMode (MotionMode::landingFall);
+                    if (stageCallbacks_.onPersistentStateChanged)
+                        stageCallbacks_.onPersistentStateChanged();
+                }
+                else
+                {
+                    const int abovePx = work.getBottom() - win.getBottom();
+                    if (abovePx > 2 || std::abs (tossVx_) > 2.2f || tossVy_ < -2.0f)
+                    {
+                        perchedSurfaceTracked_  = false;
+                        desktopFalling_         = true;
+                        desktopWindowPosF_      = win.getPosition().toFloat();
+                        desktopAirVx_           = juce::jlimit (-18.0f, 18.0f, tossVx_ * 0.72f);
+                        desktopAirVy_           = juce::jlimit (-14.0f, 10.0f, tossVy_ * 0.50f);
+                        desktopFallStartHeight_ = (float) juce::jmax (0, abovePx);
+                        switchMotionMode (MotionMode::falling);
+                    }
+                    else
+                    {
+                        snapToTaskbarNow();
+                        switchMotionMode (MotionMode::patrol);
+                        if (stageCallbacks_.onPersistentStateChanged)
+                            stageCallbacks_.onPersistentStateChanged();
+                    }
+                }
+            }
+            else if (motionMode == MotionMode::carried)
+            {
+                const auto frozenPos = petPos;
+                fallVelocityPxPerTick = 0.0f;
+                switchMotionMode (MotionMode::falling);
+                petPos = frozenPos;
+                petGroundAnchorX = petPos.x + (float) getScaledFrameSize (getCurrentFrame()).x * 0.5f;
+            }
+
+            hasQueuedPetDirty = false;
+            repaintSelfAndParent();
         }
 
         dragMode = DragMode::none;
@@ -1891,18 +2819,144 @@ void VirtuPetModule::stepSimulationTick()
     const bool hadInteractiveFx = hasActiveFeedInteraction() || ! prevInteractiveDirty.isEmpty();
 
     updateNeeds();
+    stepHoverHudGrace();
+
+    if (desktopFalling_)
+        stepDesktopAirPhysics();
+    else if (motionMode != MotionMode::carried)
+        syncPerchedSurface (false);
 
     switchMotionMode (evaluateAutoMotionMode());
 
+    stepAudioReactivity();
+    stepCompanionBondTime ((double) currentTickDtSec,
+                           (signalLevel01 > 0.02f || audioTelemetry_.bassEnergy01 > 0.20f));
+    stepMusicTasteProfile ((double) currentTickDtSec,
+                           audioTelemetry_.bassEnergy01,
+                           audioTelemetry_.midEnergy01,
+                           audioTelemetry_.highEnergy01,
+                           audioTelemetry_.rmsLevel01,
+                           audioTelemetry_.truePeakDb);
+    stepBeatCatchMiniGame();
+    stepPoopAndFlushWave();
+    stepDesktopToyPhysics();
+    stepPlayWallHitFx();
+    stepEggAndHatchOnboarding();
+    stepAutonomousLivingBehavior();
+
+    // 穿底模式防“以为卡死”提示：穿底期间鼠标在小宠身上停留 >= 1.5s 时，轻声弹出“已开启鼠标穿透 · 请从系统托盘恢复”
+    if (clickThroughHintCooldownTicks_ > 0)
+        --clickThroughHintCooldownTicks_;
+    if (taskbarClickThrough_ && ! offlineDeterministicClock_ && isShowing())
+    {
+        const auto scr = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        const auto loc = getLocalPoint (nullptr, scr);
+        if (getPetBodyHitBounds().contains (loc))
+        {
+            if (++clickThroughHoverTicks_ >= 30 && clickThroughHintCooldownTicks_ == 0)
+            {
+                clickThroughHoverTicks_        = 0;
+                clickThroughHintCooldownTicks_ = 160;
+                interactiveBubbleIsClipAlert_  = false;
+                showInteractiveBubble (y2k::tr ("Click-through ON - Recall from Tray"), 64);
+            }
+        }
+        else
+        {
+            clickThroughHoverTicks_ = 0;
+        }
+    }
+    else
+    {
+        clickThroughHoverTicks_ = 0;
+    }
+
+    // #6 拿零食逗宠模式全局 Esc / 右键立刻退出（即使无焦点透明浮窗也能秒退！）
+    if (snackBaitActive_ && ! offlineDeterministicClock_
+        && juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::escapeKey))
+    {
+        cancelSnackBaitTeaseMode();
+    }
+
+    // #6 拿零食逗宠光标跟随模式：
+    //   ① 地面无锚定道具时，鼠标移出左右边缘会平滑牵引桌宠沿整条任务栏/平台一路追跑，不再被 260px 空气墙卡死；
+    //   ② 碰到屏幕/平台尽头、上下顶底边界或地面有道具锚定时，立即点亮硬边像素碰撞条与箭头提示！
+    if (snackBaitActive_ && snackBaitCursorFollowMode_ && ! offlineDeterministicClock_ && isShowing())
+    {
+        const auto scr = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        auto loc = getLocalPoint (nullptr, scr);
+        const int minX = 12;
+        const int maxX = juce::jmax (16, getWidth() - 12);
+        const int minY = 16;
+        const int maxY = juce::jmax (20, getHeight() - 14);
+
+        if (loc.x < minX || loc.x > maxX)
+        {
+            const float overflowX = (loc.x < minX) ? (float) (loc.x - minX) : (float) (loc.x - maxX);
+            bool hitPanEdge = false;
+            const bool panned = panDesktopWindowForSnackTease (juce::jlimit (-6.0f, 6.0f, overflowX * 0.45f), hitPanEdge);
+            if (panned)
+                loc = getLocalPoint (nullptr, scr);
+            if (! panned || hitPanEdge || loc.x < minX || loc.x > maxX)
+            {
+                const auto edge = (overflowX < 0.0f) ? PlayWallEdge::left : PlayWallEdge::right;
+                triggerPlayWallHit (edge, (float) juce::jlimit (minY, maxY, loc.y), false);
+            }
+        }
+        if (loc.y < minY)
+            triggerPlayWallHit (PlayWallEdge::top,    (float) juce::jlimit (minX, maxX, loc.x), false);
+        else if (loc.y > maxY)
+            triggerPlayWallHit (PlayWallEdge::bottom, (float) juce::jlimit (minX, maxX, loc.x), false);
+
+        snackBaitLocalPos_ = { juce::jlimit (minX, maxX, loc.x),
+                               juce::jlimit (minY, maxY, loc.y) };
+
+        const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
+        const bool leftDown  = mods.isLeftButtonDown();
+        const bool rightDown = mods.isRightButtonDown();
+        if (snackBaitWaitRelease_)
+        {
+            if (! leftDown && ! rightDown)
+                snackBaitWaitRelease_ = false;
+        }
+        else if (rightDown)
+        {
+            cancelSnackBaitTeaseMode();
+        }
+        else if (! getLocalBounds().contains (loc) && leftDown)
+        {
+            const auto dropPos    = snackBaitLocalPos_;
+            const auto chosenKind = snackBaitKind_;
+            dropSnackAtExactLocalPos (dropPos, chosenKind);
+            if (mods.isShiftDown())
+            {
+                snackBaitKind_        = static_cast<SnackKind> (nextSnackKindIdx % 5);
+                snackBaitWaitRelease_ = true;
+            }
+            else
+            {
+                snackBaitActive_           = false;
+                snackBaitCursorFollowMode_ = false;
+            }
+            repaintSelfAndParent();
+        }
+    }
     stepWander();
     stepInteractiveFeeding();
 
+    ++poopVisualTick_;
+    if (trackBanterCooldownTicks_ > 0) --trackBanterCooldownTicks_;
+    if (headRubCooldownTicks_ > 0)     --headRubCooldownTicks_;
+    if (medicineCureFxTicks_ > 0)      --medicineCureFxTicks_;
+    if (landingSquashTicks_ > 0)
+        --landingSquashTicks_;
+    if (beatSquashTicks_ > 0)
+        --beatSquashTicks_;
+
+    // 严守老式拓麻歌子经典 1 FPS（每秒 1 帧）慢节奏像素帧切换，
+    // 让移动、踩拍小跳、抛落和粒子保持 20Hz 丝滑灵动，但精灵本身的表情/动作帧绝不高频乱闪！
     frameAccumSec += currentTickDtSec;
-    const float animFrameIntervalSec = (feedPhase == FeedPhase::chasing || feedPhase == FeedPhase::munching)
-                                           ? 0.35f
-                                       : (motionMode == MotionMode::patrol && isBondSignatureAction (currentPatrolAction))
-                                           ? 0.42f
-                                           : 1.0f;
+    constexpr float animFrameIntervalSec = 1.0f;
     if (frameAccumSec >= animFrameIntervalSec)
     {
         frameAccumSec = std::fmod (frameAccumSec, animFrameIntervalSec);
@@ -1957,7 +3011,6 @@ bool VirtuPetModule::loadRandomRoleAnimations()
 
             {
                 roleName = chosenRoleDir.getFileName();
-                eggTapCount = 0;
                 eggHintShownOnHover_ = false;
                 motionMode = hasEggFrames ? MotionMode::egg : MotionMode::patrol;
                 if (motionMode == MotionMode::egg)
@@ -1996,7 +3049,6 @@ bool VirtuPetModule::loadRandomRoleAnimations()
 
     availableAnimIds.clearQuick();
     availableAnimIds.add (1);
-    eggTapCount = 0;
     eggHintShownOnHover_ = false;
     motionMode = hasEggFrames ? MotionMode::egg : MotionMode::patrol;
     if (motionMode == MotionMode::egg)
@@ -2358,7 +3410,7 @@ void VirtuPetModule::onAnimationFinished()
             break;
 
         case MotionMode::hatching:
-                switchMotionMode (MotionMode::patrol);
+            handleEggHatchedToGround();
             break;
 
         case MotionMode::toilet:
@@ -2409,9 +3461,740 @@ void VirtuPetModule::onAnimationFinished()
     }
 }
 
+void VirtuPetModule::handleEggHatchedToGround()
+{
+    // 破壳瞬间立即记入 20 种精灵像素图鉴并撒出庆祝星屑
+    syncCurrentPetToDex();
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    spawnFeedParticles (petGroundAnchorX, petPos.y + (float) sz.y * 0.35f, 6, false, true);
+
+    // 首次破壳启动 3 段轻量气泡新手引导（零弹窗打扰，自然教会揉头 / 右键 / 拖出投喂 / Ctrl+滚轮）
+    if (! hatchOnboardingDone_)
+    {
+        hatchGuideActive_     = true;
+        hatchGuideStage_      = 0;
+        hatchGuideTimerTicks_ = 40; // 落地 ~2s 后先挥手自我介绍
+    }
+
+    if (stageCallbacks_.getWindowScreenBounds
+        && stageCallbacks_.getMonitorWorkArea
+        && stageCallbacks_.moveWindowTopLeft)
+    {
+        const auto win  = stageCallbacks_.getWindowScreenBounds();
+        const auto work = stageCallbacks_.getMonitorWorkArea();
+        const int abovePx = (! win.isEmpty() && ! work.isEmpty())
+                                ? (work.getBottom() - win.getBottom())
+                                : 0;
+
+        if (! win.isEmpty() && ! work.isEmpty() && abovePx > 2)
+        {
+            perchedSurfaceTracked_  = false;
+            desktopFalling_         = true;
+            desktopWindowPosF_      = win.getPosition().toFloat();
+            desktopAirVx_           = 0.0f;
+            desktopAirVy_           = -3.0f; // 破壳轻跃一下，再自然自由落体落到模块抬头 / 控制栏 / 任务栏
+            desktopFallStartHeight_ = (float) abovePx;
+            switchMotionMode (MotionMode::falling);
+            if (stageCallbacks_.onPersistentStateChanged)
+                stageCallbacks_.onPersistentStateChanged();
+            repaintSelfAndParent();
+            return;
+        }
+
+        snapToTaskbarNow();
+        switchMotionMode (MotionMode::patrol);
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+        repaintSelfAndParent();
+        return;
+    }
+
+    switchMotionMode (MotionMode::patrol);
+}
+
 void VirtuPetModule::setSignalLevel01 (float level01) noexcept
 {
     signalLevel01 = juce::jlimit (0.0f, 1.0f, level01);
+    audioTelemetry_.rmsLevel01 = signalLevel01;
+}
+
+void VirtuPetModule::setAudioTelemetry (const AudioTelemetry& telemetry) noexcept
+{
+    const float clampedRms  = juce::jlimit (0.0f, 1.0f, telemetry.rmsLevel01);
+    const float clampedBass = juce::jlimit (0.0f, 1.0f, telemetry.bassEnergy01);
+    const float clampedMid  = juce::jlimit (0.0f, 1.0f, telemetry.midEnergy01);
+    const float clampedHigh = juce::jlimit (0.0f, 1.0f, telemetry.highEnergy01);
+
+    audioTelemetry_ = telemetry;
+    audioTelemetry_.rmsLevel01   = clampedRms;
+    audioTelemetry_.bassEnergy01 = clampedBass;
+    audioTelemetry_.midEnergy01  = clampedMid;
+    audioTelemetry_.highEnergy01 = clampedHigh;
+    audioTelemetry_.stereoBalance = juce::jlimit (-1.0f, 1.0f, telemetry.stereoBalance);
+    signalLevel01 = clampedRms;
+
+    // 60Hz 峰值保持：PluginEditor 每 16ms 注入快照而桌宠步进为 20Hz(50ms)，
+    // 若不保留 50ms 窗口内最高瞬态峰值，20ms 短促底鼓与单采样削波有 2/3 概率被覆盖吞掉！
+    if (! hasPendingAudioPeak_)
+    {
+        hasPendingAudioPeak_   = true;
+        pendingPeakRms_        = clampedRms;
+        pendingPeakBass_       = clampedBass;
+        pendingPeakMid_        = clampedMid;
+        pendingPeakHigh_       = clampedHigh;
+        pendingPeakTruePeakDb_ = telemetry.truePeakDb;
+    }
+    else
+    {
+        pendingPeakRms_        = juce::jmax (pendingPeakRms_, clampedRms);
+        pendingPeakBass_       = juce::jmax (pendingPeakBass_, clampedBass);
+        pendingPeakMid_        = juce::jmax (pendingPeakMid_, clampedMid);
+        pendingPeakHigh_       = juce::jmax (pendingPeakHigh_, clampedHigh);
+        pendingPeakTruePeakDb_ = juce::jmax (pendingPeakTruePeakDb_, telemetry.truePeakDb);
+    }
+}
+
+void VirtuPetModule::beginMidAirDropForTest (float vx, float vy)
+{
+    if (stageCallbacks_.getWindowScreenBounds && stageCallbacks_.getMonitorWorkArea)
+    {
+        const auto win  = stageCallbacks_.getWindowScreenBounds();
+        const auto work = stageCallbacks_.getMonitorWorkArea();
+        desktopFalling_         = true;
+        desktopWindowPosF_      = win.getPosition().toFloat();
+        desktopAirVx_           = juce::jlimit (-18.0f, 18.0f, vx);
+        desktopAirVy_           = juce::jlimit (-14.0f, 10.0f, vy);
+        desktopFallStartHeight_ = (float) juce::jmax (0, work.getBottom() - win.getBottom());
+        switchMotionMode (MotionMode::falling);
+    }
+}
+
+void VirtuPetModule::stepDesktopAirPhysics()
+{
+    if (! desktopFalling_
+        || ! stageCallbacks_.moveWindowTopLeft
+        || ! stageCallbacks_.getMonitorWorkArea
+        || ! stageCallbacks_.getWindowScreenBounds)
+    {
+        desktopFalling_ = false;
+        return;
+    }
+
+    const auto work = stageCallbacks_.getMonitorWorkArea();
+    const auto win  = stageCallbacks_.getWindowScreenBounds();
+    if (work.isEmpty() || win.isEmpty())
+    {
+        desktopFalling_ = false;
+        return;
+    }
+
+    const int winW = win.getWidth();
+    const int winH = win.getHeight();
+    const int footOffset = getFootOffsetFromWinTop();
+    const float anchorX  = hasPetPosition ? petGroundAnchorX : ((float) winW * 0.5f);
+    const float minX = (float) work.getX();
+    const float maxX = (float) juce::jmax (work.getX(), work.getRight() - winW);
+    const float minY = (float) work.getY();
+    const float floorWinY = (float) (work.getBottom() - winH);
+
+    const float prevFootY = desktopWindowPosF_.y + (float) footOffset;
+
+    desktopAirVy_ = juce::jmin (36.0f, desktopAirVy_ + 1.35f);
+    desktopAirVx_ *= 0.972f;
+    desktopWindowPosF_.x += desktopAirVx_;
+    desktopWindowPosF_.y += desktopAirVy_;
+
+    // 撞屏幕左右边缘轻弹反弹 + 溅出 2 颗小星星
+    if (desktopWindowPosF_.x < minX)
+    {
+        desktopWindowPosF_.x = minX;
+        desktopAirVx_ = std::abs (desktopAirVx_) * 0.55f;
+        spawnLandingDustParticles (petGroundAnchorX, petPos.y + (float) getScaledFrameSize (getCurrentFrame()).y * 0.5f, 2, true);
+    }
+    else if (desktopWindowPosF_.x > maxX)
+    {
+        desktopWindowPosF_.x = maxX;
+        desktopAirVx_ = -std::abs (desktopAirVx_) * 0.55f;
+        spawnLandingDustParticles (petGroundAnchorX, petPos.y + (float) getScaledFrameSize (getCurrentFrame()).y * 0.5f, 2, true);
+    }
+
+    if (desktopWindowPosF_.y < minY)
+    {
+        desktopWindowPosF_.y = minY;
+        desktopAirVy_ = std::abs (desktopAirVy_) * 0.30f;
+    }
+
+    const float nextFootY = desktopWindowPosF_.y + (float) footOffset;
+    const float footCenterX = desktopWindowPosF_.x + anchorX;
+
+    // 向下落体时检测全部可落脚平台（模块抬头 / 软件底部控制区 / 任务栏），命中最高穿过的台面即稳妥着陆！
+    const LandingSurface* landedSurf = nullptr;
+    const auto surfaces = getEffectiveLandingSurfaces();
+    if (desktopAirVy_ >= 0.0f)
+    {
+        int bestSurfaceY = std::numeric_limits<int>::max();
+        for (const auto& s : surfaces)
+        {
+            if (s.kind == SurfaceKind::taskbar)
+                continue;
+
+            if (footCenterX >= (float) s.leftX - 8.0f && footCenterX <= (float) s.rightX + 8.0f)
+            {
+                if (prevFootY <= (float) s.surfaceY + 14.0f && nextFootY >= (float) s.surfaceY)
+                {
+                    if (s.surfaceY < bestSurfaceY)
+                    {
+                        bestSurfaceY = s.surfaceY;
+                        landedSurf = &s;
+                    }
+                }
+            }
+        }
+    }
+
+    const bool hitTaskbarFloor = (landedSurf == nullptr && desktopWindowPosF_.y >= floorWinY);
+    if (landedSurf != nullptr || hitTaskbarFloor)
+    {
+        LandingSurface finalSurf;
+        if (landedSurf != nullptr)
+        {
+            finalSurf = *landedSurf;
+        }
+        else
+        {
+            finalSurf.id       = "taskbar";
+            finalSurf.leftX    = work.getX();
+            finalSurf.rightX   = work.getRight();
+            finalSurf.surfaceY = work.getBottom();
+            finalSurf.kind     = SurfaceKind::taskbar;
+        }
+
+        const auto sz = getScaledFrameSize (getCurrentFrame());
+        const int footHalfW = juce::jmax (10, sz.x / 4);
+        int landWinX = (int) std::round (desktopWindowPosF_.x);
+        if (finalSurf.kind == SurfaceKind::taskbar)
+        {
+            landWinX = juce::jlimit (work.getX(), juce::jmax (work.getX(), work.getRight() - winW), landWinX);
+        }
+        else
+        {
+            const int minFootX = finalSurf.leftX + footHalfW;
+            const int maxFootX = juce::jmax (minFootX, finalSurf.rightX - footHalfW);
+            const int clampedFootX = juce::jlimit (minFootX, maxFootX, (int) std::round (footCenterX));
+            landWinX = clampedFootX - (int) std::round (anchorX);
+        }
+
+        const int landWinY = computeWindowYForSurface (finalSurf, winH);
+        desktopWindowPosF_ = { (float) landWinX, (float) landWinY };
+        desktopFalling_ = false;
+        desktopAirVx_   = 0.0f;
+        desktopAirVy_   = 0.0f;
+        landingSquashTicks_ = 6;
+
+        perchedSurfaceId_         = finalSurf.id;
+        perchedSurfaceKind_       = finalSurf.kind;
+        perchedLastSurfaceLeftX_  = finalSurf.leftX;
+        perchedLastSurfaceRightX_ = finalSurf.rightX;
+        perchedLastSurfaceY_      = finalSurf.surfaceY;
+        perchedSurfaceTracked_    = true;
+
+        stageCallbacks_.moveWindowTopLeft ({ landWinX, landWinY });
+
+        const bool highDrop = (desktopFallStartHeight_ >= 140.0f);
+        spawnLandingDustParticles (petGroundAnchorX, getStageFloorYForHeight (sz.y) + (float) sz.y - 2.0f,
+                                   highDrop ? 7 : 4, highDrop);
+
+        switchMotionMode (MotionMode::landingFall);
+        if (highDrop)
+        {
+            interactiveBubbleIsClipAlert_ = false;
+            if (finalSurf.kind == SurfaceKind::moduleHeader)
+            {
+                static const char* const kHeaderLandLines[] = {
+                    "Nice perch on the meter! *",
+                    "King of the module header!! *",
+                    "High ground secured~"
+                };
+                showInteractiveBubble (y2k::tr (kHeaderLandLines[juce::Random::getSystemRandom().nextInt (3)]), 54);
+            }
+            else if (finalSurf.kind == SurfaceKind::bottomControl)
+            {
+                static const char* const kDockLandLines[] = {
+                    "10/10 control bar landing!! *",
+                    "Standing guard on the deck~"
+                };
+                showInteractiveBubble (y2k::tr (kDockLandLines[juce::Random::getSystemRandom().nextInt (2)]), 54);
+            }
+            else
+            {
+                static const char* const kLandLines[] = {
+                    "Whoa!! Almost flattened into 1px!",
+                    "10/10 Taskbar landing!! *",
+                    "Whew~ Safe on the taskbar!"
+                };
+                showInteractiveBubble (y2k::tr (kLandLines[juce::Random::getSystemRandom().nextInt (3)]), 54);
+            }
+        }
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+        repaintSelfAndParent();
+        return;
+    }
+
+    stageCallbacks_.moveWindowTopLeft ({ (int) std::round (desktopWindowPosF_.x),
+                                         (int) std::round (desktopWindowPosF_.y) });
+    enqueuePetDirtyRepaint (getLocalBounds());
+}
+
+bool VirtuPetModule::tryShiftDesktopWindowX (float deltaPx, bool& hitEdgeOut)
+{
+    hitEdgeOut = false;
+    // 地面存在静止道具（迷你磁带 / 弹力球 / 像素便便 / 待吃零食）时锚定桌面窗口在任务栏原地不动，
+    // 让小宠在舞台内绕着静止的磁带/玩具自由走动，彻底避免地上的磁带/玩具跟着窗口一起滑走！
+    if (desktopFalling_
+        || stayPutMode_
+        || motionMode == MotionMode::carried
+        || activeToyKind_ != DesktopToyKind::none
+        || beatCatchActive_
+        || ! activePoops_.empty()
+        || ! activeSnacks.empty()
+        || ! stageCallbacks_.moveWindowTopLeft
+        || ! stageCallbacks_.getMonitorWorkArea
+        || ! stageCallbacks_.getWindowScreenBounds)
+    {
+        return false;
+    }
+
+    // 悬停即刹车：只要鼠标靠近宠物 / 悬浮菜单 / 右键菜单打开，立刻冻结桌面平移，确保菜单按钮稳如磐石一点即中！
+    if (isDesktopMovementPaused())
+    {
+        desktopSubPixelMoveX_ = 0.0f;
+        return true;
+    }
+
+    const auto work = stageCallbacks_.getMonitorWorkArea();
+    const auto win  = stageCallbacks_.getWindowScreenBounds();
+    if (work.isEmpty() || win.isEmpty())
+        return false;
+
+    desktopSubPixelMoveX_ += deltaPx;
+    const int wholeDx = (int) std::trunc (desktopSubPixelMoveX_);
+    if (wholeDx == 0)
+        return true;
+
+    desktopSubPixelMoveX_ -= (float) wholeDx;
+
+    LandingSurface activeSurf;
+    if (! findCurrentPerchedSurface (activeSurf))
+    {
+        activeSurf.id       = "taskbar";
+        activeSurf.leftX    = work.getX();
+        activeSurf.rightX   = work.getRight();
+        activeSurf.surfaceY = work.getBottom();
+        activeSurf.kind     = SurfaceKind::taskbar;
+    }
+
+    int minX = work.getX();
+    int maxX = juce::jmax (minX, work.getRight() - win.getWidth());
+    if (activeSurf.kind != SurfaceKind::taskbar)
+    {
+        const auto frame = getCurrentFrame();
+        const int petW = frame.isNull() ? (40 * getPetSpriteScale()) : getScaledFrameSize (frame).x;
+        const int footHalfW = juce::jmax (10, petW / 4);
+        const float anchorX = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+        const int minFootX = activeSurf.leftX + footHalfW;
+        const int maxFootX = juce::jmax (minFootX, activeSurf.rightX - footHalfW);
+        minX = minFootX - (int) std::round (anchorX);
+        maxX = maxFootX - (int) std::round (anchorX);
+    }
+
+    const int targetX = juce::jlimit (minX, maxX, win.getX() + wholeDx);
+    const int floorY  = computeWindowYForSurface (activeSurf, win.getHeight());
+
+    if ((wholeDx < 0 && targetX <= minX) || (wholeDx > 0 && targetX >= maxX))
+        hitEdgeOut = true;
+
+    stageCallbacks_.moveWindowTopLeft ({ targetX, floorY });
+    desktopWindowPosF_ = { (float) targetX, (float) floorY };
+    return true;
+}
+
+bool VirtuPetModule::panDesktopWindowForSnackTease (float deltaPx, bool& hitEdgeOut)
+{
+    hitEdgeOut = false;
+    // 地面已有静止道具（磁带/弹力球/便便/零食/节拍音符）时必须保持原地锚定，绝不带跑地面元素
+    if (desktopFalling_
+        || stayPutMode_
+        || motionMode == MotionMode::carried
+        || activeToyKind_ != DesktopToyKind::none
+        || beatCatchActive_
+        || ! activePoops_.empty()
+        || ! activeSnacks.empty()
+        || ! stageCallbacks_.moveWindowTopLeft
+        || ! stageCallbacks_.getMonitorWorkArea
+        || ! stageCallbacks_.getWindowScreenBounds)
+    {
+        return false;
+    }
+
+    const auto work = stageCallbacks_.getMonitorWorkArea();
+    const auto win  = stageCallbacks_.getWindowScreenBounds();
+    if (work.isEmpty() || win.isEmpty())
+        return false;
+
+    const int wholeDx = (int) std::round (deltaPx);
+    if (wholeDx == 0)
+        return true;
+
+    LandingSurface activeSurf;
+    if (! findCurrentPerchedSurface (activeSurf))
+    {
+        activeSurf.id       = "taskbar";
+        activeSurf.leftX    = work.getX();
+        activeSurf.rightX   = work.getRight();
+        activeSurf.surfaceY = work.getBottom();
+        activeSurf.kind     = SurfaceKind::taskbar;
+    }
+
+    int minX = work.getX();
+    int maxX = juce::jmax (minX, work.getRight() - win.getWidth());
+    if (activeSurf.kind != SurfaceKind::taskbar)
+    {
+        const auto frame = getCurrentFrame();
+        const int petW = frame.isNull() ? (40 * getPetSpriteScale()) : getScaledFrameSize (frame).x;
+        const int footHalfW = juce::jmax (10, petW / 4);
+        const float anchorX = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+        const int minFootX = activeSurf.leftX + footHalfW;
+        const int maxFootX = juce::jmax (minFootX, activeSurf.rightX - footHalfW);
+        minX = minFootX - (int) std::round (anchorX);
+        maxX = maxFootX - (int) std::round (anchorX);
+    }
+
+    const int targetX = juce::jlimit (minX, maxX, win.getX() + wholeDx);
+    const int floorY  = computeWindowYForSurface (activeSurf, win.getHeight());
+    if ((wholeDx < 0 && targetX <= minX) || (wholeDx > 0 && targetX >= maxX))
+        hitEdgeOut = true;
+
+    if (targetX != win.getX() || floorY != win.getY())
+    {
+        stageCallbacks_.moveWindowTopLeft ({ targetX, floorY });
+        desktopWindowPosF_ = { (float) targetX, (float) floorY };
+    }
+    return true;
+}
+
+bool VirtuPetModule::panDesktopWindowForSnackTeaseForTest (float deltaPx, bool& hitEdgeOut)
+{
+    return panDesktopWindowForSnackTease (deltaPx, hitEdgeOut);
+}
+
+void VirtuPetModule::stepAudioReactivity()
+{
+    if (kickCooldownTicks_ > 0)      --kickCooldownTicks_;
+    if (snareCooldownTicks_ > 0)     --snareCooldownTicks_;
+    if (dropCooldownTicks_ > 0)      --dropCooldownTicks_;
+    if (clipCooldownTicks_ > 0)      --clipCooldownTicks_;
+    if (vocalNoteCooldownTicks_ > 0) --vocalNoteCooldownTicks_;
+    if (vocalHopCooldownTicks_ > 0)      --vocalHopCooldownTicks_;
+    if (beatLineCooldownTicks_ > 0)      --beatLineCooldownTicks_;
+    if (audioAnimSwapCooldownTicks_ > 0) --audioAnimSwapCooldownTicks_;
+    if (antiPhaseCooldownTicks_ > 0)     --antiPhaseCooldownTicks_;
+    if (antiPhaseAlertTicks_ > 0)
+    {
+        --antiPhaseAlertTicks_;
+        enqueuePetDirtyRepaint (getLocalBounds());
+    }
+    if (grooveActiveTicks_ > 0)          --grooveActiveTicks_;
+    ticksSinceLastKick_ = juce::jmin (9999, ticksSinceLastKick_ + 1);
+
+    // 踢鼓 / 军鼓自然克制的像素弹跳物理（2x 下 Kick 约 7–13px、Snare 约 4–7px、Drop 约 19px，上限 24px，活泼不浮夸）
+    const int curScale = juce::jmax (1, getPetSpriteScale());
+    const float bounceGrav = 1.6f * (float) curScale;
+    const float maxBouncePx = (float) (40 * curScale) * 0.30f;
+    if (beatBounceOffsetY_ < 0.0f || beatBounceVy_ < 0.0f)
+    {
+        beatBounceVy_ += bounceGrav;
+        beatBounceOffsetY_ += beatBounceVy_;
+        if (beatBounceOffsetY_ < -maxBouncePx)
+        {
+            beatBounceOffsetY_ = -maxBouncePx;
+            if (beatBounceVy_ < 0.0f)
+                beatBounceVy_ = 0.0f;
+        }
+        if (beatBounceOffsetY_ >= 0.0f)
+        {
+            beatBounceOffsetY_ = 0.0f;
+            beatBounceVy_      = 0.0f;
+            beatSquashTicks_   = 2;
+        }
+        enqueuePetDirtyRepaint (getLocalBounds());
+    }
+
+    // 削波微震衰减
+    if (clipAlertTicks_ > 0)
+    {
+        --clipAlertTicks_;
+        clipShakeOffsetX_ = (clipAlertTicks_ > 0)
+                                ? (((clipAlertTicks_ % 2) == 0 ? 1.0f : -1.0f) * (float) juce::jmax (2, getPetSpriteScale()))
+                                : 0.0f;
+        enqueuePetDirtyRepaint (getLocalBounds());
+    }
+    else
+    {
+        clipShakeOffsetX_ = 0.0f;
+    }
+
+    // 取出并清空 60Hz 窗口内保持的最高峰值，杜绝漏拍
+    const float rmsPeak  = hasPendingAudioPeak_ ? pendingPeakRms_        : audioTelemetry_.rmsLevel01;
+    const float bassPeak = hasPendingAudioPeak_ ? pendingPeakBass_       : audioTelemetry_.bassEnergy01;
+    const float midPeak  = hasPendingAudioPeak_ ? pendingPeakMid_        : audioTelemetry_.midEnergy01;
+    const float highPeak = hasPendingAudioPeak_ ? pendingPeakHigh_       : audioTelemetry_.highEnergy01;
+    const float tpDbPeak = hasPendingAudioPeak_ ? pendingPeakTruePeakDb_ : audioTelemetry_.truePeakDb;
+    hasPendingAudioPeak_ = false;
+
+    const float bass = audioTelemetry_.hasSpectrum ? bassPeak : (rmsPeak * 0.75f);
+    const float mid  = audioTelemetry_.hasSpectrum ? midPeak  : (rmsPeak * 0.65f);
+    const float high = audioTelemetry_.hasSpectrum ? highPeak : (rmsPeak * 0.50f);
+    const float midHigh = mid * 0.55f + high * 0.45f;
+
+    // 宠物蛋 / 破壳孵化期间严禁任何蹦迪弹跳、节拍晃动或火花，安静等待音频能量自然孵化
+    if (isInEggPhase())
+    {
+        beatBounceOffsetY_  = 0.0f;
+        beatBounceVy_       = 0.0f;
+        beatSquashTicks_    = 0;
+        grooveBeatStreak_   = 0;
+        grooveActiveTicks_  = 0;
+        clipAlertTicks_     = 0;
+        clipShakeOffsetX_   = 0.0f;
+        vocalSwayPhase_     = 0.0f;
+        eggWobbleTicks      = 0;
+        bassSlowEma_        = bassSlowEma_ * 0.86f + bass * 0.14f;
+        prevBassTick_       = bass;
+        midHighSlowEma_     = midHighSlowEma_ * 0.86f + midHigh * 0.14f;
+        totalEnergySlowEma_ = totalEnergySlowEma_ * 0.90f + (bass + high) * 0.10f;
+        return;
+    }
+
+    if (audioReactionMode_ == AudioReactionMode::silentCompanion
+        || motionMode == MotionMode::carried
+        || motionMode == MotionMode::falling
+        || motionMode == MotionMode::dead)
+    {
+        prevBassTick_ = bass;
+        return;
+    }
+
+    const bool gentle = (audioReactionMode_ == AudioReactionMode::gentleListening);
+
+    // 1) 自适应慢基准包络更新（dB 归一化 [0..1] 空间用加性差值）
+    const float prevBassSlow    = bassSlowEma_;
+    const float prevBassFrame   = prevBassTick_;
+    const float prevMidHighSlow = midHighSlowEma_;
+    const float prevTotalSlow   = totalEnergySlowEma_;
+    bassSlowEma_        = bassSlowEma_ * 0.86f + bass * 0.14f;
+    prevBassTick_       = bass;
+    midHighSlowEma_     = midHighSlowEma_ * 0.86f + midHigh * 0.14f;
+    totalEnergySlowEma_ = totalEnergySlowEma_ * 0.90f + (bass + high) * 0.10f;
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    const float footY = getStageFloorYForHeight (sz.y) + (float) sz.y;
+    const float jumpScale = (float) juce::jmax (1, getPetSpriteScale()) * (gentle ? 0.55f : 1.0f);
+
+    // 2) True Peak 削波警报（>= -0.1 dBTP，实时帮制作人盯峰值表；连续 3 次举起像素 CLIP 红灯牌）
+    if (tpDbPeak >= -0.1f && clipCooldownTicks_ == 0)
+    {
+        clipCooldownTicks_    = 80; // 4s 冷却防刷屏
+        clipAlertTicks_       = 14;
+        ++clipAlertCount_;
+        ++consecutiveClipCount_;
+        if (hasAnimation ((int) PetAnim::shocked))
+            forceAnimation ((int) PetAnim::shocked, true);
+        else if (hasAnimation ((int) PetAnim::yell))
+            forceAnimation ((int) PetAnim::yell, true);
+
+        spawnClipAlertParticles (petGroundAnchorX, petPos.y + 2.0f);
+        interactiveBubbleIsClipAlert_ = true;
+        if (consecutiveClipCount_ >= 3)
+            showInteractiveBubble (y2k::tr ("CLIP x3!! Tap me for limiter calm~"), 58);
+        else if (tpDbPeak > 0.05f)
+            showInteractiveBubble (y2k::trf ("CLIP!! +{0} dBTP!", juce::String (tpDbPeak, 1)), 46);
+        else
+            showInteractiveBubble (y2k::tr ("CLIP!! 0 dBTP!"), 46);
+        return;
+    }
+
+    // 2b) #3 混音室单声道反相检测（phaseCorr < -0.30 持续 2 秒 → 左右青/红像素重影头晕警报）
+    if (audioTelemetry_.hasPhase && rmsPeak >= 0.06f && audioTelemetry_.phaseCorr < -0.30f)
+    {
+        ++antiPhaseHoldTicks_;
+        if (antiPhaseHoldTicks_ >= 40 && antiPhaseCooldownTicks_ == 0)
+        {
+            antiPhaseHoldTicks_     = 0;
+            antiPhaseCooldownTicks_ = 200; // 10s 冷却防刷屏
+            antiPhaseAlertTicks_    = 60;  // 3s 像素左右撕裂重影
+            ++antiPhaseAlertCount_;
+            if (hasAnimation ((int) PetAnim::shocked))
+                forceAnimation ((int) PetAnim::shocked, true);
+            spawnClipAlertParticles (petGroundAnchorX, petPos.y + 2.0f);
+            interactiveBubbleIsClipAlert_ = true;
+            showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("PHASE! Mono check! \xe2\x87\x84")), 60);
+        }
+    }
+    else
+    {
+        antiPhaseHoldTicks_ = juce::jmax (0, antiPhaseHoldTicks_ - 2);
+    }
+
+    // 3) 重音乐专属低频 Kick 鼓点检测（47–94 Hz 真超低频 + 响度门限 + 人声抑制比 + 节拍连击锁定）：
+    //    · 彻底过滤看视频人声/播客/轻柔背景音（人声中频远高于超低频，bass/mid 通常 < 0.38）
+    //    · 仅当真实播放重鼓点/强低音音乐（EDM / Hip-Hop / 摇滚 / 金属 / 重节拍流行）才触发蹦迪
+    const float bassRiseSlow        = bass - prevBassSlow;
+    const float bassRiseFast        = bass - prevBassFrame;
+    const bool  heavyLoudness       = (rmsPeak >= 0.16f);
+    const bool  hasHeavySubBass     = (bass >= 0.46f);
+    const bool  bassDominatesSpeech = (! audioTelemetry_.hasSpectrum || bass >= mid * 0.68f);
+    const bool  kickTransient       = heavyLoudness && hasHeavySubBass && bassDominatesSpeech
+                                      && (bassRiseSlow >= 0.065f || bassRiseFast >= 0.048f);
+    const bool  heavyBassBeat       = (! gentle && heavyLoudness && bass >= 0.64f && bassDominatesSpeech
+                                       && ticksSinceLastKick_ >= 9);
+    if ((kickTransient || heavyBassBeat) && kickCooldownTicks_ == 0)
+    {
+        kickCooldownTicks_ = 3; // 150ms 防抖（最高支持 200 BPM）
+
+        if (ticksSinceLastKick_ <= 26)
+        {
+            if (ticksSinceLastKick_ >= 5 && ticksSinceLastKick_ <= 24)
+            {
+                const float instBpm = 60.0f / ((float) ticksSinceLastKick_ * 0.05f);
+                if (instBpm >= 60.0f && instBpm <= 220.0f)
+                    estimatedLiveBpm_ = (estimatedLiveBpm_ > 1.0f)
+                                            ? (estimatedLiveBpm_ * 0.72f + instBpm * 0.28f)
+                                            : instBpm;
+            }
+            grooveBeatStreak_ = juce::jmin (96, grooveBeatStreak_ + 1);
+        }
+        else
+            grooveBeatStreak_ = 1;
+        ticksSinceLastKick_ = 0;
+
+        // 节拍锁定防误触：至少连续命中 2 拍有规律的重鼓，或单次极强超低音猛击（bass>=0.72 & rms>=0.28）才真正起跳蹦迪
+        const bool massiveSingleKick = (bass >= 0.72f && rmsPeak >= 0.28f && bassRiseSlow >= 0.095f);
+        if (grooveBeatStreak_ >= 2 || massiveSingleKick)
+        {
+            ++kickHitCount_;
+
+            // 唤醒打盹态，跟着重音乐开蹦
+            if (motionMode == MotionMode::sleeping || motionMode == MotionMode::drowsy)
+                switchMotionMode (MotionMode::patrol);
+
+            const float punch01 = juce::jlimit (0.25f, 1.0f,
+                                                juce::jmax (bassRiseSlow, bassRiseFast) * 5.0f + bass * 0.40f);
+            const float targetH = (3.6f + punch01 * 3.0f) * jumpScale;
+            beatBounceVy_ = -std::sqrt (2.0f * bounceGrav * targetH);
+            beatBounceOffsetY_ = juce::jmin (beatBounceOffsetY_, -1.5f);
+
+            spawnBeatSparkParticles (petGroundAnchorX, footY - 2.0f, gentle ? 2 : 4, true);
+
+            // 连续命中 3 脚重 Kick → 切入 Groove 蹦迪态（仅节制换一次开心动作，8s 内不频繁换图，保留 1 FPS 拓麻歌子味）
+            if (grooveBeatStreak_ >= 3)
+            {
+                grooveActiveTicks_ = 60; // 3.0s 持续节奏状态
+                if ((motionMode == MotionMode::patrol || motionMode == MotionMode::eating)
+                    && ! isBondSignatureAction (currentPatrolAction)
+                    && feedPhase == FeedPhase::none)
+                {
+                    if (grooveBeatStreak_ >= 12 && (grooveBeatStreak_ % 12 == 0)
+                        && getIntimacyLevel() >= 3 && ! gentle && motionMode == MotionMode::patrol)
+                    {
+                        audioAnimSwapCooldownTicks_ = 160;
+                        triggerBondSignatureAction (false);
+                    }
+                    else if (grooveBeatStreak_ == 3 && audioAnimSwapCooldownTicks_ == 0)
+                    {
+                        audioAnimSwapCooldownTicks_ = 160; // 8s 冷却，杜绝每拍切图乱闪
+                        const int grooveAnim = randomAnimFrom ({ (int) PetAnim::talkHappy,
+                                                                 (int) PetAnim::talkHappier,
+                                                                 (int) PetAnim::full });
+                        if (currentAnimId != grooveAnim)
+                            forceAnimation (grooveAnim, false);
+                    }
+                }
+
+                // 连踩 4 拍时偶尔喊出一句角色专属蹦迪台词（12s 冷却不刷屏）
+                if (grooveBeatStreak_ == 4 && beatLineCooldownTicks_ == 0 && interactiveBubbleTicks <= 0 && ! focused)
+                {
+                    beatLineCooldownTicks_ = 240;
+                    interactiveBubbleIsClipAlert_ = false;
+                    showInteractiveBubble (pickSpeciesBeatLine(), 46);
+                }
+            }
+        }
+    }
+    else if (ticksSinceLastKick_ > 28)
+    {
+        grooveBeatStreak_ = 0;
+    }
+
+    // 3b) 军鼓 / 拍手 / 踩镲小跳：严格限定在已锁定的重音乐 Groove 期（grooveActiveTicks_ > 0）才接力，
+    //     彻底杜绝普通人声视频辅音/气音误触发小跳！
+    const float mhRise = midHigh - prevMidHighSlow;
+    if (! gentle
+        && grooveActiveTicks_ > 0
+        && rmsPeak >= 0.16f
+        && bass >= 0.36f
+        && snareCooldownTicks_ == 0
+        && ticksSinceLastKick_ >= 4
+        && (beatBounceVy_ >= 0.0f || beatBounceOffsetY_ >= -6.0f * (float) curScale)
+        && midHigh >= 0.40f
+        && mhRise >= 0.065f)
+    {
+        snareCooldownTicks_ = 4;
+        ++snareHopCount_;
+        const float accent01 = juce::jlimit (0.2f, 1.0f, mhRise * 6.5f);
+        const float snareH = (2.0f + accent01 * 1.6f) * jumpScale;
+        beatBounceVy_ = -std::sqrt (2.0f * bounceGrav * snareH);
+        beatBounceOffsetY_ = juce::jmin (beatBounceOffsetY_, -1.0f);
+        spawnBeatSparkParticles (petGroundAnchorX, footY - 2.0f, 2, true);
+    }
+
+    // 4) 重音乐副歌 Drop 欢呼跃起（强超低频 + 强高频同步猛升）
+    const float totalRise = (bass + high) - prevTotalSlow;
+    if (! gentle
+        && rmsPeak >= 0.22f
+        && bass >= 0.56f && high >= 0.36f
+        && bassDominatesSpeech
+        && (grooveBeatStreak_ >= 2 || bass >= 0.70f)
+        && (totalRise >= 0.18f || (bass >= 0.68f && high >= 0.48f && totalRise >= 0.10f))
+        && dropCooldownTicks_ == 0)
+    {
+        dropCooldownTicks_ = 140; // 7s 冷却
+        grooveActiveTicks_ = 80;
+        ++dropBurstCount_;
+        const float dropH = 9.5f * jumpScale;
+        beatBounceVy_ = -std::sqrt (2.0f * bounceGrav * dropH);
+        beatBounceOffsetY_ = juce::jmin (beatBounceOffsetY_, -2.0f);
+        spawnBeatSparkParticles (petGroundAnchorX, petPos.y + 4.0f, 8, true);
+        if (getIntimacyLevel() >= 5 && motionMode == MotionMode::patrol && feedPhase == FeedPhase::none)
+            triggerBondSignatureAction (false);
+        if (interactiveBubbleTicks <= 0 && ! focused)
+        {
+            interactiveBubbleIsClipAlert_ = false;
+            showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("DROP!! \xe2\x98\x85\xe2\x99\xaa")), 48);
+        }
+    }
+
+    // 5) 立体声 L/R 声像跟随（仅重音乐播放期朝响度偏重的一侧看）
+    if (feedPhase == FeedPhase::none
+        && motionMode == MotionMode::patrol
+        && ! isBondSignatureAction (currentPatrolAction)
+        && (grooveActiveTicks_ > 0 || (heavyLoudness && hasHeavySubBass))
+        && std::abs (audioTelemetry_.stereoBalance) > 0.30f)
+    {
+        const bool preferRight = (audioTelemetry_.stereoBalance > 0.0f);
+        patrolMirrorX  = preferRight;
+        patrolFaceLeft = ! preferRight;
+    }
 }
 
 bool VirtuPetModule::isInEggPhase() const noexcept
@@ -2613,9 +4396,9 @@ juce::Rectangle<int> VirtuPetModule::getHudBounds() const
 
 VirtuPetModule::MotionMode VirtuPetModule::evaluateAutoMotionMode() const
 {
-    // egg/hatching 启动流程：蛋阶段等待音频，孵化阶段必须完整播放
+    // egg/hatching 启动流程：严格由真实音频信号驱动孵化（过滤微弱底噪 <= 0.02），孵化动画完整播完
     if (motionMode == MotionMode::egg)
-        return signalLevel01 > 0.0f ? MotionMode::hatching : MotionMode::egg;
+        return signalLevel01 > 0.02f ? MotionMode::hatching : MotionMode::egg;
 
     if (motionMode == MotionMode::hatching)
         return MotionMode::hatching;
@@ -2789,7 +4572,7 @@ juce::Image VirtuPetModule::getCurrentFrame() const
 
         const int maxIdx = juce::jmax (0, eggFrames.size() - 1);
         const int frameIdx = (motionMode == MotionMode::egg)
-            ? ((eggTapCount >= 2 && maxIdx >= 1) ? 1 : 0)
+            ? 0
             : juce::jlimit (0, maxIdx, currentFrameIdx);
         return eggFrames.getReference (frameIdx);
     }
@@ -2808,6 +4591,9 @@ juce::Image VirtuPetModule::getCurrentFrame() const
 
 int VirtuPetModule::getPetSpriteScale() const noexcept
 {
+    if (isFloating() || stageCallbacks_.moveWindowTopLeft != nullptr || desktopScaleExplicit_)
+        return juce::jlimit (1, 4, desktopScale_);
+
     const int w = getWidth();
     const int h = getHeight();
     if (h >= 320 && w >= 168)
@@ -2822,7 +4608,98 @@ juce::Point<int> VirtuPetModule::getScaledFrameSize (const juce::Image& frame) c
     if (frame.isNull())
         return { 0, 0 };
     const int s = getPetSpriteScale();
-    return { frame.getWidth() * s, frame.getHeight() * s };
+    const float dpi = getActiveDpiScale();
+    const int physMult = getPhysicalPixelMultiplierForDpi (s, dpi);
+    const float logicalScale = (float) physMult / dpi;
+    return { juce::jmax (1, (int) std::ceil ((float) frame.getWidth()  * logicalScale)),
+             juce::jmax (1, (int) std::ceil ((float) frame.getHeight() * logicalScale)) };
+}
+
+juce::Rectangle<int> VirtuPetModule::getFrameOpaquePixelRect (const juce::Image& frame) const noexcept
+{
+    if (frame.isNull())
+        return {};
+
+    const juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
+    if (bd.data == cachedInsetFramePixels_ && ! cachedOpaqueRect_.isEmpty())
+        return cachedOpaqueRect_;
+
+    const int w = frame.getWidth();
+    const int h = frame.getHeight();
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            if (bd.getPixelColour (x, y).getAlpha() >= 16)
+            {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+
+    cachedInsetFramePixels_ = bd.data;
+    if (maxX < minX || maxY < minY)
+    {
+        cachedInsetTopRow_ = 0;
+        cachedOpaqueRect_  = { 0, 0, w, h };
+    }
+    else
+    {
+        cachedInsetTopRow_ = minY;
+        cachedOpaqueRect_  = { minX, minY, maxX - minX + 1, maxY - minY + 1 };
+    }
+    return cachedOpaqueRect_;
+}
+
+int VirtuPetModule::getFrameVisualTopInsetPx (const juce::Image& frame) const noexcept
+{
+    if (frame.isNull())
+        return 0;
+
+    const auto opaque = getFrameOpaquePixelRect (frame);
+    const int s = getPetSpriteScale();
+    const float dpi = getActiveDpiScale();
+    const int physMult = getPhysicalPixelMultiplierForDpi (s, dpi);
+    const float logicalScale = (float) physMult / dpi;
+    return juce::jmax (0, (int) std::floor ((float) opaque.getY() * logicalScale));
+}
+
+juce::Rectangle<int> VirtuPetModule::getPetOpaqueVisualBounds() const noexcept
+{
+    const auto frame = getCurrentFrame();
+    if (frame.isNull())
+        return {};
+
+    const auto opaque = getFrameOpaquePixelRect (frame);
+    const auto sz     = getScaledFrameSize (frame);
+    const int  s      = getPetSpriteScale();
+    const float dpi   = getActiveDpiScale();
+    const int  physMult = getPhysicalPixelMultiplierForDpi (s, dpi);
+    const float logicalScale = (float) physMult / dpi;
+
+    const bool shouldMirrorPatrol = (motionMode == MotionMode::patrol)
+                                 && patrolMirrorX
+                                 && ! hasRightVariantFrames (currentAnimId);
+    const bool shouldMirrorEating = (motionMode == MotionMode::eating)
+                                 && eatingMirrorX
+                                 && ! hasRightVariantFrames (currentAnimId);
+    const bool shouldMirrorFeed   = (feedPhase == FeedPhase::chasing || feedPhase == FeedPhase::munching)
+                                 && feedMirrorX
+                                 && ! hasRightVariantFrames (currentAnimId);
+    const bool mirrorNow = shouldMirrorPatrol || shouldMirrorEating || shouldMirrorFeed;
+
+    const int relX = mirrorNow ? (frame.getWidth() - opaque.getRight()) : opaque.getX();
+    const int drawX = (int) std::floor (petPos.x);
+    const int drawY = (int) std::floor (petPos.y) + (int) std::round (beatBounceOffsetY_);
+    const int ox = drawX + (int) std::floor ((float) relX * logicalScale);
+    const int oy = drawY + (int) std::floor ((float) opaque.getY() * logicalScale);
+    const int ow = juce::jmax (4, (int) std::ceil ((float) opaque.getWidth() * logicalScale));
+    const int oh = juce::jmax (4, (int) std::ceil ((float) opaque.getHeight() * logicalScale));
+    return { ox, oy, juce::jmin (sz.x, ow), juce::jmin (sz.y, oh) };
 }
 
 float VirtuPetModule::getStageFloorYForHeight (int drawnFrameHeight) const noexcept
@@ -2830,15 +4707,9 @@ float VirtuPetModule::getStageFloorYForHeight (int drawnFrameHeight) const noexc
     const int areaH = getHeight();
     if (areaH <= 0)
         return 0.0f;
-    if (areaH < 180)
-        return (float) juce::jmax (0, areaH - drawnFrameHeight);
-
-    const int playTop = juce::jmin (hudHeight, areaH);
-    const int playH   = juce::jmax (0, areaH - playTop);
-    const int stageContentH = drawnFrameHeight + 24;
-    const int topPad  = juce::jmax (16, (playH - stageContentH) / 2 + 16);
-    const int maxFloorY = juce::jmax (playTop, areaH - drawnFrameHeight - 4);
-    return (float) juce::jlimit (playTop, maxFloorY, playTop + topPad);
+    // 无框任务栏 / 模块抬头贴地模式：脚底紧贴落脚面（下留 3px 像素接地影空间），顶部留足气泡+悬浮微胶囊空间
+    constexpr int kTaskbarFootMargin = 3;
+    return (float) juce::jmax (0, areaH - drawnFrameHeight - kTaskbarFootMargin);
 }
 
 juce::Rectangle<int> VirtuPetModule::getPetVisualBoundsFor (const juce::Image& frame,
@@ -2892,8 +4763,15 @@ juce::Rectangle<int> VirtuPetModule::getPetVisualBoundsFor (const juce::Image& f
         const int bubbleW = juce::jlimit (bubbleMinW, bubbleMaxW, textW + bubblePaddingX * 2);
         const int bubbleH = juce::jmax (14, textH + bubblePaddingY * 2);
 
+        const auto pillRc = focused ? getFloatingHudPillBounds() : juce::Rectangle<int>{};
+        const int headInsetPx = getFrameVisualTopInsetPx (frame);
+        const int stableVisualHeadTopY = (int) std::floor (getStageFloorYForHeight (sz.y)) + headInsetPx;
+        const int anchorTopY = (! pillRc.isEmpty())
+                                   ? pillRc.getY()
+                                   : juce::jmin ((int) std::floor (pos.y + beatBounceOffsetY_) + headInsetPx,
+                                                 stableVisualHeadTopY);
         auto bubble = juce::Rectangle<int> ((int) std::floor (pos.x) + sz.x / 2 - bubbleW / 2,
-                                            (int) std::floor (pos.y) - bubbleH - 4,
+                                            anchorTopY - bubbleH - 4,
                                             bubbleW,
                                             bubbleH);
         bubble = bubble.withX (juce::jlimit (0, juce::jmax (0, getWidth() - bubble.getWidth()), bubble.getX()));
@@ -3001,7 +4879,9 @@ void VirtuPetModule::flushVisualRepaintQueue (bool forceNow)
         return;
     }
 
-    const auto dirty = queuedPetDirtyBounds.getIntersection (getLocalBounds());
+    const auto dirty = (isFloating() || stageCallbacks_.moveWindowTopLeft != nullptr)
+                           ? getLocalBounds()
+                           : queuedPetDirtyBounds.getIntersection (getLocalBounds());
     hasQueuedPetDirty = false;
     queuedPetDirtyBounds = {};
 
@@ -3387,7 +5267,51 @@ void VirtuPetModule::stepPatrolAction()
     if (motionMode != MotionMode::patrol)
         return;
 
-    const bool allowMovement = (! focused) || (currentPatrolAction == PatrolAction::affectionDash);
+    // #6 悬空拿零食逗宠：小宠仰头锁定鼠标指针，左右小跑跟追 + 原地兴奋踮脚跳！
+    if (snackBaitActive_)
+    {
+        ++snackBaitHopTick_;
+        const float targetX = (float) snackBaitLocalPos_.x;
+        const float dx = targetX - petGroundAnchorX;
+        patrolFaceLeft = (dx < 0.0f);
+        patrolMirrorX  = (dx > 0.0f);
+        if (std::abs (dx) > 6.0f)
+        {
+            const float step = juce::jlimit (-2.2f, 2.2f, dx * 0.20f);
+            petGroundAnchorX = juce::jlimit (20.0f, (float) juce::jmax (24, getWidth() - 20), petGroundAnchorX + step);
+        }
+        const auto frame = getCurrentFrame();
+        if (! frame.isNull())
+        {
+            const auto sz = getScaledFrameSize (frame);
+            const float floorY = getStageFloorYForHeight (sz.y);
+            const float hop = std::abs (std::sin ((float) snackBaitHopTick_ * 0.35f)) * (float) (3 * juce::jmax (1, getPetSpriteScale()));
+            petPos.x = petGroundAnchorX - (float) sz.x * 0.5f;
+            petPos.y = floorY - hop;
+        }
+        enqueuePetDirtyRepaint (getLocalBounds());
+        return;
+    }
+
+    // #9 边缘坐下晃脚状态：暂停横向移动，安静晃脚听歌（悬停 / 重音乐 / 投喂即刻起身）
+    if (edgeSittingTicks_ > 0)
+    {
+        if (focused || grooveActiveTicks_ > 0 || ! activeSnacks.empty() || activeToyKind_ != DesktopToyKind::none)
+        {
+            edgeSittingTicks_ = 0;
+        }
+        else
+        {
+            --edgeSittingTicks_;
+            ++edgeSitAnimTick_;
+            if (signalLevel01 > 0.03f && (edgeSitAnimTick_ % 38 == 0) && activeParticles.size() < 8)
+                spawnBeatSparkParticles (petGroundAnchorX, petPos.y + 4.0f, 1, true);
+            enqueuePetDirtyRepaint (getLocalBounds());
+            return;
+        }
+    }
+
+    const bool allowMovement = ! isDesktopMovementPaused() && ! stayPutMode_;
 
     auto finishCurrentAction = [this]()
     {
@@ -3424,8 +5348,23 @@ void VirtuPetModule::stepPatrolAction()
 
     if (patrolActionTicksRemaining > 0)
     {
-        if (allowMovement)
-            petGroundAnchorX += patrolActionMoveDir * patrolActionSpeedPxPerTick;
+        bool hitDesktopEdge = false;
+        const float stepDx = allowMovement ? (patrolActionMoveDir * patrolActionSpeedPxPerTick) : 0.0f;
+        bool shiftedDesktop = false;
+        if (std::abs (stepDx) > 0.001f)
+        {
+            // 永久脱离态：优先平移整个透明小窗沿整块屏幕任务栏自由巡逻（无静止地面道具时）
+            if (tryShiftDesktopWindowX (stepDx * (float) juce::jmax (1, getPetSpriteScale()) * 0.75f, hitDesktopEdge))
+            {
+                shiftedDesktop = true;
+                const float midX = (float) getWidth() * 0.5f;
+                petGroundAnchorX = petGroundAnchorX * 0.85f + midX * 0.15f;
+            }
+            else
+            {
+                petGroundAnchorX += stepDx;
+            }
+        }
 
         if (jumpFightActive)
             stepJumpFight();
@@ -3440,23 +5379,46 @@ void VirtuPetModule::stepPatrolAction()
 
         if (isEdgeStopAction)
         {
-            const auto frame = getCurrentFrame();
-            if (! frame.isNull())
+            if (hitDesktopEdge)
             {
-                const auto area = getLocalBounds();
-                const auto playArea = area.withTrimmedTop (juce::jmin (hudHeight, area.getHeight()));
-                const float halfW = (float) getScaledFrameSize (frame).x * 0.5f;
-                const float anchorMin = juce::jmin (halfW, (float) playArea.getWidth() - halfW);
-                const float anchorMax = juce::jmax (halfW, (float) playArea.getWidth() - halfW);
-
-                petGroundAnchorX = juce::jlimit (anchorMin, anchorMax, petGroundAnchorX);
-
-                const bool hitLeftEdge = petGroundAnchorX <= anchorMin + 0.01f;
-                const bool hitRightEdge = petGroundAnchorX >= anchorMax - 0.01f;
-                if (hitLeftEdge || hitRightEdge)
+                // #9 到达屏幕/平台边缘时有概率乖乖坐下晃脚听歌 5–8 秒（零干扰、极治愈）
+                if (! offlineDeterministicClock_ && edgeSitCooldownTicks_ == 0
+                    && edgeSittingTicks_ <= 0 && ! focused && ! snackBaitActive_
+                    && grooveActiveTicks_ <= 0 && activeSnacks.empty()
+                    && juce::Random::getSystemRandom().nextFloat() < 0.38f)
                 {
-                    finishCurrentAction();
-                    return;
+                    edgeSittingTicks_     = 100 + juce::Random::getSystemRandom().nextInt (61);
+                    edgeSitCooldownTicks_ = 320;
+                    edgeSitOnRight_       = (patrolActionMoveDir > 0.0f);
+                    edgeSitAnimTick_      = 0;
+                    patrolActionMoveDir   = 0.0f;
+                    patrolActionSpeedPxPerTick = 0.0f;
+                    forceAnimation ((int) PetAnim::lookAround, false);
+                }
+                finishCurrentAction();
+                return;
+            }
+
+            if (! shiftedDesktop)
+            {
+                const auto frame = getCurrentFrame();
+                if (! frame.isNull())
+                {
+                    const auto area = getLocalBounds();
+                    const auto playArea = area.withTrimmedTop (juce::jmin (hudHeight, area.getHeight()));
+                    const float halfW = (float) getScaledFrameSize (frame).x * 0.5f;
+                    const float anchorMin = juce::jmin (halfW, (float) playArea.getWidth() - halfW);
+                    const float anchorMax = juce::jmax (halfW, (float) playArea.getWidth() - halfW);
+
+                    petGroundAnchorX = juce::jlimit (anchorMin, anchorMax, petGroundAnchorX);
+
+                    const bool hitLeftEdge = petGroundAnchorX <= anchorMin + 0.01f;
+                    const bool hitRightEdge = petGroundAnchorX >= anchorMax - 0.01f;
+                    if (hitLeftEdge || hitRightEdge)
+                    {
+                        finishCurrentAction();
+                        return;
+                    }
                 }
             }
         }
@@ -3481,17 +5443,49 @@ void VirtuPetModule::stepPatrolAction()
     const auto playArea = area.withTrimmedTop (juce::jmin (hudHeight, area.getHeight()));
     const float playCenterX = (float) playArea.getWidth() * 0.5f;
 
-    if (petGroundAnchorX <= playCenterX)
+    // 永久脱离态：根据窗口在当前落脚平台（模块抬头 / 控制区 / 任务栏）的左右边界选方向（原地待命模式下禁止漫游行走）
+    if (! stayPutMode_)
     {
-        // 在左侧：不随机到行为1和3（向左）
-        candidates.add (PatrolAction::lookRightSlow);
-        candidates.add (PatrolAction::moveRightFast);
-    }
-    else
-    {
-        // 在右侧：不随机到行为2和4（向右）
-        candidates.add (PatrolAction::lookLeftSlow);
-        candidates.add (PatrolAction::moveLeftFast);
+        if (stageCallbacks_.getMonitorWorkArea && stageCallbacks_.getWindowScreenBounds)
+        {
+            const auto win = stageCallbacks_.getWindowScreenBounds();
+            LandingSurface surf;
+            if (! win.isEmpty() && findCurrentPerchedSurface (surf))
+            {
+                const float anchorX = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+                const int footX = win.getX() + (int) std::round (anchorX);
+                const int margin = (surf.kind == SurfaceKind::taskbar) ? 64 : 26;
+                const bool nearLeft  = (footX <= surf.leftX + margin);
+                const bool nearRight = (footX >= surf.rightX - margin);
+                if (! nearRight)
+                {
+                    candidates.add (PatrolAction::lookRightSlow);
+                    candidates.add (PatrolAction::moveRightFast);
+                }
+                if (! nearLeft)
+                {
+                    candidates.add (PatrolAction::lookLeftSlow);
+                    candidates.add (PatrolAction::moveLeftFast);
+                }
+            }
+            else
+            {
+                candidates.add (PatrolAction::lookRightSlow);
+                candidates.add (PatrolAction::lookLeftSlow);
+            }
+        }
+        else if (petGroundAnchorX <= playCenterX)
+        {
+            // 在左侧：不随机到行为1和3（向左）
+            candidates.add (PatrolAction::lookRightSlow);
+            candidates.add (PatrolAction::moveRightFast);
+        }
+        else
+        {
+            // 在右侧：不随机到行为2和4（向右）
+            candidates.add (PatrolAction::lookLeftSlow);
+            candidates.add (PatrolAction::moveLeftFast);
+        }
     }
 
     candidates.add (PatrolAction::talk);
@@ -3563,7 +5557,6 @@ void VirtuPetModule::restorePersistentState (const juce::String& savedRoleName,
                     roleName = savedRoleName;
                     currentAnimId = 1;
                     currentFrameIdx = 0;
-                    eggTapCount = 0;
                     eggWobbleTicks = 0;
                     interactiveBubbleTicks = 0;
                     interactiveBubbleText.clear();
@@ -3588,12 +5581,39 @@ void VirtuPetModule::restorePersistentState (const juce::String& savedRoleName,
 juce::ValueTree VirtuPetModule::saveModuleSpecificState() const
 {
     juce::ValueTree st ("state");
-    st.setProperty ("intimacyPoints", intimacyPoints_, nullptr);
-    st.setProperty ("intimacyLevel",  getIntimacyLevel(), nullptr);
+    st.setProperty ("intimacySchemaVersion",    2, nullptr);
+    st.setProperty ("intimacyPoints",           intimacyPoints_, nullptr);
+    st.setProperty ("intimacyLevel",            getIntimacyLevel(), nullptr);
+    st.setProperty ("companionSeconds",         companionSeconds_, nullptr);
+    st.setProperty ("musicCompanionSeconds",    musicCompanionSeconds_, nullptr);
+    st.setProperty ("companionBondProgressSec", companionBondProgressSec_, nullptr);
+    st.setProperty ("dailyBondDay",             dailyBondDay_, nullptr);
+    st.setProperty ("dailyPatBondEarned",       dailyPatBondEarned_, nullptr);
+    st.setProperty ("dailyFeedBondEarned",      dailyFeedBondEarned_, nullptr);
+    st.setProperty ("dailyBeatCatchBondEarned", dailyBeatCatchBondEarned_, nullptr);
+    st.setProperty ("desktopScale",             desktopScale_, nullptr);
+    st.setProperty ("audioReactionMode",        (int) audioReactionMode_, nullptr);
+    st.setProperty ("taskbarClickThrough",      taskbarClickThrough_, nullptr);
+    st.setProperty ("stayPutMode",              stayPutMode_, nullptr);
+    st.setProperty ("autoHideOnFullscreen",     autoHideOnFullscreen_, nullptr);
+    st.setProperty ("hatchOnboardingDone",      hatchOnboardingDone_, nullptr);
+    st.setProperty ("tasteTotalMusicSec",       tasteTotalMusicSec_, nullptr);
+    st.setProperty ("tasteBassSec",             tasteBassSec_, nullptr);
+    st.setProperty ("tasteHighSec",             tasteHighSec_, nullptr);
+    st.setProperty ("tasteLateNightSec",        tasteLateNightSec_, nullptr);
+    st.setProperty ("tasteLoudMixSec",          tasteLoudMixSec_, nullptr);
+    if (favoriteTrackTitle_.isNotEmpty())
+    {
+        st.setProperty ("favoriteTrackTitle",   favoriteTrackTitle_.substring (0, 48), nullptr);
+        st.setProperty ("favoriteTrackCount",   favoriteTrackCount_, nullptr);
+    }
     if (roleName.isNotEmpty())
         st.setProperty ("roleName", roleName, nullptr);
     st.setProperty ("hunger", (double) hunger, nullptr);
     st.setProperty ("health", (double) health, nullptr);
+    const auto dexTree = y2k::petdex::DexStore::getInstance().toValueTree();
+    if (dexTree.isValid() && dexTree.getNumChildren() > 0)
+        st.appendChild (dexTree, nullptr);
     return st;
 }
 
@@ -3602,34 +5622,126 @@ void VirtuPetModule::restoreModuleSpecificState (const juce::ValueTree& state)
     if (! state.isValid())
     {
         intimacyPoints_ = 0;
+        companionSeconds_ = 0.0;
+        musicCompanionSeconds_ = 0.0;
+        companionBondProgressSec_ = 0.0;
+        dailyBondDay_ = getCurrentLocalYyyymmdd();
+        dailyPatBondEarned_ = 0;
+        dailyFeedBondEarned_ = 0;
+        patBondCooldownSec_ = 0.0;
+        patCapHintShownToday_ = false;
         repaintSelfAndParent (getHudBounds());
         return;
     }
 
+    const int schemaVer = (int) state.getProperty ("intimacySchemaVersion", 1);
     int restoredPts = 0;
-    if (state.hasProperty ("intimacyPoints"))
+    if (schemaVer >= 2)
     {
-        restoredPts = juce::jlimit (0, 9999, (int) state.getProperty ("intimacyPoints", 0));
+        if (state.hasProperty ("intimacyPoints"))
+            restoredPts = juce::jlimit (0, 9999, (int) state.getProperty ("intimacyPoints", 0));
+        else if (state.hasProperty ("intimacyLevel"))
+            restoredPts = getIntimacyThresholdForLevel ((int) state.getProperty ("intimacyLevel", 1));
     }
-    else if (state.hasProperty ("intimacyLevel"))
+    else
     {
-        static constexpr int kThresholds[9] = { 0, 2, 5, 9, 14, 20, 27, 35, 45 };
-        const int lvl = juce::jlimit (1, 9, (int) state.getProperty ("intimacyLevel", 1));
-        restoredPts = kThresholds[lvl - 1];
+        // 兼容 v3.7.0 旧存档（原 0..45 曲线）：按原等级无损映射到新版陪伴时长曲线，不让老玩家掉级
+        static constexpr int kLegacyThresholds[9] = { 0, 2, 5, 9, 14, 20, 27, 35, 45 };
+        int legacyLvl = 1;
+        if (state.hasProperty ("intimacyPoints"))
+        {
+            const int oldPts = juce::jlimit (0, 9999, (int) state.getProperty ("intimacyPoints", 0));
+            for (int i = 8; i >= 0; --i)
+            {
+                if (oldPts >= kLegacyThresholds[i])
+                {
+                    legacyLvl = i + 1;
+                    break;
+                }
+            }
+        }
+        else if (state.hasProperty ("intimacyLevel"))
+        {
+            legacyLvl = juce::jlimit (1, 9, (int) state.getProperty ("intimacyLevel", 1));
+        }
+        restoredPts = getIntimacyThresholdForLevel (legacyLvl);
     }
+
+    companionSeconds_         = juce::jmax (0.0, (double) state.getProperty ("companionSeconds", 0.0));
+    musicCompanionSeconds_    = juce::jmax (0.0, (double) state.getProperty ("musicCompanionSeconds", 0.0));
+    companionBondProgressSec_ = juce::jlimit (0.0, kCompanionSecPerBondPoint * 2.0,
+                                              (double) state.getProperty ("companionBondProgressSec", 0.0));
+    dailyBondDay_             = (int) state.getProperty ("dailyBondDay", getCurrentLocalYyyymmdd());
+    dailyPatBondEarned_       = juce::jlimit (0, kDailyPatBondCap,  (int) state.getProperty ("dailyPatBondEarned", 0));
+    dailyFeedBondEarned_      = juce::jlimit (0, kDailyFeedBondCap, (int) state.getProperty ("dailyFeedBondEarned", 0));
+    dailyBeatCatchBondEarned_ = juce::jlimit (0, kDailyBeatCatchBondCap, (int) state.getProperty ("dailyBeatCatchBondEarned", 0));
+    tasteTotalMusicSec_       = juce::jmax (0.0, (double) state.getProperty ("tasteTotalMusicSec", 0.0));
+    tasteBassSec_             = juce::jmax (0.0, (double) state.getProperty ("tasteBassSec", 0.0));
+    tasteHighSec_             = juce::jmax (0.0, (double) state.getProperty ("tasteHighSec", 0.0));
+    tasteLateNightSec_        = juce::jmax (0.0, (double) state.getProperty ("tasteLateNightSec", 0.0));
+    tasteLoudMixSec_          = juce::jmax (0.0, (double) state.getProperty ("tasteLoudMixSec", 0.0));
+    favoriteTrackTitle_       = state.getProperty ("favoriteTrackTitle").toString().substring (0, 48);
+    favoriteTrackCount_       = juce::jmax (0, (int) state.getProperty ("favoriteTrackCount", 0));
+    if (const auto dexChild = state.getChildWithName ("dex"); dexChild.isValid())
+        y2k::petdex::DexStore::getInstance().mergeFromValueTree (dexChild, false);
+    patBondCooldownSec_       = 0.0;
+    patCapHintShownToday_     = false;
+    ensureDailyBondDayCurrent();
+
+    if (state.hasProperty ("desktopScale"))
+    {
+        desktopScale_ = juce::jlimit (1, 4, (int) state.getProperty ("desktopScale", 1));
+        desktopScaleExplicit_ = true;
+        const auto sz = computeStageSizeForScale (desktopScale_);
+        setDefaultSize (sz.x, sz.y);
+    }
+
+    if (state.hasProperty ("audioReactionMode"))
+    {
+        const int modeInt = juce::jlimit (0, 2, (int) state.getProperty ("audioReactionMode", 0));
+        audioReactionMode_ = static_cast<AudioReactionMode> (modeInt);
+    }
+
+    if (state.hasProperty ("taskbarClickThrough"))
+        taskbarClickThrough_ = (bool) state.getProperty ("taskbarClickThrough", false);
+
+    if (state.hasProperty ("stayPutMode"))
+        stayPutMode_ = (bool) state.getProperty ("stayPutMode", false);
+
+    if (state.hasProperty ("autoHideOnFullscreen"))
+        autoHideOnFullscreen_ = (bool) state.getProperty ("autoHideOnFullscreen", true);
+
+    if (state.hasProperty ("hatchOnboardingDone"))
+        hatchOnboardingDone_ = (bool) state.getProperty ("hatchOnboardingDone", false);
 
     if (state.hasProperty ("roleName"))
     {
         const auto stRole = state.getProperty ("roleName").toString();
+        const float stHng = (float) (double) state.getProperty ("hunger", (double) hunger);
+        const float stHp  = (float) (double) state.getProperty ("health", (double) health);
         if (stRole.isNotEmpty() && (stRole != roleName || isInEggPhase()))
         {
-            const float stHng = (float) (double) state.getProperty ("hunger", (double) hunger);
-            const float stHp  = (float) (double) state.getProperty ("health", (double) health);
             restorePersistentState (stRole, stHng, stHp);
         }
+        else
+        {
+            if (state.hasProperty ("hunger"))
+                hunger = juce::jlimit (0.0f, 100.0f, stHng);
+            if (state.hasProperty ("health"))
+                health = juce::jlimit (0.0f, 100.0f, stHp);
+        }
+    }
+    else
+    {
+        if (state.hasProperty ("hunger"))
+            hunger = juce::jlimit (0.0f, 100.0f, (float) (double) state.getProperty ("hunger", (double) hunger));
+        if (state.hasProperty ("health"))
+            health = juce::jlimit (0.0f, 100.0f, (float) (double) state.getProperty ("health", (double) health));
     }
 
     intimacyPoints_ = restoredPts;
+    if (! isInEggPhase() && roleName.isNotEmpty())
+        syncCurrentPetToDex();
     repaintSelfAndParent (getHudBounds());
 }
 
@@ -3676,7 +5788,13 @@ void VirtuPetModule::stepWander()
 
         case MotionMode::toilet:
             petPos.y = floorY;
-            toiletTicksRemaining = juce::jmax (0, toiletTicksRemaining - 1);
+            if (toiletTicksRemaining > 0)
+            {
+                --toiletTicksRemaining;
+                // #5 如厕结束瞬间在脚边掉出一坨经典 1 FPS 冒热气像素便便，点击即可水波冲走！
+                if (toiletTicksRemaining == 0)
+                    spawnPixelPoopNow();
+            }
             break;
 
         case MotionMode::patrol:
@@ -3693,6 +5811,12 @@ void VirtuPetModule::stepWander()
 
         case MotionMode::falling:
         {
+            if (desktopFalling_)
+            {
+                petPos.y = floorY;
+                break;
+            }
+
             fallVelocityPxPerTick += gravityPxPerTick2;
             petPos.y += fallVelocityPxPerTick;
 
@@ -3753,18 +5877,35 @@ void VirtuPetModule::stepWander()
                                                           100.0f,
                                                           eatingMoveSpeedPxPerTick * 0.5f,
                                                           eatingMoveSpeedPxPerTick * 1.8f);
-            petGroundAnchorX += eatingMoveDir * eatingSpeedByHealth;
-            if (petGroundAnchorX <= anchorMin + 0.01f)
+            if (! isDesktopMovementPaused() && ! stayPutMode_)
             {
-                petGroundAnchorX = anchorMin;
-                eatingMoveDir = 1.0f;
-                eatingMirrorX = true;
-            }
-            else if (petGroundAnchorX >= anchorMax - 0.01f)
-            {
-                petGroundAnchorX = anchorMax;
-                eatingMoveDir = -1.0f;
-                eatingMirrorX = false;
+                bool hitDesktopEdge = false;
+                if (tryShiftDesktopWindowX (eatingMoveDir * eatingSpeedByHealth * (float) juce::jmax (1, getPetSpriteScale()) * 0.65f, hitDesktopEdge))
+                {
+                    const float midX = (float) getWidth() * 0.5f;
+                    petGroundAnchorX = petGroundAnchorX * 0.85f + midX * 0.15f;
+                    if (hitDesktopEdge)
+                    {
+                        eatingMoveDir = -eatingMoveDir;
+                        eatingMirrorX = (eatingMoveDir > 0.0f);
+                    }
+                }
+                else
+                {
+                    petGroundAnchorX += eatingMoveDir * eatingSpeedByHealth;
+                    if (petGroundAnchorX <= anchorMin + 0.01f)
+                    {
+                        petGroundAnchorX = anchorMin;
+                        eatingMoveDir = 1.0f;
+                        eatingMirrorX = true;
+                    }
+                    else if (petGroundAnchorX >= anchorMax - 0.01f)
+                    {
+                        petGroundAnchorX = anchorMax;
+                        eatingMoveDir = -1.0f;
+                        eatingMirrorX = false;
+                    }
+                }
             }
             break;
         }
@@ -3802,54 +5943,138 @@ void VirtuPetModule::stepWander()
 
 juce::Rectangle<int> VirtuPetModule::getFocusBounds() const
 {
-    return getLocalBounds().reduced (1);
+    return getFloatingHudPillBounds();
+}
+
+juce::Rectangle<int> VirtuPetModule::getPetBodyHitBounds() const
+{
+    const auto frame = getCurrentFrame();
+    const auto sz = frame.isNull()
+                        ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
+                        : getScaledFrameSize (frame);
+    const int headInsetPx = frame.isNull() ? 0 : getFrameVisualTopInsetPx (frame);
+    const int px = (int) std::floor (petPos.x);
+    const int py = (int) std::floor (petPos.y + beatBounceOffsetY_) + headInsetPx;
+    const int bodyH = juce::jmax (16, sz.y - headInsetPx);
+    return juce::Rectangle<int> (px, py, sz.x, bodyH).expanded (8, 8).getIntersection (getLocalBounds());
+}
+
+juce::Rectangle<int> VirtuPetModule::getFloatingHudPillBounds() const
+{
+    if (getWidth() < 80 || getHeight() < 64)
+        return {};
+
+    const auto frame = getCurrentFrame();
+    const auto sz = frame.isNull()
+                        ? juce::Point<int> { 40 * getPetSpriteScale(), 40 * getPetSpriteScale() }
+                        : getScaledFrameSize (frame);
+    const int headInsetPx = frame.isNull() ? 0 : getFrameVisualTopInsetPx (frame);
+    const int pillW = juce::jlimit (120, juce::jmax (120, getWidth() - 8), 180);
+    const int pillH = 44;
+    const int cx = hasPetPosition ? ((int) std::floor (petPos.x) + sz.x / 2) : (getWidth() / 2);
+    // 垂直锚定到精灵真实头顶（跳过 PNG 顶部透明空白），并稳态贴地不随 Kick 抖动
+    const int stableVisualHeadTop = (int) std::floor (getStageFloorYForHeight (sz.y)) + headInsetPx;
+    const int px = juce::jlimit (4, juce::jmax (4, getWidth() - pillW - 4), cx - pillW / 2);
+    const int py = juce::jlimit (4, juce::jmax (4, getHeight() - pillH - 4), stableVisualHeadTop - pillH - 6);
+    return { px, py, pillW, pillH };
+}
+
+juce::Rectangle<int> VirtuPetModule::getHoverHudBridgeBounds() const
+{
+    if (! focused)
+        return {};
+    const auto pill = getFloatingHudPillBounds();
+    const auto body = getPetBodyHitBounds();
+    if (pill.isEmpty() || body.isEmpty())
+        return {};
+
+    const int topY = juce::jmin (pill.getBottom(), body.getY());
+    const int botY = juce::jmax (pill.getBottom(), body.getY() + 12);
+    const int leftX  = juce::jmin (pill.getX(), body.getX());
+    const int rightX = juce::jmax (pill.getRight(), body.getRight());
+    return juce::Rectangle<int> (leftX, topY, juce::jmax (1, rightX - leftX), juce::jmax (1, botY - topY))
+        .getIntersection (getLocalBounds());
 }
 
 juce::Rectangle<int> VirtuPetModule::getDeleteButtonBounds() const
 {
-    auto focus = getFocusBounds();
-    return { focus.getRight() - deleteButtonSize - 2, focus.getY() + 2, deleteButtonSize, deleteButtonSize };
-}
-
-juce::Rectangle<int> VirtuPetModule::getFeedButtonBounds() const
-{
-    if (! focused || getWidth() < 36 || getHeight() < 48)
-        return {};
-    auto focus = getFocusBounds();
-    if (getWidth() < 96)
-        return { focus.getX() + 2, 19, 15, 15 };
-    const int btnW = (getWidth() < 140) ? 38 : 44;
-    return { focus.getX() + 3, 19, btnW, 15 };
+    return {};
 }
 
 juce::Rectangle<int> VirtuPetModule::getIntimacyBadgeBounds() const
 {
-    if (! focused || getWidth() < 64 || getHeight() < 64)
+    if (! focused)
         return {};
+    const auto pill = getFloatingHudPillBounds();
+    if (pill.isEmpty())
+        return {};
+    auto topRow = pill.reduced (4, 3).removeFromTop (15);
+    constexpr int badgeW = 42;
+    return topRow.removeFromRight (juce::jmin (badgeW, topRow.getWidth()));
+}
 
-    const auto focus = getFocusBounds();
-    constexpr int badgeW = 40;
+juce::Rectangle<int> VirtuPetModule::getFeedButtonBounds() const
+{
+    if (! focused)
+        return {};
+    const auto pill = getFloatingHudPillBounds();
+    if (pill.isEmpty())
+        return {};
+    auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
+    const bool hasTrick = (! isInEggPhase() && getIntimacyLevel() >= 3);
+    const int scaleW = 24;
+    const int menuW  = 18;
+    const int availW = juce::jmax (24, botRow.getWidth() - scaleW - menuW - 6);
+    const int feedW  = hasTrick ? juce::jmax (38, (availW - 3) / 2) : availW;
+    return { botRow.getX(), botRow.getY(), feedW, botRow.getHeight() };
+}
 
-    if (getWidth() >= 180)
-    {
-        const auto delRc = getDeleteButtonBounds();
-        return { delRc.getX() - 3 - badgeW, 19, badgeW, 15 };
-    }
+juce::Rectangle<int> VirtuPetModule::getTrickButtonBounds() const
+{
+    if (! focused || isInEggPhase() || getIntimacyLevel() < 3)
+        return {};
+    const auto pill = getFloatingHudPillBounds();
+    if (pill.isEmpty())
+        return {};
+    auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
+    const auto feedRc  = getFeedButtonBounds();
+    const auto scaleRc = getScaleButtonBounds();
+    const int x0 = feedRc.getRight() + 3;
+    const int x1 = scaleRc.getX() - 3;
+    if (x1 - x0 < 26)
+        return {};
+    return { x0, botRow.getY(), x1 - x0, botRow.getHeight() };
+}
 
-    if (getHeight() >= 84)
-        return { focus.getRight() - 3 - badgeW, 36, badgeW, 14 };
+juce::Rectangle<int> VirtuPetModule::getScaleButtonBounds() const
+{
+    if (! focused)
+        return {};
+    const auto pill = getFloatingHudPillBounds();
+    if (pill.isEmpty())
+        return {};
+    auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
+    botRow.removeFromRight (18 + 3); // 为右侧 [...] 快捷菜单按钮预留空间
+    return botRow.removeFromRight (24);
+}
 
-    const auto delRc = getDeleteButtonBounds();
-    const int leftAnchor = getFeedButtonBounds().getRight();
-    if (delRc.getX() - leftAnchor >= badgeW + 6)
-        return { delRc.getX() - 3 - badgeW, 19, badgeW, 15 };
-
-    return {};
+juce::Rectangle<int> VirtuPetModule::getMenuButtonBounds() const
+{
+    if (! focused)
+        return {};
+    const auto pill = getFloatingHudPillBounds();
+    if (pill.isEmpty())
+        return {};
+    auto botRow = pill.reduced (4, 3).withTrimmedTop (18);
+    return botRow.removeFromRight (18);
 }
 
 void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
 {
     juce::PopupMenu menu;
+    // Bug #1 修复：显式继承 PinkXPLookAndFeel（避免 JUCE 回退默认深灰原生菜单样式）
+    menu.setLookAndFeel (&getLookAndFeel());
+
     juce::String header = y2k::tr ("VirtuPet");
     if (roleName.isNotEmpty() && ! isInEggPhase())
     {
@@ -3860,52 +6085,240 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
     }
     menu.addSectionHeader (header);
 
+    if (! isInEggPhase())
+    {
+        const auto personaTitle = getMusicTastePersonaTitle();
+        if (personaTitle.isNotEmpty())
+            menu.addItem (99, y2k::trf ("Music Taste: {0}", personaTitle), false, false);
+    }
+
+    // ---- 第一段：高频日常互动 ----
+    if (needsMedicineCapsule())
+        menu.addItem (5, y2k::tr ("Give Pixel Capsule (+HP Cure)"));
+    if (! activePoops_.empty())
+        menu.addItem (6, y2k::tr ("Flush Pixel Poop"));
     menu.addItem (1, y2k::tr ("Feed Pet"));
+    if (! isInEggPhase())
+        menu.addItem (7, snackBaitActive_
+                             ? y2k::tr ("Cancel Snack Tease")
+                             : y2k::tr ("Tease with Snack (Move Mouse, Click to Drop)"));
+
+    if (! isInEggPhase())
+    {
+        juce::PopupMenu playMenu;
+        playMenu.setLookAndFeel (&getLookAndFeel());
+        playMenu.addItem (41, y2k::tr ("Toss Pixel Bouncy Ball"),
+                          true, activeToyKind_ == DesktopToyKind::bouncyBall);
+        playMenu.addItem (42, y2k::tr ("Drop Mini Cassette Tape"),
+                          true, activeToyKind_ == DesktopToyKind::miniCassette);
+        if (activeToyKind_ != DesktopToyKind::none)
+            playMenu.addItem (43, y2k::tr ("Put Toy Away"));
+        playMenu.addSeparator();
+        playMenu.addItem (44, y2k::tr (juce::String::fromUTF8 ("Mini-Game: Beat Catch \xe2\x99\xaa")));
+        menu.addSubMenu (y2k::tr ("Toys & Mini-Games"), playMenu);
+    }
 
     if (! isInEggPhase() && getIntimacyLevel() >= 3)
         menu.addItem (4, y2k::tr (juce::String::fromUTF8 ("Perform Bond Trick \xe2\x99\xaa")));
 
-    const bool hasWsMenu = (bool) onRightClick;
-    const bool canRemove = (! isPanelLayoutLocked (*this)) && (bool) onCloseClicked;
-    if (hasWsMenu || canRemove)
+    // ---- 第二段：档案与 20 种图鉴 ----
+    menu.addSeparator();
+    menu.addItem (51, y2k::tr ("Pet Profile & Stats..."));
+    menu.addItem (50, y2k::trf ("Pixel Dex ({0}/{1})...",
+                                juce::String (getUnlockedDexCount()),
+                                juce::String (kTotalDexSpecies)));
+
+    // ---- 第三段：桌宠设置二级子菜单（低频设置统一收纳，右键一级清爽一半）----
+    {
+        juce::PopupMenu settingsMenu;
+        settingsMenu.setLookAndFeel (&getLookAndFeel());
+
+        juce::PopupMenu sizeMenu;
+        sizeMenu.setLookAndFeel (&getLookAndFeel());
+        sizeMenu.addItem (11, y2k::tr ("1x Mini (40px)"),     true, desktopScale_ == 1);
+        sizeMenu.addItem (12, y2k::tr ("2x Standard (80px)"), true, desktopScale_ == 2);
+        sizeMenu.addItem (13, y2k::tr ("3x Large (120px)"),   true, desktopScale_ == 3);
+        sizeMenu.addItem (14, y2k::tr ("4x Giant (160px)"),   true, desktopScale_ == 4);
+        settingsMenu.addSubMenu (y2k::tr ("Pet Size"), sizeMenu);
+
+        juce::PopupMenu audioMenu;
+        audioMenu.setLookAndFeel (&getLookAndFeel());
+        audioMenu.addItem (21, y2k::tr ("Full Beat Dance (Kick + Drop + Clip)"), true,
+                           audioReactionMode_ == AudioReactionMode::fullBeatDance);
+        audioMenu.addItem (22, y2k::tr ("Gentle Listening"), true,
+                           audioReactionMode_ == AudioReactionMode::gentleListening);
+        audioMenu.addItem (23, y2k::tr ("Silent Companion"), true,
+                           audioReactionMode_ == AudioReactionMode::silentCompanion);
+        settingsMenu.addSubMenu (y2k::tr ("Audio Dance Mode"), audioMenu);
+
+        settingsMenu.addSeparator();
+        settingsMenu.addItem (33, y2k::tr ("Stay Here (Pause Wandering)"), true, stayPutMode_);
+        settingsMenu.addItem (34, y2k::tr ("Auto-Hide on Fullscreen"),     true, autoHideOnFullscreen_);
+        settingsMenu.addItem (31, y2k::tr ("Click-Through (Recall from Tray)"), true, taskbarClickThrough_);
+        settingsMenu.addItem (32, y2k::tr ("Snap to Taskbar"));
+
+        menu.addSubMenu (y2k::tr ("Pet Settings"), settingsMenu);
+    }
+
+   #if defined(_DEBUG) || (defined(JUCE_DEBUG) && JUCE_DEBUG) || (defined(Y2K_ENABLE_LOGGING) && Y2K_ENABLE_LOGGING)
+    // 仅 Debug / RelWithDebInfo 开发构建可见的好感度测试工具（正式 Release / Steam 构建自动剔除）
+    {
+        juce::PopupMenu debugMenu;
+        debugMenu.setLookAndFeel (&getLookAndFeel());
+        const int curLv = getIntimacyLevel();
+        for (int lv = 1; lv <= 9; ++lv)
+        {
+            const int pts = getIntimacyThresholdForLevel (lv);
+            juce::String itemLabel = "Lv." + juce::String (lv) + " (" + juce::String (pts) + " pts)";
+            if (lv == 3) itemLabel << " - Beat Dance";
+            else if (lv == 5) itemLabel << " - Heart Zoomies";
+            else if (lv == 7) itemLabel << " - Star Encore";
+            else if (lv == 9) itemLabel << " - MAX Serenade";
+            debugMenu.addItem (900 + lv, itemLabel, true, curLv == lv);
+        }
+        debugMenu.addSeparator();
+        debugMenu.addItem (910, y2k::tr ("[Debug] Reset Daily Pat/Feed Quotas"));
+        debugMenu.addItem (911, y2k::tr ("[Debug] +30m Music Companion (+12 pts)"));
+        if (isInEggPhase())
+            debugMenu.addItem (912, y2k::tr ("[Debug] Hatch Egg Immediately"));
+        else
+        {
+            debugMenu.addItem (913, y2k::tr ("[Debug] Spawn Pixel Poop"));
+            debugMenu.addItem (914, y2k::tr ("[Debug] Set Sick State (HP=35)"));
+            debugMenu.addItem (915, y2k::tr ("[Debug] Trigger Anti-Phase Alert"));
+            debugMenu.addItem (916, y2k::tr ("[Debug] Trigger Autonomous Platform Hop"));
+        }
         menu.addSeparator();
-    if (hasWsMenu)
-        menu.addItem (2, y2k::tr ("Workspace Menu..."));
+        menu.addSubMenu (y2k::tr ("[Debug] Intimacy Tester"), debugMenu);
+    }
+   #endif
+
+    const bool canRemove = (bool) onCloseClicked;
     if (canRemove)
+    {
+        menu.addSeparator();
         menu.addItem (3, y2k::tr ("Remove Pet..."));
+    }
 
     auto opts = juce::PopupMenu::Options()
                     .withTargetComponent (this)
                     .withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (localPos.x, localPos.y, 1, 1)));
     opts = PinkXP::withFullScreenMenuArea (opts, *this);
 
+    popupMenuOpen_ = true;
     juce::Component::SafePointer<VirtuPetModule> safeThis (this);
     menu.showMenuAsync (opts, [safeThis, localPos] (int result)
     {
-        if (safeThis == nullptr || result <= 0)
+        if (safeThis == nullptr)
+            return;
+
+        safeThis->popupMenuOpen_ = false;
+        if (result <= 0)
             return;
 
         if (result == 1)
-        {
             safeThis->triggerInteractiveFeedOrPat (localPos, true);
-        }
-        else if (result == 2)
-        {
-            if (safeThis->onRightClick)
-                safeThis->onRightClick (*safeThis, localPos);
-        }
         else if (result == 3)
-        {
             safeThis->showConfirmOverlay();
-        }
         else if (result == 4)
-        {
             safeThis->triggerBondSignatureAction (true);
+        else if (result == 5)
+            safeThis->triggerMedicineCapsuleCure();
+        else if (result == 6)
+            safeThis->triggerPoopFlushWave();
+        else if (result == 7)
+        {
+            if (safeThis->snackBaitActive_)
+                safeThis->cancelSnackBaitTeaseMode();
+            else
+                safeThis->startSnackBaitTeaseMode();
         }
+        else if (result == 41)
+            safeThis->spawnDesktopToy (DesktopToyKind::bouncyBall);
+        else if (result == 42)
+            safeThis->spawnDesktopToy (DesktopToyKind::miniCassette);
+        else if (result == 43)
+            safeThis->confiscateDesktopToy();
+        else if (result == 44)
+            safeThis->spawnBeatCatchItemNow (true);
+        else if (result == 50)
+            safeThis->openPixelDexDialog();
+        else if (result == 51)
+            safeThis->openPetProfileDialog();
+        else if (result >= 11 && result <= 14)
+            safeThis->setDesktopScale (result - 10);
+        else if (result == 21)
+            safeThis->setAudioReactionMode (AudioReactionMode::fullBeatDance);
+        else if (result == 22)
+            safeThis->setAudioReactionMode (AudioReactionMode::gentleListening);
+        else if (result == 23)
+            safeThis->setAudioReactionMode (AudioReactionMode::silentCompanion);
+        else if (result == 31)
+            safeThis->setTaskbarClickThroughEnabled (! safeThis->isTaskbarClickThroughEnabled());
+        else if (result == 32)
+            safeThis->snapToTaskbarNow();
+        else if (result == 33)
+            safeThis->setStayPutMode (! safeThis->isStayPutMode());
+        else if (result == 34)
+            safeThis->setAutoHideOnFullscreenEnabled (! safeThis->isAutoHideOnFullscreenEnabled());
+       #if defined(_DEBUG) || (defined(JUCE_DEBUG) && JUCE_DEBUG) || (defined(Y2K_ENABLE_LOGGING) && Y2K_ENABLE_LOGGING)
+        else if (result >= 901 && result <= 909)
+        {
+            const int targetLv = result - 900;
+            safeThis->intimacyPoints_ = getIntimacyThresholdForLevel (targetLv);
+            safeThis->interactiveBubbleIsClipAlert_ = false;
+            safeThis->showInteractiveBubble (y2k::trf ("[Debug] Intimacy set to Lv.{0}", juce::String (targetLv)), 48);
+            if (safeThis->stageCallbacks_.onPersistentStateChanged)
+                safeThis->stageCallbacks_.onPersistentStateChanged();
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 910)
+        {
+            safeThis->dailyPatBondEarned_   = 0;
+            safeThis->dailyFeedBondEarned_  = 0;
+            safeThis->patBondCooldownSec_   = 0.0;
+            safeThis->patCapHintShownToday_ = false;
+            safeThis->interactiveBubbleIsClipAlert_ = false;
+            safeThis->showInteractiveBubble (y2k::tr ("[Debug] Daily bond quotas reset!"), 44);
+            if (safeThis->stageCallbacks_.onPersistentStateChanged)
+                safeThis->stageCallbacks_.onPersistentStateChanged();
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 911)
+        {
+            safeThis->stepCompanionBondTime (1800.0, true);
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 912 && safeThis->isInEggPhase())
+        {
+            safeThis->switchMotionMode (MotionMode::hatching);
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 913)
+        {
+            safeThis->spawnPixelPoopNow();
+        }
+        else if (result == 914)
+        {
+            safeThis->health = 35.0f;
+            safeThis->switchMotionMode (MotionMode::sick);
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 915)
+        {
+            safeThis->antiPhaseAlertTicks_ = 60;
+            safeThis->interactiveBubbleIsClipAlert_ = true;
+            safeThis->showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("PHASE! Mono check! \xe2\x87\x84")), 60);
+            safeThis->repaintSelfAndParent();
+        }
+        else if (result == 916)
+        {
+            safeThis->tryAutonomousPlatformHopNow (true);
+        }
+       #endif
     });
 }
 
-// 悬停提示：VirtuPet 顶部聚焦后显示 [FEED]、[Lv.X ♥] 与右上角 × 删除按钮
 ModulePanel::HoverHelp VirtuPetModule::getHoverHelp (juce::Point<int> localPos) const
 {
     HoverHelp h;
@@ -3913,47 +6326,71 @@ ModulePanel::HoverHelp VirtuPetModule::getHoverHelp (juce::Point<int> localPos) 
     if (focused && getFeedButtonBounds().contains (localPos))
     {
         h.text = y2k::help::make ("Feed pet",
-                                  "Drop a Y2K pixel snack to feed, heal, or revive your pet. "
-                                  "You can also click anywhere inside the box!");
+                                  "Click to drop a pixel snack, or hold & drag out to tease your pet before dropping!");
+        return h;
+    }
+
+    if (focused && getTrickButtonBounds().contains (localPos))
+    {
+        h.text = y2k::help::make ("Perform bond trick",
+                                  "Play your unlocked Lv.3/5/7/9 bond signature dance on the taskbar!");
+        return h;
+    }
+
+    if (focused && getScaleButtonBounds().contains (localPos))
+    {
+        h.text = y2k::help::make ("Pet size",
+                                  "Click or hold Ctrl+Wheel to switch integer pixel size (1x / 2x / 3x / 4x).");
+        return h;
+    }
+
+    if (focused && getMenuButtonBounds().contains (localPos))
+    {
+        h.text = y2k::help::make ("Pet menu",
+                                  "Open toys, snack tease, Pixel Dex, Stay Here, and fullscreen auto-hide settings.");
         return h;
     }
 
     if (focused && getIntimacyBadgeBounds().contains (localPos))
     {
         const int lv = getIntimacyLevel();
+        const int totalMins = (int) std::floor (companionSeconds_ / 60.0);
+        const juce::String timeStr = (totalMins >= 60)
+                                         ? (juce::String (companionSeconds_ / 3600.0, 1) + "h")
+                                         : (juce::String (totalMins) + "m");
         juce::String desc;
         if (lv >= 9)
         {
-            desc = y2k::trf (juce::String::fromUTF8 ("Lv.{0} ({1}) \xe2\x80\x94 MAX bond! All exclusive lines & actions unlocked. Favorite snack: {2} (2x \xe2\x99\xa5)."),
+            desc = y2k::trf (juce::String::fromUTF8 ("Lv.{0} ({1}) \xe2\x80\x94 MAX bond! Together {2}. Favorite snack: {3} (2x \xe2\x99\xa5)."),
                              juce::String (lv),
                              getIntimacyTierTitle(),
+                             timeStr,
                              getFavoriteSnackName());
         }
         else
         {
-            const int nextUnlockLv = (lv < 3) ? 3 : (lv < 5) ? 5 : (lv < 7) ? 7 : 9;
-            desc = y2k::trf (juce::String::fromUTF8 ("Lv.{0} ({1}) \xe2\x80\x94 Feed or pat to unlock exclusive lines & actions (next at Lv.{2})! Favorite snack: {3} (2x \xe2\x99\xa5)."),
+            const int nextPts = getIntimacyThresholdForLevel (lv + 1);
+            desc = y2k::trf (juce::String::fromUTF8 ("Lv.{0} ({1}) \xe2\x80\x94 {2}/{3} pts | Together {4} | Today pat {5}/{6}, feed {7}/{8}. Listening to music grows bond 2x faster! Favorite: {9}."),
                              juce::String (lv),
                              getIntimacyTierTitle(),
-                             juce::String (nextUnlockLv),
+                             juce::String (intimacyPoints_),
+                             juce::String (nextPts),
+                             timeStr,
+                             juce::String (dailyPatBondEarned_),
+                             juce::String (kDailyPatBondCap),
+                             juce::String (dailyFeedBondEarned_),
+                             juce::String (kDailyFeedBondCap),
                              getFavoriteSnackName());
         }
         h.text = y2k::help::make ("Intimacy Level", desc);
         return h;
     }
 
-    if (focused && getDeleteButtonBounds().contains (localPos))
-    {
-        h.text = y2k::help::make ("Remove pet", "Say goodbye to this pet (asks for confirmation). "
-                                                "A new egg can be added with a right-click.");
-        return h;
-    }
-
     h.text = y2k::help::moduleHelp (ModuleType::virtuPet);
     if (isInEggPhase())
-        h.text << "\n\nStill an egg: play music or click to hatch it!";
+        h.text << "\n\nStill an egg: play music or any audio to hatch it!";
     else
-        h.text << "\n\nTip: Click inside to drop pixel snacks or pat your pet!";
+        h.text << "\n\nDrag up into the air to toss & drop; Ctrl+Wheel to resize (1x-4x); click Lv.X for profile or [...] / right-click for toys & settings.";
     h.contentZone = true;
     return h;
 }
@@ -3962,6 +6399,15 @@ bool VirtuPetModule::hasActiveFeedInteraction() const noexcept
 {
     return ! activeSnacks.empty()
         || ! activeParticles.empty()
+        || ! activePoops_.empty()
+        || flushWaveActive_
+        || beatCatchActive_
+        || snackBaitActive_
+        || toyDragging_
+        || hasActiveWallHitFx()
+        || activeToyKind_ != DesktopToyKind::none
+        || antiPhaseAlertTicks_ > 0
+        || edgeSittingTicks_ > 0
         || feedPhase != FeedPhase::none
         || interactiveBubbleTicks > 0
         || eggWobbleTicks > 0;
@@ -3969,7 +6415,83 @@ bool VirtuPetModule::hasActiveFeedInteraction() const noexcept
 
 void VirtuPetModule::triggerEggHatchHintBubble()
 {
-    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Click 3x to hatch! \xe2\x99\xaa")), 3 * ticksPerSecond);
+    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Play music or any audio to hatch me! \xe2\x99\xaa")), 4 * ticksPerSecond);
+}
+
+void VirtuPetModule::stepEggAndHatchOnboarding()
+{
+    // 1) 宠物蛋阶段：静音时周期温和提示用户播放音乐/音频孵蛋；刚检测到音频时开心提示即将破壳！
+    if (motionMode == MotionMode::egg)
+    {
+        if (signalLevel01 > 0.02f)
+        {
+            if (! eggAudioCueShown_)
+            {
+                eggAudioCueShown_ = true;
+                interactiveBubbleIsClipAlert_ = false;
+                showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Ooh! Music! Hatching soon... \xe2\x99\xaa")), 3 * ticksPerSecond);
+            }
+        }
+        else if (! offlineDeterministicClock_)
+        {
+            if (eggSilentHintCooldownTicks_ > 0)
+            {
+                --eggSilentHintCooldownTicks_;
+            }
+            else if (interactiveBubbleTicks <= 0)
+            {
+                eggSilentHintCooldownTicks_ = 360; // 静音约 18s 温和再提示一次，避免新手干瞪蛋不知如何孵化
+                triggerEggHatchHintBubble();
+            }
+        }
+        return;
+    }
+
+    if (motionMode == MotionMode::hatching)
+        return;
+
+    // 2) 首次破壳落地后的 3 段自然气泡新手引导（不弹模态框、不打断用户当前操作）
+    if (! hatchGuideActive_ || hatchOnboardingDone_)
+        return;
+
+    if (desktopFalling_ || motionMode == MotionMode::carried || motionMode == MotionMode::dead)
+        return;
+
+    if (hatchGuideTimerTicks_ > 0)
+    {
+        --hatchGuideTimerTicks_;
+        return;
+    }
+
+    // 若当前正在显示其他互动气泡或用户在看悬停菜单，稍等 2 秒再温和提示
+    if (interactiveBubbleTicks > 0 || snackBaitActive_ || popupMenuOpen_)
+    {
+        hatchGuideTimerTicks_ = 40;
+        return;
+    }
+
+    interactiveBubbleIsClipAlert_ = false;
+    if (hatchGuideStage_ == 0)
+    {
+        const auto nm = roleName.isNotEmpty() ? y2k::tr (roleName) : y2k::tr ("VirtuPet");
+        showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("Hi! I'm {0}! Click to pat or rub my head \xe2\x99\xa5"), nm), 72);
+        hatchGuideStage_      = 1;
+        hatchGuideTimerTicks_ = 320; // ~16s 后给第 2 条
+    }
+    else if (hatchGuideStage_ == 1)
+    {
+        showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Right-click or tap [...] for snack tease, toys & 20-pet Dex \xe2\x99\xaa")), 80);
+        hatchGuideStage_      = 2;
+        hatchGuideTimerTicks_ = 360; // ~18s 后给第 3 条
+    }
+    else
+    {
+        showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Hold & drag [FEED] to tease, Ctrl+Wheel to resize \xe2\x98\x85")), 80);
+        hatchGuideActive_    = false;
+        hatchOnboardingDone_ = true;
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
 }
 
 void VirtuPetModule::showInteractiveBubble (const juce::String& displayText, int durationTicks)
@@ -4023,14 +6545,514 @@ juce::String VirtuPetModule::getFavoriteSnackName() const
     }
 }
 
+namespace
+{
+struct SpeciesPersonality
+{
+    const char* roleKey;
+    const char* idle[3];
+    const char* pat[2];
+    const char* beat[2];
+};
+
+const SpeciesPersonality* findSpeciesPersonality (const juce::String& name) noexcept
+{
+    static constexpr SpeciesPersonality kProfiles[] = {
+        {
+            "Mametchi",
+            {
+                "Phase correlation looks textbook! Keep it clean.",
+                "I finished calculating our optimal -14 LUFS target.",
+                "Good posture and clean headroom make top-grade mixes!"
+            },
+            {
+                "A+ headpat! My focus meter just hit 100%.",
+                "Hehe, even honor students need praise breaks~"
+            },
+            {
+                "Exact 128 BPM kick lock! Pure precision!",
+                "Sub-bass transient detected -- jumping on the grid!"
+            }
+        },
+        {
+            "Mimitchi",
+            {
+                "My long ears caught a tiny sparkle at 12 kHz!",
+                "Should we add a dreamy plate reverb or grab berry cake?",
+                "Soft melodies feel like warm ribbons on my ears~"
+            },
+            {
+                "Careful with my floppy ears -- right there feels so nice~",
+                "Yay! Ear rubs boost my pitch accuracy!"
+            },
+            {
+                "Bunny hop synced to the snare! Boing boing~",
+                "These silky highs make my ears wiggle nonstop!"
+            }
+        },
+        {
+            "Kuchipatchi",
+            {
+                "Munch... does this bassline taste like warm rice balls?",
+                "No rush, take a deep breath and snack with me~",
+                "If I nap right beside the meter, will snacks rain down?"
+            },
+            {
+                "Mmm~ patting me makes me hungry for onigiri!",
+                "Soft squishes~ I am 90% marshmallow and 10% pixels."
+            },
+            {
+                "Whoa! That kick bounced my belly up!",
+                "Grooving burns calories so I can eat two snacks~"
+            }
+        },
+        {
+            "Ginjirotchi",
+            {
+                "Turn up the amp! Let's shake the whole desktop!",
+                "Feeling fired up! Ready for a killer chorus anytime!",
+                "True rock spirit never clips -- it roars cleanly!"
+            },
+            {
+                "Alright!! Power-up fist bump received!",
+                "Haha, that pat just cranked my energy to 11!"
+            },
+            {
+                "YES!! Heavy kick drum!! Headbanging mode ON!",
+                "Drop the chorus! I'm crowdsurfing across the toolbar!"
+            }
+        },
+        {
+            "Pochitchi",
+            {
+                "Woof! Guarding your taskbar and meters on duty!",
+                "Tail wagging at 120 BPM waiting for your next track~",
+                "I followed your mouse cursor all morning! Good boy?"
+            },
+            {
+                "Arf!! Belly rubs and ear scratches are the BEST!",
+                "*happy tail thump* Never leaving your desk, boss!"
+            },
+            {
+                "Woof woof! Chasing every kick drum like a tennis ball!",
+                "Bouncy beat!! Watch me do a happy puppy hop!"
+            }
+        },
+        {
+            "Tamatchi",
+            {
+                "Whoa, what does that glowing button do? Can I press it?",
+                "Everything on this desktop looks huge and shiny!",
+                "I just hatched and already love bouncing on waveforms!"
+            },
+            {
+                "Hehe, tickles!! Do it again, do it again!",
+                "Yay! Growing taller pixel by pixel~"
+            },
+            {
+                "Boing! Why is the floor jumping with the drum?!",
+                "Weee! This beat feels like a trampoline!"
+            }
+        },
+        {
+            "Marutchi",
+            {
+                "Rolling left, rolling right -- round life is chill life~",
+                "Am I a virtual pet or a bouncing 808 sub sphere?",
+                "Smooth sine waves remind me of my own round silhouette."
+            },
+            {
+                "Squishy round bounce! *boing~*",
+                "Patting a round buddy brings instant good luck!"
+            },
+            {
+                "Boing! Boing! Pure rubber-ball kick physics!",
+                "Rolling straight into the groove pocket!"
+            }
+        },
+        {
+            "Tonmarutchi",
+            {
+                "Bet I can jump across every module header in 3 seconds!",
+                "Psst... don't look, I'm rearranging your taskbar dust.",
+                "Sitting still is boring! Play something fast!"
+            },
+            {
+                "Hey hey! Messing up my nonexistent hair~",
+                "Hehe, fine, I'll behave for ten whole seconds!"
+            },
+            {
+                "Fast tempo!! Turbo hop-scotch mode activated!",
+                "Catch me if you can on the off-beat!!"
+            }
+        },
+        {
+            "Kuchitamatchi",
+            {
+                "La-la-la~ I'm humming along to the vocal melody!",
+                "Got a catchy hook stuck in my head all afternoon~",
+                "Wait, let me sing harmony on the second chorus!"
+            },
+            {
+                "Chirpy thanks~ That warmed up my vocal cords!",
+                "Hehe, pat me on beat one and I'll sing on beat two!"
+            },
+            {
+                "Ooh!! Sing-along groove time! La-la-boom!",
+                "Dancing and singing at the same time is my specialty!"
+            }
+        },
+        {
+            "Hashitamatchi",
+            {
+                "2001 called -- our CRT vibes and pixel chrome are spotless!",
+                "Popping a fresh MiniDisc in my pocket player~",
+                "Hard 2px borders and retro synths never go out of style."
+            },
+            {
+                "Cool vibe check passed! Retro high-five~",
+                "Keeping it Y2K fresh, thanks partner!"
+            },
+            {
+                "Classic millennium bounce!! Pure cassette energy!",
+                "This groove belongs on a translucent 2000s CD!"
+            }
+        },
+        {
+            "Hashizotchi",
+            {
+                "Late-night lo-fi, warm vinyl crackle, zero stress...",
+                "Sunglasses indoors? Essential for midnight mixing.",
+                "Slow head-nod mode engaged. Take your time~"
+            },
+            {
+                "Chill vibes accepted... respect, my friend.",
+                "Smooth pat. Almost made me drop my iced coffee~"
+            },
+            {
+                "Mmm, dusty snare pocket... smooth bounce~",
+                "Low-key vibing hard to that bass groove!"
+            }
+        },
+        {
+            "Kusatchi",
+            {
+                "Photosynthesizing gently under your monitor glow~",
+                "Warm analog low-pass filters feel like spring sunshine.",
+                "Every gentle note helps my little pixel leaves grow."
+            },
+            {
+                "Rustle rustle~ Like a warm summer breeze!",
+                "Thanks for watering my mood with kindness~"
+            },
+            {
+                "Swaying like wildflowers in a bass breeze~",
+                "Sprouting fresh notes on every sunny beat!"
+            }
+        },
+        {
+            "Nyorotchi",
+            {
+                "Swaying in an S-curve just like a silky stereo waveform~",
+                "Watch closely -- my spine tracks sub-bass oscillations.",
+                "Wiggle left, wiggle right, smooth as a gliding 808!"
+            },
+            {
+                "Sss-super cozy~ Keep the smooth pats coming!",
+                "Wiggling happily from head to tail!"
+            },
+            {
+                "Slithering right inside the bassline pocket!",
+                "Pure wavy groove!! Watch this sine-wave dance!"
+            }
+        },
+        {
+            "Takotchi",
+            {
+                "Eight tentacles ready: four on faders, four on drum pads!",
+                "Glitch FX and acid arps are my favorite sea currents!",
+                "Spinning two turntables at once? Easy with eight arms!"
+            },
+            {
+                "Octo-hug incoming!! *bloop bloop*",
+                "Whoa, patting my dome triggers turbo DJ mode!"
+            },
+            {
+                "Tentacle drop!! Cue the laser synth!!",
+                "DJ Takotchi on the taskbar -- jump everybody!!"
+            }
+        },
+        {
+            "Tarakotchi",
+            {
+                "Hmph... okay fine, that chord progression is actually pretty slick.",
+                "Don't get cocky, I'm only watching your meters because I'm bored!",
+                "Your mix sounds way better today... n-not that I'm impressed!"
+            },
+            {
+                "H-hey! Don't just pat me out of nowhere! ...okay, once more.",
+                "Tch, fine, you're not the worst desktop human around~"
+            },
+            {
+                "Okay I admit it -- this kick slaps!! *hops*",
+                "Don't stare! My feet are bouncing on their own!"
+            }
+        },
+        {
+            "Tongaritchi",
+            {
+                "Beep-boop! My pointy antenna just locked onto 16 kHz harmonics!",
+                "Receiving mysterious synth transmissions from Planet Y2K...",
+                "Scanning room acoustics: vibe level is off the charts!"
+            },
+            {
+                "Boop! Careful, my antenna gets ticklish on top!",
+                "Signal strength boosted to full bars! Beep~"
+            },
+            {
+                "Frequency lock!! Antenna pulsing with every beat!",
+                "Transmitting bass waves straight to orbit!!"
+            }
+        },
+        {
+            "Masukutchi",
+            {
+                "3 AM underground session? That's when the real classics drop.",
+                "Behind this mask is a perfectionist beatmaker.",
+                "Dark theme, crisp transients, zero distractions. Respect."
+            },
+            {
+                "...Heh. Don't tell anyone I actually liked that pat.",
+                "Mask stays on, but my mood meter just spiked."
+            },
+            {
+                "Underground bass hits different after midnight!!",
+                "Clean knock on that kick -- jumping in the shadows!"
+            }
+        },
+        {
+            "Zukitchi",
+            {
+                "Yo! Hood up, neck snapping to that boom-bap swing!",
+                "Keep those drums dusty and knockin' on the taskbar!",
+                "Street-certified rhythm check -- your pocket is tight!"
+            },
+            {
+                "Ayy! Respect, homie! Fist bump locked in!",
+                "Keepin' it real on the desktop, appreciate the love!"
+            },
+            {
+                "BOOM-BAP!! That snare snap goes crazy!!",
+                "Bounce check! Everybody jump on the one!!"
+            }
+        },
+        {
+            "Sekitoritchi",
+            {
+                "Dosukoi! Standing heavy like a 40 Hz sub-bass wall!",
+                "Need heavy low-end support? I've got the whole taskbar covered!",
+                "Training my stomp so every kick hits with sumo weight!"
+            },
+            {
+                "Hahaha! Hearty pat accepted! Feel the power!",
+                "Strong spirit, gentle heart -- thank you, champion!"
+            },
+            {
+                "DOSUKOI!! Earth-shaking sub-bass stomp!!",
+                "Heavyweight bounce!! Nothing moves this groove!"
+            }
+        },
+        {
+            "Oyajitchi",
+            {
+                "Back in '99 we bounced tracks to real tape and liked it!",
+                "Ah, warm tubes, hot tea, and a good pun -- life's finest!",
+                "Why did the kick drum get promoted? Outstanding impact! Haha!"
+            },
+            {
+                "Ho-ho! Careful with my shiny bald spot, kiddo!",
+                "Takes me back! Nothing beats good company and good music~"
+            },
+            {
+                "Whoa-ho! Still got these vintage disco knees!!",
+                "Now THAT'S a proper old-school floor shaker!"
+            }
+        }
+    };
+
+    if (name.isEmpty())
+        return nullptr;
+
+    for (const auto& p : kProfiles)
+    {
+        if (name.equalsIgnoreCase (p.roleKey))
+            return &p;
+    }
+    return nullptr;
+}
+} // namespace
+
+int VirtuPetModule::getIntimacyThresholdForLevel (int level) noexcept
+{
+    // 真实陪伴时长驱动的 9 阶曲线（最高 Lv.9 = 300 分，约需 12–15 小时陪伴听歌 + 日常互动）
+    static constexpr int kThresholds[9] = { 0, 10, 25, 48, 80, 120, 170, 230, 300 };
+    const int idx = juce::jlimit (1, 9, level) - 1;
+    return kThresholds[idx];
+}
+
 int VirtuPetModule::computeIntimacyLevelFromPoints (int points) noexcept
 {
-    static constexpr int kThresholds[9] = { 0, 2, 5, 9, 14, 20, 27, 35, 45 };
     const int safePts = juce::jmax (0, points);
-    for (int i = 8; i >= 0; --i)
-        if (safePts >= kThresholds[i])
-            return i + 1;
+    for (int lv = 9; lv >= 1; --lv)
+        if (safePts >= getIntimacyThresholdForLevel (lv))
+            return lv;
     return 1;
+}
+
+int VirtuPetModule::getCurrentLocalYyyymmdd() noexcept
+{
+    const auto now = juce::Time::getCurrentTime();
+    return now.getYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDayOfMonth();
+}
+
+void VirtuPetModule::ensureDailyBondDayCurrent() noexcept
+{
+    const int today = getCurrentLocalYyyymmdd();
+    if (dailyBondDay_ != today)
+    {
+        dailyBondDay_             = today;
+        dailyPatBondEarned_       = 0;
+        dailyFeedBondEarned_      = 0;
+        dailyBeatCatchBondEarned_ = 0;
+        patCapHintShownToday_     = false;
+    }
+}
+
+void VirtuPetModule::resetDailyBondQuotasForTest (int yyyymmdd) noexcept
+{
+    dailyBondDay_             = yyyymmdd;
+    dailyPatBondEarned_       = 0;
+    dailyFeedBondEarned_      = 0;
+    dailyBeatCatchBondEarned_ = 0;
+    patBondCooldownSec_       = 0.0;
+    patCapHintShownToday_     = false;
+}
+
+void VirtuPetModule::advanceCompanionTimeForTest (double seconds, bool withMusic)
+{
+    if (seconds > 0.0)
+        stepCompanionBondTime (seconds, withMusic);
+}
+
+int VirtuPetModule::tryGrantPatBondPoint (bool& outHitDailyCap, bool& outOnCooldown) noexcept
+{
+    outHitDailyCap = false;
+    outOnCooldown  = false;
+    ensureDailyBondDayCurrent();
+
+    if (dailyPatBondEarned_ >= kDailyPatBondCap)
+    {
+        outHitDailyCap = true;
+        return 0;
+    }
+
+    if (patBondCooldownSec_ > 0.0)
+    {
+        outOnCooldown = true;
+        return 0;
+    }
+
+    ++dailyPatBondEarned_;
+    patBondCooldownSec_ = kPatBondCooldownSec;
+    addIntimacyPoints (1);
+    return 1;
+}
+
+int VirtuPetModule::tryGrantFeedBondPoints (int requestedPoints, bool& outHitDailyCap) noexcept
+{
+    outHitDailyCap = false;
+    ensureDailyBondDayCurrent();
+
+    const int remaining = kDailyFeedBondCap - dailyFeedBondEarned_;
+    if (remaining <= 0)
+    {
+        outHitDailyCap = true;
+        return 0;
+    }
+
+    const int granted = juce::jlimit (0, remaining, requestedPoints);
+    if (granted > 0)
+    {
+        dailyFeedBondEarned_ += granted;
+        addIntimacyPoints (granted);
+    }
+    return granted;
+}
+
+void VirtuPetModule::stepCompanionBondTime (double dtSec, bool musicActive)
+{
+    if (dtSec <= 0.0)
+        return;
+
+    if (patBondCooldownSec_ > 0.0)
+        patBondCooldownSec_ = juce::jmax (0.0, patBondCooldownSec_ - dtSec);
+
+    if (isInEggPhase() || motionMode == MotionMode::dead || motionMode == MotionMode::sleeping)
+        return;
+
+    companionSeconds_ += dtSec;
+    if (musicActive)
+    {
+        musicCompanionSeconds_    += dtSec;
+        companionBondProgressSec_ += dtSec * 2.0; // 一起听歌/做歌陪伴 2x 成长速率
+    }
+    else
+    {
+        companionBondProgressSec_ += dtSec;       // 安静桌面陪伴 1x 稳定成长
+    }
+
+    bool anyLevelUp = false;
+    int crossedMilestone = 0;
+    while (companionBondProgressSec_ >= kCompanionSecPerBondPoint)
+    {
+        companionBondProgressSec_ -= kCompanionSecPerBondPoint;
+        const int prevLv = getIntimacyLevel();
+        if (addIntimacyPoints (1))
+        {
+            anyLevelUp = true;
+            const int curLv = getIntimacyLevel();
+            if (prevLv < 9 && curLv >= 9)      crossedMilestone = 9;
+            else if (prevLv < 7 && curLv >= 7) crossedMilestone = juce::jmax (crossedMilestone, 7);
+            else if (prevLv < 5 && curLv >= 5) crossedMilestone = juce::jmax (crossedMilestone, 5);
+            else if (prevLv < 3 && curLv >= 3) crossedMilestone = juce::jmax (crossedMilestone, 3);
+        }
+    }
+
+    companionPersistAccumSec_ += dtSec;
+    if (anyLevelUp)
+    {
+        interactiveBubbleIsClipAlert_ = false;
+        const auto mText = (crossedMilestone > 0) ? getMilestoneUnlockBubbleText (crossedMilestone) : juce::String {};
+        if (mText.isNotEmpty())
+        {
+            triggerBondSignatureAction (false);
+            showInteractiveBubble (mText, 64);
+        }
+        else
+        {
+            showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("Level Up!! Lv.{0} \xe2\x99\xa5"),
+                                             juce::String (getIntimacyLevel())), 54);
+        }
+        companionPersistAccumSec_ = 0.0;
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
+    else if (companionPersistAccumSec_ >= 120.0)
+    {
+        companionPersistAccumSec_ = 0.0;
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
 }
 
 int VirtuPetModule::getIntimacyLevel() const noexcept
@@ -4060,10 +7082,31 @@ juce::String VirtuPetModule::getIntimacyTierTitle() const
     }
 }
 
+juce::String VirtuPetModule::pickSpeciesBeatLine() const
+{
+    auto& rng = juce::Random::getSystemRandom();
+    if (const auto* prof = findSpeciesPersonality (roleName))
+        return y2k::tr (prof->beat[rng.nextInt (2)]);
+
+    return y2k::tr (juce::String::fromUTF8 ("This beat hits right in my pixels \xe2\x99\xaa"));
+}
+
+juce::String VirtuPetModule::getSpeciesSampleIdleLineForTest() const
+{
+    if (const auto* prof = findSpeciesPersonality (roleName))
+        return juce::String (prof->idle[0]);
+    return {};
+}
+
 juce::String VirtuPetModule::pickExclusiveIdleLineForCurrentLevel() const
 {
     auto& rng = juce::Random::getSystemRandom();
     const int tier = getIntimacyTier();
+    const auto* prof = findSpeciesPersonality (roleName);
+
+    // 优先展示每只精灵独一无二的专属个性台词（低阶 100% 展示角色专属，高阶 65% 角色专属 + 35% 满阶羁绊台词）
+    if (prof != nullptr && (tier == 0 || rng.nextInt (100) < 65))
+        return juce::String (prof->idle[rng.nextInt (3)]);
 
     static const char* const kBaseLines[] = {
         "Hmm... I should keep practicing my idle face.",
@@ -4109,6 +7152,10 @@ juce::String VirtuPetModule::pickExclusivePatLineForCurrentLevel() const
 {
     auto& rng = juce::Random::getSystemRandom();
     const int tier = getIntimacyTier();
+    const auto* prof = findSpeciesPersonality (roleName);
+
+    if (prof != nullptr && (tier == 0 || rng.nextInt (100) < 65))
+        return y2k::tr (prof->pat[rng.nextInt (2)]);
 
     static const char* const kBasePat[] = {
         "Hehe~ *purr*",
@@ -4306,43 +7353,31 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
                                             : (petPos.x + (float) sz.x * 0.5f);
     const float petTopY    = frame.isNull() ? (float) playArea.getCentreY() : petPos.y;
 
-    // 1) 蛋 / 孵化阶段：敲壳互动加速破壳！
+    // 1) 蛋 / 孵化阶段：禁止点击孵蛋，必须由音频驱动破壳；点击时仅轻声提示播放音乐
     if (motionMode == MotionMode::egg || motionMode == MotionMode::hatching)
     {
-        eggWobbleTicks = 12;
-        spawnFeedParticles (petCenterX, petTopY + 4.0f, 3, false, false);
-
         if (motionMode == MotionMode::egg)
-        {
-            ++eggTapCount;
-            if (eggTapCount == 1)
-            {
-                showInteractiveBubble (y2k::tr ("*tap tap*"), 34);
-            }
-            else if (eggTapCount == 2)
-            {
-                showInteractiveBubble (y2k::tr ("*crack...*"), 34);
-            }
-            else
-            {
-                eggTapCount = 0;
-                showInteractiveBubble (y2k::tr ("Hatching!!"), 44);
-                switchMotionMode (MotionMode::hatching);
-                spawnFeedParticles (petCenterX, petTopY + 2.0f, 5, false, true);
-            }
-        }
+            triggerEggHatchHintBubble();
         repaintSelfAndParent();
         return;
     }
 
-    // 唤醒睡眠 / 犯困计时
+    // 唤醒睡眠 / 犯困计时 & 起身结束边缘晃脚
     silentTicks = 0;
+    edgeSittingTicks_ = 0;
 
     // 2) 若宠物已吃饱且直接点击在宠物身上（非点击 [FEED] 按钮、场上无待吃零食）→ 摸头撒娇互动！
     const juce::Rectangle<int> petHitBox ((int) std::floor (petPos.x) - 3,
                                           (int) std::floor (petPos.y) - 3,
                                           sz.x + 6,
                                           sz.y + 6);
+
+    // #3 削波 / 反相警报急救安抚：点击受惊/举 CLIP 牌的小宠，立即安抚并送 1 句混音室冷笑话！
+    if (! fromFeedButton && isStudioAlertWaitingSoothe() && petHitBox.contains (localPos))
+    {
+        sootheStudioAlertNow();
+        return;
+    }
     if (! fromFeedButton
         && activeSnacks.empty()
         && health > 60.0f
@@ -4351,8 +7386,14 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
     {
         hunger = juce::jmin (100.0f, hunger + 3.0f);
         health = juce::jmin (100.0f, health + 4.0f);
-        const bool leveledUp = addIntimacyPoints (1);
+        const int prevLv = getIntimacyLevel();
+        bool hitDailyPatCap = false;
+        bool patOnCooldown  = false;
+        const int grantedPts = tryGrantPatBondPoint (hitDailyPatCap, patOnCooldown);
         const int curLv = getIntimacyLevel();
+        const bool leveledUp = (grantedPts > 0 && curLv > prevLv);
+        if (grantedPts > 0 && stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
 
         if (motionMode != MotionMode::patrol)
             switchMotionMode (MotionMode::patrol);
@@ -4383,11 +7424,17 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
             else
                 spawnFeedParticles (petCenterX, petTopY + 2.0f, (curLv >= 5) ? 7 : 5, false, false);
 
+            interactiveBubbleIsClipAlert_ = false;
             if (leveledUp)
                 showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("Level Up!! Lv.{0} \xe2\x99\xa5"), juce::String (curLv)), 50);
+            else if (hitDailyPatCap && ! patCapHintShownToday_)
+            {
+                patCapHintShownToday_ = true;
+                showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Today's pat bond bonus is full \xe2\x80\x94 listen & hang out to grow closer! \xe2\x99\xa5")), 64);
+            }
             else if (curLv >= 3)
                 showInteractiveBubble (pickExclusivePatLineForCurrentLevel(), 48);
-            else if (interactCombo >= 3)
+            else if (interactCombo >= 3 && ! patOnCooldown)
                 showInteractiveBubble (y2k::trf ("Love u!! x{0}", juce::String (interactCombo)), 46);
             else
                 showInteractiveBubble (pickExclusivePatLineForCurrentLevel(), 44);
@@ -4418,10 +7465,11 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
 
     const float minSnackX = 10.0f;
     const float maxSnackX = (float) juce::jmax (12, area.getWidth() - 10);
-    const float snackStageFloorY = juce::jmax (20.0f, stageFloorYf + (float) sz.y - 13.0f);
-    if (fromFeedButton || localPos.y < playArea.getY() - 6)
+    const int   snackPxSz = 12 * juce::jmax (1, getPetSpriteScale());
+    const float snackStageFloorY = juce::jmax (20.0f, stageFloorYf + (float) sz.y - (float) snackPxSz - 1.0f);
+    if (fromFeedButton)
     {
-        // 从顶部 [FEED] 按钮投喂时，优先掉在宠物另一侧，触发可爱的奔跑追食！
+        // 仅当直接单击顶部 [FEED] 按钮时，智能掉在宠物另一侧触发奔跑追食
         auto& rng = juce::Random::getSystemRandom();
         const bool dropRight = (petCenterX < (float) area.getWidth() * 0.52f);
         const float rawX = dropRight
@@ -4432,9 +7480,10 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
     }
     else
     {
+        // 点击舞台任意位置时，严格从鼠标按下的精确 (x, y) 生成并自然下落！
         snack.x = juce::jlimit (minSnackX, maxSnackX, (float) localPos.x);
-        const float maxDropY = juce::jmax ((float) playArea.getY(), snackStageFloorY - 8.0f);
-        snack.y = juce::jlimit ((float) juce::jmax (18, playArea.getY() - 8), maxDropY, (float) localPos.y - 6.0f);
+        const float maxDropY = juce::jmax (10.0f, snackStageFloorY);
+        snack.y = juce::jlimit (6.0f, maxDropY, (float) localPos.y - (float) snackPxSz * 0.5f);
     }
     snack.vy = 0.6f;
     snack.bounced = false;
@@ -4443,6 +7492,70 @@ void VirtuPetModule::triggerInteractiveFeedOrPat (juce::Point<int> localPos, boo
     activeSnacks.push_back (snack);
 
     if (! revivedNow && motionMode != MotionMode::carried && motionMode != MotionMode::falling)
+    {
+        if (motionMode != MotionMode::patrol)
+            switchMotionMode (MotionMode::patrol);
+        if (feedPhase != FeedPhase::munching)
+            feedPhase = FeedPhase::chasing;
+    }
+
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::dropSnackAtExactLocalPos (juce::Point<int> localPos, SnackKind kind)
+{
+    if (isInEggPhase())
+        return;
+
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (nowMs - lastInteractMs <= 4200)
+        interactCombo = juce::jmin (99, interactCombo + 1);
+    else
+        interactCombo = 1;
+    lastInteractMs = nowMs;
+
+    if (currentVisualHz < 20)
+    {
+        currentVisualHz = 20;
+        currentTickDtSec = 1.0f / 20.0f;
+        if (! offlineDeterministicClock_)
+            startTimerHz (20);
+    }
+
+    silentTicks = 0;
+    edgeSittingTicks_ = 0;
+
+    if (activeSnacks.size() >= 4)
+        activeSnacks.erase (activeSnacks.begin());
+
+    const auto area  = getLocalBounds();
+    const auto frame = getCurrentFrame();
+    const auto sz    = frame.isNull() ? juce::Point<int> { 36 * getPetSpriteScale(), 36 * getPetSpriteScale() }
+                                      : getScaledFrameSize (frame);
+    const float stageFloorYf = getStageFloorYForHeight (sz.y);
+    const int   snackPxSz    = 12 * juce::jmax (1, getPetSpriteScale());
+    const float minSnackX    = (float) juce::jmax (8, snackPxSz / 2);
+    const float maxSnackX    = (float) juce::jmax ((int) minSnackX + 2, area.getWidth() - snackPxSz / 2);
+    const float maxDropY     = juce::jmax (8.0f, stageFloorYf + (float) sz.y - (float) snackPxSz - 1.0f);
+
+    DroppedSnack snack;
+    snack.kind     = kind;
+    nextSnackKindIdx = ((int) kind + 1) % 5;
+    snack.x        = juce::jlimit (minSnackX, maxSnackX, (float) localPos.x);
+    snack.y        = juce::jlimit (6.0f, maxDropY, (float) localPos.y - (float) snackPxSz * 0.5f);
+    snack.vy       = 0.6f;
+    snack.bounced  = false;
+    snack.landed   = false;
+    snack.idleTick = 0;
+    activeSnacks.push_back (snack);
+
+    if (motionMode == MotionMode::dead)
+    {
+        health = juce::jmax (40.0f, health + 40.0f);
+        hunger = juce::jmax (30.0f, hunger + 30.0f);
+        switchMotionMode (MotionMode::patrol);
+    }
+    else if (motionMode != MotionMode::carried && motionMode != MotionMode::falling)
     {
         if (motionMode != MotionMode::patrol)
             switchMotionMode (MotionMode::patrol);
@@ -4462,7 +7575,10 @@ void VirtuPetModule::stepInteractiveFeeding()
     {
         --interactiveBubbleTicks;
         if (interactiveBubbleTicks == 0)
+        {
             interactiveBubbleText.clear();
+            interactiveBubbleIsClipAlert_ = false;
+        }
     }
 
     // 1) 更新粒子上升与消散
@@ -4470,8 +7586,8 @@ void VirtuPetModule::stepInteractiveFeeding()
     {
         it->x += it->vx;
         it->y += it->vy;
-        if (it->kind == ParticleKind::crumb)
-            it->vy += 0.22f;
+        if (it->kind == ParticleKind::crumb || it->kind == ParticleKind::dust)
+            it->vy += 0.18f;
         else
             it->vx *= 0.94f;
 
@@ -4481,19 +7597,22 @@ void VirtuPetModule::stepInteractiveFeeding()
             ++it;
     }
 
-    // 2) 更新掉落零食重力与弹跳（落点对齐当前舞台地平线）
+    // 2) 更新掉落零食重力与弹跳（尺寸与落点同步按 spriteScale 整数倍放大）
     const auto area = getLocalBounds();
+    const int spriteScaleForSnack = getPetSpriteScale();
+    const int snackPxSize = 12 * spriteScaleForSnack;
     const auto frameForStage = getCurrentFrame();
-    const int stageDrawnH = frameForStage.isNull() ? (40 * getPetSpriteScale())
+    const int stageDrawnH = frameForStage.isNull() ? (40 * spriteScaleForSnack)
                                                    : getScaledFrameSize (frameForStage).y;
     const float stageFloorForSnacks = getStageFloorYForHeight (stageDrawnH);
-    const float snackFloorY = juce::jmax (20.0f, stageFloorForSnacks + (float) stageDrawnH - 13.0f);
+    const float snackFloorY = juce::jmax (20.0f, stageFloorForSnacks + (float) stageDrawnH - (float) snackPxSize - 1.0f);
+    const float snackMarginX = (float) juce::jmax (10, snackPxSize / 2 + 4);
     for (auto& snack : activeSnacks)
     {
-        snack.x = juce::jlimit (9.0f, (float) juce::jmax (10, area.getWidth() - 9), snack.x);
+        snack.x = juce::jlimit (snackMarginX, (float) juce::jmax ((int) snackMarginX + 1, area.getWidth() - (int) snackMarginX), snack.x);
         if (! snack.landed)
         {
-            snack.vy += 0.58f;
+            snack.vy += 0.58f * (float) juce::jmax (1, (spriteScaleForSnack + 1) / 2);
             snack.y += snack.vy;
             if (snack.y >= snackFloorY)
             {
@@ -4501,7 +7620,7 @@ void VirtuPetModule::stepInteractiveFeeding()
                 if (! snack.bounced && snack.vy > 1.8f)
                 {
                     snack.bounced = true;
-                    snack.vy = -2.1f;
+                    snack.vy = -2.2f * (float) juce::jmax (1, (spriteScaleForSnack + 1) / 2);
                 }
                 else
                 {
@@ -4594,8 +7713,12 @@ void VirtuPetModule::stepInteractiveFeeding()
             hunger = juce::jlimit (0.0f, 100.0f, hunger + hngGain);
             health = juce::jlimit (0.0f, 100.0f, health + hpGain);
             const int prevLv = getIntimacyLevel();
-            const bool leveledUp = addIntimacyPoints (isFavorite ? 2 : 1);
+            bool hitFeedDailyCap = false;
+            const int grantedFeedPts = tryGrantFeedBondPoints (isFavorite ? 2 : 1, hitFeedDailyCap);
             const int curLv = getIntimacyLevel();
+            const bool leveledUp = (grantedFeedPts > 0 && curLv > prevLv);
+            if (grantedFeedPts > 0 && stageCallbacks_.onPersistentStateChanged)
+                stageCallbacks_.onPersistentStateChanged();
             silentTicks = 0;
             if (leveledUp || isFavorite
                 || std::abs (hunger - prevHng) >= 0.05f
@@ -4724,8 +7847,8 @@ void VirtuPetModule::stepInteractiveFeeding()
         petPos.y = floorY;
 
         // 跑到零食旁且零食已落地（或接近地面）→ 开始大口吃！
-        if (std::abs (petGroundAnchorX - targetAnchorX) <= (float) (8 * juce::jmax (1, spriteScale / 2 + 1))
-            && (target.landed || target.y >= snackFloorY - 12.0f))
+        if (std::abs (petGroundAnchorX - targetAnchorX) <= (float) (8 * juce::jmax (1, spriteScale))
+            && (target.landed || target.y >= snackFloorY - (float) (12 * spriteScale)))
         {
             feedPhase = FeedPhase::munching;
             feedPhaseTicksRemaining = 12;
@@ -4752,191 +7875,288 @@ juce::Rectangle<int> VirtuPetModule::getInteractiveOverlayVisualBounds() const
         total = total.isEmpty() ? r : total.getUnion (r);
     };
 
-    for (const auto& s : activeSnacks)
-        unite ({ (int) std::floor (s.x - 10.0f), (int) std::floor (s.y) - 4, 24, 22 });
+    const int s = getPetSpriteScale();
+    const int snackSpan = 14 * s;
+    for (const auto& sn : activeSnacks)
+        unite ({ (int) std::floor (sn.x - (float) snackSpan * 0.5f) - 4,
+                 (int) std::floor (sn.y) - 4 * s,
+                 snackSpan + 8,
+                 snackSpan + 8 * s });
 
+    const int partSpan = 10 * juce::jmax (1, (s + 1) / 2);
     for (const auto& p : activeParticles)
-        unite ({ (int) std::floor (p.x) - 6, (int) std::floor (p.y) - 6, 14, 14 });
+        unite ({ (int) std::floor (p.x) - partSpan,
+                 (int) std::floor (p.y) - partSpan,
+                 partSpan * 2 + 4,
+                 partSpan * 2 + 4 });
 
     if (interactiveBubbleTicks > 0)
         unite (getCurrentPetVisualBounds());
 
     if (focused)
-    {
-        unite (getFeedButtonBounds().expanded (2));
-        unite (getIntimacyBadgeBounds().expanded (2));
-    }
+        unite (getFloatingHudPillBounds().expanded (4));
+
+    if (snackBaitActive_ || toyDragging_ || hasActiveWallHitFx())
+        unite (getLocalBounds());
 
     return total.getIntersection (getLocalBounds());
 }
 
-void VirtuPetModule::drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY)
+void VirtuPetModule::drawPixelSnack (juce::Graphics& g, SnackKind kind, int leftX, int topY, int pixelScale, float activeDpi)
 {
-    // 统一 12x12 硬边纯整数像素美食绘制（零浮点模糊、1px 深色像素描边）
+    // Bug #2 + HiDPI 整数物理像素对齐：12x12 硬边像素美食与宠物共用同一整数物理像素网格，125%/150%/175% 下零失真
+    const float safeDpi = juce::jmax (1.0f, activeDpi);
+    const int physMult = getPhysicalPixelMultiplierForDpi (pixelScale, safeDpi);
+    const float unit = (float) physMult / safeDpi;
+    const float baseX = std::floor ((float) leftX * safeDpi + 0.5f) / safeDpi;
+    const float baseY = std::floor ((float) topY  * safeDpi + 0.5f) / safeDpi;
+    auto pxRect = [&] (int ox, int oy, int w, int h)
+    {
+        g.fillRect (baseX + (float) ox * unit, baseY + (float) oy * unit, (float) w * unit, (float) h * unit);
+    };
     const auto outline = juce::Colour (0xff2b1628);
 
     switch (kind)
     {
         case SnackKind::onigiri:
         {
-            // 日式像素饭团：白米三角 + 海苔贴片 + 粉梅子点
             g.setColour (outline);
-            g.fillRect (leftX + 4, topY + 1, 4, 1);
-            g.fillRect (leftX + 3, topY + 2, 6, 2);
-            g.fillRect (leftX + 2, topY + 4, 8, 2);
-            g.fillRect (leftX + 1, topY + 6, 10, 4);
-            g.fillRect (leftX + 2, topY + 10, 8, 1);
+            pxRect (4, 1, 4, 1);
+            pxRect (3, 2, 6, 2);
+            pxRect (2, 4, 8, 2);
+            pxRect (1, 6, 10, 4);
+            pxRect (2, 10, 8, 1);
 
             g.setColour (juce::Colour (0xfffffafc));
-            g.fillRect (leftX + 4, topY + 2, 4, 2);
-            g.fillRect (leftX + 3, topY + 4, 6, 2);
-            g.fillRect (leftX + 2, topY + 6, 8, 4);
+            pxRect (4, 2, 4, 2);
+            pxRect (3, 4, 6, 2);
+            pxRect (2, 6, 8, 4);
 
-            // 粉红梅子心
             g.setColour (juce::Colour (0xffff5c9e));
-            g.fillRect (leftX + 5, topY + 4, 2, 2);
+            pxRect (5, 4, 2, 2);
 
-            // 海苔底部包边
             g.setColour (juce::Colour (0xff26352c));
-            g.fillRect (leftX + 4, topY + 7, 4, 3);
+            pxRect (4, 7, 4, 3);
             break;
         }
 
         case SnackKind::cyberBurger:
         {
-            // 赛博像素汉堡：芝麻面包顶 + 翠绿生菜 + 芝士肉饼 + 底包
             g.setColour (outline);
-            g.fillRect (leftX + 2, topY + 1, 8, 10);
-            g.fillRect (leftX + 1, topY + 2, 10, 8);
+            pxRect (2, 1, 8, 10);
+            pxRect (1, 2, 10, 8);
 
-            // 顶部面包 + 芝麻点
             g.setColour (juce::Colour (0xfff2a23a));
-            g.fillRect (leftX + 2, topY + 2, 8, 3);
+            pxRect (2, 2, 8, 3);
             g.setColour (juce::Colour (0xffffefc2));
-            g.fillRect (leftX + 3, topY + 2, 1, 1);
-            g.fillRect (leftX + 6, topY + 3, 1, 1);
-            g.fillRect (leftX + 8, topY + 2, 1, 1);
+            pxRect (3, 2, 1, 1);
+            pxRect (6, 3, 1, 1);
+            pxRect (8, 2, 1, 1);
 
-            // 翠绿生菜 + 芝士黄
             g.setColour (juce::Colour (0xff4ce07a));
-            g.fillRect (leftX + 2, topY + 5, 8, 1);
+            pxRect (2, 5, 8, 1);
             g.setColour (juce::Colour (0xffffdc4a));
-            g.fillRect (leftX + 3, topY + 6, 6, 1);
+            pxRect (3, 6, 6, 1);
 
-            // 烤肉饼 + 底面包
             g.setColour (juce::Colour (0xff8a3d2e));
-            g.fillRect (leftX + 2, topY + 7, 8, 1);
+            pxRect (2, 7, 8, 1);
             g.setColour (juce::Colour (0xffe89630));
-            g.fillRect (leftX + 2, topY + 8, 8, 2);
+            pxRect (2, 8, 8, 2);
             break;
         }
 
         case SnackKind::berryCake:
         {
-            // 草莓奶油像素蛋糕：红草莓顶 + 白奶油层 + 粉海绵夹心
             g.setColour (outline);
-            g.fillRect (leftX + 4, topY + 1, 4, 3);
-            g.fillRect (leftX + 1, topY + 4, 10, 7);
+            pxRect (4, 1, 4, 3);
+            pxRect (1, 4, 10, 7);
 
-            // 顶部红草莓 + 绿蒂
             g.setColour (juce::Colour (0xff4ce07a));
-            g.fillRect (leftX + 5, topY + 1, 2, 1);
+            pxRect (5, 1, 2, 1);
             g.setColour (juce::Colour (0xffff3868));
-            g.fillRect (leftX + 5, topY + 2, 2, 2);
+            pxRect (5, 2, 2, 2);
 
-            // 奶油与草莓海绵层
             g.setColour (juce::Colour (0xfffff7fa));
-            g.fillRect (leftX + 2, topY + 5, 8, 2);
+            pxRect (2, 5, 8, 2);
             g.setColour (juce::Colour (0xffff82b4));
-            g.fillRect (leftX + 2, topY + 7, 8, 1);
+            pxRect (2, 7, 8, 1);
             g.setColour (juce::Colour (0xffffd699));
-            g.fillRect (leftX + 2, topY + 8, 8, 2);
+            pxRect (2, 8, 8, 2);
             break;
         }
 
         case SnackKind::pixelSoda:
         {
-            // Y2K 霓虹汽水罐 + 粉色弯吸管
             g.setColour (juce::Colour (0xffff4d94));
-            g.fillRect (leftX + 6, topY,     3, 1);
-            g.fillRect (leftX + 6, topY + 1, 1, 2);
+            pxRect (6, 0, 3, 1);
+            pxRect (6, 1, 1, 2);
 
             g.setColour (outline);
-            g.fillRect (leftX + 3, topY + 3, 6, 8);
+            pxRect (3, 3, 6, 8);
 
             g.setColour (juce::Colour (0xff3de0ff));
-            g.fillRect (leftX + 4, topY + 4, 4, 6);
+            pxRect (4, 4, 4, 6);
             g.setColour (juce::Colour (0xffffffff));
-            g.fillRect (leftX + 4, topY + 4, 1, 6);
+            pxRect (4, 4, 1, 6);
             g.setColour (juce::Colour (0xffff4d94));
-            g.fillRect (leftX + 4, topY + 6, 4, 2);
+            pxRect (4, 6, 4, 2);
             break;
         }
 
         case SnackKind::starCookie:
         default:
         {
-            // 像素星星曲奇饼干
             g.setColour (outline);
-            g.fillRect (leftX + 5, topY + 1, 2, 10);
-            g.fillRect (leftX + 1, topY + 4, 10, 3);
-            g.fillRect (leftX + 3, topY + 3, 6, 6);
-            g.fillRect (leftX + 2, topY + 8, 3, 2);
-            g.fillRect (leftX + 7, topY + 8, 3, 2);
+            pxRect (5, 1, 2, 10);
+            pxRect (1, 4, 10, 3);
+            pxRect (3, 3, 6, 6);
+            pxRect (2, 8, 3, 2);
+            pxRect (7, 8, 3, 2);
 
             g.setColour (juce::Colour (0xffffcf4d));
-            g.fillRect (leftX + 5, topY + 2, 2, 7);
-            g.fillRect (leftX + 2, topY + 5, 8, 1);
-            g.fillRect (leftX + 3, topY + 4, 6, 4);
-            g.fillRect (leftX + 3, topY + 8, 2, 1);
-            g.fillRect (leftX + 7, topY + 8, 2, 1);
+            pxRect (5, 2, 2, 7);
+            pxRect (2, 5, 8, 1);
+            pxRect (3, 4, 6, 4);
+            pxRect (3, 8, 2, 1);
+            pxRect (7, 8, 2, 1);
 
             g.setColour (juce::Colour (0xfffff4b8));
-            g.fillRect (leftX + 5, topY + 3, 1, 2);
-            g.fillRect (leftX + 4, topY + 5, 2, 1);
+            pxRect (5, 3, 1, 2);
+            pxRect (4, 5, 2, 1);
             break;
         }
     }
 }
 
-void VirtuPetModule::drawFeedParticle (juce::Graphics& g, const FeedParticle& p)
+void VirtuPetModule::drawFeedParticle (juce::Graphics& g, const FeedParticle& p, int pixelScale)
 {
     const float alpha = juce::jlimit (0.18f, 1.0f,
                                       (float) p.ticksLeft / (float) juce::jmax (1, p.maxTicks));
     const int px = (int) std::round (p.x);
     const int py = (int) std::round (p.y);
+    const int ps = juce::jlimit (1, 3, (pixelScale + 1) / 2);
+    auto pr = [&] (int ox, int oy, int w, int h)
+    {
+        g.fillRect (px + ox * ps, py + oy * ps, w * ps, h * ps);
+    };
 
     g.setColour (p.colour.withAlpha (alpha));
     switch (p.kind)
     {
         case ParticleKind::heart:
-            // 7x6 硬边像素爱心
-            g.fillRect (px + 1, py,     2, 1);
-            g.fillRect (px + 4, py,     2, 1);
-            g.fillRect (px,     py + 1, 7, 2);
-            g.fillRect (px + 1, py + 3, 5, 1);
-            g.fillRect (px + 2, py + 4, 3, 1);
-            g.fillRect (px + 3, py + 5, 1, 1);
+            pr (1, 0, 2, 1);
+            pr (4, 0, 2, 1);
+            pr (0, 1, 7, 2);
+            pr (1, 3, 5, 1);
+            pr (2, 4, 3, 1);
+            pr (3, 5, 1, 1);
             break;
 
         case ParticleKind::star:
-            // 5x5 像素十字闪星
-            g.fillRect (px + 2, py,     1, 5);
-            g.fillRect (px,     py + 2, 5, 1);
+            pr (2, 0, 1, 5);
+            pr (0, 2, 5, 1);
             g.setColour (juce::Colours::white.withAlpha (alpha));
-            g.fillRect (px + 2, py + 2, 1, 1);
+            pr (2, 2, 1, 1);
             break;
 
         case ParticleKind::plus:
-            // 5x5 像素治愈 '+' 号
-            g.fillRect (px + 2, py,     1, 5);
-            g.fillRect (px,     py + 2, 5, 1);
+            pr (2, 0, 1, 5);
+            pr (0, 2, 5, 1);
+            break;
+
+        case ParticleKind::note:
+            // 6x7 像素八分音符 ♪
+            pr (2, 0, 3, 1);
+            pr (4, 1, 1, 1);
+            pr (2, 1, 1, 4);
+            pr (0, 4, 3, 2);
+            break;
+
+        case ParticleKind::dust:
+            // 任务栏落地像素尘埃团
+            pr (0, 1, 3, 2);
+            pr (1, 0, 2, 1);
+            break;
+
+        case ParticleKind::alert:
+            // True Peak 削波警报像素 '!'
+            pr (1, 0, 2, 4);
+            pr (1, 5, 2, 2);
             break;
 
         case ParticleKind::crumb:
         default:
-            g.fillRect (px, py, 2, 2);
+            pr (0, 0, 2, 2);
             break;
+    }
+}
+
+void VirtuPetModule::spawnBeatSparkParticles (float centerX, float footY, int count, bool includeNotes)
+{
+    auto& rng = juce::Random::getSystemRandom();
+    const juce::Colour palette[] = {
+        PinkXP::sel,
+        juce::Colour (0xffff5c9e),
+        juce::Colour (0xff3de0ff),
+        juce::Colour (0xffffdf4d)
+    };
+    for (int i = 0; i < count; ++i)
+    {
+        if (activeParticles.size() >= 36)
+            break;
+        FeedParticle p;
+        p.kind = (includeNotes && i == 0) ? ParticleKind::note : ParticleKind::star;
+        p.x = centerX + (rng.nextFloat() * 2.0f - 1.0f) * (float) (10 * getPetSpriteScale());
+        p.y = footY - (float) (4 * getPetSpriteScale());
+        p.vx = (rng.nextFloat() * 2.0f - 1.0f) * 1.15f;
+        p.vy = (p.kind == ParticleKind::note) ? -(1.05f + rng.nextFloat() * 0.65f)
+                                              : -(1.35f + rng.nextFloat() * 0.90f);
+        p.maxTicks  = (p.kind == ParticleKind::note) ? 26 : 16;
+        p.ticksLeft = p.maxTicks;
+        p.colour    = palette[rng.nextInt (4)];
+        activeParticles.push_back (p);
+    }
+}
+
+void VirtuPetModule::spawnLandingDustParticles (float centerX, float footY, int count, bool includeStars)
+{
+    auto& rng = juce::Random::getSystemRandom();
+    for (int i = 0; i < count; ++i)
+    {
+        if (activeParticles.size() >= 36)
+            break;
+        FeedParticle p;
+        const bool makeStar = includeStars && (i % 2 == 0);
+        p.kind = makeStar ? ParticleKind::star : ParticleKind::dust;
+        const float side = (i % 2 == 0) ? -1.0f : 1.0f;
+        p.x = centerX + side * (4.0f + rng.nextFloat() * 10.0f);
+        p.y = footY - 3.0f;
+        p.vx = side * (1.2f + rng.nextFloat() * 1.6f);
+        p.vy = -(1.0f + rng.nextFloat() * 1.4f);
+        p.maxTicks  = makeStar ? 22 : 16;
+        p.ticksLeft = p.maxTicks;
+        p.colour    = makeStar ? juce::Colour (0xffffdf4d) : PinkXP::hl.withAlpha (0.85f);
+        activeParticles.push_back (p);
+    }
+}
+
+void VirtuPetModule::spawnClipAlertParticles (float centerX, float topY)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        if (activeParticles.size() >= 36)
+            break;
+        FeedParticle p;
+        p.kind = ParticleKind::alert;
+        const float side = (i == 0) ? -1.0f : 1.0f;
+        p.x = centerX + side * (14.0f * (float) getPetSpriteScale());
+        p.y = topY + 2.0f;
+        p.vx = side * 0.65f;
+        p.vy = -1.1f;
+        p.maxTicks  = 24;
+        p.ticksLeft = 24;
+        p.colour    = juce::Colour (0xffff3868);
+        activeParticles.push_back (p);
     }
 }
 
@@ -5241,5 +8461,1543 @@ void VirtuPetModule::dismissConfirmOverlay()
         auto oldOverlay = std::move (confirmOverlay);
         oldOverlay.reset();
         repaintSelfAndParent();
+    }
+}
+
+// ==========================================================
+// #1 切歌吐槽 & 单曲循环彩蛋（SMTC / Winamp 联动）
+// ==========================================================
+void VirtuPetModule::setNowPlayingTrack (const juce::String& title,
+                                         const juce::String& artist,
+                                         bool isPlaying,
+                                         bool trackRestarted)
+{
+    if (! isPlaying || title.trim().isEmpty())
+        return;
+
+    const auto cleanTitle = title.trim().substring (0, 26);
+    const auto cleanArtist = artist.trim().substring (0, 24);
+    const auto key = (cleanArtist.isNotEmpty() ? (cleanTitle + " - " + cleanArtist) : cleanTitle);
+
+    const bool isNewTrack = (key != currentTrackKey_);
+    if (isNewTrack)
+    {
+        currentTrackKey_   = key;
+        currentTrackTitle_ = cleanTitle;
+        consecutiveSameTrackPlays_ = 1;
+        if (trackPlayCounts_.size() >= 32 && trackPlayCounts_.find (cleanTitle) == trackPlayCounts_.end())
+            trackPlayCounts_.erase (trackPlayCounts_.begin());
+        const int totalPlays = ++trackPlayCounts_[cleanTitle];
+        if (totalPlays > favoriteTrackCount_)
+        {
+            favoriteTrackCount_ = totalPlays;
+            favoriteTrackTitle_ = cleanTitle;
+        }
+    }
+    else if (trackRestarted)
+    {
+        ++consecutiveSameTrackPlays_;
+        const int totalPlays = ++trackPlayCounts_[cleanTitle];
+        if (totalPlays > favoriteTrackCount_)
+        {
+            favoriteTrackCount_ = totalPlays;
+            favoriteTrackTitle_ = cleanTitle;
+        }
+    }
+    else
+    {
+        return;
+    }
+
+    if (isInEggPhase() || motionMode == MotionMode::dead || focused)
+        return;
+
+    // 单曲循环 >= 3 遍彩蛋（优先触发，不受普通切歌 8s 冷却压制）
+    if (trackRestarted && consecutiveSameTrackPlays_ >= 3)
+    {
+        trackBanterCooldownTicks_ = 160;
+        interactiveBubbleIsClipAlert_ = false;
+        showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("Loop #{0} of {1} — something on your mind? \xe2\x99\xa5"),
+                                         juce::String (consecutiveSameTrackPlays_),
+                                         cleanTitle),
+                               64);
+        return;
+    }
+
+    // 切到新歌时偶尔吐槽（带真实 BPM 或曲名，12s 冷却不刷屏）
+    if (isNewTrack && key != lastAnnouncedTrackKey_ && trackBanterCooldownTicks_ == 0 && interactiveBubbleTicks <= 0)
+    {
+        lastAnnouncedTrackKey_    = key;
+        trackBanterCooldownTicks_ = 240; // 12s 冷却
+        const float activeBpm = (audioTelemetry_.bpm >= 60.0f) ? audioTelemetry_.bpm : estimatedLiveBpm_;
+        interactiveBubbleIsClipAlert_ = false;
+        if (activeBpm >= 118.0f)
+        {
+            showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("{0} ({1} BPM) — warming up! \xe2\x99\xaa"),
+                                             cleanTitle,
+                                             juce::String ((int) std::round (activeBpm))),
+                                   56);
+        }
+        else
+        {
+            showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("Now spinning: {0} \xe2\x99\xaa"), cleanTitle), 52);
+        }
+    }
+}
+
+// ==========================================================
+// #2 长期听歌口味画像（音频人格演化）
+// ==========================================================
+void VirtuPetModule::stepMusicTasteProfile (double dtSec,
+                                            float bass,
+                                            float mid,
+                                            float high,
+                                            float rms,
+                                            float truePeakDb)
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead || dtSec <= 0.0)
+        return;
+
+    if (rms <= 0.04f && bass <= 0.22f)
+        return;
+
+    tasteAccumSec_ += dtSec;
+    if (tasteAccumSec_ < 1.0)
+        return;
+
+    const double stepSec = tasteAccumSec_;
+    tasteAccumSec_ = 0.0;
+    const int localHour = juce::Time::getCurrentTime().getHours();
+    const bool isBassHeavy = (bass >= 0.45f && bass >= mid * 0.65f);
+    recordMusicTasteSampleForTest (stepSec, isBassHeavy ? bass : 0.0f, high, rms, truePeakDb, localHour);
+}
+
+void VirtuPetModule::recordMusicTasteSampleForTest (double seconds,
+                                                    float bass01,
+                                                    float high01,
+                                                    float rms01,
+                                                    float truePeakDb,
+                                                    int localHour)
+{
+    if (seconds <= 0.0)
+        return;
+
+    tasteTotalMusicSec_ += seconds;
+    if (bass01 >= 0.45f)
+        tasteBassSec_ += seconds;
+    if (high01 >= 0.42f)
+        tasteHighSec_ += seconds;
+    if (localHour >= 23 || localHour < 5)
+        tasteLateNightSec_ += seconds;
+    if (rms01 >= 0.25f || truePeakDb >= -1.5f)
+        tasteLoudMixSec_ += seconds;
+}
+
+VirtuPetModule::MusicTastePersona VirtuPetModule::getMusicTastePersona() const noexcept
+{
+    if (tasteTotalMusicSec_ < 180.0) // 累计听满 3 分钟解锁首批口味标签
+        return MusicTastePersona::undiscovered;
+
+    const double bassRatio  = tasteBassSec_      / tasteTotalMusicSec_;
+    const double nightRatio = tasteLateNightSec_ / tasteTotalMusicSec_;
+    const double highRatio  = tasteHighSec_      / tasteTotalMusicSec_;
+    const double mixRatio   = tasteLoudMixSec_   / tasteTotalMusicSec_;
+
+    if (nightRatio >= 0.45 && bassRatio < 0.45)
+        return MusicTastePersona::nightLofi;
+    if (bassRatio >= 0.42)
+        return MusicTastePersona::bassHead;
+    if (highRatio >= 0.40)
+        return MusicTastePersona::cyberTreble;
+    if (mixRatio >= 0.45)
+        return MusicTastePersona::mixInspector;
+    return MusicTastePersona::allRounder;
+}
+
+static juce::String formatMusicTastePersonaId (int personaInt)
+{
+    switch (static_cast<VirtuPetModule::MusicTastePersona> (juce::jlimit (0, 5, personaInt)))
+    {
+        case VirtuPetModule::MusicTastePersona::bassHead:     return y2k::tr ("Sub-Bass Addict");
+        case VirtuPetModule::MusicTastePersona::nightLofi:    return y2k::tr ("Late-Night Lo-Fi");
+        case VirtuPetModule::MusicTastePersona::cyberTreble:  return y2k::tr ("Cyber Hi-Hat Fanatic");
+        case VirtuPetModule::MusicTastePersona::mixInspector: return y2k::tr ("Mix-Room Inspector");
+        case VirtuPetModule::MusicTastePersona::allRounder:   return y2k::tr ("All-Genre Explorer");
+        case VirtuPetModule::MusicTastePersona::undiscovered:
+        default:                                              return y2k::tr ("Developing Taste...");
+    }
+}
+
+juce::String VirtuPetModule::getMusicTastePersonaTitle() const
+{
+    return formatMusicTastePersonaId ((int) getMusicTastePersona());
+}
+
+// ==========================================================
+// #3 混音室削波 / 反相互动急救安抚
+// ==========================================================
+bool VirtuPetModule::sootheStudioAlertNow()
+{
+    if (! isStudioAlertWaitingSoothe())
+        return false;
+
+    const bool wasPhase = (antiPhaseAlertTicks_ > 0);
+    clipAlertTicks_       = 0;
+    clipShakeOffsetX_     = 0.0f;
+    consecutiveClipCount_ = 0;
+    antiPhaseAlertTicks_  = 0;
+    antiPhaseHoldTicks_   = 0;
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    spawnFeedParticles (petGroundAnchorX, petPos.y + 4.0f, 6, false, true);
+    if (hasAnimation ((int) PetAnim::talkHappy))
+        forceAnimation ((int) PetAnim::talkHappy, true);
+
+    static const char* const kClipJokes[] = {
+        "Limiter saved our ears! -0.1 dBTP ♥",
+        "Gain staging +100! Thanks boss~",
+        "Headroom restored! Zero red LEDs ♪"
+    };
+    static const char* const kPhaseJokes[] = {
+        "Mono-checked! Phase crisis averted ♪",
+        "Stereo width tamed! Ears feel crisp again ♥"
+    };
+    interactiveBubbleIsClipAlert_ = false;
+    auto& rng = juce::Random::getSystemRandom();
+    const char* line = wasPhase ? kPhaseJokes[rng.nextInt (2)] : kClipJokes[rng.nextInt (3)];
+    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 (line)), 56);
+    repaintSelfAndParent();
+    return true;
+}
+
+// ==========================================================
+// #4 节拍抛接音符（轻度可忽略迷你互动）
+// ==========================================================
+void VirtuPetModule::spawnBeatCatchItemNow (bool forceForTest)
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+        return;
+    if (beatCatchActive_ && ! forceForTest)
+        return;
+
+    const int margin = juce::jmax (24, 14 * getPetSpriteScale());
+    const int spanW  = juce::jmax (16, getWidth() - margin * 2);
+    auto& rng = juce::Random::getSystemRandom();
+    beatCatchActive_     = true;
+    beatCatchIsCassette_ = (rng.nextInt (2) == 0);
+    beatCatchX_          = (float) (margin + rng.nextInt (spanW));
+    beatCatchY_          = (float) juce::jmax (14, 8 * getPetSpriteScale());
+    beatCatchVy_         = 1.35f * (float) juce::jmax (1, getPetSpriteScale());
+    beatCatchTicksLeft_  = 220; // 足够完整落到地面，绝不在半空提前超时消失！
+    beatCatchCooldownTicks_ = 300; // 15s 冷却
+    repaintSelfAndParent();
+}
+
+juce::Point<int> VirtuPetModule::getBeatCatchCenterForTest() const noexcept
+{
+    return { (int) std::round (beatCatchX_), (int) std::round (beatCatchY_) };
+}
+
+bool VirtuPetModule::tryCatchBeatItemAt (juce::Point<int> localPos)
+{
+    if (! beatCatchActive_)
+        return false;
+
+    const int r = 10 * juce::jmax (1, getPetSpriteScale()) + 10;
+    const juce::Rectangle<int> rc ((int) std::round (beatCatchX_) - r,
+                                   (int) std::round (beatCatchY_) - r,
+                                   r * 2, r * 2);
+    if (! rc.contains (localPos))
+        return false;
+
+    beatCatchActive_ = false;
+    ++beatCatchCombo_;
+    spawnFavoriteHeartCritBurst (beatCatchX_, beatCatchY_);
+    spawnBeatSparkParticles (beatCatchX_, beatCatchY_, 8, true);
+
+    ensureDailyBondDayCurrent();
+    bool grantedBond = false;
+    if (dailyBeatCatchBondEarned_ < kDailyBeatCatchBondCap)
+    {
+        ++dailyBeatCatchBondEarned_;
+        addIntimacyPoints (1);
+        grantedBond = true;
+        syncCurrentPetToDex();
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
+
+    interactiveBubbleIsClipAlert_ = false;
+    if (grantedBond)
+        showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("BEAT CATCH x{0}! +1 \xe2\x99\xa5"),
+                                         juce::String (beatCatchCombo_)), 50);
+    else
+        showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("BEAT CATCH x{0}! \xe2\x98\x85"),
+                                         juce::String (beatCatchCombo_)), 46);
+    repaintSelfAndParent();
+    return true;
+}
+
+void VirtuPetModule::stepBeatCatchMiniGame()
+{
+    if (beatCatchCooldownTicks_ > 0)
+        --beatCatchCooldownTicks_;
+
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+    {
+        beatCatchActive_ = false;
+        return;
+    }
+
+    // 重音乐 Groove 期间偶尔在空中飘落一枚可接住的像素黑胶/磁带（15s 冷却）
+    if (! beatCatchActive_ && ! offlineDeterministicClock_
+        && grooveActiveTicks_ > 20 && beatCatchCooldownTicks_ == 0
+        && ! focused && dragMode == DragMode::none && ! desktopFalling_)
+    {
+        if (juce::Random::getSystemRandom().nextInt (60) == 0)
+            spawnBeatCatchItemNow (false);
+    }
+
+    if (! beatCatchActive_)
+        return;
+
+    --beatCatchTicksLeft_;
+    beatCatchY_ += beatCatchVy_;
+    beatCatchX_ += std::sin ((float) poopVisualTick_ * 0.16f) * 0.55f;
+
+    const int vinylR = 5 * juce::jmax (1, getPetSpriteScale());
+    const float bcMinX = (float) (vinylR + 4);
+    const float bcMaxX = (float) juce::jmax ((int) bcMinX + 4, getWidth() - vinylR - 4);
+    if (beatCatchX_ <= bcMinX)
+    {
+        beatCatchX_ = bcMinX;
+        triggerPlayWallHit (PlayWallEdge::left, beatCatchY_, false);
+    }
+    else if (beatCatchX_ >= bcMaxX)
+    {
+        beatCatchX_ = bcMaxX;
+        triggerPlayWallHit (PlayWallEdge::right, beatCatchY_, false);
+    }
+
+    // 严格按小精灵真实非透明像素包围盒碰撞判定（绝不碰到 40x40 PNG 顶部/两侧透明空白就提前销毁！）
+    const auto petOpaque = getPetOpaqueVisualBounds();
+    const juce::Rectangle<int> vinylRc ((int) std::round (beatCatchX_) - vinylR,
+                                        (int) std::round (beatCatchY_) - vinylR,
+                                        vinylR * 2,
+                                        vinylR * 2);
+    if (! petOpaque.isEmpty() && petOpaque.intersects (vinylRc))
+    {
+        tryCatchBeatItemAt ({ (int) std::round (beatCatchX_), (int) std::round (beatCatchY_) });
+        return;
+    }
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    const float floorY = getStageFloorYForHeight (sz.y) + (float) sz.y;
+    if (beatCatchTicksLeft_ <= 0 || beatCatchY_ >= floorY)
+    {
+        beatCatchActive_ = false;
+        beatCatchCombo_  = 0;
+    }
+    enqueuePetDirtyRepaint (getLocalBounds());
+}
+
+// ==========================================================
+// #5 经典拓麻歌子拉便便 + 横向水波冲走 + 生病像素胶囊
+// ==========================================================
+void VirtuPetModule::spawnPixelPoopNow()
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+        return;
+
+    if (activePoops_.size() >= 3)
+        activePoops_.erase (activePoops_.begin());
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    const float floorBottomY = getStageFloorYForHeight (sz.y) + (float) sz.y;
+    const float offsetSign = (activePoops_.size() % 2 == 0) ? 1.0f : -1.0f;
+    const float offsetPx   = (float) (sz.x / 2 + 12 * juce::jmax (1, getPetSpriteScale())) * offsetSign;
+    PixelPoop pp;
+    pp.x = juce::jlimit (16.0f, (float) juce::jmax (20, getWidth() - 16), petGroundAnchorX + offsetPx);
+    pp.y = floorBottomY;
+    pp.ageTicks = 0;
+    activePoops_.push_back (pp);
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::triggerPoopFlushWave()
+{
+    if (activePoops_.empty() && ! flushWaveActive_)
+        return;
+
+    flushWaveActive_     = true;
+    flushWaveProgress01_ = 0.0f;
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::stepPoopAndFlushWave()
+{
+    for (auto& pp : activePoops_)
+        ++pp.ageTicks;
+
+    if (! flushWaveActive_)
+        return;
+
+    flushWaveProgress01_ += 0.065f; // ~0.75s 横向水波扫屏
+    const float waveX = flushWaveProgress01_ * (float) (getWidth() + 36) - 18.0f;
+
+    bool washedAny = false;
+    for (auto it = activePoops_.begin(); it != activePoops_.end(); )
+    {
+        if (it->x <= waveX + 8.0f)
+        {
+            spawnFeedParticles (it->x, it->y - 10.0f, 4, false, true);
+            it = activePoops_.erase (it);
+            washedAny = true;
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    if (washedAny)
+    {
+        health = juce::jmin (100.0f, health + 4.0f);
+        if (hasAnimation ((int) PetAnim::talkHappy))
+            forceAnimation ((int) PetAnim::talkHappy, true);
+        interactiveBubbleIsClipAlert_ = false;
+        showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Sparkling clean!! \xe2\x98\x85")), 48);
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
+
+    if (flushWaveProgress01_ >= 1.0f)
+    {
+        flushWaveActive_     = false;
+        flushWaveProgress01_ = 0.0f;
+        activePoops_.clear();
+    }
+    enqueuePetDirtyRepaint (getLocalBounds());
+}
+
+bool VirtuPetModule::needsMedicineCapsule() const noexcept
+{
+    return ! isInEggPhase()
+        && motionMode != MotionMode::dead
+        && (motionMode == MotionMode::sick || motionMode == MotionMode::criticalSick || health < 50.0f);
+}
+
+bool VirtuPetModule::triggerMedicineCapsuleCure()
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+        return false;
+
+    health = juce::jmin (100.0f, juce::jmax (health + 34.0f, 82.0f));
+    hunger = juce::jmax (hunger, 58.0f);
+    medicineCureFxTicks_ = 36;
+    if (motionMode == MotionMode::sick || motionMode == MotionMode::criticalSick)
+        switchMotionMode (MotionMode::patrol);
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    spawnFeedParticles (petGroundAnchorX, petPos.y + 2.0f, 8, false, true);
+    if (hasAnimation ((int) PetAnim::talkHappier))
+        forceAnimation ((int) PetAnim::talkHappier, true);
+    interactiveBubbleIsClipAlert_ = false;
+    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("All better!! Thanks for the capsule \xe2\x99\xa5")), 56);
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+    repaintSelfAndParent();
+    return true;
+}
+
+// ==========================================================
+// #6 悬空拿零食逗宠（测试辅助 + 交互封装）
+// ==========================================================
+void VirtuPetModule::beginSnackBaitAtForTest (juce::Point<int> localPos)
+{
+    if (isInEggPhase())
+        return;
+    snackBaitActive_           = true;
+    snackBaitCursorFollowMode_ = false;
+    snackBaitLocalPos_         = localPos;
+    snackBaitKind_             = static_cast<SnackKind> (nextSnackKindIdx % 5);
+    edgeSittingTicks_          = 0;
+}
+
+void VirtuPetModule::startSnackBaitTeaseMode()
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+        return;
+
+    snackBaitActive_           = true;
+    snackBaitCursorFollowMode_ = true;
+    snackBaitWaitRelease_      = true;
+    snackBaitKind_             = static_cast<SnackKind> (nextSnackKindIdx % 5);
+    snackBaitLocalPos_         = { getWidth() / 2, juce::jmax (24, getHeight() / 2 - 20) };
+    edgeSittingTicks_          = 0;
+    interactiveBubbleIsClipAlert_ = false;
+    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Click to drop (Shift+Click multi-drop, Right-click/Esc exit) \xe2\x98\x85")), 80);
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::cancelSnackBaitTeaseMode()
+{
+    feedBtnPressed             = false;
+    snackBaitActive_           = false;
+    snackBaitCursorFollowMode_ = false;
+    snackBaitWaitRelease_      = false;
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::moveSnackBaitToForTest (juce::Point<int> localPos)
+{
+    const int minX = 12;
+    const int maxX = juce::jmax (16, getWidth() - 12);
+    const int minY = 16;
+    const int maxY = juce::jmax (20, getHeight() - 14);
+    if (localPos.x <= minX)
+        triggerPlayWallHit (PlayWallEdge::left,   (float) juce::jlimit (minY, maxY, localPos.y), false);
+    else if (localPos.x >= maxX)
+        triggerPlayWallHit (PlayWallEdge::right,  (float) juce::jlimit (minY, maxY, localPos.y), false);
+    if (localPos.y <= minY)
+        triggerPlayWallHit (PlayWallEdge::top,    (float) juce::jlimit (minX, maxX, localPos.x), false);
+    else if (localPos.y >= maxY)
+        triggerPlayWallHit (PlayWallEdge::bottom, (float) juce::jlimit (minX, maxX, localPos.x), false);
+
+    snackBaitLocalPos_ = { juce::jlimit (minX, maxX, localPos.x),
+                           juce::jlimit (minY, maxY, localPos.y) };
+}
+
+void VirtuPetModule::releaseSnackBaitForTest()
+{
+    if (! snackBaitActive_)
+        return;
+    const auto chosenKind = snackBaitKind_;
+    feedBtnPressed             = false;
+    snackBaitActive_           = false;
+    snackBaitCursorFollowMode_ = false;
+    dropSnackAtExactLocalPos (snackBaitLocalPos_, chosenKind);
+}
+
+void VirtuPetModule::simulateFeedHoldDragReleaseForTest (juce::Point<int> dragPos, int holdTicksBeforeRelease)
+{
+    if (isInEggPhase())
+        return;
+    setFocusVisual (true);
+    feedBtnPressed             = true;
+    snackBaitActive_           = true;
+    snackBaitCursorFollowMode_ = false;
+    snackBaitKind_             = static_cast<SnackKind> (nextSnackKindIdx % 5);
+    moveSnackBaitToForTest (dragPos);
+    // 模拟按住拖出 [FEED] 超过 0.8s 悬停宽限期（甚至意外失去焦点）后松手：零食必须干净落地，绝不卡在鼠标上！
+    for (int i = 0; i < holdTicksBeforeRelease; ++i)
+        stepHoverHudGrace();
+    setFocusVisual (false);
+    // 松手逻辑与 mouseUp 完全一致
+    if (feedBtnPressed || (snackBaitActive_ && ! snackBaitCursorFollowMode_))
+    {
+        feedBtnPressed = false;
+        const auto chosenKind = snackBaitKind_;
+        const auto dropPos    = snackBaitLocalPos_;
+        snackBaitActive_           = false;
+        snackBaitCursorFollowMode_ = false;
+        dropSnackAtExactLocalPos (dropPos, chosenKind);
+    }
+}
+
+// ==========================================================
+// #7 鼠标快速揉头手势（搓头挠痒痒）
+// ==========================================================
+void VirtuPetModule::triggerHeadRubJoyReaction()
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+        return;
+
+    headRubCooldownTicks_ = 80; // 4s 冷却
+    ++headRubTriggerCount_;
+    edgeSittingTicks_ = 0;
+
+    bool hitCap = false, onCd = false;
+    const int pts = tryGrantPatBondPoint (hitCap, onCd);
+    if (pts > 0)
+    {
+        syncCurrentPetToDex();
+        if (stageCallbacks_.onPersistentStateChanged)
+            stageCallbacks_.onPersistentStateChanged();
+    }
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    spawnFeedParticles (petGroundAnchorX, petPos.y + 2.0f, 7, false, false);
+    forceAnimation (randomAnimFrom ({ (int) PetAnim::talkShy, (int) PetAnim::talkHappiest }), true);
+
+    static const char* const kRubLines[] = {
+        "Hehe~ right behind the ears! ♥",
+        "Purr~ keep rubbing right there! ♥",
+        "Ticklish!! Best head-rubs ever~ ♥"
+    };
+    interactiveBubbleIsClipAlert_ = false;
+    showInteractiveBubble (y2k::tr (juce::String::fromUTF8 (kRubLines[juce::Random::getSystemRandom().nextInt (3)])), 52);
+    repaintSelfAndParent();
+}
+
+void VirtuPetModule::simulateHeadRubGestureForTest()
+{
+    headRubCooldownTicks_ = 0;
+    triggerHeadRubJoyReaction();
+}
+
+// ==========================================================
+// #8 任务栏像素玩具（弹力球 / 迷你磁带）
+// ==========================================================
+void VirtuPetModule::spawnDesktopToy (DesktopToyKind kind)
+{
+    if (isInEggPhase() || motionMode == MotionMode::dead || kind == DesktopToyKind::none)
+        return;
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    const float floorY = getStageFloorYForHeight (sz.y) + (float) sz.y;
+    activeToyKind_    = kind;
+    toyX_             = juce::jlimit (22.0f, (float) juce::jmax (26, getWidth() - 22),
+                                      petGroundAnchorX + (float) (28 * juce::jmax (1, getPetSpriteScale())));
+    toyY_             = (kind == DesktopToyKind::bouncyBall) ? juce::jmax (24.0f, floorY - 56.0f) : floorY;
+    toyVx_            = (kind == DesktopToyKind::bouncyBall) ? -2.6f : 0.0f;
+    toyVy_            = (kind == DesktopToyKind::bouncyBall) ? -3.5f : 0.0f;
+    toyIdleTicksLeft_ = 360; // 18s 无互动自动收起
+    toyAnimTick_      = 0;
+    toyDragging_      = false;
+    edgeSittingTicks_ = 0;
+    interactiveBubbleIsClipAlert_ = false;
+    showInteractiveBubble (kind == DesktopToyKind::bouncyBall
+                               ? y2k::tr (juce::String::fromUTF8 ("Bouncy ball!! Let's play! \xe2\x98\x85"))
+                               : y2k::tr (juce::String::fromUTF8 ("Retro cassette vibes~ \xe2\x99\xaa")),
+                           46);
+    repaintSelfAndParent();
+}
+
+juce::Rectangle<int> VirtuPetModule::getDesktopToyHitBounds() const
+{
+    if (activeToyKind_ == DesktopToyKind::none)
+        return {};
+    const int p  = juce::jmax (1, getPetSpriteScale());
+    const int cx = (int) std::round (toyX_);
+    const int by = (int) std::round (toyY_);
+    if (activeToyKind_ == DesktopToyKind::miniCassette)
+        return { cx - 8 * p - 6, by - 10 * p - 6, 16 * p + 12, 10 * p + 10 };
+    return { cx - 7 * p - 6, by - 12 * p - 6, 14 * p + 12, 12 * p + 10 };
+}
+
+juce::Point<int> VirtuPetModule::getDesktopToyCenterForTest() const noexcept
+{
+    const auto rc = getDesktopToyHitBounds();
+    return rc.isEmpty() ? juce::Point<int> {} : rc.getCentre();
+}
+
+void VirtuPetModule::dismissDesktopToy()
+{
+    activeToyKind_             = DesktopToyKind::none;
+    toyDragging_               = false;
+    toyDraggedBeyondThreshold_ = false;
+    toyIdleTicksLeft_          = 0;
+    repaintSelfAndParent();
+}
+
+bool VirtuPetModule::confiscateDesktopToy()
+{
+    if (activeToyKind_ == DesktopToyKind::none)
+        return false;
+
+    const auto takenKind = activeToyKind_;
+    const float oldX = toyX_;
+    const float oldY = toyY_;
+    const int scale  = juce::jmax (1, getPetSpriteScale());
+
+    dismissDesktopToy();
+
+    // 没收瞬间爆出一小团复古“噗！”烟尘/惊叹像素粒子
+    if (activeParticles.size() < 24)
+    {
+        auto& rng = juce::Random::getSystemRandom();
+        for (int i = 0; i < 4; ++i)
+        {
+            FeedParticle p;
+            p.kind      = (i == 0) ? ParticleKind::alert : ParticleKind::dust;
+            p.x         = oldX + (rng.nextFloat() - 0.5f) * (float) (6 * scale);
+            p.y         = oldY - (float) (5 * scale);
+            p.vx        = (rng.nextFloat() - 0.5f) * 2.6f;
+            p.vy        = -(1.0f + rng.nextFloat() * 1.8f);
+            p.maxTicks  = 14 + rng.nextInt (6);
+            p.ticksLeft = p.maxTicks;
+            p.colour    = (i == 0) ? PinkXP::pink500 : juce::Colour (0xfffff5d6);
+            activeParticles.push_back (p);
+        }
+    }
+
+    if (! isInEggPhase() && motionMode != MotionMode::dead)
+    {
+        // 转头看向玩具消失的方向，露出气鼓鼓/委屈表情并弹出专属吐槽！
+        const float dx = oldX - petGroundAnchorX;
+        if (std::abs (dx) > 4.0f)
+        {
+            patrolFaceLeft = (dx < 0.0f);
+            patrolMirrorX  = (dx > 0.0f);
+        }
+        forceAnimation (randomAnimFrom ({ (int) PetAnim::angry,
+                                          (int) PetAnim::shocked,
+                                          (int) PetAnim::talkNegative,
+                                          (int) PetAnim::talkVeryNegative }), true);
+
+        static const char* const kBallConfiscateLines[] = {
+            "Hey!! Give my bouncy ball back!!",
+            "Confiscated?! I was mid-combo!",
+            "Meanie~ One more bounce, please?",
+            "No fair! Who confiscates a pixel ball?!"
+        };
+        static const char* const kTapeConfiscateLines[] = {
+            "Hey! Give back my mixtape!!",
+            "Wait - my favorite B-side was playing!",
+            "Confiscated?! That tape had rare lo-fi!",
+            "Rude! You did not even rewind it first!"
+        };
+        const auto& pool = (takenKind == DesktopToyKind::miniCassette) ? kTapeConfiscateLines : kBallConfiscateLines;
+        const auto line = y2k::tr (pool[juce::Random::getSystemRandom().nextInt (4)]);
+        interactiveBubbleIsClipAlert_ = false;
+        showInteractiveBubble (line, 64);
+    }
+
+    repaintSelfAndParent();
+    return true;
+}
+
+bool VirtuPetModule::tryClickToyAtForTest (juce::Point<int> localPos)
+{
+    if (activeToyKind_ == DesktopToyKind::none)
+        return false;
+    if (! getDesktopToyHitBounds().contains (localPos))
+        return false;
+    return confiscateDesktopToy();
+}
+
+void VirtuPetModule::stepDesktopToyPhysics()
+{
+    if (activeToyKind_ == DesktopToyKind::none)
+        return;
+
+    if (isInEggPhase() || motionMode == MotionMode::dead)
+    {
+        dismissDesktopToy();
+        return;
+    }
+
+    ++toyAnimTick_;
+    if (toyKickCooldownTicks_ > 0)
+        --toyKickCooldownTicks_;
+    if (toyDragging_)
+        return;
+
+    const auto sz = getScaledFrameSize (getCurrentFrame());
+    const float floorBottomY = getStageFloorYForHeight (sz.y) + (float) sz.y;
+    const int scale = juce::jmax (1, getPetSpriteScale());
+    const int ballR = 5 * scale;
+    const float minX = (float) (ballR + 4);
+    const float maxX = (float) juce::jmax ((int) minX + 4, getWidth() - ballR - 4);
+
+    if (activeToyKind_ == DesktopToyKind::bouncyBall)
+    {
+        toyVy_ = juce::jmin (16.0f, toyVy_ + 0.78f);
+        toyX_ += toyVx_;
+        toyY_ += toyVy_;
+        toyVx_ *= 0.985f;
+
+        if (toyX_ <= minX)
+        {
+            toyX_  = minX;
+            toyVx_ = std::abs (toyVx_) * 0.80f;
+            triggerPlayWallHit (PlayWallEdge::left, toyY_ - (float) ballR, true);
+        }
+        else if (toyX_ >= maxX)
+        {
+            toyX_  = maxX;
+            toyVx_ = -std::abs (toyVx_) * 0.80f;
+            triggerPlayWallHit (PlayWallEdge::right, toyY_ - (float) ballR, true);
+        }
+
+        const float minTopY = (float) (ballR * 2 + 4);
+        if (toyY_ <= minTopY)
+        {
+            toyY_  = minTopY;
+            toyVy_ = std::abs (toyVy_) * 0.72f;
+            triggerPlayWallHit (PlayWallEdge::top, toyX_, true);
+        }
+
+        if (toyY_ >= floorBottomY)
+        {
+            toyY_ = floorBottomY;
+            if (std::abs (toyVy_) > 3.2f)
+                triggerPlayWallHit (PlayWallEdge::bottom, toyX_, false);
+            if (std::abs (toyVy_) > 1.8f)
+                toyVy_ = -std::abs (toyVy_) * 0.76f;
+            else
+                toyVy_ = 0.0f;
+        }
+
+        // 严格按小精灵真实非透明像素包围盒（getPetOpaqueVisualBounds）判定顶球接触，
+        // 彻底杜绝碰到 PNG 透明边距就提前弹飞或消失！
+        const auto petOpaque = getPetOpaqueVisualBounds();
+        const juce::Rectangle<int> ballRc ((int) std::round (toyX_) - ballR,
+                                           (int) std::round (toyY_) - ballR * 2,
+                                           ballR * 2,
+                                           ballR * 2);
+        if (motionMode == MotionMode::patrol && ! desktopFalling_ && activeSnacks.empty() && ! snackBaitActive_)
+        {
+            if (toyKickCooldownTicks_ == 0 && ! petOpaque.isEmpty() && petOpaque.intersects (ballRc))
+            {
+                const float kickDir = (toyX_ >= (float) petOpaque.getCentreX()) ? 1.0f : -1.0f;
+                toyVx_ = kickDir * (3.2f + juce::Random::getSystemRandom().nextFloat() * 2.4f);
+                toyVy_ = -(5.8f + juce::Random::getSystemRandom().nextFloat() * 2.6f);
+                toyKickCooldownTicks_ = 8;
+                toyIdleTicksLeft_     = 360; // 只要还在玩球就绝不中途消失！
+                spawnBeatSparkParticles (toyX_, toyY_ - (float) ballR, 3, false);
+            }
+            else if (std::abs (toyX_ - petGroundAnchorX) > (float) juce::jmax (8, petOpaque.getWidth() / 2))
+            {
+                const float chase = juce::jlimit (-1.5f, 1.5f, (toyX_ - petGroundAnchorX) * 0.08f);
+                petGroundAnchorX = juce::jlimit (20.0f, (float) juce::jmax (24, getWidth() - 20), petGroundAnchorX + chase);
+                patrolFaceLeft = (chase < 0.0f);
+                patrolMirrorX  = (chase > 0.0f);
+            }
+        }
+
+        // 弹力球仍在空中弹跳时暂停自动收起倒计时，仅静置落地后才开始计时
+        if (toyY_ < floorBottomY - 2.0f || std::abs (toyVx_) > 0.4f || std::abs (toyVy_) > 0.4f)
+        {
+            enqueuePetDirtyRepaint (getLocalBounds());
+            return;
+        }
+    }
+    else if (activeToyKind_ == DesktopToyKind::miniCassette)
+    {
+        toyY_ = floorBottomY;
+        // 磁带在听歌时不会自动收起；静音倒计时结束后自动收起
+        if (signalLevel01 > 0.03f)
+            toyIdleTicksLeft_ = juce::jmax (toyIdleTicksLeft_, 180);
+    }
+
+    if (--toyIdleTicksLeft_ <= 0)
+        dismissDesktopToy();
+    else
+        enqueuePetDirtyRepaint (getLocalBounds());
+}
+
+bool VirtuPetModule::hasActiveWallHitFx() const noexcept
+{
+    for (const auto& fx : wallHitFx_)
+        if (fx.ticksLeft > 0)
+            return true;
+    return false;
+}
+
+int VirtuPetModule::getWallHitTicksForTest (int edgeIndex) const noexcept
+{
+    if (edgeIndex < 0 || edgeIndex >= 4)
+        return 0;
+    return wallHitFx_[(size_t) edgeIndex].ticksLeft;
+}
+
+bool VirtuPetModule::isPlayZoneFrameVisibleForTest() const noexcept
+{
+    return snackBaitActive_ || (toyDragging_ && toyDraggedBeyondThreshold_);
+}
+
+void VirtuPetModule::triggerPlayWallHit (PlayWallEdge edge, float contactCoord, bool spawnSparks)
+{
+    const size_t idx = (size_t) edge;
+    if (idx >= wallHitFx_.size())
+        return;
+
+    const bool wasFreshHit = (wallHitFx_[idx].ticksLeft <= 6);
+    wallHitFx_[idx].ticksLeft    = 12;
+    wallHitFx_[idx].contactCoord = contactCoord;
+
+    if (spawnSparks && wasFreshHit && activeParticles.size() < 24)
+    {
+        const float sx = (edge == PlayWallEdge::left)  ? 6.0f
+                       : (edge == PlayWallEdge::right) ? (float) juce::jmax (10, getWidth() - 6)
+                       : contactCoord;
+        const float sy = (edge == PlayWallEdge::top)    ? 6.0f
+                       : (edge == PlayWallEdge::bottom) ? (float) juce::jmax (10, getHeight() - 6)
+                       : contactCoord;
+        auto& rng = juce::Random::getSystemRandom();
+        for (int i = 0; i < 3; ++i)
+        {
+            FeedParticle p;
+            p.kind      = (i == 0) ? ParticleKind::star : ParticleKind::dust;
+            p.x         = sx;
+            p.y         = sy;
+            p.vx        = (edge == PlayWallEdge::left)  ? (1.2f + rng.nextFloat() * 1.8f)
+                        : (edge == PlayWallEdge::right) ? -(1.2f + rng.nextFloat() * 1.8f)
+                        : ((rng.nextFloat() - 0.5f) * 2.8f);
+            p.vy        = (edge == PlayWallEdge::top)    ? (0.9f + rng.nextFloat() * 1.5f)
+                        : (edge == PlayWallEdge::bottom) ? -(1.2f + rng.nextFloat() * 1.6f)
+                        : ((rng.nextFloat() - 0.5f) * 2.4f);
+            p.maxTicks  = 11 + rng.nextInt (5);
+            p.ticksLeft = p.maxTicks;
+            p.colour    = (i == 0) ? juce::Colour (0xffffdf4d)
+                                   : ((edge == PlayWallEdge::top || edge == PlayWallEdge::bottom)
+                                          ? juce::Colour (0xff38d9ff)
+                                          : PinkXP::pink500);
+            activeParticles.push_back (p);
+        }
+    }
+
+    enqueuePetDirtyRepaint (getLocalBounds());
+}
+
+void VirtuPetModule::stepPlayWallHitFx()
+{
+    for (auto& fx : wallHitFx_)
+    {
+        if (fx.ticksLeft > 0)
+            --fx.ticksLeft;
+    }
+}
+
+void VirtuPetModule::drawPlayAreaBoundaryOverlay (juce::Graphics& g, int stageBottomY, int spriteScale) const
+{
+    const bool showGuideFrame = (snackBaitActive_ || (toyDragging_ && toyDraggedBeyondThreshold_));
+    int maxWallTicks = 0;
+    for (const auto& w : wallHitFx_)
+        maxWallTicks = juce::jmax (maxWallTicks, w.ticksLeft);
+
+    if (! showGuideFrame && maxWallTicks <= 0)
+        return;
+
+    const int leftX   = 2;
+    const int topY    = 2;
+    const int rightX  = juce::jmax (leftX + 16, getWidth() - 3);
+    const int bottomY = juce::jmax (topY + 16, juce::jmin (getHeight() - 2, stageBottomY));
+    const int boxW    = rightX - leftX + 1;
+    const int boxH    = bottomY - topY + 1;
+
+    const auto darkOutline = juce::Colour (0xff2b1628);
+    const auto accentPink  = PinkXP::pink500;
+    const auto accentCyan  = juce::Colour (0xff38d9ff);
+
+    // 1) 轻盈 Y2K 像素虚线围栏 + 四角硬边取景框（拿零食逗宠 / 拖弹力球期间常显；弹球撞墙瞬间淡影回显）
+    const float frameAlpha = showGuideFrame ? 0.78f
+                                            : juce::jlimit (0.0f, 0.42f, (float) maxWallTicks / 16.0f);
+    if (frameAlpha > 0.04f)
+    {
+        if (showGuideFrame)
+        {
+            g.setColour (accentPink.withAlpha (0.48f));
+            for (int x = leftX + 10; x < rightX - 10; x += 9)
+            {
+                const int seg = juce::jmin (4, rightX - 10 - x);
+                if (seg > 0)
+                {
+                    g.fillRect (x, topY,    seg, 1);
+                    g.fillRect (x, bottomY, seg, 1);
+                }
+            }
+            for (int y = topY + 10; y < bottomY - 10; y += 9)
+            {
+                const int seg = juce::jmin (4, bottomY - 10 - y);
+                if (seg > 0)
+                {
+                    g.fillRect (leftX,  y, 1, seg);
+                    g.fillRect (rightX, y, 1, seg);
+                }
+            }
+        }
+
+        const int leg = juce::jmin (10, juce::jmin (boxW / 4, boxH / 4));
+        auto drawCorner = [&] (int cx, int cy, int dx, int dy)
+        {
+            const int hx = (dx > 0) ? cx : (cx - leg + 1);
+            const int vy = (dy > 0) ? cy : (cy - leg + 1);
+            const int tx = (dx > 0) ? cx : (cx - 1);
+            const int ty = (dy > 0) ? cy : (cy - 1);
+            g.setColour (darkOutline.withAlpha (frameAlpha * 0.72f));
+            g.fillRect (hx - 1, ty - 1, leg + 2, 4);
+            g.fillRect (tx - 1, vy - 1, 4, leg + 2);
+            g.setColour (accentPink.withAlpha (frameAlpha));
+            g.fillRect (hx, ty, leg, 2);
+            g.fillRect (tx, vy, 2, leg);
+        };
+        drawCorner (leftX,  topY,    +1, +1);
+        drawCorner (rightX, topY,    -1, +1);
+        drawCorner (leftX,  bottomY, +1, -1);
+        drawCorner (rightX, bottomY, -1, -1);
+
+        if (showGuideFrame)
+        {
+            const auto tagText = y2k::tr ("PLAY ZONE");
+            const auto tagFont = PinkXP::getFont (7.5f, juce::Font::bold);
+            const int tagW = juce::jlimit (44, juce::jmax (44, boxW - 24),
+                                           (int) std::ceil (tagFont.getStringWidthFloat (tagText)) + 10);
+            const juce::Rectangle<int> tagRc (leftX + 12, topY + 3, tagW, 13);
+            g.setColour (PinkXP::face.withAlpha (0.92f));
+            g.fillRect (tagRc);
+            g.setColour (accentPink);
+            g.drawRect (tagRc, 1);
+            g.setColour (PinkXP::ink);
+            PinkXP::SymbolGlyphs::drawText (g, tagText, tagRc.reduced (2, 0), juce::Justification::centred, tagFont);
+        }
+    }
+
+    // 2) 街机像素能量碰撞条（任意元素触碰/反弹左/右/上/下边时，在精确触点亮起硬边弹射灯条 + 向内箭头！）
+    const int barLen = juce::jlimit (24, 52, 26 * juce::jmax (1, spriteScale));
+    for (int idx = 0; idx < 4; ++idx)
+    {
+        const auto& fx = wallHitFx_[(size_t) idx];
+        if (fx.ticksLeft <= 0)
+            continue;
+
+        const float t = juce::jlimit (0.0f, 1.0f, (float) fx.ticksLeft / 12.0f);
+        const bool hotCore = (fx.ticksLeft >= 6);
+        const auto edge = static_cast<PlayWallEdge> (idx);
+        const auto barCol = (edge == PlayWallEdge::top || edge == PlayWallEdge::bottom) ? accentCyan : accentPink;
+
+        if (edge == PlayWallEdge::left || edge == PlayWallEdge::right)
+        {
+            const int cy = juce::jlimit (topY + barLen / 2 + 2,
+                                         juce::jmax (topY + barLen / 2 + 2, bottomY - barLen / 2 - 2),
+                                         (int) std::round (fx.contactCoord));
+            const int by = cy - barLen / 2;
+            const int bx = (edge == PlayWallEdge::left) ? leftX : (rightX - 1);
+
+            g.setColour (darkOutline.withAlpha (0.72f * t));
+            g.fillRect (bx - 1, by - 1, 4, barLen + 2);
+            g.setColour (barCol.withAlpha (0.96f * t));
+            g.fillRect (bx, by, 2, barLen);
+            if (hotCore)
+            {
+                g.setColour (juce::Colours::white.withAlpha (t));
+                g.fillRect (bx + ((edge == PlayWallEdge::left) ? 1 : 0), by + barLen / 4, 1, juce::jmax (4, barLen / 2));
+                const int ax = (edge == PlayWallEdge::left) ? (leftX + 5) : (rightX - 7);
+                const int dir = (edge == PlayWallEdge::left) ? 1 : -1;
+                g.setColour (barCol.withAlpha (0.95f * t));
+                g.fillRect (ax,           cy - 2, 1, 5);
+                g.fillRect (ax + dir,     cy - 1, 1, 3);
+                g.fillRect (ax + dir * 2, cy,     1, 1);
+            }
+        }
+        else
+        {
+            const int cx = juce::jlimit (leftX + barLen / 2 + 2,
+                                         juce::jmax (leftX + barLen / 2 + 2, rightX - barLen / 2 - 2),
+                                         (int) std::round (fx.contactCoord));
+            const int bx = cx - barLen / 2;
+            const int by = (edge == PlayWallEdge::top) ? topY : (bottomY - 1);
+
+            g.setColour (darkOutline.withAlpha (0.72f * t));
+            g.fillRect (bx - 1, by - 1, barLen + 2, 4);
+            g.setColour (barCol.withAlpha (0.96f * t));
+            g.fillRect (bx, by, barLen, 2);
+            if (hotCore)
+            {
+                g.setColour (juce::Colours::white.withAlpha (t));
+                g.fillRect (bx + barLen / 4, by + ((edge == PlayWallEdge::top) ? 1 : 0), juce::jmax (4, barLen / 2), 1);
+                const int ay = (edge == PlayWallEdge::top) ? (topY + 5) : (bottomY - 7);
+                const int dir = (edge == PlayWallEdge::top) ? 1 : -1;
+                g.setColour (barCol.withAlpha (0.95f * t));
+                g.fillRect (cx - 2, ay,           5, 1);
+                g.fillRect (cx - 1, ay + dir,     3, 1);
+                g.fillRect (cx,     ay + dir * 2, 1, 1);
+            }
+        }
+    }
+}
+
+// ==========================================================
+// #9 自主跳上平台（任务栏 <-> 模块抬头 / 控制栏）& 边缘坐下晃脚
+// ==========================================================
+bool VirtuPetModule::tryAutonomousPlatformHopNow (bool forceForTest)
+{
+    if (isInEggPhase()
+        || (motionMode != MotionMode::patrol && motionMode != MotionMode::eating)
+        || desktopFalling_
+        || dragMode != DragMode::none
+        || snackBaitActive_)
+        return false;
+
+    if (! stageCallbacks_.getWindowScreenBounds
+        || ! stageCallbacks_.getMonitorWorkArea
+        || ! stageCallbacks_.moveWindowTopLeft)
+        return false;
+
+    const auto win  = stageCallbacks_.getWindowScreenBounds();
+    const auto work = stageCallbacks_.getMonitorWorkArea();
+    if (win.isEmpty() || work.isEmpty())
+        return false;
+
+    const int footOffset = getFootOffsetFromWinTop();
+    const float anchorX  = hasPetPosition ? petGroundAnchorX : ((float) win.getWidth() * 0.5f);
+    const int footX      = win.getX() + (int) std::round (anchorX);
+    const int footY      = win.getY() + footOffset;
+    const auto surfaces  = getEffectiveLandingSurfaces();
+
+    if (perchedSurfaceKind_ == SurfaceKind::taskbar)
+    {
+        // 寻找正上方 180px 内水平覆盖脚底的模块抬头 / 底部控制栏，蓄力跃上去看波形！
+        const LandingSurface* target = nullptr;
+        int bestDeltaY = 181;
+        for (const auto& s : surfaces)
+        {
+            if (s.kind == SurfaceKind::taskbar)
+                continue;
+            if (footX >= s.leftX + 12 && footX <= s.rightX - 12)
+            {
+                const int dy = footY - s.surfaceY;
+                if (dy >= 18 && dy < bestDeltaY)
+                {
+                    bestDeltaY = dy;
+                    target = &s;
+                }
+            }
+        }
+        if (target == nullptr)
+            return false;
+
+        // 精准抛物线初速 vy = -sqrt(2 * g * (dy + 34))，最高点稳稳越过目标台面后落上去！
+        constexpr float gAir = 1.35f;
+        const float vy = -std::sqrt (2.0f * gAir * (float) (bestDeltaY + 34));
+        perchedSurfaceTracked_  = false;
+        desktopFalling_         = true;
+        desktopWindowPosF_      = win.getPosition().toFloat();
+        desktopAirVx_           = 0.0f;
+        desktopAirVy_           = juce::jlimit (-24.0f, -6.0f, vy);
+        desktopFallStartHeight_ = 0.0f;
+        landingSquashTicks_     = 2;
+        switchMotionMode (MotionMode::falling);
+        if (! forceForTest && interactiveBubbleTicks <= 0 && ! focused)
+        {
+            interactiveBubbleIsClipAlert_ = false;
+            showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Hopping up to check the meters! \xe2\x99\xaa")), 48);
+        }
+        autoHopCooldownTicks_ = 1200; // ~60s 冷却
+        repaintSelfAndParent();
+        return true;
+    }
+
+    // 若已站在模块抬头/控制栏上，纵身一跃跳回下方任务栏
+    perchedSurfaceId_       = "taskbar";
+    perchedSurfaceKind_     = SurfaceKind::taskbar;
+    perchedSurfaceTracked_  = false;
+    desktopFalling_         = true;
+    desktopWindowPosF_      = win.getPosition().toFloat();
+    desktopAirVx_           = (juce::Random::getSystemRandom().nextBool() ? 2.2f : -2.2f);
+    desktopAirVy_           = -4.5f;
+    desktopFallStartHeight_ = (float) juce::jmax (0, work.getBottom() - win.getBottom());
+    switchMotionMode (MotionMode::falling);
+    autoHopCooldownTicks_ = 1400;
+    repaintSelfAndParent();
+    return true;
+}
+
+void VirtuPetModule::triggerEdgeSitForTest()
+{
+    if (isInEggPhase())
+        return;
+    edgeSittingTicks_ = 120;
+    edgeSitAnimTick_  = 0;
+    edgeSitOnRight_   = true;
+}
+
+void VirtuPetModule::stepAutonomousLivingBehavior()
+{
+    if (edgeSitCooldownTicks_ > 0)
+        --edgeSitCooldownTicks_;
+
+    if (offlineDeterministicClock_ || isInEggPhase() || stayPutMode_ || motionMode != MotionMode::patrol
+        || focused || desktopFalling_ || grooveActiveTicks_ > 0 || snackBaitActive_
+        || ! activeSnacks.empty() || activeToyKind_ != DesktopToyKind::none)
+        return;
+
+    if (autoHopCooldownTicks_ > 0)
+    {
+        --autoHopCooldownTicks_;
+        return;
+    }
+
+    if (! tryAutonomousPlatformHopNow (false))
+        autoHopCooldownTicks_ = 600; // 未检测到头顶平台则 30s 后再试
+}
+
+// ==========================================================
+// #10 20 种精灵像素图鉴 & 换班领养新蛋
+// ==========================================================
+void VirtuPetModule::syncCurrentPetToDex()
+{
+    if (roleName.isEmpty() || isInEggPhase())
+        return;
+
+    y2k::petdex::DexEntry e;
+    e.roleName              = roleName;
+    e.unlocked              = true;
+    e.maxIntimacyPoints     = intimacyPoints_;
+    e.maxIntimacyLevel      = getIntimacyLevel();
+    e.companionSeconds      = companionSeconds_;
+    e.musicCompanionSeconds = musicCompanionSeconds_;
+    e.tastePersona          = (int) getMusicTastePersona();
+    e.favoriteTrackTitle    = favoriteTrackTitle_;
+    e.lastHunger            = hunger;
+    e.lastHealth            = health;
+    y2k::petdex::DexStore::getInstance().upsertEntry (e, true);
+}
+
+int VirtuPetModule::getUnlockedDexCount()
+{
+    return y2k::petdex::DexStore::getInstance().getUnlockedCount();
+}
+
+bool VirtuPetModule::swapToSpeciesFromDex (const juce::String& targetRoleName)
+{
+    if (targetRoleName.isEmpty() || ! y2k::petdex::isKnownSpeciesName (targetRoleName))
+        return false;
+
+    const auto entry = y2k::petdex::DexStore::getInstance().getEntry (targetRoleName);
+    if (! entry.unlocked)
+        return false;
+
+    // 先安全保存当前在岗宠物进图鉴，绝不丢失进度
+    syncCurrentPetToDex();
+
+    restorePersistentState (targetRoleName, entry.lastHunger, entry.lastHealth);
+    intimacyPoints_        = entry.maxIntimacyPoints;
+    companionSeconds_      = entry.companionSeconds;
+    musicCompanionSeconds_ = entry.musicCompanionSeconds;
+    favoriteTrackTitle_    = entry.favoriteTrackTitle;
+    activePoops_.clear();
+    dismissDesktopToy();
+    interactiveBubbleIsClipAlert_ = false;
+    showInteractiveBubble (y2k::trf (juce::String::fromUTF8 ("{0} reporting for duty! \xe2\x99\xa5"),
+                                     y2k::tr (targetRoleName)), 54);
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+    repaintSelfAndParent();
+    return true;
+}
+
+void VirtuPetModule::adoptNewFloatingEggFromDex (const juce::String& preferredRoleName)
+{
+    // 1) 把当前宠物的全部等级、陪伴时长与口味完整存入图鉴，随时可一键召回
+    syncCurrentPetToDex();
+
+    // 2) 优先挑选图鉴中尚未解锁的精灵作为新蛋目标！
+    const juce::String nextRole = (preferredRoleName.isNotEmpty() && y2k::petdex::isKnownSpeciesName (preferredRoleName))
+                                      ? preferredRoleName
+                                      : y2k::petdex::DexStore::getInstance().pickNextAdoptSpeciesName (roleName);
+
+    const auto root = findVirtuPetAssetsRoot();
+    const auto mirrorRoot = findVirtuPetMirrorAssetsRoot();
+    bool loaded = false;
+    if (root.isDirectory())
+    {
+        const auto dir = root.getChildFile (nextRole);
+        if (dir.isDirectory())
+            loaded = loadRoleFramesFromDirectory (dir, mirrorRoot, animFrames, animFramesRight, availableAnimIds);
+    }
+    if (! loaded)
+    {
+        loadRandomRoleAnimations();
+    }
+    else
+    {
+        roleName = nextRole;
+        currentAnimId = 1;
+        currentFrameIdx = 0;
+    }
+
+    loadRandomEggFrames (eggFrames, eggStyleId);
+    hunger                    = 80.0f;
+    health                    = 85.0f;
+    intimacyPoints_           = 0;
+    companionSeconds_         = 0.0;
+    musicCompanionSeconds_    = 0.0;
+    companionBondProgressSec_ = 0.0;
+    activePoops_.clear();
+    activeSnacks.clear();
+    dismissDesktopToy();
+    beatCatchActive_ = false;
+    edgeSittingTicks_ = 0;
+    desktopFalling_ = false;
+    eggHintShownOnHover_ = false;
+    motionMode = eggFrames.isEmpty() ? MotionMode::patrol : MotionMode::egg;
+    hasPetPosition = false;
+
+    // 把新蛋轻轻托举到空中悬浮（重温悬空音频孵蛋 + 破壳落地的完整仪式！）
+    if (motionMode == MotionMode::egg && stageCallbacks_.getMonitorWorkArea && stageCallbacks_.getWindowScreenBounds && stageCallbacks_.moveWindowTopLeft)
+    {
+        const auto work = stageCallbacks_.getMonitorWorkArea();
+        const auto win  = stageCallbacks_.getWindowScreenBounds();
+        if (! work.isEmpty() && ! win.isEmpty())
+        {
+            const int floatX = juce::jlimit (work.getX() + 40,
+                                             juce::jmax (work.getX() + 40, work.getRight() - win.getWidth() - 40),
+                                             win.getX());
+            const int floatY = juce::jlimit (work.getY() + 40,
+                                             juce::jmax (work.getY() + 40, work.getBottom() - win.getHeight() - 160),
+                                             work.getCentreY() - win.getHeight() / 2);
+            stageCallbacks_.moveWindowTopLeft ({ floatX, floatY });
+            desktopWindowPosF_ = { (float) floatX, (float) floatY };
+        }
+    }
+
+    if (motionMode == MotionMode::egg)
+        triggerEggHatchHintBubble();
+    else
+        syncCurrentPetToDex();
+
+    if (stageCallbacks_.onPersistentStateChanged)
+        stageCallbacks_.onPersistentStateChanged();
+    repaintSelfAndParent();
+}
+
+juce::Image VirtuPetModule::loadSpeciesPortraitForDex (const juce::String& targetRoleName)
+{
+    if (targetRoleName.isEmpty())
+        return {};
+
+    // 直接从 role_cut_by_xlsx_40x40/<RoleName>/ 读取单张 40x40 正面闲置帧（role/ 下是大张合集图，文件名不同）
+    const auto cutRoot = findVirtuPetAssetsRoot();
+    if (cutRoot.isDirectory())
+    {
+        const auto roleDir = cutRoot.getChildFile (targetRoleName);
+        if (roleDir.isDirectory())
+        {
+            juce::Array<juce::File> pngs;
+            roleDir.findChildFiles (pngs, juce::File::findFiles, false, "*.png");
+            if (! pngs.isEmpty())
+            {
+                pngs.sort();
+                // 优先选可爱正面表情帧（19_1 开心说话 / 18_1 普通说话 / 16_1 东张西望 / 14_1 吃饱）
+                static const char* const kPreferredSuffixes[] = { "_19_1.png", "_18_1.png", "_16_1.png", "_14_1.png", "_1_1.png" };
+                for (const char* suf : kPreferredSuffixes)
+                {
+                    for (const auto& f : pngs)
+                    {
+                        if (f.getFileName().endsWithIgnoreCase (suf))
+                        {
+                            auto img = y2k::winwic::decodeFileSafe (f);
+                            if (img.isValid())
+                                return img;
+                        }
+                    }
+                }
+                for (const auto& f : pngs)
+                {
+                    auto img = y2k::winwic::decodeFileSafe (f);
+                    if (img.isValid())
+                        return img;
+                }
+            }
+        }
+    }
+    return {};
+}
+
+void VirtuPetModule::openPixelDexDialog()
+{
+    syncCurrentPetToDex();
+
+    if (pixelDexWindow_ != nullptr)
+    {
+        pixelDexWindow_->toFront (true);
+        return;
+    }
+
+    juce::Component::SafePointer<VirtuPetModule> safeThis (this);
+    y2k::petdex::DexWindowCallbacks cbs;
+    cbs.loadThumbnail = [] (const juce::String& rn) -> juce::Image
+    {
+        return loadSpeciesPortraitForDex (rn);
+    };
+    cbs.formatTastePersona = [] (int p) { return formatMusicTastePersonaId (p); };
+    cbs.onCloseRequested = [safeThis]()
+    {
+        juce::MessageManager::callAsync ([safeThis]()
+        {
+            if (auto* self = safeThis.getComponent())
+                self->pixelDexWindow_.reset();
+        });
+    };
+
+    pixelDexWindow_ = y2k::petdex::createPixelDexWindow (roleName, std::move (cbs));
+}
+
+void VirtuPetModule::openPetProfileDialog()
+{
+    if (! isInEggPhase())
+        syncCurrentPetToDex();
+
+    if (profileCardWindow_ != nullptr)
+    {
+        profileCardWindow_->toFront (true);
+        return;
+    }
+
+    const int lv = getIntimacyLevel();
+    y2k::petdex::PetProfileSnapshot snap;
+    snap.roleName              = roleName;
+    snap.isEgg                 = isInEggPhase();
+    snap.intimacyLevel         = lv;
+    snap.tierTitle             = getIntimacyTierTitle();
+    snap.intimacyPoints        = intimacyPoints_;
+    snap.levelFloorPoints      = getIntimacyThresholdForLevel (lv);
+    snap.nextLevelPoints       = (lv >= 9) ? snap.levelFloorPoints : getIntimacyThresholdForLevel (lv + 1);
+    snap.dailyPatEarned        = dailyPatBondEarned_;
+    snap.dailyPatCap           = kDailyPatBondCap;
+    snap.dailyFeedEarned       = dailyFeedBondEarned_;
+    snap.dailyFeedCap          = kDailyFeedBondCap;
+    snap.dailyCatchEarned      = dailyBeatCatchBondEarned_;
+    snap.dailyCatchCap         = kDailyBeatCatchBondCap;
+    snap.companionSeconds      = companionSeconds_;
+    snap.musicCompanionSeconds = musicCompanionSeconds_;
+    snap.tastePersonaTitle     = getMusicTastePersonaTitle();
+    snap.favoriteSnackIndex    = getFavoriteSnackIndex();
+    snap.favoriteSnackName     = getFavoriteSnackName();
+    snap.favoriteTrackTitle    = favoriteTrackTitle_;
+    snap.unlockedDexCount      = getUnlockedDexCount();
+    snap.portrait              = isInEggPhase() ? getCurrentFrame() : loadSpeciesPortraitForDex (roleName);
+
+    juce::Component::SafePointer<VirtuPetModule> safeThis (this);
+    y2k::petdex::PetProfileCallbacks cbs;
+    cbs.onOpenDexRequested = [safeThis]()
+    {
+        juce::MessageManager::callAsync ([safeThis]()
+        {
+            if (auto* self = safeThis.getComponent())
+            {
+                self->profileCardWindow_.reset();
+                self->openPixelDexDialog();
+            }
+        });
+    };
+    cbs.onCloseRequested = [safeThis]()
+    {
+        juce::MessageManager::callAsync ([safeThis]()
+        {
+            if (auto* self = safeThis.getComponent())
+                self->profileCardWindow_.reset();
+        });
+    };
+
+    profileCardWindow_ = y2k::petdex::createPetProfileWindow (std::move (snap), std::move (cbs));
+}
+
+// ==========================================================
+// 硬边像素精灵绘制（便便 / 胶囊 / 黑胶磁带 / 桌面玩具，0 圆角 0 渐变）
+// ==========================================================
+void VirtuPetModule::drawPixelPoop (juce::Graphics& g, int cx, int bottomY, int pixelScale, bool steamPhaseB)
+{
+    const int p = juce::jmax (1, pixelScale);
+    const auto outline = juce::Colour (0xff2b1608);
+    const auto body    = juce::Colour (0xff8c5228);
+    const auto hi      = juce::Colour (0xffc4824b);
+    const auto steam   = juce::Colour (0xffeef6ff).withAlpha (0.85f);
+
+    // 经典三层盘旋拓麻歌子像素便便
+    g.setColour (outline);
+    g.fillRect (cx - 5 * p, bottomY - 3 * p, 10 * p, 3 * p);
+    g.fillRect (cx - 4 * p, bottomY - 6 * p,  8 * p, 3 * p);
+    g.fillRect (cx - 2 * p, bottomY - 9 * p,  4 * p, 3 * p);
+
+    g.setColour (body);
+    g.fillRect (cx - 4 * p, bottomY - 2 * p,  8 * p, 1 * p);
+    g.fillRect (cx - 3 * p, bottomY - 5 * p,  6 * p, 2 * p);
+    g.fillRect (cx - 1 * p, bottomY - 8 * p,  2 * p, 2 * p);
+
+    g.setColour (hi);
+    g.fillRect (cx - 3 * p, bottomY - 5 * p, 2 * p, 1 * p);
+    g.fillRect (cx - 1 * p, bottomY - 8 * p, 1 * p, 1 * p);
+
+    // 1 FPS 交替冒热气
+    g.setColour (steam);
+    const int sx1 = cx - 3 * p + (steamPhaseB ? p : 0);
+    const int sx2 = cx + 2 * p + (steamPhaseB ? 0 : -p);
+    g.fillRect (sx1, bottomY - 12 * p, p, 2 * p);
+    g.fillRect (sx1 + (steamPhaseB ? -p : p), bottomY - 14 * p, p, 2 * p);
+    g.fillRect (sx2, bottomY - 11 * p, p, 2 * p);
+    g.fillRect (sx2 + (steamPhaseB ? p : -p), bottomY - 13 * p, p, 2 * p);
+}
+
+void VirtuPetModule::drawPixelCapsule (juce::Graphics& g, int leftX, int topY, int pixelScale)
+{
+    const int p = juce::jmax (1, pixelScale);
+    g.setColour (juce::Colour (0xff241218));
+    g.fillRect (leftX, topY, 10 * p, 5 * p);
+    g.setColour (juce::Colour (0xffff3b5c));
+    g.fillRect (leftX + p, topY + p, 4 * p, 3 * p);
+    g.setColour (juce::Colours::white);
+    g.fillRect (leftX + 5 * p, topY + p, 4 * p, 3 * p);
+}
+
+void VirtuPetModule::drawBeatCatchVinyl (juce::Graphics& g, int cx, int cy, int pixelScale, int animTick, bool isCassette)
+{
+    const int p = juce::jmax (1, pixelScale);
+    const bool blink = ((animTick / 4) % 2) == 0;
+
+    if (isCassette)
+    {
+        // 像素迷你磁带（黑壳 + 粉白标签 + 闪烁双卷轴）
+        g.setColour (juce::Colour (0xff191522));
+        g.fillRect (cx - 7 * p, cy - 5 * p, 14 * p, 10 * p);
+        g.setColour (blink ? juce::Colour (0xffff4d94) : juce::Colour (0xff5ef2ff));
+        g.drawRect (cx - 7 * p, cy - 5 * p, 14 * p, 10 * p, juce::jmax (1, p));
+        g.setColour (juce::Colour (0xfffff3d6));
+        g.fillRect (cx - 5 * p, cy - 3 * p, 10 * p, 3 * p);
+        g.setColour (juce::Colour (0xff191522));
+        g.fillRect (cx - 4 * p, cy + p, 2 * p, 2 * p);
+        g.fillRect (cx + 2 * p, cy + p, 2 * p, 2 * p);
+    }
+    else
+    {
+        // 像素闪光黑胶唱片（外圈霓虹闪边 + 粉色中心标）
+        g.setColour (juce::Colour (0xff181620));
+        g.fillRect (cx - 5 * p, cy - 6 * p, 10 * p, 12 * p);
+        g.fillRect (cx - 6 * p, cy - 5 * p, 12 * p, 10 * p);
+        g.setColour (blink ? juce::Colour (0xffffdf4d) : juce::Colour (0xff5ef2ff));
+        g.fillRect (cx - 4 * p, cy - 4 * p, 2 * p, p);
+        g.fillRect (cx + 2 * p, cy + 3 * p, 2 * p, p);
+        g.setColour (juce::Colour (0xffff4d94));
+        g.fillRect (cx - 2 * p, cy - 2 * p, 4 * p, 4 * p);
+        g.setColour (juce::Colours::white);
+        g.fillRect (cx, cy, p, p);
+    }
+}
+
+void VirtuPetModule::drawDesktopToySprite (juce::Graphics& g, DesktopToyKind kind, int cx, int bottomY, int pixelScale, int animTick)
+{
+    const int p = juce::jmax (1, pixelScale);
+    if (kind == DesktopToyKind::bouncyBall)
+    {
+        const int cy = bottomY - 5 * p;
+        g.setColour (juce::Colour (0xff2b0815));
+        g.fillRect (cx - 4 * p, cy - 5 * p, 8 * p, 10 * p);
+        g.fillRect (cx - 5 * p, cy - 4 * p, 10 * p, 8 * p);
+        g.setColour (juce::Colour (0xffff4d94));
+        g.fillRect (cx - 3 * p, cy - 4 * p, 6 * p, 8 * p);
+        g.fillRect (cx - 4 * p, cy - 3 * p, 8 * p, 6 * p);
+        // 像素高光 + 复古横带
+        g.setColour (juce::Colour (0xffffdf4d));
+        g.fillRect (cx - 4 * p, cy, 8 * p, 2 * p);
+        g.setColour (juce::Colours::white);
+        g.fillRect (cx - 2 * p, cy - 3 * p, 2 * p, 2 * p);
+    }
+    else if (kind == DesktopToyKind::miniCassette)
+    {
+        const int topY = bottomY - 9 * p;
+        const bool spinB = ((animTick / 20) % 2) != 0; // 经典 1 FPS 卷轴旋转
+        g.setColour (juce::Colour (0xff241c30));
+        g.fillRect (cx - 7 * p, topY, 14 * p, 9 * p);
+        g.setColour (juce::Colour (0xff5ef2ff));
+        g.fillRect (cx - 6 * p, topY + p, 12 * p, 3 * p);
+        g.setColour (juce::Colour (0xfffff5d6));
+        g.fillRect (cx - 4 * p, topY + 5 * p, 2 * p, 2 * p);
+        g.fillRect (cx + 2 * p, topY + 5 * p, 2 * p, 2 * p);
+        g.setColour (juce::Colour (0xffff4d94));
+        g.fillRect (cx - 4 * p + (spinB ? p : 0), topY + 5 * p, p, p);
+        g.fillRect (cx + 2 * p + (spinB ? 0 : p), topY + 6 * p, p, p);
     }
 }

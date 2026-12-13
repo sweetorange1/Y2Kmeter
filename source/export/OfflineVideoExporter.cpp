@@ -1847,6 +1847,11 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
         }
     }
     collectVirtuPetPanelsRecursive (offlineWorkspace_.get(), offlineVirtuPetPanels_);
+    if (! offlineVirtuPetPanels_.empty() && offlineProc_ != nullptr)
+    {
+        offlineProc_->getAnalyserHub().retain (AnalyserHub::Kind::Loudness);
+        offlineProc_->getAnalyserHub().retain (AnalyserHub::Kind::Spectrum);
+    }
     offlineWorkspace_->sendLookAndFeelChange();
 
     const double srcAspect = (double) srcW / (double) juce::jmax (1, srcH);
@@ -2510,17 +2515,53 @@ void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameConte
         if (wa != nullptr)
             wa->stepOfflineExportFrame (dtSec, ctx.frameL.data(), ctx.frameR.data(), frameSamps, elapsedSec);
 
-    // #06-exporter: Deterministic per-frame offline clock for all VirtuPetModule panels
+    // #06-exporter + Audio-Reactive VirtuPet: Deterministic per-frame offline clock & full 3-band + TruePeak telemetry
     if (! offlineVirtuPetPanels_.empty())
     {
         const float rms   = (frameSamps > 0) ? std::sqrt (rmsAcc / static_cast<float> (frameSamps)) : 0.0f;
         const float sig01 = juce::jlimit (0.0f, 1.0f, rms * 3.0f);
+        VirtuPetModule::AudioTelemetry petTelem;
+        petTelem.rmsLevel01 = sig01;
+        if (auto hubFrame = offlineProc_->getAnalyserHub().getLatestFrame())
+        {
+            if (hubFrame->has (AnalyserHub::Kind::Loudness))
+            {
+                const float rL = juce::Decibels::decibelsToGain (hubFrame->loudness.rmsL, -144.0f);
+                const float rR = juce::Decibels::decibelsToGain (hubFrame->loudness.rmsR, -144.0f);
+                petTelem.rmsLevel01 = juce::jlimit (0.0f, 1.0f, juce::jmax (sig01, juce::jmax (rL, rR)));
+                petTelem.truePeakDb = juce::jmax (hubFrame->loudness.truePeakL, hubFrame->loudness.truePeakR);
+                const float sumLR = rL + rR;
+                if (sumLR > 1.0e-5f)
+                    petTelem.stereoBalance = juce::jlimit (-1.0f, 1.0f, (rR - rL) / sumLR);
+            }
+            if (hubFrame->has (AnalyserHub::Kind::Spectrum))
+            {
+                auto bandEnergy = [&] (int i0, int i1) -> float
+                {
+                    float sum = 0.0f, pk = 0.0f;
+                    const int lo = juce::jlimit (0, AnalyserHub::spectrumBins - 1, i0);
+                    const int hi = juce::jlimit (lo, AnalyserHub::spectrumBins - 1, i1);
+                    for (int bi = lo; bi <= hi; ++bi)
+                    {
+                        const float v = juce::jlimit (0.0f, 1.0f, hubFrame->spectrumData[(size_t) bi]);
+                        sum += v;
+                        if (v > pk) pk = v;
+                    }
+                    const float avg = sum / (float) juce::jmax (1, hi - lo + 1);
+                    return juce::jlimit (0.0f, 1.0f, pk * 0.55f + avg * 0.45f);
+                };
+                petTelem.bassEnergy01 = bandEnergy (10, 42);
+                petTelem.midEnergy01  = bandEnergy (62, 115);
+                petTelem.highEnergy01 = bandEnergy (131, 154);
+                petTelem.hasSpectrum  = true;
+            }
+        }
         const double petSimTimeSeconds = static_cast<double> (fIdx) / static_cast<double> (juce::jmax (1, spec_.fps));
         for (auto* pet : offlineVirtuPetPanels_)
         {
             if (pet != nullptr)
             {
-                pet->setSignalLevel01 (sig01);
+                pet->setAudioTelemetry (petTelem);
                 pet->advanceOfflineTimeTo (petSimTimeSeconds);
             }
         }

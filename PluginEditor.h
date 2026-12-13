@@ -7,6 +7,7 @@
 #include "projectM-4/types.h"  // projectm_handle
 #include "source/ui/VBlankPacer.h"
 #include "source/preset/Y2KPresetPackage.h"
+#include "source/system/SystemMediaInfo.h"
 #include <memory>
 #include <thread>
 
@@ -250,6 +251,14 @@ public:
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
     bool hasActiveWinampModule() const noexcept;
     bool hasFloatingWinampWindow() const noexcept;
+    bool hasActiveVirtuPet() const noexcept;
+    bool isVirtuPetClickThroughActive() const noexcept;
+    bool isVirtuPetAutoHideFullscreenEnabled() const noexcept;
+    void* getVirtuPetWindowHandle() const noexcept;
+    void setVirtuPetHiddenByFullscreen (bool hidden);
+    bool isVirtuPetHiddenByFullscreen() const noexcept { return virtuPetHiddenByFullscreen_; }
+    void recallVirtuPetToTaskbar();
+    ModulePanel* findVirtuPetModuleForTest() const noexcept;
     bool hasActiveMilkdropModule() const noexcept;
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
@@ -965,8 +974,13 @@ private:
     int                      activeDispatchHz       = 120;
 
     // VirtuPet 信号保活：仅当工作区存在 VirtuPet 模块时，
-    // 才临时 retain(Loudness) 以驱动孵化/行为状态机；无 VirtuPet 时立刻 release。
+    // 才临时 retain(Loudness + Spectrum + Phase) 及 SMTC 订阅；无 VirtuPet 时立刻 release。
     bool virtuPetSignalRetained = false;
+    std::unique_ptr<y2k::media::SystemMediaService::Subscription> virtuPetMediaSub_;
+    double       virtuPetMediaPollAccumSec_ = 0.0;
+    juce::String virtuPetLastTrackKey_;
+    double       virtuPetLastTrackPosSec_   = 0.0;
+    bool         virtuPetLastTrackPlaying_  = false;
 
     // —— GPU 合成层（统一迁移绘制到 GPU，Standalone + VST3 共用）——
     //   · 在 Editor 构造末尾 attachTo(*this)，析构最开始 detach()。
@@ -1215,6 +1229,7 @@ private:
     bool                                               centerNextPopOutOnActiveDisplay_ = false;
     bool                                               launchingWinampFromTray_ = false;
     bool                                               closingWinampFromTray_ = false;
+    bool                                               virtuPetHiddenByFullscreen_ = false;
 
     std::vector<std::unique_ptr<FloatingModuleWindow>> floatingWindows_;
     std::unique_ptr<y2k::winutil::AlwaysAboveMainZOrderGuard> alwaysAboveMainGuard_;
