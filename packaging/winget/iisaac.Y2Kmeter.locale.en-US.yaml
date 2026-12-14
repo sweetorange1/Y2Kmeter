@@ -1,0 +1,34 @@
+# Created with Y2Kmeter packaging pipeline
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: iisaac.Y2Kmeter
+PackageVersion: 3.7.0
+PackageLocale: en-US
+Publisher: iisaacbeats.cn
+PublisherUrl: https://iisaacbeats.cn
+PublisherSupportUrl: https://github.com/sweetorange1/Y2Kmeter/issues
+Author: iisaac dept. store
+PackageName: Y2Kmeter
+PackageUrl: https://github.com/sweetorange1/Y2Kmeter
+License: GPL-3.0
+LicenseUrl: https://github.com/sweetorange1/Y2Kmeter/blob/main/LICENSE
+Copyright: Copyright (c) iisaacbeats.cn
+ShortDescription: Free open-source Y2K audio visualizer, desktop meter suite, Milkdrop engine, Winamp player, and VST3 plugin.
+Description: |-
+  Y2Kmeter is a free, open-source modular audio metering and Y2K visual companion suite for Windows and macOS (Standalone + VST3).
+  Includes 21 live modules: Spectrum, Spectrogram (2D/3D), Oscilloscope, Stereo Phase, Loudness (LUFS/True Peak), Waveform, Polar Radar, Pitch/Chords, Tempo/Key, Milkdrop visualizer, Winamp/WMP skin player, VirtuPet desktop companion, Track Card, Beat Visual MV exporter, and OBS transparent/green-screen overlays.
+Moniker: y2kmeter
+Tags:
+  - audio
+  - visualizer
+  - spectrum
+  - loudness
+  - lufs
+  - vst3
+  - milkdrop
+  - winamp
+  - obs
+  - y2k
+ReleaseNotesUrl: https://github.com/sweetorange1/Y2Kmeter/releases/tag/v3.7.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

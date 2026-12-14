@@ -1,6 +1,7 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/VirtuPetDex.h"
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/HoverHelp.h"
@@ -1129,6 +1130,7 @@ void VirtuPetModule::setTaskbarClickThroughEnabled (bool enabled)
     {
         setFocusVisual (false);
         showInteractiveBubble (y2k::tr (juce::String::fromUTF8 ("Click-through ON \xe2\x80\x94 recall from Tray")), 72);
+        y2k::ach::reportPetTaskbarCompanion();
     }
     if (stageCallbacks_.onClickThroughChanged)
         stageCallbacks_.onClickThroughChanged (enabled);
@@ -1173,6 +1175,7 @@ void VirtuPetModule::snapToTaskbarNow()
     perchedSurfaceId_      = "taskbar";
     perchedSurfaceKind_    = SurfaceKind::taskbar;
     perchedSurfaceTracked_ = false;
+    y2k::ach::reportPetTaskbarCompanion();
     if (stageCallbacks_.getMonitorWorkArea && stageCallbacks_.getWindowScreenBounds && stageCallbacks_.moveWindowTopLeft)
     {
         const auto work = stageCallbacks_.getMonitorWorkArea();
@@ -3211,6 +3214,7 @@ void VirtuPetModule::playToyReaction (int animId)
 {
     // 仅触发动画，不改饥饿/健康/运动状态（决策 6）。
     forceAnimation (animId, true);
+    y2k::ach::reportPetToyPlayed();
 }
 
 bool VirtuPetModule::shouldUseRightVariantForAnim (int animId) const
@@ -3465,6 +3469,7 @@ void VirtuPetModule::handleEggHatchedToGround()
 {
     // 破壳瞬间立即记入 20 种精灵像素图鉴并撒出庆祝星屑
     syncCurrentPetToDex();
+    y2k::ach::reportPetHatched();
     const auto sz = getScaledFrameSize (getCurrentFrame());
     spawnFeedParticles (petGroundAnchorX, petPos.y + (float) sz.y * 0.35f, 6, false, true);
 
@@ -7240,11 +7245,15 @@ bool VirtuPetModule::addIntimacyPoints (int delta) noexcept
         return false;
     const int prevLvl = getIntimacyLevel();
     intimacyPoints_ = juce::jlimit (0, 9999, intimacyPoints_ + delta);
-    return getIntimacyLevel() > prevLvl;
+    const int newLvl = getIntimacyLevel();
+    if (newLvl >= 3 && newLvl > prevLvl)
+        y2k::ach::reportPetIntimacyLevel (newLvl);
+    return newLvl > prevLvl;
 }
 
 void VirtuPetModule::spawnFavoriteHeartCritBurst (float centerX, float topY)
 {
+    y2k::ach::reportPetFavoriteSnack();
     auto& rng = juce::Random::getSystemRandom();
     for (int i = 0; i < 12; ++i)
     {

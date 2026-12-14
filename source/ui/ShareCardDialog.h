@@ -53,6 +53,8 @@ struct ShareCardCallbacks
     std::function<void()>                     onCloseRequested;
     std::function<void()>                     onRecaptureRequested;
     std::function<void (const juce::String&)> onStatusFeedback;
+    // Optional: generate & copy a Y2K-SET:// or Y2K-WKS:// desk short code (returns non-empty status note on success)
+    std::function<juce::String()>             onCopyShortCodeRequested;
     bool                                      allowOsClipboardMutation = true;
 };
 
@@ -95,6 +97,7 @@ public:
     juce::Rectangle<int> getRecaptureButtonBoundsForTest() const noexcept  { return recaptureBtnRc_; }
     juce::Rectangle<int> getCopyButtonBoundsForTest() const noexcept       { return copyBtnRc_; }
     juce::Rectangle<int> getSaveButtonBoundsForTest() const noexcept       { return saveBtnRc_; }
+    juce::Rectangle<int> getCopyCodeButtonBoundsForTest() const noexcept   { return copyCodeBtnRc_; }
     juce::Rectangle<int> getOpenFolderButtonBoundsForTest() const noexcept { return openFolderBtnRc_; }
     juce::Rectangle<int> getPreviewWellBoundsForTest() const noexcept      { return previewWellRc_; }
     juce::String         getStatusNoteForTest() const;
@@ -105,6 +108,7 @@ public:
     const juce::File&    getLastSavedFileForTest() const noexcept          { return lastSavedFile_; }
     void                 setCopyHoveredForTest (bool hovered) noexcept     { copyHovered_ = hovered; }
     bool                 triggerCopyAction();
+    bool                 triggerCopyShortCodeAction();
     void                 triggerSavePngDialog();
     void                 triggerSaveImageDialog();
     bool                 saveCardToFile (const juce::File& destFile);
@@ -130,6 +134,8 @@ private:
         recapturing,
         copiedOk,
         copyError,
+        codeCopiedOk,
+        codeCopyError,
         savedOk,
         saveError
     };
@@ -159,6 +165,7 @@ private:
     juce::Rectangle<int>    footerRc_;
     juce::Rectangle<int>    copyBtnRc_;
     juce::Rectangle<int>    saveBtnRc_;
+    juce::Rectangle<int>    copyCodeBtnRc_;
     juce::Rectangle<int>    openFolderBtnRc_;
     std::vector<RatioBtn>   ratioBtns_;
     std::vector<FormatChip> formatChips_;
@@ -176,7 +183,9 @@ private:
     bool                  recaptureHovered_  = false;
     bool                  copyHovered_       = false;
     bool                  saveHovered_       = false;
+    bool                  copyCodeHovered_   = false;
     bool                  openFolderHovered_ = false;
+    juce::String          statusCustomText_;
     juce::String          pressedId_;
     bool                  draggingTitleBar_  = false;
 

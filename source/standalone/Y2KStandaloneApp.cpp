@@ -70,6 +70,7 @@
 #include "../steam/Y2KSteam.h"
 #include "../steam/Y2KAchievements.h"
 #include "../steam/Y2KWorkshop.h"
+#include "../preset/Y2KWorkshopWeb.h"
 #include "../export/OfflineVideoExporter.h"
 
 // WASAPI Loopback 采集器（捕捉系统混音输出 / 定向程序输出）
@@ -271,6 +272,16 @@ public:
 
     // 最小化状态变化钩子（macOS：从原生全屏最小化后，还原时重新进入原生全屏）
     std::function<void (bool isNowMinimised)> onMinimisationChanged;
+
+    // 窗口重新获得前台焦点钩子（零轮询剪贴板桌搭短口令自动检测）
+    std::function<void()> onWindowActivated;
+
+    void activeWindowStatusChanged() override
+    {
+        juce::DocumentWindow::activeWindowStatusChanged();
+        if (isActiveWindow() && onWindowActivated)
+            onWindowActivated();
+    }
 
     void minimisationStateChanged (bool isNowMinimised) override
     {
@@ -1035,7 +1046,13 @@ public:
                         }
                         refreshTrayTooltip();
                     };
-                   #endif
+                    #endif
+
+                    mainWindow->onWindowActivated = [this]()
+                    {
+                        if (! shuttingDown_ && cachedEditor != nullptr)
+                            cachedEditor->checkClipboardForDeskShortCode();
+                    };
 
                     minimizeToTray_   = getUserSettings().getBoolValue ("ui.minimizeToTray",   false);
                     closeToTray_      = getUserSettings().getBoolValue (kCloseToTrayKey,       kCloseToTrayDefault);
@@ -1634,6 +1651,7 @@ public:
 
         // 5.2) 干净收尾后台遥测与版本检查网络流，防止退出期悬空连接或线程竞态
         y2k::network::ShutdownUpdateChecker();
+        y2k::workshop_web::shutdown();
         y2k::network::TelemetryClient::GetInstance().Shutdown();
 
         // 5.5) Steam 收尾：必须在所有 Steam 调用结束之后（成就 / 云均已停工）。
@@ -3635,7 +3653,8 @@ private:
             if (cachedEditor != nullptr)
                 cachedEditor->recallVirtuPetToTaskbar();
         };
-        if (y2k::steam::workshop::backendLinked())
+        y2k::workshop_web::ensureRegistered();
+        if (y2k::steam::workshop::anyWorkshopBackendLinked())
             trayCb.onOpenWorkshop        = [this]() { recordDailyUserInteraction(); openWorkshopFromTray(); };
         trayCb.onOpenOnboardingWizard    = [this]() { recordDailyUserInteraction(); openOnboardingWizardFromTray(); };
         trayCb.onToggleWindowSizeLocked  = [this]()
@@ -4604,7 +4623,7 @@ private:
     {
         if (shuttingDown_ || bootAborted || cachedEditor == nullptr)
             return;
-        if (! y2k::steam::workshop::backendLinked())
+        if (! y2k::steam::workshop::anyWorkshopBackendLinked())
             return;
 
         cachedEditor->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);

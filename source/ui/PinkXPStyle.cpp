@@ -1,5 +1,7 @@
 ﻿#include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/UiPrefs.h"
+#include "source/steam/Y2KAchievements.h"
 #include "BinaryData.h"
 #include "Y2KSkinFontData.h"
 #include "source/i18n/Localisation.h"
@@ -485,11 +487,11 @@ namespace PinkXP
         static const std::vector<juce::String> families
         {
            #if JUCE_MAC
-            "Hiragino Sans GB", "Arial Unicode MS", "Heiti SC"
+            "Hiragino Sans GB", "Hiragino Sans", "Apple SD Gothic Neo", "Arial Unicode MS", "Heiti SC"
            #elif JUCE_WINDOWS
-            "Microsoft YaHei UI", "Microsoft YaHei", "SimSun"
+            "Microsoft YaHei UI", "Malgun Gothic", "Yu Gothic UI", "Segoe UI", "Microsoft YaHei", "SimSun"
            #else
-            "Noto Sans CJK SC", "DejaVu Sans"
+            "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", "DejaVu Sans"
            #endif
         };
         return families;
@@ -2134,6 +2136,7 @@ namespace PinkXP
         // 视觉风格与背景模式 100% 正交：切风格不重置 gBackdropMode 也不销毁 ChromaHoverTracker
         invalidateDesktopTextureCache();
         notifyThemeSubscribers();
+        y2k::ach::reportSkinSwitched ((int) id);
     }
 
     juce::Colour skinHairlineOn (juce::Colour fill, float amount) noexcept
@@ -2177,6 +2180,7 @@ namespace PinkXP
 
         invalidateDesktopTextureCache();
         notifyThemeSubscribers();
+        y2k::ach::reportBackdropSwitched ((int) mode);
     }
 
     bool isLegacyGreenScreenSkinInt (int raw) noexcept
@@ -2502,6 +2506,146 @@ namespace PinkXP
 
         root.repaint();
         notifyChromaRevealSubscribers (pinned ? nullptr : &root, pinned ? &root : nullptr);
+    }
+
+    namespace
+    {
+        constexpr uint32_t kVisBitAppTitleBar     = 1u << 0;
+        constexpr uint32_t kVisBitBottomToolbar   = 1u << 1;
+        constexpr uint32_t kVisBitCanvasBackdrop  = 1u << 2;
+        constexpr uint32_t kVisBitModuleChrome    = 1u << 3;
+        constexpr uint32_t kVisBitModuleBackplate = 1u << 4;
+        constexpr uint32_t kVisBitModuleGuides    = 1u << 5;
+        constexpr uint32_t kVisLoadedBit          = 1u << 31;
+
+        std::atomic<uint32_t> gBackdropVisBits { 0u };
+
+        uint32_t packBackdropVisibility (const BackdropVisibility& v) noexcept
+        {
+            uint32_t b = kVisLoadedBit;
+            if (v.appTitleBar)     b |= kVisBitAppTitleBar;
+            if (v.bottomToolbar)   b |= kVisBitBottomToolbar;
+            if (v.canvasBackdrop)  b |= kVisBitCanvasBackdrop;
+            if (v.moduleChrome)    b |= kVisBitModuleChrome;
+            if (v.moduleBackplate) b |= kVisBitModuleBackplate;
+            if (v.moduleGuides)    b |= kVisBitModuleGuides;
+            return b;
+        }
+
+        BackdropVisibility unpackBackdropVisibility (uint32_t bits) noexcept
+        {
+            BackdropVisibility v;
+            v.appTitleBar     = (bits & kVisBitAppTitleBar)     != 0u;
+            v.bottomToolbar   = (bits & kVisBitBottomToolbar)   != 0u;
+            v.canvasBackdrop  = (bits & kVisBitCanvasBackdrop)  != 0u;
+            v.moduleChrome    = (bits & kVisBitModuleChrome)    != 0u;
+            v.moduleBackplate = (bits & kVisBitModuleBackplate) != 0u;
+            v.moduleGuides    = (bits & kVisBitModuleGuides)    != 0u;
+            return v;
+        }
+
+        uint32_t ensureBackdropVisLoaded() noexcept
+        {
+            uint32_t bits = gBackdropVisBits.load (std::memory_order_acquire);
+            if ((bits & kVisLoadedBit) != 0u)
+                return bits;
+
+            BackdropVisibility v;
+            if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+            {
+                v.appTitleBar     = y2k::prefs::getBool ("backdropShowTitleBar",     false);
+                v.bottomToolbar   = y2k::prefs::getBool ("backdropShowToolbar",      false);
+                v.canvasBackdrop  = y2k::prefs::getBool ("backdropShowCanvas",       false);
+                v.moduleChrome    = y2k::prefs::getBool ("backdropShowModuleChrome", false);
+                v.moduleBackplate = y2k::prefs::getBool ("backdropShowModuleBack",   false);
+                v.moduleGuides    = y2k::prefs::getBool ("backdropShowModuleGuides", false);
+                bits = packBackdropVisibility (v);
+                gBackdropVisBits.store (bits, std::memory_order_release);
+            }
+            return bits;
+        }
+    }
+
+    BackdropVisibility getBackdropVisibility() noexcept
+    {
+        return unpackBackdropVisibility (ensureBackdropVisLoaded());
+    }
+
+    void setBackdropVisibility (const BackdropVisibility& v)
+    {
+        const uint32_t nextBits = packBackdropVisibility (v);
+        const uint32_t prevBits = gBackdropVisBits.exchange (nextBits, std::memory_order_acq_rel);
+
+        y2k::prefs::setBool ("backdropShowTitleBar",     v.appTitleBar);
+        y2k::prefs::setBool ("backdropShowToolbar",      v.bottomToolbar);
+        y2k::prefs::setBool ("backdropShowCanvas",       v.canvasBackdrop);
+        y2k::prefs::setBool ("backdropShowModuleChrome", v.moduleChrome);
+        y2k::prefs::setBool ("backdropShowModuleBack",   v.moduleBackplate);
+        y2k::prefs::setBool ("backdropShowModuleGuides", v.moduleGuides);
+
+        if ((prevBits & ~kVisLoadedBit) != (nextBits & ~kVisLoadedBit))
+        {
+            notifyThemeSubscribers();
+            notifyChromaRevealSubscribers (nullptr, nullptr);
+        }
+    }
+
+    void resetBackdropVisibility()
+    {
+        setBackdropVisibility (BackdropVisibility {});
+    }
+
+    bool hasAnyBackdropVisibilityOverride() noexcept
+    {
+        return (ensureBackdropVisLoaded() & ~kVisLoadedBit) != 0u;
+    }
+
+    bool shouldHideAppTitleBar (const juce::Component& editor)
+    {
+        if (! isChromaKeySkin())
+            return false;
+        if ((ensureBackdropVisLoaded() & kVisBitAppTitleBar) != 0u)
+            return false;
+        return ! isChromaRevealed (editor);
+    }
+
+    bool shouldHideBottomToolbar (const juce::Component& workspace)
+    {
+        if (! isChromaKeySkin())
+            return false;
+        if ((ensureBackdropVisLoaded() & kVisBitBottomToolbar) != 0u)
+            return false;
+        return ! isChromaRevealed (workspace);
+    }
+
+    bool shouldHideModuleChrome (const juce::Component& panel)
+    {
+        if (! isChromaKeySkin())
+            return false;
+        if ((ensureBackdropVisLoaded() & kVisBitModuleChrome) != 0u)
+            return false;
+        return ! isChromaRevealed (panel);
+    }
+
+    bool shouldHideModuleBackplate() noexcept
+    {
+        if (! isChromaKeySkin())
+            return false;
+        return (ensureBackdropVisLoaded() & kVisBitModuleBackplate) == 0u;
+    }
+
+    bool shouldHideModuleGuides() noexcept
+    {
+        if (! isChromaKeySkin())
+            return false;
+        return (ensureBackdropVisLoaded() & kVisBitModuleGuides) == 0u;
+    }
+
+    bool shouldHideCanvasBackdrop() noexcept
+    {
+        if (! isChromaKeySkin())
+            return false;
+        return (ensureBackdropVisLoaded() & kVisBitCanvasBackdrop) == 0u;
     }
 
     bool isChromaRevealed (const juce::Component& c)
@@ -4642,11 +4786,12 @@ namespace PinkXP
         gCustomTheme = buildThemeFromGenerated(gCustomSpec, gen, ThemeId::custom,
                                                gCustomThemeName, "Custom palette");
 
-        Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) gCustomSpec.brightness)
-                 + " hue=" + juce::String (gCustomSpec.hue, 1)
-                 + " vibe=" + juce::String (gCustomSpec.vibe, 2)
-                 + " neon=" + juce::String (gCustomSpec.neon, 2)
-                 + " desktop=" + gCustomTheme.desktop.toDisplayString (false));
+        if (! isThemeLivePreviewActive())
+            Y2K_LOG ("[palette] applyThemeFromSpec: bright=" + juce::String ((int) gCustomSpec.brightness)
+                     + " hue=" + juce::String (gCustomSpec.hue, 1)
+                     + " vibe=" + juce::String (gCustomSpec.vibe, 2)
+                     + " neon=" + juce::String (gCustomSpec.neon, 2)
+                     + " desktop=" + gCustomTheme.desktop.toDisplayString (false));
 
         // 预览方块/色票条使用的双色快照
         gCustomPrimary   = gCustomTheme.sel;

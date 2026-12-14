@@ -143,13 +143,27 @@ Spectrogram3DModule::Spectrogram3DModule (AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        const bool live = PinkXP::isThemeLivePreviewActive();
+        if (! useThemeColours())
+        {
+            // 固定热力色谱不随主题色相变化，色环拖动时无需清空 3D 色板与缓存图像
+            if (live && requestGlFrameOnly())
+                return;
+            buildGlSnapshot();
+            repaint();
+            return;
+        }
+
         // 先标脏色板并失效离屏图像缓存，再重建 GL 快照，避免快照继续消费旧主题色板
         depthPalettesDirty   = true;
         imageCacheDirty      = true;
-        cached3DImage        = juce::Image();
+        if (! live)
+            cached3DImage = juce::Image();
         cachedAppearanceGen_ = 0;
         cachedFontGen_       = 0;
         buildGlSnapshot();
+        if (live && requestGlFrameOnly())
+            return;
         repaint();
     });
 
@@ -1207,12 +1221,13 @@ void Spectrogram3DModule::renderToImage (juce::Rectangle<int> canvas)
 // ----------------------------------------------------------
 void Spectrogram3DModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
@@ -1223,7 +1238,7 @@ void Spectrogram3DModule::drawBackground (juce::Graphics& g, juce::Rectangle<int
 // ----------------------------------------------------------
 void Spectrogram3DModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isChromaKeySkin() || ! showLabels)
+    if (PinkXP::shouldHideModuleGuides() || ! showLabels)
         return;   // 绿幕或关闭刻度标签：不画
 
     const auto& tokens = PinkXP::getSkinTokens();

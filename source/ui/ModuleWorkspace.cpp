@@ -10,6 +10,7 @@
 #include "source/ui/modules/VirtuPetModule.h"
 #include "source/ui/modules/MilkdropModule.h"
 #include "source/ui/modules/TrackCardModule.h"
+#include "source/ui/modules/UtilityModule.h"
 #include "source/perf/FramePerfLog.h"
 #include "source/ui/palette/PaletteGenerator.h"
 #include "source/ui/palette/PalettePanel.h"
@@ -33,8 +34,10 @@
 // ==========================================================
 namespace
 {
-    // 悬停提示：右键菜单里"Hover Tips"开关的菜单项 ID（远离模块项 1..N）
-    constexpr int kHoverTipsMenuItemId = 0x7100;
+    // 悬停提示与小工具快捷切换条：右键菜单开关的菜单项 ID（远离模块项 1..N）
+    constexpr int kHoverTipsMenuItemId        = 0x7100;
+    constexpr int kUtilityQuickTabsMenuItemId = 0x7101;
+    constexpr int kAutoDetectCodeMenuItemId   = 0x7102;
 
     // 按 ModuleWorkspace 实例管理透明背景模式下的工具栏显隐同步与 ChromaReveal 订阅
     //   · 独立存放于翻译单元内，不修改 ModuleWorkspace.h 类布局。
@@ -514,8 +517,8 @@ public:
     {
         if (img == nullptr || img->pixelImage.isNull()) return;
 
-        // 绿幕：桌面贴画同属"非数据"内容，不画（透出下方纯绿画布）
-        if (PinkXP::isChromaKeySkin()) return;
+        // 绿幕 / 透明（未勾选保留「画布底纹与贴画」）：桌面贴画同属"非数据"内容，不画
+        if (PinkXP::shouldHideCanvasBackdrop()) return;
 
         // 把 Graphics 原点临时平移到 workspace 坐标系（layer 在父坐标系里
         //   的位置等于 getX()/getY()；setOrigin(-x,-y) 后 g 的 (0,0)
@@ -568,6 +571,12 @@ private:
 class ModuleWorkspace::PresetRestoreBanner final : public juce::Component
 {
 public:
+    enum class Mode
+    {
+        restorePrePreset,
+        importShortCode
+    };
+
     explicit PresetRestoreBanner (ModuleWorkspace& owner)
         : owner_ (owner)
     {
@@ -578,17 +587,31 @@ public:
 
     void setPresetName (const juce::String& name)
     {
+        mode_ = Mode::restorePrePreset;
         presetName_ = name.trim();
+        shortCodeToken_.clear();
         updateLayoutRects();
         repaint();
     }
+
+    void setShortCodePrompt (const juce::String& summary, const juce::String& canonicalToken)
+    {
+        mode_ = Mode::importShortCode;
+        presetName_ = summary.trim();
+        shortCodeToken_ = canonicalToken.trim();
+        updateLayoutRects();
+        repaint();
+    }
+
+    Mode getMode() const noexcept { return mode_; }
+    const juce::String& getShortCodeToken() const noexcept { return shortCodeToken_; }
 
     int computeIdealWidth (int maxWidth) const
     {
         const auto msgFont = PinkXP::getNoteFont (11.2f, juce::Font::plain);
         const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
         const juce::String msg = buildMessageText();
-        const juce::String btn = y2k::tr ("Restore Previous Layout");
+        const juce::String btn = buildButtonText();
         const int msgW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (msg, msgFont));
         const int btnW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (btn, btnFont)) + PinkXP::ui (18);
         const int closeW = PinkXP::ui (20);
@@ -656,7 +679,7 @@ public:
             auto trc = restoreBtnRc_;
             if (restorePressed_)
                 trc.translate (1, 1);
-            PinkXP::SymbolGlyphs::drawText (g, y2k::tr ("Restore Previous Layout"), trc,
+            PinkXP::SymbolGlyphs::drawText (g, buildButtonText(), trc,
                                             juce::Justification::centred,
                                             PinkXP::getNoteFont (11.2f, juce::Font::bold));
         }
@@ -724,26 +747,53 @@ public:
 
         if (triggerRestore)
         {
+            const auto currentMode = mode_;
+            const auto tokenCopy   = shortCodeToken_;
             juce::Component::SafePointer<ModuleWorkspace> safe (&owner_);
-            juce::MessageManager::callAsync ([safe]()
+            juce::MessageManager::callAsync ([safe, currentMode, tokenCopy]()
             {
                 if (auto* ws = safe.getComponent())
                 {
                     ws->hidePresetRestoreBanner();
-                    if (ws->onRestorePrePresetLayoutClicked)
-                        ws->onRestorePrePresetLayoutClicked();
+                    if (currentMode == Mode::importShortCode)
+                    {
+                        if (ws->onApplyShortCodeBannerClicked)
+                            ws->onApplyShortCodeBannerClicked (tokenCopy);
+                    }
+                    else
+                    {
+                        if (ws->onRestorePrePresetLayoutClicked)
+                            ws->onRestorePrePresetLayoutClicked();
+                    }
                 }
             });
         }
         else if (triggerClose)
         {
+            const auto currentMode = mode_;
+            const auto tokenCopy   = shortCodeToken_;
             owner_.hidePresetRestoreBanner();
+            if (currentMode == Mode::importShortCode && owner_.onDismissShortCodeBannerClicked)
+                owner_.onDismissShortCodeBannerClicked (tokenCopy);
         }
     }
 
 private:
+    juce::String buildButtonText() const
+    {
+        return (mode_ == Mode::importShortCode)
+                   ? y2k::tr ("Apply Now")
+                   : y2k::tr ("Restore Previous Layout");
+    }
+
     juce::String buildMessageText() const
     {
+        if (mode_ == Mode::importShortCode)
+        {
+            if (presetName_.isEmpty())
+                return y2k::tr ("Desk code detected in clipboard");
+            return y2k::trf ("Desk code: {0}", presetName_);
+        }
         if (presetName_.isEmpty())
             return y2k::tr ("Preset applied");
         return y2k::trf ("Switched to {0}", y2k::tr (presetName_));
@@ -758,8 +808,8 @@ private:
         inner.removeFromRight (PinkXP::ui (5));
 
         const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
-        const int btnW = juce::jmin (juce::jmax (PinkXP::ui (88), inner.getWidth() / 2),
-                                     (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (y2k::tr ("Restore Previous Layout"), btnFont))
+        const int btnW = juce::jmin (juce::jmax (PinkXP::ui (84), inner.getWidth() / 2),
+                                     (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (buildButtonText(), btnFont))
                                          + PinkXP::ui (16));
         restoreBtnRc_ = inner.removeFromRight (btnW);
         inner.removeFromRight (PinkXP::ui (8));
@@ -767,7 +817,9 @@ private:
     }
 
     ModuleWorkspace&     owner_;
+    Mode                 mode_ = Mode::restorePrePreset;
     juce::String         presetName_;
+    juce::String         shortCodeToken_;
     juce::Rectangle<int> textRc_;
     juce::Rectangle<int> restoreBtnRc_;
     juce::Rectangle<int> closeBtnRc_;
@@ -1087,13 +1139,9 @@ ModuleWorkspace::ModuleWorkspace()
     fpsLabel.setColour (juce::Label::textColourId, PinkXP::ink);
     addAndMakeVisible (fpsLabel);
 
-    // 界面语言切换按钮（FPS 区右侧，分割线之后）
-    langBtn.setTooltip (y2k::help::make ("Language",
-        "Switch the interface language (English / Chinese). "
-        "Takes effect immediately - no restart needed."));
-    langBtn.onClick = [this]() { showLanguageChooser(); };
-    langBtn.setButtonText (y2k::i18n::getCurrentLanguage().buttonLabel);
-    addAndMakeVisible (langBtn);
+    // 界面语言选择下拉框（FPS 区右侧，分割线之后）
+    langBox.syncFromCurrentLanguage();
+    addAndMakeVisible (langBox);
 
     // Grid 显示切换按钮：在画布上叠加 8px 网格线（方便对齐拼豆贴画/模块）
     //   · 默认关闭（gridOverlayVisible=false）；通过 layout tree 持久化
@@ -1218,7 +1266,7 @@ ModuleWorkspace::ModuleWorkspace()
                     self->gainPopupBackdrop->setOpaque (false);
             }
 
-            const bool hideToolbar = transparent && ! PinkXP::isChromaRevealed (*self);
+            const bool hideToolbar = transparent && PinkXP::shouldHideBottomToolbar (*self);
             const float targetAlpha = hideToolbar ? 0.0f : 1.0f;
 
             bool anyChanged = false;
@@ -1233,7 +1281,7 @@ ModuleWorkspace::ModuleWorkspace()
 
             juce::Component* toolbarComps[] = {
                 &self->themeBar, &self->audioSourceLabel, &self->audioSourceBox,
-                &self->fpsLabel, &self->fpsBtn, &self->langBtn,
+                &self->fpsLabel, &self->fpsBtn, &self->langBox,
                 &self->fftSizeLabel, &self->fftSizeBtn, &self->gridBtn,
                 &self->layoutPresetBox,
                 &self->stickBtn, &self->stickExitBtn, &self->stickToggleBtn,
@@ -1293,15 +1341,28 @@ ModuleWorkspace::ModuleWorkspace()
         audioSourceLabel.setColour (juce::Label::textColourId, PinkXP::ink);
         audioSourceLabel.repaint();
 
-        // 让 ComboBox 的 label 颜色 / 箭头从 LookAndFeel 最新 ColourScheme 重新取
-        audioSourceBox.sendLookAndFeelChange();
+        // 实时同步全部 ComboBox 文本色（ComboBox::colourChanged 零分配直接刷新内部 Label，
+        // 色环拖动期也能 0ms 跟随明暗切换；非拖动期再走 sendLookAndFeelChange 刷新下拉菜单字体与外观）。
+        const auto comboFg = PinkXP::readableInkOn (PinkXP::btnFace);
+        audioSourceBox.setColour  (juce::ComboBox::textColourId, comboFg);
+        langBox.setColour         (juce::ComboBox::textColourId, comboFg);
+        layoutPresetBox.setColour (juce::ComboBox::textColourId, comboFg);
+       #if JUCE_WINDOWS
+        stickToggleBtn.setColour  (juce::ComboBox::textColourId, comboFg);
+       #endif
+        if (! livePreview)
+        {
+            audioSourceBox.sendLookAndFeelChange();
+            langBox.sendLookAndFeelChange();
+            layoutPresetBox.sendLookAndFeelChange();
+           #if JUCE_WINDOWS
+            stickToggleBtn.sendLookAndFeelChange();
+           #endif
+        }
         audioSourceBox.repaint();
-
-        // layoutPresetBox 与 stickToggleBtn 同理刷新
-        layoutPresetBox.sendLookAndFeelChange();
+        langBox.repaint();
         layoutPresetBox.repaint();
        #if JUCE_WINDOWS
-        stickToggleBtn.sendLookAndFeelChange();
         stickToggleBtn.repaint();
        #endif
 
@@ -1334,8 +1395,9 @@ ModuleWorkspace::ModuleWorkspace()
         if (toolbarOverflowBackdrop != nullptr && toolbarOverflowBackdrop->isVisible())
             toolbarOverflowBackdrop->repaint();
         repaint();
-        if (auto* parent = getParentComponent())
-            parent->repaint (getBoundsInParent());
+        if (! livePreview)
+            if (auto* parent = getParentComponent())
+                parent->repaint (getBoundsInParent());
     });
     // 构造时全局调色板可能尚未被 PluginEditor 的 applyTheme 覆盖，
     //   先按当前值设一次；即便日后再切主题，上面的订阅也会刷新。
@@ -2475,7 +2537,7 @@ bool ModuleWorkspace::isModuleTopmostAmongModules (const ModulePanel& panel) con
                  || child == &audioSourceBox
                  || child == &fpsLabel
                  || child == &fpsBtn
-                 || child == &langBtn
+                 || child == &langBox
                  || child == &fftSizeLabel
                  || child == &fftSizeBtn
                  || child == &gridBtn
@@ -3017,6 +3079,8 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     static constexpr int kShareCardMenuItemId        = 9998;
     static constexpr int kExportVideoMenuItemId      = 9997;
     static constexpr int kRestorePrePresetMenuItemId = 9995;
+    static constexpr int kCopyShortCodeMenuItemId    = 9994;
+    static constexpr int kPasteShortCodeMenuItemId   = 9993;
     if (enabledOnlyTypes.isEmpty())
     {
         const bool canRestorePrePreset = (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout()
@@ -3064,16 +3128,64 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             maxItemW = juce::jmax (maxItemW, iw);
         }
 
-        const juce::String tipsText ("Show Hover Tips");
-        m.addSeparator();
-        juce::PopupMenu::Item tipsItem (tipsText);
-        tipsItem.itemID   = kHoverTipsMenuItemId;
-        tipsItem.isTicked = y2k::help::isEnabled();
-        m.addItem (std::move (tipsItem));
+        if (onCopyDeskShortCodeClicked)
+        {
+            const juce::String copyCodeText = y2k::tr ("Copy Desk Short Code");
+            juce::PopupMenu::Item item (copyCodeText);
+            item.itemID = kCopyShortCodeMenuItemId;
+            m.addItem (std::move (item));
 
-        int iw = 180, ih = 22;
-        lfRef.getIdealPopupMenuItemSize (tipsText, false, 22, iw, ih);
-        maxItemW = juce::jmax (maxItemW, iw);
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (copyCodeText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+
+        if (onPasteDeskShortCodeClicked)
+        {
+            const juce::String pasteCodeText = y2k::tr ("Import Desk Short Code...");
+            juce::PopupMenu::Item item (pasteCodeText);
+            item.itemID = kPasteShortCodeMenuItemId;
+            m.addItem (std::move (item));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (pasteCodeText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+
+        const juce::String tipsText ("Show Hover Tips");
+        const juce::String utilBarText ("Show Utility Quick Switch Bar");
+        const juce::String autoCodeText ("Auto-Detect Clipboard Desk Codes");
+        m.addSeparator();
+        {
+            juce::PopupMenu::Item tipsItem (tipsText);
+            tipsItem.itemID   = kHoverTipsMenuItemId;
+            tipsItem.isTicked = y2k::help::isEnabled();
+            m.addItem (std::move (tipsItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (tipsText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+        {
+            juce::PopupMenu::Item utilItem (utilBarText);
+            utilItem.itemID   = kUtilityQuickTabsMenuItemId;
+            utilItem.isTicked = UtilityModule::isQuickSwitchBarEnabled();
+            m.addItem (std::move (utilItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (utilBarText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
+        {
+            juce::PopupMenu::Item autoCodeItem (autoCodeText);
+            autoCodeItem.itemID   = kAutoDetectCodeMenuItemId;
+            autoCodeItem.isTicked = y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
+            m.addItem (std::move (autoCodeItem));
+
+            int iw = 180, ih = 22;
+            lfRef.getIdealPopupMenuItemSize (autoCodeText, false, 22, iw, ih);
+            maxItemW = juce::jmax (maxItemW, iw);
+        }
     }
 
     auto options = juce::PopupMenu::Options()
@@ -3178,9 +3290,38 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             return;
         }
 
+        if (result == kCopyShortCodeMenuItemId)
+        {
+            if (self->onCopyDeskShortCodeClicked)
+                self->onCopyDeskShortCodeClicked();
+            return;
+        }
+
+        if (result == kPasteShortCodeMenuItemId)
+        {
+            if (self->onPasteDeskShortCodeClicked)
+                self->onPasteDeskShortCodeClicked();
+            return;
+        }
+
         if (result == kHoverTipsMenuItemId)
         {
             y2k::help::setEnabled (! y2k::help::isEnabled());
+            return;
+        }
+
+        if (result == kUtilityQuickTabsMenuItemId)
+        {
+            UtilityModule::setQuickSwitchBarEnabled (! UtilityModule::isQuickSwitchBarEnabled());
+            return;
+        }
+
+        if (result == kAutoDetectCodeMenuItemId)
+        {
+            const bool next = ! y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
+            y2k::prefs::setBool ("autoDetectClipboardShortCode", next);
+            if (! next && self->isShortCodeImportBannerVisible())
+                self->hidePresetRestoreBanner();
             return;
         }
 
@@ -3674,9 +3815,10 @@ void ModuleWorkspace::rebuildCanvasBgCacheIfNeeded()
     //   · 透明（transparent）：保持 ARGB 纯透明（alpha=0，不画凹槽 / 网格点阵 / 绿底）；
     //   · 非绿幕（normal）：常规 drawSunken + 网格点阵。
     //   用户主动打开的 Grid 叠加线在三种模式下均保留（布局辅助，可随时关掉）。
-    const bool greenScreen = PinkXP::isGreenScreenBackdrop();
-    const bool transparent = PinkXP::isTransparentBackdrop();
-    const bool chromaKey   = greenScreen || transparent;
+    const bool hideCanvasBg = PinkXP::shouldHideCanvasBackdrop();
+    const bool greenScreen  = PinkXP::isGreenScreenBackdrop() && hideCanvasBg;
+    const bool transparent  = PinkXP::isTransparentBackdrop() && hideCanvasBg;
+    const bool chromaKey    = greenScreen || transparent;
     {
         juce::Graphics cg (canvasBgCache);
         if (greenScreen)
@@ -3807,10 +3949,11 @@ void ModuleWorkspace::paintToolbarBackground (juce::Graphics& g, juce::Rectangle
 
 void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
 {
-    if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner))
+    const bool hideToolbar = PinkXP::shouldHideBottomToolbar (owner);
+    if (PinkXP::isTransparentBackdrop() && hideToolbar)
         return;
 
-    if (PinkXP::isGreenScreenBackdrop() && ! PinkXP::isChromaRevealed (owner))
+    if (PinkXP::isGreenScreenBackdrop() && hideToolbar)
     {
         g.setColour (PinkXP::chromaKeyGreen());
         g.fillRect (getLocalBounds());
@@ -3831,7 +3974,7 @@ void ModuleWorkspace::ToolbarOverlayBackdrop::paint (juce::Graphics& g)
 
 void ModuleWorkspace::ToolbarOverflowBackdrop::paint (juce::Graphics& g)
 {
-    if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner))
+    if (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideBottomToolbar (owner))
         return;
 
     g.addTransform (juce::AffineTransform::translation ((float) -getX(), (float) -getY()));
@@ -3876,7 +4019,7 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     audioSourceBox.toFront (false);
     fpsBtn.toFront (false);
     fpsLabel.toFront (false);
-    langBtn.toFront (false);
+    langBox.toFront (false);
     fftSizeBtn.toFront (false);
     fftSizeLabel.toFront (false);
     gridBtn.toFront (false);
@@ -3925,7 +4068,7 @@ void ModuleWorkspace::raiseToolbarOverlay()
 
     // 底部工具栏本体控件（不含 gainSlider：gainSlider 必须位于 gainPopupBackdrop 之上）
     juce::Component* toolbarComps[] = {
-        &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBtn,
+        &themeBar, &audioSourceLabel, &audioSourceBox, &fpsLabel, &fpsBtn, &langBox,
         &fftSizeLabel, &fftSizeBtn, &gridBtn, &layoutPresetBox,
         &stickBtn, &stickExitBtn, &stickToggleBtn,
         &toolbarOverflowBtn, &shareCardBtn, &exportVideoBtn, &gainBtn, &hideBtn
@@ -4060,7 +4203,7 @@ void ModuleWorkspace::paint(juce::Graphics& g)
         // 底部工具栏：正常态与 Hide 浮层态均由顶层子组件 toolbarBackdrop 绘制在所有模块之上，
         // 仅在 toolbarBackdrop 不可见的兜底场景下由 workspace 自身绘制，避免重复光栅化。
         if ((toolbarBackdrop == nullptr || ! toolbarBackdrop->isVisible())
-            && (! transparent || PinkXP::isChromaRevealed (*this)))
+            && (! transparent || ! PinkXP::shouldHideBottomToolbar (*this)))
         {
             Y2K_PERF_FRAME_SCOPE ("ws-toolbar");
             paintToolbarBackground (g, getToolbarArea());
@@ -4078,7 +4221,7 @@ void ModuleWorkspace::paint(juce::Graphics& g)
     // 引导提示：当 chrome 可见、且用户尚未拖入任何图片时，在 canvas 右下角
     // 给出 PNG/JPG/BMP/GIF 拖拽提示。一旦有图、处于键控背景（绿幕/透明）或被非不透明的
     // VirtuPet 遮挡时隐藏，避免透字叠在桌宠身上。
-    if (chromeVisible && perlerImages.isEmpty() && ! PinkXP::isChromaKeySkin())
+    if (chromeVisible && perlerImages.isEmpty() && ! PinkXP::shouldHideCanvasBackdrop())
     {
         auto canvas = getCanvasArea();
         // 右下角留 12px 边距；上下两行文案；使用 ink 色弱化透明度，不抢视觉
@@ -4373,7 +4516,7 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
     //   透明模式下工具栏背景已跳过且子控件 alpha=0，严禁此处刷绿！
     //   工作区自身不是绿幕区域，isChromaRevealed 会向上找到 Editor。
     if (PinkXP::isGreenScreenBackdrop() && chromeVisible && ! minimalMode_
-        && ! PinkXP::isChromaRevealed (*this))
+        && PinkXP::shouldHideBottomToolbar (*this))
     {
         g.setColour (PinkXP::chromaKeyGreen());
         g.fillRect (getToolbarArea());
@@ -4592,7 +4735,7 @@ void ModuleWorkspace::resized()
                                (int) std::ceil (textW) + PinkXP::ui (10));
         }();
 
-        const int langBtnW       = PinkXP::ui (52);   // 放得下 "中文" 两个全角字
+        const int langBtnW       = PinkXP::ui (94);   // 下拉框：容纳 "简体中文"/"English"/"Português" + 箭头
         const bool presetBoxAvail = isPresetDropdownAvailable();
         const int layoutBoxW     = PinkXP::ui (verticalStick ? 92
                                                              : (stickActive ? 200
@@ -4786,17 +4929,17 @@ void ModuleWorkspace::resized()
                 audioSourceLabel.setVisible (false);
             }
 
-            // ---- 2. 语言切换按钮 ----
+            // ---- 2. 语言选择下拉框 ----
             if (sLang)
             {
                 beginSection();
                 auto langArea = area.removeFromRight (langBtnW);
-                langBtn.setBounds (langArea.withSizeKeepingCentre (langBtnW, btnH));
-                langBtn.setVisible (true);
+                langBox.setBounds (langArea.withSizeKeepingCentre (langBtnW, btnH));
+                langBox.setVisible (true);
             }
             else if (hideExcluded)
             {
-                langBtn.setVisible (false);
+                langBox.setVisible (false);
             }
 
             // ---- 3. 统一布局控制区（[吸附] [预设 v]，位于语言左侧，区内部无竖线）----
@@ -5167,7 +5310,7 @@ void ModuleWorkspace::resized()
         audioSourceBox.setVisible (false);
         fpsBtn.setVisible   (false);
         fpsLabel.setVisible (false);
-        langBtn.setVisible  (false);
+        langBox.setVisible  (false);
         toolbarOverflowBtn.setVisible (false);
         shareCardBtn.setVisible (false);
         exportVideoBtn.setVisible (false);
@@ -5608,8 +5751,8 @@ void ModuleWorkspace::updatePresetBoxTooltip()
     if (saveLoadUiVisible && workshopUiVisible && layoutPresetUiVisible)
     {
         layoutPresetBox.setTooltip (y2k::help::make ("Presets",
-            "Save or load local .settings presets, share or download community presets on "
-            "Steam Workshop, or switch built-in one-click layouts."));
+            "Save or load local .settings presets, copy/import Desk Short Codes, share or download "
+            "community Workshop presets, or switch built-in one-click layouts."));
     }
     else if (saveLoadUiVisible && layoutPresetUiVisible)
     {
@@ -5741,6 +5884,14 @@ void ModuleWorkspace::handlePresetAccordionAction (int id)
                     if (safe->onRestorePrePresetLayoutClicked)
                         safe->onRestorePrePresetLayoutClicked();
                     break;
+                case kPresetActionCopyShortCode:
+                    if (safe->onCopyDeskShortCodeClicked)
+                        safe->onCopyDeskShortCodeClicked();
+                    break;
+                case kPresetActionPasteShortCode:
+                    if (safe->onPasteDeskShortCodeClicked)
+                        safe->onPasteDeskShortCodeClicked();
+                    break;
                 default:
                     break;
             }
@@ -5796,6 +5947,10 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         st.utilityItems.push_back ({ kPresetActionSaveLocal, y2k::tr ("Save Preset Locally"), false, true, Icon::saveLocal });
         st.utilityItems.push_back ({ kPresetActionLoadLocal, y2k::tr ("Load Local Preset"),   false, true, Icon::loadLocal });
     }
+    if (onCopyDeskShortCodeClicked)
+        st.utilityItems.push_back ({ kPresetActionCopyShortCode,  y2k::tr ("Copy Desk Short Code"),       false, true, Icon::copyCode });
+    if (onPasteDeskShortCodeClicked)
+        st.utilityItems.push_back ({ kPresetActionPasteShortCode, y2k::tr ("Import Desk Short Code..."),  false, true, Icon::pasteCode });
     if (hasWorkshop)
     {
         st.utilityItems.push_back ({ kPresetActionWorkshopPublish,  y2k::tr ("Share to Workshop"),      false, true, Icon::workshopShare });
@@ -5820,6 +5975,9 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             stickGrp.items.push_back ({ (int) LayoutPreset::stickSidePolar,              y2k::tr ("Side: Polar Stage"),         false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickSideMixing,      y2k::tr ("Side: Mixing"),         false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickSideDesk,        y2k::tr ("Side: Desk Companion"), false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideBeatmaker,   y2k::tr ("Side: Beatmaker"),      false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideMastering,   y2k::tr ("Side: Mastering"),      false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickSideVisuals,     y2k::tr ("Side: Visuals"),        false, true });
         }
         else
         {
@@ -5831,6 +5989,9 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             stickGrp.items.push_back ({ (int) LayoutPreset::stickBarMixing,      y2k::tr ("Bar: Mixing"),         false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickBarVisuals,     y2k::tr ("Bar: Visuals"),        false, true });
             stickGrp.items.push_back ({ (int) LayoutPreset::stickBarDesk,        y2k::tr ("Bar: Desk Companion"), false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarBeatmaker,   y2k::tr ("Bar: Beatmaker"),      false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarMastering,   y2k::tr ("Bar: Mastering"),      false, true });
+            stickGrp.items.push_back ({ (int) LayoutPreset::stickBarRadio,       y2k::tr ("Bar: Lo-Fi Radio"),    false, true });
         }
         st.groups.push_back (std::move (stickGrp));
         for (auto& g : st.groups)
@@ -5855,10 +6016,20 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
             { (int) LayoutPreset::winampRetroDeck,   y2k::tr ("Winamp Retro Deck"),  false, true },
             { (int) LayoutPreset::compactMiniBar,    y2k::tr ("Compact Mini Bar"),   false, true },
             { (int) LayoutPreset::desktopCompanion,  y2k::tr ("Desktop Companion"),  false, true },
-            { (int) LayoutPreset::horizontalFull,    y2k::tr ("Top Dock Bar"),       false, true },
-            { (int) LayoutPreset::horizontalBottom,  y2k::tr ("Bottom Dock Bar"),    false, true },
-            { (int) LayoutPreset::verticalLeft,      y2k::tr ("Left Dock Sidebar"),  false, true },
-            { (int) LayoutPreset::verticalRight,     y2k::tr ("Right Dock Sidebar"), false, true }
+            { (int) LayoutPreset::horizontalFull,      y2k::tr ("Top Dock Bar"),          false, true },
+            { (int) LayoutPreset::horizontalBottom,    y2k::tr ("Bottom Dock Bar"),       false, true },
+            { (int) LayoutPreset::verticalLeft,        y2k::tr ("Left Dock Sidebar"),     false, true },
+            { (int) LayoutPreset::verticalRight,       y2k::tr ("Right Dock Sidebar"),    false, true },
+            { (int) LayoutPreset::lofiStudyDesk,       y2k::tr ("Lo-Fi Study Desk"),      false, true },
+            { (int) LayoutPreset::minimalAnalogClock,  y2k::tr ("Minimal Analog Clock"),  false, true },
+            { (int) LayoutPreset::hiFiRackStack,       y2k::tr ("Hi-Fi Stereo Rack"),     false, true },
+            { (int) LayoutPreset::coffeeShopRadio,     y2k::tr ("Coffee Shop Radio"),     false, true },
+            { (int) LayoutPreset::midnightCoderDesk,   y2k::tr ("Midnight Coder Desk"),   false, true },
+            { (int) LayoutPreset::dualVuShowcase,      y2k::tr ("Dual Analog VU Showcase"), false, true },
+            { (int) LayoutPreset::cassetteTapePlayer,  y2k::tr ("Cassette Tape Deck"),    false, true },
+            { (int) LayoutPreset::ultraSlimMiniMeter,  y2k::tr ("Ultra-Slim Mini Meter"), false, true },
+            { (int) LayoutPreset::systemTelemetryHud,  y2k::tr ("System Telemetry HUD"),  false, true },
+            { (int) LayoutPreset::squareDesktopWidget, y2k::tr ("Square Desktop Widget"), false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5867,15 +6038,25 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         grp.title = y2k::tr ("Mixing & Audio Analysis");
         grp.icon  = Icon::grpMixing;
         grp.items = {
-            { (int) LayoutPreset::mixingConsole,         y2k::tr ("Mixing Console"),          false, true },
-            { (int) LayoutPreset::dawAbletonClassic,     y2k::tr ("DAW: Ableton Classic"),    false, true },
-            { (int) LayoutPreset::dawFlStudioStrip,      y2k::tr ("DAW: FL Studio Strip"),    false, true },
-            { (int) LayoutPreset::liquidChromeMastering, y2k::tr ("Liquid Chrome Mastering"), false, true },
-            { (int) LayoutPreset::masteringBroadcast,    y2k::tr ("Mastering & Broadcast"),   false, true },
-            { (int) LayoutPreset::vocalPodcast,          y2k::tr ("Vocal & Podcast"),         false, true },
-            { (int) LayoutPreset::djBeatLive,            y2k::tr ("DJ & Beat Analysis"),      false, true },
-            { (int) LayoutPreset::transcriberStudio,     y2k::tr ("Transcriber Studio"),      false, true },
-            { (int) LayoutPreset::beatPitchLab,          y2k::tr ("Beat & Pitch Lab"),        false, true }
+            { (int) LayoutPreset::mixingConsole,         y2k::tr ("Mixing Console"),             false, true },
+            { (int) LayoutPreset::dawAbletonClassic,     y2k::tr ("DAW: Ableton Classic"),       false, true },
+            { (int) LayoutPreset::dawFlStudioStrip,      y2k::tr ("DAW: FL Studio Strip"),       false, true },
+            { (int) LayoutPreset::dawLogicProStrip,      y2k::tr ("DAW: Logic Pro Bridge"),      false, true },
+            { (int) LayoutPreset::liquidChromeMastering, y2k::tr ("Liquid Chrome Mastering"),    false, true },
+            { (int) LayoutPreset::masteringBroadcast,    y2k::tr ("Mastering & Broadcast"),      false, true },
+            { (int) LayoutPreset::vocalPodcast,          y2k::tr ("Vocal & Podcast"),            false, true },
+            { (int) LayoutPreset::podcastVoiceChain,     y2k::tr ("Podcast & Voice Chain"),      false, true },
+            { (int) LayoutPreset::djBeatLive,            y2k::tr ("DJ & Beat Analysis"),         false, true },
+            { (int) LayoutPreset::transcriberStudio,     y2k::tr ("Transcriber Studio"),         false, true },
+            { (int) LayoutPreset::beatPitchLab,          y2k::tr ("Beat & Pitch Lab"),           false, true },
+            { (int) LayoutPreset::subBassInspector,      y2k::tr ("Sub-Bass & Low-End Lab"),     false, true },
+            { (int) LayoutPreset::stereoWidthClinic,     y2k::tr ("Stereo Width & Phase Clinic"), false, true },
+            { (int) LayoutPreset::transientPunchLab,     y2k::tr ("Transient & Punch Lab"),      false, true },
+            { (int) LayoutPreset::edmClubMaster,         y2k::tr ("EDM & Club Mastering"),       false, true },
+            { (int) LayoutPreset::acousticJazzSuite,     y2k::tr ("Acoustic & Jazz Suite"),      false, true },
+            { (int) LayoutPreset::filmScoringConsole,    y2k::tr ("Film Scoring Console"),       false, true },
+            { (int) LayoutPreset::guitarBassTunerRig,    y2k::tr ("Guitar & Bass Tuner Rig"),    false, true },
+            { (int) LayoutPreset::synthSoundDesign,      y2k::tr ("Synth Sound Design Lab"),     false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5884,11 +6065,17 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         grp.title = y2k::tr ("9:16 Vertical Recording");
         grp.icon  = Icon::grpVertical;
         grp.items = {
-            { (int) LayoutPreset::verticalCyberBeat,       y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
-            { (int) LayoutPreset::verticalCrtUnderground,  y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
-            { (int) LayoutPreset::verticalMinimalVocal,    y2k::tr ("9:16 Minimal Vocal Mix Vertical Frame"), false, true },
-            { (int) LayoutPreset::verticalFullBleedBeatMv, y2k::tr ("9:16 Full-Bleed Beat MV"),             false, true },
-            { (int) LayoutPreset::verticalMilkdropShorts,  y2k::tr ("9:16 MilkDrop Shorts Stage"),          false, true }
+            { (int) LayoutPreset::verticalCyberBeat,         y2k::tr ("9:16 Cyber Beat Vertical Frame"),      false, true },
+            { (int) LayoutPreset::verticalCrtUnderground,    y2k::tr ("9:16 CRT Underground Vertical Frame"), false, true },
+            { (int) LayoutPreset::verticalMinimalVocal,      y2k::tr ("9:16 Minimal Vocal Mix Vertical Frame"), false, true },
+            { (int) LayoutPreset::verticalFullBleedBeatMv,   y2k::tr ("9:16 Full-Bleed Beat MV"),             false, true },
+            { (int) LayoutPreset::verticalMilkdropShorts,    y2k::tr ("9:16 MilkDrop Shorts Stage"),          false, true },
+            { (int) LayoutPreset::verticalLofiVinyl,         y2k::tr ("9:16 Lo-Fi Vinyl Frame"),              false, true },
+            { (int) LayoutPreset::verticalDjBooth,           y2k::tr ("9:16 DJ Booth Frame"),                 false, true },
+            { (int) LayoutPreset::verticalProducerBreakdown, y2k::tr ("9:16 Producer Breakdown"),             false, true },
+            { (int) LayoutPreset::verticalPolarKaleidoscope, y2k::tr ("9:16 Polar Kaleidoscope MV"),          false, true },
+            { (int) LayoutPreset::verticalWovenSynthMv,      y2k::tr ("9:16 Woven Synth MV"),                 false, true },
+            { (int) LayoutPreset::verticalWinampShorts,      y2k::tr ("9:16 Winamp Retro Shorts"),            false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5897,15 +6084,25 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         grp.title = y2k::tr ("Visuals & Streaming");
         grp.icon  = Icon::grpVisuals;
         grp.items = {
-            { (int) LayoutPreset::cybergothVisualWall, y2k::tr ("Cybergoth Visual Wall"),     false, true },
-            { (int) LayoutPreset::crtPhosphorTerminal, y2k::tr ("CRT Phosphor Terminal"),     false, true },
-            { (int) LayoutPreset::dawScreenRecStudio,  y2k::tr ("DAW Screen-Rec Studio"),     false, true },
-            { (int) LayoutPreset::streamOverlay,       y2k::tr ("Stream / OBS Overlay"),      false, true },
-            { (int) LayoutPreset::streamPolarPitch,    y2k::tr ("Stream: Polar & Pitch"),     false, true },
-            { (int) LayoutPreset::musicVisualizerMv,   y2k::tr ("Music Visualizer (MV)"),     false, true },
-            { (int) LayoutPreset::labShowcase,         y2k::tr ("Polar Stage & Transcriber"), false, true },
-            { (int) LayoutPreset::polarRadarStage,     y2k::tr ("Polar Radar Stage"),         false, true },
-            { (int) LayoutPreset::onlyMilkdrop,        y2k::tr ("Pure MilkDrop"),             false, true }
+            { (int) LayoutPreset::cybergothVisualWall,   y2k::tr ("Cybergoth Visual Wall"),      false, true },
+            { (int) LayoutPreset::crtPhosphorTerminal,   y2k::tr ("CRT Phosphor Terminal"),      false, true },
+            { (int) LayoutPreset::dawScreenRecStudio,    y2k::tr ("DAW Screen-Rec Studio"),      false, true },
+            { (int) LayoutPreset::streamOverlay,         y2k::tr ("Stream / OBS Overlay"),       false, true },
+            { (int) LayoutPreset::streamPolarPitch,      y2k::tr ("Stream: Polar & Pitch"),      false, true },
+            { (int) LayoutPreset::musicVisualizerMv,     y2k::tr ("Music Visualizer (MV)"),      false, true },
+            { (int) LayoutPreset::labShowcase,           y2k::tr ("Polar Stage & Transcriber"),  false, true },
+            { (int) LayoutPreset::polarRadarStage,       y2k::tr ("Polar Radar Stage"),          false, true },
+            { (int) LayoutPreset::onlyMilkdrop,          y2k::tr ("Pure MilkDrop"),              false, true },
+            { (int) LayoutPreset::youtubeTypeBeatMv,     y2k::tr ("YouTube 16:9 Type Beat MV"),  false, true },
+            { (int) LayoutPreset::soundcloudBannerStage, y2k::tr ("SoundCloud Banner Stage"),    false, true },
+            { (int) LayoutPreset::squareAlbumCoverMv,    y2k::tr ("1:1 Square Album Cover MV"),  false, true },
+            { (int) LayoutPreset::vtuberCornerHud,       y2k::tr ("VTuber Corner HUD"),          false, true },
+            { (int) LayoutPreset::twitchBottomRibbon,    y2k::tr ("Twitch Bottom Ribbon"),       false, true },
+            { (int) LayoutPreset::milkdropDualDeck,      y2k::tr ("MilkDrop & Winamp Theater"),  false, true },
+            { (int) LayoutPreset::spectral3dGallery,     y2k::tr ("3D Spectral Art Gallery"),    false, true },
+            { (int) LayoutPreset::wovenNeonStage,        y2k::tr ("Woven Oscilloscope Stage"),   false, true },
+            { (int) LayoutPreset::beatmakerLiveStream,   y2k::tr ("Beatmaker Live Stream"),      false, true },
+            { (int) LayoutPreset::minimalMilkdropBar,    y2k::tr ("MilkDrop + Track Card"),      false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -5914,14 +6111,21 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
         grp.title = y2k::tr ("Full Screen");
         grp.icon  = Icon::grpFullscreen;
         grp.items = {
-            { (int) LayoutPreset::fullRetroOsCommandDeck, y2k::tr ("Full: Retro OS Command Deck"), false, true },
-            { (int) LayoutPreset::fullDeepAnalysis,       y2k::tr ("Full: Deep Analysis"),         false, true },
-            { (int) LayoutPreset::fullAllInOne,           y2k::tr ("Full: All-in-One"),            false, true },
-            { (int) LayoutPreset::fullTranscriberPolar,   y2k::tr ("Full: Transcriber & Polar"),   false, true },
-            { (int) LayoutPreset::fullCenterStage,        y2k::tr ("Full: Center Stage"),          false, true },
-            { (int) LayoutPreset::fullStudioMasterWall,   y2k::tr ("Full: Studio Master Wall"),    false, true },
-            { (int) LayoutPreset::fullCyberCockpit,       y2k::tr ("Full: Cyber Cockpit"),         false, true },
-            { (int) LayoutPreset::fullProducerDeskWall,   y2k::tr ("Full: Producer Desk Wall"),    false, true }
+            { (int) LayoutPreset::fullRetroOsCommandDeck, y2k::tr ("Full: Retro OS Command Deck"),  false, true },
+            { (int) LayoutPreset::fullDeepAnalysis,       y2k::tr ("Full: Deep Analysis"),          false, true },
+            { (int) LayoutPreset::fullAllInOne,           y2k::tr ("Full: All-in-One"),             false, true },
+            { (int) LayoutPreset::fullTranscriberPolar,   y2k::tr ("Full: Transcriber & Polar"),    false, true },
+            { (int) LayoutPreset::fullCenterStage,        y2k::tr ("Full: Center Stage"),           false, true },
+            { (int) LayoutPreset::fullStudioMasterWall,   y2k::tr ("Full: Studio Master Wall"),     false, true },
+            { (int) LayoutPreset::fullCyberCockpit,       y2k::tr ("Full: Cyber Cockpit"),          false, true },
+            { (int) LayoutPreset::fullProducerDeskWall,   y2k::tr ("Full: Producer Desk Wall"),     false, true },
+            { (int) LayoutPreset::fullMilkdropCinema,     y2k::tr ("Full: MilkDrop Cinema"),        false, true },
+            { (int) LayoutPreset::fullMasteringLab,       y2k::tr ("Full: Mastering Reference Lab"), false, true },
+            { (int) LayoutPreset::fullBeatmakerWall,      y2k::tr ("Full: Beatmaker Command Wall"), false, true },
+            { (int) LayoutPreset::fullDualVisualStage,    y2k::tr ("Full: Dual Visual Stage"),      false, true },
+            { (int) LayoutPreset::fullBroadcastControl,   y2k::tr ("Full: Broadcast Control Room"), false, true },
+            { (int) LayoutPreset::fullSoundDesignerWall,  y2k::tr ("Full: Sound Designer Wall"),    false, true },
+            { (int) LayoutPreset::fullLofiRadioLounge,    y2k::tr ("Full: Lo-Fi Radio Lounge"),     false, true }
         };
         st.groups.push_back (std::move (grp));
     }
@@ -6093,48 +6297,9 @@ void ModuleWorkspace::setFpsLimit (int hz)
 // ==========================================================
 void ModuleWorkspace::refreshLanguageUi()
 {
-    langBtn.setButtonText (y2k::i18n::getCurrentLanguage().buttonLabel);
+    langBox.syncFromCurrentLanguage();
     relayoutToolbarOnly();
     repaint();
-}
-
-void ModuleWorkspace::showLanguageChooser()
-{
-    const int n = y2k::i18n::getNumLanguages();
-    if (n < 2)
-        return;
-
-    // 两种语言：单击直接切换（最常见，零额外操作）
-    if (n == 2)
-    {
-        y2k::i18n::cycleToNextLanguage();
-        return;
-    }
-
-    // 三种及以上：弹出语言菜单。菜单项用"语言代码 - 自称"：
-    //   当前界面字体未必含其它语言的字形，代码部分（ASCII）保证总能认出来。
-    juce::PopupMenu m;
-    m.setLookAndFeel (&getPinkXPLookAndFeel());
-    const auto current = y2k::i18n::getCurrentLanguageCode();
-    for (int i = 0; i < n; ++i)
-    {
-        const auto& lang = y2k::i18n::getLanguage (i);
-        juce::PopupMenu::Item item (lang.code + "  " + lang.nativeName);
-        item.itemID   = i + 1;
-        item.isTicked = lang.code == current;
-        m.addItem (std::move (item));
-    }
-
-    juce::Component::SafePointer<ModuleWorkspace> safe (this);
-    auto options = PinkXP::withFullScreenMenuArea (
-        juce::PopupMenu::Options().withTargetComponent (&langBtn), langBtn);
-    m.showMenuAsync (options,
-                     [safe] (int result)
-                     {
-                         if (safe == nullptr || result <= 0)
-                             return;
-                         y2k::i18n::setLanguage (y2k::i18n::getLanguage (result - 1).code);
-                     });
 }
 
 // ==========================================================
@@ -8027,6 +8192,8 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
                          currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
         sub.addSeparator();
         y2k::ui::addBackdropOpacitySliderItem (sub, 199);
+        sub.addSeparator();
+        y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
         m.addSubMenu (y2k::tr ("Backdrop Mode"), sub, true,
                       std::unique_ptr<juce::Drawable>(),
                       currentBackdrop != PinkXP::BackdropMode::normal);
@@ -8199,7 +8366,7 @@ void HideChromeButton::updateAlpha()
 {
     if (PinkXP::isTransparentBackdrop())
     {
-        if (auto* parent = getParentComponent(); parent != nullptr && ! PinkXP::isChromaRevealed (*parent))
+        if (auto* parent = getParentComponent(); parent != nullptr && PinkXP::shouldHideBottomToolbar (*parent))
         {
             setAlpha (0.0f);
             return;
@@ -10542,6 +10709,35 @@ void ModuleWorkspace::showPresetRestoreBanner (const juce::String& switchedToNam
     repaint (presetRestoreBanner_->getBounds().expanded (4));
 }
 
+void ModuleWorkspace::showShortCodeImportBanner (const juce::String& previewSummary,
+                                                 const juce::String& canonicalToken)
+{
+    if (minimalMode_ || canonicalToken.trim().isEmpty())
+        return;
+
+    // Clear any transient top toast so banner and toast never visually touch
+    toastTimer_.stopTimer();
+    toastText_.clear();
+    toastStartMs_ = 0;
+
+    if (presetRestoreBanner_ == nullptr)
+    {
+        presetRestoreBanner_ = std::make_unique<PresetRestoreBanner> (*this);
+        addChildComponent (*presetRestoreBanner_);
+    }
+
+    presetRestoreBanner_->setShortCodePrompt (previewSummary, canonicalToken);
+    presetRestoreBanner_->setVisible (true);
+    layoutPresetRestoreBanner();
+    if (isToolbarShown())
+        raiseToolbarOverlay();
+    else
+        presetRestoreBanner_->toFront (false);
+
+    presetRestoreBannerTimer_.startTimer (12000);
+    repaint (presetRestoreBanner_->getBounds().expanded (4));
+}
+
 void ModuleWorkspace::hidePresetRestoreBanner()
 {
     presetRestoreBannerTimer_.stopTimer();
@@ -10556,6 +10752,13 @@ void ModuleWorkspace::hidePresetRestoreBanner()
 bool ModuleWorkspace::isPresetRestoreBannerVisible() const noexcept
 {
     return presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible();
+}
+
+bool ModuleWorkspace::isShortCodeImportBannerVisible() const noexcept
+{
+    return presetRestoreBanner_ != nullptr
+        && presetRestoreBanner_->isVisible()
+        && presetRestoreBanner_->getMode() == PresetRestoreBanner::Mode::importShortCode;
 }
 
 void ModuleWorkspace::setHideRestoreBannerForCapture (bool hide) noexcept

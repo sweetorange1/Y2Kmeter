@@ -53,18 +53,6 @@ juce::TextLayout buildWrappedTextLayout (const juce::String& text,
     return tl;
 }
 
-// 取得"目标语言"按钮文案（如当前英文 → 显示 "中"，当前中文 → 显示 "EN"）
-juce::String getNextLanguageButtonLabel()
-{
-    const auto currentCode = y2k::i18n::getCurrentLanguageCode();
-    for (int i = 0; i < y2k::i18n::getNumLanguages(); ++i)
-    {
-        if (y2k::i18n::getLanguage (i).code != currentCode)
-            return y2k::i18n::getLanguage (i).buttonLabel;
-    }
-    return {};
-}
-
 // 判断一个矩形是否完全落在 editorBounds 内且不与 spotlight 重叠
 bool fitsCleanly (juce::Rectangle<int> candidate,
                   juce::Rectangle<int> safeBounds,
@@ -1079,6 +1067,14 @@ OnboardingChooserContent::OnboardingChooserContent (bool isSteamBuild, bool show
     setWantsKeyboardFocus (true);
     setLookAndFeel (&getPinkXPLookAndFeel());
     getProperties().set ("toy.optOut", true);
+
+    langCombo_.onLanguageSelected = [this] (const juce::String&)
+    {
+        if (auto cb = onLanguageCycled)
+            cb();
+        repaint();
+    };
+    addAndMakeVisible (langCombo_);
 }
 
 OnboardingChooserContent::~OnboardingChooserContent()
@@ -1238,6 +1234,8 @@ juce::Point<int> OnboardingChooserContent::computeRequiredSize() const
 
 void OnboardingChooserContent::refreshLanguageAndTheme()
 {
+    langCombo_.syncFromCurrentLanguage();
+    langCombo_.setBounds (getLangButtonBounds());
     repaint();
 }
 
@@ -1271,8 +1269,10 @@ juce::Rectangle<int> OnboardingChooserContent::getCloseButtonBounds() const
 juce::Rectangle<int> OnboardingChooserContent::getLangButtonBounds() const
 {
     const auto cb   = getCloseButtonBounds();
-    const int  btnW = PinkXP::ui (44);
-    return { cb.getX() - PinkXP::ui (5) - btnW, cb.getY(), btnW, cb.getHeight() };
+    const auto tb   = getTitleBarBounds();
+    const int  btnW = PinkXP::ui (108);
+    const int  btnH = juce::jmax (cb.getHeight(), PinkXP::ui (20));
+    return { cb.getX() - PinkXP::ui (6) - btnW, tb.getCentreY() - btnH / 2, btnW, btnH };
 }
 
 juce::Rectangle<int> OnboardingChooserContent::getHeaderBounds() const
@@ -1373,6 +1373,7 @@ juce::Rectangle<int> OnboardingChooserContent::getSkipButtonBounds() const
 
 void OnboardingChooserContent::resized()
 {
+    langCombo_.setBounds (getLangButtonBounds());
     repaint();
 }
 
@@ -1387,20 +1388,7 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
 
-    // 语言切换按钮（标题栏右侧，× 左边）
-    {
-        const auto lb = getLangButtonBounds();
-        PinkXP::drawRaised (g, lb, langHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-        const auto targetLabel = getNextLanguageButtonLabel();
-        if (targetLabel.isNotEmpty())
-        {
-            g.setColour (PinkXP::ink);
-            PinkXP::SymbolGlyphs::drawText (g, targetLabel, lb,
-                                            juce::Justification::centred,
-                                            PinkXP::getFont (8.0f, juce::Font::bold));
-        }
-    }
-
+    // 语言选择下拉框由子组件 langCombo_ 绘制（标题栏右侧，× 左边）
     // 关闭按钮 ×
     {
         const auto cb = getCloseButtonBounds();
@@ -1706,13 +1694,7 @@ void OnboardingChooserContent::mouseDown (const juce::MouseEvent& e)
     const auto p = e.getPosition();
 
     if (getLangButtonBounds().contains (p))
-    {
-        y2k::i18n::cycleToNextLanguage();
-        if (auto cb = onLanguageCycled)
-            cb();
-        repaint();
         return;
-    }
 
     if (showAutostartOption_ && getAutostartHitBounds().contains (p))
     {
@@ -2094,6 +2076,12 @@ OnboardingCoachOverlay::OnboardingCoachOverlay()
     setWantsKeyboardFocus (true);
     // Toybox：新手引导期间整层静默
     getProperties().set ("toy.optOut", true);
+
+    langCombo_.onLanguageSelected = [this] (const juce::String&)
+    {
+        refreshLanguageAndTheme();
+    };
+    addChildComponent (langCombo_);
 }
 
 OnboardingCoachOverlay::~OnboardingCoachOverlay()
@@ -2113,6 +2101,7 @@ void OnboardingCoachOverlay::showStep (const StepDescriptor& desc,
     setAlwaysOnTop (true);
     setInterceptsMouseClicks (true, true);
     setVisible (active_);
+    layoutLangCombo();
     repaint();
 }
 
@@ -2121,6 +2110,7 @@ void OnboardingCoachOverlay::updateSpotlight (const juce::Rectangle<int>& spotli
     if (highlightArea_ != spotlightAreaInEditor)
     {
         highlightArea_ = spotlightAreaInEditor;
+        layoutLangCombo();
         repaint();
     }
 }
@@ -2133,6 +2123,7 @@ void OnboardingCoachOverlay::setPassThroughArea (const juce::Rectangle<int>& pas
 void OnboardingCoachOverlay::updateDescriptor (const StepDescriptor& desc)
 {
     descriptor_ = desc;
+    layoutLangCombo();
     repaint();
 }
 
@@ -2143,9 +2134,27 @@ void OnboardingCoachOverlay::hide()
     passThroughArea_    = {};
     confirmSkipVisible_ = false;
     hoveredControl_     = 0;
+    langCombo_.setVisible (false);
     setVisible (false);
     setAlwaysOnTop (false);
     setInterceptsMouseClicks (false, false);
+}
+
+void OnboardingCoachOverlay::resized()
+{
+    layoutLangCombo();
+}
+
+void OnboardingCoachOverlay::layoutLangCombo()
+{
+    if (! active_ || confirmSkipVisible_)
+    {
+        langCombo_.setVisible (false);
+        return;
+    }
+    const auto lb = getLangButtonBounds();
+    langCombo_.setBounds (lb);
+    langCombo_.setVisible (! lb.isEmpty());
 }
 
 bool OnboardingCoachOverlay::hitTest (int x, int y)
@@ -2169,6 +2178,8 @@ bool OnboardingCoachOverlay::hitTest (int x, int y)
 
 void OnboardingCoachOverlay::refreshLanguageAndTheme()
 {
+    langCombo_.syncFromCurrentLanguage();
+    layoutLangCombo();
     if (active_)
         repaint();
 }
@@ -2199,7 +2210,7 @@ juce::Point<int> OnboardingCoachOverlay::computeBubbleSize (int maxW, int maxH) 
     const auto titleTxt  = y2k::tr (descriptor_.titleKey);
     const auto titleFont = PinkXP::getFont (9.5f, juce::Font::bold);
     const int  titleMinW = PinkXP::ui (20) + measureSingleLineWidth (titleTxt, titleFont)
-                         + PinkXP::ui (52) /*progress pips (up to 4)*/ + PinkXP::ui (44) /*lang*/ + PinkXP::ui (24) /*x*/ + PinkXP::ui (18);
+                         + PinkXP::ui (52) /*progress pips (up to 4)*/ + PinkXP::ui (102) /*lang dropdown*/ + PinkXP::ui (24) /*x*/ + PinkXP::ui (18);
 
     const int desiredW = juce::jmax (PinkXP::ui (340), juce::jmax (buttonsMinW, titleMinW));
     const int w        = juce::jlimit (juce::jmin (260, maxW), juce::jmax (260, juce::jmin (PinkXP::ui (520), maxW)), desiredW);
@@ -2238,7 +2249,7 @@ juce::Rectangle<int> OnboardingCoachOverlay::getCloseButtonBounds() const
 juce::Rectangle<int> OnboardingCoachOverlay::getLangButtonBounds() const
 {
     const auto cb   = getCloseButtonBounds();
-    const int  btnW = PinkXP::ui (38);
+    const int  btnW = PinkXP::ui (96);
     return { cb.getX() - PinkXP::ui (4) - btnW, cb.getY(), btnW, cb.getHeight() };
 }
 
@@ -2407,19 +2418,7 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
                                     juce::Justification::centredLeft,
                                     PinkXP::getFont (9.5f, juce::Font::bold));
 
-    // 语言切换按钮
-    {
-        PinkXP::drawRaised (g, lb, hoveredControl_ == 2 ? PinkXP::pink200 : PinkXP::btnFace);
-        const auto targetLabel = getNextLanguageButtonLabel();
-        if (targetLabel.isNotEmpty())
-        {
-            g.setColour (PinkXP::ink);
-            PinkXP::SymbolGlyphs::drawText (g, targetLabel, lb,
-                                            juce::Justification::centred,
-                                            PinkXP::getFont (8.0f, juce::Font::bold));
-        }
-    }
-
+    // 语言选择下拉框由子组件 langCombo_ 绘制
     // × 跳过按钮
     {
         PinkXP::drawRaised (g, cb, hoveredControl_ == 1 ? PinkXP::pink200 : PinkXP::btnFace);
@@ -2554,6 +2553,7 @@ void OnboardingCoachOverlay::mouseDown (const juce::MouseEvent& e)
             }
             confirmSkipVisible_ = false;
             hoveredControl_ = 0;
+            layoutLangCombo();
             repaint();
         }
         return;
@@ -2566,15 +2566,12 @@ void OnboardingCoachOverlay::mouseDown (const juce::MouseEvent& e)
         {
             confirmSkipVisible_ = true;
             hoveredControl_ = 0;
+            layoutLangCombo();
             repaint();
             return;
         }
-        if (hit == 2) // Language toggle
-        {
-            y2k::i18n::cycleToNextLanguage();
-            repaint();
+        if (hit == 2) // Language dropdown handles its own clicks directly
             return;
-        }
         if (hit == 3) // < Modes
         {
             if (auto cb = onChangeModeRequested)
@@ -2638,6 +2635,7 @@ bool OnboardingCoachOverlay::keyPressed (const juce::KeyPress& key)
         if (key == juce::KeyPress::escapeKey)
         {
             confirmSkipVisible_ = false;
+            layoutLangCombo();
             repaint();
             return true;
         }
@@ -2657,6 +2655,7 @@ bool OnboardingCoachOverlay::keyPressed (const juce::KeyPress& key)
     {
         confirmSkipVisible_ = true;
         hoveredControl_ = 0;
+        layoutLangCombo();
         repaint();
         return true;
     }

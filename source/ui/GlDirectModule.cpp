@@ -105,6 +105,8 @@ GlDirectModuleBase::GlDirectModuleBase (ModuleType type)
         glForceTrailClear.store (true, std::memory_order_release);
         if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
             glRefreshAsync_.triggerAsyncUpdate();
+        if (PinkXP::isThemeLivePreviewActive() && requestGlFrameOnly())
+            return;
         repaint();
     });
 
@@ -532,10 +534,9 @@ void GlDirectModuleBase::appendWellFrame (std::vector<float>& v,
     const auto cr = canvas.toFloat();
     const auto& tokens = PinkXP::getSkinTokens();
 
-    // 绿幕 / 透明背景模式：继承当前视觉风格仪表工艺，但画布本身不画凹槽边框
-    //   · Green Screen：铺纯绿 0xFF00FF00 供抠像
-    //   · Transparent ：不铺不透明底色，保持纯 alpha=0
-    if (tokens.isChromaKey)
+    // 绿幕 / 透明背景模式：若用户未勾选「模块内容底板」，跳过凹槽底板保持纯净叠加；
+    //   勾选「模块内容底板」后回落到下方当前皮肤的完整凹槽与底板工艺。
+    if (PinkXP::shouldHideModuleBackplate())
     {
         if (PinkXP::isGreenScreenBackdrop())
             appendQuad (v, cr, PinkXP::chromaKeyBackdropColour());
@@ -1285,7 +1286,7 @@ void GlDirectModuleBase::appendGridLine (std::vector<float>& v,
                                          juce::Colour col)
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    if (tokens.isChromaKey || tokens.gridStyle == PinkXP::GridStyle::none || col.getFloatAlpha() <= 0.001f)
+    if (PinkXP::shouldHideModuleGuides() || tokens.gridStyle == PinkXP::GridStyle::none || col.getFloatAlpha() <= 0.001f)
         return;
 
     const bool isChrome = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
@@ -1450,10 +1451,10 @@ void GlDirectModuleBase::paintContent (juce::Graphics& g, juce::Rectangle<int> c
     //   绿幕背景模式未悬停时领口填纯绿 #00FF00。
     if (glDirectActive.load() && canvas.getWidth() > 8 && canvas.getHeight() > 8)
     {
-        const bool unrevealed = ! PinkXP::isChromaRevealed (*this);
-        if (! (PinkXP::isTransparentBackdrop() && unrevealed))
+        const bool hideChrome = PinkXP::shouldHideModuleChrome (*this);
+        if (! (PinkXP::isTransparentBackdrop() && hideChrome))
         {
-            const juce::Colour collarCol = (PinkXP::isGreenScreenBackdrop() && unrevealed)
+            const juce::Colour collarCol = (PinkXP::isGreenScreenBackdrop() && hideChrome)
                                                ? PinkXP::chromaKeyGreen()
                                                : PinkXP::Craft::panelSurfaceColour();
             g.setColour (collarCol);

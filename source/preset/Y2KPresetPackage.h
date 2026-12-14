@@ -119,8 +119,10 @@ struct ThemeSnippet
     int          presetPattern      = -1;
     int          presetIcon         = -1;
     // 可选背景模式提示（空/keep = 保持用户当前背景，完全向后兼容旧版工坊包；
-    // "transparent" = 9:16 竖屏套框等透明穿底预设自动打开真透明；"green_screen" = 绿幕）
+    // "normal" = 常规实体背景；"transparent" = 透明覆层；"green_screen" = 绿幕）
     juce::String backdropHint;
+    // 可选透明/绿幕模式 6 项界面元素保留掩码（-1 = 保持用户当前开关；0..63 对应 BackdropVisibility 6 个布尔项）
+    int          backdropVisMask    = -1;
 };
 
 struct MilkdropSnippet
@@ -344,6 +346,19 @@ bool writePackageToDirectory (const PresetPackage& pkg,
 bool loadPackageFromDirectory (const juce::File& dir,
                                PresetPackage& outPkg,
                                juce::String& outError);
+
+// Packs a validated Workshop package directory into a portable, allowlist-filtered
+// .y2kpkg.zip byte buffer (manifest.json, payload.xml, stickers/*.png, skins/*).
+bool packPackageDirectoryToZip (const juce::File& sourceDir,
+                                juce::MemoryBlock& outZipBytes,
+                                juce::String& outError);
+
+// Safely unpacks a downloaded .y2kpkg.zip byte buffer into targetDir with full
+// anti-zip-bomb, path-traversal, allowlist, and Winamp-skin archive validation.
+bool unpackPackageZipToDirectory (const void* zipData,
+                                  size_t zipSizeBytes,
+                                  const juce::File& targetDir,
+                                  juce::String& outError);
 
 // Quick metadata inspection without loading full layout/stickers
 struct PackageSummary

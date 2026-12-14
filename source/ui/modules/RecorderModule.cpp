@@ -195,7 +195,7 @@ RecorderModule::~RecorderModule()
 
 void RecorderModule::syncChildChromeVisibility()
 {
-    const bool hideChildren = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
+    const bool hideChildren = PinkXP::shouldHideModuleChrome (*this);
     const float alpha = hideChildren ? 0.0f : 1.0f;
     if (std::abs (durationSlider.getAlpha() - alpha) > 0.001f)
         durationSlider.setAlpha (alpha);

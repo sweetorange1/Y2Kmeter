@@ -31,10 +31,14 @@ namespace
     constexpr const char* kKeyRuntimeSeconds = "steam.runtimeSeconds";
     constexpr const char* kKeyPresetCount    = "steam.presetCount";
     constexpr const char* kKeyPresetPrefix   = "steam.preset";
+    constexpr const char* kKeySkinsMask      = "steam.skinsMask";
+    constexpr const char* kKeyLayoutIds      = "steam.layoutIds";
 
     // ---- 判定阈值 ----
-    //   ★ 设计目标：除「忠实用户」（累计 10 小时）外，全部成就都应当"顺手就能拿到"。
-    constexpr double kMarathonSeconds     = 10.0 * 3600.0;   // #2 累计 10 小时（唯一的长期成就）
+    //   ★ 设计目标：除 10h / 50h / 100h 陪伴时长外，全部成就都应当"顺手就能拿到"。
+    constexpr double kMarathonSeconds     = 10.0 * 3600.0;   // #2 累计 10 小时
+    constexpr double kMarathon50hSeconds  = 50.0 * 3600.0;   // P11 累计 50 小时
+    constexpr double kMarathon100hSeconds = 100.0 * 3600.0;  // P11 累计 100 小时
     constexpr double kLoudnessHoldSeconds = 1.0;             // #6 稳定 1 s（原 2 s，过严）
     constexpr float  kLoudnessTargetLufs  = -14.0f;
     constexpr float  kLoudnessTolerance   = 10.0f;           // ±10 LU（覆盖 -24 ~ -4）
@@ -42,8 +46,11 @@ namespace
                                                             //   原 ±0.5 差 7 LU 永远进不了窗；±1.5 也不够。
                                                             //   -14 仍作为"理想目标"保留在文案里，判定给足容差。
 
-    constexpr int kPresetsForDiver   = 5;    // #3 累计 5 个不同预设（原 10，改成"顺手"）
-    constexpr int kMaxTrackedPresets = 16;   // 存档上限，避免无限增长
+    constexpr int kPresetsForDiver     = 5;    // #3 累计 5 个不同 Milkdrop 预设
+    constexpr int kMaxTrackedPresets   = 16;   // 存档上限，避免无限增长
+    constexpr int kSkinsForExplorer    = 3;    // P11 体验 3 种以上皮肤
+    constexpr int kLayoutsForSwitcher  = 5;    // P11 切换 5 个不同布局预设
+    constexpr int kMaxTrackedLayouts   = 16;   // 布局记录上限
 
     constexpr double kPersistIntervalSeconds = 300.0;  // 5 分钟落盘一次
 
@@ -52,6 +59,91 @@ namespace
     double gRuntimeSeconds      = 0.0;
     double gLoudnessHoldSeconds = 0.0;
     double gSecondsSincePersist = 0.0;
+
+    // 进程级本地解锁锁存：避免 60–120 Hz reportShortTermLufs / 1 Hz sessionTick
+    // 在已解锁后持续向 Steam 主线程发送重复 IPC 请求（退出 Steam 时会引发死管道阻塞）。
+    bool gFirstBootLatched       = false;
+    bool gMarathonLatched        = false;
+    bool gMarathon50hLatched     = false;
+    bool gMarathon100hLatched    = false;
+    bool gMilkdropDiverLatched   = false;
+    bool gPaletteSmithLatched    = false;
+    bool gCaptureLatched         = false;
+    bool gLoudnessMasterLatched  = false;
+    bool gWebsiteVisitedLatched  = false;
+    bool gShareCardLatched       = false;
+    bool gBeatMvLatched          = false;
+    bool gBeatMv4kLatched        = false;
+    bool gWinampDjLatched        = false;
+    bool gWinampSkinLatched      = false;
+    bool gPetHatchLatched        = false;
+    bool gPetFavSnackLatched     = false;
+    bool gPetBondLv3Latched      = false;
+    bool gPetBondLv5Latched      = false;
+    bool gPetBondLv9Latched      = false;
+    bool gPetTaskbarLatched      = false;
+    bool gPetToyPlayLatched      = false;
+    bool gTrackCardLatched       = false;
+    bool gSkinExplorerLatched    = false;
+    bool gTransparentModeLatched = false;
+    bool gPresetSwitcherLatched  = false;
+    bool gVertical9x16Latched    = false;
+    bool gStickDockLatched       = false;
+    bool gPolyglotLatched        = false;
+
+    uint32_t gTriedSkinsMask = 0u;
+    juce::StringArray gTriedLayoutIds;
+
+    void resetLatches() noexcept
+    {
+        gFirstBootLatched       = false;
+        gMarathonLatched        = false;
+        gMarathon50hLatched     = false;
+        gMarathon100hLatched    = false;
+        gMilkdropDiverLatched   = false;
+        gPaletteSmithLatched    = false;
+        gCaptureLatched         = false;
+        gLoudnessMasterLatched  = false;
+        gWebsiteVisitedLatched  = false;
+        gShareCardLatched       = false;
+        gBeatMvLatched          = false;
+        gBeatMv4kLatched        = false;
+        gWinampDjLatched        = false;
+        gWinampSkinLatched      = false;
+        gPetHatchLatched        = false;
+        gPetFavSnackLatched     = false;
+        gPetBondLv3Latched      = false;
+        gPetBondLv5Latched      = false;
+        gPetBondLv9Latched      = false;
+        gPetTaskbarLatched      = false;
+        gPetToyPlayLatched      = false;
+        gTrackCardLatched       = false;
+        gSkinExplorerLatched    = false;
+        gTransparentModeLatched = false;
+        gPresetSwitcherLatched  = false;
+        gVertical9x16Latched    = false;
+        gStickDockLatched       = false;
+        gPolyglotLatched        = false;
+    }
+
+    int countBits (uint32_t v) noexcept
+    {
+        int n = 0;
+        while (v != 0u)
+        {
+            v &= (v - 1u);
+            ++n;
+        }
+        return n;
+    }
+
+    void unlockOnce (const char* apiName, bool& latch)
+    {
+        if (latch)
+            return;
+        if (y2k::steam::unlock (apiName))
+            latch = true;
+    }
 
     juce::StringArray gPresetNames;
 
@@ -70,6 +162,9 @@ namespace
         // 清掉可能残留的多余下标（预设集合变小 / 首次写入时）
         for (int i = gPresetNames.size(); i < kMaxTrackedPresets; ++i)
             gSettings->removeValue (juce::String (kKeyPresetPrefix) + juce::String (i));
+
+        gSettings->setValue (kKeySkinsMask, static_cast<int> (gTriedSkinsMask));
+        gSettings->setValue (kKeyLayoutIds, gTriedLayoutIds.joinIntoString (","));
     }
 }
 
@@ -83,6 +178,7 @@ void attach (juce::PropertiesFile& settings)
     gRuntimeSeconds      = juce::jmax (0.0, settings.getDoubleValue (kKeyRuntimeSeconds, 0.0));
     gLoudnessHoldSeconds = 0.0;
     gSecondsSincePersist = 0.0;
+    resetLatches();
 
     gPresetNames.clear();
     const int saved = juce::jlimit (0, kMaxTrackedPresets,
@@ -92,6 +188,18 @@ void attach (juce::PropertiesFile& settings)
         const auto name = settings.getValue (juce::String (kKeyPresetPrefix) + juce::String (i));
         if (name.isNotEmpty())
             gPresetNames.addIfNotAlreadyThere (name);
+    }
+
+    gTriedSkinsMask = static_cast<uint32_t> (juce::jmax (0, settings.getIntValue (kKeySkinsMask, 0)));
+    gTriedLayoutIds.clear();
+    const auto savedLayouts = settings.getValue (kKeyLayoutIds);
+    if (savedLayouts.isNotEmpty())
+    {
+        gTriedLayoutIds.addTokens (savedLayouts, ",", "");
+        gTriedLayoutIds.removeEmptyStrings (true);
+        gTriedLayoutIds.removeDuplicates (false);
+        while (gTriedLayoutIds.size() > kMaxTrackedLayouts)
+            gTriedLayoutIds.remove (0);
     }
 }
 
@@ -103,7 +211,10 @@ void detach()
     gRuntimeSeconds      = 0.0;
     gLoudnessHoldSeconds = 0.0;
     gSecondsSincePersist = 0.0;
+    resetLatches();
     gPresetNames.clear();
+    gTriedSkinsMask = 0u;
+    gTriedLayoutIds.clear();
 }
 
 void flush()
@@ -130,9 +241,8 @@ void reportFirstBoot()
     if (gSettings == nullptr)
         return;
 
-    // 不做本地标记：Steam 账号侧的解锁状态才是真值。离线首启没解锁的玩家，
-    // 下次带 Steam 启动时会自动补上（unlock 幂等）。
-    y2k::steam::unlock (ids::firstBoot);
+    // 不做本地磁盘标记：Steam 账号侧的解锁状态才是真值，仅进程内锁存防重复 IPC。
+    unlockOnce (ids::firstBoot, gFirstBootLatched);
 }
 
 // ----------------------------------------------------------
@@ -143,7 +253,7 @@ void reportThemeSaved (int /*librarySize*/)
     if (gSettings == nullptr)
         return;
 
-    y2k::steam::unlock (ids::paletteSmith);
+    unlockOnce (ids::paletteSmith, gPaletteSmithLatched);
 }
 
 // ----------------------------------------------------------
@@ -154,7 +264,7 @@ void reportClipSaved()
     if (gSettings == nullptr)
         return;
 
-    y2k::steam::unlock (ids::capture);
+    unlockOnce (ids::capture, gCaptureLatched);
 }
 
 // ----------------------------------------------------------
@@ -179,7 +289,7 @@ void reportMilkdropPreset (const juce::String& presetPath)
     persist();
 
     if (gPresetNames.size() >= kPresetsForDiver)
-        y2k::steam::unlock (ids::milkdropDiver);
+        unlockOnce (ids::milkdropDiver, gMilkdropDiverLatched);
 }
 
 // ----------------------------------------------------------
@@ -187,7 +297,7 @@ void reportMilkdropPreset (const juce::String& presetPath)
 // ----------------------------------------------------------
 void reportShortTermLufs (float lufsS, double deltaSeconds)
 {
-    if (gSettings == nullptr || deltaSeconds <= 0.0)
+    if (gSettings == nullptr || gLoudnessMasterLatched || deltaSeconds <= 0.0)
         return;
 
     // lufsS 在无信号时是 -144（静音哨兵），不参与判定
@@ -203,7 +313,7 @@ void reportShortTermLufs (float lufsS, double deltaSeconds)
     gLoudnessHoldSeconds += juce::jlimit (0.0, 0.25, deltaSeconds);  // 防掉帧跳变
 
     if (gLoudnessHoldSeconds >= kLoudnessHoldSeconds)
-        y2k::steam::unlock (ids::loudnessMaster);
+        unlockOnce (ids::loudnessMaster, gLoudnessMasterLatched);
 }
 
 // ----------------------------------------------------------
@@ -218,8 +328,12 @@ void sessionTick (double deltaSeconds)
 
     gRuntimeSeconds += dt;
 
-    if (gRuntimeSeconds >= kMarathonSeconds)
-        y2k::steam::unlock (ids::marathon);
+    if (! gMarathonLatched && gRuntimeSeconds >= kMarathonSeconds)
+        unlockOnce (ids::marathon, gMarathonLatched);
+    if (! gMarathon50hLatched && gRuntimeSeconds >= kMarathon50hSeconds)
+        unlockOnce (ids::marathon50h, gMarathon50hLatched);
+    if (! gMarathon100hLatched && gRuntimeSeconds >= kMarathon100hSeconds)
+        unlockOnce (ids::marathon100h, gMarathon100hLatched);
 
     gSecondsSincePersist += dt;
     if (gSecondsSincePersist >= kPersistIntervalSeconds)
@@ -242,7 +356,147 @@ void reportWebsiteVisited()
     if (gSettings == nullptr)
         return;
 
-    y2k::steam::unlock (ids::isaacDeptStore);
+    unlockOnce (ids::isaacDeptStore, gWebsiteVisitedLatched);
+}
+
+// ----------------------------------------------------------
+// P11 扩容成就触发点（全部仅限消息线程调用，带本地锁存防重复 IPC）
+// ----------------------------------------------------------
+void reportShareCardSaved()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::shareCard, gShareCardLatched);
+}
+
+void reportVideoExported (bool is4k)
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::beatMv, gBeatMvLatched);
+    if (is4k)
+        unlockOnce (ids::beatMv4k, gBeatMv4kLatched);
+}
+
+void reportWinampUsed()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::winampDj, gWinampDjLatched);
+}
+
+void reportWinampSkinApplied()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::winampSkin, gWinampSkinLatched);
+}
+
+void reportPetHatched()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::petHatch, gPetHatchLatched);
+}
+
+void reportPetFavoriteSnack()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::petFavSnack, gPetFavSnackLatched);
+}
+
+void reportPetIntimacyLevel (int level)
+{
+    if (gSettings == nullptr)
+        return;
+    if (level >= 3)
+        unlockOnce (ids::petBondLv3, gPetBondLv3Latched);
+    if (level >= 5)
+        unlockOnce (ids::petBondLv5, gPetBondLv5Latched);
+    if (level >= 9)
+        unlockOnce (ids::petBondLv9, gPetBondLv9Latched);
+}
+
+void reportPetTaskbarCompanion()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::petTaskbar, gPetTaskbarLatched);
+}
+
+void reportPetToyPlayed()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::petToyPlay, gPetToyPlayLatched);
+}
+
+void reportTrackCardEdited()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::trackCard, gTrackCardLatched);
+}
+
+void reportSkinSwitched (int skinId)
+{
+    if (gSettings == nullptr || skinId < 0 || skinId >= 31)
+        return;
+    const uint32_t bit = (1u << static_cast<uint32_t> (skinId));
+    if ((gTriedSkinsMask & bit) == 0u)
+    {
+        gTriedSkinsMask |= bit;
+        persist();
+    }
+    if (countBits (gTriedSkinsMask) >= kSkinsForExplorer)
+        unlockOnce (ids::skinExplorer, gSkinExplorerLatched);
+}
+
+void reportBackdropSwitched (int backdropMode)
+{
+    if (gSettings == nullptr)
+        return;
+    // BackdropMode::normal == 0; transparent(1) / greenScreen(2) / transparentClickThrough(3)
+    if (backdropMode != 0)
+        unlockOnce (ids::transparentMode, gTransparentModeLatched);
+}
+
+void reportLayoutPresetApplied (int presetId, bool isVertical9x16)
+{
+    if (gSettings == nullptr)
+        return;
+
+    if (isVertical9x16)
+        unlockOnce (ids::vertical9x16, gVertical9x16Latched);
+
+    if (presetId > 0)
+    {
+        const auto token = juce::String (presetId);
+        if (! gTriedLayoutIds.contains (token))
+        {
+            gTriedLayoutIds.add (token);
+            while (gTriedLayoutIds.size() > kMaxTrackedLayouts)
+                gTriedLayoutIds.remove (0);
+            persist();
+        }
+        if (gTriedLayoutIds.size() >= kLayoutsForSwitcher)
+            unlockOnce (ids::presetSwitcher, gPresetSwitcherLatched);
+    }
+}
+
+void reportStickDockUsed()
+{
+    if (gSettings == nullptr)
+        return;
+    unlockOnce (ids::stickDock, gStickDockLatched);
+}
+
+void reportLanguageSwitched (const juce::String& langCode)
+{
+    if (gSettings == nullptr || langCode.isEmpty())
+        return;
+    unlockOnce (ids::polyglot, gPolyglotLatched);
 }
 
 } // namespace y2k::ach

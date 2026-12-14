@@ -24,6 +24,7 @@
 
 #include <JuceHeader.h>
 #include "source/ui/HoverHelp.h"
+#include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <array>
@@ -179,8 +180,10 @@ public:
     juce::Rectangle<int> getSkipButtonBounds() const;
     juce::Rectangle<int> getLangButtonBounds() const;
     juce::Rectangle<int> getCloseButtonBounds() const;
+    juce::ComboBox&      getLanguageComboForTest() noexcept { return langCombo_; }
 
 private:
+    y2k::ui::LanguageDropdownBox langCombo_;
     bool isSteamBuild_             = false;
     bool showAutostartOption_      = true;
     bool autostartChecked_         = true;
@@ -277,16 +280,20 @@ public:
     std::function<void ()>                          onSkipRequested;
 
     bool hitTest (int x, int y) override;
+    void resized() override;
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseMove (const juce::MouseEvent& e) override;
     void mouseExit (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
 
-    // 便于视觉与单元测试检查气泡位置
+    // 便于视觉与单元测试检查气泡位置与语言下拉框
     juce::Rectangle<int> getBubbleBounds() const;
+    juce::ComboBox&      getLanguageComboForTest() noexcept { return langCombo_; }
 
 private:
+    y2k::ui::LanguageDropdownBox langCombo_;
+    void layoutLangCombo();
     bool                 active_             = false;
     StepDescriptor       descriptor_;
     juce::Rectangle<int> highlightArea_;

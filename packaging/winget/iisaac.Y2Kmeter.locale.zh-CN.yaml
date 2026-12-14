@@ -1,0 +1,29 @@
+# Created with Y2Kmeter packaging pipeline
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: iisaac.Y2Kmeter
+PackageVersion: 3.7.0
+PackageLocale: zh-CN
+Publisher: iisaacbeats.cn
+PublisherUrl: https://iisaacbeats.cn
+PublisherSupportUrl: https://github.com/sweetorange1/Y2Kmeter/issues
+PackageName: Y2Kmeter
+PackageUrl: https://github.com/sweetorange1/Y2Kmeter
+License: GPL-3.0
+LicenseUrl: https://github.com/sweetorange1/Y2Kmeter/blob/main/LICENSE
+ShortDescription: 免费开源的千禧复古音频可视化桌面套件、Milkdrop 视觉引擎、Winamp 播放器与 VST3 仪表插件。
+Description: |-
+  Y2Kmeter 是一款免费开源的模块化音频分析与桌面可视化套件，提供独立应用与 VST3 插件双形态。
+  内置频谱、2D/3D 语谱图、示波器、相位表、响度计（LUFS/真峰值）、波形、极坐标雷达、音高和弦、BPM/调性、Milkdrop、Winamp/WMP 皮肤播放器、VirtuPet 桌面电子宠物、Track Card、音频可视化视频导出与 OBS 透明/绿幕叠加支持。
+Tags:
+  - 音频可视化
+  - 频谱
+  - 响度计
+  - vst3
+  - milkdrop
+  - winamp
+  - 桌面宠物
+  - obs
+ReleaseNotesUrl: https://github.com/sweetorange1/Y2Kmeter/releases/tag/v3.7.0
+ManifestType: locale
+ManifestVersion: 1.6.0

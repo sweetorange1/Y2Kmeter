@@ -1,10 +1,37 @@
 #include "source/ui/UiPrefs.h"
 
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
 namespace y2k::prefs
 {
     namespace
     {
         constexpr const char* kRootTag = "Y2KUiPrefs";
+
+        bool isHermeticTestMode()
+        {
+            if (const char* env = std::getenv ("Y2KM_TEST_MODE"))
+                if (env[0] != '\0' && std::strcmp (env, "0") != 0)
+                    return true;
+            const auto exeName = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                                     .getFileNameWithoutExtension().toLowerCase();
+            return exeName.endsWith ("_test") || exeName.endsWith ("_bench") || exeName.contains ("y2kmeter_tests");
+        }
+
+        std::mutex& testStoreMutex()
+        {
+            static std::mutex m;
+            return m;
+        }
+
+        std::unordered_map<std::string, juce::String>& testStore()
+        {
+            static std::unordered_map<std::string, juce::String> store;
+            return store;
+        }
 
         std::unique_ptr<juce::XmlElement> loadRoot()
         {
@@ -18,6 +45,16 @@ namespace y2k::prefs
 
         void writeAttribute (const char* key, const juce::String& value)
         {
+            if (key == nullptr || key[0] == '\0')
+                return;
+
+            if (isHermeticTestMode())
+            {
+                const std::lock_guard<std::mutex> lock (testStoreMutex());
+                testStore()[std::string (key)] = value;
+                return;
+            }
+
             auto xml = loadRoot();
             if (xml == nullptr)
                 xml = std::make_unique<juce::XmlElement> (kRootTag);
@@ -43,6 +80,17 @@ namespace y2k::prefs
 
     juce::String getString (const char* key, const juce::String& defaultValue)
     {
+        if (key == nullptr || key[0] == '\0')
+            return defaultValue;
+
+        if (isHermeticTestMode())
+        {
+            const std::lock_guard<std::mutex> lock (testStoreMutex());
+            const auto& store = testStore();
+            const auto it = store.find (std::string (key));
+            return it != store.end() ? it->second : defaultValue;
+        }
+
         if (auto xml = loadRoot())
             if (xml->hasAttribute (key))
                 return xml->getStringAttribute (key);
@@ -56,6 +104,19 @@ namespace y2k::prefs
 
     bool getBool (const char* key, bool defaultValue)
     {
+        if (key == nullptr || key[0] == '\0')
+            return defaultValue;
+
+        if (isHermeticTestMode())
+        {
+            const std::lock_guard<std::mutex> lock (testStoreMutex());
+            const auto& store = testStore();
+            const auto it = store.find (std::string (key));
+            if (it == store.end())
+                return defaultValue;
+            return it->second == "1" || it->second.equalsIgnoreCase ("true");
+        }
+
         if (auto xml = loadRoot())
             if (xml->hasAttribute (key))
                 return xml->getBoolAttribute (key, defaultValue);

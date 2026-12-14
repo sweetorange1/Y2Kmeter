@@ -1918,6 +1918,8 @@ juce::String buildPayloadXml (const PresetPackage& pkg)
         t->setAttribute ("presetIcon",         pkg.theme.presetIcon);
         if (pkg.theme.backdropHint.isNotEmpty())
             t->setAttribute ("backdropHint",   pkg.theme.backdropHint);
+        if (pkg.theme.backdropVisMask >= 0 && pkg.theme.backdropVisMask <= 63)
+            t->setAttribute ("backdropVisMask", pkg.theme.backdropVisMask);
     }
 
     if (pkg.kind != PresetKind::paletteOnly
@@ -2105,10 +2107,14 @@ bool parsePayloadXml (const juce::String& xmlText,
                                                      themeEl->getIntAttribute ("presetIcon", -1));
         {
             const auto rawHint = themeEl->getStringAttribute ("backdropHint").trim().toLowerCase();
-            if (rawHint == "transparent" || rawHint == "green_screen")
+            if (rawHint == "normal" || rawHint == "transparent" || rawHint == "green_screen")
                 pkg.theme.backdropHint = rawHint;
             else
                 pkg.theme.backdropHint.clear();
+        }
+        {
+            const int rawMask = themeEl->getIntAttribute ("backdropVisMask", -1);
+            pkg.theme.backdropVisMask = (rawMask >= 0 && rawMask <= 63) ? rawMask : -1;
         }
 
         if (pkg.kind == PresetKind::paletteOnly && ! codeValid)
@@ -2354,6 +2360,315 @@ bool loadPackageFromDirectory (const juce::File& dir,
         return false;
 
     outPkg.sourceDir = dir;
+    return true;
+}
+
+bool packPackageDirectoryToZip (const juce::File& sourceDir,
+                                juce::MemoryBlock& outZipBytes,
+                                juce::String& outError)
+{
+    outZipBytes.reset();
+    if (! sourceDir.isDirectory())
+    {
+        outError = "Source package directory does not exist.";
+        return false;
+    }
+
+    PresetPackage validatedPkg;
+    if (! loadPackageFromDirectory (sourceDir, validatedPkg, outError))
+        return false;
+
+    juce::ZipFile::Builder builder;
+    int fileCount = 0;
+    juce::int64 totalBytes = 0;
+
+    auto addCheckedFile = [&] (const juce::File& f, const juce::String& relPath, juce::int64 maxSingleBytes) -> bool
+    {
+        if (! f.existsAsFile() || f.isSymbolicLink())
+            return false;
+        const auto sz = f.getSize();
+        if (sz <= 0 || sz > maxSingleBytes)
+        {
+            outError = "File exceeds allowed size limit: " + relPath;
+            return false;
+        }
+        if (fileCount >= Limits::kMaxFilesInPackage)
+        {
+            outError = "Package exceeds maximum file count.";
+            return false;
+        }
+        totalBytes += sz;
+        if (totalBytes > Limits::kMaxTotalPackageBytes)
+        {
+            outError = "Package exceeds 25 MB size limit.";
+            return false;
+        }
+        builder.addFile (f, 6, relPath);
+        ++fileCount;
+        return true;
+    };
+
+    const auto payloadFile = sourceDir.getChildFile ("payload.xml");
+    if (! addCheckedFile (payloadFile, "payload.xml", Limits::kMaxPayloadXmlBytes))
+    {
+        if (outError.isEmpty())
+            outError = "Missing payload.xml.";
+        return false;
+    }
+
+    const auto manifestFile = sourceDir.getChildFile ("manifest.json");
+    if (manifestFile.existsAsFile())
+    {
+        if (! addCheckedFile (manifestFile, "manifest.json", Limits::kMaxManifestBytes))
+            return false;
+    }
+
+    const auto stickersDir = sourceDir.getChildFile ("stickers");
+    if (stickersDir.isDirectory() && ! stickersDir.isSymbolicLink())
+    {
+        for (const auto& entry : juce::RangedDirectoryIterator (stickersDir, false, "*.png", juce::File::findFiles))
+        {
+            const auto f = entry.getFile();
+            const auto rel = "stickers/" + f.getFileName();
+            if (! isSafeRelativeStickerPath (rel))
+                continue;
+            if (! addCheckedFile (f, rel, Limits::kMaxStickerFileBytes))
+                return false;
+        }
+    }
+
+    const auto skinsDir = sourceDir.getChildFile ("skins");
+    if (skinsDir.isDirectory() && ! skinsDir.isSymbolicLink())
+    {
+        for (const auto& entry : juce::RangedDirectoryIterator (skinsDir, false, "*", juce::File::findFiles))
+        {
+            const auto f = entry.getFile();
+            const auto rel = "skins/" + f.getFileName();
+            if (! isSafeRelativeSkinPath (rel))
+                continue;
+            juce::String skinErr;
+            if (! isValidWinampSkinArchiveFile (f, &skinErr))
+            {
+                outError = "Bundled Winamp skin rejected: " + skinErr;
+                return false;
+            }
+            if (! addCheckedFile (f, rel, Limits::kMaxWinampSkinFileBytes))
+                return false;
+        }
+    }
+
+    juce::MemoryOutputStream mos (outZipBytes, false);
+    if (! builder.writeToStream (mos, nullptr))
+    {
+        outZipBytes.reset();
+        outError = "Failed to serialize package ZIP archive.";
+        return false;
+    }
+
+    if ((juce::int64) outZipBytes.getSize() > Limits::kMaxTotalPackageBytes)
+    {
+        outZipBytes.reset();
+        outError = "Compressed package exceeds 25 MB limit.";
+        return false;
+    }
+    return true;
+}
+
+bool unpackPackageZipToDirectory (const void* zipData,
+                                  size_t zipSizeBytes,
+                                  const juce::File& targetDir,
+                                  juce::String& outError)
+{
+    if (zipData == nullptr || zipSizeBytes == 0 || (juce::int64) zipSizeBytes > Limits::kMaxTotalPackageBytes)
+    {
+        outError = "Package ZIP is empty or exceeds size limit.";
+        return false;
+    }
+    if (targetDir == juce::File{})
+    {
+        outError = "Target unpack directory is empty.";
+        return false;
+    }
+
+    juce::MemoryInputStream mis (zipData, zipSizeBytes, false);
+    juce::ZipFile zip (mis);
+    const int numEntries = zip.getNumEntries();
+    if (numEntries <= 0 || numEntries > Limits::kMaxFilesInPackage * 2)
+    {
+        outError = "Package ZIP entry count is invalid.";
+        return false;
+    }
+
+    // Stage into a clean temporary sibling folder first, validate fully, then swap atomically.
+    const auto parentDir = targetDir.getParentDirectory();
+    if (! parentDir.isDirectory() && ! parentDir.createDirectory())
+    {
+        outError = "Cannot create package cache parent directory.";
+        return false;
+    }
+    const auto stageDir = parentDir.getNonexistentChildFile (".unpack_" + targetDir.getFileName(), "", false);
+    if (! stageDir.createDirectory())
+    {
+        outError = "Cannot create temporary unpack directory.";
+        return false;
+    }
+
+    auto cleanupStage = [&stageDir]() { stageDir.deleteRecursively(); };
+
+    int extractedFiles = 0;
+    juce::int64 totalUncompressed = 0;
+    bool hasPayload = false;
+
+    for (int i = 0; i < numEntries; ++i)
+    {
+        const auto* entry = zip.getEntry (i);
+        if (entry == nullptr)
+            continue;
+
+        const auto norm = entry->filename.replaceCharacter ('\\', '/').trim();
+        if (norm.endsWith ("/"))
+            continue; // Directory entry
+
+        if (norm.isEmpty() || norm.startsWith ("/") || norm.contains ("..") || norm.contains (":"))
+        {
+            cleanupStage();
+            outError = "Unsafe path inside package ZIP: " + norm;
+            return false;
+        }
+
+        juce::int64 maxEntryBytes = 0;
+        bool isSkin = false;
+        if (norm == "payload.xml")
+        {
+            maxEntryBytes = Limits::kMaxPayloadXmlBytes;
+            hasPayload = true;
+        }
+        else if (norm == "manifest.json")
+        {
+            maxEntryBytes = Limits::kMaxManifestBytes;
+        }
+        else if (isSafeRelativeStickerPath (norm))
+        {
+            maxEntryBytes = Limits::kMaxStickerFileBytes;
+        }
+        else if (isSafeRelativeSkinPath (norm))
+        {
+            maxEntryBytes = Limits::kMaxWinampSkinFileBytes;
+            isSkin = true;
+        }
+        else
+        {
+            cleanupStage();
+            outError = "Disallowed file inside package ZIP: " + norm;
+            return false;
+        }
+
+        if (++extractedFiles > Limits::kMaxFilesInPackage)
+        {
+            cleanupStage();
+            outError = "Too many files inside package ZIP.";
+            return false;
+        }
+        if (entry->uncompressedSize < 0 || entry->uncompressedSize > maxEntryBytes)
+        {
+            cleanupStage();
+            outError = "Entry exceeds allowed uncompressed size: " + norm;
+            return false;
+        }
+
+        std::unique_ptr<juce::InputStream> stream (zip.createStreamForEntry (i));
+        if (stream == nullptr)
+        {
+            cleanupStage();
+            outError = "Failed to open ZIP stream for: " + norm;
+            return false;
+        }
+
+        juce::MemoryBlock fileBytes;
+        constexpr size_t kChunkSize = 16384;
+        char chunk[kChunkSize];
+        while (! stream->isExhausted())
+        {
+            const int n = stream->read (chunk, (int) kChunkSize);
+            if (n <= 0)
+                break;
+            if ((juce::int64) fileBytes.getSize() + n > maxEntryBytes)
+            {
+                cleanupStage();
+                outError = "ZIP bomb / entry size overflow: " + norm;
+                return false;
+            }
+            totalUncompressed += n;
+            if (totalUncompressed > Limits::kMaxTotalPackageBytes)
+            {
+                cleanupStage();
+                outError = "ZIP bomb / total package size overflow.";
+                return false;
+            }
+            fileBytes.append (chunk, (size_t) n);
+        }
+
+        if (isSkin)
+        {
+            juce::String skinErr;
+            if (! isValidWinampSkinArchive (fileBytes.getData(), fileBytes.getSize(), &skinErr))
+            {
+                cleanupStage();
+                outError = "Invalid bundled Winamp skin: " + skinErr;
+                return false;
+            }
+        }
+
+        const auto destFile = stageDir.getChildFile (norm);
+        if (! destFile.isAChildOf (stageDir))
+        {
+            cleanupStage();
+            outError = "Resolved path escaped stage directory.";
+            return false;
+        }
+        if (! destFile.getParentDirectory().createDirectory())
+        {
+            cleanupStage();
+            outError = "Cannot create subdirectory for: " + norm;
+            return false;
+        }
+        if (! destFile.replaceWithData (fileBytes.getData(), fileBytes.getSize()))
+        {
+            cleanupStage();
+            outError = "Failed to write unpacked file: " + norm;
+            return false;
+        }
+    }
+
+    if (! hasPayload)
+    {
+        cleanupStage();
+        outError = "Package ZIP is missing payload.xml.";
+        return false;
+    }
+
+    // Final schema validation on staged directory before touching targetDir
+    PresetPackage verifyPkg;
+    if (! loadPackageFromDirectory (stageDir, verifyPkg, outError))
+    {
+        cleanupStage();
+        return false;
+    }
+
+    if (targetDir.exists())
+        targetDir.deleteRecursively();
+    if (! stageDir.moveFileTo (targetDir))
+    {
+        // Fallback: copy recursively if cross-volume or Windows handle hiccup
+        if (! stageDir.copyDirectoryTo (targetDir))
+        {
+            cleanupStage();
+            outError = "Failed to commit unpacked package directory.";
+            return false;
+        }
+        cleanupStage();
+    }
+
     return true;
 }
 

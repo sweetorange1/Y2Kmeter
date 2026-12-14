@@ -26,6 +26,53 @@ namespace y2k::steam::workshop
 using ItemId = uint64_t;
 constexpr uint32_t kAppId = 4972120u;
 
+// Namespaced ItemId encoding for iisaacbeats.cn Community Web Workshop items so
+// Steam PublishedFileId (~10 digits) and self-hosted W<id> / mirrored S<id>
+// never collide in caches, selection state, or vote tables.
+constexpr ItemId kCommunityWebIdBit   = (1ull << 62); // Community direct W<id>
+constexpr ItemId kCommunitySteamIdBit = (1ull << 63); // Community-synced Steam S<id>
+constexpr ItemId kCommunityRawIdMask  = ((1ull << 62) - 1ull);
+
+enum class ActiveSource : int
+{
+    steam        = 0,
+    communityWeb = 1
+};
+
+inline ItemId encodeCommunityItemId (bool isSteamSource, uint64_t rawId) noexcept
+{
+    const uint64_t masked = rawId & kCommunityRawIdMask;
+    if (masked == 0) return 0;
+    return masked | (isSteamSource ? kCommunitySteamIdBit : kCommunityWebIdBit);
+}
+
+inline bool isCommunityItemId (ItemId id) noexcept
+{
+    return (id & (kCommunityWebIdBit | kCommunitySteamIdBit)) != 0;
+}
+
+inline bool decodeCommunityItemId (ItemId id, bool& outIsSteamSource, uint64_t& outRawId) noexcept
+{
+    if ((id & kCommunitySteamIdBit) != 0)
+    {
+        outIsSteamSource = true;
+        outRawId         = id & kCommunityRawIdMask;
+        return outRawId != 0;
+    }
+    if ((id & kCommunityWebIdBit) != 0)
+    {
+        outIsSteamSource = false;
+        outRawId         = id & kCommunityRawIdMask;
+        return outRawId != 0;
+    }
+    outIsSteamSource = true;
+    outRawId         = id;
+    return false;
+}
+
+std::string formatWorkshopCodeId  (ItemId id); // "S3456789012" or "W42"
+std::string formatWorkshopPointer (ItemId id); // "Y2K-WKS://S3456789012" or "Y2K-WKS://W42"
+
 enum class QuerySort : int
 {
     popular        = 0,
@@ -173,13 +220,16 @@ namespace detail
     void           installBackend (const Backend* backend) noexcept;
     const Backend* backend() noexcept;
 
+    // Cross-platform Community Web Workshop backend (iisaacbeats.cn; zero Steam dependency)
+    void           installCommunityBackend (const Backend* backend) noexcept;
+    const Backend* communityBackend() noexcept;
+
     // Lifecycle hooks invoked by Y2KSteamSteamworks.cpp after SteamAPI_Init()
     // and before SteamAPI_Shutdown().
     void notifySteamInitialised();
     void notifySteamShutdown();
 
-    // Invoked by the active backend when Steam fires ItemInstalled_t,
-    // DownloadItemResult_t, or UserSubscribedItemsListChanged_t.
+    // Invoked by the active backend when Steam or Web Workshop updates local item state.
     // itemId == 0 signals a general subscription list refresh.
     void notifyItemsChanged (ItemId itemId);
 }
@@ -188,8 +238,18 @@ namespace detail
 // Public API (message thread only)
 // ----------------------------------------------------------------------------
 
+// Steam-specific probes (preserved strictly for Steam isolation contract)
 bool backendLinked();
 bool available();
+
+// Dual-source / Community Web Workshop probes & switcher
+bool         communityBackendLinked();
+bool         communityAvailable();
+bool         anyWorkshopBackendLinked();
+bool         activeSourceAvailable();
+ActiveSource getActiveSource() noexcept;
+void         setActiveSource (ActiveSource source) noexcept;
+bool         isCommunitySourceActive() noexcept;
 
 std::vector<ItemId> getSubscribedItemIds();
 LocalItemState      getLocalItemState (ItemId id);

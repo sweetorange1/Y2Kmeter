@@ -64,6 +64,7 @@ private:
     float neon_ = 0.0f;
     int   brightness_ = 0;
     bool  dragging_ = false;
+    uint32 lastDragRepaintMs_ = 0;
 
     // 环预渲染缓存 + 几何像素掩码：
     //   · 几何（x, y, hueIdx, alpha）只随物理像素尺寸变化，一次计算永久复用（零重复 sqrt/atan2）；
@@ -259,6 +260,7 @@ public:
     static bool undoPreviousPalette();
     static void clearPreviousPaletteSnapshotForTest() noexcept;
     juce::Button& getUndoPaletteButtonForTest() noexcept { return undoPaletteBtn_; }
+    HueRing*      getHueRingForTest() noexcept           { return hueRing_.get(); }
 
     // ---- 悬浮（独立桌面窗口）----
     //   主窗口被用户拉小后，面板高度可能超过窗口可用高度。此时由
@@ -339,9 +341,10 @@ private:
     bool myThemesOpen_ = false;
     int  pickingRole_ = -1;
 
-    // 拖动状态：色环 / 滑条 / 高级取色器拖动期间统一走轻量实时预览（60Hz 合流，首帧 0ms 响应），
-    // 松手退出预览并提交最终高精度帧。
-    static constexpr uint32 kLiveApplyIntervalMs = 15u;   // 配合 16ms Timer 零跳拍，稳跑 ~60Hz
+    // 拖动状态：色环 / 滑条 / 高级取色器拖动期间走轻量实时预览（~24Hz 全局提交，
+    // 色环本身与迷你预览卡保持 ~60Hz 跟手），松手退出预览并提交最终高精度帧，
+    // 防止 60Hz 全窗高 DPI 位图重建与 GL 纹理上传导致拖动色环时帧率骤降。
+    static constexpr uint32 kLiveApplyIntervalMs = 42u;
     bool   hueDragging_             = false;
     bool   sliderDragging_          = false;
     bool   liveDragActive_          = false;

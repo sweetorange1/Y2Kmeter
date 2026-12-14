@@ -34,6 +34,8 @@ enum class PresetAccordionIcon : int
     loadLocal,
     workshopShare,
     workshopDownload,
+    copyCode,
+    pasteCode,
     grpEveryday,
     grpMixing,
     grpVertical,

@@ -7,13 +7,6 @@ namespace y2k::obs
 {
 namespace
 {
-    juce::String getNextLangLabel()
-    {
-        return y2k::i18n::getCurrentLanguage().code.startsWithIgnoreCase ("zh")
-                   ? "EN"
-                   : juce::String::fromUTF8 ("中");
-    }
-
     bool matchesVerticalPresetSlug (const juce::String& activeSlug,
                                     y2k::preset::VerticalFramePresetId id)
     {
@@ -123,6 +116,14 @@ ObsGuideContent::ObsGuideContent (ObsGuideCallbacks callbacks)
 {
     setWantsKeyboardFocus (true);
     setOpaque (true);
+    langCombo_.onLanguageSelected = [this] (const juce::String&)
+    {
+        if (auto cb = callbacks_.onLanguageCycled)
+            cb();
+        rebuildLayout();
+        repaint();
+    };
+    addAndMakeVisible (langCombo_);
     refreshState();
 }
 
@@ -137,6 +138,7 @@ void ObsGuideContent::refreshState()
 {
     if (callbacks_.queryState)
         state_ = callbacks_.queryState();
+    langCombo_.syncFromCurrentLanguage();
     rebuildLayout();
     repaint();
 }
@@ -205,10 +207,11 @@ void ObsGuideContent::rebuildLayout()
     titleBarRc_ = { b.getX() + 2, b.getY() + 2, b.getWidth() - 4, titleH };
 
     const int btnSz  = PinkXP::ui (20);
-    const int langW  = PinkXP::ui (32);
+    const int langW  = PinkXP::ui (100);
     const int topPad = titleBarRc_.getY() + (titleBarRc_.getHeight() - btnSz) / 2;
     closeBtnRc_ = { titleBarRc_.getRight() - PinkXP::ui (4) - btnSz, topPad, btnSz, btnSz };
     langBtnRc_  = { closeBtnRc_.getX() - PinkXP::ui (4) - langW,     topPad, langW, btnSz };
+    langCombo_.setBounds (langBtnRc_);
 
     const int pad = PinkXP::ui (12);
     const int gap = PinkXP::ui (10);
@@ -348,17 +351,8 @@ void ObsGuideContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, titleBarRc_.getBottom(), b.getWidth() - 4, 1);
 
-    // Language toggle + close buttons (unified via Craft::drawControlChrome)
+    // Close button (language selector is now child ComboBox langCombo_)
     {
-        const auto langFill  = langHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
-        const auto langState = langPressed_ ? PinkXP::ControlState::pressed
-                             : langHovered_ ? PinkXP::ControlState::hover
-                                            : PinkXP::ControlState::normal;
-        PinkXP::Craft::drawControlChrome (g, langBtnRc_, langFill, langState);
-        g.setColour (PinkXP::readableInkOn (langFill));
-        PinkXP::SymbolGlyphs::drawText (g, getNextLangLabel(), langBtnRc_,
-                                        juce::Justification::centred, PinkXP::getFont (8.0f, juce::Font::bold));
-
         const auto closeFill  = closeHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
         const auto closeState = closePressed_ ? PinkXP::ControlState::pressed
                               : closeHovered_ ? PinkXP::ControlState::hover
@@ -610,13 +604,6 @@ void ObsGuideContent::mouseUp (const juce::MouseEvent& e)
     if (langPressed_)
     {
         langPressed_ = false;
-        if (langBtnRc_.contains (p))
-        {
-            y2k::i18n::cycleToNextLanguage();
-            if (auto cb = callbacks_.onLanguageCycled)
-                cb();
-            rebuildLayout();
-        }
         repaint();
         return;
     }

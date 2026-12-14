@@ -5,6 +5,9 @@
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/SkinCraft.h"
+#include "source/ui/UiPrefs.h"
+
+#include <atomic>
 
 using y2k::util::ToolKind;
 
@@ -14,7 +17,33 @@ using y2k::util::ToolKind;
 
 namespace
 {
-    constexpr const char* kToolParam = "tool";
+    constexpr const char* kToolParam          = "tool";
+    constexpr const char* kShowQuickTabsParam = "showQuickTabs";
+    constexpr const char* kPrefQuickTabsKey   = "utilityShowQuickTabs";
+
+    // -1 = uninitialized, 0 = hidden, 1 = visible (default)
+    std::atomic<int> gUtilityQuickTabsState { -1 };
+}
+
+bool UtilityModule::isQuickSwitchBarEnabled() noexcept
+{
+    int state = gUtilityQuickTabsState.load (std::memory_order_acquire);
+    if (state < 0)
+    {
+        const bool enabled = y2k::prefs::getBool (kPrefQuickTabsKey, true);
+        state = enabled ? 1 : 0;
+        gUtilityQuickTabsState.store (state, std::memory_order_release);
+    }
+    return state != 0;
+}
+
+void UtilityModule::setQuickSwitchBarEnabled (bool enabled)
+{
+    const int next = enabled ? 1 : 0;
+    const int prev = gUtilityQuickTabsState.exchange (next, std::memory_order_acq_rel);
+    y2k::prefs::setBool (kPrefQuickTabsKey, enabled);
+    if (prev != next)
+        PinkXP::notifyThemeSubscribers();
 }
 
 UtilityModule::UtilityModule()
@@ -30,10 +59,12 @@ UtilityModule::UtilityModule()
     themeToken = PinkXP::subscribeThemeChanged ([this]
     {
         syncBackdropMode();
+        layoutContent (getContentBounds());
         if (view != nullptr)
             view->themeChanged();
-        if (auto* cache = getCachedComponentImage())
-            cache->invalidateAll();
+        if (! PinkXP::isThemeLivePreviewActive())
+            if (auto* cache = getCachedComponentImage())
+                cache->invalidateAll();
         repaint();
     });
 
@@ -162,7 +193,7 @@ void UtilityModule::syncBackdropMode()
 
     if (view != nullptr)
     {
-        const bool hideInteractive = transparent && ! PinkXP::isChromaRevealed (*this);
+        const bool hideInteractive = transparent && PinkXP::shouldHideModuleChrome (*this);
         view->setBackdropChromeHidden (hideInteractive);
     }
     if (auto* cache = getCachedComponentImage())
@@ -295,9 +326,11 @@ void UtilityModule::invalidateSurfaceCacheAndRepaint()
 
 bool UtilityModule::isSurfaceTabBarVisible (juce::Rectangle<int> contentBounds) const noexcept
 {
+    if (! isQuickSwitchBarEnabled())
+        return false;
     if (contentBounds.getWidth() < 76 || contentBounds.getHeight() < 56)
         return false;
-    if (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this))
+    if (PinkXP::shouldHideModuleChrome (*this))
         return false;
     return true;
 }
@@ -445,12 +478,15 @@ void UtilityModule::layoutContent (juce::Rectangle<int> contentBounds)
 void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (contentBounds);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (contentBounds);
+        }
     }
-    else if (! PinkXP::isTransparentBackdrop())
+    else
     {
         if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
         {
@@ -670,6 +706,10 @@ void UtilityModule::buildParamDefs (std::vector<ParamDef>& out) const
         "Which tool this module shows. Every tool keeps its own contents when you switch away and back.")
         .in ("Tool"));
 
+    out.push_back (ParamDef::toggle (kShowQuickTabsParam, "Quick Switch Bar",
+        "Show the top quick-switch tab buttons inside Utility modules. Turn off to hide the bar and give the active tool more room.")
+        .in ("Tool"));
+
     // 列出全部工具的参数，用 when 只显示当前工具的那几项
     for (int i = 0; i < y2k::util::kNumTools; ++i)
     {
@@ -690,6 +730,8 @@ double UtilityModule::getParamValue (const juce::String& id) const
 {
     if (id == kToolParam)
         return (double) (int) tool;
+    if (id == kShowQuickTabsParam)
+        return isQuickSwitchBarEnabled() ? 1.0 : 0.0;
 
     double v = 0.0;
     if (view != nullptr && view->getParam (id, v))
@@ -702,6 +744,13 @@ void UtilityModule::setParamValue (const juce::String& id, double v)
     if (id == kToolParam)
     {
         setTool ((ToolKind) juce::jlimit (0, y2k::util::kNumTools - 1, juce::roundToInt (v)), false, false);
+        return;
+    }
+    if (id == kShowQuickTabsParam)
+    {
+        setQuickSwitchBarEnabled (v >= 0.5);
+        layoutContent (getContentBounds());
+        invalidateSurfaceCacheAndRepaint();
         return;
     }
 

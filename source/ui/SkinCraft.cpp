@@ -943,8 +943,8 @@ namespace PinkXP
                 return;
 
             const auto& t = getSkinTokens();
-            if (t.isChromaKey)
-                return;   // Green Screen：画布/卡片/槽/徽章一律跳过，零绿幕污染
+            if (shouldHideModuleBackplate())
+                return;   // 透明 / 绿幕（未勾选保留模块内容底板）：跳过底板绘制，保持纯净叠加
 
             juce::Graphics::ScopedSaveState savedState (g);
 
@@ -1849,6 +1849,13 @@ namespace PinkXP
                 return;
             }
 
+            // 色环实时拖动预览期绕过精灵位图缓存，避免每帧分配并上传数十张临时小纹理拖垮 GL 帧率。
+            if (isThemeLivePreviewActive())
+            {
+                drawMeterCellUncached (g, r, col, lit, pulse);
+                return;
+            }
+
             const float p = juce::jlimit (0.0f, 1.0f, pulse);
             const uint8_t pulseBkt = lit ? (uint8_t) juce::jlimit (0, 16, juce::roundToInt (p * 16.0f)) : 0u;
             const bool isDarkContent = content.getPerceivedBrightness() < 0.45f;
@@ -2534,7 +2541,7 @@ namespace PinkXP
                            juce::Colour col)
         {
             const auto& t = getSkinTokens();
-            if (t.isChromaKey || t.gridStyle == GridStyle::none)
+            if (shouldHideModuleGuides() || t.gridStyle == GridStyle::none)
                 return;
 
             const float alpha = col.getFloatAlpha() * (major ? t.gridMajorAlpha : t.gridMinorAlpha);
@@ -3427,8 +3434,16 @@ namespace PinkXP
                 return;
             }
 
+            // 实时色环拖动期，霓虹边框走轻量直绘避免 60Hz 清空/重建高 DPI 4 边纹理；
+            // CRT / Glass / Chrome 表面覆盖不依赖主题色相，不再绑 AppearanceGeneration 避免误失效。
+            if (t.frameStyle == FrameStyle::neonTube && isThemeLivePreviewActive())
+            {
+                drawCanvasFinishOverlayUncached (g, r);
+                return;
+            }
+
             CanvasFinishCacheKey key;
-            key.gen         = getAppearanceGeneration();
+            key.gen         = (t.frameStyle == FrameStyle::neonTube) ? getAppearanceGeneration() : 0u;
             key.selArgb     = (t.frameStyle == FrameStyle::neonTube) ? sel.getARGB() : 0u;
             key.accent2Argb = (t.frameStyle == FrameStyle::neonTube) ? accent2.getARGB() : 0u;
             key.width       = (uint16_t) r.getWidth();
@@ -3982,13 +3997,16 @@ namespace PinkXP
 
         void fillPanelSurface (juce::Graphics& g, juce::Rectangle<int> bounds)
         {
-            if (bounds.isEmpty() || isTransparentBackdrop())
+            if (bounds.isEmpty())
                 return;
 
-            if (isGreenScreenBackdrop())
+            if (shouldHideModuleBackplate())
             {
-                g.setColour (chromaKeyGreen());
-                g.fillRect (bounds);
+                if (isGreenScreenBackdrop())
+                {
+                    g.setColour (chromaKeyGreen());
+                    g.fillRect (bounds);
+                }
                 return;
             }
 

@@ -27,9 +27,9 @@ namespace y2k::workshop_ui { class WorkshopBrowserWindow; enum class InitialTab 
 namespace y2k::onboarding { enum class Scenario : int; class OnboardingChooserDialog; class OnboardingCoachOverlay; }
 namespace y2k::review { class SteamReviewBanner; }
 namespace y2k::network { class PluginTelemetrySession; }
-namespace y2k::ui { class SteamResidentHandoffDialog; }
+namespace y2k::ui { class SteamResidentHandoffDialog; class ShortCodeInputDialog; }
 namespace y2k::standalone { enum class PowerThrottleMode : int; }
-namespace y2k::preset { enum class VerticalFramePresetId : int; }
+namespace y2k::preset { enum class VerticalFramePresetId : int; struct DecodedShortCode; }
 namespace y2k::obs { struct ObsGuideState; class ObsGuideDialog; }
 namespace y2k::sharecard { class ShareCardDialog; }
 namespace y2k::video_export { class ExportVideoDialog; }
@@ -263,6 +263,10 @@ public:
     bool launchWinampFromTray (bool preferActiveDisplayCenter = true);
     bool closeWinampFromTray();
     void openWorkshopWindow (int initialTab = 0, int initialPublishKind = 0);
+    juce::String copyCurrentDeskShortCode (bool writeOsClipboard = true);
+    void openShortCodeInputDialog (const juce::String& initialText = {});
+    bool applyDeskShortCodeText (const juce::String& rawText, juce::String* outError = nullptr);
+    bool checkClipboardForDeskShortCode (const juce::String& overrideClipboardText = {});
     // 5 秒首启场景 4 选 1 向导与四赛道新手引导（仅 Standalone 生效）
     void startFirstRunOnboardingIfNeeded();
     void openOnboardingWizard();
@@ -1497,9 +1501,11 @@ private:
 
     // ---- Steam Workshop 窗口、应用前快照与 GL 单帧截图回读 ----
     std::unique_ptr<y2k::workshop_ui::WorkshopBrowserWindow> workshopWindow_;
+    std::unique_ptr<y2k::ui::ShortCodeInputDialog>           shortCodeInputDialog_;
     y2k::preset::WorkspaceUndoSnapshot                       workshopPreApplySnapshot_;
     std::unique_ptr<y2k::obs::ObsGuideDialog>                obsGuideDialog_;
     std::unique_ptr<y2k::sharecard::ShareCardDialog>         shareCardDialog_;
+    juce::StringArray                                        dismissedShortCodeDigests_;
     std::unique_ptr<y2k::video_export::ExportVideoDialog>    exportVideoDialog_;
     std::unique_ptr<juce::Component>                         videoExportBusyShield_;
     bool                                                     exportClickThroughSuspended_       = false;
@@ -1588,6 +1594,9 @@ public:
     bool applyWorkshopPresetPackage (const y2k::preset::PresetPackage& pkg,
                                      juce::String& outError,
                                      y2k::preset::ApplyOptions opts = {});
+    bool applyDecodedDeskShortCode (const y2k::preset::DecodedShortCode& decoded,
+                                    juce::String* outError = nullptr);
+    bool applyCloudWorkshopPointer (bool isSteamSource, uint64_t itemId, juce::String* outError = nullptr);
     bool revertWorkshopPreApplySnapshot();
 
 private:

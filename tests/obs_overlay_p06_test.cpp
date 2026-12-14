@@ -677,11 +677,25 @@ void testPresetAccordionRealDesktopPeerClicks()
         const bool c0 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (0).getCentre());
         pumpWin32MessagesForTest();
         check (c0 && popup.getState().expandedGroupIndex == 0 && ! popup.isDismissed() && ! dismissed
-               && ! popup.getPresetItemBoundsForTest (0, 0).isEmpty() && group0Items == 10,
-               "T5.3 Real desktop-peer click on group 0 (10 items) STAYS expanded and popup remains visible",
+               && ! popup.getPresetItemBoundsForTest (0, 0).isEmpty() && group0Items >= 20,
+               "T5.3 Real desktop-peer click on group 0 (>=20 items) STAYS expanded and popup remains visible",
                "expanded=" + juce::String (popup.getState().expandedGroupIndex)
                + " dismissed=" + juce::String (popup.isDismissed() ? 1 : 0)
                + " items=" + juce::String (group0Items));
+
+        // With 20 items in group 0, scroll the list viewport down so group 1 header is visible before clicking.
+        if (auto hdr1Before = popup.getGroupHeaderBoundsForTest (1); hdr1Before.getBottom() > popup.getHeight() - 8)
+        {
+            for (int ci = 0; ci < popup.getNumChildComponents(); ++ci)
+            {
+                if (auto* vp = dynamic_cast<juce::Viewport*> (popup.getChildComponent (ci)))
+                {
+                    vp->setViewPosition (0, vp->getViewPositionY() + (hdr1Before.getBottom() - popup.getHeight()) + 40);
+                    pumpWin32MessagesForTest();
+                    break;
+                }
+            }
+        }
 
         juce::Thread::sleep (420); // 避免与上一击合并为双击
         const bool c1 = sendRealDesktopPeerClick (popup, popup.getGroupHeaderBoundsForTest (1).getCentre());
@@ -694,6 +708,19 @@ void testPresetAccordionRealDesktopPeerClicks()
         int expectedId = 0;
         if (popup.getState().groups.size() > 1 && ! popup.getState().groups[1].items.empty())
             expectedId = popup.getState().groups[1].items[0].id;
+        if (auto item1Before = popup.getPresetItemBoundsForTest (1, 0);
+            item1Before.getY() < 0 || item1Before.getBottom() > popup.getHeight() - 8)
+        {
+            for (int ci = 0; ci < popup.getNumChildComponents(); ++ci)
+            {
+                if (auto* vp = dynamic_cast<juce::Viewport*> (popup.getChildComponent (ci)))
+                {
+                    vp->setViewPosition (0, 0);
+                    pumpWin32MessagesForTest();
+                    break;
+                }
+            }
+        }
         juce::Thread::sleep (420);
         const bool c2 = sendRealDesktopPeerClick (popup, popup.getPresetItemBoundsForTest (1, 0).getCentre());
         pumpWin32MessagesForTest();

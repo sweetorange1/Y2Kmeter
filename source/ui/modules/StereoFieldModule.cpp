@@ -1075,16 +1075,19 @@ void StereoFieldModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 void StereoFieldModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
 
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
+    if (PinkXP::shouldHideModuleGuides())
+        return;
 
     auto plot = canvas.reduced (6);
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8) return;

@@ -2,6 +2,7 @@
 
 #include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
 #include "source/ui/ShareCardRenderer.h"
@@ -938,6 +939,7 @@ void ExportVideoContent::timerCallback()
                 livePreviewTimeSec_ = juce::jmax (0.0, trimEndSec_ - trimStartSec_);
             if (auto cb = callbacks_.onStatusFeedback)
                 cb (y2k::tr ("Exported Beat Visual MV MP4!"));
+            y2k::ach::reportVideoExported (resolution_ == VideoExportResolution::p4k);
         }
         else if (prog.cancelled)
         {

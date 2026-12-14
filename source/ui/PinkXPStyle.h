@@ -776,6 +776,30 @@ namespace PinkXP
     // 当前是否处于透明穿底模式（仅 transparentClickThrough 返回 true）
     bool         isClickThroughBackdrop() noexcept;
 
+    // 透明 / 绿幕 / 透明穿底模式下用户可勾选保留的界面元素分组开关（默认全 false，与既有全隐藏体验 100% 一致）
+    struct BackdropVisibility
+    {
+        bool appTitleBar     = false; // 窗口外框：顶部标题栏与窗口按钮
+        bool bottomToolbar   = false; // 窗口外框：底部工具栏与控件
+        bool canvasBackdrop  = false; // 窗口外框：画布底纹与桌面贴画
+        bool moduleChrome    = false; // 模块外观：模块标题栏、边框与行内按钮
+        bool moduleBackplate = false; // 模块外观：模块内容底板与读数卡片
+        bool moduleGuides    = false; // 模块外观：网格线、刻度标签与准星参考线
+    };
+
+    BackdropVisibility getBackdropVisibility() noexcept;
+    void               setBackdropVisibility (const BackdropVisibility& v);
+    void               resetBackdropVisibility();
+    bool               hasAnyBackdropVisibilityOverride() noexcept;
+
+    // 统一语义谓词：在透明 / 绿幕 / 透明穿底模式下结合用户勾选开关与悬停显露判断是否隐藏对应界面元素
+    bool shouldHideAppTitleBar (const juce::Component& editor);
+    bool shouldHideBottomToolbar (const juce::Component& workspace);
+    bool shouldHideModuleChrome (const juce::Component& panel);
+    bool shouldHideModuleBackplate() noexcept;
+    bool shouldHideModuleGuides() noexcept;
+    bool shouldHideCanvasBackdrop() noexcept;
+
     // 透明模式 / 透明穿底模式的整体透明度（0.15 ~ 1.0，线程安全原子读取，GL 线程零锁访问）
     constexpr float kMinTransparentOpacity = 0.15f;
     float getTransparentOpacity() noexcept;

@@ -180,6 +180,8 @@ WaveformModule::WaveformModule (AnalyserHub& h)
     {
         invalidateRingVisuals();
         buildGlSnapshot();
+        if (PinkXP::isThemeLivePreviewActive() && requestGlFrameOnly())
+            return;
         repaint();
     });
 
@@ -1321,7 +1323,7 @@ juce::Rectangle<int> WaveformModule::getGlCanvasBounds (juce::Rectangle<int> con
 
 void WaveformModule::drawOverlayGuides (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isChromaKeySkin() || ! showGuides)
+    if (PinkXP::shouldHideModuleGuides() || ! showGuides)
         return;
 
     const auto& tokens   = PinkXP::getSkinTokens();
@@ -2049,17 +2051,18 @@ void WaveformModule::drawHoverRuler(juce::Graphics& g, juce::Rectangle<int> canv
 
 void WaveformModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
 
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
-    if (! showGuides) return;
+    if (PinkXP::shouldHideModuleGuides() || ! showGuides) return;
 
     auto inner = canvas.reduced (2);
     if (inner.isEmpty()) return;

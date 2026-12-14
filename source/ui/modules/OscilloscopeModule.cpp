@@ -325,10 +325,16 @@ OscilloscopeModule::OscilloscopeModule(AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
-        invalidateStaticLayer();
-        invalidateDynamicLayer();
         trailNeedsClear = true;
         glForceTrailClear.store (true, std::memory_order_release);
+        if (PinkXP::isThemeLivePreviewActive() && glDirectActive.load (std::memory_order_acquire))
+        {
+            buildGlSnapshot();
+            requestGlFrameOnly();
+            return;
+        }
+        invalidateStaticLayer();
+        invalidateDynamicLayer();
         buildGlSnapshot();   // GL 快照含底色/几何颜色，主题切换必须重建
         repaint();
     });
@@ -2110,8 +2116,8 @@ juce::Rectangle<int> OscilloscopeModule::getGlCanvasBounds (juce::Rectangle<int>
 
 void OscilloscopeModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas)
 {
-    // 绿幕：图例 / 模式说明 / 标尺环 dB 标签都不画
-    if (PinkXP::isChromaKeySkin())
+    // 绿幕/透明（未勾选保留网格与刻度标签）：图例 / 模式说明 / 标尺环 dB 标签都不画
+    if (PinkXP::shouldHideModuleGuides())
         return;
 
     // 接管时只画图例/说明文字（GL 内容之上的 overlay）
@@ -2194,13 +2200,13 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
 {
     auto canvas = getCanvasBounds(contentBounds);
 
-    if (PinkXP::isTransparentBackdrop())
+    if (PinkXP::shouldHideModuleBackplate() && PinkXP::isTransparentBackdrop())
     {
-        // 透明模式：不铺任何不透明底色，也不画静态层（保持纯 alpha=0），仅绘波形/点云
+        // 透明模式且未勾选保留模块内容底板：保持纯 alpha=0，仅绘波形/点云
     }
     else
     {
-        const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
+        const juce::Colour backdrop = (PinkXP::shouldHideModuleBackplate() && PinkXP::isGreenScreenBackdrop())
                                           ? PinkXP::chromaKeyGreen()
                                           : PinkXP::Craft::panelSurfaceColour();
         g.setColour(backdrop);
@@ -2238,17 +2244,18 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
 void OscilloscopeModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
     const auto& tokens = PinkXP::getSkinTokens();
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
 
     PinkXP::Craft::drawPanelWell(g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
-    if (! showGrid) return;
+    if (PinkXP::shouldHideModuleGuides() || ! showGrid) return;
 
     auto inner = canvas.reduced(4);
     if (inner.isEmpty()) return;

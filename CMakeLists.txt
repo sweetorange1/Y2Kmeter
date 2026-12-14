@@ -789,10 +789,16 @@ set(Y2KM_PLUGIN_SOURCES
   source/ui/UpdateDialog.cpp
   source/ui/WorkshopBrowserWindow.h
   source/ui/WorkshopBrowserWindow.cpp
+  source/ui/ShortCodeInputDialog.h
+  source/ui/ShortCodeInputDialog.cpp
 
-  # === 便携预设包（脱敏/校验/跨分辨率热应用/16:9 预览卡，零 Steam 依赖）===
+  # === 便携预设包（脱敏/校验/跨分辨率热应用/16:9 预览卡/一键桌搭短口令，零 Steam 依赖）===
   source/preset/Y2KPresetPackage.h
   source/preset/Y2KPresetPackage.cpp
+  source/preset/DeskShortCode.h
+  source/preset/DeskShortCode.cpp
+  source/preset/Y2KWorkshopWeb.h
+  source/preset/Y2KWorkshopWeb.cpp
   # P06: 9:16 竖屏工程录屏套框 + 极简 OBS 采集帮助弹窗
   source/preset/VerticalFramePresets.h
   source/preset/VerticalFramePresets.cpp
@@ -2031,6 +2037,39 @@ if (MSVC)
   target_compile_options(y2kmeter_tests PRIVATE /utf-8)
 endif()
 add_test(NAME R2BeforeAfterShotsTest COMMAND y2kmeter_tests)
+
+# v3.7.x + P11 全功能现代回归验收套件（色环实拖防崩、4 处语言下拉框实时换色与多轮防卡死、
+# 100 套布局与手风琴滚动条主题一致性、透明6复选框、小工具快捷栏、28 成就防 IPC 风暴）
+add_executable(Y2Kmeter_full_v37_p11_test tests/full_v37_p11_regression_test.cpp)
+target_compile_features(Y2Kmeter_full_v37_p11_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_full_v37_p11_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_full_v37_p11_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_full_v37_p11_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_full_v37_p11_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_full_v37_p11_test COMMAND Y2Kmeter_full_v37_p11_test)
+
+# v3.8.0 一键桌搭短口令（Y2K-SET:// + Y2K-WKS://）与跨平台双源创意工坊回归测试
+add_executable(Y2Kmeter_shortcode_workshop_test tests/shortcode_workshop_test.cpp)
+target_compile_features(Y2Kmeter_shortcode_workshop_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_shortcode_workshop_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_shortcode_workshop_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_shortcode_workshop_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_shortcode_workshop_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_shortcode_workshop_test COMMAND Y2Kmeter_shortcode_workshop_test)
 
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）

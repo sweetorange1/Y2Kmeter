@@ -26,9 +26,11 @@
 #include "source/i18n/Localisation.h"
 #include "source/preset/VerticalFramePresets.h"
 #include "source/standalone/StandaloneClosePolicy.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/ExportVideoDialog.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ObsGuideDialog.h"
+#include "source/ui/OnboardingFlow.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/RememberedFolder.h"
@@ -1794,6 +1796,286 @@ void runFastRound2HermeticAssertions()
         check (rec.getOutputFormat() == AudioRecorder::OutputFormat::flac24Bit
                && rec.getLastSavedAudioFileForTest() == dummyFlac,
                "R2-#13 RecorderModule 24-bit FLAC output format & post-save file action state");
+
+        // 8) v3.7.x Fix #1: UtilityModule Quick Switch Bar setting toggle
+        {
+            UtilityModule::setQuickSwitchBarEnabled (true);
+            UtilityModule util;
+            util.setBounds (0, 0, 320, 260);
+            util.resized();
+            const bool shownByDefault = UtilityModule::isQuickSwitchBarEnabled()
+                                     && ! util.getToolTabBarBounds().isEmpty();
+
+            UtilityModule::setQuickSwitchBarEnabled (false);
+            util.resized();
+            const bool hiddenWhenOff = (! UtilityModule::isQuickSwitchBarEnabled())
+                                    && util.getToolTabBarBounds().isEmpty();
+
+            util.setParamValue ("showQuickTabs", 1.0);
+            util.resized();
+            const bool restoredByParam = UtilityModule::isQuickSwitchBarEnabled()
+                                      && ! util.getToolTabBarBounds().isEmpty();
+
+            check (shownByDefault && hiddenWhenOff && restoredByParam,
+                   "v3.7.x-#1 UtilityModule Quick Switch Bar hide/show toggle & param sync");
+        }
+
+        // 9) v3.7.x Fix #4: Doubled Layout Presets (84 standard + 16 stick = 100 enum IDs)
+        {
+            const ModuleWorkspace::LayoutPreset sampleNewPresets[] = {
+                ModuleWorkspace::LayoutPreset::lofiStudyDesk,
+                ModuleWorkspace::LayoutPreset::subBassInspector,
+                ModuleWorkspace::LayoutPreset::verticalLofiVinyl,
+                ModuleWorkspace::LayoutPreset::vtuberCornerHud,
+                ModuleWorkspace::LayoutPreset::fullMilkdropCinema
+            };
+            bool allNewOk = (ws != nullptr && ws->onLayoutPresetChanged != nullptr);
+            for (auto lp : sampleNewPresets)
+            {
+                if (! allNewOk)
+                    break;
+                ws->onLayoutPresetChanged (lp);
+                if (ws->getNumModules() <= 0)
+                {
+                    allNewOk = false;
+                    break;
+                }
+                for (int i = 0; i < ws->getNumModules(); ++i)
+                {
+                    auto* m = ws->getModule (i);
+                    if (m != nullptr && m->getModuleType() == ModuleType::virtuPet)
+                        allNewOk = false;
+                }
+            }
+            check (allNewOk && (int) ModuleWorkspace::LayoutPreset::stickSideVisuals == 100,
+                   "v3.7.x-#4 Doubled layout presets (100 enum IDs) load cleanly with zero VirtuPet");
+        }
+
+        // 10) v3.7.x Fix #5: Grouped Overlay Visibility Checkboxes (Transparent / GreenScreen / ClickThrough)
+        {
+            const auto prevBackdrop = PinkXP::getBackdropMode();
+            const auto prevVis      = PinkXP::getBackdropVisibility();
+            PinkXP::resetBackdropVisibility();
+
+            bool defaultsOk = true;
+            for (auto m : { PinkXP::BackdropMode::transparent,
+                            PinkXP::BackdropMode::greenScreen,
+                            PinkXP::BackdropMode::transparentClickThrough })
+            {
+                PinkXP::applyBackdropMode (m);
+                if (! PinkXP::shouldHideAppTitleBar (*ed)
+                    || ! PinkXP::shouldHideBottomToolbar (*ed)
+                    || ! PinkXP::shouldHideCanvasBackdrop()
+                    || ! PinkXP::shouldHideModuleChrome (*ed)
+                    || ! PinkXP::shouldHideModuleBackplate()
+                    || ! PinkXP::shouldHideModuleGuides())
+                    defaultsOk = false;
+            }
+
+            PinkXP::BackdropVisibility vis {};
+            vis.appTitleBar     = true;
+            vis.bottomToolbar   = true;
+            vis.canvasBackdrop  = true;
+            vis.moduleChrome    = true;
+            vis.moduleBackplate = true;
+            vis.moduleGuides    = true;
+            PinkXP::setBackdropVisibility (vis);
+
+            bool overridesOk = PinkXP::hasAnyBackdropVisibilityOverride();
+            for (auto m : { PinkXP::BackdropMode::transparent,
+                            PinkXP::BackdropMode::greenScreen,
+                            PinkXP::BackdropMode::transparentClickThrough })
+            {
+                PinkXP::applyBackdropMode (m);
+                if (PinkXP::shouldHideAppTitleBar (*ed)
+                    || PinkXP::shouldHideBottomToolbar (*ed)
+                    || PinkXP::shouldHideCanvasBackdrop()
+                    || PinkXP::shouldHideModuleChrome (*ed)
+                    || PinkXP::shouldHideModuleBackplate()
+                    || PinkXP::shouldHideModuleGuides())
+                    overridesOk = false;
+            }
+
+            PinkXP::resetBackdropVisibility();
+            const bool resetOk = ! PinkXP::hasAnyBackdropVisibilityOverride();
+            PinkXP::setBackdropVisibility (prevVis);
+            PinkXP::applyBackdropMode (prevBackdrop);
+
+            check (defaultsOk && overridesOk && resetOk,
+                   "v3.7.x-#5 Grouped Overlay Visibility checkboxes work across Transparent/GreenScreen/ClickThrough");
+        }
+
+        // 11) P11-A & P11-C: 28 Steam Achievements safe detached calls + 8-language global i18n packs
+        {
+            y2k::ach::reportShareCardSaved();
+            y2k::ach::reportVideoExported (true);
+            y2k::ach::reportWinampUsed();
+            y2k::ach::reportWinampSkinApplied();
+            y2k::ach::reportPetHatched();
+            y2k::ach::reportPetFavoriteSnack();
+            y2k::ach::reportPetIntimacyLevel (9);
+            y2k::ach::reportPetTaskbarCompanion();
+            y2k::ach::reportPetToyPlayed();
+            y2k::ach::reportTrackCardEdited();
+            y2k::ach::reportSkinSwitched (1);
+            y2k::ach::reportBackdropSwitched (1);
+            y2k::ach::reportLayoutPresetApplied (52, true);
+            y2k::ach::reportStickDockUsed();
+            y2k::ach::reportLanguageSwitched ("ja-JP");
+
+            const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+            const char* expectedLangs[] = { "en", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "ru-RU", "es-ES", "pt-BR" };
+            const char* kFullSurfaceKeys[] = {
+                "Overlay Visible Elements",
+                "Pick your desk in 5 seconds",
+                "Choose a starting workspace & tailored guide - switch anytime from Presets or Tray.",
+                "Music & Desk Setup",
+                "Pixel Pet Companion",
+                "Pro Audio & Mixing",
+                "Skip (Keep Default)",
+                "Start Y2K Meter at login (can disable anytime in System Tray)",
+                "Show Utility Quick Switch Bar",
+                "System Output (Loopback)",
+                "Frame rate cap",
+                "Show Hover Tips",
+                "Palette Studio",
+                "Visual Style",
+                "Transparent Overlay",
+                "Module Title Bars & Controls",
+                "Reset to Clean Overlay",
+                "Export Video (MP4)...",
+                "OBS 3-Step Plain-Language Guide",
+                "Lock Window Size (Prevent Resize & Keep Full FPS)",
+                "Close module",
+                "Save Preset Locally",
+                "Load Local Preset",
+                "Give Pixel Capsule (+HP Cure)",
+                "Switch the interface language. Takes effect immediately - no restart needed."
+            };
+            bool allLangsOk = (y2k::i18n::getNumLanguages() >= 8);
+            juce::String firstUntranslated;
+            for (const char* code : expectedLangs)
+            {
+                if (y2k::i18n::indexOfLanguage (code) < 0)
+                {
+                    allLangsOk = false;
+                    firstUntranslated = juce::String ("missing_pack:") + code;
+                    break;
+                }
+                y2k::i18n::setLanguage (code);
+                if (juce::String (code) != "en")
+                {
+                    for (const char* k : kFullSurfaceKeys)
+                    {
+                        const juce::String src (k);
+                        if (y2k::tr (src) == src)
+                        {
+                            allLangsOk = false;
+                            if (firstUntranslated.isEmpty())
+                                firstUntranslated = juce::String (code) + ":" + src;
+                        }
+                    }
+                }
+            }
+
+            // P11-C Multi-Click Popup Lifecycle Verification (prevents stuck-pressed ComboBox bug!)
+            auto verifyRepeatedPopupLifecycle = [] (juce::ComboBox& box, const char* langA, const char* langB) -> bool
+            {
+                if (box.getNumItems() < 8 || box.isPopupActive())
+                    return false;
+
+                // Cycle 1: Open popup -> verify active -> dismiss without choosing -> MUST return to non-active!
+                box.showPopup();
+                if (! box.isPopupActive())
+                    return false;
+                box.hidePopup();
+                juce::PopupMenu::dismissAllActiveMenus();
+                if (box.isPopupActive())
+                    return false;
+
+                // Cycle 2: Open popup AGAIN -> dismiss -> select langA -> MUST stay non-active & switch language!
+                box.showPopup();
+                if (! box.isPopupActive())
+                    return false;
+                box.hidePopup();
+                juce::PopupMenu::dismissAllActiveMenus();
+                const int idxA = y2k::i18n::indexOfLanguage (langA);
+                if (idxA < 0)
+                    return false;
+                box.setSelectedId (idxA + 1, juce::sendNotificationSync);
+                if (box.isPopupActive() || y2k::i18n::getCurrentLanguageCode() != langA)
+                    return false;
+
+                // Cycle 3: Open popup a 3RD time -> dismiss -> select langB -> MUST stay non-active & switch again!
+                box.showPopup();
+                if (! box.isPopupActive())
+                    return false;
+                box.hidePopup();
+                juce::PopupMenu::dismissAllActiveMenus();
+                const int idxB = y2k::i18n::indexOfLanguage (langB);
+                if (idxB < 0)
+                    return false;
+                box.setSelectedId (idxB + 1, juce::sendNotificationSync);
+                if (box.isPopupActive() || y2k::i18n::getCurrentLanguageCode() != langB)
+                    return false;
+
+                return true;
+            };
+
+            // P11-C UI Dropdown verification: Toolbar + First-Run Onboarding Chooser + Coachmark + OBS Guide
+            bool dropdownsOk = true;
+            if (ws != nullptr)
+            {
+                if (! verifyRepeatedPopupLifecycle (ws->getLanguageDropdownForTest(), "ja-JP", "es-ES"))
+                    dropdownsOk = false;
+            }
+            {
+                y2k::onboarding::OnboardingChooserContent chooser (true, true);
+                const auto sz = chooser.computeRequiredSize();
+                chooser.setBounds (0, 0, sz.x, sz.y);
+                chooser.resized();
+                auto& obCombo = chooser.getLanguageComboForTest();
+                if (obCombo.getBounds().isEmpty()
+                    || obCombo.getBounds().intersects (chooser.getCloseButtonBounds())
+                    || ! verifyRepeatedPopupLifecycle (obCombo, "ko-KR", "pt-BR"))
+                    dropdownsOk = false;
+                const auto chooserShot = renderComponentOffscreen (chooser, sz.x, sz.y, PinkXP::face);
+                if (! chooserShot.isValid() || countDistinctPixels (chooserShot) < 50)
+                    dropdownsOk = false;
+            }
+            {
+                y2k::onboarding::OnboardingCoachOverlay coach;
+                coach.setBounds (0, 0, 960, 620);
+                coach.resized();
+                const auto desc = y2k::onboarding::getStepDescriptor (
+                    y2k::onboarding::Scenario::musicDesk, 0, true, false, PinkXP::BackdropMode::normal, false, false);
+                coach.showStep (desc, { 60, 60, 320, 220 });
+                auto& coachCombo = coach.getLanguageComboForTest();
+                if (! coachCombo.isVisible() || coachCombo.getBounds().isEmpty()
+                    || ! verifyRepeatedPopupLifecycle (coachCombo, "zh-TW", "ru-RU"))
+                    dropdownsOk = false;
+                coach.hide();
+                if (coachCombo.isVisible() || coachCombo.isPopupActive())
+                    dropdownsOk = false;
+            }
+            {
+                y2k::obs::ObsGuideCallbacks cbs;
+                y2k::obs::ObsGuideContent obs (std::move (cbs));
+                obs.setBounds (0, 0, 668, 468);
+                obs.resized();
+                auto& obsCombo = obs.getLanguageComboForTest();
+                if (obsCombo.getBounds().isEmpty()
+                    || ! verifyRepeatedPopupLifecycle (obsCombo, "ru-RU", "zh-CN"))
+                    dropdownsOk = false;
+            }
+            y2k::i18n::setLanguage (prevLang);
+
+            check (y2k::ach::ids::kTotalAchievementCount == 28 && allLangsOk && dropdownsOk,
+                   "P11-A/C 28 Steam achievements, full 8-lang coverage & multi-click non-sticking dropdowns (toolbar + onboarding + OBS)",
+                   "langs=" + juce::String (y2k::i18n::getNumLanguages())
+                   + " dropdowns=" + juce::String (dropdownsOk ? 1 : 0)
+                   + (firstUntranslated.isNotEmpty() ? (" untranslated=" + firstUntranslated) : juce::String()));
+        }
     }
 
     tmpDir.deleteRecursively();
@@ -1814,11 +2096,50 @@ int main (int /*argc*/, char** /*argv*/)
     juce::ScopedJuceInitialiser_GUI juceInit;
     const juce::String dumpDirStr = juce::SystemStats::getEnvironmentVariable ("Y2KM_DUMP_BA_DIR", "").trim();
     const juce::String dumpP10Path = juce::SystemStats::getEnvironmentVariable ("Y2KM_DUMP_P10_SHOT", "").trim();
+    const juce::String dumpP11LangDir = juce::SystemStats::getEnvironmentVariable ("Y2KM_DUMP_P11_LANG_DIR", "").trim();
 
     {
         ScopedPinkXpStateGuard stateGuard;
 
-        if (dumpP10Path.isNotEmpty())
+        if (dumpP11LangDir.isNotEmpty())
+        {
+            const juce::File outDir = juce::File::isAbsolutePath (dumpP11LangDir)
+                                          ? juce::File (dumpP11LangDir)
+                                          : juce::File::getCurrentWorkingDirectory().getChildFile (dumpP11LangDir);
+            outDir.createDirectory();
+
+            const char* kLangs[] = { "zh-TW", "ja-JP", "ko-KR", "ru-RU", "es-ES", "pt-BR" };
+            for (const char* code : kLangs)
+            {
+                applyTestStyle (code, PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP);
+                {
+                    y2k::onboarding::OnboardingChooserContent chooser (true, true);
+                    const auto sz = chooser.computeRequiredSize();
+                    const auto img = renderComponentOffscreen (chooser, sz.x, sz.y, PinkXP::face);
+                    saveOffscreenPng (img, outDir.getChildFile (juce::String ("onboarding_") + code + ".png"), sz.x, sz.y);
+                }
+                {
+                    VirtuPetModule::ScopedDeferInitialRoleLoad deferPetPngDecode;
+                    ScopedStandaloneWrapper sa;
+                    Y2KmeterAudioProcessor proc;
+                    proc.setTutorialCompleted (true);
+                    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+                        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+                    PinkXP::setUiScale (1.0f);
+                    ed->prepareConstrainerForWindowRestore (1120, 680);
+                    ed->setBounds (0, 0, 1120, 680);
+                    ed->resized();
+                    pushSyntheticMusicalAudio (proc);
+                    juce::Image img (juce::Image::ARGB, 1120, 680, true, juce::SoftwareImageType {});
+                    {
+                        juce::Graphics g (img);
+                        ed->paintEntireComponent (g, true);
+                    }
+                    saveOffscreenPng (img, outDir.getChildFile (juce::String ("workspace_") + code + ".png"), 1120, 680);
+                }
+            }
+        }
+        else if (dumpP10Path.isNotEmpty())
         {
             applyTestStyle ("zh-CN", PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP);
             constexpr int W = 820, H = 300;

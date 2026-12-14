@@ -22,19 +22,46 @@
 namespace y2k::ach
 {
     // ------------------------------------------------------
-    // Steamworks 后台的成就 API Name（7 条，已发布）
-    //   ★ 后台已从 16 条精简为 7 条；下面这些名字必须与后台完全一致，
-    //     否则 SetAchievement 会静默失败（不崩、不报错、只是不解锁）。
+    // Steamworks 后台的成就 API Name（v3.7.0 既定 7 条 + P11 新增 21 条 = 28 条）
+    //   ★ 前 7 条既有 API Name 绝不改名，向后 100% 兼容老玩家进度；
+    //     新增 21 条温和陪伴成就遵循"零打扰、顺手解锁"原则，在 Steamworks
+    //     后台尚未配置对应 API Name 前 SetAchievement 会静默返回 false（安全无副作用）。
     // ------------------------------------------------------
     namespace ids
     {
-        inline constexpr const char* firstBoot       = "ACH_FIRST_BOOT";
-        inline constexpr const char* marathon        = "ACH_MARATHON";
-        inline constexpr const char* milkdropDiver   = "ACH_MILKDROP_DIVER";
-        inline constexpr const char* paletteSmith    = "ACH_PALETTE_SMITH";
-        inline constexpr const char* capture         = "ACH_CAPTURE";
-        inline constexpr const char* loudnessMaster  = "ACH_LOUDNESS_MASTER";
-        inline constexpr const char* isaacDeptStore  = "ACH_ISAAC_DEPT_STORE";
+        // ---- 既有 7 条（已发布）----
+        inline constexpr const char* firstBoot         = "ACH_FIRST_BOOT";
+        inline constexpr const char* marathon          = "ACH_MARATHON";
+        inline constexpr const char* milkdropDiver     = "ACH_MILKDROP_DIVER";
+        inline constexpr const char* paletteSmith      = "ACH_PALETTE_SMITH";
+        inline constexpr const char* capture           = "ACH_CAPTURE";
+        inline constexpr const char* loudnessMaster    = "ACH_LOUDNESS_MASTER";
+        inline constexpr const char* isaacDeptStore    = "ACH_ISAAC_DEPT_STORE";
+
+        // ---- P11 扩容 21 条陪伴成就（总计 28 条）----
+        inline constexpr const char* shareCard         = "ACH_SHARE_CARD";
+        inline constexpr const char* beatMv            = "ACH_BEAT_MV";
+        inline constexpr const char* beatMv4k          = "ACH_BEAT_MV_4K";
+        inline constexpr const char* winampDj          = "ACH_WINAMP_DJ";
+        inline constexpr const char* winampSkin        = "ACH_WINAMP_SKIN";
+        inline constexpr const char* petHatch          = "ACH_PET_HATCH";
+        inline constexpr const char* petFavSnack       = "ACH_PET_FAV_SNACK";
+        inline constexpr const char* petBondLv3        = "ACH_PET_BOND_LV3";
+        inline constexpr const char* petBondLv5        = "ACH_PET_BOND_LV5";
+        inline constexpr const char* petBondLv9        = "ACH_PET_BOND_LV9";
+        inline constexpr const char* petTaskbar        = "ACH_PET_TASKBAR";
+        inline constexpr const char* petToyPlay        = "ACH_PET_TOY_PLAY";
+        inline constexpr const char* trackCard         = "ACH_TRACK_CARD";
+        inline constexpr const char* skinExplorer      = "ACH_SKIN_EXPLORER";
+        inline constexpr const char* transparentMode   = "ACH_TRANSPARENT_MODE";
+        inline constexpr const char* presetSwitcher    = "ACH_PRESET_SWITCHER";
+        inline constexpr const char* vertical9x16      = "ACH_VERTICAL_9X16";
+        inline constexpr const char* stickDock         = "ACH_STICK_DOCK";
+        inline constexpr const char* polyglot          = "ACH_POLYGLOT";
+        inline constexpr const char* marathon50h       = "ACH_MARATHON_50H";
+        inline constexpr const char* marathon100h      = "ACH_MARATHON_100H";
+
+        inline constexpr int kTotalAchievementCount = 28;
     }
 
     // ------------------------------------------------------
@@ -57,13 +84,13 @@ namespace y2k::ach
     double getCumulativeRuntimeSeconds() noexcept;
 
     // ------------------------------------------------------
-    // 触发点
+    // 触发点（全部仅限消息线程调用）
     // ------------------------------------------------------
 
     /** #1 初次启动。每次启动都调用即可 —— unlock 幂等，账号侧状态才是真值。 */
     void reportFirstBoot();
 
-    /** #2 会话心跳（建议 1 Hz 调用一次）。deltaSeconds 为上两次调用的真实间隔。 */
+    /** #2 会话心跳（建议 1 Hz 调用一次，驱动 10h / 50h / 100h 陪伴成就）。 */
     void sessionTick (double deltaSeconds);
 
     /** #3 当前 Milkdrop 预设（传完整路径或文件名均可，按文件名去重）。 */
@@ -75,11 +102,27 @@ namespace y2k::ach
     /** #5 录音片段落盘成功。 */
     void reportClipSaved();
 
-    /** #6 响度计短期读数（每帧调用，内部做 2 s 稳定判定）。 */
+    /** #6 响度计短期读数（每帧调用，内部做 1 s 稳定判定 + 本地锁存）。 */
     void reportShortTermLufs (float lufsS, double deltaSeconds);
 
-    /** #7 用户点击左上角标题文字打开官网（iisaacbeats.cn）。
-        三处标题点击（插件宿主 / chrome 隐藏态 / 常规态）统一走这个入口。 */
+    /** #7 用户点击左上角标题文字打开官网（iisaacbeats.cn）。 */
     void reportWebsiteVisited();
+
+    // ---- P11 新增触发点（消息线程）----
+    void reportShareCardSaved();
+    void reportVideoExported (bool is4k = false);
+    void reportWinampUsed();
+    void reportWinampSkinApplied();
+    void reportPetHatched();
+    void reportPetFavoriteSnack();
+    void reportPetIntimacyLevel (int level);
+    void reportPetTaskbarCompanion();
+    void reportPetToyPlayed();
+    void reportTrackCardEdited();
+    void reportSkinSwitched (int skinId);
+    void reportBackdropSwitched (int backdropMode);
+    void reportLayoutPresetApplied (int presetId, bool isVertical9x16 = false);
+    void reportStickDockUsed();
+    void reportLanguageSwitched (const juce::String& langCode);
 
 } // namespace y2k::ach

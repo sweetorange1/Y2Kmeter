@@ -1,4 +1,5 @@
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/UiPrefs.h"
 #include "Y2KI18nData.h"
 
@@ -247,15 +248,22 @@ namespace y2k::i18n
             //   的机器上会被误判为中文，造成"新用户默认中文、不跟随系统界面语言"。
             const auto displayLang = juce::SystemStats::getDisplayLanguage();
 
+            int bestIdx = -1;
+            int bestMatchLen = 0;
             for (size_t i = 0; i < packs.size(); ++i)
             {
                 if (packs[i].info.isSource)
                     continue;
                 for (auto& m : packs[i].matches)
-                    if (displayLang.startsWithIgnoreCase (m))
-                        return (int) i;
+                {
+                    if (m.length() > bestMatchLen && displayLang.startsWithIgnoreCase (m))
+                    {
+                        bestIdx = (int) i;
+                        bestMatchLen = m.length();
+                    }
+                }
             }
-            return -1;
+            return bestIdx;
         }
 
         void initialise (Registry& r)
@@ -558,6 +566,7 @@ namespace y2k::i18n
 
         r.current.store (idx);
         ++r.generation;
+        y2k::ach::reportLanguageSwitched (r.packs[(size_t) idx].info.code);
         {
             const juce::SpinLock::ScopedLockType sl (r.cacheLock);
             r.cache.clear();

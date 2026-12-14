@@ -214,8 +214,14 @@ SpectrumModule::SpectrumModule(AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged ([this]()
     {
+        energyLutValid_ = false;
+        if (PinkXP::isThemeLivePreviewActive() && glDirectActive.load (std::memory_order_acquire))
+        {
+            buildGlSnapshot();
+            requestGlFrameOnly();
+            return;
+        }
         staticLayerBounds_ = {};
-        energyLutValid_    = false;
         buildGlSnapshot();
         repaint();
     });
@@ -2658,12 +2664,13 @@ void SpectrumModule::renderStaticLayer (juce::Rectangle<int> contentBounds, floa
 
 void SpectrumModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
@@ -2674,8 +2681,8 @@ void SpectrumModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> canv
 // ----------------------------------------------------------
 void SpectrumModule::drawGrid(juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isChromaKeySkin() || ! showGrid)
-        return;   // 绿幕或关闭网格：只留曲线与读数
+    if (PinkXP::shouldHideModuleGuides() || ! showGrid)
+        return;   // 绿幕/透明未勾选网格或关闭网格：只留曲线与读数
 
     auto inner = canvas.reduced(2);
     if (inner.isEmpty()) return;

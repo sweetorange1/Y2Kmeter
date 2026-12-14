@@ -214,4 +214,183 @@ namespace y2k::ui
         menu.addCustomItem (itemId,
                             std::make_unique<BackdropOpacitySliderItem> (std::move (onChanged)));
     }
+
+    // ----------------------------------------------------------
+    // BackdropVisibilityCheckboxItem —— 不关菜单的硬边像素复选框项
+    //   用于在「透明 / 绿幕 / 透明穿底」下自由组合需要保留的界面元素，
+    //   连续勾选多个元素无需反复重新打开菜单，实时生效。
+    // ----------------------------------------------------------
+    class BackdropVisibilityCheckboxItem final : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        BackdropVisibilityCheckboxItem (juce::String labelKey,
+                                        std::function<bool()> getter,
+                                        std::function<void (bool)> setter)
+            : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/),
+              labelKey_ (std::move (labelKey)),
+              getter_ (std::move (getter)),
+              setter_ (std::move (setter))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            const auto text = y2k::tr (labelKey_);
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const int textW = (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font));
+            idealWidth  = juce::jmax (PinkXP::ui (216), textW + PinkXP::ui (42));
+            idealHeight = juce::jmax (24, PinkXP::ui (25));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto bounds = getLocalBounds();
+            const bool checked = getter_ ? getter_() : false;
+
+            if (hovered_)
+            {
+                g.setColour (PinkXP::pink100.withAlpha (0.45f));
+                g.fillRect (bounds.reduced (2, 1));
+            }
+
+            const int boxSz = juce::jmax (12, PinkXP::ui (13));
+            const int boxX  = bounds.getX() + PinkXP::ui (10);
+            const int boxY  = bounds.getCentreY() - boxSz / 2;
+            const juce::Rectangle<int> box (boxX, boxY, boxSz, boxSz);
+
+            PinkXP::drawSunken (g, box, checked ? PinkXP::sel : PinkXP::content);
+            if (checked)
+            {
+                const auto checkCol = PinkXP::readableInkOn (PinkXP::sel);
+                g.setColour (checkCol);
+                const float x0 = (float) box.getX() + (float) boxSz * 0.22f;
+                const float y0 = (float) box.getY() + (float) boxSz * 0.52f;
+                const float x1 = (float) box.getX() + (float) boxSz * 0.43f;
+                const float y1 = (float) box.getY() + (float) boxSz * 0.74f;
+                const float x2 = (float) box.getX() + (float) boxSz * 0.80f;
+                const float y2 = (float) box.getY() + (float) boxSz * 0.26f;
+                g.drawLine (x0, y0, x1, y1, 2.0f);
+                g.drawLine (x1, y1, x2, y2, 2.0f);
+            }
+
+            const auto text = y2k::tr (labelKey_);
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            const auto textArea = bounds.withTrimmedLeft (box.getRight() + PinkXP::ui (8))
+                                        .withTrimmedRight (PinkXP::ui (8));
+            g.setColour (PinkXP::ink);
+            PinkXP::SymbolGlyphs::drawText (g, text, textArea, juce::Justification::centredLeft, font);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isLeftButtonDown())
+                return;
+            if (getter_ && setter_)
+                setter_ (! getter_());
+            if (auto* parent = getParentComponent())
+                parent->repaint();
+            else
+                repaint();
+        }
+
+    private:
+        juce::String labelKey_;
+        std::function<bool()> getter_;
+        std::function<void (bool)> setter_;
+        bool hovered_ = false;
+    };
+
+    class BackdropVisibilityResetItem final : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        BackdropVisibilityResetItem()
+            : juce::PopupMenu::CustomComponent (false /*isTriggeredAutomatically*/)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void getIdealSize (int& idealWidth, int& idealHeight) override
+        {
+            const auto text = y2k::tr ("Reset to Clean Overlay");
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            idealWidth  = juce::jmax (PinkXP::ui (216),
+                                      (int) std::ceil (PinkXP::SymbolGlyphs::getTextWidth (text, font)) + PinkXP::ui (24));
+            idealHeight = juce::jmax (24, PinkXP::ui (25));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto bounds = getLocalBounds();
+            const bool active = PinkXP::hasAnyBackdropVisibilityOverride();
+            if (hovered_ && active)
+            {
+                g.setColour (PinkXP::pink100.withAlpha (0.45f));
+                g.fillRect (bounds.reduced (2, 1));
+            }
+            const auto text = y2k::tr ("Reset to Clean Overlay");
+            const auto font = PinkXP::SymbolGlyphs::getFont (text, 10.5f, juce::Font::plain);
+            g.setColour (active ? PinkXP::ink : PinkXP::ink.withAlpha (0.45f));
+            PinkXP::SymbolGlyphs::drawText (g, text, bounds.reduced (PinkXP::ui (10), 0),
+                                            juce::Justification::centredLeft, font);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
+        void mouseExit  (const juce::MouseEvent&) override { hovered_ = false; repaint(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isLeftButtonDown() || ! PinkXP::hasAnyBackdropVisibilityOverride())
+                return;
+            PinkXP::resetBackdropVisibility();
+            if (auto* parent = getParentComponent())
+                parent->repaint();
+            else
+                repaint();
+        }
+
+    private:
+        bool hovered_ = false;
+    };
+
+    inline void addBackdropVisibilitySubMenu (juce::PopupMenu& parentMenu, int baseItemId = 200)
+    {
+        juce::PopupMenu visSub;
+        visSub.setLookAndFeel (&getPinkXPLookAndFeel());
+
+        auto addToggle = [&] (int offset, const char* labelKey, bool PinkXP::BackdropVisibility::* field)
+        {
+            visSub.addCustomItem (baseItemId + offset,
+                std::make_unique<BackdropVisibilityCheckboxItem> (
+                    juce::String (labelKey),
+                    [field]() { return PinkXP::getBackdropVisibility().*field; },
+                    [field] (bool next)
+                    {
+                        auto v = PinkXP::getBackdropVisibility();
+                        v.*field = next;
+                        PinkXP::setBackdropVisibility (v);
+                    }));
+        };
+
+        visSub.addSectionHeader (y2k::tr ("Window Chrome"));
+        addToggle (0, "Top Title Bar",                 &PinkXP::BackdropVisibility::appTitleBar);
+        addToggle (1, "Bottom Toolbar",                &PinkXP::BackdropVisibility::bottomToolbar);
+        addToggle (2, "Canvas Background & Stickers",  &PinkXP::BackdropVisibility::canvasBackdrop);
+
+        visSub.addSeparator();
+        visSub.addSectionHeader (y2k::tr ("Module Appearance"));
+        addToggle (3, "Module Title Bars & Controls",  &PinkXP::BackdropVisibility::moduleChrome);
+        addToggle (4, "Module Panel Backplates",       &PinkXP::BackdropVisibility::moduleBackplate);
+        addToggle (5, "Chart Grids & Scale Labels",    &PinkXP::BackdropVisibility::moduleGuides);
+
+        visSub.addSeparator();
+        visSub.addCustomItem (baseItemId + 6, std::make_unique<BackdropVisibilityResetItem>());
+
+        parentMenu.addSubMenu (y2k::tr ("Overlay Visible Elements"), visSub, true,
+                               std::unique_ptr<juce::Drawable>(),
+                               PinkXP::hasAnyBackdropVisibilityOverride());
+    }
 } // namespace y2k::ui

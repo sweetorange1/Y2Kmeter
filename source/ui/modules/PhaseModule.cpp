@@ -157,6 +157,12 @@ PhaseModule::PhaseModule(AnalyserHub& h)
 
     themeSubToken = PinkXP::subscribeThemeChanged([this]()
     {
+        if (PinkXP::isThemeLivePreviewActive() && glDirectActive.load (std::memory_order_acquire))
+        {
+            buildGlSnapshot();
+            requestGlFrameOnly();
+            return;
+        }
         invalidatePhaseOverlayState (this);
         invalidateStaticLayer();
         buildGlSnapshot();   // GL 快照含底色/几何颜色，主题切换必须重建

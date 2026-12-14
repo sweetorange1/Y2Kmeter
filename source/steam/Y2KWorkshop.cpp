@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <utility>
 
 namespace y2k::steam::workshop
@@ -19,9 +20,39 @@ namespace
         return s;
     }
 
-    const Backend* activeBackend() noexcept
+    std::atomic<const Backend*>& communityBackendSlot() noexcept
+    {
+        static std::atomic<const Backend*> s { nullptr };
+        return s;
+    }
+
+    std::atomic<int>& activeSourceSlot() noexcept
+    {
+        static std::atomic<int> s { static_cast<int> (ActiveSource::steam) };
+        return s;
+    }
+
+    const Backend* steamBackend() noexcept
     {
         return backendSlot().load (std::memory_order_acquire);
+    }
+
+    const Backend* webBackend() noexcept
+    {
+        return communityBackendSlot().load (std::memory_order_acquire);
+    }
+
+    const Backend* activeBackend() noexcept
+    {
+        const auto src = static_cast<ActiveSource> (activeSourceSlot().load (std::memory_order_acquire));
+        if (src == ActiveSource::communityWeb)
+        {
+            if (const auto* w = webBackend())
+                return w;
+        }
+        if (const auto* s = steamBackend())
+            return s;
+        return webBackend();
     }
 
     struct ListenerEntry
@@ -52,18 +83,28 @@ namespace detail
 
     const Backend* backend() noexcept
     {
-        return activeBackend();
+        return steamBackend();
+    }
+
+    void installCommunityBackend (const Backend* backend) noexcept
+    {
+        communityBackendSlot().store (backend, std::memory_order_release);
+    }
+
+    const Backend* communityBackend() noexcept
+    {
+        return webBackend();
     }
 
     void notifySteamInitialised()
     {
-        if (const auto* b = activeBackend(); b != nullptr && b->onSteamInitialised != nullptr)
+        if (const auto* b = steamBackend(); b != nullptr && b->onSteamInitialised != nullptr)
             b->onSteamInitialised();
     }
 
     void notifySteamShutdown()
     {
-        if (const auto* b = activeBackend(); b != nullptr && b->onSteamShutdown != nullptr)
+        if (const auto* b = steamBackend(); b != nullptr && b->onSteamShutdown != nullptr)
             b->onSteamShutdown();
     }
 
@@ -77,15 +118,78 @@ namespace detail
     }
 } // namespace detail
 
+std::string formatWorkshopCodeId (ItemId id)
+{
+    if (id == 0)
+        return {};
+    bool isSteam = true;
+    uint64_t raw = id;
+    if (isCommunityItemId (id))
+        decodeCommunityItemId (id, isSteam, raw);
+    if (raw == 0)
+        return {};
+    return std::string (isSteam ? "S" : "W") + std::to_string (raw);
+}
+
+std::string formatWorkshopPointer (ItemId id)
+{
+    const auto code = formatWorkshopCodeId (id);
+    return code.empty() ? std::string {} : ("Y2K-WKS://" + code);
+}
+
 bool backendLinked()
 {
-    return activeBackend() != nullptr;
+    return steamBackend() != nullptr;
 }
 
 bool available()
 {
+    const auto* b = steamBackend();
+    return b != nullptr && b->available != nullptr && b->available();
+}
+
+bool communityBackendLinked()
+{
+    return webBackend() != nullptr;
+}
+
+bool communityAvailable()
+{
+    const auto* b = webBackend();
+    return b != nullptr && b->available != nullptr && b->available();
+}
+
+bool anyWorkshopBackendLinked()
+{
+    return steamBackend() != nullptr || webBackend() != nullptr;
+}
+
+bool activeSourceAvailable()
+{
     const auto* b = activeBackend();
     return b != nullptr && b->available != nullptr && b->available();
+}
+
+ActiveSource getActiveSource() noexcept
+{
+    const auto src = static_cast<ActiveSource> (activeSourceSlot().load (std::memory_order_acquire));
+    if (src == ActiveSource::communityWeb && webBackend() != nullptr)
+        return ActiveSource::communityWeb;
+    if (steamBackend() != nullptr)
+        return ActiveSource::steam;
+    if (webBackend() != nullptr)
+        return ActiveSource::communityWeb;
+    return ActiveSource::steam;
+}
+
+void setActiveSource (ActiveSource source) noexcept
+{
+    activeSourceSlot().store (static_cast<int> (source), std::memory_order_release);
+}
+
+bool isCommunitySourceActive() noexcept
+{
+    return getActiveSource() == ActiveSource::communityWeb && webBackend() != nullptr;
 }
 
 std::vector<ItemId> getSubscribedItemIds()
@@ -272,13 +376,47 @@ void removeItemsChangedListener (int token)
                    entries.end());
 }
 
+namespace
+{
+    std::string resolveCommunityWebBaseUrl()
+    {
+        std::string raw;
+       #if defined (_WIN32)
+        char* buf = nullptr;
+        size_t len = 0;
+        if (_dupenv_s (&buf, &len, "Y2K_WORKSHOP_BASE_URL") == 0 && buf != nullptr)
+        {
+            raw = buf;
+            std::free (buf);
+        }
+       #else
+        if (const char* v = std::getenv ("Y2K_WORKSHOP_BASE_URL"))
+            raw = v;
+       #endif
+        while (! raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '/'))
+            raw.pop_back();
+        size_t start = 0;
+        while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t'))
+            ++start;
+        if (start > 0)
+            raw.erase (0, start);
+        if (raw.rfind ("http://", 0) == 0 || raw.rfind ("https://", 0) == 0)
+            return raw;
+        return "https://iisaacbeats.cn";
+    }
+} // namespace
+
 std::string getItemWebUrl (ItemId id)
 {
+    if (isCommunityItemId (id) || isCommunitySourceActive())
+        return resolveCommunityWebBaseUrl() + "/workshop.html?id=" + formatWorkshopCodeId (id);
     return "https://steamcommunity.com/sharedfiles/filedetails/?id=" + std::to_string (id);
 }
 
 std::string getWorkshopHubWebUrl()
 {
+    if (isCommunitySourceActive())
+        return resolveCommunityWebBaseUrl() + "/workshop.html";
     return "https://steamcommunity.com/app/" + std::to_string (kAppId) + "/workshop/";
 }
 

@@ -1,6 +1,7 @@
 #include "source/ui/modules/WinampModule.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/standalone/MacAppLifecycle.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/PinkXPStyle.h"
@@ -5711,6 +5712,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 engine_.prevTrack();
                 break;
             case HitZone::btnPlay:
+                y2k::ach::reportWinampUsed();
                 if (dispatchFollowSystemTransportForTest (HitZone::btnPlay))
                     break;
                 if (engine_.getTrackCount() == 0)
@@ -5989,6 +5991,7 @@ bool WinampModule::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::spaceKey || ch == 'c')
     {
         engine_.togglePlayPause();
+        y2k::ach::reportWinampUsed();
         return true;
     }
     if (ch == 'z') { engine_.prevTrack(); return true; }
@@ -6493,6 +6496,7 @@ void WinampModule::applySkinFile (const juce::File& skinFile, const juce::String
         updateTimerCadence();
         repaint();
         notifyUserStateChanged();
+        y2k::ach::reportWinampSkinApplied();
         return;
     }
 
@@ -6512,6 +6516,7 @@ void WinampModule::applySkinFile (const juce::File& skinFile, const juce::String
         loaded->skinName = displayName;
     skin_ = std::move (loaded);
     activeSkinPath_ = skinFile.getFullPathName();
+    y2k::ach::reportWinampSkinApplied();
     if (wasWmp)
         syncBoundsToCurrentLayout (false);
     setMarqueeStatus ("SKIN: " + skin_->skinName.toUpperCase(), 2.5);

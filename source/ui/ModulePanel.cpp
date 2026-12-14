@@ -225,7 +225,7 @@ namespace
             }
         }
 
-        const bool hidden = wantTransparent && ! PinkXP::isChromaRevealed (panel);
+        const bool hidden = wantTransparent && PinkXP::shouldHideModuleChrome (panel);
         if (hidden != st.lastTransparentHidden)
         {
             st.lastTransparentHidden = hidden;
@@ -676,7 +676,16 @@ ModulePanel::ModulePanel(ModuleType type)
         st.themeSubToken = PinkXP::subscribeThemeChanged ([safe]()
         {
             if (auto* self = safe.getComponent())
+            {
+                // 色环实时拖动期仅改色相、绝不切换背景模式；跳过强制清光每块面板的软件位图缓存，
+                // 避免 60Hz 全模块 SoftwareImage 重绘与 GL 纹理上传风暴（松手终帧会完整刷新）。
+                if (PinkXP::isThemeLivePreviewActive())
+                {
+                    self->repaint();
+                    return;
+                }
                 syncPanelBackdropState (*self, true);
+            }
         });
         st.revealSubToken = PinkXP::subscribeChromaRevealChanged ([safe] (juce::Component* prev, juce::Component* next)
         {
@@ -2012,7 +2021,7 @@ void ModulePanel::paint(juce::Graphics& g)
     const auto bounds = getLocalBounds();
     const bool transparentHidden = PinkXP::isTransparentBackdrop()
                                    && ! isBareMode()
-                                   && ! PinkXP::isChromaRevealed (*this);
+                                   && PinkXP::shouldHideModuleChrome (*this);
 
     if (! transparentHidden && ! usesCustomFramelessChrome())
     {
@@ -2261,7 +2270,7 @@ void ModulePanel::paintOverChildren(juce::Graphics& g)
     //   VirtuPet 自身无外壳并在 VirtuPetModule::paint 内隐藏 HUD/聚焦框，不盖纯绿以免遮住宠物精灵。
     if (PinkXP::isGreenScreenBackdrop() && ! isBareMode()
         && moduleType != ModuleType::virtuPet && ! usesCustomFramelessChrome()
-        && ! PinkXP::isChromaRevealed (*this))
+        && PinkXP::shouldHideModuleChrome (*this))
     {
         const auto green = PinkXP::chromaKeyGreen();
         {

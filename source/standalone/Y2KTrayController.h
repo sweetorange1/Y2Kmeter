@@ -742,6 +742,7 @@ private:
                                                        if (auto fn = self->callbacks_.onOpacityChanged)
                                                            fn (v);
                                                });
+        y2k::ui::addBackdropVisibilitySubMenu (menu, 9200);
         menu.addSeparator();
         menu.addItem (kMenuMinimizeToTray,   minimizeToTrayLabel, true, minimizeToTray);
         if (hasAutostart)

@@ -3,6 +3,7 @@
 
 #include <JuceHeader.h>
 #include <unordered_map>
+#include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/PresetAccordionPopup.h"
 
 // ============================================================
@@ -1255,7 +1256,69 @@ public:
         crtPhosphorTerminal         = 48, // CRT 磷光终端台
         dawScreenRecStudio          = 49, // 工程录屏制作台
         fullRetroOsCommandDeck      = 50, // 全屏：Win98 复古控制台
-        stickSideFocusedTranscriber = 51  // 侧栏：极简扒谱
+        stickSideFocusedTranscriber = 51, // 侧栏：极简扒谱
+
+        // ---- 扩充布局预设库（52..100：日常/混音/9:16 竖屏/视觉直播/全屏/吸附条全维度翻倍）----
+        // 日常与桌面（52..61）
+        lofiStudyDesk               = 52,
+        minimalAnalogClock          = 53,
+        hiFiRackStack               = 54,
+        coffeeShopRadio             = 55,
+        midnightCoderDesk           = 56,
+        dualVuShowcase              = 57,
+        cassetteTapePlayer          = 58,
+        ultraSlimMiniMeter          = 59,
+        systemTelemetryHud          = 60,
+        squareDesktopWidget         = 61,
+
+        // 混音与音频分析（62..71）
+        subBassInspector            = 62,
+        stereoWidthClinic           = 63,
+        transientPunchLab           = 64,
+        edmClubMaster               = 65,
+        acousticJazzSuite           = 66,
+        filmScoringConsole          = 67,
+        podcastVoiceChain           = 68,
+        guitarBassTunerRig          = 69,
+        synthSoundDesign            = 70,
+        dawLogicProStrip            = 71,
+
+        // 9:16 竖屏录屏与短视频舞台（72..77）
+        verticalLofiVinyl           = 72,
+        verticalDjBooth             = 73,
+        verticalProducerBreakdown   = 74,
+        verticalPolarKaleidoscope   = 75,
+        verticalWovenSynthMv        = 76,
+        verticalWinampShorts        = 77,
+
+        // 视觉与直播（78..87）
+        youtubeTypeBeatMv           = 78,
+        soundcloudBannerStage       = 79,
+        squareAlbumCoverMv          = 80,
+        vtuberCornerHud             = 81,
+        twitchBottomRibbon          = 82,
+        milkdropDualDeck            = 83,
+        spectral3dGallery           = 84,
+        wovenNeonStage              = 85,
+        beatmakerLiveStream         = 86,
+        minimalMilkdropBar          = 87,
+
+        // 全屏指挥台（88..94）
+        fullMilkdropCinema          = 88,
+        fullMasteringLab            = 89,
+        fullBeatmakerWall           = 90,
+        fullDualVisualStage         = 91,
+        fullBroadcastControl        = 92,
+        fullSoundDesignerWall       = 93,
+        fullLofiRadioLounge         = 94,
+
+        // Stick 横条 & 侧栏扩展（95..100）
+        stickBarBeatmaker           = 95,
+        stickBarMastering           = 96,
+        stickBarRadio               = 97,
+        stickSideBeatmaker          = 98,
+        stickSideMastering          = 99,
+        stickSideVisuals            = 100
     };
     std::function<void(LayoutPreset)> onLayoutPresetChanged;
     void setActiveLayoutPresetId (int presetId) noexcept { activeLayoutPresetId_ = presetId; }
@@ -1266,8 +1329,10 @@ public:
     std::function<void()> onRestorePrePresetLayoutClicked;
     std::function<void()> onUserEditedLayout;
     void showPresetRestoreBanner (const juce::String& switchedToName);
+    void showShortCodeImportBanner (const juce::String& previewSummary, const juce::String& canonicalToken);
     void hidePresetRestoreBanner();
     bool isPresetRestoreBannerVisible() const noexcept;
+    bool isShortCodeImportBannerVisible() const noexcept;
     void setHideRestoreBannerForCapture (bool hide) noexcept;
 
     // stick 驻留态：把"当前条状预设"的名字回写到下拉 placeholder。
@@ -1304,6 +1369,10 @@ public:
 
     // P09: 3-Second Desk Share Card dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenShareCardClicked;
+    std::function<void()> onCopyDeskShortCodeClicked;
+    std::function<void()> onPasteDeskShortCodeClicked;
+    std::function<void (const juce::String&)> onApplyShortCodeBannerClicked;
+    std::function<void (const juce::String&)> onDismissShortCodeBannerClicked;
     // P08: WYSIWYG Beat Visual MV Exporter dialog callback (Standalone & VST3 preset popup / canvas menu / More overflow bar)
     std::function<void()> onOpenExportVideoClicked;
     juce::StringArray     getActiveModuleDisplayNames() const;
@@ -1655,15 +1724,14 @@ private:
     int              fpsLimit = 120; // 30 / 60 / 120 / 0（0=无上限）
     juce::String     powerStatusOverride_;
 
-    // 界面语言切换按钮（FPS 区右侧、分割线之后）
-    //   · 文案 = 当前语言短标签（"EN" / "中"，不参与翻译）
-    //   · 点击：2 种语言时直接循环切换；3 种及以上弹出语言菜单
-    //   · 真正的切换由 y2k::i18n::setLanguage 广播，Editor 统一换字体 + 刷新
-    juce::TextButton langBtn;
-    void showLanguageChooser();
+    // 界面语言选择下拉框（FPS 区右侧、分割线之后）
+    //   · 折叠态显示当前语言自称（English / 简体中文 / 繁體中文 / 日本語 / 한국어 ...）
+    //   · 展开态弹出全部语言列表（code + 自称），切换由 y2k::i18n::setLanguage 广播
+    y2k::ui::LanguageDropdownBox langBox;
 public:
-    // 语言切换后由 Editor 调用：刷新语言按钮文案并重排工具栏
+    // 语言切换后由 Editor 调用：刷新语言下拉框选中项并重排工具栏
     void refreshLanguageUi();
+    juce::ComboBox& getLanguageDropdownForTest() noexcept { return langBox; }
 private:
 
     // FFT size 按钮（反馈 #7）：位于 FPS 区与 Grid 按钮之间，
@@ -1842,6 +1910,8 @@ private:
     static constexpr int kPresetActionShareCard        = 1008;
     static constexpr int kPresetActionExportVideo      = 1009;
     static constexpr int kPresetActionRestorePrePreset = 1010;
+    static constexpr int kPresetActionCopyShortCode    = 1011;
+    static constexpr int kPresetActionPasteShortCode   = 1012;
 
     int              activeLayoutPresetId_ = -1;
     juce::File       lastPresetDirectory_;

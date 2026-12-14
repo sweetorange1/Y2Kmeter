@@ -2,6 +2,7 @@
 
 #include "source/audio/SupportedAudioFormats.h"
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/HoverHelp.h"
 #include "source/ui/ModuleStickyBackup.h"
 #include "source/ui/PinkXPStyle.h"
@@ -1625,6 +1626,7 @@ void TrackCardModule::setTrackTitle (const juce::String& title)
     if (trackTitle_ == trimmed) return;
     trackTitle_ = trimmed;
     saveStickyBackupIfPrimary();
+    y2k::ach::reportTrackCardEdited();
     repaint();
 }
 
@@ -1634,6 +1636,7 @@ void TrackCardModule::setProducerCredit (const juce::String& credit)
     if (producerCredit_ == trimmed) return;
     producerCredit_ = trimmed;
     saveStickyBackupIfPrimary();
+    y2k::ach::reportTrackCardEdited();
     repaint();
 }
 

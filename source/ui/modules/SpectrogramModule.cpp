@@ -70,6 +70,30 @@ SpectrogramModule::SpectrogramModule (AnalyserHub& h)
         lastAppearanceGen_ = PinkXP::getAppearanceGeneration();
         lastFontGen_       = PinkXP::getFontGeneration();
         refreshSpectrogramColours();
+
+        const bool themeDrivenPalette = (colourScheme == ColourScheme::Theme
+                                      || colourScheme == ColourScheme::DualAccent);
+        if (! themeDrivenPalette)
+        {
+            if (PinkXP::isThemeLivePreviewActive() && requestGlFrameOnly())
+                return;
+            buildGlSnapshot();
+            repaint();
+            return;
+        }
+
+        // 实时拖动调色期间仅刷新 GL 纹理色板，避免频繁整图软件重绘阻塞消息线程
+        if (PinkXP::isThemeLivePreviewActive() && glDirectActive.load (std::memory_order_acquire))
+        {
+            rebuildPaletteLut();
+            texCacheValid_ = false;
+            lastBuiltWriteCol_ = -1;
+            imageBufDirty_ = true;
+            buildGlSnapshot();
+            requestGlFrameOnly();
+            return;
+        }
+
         invalidateVisualGrading (true, false);
     });
 
@@ -1356,12 +1380,13 @@ void SpectrogramModule::writeLatestColumnToImage()
 
 void SpectrogramModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isTransparentBackdrop())
-        return;
-    if (PinkXP::isGreenScreenBackdrop())
+    if (PinkXP::shouldHideModuleBackplate())
     {
-        g.setColour (PinkXP::chromaKeyGreen());
-        g.fillRect (canvas);
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (canvas);
+        }
         return;
     }
     PinkXP::Craft::drawPanelWell (g, canvas, PinkXP::content, PinkXP::WellKind::canvas);
@@ -1372,7 +1397,7 @@ void SpectrogramModule::drawBackground (juce::Graphics& g, juce::Rectangle<int> 
 // ----------------------------------------------------------
 void SpectrogramModule::drawAxisLabels (juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
-    if (PinkXP::isChromaKeySkin())
+    if (PinkXP::shouldHideModuleGuides())
         return;
     if (! showGrid && ! showLabels)
         return;

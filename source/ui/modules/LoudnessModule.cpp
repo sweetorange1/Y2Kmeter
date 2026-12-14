@@ -779,7 +779,7 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     // 正常模式下的灯条样式已把 panel surface 烘焙进 staticLayer，避免重复刷一次全区渐变。
-    if (style != Style::ledBars || PinkXP::isChromaKeySkin())
+    if (style != Style::ledBars || PinkXP::shouldHideModuleBackplate())
         PinkXP::Craft::fillPanelSurface (g, contentBounds);
 
     if (style == Style::ledBars) paintLedBars (g, contentBounds);
@@ -802,7 +802,7 @@ void LoudnessModule::paintReadouts(juce::Graphics& g, juce::Rectangle<int>)
                                  rdFlash[r], pulsePhase + 2.0f * (float) slot, colorMode);
 
         // 在 LUFS 读数卡片底部进度条位置绘制目标响度参考刻度
-        if (r <= rI && tgt >= floorDb && tgt <= 0.0f && ! PinkXP::isChromaKeySkin())
+        if (r <= rI && tgt >= floorDb && tgt <= 0.0f && ! PinkXP::shouldHideModuleGuides())
         {
             const float tgtNorm = juce::jlimit (0.0f, 1.0f, juce::jmap (tgt, floorDb, 0.0f, 0.0f, 1.0f));
             const int x = rr.second.getX() + 6 + juce::roundToInt (tgtNorm * (float) juce::jmax (1, rr.second.getWidth() - 12));

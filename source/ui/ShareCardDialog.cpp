@@ -1,6 +1,7 @@
 #include "source/ui/ShareCardDialog.h"
 
 #include "source/i18n/Localisation.h"
+#include "source/steam/Y2KAchievements.h"
 #include "source/ui/ClipboardImage.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/RememberedFolder.h"
@@ -513,6 +514,12 @@ juce::String ShareCardContent::resolveStatusNote() const
            #endif
         case StatusKind::copyError:
             return y2k::tr ("Could not write to clipboard - try Save PNG instead.");
+        case StatusKind::codeCopiedOk:
+            return statusCustomText_.isNotEmpty() ? statusCustomText_
+                                                  : y2k::tr ("Desk short code copied! Paste into comments.");
+        case StatusKind::codeCopyError:
+            return statusCustomText_.isNotEmpty() ? statusCustomText_
+                                                  : y2k::tr ("Could not generate desk short code.");
         case StatusKind::savedOk:
         {
             const juce::String prefix = (lastSavedFormat_ == ShareCardImageFormat::jpg)  ? y2k::tr ("Saved JPG:")
@@ -678,16 +685,27 @@ void ShareCardContent::rebuildLayout()
         ratioBtns_[i].bounds = { x, rWork.getY(), w, ratioH };
     }
 
-    // 2) Bottom footer row: [Copy to Clipboard] | [Save PNG/JPG/WEBP] | [Open Folder]
+    // 2) Bottom footer row: [Copy to Clipboard] | [Save PNG/JPG/WEBP] | ([Copy Code]?) | [Open Folder]
     const int footerH = PinkXP::ui (36);
     footerRc_ = body.removeFromBottom (footerH);
     body.removeFromBottom (PinkXP::ui (6));
 
     auto fWork = footerRc_;
     const int fGap  = PinkXP::ui (8);
-    const int openW = juce::jmin (PinkXP::ui (126), juce::jmax (PinkXP::ui (96), fWork.getWidth() * 23 / 100));
+    const int openW = juce::jmin (PinkXP::ui (116), juce::jmax (PinkXP::ui (92), fWork.getWidth() * 19 / 100));
     openFolderBtnRc_ = fWork.removeFromRight (openW);
     fWork.removeFromRight (fGap);
+
+    if (callbacks_.onCopyShortCodeRequested != nullptr)
+    {
+        const int codeW = juce::jmin (PinkXP::ui (132), juce::jmax (PinkXP::ui (102), fWork.getWidth() * 22 / 100));
+        copyCodeBtnRc_ = fWork.removeFromRight (codeW);
+        fWork.removeFromRight (fGap);
+    }
+    else
+    {
+        copyCodeBtnRc_ = {};
+    }
 
     const int halfW = (fWork.getWidth() - fGap) / 2;
     copyBtnRc_ = { fWork.getX(), fWork.getY(), halfW, footerH };
@@ -829,6 +847,11 @@ void ShareCardContent::paint (juce::Graphics& g)
                      false, true, false, copyHovered_, pressedId_ == "copy");
     drawCraftButton (g, saveBtnRc_, getSaveButtonTextForTest(), actionFont,
                      false, false, false, saveHovered_, pressedId_ == "save");
+    if (! copyCodeBtnRc_.isEmpty())
+    {
+        drawCraftButton (g, copyCodeBtnRc_, y2k::tr ("Copy Desk Code"), folderFont,
+                         false, false, false, copyCodeHovered_, pressedId_ == "copy_code");
+    }
     drawCraftButton (g, openFolderBtnRc_, y2k::tr ("Open Folder"), folderFont,
                      false, false, ! canOpenFolder, openFolderHovered_, pressedId_ == "open_folder");
 }
@@ -850,12 +873,13 @@ void ShareCardContent::mouseMove (const juce::MouseEvent& e)
     const bool nextRecapture  = recaptureBtnRc_.contains (p);
     const bool nextCopy       = copyBtnRc_.contains (p);
     const bool nextSave       = saveBtnRc_.contains (p);
+    const bool nextCopyCode   = ! copyCodeBtnRc_.isEmpty() && copyCodeBtnRc_.contains (p);
     const bool nextOpenFolder = openFolderBtnRc_.contains (p) && lastSavedFile_.existsAsFile();
 
     if (nextRatio != hoveredRatioIdx_ || nextFmt != hoveredFormatIdx_
         || nextClose != closeHovered_ || nextRecapture != recaptureHovered_
         || nextCopy != copyHovered_ || nextSave != saveHovered_
-        || nextOpenFolder != openFolderHovered_)
+        || nextCopyCode != copyCodeHovered_ || nextOpenFolder != openFolderHovered_)
     {
         hoveredRatioIdx_   = nextRatio;
         hoveredFormatIdx_  = nextFmt;
@@ -863,6 +887,7 @@ void ShareCardContent::mouseMove (const juce::MouseEvent& e)
         recaptureHovered_  = nextRecapture;
         copyHovered_       = nextCopy;
         saveHovered_       = nextSave;
+        copyCodeHovered_   = nextCopyCode;
         openFolderHovered_ = nextOpenFolder;
         repaint();
     }
@@ -872,7 +897,7 @@ void ShareCardContent::mouseExit (const juce::MouseEvent&)
 {
     if (hoveredRatioIdx_ != -1 || hoveredFormatIdx_ != -1
         || closeHovered_ || recaptureHovered_
-        || copyHovered_ || saveHovered_ || openFolderHovered_)
+        || copyHovered_ || saveHovered_ || copyCodeHovered_ || openFolderHovered_)
     {
         hoveredRatioIdx_   = -1;
         hoveredFormatIdx_  = -1;
@@ -880,6 +905,7 @@ void ShareCardContent::mouseExit (const juce::MouseEvent&)
         recaptureHovered_  = false;
         copyHovered_       = false;
         saveHovered_       = false;
+        copyCodeHovered_   = false;
         openFolderHovered_ = false;
         repaint();
     }
@@ -935,6 +961,13 @@ void ShareCardContent::mouseDown (const juce::MouseEvent& e)
     if (saveBtnRc_.contains (p))
     {
         pressedId_ = "save";
+        repaint();
+        return;
+    }
+
+    if (! copyCodeBtnRc_.isEmpty() && copyCodeBtnRc_.contains (p))
+    {
+        pressedId_ = "copy_code";
         repaint();
         return;
     }
@@ -1014,6 +1047,12 @@ void ShareCardContent::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
+    if (id == "copy_code" && ! copyCodeBtnRc_.isEmpty() && copyCodeBtnRc_.contains (p))
+    {
+        triggerCopyShortCodeAction();
+        return;
+    }
+
     if (id == "open_folder" && openFolderBtnRc_.contains (p) && lastSavedFile_.existsAsFile())
     {
         openSavedFolder();
@@ -1063,6 +1102,8 @@ juce::String ShareCardContent::getTooltip()
         return y2k::help::make (y2k::tr ("Copy to Clipboard"), y2k::tr ("Copy the rendered Share Card directly to your clipboard (Ctrl+C / Cmd+C)."));
     if (saveHovered_)
         return y2k::help::make (getSaveButtonTextForTest(), y2k::tr ("Save the full-resolution Share Card in the selected image format (Ctrl+S / Cmd+S)."));
+    if (copyCodeHovered_)
+        return y2k::help::make (y2k::tr ("Copy Desk Code"), y2k::tr ("Copy a compact Y2K-SET:// desk setup short code so viewers can replicate your layout & colors in 1 click."));
     if (openFolderHovered_)
         return y2k::help::make (y2k::tr ("Open Folder"), y2k::tr ("Reveal the saved Share Card image in your system file explorer."));
     if (hoveredFormatIdx_ >= 0 && hoveredFormatIdx_ < (int) formatChips_.size())
@@ -1115,6 +1156,7 @@ bool ShareCardContent::triggerCopyAction()
         statusKind_      = StatusKind::copiedOk;
         if (auto cb = callbacks_.onStatusFeedback)
             cb (y2k::tr ("Share card copied to clipboard!"));
+        y2k::ach::reportShareCardSaved();
     }
     else
     {
@@ -1124,6 +1166,29 @@ bool ShareCardContent::triggerCopyAction()
     }
     repaint();
     return ok;
+}
+
+bool ShareCardContent::triggerCopyShortCodeAction()
+{
+    if (! callbacks_.onCopyShortCodeRequested)
+        return false;
+
+    const juce::String msg = callbacks_.onCopyShortCodeRequested();
+    if (msg.isNotEmpty())
+    {
+        statusCustomText_ = msg;
+        statusIsSuccess_  = true;
+        statusIsError_    = false;
+        statusKind_       = StatusKind::codeCopiedOk;
+        repaint();
+        return true;
+    }
+    statusCustomText_.clear();
+    statusIsSuccess_ = false;
+    statusIsError_   = true;
+    statusKind_      = StatusKind::codeCopyError;
+    repaint();
+    return false;
 }
 
 bool ShareCardContent::saveCardToFile (const juce::File& rawDestFile)
@@ -1160,6 +1225,7 @@ bool ShareCardContent::saveCardToFile (const juce::File& rawDestFile)
                                                                          : y2k::tr ("Saved Desk Share Card PNG!");
             cb (msg);
         }
+        y2k::ach::reportShareCardSaved();
     }
     else
     {

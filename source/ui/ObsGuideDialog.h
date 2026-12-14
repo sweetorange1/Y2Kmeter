@@ -19,6 +19,7 @@
 
 #include "source/preset/VerticalFramePresets.h"
 #include "source/ui/HoverHelp.h"
+#include "source/ui/LanguageDropdownBox.h"
 #include "source/ui/PinkXPStyle.h"
 
 #include <functional>
@@ -78,8 +79,10 @@ public:
     juce::Rectangle<int> getLockCheckboxBoundsForTest() const noexcept { return lockRowRc_; }
     const ObsGuideState& getDisplayedStateForTest() const noexcept { return state_; }
     juce::String         getStatusNoteForTest() const { return resolveStatusNote(); }
+    juce::ComboBox&      getLanguageComboForTest() noexcept { return langCombo_; }
 
 private:
+    y2k::ui::LanguageDropdownBox langCombo_;
     struct ActionBtn
     {
         juce::String         id;

@@ -39,7 +39,9 @@ public:
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     HoverHelp getHoverHelp (juce::Point<int> localPos) const override;
 
-    // 顶部工具切换栏几何查询（供交互与自动化测试使用，#20.2）
+    // 顶部工具切换栏几何查询与全局显隐设置（供交互、菜单设置与自动化测试使用）
+    static bool isQuickSwitchBarEnabled() noexcept;
+    static void setQuickSwitchBarEnabled (bool enabled);
     juce::Rectangle<int> getToolTabBarBounds() const;
     juce::Rectangle<int> getToolTabBounds (y2k::util::ToolKind kind) const;
 

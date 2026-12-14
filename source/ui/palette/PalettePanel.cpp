@@ -307,7 +307,12 @@ void HueRing::mouseDrag(const juce::MouseEvent& e)
     const float dy = (float) (e.getPosition().y - c.y);
     const float dx = (float) (e.getPosition().x - c.x);
     hue_ = y2kpal::wrapHue(std::atan2(dx, -dy) * (180.0f / 3.14159265358979323846f));
-    repaint();
+    const uint32 nowMs = juce::Time::getMillisecondCounter();
+    if ((nowMs - lastDragRepaintMs_) >= 16u)
+    {
+        lastDragRepaintMs_ = nowMs;
+        repaint();
+    }
     if (onHueChanged) onHueChanged(hue_);
 }
 
@@ -1540,12 +1545,17 @@ void PalettePanel::flushLiveApply()
         syncNameEditorColours();
 
     refreshBadge();
-    patternCombo_.lookAndFeelChanged();
-    patternTintCombo_.lookAndFeelChanged();
+    if (! liveDragActive_)
+    {
+        patternCombo_.lookAndFeelChanged();
+        patternTintCombo_.lookAndFeelChanged();
+    }
     previewCard_.repaint();
-    hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
+    if (! hueDragging_)
+        hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
     hueRing_->repaint();
-    repaint();
+    if (! liveDragActive_)
+        repaint();
 }
 
 void PalettePanel::endLiveDrag(bool commitFinal)
@@ -1629,12 +1639,17 @@ void PalettePanel::specChanged()
         syncNameEditorColours();
 
     refreshBadge();
-    patternCombo_.lookAndFeelChanged();
-    patternTintCombo_.lookAndFeelChanged();
+    if (! liveDragActive_)
+    {
+        patternCombo_.lookAndFeelChanged();
+        patternTintCombo_.lookAndFeelChanged();
+    }
     previewCard_.repaint();
-    hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
+    if (! hueDragging_)
+        hueRing_->setContext(spec_.vibe, spec_.neon, (int) spec_.brightness);
     hueRing_->repaint();
-    repaint();
+    if (! liveDragActive_)
+        repaint();
 }
 
 void PalettePanel::regenerateAndRefresh()

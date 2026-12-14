@@ -150,6 +150,27 @@ namespace
                 fill (1, 11, 12, 2, fg);     // crate base
                 break;
 
+            case PresetAccordionIcon::copyCode:
+                // Crisp dual-sheet pixel copy / short-code badge
+                fill (1, 1, 8, 9, fg);       // back sheet
+                fill (2, 2, 6, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (5, 4, 8, 9, fg);       // front sheet
+                fill (6, 5, 6, 7, isHot ? PinkXP::dark : PinkXP::content);
+                fill (7, 6, 4, 1, hi);       // code bar 1
+                fill (7, 8, 4, 1, hi);       // code bar 2
+                fill (7, 10, 3, 1, fg);      // code bar 3
+                break;
+
+            case PresetAccordionIcon::pasteCode:
+                // Pixel clipboard with bright import arrow
+                fill (4, 1, 6, 2, hi);       // clipboard clip
+                fill (2, 2, 10, 11, fg);     // board frame
+                fill (3, 4, 8, 8, isHot ? PinkXP::dark : PinkXP::content);
+                fill (6, 5, 2, 5, hi);       // arrow shaft
+                fill (4, 8, 6, 2, hi);       // arrow head
+                fill (5, 10, 4, 1, hi);
+                break;
+
             case PresetAccordionIcon::grpEveryday:
                 // CRT desktop monitor + stand
                 fill (1, 1, 12, 9, fg);      // monitor bezel
@@ -530,13 +551,16 @@ PresetAccordionPopup::PresetAccordionPopup (PresetAccordionState initialState,
     setOpaque (true);
     setWantsKeyboardFocus (true);
     setMouseClickGrabsKeyboardFocus (true);
+    setLookAndFeel (&getPinkXPLookAndFeel());
     getProperties().set ("toy.optOut", true);
 
     listContent_  = std::make_unique<PresetListContent> (*this);
     listViewport_ = std::make_unique<juce::Viewport> ("presetAccordionViewport");
+    listViewport_->setLookAndFeel (&getPinkXPLookAndFeel());
+    listViewport_->getVerticalScrollBar().setLookAndFeel (&getPinkXPLookAndFeel());
     listViewport_->setViewedComponent (listContent_.get(), false);
     listViewport_->setScrollBarsShown (true, false, true, false);
-    listViewport_->setScrollBarThickness (PinkXP::ui (7));
+    listViewport_->setScrollBarThickness (PinkXP::ui (10));
     listViewport_->setWantsKeyboardFocus (false);
     listViewport_->getProperties().set ("toy.optOut", true);
     addAndMakeVisible (*listViewport_);
@@ -575,6 +599,12 @@ PresetAccordionPopup::~PresetAccordionPopup()
     }
     if (desktopPopup_)
         removeFromDesktop();
+    if (listViewport_ != nullptr)
+    {
+        listViewport_->getVerticalScrollBar().setLookAndFeel (nullptr);
+        listViewport_->setLookAndFeel (nullptr);
+    }
+    setLookAndFeel (nullptr);
 }
 
 juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
@@ -619,8 +649,10 @@ juce::Point<int> PresetAccordionPopup::computeIdealSize() const noexcept
         const auto& u0 = state_.utilityItems[(size_t) ui];
         const bool canPair = state_.utilityItems.size() >= 4
                           && u0.icon != PresetAccordionIcon::restorePrevious
+                          && u0.icon != PresetAccordionIcon::exportVideo
                           && (ui + 1) < (int) state_.utilityItems.size()
                           && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::restorePrevious
+                          && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::exportVideo
                           && utilNeedW (u0) <= colW
                           && utilNeedW (state_.utilityItems[(size_t) (ui + 1)]) <= colW;
         totalH += utilH + utilGap;
@@ -857,8 +889,10 @@ void PresetAccordionPopup::rebuildRowLayouts()
         const auto& u0 = state_.utilityItems[(size_t) ui];
         const bool canPair = state_.utilityItems.size() >= 4
                           && u0.icon != PresetAccordionIcon::restorePrevious
+                          && u0.icon != PresetAccordionIcon::exportVideo
                           && (ui + 1) < (int) state_.utilityItems.size()
                           && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::restorePrevious
+                          && state_.utilityItems[(size_t) (ui + 1)].icon != PresetAccordionIcon::exportVideo
                           && utilNeedW (u0) <= colW
                           && utilNeedW (state_.utilityItems[(size_t) (ui + 1)]) <= colW;
         if (canPair)

@@ -429,7 +429,7 @@ void TempoKeyModule::refreshButtons()
 
 void TempoKeyModule::syncChildChromeVisibility()
 {
-    const bool hideChildren = PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (*this);
+    const bool hideChildren = PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this);
     const float alpha = hideChildren ? 0.0f : 1.0f;
     if (std::abs (btnStartStop.getAlpha() - alpha) > 0.001f)
         btnStartStop.setAlpha (alpha);
