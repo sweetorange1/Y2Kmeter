@@ -1150,6 +1150,8 @@ private:
         void tryRevealAfterFirstGlFrame (bool fromTimer = false);
 
         ModulePanel& module_;
+        juce::Component::SafePointer<ModulePanel> moduleSafe_;
+        bool                 toyListenerAttached_ = false;
         juce::Rectangle<int> savedBounds_;
         std::function<void(ModulePanel&, juce::Rectangle<int>)> onDock_;
         Y2KmeterAudioProcessorEditor* editor_;  // 用于 Milkdrop resize 时触发 GL 重绘 / dock 时恢复请求器

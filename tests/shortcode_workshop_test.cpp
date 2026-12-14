@@ -1253,6 +1253,294 @@ namespace
         y2k::workshop_web::setCacheRootOverride ({});
         tmpRoot.deleteRecursively();
     }
+
+    // 9) Regression test for FloatingModuleWindow teardown UAF (v3.7.0 non-Steam Workshop crash
+    //    at juce::Component::removeMouseListener 0x325026) & non-blocking /apply telemetry:
+    //    - Applying a Workshop preset (like "Welcome to iisaac Sound Dept. Store" with floating
+    //      winamp_player + floating utility Notes + Perler sticker) while floating windows are open
+    //      calls closeAllFloatingWindowsForLayoutSwap() -> MUST destroy FloatingModuleWindow BEFORE
+    //      deleting ModulePanel so ~FloatingModuleWindow never dereferences a freed module_.
+    //    - Reverting Workshop preset & destroying Editor with live always-floating Winamp/VirtuPet
+    //      MUST likewise destroy FloatingModuleWindow BEFORE deleting ModulePanel (zero UAF).
+    //    - Community Workshop download MUST notify UI immediately after ZIP unpack without
+    //      blocking on the fire-and-forget /apply counter HTTP POST.
+    void testFloatingWindowWorkshopApplyAndExitNoUaf()
+    {
+        auto makeDeptStoreLikePkg = [] (const juce::String& title, const juce::File& stickerDir)
+        {
+            y2k::preset::PresetPackage pkg;
+            pkg.kind       = y2k::preset::PresetKind::fullSetup;
+            pkg.title      = title;
+            pkg.refCanvasW = 1280;
+            pkg.refCanvasH = 720;
+            pkg.sourceDir  = stickerDir;
+
+            pkg.theme.present   = true;
+            pkg.theme.isCustom  = false;
+            pkg.theme.themeId   = (int) PinkXP::ThemeId::blackPink;
+            pkg.theme.skinId    = (int) PinkXP::SkinId::pinkXP;
+            pkg.theme.themeName = "Black Pink";
+
+            pkg.layoutTree = juce::ValueTree ("PBEQ_Layout");
+            auto addDocked = [&] (const char* type, int id, int x, int y, int w, int h)
+            {
+                juce::ValueTree m ("Module");
+                m.setProperty ("type", type, nullptr);
+                m.setProperty ("id",   id,   nullptr);
+                m.setProperty ("x",    x,    nullptr);
+                m.setProperty ("y",    y,    nullptr);
+                m.setProperty ("w",    w,    nullptr);
+                m.setProperty ("h",    h,    nullptr);
+                pkg.layoutTree.appendChild (m, nullptr);
+            };
+            addDocked ("visual_stage",  1,   0,   0, 320, 240);
+            addDocked ("spectrum",      2, 320,   0, 360, 240);
+            addDocked ("stereo_field",  3,   0, 240, 320, 220);
+            addDocked ("spectrogram3d", 4, 320, 240, 360, 220);
+            addDocked ("waveform",      5, 680,   0, 300, 240);
+
+            if (stickerDir.getChildFile ("stickers/sticker_0.png").existsAsFile())
+            {
+                juce::ValueTree p ("Perler");
+                p.setProperty ("relPath",  "stickers/sticker_0.png", nullptr);
+                p.setProperty ("x",        40,  nullptr);
+                p.setProperty ("y",        40,  nullptr);
+                p.setProperty ("cellsW",   32,  nullptr);
+                p.setProperty ("cellsH",   32,  nullptr);
+                p.setProperty ("cellSize", 2,   nullptr);
+                pkg.layoutTree.appendChild (p, nullptr);
+            }
+
+            pkg.floatingTree = juce::ValueTree ("PBEQ_FloatingModules");
+            {
+                juce::ValueTree f1 ("Module");
+                f1.setProperty ("floating",     1,               nullptr);
+                f1.setProperty ("manualDetach", 1,               nullptr);
+                f1.setProperty ("type",         "winamp_player", nullptr);
+                f1.setProperty ("id",           "f1",            nullptr);
+                f1.setProperty ("x",            80,              nullptr);
+                f1.setProperty ("y",            80,              nullptr);
+                f1.setProperty ("w",            275,             nullptr);
+                f1.setProperty ("h",            116,             nullptr);
+                f1.setProperty ("sw",           275,             nullptr);
+                f1.setProperty ("sh",           116,             nullptr);
+                f1.setProperty ("relScreenX",   0.15,            nullptr);
+                f1.setProperty ("relScreenY",   0.15,            nullptr);
+                pkg.floatingTree.appendChild (f1, nullptr);
+            }
+            {
+                juce::ValueTree f2 ("Module");
+                f2.setProperty ("floating",     1,         nullptr);
+                f2.setProperty ("manualDetach", 1,         nullptr);
+                f2.setProperty ("type",         "utility", nullptr);
+                f2.setProperty ("id",           "f2",      nullptr);
+                f2.setProperty ("x",            420,       nullptr);
+                f2.setProperty ("y",            120,       nullptr);
+                f2.setProperty ("w",            304,       nullptr);
+                f2.setProperty ("h",            240,       nullptr);
+                f2.setProperty ("sw",           304,       nullptr);
+                f2.setProperty ("sh",           240,       nullptr);
+                f2.setProperty ("relScreenX",   0.45,      nullptr);
+                f2.setProperty ("relScreenY",   0.20,      nullptr);
+                juce::ValueTree st ("state");
+                st.setProperty ("tool", 6, nullptr);
+                f2.appendChild (st, nullptr);
+                pkg.floatingTree.appendChild (f2, nullptr);
+            }
+            return pkg;
+        };
+
+        const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("y2k_float_uaf_reg_"
+                                               + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        tmpDir.deleteRecursively();
+        tmpDir.getChildFile ("stickers").createDirectory();
+        {
+            juce::Image img (juce::Image::ARGB, 16, 16, true, juce::SoftwareImageType {});
+            img.clear (img.getBounds(), juce::Colours::hotpink);
+            if (auto os = tmpDir.getChildFile ("stickers/sticker_0.png").createOutputStream())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (img, *os);
+            }
+        }
+
+        // Part A: Standalone Editor live floating window creation -> Workshop swap -> Revert -> Editor destroy
+        for (int cycle = 0; cycle < 2; ++cycle)
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            Y2KmeterAudioProcessor processor;
+            auto editor = std::unique_ptr<Y2KmeterAudioProcessorEditor> (
+                dynamic_cast<Y2KmeterAudioProcessorEditor*> (processor.createEditor()));
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+
+            expect (editor != nullptr, "Floating UAF test created Standalone editor (cycle " + juce::String (cycle) + ")");
+            if (editor == nullptr)
+                break;
+
+            editor->setBounds (0, 0, 1280, 720);
+            editor->resized();
+
+            const auto pkgA = makeDeptStoreLikePkg ("Welcome to iisaac Sound Dept. Store", tmpDir);
+            const auto pkgB = makeDeptStoreLikePkg ("Welcome to iisaac Sound Dept. Store v2", tmpDir);
+            y2k::preset::ApplyOptions opts;
+            opts.allowWindowResize = false;
+
+            juce::String err;
+            expect (editor->applyWorkshopPresetPackage (pkgA, err, opts),
+                    "Apply #1 (floating winamp + utility + sticker) ok: " + err);
+            expect (editor->getFloatingWindowCount() == 2 && editor->hasFloatingWinampWindow(),
+                    "Apply #1 created 2 live floating windows including always-floating Winamp");
+
+            // Apply #2 while both floating windows are live -> triggers closeAllFloatingWindowsForLayoutSwap()
+            err.clear();
+            expect (editor->applyWorkshopPresetPackage (pkgB, err, opts),
+                    "Apply #2 over live floating windows completes without UAF: " + err);
+            expect (editor->getFloatingWindowCount() == 2 && editor->hasFloatingWinampWindow(),
+                    "Apply #2 replaced both floating windows cleanly");
+
+            // Revert pre-apply snapshot -> triggers closeAllFloatingWindowsForLayoutSwap() again
+            expect (editor->revertWorkshopPreApplySnapshot(),
+                    "Revert Workshop preset cleanly tears down live floating windows without UAF");
+
+            // Re-apply pkgA and destroy editor directly while always-floating Winamp + utility are open
+            // -> exercises ~Y2KmeterAudioProcessorEditor() floating teardown path!
+            err.clear();
+            expect (editor->applyWorkshopPresetPackage (pkgA, err, opts),
+                    "Apply #3 re-creates live floating windows before Editor teardown: " + err);
+            expect (editor->getFloatingWindowCount() == 2, "2 live floating windows active before ~Editor");
+
+            editor.reset();
+        }
+
+        // Part B: Verify webRequestDownload notifies UI immediately without blocking on slow /apply POST
+        {
+            juce::StreamingSocket serverSock;
+            int port = 0;
+            for (int candidate = 46710; candidate < 46790; ++candidate)
+            {
+                if (serverSock.createListener (candidate, "127.0.0.1"))
+                {
+                    port = candidate;
+                    break;
+                }
+            }
+            expect (port > 0, "Non-blocking /apply latency test bound loopback server");
+            if (port > 0)
+            {
+                const auto pkgSrcDir = tmpDir.getChildFile ("pkg_src");
+                auto samplePkg = makeRichSamplePackage();
+                juce::String pErr;
+                expect (y2k::preset::writePackageToDirectory (samplePkg, pkgSrcDir, pErr), "write sample pkg for download test");
+                juce::MemoryBlock zipBytes;
+                expect (y2k::preset::packPackageDirectoryToZip (pkgSrcDir, zipBytes, pErr), "pack sample zip for download test");
+
+                std::atomic<bool> stopSrv { false };
+                std::atomic<bool> applyPostReceived { false };
+                std::thread srvThread ([&]()
+                {
+                    while (! stopSrv.load (std::memory_order_acquire))
+                    {
+                        if (serverSock.waitUntilReady (true, 40) <= 0)
+                            continue;
+                        std::unique_ptr<juce::StreamingSocket> cli (serverSock.waitForNextConnection());
+                        if (cli == nullptr)
+                            continue;
+                        char buf[4096];
+                        std::string raw;
+                        if (cli->waitUntilReady (true, 1000) > 0)
+                        {
+                            const int n = cli->read (buf, (int) sizeof (buf), false);
+                            if (n > 0)
+                                raw.append (buf, (size_t) n);
+                        }
+                        const auto reqStr = juce::String::fromUTF8 (raw.data(), (int) raw.size());
+                        const auto first = reqStr.upToFirstOccurrenceOf ("\r\n", false, false);
+                        const auto path  = first.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false);
+
+                        if (path.startsWith ("/api/workshop/items/W78/apply"))
+                        {
+                            applyPostReceived.store (true, std::memory_order_release);
+                            // Simulate slow telemetry endpoint (900ms) while client should already have notified UI
+                            for (int k = 0; k < 18 && ! stopSrv.load (std::memory_order_acquire); ++k)
+                                juce::Thread::sleep (50);
+                            const std::string body = "{\"ok\":true}";
+                            const std::string hdr  = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                                   + std::to_string (body.size()) + "\r\n\r\n" + body;
+                            cli->write (hdr.data(), (int) hdr.size());
+                        }
+                        else if (path.startsWith ("/api/workshop/items/W78/package"))
+                        {
+                            const std::string hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nConnection: close\r\nContent-Length: "
+                                                  + std::to_string (zipBytes.getSize()) + "\r\n\r\n";
+                            cli->write (hdr.data(), (int) hdr.size());
+                            cli->write (zipBytes.getData(), (int) zipBytes.getSize());
+                        }
+                        else if (path.startsWith ("/api/workshop/items/W78"))
+                        {
+                            const std::string body = "{\"ok\":true,\"item\":{\"code_id\":\"W78\",\"title\":\"Fast Sub&Apply\",\"kind\":\"full\",\"package_url\":\"/api/workshop/items/W78/package\"}}";
+                            const std::string hdr  = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                                   + std::to_string (body.size()) + "\r\n\r\n" + body;
+                            cli->write (hdr.data(), (int) hdr.size());
+                        }
+                        else
+                        {
+                            const std::string hdr = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                            cli->write (hdr.data(), (int) hdr.size());
+                        }
+                    }
+                });
+
+                const auto dlCache = tmpDir.getChildFile ("web_cache");
+                y2k::workshop_web::shutdown();
+                y2k::workshop_web::setCacheRootOverride (dlCache);
+                y2k::workshop_web::setBaseUrl ("http://127.0.0.1:" + juce::String (port));
+                y2k::workshop_web::ensureRegistered();
+                y2k::steam::workshop::setActiveSource (y2k::steam::workshop::ActiveSource::communityWeb);
+
+                const auto w78Id = y2k::steam::workshop::encodeCommunityItemId (false, 78);
+                std::atomic<bool> notified { false };
+                const int tok = y2k::steam::workshop::addItemsChangedListener ([&] (y2k::steam::workshop::ItemId id)
+                {
+                    if (id == w78Id)
+                        notified.store (true, std::memory_order_release);
+                });
+
+                const auto t0 = juce::Time::getMillisecondCounter();
+                y2k::steam::workshop::subscribe (w78Id, nullptr);
+                const auto deadline = t0 + 5000;
+                while (! notified.load (std::memory_order_acquire) && juce::Time::getMillisecondCounter() < deadline)
+                {
+                   #if JUCE_WINDOWS
+                    MSG msg {};
+                    while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage (&msg);
+                        DispatchMessageW (&msg);
+                    }
+                   #endif
+                    juce::Thread::sleep (5);
+                }
+                const auto elapsedMs = juce::Time::getMillisecondCounter() - t0;
+                y2k::steam::workshop::removeItemsChangedListener (tok);
+
+                const auto st = y2k::steam::workshop::getLocalItemState (w78Id);
+                expect (notified.load (std::memory_order_acquire) && st.installed && ! st.downloading,
+                        "Sub & Apply unpacked and notified UI cleanly");
+                expect (elapsedMs < 700,
+                        "UI notified before 900ms slow /apply telemetry finished (elapsed=" + juce::String ((int) elapsedMs) + "ms)");
+
+                stopSrv.store (true, std::memory_order_release);
+                y2k::workshop_web::shutdown();
+                serverSock.close();
+                if (srvThread.joinable())
+                    srvThread.join();
+                y2k::workshop_web::setCacheRootOverride ({});
+            }
+        }
+
+        tmpDir.deleteRecursively();
+    }
 } // namespace
 
 int main()
@@ -1265,6 +1553,7 @@ int main()
     testRealWebWorkshopBackendNoDeadlockAndLifecycle();
     testCommunityPendingSubmissionAndResubmitFlow();
     testWorkshopSecurityAndIntegrityFixes();
+    testFloatingWindowWorkshopApplyAndExitNoUaf();
     testCommunityWorkshopI18nAndZeroSteamLeak();
     testLiveEditorShortCodeFlowAndOffscreenShots();
 

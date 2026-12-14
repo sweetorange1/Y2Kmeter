@@ -1036,15 +1036,6 @@ namespace
 
             juce::File folder;
             const bool ok = ensurePackageMaterialized (meta, folder, nullptr, err);
-            if (ok)
-            {
-                // Fire-and-forget apply counter telemetry
-                juce::String dummy;
-                int st = 0;
-                juce::String postErr;
-                httpPostJson (resolveUrl (baseUrl, "/api/workshop/items/" + meta.codeId + "/apply"),
-                              "{}", dummy, st, postErr, 4000);
-            }
 
             {
                 std::lock_guard<std::mutex> lk (state().mutex);
@@ -1055,11 +1046,23 @@ namespace
                     state().lastDownloadErrors[id] = err.isNotEmpty() ? err : juce::String ("Download failed.");
             }
 
+            // Notify UI immediately once package bytes are verified and unpacked so
+            // "Sub & Apply" does not stall waiting for the fire-and-forget /apply telemetry POST.
             juce::MessageManager::callAsync ([id]()
             {
                 if (! state().shuttingDown.load (std::memory_order_acquire))
                     y2k::steam::workshop::detail::notifyItemsChanged (id);
             });
+
+            if (ok && ! state().shuttingDown.load (std::memory_order_acquire))
+            {
+                // Fire-and-forget apply counter telemetry
+                juce::String dummy;
+                int st = 0;
+                juce::String postErr;
+                httpPostJson (resolveUrl (baseUrl, "/api/workshop/items/" + meta.codeId + "/apply"),
+                              "{}", dummy, st, postErr, 4000);
+            }
         });
         return true;
     }

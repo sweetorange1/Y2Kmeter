@@ -2396,6 +2396,7 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
                             juce::DocumentWindow::minimiseButton,
                             false)
     , module_(module)
+    , moduleSafe_(&module)
     , savedBounds_(savedBounds)
     , onDock_(std::move(onDock))
     , editor_(editor)
@@ -2421,7 +2422,10 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::FloatingModuleWindow(
     // Toybox：浮动态模块脱离 Editor 组件树，Editor 级全局监听器收不到它的
     //   鼠标事件，需把 director 作为 MouseListener 直接挂到面板上（§11.2）。
     if (editor_ != nullptr && editor_->toyDirector != nullptr)
+    {
         module_.addMouseListener (editor_->toyDirector.get(), true);
+        toyListenerAttached_ = true;
+    }
 
     // 悬停提示：挂到 glHost_ 内，与模块共享浮窗 OpenGL 合成层，不会被子 GL HWND 遮挡
     tooltip_ = std::make_unique<Y2KTooltipWindow> (&glHost_);
@@ -2432,21 +2436,20 @@ Y2KmeterAudioProcessorEditor::FloatingModuleWindow::~FloatingModuleWindow()
 {
     // 最先解绑 GL 上下文：保证 GL 线程彻底退出并释放本上下文 VBO/FBO/纹理，
     //   再销毁子组件/监听器，杜绝悬垂引用或跨上下文资源泄漏。
+    cancelAsyncUpdates();
     detachGlContext (false, true);
     cancelCloakReveal (false);
 
     tooltip_.reset();
     detachHostedModule();
     clearContentComponent();
-
-    if (editor_ != nullptr && editor_->toyDirector != nullptr)
-        module_.removeMouseListener (editor_->toyDirector.get());
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::GlHostComponent::resized()
 {
     if (owner_.moduleAttached_)
-        owner_.module_.setBounds (getLocalBounds());
+        if (auto* mod = owner_.moduleSafe_.getComponent())
+            mod->setBounds (getLocalBounds());
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachHostedModule()
@@ -2454,18 +2457,39 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::attachHostedModule()
     if (moduleAttached_)
         return;
 
-    glHost_.addAndMakeVisible (module_);
+    auto* mod = moduleSafe_.getComponent();
+    if (mod == nullptr)
+        return;
+
+    if (! toyListenerAttached_ && editor_ != nullptr && editor_->toyDirector != nullptr)
+    {
+        mod->addMouseListener (editor_->toyDirector.get(), true);
+        toyListenerAttached_ = true;
+    }
+
+    glHost_.addAndMakeVisible (*mod);
     moduleAttached_ = true;
-    module_.setBounds (glHost_.getLocalBounds());
+    mod->setBounds (glHost_.getLocalBounds());
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::detachHostedModule()
 {
+    if (toyListenerAttached_)
+    {
+        toyListenerAttached_ = false;
+        if (auto* mod = moduleSafe_.getComponent();
+            mod != nullptr && editor_ != nullptr && editor_->toyDirector != nullptr)
+        {
+            mod->removeMouseListener (editor_->toyDirector.get());
+        }
+    }
+
     if (! moduleAttached_)
         return;
 
     moduleAttached_ = false;
-    glHost_.removeChildComponent (&module_);
+    if (auto* mod = moduleSafe_.getComponent())
+        glHost_.removeChildComponent (mod);
 }
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::beginCloakUntilFirstGlFrame()
@@ -2561,8 +2585,12 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::tryRevealAfterFirstGlFr
 
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& g)
 {
+    auto* mod = moduleSafe_.getComponent();
+    if (mod == nullptr)
+        return;
+
    #if JUCE_WINDOWS
-    if (module_.getModuleType() == ModuleType::milkdrop)
+    if (mod->getModuleType() == ModuleType::milkdrop)
     {
         g.fillAll (PinkXP::isGreenScreenBackdrop() ? PinkXP::chromaKeyGreen() : PinkXP::face);
         return;
@@ -2573,9 +2601,9 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::paint (juce::Graphics& 
     //   其余模式下（因 OpenGLContext 挂在子组件 glHost_ 上，WM_PAINT 不会进入 module_）
     //   用卡片底色或绿幕色兜底，避免未覆盖区域透出未初始化黑底。
     const bool wantFramelessAlpha = PinkXP::isTransparentBackdrop()
-        || (module_.usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
+        || (mod->usesCustomFramelessChrome() && ! PinkXP::isGreenScreenBackdrop());
     if (wantFramelessAlpha
-        || module_.getModuleType() == ModuleType::virtuPet)
+        || mod->getModuleType() == ModuleType::virtuPet)
         return;
 
     if (glEnabledForModule_ || usesNativeLayeredAlpha())
@@ -3379,7 +3407,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::minimisationStateChange
     if (! isNowMinimised)
     {
         requestGlFrame();
-        if (editor_ != nullptr && ! editor_->editorBeingDestructed && module_.requiresAlwaysFloating())
+        if (auto* mod = moduleSafe_.getComponent();
+            mod != nullptr && editor_ != nullptr && ! editor_->editorBeingDestructed && mod->requiresAlwaysFloating())
             editor_->enforceAlwaysFloatingAboveMain();
     }
 }
@@ -3497,10 +3526,12 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setExportBusyLocked (bo
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::handleAsyncUpdate()
 {
     if (editor_ == nullptr) return;
+    auto* mod = moduleSafe_.getComponent();
+    if (mod == nullptr) return;
 
     // 仅 Milkdrop 浮窗仍依赖 Editor 共享帧尺寸探测；其余模块已有独立 GL 上下文，
     //   无需拖动浮窗时多余触发主窗口全屏重绘。
-    if (module_.getModuleType() == ModuleType::milkdrop)
+    if (mod->getModuleType() == ModuleType::milkdrop)
         editor_->repaint();
     else
         requestGlFrame();
@@ -3514,7 +3545,7 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::handleAsyncUpdate()
     // 更新 workspace 浮动状态屏幕坐标（持久化用）
     if (editor_->workspace)
         editor_->workspace->updateFloatingStateScreenBounds(
-            module_.getModuleId(), persistBounds);
+            mod->getModuleId(), persistBounds);
 }
 
 juce::BorderSize<int> Y2KmeterAudioProcessorEditor::FloatingModuleWindow::getBorderThickness() const
@@ -6614,18 +6645,23 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     {
         if (wnd != nullptr)
         {
+            wnd->cancelAsyncUpdates();
             wnd->detachGlContext (false, true);
+            ModulePanel* contentToDelete = nullptr;
             if (auto* content = wnd->getHostedModule())
             {
                 const auto savedBounds = wnd->getSavedBounds();
                 content->setFloating (false);
                 wnd->detachHostedModule();
                 if (content->requiresAlwaysFloating() || workspace == nullptr)
-                    delete content;
+                    contentToDelete = content;
                 else
                     workspace->dockModule(*content, savedBounds);
             }
+            // Must destroy FloatingModuleWindow BEFORE deleting content so
+            // ~FloatingModuleWindow() / DestroyWindow callbacks never touch a freed ModulePanel.
             wnd.reset();
+            delete contentToDelete;
         }
     }
     floatingWindows_.clear();
@@ -17922,6 +17958,7 @@ void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
             continue;
         wnd->cancelAsyncUpdates();
         wnd->detachGlContext (false, true);
+        ModulePanel* contentToDelete = nullptr;
         if (auto* content = wnd->getHostedModule())
         {
             if (content->getModuleType() == ModuleType::milkdrop)
@@ -17929,9 +17966,12 @@ void Y2KmeterAudioProcessorEditor::closeAllFloatingWindowsForLayoutSwap()
             // Keep content->isFloating() == true during deletion so MilkdropModule::GLView
             // DetachOpenGL does not prematurely resume Editor GL before the new layout loads.
             wnd->detachHostedModule();
-            delete content;
+            contentToDelete = content;
         }
+        // Must destroy FloatingModuleWindow BEFORE deleting content so
+        // ~FloatingModuleWindow() / DestroyWindow callbacks never touch a freed ModulePanel.
         wnd.reset();
+        delete contentToDelete;
     }
     floatingWindows_.clear();
     floating_milkdrop_count_ = 0;
