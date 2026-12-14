@@ -16,8 +16,18 @@
 #include "source/network/UpdateChecker.h"
 #include "source/Y2KLogging.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace y2k {
 namespace ui {
+
+namespace {
+std::vector<juce::Component::SafePointer<UpdateDialog>>& liveDialogs() {
+  static std::vector<juce::Component::SafePointer<UpdateDialog>> list;
+  return list;
+}
+}  // namespace
 
 // ==========================================================
 // 构造
@@ -35,6 +45,12 @@ UpdateDialog::UpdateDialog(const y2k::network::UpdateInfo& info,
 }
 
 UpdateDialog::~UpdateDialog() {
+  auto& list = liveDialogs();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [this](const juce::Component::SafePointer<UpdateDialog>& sp) {
+                              return sp == nullptr || sp.getComponent() == this;
+                            }),
+             list.end());
   if (langSubToken_ > 0)
     y2k::i18n::unsubscribe(langSubToken_);
   if (themeSubToken_ >= 0)
@@ -341,6 +357,22 @@ void UpdateDialog::CloseDialog() {
   });
 }
 
+void UpdateDialog::CloseAll() {
+  auto snap = std::move(liveDialogs());
+  liveDialogs().clear();
+  for (auto& sp : snap) {
+    if (auto* dlg = sp.getComponent()) {
+      dlg->closing_  = true;
+      dlg->settings_ = nullptr;
+      dlg->onClose_  = nullptr;
+      dlg->setVisible(false);
+      if (dlg->isOnDesktop())
+        dlg->removeFromDesktop();
+      delete dlg;
+    }
+  }
+}
+
 // ==========================================================
 // ShowInComponent（静态工厂）
 //
@@ -374,6 +406,7 @@ UpdateDialog* UpdateDialog::ShowInComponent(
   }
 
   auto* dlg = new UpdateDialog(info, settings, std::move(onClose));
+  liveDialogs().push_back(juce::Component::SafePointer<UpdateDialog>(dlg));
 
   dlg->addToDesktop(juce::ComponentPeer::windowIsTemporary);
 #if JUCE_WINDOWS

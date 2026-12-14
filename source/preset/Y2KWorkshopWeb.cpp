@@ -62,6 +62,7 @@ namespace
         std::unordered_map<uint64_t, juce::String>         submissionIdToCode;
         std::unordered_map<uint64_t, juce::String>         lastDownloadErrors;
         std::unordered_set<uint64_t>                       downloadingIds;
+        std::unordered_set<uint64_t>                       cancelledUnsubscribeIds;
         std::atomic<bool>                                  shuttingDown  { false };
         std::atomic<int>                                   lifecycleRefs { 0 };
         std::atomic<bool>                                  uploadActive  { false };
@@ -1004,6 +1005,7 @@ namespace
             if (state().downloadingIds.count (id) > 0)
                 return true;
             state().downloadingIds.insert (id);
+            state().cancelledUnsubscribeIds.erase (id);
             state().lastDownloadErrors.erase (id);
             baseUrl = state().baseUrl;
             auto it = state().itemIndex.find (id);
@@ -1037,14 +1039,28 @@ namespace
             juce::File folder;
             const bool ok = ensurePackageMaterialized (meta, folder, nullptr, err);
 
+            bool shouldRemoveUnpacked = false;
             {
                 std::lock_guard<std::mutex> lk (state().mutex);
                 state().downloadingIds.erase (id);
-                if (ok)
+                const bool wasUnsubscribed = (state().cancelledUnsubscribeIds.erase (id) > 0);
+                if (wasUnsubscribed)
+                {
+                    shouldRemoveUnpacked = true;
                     state().lastDownloadErrors.erase (id);
+                }
+                else if (ok)
+                {
+                    state().lastDownloadErrors.erase (id);
+                }
                 else
+                {
                     state().lastDownloadErrors[id] = err.isNotEmpty() ? err : juce::String ("Download failed.");
+                }
             }
+
+            if (shouldRemoveUnpacked && folder != juce::File())
+                folder.deleteRecursively();
 
             // Notify UI immediately once package bytes are verified and unpacked so
             // "Sub & Apply" does not stall waiting for the fire-and-forget /apply telemetry POST.
@@ -1054,7 +1070,7 @@ namespace
                     y2k::steam::workshop::detail::notifyItemsChanged (id);
             });
 
-            if (ok && ! state().shuttingDown.load (std::memory_order_acquire))
+            if (ok && ! shouldRemoveUnpacked && ! state().shuttingDown.load (std::memory_order_acquire))
             {
                 // Fire-and-forget apply counter telemetry
                 juce::String dummy;
@@ -1375,15 +1391,24 @@ namespace
     {
         if (id == 0)
             return false;
+        bool currentlyDownloading = false;
         {
             std::lock_guard<std::mutex> lk (state().mutex);
             auto ids = loadSavedIdsLocked();
             ids.erase (std::remove (ids.begin(), ids.end(), id), ids.end());
             saveSavedIdsLocked (ids);
+            currentlyDownloading = (state().downloadingIds.count (id) > 0);
+            if (currentlyDownloading)
+                state().cancelledUnsubscribeIds.insert (id);
         }
-        const auto code = y2k::steam::workshop::formatWorkshopCodeId (id);
-        if (! code.empty())
-            getItemFolderForCode (juce::String (code)).deleteRecursively();
+        // If a download worker is actively unpacking this folder, defer cleanup to worker completion
+        // so we never race deleteRecursively() on the Message Thread against file writes.
+        if (! currentlyDownloading)
+        {
+            const auto code = y2k::steam::workshop::formatWorkshopCodeId (id);
+            if (! code.empty())
+                getItemFolderForCode (juce::String (code)).deleteRecursively();
+        }
 
         y2k::steam::workshop::detail::notifyItemsChanged (id);
         if (cb)

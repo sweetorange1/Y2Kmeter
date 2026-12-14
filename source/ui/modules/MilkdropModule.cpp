@@ -3497,6 +3497,9 @@ void MilkdropModule::GLView::EndExportSession()
   {
     open_gl_context_.executeOnGLThread ([this] (juce::OpenGLContext&)
     {
+      // Guard against a new export session having started before this async cleanup ran on the GL thread.
+      if (export_active_.load (std::memory_order_acquire))
+        return;
       DestroyExportFbosOnGl();
       if (local_pm_handle_ != nullptr)
       {

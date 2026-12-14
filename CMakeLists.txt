@@ -2087,6 +2087,22 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_pure_meter_hide_test COMMAND Y2Kmeter_pure_meter_hide_test)
 
+# 全面对抗与全功能压力测试（100 预设遍历 / Workshop 浮窗热切回滚 / 27 模块抽屉拖拽中删除 / 多实例 VST3 / 短口令 / 拼豆 / 导出锁 / 重入退订）
+add_executable(Y2Kmeter_comprehensive_qa_test tests/comprehensive_qa_stress_test.cpp)
+target_compile_features(Y2Kmeter_comprehensive_qa_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_comprehensive_qa_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_comprehensive_qa_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_comprehensive_qa_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_comprehensive_qa_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_comprehensive_qa_test COMMAND Y2Kmeter_comprehensive_qa_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================

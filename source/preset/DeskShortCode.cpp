@@ -76,16 +76,36 @@ namespace
         return 0xFFu;
     }
 
+    bool isKnownModuleTypeString (const juce::String& typeStr) noexcept
+    {
+        for (int i = 0; i < kNumModuleTypeCodes; ++i)
+            if (typeStr == kModuleTypeTable[i])
+                return true;
+        return false;
+    }
+
     bool isSafeVisualStatePropKey (const juce::String& key)
     {
         static const std::unordered_set<std::string> kAllowed = {
+            // Legacy & general visual keys
             "mode", "style", "subMode", "viewMode", "displayMode", "meterMode",
             "orientation", "scale", "bars", "fftSize", "window", "channel",
             "range", "speed", "gain", "peakHold", "decay", "glow", "mirror",
             "fill", "lineWidth", "tilt", "grid", "unit", "clockFormat",
             "activeTool", "showArtist", "showBpm", "showKey", "showCover",
             "vinylSpin", "presetFileName", "autoSwitch", "autoCycle",
-            "paletteMode", "colorMode", "smoothing", "logScale", "dbRange"
+            "paletteMode", "colorMode", "smoothing", "logScale", "dbRange",
+            // Real persisted module state keys (Utility / TrackCard / Spectrum / Waveform / VU / Polar / Harmonic / 3D)
+            "tool", "showBpmKey", "showCoverSlot", "showTransportBar", "pixelCoverFilter",
+            "fillStyle", "colorMap", "colorSource", "colourMode", "paletteId", "scatterPaletteId",
+            "meterType", "needleDialStyle", "ballistics", "showPeakLed",
+            "fftScale", "freqRange", "curve", "slope", "sharp", "barBands",
+            "floorDb", "ceilDb", "showGrid", "showLabels", "showGuides", "showRms", "showRidges",
+            "pixelsPerSecond", "dual", "symmetric", "direction", "depthDir", "depthFade",
+            "heightScale", "useThemeColours", "dotSize", "dotShape", "fadeSpeed", "showRings",
+            "polar_mode", "polar_wireShape", "polar_mirror", "polar_folds", "polar_bars",
+            "polar_color", "polar_speed", "polar_react", "polar_glitch", "polar_reticle",
+            "shaper", "itemRoll", "itemWheel", "itemTuner", "toyEmojiBurst"
         };
         return kAllowed.find (key.toStdString()) != kAllowed.end();
     }
@@ -570,7 +590,14 @@ namespace
 
                 juce::String typeStr;
                 if (typeCode == 0x7Fu)
+                {
                     typeStr = r.shortStr (32);
+                    if (! isKnownModuleTypeString (typeStr))
+                    {
+                        outError = "Unknown module type name in desk short code.";
+                        return false;
+                    }
+                }
                 else if (typeCode < kNumModuleTypeCodes)
                     typeStr = kModuleTypeTable[typeCode];
                 else
@@ -654,7 +681,14 @@ namespace
                 const uint8_t typeCode = r.u8();
                 juce::String typeStr;
                 if (typeCode == 0xFFu)
+                {
                     typeStr = r.shortStr (32);
+                    if (! isKnownModuleTypeString (typeStr))
+                    {
+                        outError = "Unknown floating module type name.";
+                        return false;
+                    }
+                }
                 else if (typeCode < kNumModuleTypeCodes)
                     typeStr = kModuleTypeTable[typeCode];
                 else
@@ -673,13 +707,16 @@ namespace
                 }
 
                 juce::ValueTree m ("Module");
-                m.setProperty ("type",       typeStr, nullptr);
-                m.setProperty ("w",          sw, nullptr);
-                m.setProperty ("h",          sh, nullptr);
-                m.setProperty ("sw",         sw, nullptr);
-                m.setProperty ("sh",         sh, nullptr);
-                m.setProperty ("relScreenX", (double) rx / 255.0, nullptr);
-                m.setProperty ("relScreenY", (double) ry / 255.0, nullptr);
+                m.setProperty ("id",           "f" + juce::String (i + 1), nullptr);
+                m.setProperty ("floating",     true, nullptr);
+                m.setProperty ("manualDetach", true, nullptr);
+                m.setProperty ("type",         typeStr, nullptr);
+                m.setProperty ("w",            sw, nullptr);
+                m.setProperty ("h",            sh, nullptr);
+                m.setProperty ("sw",           sw, nullptr);
+                m.setProperty ("sh",           sh, nullptr);
+                m.setProperty ("relScreenX",   (double) rx / 255.0, nullptr);
+                m.setProperty ("relScreenY",   (double) ry / 255.0, nullptr);
                 fl.appendChild (m, nullptr);
                 if (! pkg.moduleTypes.contains (typeStr))
                     pkg.moduleTypes.add (typeStr);

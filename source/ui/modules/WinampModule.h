@@ -39,7 +39,9 @@ public:
 
     // Frameless custom-chrome + permanently detached always-on-top floating window opt-in
     bool usesCustomFramelessChrome() const noexcept override { return true; }
-    bool requiresAlwaysFloating() const noexcept override    { return true; }
+    bool requiresAlwaysFloating() const noexcept override    { return ! dockedInLayout_; }
+    void setDockedInLayout (bool docked) noexcept override   { dockedInLayout_ = docked; }
+    bool isDockedInLayout() const noexcept                   { return dockedInLayout_; }
     bool hitTest (int x, int y) override;
     void parentHierarchyChanged() override;
     void visibilityChanged() override;
@@ -670,6 +672,7 @@ private:
     uint32_t          lastPlRadioSig_    = 0;
     bool              hadActiveToast_      = false;
     bool              previewOnly_                   = false;
+    bool              dockedInLayout_                = false;
     bool              followSystemPlaying_                 = false;
     bool              userRemovedSystemFollowEntry_        = false;
     bool              skipInitialAutoPlayForExternalAudio_ = false;

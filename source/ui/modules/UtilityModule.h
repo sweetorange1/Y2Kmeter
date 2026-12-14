@@ -21,7 +21,7 @@
 class UtilityModule : public ModulePanel
 {
 public:
-    UtilityModule();
+    explicit UtilityModule (bool isPluginHost = false);
     ~UtilityModule() override;
 
     juce::ValueTree saveModuleSpecificState() const override;
@@ -80,6 +80,7 @@ private:
     int  hoveredTabIdx_      = -1;
     int  pressedTabIdx_      = -1;
     int  tabScrollX_         = 0;
+    bool isPluginHost_       = false;
     bool notesRegistered_    = false;
     bool fromWorkshopApply_  = false;
     bool suppressStickySave_ = false;

@@ -350,10 +350,13 @@ ShortCodeInputDialog::ShortCodeInputDialog (juce::Rectangle<int> anchorScreenBou
 
     const int w = PinkXP::ui (520);
     const int h = PinkXP::ui (236);
-    auto area = juce::Desktop::getInstance().getDisplays()
-                    .getDisplayForRect (anchorScreenBounds)->userArea;
-    if (area.isEmpty())
-        area = { 0, 0, 1280, 720 };
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* disp = displays.getDisplayForRect (anchorScreenBounds);
+    if (disp == nullptr)
+        disp = displays.getPrimaryDisplay();
+    auto area = (disp != nullptr && ! disp->userArea.isEmpty())
+                    ? disp->userArea
+                    : juce::Rectangle<int> (0, 0, 1280, 720);
 
     const int cx = anchorScreenBounds.isEmpty() ? area.getCentreX() : anchorScreenBounds.getCentreX();
     const int cy = anchorScreenBounds.isEmpty() ? area.getCentreY() : anchorScreenBounds.getCentreY();

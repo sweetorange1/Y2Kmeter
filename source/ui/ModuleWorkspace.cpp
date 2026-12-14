@@ -1424,6 +1424,11 @@ ModuleWorkspace::~ModuleWorkspace()
     toastTimer_.stopTimer();
     presetRestoreBannerTimer_.stopTimer();
     presetRestoreBanner_.reset();
+    activeFileChooser_.reset();
+    if (palettePanel != nullptr)
+        palettePanel->dismiss();
+    audioSourceBox.removeMouseListener (&audioSourceProbe);
+    layoutPresetBox.removeMouseListener (&layoutPresetProbe);
 
     // 如果析构时 gainPopup 仍处打开态（监听器还挂在 topLevel），必须先摘下来，
     // 否则后续 mouseDown 会回调到已销毁的 this → 崩溃。
@@ -5950,7 +5955,7 @@ void ModuleWorkspace::launchSavePresetChooser()
     const auto startTarget = startDir.isDirectory()
                                  ? startDir.getChildFile (defaultFile.getFileName())
                                  : defaultFile;
-    auto chooser = std::make_shared<juce::FileChooser> (
+    activeFileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Save current settings as preset"),
         startTarget,
         "*.settings");
@@ -5960,10 +5965,11 @@ void ModuleWorkspace::launchSavePresetChooser()
                      | juce::FileBrowserComponent::warnAboutOverwriting;
 
     juce::Component::SafePointer<ModuleWorkspace> safe (this);
-    chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
+    activeFileChooser_->launchAsync (flags, [safe](const juce::FileChooser& fc)
     {
         if (safe == nullptr) return;
         auto result = fc.getResult();
+        safe->activeFileChooser_.reset();
         if (result == juce::File{}) return;                 // 用户取消
         if (result.getFileExtension().isEmpty())
             result = result.withFileExtension ("settings");  // 补全后缀
@@ -5980,7 +5986,7 @@ void ModuleWorkspace::launchLoadPresetChooser()
                                  ? lastPresetDirectory_
                                  : getDefaultSettingsFile().getParentDirectory();
     const auto startDir = PinkXP::RememberedFolder::get ("preset", fallbackDir);
-    auto chooser = std::make_shared<juce::FileChooser> (
+    activeFileChooser_ = std::make_unique<juce::FileChooser> (
         y2k::tr ("Load preset"),
         startDir,
         "*.settings;*.y2kpalette;manifest.json;payload.xml");
@@ -5989,10 +5995,11 @@ void ModuleWorkspace::launchLoadPresetChooser()
                      | juce::FileBrowserComponent::canSelectFiles;
 
     juce::Component::SafePointer<ModuleWorkspace> safe (this);
-    chooser->launchAsync (flags, [safe, chooser](const juce::FileChooser& fc)
+    activeFileChooser_->launchAsync (flags, [safe](const juce::FileChooser& fc)
     {
         if (safe == nullptr) return;
         const auto result = fc.getResult();
+        safe->activeFileChooser_.reset();
         if (result == juce::File{} || ! result.existsAsFile()) return;   // 用户取消/无效
         safe->lastPresetDirectory_ = result.getParentDirectory();
         PinkXP::RememberedFolder::set ("preset", result);
@@ -6842,6 +6849,9 @@ juce::ValueTree ModuleWorkspace::saveLayoutTree() const
                 }
             }
 
+            if (m->getModuleType() == ModuleType::winampPlayer)
+                node.setProperty ("dockedInLayout", true, nullptr);
+
             if (m->getModuleType() == ModuleType::virtuPet)
             {
                 if (auto* virtuPet = dynamic_cast<VirtuPetModule*> (m))
@@ -6975,9 +6985,7 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
             // opacity：旧存档无此属性时默认 1.0 = 完全不透明
             const float op   = (float) (double) node.getProperty (kPropOpacity, 1.0);
             const juce::Point<int> tl { px, py };
-            addPerlerImageFromFile (f, { 0, 0 }, cw, ch, &tl, cs);
-            // 恢复 PerlerBeads 渲染模式 + opacity：addPerlerImageFromFile 内部会 append 到末尾
-            if (perlerImages.size() > 0)
+            if (addPerlerImageFromFile (f, { 0, 0 }, cw, ch, &tl, cs) && perlerImages.size() > 0)
             {
                 auto* last = perlerImages.getLast();
                 if (beads) last->perlerBeadsMode = true;
@@ -7052,16 +7060,20 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
         const auto typeStr = node.getProperty(kPropType).toString();
         const auto type    = stringToModuleType(typeStr, &ok);
         if (! ok) continue;
-        const bool allowStandaloneOnlyModules = juce::JUCEApplicationBase::isStandaloneApp()
-                                                || (onModulePopOutRequested != nullptr && popOutEnabled_);
+        const bool allowStandaloneOnlyModules = ! pluginHostMode_
+                                                && (juce::JUCEApplicationBase::isStandaloneApp()
+                                                    || (onModulePopOutRequested != nullptr && popOutEnabled_));
         if (! allowStandaloneOnlyModules && type == ModuleType::winampPlayer)
             continue;
 
         // 永久脱离态模块（Winamp / 独立版 VirtuPet）：
         //   · 独立版下，旧布局文件若仍以嵌入节点保存 <Module type="virtuPet">，自动无损迁移为独立置顶浮窗记录
         //     （保留原角色、饥饿、血量与好感度等级），绝不再以嵌入态加载进主工作区 canvas；
+        //   · 3.7 内置 Winamp 布局预设显式标记 dockedInLayout="1"，重启/Stick 切回后保留在画布磁贴中；
         //   · DAW 插件版（VST3/AU）不具备浮窗脱离通道，保留旧工程里嵌入画布的 VirtuPet 避免老工程丢失。
-        const bool shouldMigrateAlwaysFloating = (type == ModuleType::winampPlayer)
+        const bool keepDockedWinamp = (type == ModuleType::winampPlayer)
+                                      && (bool) node.getProperty ("dockedInLayout", false);
+        const bool shouldMigrateAlwaysFloating = ((type == ModuleType::winampPlayer) && ! keepDockedWinamp)
                                                  || (type == ModuleType::virtuPet && allowStandaloneOnlyModules);
         if (shouldMigrateAlwaysFloating)
         {
@@ -7120,6 +7132,8 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
         else
         {
             panel = factory (type);
+            if (keepDockedWinamp && panel != nullptr)
+                panel->setDockedInLayout (true);
         }
         if (panel == nullptr) continue;
 
@@ -7277,9 +7291,10 @@ void ModuleWorkspace::loadFloatingModulesFromTree (const juce::ValueTree& tree)
         const auto type = stringToModuleType (node.getProperty (kPropType).toString(), &typeOk);
         if (! typeOk)
             continue;
-        const bool allowStandaloneOnlyModules = juce::JUCEApplicationBase::isStandaloneApp()
-                                                || (onModulePopOutRequested != nullptr && popOutEnabled_);
-        if (! allowStandaloneOnlyModules && type == ModuleType::winampPlayer)
+        const bool allowStandaloneOnlyModules = ! pluginHostMode_
+                                                && (juce::JUCEApplicationBase::isStandaloneApp()
+                                                    || (onModulePopOutRequested != nullptr && popOutEnabled_));
+        if (! allowStandaloneOnlyModules && (type == ModuleType::winampPlayer || type == ModuleType::virtuPet))
             continue;
 
         FloatingState state;
@@ -8237,12 +8252,21 @@ void ThemeSwatchBar::mouseMove(const juce::MouseEvent& e)
                                             "Open Palette Studio to build a new theme from the current one."));
                 break;
             case 5:
+            {
+                auto* ws = findParentComponentOfClass<ModuleWorkspace>();
+                const bool isHost = (ws != nullptr && ws->isPluginHostMode());
                 setTooltip(y2k::help::make ("Visual Style",
-                                            "Switch the shape and texture of the whole interface.\n"
-                                            "Colours still follow the current theme.\n"
-                                            "Each style also brings its own font.\n"
-                                            "Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style."));
+                                            isHost
+                                                ? "Switch the shape and texture of the whole interface.\n"
+                                                  "Colours still follow the current theme.\n"
+                                                  "Each style also brings its own font.\n"
+                                                  "Backdrop Mode: switch between Normal and Green Screen (chroma key) while keeping your chosen visual style."
+                                                : "Switch the shape and texture of the whole interface.\n"
+                                                  "Colours still follow the current theme.\n"
+                                                  "Each style also brings its own font.\n"
+                                                  "Backdrop Mode: switch between Normal, Green Screen (chroma key) and Transparent Overlay while keeping your chosen visual style."));
                 break;
+            }
             default:
                 setTooltip({});
                 break;
@@ -8351,17 +8375,22 @@ void ThemeSwatchBar::mouseDown(const juce::MouseEvent& e)
         m.addSeparator();
 
         juce::PopupMenu sub;
-        const bool standaloneApp = juce::JUCEApplicationBase::isStandaloneApp();
+        auto* ws = findParentComponentOfClass<ModuleWorkspace>();
+        const bool isHost        = (ws != nullptr && ws->isPluginHostMode());
+        const bool standaloneApp = ! isHost && juce::JUCEApplicationBase::isStandaloneApp();
         sub.addItem (100, y2k::tr ("Normal (Opaque)"),           true, currentBackdrop == PinkXP::BackdropMode::normal);
         sub.addItem (101, y2k::tr ("Green Screen"),              true, currentBackdrop == PinkXP::BackdropMode::greenScreen);
-        sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
-        if (standaloneApp)
-            sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
-                         currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
-        sub.addSeparator();
-        y2k::ui::addBackdropOpacitySliderItem (sub, 199);
-        sub.addSeparator();
-        y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
+        if (! isHost)
+        {
+            sub.addItem (102, y2k::tr ("Transparent Overlay"),       true, currentBackdrop == PinkXP::BackdropMode::transparent);
+            if (standaloneApp)
+                sub.addItem (103, y2k::tr ("Transparent Click-Through"), true,
+                             currentBackdrop == PinkXP::BackdropMode::transparentClickThrough);
+            sub.addSeparator();
+            y2k::ui::addBackdropOpacitySliderItem (sub, 199);
+            sub.addSeparator();
+            y2k::ui::addBackdropVisibilitySubMenu (sub, 200);
+        }
         m.addSubMenu (y2k::tr ("Backdrop Mode"), sub, true,
                       std::unique_ptr<juce::Drawable>(),
                       currentBackdrop != PinkXP::BackdropMode::normal);
@@ -8980,6 +9009,10 @@ bool ModuleWorkspace::isInterestedInFileDrag (const juce::StringArray& files)
         Y2K_DIAG ("DROP", "rejected: " + why);
     };
 
+    // Minimal mode (Y2Kmeter_milkdrop): ignore all workspace drag-and-drop (.settings / stickers / audio)
+    if (minimalMode_)
+        return false;
+
     // #09: Drag-and-drop local preset archives (.settings / .y2kpalette / .y2kpreset manifest) directly onto workspace!
     if (onLoadPresetRequested)
     {
@@ -9056,6 +9089,8 @@ void ModuleWorkspace::fileDragExit  (const juce::StringArray&)            {}
 
 void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y)
 {
+    if (minimalMode_)
+        return;
     const juce::Point<int> dropPos { x, y };
     juce::File droppedPresetArchive;
     juce::StringArray audioFiles;
@@ -9878,7 +9913,12 @@ void ModuleWorkspace::drawPerlerImageAsBeads (juce::Graphics& g, const PerlerIma
     const int y0 = img.topLeft.y;
 
     const float rawScale = (float) g.getInternalContext().getPhysicalPixelScaleFactor();
-    const float scale    = juce::jlimit (0.5f, 4.0f, std::round (rawScale * 100.0f) * 0.01f);
+    constexpr int kMaxBeadsCacheSide = 2048;
+    const int baseW = juce::jmax (1, cw * cs);
+    const int baseH = juce::jmax (1, ch * cs);
+    const float maxSafeScale = (float) kMaxBeadsCacheSide / (float) juce::jmax (baseW, baseH);
+    const float clampedScale = juce::jlimit (0.1f, 4.0f, juce::jmin (rawScale, maxSafeScale));
+    const float scale        = juce::jmax (0.1f, std::round (clampedScale * 100.0f) * 0.01f);
 
     const bool cacheHit = img.beadsCacheImage.isValid()
                        && img.beadsCacheCellsW   == cw
@@ -9888,8 +9928,8 @@ void ModuleWorkspace::drawPerlerImageAsBeads (juce::Graphics& g, const PerlerIma
 
     if (! cacheHit)
     {
-        const int physW = juce::jmax (1, (int) std::ceil ((float) (cw * cs) * scale));
-        const int physH = juce::jmax (1, (int) std::ceil ((float) (ch * cs) * scale));
+        const int physW = juce::jlimit (1, kMaxBeadsCacheSide, (int) std::ceil ((float) baseW * scale));
+        const int physH = juce::jlimit (1, kMaxBeadsCacheSide, (int) std::ceil ((float) baseH * scale));
 
         // 从 pixelImage 提取每格中心像素（未预乘 ARGB）
         std::vector<std::uint32_t> cellColours ((size_t) cw * (size_t) ch, 0u);
@@ -10642,8 +10682,7 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
             const bool beads = (bool) node.getProperty (kPropPerlerBeads, false);
             const float op   = (float) (double) node.getProperty (kPropOpacity, 1.0);
             const juce::Point<int> tl { px, py };
-            addPerlerImageFromFile (f, { 0, 0 }, cw, ch, &tl, cs);
-            if (perlerImages.size() > 0)
+            if (addPerlerImageFromFile (f, { 0, 0 }, cw, ch, &tl, cs) && perlerImages.size() > 0)
             {
                 auto* last = perlerImages.getLast();
                 if (beads) last->perlerBeadsMode = true;
@@ -10763,6 +10802,9 @@ bool ModuleWorkspace::redo()
 
 bool ModuleWorkspace::handleUndoRedoKeyPress (const juce::KeyPress& key)
 {
+    if (minimalMode_)
+        return false;
+
     // 若用户正在便签 / 音频换算 / 调色板命名 / 滑块文本框里打字，把 Ctrl+Z 留给 TextEditor 原生文字撤回
     if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
@@ -10775,12 +10817,17 @@ bool ModuleWorkspace::handleUndoRedoKeyPress (const juce::KeyPress& key)
     const int kc = key.getKeyCode();
     if (! mods.isShiftDown() && (kc == 'Z' || kc == 'z'))
     {
+        // In DAW plugin hosts, let Ctrl+Z bubble up to the DAW when our own undo stack is empty.
+        if (pluginHostMode_ && ! canUndo())
+            return false;
         undo();
         return true;
     }
     if ((mods.isShiftDown() && (kc == 'Z' || kc == 'z'))
         || (! mods.isShiftDown() && (kc == 'Y' || kc == 'y')))
     {
+        if (pluginHostMode_ && ! canRedo())
+            return false;
         redo();
         return true;
     }

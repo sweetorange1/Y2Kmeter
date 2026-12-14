@@ -1457,6 +1457,7 @@ private:
     int    milkdrop_selfHealCount_    = 0;      ///< 累计自愈次数（诊断）
     double milkdrop_lastHealMs_       = 0.0;    ///< 上次自愈时刻（限流用）
     double milkdrop_lastLumaProbeMs_  = 0.0;    ///< 上次亮度采样时刻（限流用）
+    double milkdrop_last_init_fail_ms_ = 0.0;   ///< 多实例/缺失库初始化失败退避时间戳（防 120Hz 刷屏）
     std::atomic<int>       milkdrop_requested_preset_delta_{ 0 };
     std::atomic<bool>      milkdrop_requested_preset_random_{ false };
     std::atomic<int>       milkdrop_requested_preset_jump_{ -1 };
@@ -1565,6 +1566,7 @@ public:
     juce::Rectangle<int> getLockButtonBoundsForTest() const { return getLockButtonBounds(); }
 private:
     std::atomic<bool>                                        workshopCapturePending_ { false };
+    std::atomic<uint64_t>                                    workshopCaptureGen_     { 0 };
     std::mutex                                               workshopCaptureMutex_;
     std::function<void (juce::Image)>                        workshopCaptureCallback_;
     std::atomic<bool>                                        shareCardCapturePending_ { false };

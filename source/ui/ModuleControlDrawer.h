@@ -85,6 +85,10 @@ public:
     void setDesktopFloating (bool shouldFloat, juce::Component* mainWindow = nullptr);
     bool isDesktopFloating() const noexcept { return desktopFloating_; }
 
+    // Safe teardown hook invoked at the start of ModulePanel::~ModulePanel() so no slider/text
+    // gesture commit or theme/timer callback can fire into a half-destroyed derived module.
+    void prepareForOwnerDestruction();
+
     // 拖拽活动范围（工作区本地坐标或屏幕坐标）
     void setDragClampBounds (juce::Rectangle<int> bounds) noexcept { dragClampBounds_ = bounds; }
     void resetUserMoved() noexcept { userMoved_ = false; }

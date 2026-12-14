@@ -1486,6 +1486,9 @@ PalettePanel::PalettePanel()
 PalettePanel::~PalettePanel()
 {
     stopTimer();
+    activeFileChooser_.reset();
+    compareBtn_.removeListener(this);
+    setFloating(false, nullptr);
     nameEditor_.setLookAndFeel(nullptr);
     if (liveDragActive_)
     {
@@ -1580,7 +1583,9 @@ void PalettePanel::timerCallback()
     if (floating_)
     {
         auto* main = floatingMainWindow_.getComponent();
-        if (main == nullptr || main->getScreenBounds() != floatingMainWindowBounds_)
+        const bool inTestMode = juce::SystemStats::getEnvironmentVariable("Y2KM_TEST_MODE", {}).isNotEmpty();
+        if (main == nullptr || main->getScreenBounds() != floatingMainWindowBounds_
+            || (! inTestMode && ! juce::Process::isForegroundProcess()))
         {
             dismiss();
             return;
@@ -2004,7 +2009,7 @@ void PalettePanel::exportCurrentToFile()
     //   Save/Load 预设一致的异步非模态写法）
     const auto fallbackDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     const auto startDir    = PinkXP::RememberedFolder::get("palette", fallbackDir);
-    auto chooser = std::make_shared<juce::FileChooser>(
+    activeFileChooser_ = std::make_unique<juce::FileChooser>(
         y2k::tr("Export palette..."),
         startDir.getChildFile("my-palette.y2kpalette"),
         "*.y2kpalette");
@@ -2014,10 +2019,11 @@ void PalettePanel::exportCurrentToFile()
                      | juce::FileBrowserComponent::warnAboutOverwriting;
 
     juce::Component::SafePointer<PalettePanel> safe(this);
-    chooser->launchAsync(flags, [safe, chooser](const juce::FileChooser& fc)
+    activeFileChooser_->launchAsync(flags, [safe](const juce::FileChooser& fc)
     {
         if (safe == nullptr) return;
         juce::File f = fc.getResult();
+        safe->activeFileChooser_.reset();
         if (f == juce::File{}) return;                    // 用户取消
         if (f.getFileExtension().isEmpty())
             f = f.withFileExtension("y2kpalette");
@@ -2035,7 +2041,7 @@ void PalettePanel::importFromFile()
 {
     const auto fallbackDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     const auto startDir    = PinkXP::RememberedFolder::get("palette", fallbackDir);
-    auto chooser = std::make_shared<juce::FileChooser>(
+    activeFileChooser_ = std::make_unique<juce::FileChooser>(
         y2k::tr("Import palette..."),
         startDir,
         "*.y2kpalette");
@@ -2044,10 +2050,11 @@ void PalettePanel::importFromFile()
                      | juce::FileBrowserComponent::canSelectFiles;
 
     juce::Component::SafePointer<PalettePanel> safe(this);
-    chooser->launchAsync(flags, [safe, chooser](const juce::FileChooser& fc)
+    activeFileChooser_->launchAsync(flags, [safe](const juce::FileChooser& fc)
     {
         if (safe == nullptr) return;
         const juce::File result = fc.getResult();
+        safe->activeFileChooser_.reset();
         if (result == juce::File{} || !result.existsAsFile()) return;
 
         PinkXP::RememberedFolder::set("palette", result);

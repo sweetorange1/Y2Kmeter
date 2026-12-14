@@ -9,6 +9,7 @@
 #include "BinaryData.h"
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PinkXPAlertDialog.h"
+#include "source/ui/UpdateDialog.h"
 #include "source/ui/SkinCraft.h"
 #include "source/ui/ModuleWorkspace.h"
 #include "source/ui/ModuleStickyBackup.h"
@@ -4950,6 +4951,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         ModuleType::trackCard
     });
 
+    workspace->setPluginHostMode (isPluginHost);
+
 #if JUCE_WINDOWS
     // 插件宿主模式屏蔽 stick 按钮：SHAppBarMessage 会把「宿主顶层窗口」注册成
     //   AppBar 并压缩桌面工作区（等于劫持宿主），且窗口几何完全归宿主管理，
@@ -5717,6 +5720,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     //         · 切换后手动 notifyLayoutChanged 以把新布局回写 Processor。
     workspace->onLayoutPresetChanged = [this](ModuleWorkspace::LayoutPreset preset)
     {
+        if (isMilkdropExportBusy())
+            return;
+
         // #10: 在切换预设归位浮窗与改写布局前，保存用户进入预设浏览链前的完整工作区快照
         capturePrePresetSnapshotBeforeSwitch();
 
@@ -5748,13 +5754,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
                 dockFloatingModule (item.first, item.second);
         }
 
-        // ★ 预设切换前：若处于 Hide 态，先临时展开以保证 applyLayoutPreset 反推 overheadH 精确，
-        //   预设落位完毕后原样还原用户的 Hide 状态（严格遵守「预设只改布局、不改 Hide/外观」）。
-        const bool restoreHiddenChromeAfterPreset = (workspace != nullptr && ! workspace->isChromeVisible());
-        if (restoreHiddenChromeAfterPreset)
-            workspace->setChromeVisible (true);
-
-        // v3.7：若用户在引导期间手动从下拉切换了其他布局预设，尊重其意图并正常收尾引导
+        // v3.7：保持当前 Hide 状态直接计算 canvas，杜绝全屏/9:16 预设在 Hide 态下临时展开工具栏导致底部留出 62px 缝隙。
+        // 若用户在引导期间手动从下拉切换了其他布局预设，尊重其意图并正常收尾引导
         if (! applyingOnboardingSetup_ && isOnboardingActive())
             completeTutorial();
 
@@ -5768,9 +5769,6 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         {
             applyLayoutPreset ((int) preset);
         }
-
-        if (restoreHiddenChromeAfterPreset && workspace != nullptr && workspace->isChromeVisible())
-            workspace->setChromeVisible (false);
 
         if (workspace != nullptr)
             workspace->showPresetRestoreBanner (activePresetDisplayName_);
@@ -6140,9 +6138,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             if (self->openGLContext.isAttached() && ! self->mainWindowHiddenInTray_)
                 self->openGLContext.triggerRepaint();
            #if ! JUCE_WINDOWS
-            if (auto* top = self->getTopLevelComponent())
-                if (auto* handle = top->getWindowHandle())
-                    y2k::winutil::applyNativeWindowOpacity (handle, true, PinkXP::getTransparentOpacity());
+            if (! self->isPluginHost)
+                if (auto* top = self->getTopLevelComponent())
+                    if (auto* handle = top->getWindowHandle())
+                        y2k::winutil::applyNativeWindowOpacity (handle, true, PinkXP::getTransparentOpacity());
            #endif
         }
         for (auto& wnd : self->floatingWindows_)
@@ -6329,6 +6328,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         workspace->setSaveLoadUiVisible (false);
         workspace->setWorkshopUiVisible (false);
         workspace->setPopOutEnabled (false);
+        workspace->onLoadPresetRequested = nullptr;
+        workspace->onSavePresetRequested = nullptr;
+        onLoadSettingsRequested          = nullptr;
+        onSaveSettingsRequested          = nullptr;
 
         const auto canvas = workspace->getCanvasArea();
         auto milk = createModule (ModuleType::milkdrop);
@@ -6606,11 +6609,13 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     y2k::diag::setPhase ("Editor::~ctor");
     Y2K_DIAGC ("GL", "Editor destructor begin");
 
-    // 析构期间关闭心跳判定：编辑器销毁/窗口关闭本身就要停 Timer、拆 GL，
-    //   不关掉会被看门狗误判成"卡死"。析构若真的挂住，日志最后一行
-    //   （phase=Editor::~ctor）仍然在，足够定位。
-    y2k::diag::setChannelActive (y2k::diag::Channel::GlFrame, false);
-    y2k::diag::setChannelActive (y2k::diag::Channel::UiMessage, false);
+    // 析构期间关闭心跳判定：仅当最后一个存活 Editor 销毁时才停掉进程级诊断通道，
+    // 防止 DAW 多实例关闭 B 窗口时误停 A 窗口的诊断看门狗。
+    if (gActivePluginEditors.load (std::memory_order_acquire) <= 1)
+    {
+        y2k::diag::setChannelActive (y2k::diag::Channel::GlFrame, false);
+        y2k::diag::setChannelActive (y2k::diag::Channel::UiMessage, false);
+    }
 
     // 解绑顶层窗口级 Ctrl+Z 快捷键监听，避免析构后悬垂回调
     if (auto* host = topLevelUndoKeyHost_.getComponent())
@@ -6693,7 +6698,8 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         Y2K_DIAG_SLOW ("GL", "openGLContext.detach", 500.0);
         openGLContext.detach();
     }
-    y2k::diag::setGlAttached (false);
+    if (gActivePluginEditors.load (std::memory_order_acquire) <= 1)
+        y2k::diag::setGlAttached (false);
     Y2K_DIAGC ("GL", "openGLContext.detach done");
 
     // GL 线程已完全退出：再次回收扫描线程，消除析构竞态窗口
@@ -6725,6 +6731,12 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
     // Phase F：停掉 FrameDispatcher，避免 workspace/模块离场后
     //   还有 UI Timer 回调到已析构的 FrameListener。
     processor.getAnalyserHub().stopFrameDispatcher();
+
+    // Critical lifetime order: ToyDirector holds raw references to (*this, *workspace) and registers
+    // a mouse listener on Editor — tear it down BEFORE workspace.reset()!
+    if (workspace != nullptr)
+        workspace->setToyDirector (nullptr);
+    toyDirector.reset();
 
     PinkXP::markChromaChromeOnlyArea (*this, {});
     if (chromaRevealSubToken != 0)
@@ -6775,6 +6787,9 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         if (prevEditors < 1)
             gActivePluginEditors.store (0, std::memory_order_release);
 
+        y2k::ui::PinkXPAlertDialog::closeAll();
+        y2k::ui::UpdateDialog::CloseAll();
+
         PinkXP::initCustomTypeface (nullptr);
         PinkXP::releaseTypefaceCache();
         PinkXP::releaseChromaHoverTracker();
@@ -6796,8 +6811,9 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
 // ----------------------------------------------------------
 void Y2KmeterAudioProcessorEditor::initLookAndFeel()
 {
-    // 把字体注入全局 PinkXP，供所有模块使用
-    PinkXP::initCustomTypeface(customTypeface);
+    // 把字体注入全局 PinkXP，供所有模块使用（绝不在构造中途用空指针清空已有有效字体，保护多实例）
+    if (customTypeface != nullptr)
+        PinkXP::initCustomTypeface(customTypeface);
     setLookAndFeel(&getPinkXPLookAndFeel());
 }
 
@@ -6913,39 +6929,43 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
     const bool hasWorkshop = y2k::steam::workshop::anyWorkshopBackendLinked();
     const bool showAutostart = (bool) onAutostartPreferenceChanged;
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+    auto dlgToken = std::make_shared<juce::Component::SafePointer<y2k::onboarding::OnboardingChooserDialog>>();
 
     onboardingChooser_ = std::make_unique<y2k::onboarding::OnboardingChooserDialog> (
         anchorBounds,
         hasWorkshop,
-        [safeEd] (y2k::onboarding::Scenario picked)
+        [safeEd, dlgToken] (y2k::onboarding::Scenario picked)
         {
-            juce::MessageManager::callAsync ([safeEd, picked]()
+            juce::MessageManager::callAsync ([safeEd, dlgToken, picked]()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
+                        ed->dismissOnboardingChooser();
                     ed->applyOnboardingScenarioAndStartGuide (picked);
                 }
             });
         },
-        [safeEd]()
+        [safeEd, dlgToken]()
         {
-            juce::MessageManager::callAsync ([safeEd]()
+            juce::MessageManager::callAsync ([safeEd, dlgToken]()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
+                        ed->dismissOnboardingChooser();
                     ed->skipTutorial();
                 }
             });
         },
-        [safeEd]()
+        [safeEd, dlgToken]()
         {
-            juce::MessageManager::callAsync ([safeEd]()
+            juce::MessageManager::callAsync ([safeEd, dlgToken]()
             {
                 if (auto* ed = safeEd.getComponent())
                 {
-                    ed->dismissOnboardingChooser();
+                    if (dlgToken->getComponent() != nullptr && ed->onboardingChooser_.get() == dlgToken->getComponent())
+                        ed->dismissOnboardingChooser();
                     ed->completeTutorial();
                     if (y2k::steam::workshop::anyWorkshopBackendLinked())
                         ed->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
@@ -6959,6 +6979,7 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
                     cb (autostartEnabled);
         },
         showAutostart);
+    *dlgToken = onboardingChooser_.get();
 }
 
 void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::onboarding::Scenario scenario)
@@ -6997,13 +7018,27 @@ void Y2KmeterAudioProcessorEditor::applyOnboardingScenarioAndStartGuide (y2k::on
         std::make_unique<ModuleWorkspace::ScopedUndoTransaction> (
             *workspace, y2k::tr ("Quick Setup Wizard"), /*structural=*/true, /*captureWindow=*/true);
 
-    // 先确保工具栏可见、不在 Stick 锁死态（让每种赛道开局比例最完整）
+    // 先确保工具栏可见、不在 Stick 锁死态、且归位非永久浮窗（让每种赛道开局比例最完整、无旧浮窗残留）
     if (! workspace->isChromeVisible())
         workspace->setChromeVisible (true);
    #if JUCE_WINDOWS
     if (stickActive)
         exitStickMode();
    #endif
+    if (! floatingWindows_.empty())
+    {
+        std::vector<std::pair<ModulePanel*, juce::Rectangle<int>>> toDock;
+        toDock.reserve (floatingWindows_.size());
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr) continue;
+            auto* content = wnd->getHostedModule();
+            if (content != nullptr && ! content->requiresAlwaysFloating())
+                toDock.emplace_back (content, wnd->getSavedBounds());
+        }
+        for (const auto& item : toDock)
+            dockFloatingModule (item.first, item.second);
+    }
 
     // 按赛道应用最贴合的初始布局与背景模式
     switch (scenario)
@@ -7452,6 +7487,10 @@ void Y2KmeterAudioProcessorEditor::applyPixelPetCompanionLayout()
         }
     }
 
+    activeLayoutPresetId_ = -1;
+    activeVerticalPresetSlug_.clear();
+    workspace->setActiveLayoutPresetId (-1);
+    milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
     workspace->repaint();
 }
 
@@ -7527,6 +7566,10 @@ void Y2KmeterAudioProcessorEditor::applyDawRecordingLayout()
         workspace->addModule (std::move (tk), /*autoPosition=*/false);
     }
 
+    activeLayoutPresetId_ = -1;
+    activeVerticalPresetSlug_.clear();
+    workspace->setActiveLayoutPresetId (-1);
+    milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
     workspace->repaint();
 }
 
@@ -8124,12 +8167,18 @@ static juce::String verticalSlugForLayoutPresetId (int presetId)
     using LP = ModuleWorkspace::LayoutPreset;
     switch (static_cast<LP> (presetId))
     {
-        case LP::verticalCyberBeat:       return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::cyberBeat).slug;
-        case LP::verticalCrtUnderground:  return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::crtUnderground).slug;
-        case LP::verticalMinimalVocal:    return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::minimalVocal).slug;
-        case LP::verticalFullBleedBeatMv: return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::fullBleedBeatMv).slug;
-        case LP::verticalMilkdropShorts:  return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::milkdropShortsStage).slug;
-        default:                          return {};
+        case LP::verticalCyberBeat:          return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::cyberBeat).slug;
+        case LP::verticalCrtUnderground:     return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::crtUnderground).slug;
+        case LP::verticalMinimalVocal:       return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::minimalVocal).slug;
+        case LP::verticalFullBleedBeatMv:    return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::fullBleedBeatMv).slug;
+        case LP::verticalMilkdropShorts:     return y2k::preset::getVerticalFramePresetMeta (y2k::preset::VerticalFramePresetId::milkdropShortsStage).slug;
+        case LP::verticalLofiVinyl:          return "vertical_lofi_vinyl_9x16";
+        case LP::verticalDjBooth:            return "vertical_dj_booth_9x16";
+        case LP::verticalProducerBreakdown:  return "vertical_producer_breakdown_9x16";
+        case LP::verticalPolarKaleidoscope:  return "vertical_polar_kaleidoscope_9x16";
+        case LP::verticalWovenSynthMv:       return "vertical_woven_synth_mv_9x16";
+        case LP::verticalWinampShorts:       return "vertical_winamp_shorts_9x16";
+        default:                             return {};
     }
 }
 
@@ -8178,7 +8227,7 @@ static juce::String detectVerticalPresetSlugFromText (const juce::String& raw)
 
 void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 {
-    if (workspace == nullptr) return;
+    if (workspace == nullptr || isMilkdropExportBusy()) return;
     activeLayoutPresetId_     = presetId;
     activePresetDisplayName_  = layoutPresetDisplayName (presetId);
     activeVerticalPresetSlug_ = verticalSlugForLayoutPresetId (presetId);
@@ -8318,8 +8367,12 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
 
             // Directive 1: Automatically reset Winamp to original built-in default vector skin
             // when applying ANY layout preset containing Winamp (prevents shaped skin clipping, preserves playlist!)
+            // Also mark dockedInLayout so restart / Stick round-trip preserves the tile on canvas.
             if (auto* wa = dynamic_cast<WinampModule*> (panel.get()))
+            {
+                wa->setDockedInLayout (true);
                 wa->resetToBuiltInDefaultSkinForLayoutPreset ({ x0, y0, w, h });
+            }
 
             panel->setBounds (x0, y0, w, h);
             workspace->addModule (std::move (panel), /*autoPosition*/ false);
@@ -8559,16 +8612,31 @@ void Y2KmeterAudioProcessorEditor::applyLayoutPreset (int presetId)
     }
     else
     {
-        // 所有窗口化预设（Default Workspace / Compact Mini Bar / Desktop Companion /
-        //   Mixing Console / Mastering & Broadcast / Vocal & Podcast / DJ & Beat / Stream Overlay）
+        // 所有窗口化预设（含 72..77 扩展 9:16 竖屏录屏框与其余窗口化预设）：
+        // 扩展 9:16 预设统一走 computeAdaptive9x16WindowBounds，杜绝在 1080p/150% DPI 屏幕下纵向裁切！
         const auto spec = resolvePresetSpec (presetId);
-        const int tgtW = (spec.targetW > 0) ? spec.targetW : 1120;
-        const int tgtH = (spec.targetH > 0) ? spec.targetH : 680;
+        int tgtW = (spec.targetW > 0) ? spec.targetW : 1120;
+        int tgtH = (spec.targetH > 0) ? spec.targetH : 680;
+        if (spec.targetW == 540 && spec.targetH == 960)
+        {
+            auto* top = getTopLevelComponent();
+            if (top == nullptr) top = this;
+            const auto display  = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (top->getScreenBounds().getCentre());
+            const auto userArea = resolveDisplayArea ((display != nullptr) ? display->userArea
+                                                                           : juce::Rectangle<int> (1920, 1040));
+            const int chromeH = isChromeVisible() ? getChromeHeightPx() : 0;
+            const auto targetWin = y2k::preset::computeAdaptive9x16WindowBounds (userArea, chromeH, 1920);
+            tgtW = targetWin.getWidth();
+            tgtH = targetWin.getHeight();
+        }
         const auto canvas = resizeToTargetCanvas (tgtW, tgtH);
         placeNormalizedTiles (canvas, spec.tiles, spec.count);
     }
 
-    // 重新添加 VirtuPet 模块到 canvas 右下角（切换预设时保留宠物不被清除）
+    // 重新添加 VirtuPet 模块到 canvas 右下角（切换普通预设时保留宠物不被清除；9:16 竖屏录屏框严格排除桌宠）
+    const bool isAnyVertical9x16Preset = activeVerticalPresetSlug_.isNotEmpty()
+        || (resolvePresetSpec (presetId).targetW == 540 && resolvePresetSpec (presetId).targetH == 960);
+    if (! isAnyVertical9x16Preset)
     for (const auto& state : virtuPetStates)
     {
         std::unique_ptr<VirtuPetModule> virtuPet;
@@ -9084,7 +9152,7 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return std::make_unique<SystemMonitorModule>();
 
         case ModuleType::utility:
-            return std::make_unique<UtilityModule>();
+            return std::make_unique<UtilityModule> (isPluginHost);
 
         case ModuleType::winampPlayer:
             // Standalone-only module: never instantiate inside VST3/AU plugin hosts
@@ -9182,12 +9250,50 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
 {
     if (! src.existsAsFile()) return;
 
+    // Route .y2kpalette / Workshop manifest archives cleanly through hotLoadLocalArchiveFile
+    const auto ext = src.getFileExtension().toLowerCase();
+    if (ext == ".y2kpalette"
+        || src.getFileName().equalsIgnoreCase ("manifest.json")
+        || src.getFileName().equalsIgnoreCase ("payload.xml"))
+    {
+        juce::String err;
+        hotLoadLocalArchiveFile (src, err);
+        return;
+    }
+
     auto xml = juce::parseXML (src);
     if (xml == nullptr)
     {
         DBG ("loadStateFromSettingsFile: not a valid XML → " + src.getFullPathName());
         return;
     }
+
+    auto finalizeAfterSettingsReload = [this]()
+    {
+        if (isPluginHost)
+        {
+            // DAW plugin hosts cannot spawn top-level floating windows; purge unreachable
+            // Standalone floating records (e.g. floating Milkdrop/Winamp/VirtuPet) so they never
+            // lock out Milkdrop in the Add Menu or persist dead state into DAW sessions.
+            if (workspace != nullptr)
+                workspace->restoreFloatingModuleStates ({});
+            processor.setSavedFloatingModulesXml ({});
+            applyLayoutLocked (false, false);
+        }
+        else
+        {
+            restoreFloatingWindowsFromWorkspace();
+        }
+
+        if (workspace != nullptr)
+            processor.setAnalysisInputGainDb (workspace->getInputGainDb());
+
+        milkdrop_has_module_in_editor_.store (hasEmbeddedMilkdropModule(), std::memory_order_release);
+        if (isPluginHost)
+            pushMilkdropAutomationParams();
+        syncStickSessionFlagToProcessor();
+        persistCurrentLayoutToProcessor();
+    };
 
     // ---- 分支 a：<PROPERTIES> 外壳，含 filterState base64 -------
     if (xml->hasTagName ("PROPERTIES"))
@@ -9213,7 +9319,8 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
                 // 先装载独立的脱离态记录，再装载主布局：
                 //   这样老存档里仍以嵌入态保存在 PBEQ_Layout 中的 VirtuPet 迁移进 floatingModuleStates_ 时，
                 //   不会被 reloadFloatingModuleRecordsFromProcessor() 清空抹掉！
-                reloadFloatingModuleRecordsFromProcessor();
+                if (! isPluginHost)
+                    reloadFloatingModuleRecordsFromProcessor();
 
                 // 立刻把新布局灌到 workspace（不用等宿主再开关一次 Editor）
                 //   v2.8.5：装载"当前活动槽"（stick 态装载对应一侧，否则非 stick 槽）
@@ -9226,15 +9333,10 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
                         layoutXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
 
                     if (layoutXml.isNotEmpty())
-                        workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/true);
+                        workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/! isPluginHost);
                 }
 
-                // 补齐浮动窗口（包含新版独立浮窗与上述无损迁移出的老存档桌宠）
-                restoreFloatingWindowsFromWorkspace();
-
-                // v2.8.5：存档里的 stickActive 描述的是导出方当时的状态，
-                //   按本机会话的实际情况校正，避免下次启动莫名进入 stick。
-                syncStickSessionFlagToProcessor();
+                finalizeAfterSettingsReload();
                 return;
             }
         }
@@ -9251,7 +9353,8 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
         {
             processor.setStateInformation (block.getData(), (int) block.getSize());
             // 先装载脱离态记录，再装载主布局，确保旧版嵌入态 VirtuPet 迁移不被清空
-            reloadFloatingModuleRecordsFromProcessor();
+            if (! isPluginHost)
+                reloadFloatingModuleRecordsFromProcessor();
 
             if (workspace != nullptr)
             {
@@ -9262,13 +9365,10 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
                     layoutXml = processor.getSavedLayoutXml (Y2KmeterAudioProcessor::LayoutSlot::normal);
 
                 if (layoutXml.isNotEmpty())
-                    workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/true);
+                    workspace->loadLayoutFromXml (layoutXml, /*importLegacyFloating=*/! isPluginHost);
             }
 
-            restoreFloatingWindowsFromWorkspace();
-
-            // v2.8.5：同分支 a，按本机会话实际情况校正 stick 标记
-            syncStickSessionFlagToProcessor();
+            finalizeAfterSettingsReload();
             return;
         }
     }
@@ -9282,10 +9382,10 @@ void Y2KmeterAudioProcessorEditor::loadStateFromSettingsFile (const juce::File& 
             static_cast<Y2KmeterAudioProcessor::LayoutSlot> (activeLayoutSlot()), layoutXml);
         if (workspace != nullptr)
         {
-            // 旧版布局文件里可能仍带 floating 节点 → 迁移成独立浮动记录
-            workspace->loadLayoutFromXml (layoutXml, true);
-            restoreFloatingWindowsFromWorkspace();
+            // 旧版布局文件里可能仍带 floating 节点 → Standalone 迁移成独立浮动记录，VST3 忽略
+            workspace->loadLayoutFromXml (layoutXml, ! isPluginHost);
         }
+        finalizeAfterSettingsReload();
         return;
     }
 
@@ -9944,7 +10044,7 @@ juce::ValueTree Y2KmeterAudioProcessorEditor::captureHostWindowState (bool inclu
     }
 
     auto* top = getTopLevelComponent();
-    if (top != nullptr && top != this)
+    if (! isPluginHost && top != nullptr && top != this)
     {
         const auto tb = top->getBounds();
         s.setProperty ("hasTop", true, nullptr);
@@ -10129,7 +10229,7 @@ void Y2KmeterAudioProcessorEditor::applyRestoredHostWindowGeometry (const juce::
 
     if (! inMacNativeFs)
     {
-        if (top != nullptr && top != this && (bool) state.getProperty ("hasTop", false))
+        if (! isPluginHost && top != nullptr && top != this && (bool) state.getProperty ("hasTop", false))
         {
             const juce::Rectangle<int> winRect {
                 (int) state.getProperty ("winX", top->getX()),
@@ -10604,6 +10704,12 @@ void Y2KmeterAudioProcessorEditor::handlePinClicked()
 // 直接设置"固定置顶"状态（供 handlePinClicked 与 StandaloneApp 恢复使用）
 void Y2KmeterAudioProcessorEditor::setAlwaysOnTopActive (bool shouldBeOnTop)
 {
+    if (isPluginHost)
+    {
+        alwaysOnTopActive = false;
+        initialAlwaysOnTopApplied = true;
+        return;
+    }
     alwaysOnTopActive = shouldBeOnTop;
     initialAlwaysOnTopApplied = true;
 
@@ -12497,12 +12603,16 @@ bool Y2KmeterAudioProcessorEditor::isUserResizeGateBlockedForTest() const noexce
 
 void Y2KmeterAudioProcessorEditor::applyLayoutLocked (bool locked, bool initial)
 {
+#ifdef Y2KMETER_MILKDROP_ONLY
+    locked = true;
+#else
     // v3.0.1：插件宿主模式一律视为"未锁定"。
     //   插件模式不绘制也不命中 L 按钮（见 getLockButtonBounds / drawTitleBar），
     //   任何来源的锁定（历史 settings、工程状态、布局预设里的 layoutLocked）
     //   都会变成无法解锁的死锁，因此在这里做最后一道闸门。
     if (isPluginHost)
         locked = false;
+#endif
 
     layoutLocked = locked;
 
@@ -12727,8 +12837,9 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
 
     if (shouldHide)
     {
-        // 沿用旧行为：进入 Hide 自动置顶
-        setAlwaysOnTopActive (true);
+        // 沿用旧行为：Standalone 进入 Hide 自动置顶；插件宿主绝不篡改 DAW 窗口置顶属性
+        if (! isPluginHost)
+            setAlwaysOnTopActive (true);
         // 聚焦编辑器使 Esc 快捷键即时生效
         if (! isPluginHost && isShowing())
             grabKeyboardFocus();
@@ -13629,7 +13740,7 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   // ---- 诊断快捷键：Ctrl(⌘)+Shift+D ----
   //   导出"当前状态快照"并打开日志目录。用于用户反馈"偶尔卡一下但没卡死"
   //   的场景：让他在卡顿刚发生时按一下，日志里就留下当时的完整状态。
-  if (y2k::diag::isEnabled())
+  if (! isPluginHost && y2k::diag::isEnabled())
   {
       const auto mods = key.getModifiers();
       if ((mods.isCtrlDown() || mods.isCommandDown()) && mods.isShiftDown()
@@ -15198,22 +15309,29 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
       || milkdrop_pm_handle_ != nullptr)
     return;
 
+  const double nowMs = juce::Time::getMillisecondCounterHiRes();
+  if (milkdrop_last_init_fail_ms_ > 0.0 && (nowMs - milkdrop_last_init_fail_ms_) < 500.0)
+    return;
+
   Y2K_DIAG_SLOW ("GL", "initMilkdropEditorResources (projectM init total)", 300.0);
 
   auto& api = projectm_api::Api::instance();
   if (!api.isAvailable()) {
+    milkdrop_last_init_fail_ms_ = nowMs;
     SetMilkdropError (api.loadError());
     return;
   }
 
   // 单实例防护（对称 fetch_add/fetch_sub + ProjectMApi 跨 Editor/浮窗全局引用计数，L0-02D）
   if (!api.tryAcquireSingleInstanceSlot()) {
+    milkdrop_last_init_fail_ms_ = nowMs;
     SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
     return;
   }
   if (gEditorProjectMInstances.fetch_add (1, std::memory_order_acq_rel) != 0) {
     gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
     api.releaseSingleInstanceSlot();
+    milkdrop_last_init_fail_ms_ = nowMs;
     SetMilkdropError ("Only 1 Milkdrop instance allowed (libprojectM limit).");
     return;
   }
@@ -15223,6 +15341,7 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     SetMilkdropError (api.loadError());
     gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
     api.releaseSingleInstanceSlot();
+    milkdrop_last_init_fail_ms_ = nowMs;
     return;
   }
 
@@ -15234,8 +15353,10 @@ void Y2KmeterAudioProcessorEditor::initMilkdropEditorResources() {
     SetMilkdropError ("projectm_create() returned NULL.");
     gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
     api.releaseSingleInstanceSlot();
+    milkdrop_last_init_fail_ms_ = nowMs;
     return;
   }
+  milkdrop_last_init_fail_ms_ = 0.0;
 
   api.setMeshSize(milkdrop_pm_handle_,
                   kMilkdropDefaultMeshW, kMilkdropDefaultMeshH);
@@ -16978,10 +17099,13 @@ void Y2KmeterAudioProcessorEditor::destroyMilkdropEditorResources() {
     auto& api = projectm_api::Api::instance();
     api.destroy(milkdrop_pm_handle_);
     milkdrop_pm_handle_ = nullptr;
+    // Reset GLEW state BEFORE releasing the single-instance slot so a concurrent second
+    // DAW instance can never acquire the slot before GLEW is clean.
+    api.resetGlewInitialization();
     gEditorProjectMInstances.fetch_sub (1, std::memory_order_acq_rel);
     api.releaseSingleInstanceSlot();
-    api.resetGlewInitialization();
   }
+  milkdrop_last_init_fail_ms_ = 0.0;
   // 销毁整体染色后处理着色器与 post FBO
   if (milkdrop_tint_pass_ != nullptr) {
     milkdrop_tint_pass_->shutdown();
@@ -17093,6 +17217,8 @@ void Y2KmeterAudioProcessorEditor::SuspendMilkdropEditorRendererForFloating() {
   // 也要阻止后续异步触发的 newOpenGLContextCreated 再创建 Editor handle，
   // 避免与 GLView 的本地 projectM handle 共存导致 GLEW 全局状态互相干扰。
   milkdrop_renderer_suspended_ = true;
+  milkdrop_preview_capture_pending_.store (false, std::memory_order_release);
+  milkdrop_preview_capture_in_flight_.store (false, std::memory_order_release);
 
   if (openGLContext.isAttached()) {
     openGLContext.executeOnGLThread([this](juce::OpenGLContext&) {
@@ -17888,7 +18014,8 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         }
         else if (theme.backdropHint.equalsIgnoreCase ("transparent")
-            && PinkXP::getBackdropMode() == PinkXP::BackdropMode::normal)
+            && PinkXP::getBackdropMode() != PinkXP::BackdropMode::transparent
+            && ! PinkXP::isClickThroughBackdrop())
         {
             PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
         }
@@ -17907,6 +18034,12 @@ void Y2KmeterAudioProcessorEditor::applyThemeSnippet (const y2k::preset::ThemeSn
         bv.moduleBackplate = (theme.backdropVisMask & (1 << 4)) != 0;
         bv.moduleGuides    = (theme.backdropVisMask & (1 << 5)) != 0;
         PinkXP::setBackdropVisibility (bv);
+    }
+    else if (! isPluginHost && theme.backdropHint.isNotEmpty())
+    {
+        // Explicit backdropHint without backdropVisMask (e.g. Revert to default visibility):
+        // clear any prior preset's custom overlay element toggles.
+        PinkXP::setBackdropVisibility (PinkXP::BackdropVisibility {});
     }
 
     if (PinkXP::activeTypefaceStale())
@@ -18573,6 +18706,21 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
         outError = "Workspace is not ready.";
         return false;
     }
+    if (isMilkdropExportBusy())
+    {
+        outError = y2k::tr ("Cannot switch presets while video export is running.");
+        return false;
+    }
+
+    // Pre-validate layout tree BEFORE touching theme, metadata, or pre-apply snapshots so
+    // a malformed package fails atomically with zero partial mutations.
+    if (pkg.kind != y2k::preset::PresetKind::paletteOnly
+        && pkg.layoutTree.isValid()
+        && ! pkg.layoutTree.hasType ("PBEQ_Layout"))
+    {
+        outError = "Failed to load layout modules from Workshop preset.";
+        return false;
+    }
 
     // 0) If the main meter window was hidden to system tray or minimized while Workshop
     //    stayed open, automatically wake it (resuming audio capture, GL, timers, and Stick AppBar).
@@ -18789,7 +18937,7 @@ bool Y2KmeterAudioProcessorEditor::applyWorkshopPresetPackage (const y2k::preset
 
 bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
 {
-    if (! workshopPreApplySnapshot_.valid || workspace == nullptr)
+    if (! workshopPreApplySnapshot_.valid || workspace == nullptr || isMilkdropExportBusy())
         return false;
 
     ensureMainWindowVisibleForWorkshop();
@@ -18842,14 +18990,16 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
-    if (snap.layoutTree.isValid())
-    {
-        workspace->loadLayoutFromTree (snap.layoutTree, false);
-    }
-
+    // Load floating modules BEFORE layoutTree (matching applyWorkshopPresetPackage) so
+    // any legacy embedded VirtuPet migration never collides or gets wiped.
     if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
     {
         workspace->loadFloatingModulesFromTree (snap.floatingTree);
+    }
+
+    if (snap.layoutTree.isValid())
+    {
+        workspace->loadLayoutFromTree (snap.layoutTree, false);
     }
 
     if (! workspace->getFloatingModuleStatesRaw().empty())
@@ -18882,8 +19032,13 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
     setActiveWorkshopItemId (snap.activeWorkshopItemId);
+    activeLayoutPresetId_     = prePresetActivePresetId_;
+    if (prePresetDisplayName_.isNotEmpty())
+        activePresetDisplayName_ = prePresetDisplayName_;
     activeVerticalPresetSlug_ = workshopPreApplyVerticalSlug_;
     workshopPreApplyVerticalSlug_.clear();
+    inPresetBrowseChain_ = false;
+    workspace->setActiveLayoutPresetId (activeLayoutPresetId_);
     if (obsGuideDialog_ != nullptr)
         obsGuideDialog_->refreshState();
     persistCurrentLayoutToProcessor();
@@ -18935,7 +19090,7 @@ void Y2KmeterAudioProcessorEditor::capturePrePresetSnapshotBeforeSwitch()
 
 bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
 {
-    if (! prePresetUserSnapshot_.valid || workspace == nullptr || editorBeingDestructed)
+    if (! prePresetUserSnapshot_.valid || workspace == nullptr || editorBeingDestructed || isMilkdropExportBusy())
         return false;
 
     ensureMainWindowVisibleForWorkshop();
@@ -18994,11 +19149,11 @@ bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
     if (y2k::preset::isSafeMilkdropPresetFileName (snap.milkdrop.presetFileName))
         RequestMilkdropPresetByFileName (snap.milkdrop.presetFileName);
 
-    if (snap.layoutTree.isValid())
-        workspace->loadLayoutFromTree (snap.layoutTree, false);
-
     if (snap.floatingTree.isValid() && snap.floatingTree.getNumChildren() > 0)
         workspace->loadFloatingModulesFromTree (snap.floatingTree);
+
+    if (snap.layoutTree.isValid())
+        workspace->loadLayoutFromTree (snap.layoutTree, false);
 
     if (! workspace->getFloatingModuleStatesRaw().empty())
     {
@@ -19668,7 +19823,9 @@ void Y2KmeterAudioProcessorEditor::requestWorkshopWorkspacePreview (std::functio
     if (! onCaptured)
         return;
 
-    if (openGLContext.isAttached() && getWidth() >= 64 && getHeight() >= 64)
+    const uint64_t captureGen = workshopCaptureGen_.fetch_add (1, std::memory_order_acq_rel) + 1u;
+
+    if (! mainWindowHiddenInTray_ && openGLContext.isAttached() && getWidth() >= 64 && getHeight() >= 64)
     {
         {
             std::lock_guard<std::mutex> lk (workshopCaptureMutex_);
@@ -19677,10 +19834,40 @@ void Y2KmeterAudioProcessorEditor::requestWorkshopWorkspacePreview (std::functio
         workshopCapturePending_.store (true, std::memory_order_release);
         openGLContext.triggerRepaint();
         repaint();
+
+        // 250ms safety fallback: if the GL context is occluded/hidden and never renders,
+        // fall back to CPU paint so Workshop preview never hangs forever.
+        juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
+        juce::Timer::callAfterDelay (250, [safeEd, captureGen]()
+        {
+            auto* ed = safeEd.getComponent();
+            if (ed == nullptr || ed->editorBeingDestructed.load (std::memory_order_acquire))
+                return;
+            if (ed->workshopCaptureGen_.load (std::memory_order_acquire) != captureGen)
+                return;
+            if (! ed->workshopCapturePending_.exchange (false, std::memory_order_acq_rel))
+                return;
+            std::function<void (juce::Image)> cb;
+            {
+                std::lock_guard<std::mutex> lk (ed->workshopCaptureMutex_);
+                cb = std::move (ed->workshopCaptureCallback_);
+                ed->workshopCaptureCallback_ = nullptr;
+            }
+            if (! cb)
+                return;
+            const int sw = juce::jmax (1, ed->getWidth());
+            const int sh = juce::jmax (1, ed->getHeight());
+            juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType());
+            {
+                juce::Graphics sg (snap);
+                ed->paintEntireComponent (sg, true);
+            }
+            cb (snap);
+        });
         return;
     }
 
-    // Software fallback when OpenGL is not attached (explicit SoftwareImageType avoids Direct2D)
+    // Software fallback when OpenGL is not attached or main window is hidden in tray
     const int sw = juce::jmax (1, getWidth());
     const int sh = juce::jmax (1, getHeight());
     juce::Image snap (juce::Image::ARGB, sw, sh, true, juce::SoftwareImageType());
@@ -19717,7 +19904,7 @@ juce::String Y2KmeterAudioProcessorEditor::getActiveWorkshopItemId() const
 
 void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id)
 {
-    if (isPluginHost)
+    if (isPluginHost || isMilkdropExportBusy())
         return;
 
     // 严格遵守「预设只改布局」原则：仅切换 9:16 竖屏窗口尺寸与瓦片排布，
@@ -19734,6 +19921,24 @@ void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::Vertic
     const bool wasLocked = windowSizeLocked_;
     windowSizeLocked_ = false;
     capturePrePresetSnapshotBeforeSwitch();
+   #if JUCE_WINDOWS
+    if (stickActive)
+        exitStickMode();
+   #endif
+    if (workspace != nullptr && ! floatingWindows_.empty())
+    {
+        std::vector<std::pair<ModulePanel*, juce::Rectangle<int>>> toDock;
+        toDock.reserve (floatingWindows_.size());
+        for (const auto& wnd : floatingWindows_)
+        {
+            if (wnd == nullptr) continue;
+            auto* content = wnd->getHostedModule();
+            if (content != nullptr && ! content->requiresAlwaysFloating())
+                toDock.emplace_back (content, wnd->getSavedBounds());
+        }
+        for (const auto& item : toDock)
+            dockFloatingModule (item.first, item.second);
+    }
     if (workspace != nullptr)
     {
         ModuleWorkspace::ScopedUndoTransaction undoTx (
@@ -19824,17 +20029,20 @@ void Y2KmeterAudioProcessorEditor::openObsGuideDialog()
         if (auto* ed = safeEd.getComponent())
             ed->repaint();
     };
-    cbs.onCloseRequested = [safeEd]()
+    auto obsDlgToken = std::make_shared<juce::Component::SafePointer<y2k::obs::ObsGuideDialog>>();
+    cbs.onCloseRequested = [safeEd, obsDlgToken]()
     {
-        juce::MessageManager::callAsync ([safeEd]()
+        juce::MessageManager::callAsync ([safeEd, obsDlgToken]()
         {
             if (auto* ed = safeEd.getComponent())
-                ed->closeObsGuideDialog();
+                if (obsDlgToken->getComponent() != nullptr && ed->obsGuideDialog_.get() == obsDlgToken->getComponent())
+                    ed->closeObsGuideDialog();
         });
     };
 
     const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
     obsGuideDialog_ = std::make_unique<y2k::obs::ObsGuideDialog> (anchor, std::move (cbs));
+    *obsDlgToken = obsGuideDialog_.get();
 }
 
 void Y2KmeterAudioProcessorEditor::closeObsGuideDialog()
@@ -20006,12 +20214,14 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
         }
 
         y2k::sharecard::ShareCardCallbacks cbs;
-        cbs.onCloseRequested = [safeEd]()
+        auto scCardToken = std::make_shared<juce::Component::SafePointer<y2k::sharecard::ShareCardDialog>>();
+        cbs.onCloseRequested = [safeEd, scCardToken]()
         {
-            juce::MessageManager::callAsync ([safeEd]()
+            juce::MessageManager::callAsync ([safeEd, scCardToken]()
             {
                 if (auto* self = safeEd.getComponent())
-                    self->closeShareCardDialog();
+                    if (scCardToken->getComponent() != nullptr && self->shareCardDialog_.get() == scCardToken->getComponent())
+                        self->closeShareCardDialog();
             });
         };
         cbs.onRecaptureRequested = [safeEd]()
@@ -20080,6 +20290,7 @@ void Y2KmeterAudioProcessorEditor::openShareCardDialog()
         const auto anchor = ed->isShowing() ? ed->getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
         ed->shareCardDialog_ = std::make_unique<y2k::sharecard::ShareCardDialog> (
             anchor, std::move (captured), meta, std::move (cbs));
+        *scCardToken = ed->shareCardDialog_.get();
         ed->enforceAlwaysFloatingAboveMain();
     });
 }
@@ -20258,12 +20469,14 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
             if (! self->milkdrop_export_active_.load (std::memory_order_acquire))
                 self->requestLiveMilkdropPreviewSnapshot();
     };
-    cbs.onCloseRequested = [safeEd]()
+    auto expDlgToken = std::make_shared<juce::Component::SafePointer<y2k::video_export::ExportVideoDialog>>();
+    cbs.onCloseRequested = [safeEd, expDlgToken]()
     {
-        juce::MessageManager::callAsync ([safeEd]()
+        juce::MessageManager::callAsync ([safeEd, expDlgToken]()
         {
             if (auto* self = safeEd.getComponent())
-                self->closeExportVideoDialog();
+                if (expDlgToken->getComponent() != nullptr && self->exportVideoDialog_.get() == expDlgToken->getComponent())
+                    self->closeExportVideoDialog();
         });
     };
     cbs.onStatusFeedback = [safeEd] (const juce::String& msg)
@@ -20275,6 +20488,7 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
 
     const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
     exportVideoDialog_ = std::make_unique<y2k::video_export::ExportVideoDialog> (anchor, std::move (cbs));
+    *expDlgToken = exportVideoDialog_.get();
     enforceAlwaysFloatingAboveMain();
 }
 
@@ -20670,6 +20884,7 @@ void Y2KmeterAudioProcessorEditor::setVideoExportBusyLockVisual (bool locked)
         }
         closeObsGuideDialog();
         closeShareCardDialog();
+        shortCodeInputDialog_.reset();
         if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
             workshopWindow_->setVisible (false);
 
@@ -20764,6 +20979,10 @@ void Y2KmeterAudioProcessorEditor::endMilkdropExportSession()
     {
         openGLContext.executeOnGLThread ([this] (juce::OpenGLContext&)
         {
+            // Guard against a new export session starting or Editor teardown before this async job runs.
+            if (milkdrop_export_active_.load (std::memory_order_acquire)
+                || editorBeingDestructed.load (std::memory_order_acquire))
+                return;
             using namespace juce::gl;
             if (milkdrop_export_fbo_ != 0)
             {
@@ -20855,7 +21074,6 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
     if (isPluginHost || editorBeingDestructed)
         return;
 
-    y2k::workshop_web::retainClientLifecycle();
     if (! isPluginHost)
         y2k::workshop_web::ensureRegistered();
 
@@ -20976,11 +21194,14 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
         }
     };
 
-    cbs.onWindowClosed = [safe]()
+    auto wksDlgToken = std::make_shared<juce::Component::SafePointer<y2k::workshop_ui::WorkshopBrowserWindow>>();
+    cbs.onWindowClosed = [safe, wksDlgToken]()
     {
-        juce::MessageManager::callAsync ([safe]()
+        juce::MessageManager::callAsync ([safe, wksDlgToken]()
         {
-            if (safe != nullptr)
+            if (safe != nullptr
+                && wksDlgToken->getComponent() != nullptr
+                && safe->workshopWindow_.get() == wksDlgToken->getComponent())
                 safe->workshopWindow_.reset();
         });
     };
@@ -21003,6 +21224,7 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
    #endif
     workshopWindow_ = std::make_unique<y2k::workshop_ui::WorkshopBrowserWindow> (
         anchor, std::move (cbs), tab, kind);
+    *wksDlgToken = workshopWindow_.get();
     #if JUCE_WINDOWS
      if (workshopWindow_ != nullptr)
      {
@@ -21069,18 +21291,21 @@ void Y2KmeterAudioProcessorEditor::openShortCodeInputDialog (const juce::String&
         if (auto* self = safe.getComponent())
             self->applyDecodedDeskShortCode (decoded);
     };
-    cbs.onClosed = [safe]()
+    auto scDlgToken = std::make_shared<juce::Component::SafePointer<y2k::ui::ShortCodeInputDialog>>();
+    cbs.onClosed = [safe, scDlgToken]()
     {
-        juce::MessageManager::callAsync ([safe]()
+        juce::MessageManager::callAsync ([safe, scDlgToken]()
         {
             if (auto* self = safe.getComponent())
-                self->shortCodeInputDialog_.reset();
+                if (scDlgToken->getComponent() != nullptr && self->shortCodeInputDialog_.get() == scDlgToken->getComponent())
+                    self->shortCodeInputDialog_.reset();
         });
     };
 
     const auto anchor = isShowing() ? getScreenBounds() : juce::Rectangle<int> (0, 0, 1280, 720);
     shortCodeInputDialog_ = std::make_unique<y2k::ui::ShortCodeInputDialog> (
         anchor, std::move (cbs), initialText);
+    *scDlgToken = shortCodeInputDialog_.get();
 }
 
 bool Y2KmeterAudioProcessorEditor::applyDeskShortCodeText (const juce::String& rawText, juce::String* outError)

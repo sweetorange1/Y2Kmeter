@@ -794,6 +794,8 @@ public:
         stopTimer();
         if (editorSel != nullptr)
             editorSel->removeChangeListener (this);
+        if (auto* box = callOutBox_.getComponent())
+            box->dismiss();
     }
 
     bool getParam (const juce::String& id, double& out) const override
@@ -1212,7 +1214,7 @@ private:
         editStartColour = current;
         editing = true;
 
-        juce::CallOutBox::launchAsynchronously (std::move (sel), localAreaToGlobal (swatchRect), nullptr);
+        callOutBox_ = &juce::CallOutBox::launchAsynchronously (std::move (sel), localAreaToGlobal (swatchRect), nullptr);
         startTimerHz (5);   // 轮询弹出框关闭 → 把编辑结果记入历史
     }
 
@@ -1265,6 +1267,7 @@ private:
     juce::uint32 copiedUntil = 0;
 
     juce::Component::SafePointer<juce::ColourSelector> editorSel;
+    juce::Component::SafePointer<juce::CallOutBox>     callOutBox_;
     juce::Colour editStartColour;
     bool editing = false;
     bool chromeHidden = false;
@@ -1413,10 +1416,25 @@ public:
         }
     }
 
-    void mouseDown (const juce::MouseEvent&) override { grabKeyboardFocus(); }
+    void setPluginHostMode (bool isHost) override
+    {
+        pluginHostMode_ = isHost;
+        setWantsKeyboardFocus (! isHost);
+        if (isHost && hasKeyboardFocus (true))
+            giveAwayKeyboardFocus();
+    }
+
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        if (! pluginHostMode_)
+            grabKeyboardFocus();
+    }
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        // Never steal Space/Return transport shortcuts from DAW hosts in VST3/AU mode.
+        if (pluginHostMode_)
+            return false;
         if (k == juce::KeyPress::spaceKey)  { toggleRun(); return true; }
         if (k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L' || k == juce::KeyPress::returnKey)
         {
@@ -1427,6 +1445,7 @@ public:
     }
 
 private:
+    bool pluginHostMode_ = false;
     double elapsedMs() const
     {
         return accumulated + (running ? (double) (nowMs() - startEpoch) : 0.0);

@@ -1318,7 +1318,7 @@ TrackCardModule::TrackCardModule (AnalyserHub& analyserHub, bool isPluginHost)
     setMinSize (260, 70);
 
     fromWorkshopApply_ = y2k::ui::ModuleStickyBackup::isWorkshopApplyActive();
-    if (! y2k::ui::ModuleStickyBackup::isSuppressed())
+    if (! isPluginHost_ && ! y2k::ui::ModuleStickyBackup::isSuppressed())
     {
         stickyRegistered_ = true;
         const bool isPrimary = y2k::ui::ModuleStickyBackup::registerTrackCard (this);
@@ -1339,6 +1339,7 @@ TrackCardModule::~TrackCardModule()
     // and deleted it before making a new edit, seed sticky backup once (never overwrite an existing backup
     // and never save Workshop cards!).
     if (stickyRegistered_
+        && ! isPluginHost_
         && ! fromWorkshopApply_
         && ! y2k::ui::ModuleStickyBackup::isSuppressed()
         && ! y2k::ui::ModuleStickyBackup::isWriteSuppressed()
@@ -1419,6 +1420,8 @@ void TrackCardModule::tryRestoreStickyBackup()
 void TrackCardModule::saveStickyBackupIfPrimary() const
 {
     if (! stickyRegistered_
+        || isPluginHost_
+        || fromWorkshopApply_
         || suppressStickySave_
         || y2k::ui::ModuleStickyBackup::isSuppressed()
         || y2k::ui::ModuleStickyBackup::isWriteSuppressed()

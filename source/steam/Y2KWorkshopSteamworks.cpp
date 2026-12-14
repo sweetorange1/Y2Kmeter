@@ -12,10 +12,12 @@
 
 #if Y2K_STEAM
 
+#include <juce_events/juce_events.h>
 #include <steam/steam_api.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <sstream>
@@ -173,12 +175,25 @@ namespace
         WorkshopSession() = default;
         ~WorkshopSession()
         {
+            if (aliveFlag_ != nullptr)
+                aliveFlag_->store (false, std::memory_order_release);
             activeUpdateHandle_ = k_UGCUpdateHandleInvalid;
+            if (auto* ugc = SteamUGC())
+            {
+                for (auto& q : pendingQueries_)
+                    if (q != nullptr && q->handle != k_UGCQueryHandleInvalid)
+                        ugc->ReleaseQueryUGCRequest (q->handle);
+            }
             pendingQueries_.clear();
             pendingSubscribes_.clear();
             pendingUnsubscribes_.clear();
             pendingVotes_.clear();
             pendingDeletes_.clear();
+            retiredQueries_.clear();
+            retiredSubscribes_.clear();
+            retiredUnsubscribes_.clear();
+            retiredVotes_.clear();
+            retiredDeletes_.clear();
             createItemCall_.Cancel();
             submitUpdateCall_.Cancel();
         }
@@ -512,12 +527,13 @@ namespace
                     else if (handle != k_UGCQueryHandleInvalid)
                         ugc->ReleaseQueryUGCRequest (handle);
                 }
+                handle = k_UGCQueryHandleInvalid;
 
                 auto callback = std::move (cb);
                 auto* self    = owner;
                 auto* rawPtr  = this;
                 if (self != nullptr)
-                    self->eraseQuery (rawPtr);
+                    self->retireQuery (rawPtr);
                 if (callback)
                     callback (std::move (out));
             }
@@ -545,12 +561,42 @@ namespace
             return true;
         }
 
-        void eraseQuery (QueryCall* ptr)
+        template <typename T>
+        void retireSlot (std::vector<std::unique_ptr<T>>& pending,
+                         std::vector<std::unique_ptr<T>>& retired,
+                         T* raw)
         {
-            pendingQueries_.erase (
-                std::remove_if (pendingQueries_.begin(), pendingQueries_.end(),
-                                [ptr] (const std::unique_ptr<QueryCall>& p) { return p.get() == ptr; }),
-                pendingQueries_.end());
+            for (auto it = pending.begin(); it != pending.end(); ++it)
+            {
+                if (it->get() == raw)
+                {
+                    retired.push_back (std::move (*it));
+                    pending.erase (it);
+                    scheduleSweepRetired();
+                    return;
+                }
+            }
+        }
+
+        void retireQuery (QueryCall* ptr) { retireSlot (pendingQueries_, retiredQueries_, ptr); }
+
+        void scheduleSweepRetired()
+        {
+            if (sweepScheduled_)
+                return;
+            sweepScheduled_ = true;
+            auto alive = aliveFlag_;
+            juce::MessageManager::callAsync ([this, alive]()
+            {
+                if (! alive->load (std::memory_order_acquire))
+                    return;
+                sweepScheduled_ = false;
+                retiredQueries_.clear();
+                retiredSubscribes_.clear();
+                retiredUnsubscribes_.clear();
+                retiredVotes_.clear();
+                retiredDeletes_.clear();
+            });
         }
 
         // ---- Action call slots ----
@@ -583,10 +629,7 @@ namespace
                 auto* self = owner;
                 auto* raw  = this;
                 if (self != nullptr)
-                    self->pendingSubscribes_.erase (
-                        std::remove_if (self->pendingSubscribes_.begin(), self->pendingSubscribes_.end(),
-                                        [raw] (const auto& p) { return p.get() == raw; }),
-                        self->pendingSubscribes_.end());
+                    self->retireSlot (self->pendingSubscribes_, self->retiredSubscribes_, raw);
                 if (out.ok)
                     detail::notifyItemsChanged (out.itemId);
                 if (callback)
@@ -621,10 +664,7 @@ namespace
                 auto* self = owner;
                 auto* raw  = this;
                 if (self != nullptr)
-                    self->pendingUnsubscribes_.erase (
-                        std::remove_if (self->pendingUnsubscribes_.begin(), self->pendingUnsubscribes_.end(),
-                                        [raw] (const auto& p) { return p.get() == raw; }),
-                        self->pendingUnsubscribes_.end());
+                    self->retireSlot (self->pendingUnsubscribes_, self->retiredUnsubscribes_, raw);
                 if (out.ok)
                     detail::notifyItemsChanged (0);
                 if (callback)
@@ -659,10 +699,7 @@ namespace
                 auto* self = owner;
                 auto* raw  = this;
                 if (self != nullptr)
-                    self->pendingVotes_.erase (
-                        std::remove_if (self->pendingVotes_.begin(), self->pendingVotes_.end(),
-                                        [raw] (const auto& p) { return p.get() == raw; }),
-                        self->pendingVotes_.end());
+                    self->retireSlot (self->pendingVotes_, self->retiredVotes_, raw);
                 if (callback)
                     callback (std::move (out));
             }
@@ -695,10 +732,7 @@ namespace
                 auto* self = owner;
                 auto* raw  = this;
                 if (self != nullptr)
-                    self->pendingDeletes_.erase (
-                        std::remove_if (self->pendingDeletes_.begin(), self->pendingDeletes_.end(),
-                                        [raw] (const auto& p) { return p.get() == raw; }),
-                        self->pendingDeletes_.end());
+                    self->retireSlot (self->pendingDeletes_, self->retiredDeletes_, raw);
                 if (callback)
                     callback (std::move (out));
             }
@@ -845,11 +879,18 @@ namespace
                 cb (std::move (out));
         }
 
+        std::shared_ptr<std::atomic<bool>>            aliveFlag_ { std::make_shared<std::atomic<bool>> (true) };
+        bool                                          sweepScheduled_ = false;
         std::vector<std::unique_ptr<QueryCall>>       pendingQueries_;
         std::vector<std::unique_ptr<SubscribeCall>>   pendingSubscribes_;
         std::vector<std::unique_ptr<UnsubscribeCall>> pendingUnsubscribes_;
         std::vector<std::unique_ptr<VoteCall>>        pendingVotes_;
         std::vector<std::unique_ptr<DeleteCall>>      pendingDeletes_;
+        std::vector<std::unique_ptr<QueryCall>>       retiredQueries_;
+        std::vector<std::unique_ptr<SubscribeCall>>   retiredSubscribes_;
+        std::vector<std::unique_ptr<UnsubscribeCall>> retiredUnsubscribes_;
+        std::vector<std::unique_ptr<VoteCall>>        retiredVotes_;
+        std::vector<std::unique_ptr<DeleteCall>>      retiredDeletes_;
 
         bool                                          publishing_                 = false;
         bool                                          publishNeedsLegalAgreement_ = false;

@@ -1645,7 +1645,12 @@ juce::ValueTree resolvePackageStickersForApply (const juce::ValueTree& sanitized
 
     juce::ValueTree out = sanitizedLayout.createCopy();
     if (! packageRoot.isDirectory())
+    {
+        for (int i = out.getNumChildren(); --i >= 0;)
+            if (out.getChild (i).hasType ("Perler"))
+                out.removeChild (i, nullptr);
         return out;
+    }
 
     for (int i = out.getNumChildren(); --i >= 0;)
     {

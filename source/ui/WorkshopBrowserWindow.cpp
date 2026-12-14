@@ -1691,6 +1691,7 @@ public:
     ~Content() override
     {
         stopTimer();
+        activeFileChooser_.reset();
         tooltipWindow_.reset();
         alive_->store (false, std::memory_order_release);
         auto streamsToCancel = thumbStreams_ != nullptr
@@ -2499,6 +2500,7 @@ private:
         hoverZone_ = ContentHoverZone::none;
         setTooltip ({});
         activeTab_ = tab;
+        ++querySeq_;
         updateTabHighlights();
         updateSubscribedTabLabel();
         resized();
@@ -2610,7 +2612,7 @@ private:
         juce::Component::SafePointer<Content> safe (this);
         y2k::steam::workshop::queryBrowse (req, [safe, seq, isComm] (y2k::steam::workshop::QueryResult res)
         {
-            if (safe == nullptr || safe->querySeq_ != seq)
+            if (safe == nullptr || safe->querySeq_ != seq || safe->activeTab_ != InitialTab::explore)
                 return;
 
             if (! res.ok)
@@ -2727,7 +2729,7 @@ private:
         juce::Component::SafePointer<Content> safe (this);
         y2k::steam::workshop::queryUserPublished (1, [safe, seq] (y2k::steam::workshop::QueryResult res)
         {
-            if (safe == nullptr || safe->querySeq_ != seq)
+            if (safe == nullptr || safe->querySeq_ != seq || safe->activeTab_ != InitialTab::myPublished)
                 return;
             if (! res.ok)
             {
@@ -2780,6 +2782,9 @@ private:
         }
 
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+        if (local.downloading || (pendingAutoApplyId_ != 0 && pendingAutoApplyId_ == item.id && ! local.installed))
+            return;
+
         if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
             applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
@@ -2830,6 +2835,9 @@ private:
         }
 
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+        if (local.downloading || (pendingAutoApplyId_ != 0 && pendingAutoApplyId_ == item.id && ! local.installed))
+            return;
+
         if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
             applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), item.id);
@@ -3355,20 +3363,21 @@ private:
         owner_.setAlwaysOnTop (false);
         const auto fallbackDir = juce::File::getSpecialLocation (juce::File::userPicturesDirectory);
         const auto startDir    = PinkXP::RememberedFolder::get ("image", fallbackDir);
-        auto chooser = std::make_shared<juce::FileChooser> (
+        activeFileChooser_ = std::make_unique<juce::FileChooser> (
             y2k::tr ("Select Workshop preview image (16:9 recommended)"),
             startDir,
             y2k::audio_formats::getImageFileWildcard());
 
         juce::Component::SafePointer<Content> safe (this);
-        chooser->launchAsync (juce::FileBrowserComponent::openMode
-                                  | juce::FileBrowserComponent::canSelectFiles,
-                              [safe, chooser] (const juce::FileChooser& fc)
+        activeFileChooser_->launchAsync (juce::FileBrowserComponent::openMode
+                                             | juce::FileBrowserComponent::canSelectFiles,
+                                         [safe] (const juce::FileChooser& fc)
         {
             if (safe == nullptr)
                 return;
-            safe->owner_.setAlwaysOnTop (true);
             const auto f = fc.getResult();
+            safe->activeFileChooser_.reset();
+            safe->owner_.setAlwaysOnTop (true);
             if (! f.existsAsFile())
                 return;
             PinkXP::RememberedFolder::set ("image", f);
@@ -3631,6 +3640,7 @@ private:
 
     std::unique_ptr<ThemedResizeCorner> resizeCorner_;
     std::unique_ptr<Y2KTooltipWindow>   tooltipWindow_;
+    std::unique_ptr<juce::FileChooser>  activeFileChooser_;
 
     std::shared_ptr<std::atomic<bool>>   alive_        = std::make_shared<std::atomic<bool>> (true);
     std::shared_ptr<ActiveThumbStreams>  thumbStreams_ = std::make_shared<ActiveThumbStreams>();

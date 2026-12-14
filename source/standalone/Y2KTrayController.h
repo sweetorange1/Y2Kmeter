@@ -779,17 +779,6 @@ private:
                       winampMenuLabel, winampItemReady, false);
         if (hasRecallPet && ! petClickThru)
             menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
-        if (hasRecallPet && ! petClickThru)
-        {
-            juce::PopupMenu::Item item (recallPetMenuLabel);
-            item.setAction ([safeThis]()
-            {
-                if (auto* self = safeThis.getComponent())
-                    if (auto fn = self->callbacks_.onRecallVirtuPet)
-                        juce::MessageManager::callAsync (std::move (fn));
-            });
-            menu.addItem (std::move (item));
-        }
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)

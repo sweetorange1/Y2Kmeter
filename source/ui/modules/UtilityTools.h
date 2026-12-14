@@ -70,6 +70,9 @@ namespace y2k::util
         // 透明模式未悬停时隐藏交互子控件（按钮/输入框等），悬停或退出透明模式时恢复
         virtual void setBackdropChromeHidden (bool hidden) { juce::ignoreUnused (hidden); }
 
+        // DAW 插件宿主机模式（VST3/AU）：避免抢占宿主 Space 播放键等全局热键
+        virtual void setPluginHostMode (bool isHost) { juce::ignoreUnused (isHost); }
+
         std::function<void()> onStateChanged;
 
     protected:

@@ -572,13 +572,26 @@ namespace y2k::i18n
             r.cache.clear();
         }
 
-        // 拷贝一份再回调：回调里允许订阅 / 退订
-        const auto subs = r.subs;
-        for (auto& s : subs)
+        // 仅快照 token 并在逐项派发前二次查表：若前一个回调销毁并退订了后续监听者，绝不调用其悬空回调
+        std::vector<int> tokens;
+        tokens.reserve (r.subs.size());
+        for (const auto& s : r.subs)
+            tokens.push_back (s.token);
+
+        for (const int tok : tokens)
         {
-            if (! s.cb)
+            std::function<void()> cb;
+            for (const auto& s : r.subs)
+            {
+                if (s.token == tok)
+                {
+                    cb = s.cb;
+                    break;
+                }
+            }
+            if (! cb)
                 continue;
-            try { s.cb(); }
+            try { cb(); }
             catch (...) {}
         }
     }

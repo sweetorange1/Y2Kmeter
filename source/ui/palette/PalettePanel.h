@@ -424,5 +424,7 @@ private:
     // 面板内轻提示（2 秒自动消失）
     void showToast(const juce::String& msg);
 
+    std::unique_ptr<juce::FileChooser> activeFileChooser_;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PalettePanel)
 };

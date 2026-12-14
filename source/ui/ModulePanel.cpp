@@ -713,6 +713,12 @@ ModulePanel::ModulePanel(ModuleType type)
 
 ModulePanel::~ModulePanel()
 {
+    // Clear user/workspace callbacks before tearing down drawer/children so no mid-drag or
+    // mid-edit callback can touch an already-destroyed derived module subclass.
+    onWillChangeParamByUser = nullptr;
+    onParamChangedByUser    = nullptr;
+    onParamGestureEnded     = nullptr;
+
     if (altDragShield_ != nullptr)
     {
         removeComponentListener (altDragShield_.get());
@@ -735,13 +741,14 @@ ModulePanel::~ModulePanel()
     // 监听器是本对象的成员，先摘掉再析构，避免监听列表持有悬空指针
     removeMouseListener (&childClickToFront);
 
-    // 析构前先关闭并把外部设置面板从工作区/桌面摘除，防止悬空引用
-    setControlPanelOpen (false);
+    // 析构前安全关闭并拆除外部设置面板（不回调已析构派生类的 commit/getParamValue）
+    controlPanelOpen_ = false;
     if (controlDrawer_ != nullptr)
     {
-        controlDrawer_->setDesktopFloating (false, nullptr);
+        controlDrawer_->prepareForOwnerDestruction();
         if (auto* p = controlDrawer_->getParentComponent())
             p->removeChildComponent (controlDrawer_.get());
+        controlDrawer_.reset();
     }
 
     openDrawerPanels().removeAllInstancesOf (this);

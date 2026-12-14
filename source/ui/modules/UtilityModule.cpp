@@ -46,8 +46,9 @@ void UtilityModule::setQuickSwitchBarEnabled (bool enabled)
         PinkXP::notifyThemeSubscribers();
 }
 
-UtilityModule::UtilityModule()
-    : ModulePanel (ModuleType::utility)
+UtilityModule::UtilityModule (bool isPluginHost)
+    : ModulePanel (ModuleType::utility),
+      isPluginHost_ (isPluginHost)
 {
     setMinSize (120, 96);
     setDefaultSize (304, 288);
@@ -92,14 +93,15 @@ UtilityModule::UtilityModule()
 
 UtilityModule::~UtilityModule()
 {
-    if (tool == ToolKind::notes && view != nullptr)
+    if (tool == ToolKind::notes && view != nullptr && ! isPluginHost_)
     {
         const bool hadPendingEdit = view->consumePendingUserEdit();
-        if (hadPendingEdit)
+        if (hadPendingEdit && ! fromWorkshopApply_)
         {
             saveStickyNotesIfPrimary();
         }
-        else if (notesRegistered_
+        else if (! hadPendingEdit
+                 && notesRegistered_
                  && ! fromWorkshopApply_
                  && ! y2k::ui::ModuleStickyBackup::isSuppressed()
                  && ! y2k::ui::ModuleStickyBackup::isWriteSuppressed()
@@ -140,6 +142,8 @@ void UtilityModule::saveStickyNotesIfPrimary() const
 {
     if (tool != ToolKind::notes
         || view == nullptr
+        || isPluginHost_
+        || fromWorkshopApply_
         || ! notesRegistered_
         || suppressStickySave_
         || y2k::ui::ModuleStickyBackup::isSuppressed()
@@ -252,12 +256,14 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
 
     tool = kind;
     view = y2k::util::createToolView (kind);
+    if (view != nullptr)
+        view->setPluginHostMode (isPluginHost_);
 
     const bool prevSuppress = suppressStickySave_;
     suppressStickySave_ = true;
 
     bool isPrimaryNotesNow = false;
-    if (kind == ToolKind::notes && ! y2k::ui::ModuleStickyBackup::isSuppressed())
+    if (kind == ToolKind::notes && ! isPluginHost_ && ! y2k::ui::ModuleStickyBackup::isSuppressed())
     {
         if (y2k::ui::ModuleStickyBackup::isWorkshopApplyActive())
             fromWorkshopApply_ = true;

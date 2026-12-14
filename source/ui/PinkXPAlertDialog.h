@@ -174,9 +174,28 @@ namespace y2k::ui
                 }
             }
 
-            // Self-managed desktop window; deletes itself asynchronously on dismiss.
-            new PinkXPAlertDialog (icon, title, message, buttonTexts,
-                                   std::move (onResult), keepOpenForNonLastButtons, anchorScreenBounds);
+            // Self-managed desktop window; tracked in live registry & deletes itself safely on dismiss.
+            auto* dlg = new PinkXPAlertDialog (icon, title, message, buttonTexts,
+                                               std::move (onResult), keepOpenForNonLastButtons, anchorScreenBounds);
+            liveDialogs().push_back (juce::Component::SafePointer<PinkXPAlertDialog> (dlg));
+        }
+
+        static void closeAll()
+        {
+            auto snap = std::move (liveDialogs());
+            liveDialogs().clear();
+            for (auto& sp : snap)
+            {
+                if (auto* dlg = sp.getComponent())
+                {
+                    dlg->dismissed_ = true;
+                    dlg->onResult_  = nullptr;
+                    dlg->setVisible (false);
+                    if (dlg->isOnDesktop())
+                        dlg->removeFromDesktop();
+                    delete dlg;
+                }
+            }
         }
 
         // Offscreen SoftwareImageType renderer for headless tests & zero-mouse visual verification
@@ -201,6 +220,13 @@ namespace y2k::ui
 
         ~PinkXPAlertDialog() override
         {
+            auto& live = liveDialogs();
+            live.erase (std::remove_if (live.begin(), live.end(),
+                                        [this] (const juce::Component::SafePointer<PinkXPAlertDialog>& p)
+                                        {
+                                            return p == nullptr || p.getComponent() == this;
+                                        }),
+                        live.end());
             setLookAndFeel (nullptr);
         }
 
@@ -337,10 +363,21 @@ namespace y2k::ui
 
             auto cb = std::move (onResult_);
             onResult_ = nullptr;
+            juce::Component::SafePointer<PinkXPAlertDialog> safeSelf (this);
             if (cb)
                 cb (resultCode);
 
-            juce::MessageManager::callAsync ([this]() { delete this; });
+            juce::MessageManager::callAsync ([safeSelf]()
+            {
+                if (auto* self = safeSelf.getComponent())
+                    delete self;
+            });
+        }
+
+        static std::vector<juce::Component::SafePointer<PinkXPAlertDialog>>& liveDialogs()
+        {
+            static std::vector<juce::Component::SafePointer<PinkXPAlertDialog>> list;
+            return list;
         }
 
         class Content final : public juce::Component

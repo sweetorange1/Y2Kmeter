@@ -539,6 +539,7 @@ public:
     //   · 添加/恢复时一律以置顶独立浮窗形态存在，绝不嵌入主工作区 canvas；
     //   · 禁止任何入口停靠回工作区（防止用户切回非脱离态后找不到窗口无法停播音乐）。
     virtual bool requiresAlwaysFloating() const noexcept { return false; }
+    virtual void setDockedInLayout (bool) noexcept {}
 
     // ------------------------------------------------------------------
     // 软件绘制目标标志（macOS 崩溃修复）
@@ -865,6 +866,8 @@ public:
     // ======================================================
     void setPopOutEnabled (bool enabled);
     bool isPopOutEnabled() const noexcept { return popOutEnabled_; }
+    void setPluginHostMode (bool isHost) noexcept { pluginHostMode_ = isHost; }
+    bool isPluginHostMode() const noexcept { return pluginHostMode_; }
     ModulePanel* popOutModule (ModulePanel& panel, bool manuallyDetached = true);
     void dockModule (ModulePanel& panel, juce::Rectangle<int> savedBounds);
 
@@ -1664,6 +1667,8 @@ private:
 
     // 模块弹出功能开关（Standalone=true，插件模式=false）
     bool popOutEnabled_ = true;
+    bool pluginHostMode_ = false;
+    std::unique_ptr<juce::FileChooser> activeFileChooser_;
 
     // 脱离态模块追踪：moduleId → (moduleType, 脱离前的 workspace 内 bounds)
     // 仅运行期使用：popOutModule 写入，dockModule 移除；不参与布局存档。

@@ -1452,8 +1452,9 @@ WinampModule::~WinampModule()
     stopTimer();
     if (! previewOnly_)
         saveStickyProfile();
-    engine_.onStateChanged    = nullptr;
-    engine_.onUnsupportedFile = nullptr;
+    engine_.onStateChanged          = nullptr;
+    engine_.onUnsupportedFile       = nullptr;
+    engine_.onSystemFollowActivated = nullptr;
     wmpRuntime_.reset();
     radioUrlDialog_.reset();
     unsupportedAudioDialog_.reset();
@@ -2900,6 +2901,7 @@ void WinampModule::resetMagneticLayoutWithUndo()
 
 void WinampModule::resetAllSettingsAndPlaylist()
 {
+    const bool wasSelfPlaying = (engine_.getPlayState() == y2k::winamp::PlayState::playing);
     engine_.clearEqTrackPresets();
     engine_.setVolume (0.85f);
     engine_.setBalance (0.0f);
@@ -2949,7 +2951,30 @@ void WinampModule::resetAllSettingsAndPlaylist()
 
     // Directive 3: If external audio is currently playing on Reset All, DO NOT play bundled demo track!
     // Select [SYS] (row 0) and follow system playing while preserving both bundled starter tracks (rows 1 & 2).
-    const bool extAudioActive = isExternalAudioCurrentlyPlaying();
+    // When Winamp itself was playing right before Reset All, skip loopback RMS (which still holds Winamp's
+    // own decay tail) and rely on SMTC (while honoring test overrides).
+    bool extAudioActive = false;
+    {
+        int overrideVal = -1;
+        {
+            auto& cfg = stickyProfileConfig();
+            const juce::SpinLock::ScopedLockType sl (cfg.lock);
+            overrideVal = cfg.externalAudioOverride;
+        }
+        if (overrideVal >= 0)
+        {
+            extAudioActive = (overrideVal != 0);
+        }
+        else if (wasSelfPlaying)
+        {
+            const auto snap = y2k::media::SystemMediaService::getInstance().getSnapshot();
+            extAudioActive = (snap.active && snap.playing);
+        }
+        else
+        {
+            extAudioActive = isExternalAudioCurrentlyPlaying();
+        }
+    }
     if (extAudioActive && hasSystemFollowPlaylistEntry())
     {
         skipInitialAutoPlayForExternalAudio_ = true;
@@ -5971,19 +5996,35 @@ bool WinampModule::keyPressed (const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::spaceKey || ch == 'c')
     {
-        engine_.togglePlayPause();
         y2k::ach::reportWinampUsed();
+        if (dispatchFollowSystemTransportForTest (HitZone::btnPause))
+            return true;
+        engine_.togglePlayPause();
         return true;
     }
-    if (ch == 'z') { engine_.prevTrack(); return true; }
+    if (ch == 'z')
+    {
+        if (dispatchFollowSystemTransportForTest (HitZone::btnPrev))
+            return true;
+        engine_.prevTrack();
+        return true;
+    }
     if (ch == 'x')
     {
+        if (dispatchFollowSystemTransportForTest (HitZone::btnPlay))
+            return true;
         if (shouldPlayActionRestartAudio (engine_.isCurrentTrackStream(), engine_.getPlayState()))
             engine_.play();
         return true;
     }
     if (ch == 'v') { engine_.stop();      return true; }
-    if (ch == 'b') { engine_.nextTrack(); return true; }
+    if (ch == 'b')
+    {
+        if (dispatchFollowSystemTransportForTest (HitZone::btnNext))
+            return true;
+        engine_.nextTrack();
+        return true;
+    }
     if (ch == 's')
     {
         engine_.setShuffle (! engine_.isShuffle());
@@ -6199,6 +6240,11 @@ void WinampModule::openPlaylistHub (int initialTab)
     {
         if (auto* self = safe.getComponent())
         {
+            if (self->followSystemPlaying_ && ! self->hasSystemFollowPlaylistEntry())
+            {
+                self->userRemovedSystemFollowEntry_ = true;
+                self->syncFollowSystemWithPlaylistEntry (/*allowAutoOpenCover=*/false, /*showStatusMarquee=*/false);
+            }
             self->selectedTrackIdx_ = self->engine_.getCurrentIndex();
             self->updateTimerCadence();
             self->notifyUserStateChanged();
@@ -6213,12 +6259,14 @@ void WinampModule::openPlaylistHub (int initialTab)
     cbs.onTransportPrev = [safe]
     {
         if (auto* self = safe.getComponent())
-            self->engine_.prevTrack();
+            if (! self->dispatchFollowSystemTransportForTest (HitZone::btnPrev))
+                self->engine_.prevTrack();
     };
     cbs.onTransportPlayPause = [safe]
     {
         if (auto* self = safe.getComponent())
-            self->engine_.togglePlayPause();
+            if (! self->dispatchFollowSystemTransportForTest (HitZone::btnPause))
+                self->engine_.togglePlayPause();
     };
     cbs.onTransportStop = [safe]
     {
@@ -6228,7 +6276,8 @@ void WinampModule::openPlaylistHub (int initialTab)
     cbs.onTransportNext = [safe]
     {
         if (auto* self = safe.getComponent())
-            self->engine_.nextTrack();
+            if (! self->dispatchFollowSystemTransportForTest (HitZone::btnNext))
+                self->engine_.nextTrack();
     };
     cbs.onWindowClosed = [safe]
     {

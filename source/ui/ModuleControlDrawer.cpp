@@ -1364,16 +1364,6 @@ ModuleControlDrawer::ModuleControlDrawer (ModulePanel& ownerPanel)
 ModuleControlDrawer::~ModuleControlDrawer()
 {
     stopTimer();
-    for (auto& r : rows)
-    {
-        if (r != nullptr && r->textEditor != nullptr)
-        {
-            r->textEditor->onTextChange = nullptr;
-            r->textEditor->onReturnKey  = nullptr;
-            r->textEditor->onEscapeKey  = nullptr;
-            r->textEditor->onFocusLost  = nullptr;
-        }
-    }
     detachSliderCallbacks();
     if (activeDragRow_ >= 0)
     {
@@ -1383,6 +1373,21 @@ ModuleControlDrawer::~ModuleControlDrawer()
             owner.onParamGestureEnded (owner);
     }
 
+    if (themeSubToken_ >= 0)
+    {
+        PinkXP::unsubscribeThemeChanged (themeSubToken_);
+        themeSubToken_ = -1;
+    }
+    setDesktopFloating (false, nullptr);
+}
+
+void ModuleControlDrawer::prepareForOwnerDestruction()
+{
+    stopTimer();
+    detachSliderCallbacks();
+    activeDragRow_ = -1;
+    dragHadValueChange_ = false;
+    activeColourRow_ = -1;
     if (themeSubToken_ >= 0)
     {
         PinkXP::unsubscribeThemeChanged (themeSubToken_);
@@ -1533,7 +1538,9 @@ void ModuleControlDrawer::timerCallback()
     }
 
     auto* hostWin = floatingMainWindow_.getComponent();
-    if (hostWin == nullptr || ! hostWin->isVisible() || ! owner.isVisible())
+    const bool inTestMode = juce::SystemStats::getEnvironmentVariable ("Y2KM_TEST_MODE", {}).isNotEmpty();
+    if (hostWin == nullptr || ! hostWin->isVisible() || ! owner.isVisible()
+        || (! inTestMode && ! juce::Process::isForegroundProcess()))
     {
         finishActiveSliderDrag (true);
         owner.setControlPanelOpen (false);

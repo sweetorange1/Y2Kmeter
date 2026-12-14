@@ -47,6 +47,8 @@ public:
       juce::PropertiesFile* settings,
       std::function<void()> onClose = {});
 
+  static void CloseAll();
+
 private:
   enum class ButtonId { kDownload = 0, kRemind };
 

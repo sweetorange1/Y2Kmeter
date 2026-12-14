@@ -42,6 +42,11 @@ namespace
 namespace PinkXP
 {
     static juce::Typeface::Ptr gTypeface;
+    static juce::SpinLock& activeTypefaceLock()
+    {
+        static auto& lk = *new juce::SpinLock();
+        return lk;
+    }
 
     // 当前视觉风格与背景模式（字体选择依赖 gCurrentSkin，与 gBackdropMode 100% 正交）
     static SkinId             gCurrentSkin        = SkinId::pinkXP;
@@ -200,9 +205,12 @@ namespace PinkXP
 
     void initCustomTypeface(juce::Typeface::Ptr ptr)
     {
-        gTypeface = ptr;
-        refreshFontMetricsFromLanguage();
-        ++gFontGeneration;
+        {
+            const juce::SpinLock::ScopedLockType sl (activeTypefaceLock());
+            gTypeface = ptr;
+            refreshFontMetricsFromLanguage();
+            ++gFontGeneration;
+        }
 
         // 全平台字体一致性注入：
         //   让所有走 JUCE 默认字体路径的控件（未显式 setFont 的 Label/Menu 等）
@@ -603,18 +611,26 @@ namespace PinkXP
 
     static juce::Font makeFontRawUncached(float height, int styleFlags)
     {
+        juce::Typeface::Ptr tf;
+        float fontScale = 1.0f;
+        {
+            const juce::SpinLock::ScopedLockType sl (activeTypefaceLock());
+            tf        = gTypeface;
+            fontScale = gFontScale;
+        }
+
         // 界面语言字号换算：不同字体的 em 框 / 字面比例差异很大
         //   （Silkscreen 大写仅占字高 ~55%，中文像素字体方块字占满整个字高），
         //   由语言包 @fontScale 统一校正，保证同一 height 下视觉大小接近。
-        height *= gFontScale;
+        height *= fontScale;
 
-        if (gTypeface != nullptr)
+        if (tf != nullptr)
         {
             // 单一自定义 Typeface 兜底所有样式，避免 bold/italic 场景回退系统字体。
             // 显式回退族：自定义字体缺字（尤其 CJK）时不去问系统默认（mac 会挑到
             // 描不出来的 PingFang SC）。
             juce::ignoreUnused (styleFlags);
-            return juce::Font (juce::FontOptions (gTypeface)
+            return juce::Font (juce::FontOptions (tf)
                                    .withFallbacks (uiFallbackFamilies())
                                    .withHeight (height));
         }
@@ -2232,10 +2248,25 @@ namespace PinkXP
 
         gTransparentOpacity.store (clamped, std::memory_order_relaxed);
 
-        const auto snapshot = opacitySubs();
-        for (const auto& s : snapshot)
-            if (s.cb)
-                s.cb (clamped);
+        std::vector<int> tokens;
+        tokens.reserve (opacitySubs().size());
+        for (const auto& s : opacitySubs())
+            tokens.push_back (s.token);
+
+        for (const int tok : tokens)
+        {
+            TransparentOpacityCallback cb;
+            for (const auto& s : opacitySubs())
+            {
+                if (s.token == tok)
+                {
+                    cb = s.cb;
+                    break;
+                }
+            }
+            if (cb)
+                cb (clamped);
+        }
     }
 
     int subscribeTransparentOpacityChanged (TransparentOpacityCallback cb)
@@ -2349,10 +2380,25 @@ namespace PinkXP
 
         void notifyChromaRevealSubscribers (juce::Component* prev, juce::Component* next)
         {
-            const auto snapshot = chromaRevealSubs();
-            for (const auto& s : snapshot)
-                if (s.cb)
-                    s.cb (prev, next);
+            std::vector<int> tokens;
+            tokens.reserve (chromaRevealSubs().size());
+            for (const auto& s : chromaRevealSubs())
+                tokens.push_back (s.token);
+
+            for (const int tok : tokens)
+            {
+                ChromaRevealCallback cb;
+                for (const auto& s : chromaRevealSubs())
+                {
+                    if (s.token == tok)
+                    {
+                        cb = s.cb;
+                        break;
+                    }
+                }
+                if (cb)
+                    cb (prev, next);
+            }
         }
 
         bool isPopupOrTooltipOverlay (const juce::Component* c)

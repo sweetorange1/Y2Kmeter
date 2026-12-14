@@ -110,11 +110,29 @@ namespace detail
 
     void notifyItemsChanged (ItemId itemId)
     {
-        // Snapshot callbacks before invoking in case a listener adds/removes itself.
-        auto copy = listenerState().entries;
-        for (const auto& entry : copy)
-            if (entry.cb)
-                entry.cb (itemId);
+        // Snapshot tokens only and re-lookup live entries so if an earlier callback destroys
+        // and unsubscribes a later listener, the destroyed listener is never invoked.
+        std::vector<int> tokens;
+        {
+            const auto& entries = listenerState().entries;
+            tokens.reserve (entries.size());
+            for (const auto& entry : entries)
+                tokens.push_back (entry.token);
+        }
+        for (const int tok : tokens)
+        {
+            std::function<void (ItemId)> cb;
+            for (const auto& entry : listenerState().entries)
+            {
+                if (entry.token == tok)
+                {
+                    cb = entry.cb;
+                    break;
+                }
+            }
+            if (cb)
+                cb (itemId);
+        }
     }
 } // namespace detail
 

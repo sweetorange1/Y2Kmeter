@@ -2182,7 +2182,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         std::lock_guard<std::mutex> lk (errorMutex_);
         lastError_ = "No valid audio loaded for export.";
         workerFailed_.store (true, std::memory_order_release);
-        teardownOfflineWorkspace (true);
+        teardownOfflineWorkspace (false);
         return false;
     }
 
@@ -2244,7 +2244,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
         std::lock_guard<std::mutex> lk (errorMutex_);
         lastError_ = initErr.isNotEmpty() ? initErr : "Failed to initialize offline render workspace.";
         workerFailed_.store (true, std::memory_order_release);
-        teardownOfflineWorkspace (true);
+        teardownOfflineWorkspace (false);
         return false;
     }
 
@@ -2283,7 +2283,7 @@ bool OfflineVideoExporter::start (const OfflineExportSpec& spec)
     {
         if (encoderThread_.joinable())
             encoderThread_.join();
-        teardownOfflineWorkspace (true);
+        teardownOfflineWorkspace (false);
         workerFailed_.store (true, std::memory_order_release);
         return false;
     }

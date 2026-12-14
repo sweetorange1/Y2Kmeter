@@ -57,6 +57,7 @@
 // 主题持久化：从 settings 读取/写回 PinkXP 全局主题 id
 #include "../ui/PinkXPStyle.h"
 #include "../ui/PinkXPAlertDialog.h"
+#include "../ui/UpdateDialog.h"
 #include "../i18n/Localisation.h"
 #include "../ui/palette/ThemeLibrary.h"
 
@@ -1212,8 +1213,12 @@ public:
         }
        #elif JUCE_MAC
         if (PinkXP::isTransparentBackdrop())
+        {
             y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
                                                     true, PinkXP::getTransparentOpacity());
+            if (PinkXP::isClickThroughBackdrop())
+                y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(), true);
+        }
        #endif
         const bool startHiddenInTray = launchedViaAutostart_
                                     && (autostartLaunchMode_ == y2k::standalone::AutostartLaunchMode::tray);
@@ -1339,6 +1344,14 @@ public:
             });
            #endif
         });
+
+        // Cold-boot directly into click-through (e.g. --backdrop=clickthrough):
+        // register the global Ctrl+P exit hotkey and auto-pin without popping the modal notice.
+        if (PinkXP::isClickThroughBackdrop())
+        {
+            suppressNextClickThroughDialog_ = true;
+            handleClickThroughLifecycleTransition();
+        }
 
         // 6.5) 200ms 心跳（Steam 官方要求 RunCallbacks 至少 1Hz）
         //      y2k::steam::tick()：驱动 Steam 回调（成就通知 / 云状态）。
@@ -1550,6 +1563,8 @@ public:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+        y2k::ui::PinkXPAlertDialog::closeAll();
+        y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
         jumpListWorker_.shutdown();
         trayController_.reset();
@@ -4669,6 +4684,8 @@ private:
     {
         if (shuttingDown_ || bootAborted || mainWindow == nullptr)
             return;
+        if (cachedEditor != nullptr && cachedEditor->isMilkdropExportBusy())
+            return;
 
         if (hiddenInTray_ || mainWindow->isMinimised())
             restoreMainWindowFromTray();
@@ -4705,6 +4722,8 @@ private:
     void handleCtrlPToggleClickThrough (bool fromGlobalHotkey)
     {
         if (shuttingDown_)
+            return;
+        if (cachedEditor != nullptr && cachedEditor->isMilkdropExportBusy())
             return;
 
         const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
@@ -5245,6 +5264,8 @@ private:
         clickThroughHotkey_.unregisterHotkey();
         clickThroughDialog_.reset();
         closeActionDialog_.reset();
+        y2k::ui::PinkXPAlertDialog::closeAll();
+        y2k::ui::UpdateDialog::CloseAll();
         systemBackdropMenuGuard_.uninstall();
         jumpListWorker_.shutdown();
         trayController_.reset();
