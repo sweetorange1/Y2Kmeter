@@ -10,6 +10,12 @@
 //       (set Y2KM_DUMP_SHORTCODE_SHOTS=<dir>, zero OS windows / zero focus hijack)
 // ============================================================================
 #include <JuceHeader.h>
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 #include "source/preset/DeskShortCode.h"
 #include "source/preset/Y2KPresetPackage.h"
 #include "source/preset/Y2KWorkshopWeb.h"
@@ -19,6 +25,7 @@
 #include "source/ui/PinkXPStyle.h"
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/ShareCardDialog.h"
+#include "source/ui/WinWicImageLoader.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -492,31 +499,48 @@ namespace
             myPubDone.store (true, std::memory_order_release);
         });
 
-        struct PumpTimer final : juce::Timer
-        {
-            std::function<bool()> pred;
-            uint32_t deadline;
-            PumpTimer (std::function<bool()> p, uint32_t dl) : pred (std::move (p)), deadline (dl) {}
-            void timerCallback() override
-            {
-                if (pred() || juce::Time::getMillisecondCounter() >= deadline)
-                {
-                    stopTimer();
-                    juce::MessageManager::getInstance()->stopDispatchLoop();
-                }
-            }
-        };
         auto allDone = [&]()
         {
             return browseDone.load (std::memory_order_acquire)
                 && myPubDone.load (std::memory_order_acquire)
                 && fetchDone.load (std::memory_order_acquire);
         };
-        if (! allDone())
         {
-            PumpTimer pt (allDone, juce::Time::getMillisecondCounter() + 10000);
-            pt.startTimer (20);
-            juce::MessageManager::getInstance()->runDispatchLoop();
+            const auto dl = juce::Time::getMillisecondCounter() + 10000;
+            while (! allDone() && juce::Time::getMillisecondCounter() < dl)
+            {
+               #if JUCE_WINDOWS
+                MSG msg {};
+                bool any = false;
+                while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    any = true;
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+                if (! any)
+                    juce::Thread::sleep (5);
+               #else
+                struct PumpTimer final : juce::Timer
+                {
+                    std::function<bool()> pred;
+                    uint32_t deadline;
+                    PumpTimer (std::function<bool()> p, uint32_t d) : pred (std::move (p)), deadline (d) {}
+                    void timerCallback() override
+                    {
+                        if (pred() || juce::Time::getMillisecondCounter() >= deadline)
+                        {
+                            stopTimer();
+                            juce::MessageManager::getInstance()->stopDispatchLoop();
+                        }
+                    }
+                };
+                PumpTimer pt (allDone, dl);
+                pt.startTimer (20);
+                juce::MessageManager::getInstance()->runDispatchLoop();
+                break;
+               #endif
+            }
         }
 
         expect (browseDone.load (std::memory_order_acquire), "webQueryBrowse completed cleanly");
@@ -561,7 +585,16 @@ namespace
             "Import Desk Short Code",
             "Auto-Detect Clipboard Desk Codes",
             "Apply Workshop preset",
-            "Revert Workshop preset"
+            "Revert Workshop preset",
+            "Upload to Workshop...",
+            "PENDING REVIEW",
+            "REJECTED",
+            "Pending Review",
+            "Edit & Resubmit",
+            "Withdraw",
+            "Resubmit for Review",
+            "Create New Submission",
+            "Revise Pending: "
         };
 
         for (const char* code : langs)
@@ -581,6 +614,645 @@ namespace
 
         y2k::i18n::setLanguage (prevLang.isNotEmpty() ? prevLang : "en");
     }
+
+    // Minimal localhost HTTP mock server for testing full non-Steam pending submission
+    // status, local draft apply, in-place resubmit, legacy 404 fallback, and withdraw!
+    void testCommunityPendingSubmissionAndResubmitFlow()
+    {
+        // 1) Verify unique non-zero submission ID namespace (never collides with 0 or W/S IDs)
+        const auto subIdA = y2k::steam::workshop::encodeCommunitySubmissionId ("SUB-1122AABB");
+        const auto subIdB = y2k::steam::workshop::encodeCommunitySubmissionId ("SUB-3344CCDD");
+        const auto subIdA2 = y2k::steam::workshop::encodeCommunitySubmissionId ("sub-1122aabb");
+        const auto webId = y2k::steam::workshop::encodeCommunityItemId (false, 42);
+        const auto steamId = y2k::steam::workshop::encodeCommunityItemId (true, 42);
+        expect (subIdA != 0 && subIdB != 0 && subIdA != subIdB && subIdA == subIdA2,
+                "Pending submission IDs are non-zero, deterministic, case-insensitive, and distinct");
+        expect (y2k::steam::workshop::isCommunitySubmissionId (subIdA)
+                    && ! y2k::steam::workshop::isCommunitySubmissionId (webId)
+                    && ! y2k::steam::workshop::isCommunitySubmissionId (steamId)
+                    && ! y2k::steam::workshop::isCommunitySubmissionId (0),
+                "isCommunitySubmissionId distinguishes SUB-XXXX from W/S/0");
+        expect (y2k::steam::workshop::formatWorkshopCodeId (subIdA).empty(),
+                "formatWorkshopCodeId returns empty for unpublished pending submission IDs");
+
+        // 2) Start lightweight localhost HTTP mock server
+        juce::StreamingSocket serverSock;
+        int port = 0;
+        for (int p = 39410; p < 39460; ++p)
+        {
+            if (serverSock.createListener (p, "127.0.0.1"))
+            {
+                port = p;
+                break;
+            }
+        }
+        expect (port > 0, "Bound local mock HTTP server socket for pending submission test");
+        if (port <= 0)
+            return;
+
+        struct MockState
+        {
+            std::mutex mtx;
+            juce::String subCode { "SUB-AA11BB22" };
+            juce::String editToken { "tok-secret-99887766" };
+            juce::String title { "Initial Pending Desk" };
+            juce::String description { "First draft description" };
+            juce::String kind { "full" };
+            juce::String status { "pending" };
+            bool withdrawn = false;
+            bool forceResubmit404 = false;
+            int resubmitCalls = 0;
+            int withdrawCalls = 0;
+            int createCalls = 0;
+        } mock;
+
+        std::atomic<bool> stopServer { false };
+        std::thread serverThread ([&]()
+        {
+            while (! stopServer.load (std::memory_order_acquire))
+            {
+                if (serverSock.waitUntilReady (true, 50) <= 0)
+                    continue;
+                std::unique_ptr<juce::StreamingSocket> client (serverSock.waitForNextConnection());
+                if (client == nullptr)
+                    continue;
+
+                std::string rawBytes;
+                char buf[4096];
+                int contentLen = -1;
+                size_t headerEndPos = std::string::npos;
+                const auto deadline = juce::Time::getMillisecondCounter() + 3000;
+                while (juce::Time::getMillisecondCounter() < deadline)
+                {
+                    const int ready = client->waitUntilReady (true, 50);
+                    if (ready < 0)
+                        break;
+                    if (ready == 0)
+                        continue;
+                    const int n = client->read (buf, (int) sizeof (buf), false);
+                    if (n <= 0)
+                        break;
+                    rawBytes.append (buf, (size_t) n);
+                    if (headerEndPos == std::string::npos)
+                    {
+                        headerEndPos = rawBytes.find ("\r\n\r\n");
+                        if (headerEndPos != std::string::npos)
+                        {
+                            const juce::String hdrs = juce::String::fromUTF8 (rawBytes.data(), (int) headerEndPos);
+                            const int clIdx = hdrs.indexOfIgnoreCase ("Content-Length:");
+                            if (clIdx >= 0)
+                                contentLen = hdrs.substring (clIdx + 15).upToFirstOccurrenceOf ("\r\n", false, false).trim().getIntValue();
+                            else
+                                contentLen = 0;
+                        }
+                    }
+                    if (headerEndPos != std::string::npos
+                        && rawBytes.size() >= headerEndPos + 4 + (size_t) juce::jmax (0, contentLen))
+                        break;
+                }
+
+                const juce::String rawReq = juce::String::fromUTF8 (rawBytes.data(), (int) rawBytes.size());
+                const auto firstLine = rawReq.upToFirstOccurrenceOf ("\r\n", false, false);
+                const auto method = firstLine.upToFirstOccurrenceOf (" ", false, false);
+                const auto path = firstLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false);
+                const auto bodyText = (headerEndPos != std::string::npos)
+                                          ? juce::String::fromUTF8 (rawBytes.data() + headerEndPos + 4,
+                                                                    (int) (rawBytes.size() - (headerEndPos + 4)))
+                                          : juce::String {};
+                const auto bodyJson = juce::JSON::parse (bodyText);
+
+                int respCode = 404;
+                juce::String respBody = "{\"ok\":false,\"error\":\"Not found\"}";
+
+                {
+                    std::lock_guard<std::mutex> lk (mock.mtx);
+                    if (method == "POST" && path == "/api/workshop/submissions")
+                    {
+                        ++mock.createCalls;
+                        if (mock.createCalls > 1)
+                            mock.subCode = "SUB-FF99EE88";
+                        mock.title = bodyJson.getProperty ("title", mock.title).toString();
+                        mock.description = bodyJson.getProperty ("description", mock.description).toString();
+                        mock.kind = bodyJson.getProperty ("kind", mock.kind).toString();
+                        mock.status = "pending";
+                        mock.withdrawn = false;
+                        respCode = 201;
+                        respBody = "{\"ok\":true,\"sub_code\":\"" + mock.subCode
+                                 + "\",\"edit_token\":\"" + mock.editToken
+                                 + "\",\"status\":\"pending\"}";
+                    }
+                    else if (method == "GET" && path == "/api/workshop/submissions/" + mock.subCode)
+                    {
+                        if (mock.withdrawn)
+                        {
+                            respCode = 404;
+                            respBody = "{\"ok\":false,\"error\":\"Not found\"}";
+                        }
+                        else
+                        {
+                            auto subObj = std::make_unique<juce::DynamicObject>();
+                            subObj->setProperty ("sub_code", mock.subCode);
+                            subObj->setProperty ("kind", mock.kind);
+                            subObj->setProperty ("title", mock.title);
+                            subObj->setProperty ("description", mock.description);
+                            subObj->setProperty ("author_name", "Tester");
+                            subObj->setProperty ("status", mock.status);
+                            subObj->setProperty ("reject_reason", "");
+                            subObj->setProperty ("published_code_id", "");
+                            auto root = std::make_unique<juce::DynamicObject>();
+                            root->setProperty ("ok", true);
+                            root->setProperty ("submission", juce::var (subObj.release()));
+                            respCode = 200;
+                            respBody = juce::JSON::toString (juce::var (root.release()), true);
+                        }
+                    }
+                    else if (method == "POST" && path == "/api/workshop/submissions/" + mock.subCode + "/resubmit")
+                    {
+                        ++mock.resubmitCalls;
+                        if (mock.forceResubmit404)
+                        {
+                            respCode = 404;
+                            respBody = "{\"ok\":false,\"error\":\"Legacy server\"}";
+                        }
+                        else if (bodyJson.getProperty ("edit_token", "").toString() != mock.editToken)
+                        {
+                            respCode = 403;
+                            respBody = "{\"ok\":false,\"error\":\"Invalid edit token\"}";
+                        }
+                        else
+                        {
+                            mock.title = bodyJson.getProperty ("title", mock.title).toString();
+                            mock.description = bodyJson.getProperty ("description", mock.description).toString();
+                            mock.status = "pending";
+                            respCode = 200;
+                            respBody = "{\"ok\":true,\"sub_code\":\"" + mock.subCode
+                                     + "\",\"status\":\"pending\",\"updated\":true}";
+                        }
+                    }
+                    else if (method == "POST" && path == "/api/workshop/submissions/" + mock.subCode + "/withdraw")
+                    {
+                        ++mock.withdrawCalls;
+                        mock.withdrawn = true;
+                        respCode = 200;
+                        respBody = "{\"ok\":true,\"sub_code\":\"" + mock.subCode + "\",\"withdrawn\":true}";
+                    }
+                }
+
+                const juce::String httpResp = "HTTP/1.1 " + juce::String (respCode) + " OK\r\n"
+                                            + "Content-Type: application/json\r\n"
+                                            + "Content-Length: " + juce::String ((int) respBody.getNumBytesAsUTF8()) + "\r\n"
+                                            + "Connection: close\r\n\r\n" + respBody;
+                client->write (httpResp.toRawUTF8(), (int) httpResp.getNumBytesAsUTF8());
+                client->close();
+            }
+        });
+
+        const auto tmpRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2k_pending_sub_test_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        tmpRoot.createDirectory();
+        const auto cacheDir   = tmpRoot.getChildFile ("cache");
+        const auto contentDir = tmpRoot.getChildFile ("stage_content");
+        const auto previewImgFile = tmpRoot.getChildFile ("stage_preview.png");
+        cacheDir.createDirectory();
+
+        // Build valid staged package + valid PNG preview
+        y2k::preset::PresetPackage pkg;
+        pkg.kind = y2k::preset::PresetKind::fullSetup;
+        pkg.title = "Initial Pending Desk";
+        pkg.refCanvasW = 1280;
+        pkg.refCanvasH = 720;
+        pkg.layoutTree = juce::ValueTree ("PBEQ_Layout");
+        {
+            juce::ValueTree m ("Module");
+            m.setProperty ("type", "spectrum", nullptr);
+            m.setProperty ("id", 1, nullptr);
+            m.setProperty ("x", 0, nullptr);
+            m.setProperty ("y", 0, nullptr);
+            m.setProperty ("w", 640, nullptr);
+            m.setProperty ("h", 360, nullptr);
+            pkg.layoutTree.addChild (m, -1, nullptr);
+        }
+        juce::String writeErr;
+        expect (y2k::preset::writePackageToDirectory (pkg, contentDir, writeErr),
+                "Staged test preset package cleanly: " + writeErr);
+        {
+            juce::Image dummyImg (juce::Image::ARGB, 16, 9, true, juce::SoftwareImageType {});
+            dummyImg.clear (dummyImg.getBounds(), juce::Colours::hotpink);
+            juce::File actualPrev;
+            expect (y2k::preset::savePreviewImageUnderLimit (dummyImg, previewImgFile, actualPrev, writeErr),
+                    "Saved test preview PNG cleanly");
+            if (actualPrev != previewImgFile)
+                actualPrev.copyFileTo (previewImgFile);
+        }
+
+        y2k::workshop_web::setCacheRootOverride (cacheDir);
+        y2k::workshop_web::setBaseUrl ("http://127.0.0.1:" + juce::String (port));
+        y2k::workshop_web::ensureRegistered();
+        y2k::steam::workshop::setActiveSource (y2k::steam::workshop::ActiveSource::communityWeb);
+
+        auto pumpUntil = [] (std::function<bool()> pred, uint32_t timeoutMs = 6000)
+        {
+            const auto dl = juce::Time::getMillisecondCounter() + timeoutMs;
+            while (! pred() && juce::Time::getMillisecondCounter() < dl)
+            {
+               #if JUCE_WINDOWS
+                MSG msg {};
+                bool any = false;
+                while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    any = true;
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+                if (! any)
+                    juce::Thread::sleep (5);
+               #else
+                juce::Thread::sleep (10);
+               #endif
+            }
+        };
+
+        // Step A: Submit new community preset -> gets SUB-AA11BB22 + edit_token + non-zero submission ItemId
+        std::atomic<bool> pub1Done { false };
+        y2k::steam::workshop::PublishResult pub1Res;
+        {
+            y2k::steam::workshop::PublishRequest req;
+            req.title = "Initial Pending Desk";
+            req.description = "First draft description";
+            req.tags = { "Full Setup", "Cyber" };
+            req.contentFolder = contentDir.getFullPathName().toStdString();
+            req.previewFile   = previewImgFile.getFullPathName().toStdString();
+            y2k::steam::workshop::publishItem (req, [&] (y2k::steam::workshop::PublishResult r)
+            {
+                pub1Res = std::move (r);
+                pub1Done.store (true, std::memory_order_release);
+            });
+        }
+        pumpUntil ([&] { return pub1Done.load (std::memory_order_acquire); });
+        expect (pub1Res.ok && pub1Res.errorMessage == "SUB-AA11BB22"
+                    && y2k::steam::workshop::isCommunitySubmissionId (pub1Res.itemId),
+                "Initial non-Steam submission succeeds with SUB-AA11BB22 and non-zero submission ItemId (ok="
+                    + juce::String (pub1Res.ok ? 1 : 0) + " code=" + juce::String (pub1Res.resultCode)
+                    + " msg=" + juce::String::fromUTF8 (pub1Res.errorMessage.c_str()) + ")");
+
+        // Step B: Query My Submissions -> card has status=pending, non-zero ID, clean title, local preview & local installFolder!
+        std::atomic<bool> q1Done { false };
+        y2k::steam::workshop::QueryResult q1Res;
+        y2k::steam::workshop::queryUserPublished (1, [&] (y2k::steam::workshop::QueryResult r)
+        {
+            q1Res = std::move (r);
+            q1Done.store (true, std::memory_order_release);
+        });
+        pumpUntil ([&] { return q1Done.load (std::memory_order_acquire); });
+        expect (q1Res.ok && q1Res.items.size() == 1, "My Submissions returns 1 pending card");
+        if (q1Res.items.size() == 1)
+        {
+            const auto& card = q1Res.items[0];
+            expect (card.id != 0 && card.id == pub1Res.itemId, "Pending card has non-zero ID (never collides with sentinel 0)");
+            expect (card.submissionStatus == y2k::steam::workshop::SubmissionStatus::pending,
+                    "Pending card reports SubmissionStatus::pending");
+            expect (card.submissionCode == "SUB-AA11BB22" && card.title == "Initial Pending Desk",
+                    "Pending card keeps clean title without raw '[PENDING]' hack");
+            expect (card.description == "First draft description", "Pending card preserves description for editing");
+            expect (! card.local.downloading && card.local.installed && ! card.local.installFolder.empty(),
+                    "Pending card is NOT stuck downloading and exposes local draft folder for Apply");
+            expect (! card.previewUrl.empty() && juce::File (juce::String::fromUTF8 (card.previewUrl.c_str())).existsAsFile(),
+                    "Pending card provides valid local preview image file");
+        }
+
+        // Step C: Adjust & Resubmit the pending preset in-place via existingSubmissionCode
+        std::atomic<bool> pub2Done { false };
+        y2k::steam::workshop::PublishResult pub2Res;
+        {
+            y2k::steam::workshop::PublishRequest req;
+            req.existingSubmissionCode = "SUB-AA11BB22";
+            req.title = "Adjusted Pending Desk v2";
+            req.description = "Updated description after tweak";
+            req.tags = { "Full Setup", "Minimal" };
+            req.contentFolder = contentDir.getFullPathName().toStdString();
+            req.previewFile   = previewImgFile.getFullPathName().toStdString();
+            y2k::steam::workshop::publishItem (req, [&] (y2k::steam::workshop::PublishResult r)
+            {
+                pub2Res = std::move (r);
+                pub2Done.store (true, std::memory_order_release);
+            });
+        }
+        pumpUntil ([&] { return pub2Done.load (std::memory_order_acquire); });
+        expect (pub2Res.ok && pub2Res.errorMessage == "SUB-AA11BB22" && mock.resubmitCalls == 1,
+                "In-place resubmit updates SUB-AA11BB22 via /resubmit with edit_token");
+
+        // Verify My Submissions reflects the updated title & description (still 1 card, no duplicate!)
+        std::atomic<bool> q2Done { false };
+        y2k::steam::workshop::QueryResult q2Res;
+        y2k::steam::workshop::queryUserPublished (1, [&] (y2k::steam::workshop::QueryResult r)
+        {
+            q2Res = std::move (r);
+            q2Done.store (true, std::memory_order_release);
+        });
+        pumpUntil ([&] { return q2Done.load (std::memory_order_acquire); });
+        expect (q2Res.ok && q2Res.items.size() == 1
+                    && q2Res.items[0].title == "Adjusted Pending Desk v2"
+                    && q2Res.items[0].description == "Updated description after tweak",
+                "My Submissions shows revised title & description in-place with zero duplicate cards");
+
+        // Step D: Verify backward-compatible fallback when server returns 404 on /resubmit
+        {
+            std::lock_guard<std::mutex> lk (mock.mtx);
+            mock.forceResubmit404 = true;
+        }
+        std::atomic<bool> pub3Done { false };
+        y2k::steam::workshop::PublishResult pub3Res;
+        {
+            y2k::steam::workshop::PublishRequest req;
+            req.existingSubmissionCode = "SUB-AA11BB22";
+            req.title = "Fallback Resubmitted Desk v3";
+            req.description = "Fallback path works on un-upgraded server";
+            req.tags = { "Full Setup" };
+            req.contentFolder = contentDir.getFullPathName().toStdString();
+            req.previewFile   = previewImgFile.getFullPathName().toStdString();
+            y2k::steam::workshop::publishItem (req, [&] (y2k::steam::workshop::PublishResult r)
+            {
+                pub3Res = std::move (r);
+                pub3Done.store (true, std::memory_order_release);
+            });
+        }
+        pumpUntil ([&] { return pub3Done.load (std::memory_order_acquire); });
+        expect (pub3Res.ok && pub3Res.errorMessage == "SUB-FF99EE88",
+                "Legacy server 404 on /resubmit seamlessly falls back to POST /submissions and replaces old local code");
+
+        // Step E: Withdraw pending submission cleanly via deleteItem
+        std::atomic<bool> delDone { false };
+        y2k::steam::workshop::ActionResult delRes;
+        y2k::steam::workshop::deleteItem (pub3Res.itemId, [&] (y2k::steam::workshop::ActionResult r)
+        {
+            delRes = std::move (r);
+            delDone.store (true, std::memory_order_release);
+        });
+        pumpUntil ([&] { return delDone.load (std::memory_order_acquire); });
+        expect (delRes.ok && mock.withdrawCalls == 1, "Withdraw pending submission removes server & local draft cleanly");
+
+        std::atomic<bool> q3Done { false };
+        y2k::steam::workshop::QueryResult q3Res;
+        y2k::steam::workshop::queryUserPublished (1, [&] (y2k::steam::workshop::QueryResult r)
+        {
+            q3Res = std::move (r);
+            q3Done.store (true, std::memory_order_release);
+        });
+        pumpUntil ([&] { return q3Done.load (std::memory_order_acquire); });
+        expect (q3Res.ok && q3Res.items.empty(), "My Submissions is empty after withdrawing pending preset");
+
+        stopServer.store (true, std::memory_order_release);
+        serverSock.close();
+        if (serverThread.joinable())
+            serverThread.join();
+
+        y2k::workshop_web::shutdown();
+        y2k::workshop_web::setCacheRootOverride ({});
+        tmpRoot.deleteRecursively();
+    }
+
+    // 8) v3.7.0 P0/P1 Security & Integrity Regressions:
+    //    - SSRF URL allowlist in isAllowedMediaUrl()
+    //    - Persistent UUIDv4 voter_id.txt + duplicate vote ("voted":false) handling
+    //    - SHA-256 package integrity rejection + getLastDownloadError() surfacing
+    //    - Offline withdraw (status==0) preserves local edit_token in my_submissions.json
+    //    - O(1) PNG bomb header rejection (30000x30000) before decoder allocation
+    void testWorkshopSecurityAndIntegrityFixes()
+    {
+        // A) Cross-platform O(1) image-bomb header check (30000 x 30000 PNG IHDR)
+        {
+            const uint8_t bombPng[33] = {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG sig
+                0x00, 0x00, 0x00, 0x0D,                         // IHDR len = 13
+                'I', 'H', 'D', 'R',
+                0x00, 0x00, 0x75, 0x30,                         // width  = 30000
+                0x00, 0x00, 0x75, 0x30,                         // height = 30000
+                8, 6, 0, 0, 0,
+                0, 0, 0, 0
+            };
+            const auto decoded = y2k::winwic::decodeMemorySafe (bombPng, sizeof (bombPng), 4096);
+            expect (! decoded.isValid(), "P0-7 Image-bomb 30000x30000 PNG rejected O(1) before decode");
+        }
+
+        // B) SSRF allowlist
+        {
+            y2k::workshop_web::setBaseUrl ("https://iisaacbeats.cn");
+            expect (y2k::workshop_web::isAllowedMediaUrl ("https://iisaacbeats.cn/api/workshop/items/W1/package"),
+                    "P0-7 Allows official https://iisaacbeats.cn API URL");
+            expect (y2k::workshop_web::isAllowedMediaUrl ("https://steamuserimages-a.akamaihd.net/ugc/123/preview.jpg"),
+                    "P0-7 Allows official Steam CDN thumbnail URL");
+            expect (! y2k::workshop_web::isAllowedMediaUrl ("http://169.254.169.254/latest/meta-data/"),
+                    "P0-7 Blocks AWS metadata SSRF IP URL");
+            expect (! y2k::workshop_web::isAllowedMediaUrl ("https://evil.example/payload.zip"),
+                    "P0-7 Blocks untrusted external HTTPS origin");
+            expect (! y2k::workshop_web::isAllowedMediaUrl ("https://iisaacbeats.cn@evil.example/x.png"),
+                    "P0-7 Blocks userinfo authority spoof URL");
+            expect (! y2k::workshop_web::isAllowedMediaUrl ("file:///etc/passwd"),
+                    "P0-7 Blocks file:// scheme URL");
+        }
+
+        // C) Local HTTP server verifying persistent UUIDv4 voter_id, SHA-256 mismatch rejection & offline withdraw preservation
+        juce::StreamingSocket serverSock;
+        int port = 0;
+        for (int candidate = 46610; candidate < 46690; ++candidate)
+        {
+            if (serverSock.createListener (candidate, "127.0.0.1"))
+            {
+                port = candidate;
+                break;
+            }
+        }
+        expect (port > 0, "Security test local loopback server bound");
+        if (port <= 0)
+            return;
+
+        struct SecMock
+        {
+            std::mutex mtx;
+            juce::StringArray seenVoterIds;
+            int voteCalls = 0;
+        } mock;
+
+        std::atomic<bool> stopServer { false };
+        std::thread serverThread ([&]()
+        {
+            while (! stopServer.load (std::memory_order_acquire))
+            {
+                if (serverSock.waitUntilReady (true, 50) <= 0)
+                    continue;
+                std::unique_ptr<juce::StreamingSocket> client (serverSock.waitForNextConnection());
+                if (client == nullptr)
+                    continue;
+
+                std::string rawBytes;
+                char buf[4096];
+                int contentLen = -1;
+                size_t headerEndPos = std::string::npos;
+                const auto deadline = juce::Time::getMillisecondCounter() + 2000;
+                while (juce::Time::getMillisecondCounter() < deadline)
+                {
+                    const int ready = client->waitUntilReady (true, 40);
+                    if (ready <= 0)
+                    {
+                        if (ready < 0) break;
+                        continue;
+                    }
+                    const int n = client->read (buf, (int) sizeof (buf), false);
+                    if (n <= 0) break;
+                    rawBytes.append (buf, (size_t) n);
+                    if (headerEndPos == std::string::npos)
+                    {
+                        headerEndPos = rawBytes.find ("\r\n\r\n");
+                        if (headerEndPos != std::string::npos)
+                        {
+                            const juce::String hdrs = juce::String::fromUTF8 (rawBytes.data(), (int) headerEndPos);
+                            const int clIdx = hdrs.indexOfIgnoreCase ("Content-Length:");
+                            contentLen = (clIdx >= 0)
+                                ? hdrs.substring (clIdx + 15).upToFirstOccurrenceOf ("\r\n", false, false).trim().getIntValue()
+                                : 0;
+                        }
+                    }
+                    if (headerEndPos != std::string::npos
+                        && rawBytes.size() >= headerEndPos + 4 + (size_t) juce::jmax (0, contentLen))
+                        break;
+                }
+
+                const juce::String rawReq = juce::String::fromUTF8 (rawBytes.data(), (int) rawBytes.size());
+                const auto firstLine = rawReq.upToFirstOccurrenceOf ("\r\n", false, false);
+                const auto method = firstLine.upToFirstOccurrenceOf (" ", false, false);
+                const auto path = firstLine.fromFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (" ", false, false);
+                const auto bodyText = (headerEndPos != std::string::npos)
+                                          ? juce::String::fromUTF8 (rawBytes.data() + headerEndPos + 4,
+                                                                    (int) (rawBytes.size() - (headerEndPos + 4)))
+                                          : juce::String {};
+                const auto bodyJson = juce::JSON::parse (bodyText);
+
+                int respCode = 404;
+                juce::String contentType = "application/json";
+                std::string respBytes = "{\"ok\":false,\"error\":\"Not found\"}";
+
+                {
+                    std::lock_guard<std::mutex> lk (mock.mtx);
+                    if (method == "POST" && path == "/api/workshop/items/W77/vote")
+                    {
+                        ++mock.voteCalls;
+                        mock.seenVoterIds.add (bodyJson.getProperty ("voter_id", "").toString());
+                        respCode = 200;
+                        respBytes = (mock.voteCalls == 1)
+                                        ? "{\"ok\":true,\"voted\":true,\"votes_up\":1}"
+                                        : "{\"ok\":true,\"voted\":false,\"votes_up\":1}";
+                    }
+                    else if (method == "GET" && path == "/api/workshop/items/W77")
+                    {
+                        respCode = 200;
+                        respBytes = "{\"ok\":true,\"item\":{\"code_id\":\"W77\",\"title\":\"Tampered Zip\",\"kind\":\"full\","
+                                    "\"package_url\":\"/api/workshop/items/W77/package\","
+                                    "\"package_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
+                    }
+                    else if (method == "GET" && path == "/api/workshop/items/W77/package")
+                    {
+                        respCode = 200;
+                        contentType = "application/zip";
+                        respBytes = "PK\x03\x04TAMPERED_DATA";
+                    }
+                }
+
+                const juce::String hdr = "HTTP/1.1 " + juce::String (respCode) + " OK\r\n"
+                                       + "Content-Type: " + contentType + "\r\n"
+                                       + "Content-Length: " + juce::String ((int) respBytes.size()) + "\r\n"
+                                       + "Connection: close\r\n\r\n";
+                client->write (hdr.toRawUTF8(), (int) hdr.getNumBytesAsUTF8());
+                client->write (respBytes.data(), (int) respBytes.size());
+                client->close();
+            }
+        });
+
+        const auto tmpRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("y2k_sec_integrity_test_" + juce::String (juce::Random::getSystemRandom().nextInt (999999)));
+        tmpRoot.createDirectory();
+        const auto cacheDir = tmpRoot.getChildFile ("cache");
+        cacheDir.createDirectory();
+
+        y2k::workshop_web::setCacheRootOverride (cacheDir);
+        y2k::workshop_web::setBaseUrl ("http://127.0.0.1:" + juce::String (port));
+        y2k::workshop_web::ensureRegistered();
+        y2k::steam::workshop::setActiveSource (y2k::steam::workshop::ActiveSource::communityWeb);
+
+        auto pumpUntil = [] (std::function<bool()> pred, uint32_t timeoutMs = 5000)
+        {
+            const auto dl = juce::Time::getMillisecondCounter() + timeoutMs;
+            while (! pred() && juce::Time::getMillisecondCounter() < dl)
+            {
+               #if JUCE_WINDOWS
+                MSG msg {};
+                bool any = false;
+                while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    any = true;
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+                if (! any) juce::Thread::sleep (5);
+               #else
+                juce::Thread::sleep (10);
+               #endif
+            }
+        };
+
+        const auto itemId = y2k::steam::workshop::encodeCommunityItemId (false, 77);
+
+        // Vote #1 -> ok=true; Vote #2 -> server returns voted=false -> ok=false ("Already upvoted.") with identical UUIDv4 voter_id
+        std::atomic<bool> v1Done { false }, v2Done { false };
+        y2k::steam::workshop::ActionResult v1Res, v2Res;
+        y2k::steam::workshop::voteUp (itemId, true, [&] (y2k::steam::workshop::ActionResult r) { v1Res = std::move (r); v1Done = true; });
+        pumpUntil ([&] { return v1Done.load(); });
+        y2k::steam::workshop::voteUp (itemId, true, [&] (y2k::steam::workshop::ActionResult r) { v2Res = std::move (r); v2Done = true; });
+        pumpUntil ([&] { return v2Done.load(); });
+
+        {
+            std::lock_guard<std::mutex> lk (mock.mtx);
+            expect (v1Res.ok && ! v2Res.ok && v2Res.errorMessage == "Already upvoted.",
+                    "P0-4 Vote #1 succeeds and duplicate Vote #2 cleanly reports 'Already upvoted.'");
+            expect (mock.seenVoterIds.size() == 2
+                        && mock.seenVoterIds[0].startsWith ("app-")
+                        && mock.seenVoterIds[0].length() == 40
+                        && mock.seenVoterIds[0] == mock.seenVoterIds[1],
+                    "P0-4 Persistent random UUIDv4 voter_id reused across votes (zero device PII)");
+        }
+
+        // Tampered ZIP with wrong SHA-256 -> download MUST fail and record getLastDownloadError(itemId)
+        y2k::steam::workshop::requestDownload (itemId, true);
+        pumpUntil ([&] { return ! y2k::steam::workshop::getLocalItemState (itemId).downloading
+                             && y2k::workshop_web::getLastDownloadError (itemId).isNotEmpty(); });
+        const auto shaErr = y2k::workshop_web::getLastDownloadError (itemId);
+        expect (shaErr.containsIgnoreCase ("SHA-256")
+                    && ! y2k::steam::workshop::getLocalItemState (itemId).installed,
+                "P0-7 + P1-3 Tampered ZIP fails SHA-256 check and surfaces download error: " + shaErr);
+
+        // Offline withdraw (server stopped -> status == 0) MUST fail & preserve my_submissions.json edit_token!
+        stopServer.store (true, std::memory_order_release);
+        serverSock.close();
+        if (serverThread.joinable())
+            serverThread.join();
+
+        const auto mySubFile = cacheDir.getChildFile ("my_submissions.json");
+        mySubFile.replaceWithText ("[{\"sub_code\":\"SUB-OFFLINE1\",\"title\":\"Keep Me\",\"edit_token\":\"tok-preserve-123\"}]");
+        const auto offSubId = y2k::steam::workshop::encodeCommunitySubmissionId ("SUB-OFFLINE1");
+        std::atomic<bool> offDelDone { false };
+        y2k::steam::workshop::ActionResult offDelRes;
+        y2k::steam::workshop::deleteItem (offSubId, [&] (y2k::steam::workshop::ActionResult r)
+        {
+            offDelRes = std::move (r);
+            offDelDone = true;
+        });
+        pumpUntil ([&] { return offDelDone.load(); });
+        expect (! offDelRes.ok && mySubFile.loadFileAsString().contains ("tok-preserve-123"),
+                "P2-1 Offline withdraw failure (status==0) preserves local submission & edit_token");
+
+        y2k::workshop_web::shutdown();
+        y2k::workshop_web::setCacheRootOverride ({});
+        tmpRoot.deleteRecursively();
+    }
 } // namespace
 
 int main()
@@ -591,6 +1263,8 @@ int main()
     testZipPackUnpackAndSecurity();
     testDualSourceFacadeIsolation();
     testRealWebWorkshopBackendNoDeadlockAndLifecycle();
+    testCommunityPendingSubmissionAndResubmitFlow();
+    testWorkshopSecurityAndIntegrityFixes();
     testCommunityWorkshopI18nAndZeroSteamLeak();
     testLiveEditorShortCodeFlowAndOffscreenShots();
 

@@ -120,7 +120,7 @@ namespace detail
 
 std::string formatWorkshopCodeId (ItemId id)
 {
-    if (id == 0)
+    if (id == 0 || isCommunitySubmissionId (id))
         return {};
     bool isSteam = true;
     uint64_t raw = id;
@@ -408,6 +408,8 @@ namespace
 
 std::string getItemWebUrl (ItemId id)
 {
+    if (isCommunitySubmissionId (id))
+        return resolveCommunityWebBaseUrl() + "/workshop.html";
     if (isCommunityItemId (id) || isCommunitySourceActive())
         return resolveCommunityWebBaseUrl() + "/workshop.html?id=" + formatWorkshopCodeId (id);
     return "https://steamcommunity.com/sharedfiles/filedetails/?id=" + std::to_string (id);

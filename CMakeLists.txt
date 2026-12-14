@@ -2071,6 +2071,22 @@ if (MSVC)
 endif()
 add_test(NAME Y2Kmeter_shortcode_workshop_test COMMAND Y2Kmeter_shortcode_workshop_test)
 
+# 纯仪表隐藏按钮重构回归测试（隐藏所有非仪表部分 + 模块内部仪表放大覆盖抬头 + 全模块尺寸锁定）
+add_executable(Y2Kmeter_pure_meter_hide_test tests/pure_meter_hide_test.cpp)
+target_compile_features(Y2Kmeter_pure_meter_hide_test PRIVATE cxx_std_17)
+target_include_directories(Y2Kmeter_pure_meter_hide_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  $<TARGET_PROPERTY:Y2Kmeter,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(Y2Kmeter_pure_meter_hide_test PRIVATE Y2Kmeter ${Y2KM_COMMON_LINK_LIBS})
+if (WIN32)
+  target_link_libraries(Y2Kmeter_pure_meter_hide_test PRIVATE mfplat mfreadwrite mfuuid mf)
+endif()
+if (MSVC)
+  target_compile_options(Y2Kmeter_pure_meter_hide_test PRIVATE /utf-8)
+endif()
+add_test(NAME Y2Kmeter_pure_meter_hide_test COMMAND Y2Kmeter_pure_meter_hide_test)
+
 # ==========================================================
 # emoji 渲染诊断 & ToyBox RTX/GL 离屏微基准（Windows only，仅本地排查用）
 # ==========================================================

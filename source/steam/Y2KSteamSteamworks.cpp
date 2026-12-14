@@ -44,6 +44,7 @@ namespace
 
     std::mutex                      g_unlockCacheMutex;
     std::unordered_set<std::string> g_unlockedCache;
+    std::unordered_set<std::string> g_rejectedCache; // 会话内记录 Steam 后台未配置/拒绝的成就，防 1Hz IPC 风暴
 
    #if defined(_WIN32)
     HANDLE g_steamProcessHandle = nullptr;
@@ -154,6 +155,7 @@ namespace
         {
             const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
             g_unlockedCache.clear();
+            g_rejectedCache.clear();
         }
 
         // 仅在 Steam 进程尚存活且允许优雅关闭时调用 SteamAPI_Shutdown()；
@@ -254,6 +256,8 @@ namespace
             const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
             if (g_unlockedCache.find (apiName) != g_unlockedCache.end())
                 return true;
+            if (g_rejectedCache.find (apiName) != g_rejectedCache.end())
+                return false;
         }
 
         auto* stats = SteamUserStats();
@@ -270,7 +274,11 @@ namespace
         }
 
         if (! stats->SetAchievement (apiName))
+        {
+            const std::lock_guard<std::mutex> lock (g_unlockCacheMutex);
+            g_rejectedCache.insert (apiName);
             return false;
+        }
 
         // 必须 StoreStats，否则只留在本地缓存、Steam 客户端不会弹通知。
         if (! stats->StoreStats())

@@ -653,10 +653,7 @@ void ShareCardContent::rebuildLayout()
 
     const int titleH = PinkXP::ui (26);
     titleBarRc_ = area.removeFromTop (titleH);
-    const int btnSz = PinkXP::ui (20);
-    closeBtnRc_ = juce::Rectangle<int> (titleBarRc_.getRight() - btnSz - PinkXP::ui (4),
-                                        titleBarRc_.getCentreY() - btnSz / 2,
-                                        btnSz, btnSz);
+    closeBtnRc_ = PinkXP::computeTitleBarCloseButtonBounds (titleBarRc_);
 
     const int padX = PinkXP::ui (12);
     const int padY = PinkXP::ui (10);
@@ -755,15 +752,8 @@ void ShareCardContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (bounds.getX() + 2, titleBarRc_.getBottom(), bounds.getWidth() - 4, 1);
 
-    // Close [X] button (unified via Craft::drawControlChrome + SymbolGlyphs::drawIconGlyph)
-    {
-        const auto closeFill  = closeHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
-        const auto closeState = (pressedId_ == "close") ? PinkXP::ControlState::pressed
-                              : closeHovered_           ? PinkXP::ControlState::hover
-                                                        : PinkXP::ControlState::normal;
-        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
-    }
+    // Close [x] button (unified theme/skin titlebar close button)
+    PinkXP::drawTitleBarCloseButton (g, closeBtnRc_, closeHovered_, pressedId_ == "close");
 
     // 2) Top 3 aspect-ratio toggle buttons + Recapture + dimension readout
     const auto ratioFont = PinkXP::getNoteFont (10.0f, juce::Font::bold);

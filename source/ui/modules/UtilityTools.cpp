@@ -1049,6 +1049,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (chromeHidden)
+            return;
+
         const auto p = e.getPosition();
 
         for (int i = 0; i < 3; ++i)

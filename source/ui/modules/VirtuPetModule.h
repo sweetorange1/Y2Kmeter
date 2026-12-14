@@ -187,6 +187,9 @@ public:
     void setOfflineDeterministicClock (bool enabled);
     void advanceOfflineTimeTo (double simTimeSeconds);
 
+    // 暂停/恢复后台模拟定时器（用于全屏自动隐藏或智能省电冻结时零 CPU 占用）
+    void setSimulationPaused (bool paused);
+
     // ---- 好感等级、陪伴时长联动、专属台词与羁绊动作 ----
     static int   getIntimacyThresholdForLevel (int level) noexcept;
     static constexpr int kDailyPatBondCap       = 3;
@@ -314,6 +317,7 @@ public:
     int  getActiveSnackCount() const noexcept { return (int) activeSnacks.size(); }
     int  getInteractCombo() const noexcept { return interactCombo; }
     void stepTickForTest() { timerCallback(); }
+    void showConfirmOverlayForTest() { showConfirmOverlay(); }
     int  getKickHitCountForTest() const noexcept { return kickHitCount_; }
     int  getSnareHopCountForTest() const noexcept { return snareHopCount_; }
     int  getDropBurstCountForTest() const noexcept { return dropBurstCount_; }
@@ -785,9 +789,10 @@ private:
     float desktopSubPixelMoveX_ = 0.0f;
     int  landingSquashTicks_   = 0;
     mutable float lastPaintDpiScale_ = 1.0f;
-    mutable const void* cachedInsetFramePixels_ = nullptr;
+    mutable juce::Image cachedInsetFrameImage_;
     mutable int         cachedInsetTopRow_      = 0;
     mutable juce::Rectangle<int> cachedOpaqueRect_;
+    bool simulationPaused_     = false;
     int  hoverGraceTicks_      = 0;
 
     // 当前落脚平台追踪（支持停留在模块抬头 / 底部控制区，并随主窗口移动或消失时自然坠落）

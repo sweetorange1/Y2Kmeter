@@ -889,10 +889,7 @@ public:
             b.setMouseClickGrabsKeyboardFocus (false);
         };
 
-        // Titlebar close button (iconFont so 'x' stays crisp across languages)
-        closeBtn_.setButtonText ("x");
-        closeBtn_.getProperties().set ("y2k.iconFont", true);
-        closeBtn_.setWantsKeyboardFocus (false);
+        // Titlebar close button (unified theme/skin close button)
         closeBtn_.setTooltip (y2k::help::make ("Close", "Close the Skin Store window (Esc)."));
         closeBtn_.onClick = [this] { owner_.closeButtonPressed(); };
         addAndMakeVisible (closeBtn_);
@@ -1415,10 +1412,7 @@ public:
 
         // Titlebar row (custom draggable PinkXP bar)
         titleBarRect_ = b.removeFromTop (kTitleBarH);
-        const int cbSize = 18;
-        closeBtn_.setBounds (titleBarRect_.getRight() - cbSize - 3,
-                             titleBarRect_.getY() + (kTitleBarH - cbSize) / 2,
-                             cbSize, cbSize);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBarRect_));
 
         b.removeFromTop (4);
 
@@ -2253,7 +2247,7 @@ private:
     juce::Point<int>     dragStartScreen_;
     juce::Point<int>     dragStartWinPos_;
 
-    juce::TextButton closeBtn_;
+    PinkXP::TitleBarCloseButton closeBtn_;
     juce::TextButton tabMuseumBtn_;
     juce::TextButton tabWmpBtn_;
     juce::TextButton tabWmpArchiveBtn_;

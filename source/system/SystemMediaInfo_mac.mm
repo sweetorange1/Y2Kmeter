@@ -166,6 +166,9 @@ namespace
                     for (id tok in observerTokens_)
                         [dnc removeObserver: tok];
                     [observerTokens_ removeAllObjects];
+                   #if ! __has_feature(objc_arc)
+                    [observerTokens_ release];
+                   #endif
                     observerTokens_ = nil;
                 }
             }

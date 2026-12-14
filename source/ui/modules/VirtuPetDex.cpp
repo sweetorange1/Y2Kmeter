@@ -161,7 +161,14 @@ void DexStore::saveToDiskLocked() const
         file.getParentDirectory().createDirectory();
 
     if (auto xml = root.createXml())
-        xml->writeTo (file);
+    {
+        const auto tmp = file.getSiblingFile (file.getFileName() + ".tmp");
+        if (xml->writeTo (tmp))
+        {
+            if (! tmp.moveFileTo (file))
+                xml->writeTo (file);
+        }
+    }
 }
 
 void DexStore::ensureLoaded()
@@ -534,7 +541,6 @@ public:
             }
         }
 
-        closeBtn_.setButtonText ("X");
         closeBtn_.onClick = [this]()
         {
             if (callbacks_.onCloseRequested)
@@ -547,9 +553,8 @@ public:
 
     void resized() override
     {
-        auto b = getLocalBounds();
-        const auto titleBar = b.removeFromTop (28);
-        closeBtn_.setBounds (titleBar.getRight() - 24, titleBar.getY() + 4, 20, 20);
+        const auto titleBar = getLocalBounds().withHeight (28).reduced (2, 2);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBar));
     }
 
     void paint (juce::Graphics& g) override
@@ -564,6 +569,8 @@ public:
                                          juce::String (unlockedCount),
                                          juce::String (kTotalSpeciesCount));
         PinkXP::drawPinkTitleBar (g, titleBar, titleText, 10.5f);
+        g.setColour (PinkXP::titleBarDividerColour());
+        g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
 
         // 4x5 精灵图鉴网格
         const auto gridArea = getGridArea();
@@ -768,7 +775,7 @@ private:
     juce::Point<int>                    dragStartWin_;
     juce::Point<int>                    dragStartScreen_;
 
-    juce::TextButton                    closeBtn_;
+    PinkXP::TitleBarCloseButton         closeBtn_;
 };
 
 class PixelDexWindow : public juce::DocumentWindow
@@ -790,11 +797,31 @@ public:
 
         setContentOwned (new PixelDexContent (activeRole, std::move (cbs)), true);
         centreWithSize (getWidth(), getHeight());
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+        themeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
+        {
+            setBackgroundColour (PinkXP::face);
+            sendLookAndFeelChange();
+            repaint();
+        });
+        langSubToken_ = y2k::i18n::subscribe ([this]()
+        {
+            setName (y2k::tr ("VirtuPet Pixel Dex"));
+            repaint();
+        });
         setVisible (true);
     }
 
     ~PixelDexWindow() override
     {
+        if (langSubToken_ > 0)
+            y2k::i18n::unsubscribe (langSubToken_);
+        if (themeSubToken_ >= 0)
+            PinkXP::unsubscribeThemeChanged (themeSubToken_);
         setLookAndFeel (nullptr);
     }
 
@@ -806,6 +833,8 @@ public:
 
 private:
     std::function<void ()> onClose_;
+    int themeSubToken_ = -1;
+    int langSubToken_  = 0;
 };
 
 class PetProfileContent : public juce::Component
@@ -827,7 +856,6 @@ public:
             trimmedPortrait_ = trimmed;
         }
 
-        closeBtn_.setButtonText ("X");
         closeBtn_.onClick = [this]()
         {
             if (callbacks_.onCloseRequested)
@@ -850,9 +878,8 @@ public:
 
     void resized() override
     {
-        auto b = getLocalBounds();
-        const auto titleBar = b.removeFromTop (28);
-        closeBtn_.setBounds (titleBar.getRight() - 24, titleBar.getY() + 4, 20, 20);
+        const auto titleBar = getLocalBounds().withHeight (28).reduced (2, 2);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBar));
         dexBtn_.setBounds (12, getHeight() - 32, getWidth() - 24, 22);
     }
 
@@ -863,6 +890,8 @@ public:
 
         const auto titleBar = b.withHeight (28).reduced (2, 2);
         PinkXP::drawPinkTitleBar (g, titleBar, y2k::tr ("VirtuPet Profile"), 10.0f);
+        g.setColour (PinkXP::titleBarDividerColour());
+        g.fillRect (titleBar.getX(), titleBar.getBottom(), titleBar.getWidth(), 1);
 
         auto body = b.withTrimmedTop (34).withTrimmedBottom (40).reduced (10, 0);
 
@@ -1008,8 +1037,8 @@ private:
     bool                draggingWindow_ = false;
     juce::Point<int>    dragStartWin_;
     juce::Point<int>    dragStartScreen_;
-    juce::TextButton    closeBtn_;
-    juce::TextButton    dexBtn_;
+    PinkXP::TitleBarCloseButton closeBtn_;
+    juce::TextButton            dexBtn_;
 };
 
 class PetProfileWindow : public juce::DocumentWindow
@@ -1028,11 +1057,31 @@ public:
 
         setContentOwned (new PetProfileContent (std::move (snap), std::move (cbs)), true);
         centreWithSize (getWidth(), getHeight());
+       #if JUCE_WINDOWS
+        if (auto* peer = getPeer())
+            if (peer->getAvailableRenderingEngines().size() > 1)
+                peer->setCurrentRenderingEngine (0);
+       #endif
+        themeSubToken_ = PinkXP::subscribeThemeChanged ([this]()
+        {
+            setBackgroundColour (PinkXP::face);
+            sendLookAndFeelChange();
+            repaint();
+        });
+        langSubToken_ = y2k::i18n::subscribe ([this]()
+        {
+            setName (y2k::tr ("VirtuPet Profile"));
+            repaint();
+        });
         setVisible (true);
     }
 
     ~PetProfileWindow() override
     {
+        if (langSubToken_ > 0)
+            y2k::i18n::unsubscribe (langSubToken_);
+        if (themeSubToken_ >= 0)
+            PinkXP::unsubscribeThemeChanged (themeSubToken_);
         setLookAndFeel (nullptr);
     }
 
@@ -1044,6 +1093,8 @@ public:
 
 private:
     std::function<void ()> onClose_;
+    int themeSubToken_ = -1;
+    int langSubToken_  = 0;
 };
 
 } // namespace

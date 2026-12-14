@@ -1742,7 +1742,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
 
     offlineWorkspace_ = std::make_unique<ModuleWorkspace>();
     offlineWorkspace_->setLookAndFeel (&getPinkXPLookAndFeel());
-    offlineWorkspace_->setChromeVisible (false);
+    offlineWorkspace_->setChromeVisible (false, /*syncPureMeterMode=*/ spec.pureMeterMode);
     Y2KmeterAudioProcessor* procPtr = offlineProc_.get();
     const bool pluginHost = spec.isPluginHost;
     OfflineExportSpec factorySpecCopy;
@@ -1851,6 +1851,7 @@ bool OfflineVideoExporter::initializeOfflineWorkspace (const OfflineExportSpec& 
     {
         offlineProc_->getAnalyserHub().retain (AnalyserHub::Kind::Loudness);
         offlineProc_->getAnalyserHub().retain (AnalyserHub::Kind::Spectrum);
+        offlineProc_->getAnalyserHub().retain (AnalyserHub::Kind::Phase);
     }
     offlineWorkspace_->sendLookAndFeelChange();
 
@@ -2550,9 +2551,11 @@ void OfflineVideoExporter::prepareFrameDspAndWinamp (int fIdx, PendingFrameConte
                     const float avg = sum / (float) juce::jmax (1, hi - lo + 1);
                     return juce::jlimit (0.0f, 1.0f, pk * 0.55f + avg * 0.45f);
                 };
-                petTelem.bassEnergy01 = bandEnergy (10, 42);
-                petTelem.midEnergy01  = bandEnergy (62, 115);
-                petTelem.highEnergy01 = bandEnergy (131, 154);
+                // Match live PluginEditor VirtuPet spectrum bands (10..15 / 20..64 / 75..118)
+                // to reject speech fundamentals while reacting crisply to kick/snare/hats.
+                petTelem.bassEnergy01 = bandEnergy (10, 15);
+                petTelem.midEnergy01  = bandEnergy (20, 64);
+                petTelem.highEnergy01 = bandEnergy (75, 118);
                 petTelem.hasSpectrum  = true;
             }
         }
@@ -2858,18 +2861,24 @@ void OfflineVideoExporter::encoderWorkerLoop()
                                                        decErr);
         if (! decOk)
         {
-            if (! cancelRequested_.load (std::memory_order_acquire))
             {
-                std::lock_guard<std::mutex> lk (errorMutex_);
-                lastError_ = decErr.isNotEmpty() ? decErr : "Failed to decode selected audio trim window.";
-                workerFailed_.store (true, std::memory_order_release);
+                std::lock_guard<std::mutex> qlk (queueMutex_);
+                if (! cancelRequested_.load (std::memory_order_acquire))
+                {
+                    std::lock_guard<std::mutex> lk (errorMutex_);
+                    lastError_ = decErr.isNotEmpty() ? decErr : "Failed to decode selected audio trim window.";
+                    workerFailed_.store (true, std::memory_order_release);
+                }
             }
             encoder_.abort();
             queueCv_.notify_all();
             return;
         }
 
-        audioDecodeReady_.store (true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> qlk (queueMutex_);
+            audioDecodeReady_.store (true, std::memory_order_release);
+        }
         queueCv_.notify_all();
     }
 

@@ -31,7 +31,13 @@ namespace
     constexpr int kCardGap     = 10;
     constexpr int kCardW       = 256;
     constexpr int kCardH       = 248;
-    constexpr int kPageSize    = 50; // Steam ISteamUGC fixed page size
+    constexpr int kSteamPageSize = 50; // Steam ISteamUGC fixed page size
+    constexpr int kWebPageSize   = 24; // Community Web Workshop page size
+
+    int activeExplorePageSize() noexcept
+    {
+        return y2k::steam::workshop::isCommunitySourceActive() ? kWebPageSize : kSteamPageSize;
+    }
 
     const char* const kDiscoveryTags[] = {
         "Mixing & Mastering",
@@ -127,11 +133,18 @@ namespace
         return root;
     }
 
-    juce::File getThumbCacheFile (y2k::steam::workshop::ItemId id)
+    juce::File getThumbCacheFile (y2k::steam::workshop::ItemId id, const juce::String& url)
     {
         auto dir = getWorkshopCacheRoot().getChildFile ("thumbs");
         dir.createDirectory();
-        return dir.getChildFile (juce::String ((juce::uint64) id) + ".img");
+        uint64_t h = 14695981039346656037ull;
+        const auto utf8 = url.toRawUTF8();
+        for (const char* p = utf8; p != nullptr && *p != '\0'; ++p)
+        {
+            h ^= static_cast<uint64_t> (static_cast<unsigned char> (*p));
+            h *= 1099511628211ull;
+        }
+        return dir.getChildFile (juce::String ((juce::uint64) id) + "_" + juce::String::toHexString ((juce::int64) h) + ".img");
     }
 
     juce::String detectKindBadge (const y2k::steam::workshop::ItemInfo& item)
@@ -395,6 +408,18 @@ namespace
             repaint();
         }
 
+        void clearThumbnail (y2k::steam::workshop::ItemId id)
+        {
+            thumbs_.erase (id);
+            repaint();
+        }
+
+        void clearAllThumbnails()
+        {
+            thumbs_.clear();
+            repaint();
+        }
+
         bool hasThumbnail (y2k::steam::workshop::ItemId id) const
         {
             auto it = thumbs_.find (id);
@@ -508,10 +533,25 @@ namespace
                 g.setFont (badgeFont);
                 g.drawText (kindText, kindBadge, juce::Justification::centred, false);
 
-                // Top-right state badge (INSTALLED / DOWNLOADING / SUBSCRIBED)
+                // Top-right state badge (PENDING REVIEW / REJECTED / DOWNLOADING / READY / SUB)
+                const bool isPendingSub  = (item.submissionStatus == y2k::steam::workshop::SubmissionStatus::pending);
+                const bool isRejectedSub = (item.submissionStatus == y2k::steam::workshop::SubmissionStatus::rejected);
+                const bool isUnapproved  = isPendingSub || isRejectedSub;
+                const bool isAutoApply   = (item.id != 0 && item.id == pendingAutoApplyId_);
+
                 juce::String stateText;
                 juce::Colour stateBg = PinkXP::ok;
-                if (item.local.downloading || item.id == pendingAutoApplyId_)
+                if (isPendingSub)
+                {
+                    stateText = y2k::tr ("PENDING REVIEW");
+                    stateBg   = PinkXP::warn;
+                }
+                else if (isRejectedSub)
+                {
+                    stateText = y2k::tr ("REJECTED");
+                    stateBg   = PinkXP::danger;
+                }
+                else if (item.local.downloading || isAutoApply)
                 {
                     int pct = 0;
                     if (item.local.bytesTotal > 0)
@@ -530,11 +570,13 @@ namespace
                     stateBg   = PinkXP::warn;
                 }
 
+                int stateBadgeLeft = thumbRect.getRight() - 4;
                 if (stateText.isNotEmpty())
                 {
-                    const int stW = juce::jlimit (38, 84,
+                    const int stW = juce::jlimit (38, 108,
                                                   (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, stateText)) + 10);
                     const juce::Rectangle<int> stBadge (thumbRect.getRight() - stW - 4, thumbRect.getY() + 4, stW, 17);
+                    stateBadgeLeft = stBadge.getX() - 4;
                     g.setColour (stateBg);
                     g.fillRect (stBadge);
                     g.setColour (PinkXP::dark);
@@ -542,6 +584,35 @@ namespace
                     g.setColour (PinkXP::readableInkOn (stateBg));
                     g.setFont (badgeFont);
                     g.drawText (stateText, stBadge, juce::Justification::centred, false);
+                }
+
+                // Featured / Staff Pick badge next to type badge (hard-edge pixel badge)
+                bool isFeatured = false;
+                for (const auto& t : item.tags)
+                {
+                    if (juce::String::fromUTF8 (t.c_str()).trim().equalsIgnoreCase ("Featured"))
+                    {
+                        isFeatured = true;
+                        break;
+                    }
+                }
+                if (isFeatured && ! isUnapproved)
+                {
+                    const auto featText = juce::String::fromUTF8 ("\xe2\x98\x85 ") + y2k::tr ("STAFF PICK");
+                    const int availW = stateBadgeLeft - (kindBadge.getRight() + 4);
+                    const int featW = juce::jmin (availW,
+                                                  (int) std::ceil (juce::GlyphArrangement::getStringWidth (badgeFont, featText)) + 10);
+                    if (featW >= 42)
+                    {
+                        const juce::Rectangle<int> featBadge (kindBadge.getRight() + 4, thumbRect.getY() + 4, featW, 17);
+                        g.setColour (PinkXP::warn);
+                        g.fillRect (featBadge);
+                        g.setColour (PinkXP::dark);
+                        g.drawRect (featBadge, 1);
+                        g.setColour (PinkXP::readableInkOn (PinkXP::warn));
+                        g.setFont (badgeFont);
+                        g.drawText (featText, featBadge, juce::Justification::centred, true);
+                    }
                 }
 
                 // Bottom-left automatic geometry/aspect pill & bundled Winamp skin pill
@@ -594,15 +665,33 @@ namespace
                 g.drawText (titleStr, infoArea.removeFromTop (18), juce::Justification::centredLeft, true);
 
                 juce::String metaLine;
-                if (! item.authorName.empty())
-                    metaLine << juce::String::fromUTF8 (item.authorName.c_str());
-                if (item.votesUp > 0 || item.subscriptions > 0)
+                const auto sepDot = juce::String::fromUTF8 ("  \xc2\xb7  ");
+                if (isPendingSub)
                 {
-                    if (metaLine.isNotEmpty()) metaLine << "  ";
-                    metaLine << "+" << (int) item.votesUp << "  DL:" << (juce::int64) item.subscriptions;
+                    metaLine = y2k::tr ("Pending Review");
+                    if (! item.submissionCode.empty())
+                        metaLine << sepDot << juce::String::fromUTF8 (item.submissionCode.c_str());
                 }
-                if (metaLine.isEmpty())
-                    metaLine = "ID: " + juce::String ((juce::uint64) item.id);
+                else if (isRejectedSub)
+                {
+                    metaLine = y2k::tr ("Rejected");
+                    if (! item.rejectReason.empty())
+                        metaLine << sepDot << juce::String::fromUTF8 (item.rejectReason.c_str());
+                    else if (! item.submissionCode.empty())
+                        metaLine << sepDot << juce::String::fromUTF8 (item.submissionCode.c_str());
+                }
+                else
+                {
+                    if (! item.authorName.empty())
+                        metaLine << juce::String::fromUTF8 (item.authorName.c_str());
+                    if (item.votesUp > 0 || item.subscriptions > 0)
+                    {
+                        if (metaLine.isNotEmpty()) metaLine << "  ";
+                        metaLine << "+" << (int) item.votesUp << "  DL:" << (juce::int64) item.subscriptions;
+                    }
+                    if (metaLine.isEmpty())
+                        metaLine = "ID: " + juce::String ((juce::uint64) item.id);
+                }
 
                 g.setColour (cardInk.withAlpha (0.72f));
                 g.setFont (metaFont);
@@ -627,10 +716,16 @@ namespace
                     g.drawText (label, r, juce::Justification::centred, true);
                 };
 
-                // My Published: dedicated one-click Apply button on the left + Update / Delete / Steam
-                if (mode_ == Mode::myPublished && ! rects.apply.isEmpty())
+                // My Published / My Submissions: pending/rejected cards show [Apply] [Edit & Resubmit] [Withdraw]
+                if (mode_ == Mode::myPublished && isUnapproved)
                 {
-                    const bool isDl = item.local.downloading || item.id == pendingAutoApplyId_;
+                    if (! rects.apply.isEmpty())
+                        drawMiniBtn (rects.apply, y2k::tr ("Apply"), HitBtn::apply, false);
+                    drawMiniBtn (rects.primary, y2k::tr ("Edit & Resubmit"), HitBtn::primary, true);
+                }
+                else if (mode_ == Mode::myPublished && ! rects.apply.isEmpty())
+                {
+                    const bool isDl = item.local.downloading || isAutoApply;
                     const juce::String applyLbl = isDl ? y2k::tr ("Downloading...") : y2k::tr ("Apply");
                     drawMiniBtn (rects.apply, applyLbl, HitBtn::apply, true);
                     drawMiniBtn (rects.primary, y2k::tr ("Update"), HitBtn::primary, false);
@@ -639,7 +734,7 @@ namespace
                 {
                     // Primary button label (Explore / Subscribed)
                     juce::String primaryLbl;
-                    if (item.local.downloading || item.id == pendingAutoApplyId_)
+                    if (item.local.downloading || isAutoApply)
                         primaryLbl = y2k::tr ("Downloading...");
                     else if (item.local.installed && ! item.local.needsUpdate)
                         primaryLbl = y2k::tr ("Apply");
@@ -653,15 +748,16 @@ namespace
                     drawMiniBtn (rects.primary, primaryLbl, HitBtn::primary, true);
                 }
 
-                // Secondary button (+Theme in Explore, Unsub in Subscribed, Delete in My Published)
+                // Secondary button (+Theme in Explore, Unsub in Subscribed, Withdraw/Delete in My Published)
                 if (! rects.secondary.isEmpty())
                 {
                     juce::String secLbl;
                     bool isDanger = false;
                     if (mode_ == Mode::myPublished)
                     {
-                        isDanger = (pendingDeleteConfirmId_ == item.id);
-                        secLbl   = isDanger ? y2k::tr ("Confirm?") : y2k::tr ("Delete");
+                        isDanger = (item.id != 0 && pendingDeleteConfirmId_ == item.id);
+                        secLbl   = isDanger ? y2k::tr ("Confirm?")
+                                            : y2k::tr (isUnapproved ? "Withdraw" : "Delete");
                     }
                     else if (mode_ == Mode::subscribed)
                     {
@@ -691,10 +787,13 @@ namespace
                 if (! rects.copyCode.isEmpty())
                     drawMiniBtn (rects.copyCode, y2k::tr ("Code"), HitBtn::copyCode, false);
 
-                // Steam client / Community Web link button
-                const bool isComm = y2k::steam::workshop::isCommunitySourceActive()
-                                 || y2k::steam::workshop::isCommunityItemId (item.id);
-                drawMiniBtn (rects.steam, isComm ? y2k::tr ("Web") : juce::String ("Steam"), HitBtn::steam, false);
+                // Steam client / Community Web link button (hidden on pending/rejected cards not yet live)
+                if (! rects.steam.isEmpty())
+                {
+                    const bool isComm = y2k::steam::workshop::isCommunitySourceActive()
+                                     || y2k::steam::workshop::isCommunityItemId (item.id);
+                    drawMiniBtn (rects.steam, isComm ? y2k::tr ("Web") : juce::String ("Steam"), HitBtn::steam, false);
+                }
             }
         }
 
@@ -747,7 +846,7 @@ namespace
             {
                 if (mode_ == Mode::myPublished)
                 {
-                    if (pendingDeleteConfirmId_ != item.id)
+                    if (item.id == 0 || pendingDeleteConfirmId_ != item.id)
                     {
                         pendingDeleteConfirmId_ = item.id;
                         refreshHoverTooltip();
@@ -800,10 +899,26 @@ namespace
 
             if (mode_ == Mode::myPublished)
             {
+                const bool isUnapproved = (item.submissionStatus != y2k::steam::workshop::SubmissionStatus::published);
+                if (isUnapproved)
+                {
+                    const int delW = compact ? 48 : 56;
+                    r.secondary = row.removeFromRight (delW);
+                    row.removeFromRight (gap);
+                    if (item.local.installed)
+                    {
+                        const int applyW = compact ? 44 : 52;
+                        r.apply = row.removeFromLeft (applyW);
+                        row.removeFromLeft (gap);
+                    }
+                    r.primary = row;
+                    return r;
+                }
+
                 const int delW = compact ? 40 : 46;
                 const int updW = compact ? 44 : 52;
                 r.steam     = row.removeFromRight (steamW); row.removeFromRight (gap);
-                if (item.id != 0)
+                if (item.id != 0 && ! y2k::steam::workshop::isCommunitySubmissionId (item.id))
                 {
                     r.copyCode = row.removeFromRight (codeW); row.removeFromRight (gap);
                 }
@@ -919,11 +1034,25 @@ namespace
                 return;
             }
 
+            const bool isPendingSub  = (item.submissionStatus == y2k::steam::workshop::SubmissionStatus::pending);
+            const bool isRejectedSub = (item.submissionStatus == y2k::steam::workshop::SubmissionStatus::rejected);
+            const bool isUnapproved  = isPendingSub || isRejectedSub;
+            const bool isAutoApply   = (item.id != 0 && item.id == pendingAutoApplyId_);
+
             if (hoverBtn_ == HitBtn::secondary)
             {
                 if (mode_ == Mode::myPublished)
                 {
-                    if (pendingDeleteConfirmId_ == item.id)
+                    if (isUnapproved)
+                    {
+                        if (item.id != 0 && pendingDeleteConfirmId_ == item.id)
+                            setTooltip (y2k::help::make ("Confirm Withdraw",
+                                "Click again to withdraw this pending submission and remove its local draft."));
+                        else
+                            setTooltip (y2k::help::make ("Withdraw Submission",
+                                "Cancel this pending review submission (requires a second click to confirm)."));
+                    }
+                    else if (item.id != 0 && pendingDeleteConfirmId_ == item.id)
                         setTooltip (y2k::help::make ("Confirm Permanent Delete",
                             "Click again to permanently delete this item from Steam Workshop. This cannot be undone."));
                     else
@@ -949,7 +1078,10 @@ namespace
 
             if (hoverBtn_ == HitBtn::apply)
             {
-                if (item.local.downloading || item.id == pendingAutoApplyId_)
+                if (isUnapproved)
+                    setTooltip (y2k::help::make ("Apply Local Draft",
+                        "Load this pending submission onto your live workspace so you can tweak it before clicking 'Edit & Resubmit'."));
+                else if (item.local.downloading || isAutoApply)
                     setTooltip (y2k::help::make ("Downloading Preset",
                         isComm ? "Downloading this preset from the Community Workshop. It will be applied automatically once finished."
                                : "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
@@ -966,12 +1098,18 @@ namespace
             if (hoverBtn_ == HitBtn::primary)
             {
                 if (mode_ == Mode::myPublished)
-                    setTooltip (y2k::help::make ("Update Published Item",
-                        "Open this item in the '+ Publish' tab so you can upload an updated preset, preview, or change note."));
+                {
+                    if (isUnapproved)
+                        setTooltip (y2k::help::make ("Edit & Resubmit",
+                            "Open this submission in '+ Publish' to adjust your preset, title, description, tags, or cover and resubmit for review."));
+                    else
+                        setTooltip (y2k::help::make ("Update Published Item",
+                            "Open this item in the '+ Publish' tab so you can upload an updated preset, preview, or change note."));
+                }
                 else if (item.local.installed)
                     setTooltip (y2k::help::make ("Apply Preset",
                         "Hot-apply this downloaded Workshop preset immediately with zero restart. Click Revert or press Ctrl+Z to undo."));
-                else if (item.local.downloading || item.id == pendingAutoApplyId_)
+                else if (item.local.downloading || isAutoApply)
                     setTooltip (y2k::help::make ("Downloading Preset",
                         isComm ? "Downloading this preset from the Community Workshop. It will be applied automatically once finished."
                                : "Steam is downloading this Workshop preset. It will be applied automatically once finished."));
@@ -1028,11 +1166,15 @@ namespace
             }
 
             body << "\n";
-            if (mode_ == Mode::myPublished)
+            if (isPendingSub)
+                body << y2k::tr ("Awaiting manual review. Click card to adjust your preset and resubmit anytime.");
+            else if (isRejectedSub)
+                body << y2k::tr ("Not approved yet. Click card to adjust your preset and resubmit for review.");
+            else if (mode_ == Mode::myPublished)
                 body << y2k::tr ("Click card to open in '+ Publish' for editing or pushing an update.");
             else if (item.local.installed)
                 body << y2k::tr ("Downloaded locally. Click card to hot-apply immediately.");
-            else if (item.local.downloading || item.id == pendingAutoApplyId_)
+            else if (item.local.downloading || isAutoApply)
                 body << y2k::tr (isComm ? "Downloading from Community Workshop..." : "Downloading via Steam...");
             else if (item.local.subscribed)
                 body << y2k::tr ("Subscribed. Click card to download and apply.");
@@ -1147,38 +1289,52 @@ namespace
                 return jobHasFinished;
 
             juce::Image loaded;
-            const auto cacheFile = getThumbCacheFile (id_);
-            if (cacheFile.existsAsFile() && cacheFile.getSize() > 16
-                && cacheFile.getSize() <= 2 * 1024 * 1024)
+            const bool isLocalFile = ! url_.startsWithIgnoreCase ("http")
+                                  && juce::File::isAbsolutePath (url_);
+            if (isLocalFile)
             {
-                loaded = y2k::winwic::decodeFileSafe (cacheFile, 4096);
+                const juce::File localFile (url_);
+                if (localFile.existsAsFile() && localFile.getSize() > 16
+                    && localFile.getSize() <= 4 * 1024 * 1024)
+                {
+                    loaded = y2k::winwic::decodeFileSafe (localFile, 4096);
+                }
             }
-
-            if (! loaded.isValid() && url_.startsWithIgnoreCase ("http"))
+            else
             {
-                auto web = std::make_shared<juce::WebInputStream> (juce::URL (url_), false);
-                web->withConnectionTimeout (6000).withNumRedirectsToFollow (3);
-                const bool registered = (activeStreams_ != nullptr) && activeStreams_->tryAdd (web);
-
-                struct StreamCleanup
+                const auto cacheFile = getThumbCacheFile (id_, url_);
+                if (cacheFile.existsAsFile() && cacheFile.getSize() > 16
+                    && cacheFile.getSize() <= 2 * 1024 * 1024)
                 {
-                    std::shared_ptr<ActiveThumbStreams> reg;
-                    juce::WebInputStream* raw;
-                    bool active;
-                    ~StreamCleanup() { if (active && reg != nullptr) reg->remove (raw); }
-                } cleanup { activeStreams_, web.get(), registered };
+                    loaded = y2k::winwic::decodeFileSafe (cacheFile, 4096);
+                }
 
-                if (registered && ! shouldExit() && alive_->load (std::memory_order_acquire) && web->connect (nullptr))
+                if (! loaded.isValid() && y2k::workshop_web::isAllowedMediaUrl (url_))
                 {
-                    if (! shouldExit() && alive_->load (std::memory_order_acquire) && ! web->isError())
+                    auto web = std::make_shared<juce::WebInputStream> (juce::URL (url_), false);
+                    web->withConnectionTimeout (6000).withNumRedirectsToFollow (3);
+                    const bool registered = (activeStreams_ != nullptr) && activeStreams_->tryAdd (web);
+
+                    struct StreamCleanup
                     {
-                        juce::MemoryBlock mb;
-                        web->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
-                        if (mb.getSize() > 16)
+                        std::shared_ptr<ActiveThumbStreams> reg;
+                        juce::WebInputStream* raw;
+                        bool active;
+                        ~StreamCleanup() { if (active && reg != nullptr) reg->remove (raw); }
+                    } cleanup { activeStreams_, web.get(), registered };
+
+                    if (registered && ! shouldExit() && alive_->load (std::memory_order_acquire) && web->connect (nullptr))
+                    {
+                        if (! shouldExit() && alive_->load (std::memory_order_acquire) && ! web->isError())
                         {
-                            loaded = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
-                            if (loaded.isValid())
-                                cacheFile.replaceWithData (mb.getData(), mb.getSize());
+                            juce::MemoryBlock mb;
+                            web->readIntoMemoryBlock (mb, 2 * 1024 * 1024);
+                            if (mb.getSize() > 16)
+                            {
+                                loaded = y2k::winwic::decodeMemorySafe (mb.getData(), mb.getSize(), 4096);
+                                if (loaded.isValid())
+                                    cacheFile.replaceWithData (mb.getData(), mb.getSize());
+                            }
                         }
                     }
                 }
@@ -1250,7 +1406,12 @@ public:
                 nextComm ? y2k::steam::workshop::ActiveSource::communityWeb
                          : y2k::steam::workshop::ActiveSource::steam);
             explorePage_ = 1;
+            exploreTotal_ = 0;
+            updatePaginationButtons();
             myPublishedItems_.clear();
+            targetSelectableItems_.clear();
+            requestedThumbs_.clear();
+            grid_.clearAllThumbnails();
             applyLiveLanguage();
             resized();
             refreshCurrentTab (true);
@@ -1374,8 +1535,13 @@ public:
             "Load the next page of Workshop presets."));
         nextPageBtn_.onClick = [this]()
         {
-            ++explorePage_;
-            fetchExplorePage();
+            const int pageSize = activeExplorePageSize();
+            const int totalPages = juce::jmax (1, (int) ((exploreTotal_ + (uint32_t) pageSize - 1u) / (uint32_t) pageSize));
+            if ((int) explorePage_ < totalPages)
+            {
+                ++explorePage_;
+                fetchExplorePage();
+            }
         };
         addAndMakeVisible (nextPageBtn_);
 
@@ -1532,17 +1698,13 @@ public:
             : std::vector<std::shared_ptr<juce::WebInputStream>>{};
         if (thumbPool_ != nullptr)
         {
+            // Cancel every in-flight WinHTTP / NSURLSession stream FIRST so active jobs
+            // unblock in <5ms, then remove & join the ThreadPool cleanly (zero detached threads).
             thumbPool_->removeAllJobs (false, 0);
-            thumbPool_->removeAllJobs (true, 0);
             for (auto& s : streamsToCancel)
                 if (s != nullptr)
                     s->cancel();
-            while (thumbPool_->getNumJobs() > 0)
-            {
-                thumbPool_->removeAllJobs (true, 250);
-                if (thumbPool_->getNumJobs() > 0)
-                    juce::Thread::sleep (10);
-            }
+            thumbPool_->removeAllJobs (true, 1500);
             thumbPool_.reset();
         }
 
@@ -1596,15 +1758,8 @@ public:
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom() - 1, tb.getWidth(), 1);
 
-        // Self-drawn close button [x]
-        const auto cb = getCloseButtonBounds();
-        if (closePressed_)
-            PinkXP::drawPressed (g, cb, PinkXP::btnFace);
-        else
-            PinkXP::drawRaised (g, cb, closeHovered_ ? PinkXP::btnFace.brighter (0.12f) : PinkXP::btnFace);
-        g.setColour (PinkXP::readableInkOn (PinkXP::btnFace));
-        g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
-        g.drawText ("x", cb, juce::Justification::centred, false);
+        // Unified theme/skin titlebar close button [x]
+        PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(), closeHovered_, closePressed_);
 
         // Offline / Steam unavailable warning banner
         if (! offlineBannerRect_.isEmpty())
@@ -1687,7 +1842,8 @@ public:
         {
             g.setColour (PinkXP::readableInkOn (PinkXP::face));
             g.setFont (PinkXP::getNoteFont (11.5f));
-            const int totalPages = juce::jmax (1, (int) ((exploreTotal_ + kPageSize - 1) / kPageSize));
+            const uint32_t pageSize = (uint32_t) activeExplorePageSize();
+            const int totalPages = juce::jmax (1, (int) ((exploreTotal_ + pageSize - 1u) / pageSize));
             g.drawText (juce::String ((int) explorePage_) + " / " + juce::String (totalPages),
                         pageInfoRect_, juce::Justification::centred, false);
         }
@@ -1755,6 +1911,7 @@ public:
             footer.removeFromRight (4);
             prevPageBtn_.setBounds (footer.removeFromRight (64));
             footer.removeFromRight (8);
+            updatePaginationButtons();
         }
         else
         {
@@ -1795,7 +1952,8 @@ public:
         kindLayoutBtn_.setVisible (isPublish);
         kindPaletteBtn_.setVisible (isPublish);
         const bool isCommSrc = y2k::steam::workshop::isCommunitySourceActive();
-        targetItemBox_.setVisible (isPublish && ! isCommSrc);
+        const bool showTargetBox = isPublish && (! isCommSrc || ! targetSelectableItems_.empty());
+        targetItemBox_.setVisible (showTargetBox);
         titleEditor_.setVisible (isPublish);
         descEditor_.setVisible (isPublish);
         visBox_.setVisible (isPublish && ! isCommSrc);
@@ -1867,7 +2025,7 @@ public:
             kindPaletteBtn_.setBounds (row1);
             rightCol.removeFromTop (6);
 
-            if (! isCommSrc)
+            if (showTargetBox)
             {
                 auto row2 = rightCol.removeFromTop (24);
                 lblTargetRect_ = row2.removeFromLeft (92);
@@ -2068,7 +2226,8 @@ public:
 private:
     juce::Rectangle<int> getCloseButtonBounds() const
     {
-        return { getWidth() - 24, 5, 18, 18 };
+        const auto tb = getLocalBounds().reduced (2).removeFromTop (kTitleBarH);
+        return PinkXP::computeTitleBarCloseButtonBounds (tb);
     }
 
     void timerCallback() override
@@ -2101,16 +2260,29 @@ private:
         // Check if an item queued for "Sub & Apply" or My Published one-click Apply finished installing
         if (pendingAutoApplyId_ != 0)
         {
-            const auto st = y2k::steam::workshop::getLocalItemState (pendingAutoApplyId_);
+            const auto id = pendingAutoApplyId_;
+            const auto st = y2k::steam::workshop::getLocalItemState (id);
             if (! st.downloading && ! st.needsUpdate && st.installed && ! st.installFolder.empty())
             {
-                const auto id = pendingAutoApplyId_;
                 pendingAutoApplyId_ = 0;
                 grid_.setPendingApplyId (0);
+                y2k::workshop_web::clearLastDownloadError (id);
                 applyInstalledFolder (juce::File (juce::String::fromUTF8 (st.installFolder.c_str())), id);
                 grid_.refreshLocalStates();
             }
-            else if (st.downloading)
+            else if (! st.downloading)
+            {
+                const auto dlErr = y2k::workshop_web::getLastDownloadError (id);
+                if (dlErr.isNotEmpty())
+                {
+                    pendingAutoApplyId_ = 0;
+                    grid_.setPendingApplyId (0);
+                    y2k::workshop_web::clearLastDownloadError (id);
+                    setStatus (y2k::tr ("Download failed: ") + dlErr);
+                    grid_.refreshLocalStates();
+                }
+            }
+            else
             {
                 grid_.refreshLocalStates();
             }
@@ -2127,7 +2299,19 @@ private:
             {
                 pendingAutoApplyId_ = 0;
                 grid_.setPendingApplyId (0);
+                y2k::workshop_web::clearLastDownloadError (id);
                 applyInstalledFolder (juce::File (juce::String::fromUTF8 (st.installFolder.c_str())), id);
+            }
+            else if (! st.downloading && ! st.installed
+                     && (y2k::steam::workshop::isCommunitySourceActive()
+                         || y2k::workshop_web::getLastDownloadError (id).isNotEmpty()))
+            {
+                const auto dlErr = y2k::workshop_web::getLastDownloadError (id);
+                pendingAutoApplyId_ = 0;
+                grid_.setPendingApplyId (0);
+                y2k::workshop_web::clearLastDownloadError (id);
+                setStatus (y2k::tr ("Download failed: ")
+                           + (dlErr.isNotEmpty() ? dlErr : y2k::tr ("Unable to download preset.")));
             }
         }
         if (activeTab_ == InitialTab::subscribed)
@@ -2340,6 +2524,14 @@ private:
         repaint();
     }
 
+    void updatePaginationButtons()
+    {
+        const uint32_t pageSize = (uint32_t) activeExplorePageSize();
+        const int totalPages = juce::jmax (1, (int) ((exploreTotal_ + pageSize - 1u) / pageSize));
+        prevPageBtn_.setEnabled (explorePage_ > 1u);
+        nextPageBtn_.setEnabled ((int) explorePage_ < totalPages);
+    }
+
     void refreshCurrentTab (bool bypassCache = false)
     {
         if (activeTab_ == InitialTab::explore)          fetchExplorePage (bypassCache);
@@ -2441,6 +2633,7 @@ private:
             }
 
             safe->exploreTotal_ = res.totalMatching;
+            safe->updatePaginationButtons();
             if (res.items.empty())
                 safe->grid_.setEmptyMessage (y2k::tr ("No matching presets yet. Be the first to publish one in the '+ Publish' tab!"));
             safe->grid_.setItems (res.items);
@@ -2546,17 +2739,46 @@ private:
             }
             safe->myPublishedItems_ = res.items;
             safe->rebuildTargetItemCombo();
+            const bool isComm = y2k::steam::workshop::isCommunitySourceActive();
             if (res.items.empty())
-                safe->grid_.setEmptyMessage (y2k::tr ("You have not published any Workshop presets yet.\nOpen the '+ Publish' tab to share your current setup or palette!"));
+                safe->grid_.setEmptyMessage (y2k::tr (isComm
+                    ? "You have not submitted any presets yet.\nOpen the '+ Publish' tab to submit your current setup or palette for review!"
+                    : "You have not published any Workshop presets yet.\nOpen the '+ Publish' tab to share your current setup or palette!"));
             safe->grid_.setItems (res.items);
             safe->enqueueThumbnails (res.items);
-            safe->setStatus (y2k::trf ("{0} published items", (int) res.items.size()));
+            int pendingCount = 0;
+            for (const auto& it : res.items)
+                if (it.submissionStatus == y2k::steam::workshop::SubmissionStatus::pending)
+                    ++pendingCount;
+            if (isComm && pendingCount > 0)
+                safe->setStatus (y2k::trf ("{0} submissions ({1} pending review)", (int) res.items.size(), pendingCount));
+            else
+                safe->setStatus (y2k::trf ("{0} published items", (int) res.items.size()));
+            safe->resized();
         });
     }
 
     // ---- Card action handlers ----
     void handleApplyPublishedCardAction (const y2k::steam::workshop::ItemInfo& item)
     {
+        // Pending / rejected community submission: load directly from local draft folder (never download id=0)
+        if (item.submissionStatus != y2k::steam::workshop::SubmissionStatus::published)
+        {
+            const auto local = y2k::steam::workshop::getLocalItemState (item.id);
+            if (local.installed && ! local.installFolder.empty())
+            {
+                applyInstalledFolder (juce::File (juce::String::fromUTF8 (local.installFolder.c_str())), 0);
+                const auto titleStr = juce::String::fromUTF8 (item.title.c_str());
+                setStatus (y2k::trf ("Loaded pending preset '{0}' onto canvas. Adjust it, then click 'Edit & Resubmit'!",
+                                     titleStr));
+            }
+            else
+            {
+                setStatus (y2k::tr ("Local draft unavailable; adjust your current canvas and click 'Edit & Resubmit'."));
+            }
+            return;
+        }
+
         const auto local = y2k::steam::workshop::getLocalItemState (item.id);
         if (local.installed && ! local.downloading && ! local.needsUpdate && ! local.installFolder.empty())
         {
@@ -2665,16 +2887,21 @@ private:
     {
         if (activeTab_ == InitialTab::myPublished)
         {
-            setStatus (y2k::tr ("Deleting Workshop item..."));
+            const bool isPendingWithdraw = (item.submissionStatus != y2k::steam::workshop::SubmissionStatus::published);
+            setStatus (y2k::tr (isPendingWithdraw ? "Withdrawing pending submission..."
+                                                  : "Deleting Workshop item..."));
             juce::Component::SafePointer<Content> safe (this);
-            y2k::steam::workshop::deleteItem (item.id, [safe] (y2k::steam::workshop::ActionResult res)
+            y2k::steam::workshop::deleteItem (item.id, [safe, isPendingWithdraw] (y2k::steam::workshop::ActionResult res)
             {
                 if (safe == nullptr)
                     return;
                 if (res.ok)
                 {
                     safe->exploreBypassCacheOnce_ = true;
-                    safe->setStatus (y2k::tr ("Workshop item deleted."));
+                    safe->requestedThumbs_.erase (res.itemId);
+                    safe->grid_.clearThumbnail (res.itemId);
+                    safe->setStatus (y2k::tr (isPendingWithdraw ? "Pending submission withdrawn."
+                                                                : "Workshop item deleted."));
                     safe->fetchMyPublishedItems();
                 }
                 else
@@ -2751,7 +2978,16 @@ private:
             }
             else
             {
-                safe->setStatus (juce::String::fromUTF8 (res.errorMessage.c_str()));
+                const auto msg = juce::String::fromUTF8 (res.errorMessage.c_str());
+                if (msg == "Already upvoted.")
+                {
+                    safe->grid_.markVotedUp (res.itemId);
+                    safe->setStatus (y2k::tr ("Already upvoted."));
+                }
+                else
+                {
+                    safe->setStatus (msg);
+                }
             }
         });
     }
@@ -2829,7 +3065,7 @@ private:
                 ? y2k::trf ("Include {0} Perler stickers (no local paths)", stickerCount)
                 : y2k::tr ("No Perler stickers on canvas"));
 
-        // Populate existing published items list for "Update Existing" dropdown
+        // Populate existing published / pending items list for "Publish Target" dropdown
         if (y2k::steam::workshop::activeSourceAvailable() && myPublishedItems_.empty())
         {
             juce::Component::SafePointer<Content> safe (this);
@@ -2839,6 +3075,8 @@ private:
                 {
                     safe->myPublishedItems_ = res.items;
                     safe->rebuildTargetItemCombo();
+                    safe->resized();
+                    safe->repaint();
                 }
             });
         }
@@ -2852,28 +3090,61 @@ private:
 
     void rebuildTargetItemCombo()
     {
-        const int prevId = targetItemBox_.getSelectedId();
+        const bool isCommSrc = y2k::steam::workshop::isCommunitySourceActive();
+        const int prevSel = targetItemBox_.getSelectedId();
+        y2k::steam::workshop::ItemId prevSelectedItemId = 0;
+        if (prevSel >= 2 && (prevSel - 2) < (int) targetSelectableItems_.size())
+            prevSelectedItemId = targetSelectableItems_[(size_t) (prevSel - 2)].id;
+
+        targetSelectableItems_.clear();
         targetItemBox_.clear (juce::dontSendNotification);
-        targetItemBox_.addItem (y2k::tr ("Create New Workshop Item"), 1);
-        for (int i = 0; i < (int) myPublishedItems_.size(); ++i)
+        targetItemBox_.addItem (y2k::tr (isCommSrc ? "Create New Submission"
+                                                   : "Create New Workshop Item"), 1);
+
+        int restoredSel = 1;
+        for (const auto& it : myPublishedItems_)
         {
-            const auto& it = myPublishedItems_[(size_t) i];
-            const auto label = y2k::tr ("Update: ")
-                             + juce::String::fromUTF8 (it.title.c_str())
-                             + " (#" + juce::String ((juce::uint64) it.id) + ")";
-            targetItemBox_.addItem (label, i + 2);
+            if (isCommSrc)
+            {
+                // Community Web: only pending / rejected submissions can be edited & resubmitted in-place
+                if (it.submissionStatus == y2k::steam::workshop::SubmissionStatus::published || it.submissionCode.empty())
+                    continue;
+                const auto prefix = (it.submissionStatus == y2k::steam::workshop::SubmissionStatus::rejected)
+                                        ? y2k::tr ("Resubmit: ")
+                                        : y2k::tr ("Revise Pending: ");
+                const auto label = prefix + juce::String::fromUTF8 (it.title.c_str())
+                                 + " (" + juce::String::fromUTF8 (it.submissionCode.c_str()) + ")";
+                targetSelectableItems_.push_back (it);
+                const int comboId = (int) targetSelectableItems_.size() + 1;
+                targetItemBox_.addItem (label, comboId);
+                if (prevSelectedItemId != 0 && it.id == prevSelectedItemId)
+                    restoredSel = comboId;
+            }
+            else
+            {
+                const auto label = y2k::tr ("Update: ")
+                                 + juce::String::fromUTF8 (it.title.c_str())
+                                 + " (#" + juce::String ((juce::uint64) it.id) + ")";
+                targetSelectableItems_.push_back (it);
+                const int comboId = (int) targetSelectableItems_.size() + 1;
+                targetItemBox_.addItem (label, comboId);
+                if (prevSelectedItemId != 0 && it.id == prevSelectedItemId)
+                    restoredSel = comboId;
+            }
         }
-        if (prevId >= 1 && prevId <= (int) myPublishedItems_.size() + 1)
-            targetItemBox_.setSelectedId (prevId, juce::dontSendNotification);
-        else
-            targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+
+        targetItemBox_.setSelectedId (restoredSel, juce::dontSendNotification);
         refreshPublishButtonTooltip();
     }
 
     void prefillUpdateInPublishTab (const y2k::steam::workshop::ItemInfo& item)
     {
+        const bool isCommSrc = y2k::steam::workshop::isCommunitySourceActive();
         titleEditor_.setText (juce::String::fromUTF8 (item.title.c_str()), juce::dontSendNotification);
         descEditor_.setText  (juce::String::fromUTF8 (item.description.c_str()), juce::dontSendNotification);
+        if (isCommSrc && ! item.authorName.empty() && item.authorName != "Anonymous")
+            changeNoteEditor_.setText (juce::String::fromUTF8 (item.authorName.c_str()), juce::dontSendNotification);
+
         switch (item.visibility)
         {
             case y2k::steam::workshop::Visibility::friendsOnly: visBox_.setSelectedId (2, juce::dontSendNotification); break;
@@ -2893,10 +3164,21 @@ private:
         else if (badge == "LAYOUT") publishKind_ = y2k::preset::PresetKind::layoutOnly;
         else                        publishKind_ = y2k::preset::PresetKind::fullSetup;
 
+        // Ensure item is present in myPublishedItems_ so rebuildTargetItemCombo finds it
+        bool foundInList = false;
+        for (const auto& existing : myPublishedItems_)
+            if (existing.id == item.id && item.id != 0)
+                { foundInList = true; break; }
+        if (! foundInList)
+            myPublishedItems_.insert (myPublishedItems_.begin(), item);
+
         rebuildTargetItemCombo();
-        for (int i = 0; i < (int) myPublishedItems_.size(); ++i)
+        for (int i = 0; i < (int) targetSelectableItems_.size(); ++i)
         {
-            if (myPublishedItems_[(size_t) i].id == item.id)
+            const auto& cand = targetSelectableItems_[(size_t) i];
+            const bool match = (item.id != 0 && cand.id == item.id)
+                            || (! item.submissionCode.empty() && cand.submissionCode == item.submissionCode);
+            if (match)
             {
                 targetItemBox_.setSelectedId (i + 2, juce::dontSendNotification);
                 break;
@@ -2905,6 +3187,9 @@ private:
         customPreviewChosen_ = false;
         refreshPublishButtonTooltip();
         switchTab (InitialTab::publish);
+        if (isCommSrc && item.submissionStatus != y2k::steam::workshop::SubmissionStatus::published)
+            setStatus (y2k::trf ("Editing pending submission ({0}) - tweak your preset or details, then click 'Resubmit for Review'.",
+                                 juce::String::fromUTF8 (item.submissionCode.c_str())));
     }
 
     void onTargetItemChanged()
@@ -2918,10 +3203,18 @@ private:
     {
         if (y2k::steam::workshop::isCommunitySourceActive())
         {
-            publishNowBtn_.setTooltip (y2k::help::make ("Submit to Community Workshop",
-                "Sanitize your preset, compress the 16:9 preview, and submit it to the Community Workshop server for review."));
+            const bool revisingPending = (targetItemBox_.getSelectedId() > 1);
+            publishNowBtn_.setButtonText (y2k::tr (revisingPending ? "Resubmit for Review"
+                                                                   : "Submit for Review"));
+            if (revisingPending)
+                publishNowBtn_.setTooltip (y2k::help::make ("Resubmit Pending Preset",
+                    "Replace your pending submission with the updated preset, preview, title, description, or tags and resubmit it for review."));
+            else
+                publishNowBtn_.setTooltip (y2k::help::make ("Submit to Community Workshop",
+                    "Sanitize your preset, compress the 16:9 preview, and submit it to the Community Workshop server for review."));
             return;
         }
+        publishNowBtn_.setButtonText (y2k::tr ("Publish to Steam Workshop"));
         if (targetItemBox_.getSelectedId() > 1)
             publishNowBtn_.setTooltip (y2k::help::make ("Upload Workshop Update",
                 "Package your current preset and push a new revision to the selected Steam Workshop item."));
@@ -3155,11 +3448,18 @@ private:
             return;
         }
 
-        // 3) Assemble ISteamUGC PublishRequest
+        // 3) Assemble PublishRequest (Steam existingItemId OR Community Web existingSubmissionCode)
         y2k::steam::workshop::PublishRequest req;
         const int targetSel = targetItemBox_.getSelectedId();
-        if (targetSel >= 2 && (targetSel - 2) < (int) myPublishedItems_.size())
-            req.existingItemId = myPublishedItems_[(size_t) (targetSel - 2)].id;
+        if (targetSel >= 2 && (targetSel - 2) < (int) targetSelectableItems_.size())
+        {
+            const auto& target = targetSelectableItems_[(size_t) (targetSel - 2)];
+            if (isCommSrc && ! target.submissionCode.empty())
+                req.existingSubmissionCode = target.submissionCode;
+            else
+                req.existingItemId = target.id;
+        }
+        const bool wasRevisingSubmission = ! req.existingSubmissionCode.empty();
 
         req.title         = title.toStdString();
         req.description   = descEditor_.getText().toStdString();
@@ -3182,13 +3482,15 @@ private:
 
         publishNowBtn_.setEnabled (false);
         showLegalButton_   = false;
-        publishStatusText_ = y2k::tr (isCommSrc ? "Submitting to Community Workshop..."
-                                                : "Uploading to Steam Workshop...");
+        publishStatusText_ = y2k::tr (isCommSrc
+                                          ? (wasRevisingSubmission ? "Updating & resubmitting to Community Workshop..."
+                                                                   : "Submitting to Community Workshop...")
+                                          : "Uploading to Steam Workshop...");
         setStatus (publishStatusText_);
         repaint();
 
         juce::Component::SafePointer<Content> safe (this);
-        y2k::steam::workshop::publishItem (req, [safe] (y2k::steam::workshop::PublishResult res)
+        y2k::steam::workshop::publishItem (req, [safe, wasRevisingSubmission] (y2k::steam::workshop::PublishResult res)
         {
             if (safe == nullptr)
                 return;
@@ -3205,14 +3507,28 @@ private:
             if (res.ok)
             {
                 safe->exploreBypassCacheOnce_ = true;
-                if (safe->callbacks_.onActiveWorkshopItemChanged != nullptr && res.itemId != 0)
+                if (safe->callbacks_.onActiveWorkshopItemChanged != nullptr
+                    && res.itemId != 0
+                    && ! y2k::steam::workshop::isCommunitySubmissionId (res.itemId))
+                {
                     safe->callbacks_.onActiveWorkshopItemChanged (res.itemId);
+                }
                 const bool wasComm = y2k::steam::workshop::isCommunitySourceActive();
                 if (wasComm)
                 {
                     const auto subCode = juce::String::fromUTF8 (res.errorMessage.c_str());
-                    safe->publishStatusText_ = y2k::trf ("Submitted for review! Code: {0}", subCode);
-                    safe->setStatus (y2k::trf ("Submitted ({0})! Check 'My Submissions' for approval status.", subCode));
+                    safe->requestedThumbs_.erase (res.itemId);
+                    safe->grid_.clearThumbnail (res.itemId);
+                    if (wasRevisingSubmission)
+                    {
+                        safe->publishStatusText_ = y2k::trf ("Updated & resubmitted for review! Code: {0}", subCode);
+                        safe->setStatus (y2k::trf ("Resubmitted ({0})! Check 'My Submissions' for review status.", subCode));
+                    }
+                    else
+                    {
+                        safe->publishStatusText_ = y2k::trf ("Submitted for review! Code: {0}", subCode);
+                        safe->setStatus (y2k::trf ("Submitted ({0})! Check 'My Submissions' for approval status.", subCode));
+                    }
                 }
                 else
                 {
@@ -3225,6 +3541,9 @@ private:
                         : y2k::trf ("Published #{0}! Visible now in 'My Published'; Steam's 'Explore' index syncs within ~1 min.", idText));
                 }
                 safe->myPublishedItems_.clear();
+                safe->targetSelectableItems_.clear();
+                safe->targetItemBox_.setSelectedId (1, juce::dontSendNotification);
+                safe->refreshPublishButtonTooltip();
                 safe->resized();
                 safe->repaint();
             }
@@ -3272,6 +3591,7 @@ private:
     y2k::steam::workshop::ItemId         pendingAutoApplyId_ = 0;
     y2k::steam::workshop::UploadProgress uploadProgress_;
     std::vector<y2k::steam::workshop::ItemInfo> myPublishedItems_;
+    std::vector<y2k::steam::workshop::ItemInfo> targetSelectableItems_;
 
     WorkshopEditorLookAndFeel editorLnf_;
 

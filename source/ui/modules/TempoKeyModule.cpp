@@ -427,14 +427,22 @@ void TempoKeyModule::refreshButtons()
         btnStartStop.setToggleState (running, juce::dontSendNotification);
 }
 
+void TempoKeyModule::onMeterOnlyModeChanged (bool)
+{
+    syncChildChromeVisibility();
+}
+
 void TempoKeyModule::syncChildChromeVisibility()
 {
-    const bool hideChildren = PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this);
+    const bool hideChildren = isMeterOnlyMode()
+                              || (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideModuleChrome (*this));
     const float alpha = hideChildren ? 0.0f : 1.0f;
     if (std::abs (btnStartStop.getAlpha() - alpha) > 0.001f)
         btnStartStop.setAlpha (alpha);
     if (std::abs (btnReset.getAlpha() - alpha) > 0.001f)
         btnReset.setAlpha (alpha);
+    btnStartStop.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
+    btnReset.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
 }
 
 // ----------------------------------------------------------
@@ -444,7 +452,7 @@ void TempoKeyModule::layoutContent (juce::Rectangle<int> contentBounds)
 {
     auto area = contentBounds.reduced (4);
 
-    if (area.getWidth() <= 0 || area.getHeight() <= 0)
+    if (area.getWidth() <= 0 || area.getHeight() <= 0 || isMeterOnlyMode())
     {
         btnStartStop.setVisible (false);
         btnReset.setVisible (false);
@@ -458,6 +466,7 @@ void TempoKeyModule::layoutContent (juce::Rectangle<int> contentBounds)
 
     btnReset.setVisible (true);
     btnStartStop.setVisible (true);
+    syncChildChromeVisibility();
 
     btnReset.setBounds (row.removeFromRight (btnW).withSizeKeepingCentre (btnW, btnH));
 
@@ -472,8 +481,11 @@ TempoKeyModule::LayoutRects TempoKeyModule::computeLayout (juce::Rectangle<int> 
     LayoutRects out;
 
     auto area = contentBounds.reduced (4);
-    const int btnH = buttonRowHeight (contentBounds);
-    area.removeFromBottom (btnH + 4);
+    if (! isMeterOnlyMode())
+    {
+        const int btnH = buttonRowHeight (contentBounds);
+        area.removeFromBottom (btnH + 4);
+    }
 
     auto inner = area.reduced (7, 5);
 
@@ -672,8 +684,11 @@ juce::Rectangle<int> TempoKeyModule::getChromaKeyCanvas()
     if (area.getWidth() < 60 || area.getHeight() < 40)
         return {};
 
-    const int btnH = buttonRowHeight (getContentBounds());
-    area.removeFromBottom (btnH + 4);
+    if (! isMeterOnlyMode())
+    {
+        const int btnH = buttonRowHeight (getContentBounds());
+        area.removeFromBottom (btnH + 4);
+    }
     return area;
 }
 
@@ -732,8 +747,11 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     if (area.getWidth() < 60 || area.getHeight() < 40)
         return;
 
-    const int btnH = buttonRowHeight (contentBounds);
-    area.removeFromBottom (btnH + 4);
+    if (! isMeterOnlyMode())
+    {
+        const int btnH = buttonRowHeight (contentBounds);
+        area.removeFromBottom (btnH + 4);
+    }
 
     PinkXP::Craft::drawReadoutCard (g, area, PinkXP::content);
 
@@ -977,7 +995,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
                     const juce::String r = y2k::trf ("rel. {0} {1}", rel.name,
                                                      y2k::tr (rel.minor ? "minor" : "major"));
 
-                    keySub = keySub.isEmpty() ? r : (keySub + " · " + r);
+                    keySub = keySub.isEmpty() ? r : (keySub + juce::String::fromUTF8 (" \xc2\xb7 ") + r);
                 }
             }
         }

@@ -206,11 +206,11 @@ void ObsGuideContent::rebuildLayout()
     const int titleH = PinkXP::ui (26);
     titleBarRc_ = { b.getX() + 2, b.getY() + 2, b.getWidth() - 4, titleH };
 
-    const int btnSz  = PinkXP::ui (20);
+    closeBtnRc_ = PinkXP::computeTitleBarCloseButtonBounds (titleBarRc_);
+    const int langH  = PinkXP::ui (20);
     const int langW  = PinkXP::ui (100);
-    const int topPad = titleBarRc_.getY() + (titleBarRc_.getHeight() - btnSz) / 2;
-    closeBtnRc_ = { titleBarRc_.getRight() - PinkXP::ui (4) - btnSz, topPad, btnSz, btnSz };
-    langBtnRc_  = { closeBtnRc_.getX() - PinkXP::ui (4) - langW,     topPad, langW, btnSz };
+    const int topPad = titleBarRc_.getY() + (titleBarRc_.getHeight() - langH) / 2;
+    langBtnRc_  = { closeBtnRc_.getX() - PinkXP::ui (4) - langW, topPad, langW, langH };
     langCombo_.setBounds (langBtnRc_);
 
     const int pad = PinkXP::ui (12);
@@ -351,15 +351,8 @@ void ObsGuideContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, titleBarRc_.getBottom(), b.getWidth() - 4, 1);
 
-    // Close button (language selector is now child ComboBox langCombo_)
-    {
-        const auto closeFill  = closeHovered_ ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
-        const auto closeState = closePressed_ ? PinkXP::ControlState::pressed
-                              : closeHovered_ ? PinkXP::ControlState::hover
-                                              : PinkXP::ControlState::normal;
-        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
-    }
+    // Close button (unified theme/skin titlebar close button; language selector is child ComboBox langCombo_)
+    PinkXP::drawTitleBarCloseButton (g, closeBtnRc_, closeHovered_, closePressed_);
 
     // 2) Two Clean Cards
     auto drawCardFrame = [&] (juce::Rectangle<int> rc)

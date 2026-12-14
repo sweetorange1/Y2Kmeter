@@ -3224,6 +3224,8 @@ void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::requestGlFrame()
 void Y2KmeterAudioProcessorEditor::FloatingModuleWindow::setPowerFrozen (bool frozen) noexcept
 {
     const bool wasFrozen = powerFrozen_.exchange (frozen, std::memory_order_acq_rel);
+    if (auto* pet = dynamic_cast<VirtuPetModule*> (getHostedModule()))
+        pet->setSimulationPaused (frozen);
     if (wasFrozen && ! frozen && ! glClosing_.load (std::memory_order_acquire))
     {
         if (glContext_.isAttached())
@@ -3296,6 +3298,15 @@ bool Y2KmeterAudioProcessorEditor::FloatingModuleWindow::keyPressed(
     const juce::KeyPress& key) {
   if (editor_ != nullptr && editor_->isMilkdropExportBusy())
       return true;
+  // 纯仪表隐藏态：浮动窗口聚焦时按 Esc 也可一键解除隐藏模式（不干扰文本编辑与模态窗）
+  if (editor_ != nullptr && key == juce::KeyPress::escapeKey
+      && editor_->isPureMeterLocked()
+      && juce::Component::getCurrentlyModalComponent() == nullptr
+      && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+  {
+      editor_->setChromeVisible (true);
+      return true;
+  }
   // Standalone 聚焦快捷切换：Ctrl+P 在「透明穿底模式 <-> 非绿幕模式」之间往返切换
   if (editor_ != nullptr && ! editor_->isPluginHost)
   {
@@ -3878,6 +3889,14 @@ Y2KmeterAudioProcessorEditor::findFloatingWindowFor (const ModulePanel* panel) c
     return nullptr;
 }
 
+ModulePanel* Y2KmeterAudioProcessorEditor::getFloatingModuleForTest (int index) const noexcept
+{
+    if (index < 0 || index >= (int) floatingWindows_.size())
+        return nullptr;
+    auto& wnd = floatingWindows_[(size_t) index];
+    return (wnd != nullptr) ? wnd->getHostedModule() : nullptr;
+}
+
 std::vector<juce::Rectangle<int>>
 Y2KmeterAudioProcessorEditor::collectOtherFloatingRectsInWorkspace (const ModulePanel* except) const
 {
@@ -4366,7 +4385,9 @@ void Y2KmeterAudioProcessorEditor::restoreFloatingWindowsFromWorkspace()
                     if (raw->usesCustomFramelessChrome() && raw->getWidth() > 0 && raw->getHeight() > 0)
                         targetScreen.setSize (raw->getWidth(), raw->getHeight());
                     wnd->setBounds (targetScreen);
-                    wnd->setLayoutLocked (layoutLocked);
+                    wnd->setLayoutLocked (layoutLocked || isPureMeterLocked());
+                    if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
+                        hosted->setMeterOnlyMode (isPureMeterLocked());
                     if (raw->requiresAlwaysFloating())
                     {
                         wnd->setAlwaysOnTop (false);
@@ -4593,16 +4614,8 @@ public:
         // ------- 2) 右上角浮动关闭按钮（15% / 100% 两档透明度）-------
         juce::Graphics::ScopedSaveState save (g);
         g.setOpacity (closeButtonHovered ? 1.0f : 0.15f);
-
-        auto cb = getFloatingCloseButtonRect();
-        if (closeButtonPressed)
-            PinkXP::drawPressed (g, cb, PinkXP::pink100);
-        else
-            PinkXP::drawRaised  (g, cb, closeButtonHovered ? PinkXP::pink200 : PinkXP::btnFace);
-
-        auto cbText = cb;
-        if (closeButtonPressed) cbText.translate (1, 1);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cbText, 12.0f, PinkXP::ink, -1, -1);
+        PinkXP::drawTitleBarCloseButton (g, getFloatingCloseButtonRect(),
+                                         closeButtonHovered, closeButtonPressed);
     }
 
     int getCachedTitleTextWidth() const noexcept { return cachedTitleTextW; }
@@ -5260,7 +5273,10 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         window->setBounds(screenBounds);
         // 缩放下限统一成模块自身的最小尺寸（必须在 setBounds 之后、锁定之前）
         window->applyModuleResizeLimits();
-        window->setLayoutLocked(layoutLocked);
+        const bool pureLocked = isPureMeterLocked();
+        window->setLayoutLocked (layoutLocked || pureLocked);
+        if (! panel->usesCustomFramelessChrome())
+            panel->setMeterOnlyMode (pureLocked);
 
         // 为永久脱离态 VirtuPet 绑定任务栏自由巡逻、高空拎起抛落、滚轮缩放与穿底回调
         if (auto* petPanel = dynamic_cast<VirtuPetModule*> (panel))
@@ -5803,6 +5819,7 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     {
         openWorkshopWindow (3 /*Publish*/, 2 /*Palette*/);
     };
+    y2k::workshop_web::retainClientLifecycle();
     if (! isPluginHost)
         y2k::workshop_web::ensureRegistered();
     workspace->setWorkshopUiVisible (! isPluginHost && y2k::steam::workshop::anyWorkshopBackendLinked());
@@ -5854,14 +5871,25 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
     };
 #endif
 
-    // 4.1) chrome 可见性变化（Hide/Show 按钮 / 启动恢复）→ 进入/退出 Hide 模式
-    //     v2.8.2：workspace 的 chromeVisible 只在"用户点 Hide/Show"或"启动恢复"时翻转；
-    //     悬停浮层不经过此回调（浮层不改窗口几何），这里只做一次性的收缩/展开。
-    //     详细状态机见 setAutoHideMode / setChromeRevealed / updateChromeReveal。
+    // 4.1) chrome 可见性变化（Hide/Show 按钮 / 右键菜单 / Esc / 托盘 / 启动恢复）→ 进入/退出纯仪表隐藏态
     workspace->onChromeVisibleChanged = [this](bool visible)
     {
         setAutoHideMode (! visible);
         refreshOnboardingCoachDescriptor();
+        RequestGlFrame();
+    };
+
+    // 4.1b) 纯仪表隐藏态右键菜单（解除隐藏 / 删除脱离模块 / 导出音乐视频 / 置顶 / 关闭）
+    workspace->onPureMeterContextMenuRequested = [this](juce::Point<int> screenPos, ModulePanel* sourcePanel)
+    {
+        showPureMeterContextMenu (screenPos, sourcePanel);
+    };
+
+    // 4.1c) 常规态脱离浮动模块右键菜单（删除此模块 / 导出音乐视频）
+    workspace->onFloatingModuleContextMenuRequested = [this](juce::Point<int> screenPos, ModulePanel* sourcePanel)
+    {
+        if (sourcePanel != nullptr)
+            showFloatingModuleContextMenu (screenPos, *sourcePanel);
     };
 
     // v2.8.2：旧版 workspace 悬停回调（onMouseEntered/Moved/Exited）不再使用 ——
@@ -6010,12 +6038,17 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (PinkXP::isClickThroughBackdrop())
         {
             if (workspace != nullptr)
+            {
                 workspace->dismissTransientOverlays();
+                workspace->setCornerShowButtonRevealed (false);
+            }
             if (tooltipWindow != nullptr)
                 tooltipWindow->hideTip();
             chromeRevealPoller.stopTimer();
             if (chromeRevealed)
                 setChromeRevealed (false);
+            if (workspace != nullptr)
+                workspace->setCornerShowButtonRevealed (false);
         }
         else if (autoHideMode && ! mainWindowHiddenInTray_ && ! chromeRevealPoller.isTimerRunning())
         {
@@ -6535,6 +6568,7 @@ Y2KmeterAudioProcessorEditor::~Y2KmeterAudioProcessorEditor()
         shareCardCaptureCallback_ = nullptr;
     }
     workshopWindow_.reset();
+    y2k::workshop_web::releaseClientLifecycle();
     tooltipWindow.reset();
 
     y2k::diag::setThreadTag ("UI");
@@ -6840,13 +6874,13 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
         if (! top->getScreenBounds().isEmpty())
             anchorBounds = top->getScreenBounds();
 
-    const bool isSteamBuild = y2k::steam::workshop::backendLinked();
+    const bool hasWorkshop = y2k::steam::workshop::anyWorkshopBackendLinked();
     const bool showAutostart = (bool) onAutostartPreferenceChanged;
     juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeEd (this);
 
     onboardingChooser_ = std::make_unique<y2k::onboarding::OnboardingChooserDialog> (
         anchorBounds,
-        isSteamBuild,
+        hasWorkshop,
         [safeEd] (y2k::onboarding::Scenario picked)
         {
             juce::MessageManager::callAsync ([safeEd, picked]()
@@ -6877,7 +6911,7 @@ void Y2KmeterAudioProcessorEditor::openOnboardingWizard()
                 {
                     ed->dismissOnboardingChooser();
                     ed->completeTutorial();
-                    if (y2k::steam::workshop::backendLinked())
+                    if (y2k::steam::workshop::anyWorkshopBackendLinked())
                         ed->openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
                 }
             });
@@ -6989,7 +7023,7 @@ juce::Rectangle<int> Y2KmeterAudioProcessorEditor::resolveOnboardingSpotlightAre
     const auto desc  = y2k::onboarding::getStepDescriptor (
         onboardingScenario_,
         juce::jmax (0, onboardingStepIndex_),
-        y2k::steam::workshop::backendLinked(),
+        y2k::steam::workshop::anyWorkshopBackendLinked(),
         onboardingPetMenuOpen_,
         PinkXP::getBackdropMode(),
         isStickModeActive());
@@ -7155,7 +7189,7 @@ void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
 
             ed->onboardingPetMenuOpen_ = true;
             const auto openedDesc = y2k::onboarding::getStepDescriptor (
-                ed->onboardingScenario_, 0, y2k::steam::workshop::backendLinked(), true, PinkXP::getBackdropMode());
+                ed->onboardingScenario_, 0, y2k::steam::workshop::anyWorkshopBackendLinked(), true, PinkXP::getBackdropMode());
             ed->tutorialOverlay->updateDescriptor (openedDesc);
 
             ed->workspace->showAddMenu (screenPos, canvasPos,
@@ -7171,7 +7205,7 @@ void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
                     {
                         inner->onboardingPetMenuOpen_ = false;
                         const auto restored = y2k::onboarding::getStepDescriptor (
-                            inner->onboardingScenario_, 0, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+                            inner->onboardingScenario_, 0, y2k::steam::workshop::anyWorkshopBackendLinked(), false, PinkXP::getBackdropMode());
                         inner->tutorialOverlay->updateDescriptor (restored);
                     }
                 });
@@ -7211,7 +7245,7 @@ void Y2KmeterAudioProcessorEditor::showOnboardingStep (int stepIndex)
     const auto desc = y2k::onboarding::getStepDescriptor (
         onboardingScenario_,
         onboardingStepIndex_,
-        y2k::steam::workshop::backendLinked(),
+        y2k::steam::workshop::anyWorkshopBackendLinked(),
         onboardingPetMenuOpen_,
         PinkXP::getBackdropMode(),
         isStickModeActive(),
@@ -7231,7 +7265,7 @@ void Y2KmeterAudioProcessorEditor::refreshOnboardingCoachDescriptor()
     const auto desc = y2k::onboarding::getStepDescriptor (
         onboardingScenario_,
         onboardingStepIndex_,
-        y2k::steam::workshop::backendLinked(),
+        y2k::steam::workshop::anyWorkshopBackendLinked(),
         onboardingPetMenuOpen_,
         PinkXP::getBackdropMode(),
         isStickModeActive(),
@@ -7558,7 +7592,7 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
 
         case AK::openWorkshop:
             completeTutorial();
-            if (y2k::steam::workshop::backendLinked())
+            if (y2k::steam::workshop::anyWorkshopBackendLinked())
                 openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
             break;
 
@@ -7624,7 +7658,7 @@ void Y2KmeterAudioProcessorEditor::handleOnboardingAction (int actionKindInt)
                 {
                     const auto desc = y2k::onboarding::getStepDescriptor (
                         ed->onboardingScenario_, ed->onboardingStepIndex_,
-                        y2k::steam::workshop::backendLinked(),
+                        y2k::steam::workshop::anyWorkshopBackendLinked(),
                         ed->onboardingPetMenuOpen_,
                         PinkXP::getBackdropMode(),
                         ed->isStickModeActive());
@@ -7831,7 +7865,7 @@ void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
         else if (onboardingStepIndex_ == 2)
         {
             const auto latest = y2k::onboarding::getStepDescriptor (
-                onboardingScenario_, 2, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+                onboardingScenario_, 2, y2k::steam::workshop::anyWorkshopBackendLinked(), false, PinkXP::getBackdropMode());
             if (tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
                 tutorialOverlay->updateDescriptor (latest);
             updateOnboardingSpotlightGeometry();
@@ -7850,7 +7884,7 @@ void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
         if (onboardingStepIndex_ == 1)
         {
             const auto latest = y2k::onboarding::getStepDescriptor (
-                onboardingScenario_, 1, y2k::steam::workshop::backendLinked(), false, PinkXP::getBackdropMode());
+                onboardingScenario_, 1, y2k::steam::workshop::anyWorkshopBackendLinked(), false, PinkXP::getBackdropMode());
             if (tutorialOverlay->getCurrentDescriptor().bodyKey != latest.bodyKey)
                 tutorialOverlay->updateDescriptor (latest);
         }
@@ -7864,7 +7898,7 @@ void Y2KmeterAudioProcessorEditor::checkOnboardingProgress()
         if (onboardingStepIndex_ == 2 && y2k::onboarding::isStickModeSupportedOnPlatform())
         {
             const auto latest = y2k::onboarding::getStepDescriptor (
-                onboardingScenario_, 2, y2k::steam::workshop::backendLinked(), false,
+                onboardingScenario_, 2, y2k::steam::workshop::anyWorkshopBackendLinked(), false,
                 PinkXP::getBackdropMode(), isStickModeActive());
             if (tutorialOverlay->getCurrentDescriptor().actionButtonKey != latest.actionButtonKey)
                 tutorialOverlay->updateDescriptor (latest);
@@ -8081,7 +8115,7 @@ static juce::String detectVerticalPresetSlugFromText (const juce::String& raw)
         const auto& meta = y2k::preset::getVerticalFramePresetMeta (id);
         const juce::String slugL   = juce::String (meta.slug).toLowerCase();
         const juce::String titleEn = juce::String (meta.titleEn).toLowerCase();
-        const juce::String titleZh = juce::String (meta.titleZh).toLowerCase();
+        const juce::String titleZh = juce::String::fromUTF8 (meta.titleZh).toLowerCase();
         const juce::String shortL  = juce::String (meta.shortTagKey).toLowerCase();
         if ((slugL.isNotEmpty() && t.contains (slugL))
             || (titleEn.isNotEmpty() && (t == titleEn || t.contains (titleEn)))
@@ -9252,9 +9286,11 @@ void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
         return;
     }
 
+    const bool wantDesktopLogo = ! chromeDim && ! PinkXP::isChromaKeySkin();
     if (! desktopCacheDirty
         && desktopCacheImage.isValid()
-        && desktopCacheBounds == bounds)
+        && desktopCacheBounds == bounds
+        && desktopCacheIncludeLogo == wantDesktopLogo)
         return;
 
     // 1) 从进程级共享池取（或新建）底图 —— 多个 Editor 同尺寸时共用像素数据
@@ -9288,14 +9324,15 @@ void Y2KmeterAudioProcessorEditor::rebuildDesktopCacheIfNeeded()
                                      false,
                                      juce::SoftwareImageType{});
     desktopCacheBounds = bounds;
+    desktopCacheIncludeLogo = wantDesktopLogo;
     desktopCacheDirty = false;
 
     juce::Graphics cacheGraphics (desktopCacheImage);
     cacheGraphics.drawImageAt (sharedBase, 0, 0);
     // drawLogo 期望 area 是"目标绘制矩形"，而 cache Image 以 (0,0) 起点，
     // 因此传递一个左上角为 (0,0) 的等尺寸矩形。
-    //   绿幕风格：桌面只留纯绿，不叠 logo
-    if (! PinkXP::isChromaKeySkin())
+    //   绿幕风格与纯仪表隐藏态：桌面只留纯底纹，不叠品牌 Logo
+    if (wantDesktopLogo)
         PinkXP::drawLogo (cacheGraphics,
                           juce::Rectangle<int>(0, 0, bounds.getWidth(), bounds.getHeight()),
                           logoImage);
@@ -9332,19 +9369,19 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
                 // 拖动实时调色期：直接用 GPU 轻量渐变/纯色 + 缓存 Logo 绘制，
                 // 避免 2560×1440 / 4K 下每次微调分配 ~22MB 软件位图与 CPU 径向渐变软烘焙。
                 PinkXP::drawDesktopLivePreview (g, wsBounds);
-                if (! PinkXP::shouldHideCanvasBackdrop())
+                if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop())
                     PinkXP::drawLogo (g, wsBounds, logoImage);
             }
             else
             {
                 rebuildDesktopCacheIfNeeded();
 
-                if (desktopCacheImage.isValid() && desktopCacheBounds == wsBounds && PinkXP::shouldHideCanvasBackdrop())
+                if (desktopCacheImage.isValid() && desktopCacheBounds == wsBounds && ! PinkXP::shouldHideCanvasBackdrop())
                     g.drawImageAt (desktopCacheImage, wsBounds.getX(), wsBounds.getY());
                 else
                 {
                     PinkXP::drawDesktop (g, getLocalBounds());
-                    if (! PinkXP::shouldHideCanvasBackdrop())
+                    if (! chromeDim && ! PinkXP::shouldHideCanvasBackdrop())
                         PinkXP::drawLogo (g, wsBounds, logoImage);
                 }
             }
@@ -9377,8 +9414,8 @@ void Y2KmeterAudioProcessorEditor::paint(juce::Graphics& g)
 
 void Y2KmeterAudioProcessorEditor::paintOverChildren (juce::Graphics& g)
 {
-    // v2.8.2：Hide 悬停浮层 —— 标题栏盖在所有子组件（模块）之上，窗口几何不变
-    if (chromeDim && chromeRevealed
+    // 纯仪表隐藏态已彻底移除悬停浮现顶部抬头；仅保留非纯仪表态防御性判断
+    if (chromeDim && chromeRevealed && ! isPureMeterLocked()
         && ! (PinkXP::isTransparentBackdrop() && PinkXP::shouldHideAppTitleBar (*this)))
         drawTitleBar (g);
 }
@@ -9517,43 +9554,23 @@ void Y2KmeterAudioProcessorEditor::drawTitleBar (juce::Graphics& g)
         //    样式完全参考 XP：drawRaised + hover 粉色 + pressed 凹陷
         if (! isPluginHost)
         {
-            auto drawTitleBtn = [&] (juce::Rectangle<int> rc,
-                                     bool hovered, bool pressed, bool activeLatched,
-                                     const juce::String& glyph,
-                                     float fontHeight,
-                                     int glyphDxWhenIdle,
-                                     int glyphDyWhenIdle)
-            {
-                // Pin / Lock 激活时呈现"凹陷锁定"视觉
-                if (pressed || activeLatched)
-                    PinkXP::drawPressed (g, rc, activeLatched ? PinkXP::pink300 : PinkXP::pink100);
-                else
-                    PinkXP::drawRaised  (g, rc, hovered ? PinkXP::pink200 : PinkXP::btnFace);
-
-                auto txt = rc;
-                if (pressed || activeLatched) txt.translate (1, 1);
-                PinkXP::SymbolGlyphs::drawIconGlyph (g, glyph, txt, fontHeight, PinkXP::ink,
-                                                     glyphDxWhenIdle, glyphDyWhenIdle);
-            };
-
             // #16: 冗余锁定布局按钮（L）已删除；仅绘制最小化 / 置顶 / 关闭按钮
             // 3a) 最小化按钮 + 3b) 固定（置顶）按钮
             //   stick 模式（AppBar 驻留）下隐藏。
             if (! stickActive)
             {
-                drawTitleBtn (getMinimiseButtonBounds(),
-                              minButtonHovered, minButtonPressed, false,
-                              "_", 12.0f, -1, -3);
+                PinkXP::drawTitleBarIconButton (g, getMinimiseButtonBounds(), "_",
+                                                minButtonHovered, minButtonPressed, false,
+                                                12.0f, -1, -3);
 
-                drawTitleBtn (getPinButtonBounds(),
-                              pinButtonHovered, pinButtonPressed, alwaysOnTopActive,
-                              "*", 14.0f, -1, -2);
+                PinkXP::drawTitleBarIconButton (g, getPinButtonBounds(), "*",
+                                                pinButtonHovered, pinButtonPressed, alwaysOnTopActive,
+                                                14.0f, -1, -2);
             }
 
-            // 3c) 关闭按钮："x"（字体里 'x' 位置正常，仅 y=-1 做微调）
-            drawTitleBtn (getCloseButtonBounds(),
-                          closeButtonHovered, closeButtonPressed, false,
-                          "x", 12.0f, -1, -1);
+            // 3c) 关闭按钮："x"（统一走 PinkXP::drawTitleBarCloseButton，适配 6 套皮肤与全部主题）
+            PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(),
+                                             closeButtonHovered, closeButtonPressed);
         }
     }
 }
@@ -9787,6 +9804,15 @@ bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
     if (dynamic_cast<juce::TextEditor*> (originatingComponent) != nullptr
         || dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
+
+    // 纯仪表隐藏态：Esc 立即解除隐藏模式（模态弹窗打开时让模态窗自己消费 Esc）
+    if (key == juce::KeyPress::escapeKey
+        && editor_.isPureMeterLocked()
+        && juce::Component::getCurrentlyModalComponent() == nullptr)
+    {
+        editor_.setChromeVisible (true);
+        return true;
+    }
 
     {
         const auto mods = key.getModifiers();
@@ -10981,6 +11007,8 @@ void Y2KmeterAudioProcessorEditor::setVirtuPetHiddenByFullscreen (bool hidden)
             continue;
         if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && hosted->getModuleType() == ModuleType::virtuPet)
         {
+            if (auto* pet = dynamic_cast<VirtuPetModule*> (hosted))
+                pet->setSimulationPaused (hidden);
             if (hidden)
             {
                 if (wnd->isVisible())
@@ -11299,6 +11327,8 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
             chromeRevealPoller.stopTimer();
             if (chromeRevealed)
                 setChromeRevealed (false);
+            if (workspace != nullptr)
+                workspace->setCornerShowButtonRevealed (false);
 
            #if JUCE_WINDOWS
             // Stick AppBar 保护：主窗口进托盘期间临时撤销桌面工作区保留条，
@@ -12252,6 +12282,175 @@ void Y2KmeterAudioProcessorEditor::handleLockClicked()
     applyLayoutLocked (! layoutLocked, /*initial*/ false);
 }
 
+bool Y2KmeterAudioProcessorEditor::isPureMeterLocked() const noexcept
+{
+    return workspace != nullptr && workspace->isPureMeterMode();
+}
+
+juce::PopupMenu::Options Y2KmeterAudioProcessorEditor::buildContextMenuOptionsAt (
+    juce::Point<int> screenPos, ModulePanel* sourcePanel)
+{
+    auto opts = juce::PopupMenu::Options()
+                    .withStandardItemHeight (juce::jmax (22, PinkXP::ui (24)))
+                    .withDeletionCheck (*this);
+
+    // 关键顺序：JUCE 中 withTargetComponent 会用该组件的整窗矩形覆盖 targetArea，
+    // 因此必须先调用 withTargetComponent（保证伪全屏下 getInWindowMenuHost 正常挂载），
+    // 紧接着再调用 withTargetScreenArea({ x, y, 1, 1 }) 精确锚定到鼠标点击位置！
+    juce::Component* anchorComp = nullptr;
+    if (sourcePanel != nullptr && sourcePanel->isFloating())
+        anchorComp = sourcePanel;
+    else if (getScreenBounds().contains (screenPos))
+        anchorComp = this;
+
+    if (anchorComp != nullptr)
+    {
+        opts = opts.withTargetComponent (*anchorComp);
+        opts = opts.withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 });
+        opts = PinkXP::withFullScreenMenuArea (opts, *anchorComp);
+    }
+    else
+    {
+        opts = opts.withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 });
+        if (PinkXP::isStickDockActive())
+        {
+            if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (screenPos))
+                opts = opts.withParentAreaOverride (disp->safeAreaInsets.subtractedFrom (disp->totalArea));
+        }
+    }
+    return opts;
+}
+
+juce::PopupMenu Y2KmeterAudioProcessorEditor::buildPureMeterContextMenu (ModulePanel* sourcePanel) const
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    menu.addItem (1, y2k::tr ("Exit Hide Mode (Show UI)   [Esc]"));
+
+    const bool canRemoveFloating = (sourcePanel != nullptr
+                                    && sourcePanel->isFloating()
+                                    && findFloatingWindowFor (sourcePanel) != nullptr);
+    if (canRemoveFloating)
+        menu.addItem (4, y2k::tr ("Remove This Module"));
+
+    menu.addSeparator();
+    menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+    if (! isPluginHost && y2k::steam::workshop::anyWorkshopBackendLinked())
+        menu.addItem (6, y2k::tr ("Upload to Workshop..."));
+
+    if (! isPluginHost)
+    {
+        menu.addSeparator();
+        menu.addItem (2, y2k::tr ("Always on Top"), true, alwaysOnTopActive);
+        menu.addItem (3, y2k::tr ("Close Y2Kmeter"));
+    }
+    return menu;
+}
+
+juce::PopupMenu Y2KmeterAudioProcessorEditor::buildFloatingModuleContextMenu (ModulePanel& sourcePanel) const
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    if (sourcePanel.isFloating() && findFloatingWindowFor (&sourcePanel) != nullptr)
+        menu.addItem (4, y2k::tr ("Remove This Module"));
+
+    menu.addSeparator();
+    menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+    return menu;
+}
+
+void Y2KmeterAudioProcessorEditor::showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel)
+{
+    if (editorBeingDestructed || ! isPureMeterLocked())
+        return;
+
+    auto menu = buildPureMeterContextMenu (sourcePanel);
+    auto opts = buildContextMenuOptionsAt (screenPos, sourcePanel);
+
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
+    juce::Component::SafePointer<ModulePanel>                  safePanel (sourcePanel);
+    menu.showMenuAsync (opts, [safeThis, safePanel] (int result)
+    {
+        auto* self = safeThis.getComponent();
+        if (self == nullptr || self->editorBeingDestructed || result <= 0)
+            return;
+
+        if (result == 1)
+        {
+            self->setChromeVisible (true);
+        }
+        else if (result == 4)
+        {
+            juce::MessageManager::callAsync ([safeThis, safePanel]()
+            {
+                if (auto* ed = safeThis.getComponent())
+                    if (auto* p = safePanel.getComponent())
+                        if (! ed->editorBeingDestructed)
+                            ed->closeFloatingModule (p);
+            });
+        }
+        else if (result == 5)
+        {
+            self->openExportVideoDialog();
+        }
+        else if (result == 6 && ! self->isPluginHost)
+        {
+            self->openWorkshopWindow (3 /*Publish*/, 0 /*Full Setup*/);
+        }
+        else if (result == 2 && ! self->isPluginHost)
+        {
+            self->setAlwaysOnTopActive (! self->alwaysOnTopActive);
+        }
+        else if (result == 3 && ! self->isPluginHost)
+        {
+            self->handleCloseClicked();
+        }
+    });
+}
+
+void Y2KmeterAudioProcessorEditor::showFloatingModuleContextMenu (juce::Point<int> screenPos, ModulePanel& sourcePanel)
+{
+    if (editorBeingDestructed || ! sourcePanel.isFloating())
+        return;
+
+    auto menu = buildFloatingModuleContextMenu (sourcePanel);
+    auto opts = buildContextMenuOptionsAt (screenPos, &sourcePanel);
+
+    juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeThis (this);
+    juce::Component::SafePointer<ModulePanel>                  safePanel (&sourcePanel);
+    menu.showMenuAsync (opts, [safeThis, safePanel] (int result)
+    {
+        auto* self = safeThis.getComponent();
+        if (self == nullptr || self->editorBeingDestructed || result <= 0)
+            return;
+
+        if (result == 4)
+        {
+            juce::MessageManager::callAsync ([safeThis, safePanel]()
+            {
+                if (auto* ed = safeThis.getComponent())
+                    if (auto* p = safePanel.getComponent())
+                        if (! ed->editorBeingDestructed)
+                            ed->closeFloatingModule (p);
+            });
+        }
+        else if (result == 5)
+        {
+            self->openExportVideoDialog();
+        }
+    });
+}
+
+bool Y2KmeterAudioProcessorEditor::isChromeHiddenOverlayVisibleForTest() const noexcept
+{
+    return chromeHiddenOverlay != nullptr && chromeHiddenOverlay->isVisible();
+}
+
+bool Y2KmeterAudioProcessorEditor::isUserResizeGateBlockedForTest() const noexcept
+{
+    return layoutLocked || isPureMeterLocked();
+}
+
 void Y2KmeterAudioProcessorEditor::applyLayoutLocked (bool locked, bool initial)
 {
     // v3.0.1：插件宿主模式一律视为"未锁定"。
@@ -12266,12 +12465,13 @@ void Y2KmeterAudioProcessorEditor::applyLayoutLocked (bool locked, bool initial)
     // 复位任何进行中的窗口拖拽（避免用户按住鼠标切锁的边缘态）
     draggingWindow = false;
 
-    // 同步 workspace（模块 tile / 贴画所在层）和所有浮动窗口
+    // 同步 workspace（模块 tile / 贴画所在层）和所有浮动窗口（纯仪表隐藏态叠加生效）
+    const bool effectiveFloatingLock = locked || isPureMeterLocked();
     if (workspace != nullptr)
         workspace->setLayoutLocked (locked);
     for (auto& wnd : floatingWindows_)
         if (wnd != nullptr)
-            wnd->setLayoutLocked (locked);
+            wnd->setLayoutLocked (effectiveFloatingLock);
 
     applyUserResizeGate();
 
@@ -12284,11 +12484,13 @@ void Y2KmeterAudioProcessorEditor::applyLayoutLocked (bool locked, bool initial)
 
 void Y2KmeterAudioProcessorEditor::applyUserResizeGate()
 {
-    // 插件宿主：窗口尺寸归宿主管理，保持旧行为（L 只锁模块编辑）
+    // 插件宿主：窗口尺寸归宿主管理，模块尺寸锁定由 workspace->isLayoutLocked() 统一执行
     if (isPluginHost)
         return;
 
-    const bool allow = ! layoutLocked;
+    // 显式锁定或纯仪表隐藏态均关闭外框缩放手柄/边条（隐藏右下角三角并防止贴边误拉伸），
+    // 但不改写 resizeLimits，且纯仪表态仍允许通过悬停浮现的顶部标题栏平移窗口。
+    const bool allow = ! layoutLocked && ! isPureMeterLocked();
 
     auto gate = [allow] (juce::Component& parent)
     {
@@ -12450,9 +12652,31 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
         syncWindowResizeLimits();
     }
 
+    // 纯仪表隐藏态：彻底隐藏顶部水印文字与悬浮关闭按钮（整个软件界面只保留仪表），
+    // 不再通过鼠标悬停弹出顶部标题栏或底部任务栏；退出走右键菜单 / Esc / 右下角单颗 Show 按钮 / 系统托盘。
     if (chromeHiddenOverlay != nullptr)
-        chromeHiddenOverlay->setVisible (chromeDim);
+        chromeHiddenOverlay->setVisible (false);
+    if (workspace != nullptr)
+        workspace->setCornerShowButtonRevealed (false);
 
+    // 同步所有独立浮动窗口的纯仪表展开态与尺寸锁定态，以及主窗口缩放边框闸门
+    const bool pureMeter = isPureMeterLocked();
+    const bool effectiveFloatingLock = layoutLocked || pureMeter;
+    for (auto& wnd : floatingWindows_)
+    {
+        if (wnd == nullptr) continue;
+        wnd->setLayoutLocked (effectiveFloatingLock);
+        if (auto* hosted = wnd->getHostedModule(); hosted != nullptr && ! hosted->usesCustomFramelessChrome())
+            hosted->setMeterOnlyMode (pureMeter);
+        wnd->repaint();
+        wnd->requestGlFrame();
+    }
+    applyUserResizeGate();
+
+    if (shouldHide && tooltipWindow != nullptr)
+        tooltipWindow->hideTip();
+
+    desktopCacheDirty = true;
     resized();
     updateWorkspaceHitTestHoles();
     repaint();
@@ -12461,8 +12685,11 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
     {
         // 沿用旧行为：进入 Hide 自动置顶
         setAlwaysOnTopActive (true);
+        // 聚焦编辑器使 Esc 快捷键即时生效
+        if (! isPluginHost && isShowing())
+            grabKeyboardFocus();
 
-        // 刚点完 Hide 鼠标还在窗口内：需先离开一次再进入才浮现，避免"点了没反应"的错觉
+        // 刚点完 Hide 鼠标还在右下角：需先移出该小热区一次再移回才显露单颗 Show 按钮
         revealArmed        = false;
         revealLastInsideMs = 0;
         chromeRevealPoller.callback = [this] { updateChromeReveal(); };
@@ -12476,7 +12703,8 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
 
 void Y2KmeterAudioProcessorEditor::setChromeRevealed (bool shouldReveal)
 {
-    if (! autoHideMode || ! chromeDim)
+    // 纯仪表隐藏态彻底禁止悬停浮现顶部抬头与底部任务栏
+    if (! autoHideMode || ! chromeDim || isPureMeterLocked())
         shouldReveal = false;
 
     if (chromeRevealed == shouldReveal)
@@ -12499,7 +12727,7 @@ void Y2KmeterAudioProcessorEditor::setChromeRevealed (bool shouldReveal)
     }
 
     if (chromeHiddenOverlay != nullptr)
-        chromeHiddenOverlay->setVisible (chromeDim && ! shouldReveal);
+        chromeHiddenOverlay->setVisible (false);
 
     updateWorkspaceHitTestHoles();
     repaint();
@@ -12511,19 +12739,25 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     {
         if (chromeRevealed)
             setChromeRevealed (false);
+        if (workspace != nullptr)
+            workspace->setCornerShowButtonRevealed (false);
         chromeRevealPoller.stopTimer();
         return;
     }
 
+    // 隐藏态永不弹出顶部抬头或底部完整工具栏；仅在鼠标悬停到原 Hide 按钮所在的
+    // 右下角极小热区时显露单颗紧凑 Show 按钮，平时 0 像素打扰。
+    if (chromeRevealed)
+        setChromeRevealed (false);
+
     auto* top = getTopLevelComponent();
-    if (top == nullptr)
+    if (top == nullptr || workspace == nullptr)
         return;
 
     const auto now = juce::Time::getMillisecondCounter();
     const bool showing = top->isShowing();
 
     bool inside = false;
-    bool edgeBandMode = false;
     juce::Point<int> edLocal { -1, -1 };
 
    #if JUCE_WINDOWS
@@ -12539,8 +12773,6 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
             && ! mon.total.isEmpty())
         {
             inside = showing && winPx.contains (cursorPx);
-            edgeBandMode = y2k::winfs::isWindowFillingMonitor (y2kToWinFsRect (winPx),
-                                                               y2kToWinFsRect (mon.total));
             if (inside)
             {
                 const double scale = (mon.scale > 0.1) ? mon.scale : 1.0;
@@ -12562,66 +12794,33 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
         inside = showing && area.contains (mouse);
         if (inside)
             edLocal = getLocalPoint (nullptr, mouse);
-
-        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (top); rw != nullptr && rw->isFullScreen())
-        {
-            edgeBandMode = true;
-        }
-        else if (! area.isEmpty())
-        {
-            if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (area.getCentre()))
-            {
-                const y2k::winfs::RectPx winR { area.getX(), area.getY(), area.getWidth(), area.getHeight() };
-                const y2k::winfs::RectPx monR { disp->totalArea.getX(), disp->totalArea.getY(),
-                                                disp->totalArea.getWidth(), disp->totalArea.getHeight() };
-                edgeBandMode = y2k::winfs::isWindowFillingMonitor (winR, monR);
-            }
-        }
     }
 
-    bool inChromeEdgeZone = false;
-    if (edgeBandMode && inside)
-    {
-        // 铺满整屏（隐藏任务栏伪全屏 / 无任务栏副屏 / macOS 原生全屏）下的热区：
-        //   · 顶部标题栏带；
-        //   · 底部工具栏带（以及浮现期间已打开的 More / Gain / 内嵌调色面板）。
-        const int topBandH = getTitleBarBounds().getBottom() + 1;
-        if (edLocal.y >= 0 && edLocal.y < topBandH)
-            inChromeEdgeZone = true;
-        else if (workspace != nullptr
-                 && workspace->isPointInToolbarOverlay (edLocal - workspace->getPosition()))
-            inChromeEdgeZone = true;
-    }
+    const bool inCornerHotspot = inside
+                                 && workspace->getCornerShowHotspotBounds()
+                                               .contains (edLocal - workspace->getPosition());
 
-    // 正在交互（按住鼠标拖拽 / 下拉菜单、对话框打开 / 正在拖 gain 滑块）时维持当前状态，
-    //   避免拖窗口或选菜单项的过程中浮层突然消失。
-    //   注：ModifierKeys::getCurrentModifiersRealtime() 在 macOS 上由定时器读取时
-    //   并不总能反映"按钮仍按住"，因此额外用 workspace 自己的拖动状态兜底 ——
-    //   否则收起浮层会在拖拽中途隐藏 gain 弹窗，导致界面失去鼠标响应。
     const bool busy = juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
-                      || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0
-                      || (workspace != nullptr && (workspace->isGainSliderDragging()
-                                                   || workspace->isPalettePanelShowing()));
+                      || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
 
     y2k::winfs::HideRevealState curState;
-    curState.revealed     = chromeRevealed;
+    curState.revealed     = workspace->isCornerShowButtonRevealed();
     curState.armed        = revealArmed;
     curState.lastActiveMs = revealLastInsideMs;
 
     y2k::winfs::HideRevealInput input;
-    input.edgeBandMode     = edgeBandMode;
+    input.edgeBandMode     = true;
     input.insideWindow     = inside;
-    input.inChromeEdgeZone = inChromeEdgeZone;
+    input.inChromeEdgeZone = inCornerHotspot;
     input.busy             = busy;
     input.nowMs            = now;
-    input.hideGraceMs      = 250;
+    input.hideGraceMs      = 180;
 
     const auto nextState = y2k::winfs::stepHideChromeReveal (curState, input);
     revealArmed        = nextState.armed;
     revealLastInsideMs = nextState.lastActiveMs;
 
-    if (nextState.revealed != chromeRevealed)
-        setChromeRevealed (nextState.revealed);
+    workspace->setCornerShowButtonRevealed (nextState.revealed);
 }
 void Y2KmeterAudioProcessorEditor::RestoreFpsLimit (int hz)
 {
@@ -12686,8 +12885,8 @@ void Y2KmeterAudioProcessorEditor::updateWorkspaceHitTestHoles()
         return;
     }
 
-    // 常驻态 / Hide 悬停浮层态：标题栏由 Editor 直接处理（浮层态靠 passThroughRect），无需挖洞
-    if (! chromeDim || chromeRevealed)
+    // 常驻态 / Hide 悬停浮层态 / 纯仪表隐藏态（ChromeHiddenOverlay 已完全关闭）：无需对 workspace 挖洞
+    if (! chromeDim || chromeRevealed || chromeHiddenOverlay == nullptr || ! chromeHiddenOverlay->isVisible())
     {
         workspace->setHitTestHoles ({});
         return;
@@ -12753,13 +12952,11 @@ void Y2KmeterAudioProcessorEditor::applyLanguageChange()
     if (workspace != nullptr)
         workspace->refreshLanguageUi();
 
-   #if Y2K_STEAM_BUILD && JUCE_WINDOWS
     if (workshopWindow_ != nullptr && workshopWindow_->isVisible())
     {
         workshopWindow_->sendLookAndFeelChange();
         workshopWindow_->repaint();
     }
-   #endif
 
     if (onboardingChooser_ != nullptr)
         onboardingChooser_->refreshLanguageAndTheme();
@@ -12876,10 +13073,19 @@ void Y2KmeterAudioProcessorEditor::mouseMove(const juce::MouseEvent& e)
 
     if (chromeDim && ! chromeRevealed)
     {
-        // chrome 隐藏态（未悬停）：Editor 负责处理"浮动关闭按钮 / 标题文字"的 hover，
-        //   workspace 已通过 hit-test 挖洞让这些事件冒泡过来；视觉状态由 overlay 负责绘制。
-        if (chromeHiddenOverlay == nullptr)
+        // 纯仪表隐藏态未悬停时顶部无任何隐藏浮层控件，直接清理残留 hover 并返回
+        if (chromeHiddenOverlay == nullptr || ! chromeHiddenOverlay->isVisible())
+        {
+            closeButtonHovered = false;
+            pinButtonHovered   = false;
+            minButtonHovered   = false;
+            if (titleTextHovered)
+            {
+                titleTextHovered = false;
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+            }
             return;
+        }
 
         const auto p = e.getPosition();
         const auto closeRc = chromeHiddenOverlay->getFloatingCloseButtonRect()
@@ -12998,6 +13204,12 @@ void Y2KmeterAudioProcessorEditor::openWebsiteFromTitleClick()
 void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
     markUiInteractionNow();
+    // 纯仪表隐藏态：任意落到主窗口外壳/边缘的右键同样弹出解除隐藏菜单
+    if (isPureMeterLocked() && e.mods.isPopupMenu())
+    {
+        showPureMeterContextMenu (e.getScreenPosition());
+        return;
+    }
     // 插件宿主模式：不处理右侧按钮（因为根本没画）和窗口拖拽（宿主负责），
     //   但允许"标题文字"点击打开官网。其他区域点击继续冒泡给子组件。
     if (isPluginHost)
@@ -13016,7 +13228,8 @@ void Y2KmeterAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
     //   悬停浮层显示时标题栏完整可用，走下方常规路径（可拖窗、可点 L/置顶/最小化/关闭）。
     if (chromeDim && ! chromeRevealed)
     {
-        if (chromeHiddenOverlay == nullptr) return;
+        if (chromeHiddenOverlay == nullptr || ! chromeHiddenOverlay->isVisible())
+            return;
 
         const auto p = e.getPosition();
         const auto closeRc = chromeHiddenOverlay->getFloatingCloseButtonRect()
@@ -13321,6 +13534,15 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
   if (isMilkdropExportBusy())
       return true;
   markUiInteractionNow();
+  // 纯仪表隐藏态：按 Esc 一键解除隐藏模式（Standalone + VST3/AU 通用，不抢 TextEditor 或模态框）
+  if (key == juce::KeyPress::escapeKey
+      && isPureMeterLocked()
+      && juce::Component::getCurrentlyModalComponent() == nullptr
+      && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+  {
+      setChromeVisible (true);
+      return true;
+  }
   // P09: Ctrl+Shift+S (macOS Cmd+Shift+S) -> 3 秒桌搭分享卡（TextEditor 编辑期间严格让行，绝不干扰 DAW 空格键）
   if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
   {
@@ -19863,6 +20085,7 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
             juce::Rectangle<int> canvasScreenRc;
             if (self->workspace != nullptr)
             {
+                snap.pureMeterMode = self->workspace->isPureMeterMode();
                 snap.layoutXml = self->workspace->saveLayoutAsXml();
                 const auto ca  = self->workspace->getCanvasArea();
                 if (ca.getWidth() >= 64 && ca.getHeight() >= 64)
@@ -20578,6 +20801,7 @@ void Y2KmeterAudioProcessorEditor::requestLiveMilkdropPreviewSnapshot()
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)
 {
+    y2k::workshop_web::retainClientLifecycle();
     if (! isPluginHost)
         y2k::workshop_web::ensureRegistered();
 
@@ -20690,7 +20914,12 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
     cbs.onActiveWorkshopItemChanged = [safe] (y2k::steam::workshop::ItemId id)
     {
         if (safe != nullptr && id != 0)
-            safe->setActiveWorkshopItemId (juce::String ((juce::uint64) id));
+        {
+            const auto code = y2k::steam::workshop::formatWorkshopCodeId (id);
+            safe->setActiveWorkshopItemId (code.empty()
+                                               ? juce::String ((juce::uint64) id)
+                                               : juce::String (code));
+        }
     };
 
     cbs.onWindowClosed = [safe]()

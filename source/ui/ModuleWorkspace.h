@@ -178,6 +178,10 @@ public:
     void setDimWhenIdle(bool shouldDim);
     bool getDimWhenIdle() const noexcept { return dimWhenIdle; }
 
+    // 纯仪表隐藏态激活时高亮展示（用于浮层工具栏一眼辨识退出按钮）
+    void setPureMeterActive (bool active) noexcept { if (pureMeterActive_ == active) return; pureMeterActive_ = active; repaint(); }
+    bool isPureMeterActive() const noexcept { return pureMeterActive_; }
+
     void paintButton(juce::Graphics& g, bool isMouseOver, bool isButtonDown) override;
 
     void mouseEnter(const juce::MouseEvent& e) override;
@@ -187,6 +191,7 @@ private:
     void updateAlpha();
 
     bool dimWhenIdle = false;
+    bool pureMeterActive_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HideChromeButton)
 };
@@ -513,6 +518,17 @@ public:
     void setBareMode(bool bare) noexcept { if (bareMode_ == bare) return; bareMode_ = bare; repaint(); }
     bool isBareMode() const noexcept { return bareMode_; }
 
+    // 纯仪表隐藏模式（由控制台最右侧 Hide/Show 按钮驱动）：
+    //   · 隐藏模块卡片外框、标题栏及关闭/弹出/齿轮按钮；
+    //   · 内部仪表内容区放大铺满整个面板（getContentBounds() == getLocalBounds()），覆盖原标题栏；
+    //   · 自动收起已展开的控制抽屉并中止进行中的拖拽/缩放，配合锁定禁止调整模块大小。
+    void setMeterOnlyMode (bool enabled);
+    bool isMeterOnlyMode() const noexcept { return meterOnlyMode_; }
+    bool isPanelChromeHidden() const noexcept
+    {
+        return bareMode_ || meterOnlyMode_ || usesCustomFramelessChrome();
+    }
+
     // 自定义无框外壳模式（如独立 Winamp 多子窗磁吸模块）：
     //   · 跳过通用 ModulePanel 卡片边框/标题栏/绿幕实色遮罩，内容区即全组件区域；
     //   · 保持 hasControlPanel() 与外部设置抽屉完整可用（不同于仅限 milkdrop-only 的 bareMode_）；
@@ -631,8 +647,10 @@ protected:
     virtual juce::Rectangle<int> getChromaKeyCanvas() { return {}; }
 
 public:
-    juce::Rectangle<int> getCloseButtonBoundsForTest() const  { return getCloseButtonBounds(); }
-    juce::Rectangle<int> getPopOutButtonBoundsForTest() const { return getPopOutButtonBounds(); }
+    juce::Rectangle<int> getTitleBarBoundsForTest() const      { return getTitleBarBounds(); }
+    juce::Rectangle<int> getCloseButtonBoundsForTest() const   { return getCloseButtonBounds(); }
+    juce::Rectangle<int> getPopOutButtonBoundsForTest() const  { return getPopOutButtonBounds(); }
+    juce::Rectangle<int> getControlButtonBoundsForTest() const { return getControlButtonBounds(); }
 
 protected:
     juce::Rectangle<int> getCloseButtonBounds() const;
@@ -649,6 +667,9 @@ protected:
 
     // 派生类可覆写：关闭模块互动时立刻中止正在进行的按住慢放/冻结/弹琴/拖拽等交互
     virtual void onToyInteractionEnabledChanged (bool enabled) { juce::ignoreUnused (enabled); }
+
+    // 派生类可覆写：切换纯仪表隐藏模式时隐藏/恢复内部非仪表控件并立即刷新缓存/GL 快照
+    virtual void onMeterOnlyModeChanged (bool enabled) { juce::ignoreUnused (enabled); }
 
     juce::String titleText;  // 模块标题文字（protected，子类 paint() 可读取）
 
@@ -755,6 +776,7 @@ protected:
 
 private:
     bool bareMode_ = false;        // 裸模式：隐藏卡片外壳（milkdrop-only 变体）
+    bool meterOnlyMode_ = false;   // 纯仪表隐藏模式：隐藏模块外框与抬头，仪表内容放大铺满整块面板
     bool softwarePaintTarget_ = false; // 当前绘制目标是软件 Image（快照/预览），禁用 GL 纹理 Image
     bool isFloating_ = false;      // 当前是否处于浮动窗口态
     bool manuallyDetached_ = false; // 是否由用户点击脱离按钮主动脱离
@@ -994,9 +1016,13 @@ public:
     // 用户操作布局（添加/删除/移动/缩放）后回调，由 Editor 订阅 → 写回 Processor
     std::function<void()> onLayoutChanged;
 
-    // 隐藏/显示"白色底框 + 底部控制区"（右下角 Hide 按钮驱动，也可外部调用）
-    void setChromeVisible(bool shouldBeVisible);
+    // 隐藏/显示全部非仪表界面（右下角 Hide/Show 按钮驱动，也可外部调用）：
+    //   · syncPureMeterMode=true（默认）：隐藏顶部抬头、底部控制台及所有模块内部抬头/外框，
+    //     放大模块内部仪表覆盖抬头并锁定所有模块大小；
+    //   · syncPureMeterMode=false：仅隐藏工作区底部控制台（供离屏视频导出等保持原模块外壳）。
+    void setChromeVisible (bool shouldBeVisible, bool syncPureMeterMode = true);
     bool isChromeVisible() const noexcept { return chromeVisible; }
+    bool isPureMeterMode() const noexcept { return pureMeterMode_; }
     bool isToolbarShown()  const noexcept { return ! minimalMode_ && (chromeVisible || toolbarOverlayRevealed); }
 
     // 极简模式（milkdrop-only 插件变体）：隐藏底部 toolbar、canvas 满铺。
@@ -1005,18 +1031,25 @@ public:
     bool isMinimalMode() const noexcept { return minimalMode_; }
 
     // ======================================================
-    // 布局锁定态（v1.8.3 新增）
-    //   · 锁定后：模块 tile 不可拖动/缩放；拼豆贴画不可拖动/缩放/删除/拖入新图片；
-    //     空白区右键不弹"添加模块"菜单，双击也不会新增模块。
-    //   · 本标志只接入鼠标交互早退，模块/贴画 数据不变，因此取消锁定后一切交互自动恢复。
-    //   · 持久化：不存于 workspace/layout XML、而是存在 Processor 的
-    //     savedLayoutLocked（layoutLocked 属性）；Editor 在切换时同步两边。
+    // 布局锁定态（v1.8.3 新增；纯仪表隐藏态自动生效）
+    //   · 锁定后：模块 tile 不可拖动/缩放/Ctrl+滚轮缩放/Alt+拖动/双击最大化/关闭/弹出；
+    //     拼豆贴画不可拖动/缩放/删除/拖入新图片；空白区右键不弹"添加模块"菜单，双击不新增模块。
+    //   · 纯仪表隐藏模式（pureMeterMode_=true）下 isLayoutLocked() 恒返回 true，
+    //     退出纯仪表模式后立即恢复解锁，不污染 Processor 持久化的 layoutLocked。
     // ======================================================
     void setLayoutLocked (bool locked) noexcept { layoutLocked = locked; }
-    bool isLayoutLocked() const noexcept { return layoutLocked; }
+    bool isLayoutLocked() const noexcept { return layoutLocked || pureMeterMode_; }
+    bool isExplicitLayoutLocked() const noexcept { return layoutLocked; }
 
-    // chrome 可见性变化回调（例如 Editor 订阅 → 顶部 TitleBar 做半透明）
+    // chrome 可见性变化回调（例如 Editor 订阅 → 顶部 TitleBar 隐藏、窗口收缩与浮窗同步）
     std::function<void(bool visible)> onChromeVisibleChanged;
+
+    // 纯仪表隐藏态下右键任意位置回调（由 Editor 订阅 → 在鼠标点击处弹出含解除隐藏/删除脱离模块/导出视频菜单）
+    std::function<void(juce::Point<int> screenPos, ModulePanel* sourcePanel)> onPureMeterContextMenuRequested;
+    // 常规态下右键脱离态浮动模块回调（由 Editor 订阅 → 提供删除此模块/导出视频菜单）
+    std::function<void(juce::Point<int> screenPos, ModulePanel* sourcePanel)> onFloatingModuleContextMenuRequested;
+    void showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel = nullptr);
+    void showFloatingModuleContextMenu (juce::Point<int> screenPos, ModulePanel& sourcePanel);
 
     // 鼠标进入 workspace 回调（v1.8.6：auto-hide 模式下鼠标悬停暂显 chrome）
     std::function<void()> onMouseEntered;
@@ -1026,9 +1059,27 @@ public:
     //   参数为事件发生时的鼠标屏幕坐标，比 Desktop::getMainMouseSource() 更可靠）
     std::function<void(juce::Point<int> mouseScreenPos)> onMouseExited;
 
-    // v1.8.6：auto-hide 模式下按钮始终显示 "Show"（点击退出 autoHide）
-    void setAutoHideActive (bool active) { autoHideActive = active; hideBtn.setButtonText((chromeVisible && !autoHideActive) ? "Hide" : "Show"); }
+    // v1.8.6：auto-hide 模式下按钮始终显示 "Show"（点击退出纯仪表隐藏模式）
+    void setAutoHideActive (bool active)
+    {
+        autoHideActive = active;
+        const bool showExit = (! chromeVisible || autoHideActive);
+        hideBtn.setButtonText (showExit ? "Show" : "Hide");
+        hideBtn.setPureMeterActive (showExit);
+    }
     bool isAutoHideActive() const noexcept { return autoHideActive; }
+
+    // 纯仪表隐藏态右下角单颗极简「显示/Show」唤醒按钮（不弹出顶栏、不弹出底栏）
+    void setCornerShowButtonRevealed (bool revealed);
+    bool isCornerShowButtonRevealed() const noexcept { return cornerShowRevealed_; }
+    juce::Rectangle<int> getCornerShowButtonBounds() const noexcept;
+    juce::Rectangle<int> getCornerShowHotspotBounds() const noexcept;
+
+    // 测试辅助：只读查询 Hide 按钮与工具栏锁定控件状态
+    HideChromeButton& getHideButtonForTest() noexcept { return hideBtn; }
+    bool isLayoutPresetControlEnabledForTest() const noexcept { return layoutPresetBox.isEnabled(); }
+    bool isGridButtonEnabledForTest() const noexcept { return gridBtn.isEnabled(); }
+    bool isToolbarBackdropVisibleForTest() const noexcept { return toolbarBackdrop != nullptr && toolbarBackdrop->isVisible(); }
 
     // v2.8.2：Hide 态悬停浮层。
     //   · revealed=true：底部工具栏以浮层形式盖在模块之上显示（canvas 不变，模块不移动）；
@@ -1668,6 +1719,7 @@ private:
     juce::TextButton shareCardBtn;       // P09：展开 More 二级控制区时直达 3 秒桌搭分享卡
     juce::TextButton exportVideoBtn;     // P08：展开 More 二级控制区时直达所见即所得导出音乐视频 MP4
     bool             chromeVisible = true;
+    bool             pureMeterMode_ = false; // 纯仪表隐藏模式：隐藏所有模块抬头/外框并锁定模块大小
 
     // 布局锁定态（v1.8.3）：true = 一切拖动/resize 交互均早退。由 Editor 在
     //   锁定按钮切换时同步下发。本标志不参与 workspace 自己的 XML 序列化（
@@ -1675,8 +1727,10 @@ private:
     bool             layoutLocked = false;
     bool             autoHideActive = false;  // v1.8.6：auto-hide 模式下按钮始终显示 "Show"
 
-    // v2.8.2：Hide 态悬停浮层（工具栏盖在模块之上，窗口几何不变）
+    // 隐藏态浮层：纯仪表模式下已废除顶栏/底栏悬停浮现，仅保留右下角单颗极简 Show 唤醒按钮
     bool             toolbarOverlayRevealed = false;
+    bool             cornerShowRevealed_    = false;
+    juce::uint32     lastPureMeterMenuMs_   = 0;
     bool             toolbarOverflowCollapsed = false;
     bool             toolbarOverflowExpanded  = false;
     juce::Rectangle<int> overlayPassThroughRect;
@@ -2090,7 +2144,8 @@ public:
     bool handleUndoRedoKeyPress (const juce::KeyPress& key);
 
     // 顶部居中短暂浮层提示（Pink XP 风格，自动淡出；0 空闲开销）
-    void showStatusToast (const juce::String& text);
+    void showStatusToast (const juce::String& text, juce::uint32 holdMs = kToastHoldMs);
+    void clearStatusToast();
     juce::String getLastToastText() const noexcept { return toastText_; }
     bool isGainPopupVisible() const noexcept { return gainPopupVisible; }
 
@@ -2156,9 +2211,10 @@ private:
     void restoreSnapshotInPlace (const juce::ValueTree& targetTree);
     void revealUndoTarget (const UndoEntry& entry);
 
-    // 短暂浮层提示状态（撤回 / 重做反馈）
+    // 短暂浮层提示状态（撤回 / 重做 / 纯仪表退出提示）
     juce::String         toastText_;
     juce::uint32         toastStartMs_ = 0;
+    juce::uint32         toastHoldMs_  = kToastHoldMs;
     juce::Rectangle<int> lastToastBounds_;
     static constexpr juce::uint32 kToastHoldMs = 1200;
     static constexpr juce::uint32 kToastFadeMs = 350;

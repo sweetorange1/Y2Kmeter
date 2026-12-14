@@ -382,9 +382,7 @@ private:
             playBtn_.setWantsKeyboardFocus (false);
             addAndMakeVisible (playBtn_);
 
-            closeBtn_.setButtonText ("x");
             closeBtn_.onClick = [this] { owner_.finish (false); };
-            closeBtn_.setWantsKeyboardFocus (false);
             addAndMakeVisible (closeBtn_);
         }
 
@@ -428,17 +426,14 @@ private:
 
         void resized() override
         {
-            const int pad     = PinkXP::ui (12);
-            const int tbH     = PinkXP::ui (26);
-            const int closeSz = PinkXP::ui (18);
-            const int lblH    = juce::jmax (18, PinkXP::ui (18));
-            const int editH   = juce::jmax (26, PinkXP::ui (26));
-            const int btnH    = juce::jmax (28, PinkXP::ui (30));
-            const int gap     = PinkXP::ui (10);
+            const int pad   = PinkXP::ui (12);
+            const auto tb   = getLocalBounds().withHeight (PinkXP::ui (26) + 2);
+            const int lblH  = juce::jmax (18, PinkXP::ui (18));
+            const int editH = juce::jmax (26, PinkXP::ui (26));
+            const int btnH  = juce::jmax (28, PinkXP::ui (30));
+            const int gap   = PinkXP::ui (10);
 
-            closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
-                                 (tbH - closeSz) / 2 + 1,
-                                 closeSz, closeSz);
+            closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (tb));
 
             const int btnY  = getHeight() - pad - btnH - 2;
             const int playW = measureButtonWidth (playBtn_.getButtonText(),   PinkXP::ui (96));
@@ -575,8 +570,8 @@ private:
         juce::TextEditor       urlEditor_;
         juce::TextEditor       titleEditor_;
         juce::TextButton       cancelBtn_;
-        juce::TextButton       playBtn_;
-        juce::TextButton       closeBtn_;
+        juce::TextButton            playBtn_;
+        PinkXP::TitleBarCloseButton closeBtn_;
         juce::ComponentDragger dragger_;
         bool                   dragging_ = false;
     };
@@ -670,9 +665,7 @@ private:
             okBtn_.setWantsKeyboardFocus (false);
             addAndMakeVisible (okBtn_);
 
-            closeBtn_.setButtonText ("x");
             closeBtn_.onClick = [this] { owner_.dismiss(); };
-            closeBtn_.setWantsKeyboardFocus (false);
             addAndMakeVisible (closeBtn_);
         }
 
@@ -695,15 +688,12 @@ private:
 
         void resized() override
         {
-            const int pad     = PinkXP::ui (12);
-            const int tbH     = PinkXP::ui (26);
-            const int closeSz = PinkXP::ui (18);
-            const int btnH    = juce::jmax (28, PinkXP::ui (30));
-            const int btnW    = juce::jmax (96, PinkXP::ui (108));
+            const int pad  = PinkXP::ui (12);
+            const auto tb  = getLocalBounds().withHeight (PinkXP::ui (26) + 2);
+            const int btnH = juce::jmax (28, PinkXP::ui (30));
+            const int btnW = juce::jmax (96, PinkXP::ui (108));
 
-            closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
-                                 (tbH - closeSz) / 2 + 1,
-                                 closeSz, closeSz);
+            closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (tb));
             okBtn_.setBounds (getWidth() - pad - btnW - 2,
                               getHeight() - pad - btnH - 2,
                               btnW, btnH);
@@ -804,8 +794,8 @@ private:
 
         UnsupportedAudioDialog& owner_;
         juce::StringArray       files_;
-        juce::TextButton        okBtn_;
-        juce::TextButton        closeBtn_;
+        juce::TextButton            okBtn_;
+        PinkXP::TitleBarCloseButton closeBtn_;
         juce::ComponentDragger  dragger_;
         bool                    dragging_ = false;
     };
@@ -965,8 +955,7 @@ int WinampModule::findSystemFollowPlaylistIndex() const noexcept
 
 juce::String WinampModule::buildSystemFollowPlaylistRowText() const
 {
-    const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
-    const juce::String prefix = isZh ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] ") : juce::String ("[SYS] ");
+    const juce::String prefix = y2k::tr ("[SYS]") + " ";
     const auto sysSnap = y2k::media::SystemMediaService::getInstance().getSnapshot();
     if (sysSnap.active && sysSnap.title.isNotEmpty())
     {
@@ -977,9 +966,7 @@ juce::String WinampModule::buildSystemFollowPlaylistRowText() const
             line += " (" + sysSnap.sourceAppName + ")";
         return prefix + line;
     }
-    return isZh
-               ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe")
-               : juce::String ("[SYS] Follow System Playing");
+    return y2k::tr ("[SYS] Follow System Playing");
 }
 
 bool WinampModule::addSystemFollowEntryToPlaylist()
@@ -3470,9 +3457,7 @@ ModulePanel::HoverHelp WinampModule::getHoverHelp (juce::Point<int> localPos) co
                                       "Collapse or expand this sub-deck to a compact 14px bar."), false };
         case HitZone::mainClose:
             return { y2k::help::make ("Close Winamp Player",
-                                      isLayoutLockedInHost()
-                                          ? juce::String ("Layout is locked - unlock it to remove modules.")
-                                          : juce::String ("Remove Winamp Player from the workspace (your playlist and settings stay saved for next insert).")), false };
+                                      "Remove Winamp Player from the workspace (your playlist and settings stay saved for next insert)."), false };
         case HitZone::eqClose:
         case HitZone::plClose:
             return { y2k::help::make ("Hide Deck",
@@ -4686,7 +4671,7 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
     {
         juce::Graphics::ScopedSaveState listClip (g);
         g.reduceClipRegion (listRect);
-        const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
+        const bool nonEn = ! y2k::i18n::isSourceLanguage();
         const auto rowFont = y2k::winamp::WinampVectorRenderer::makeUiTextFont (9.5f, 1.0f, false);
         g.setFont (rowFont);
 
@@ -4708,7 +4693,7 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
                 auto lf = rowFont;
                 const float lw = juce::GlyphArrangement::getStringWidth (lf, line);
                 if (lw > (float) box.getWidth() && lw > 1.0f)
-                    lf = lf.withHeight (juce::jmax (isZh ? 9.5f : 7.5f, lf.getHeight() * ((float) box.getWidth() / lw)));
+                    lf = lf.withHeight (juce::jmax (nonEn ? 9.5f : 7.5f, lf.getHeight() * ((float) box.getWidth() / lw)));
                 g.setFont (lf);
                 g.drawText (line, box.getX(), y, box.getWidth(), lineH, juce::Justification::centred, true);
                 y += lineH;
@@ -4743,7 +4728,7 @@ void WinampModule::paintWszPlaylistDeck (juce::Graphics& g, int logicalW, int lo
                                  ? skin_->pleditColors.current
                                  : skin_->pleditColors.normal);
                 const juce::String durStr = isSys
-                                                ? juce::String (isZh ? juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f") : juce::String ("SYS"))
+                                                ? y2k::tr ("[SYS]").trimCharactersAtStart ("[").trimCharactersAtEnd ("]")
                                                 : (tr->isStream()
                                                        ? juce::String ("LIVE")
                                                        : ((tr->durationSec > 0.0) ? formatDurationMinSec (tr->durationSec) : juce::String()));
@@ -5617,11 +5602,7 @@ void WinampModule::mouseUp (const juce::MouseEvent& e)
                 showMainPopupMenu (screenRectForDeckLocal (DeckId::main, 10.0f, 22.0f, 8.0f, 9.0f));
                 break;
             case HitZone::mainClose:
-                if (isLayoutLockedInHost())
-                {
-                    setMarqueeStatus ("LAYOUT LOCKED", 1.8);
-                    break;
-                }
+                // 永久脱离态 Winamp 始终允许通过右上角 [x] 关闭（即使主界面处于纯仪表隐藏态尺寸锁定）
                 if (onCloseClicked)
                 {
                     // Copy callback locally to prevent self-destruction UAF
@@ -6426,7 +6407,7 @@ bool WinampModule::loadWmpSkinInternal (const juce::File& wmzFile, const juce::S
         {
             if (auto* self = safe.getComponent())
             {
-                if (! self->isLayoutLockedInHost() && self->onCloseClicked)
+                if (self->onCloseClicked)
                 {
                     auto cb = self->onCloseClicked;
                     cb (*self);
@@ -6841,7 +6822,8 @@ void WinampModule::populateMainPopupMenuItems (juce::PopupMenu& menu, bool isWmp
 
     menu.addSeparator();
 
-    menu.addItem (109, y2k::tr ("Close Winamp Player"), ! locked);
+    // 永久脱离态 Winamp 在纯仪表隐藏态下也始终允许关闭
+    menu.addItem (109, y2k::tr ("Close Winamp Player"), true);
 }
 
 void WinampModule::populateMainPopupMenuForTest (juce::PopupMenu& menu) const
@@ -6897,7 +6879,7 @@ void WinampModule::showMainPopupMenu (juce::Rectangle<int> anchorScreenRect, boo
                                         self->resetAllSettingsAndPlaylistWithUndo();
                                     break;
                                 case 109:
-                                    if (! self->isLayoutLockedInHost() && self->onCloseClicked)
+                                    if (self->onCloseClicked)
                                     {
                                         auto cb = self->onCloseClicked;
                                         cb (*self);

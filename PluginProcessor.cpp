@@ -409,7 +409,22 @@ juce::String Y2KmeterAudioProcessor::getActiveWorkshopItemId() const
 
 void Y2KmeterAudioProcessor::setActiveWorkshopItemId (const juce::String& id)
 {
-    const auto clean = id.retainCharacters ("0123456789").substring (0, 16);
+    auto trimmed = id.trim();
+    if (trimmed.startsWithIgnoreCase ("Y2K-WKS://"))
+        trimmed = trimmed.substring (10).trim();
+    const auto upper = trimmed.toUpperCase();
+
+    juce::String clean;
+    if (upper.length() >= 2 && (upper[0] == 'S' || upper[0] == 'W')
+        && upper.substring (1).containsOnly ("0123456789"))
+    {
+        clean = upper.substring (0, 24);
+    }
+    else
+    {
+        clean = upper.retainCharacters ("0123456789").substring (0, 16);
+    }
+
     const juce::ScopedLock sl (savedStateXmlLock_);
     savedActiveWorkshopItemId_ = clean;
 }

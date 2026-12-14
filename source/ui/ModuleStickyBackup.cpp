@@ -35,7 +35,8 @@ namespace
             const auto exeName = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
                                      .getFileNameWithoutExtension()
                                      .toLowerCase();
-            return exeName.endsWith ("_test") || exeName.endsWith ("_bench");
+            return exeName.endsWith ("_test") || exeName.endsWith ("_bench")
+                || exeName.contains ("y2kmeter_tests");
         }();
         return sIsTestExe;
     }

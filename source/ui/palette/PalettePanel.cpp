@@ -2386,19 +2386,8 @@ void PalettePanel::paint(juce::Graphics& g)
     g.setColour(PinkXP::titleBarDividerColour());
     g.fillRect(bar.getX(), bar.getBottom(), bar.getWidth(), 1);
 
-    // 右上角 × 关闭按钮：完全复刻 ModulePanel 的自绘样式
-    //   （drawRaised/drawPressed + iconFont(11) "x" + translate(0,-1)）
-    {
-        auto cb = getCloseButtonBounds();
-        if (closePressed_)
-            PinkXP::drawPressed(g, cb, PinkXP::pink100);
-        else
-            PinkXP::drawRaised(g, cb, closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-
-        auto cbText = cb;
-        if (closePressed_) cbText.translate(1, 1);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cbText, 11.0f, PinkXP::ink, 0, -1);
-    }
+    // 右上角 × 关闭按钮：统一走 PinkXP::drawTitleBarCloseButton（对齐主窗口与 ModulePanel）
+    PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(), closeHovered_, closePressed_);
 }
 
 // 标题栏 × 按钮几何：完全对齐 ModulePanel 的公式

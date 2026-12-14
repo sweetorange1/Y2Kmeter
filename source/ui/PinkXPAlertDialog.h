@@ -374,8 +374,6 @@ namespace y2k::ui
                 bodyEditor_.applyColourToAllText (PinkXP::readableInkOn (PinkXP::content), true);
                 addAndMakeVisible (bodyEditor_);
 
-                closeBtn_.setButtonText ("x");
-                closeBtn_.setWantsKeyboardFocus (false);
                 closeBtn_.onClick = [this]() { owner_.dismissWithResult (0); };
                 addAndMakeVisible (closeBtn_);
 
@@ -431,12 +429,9 @@ namespace y2k::ui
 
             void resized() override
             {
-                const int pad     = PinkXP::ui (12);
-                const int tbH     = PinkXP::ui (26);
-                const int closeSz = PinkXP::ui (18);
-                closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
-                                     (tbH - closeSz) / 2 + 1,
-                                     closeSz, closeSz);
+                const int pad = PinkXP::ui (12);
+                const auto tb = getLocalBounds().withHeight (PinkXP::ui (26) + 2);
+                closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (tb));
 
                 const int btnH   = juce::jmax (28, PinkXP::ui (28));
                 const int btnGap = PinkXP::ui (8);
@@ -531,7 +526,7 @@ namespace y2k::ui
             juce::String                               titleText_;
             juce::String                               bodyText_;
             PinkXP::SafeTextEditor                     bodyEditor_ { "pinkAlertBody" };
-            juce::TextButton                           closeBtn_;
+            PinkXP::TitleBarCloseButton                closeBtn_;
             std::vector<std::unique_ptr<juce::TextButton>> actionBtns_;
             juce::ComponentDragger                     dragger_;
             bool                                       dragging_ = false;

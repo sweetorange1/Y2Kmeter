@@ -56,6 +56,7 @@ protected:
     void paintContent  (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override;
+    void onMeterOnlyModeChanged (bool enabled) override;
 
 private:
     void setTool (y2k::util::ToolKind kind, bool force = false, bool fromStateRestore = false);

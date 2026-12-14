@@ -29,6 +29,7 @@ public:
   UpdateDialog(const y2k::network::UpdateInfo& info,
                juce::PropertiesFile* settings,
                std::function<void()> onClose = {});
+  ~UpdateDialog() override;
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -73,6 +74,8 @@ private:
   bool is_dragging_ = false;
   bool closing_     = false;
   juce::Point<int> drag_offset_;
+  int themeSubToken_ = -1;
+  int langSubToken_  = 0;
 
   juce::Rectangle<int> GetDialogBounds() const;
   juce::Rectangle<int> GetTitleBarBounds() const;

@@ -368,8 +368,8 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.action          = ActionKind::none;
                 d.titleKey        = "OBS OVERLAY (4/4)";
                 d.bodyKey         = chromeHidden
-                    ? "Great! Borders & toolbar are hidden for crisp OBS capture! Move your cursor near the bottom edge (or right-click Tray / Taskbar) anytime to restore."
-                    : "Try clicking the highlighted Hide button yourself to strip borders & toolbars for clean OBS capture (hover reveals them anytime; right-click Tray / Taskbar to restore Normal).";
+                    ? "Great! Pure-Meter Mode is active for crisp OBS capture! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore."
+                    : "Try clicking the highlighted Hide button yourself to enter Pure-Meter Mode for clean OBS capture (right-click anywhere, press Esc, or hover bottom-right to exit).";
                 d.actionButtonKey = "";
             }
             break;
@@ -1260,10 +1260,7 @@ juce::Rectangle<int> OnboardingChooserContent::getTitleBarBounds() const
 
 juce::Rectangle<int> OnboardingChooserContent::getCloseButtonBounds() const
 {
-    const auto tb  = getTitleBarBounds();
-    const int  sz  = PinkXP::ui (18);
-    const int  pad = PinkXP::ui (5);
-    return { tb.getRight() - pad - sz, tb.getCentreY() - sz / 2, sz, sz };
+    return PinkXP::computeTitleBarCloseButtonBounds (getTitleBarBounds());
 }
 
 juce::Rectangle<int> OnboardingChooserContent::getLangButtonBounds() const
@@ -1389,13 +1386,8 @@ void OnboardingChooserContent::paint (juce::Graphics& g)
     g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
 
     // 语言选择下拉框由子组件 langCombo_ 绘制（标题栏右侧，× 左边）
-    // 关闭按钮 ×
-    {
-        const auto cb = getCloseButtonBounds();
-        PinkXP::drawRaised (g, cb, closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-        g.setColour (PinkXP::ink);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cb, 11.0f, PinkXP::ink, -1, -1);
-    }
+    // 关闭按钮 ×（统一走 PinkXP::drawTitleBarCloseButton）
+    PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(), closeHovered_, false);
 
     // 2) 头部引导标题 + 副标题
     {
@@ -2419,12 +2411,8 @@ void OnboardingCoachOverlay::drawSpeechBubble (juce::Graphics& g) const
                                     PinkXP::getFont (9.5f, juce::Font::bold));
 
     // 语言选择下拉框由子组件 langCombo_ 绘制
-    // × 跳过按钮
-    {
-        PinkXP::drawRaised (g, cb, hoveredControl_ == 1 ? PinkXP::pink200 : PinkXP::btnFace);
-        g.setColour (PinkXP::ink);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cb, 10.5f, PinkXP::ink, -1, -1);
-    }
+    // × 跳过按钮（统一走 PinkXP::drawTitleBarCloseButton）
+    PinkXP::drawTitleBarCloseButton (g, cb, hoveredControl_ == 1, false);
 
     // 2) 中间正文凹槽卡
     const auto modesBtn  = getModesButtonBounds();

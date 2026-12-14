@@ -122,6 +122,42 @@ namespace PinkXP
     //     深色硬线会把光切断，整条抬头看起来就发闷。
     juce::Colour titleBarDividerColour() noexcept;
 
+    // 统一标题栏按钮几何与绘制（主窗口、模块面板及所有弹窗共用同一套主题/皮肤规范）：
+    //   · computeTitleBarCloseButtonBounds：在给定标题栏矩形内右对齐、垂直居中放置正方形关闭按钮（默认 ui(18)，右边距 ui(4)）
+    //   · drawTitleBarIconButton / drawTitleBarCloseButton：自动适配 6 套视觉皮肤与全部亮/暗主题，
+    //     固定使用 SymbolGlyphs::drawIconGlyph 绘制等比例 "x" 字形，消除中英文与各弹窗字号/字形差异。
+    //   · TitleBarCloseButton：可直接替代弹窗中的 juce::TextButton closeBtn_，避免误走 TextButton 文本字体路径。
+    static constexpr int kDefaultTitleBarCloseSizePx = 18;
+
+    juce::Rectangle<int> computeTitleBarCloseButtonBounds (juce::Rectangle<int> titleBarRect,
+                                                           int baseSizePx = kDefaultTitleBarCloseSizePx,
+                                                           int rightMarginPx = 4) noexcept;
+
+    void drawTitleBarIconButton (juce::Graphics& g,
+                                 juce::Rectangle<int> bounds,
+                                 const juce::String& glyph,
+                                 bool hovered,
+                                 bool pressed,
+                                 bool activeLatched,
+                                 float fontHeight,
+                                 int pixelSkinDx = 0,
+                                 int pixelSkinDy = -1);
+
+    void drawTitleBarCloseButton (juce::Graphics& g,
+                                  juce::Rectangle<int> bounds,
+                                  bool hovered,
+                                  bool pressed,
+                                  float fontHeight = 0.0f);
+
+    class TitleBarCloseButton : public juce::Button
+    {
+    public:
+        explicit TitleBarCloseButton (const juce::String& name = "Close");
+        void paintButton (juce::Graphics& g,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+    };
+
     // 在 iconArea 中央以 colour 绘制一个文本符号图标（由主题配置）
     // shadowColour 是阴影/bevel 底色，应从标题栏背景衍生以保持一致的凸起效果
     void drawTitleIconText(juce::Graphics& g,

@@ -2771,9 +2771,9 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
     {
         juce::Graphics::ScopedSaveState clip (g);
         g.reduceClipRegion (listInner);
-        const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
+        const bool nonEn = ! y2k::i18n::isSourceLanguage();
         const auto rowFont     = makeLocalizedBodyFont (9.2f, sc, false);
-        const auto rowBoldFont = isZh ? rowFont : makeLocalizedBodyFont (9.2f, sc, true);
+        const auto rowBoldFont = nonEn ? rowFont : makeLocalizedBodyFont (9.2f, sc, true);
         g.setFont (rowFont);
 
         if (count == 0)
@@ -2799,7 +2799,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                 if (lw > (float) box.getWidth() && lw > 1.0f)
                 {
                     const float ratio = (float) box.getWidth() / lw;
-                    lf = lf.withHeight (juce::jmax (isZh ? 10.0f : 7.5f, lf.getHeight() * ratio));
+                    lf = lf.withHeight (juce::jmax (nonEn ? 10.0f : 7.5f, lf.getHeight() * ratio));
                 }
                 g.setFont (lf);
                 g.drawText (line, box.getX(), y, box.getWidth(), lineH, juce::Justification::centred, true);
@@ -2835,10 +2835,10 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                 }
 
                 g.setColour (isSel ? p.listSelInk : (isCur ? p.listCurInk : (isSys ? PinkXP::sel : p.listInk)));
-                g.setFont ((! isZh && (isCur || isSys)) ? rowBoldFont : rowFont);
+                g.setFont ((! nonEn && (isCur || isSys)) ? rowBoldFont : rowFont);
 
                 const juce::String durStr = isSys
-                                                ? juce::String (isZh ? juce::String::fromUTF8 ("\xe7\xb3\xbb\xe7\xbb\x9f") : juce::String ("SYS"))
+                                                ? y2k::tr ("[SYS]").trimCharactersAtStart ("[").trimCharactersAtEnd ("]")
                                                 : (tr.isStream()
                                                        ? juce::String ("LIVE")
                                                        : ((tr.durationSec > 0.0) ? formatDurationMinSec (tr.durationSec) : juce::String()));
@@ -2847,8 +2847,7 @@ void WinampVectorRenderer::paintPlaylistDeck (juce::Graphics& outerG,
                 const juce::String label = isSys
                     ? (state.systemFollowRowLabel.isNotEmpty()
                            ? state.systemFollowRowLabel
-                           : (isZh ? juce::String::fromUTF8 ("[\xe7\xb3\xbb\xe7\xbb\x9f] \xe8\xb7\x9f\xe9\x9a\x8f\xe7\xb3\xbb\xe7\xbb\x9f\xe6\xad\xa3\xe5\x9c\xa8\xe6\x92\xad\xe6\x94\xbe")
-                                   : juce::String ("[SYS] Follow System Playing")))
+                           : y2k::tr ("[SYS] Follow System Playing"))
                     : (juce::String (idx + 1) + ". " + tr.displayTitle);
                 g.drawText (label, rowRect.getX() + 4, rowRect.getY(),
                             juce::jmax (1, rowRect.getWidth() - durW - 8), rowRect.getHeight(),
@@ -3757,15 +3756,15 @@ juce::Rectangle<float> WinampVectorRenderer::playlistActionButtonRect (HitZone z
 juce::Font WinampVectorRenderer::makeUiTextFont (float logicalPt, float scale, bool bold)
 {
     const float targetPx = juce::jmax (6.8f, logicalPt * juce::jmax (0.25f, scale));
-    if (y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh"))
+    if (! y2k::i18n::isSourceLanguage())
     {
         // Bind live gTypeface (ChillBitmap in PinkXP/CRT, NotoSansSC in Chrome/Modern/Glass/Neon)
-        // directly via PinkXP::getAxisFont — bypasses stale <Sans-Serif> caches and avoids JUCE 8
-        // .boldened() typeface fallback regressions.
+        // directly via PinkXP::getAxisFont for all non-English languages (zh/ja/ko/ru/es/pt) —
+        // bypasses stale <Sans-Serif> caches and avoids JUCE 8 .boldened() fallback regressions.
         auto f = PinkXP::getAxisFont (targetPx, juce::Font::plain);
-        const float minCjk = juce::jmin (14.0f, juce::jmax (11.0f, targetPx));
-        if (f.getHeight() < minCjk)
-            f = f.withHeight (minCjk);
+        const float minLocalized = juce::jmin (14.0f, juce::jmax (11.0f, targetPx));
+        if (f.getHeight() < minLocalized)
+            f = f.withHeight (minLocalized);
         return f;
     }
 

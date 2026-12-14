@@ -73,6 +73,7 @@ public:
 protected:
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override;
+    void onMeterOnlyModeChanged (bool enabled) override;
 
 private:
     // 所有行切片的唯一来源（paint / layout / 命中测试共用，避免位置漂移）

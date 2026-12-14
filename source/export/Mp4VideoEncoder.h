@@ -15,7 +15,8 @@
 //     · Windows paths use UTF-16 `.toWideCharPointer()` (100% L0-06 safe).
 // ============================================================================
 
-#include <JuceHeader.h>
+#include <juce_core/juce_core.h>
+#include <juce_graphics/juce_graphics.h>
 
 #include <algorithm>
 #include <cstdint>

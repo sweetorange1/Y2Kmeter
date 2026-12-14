@@ -10,6 +10,16 @@
         }
     },
     "innosetup": true,
+    "post_install": [
+        "$appDataY2K = Join-Path $env:APPDATA 'Y2Kmeter'",
+        "New-Item -ItemType Directory -Force -Path $appDataY2K | Out-Null",
+        "$vpZip = Get-ChildItem -Path $dir -Recurse -Filter 'virtupet_assets.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
+        "if ($vpZip) { New-Item -ItemType Directory -Force -Path (Join-Path $dir 'assets') | Out-Null; Expand-Archive -LiteralPath $vpZip.FullName -DestinationPath (Join-Path $dir 'assets') -Force; Expand-Archive -LiteralPath $vpZip.FullName -DestinationPath $appDataY2K -Force }",
+        "$mpZip = Get-ChildItem -Path $dir -Recurse -Filter 'milkdrop_presets.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
+        "if ($mpZip) { Expand-Archive -LiteralPath $mpZip.FullName -DestinationPath (Join-Path $appDataY2K 'milkdrop_presets') -Force }",
+        "$mtZip = Get-ChildItem -Path $dir -Recurse -Filter 'milkdrop_textures.zip' -ErrorAction SilentlyContinue | Select-Object -First 1",
+        "if ($mtZip) { Expand-Archive -LiteralPath $mtZip.FullName -DestinationPath (Join-Path $appDataY2K 'milkdrop_textures') -Force }"
+    ],
     "bin": "Y2Kmeter.exe",
     "shortcuts": [
         [

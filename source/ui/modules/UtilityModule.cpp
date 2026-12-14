@@ -193,7 +193,8 @@ void UtilityModule::syncBackdropMode()
 
     if (view != nullptr)
     {
-        const bool hideInteractive = transparent && PinkXP::shouldHideModuleChrome (*this);
+        const bool hideInteractive = isMeterOnlyMode()
+                                  || (transparent && PinkXP::shouldHideModuleChrome (*this));
         view->setBackdropChromeHidden (hideInteractive);
     }
     if (auto* cache = getCachedComponentImage())
@@ -317,6 +318,12 @@ void UtilityModule::setTool (ToolKind kind, bool force, bool fromStateRestore)
     invalidateSurfaceCacheAndRepaint();
 }
 
+void UtilityModule::onMeterOnlyModeChanged (bool)
+{
+    syncBackdropMode();
+    invalidateSurfaceCacheAndRepaint();
+}
+
 void UtilityModule::invalidateSurfaceCacheAndRepaint()
 {
     if (auto* cache = getCachedComponentImage())
@@ -330,7 +337,7 @@ bool UtilityModule::isSurfaceTabBarVisible (juce::Rectangle<int> contentBounds) 
         return false;
     if (contentBounds.getWidth() < 76 || contentBounds.getHeight() < 56)
         return false;
-    if (PinkXP::shouldHideModuleChrome (*this))
+    if (isMeterOnlyMode() || PinkXP::shouldHideModuleChrome (*this))
         return false;
     return true;
 }

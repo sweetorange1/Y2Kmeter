@@ -177,6 +177,7 @@ struct OfflineExportSpec
     juce::Point<int>                    sourceCanvasSize { 1108, 610 };
     PinkXP::BackdropMode                sourceBackdrop   = PinkXP::BackdropMode::normal;
     bool                                isPluginHost     = false;
+    bool                                pureMeterMode    = false;
     float                               inputGainDb      = 0.0f;
     int                                 fftSize          = 0;
     std::vector<FloatingModuleSnapshot> floatingModules;

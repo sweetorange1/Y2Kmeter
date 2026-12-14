@@ -46,6 +46,7 @@ AppId={{C9B9FCA5-9D58-4F34-A856-214E5F972B25}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}{#MyVersionSuffix}
+UninstallDisplayName={#MyAppName}
 AppPublisher={#MyAppPublisher}
 ; 主安装目录指向 EXE 组件的目标路径（VST3 组件有自己的目录页，不受此影响）
 DefaultDirName={autopf64}\iisaacbeats.cn\{#MyAppName}
@@ -241,7 +242,7 @@ Name: "{autodesktop}\{#MyAppName}";  Filename: "{app}\{#MyAppExeName}"; Componen
 [Run]
 ; 安装后启动
 Filename: "{app}\{#MyAppExeName}"; \
-    Description: "启动 {#MyAppName}"; \
+    Description: "Launch {#MyAppName}"; \
     Flags: nowait postinstall skipifsilent; \
     Components: standalone
 

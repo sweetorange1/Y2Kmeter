@@ -3447,51 +3447,8 @@ void ModuleControlDrawer::paint (juce::Graphics& g)
         g.setColour (PinkXP::titleBarDividerColour());
         g.fillRect (tb.getX(), tb.getBottom(), tb.getWidth(), 1);
 
-        const auto cb = getCloseButtonBounds();
-        const auto& tokens = PinkXP::getSkinTokens();
-        if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
-        {
-            // Modern Minimal：与标题栏融为一体的微圆角演播室关闭键
-            const auto rf  = cb.toFloat();
-            const float rad = juce::jmin (3.0f, rf.getHeight() * 0.35f);
-            if (closePressed_ || closeHovered_)
-            {
-                g.setColour (PinkXP::selInk.withAlpha (closePressed_ ? 0.24f : 0.15f));
-                g.fillRoundedRectangle (rf, rad);
-                g.setColour (PinkXP::selInk.withAlpha (0.28f));
-                g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
-            }
-            auto cbText = cb;
-            if (closePressed_) cbText.translate (0, 1);
-            PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cbText, 9.5f,
-                                                 PinkXP::selInk.withAlpha (closeHovered_ || closePressed_ ? 1.0f : 0.86f),
-                                                 0, -1);
-        }
-        else
-        {
-            const auto cbState = closePressed_ ? PinkXP::ControlState::pressed
-                               : closeHovered_ ? PinkXP::ControlState::hover
-                                               : PinkXP::ControlState::normal;
-            const bool keepNativeHover = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome
-                                          || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
-                                          || tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                                          || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-            const auto cbFill  = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (closePressed_ || closeHovered_))
-                                   ? PinkXP::sel
-                               : (tokens.frameStyle == PinkXP::FrameStyle::neonTube && closePressed_)
-                                   ? PinkXP::sel
-                               : (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass && closePressed_)
-                                   ? PinkXP::sel
-                               : closePressed_ ? PinkXP::pink100
-                               : (closeHovered_ && ! keepNativeHover) ? PinkXP::pink200
-                                                                      : PinkXP::btnFace;
-            PinkXP::Craft::drawControlChrome (g, cb, cbFill, cbState);
-
-            auto cbText = cb;
-            if (closePressed_) cbText.translate (1, 1);
-            PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cbText, 9.5f,
-                                                 PinkXP::readableInkOn (cbFill), 0, -1);
-        }
+        // 统一主题/皮肤标题栏关闭按钮（迷你标题条保持 9.5f 比例字形）
+        PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(), closeHovered_, closePressed_, 9.5f);
     }
 
     paintTabStrip (g);

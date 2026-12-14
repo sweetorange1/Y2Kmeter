@@ -1120,8 +1120,21 @@ void VirtuPetModule::setAudioReactionMode (AudioReactionMode mode) noexcept
         stageCallbacks_.onPersistentStateChanged();
 }
 
+namespace
+{
+    bool isRunningInsideDawPluginHost() noexcept
+    {
+        const auto wt = juce::PluginHostType::getPluginLoadedAs();
+        return wt != juce::AudioProcessor::wrapperType_Standalone
+            && wt != juce::AudioProcessor::wrapperType_Undefined;
+    }
+}
+
 void VirtuPetModule::setTaskbarClickThroughEnabled (bool enabled)
 {
+    if (enabled && isRunningInsideDawPluginHost())
+        return;
+
     if (taskbarClickThrough_ == enabled)
         return;
 
@@ -1197,7 +1210,8 @@ void VirtuPetModule::snapToTaskbarNow()
 
 bool VirtuPetModule::hitTest (int x, int y)
 {
-    if (taskbarClickThrough_)
+    if (taskbarClickThrough_ && ! isRunningInsideDawPluginHost()
+        && (isFloating() || stageCallbacks_.onClickThroughChanged != nullptr))
         return false;
 
     if (confirmOverlay != nullptr || snackBaitActive_ || toyDragging_)
@@ -2491,8 +2505,20 @@ void VirtuPetModule::mouseDrag (const juce::MouseEvent& e)
 
         if (stageCallbacks_.moveWindowTopLeft)
         {
-            // 永久脱离态：直接拎起整个紧凑透明小窗到全屏任意空中位置（支持多屏）
-            const auto newTopLeft = dragStartWindowTopLeft_ + screenDelta;
+            // 永久脱离态：直接拎起整个紧凑透明小窗到全屏任意空中位置（支持多屏，且限幅在最近显示器工作区内防止拖丢）
+            auto newTopLeft = dragStartWindowTopLeft_ + screenDelta;
+            const auto centerPt = newTopLeft + juce::Point<int> (getWidth() / 2, getHeight() / 2);
+            if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint (centerPt))
+            {
+                const auto area = ! disp->userArea.isEmpty() ? disp->userArea : disp->totalArea;
+                if (! area.isEmpty())
+                {
+                    const int maxX = juce::jmax (area.getX(), area.getRight()  - getWidth());
+                    const int maxY = juce::jmax (area.getY(), area.getBottom() - getHeight());
+                    newTopLeft.x = juce::jlimit (area.getX(), maxX, newTopLeft.x);
+                    newTopLeft.y = juce::jlimit (area.getY(), maxY, newTopLeft.y);
+                }
+            }
             stageCallbacks_.moveWindowTopLeft (newTopLeft);
             desktopWindowPosF_ = newTopLeft.toFloat();
             repaintSelfAndParent();
@@ -2615,9 +2641,34 @@ void VirtuPetModule::mouseUp (const juce::MouseEvent& e)
         const bool wasClickWithoutDrag = (dragMode == DragMode::move && ! dragMovedBeyondThreshold);
         const bool didTransformBounds  = dragMovedBeyondThreshold;
 
-        // 拎起松手：蛋阶段松手后继续原地悬空；已孵化小宠则触发全屏高空自由落体 + 轻抛抛物线落回平台/任务栏！
+        // 拎起松手：蛋阶段松手后继续原地悬空（但确保位于显示器可视工作区内）；已孵化小宠则触发全屏高空自由落体 + 轻抛抛物线落回平台/任务栏！
         if (isInEggPhase() && didTransformBounds && stageCallbacks_.moveWindowTopLeft != nullptr)
         {
+            if (stageCallbacks_.getWindowScreenBounds != nullptr)
+            {
+                const auto win = stageCallbacks_.getWindowScreenBounds();
+                if (! win.isEmpty())
+                {
+                    if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (win))
+                    {
+                        const auto area = ! disp->userArea.isEmpty() ? disp->userArea : disp->totalArea;
+                        if (! area.isEmpty())
+                        {
+                            const int clampedX = juce::jlimit (area.getX(),
+                                                               juce::jmax (area.getX(), area.getRight() - win.getWidth()),
+                                                               win.getX());
+                            const int clampedY = juce::jlimit (area.getY(),
+                                                               juce::jmax (area.getY(), area.getBottom() - win.getHeight()),
+                                                               win.getY());
+                            if (clampedX != win.getX() || clampedY != win.getY())
+                            {
+                                stageCallbacks_.moveWindowTopLeft ({ clampedX, clampedY });
+                                desktopWindowPosF_ = { (float) clampedX, (float) clampedY };
+                            }
+                        }
+                    }
+                }
+            }
             if (stageCallbacks_.onPersistentStateChanged)
                 stageCallbacks_.onPersistentStateChanged();
         }
@@ -2791,8 +2842,27 @@ void VirtuPetModule::advanceOfflineTimeTo (double simTimeSeconds)
     }
 }
 
+void VirtuPetModule::setSimulationPaused (bool paused)
+{
+    if (simulationPaused_ == paused)
+        return;
+    simulationPaused_ = paused;
+    if (offlineDeterministicClock_)
+        return;
+    if (simulationPaused_)
+        stopTimer();
+    else
+        startTimerHz (juce::jmax (1, currentVisualHz));
+}
+
 void VirtuPetModule::timerCallback()
 {
+    if (simulationPaused_ && ! offlineDeterministicClock_)
+    {
+        stopTimer();
+        return;
+    }
+
     if (! offlineDeterministicClock_)
     {
         const int targetHz = getTargetVisualHzForMode (evaluateAutoMotionMode());
@@ -4625,10 +4695,10 @@ juce::Rectangle<int> VirtuPetModule::getFrameOpaquePixelRect (const juce::Image&
     if (frame.isNull())
         return {};
 
-    const juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
-    if (bd.data == cachedInsetFramePixels_ && ! cachedOpaqueRect_.isEmpty())
+    if (frame == cachedInsetFrameImage_ && ! cachedOpaqueRect_.isEmpty())
         return cachedOpaqueRect_;
 
+    const juce::Image::BitmapData bd (frame, juce::Image::BitmapData::readOnly);
     const int w = frame.getWidth();
     const int h = frame.getHeight();
     int minX = w, minY = h, maxX = -1, maxY = -1;
@@ -4646,7 +4716,7 @@ juce::Rectangle<int> VirtuPetModule::getFrameOpaquePixelRect (const juce::Image&
         }
     }
 
-    cachedInsetFramePixels_ = bd.data;
+    cachedInsetFrameImage_ = frame;
     if (maxX < minX || maxY < minY)
     {
         cachedInsetTopRow_ = 0;
@@ -5708,7 +5778,10 @@ void VirtuPetModule::restoreModuleSpecificState (const juce::ValueTree& state)
     }
 
     if (state.hasProperty ("taskbarClickThrough"))
-        taskbarClickThrough_ = (bool) state.getProperty ("taskbarClickThrough", false);
+    {
+        const bool wantClickThrough = (bool) state.getProperty ("taskbarClickThrough", false);
+        taskbarClickThrough_ = wantClickThrough && ! isRunningInsideDawPluginHost();
+    }
 
     if (state.hasProperty ("stayPutMode"))
         stayPutMode_ = (bool) state.getProperty ("stayPutMode", false);
@@ -6159,7 +6232,8 @@ void VirtuPetModule::showContextPopupMenu (juce::Point<int> localPos)
         settingsMenu.addSeparator();
         settingsMenu.addItem (33, y2k::tr ("Stay Here (Pause Wandering)"), true, stayPutMode_);
         settingsMenu.addItem (34, y2k::tr ("Auto-Hide on Fullscreen"),     true, autoHideOnFullscreen_);
-        settingsMenu.addItem (31, y2k::tr ("Click-Through (Recall from Tray)"), true, taskbarClickThrough_);
+        if (! isRunningInsideDawPluginHost() && isFloating())
+            settingsMenu.addItem (31, y2k::tr ("Click-Through (Recall from Tray)"), true, taskbarClickThrough_);
         settingsMenu.addItem (32, y2k::tr ("Snap to Taskbar"));
 
         menu.addSubMenu (y2k::tr ("Pet Settings"), settingsMenu);

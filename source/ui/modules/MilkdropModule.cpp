@@ -2161,15 +2161,34 @@ juce::Rectangle<int> MilkdropModule::GetContentLocalBounds() const {
   return getContentBounds();
 }
 
+void MilkdropModule::onMeterOnlyModeChanged (bool enabled)
+{
+  if (enabled)
+  {
+    closeActiveModalDialogNow();
+    isAutoRowExpanded_  = false;
+    isColorPanelOpen_   = false;
+    isEffectsPanelOpen_ = false;
+    isWavePanelOpen_    = false;
+    isTweakPanelOpen_   = false;
+    isDraggingSlider_    = false;
+    draggingTintRow_     = -1;
+    draggingWaveRow_     = -1;
+    draggingTweakRow_    = -1;
+    draggingTweakIntRow_ = -1;
+    setFocusVisual (false);
+  }
+}
+
 void MilkdropModule::paint(juce::Graphics& g) {
   // Editor::renderOpenGL 已经将 projectM 帧渲染到 Editor CachedImage FBO 中
   // 本模块内容区屏幕坐标对应的区域。这里绘制卡片外壳（边框、标题栏、关闭按钮），
   // 内容区保持透明以保留 GPU 渲染的 projectM 帧。
-  // 裸模式（milkdrop-only）或透明模式未悬停时跳过卡片外壳，保持纯 alpha=0。
+  // 裸模式（milkdrop-only）、纯仪表隐藏模式或透明模式未悬停时跳过卡片外壳。
   const bool transparentHidden = PinkXP::isTransparentBackdrop()
                                  && ! isBareMode()
                                  && ! PinkXP::isChromaRevealed (*this);
-  if (! isBareMode() && ! transparentHidden)
+  if (! isPanelChromeHidden() && ! transparentHidden)
   {
     const auto bounds = getLocalBounds();
 
@@ -2404,7 +2423,7 @@ void MilkdropModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
   //   macOS 的 overlayView_（顶层子 NSWindow）同样绘制控制栏，只是用于保证
   //     原生 NSOpenGLView（浮动态）/ 合成层之外的稳定可见性；同时它承载
   //     自己的悬停提示窗口（见 OverlayView::getTooltip）。
-  if (focused_ && glView != nullptr && ! transparentHidden) {
+  if (focused_ && glView != nullptr && ! transparentHidden && ! isMeterOnlyMode()) {
     auto topBar = getOverlayBounds(content);
     paintOverlayControlBar(g, topBar);
     paintLibraryButtons(g, content);
@@ -2652,7 +2671,7 @@ void MilkdropModule::GLView::paint(juce::Graphics& g) {
     return;
   }
 
-  if (!owner_.focused_)
+  if (!owner_.focused_ || owner_.isMeterOnlyMode())
     return;
   if (PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (owner_))
     return;
@@ -4229,7 +4248,7 @@ void MilkdropModule::GLView::mouseDrag(const juce::MouseEvent& e) {
 // ==========================================================
 void MilkdropModule::setFocusVisual(bool shouldFocus)
 {
-    if (shouldFocus && isExportBusy())
+    if (shouldFocus && (isExportBusy() || isMeterOnlyMode()))
         return;
 
     if (focused_ == shouldFocus)
@@ -4281,6 +4300,14 @@ void MilkdropModule::checkOverlayAutoHide()
 
 void MilkdropModule::mouseDown(const juce::MouseEvent& e)
 {
+    // 纯仪表隐藏态下右键 MilkDrop 同样弹出「解除隐藏模式」菜单，其余点击拦截以免唤出控制栏
+    if (isMeterOnlyMode())
+    {
+        if (e.mods.isPopupMenu() && onRightClick)
+            onRightClick (*this, e.getPosition());
+        return;
+    }
+
     if (isExportBusy())
     {
         if (getContentBounds().contains (e.getPosition()))
@@ -4289,11 +4316,10 @@ void MilkdropModule::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    // 右键 → 仅嵌入态允许冒泡给 workspace 弹出"添加模块"菜单。
-    // 浮动窗口内禁用添加菜单，避免脱离后右键误触发主窗口菜单。
+    // 右键 → 透传给 onRightClick（嵌入态弹出"添加模块"菜单；脱离浮窗弹出"删除此模块/导出视频"菜单）
     if (e.mods.isPopupMenu())
     {
-        if (!isFloating() && onRightClick)
+        if (onRightClick)
             onRightClick(*this, e.getPosition());
         return;
     }
@@ -4735,6 +4761,12 @@ void MilkdropModule::mouseUp(const juce::MouseEvent& e)
 
 void MilkdropModule::mouseMove(const juce::MouseEvent& e)
 {
+    if (isMeterOnlyMode())
+    {
+        ModulePanel::mouseMove (e);
+        return;
+    }
+
     if (isExportBusy())
     {
         if (getContentBounds().contains (e.getPosition()))

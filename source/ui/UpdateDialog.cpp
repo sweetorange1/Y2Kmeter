@@ -30,6 +30,15 @@ UpdateDialog::UpdateDialog(const y2k::network::UpdateInfo& info,
     , onClose_(std::move(onClose)) {
   setOpaque(false);
   setInterceptsMouseClicks(true, true);
+  themeSubToken_ = PinkXP::subscribeThemeChanged([this] { repaint(); });
+  langSubToken_  = y2k::i18n::subscribe([this] { repaint(); });
+}
+
+UpdateDialog::~UpdateDialog() {
+  if (langSubToken_ > 0)
+    y2k::i18n::unsubscribe(langSubToken_);
+  if (themeSubToken_ >= 0)
+    PinkXP::unsubscribeThemeChanged(themeSubToken_);
 }
 
 // ==========================================================
@@ -120,7 +129,7 @@ void UpdateDialog::paint(juce::Graphics& g) {
   auto verRow = textCol.withY(textCol.getY() + 20).withHeight(16);
   g.setColour(PinkXP::pink700.withAlpha(0.7f));
   const auto verText = y2k::trf("Current: {0}", JucePlugin_VersionString)
-                     + "    \xe2\x86\x92    " + y2k::trf("Latest: {0}", info_.latest_version);
+                     + juce::String::fromUTF8("    \xe2\x86\x92    ") + y2k::trf("Latest: {0}", info_.latest_version);
   PinkXP::SymbolGlyphs::drawText(g, verText, verRow, juce::Justification::centredLeft,
                                  PinkXP::getFont(9.0f, juce::Font::plain));
 

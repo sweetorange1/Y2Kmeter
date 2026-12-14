@@ -100,9 +100,9 @@ namespace
     {
         // Always bind live PinkXP::gTypeface via getAxisFont() so JUCE's glyph cache
         // never cross-contaminates across live language / skin switches.
-        const bool isZh = y2k::i18n::getCurrentLanguageCode().startsWithIgnoreCase ("zh");
+        const bool isSourceEn = y2k::i18n::isSourceLanguage();
         float h = pt;
-        if (! isZh && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel)
+        if (isSourceEn && PinkXP::getSkinTokens().frameStyle == PinkXP::FrameStyle::pixelBevel)
             h = juce::jmax (8.5f, pt * 0.84f);
         return PinkXP::getAxisFont (h, juce::Font::plain);
     }
@@ -1010,9 +1010,6 @@ public:
         };
 
         // ---- Titlebar Close ----
-        closeBtn_.setButtonText ("x");
-        closeBtn_.getProperties().set ("y2k.iconFont", true);
-        closeBtn_.setWantsKeyboardFocus (false);
         closeBtn_.setTooltip (y2k::help::make ("Close", "Close the Playlists & Global Radio window (Esc)."));
         closeBtn_.onClick = [this] { owner_.closeButtonPressed(); };
         addAndMakeVisible (closeBtn_);
@@ -1726,10 +1723,7 @@ public:
 
         // 1) Titlebar
         titleBarRect_ = b.removeFromTop (kTitleBarH);
-        const int cbSize = 18;
-        closeBtn_.setBounds (titleBarRect_.getRight() - cbSize - 3,
-                             titleBarRect_.getY() + (kTitleBarH - cbSize) / 2,
-                             cbSize, cbSize);
+        closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (titleBarRect_));
 
         b.removeFromTop (4);
 
@@ -2808,7 +2802,7 @@ private:
     juce::Point<int>     dragStartWinPos_;
     bool                 fileDragOver_  = false;
 
-    juce::TextButton closeBtn_;
+    PinkXP::TitleBarCloseButton closeBtn_;
     juce::TextButton tabPlaylistsBtn_;
     juce::TextButton tabRadioBtn_;
     int              activeTab_ = 0;

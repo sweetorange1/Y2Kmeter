@@ -199,6 +199,11 @@ public:
     // 绿幕：projectM 画面整块都是"数据"，保留整个内容区（外壳未悬停时纯绿）
     juce::Rectangle<int> getChromaKeyCanvas() override { return getContentBounds(); }
 
+protected:
+    void onMeterOnlyModeChanged (bool enabled) override;
+
+public:
+
     // === Editor projectM 桥接 ===
     // 返回本模块内容区在 MilkdropModule 自身坐标系中的矩形，
     // 供 Editor::renderOpenGL 通过 getLocalArea 转换为 Editor-local 坐标设置 viewport。

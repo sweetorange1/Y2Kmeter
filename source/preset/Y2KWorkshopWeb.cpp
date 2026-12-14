@@ -59,10 +59,13 @@ namespace
         juce::String                                       baseUrl { resolveDefaultBaseUrl() };
         juce::File                                         cacheRootOverride;
         std::unordered_map<uint64_t, CachedItemMeta>       itemIndex;
+        std::unordered_map<uint64_t, juce::String>         submissionIdToCode;
+        std::unordered_map<uint64_t, juce::String>         lastDownloadErrors;
         std::unordered_set<uint64_t>                       downloadingIds;
-        std::atomic<bool>                                  shuttingDown { false };
-        std::atomic<bool>                                  uploadActive { false };
-        std::atomic<int>                                   uploadStage  { 0 };
+        std::atomic<bool>                                  shuttingDown  { false };
+        std::atomic<int>                                   lifecycleRefs { 0 };
+        std::atomic<bool>                                  uploadActive  { false };
+        std::atomic<int>                                   uploadStage   { 0 };
         std::vector<WorkerEntry>                           workers;
         std::vector<std::shared_ptr<juce::WebInputStream>> activeStreams;
 
@@ -94,7 +97,16 @@ namespace
         {
             shuttingDown.store (true, std::memory_order_release);
             cancelAllActiveStreams();
-            joinAllWorkers();
+            std::vector<WorkerEntry> stray;
+            {
+                std::lock_guard<std::mutex> lk (mutex);
+                stray.swap (workers);
+            }
+            // Never join inside static destructor (Windows DllMain DLL_PROCESS_DETACH holds LdrpLoaderLock).
+            // Clean callers invoke releaseClientLifecycle() / shutdown() before unload.
+            for (auto& w : stray)
+                if (w.thread.joinable())
+                    w.thread.detach();
         }
     };
 
@@ -134,19 +146,166 @@ namespace
         }
     };
 
+    // Minimal FIPS 180-4 SHA-256 (zero external crypto dependencies) for
+    // verifying downloaded .y2kpkg.zip integrity against package_sha256.
+    juce::String computeSha256Hex (const void* data, size_t len)
+    {
+        static constexpr uint32_t kK[64] = {
+            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+        };
+        auto rotr = [] (uint32_t x, uint32_t n) noexcept -> uint32_t { return (x >> n) | (x << (32u - n)); };
+
+        uint32_t h[8] = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+        };
+
+        auto processBlock = [&] (const uint8_t* blk) noexcept
+        {
+            uint32_t w[64];
+            for (int i = 0; i < 16; ++i)
+                w[i] = ((uint32_t) blk[i * 4] << 24)
+                     | ((uint32_t) blk[i * 4 + 1] << 16)
+                     | ((uint32_t) blk[i * 4 + 2] << 8)
+                     | ((uint32_t) blk[i * 4 + 3]);
+            for (int i = 16; i < 64; ++i)
+            {
+                const uint32_t s0 = rotr (w[i - 15], 7) ^ rotr (w[i - 15], 18) ^ (w[i - 15] >> 3);
+                const uint32_t s1 = rotr (w[i - 2], 17) ^ rotr (w[i - 2], 19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            }
+            uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+            for (int i = 0; i < 64; ++i)
+            {
+                const uint32_t S1 = rotr (e, 6) ^ rotr (e, 11) ^ rotr (e, 25);
+                const uint32_t ch = (e & f) ^ ((~e) & g);
+                const uint32_t t1 = hh + S1 + ch + kK[i] + w[i];
+                const uint32_t S0 = rotr (a, 2) ^ rotr (a, 13) ^ rotr (a, 22);
+                const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+                const uint32_t t2 = S0 + maj;
+                hh = g; g = f; f = e; e = d + t1;
+                d = c; c = b; b = a; a = t1 + t2;
+            }
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+            h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        };
+
+        const auto* bytes = static_cast<const uint8_t*> (data);
+        size_t offset = 0;
+        while (offset + 64 <= len)
+        {
+            processBlock (bytes + offset);
+            offset += 64;
+        }
+
+        uint8_t tail[128] = {};
+        const size_t rem = len - offset;
+        if (rem > 0 && bytes != nullptr)
+            std::memcpy (tail, bytes + offset, rem);
+        tail[rem] = 0x80u;
+        const size_t totalPad = (rem < 56) ? 64 : 128;
+        const uint64_t bitLen = static_cast<uint64_t> (len) * 8ull;
+        for (int i = 0; i < 8; ++i)
+            tail[totalPad - 1 - i] = static_cast<uint8_t> ((bitLen >> (i * 8)) & 0xffu);
+        processBlock (tail);
+        if (totalPad == 128)
+            processBlock (tail + 64);
+
+        static constexpr char kHex[] = "0123456789abcdef";
+        char out[65] = {};
+        for (int i = 0; i < 8; ++i)
+        {
+            for (int j = 0; j < 8; ++j)
+                out[i * 8 + j] = kHex[(h[i] >> ((7 - j) * 4)) & 0xfu];
+        }
+        return juce::String (out, 64);
+    }
+
+    bool isAllowedUrlAgainstBase (const juce::String& base, const juce::String& candidate)
+    {
+        const auto s = candidate.trim();
+        if (s.isEmpty() || s.containsAnyOf ("\r\n"))
+            return false;
+
+        const bool isHttps = s.startsWithIgnoreCase ("https://");
+        const bool isHttp  = s.startsWithIgnoreCase ("http://");
+        if (! isHttps && ! isHttp)
+            return false;
+
+        // Reject userinfo ("https://user@evil.host/")
+        const int schemeEnd = s.indexOf ("://");
+        const int pathStart = s.indexOfChar (schemeEnd + 3, '/');
+        const auto authority = (pathStart > 0) ? s.substring (schemeEnd + 3, pathStart)
+                                               : s.substring (schemeEnd + 3);
+        if (authority.isEmpty() || authority.containsChar ('@'))
+            return false;
+
+        const juce::URL candUrl (s);
+        const auto candScheme = candUrl.getScheme().toLowerCase();
+        const auto candDomain = candUrl.getDomain().toLowerCase();
+        const int  candPort   = candUrl.getPort();
+        if (candDomain.isEmpty())
+            return false;
+
+        // Same-origin as configured baseUrl (covers https://iisaacbeats.cn in prod
+        // AND http://127.0.0.1:<port> when CTest overrides baseUrl).
+        if (base.isNotEmpty())
+        {
+            const juce::URL baseUrlObj (base.trim());
+            if (candScheme == baseUrlObj.getScheme().toLowerCase()
+                && candDomain == baseUrlObj.getDomain().toLowerCase()
+                && candPort == baseUrlObj.getPort())
+            {
+                return true;
+            }
+        }
+
+        // External absolute URLs MUST be HTTPS and on our official domain or Steam CDN allowlist.
+        if (candScheme != "https")
+            return false;
+
+        if (candDomain == "iisaacbeats.cn" || candDomain.endsWith (".iisaacbeats.cn"))
+            return true;
+
+        static const char* const kAllowedCdnHosts[] = {
+            "steamuserimages-a.akamaihd.net",
+            "images.steamusercontent.com",
+            "shared.akamai.steamstatic.com",
+            "cdn.akamai.steamstatic.com",
+            "clan.akamai.steamstatic.com",
+            "steamcdn-a.akamaihd.net"
+        };
+        for (const char* host : kAllowedCdnHosts)
+            if (candDomain == host)
+                return true;
+
+        return false;
+    }
+
     juce::String resolveUrl (const juce::String& base, const juce::String& relOrAbs)
     {
         const auto s = relOrAbs.trim();
-        if (s.isEmpty())
+        if (s.isEmpty() || s.containsAnyOf ("\r\n"))
             return {};
+        if (s.startsWith ("//"))
+            return {}; // Reject protocol-relative redirects to arbitrary hosts
         if (s.startsWithIgnoreCase ("http://") || s.startsWithIgnoreCase ("https://"))
-            return s;
+            return isAllowedUrlAgainstBase (base, s) ? s : juce::String {};
+        // Reject other schemes like file://, javascript:, ftp://
+        if (s.contains ("://"))
+            return {};
         auto b = base.trim();
         while (b.endsWithChar ('/'))
             b = b.dropLastCharacters (1);
-        if (s.startsWithChar ('/'))
-            return b + s;
-        return b + "/" + s;
+        const auto joined = s.startsWithChar ('/') ? (b + s) : (b + "/" + s);
+        return isAllowedUrlAgainstBase (base, joined) ? joined : juce::String {};
     }
 
     // Caller MUST already hold state().mutex! Never re-locks state().mutex.
@@ -194,6 +353,80 @@ namespace
         return getWebWorkshopCacheRootLocked (false).getChildFile ("my_submissions.json");
     }
 
+    // Persistent random non-PII UUIDv4 voter identifier (never sends device name / PII).
+    juce::String getOrCreateVoterIdLocked()
+    {
+        const auto f = getWebWorkshopCacheRootLocked (true).getChildFile ("voter_id.txt");
+        if (f.existsAsFile())
+        {
+            const auto existing = f.loadFileAsString().trim();
+            if (existing.length() >= 16 && existing.length() <= 64
+                && existing.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == existing)
+            {
+                return existing;
+            }
+        }
+        const auto generated = "app-" + juce::Uuid().toDashedString().toLowerCase();
+        f.getParentDirectory().createDirectory();
+        f.replaceWithText (generated);
+        return generated;
+    }
+
+    juce::File getSubmissionFolderLocked (const juce::String& subCode, bool createParent = false)
+    {
+        auto dir = getWebWorkshopCacheRootLocked (createParent).getChildFile ("submissions");
+        if (createParent)
+            dir.createDirectory();
+        const auto safe = subCode.trim().toUpperCase().retainCharacters ("SUB-0123456789ABCDEF");
+        return dir.getChildFile (safe.isNotEmpty() ? safe : "UNKNOWN");
+    }
+
+    bool copyDirectoryFilesRecursive (const juce::File& srcDir, const juce::File& dstDir)
+    {
+        if (! srcDir.isDirectory())
+            return false;
+        dstDir.createDirectory();
+        bool ok = true;
+        for (const auto& entry : juce::RangedDirectoryIterator (srcDir, false, "*", juce::File::findFilesAndDirectories))
+        {
+            const auto child = entry.getFile();
+            const auto target = dstDir.getChildFile (child.getFileName());
+            if (child.isDirectory())
+                ok = copyDirectoryFilesRecursive (child, target) && ok;
+            else
+                ok = child.copyFileTo (target) && ok;
+        }
+        return ok;
+    }
+
+    juce::String findLocalPreviewFileInFolder (const juce::File& folder, const juce::String& hintName = {})
+    {
+        if (! folder.isDirectory())
+            return {};
+        if (hintName.isNotEmpty())
+        {
+            const auto hinted = folder.getChildFile (hintName);
+            if (hinted.existsAsFile())
+                return hinted.getFullPathName();
+        }
+        static const char* kCandidates[] = { "preview.png", "preview.jpg", "preview.jpeg", "preview.webp" };
+        for (const char* name : kCandidates)
+        {
+            const auto f = folder.getChildFile (name);
+            if (f.existsAsFile())
+                return f.getFullPathName();
+        }
+        return {};
+    }
+
+    juce::String kindSlugToTagLabel (const juce::String& kindSlug)
+    {
+        const auto low = kindSlug.trim().toLowerCase();
+        if (low == "palette") return "Palette";
+        if (low == "layout")  return "Layout";
+        return "Full Setup";
+    }
+
     std::vector<y2k::steam::workshop::ItemId> loadSavedIdsLocked()
     {
         std::vector<y2k::steam::workshop::ItemId> out;
@@ -232,8 +465,22 @@ namespace
         f.replaceWithText (juce::JSON::toString (juce::var (arr), true));
     }
 
-    void recordMySubmissionLocked (const juce::String& subCode, const juce::String& title)
+    void upsertMySubmissionLocked (const juce::String& oldSubCodeToReplace,
+                                   const juce::String& subCode,
+                                   const juce::String& title,
+                                   const juce::String& description,
+                                   const juce::String& kindSlug,
+                                   const juce::StringArray& tags,
+                                   const juce::String& authorName,
+                                   const juce::String& editToken,
+                                   const juce::String& previewFileName,
+                                   const juce::var& metaVar)
     {
+        const auto normNew = subCode.trim().toUpperCase();
+        const auto normOld = oldSubCodeToReplace.trim().toUpperCase();
+        if (normNew.isEmpty())
+            return;
+
         juce::Array<juce::var> arr;
         const auto f = getMySubmissionsFileLocked();
         if (f.existsAsFile())
@@ -242,14 +489,130 @@ namespace
             if (auto* existing = parsed.getArray())
                 arr = *existing;
         }
+
+        juce::String preservedToken = editToken.trim();
+        for (int i = arr.size(); --i >= 0;)
+        {
+            if (auto* o = arr[i].getDynamicObject())
+            {
+                const auto existingCode = o->getProperty ("sub_code").toString().trim().toUpperCase();
+                if (existingCode == normNew || (normOld.isNotEmpty() && existingCode == normOld))
+                {
+                    if (preservedToken.isEmpty())
+                        preservedToken = o->getProperty ("edit_token").toString().trim();
+                    arr.remove (i);
+                }
+            }
+        }
+
+        if (normOld.isNotEmpty() && normOld != normNew)
+        {
+            getSubmissionFolderLocked (normOld, false).deleteRecursively();
+            state().submissionIdToCode.erase (y2k::steam::workshop::encodeCommunitySubmissionId (normOld.toStdString()));
+        }
+
         auto obj = std::make_unique<juce::DynamicObject>();
-        obj->setProperty ("sub_code", subCode);
-        obj->setProperty ("title", title);
+        obj->setProperty ("sub_code",     normNew);
+        obj->setProperty ("title",        title);
+        obj->setProperty ("description",  description);
+        obj->setProperty ("kind",         kindSlug.isNotEmpty() ? kindSlug : juce::String ("full"));
+        juce::Array<juce::var> tagsVar;
+        for (const auto& t : tags)
+            if (t.trim().isNotEmpty())
+                tagsVar.add (t.trim());
+        obj->setProperty ("tags",         juce::var (tagsVar));
+        obj->setProperty ("author_name",  authorName);
+        if (preservedToken.isNotEmpty())
+            obj->setProperty ("edit_token", preservedToken);
+        if (previewFileName.isNotEmpty())
+            obj->setProperty ("preview_file", previewFileName);
+        if (metaVar.isObject())
+            obj->setProperty ("meta", metaVar);
+        obj->setProperty ("updated_at",   (juce::int64) juce::Time::currentTimeMillis());
+
         arr.insert (0, juce::var (obj.release()));
         while (arr.size() > 50)
             arr.removeLast();
+
+        state().submissionIdToCode[y2k::steam::workshop::encodeCommunitySubmissionId (normNew.toStdString())] = normNew;
         f.getParentDirectory().createDirectory();
         f.replaceWithText (juce::JSON::toString (juce::var (arr), true));
+    }
+
+    void removeMySubmissionLocked (const juce::String& subCode)
+    {
+        const auto norm = subCode.trim().toUpperCase();
+        if (norm.isEmpty())
+            return;
+
+        juce::Array<juce::var> arr;
+        const auto f = getMySubmissionsFileLocked();
+        if (f.existsAsFile())
+        {
+            const auto parsed = juce::JSON::parse (f.loadFileAsString());
+            if (auto* existing = parsed.getArray())
+                arr = *existing;
+        }
+
+        for (int i = arr.size(); --i >= 0;)
+        {
+            if (auto* o = arr[i].getDynamicObject())
+                if (o->getProperty ("sub_code").toString().trim().toUpperCase() == norm)
+                    arr.remove (i);
+        }
+
+        f.getParentDirectory().createDirectory();
+        f.replaceWithText (juce::JSON::toString (juce::var (arr), true));
+        getSubmissionFolderLocked (norm, false).deleteRecursively();
+        state().submissionIdToCode.erase (y2k::steam::workshop::encodeCommunitySubmissionId (norm.toStdString()));
+    }
+
+    juce::String findEditTokenForSubmissionLocked (const juce::String& subCode)
+    {
+        const auto norm = subCode.trim().toUpperCase();
+        if (norm.isEmpty())
+            return {};
+        const auto f = getMySubmissionsFileLocked();
+        if (! f.existsAsFile())
+            return {};
+        const auto parsed = juce::JSON::parse (f.loadFileAsString());
+        if (auto* arr = parsed.getArray())
+        {
+            for (const auto& entry : *arr)
+                if (auto* o = entry.getDynamicObject())
+                    if (o->getProperty ("sub_code").toString().trim().toUpperCase() == norm)
+                        return o->getProperty ("edit_token").toString().trim();
+        }
+        return {};
+    }
+
+    juce::String resolveSubmissionCodeByIdLocked (y2k::steam::workshop::ItemId id)
+    {
+        if (auto it = state().submissionIdToCode.find (id); it != state().submissionIdToCode.end())
+            return it->second;
+        const auto f = getMySubmissionsFileLocked();
+        if (f.existsAsFile())
+        {
+            const auto parsed = juce::JSON::parse (f.loadFileAsString());
+            if (auto* arr = parsed.getArray())
+            {
+                for (const auto& entry : *arr)
+                {
+                    if (auto* o = entry.getDynamicObject())
+                    {
+                        const auto code = o->getProperty ("sub_code").toString().trim().toUpperCase();
+                        if (code.isNotEmpty())
+                        {
+                            const auto subId = y2k::steam::workshop::encodeCommunitySubmissionId (code.toStdString());
+                            state().submissionIdToCode[subId] = code;
+                            if (subId == id)
+                                return code;
+                        }
+                    }
+                }
+            }
+        }
+        return {};
     }
 
     juce::Array<juce::var> loadMySubmissionsLocked()
@@ -307,6 +670,11 @@ namespace
     {
         outBytes.reset();
         outStatus = 0;
+        if (fullUrl.isEmpty())
+        {
+            outError = "Blocked invalid or disallowed Workshop URL.";
+            return false;
+        }
         auto stream = std::make_shared<juce::WebInputStream> (juce::URL (fullUrl), false);
         stream->withConnectionTimeout (timeoutMs)
                .withNumRedirectsToFollow (4)
@@ -348,10 +716,16 @@ namespace
                        juce::String& outResponseText,
                        int& outStatus,
                        juce::String& outError,
-                       int timeoutMs = 25000)
+                       int timeoutMs = 25000,
+                       juce::int64 maxResponseBytes = 256 * 1024)
     {
         outResponseText.clear();
         outStatus = 0;
+        if (fullUrl.isEmpty())
+        {
+            outError = "Blocked invalid or disallowed Workshop URL.";
+            return false;
+        }
         juce::URL url = juce::URL (fullUrl).withPOSTData (jsonBody);
         auto stream = std::make_shared<juce::WebInputStream> (url, true);
         stream->withConnectionTimeout (timeoutMs)
@@ -367,8 +741,27 @@ namespace
                             : "Network POST failed (cannot reach server).";
             return false;
         }
-        outStatus       = stream->getStatusCode();
-        outResponseText = stream->readEntireStreamAsString();
+        outStatus = stream->getStatusCode();
+        juce::MemoryBlock respBytes;
+        char chunk[8192];
+        while (! stream->isExhausted())
+        {
+            if (state().shuttingDown.load (std::memory_order_acquire))
+            {
+                outError = "Cancelled.";
+                return false;
+            }
+            const int n = stream->read (chunk, (int) sizeof (chunk));
+            if (n <= 0)
+                break;
+            if ((juce::int64) respBytes.getSize() + n > maxResponseBytes)
+            {
+                outError = "Server response exceeded size limit.";
+                return false;
+            }
+            respBytes.append (chunk, (size_t) n);
+        }
+        outResponseText = respBytes.toString();
         return outStatus >= 200 && outStatus < 300;
     }
 
@@ -504,13 +897,23 @@ namespace
                     outError = "Failed to download preset package (HTTP " + juce::String (status) + ").";
                 return false;
             }
+            if (meta.packageSha256.isNotEmpty())
+            {
+                const auto actualSha   = computeSha256Hex (zipBytes.getData(), zipBytes.getSize());
+                const auto expectedSha = meta.packageSha256.trim().toLowerCase();
+                if (! actualSha.equalsIgnoreCase (expectedSha))
+                {
+                    outError = "Package integrity check failed (SHA-256 mismatch).";
+                    return false;
+                }
+            }
             if (! y2k::preset::unpackPackageZipToDirectory (
                     zipBytes.getData(), zipBytes.getSize(), outFolder, outError))
             {
                 return false;
             }
             if (meta.packageSha256.isNotEmpty())
-                shaFile.replaceWithText (meta.packageSha256);
+                shaFile.replaceWithText (meta.packageSha256.trim().toLowerCase());
             if (outPkg != nullptr)
                 return y2k::preset::loadPackageFromDirectory (outFolder, *outPkg, outError);
             return true;
@@ -555,6 +958,22 @@ namespace
     y2k::steam::workshop::LocalItemState webGetLocalItemState (y2k::steam::workshop::ItemId id)
     {
         y2k::steam::workshop::LocalItemState st;
+        if (y2k::steam::workshop::isCommunitySubmissionId (id))
+        {
+            std::lock_guard<std::mutex> lk (state().mutex);
+            const auto subCode = resolveSubmissionCodeByIdLocked (id);
+            if (subCode.isNotEmpty())
+            {
+                const auto folder = getSubmissionFolderLocked (subCode, false);
+                if (folder.getChildFile ("payload.xml").existsAsFile())
+                {
+                    st.installed     = true;
+                    st.installFolder = folder.getFullPathName().toStdString();
+                }
+            }
+            return st;
+        }
+
         const auto code = y2k::steam::workshop::formatWorkshopCodeId (id);
         if (code.empty())
             return st;
@@ -585,6 +1004,7 @@ namespace
             if (state().downloadingIds.count (id) > 0)
                 return true;
             state().downloadingIds.insert (id);
+            state().lastDownloadErrors.erase (id);
             baseUrl = state().baseUrl;
             auto it = state().itemIndex.find (id);
             if (it != state().itemIndex.end())
@@ -629,6 +1049,10 @@ namespace
             {
                 std::lock_guard<std::mutex> lk (state().mutex);
                 state().downloadingIds.erase (id);
+                if (ok)
+                    state().lastDownloadErrors.erase (id);
+                else
+                    state().lastDownloadErrors[id] = err.isNotEmpty() ? err : juce::String ("Download failed.");
             }
 
             juce::MessageManager::callAsync ([id]()
@@ -764,14 +1188,97 @@ namespace
     {
         juce::String baseUrl;
         juce::Array<juce::var> subs;
+        juce::File submissionsRoot;
         {
             std::lock_guard<std::mutex> lk (state().mutex);
-            baseUrl = state().baseUrl;
-            subs    = loadMySubmissionsLocked();
+            baseUrl         = state().baseUrl;
+            subs            = loadMySubmissionsLocked();
+            submissionsRoot = getWebWorkshopCacheRootLocked (false).getChildFile ("submissions");
+            for (const auto& entry : subs)
+                if (auto* o = entry.getDynamicObject())
+                {
+                    const auto code = o->getProperty ("sub_code").toString().trim().toUpperCase();
+                    if (code.isNotEmpty())
+                        state().submissionIdToCode[y2k::steam::workshop::encodeCommunitySubmissionId (code.toStdString())] = code;
+                }
         }
 
-        launchWorker ([subs, cb = std::move (cb), baseUrl]()
+        launchWorker ([subs, cb = std::move (cb), baseUrl, submissionsRoot]()
         {
+            auto buildLocalSubmissionCard = [&submissionsRoot] (const juce::DynamicObject& localObj,
+                                                                const juce::DynamicObject* serverObj,
+                                                                const juce::String& subCode) -> y2k::steam::workshop::ItemInfo
+            {
+                y2k::steam::workshop::ItemInfo info;
+                info.id             = y2k::steam::workshop::encodeCommunitySubmissionId (subCode.toStdString());
+                info.submissionCode = subCode.toStdString();
+
+                const auto serverStatus = (serverObj != nullptr)
+                                              ? serverObj->getProperty ("status").toString().trim().toLowerCase()
+                                              : juce::String ("pending");
+                info.submissionStatus = (serverStatus == "rejected")
+                                            ? y2k::steam::workshop::SubmissionStatus::rejected
+                                            : y2k::steam::workshop::SubmissionStatus::pending;
+
+                if (serverObj != nullptr)
+                    info.rejectReason = serverObj->getProperty ("reject_reason").toString().trim().toStdString();
+
+                const auto srvTitle = (serverObj != nullptr) ? serverObj->getProperty ("title").toString().trim() : juce::String {};
+                const auto locTitle = localObj.getProperty ("title").toString().trim();
+                info.title          = (srvTitle.isNotEmpty() ? srvTitle : locTitle).toStdString();
+
+                const auto srvDesc  = (serverObj != nullptr) ? serverObj->getProperty ("description").toString().trim() : juce::String {};
+                const auto locDesc  = localObj.getProperty ("description").toString().trim();
+                info.description    = (srvDesc.isNotEmpty() ? srvDesc : locDesc).toStdString();
+
+                const auto srvAuth  = (serverObj != nullptr) ? serverObj->getProperty ("author_name").toString().trim() : juce::String {};
+                const auto locAuth  = localObj.getProperty ("author_name").toString().trim();
+                info.authorName     = (srvAuth.isNotEmpty() ? srvAuth : (locAuth.isNotEmpty() ? locAuth : juce::String ("Anonymous"))).toStdString();
+
+                const auto srvKind  = (serverObj != nullptr) ? serverObj->getProperty ("kind").toString().trim() : juce::String {};
+                const auto locKind  = localObj.getProperty ("kind").toString().trim();
+                const auto kindSlug = srvKind.isNotEmpty() ? srvKind : locKind;
+                info.tags.push_back (kindSlugToTagLabel (kindSlug).toStdString());
+
+                auto appendTags = [&] (const juce::var& v)
+                {
+                    if (auto* arr = v.getArray())
+                    {
+                        for (const auto& tv : *arr)
+                        {
+                            const auto s = tv.toString().trim().toStdString();
+                            if (! s.empty() && std::find (info.tags.begin(), info.tags.end(), s) == info.tags.end())
+                                info.tags.push_back (s);
+                        }
+                    }
+                };
+                if (serverObj != nullptr && serverObj->hasProperty ("tags"))
+                    appendTags (serverObj->getProperty ("tags"));
+                else
+                    appendTags (localObj.getProperty ("tags"));
+
+                const juce::var srvMeta = (serverObj != nullptr) ? serverObj->getProperty ("meta") : juce::var {};
+                const juce::var locMeta = localObj.getProperty ("meta");
+                if (srvMeta.isObject())
+                    info.metadata = juce::JSON::toString (srvMeta, true).toStdString();
+                else if (locMeta.isObject())
+                    info.metadata = juce::JSON::toString (locMeta, true).toStdString();
+
+                const auto safeFolder = subCode.trim().toUpperCase().retainCharacters ("SUB-0123456789ABCDEF");
+                const auto subDir     = submissionsRoot.getChildFile (safeFolder.isNotEmpty() ? safeFolder : "UNKNOWN");
+                const auto prevPath   = findLocalPreviewFileInFolder (subDir, localObj.getProperty ("preview_file").toString());
+                if (prevPath.isNotEmpty())
+                    info.previewUrl = prevPath.toStdString();
+
+                if (subDir.getChildFile ("payload.xml").existsAsFile())
+                {
+                    info.local.installed     = true;
+                    info.local.installFolder = subDir.getFullPathName().toStdString();
+                }
+                info.local.downloading = false;
+                return info;
+            };
+
             y2k::steam::workshop::QueryResult res;
             res.ok = true;
             for (const auto& entry : subs)
@@ -779,7 +1286,7 @@ namespace
                 auto* obj = entry.getDynamicObject();
                 if (obj == nullptr)
                     continue;
-                const auto subCode = obj->getProperty ("sub_code").toString().trim();
+                const auto subCode = obj->getProperty ("sub_code").toString().trim().toUpperCase();
                 if (subCode.isEmpty())
                     continue;
 
@@ -812,17 +1319,16 @@ namespace
                                 }
                             }
 
-                            // Pending or rejected submission card
-                            y2k::steam::workshop::ItemInfo info;
-                            const auto stStr = sObj->getProperty ("status").toString().toUpperCase();
-                            const auto rej   = sObj->getProperty ("reject_reason").toString();
-                            info.id          = 0;
-                            info.title       = ("[" + stStr + "] " + sObj->getProperty ("title").toString()).toStdString();
-                            info.authorName  = (subCode + (rej.isNotEmpty() ? (" - " + rej) : juce::String {})).toStdString();
-                            info.tags.push_back (stStr.toStdString());
-                            res.items.push_back (std::move (info));
+                            // Pending or rejected submission card (unique non-zero ID, rich metadata & local preview)
+                            res.items.push_back (buildLocalSubmissionCard (*obj, sObj, subCode));
+                            continue;
                         }
                     }
+                }
+                else if (status == 0)
+                {
+                    // Offline / network timeout: still display local pending card cleanly instead of dropping it
+                    res.items.push_back (buildLocalSubmissionCard (*obj, nullptr, subCode));
                 }
             }
             res.totalMatching = (uint32_t) res.items.size();
@@ -892,26 +1398,61 @@ namespace
         const auto code = y2k::steam::workshop::formatWorkshopCodeId (id);
         if (code.empty())
             return false;
-        juce::String baseUrl;
+        juce::String baseUrl, voterId;
         {
             std::lock_guard<std::mutex> lk (state().mutex);
             baseUrl = state().baseUrl;
+            voterId = getOrCreateVoterIdLocked();
         }
 
-        launchWorker ([id, code, baseUrl, cb = std::move (cb)]()
+        launchWorker ([id, code, baseUrl, voterId, cb = std::move (cb)]()
         {
             auto body = std::make_unique<juce::DynamicObject>();
-            body->setProperty ("voter_id", "app-" + juce::SystemStats::getDeviceDescription().substring (0, 24));
+            body->setProperty ("voter_id", voterId);
             juce::String resp, err;
             int status = 0;
-            const bool ok = httpPostJson (resolveUrl (baseUrl, "/api/workshop/items/" + juce::String (code) + "/vote"),
-                                          juce::JSON::toString (juce::var (body.release()), true),
-                                          resp, status, err, 8000);
+            const bool httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/items/" + juce::String (code) + "/vote"),
+                                              juce::JSON::toString (juce::var (body.release()), true),
+                                              resp, status, err, 8000);
             y2k::steam::workshop::ActionResult r;
-            r.ok           = ok;
-            r.resultCode   = status;
-            r.itemId       = id;
-            r.errorMessage = err.toStdString();
+            r.resultCode = status;
+            r.itemId     = id;
+            if (httpOk)
+            {
+                const auto parsed = juce::JSON::parse (resp);
+                if (auto* obj = parsed.getDynamicObject())
+                {
+                    if (obj->hasProperty ("ok") && ! (bool) obj->getProperty ("ok"))
+                    {
+                        r.ok = false;
+                        const auto e = obj->getProperty ("error").toString();
+                        r.errorMessage = (e.isNotEmpty() ? e : juce::String ("Vote failed.")).toStdString();
+                    }
+                    else if (obj->hasProperty ("voted") && ! (bool) obj->getProperty ("voted"))
+                    {
+                        r.ok           = false;
+                        r.errorMessage = "Already upvoted.";
+                    }
+                    else
+                    {
+                        r.ok = true;
+                    }
+                }
+                else
+                {
+                    r.ok = true;
+                }
+            }
+            else
+            {
+                r.ok = false;
+                const auto parsed = juce::JSON::parse (resp);
+                if (auto* obj = parsed.getDynamicObject(); obj != nullptr && obj->hasProperty ("error"))
+                    r.errorMessage = obj->getProperty ("error").toString().toStdString();
+                else
+                    r.errorMessage = err.isNotEmpty() ? err.toStdString()
+                                                      : ("Vote failed (HTTP " + std::to_string (status) + ")");
+            }
             if (cb)
             {
                 juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable
@@ -924,30 +1465,138 @@ namespace
         return true;
     }
 
+    bool webDeleteItem (y2k::steam::workshop::ItemId id, std::function<void (y2k::steam::workshop::ActionResult)> cb)
+    {
+        if (! y2k::steam::workshop::isCommunitySubmissionId (id))
+        {
+            if (cb)
+            {
+                y2k::steam::workshop::ActionResult r;
+                r.ok           = false;
+                r.itemId       = id;
+                r.errorMessage = "Published Community Workshop items cannot be deleted directly from the client.";
+                juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable { cb (std::move (r)); });
+            }
+            return false;
+        }
+
+        juce::String baseUrl, subCode, editToken;
+        {
+            std::lock_guard<std::mutex> lk (state().mutex);
+            baseUrl   = state().baseUrl;
+            subCode   = resolveSubmissionCodeByIdLocked (id);
+            editToken = findEditTokenForSubmissionLocked (subCode);
+        }
+
+        if (subCode.isEmpty())
+        {
+            if (cb)
+            {
+                y2k::steam::workshop::ActionResult r;
+                r.ok           = false;
+                r.itemId       = id;
+                r.errorMessage = "Pending submission record not found.";
+                juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable { cb (std::move (r)); });
+            }
+            return false;
+        }
+
+        launchWorker ([id, baseUrl, subCode, editToken, cb = std::move (cb)]()
+        {
+            auto body = std::make_unique<juce::DynamicObject>();
+            if (editToken.isNotEmpty())
+                body->setProperty ("edit_token", editToken);
+            juce::String respText, postErr;
+            int status = 0;
+            const bool httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/submissions/" + subCode + "/withdraw"),
+                                              juce::JSON::toString (juce::var (body.release()), true),
+                                              respText, status, postErr, 10000);
+
+            y2k::steam::workshop::ActionResult r;
+            r.itemId     = id;
+            r.resultCode = status;
+            // Accept 2xx, 404/405 (older server without /withdraw or already removed) -> clean local record.
+            // Never wipe local edit_token on offline / network failure (status == 0)!
+            if (httpOk || status == 404 || status == 405)
+            {
+                {
+                    std::lock_guard<std::mutex> lk (state().mutex);
+                    removeMySubmissionLocked (subCode);
+                }
+                r.ok = true;
+            }
+            else
+            {
+                const auto parsed = juce::JSON::parse (respText);
+                if (parsed.isObject() && parsed.hasProperty ("error"))
+                    r.errorMessage = parsed.getProperty ("error", "").toString().toStdString();
+                else
+                    r.errorMessage = postErr.isNotEmpty() ? postErr.toStdString()
+                                                          : ("Withdraw failed (HTTP " + std::to_string (status) + ")");
+            }
+
+            juce::MessageManager::callAsync ([cb = std::move (cb), r = std::move (r)]() mutable
+            {
+                if (! state().shuttingDown.load (std::memory_order_acquire))
+                {
+                    if (r.ok)
+                        y2k::steam::workshop::detail::notifyItemsChanged (r.itemId);
+                    if (cb)
+                        cb (std::move (r));
+                }
+            });
+        });
+        return true;
+    }
+
     bool webPublishItem (const y2k::steam::workshop::PublishRequest& req,
                          std::function<void (y2k::steam::workshop::PublishResult)> cb)
     {
-        juce::String baseUrl;
+        bool expected = false;
+        if (! state().uploadActive.compare_exchange_strong (expected, true, std::memory_order_acq_rel))
+        {
+            if (cb)
+            {
+                y2k::steam::workshop::PublishResult busy;
+                busy.ok           = false;
+                busy.errorMessage = "An upload is already in progress.";
+                juce::MessageManager::callAsync ([cb = std::move (cb), busy = std::move (busy)]() mutable
+                {
+                    if (! state().shuttingDown.load (std::memory_order_acquire))
+                        cb (std::move (busy));
+                });
+            }
+            return false;
+        }
+
+        const auto revisingCode = juce::String::fromUTF8 (req.existingSubmissionCode.c_str()).trim().toUpperCase();
+        juce::String baseUrl, existingEditToken;
         {
             std::lock_guard<std::mutex> lk (state().mutex);
             baseUrl = state().baseUrl;
+            if (revisingCode.isNotEmpty())
+                existingEditToken = findEditTokenForSubmissionLocked (revisingCode);
         }
         const auto authorName = getSavedAuthorName();
 
-        state().uploadActive.store (true, std::memory_order_release);
         state().uploadStage.store ((int) y2k::steam::workshop::UploadStage::preparingContent, std::memory_order_release);
 
-        launchWorker ([req, baseUrl, authorName, cb = std::move (cb)]()
+        launchWorker ([req, baseUrl, authorName, revisingCode, existingEditToken, cb = std::move (cb)]()
         {
             y2k::steam::workshop::PublishResult res;
             const juce::File contentDir (juce::String::fromUTF8 (req.contentFolder.c_str()));
             const juce::File previewFile (juce::String::fromUTF8 (req.previewFile.c_str()));
 
+            constexpr size_t kMaxUploadZipBytes = 8u * 1024u * 1024u;
             juce::MemoryBlock zipBytes;
             juce::String err;
             if (! y2k::preset::packPackageDirectoryToZip (contentDir, zipBytes, err))
             {
                 res.errorMessage = err.toStdString();
+            }
+            else if (zipBytes.getSize() > kMaxUploadZipBytes)
+            {
+                res.errorMessage = "Preset package exceeds the 8 MB upload limit.";
             }
             else
             {
@@ -966,52 +1615,108 @@ namespace
                 if (previewFile.existsAsFile())
                     previewFile.loadFileAsData (prevBytes);
 
-                auto obj = std::make_unique<juce::DynamicObject>();
-                obj->setProperty ("title",       juce::String::fromUTF8 (req.title.c_str()));
-                obj->setProperty ("description", juce::String::fromUTF8 (req.description.c_str()));
-                obj->setProperty ("author_name", authorName);
+                const auto titleStr = juce::String::fromUTF8 (req.title.c_str());
+                const auto descStr  = juce::String::fromUTF8 (req.description.c_str());
 
                 juce::String kindSlug = "full";
+                juce::StringArray cleanTags;
                 juce::Array<juce::var> tagsArr;
                 for (const auto& t : req.tags)
                 {
                     const auto ts = juce::String::fromUTF8 (t.c_str()).trim();
                     const auto low = ts.toLowerCase();
-                    if (low == "layout")       kindSlug = "layout";
-                    else if (low == "palette") kindSlug = "palette";
+                    if (low == "layout")          kindSlug = "layout";
+                    else if (low == "palette")    kindSlug = "palette";
                     else if (low == "full setup") kindSlug = "full";
-                    else if (ts.isNotEmpty())  tagsArr.add (ts);
+                    else if (ts.isNotEmpty())
+                    {
+                        cleanTags.addIfNotAlreadyThere (ts);
+                        tagsArr.add (ts);
+                    }
                 }
-                obj->setProperty ("kind",        kindSlug);
-                obj->setProperty ("tags",        juce::var (tagsArr));
-                obj->setProperty ("short_code",  shortCode);
-                obj->setProperty ("package_b64", juce::Base64::toBase64 (zipBytes.getData(), zipBytes.getSize()));
-                if (prevBytes.getSize() > 0)
-                    obj->setProperty ("preview_b64", juce::Base64::toBase64 (prevBytes.getData(), prevBytes.getSize()));
+
+                juce::var parsedMeta;
                 if (! req.metadata.empty())
                 {
-                    const auto parsedMeta = juce::JSON::parse (juce::String::fromUTF8 (req.metadata.c_str()));
+                    const auto m = juce::JSON::parse (juce::String::fromUTF8 (req.metadata.c_str()));
+                    if (m.isObject())
+                        parsedMeta = m;
+                }
+
+                auto buildBodyJson = [&] (bool includeEditToken)
+                {
+                    auto obj = std::make_unique<juce::DynamicObject>();
+                    obj->setProperty ("title",       titleStr);
+                    obj->setProperty ("description", descStr);
+                    obj->setProperty ("author_name", authorName);
+                    obj->setProperty ("kind",        kindSlug);
+                    obj->setProperty ("tags",        juce::var (tagsArr));
+                    obj->setProperty ("short_code",  shortCode);
+                    obj->setProperty ("package_b64", juce::Base64::toBase64 (zipBytes.getData(), zipBytes.getSize()));
+                    if (prevBytes.getSize() > 0)
+                        obj->setProperty ("preview_b64", juce::Base64::toBase64 (prevBytes.getData(), prevBytes.getSize()));
                     if (parsedMeta.isObject())
                         obj->setProperty ("meta", parsedMeta);
-                }
+                    if (includeEditToken && existingEditToken.isNotEmpty())
+                        obj->setProperty ("edit_token", existingEditToken);
+                    return juce::JSON::toString (juce::var (obj.release()), true);
+                };
 
                 state().uploadStage.store ((int) y2k::steam::workshop::UploadStage::uploadingContent, std::memory_order_release);
 
                 juce::String respText, postErr;
                 int status = 0;
-                const bool httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/submissions"),
-                                                  juce::JSON::toString (juce::var (obj.release()), true),
-                                                  respText, status, postErr, 30000);
+                bool httpOk = false;
+
+                if (revisingCode.isNotEmpty())
+                {
+                    // Prefer in-place server revision of the pending/rejected submission
+                    httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/submissions/" + revisingCode + "/resubmit"),
+                                           buildBodyJson (true), respText, status, postErr, 30000);
+                    // Backward-compatible fallback if live server hasn't deployed /resubmit yet
+                    if (! httpOk && (status == 404 || status == 405))
+                    {
+                        respText.clear();
+                        postErr.clear();
+                        status = 0;
+                        httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/submissions"),
+                                               buildBodyJson (false), respText, status, postErr, 30000);
+                    }
+                }
+                else
+                {
+                    httpOk = httpPostJson (resolveUrl (baseUrl, "/api/workshop/submissions"),
+                                           buildBodyJson (false), respText, status, postErr, 30000);
+                }
+
                 const auto parsedResp = juce::JSON::parse (respText);
                 if (httpOk && parsedResp.isObject() && (bool) parsedResp.getProperty ("ok", false))
                 {
-                    const auto subCode = parsedResp.getProperty ("sub_code", "").toString();
+                    const auto subCode   = parsedResp.getProperty ("sub_code", revisingCode).toString().trim().toUpperCase();
+                    const auto editToken = parsedResp.getProperty ("edit_token", existingEditToken).toString().trim();
+
+                    // Persist a full local copy of the submitted package + preview for "My Submissions" preview/apply/edit
+                    juce::String localPreviewName;
                     {
                         std::lock_guard<std::mutex> lk (state().mutex);
-                        recordMySubmissionLocked (subCode, juce::String::fromUTF8 (req.title.c_str()));
+                        const auto subFolder = getSubmissionFolderLocked (subCode, true);
+                        subFolder.deleteRecursively();
+                        subFolder.createDirectory();
+                        copyDirectoryFilesRecursive (contentDir, subFolder);
+                        if (previewFile.existsAsFile())
+                        {
+                            const auto ext = previewFile.getFileExtension().isNotEmpty()
+                                                 ? previewFile.getFileExtension().toLowerCase()
+                                                 : juce::String (".png");
+                            localPreviewName = "preview" + ext;
+                            previewFile.copyFileTo (subFolder.getChildFile (localPreviewName));
+                        }
+                        upsertMySubmissionLocked (revisingCode, subCode, titleStr, descStr, kindSlug,
+                                                  cleanTags, authorName, editToken, localPreviewName, parsedMeta);
                     }
                     res.ok           = true;
                     res.resultCode   = status;
+                    res.itemId       = y2k::steam::workshop::encodeCommunitySubmissionId (subCode.toStdString());
                     res.errorMessage = subCode.toStdString(); // Carry SUB-XXXX tracking code back to UI
                 }
                 else
@@ -1061,6 +1766,7 @@ namespace
         b.subscribe          = &webSubscribe;
         b.unsubscribe        = &webUnsubscribe;
         b.voteUp             = &webVoteUp;
+        b.deleteItem         = &webDeleteItem;
         b.publishItem        = &webPublishItem;
         b.getUploadProgress  = &webGetUploadProgress;
         return b;
@@ -1074,12 +1780,57 @@ void ensureRegistered()
         y2k::steam::workshop::detail::installCommunityBackend (&g_webBackend);
 }
 
+void retainClientLifecycle()
+{
+    const int prev = state().lifecycleRefs.fetch_add (1, std::memory_order_acq_rel);
+    if (prev == 0)
+        state().shuttingDown.store (false, std::memory_order_release);
+}
+
+void releaseClientLifecycle()
+{
+    const int prev = state().lifecycleRefs.fetch_sub (1, std::memory_order_acq_rel);
+    if (prev <= 1)
+    {
+        if (prev < 1)
+            state().lifecycleRefs.store (0, std::memory_order_release);
+        state().shuttingDown.store (true, std::memory_order_release);
+        state().cancelAllActiveStreams();
+        state().joinAllWorkers();
+    }
+}
+
 void shutdown()
 {
+    state().lifecycleRefs.store (0, std::memory_order_release);
     state().shuttingDown.store (true, std::memory_order_release);
     y2k::steam::workshop::detail::installCommunityBackend (nullptr);
     state().cancelAllActiveStreams();
     state().joinAllWorkers();
+}
+
+bool isAllowedMediaUrl (const juce::String& url)
+{
+    juce::String baseUrl;
+    {
+        std::lock_guard<std::mutex> lk (state().mutex);
+        baseUrl = state().baseUrl;
+    }
+    return isAllowedUrlAgainstBase (baseUrl, url);
+}
+
+juce::String getLastDownloadError (y2k::steam::workshop::ItemId id)
+{
+    std::lock_guard<std::mutex> lk (state().mutex);
+    if (auto it = state().lastDownloadErrors.find (id); it != state().lastDownloadErrors.end())
+        return it->second;
+    return {};
+}
+
+void clearLastDownloadError (y2k::steam::workshop::ItemId id)
+{
+    std::lock_guard<std::mutex> lk (state().mutex);
+    state().lastDownloadErrors.erase (id);
 }
 
 void setBaseUrl (const juce::String& url)

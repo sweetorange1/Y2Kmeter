@@ -86,8 +86,10 @@ public:
         std::function<bool()>                                isVirtuPetActive;
         std::function<bool()>                                isVirtuPetClickThrough;
         std::function<bool()>                                hasFloatingWindows;
+        std::function<bool()>                                isPureMeterHidden;
 
         std::function<void()>                                        onShowMainWindow;
+        std::function<void()>                                        onExitPureMeterMode;
         std::function<void()>                                        onToggleVisibility;
         std::function<void()>                                        onBringToFront;
         std::function<void()>                                        onLaunchWinamp;
@@ -292,6 +294,7 @@ private:
         kMenuOpenShareCard           = 19,
         kMenuOpenExportVideo         = 20,
         kMenuRecallVirtuPet          = 21,
+        kMenuExitPureMeterMode       = 22,
         kMenuBackdropNormal          = 100,
         kMenuBackdropGreenScreen     = 101,
         kMenuBackdropTransparent     = 102,
@@ -326,7 +329,9 @@ private:
         const bool petActive      = callbacks_.isVirtuPetActive        ? callbacks_.isVirtuPetActive()        : false;
         const bool petClickThru   = callbacks_.isVirtuPetClickThrough  ? callbacks_.isVirtuPetClickThrough()  : false;
         const bool hasRecallPet   = petActive && (bool) callbacks_.onRecallVirtuPet;
-        const bool hasFloating    = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
+        const bool hasFloating      = callbacks_.hasFloatingWindows      ? callbacks_.hasFloatingWindows()      : false;
+        const bool inPureMeterHidden = callbacks_.isPureMeterHidden    ? callbacks_.isPureMeterHidden()       : false;
+        const bool hasExitPureMeter = inPureMeterHidden && (bool) callbacks_.onExitPureMeterMode;
         const bool inClickThrough = (curBackdrop == PinkXP::BackdropMode::transparentClickThrough);
         const auto menuState       = y2k::standalone::evaluateTrayMenuState (! isHidden, winampActive, hasFloating);
         const bool closeWinampNow  = (menuState.winampMenuAction == y2k::standalone::TrayWinampMenuAction::close);
@@ -348,12 +353,13 @@ private:
             (bool) callbacks_.onPreviewSteamReviewBanner, shiftHeld, kIsDebugOrDiag);
 
         const juce::String exitClickThroughLabel     = y2k::tr ("Exit Click-Through (Ctrl+P)");
+        const juce::String exitPureMeterLabel        = y2k::tr ("Exit Hide Mode (Show UI)");
         const juce::String showMainLabel             = y2k::tr ("Show Main Window");
         const juce::String hideTrayLabel             = y2k::tr ("Hide to Tray");
         const juce::String launchWinampLabel         = y2k::tr ("Launch Winamp");
         const juce::String closeWinampLabel          = y2k::tr ("Close Winamp");
         const juce::String winampMenuLabel           = closeWinampNow ? closeWinampLabel : launchWinampLabel;
-        const juce::String workshopMenuLabel         = y2k::tr ("Steam Workshop");
+        const juce::String workshopMenuLabel         = y2k::tr (steamBuild ? "Steam Workshop" : "Community Workshop");
         const juce::String wizardMenuLabel           = y2k::tr ("Quick Setup Wizard...");
         const juce::String lockSizeMenuLabel         = y2k::tr ("Lock Window Size");
         const juce::String obsGuideMenuLabel         = y2k::tr ("OBS Capture Help...");
@@ -390,8 +396,19 @@ private:
 
        #if JUCE_MAC
         // macOS 使用原生菜单栏下拉（NSMenu）：必须通过 PopupMenu::Item::setAction 绑定回调
-        if (inClickThrough || (hasRecallPet && petClickThru))
+        if (hasExitPureMeter || inClickThrough || (hasRecallPet && petClickThru))
         {
+            if (hasExitPureMeter)
+            {
+                juce::PopupMenu::Item item (exitPureMeterLabel);
+                item.setAction ([safeThis]()
+                {
+                    if (auto* self = safeThis.getComponent())
+                        if (auto fn = self->callbacks_.onExitPureMeterMode)
+                            juce::MessageManager::callAsync (std::move (fn));
+                });
+                menu.addItem (std::move (item));
+            }
             if (inClickThrough)
             {
                 juce::PopupMenu::Item item (exitClickThroughLabel);
@@ -446,6 +463,17 @@ private:
                     }
                 });
             }
+            menu.addItem (std::move (item));
+        }
+        if (hasRecallPet && ! petClickThru)
+        {
+            juce::PopupMenu::Item item (recallPetMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onRecallVirtuPet)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
             menu.addItem (std::move (item));
         }
         if (hasWorkshopEntry)
@@ -573,6 +601,40 @@ private:
                 opacitySub.addItem (std::move (item));
             }
             menu.addSubMenu (y2k::tr ("Opacity") + " (" + juce::String (curPct) + "%)", opacitySub);
+
+            // macOS 原生 NSMenu 不支持 PopupMenu::CustomComponent，使用原生勾选子菜单暴露「透明/绿幕可见元素」
+            juce::PopupMenu visSub;
+            auto addNativeVisToggle = [&] (const char* labelKey, bool PinkXP::BackdropVisibility::* field)
+            {
+                juce::PopupMenu::Item item (y2k::tr (labelKey));
+                item.setTicked (PinkXP::getBackdropVisibility().*field);
+                item.setAction ([field]()
+                {
+                    auto v = PinkXP::getBackdropVisibility();
+                    v.*field = ! (v.*field);
+                    PinkXP::setBackdropVisibility (v);
+                });
+                visSub.addItem (std::move (item));
+            };
+            visSub.addSectionHeader (y2k::tr ("Window Chrome"));
+            addNativeVisToggle ("Top Title Bar",                &PinkXP::BackdropVisibility::appTitleBar);
+            addNativeVisToggle ("Bottom Toolbar",               &PinkXP::BackdropVisibility::bottomToolbar);
+            addNativeVisToggle ("Canvas Background & Stickers", &PinkXP::BackdropVisibility::canvasBackdrop);
+            visSub.addSeparator();
+            visSub.addSectionHeader (y2k::tr ("Module Appearance"));
+            addNativeVisToggle ("Module Title Bars & Controls", &PinkXP::BackdropVisibility::moduleChrome);
+            addNativeVisToggle ("Module Panel Backplates",      &PinkXP::BackdropVisibility::moduleBackplate);
+            addNativeVisToggle ("Chart Grids & Scale Labels",   &PinkXP::BackdropVisibility::moduleGuides);
+            visSub.addSeparator();
+            {
+                juce::PopupMenu::Item resetItem (y2k::tr ("Reset to Clean Overlay"));
+                resetItem.setEnabled (PinkXP::hasAnyBackdropVisibilityOverride());
+                resetItem.setAction ([]() { PinkXP::resetBackdropVisibility(); });
+                visSub.addItem (std::move (resetItem));
+            }
+            menu.addSubMenu (y2k::tr ("Overlay Visible Elements"), visSub, true,
+                             std::unique_ptr<juce::Drawable>(),
+                             PinkXP::hasAnyBackdropVisibilityOverride());
         }
         menu.addSeparator();
         {
@@ -699,8 +761,10 @@ private:
         // 收到 nullptr 后返回 nullptr，菜单始终作为独立顶层窗口在鼠标处弹出，
         // 即使主窗口处于隐藏态、透明穿底态或伪全屏态也不会被主窗口吞掉。
         menu.setLookAndFeel (&getPinkXPLookAndFeel());
-        if (inClickThrough || (hasRecallPet && petClickThru))
+        if (hasExitPureMeter || inClickThrough || (hasRecallPet && petClickThru))
         {
+            if (hasExitPureMeter)
+                menu.addItem (kMenuExitPureMeterMode, exitPureMeterLabel);
             if (inClickThrough)
                 menu.addItem (kMenuExitClickThrough, exitClickThroughLabel);
             if (hasRecallPet && petClickThru)
@@ -715,6 +779,17 @@ private:
                       winampMenuLabel, winampItemReady, false);
         if (hasRecallPet && ! petClickThru)
             menu.addItem (kMenuRecallVirtuPet, recallPetMenuLabel);
+        if (hasRecallPet && ! petClickThru)
+        {
+            juce::PopupMenu::Item item (recallPetMenuLabel);
+            item.setAction ([safeThis]()
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (auto fn = self->callbacks_.onRecallVirtuPet)
+                        juce::MessageManager::callAsync (std::move (fn));
+            });
+            menu.addItem (std::move (item));
+        }
         if (hasWorkshopEntry)
             menu.addItem (kMenuOpenWorkshop, workshopMenuLabel);
         if (hasWizardEntry)
@@ -804,6 +879,11 @@ private:
 
             switch (result)
             {
+                case kMenuExitPureMeterMode:
+                    if (auto fn = self->callbacks_.onExitPureMeterMode)
+                        juce::MessageManager::callAsync (std::move (fn));
+                    break;
+
                 case kMenuExitClickThrough:
                     if (auto fn = self->callbacks_.onSelectBackdropMode)
                         fn (PinkXP::BackdropMode::normal);

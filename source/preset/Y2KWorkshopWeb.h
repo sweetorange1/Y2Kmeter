@@ -21,8 +21,22 @@ namespace y2k::workshop_web
 // (idempotent; safe to call on Standalone startup).
 void ensureRegistered();
 
+// Reference-counted editor lifecycle guard so VST3/AU hosts cancel and join
+// any in-flight HTTP threads before DLL unload (avoiding LdrpLoaderLock
+// deadlocks inside static destructors).
+void retainClientLifecycle();
+void releaseClientLifecycle();
+
 // Unregisters and cleanly cancels in-flight HTTP threads (call before app exit / tests).
 void shutdown();
+
+// URL allowlist check shared by API requests and thumbnail fetcher (blocks SSRF).
+bool isAllowedMediaUrl (const juce::String& url);
+
+// Per-item last download error for Community Web Workshop items (used by UI
+// to recover immediately from failed downloads instead of staying on "DL...").
+juce::String getLastDownloadError (y2k::steam::workshop::ItemId id);
+void         clearLastDownloadError (y2k::steam::workshop::ItemId id);
 
 // Configurable API base URL (defaults to "https://iisaacbeats.cn";
 // overridable in CTest to point at a local 127.0.0.1 test server).

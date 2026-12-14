@@ -3642,7 +3642,17 @@ private:
         trayCb.isVirtuPetActive          = [this]() { return cachedEditor != nullptr && cachedEditor->hasActiveVirtuPet(); };
         trayCb.isVirtuPetClickThrough    = [this]() { return cachedEditor != nullptr && cachedEditor->isVirtuPetClickThroughActive(); };
         trayCb.hasFloatingWindows        = [this]() { return cachedEditor != nullptr && cachedEditor->hasFloatingWindows(); };
+        trayCb.isPureMeterHidden         = [this]() { return cachedEditor != nullptr && ! cachedEditor->isChromeVisible(); };
         trayCb.onShowMainWindow          = [this]() { recordDailyUserInteraction(); restoreMainWindowFromTray(); };
+        trayCb.onExitPureMeterMode       = [this]()
+        {
+            recordDailyUserInteraction();
+            if (hiddenInTray_ || (mainWindow != nullptr && mainWindow->isMinimised()))
+                restoreMainWindowFromTray();
+            if (cachedEditor != nullptr)
+                cachedEditor->setChromeVisible (true);
+            bringMainWindowToForeground();
+        };
         trayCb.onToggleVisibility        = [this]() { recordDailyUserInteraction(); toggleMainWindowTrayVisibility(); };
         trayCb.onBringToFront            = [this]() { recordDailyUserInteraction(); bringMainWindowToForeground(); };
         trayCb.onLaunchWinamp            = [this]() { recordDailyUserInteraction(); launchWinampFromTray(); };

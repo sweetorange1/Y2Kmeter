@@ -134,10 +134,7 @@ juce::Rectangle<int> SteamResidentHandoffContent::getTitleBarBounds() const
 
 juce::Rectangle<int> SteamResidentHandoffContent::getCloseButtonBounds() const
 {
-    const auto tb  = getTitleBarBounds();
-    const int  sz  = PinkXP::ui (18);
-    const int  pad = PinkXP::ui (5);
-    return { tb.getRight() - pad - sz, tb.getCentreY() - sz / 2, sz, sz };
+    return PinkXP::computeTitleBarCloseButtonBounds (getTitleBarBounds());
 }
 
 juce::Rectangle<int> SteamResidentHandoffContent::getButtonRowBounds() const
@@ -192,12 +189,8 @@ void SteamResidentHandoffContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (b.getX() + 2, tb.getBottom(), b.getWidth() - 4, 1);
 
-    // 关闭按钮 ×
-    {
-        const auto cb = getCloseButtonBounds();
-        PinkXP::drawRaised (g, cb, closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cb, 11.0f, PinkXP::ink, -1, -1);
-    }
+    // 关闭按钮 ×（统一走 PinkXP::drawTitleBarCloseButton）
+    PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(), closeHovered_, false);
 
     // 2) 主体区域：左侧像素图标 + 右侧标题与正文
     auto body = getBodyBounds();

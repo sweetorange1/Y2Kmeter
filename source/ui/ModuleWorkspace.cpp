@@ -684,22 +684,8 @@ public:
                                             PinkXP::getNoteFont (11.2f, juce::Font::bold));
         }
 
-        // [x] dismiss button
-        {
-            const auto fill = closePressed_ ? PinkXP::pink100
-                            : (closeHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-            if (closePressed_)
-                PinkXP::drawPressed (g, closeBtnRc_, fill);
-            else
-                PinkXP::drawRaised (g, closeBtnRc_, fill);
-
-            g.setColour (PinkXP::readableInkOn (fill));
-            g.setFont (PinkXP::getNoteFont (10.5f, juce::Font::bold));
-            auto xrc = closeBtnRc_;
-            if (closePressed_)
-                xrc.translate (1, 1);
-            g.drawText ("x", xrc, juce::Justification::centred, false);
-        }
+        // [x] dismiss button (unified theme/skin close button)
+        PinkXP::drawTitleBarCloseButton (g, closeBtnRc_, closeHovered_, closePressed_);
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -803,8 +789,8 @@ private:
     {
         auto inner = getLocalBounds().reduced (PinkXP::ui (6), PinkXP::ui (4));
         inner.removeFromLeft (PinkXP::ui (6));
-        const int closeW = juce::jmin (inner.getHeight(), PinkXP::ui (20));
-        closeBtnRc_ = inner.removeFromRight (closeW);
+        const int closeW = juce::jmin (inner.getHeight(), PinkXP::ui (18));
+        closeBtnRc_ = inner.removeFromRight (closeW).withSizeKeepingCentre (closeW, closeW);
         inner.removeFromRight (PinkXP::ui (5));
 
         const auto btnFont = PinkXP::getNoteFont (11.2f, juce::Font::bold);
@@ -926,18 +912,23 @@ ModuleWorkspace::ModuleWorkspace()
     addAndMakeVisible (audioSourceBox);
     audioSourceBox.addMouseListener (&audioSourceProbe, true);
 
-    // 右下角 Hide 按钮：默认"显示态"不透明
+    // 右下角 Hide 按钮：默认"显示态"不透明；按下进入纯仪表隐藏态（隐藏所有非仪表部分、放大模块内部仪表并锁定大小）
     hideBtn.setButtonText("Hide");
     hideBtn.setDimWhenIdle(false);
+    hideBtn.setPureMeterActive(false);
     hideBtn.setTooltip (y2k::help::make ("Hide / Show",
-        "Hide: fold away the title bar and this toolbar so the meters get the whole window. "
-        "Move the mouse over the window to bring them back temporarily.\n"
-        "Show: keep them visible again."));
+        "Hide: hide all non-meter UI (window bar, toolbar, module headers & borders), "
+        "expand every meter to cover its header, and lock all module sizes. "
+        "Right-click anywhere, press Esc, or hover the bottom-right corner to exit.\n"
+        "Show: restore headers, controls and unlock module resizing."));
     hideBtn.onClick = [this]()
     {
-        // v2.8.2：Hide 态下 chromeVisible 恒为 false（悬停只显示浮层，不翻转 chromeVisible），
-        //   因此 Hide/Show 统一为一次简单翻转；进入/退出 Hide 的副作用全部由 Editor 处理。
+        // Pure-Meter Mode：点击在「正常编辑态 ↔ 纯仪表锁定态」之间一次干净翻转。
+        const bool enteringHide = chromeVisible;
         setChromeVisible (! chromeVisible);
+        if (enteringHide && pureMeterMode_)
+            showStatusToast (y2k::tr ("Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit"),
+                             2600u);
     };
     addAndMakeVisible(hideBtn);
 
@@ -1292,7 +1283,10 @@ ModuleWorkspace::ModuleWorkspace()
             for (auto* c : toolbarComps)
                 syncAlpha (c, targetAlpha);
 
-            syncAlpha (&self->hideBtn, targetAlpha);
+            const float hideBtnAlpha = (self->pureMeterMode_ && self->cornerShowRevealed_)
+                                           ? 1.0f
+                                           : targetAlpha;
+            syncAlpha (&self->hideBtn, hideBtnAlpha);
 
             if (anyChanged)
             {
@@ -2055,8 +2049,8 @@ void ModuleWorkspace::toggleModuleMaximize (ModulePanel& panel)
         return;
     }
 
-    // ---- L 布局锁定：禁止进入最大化（但上面已允许从最大化恢复）----
-    if (layoutLocked)
+    // ---- L 布局锁定 / 纯仪表隐藏锁定：禁止进入最大化（但上面已允许从最大化恢复）----
+    if (isLayoutLocked())
         return;
 
     // ---- 已有别的模块处于最大化 → 先恢复它，再重新计算目标 ----
@@ -2412,11 +2406,28 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         // 同步当前弹出功能开关（插件模式下 popOutEnabled_=false 会隐藏所有按钮）
         panel.setPopOutEnabled(popOutEnabled_);
     }
-    // 模块上任意位置右键 → 弹出"添加模块"菜单
+    // 同步当前纯仪表隐藏态（新建 / 加载 / 停靠回工作区的模块立即保持一致）
+    if (! panel.usesCustomFramelessChrome())
+        panel.setMeterOnlyMode (pureMeterMode_);
+
+    // 模块上任意位置右键：
+    //   · 纯仪表隐藏态：在点击处弹出「解除隐藏模式」（脱离态模块额外附带「删除此模块」）与「导出音乐视频」菜单；
+    //   · 常规态脱离浮窗：弹出「删除此模块」与「导出音乐视频」菜单；
+    //   · 常规态嵌入模块：弹出"添加模块"菜单。
     panel.onRightClick = [this](ModulePanel& p, juce::Point<int> localPos)
     {
-        if (layoutLocked) return;
         const auto screenPos = p.localPointToGlobal (localPos);
+        if (pureMeterMode_)
+        {
+            showPureMeterContextMenu (screenPos, &p);
+            return;
+        }
+        if (p.isFloating())
+        {
+            showFloatingModuleContextMenu (screenPos, p);
+            return;
+        }
+        if (isLayoutLocked()) return;
         const auto canvasPos = p.getBounds().getTopLeft() + localPos;
         showAddMenu (screenPos, canvasPos);
     };
@@ -2440,10 +2451,11 @@ void ModuleWorkspace::hookPanel(ModulePanel& panel)
         //   嵌入态现在由 Editor GL 按组件树 z 序合成（FBO blit），与 Windows
         //   一致；保留强制置顶反而会把 Milkdrop 反复冒回顶层、覆盖其他模块。
 
-        // 工具栏始终在所有模块之上（正常态与 Hide 浮层态一致）：
-        // 模块 mouseDown 会 toFront(true) 把自己冒到最顶，这里统一重新置顶整条底部控制栏。
+        // 工具栏始终在所有模块之上（正常态）；纯仪表态仅置顶右下角单颗 Show 按钮
         if (isToolbarShown())
             raiseToolbarOverlay();
+        else if (cornerShowRevealed_ && hideBtn.isVisible())
+            hideBtn.toFront (false);
     };
 
 }
@@ -3590,11 +3602,15 @@ void ModuleWorkspace::mouseDown(const juce::MouseEvent& e)
     if (! getCanvasArea().contains(e.getPosition()))
         return;
 
-    // 布局锁定态：禁止任何拖拽/选择/弹菜交互。仅保留 focused 图片可视装饰，
-    //   但拖动/缩放/删除/滑块 均不启动 - 直接早退就能造成任何数据变更（
-    //   下面的缩放/拖动仅在 dragMode/resizeMode 、cellSize/opacity 拖动态下位，
-    //   头没启动，尚未发生任何拖拽）。右键弹菜/双击新增也同岁封锁。
-    if (layoutLocked)
+    // 纯仪表隐藏态下右键画布任意空白区 → 弹出「解除隐藏模式」菜单
+    if (pureMeterMode_ && e.mods.isPopupMenu())
+    {
+        showPureMeterContextMenu (e.getScreenPosition());
+        return;
+    }
+
+    // 布局锁定态 / 纯仪表隐藏态：禁止任何拖拽/选择/弹菜交互。
+    if (isLayoutLocked())
         return;
 
     clearVirtuPetFocusVisuals (modules);
@@ -3767,8 +3783,8 @@ void ModuleWorkspace::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if (! getCanvasArea().contains(e.getPosition()))
         return;
-    // 锁定态：禁止双击弹"添加模块"菜单。
-    if (layoutLocked)
+    // 锁定态 / 纯仪表隐藏态：禁止双击弹"添加模块"菜单。
+    if (isLayoutLocked())
         return;
     // Toybox（反馈 A5）：连续点击画布是互动节奏，双击弹"添加模块"菜单与
     //   连击玩法冲突 —— 档位非 Off 时禁用双击弹菜单（右键菜单入口保留）。
@@ -4031,10 +4047,106 @@ void ModuleWorkspace::raiseToolbarOverflowPanel()
     exportVideoBtn.toFront (false);
 }
 
+void ModuleWorkspace::showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel)
+{
+    if (! pureMeterMode_)
+        return;
+
+    // 防嵌套子控件与父面板同一点击重复弹窗
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (lastPureMeterMenuMs_ != 0 && (nowMs - lastPureMeterMenuMs_) < 80u)
+        return;
+    lastPureMeterMenuMs_ = juce::jmax ((juce::uint32) 1, nowMs);
+
+    if (onPureMeterContextMenuRequested)
+    {
+        onPureMeterContextMenuRequested (screenPos, sourcePanel);
+        return;
+    }
+
+    // 兜底（无 Editor 宿主的独立工作区）：直接弹单条目菜单退出纯仪表隐藏模式
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getPinkXPLookAndFeel());
+    menu.addItem (1, y2k::tr ("Exit Hide Mode (Show UI)   [Esc]"));
+
+    auto opts = juce::PopupMenu::Options()
+                    .withTargetComponent (*this)
+                    .withTargetScreenArea ({ screenPos.x, screenPos.y, 1, 1 })
+                    .withDeletionCheck (*this);
+    opts = PinkXP::withFullScreenMenuArea (opts, *this);
+
+    juce::Component::SafePointer<ModuleWorkspace> safeThis (this);
+    menu.showMenuAsync (opts, [safeThis] (int result)
+    {
+        if (auto* self = safeThis.getComponent())
+            if (result == 1)
+                self->setChromeVisible (true);
+    });
+}
+
+void ModuleWorkspace::showFloatingModuleContextMenu (juce::Point<int> screenPos, ModulePanel& sourcePanel)
+{
+    // 防嵌套子控件与父面板同一点击重复弹窗
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (lastPureMeterMenuMs_ != 0 && (nowMs - lastPureMeterMenuMs_) < 80u)
+        return;
+    lastPureMeterMenuMs_ = juce::jmax ((juce::uint32) 1, nowMs);
+
+    if (onFloatingModuleContextMenuRequested)
+        onFloatingModuleContextMenuRequested (screenPos, &sourcePanel);
+}
+
+juce::Rectangle<int> ModuleWorkspace::getCornerShowButtonBounds() const noexcept
+{
+    const int margin = PinkXP::ui (6);
+    const int btnW   = PinkXP::ui (54);
+    const int btnH   = PinkXP::ui (24);
+    const int w = juce::jmin (btnW, juce::jmax (1, getWidth()));
+    const int h = juce::jmin (btnH, juce::jmax (1, getHeight()));
+    const int x = juce::jmax (0, getWidth()  - margin - w);
+    const int y = juce::jmax (0, getHeight() - margin - h);
+    return { x, y, w, h };
+}
+
+juce::Rectangle<int> ModuleWorkspace::getCornerShowHotspotBounds() const noexcept
+{
+    return getCornerShowButtonBounds().expanded (PinkXP::ui (8), PinkXP::ui (8))
+                                      .getIntersection (getLocalBounds());
+}
+
+void ModuleWorkspace::setCornerShowButtonRevealed (bool revealed)
+{
+    if (chromeVisible || minimalMode_ || ! pureMeterMode_)
+        revealed = false;
+
+    if (cornerShowRevealed_ == revealed)
+        return;
+
+    cornerShowRevealed_ = revealed;
+    const auto dirty = getCornerShowButtonBounds().expanded (4);
+
+    if (cornerShowRevealed_)
+    {
+        hideBtn.setButtonText ("Show");
+        hideBtn.setPureMeterActive (true);
+        hideBtn.setDimWhenIdle (false);
+        hideBtn.setAlpha (1.0f);
+        hideBtn.setBounds (getCornerShowButtonBounds());
+        hideBtn.setVisible (true);
+        hideBtn.toFront (false);
+    }
+    else
+    {
+        hideBtn.setVisible (false);
+    }
+
+    repaint (dirty);
+}
+
 void ModuleWorkspace::setToolbarOverlayRevealed (bool revealed)
 {
-    // 常驻态没有浮层概念
-    if (chromeVisible || minimalMode_)
+    // 常驻态、极简模式与纯仪表隐藏态均不再弹出底部完整工具栏浮层
+    if (chromeVisible || minimalMode_ || pureMeterMode_)
         revealed = false;
 
     if (toolbarOverlayRevealed == revealed)
@@ -4327,7 +4439,7 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
     //   · 只在 focusedPerlerIdx 有效时绘制；装饰跟随图片的 topLeft 自然移动
     //     （因为 getBounds() / getHandleRect 等都是基于 workspace 坐标系）。
     // ------------------------------------------------------
-    if (! PinkXP::isChromaKeySkin() && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
+    if (! PinkXP::isChromaKeySkin() && ! pureMeterMode_ && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
     {
         juce::Graphics::ScopedSaveState save (g);
         g.reduceClipRegion (getCanvasArea());
@@ -4496,7 +4608,7 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
                 g.setColour (juce::Colours::black);
                 g.setFont (PinkXP::getFont (11.0f, juce::Font::bold));
                 const auto tip = juce::String (resizePreviewCellsW)
-                                    + " × " + juce::String (resizePreviewCellsH);
+                                    + juce::String::fromUTF8 (" \xc3\x97 ") + juce::String (resizePreviewCellsH);
                 g.drawText (y2k::tr (tip),
                             resizePreviewRect.getX(),
                             resizePreviewRect.getBottom() + 2,
@@ -5326,12 +5438,21 @@ void ModuleWorkspace::resized()
         stickBtn.setVisible        (false);
         stickExitBtn.setVisible    (false);
         stickToggleBtn.setVisible  (false);
-        hideBtn.setVisible         (false);
+        if (pureMeterMode_ && cornerShowRevealed_)
+        {
+            hideBtn.setBounds (getCornerShowButtonBounds());
+            hideBtn.setVisible (true);
+            hideBtn.toFront (false);
+        }
+        else
+        {
+            hideBtn.setVisible (false);
+        }
         fftSizeBtn.setVisible      (false);
         fftSizeLabel.setVisible    (false);
     }
 
-    // 底部工具栏背景板：正常态与 Hide 浮层态只要工具栏可见就显示在模块之上
+    // 底部工具栏背景板：正常态显示在模块之上；纯仪表隐藏态始终隐藏
     if (toolbarBackdrop != nullptr)
     {
         const bool showBackdrop = isToolbarShown();
@@ -5394,8 +5515,13 @@ void ModuleWorkspace::resized()
     layoutPresetRestoreBanner();
     if (isToolbarShown())
         raiseToolbarOverlay();
-    else if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
-        presetRestoreBanner_->toFront (false);
+    else
+    {
+        if (presetRestoreBanner_ != nullptr && presetRestoreBanner_->isVisible())
+            presetRestoreBanner_->toFront (false);
+        if (pureMeterMode_ && cornerShowRevealed_ && hideBtn.isVisible())
+            hideBtn.toFront (false);
+    }
 
     // P7：窗口尺寸变化 → 画布背景缓存下次 paint 时重建
     canvasBgCacheDirty = true;
@@ -5422,29 +5548,64 @@ void ModuleWorkspace::relayoutToolbarOnly()
                                               moduleClampSuppressDepth_ + 1);
     resized();
 }
-void ModuleWorkspace::setChromeVisible(bool shouldBeVisible)
+void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeterMode)
 {
-    if (chromeVisible == shouldBeVisible) return;
+    const bool targetPureMeter = (! shouldBeVisible) && syncPureMeterMode;
+    if (chromeVisible == shouldBeVisible && pureMeterMode_ == targetPureMeter)
+        return;
 
     // 开启 Hide/Show 过渡保护：期间 resized() 末尾的模块 clamp 被跳过，
     //   避免中间态 canvas 暂时比最终尺寸小导致模块高度被永久夹紧。
     chromeTransitionActive = true;
 
-    chromeVisible = shouldBeVisible;
+    chromeVisible  = shouldBeVisible;
+    pureMeterMode_ = targetPureMeter;
 
-    // 常驻态没有浮层：切回常驻时一并收起浮层状态
+    // 无论进入还是退出纯仪表隐藏态，先清零旧浮层与右下角单颗唤醒按钮，保证进入瞬间 0 非仪表像素
+    toolbarOverlayRevealed = false;
+    cornerShowRevealed_    = false;
     if (chromeVisible)
-        toolbarOverlayRevealed = false;
+        clearStatusToast();
 
-    // 按钮文案：Hide 态（只会在浮层工具栏里出现）显示 "Show"
+    if (! chromeVisible && pureMeterMode_)
+    {
+        // 进入纯仪表隐藏态：关闭全部悬浮面板 / 模块控制抽屉 / 拼豆聚焦装饰，确保界面只剩仪表
+        dismissTransientOverlays();
+        const int oldFocus  = focusedPerlerIdx;
+        focusedPerlerIdx    = -1;
+        deleteBtnHovered    = false;
+        deleteBtnPressed    = false;
+        draggingPerlerIdx   = -1;
+        resizingPerlerIdx   = -1;
+        cellSizeDraggingIdx = -1;
+        pendingCellSize     = -1;
+        opacityDraggingIdx  = -1;
+        if (oldFocus >= 0)
+            syncPerlerLayerBounds (oldFocus);
+        clearDragPreview();
+    }
+
+    // 按钮文案与高亮：纯仪表隐藏态下（浮层工具栏）高亮显示 "Show"，并禁用会改写模块布局/大小的编辑控件
     hideBtn.setButtonText (chromeVisible ? "Hide" : "Show");
     hideBtn.setDimWhenIdle (false);
+    hideBtn.setPureMeterActive (! chromeVisible);
+    layoutPresetBox.setEnabled (! pureMeterMode_);
+    gridBtn.setEnabled (! pureMeterMode_);
+
+    // 同步全部嵌入模块的纯仪表隐藏态：
+    //   · 开启时隐藏模块外框、标题栏、按钮及内部非仪表控件，仪表内容放大铺满整块模块（覆盖原标题栏）
+    //   · 关闭时恢复模块外框与标题栏，并解锁模块尺寸调整
+    for (auto* m : modules)
+    {
+        if (m != nullptr && ! m->usesCustomFramelessChrome())
+            m->setMeterOnlyMode (pureMeterMode_);
+    }
 
     resized();
 
-    // 通知外部（Editor 会据此把顶部 TitleBar 和 × 按钮切到半透明/不透明，
-    //   并同步调整顶层窗口尺寸/位置）。Editor 的回调内部会再触发若干 resized()，
-    //   但 chromeTransitionActive 仍为 true，模块 bounds 不会被误 clamp。
+    // 通知外部（Editor 会据此隐藏顶部 TitleBar 与 ChromeHiddenOverlay、同步收缩/展开顶层窗口、
+    //   同步锁定浮动窗口与主窗缩放边框，并通知 GL 立即重绘扩张后的仪表画布）。
+    //   Editor 的回调内部会再触发若干 resized()，期间 chromeTransitionActive 仍为 true，模块 bounds 不会被误 clamp。
     if (onChromeVisibleChanged)
         onChromeVisibleChanged (chromeVisible);
 
@@ -8364,6 +8525,12 @@ void HideChromeButton::mouseExit(const juce::MouseEvent& e)
 
 void HideChromeButton::updateAlpha()
 {
+    if (pureMeterActive_ && isVisible())
+    {
+        setAlpha (1.0f);
+        return;
+    }
+
     if (PinkXP::isTransparentBackdrop())
     {
         if (auto* parent = getParentComponent(); parent != nullptr && PinkXP::shouldHideBottomToolbar (*parent))
@@ -8394,7 +8561,10 @@ void HideChromeButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
                                  || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass
                                  || tokens.frameStyle == PinkXP::FrameStyle::neonTube
                                  || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const auto fill = (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
+    const auto fill = pureMeterActive_
+                        ? (isButtonDown ? PinkXP::pink100
+                                        : (isMouseOver ? PinkXP::sel.brighter (0.12f) : PinkXP::sel))
+                    : (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
                         ? (isButtonDown ? PinkXP::btnFace : (isMouseOver ? PinkXP::pink100 : PinkXP::btnFace))
                     : (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor && (isButtonDown || isMouseOver))
                         ? PinkXP::sel
@@ -8406,18 +8576,19 @@ void HideChromeButton::paintButton(juce::Graphics& g, bool isMouseOver, bool isB
 
     if (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel)
     {
-        // Pixel XP：保留经典 Win95 硬斜角按钮质感
+        // Pixel XP：保留经典 Win95 硬斜角按钮质感；纯仪表激活态用高亮强调色突出 Show 退出入口
         if (isButtonDown)
-            PinkXP::drawPressed (g, r, PinkXP::btnFace);
+            PinkXP::drawPressed (g, r, pureMeterActive_ ? PinkXP::pink100 : PinkXP::btnFace);
         else
-            PinkXP::drawRaised (g, r, isMouseOver ? PinkXP::pink100 : PinkXP::btnFace);
+            PinkXP::drawRaised (g, r, fill);
     }
     else
     {
-        const auto state = ! isEnabled()  ? PinkXP::ControlState::disabled
-                         : isButtonDown   ? PinkXP::ControlState::pressed
-                         : isMouseOver    ? PinkXP::ControlState::hover
-                                          : PinkXP::ControlState::normal;
+        const auto state = ! isEnabled()     ? PinkXP::ControlState::disabled
+                         : isButtonDown      ? PinkXP::ControlState::pressed
+                         : pureMeterActive_  ? PinkXP::ControlState::active
+                         : isMouseOver       ? PinkXP::ControlState::hover
+                                             : PinkXP::ControlState::normal;
         PinkXP::Craft::drawControlChrome (g, r, fill, state);
     }
 
@@ -8855,8 +9026,8 @@ bool ModuleWorkspace::isInterestedInFileDrag (const juce::StringArray& files)
         }
     }
 
-    // 锁定态：拒绝拖入画布贴画（避免新增拼豆贴画改变布局）
-    if (layoutLocked)
+    // 锁定态 / 纯仪表隐藏态：拒绝拖入画布贴画（避免新增拼豆贴画改变布局）
+    if (isLayoutLocked())
     {
         diagRejected ("layoutLocked=1");
         return false;
@@ -8938,7 +9109,7 @@ void ModuleWorkspace::filesDropped (const juce::StringArray& files, int x, int y
             continue;
         }
 
-        if (layoutLocked || ! isImgFile)
+        if (isLayoutLocked() || ! isImgFile)
             continue;
 
         if (addPerlerImageFromFile (file, dropPos))
@@ -9375,7 +9546,7 @@ void ModuleWorkspace::mouseMove (const juce::MouseEvent& e)
     //   必须放在所有 early return 之前，确保无拼豆聚焦时也能触发 hover show。
     if (onMouseMoved) onMouseMoved();
 
-    if (focusedPerlerIdx < 0 || focusedPerlerIdx >= perlerImages.size())
+    if (isLayoutLocked() || focusedPerlerIdx < 0 || focusedPerlerIdx >= perlerImages.size())
     {
         if (deleteBtnHovered)
         {
@@ -9393,7 +9564,7 @@ void ModuleWorkspace::mouseMove (const juce::MouseEvent& e)
     const auto xr  = getDeleteBtnRect (fb);
 
     // 按住 Alt 悬停在贴画上时直接显示拖动抓手（与 Alt+拖动跳过手柄/×/滑块的行为一致）
-    if (e.mods.isAltDown() && ! layoutLocked)
+    if (e.mods.isAltDown() && ! isLayoutLocked())
     {
         if (deleteBtnHovered)
         {
@@ -9466,7 +9637,7 @@ void ModuleWorkspace::mouseExit (const juce::MouseEvent& e)
     if (deleteBtnHovered)
     {
         deleteBtnHovered = false;
-        if (! PinkXP::isChromaKeySkin() && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
+        if (! PinkXP::isChromaKeySkin() && ! pureMeterMode_ && focusedPerlerIdx >= 0 && focusedPerlerIdx < perlerImages.size())
             if (auto* fimg = perlerImages.getUnchecked (focusedPerlerIdx))
                 repaint (getDeleteBtnRect (fimg->getBounds()).expanded (2));
     }
@@ -10519,7 +10690,7 @@ bool ModuleWorkspace::undo()
         return false;
     }
 
-    if (layoutLocked && undoStack_.back().structural)
+    if (isLayoutLocked() && undoStack_.back().structural)
     {
         showStatusToast (y2k::tr ("Layout is locked - unlock to undo layout changes."));
         return false;
@@ -10556,7 +10727,7 @@ bool ModuleWorkspace::redo()
         return false;
     }
 
-    if (layoutLocked && redoStack_.back().structural)
+    if (isLayoutLocked() && redoStack_.back().structural)
     {
         showStatusToast (y2k::tr ("Layout is locked - unlock to redo layout changes."));
         return false;
@@ -10609,7 +10780,7 @@ bool ModuleWorkspace::handleUndoRedoKeyPress (const juce::KeyPress& key)
     return false;
 }
 
-void ModuleWorkspace::showStatusToast (const juce::String& text)
+void ModuleWorkspace::showStatusToast (const juce::String& text, juce::uint32 holdMs)
 {
     if (text.isEmpty())
         return;
@@ -10617,6 +10788,7 @@ void ModuleWorkspace::showStatusToast (const juce::String& text)
     const auto oldBounds = lastToastBounds_;
     toastText_    = text;
     toastStartMs_ = juce::Time::getMillisecondCounter();
+    toastHoldMs_  = juce::jmax ((juce::uint32) 300, holdMs);
     toastTimer_.startTimer (33);
 
     if (! oldBounds.isEmpty())
@@ -10624,10 +10796,25 @@ void ModuleWorkspace::showStatusToast (const juce::String& text)
     repaint (getCanvasArea().withHeight (juce::jmin (48, getCanvasArea().getHeight())));
 }
 
+void ModuleWorkspace::clearStatusToast()
+{
+    if (toastText_.isEmpty() && ! toastTimer_.isTimerRunning())
+        return;
+
+    toastTimer_.stopTimer();
+    const auto dirty = lastToastBounds_;
+    toastText_.clear();
+    toastStartMs_    = 0;
+    toastHoldMs_     = kToastHoldMs;
+    lastToastBounds_ = {};
+    if (! dirty.isEmpty())
+        repaint (dirty.expanded (4));
+}
+
 void ModuleWorkspace::ToastTimer::timerCallback()
 {
     const juce::uint32 elapsed = juce::Time::getMillisecondCounter() - owner.toastStartMs_;
-    if (elapsed >= kToastHoldMs + kToastFadeMs)
+    if (elapsed >= owner.toastHoldMs_ + kToastFadeMs)
     {
         stopTimer();
         const auto dirty = owner.lastToastBounds_;
@@ -10638,7 +10825,7 @@ void ModuleWorkspace::ToastTimer::timerCallback()
         return;
     }
 
-    if (elapsed >= kToastHoldMs && ! owner.lastToastBounds_.isEmpty())
+    if (elapsed >= owner.toastHoldMs_ && ! owner.lastToastBounds_.isEmpty())
         owner.repaint (owner.lastToastBounds_.expanded (4));
 }
 
@@ -10648,12 +10835,12 @@ void ModuleWorkspace::drawStatusToast (juce::Graphics& g)
         return;
 
     const juce::uint32 elapsed = juce::Time::getMillisecondCounter() - toastStartMs_;
-    if (elapsed >= kToastHoldMs + kToastFadeMs)
+    if (elapsed >= toastHoldMs_ + kToastFadeMs)
         return;
 
     float alpha = 1.0f;
-    if (elapsed > kToastHoldMs)
-        alpha = juce::jlimit (0.0f, 1.0f, 1.0f - (float) (elapsed - kToastHoldMs) / (float) kToastFadeMs);
+    if (elapsed > toastHoldMs_)
+        alpha = juce::jlimit (0.0f, 1.0f, 1.0f - (float) (elapsed - toastHoldMs_) / (float) kToastFadeMs);
 
     const auto canvas = getCanvasArea();
     if (canvas.getWidth() < 80 || canvas.getHeight() < 36)

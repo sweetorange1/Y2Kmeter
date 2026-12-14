@@ -43,6 +43,7 @@ struct ExportVideoWorkspaceSnapshot
     juce::Point<int>                    canvasSize        { 1108, 610 };
     PinkXP::BackdropMode                backdropMode      = PinkXP::BackdropMode::normal;
     bool                                isPluginHost      = false;
+    bool                                pureMeterMode     = false;
     float                               inputGainDb       = 0.0f;
     int                                 fftSize           = 0;
     std::vector<FloatingModuleSnapshot> floatingModules;

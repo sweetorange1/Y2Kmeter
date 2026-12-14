@@ -129,9 +129,7 @@ namespace y2k
                 okBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (okBtn_);
 
-                closeBtn_.setButtonText ("x");
                 closeBtn_.onClick = [this]() { owner_.dismiss(); };
-                closeBtn_.setWantsKeyboardFocus (false);
                 addAndMakeVisible (closeBtn_);
             }
 
@@ -175,12 +173,8 @@ namespace y2k
             void resized() override
             {
                 const int pad = PinkXP::ui (12);
-                const int tbH = PinkXP::ui (26);
-                const int closeSz = PinkXP::ui (18);
-
-                closeBtn_.setBounds (getWidth() - closeSz - PinkXP::ui (5),
-                                     (tbH - closeSz) / 2 + 1,
-                                     closeSz, closeSz);
+                const auto tb = getLocalBounds().withHeight (PinkXP::ui (26) + 2);
+                closeBtn_.setBounds (PinkXP::computeTitleBarCloseButtonBounds (tb));
 
                 const int btnH = juce::jmax (26, PinkXP::ui (28));
                 const int btnW = juce::jmax (92, PinkXP::ui (100));
@@ -301,7 +295,7 @@ namespace y2k
             ClickThroughNoticeDialog& owner_;
             juce::ToggleButton        dontShowBtn_;
             juce::TextButton          okBtn_;
-            juce::TextButton          closeBtn_;
+            PinkXP::TitleBarCloseButton closeBtn_;
             juce::ComponentDragger    dragger_;
             bool                      dragging_ = false;
         };

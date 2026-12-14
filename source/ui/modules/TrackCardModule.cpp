@@ -2119,6 +2119,9 @@ void TrackCardModule::mouseDown (const juce::MouseEvent& e)
 // ==========================================================
 void TrackCardModule::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (isMeterOnlyMode())
+        return;
+
     const auto pos = e.getPosition();
     if (! bpmHitRc_.isEmpty() && bpmHitRc_.contains (pos))
     {

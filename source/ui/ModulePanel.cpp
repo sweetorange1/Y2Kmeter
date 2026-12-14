@@ -548,7 +548,7 @@ public:
     {
         if (! getLocalBounds().contains (x, y))
             return false;
-        if (panel_.isBareMode() || panel_.usesCustomFramelessChrome())
+        if (panel_.isPanelChromeHidden())
             return false;
         if (panel_.isLayoutLockedInHost())
             return false;
@@ -582,7 +582,7 @@ public:
         const auto panelEvent = e.getEventRelativeTo (&panel_);
         if (e.mods.isPopupMenu())
         {
-            if (! panel_.isFloating() && panel_.onRightClick)
+            if (panel_.onRightClick)
                 panel_.onRightClick (panel_, panelEvent.getPosition());
             return;
         }
@@ -759,6 +759,21 @@ void ModulePanel::ChildClickToFront::mouseDown (const juce::MouseEvent& e)
     if (origin == nullptr || origin == &panel || origin == panel.altDragShield_.get() || ! panel.isParentOf (origin))
         return;
 
+    // 纯仪表隐藏态或独立浮动窗口下右键模块内部任意子组件（如计算器按键、MilkDrop GLView）
+    // → 统一透传给 panel.onRightClick（保留 Winamp / VirtuPet 自定义无框模块的专属右键菜单，不干扰 TextEditor）
+    if (e.mods.isPopupMenu()
+        && (panel.isMeterOnlyMode() || panel.isFloating())
+        && ! panel.usesCustomFramelessChrome()
+        && panel.onRightClick)
+    {
+        if (dynamic_cast<juce::TextEditor*> (origin) == nullptr)
+        {
+            const auto panelPos = panel.getLocalPoint (origin, e.getPosition());
+            panel.onRightClick (panel, panelPos);
+            return;
+        }
+    }
+
     panel.bringToFrontFromChildClick();
 }
 
@@ -825,8 +840,8 @@ bool ModulePanel::handleCtrlWheelResize (const juce::MouseEvent& e, const juce::
     if (bareMode_ || usesCustomFramelessChrome())
         return false;
 
-    if (isPanelLayoutLocked (*this))
-        return true; // 布局锁定时吞掉 Ctrl+滚轮，禁止缩放且不误触底层滚轮
+    if (meterOnlyMode_ || isPanelLayoutLocked (*this))
+        return true; // 纯仪表隐藏态/布局锁定时吞掉 Ctrl+滚轮，禁止缩放且不误触底层滚轮
 
     const float deltaY = wheel.deltaY;
     if (std::abs (deltaY) < 1.0e-5f)
@@ -1057,11 +1072,15 @@ bool ModulePanel::isVisuallyActiveInWorkspace() const noexcept
 void ModulePanel::setTitleText(const juce::String& s)
 {
     titleText = s;
-    repaint(getTitleBarBounds());
+    const auto tb = getTitleBarBounds();
+    if (! tb.isEmpty())
+        repaint (tb);
 }
 
 juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
 {
+    if (isPanelChromeHidden())
+        return {};
     // 标题栏在外框 2px 内（高度随 UI 密度缩放，低分辨率下更紧凑）
     return juce::Rectangle<int>(2, 2, getWidth() - 4, PinkXP::ui(titleBarHeight));
 }
@@ -1069,6 +1088,8 @@ juce::Rectangle<int> ModulePanel::getTitleBarBounds() const
 juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
 {
     auto tb = getTitleBarBounds();
+    if (tb.isEmpty())
+        return {};
     const int s = PinkXP::ui(closeButtonSize);
     const int y = tb.getY() + (tb.getHeight() - s) / 2;
     return juce::Rectangle<int>(tb.getRight() - 4 - s, y, s, s);
@@ -1077,6 +1098,8 @@ juce::Rectangle<int> ModulePanel::getCloseButtonBounds() const
 juce::Rectangle<int> ModulePanel::getPopOutButtonBounds() const
 {
     auto cb = getCloseButtonBounds();
+    if (cb.isEmpty())
+        return {};
     constexpr int gap = 2;
     const int s = PinkXP::ui(popOutButtonSize);
     return juce::Rectangle<int>(cb.getX() - gap - s,
@@ -1086,10 +1109,12 @@ juce::Rectangle<int> ModulePanel::getPopOutButtonBounds() const
 // 控制面板（齿轮）按钮：紧挨在弹出按钮左侧；弹出按钮不显示时紧挨关闭按钮
 juce::Rectangle<int> ModulePanel::getControlButtonBounds() const
 {
-    constexpr int gap = 2;
-    const int s = PinkXP::ui(popOutButtonSize);
     const auto anchor = (popOutEnabled_ || isFloating_) ? getPopOutButtonBounds()
                                                         : getCloseButtonBounds();
+    if (anchor.isEmpty())
+        return {};
+    constexpr int gap = 2;
+    const int s = PinkXP::ui(popOutButtonSize);
     return juce::Rectangle<int>(anchor.getX() - gap - s, anchor.getY(), s, s);
 }
 
@@ -1555,7 +1580,7 @@ void ModulePanel::layoutControlDrawer()
 
 void ModulePanel::setControlPanelOpen (bool open)
 {
-    if (! hasControlPanel())
+    if (! hasControlPanel() || meterOnlyMode_)
         open = false;
     if (controlPanelOpen_ == open)
         return;
@@ -1723,7 +1748,7 @@ ModulePanel::HoverHelp ModulePanel::getHoverHelp (juce::Point<int> pos) const
     HoverHelp h;
     const bool locked = isPanelLayoutLocked (*this);
 
-    if (! bareMode_ && ! usesCustomFramelessChrome())
+    if (! isPanelChromeHidden())
     {
         if (getCloseButtonBounds().contains (pos))
         {
@@ -1811,13 +1836,50 @@ void ModulePanel::setPopOutEnabled(bool enabled) noexcept
     if (usesCustomFramelessChrome())
         repaint();
     else
-        repaint(getTitleBarBounds());
+    {
+        const auto tb = getTitleBarBounds();
+        if (! tb.isEmpty())
+            repaint (tb);
+    }
+}
+
+void ModulePanel::setMeterOnlyMode (bool enabled)
+{
+    if (meterOnlyMode_ == enabled)
+        return;
+
+    meterOnlyMode_ = enabled;
+
+    if (enabled)
+    {
+        if (controlPanelOpen_)
+            setControlPanelOpen (false);
+
+        dragMode = DragMode::none;
+        resizeEdge = Edge::none;
+        isDraggingFloatingWindow_ = false;
+        floatingDragMoved_ = false;
+        altMoveDragging_ = false;
+        closeButtonHovered = false;
+        closeButtonPressed = false;
+        popOutButtonHovered_ = false;
+        popOutButtonPressed_ = false;
+        controlButtonHovered_ = false;
+        controlButtonPressed_ = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
+    onMeterOnlyModeChanged (meterOnlyMode_);
+    resized();
+    if (auto* cache = getCachedComponentImage())
+        cache->invalidateAll();
+    forceRepaintImmediate();
 }
 
 juce::Rectangle<int> ModulePanel::getContentBounds() const
 {
-    // 裸模式或自定义无框外壳：内容区 = 整个面板（无通用标题栏/边框）
-    if (bareMode_ || usesCustomFramelessChrome())
+    // 裸模式、纯仪表隐藏模式或自定义无框外壳：内容区 = 整个面板（无通用标题栏/边框）
+    if (isPanelChromeHidden())
         return getLocalBounds();
 
     // 去掉外边框 2px + 标题栏高度 + 1px 分割线（标题栏高度随 UI 密度缩放）
@@ -1837,13 +1899,16 @@ bool ModulePanel::toyAccepts (juce::Point<int> panelPos) const
     if (! toyInteractionEnabled_)
         return false;
 
-    // 仅内容区，且排除 8px 边缘缩放热区（§6.1）
+    // 仅内容区；常规模式排除 8px 边缘缩放热区（§6.1），纯仪表隐藏锁定态全区可交互
     if (! getContentBounds().contains (panelPos))
         return false;
-    const int hot = PinkXP::ui (edgeHotSize);
-    if (panelPos.x < hot || panelPos.x >= getWidth()  - hot ||
-        panelPos.y < hot || panelPos.y >= getHeight() - hot)
-        return false;
+    if (! isPanelChromeHidden())
+    {
+        const int hot = PinkXP::ui (edgeHotSize);
+        if (panelPos.x < hot || panelPos.x >= getWidth()  - hot ||
+            panelPos.y < hot || panelPos.y >= getHeight() - hot)
+            return false;
+    }
     return true;
 }
 
@@ -2023,7 +2088,7 @@ void ModulePanel::paint(juce::Graphics& g)
                                    && ! isBareMode()
                                    && PinkXP::shouldHideModuleChrome (*this);
 
-    if (! transparentHidden && ! usesCustomFramelessChrome())
+    if (! transparentHidden && ! isPanelChromeHidden())
     {
         // 1. 像素凸起窗口外壳
         //   v2.9.3：填充色走 getShellFillColour() 钩子 —— GL 直渲染模块返回
@@ -2106,52 +2171,17 @@ void ModulePanel::paint(juce::Graphics& g)
                 return pressed ? PinkXP::sel : PinkXP::btnFace;
             };
 
-            // 3. 关闭按钮（×）
-            auto cb = getCloseButtonBounds();
-            juce::Colour cbInk = PinkXP::ink;
-            if (useCraftTitleBtns)
-            {
-                const auto fill = resolveCraftTitleFill (closeButtonPressed, false);
-                const auto st   = closeButtonPressed ? PinkXP::ControlState::pressed
-                                : closeButtonHovered ? PinkXP::ControlState::hover
-                                                     : PinkXP::ControlState::normal;
-                PinkXP::Craft::drawControlChrome (g, cb, fill, st);
-                cbInk = PinkXP::readableInkOn (fill);
-            }
-            else if (closeButtonPressed)
-                PinkXP::drawPressed(g, cb, PinkXP::pink100);
-            else
-                PinkXP::drawRaised(g, cb, closeButtonHovered ? PinkXP::pink200 : PinkXP::btnFace);
-
-            // 图标字符（× / - / =）：恒用英文 UI 字体，不随语言切换变样；
-            //   非像素风格下按字形墨迹居中（切风格换字体后不再上下跑位）
-            auto cbText = cb;
-            if (closeButtonPressed) cbText.translate(1, 1);
-            PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", cbText, 11.0f, cbInk, 0, -1);
+            // 3. 关闭按钮（×）—— 统一走 PinkXP::drawTitleBarCloseButton
+            PinkXP::drawTitleBarCloseButton (g, getCloseButtonBounds(),
+                                             closeButtonHovered, closeButtonPressed);
 
             // 3.5. 弹出/停靠按钮（仅在 Standalone 模式或已处于浮动态时绘制）
             if (popOutEnabled_ || isFloating_)
             {
-                auto popBtn = getPopOutButtonBounds();
-                juce::Colour popInk = PinkXP::ink;
-                if (useCraftTitleBtns)
-                {
-                    const auto fill = resolveCraftTitleFill (popOutButtonPressed_, false);
-                    const auto st   = popOutButtonPressed_ ? PinkXP::ControlState::pressed
-                                    : popOutButtonHovered_ ? PinkXP::ControlState::hover
-                                                           : PinkXP::ControlState::normal;
-                    PinkXP::Craft::drawControlChrome (g, popBtn, fill, st);
-                    popInk = PinkXP::readableInkOn (fill);
-                }
-                else if (popOutButtonPressed_)
-                    PinkXP::drawPressed(g, popBtn, PinkXP::pink100);
-                else
-                    PinkXP::drawRaised(g, popBtn, popOutButtonHovered_ ? PinkXP::pink200 : PinkXP::btnFace);
-
-                auto popBtnText = popBtn;
-                if (popOutButtonPressed_) popBtnText.translate(1, 1);
-                PinkXP::SymbolGlyphs::drawIconGlyph (g, isFloating_ ? "=" : "-", popBtnText, 11.0f,
-                                                     popInk, 0, -1);
+                PinkXP::drawTitleBarIconButton (g, getPopOutButtonBounds(),
+                                                isFloating_ ? "=" : "-",
+                                                popOutButtonHovered_, popOutButtonPressed_, false,
+                                                11.0f, 0, -1);
             }
 
             // 3.6. 控制面板（齿轮）按钮：仅声明了控制面板的模块显示
@@ -2181,7 +2211,27 @@ void ModulePanel::paint(juce::Graphics& g)
                               ctlFill);
             }
         } // 标题栏区域
-    } // ! transparentHidden
+    } // ! transparentHidden && ! isPanelChromeHidden()
+    else if (meterOnlyMode_ && ! transparentHidden && ! usesCustomFramelessChrome()
+             && ! getShellFillColour().isTransparent())
+    {
+        // 纯仪表隐藏态：跳过 2px 外框与标题栏，但为非全覆写 CPU 模块的边缘留白打底，
+        // 避免 isOpaque()==true 时内容内缩留白（如 2-4px padding）出现未初始化噪点。
+        const bool opaqueContentCovers = ! PinkXP::isChromaKeySkin()
+            && (moduleType == ModuleType::systemMonitor
+                || moduleType == ModuleType::loudness
+                || moduleType == ModuleType::dynamics
+                || (moduleType == ModuleType::vuMeter
+                    && bounds.getWidth() >= 52 && bounds.getHeight() >= 52));
+        if (! opaqueContentCovers)
+        {
+            if (PinkXP::isGreenScreenBackdrop())
+                g.setColour (PinkXP::chromaKeyGreen());
+            else
+                g.setColour (PinkXP::Craft::panelSurfaceColour());
+            g.fillRect (bounds);
+        }
+    }
 
     // 4. 内容区（默认白底凹陷，子类可覆盖 paintContent 重绘）
     auto content = getContentBounds();
@@ -2739,11 +2789,18 @@ void ModulePanel::mouseExit(const juce::MouseEvent&)
 
 void ModulePanel::mouseMove(const juce::MouseEvent& e)
 {
-    // 锁定态：不展示 resize 光标，也不展示关闭按钮 hover（关闭已被禁用）。
-    const bool locked = isPanelLayoutLocked (*this);
+    // 锁定态或纯仪表隐藏态：不展示 resize 光标，也不展示标题栏按钮 hover。
+    const bool locked = isPanelLayoutLocked (*this) || meterOnlyMode_;
+
+    if (isPanelChromeHidden())
+    {
+        clearTitleButtonHoverStates();
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        return;
+    }
 
     // 按住 Alt 悬停时提示整块可拖动（与拖动抬头等价），屏蔽按钮高亮与边缘缩放光标
-    if (e.mods.isAltDown() && ! locked && ! bareMode_ && ! usesCustomFramelessChrome())
+    if (e.mods.isAltDown() && ! locked)
     {
         clearTitleButtonHoverStates();
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
@@ -2828,11 +2885,14 @@ void ModulePanel::bringModuleToFront()
 
 void ModulePanel::mouseDown(const juce::MouseEvent& e)
 {
-    // 右键 → 仅嵌入态模块允许冒泡给 workspace 弹出"添加模块"菜单。
-    // 浮动窗口内没有添加模块语义，避免脱离后右键误触发主窗口菜单。
+    // 右键：
+    //   · 无论嵌入态还是独立浮窗、正常态还是纯仪表隐藏态，一律透传 onRightClick：
+    //       - 隐藏态 → 解除隐藏 / 删除脱离模块 / 导出视频菜单
+    //       - 正常态脱离浮窗 → 删除此模块 / 导出视频菜单
+    //       - 正常态嵌入模块 → 添加模块菜单
     if (e.mods.isPopupMenu())
     {
-        if (!isFloating_ && onRightClick)
+        if (onRightClick)
             onRightClick (*this, e.getPosition());
         return;
     }
@@ -2840,8 +2900,8 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
     bringModuleToFront();
 
     // Alt + 左键按下模块任意位置：直接启动与拖动标题栏完全一致的移动拖动
-    //   （跳过齿轮 / 关闭 / 弹出按钮与边缘缩放热区；锁定态静默早退）。
-    if (e.mods.isAltDown() && e.mods.isLeftButtonDown() && ! bareMode_ && ! usesCustomFramelessChrome())
+    //   （跳过齿轮 / 关闭 / 弹出按钮与边缘缩放热区；锁定态/纯仪表隐藏态静默早退）。
+    if (e.mods.isAltDown() && e.mods.isLeftButtonDown() && ! isPanelChromeHidden())
     {
         if (! isPanelLayoutLocked (*this))
         {
@@ -2850,6 +2910,9 @@ void ModulePanel::mouseDown(const juce::MouseEvent& e)
         }
         return;
     }
+
+    if (isPanelChromeHidden())
+        return;
 
     const auto pos = e.getPosition();
 
@@ -3122,6 +3185,9 @@ void ModulePanel::mouseUp(const juce::MouseEvent& e)
 // ----------------------------------------------------------
 void ModulePanel::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (isPanelChromeHidden() || isPanelLayoutLocked (*this))
+        return;
+
     if (e.mods.isAltDown())
     {
         dragMode = DragMode::none;

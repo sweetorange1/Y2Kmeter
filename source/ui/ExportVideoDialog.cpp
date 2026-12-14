@@ -422,6 +422,7 @@ void ExportVideoContent::refreshIdlePreview (bool requestFreshMilkdrop)
         spec.sourceCanvasSize     = snap.canvasSize;
         spec.sourceBackdrop       = snap.backdropMode;
         spec.isPluginHost         = snap.isPluginHost;
+        spec.pureMeterMode        = snap.pureMeterMode;
         spec.inputGainDb          = snap.inputGainDb;
         spec.fftSize              = snap.fftSize;
         spec.floatingModules      = std::move (snap.floatingModules);
@@ -745,6 +746,7 @@ void ExportVideoContent::startExportToFile (const juce::File& destFile)
         spec.sourceCanvasSize         = snap.canvasSize;
         spec.sourceBackdrop           = snap.backdropMode;
         spec.isPluginHost             = snap.isPluginHost;
+        spec.pureMeterMode            = snap.pureMeterMode;
         spec.inputGainDb              = snap.inputGainDb;
         spec.fftSize                  = snap.fftSize;
         spec.floatingModules          = std::move (snap.floatingModules);
@@ -1052,10 +1054,7 @@ void ExportVideoContent::rebuildLayout()
 
     const int titleH = PinkXP::ui (26);
     titleBarRc_ = area.removeFromTop (titleH);
-    const int btnSz = PinkXP::ui (20);
-    closeBtnRc_ = { titleBarRc_.getRight() - btnSz - PinkXP::ui (4),
-                    titleBarRc_.getCentreY() - btnSz / 2,
-                    btnSz, btnSz };
+    closeBtnRc_ = PinkXP::computeTitleBarCloseButtonBounds (titleBarRc_);
 
     const int padX = PinkXP::ui (12);
     const int padY = PinkXP::ui (10);
@@ -1248,15 +1247,8 @@ void ExportVideoContent::paint (juce::Graphics& g)
     g.setColour (PinkXP::titleBarDividerColour());
     g.fillRect (bounds.getX() + 2, titleBarRc_.getBottom(), bounds.getWidth() - 4, 1);
 
-    // #03: Close [X] via Craft::drawControlChrome + SymbolGlyphs::drawIconGlyph (matching ObsGuide & ShareCard)
-    {
-        const auto closeFill  = (hoveredId_ == "close") ? PinkXP::btnFace.interpolatedWith (PinkXP::sel, 0.16f) : PinkXP::btnFace;
-        const auto closeState = (pressedId_ == "close") ? PinkXP::ControlState::pressed
-                              : (hoveredId_ == "close") ? PinkXP::ControlState::hover
-                                                        : PinkXP::ControlState::normal;
-        PinkXP::Craft::drawControlChrome (g, closeBtnRc_, closeFill, closeState);
-        PinkXP::SymbolGlyphs::drawIconGlyph (g, "x", closeBtnRc_, 11.0f, PinkXP::readableInkOn (closeFill), -1, -1);
-    }
+    // Unified theme/skin titlebar close button [x]
+    PinkXP::drawTitleBarCloseButton (g, closeBtnRc_, hoveredId_ == "close", pressedId_ == "close");
 
     const bool busy        = exporter_.isRunning() || visualProgressOverride_;
     const bool isLight     = (PinkXP::content.getPerceivedBrightness() >= 0.50f);
@@ -2008,7 +2000,11 @@ juce::String ExportVideoContent::getTooltip()
     if (hoveredId_ == "abort_confirm")
         return y2k::help::make (y2k::tr ("Abort Export"), y2k::tr ("Stop exporting immediately and clean up the temporary .y2kpart file."));
     if (hoveredId_ == "browse")
+       #if JUCE_MAC
+        return y2k::help::make (y2k::tr ("Browse Audio"), y2k::tr ("Pick a local MP3, WAV, FLAC, M4A, OGG, AAC, AIFF, or CAF audio file to drive the video export."));
+       #else
         return y2k::help::make (y2k::tr ("Browse Audio"), y2k::tr ("Pick a local MP3, WAV, FLAC, M4A, OGG, AAC, WMA, AIFF, or OPUS audio file to drive the video export."));
+       #endif
     if (hoveredId_ == "demo")
         return y2k::help::make (y2k::tr ("5s Demo Track"), y2k::tr ("Load the built-in 128 BPM 5-second breakbeat demo to test exporting in 1 click."));
     if (hoveredId_ == "export")
@@ -2079,7 +2075,11 @@ void ExportVideoContent::openAudioFileChooser()
     const auto startDir = PinkXP::RememberedFolder::get ("audio", fallbackDir);
 
     fileChooser_ = std::make_unique<juce::FileChooser> (
+       #if JUCE_MAC
+        y2k::tr ("Select Audio Track (MP3 / WAV / FLAC / M4A / OGG / AAC / AIFF)"),
+       #else
         y2k::tr ("Select Audio Track (MP3 / WAV / FLAC / M4A / OGG / AAC / WMA / OPUS)"),
+       #endif
         startDir,
         y2k::audio_formats::getAudioFileWildcard());
 

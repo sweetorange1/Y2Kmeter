@@ -178,6 +178,17 @@ public:
         prepareForHostTransfer (floating, isGlHostAvailable());
     }
 
+protected:
+    void onMeterOnlyModeChanged (bool) override
+    {
+        // 纯仪表隐藏态切换后 getContentBounds() 立即扩张/还原：
+        //   强制复位尺寸守卫并立刻重建 GL 快照与唤醒 GL 出帧，静音态也零延迟铺满。
+        forceRebuildGlSnapshot();
+        requestGlFrameOnly();
+    }
+
+public:
+
     // ---- 诊断状态镜像（v3.0.x）----
     //   只写原子量；看门狗线程在卡死时读取，绝不回读组件树。
     //   全部在 .cpp 中实现（注册表也放在那里，避免头文件互相拖累）。

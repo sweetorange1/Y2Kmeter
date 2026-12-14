@@ -193,9 +193,15 @@ RecorderModule::~RecorderModule()
     stopTimer();
 }
 
+void RecorderModule::onMeterOnlyModeChanged (bool)
+{
+    syncFooterActionButtons();
+    syncChildChromeVisibility();
+}
+
 void RecorderModule::syncChildChromeVisibility()
 {
-    const bool hideChildren = PinkXP::shouldHideModuleChrome (*this);
+    const bool hideChildren = isMeterOnlyMode() || PinkXP::shouldHideModuleChrome (*this);
     const float alpha = hideChildren ? 0.0f : 1.0f;
     if (std::abs (durationSlider.getAlpha() - alpha) > 0.001f)
         durationSlider.setAlpha (alpha);
@@ -205,6 +211,10 @@ void RecorderModule::syncChildChromeVisibility()
         openFolderButton.setAlpha (alpha);
     if (std::abs (exportMvButton.getAlpha() - alpha) > 0.001f)
         exportMvButton.setAlpha (alpha);
+    durationSlider.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
+    saveButton.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
+    openFolderButton.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
+    exportMvButton.setInterceptsMouseClicks (! hideChildren, ! hideChildren);
 }
 
 bool RecorderModule::hasSavedAudioActions() const noexcept
@@ -236,7 +246,7 @@ bool RecorderModule::syncSavedFileFromRecorder()
 
 void RecorderModule::syncFooterActionButtons()
 {
-    const bool showActions = hasSavedAudioActions();
+    const bool showActions = ! isMeterOnlyMode() && hasSavedAudioActions();
     if (openFolderButton.isVisible() != showActions)
         openFolderButton.setVisible (showActions);
     if (exportMvButton.isVisible() != showActions)
@@ -364,7 +374,8 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
 
     r.header = area.removeFromTop (PinkXP::ui (14));
 
-    const bool showActions = hasSavedAudioActions();
+    const bool pureMeter = isMeterOnlyMode();
+    const bool showActions = ! pureMeter && hasSavedAudioActions();
     if (showActions)
     {
         const int actionH = PinkXP::ui (area.getHeight() >= PinkXP::ui (168) ? 20 : 18);
@@ -381,12 +392,12 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
             area.removeFromBottom (PinkXP::ui (2));
         }
     }
-    else
+    else if (! pureMeter)
     {
         r.footer = area.removeFromBottom (PinkXP::ui (12));
     }
 
-    if (r.header.getWidth() >= PinkXP::ui (132))
+    if (! pureMeter && r.header.getWidth() >= PinkXP::ui (132))
     {
         const float headerFont = juce::jlimit (5.5f, 9.0f, (float) r.header.getHeight() * 0.64f);
         const int chipH = juce::jmax (10, r.header.getHeight());
@@ -405,9 +416,9 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
             r.formatChip = { chipX, r.header.getY(), chipW, chipH };
     }
 
-    int buttonH = PinkXP::ui (26);
-    int gapH    = PinkXP::ui (6);
-    int sliderH = PinkXP::ui (20);
+    int buttonH = pureMeter ? 0 : PinkXP::ui (26);
+    int gapH    = pureMeter ? 0 : PinkXP::ui (6);
+    int sliderH = pureMeter ? 0 : PinkXP::ui (20);
     int timeH   = PinkXP::ui (18);
 
     // 红点必须始终可见且有最小尺寸：空间不够时按比例压缩其它行，优先保红点区
@@ -487,11 +498,15 @@ juce::Rectangle<int> RecorderModule::getDotHitBounds() const
 void RecorderModule::layoutContent (juce::Rectangle<int> contentBounds)
 {
     const auto r = computeRects (contentBounds);
+    const bool pureMeter = isMeterOnlyMode();
 
+    durationSlider.setVisible (! pureMeter && ! r.slider.isEmpty());
+    saveButton.setVisible (! pureMeter && ! r.button.isEmpty());
     durationSlider.setBounds (r.slider);
     saveButton.setBounds (r.button);
     openFolderButton.setBounds (r.openFolderBtn);
     exportMvButton.setBounds (r.exportMvBtn);
+    syncChildChromeVisibility();
 }
 
 juce::Rectangle<int> RecorderModule::getChromaKeyCanvas()
@@ -511,7 +526,8 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
 {
     const auto& tokens      = PinkXP::getSkinTokens();
     const bool chromaKey    = tokens.isChromaKey;
-    const bool hideControls = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
+    const bool hideControls = isMeterOnlyMode()
+                              || (PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this));
 
     if (PinkXP::isGreenScreenBackdrop())
     {

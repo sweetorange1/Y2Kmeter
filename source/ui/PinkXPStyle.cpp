@@ -758,13 +758,17 @@ namespace PinkXP
         // 刻意**不收录**：— – “ ” ‘ ’ ‹ ›（中英文字体都有正常字形，
         //   收进来只会让中文句子在每个破折号 / 引号处被切开）。
 
-        // 是否宽字符（CJK / 全角 / emoji 等）：这些字符**绝不能**交给
-        //   英文 UI 字体整串渲染，必须留在当前语言字体里。
-        bool hasWideChar (const juce::String& text) noexcept
+        // 是否包含需要走当前语言字体渲染的非 ASCII 字符（CJK / 西里尔文 / 西葡重音拉丁等）：
+        //   这些字符绝不能交给英文 UI 字体（如 Silkscreen）整串渲染，必须按 run 拆分，
+        //   仅把 kBrokenSymbolGlyphs 里的装饰符号切给符号回退字体。
+        bool requiresLanguageFont (const juce::String& text) noexcept
         {
             for (auto p = text.getCharPointer(); ! p.isEmpty();)
-                if (p.getAndAdvance() >= 0x2E80)
+            {
+                const juce_wchar c = p.getAndAdvance();
+                if (c >= 0x0080 && ! kBrokenSymbolGlyphs.containsChar (c))
                     return true;
+            }
             return false;
         }
     }
@@ -813,9 +817,9 @@ namespace PinkXP
         if (sym == nullptr || sym == gTypeface)
             return false;
 
-        // 混排（含 CJK）：不能用整串换字体的方式（Silkscreen 无 CJK 字形，
-        //   mac 的系统回退又不靠谱）—— 交给 splitRuns / drawText 按 run 绘制。
-        if (hasWideChar (text))
+        // 混排（含 CJK / 西里尔文 / 重音拉丁）：不能整串换为英文 UI 字体
+        //   —— 交给 splitRuns / drawText 按 run 绘制。
+        if (requiresLanguageFont (text))
             return false;
 
         return text.containsAnyOf (kBrokenSymbolGlyphs);
@@ -1204,8 +1208,8 @@ namespace PinkXP
             return runs;
         }
 
-        // 纯英文 / 纯符号：保持既有"整串选字体"行为，避免无谓拆分
-        if (! hasWideChar (text))
+        // 纯 ASCII / 纯符号：保持既有"整串选字体"行为，避免无谓拆分
+        if (! requiresLanguageFont (text))
         {
             runs.push_back ({ text, needsSymbolFont (text) });
             return runs;
@@ -4296,6 +4300,127 @@ namespace PinkXP
             return neonTitleBottomCore();
 
         return dark;
+    }
+
+    juce::Rectangle<int> computeTitleBarCloseButtonBounds (juce::Rectangle<int> titleBarRect,
+                                                           int baseSizePx,
+                                                           int rightMarginPx) noexcept
+    {
+        if (titleBarRect.isEmpty())
+            return {};
+        const int desired = ui (baseSizePx);
+        const int maxFit  = juce::jmax (10, titleBarRect.getHeight() - 2);
+        const int s       = juce::jmax (10, juce::jmin (desired, maxFit));
+        const int margin  = ui (rightMarginPx);
+        const int y       = titleBarRect.getY() + (titleBarRect.getHeight() - s) / 2;
+        return { titleBarRect.getRight() - margin - s, y, s, s };
+    }
+
+    void drawTitleBarIconButton (juce::Graphics& g,
+                                 juce::Rectangle<int> bounds,
+                                 const juce::String& glyph,
+                                 bool hovered,
+                                 bool pressed,
+                                 bool activeLatched,
+                                 float fontHeight,
+                                 int pixelSkinDx,
+                                 int pixelSkinDy)
+    {
+        if (bounds.isEmpty())
+            return;
+
+        const auto frameStyle = getSkinTokens().frameStyle;
+        const bool useCraft   = (frameStyle == FrameStyle::machinedChrome
+                                 || frameStyle == FrameStyle::frostedGlass
+                                 || frameStyle == FrameStyle::neonTube
+                                 || frameStyle == FrameStyle::crtPhosphor);
+
+        juce::Colour fill = btnFace;
+        if (useCraft)
+        {
+            const bool active = pressed || activeLatched;
+            if (frameStyle == FrameStyle::machinedChrome)
+                fill = active ? pink100 : btnFace;
+            else if (frameStyle == FrameStyle::crtPhosphor)
+                fill = active ? sel : btnFace;
+            else if (frameStyle == FrameStyle::neonTube)
+            {
+                if (active)
+                    fill = sel;
+                else
+                    fill = (face.getPerceivedBrightness() < 0.45f)
+                               ? face.interpolatedWith (juce::Colours::black, 0.26f)
+                               : btnFace;
+            }
+            else // frostedGlass
+            {
+                fill = active ? sel : btnFace;
+            }
+
+            const auto st = pressed       ? ControlState::pressed
+                          : activeLatched ? ControlState::active
+                          : hovered       ? ControlState::hover
+                                          : ControlState::normal;
+            Craft::drawControlChrome (g, bounds, fill, st);
+        }
+        else
+        {
+            if (pressed || activeLatched)
+            {
+                fill = activeLatched ? pink300 : pink100;
+                drawPressed (g, bounds, fill);
+            }
+            else
+            {
+                fill = hovered ? pink200 : btnFace;
+                drawRaised (g, bounds, fill);
+            }
+        }
+
+        auto textRc = bounds;
+        if (pressed || activeLatched)
+            textRc.translate (1, 1);
+
+        const juce::Colour glyphInk = readableInkOn (fill);
+        SymbolGlyphs::drawIconGlyph (g, glyph, textRc, fontHeight, glyphInk, pixelSkinDx, pixelSkinDy);
+    }
+
+    void drawTitleBarCloseButton (juce::Graphics& g,
+                                  juce::Rectangle<int> bounds,
+                                  bool hovered,
+                                  bool pressed,
+                                  float fontHeight)
+    {
+        if (bounds.isEmpty())
+            return;
+
+        const float scale    = juce::jmax (0.5f, uiScale());
+        const float logicalH = (float) bounds.getHeight() / scale;
+        const float resolvedFontH = (fontHeight > 0.0f)
+                                        ? fontHeight
+                                        : (logicalH >= 17.5f
+                                               ? 12.0f
+                                               : (logicalH >= 15.0f
+                                                      ? 11.0f
+                                                      : juce::jlimit (8.5f, 11.0f, logicalH * 0.72f)));
+
+        const int pixelDx = (logicalH >= 17.5f) ? -1 : 0;
+        const int pixelDy = -1;
+        drawTitleBarIconButton (g, bounds, "x", hovered, pressed, false, resolvedFontH, pixelDx, pixelDy);
+    }
+
+    TitleBarCloseButton::TitleBarCloseButton (const juce::String& name)
+        : juce::Button (name)
+    {
+        setWantsKeyboardFocus (false);
+        setMouseClickGrabsKeyboardFocus (false);
+    }
+
+    void TitleBarCloseButton::paintButton (juce::Graphics& g,
+                                           bool shouldDrawButtonAsHighlighted,
+                                           bool shouldDrawButtonAsDown)
+    {
+        drawTitleBarCloseButton (g, getLocalBounds(), shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
     }
 
     // ======================================================

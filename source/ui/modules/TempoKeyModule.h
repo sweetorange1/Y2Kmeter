@@ -60,6 +60,7 @@ protected:
     void paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds) override;
     void layoutContent (juce::Rectangle<int> contentBounds) override;
     juce::Rectangle<int> getChromaKeyCanvas() override;
+    void onMeterOnlyModeChanged (bool enabled) override;
 
 private:
     // 绘制与点击命中共用同一套几何，避免两边算出来的列位置不一致

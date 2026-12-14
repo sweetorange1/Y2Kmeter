@@ -7,6 +7,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 
+#include <atomic>
 #include <cstring>
 
 namespace y2k::video_export
@@ -23,6 +24,7 @@ struct Mp4VideoEncoder::Impl
     CMAudioFormatDescriptionRef      audioFmt    = nullptr;
     bool                             openFlag    = false;
     bool                             usedHardware = true;
+    std::atomic<bool>                abortRequested { false };
     juce::String                     lastError;
 
     void releaseAll() noexcept
@@ -32,6 +34,12 @@ struct Mp4VideoEncoder::Impl
             CFRelease (audioFmt);
             audioFmt = nullptr;
         }
+       #if ! __has_feature(objc_arc)
+        if (adaptor != nil)    { [adaptor release];    }
+        if (videoInput != nil) { [videoInput release]; }
+        if (audioInput != nil) { [audioInput release]; }
+        if (writer != nil)     { [writer release];     }
+       #endif
         adaptor    = nil;
         videoInput = nil;
         audioInput = nil;
@@ -60,6 +68,7 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
 
         impl_->config = config;
         impl_->lastError.clear();
+        impl_->abortRequested.store (false, std::memory_order_release);
 
         if (config.width <= 0 || config.height <= 0 || (config.width & 1) != 0 || (config.height & 1) != 0)
         {
@@ -111,6 +120,9 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
 
         impl_->videoInput = [AVAssetWriterInput assetWriterInputWithMediaType: AVMediaTypeVideo
                                                                outputSettings: videoSettings];
+       #if ! __has_feature(objc_arc)
+        [impl_->videoInput retain];
+       #endif
         impl_->videoInput.expectsMediaDataInRealTime = NO;
 
         NSDictionary* pbAttrs = @{
@@ -121,6 +133,9 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
         impl_->adaptor = [AVAssetWriterInputPixelBufferAdaptor
             assetWriterInputPixelBufferAdaptorWithAssetWriterInput: impl_->videoInput
                                        sourcePixelBufferAttributes: pbAttrs];
+       #if ! __has_feature(objc_arc)
+        [impl_->adaptor retain];
+       #endif
 
         // AAC stereo audio stream
         NSDictionary* audioSettings = @{
@@ -131,6 +146,9 @@ bool Mp4VideoEncoder::open (const Mp4EncoderConfig& config)
         };
         impl_->audioInput = [AVAssetWriterInput assetWriterInputWithMediaType: AVMediaTypeAudio
                                                                outputSettings: audioSettings];
+       #if ! __has_feature(objc_arc)
+        [impl_->audioInput retain];
+       #endif
         impl_->audioInput.expectsMediaDataInRealTime = NO;
 
         AudioStreamBasicDescription asbd {};
@@ -189,10 +207,18 @@ bool Mp4VideoEncoder::writeVideoFrameNv12 (const uint8_t* nv12Data,
         if (nv12SizeBytes < expected)
             return false;
 
+        const double deadlineMs = juce::Time::getMillisecondCounterHiRes() + 10000.0;
         while (! impl_->videoInput.readyForMoreMediaData)
         {
-            if (impl_->writer.status == AVAssetWriterStatusFailed || impl_->writer.status == AVAssetWriterStatusCancelled)
+            if (impl_->abortRequested.load (std::memory_order_acquire)
+                || impl_->writer.status == AVAssetWriterStatusFailed
+                || impl_->writer.status == AVAssetWriterStatusCancelled)
                 return false;
+            if (juce::Time::getMillisecondCounterHiRes() >= deadlineMs)
+            {
+                impl_->lastError = "AVAssetWriter video input timed out waiting for readiness.";
+                return false;
+            }
             [NSThread sleepForTimeInterval: 0.001];
         }
 
@@ -251,10 +277,18 @@ bool Mp4VideoEncoder::writeAudioSamplesInt16 (const int16_t* interleavedStereo,
         if (! impl_->openFlag || impl_->audioInput == nil || impl_->audioFmt == nullptr || numFrames <= 0)
             return numFrames == 0;
 
+        const double deadlineMs = juce::Time::getMillisecondCounterHiRes() + 10000.0;
         while (! impl_->audioInput.readyForMoreMediaData)
         {
-            if (impl_->writer.status == AVAssetWriterStatusFailed || impl_->writer.status == AVAssetWriterStatusCancelled)
+            if (impl_->abortRequested.load (std::memory_order_acquire)
+                || impl_->writer.status == AVAssetWriterStatusFailed
+                || impl_->writer.status == AVAssetWriterStatusCancelled)
                 return false;
+            if (juce::Time::getMillisecondCounterHiRes() >= deadlineMs)
+            {
+                impl_->lastError = "AVAssetWriter audio input timed out waiting for readiness.";
+                return false;
+            }
             [NSThread sleepForTimeInterval: 0.001];
         }
 
@@ -295,10 +329,18 @@ bool Mp4VideoEncoder::finish()
         [impl_->writer finishWritingWithCompletionHandler: ^{
             dispatch_semaphore_signal (sem);
         }];
-        dispatch_semaphore_wait (sem, DISPATCH_TIME_FOREVER);
+        const long timedOut = dispatch_semaphore_wait (sem, dispatch_time (DISPATCH_TIME_NOW, (int64_t) 15 * NSEC_PER_SEC));
+       #if ! __has_feature(objc_arc)
+        dispatch_release (sem);
+       #endif
 
-        const bool ok = (impl_->writer.status == AVAssetWriterStatusCompleted);
-        if (! ok && impl_->writer.error != nil)
+        const bool ok = (timedOut == 0 && impl_->writer.status == AVAssetWriterStatusCompleted);
+        if (timedOut != 0)
+        {
+            [impl_->writer cancelWriting];
+            impl_->lastError = "AVAssetWriter finishWriting timed out.";
+        }
+        else if (! ok && impl_->writer.error != nil)
             impl_->lastError = juce::String::fromUTF8 ([impl_->writer.error.localizedDescription UTF8String]);
 
         impl_->releaseAll();
@@ -324,6 +366,8 @@ bool Mp4VideoEncoder::finish()
 
 void Mp4VideoEncoder::abort()
 {
+    if (impl_ != nullptr)
+        impl_->abortRequested.store (true, std::memory_order_release);
     @autoreleasepool
     {
         if (impl_->writer != nil)

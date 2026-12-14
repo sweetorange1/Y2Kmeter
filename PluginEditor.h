@@ -249,6 +249,8 @@ public:
 
     bool hasFloatingWindows() const noexcept     { return ! floatingWindows_.empty(); }
     int  getFloatingWindowCount() const noexcept { return (int) floatingWindows_.size(); }
+    ModulePanel* getFloatingModuleForTest (int index) const noexcept;
+    void         closeFloatingModuleForTest (ModulePanel* panel) { closeFloatingModule (panel); }
     bool hasActiveWinampModule() const noexcept;
     bool hasFloatingWinampWindow() const noexcept;
     bool hasActiveVirtuPet() const noexcept;
@@ -437,6 +439,15 @@ public:
     //   · initial 为 true 时代表从持久化引入初值，不回写 Processor（避免未变同步）。
     void applyLayoutLocked (bool locked, bool initial = false);
     bool isLayoutLocked() const noexcept { return layoutLocked; }
+    bool isPureMeterLocked() const noexcept;
+    void showPureMeterContextMenu (juce::Point<int> screenPos, ModulePanel* sourcePanel = nullptr);
+    void showFloatingModuleContextMenu (juce::Point<int> screenPos, ModulePanel& sourcePanel);
+    juce::PopupMenu::Options buildContextMenuOptionsAt (juce::Point<int> screenPos, ModulePanel* sourcePanel = nullptr);
+    juce::PopupMenu          buildPureMeterContextMenu (ModulePanel* sourcePanel = nullptr) const;
+    juce::PopupMenu          buildFloatingModuleContextMenu (ModulePanel& sourcePanel) const;
+    bool isChromeRevealedForTest() const noexcept { return chromeRevealed; }
+    bool isChromeHiddenOverlayVisibleForTest() const noexcept;
+    bool isUserResizeGateBlockedForTest() const noexcept;
 
 private:
     // 初始化字体、LookAndFeel、ModuleWorkspace
@@ -642,6 +653,7 @@ private:
 
     juce::Image desktopCacheImage;
     juce::Rectangle<int> desktopCacheBounds;
+    bool desktopCacheIncludeLogo = true;
     bool desktopCacheDirty = true;
 
     Y2KmeterAudioProcessor& processor;

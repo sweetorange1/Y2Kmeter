@@ -27,10 +27,11 @@ using ItemId = uint64_t;
 constexpr uint32_t kAppId = 4972120u;
 
 // Namespaced ItemId encoding for iisaacbeats.cn Community Web Workshop items so
-// Steam PublishedFileId (~10 digits) and self-hosted W<id> / mirrored S<id>
-// never collide in caches, selection state, or vote tables.
+// Steam PublishedFileId (~10 digits), self-hosted W<id>, mirrored S<id>, and
+// pending/rejected community submissions SUB-<hex> never collide with 0 or each other.
 constexpr ItemId kCommunityWebIdBit   = (1ull << 62); // Community direct W<id>
 constexpr ItemId kCommunitySteamIdBit = (1ull << 63); // Community-synced Steam S<id>
+constexpr ItemId kCommunitySubIdMask  = (kCommunityWebIdBit | kCommunitySteamIdBit); // Pending/Rejected SUB-<hex>
 constexpr ItemId kCommunityRawIdMask  = ((1ull << 62) - 1ull);
 
 enum class ActiveSource : int
@@ -38,6 +39,36 @@ enum class ActiveSource : int
     steam        = 0,
     communityWeb = 1
 };
+
+enum class SubmissionStatus : int
+{
+    published = 0, // Normal live Steam or approved Community Web item
+    pending   = 1, // Community Web submission awaiting manual review
+    rejected  = 2  // Community Web submission rejected by reviewer
+};
+
+inline bool isCommunitySubmissionId (ItemId id) noexcept
+{
+    return (id & kCommunitySubIdMask) == kCommunitySubIdMask && (id & kCommunityRawIdMask) != 0;
+}
+
+inline ItemId encodeCommunitySubmissionId (const std::string& subCode) noexcept
+{
+    if (subCode.empty())
+        return 0;
+    uint64_t h = 14695981039346656037ull; // FNV-1a 64-bit
+    for (unsigned char c : subCode)
+    {
+        if (c >= 'a' && c <= 'z')
+            c = static_cast<unsigned char> (c - 'a' + 'A');
+        h ^= static_cast<uint64_t> (c);
+        h *= 1099511628211ull;
+    }
+    uint64_t raw = h & kCommunityRawIdMask;
+    if (raw == 0)
+        raw = 1;
+    return kCommunitySubIdMask | raw;
+}
 
 inline ItemId encodeCommunityItemId (bool isSteamSource, uint64_t rawId) noexcept
 {
@@ -53,6 +84,12 @@ inline bool isCommunityItemId (ItemId id) noexcept
 
 inline bool decodeCommunityItemId (ItemId id, bool& outIsSteamSource, uint64_t& outRawId) noexcept
 {
+    if (isCommunitySubmissionId (id))
+    {
+        outIsSteamSource = false;
+        outRawId         = 0;
+        return false;
+    }
     if ((id & kCommunitySteamIdBit) != 0)
     {
         outIsSteamSource = true;
@@ -128,6 +165,10 @@ struct ItemInfo
     uint64_t                 subscriptions = 0;
     Visibility               visibility    = Visibility::publicVis;
 
+    SubmissionStatus         submissionStatus = SubmissionStatus::published;
+    std::string              submissionCode;   // Non-empty ("SUB-XXXXXXXX") for pending/rejected community submissions
+    std::string              rejectReason;     // Optional moderation reason when rejected
+
     LocalItemState           local;
 };
 
@@ -152,6 +193,7 @@ struct QueryResult
 struct PublishRequest
 {
     ItemId                   existingItemId = 0; // 0 = create new item
+    std::string              existingSubmissionCode; // Non-empty = revise & resubmit pending/rejected SUB-XXXX
     std::string              title;
     std::string              description;
     std::string              changeNote;

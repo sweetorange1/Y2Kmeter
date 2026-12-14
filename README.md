@@ -84,7 +84,7 @@ Y2Kmeter v2.1.0 起内置完整 **Milkdrop 可视化引擎**：
 
 ```bash
 # 克隆仓库
-git clone https://github.com/iisaacbeats/Y2Kmeter.git
+git clone https://github.com/sweetorange1/Y2Kmeter.git
 cd Y2Kmeter
 
 # CMake 配置 & 构建（Release）

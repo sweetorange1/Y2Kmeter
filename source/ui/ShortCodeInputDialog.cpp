@@ -114,26 +114,12 @@ public:
         g.setColour (PinkXP::dark);
         g.drawRect (b, 2);
 
-        // Title bar
-        g.setColour (PinkXP::sel);
-        g.fillRect (titleBarRc_);
-        g.setColour (PinkXP::dark);
-        g.fillRect (titleBarRc_.getX(), titleBarRc_.getBottom() - 2, titleBarRc_.getWidth(), 2);
-        g.setColour (PinkXP::readableInkOn (PinkXP::sel));
-        g.setFont (PinkXP::getNoteFont (12.0f, juce::Font::bold));
-        g.drawText (y2k::tr ("Import Desk Short Code"),
-                    titleBarRc_.withTrimmedLeft (PinkXP::ui (10)).withTrimmedRight (PinkXP::ui (30)),
-                    juce::Justification::centredLeft, true);
+        // Title bar (unified PinkXP title bar + unified close button)
+        PinkXP::drawPinkTitleBar (g, titleBarRc_, y2k::tr ("Import Desk Short Code"), 10.5f);
+        g.setColour (PinkXP::titleBarDividerColour());
+        g.fillRect (titleBarRc_.getX(), titleBarRc_.getBottom(), titleBarRc_.getWidth(), 1);
 
-        // Close [X]
-        {
-            const auto fill = closeHover_ ? PinkXP::danger : PinkXP::btnFace;
-            PinkXP::drawRaised (g, closeRc_, fill);
-            g.setColour (closeHover_ ? juce::Colours::white : PinkXP::readableInkOn (fill));
-            const auto cr = closeRc_.reduced (PinkXP::ui (5)).toFloat();
-            g.drawLine (cr.getX(), cr.getY(), cr.getRight(), cr.getBottom(), 1.8f);
-            g.drawLine (cr.getRight(), cr.getY(), cr.getX(), cr.getBottom(), 1.8f);
-        }
+        PinkXP::drawTitleBarCloseButton (g, closeRc_, closeHover_, false);
 
         // Subtitle hint
         g.setColour (PinkXP::readableInkOn (PinkXP::face).withAlpha (0.85f));
@@ -183,10 +169,7 @@ public:
         auto b = getLocalBounds().reduced (2);
         const int titleH = PinkXP::ui (26);
         titleBarRc_ = b.removeFromTop (titleH);
-        const int closeSz = PinkXP::ui (18);
-        closeRc_ = { titleBarRc_.getRight() - closeSz - PinkXP::ui (5),
-                     titleBarRc_.getCentreY() - closeSz / 2,
-                     closeSz, closeSz };
+        closeRc_ = PinkXP::computeTitleBarCloseButtonBounds (titleBarRc_);
 
         auto body = b.reduced (PinkXP::ui (12), PinkXP::ui (10));
         hintRc_ = body.removeFromTop (PinkXP::ui (20));

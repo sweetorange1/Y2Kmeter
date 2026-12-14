@@ -30,7 +30,11 @@ namespace detail
 
 inline juce::String getAudioFileWildcard()
 {
+   #if JUCE_MAC
+    return "*.mp3;*.wav;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.aiff;*.aif;*.mp4;*.caf";
+   #else
     return "*.mp3;*.wav;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.wma;*.aiff;*.aif;*.opus;*.mp4;*.webm;*.mka;*.caf;*.wv";
+   #endif
 }
 
 inline bool isSupportedAudioPath (const juce::String& path)
@@ -39,11 +43,17 @@ inline bool isSupportedAudioPath (const juce::String& path)
     if (ext.isEmpty())
         return false;
 
+   #if JUCE_MAC
+    return ext == ".mp3"  || ext == ".wav"  || ext == ".wave" || ext == ".flac"
+        || ext == ".m4a"  || ext == ".aac"  || ext == ".ogg"  || ext == ".oga"
+        || ext == ".aiff" || ext == ".aif"  || ext == ".mp4"  || ext == ".caf";
+   #else
     return ext == ".mp3"  || ext == ".wav"  || ext == ".wave" || ext == ".flac"
         || ext == ".m4a"  || ext == ".aac"  || ext == ".ogg"  || ext == ".oga"
         || ext == ".wma"  || ext == ".aiff" || ext == ".aif"  || ext == ".opus"
         || ext == ".mp4"  || ext == ".webm" || ext == ".mka"  || ext == ".caf"
         || ext == ".wv";
+   #endif
 }
 
 inline bool isSupportedAudioFile (const juce::File& f)
