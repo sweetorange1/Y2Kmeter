@@ -4730,7 +4730,8 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             }
         }
 
-        if (targetEd != nullptr && ! targetEd->editorBeingDestructed.load (std::memory_order_acquire))
+        if (targetEd != nullptr && ! targetEd->isPluginHost
+            && ! targetEd->editorBeingDestructed.load (std::memory_order_acquire))
             targetEd->openExportVideoDialogWithAudio (savedAudioFile);
     });
     Y2K_LOG ("[boot] PluginEditor ctor begin");
@@ -5035,15 +5036,13 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         if (! editorBeingDestructed && onMilkdropPresenceChanged)
             onMilkdropPresenceChanged();
     };
+    if (! isPluginHost)
     {
         juce::Component::SafePointer<Y2KmeterAudioProcessorEditor> safeSelf (this);
-        const bool pluginHostMode = isPluginHost;
-        workspace->canHandleDroppedAudioFile = [pluginHostMode] (const juce::File& file)
+        workspace->canHandleDroppedAudioFile = [] (const juce::File& file)
         {
-            if (y2k::audio_formats::isSupportedAudioFile (file))
-                return true;
-            return ! pluginHostMode
-                && y2k::winamp::WinampAudioEngine::isLikelyAudioOrPlaylistFile (file);
+            return y2k::audio_formats::isSupportedAudioFile (file)
+                || y2k::winamp::WinampAudioEngine::isLikelyAudioOrPlaylistFile (file);
         };
         workspace->onAudioFilesDropped = [safeSelf] (const juce::StringArray& audioFiles)
         {
@@ -5834,63 +5833,64 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
         }
     };
 
-    // 4.05b2) Steam Workshop 入口（仅 Steam Standalone 可见，非 Steam / VST3 完全隐藏）
-    //   · onWorkshopClicked        → 预设下拉「从创意工坊下载预设」（Explore 发现工坊页）
-    //   · onWorkshopPublishClicked → 预设下拉「分享到创意工坊」（+ Publish 发布页，整套方案）
-    //   · onPaletteWorkshopClicked → 调色板底部「创意工坊」按钮（+ Publish 发布页，纯配色）
-    workspace->onWorkshopClicked = [this]()
-    {
-        openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
-    };
-    workspace->onWorkshopPublishClicked = [this]()
-    {
-        openWorkshopWindow (3 /*Publish*/, 0 /*Full Setup*/);
-    };
-    workspace->onPaletteWorkshopClicked = [this]()
-    {
-        openWorkshopWindow (3 /*Publish*/, 2 /*Palette*/);
-    };
+    // 4.05b2) 应用级桌面/分享/创作功能入口（仅 Standalone 暴露，VST3/AU 插件宿主完全屏蔽）：
+    //   · 创意工坊（下载/发布/调色板）、首启 5 秒向导、OBS 采集帮助
+    //   · 3 秒桌搭分享卡、离线导出音乐视频 MP4、一键复制/导入桌搭短口令
     y2k::workshop_web::retainClientLifecycle();
     if (! isPluginHost)
-        y2k::workshop_web::ensureRegistered();
-    workspace->setWorkshopUiVisible (! isPluginHost && y2k::steam::workshop::anyWorkshopBackendLinked());
-    workspace->onOnboardingWizardClicked = [this]()
     {
-        openOnboardingWizard();
-    };
-    workspace->onOpenObsGuideClicked = [this]()
-    {
-        openObsGuideDialog();
-    };
-    workspace->onOpenShareCardClicked = [this]()
-    {
-        openShareCardDialog();
-    };
-    workspace->onOpenExportVideoClicked = [this]()
-    {
-        openExportVideoDialog();
-    };
-    workspace->onCopyDeskShortCodeClicked = [this]()
-    {
-        copyCurrentDeskShortCode (true);
-    };
-    workspace->onPasteDeskShortCodeClicked = [this]()
-    {
-        openShortCodeInputDialog();
-    };
-    workspace->onApplyShortCodeBannerClicked = [this] (const juce::String& token)
-    {
-        applyDeskShortCodeText (token);
-    };
-    workspace->onDismissShortCodeBannerClicked = [this] (const juce::String& token)
-    {
-        if (token.isNotEmpty())
+        workspace->onWorkshopClicked = [this]()
         {
-            const auto digest = y2k::preset::computeShortCodeDigest (token);
-            if (! dismissedShortCodeDigests_.contains (digest))
-                dismissedShortCodeDigests_.add (digest);
-        }
-    };
+            openWorkshopWindow (0 /*Explore*/, 0 /*Full Setup*/);
+        };
+        workspace->onWorkshopPublishClicked = [this]()
+        {
+            openWorkshopWindow (3 /*Publish*/, 0 /*Full Setup*/);
+        };
+        workspace->onPaletteWorkshopClicked = [this]()
+        {
+            openWorkshopWindow (3 /*Publish*/, 2 /*Palette*/);
+        };
+        y2k::workshop_web::ensureRegistered();
+        workspace->onOnboardingWizardClicked = [this]()
+        {
+            openOnboardingWizard();
+        };
+        workspace->onOpenObsGuideClicked = [this]()
+        {
+            openObsGuideDialog();
+        };
+        workspace->onOpenShareCardClicked = [this]()
+        {
+            openShareCardDialog();
+        };
+        workspace->onOpenExportVideoClicked = [this]()
+        {
+            openExportVideoDialog();
+        };
+        workspace->onCopyDeskShortCodeClicked = [this]()
+        {
+            copyCurrentDeskShortCode (true);
+        };
+        workspace->onPasteDeskShortCodeClicked = [this]()
+        {
+            openShortCodeInputDialog();
+        };
+        workspace->onApplyShortCodeBannerClicked = [this] (const juce::String& token)
+        {
+            applyDeskShortCodeText (token);
+        };
+        workspace->onDismissShortCodeBannerClicked = [this] (const juce::String& token)
+        {
+            if (token.isNotEmpty())
+            {
+                const auto digest = y2k::preset::computeShortCodeDigest (token);
+                if (! dismissedShortCodeDigests_.contains (digest))
+                    dismissedShortCodeDigests_.add (digest);
+            }
+        };
+    }
+    workspace->setWorkshopUiVisible (! isPluginHost && y2k::steam::workshop::anyWorkshopBackendLinked());
 
 #if JUCE_WINDOWS
     // 4.05c) stick 模式按钮（Windows 专属）：STICK 进入 / X 退出 / 四边菜单选择
@@ -9074,7 +9074,11 @@ std::unique_ptr<ModulePanel> Y2KmeterAudioProcessorEditor::createModule(ModuleTy
             return std::make_unique<TempoKeyModule>(processor.getAnalyserHub());
 
         case ModuleType::recorder:
-            return std::make_unique<RecorderModule>(processor.getAnalyserHub());
+        {
+            auto rec = std::make_unique<RecorderModule>(processor.getAnalyserHub());
+            rec->setExportMvEnabled (! isPluginHost);
+            return rec;
+        }
 
         case ModuleType::systemMonitor:
             return std::make_unique<SystemMonitorModule>();
@@ -9850,6 +9854,7 @@ bool Y2KmeterAudioProcessorEditor::TopLevelUndoKeyListener::keyPressed (
         return true;
     }
 
+    if (! editor_.isPluginHost)
     {
         const auto mods = key.getModifiers();
         const int  code = key.getKeyCode();
@@ -11226,7 +11231,7 @@ bool Y2KmeterAudioProcessorEditor::closeWinampFromTray()
 
 void Y2KmeterAudioProcessorEditor::handleAudioFilesDroppedOnMainWindow (const juce::StringArray& audioFiles)
 {
-    if (editorBeingDestructed || isMilkdropExportBusy() || workspace == nullptr || audioFiles.isEmpty())
+    if (isPluginHost || editorBeingDestructed || isMilkdropExportBusy() || workspace == nullptr || audioFiles.isEmpty())
         return;
 
     juce::File firstSupportedAudio;
@@ -12369,13 +12374,13 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildPureMeterContextMenu (ModuleP
     if (canRemoveFloating)
         menu.addItem (4, y2k::tr ("Remove This Module"));
 
-    menu.addSeparator();
-    menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
-    if (! isPluginHost && y2k::steam::workshop::anyWorkshopBackendLinked())
-        menu.addItem (6, y2k::tr ("Upload to Workshop..."));
-
     if (! isPluginHost)
     {
+        menu.addSeparator();
+        menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+        if (y2k::steam::workshop::anyWorkshopBackendLinked())
+            menu.addItem (6, y2k::tr ("Upload to Workshop..."));
+
         menu.addSeparator();
         menu.addItem (2, y2k::tr ("Always on Top"), true, alwaysOnTopActive);
         menu.addItem (3, y2k::tr ("Close Y2Kmeter"));
@@ -12390,8 +12395,11 @@ juce::PopupMenu Y2KmeterAudioProcessorEditor::buildFloatingModuleContextMenu (Mo
     if (sourcePanel.isFloating() && findFloatingWindowFor (&sourcePanel) != nullptr)
         menu.addItem (4, y2k::tr ("Remove This Module"));
 
-    menu.addSeparator();
-    menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+    if (! isPluginHost)
+    {
+        menu.addSeparator();
+        menu.addItem (5, y2k::tr ("Export Video (MP4)..."));
+    }
     return menu;
 }
 
@@ -12425,7 +12433,7 @@ void Y2KmeterAudioProcessorEditor::showPureMeterContextMenu (juce::Point<int> sc
                             ed->closeFloatingModule (p);
             });
         }
-        else if (result == 5)
+        else if (result == 5 && ! self->isPluginHost)
         {
             self->openExportVideoDialog();
         }
@@ -12470,7 +12478,7 @@ void Y2KmeterAudioProcessorEditor::showFloatingModuleContextMenu (juce::Point<in
                             ed->closeFloatingModule (p);
             });
         }
-        else if (result == 5)
+        else if (result == 5 && ! self->isPluginHost)
         {
             self->openExportVideoDialog();
         }
@@ -13579,8 +13587,8 @@ bool Y2KmeterAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
       setChromeVisible (true);
       return true;
   }
-  // P09: Ctrl+Shift+S (macOS Cmd+Shift+S) -> 3 秒桌搭分享卡（TextEditor 编辑期间严格让行，绝不干扰 DAW 空格键）
-  if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+  // P09: Ctrl+Shift+S (macOS Cmd+Shift+S) -> 3 秒桌搭分享卡（仅 Standalone，VST3/AU 绝不抢占宿主另存为快捷键）
+  if (! isPluginHost && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
   {
       const auto mods = key.getModifiers();
       const int  code = key.getKeyCode();
@@ -19709,6 +19717,9 @@ juce::String Y2KmeterAudioProcessorEditor::getActiveWorkshopItemId() const
 
 void Y2KmeterAudioProcessorEditor::applyVerticalFramePreset (y2k::preset::VerticalFramePresetId id)
 {
+    if (isPluginHost)
+        return;
+
     // 严格遵守「预设只改布局」原则：仅切换 9:16 竖屏窗口尺寸与瓦片排布，
     // 绝不改动用户当前主题色、皮肤、背景模式或底栏状态！
     const auto lp = (id == y2k::preset::VerticalFramePresetId::crtUnderground)
@@ -19928,7 +19939,7 @@ void Y2KmeterAudioProcessorEditor::requestShareCardWorkspaceCapture (std::functi
 
 void Y2KmeterAudioProcessorEditor::openShareCardDialog()
 {
-    if (editorBeingDestructed)
+    if (isPluginHost || editorBeingDestructed)
         return;
 
     auto buildCurrentMeta = [this]()
@@ -20085,7 +20096,7 @@ bool Y2KmeterAudioProcessorEditor::isExportVideoDialogOpen() const noexcept
 
 void Y2KmeterAudioProcessorEditor::openExportVideoDialogWithAudio (const juce::File& audioFile)
 {
-    if (editorBeingDestructed)
+    if (isPluginHost || editorBeingDestructed)
         return;
 
     openExportVideoDialog();
@@ -20100,7 +20111,7 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialogWithAudio (const juce::F
 
 void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
 {
-    if (editorBeingDestructed)
+    if (isPluginHost || editorBeingDestructed)
         return;
 
     if (exportVideoDialog_ != nullptr)
@@ -20841,6 +20852,9 @@ void Y2KmeterAudioProcessorEditor::requestLiveMilkdropPreviewSnapshot()
 
 void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initialPublishKind)
 {
+    if (isPluginHost || editorBeingDestructed)
+        return;
+
     y2k::workshop_web::retainClientLifecycle();
     if (! isPluginHost)
         y2k::workshop_web::ensureRegistered();
@@ -21003,6 +21017,8 @@ void Y2KmeterAudioProcessorEditor::openWorkshopWindow (int initialTab, int initi
 
 juce::String Y2KmeterAudioProcessorEditor::copyCurrentDeskShortCode (bool writeOsClipboard)
 {
+    if (isPluginHost)
+        return {};
     const auto pkg = captureCurrentWorkshopPreset (
         y2k::preset::PresetKind::fullSetup,
         activePresetDisplayName_.trim(),
@@ -21037,6 +21053,8 @@ juce::String Y2KmeterAudioProcessorEditor::copyCurrentDeskShortCode (bool writeO
 
 void Y2KmeterAudioProcessorEditor::openShortCodeInputDialog (const juce::String& initialText)
 {
+    if (isPluginHost || editorBeingDestructed)
+        return;
     if (shortCodeInputDialog_ != nullptr)
     {
         shortCodeInputDialog_->setVisible (true);
@@ -21067,6 +21085,8 @@ void Y2KmeterAudioProcessorEditor::openShortCodeInputDialog (const juce::String&
 
 bool Y2KmeterAudioProcessorEditor::applyDeskShortCodeText (const juce::String& rawText, juce::String* outError)
 {
+    if (isPluginHost)
+        return false;
     const auto decoded = y2k::preset::decodeDeskShortCode (rawText);
     if (! decoded.isValid())
     {
@@ -21084,7 +21104,7 @@ bool Y2KmeterAudioProcessorEditor::applyDeskShortCodeText (const juce::String& r
 bool Y2KmeterAudioProcessorEditor::applyDecodedDeskShortCode (const y2k::preset::DecodedShortCode& decoded,
                                                               juce::String* outError)
 {
-    if (! decoded.isValid())
+    if (isPluginHost || ! decoded.isValid())
         return false;
 
     const auto digest = y2k::preset::computeShortCodeDigest (decoded.canonicalToken);
@@ -21121,7 +21141,7 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
                                                               uint64_t itemId,
                                                               juce::String* outError)
 {
-    if (itemId == 0)
+    if (isPluginHost || itemId == 0)
         return false;
 
     // 1) Fast local path: if Steam UGC already has this Steam item installed locally, apply instantly
@@ -21185,7 +21205,7 @@ bool Y2KmeterAudioProcessorEditor::applyCloudWorkshopPointer (bool isSteamSource
 
 bool Y2KmeterAudioProcessorEditor::checkClipboardForDeskShortCode (const juce::String& overrideClipboardText)
 {
-    if (editorBeingDestructed || workspace == nullptr || isExportVideoDialogOpen())
+    if (isPluginHost || editorBeingDestructed || workspace == nullptr || isExportVideoDialogOpen())
         return false;
 
     const bool isTestOverride = overrideClipboardText.isNotEmpty();

@@ -244,21 +244,33 @@ bool RecorderModule::syncSavedFileFromRecorder()
     return false;
 }
 
+void RecorderModule::setExportMvEnabled (bool enabled)
+{
+    if (exportMvEnabled_ == enabled)
+        return;
+    exportMvEnabled_ = enabled;
+    syncFooterActionButtons();
+    layoutContent (getContentBounds());
+    repaint();
+}
+
 void RecorderModule::syncFooterActionButtons()
 {
-    const bool showActions = ! isMeterOnlyMode() && hasSavedAudioActions();
+    const bool showActions  = ! isMeterOnlyMode() && hasSavedAudioActions();
+    const bool showExportMv = showActions && exportMvEnabled_;
     if (openFolderButton.isVisible() != showActions)
         openFolderButton.setVisible (showActions);
-    if (exportMvButton.isVisible() != showActions)
-        exportMvButton.setVisible (showActions);
+    if (exportMvButton.isVisible() != showExportMv)
+        exportMvButton.setVisible (showExportMv);
 
     if (showActions && lastSavedAudioFile_ != juce::File())
     {
         const auto fn = lastSavedAudioFile_.getFileName();
         openFolderButton.setTooltip (y2k::help::make ("Open Folder",
             y2k::trf ("SAVED: {0}", fn)));
-        exportMvButton.setTooltip (y2k::help::make ("Export MV",
-            y2k::trf ("SAVED: {0}", fn)));
+        if (showExportMv)
+            exportMvButton.setTooltip (y2k::help::make ("Export MV",
+                y2k::trf ("SAVED: {0}", fn)));
     }
 }
 
@@ -275,7 +287,7 @@ void RecorderModule::openSavedAudioFolder()
 
 void RecorderModule::triggerExportMv()
 {
-    if (! hasSavedAudioActions())
+    if (! exportMvEnabled_ || ! hasSavedAudioActions())
         return;
 
     std::function<void (juce::Component*, const juce::File&)> handlerCopy;
@@ -380,10 +392,18 @@ RecorderModule::Rects RecorderModule::computeRects (juce::Rectangle<int> content
     {
         const int actionH = PinkXP::ui (area.getHeight() >= PinkXP::ui (168) ? 20 : 18);
         r.footer = area.removeFromBottom (actionH);
-        const int btnGap = PinkXP::ui (4);
-        const int leftW  = juce::jmax (0, (r.footer.getWidth() - btnGap) / 2);
-        r.openFolderBtn  = r.footer.withWidth (leftW);
-        r.exportMvBtn    = r.footer.withTrimmedLeft (leftW + btnGap);
+        if (exportMvEnabled_)
+        {
+            const int btnGap = PinkXP::ui (4);
+            const int leftW  = juce::jmax (0, (r.footer.getWidth() - btnGap) / 2);
+            r.openFolderBtn  = r.footer.withWidth (leftW);
+            r.exportMvBtn    = r.footer.withTrimmedLeft (leftW + btnGap);
+        }
+        else
+        {
+            r.openFolderBtn  = r.footer;
+            r.exportMvBtn    = {};
+        }
         area.removeFromBottom (PinkXP::ui (3));
 
         if (area.getHeight() >= PinkXP::ui (154))

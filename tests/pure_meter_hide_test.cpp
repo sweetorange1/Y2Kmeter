@@ -719,6 +719,15 @@ void testVst3PluginHostPureMeterHide()
         simulateRightClick (*mod, { 30.0f, 30.0f });
         check (vstMenuCount == 1, "T2.3c VST3 right-clicking meter triggers Pure-Meter exit context menu");
         ws->onPureMeterContextMenuRequested = std::move (origCb);
+
+        const auto vstMenu = ed->buildPureMeterContextMenu (mod);
+        bool vstExitEn = false;
+        check (menuHasItem (vstMenu, 1, &vstExitEn) && vstExitEn
+                   && ! menuHasItem (vstMenu, 5)
+                   && ! menuHasItem (vstMenu, 6)
+                   && ! menuHasItem (vstMenu, 2)
+                   && ! menuHasItem (vstMenu, 3),
+               "T2.3c2 VST3 Pure-Meter context menu keeps Exit Hide and omits app-level Export Video / Workshop / Always on Top / Close");
     }
 
     const bool vstEsc = ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));

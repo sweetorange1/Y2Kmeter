@@ -26,6 +26,7 @@
 #include "source/ui/PresetAccordionPopup.h"
 #include "source/ui/ShareCardDialog.h"
 #include "source/ui/WinWicImageLoader.h"
+#include "source/ui/modules/RecorderModule.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -326,10 +327,12 @@ namespace
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
 
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
         Y2KmeterAudioProcessor processor;
         auto editor = std::unique_ptr<Y2KmeterAudioProcessorEditor> (
             dynamic_cast<Y2KmeterAudioProcessorEditor*> (processor.createEditor()));
-        expect (editor != nullptr, "created live offscreen editor");
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        expect (editor != nullptr && ! editor->isPluginHostMode(), "created live offscreen Standalone editor");
         if (editor == nullptr)
             return;
 
@@ -1541,6 +1544,146 @@ namespace
 
         tmpDir.deleteRecursively();
     }
+
+    // 10) VST3 / AU Plugin Host Isolation Regression:
+    //     All standalone/app-level creation & sharing features (Export Video, Desk Share Card,
+    //     Copy/Import Desk Short Code, Clipboard Auto-Detect, Community/Steam Workshop,
+    //     OBS Guide, Quick Setup Wizard, Audio File Drop -> Export Video, Recorder Export MV,
+    //     and Ctrl+Shift+S Share Card shortcut) MUST be completely hidden & blocked in VST3/AU!
+    void testPluginHostBlocksAllAppLevelFeatures()
+    {
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_VST3);
+        Y2KmeterAudioProcessor processor;
+        auto editor = std::unique_ptr<Y2KmeterAudioProcessorEditor> (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (processor.createEditor()));
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+
+        expect (editor != nullptr && editor->isPluginHostMode(), "VST3 editor constructed in plugin host mode");
+        if (editor == nullptr)
+            return;
+
+        editor->setBounds (0, 0, 960, 620);
+        editor->resized();
+        auto* ws = editor->getWorkspace();
+        expect (ws != nullptr, "VST3 editor has workspace");
+        if (ws == nullptr)
+            return;
+
+        // 1) All app-level workspace callbacks must be unwired (null) in VST3
+        expect (ws->onOpenExportVideoClicked == nullptr
+                    && ws->onOpenShareCardClicked == nullptr
+                    && ws->onCopyDeskShortCodeClicked == nullptr
+                    && ws->onPasteDeskShortCodeClicked == nullptr
+                    && ws->onApplyShortCodeBannerClicked == nullptr
+                    && ws->onOpenObsGuideClicked == nullptr
+                    && ws->onOnboardingWizardClicked == nullptr
+                    && ws->onWorkshopClicked == nullptr
+                    && ws->onWorkshopPublishClicked == nullptr
+                    && ws->onPaletteWorkshopClicked == nullptr
+                    && ws->onAudioFilesDropped == nullptr
+                    && ws->canHandleDroppedAudioFile == nullptr,
+                "VST3 unwires all app-level Export Video / Share Card / Short Code / Workshop / OBS / Wizard / AudioDrop callbacks");
+
+        // 2) Preset dropdown in VST3 exposes ONLY Save/Load local presets (zero app-level actions or built-in layout groups)
+        const auto acc = ws->buildPresetAccordionState();
+        bool hasSaveLocal = false, hasLoadLocal = false, hasBlockedUtility = false;
+        for (const auto& u : acc.utilityItems)
+        {
+            if (u.icon == y2k::ui::PresetAccordionIcon::saveLocal)      hasSaveLocal = true;
+            else if (u.icon == y2k::ui::PresetAccordionIcon::loadLocal) hasLoadLocal = true;
+            else if (u.icon == y2k::ui::PresetAccordionIcon::exportVideo
+                     || u.icon == y2k::ui::PresetAccordionIcon::shareCard
+                     || u.icon == y2k::ui::PresetAccordionIcon::copyCode
+                     || u.icon == y2k::ui::PresetAccordionIcon::pasteCode
+                     || u.icon == y2k::ui::PresetAccordionIcon::workshopShare
+                     || u.icon == y2k::ui::PresetAccordionIcon::workshopDownload
+                     || u.icon == y2k::ui::PresetAccordionIcon::obsGuide
+                     || u.icon == y2k::ui::PresetAccordionIcon::quickWizard)
+            {
+                hasBlockedUtility = true;
+            }
+        }
+        expect (hasSaveLocal && hasLoadLocal && ! hasBlockedUtility && acc.groups.empty(),
+                "VST3 preset menu keeps Save/Load Local Preset and strips all app-level actions");
+
+        // 3) Narrow toolbar More overflow bar must NOT show Share Card or Export Video buttons in VST3
+        editor->setBounds (0, 0, 520, 480);
+        editor->resized();
+        ws->setToolbarOverflowExpandedForTest (true);
+        expect (! ws->isOverflowShareCardButtonVisibleForTest()
+                    && ! ws->isOverflowExportVideoButtonVisibleForTest(),
+                "VST3 More overflow panel hides both Share Card and Export Video buttons");
+
+        // 4) Pure-Meter Hide context menu in VST3 must NOT include Export Video (5), Workshop (6), Always on Top (2), or Close (3)
+        {
+            const auto pmMenu = editor->buildPureMeterContextMenu (ws->getModule (0));
+            bool hasExit = false, hasBlockedItem = false;
+            juce::PopupMenu::MenuItemIterator it (pmMenu, true);
+            while (it.next())
+            {
+                const int id = it.getItem().itemID;
+                if (id == 1) hasExit = true;
+                if (id == 2 || id == 3 || id == 5 || id == 6) hasBlockedItem = true;
+            }
+            expect (hasExit && ! hasBlockedItem,
+                    "VST3 Pure-Meter context menu shows Exit Hide only (no Export Video / Workshop / Always on Top / Close)");
+        }
+
+        // 5) Ctrl+Shift+S / Cmd+Shift+S must NOT hijack DAW Save As or open Share Card in VST3
+        {
+           #if JUCE_MAC
+            const juce::KeyPress shareKey ('S', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0);
+           #else
+            const juce::KeyPress shareKey ('S', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 0);
+           #endif
+            const bool stolen = editor->keyPressed (shareKey);
+            expect (! stolen && ! editor->isShareCardDialogOpen(),
+                    "VST3 does not intercept Ctrl/Cmd+Shift+S or open Share Card dialog");
+        }
+
+        // 6) Direct defense-in-depth calls to app-level entry points must cleanly no-op in VST3
+        {
+            editor->openExportVideoDialog();
+            editor->openShareCardDialog();
+            editor->openObsGuideDialog();
+            editor->openOnboardingWizard();
+            editor->openShortCodeInputDialog();
+            const auto copied = editor->copyCurrentDeskShortCode (false);
+            const auto enc = y2k::preset::encodeDeskShortCode (makeRichSamplePackage());
+            const bool detected = editor->checkClipboardForDeskShortCode (enc.code);
+            juce::String err;
+            const bool applied = editor->applyDeskShortCodeText (enc.code, &err);
+            expect (! editor->isExportVideoDialogOpen()
+                        && ! editor->isShareCardDialogOpen()
+                        && ! editor->isObsGuideDialogOpen()
+                        && ! editor->isOnboardingActive()
+                        && copied.isEmpty()
+                        && ! detected
+                        && ! applied
+                        && ! ws->isShortCodeImportBannerVisible(),
+                    "VST3 entry-point guards block Export Video, Share Card, OBS, Onboarding, and Desk Short Codes");
+        }
+
+        // 7) RecorderModule in VST3 hides Export MV button even when a saved WAV exists
+        {
+            auto* recPanel = ws->addModuleByType (ModuleType::recorder);
+            auto* rec = dynamic_cast<RecorderModule*> (recPanel);
+            expect (rec != nullptr, "VST3 can still instantiate RecorderModule for local audio capture");
+            if (rec != nullptr)
+            {
+                const auto dummyWav = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                          .getChildFile ("y2k_vst3_rec_dummy.wav");
+                dummyWav.replaceWithText ("RIFF");
+                rec->setBounds (16, 16, 260, 220);
+                rec->setLastSavedAudioFileForTest (dummyWav);
+                expect (! rec->isExportMvEnabled() && ! rec->isExportMvButtonVisibleForTest(),
+                        "VST3 RecorderModule disables and hides Export MV button");
+                dummyWav.deleteFile();
+            }
+        }
+
+        editor.reset();
+    }
 } // namespace
 
 int main()
@@ -1554,6 +1697,7 @@ int main()
     testCommunityPendingSubmissionAndResubmitFlow();
     testWorkshopSecurityAndIntegrityFixes();
     testFloatingWindowWorkshopApplyAndExitNoUaf();
+    testPluginHostBlocksAllAppLevelFeatures();
     testCommunityWorkshopI18nAndZeroSteamLeak();
     testLiveEditorShortCodeFlowAndOffscreenShots();
 

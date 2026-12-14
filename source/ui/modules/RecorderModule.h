@@ -50,6 +50,9 @@ public:
 
     juce::File getLastSavedAudioFileForTest() const noexcept;
     void       setLastSavedAudioFileForTest (const juce::File& f);
+    void       setExportMvEnabled (bool enabled);
+    bool       isExportMvEnabled() const noexcept { return exportMvEnabled_; }
+    bool       isExportMvButtonVisibleForTest() const noexcept { return exportMvButton.isVisible(); }
 
     AudioRecorder::OutputFormat getOutputFormat() const noexcept { return recorder.getOutputFormat(); }
     void                        setOutputFormat (AudioRecorder::OutputFormat fmt);
@@ -130,6 +133,7 @@ private:
     juce::File   lastSavedAudioFile_;
     juce::File   lastObservedRecorderFile_;
     bool         hasTestSavedFileOverride_ = false;
+    bool         exportMvEnabled_          = true;
     bool         formatChipHovered_        = false;
 
     double       selectedSeconds = 10.0;

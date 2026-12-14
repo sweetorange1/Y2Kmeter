@@ -3097,7 +3097,8 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
     {
         const bool canRestorePrePreset = (onCanRestorePrePresetLayout && onCanRestorePrePresetLayout()
                                           && onRestorePrePresetLayoutClicked != nullptr);
-        if (canRestorePrePreset || onOpenShareCardClicked || onOpenExportVideoClicked)
+        if (canRestorePrePreset || onOpenShareCardClicked || onOpenExportVideoClicked
+            || onCopyDeskShortCodeClicked || onPasteDeskShortCodeClicked)
             m.addSeparator();
 
         if (canRestorePrePreset)
@@ -3188,6 +3189,7 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
             lfRef.getIdealPopupMenuItemSize (utilBarText, false, 22, iw, ih);
             maxItemW = juce::jmax (maxItemW, iw);
         }
+        if (onPasteDeskShortCodeClicked)
         {
             juce::PopupMenu::Item autoCodeItem (autoCodeText);
             autoCodeItem.itemID   = kAutoDetectCodeMenuItemId;
@@ -3330,10 +3332,13 @@ void ModuleWorkspace::showAddMenu(juce::Point<int> anchorScreenPos,
 
         if (result == kAutoDetectCodeMenuItemId)
         {
-            const bool next = ! y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
-            y2k::prefs::setBool ("autoDetectClipboardShortCode", next);
-            if (! next && self->isShortCodeImportBannerVisible())
-                self->hidePresetRestoreBanner();
+            if (self->onPasteDeskShortCodeClicked)
+            {
+                const bool next = ! y2k::prefs::getBool ("autoDetectClipboardShortCode", true);
+                y2k::prefs::setBool ("autoDetectClipboardShortCode", next);
+                if (! next && self->isShortCodeImportBannerVisible())
+                    self->hidePresetRestoreBanner();
+            }
             return;
         }
 
@@ -6100,8 +6105,10 @@ y2k::ui::PresetAccordionState ModuleWorkspace::buildPresetAccordionState() const
     }
     if (hasWizard)
     {
-        st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true, Icon::quickWizard });
-        st.utilityItems.push_back ({ kPresetActionObsGuide,         y2k::tr ("OBS Capture Help..."),   false, true, Icon::obsGuide });
+        if (onOnboardingWizardClicked)
+            st.utilityItems.push_back ({ kPresetActionOnboardingWizard, y2k::tr ("Quick Setup Wizard..."), false, true, Icon::quickWizard });
+        if (onOpenObsGuideClicked)
+            st.utilityItems.push_back ({ kPresetActionObsGuide,         y2k::tr ("OBS Capture Help..."),   false, true, Icon::obsGuide });
     }
     if (hasLocal)
     {
