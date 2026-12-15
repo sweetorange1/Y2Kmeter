@@ -1494,6 +1494,21 @@ void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
         ws->setChromeVisible (true, true);
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);
         PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+
+        // 3) Fullscreen bottom-edge ComboBox popup regression:
+        //    getOptionsForComboBoxPopupMenu must clear itemThatMustBeVisible (0) so JUCE's
+        //    resizeToBestWindowPos never chops the top off an 8-item Language dropdown into a
+        //    2-row scroll box when the bottom toolbar touches the screen bottom in fullscreen!
+        {
+            auto& langBox = ws->getLanguageDropdownForTest();
+            langBox.setSelectedId (2, juce::dontSendNotification); // zh-CN (near top of 8-item list)
+            juce::Label probeLabel;
+            probeLabel.setSize (langBox.getWidth(), langBox.getHeight());
+            const auto opts = getPinkXPLookAndFeel().getOptionsForComboBoxPopupMenu (langBox, probeLabel);
+            check (opts.getItemThatMustBeVisible() == 0
+                       && opts.getInitiallySelectedItemId() == 2,
+                   "T11.5 ComboBox popup clears itemThatMustBeVisible (prevents fullscreen bottom-edge top-chopping scroll) while preserving initiallySelectedItemId");
+        }
     }
 }
 

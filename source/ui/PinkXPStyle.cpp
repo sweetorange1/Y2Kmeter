@@ -6911,8 +6911,15 @@ juce::PopupMenu::Options PinkXPLookAndFeel::getOptionsForComboBoxPopupMenu (juce
     //   时间戳，两条日志的时间差就是"点击 → 弹菜单"的延迟。
     Y2K_DIAG ("UIPOPUP", "combobox showPopup (getOptionsForComboBoxPopupMenu)");
 
-    return PinkXP::withFullScreenMenuArea (
-        juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label), box);
+    // 清除 LookAndFeel_V2 默认的 withItemThatMustBeVisible(selectedId)：
+    //   当底部工具栏的下拉框（如语言/音源）在全屏、最大化或底边吸附态紧贴 parentArea 底边时，
+    //   JUCE 的 computePosAndOffsetToEnsureVisibility 会因下方不足 16px scrollZone 触发回退分支，
+    //   算出巨大的负 childYOffset，随后 resizeToBestWindowPos 将原本已完整摆在按钮上方的菜单
+    //   从顶部硬砍成 2~3 行并强行出现滚动箭头。保留 withInitiallySelectedItem 高亮当前项，
+    //   清零 itemThatMustBeVisible 让所有下拉框回归标准展开（贴底时完整向上展开，零无故滚动）。
+    auto opts = juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
+                    .withItemThatMustBeVisible (0);
+    return PinkXP::withFullScreenMenuArea (opts, box);
 }
 
 // ==========================================================
