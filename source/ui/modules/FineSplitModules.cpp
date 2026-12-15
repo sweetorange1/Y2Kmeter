@@ -1176,12 +1176,10 @@ void VuMeterModule::rebuildStaticDialIfNeeded (juce::Rectangle<int> content,
     {
         juce::Graphics sg (img);
         if (fmt == juce::Image::RGB)
-            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+            sg.fillAll (PinkXP::content);
         sg.addTransform (juce::AffineTransform::translation ((float) -content.getX(),
                                                              (float) -content.getY())
                              .scaled (scale));
-
-        PinkXP::Craft::fillPanelSurface (sg, content);
 
         if (linear)
         {
@@ -1254,7 +1252,7 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     const bool  chromaKey = tokens.isChromaKey;
     const bool  linear    = isLinearStyle();
 
-    auto area = linear ? content.reduced (6) : content;
+    auto area = content;
     if (area.getWidth() < 40 || area.getHeight() < 40)
     {
         if (chromaKey && PinkXP::isGreenScreenBackdrop())
@@ -1264,7 +1262,7 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
         }
         else if (! chromaKey)
         {
-            PinkXP::Craft::fillPanelSurface (g, content);
+            PinkXP::Craft::drawPanelWell (g, content, PinkXP::content, PinkXP::WellKind::canvas);
         }
         return;
     }
@@ -1334,9 +1332,15 @@ void VuMeterModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     }
     else
     {
-        PinkXP::Craft::fillPanelSurface (g, content);
         if (linear)
+        {
             PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::canvas);
+        }
+        else
+        {
+            g.setColour (PinkXP::content);
+            g.fillRect (content);
+        }
     }
 
     dialGeom = DialGeom{};

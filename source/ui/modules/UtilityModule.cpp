@@ -476,14 +476,15 @@ void UtilityModule::layoutContent (juce::Rectangle<int> contentBounds)
     if (! tabBar.isEmpty())
     {
         auto body = contentBounds.withTop (tabBar.getBottom() + 2);
-        const int padX = juce::jmin (6, juce::jmax (0, body.getWidth() / 16));
-        const int padBottom = juce::jmin (6, juce::jmax (0, body.getHeight() / 16));
+        const int padX = juce::jmin (4, juce::jmax (0, body.getWidth() / 16));
+        const int padBottom = juce::jmin (4, juce::jmax (0, body.getHeight() / 16));
         view->setBounds (body.withTrimmedLeft (padX).withTrimmedRight (padX).withTrimmedBottom (padBottom));
     }
     else
     {
-        const int padX = juce::jmin (6, juce::jmax (0, contentBounds.getWidth() / 4));
-        const int padY = juce::jmin (6, juce::jmax (0, contentBounds.getHeight() / 4));
+        const int maxPad = isMeterOnlyMode() ? 2 : 4;
+        const int padX = juce::jmin (maxPad, juce::jmax (0, contentBounds.getWidth() / 4));
+        const int padY = juce::jmin (maxPad, juce::jmax (0, contentBounds.getHeight() / 4));
         view->setBounds (contentBounds.reduced (padX, padY));
     }
 }
@@ -501,43 +502,7 @@ void UtilityModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conten
     }
     else
     {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                     ? (isDark ? 0.16f : 0.07f)
-                                     : (isDark ? 0.10f : 0.03f);
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-            g.fillRect (contentBounds);
-        }
-        else
-        {
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-            g.fillRect (contentBounds);
-        }
+        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
     // ---- 顶部表面工具一键切换标签栏 (#20.2) ----

@@ -683,7 +683,7 @@ HarmonicRollModule::~HarmonicRollModule()
 
 juce::Rectangle<int> HarmonicRollModule::canvasFromContent (juce::Rectangle<int> content) const
 {
-    return content.reduced (4);
+    return content;
 }
 
 juce::Rectangle<int> HarmonicRollModule::canvasBounds() const

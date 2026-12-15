@@ -2126,7 +2126,7 @@ void ModulePanel::paint(juce::Graphics& g)
                     || moduleType == ModuleType::loudness
                     || moduleType == ModuleType::dynamics
                     || (moduleType == ModuleType::vuMeter
-                        && contentBounds.getWidth() >= 52 && contentBounds.getHeight() >= 52));
+                        && contentBounds.getWidth() >= 40 && contentBounds.getHeight() >= 40));
 
             if (opaqueContentCovers)
             {
@@ -2229,13 +2229,13 @@ void ModulePanel::paint(juce::Graphics& g)
                 || moduleType == ModuleType::loudness
                 || moduleType == ModuleType::dynamics
                 || (moduleType == ModuleType::vuMeter
-                    && bounds.getWidth() >= 52 && bounds.getHeight() >= 52));
+                    && bounds.getWidth() >= 40 && bounds.getHeight() >= 40));
         if (! opaqueContentCovers)
         {
             if (PinkXP::isGreenScreenBackdrop())
                 g.setColour (PinkXP::chromaKeyGreen());
             else
-                g.setColour (PinkXP::Craft::panelSurfaceColour());
+                g.setColour (PinkXP::content);
             g.fillRect (bounds);
         }
     }

@@ -756,24 +756,45 @@ void testDialogEditorWiringAndI18n()
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::greenScreen);
         const int modsBefore = ed->getWorkspace()->getNumModules();
 
-        // PresetAccordionPopup utility item check
+        // PresetAccordionPopup utility item check & action triggers Export Video dialog
         const auto acc = ed->getWorkspace()->buildPresetAccordionState();
-        bool hasPresetExport = false;
+        int presetExportActionId = 0;
         for (const auto& u : acc.utilityItems)
+        {
             if (u.label.contains (juce::String::fromUTF8 ("\xe5\xaf\xbc\xe5\x87\xba\xe9\x9f\xb3\xe4\xb9\x90\xe8\xa7\x86\xe9\xa2\x91")))
-                hasPresetExport = true;
-
-        // Narrow More overflow panel -> Export Video button opens dialog
-        ed->setSize (720, 560);
-        ed->resized();
-        ed->getWorkspace()->setToolbarOverflowExpandedForTest (true);
-        const bool moreVis = ed->getWorkspace()->isOverflowExportVideoButtonVisibleForTest();
-        const auto moreRc  = ed->getWorkspace()->getOverflowExportVideoButtonBoundsForTest();
-        const bool moreInBounds = ! moreRc.isEmpty() && ed->getWorkspace()->getLocalBounds().contains (moreRc);
-        ed->getWorkspace()->clickOverflowExportVideoButtonForTest();
+                presetExportActionId = u.id;
+        }
+        const bool hasPresetExport = (presetExportActionId > 0);
+        if (hasPresetExport)
+        {
+            ed->getWorkspace()->handlePresetAccordionAction (presetExportActionId);
+           #if JUCE_WINDOWS
+            for (int r = 0; r < 8 && ! ed->isExportVideoDialogOpen(); ++r)
+            {
+                MSG msg {};
+                int budget = 64;
+                while (budget-- > 0 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+                juce::Thread::sleep (2);
+            }
+           #else
+            if (ed->getWorkspace()->onOpenExportVideoClicked)
+                ed->getWorkspace()->onOpenExportVideoClicked();
+           #endif
+        }
         const bool opened = ed->isExportVideoDialogOpen();
         ed->closeExportVideoDialog();
         const bool closed = ! ed->isExportVideoDialogOpen();
+
+        // Onboarding exportVideo spotlight targets the Presets dropdown (layoutPresetBox)
+        const auto presetTriggerRc = ed->getWorkspace()->getPresetTriggerBounds();
+        const auto exportSpotRc    = ed->getWorkspace()->getOnboardingSpotlightBounds (
+            ModuleWorkspace::OnboardingSpotlightTarget::exportVideo);
+        const bool spotlightTargetsPresets = ! presetTriggerRc.isEmpty()
+                                          && exportSpotRc.contains (presetTriggerRc);
 
         const bool zeroMutation = (PinkXP::getCurrentThemeId() == PinkXP::ThemeId::starlight)
                                && (PinkXP::getCurrentSkin() == PinkXP::SkinId::crt)
@@ -783,8 +804,8 @@ void testDialogEditorWiringAndI18n()
         const bool cliOk = y2k::standalone::hasTestExportVideoCliArg ("--test-export-video")
                         && y2k::standalone::extractTestExportVideoOutDirCliArg ("--test-export-video-out=C:\\tmp\\p08") == "C:\\tmp\\p08";
 
-        check (hasPresetExport && moreVis && moreInBounds && opened && closed && zeroMutation && cliOk,
-               "T5.5 PluginEditor P08 entry points (Preset popup, More overflow, CLI) & zero live state mutation");
+        check (hasPresetExport && opened && closed && spotlightTargetsPresets && zeroMutation && cliOk,
+               "T5.5 PluginEditor P08 entry points (Preset popup, onboarding spotlight, CLI) & zero live state mutation");
 
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         PinkXP::applySkin (PinkXP::SkinId::pinkXP);

@@ -4287,7 +4287,7 @@
 "Producer Track Card, spectrum, 1-click MP4 video export & clean capture." = "歌曲铭牌、实时频谱、一键导出 2K/4K 音视频与纯净录屏。"
 "Hide Mode" = "隐藏模式"
 "Open Export Video" = "打开导出视频"
-"No screen recorder needed! Click Open Export Video below (or right-click canvas -> Export Video) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in." = "不用录屏软件也能直接出片！点击下方「打开导出视频」（或右键画布 → 导出视频），拖入音频即可一键离线渲染 2K/4K 60fps 高清 MP4，仪表与歌曲铭牌同步入画。"
+"No screen recorder needed! Open the highlighted Presets dropdown -> Export Video (or click Open Export Video below) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in." = "不用录屏软件也能直接出片！点击高亮的「预设」下拉框 →「导出音乐视频」（或点击下方「打开导出视频」），拖入音频即可一键离线渲染 2K/4K 60fps 高清 MP4，仪表与歌曲铭牌同步入画。"
 "Try clicking the highlighted Hide button to enter borderless Pure-Meter Mode for a clean music desk! Right-click anywhere, press Esc, or hover bottom-right anytime to restore." = "亲手点一下高亮的「隐藏」按钮进入无边框纯仪表模式，打造极简听歌桌搭！随时右键任意位置、按 Esc 或悬停右下角即可还原。"
 "Awesome! Pure-Meter Mode is active for a clean, borderless desk! Right-click anywhere, press Esc, or hover the bottom-right corner anytime to restore." = "太棒了！纯仪表隐藏模式已开启，桌面瞬间极简无干扰！随时右键任意位置、按 Esc 或悬停右下角即可恢复工具栏。"
 "Want zero toolbars around your pet? Click the highlighted Hide button to enter Pure-Meter Mode! Right-click anywhere, press Esc, or hover bottom-right anytime to restore." = "不想让边框工具栏打扰桌宠？点一下高亮的「隐藏」按钮进入纯仪表隐藏模式！随时右键任意位置、按 Esc 或悬停右下角即可还原。"

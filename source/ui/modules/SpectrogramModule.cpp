@@ -882,7 +882,7 @@ void SpectrogramModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<i
     {
         g.setColour (chromaHidden
                          ? PinkXP::chromaKeyGreen()
-                         : PinkXP::Craft::panelSurfaceColour());
+                         : PinkXP::content);
         g.fillRect (contentBounds);
     }
 

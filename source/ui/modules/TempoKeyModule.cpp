@@ -694,7 +694,7 @@ juce::Rectangle<int> TempoKeyModule::getChromaKeyCanvas()
 
 void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    // 绿幕纯绿 / 透明模式跳过不透明底色（保持 alpha=0）/ 正常模式按风格填充
+    // 绿幕纯绿 / 透明模式跳过不透明底色（保持 alpha=0）/ 正常模式统一使用 WellKind::canvas 铺满 contentBounds（零白边）
     const auto& tokens = PinkXP::getSkinTokens();
     if (PinkXP::isGreenScreenBackdrop())
     {
@@ -703,43 +703,7 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     }
     else if (! PinkXP::isTransparentBackdrop())
     {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube
-                 || tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            const float darken = (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-                                     ? (isDark ? 0.16f : 0.07f)
-                                     : (isDark ? 0.10f : 0.03f);
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, darken));
-            g.fillRect (contentBounds);
-        }
-        else
-        {
-            g.setColour (tokens.frameStyle == PinkXP::FrameStyle::pixelBevel ? PinkXP::btnFace : PinkXP::face);
-            g.fillRect (contentBounds);
-        }
+        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
     auto area = contentBounds.reduced (4);
@@ -752,8 +716,6 @@ void TempoKeyModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
         const int btnH = buttonRowHeight (contentBounds);
         area.removeFromBottom (btnH + 4);
     }
-
-    PinkXP::Craft::drawReadoutCard (g, area, PinkXP::content);
 
     // ---- 两列：BPM | KEY（与 toyHitTest 共用同一套几何）----
     const auto layout = computeLayout (contentBounds);

@@ -713,8 +713,8 @@ void StereoMapModule::computeStereoMap (float dtSec)
 
 juce::Rectangle<int> StereoMapModule::canvasFromContent (juce::Rectangle<int> contentBounds) noexcept
 {
-    // v3.1：顶部工具条（PAN/MONO 按钮 + 说明文字）取消，画布占满内容区
-    return contentBounds.reduced (2);
+    // 画布占满内容区，与波形历史/示波器/语谱图零白边对齐
+    return contentBounds;
 }
 
 juce::Rectangle<int> StereoMapModule::canvasBounds() const
@@ -1761,26 +1761,6 @@ void StereoMapModule::drawCurve (juce::Graphics& g, juce::Rectangle<int> plot) c
 void StereoMapModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
     const auto canvas = canvasFromContent (contentBounds);
-
-    if (PinkXP::isTransparentBackdrop())
-    {
-        if (PinkXP::isChromaRevealed (*this))
-        {
-            juce::Graphics::ScopedSaveState ss (g);
-            g.excludeClipRegion (canvas);
-            g.setColour (PinkXP::Craft::panelSurfaceColour());
-            g.fillRect (contentBounds);
-        }
-    }
-    else
-    {
-        const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
-                                          ? PinkXP::chromaKeyGreen()
-                                          : PinkXP::Craft::panelSurfaceColour();
-        g.setColour (backdrop);
-        g.fillRect (contentBounds);
-    }
-
     drawBackground (g, canvas);
 
     const auto plot = getPlotBounds (canvas);

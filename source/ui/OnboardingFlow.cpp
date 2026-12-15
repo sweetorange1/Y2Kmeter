@@ -427,7 +427,7 @@ StepDescriptor getStepDescriptor (Scenario s,
                 d.spotlight       = SpotlightKind::exportVideo;
                 d.action          = ActionKind::openExportVideo;
                 d.titleKey        = "DAW RECORDING (3/4)";
-                d.bodyKey         = "No screen recorder needed! Click Open Export Video below (or right-click canvas -> Export Video) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in.";
+                d.bodyKey         = "No screen recorder needed! Open the highlighted Presets dropdown -> Export Video (or click Open Export Video below) to drop any audio file and render a crisp 2K/4K 60fps MP4 with meters & Track Card baked in.";
                 d.actionButtonKey = "Open Export Video";
             }
             else

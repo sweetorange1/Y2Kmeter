@@ -556,47 +556,7 @@ void RecorderModule::paintContent (juce::Graphics& g, juce::Rectangle<int> conte
     }
     else if (! PinkXP::isTransparentBackdrop())
     {
-        if (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.05f : 0.11f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.06f : 0.04f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            grad.addColour (0.38, PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.03f : 0.06f));
-            grad.addColour (0.52, PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.03f : 0.02f));
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-            PinkXP::Craft::drawPanelWell (g, contentBounds.reduced (3), PinkXP::content, PinkXP::WellKind::card);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            juce::ColourGradient grad (PinkXP::face.interpolatedWith (juce::Colours::white, isDark ? 0.06f : 0.15f),
-                                       0.0f, (float) contentBounds.getY(),
-                                       PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.05f : 0.03f),
-                                       0.0f, (float) contentBounds.getBottom(), false);
-            g.setGradientFill (grad);
-            g.fillRect (contentBounds);
-            PinkXP::Craft::drawPanelWell (g, contentBounds.reduced (3), PinkXP::content, PinkXP::WellKind::card);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::neonTube)
-        {
-            const bool isDark = PinkXP::face.getPerceivedBrightness() < 0.45f;
-            g.setColour (PinkXP::face.interpolatedWith (juce::Colours::black, isDark ? 0.16f : 0.07f));
-            g.fillRect (contentBounds);
-            PinkXP::Craft::drawPanelWell (g, contentBounds.reduced (3), PinkXP::content, PinkXP::WellKind::card);
-        }
-        else if (tokens.frameStyle == PinkXP::FrameStyle::modernStudio)
-        {
-            g.setColour (PinkXP::face);
-            g.fillRect (contentBounds);
-            PinkXP::Craft::drawPanelWell (g, contentBounds.reduced (3), PinkXP::content, PinkXP::WellKind::card);
-        }
-        else
-        {
-            PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
-        }
+        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
     const auto r = computeRects (contentBounds);

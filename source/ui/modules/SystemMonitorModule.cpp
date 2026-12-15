@@ -1368,23 +1368,17 @@ void SystemMonitorModule::rebuildStaticBackdropIfNeeded (juce::Rectangle<int> co
     {
         juce::Graphics sg (img);
         if (fmt == juce::Image::RGB)
-            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+            sg.fillAll (PinkXP::content);
         sg.addTransform (juce::AffineTransform::translation ((float) -contentBounds.getX(),
                                                              (float) -contentBounds.getY())
                              .scaled (scale));
 
         const auto& tokens = PinkXP::getSkinTokens();
-        PinkXP::Craft::fillPanelSurface (sg, contentBounds);
+        PinkXP::Craft::drawPanelWell (sg, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
 
         auto area = contentBounds.reduced (4);
         if (area.getWidth() >= 24 && area.getHeight() >= 16)
         {
-            const auto outerKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                    || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                                       ? PinkXP::WellKind::card
-                                       : PinkXP::WellKind::canvas;
-            PinkXP::Craft::drawPanelWell (sg, area, PinkXP::content, outerKind);
-            area = area.reduced (4);
 
             if (infoBar && style != Style::compact && area.getHeight() >= 96)
             {
@@ -1672,22 +1666,22 @@ void SystemMonitorModule::paintContent (juce::Graphics& g, juce::Rectangle<int> 
     }
 
     if (! hasStatic)
-        PinkXP::Craft::fillPanelSurface (g, contentBounds);
+    {
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (contentBounds);
+        }
+        else if (! PinkXP::shouldHideModuleBackplate())
+        {
+            PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+        }
+    }
 
+    const auto canvasInner = contentBounds.reduced (2);
     auto area = contentBounds.reduced (4);
     if (area.getWidth() < 24 || area.getHeight() < 16)
         return;
-
-    if (! hasStatic)
-    {
-        const auto outerKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                                   ? PinkXP::WellKind::card
-                                   : PinkXP::WellKind::canvas;
-        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, outerKind);
-    }
-    const auto canvasInner = area.reduced (2);
-    area = area.reduced (4);
 
     hitTiles.clear();
     cardTileRect_.fill ({});

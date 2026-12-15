@@ -499,7 +499,7 @@ void StereoFieldModule::updateAutoGain (const float* left, const float* right, i
 // ---- GlDirectModuleBase 钩子（v2.9.5 迁移，trail 累积通道）----
 juce::Rectangle<int> StereoFieldModule::getGlCanvasBounds (juce::Rectangle<int> contentBounds)
 {
-    return contentBounds.reduced (2);
+    return contentBounds;
 }
 
 void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> canvas)
@@ -558,29 +558,17 @@ void StereoFieldModule::paintGlOverlay (juce::Graphics& g, juce::Rectangle<int> 
 
 void StereoFieldModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    auto canvas = contentBounds.reduced (2);
-
-    if (PinkXP::isTransparentBackdrop())
-    {
-        if (PinkXP::isChromaRevealed (*this))
-        {
-            juce::Graphics::ScopedSaveState ss (g);
-            g.excludeClipRegion (canvas);
-            g.setColour (PinkXP::Craft::panelSurfaceColour());
-            g.fillRect (contentBounds);
-        }
-    }
-    else
-    {
-        const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
-                                          ? PinkXP::chromaKeyGreen()
-                                          : PinkXP::Craft::panelSurfaceColour();
-        g.setColour (backdrop);
-        g.fillRect (contentBounds);
-    }
+    auto canvas = contentBounds;
 
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)
+    {
+        if (PinkXP::isGreenScreenBackdrop())
+        {
+            g.setColour (PinkXP::chromaKeyGreen());
+            g.fillRect (contentBounds);
+        }
         return;
+    }
 
     drawBackground (g, canvas);
 
@@ -613,7 +601,7 @@ void StereoFieldModule::mouseMove (const juce::MouseEvent& e)
 {
     ModulePanel::mouseMove (e);
 
-    const auto canvas = getContentBounds().reduced (2);
+    const auto canvas = getContentBounds();
     const auto pos    = e.getPosition();
     const bool inside = canvas.contains (pos);
     if (inside != hoverActive || (inside && pos != hoverPos))
@@ -631,7 +619,7 @@ void StereoFieldModule::mouseExit (const juce::MouseEvent& e)
     {
         hoverActive = false;
         // 标尺只画在画布内，擦除只需失效画布（不走浮动态限流）
-        repaint (getContentBounds().reduced (2));
+        repaint (getContentBounds());
     }
 }
 
@@ -681,7 +669,7 @@ void StereoFieldModule::buildGlSnapshot()
     if (! wantsGlSnapshot())
         return;   // v2.9.5：浮动态跳过
 
-    const auto canvas = getContentBounds().reduced (2);
+    const auto canvas = getContentBounds();
     if (canvas.getWidth() <= 8 || canvas.getHeight() <= 8)
         return;
 
@@ -1045,7 +1033,7 @@ StereoFieldModule::RadarGeometry
 // ----------------------------------------------------------
 bool StereoFieldModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) const
 {
-    const auto area = getContentBounds().reduced (4);
+    const auto area = getContentBounds();
     if (! area.contains (panelPos))
         return false;
     out.kind = 1;
@@ -1056,7 +1044,7 @@ bool StereoFieldModule::toyHitTest (juce::Point<int> panelPos, ToyHit& out) cons
 
 void StereoFieldModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 {
-    const auto canvas = getContentBounds().reduced (4);
+    const auto canvas = getContentBounds();
     const auto plot   = canvas.reduced (6);
     if (plot.getWidth() <= 8 || plot.getHeight() <= 8)
         return;

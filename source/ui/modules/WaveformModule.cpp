@@ -1397,7 +1397,7 @@ void WaveformModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
     {
         g.setColour (chromaHidden
                          ? PinkXP::chromaKeyGreen()
-                         : PinkXP::Craft::panelSurfaceColour());
+                         : PinkXP::content);
         g.fillRect (contentBounds);
     }
 

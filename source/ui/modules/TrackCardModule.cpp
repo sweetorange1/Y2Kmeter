@@ -2663,8 +2663,7 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
 
     if (! overlayMode)
     {
-        g.setColour (PinkXP::content);
-        g.fillRect (contentBounds);
+        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
     const int pad = juce::jmax (4, PinkXP::ui (6));

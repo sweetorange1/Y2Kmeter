@@ -499,7 +499,7 @@ void LoudnessModule::drawScale(juce::Graphics& g, juce::Rectangle<int> scaleArea
     if (PinkXP::isGreenScreenBackdrop() || scaleArea.getWidth() < 8 || scaleArea.getHeight() < 12)
         return;
 
-    const auto scaleBg     = PinkXP::Craft::panelSurfaceColour();
+    const auto scaleBg     = PinkXP::content;
     const bool isDarkFace  = scaleBg.getPerceivedBrightness() < 0.48f;
     const auto scaleInk    = PinkXP::readableInkOn (scaleBg);
     const auto scaleAccent = isDarkFace ? PinkXP::sel
@@ -713,11 +713,9 @@ void LoudnessModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 // ==========================================================
 juce::Rectangle<int> LoudnessModule::barLayoutArea(juce::Rectangle<int> content) const noexcept
 {
-    auto area = content.reduced(6);
-    // 右侧 / 下方原来各留 6px，刻度文本与读数离模块边界太远；
-    //   收紧到 2px，只留一条小空隙。
-    area.setRight  (content.getRight()  - 2);
-    area.setBottom (content.getBottom() - 2);
+    auto area = content.reduced(4);
+    area.setRight  (content.getRight()  - 3);
+    area.setBottom (content.getBottom() - 3);
     return area;
 }
 
@@ -759,7 +757,7 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
     for (bool b : rowOn) n += b ? 1 : 0;
     if (n == 0) return;
 
-    auto area = contentBounds.reduced(6);
+    auto area = contentBounds.reduced(4);
     const int h = juce::jmax(44, area.getHeight() / n - 3);
     int slot = 0;
     for (int r = 0; r < numReadRows; ++r)
@@ -778,9 +776,16 @@ void LoudnessModule::layoutContent(juce::Rectangle<int> contentBounds)
 // ==========================================================
 void LoudnessModule::paintContent(juce::Graphics& g, juce::Rectangle<int> contentBounds)
 {
-    // 正常模式下的灯条样式已把 panel surface 烘焙进 staticLayer，避免重复刷一次全区渐变。
-    if (style != Style::ledBars || PinkXP::shouldHideModuleBackplate())
-        PinkXP::Craft::fillPanelSurface (g, contentBounds);
+    // 统一使用 WellKind::canvas 铺满 contentBounds（消除外部细白框，与语谱图/波形历史对齐）
+    if (PinkXP::isGreenScreenBackdrop())
+    {
+        g.setColour (PinkXP::chromaKeyGreen());
+        g.fillRect (contentBounds);
+    }
+    else if (style != Style::ledBars && ! PinkXP::shouldHideModuleBackplate())
+    {
+        PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
+    }
 
     if (style == Style::ledBars) paintLedBars (g, contentBounds);
     else                         paintReadouts (g, contentBounds);
@@ -832,8 +837,8 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
         rebuildStaticLayerIfNeeded(contentBounds, curScale);
         if (staticLayer.isValid())
             drawStaticLayer(g, contentBounds, curScale);
-        else
-            PinkXP::Craft::fillPanelSurface (g, contentBounds);
+        else if (! PinkXP::shouldHideModuleBackplate())
+            PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
     }
 
     for (size_t i = 0; i < slots.size() && i < barAreas.size(); ++i)
@@ -842,9 +847,9 @@ void LoudnessModule::paintLedBars(juce::Graphics& g, juce::Rectangle<int> conten
     if (! greenScreen && ! staticLayer.isValid())
         drawScale(g, areaScale);
 
-    // 底部标签 + 数字读数（与 computeBarGeometry 共用同一份布局区）
+    // 底部标签 + 数字读数（与 computeBarGeometry 共用同一份布局区，内部直接绘制于 PinkXP::content 画布内）
     const int bottom = barLayoutArea(contentBounds).getBottom();
-    const auto panelBg    = PinkXP::Craft::panelSurfaceColour();
+    const auto panelBg    = PinkXP::content;
     const auto barInk     = chromaKey ? PinkXP::ink : PinkXP::readableInkOn (panelBg);
     const auto readoutCol = chromaKey ? PinkXP::pink600
                                       : PinkXP::Craft::readableAccentOn (PinkXP::pink600, panelBg, 4.5f);
@@ -1036,12 +1041,12 @@ void LoudnessModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBoun
 
     juce::Graphics sg(staticLayer);
     if (! transpBackdrop)
-        sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+        sg.fillAll (PinkXP::content);
     sg.addTransform (juce::AffineTransform::scale (scale));
 
     const juce::Rectangle<int> localBounds (0, 0, contentBounds.getWidth(), contentBounds.getHeight());
     if (! transpBackdrop)
-        PinkXP::Craft::fillPanelSurface (sg, localBounds);
+        PinkXP::Craft::drawPanelWell (sg, localBounds, PinkXP::content, PinkXP::WellKind::canvas);
 
     std::vector<juce::Rectangle<int>> bars;
     juce::Rectangle<int> scaleArea;

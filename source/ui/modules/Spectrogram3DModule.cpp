@@ -876,7 +876,7 @@ void Spectrogram3DModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle
     {
         g.setColour (chromaHidden
                          ? PinkXP::chromaKeyGreen()
-                         : PinkXP::Craft::panelSurfaceColour());
+                         : PinkXP::content);
         g.fillRect (contentBounds);
     }
 

@@ -1606,13 +1606,12 @@ namespace
         expect (hasSaveLocal && hasLoadLocal && ! hasBlockedUtility && acc.groups.empty(),
                 "VST3 preset menu keeps Save/Load Local Preset and strips all app-level actions");
 
-        // 3) Narrow toolbar More overflow bar must NOT show Share Card or Export Video buttons in VST3
+        // 3) Narrow toolbar More overflow bar must NOT show Share Card button in VST3
         editor->setBounds (0, 0, 520, 480);
         editor->resized();
         ws->setToolbarOverflowExpandedForTest (true);
-        expect (! ws->isOverflowShareCardButtonVisibleForTest()
-                    && ! ws->isOverflowExportVideoButtonVisibleForTest(),
-                "VST3 More overflow panel hides both Share Card and Export Video buttons");
+        expect (! ws->isOverflowShareCardButtonVisibleForTest(),
+                "VST3 More overflow panel hides Share Card button");
 
         // 4) Pure-Meter Hide context menu in VST3 must NOT include Export Video (5), Workshop (6), Always on Top (2), or Close (3)
         {

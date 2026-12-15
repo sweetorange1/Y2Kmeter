@@ -90,7 +90,7 @@ namespace
         const auto& tokens = PinkXP::getSkinTokens();
         if (tokens.isChromaKey)
             return PinkXP::chromaKeyBackdropColour();
-        return PinkXP::Craft::panelSurfaceColour();
+        return PinkXP::content;
     }
 
     // GL 侧渐细指针（现代 / 金属 / 玻璃 / 霓虹 / 像素表盘共用平滑反走样指针）
@@ -538,9 +538,15 @@ void PhaseModule::refreshBandSplit()
 // 区域划分（layoutContent / GL 快照 / overlay / 静态层共用同一份几何）
 //   四项全开：与旧 Phase 逐像素相同。
 // ----------------------------------------------------------
-PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> content) const
+PhaseModule::Areas PhaseModule::computeAreas (juce::Rectangle<int> rawContent) const
 {
     Areas a;
+
+    const auto content = (rawContent.getWidth() >= 20 && rawContent.getHeight() >= 20)
+                             ? rawContent.reduced (4)
+                             : rawContent;
+    if (content.isEmpty())
+        return a;
 
     const int barH    = 20;
     const int barGap  = 2;
@@ -980,14 +986,34 @@ void PhaseModule::buildGlSnapshot()
         snap->vertices.reserve (estFloats);
     }
 
-    // 主题底色铺底：透明模式跳过以保持纯 alpha=0；绿幕铺纯绿 #00FF00；正常模式铺主题底色
-    if (! transparent)
-        appendQuad (snap->vertices, content.toFloat(), phaseBackdropColour());
+    // 统一外画布凹槽（与波形历史/示波器/语谱图零白边对齐）
+    appendWellFrame (snap->vertices, content, PinkXP::content);
+
+    // 内部柔和分割线（替代嵌套双凹槽框，保持整块仪器画布通透统一）
+    if (! chromaKey)
+    {
+        const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
+        if (! areaGonio.isEmpty() && ! areaDial.isEmpty())
+        {
+            const float divX = 0.5f * (float) (areaGonio.getRight() + areaDial.getX());
+            appendGridLine (snap->vertices, divX, (float) areaGonio.getY() + 2.0f,
+                            divX, (float) areaGonio.getBottom() - 2.0f, false, sepCol);
+        }
+        const auto upperZone = (! areaGonio.isEmpty() && ! areaDial.isEmpty())
+                                   ? areaGonio.getUnion (areaDial)
+                                   : (! areaGonio.isEmpty() ? areaGonio : areaDial);
+        const auto lowerZone = ! areaWidth.isEmpty() ? areaWidth : areaBalance;
+        if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
+        {
+            const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
+            appendGridLine (snap->vertices, (float) content.getX() + 5.0f, divY,
+                            (float) content.getRight() - 5.0f, divY, false, sepCol);
+        }
+    }
 
     // ---- Goniometer ----
     if (! areaGonio.isEmpty())
     {
-        appendWellFrame (snap->vertices, areaGonio, PinkXP::content);
         auto inner = areaGonio.reduced (6);
         if (inner.getWidth() > 4 && inner.getHeight() > 4)
         {
@@ -1270,7 +1296,6 @@ void PhaseModule::buildGlSnapshot()
     // ---- Correlation Dial ----
     if (! areaDial.isEmpty())
     {
-        appendWellFrame (snap->vertices, areaDial, PinkXP::content);
         auto inner = areaDial.reduced (6);
         if (inner.getWidth() > 8 && inner.getHeight() > 8)
         {
@@ -2342,24 +2367,49 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
     const auto backdropCol = phaseBackdropColour();
     const auto labelInk    = PinkXP::readableInkOn (backdropCol);
 
+    auto localContent = juce::Rectangle<int>(0, 0, contentBounds.getWidth(), contentBounds.getHeight());
+
     juce::Graphics sg(staticLayer);
-    if (! PinkXP::isTransparentBackdrop())
+    if (PinkXP::isGreenScreenBackdrop())
     {
-        sg.setColour(backdropCol);
+        sg.setColour(PinkXP::chromaKeyGreen());
         sg.fillRect(staticLayer.getBounds());
     }
+    else if (! PinkXP::isTransparentBackdrop())
+    {
+        PinkXP::Craft::drawPanelWell(sg, localContent, PinkXP::content, PinkXP::WellKind::canvas);
+    }
 
-    auto localContent = juce::Rectangle<int>(0, 0, contentBounds.getWidth(), contentBounds.getHeight());
     const auto staticAreas = computeAreas (localContent);
     const auto staticAreaGonio = staticAreas.gonio;
     const auto staticAreaDial  = staticAreas.dial;
     const auto staticAreaWidth = staticAreas.width;
     const auto staticAreaBalance = staticAreas.balance;
 
-    // ---- Goniometer 静态层（凹槽 + 菱形/十字/对角线 + 轴标签）----
+    if (! tokens.isChromaKey)
+    {
+        const auto sepCol = PinkXP::skinHairlineOn (PinkXP::content, 0.42f);
+        if (! staticAreaGonio.isEmpty() && ! staticAreaDial.isEmpty())
+        {
+            const float divX = 0.5f * (float) (staticAreaGonio.getRight() + staticAreaDial.getX());
+            PinkXP::Craft::drawGridLine (sg, divX, (float) staticAreaGonio.getY() + 2.0f,
+                                         divX, (float) staticAreaGonio.getBottom() - 2.0f, false, sepCol);
+        }
+        const auto upperZone = (! staticAreaGonio.isEmpty() && ! staticAreaDial.isEmpty())
+                                   ? staticAreaGonio.getUnion (staticAreaDial)
+                                   : (! staticAreaGonio.isEmpty() ? staticAreaGonio : staticAreaDial);
+        const auto lowerZone = ! staticAreaWidth.isEmpty() ? staticAreaWidth : staticAreaBalance;
+        if (! upperZone.isEmpty() && ! lowerZone.isEmpty())
+        {
+            const float divY = 0.5f * (float) (upperZone.getBottom() + lowerZone.getY());
+            PinkXP::Craft::drawGridLine (sg, (float) localContent.getX() + 5.0f, divY,
+                                         (float) localContent.getRight() - 5.0f, divY, false, sepCol);
+        }
+    }
+
+    // ---- Goniometer 静态层（菱形/十字/对角线 + 轴标签，位于统一外画布内）----
     if (! staticAreaGonio.isEmpty())
     {
-        PinkXP::Craft::drawPanelWell(sg, staticAreaGonio, PinkXP::content, PinkXP::WellKind::canvas);
         auto inner = staticAreaGonio.reduced(6);
         if (showGonioGrid && inner.getWidth() > 4 && inner.getHeight() > 4)
         {
@@ -2447,10 +2497,9 @@ void PhaseModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> contentBounds)
         }
     }
 
-    // ---- Correlation Dial 静态层（凹槽 + 弧形轨 + 刻度 + 刻度/标题文字）----
+    // ---- Correlation Dial 静态层（弧形轨 + 刻度 + 刻度/标题文字，位于统一外画布内）----
     if (! staticAreaDial.isEmpty())
     {
-        PinkXP::Craft::drawPanelWell(sg, staticAreaDial, PinkXP::content, PinkXP::WellKind::canvas);
         auto inner = staticAreaDial.reduced(6);
         const auto dialSafe = staticAreaDial.reduced(3);
         const float cx = (float) inner.getCentreX();

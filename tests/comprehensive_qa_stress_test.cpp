@@ -1288,6 +1288,215 @@ void testFiveIssueRegressionsAndVisuals (const juce::File& tempRoot,
     }
 }
 
+// ============================================================================
+// T11: v3.7.0-r3 Export Video Entry Unification & Borderless Module Style Audit
+//   1) Onboarding DAW Step 3 spotlights layoutPresetBox (Presets dropdown),
+//      all 8 languages translate updated Presets->Export Video guidance
+//   2) ALL modules unify edge-to-edge WellKind::canvas (ZERO outer panelSurface
+//      white collar in both Normal Mode & Hide Mode) and inside-canvas readouts
+// ============================================================================
+void testUnifiedModuleFramesAndExportEntry (const juce::File& dumpDir)
+{
+    auto savePng = [&] (const juce::String& fileName, const juce::Image& img)
+    {
+        if (! dumpDir.isDirectory() || ! img.isValid())
+            return;
+        juce::PNGImageFormat png;
+        if (auto out = dumpDir.getChildFile (fileName).createOutputStream())
+        {
+            out->setPosition (0);
+            out->truncate();
+            png.writeImageToStream (img, *out);
+        }
+    };
+
+    // 1) Verify updated DAW Step 3 Presets->Export Video key across all 8 languages
+    {
+        using namespace y2k::onboarding;
+        const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+        const auto desc = getStepDescriptor (Scenario::dawRecording, 2, true, false,
+                                             PinkXP::BackdropMode::normal, false, false);
+        const juce::String key (desc.bodyKey);
+        const char* const langs[] = { "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU" };
+        bool ok = key.contains ("Presets dropdown");
+        for (const char* code : langs)
+        {
+            y2k::i18n::setLanguage (code);
+            const auto tr = y2k::tr (key);
+            if (tr.isEmpty())
+                ok = false;
+            if (std::string (code) != "en-US" && tr == key)
+                ok = false;
+        }
+        check (ok, "T11.1 DAW Step 3 guides Presets dropdown -> Export Video across all 8 languages");
+        y2k::i18n::setLanguage (prevLang);
+    }
+
+    // 2) Full Editor test: Presets spotlight + tightly packed 13-module Normal/Hide Mode visual unification
+    {
+        ScopedStandaloneWrapper sa;
+        Y2KmeterAudioProcessor proc;
+        feedDemoAudio (proc);
+        std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
+            dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+        check (ed != nullptr && ed->getWorkspace() != nullptr, "T11.2 Editor created for unified module frame test");
+        if (ed == nullptr || ed->getWorkspace() == nullptr)
+            return;
+
+        auto* ws = ed->getWorkspace();
+        ed->setSize (1320, 680);
+        ed->resized();
+
+        // Spotlight for exportVideo must strictly enclose layoutPresetBox (Presets dropdown)
+        const auto presetRc = ws->getPresetTriggerBounds();
+        const auto spotRc   = ws->getOnboardingSpotlightBounds (ModuleWorkspace::OnboardingSpotlightTarget::exportVideo);
+        check (! presetRc.isEmpty() && spotRc.contains (presetRc),
+               "T11.3 Onboarding exportVideo spotlight targets Presets dropdown (layoutPresetBox)");
+
+        if (dumpDir.isDirectory())
+        {
+            const auto prevLang = y2k::i18n::getCurrentLanguageCode();
+            y2k::i18n::setLanguage ("zh-CN");
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+            ed->resized();
+            const auto spotZh = ws->getOnboardingSpotlightBounds (ModuleWorkspace::OnboardingSpotlightTarget::exportVideo);
+            y2k::onboarding::OnboardingCoachOverlay coach;
+            coach.setBounds (ed->getLocalBounds());
+            const auto dExport = y2k::onboarding::getStepDescriptor (
+                y2k::onboarding::Scenario::dawRecording, 2, true, false,
+                PinkXP::BackdropMode::normal, false, false);
+            coach.showStep (dExport, spotZh.translated (ws->getX(), ws->getY()));
+
+            juce::Image img (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (img);
+                ed->paintEntireComponent (g, true);
+                coach.paintEntireComponent (g, true);
+            }
+            savePng ("07_onboarding_daw_step3_presets_spotlight_zh.png", img);
+            y2k::i18n::setLanguage (prevLang);
+            PinkXP::initCustomTypeface (PinkXP::loadActiveTypeface());
+        }
+
+        // Build tightly packed 13-module grid (0px gap between adjacent modules!) covering every major category
+        ws->clearAllModules();
+        struct TileSpec { ModuleType type; int x, y, w, h; bool forceBarVu = false; };
+        const TileSpec tiles[] = {
+            // Row 1 (0..200): Gold standards + Spectrum (inside-canvas dB/Hz badges)
+            { ModuleType::spectrum,     0,   0, 360, 200 },
+            { ModuleType::spectrogram,  360, 0, 360, 200 },
+            { ModuleType::waveform,     720, 0, 360, 200 },
+            { ModuleType::oscilloscope, 1080, 0, 240, 200 },
+            // Row 2 (200..400): Previously white-collared plot & readout modules
+            { ModuleType::stereoField,  0,   200, 300, 200 },
+            { ModuleType::stereoMap,    300, 200, 360, 200 },
+            { ModuleType::loudness,     660, 200, 240, 200 },
+            { ModuleType::dynamics,     900, 200, 420, 200 },
+            // Row 3 (400..600): Phase, Bar VU, TempoKey, Recorder, TrackCard
+            { ModuleType::phase,        0,   400, 360, 200 },
+            { ModuleType::vuMeter,      360, 400, 300, 200, true },
+            { ModuleType::tempoKey,     660, 400, 220, 200 },
+            { ModuleType::recorder,     880, 400, 220, 200 },
+            { ModuleType::trackCard,    1100, 400, 220, 200 }
+        };
+
+        std::vector<ModulePanel*> placed;
+        for (const auto& t : tiles)
+        {
+            auto* m = ws->addModuleByType (t.type);
+            if (m == nullptr)
+                continue;
+            if (t.forceBarVu)
+                m->setParamValue ("meterType", 1.0); // Bar style VU (previously had 6px white collar)
+            m->setSoftwarePaintTarget (true);
+            m->setBounds (t.x, t.y, t.w, t.h);
+            placed.push_back (m);
+        }
+
+        // Feed audio frames so Spectrum/Waveform/Loudness/Dynamics/Phase/VU show real live signal
+        for (int f = 0; f < 10; ++f)
+        {
+            feedDemoAudio (proc);
+            proc.getAnalyserHub().dispatchFrameNow();
+        }
+
+        auto renderScenario = [&] (PinkXP::ThemeId themeId, PinkXP::SkinId skinId, bool hideMode,
+                                   const juce::String& pngName, bool verifyNoWhiteCollar)
+        {
+            PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
+            PinkXP::applyTheme (themeId);
+            PinkXP::applySkin (skinId);
+            ws->setChromeVisible (! hideMode, true);
+            ed->setSize (1320, hideMode ? 600 : 656);
+            ed->resized();
+            for (size_t i = 0; i < placed.size(); ++i)
+            {
+                const auto& t = tiles[i];
+                placed[i]->setBounds (t.x, t.y, t.w, t.h);
+            }
+            feedDemoAudio (proc);
+            proc.getAnalyserHub().dispatchFrameNow();
+
+            juce::Image snap (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+            {
+                juce::Graphics g (snap);
+                ed->paintEntireComponent (g, true);
+            }
+
+            if (verifyNoWhiteCollar && hideMode)
+            {
+                // Verify outer-edge pixel (x=1, y=mid) of Spectrum, StereoField, StereoMap, Loudness,
+                // Dynamics, Phase, Bar VU does NOT match bright panelSurfaceColour() when content != face!
+                const auto surf = PinkXP::Craft::panelSurfaceColour();
+                const auto cont = PinkXP::content;
+                const int colorDelta = std::abs ((int) surf.getRed() - (int) cont.getRed())
+                                     + std::abs ((int) surf.getGreen() - (int) cont.getGreen())
+                                     + std::abs ((int) surf.getBlue() - (int) cont.getBlue());
+                if (colorDelta >= 30)
+                {
+                    int whiteCollarLeaks = 0;
+                    const int checkIdxs[] = { 0, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+                    for (int idx : checkIdxs)
+                    {
+                        if (idx >= (int) placed.size()) continue;
+                        const auto& t = tiles[idx];
+                        // Sample 3px inside left & top edges (where 2-6px panelSurface collars used to live!)
+                        const auto pxLeft = snap.getPixelAt (t.x + 3, t.y + t.h / 2);
+                        const auto pxTop  = snap.getPixelAt (t.x + t.w / 2, t.y + 3);
+                        auto isSurface = [&] (juce::Colour c)
+                        {
+                            return std::abs ((int) c.getRed()   - (int) surf.getRed())
+                                 + std::abs ((int) c.getGreen() - (int) surf.getGreen())
+                                 + std::abs ((int) c.getBlue()  - (int) surf.getBlue()) <= 8;
+                        };
+                        if (isSurface (pxLeft) || isSurface (pxTop))
+                            ++whiteCollarLeaks;
+                    }
+                    check (whiteCollarLeaks == 0,
+                           "T11.4 Hide Mode unified modules have ZERO bright panelSurface white collar leaks",
+                           "leaks=" + juce::String (whiteCollarLeaks));
+                }
+            }
+
+            if (dumpDir.isDirectory() && pngName.isNotEmpty())
+                savePng (pngName, snap);
+        };
+
+        // 1) Pixel XP + BlackPink (dark content vs pink face — exposes any white/pink collar immediately!)
+        renderScenario (PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP, false, "08_unified_grid_normal_pixelxp.png", false);
+        renderScenario (PinkXP::ThemeId::blackPink, PinkXP::SkinId::pinkXP, true,  "09_unified_grid_hide_pixelxp.png",   true);
+        // 2) Modern Minimal + BlackPink (light/clean studio theme)
+        renderScenario (PinkXP::ThemeId::blackPink, PinkXP::SkinId::modern, false, "10_unified_grid_normal_modern.png",  false);
+        renderScenario (PinkXP::ThemeId::blackPink, PinkXP::SkinId::modern, true,  "11_unified_grid_hide_modern.png",    true);
+        // 3) Pixel XP + Starlight (dark surface theme)
+        renderScenario (PinkXP::ThemeId::starlight, PinkXP::SkinId::pinkXP, true,  "12_unified_grid_hide_pixelxp_dark.png", true);
+
+        ws->setChromeVisible (true, true);
+        PinkXP::applySkin (PinkXP::SkinId::pinkXP);
+        PinkXP::applyTheme (PinkXP::ThemeId::blackPink);
+    }
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -1333,6 +1542,7 @@ int main (int argc, char** argv)
     testPerlerSafety (tempRoot);
     testDialogsExportLockAndReentrantBroadcasts();
     testFiveIssueRegressionsAndVisuals (tempRoot, dumpDir, coverSampleFile);
+    testUnifiedModuleFramesAndExportEntry (dumpDir);
 
     tempRoot.deleteRecursively();
 

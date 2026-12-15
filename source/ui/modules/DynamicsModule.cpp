@@ -351,10 +351,13 @@ void DynamicsModule::onFrame (const AnalyserHub::FrameSnapshot& frame)
 // ----------------------------------------------------------
 // layoutContent —— 只排启用的区段（四项全开 = 旧 Dynamics 布局）
 // ----------------------------------------------------------
-void DynamicsModule::layoutContent(juce::Rectangle<int> content)
+void DynamicsModule::layoutContent(juce::Rectangle<int> contentBounds)
 {
     areaMeters = areaDr = areaCrest = {};
 
+    const auto content = (contentBounds.getWidth() >= 20 && contentBounds.getHeight() >= 20)
+                             ? contentBounds.reduced (4)
+                             : contentBounds;
     if (content.isEmpty())
         return;
 
@@ -621,12 +624,12 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
     {
         juce::Graphics sg (img);
         if (fmt == juce::Image::RGB)
-            sg.fillAll (PinkXP::Craft::panelSurfaceColour());
+            sg.fillAll (PinkXP::content);
         sg.addTransform (juce::AffineTransform::translation ((float) -content.getX(),
                                                              (float) -content.getY())
                              .scaled (scale));
 
-        PinkXP::Craft::fillPanelSurface (sg, content);
+        PinkXP::Craft::drawPanelWell (sg, content, PinkXP::content, PinkXP::WellKind::canvas);
 
         const auto& tokens = PinkXP::getSkinTokens();
 
@@ -645,7 +648,7 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
                 const int labelH = 14;
                 auto barRow      = areaMeters.withTrimmedBottom (labelH);
                 const int barW   = juce::jmax (8, (barRow.getWidth() - gap * (barCount - 1)) / barCount);
-                const auto labelInk = PinkXP::readableInkOn (PinkXP::Craft::panelSurfaceColour());
+                const auto labelInk = PinkXP::readableInkOn (PinkXP::content);
 
                 for (int i = 0; i < barCount; ++i)
                 {
@@ -758,14 +761,10 @@ void DynamicsModule::rebuildStaticLayerIfNeeded (juce::Rectangle<int> content, f
             }
         }
 
-        // 3) Crest 历史静态部分：凹槽 + 标题 + 水平网格线 + Chrome/CRT 边缘刻齿
+        // 3) Crest 历史静态部分：内部卡片 + 标题 + 水平网格线 + Chrome/CRT 边缘刻齿
         if (! areaCrest.isEmpty() && items.hist)
         {
-            const auto wellKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                                   || tokens.frameStyle == PinkXP::FrameStyle::frostedGlass)
-                                      ? PinkXP::WellKind::card
-                                      : PinkXP::WellKind::canvas;
-            PinkXP::Craft::drawPanelWell (sg, areaCrest, PinkXP::content, wellKind);
+            PinkXP::Craft::drawPanelWell (sg, areaCrest, PinkXP::content, PinkXP::WellKind::card);
             auto inner = areaCrest.reduced (6, 5);
             if (inner.getWidth() > 4 && inner.getHeight() > 4)
             {
@@ -846,12 +845,13 @@ void DynamicsModule::paintContent(juce::Graphics& g, juce::Rectangle<int> conten
         }
         else
         {
-            PinkXP::Craft::fillPanelSurface (g, content);
+            PinkXP::Craft::drawPanelWell (g, content, PinkXP::content, PinkXP::WellKind::canvas);
         }
     }
-    else
+    else if (PinkXP::isGreenScreenBackdrop())
     {
-        PinkXP::Craft::fillPanelSurface (g, content);
+        g.setColour (PinkXP::chromaKeyGreen());
+        g.fillRect (content);
     }
 
     drawMeterGroup(g, areaMeters, hasStatic);
@@ -937,7 +937,7 @@ void DynamicsModule::drawMeterGroup(juce::Graphics& g, juce::Rectangle<int> area
 
     const auto labelInk = PinkXP::isChromaKeySkin()
                               ? PinkXP::ink
-                              : PinkXP::readableInkOn (PinkXP::Craft::panelSurfaceColour());
+                              : PinkXP::readableInkOn (PinkXP::content);
     for (int i = 0; i < barCount; ++i)
     {
         juce::Rectangle<int> r(barRow.getX() + i * (barW + gap),
@@ -1258,11 +1258,7 @@ void DynamicsModule::drawCrestBand(juce::Graphics& g, juce::Rectangle<int> area,
 
     if (! hasStaticLayer)
     {
-        const auto wellKind = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio
-                               || isGlass)
-                                  ? PinkXP::WellKind::card
-                                  : PinkXP::WellKind::canvas;
-        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, wellKind);
+        PinkXP::Craft::drawPanelWell (g, area, PinkXP::content, PinkXP::WellKind::card);
     }
     auto inner = area.reduced(6, 5);
     if (inner.getWidth() <= 4 || inner.getHeight() <= 4) return;

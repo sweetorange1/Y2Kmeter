@@ -1114,7 +1114,7 @@ void WovenScopeModule::setGainDb (float db)
 
 juce::Rectangle<int> WovenScopeModule::getCanvasBounds (juce::Rectangle<int> content) const
 {
-    return content.reduced (1);
+    return content;
 }
 
 juce::Rectangle<int> WovenScopeModule::getGlCanvasBounds (juce::Rectangle<int> contentBounds)
@@ -3598,17 +3598,16 @@ void WovenScopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<in
     const bool transparent = PinkXP::isTransparentBackdrop() && ! PinkXP::isChromaRevealed (*this);
     const bool greenScreen = PinkXP::isGreenScreenBackdrop() && ! PinkXP::isChromaRevealed (*this);
 
-    if (! transparent)
-    {
-        if (greenScreen)
-            g.fillAll (PinkXP::chromaKeyGreen());
-        else
-            g.fillAll (PinkXP::face);
-    }
+    if (greenScreen)
+        g.fillAll (PinkXP::chromaKeyGreen());
 
     const auto canvas = getCanvasBounds (contentBounds);
     if (canvas.getWidth() < 8 || canvas.getHeight() < 8)
+    {
+        if (! transparent && ! greenScreen)
+            PinkXP::Craft::drawPanelWell (g, contentBounds, PinkXP::content, PinkXP::WellKind::canvas);
         return;
+    }
 
     if (irDirty_ || renderIR_.geom.canvas != canvas)
         rebuildRenderIR (canvas);

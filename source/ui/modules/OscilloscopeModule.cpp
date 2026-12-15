@@ -2208,7 +2208,7 @@ void OscilloscopeModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<
     {
         const juce::Colour backdrop = (PinkXP::shouldHideModuleBackplate() && PinkXP::isGreenScreenBackdrop())
                                           ? PinkXP::chromaKeyGreen()
-                                          : PinkXP::Craft::panelSurfaceColour();
+                                          : PinkXP::content;
         g.setColour(backdrop);
         g.fillRect(contentBounds);
 
@@ -2763,7 +2763,7 @@ void OscilloscopeModule::rebuildStaticLayerIfNeeded(juce::Rectangle<int> content
     {
         const juce::Colour backdrop = PinkXP::isGreenScreenBackdrop()
                                           ? PinkXP::chromaKeyGreen()
-                                          : PinkXP::Craft::panelSurfaceColour();
+                                          : PinkXP::content;
         sg.setColour(backdrop);
         sg.fillRect(staticLayer.getBounds());
     }

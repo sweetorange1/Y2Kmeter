@@ -21,9 +21,7 @@ namespace
     //     · 左侧：最宽刻度 "-80" 在 9px 轴字体下实测约 15px（Silkscreen 14.9 /
     //       ChillBitmap 14.6）+ 间隙 2 + 余量 3 = 20
     //   旧值 32（28 文字盒 + 4 间隙）比文字实际所需宽了近一倍，白白吃掉画布宽度。
-    constexpr int axisLabelGap   = 2;   // 文字与画布边缘的间隙
-    constexpr int dbLabelColumnW = 20;  // 左侧 dB 刻度列宽
-    constexpr int hzLabelRowH    = 16;  // 底部 Hz 刻度行高
+    // 坐标轴刻度标签全部在画布内部用微铭牌渲染（与 SpectrogramModule 样式统一，零外部白框）
 
     // Unified display-order roster for Spectrum ColorMap (preserves legacy ColorMap enum ints)
     constexpr int kSpecColorMapCount = 11;
@@ -1011,13 +1009,8 @@ void SpectrumModule::toyPoke (const ToyHit& hit, ToyContext& ctx)
 // ----------------------------------------------------------
 juce::Rectangle<int> SpectrumModule::getCanvasBounds(juce::Rectangle<int> content) const
 {
-    if (! showLabels)
-        return content.reduced (4);
-    // 左侧留 dbLabelColumnW 给 dB 标签，底部留 hzLabelRowH 给 Hz 标签
-    return content.withTrimmedTop(4)
-                  .withTrimmedLeft(dbLabelColumnW)
-                  .withTrimmedBottom(hzLabelRowH)
-                  .withTrimmedRight(6);
+    // 统一占满内容区，零外衬白框；dB / Hz 刻度标签在画布内部以微铭牌渲染（与语谱图对齐）
+    return content;
 }
 
 void SpectrumModule::layoutContent(juce::Rectangle<int> contentBounds)
@@ -1508,7 +1501,7 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
                             juce::AffineTransform::scale (1.0f / staticLayerScale_)
                                 .translated ((float) contentBounds.getX(), (float) contentBounds.getY()));
 
-    // 2) 动态曲线：每帧直接画
+    // 2) 动态曲线：每帧直接画，画布内部刻度铭牌叠在曲线之上（与 GL 路径一致）
     auto canvas = getCanvasBounds(contentBounds);
     if (canvas.getWidth() > 8 && canvas.getHeight() > 8)
     {
@@ -1518,6 +1511,7 @@ void SpectrumModule::paintLegacyContent (juce::Graphics& g, juce::Rectangle<int>
             drawCurves (g, canvas);
         }
         PinkXP::Craft::drawCanvasFinishOverlay (g, canvas);
+        drawAxisLabels (g, canvas);
     }
     curve_cache_dirty_ = false;
 
@@ -2642,24 +2636,11 @@ void SpectrumModule::renderStaticLayer (juce::Rectangle<int> contentBounds, floa
                                                         (float) -contentBounds.getY())
                         .scaled (physicalScale));
 
-    const bool chromaHidden = PinkXP::isChromaKeySkin() && ! PinkXP::isChromaRevealed (*this);
-    if (! (chromaHidden && PinkXP::isTransparentBackdrop()))
-    {
-        const juce::Colour collarCol = chromaHidden
-                                           ? PinkXP::chromaKeyGreen()
-                                           : PinkXP::Craft::panelSurfaceColour();
-        g.setColour (collarCol);
-        g.fillRect (contentBounds);
-    }
-
     auto canvas = getCanvasBounds(contentBounds);
     drawBackground(g, canvas);
 
     if (canvas.getWidth() > 8 && canvas.getHeight() > 8)
-    {
         drawGrid(g, canvas);
-        drawAxisLabels(g, canvas);
-    }
 }
 
 void SpectrumModule::drawBackground(juce::Graphics& g, juce::Rectangle<int> canvas) const
@@ -3456,88 +3437,78 @@ void SpectrumModule::drawCurves(juce::Graphics& g, juce::Rectangle<int> canvas) 
 }
 
 // ----------------------------------------------------------
-// 坐标轴标签（左侧 dB / 底部 Hz）
+// 坐标轴标签（画布内部左缘 dB / 底缘 Hz 微铭牌，与 SpectrogramModule 样式完全统一）
 // ----------------------------------------------------------
 void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canvas) const
 {
     if (PinkXP::isChromaKeySkin() || ! showLabels)
         return;   // 绿幕或关闭刻度标签：不画
 
+    if (canvas.getWidth() < 32 || canvas.getHeight() < 24)
+        return;
+
     const auto& tokens = PinkXP::getSkinTokens();
-    const bool  isModern      = (tokens.frameStyle == PinkXP::FrameStyle::modernStudio);
-    const bool  isChrome      = (tokens.frameStyle == PinkXP::FrameStyle::machinedChrome);
-    const bool  isGlass       = (tokens.frameStyle == PinkXP::FrameStyle::frostedGlass);
-    const bool  isNeon        = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
-    const bool  isCrt         = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
-    const bool  useAxisPlates = isModern || isChrome || isGlass || isNeon || isCrt;
-    const juce::Colour collarCol = PinkXP::Craft::panelSurfaceColour();
-    const auto badge = PinkXP::Craft::axisBadgeColours (collarCol);
+    const bool  isNeon = (tokens.frameStyle == PinkXP::FrameStyle::neonTube);
+    const bool  isCrt  = (tokens.frameStyle == PinkXP::FrameStyle::crtPhosphor);
+
+    const auto badge = PinkXP::Craft::axisBadgeColours (PinkXP::content);
     const juce::Colour chipFill    = badge.fill;
     const juce::Colour chipBorder  = badge.border;
-    const juce::Colour labelColour = useAxisPlates
-                                         ? badge.text
-                                         : PinkXP::readableInkOn (collarCol).withAlpha (0.85f);
-    const float axisPt = isNeon ? 7.5f : (isCrt ? 8.5f : 9.0f);
+    const juce::Colour labelColour = badge.text;
+    const float axisPt = isNeon ? 7.6f : (isCrt ? 8.5f : 9.0f);
 
-    // 左侧 dB 标签（右对齐，步进与网格一致；非 Pixel XP 风格用风格化微铭牌托底并防重叠/防裁切）
-    const int dbLabelLeft = canvas.getX() - dbLabelColumnW;
-    const int dbLabelW    = dbLabelColumnW - axisLabelGap;
-    const int dbStep      = ((ceilDb - floorDb) <= 44.0f) ? 10 : 20;
-    const int startDb     = ((int) std::ceil (floorDb / (float) dbStep)) * dbStep;
-    int lastDbChipTop     = 999999;
-    for (int db = startDb; db <= (int) std::floor (ceilDb); db += dbStep)
+    const int pad     = 3;
+    const int hzChipH = 13;
+    const int hzTop   = canvas.getBottom() - pad - hzChipH;
+
+    // 1) 画布内部左侧 dB 标签（与网格步进一致；避开底部 Hz 铭牌行，防重叠/防裁切）
+    if (hzTop > canvas.getY() + pad + 14)
     {
-        const int y = (int) std::round(dbToY((float) db, canvas));
-        juce::String s = (db == 0) ? (useAxisPlates ? "0" : " 0") : juce::String (db);
-        const auto img = PinkXP::cachedStaticText (
-            g, s, axisPt, juce::Font::plain, labelColour,
-            juce::Colours::transparentBlack, true);
+        const int dbChipH     = 13;
+        const int dbMinY      = canvas.getY() + pad;
+        const int dbMaxY      = hzTop - 3 - dbChipH;
+        const int dbStep      = ((ceilDb - floorDb) <= 44.0f) ? 10 : 20;
+        const int startDb     = ((int) std::ceil (floorDb / (float) dbStep)) * dbStep;
+        int lastDbChipTop     = 999999;
 
-        if (useAxisPlates)
+        for (int db = startDb; db <= (int) std::floor (ceilDb); db += dbStep)
         {
-            const int chipH = isCrt ? 12 : 11;
-            const int chipY = juce::jlimit (canvas.getY(),
-                                            juce::jmax (canvas.getY(), canvas.getBottom() - chipH),
-                                            y - chipH / 2);
-            if (chipY + chipH <= lastDbChipTop - 1)
+            const int y = (int) std::round (dbToY ((float) db, canvas));
+            if (y > hzTop - 4)
+                continue;
+
+            const int chipY = juce::jlimit (dbMinY, juce::jmax (dbMinY, dbMaxY), y - dbChipH / 2);
+            if (chipY + dbChipH > lastDbChipTop - 2)
+                continue;
+
+            const juce::String s = (db == 0) ? "0" : juce::String (db);
+            const auto img = PinkXP::cachedStaticText (
+                g, s, axisPt, juce::Font::plain, labelColour,
+                juce::Colours::transparentBlack, true);
+            const int minBw = (isCrt || isNeon) ? 24 : 22;
+            const int chipW = juce::jlimit (minBw, 34, img.isValid() ? (img.getWidth() + 8) : minBw);
+
+            const juce::Rectangle<int> chipR (canvas.getX() + pad, chipY, chipW, dbChipH);
+            PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
+            lastDbChipTop = chipR.getY();
+
+            if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
             {
-                const juce::Rectangle<int> chipR (dbLabelLeft + 1, chipY, dbLabelW, chipH);
-                PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
-                lastDbChipTop = chipR.getY();
-                if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
-                {
-                    g.setOpacity (1.0f);
-                    img.drawAt (g,
-                                (float) (chipR.getCentreX() - img.getWidth() / 2),
-                                (float) (chipR.getCentreY() - img.getHeight() / 2));
-                }
-                else
-                {
-                    g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
-                    g.setColour (labelColour);
-                    g.drawFittedText (y2k::tr (s), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.65f);
-                }
+                g.setOpacity (1.0f);
+                img.drawAt (g,
+                            (float) (chipR.getCentreX() - img.getWidth() / 2),
+                            (float) (chipR.getCentreY() - img.getHeight() / 2));
             }
-            continue;
-        }
-
-        if (img.isValid())
-        {
-            g.setOpacity (1.0f);
-            img.drawAt (g,
-                        (float) (dbLabelLeft + dbLabelW - img.getWidth()),
-                        (float) (y - img.getHeight() / 2));
-        }
-        else
-        {
-            g.setFont(PinkXP::getAxisFont(axisPt, juce::Font::plain));
-            g.setColour(labelColour);
-            g.drawText(y2k::tr (s), dbLabelLeft, y - 6, dbLabelW, 12,
-                       juce::Justification::centredRight, false);
+            else
+            {
+                g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
+                g.setColour (labelColour);
+                g.drawFittedText (y2k::tr (s), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.65f);
+            }
         }
     }
 
-    // 底部 Hz 标签（当前视野两端 + 主网格线）
+    // 2) 画布内部底部 Hz 标签（视野两端 + 主网格线）
     auto hzLabel = [] (float hz) -> juce::String
     {
         return hz >= 1000.0f ? juce::String (hz / 1000.0f, 0) + "k" : juce::String ((int) hz);
@@ -3550,11 +3521,13 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
     for (float f : majorHz) labelHz.push_back (f);
     labelHz.push_back (activeMaxFreqHz());
 
-    const int hzLabelTop = canvas.getBottom() + axisLabelGap;
-    int lastDrawnX = -9999;
+    const int minChipX = canvas.getX() + pad;
+    const int maxChipRight = canvas.getRight() - pad;
+    int lastDrawnRight = -9999;
+
     for (float hz : labelHz)
     {
-        const int x = (int) std::round(freqToX(hz, canvas));
+        const int x = (int) std::round (freqToX (hz, canvas));
         if (x < canvas.getX() - 4 || x > canvas.getRight() + 4) continue;
 
         const juce::String text = hzLabel (hz);
@@ -3562,55 +3535,29 @@ void SpectrumModule::drawAxisLabels(juce::Graphics& g, juce::Rectangle<int> canv
             g, text, axisPt, juce::Font::plain, labelColour,
             juce::Colours::transparentBlack, true);
 
-        if (useAxisPlates)
-        {
-            const int tw = img.isValid() ? img.getWidth() : 16;
-            const int chipW = juce::jlimit (18, 42, tw + (isNeon ? 10 : (isCrt ? 6 : 8)));
-            const int chipH = 12;
-            const int chipX = juce::jlimit (canvas.getX(),
-                                            juce::jmax (canvas.getX(), canvas.getRight() - chipW),
-                                            x - chipW / 2);
-            if (chipX < lastDrawnX + 4) continue;
-            lastDrawnX = chipX + chipW;
+        const int tw    = img.isValid() ? img.getWidth() : 16;
+        const int minBw = (isCrt || isNeon) ? 24 : 20;
+        const int chipW = juce::jlimit (minBw, 42, tw + (isNeon ? 10 : (isCrt ? 6 : 8)));
+        const int chipX = juce::jlimit (minChipX,
+                                        juce::jmax (minChipX, maxChipRight - chipW),
+                                        x - chipW / 2);
+        if (chipX < lastDrawnRight + 4) continue;
+        lastDrawnRight = chipX + chipW;
 
-            const juce::Rectangle<int> chipR (chipX, hzLabelTop, chipW, chipH);
-            PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
-            if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
-            {
-                g.setOpacity (1.0f);
-                img.drawAt (g,
-                            (float) (chipR.getCentreX() - img.getWidth() / 2),
-                            (float) (chipR.getCentreY() - img.getHeight() / 2));
-            }
-            else
-            {
-                g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
-                g.setColour (labelColour);
-                g.drawFittedText (y2k::tr (text), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.68f);
-            }
-            continue;
-        }
-
-        if (x - lastDrawnX < 24) continue;
-        lastDrawnX = x;
-        if (img.isValid())
+        const juce::Rectangle<int> chipR (chipX, hzTop, chipW, hzChipH);
+        PinkXP::Craft::drawBadgePill (g, chipR, chipFill, chipBorder);
+        if (img.isValid() && img.getWidth() <= chipR.getWidth() - 4)
         {
-            const int iw = img.getWidth();
-            const int drawX = juce::jlimit (canvas.getX(),
-                                            juce::jmax (canvas.getX(), canvas.getRight() - iw),
-                                            x - iw / 2);
             g.setOpacity (1.0f);
-            img.drawAt (g, (float) drawX, (float) hzLabelTop);
+            img.drawAt (g,
+                        (float) (chipR.getCentreX() - img.getWidth() / 2),
+                        (float) (chipR.getCentreY() - img.getHeight() / 2));
         }
         else
         {
-            const int drawX = juce::jlimit (canvas.getX(),
-                                            juce::jmax (canvas.getX(), canvas.getRight() - 36),
-                                            x - 18);
-            g.setFont(PinkXP::getAxisFont(axisPt, juce::Font::plain));
-            g.setColour(labelColour);
-            g.drawText(y2k::tr (text), drawX, hzLabelTop, 36, 12,
-                       juce::Justification::centred, false);
+            g.setFont (PinkXP::getAxisFont (axisPt, juce::Font::plain));
+            g.setColour (labelColour);
+            g.drawFittedText (y2k::tr (text), chipR.reduced (2, 0), juce::Justification::centred, 1, 0.68f);
         }
     }
 }

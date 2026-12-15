@@ -551,7 +551,7 @@ void VisualStageModule::applyRandomCuratedPreset()
 
 juce::Rectangle<int> VisualStageModule::canvasFromContent (juce::Rectangle<int> content) const
 {
-    return content.reduced (4);
+    return content;
 }
 
 juce::Rectangle<int> VisualStageModule::canvasBounds() const
