@@ -1,3 +1,6 @@
+// 避免 JuceHeader.h 的全局 `using namespace juce;` 与随后 import 的
+// Cocoa/CoreServices → MacTypes.h 里的 C 类型 Point / Component 撞名。
+#define DONT_SET_USING_JUCE_NAMESPACE 1
 #include "source/system/SystemMediaInfo.h"
 
 #if defined(__APPLE__)

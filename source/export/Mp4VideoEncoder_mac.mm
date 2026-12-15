@@ -1,3 +1,6 @@
+// 避免 JuceHeader.h 的全局 `using namespace juce;` 与随后 import 的
+// AVFoundation/Foundation → MacTypes.h 里的 C 类型 Point / Component 撞名。
+#define DONT_SET_USING_JUCE_NAMESPACE 1
 #include "source/export/Mp4VideoEncoder.h"
 
 #if JUCE_MAC

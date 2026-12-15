@@ -1217,7 +1217,7 @@ public:
             y2k::winutil::applyNativeWindowOpacity (mainWindow->getWindowHandle(),
                                                     true, PinkXP::getTransparentOpacity());
             if (PinkXP::isClickThroughBackdrop())
-                y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(), true);
+                y2k::winutil::applyNativeClickThrough (mainWindow->getWindowHandle(), true, true);
         }
        #endif
         const bool startHiddenInTray = launchedViaAutostart_
