@@ -1167,74 +1167,851 @@ namespace
         return out;
     }
 
-    // 透明/绿幕覆层托板：
-    //   · 透明模式：硬 2px 边框 + 暗色半透明（0xe2100810）单遍文字渲染，彻底消灭 Color Emoji 糊团；
-    //   · 绿幕模式：100% 不透明暗底（0xff100810）+ 2px 硬黑外框，OBS 色度键扣像零绿边锯齿！
+    // ==========================================================
+    // 皮肤 & 主题 100% 正交绘制原语（严格读取 PinkXP::getSkinTokens() 与 Craft::*）
+    //   · 轴 1 Theme：全部颜色由 PinkXP::* + Craft::readableAccentOn / secondaryAccentOn 动态派生，
+    //     彻底消除任何写死的暗紫/暗粉硬编码（#100810 / #221020）；
+    //   · 轴 2 Skin ：6 套视觉皮肤（Pixel XP / Millennium Chrome / Modern Minimal /
+    //     Frosted Glass / Neon Cyber / CRT Terminal）决定圆角、材质渐变、光泽、发光、
+    //     LED 形态、分割线、角标与字体族；
+    //   · 轴 3 Layout：6 套歌曲铭牌版式（工作室铭牌 / 极简横条 / 竖屏海报 / 千禧 CD 盒 /
+    //     复古磁带签 / 极简杂志）保持各自清晰的结构骨架，与 Theme × Skin 完全正交组合。
+    // ==========================================================
+    struct CardPalette
+    {
+        juce::Colour surface;       // 卡片承载底色（对比度基准）
+        juce::Colour cardFill;      // 内嵌卡片底色
+        juce::Colour pillBg;        // 胶囊 / 规格格底色
+        juce::Colour pillBorder;    // 胶囊 / 规格格描边
+        juce::Colour titleInk;      // 主标题墨色
+        juce::Colour prodInk;       // 副标题 / 署名墨色
+        juce::Colour accent;        // 可读主强调色
+        juce::Colour accentHot;     // 霓虹 / 磷光亮芯强调色
+        juce::Colour accent2;       // 双色主题次强调色（单色主题零串色）
+        juce::Colour hairline;      // 细边框 / 分割线基准色
+        bool         isDark      = false;
+        bool         overlay     = false;
+        bool         greenScreen = false;
+    };
+
+    CardPalette resolveCardPalette (bool overlayMode, bool greenScreenOverlay) noexcept
+    {
+        CardPalette p;
+        p.overlay     = overlayMode;
+        p.greenScreen = greenScreenOverlay;
+
+        if (! overlayMode)
+        {
+            p.surface    = PinkXP::content;
+            p.isDark     = p.surface.getPerceivedBrightness() < 0.45f;
+            p.cardFill   = p.isDark
+                               ? p.surface.interpolatedWith (PinkXP::face, 0.24f)
+                               : p.surface.interpolatedWith (PinkXP::face, 0.14f);
+            p.pillBg     = PinkXP::face;
+            p.titleInk   = PinkXP::ink;
+            p.prodInk    = PinkXP::ink.withAlpha (0.76f);
+            p.accent     = PinkXP::Craft::readableAccentOn (PinkXP::sel, p.surface, 3.2f);
+            p.accentHot  = p.isDark ? PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.36f) : p.accent;
+            p.accent2    = PinkXP::Craft::secondaryAccentOn (p.surface, p.accent, 3.0f);
+            p.hairline   = p.isDark ? PinkXP::ink.withAlpha (0.24f) : PinkXP::dark.withAlpha (0.32f);
+            p.pillBorder = p.isDark ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.72f);
+        }
+        else
+        {
+            // 按当前 Theme 动态派生深邃托板底色（绝不硬编码紫色）：
+            //   · 暗色主题沿用 content 压暗；亮色主题沿用 dark 压暗，保留当前主题色相气质
+            const juce::Colour baseDark = (PinkXP::content.getPerceivedBrightness() < 0.32f)
+                                              ? PinkXP::content.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.34f)
+                                              : PinkXP::dark.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.72f);
+            p.isDark     = true;
+            p.surface    = baseDark.withAlpha (greenScreenOverlay ? 1.0f : 0.89f);
+            p.cardFill   = baseDark.withAlpha (greenScreenOverlay ? 1.0f : 0.92f);
+            p.pillBg     = baseDark.interpolatedWith (PinkXP::face.withAlpha (1.0f), 0.14f).withAlpha (1.0f);
+            p.titleInk   = PinkXP::readableInkOn (baseDark);
+            p.prodInk    = p.titleInk.withAlpha (0.78f);
+            p.accent     = PinkXP::Craft::readableAccentOn (PinkXP::sel, baseDark, 3.4f);
+            p.accentHot  = PinkXP::Craft::adaptiveNeonCore (PinkXP::sel, 0.40f);
+            p.accent2    = PinkXP::Craft::secondaryAccentOn (baseDark, p.accent, 3.0f);
+            p.hairline   = p.titleInk.withAlpha (0.24f);
+            p.pillBorder = p.accent.withAlpha (0.68f);
+        }
+        return p;
+    }
+
+    inline float resolvedCardRadius (juce::Rectangle<int> r, float maxRadius = 99.0f) noexcept
+    {
+        const auto& tok = PinkXP::getSkinTokens();
+        if (tok.pixelSnapped || tok.cardRadius <= 0.5f)
+            return 0.0f;
+        const float lim = juce::jmin ((float) r.getWidth(), (float) r.getHeight()) * 0.25f;
+        return juce::jmin (juce::jmin (tok.cardRadius, maxRadius), lim);
+    }
+
+    inline float resolvedBadgeRadius (juce::Rectangle<int> r) noexcept
+    {
+        const auto& tok = PinkXP::getSkinTokens();
+        if (tok.pixelSnapped || tok.badgeRadius <= 0.5f)
+            return 0.0f;
+        return juce::jmin (tok.badgeRadius, juce::jmin ((float) r.getWidth(), (float) r.getHeight()) * 0.48f);
+    }
+
+    void drawCardTextOptically (juce::Graphics& g,
+                                const juce::String& text,
+                                juce::Rectangle<int> bounds,
+                                juce::Justification just,
+                                const juce::Font& font,
+                                juce::Colour col,
+                                bool useEllipses = true,
+                                bool heroTitleTreatment = false)
+    {
+        if (bounds.isEmpty() || text.isEmpty())
+            return;
+
+        const float nudge = PinkXP::opticalNudge (font);
+        const auto  rf    = bounds.toFloat().translated (0.0f, nudge);
+        g.setFont (font);
+
+        if (heroTitleTreatment)
+        {
+            const auto& tok = PinkXP::getSkinTokens();
+            const bool isDark = PinkXP::isTransparentBackdrop() || PinkXP::isGreenScreenBackdrop()
+                                || (PinkXP::content.getPerceivedBrightness() < 0.45f);
+            if (tok.frameStyle == PinkXP::FrameStyle::neonTube && isDark && ! PinkXP::isGreenScreenBackdrop())
+            {
+                g.setColour (PinkXP::sel.withAlpha (0.26f));
+                g.drawText (text, rf.translated (0.0f, 1.0f), just, useEllipses);
+            }
+            else if (tok.frameStyle == PinkXP::FrameStyle::crtPhosphor && isDark && ! PinkXP::isGreenScreenBackdrop())
+            {
+                g.setColour (PinkXP::sel.withAlpha (0.22f));
+                g.drawText (text, rf.translated (1.0f, 0.0f), just, useEllipses);
+            }
+            else if (tok.frameStyle == PinkXP::FrameStyle::machinedChrome && ! PinkXP::isGreenScreenBackdrop())
+            {
+                g.setColour ((isDark ? juce::Colours::black : juce::Colours::white).withAlpha (isDark ? 0.36f : 0.50f));
+                g.drawText (text, rf.translated (0.0f, 1.0f), just, useEllipses);
+            }
+        }
+
+        g.setColour (col);
+        g.drawText (text, rf, just, useEllipses);
+    }
+
+    // 透明 / 绿幕覆层托板（100% 跟随当前视觉风格与主题色相）：
+    //   · 绿幕模式：内部像素 100% 不透明（alpha == 255），跳过外溢光晕与玻璃反光，OBS 抠像零绿边；
+    //   · 透明模式：保留各风格专属材质（Pixel XP 硬框 / Chrome 阳极金属 / Modern 圆角 /
+    //     Glass 烟熏玻璃穹顶光 / Neon 双线灯管 + 次强调角标 / CRT 磷光准星框）。
     void drawCardOverlayPlaque (juce::Graphics& g,
                                 juce::Rectangle<int> bounds,
-                                bool opaqueForGreenScreen)
+                                const CardPalette& pal)
     {
         if (bounds.getWidth() < 8 || bounds.getHeight() < 8)
             return;
 
-        g.setColour (opaqueForGreenScreen ? juce::Colour (0xff100810) : juce::Colour (0xe2100810));
-        g.fillRect (bounds);
-        g.setColour (PinkXP::dark);
-        g.drawRect (bounds, 2);
-        const auto inner = bounds.reduced (2);
-        if (! inner.isEmpty())
+        juce::Graphics::ScopedSaveState ss (g);
+        const auto& tok   = PinkXP::getSkinTokens();
+        const auto  rf    = bounds.toFloat();
+        const float rad   = resolvedCardRadius (bounds);
+        const bool  round = (rad > 0.5f);
+        const float fa    = pal.surface.getFloatAlpha();
+
+        switch (tok.frameStyle)
         {
-            g.setColour (PinkXP::sel.withAlpha (opaqueForGreenScreen ? 0.72f : 0.55f));
-            g.drawRect (inner, 1);
+            case PinkXP::FrameStyle::machinedChrome:
+            {
+                juce::ColourGradient grad (pal.surface.interpolatedWith (juce::Colours::white, 0.12f).withAlpha (fa),
+                                           0.0f, rf.getY(),
+                                           pal.surface.interpolatedWith (juce::Colours::black, 0.16f).withAlpha (fa),
+                                           0.0f, rf.getBottom(), false);
+                grad.addColour (0.38, pal.surface.interpolatedWith (juce::Colours::white, 0.06f).withAlpha (fa));
+                g.setGradientFill (grad);
+                g.fillRect (bounds);
+                g.setColour (juce::Colours::black.withAlpha (0.85f));
+                g.drawRect (bounds, 1);
+                const auto in = bounds.reduced (1);
+                g.setColour (juce::Colours::white.withAlpha (0.28f));
+                g.fillRect (in.getX(), in.getY(), in.getWidth(), 1);
+                g.fillRect (in.getX(), in.getY(), 1, in.getHeight());
+                g.setColour (pal.accent.withAlpha (0.55f));
+                g.fillRect (in.getX(), in.getBottom() - 1, in.getWidth(), 1);
+                g.fillRect (in.getRight() - 1, in.getY(), 1, in.getHeight());
+                break;
+            }
+
+            case PinkXP::FrameStyle::modernStudio:
+            {
+                juce::ColourGradient grad (pal.surface.interpolatedWith (juce::Colours::white, 0.05f).withAlpha (fa),
+                                           0.0f, rf.getY(),
+                                           pal.surface, 0.0f, rf.getBottom(), false);
+                g.setGradientFill (grad);
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (bounds);
+                g.setColour (pal.titleInk.withAlpha (0.20f));
+                if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                else       g.drawRect (bounds, 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::frostedGlass:
+            {
+                juce::ColourGradient grad (pal.surface.interpolatedWith (juce::Colours::white, 0.14f).withAlpha (fa),
+                                           0.0f, rf.getY(),
+                                           pal.surface.interpolatedWith (juce::Colours::black, 0.08f).withAlpha (fa),
+                                           0.0f, rf.getBottom(), false);
+                grad.addColour (0.48, pal.surface.interpolatedWith (juce::Colours::white, 0.05f).withAlpha (fa));
+                g.setGradientFill (grad);
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (bounds);
+
+                if (! pal.greenScreen && bounds.getHeight() >= 12)
+                {
+                    auto sheen = rf.reduced (1.5f, 1.0f);
+                    sheen.setHeight (juce::jmax (4.0f, rf.getHeight() * 0.38f));
+                    juce::ColourGradient dome (juce::Colours::white.withAlpha (0.14f * fa), 0.0f, sheen.getY(),
+                                               juce::Colours::white.withAlpha (0.01f * fa), 0.0f, sheen.getBottom(), false);
+                    g.setGradientFill (dome);
+                    if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.25f));
+                    else       g.fillRect (sheen);
+                }
+
+                g.setColour (juce::Colours::black.withAlpha (0.46f));
+                if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                else       g.drawRect (bounds, 1);
+                g.setColour (juce::Colours::white.withAlpha (0.28f));
+                if (round) g.drawRoundedRectangle (rf.reduced (1.35f), juce::jmax (0.5f, rad - 0.85f), 0.85f);
+                else       g.drawRect (bounds.reduced (1), 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::neonTube:
+            {
+                g.setColour (pal.surface);
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (bounds);
+
+                g.setColour (pal.accent.withAlpha (pal.greenScreen ? 0.85f : 0.42f));
+                if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.6f);
+                else       g.drawRect (bounds, 2);
+
+                g.setColour (pal.accentHot.withAlpha (0.92f));
+                if (round) g.drawRoundedRectangle (rf.reduced (1.4f), juce::jmax (0.5f, rad - 0.8f), 0.9f);
+                else       g.drawRect (bounds.reduced (1), 1);
+
+                if (bounds.getWidth() >= 18 && bounds.getHeight() >= 18)
+                    PinkXP::drawPixelCorners (g, bounds, pal.accent2.withAlpha (0.90f), 5, 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::crtPhosphor:
+            {
+                g.setColour (pal.surface);
+                g.fillRect (bounds);
+                g.setColour (pal.accent.withAlpha (0.82f));
+                g.drawRect (bounds, 1);
+                if (bounds.getWidth() >= 16 && bounds.getHeight() >= 16)
+                    PinkXP::drawPixelCorners (g, bounds, pal.accentHot, 5, 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+            {
+                g.setColour (pal.surface);
+                g.fillRect (bounds);
+                g.setColour (PinkXP::dark);
+                g.drawRect (bounds, 2);
+                const auto inner = bounds.reduced (2);
+                if (! inner.isEmpty())
+                {
+                    g.setColour (pal.accent.withAlpha (pal.greenScreen ? 0.78f : 0.58f));
+                    g.drawRect (inner, 1);
+                }
+                break;
+            }
+        }
+    }
+
+    // 通用内嵌卡片容器：正常模式走 SkinCraft::drawPanelWell(..., WellKind::card) 获得 6 套原生工艺，
+    // 透明 / 绿幕模式走 drawCardOverlayPlaque 保持同样 6 套风格几何与可读性。
+    void drawSkinCardContainer (juce::Graphics& g,
+                                juce::Rectangle<int> bounds,
+                                const CardPalette& pal,
+                                bool heavyBorderOnPixel = false)
+    {
+        if (bounds.getWidth() < 8 || bounds.getHeight() < 8)
+            return;
+
+        if (pal.overlay)
+        {
+            drawCardOverlayPlaque (g, bounds, pal);
+            return;
+        }
+
+        const auto& tok = PinkXP::getSkinTokens();
+        if (tok.frameStyle == PinkXP::FrameStyle::pixelBevel)
+        {
+            if (heavyBorderOnPixel)
+            {
+                g.setColour (pal.isDark ? PinkXP::ink.withAlpha (0.30f) : PinkXP::dark);
+                g.drawRect (bounds, 2);
+            }
+            else
+            {
+                if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        {
+            // paintContent 尾部会统一调用 drawCanvasFinishOverlay 绘制整卡顶部 40% 玻璃穹顶反光；
+            // 此处绘制通透磨砂内卡边框 + 微弱折射边，避免双层 40% 白色穹顶叠加把封面与标题洗白。
+            const auto rf  = bounds.toFloat();
+            const float rad = resolvedCardRadius (bounds);
+            const auto body = pal.isDark
+                                  ? pal.cardFill.interpolatedWith (juce::Colours::white, 0.04f)
+                                  : pal.cardFill.interpolatedWith (juce::Colours::white, 0.16f);
+            g.setColour (body);
+            if (rad > 0.5f) g.fillRoundedRectangle (rf, rad);
+            else            g.fillRect (bounds);
+
+            const auto outer = pal.isDark ? juce::Colours::black.withAlpha (0.44f)
+                                          : PinkXP::dark.withAlpha (0.28f);
+            g.setColour (outer);
+            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+            else            g.drawRect (bounds, 1);
+
+            const auto iceRim = juce::Colours::white.withAlpha (pal.isDark ? 0.20f : 0.65f);
+            g.setColour (iceRim);
+            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (1.35f), juce::jmax (0.5f, rad - 0.85f), 0.85f);
+            else            g.drawRect (bounds.reduced (1), 1);
+            return;
+        }
+
+        PinkXP::Craft::drawPanelWell (g, bounds, pal.cardFill, PinkXP::WellKind::card);
+            }
+            return;
+        }
+
+        if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        {
+            // paintContent 尾部会统一调用 drawCanvasFinishOverlay 绘制整卡顶部 40% 玻璃穹顶反光；
+            // 此处绘制通透磨砂内卡边框 + 微弱折射边，避免双层 40% 白色穹顶叠加把封面与标题洗白。
+            const auto rf  = bounds.toFloat();
+            const float rad = resolvedCardRadius (bounds);
+            const auto body = pal.isDark
+                                  ? pal.cardFill.interpolatedWith (juce::Colours::white, 0.04f)
+                                  : pal.cardFill.interpolatedWith (juce::Colours::white, 0.16f);
+            g.setColour (body);
+            if (rad > 0.5f) g.fillRoundedRectangle (rf, rad);
+            else            g.fillRect (bounds);
+
+            const auto outer = pal.isDark ? juce::Colours::black.withAlpha (0.44f)
+                                          : PinkXP::dark.withAlpha (0.28f);
+            g.setColour (outer);
+            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+            else            g.drawRect (bounds, 1);
+
+            const auto iceRim = juce::Colours::white.withAlpha (pal.isDark ? 0.20f : 0.65f);
+            g.setColour (iceRim);
+            if (rad > 0.5f) g.drawRoundedRectangle (rf.reduced (1.35f), juce::jmax (0.5f, rad - 0.85f), 0.85f);
+            else            g.drawRect (bounds.reduced (1), 1);
+            return;
+        }
+
+        PinkXP::Craft::drawPanelWell (g, bounds, pal.cardFill, PinkXP::WellKind::card);
+    }
+
+    // 左侧垂直强调脊线（Studio Plate / Compact Bar）：随 6 套风格变换材质与端形
+    void drawSkinAccentSpine (juce::Graphics& g,
+                              juce::Rectangle<int> spineRc,
+                              const CardPalette& pal)
+    {
+        if (spineRc.isEmpty())
+            return;
+
+        juce::Graphics::ScopedSaveState ss (g);
+        const auto& tok = PinkXP::getSkinTokens();
+        const auto  rf  = spineRc.toFloat();
+
+        switch (tok.frameStyle)
+        {
+            case PinkXP::FrameStyle::machinedChrome:
+            {
+                juce::ColourGradient grad (pal.accent.interpolatedWith (juce::Colours::white, 0.36f), 0.0f, rf.getY(),
+                                           pal.accent.darker (0.24f), 0.0f, rf.getBottom(), false);
+                grad.addColour (0.38, pal.accent);
+                g.setGradientFill (grad);
+                g.fillRect (spineRc);
+                g.setColour (juce::Colours::white.withAlpha (0.45f));
+                g.fillRect (spineRc.getX(), spineRc.getY(), 1, spineRc.getHeight());
+                break;
+            }
+
+            case PinkXP::FrameStyle::modernStudio:
+            {
+                const float r = juce::jmin (rf.getWidth() * 0.5f, 2.0f);
+                g.setColour (pal.accent);
+                g.fillRoundedRectangle (rf, r);
+                break;
+            }
+
+            case PinkXP::FrameStyle::frostedGlass:
+            {
+                const float r = juce::jmin (rf.getWidth() * 0.5f, 2.5f);
+                juce::ColourGradient grad (pal.accent.interpolatedWith (juce::Colours::white, 0.34f), 0.0f, rf.getY(),
+                                           pal.accent, 0.0f, rf.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (rf, r);
+                if (! pal.greenScreen && spineRc.getHeight() >= 8)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.42f));
+                    g.fillRoundedRectangle (rf.withHeight (rf.getHeight() * 0.38f), r);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::neonTube:
+            {
+                if (! pal.greenScreen)
+                {
+                    g.setColour (pal.accent.withAlpha (0.30f));
+                    g.fillRoundedRectangle (rf.expanded (1.5f, 0.5f), 2.0f);
+                }
+                juce::ColourGradient grad (pal.accentHot, 0.0f, rf.getY(),
+                                           PinkXP::interpolateOkLab (pal.accent, pal.accent2, 0.45f), 0.0f, rf.getBottom(), false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (rf, 1.2f);
+                break;
+            }
+
+            case PinkXP::FrameStyle::crtPhosphor:
+            {
+                g.setColour (pal.accentHot);
+                g.fillRect (spineRc);
+                if (! pal.greenScreen)
+                {
+                    g.setColour (juce::Colours::black.withAlpha (0.28f));
+                    for (int y = spineRc.getY() + 1; y < spineRc.getBottom(); y += 2)
+                        g.fillRect (spineRc.getX(), y, spineRc.getWidth(), 1);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+                g.setColour (pal.accent);
+                g.fillRect (spineRc);
+                break;
+        }
+    }
+
+    // 水平分隔轨线（带左端主题强调短条）：与 TempoKeyModule 风格语汇严格统一
+    void drawSkinDivider (juce::Graphics& g,
+                          int x, int y, int width,
+                          int accentLen,
+                          const CardPalette& pal,
+                          bool thickerAccent = false)
+    {
+        if (width < 8)
+            return;
+
+        juce::Graphics::ScopedSaveState ss (g);
+        const auto& tok = PinkXP::getSkinTokens();
+        const int   acW = juce::jmin (accentLen, width);
+        const int   acH = thickerAccent ? 2 : 1;
+        const int   acY = thickerAccent ? (y - 1) : y;
+
+        switch (tok.frameStyle)
+        {
+            case PinkXP::FrameStyle::machinedChrome:
+            {
+                // 2px 刻蚀金属细缝（1px 暗槽 + 1px 镜面高光）
+                g.setColour (PinkXP::dark.withAlpha (pal.isDark ? 0.54f : 0.30f));
+                g.fillRect (x, y, width, 1);
+                g.setColour (juce::Colours::white.withAlpha (pal.isDark ? 0.16f : 0.56f));
+                g.fillRect (x, y + 1, width, 1);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accent.interpolatedWith (juce::Colours::white, 0.25f));
+                    g.fillRect (x, acY, acW, acH);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::modernStudio:
+            {
+                g.setColour (pal.hairline.withAlpha (0.55f));
+                g.fillRect (x, y, width, 1);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accent);
+                    g.fillRoundedRectangle ((float) x, (float) acY, (float) acW, (float) juce::jmax (2, acH), 1.0f);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::frostedGlass:
+            {
+                g.setColour (pal.isDark ? juce::Colours::white.withAlpha (0.14f) : juce::Colours::black.withAlpha (0.10f));
+                g.fillRect (x, y, width, 1);
+                g.setColour (juce::Colours::white.withAlpha (pal.isDark ? 0.06f : 0.45f));
+                g.fillRect (x, y + 1, width, 1);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accent.interpolatedWith (juce::Colours::white, 0.18f));
+                    g.fillRoundedRectangle ((float) x, (float) acY, (float) acW, (float) juce::jmax (2, acH), 1.0f);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::neonTube:
+            {
+                if (! pal.greenScreen)
+                {
+                    g.setColour (pal.accent.withAlpha (0.18f));
+                    g.fillRect (x, y - 1, width, 3);
+                }
+                g.setColour (pal.accent.withAlpha (0.45f));
+                g.fillRect (x, y, width, 1);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accentHot);
+                    g.fillRect (x, acY, acW, juce::jmax (2, acH));
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::crtPhosphor:
+            {
+                g.setColour (pal.accent.withAlpha (0.46f));
+                g.fillRect (x, y, width, 1);
+                const int tickStep = juce::jmax (18, width / 8);
+                for (int tx = x + tickStep; tx < x + width - 4; tx += tickStep)
+                    g.fillRect (tx, y - 1, 1, 3);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accentHot);
+                    g.fillRect (x, acY, acW, acH);
+                }
+                break;
+            }
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+            {
+                g.setColour (pal.overlay ? pal.accent.withAlpha (0.42f) : pal.hairline.withAlpha (0.58f));
+                g.fillRect (x, y, width, 1);
+                if (acW > 0)
+                {
+                    g.setColour (pal.accent);
+                    g.fillRect (x, acY, acW, acH);
+                }
+                break;
+            }
+        }
+    }
+
+    // 卡片四角微装饰（Studio Plate 铆钉 / Poster Hero 四角对位标）：随 6 套皮肤形态正交
+    void drawSkinCornerDecor (juce::Graphics& g,
+                              juce::Rectangle<int> bounds,
+                              const CardPalette& pal,
+                              bool fourCornerCrosshairs)
+    {
+        if (bounds.getWidth() < 32 || bounds.getHeight() < 32)
+            return;
+
+        const auto& tok = PinkXP::getSkinTokens();
+        const auto  col = (tok.frameStyle == PinkXP::FrameStyle::neonTube)
+                              ? pal.accent2.withAlpha (0.90f)
+                              : pal.accent.withAlpha (0.82f);
+
+        if (! fourCornerCrosshairs)
+        {
+            // Studio Plate 右侧双微点（Pixel/CRT 像素铆钉，Chrome 金属圆钉，Modern/Glass 极克制微点，Neon 发光角标）
+            if (tok.frameStyle == PinkXP::FrameStyle::neonTube)
+            {
+                PinkXP::drawPixelCorners (g, bounds, col, 5, 1);
+                return;
+            }
+            if (tok.frameStyle == PinkXP::FrameStyle::modernStudio)
+                return; // Modern Minimal 追求纯净无多余铆钉
+
+            const int rx = bounds.getRight() - 5;
+            const int y0 = bounds.getY() + 4;
+            const int y1 = bounds.getBottom() - 6;
+            if (tok.statusDotCircular)
+            {
+                g.setColour (col.withAlpha (0.72f));
+                g.fillEllipse ((float) rx, (float) y0, 3.0f, 3.0f);
+                g.fillEllipse ((float) rx, (float) y1, 3.0f, 3.0f);
+                if (tok.frameStyle == PinkXP::FrameStyle::machinedChrome)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.55f));
+                    g.fillEllipse ((float) rx, (float) y0, 1.3f, 1.3f);
+                    g.fillEllipse ((float) rx, (float) y1, 1.3f, 1.3f);
+                }
+            }
+            else
+            {
+                g.setColour (col);
+                g.fillRect (bounds.getRight() - 4, bounds.getY() + 2, 2, 2);
+                g.fillRect (bounds.getRight() - 4, bounds.getBottom() - 4, 2, 2);
+            }
+            return;
+        }
+
+        // Poster Hero 四角定位标
+        const int inset = 7;
+        const int xs[2] = { bounds.getX() + inset, bounds.getRight() - inset - 1 };
+        const int ys[2] = { bounds.getY() + inset, bounds.getBottom() - inset - 1 };
+
+        switch (tok.frameStyle)
+        {
+            case PinkXP::FrameStyle::machinedChrome:
+            {
+                for (int ix : xs)
+                    for (int iy : ys)
+                    {
+                        g.setColour (PinkXP::dark.withAlpha (0.65f));
+                        g.fillEllipse ((float) ix - 2.0f, (float) iy - 2.0f, 4.0f, 4.0f);
+                        g.setColour (juce::Colours::white.withAlpha (0.70f));
+                        g.fillEllipse ((float) ix - 1.5f, (float) iy - 1.5f, 2.2f, 2.2f);
+                    }
+                break;
+            }
+
+            case PinkXP::FrameStyle::modernStudio:
+            case PinkXP::FrameStyle::frostedGlass:
+            {
+                // 精致细角标 L 线（不破坏 Modern / Glass 圆角美感）
+                const auto c = (tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                   ? juce::Colours::white.withAlpha (pal.isDark ? 0.42f : 0.65f)
+                                   : pal.accent.withAlpha (0.55f);
+                g.setColour (c);
+                const int arm = 5;
+                g.fillRect (bounds.getX() + 6, bounds.getY() + 6, arm, 1);
+                g.fillRect (bounds.getX() + 6, bounds.getY() + 6, 1, arm);
+                g.fillRect (bounds.getRight() - 6 - arm, bounds.getY() + 6, arm, 1);
+                g.fillRect (bounds.getRight() - 7, bounds.getY() + 6, 1, arm);
+                g.fillRect (bounds.getX() + 6, bounds.getBottom() - 7, arm, 1);
+                g.fillRect (bounds.getX() + 6, bounds.getBottom() - 6 - arm, 1, arm);
+                g.fillRect (bounds.getRight() - 6 - arm, bounds.getBottom() - 7, arm, 1);
+                g.fillRect (bounds.getRight() - 7, bounds.getBottom() - 6 - arm, 1, arm);
+                break;
+            }
+
+            case PinkXP::FrameStyle::neonTube:
+            {
+                for (int ix : xs)
+                    for (int iy : ys)
+                    {
+                        if (! pal.greenScreen)
+                        {
+                            g.setColour (col.withAlpha (0.28f));
+                            g.fillRect (ix - 4, iy - 1, 9, 3);
+                            g.fillRect (ix - 1, iy - 4, 3, 9);
+                        }
+                        g.setColour (pal.accentHot);
+                        g.fillRect (ix - 3, iy, 7, 1);
+                        g.fillRect (ix, iy - 3, 1, 7);
+                    }
+                break;
+            }
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::crtPhosphor:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+            {
+                g.setColour (col);
+                for (int ix : xs)
+                    for (int iy : ys)
+                    {
+                        g.fillRect (ix - 3, iy, 7, 1);
+                        g.fillRect (ix, iy - 3, 1, 7);
+                    }
+                break;
+            }
+        }
+    }
+
+    // 皮肤正交顶条（CD Jewel OBI 头条 / Cassette Tape 磁带标签带）：与 PinkXPStyle 标题栏工艺 100% 对齐
+    void drawSkinHeaderStrip (juce::Graphics& g,
+                              juce::Rectangle<int> strip,
+                              juce::Colour baseFill,
+                              const CardPalette& pal,
+                              bool accentStyle)
+    {
+        if (strip.isEmpty())
+            return;
+
+        juce::Graphics::ScopedSaveState ss (g);
+        const auto& tok   = PinkXP::getSkinTokens();
+        const auto  rf    = strip.toFloat();
+        const float rad   = resolvedBadgeRadius (strip);
+        const bool  round = (rad > 0.5f);
+
+        switch (tok.frameStyle)
+        {
+            case PinkXP::FrameStyle::machinedChrome:
+            {
+                juce::ColourGradient grad (baseFill.interpolatedWith (juce::Colours::white, 0.30f), 0.0f, rf.getY(),
+                                           baseFill.interpolatedWith (juce::Colours::black, 0.14f), 0.0f, rf.getBottom(), false);
+                grad.addColour (0.38, baseFill.interpolatedWith (juce::Colours::white, 0.16f));
+                grad.addColour (0.42, baseFill.interpolatedWith (juce::Colours::black, 0.08f));
+                g.setGradientFill (grad);
+                g.fillRect (strip);
+                g.setColour (juce::Colours::white.withAlpha (0.42f));
+                g.fillRect (strip.getX(), strip.getY(), strip.getWidth(), 1);
+                g.setColour (PinkXP::dark.withAlpha (0.72f));
+                g.fillRect (strip.getX(), strip.getBottom() - 1, strip.getWidth(), 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::modernStudio:
+            {
+                juce::ColourGradient grad (baseFill.interpolatedWith (juce::Colours::white, 0.07f), 0.0f, rf.getY(),
+                                           baseFill, 0.0f, rf.getBottom(), false);
+                g.setGradientFill (grad);
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (strip);
+                break;
+            }
+
+            case PinkXP::FrameStyle::frostedGlass:
+            {
+                juce::ColourGradient grad (baseFill.interpolatedWith (juce::Colours::white, 0.28f), 0.0f, rf.getY(),
+                                           baseFill.darker (0.08f), 0.0f, rf.getBottom(), false);
+                grad.addColour (0.48, baseFill);
+                g.setGradientFill (grad);
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (strip);
+
+                if (! pal.greenScreen && strip.getHeight() >= 8)
+                {
+                    auto sheen = rf.reduced (1.0f, 0.5f);
+                    sheen.setHeight (rf.getHeight() * 0.44f);
+                    g.setColour (juce::Colours::white.withAlpha (0.18f));
+                    if (round) g.fillRoundedRectangle (sheen, juce::jmax (1.0f, rad - 1.0f));
+                    else       g.fillRect (sheen);
+                }
+                g.setColour (juce::Colours::white.withAlpha (0.32f));
+                if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 0.85f);
+                else       g.drawRect (strip, 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::neonTube:
+            {
+                if (accentStyle)
+                {
+                    juce::ColourGradient grad (baseFill, 0.0f, rf.getY(),
+                                               PinkXP::interpolateOkLab (baseFill, pal.accent2, 0.36f), 0.0f, rf.getBottom(), false);
+                    g.setGradientFill (grad);
+                }
+                else
+                {
+                    g.setColour (baseFill);
+                }
+                if (round) g.fillRoundedRectangle (rf, rad);
+                else       g.fillRect (strip);
+                g.setColour (pal.accentHot.withAlpha (0.85f));
+                g.fillRect (strip.getX(), strip.getBottom() - 1, strip.getWidth(), 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::crtPhosphor:
+            {
+                g.setColour (baseFill);
+                g.fillRect (strip);
+                if (! pal.greenScreen)
+                {
+                    g.setColour (juce::Colours::black.withAlpha (0.20f));
+                    for (int sy = strip.getY() + 1; sy < strip.getBottom(); sy += 2)
+                        g.fillRect (strip.getX(), sy, strip.getWidth(), 1);
+                }
+                g.setColour (pal.accentHot.withAlpha (0.65f));
+                g.fillRect (strip.getX(), strip.getY(), strip.getWidth(), 1);
+                g.setColour (PinkXP::dark.withAlpha (0.75f));
+                g.fillRect (strip.getX(), strip.getBottom() - 1, strip.getWidth(), 1);
+                break;
+            }
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+            {
+                g.setColour (baseFill);
+                g.fillRect (strip);
+                g.setColour (PinkXP::dark);
+                g.fillRect (strip.getX(), strip.getBottom() - 1, strip.getWidth(), 1);
+                break;
+            }
         }
     }
 
     void drawDropLogoPlaceholder (juce::Graphics& g,
                                   juce::Rectangle<int> inner,
-                                  bool overlayMode,
+                                  const CardPalette& pal,
                                   bool dropHighlight)
     {
         if (inner.getWidth() < 10 || inner.getHeight() < 10)
             return;
 
-        // 1) 硬朗无渐变底板（深/浅色主题与透明/绿幕覆层均保持高对比）
-        const juce::Colour bgCol = overlayMode
-                                       ? juce::Colour (0xff150a14)
+        const auto& tok = PinkXP::getSkinTokens();
+        const float rad = juce::jmin (resolvedCardRadius (inner, 5.0f), 4.0f);
+
+        // 1) 主题一致底板（透明/绿幕走主题派生深底，彻底告别硬编码紫色）
+        const juce::Colour bgCol = pal.overlay
+                                       ? pal.pillBg.interpolatedWith (juce::Colours::black, 0.25f)
                                        : PinkXP::content.interpolatedWith (PinkXP::face, 0.35f);
         g.setColour (bgCol);
-        g.fillRect (inner);
+        if (rad > 0.5f) g.fillRoundedRectangle (inner.toFloat(), rad);
+        else            g.fillRect (inner);
 
         const juce::Colour frameCol = dropHighlight
-                                          ? PinkXP::sel
-                                          : (overlayMode ? PinkXP::sel.withAlpha (0.72f)
+                                          ? pal.accent
+                                          : (pal.overlay ? pal.accent.withAlpha (0.72f)
                                                          : PinkXP::ink.withAlpha (0.42f));
         const juce::Colour fgCol    = dropHighlight
-                                          ? PinkXP::sel
-                                          : (overlayMode ? juce::Colour (0xffe8dce8)
+                                          ? pal.accent
+                                          : (pal.overlay ? pal.titleInk.withAlpha (0.85f)
                                                          : PinkXP::ink.withAlpha (0.78f));
 
-        // 2) 内圈硬像素虚线框（4px 实 / 3px 空，纯直角零圆角）
+        // 2) 内圈边框（Pixel/CRT/Neon 走虚线像素框，Modern/Glass/Chrome 走精致描边）
         const auto dashRc = inner.reduced (juce::jlimit (3, 6, inner.getWidth() / 16));
         if (dashRc.getWidth() >= 10 && dashRc.getHeight() >= 10)
         {
             g.setColour (frameCol);
-            constexpr int kDash = 4;
-            constexpr int kStep = 7;
-            for (int x = dashRc.getX(); x < dashRc.getRight(); x += kStep)
+            if (! tok.pixelSnapped && (tok.frameStyle == PinkXP::FrameStyle::modernStudio
+                                       || tok.frameStyle == PinkXP::FrameStyle::frostedGlass))
             {
-                const int w = juce::jmin (kDash, dashRc.getRight() - x);
-                g.fillRect (x, dashRc.getY(), w, 1);
-                g.fillRect (x, dashRc.getBottom() - 1, w, 1);
+                juce::Path p;
+                p.addRoundedRectangle (dashRc.toFloat().reduced (0.5f), juce::jmax (1.5f, rad - 1.0f));
+                const float dashes[2] = { 4.0f, 3.0f };
+                juce::Path dashed;
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, p, dashes, 2);
+                g.fillPath (dashed);
             }
-            for (int y = dashRc.getY(); y < dashRc.getBottom(); y += kStep)
+            else
             {
-                const int h = juce::jmin (kDash, dashRc.getBottom() - y);
-                g.fillRect (dashRc.getX(), y, 1, h);
-                g.fillRect (dashRc.getRight() - 1, y, 1, h);
+                constexpr int kDash = 4;
+                constexpr int kStep = 7;
+                for (int x = dashRc.getX(); x < dashRc.getRight(); x += kStep)
+                {
+                    const int w = juce::jmin (kDash, dashRc.getRight() - x);
+                    g.fillRect (x, dashRc.getY(), w, 1);
+                    g.fillRect (x, dashRc.getBottom() - 1, w, 1);
+                }
+                for (int y = dashRc.getY(); y < dashRc.getBottom(); y += kStep)
+                {
+                    const int h = juce::jmin (kDash, dashRc.getBottom() - y);
+                    g.fillRect (dashRc.getX(), y, 1, h);
+                    g.fillRect (dashRc.getRight() - 1, y, 1, h);
+                }
             }
         }
 
-        // 3) 极简对称像素 "+" 图标 + 居中引导文案（拖入封面 / DROP LOGO）
+        // 3) 对称 "+" 图标 + 皮肤字体居中引导文案
         const bool showLabel = (inner.getWidth() >= 52 && inner.getHeight() >= 52);
         const int plusArm    = showLabel ? juce::jlimit (5, 8, inner.getWidth() / 14)
                                          : juce::jlimit (3, 5, inner.getWidth() / 6);
@@ -1242,17 +2019,25 @@ namespace
         const int cy = showLabel ? (inner.getY() + inner.getHeight() * 38 / 100) : inner.getCentreY();
 
         g.setColour (fgCol);
-        g.fillRect (cx - plusArm, cy - 1, plusArm * 2, 2);
-        g.fillRect (cx - 1, cy - plusArm, 2, plusArm * 2);
+        if (tok.frameStyle == PinkXP::FrameStyle::modernStudio || tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+        {
+            g.fillRoundedRectangle ((float) (cx - plusArm), (float) (cy - 1), (float) (plusArm * 2), 2.0f, 1.0f);
+            g.fillRoundedRectangle ((float) (cx - 1), (float) (cy - plusArm), 2.0f, (float) (plusArm * 2), 1.0f);
+        }
+        else
+        {
+            g.fillRect (cx - plusArm, cy - 1, plusArm * 2, 2);
+            g.fillRect (cx - 1, cy - plusArm, 2, plusArm * 2);
+        }
 
         if (showLabel)
         {
             const juce::Rectangle<int> lblRc (dashRc.getX() + 2, cy + plusArm + 5,
                                               juce::jmax (16, dashRc.getWidth() - 4),
                                               juce::jmax (14, dashRc.getBottom() - (cy + plusArm + 7)));
-            g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
-            g.setColour (fgCol);
-            g.drawText (y2k::tr ("DROP LOGO"), lblRc, juce::Justification::centred, true);
+            const auto lblFont = PinkXP::fitFontToHeight (
+                PinkXP::getAxisFont (8.8f * PinkXP::uiScale(), juce::Font::bold), (float) lblRc.getHeight());
+            drawCardTextOptically (g, y2k::tr ("DROP LOGO"), lblRc, juce::Justification::centred, lblFont, fgCol, true);
         }
     }
 
@@ -1263,23 +2048,92 @@ namespace
         return juce::jmax (PinkXP::ui (28), tw + pad);
     }
 
+    // 皮肤正交徽章胶囊：
+    //   · 正常模式直接复用 PinkXP::Craft::drawBadgePill（6 套视觉工艺与全软件 100% 同步）；
+    //   · 透明/绿幕模式下因 SkinCraft::drawBadgePill 在 isChromaKey 时会跳过绘制，
+    //     这里按同样的 6 套 FrameStyle 绘出不透明托底，保持圆角/金属/霓虹/磷光风格正交。
     void drawTagPill (juce::Graphics& g,
                       juce::Rectangle<int> rc,
                       const juce::String& text,
                       const juce::Font& font,
                       juce::Colour bg,
                       juce::Colour border,
-                      juce::Colour fg)
+                      juce::Colour fg,
+                      bool overlayMode = false)
     {
         if (rc.getWidth() < 14 || rc.getHeight() < 10)
             return;
-        g.setColour (bg);
-        g.fillRect (rc);
-        g.setColour (border);
-        g.drawRect (rc, 1);
-        g.setFont (font);
-        g.setColour (fg);
-        g.drawText (text, rc.reduced (2, 0), juce::Justification::centred, true);
+
+        if (! overlayMode && ! PinkXP::getSkinTokens().isChromaKey)
+        {
+            PinkXP::Craft::drawBadgePill (g, rc, bg, border);
+        }
+        else
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            const auto& tok   = PinkXP::getSkinTokens();
+            const auto  rf    = rc.toFloat();
+            const float rad   = resolvedBadgeRadius (rc);
+            const bool  round = (rad > 0.5f);
+
+            switch (tok.frameStyle)
+            {
+                case PinkXP::FrameStyle::machinedChrome:
+                {
+                    juce::ColourGradient grad (bg.interpolatedWith (juce::Colours::white, 0.16f), 0.0f, rf.getY(),
+                                               bg.interpolatedWith (juce::Colours::black, 0.12f), 0.0f, rf.getBottom(), false);
+                    grad.addColour (0.40, bg);
+                    g.setGradientFill (grad);
+                    g.fillRect (rc);
+                    g.setColour (border);
+                    g.drawRect (rc, 1);
+                    break;
+                }
+                case PinkXP::FrameStyle::modernStudio:
+                case PinkXP::FrameStyle::frostedGlass:
+                {
+                    g.setColour (bg);
+                    if (round) g.fillRoundedRectangle (rf, rad);
+                    else       g.fillRect (rc);
+                    g.setColour (border);
+                    if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                    else       g.drawRect (rc, 1);
+                    break;
+                }
+                case PinkXP::FrameStyle::neonTube:
+                {
+                    g.setColour (bg);
+                    if (round) g.fillRoundedRectangle (rf, rad);
+                    else       g.fillRect (rc);
+                    g.setColour (PinkXP::Craft::adaptiveNeonCore (border, 0.30f));
+                    if (round) g.drawRoundedRectangle (rf.reduced (0.5f), rad, 1.0f);
+                    else       g.drawRect (rc, 1);
+                    break;
+                }
+                case PinkXP::FrameStyle::crtPhosphor:
+                {
+                    g.setColour (bg);
+                    g.fillRect (rc);
+                    g.setColour (border);
+                    g.drawRect (rc, 1);
+                    if (rc.getWidth() >= 14 && rc.getHeight() >= 10)
+                        PinkXP::drawPixelCorners (g, rc, PinkXP::Craft::adaptiveNeonCore (border, 0.25f), 3, 1);
+                    break;
+                }
+                case PinkXP::FrameStyle::pixelBevel:
+                case PinkXP::FrameStyle::chromaNone:
+                default:
+                {
+                    g.setColour (bg);
+                    g.fillRect (rc);
+                    g.setColour (border);
+                    g.drawRect (rc, 1);
+                    break;
+                }
+            }
+        }
+
+        drawCardTextOptically (g, text, rc.reduced (2, 0), juce::Justification::centred, font, fg, true);
     }
 } // namespace
 
@@ -2389,7 +3243,7 @@ void TrackCardModule::beginInlineEdit (InlineEditField field, juce::Rectangle<in
     const float edPt = isTagField
                            ? juce::jlimit (8.5f, 14.0f, 9.5f * (0.78f + 0.22f * edScale))
                            : juce::jlimit (9.5f, 24.0f, (field == InlineEditField::title ? 14.0f : 11.0f) * edScale);
-    inlineEditor_->setFont (PinkXP::getNoteFont (edPt,
+    inlineEditor_->setFont (PinkXP::getAxisFont (edPt * PinkXP::uiScale(),
                                                  (field == InlineEditField::title || isTagField) ? juce::Font::bold : juce::Font::plain));
     inlineEditor_->setColour (juce::TextEditor::backgroundColourId,     PinkXP::content);
     inlineEditor_->setColour (juce::TextEditor::textColourId,           PinkXP::ink);
@@ -2662,10 +3516,10 @@ float TrackCardModule::fontScaleFactor() const noexcept
     return juce::jlimit (kMinFontScalePct, kMaxFontScalePct, fontScalePct_) * 0.01f;
 }
 
-juce::Font TrackCardModule::makeScaledNoteFont (float basePt, int maxHeightPx, int styleFlags) const
+juce::Font TrackCardModule::makeScaledCardFont (float basePt, int maxHeightPx, int styleFlags) const
 {
-    float targetPt = juce::jlimit (7.5f, 44.0f, basePt * fontScaleFactor());
-    auto font = PinkXP::getNoteFont (targetPt, styleFlags);
+    float targetPt = juce::jlimit (7.5f, 48.0f, basePt * PinkXP::uiScale() * fontScaleFactor());
+    auto font = PinkXP::getAxisFont (targetPt, styleFlags);
     if (maxHeightPx > 0)
     {
         const float maxH = juce::jmax (9.0f, (float) maxHeightPx * 1.04f);
@@ -2673,7 +3527,7 @@ juce::Font TrackCardModule::makeScaledNoteFont (float basePt, int maxHeightPx, i
         if (curH > maxH && curH > 1.0f)
         {
             targetPt = juce::jmax (7.5f, targetPt * (maxH / curH));
-            font = PinkXP::getNoteFont (targetPt, styleFlags);
+            font = PinkXP::getAxisFont (targetPt, styleFlags);
         }
     }
     return font;
@@ -2717,34 +3571,42 @@ void TrackCardModule::paintContent (juce::Graphics& g, juce::Rectangle<int> cont
 
     const int pad = juce::jmax (4, PinkXP::ui (6));
     const auto inner = contentBounds.reduced (pad);
-    if (inner.getWidth() < 80 || inner.getHeight() < 34)
-        return;
-
-    if (style_ == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
+    if (inner.getWidth() >= 80 && inner.getHeight() >= 34)
     {
-        paintCompactBar (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-        return;
+        if (style_ == Style::compactBar || inner.getHeight() < PinkXP::ui (68))
+        {
+            paintCompactBar (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+        }
+        else
+        {
+            switch (style_)
+            {
+                case Style::posterHero:
+                    paintPosterHero (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+                    break;
+                case Style::cdJewel:
+                    paintCdJewel (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+                    break;
+                case Style::cassetteTape:
+                    paintCassetteTape (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+                    break;
+                case Style::editorialMinimal:
+                    paintEditorialMinimal (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+                    break;
+                case Style::studioPlate:
+                case Style::compactBar:
+                default:
+                    paintStudioPlate (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
+                    break;
+            }
+        }
     }
 
-    switch (style_)
+    // 与全软件其他模块保持一致：Glass 顶玻璃反光穹顶 / Neon 内沿辉光 / CRT 扫描线+暗角
+    // （Pixel XP / Chrome / Modern / Green Screen 下严格 no-op，零额外开销）
+    if (! overlayMode)
     {
-        case Style::posterHero:
-            paintPosterHero (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-            break;
-        case Style::cdJewel:
-            paintCdJewel (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-            break;
-        case Style::cassetteTape:
-            paintCassetteTape (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-            break;
-        case Style::editorialMinimal:
-            paintEditorialMinimal (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-            break;
-        case Style::studioPlate:
-        case Style::compactBar:
-        default:
-            paintStudioPlate (g, inner, ph, latestMediaSnap_, isTransparent, isGreenScreen);
-            break;
+        PinkXP::Craft::drawCanvasFinishOverlay (g, contentBounds.reduced (2));
     }
 }
 
@@ -2753,100 +3615,258 @@ void TrackCardModule::drawCoverBox (juce::Graphics& g,
                                     const juce::Image& coverImg,
                                     bool playingIndicator,
                                     bool overlayMode,
-                                    bool dropHighlight) const
+                                    bool greenScreenOverlay,
+                                    bool dropHighlight,
+                                    bool withDropShadow) const
 {
     if (box.getWidth() < 16 || box.getHeight() < 16)
         return;
 
-    g.setColour (dropHighlight ? PinkXP::sel : PinkXP::dark);
-    g.fillRect (box);
-    const auto inner = box.reduced (2);
+    const auto  pal   = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok   = PinkXP::getSkinTokens();
+    const auto  bf    = box.toFloat();
+    const float rad   = resolvedCardRadius (box, 5.0f);
+    const bool  round = (rad > 0.5f);
 
-    if (coverImg.isValid())
+    // 1) 皮肤正交封面阴影 / 霓虹外晕
+    if (withDropShadow)
     {
-        if (pixelCoverFilter_)
+        switch (tok.frameStyle)
         {
-            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
-            g.drawImage (coverImg,
-                         inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
-                         0, 0, coverImg.getWidth(), coverImg.getHeight());
+            case PinkXP::FrameStyle::neonTube:
+                if (! greenScreenOverlay)
+                {
+                    g.setColour (pal.accent.withAlpha (0.28f));
+                    g.drawRoundedRectangle (bf.expanded (1.2f), rad + 1.0f, 2.4f);
+                }
+                break;
+
+            case PinkXP::FrameStyle::modernStudio:
+            case PinkXP::FrameStyle::frostedGlass:
+                if (! greenScreenOverlay)
+                {
+                    const auto shCol = juce::Colours::black.withAlpha (pal.isDark ? 0.34f : 0.16f);
+                    g.setColour (shCol);
+                    g.fillRoundedRectangle (bf.translated (1.5f, 2.5f), rad);
+                }
+                break;
+
+            case PinkXP::FrameStyle::machinedChrome:
+                g.setColour (juce::Colours::black.withAlpha (overlayMode ? 0.55f : 0.30f));
+                g.fillRect (box.translated (2, 2));
+                break;
+
+            case PinkXP::FrameStyle::pixelBevel:
+            case PinkXP::FrameStyle::crtPhosphor:
+            case PinkXP::FrameStyle::chromaNone:
+            default:
+                g.setColour (overlayMode ? juce::Colours::black.withAlpha (0.80f) : PinkXP::dark.withAlpha (0.42f));
+                g.fillRect (box.translated (2, 2));
+                break;
+        }
+    }
+
+    // 2) 外框底衬
+    const int frameInset = (tok.frameStyle == PinkXP::FrameStyle::modernStudio
+                            || tok.frameStyle == PinkXP::FrameStyle::frostedGlass) ? 1 : 2;
+    const auto inner     = box.reduced (frameInset);
+    const float innerRad = juce::jmax (0.0f, rad - (float) frameInset);
+
+    const auto baseFrameCol = dropHighlight
+                                  ? pal.accent
+                                  : (tok.frameStyle == PinkXP::FrameStyle::crtPhosphor
+                                         ? pal.accent.withAlpha (0.82f)
+                                         : (tok.frameStyle == PinkXP::FrameStyle::neonTube
+                                                ? pal.accent.withAlpha (0.78f)
+                                                : (pal.isDark ? PinkXP::ink.withAlpha (0.26f) : PinkXP::dark)));
+    if (frameInset == 2)
+    {
+        g.setColour (baseFrameCol);
+        if (round) g.fillRoundedRectangle (bf, rad);
+        else       g.fillRect (box);
+    }
+
+    // 3) 封面图像 / 拖放占位框（圆角皮肤自动裁切封面四角，零硬角穿出）
+    {
+        juce::Graphics::ScopedSaveState clipGuard (g);
+        if (innerRad > 0.5f)
+        {
+            juce::Path clipPath;
+            clipPath.addRoundedRectangle (inner.toFloat(), innerRad);
+            g.reduceClipRegion (clipPath);
+        }
+
+        if (coverImg.isValid())
+        {
+            // 关键：前面的阴影/边框绘制可能调用了带 alpha < 1 的 setColour，
+            // JUCE 的 g.drawImage 会乘以当前 Graphics 不透明度，必须先重置为 1.0f 保证封面 100% 饱满清晰！
+            g.setOpacity (1.0f);
+            if (pixelCoverFilter_)
+            {
+                g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+                g.drawImage (coverImg,
+                             inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
+                             0, 0, coverImg.getWidth(), coverImg.getHeight());
+            }
+            else
+            {
+                const float physScale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+                const int targetPhysSide = juce::jlimit (16, kTrackCardCoverMaxSide,
+                    juce::roundToInt ((float) juce::jmax (inner.getWidth(), inner.getHeight()) * physScale));
+
+                const juce::Image* imgToDraw = &coverImg;
+                if (coverImg.getWidth() > targetPhysSide || coverImg.getHeight() > targetPhysSide)
+                {
+                    const bool isCustom = (&coverImg == &customCoverDisplay_);
+                    if (isCustom)
+                    {
+                        if (! customCoverScaledCache_.isValid() || customCoverScaledSide_ != targetPhysSide)
+                        {
+                            customCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
+                            customCoverScaledSide_  = targetPhysSide;
+                        }
+                        if (customCoverScaledCache_.isValid())
+                            imgToDraw = &customCoverScaledCache_;
+                    }
+                    else
+                    {
+                        if (! mediaCoverScaledCache_.isValid()
+                            || mediaCoverScaledSide_ != targetPhysSide
+                            || mediaCoverScaledGen_ != cachedMediaArtGen_)
+                        {
+                            mediaCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
+                            mediaCoverScaledSide_  = targetPhysSide;
+                            mediaCoverScaledGen_   = cachedMediaArtGen_;
+                        }
+                        if (mediaCoverScaledCache_.isValid())
+                            imgToDraw = &mediaCoverScaledCache_;
+                    }
+                }
+
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.drawImage (*imgToDraw,
+                             inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
+                             0, 0, imgToDraw->getWidth(), imgToDraw->getHeight());
+            }
+
+            // Frosted Glass：极克制的顶部 20% 玻璃反光边（避免洗白封面）
+            if (tok.frameStyle == PinkXP::FrameStyle::frostedGlass && ! greenScreenOverlay && inner.getHeight() >= 24)
+            {
+                auto sheen = inner.toFloat();
+                sheen.setHeight (sheen.getHeight() * 0.20f);
+                juce::ColourGradient gloss (juce::Colours::white.withAlpha (0.08f), 0.0f, sheen.getY(),
+                                            juce::Colours::white.withAlpha (0.0f),  0.0f, sheen.getBottom(), false);
+                g.setGradientFill (gloss);
+                g.fillRect (sheen);
+            }
         }
         else
         {
-            const float physScale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-            const int targetPhysSide = juce::jlimit (16, kTrackCardCoverMaxSide,
-                juce::roundToInt ((float) juce::jmax (inner.getWidth(), inner.getHeight()) * physScale));
-
-            const juce::Image* imgToDraw = &coverImg;
-            if (coverImg.getWidth() > targetPhysSide || coverImg.getHeight() > targetPhysSide)
-            {
-                const bool isCustom = (&coverImg == &customCoverDisplay_);
-                if (isCustom)
-                {
-                    if (! customCoverScaledCache_.isValid() || customCoverScaledSide_ != targetPhysSide)
-                    {
-                        customCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
-                        customCoverScaledSide_  = targetPhysSide;
-                    }
-                    if (customCoverScaledCache_.isValid())
-                        imgToDraw = &customCoverScaledCache_;
-                }
-                else
-                {
-                    if (! mediaCoverScaledCache_.isValid()
-                        || mediaCoverScaledSide_ != targetPhysSide
-                        || mediaCoverScaledGen_ != cachedMediaArtGen_)
-                    {
-                        mediaCoverScaledCache_ = makeSquareSoftwareCover (coverImg, targetPhysSide);
-                        mediaCoverScaledSide_  = targetPhysSide;
-                        mediaCoverScaledGen_   = cachedMediaArtGen_;
-                    }
-                    if (mediaCoverScaledCache_.isValid())
-                        imgToDraw = &mediaCoverScaledCache_;
-                }
-            }
-
-            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-            g.drawImage (*imgToDraw,
-                         inner.getX(), inner.getY(), inner.getWidth(), inner.getHeight(),
-                         0, 0, imgToDraw->getWidth(), imgToDraw->getHeight());
+            drawDropLogoPlaceholder (g, inner, pal, dropHighlight);
         }
     }
-    else
+
+    // 4) 皮肤正交表框精修边
+    switch (tok.frameStyle)
     {
-        drawDropLogoPlaceholder (g, inner, overlayMode, dropHighlight);
+        case PinkXP::FrameStyle::machinedChrome:
+        {
+            g.setColour (dropHighlight ? pal.accent : (pal.isDark ? juce::Colours::black.withAlpha (0.72f) : PinkXP::dark));
+            g.drawRect (box, 1);
+            const auto bIn = box.reduced (1);
+            g.setColour (juce::Colours::white.withAlpha (pal.isDark ? 0.34f : 0.68f));
+            g.fillRect (bIn.getX(), bIn.getY(), bIn.getWidth(), 1);
+            g.fillRect (bIn.getX(), bIn.getY(), 1, bIn.getHeight());
+            g.setColour (juce::Colours::black.withAlpha (pal.isDark ? 0.50f : 0.34f));
+            g.fillRect (bIn.getX(), bIn.getBottom() - 1, bIn.getWidth(), 1);
+            g.fillRect (bIn.getRight() - 1, bIn.getY(), 1, bIn.getHeight());
+            break;
+        }
+        case PinkXP::FrameStyle::modernStudio:
+        {
+            g.setColour (dropHighlight ? pal.accent : pal.hairline.withAlpha (0.72f));
+            g.drawRoundedRectangle (bf.reduced (0.5f), rad, 1.0f);
+            break;
+        }
+        case PinkXP::FrameStyle::frostedGlass:
+        {
+            g.setColour (dropHighlight ? pal.accent : (pal.isDark ? juce::Colours::black.withAlpha (0.48f) : PinkXP::dark.withAlpha (0.36f)));
+            g.drawRoundedRectangle (bf.reduced (0.5f), rad, 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (pal.isDark ? 0.30f : 0.60f));
+            g.drawRoundedRectangle (bf.reduced (1.35f), juce::jmax (0.5f, rad - 0.85f), 0.85f);
+            break;
+        }
+        case PinkXP::FrameStyle::neonTube:
+        {
+            g.setColour (dropHighlight ? pal.accentHot : pal.accentHot.withAlpha (0.90f));
+            g.drawRoundedRectangle (bf.reduced (1.0f), juce::jmax (0.5f, rad - 0.5f), 0.95f);
+            break;
+        }
+        case PinkXP::FrameStyle::crtPhosphor:
+        {
+            PinkXP::drawPixelCorners (g, box, pal.accentHot, 4, 1);
+            break;
+        }
+        case PinkXP::FrameStyle::pixelBevel:
+        case PinkXP::FrameStyle::chromaNone:
+        default:
+            break;
     }
 
+    // 5) 播放态指示灯：走 SkinCraft::drawStatusLed（PixelXP/CRT 方形像素灯；Chrome/Modern/Glass/Neon 精致圆灯）
     if (playingIndicator && inner.getWidth() >= 28)
     {
-        g.setColour (PinkXP::dark);
-        g.fillRect (inner.getRight() - 8, inner.getBottom() - 8, 7, 7);
-        g.setColour (PinkXP::ok);
-        g.fillRect (inner.getRight() - 7, inner.getBottom() - 7, 5, 5);
+        const juce::Rectangle<float> ledCollar ((float) (inner.getRight() - 10), (float) (inner.getBottom() - 10), 8.0f, 8.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.72f));
+        if (tok.statusDotCircular) g.fillEllipse (ledCollar);
+        else                       g.fillRect (ledCollar.toNearestInt());
+        PinkXP::Craft::drawStatusLed (g, ledCollar.reduced (1.25f), PinkXP::ok, true, ! greenScreenOverlay);
     }
 }
 
 void TrackCardModule::drawPeakLedMeter (juce::Graphics& g,
                                         juce::Rectangle<int> area,
                                         float peakDb,
-                                        bool overlayMode) const
+                                        bool overlayMode,
+                                        bool greenScreenOverlay) const
 {
     if (area.getWidth() < 28 || area.getHeight() < 8)
         return;
 
-    const int ledH = juce::jlimit (6, 10, area.getHeight());
+    const auto  pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
+    const int ledH  = juce::jlimit (7, 11, area.getHeight());
     const juce::Rectangle<int> strip (area.getX(), area.getCentreY() - ledH / 2, area.getWidth(), ledH);
-    g.setColour (overlayMode ? juce::Colour (0xff160a14) : PinkXP::dark);
-    g.fillRect (strip);
-    const auto inner = strip.reduced (1);
-    if (inner.getWidth() < 16)
+
+    // 电平槽：正常模式走 SkinCraft::drawPanelWell(..., WellKind::trough)，透明/绿幕走同风格深槽
+    if (! overlayMode && ! tok.isChromaKey)
+    {
+        PinkXP::Craft::drawPanelWell (g, strip, PinkXP::content.darker (pal.isDark ? 0.16f : 0.08f), PinkXP::WellKind::trough);
+    }
+    else
+    {
+        const float trRad = (! tok.pixelSnapped && tok.barCellRadius > 0.5f)
+                                ? juce::jmin (tok.barCellRadius + 1.25f, (float) strip.getHeight() * 0.42f)
+                                : 0.0f;
+        const auto troughFill = pal.surface.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.35f);
+        g.setColour (troughFill);
+        if (trRad > 0.5f) g.fillRoundedRectangle (strip.toFloat(), trRad);
+        else              g.fillRect (strip);
+        g.setColour (pal.hairline.withAlpha (0.55f));
+        if (trRad > 0.5f) g.drawRoundedRectangle (strip.toFloat().reduced (0.5f), trRad, 0.85f);
+        else              g.drawRect (strip, 1);
+    }
+
+    const int inset = (tok.frameStyle == PinkXP::FrameStyle::pixelBevel || tok.frameStyle == PinkXP::FrameStyle::machinedChrome) ? 2 : 1;
+    const auto inner = strip.reduced (inset);
+    if (inner.getWidth() < 16 || inner.getHeight() < 3)
         return;
 
     constexpr int kSegs = 8;
-    const float norm = juce::jlimit (0.0f, 1.0f, (peakDb + 54.0f) / 54.0f);
-    const int litCount = juce::roundToInt (norm * (float) kSegs);
-    const int gap = 1;
-    const int segW = juce::jmax (2, (inner.getWidth() - gap * (kSegs - 1)) / kSegs);
+    const float norm     = juce::jlimit (0.0f, 1.0f, (peakDb + 54.0f) / 54.0f);
+    const int   litCount = juce::roundToInt (norm * (float) kSegs);
+    const int   gap      = juce::jlimit (1, 2, tok.defaultCellGapPx);
+    const int   segW     = juce::jmax (2, (inner.getWidth() - gap * (kSegs - 1)) / kSegs);
 
     for (int i = 0; i < kSegs; ++i)
     {
@@ -2854,11 +3874,30 @@ void TrackCardModule::drawPeakLedMeter (juce::Graphics& g,
         const int w = juce::jmin (segW, inner.getRight() - x);
         if (w <= 0) break;
 
-        juce::Colour c = (i >= 7) ? PinkXP::danger
-                       : (i >= 5) ? PinkXP::warn
-                                  : PinkXP::ok;
-        g.setColour (i < litCount ? c : c.withAlpha (0.20f));
-        g.fillRect (x, inner.getY(), w, inner.getHeight());
+        const juce::Colour c = (i >= 7) ? PinkXP::danger
+                             : (i >= 5) ? PinkXP::warn
+                                        : PinkXP::ok;
+        const bool isLit = (i < litCount);
+        const juce::Rectangle<int> cellRc (x, inner.getY(), w, inner.getHeight());
+        if (isLit)
+        {
+            PinkXP::Craft::drawMeterCell (g, cellRc, c, true, (i == litCount - 1) ? 0.35f : 0.0f);
+        }
+        else if (! greenScreenOverlay)
+        {
+            if (! overlayMode && ! tok.isChromaKey)
+            {
+                PinkXP::Craft::drawMeterCell (g, cellRc, c, false, 0.0f);
+            }
+            else
+            {
+                g.setColour (c.withAlpha (0.18f));
+                if (! tok.pixelSnapped && tok.barCellRadius > 0.5f)
+                    g.fillRoundedRectangle (cellRc.toFloat(), juce::jmin (tok.barCellRadius, (float) cellRc.getHeight() * 0.45f));
+                else
+                    g.fillRect (cellRc);
+            }
+        }
     }
 }
 
@@ -2867,20 +3906,24 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
                                         float progress01,
                                         bool activeTransport,
                                         bool overlayMode,
+                                        bool greenScreenOverlay,
                                         bool compact)
 {
     if (row.getWidth() < 60 || row.getHeight() < 12)
         return;
 
+    const auto  pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
     auto work = row;
     const float gentleScale = juce::jlimit (0.90f, 1.12f, 0.85f + 0.15f * fontScaleFactor());
     float badgePt   = (compact ? 9.5f : 10.0f) * gentleScale;
     int   pillPad   = PinkXP::ui (10);
     int   pillGap   = PinkXP::ui (5);
-    auto  badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
     const int badgeH = juce::jmin (work.getHeight(), PinkXP::ui (compact ? 17 : 19));
+    auto  badgeFont = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (badgePt * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (10, badgeH - 3));
 
-    // 1) 右下角日式合成器硬件丝印：强制常驻显示 Y2K METER // FREE（窄卡 <320px 自动精简为 Y2K // FREE）
+    // 1) 右下角硬件丝印：强制常驻 Y2K METER // FREE（样式与 6 套皮肤完全正交）
     juce::String hwText = (getWidth() < PinkXP::ui (320))
                               ? juce::String ("Y2K // FREE")
                               : juce::String ("Y2K METER // FREE");
@@ -2888,9 +3931,10 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
         hwText = "Y2K // FREE";
     if (measureTagPillWidth (hwText, badgeFont, pillPad) > work.getWidth())
     {
-        badgePt   = 8.5f;
+        badgePt   = 8.2f;
         pillPad   = PinkXP::ui (6);
-        badgeFont = PinkXP::getNoteFont (badgePt, juce::Font::bold);
+        badgeFont = PinkXP::fitFontToHeight (
+            PinkXP::getAxisFont (badgePt * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (10, badgeH - 3));
     }
 
     {
@@ -2899,38 +3943,65 @@ void TrackCardModule::drawFooterStamps (juce::Graphics& g,
         {
             hwBadgeRc_       = work.removeFromRight (hwW).withSizeKeepingCentre (hwW, badgeH);
             lastHwBadgeText_ = hwText;
-            const auto bg    = overlayMode ? juce::Colour (0xff160814) : PinkXP::dark;
-            const auto bdr   = PinkXP::sel;
-            const auto fg    = juce::Colours::white;
-            drawTagPill (g, hwBadgeRc_, hwText, badgeFont, bg, bdr, fg);
+            const auto bg    = overlayMode
+                                   ? pal.surface.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.25f)
+                                   : (pal.isDark ? PinkXP::face.interpolatedWith (juce::Colours::black, 0.35f) : PinkXP::dark);
+            const auto bdr   = pal.accent;
+            const auto fg    = PinkXP::readableInkOn (bg);
+            drawTagPill (g, hwBadgeRc_, hwText, badgeFont, bg, bdr, fg, overlayMode);
             if (work.getWidth() > pillGap)
                 work.removeFromRight (pillGap);
         }
     }
 
-    // 2) 仅 VST3/AU 保留左侧硬像素分段 DAW 小节进度条（Standalone 彻底移除）
+    // 2) 仅 VST3/AU 保留左侧 DAW 小节进度条（走 SkinCraft::drawContinuousBar，6 皮肤工艺 100% 统一）
     if (isPluginHost_ && showTransportBar_ && work.getWidth() >= 32)
     {
         const int barH = juce::jlimit (6, 10, work.getHeight() - 4);
         const juce::Rectangle<int> track (work.getX(), work.getCentreY() - barH / 2, work.getWidth(), barH);
         progressBarRc_ = track;
-        PinkXP::drawSunken (g, track, overlayMode ? juce::Colour (0xff140914) : PinkXP::content);
-        const auto fill = track.reduced (2);
-        const int litW  = juce::roundToInt ((float) fill.getWidth() * juce::jlimit (0.0f, 1.0f, progress01));
-        if (litW > 0)
+
+        if (overlayMode)
         {
-            g.setColour (activeTransport ? PinkXP::chartAnchor : PinkXP::shdw);
-            for (int x = 0; x < litW; x += 5)
+            const float trRad = (! tok.pixelSnapped && tok.barCellRadius > 0.5f)
+                                    ? juce::jmin (tok.barCellRadius + 1.0f, (float) track.getHeight() * 0.45f)
+                                    : 0.0f;
+            g.setColour (pal.surface.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.35f));
+            if (trRad > 0.5f) g.fillRoundedRectangle (track.toFloat(), trRad);
+            else              g.fillRect (track);
+            g.setColour (pal.hairline.withAlpha (0.55f));
+            if (trRad > 0.5f) g.drawRoundedRectangle (track.toFloat().reduced (0.5f), trRad, 0.85f);
+            else              g.drawRect (track, 1);
+        }
+
+        const auto innerBar = track.reduced (tok.frameStyle == PinkXP::FrameStyle::pixelBevel ? 2 : 1);
+        const float litW = (float) innerBar.getWidth() * juce::jlimit (0.0f, 1.0f, progress01);
+        const auto barCol = activeTransport ? PinkXP::chartAnchor : PinkXP::shdw;
+        if (! overlayMode && ! tok.isChromaKey)
+            PinkXP::Craft::drawPanelWell (g, track, PinkXP::content.darker (pal.isDark ? 0.14f : 0.05f), PinkXP::WellKind::trough);
+        if (litW > 0.5f)
+        {
+            if (tok.hardPixelSteps)
             {
-                const int sw = juce::jmin (4, litW - x);
-                g.fillRect (fill.getX() + x, fill.getY(), sw, fill.getHeight());
+                const int intLitW = juce::roundToInt (litW);
+                for (int x = 0; x < intLitW; x += 5)
+                {
+                    const int sw = juce::jmin (4, intLitW - x);
+                    PinkXP::Craft::drawMeterCell (g, juce::Rectangle<int> (innerBar.getX() + x, innerBar.getY(), sw, innerBar.getHeight()),
+                                                  barCol, true, 0.0f);
+                }
+            }
+            else
+            {
+                PinkXP::Craft::drawContinuousBar (g, innerBar.toFloat(), innerBar.toFloat().withWidth (litW),
+                                                  barCol, false, false);
             }
         }
     }
 }
 
 // ==========================================================
-// Style 0: Studio Plate（升级版硬件工作室铭牌）
+// Style 0: Studio Plate（皮肤正交硬件工作室铭牌）
 // ==========================================================
 void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                         juce::Rectangle<int> area,
@@ -2940,30 +4011,33 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                                         bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
 
-    // 随字号缩放放宽高度上限，保证大字号下充分舒展
     const int naturalH = PinkXP::ui (juce::roundToInt (168.0f * juce::jmax (1.0f, scale * 0.92f)));
     if (work.getHeight() > naturalH + PinkXP::ui (24))
         work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
 
-    if (overlayMode)
+    drawSkinCardContainer (g, work, pal, /*heavyBorderOnPixel=*/false);
+    if (! overlayMode)
     {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
-        work = work.reduced (PinkXP::ui (8), PinkXP::ui (7));
+        const int spineW  = PinkXP::ui (3);
+        const int spineY  = (tok.frameStyle == PinkXP::FrameStyle::modernStudio || tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                ? (work.getY() + PinkXP::ui (5)) : (work.getY() + 1);
+        const int spineH  = juce::jmax (8, work.getHeight() - (spineY - work.getY()) * 2);
+        const int spineX  = (tok.frameStyle == PinkXP::FrameStyle::modernStudio || tok.frameStyle == PinkXP::FrameStyle::frostedGlass)
+                                ? (work.getX() + PinkXP::ui (3)) : work.getX();
+        drawSkinAccentSpine (g, { spineX, spineY, spineW, spineH }, pal);
+        drawSkinCornerDecor (g, work, pal, false);
+        work = work.withTrimmedLeft (PinkXP::ui (9)).reduced (PinkXP::ui (6), PinkXP::ui (6));
     }
     else
     {
-        // 硬边工作室铭牌外框 + 左侧 3px 主题强调脊线 + 角落微像素铆钉
-        g.setColour (PinkXP::ink.withAlpha (0.18f));
-        g.drawRect (work, 1);
-        g.setColour (PinkXP::sel);
-        g.fillRect (work.getX(), work.getY(), PinkXP::ui (3), work.getHeight());
-        g.setColour (PinkXP::sel.withAlpha (0.75f));
-        g.fillRect (work.getRight() - 4, work.getY() + 2, 2, 2);
-        g.fillRect (work.getRight() - 4, work.getBottom() - 4, 2, 2);
-        work = work.withTrimmedLeft (PinkXP::ui (8)).reduced (PinkXP::ui (6), PinkXP::ui (6));
+        const int spineW = PinkXP::ui (3);
+        drawSkinAccentSpine (g, { work.getX() + PinkXP::ui (4), work.getY() + PinkXP::ui (6), spineW, juce::jmax (8, work.getHeight() - PinkXP::ui (12)) }, pal);
+        work = work.withTrimmedLeft (PinkXP::ui (10)).reduced (PinkXP::ui (7), PinkXP::ui (7));
     }
 
     if (work.getWidth() < 70 || work.getHeight() < 40)
@@ -2977,41 +4051,37 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 左侧 1:1 封面 / Logo 槽（硬像素偏移阴影）
+    // 左侧 1:1 封面 / Logo 槽（阴影、圆角与表框完全跟随当前皮肤）
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (200))
     {
         const int maxSide = juce::jmin (PinkXP::ui (150), juce::jmin (work.getHeight() - 2, work.getWidth() * 34 / 100));
         const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight() - 2);
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        g.setColour (overlayMode ? juce::Colour (0xcc000000) : PinkXP::dark.withAlpha (0.35f));
-        g.fillRect (artRc.translated (2, 2));
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
         work.removeFromLeft (PinkXP::ui (11));
     }
 
     const float tagScale = juce::jlimit (0.85f, 1.25f, 0.78f + 0.22f * scale);
-    const auto  tagFont  = PinkXP::getNoteFont (9.0f * tagScale, juce::Font::bold);
-    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22), juce::roundToInt (tagFont.getHeight() + 4.0f));
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22),
+                                         PinkXP::ui (juce::roundToInt (16.5f * tagScale)));
+    const auto  tagFont  = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (9.4f * PinkXP::uiScale() * tagScale, juce::Font::bold), (float) juce::jmax (10, pillH - 4));
 
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
 
-    // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED + 1px 硬分隔线
+    // 顶部遥测标签行：[VST3: BAR 017.2] | BPM | KEY | Peak LED + 皮肤正交分隔轨线
     if ((showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (68))
     {
         auto topRow = work.removeFromTop (pillH + PinkXP::ui (2));
         work.removeFromTop (PinkXP::ui (3));
-
-        const auto pillBg  = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
-        const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
-        const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
 
         if (showBpmKey_ && topRow.getWidth() >= PinkXP::ui (140))
         {
             const auto ledRc = topRow.removeFromRight (PinkXP::ui (54));
             topRow.removeFromRight (PinkXP::ui (5));
             const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
+            drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
         }
 
         auto addTag = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHitRc)
@@ -3022,11 +4092,11 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
             const auto rc = topRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
             if (outHitRc != nullptr)
                 *outHitRc = rc;
-            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
-            const auto bdCol = accent ? PinkXP::dark   : (dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
+            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
             drawTagPill (g, rc, txt, tagFont,
-                         accent ? PinkXP::sel : pillBg,
-                         bdCol, fgCol);
+                         accent ? PinkXP::sel : pal.pillBg,
+                         bdCol, fgCol, overlayMode);
             topRow.removeFromLeft (PinkXP::ui (4));
         };
 
@@ -3042,25 +4112,18 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
                 addTag (keyText.isNotEmpty() ? keyText : juce::String ("KEY +"), false, showKeyPlaceholder, &keyHitRc_);
         }
 
-        // 精细硬件分隔线（左端 18px 亮色强调 + 右侧 1px 淡线）
-        const int sepY = work.getY();
-        g.setColour (overlayMode ? PinkXP::sel.withAlpha (0.50f) : PinkXP::ink.withAlpha (0.14f));
-        g.fillRect (work.getX(), sepY, work.getWidth(), 1);
-        g.setColour (PinkXP::sel);
-        g.fillRect (work.getX(), sepY, juce::jmin (PinkXP::ui (22), work.getWidth()), 1);
-        work.removeFromTop (PinkXP::ui (4));
+        drawSkinDivider (g, work.getX(), work.getY(), work.getWidth(), PinkXP::ui (24), pal, false);
+        work.removeFromTop (PinkXP::ui (5));
     }
 
-    // 底部行：进度条（仅 VST3）+ Y2K METER // FREE 硬件丝印
     const auto footerRc = work.removeFromBottom (PinkXP::ui (21));
     work.removeFromBottom (PinkXP::ui (3));
 
-    // 中部：歌曲名 / 工程名 + 制作人署名（紧凑锁组居中，杜绝过大行距，并按 fontScalePct_ 自由缩放）
     const int availTextH = work.getHeight();
     const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
     const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
-    const auto titleFont = makeScaledNoteFont (16.5f, maxTitleH, juce::Font::bold);
-    const auto prodFont  = makeScaledNoteFont (11.0f, maxProdH,  juce::Font::plain);
+    const auto titleFont = makeScaledCardFont (16.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledCardFont (11.0f, maxProdH,  juce::Font::plain);
 
     const int gapTp  = PinkXP::ui (3);
     const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
@@ -3072,36 +4135,28 @@ void TrackCardModule::paintStudioPlate (juce::Graphics& g,
         pairRc.removeFromTop (gapTp);
     producerHitRc_   = pairRc;
 
-    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
-
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-    {
-        g.setFont (titleFont);
-        g.setColour (titleCol);
-        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
-    }
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         auto pRc = producerHitRc_;
         if (prodText.isNotEmpty() && pRc.getWidth() >= PinkXP::ui (40))
         {
-            g.setColour (PinkXP::sel);
-            g.fillRect (pRc.getX(), pRc.getCentreY() - 2, 4, 4);
+            const juce::Rectangle<float> dot ((float) pRc.getX(), (float) (pRc.getCentreY() - 2), 4.0f, 4.0f);
+            PinkXP::Craft::drawStatusLed (g, dot, pal.accent, true, ! greenScreenOverlay);
             pRc.removeFromLeft (PinkXP::ui (8));
         }
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        g.setFont (prodFont);
-        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
-        g.drawText (showProd, pRc, juce::Justification::centredLeft, true);
+        drawCardTextOptically (g, showProd, pRc, juce::Justification::centredLeft, prodFont,
+                               prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
-// Style 1: Compact Bar（极简横条 / 下三分之一条）
+// Style 1: Compact Bar（皮肤正交极简横条 / 下三分之一条）
 // ==========================================================
 void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                        juce::Rectangle<int> area,
@@ -3111,18 +4166,20 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                                        bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
 
     if (overlayMode)
     {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        drawCardOverlayPlaque (g, work, pal);
         work = work.reduced (PinkXP::ui (6), PinkXP::ui (4));
     }
     else
     {
-        g.setColour (PinkXP::sel);
-        g.fillRect (work.getX(), work.getY(), PinkXP::ui (3), work.getHeight());
+        const int insetY = (tok.frameStyle == PinkXP::FrameStyle::modernStudio || tok.frameStyle == PinkXP::FrameStyle::frostedGlass) ? 2 : 0;
+        drawSkinAccentSpine (g, { work.getX(), work.getY() + insetY, PinkXP::ui (3), juce::jmax (8, work.getHeight() - insetY * 2) }, pal);
         work = work.withTrimmedLeft (PinkXP::ui (7));
     }
 
@@ -3142,17 +4199,15 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
         const int side = juce::jlimit (PinkXP::ui (22), PinkXP::ui (44), work.getHeight());
         const auto artRc = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_      = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (7));
     }
 
     const float tagScale = juce::jlimit (0.85f, 1.20f, 0.80f + 0.20f * scale);
-    const auto  tagFont  = PinkXP::getNoteFont (8.5f * tagScale, juce::Font::bold);
     const int   pillH    = juce::jlimit (PinkXP::ui (14), juce::jmax (PinkXP::ui (15), work.getHeight() - 2),
-                                         juce::roundToInt (tagFont.getHeight() + 4.0f));
-    const auto pillBg    = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
-    const auto pillBdr   = overlayMode ? PinkXP::pink400           : PinkXP::dark;
-    const auto pillFg    = overlayMode ? juce::Colours::white      : PinkXP::ink;
+                                         PinkXP::ui (juce::roundToInt (15.5f * tagScale)));
+    const auto  tagFont  = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (8.8f * PinkXP::uiScale() * tagScale, juce::Font::bold), (float) juce::jmax (9, pillH - 4));
 
     enum class CompactTagKind { transport = 0, bpm = 1, key = 2 };
     struct PendingTag { juce::String text; int width = 0; bool accent = false; bool dimmed = false; CompactTagKind kind = CompactTagKind::transport; };
@@ -3201,61 +4256,48 @@ void TrackCardModule::paintCompactBar (juce::Graphics& g,
                 bpmHitRc_ = rc;
             else if (t.kind == CompactTagKind::key)
                 keyHitRc_ = rc;
-            const auto fgCol = t.accent ? PinkXP::readableInkOn (PinkXP::sel) : (t.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
-            const auto bdCol = t.accent ? PinkXP::dark   : (t.dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
+            const auto fgCol = t.accent ? PinkXP::readableInkOn (PinkXP::sel) : (t.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto bdCol = t.accent ? pal.accent : (t.dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
             drawTagPill (g, rc, t.text, tagFont,
-                         t.accent ? PinkXP::sel : pillBg,
-                         bdCol, fgCol);
+                         t.accent ? PinkXP::sel : pal.pillBg,
+                         bdCol, fgCol, overlayMode);
             if (i + 1 < selectedTags.size())
                 tagsZone.removeFromLeft (tagGap);
         }
     }
-
-    const auto titleCol = overlayMode ? juce::Colours::white      : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe0d0e0) : PinkXP::ink.withAlpha (0.72f);
 
     if (work.getHeight() >= PinkXP::ui (36))
     {
         const int th = juce::jmax (PinkXP::ui (16), work.getHeight() * 58 / 100);
         titleHitRc_    = work.removeFromTop (th);
         producerHitRc_ = work;
-        const auto titleFont = makeScaledNoteFont (13.0f, titleHitRc_.getHeight(), juce::Font::bold);
-        const auto prodFont  = makeScaledNoteFont (9.8f,  juce::jmax (11, producerHitRc_.getHeight()), juce::Font::plain);
+        const auto titleFont = makeScaledCardFont (13.0f, titleHitRc_.getHeight(), juce::Font::bold);
+        const auto prodFont  = makeScaledCardFont (9.8f,  juce::jmax (11, producerHitRc_.getHeight()), juce::Font::plain);
 
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        {
-            g.setFont (titleFont);
-            g.setColour (titleCol);
-            g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
-        }
+            drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
         if (! producerHitRc_.isEmpty() && prodText.isNotEmpty()
             && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
         {
-            g.setFont (prodFont);
-            g.setColour (prodCol);
-            g.drawText (prodText, producerHitRc_, juce::Justification::centredLeft, true);
+            drawCardTextOptically (g, prodText, producerHitRc_, juce::Justification::centredLeft, prodFont, pal.prodInk, true);
         }
     }
     else
     {
         titleHitRc_ = work;
-        const auto titleFont = makeScaledNoteFont (12.5f, titleHitRc_.getHeight(), juce::Font::bold);
+        const auto titleFont = makeScaledCardFont (12.5f, titleHitRc_.getHeight(), juce::Font::bold);
         const juce::String line = prodText.isNotEmpty()
                                       ? (titleText + juce::String ("  //  ") + prodText)
                                       : titleText;
         if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-        {
-            g.setFont (titleFont);
-            g.setColour (titleCol);
-            g.drawText (line, titleHitRc_, juce::Justification::centredLeft, true);
-        }
+            drawCardTextOptically (g, line, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, true);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, true);
 }
 
 // ==========================================================
-// Style 2: Poster Hero（竖屏海报 / 居中专辑展示卡）
+// Style 2: Poster Hero（皮肤正交竖屏海报 / 居中专辑展示卡）
 // ==========================================================
 void TrackCardModule::paintPosterHero (juce::Graphics& g,
                                        juce::Rectangle<int> area,
@@ -3265,32 +4307,13 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
                                        bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
     const float scale = fontScaleFactor();
     auto work = area;
 
-    if (overlayMode)
-    {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
-        work = work.reduced (PinkXP::ui (8), PinkXP::ui (7));
-    }
-    else
-    {
-        // 海报极细内框 + 四角十字对位准星（硬边零圆角）
-        g.setColour (PinkXP::ink.withAlpha (0.20f));
-        g.drawRect (work, 1);
-        const auto tickCol = PinkXP::sel.withAlpha (0.85f);
-        auto drawTick = [&] (int x, int y)
-        {
-            g.setColour (tickCol);
-            g.fillRect (x - 3, y, 7, 1);
-            g.fillRect (x, y - 3, 1, 7);
-        };
-        drawTick (work.getX() + 6,     work.getY() + 6);
-        drawTick (work.getRight() - 7, work.getY() + 6);
-        drawTick (work.getX() + 6,     work.getBottom() - 7);
-        drawTick (work.getRight() - 7, work.getBottom() - 7);
-        work = work.reduced (PinkXP::ui (10), PinkXP::ui (8));
-    }
+    drawSkinCardContainer (g, work, pal, /*heavyBorderOnPixel=*/false);
+    drawSkinCornerDecor (g, work, pal, /*fourCornerCrosshairs=*/true);
+    work = work.reduced (PinkXP::ui (10), PinkXP::ui (8));
 
     if (work.getWidth() < 70 || work.getHeight() < 56)
         return;
@@ -3308,16 +4331,16 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
     work.removeFromBottom (PinkXP::ui (4));
 
     const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
-    const auto  tagFont  = PinkXP::getNoteFont (8.8f * tagScale, juce::Font::bold);
-    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21), juce::roundToInt (tagFont.getHeight() + 4.0f));
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21),
+                                         PinkXP::ui (juce::roundToInt (16.0f * tagScale)));
+    const auto  tagFont  = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (9.0f * PinkXP::uiScale() * tagScale, juce::Font::bold), (float) juce::jmax (10, pillH - 4));
 
-    // 计算文本区与标签区所需最小高度，避免小高卡下封面挤压歌名
     const bool wantTagRow = (showBpmKey_ || showTransportUi) && work.getHeight() >= PinkXP::ui (72);
     const int  tagRowH    = wantTagRow ? (pillH + PinkXP::ui (4)) : 0;
     const int  minTextH   = juce::jlimit (PinkXP::ui (36), PinkXP::ui (96),
                                           PinkXP::ui (juce::roundToInt (46.0f * juce::jlimit (0.85f, 1.55f, scale))));
 
-    // 居中大封面（带硬像素阴影）
     if (showCoverSlot_)
     {
         const int availForArt = work.getHeight() - minTextH - tagRowH - PinkXP::ui (8);
@@ -3329,14 +4352,11 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
             const auto artRow = work.removeFromTop (side);
             const auto artRc  = artRow.withSizeKeepingCentre (side, side);
             coverHitRc_       = artRc;
-            g.setColour (overlayMode ? juce::Colour (0xd0000000) : PinkXP::dark.withAlpha (0.48f));
-            g.fillRect (artRc.translated (3, 3));
-            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+            drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, true);
             work.removeFromTop (PinkXP::ui (8));
         }
     }
 
-    // 底部居中遥测胶囊行（先预留，确保不和正文重叠）
     juce::Rectangle<int> tagRowRc;
     if (wantTagRow && work.getHeight() >= tagRowH + PinkXP::ui (28))
     {
@@ -3344,13 +4364,12 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
         work.removeFromBottom (PinkXP::ui (4));
     }
 
-    // 居中标题 + 主题短杠 + 居中制作人（紧凑锁组居中）
     const int sepH       = PinkXP::ui (7);
     const int availTextH = juce::jmax (PinkXP::ui (24), work.getHeight() - sepH);
     const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
     const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
-    const auto titleFont = makeScaledNoteFont (18.5f, maxTitleH, juce::Font::bold);
-    const auto prodFont  = makeScaledNoteFont (11.0f, maxProdH,  juce::Font::plain);
+    const auto titleFont = makeScaledCardFont (18.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledCardFont (11.0f, maxProdH,  juce::Font::plain);
 
     const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
     const int realPH = juce::jmin (maxProdH,  juce::jmax (PinkXP::ui (13), (int) std::ceil (prodFont.getHeight()  * 1.08f)));
@@ -3359,31 +4378,21 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
     titleHitRc_      = pairRc.removeFromTop (juce::jmin (realTH, pairRc.getHeight()));
 
     const auto sepRc = pairRc.removeFromTop (juce::jmin (sepH, pairRc.getHeight()));
-    const int barW = juce::jmin (PinkXP::ui (36), juce::jmax (PinkXP::ui (16), work.getWidth() / 6));
-    g.setColour (PinkXP::sel);
-    g.fillRect (sepRc.getCentreX() - barW / 2, sepRc.getCentreY() - 1, barW, 2);
+    const int  barW  = juce::jmin (PinkXP::ui (36), juce::jmax (PinkXP::ui (16), work.getWidth() / 6));
+    drawSkinDivider (g, sepRc.getCentreX() - barW / 2, sepRc.getCentreY(), barW, barW, pal, true);
 
     producerHitRc_ = pairRc;
 
-    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
-
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-    {
-        g.setFont (titleFont);
-        g.setColour (titleCol);
-        g.drawText (titleText, titleHitRc_, juce::Justification::centred, true);
-    }
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centred, titleFont, pal.titleInk, true, true);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        g.setFont (prodFont);
-        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
-        g.drawText (showProd, producerHitRc_, juce::Justification::centred, true);
+        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centred, prodFont,
+                               prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
-    // 居中绘制遥测胶囊 + Peak LED
     if (! tagRowRc.isEmpty())
     {
         struct TagItem { juce::String txt; int w = 0; bool accent = false; bool dimmed = false; juce::Rectangle<int>* hit = nullptr; };
@@ -3417,32 +4426,28 @@ void TrackCardModule::paintPosterHero (juce::Graphics& g,
             totalW += (items.empty() ? 0 : gap) + ledW;
 
         int x = tagRowRc.getCentreX() - juce::jmin (totalW, tagRowRc.getWidth()) / 2;
-        const auto pillBg  = overlayMode ? juce::Colour (0xff221020) : PinkXP::face;
-        const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
-        const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
-
         for (const auto& it : items)
         {
             if (x + it.w > tagRowRc.getRight()) break;
             const juce::Rectangle<int> rc (x, tagRowRc.getCentreY() - pillH / 2, it.w, pillH);
             if (it.hit != nullptr) *it.hit = rc;
-            const auto fgCol = it.accent ? PinkXP::readableInkOn (PinkXP::sel) : (it.dimmed ? pillFg.withAlpha (0.55f) : pillFg);
-            const auto bdCol = it.accent ? PinkXP::dark   : (it.dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
-            drawTagPill (g, rc, it.txt, tagFont, it.accent ? PinkXP::sel : pillBg, bdCol, fgCol);
+            const auto fgCol = it.accent ? PinkXP::readableInkOn (PinkXP::sel) : (it.dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto bdCol = it.accent ? pal.accent : (it.dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
+            drawTagPill (g, rc, it.txt, tagFont, it.accent ? PinkXP::sel : pal.pillBg, bdCol, fgCol, overlayMode);
             x += it.w + gap;
         }
         if (drawLed && x + ledW <= tagRowRc.getRight())
         {
             const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, { x, tagRowRc.getY(), ledW, tagRowRc.getHeight() }, peakDb, overlayMode);
+            drawPeakLedMeter (g, { x, tagRowRc.getY(), ledW, tagRowRc.getHeight() }, peakDb, overlayMode, greenScreenOverlay);
         }
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
-// Style 3: CD Jewel（千禧实体 CD 透明棱纹盒 + 日式 OBI 规格卡）
+// Style 3: CD Jewel（皮肤正交千禧实体 CD 盒 + 日式 OBI 规格卡）
 // ==========================================================
 void TrackCardModule::paintCdJewel (juce::Graphics& g,
                                     juce::Rectangle<int> area,
@@ -3452,6 +4457,8 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
                                     bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
 
@@ -3459,20 +4466,8 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
     if (work.getHeight() > naturalH + PinkXP::ui (24))
         work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
 
-    const bool isDarkSurface = overlayMode || (PinkXP::content.getPerceivedBrightness() < 0.45f);
-    const auto crispFrameCol = isDarkSurface ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark;
-
-    if (overlayMode)
-    {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
-        work = work.reduced (PinkXP::ui (7), PinkXP::ui (7));
-    }
-    else
-    {
-        g.setColour (crispFrameCol);
-        g.drawRect (work, 2);
-        work = work.reduced (PinkXP::ui (6), PinkXP::ui (6));
-    }
+    drawSkinCardContainer (g, work, pal, /*heavyBorderOnPixel=*/true);
+    work = work.reduced (PinkXP::ui (7), PinkXP::ui (7));
 
     if (work.getWidth() < 80 || work.getHeight() < 46)
         return;
@@ -3485,7 +4480,7 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 左侧：千禧 CD 棱纹透明脊 + 1:1 封面盒
+    // 左侧：皮肤正交 CD 托盘棱纹脊 + 1:1 封面盒
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (210))
     {
         const int spineW  = PinkXP::ui (10);
@@ -3493,34 +4488,55 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
         const int side    = juce::jlimit (48, juce::jmax (48, maxSide), work.getHeight());
         auto caseZone     = work.removeFromLeft (spineW + side).withSizeKeepingCentre (spineW + side, side);
 
-        // 左侧垂直棱纹塑料托盘脊
+        // 左侧垂直棱纹托盘脊（圆角皮肤下与封面之间留 2px 呼吸缝，视觉更精致）
+        const int spineGap = (! tok.pixelSnapped && tok.cardRadius > 2.0f) ? 2 : 0;
         const auto spineRc = caseZone.removeFromLeft (spineW);
-        g.setColour (overlayMode ? juce::Colour (0xff1c1020) : PinkXP::face);
-        g.fillRect (spineRc);
-        g.setColour (PinkXP::dark);
-        g.drawRect (spineRc, 1);
-        g.setColour (PinkXP::sel.withAlpha (0.85f));
-        g.fillRect (spineRc.getX() + 1, spineRc.getY() + 1, 2, spineRc.getHeight() - 2);
-        // 横向防滑塑料细纹（每 3px 一道硬边刻痕）
-        g.setColour (overlayMode ? juce::Colours::white.withAlpha (0.28f) : PinkXP::dark.withAlpha (0.45f));
+        if (spineGap > 0)
+            caseZone.removeFromLeft (spineGap);
+        if (! overlayMode && ! tok.isChromaKey)
+            PinkXP::Craft::drawPanelWell (g, spineRc, pal.pillBg, PinkXP::WellKind::trough);
+        else
+        {
+            const float spRad = resolvedCardRadius (spineRc, 3.0f);
+            g.setColour (pal.pillBg);
+            if (spRad > 0.5f) g.fillRoundedRectangle (spineRc.toFloat(), spRad);
+            else              g.fillRect (spineRc);
+            g.setColour (pal.hairline);
+            if (spRad > 0.5f) g.drawRoundedRectangle (spineRc.toFloat().reduced (0.5f), spRad, 1.0f);
+            else              g.drawRect (spineRc, 1);
+        }
+        drawSkinAccentSpine (g, { spineRc.getX() + 1, spineRc.getY() + 2, 2, juce::jmax (4, spineRc.getHeight() - 4) }, pal);
+
+        const auto ribCol = (tok.frameStyle == PinkXP::FrameStyle::neonTube || tok.frameStyle == PinkXP::FrameStyle::crtPhosphor)
+                                ? pal.accent.withAlpha (0.48f)
+                                : (pal.isDark ? juce::Colours::white.withAlpha (0.24f) : PinkXP::dark.withAlpha (0.40f));
+        g.setColour (ribCol);
         for (int y = spineRc.getY() + 3; y < spineRc.getBottom() - 2; y += 3)
+        {
             g.fillRect (spineRc.getX() + 4, y, juce::jmax (1, spineRc.getWidth() - 6), 1);
+            if (tok.frameStyle == PinkXP::FrameStyle::machinedChrome && y + 1 < spineRc.getBottom() - 2)
+            {
+                g.setColour (juce::Colours::white.withAlpha (pal.isDark ? 0.14f : 0.45f));
+                g.fillRect (spineRc.getX() + 4, y + 1, juce::jmax (1, spineRc.getWidth() - 6), 1);
+                g.setColour (ribCol);
+            }
+        }
 
         coverHitRc_ = caseZone;
-        drawCoverBox (g, caseZone, displayCover, activeTransport, overlayMode, fileDragOver_);
+        drawCoverBox (g, caseZone, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
-    // 右侧：日式 OBI 规格卡顶部黑底条（TRACK // 01 + Peak LED）
+    // 右侧：日式 OBI 规格卡顶部条（皮肤正交材质）
     const int hdrH = PinkXP::ui (18);
     if (work.getHeight() >= PinkXP::ui (72))
     {
         auto hdr = work.removeFromTop (hdrH);
-        const auto hdrBg = overlayMode ? juce::Colour (0xff1a0a18) : PinkXP::dark;
-        g.setColour (hdrBg);
-        g.fillRect (hdr);
-        g.setColour (PinkXP::sel);
-        g.fillRect (hdr.getX(), hdr.getY(), PinkXP::ui (4), hdr.getHeight());
+        const auto hdrBg = overlayMode
+                               ? pal.surface.withAlpha (1.0f).interpolatedWith (juce::Colours::black, 0.25f)
+                               : (pal.isDark ? PinkXP::face.interpolatedWith (juce::Colours::black, 0.32f) : PinkXP::dark);
+        drawSkinHeaderStrip (g, hdr, hdrBg, pal, false);
+        drawSkinAccentSpine (g, { hdr.getX(), hdr.getY(), PinkXP::ui (4), hdr.getHeight() }, pal);
         hdr.removeFromLeft (PinkXP::ui (8));
 
         if (showBpmKey_ && hdr.getWidth() >= PinkXP::ui (130))
@@ -3528,13 +4544,13 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
             const auto ledRc = hdr.removeFromRight (PinkXP::ui (52));
             hdr.removeFromRight (PinkXP::ui (6));
             const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc.reduced (0, 2), peakDb, true);
+            drawPeakLedMeter (g, ledRc.reduced (0, 2), peakDb, true, greenScreenOverlay);
         }
 
         const juce::String hdrLabel = activeTransport ? "COMPACT DISC // PLAY" : "COMPACT DISC // TRACK 01";
-        g.setFont (PinkXP::getNoteFont (8.5f, juce::Font::bold));
-        g.setColour (juce::Colours::white);
-        g.drawText (hdrLabel, hdr, juce::Justification::centredLeft, true);
+        const auto hdrFont = PinkXP::fitFontToHeight (
+            PinkXP::getAxisFont (8.6f * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (10, hdr.getHeight() - 3));
+        drawCardTextOptically (g, hdrLabel, hdr, juce::Justification::centredLeft, hdrFont, PinkXP::readableInkOn (hdrBg), true);
         work.removeFromTop (PinkXP::ui (4));
     }
 
@@ -3543,28 +4559,29 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
 
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
     const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
-    const auto  specValFont = PinkXP::getNoteFont (9.2f * tagScale, juce::Font::bold);
-    const auto  specKeyFont = PinkXP::getNoteFont (7.6f, juce::Font::bold);
+    const int specRowH = juce::jlimit (PinkXP::ui (18), PinkXP::ui (24),
+                                       PinkXP::ui (juce::roundToInt (18.5f * tagScale)));
+    const auto specValFont = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (9.4f * PinkXP::uiScale() * tagScale, juce::Font::bold), (float) juce::jmax (10, specRowH - 4));
+    const auto specKeyFont = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (7.8f * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (9, specRowH - 6));
 
-    // 底部上方：日式 OBI 表格规格栏（BPM | KEY | BAR）
     juce::Rectangle<int> specRow;
     const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
     const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
     const bool hasAnySpec = (showTransportUi && transportText.isNotEmpty())
                          || (showBpmKey_ && (bpmText.isNotEmpty() || keyText.isNotEmpty() || showBpmPh || showKeyPh));
-    const int specRowH = juce::jlimit (PinkXP::ui (18), PinkXP::ui (24), juce::roundToInt (specValFont.getHeight() + 6.0f));
     if (hasAnySpec && work.getHeight() >= specRowH + PinkXP::ui (30))
     {
         specRow = work.removeFromBottom (specRowH);
         work.removeFromBottom (PinkXP::ui (4));
     }
 
-    // 歌曲标题 + 制作人署名（紧凑锁组居中）
     const int availTextH = work.getHeight();
     const int maxTitleH  = juce::jmax (PinkXP::ui (18), availTextH * 62 / 100);
     const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
-    const auto titleFont = makeScaledNoteFont (17.0f, maxTitleH, juce::Font::bold);
-    const auto prodFont  = makeScaledNoteFont (10.8f, maxProdH,  juce::Font::plain);
+    const auto titleFont = makeScaledCardFont (17.0f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledCardFont (10.8f, maxProdH,  juce::Font::plain);
 
     const int gapTp  = PinkXP::ui (3);
     const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (16), (int) std::ceil (titleFont.getHeight() * 1.06f)));
@@ -3576,25 +4593,17 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
         pairRc.removeFromTop (gapTp);
     producerHitRc_   = pairRc;
 
-    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.78f);
-
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-    {
-        g.setFont (titleFont);
-        g.setColour (titleCol);
-        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
-    }
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        g.setFont (prodFont);
-        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
-        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+                               prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
     }
 
-    // 规格表格单元格绘制（硬边 1px 网格；BPM 单元格剥离冗余 "BPM" 后缀，呈现更利落的 BPM | 142）
+    // 规格表格单元格（背景/边框/圆角全部走 SkinCraft::drawBadgePill 正交工艺）
     if (! specRow.isEmpty())
     {
         struct SpecCell { juce::String key; juce::String val; bool accent = false; bool dimmed = false; juce::Rectangle<int>* hit = nullptr; };
@@ -3618,11 +4627,6 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
             const int n = (int) cells.size();
             const int gap = PinkXP::ui (4);
             const int cellW = juce::jmax (PinkXP::ui (44), (specRow.getWidth() - gap * (n - 1)) / n);
-            const auto cellBg  = overlayMode ? juce::Colour (0xff1d0d1c) : PinkXP::face;
-            const auto cellBdr = overlayMode ? PinkXP::pink400.withAlpha (0.75f)
-                                             : (isDarkSurface ? PinkXP::ink.withAlpha (0.28f) : PinkXP::dark);
-            const auto cellFg  = overlayMode ? juce::Colours::white : PinkXP::ink;
-
             auto rowWork = specRow;
             for (int i = 0; i < n; ++i)
             {
@@ -3634,23 +4638,27 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
 
                 const bool acc = cells[(size_t) i].accent;
                 const bool dim = cells[(size_t) i].dimmed;
-                g.setColour (acc ? PinkXP::sel : cellBg);
-                g.fillRect (rc);
-                g.setColour (dim ? cellBdr.withAlpha (0.50f) : cellBdr);
-                g.drawRect (rc, 1);
+                const auto bgCol = acc ? PinkXP::sel : pal.pillBg;
+                const auto bdCol = acc ? pal.accent : (dim ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
+                drawTagPill (g, rc, {}, specValFont, bgCol, bdCol, pal.titleInk, overlayMode);
 
                 // 左侧小色块键标
                 const int keyW = juce::jmin (PinkXP::ui (26), rc.getWidth() / 3);
                 const auto kRc = rc.removeFromLeft (keyW);
-                g.setColour (acc ? PinkXP::dark : PinkXP::sel.withAlpha (0.22f));
-                g.fillRect (kRc.reduced (1));
-                g.setFont (specKeyFont);
-                g.setColour (acc ? juce::Colours::white : cellFg.withAlpha (0.72f));
-                g.drawText (cells[(size_t) i].key, kRc, juce::Justification::centred, false);
+                const auto kIn = kRc.reduced (2);
+                const float kRad = resolvedBadgeRadius (kIn);
+                const auto kFill = acc ? PinkXP::dark.withAlpha (0.85f) : pal.accent.withAlpha (0.20f);
+                g.setColour (kFill);
+                if (kRad > 0.5f) g.fillRoundedRectangle (kIn.toFloat(), juce::jmax (1.0f, kRad - 1.0f));
+                else             g.fillRect (kIn);
 
-                g.setFont (specValFont);
-                g.setColour (acc ? PinkXP::readableInkOn (PinkXP::sel) : (dim ? cellFg.withAlpha (0.52f) : cellFg));
-                g.drawText (cells[(size_t) i].val, rc.reduced (PinkXP::ui (4), 0), juce::Justification::centredLeft, true);
+                const auto kInk = acc ? juce::Colours::white : pal.titleInk.withAlpha (0.76f);
+                drawCardTextOptically (g, cells[(size_t) i].key, kRc, juce::Justification::centred, specKeyFont, kInk, false);
+
+                const auto vInk = acc ? PinkXP::readableInkOn (PinkXP::sel)
+                                      : (dim ? pal.titleInk.withAlpha (0.50f) : pal.titleInk);
+                drawCardTextOptically (g, cells[(size_t) i].val, rc.reduced (PinkXP::ui (4), 0),
+                                       juce::Justification::centredLeft, specValFont, vInk, true);
 
                 if (i + 1 < n && rowWork.getWidth() > gap)
                     rowWork.removeFromLeft (gap);
@@ -3658,11 +4666,11 @@ void TrackCardModule::paintCdJewel (juce::Graphics& g,
         }
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
-// Style 4: Cassette Tape（复古磁带 J-Card / MiniDisc 硬件标签）
+// Style 4: Cassette Tape（皮肤正交复古磁带 J-Card / MiniDisc 标签）
 // ==========================================================
 void TrackCardModule::paintCassetteTape (juce::Graphics& g,
                                          juce::Rectangle<int> area,
@@ -3672,6 +4680,8 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
                                          bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
+    const auto& tok = PinkXP::getSkinTokens();
     const float scale = fontScaleFactor();
     auto work = area;
 
@@ -3679,18 +4689,9 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     if (work.getHeight() > naturalH + PinkXP::ui (24))
         work = work.withSizeKeepingCentre (work.getWidth(), naturalH);
 
-    const bool isDarkSurface = overlayMode || (PinkXP::content.getPerceivedBrightness() < 0.45f);
-    if (overlayMode)
-    {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
-        work = work.reduced (PinkXP::ui (3), PinkXP::ui (3));
-    }
-    else
-    {
-        g.setColour (isDarkSurface ? PinkXP::ink.withAlpha (0.30f) : PinkXP::dark);
-        g.drawRect (work, 2);
-        work = work.reduced (2);
-    }
+    drawSkinCardContainer (g, work, pal, /*heavyBorderOnPixel=*/true);
+    const int outerInset = (tok.frameStyle == PinkXP::FrameStyle::modernStudio || tok.frameStyle == PinkXP::FrameStyle::frostedGlass) ? 4 : 2;
+    work = work.reduced (outerInset);
 
     if (work.getWidth() < 80 || work.getHeight() < 52)
         return;
@@ -3703,19 +4704,20 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 顶部满幅磁带彩色标签带（SIDE A // TAPE + 像素螺丝孔 + Peak LED）
+    // 顶部满幅磁带标签带（皮肤正交材质 + 皮肤正交螺丝孔）
     const int bannerH = PinkXP::ui (20);
     {
         auto banner = work.removeFromTop (bannerH);
-        g.setColour (PinkXP::sel);
-        g.fillRect (banner);
-        g.setColour (PinkXP::dark);
-        g.fillRect (banner.getX(), banner.getBottom() - 1, banner.getWidth(), 1);
+        drawSkinHeaderStrip (g, banner, PinkXP::sel, pal, /*accentStyle=*/true);
 
         const auto bannerInk = PinkXP::readableInkOn (PinkXP::sel);
-        // 左右微像素磁带螺丝孔
-        g.setColour (bannerInk.withAlpha (0.75f));
-        g.fillRect (banner.getX() + PinkXP::ui (5), banner.getCentreY() - 2, 4, 4);
+        const int sx = banner.getX() + PinkXP::ui (5);
+        const int sy = banner.getCentreY() - 2;
+        g.setColour (bannerInk.withAlpha (0.78f));
+        if (tok.statusDotCircular)
+            g.fillEllipse ((float) sx, (float) sy, 4.0f, 4.0f);
+        else
+            g.fillRect (sx, sy, 4, 4);
         banner.removeFromLeft (PinkXP::ui (13));
 
         if (showBpmKey_ && banner.getWidth() >= PinkXP::ui (130))
@@ -3723,27 +4725,27 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
             const auto ledRc = banner.removeFromRight (PinkXP::ui (54));
             banner.removeFromRight (PinkXP::ui (6));
             const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc.reduced (0, 3), peakDb, true);
+            drawPeakLedMeter (g, ledRc.reduced (0, 3), peakDb, true, greenScreenOverlay);
         }
 
         const juce::String tapeLabel = activeTransport ? "SIDE A // REC" : "SIDE A // C-60 TYPE II";
-        g.setFont (PinkXP::getNoteFont (8.8f, juce::Font::bold));
-        g.setColour (bannerInk);
-        g.drawText (tapeLabel, banner.withTrimmedRight (PinkXP::ui (4)), juce::Justification::centredLeft, true);
+        const auto tapeFont = PinkXP::fitFontToHeight (
+            PinkXP::getAxisFont (8.8f * PinkXP::uiScale(), juce::Font::bold), (float) juce::jmax (10, banner.getHeight() - 4));
+        drawCardTextOptically (g, tapeLabel, banner.withTrimmedRight (PinkXP::ui (4)),
+                               juce::Justification::centredLeft, tapeFont, bannerInk, true);
     }
 
     work = work.reduced (PinkXP::ui (7), PinkXP::ui (6));
     if (work.getWidth() < 70 || work.getHeight() < 36)
         return;
 
-    // 左侧 MiniDisc 方形贴纸封面
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (200))
     {
         const int maxSide = juce::jmin (PinkXP::ui (138), juce::jmin (work.getHeight(), work.getWidth() * 32 / 100));
         const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (10));
     }
 
@@ -3752,10 +4754,11 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
 
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
     const float tagScale = juce::jlimit (0.85f, 1.22f, 0.78f + 0.22f * scale);
-    const auto  tagFont  = PinkXP::getNoteFont (8.8f * tagScale, juce::Font::bold);
-    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21), juce::roundToInt (tagFont.getHeight() + 4.0f));
+    const int   pillH    = juce::jlimit (PinkXP::ui (15), PinkXP::ui (21),
+                                         PinkXP::ui (juce::roundToInt (16.0f * tagScale)));
+    const auto  tagFont  = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (9.0f * PinkXP::uiScale() * tagScale, juce::Font::bold), (float) juce::jmax (10, pillH - 4));
 
-    // 热敏打印规格签行（底行上方）
     juce::Rectangle<int> tagRow;
     const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
     const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
@@ -3766,47 +4769,43 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
         work.removeFromBottom (PinkXP::ui (4));
     }
 
-    // 手写感 J-Card 横格线 + 大标题 + 制作人
     const int titleH = juce::jmax (PinkXP::ui (18), work.getHeight() * 60 / 100);
     titleHitRc_    = work.removeFromTop (titleH);
     producerHitRc_ = work;
 
-    const auto titleFont = makeScaledNoteFont (16.5f, titleHitRc_.getHeight(), juce::Font::bold);
-    const auto prodFont  = makeScaledNoteFont (10.8f, juce::jmax (12, producerHitRc_.getHeight()), juce::Font::plain);
-
-    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.80f);
-    const auto ruleCol  = overlayMode ? juce::Colours::white.withAlpha (0.24f) : PinkXP::ink.withAlpha (0.24f);
+    const auto titleFont = makeScaledCardFont (16.5f, titleHitRc_.getHeight(), juce::Font::bold);
+    const auto prodFont  = makeScaledCardFont (10.8f, juce::jmax (12, producerHitRc_.getHeight()), juce::Font::plain);
 
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-    {
-        g.setFont (titleFont);
-        g.setColour (titleCol);
-        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
-    }
-    // 磁带内页标尺实线
-    g.setColour (ruleCol);
-    g.fillRect (titleHitRc_.getX(), titleHitRc_.getBottom() - 1, titleHitRc_.getWidth(), 1);
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
+
+    // 磁带 J-Card 标尺实线（随皮肤正交）
+    drawSkinDivider (g, titleHitRc_.getX(), titleHitRc_.getBottom() - 1, titleHitRc_.getWidth(), 0, pal, false);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        g.setFont (prodFont);
-        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.48f));
-        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+                               prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.48f), true);
 
-        // 虚线底格（纯 3px 硬像素虚线）
-        g.setColour (ruleCol.withAlpha (0.70f));
-        for (int x = producerHitRc_.getX(); x < producerHitRc_.getRight(); x += 6)
-            g.fillRect (x, producerHitRc_.getBottom() - 1, juce::jmin (3, producerHitRc_.getRight() - x), 1);
+        // 第二条格线：复用 SkinCraft::drawGridLine（PixelXP 点阵 / Chrome&Modern&Glass 细实线 / Neon 虚线 / CRT 磷光准星线）
+        if (! overlayMode && ! tok.isChromaKey)
+        {
+            PinkXP::Craft::drawGridLine (g,
+                                         (float) producerHitRc_.getX(), (float) (producerHitRc_.getBottom() - 1),
+                                         (float) producerHitRc_.getRight(), (float) (producerHitRc_.getBottom() - 1),
+                                         true, pal.titleInk);
+        }
+        else
+        {
+            g.setColour (pal.hairline.withAlpha (0.65f));
+            for (int x = producerHitRc_.getX(); x < producerHitRc_.getRight(); x += 6)
+                g.fillRect (x, producerHitRc_.getBottom() - 1, juce::jmin (3, producerHitRc_.getRight() - x), 1);
+        }
     }
 
     if (! tagRow.isEmpty())
     {
-        const auto pillBg  = overlayMode ? juce::Colour (0xff200e1e) : PinkXP::face;
-        const auto pillBdr = overlayMode ? PinkXP::pink400           : PinkXP::dark;
-        const auto pillFg  = overlayMode ? juce::Colours::white      : PinkXP::ink;
-
         auto addTapeTag = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHit)
         {
             if (txt.isEmpty()) return;
@@ -3814,9 +4813,9 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
             if (tagRow.getWidth() < w) return;
             const auto rc = tagRow.removeFromLeft (w).withSizeKeepingCentre (w, pillH);
             if (outHit != nullptr) *outHit = rc;
-            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pillFg.withAlpha (0.55f) : pillFg);
-            const auto bdCol = accent ? PinkXP::dark : (dimmed ? pillBdr.withAlpha (0.50f) : pillBdr);
-            drawTagPill (g, rc, txt, tagFont, accent ? PinkXP::sel : pillBg, bdCol, fgCol);
+            const auto fgCol = accent ? PinkXP::readableInkOn (PinkXP::sel) : (dimmed ? pal.titleInk.withAlpha (0.55f) : pal.titleInk);
+            const auto bdCol = accent ? pal.accent : (dimmed ? pal.pillBorder.withAlpha (0.45f) : pal.pillBorder);
+            drawTagPill (g, rc, txt, tagFont, accent ? PinkXP::sel : pal.pillBg, bdCol, fgCol, overlayMode);
             tagRow.removeFromLeft (PinkXP::ui (4));
         };
 
@@ -3831,11 +4830,11 @@ void TrackCardModule::paintCassetteTape (juce::Graphics& g,
         }
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }
 
 // ==========================================================
-// Style 5: Editorial Minimal（极简杂志 / 无框大字排版，隐藏与透明模式神器）
+// Style 5: Editorial Minimal（皮肤正交极简杂志 / 无框大字排版）
 // ==========================================================
 void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
                                              juce::Rectangle<int> area,
@@ -3845,6 +4844,7 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
                                              bool greenScreenOverlay)
 {
     const bool overlayMode = transparentOverlay || greenScreenOverlay;
+    const auto pal = resolveCardPalette (overlayMode, greenScreenOverlay);
     const float scale = fontScaleFactor();
     auto work = area;
 
@@ -3854,7 +4854,7 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
 
     if (overlayMode)
     {
-        drawCardOverlayPlaque (g, work, greenScreenOverlay);
+        drawCardOverlayPlaque (g, work, pal);
         work = work.reduced (PinkXP::ui (9), PinkXP::ui (8));
     }
     else
@@ -3873,14 +4873,13 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
     const bool useMediaArt = (! isPluginHost_) && followSystem_ && cachedMediaCover_.isValid();
     const juce::Image& displayCover = useMediaArt ? cachedMediaCover_ : customCoverDisplay_;
 
-    // 左侧极简细框封面（无重投影、极克制留白）
     if (showCoverSlot_ && work.getWidth() >= PinkXP::ui (196))
     {
         const int maxSide = juce::jmin (PinkXP::ui (154), juce::jmin (work.getHeight(), work.getWidth() * 34 / 100));
         const int side    = juce::jlimit (46, juce::jmax (46, maxSide), work.getHeight());
         const auto artRc  = work.removeFromLeft (side).withSizeKeepingCentre (side, side);
         coverHitRc_       = artRc;
-        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, fileDragOver_);
+        drawCoverBox (g, artRc, displayCover, activeTransport, overlayMode, greenScreenOverlay, fileDragOver_, false);
         work.removeFromLeft (PinkXP::ui (13));
     }
 
@@ -3889,8 +4888,10 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
 
     const bool showTransportUi = isPluginHost_ && showTransportBar_;
     const float metaScale = juce::jlimit (0.85f, 1.30f, 0.76f + 0.24f * scale);
-    const auto  metaFont  = PinkXP::getNoteFont (9.8f * metaScale, juce::Font::bold);
-    const int   metaRowH  = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22), juce::roundToInt (metaFont.getHeight() + 3.0f));
+    const int   metaRowH  = juce::jlimit (PinkXP::ui (15), PinkXP::ui (22),
+                                          PinkXP::ui (juce::roundToInt (16.5f * metaScale)));
+    const auto  metaFont  = PinkXP::fitFontToHeight (
+        PinkXP::getAxisFont (9.8f * PinkXP::uiScale() * metaScale, juce::Font::bold), (float) juce::jmax (10, metaRowH - 2));
 
     const bool showBpmPh = showBpmKey_ && bpmText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::bpm);
     const bool showKeyPh = showBpmKey_ && keyText.isEmpty() && (cardHovered_ || inlineField_ == InlineEditField::key);
@@ -3902,7 +4903,6 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         work.removeFromBottom (PinkXP::ui (5));
     }
 
-    // 极简强调细线（左端 42px 主题强调色 + 右侧极淡延伸线）
     juce::Rectangle<int> accentLineRc;
     if (work.getHeight() >= PinkXP::ui (36))
     {
@@ -3910,12 +4910,11 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         work.removeFromBottom (PinkXP::ui (2));
     }
 
-    // 超大号主标题 + 极简署名（紧凑锁组居中，强化视觉聚焦）
     const int availTextH = work.getHeight();
     const int maxTitleH  = juce::jmax (PinkXP::ui (20), availTextH * 64 / 100);
     const int maxProdH   = juce::jmax (PinkXP::ui (12), availTextH - maxTitleH);
-    const auto titleFont = makeScaledNoteFont (19.5f, maxTitleH, juce::Font::bold);
-    const auto prodFont  = makeScaledNoteFont (11.5f, maxProdH,  juce::Font::plain);
+    const auto titleFont = makeScaledCardFont (19.5f, maxTitleH, juce::Font::bold);
+    const auto prodFont  = makeScaledCardFont (11.5f, maxProdH,  juce::Font::plain);
 
     const int gapTp  = PinkXP::ui (4);
     const int realTH = juce::jmin (maxTitleH, juce::jmax (PinkXP::ui (18), (int) std::ceil (titleFont.getHeight() * 1.06f)));
@@ -3927,34 +4926,22 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         pairRc.removeFromTop (gapTp);
     producerHitRc_   = pairRc;
 
-    const auto titleCol = overlayMode ? juce::Colours::white       : PinkXP::ink;
-    const auto prodCol  = overlayMode ? juce::Colour (0xffe8dce8)  : PinkXP::ink.withAlpha (0.72f);
-
     if (! isInlineEditingActive() || inlineField_ != InlineEditField::title)
-    {
-        g.setFont (titleFont);
-        g.setColour (titleCol);
-        g.drawText (titleText, titleHitRc_, juce::Justification::centredLeft, true);
-    }
+        drawCardTextOptically (g, titleText, titleHitRc_, juce::Justification::centredLeft, titleFont, pal.titleInk, true, true);
 
     if (! producerHitRc_.isEmpty() && (! isInlineEditingActive() || inlineField_ != InlineEditField::producer))
     {
         const juce::String showProd = prodText.isNotEmpty() ? prodText : y2k::tr ("Double-click to set producer");
-        g.setFont (prodFont);
-        g.setColour (prodText.isNotEmpty() ? prodCol : prodCol.withAlpha (0.45f));
-        g.drawText (showProd, producerHitRc_, juce::Justification::centredLeft, true);
+        drawCardTextOptically (g, showProd, producerHitRc_, juce::Justification::centredLeft, prodFont,
+                               prodText.isNotEmpty() ? pal.prodInk : pal.prodInk.withAlpha (0.45f), true);
     }
 
     if (! accentLineRc.isEmpty())
     {
-        const int ly = accentLineRc.getCentreY();
-        g.setColour (overlayMode ? juce::Colours::white.withAlpha (0.18f) : PinkXP::ink.withAlpha (0.12f));
-        g.fillRect (accentLineRc.getX(), ly, accentLineRc.getWidth(), 1);
-        g.setColour (PinkXP::sel);
-        g.fillRect (accentLineRc.getX(), ly - 1, juce::jmin (PinkXP::ui (46), accentLineRc.getWidth()), 2);
+        drawSkinDivider (g, accentLineRc.getX(), accentLineRc.getCentreY(), accentLineRc.getWidth(),
+                         PinkXP::ui (46), pal, /*thickerAccent=*/true);
     }
 
-    // 无笨重胶囊框的内联遥测文字（142 BPM  /  F#m  /  BAR 017.2 + 极简峰值 LED）
     if (! metaRow.isEmpty())
     {
         auto mWork = metaRow;
@@ -3963,11 +4950,11 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
             const auto ledRc = mWork.removeFromRight (PinkXP::ui (48));
             mWork.removeFromRight (PinkXP::ui (6));
             const float peakDb = peakOverrideOn_ ? peakOverrideDb_ : livePeakDb_;
-            drawPeakLedMeter (g, ledRc, peakDb, overlayMode);
+            drawPeakLedMeter (g, ledRc, peakDb, overlayMode, greenScreenOverlay);
         }
 
-        const auto metaFg = overlayMode ? juce::Colour (0xfff0e4f0) : PinkXP::ink.withAlpha (0.86f);
-        const auto sepFg  = PinkXP::sel.withAlpha (0.80f);
+        const auto metaFg = pal.titleInk.withAlpha (0.88f);
+        const auto sepFg  = pal.accent.withAlpha (0.82f);
         bool drewAny = false;
 
         auto addInlineToken = [&] (const juce::String& txt, bool accent, bool dimmed, juce::Rectangle<int>* outHit)
@@ -3979,15 +4966,12 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
             if (drewAny)
             {
                 const auto sRc = mWork.removeFromLeft (sepW);
-                g.setFont (metaFont);
-                g.setColour (sepFg);
-                g.drawText ("/", sRc, juce::Justification::centred, false);
+                drawCardTextOptically (g, "/", sRc, juce::Justification::centred, metaFont, sepFg, false);
             }
             const auto tRc = mWork.removeFromLeft (tw);
             if (outHit != nullptr) *outHit = tRc;
-            g.setFont (metaFont);
-            g.setColour (accent ? PinkXP::sel : (dimmed ? metaFg.withAlpha (0.45f) : metaFg));
-            g.drawText (txt, tRc, juce::Justification::centredLeft, true);
+            drawCardTextOptically (g, txt, tRc, juce::Justification::centredLeft, metaFont,
+                                   accent ? pal.accent : (dimmed ? metaFg.withAlpha (0.45f) : metaFg), true);
             drewAny = true;
         };
 
@@ -4002,5 +4986,5 @@ void TrackCardModule::paintEditorialMinimal (juce::Graphics& g,
         }
     }
 
-    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, false);
+    drawFooterStamps (g, footerRc, progress01, activeTransport, overlayMode, greenScreenOverlay, false);
 }

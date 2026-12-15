@@ -130,6 +130,7 @@ public:
     void setPeakDbOverrideForTest (bool enabled, float peakDb = -144.0f);
 
     // 命中区域查询（供单测核验零重叠与双击编辑）
+    juce::Rectangle<int> getCoverHitBounds()            const noexcept { return coverHitRc_; }
     juce::Rectangle<int> getTitleHitBounds()            const noexcept { return titleHitRc_; }
     juce::Rectangle<int> getProducerHitBounds()         const noexcept { return producerHitRc_; }
     juce::Rectangle<int> getBpmHitBounds()              const noexcept { return bpmHitRc_; }
@@ -192,7 +193,7 @@ private:
                                     bool& outActiveTransport) const;
 
     float fontScaleFactor() const noexcept;
-    juce::Font makeScaledNoteFont (float basePt, int maxHeightPx, int styleFlags) const;
+    juce::Font makeScaledCardFont (float basePt, int maxHeightPx, int styleFlags) const;
 
     void paintStudioPlate      (juce::Graphics& g,
                                 juce::Rectangle<int> area,
@@ -236,16 +237,20 @@ private:
                        const juce::Image& coverImg,
                        bool playingIndicator,
                        bool overlayMode,
-                       bool dropHighlight) const;
+                       bool greenScreenOverlay,
+                       bool dropHighlight,
+                       bool withDropShadow = false) const;
     void drawPeakLedMeter (juce::Graphics& g,
                            juce::Rectangle<int> area,
                            float peakDb,
-                           bool overlayMode) const;
+                           bool overlayMode,
+                           bool greenScreenOverlay) const;
     void drawFooterStamps (juce::Graphics& g,
                            juce::Rectangle<int> row,
                            float progress01,
                            bool activeTransport,
                            bool overlayMode,
+                           bool greenScreenOverlay,
                            bool compact);
 
     AnalyserHub& hub_;
