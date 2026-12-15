@@ -237,20 +237,39 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
 
     Y2KmeterAudioProcessor proc;
     feedDemoAudio (proc);
-    std::unique_ptr<Y2KmeterAudioProcessorEditor> ed (
-        dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor()));
+
+    // Wrap editor in a real top-level DocumentWindow (matching Standalone runtime where top != ed)
+    // to verify top-level window bounds NEVER shrink when entering/exiting Pure-Meter Hide Mode.
+    struct TestTopWindow final : public juce::DocumentWindow
+    {
+        TestTopWindow() : juce::DocumentWindow ("Y2KTest", juce::Colours::black, 0)
+        {
+            setUsingNativeTitleBar (false);
+            setTitleBarHeight (0);
+            setResizable (true, false);
+        }
+    };
+
+    auto topWin = std::make_unique<TestTopWindow>();
+    auto* ed = dynamic_cast<Y2KmeterAudioProcessorEditor*> (proc.createEditor());
     check (ed != nullptr && ed->getWorkspace() != nullptr, "T1.0 Standalone Editor + Workspace constructed");
     if (ed == nullptr || ed->getWorkspace() == nullptr)
         return;
 
-    ed->setBounds (-24000, -24000, 1120, 680);
-    ed->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
-    ed->setVisible (true);
+    ed->setSize (1120, 680);
+    topWin->setContentOwned (ed, true);
+    topWin->setBounds (-24000, -24000, 1120, 680);
+    topWin->addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks);
+    topWin->setVisible (true);
     ed->resized();
+
+    const auto windowBoundsBeforeHide = topWin->getBounds();
+    const auto editorBoundsBeforeHide = ed->getBounds();
 
     auto* ws = ed->getWorkspace();
     buildRichTestLayout (*ws);
     ed->resized();
+    const auto normalCanvasBeforeHide = ws->getCanvasArea();
 
     // Capture baseline geometry before Hide
     std::vector<juce::Rectangle<int>> baselineBounds;
@@ -329,11 +348,21 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                "T1.7 While Hidden: opening control drawer is blocked");
     }
 
-    bool allExpandedAndSameOuter = true;
+    check (topWin->getBounds() == windowBoundsBeforeHide
+               && ed->getBounds() == editorBoundsBeforeHide
+               && ws->getCanvasArea().getHeight() > normalCanvasBeforeHide.getHeight(),
+           "T1.4c Fixed window size: Hide Mode keeps top-level window & editor bounds 100% unchanged while canvas absorbs freed 62px",
+           "winBefore=" + windowBoundsBeforeHide.toString() + " winAfter=" + topWin->getBounds().toString()
+               + " normalCanvasH=" + juce::String (normalCanvasBeforeHide.getHeight())
+               + " hideCanvasH=" + juce::String (ws->getCanvasArea().getHeight()));
+
+    bool allExpandedAndStretched = true;
     juce::String expandDetail;
+    const auto hideCanvasNow = ws->getCanvasArea();
     for (int i = 0; i < ws->getNumModules(); ++i)
     {
         auto* m = ws->getModule (i);
+        const auto& base = baselineBounds[(size_t) i];
         const bool ok = m->isMeterOnlyMode()
                      && m->isPanelChromeHidden()
                      && m->getTitleBarBoundsForTest().isEmpty()
@@ -341,20 +370,52 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                      && m->getPopOutButtonBoundsForTest().isEmpty()
                      && m->getControlButtonBoundsForTest().isEmpty()
                      && m->getContentBounds() == m->getLocalBounds()
-                     && m->getBounds() == baselineBounds[(size_t) i]
+                     && m->getX() == base.getX()
+                     && m->getWidth() == base.getWidth()
+                     && m->getHeight() > base.getHeight()
+                     && m->getBottom() <= hideCanvasNow.getBottom()
                      && m->getContentBounds().getHeight() > baselineContent[(size_t) i].getHeight();
         if (! ok)
         {
-            allExpandedAndSameOuter = false;
+            allExpandedAndStretched = false;
             expandDetail = "module idx=" + juce::String (i)
-                         + " content=" + m->getContentBounds().toString()
-                         + " local=" + m->getLocalBounds().toString();
+                         + " base=" + base.toString()
+                         + " cur=" + m->getBounds().toString()
+                         + " canvas=" + hideCanvasNow.toString();
             break;
         }
     }
-    check (allExpandedAndSameOuter,
-           "T1.8 After Hide click: ALL 7 modules hide title bars/buttons and expand meters to exact getLocalBounds() while preserving outer bounds",
+    check (allExpandedAndStretched && ws->isPureMeterVerticalStretchActiveForTest(),
+           "T1.8 After Hide click: ALL 7 modules hide title bars/buttons, expand meters to getLocalBounds(), and stretch vertically to fill freed chrome space",
            expandDetail);
+
+    // Verify canonical normal bounds are persisted by default saveLayoutTree(true) (restart idempotency),
+    // while WYSIWYG saveLayoutTree(false) exports stretched bounds for MP4 export / Workshop!
+    {
+        const auto canonicalTree = ws->saveLayoutTree (true);
+        const auto wysiwygTree   = ws->saveLayoutTree (false);
+        bool canonicalMatchesNormal = true;
+        bool wysiwygMatchesStretched = true;
+        int modIdx = 0;
+        for (int i = 0; i < canonicalTree.getNumChildren() && modIdx < (int) baselineBounds.size(); ++i)
+        {
+            const auto cn = canonicalTree.getChild (i);
+            const auto wn = wysiwygTree.getChild (i);
+            if (! cn.hasType ("Module"))
+                continue;
+            const juce::Rectangle<int> cb ((int) cn.getProperty ("x"), (int) cn.getProperty ("y"),
+                                           (int) cn.getProperty ("w"), (int) cn.getProperty ("h"));
+            const juce::Rectangle<int> wb ((int) wn.getProperty ("x"), (int) wn.getProperty ("y"),
+                                           (int) wn.getProperty ("w"), (int) wn.getProperty ("h"));
+            if (cb != baselineBounds[(size_t) modIdx])
+                canonicalMatchesNormal = false;
+            if (wb != ws->getModule (modIdx)->getBounds())
+                wysiwygMatchesStretched = false;
+            ++modIdx;
+        }
+        check (canonicalMatchesNormal && wysiwygMatchesStretched && modIdx == 7,
+               "T1.8b saveLayoutTree(true) preserves canonical normal bounds (zero double-stretch on restart) while saveLayoutTree(false) preserves WYSIWYG stretched bounds");
+    }
 
     // Screenshot 02a: Entry toast visible right after clicking Hide (teaches Right-click / Esc / Corner)
     if (shotDir != juce::File {})
@@ -365,14 +426,33 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
         savePng (img, shotDir.getChildFile ("02a_entry_toast.png"));
     }
 
-    // Clear toast to capture idle 100% pure-meter state (zero chrome, zero headers, zero toast)
+    // Clear toast to capture idle 100% pure-meter state (zero chrome, zero headers, zero toast, zero hover hint)
     ws->clearStatusToast();
+    check (! ws->isPureMeterHoverHintVisibleForTest(),
+           "T1.8c Idle Pure-Meter state shows zero hover hint (0 non-meter pixels)");
     if (shotDir != juce::File {})
     {
         juce::Image img (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
         juce::Graphics g (img);
         ed->paintEntireComponent (g, true);
         savePng (img, shotDir.getChildFile ("02_after_pure_meter_hidden.png"));
+    }
+
+    // Verify Hover Exit Hint protection: appears on hover after entry toast ends, hides on leave / Click-Through
+    {
+        ws->setPureMeterHoverHintAlpha (1.0f);
+        check (ws->isPureMeterHoverHintVisibleForTest() && ws->getPureMeterHoverHintAlpha() > 0.99f,
+               "T1.8d Hovering software window in Hide Mode displays exit hint protection banner");
+        if (shotDir != juce::File {})
+        {
+            juce::Image img (juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true, juce::SoftwareImageType {});
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            savePng (img, shotDir.getChildFile ("02b_hover_exit_hint.png"));
+        }
+        ws->setPureMeterHoverHintAlpha (0.0f);
+        check (! ws->isPureMeterHoverHintVisibleForTest(),
+               "T1.8e Leaving window or 3s stationary timeout clears hover exit hint back to 0 non-meter pixels");
     }
 
     // Attempt EVERY resize & layout mutation pathway while locked
@@ -429,15 +509,18 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
     {
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparent);
         ws->setCornerShowButtonRevealed (true);
+        ws->setPureMeterHoverHintAlpha (1.0f);
         ed->resized();
         const float revealedAlpha = ws->getHideButtonForTest().getAlpha();
-        check (ws->getHideButtonForTest().isVisible() && revealedAlpha > 0.9f,
-               "T1.12d2 P0-3 Transparent + Pure-Meter corner Show button remains visible & opaque (alpha > 0.9)",
+        check (ws->getHideButtonForTest().isVisible() && revealedAlpha > 0.9f
+                   && ws->isPureMeterHoverHintVisibleForTest(),
+               "T1.12d2 P0-3 Transparent + Pure-Meter corner Show button & hover exit hint remain visible & opaque",
                "alpha=" + juce::String (revealedAlpha, 2));
 
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::transparentClickThrough);
-        check (! ws->isCornerShowButtonRevealed() && ! ws->getHideButtonForTest().isVisible(),
-               "T1.12d3 P1-5 Click-Through backdrop clears revealed corner Show button cleanly");
+        check (! ws->isCornerShowButtonRevealed() && ! ws->getHideButtonForTest().isVisible()
+                   && ! ws->isPureMeterHoverHintVisibleForTest(),
+               "T1.12d3 P1-5 Click-Through backdrop clears revealed corner Show button & hover exit hint cleanly");
 
         PinkXP::applyBackdropMode (PinkXP::BackdropMode::normal);
         ws->setCornerShowButtonRevealed (false);
@@ -605,6 +688,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
            "T1.12h Programmatic setChromeVisible(false) enters Pure-Meter Mode silently without entry toast");
 
     // Reveal corner Show button and click it to restore normal mode!
+    const auto windowBoundsBeforeShow = topWin->getBounds();
     ws->setCornerShowButtonRevealed (true);
     clickHideButton (*ws);
 
@@ -613,11 +697,19 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
                && ! ws->isLayoutLocked()
                && ! ed->isPureMeterLocked()
                && ! ed->isUserResizeGateBlockedForTest()
+               && ! ws->isPureMeterVerticalStretchActiveForTest()
+               && ! ws->isPureMeterHoverHintVisibleForTest()
+               && topWin->getBounds() == windowBoundsBeforeShow
+               && topWin->getWidth()  == windowBoundsBeforeHide.getWidth()
+               && topWin->getHeight() == windowBoundsBeforeHide.getHeight()
+               && ed->getBounds() == editorBoundsBeforeHide
                && ws->getHideButtonForTest().getButtonText() == "Hide"
                && ! ws->getHideButtonForTest().isPureMeterActive()
                && ws->isLayoutPresetControlEnabledForTest()
                && ws->isGridButtonEnabledForTest(),
-           "T1.13 After corner Show click: normal chrome, unlocked layout, Hide button & toolbar controls restored");
+           "T1.13 After corner Show click: normal chrome, unlocked layout, unchanged window bounds, Hide button & toolbar controls restored",
+           "winBeforeShow=" + windowBoundsBeforeShow.toString() + " winAfter=" + topWin->getBounds().toString()
+               + " edBefore=" + editorBoundsBeforeHide.toString() + " edAfter=" + ed->getBounds().toString());
 
     bool allRestored = true;
     for (int i = 0; i < ws->getNumModules(); ++i)
@@ -633,6 +725,31 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
         }
     }
     check (allRestored, "T1.14 After Show click: all 7 modules restore exact bounds, title bars, and content bounds");
+
+    // Verify loading a layout WHILE already in Hide Mode and then exiting Hide Mode un-stretches cleanly inside normal canvas
+    {
+        ed->setChromeVisible (false);
+        if (ws->onLayoutPresetChanged)
+            ws->onLayoutPresetChanged (ModuleWorkspace::LayoutPreset::onlyMilkdrop);
+        const auto hidePresetCanvas = ws->getCanvasArea();
+        const int hiddenModBottom = (ws->getNumModules() > 0) ? ws->getModule (0)->getBottom() : 0;
+        ed->setChromeVisible (true);
+        const auto showCanvasAfter = ws->getCanvasArea();
+        const int shownModBottom = (ws->getNumModules() > 0) ? ws->getModule (0)->getBottom() : 0;
+        check (hiddenModBottom >= hidePresetCanvas.getBottom() - 8
+                   && shownModBottom <= showCanvasAfter.getBottom()
+                   && shownModBottom >= showCanvasAfter.getBottom() - 8,
+               "T1.14b Exiting Hide Mode after loading a preset while Hidden cleanly un-stretches module to fit normal Show canvas",
+               "hideCanvasB=" + juce::String (hidePresetCanvas.getBottom())
+                   + " hideModB=" + juce::String (hiddenModBottom)
+                   + " showCanvasB=" + juce::String (showCanvasAfter.getBottom())
+                   + " showModB=" + juce::String (shownModBottom));
+
+        // Restore original 7-module dashboard for subsequent checks
+        buildRichTestLayout (*ws);
+        ed->resized();
+        specMod = ws->getModule (0);
+    }
 
     // Verify resizing works again after Show!
     if (specMod != nullptr)
@@ -671,7 +788,7 @@ void testStandalonePureMeterHide (const juce::File& shotDir)
         }
     }
 
-    ed.reset();
+    topWin.reset();
 }
 
 void testVst3PluginHostPureMeterHide()
@@ -701,12 +818,14 @@ void testVst3PluginHostPureMeterHide()
                && ws->isLayoutLocked()
                && mod->isMeterOnlyMode()
                && mod->getContentBounds() == mod->getLocalBounds()
-               && mod->getTitleBarBoundsForTest().isEmpty(),
-           "T2.2 VST3 Hide click expands meters & locks modules even in plugin host mode");
+               && mod->getTitleBarBoundsForTest().isEmpty()
+               && mod->getHeight() > origBounds.getHeight(),
+           "T2.2 VST3 Hide click expands meters, stretches vertically & locks modules even in plugin host mode");
 
+    const auto stretchedBounds = mod->getBounds();
     simulateCtrlWheelResize (*mod, 1.0f);
     simulateDragResizeAttempt (*mod);
-    check (mod->getBounds() == origBounds, "T2.3 VST3 Hide mode blocks Ctrl+Wheel and drag resize");
+    check (mod->getBounds() == stretchedBounds, "T2.3 VST3 Hide mode blocks Ctrl+Wheel and drag resize");
 
     // VST3: Hover toolbar stays blocked; right-click triggers context menu; Esc exits immediately
     ws->setToolbarOverlayRevealed (true);
@@ -739,8 +858,9 @@ void testVst3PluginHostPureMeterHide()
     ws->setCornerShowButtonRevealed (true);
     clickHideButton (*ws);
     check (ed->isChromeVisible() && ! ws->isLayoutLocked() && ! mod->isMeterOnlyMode()
-               && ! mod->getTitleBarBoundsForTest().isEmpty(),
-           "T2.4 VST3 corner Show click restores module headers and unlocks resizing");
+               && ! mod->getTitleBarBoundsForTest().isEmpty()
+               && mod->getBounds() == origBounds,
+           "T2.4 VST3 corner Show click restores exact original module bounds, headers and unlocks resizing");
 
     ed.reset();
 }

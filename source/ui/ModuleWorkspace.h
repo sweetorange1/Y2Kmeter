@@ -993,8 +993,10 @@ public:
     // 保存 / 加载布局到 ValueTree
     // 布局（各槽）只包含 canvas 内的模块；脱离态模块不写进任何槽。
     //   · 槽位切换（含 stick T/B）因此不会重建 / 丢失浮动模块；
-    //   · 脱离态模块由下面的 saveFloatingModulesTree 单独存档。
-    juce::ValueTree saveLayoutTree() const;
+    //   · 脱离态模块由下面的 saveFloatingModulesTree 单独存档；
+    //   · preferNormalUnstretchedBounds=true（默认）：纯仪表隐藏态下持久化回写规范常规坐标，
+    //     避免退出重启时二次纵向拉伸；导出 MP4 / 上传创意工坊等所见即所得场景传 false。
+    juce::ValueTree saveLayoutTree (bool preferNormalUnstretchedBounds = true) const;
 
     // importLegacyFloating：仅用于导入旧版"裸布局文件"（PBEQ_Layout 里还带着
     //   floating 节点）。正常槽位加载应传 false —— 浮动记录由独立存档维护，
@@ -1003,7 +1005,7 @@ public:
                                        bool importLegacyFloating = false);
 
     // XML 便捷接口（用于 Processor::getStateInformation）
-    juce::String saveLayoutAsXml() const;
+    juce::String saveLayoutAsXml (bool preferNormalUnstretchedBounds = true) const;
     bool         loadLayoutFromXml(const juce::String& xmlString,
                                    bool importLegacyFloating = false);
 
@@ -1077,6 +1079,12 @@ public:
     bool isCornerShowButtonRevealed() const noexcept { return cornerShowRevealed_; }
     juce::Rectangle<int> getCornerShowButtonBounds() const noexcept;
     juce::Rectangle<int> getCornerShowHotspotBounds() const noexcept;
+
+    // 纯仪表隐藏态鼠标悬停防迷路退出提示（由 Editor 30Hz 悬停状态机驱动，0 空闲重绘）
+    void  setPureMeterHoverHintAlpha (float alpha);
+    float getPureMeterHoverHintAlpha() const noexcept { return pureMeterHoverHintAlpha_; }
+    bool  isPureMeterHoverHintVisibleForTest() const noexcept { return pureMeterHoverHintAlpha_ > 0.01f; }
+    bool  isPureMeterVerticalStretchActiveForTest() const noexcept { return pureMeterStretch_.active; }
 
     // 测试辅助：只读查询 Hide 按钮与工具栏锁定控件状态
     HideChromeButton& getHideButtonForTest() noexcept { return hideBtn; }
@@ -2148,6 +2156,7 @@ public:
     // 顶部居中短暂浮层提示（Pink XP 风格，自动淡出；0 空闲开销）
     void showStatusToast (const juce::String& text, juce::uint32 holdMs = kToastHoldMs);
     void clearStatusToast();
+    bool isStatusToastActive() const noexcept;
     juce::String getLastToastText() const noexcept { return toastText_; }
     bool isGainPopupVisible() const noexcept { return gainPopupVisible; }
 
@@ -2228,6 +2237,9 @@ private:
     };
     ToastTimer toastTimer_ { *this };
     void drawStatusToast (juce::Graphics& g);
+    void drawPureMeterHoverHint (juce::Graphics& g);
+    float                pureMeterHoverHintAlpha_ = 0.0f;
+    juce::Rectangle<int> lastPureMeterHoverHintBounds_;
 
     class PresetRestoreBanner;
     std::unique_ptr<PresetRestoreBanner> presetRestoreBanner_;
@@ -2315,6 +2327,22 @@ private:
 
     // 前置声明：PerlerImageLayer 定义在 .cpp 里（私有实现，仅负责绘制单张图片）
     class PerlerImageLayer;
+
+    // 纯仪表隐藏态纵向拉伸备份：窗口尺寸保持不变时，隐藏顶栏 + 底栏释放出的竖直空间
+    // 按常规画布高度 → 隐藏画布高度等比拉伸全部模块，退出隐藏时按原坐标 100% 无损还原。
+    struct PureMeterStretchBackup
+    {
+        bool active        = false;
+        int  normalCanvasY = 0;
+        int  normalCanvasH = 0;
+        std::unordered_map<const ModulePanel*, juce::Rectangle<int>> moduleBounds;
+        std::unordered_map<const PerlerImage*, juce::Point<int>>     perlerTopLefts;
+    };
+    PureMeterStretchBackup pureMeterStretch_;
+    void capturePureMeterStretchBackup (juce::Rectangle<int> normalCanvas);
+    void applyPureMeterVerticalStretch();
+    void restorePureMeterVerticalStretch (juce::Rectangle<int> previousHiddenCanvas);
+    void clearPureMeterStretchBackup() noexcept;
 
     juce::OwnedArray<PerlerImage>     perlerImages;
     // 平行数组：每个索引 i 对应 perlerImages[i] 的子 Component。

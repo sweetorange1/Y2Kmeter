@@ -841,22 +841,36 @@ private:
     //   ① L（layoutLocked）：纯"交互闸门"——禁止拖动/缩放窗口、禁止编辑模块。
     //      不再改 resizeLimits、不再移动/缩放窗口；切换 L 永远不会让窗口跳动。
     //   ② Hide（autoHideMode）：标题栏 + 工具栏收起。
-    //      · 进入/退出时窗口一次性收缩/展开 chrome 高度（上半屏顶边固定、下半屏
-    //        底边固定；stick 时固定驻留边），基于"当前"窗口计算，不使用旧快照。
-    //      · 悬停时 chrome 以浮层（overlay）形式盖在内容之上显示，窗口几何
-    //        **完全不变** —— 不会再出现悬停闪现 / 拖动后被拉回原位。
-    //   ③ Stick：AppBar 驻留，仅在几何真正改变（进入/退出/切边/Hide 切换/
-    //      用户拖高度）时重新提交占位，悬停不会触发任何占位变化。
+    //      · 进入/退出时顶层窗口几何**严格保持不变**，释放出的顶栏 + 底栏高度由
+    //        workspace 对所有模块做等比纵向拉伸填满（退出时 100% 无损还原原坐标）。
+    //      · 纯仪表隐藏态下悬停窗口时，顶部居中显示防迷路退出提示（静止 3s 或离窗淡出，
+    //        再次移动光标立即重新提示），右下角热区保留单颗 Show 按钮。
+    //   ③ Stick：AppBar 驻留，仅在几何真正改变（进入/退出/切边/用户拖高度）时重新提交占位，
+    //      Hide/Show 切换与悬停均不改变窗口尺寸与占位。
     // =====================================================================
     bool chromeDim = false;            // 标题栏不占位（== autoHideMode 的布局表现）
     bool mouseInsideEditor = false;
 
     bool autoHideMode   = false;       // Hide 已开启（持久化为 ui.chromeVisible=false）
-    bool chromeRevealed = false;       // Hide 下鼠标悬停 → chrome 浮层显示中
-    bool revealArmed    = false;       // Hide 刚开启时需鼠标先离开窗口一次才允许浮现
+    bool chromeRevealed = false;       // Hide 下鼠标悬停 → chrome 浮层显示中（纯仪表态恒 false）
+    bool revealArmed    = false;       // Hide 刚开启时需鼠标先离开右下角热区一次才允许浮现 Show
     juce::uint32 revealLastInsideMs = 0;
-    bool hideAnchorKnown = false;      // 上次进入 Hide 时的锚点方向已记录
-    bool hideAnchorBottom = false;     // false=顶边锚定, true=底边锚定
+    bool hideAnchorKnown = false;      // 兼容保留（Hide 已保持窗口几何不变）
+    bool hideAnchorBottom = false;
+
+    // 纯仪表隐藏态「鼠标悬停退出提示」状态字段（与 y2k::winfs::PureMeterHoverHintState 一一对应）
+    bool         hoverHintVisible_         = false;
+    bool         hoverHintArmed_           = false;
+    bool         hoverHintWasInside_       = false;
+    bool         hoverHintHasLastCursor_   = false;
+    int          hoverHintLastCursorX_     = 0;
+    int          hoverHintLastCursorY_     = 0;
+    juce::uint32 hoverHintLastActivityMs_  = 0;
+    juce::uint32 hoverHintLeaveStartMs_    = 0;
+    bool         hoverHintLeaving_         = false;
+    float        hoverHintLeaveStartAlpha_ = 0.0f;
+    float        hoverHintAlpha_           = 0.0f;
+    void resetPureMeterHoverHintState (bool seedInsideWindow) noexcept;
 
     // =====================================================================
     // 统一窗口尺寸约束单一事实源（v3.5.6）：

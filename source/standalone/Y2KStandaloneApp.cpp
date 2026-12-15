@@ -2248,36 +2248,9 @@ private:
             }
         }
 
-        // 反算为 show 态等效尺寸：仅当当前处于 hide 态（Editor 的 chromeVisible=false），
-        //   且非伪全屏、非竖向侧栏吸附（L/R 吸附态下 Hide 不收缩窗口高度）。
-        if (! leavingFromPseudoFullScreen && cachedEditor != nullptr
-            && ! cachedEditor->isChromeVisible() && ! cachedEditor->isVerticalStickActive())
-        {
-            // 必须与 Editor::getChromeHeightPx() 一致（titleBarHeight 26 + toolbar 36）
-            const int kChromeShrink = PinkXP::ui(26) /*titleBarHeight*/ + PinkXP::ui(36) /*toolbarHeight*/; // 随 UI 密度缩放
-
-            // 关键：优先复用 Editor 在进入 Hide 时记录的锚点方向，保证 Hide↔Show
-            //   几何变换严格可逆。若拿不到（极少数早期路径），再回退到中心点启发式。
-            bool bottomAligned = false;
-            if (cachedEditor != nullptr && cachedEditor->hasAutoHideAnchorBottom())
-            {
-                bottomAligned = cachedEditor->isAutoHideAnchorBottom();
-            }
-            else
-            {
-                const auto& disp   = juce::Desktop::getInstance().getDisplays();
-                const auto* d      = disp.getDisplayForRect (b);
-                const auto userArea = (d != nullptr) ? d->userArea
-                                                      : juce::Rectangle<int> (1280, 720);
-                bottomAligned = (b.getCentreY() > userArea.getCentreY());
-            }
-
-            // 反算：上半屏 → 顶边不变，h+=62（底边下移）
-            //      下半屏 → 底边不变，y-=62、h+=62（顶边上移）
-            const int restoredY = bottomAligned ? (b.getY() - kChromeShrink) : b.getY();
-            const int restoredH = b.getHeight() + kChromeShrink;
-            b = { b.getX(), restoredY, b.getWidth(), restoredH };
-        }
+        // v3.7：Hide 态不再收缩/拉伸顶层窗口高度（整窗几何与 Show 态严格一致，释放的顶栏/底栏空间
+        //   由 ModuleWorkspace 内部等比纵向拉伸模块填满），因此此处直接落盘当前窗口几何，无需再 +kChromeShrink 反算。
+        juce::ignoreUnused (leavingFromPseudoFullScreen);
 
         auto& s = getUserSettings();
         // 先显式 remove，再 setValue —— 等价于"用当前值覆盖"，彻底剔除任何

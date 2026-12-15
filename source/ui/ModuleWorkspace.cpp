@@ -2710,6 +2710,7 @@ void ModuleWorkspace::removeModule(ModulePanel& panel)
             const juce::String title = panel.getTitleText();
             const bool hadFocus = panel.hasKeyboardFocus (true);
 
+            pureMeterStretch_.moduleBounds.erase (&panel);
             modules.remove(i);  // OwnedArray 会自动 delete
             repaint();
             notifyLayoutChanged();
@@ -2748,8 +2749,17 @@ ModulePanel* ModuleWorkspace::popOutModule(ModulePanel& panel, bool manuallyDeta
             if (maximizedPanel.getComponent() == &panel)
                 maximizedPanel = nullptr;
 
-            // 保存模块在 workspace 中的原始位置（供 dockModule 还原）
-            const auto savedBounds = panel.getBounds();
+            // 保存模块在 workspace 中的原始位置（供 dockModule 还原；隐藏态下优先取未拉伸的常规坐标）
+            auto savedBounds = panel.getBounds();
+            if (pureMeterStretch_.active)
+            {
+                auto it = pureMeterStretch_.moduleBounds.find (&panel);
+                if (it != pureMeterStretch_.moduleBounds.end())
+                {
+                    savedBounds = it->second;
+                    pureMeterStretch_.moduleBounds.erase (it);
+                }
+            }
             // 从 OwnedArray 取出但不 delete
             auto* raw = modules.removeAndReturn(i);
             jassert(raw == &panel);
@@ -2875,6 +2885,7 @@ void ModuleWorkspace::dockModule(ModulePanel& panel, juce::Rectangle<int> savedB
 void ModuleWorkspace::clearAllModules()
 {
     pendingPreChangeTree_ = juce::ValueTree();
+    clearPureMeterStretchBackup();
 
     // OwnedArray 析构时会自动 delete 每个 ModulePanel；先在面板仍存活时静默收起抽屉，避免析构中途触发提交
     {
@@ -4735,6 +4746,8 @@ void ModuleWorkspace::paintOverChildren (juce::Graphics& g)
 
     // v3.5：撤回 / 重做顶部浮层提示（画在所有模块之上）
     drawStatusToast (g);
+    // v3.7：纯仪表隐藏态鼠标悬停防迷路退出提示（入场 Toast 消失后悬停可见，静止 3 秒或离窗自动淡出）
+    drawPureMeterHoverHint (g);
 }
 
 ModulePanel* ModuleWorkspace::getModuleAtScreenPoint (juce::Point<int> screenPos) const
@@ -5516,22 +5529,215 @@ void ModuleWorkspace::relayoutToolbarOnly()
                                               moduleClampSuppressDepth_ + 1);
     resized();
 }
+void ModuleWorkspace::clearPureMeterStretchBackup() noexcept
+{
+    pureMeterStretch_.active        = false;
+    pureMeterStretch_.normalCanvasY = 0;
+    pureMeterStretch_.normalCanvasH = 0;
+    pureMeterStretch_.moduleBounds.clear();
+    pureMeterStretch_.perlerTopLefts.clear();
+}
+
+void ModuleWorkspace::capturePureMeterStretchBackup (juce::Rectangle<int> normalCanvas)
+{
+    clearPureMeterStretchBackup();
+    if (minimalMode_ || normalCanvas.getHeight() <= 0)
+        return;
+
+    pureMeterStretch_.active        = true;
+    pureMeterStretch_.normalCanvasY = normalCanvas.getY();
+    pureMeterStretch_.normalCanvasH = normalCanvas.getHeight();
+
+    for (auto* m : modules)
+    {
+        if (m == nullptr || m == maximizedPanel.getComponent())
+            continue;
+        pureMeterStretch_.moduleBounds[m] = m->getBounds();
+    }
+
+    for (auto* pimg : perlerImages)
+    {
+        if (pimg == nullptr)
+            continue;
+        pureMeterStretch_.perlerTopLefts[pimg] = pimg->topLeft;
+    }
+}
+
+void ModuleWorkspace::applyPureMeterVerticalStretch()
+{
+    if (! pureMeterMode_ || ! pureMeterStretch_.active || minimalMode_
+        || pureMeterStretch_.normalCanvasH <= 0)
+        return;
+
+    const auto newCanvas = getCanvasArea();
+    const int  oldY      = pureMeterStretch_.normalCanvasY;
+    const int  oldH      = pureMeterStretch_.normalCanvasH;
+    const int  newY      = newCanvas.getY();
+    const int  newH      = newCanvas.getHeight();
+    if (newH <= oldH)
+        return;
+
+    const double scaleY = (double) newH / (double) oldH;
+    auto mapY = [oldY, newY, scaleY] (int y) -> int
+    {
+        return newY + (int) std::lround ((double) (y - oldY) * scaleY);
+    };
+
+    for (auto* m : modules)
+    {
+        if (m == nullptr || m == maximizedPanel.getComponent())
+            continue;
+
+        const auto it = pureMeterStretch_.moduleBounds.find (m);
+        if (it == pureMeterStretch_.moduleBounds.end())
+            continue;
+
+        const auto orig = it->second;
+        if (m->usesCustomFramelessChrome())
+        {
+            // 固定尺寸无框舞台（如 VirtuPet）：保持原始宽高，仅按比例映射纵向中心
+            const int mappedCenterY = mapY (orig.getCentreY());
+            const int maxY = juce::jmax (newCanvas.getY(), newCanvas.getBottom() - orig.getHeight());
+            const int dstY = juce::jlimit (newCanvas.getY(), maxY, mappedCenterY - orig.getHeight() / 2);
+            m->setBounds (orig.getX(), dstY, orig.getWidth(), orig.getHeight());
+        }
+        else
+        {
+            // 共享边单调映射：相邻模块的底边与顶边映射到完全相同的整数像素，零 1px 缝隙、零重叠
+            const int y0 = mapY (orig.getY());
+            const int y1 = mapY (orig.getBottom());
+            const int h  = juce::jmax (orig.getHeight(), y1 - y0);
+            m->setBounds (orig.getX(), y0, orig.getWidth(), h);
+        }
+    }
+
+    for (int i = 0; i < perlerImages.size(); ++i)
+    {
+        auto* pimg = perlerImages.getUnchecked (i);
+        if (pimg == nullptr)
+            continue;
+        const auto it = pureMeterStretch_.perlerTopLefts.find (pimg);
+        if (it == pureMeterStretch_.perlerTopLefts.end())
+            continue;
+
+        const auto origTopLeft  = it->second;
+        const int  imgH         = pimg->getBounds().getHeight();
+        const int  mappedCenter = mapY (origTopLeft.y + imgH / 2);
+        const int  maxY         = juce::jmax (newCanvas.getY(), newCanvas.getBottom() - imgH);
+        pimg->topLeft.y         = juce::jlimit (newCanvas.getY(), maxY, mappedCenter - imgH / 2);
+        syncPerlerLayerBounds (i);
+    }
+}
+
+void ModuleWorkspace::restorePureMeterVerticalStretch (juce::Rectangle<int> previousHiddenCanvas)
+{
+    const auto newCanvas = getCanvasArea();
+    const bool canProportionalUnstretch = (! minimalMode_
+                                           && previousHiddenCanvas.getHeight() > newCanvas.getHeight()
+                                           && newCanvas.getHeight() > 0);
+    const int    oldY   = previousHiddenCanvas.getY();
+    const int    oldH   = juce::jmax (1, previousHiddenCanvas.getHeight());
+    const int    newY   = newCanvas.getY();
+    const double scaleY = (double) juce::jmax (1, newCanvas.getHeight()) / (double) oldH;
+    auto mapY = [oldY, newY, scaleY] (int y) -> int
+    {
+        return newY + (int) std::lround ((double) (y - oldY) * scaleY);
+    };
+
+    for (auto* m : modules)
+    {
+        if (m == nullptr || m == maximizedPanel.getComponent())
+            continue;
+
+        if (pureMeterStretch_.active)
+        {
+            const auto it = pureMeterStretch_.moduleBounds.find (m);
+            if (it != pureMeterStretch_.moduleBounds.end())
+            {
+                m->setBounds (it->second);
+                continue;
+            }
+        }
+
+        // 兜底：若布局是在隐藏态下新建/加载的（例如隐藏态切换预设或套用创意工坊方案），
+        // 退出隐藏时按画布高度比例平滑缩回常规画布，避免底排被底部工具栏遮挡。
+        if (canProportionalUnstretch)
+        {
+            const auto cur = m->getBounds();
+            if (m->usesCustomFramelessChrome())
+            {
+                const int mappedCenterY = mapY (cur.getCentreY());
+                const int maxY = juce::jmax (newCanvas.getY(), newCanvas.getBottom() - cur.getHeight());
+                const int dstY = juce::jlimit (newCanvas.getY(), maxY, mappedCenterY - cur.getHeight() / 2);
+                m->setBounds (cur.getX(), dstY, cur.getWidth(), cur.getHeight());
+            }
+            else
+            {
+                int y0 = mapY (cur.getY());
+                int y1 = mapY (cur.getBottom());
+                const int minH = juce::jmin (newCanvas.getHeight(), m->getMinHeight());
+                int h = juce::jlimit (minH, newCanvas.getHeight(), juce::jmax (minH, y1 - y0));
+                const int maxY = juce::jmax (newCanvas.getY(), newCanvas.getBottom() - h);
+                y0 = juce::jlimit (newCanvas.getY(), maxY, y0);
+                m->setBounds (cur.getX(), y0, cur.getWidth(), h);
+            }
+        }
+    }
+
+    for (int i = 0; i < perlerImages.size(); ++i)
+    {
+        auto* pimg = perlerImages.getUnchecked (i);
+        if (pimg == nullptr)
+            continue;
+
+        if (pureMeterStretch_.active)
+        {
+            const auto it = pureMeterStretch_.perlerTopLefts.find (pimg);
+            if (it != pureMeterStretch_.perlerTopLefts.end())
+            {
+                pimg->topLeft = it->second;
+                syncPerlerLayerBounds (i);
+                continue;
+            }
+        }
+
+        if (canProportionalUnstretch)
+        {
+            const int imgH         = pimg->getBounds().getHeight();
+            const int mappedCenter = mapY (pimg->topLeft.y + imgH / 2);
+            const int maxY         = juce::jmax (newCanvas.getY(), newCanvas.getBottom() - imgH);
+            pimg->topLeft.y        = juce::jlimit (newCanvas.getY(), maxY, mappedCenter - imgH / 2);
+            syncPerlerLayerBounds (i);
+        }
+    }
+
+    clearPureMeterStretchBackup();
+}
+
 void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeterMode)
 {
     const bool targetPureMeter = (! shouldBeVisible) && syncPureMeterMode;
     if (chromeVisible == shouldBeVisible && pureMeterMode_ == targetPureMeter)
         return;
 
+    const bool enteringPureMeter = (! shouldBeVisible && targetPureMeter && ! pureMeterMode_);
+    const bool exitingPureMeter  = (shouldBeVisible && pureMeterMode_);
+    const auto preCanvas         = getCanvasArea();
+
+    if (enteringPureMeter)
+        capturePureMeterStretchBackup (preCanvas);
+
     // 开启 Hide/Show 过渡保护：期间 resized() 末尾的模块 clamp 被跳过，
-    //   避免中间态 canvas 暂时比最终尺寸小导致模块高度被永久夹紧。
+    //   避免中间态 canvas 暂时与最终尺寸不一致导致模块高度被永久夹紧。
     chromeTransitionActive = true;
 
     chromeVisible  = shouldBeVisible;
     pureMeterMode_ = targetPureMeter;
 
-    // 无论进入还是退出纯仪表隐藏态，先清零旧浮层与右下角单颗唤醒按钮，保证进入瞬间 0 非仪表像素
+    // 无论进入还是退出纯仪表隐藏态，先清零旧浮层、悬停防迷路提示与右下角单颗唤醒按钮，保证进入瞬间 0 非仪表像素
     toolbarOverlayRevealed = false;
     cornerShowRevealed_    = false;
+    setPureMeterHoverHintAlpha (0.0f);
     if (chromeVisible)
         clearStatusToast();
 
@@ -5571,18 +5777,23 @@ void ModuleWorkspace::setChromeVisible (bool shouldBeVisible, bool syncPureMeter
 
     resized();
 
-    // 通知外部（Editor 会据此隐藏顶部 TitleBar 与 ChromeHiddenOverlay、同步收缩/展开顶层窗口、
-    //   同步锁定浮动窗口与主窗缩放边框，并通知 GL 立即重绘扩张后的仪表画布）。
+    // 通知外部（Editor 会据此隐藏/显示顶部 TitleBar（保持整窗尺寸不变）、
+    //   同步锁定浮动窗口与主窗缩放边框，并重新定位 workspace 铺满或让出顶部标题栏）。
     //   Editor 的回调内部会再触发若干 resized()，期间 chromeTransitionActive 仍为 true，模块 bounds 不会被误 clamp。
     if (onChromeVisibleChanged)
         onChromeVisibleChanged (chromeVisible);
 
-    // 过渡结束：关闭保护开关，再跑一次 resized() 让最终态的 clamp（如需要）正常执行。
+    // 保持窗口尺寸不变：workspace 已到达最终高度，按常规画布 ↔ 隐藏画布等比纵向拉伸/无损还原所有模块。
+    if (enteringPureMeter)
+        applyPureMeterVerticalStretch();
+    else if (exitingPureMeter)
+        restorePureMeterVerticalStretch (preCanvas);
+
+    // 过渡结束：关闭保护开关，再跑一次 resized() 让最终态的 clamp（如需要）与最大化模块贴合正常执行。
     chromeTransitionActive = false;
     resized();
 
-    // repaint 必须在回调之后执行，此时 workspace 已被 Editor 正确放置到最终位置，
-    // 避免在中间态（workspace 仍盖住 title bar 区域）绘制导致的灰色遮罩残留。
+    // repaint 必须在回调与纵向拉伸之后执行，此时 workspace 与模块均已处于最终几何。
     repaint();
 }
 
@@ -6760,7 +6971,7 @@ static const juce::Identifier kPropScreenW  ("sw");  // 浮动窗口屏幕宽度
 static const juce::Identifier kPropScreenH  ("sh");  // 浮动窗口屏幕高度（独立存档用）
 static const juce::Identifier kFloatingRoot ("PBEQ_FloatingModules");
 
-juce::ValueTree ModuleWorkspace::saveLayoutTree() const
+juce::ValueTree ModuleWorkspace::saveLayoutTree (bool preferNormalUnstretchedBounds) const
 {
     juce::ValueTree tree(kLayoutRoot);
     // 全局开关：网格叠加层可见性（toolbar 上 Grid 按钮）
@@ -6795,7 +7006,13 @@ juce::ValueTree ModuleWorkspace::saveLayoutTree() const
             //   另存 maximized 标记 + 双击还原用的原始 bounds。
             //   旧实现只存还原 bounds，导致"最大化后退出 → 重开就变小"。
             const bool isMaximized = (maximizedPanel.getComponent() == m);
-            const auto b = m->getBounds();
+            auto b = m->getBounds();
+            if (preferNormalUnstretchedBounds && pureMeterStretch_.active && ! isMaximized)
+            {
+                const auto it = pureMeterStretch_.moduleBounds.find (m);
+                if (it != pureMeterStretch_.moduleBounds.end())
+                    b = it->second;
+            }
             node.setProperty(kPropX, b.getX(),      nullptr);
             node.setProperty(kPropY, b.getY(),      nullptr);
             node.setProperty(kPropW, b.getWidth(),  nullptr);
@@ -6845,10 +7062,18 @@ juce::ValueTree ModuleWorkspace::saveLayoutTree() const
             auto* pimg = perlerImages.getUnchecked (idx);
             if (pimg == nullptr || pimg->sourcePath.isEmpty()) continue;
 
+            auto tl = pimg->topLeft;
+            if (preferNormalUnstretchedBounds && pureMeterStretch_.active)
+            {
+                const auto it = pureMeterStretch_.perlerTopLefts.find (pimg);
+                if (it != pureMeterStretch_.perlerTopLefts.end())
+                    tl = it->second;
+            }
+
             juce::ValueTree node (kLayoutPerler);
             node.setProperty (kPropPath,     pimg->sourcePath,   nullptr);
-            node.setProperty (kPropX,        pimg->topLeft.x,    nullptr);
-            node.setProperty (kPropY,        pimg->topLeft.y,    nullptr);
+            node.setProperty (kPropX,        tl.x,               nullptr);
+            node.setProperty (kPropY,        tl.y,               nullptr);
             node.setProperty (kPropCellsW,   pimg->cellsW,       nullptr);
             node.setProperty (kPropCellsH,   pimg->cellsH,       nullptr);
             node.setProperty (kPropCellSize, pimg->cellSize,     nullptr);
@@ -6898,6 +7123,7 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
     pendingPreChangeTree_  = juce::ValueTree();
     gainDragPreChangeTree_ = juce::ValueTree();
     gainDragDirty_         = false;
+    clearPureMeterStretchBackup();
 
     // 清空现有 canvas 模块 + 拼豆贴画。
     //   注意：不动 floatingModuleStates_ —— 布局槽只负责 canvas 内模块，
@@ -7182,9 +7408,9 @@ bool ModuleWorkspace::loadLayoutFromTree(const juce::ValueTree& tree, bool impor
     return true;
 }
 
-juce::String ModuleWorkspace::saveLayoutAsXml() const
+juce::String ModuleWorkspace::saveLayoutAsXml (bool preferNormalUnstretchedBounds) const
 {
-    const auto tree = saveLayoutTree();
+    const auto tree = saveLayoutTree (preferNormalUnstretchedBounds);
     if (auto xml = tree.createXml())
         return xml->toString(juce::XmlElement::TextFormat{}.singleLine());
     return {};
@@ -8899,6 +9125,7 @@ void ModuleWorkspace::clearPerlerImages()
 {
     if (perlerImages.isEmpty()) return;
     // 同步清理子组件（避免 layer->img 野指针）
+    pureMeterStretch_.perlerTopLefts.clear();
     perlerLayers.clear();
     perlerImages.clear();
     draggingPerlerIdx  = -1;
@@ -10188,6 +10415,8 @@ void ModuleWorkspace::deleteFocusedPerlerImage()
     // 同步删除对应的 layer 子组件
     //   · 先删 layer（OwnedArray 会自动 delete Component，也会从 workspace
     //     的子组件列表移除），再删数据结构，避免 layer->img 的悬垂指针
+    if (auto* doomed = perlerImages.getUnchecked (focusedPerlerIdx))
+        pureMeterStretch_.perlerTopLefts.erase (doomed);
     perlerLayers.remove (focusedPerlerIdx);
     perlerImages.remove (focusedPerlerIdx);
     focusedPerlerIdx    = -1;
@@ -10445,6 +10674,7 @@ void ModuleWorkspace::restoreSnapshotInPlace (const juce::ValueTree& targetTree)
     pendingPreChangeTree_  = juce::ValueTree();
     gainDragPreChangeTree_ = juce::ValueTree();
     gainDragDirty_         = false;
+    clearPureMeterStretchBackup();
 
     // 1) 恢复网格可见性
     if (targetTree.hasProperty ("gridVisible"))
@@ -10828,6 +11058,86 @@ void ModuleWorkspace::clearStatusToast()
     lastToastBounds_ = {};
     if (! dirty.isEmpty())
         repaint (dirty.expanded (4));
+}
+
+bool ModuleWorkspace::isStatusToastActive() const noexcept
+{
+    if (toastText_.isEmpty())
+        return false;
+    const juce::uint32 elapsed = juce::Time::getMillisecondCounter() - toastStartMs_;
+    return elapsed < (toastHoldMs_ + kToastFadeMs);
+}
+
+void ModuleWorkspace::setPureMeterHoverHintAlpha (float alpha)
+{
+    if (chromeVisible || minimalMode_ || ! pureMeterMode_ || PinkXP::isClickThroughBackdrop())
+        alpha = 0.0f;
+    alpha = juce::jlimit (0.0f, 1.0f, alpha);
+    if (alpha < 0.005f)
+        alpha = 0.0f;
+
+    if (std::abs (pureMeterHoverHintAlpha_ - alpha) < 0.004f)
+        return;
+
+    const auto oldBounds = lastPureMeterHoverHintBounds_;
+    pureMeterHoverHintAlpha_ = alpha;
+    if (pureMeterHoverHintAlpha_ <= 0.0f)
+        lastPureMeterHoverHintBounds_ = {};
+
+    const auto topStrip = getCanvasArea().withHeight (juce::jmin (PinkXP::ui (48),
+                                                                  juce::jmax (0, getCanvasArea().getHeight())));
+    auto dirty = oldBounds.isEmpty() ? topStrip : oldBounds.getUnion (topStrip);
+    if (! dirty.isEmpty())
+    {
+        dirty = dirty.expanded (6);
+        repaint (dirty);
+        if (! isOpaque())
+            if (auto* parent = getParentComponent())
+                parent->repaint (dirty + getPosition());
+    }
+}
+
+void ModuleWorkspace::drawPureMeterHoverHint (juce::Graphics& g)
+{
+    if (hideRestoreBannerForCapture_ || chromeVisible || minimalMode_ || ! pureMeterMode_
+        || PinkXP::isClickThroughBackdrop() || pureMeterHoverHintAlpha_ <= 0.01f
+        || isStatusToastActive())
+        return;
+
+    const auto canvas = getCanvasArea();
+    if (canvas.getWidth() < 80 || canvas.getHeight() < 36)
+        return;
+
+    const juce::String hintText = y2k::tr ("Pure-Meter Mode - Right-click, press Esc, or hover bottom-right corner to exit");
+    const auto font  = PinkXP::getFont (11.0f, juce::Font::bold);
+    const int textW  = juce::GlyphArrangement::getStringWidthInt (font, hintText);
+    const int padX   = PinkXP::ui (12);
+    const int pillW  = juce::jlimit (PinkXP::ui (96),
+                                     juce::jmax (PinkXP::ui (96), canvas.getWidth() - 16),
+                                     textW + padX * 2 + PinkXP::ui (6));
+    const int pillH  = PinkXP::ui (24);
+    const juce::Rectangle<int> pill (canvas.getCentreX() - pillW / 2,
+                                     canvas.getY() + PinkXP::ui (8),
+                                     pillW, pillH);
+    lastPureMeterHoverHintBounds_ = pill.expanded (3);
+
+    juce::Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (canvas);
+    g.setOpacity (pureMeterHoverHintAlpha_);
+
+    // 硬阴影（2px 偏移，零模糊，遵循地下像素美学）
+    g.setColour (PinkXP::ink.withAlpha (0.35f));
+    g.fillRect (pill.translated (2, 2));
+
+    PinkXP::drawRaised (g, pill, PinkXP::face);
+    // 左侧主题强调竖条
+    g.setColour (PinkXP::sel);
+    g.fillRect (pill.getX() + 2, pill.getY() + 2, PinkXP::ui (4), pill.getHeight() - 4);
+
+    const auto textRect = pill.withTrimmedLeft (PinkXP::ui (8)).withTrimmedRight (PinkXP::ui (6));
+    g.setFont (font);
+    g.setColour (PinkXP::readableInkOn (PinkXP::face));
+    g.drawFittedText (hintText, textRect, juce::Justification::centred, 1, 0.72f);
 }
 
 void ModuleWorkspace::ToastTimer::timerCallback()

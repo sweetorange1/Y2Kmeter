@@ -1318,10 +1318,9 @@ AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
     {
         const int edge = juce::jlimit (0, 3, pkg.stickEdge);
         const bool vertical = (edge == 2 || edge == 3);
-        const int showChromeH = juce::jmax (0, chromeHeightPx);
         int thick = pkg.stickThickness;
         if (thick <= 0)
-            thick = vertical ? effW : (effH + showChromeH);
+            thick = vertical ? effW : (effH + chromeH);
 
         // Gently scale Stick thickness if author's screen workArea was recorded and differs greatly
         if (pkg.refWorkW > 0 && pkg.refWorkH > 0)
@@ -1343,7 +1342,7 @@ AdaptiveWindowPlan planAdaptiveWindowGeometry (const PresetPackage& pkg,
         plan.stickEdge          = edge;
         plan.stickThickness     = thick;
         plan.expectedCanvasW    = vertical ? thick : workW;
-        plan.expectedCanvasH    = vertical ? (workH - chromeH) : juce::jmax (120, thick - showChromeH);
+        plan.expectedCanvasH    = vertical ? (workH - chromeH) : juce::jmax (120, thick - chromeH);
         return plan;
     }
 

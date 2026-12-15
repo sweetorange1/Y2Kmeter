@@ -249,6 +249,204 @@ namespace y2k::winfs
         return state;
     }
 
+    // 纯仪表隐藏模式「鼠标悬停退出提示」状态机（纯函数，便于单测全覆盖）：
+    //   · 目的：隐藏模式防迷路保护 —— 入场短暂 Toast 消失后，用户只要把鼠标悬停/移动到
+    //     软件窗口内，界面顶部居中即显示如何退出隐藏模式的提示；移出窗口后迅速淡出；
+    //     若光标在窗口内静止超过 idleHoldMs（默认 3000ms，例如全屏看奶滴或挂机忘移走鼠标），
+    //     自动平滑淡出至 0 像素，再次移动光标（>= moveThresholdPx）立即重新提示。
+    struct PureMeterHoverHintState
+    {
+        bool     visible         = false;
+        bool     armed           = false;
+        bool     wasInsideWindow = false;
+        bool     hasLastCursor   = false;
+        int      lastCursorX     = 0;
+        int      lastCursorY     = 0;
+        uint32_t lastActivityMs  = 0;
+        uint32_t leaveStartMs    = 0;
+        bool     leaving         = false;
+        float    leaveStartAlpha = 1.0f;
+        float    alpha           = 0.0f;
+    };
+
+    struct PureMeterHoverHintInput
+    {
+        bool     insideWindow      = false;
+        int      cursorX           = 0;
+        int      cursorY           = 0;
+        bool     modalOpen         = false;  // 右键菜单/模态框打开时立即让位隐藏
+        bool     mouseButtonDown   = false;  // 鼠标按键按下期间暂停计时避免闪烁
+        bool     suppressedByToast = false;  // 入场 Toast 显示期间不重复叠画
+        uint32_t nowMs             = 0;
+        uint32_t idleHoldMs        = 3000;
+        uint32_t leaveGraceMs      = 180;
+        uint32_t fadeOutMs         = 350;
+        int      moveThresholdPx   = 3;
+    };
+
+    constexpr PureMeterHoverHintState stepPureMeterHoverHint (PureMeterHoverHintState state,
+                                                              const PureMeterHoverHintInput& in) noexcept
+    {
+        if (in.modalOpen)
+        {
+            state.visible         = false;
+            state.leaving         = false;
+            state.leaveStartAlpha = 0.0f;
+            state.alpha           = 0.0f;
+            state.wasInsideWindow = in.insideWindow;
+            if (in.insideWindow)
+            {
+                state.hasLastCursor = true;
+                state.lastCursorX   = in.cursorX;
+                state.lastCursorY   = in.cursorY;
+            }
+            else
+            {
+                state.hasLastCursor = false;
+            }
+            return state;
+        }
+
+        const bool justEntered = in.insideWindow && ! state.wasInsideWindow;
+        const bool justLeft    = ! in.insideWindow && state.wasInsideWindow;
+
+        bool moved = false;
+        if (in.insideWindow)
+        {
+            if (state.hasLastCursor)
+            {
+                int dx = in.cursorX - state.lastCursorX;
+                int dy = in.cursorY - state.lastCursorY;
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                moved = (dx >= in.moveThresholdPx || dy >= in.moveThresholdPx);
+            }
+            if (! state.hasLastCursor || moved || justEntered)
+            {
+                state.hasLastCursor = true;
+                state.lastCursorX   = in.cursorX;
+                state.lastCursorY   = in.cursorY;
+            }
+        }
+        else
+        {
+            state.hasLastCursor = false;
+        }
+
+        // 入场短暂 Toast 展示期间：保持追踪坐标与离窗武装状态，但不重复叠画第二条横幅
+        if (in.suppressedByToast)
+        {
+            if (! in.insideWindow)
+                state.armed = true;
+            state.visible         = false;
+            state.leaving         = false;
+            state.leaveStartAlpha = 0.0f;
+            state.alpha           = 0.0f;
+            state.wasInsideWindow = in.insideWindow;
+            return state;
+        }
+
+        if (! in.insideWindow)
+        {
+            state.armed           = true;
+            state.wasInsideWindow = false;
+
+            if (justLeft && state.visible)
+            {
+                state.leaving         = true;
+                state.leaveStartMs    = in.nowMs;
+                state.leaveStartAlpha = (state.alpha > 0.0f) ? state.alpha : 1.0f;
+            }
+
+            if (in.mouseButtonDown)
+                return state;
+
+            if (state.visible)
+            {
+                if (! state.leaving)
+                {
+                    state.leaving         = true;
+                    state.leaveStartMs    = in.nowMs;
+                    state.leaveStartAlpha = (state.alpha > 0.0f) ? state.alpha : 1.0f;
+                }
+                const uint32_t sinceLeave = (uint32_t) (in.nowMs - state.leaveStartMs);
+                if (sinceLeave <= in.leaveGraceMs)
+                {
+                    state.alpha = state.leaveStartAlpha;
+                }
+                else
+                {
+                    const uint32_t fadeElapsed = sinceLeave - in.leaveGraceMs;
+                    if (in.fadeOutMs == 0 || fadeElapsed >= in.fadeOutMs)
+                    {
+                        state.visible         = false;
+                        state.leaving         = false;
+                        state.leaveStartAlpha = 0.0f;
+                        state.alpha           = 0.0f;
+                    }
+                    else
+                    {
+                        const float ratio = 1.0f - (float) fadeElapsed / (float) in.fadeOutMs;
+                        state.alpha = state.leaveStartAlpha * ratio;
+                    }
+                }
+            }
+            else
+            {
+                state.leaving         = false;
+                state.leaveStartAlpha = 0.0f;
+                state.alpha           = 0.0f;
+            }
+            return state;
+        }
+
+        // 光标在软件窗口内：
+        state.wasInsideWindow = true;
+        state.leaving         = false;
+
+        if (in.mouseButtonDown)
+            return state;
+
+        // 只要移入窗口或在窗口内主动移动光标，立即武装并唤醒提示
+        if (justEntered || moved)
+        {
+            state.armed           = true;
+            state.visible         = true;
+            state.lastActivityMs  = in.nowMs;
+            state.leaveStartAlpha = 1.0f;
+            state.alpha           = 1.0f;
+            return state;
+        }
+
+        // 光标静止在窗口内：超过 idleHoldMs 自动平滑淡出，直到下次移动光标再唤醒
+        if (! state.visible)
+        {
+            state.alpha = 0.0f;
+            return state;
+        }
+
+        const uint32_t idleElapsed = (uint32_t) (in.nowMs - state.lastActivityMs);
+        if (idleElapsed <= in.idleHoldMs)
+        {
+            state.alpha = 1.0f;
+        }
+        else
+        {
+            const uint32_t fadeElapsed = idleElapsed - in.idleHoldMs;
+            if (in.fadeOutMs == 0 || fadeElapsed >= in.fadeOutMs)
+            {
+                state.visible         = false;
+                state.leaveStartAlpha = 0.0f;
+                state.alpha           = 0.0f;
+            }
+            else
+            {
+                state.alpha = 1.0f - (float) fadeElapsed / (float) in.fadeOutMs;
+            }
+        }
+        return state;
+    }
+
 #if defined(_WIN32) && ! defined(Y2K_WINFS_NO_WIN32)
     inline ScreenEdge mapWinAppBarEdge (UINT uEdge) noexcept
     {

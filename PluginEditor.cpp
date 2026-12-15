@@ -6070,7 +6070,9 @@ Y2KmeterAudioProcessorEditor::Y2KmeterAudioProcessorEditor(Y2KmeterAudioProcesso
             {
                 workspace->dismissTransientOverlays();
                 workspace->setCornerShowButtonRevealed (false);
+                workspace->setPureMeterHoverHintAlpha (0.0f);
             }
+            resetPureMeterHoverHintState (false);
             if (tooltipWindow != nullptr)
                 tooltipWindow->hideTip();
             chromeRevealPoller.stopTimer();
@@ -11591,6 +11593,7 @@ void Y2KmeterAudioProcessorEditor::setMainWindowTrayState (bool hiddenInTray, bo
     if (autoHideMode)
     {
         revealArmed = true;
+        resetPureMeterHoverHintState (false);
         chromeRevealPoller.callback = [this] { updateChromeReveal(); };
         chromeRevealPoller.startTimerHz (30);
     }
@@ -11761,14 +11764,8 @@ int Y2KmeterAudioProcessorEditor::stickEditorThicknessForSave() const noexcept
     if (Y2KmeterAudioProcessor::isVerticalStickEdge (stickEdge))
         return juce::jmax (1, getWidth());
 
-    int h = getHeight();
-
-    // hide 态下 chrome 收起，水平条 Editor 高度比 show 态少 62px（titleBar+toolbar）；
-    //   存档统一按 show 态等效高度，恢复时（先展开再设高度）才不会逐次缩水。
-    if (workspace != nullptr && ! workspace->isChromeVisible())
-        h += getChromeHeightPx();
-
-    return juce::jmax (1, h);
+    // v3.7：Hide 态不再收缩窗口高度，水平条 Editor 高度在 Hide/Show 间严格一致，直接保存即可。
+    return juce::jmax (1, getHeight());
 }
 
 void Y2KmeterAudioProcessorEditor::applyStickBarGeometry (Y2KmeterAudioProcessor::StickEdge edge, int targetThickness)
@@ -12704,6 +12701,21 @@ int Y2KmeterAudioProcessorEditor::getChromeHeightPx() const noexcept
     return PinkXP::ui (titleBarHeight) + PinkXP::ui (kToolbarHeight);
 }
 
+void Y2KmeterAudioProcessorEditor::resetPureMeterHoverHintState (bool seedInsideWindow) noexcept
+{
+    hoverHintVisible_         = false;
+    hoverHintArmed_           = ! seedInsideWindow;
+    hoverHintWasInside_       = seedInsideWindow;
+    hoverHintHasLastCursor_   = false;
+    hoverHintLastCursorX_     = 0;
+    hoverHintLastCursorY_     = 0;
+    hoverHintLastActivityMs_  = 0;
+    hoverHintLeaveStartMs_    = 0;
+    hoverHintLeaving_         = false;
+    hoverHintLeaveStartAlpha_ = 0.0f;
+    hoverHintAlpha_           = 0.0f;
+}
+
 void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
 {
     if (autoHideMode == shouldHide && chromeDim == shouldHide)
@@ -12728,114 +12740,24 @@ void Y2KmeterAudioProcessorEditor::setAutoHideMode (bool shouldHide)
     if (workspace != nullptr)
         workspace->setAutoHideActive (shouldHide);
 
-    auto* top = getTopLevelComponent();
-    const bool canResizeWindow = ! isPluginHost
-                                 && juce::JUCEApplicationBase::isStandaloneApp()
-                                 && top != nullptr && top != this
-                                 && isShowing()
-                                 && ! pseudoFullScreen
-                                 && ! isVerticalStickActive();
-
-    const int chromeH = getChromeHeightPx();
-
-    if (canResizeWindow)
-    {
-        const auto b = top->getBounds();
-
-        bool anchorBottom = false;
-       #if JUCE_WINDOWS
-        if (stickActive)
-            anchorBottom = (stickEdge == Y2KmeterAudioProcessor::StickEdge::bottom);
-        else
-       #endif
-        {
-           #if JUCE_WINDOWS
-            // Windows：用物理矩形与物理工作区比较。getDisplayForRect 在混合 DPI
-            //   的上下双屏上会选错屏（逻辑矩形被算偏），Hide 时会往错的方向收。
-            bool decided = false;
-            if (! y2kScreenSimulationActive())
-            {
-                const auto winPx = y2kGetWindowRectPx (top);
-                Y2KMonitorPx monPx;
-                if (! winPx.isEmpty()
-                    && y2kGetMonitorPxForPoint (winPx.getCentre(), monPx)
-                    && ! monPx.work.isEmpty())
-                {
-                    anchorBottom = winPx.getCentre().y > monPx.work.getCentre().y;
-                    decided = true;
-                }
-            }
-
-            if (! decided)
-           #endif
-            {
-                const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (b);
-                const auto userArea = (d != nullptr) ? d->userArea : b;
-                anchorBottom = b.getCentreY() > userArea.getCentreY();
-            }
-        }
-
-        // 记录进入 Hide 时的锚点，Show 时优先复用，避免中心点跨中线导致几何漂移。
-        if (shouldHide)
-        {
-            hideAnchorBottom = anchorBottom;
-            hideAnchorKnown = true;
-        }
-        else if (hideAnchorKnown)
-        {
-            anchorBottom = hideAnchorBottom;
-        }
-
-        const int newH = shouldHide ? juce::jmax (1, b.getHeight() - chromeH)
-                                    : b.getHeight() + chromeH;
-        const juce::Rectangle<int> nb (b.getX(),
-                                       anchorBottom ? b.getBottom() - newH : b.getY(),
-                                       b.getWidth(), newH);
-
-        // 应用几何：Windows 下按物理像素落地（宽度取窗口当前物理宽，高度按 scale 换算），
-        //   保证"逻辑高度 × scale"与窗口位置同源 —— 否则混合 DPI 下每次 Hide/Show
-        //   都会因为换算原点不同而漂移。
-        auto applyWindowRect = [&] (const juce::Rectangle<int>& logicalRect)
-        {
-           #if JUCE_WINDOWS
-            if (top != this && ! y2kScreenSimulationActive())
-            {
-                const auto winPx = y2kGetWindowRectPx (top);
-                Y2KMonitorPx monPx;
-                if (! winPx.isEmpty() && y2kGetMonitorPxForPoint (winPx.getCentre(), monPx))
-                {
-                    const int hPx = juce::jmax (1, y2kLogicalToPx (logicalRect.getHeight(), monPx.scale));
-                    const int yPx = anchorBottom ? (winPx.getBottom() - hPx) : winPx.getY();
-                    y2kMoveWindowToRectPx (top, { winPx.getX(), yPx, winPx.getWidth(), hPx });
-                    return;
-                }
-            }
-           #endif
-            top->setBounds (logicalRect);
-        };
-
-        chromeDim = shouldHide;
-        relaxWindowResizeLimits();
-        applyWindowRect (nb);
-        syncWindowResizeLimits();
-
-       #if JUCE_WINDOWS
-        if (stickActive)
-            redockStickAfterGeometryChange();
-       #endif
-    }
-    else
-    {
-        chromeDim = shouldHide;
-        syncWindowResizeLimits();
-    }
+    // v3.7：进入/退出纯仪表隐藏模式时，顶层窗口尺寸与位置**保持 100% 不变**（不再上下收缩 62px，
+    //   也不触碰 ResizableWindow::setResizeLimits，杜绝 JUCE setBoundsConstrained 误移动贴边/跨屏窗口）。
+    //   顶部标题栏与底部工具栏隐藏后释放出的竖直空间，交由 ModuleWorkspace 对所有模块做等比纵向拉伸铺满。
+    chromeDim = shouldHide;
+    hideAnchorKnown = false;
+    hideAnchorBottom = false;
 
     // 纯仪表隐藏态：彻底隐藏顶部水印文字与悬浮关闭按钮（整个软件界面只保留仪表），
-    // 不再通过鼠标悬停弹出顶部标题栏或底部任务栏；退出走右键菜单 / Esc / 右下角单颗 Show 按钮 / 系统托盘。
+    // 不再通过鼠标悬停弹出顶部标题栏或底部任务栏；退出走右键菜单 / Esc / 右下角单颗 Show 按钮 / 系统托盘，
+    // 悬停窗口时由顶部居中防迷路退出提示引导用户（静止 3 秒或移出窗口后自动淡出）。
     if (chromeHiddenOverlay != nullptr)
         chromeHiddenOverlay->setVisible (false);
+    resetPureMeterHoverHintState (shouldHide);
     if (workspace != nullptr)
+    {
         workspace->setCornerShowButtonRevealed (false);
+        workspace->setPureMeterHoverHintAlpha (0.0f);
+    }
 
     // 同步所有独立浮动窗口的纯仪表展开态与尺寸锁定态，以及主窗口缩放边框闸门
     const bool pureMeter = isPureMeterLocked();
@@ -12918,8 +12840,12 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     {
         if (chromeRevealed)
             setChromeRevealed (false);
+        resetPureMeterHoverHintState (false);
         if (workspace != nullptr)
+        {
             workspace->setCornerShowButtonRevealed (false);
+            workspace->setPureMeterHoverHintAlpha (0.0f);
+        }
         chromeRevealPoller.stopTimer();
         return;
     }
@@ -12979,8 +12905,9 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
                                  && workspace->getCornerShowHotspotBounds()
                                                .contains (edLocal - workspace->getPosition());
 
-    const bool busy = juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
-                      || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+    const bool mouseBtnDown = juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown();
+    const bool modalOpen    = juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+    const bool busy         = mouseBtnDown || modalOpen;
 
     y2k::winfs::HideRevealState curState;
     curState.revealed     = workspace->isCornerShowButtonRevealed();
@@ -13000,6 +12927,49 @@ void Y2KmeterAudioProcessorEditor::updateChromeReveal()
     revealLastInsideMs = nextState.lastActiveMs;
 
     workspace->setCornerShowButtonRevealed (nextState.revealed);
+
+    // 悬停防迷路退出提示保护：鼠标移入窗口或移动时提示如何退出隐藏模式，
+    // 移出窗口迅速淡出，光标在窗口内静止超 3 秒自动淡出（再次移动立即恢复）。
+    y2k::winfs::PureMeterHoverHintState hintCur;
+    hintCur.visible         = hoverHintVisible_;
+    hintCur.armed           = hoverHintArmed_;
+    hintCur.wasInsideWindow = hoverHintWasInside_;
+    hintCur.hasLastCursor   = hoverHintHasLastCursor_;
+    hintCur.lastCursorX     = hoverHintLastCursorX_;
+    hintCur.lastCursorY     = hoverHintLastCursorY_;
+    hintCur.lastActivityMs  = hoverHintLastActivityMs_;
+    hintCur.leaveStartMs    = hoverHintLeaveStartMs_;
+    hintCur.leaving         = hoverHintLeaving_;
+    hintCur.leaveStartAlpha = hoverHintLeaveStartAlpha_;
+    hintCur.alpha           = hoverHintAlpha_;
+
+    y2k::winfs::PureMeterHoverHintInput hintIn;
+    hintIn.insideWindow      = inside;
+    hintIn.cursorX           = edLocal.x;
+    hintIn.cursorY           = edLocal.y;
+    hintIn.modalOpen         = modalOpen;
+    hintIn.mouseButtonDown   = mouseBtnDown;
+    hintIn.suppressedByToast = workspace->isStatusToastActive();
+    hintIn.nowMs             = now;
+    hintIn.idleHoldMs        = 3000;
+    hintIn.leaveGraceMs      = 180;
+    hintIn.fadeOutMs         = 350;
+    hintIn.moveThresholdPx   = 3;
+
+    const auto hintNext = y2k::winfs::stepPureMeterHoverHint (hintCur, hintIn);
+    hoverHintVisible_         = hintNext.visible;
+    hoverHintArmed_           = hintNext.armed;
+    hoverHintWasInside_       = hintNext.wasInsideWindow;
+    hoverHintHasLastCursor_   = hintNext.hasLastCursor;
+    hoverHintLastCursorX_     = hintNext.lastCursorX;
+    hoverHintLastCursorY_     = hintNext.lastCursorY;
+    hoverHintLastActivityMs_  = hintNext.lastActivityMs;
+    hoverHintLeaveStartMs_    = hintNext.leaveStartMs;
+    hoverHintLeaving_         = hintNext.leaving;
+    hoverHintLeaveStartAlpha_ = hintNext.leaveStartAlpha;
+    hoverHintAlpha_           = hintNext.alpha;
+
+    workspace->setPureMeterHoverHintAlpha (hintNext.alpha);
 }
 void Y2KmeterAudioProcessorEditor::RestoreFpsLimit (int hz)
 {
@@ -14107,7 +14077,10 @@ bool Y2KmeterAudioProcessorEditor::isChromeVisible() const
 void Y2KmeterAudioProcessorEditor::setChromeVisible (bool shouldBeVisible)
 {
     if (workspace != nullptr)
+    {
         workspace->setChromeVisible (shouldBeVisible);
+        RequestGlFrame();
+    }
 }
 
 void Y2KmeterAudioProcessorEditor::relaxWindowResizeLimits()
@@ -14140,9 +14113,8 @@ void Y2KmeterAudioProcessorEditor::syncWindowResizeLimits()
     }
    #endif
 
-    const bool chromeHidden = chromeDim || (workspace != nullptr && ! workspace->isChromeVisible());
     const int  baseMinW     = kStandaloneMinW;
-    const int  baseMinH     = chromeHidden ? kStandaloneMinHHide : kStandaloneMinH;
+    const int  baseMinH     = kStandaloneMinH;
 
     // 保护：仅当当前窗口已有有效尺寸且小于常规底限时才向下兼容，避免把用户现有小窗强行撑大
     const int curEdW = getWidth();
@@ -14172,7 +14144,16 @@ void Y2KmeterAudioProcessorEditor::syncWindowResizeLimits()
                 const int frameH = (curEdH > 0) ? juce::jmax (0, rw->getHeight() - curEdH) : 0;
                 const int rwMinW = (rw->getWidth()  >= 64) ? juce::jmin (edMinW + frameW, rw->getWidth())  : (edMinW + frameW);
                 const int rwMinH = (rw->getHeight() >= 32) ? juce::jmin (edMinH + frameH, rw->getHeight()) : (edMinH + frameH);
-                rw->setResizeLimits (rwMinW, rwMinH, kStandaloneMaxDim, kStandaloneMaxDim);
+                if (auto* c = rw->getConstrainer())
+                {
+                    if (c->getMinimumWidth() != rwMinW || c->getMinimumHeight() != rwMinH
+                        || c->getMaximumWidth() != kStandaloneMaxDim || c->getMaximumHeight() != kStandaloneMaxDim)
+                        rw->setResizeLimits (rwMinW, rwMinH, kStandaloneMaxDim, kStandaloneMaxDim);
+                }
+                else
+                {
+                    rw->setResizeLimits (rwMinW, rwMinH, kStandaloneMaxDim, kStandaloneMaxDim);
+                }
             }
         }
     }
@@ -18206,7 +18187,7 @@ void Y2KmeterAudioProcessorEditor::applyWorkshopWindowModes (bool wantStick,
                 desiredThickness = (refCanvasW > 0) ? refCanvasW : 360;
             else
                 desiredThickness = (refCanvasH > 0)
-                                       ? (wantChromeHidden ? (refCanvasH + getChromeHeightPx()) : refCanvasH)
+                                       ? (wantChromeHidden ? refCanvasH : (refCanvasH + getChromeHeightPx()))
                                        : 250;
         }
         if (wantStick && desiredThickness > 0)
@@ -18535,7 +18516,7 @@ y2k::preset::PresetPackage Y2KmeterAudioProcessorEditor::captureCurrentWorkshopP
                 return {};
             };
 
-            auto rawLayout   = workspace->saveLayoutTree();
+            auto rawLayout   = workspace->saveLayoutTree (/*preferNormalUnstretchedBounds=*/false);
             auto rawFloating = workspace->saveFloatingModulesTree();
 
             // 1) Encode normalized relative desktop coordinates (0..1) on floating modules
@@ -18995,11 +18976,11 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
             preFullScreenRectPx = {};
         }
         applyWorkshopWindowModes (true, snap.stickEdge, snap.stickThickness,
-                                  snap.chromeHidden, 0, 0);
+                                  /*wantChromeHidden=*/false, 0, 0);
     }
     else
     {
-        applyWorkshopWindowModes (false, 0, 0, snap.chromeHidden, 0, 0);
+        applyWorkshopWindowModes (false, 0, 0, /*wantChromeHidden=*/false, 0, 0);
         if (snap.hostWindowState.isValid())
             restoreHostWindowState (snap.hostWindowState);
     }
@@ -19024,6 +19005,12 @@ bool Y2KmeterAudioProcessorEditor::revertWorkshopPreApplySnapshot()
     if (snap.layoutTree.isValid())
     {
         workspace->loadLayoutFromTree (snap.layoutTree, false);
+    }
+
+    if (snap.chromeHidden && isChromeVisible())
+    {
+        setChromeVisible (false);
+        revealArmed = true;
     }
 
     if (! workspace->getFloatingModuleStatesRaw().empty())
@@ -19154,11 +19141,11 @@ bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
             preFullScreenRectPx = {};
         }
         applyWorkshopWindowModes (true, snap.stickEdge, snap.stickThickness,
-                                  snap.chromeHidden, 0, 0);
+                                  /*wantChromeHidden=*/false, 0, 0);
     }
     else
     {
-        applyWorkshopWindowModes (false, 0, 0, snap.chromeHidden, 0, 0);
+        applyWorkshopWindowModes (false, 0, 0, /*wantChromeHidden=*/false, 0, 0);
         if (snap.hostWindowState.isValid())
             restoreHostWindowState (snap.hostWindowState);
     }
@@ -19178,6 +19165,12 @@ bool Y2KmeterAudioProcessorEditor::restorePrePresetLayout()
 
     if (snap.layoutTree.isValid())
         workspace->loadLayoutFromTree (snap.layoutTree, false);
+
+    if (snap.chromeHidden && isChromeVisible())
+    {
+        setChromeVisible (false);
+        revealArmed = true;
+    }
 
     if (! workspace->getFloatingModuleStatesRaw().empty())
     {
@@ -19613,7 +19606,7 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                 preFullScreenRectPx = {};
             }
             applyWorkshopWindowModes (true, (int) savedStickEdge, savedStickThick,
-                                      ! wantChromeVisible, 0, 0);
+                                      /*wantChromeHidden=*/false, 0, 0);
            #endif
         }
         else
@@ -19700,12 +19693,6 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
 
             if (wantPseudoFs)
                 restorePseudoFullScreen();
-
-            if (! wantChromeVisible && isChromeVisible())
-            {
-                setChromeVisible (false);
-                revealArmed = true;
-            }
         }
 
         if (! floatingWindows_.empty() || ! workspace->getFloatingModuleStatesRaw().empty())
@@ -19773,7 +19760,8 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
                     if (! isStickActive() && ! wantPseudoFs && hasValidSavedWin
                         && canvas.getWidth() >= 160 && canvas.getHeight() >= 100)
                     {
-                        const int chromeDeduct = wantChromeVisible ? getChromeHeightPx() : 0;
+                        // 布局 XML 始终以常规 Show 画布坐标持久化，导入时先在 Show 态加载再切换 Hide 拉伸
+                        const int chromeDeduct = getChromeHeightPx();
                         const int refCanvasW   = savedWinW;
                         const int refCanvasH   = juce::jmax (100, savedWinH - chromeDeduct);
                         if (canvas.getWidth() < refCanvasW - 24 || canvas.getHeight() < refCanvasH - 24)
@@ -19788,6 +19776,12 @@ bool Y2KmeterAudioProcessorEditor::hotLoadLocalArchiveFile (const juce::File& sr
         }
         if (! loadedAnyLayout)
             seedDefaultModules();
+
+        if (! wantChromeVisible && isChromeVisible())
+        {
+            setChromeVisible (false);
+            revealArmed = true;
+        }
 
         if (! workspace->getFloatingModuleStatesRaw().empty())
         {
@@ -20372,7 +20366,7 @@ void Y2KmeterAudioProcessorEditor::openExportVideoDialog()
             if (self->workspace != nullptr)
             {
                 snap.pureMeterMode = self->workspace->isPureMeterMode();
-                snap.layoutXml = self->workspace->saveLayoutAsXml();
+                snap.layoutXml = self->workspace->saveLayoutAsXml (/*preferNormalUnstretchedBounds=*/false);
                 const auto ca  = self->workspace->getCanvasArea();
                 if (ca.getWidth() >= 64 && ca.getHeight() >= 64)
                     snap.canvasSize = { ca.getWidth(), ca.getHeight() };

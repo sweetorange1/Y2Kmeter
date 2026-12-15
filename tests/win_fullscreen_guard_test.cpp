@@ -18,6 +18,8 @@ void check (bool condition, const char* message)
 
 using y2k::winfs::HideRevealInput;
 using y2k::winfs::HideRevealState;
+using y2k::winfs::PureMeterHoverHintInput;
+using y2k::winfs::PureMeterHoverHintState;
 using y2k::winfs::RectPx;
 using y2k::winfs::ScreenEdge;
 using y2k::winfs::avoidTrueFullScreenRect;
@@ -25,6 +27,7 @@ using y2k::winfs::computeSafePseudoFullScreenRect;
 using y2k::winfs::isWindowFillingMonitor;
 using y2k::winfs::rectCoversMonitor;
 using y2k::winfs::stepHideChromeReveal;
+using y2k::winfs::stepPureMeterHoverHint;
 
 void testPseudoFullScreenRects()
 {
@@ -140,6 +143,83 @@ void testHideRevealClassicWindow()
     st = stepHideChromeReveal (st, { false, false, false, false, 1500 });
     check (! st.revealed, "classic window hides after leaving > 250ms");
 }
+
+void testPureMeterHoverHintStateMachine()
+{
+    // 1) 刚进入 Hide（seed wasInsideWindow=true），入场 Toast 显示期间不叠画悬停提示
+    PureMeterHoverHintState st;
+    st.wasInsideWindow = true;
+    PureMeterHoverHintInput in;
+    in.insideWindow      = true;
+    in.cursorX           = 1080;
+    in.cursorY           = 650;
+    in.suppressedByToast = true;
+    in.nowMs             = 1000;
+    st = stepPureMeterHoverHint (st, in);
+    check (! st.visible && st.alpha == 0.0f, "hover hint stays hidden while entry toast is visible");
+
+    // 2) 入场 Toast 结束但光标仍完全静止在原地 → 不突兀二次弹出
+    in.suppressedByToast = false;
+    in.nowMs             = 4000;
+    st = stepPureMeterHoverHint (st, in);
+    check (! st.visible && st.alpha == 0.0f, "stationary cursor after entry toast does not re-trigger hint");
+
+    // 3) 用户主动移动光标（>= 3px）→ 立即显示退出提示
+    in.cursorX = 900;
+    in.cursorY = 400;
+    in.nowMs   = 4100;
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha == 1.0f, "moving cursor inside window immediately shows exit hint");
+
+    // 4) 光标静止在窗口内（如全屏模式）：3 秒内保持显示
+    in.nowMs = 7000;
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha == 1.0f, "hint remains fully visible during 3s idle hold");
+
+    // 5) 超过 3 秒进入平滑淡出，超过 3s + 350ms 彻底隐形（0 像素遮挡）
+    in.nowMs = 7275; // 175ms into 350ms fade
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha > 0.2f && st.alpha < 0.8f, "hint smoothly fades out after 3s stationary cursor");
+
+    in.nowMs = 7500;
+    st = stepPureMeterHoverHint (st, in);
+    check (! st.visible && st.alpha == 0.0f, "hint fully hides after idle hold + fadeout");
+
+    // 6) 用户再次晃动光标 → 立即重新提示！
+    in.cursorX = 906;
+    in.cursorY = 400;
+    in.nowMs   = 8000;
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha == 1.0f, "moving cursor again immediately re-shows exit hint");
+
+    // 7) 鼠标移出窗口 → 宽限 180ms 后平滑淡出归零
+    in.insideWindow = false;
+    in.nowMs        = 8100;
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha == 1.0f, "leaving window keeps brief 180ms anti-jitter grace");
+
+    in.nowMs = 8450; // 180ms grace + 170ms fade
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha > 0.2f && st.alpha < 0.8f, "leaving window fades out smoothly");
+
+    in.nowMs = 8700;
+    st = stepPureMeterHoverHint (st, in);
+    check (! st.visible && st.alpha == 0.0f, "leaving window clears hover hint completely");
+
+    // 8) 鼠标再次从外部移入软件窗口 → 立即显示提示
+    in.insideWindow = true;
+    in.cursorX      = 500;
+    in.cursorY      = 300;
+    in.nowMs        = 9000;
+    st = stepPureMeterHoverHint (st, in);
+    check (st.visible && st.alpha == 1.0f, "entering window from outside immediately shows exit hint");
+
+    // 9) 打开右键菜单（modalOpen=true）→ 立即隐藏让位，不与菜单打架
+    in.modalOpen = true;
+    in.nowMs     = 9050;
+    st = stepPureMeterHoverHint (st, in);
+    check (! st.visible && st.alpha == 0.0f, "opening context menu immediately hides hover hint");
+}
 } // namespace
 
 int main()
@@ -148,6 +228,7 @@ int main()
     testIsWindowFillingMonitor();
     testHideRevealFullMonitorEdgeBand();
     testHideRevealClassicWindow();
+    testPureMeterHoverHintStateMachine();
 
     std::printf (failures == 0 ? "ALL_OK\n" : "FAILED: %d checks\n", failures);
     return failures == 0 ? 0 : 1;
